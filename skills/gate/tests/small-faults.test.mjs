@@ -1,0 +1,201 @@
+// 2026-11-29 (owner, task 4: "the small faults that made checks fail"). Test 5 had 15 pre-review runs with 7 failed and
+// 13 other failed checks. Each item of its problem list fixed here has its test (item 16 is in notes.test.mjs, item 3's
+// printed line in start-side-by-side.test.mjs). These tools only print or prepare; no guard reads what they print.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as sanad from '../scripts/sanad.mjs';
+import * as steps from '../scripts/steps.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const scripts = path.resolve(here, '..', 'scripts');
+const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'small-faults-')));
+const emptyConfig = path.join(root, 'gitconfig');
+fs.writeFileSync(emptyConfig, '');
+const env = { ...process.env, GIT_CONFIG_GLOBAL: emptyConfig, GIT_CONFIG_NOSYSTEM: '1', SANAD_STATE_DIR: path.join(root, 'state') };
+delete env.CLAUDE_CODE_SESSION_ID;
+Object.assign(process.env, { GIT_CONFIG_GLOBAL: emptyConfig, GIT_CONFIG_NOSYSTEM: '1', SANAD_STATE_DIR: env.SANAD_STATE_DIR });
+const git = (repo, ...args) => {
+  const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, encoding: 'utf8', windowsHide: true, env });
+  assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
+  return r.stdout.trim();
+};
+const tool = (name, args, cwd = root) => spawnSync(process.execPath, [path.join(scripts, name), ...args], { cwd, encoding: 'utf8', windowsHide: true, env });
+let n = 0;
+function repo() {
+  const top = path.join(root, 'r' + (++n));
+  fs.mkdirSync(top);
+  git(top, 'init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(top, 'a.js'), 'export const a = 1;\nexport const b = 2;\n');
+  git(top, 'add', 'a.js');
+  git(top, 'commit', '-q', '-m', 'base');
+  return top;
+}
+
+// The facts of a medium task after its first commit, before any review.
+const facts = (over = {}) => ({
+  lane: 'medium', size: 'medium', testsOnly: false, round: 0, stop: 2, base: 'origin/staging',
+  switches: { stopRound: '', testsOnlyLane: false, designChoice: false, remoteHost: '' },
+  has: { lines: true, places: true, siblings: true, check: true, size: true, breaks: true }, open: { places: 0, siblings: 0 },
+  git: { head: 'h1', headTree: 't1', tree: 't1', clean: true, changed: false, ahead: 1, untracked: 0, foreign: false },
+  pins: [], lastPin: null, pinAtHead: false, proof: { done: false, early: false, breaks: 0, entries: 0, progress: [], logs: [] },
+  checks: { beforeProof: false }, suite: { done: false, receipt: null, ci: '', mark: 'npx vitest run', run: 'node /g/evidence.mjs --spec /n/evidence/page.json' },
+  notes: { known: true, all: [], open: [] }, decisions: [], pushed: false, selfRead: 'h1', ticket: { hasId: true, marked: false, required: true }, installs: [], ...over,
+});
+const ctx = (over = {}) => ({ gate: '/g', repo: '/r', notes: '/n', base: 'origin/staging', engine: 'claude', size: 'medium', lane: 'medium', sides: [{ name: 'page', cwd: '/r/web', test: 'npx vitest run a.test.ts', fixFiles: ['web/a.ts'] }], ...over });
+const stepText = (id, c, f) => steps.STEPS.find((s) => s.id === id).lines(c, f).map((l) => l.text).join('\n');
+
+test('[T4.2] a task with no ticket ID is marked at the start: lines.mjs --no-ticket --repo alone marks the branch', () => {
+  const top = repo();
+  git(top, 'checkout', '-q', '-b', 'feat/no-ticket');
+  const r = tool('lines.mjs', ['--no-ticket', '--repo', top]);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /^NO TICKET: branch feat\/no-ticket — the commit check asks for no ticket ID$/m);
+  assert.equal(git(top, 'config', '--get', 'branch.feat/no-ticket.sanadNoTicket'), 'true');
+  assert.deepEqual(fs.readdirSync(top).sort(), ['.git', 'a.js'], 'no file written');
+});
+
+test('[T4.2] the printed steps name the mark before the commit check asks for an ID', () => {
+  const none = { hasId: false, marked: false, required: true };
+  assert.match(stepText('commit', ctx(), facts({ ticket: none })), /lines\.mjs --no-ticket --repo \/r {3}\(the ticket text holds no ticket ID: mark the task now/);
+  assert.match(stepText('checks-before-proof', ctx(), facts({ ticket: none })), /lines\.mjs --no-ticket --repo \/r/);
+  for (const ticket of [{ ...none, marked: true }, { ...none, hasId: true }, { ...none, required: false }]) assert.doesNotMatch(stepText('commit', ctx(), facts({ ticket })), /--no-ticket/, JSON.stringify(ticket));
+  // Before the ticket text is saved, the first step says how.
+  assert.match(stepText('start', ctx(), facts({ has: { lines: false }, ticket: { hasId: null, marked: false, required: true } })), /a task with no ticket ID \(no word like ABC-123\): add --no-ticket --repo \/r to that line, now/);
+});
+
+test('[T4.2] readFacts reads the ticket text and the branch mark', () => {
+  const top = repo();
+  git(top, 'checkout', '-q', '-b', 'task');
+  const notes = path.join(root, 'notes-' + n);
+  fs.mkdirSync(notes);
+  fs.writeFileSync(path.join(notes, 'ticket-text.md'), 'Show the role in Arabic\n');
+  assert.deepEqual(sanad.readFacts({ repo: top, notes }).ticket, { hasId: false, marked: false, required: true });
+  git(top, 'config', 'branch.task.sanadNoTicket', 'true');
+  assert.equal(sanad.readFacts({ repo: top, notes }).ticket.marked, true);
+  fs.writeFileSync(path.join(notes, 'ticket-text.md'), 'TUW-251 Show the role in Arabic\n');
+  assert.equal(sanad.readFacts({ repo: top, notes }).ticket.hasId, true);
+});
+
+test('[T4.3] the test helper\'s brief says each ticket line is quoted word for word', () => {
+  const agent = fs.readFileSync(path.resolve(scripts, '../../../agents/sonnet-worker.md'), 'utf8');
+  assert.match(agent, /the ticket line it proves is quoted word for word in a comment just above it/);
+  assert.match(stepText('checks-before-proof', ctx(), facts()), /quotes its ticket line word for word in a comment above it/);
+});
+
+test('[T4.4] the printed steps use the work tree\'s real base commit when the base branch moved on', () => {
+  const top = repo();
+  const fork = git(top, 'rev-parse', 'HEAD');
+  git(top, 'checkout', '-q', '-b', 'task');
+  fs.writeFileSync(path.join(top, 'a.js'), 'export const a = 3;\nexport const b = 2;\n');
+  git(top, 'commit', '-qam', 'task');
+  git(top, 'checkout', '-q', 'main');
+  fs.writeFileSync(path.join(top, 'c.js'), 'export const c = 1;\n');
+  git(top, 'add', 'c.js');
+  git(top, 'commit', '-qm', 'main moved on');
+  git(top, 'checkout', '-q', 'task');
+  assert.equal(sanad.realBase(top, 'main'), fork);
+  const notes = path.join(root, 'notes-base-' + n);
+  fs.mkdirSync(notes);
+  fs.writeFileSync(path.join(notes, 'task.json'), JSON.stringify({ version: 1, repo: top, base: 'main', sides: [{ name: 'page', cwd: '', testCommand: ['node', '--test'], fixFiles: ['a.js'] }] }));
+  const f = sanad.readFacts({ repo: top, notes });
+  assert.equal(f.base, 'main', 'the facts keep the named base');
+  assert.equal(sanad.context(f).base, fork, 'the printed steps get the real base');
+  assert.match(stepText('breaks', sanad.context(f), f), new RegExp(`seed .* --base ${fork}`));
+  // The base branch has not moved: its name stays.
+  git(top, 'checkout', '-q', '-b', 'fresh', 'main');
+  assert.equal(sanad.realBase(top, 'main'), 'main');
+  assert.equal(sanad.realBase(top, 'no-such-branch'), 'no-such-branch');
+});
+
+test('[T4.8] a new work tree gets its package install as a printed step before the first check', () => {
+  const top = repo();
+  const web = path.join(top, 'web');
+  fs.mkdirSync(web);
+  fs.writeFileSync(path.join(web, 'package-lock.json'), JSON.stringify({ packages: { '': {}, 'node_modules/exceljs': {}, 'node_modules/vitest': {} } }));
+  const sides = [{ name: 'page', cwd: web }];
+  assert.deepEqual(sanad.packageInstalls(top, sides), [{ dir: web.replace(/\\/g, '/'), command: 'npm ci' }], 'no node_modules');
+  fs.mkdirSync(path.join(web, 'node_modules'));
+  fs.writeFileSync(path.join(web, 'node_modules', '.package-lock.json'), JSON.stringify({ packages: { 'node_modules/vitest': {} } }));
+  assert.equal(sanad.packageInstalls(top, sides).length, 1, 'a borrowed folder that lacks exceljs');
+  fs.writeFileSync(path.join(web, 'node_modules', '.package-lock.json'), JSON.stringify({ packages: { 'node_modules/vitest': {}, 'node_modules/exceljs': {} } }));
+  assert.deepEqual(sanad.packageInstalls(top, sides), [], 'every lock package is there');
+  assert.deepEqual(sanad.packageInstalls(top, []), [], 'the root has no lock file');
+  const installs = [{ dir: 'C:/w/web', command: 'npm ci' }];
+  assert.match(stepText('start', ctx(), facts({ has: { lines: false }, installs })), /^cd C:\/w\/web && npm ci {3}\(packages are missing in this work tree: install them before the first check\)$/m);
+  const checks = stepText('checks-before-proof', ctx(), facts({ installs }));
+  assert.ok(checks.indexOf('npm ci') < checks.indexOf('pre-review.mjs'), 'before the first check');
+});
+
+test('[T4.9] breaks.mjs removes or replaces one break; the rest of the list stays as it was', () => {
+  const top = repo();
+  const list = path.join(root, 'breaks-' + n + '.json');
+  const add = (line, put, name) => tool('breaks.mjs', ['add', '--breaks', list, '--repo', top, '--file', 'a.js', '--line', String(line), '--put', put, '--must-fail', name]);
+  assert.equal(add(1, 'export const a = 0;\n', '[C1] a is one').status, 0);
+  assert.equal(add(2, 'export const b = 0;\n', '[C2] b is two').status, 0);
+  const before = JSON.parse(fs.readFileSync(list, 'utf8'));
+  const rep = tool('breaks.mjs', ['replace', '--breaks', list, '--repo', top, '--file', 'a.js', '--line', '1', '--put', 'export const a = 9;\n', '--must-fail', '[C1] a is one']);
+  assert.equal(rep.status, 0, rep.stdout + rep.stderr);
+  assert.match(rep.stdout, /Replaced 1 break\./);
+  const after = JSON.parse(fs.readFileSync(list, 'utf8'));
+  assert.equal(after.length, 2);
+  assert.equal(after[0].put, 'export const a = 9;\n');
+  assert.deepEqual(after[1], before[1], 'the other break is untouched');
+  const rm = tool('breaks.mjs', ['remove', '--breaks', list, '--repo', top, '--name', '[C2] b is two']);
+  assert.equal(rm.status, 0, rm.stdout + rm.stderr);
+  assert.deepEqual(JSON.parse(fs.readFileSync(list, 'utf8')).map((b) => b.name), ['[C1] a is one']);
+  // A test with no break, and a test with two breaks and no --nth, are refused by name; nothing is written.
+  const missing = tool('breaks.mjs', ['remove', '--breaks', list, '--repo', top, '--name', '[C9] none']);
+  assert.equal(missing.status, 2);
+  assert.match(missing.stderr, /No break names the test "\[C9\] none"/);
+  assert.equal(add(2, 'export const b = 7;\n', '[C1] a is one').status, 0);
+  const two = tool('breaks.mjs', ['remove', '--breaks', list, '--repo', top, '--name', '[C1] a is one']);
+  assert.equal(two.status, 2);
+  assert.match(two.stderr, /has 2 breaks; pick one with --nth <k>:\n {2}1\. a\.js/);
+  assert.equal(tool('breaks.mjs', ['remove', '--breaks', list, '--repo', top, '--name', '[C1] a is one', '--nth', '2']).status, 0);
+  assert.deepEqual(JSON.parse(fs.readFileSync(list, 'utf8')).map((b) => b.put), ['export const a = 9;\n']);
+});
+
+test('[T4.10] breaks.mjs refuses a comma list of tags where it takes one test title, with a line that says so', () => {
+  const top = repo();
+  const list = path.join(root, 'breaks-tags-' + n + '.json');
+  for (const words of ['[C1],[C2]', 'C1, C2', '[C1], [T2]']) {
+    const r = tool('breaks.mjs', ['add', '--breaks', list, '--repo', top, '--file', 'a.js', '--line', '1', '--put', 'x\n', '--must-fail', words]);
+    assert.equal(r.status, 2, words);
+    assert.match(r.stderr, /--must-fail takes one test title per break, not a list .*: add one break per test/);
+  }
+  assert.equal(fs.existsSync(list), false, 'nothing written');
+  // A title with a comma among its words is one title.
+  const ok = tool('breaks.mjs', ['add', '--breaks', list, '--repo', top, '--file', 'a.js', '--line', '1', '--put', 'x\n', '--must-fail', '[C1] shows Teacher, Student and Parent']);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+});
+
+test('[T4.22] the step that names the proof\'s test command is printed before the first pre-review', () => {
+  const none = stepText('checks-before-proof', ctx({ sides: [] }), facts());
+  assert.match(none, /sanad\.mjs start --repo \/r --notes \/n --side <name> \[--cwd <dir>\] -- <test command for the changed test files>/);
+  assert.ok(none.indexOf('--side <name>') < none.indexOf('pre-review.mjs'), 'before the pre-review line');
+  assert.match(stepText('new-tests-once', ctx({ sides: [] }), facts()), /--side <name>/);
+  assert.doesNotMatch(stepText('checks-before-proof', ctx(), facts()), /--side <name>/, 'a named side needs no step');
+});
+
+test('[T4.23] the fast suite line names the exact evidence command: the spec whose command is the suite', () => {
+  const dir = path.join(root, 'evidence-' + (++n));
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, 'page.json'), JSON.stringify({ executable: 'node', args: ['node_modules/vitest/vitest.mjs', 'run'], cwd: '/r/web', outputRoot: dir }));
+  fs.writeFileSync(path.join(dir, 'one.json'), JSON.stringify({ executable: 'node', args: ['node_modules/vitest/vitest.mjs', 'run', 'a.test.ts'], cwd: '/r/web', outputRoot: dir }));
+  assert.match(sanad.suiteRunCommand([dir], 'node node_modules/vitest/vitest.mjs run'), /^node \S*evidence\.mjs --spec \S*\/page\.json$/);
+  assert.match(sanad.suiteRunCommand([dir], 'dotnet test'), /--spec \S*\/suite\.json \(write that spec first/);
+});
+
+test('[T4.23] the fast suite\'s run right after the first build is printed as a step on a page task', () => {
+  const page = stepText('checks-before-proof', ctx(), facts());
+  assert.match(page, /the page suite is fast: run it once now, right after the first build, before the review: node \/g\/evidence\.mjs --spec \/n\/evidence\/page\.json/);
+  const server = ctx({ sides: [{ name: 'server', cwd: '/r', test: 'dotnet test', fixFiles: ['a.cs'] }] });
+  assert.doesNotMatch(stepText('checks-before-proof', server, facts()), /suite is fast/, 'a server suite is not the fast one');
+  assert.doesNotMatch(stepText('checks-before-proof', ctx(), facts({ suite: { done: true, mark: 'x', run: 'y' } })), /suite is fast/, 'already run on this tree');
+  assert.doesNotMatch(stepText('checks-before-proof', ctx(), facts({ pins: [{ round: 1 }] })), /suite is fast/, 'after the review it is the last-round suite');
+});

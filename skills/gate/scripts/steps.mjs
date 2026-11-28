@@ -136,8 +136,22 @@ const suiteLines = (c, f) => (f.suite.ci
 const prepLines = (c) => [
   { text: `before the checks: 1) the places of the changed code: ${tool(c, 'places.mjs')} --refresh ${note(c, 'places.md')} --repo ${p(c.repo)} --add-changed --base ${q(c.base)}, then close each open place`, plain: true },
   { text: '2) one commit on the base (amend each fix into it)', plain: true },
-  { text: '3) each new test has its [Cn] tag in its title and quotes its ticket line in a comment above it', plain: true },
+  { text: '3) each new test has its [Cn] tag in its title and quotes its ticket line word for word in a comment above it (the ticket-quote check reads the exact words)', plain: true },
 ];
+
+// 2026-11-29 (owner, task 4): small printed steps for the faults that made test 5's checks fail.
+// Item 8: a package folder of a new work tree with no installed packages, or one that lacks a package of its lock.
+const installLines = (f) => (Array.isArray(f.installs) ? f.installs : []).map((i) => ({ text: `cd ${p(i.dir)} && ${i.command}   (packages are missing in this work tree: install them before the first check)` }));
+// Item 2: a task with no ticket ID is marked before the commit check asks for one.
+const noTicketLines = (c, f) => (f.ticket && f.ticket.required && !f.ticket.marked && f.ticket.hasId === false
+  ? [{ text: `${tool(c, 'lines.mjs')} --no-ticket --repo ${p(c.repo)}   (the ticket text holds no ticket ID: mark the task now, or the commit check asks for one)` }] : []);
+// Item 22: the proof's test command is named before the first pre-review (its break plan check needs it).
+const sideLines = (c) => (c.sides && c.sides.length ? [] : [
+  { text: `${tool(c, 'sanad.mjs')} start --repo ${p(c.repo)} --notes ${p(c.notes)} --side <name> [--cwd <dir>] -- <test command for the changed test files>` },
+  { text: 'name the proof\'s test command first: the break plan check of the first pre-review needs it', plain: true }]);
+// Item 23: a fast suite (a page suite) runs once right after the first build, before the review.
+const fastSuiteLines = (c, f) => (pageSide(c) && !(f.pins && f.pins.length) && !(f.suite && (f.suite.done || f.suite.ci))
+  ? [{ text: `the page suite is fast: run it once now, right after the first build, before the review: ${f.suite && f.suite.run ? f.suite.run : `first name it: ${tool(c, 'sanad.mjs')} start --repo ${p(c.repo)} --notes ${p(c.notes)} --suite "<the full suite command>"`}`, plain: true }] : []);
 
 // True when the ticket text file exists and holds no ticket ID (a word like ABC-123): the task has no ticket.
 const noTicketText = (file) => {
@@ -152,6 +166,9 @@ export const STEPS = [
     done: (f) => f.has.lines,
     lines: (c, f) => [
       { text: `${tool(c, 'lines.mjs')} --from ${p(c.ticket || `${c.notes}/ticket-text.md`)} --out ${note(c, 'lines.md')}${noTicketText(c.ticket || `${c.notes}/ticket-text.md`) ? ` --no-ticket --repo ${p(c.repo)}` : ''}` },
+      // 2026-11-29 (owner, task 4 item 2): before the ticket text is saved the tool cannot tell; the step says it.
+      ...(f.ticket && f.ticket.required && f.ticket.hasId === null && !f.ticket.marked ? [{ text: `a task with no ticket ID (no word like ABC-123): add --no-ticket --repo ${p(c.repo)} to that line, now; the commit check asks for an ID otherwise`, plain: true }] : []),
+      ...installLines(f),
       ...(f.switches.remoteHost ? [{ text: 'bash ~/.claude/scripts/remote/remote-preflight.sh --connect', background: true }] : []),
       ...(f.switches.remoteHost && sidesOf(c).some((s) => s.server) ? [{ text: 'bash ~/.claude/scripts/remote/remote-preflight.sh --db', background: true }] : []),
       ...(f.switches.remoteHost ? sidesOf(c).filter((s) => s.server).map((s) => ({ text: `${tool(c, 'red-proof.mjs')} --repo ${p(c.repo)} --warm${s.cwd ? ` --cwd ${p(s.cwd)}` : ''} -- ${s.test}`, background: true })) : []),
@@ -210,16 +227,17 @@ export const STEPS = [
     done: (f) => f.git.ahead > 0 || f.git.changed,
     lines: () => [{ text: 'write the tests, then the fix of the rule in every place that shares it: each place on the list and any other with that rule or data', plain: true },
       // 2026-11-28 (owner, batch b task 3; test 4: 5 minutes on tests before the fix): the tests are written beside the fix.
-      { text: 'side by side: a sonnet-worker writes the tests from the ticket lines and the check lines (with the planned breaks in words), never from the fix\'s code, while you write the fix; read and own its diff before the commit', plain: true }] },
+      { text: 'side by side: a sonnet-worker writes the tests from the ticket lines and the check lines (with the planned breaks in words), never from the fix\'s code, while you write the fix; its brief says each test quotes its ticket line word for word in a comment above it, with the [Cn] tag in its title; read and own its diff before the commit', plain: true }] },
   { id: 'new-tests-once', loop: 'Step 3, item 2', lanes: CODE, beside: 'commit',
     done: (f) => f.git.ahead > 0 && f.git.clean,
     lines: (c) => [
+      ...sideLines(c),
       ...sidesOf(c).map((s) => ({ text: `${s.cwd ? `cd ${p(s.cwd)} && ` : ''}${s.test}` })),
       { text: 'suggestion, not measured: run the new tests once on the fixed code before the commit', plain: true },
     ] },
   { id: 'commit', loop: 'Step 3, item 3', lanes: ALL,
     done: (f) => f.git.ahead > 0 && f.git.clean,
-    lines: (c) => [{ text: `git -C ${p(c.repo)} status --short   (then stage the named files and commit)`, plain: true }] },
+    lines: (c, f) => [...noTicketLines(c, f), { text: `git -C ${p(c.repo)} status --short   (then stage the named files and commit)`, plain: true }] },
   // 2026-11-22 (owner, PR 3 item 1): the author reads its own diff first, before the checks, the proof and the review.
   // Never skipped; the record is for the commit read, so a later commit makes the step due again.
   { id: 'self-read', loop: 'Step 3, item 3', lanes: ALL,
@@ -236,8 +254,12 @@ export const STEPS = [
   { id: 'checks-before-proof', loop: 'Step 3, item 3', lanes: ALL, beside: 'breaks',
     done: (f) => f.checks.beforeProof === true || f.proof.done || f.pinAtHead,
     // 2026-11-25 (owner, "the checks pass the first time"): the three steps that failed most in test 4 come first, in order.
-    lines: (c) => [
+    lines: (c, f) => [
+      ...installLines(f),
+      ...noTicketLines(c, f),
+      ...sideLines(c),
       ...prepLines(c),
+      ...fastSuiteLines(c, f),
       { text: preReview(c, ' --before-proof') },
       { text: 'fix what it finds and commit, then run it again: the proof waits until it passes on this commit', plain: true },
     ] },
