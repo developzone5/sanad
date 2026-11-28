@@ -176,9 +176,10 @@ test('[T1.4] a fixable note holds the notes step and is never put to the owner',
   assert.doesNotMatch(out, /END LIST|ASK THE OWNER/);
 });
 
-test('[T1.5] from the stop round the owner notes are named for the end list while the fix goes on', () => {
+test('[T1.5] past the stop round the owner notes are named for the end list while the fix goes on', () => {
   const open = [{ n: 15, kind: 'Gap', text: 'an empty first entry before Teacher shows the generic word (RARE)' }];
-  const f = facts({ round: 2, pins: [pin(1), pin(2)], lastPin: pin(2), pinAtHead: false, git: { head: 'h2', headTree: 't2', tree: 't2', clean: true, changed: false, ahead: 1, untracked: 0, foreign: false }, selfRead: 'h2', notes: { known: true, all: open, open } });
+  const short = { ...pin(3), kind: 'recheck', short: true };
+  const f = facts({ round: 2, pins: [pin(1), pin(2), short], lastPin: short, pinAtHead: false, git: { head: 'h2', headTree: 't2', tree: 't2', clean: true, changed: false, ahead: 1, untracked: 0, foreign: false }, selfRead: 'h2', notes: { known: true, all: open, open } });
   const out = text(f);
   assert.match(out, /FOR THE END LIST \(asked once, at the end; go on with the rest\)/);
   assert.doesNotMatch(out, /ASK THE OWNER/);

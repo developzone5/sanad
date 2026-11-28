@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { STEPS, LANES, pathFor, due, render, stopRound, askOwner, q, DEFAULT_STOP_ROUND, switchLines } from '../scripts/steps.mjs';
+import { STEPS, LANES, pathFor, due, render, stopRound, askOwner, reopensRound, q, DEFAULT_STOP_ROUND, switchLines } from '../scripts/steps.mjs';
 
 // The facts of a small task after its first commit; a test changes only what it is about.
 function facts(over = {}) {
@@ -89,16 +89,18 @@ test('Y5: the printed gate command carries --notes, so the goals can be counted'
 
 // 2026-11-22 (owner): from the stop round on, only a Blocker, a security note and a ticket-line note reopen a round;
 // every other open note of the round goes to the owner's list.
-test('Y5: the owner list never offers a security or a ticket-line note; any other note of the stop round goes to it', () => {
+// 2026-11-29 (owner, task 2): only a Blocker or a Bug opens a fix past the stop round, and a ticket line not met counts
+// as a Bug; a security word in a Gap no longer keeps it off the end list (note 4), and a Bug never goes to it (note 6).
+test('Y5: the owner list never offers a Blocker, a Bug or a ticket-line note; any other note past the stop round goes to it', () => {
   const notes = [
-    { n: 1, kind: 'Gap', text: 'a rare timing case on a slow network (RARE)', round: 2 },
-    { n: 2, kind: 'Gap', text: 'the saved data is deleted on retry', round: 2 },
-    { n: 3, kind: 'Gap', text: 'the ticket line 4 is not met (RARE)', round: 2 },
-    { n: 4, kind: 'Gap', text: 'a user may get more permissions (RARE)', round: 2 },
-    { n: 5, kind: 'Bug', text: 'T2: the header shows the filter count', round: 2 },
-    { n: 6, kind: 'Bug', text: 'the add panel shows "no match" when its first page fails', round: 2 },
+    { n: 1, kind: 'Gap', text: 'a rare timing case on a slow network (RARE)', round: 3 },
+    { n: 2, kind: 'Gap', text: 'the saved data is deleted on retry', round: 3 },
+    { n: 3, kind: 'Gap', text: 'the ticket line 4 is not met (RARE)', round: 3 },
+    { n: 4, kind: 'Gap', text: 'a user may get more permissions (RARE)', round: 3 },
+    { n: 5, kind: 'Bug', text: 'T2: the header shows the filter count', round: 3 },
+    { n: 6, kind: 'Bug', text: 'the add panel shows "no match" when its first page fails', round: 3 },
   ];
-  assert.deepEqual(askOwner(notes, 2, 2).map((n) => n.n), [1, 2, 6]);
+  assert.deepEqual(askOwner(notes, 3, 2).map((n) => n.n), [1, 2, 4]);
 });
 
 test('a Big task asks the owner for the design only with the switch on', () => {
@@ -124,17 +126,33 @@ test('the stop round comes from the owner number, and a Blocker is never on the 
     { n: 7, kind: 'Gap', text: 'an old rare case from round 1', round: 1 },
   ];
   assert.deepEqual(askOwner(notes, 2, 3), []);
-  assert.deepEqual(askOwner(notes, 2, 2).map((n) => n.n), [1, 5, 6]);
-  assert.deepEqual(askOwner(notes.map((n) => ({ ...n, round: 3 })), 3).map((n) => n.n), [1, 5, 6, 7]);
+  // 2026-11-29 (owner, task 2): the stop round's own notes are fixed in the ticket; only past it does the end list take
+  // them, and a Bug (note 6) opens a fix there; it is no longer an end-list item.
+  assert.deepEqual(askOwner(notes, 2, 2), [], 'the stop round itself');
+  assert.deepEqual(askOwner(notes.map((n) => ({ ...n, round: 3 })), 3, 2).map((n) => n.n), [1, 5, 7]);
+  assert.deepEqual(askOwner(notes.map((n) => ({ ...n, round: 4 })), 4).map((n) => n.n), [1, 5, 7]);
 });
 
-// 2026-11-29 (owner, task 1): the owner's notes are named for the end list while the work goes on, never asked mid-task.
-test('with sanad.stopRound 2 the round-2 fix names the end-list notes; with the default it does at round 3', () => {
-  const pin = (n) => ({ round: n, kind: 'full', commit: 'h1', ref: `refs/sanad/review/t/${n}` });
+test('[T2.1] past the stop round only a Blocker or a Bug opens a fix; a ticket line not met counts as a Bug; a security word in a Gap does not', () => {
+  const at = (kind, text) => ({ n: 1, kind, text, round: 2 });
+  assert.equal(reopensRound(at('Blocker', 'two saves at once')), true);
+  assert.equal(reopensRound(at('Bug', 'the export crashes on a role named Constructor')), true);
+  assert.equal(reopensRound(at('Gap', '[T3] the role does not follow a live switch')), true, 'a ticket line not met');
+  assert.equal(reopensRound(at('Gap', 'no test for the access check of the role list')), false, 'a security word alone');
+  assert.equal(reopensRound(at('EXTRA TEST', 'a page-level export test')), false);
+  assert.deepEqual(askOwner([at('Gap', 'the Settings odd-name case has no test'), at('Bug', 'odd role text is read by i18next'), at('Gap', '[T1] Applicant shows in English')].map((n) => ({ ...n, round: 3 })), 3, 2).map((n) => n.kind), ['Gap']);
+});
+
+// 2026-11-29 (owner, tasks 1 and 2): the stop round's notes are fixed; the notes of a short check past it that are not
+// a Blocker or a Bug are named for the end list while the work goes on, never asked mid-task.
+test('with sanad.stopRound 2 the notes of the short check after round 2 are named for the end list; the stop round\'s own notes are fixed', () => {
+  const pin = (n, short = false) => ({ round: n, kind: n === 1 ? 'full' : 'recheck', short, commit: 'h1', ref: `refs/sanad/review/t/${n}` });
   const open = [{ n: 4, kind: 'Gap', text: 'a rare case on a slow network' }, { n: 5, kind: 'Blocker', text: 'the save is lost' }];
   const round2 = { round: 2, pins: [pin(1), pin(2)], lastPin: pin(2), notes: { known: true, all: open, open } };
-  assert.doesNotMatch(text(facts({ ...round2, stop: 3 })), /FOR THE END LIST/);
-  const two = text(facts({ ...round2, stop: 2 }));
+  assert.doesNotMatch(text(facts({ ...round2, stop: 2 })), /FOR THE END LIST/, 'the stop round itself: its notes are fixed');
+  const after = { ...round2, pins: [pin(1), pin(2), pin(3, true)], lastPin: pin(3, true) };
+  assert.doesNotMatch(text(facts({ ...after, stop: 3 })), /FOR THE END LIST/);
+  const two = text(facts({ ...after, stop: 2 }));
   assert.match(two, /FOR THE END LIST \(asked once, at the end; go on with the rest\)/);
   assert.doesNotMatch(two, /ASK THE OWNER/);
   const ownerPart = two.slice(two.indexOf('FOR THE END LIST'));
@@ -142,7 +160,7 @@ test('with sanad.stopRound 2 the round-2 fix names the end-list notes; with the 
   assert.doesNotMatch(ownerPart, /NOTE 5/);
   // 2026-11-23: the Blocker is the builder's to fix, so the proof and the re-check wait for it; the owner's note does not hold them.
   assert.match(two, /the proof and the re-check wait: 1 note\(s\) still to fix and answer \(notes\.mjs answer\): NOTE 5/);
-  assert.match(text(facts({ ...round2, round: 3, pins: [pin(1), pin(2), pin(3)], lastPin: pin(3), stop: 3 })), /FOR THE END LIST/);
+  assert.match(text(facts({ ...round2, round: 3, pins: [pin(1), pin(2), pin(3), pin(4, true)], lastPin: pin(4, true), stop: 3 })), /FOR THE END LIST/);
 });
 
 test('after a fix commit the fix round prints --before-proof and --changed-since with the last pin ref', () => {
