@@ -31,6 +31,7 @@
 // Exit 0: done. 1: an answer or a decision the guards would not accept, or a FAIL verdict. 2: usage error.
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { isMain } from './is-main.mjs';
 import { loadScan, codexUserMessages, findTranscript, transcriptCandidates, sessionHolds, readReport, placeOf, placeGroups, LIST as CHECK_LIST } from './note-check.mjs';
@@ -111,7 +112,20 @@ function reportFileNotes(files, scan) {
 export function sessionNotes({ repo, transcript, reports = [], notes } = {}) {
   const scan = loadScan();
   const files = reports.map((p) => path.resolve(p));
-  let since = 0, searched = false;
+  let since = 0, searched = false, onlyReports = false;
+  // 2026-11-29 (owner, task 4 item 16; test 5: a listing from report files renumbered every note and dropped the
+  // answers already given): with report files alone, the session that holds their notes is looked up first, through
+  // the task's repository (--notes) or the folder the tool runs in. Found: the notes keep the session's numbers and
+  // answers, and the list holds only the notes of those reports. Not found: the files are numbered, as before.
+  if (transcript === undefined && repo === undefined && files.length) {
+    let task = null;
+    if (notes && store) { try { task = store.readTask(path.resolve(notes)); } catch { task = null; } }
+    let here = '';
+    if (!task) { try { here = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { here = ''; } }
+    if (task && task.repo) { repo = task.repo; const started = Date.parse(task.startedAt || ''); if (Number.isFinite(started)) since = started; }
+    else if (here) repo = here;
+    onlyReports = repo !== undefined;
+  }
   if (transcript === undefined && repo === undefined && !files.length && notes) {
     if (!store) throw usage(`the task of ${slash(notes)} cannot be read (notes-dir.mjs: ${storeError}): give --repo <path> or --transcript <file.jsonl>`);
     const task = store.readTask(path.resolve(notes));
@@ -139,14 +153,16 @@ export function sessionNotes({ repo, transcript, reports = [], notes } = {}) {
   if (found) {
     const r = scan.scanTranscript(found) || {};
     const seats = r.reviewNoteSeats || [];
+    const ofReports = onlyReports ? new Set(reportFileNotes(files, scan).map((n) => oneLine(n.text))) : null;
     list = (r.reviewNotes || []).map((n, i) => ({
       n: n.n, seat: seats[i] || 'reviewer', kind: n.kind, state: n.outcome || 'open',
       // The scanner keeps the note check's evidence of a refuted note; the words of a fixed or user line are not kept.
       answer: n.outcome === 'refuted' ? n.evidence || '' : '',
       place: placeOf(n.text), text: oneLine(n.text), ...(n.asks ? { asks: true } : {}), ...(n.problem ? { problem: n.problem } : {}),
-    }));
+    })).filter((n) => !ofReports || ofReports.has(n.text));
     // searched: the log was found by search, not named: the caller shows which one was read.
-    Object.assign(list, { source: 'session', transcript: found, checked: true, scan: r, searched });
+    // partial (review, 2026-11-29): only the notes of the given reports are listed; a verdict never reads such a list.
+    Object.assign(list, { source: 'session', transcript: found, checked: true, scan: r, searched, ...(ofReports ? { partial: true } : {}) });
   } else {
     if (!files.length) throw usage(repo !== undefined ? `no session log of ${slash(repo)} holds a review note: pass --transcript <file.jsonl>, or --reports <files> on a host with no session log` : 'the notes cannot be read: give --transcript <file.jsonl>, --repo <path> or --reports <file1,file2,...>');
     list = reportFileNotes(files, scan).map((n, i) => ({ n: i + 1, seat: n.seat, kind: n.kind, state: n.none ? 'none' : n.hygiene ? 'hygiene' : 'open', answer: '', place: placeOf(n.text), text: oneLine(n.text), ...(n.asks ? { asks: true } : {}) }));
@@ -632,7 +648,9 @@ async function runVerdict(o, out) {
   if (untested > goals) throw usage('--untested is larger than the number of goals');
   if (o.gate && o.tests !== undefined && !/^\d+\/\d+$/.test(o.tests)) throw usage('--tests is <passed>/<run>, as 412/412');
   // A finished reviewer run on record, read as sanad.mjs reads it (reviewsOf). No scan, or no run: not reviewed.
-  const runs = list.scan && Array.isArray(list.scan.reviews) ? list.scan.reviews.filter((r) => r && r.launchAt && r.doneAt) : [];
+  // Review (2026-11-29, Codex note 1): a list of some reports' notes only (`partial`) would hide the notes of the other
+  // reports, so it never counts as reviewed: the verdict stays INCOMPLETE, as a list from report files always was.
+  const runs = list.scan && !list.partial && Array.isArray(list.scan.reviews) ? list.scan.reviews.filter((r) => r && r.launchAt && r.doneAt) : [];
   const reviewed = runs.length > 0;
   const trusted = o.gate ? await (o.gateRecords || gateRecords)(o, list) : {};
   const v = o.review ? reviewLine(list, { goals, untested, reviewed }) : gateLine(list, { goals, untested, reviewed, tests: o.tests, evidence: { build: o.build, attack: o.attack, security: o.security, ran: o.ran }, trusted });

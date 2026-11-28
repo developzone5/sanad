@@ -230,6 +230,25 @@ export function sameCommand(words, mark) {
   return want.length > 0 && want.length === got.length && program(want[0]) === program(got[0]) && want.slice(1).every((w, i) => w === got[i + 1]);
 }
 
+/**
+ * The exact evidence command of the suite `mark`, for the printed steps (2026-11-29, owner, task 4 item 23): the spec
+ * file in `dirs` (the task's evidence folders, one level) whose command is the suite word for word; with none, the line
+ * says to write one there. It only prints; no record or check reads it.
+ */
+export function suiteRunCommand(dirs, mark) {
+  const tool = `node ${q(`${GATE_DIR}/evidence.mjs`)} --spec`;
+  for (const dir of (Array.isArray(dirs) ? dirs : []).filter(Boolean)) {
+    let names = [];
+    try { names = fs.readdirSync(dir).filter((n) => n.toLowerCase().endsWith('.json') && n !== 'metadata.json').sort(); } catch { continue; }
+    for (const n of names) {
+      const spec = readJson(path.join(dir, n));
+      if (spec && typeof spec.executable === 'string' && Array.isArray(spec.args) && sameCommand([spec.executable, ...spec.args], mark)) return `${tool} ${q(path.join(dir, n).replace(/\\/g, '/'))}`;
+    }
+  }
+  const where = (Array.isArray(dirs) && dirs.find(Boolean)) || '<notes>/evidence';
+  return `${tool} ${q(`${String(where).replace(/\\/g, '/')}/suite.json`)} (write that spec first: {"executable","args","cwd","outputRoot"} for \`${Array.isArray(mark) ? mark.join(' ') : mark}\`)`;
+}
+
 // The full-suite receipts evidence.mjs wrote: passed, the same tree before and after the run.
 function suiteReceipt(dirs, mark, tree) {
   if (!mark || !tree) return null;
@@ -249,6 +268,32 @@ function suiteReceipt(dirs, mark, tree) {
 const sidesOfTask = (task) => (Array.isArray(task?.sides) ? task.sides : []).filter((s) => s && s.name && (Array.isArray(s.testCommand) ? s.testCommand.length : s.test))
   .map((s) => ({ ...s, test: Array.isArray(s.testCommand) ? s.testCommand.map(q).join(' ') : String(s.test) }));
 
+/** The commit where HEAD left `base`, when `base` has moved on since; else `base` as named (a ref, or nothing known). */
+export function realBase(top, base) {
+  const tip = git(top, ['rev-parse', '--verify', '-q', `${base}^{commit}`]);
+  const fork = tip ? git(top, ['merge-base', 'HEAD', tip]) : '';
+  return tip && fork && fork !== tip ? fork : base;
+}
+
+/**
+ * The package installs a new work tree still needs (2026-11-29, owner, task 4 item 8; test 5: a borrowed node_modules
+ * lacked exceljs, so a type check failed and a 3-minute `npm ci` came late). For the repository root and each side's
+ * folder with a package-lock.json: no node_modules, or a lock package that node_modules does not hold. [{ dir, command }].
+ */
+export function packageInstalls(top, sides = []) {
+  const dirs = [...new Set([top, ...sides.map((s) => s && s.cwd).filter(Boolean)].map((d) => path.resolve(d)))];
+  const out = [];
+  for (const dir of dirs) {
+    const lock = readJson(path.join(dir, 'package-lock.json'));
+    if (!lock) continue;
+    const installed = readJson(path.join(dir, 'node_modules', '.package-lock.json'));
+    const want = Object.keys((lock && lock.packages) || {}).filter((k) => k.startsWith('node_modules/'));
+    const have = installed && installed.packages ? installed.packages : null;
+    if (!have || want.some((k) => !(k in have))) out.push({ dir: dir.replace(/\\/g, '/'), command: 'npm ci' });
+  }
+  return out;
+}
+
 /** Every fact the steps and the lists read, from the notes folder, the state folder and git. */
 export function readFacts({ repo, notes, last = false, deep = false, sessionNotes = sessionNotesOf, trust = null }) {
   const head = (git(repo, ['rev-parse', '--show-toplevel', 'HEAD', 'HEAD^{tree}']) || '').split(/\r?\n/);
@@ -258,6 +303,11 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
   const task = readJson(at('task.json')) || {};
   const sw = {};
   for (const l of (git(top, ['config', '--get-regexp', '^sanad\\.']) || '').split(/\r?\n/)) { const m = /^sanad\.(\S+)\s*(.*)$/i.exec(l); if (m) sw[m[1].toLowerCase()] = m[2]; }
+  // 2026-11-29 (owner, task 4 item 2): whether the ticket text holds a ticket ID (null: no text yet), and whether the
+  // branch is marked as a task with no ticket, so the steps name the mark before the commit check asks for an ID.
+  const ticketText = [typeof task.ticket === 'string' ? task.ticket : '', at('ticket-text.md'), at('ticket.md')].filter(Boolean).map(readText).find((t) => t.trim()) || '';
+  const branchNow = git(top, ['symbolic-ref', '--short', '-q', 'HEAD']) || '';
+  const ticket = { hasId: ticketText ? /\b[A-Z][A-Z0-9]+-\d+\b/.test(ticketText) : null, marked: Boolean(branchNow) && /^true$/i.test(git(top, ['config', '--get', `branch.${branchNow}.sanadNoTicket`]) || ''), required: !/^false$/i.test(String(sw.ticketrequired || '').trim()) };
   // Where each owner switch came from: the last line git prints for a key wins.
   const hits = new Map();
   for (const l of (git(top, ['config', '--show-origin', '--show-scope', '--get-regexp', '^sanad\.(ticketrequired|stopround|testsonlylane|designchoice|carrydecision|replayblocks)$']) || '').split(/\r?\n/)) {
@@ -270,6 +320,9 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
   // 2026-11-28 (owner, batch b task 1): the base is the repository's integration branch (git config sanad.integration);
   // task.json's base counts only when none is set there.
   const base = sw.integration ? 'origin/' + sw.integration : (typeof task.base === 'string' && task.base) || 'origin/staging';
+  // 2026-11-29 (owner, task 4 item 4; test 5 swapped origin/staging for c33e1cbe13f by hand on every proof, places and breaks
+  // step): the printed steps use the work tree's real base, where it left the base branch, when the branch moved on since.
+  const printBase = realBase(top, base);
   // The suite command and the CI job: the repository's own setting (git config --local sanad.suite / sanad.suiteCi) when
   // one is set, task.json only when none is (owner, batch b answer 2). `from` names where it came from, for the output.
   const local = (key) => git(top, ['config', '--local', '--get', key]) || '';
@@ -365,7 +418,7 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
   if (deep || (receipt || ci) && pinAtHead) { const up = git(top, ['rev-parse', '--verify', '-q', '@{u}']); pushed = Boolean(up && head[1] && up === head[1]); }
 
   return {
-    top, notesDir: dir, task, lane, size, typedSize: typed, last, base, sizeRecord: sizeRec,
+    top, notesDir: dir, task, lane, size, typedSize: typed, last, base, printBase, sizeRecord: sizeRec, ticket, installs: packageInstalls(top, sidesOfTask(task)),
     testsOnly, textProof,
     switches: { stopRound: sw.stopround, testsOnlyLane: on(sw.testsonlylane), designChoice: on(sw.designchoice), lateCheckLines: String(sw.latechecklines || '').trim().toLowerCase() !== 'false', remoteHost: sw.remotehost || '' },
     stop: stopRound(sw.stopround), switchHits,
@@ -383,7 +436,8 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
     proof: { done: proofDone, missingSides, entries: ents.length, oldBlocking: current.length ? oldBlocking : [], breaks: current.reduce((s, e) => s + (Number(e.breaks) || 0), 0), early: clean && proofStartedEarly(logs, head[2] || '', sides.length), progress, logs },
     // beforeProof (2026-11-23): the last whole `pre-review --before-proof` run passed on the work tree as it is now.
     checks: { code: undefined, all: undefined, beforeProof: !foreign && ahead > 0 && dir ? beforeProofPassed(top, undefined, notesInputs(BEFORE_PROOF_FILES.map((n) => at(n))), base) : false },
-    suite: { done: Boolean(receipt || ci), receipt, ci, ciJob, mark: suiteMark, from: suiteFrom, ciFrom },
+    // run: the exact evidence command of the suite, for the printed steps (2026-11-29, task 4 item 23).
+    suite: { done: Boolean(receipt || ci), receipt, ci, ciJob, mark: suiteMark, from: suiteFrom, ciFrom, run: suiteMark ? suiteRunCommand(receiptDirs, suiteMark) : '' },
     notes: { known: read.known, all, open: read.known ? all.filter(isOpen) : [] },
     // The session as the scanner read it (batch b task 1): its log, its finished reviewer runs and its passing receipts.
     session: { transcript: read.transcript, reviews: read.reviews, passing: read.passing }, engine, trust,
@@ -396,7 +450,7 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
 
 /** The values the command builders fill in: every path of the task. */
 export function context(f) {
-  return { gate: GATE_DIR, lane: f.lane, repo: f.top, notes: f.notesDir, base: f.base, engine: f.task.engine || readText(path.join(f.notesDir, 'engine.txt')).trim() || 'claude',
+  return { gate: GATE_DIR, lane: f.lane, repo: f.top, notes: f.notesDir, base: f.printBase || f.base, engine: f.task.engine || readText(path.join(f.notesDir, 'engine.txt')).trim() || 'claude',
     size: f.size, textProof: Boolean(f.textProof), ticket: f.task.ticket || '', sides: sidesOfTask(f.task) };
 }
 
