@@ -105,7 +105,8 @@ test('a Big task asks the owner for the design only with the switch on', () => {
   assert.equal(pathFor('big').some((s) => s.id === 'design-choice'), false);
   const f = facts({ lane: 'big', git: { ahead: 0 }, switches: { designChoice: true } });
   assert.deepEqual(ids(f), ['design-choice']);
-  assert.match(text(f), /ASK: the two designs/);
+  // 2026-11-29 (owner, task 1): the design choice is asked inside the plan, before the go: one stop.
+  assert.match(text(f), /ASK, inside the plan before the go \(one stop\): the two designs/);
   assert.notDeepEqual(ids(facts({ lane: 'big', git: { ahead: 0 }, switches: { designChoice: true }, decisions: [{ kind: 'design', words: 'the simple one' }] })), ['design-choice']);
 });
 
@@ -127,19 +128,21 @@ test('the stop round comes from the owner number, and a Blocker is never on the 
   assert.deepEqual(askOwner(notes.map((n) => ({ ...n, round: 3 })), 3).map((n) => n.n), [1, 5, 6, 7]);
 });
 
-test('with sanad.stopRound 2 the round-2 fix prints the ASK THE OWNER list; with the default it prints at round 3', () => {
+// 2026-11-29 (owner, task 1): the owner's notes are named for the end list while the work goes on, never asked mid-task.
+test('with sanad.stopRound 2 the round-2 fix names the end-list notes; with the default it does at round 3', () => {
   const pin = (n) => ({ round: n, kind: 'full', commit: 'h1', ref: `refs/sanad/review/t/${n}` });
   const open = [{ n: 4, kind: 'Gap', text: 'a rare case on a slow network' }, { n: 5, kind: 'Blocker', text: 'the save is lost' }];
   const round2 = { round: 2, pins: [pin(1), pin(2)], lastPin: pin(2), notes: { known: true, all: open, open } };
-  assert.doesNotMatch(text(facts({ ...round2, stop: 3 })), /ASK THE OWNER/);
+  assert.doesNotMatch(text(facts({ ...round2, stop: 3 })), /FOR THE END LIST/);
   const two = text(facts({ ...round2, stop: 2 }));
-  assert.match(two, /ASK THE OWNER \(round 2, stop round 2\)/);
-  const ownerPart = two.slice(two.indexOf('ASK THE OWNER'));
+  assert.match(two, /FOR THE END LIST \(asked once, at the end; go on with the rest\)/);
+  assert.doesNotMatch(two, /ASK THE OWNER/);
+  const ownerPart = two.slice(two.indexOf('FOR THE END LIST'));
   assert.match(ownerPart, /NOTE 4: a rare case/);
   assert.doesNotMatch(ownerPart, /NOTE 5/);
   // 2026-11-23: the Blocker is the builder's to fix, so the proof and the re-check wait for it; the owner's note does not hold them.
   assert.match(two, /the proof and the re-check wait: 1 note\(s\) still to fix and answer \(notes\.mjs answer\): NOTE 5/);
-  assert.match(text(facts({ ...round2, round: 3, pins: [pin(1), pin(2), pin(3)], lastPin: pin(3), stop: 3 })), /ASK THE OWNER \(round 3, stop round 3\)/);
+  assert.match(text(facts({ ...round2, round: 3, pins: [pin(1), pin(2), pin(3)], lastPin: pin(3), stop: 3 })), /FOR THE END LIST/);
 });
 
 test('after a fix commit the fix round prints --before-proof and --changed-since with the last pin ref', () => {

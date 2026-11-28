@@ -551,6 +551,12 @@ function suiteText(f) {
   if (t && !t.override && t.size === 'small' && f.suite.ciJob) return `left to CI: ${f.suite.ciJob}`;
   return t && !t.override && t.receipt ? 'passed on this tree' : 'NOT RUN on this tree';
 }
+/** The builder's own choices (notes.mjs decide --kind mine), one `DECIDED: <choice> — <reason>` line each. */
+export function mineLines(decisions) {
+  const one = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+  return (Array.isArray(decisions) ? decisions : []).filter((d) => d && d.kind === 'mine' && one(d.words))
+    .map((d) => `DECIDED: ${one(d.words).slice(0, 200)} — ${one(d.why || d.question).slice(0, 200)} (my choice; yours to overturn)`);
+}
 export function evidenceBlock(f) {
   const kinds = f.pins.map((p) => (p.short ? 'short check' : p.kind || 'full')).join(', ');
   const answered = f.notes.all.filter((n) => !f.notes.open.includes(n));
@@ -570,6 +576,8 @@ export function evidenceBlock(f) {
     `- Notes: ${f.notes.known ? `${by(/^fixed/i)} fixed, ${by(/^user/i)} decided by the user, ${by(/^refuted/i)} refuted, ${f.notes.open.length} open` : 'not read'}`,
     ...words('drop-line').map((w) => `- Dropped line: ${w}`),
     ...words('note').map((w) => `- Decided by the user: ${w}`),
+    // 2026-11-29 (owner, task 1): every choice the builder made alone after the go, so the owner can overturn one.
+    ...mineLines(f.decisions).map((l) => `- ${l}`),
     EVIDENCE_CLOSE,
   ];
   return lines;
@@ -664,6 +672,13 @@ function saveSize(f, o, print) {
   return 0;
 }
 
+/** The owner's engine setting (`git config sanad.engine`, any scope): { engine } when it is claude or codex, { bad } else. */
+export function engineSetting(top) {
+  const v = String(git(top, ['config', '--get', 'sanad.engine']) || '').trim().toLowerCase();
+  if (!v) return {};
+  return v === 'claude' || v === 'codex' ? { engine: v } : { bad: v };
+}
+
 function start(o) {
   if (!o.notes) throw new Error('start needs --notes <dir>');
   const top = git(o.repo, ['rev-parse', '--show-toplevel']);
@@ -674,6 +689,9 @@ function start(o) {
   const old = readJson(file) || {};
   const task = { version: 1, ...old, repo: top, top: canonical(top), sides: Array.isArray(old.sides) ? old.sides : [], base: o.base || old.base || '', branch: git(top, ['rev-parse', '--abbrev-ref', 'HEAD']) || '', startedAt: old.startedAt || new Date().toISOString() };
   for (const [key, from] of [['engine', 'engine'], ['ticket', 'ticket'], ['suite', 'suite'], ['suiteCi', 'suiteCi'], ['receipts', 'receipts']]) if (o[from]) task[key] = key === 'ticket' || key === 'receipts' ? path.resolve(o[from]) : o[from];
+  // 2026-11-29 (owner, task 1): the engine comes from the owner's setting; it is asked only when none is set.
+  const setting = engineSetting(top);
+  if (!task.engine && setting.engine) task.engine = setting.engine;
   if (o.side) {
     if (!o.sideCommand.length) throw new Error('--side needs its test command after --');
     const side = { name: o.side, cwd: o.cwd ? path.resolve(o.cwd) : '', testCommand: o.sideCommand, server: Boolean(o.server), fixFiles: o.fixFiles ? o.fixFiles.split(',').filter(Boolean) : [] };
@@ -685,14 +703,17 @@ function start(o) {
     fs.writeFileSync(temp, JSON.stringify(task, null, 2));
     fs.renameSync(temp, file);
   }
-  if (o.engine && !fs.existsSync(path.join(notes, 'engine.txt'))) fs.writeFileSync(path.join(notes, 'engine.txt'), o.engine + '\n');
+  if (task.engine && !fs.existsSync(path.join(notes, 'engine.txt'))) fs.writeFileSync(path.join(notes, 'engine.txt'), task.engine + '\n');
   setTaskDir(top, notes);
   if (!old.startedAt) requestStart(new Date(), { repo: top, unlessFresh: true });
   // 2026-11-20 (timed task: the author named ticket-text.md, breaks-page.json, proof-page.log; later steps asked for ticket.md,
   // breaks.json, proof-tests.log, and files were copied by hand): the file names of the task folder, printed once.
   const shown = notes.replace(/\\/g, '/');
   const logs = (task.sides.length ? task.sides.map((s) => s.name) : ['tests']).map((s) => `proof-${s}.log`).join(', ');
-  return [`START: task notes ${shown} for ${top} (base ${task.base || 'the integration branch'})`,
+  const engineLine = o.engine ? `ENGINE: ${o.engine} — given to start` : setting.engine ? `ENGINE: ${setting.engine} — from the owner's setting sanad.engine; not asked`
+    : setting.bad ? `ENGINE: not set — sanad.engine is "${setting.bad}", not claude or codex: ask the owner "Which engine for this task?", then start again with --engine <claude|codex>`
+      : task.engine ? `ENGINE: ${task.engine} — saved for this task` : 'ENGINE: not set — ask the owner "Which engine for this task?", then start again with --engine <claude|codex>';
+  return [`START: task notes ${shown} for ${top} (base ${task.base || 'the integration branch'})`, engineLine,
     `FILES in ${shown}: ticket-text.md (the ticket's words you save) · ticket.md (made by lines.mjs) · lines.md · check.md · places.md · siblings-report.md · siblings.md · breaks.json (one file, all sides) · proof logs: ${logs} (one per side) — use these names, the later steps read them`];
 }
 

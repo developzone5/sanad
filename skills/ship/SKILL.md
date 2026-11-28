@@ -45,6 +45,7 @@ Pushing and opening a PR are **explicit-approval steps, never automatic.** Befor
 - **Not done** — what you didn't touch, guessed, or left for the human.
 - **Time** — when the task kept a timer (Sanad loop "Speed", user rule 2026-11-09): the total line of `node ~/.claude/skills/gate/scripts/sanad-timer.mjs report <notes>` and its longest step, e.g. `52 min (work 44, waiting 8); longest: review 14 min`, then one plain sentence that says WHY it took that long: the stage that cost the most and its cause (user, 2026-11-17: "just tell me the time in the end and why it takes this time"), e.g. "Two fix rounds: the review found a timing bug, so the proof ran three times." No target is checked and no check is ever cut for time. The full report goes into the task-metrics line's notes.
 - **Lane and known limits** — the lane name (Small, Medium, Big or tests-only) and every rare case left as a known limit.
+- **My choices** — every `DECIDED: <choice> — <reason>` line of the task (`sanad.mjs pr-body` lists them), so the owner can overturn one. `none` if there were none.
 - **Where it goes** — `Pushing <branch> → PR base <staging>. Approve?`
 
 Talk like a peer explaining a change, not a form and not a wall of text. Use the plain words of CLAUDE.md "How you talk": no Sanad labels, each line readable without asking. Then **wait for the yes.** Told to "just push" with the task → still give the what-and-why first, then push. A "yes" to the task is not a "yes" to the push. (`/ship` runs this brief + the draft-PR flow, and still stops for the explicit yes.)

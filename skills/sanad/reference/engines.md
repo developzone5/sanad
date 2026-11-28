@@ -1,8 +1,10 @@
 # Choose the task engine (user choice 2026-10-12)
 
-## Ask once per new task
+## The owner's setting first; ask only when none is set
 
-Before starting a new actionable task (implementation, review, workflow edit, docs work or standalone braintrust), ask **"Which engine for this task?"** Offer **the engine the user is currently chatting with first, marked Recommended**, then the other engine: Codex or Claude. Use the host's choice tool when available. The recommendation is not consent: wait for the reply before dependent work. Read-only orientation may continue. If the host cannot show a picker, ask the same short question in text.
+2026-11-29 (owner): the engine comes from the setting `git config sanad.engine` (`claude` or `codex`, any scope). When it is set, a new task uses it with one line (`ENGINE: <engine> — from the owner's setting`; `sanad.mjs start` prints it) and no question. Any other value counts as not set.
+
+When it is not set, before starting a new actionable task (implementation, review, workflow edit, docs work or standalone braintrust), ask **"Which engine for this task?"** Offer **the engine the user is currently chatting with first, marked Recommended**, then the other engine: Codex or Claude. Use the host's choice tool when available. The recommendation is not consent: wait for the reply before dependent work. Read-only orientation may continue. If the host cannot show a picker, ask the same short question in text.
 
 An explicit `engine=codex`, `engine=claude`, or clear natural-language choice already answers the question. A bare "yes" accepts the explicitly offered current-engine default. Do not infer the engine from a model mentioned for comparison, a quoted prompt, the repo name or a previous unrelated task. If the host is unknown, offer both without inventing a default. Questions, explanations, status requests and corrections within an active task reuse its choice; they do not open another picker. A new task gets a new choice. Delegated children inherit their task's engine and never ask again or reroute the whole task.
 
