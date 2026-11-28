@@ -389,10 +389,11 @@ function known({ touched, other, decided = [], decisions = [] }) {
     ...decidedBlock({ decided, decisions }),
   ];
 }
-// One line per decision of this task: its id, what was asked, and the owner's own words.
+// One line per decision of this task: its id, what was asked, and the owner's own words. The builder's own choices
+// (kind mine, 2026-11-29) are no owner decision: they are left out here, so a reviewer may still question them.
 export function decisionLines(decisions = []) {
   const one = s => String(s || '').replace(/\s+/g, ' ').trim();
-  return decisions.filter(d => d && one(d.words)).map(d => `${d.id || 'D?'} (${one(d.kind) || 'decision'})${one(d.question) ? ': ' + one(d.question) : ''} — the user: "${one(d.words)}"${Array.isArray(d.notes) && d.notes.length ? ` [${d.notes.join(', ')}]` : ''}`);
+  return decisions.filter(d => d && one(d.words) && d.kind !== 'mine').map(d => `${d.id || 'D?'} (${one(d.kind) || 'decision'})${one(d.question) ? ': ' + one(d.question) : ''} — the user: "${one(d.words)}"${Array.isArray(d.notes) && d.notes.length ? ` [${d.notes.join(', ')}]` : ''}`);
 }
 const focusedBlock = ['## Focused brief (small change)', '',
   'Trace the changed hunks, each caller and each Check line; do not re-derive the whole screen or file. About 15 tool calls; stop once every line is traced.'];

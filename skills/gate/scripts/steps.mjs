@@ -55,6 +55,16 @@ export function askOwner(notes, round, stop = DEFAULT_STOP_ROUND) {
 }
 
 /**
+ * The open notes that wait for the owner's words, asked once at the end in one list (2026-11-29, owner, task 1): a
+ * Question, a note that asks the owner, and from the stop round on the askOwner notes. Every other open note is fixed
+ * inside the ticket; "fix now" is never a question.
+ */
+export function waitsForOwner(f) {
+  const owner = new Set(askOwner(f.notes.open, f.round, f.stop).map((n) => n.n));
+  return (f.notes.open || []).filter((n) => n && (/^question$/i.test(String(n.kind || '')) || n.asks || owner.has(n.n)));
+}
+
+/**
  * Why the proof is not offered yet, or '' (2026-11-23, owner: one proof per round). The proof comes after every code
  * change of the round: the builder's own read is recorded for this commit, the checks before the proof passed on this
  * code, and (`notes`) no note of the round that the builder can fix is open. A Question, a note that asks the owner,
@@ -70,8 +80,8 @@ export function proofHold(f, { notes = true } = {}) {
   // a report file only opened the proof). `sanad.mjs status` reads them from the session log.
   if (notes && f.pins.length && !f.notes.known) return "the review's notes could not be read here: fix and answer them first (sanad.mjs status reads them)";
   if (notes && f.pins.length && f.notes.known) {
-    const owner = new Set(askOwner(f.notes.open, f.round, f.stop).map((n) => n.n));
-    const fixable = f.notes.open.filter((n) => n && !/^question$/i.test(String(n.kind || '')) && !n.asks && !owner.has(n.n));
+    const owner = new Set(waitsForOwner(f).map((n) => n.n));
+    const fixable = f.notes.open.filter((n) => n && !owner.has(n.n));
     if (fixable.length) return `${fixable.length} note(s) still to fix and answer (notes.mjs answer): ${fixable.slice(0, 8).map((n) => 'NOTE ' + n.n).join(', ')}`;
   }
   return '';
@@ -182,12 +192,13 @@ export const STEPS = [
       // nothing): the size check saves the size (size.txt and size.json), and every later step carries it.
       { text: `${tool(c, 'sanad.mjs')} size --repo ${p(c.repo)} --notes ${p(c.notes)} --files PLANNED-FILES --names NAMES` },
       { text: 'it runs the size check on the plan and saves its size; the builder types no size. To size up, add --up <size> --fact "<the fact the size check missed>" (the owner sees that line); sizing down needs the owner\'s words: --down <size> --words "<the owner\'s words>"', plain: true },
-      { text: 'the size line; Medium and Big: the PR plan, then wait for the OK', plain: true },
+      // 2026-11-29 (owner, task 1): one stop before code. After the go, a choice with your pick that can be undone is no question.
+      { text: 'the size line, then the plan with the PR plan and any design choice in it: the one stop before code; wait for the go. After it: DECIDED: <choice> — <reason> (notes.mjs decide --kind mine) for a choice with your pick that can be undone', plain: true },
     ] },
   { id: 'design-choice', loop: 'Step 2', lanes: ['big'], when: (f) => f.switches.designChoice,
     done: (f) => f.decisions.some((d) => d.kind === 'design' && String(d.words || '').trim()),
     lines: (c) => [
-      { text: 'ASK: the two designs in six lines (lines of code, new tables, rough hours); the owner picks one', plain: true },
+      { text: 'ASK, inside the plan before the go (one stop): the two designs in six lines (lines of code, new tables, rough hours); the owner picks one', plain: true },
       { text: `${tool(c, 'notes.mjs')} decide --kind design --words OWNER-WORDS --notes ${p(c.notes)}` },
     ] },
   { id: 'tests-fix', loop: 'Step 3, items 1-2', lanes: ALL,
@@ -252,11 +263,11 @@ export const STEPS = [
       ...(f.lane === 'small' ? [{ text: "suggestion, not measured: start the gate's focused evidence runs while the two reviewers read", plain: true }] : []),
     ] },
   { id: 'notes', loop: 'Step 3.5, item 4', lanes: ALL, unknown: (f) => !f.notes.known,
-    done: (f) => f.notes.known && f.notes.open.length === 0,
+    // 2026-11-29 (owner, task 1): done when every open note waits for the owner's words; those are asked once, at the end.
+    done: (f) => f.notes.known && f.notes.open.length === waitsForOwner(f).length,
     lines: (c, f) => [
       { text: `${tool(c, 'notes.mjs')} list --open --repo ${p(c.repo)}` },
-      { text: `${tool(c, 'notes.mjs')} ask --repo ${p(c.repo)}` },
-      { text: 'the note check on the open notes (loop-rare-cases.md), then one fix batch, test first', plain: true },
+      { text: 'the note check on the open notes (loop-rare-cases.md), then one fix batch, test first: every note that can be fixed inside the ticket is fixed, never asked; a Question with your pick: take it (notes.mjs decide --kind mine) and fix', plain: true },
       ...ownerList(f),
     ] },
   { id: 'fix-round', loop: 'Step 3.5, item 6', lanes: ALL,
@@ -296,7 +307,7 @@ export const STEPS = [
     done: (f) => f.pushed === true,
     // The full checks come first, once the proof is done (review: the last round ended with the proof and the suite and
     // never offered them, since no record shows their pass to this printer).
-    lines: (c, f) => [...(f && (noProofStep(f) || f.proof.done) ? [{ text: preReview(c) }] : []), { text: `${tool(c, 'notes.mjs')} verdict --review --repo ${p(c.repo)}` }] },
+    lines: (c, f) => [...(f && (noProofStep(f) || f.proof.done) ? [{ text: preReview(c) }] : []), ...endListLines(c, f), { text: `${tool(c, 'notes.mjs')} verdict --review --repo ${p(c.repo)}` }] },
   { id: 'gate', loop: 'Step 4', lanes: ALL, unknown: (f) => Boolean(f.suite.ci),
     done: (f) => Boolean(f.suite.receipt) || f.pushed === true,
     lines: (c, f) => [{ text: '/gate   (the Definition of Done and the security list, each claim with its output)', plain: true }, ...suiteLines(c, f), { text: `${tool(c, 'notes.mjs')} verdict --gate --repo ${p(c.repo)} --notes ${p(c.notes)} --tests <passed>/<run> --build "pass: <real result>" --attack "pass: <real result>" --security "pass: <real result>" --ran "pass: <real result>"` }, { text: 'Each flag carries the real result of that check; a passed check starts with pass or passed (pass: 0 errors), and any other word is not a pass; without them the line is GATE: INCOMPLETE. The PASS also needs a passing evidence receipt of this tree and a whole pre-review run of this tree, both seen in this session.', plain: true }] },
@@ -325,11 +336,23 @@ export const STEPS = [
     ] },
 ];
 
+// 2026-11-29 (owner, task 1): the notes that wait for the owner are named while the work goes on, and asked only at the
+// end, in one list (endListLines). Nothing is asked in the middle.
 function ownerList(f) {
-  const ask = askOwner(f.notes.open, f.round, f.stop);
-  if (!ask.length) return [];
-  return [{ text: `ASK THE OWNER (round ${f.round}, stop round ${f.stop}): fix now, or a known limit in the PR text`, plain: true },
-    ...ask.map((n) => ({ text: `  NOTE ${n.n}: ${String(n.text || '').slice(0, 160)}`, plain: true }))];
+  const wait = waitsForOwner(f);
+  if (!wait.length) return [];
+  return [{ text: `FOR THE END LIST (asked once, at the end; go on with the rest): ${wait.length} note(s) that need the owner's words`, plain: true },
+    ...wait.map((n) => ({ text: `  NOTE ${n.n}: ${String(n.text || '').slice(0, 160)}`, plain: true }))];
+}
+
+// The one end list: every note that waits for the owner's words, plus the outside lines and the known limits, asked in
+// one message with the recommended answer on each line; the owner answers the whole list in one message.
+function endListLines(c, f) {
+  const wait = f && f.notes && f.notes.known ? waitsForOwner(f) : [];
+  return [
+    ...(wait.length ? [{ text: `${tool(c, 'notes.mjs')} ask --repo ${p(c.repo)} --notes ${p(c.notes)}` }] : []),
+    { text: `ASK THE END LIST, once, in one message: ${wait.length ? `the ${wait.length} note(s) above, ` : ''}each OUTSIDE PR line, each known limit and each separate PR, one line each with your recommended answer; then answer each note with the owner's words (notes.mjs decide, notes.mjs answer --user)`, plain: true },
+  ];
 }
 
 /** One line per owner switch that is on, with where it came from. f.switchHits is read by sanad.mjs. */

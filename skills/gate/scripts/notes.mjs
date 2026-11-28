@@ -20,6 +20,8 @@
 //                         [--for N12,N14] [--question "<what was asked>"] --notes <dir>
 //       One decision record in <notes>/decisions.json (notes-dir.mjs). Kind note asks the scanner first: words the
 //       owner did not type after the report are refused. No guard reads the record.
+//   node notes.mjs decide --kind mine --words "<the choice>" --why "<the reason>" --notes <dir>
+//       The builder's own choice after the owner's go: prints DECIDED: <choice> — <reason>. No owner words, no note.
 //   node notes.mjs verdict --review|--gate           the REVIEW or GATE line with its numbers counted from the
 //       scanner's notes and the lines file. With an open note it prints FAIL and names it.
 // Where the notes come from, on every command: --transcript <file.jsonl>, or --repo <path> (the session of that
@@ -40,7 +42,12 @@ try { store = await import('./notes-dir.mjs'); } catch (error) { storeError = St
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const NOT_CHECKED = 'not checked against the session';
-export const KINDS = ['note', 'design', 'drop-line', 'one-job', 'outside', 'push-now'];
+export const KINDS = ['note', 'design', 'drop-line', 'one-job', 'outside', 'push-now', 'mine'];
+// 2026-11-29 (owner, task 1): after the owner's go, a choice that has the builder's pick and can be undone is no question.
+// The builder saves it as kind mine with its reason. It is never the owner's word and closes no note; the PR text and
+// the final report list it, so the owner can overturn it.
+export const MINE = 'mine';
+export const MINE_SOURCE = 'the builder (not the owner)';
 // The printed steps name the design decision `design-choice` (as the git config key sanad.designChoice): the same kind.
 const KIND_ALIAS = { 'design-choice': 'design' };
 // The same floor as the guards' user line (transcript-scan.js applyOutcome): the owner's words, 8 characters or more.
@@ -377,7 +384,7 @@ export async function gateRecords(o, list) {
   return { tests, lines, review, proof, shapes: t.shapeLine(used) };
 }
 
-const VALUE = ['--repo', '--transcript', '--reports', '--notes', '--fixed', '--what', '--user', '--decision', '--words', '--refuted', '--kind', '--for', '--question', '--untested', '--goals', '--tests', '--build', '--attack', '--security', '--ran'];
+const VALUE = ['--repo', '--transcript', '--reports', '--notes', '--fixed', '--what', '--user', '--decision', '--words', '--refuted', '--kind', '--for', '--question', '--why', '--untested', '--goals', '--tests', '--build', '--attack', '--security', '--ran'];
 const FLAG = ['--open', '--json', '--review', '--gate'];
 const COMMANDS = ['list', 'answer', 'ask', 'decide', 'verdict'];
 function parse(argv) {
@@ -397,6 +404,7 @@ const USAGE = 'Usage: node notes.mjs list [--open] [--json] <source>\n' +
   '       node notes.mjs answer [--fixed N1,G2 --what "<what changed and its test>"] [--user N3 (--decision D1 --notes <dir> | --words "<the owner\'s exact words>")] [--refuted N4] <source>\n' +
   '       node notes.mjs ask [--notes <dir>] <source>\n' +
   '       node notes.mjs decide --kind ' + KINDS.join('|') + ' --words "<the owner\'s exact words>" [--for N1,N2] [--question "<text>"] --notes <dir> [<source>]\n' +
+  '       node notes.mjs decide --kind mine --words "<the choice>" --why "<the reason>" --notes <dir>\n' +
   '       node notes.mjs verdict --review|--gate [--notes <dir>] [--goals <k>] [--untested <n>] [--tests <n>/<n>] <source>\n' +
   '       <source>: --transcript <file.jsonl> | --repo <path> [--reports <file1,file2,...>] | --reports <file1,file2,...> | --notes <dir> alone (the repository of its task.json)\n';
 
@@ -450,14 +458,15 @@ async function runAnswer(o, out, err) {
   if (!o.fixed && !o.user && !o.refuted) throw usage('answer needs --fixed, --user or --refuted');
   if (o.fixed && !o.what) throw usage('--fixed needs --what "<what changed and its test>"');
   if (o.user && [o.decision, o.words].filter((x) => x !== undefined).length !== 1) throw usage('--user needs one of --decision D<n> or --words "<the owner\'s exact words>"');
-  const list = readNotes(o);
   let words = o.words;
   if (o.user && o.decision !== undefined) {
     if (!o.notes) throw usage('--decision needs --notes <dir>, the folder of decisions.json');
     const d = (await readDecisionList(path.resolve(o.notes))).find((x) => x.id.toLowerCase() === String(o.decision).trim().toLowerCase());
     if (!d) throw usage(`no decision ${o.decision} in ${slash(path.resolve(o.notes))}: run decide first`);
+    if (d.kind === MINE) throw usage(`${d.id} is the builder's own choice, not the owner's words: it closes no note`);
     words = d.words;
   }
+  const list = readNotes(o);
   const sel = { fixed: o.fixed ? resolveTargets(o.fixed, list) : [], what: o.what, user: o.user ? resolveTargets(o.user, list) : [], words, refuted: o.refuted ? resolveTargets(o.refuted, list) : [] };
   const twice = [...sel.fixed, ...sel.user, ...sel.refuted].filter((n, i, all) => all.indexOf(n) !== i);
   if (twice.length) throw usage(`NOTE ${twice[0]} has two answers in one run: give each note one answer`);
@@ -544,6 +553,8 @@ async function runDecide(o, out, err) {
   const notesDir = path.resolve(o.notes);
   if (!isDir(notesDir)) throw usage('no such notes folder: ' + notesDir);
   const words = oneLine(o.words || '');
+  if (o.kind === MINE) return decideMine(o, notesDir, words, out);
+  if (o.why !== undefined) throw usage('--why is for --kind mine only');
   if (!words) throw usage('decide needs --words "<the owner\'s exact words>"');
   if (o.kind === 'note' && !o.for) throw usage('--kind note needs --for N<n>[,N<n>]: the notes the words answer');
   let targets = [], checked = false;
@@ -590,6 +601,22 @@ NOTES: no decision written
   if (o.kind === 'one-job') out(`NEXT: node ${script('one-job.mjs')}${o.repo ? ' --repo ' + quote(slash(path.resolve(o.repo))) : ''} --keep "${shell}"\n`);
   if (o.kind === 'drop-line') out(`NEXT: node ${script('lines.mjs')} --drop <T number> --words "${shell}"\n`);
   if (o.kind !== 'note') out(`PR TEXT: Decided by the owner (${id}, ${o.kind}): "${words}"\n`);
+  return 0;
+}
+
+// The builder's own choice (kind mine): the choice and its reason; no owner words, no note numbers.
+async function decideMine(o, notesDir, words, out) {
+  const why = oneLine(o.why || '');
+  if (!words) throw usage('--kind mine needs --words "<the choice>"');
+  if (!why) throw usage('--kind mine needs --why "<the reason>": the owner reads it to judge the choice');
+  if (o.for) throw usage("--kind mine closes no note: a note is closed by a fix, the note check or the owner's words");
+  const store = await decisionStore();
+  const same = (await readDecisionList(notesDir)).find((d) => d.kind === MINE && d.words === words);
+  if (same) { out(`ALREADY DECIDED: ${same.id} (the same choice): no second record\n`); return 0; }
+  const made = store.addDecision(notesDir, { kind: MINE, question: why, why, words, source: MINE_SOURCE, notes: [] });
+  const id = String((made && made.id) || ((await readDecisionList(notesDir)).pop() || {}).id || '');
+  out(`DECIDED: ${words} — ${why}\n`);
+  out(`SAVED: ${id} · the builder's choice; the PR text and the final report list it, so the owner can overturn it\n`);
   return 0;
 }
 

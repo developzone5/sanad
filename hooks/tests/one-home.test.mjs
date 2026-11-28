@@ -50,7 +50,7 @@ function ruleFiles() {
 // test stops.
 export const HOMES = [
   { rule: 'the stop rule', key: /\*\*Stop rule:\*\*/, home: LOOP },
-  { rule: 'the stop rule (what happens to a rare case)', key: /goes to the user in one list: fix now, or a known limit in the PR text/, home: LOOP },
+  { rule: 'the stop rule (what happens to a rare case)', key: /waits for the end list \(item 5\), never asked in the middle/, home: LOOP },
   { rule: 'the suite rule', key: /A slower suite runs once, on the final tree/, home: LOOP },
   { rule: 'the re-check rule', key: /re-checks the changed lines and their callers/, home: LOOP },
   { rule: 'the note answer forms', key: /NOTE <n>: refuted — <the note check's evidence>/, home: LOOP },
