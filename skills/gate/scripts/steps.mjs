@@ -38,29 +38,29 @@ export function stopRound(value) {
   return Number.isInteger(n) && n >= MIN_STOP_ROUND ? n : DEFAULT_STOP_ROUND;
 }
 
-// 2026-11-22 (attack): "author" (authors, authored, authoring, authorship) and "accessible" are no security words;
-// every other auth… word is (AuthMiddleware, authorize, authentication), and so are access, JWT and session tokens.
-const SECURITY = /\b(?:security|auth(?!or(?:s|ed|ing|ship)?\b)\w*|access(?:es|ed)?|permissions?|privileg\w*|roles?|tenants?|inject\w*|xss|csrf|idor|jwts?|secrets?|tokens?|passwords?)\b/i;
 // A note on a ticket line: its [Tn] tag, or the words that name one.
 const TICKET_LINE = /\[T\d+\]|\bticket line\b|\bT\d+\b(?=[\s:,.)])/i;
 /**
- * The notes that go to the owner in one list from the stop round on: every open note of this round except a Blocker,
- * a security note and a note on a ticket line, which still reopen a round. They stay open: only the owner's words
- * close them. (2026-11-22, owner: with the stop round at 2, a re-run still ran 4 rounds, because every note that was
- * not rare opened another one.)
+ * The notes that go to the end list past the stop round: every open note of the latest check except a Blocker, a Bug and
+ * a note on a ticket line, which still open a fix (reopensRound). They stay open: only the owner's words close them.
+ * `checks`: the review checks held so far, the short checks included. (2026-11-22, owner: with the stop round at 2, a
+ * re-run still ran 4 rounds, because every note that was not rare opened another one. 2026-11-29, owner, task 2: past
+ * the stop round only a Blocker or a Bug opens a fix; the notes of the stop round itself are still fixed in the ticket,
+ * as task 1 says, and their fix gets the short check.)
  */
-export function askOwner(notes, round, stop = DEFAULT_STOP_ROUND) {
-  if (!(round >= stop)) return [];
-  return (notes || []).filter((n) => n && n.open !== false && (n.round ?? round) === round && !reopensRound(n));
+export function askOwner(notes, checks, stop = DEFAULT_STOP_ROUND) {
+  if (!(checks > stop)) return [];
+  return (notes || []).filter((n) => n && n.open !== false && (n.round ?? checks) === checks && !reopensRound(n));
 }
 
 /**
  * The open notes that wait for the owner's words, asked once at the end in one list (2026-11-29, owner, task 1): a
- * Question, a note that asks the owner, and from the stop round on the askOwner notes. Every other open note is fixed
+ * Question, a note that asks the owner, and past the stop round the askOwner notes. Every other open note is fixed
  * inside the ticket; "fix now" is never a question.
  */
 export function waitsForOwner(f) {
-  const owner = new Set(askOwner(f.notes.open, f.round, f.stop).map((n) => n.n));
+  const checks = Array.isArray(f.pins) ? f.pins.length : Number(f.round) || 0;
+  const owner = new Set(askOwner(f.notes.open, checks, f.stop).map((n) => n.n));
   return (f.notes.open || []).filter((n) => n && (/^question$/i.test(String(n.kind || '')) || n.asks || owner.has(n.n)));
 }
 
@@ -87,11 +87,16 @@ export function proofHold(f, { notes = true } = {}) {
   return '';
 }
 
-/** A note that still opens a review round past the stop round: a Blocker, a security note or a ticket-line note. */
+/** A note on a ticket line the change does not meet: it counts as a Bug at any round, never an end-list item. */
+export const ticketLineNote = (n) => Boolean(n && (n.ticketLine || TICKET_LINE.test(String(n.text || ''))));
+/**
+ * A note that still opens a fix past the stop round (2026-11-29, owner, task 2): a Blocker or a Bug, and a note that a
+ * ticket line is not met (it counts as a Bug). Every other new note goes to the end list. A security hole is graded
+ * Blocker or Bug by the reviewer; a security word in a Gap no longer opens a fix by itself.
+ */
 export function reopensRound(n) {
   if (!n) return false;
-  const text = String(n.text || '');
-  return /^blocker$/i.test(String(n.kind || '')) || Boolean(n.security) || SECURITY.test(text) || Boolean(n.ticketLine) || TICKET_LINE.test(text);
+  return /^(?:blocker|bug)$/i.test(String(n.kind || '')) || ticketLineNote(n);
 }
 
 // A side's proof line. `since` makes it the fix round's short form (PARTIAL).

@@ -17,9 +17,11 @@ process.env.SANAD_STATE_DIR = path.join(root, 'state');
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
 const id = (c) => c.repeat(40);
 
-test('a security note opens a round past the limit: AuthMiddleware, JWT, authorization; "author" and "accessible" do not', () => {
-  for (const text of ['Bug — AuthMiddleware accepts expired JWTs', 'Gap — the authorization check is skipped', 'Bug — a teacher gets access to another tenant']) assert.equal(reopensRound({ kind: 'Bug', text }), true, text);
-  for (const text of ['Bug — author-name sorting is wrong', 'Bug — the authored-by column is empty', 'Bug — an accessible label is missing']) assert.equal(reopensRound({ kind: 'Bug', text }), false, text);
+// 2026-11-29 (owner, task 2): past the limit the grade decides, not the words: every Bug opens a fix, and a Gap does not,
+// whatever security word it holds (a security hole is graded Blocker or Bug by the reviewer).
+test('past the limit every Bug opens a fix and a Gap does not, whatever security word it holds', () => {
+  for (const text of ['Bug — AuthMiddleware accepts expired JWTs', 'Bug — a teacher gets access to another tenant', 'Bug — author-name sorting is wrong', 'Bug — an accessible label is missing']) assert.equal(reopensRound({ kind: 'Bug', text }), true, text);
+  for (const text of ['Gap — the authorization check is skipped', 'Gap — no test for the JWT expiry']) assert.equal(reopensRound({ kind: 'Gap', text }), false, text);
 });
 
 test('a round written again (the brief made twice) keeps its first note count', () => {
