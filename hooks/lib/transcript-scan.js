@@ -2365,6 +2365,9 @@ function feedLine(st, l) {
         st.reviewerAgents.get(String(blk.input.to)).launch = seq;   // a follow-up review run
         st.reviewerAgents.get(String(blk.input.to)).done = false;
         st.reviewerAgents.get(String(blk.input.to)).at = String(entry.timestamp || '');
+        // 2026-11-29 (owner, task 3 fix b; review notes 8 and 22): a follow-up is a run of its own, with this message's id,
+        // so its finished report is one more run and never a copy of the first run (both share the agent's id).
+        st.reviewerAgents.get(String(blk.input.to)).call = blk.id;
       } else if (blk.name === 'SendMessage' && st.expertAgents.has(String(blk.input.to || ''))) {
         // A follow-up expert run: a new report. The note checker keeps its first launch (the launch order and the edit rule
         // use it); the message number only keys its next reading (2026-11-18, audit 3 repair).
@@ -2422,7 +2425,10 @@ function feedLine(st, l) {
       const at = st.reviewerAt.get(blk.tool_use_id) || '';
       st.reviewerAt.delete(blk.tool_use_id);
       if (id && blk.is_error !== true) {
-        const agent = { launch, at, seat, call: blk.id, done: t.status === 'completed' };
+        // 2026-11-29 (owner, task 3 fix b): the launch's own id. A tool result has no `id`, only `tool_use_id`: with `blk.id`
+        // every run that finished by a hand-back or a task notice lost its id and its seat, so "ready" saw no
+        // first-round run (test 5: "review" NOT DONE after four finished rounds).
+        const agent = { launch, at, seat, call: blk.tool_use_id, done: t.status === 'completed' };
         if (agent.done) { reportSeen(agent, resultText(blk, null), 'hand'); reportSeen(agent, resultText(blk, null), 'notice'); }
         st.reviewerAgents.set(id, agent);
       }
