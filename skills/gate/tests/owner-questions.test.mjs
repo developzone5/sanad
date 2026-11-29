@@ -166,6 +166,20 @@ test('[T1.4][T1.5] a Question waits for the end list; the notes step asks nothin
   assert.match(out, /ASK THE END LIST, once, in one message: the 1 note\(s\) above/);
 });
 
+// Review (2026-11-29, both reviewers): a Bug, a Blocker or a ticket line not met never waits for the owner, even when it
+// asks a question or is graded a Question; it holds the notes step and the proof until it is fixed.
+test('[T2.1] a Bug that asks the owner, or a Question on a ticket line not met, is fixed, never put on the end list', () => {
+  const open = [
+    { n: 1, kind: 'Bug', text: 'the export crashes on a role named Constructor — fix now or a known limit?', asks: true },
+    { n: 2, kind: 'Question', text: '[T2] the role does not follow a live switch: is that wanted?' },
+    { n: 3, kind: 'Blocker', text: 'two saves at once', asks: true },
+    { n: 4, kind: 'Question', text: 'one shared helper for all screens?' },
+  ];
+  const f = facts({ notes: { known: true, all: open, open } });
+  assert.deepEqual(waitsForOwner(f).map((x) => x.n), [4]);
+  assert.match(text(f), /STEP notes/);
+});
+
 test('[T1.4] a fixable note holds the notes step and is never put to the owner', () => {
   const open = [{ n: 4, kind: 'Gap', text: 'the Settings odd-name case has no test' }];
   const f = facts({ round: 1, notes: { known: true, all: open, open } });
@@ -173,6 +187,8 @@ test('[T1.4] a fixable note holds the notes step and is never put to the owner',
   const out = text(f);
   assert.match(out, /STEP notes/);
   assert.match(out, /every note that can be fixed inside the ticket is fixed, never asked/);
+  // Review (Codex, task 1 item 6): the step keeps the cases that still go to the owner at once.
+  assert.match(out, /unless the choice cannot be undone, adds or removes something a user sees that the ticket did not ask for, or you have no pick: then ask the owner at once/);
   assert.doesNotMatch(out, /END LIST|ASK THE OWNER/);
 });
 

@@ -61,7 +61,9 @@ export function askOwner(notes, checks, stop = DEFAULT_STOP_ROUND) {
 export function waitsForOwner(f) {
   const checks = Array.isArray(f.pins) ? f.pins.length : Number(f.round) || 0;
   const owner = new Set(askOwner(f.notes.open, checks, f.stop).map((n) => n.n));
-  return (f.notes.open || []).filter((n) => n && (/^question$/i.test(String(n.kind || '')) || n.asks || owner.has(n.n)));
+  // Review (2026-11-29, both reviewers): a Blocker, a Bug or a ticket line not met never waits for the owner, even when it
+  // asks a question: it is fixed (task 2, "never sent to the end list").
+  return (f.notes.open || []).filter((n) => n && !reopensRound(n) && (/^question$/i.test(String(n.kind || '')) || n.asks || owner.has(n.n)));
 }
 
 /**
@@ -294,7 +296,7 @@ export const STEPS = [
     done: (f) => f.notes.known && f.notes.open.length === waitsForOwner(f).length,
     lines: (c, f) => [
       { text: `${tool(c, 'notes.mjs')} list --open --repo ${p(c.repo)}` },
-      { text: 'the note check on the open notes (loop-rare-cases.md), then one fix batch, test first: every note that can be fixed inside the ticket is fixed, never asked; a Question with your pick: take it (notes.mjs decide --kind mine) and fix', plain: true },
+      { text: 'the note check on the open notes (loop-rare-cases.md), then one fix batch, test first: every note that can be fixed inside the ticket is fixed, never asked; a Question with your pick: take it (notes.mjs decide --kind mine) and fix, unless the choice cannot be undone, adds or removes something a user sees that the ticket did not ask for, or you have no pick: then ask the owner at once', plain: true },
       ...ownerList(f),
     ] },
   { id: 'fix-round', loop: 'Step 3.5, item 6', lanes: ALL,
