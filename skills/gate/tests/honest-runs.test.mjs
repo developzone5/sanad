@@ -85,3 +85,73 @@ test('[T3b] a reviewer run that did not finish does not count: launched only, an
   const rerun = scanOf([...launch('r1', FRESH, 1), notice('r1', 5, 'RECOMMEND: PASS\n\nno findings'), call('s1', 'SendMessage', { to: 'r1', message: 're-check' }, 10), result('s1', 'sent', 10)]).res;
   assert.deepEqual(rerun.reviews.map((r) => r.id), ['r1-call'], 'the re-run has not reported');
 });
+
+// ---- (d) the one shape rule of a credited tool run ----
+
+const shell = (id, command, content, n) => [call(id, 'Bash', { command }, n), result(id, content, n)];
+const tree = '1'.repeat(40);
+const receipt = (over = {}) => 'CHECK_COMPLETED ' + JSON.stringify({ runId: '12345678-1234-1234-1234-123456789abc', cwd: 'C:\\repos\\example', executable: 'dotnet', args: ['test', 'Backend.Tests.csproj'], status: 'passed', nativeExitCode: 0, signal: null, reason: null, source: { toplevel: 'C:\\repos\\example', treeBefore: tree, treeAfter: tree }, ...over });
+const EV = 'node C:/Users/Asus/.claude/skills/gate/scripts/evidence.mjs';
+
+test('[T3d] a run after `NAME=<one word> &&` is credited, as test 5 ran every check', () => {
+  for (const command of [
+    `cd C:/repos/example && N=C:/notes && ${EV} --spec $N/suite.json`,
+    `N=C:/notes && ${EV} --spec $N/suite.json 2>&1 | tail -5`,
+    `cd C:/repos/example && N=C:/notes && SPEC=suite && ${EV} --spec $N/$SPEC.json`,
+  ]) assert.equal(scanOf(shell('e1', command, `tests passed\n${receipt()}`, 1)).res.passingReceipts.length, 1, command);
+});
+
+test('[T3d] every shape the scanner credited before is still credited: nothing is stricter', () => {
+  for (const command of [
+    `${EV} --spec C:/checks/a.json`,
+    `cd C:/repos/example && ${EV} --spec C:/checks/a.json`,
+    `cd /d C:/repos && cd example && ${EV} --spec C:/checks/a.json 2>&1`,
+    `${EV} --spec C:/checks/a.json 2>&1 | tail -20`,
+    `${EV} --spec C:/checks/a.json | tee C:/tmp/log.txt`,
+    `${EV} --spec C:/checks/a.json | grep -E "CHECK_|Tests"`,
+  ]) assert.equal(scanOf(shell('e1', command, `ok\n${receipt()}`, 1)).res.passingReceipts.length, 1, command);
+});
+
+// Review of the first try (note 29): a name that moves a program or a file the run uses is no argument variable.
+test('[T3d] a leading name that moves a program (HOME, PATH, NODE_*, GIT_*, SANAD_*, CLAUDE_*) is not credited', () => {
+  for (const name of ['HOME', 'PATH', 'USERPROFILE', 'PATHEXT', 'APPDATA', 'NODE_OPTIONS', 'NODE_PATH', 'GIT_DIR', 'SANAD_STATE_DIR', 'CLAUDE_CONFIG_DIR', 'home', 'Path']) {
+    const command = `${name}=C:/tmp/x && ${EV} --spec C:/checks/a.json`;
+    assert.equal(scanOf(shell('e1', command, `ok\n${receipt()}`, 1)).res.passingReceipts.length, 0, command);
+  }
+  assert.equal(scan.leadingSegment('HOME=C:/tmp/x'), false);
+  assert.equal(scan.leadingSegment('N=C:/notes'), true);
+  assert.equal(scan.leadingSegment('cd C:/repos'), true);
+});
+
+test('[T3d] no new shape credits a run the scanner did not see: a variable that runs a command, a second command, a cut receipt', () => {
+  for (const command of [
+    `N=$(cat x) && ${EV} --spec $N/suite.json`,
+    `N=a\`whoami\` && ${EV} --spec $N/suite.json`,
+    `N="a b" && ${EV} --spec C:/checks/a.json`,
+    `echo hi && ${EV} --spec C:/checks/a.json`,
+    `N=x && echo hi && ${EV} --spec C:/checks/a.json`,
+    `${EV} --spec C:/checks/a.json && echo done`,
+  ]) assert.equal(scanOf(shell('e1', command, `ok\n${receipt()}`, 1)).res.passingReceipts.length, 0, command);
+  // A display tail that cut the receipt line: the result holds no receipt, so nothing is credited.
+  assert.equal(scanOf(shell('e1', `N=C:/notes && ${EV} --spec $N/a.json | head -3`, 'line 1\nline 2\nline 3', 1)).res.passingReceipts.length, 0);
+  assert.equal(scanOf(shell('e1', `echo '${receipt()}'`, receipt(), 1)).res.passingReceipts.length, 0, 'an echo is no run');
+});
+
+test('[T3d] "ready" and the gate count the scanner\'s shapes as plain, and refuse the same names', () => {
+  const tool = path.join(scripts, 'pre-review.mjs').replace(/\\/g, '/');
+  const plain = (c) => trusted.isToolRun(c, 'pre-review.mjs', { installedDir: scripts });
+  for (const command of [
+    `node ${tool} --repo . --notes C:/n`,
+    `cd C:/repos/example && N=C:/n && node ${tool} --repo . --notes $N 2>&1 | tail -40`,
+    `node ${tool} --repo . --notes C:/n | head -30`,
+    `node ${tool} --repo . --notes C:/n 2>&1 | grep -E "PASS|FAIL|SANAD-RECORD"`,
+    `cd /d C:/repos/example && node ${tool} --repo . --notes C:/n`,
+  ]) assert.equal(plain(command), true, command);
+  for (const command of [`node ${tool} --repo . ; echo x`, `node ${tool} --repo . | node -e "1"`, `node ${tool} --repo . > out.txt`, `HOME=C:/tmp/x && node ${tool} --repo .`, `PATH=C:/tmp && node ${tool}`]) assert.equal(plain(command), false, command);
+  // A call that also ran other commands stays count-only: its record still counts, and the shape line names it.
+  const record = { kind: 'pre-review' };
+  const runs = [{ id: 'a', command: `echo start && node ${tool} --repo .`, output: trusted.recordLine('pre-review', tree, record), at: at(1) }];
+  const found = [];
+  assert.equal(trusted.seenRecord(runs, { toolFile: 'pre-review.mjs', kind: 'pre-review', tree, record, installedDir: scripts, found }), true);
+  assert.match(trusted.shapeLine(found), /1 record line\(s\) came from a call that ran other commands too .*counted only, nothing refused/);
+});

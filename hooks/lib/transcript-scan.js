@@ -1229,7 +1229,7 @@ function proofLaunch(segs, expanded, at) {
   if (checks.length !== 1 || checkRunner(segs[checks[0]]) !== 'red-proof') return null;
   // shown: the result holds the proof's own lines and nothing else. The proof ends the command, only a `cd`
   // stands before it, and its output goes to no file (2026-11-19; see proofRefusedShown).
-  const last = checks[0] === segs.length - 1 && segs.slice(0, checks[0]).every((s) => LEADING_CD.test(String(s)));
+  const last = checks[0] === segs.length - 1 && segs.slice(0, checks[0]).every((s) => leadingSegment(s));
   const toFile = tokenize(segs[checks[0]]).some((w) => !/^\d*>&(?:\d+|-)$/.test(w) && /^(?:&>|\d*>>?|<)/.test(w));
   return { args: proofWords(stripRedirects(verificationWords(expanded[checks[0]])).slice(2)), at: String(at || ''), shown: last && !toFile };
 }
@@ -1321,10 +1321,23 @@ function isEvidenceCommand(segment) {
 // reach the result (a redirect to a file, a tail that cuts it): no receipt line then is no failure, only no credit.
 // Anything else around it (a second command) is not read.
 const LEADING_CD = /^\s*(?:cd|Set-Location|pushd)\s+(?:\/d\s+)?(?:"[^"]+"|'[^']+'|[^\s;&|]+)\s*$/i;
+// 2026-11-29 (owner, task 3 fix d; test 5: `cd <repo> && N=<notes> && node …` was the form of every honest run): a shell
+// variable for the arguments may come first too, `NAME=<one word> &&`. One word: no space, quote, `$(`, backtick, `;`,
+// `&` or `|`. A name that changes which program or file runs is refused (review of the first try, note 29: `HOME=…`
+// moves `~`, `PATH=…` moves node): PATH, PATHEXT, HOME, HOMEDRIVE, HOMEPATH, USERPROFILE, APPDATA, LOCALAPPDATA, and
+// every NODE_, GIT_, SANAD_ or CLAUDE_ name. This adds a shape; it refuses none that was credited before.
+const LEADING_NAME = /^\s*([A-Za-z_][A-Za-z0-9_]*)=[^\s;&|`'"]*\s*$/;
+const MOVES_A_PROGRAM = /^(?:PATH|PATHEXT|HOME|HOMEDRIVE|HOMEPATH|USERPROFILE|APPDATA|LOCALAPPDATA|(?:NODE|GIT|SANAD|CLAUDE)_\w*)$/i;
+function leadingSegment(seg) {
+  const s = String(seg);
+  if (LEADING_CD.test(s)) return true;
+  const m = LEADING_NAME.exec(s);
+  return Boolean(m) && !s.includes('$(') && !MOVES_A_PROGRAM.test(m[1]);
+}
 function evidenceRun(segs) {
   const at = segs.findIndex(isEvidenceCommand);
   if (at === -1 || segs.slice(at + 1).some((s) => !isDisplaySegment(s))) return null;
-  if (segs.slice(0, at).some((s) => !LEADING_CD.test(String(s)))) return null;
+  if (segs.slice(0, at).some((s) => !leadingSegment(s))) return null;
   const toFile = tokenize(segs[at]).some((w) => !/^\d*>&(?:\d+|-)$/.test(w) && /^(?:&>|\d*>>?|<)/.test(w));
   return { decorated: toFile || at < segs.length - 1 };
 }
@@ -2999,4 +3012,7 @@ module.exports = {
   verificationCommand,
   humanWords, reportNotes, claimsReview, openNotesMessage, openNotesAfter, stateFolder, stateAllowed,
   hygieneNote, noteAnswersOnly,
+  // The one shape rule of a tool run (2026-11-29, owner, task 3 fix d): trusted.mjs reads it, so "ready" and the gate
+  // count the same shapes the scanner credits.
+  isDisplaySegment, leadingSegment,
 };
