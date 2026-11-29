@@ -49,7 +49,8 @@ var claimHeld = false; // this stop was held by the claim lock (see claimBlock)
 // Open reviewer notes (2026-11-12, rule 5): notesBlock turns this stop into a block (joined to any other
 // block reason); notesWarn is only a warning (the runaway guard, or an older host's repeated stop).
 var notesBlock = '', notesWarn = '';
-var goOnBlock = ''; // set below, after the scan: only note answers in the final text
+var goOnBlock = ''; // set below, after the scan: only lines sent alone (note answers, verdicts, CHECK RETIRED) in the final text
+var goOnText = ''; // that final text, marked as held in out() only when this rule holds the stop
 function markIdle() {
   // A stop the claim lock did not hold ends its 5-in-a-row count.
   if (!claimHeld) { try { notesBlockCount(() => 0, '#claim'); } catch (e) { /* no count to clear */ } }
@@ -61,8 +62,10 @@ function markIdle() {
 function out(obj) {
   if (notesBlock) obj = obj && obj.decision === 'block' ? { ...obj, reason: obj.reason + '\n\n' + notesBlock } : { decision: 'block', reason: notesBlock };
   else if (notesWarn && !(obj && obj.decision === 'block')) obj = { ...(obj || {}), systemMessage: (obj && obj.systemMessage ? obj.systemMessage + '\n' : '') + notesWarn };
-  // Only note answers in the final text: the stop is held once with the next step (see goOnBlock below).
-  if (goOnBlock && !(obj && obj.decision === 'block')) obj = { decision: 'block', reason: goOnBlock + (obj && obj.systemMessage ? '\n\n' + obj.systemMessage : '') };
+  // Only lines sent alone in the final text: the stop is held once with the next step (see goOnBlock below). The text
+  // is marked as held only here, when no other rule blocks this stop (review round 1, 2026-11-29: a text another rule
+  // held was marked, and the same text after the fix was let through).
+  if (goOnBlock && !(obj && obj.decision === 'block') && goOnHeldNow()) obj = { decision: 'block', reason: goOnBlock + (obj && obj.systemMessage ? '\n\n' + obj.systemMessage : '') };
   if (!obj || obj.decision !== 'block') markIdle();
   process.stdout.write(JSON.stringify(obj)); process.exit(0);
 }
@@ -162,16 +165,34 @@ function goOnFirstTime(text) {
   notesBlockCount((n) => { first = n !== goOnMark(hash); return goOnMark(hash); }, '#goon');
   return first;
 }
+// Called from out(), outside the guarded block above: any error there means no hold (the gate fails open).
+function goOnHeldNow() { try { return goOnFirstTime(goOnText); } catch (e) { return false; } }
 // The count file keeps whole numbers: the text's hash as one (its first 12 hex digits), never 0.
 function goOnMark(hash) { return parseInt(hash.slice(0, 12), 16) || 1; }
+// 2026-11-29 (owner, final 1 task 2; bench 5 problem 20): the same for every line the workflow asks to send alone: a
+// verdict line (`REVIEW:` / `GATE:`, with one plain sentence before it at most) and a CHECK RETIRED line, alone or
+// with note answers (transcript-scan.js linesAloneOnly). The way on names the step each line leaves due.
 try {
   const last = typeof input.last_assistant_message === 'string' ? input.last_assistant_message : null;
-  if (last !== null && typeof scan.noteAnswersOnly === 'function' && scan.noteAnswersOnly(r, last) && goOnFirstTime(last)) {
+  const kinds = last !== null && typeof scan.linesAloneOnly === 'function' ? scan.linesAloneOnly(r, last) : null;
+  if (kinds) {
+    goOnText = last;
     const next = path.join(__dirname, '..', 'skills', 'gate', 'scripts', 'sanad.mjs').replace(/\\/g, '/');
     const repo = String(input.cwd || r.reviewCwd || '').replace(/\\/g, '/');
-    goOnBlock = 'Your last message held only note answers, and the task is not done: do not wait for the user. ' +
-      'Run `node ' + next + ' next' + (repo ? ' --repo "' + repo + '"' : '') + '` and do the step it prints (the re-check after a fix, the verdict, the gate or the ship brief). ' +
-      'If it prints that nothing is due, send the ship brief. (SG-GO-ON)';
+    const nextCommand = '`node ' + next + ' next' + (repo ? ' --repo "' + repo + '"' : '') + '`';
+    if (!kinds.verdicts.length && !kinds.retired) {
+      goOnBlock = 'Your last message held only note answers, and the task is not done: do not wait for the user. ' +
+        'Run ' + nextCommand + ' and do the step it prints (the re-check after a fix, the verdict, the gate or the ship brief). ' +
+        'If it prints that nothing is due, send the ship brief. (SG-GO-ON)';
+    } else {
+      const steps = [];
+      if (kinds.retired) steps.push('run the rerun command your CHECK RETIRED line names, exactly as written, now; it must pass');
+      if (kinds.verdicts.some((v) => !v.pass)) steps.push('a FAIL verdict: fix its cause, check the fix, then say the verdict again');
+      if (kinds.verdicts.some((v) => v.pass && v.word === 'REVIEW') || kinds.notes) steps.push('run ' + nextCommand + ' and do the step it prints (the gate, or the ship brief)');
+      if (kinds.verdicts.some((v) => v.pass && v.word === 'GATE')) steps.push('after GATE: PASS, send the ship brief');
+      goOnBlock = 'Your last message held only lines sent alone (a note answer, a verdict or a CHECK RETIRED line), and the task is not done: do not wait for the user. ' +
+        'Next: ' + steps.join('; then ') + '. (SG-GO-ON)';
+    }
   }
 } catch (e) { goOnBlock = ''; }
 

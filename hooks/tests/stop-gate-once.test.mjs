@@ -144,7 +144,11 @@ test('a failing test after a "no test" block blocks once more, and so does each 
   passed(s.add(question()), { last: 'It maps the rows.' });
   // It passes: verified. The next edit is a new change.
   s.add(shell('npx vitest run', PASS));
-  assert.match(passed(s, { last: 'GATE: PASS' }).text, /completed successfully/);
+  // 2026-11-29 (final 1 task 2, review hole 1): the claim lock held the earlier `GATE: PASS`; now verified, the same
+  // line alone is sent on once to the ship brief (SG-GO-ON), with the gate's own note kept.
+  const verified = blocked(s, { last: 'GATE: PASS' }, 'a verdict alone, verified now, is sent on to the ship brief');
+  assert.match(verified.text, /completed successfully/);
+  assert.match(verified.text, /send the ship brief\. \(SG-GO-ON\)/);
   assert.match(blocked(s.add(edit('src/App.ts')), { last: 'One more change.' }).text, /\(SG-UNVERIFIED\)$/);
 });
 test('a check whose result was never collected blocks once, then warns', () => {
