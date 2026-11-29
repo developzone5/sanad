@@ -200,6 +200,25 @@ test('a line with no stop joins the next one only when that line starts with a s
   assert.deepEqual(ticketLines('Members window\nshows 50 rows\nلا يظهر الدور\nبالعربية\n'), ['Members window shows 50 rows', 'لا يظهر الدور', 'بالعربية']);
 });
 
+// A wrap is known by the line's length, not by its first letter, so a sentence wrapped in Arabic (no small letters)
+// is one line. A short line with no stop still stands alone.
+test('a long line with no stop joins the next one, in Arabic too; a short one does not', () => {
+  const arabic = 'يجب أن تعرض نافذة أعضاء الشعبة جميع الطلاب في الشعبة وليس أول خمسين طالبا فقط كما هو\n'
+    + 'الحال الآن في صفحة المدير.\nالعنوان قصير\nسطر آخر.\n';
+  assert.deepEqual(ticketLines(arabic), [
+    'يجب أن تعرض نافذة أعضاء الشعبة جميع الطلاب في الشعبة وليس أول خمسين طالبا فقط كما هو الحال الآن في صفحة المدير.',
+    'العنوان قصير', 'سطر آخر.']);
+  const english = 'The members window must list every student of the section, not only the first fifty, the same as\n'
+    + 'Section page does.\n';
+  assert.deepEqual(ticketLines(english), ['The members window must list every student of the section, not only the first fifty, the same as Section page does.']);
+});
+
+// "group A." after a small word is the end of a sentence; "John F. Kennedy" keeps its initial.
+test('a one-letter word after a small word ends the sentence; an initial after a name does not', () => {
+  assert.deepEqual(ticketLines('Support group A. Show its members.\n'), ['Support group A.', 'Show its members.']);
+  assert.deepEqual(ticketLines('Ask John F. Kennedy to sign.\n'), ['Ask John F. Kennedy to sign.']);
+});
+
 test('a line that ends a sentence with a one-letter word or etc. still ends the line', () => {
   assert.deepEqual(ticketLines('The student finishes Part A.\nThe timer of Part B must start at once.\nList the roles, names, etc.\nThe page must sort them by name.\n'),
     ['The student finishes Part A.', 'The timer of Part B must start at once.', 'List the roles, names, etc.', 'The page must sort them by name.']);

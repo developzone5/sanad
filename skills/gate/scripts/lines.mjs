@@ -42,8 +42,15 @@ const MIN_WORDS = 8;
 // break inside a paragraph is no longer a new line: the paragraph is read as sentences. A heading, a bullet or a numbered
 // item, a blank line, a table row and a fenced code line still end a line; a sentence ends at . ! ? … or ؟ (closing quotes
 // and brackets kept with it) before a space and a capital letter, a digit, an opening quote or a letter with no case
-// (Arabic). After a short abbreviation (e.g., i.e., etc., vs., Dr.) or a one-letter initial it does not end.
-const ABBREVIATION = /(?:^|[\s(])(?:e\.g|i\.e|etc|vs|cf|approx|Mr|Mrs|Ms|Dr|St|No|[A-Za-z])\.$/i;
+// (Arabic). After a short abbreviation (e.g., i.e., etc., vs., Dr.) or a one-letter initial it does not end. A one-letter
+// word is an initial only at the start, after a capitalized word or after another initial ("John F. Kennedy", "J. R.");
+// after a small word ("group A. Show") it ends the sentence.
+const ABBREVIATION = /(?:^|[\s(])(?:e\.g|i\.e|etc|vs|cf|approx|Mr|Mrs|Ms|Dr|St|No)\.$/i;
+function endsWithInitial(head) {
+  if (!/(?:^|[\s(])[A-Za-z]\.$/.test(head)) return false;
+  const before = head.replace(/[A-Za-z]\.$/, '').trimEnd().split(/[\s(]+/).pop() || '';
+  return !before || /^\p{Lu}/u.test(before) || /^[A-Za-z]\.$/.test(before);
+}
 export function sentencesOf(paragraph) {
   const text = String(paragraph).replace(/\s+/g, ' ').trim();
   const out = [];
@@ -51,7 +58,7 @@ export function sentencesOf(paragraph) {
   for (const m of text.matchAll(/[.!?…؟]+["'”’»)\]]*(?= (?=[\p{Lu}\p{Lo}\p{N}"'“‘«(\[]))/gu)) {
     const end = m.index + m[0].length;
     // A numbered item's own number (`1. Press Next`) is no sentence.
-    if (ABBREVIATION.test(text.slice(from, m.index + 1)) || /^\d+\.$/.test(text.slice(from, m.index + 1).trim())) continue;
+    if (ABBREVIATION.test(text.slice(from, m.index + 1)) || endsWithInitial(text.slice(from, m.index + 1)) || /^\d+\.$/.test(text.slice(from, m.index + 1).trim())) continue;
     // Inside an open double quote (a quoted message of two sentences) the sentence goes on.
     if ((text.slice(from, end).match(/["“”]/g) || []).length % 2) continue;
     out.push(text.slice(from, end).trim());
@@ -64,16 +71,23 @@ export function ticketLines(text) {
   const out = [];
   let para = [];
   const flush = () => { if (para.length) out.push(...sentencesOf(para.join(' '))); para = []; };
-  for (const raw of String(text).split(/\r?\n/)) {
-    const l = raw.trim();
+  const rows = String(text).split(/\r?\n/).map((raw) => raw.trim());
+  const size = (l) => [...l].length;
+  // The wrap width: the longest line of prose (not a heading, a table row or a code fence).
+  const width = Math.max(0, ...rows.filter((l) => l && !/^(?:#{1,6}\s|\||```|~~~)/.test(l)).map(size));
+  let last = '';
+  for (const l of rows) {
     if (!l) { flush(); continue; }
     if (/^#{1,6}\s+/.test(l)) { flush(); out.push(l.replace(/^#{1,6}\s+/, '').trim()); continue; }
     if (/^(?:\||```|~~~)/.test(l)) { flush(); out.push(l); continue; }
+    // A line with no stop goes on the one before it when it starts with a small letter, or when the line before was
+    // wrapped: at least 50 characters and at least 80% of the wrap width. Arabic has no small letters, so the length
+    // is its sign. A short title ("Fix the title") still stands alone.
+    const wrapped = size(last) >= 50 && size(last) >= 0.8 * width;
     if (/^(?:[-*•]|\d+[.)])\s+/.test(l)) { flush(); para.push(l.replace(/^[-*•]\s+/, '').trim()); }
-    // Install suite (2026-11-25): a title with no stop ("Fix the title") joined the next line. A line goes on the one
-    // before it only when it starts with a small letter, as a wrapped sentence does; anything else starts a new line.
-    else if (para.length && /^\p{Ll}/u.test(l)) para.push(l);
+    else if (para.length && (/^\p{Ll}/u.test(l) || wrapped)) para.push(l);
     else { flush(); para.push(l); }
+    last = l;
     // Review (2026-11-25): a line that ends with . ! ? … or ؟ (closing quotes and brackets after it) ends its sentence,
     // whatever word stands before it ("Part A.", "etc."): only a line broken mid-sentence joins the next one.
     if (/[.!?…؟]["'”’»)\]]*$/.test(l)) flush();

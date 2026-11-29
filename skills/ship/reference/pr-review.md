@@ -1,7 +1,5 @@
 # Reviewing a PR
 
-Moved from the global CLAUDE.md (2026-09-28); this file is the single source.
-
 When handed a PR to review, the human's job is to approve and merge — so end in a decision they can act on, as short points: what it does, what to fix, why. Run the review itself as [full-pr-review.md](../../sanad/reference/full-pr-review.md): one session per PR, both engines, every finding confirmed in the code.
 
 - **Lead with the verdict** — "Merge it" / "Don't merge — fix X first." One line, up top.
@@ -13,11 +11,11 @@ When handed a PR to review, the human's job is to approve and merge — so end i
 - **State what you did NOT verify** (e.g. "didn't compile locally, relying on green CI").
 - Offer the next action (approve now, or open a follow-up) — don't do it unasked, and never perform the merge yourself (see Push only to the integration branch).
 
-## Walking the user through the findings (user choice 2026-09-30)
+## Walking the user through the findings
 
 The user reviews to understand every problem well enough to discuss it with the PR's authors, and posts the comments themselves.
 
-- **One problem per message**, in the same fixed layout (user rule 2026-10-01): `## 🔴|🟡|🔵 Problem N — title` (🔴 Blocker, 🟡 Bug, 🔵 Question) · **What happens** (2–3 bullets, ≤ ~20 words each, plain words — no method/class names) · **Where** (file + line + that line's code, a line that is inside the PR diff; if the real cause is outside the diff, say so and anchor on the nearest changed line) · **Proof** (the real result in one line, or "code only") · **See it** (numbered steps, only when the user should run it) · **Comment** (code block, same plain words). Wait for the user's result before the next problem. No multi-problem checklists.
+- **One problem per message**, in the same fixed layout: `## 🔴|🟡|🔵 Problem N — title` (🔴 Blocker, 🟡 Bug, 🔵 Question) · **What happens** (2–3 bullets, ≤ ~20 words each, plain words — no method/class names) · **Where** (file + line + that line's code, a line that is inside the PR diff; if the real cause is outside the diff, say so and anchor on the nearest changed line) · **Proof** (the real result in one line, or "code only") · **See it** (numbered steps, only when the user should run it) · **Comment** (code block, same plain words). Wait for the user's result before the next problem. No multi-problem checklists.
 - **Run every repro step yourself before giving it** (browser-console snippet, API call, SQL, UI path). Quote the real result you got. Never write "Reproduced locally" or "Tested" in a comment until that check actually ran; a claim from a helper agent is a lead until you confirm it in the source or live. If a step needs data or an account you don't have, say "code only" and why.
 - **Comment template — same words every time, no `**` bold, plain English a teammate reads in 10 seconds:**
 
@@ -32,12 +30,12 @@ The user reviews to understand every problem well enough to discuss it with the 
   Blocker = must fix before merge; Bug = wrong behavior, should fix; Question = the author must decide. Pre-existing issues not introduced by the PR get no comment unless the PR newly exposes them to more users, and then only a Question.
 - **Submit** as one GitHub review ("Start a review" per comment, then "Finish your review" → Request changes when any Blocker exists) with a short summary: blockers numbered, counts of bugs/gaps/questions, one design suggestion if any. Posting stays the user's action unless they ask you to post.
 
-## A teammate reviewed our PR (user rule 2026-11-05)
+## A teammate reviewed our PR
 
 When a teammate leaves comments on the user's own PR, answer every comment with evidence, not with a first impression.
 
 1. **Collect everything:** the review bodies, the inline comments and the PR comments (`gh pr view <n> --json reviews`, `gh api repos/<owner>/<repo>/pulls/<n>/comments`, `.../issues/<n>/comments`), plus the PR state, CI and whether it still merges.
-2. **Check each comment in the code and the ticket**, at the PR head: open the lines, trace the case it names, and quote the ticket when it decides the rule. A comment that names a reader, a screen or a field gets a reader-by-reader search, API fields and DTO projections included, never only the frontend callers. (Example: a "no page reads them" reply was wrong; the API still returned the old flag.)
+2. **Check each comment in the code and the ticket**, at the PR head: open the lines, trace the case it names, and quote the ticket when it decides the rule. A comment that names a reader, a screen or a field gets a reader-by-reader search, API fields and DTO projections included, never only the frontend callers.
 3. **Report to the user, one line per comment:** correct / partly / not correct, with the reason, before any fix. Wait for the user's yes.
 4. **Fix on yes:** prove each real bug red before green, fix it on every path its places list names, and add the fixes as new commits on the same PR; squash only when the user asks.
 5. **Re-check** the changed lines (whole-diff reviewer) and run the fresh-eyes review on the whole PR, then the full suite once, with no edits while it runs.

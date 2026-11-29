@@ -1,12 +1,11 @@
 <!-- Author: Eng. Mohammed Almutairi - Developzone.net -->
-<!-- Backend scaling rules — moved out of ~/.claude/CLAUDE.md (2026-09-10) so they load
-     only when a change touches DB writes, migrations, transactions, workers, or exports.
+<!-- Loads only when a change touches DB writes, migrations, transactions, workers, or exports.
      Loaded by: /sanad Step 3 (implement), /gate (DB proofs), and handed to the
      braintrust's Database optimizer in the evidence pack. CLAUDE.md keeps the headlines. -->
 
 # Backend scaling — concurrency, queries, transactions, migrations, workers
 
-Tuned for **.NET / EF Core / MySQL / Docker (multi-instance)**; map the API names to your stack. These are rules, not suggestions — every one of them has a production failure behind it.
+Tuned for **.NET / EF Core / MySQL / Docker (multi-instance)**; map the API names to your stack. These are rules, not suggestions.
 
 ## Concurrency & retry safety (multi-instance)
 
