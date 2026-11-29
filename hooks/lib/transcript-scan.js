@@ -1982,6 +1982,47 @@ function noteAnswersOnly(r, text) {
   const open = new Set(openNotesAfter(r, text).map((n) => n.n));
   return named.every((n) => notes.some((x) => x.n === n) && !open.has(n));
 }
+// The final text holds only lines the workflow asks to send alone (2026-11-29, owner, final 1 task 2; bench 5 problem
+// 20: a CHECK RETIRED line alone ended the turn and the owner waited 3.7 minutes). Each line that is not blank is an
+// accepted note answer (as noteAnswersOnly), a verdict line (`REVIEW:` or `GATE:` with PASS or FAIL), a CHECK RETIRED
+// line with its JSON, or one plain sentence right before a verdict line (the sentence the owner reads before it). A
+// question, a code block, a push command or any other line makes it no such text. Gives null, or the kinds found:
+// { notes, verdicts: [{ word: 'REVIEW' | 'GATE', pass }], retired }.
+const VERDICT_ALONE = /^(REVIEW|GATE):[ \t]*(PASS|FAIL)\b[^\n]*$/;
+const RETIRED_ALONE = /^CHECK RETIRED:[ \t]*(\{.*\})[ \t]*$/;
+// Review round 1 (2026-11-29): a line with a question mark, or a line that asks the owner to decide, makes it no such
+// text (the builder waits for the owner); a note answer's own line is exempt, since it may quote the owner's words. Nor
+// is any text while an open note is the owner's to close (a Question, or a note that asks the owner).
+function linesAloneOnly(r, text) {
+  const rows = String(text || '').replace(/\r/g, '').split('\n').filter((l) => l.trim());
+  if (!rows.length || rows.some((l) => !OUTCOME_ONE.test(l) && (l.includes('?') || ASKS_USER.test(l)))) return null;
+  if (openNotesAfter(r, text).some((n) => n.kind === 'Question' || n.asks)) return null;
+  const kinds = { notes: false, verdicts: [], retired: false };
+  const named = [];
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    const note = OUTCOME_ONE.exec(row);
+    if (note) { kinds.notes = true; named.push(Number(note[1])); continue; }
+    const verdict = VERDICT_ALONE.exec(row.trim());
+    if (verdict) { kinds.verdicts.push({ word: verdict[1], pass: verdict[2] === 'PASS' }); continue; }
+    const retired = RETIRED_ALONE.exec(row.trim());
+    if (retired) {
+      try { const j = JSON.parse(retired[1]); if (!j || typeof j !== 'object' || Array.isArray(j)) return null; } catch (e) { return null; }
+      kinds.retired = true; continue;
+    }
+    const next = rows[i + 1];
+    const sentence = row.trim().length <= 300 && !/[?`]/.test(row) && !PUSH_COMMAND.test(row) && !FENCE_LINE.test(row);
+    if (sentence && next !== undefined && VERDICT_ALONE.test(next.trim())) continue;
+    return null;
+  }
+  if (!kinds.notes && !kinds.verdicts.length && !kinds.retired) return null;
+  if (named.length) {
+    const notes = r && Array.isArray(r.reviewNotes) ? r.reviewNotes : [];
+    const open = new Set(openNotesAfter(r, text).map((n) => n.n));
+    if (!named.every((n) => notes.some((x) => x.n === n) && !open.has(n))) return null;
+  }
+  return kinds;
+}
 const FIXED_NEEDS_CHANGE ='a fixed line needs a code change and a passing test after the note; a note that needs no change, or a text-only fix (a doc, a locale or a config file), is refuted by the note check or closed by the words the user typed';
 const REFUTE_NEEDS_CHECK = 'only a note the note check refuted can be closed as refuted (a Blocker or a Question: never)';
 const REFUTE_QUESTION = 'a Question is closed only by the words the user typed: the note check gives its view to the user, it never closes a Question (nor a note that asks the user to decide)';
@@ -3022,7 +3063,7 @@ module.exports = {
   scanTranscript,
   verificationCommand,
   humanWords, reportNotes, claimsReview, openNotesMessage, openNotesAfter, stateFolder, stateAllowed,
-  hygieneNote, noteAnswersOnly,
+  hygieneNote, noteAnswersOnly, linesAloneOnly,
   // The one shape rule of a tool run (2026-11-29, owner, task 3 fix d): trusted.mjs reads it, so "ready" and the gate
   // count the same shapes the scanner credits.
   isDisplaySegment, leadingSegment,
