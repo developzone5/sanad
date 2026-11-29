@@ -195,9 +195,11 @@ test('each finished reviewer run is named with its start and end, once; a run st
       done('agentdesigner', 3),
       done('agentfresh1', 5),
     ];
-    assert.deepEqual(scanOf('one', entries).reviews, [{ launchAt: at(1), doneAt: at(5) }], 'the designer is no review; the second reviewer still reads');
+    // 2026-11-29 (owner, task 3 fix b): a run finished by a notice keeps its launch id and its seat, as a run that finished
+    // in its own result does (before, `blk.id` of a tool result was undefined and both were lost).
+    assert.deepEqual(scanOf('one', entries).reviews, [{ launchAt: at(1), doneAt: at(5), id: 'r1', seat: 'fresh eyes' }], 'the designer is no review; the second reviewer still reads');
     entries.push(done('agentwhole2', 6), done('agentfresh1', 7));
-    assert.deepEqual(scanOf('two', entries).reviews, [{ launchAt: at(1), doneAt: at(5) }, { launchAt: at(2), doneAt: at(6) }], 'a second notice of one run adds nothing');
+    assert.deepEqual(scanOf('two', entries).reviews, [{ launchAt: at(1), doneAt: at(5), id: 'r1', seat: 'fresh eyes' }, { launchAt: at(2), doneAt: at(6), id: 'r2', seat: 'whole diff' }], 'a second notice of one run adds nothing');
     assert.deepEqual(scanOf('none', [launch('r1', 1, 'You are the independent reviewer')]).reviews, []);
   } finally { fs.rmSync(scratch, { recursive: true, force: true }); }
 });

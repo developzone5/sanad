@@ -71,7 +71,7 @@ DB writes, migrations, transactions, workers or exports → [backend-scaling.md]
 5. **Proof (rule 3).**
    `node <gate>/red-proof.mjs --repo <repo> --old <base> --files <fix files> --breaks <notes>/breaks.json --then-green --log <notes>/proof.log -- <test command for the changed test files>`
    The server proof and the page proof may start together. Never show a red run by hand.
-6. **Suite (rule 4).** While fixing, run only the touched test files. A slower suite runs once, on the final tree, with no edit while it runs. Checks run through the evidence helper (`/gate`), plainly, never in a pipe or straight over ssh.
+6. **Suite (rule 4).** While fixing, run only the touched test files. A slower suite runs once, on the final tree, with no edit while it runs. Checks run through the evidence helper (`/gate`), never straight over ssh, its last line shown.
 7. **Browser check (rule 6).** `bash ~/.claude/scripts/remote/remote-web.sh start`, quote its `READY` line; the rest: Browser check in [loop-rare-cases.md](loop-rare-cases.md).
 
 Exit: `▸ built: <n> files changed, <n> tests pass, checks clean`.

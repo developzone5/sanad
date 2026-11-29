@@ -484,11 +484,15 @@ test('verdict --gate: a failed mark never gives PASS; an unclear one is INCOMPLE
   const g = (ev) => run(['verdict', '--gate', '--notes', notes, '--transcript', done, '--tests', '5/5', ...ev]);
   const base = { '--build': 'pass: dotnet build 0 errors', '--attack': 'pass', '--security': 'pass', '--ran': 'passed' };
   const args = (over) => Object.entries({ ...base, ...over }).flat();
-  const failedBuild = g(args({ '--build': 'build failed with 3 errors' }));
+  // 2026-11-29 (owner, task 3 fix a): the first word decides; a value that does not start with pass or passed is never a pass.
+  const failedBuild = g(args({ '--build': 'failed with 3 errors' }));
   assert.equal(failedBuild.status, 1);
-  assert.equal(failedBuild.stdout.split('\n')[0], 'GATE: FAIL — build ✗ ("build failed with 3 errors")');
+  assert.equal(failedBuild.stdout.split('\n')[0], 'GATE: FAIL — build ✗ ("failed with 3 errors")');
   assert.doesNotMatch(failedBuild.stdout, /PASS/);
-  assert.match(g(args({ '--attack': 'did not pass' })).stdout, /^GATE: FAIL — attack tests ✗ \("did not pass"\)$/m);
+  assert.match(g(args({ '--attack': 'not run yet' })).stdout, /^GATE: FAIL — attack tests ✗ \("not run yet"\)$/m);
+  const notFirst = g(args({ '--attack': 'did not pass' }));
+  assert.equal(notFirst.status, 1);
+  assert.match(notFirst.stdout, /^GATE: INCOMPLETE .*--attack "did not pass" is not a pass word/m);
   const unclear = g(args({ '--security': 'looked at it' }));
   assert.equal(unclear.status, 1);
   assert.match(unclear.stdout, /^GATE: INCOMPLETE .*--security "looked at it" is not a pass word/);
@@ -541,12 +545,48 @@ test('decide --kind design is refused when the session log cannot be read', { sk
   assert.equal(fs.existsSync(path.join(notes, 'decisions.json')), false);
 });
 
-test('markResult: only pass or passed, alone or with detail after a colon or a dash, is a pass; a negation is a fail; the rest is unclear', async () => {
+// 2026-11-29 (owner, task 3 fix a): the first word decides, pass or passed; the detail after it is never read.
+test('[T3a] markResult: the first word decides; pass or passed is a pass whatever follows; a fail word first is a fail; the rest is unclear', async () => {
   const { markResult } = await import('../scripts/notes.mjs');
-  for (const ok of ['pass', 'Passed', 'pass — 0 warnings', 'pass: 215 tests', 'passed - 0 errors', 'PASS.']) assert.equal(markResult(ok), 'pass', ok);
-  for (const bad of ['not successful', 'unsuccessful', 'did not pass', 'not ok', "didn't pass", 'never green', '3 errors', 'failed', '✗', 'pass (vite build not run)']) assert.equal(markResult(bad), 'fail', bad);
-  // 2026-11-28 (owner, batch b task 1): the old pass words are unclear now.
-  for (const other of ['ran the endpoint', '', 'looks fine', 'success and then more words', 'ok', 'green', 'clean', 'success', '✓', '✔', '0 errors', '0 failed', 'no errors', 'ok: 215 tests', 'passing', 'pass, 3 tests', 'bypass']) assert.equal(markResult(other), 'unclear', other);
+  for (const ok of ['pass', 'Passed', 'pass — 0 warnings', 'pass: 215 tests', 'passed - 0 errors', 'PASS.', 'pass, 3 tests',
+    // test 5's own values: words like "fails" and "no" inside a passing value are detail, never read.
+    'pass: pre-review lint 13 files and types clean, no type errors', 'pass: 0 failures; the test that fails on the old code is red there', 'passed (no new warnings)']) assert.equal(markResult(ok), 'pass', ok);
+  for (const bad of ['not successful', 'not ok', 'never green', 'failed', 'fail: 2 tests', 'Fails on login', 'no', 'error in the build', 'blocked by the proxy']) assert.equal(markResult(bad), 'fail', bad);
+  for (const other of ['ran the endpoint', '', 'looks fine', 'success and then more words', 'ok', 'green', 'clean', 'success', '✓', '✔', '0 errors', '0 failed', 'ok: 215 tests', 'passing', 'bypass', 'did not pass', '3 errors', '✗', '✗ pass', '- pass']) assert.equal(markResult(other), 'unclear', other);
+});
+
+// Review of the first try (notes 7 and 28): a letter or sign glued to the word that is not one mark makes no pass word.
+test('[T3a] markResult: a first word glued to more text is no pass word: pass_count=0, pass/fail, pass-fail, passed_not', async () => {
+  const { markResult } = await import('../scripts/notes.mjs');
+  for (const v of ['pass_count=0', 'pass/fail not run yet', 'pass-fail: unknown', 'passed_not', 'pass/skip', 'pass_partial', 'passes', 'passing', 'pass=0']) assert.notEqual(markResult(v), 'pass', v);
+  for (const v of ['pass:', 'pass.', 'pass,', 'pass;', 'pass!', 'pass -', 'passed—', 'pass–']) assert.equal(markResult(v), 'pass', v);
+});
+
+// Owner, note 54 and 2026-11-29: a word ends at a space, or at one of : . , ; ! or a long dash (— or –). A plain "-"
+// joined to letters is part of the word. One test for each value the owner named.
+for (const v of ['pass-fail', 'pass-fail: unknown', 'passed_not']) {
+  test(`[T3a] markResult: "${v}" is no pass (a plain hyphen or an underscore is part of the word)`, async () => {
+    const { markResult } = await import('../scripts/notes.mjs');
+    assert.notEqual(markResult(v), 'pass');
+  });
+}
+for (const v of ['pass:0 errors', 'passed:215/215', 'pass—0 warnings']) {
+  test(`[T3a] markResult: "${v}" is a pass (a mark ends the word, with or without a space after it)`, async () => {
+    const { markResult } = await import('../scripts/notes.mjs');
+    assert.equal(markResult(v), 'pass');
+  });
+}
+
+test('[T3a] markResult: a mark glued to the next word still ends the first word; a long dash is a mark, a plain hyphen is not', async () => {
+  const { markResult } = await import('../scripts/notes.mjs');
+  for (const v of ['pass:0 errors', 'passed:215/215', 'pass—0 warnings', 'pass–0 warnings', 'pass,3 tests', 'passed.']) assert.equal(markResult(v), 'pass', v);
+  for (const v of ['pass::', 'pass_count=0', 'pass-0 errors', 'passed-ok']) assert.notEqual(markResult(v), 'pass', v);
+});
+
+// Review (Codex): one ending mark only, as the rule says.
+test('[T3a] markResult: two ending marks are no pass word: pass::, pass.., passed!!', async () => {
+  const { markResult } = await import('../scripts/notes.mjs');
+  for (const v of ['pass::', 'pass..', 'pass:;', 'passed!!', 'pass:: 0 errors', 'pass—–']) assert.notEqual(markResult(v), 'pass', v);
 });
 
 test('isRare: a grouped or bare ticket or check tag is never rare', async () => {

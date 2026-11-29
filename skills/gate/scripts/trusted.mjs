@@ -74,14 +74,18 @@ export function sessionRuns(file, scan = loadScanner()) {
 // and "ready" print one line, "N record lines came from a call that ran other commands too", with the shapes (test 4:
 // 47 of 54 real runs were in such calls). The later design checks each record line against the tool's own saved receipt,
 // so the shape of the call stops mattering. The plain shapes, which the count leaves out:
-//   [cd <one folder> &&] [NAME=<one word> && ...] node <the installed tool> <arguments> [2>&1] [| tail -<n>]
-// - `cd <one folder> &&` and `NAME=<one word> &&` (a shell variable for the arguments) may come first, any number of
-//   times. `NAME=value node …` (a variable handed to the tool) is refused.
+//   [cd <one folder> &&] [NAME=<one word> && ...] node <the installed tool> <arguments> [2>&1] [| <display> ...]
+// - `cd <one folder> &&` (also `cd /d`, Set-Location, pushd) and `NAME=<one word> &&` (a shell variable for the
+//   arguments; never a name that moves a program, as HOME or PATH) may come first, any number of times. `NAME=value
+//   node …` (a variable handed to the tool) is refused.
+// - 2026-11-29 (owner, task 3 fix d): one shape rule with the scanner, today's widest rule plus NAME=<word>. After the
+//   tool, the display tails the scanner credits. A record line a display tail cut off is not in the output, so its run
+//   is not seen, as the scanner does; the refusal names the plain command to run. This only counts shapes.
 // - The program is node; the tool's path, after `~` and the cd folder are applied, must be the installed tool itself
 //   (this folder's file, by its real path). A copy of the tool in another folder never counts. A path made of a variable
 //   is refused.
-// - After it only `2>&1` and `| tail -<n>` (tail only ever cuts lines). Any other pipe, `;`, `||`, a lone `&`, `>`, `<`,
-//   `$(…)`, a backtick, a comment or a second line is refused. Inside double quotes `$(…)` and backticks run: refused.
+// - After it only `2>&1` and the display tails. `;`, `||`, a lone `&`, `>`, `<`, `$(…)`, a backtick, a comment or a
+//   second line is not plain. Inside double quotes `$(…)` and backticks run: not plain. Not plain is counted, never refused.
 const OP_BAD = 'bad';
 function shellTokens(text) {
   const out = [];
@@ -124,22 +128,36 @@ export function isToolRun(command, toolFile, { installedDir = here } = {}) {
   if (!tokens || !tokens.length) return false;
   const parts = [[]];
   for (const tk of tokens) { if (tk.t === 'op' && tk.v === '&&') parts.push([]); else parts[parts.length - 1].push(tk); }
+  const scan = loadScanner();
   let cwd = process.cwd();
   for (const p of parts.slice(0, -1)) {
-    if (p.length === 2 && p.every((x) => x.t === 'word') && p[0].v === 'cd' && !p[1].v.includes('$')) {
-      const d = p[1].v.replace(/^~(?=\/|$)/, homeDir());
-      cwd = path.resolve(cwd, norm(d));
+    // 2026-11-29 (owner, task 3 fix d): the scanner's leading folder forms too (`cd /d X`, Set-Location, pushd).
+    const words = p.every((x) => x.t === 'word') ? p.map((x) => x.v) : null;
+    const dir = words && /^(?:cd|set-location|pushd)$/i.test(words[0] || '') ? (words.length === 2 ? words[1] : words.length === 3 && /^\/d$/i.test(words[1]) ? words[2] : null) : null;
+    if (typeof dir === 'string' && !dir.includes('$')) {
+      cwd = path.resolve(cwd, norm(dir.replace(/^~(?=\/|$)/, homeDir())));
       continue;
     }
-    if (p.length === 1 && p[0].t === 'word' && /^[A-Za-z_][A-Za-z0-9_]*=[^=]*$/.test(p[0].v) && !p[0].v.includes('$(')) continue;
+    // A variable for the arguments, by the scanner's own rule (it refuses a name that moves a program, as HOME or PATH).
+    if (p.length === 1 && p[0].t === 'word' && /^[A-Za-z_][A-Za-z0-9_]*=[^=]*$/.test(p[0].v) && !p[0].v.includes('$(')
+      && (!scan || typeof scan.leadingSegment !== 'function' || scan.leadingSegment(p[0].v))) continue;
     return false;
   }
   const last = parts[parts.length - 1];
   const pipe = last.findIndex((x) => x.t === 'op' && x.v === '|');
   const core = pipe < 0 ? last : last.slice(0, pipe);
   if (pipe >= 0) {
-    const tail = last.slice(pipe + 1);
-    if (!(tail.length === 2 && tail[0].t === 'word' && tail[0].v === 'tail' && tail[1].t === 'word' && /^-\d+$/.test(tail[1].v))) return false;
+    // 2026-11-29 (owner, task 3 fix d): after the tool, the display tails the scanner credits (tail, head, grep, tee, …),
+    // one or more; the scanner's own rule decides (transcript-scan.js isDisplaySegment). Without it, `| tail -<n>` or
+    // `| head -<n>` only.
+    const tails = [];
+    let cur = [];
+    for (const tk of last.slice(pipe + 1)) { if (tk.t === 'op' && tk.v === '|') { tails.push(cur); cur = []; } else cur.push(tk); }
+    tails.push(cur);
+    const display = (seg) => seg.length > 0 && seg.every((x) => x.t === 'word') && (scan && typeof scan.isDisplaySegment === 'function'
+      ? scan.isDisplaySegment(seg.map((x) => x.v).join(' '))
+      : seg.length === 2 && /^(?:tail|head)$/.test(seg[0].v) && /^-\d+$/.test(seg[1].v));
+    if (!tails.every(display)) return false;
   }
   const words = core[core.length - 1] && core[core.length - 1].t === 'op' && core[core.length - 1].v === '2>&1' ? core.slice(0, -1) : core;
   if (words.length < 2 || words.some((x) => x.t !== 'word')) return false;
