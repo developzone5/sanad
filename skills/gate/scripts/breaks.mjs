@@ -10,14 +10,20 @@ import { breakHits, markNewTests } from './red-proof.mjs';
 const COMMON = ['--breaks', '--repo'];
 const ADD = ['--file', '--line', '--to', '--put', '--put-file', '--put-from', '--must-fail'];
 const PUTS = ['--put', '--put-file', '--put-from'];
+// 2026-11-29 (owner, task 4 items 9-10; test 5: one wrong line or a stale break forced a rebuild of the whole list three
+// times): one break is removed or replaced in place. `--nth <k>` picks the k-th break of that test when it has several.
+const REMOVE = ['--name', '--nth'];
+const REPLACE = [...ADD, '--nth'];
 const USAGE = [
   'Usage: breaks.mjs add --breaks <file> --repo <repo> --file <f> --line <n> [--to <n>] (--put <text> | --put-file <file> | --put-from <reviewed commit>:<a>[-<b>]) --must-fail <words>',
+  '       breaks.mjs replace --breaks <file> --repo <repo> <the add options> [--nth <k>]   (the break of the --must-fail test, rewritten in place)',
+  '       breaks.mjs remove --breaks <file> --repo <repo> --name <test title> [--nth <k>]',
   '       breaks.mjs seed --breaks <file> --repo <repo> --base <ref>',
 ].join('\n');
 
 function options(args) {
   const [command, ...rest] = args;
-  const allowed = command === 'add' ? ADD : command === 'seed' ? ['--base'] : null;
+  const allowed = command === 'add' ? ADD : command === 'replace' ? REPLACE : command === 'remove' ? REMOVE : command === 'seed' ? ['--base'] : null;
   if (!allowed) throw new Error(USAGE);
   const flags = [...COMMON, ...allowed];
   const opts = new Map();
@@ -30,9 +36,10 @@ function options(args) {
     }
     opts.set(flag, value);
   }
-  const required = [...COMMON, ...(command === 'add' ? ['--file', '--line', '--must-fail'] : ['--base'])];
+  const required = [...COMMON, ...(command === 'add' || command === 'replace' ? ['--file', '--line', '--must-fail'] : command === 'remove' ? ['--name'] : ['--base'])];
   for (const flag of required) if (!opts.has(flag)) throw new Error(`Missing ${flag}.\n${USAGE}`);
-  if (command === 'add' && PUTS.filter((f) => opts.has(f)).length !== 1) {
+  if (opts.has('--nth')) lineNumber(opts.get('--nth'), '--nth');
+  if ((command === 'add' || command === 'replace') && PUTS.filter((f) => opts.has(f)).length !== 1) {
     throw new Error('Supply one of --put, --put-file or --put-from. Use --put-file for code with quotes or shell symbols.');
   }
   return { command, opts };
@@ -66,6 +73,16 @@ function lineNumber(value, flag) {
   return n;
 }
 
+// 2026-11-29 (owner, task 4 item 10; test 5: `--must-fail "[C1],[C2]"` silently made one useless entry): --must-fail
+// takes one test title. A comma list of tags ([C1],[C2] or C1, T2) is refused with a line that says so. A title that
+// only holds a comma among its words ("shows A, B and C") is still one title.
+function refuseTagList(value) {
+  const parts = String(value).split(',').map((s) => s.trim());
+  if (parts.length > 1 && parts.filter((s) => /^\[?[CT]\d+\]?$/i.test(s)).length >= 2) {
+    throw new Error(`--must-fail takes one test title per break, not a list (${value}): add one break per test, each with --must-fail "<that test's title>".`);
+  }
+}
+
 function addEntry(repo, output, opts) {
   const source = workingFile(repo, opts.get('--file'));
   const replacement = opts.has('--put-file') ? fs.realpathSync.native(opts.get('--put-file')) : null;
@@ -85,6 +102,7 @@ function addEntry(repo, output, opts) {
   if (hits !== 1) throw new Error(`Selected text matches ${hits} time(s) in ${file}; it must match exactly once. Use --to to add more lines.`);
   const name = opts.get('--must-fail');
   if (!name.trim()) throw new Error('--must-fail needs words from a test title.');
+  refuseTagList(name);
   const put = replacement ? readText(replacement) : opts.has('--put-from') ? reviewedLines(repo, file, opts.get('--put-from')) : opts.get('--put');
   return { name, file, find, put, mustFail: [name] };
 }
@@ -210,6 +228,35 @@ function add(list, entry) {
   return [list[slot]];
 }
 
+// The breaks of one test title, with their place in the list; `nth` (1-based) picks one when there are several.
+function pick(list, name, nth, verb) {
+  const hits = list.map((b, i) => ({ b, i })).filter(({ b }) => namesTest(b, name));
+  if (!hits.length) throw new Error(`No break names the test ${JSON.stringify(name)}${verb === 'replace' ? ': use add for a new one' : ''}.`);
+  if (nth) {
+    if (nth > hits.length) throw new Error(`--nth ${nth}: the test ${JSON.stringify(name)} has ${hits.length} break(s).`);
+    return hits[nth - 1].i;
+  }
+  if (hits.length > 1) {
+    throw new Error(`The test ${JSON.stringify(name)} has ${hits.length} breaks; pick one with --nth <k>:\n` +
+      hits.map(({ b }, k) => `  ${k + 1}. ${b.file || '(empty slot)'} — ${JSON.stringify(String(b.find || '').split(/\r?\n/)[0].slice(0, 80))}`).join('\n'));
+  }
+  return hits[0].i;
+}
+
+function replace(list, entry, nth) {
+  const at = pick(list, entry.name, nth, 'replace');
+  if (list.some((b, i) => i !== at && namesTest(b, entry.name) && b.file === entry.file && b.find === entry.find && b.put === entry.put)) {
+    throw new Error(`Break already exists: ${JSON.stringify(entry.name)}`);
+  }
+  list[at] = { ...list[at], ...entry };
+  return [list[at]];
+}
+
+function remove(list, name, nth) {
+  const at = pick(list, name, nth, 'remove');
+  return list.splice(at, 1);
+}
+
 function seed(list, entries) {
   const counts = new Map();
   for (const b of list) if (namesTest(b, b?.name)) counts.set(b.name, (counts.get(b.name) || 0) + 1);
@@ -228,10 +275,21 @@ function main(args) {
   if (!fs.statSync(repo).isDirectory()) throw new Error('--repo must be a directory.');
   const target = path.resolve(opts.get('--breaks'));
   const output = path.join(fs.realpathSync.native(path.dirname(target)), path.basename(target));
+  const nth = opts.has('--nth') ? Number(opts.get('--nth')) : 0;
   if (command === 'add') {
     const entry = addEntry(repo, output, opts);
     const [written] = updateList(output, list => add(list, entry));
     console.log(JSON.stringify(written));
+  } else if (command === 'replace') {
+    const entry = addEntry(repo, output, opts);
+    const [written] = updateList(output, list => replace(list, entry, nth));
+    console.log(JSON.stringify(written));
+    console.log('Replaced 1 break.');
+  } else if (command === 'remove') {
+    const name = opts.get('--name');
+    const [gone] = updateList(output, list => remove(list, name, nth));
+    console.log(JSON.stringify(gone));
+    console.log('Removed 1 break.');
   } else {
     const entries = seedEntries(repo, opts.get('--base'));
     const written = updateList(output, list => seed(list, entries));

@@ -163,21 +163,65 @@ test('a Codex task gets codex exec lines for the same re-check brief', () => {
   assert.match(launch, /codex exec -s read-only -c model_reasoning_effort="xhigh" -C "[^"]+" -o "[^"]+\/codex-recheck-2\.md"[^\n]* "You are the independent reviewer — re-check \(whole-diff pass on the fix only\)\. Read and follow only the brief at [^ ]+brief-recheck-2\.md\./);
 });
 
-test('a fix of 200 code lines prints RECHECK TOO LARGE and gets the full brief as a new full round', () => {
+// 2026-11-29 (owner, task 2): a fix over the limit is reviewed in full as its own diff, once, by the other engine's
+// fresh-eyes seat. It is never a new review of the whole change (before: RECHECK TOO LARGE gave a new full round).
+test('[T2.4] a fix of 200 code lines is re-checked as its own diff, read whole, with the other engine\'s fresh eyes once', () => {
   const f = fixture();
   assert.equal(f.run('--pin').status, 0);
+  const a = f.head();
+  const fullBefore = f.read('brief.md');
   f.write('a.js', 'export const valueOfA = 2;\n' + Array.from({ length: 200 }, (_, i) => `export const n${i} = ${i};`).join('\n') + '\n');
   f.git('commit', '-qam', 'big fix');
   const b = f.head();
   const r = f.run('--recheck');
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.match(r.stdout, /^RECHECK TOO LARGE: 200 changed code lines \(limit 150\)\. This round gets the full brief/m);
-  assert.equal(fs.readdirSync(f.notes).some(n => /^brief-recheck/.test(n)), false, 'no narrow brief');
-  assert.ok(f.read('brief.md').includes(`Review commit ${b} against`));
-  // P9 counts rounds by the word re-check in the first line, also of this brief.
-  assert.match(f.read('brief.md').split('\n')[0], /re-check/i);
-  assert.match(f.read('brief-fresh.md').split('\n')[0], /re-check/i);
-  assert.deepEqual(readPins(f.notes).map(p => [p.round, p.kind]), [[1, 'full'], [2, 'full']]);
+  assert.match(r.stdout, /^LARGE FIX: 200 changed code lines \(limit 150\)\. The fix is re-checked as its own diff, read whole, and the other engine's fresh eyes reads it once; no review of the whole change\.$/m);
+  assert.doesNotMatch(r.stdout, /RECHECK TOO LARGE|full brief/);
+  const brief = f.read('brief-recheck-2.md');
+  assert.ok(brief.includes(`\`git diff ${a} ${b}\``), 'only the fix');
+  assert.match(brief, /This fix is large \(200 changed code lines \(limit 150\)\): read every changed file whole, as the fix's own diff; it is still no review of the whole change\./);
+  assert.equal(f.read('brief.md'), fullBefore, 'the whole-change brief is not written again');
+  assert.deepEqual(readPins(f.notes).map(p => [p.round, p.kind]), [[1, 'full'], [2, 'recheck']]);
+  // Review (Codex note 2): the other engine's read is a seat of this check, so the check is reported only once it reported.
+  assert.ok(readPins(f.notes).at(-1).seats.includes('other engine'), JSON.stringify(readPins(f.notes).at(-1).seats));
+  const launch = f.read('launch.md');
+  assert.match(launch, /## Re-check, whole diff \(Claude\) — Agent recheck-reviewer/);
+  assert.equal((launch.match(/## Large fix, fresh eyes of the other engine \(Codex\)/g) || []).length, 1, 'once');
+  assert.match(launch, /codex exec -s read-only [^\n]*-o "[^"]+\/codex-bigfix-2\.md"[^\n]*"You are the independent reviewer — re-check, FRESH EYES of the other engine on this large fix as its own diff \(never the whole change\)\. Read and follow only the brief at [^ ]+brief-recheck-2\.md\./);
+});
+
+test('[T2.4] the other engine\'s read of a large fix never fills a first-round seat', async () => {
+  const { otherReports } = await import('../scripts/sanad.mjs');
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'bigfix-seat-')));
+  fs.writeFileSync(path.join(dir, 'codex-bigfix-2.md'), 'RECOMMEND: PASS\n\nno findings\n');
+  assert.equal(otherReports(dir, 'claude', false, { firstRoundOnly: true }).length, 0, 'a first round reads no large-fix report');
+  assert.equal(otherReports(dir, 'claude').length, 1, 'the re-check of the large fix does read it');
+  fs.writeFileSync(path.join(dir, 'codex-review.md'), 'RECOMMEND: PASS\n\nno findings\n');
+  assert.equal(otherReports(dir, 'claude', false, { firstRoundOnly: true }).length, 1, 'the first-round report still counts');
+});
+
+test('[T2.4] a Codex task\'s large fix gets the Claude fresh eyes once, on the fix only', () => {
+  const f = fixture();
+  assert.equal(f.run('--pin', '--engine', 'codex').status, 0);
+  f.write('a.js', 'export const valueOfA = 2;\n' + Array.from({ length: 200 }, (_, i) => `export const n${i} = ${i};`).join('\n') + '\n');
+  f.git('commit', '-qam', 'big fix');
+  const r = f.run('--recheck');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const launch = f.read('launch.md');
+  assert.equal((launch.match(/## Large fix, fresh eyes of the other engine \(Claude\)/g) || []).length, 1);
+  assert.match(launch, /claude -p --agent independent-reviewer --permission-mode plan "You are the independent reviewer — re-check, FRESH EYES of the other engine on this large fix/);
+  assert.match(launch, /claude-bigfix-2\.md/);
+});
+
+test('[T2.4] a fix within the limit gets no other-engine seat', () => {
+  const f = fixture();
+  assert.equal(f.run('--pin').status, 0);
+  f.write('a.js', 'export const valueOfA = 2; // fixed\n');
+  f.git('commit', '-qam', 'fix');
+  assert.equal(f.run('--recheck').status, 0);
+  assert.doesNotMatch(f.read('launch.md'), /Large fix|bigfix/);
+  assert.doesNotMatch(f.read('brief-recheck-2.md'), /This fix is large/);
+  assert.equal(readPins(f.notes).at(-1).seats.includes('other engine'), false);
 });
 
 test('the limits: 149 lines in 8 files fit; one more line, a ninth file or a new risk signal do not; tests are not counted', () => {

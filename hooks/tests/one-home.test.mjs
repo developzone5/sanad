@@ -50,7 +50,7 @@ function ruleFiles() {
 // test stops.
 export const HOMES = [
   { rule: 'the stop rule', key: /\*\*Stop rule:\*\*/, home: LOOP },
-  { rule: 'the stop rule (what happens to a rare case)', key: /goes to the user in one list: fix now, or a known limit in the PR text/, home: LOOP },
+  { rule: 'the stop rule (what happens to a rare case)', key: /waits for the end list \(item 5\), never asked in the middle/, home: LOOP },
   { rule: 'the suite rule', key: /A slower suite runs once, on the final tree/, home: LOOP },
   { rule: 'the re-check rule', key: /re-checks the changed lines and their callers/, home: LOOP },
   { rule: 'the note answer forms', key: /NOTE <n>: refuted — <the note check's evidence>/, home: LOOP },
@@ -151,7 +151,8 @@ test('each key sentence is in its one home and in no second rule file', () => {
 
 test('a copy of the stop rule in a second file fails, and so does a home that lost it', () => {
   const stop = HOMES.filter((h) => h.rule.startsWith('the stop rule'));
-  const sentence = /\*\*Stop rule:\*\*[^\n]*?PR text\./.exec(loop);
+  // 2026-11-29 (owner, task 2): the stop rule now ends with what the short check may raise.
+  const sentence = /\*\*Stop rule:\*\*[^\n]*?Blocker or Bug it causes\./.exec(loop);
   assert.ok(sentence, 'the stop rule sentence is in loop.md');
   const copied = new Map(files);
   copied.set('claude/skills/ship/SKILL.md', (files.get('claude/skills/ship/SKILL.md') || '') + '\n' + sentence[0] + '\n');

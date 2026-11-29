@@ -38,20 +38,32 @@ export function stopRound(value) {
   return Number.isInteger(n) && n >= MIN_STOP_ROUND ? n : DEFAULT_STOP_ROUND;
 }
 
-// 2026-11-22 (attack): "author" (authors, authored, authoring, authorship) and "accessible" are no security words;
-// every other auth… word is (AuthMiddleware, authorize, authentication), and so are access, JWT and session tokens.
-const SECURITY = /\b(?:security|auth(?!or(?:s|ed|ing|ship)?\b)\w*|access(?:es|ed)?|permissions?|privileg\w*|roles?|tenants?|inject\w*|xss|csrf|idor|jwts?|secrets?|tokens?|passwords?)\b/i;
 // A note on a ticket line: its [Tn] tag, or the words that name one.
 const TICKET_LINE = /\[T\d+\]|\bticket line\b|\bT\d+\b(?=[\s:,.)])/i;
 /**
- * The notes that go to the owner in one list from the stop round on: every open note of this round except a Blocker,
- * a security note and a note on a ticket line, which still reopen a round. They stay open: only the owner's words
- * close them. (2026-11-22, owner: with the stop round at 2, a re-run still ran 4 rounds, because every note that was
- * not rare opened another one.)
+ * The notes that go to the end list past the stop round: every open note of the latest check except a Blocker, a Bug and
+ * a note on a ticket line, which still open a fix (reopensRound). They stay open: only the owner's words close them.
+ * `checks`: the review checks held so far, the short checks included. (2026-11-22, owner: with the stop round at 2, a
+ * re-run still ran 4 rounds, because every note that was not rare opened another one. 2026-11-29, owner, task 2: past
+ * the stop round only a Blocker or a Bug opens a fix; the notes of the stop round itself are still fixed in the ticket,
+ * as task 1 says, and their fix gets the short check.)
  */
-export function askOwner(notes, round, stop = DEFAULT_STOP_ROUND) {
-  if (!(round >= stop)) return [];
-  return (notes || []).filter((n) => n && n.open !== false && (n.round ?? round) === round && !reopensRound(n));
+export function askOwner(notes, checks, stop = DEFAULT_STOP_ROUND) {
+  if (!(checks > stop)) return [];
+  return (notes || []).filter((n) => n && n.open !== false && (n.round ?? checks) === checks && !reopensRound(n));
+}
+
+/**
+ * The open notes that wait for the owner's words, asked once at the end in one list (2026-11-29, owner, task 1): a
+ * Question, a note that asks the owner, and past the stop round the askOwner notes. Every other open note is fixed
+ * inside the ticket; "fix now" is never a question.
+ */
+export function waitsForOwner(f) {
+  const checks = Array.isArray(f.pins) ? f.pins.length : Number(f.round) || 0;
+  const owner = new Set(askOwner(f.notes.open, checks, f.stop).map((n) => n.n));
+  // Review (2026-11-29, both reviewers): a Blocker, a Bug or a ticket line not met never waits for the owner, even when it
+  // asks a question: it is fixed (task 2, "never sent to the end list").
+  return (f.notes.open || []).filter((n) => n && !reopensRound(n) && (/^question$/i.test(String(n.kind || '')) || n.asks || owner.has(n.n)));
 }
 
 /**
@@ -70,18 +82,23 @@ export function proofHold(f, { notes = true } = {}) {
   // a report file only opened the proof). `sanad.mjs status` reads them from the session log.
   if (notes && f.pins.length && !f.notes.known) return "the review's notes could not be read here: fix and answer them first (sanad.mjs status reads them)";
   if (notes && f.pins.length && f.notes.known) {
-    const owner = new Set(askOwner(f.notes.open, f.round, f.stop).map((n) => n.n));
-    const fixable = f.notes.open.filter((n) => n && !/^question$/i.test(String(n.kind || '')) && !n.asks && !owner.has(n.n));
+    const owner = new Set(waitsForOwner(f).map((n) => n.n));
+    const fixable = f.notes.open.filter((n) => n && !owner.has(n.n));
     if (fixable.length) return `${fixable.length} note(s) still to fix and answer (notes.mjs answer): ${fixable.slice(0, 8).map((n) => 'NOTE ' + n.n).join(', ')}`;
   }
   return '';
 }
 
-/** A note that still opens a review round past the stop round: a Blocker, a security note or a ticket-line note. */
+/** A note on a ticket line the change does not meet: it counts as a Bug at any round, never an end-list item. */
+export const ticketLineNote = (n) => Boolean(n && (n.ticketLine || TICKET_LINE.test(String(n.text || ''))));
+/**
+ * A note that still opens a fix past the stop round (2026-11-29, owner, task 2): a Blocker or a Bug, and a note that a
+ * ticket line is not met (it counts as a Bug). Every other new note goes to the end list. A security hole is graded
+ * Blocker or Bug by the reviewer; a security word in a Gap no longer opens a fix by itself.
+ */
 export function reopensRound(n) {
   if (!n) return false;
-  const text = String(n.text || '');
-  return /^blocker$/i.test(String(n.kind || '')) || Boolean(n.security) || SECURITY.test(text) || Boolean(n.ticketLine) || TICKET_LINE.test(text);
+  return /^(?:blocker|bug)$/i.test(String(n.kind || '')) || ticketLineNote(n);
 }
 
 // A side's proof line. `since` makes it the fix round's short form (PARTIAL).
@@ -121,8 +138,22 @@ const suiteLines = (c, f) => (f.suite.ci
 const prepLines = (c) => [
   { text: `before the checks: 1) the places of the changed code: ${tool(c, 'places.mjs')} --refresh ${note(c, 'places.md')} --repo ${p(c.repo)} --add-changed --base ${q(c.base)}, then close each open place`, plain: true },
   { text: '2) one commit on the base (amend each fix into it)', plain: true },
-  { text: '3) each new test has its [Cn] tag in its title and quotes its ticket line in a comment above it', plain: true },
+  { text: '3) each new test has its [Cn] tag in its title and quotes its ticket line word for word in a comment above it (the ticket-quote check reads the exact words)', plain: true },
 ];
+
+// 2026-11-29 (owner, task 4): small printed steps for the faults that made test 5's checks fail.
+// Item 8: a package folder of a new work tree with no installed packages, or one that lacks a package of its lock.
+const installLines = (f) => (Array.isArray(f.installs) ? f.installs : []).map((i) => ({ text: `cd ${p(i.dir)} && ${i.command}   (packages are missing in this work tree: install them before the first check)` }));
+// Item 2: a task with no ticket ID is marked before the commit check asks for one.
+const noTicketLines = (c, f) => (f.ticket && f.ticket.required && !f.ticket.marked && f.ticket.hasId === false
+  ? [{ text: `${tool(c, 'lines.mjs')} --no-ticket --repo ${p(c.repo)}   (the ticket text holds no ticket ID: mark the task now, or the commit check asks for one)` }] : []);
+// Item 22: the proof's test command is named before the first pre-review (its break plan check needs it).
+const sideLines = (c) => (c.sides && c.sides.length ? [] : [
+  { text: `${tool(c, 'sanad.mjs')} start --repo ${p(c.repo)} --notes ${p(c.notes)} --side <name> [--cwd <dir>] -- <test command for the changed test files>` },
+  { text: 'name the proof\'s test command first: the break plan check of the first pre-review needs it', plain: true }]);
+// Item 23: a fast suite (a page suite) runs once right after the first build, before the review.
+const fastSuiteLines = (c, f) => (pageSide(c) && !(f.pins && f.pins.length) && !(f.suite && (f.suite.done || f.suite.ci))
+  ? [{ text: `the page suite is fast: run it once now, right after the first build, before the review: ${f.suite && f.suite.run ? f.suite.run : `first name it: ${tool(c, 'sanad.mjs')} start --repo ${p(c.repo)} --notes ${p(c.notes)} --suite "<the full suite command>"`}`, plain: true }] : []);
 
 // True when the ticket text file exists and holds no ticket ID (a word like ABC-123): the task has no ticket.
 const noTicketText = (file) => {
@@ -137,6 +168,9 @@ export const STEPS = [
     done: (f) => f.has.lines,
     lines: (c, f) => [
       { text: `${tool(c, 'lines.mjs')} --from ${p(c.ticket || `${c.notes}/ticket-text.md`)} --out ${note(c, 'lines.md')}${noTicketText(c.ticket || `${c.notes}/ticket-text.md`) ? ` --no-ticket --repo ${p(c.repo)}` : ''}` },
+      // 2026-11-29 (owner, task 4 item 2): before the ticket text is saved the tool cannot tell; the step says it.
+      ...(f.ticket && f.ticket.required && f.ticket.hasId === null && !f.ticket.marked ? [{ text: `a task with no ticket ID (no word like ABC-123): add --no-ticket --repo ${p(c.repo)} to that line, now; the commit check asks for an ID otherwise`, plain: true }] : []),
+      ...installLines(f),
       ...(f.switches.remoteHost ? [{ text: 'bash ~/.claude/scripts/remote/remote-preflight.sh --connect', background: true }] : []),
       ...(f.switches.remoteHost && sidesOf(c).some((s) => s.server) ? [{ text: 'bash ~/.claude/scripts/remote/remote-preflight.sh --db', background: true }] : []),
       ...(f.switches.remoteHost ? sidesOf(c).filter((s) => s.server).map((s) => ({ text: `${tool(c, 'red-proof.mjs')} --repo ${p(c.repo)} --warm${s.cwd ? ` --cwd ${p(s.cwd)}` : ''} -- ${s.test}`, background: true })) : []),
@@ -182,28 +216,30 @@ export const STEPS = [
       // nothing): the size check saves the size (size.txt and size.json), and every later step carries it.
       { text: `${tool(c, 'sanad.mjs')} size --repo ${p(c.repo)} --notes ${p(c.notes)} --files PLANNED-FILES --names NAMES` },
       { text: 'it runs the size check on the plan and saves its size; the builder types no size. To size up, add --up <size> --fact "<the fact the size check missed>" (the owner sees that line); sizing down needs the owner\'s words: --down <size> --words "<the owner\'s words>"', plain: true },
-      { text: 'the size line; Medium and Big: the PR plan, then wait for the OK', plain: true },
+      // 2026-11-29 (owner, task 1): one stop before code. After the go, a choice with your pick that can be undone is no question.
+      { text: 'the size line, then the plan with the PR plan and any design choice in it: the one stop before code; wait for the go. After it: DECIDED: <choice> — <reason> (notes.mjs decide --kind mine) for a choice with your pick that can be undone', plain: true },
     ] },
   { id: 'design-choice', loop: 'Step 2', lanes: ['big'], when: (f) => f.switches.designChoice,
     done: (f) => f.decisions.some((d) => d.kind === 'design' && String(d.words || '').trim()),
     lines: (c) => [
-      { text: 'ASK: the two designs in six lines (lines of code, new tables, rough hours); the owner picks one', plain: true },
+      { text: 'ASK, inside the plan before the go (one stop): the two designs in six lines (lines of code, new tables, rough hours); the owner picks one', plain: true },
       { text: `${tool(c, 'notes.mjs')} decide --kind design --words OWNER-WORDS --notes ${p(c.notes)}` },
     ] },
   { id: 'tests-fix', loop: 'Step 3, items 1-2', lanes: ALL,
     done: (f) => f.git.ahead > 0 || f.git.changed,
     lines: () => [{ text: 'write the tests, then the fix of the rule in every place that shares it: each place on the list and any other with that rule or data', plain: true },
       // 2026-11-28 (owner, batch b task 3; test 4: 5 minutes on tests before the fix): the tests are written beside the fix.
-      { text: 'side by side: a sonnet-worker writes the tests from the ticket lines and the check lines (with the planned breaks in words), never from the fix\'s code, while you write the fix; read and own its diff before the commit', plain: true }] },
+      { text: 'side by side: a sonnet-worker writes the tests from the ticket lines and the check lines (with the planned breaks in words), never from the fix\'s code, while you write the fix; its brief says each test quotes its ticket line word for word in a comment above it, with the [Cn] tag in its title; read and own its diff before the commit', plain: true }] },
   { id: 'new-tests-once', loop: 'Step 3, item 2', lanes: CODE, beside: 'commit',
     done: (f) => f.git.ahead > 0 && f.git.clean,
     lines: (c) => [
+      ...sideLines(c),
       ...sidesOf(c).map((s) => ({ text: `${s.cwd ? `cd ${p(s.cwd)} && ` : ''}${s.test}` })),
       { text: 'suggestion, not measured: run the new tests once on the fixed code before the commit', plain: true },
     ] },
   { id: 'commit', loop: 'Step 3, item 3', lanes: ALL,
     done: (f) => f.git.ahead > 0 && f.git.clean,
-    lines: (c) => [{ text: `git -C ${p(c.repo)} status --short   (then stage the named files and commit)`, plain: true }] },
+    lines: (c, f) => [...noTicketLines(c, f), { text: `git -C ${p(c.repo)} status --short   (then stage the named files and commit)`, plain: true }] },
   // 2026-11-22 (owner, PR 3 item 1): the author reads its own diff first, before the checks, the proof and the review.
   // Never skipped; the record is for the commit read, so a later commit makes the step due again.
   { id: 'self-read', loop: 'Step 3, item 3', lanes: ALL,
@@ -220,8 +256,12 @@ export const STEPS = [
   { id: 'checks-before-proof', loop: 'Step 3, item 3', lanes: ALL, beside: 'breaks',
     done: (f) => f.checks.beforeProof === true || f.proof.done || f.pinAtHead,
     // 2026-11-25 (owner, "the checks pass the first time"): the three steps that failed most in test 4 come first, in order.
-    lines: (c) => [
+    lines: (c, f) => [
+      ...installLines(f),
+      ...noTicketLines(c, f),
+      ...sideLines(c),
       ...prepLines(c),
+      ...fastSuiteLines(c, f),
       { text: preReview(c, ' --before-proof') },
       { text: 'fix what it finds and commit, then run it again: the proof waits until it passes on this commit', plain: true },
     ] },
@@ -252,11 +292,11 @@ export const STEPS = [
       ...(f.lane === 'small' ? [{ text: "suggestion, not measured: start the gate's focused evidence runs while the two reviewers read", plain: true }] : []),
     ] },
   { id: 'notes', loop: 'Step 3.5, item 4', lanes: ALL, unknown: (f) => !f.notes.known,
-    done: (f) => f.notes.known && f.notes.open.length === 0,
+    // 2026-11-29 (owner, task 1): done when every open note waits for the owner's words; those are asked once, at the end.
+    done: (f) => f.notes.known && f.notes.open.length === waitsForOwner(f).length,
     lines: (c, f) => [
       { text: `${tool(c, 'notes.mjs')} list --open --repo ${p(c.repo)}` },
-      { text: `${tool(c, 'notes.mjs')} ask --repo ${p(c.repo)}` },
-      { text: 'the note check on the open notes (loop-rare-cases.md), then one fix batch, test first', plain: true },
+      { text: 'the note check on the open notes (loop-rare-cases.md), then one fix batch, test first: every note that can be fixed inside the ticket is fixed, never asked; a Question with your pick: take it (notes.mjs decide --kind mine) and fix, unless the choice cannot be undone, adds or removes something a user sees that the ticket did not ask for, or you have no pick: then ask the owner at once', plain: true },
       ...ownerList(f),
     ] },
   { id: 'fix-round', loop: 'Step 3.5, item 6', lanes: ALL,
@@ -296,7 +336,7 @@ export const STEPS = [
     done: (f) => f.pushed === true,
     // The full checks come first, once the proof is done (review: the last round ended with the proof and the suite and
     // never offered them, since no record shows their pass to this printer).
-    lines: (c, f) => [...(f && (noProofStep(f) || f.proof.done) ? [{ text: preReview(c) }] : []), { text: `${tool(c, 'notes.mjs')} verdict --review --repo ${p(c.repo)}` }] },
+    lines: (c, f) => [...(f && (noProofStep(f) || f.proof.done) ? [{ text: preReview(c) }] : []), ...endListLines(c, f), { text: `${tool(c, 'notes.mjs')} verdict --review --repo ${p(c.repo)}` }] },
   { id: 'gate', loop: 'Step 4', lanes: ALL, unknown: (f) => Boolean(f.suite.ci),
     done: (f) => Boolean(f.suite.receipt) || f.pushed === true,
     lines: (c, f) => [{ text: '/gate   (the Definition of Done and the security list, each claim with its output)', plain: true }, ...suiteLines(c, f), { text: `${tool(c, 'notes.mjs')} verdict --gate --repo ${p(c.repo)} --notes ${p(c.notes)} --tests <passed>/<run> --build "pass: <real result>" --attack "pass: <real result>" --security "pass: <real result>" --ran "pass: <real result>"` }, { text: 'Each flag carries the real result of that check; a passed check starts with pass or passed (pass: 0 errors), and any other word is not a pass; without them the line is GATE: INCOMPLETE. The PASS also needs a passing evidence receipt of this tree and a whole pre-review run of this tree, both seen in this session.', plain: true }] },
@@ -325,11 +365,23 @@ export const STEPS = [
     ] },
 ];
 
+// 2026-11-29 (owner, task 1): the notes that wait for the owner are named while the work goes on, and asked only at the
+// end, in one list (endListLines). Nothing is asked in the middle.
 function ownerList(f) {
-  const ask = askOwner(f.notes.open, f.round, f.stop);
-  if (!ask.length) return [];
-  return [{ text: `ASK THE OWNER (round ${f.round}, stop round ${f.stop}): fix now, or a known limit in the PR text`, plain: true },
-    ...ask.map((n) => ({ text: `  NOTE ${n.n}: ${String(n.text || '').slice(0, 160)}`, plain: true }))];
+  const wait = waitsForOwner(f);
+  if (!wait.length) return [];
+  return [{ text: `FOR THE END LIST (asked once, at the end; go on with the rest): ${wait.length} note(s) that need the owner's words`, plain: true },
+    ...wait.map((n) => ({ text: `  NOTE ${n.n}: ${String(n.text || '').slice(0, 160)}`, plain: true }))];
+}
+
+// The one end list: every note that waits for the owner's words, plus the outside lines and the known limits, asked in
+// one message with the recommended answer on each line; the owner answers the whole list in one message.
+function endListLines(c, f) {
+  const wait = f && f.notes && f.notes.known ? waitsForOwner(f) : [];
+  return [
+    ...(wait.length ? [{ text: `${tool(c, 'notes.mjs')} ask --repo ${p(c.repo)} --notes ${p(c.notes)}` }] : []),
+    { text: `ASK THE END LIST, once, in one message: ${wait.length ? `the ${wait.length} note(s) above, ` : ''}each OUTSIDE PR line, each known limit and each separate PR, one line each with your recommended answer; then answer each note with the owner's words (notes.mjs decide, notes.mjs answer --user)`, plain: true },
+  ];
 }
 
 /** One line per owner switch that is on, with where it came from. f.switchHits is read by sanad.mjs. */

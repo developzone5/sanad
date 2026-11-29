@@ -34,7 +34,9 @@ test('the start prints the places search beside it, with the side-by-side line',
 
 test('the tests-and-fix step prints the test helper beside the fix', () => {
   const lines = step('tests-fix').lines(ctx, facts()).map((l) => l.text).join('\n');
-  assert.match(lines, /side by side: a sonnet-worker writes the tests from the ticket lines and the check lines \(with the planned breaks in words\), never from the fix's code, while you write the fix; read and own its diff before the commit/);
+  assert.match(lines, /side by side: a sonnet-worker writes the tests from the ticket lines and the check lines \(with the planned breaks in words\), never from the fix's code, while you write the fix; .*read and own its diff before the commit/);
+  // 2026-11-29 (owner, task 4 item 3): its brief says each ticket line is quoted word for word.
+  assert.match(lines, /its brief says each test quotes its ticket line word for word in a comment above it, with the \[Cn\] tag in its title/);
 });
 
 test('loop.md says it in Step 1 and Step 3, stays under 14,000 bytes, and keeps its two fixed lines', () => {
