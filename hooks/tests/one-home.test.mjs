@@ -151,7 +151,8 @@ test('each key sentence is in its one home and in no second rule file', () => {
 
 test('a copy of the stop rule in a second file fails, and so does a home that lost it', () => {
   const stop = HOMES.filter((h) => h.rule.startsWith('the stop rule'));
-  const sentence = /\*\*Stop rule:\*\*[^\n]*?PR text\./.exec(loop);
+  // 2026-11-29 (owner, task 2): the stop rule now ends with what the short check may raise.
+  const sentence = /\*\*Stop rule:\*\*[^\n]*?Blocker or Bug it causes\./.exec(loop);
   assert.ok(sentence, 'the stop rule sentence is in loop.md');
   const copied = new Map(files);
   copied.set('claude/skills/ship/SKILL.md', (files.get('claude/skills/ship/SKILL.md') || '') + '\n' + sentence[0] + '\n');

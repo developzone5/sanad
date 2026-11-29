@@ -182,10 +182,22 @@ test('[T2.4] a fix of 200 code lines is re-checked as its own diff, read whole, 
   assert.match(brief, /This fix is large \(200 changed code lines \(limit 150\)\): read every changed file whole, as the fix's own diff; it is still no review of the whole change\./);
   assert.equal(f.read('brief.md'), fullBefore, 'the whole-change brief is not written again');
   assert.deepEqual(readPins(f.notes).map(p => [p.round, p.kind]), [[1, 'full'], [2, 'recheck']]);
+  // Review (Codex note 2): the other engine's read is a seat of this check, so the check is reported only once it reported.
+  assert.ok(readPins(f.notes).at(-1).seats.includes('other engine'), JSON.stringify(readPins(f.notes).at(-1).seats));
   const launch = f.read('launch.md');
   assert.match(launch, /## Re-check, whole diff \(Claude\) — Agent recheck-reviewer/);
   assert.equal((launch.match(/## Large fix, fresh eyes of the other engine \(Codex\)/g) || []).length, 1, 'once');
   assert.match(launch, /codex exec -s read-only [^\n]*-o "[^"]+\/codex-bigfix-2\.md"[^\n]*"You are the independent reviewer — re-check, FRESH EYES of the other engine on this large fix as its own diff \(never the whole change\)\. Read and follow only the brief at [^ ]+brief-recheck-2\.md\./);
+});
+
+test('[T2.4] the other engine\'s read of a large fix never fills a first-round seat', async () => {
+  const { otherReports } = await import('../scripts/sanad.mjs');
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'bigfix-seat-')));
+  fs.writeFileSync(path.join(dir, 'codex-bigfix-2.md'), 'RECOMMEND: PASS\n\nno findings\n');
+  assert.equal(otherReports(dir, 'claude', false, { firstRoundOnly: true }).length, 0, 'a first round reads no large-fix report');
+  assert.equal(otherReports(dir, 'claude').length, 1, 'the re-check of the large fix does read it');
+  fs.writeFileSync(path.join(dir, 'codex-review.md'), 'RECOMMEND: PASS\n\nno findings\n');
+  assert.equal(otherReports(dir, 'claude', false, { firstRoundOnly: true }).length, 1, 'the first-round report still counts');
 });
 
 test('[T2.4] a Codex task\'s large fix gets the Claude fresh eyes once, on the fix only', () => {
@@ -209,6 +221,7 @@ test('[T2.4] a fix within the limit gets no other-engine seat', () => {
   assert.equal(f.run('--recheck').status, 0);
   assert.doesNotMatch(f.read('launch.md'), /Large fix|bigfix/);
   assert.doesNotMatch(f.read('brief-recheck-2.md'), /This fix is large/);
+  assert.equal(readPins(f.notes).at(-1).seats.includes('other engine'), false);
 });
 
 test('the limits: 149 lines in 8 files fit; one more line, a ninth file or a new risk signal do not; tests are not counted', () => {

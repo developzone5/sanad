@@ -1161,7 +1161,8 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
         const risk = testsOnly ? {} : facts.signals ? fixSignals(facts.signals, files) : null;
         const withRisk = risk === null || Object.keys(risk).length > 0;
         const afterRound = countedRounds(pins);
-        const saved = addPin(notesDir, { kind: 'recheck', short: true, testsOnly, commit: head, tree: git(repo, ['rev-parse', head + '^{tree}']), mergeBase, seats: ['whole diff', ...(withRisk ? ['risk files'] : [])], frozen: '', signals: signalKeys, noteCount: await noteCount() });
+        // Review (2026-11-29, Codex note 2): a large fix's other-engine read is a seat of the check, so it counts only once it reported.
+        const saved = addPin(notesDir, { kind: 'recheck', short: true, testsOnly, commit: head, tree: git(repo, ['rev-parse', head + '^{tree}']), mergeBase, seats: ['whole diff', ...(withRisk ? ['risk files'] : []), ...(tooLarge.length ? ['other engine'] : [])], frozen: '', signals: signalKeys, noteCount: await noteCount() });
         const refNote = keepPin(saved.round);
         const branchNow = git(repo, ['branch', '--show-current']) || '(detached)';
         const briefFile = path.join(notesDir, `brief-short-${saved.round}.md`), launchFile = path.join(notesDir, 'launch.md');
@@ -1184,7 +1185,7 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
         // With no signals (the size check failed) the risk reviewer re-checks too: nothing says the fix is free of risk.
         const risk = facts.signals ? fixSignals(facts.signals, files) : null;
         const withRisk = risk === null || Object.keys(risk).length > 0;
-        const saved = addPin(notesDir, { kind: 'recheck', commit: head, tree: git(repo, ['rev-parse', head + '^{tree}']), mergeBase, seats: ['whole diff', ...(withRisk ? ['risk files'] : [])], frozen: '', signals: signalKeys, noteCount: await noteCount() });
+        const saved = addPin(notesDir, { kind: 'recheck', commit: head, tree: git(repo, ['rev-parse', head + '^{tree}']), mergeBase, seats: ['whole diff', ...(withRisk ? ['risk files'] : []), ...(tooLarge.length ? ['other engine'] : [])], frozen: '', signals: signalKeys, noteCount: await noteCount() });
         const refNote = keepPin(saved.round);
         const branchNow = git(repo, ['branch', '--show-current']) || '(detached)';
         const briefFile = path.join(notesDir, `brief-recheck-${saved.round}.md`), launchFile = path.join(notesDir, 'launch.md');
