@@ -1326,18 +1326,22 @@ const LEADING_CD = /^\s*(?:cd|Set-Location|pushd)\s+(?:\/d\s+)?(?:"[^"]+"|'[^']+
 // `&` or `|`. A name that changes which program or file runs is refused (review of the first try, note 29: `HOME=…`
 // moves `~`, `PATH=…` moves node): PATH, PATHEXT, HOME, HOMEDRIVE, HOMEPATH, USERPROFILE, APPDATA, LOCALAPPDATA, and
 // every NODE_, GIT_, SANAD_ or CLAUDE_ name. This adds a shape; it refuses none that was credited before.
-const LEADING_NAME = /^\s*([A-Za-z_][A-Za-z0-9_]*)=[^\s;&|`'"]*\s*$/;
+// Review (2026-11-29, Claude): the value holds only plain path characters and plain `$NAME` / `${NAME}`, so nothing in it
+// runs (`<(cmd)`, `>(cmd)` and `${x@P}` ran code and were credited).
+const LEADING_NAME = /^\s*([A-Za-z_][A-Za-z0-9_]*)=(?:[\w./:\\~@%+,-]|\$[A-Za-z_]\w*|\$\{[A-Za-z_]\w*\})*\s*$/;
 const MOVES_A_PROGRAM = /^(?:PATH|PATHEXT|HOME|HOMEDRIVE|HOMEPATH|USERPROFILE|APPDATA|LOCALAPPDATA|(?:NODE|GIT|SANAD|CLAUDE)_\w*)$/i;
+const isLeadingName = (seg) => { const m = LEADING_NAME.exec(String(seg)); return Boolean(m) && !MOVES_A_PROGRAM.test(m[1]); };
 function leadingSegment(seg) {
   const s = String(seg);
-  if (LEADING_CD.test(s)) return true;
-  const m = LEADING_NAME.exec(s);
-  return Boolean(m) && !s.includes('$(') && !MOVES_A_PROGRAM.test(m[1]);
+  return LEADING_CD.test(s) || isLeadingName(s);
 }
 function evidenceRun(segs) {
   const at = segs.findIndex(isEvidenceCommand);
   if (at === -1 || segs.slice(at + 1).some((s) => !isDisplaySegment(s))) return null;
   if (segs.slice(0, at).some((s) => !leadingSegment(s))) return null;
+  // Review (2026-11-29, Codex): with a variable set first, the tool's own path may hold no `$`: a variable may name the
+  // arguments, never which copy of the evidence tool runs.
+  if (segs.slice(0, at).some((s) => isLeadingName(s)) && (tokenize(segs[at])[1] || '').includes('$')) return null;
   const toFile = tokenize(segs[at]).some((w) => !/^\d*>&(?:\d+|-)$/.test(w) && /^(?:&>|\d*>>?|<)/.test(w));
   return { decorated: toFile || at < segs.length - 1 };
 }
@@ -1614,6 +1618,8 @@ function creditReviewer(st, agent, seq, at) {
 // The other engine's report is read from a file: a tool result with a line that starts with its
 // verdict. The report runs from that line on. The Read tool shows a number and a tab before each line.
 const RECOMMEND_LINE = /^RECOMMEND: (?:PASS|FAIL)(?![|\w])/m;
+// A notice that only points at a report sent as a message (2026-11-29): after a SendMessage it is no re-run finish.
+const RERUN_POINTER = /\breport was delivered to you as a message\b/i;
 const READ_NUMBERED = /^\s*\d+[\t→]RECOMMEND: (?:PASS|FAIL)(?![|\w])/m;
 function recommendReport(text) {
   let s = String(text || '').replace(/﻿/g, '');   // a Bash cat keeps a file's BOM
@@ -2301,7 +2307,11 @@ function feedLine(st, l) {
       // waits on its own background work is no finish (2026-11-12, follow-up E: such a run counted as a
       // completed review before its report existed); its hand-back or a later notice finishes it.
       const agent = st.reviewerAgents.get(note.id);
-      const finished = !!agent && note.status === 'completed' && !interimNotice(note) && !(note.result && reportSeen(agent, note.result, 'notice'));
+      // Review (2026-11-29, Codex): after a SendMessage, a notice that only points at a report "delivered to you as a
+      // message" can be the first run's late notice: it is not the re-run's finish (the re-run's own hand-back is). A notice
+      // with no result, as older hosts write it, still finishes the re-run, as before.
+      const rerunReport = !agent || !agent.rerun || !RERUN_POINTER.test(String(note.result || ''));
+      const finished = !!agent && note.status === 'completed' && !interimNotice(note) && rerunReport && !(note.result && reportSeen(agent, note.result, 'notice'));
       // Its finish notice can carry its report too (see addReport: each note counts once per run).
       if (finished && note.result) addReport(st, note.result, note.id + '@' + agent.launch, st.seq, entry.timestamp, agent.seat);
       if (finished) creditReviewer(st, agent, st.seq, entry.timestamp);
@@ -2381,6 +2391,7 @@ function feedLine(st, l) {
         // 2026-11-29 (owner, task 3 fix b; review notes 8 and 22): a follow-up is a run of its own, with this message's id,
         // so its finished report is one more run and never a copy of the first run (both share the agent's id).
         st.reviewerAgents.get(String(blk.input.to)).call = blk.id;
+        st.reviewerAgents.get(String(blk.input.to)).rerun = true;
       } else if (blk.name === 'SendMessage' && st.expertAgents.has(String(blk.input.to || ''))) {
         // A follow-up expert run: a new report. The note checker keeps its first launch (the launch order and the edit rule
         // use it); the message number only keys its next reading (2026-11-18, audit 3 repair).

@@ -86,6 +86,19 @@ test('[T3b] a reviewer run that did not finish does not count: launched only, an
   assert.deepEqual(rerun.reviews.map((r) => r.id), ['r1-call'], 'the re-run has not reported');
 });
 
+// Review (Codex): the first run's late notice, a pointer with no report, never finishes the SendMessage re-run.
+test('[T3b] after a SendMessage, the first run\'s late notice with no report does not finish the re-run', () => {
+  const late = scanOf([...launch('r1', FRESH, 1), handBack('r1', 'RECOMMEND: PASS\n\nno findings', 2),
+    call('s1', 'SendMessage', { to: 'r1', message: 'Re-check the fix' }, 3), result('s1', 'sent', 3),
+    notice('r1', 4, 'This agent\'s report was delivered to you as a message.')]).res;
+  assert.deepEqual(late.reviews.map((r) => r.id), ['r1-call'], 'the re-run is still unfinished');
+  // The re-run's own report does finish it.
+  const done = scanOf([...launch('r1', FRESH, 1), handBack('r1', 'RECOMMEND: PASS\n\nno findings', 2),
+    call('s1', 'SendMessage', { to: 'r1', message: 'Re-check the fix' }, 3), result('s1', 'sent', 3),
+    notice('r1', 4, 'This agent\'s report was delivered to you as a message.'), handBack('r1', 'RECOMMEND: PASS\n\nthe fix holds', 5)]).res;
+  assert.deepEqual(done.reviews.map((r) => r.id), ['r1-call', 's1']);
+});
+
 // ---- (d) the one shape rule of a credited tool run ----
 
 const shell = (id, command, content, n) => [call(id, 'Bash', { command }, n), result(id, content, n)];
@@ -135,6 +148,25 @@ test('[T3d] no new shape credits a run the scanner did not see: a variable that 
   // A display tail that cut the receipt line: the result holds no receipt, so nothing is credited.
   assert.equal(scanOf(shell('e1', `N=C:/notes && ${EV} --spec $N/a.json | head -3`, 'line 1\nline 2\nline 3', 1)).res.passingReceipts.length, 0);
   assert.equal(scanOf(shell('e1', `echo '${receipt()}'`, receipt(), 1)).res.passingReceipts.length, 0, 'an echo is no run');
+});
+
+// Review (Claude): a value that runs code is no argument variable.
+test('[T3d] a variable value that runs a command is not credited: <(cmd), >(cmd), ${x@P}', () => {
+  for (const lead of ['N=<(sh${IFS}-c${IFS}x)', 'N=>(cat)', 'N=${x@P}', 'N=$(id)', 'N=a$((1+1))']) {
+    const command = `${lead} && ${EV} --spec C:/checks/a.json`;
+    assert.equal(scanOf(shell('e1', command, `ok\n${receipt()}`, 1)).res.passingReceipts.length, 0, command);
+  }
+  for (const lead of ['N=C:/notes', 'N=$HOME/notes', 'N=${ROOT}/notes', 'N=~/x', 'N=a,b+c@d%e']) assert.equal(scan.leadingSegment(lead), true, lead);
+});
+
+// Review (Codex): with a variable set first, the evidence tool's own path may not be made of a variable.
+test('[T3d] a variable never chooses which copy of the evidence tool runs', () => {
+  for (const command of ['N=C:/tmp/x && node $N/.claude/skills/gate/scripts/evidence.mjs --spec C:/checks/a.json',
+    'N=C:/tmp/x && node ${N}/.claude/skills/gate/scripts/evidence.mjs --spec C:/checks/a.json']) {
+    assert.equal(scanOf(shell('e1', command, `ok\n${receipt()}`, 1)).res.passingReceipts.length, 0, command);
+  }
+  // A variable for the arguments still works.
+  assert.equal(scanOf(shell('e1', `N=C:/checks && ${EV} --spec $N/a.json`, `ok\n${receipt()}`, 1)).res.passingReceipts.length, 1);
 });
 
 test('[T3d] "ready" and the gate count the scanner\'s shapes as plain, and refuse the same names', () => {

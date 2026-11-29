@@ -316,7 +316,8 @@ export const PASS_WORDS = ['pass', 'passed'];
 const FAIL_FIRST = /^(?:fail|failed|failing|fails|error|errors|broken|red|crash|crashed|refused|blocked|no|not|never|unpassed)$/;
 export function markResult(value) {
   const text = String(value === undefined || value === null ? '' : value).toLowerCase().replace(/\s+/g, ' ').trim();
-  const first = text.split(' ')[0].replace(/[:.,;!\-–—]+$/, '');
+  // One ending mark only (review, Codex): `pass::` or `pass:-` is no pass word.
+  const first = text.split(' ')[0].replace(/[:.,;!\-–—]$/, '');
   if (!first) return 'unclear';
   if (PASS_WORDS.includes(first)) return 'pass';
   return FAIL_FIRST.test(first) ? 'fail' : 'unclear';
