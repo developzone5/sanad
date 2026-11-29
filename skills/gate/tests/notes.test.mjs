@@ -562,6 +562,12 @@ test('[T3a] markResult: a first word glued to more text is no pass word: pass_co
   for (const v of ['pass:', 'pass.', 'pass,', 'pass;', 'pass!', 'pass -', 'passed—']) assert.equal(markResult(v), 'pass', v);
 });
 
+// Review (Codex): one ending mark only, as the rule says.
+test('[T3a] markResult: two ending marks are no pass word: pass::, pass.., pass:-', async () => {
+  const { markResult } = await import('../scripts/notes.mjs');
+  for (const v of ['pass::', 'pass..', 'pass:-', 'passed!!', 'pass:: 0 errors']) assert.notEqual(markResult(v), 'pass', v);
+});
+
 test('isRare: a grouped or bare ticket or check tag is never rare', async () => {
   const { isRare } = await import('../scripts/notes.mjs');
   assert.equal(isRare({ text: 'Bug (RARE) [T1, T2] promised output missing' }), false);
