@@ -555,11 +555,18 @@ test('[T3a] markResult: the first word decides; pass or passed is a pass whateve
   for (const other of ['ran the endpoint', '', 'looks fine', 'success and then more words', 'ok', 'green', 'clean', 'success', '✓', '✔', '0 errors', '0 failed', 'ok: 215 tests', 'passing', 'bypass', 'did not pass', '3 errors', '✗', '✗ pass', '- pass']) assert.equal(markResult(other), 'unclear', other);
 });
 
-// Review of the first try (notes 7 and 28): the first word ends only at a space or one ending mark.
-test('[T3a] markResult: a first word glued to more text is no pass word: pass_count=0, pass/fail, pass-fail, passed_not', async () => {
+// Review of the first try (notes 7 and 28): a letter or sign glued to the word that is not one mark makes no pass word.
+test('[T3a] markResult: a first word glued to more text is no pass word: pass_count=0, pass/fail, passed_not', async () => {
   const { markResult } = await import('../scripts/notes.mjs');
-  for (const v of ['pass_count=0', 'pass/fail not run yet', 'pass-fail: unknown', 'passed_not', 'pass/skip', 'pass_partial', 'pass—0 warnings', 'passes']) assert.notEqual(markResult(v), 'pass', v);
+  for (const v of ['pass_count=0', 'pass/fail not run yet', 'passed_not', 'pass/skip', 'pass_partial', 'passes', 'passing', 'pass=0']) assert.notEqual(markResult(v), 'pass', v);
   for (const v of ['pass:', 'pass.', 'pass,', 'pass;', 'pass!', 'pass -', 'passed—']) assert.equal(markResult(v), 'pass', v);
+});
+
+// Owner, note 54: the first word ends at the first mark, with or without a space after it, as it did before.
+test('[T3a] markResult: a mark glued to the next word still ends the first word: pass:0 errors, passed:215/215, pass—0 warnings', async () => {
+  const { markResult } = await import('../scripts/notes.mjs');
+  for (const v of ['pass:0 errors', 'passed:215/215', 'pass—0 warnings', 'pass-0 errors', 'pass,3 tests', 'passed.']) assert.equal(markResult(v), 'pass', v);
+  for (const v of ['pass::', 'pass_count=0']) assert.notEqual(markResult(v), 'pass', v);
 });
 
 // Review (Codex): one ending mark only, as the rule says.
