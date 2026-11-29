@@ -308,16 +308,18 @@ export const NO_REVIEW = 'REVIEW: INCOMPLETE — no reviewer report on record';
 // ok, green, clean, success, ✓ and "0 errors" alone no longer pass: they are unclear, and the output names the value.
 // Any negation word anywhere is a fail.
 export const PASS_WORDS = ['pass', 'passed'];
-const PASS_FORMS = '(?:' + PASS_WORDS.join('|') + ')';
-const PASS_MARK = new RegExp('^' + PASS_FORMS + '(?:[ ]*[-–—:][ ]*[^ ].*)?[.!]?$');
-const ZERO_COUNT = /\b(?:0|no|zero)\s+(?:errors?|failures?|failed|failing|warnings?|problems?|issues?)\b|\bwithout\s+(?:errors?|failures?)\b/g;
-const NEGATED = /✗|✘|\bnot\b|\bnever\b|n['’]t\b|\bno\s+(?:pass|passed|passing|ok|okay|green|clean|success|successful|succeed|succeeded)\b|\bun(?:successful|pass\w*|ok|clean|green|succe\w+)\b|\b(?:fail\w*|errors?|broken|red|crash\w*|refused|blocked|cannot)\b/;
+// 2026-11-29 (owner, task 3 fix a): a value is judged by its first word only, `pass` or `passed`; the detail after it is
+// never read. Test 5: "pass: … 0 failures, no type errors" was read as a failure for its words "fails" and "no", and the
+// gate needed four tries. The first word is everything up to the first space, less one ending mark (`:`, `.`, `,`, `;`,
+// `!` or a dash): `pass:` is a pass, while `pass_count=0`, `pass/fail` and `passed_not` are not (review of the first
+// try). A first word that is a fail word is a fail; any other first word is no pass word (INCOMPLETE).
+const FAIL_FIRST = /^(?:fail|failed|failing|fails|error|errors|broken|red|crash|crashed|refused|blocked|no|not|never|unpassed)$/;
 export function markResult(value) {
   const text = String(value === undefined || value === null ? '' : value).toLowerCase().replace(/\s+/g, ' ').trim();
-  if (!text) return 'unclear';
-  // A zero count ("0 errors", "no errors") is not an error word; the pass form itself is judged on the whole text.
-  if (NEGATED.test(text.replace(ZERO_COUNT, ' '))) return 'fail';
-  return PASS_MARK.test(text) ? 'pass' : 'unclear';
+  const first = text.split(' ')[0].replace(/[:.,;!\-–—]+$/, '');
+  if (!first) return 'unclear';
+  if (PASS_WORDS.includes(first)) return 'pass';
+  return FAIL_FIRST.test(first) ? 'fail' : 'unclear';
 }
 // The GATE line of the gate skill. The tool counts the review and the goals.
 // 2026-11-28 (owner, batch b task 1): the gate says yes only on records the guards trust (`trusted`, read by runVerdict
