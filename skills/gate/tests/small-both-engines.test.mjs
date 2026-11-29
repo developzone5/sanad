@@ -55,11 +55,20 @@ test('the Codex fresh-eyes line of a Claude plan names its reviewer role on tiny
 const here = path.dirname(fileURLToPath(import.meta.url));
 const staged = path.resolve(here, '..', '..', '..', '..');
 const candidate = fs.existsSync(path.join(staged, 'claude/skills/sanad/SKILL.md'));
-const claudeRoot = candidate ? path.join(staged, 'claude') : path.join(os.homedir(), '.claude');
-const codexRoot = candidate ? path.join(staged, 'codex') : path.join(os.homedir(), '.codex');
+// 2026-11-29 (CI of main after PR #74 failed: no ~/.codex on the runner). Run from the repository (its codex/ folder holds
+// the roles), every file is the repository's own. Run from an installed copy on a machine with no Codex install (the CI
+// runner's gate suite), the two Codex roles are left out by name, and the CI step "Bundled Codex roles" runs this file
+// from the repository, so they are still checked there.
+const repoRoot = path.resolve(here, '..', '..', '..');
+const repo = !candidate && fs.existsSync(path.join(repoRoot, 'codex', 'config.example.toml'));
+const claudeRoot = candidate ? path.join(staged, 'claude') : repo ? repoRoot : path.join(os.homedir(), '.claude');
+const codexRoot = candidate ? path.join(staged, 'codex') : repo ? path.join(repoRoot, 'codex') : path.join(os.homedir(), '.codex');
+const codexRoles = ['sanad-reviewer.toml', 'sanad-risk-reviewer.toml'];
+const codexHere = codexRoles.every((role) => fs.existsSync(path.join(codexRoot, 'agents', role)));
 const read = (...p) => fs.readFileSync(path.join(...p), 'utf8').replace(/\r\n/g, '\n');
-test('the Codex reviewer roles say what is not a note, and the rule pages give Small both engines', () => {
-  for (const role of ['sanad-reviewer.toml', 'sanad-risk-reviewer.toml']) {
+test('the Codex reviewer roles say what is not a note, and the rule pages give Small both engines', (t) => {
+  if (!codexHere) t.diagnostic(`the Codex roles are not installed here (${codexRoot}); the repository run checks them`);
+  for (const role of codexHere ? codexRoles : []) {
     assert.match(read(codexRoot, 'agents', role), /Three things are not notes, so never write them as a Blocker, Bug, Gap or Question line: a missing test, a file that is not in the change, and behavior the ticket asks for\./, role);
   }
   assert.match(read(claudeRoot, 'CLAUDE.md'), /Small and Medium get one FRESH EYES review[^\n]*and the other engine's fresh eyes, launched together/);
