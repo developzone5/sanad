@@ -310,14 +310,15 @@ export const NO_REVIEW = 'REVIEW: INCOMPLETE — no reviewer report on record';
 export const PASS_WORDS = ['pass', 'passed'];
 // 2026-11-29 (owner, task 3 fix a): a value is judged by its first word only, `pass` or `passed`; the detail after it is
 // never read. Test 5: "pass: … 0 failures, no type errors" was read as a failure for its words "fails" and "no", and the
-// gate needed four tries. The first word ends at the end, at a space, or at one mark (`:`, `.`, `,`, `;`, `!` or a dash),
-// with or without a space after that mark (owner, note 54): `pass:0 errors`, `passed:215/215` and `pass—0 warnings` are
-// passes, as they were before. Two marks (`pass::`, `pass:-`) or any other letter or sign glued to it (`pass_count=0`,
-// `pass/fail`, `passed_not`, `passes`) make no pass word (review of the first try). A first word that is a fail word is a
-// fail; any other first word is no pass word (INCOMPLETE).
-const MARK = '[:.,;!\\-–—]';
+// gate needed four tries. The first word ends at the end, at a space, or at one mark (`:`, `.`, `,`, `;`, `!` or a long
+// dash `—` / `–`), with or without a space after that mark (owner, note 54): `pass:0 errors`, `passed:215/215` and
+// `pass—0 warnings` are passes, as they were before. A plain `-` is part of the word (owner, 2026-11-29): `pass-fail` is
+// no pass word. Two marks (`pass::`) or any other letter or sign glued to it (`pass_count=0`, `pass/fail`, `passed_not`,
+// `passes`) make no pass word (review of the first try). A first word that is a fail word is a fail; any other first
+// word is no pass word (INCOMPLETE).
+const MARK = '[:.,;!–—]';
 const PASS_FIRST = new RegExp(`^(?:${PASS_WORDS.join('|')})(?:$|\\s|${MARK}(?!${MARK}))`);
-const FAIL_FIRST = /^(?:fail|failed|failing|fails|error|errors|broken|red|crash|crashed|refused|blocked|no|not|never|unpassed)(?:$|[\s:.,;!\-–—])/;
+const FAIL_FIRST = /^(?:fail|failed|failing|fails|error|errors|broken|red|crash|crashed|refused|blocked|no|not|never|unpassed)(?:$|[\s:.,;!–—])/;
 export function markResult(value) {
   const text = String(value === undefined || value === null ? '' : value).toLowerCase().replace(/\s+/g, ' ').trim();
   if (!text) return 'unclear';

@@ -556,23 +556,37 @@ test('[T3a] markResult: the first word decides; pass or passed is a pass whateve
 });
 
 // Review of the first try (notes 7 and 28): a letter or sign glued to the word that is not one mark makes no pass word.
-test('[T3a] markResult: a first word glued to more text is no pass word: pass_count=0, pass/fail, passed_not', async () => {
+test('[T3a] markResult: a first word glued to more text is no pass word: pass_count=0, pass/fail, pass-fail, passed_not', async () => {
   const { markResult } = await import('../scripts/notes.mjs');
-  for (const v of ['pass_count=0', 'pass/fail not run yet', 'passed_not', 'pass/skip', 'pass_partial', 'passes', 'passing', 'pass=0']) assert.notEqual(markResult(v), 'pass', v);
-  for (const v of ['pass:', 'pass.', 'pass,', 'pass;', 'pass!', 'pass -', 'passed—']) assert.equal(markResult(v), 'pass', v);
+  for (const v of ['pass_count=0', 'pass/fail not run yet', 'pass-fail: unknown', 'passed_not', 'pass/skip', 'pass_partial', 'passes', 'passing', 'pass=0']) assert.notEqual(markResult(v), 'pass', v);
+  for (const v of ['pass:', 'pass.', 'pass,', 'pass;', 'pass!', 'pass -', 'passed—', 'pass–']) assert.equal(markResult(v), 'pass', v);
 });
 
-// Owner, note 54: the first word ends at the first mark, with or without a space after it, as it did before.
-test('[T3a] markResult: a mark glued to the next word still ends the first word: pass:0 errors, passed:215/215, pass—0 warnings', async () => {
+// Owner, note 54 and 2026-11-29: a word ends at a space, or at one of : . , ; ! or a long dash (— or –). A plain "-"
+// joined to letters is part of the word. One test for each value the owner named.
+for (const v of ['pass-fail', 'pass-fail: unknown', 'passed_not']) {
+  test(`[T3a] markResult: "${v}" is no pass (a plain hyphen or an underscore is part of the word)`, async () => {
+    const { markResult } = await import('../scripts/notes.mjs');
+    assert.notEqual(markResult(v), 'pass');
+  });
+}
+for (const v of ['pass:0 errors', 'passed:215/215', 'pass—0 warnings']) {
+  test(`[T3a] markResult: "${v}" is a pass (a mark ends the word, with or without a space after it)`, async () => {
+    const { markResult } = await import('../scripts/notes.mjs');
+    assert.equal(markResult(v), 'pass');
+  });
+}
+
+test('[T3a] markResult: a mark glued to the next word still ends the first word; a long dash is a mark, a plain hyphen is not', async () => {
   const { markResult } = await import('../scripts/notes.mjs');
-  for (const v of ['pass:0 errors', 'passed:215/215', 'pass—0 warnings', 'pass-0 errors', 'pass,3 tests', 'passed.']) assert.equal(markResult(v), 'pass', v);
-  for (const v of ['pass::', 'pass_count=0']) assert.notEqual(markResult(v), 'pass', v);
+  for (const v of ['pass:0 errors', 'passed:215/215', 'pass—0 warnings', 'pass–0 warnings', 'pass,3 tests', 'passed.']) assert.equal(markResult(v), 'pass', v);
+  for (const v of ['pass::', 'pass_count=0', 'pass-0 errors', 'passed-ok']) assert.notEqual(markResult(v), 'pass', v);
 });
 
 // Review (Codex): one ending mark only, as the rule says.
-test('[T3a] markResult: two ending marks are no pass word: pass::, pass.., pass:-', async () => {
+test('[T3a] markResult: two ending marks are no pass word: pass::, pass.., passed!!', async () => {
   const { markResult } = await import('../scripts/notes.mjs');
-  for (const v of ['pass::', 'pass..', 'pass:-', 'passed!!', 'pass:: 0 errors']) assert.notEqual(markResult(v), 'pass', v);
+  for (const v of ['pass::', 'pass..', 'pass:;', 'passed!!', 'pass:: 0 errors', 'pass—–']) assert.notEqual(markResult(v), 'pass', v);
 });
 
 test('isRare: a grouped or bare ticket or check tag is never rare', async () => {
