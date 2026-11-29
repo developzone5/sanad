@@ -6,7 +6,7 @@ Loaded by the `sanad-implementation` stage (Step 3) and by `/gate`. CLAUDE.md ke
 
 - **Correctness over happy path.** Handle nulls, empties, failures and concurrency. The bug is usually bad data, not bad logic — check the data.
 - **Data discipline.** Read-only queries: no tracking, select only needed columns, no N+1. Lists: always paginated with a stable, unique `OrderBy`. Multi-step writes: atomic. Concurrency: optimistic. Migrations: expand-contract, never edit an applied one.
-- **Storage reality.** Unicode-safe text type for the database in use (MySQL `utf8mb4`, SQL Server `nvarchar`, PostgreSQL UTF-8) for international text and emoji; know the default collation's case sensitivity (it can break unique checks) and pick deliberately. Store time as UTC.
+- **Storage reality.** Unicode-safe text type for the database in use (MySQL `utf8mb4`, SQL Server `nvarchar`, PostgreSQL UTF-8) for international text and emoji; know the default collation's case sensitivity (it can break unique checks) and pick deliberately.
 - **Money is `decimal`. Time is UTC.** Convert to local only at the UI edge.
 - **Errors:** handle in one central place, return the right HTTP status, log once, never leak internals (`Reference: {id}` instead).
 - **Fit the codebase.** Read how it is already done and match it; do not invent a parallel pattern. Replacing old code means deleting it in the same change.
@@ -27,7 +27,7 @@ Default: verify on the host — tests on an in-memory/SQLite provider, the app u
 
 - Never rebuild a container to run unit tests.
 - Bind-mounted dev containers: never let a host build and the container's watcher write the same `bin/obj`. Isolate host output (`dotnet test --artifacts-path <repo>/bin/hosttest` — a gitignored folder INSIDE the repo; a path outside it breaks tests that find the repo root by walking up) or stop the container first.
-- Filter to what you touched (`--filter "FullyQualifiedName~X"`). Run the FULL suite exactly once per task (user rule 2026-10-06), on the final source, through the evidence helper so the same run is the push receipt. If it fails only for an environment reason, rerun just the failed tests, never the whole suite again.
+- Filter to what you touched (`--filter "FullyQualifiedName~X"`). Run the FULL suite exactly once per task, on the final source, through the evidence helper so the same run is the push receipt. If it fails only for an environment reason, rerun just the failed tests, never the whole suite again.
 - Discover once, remember: the first time in a repo, find the fast commands (test runner, watch script, filter flag, which deps are containerized) and record them in the project's `memory/`.
 
 ## Mechanical checks — the simple classes a script catches
@@ -58,29 +58,9 @@ Read the actual staged diff end to end as a hostile reviewer before the hand-off
 - Scope creep: restate the agreed task in one line; the diff does that and ONLY that. No drive-by renames, reformatting or package bumps. A bug found mid-task that is related to the ticket is fixed here with a test, on every sibling path; a bug not related to the ticket goes to the user's end list.
 - Orphaned old code, dead imports, the missing test the change requires.
 
-## Conflicts and one-way doors — the full list
-
-An ask that fights a rule (skip the test, log a token, target prod, `git add .`, force-push a shared branch, bypass a failing hook): name the rule and the risk in one line, offer the safe alternative, ask for confirmation of the override. An explicit "yes, do it anyway" wins; note the override in the end-of-task report.
-
-Stop for explicit confirmation even inside a green-lit task: dropping or truncating tables or columns, down/remove on applied migrations, deleting branches, force-push, rewriting pushed history, mass file deletes, secret rotation, anything against a prod or shared DB, volume prunes. State exactly what gets destroyed and whether it is recoverable, then wait. One "yes" is not blanket approval for the next action.
-
 ## Agents and effort
 
-Follow the selected task engine in [engines.md](engines.md). Every Codex role uses xhigh. The table below describes the unchanged **Claude-only** assignments.
-
-| Agent type | Model / effort | Job |
-|---|---|---|
-| `routing-boss` | Fable (newest) / xhigh, read-only | route uncertain or sensitive work; review expert reports; final design call |
-| `independent-reviewer` | Opus (newest) / xhigh, read-only | Pass A review of risk files with a trace list |
-| `routine-reviewer` | Sonnet (newest) / xhigh, read-only | whole-diff review for the reviewer test and the PC 2 `review` role; no task round launches it |
-| `recheck-reviewer` | Sonnet (newest) / high, read-only | every re-check after fixes |
-| `second-look` | Opus (newest) / high, read-only | the second look before code (`siblings.mjs`) |
-| `note-checker` | Opus (newest) / high, read-only | the note check (`note-check.mjs`) |
-| `braintrust-expert` | Opus (newest) / xhigh, read-only | deep-risk seats (Architect, Skeptic, Database, Security, Authenticity, added domain) |
-| `braintrust-expert-sonnet` | Sonnet (newest) / high, read-only | practical seats (Pragmatist, Performance, Product) |
-| `sonnet-worker` | Sonnet (newest) / medium | `direct`-route mechanical edits; test-only items; evidence chores (run named tests, condense output, read logs) |
-
-The Agent tool sets a model but not effort; the pinned agent files carry the effort. Verify actual run metadata; a settings edit does not switch a running session. Spawn a helper only when delegation saves work, never one per command; use direct local reads for small lookups.
+Every role's model and effort, for both engines: the role table in [engines.md](engines.md). The Agent tool sets a model but not effort; the pinned agent files carry the effort. Verify actual run metadata; a settings edit does not switch a running session. Spawn a helper only when delegation saves work, never one per command; use direct local reads for small lookups.
 
 ## Hooks — what each one enforces
 
@@ -91,5 +71,3 @@ All under `~/.claude/hooks/`. When one fires, fix the cause; never bypass, disab
 - `csharpier-guard.js`: denies a commit/push with unformatted or partly staged `.cs` files. Format changed C# once before the final checks (Sanad Step 3).
 - `stop-gate.js`: after a code change, missing/failed/pending verification blocks once, then warns honestly. A git-only change that leaves the clean tree identical to the last passing evidence check is accepted without a rerun. A background run counts when its completion is collected; a dev server or arbitrary script is not verification. A PR-review probe test that fails on purpose is declared once with `PROBE EXPECTED: {"command":…,"reason":…}` after its red run; the push guard still refuses while it fails.
 - `session-start.js`: prints branch, upstream/integration ahead-behind (labelled stale when fetch fails), uncommitted count and PR state.
-
-Workflow changes (`~/.claude`, `~/.agents`, Sanad Codex config/agents) follow the three kinds of Sanad Step 0: text only is edited in the Sanad repo and the installed copy in the same step; a tool or a hook ships through `~/.claude/scripts/workflow-install.sh` (scratch copy, drift guard, backup, suites).
