@@ -61,7 +61,7 @@ test('[T4.2] a task with no ticket ID is marked at the start: lines.mjs --no-tic
 
 test('[T4.2] the printed steps name the mark before the commit check asks for an ID', () => {
   const none = { hasId: false, marked: false, required: true };
-  assert.match(stepText('commit', ctx(), facts({ ticket: none })), /lines\.mjs --no-ticket --repo \/r {3}\(the ticket text holds no ticket ID: mark the task now/);
+  assert.match(stepText('commit', ctx(), facts({ ticket: none })), /lines\.mjs --no-ticket --repo \/r\nthe ticket text holds no ticket ID: mark the task now/);
   assert.match(stepText('checks-before-proof', ctx(), facts({ ticket: none })), /lines\.mjs --no-ticket --repo \/r/);
   for (const ticket of [{ ...none, marked: true }, { ...none, hasId: true }, { ...none, required: false }]) assert.doesNotMatch(stepText('commit', ctx(), facts({ ticket })), /--no-ticket/, JSON.stringify(ticket));
   // Before the ticket text is saved, the first step says how.
@@ -126,7 +126,7 @@ test('[T4.8] a new work tree gets its package install as a printed step before t
   assert.deepEqual(sanad.packageInstalls(top, sides), [], 'every lock package is there');
   assert.deepEqual(sanad.packageInstalls(top, []), [], 'the root has no lock file');
   const installs = [{ dir: 'C:/w/web', command: 'npm ci' }];
-  assert.match(stepText('start', ctx(), facts({ has: { lines: false }, installs })), /^cd C:\/w\/web && npm ci {3}\(packages are missing in this work tree: install them before the first check\)$/m);
+  assert.match(stepText('start', ctx(), facts({ has: { lines: false }, installs })), /^cd C:\/w\/web && npm ci\npackages are missing in this work tree: install them before the first check$/m);
   const checks = stepText('checks-before-proof', ctx(), facts({ installs }));
   assert.ok(checks.indexOf('npm ci') < checks.indexOf('pre-review.mjs'), 'before the first check');
 });

@@ -177,13 +177,13 @@ test('after a fix commit the fix round prints --before-proof and --changed-since
   assert.deepEqual(ids(f), ['fix-round']);
   const out = text(f);
   assert.doesNotMatch(out, /pre-review\.mjs --before-proof/, 'passed on this code: not printed again');
-  assert.match(out, /red-proof\.mjs .*--changed-since refs\/sanad\/review\/t\/1 .*\(PARTIAL\)/);
+  assert.match(out, /red-proof\.mjs [^\n]*--changed-since refs\/sanad\/review\/t\/1[^\n]*\n {2}PARTIAL: the proof of what changed since the last review/);
   assert.match(out, /review-brief\.mjs --recheck /);
   assert.doesNotMatch(out, /the last round: the full proof/);
   // 2026-11-25 (owner, "the check fits the change"): next --last prints the partial proof too; the full proof and the
   // suite run once, at the end (the last-round step below), never in a fix round.
   const last = text(facts({ round: 1, pins: [pin], lastPin: pin, last: true }));
-  assert.match(last, /red-proof\.mjs .*--changed-since refs\/sanad\/review\/t\/1 .*\(PARTIAL\)/);
+  assert.match(last, /red-proof\.mjs [^\n]*--changed-since refs\/sanad\/review\/t\/1[^\n]*\n {2}PARTIAL: /);
   assert.doesNotMatch(last, /the last round: the full proof/);
   assert.doesNotMatch(last, /the full suite, once/);
   // After the last check, with no note open: the full proof and the suite, once.
@@ -272,7 +272,7 @@ test('one proof per round: the proof is not offered before the checks pass on th
   assert.match(held, /the proof and the re-check wait: 1 note\(s\) still to fix and answer \(notes\.mjs answer\): NOTE 3/);
   assert.doesNotMatch(held, /red-proof\.mjs|review-brief\.mjs --recheck/);
   const free = round([{ n: 4, kind: 'Question', text: 'keep the old order?' }, { n: 5, kind: 'Gap', text: 'you decide: a known limit', asks: true }]);
-  assert.match(free, /red-proof\.mjs .*\(PARTIAL\)/);
+  assert.match(free, /red-proof\.mjs [^\n]*\n {2}PARTIAL: /);
   assert.match(free, /review-brief\.mjs --recheck/);
   // The builder's own read not recorded for this commit: that step comes first.
   assert.deepEqual(ids(facts({ round: 1, pins: [pin], lastPin: pin, selfRead: 'h1' })), ['self-read']);
@@ -308,7 +308,7 @@ test('the ready step prints the browser check for a page side, and nothing for a
   const page = ready.lines(ctx, facts({ switches: { remoteHost: 'pc2' } })).map((l) => l.text).join('\n');
   assert.match(page, /the change touches a page: write \/n\/browser-plan\.json from the ticket \(pages, roles, languages/);
   assert.match(page, /remote-web\.sh start prints its address/);
-  assert.match(page, /node \/g\/browser-check\.mjs run --notes \/n --repo '\/r\/my repo'   \(its table and screenshot paths go in the final report/);
+  assert.match(page, /node \/g\/browser-check\.mjs run --notes \/n --repo '\/r\/my repo'\nits table and screenshot paths go in the final report/);
   assert.ok(page.search(/browser-check\.mjs run/) < page.search(/sanad\.mjs ready/), 'before the ready list');
   const server = ready.lines({ ...ctx, sides: [{ name: 'api', cwd: '/r/my repo/api', test: 'dotnet test', server: true }] }, facts()).map((l) => l.text).join('\n');
   assert.doesNotMatch(server, /browser-check/);
@@ -411,4 +411,39 @@ test('the suite step says where its receipt goes, and asks for the suite command
   assert.match(named, /its receipt goes in \/n\/evidence \(the spec's outputRoot\), with the command the task names: npm run test/);
   const none = text(facts({ round: 1, pins: [pin], lastPin: pin, pinAtHead: true, proof: { done: true }, suite: { done: false, mark: '' } }));
   assert.match(none, /first name the suite command: node \/g\/sanad\.mjs start --repo '\/r\/my repo' --notes \/n --suite "<the full suite command>"; its receipt goes in \/n\/evidence/);
+});
+
+// Owner list (PR 3 item 12): the text lane and the tests-only lane have no places list, so the refresh would be a
+// usage error there.
+test('the checks before the proof print the places refresh only where a places list exists', () => {
+  const lines = (c, f) => STEPS.find((s) => s.id === 'checks-before-proof').lines(c, f).map((l) => l.text).join('\n');
+  const prep = facts({ checks: { beforeProof: false } });
+  assert.match(lines(ctx, prep), /places\.mjs --refresh/);
+  assert.doesNotMatch(lines({ ...ctx, lane: 'text' }, facts({ lane: 'text', checks: { beforeProof: false } })), /places\.mjs --refresh/);
+  assert.doesNotMatch(lines(ctx, facts({ testsOnly: true, switches: { testsOnlyLane: true }, checks: { beforeProof: false } })), /places\.mjs --refresh/);
+  assert.match(lines({ ...ctx, lane: 'text' }, facts({ lane: 'text', checks: { beforeProof: false } })), /one commit on the base/);
+});
+
+// Owner list (speed item 10, batch x item 9): a printed command with its note in brackets after it fails with a syntax
+// error when pasted whole into bash. A command line holds only the command; its note is a plain line of its own.
+test('no printed command line carries a note in brackets after the command', () => {
+  const pin = { round: 1, kind: 'recheck', commit: 'h1', ref: 'refs/sanad/review/t/1' };
+  const shapes = [
+    facts({ has: { lines: false }, installs: [{ dir: 'C:/w/web', command: 'npm ci' }] }),
+    facts({ git: { clean: false, changed: true, ahead: 0 }, ticket: { hasId: false, marked: false, required: true } }),
+    facts({ selfRead: '' }),
+    facts({ round: 1, pins: [pin], lastPin: pin, pinAtHead: false, notes: { known: true, all: [{ n: 1 }], open: [] } }),
+    facts({ pushed: true }),
+  ];
+  const bad = [];
+  for (const f of shapes) {
+    for (const s of STEPS) {
+      let lines = [];
+      try { lines = s.lines({ ...ctx, sides: [...ctx.sides, { name: 'api', cwd: '/r/my repo/api', test: 'dotnet test', server: true }] }, f); } catch { continue; }
+      for (const l of lines) if (!l.plain && /\s{2,}\(/.test(l.text)) bad.push(`${s.id}: ${l.text}`);
+    }
+  }
+  const ready = STEPS.find((s) => s.id === 'ready').lines(ctx, facts({ switches: { remoteHost: 'pc2' } }));
+  for (const l of ready) if (!l.plain && /\s{2,}\(/.test(l.text)) bad.push(`ready: ${l.text}`);
+  assert.deepEqual(bad, []);
 });

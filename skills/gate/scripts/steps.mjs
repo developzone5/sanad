@@ -29,6 +29,8 @@ export function q(value) {
 const p = (value) => q(String(value).replace(/\\/g, '/'));
 const tool = (c, name) => `node ${p(`${c.gate || GATE_DIR}/${name}`)}`;
 const note = (c, name) => p(`${c.notes}/${name}`);
+// The helper that edits and runs chores for the task engine (engines.md, "Mechanical worker").
+const worker = (c) => (c.engine === 'codex' ? 'sanad-worker' : 'sonnet-worker');
 const ALL = LANES;
 const CODE = ['small', 'medium', 'big'];
 
@@ -135,18 +137,24 @@ const suiteLines = (c, f) => (f.suite.ci
 
 // The three steps that failed most in test 4, before the checks (2026-11-25): the places list refreshed for the changed
 // code, one commit, and each test tagged with its check line and quoting its ticket line.
-const prepLines = (c) => [
-  { text: `before the checks: 1) the places of the changed code: ${tool(c, 'places.mjs')} --refresh ${note(c, 'places.md')} --repo ${p(c.repo)} --add-changed --base ${q(c.base)}, then close each open place`, plain: true },
-  { text: '2) one commit on the base (amend each fix into it)', plain: true },
-  { text: '3) each new test has its [Cn] tag in its title and quotes its ticket line word for word in a comment above it (the ticket-quote check reads the exact words)', plain: true },
-];
+// The text lane and the tests-only lane keep no places list, so they get no refresh line.
+const prepLines = (c, f) => {
+  const places = !((f.lane || c.lane) === 'text' || lightLane(f));
+  return [
+    ...(places ? [{ text: `before the checks: 1) the places of the changed code: ${tool(c, 'places.mjs')} --refresh ${note(c, 'places.md')} --repo ${p(c.repo)} --add-changed --base ${q(c.base)}, then close each open place`, plain: true }] : []),
+    { text: `${places ? '2)' : 'before the checks: 1)'} one commit on the base (amend each fix into it)`, plain: true },
+    { text: `${places ? '3)' : '2)'} each new test has its [Cn] tag in its title and quotes its ticket line word for word in a comment above it (the ticket-quote check reads the exact words)`, plain: true },
+  ];
+};
 
 // 2026-11-29 (owner, task 4): small printed steps for the faults that made test 5's checks fail.
 // Item 8: a package folder of a new work tree with no installed packages, or one that lacks a package of its lock.
-const installLines = (f) => (Array.isArray(f.installs) ? f.installs : []).map((i) => ({ text: `cd ${p(i.dir)} && ${i.command}   (packages are missing in this work tree: install them before the first check)` }));
+// A command line holds only the command, so it pastes whole into a shell; its note is the plain line after it.
+const withNote = (command, why) => [command, { text: why, plain: true }];
+const installLines = (f) => (Array.isArray(f.installs) ? f.installs : []).flatMap((i) => withNote({ text: `cd ${p(i.dir)} && ${i.command}` }, 'packages are missing in this work tree: install them before the first check'));
 // Item 2: a task with no ticket ID is marked before the commit check asks for one.
 const noTicketLines = (c, f) => (f.ticket && f.ticket.required && !f.ticket.marked && f.ticket.hasId === false
-  ? [{ text: `${tool(c, 'lines.mjs')} --no-ticket --repo ${p(c.repo)}   (the ticket text holds no ticket ID: mark the task now, or the commit check asks for one)` }] : []);
+  ? withNote({ text: `${tool(c, 'lines.mjs')} --no-ticket --repo ${p(c.repo)}` }, 'the ticket text holds no ticket ID: mark the task now, or the commit check asks for one') : []);
 // Item 22: the proof's test command is named before the first pre-review (its break plan check needs it).
 const sideLines = (c) => (c.sides && c.sides.length ? [] : [
   { text: `${tool(c, 'sanad.mjs')} start --repo ${p(c.repo)} --notes ${p(c.notes)} --side <name> [--cwd <dir>] -- <test command for the changed test files>` },
@@ -176,7 +184,8 @@ export const STEPS = [
       ...(f.switches.remoteHost ? sidesOf(c).filter((s) => s.server).map((s) => ({ text: `${tool(c, 'red-proof.mjs')} --repo ${p(c.repo)} --warm${s.cwd ? ` --cwd ${p(s.cwd)}` : ''} -- ${s.test}`, background: true })) : []),
       // 2026-11-28 (owner, batch b task 3; test 4: 6 minutes reading and planning, then 2.5 on places and the second look,
       // one after another): the places search and the second look run while the builder reads.
-      { text: 'side by side: while you read the ticket and the code, a sonnet-worker runs the places search below from the ticket\'s names; when places.md exists, launch the second look at once; the check lines and the plan wait for both answers, before any code' +
+      // With sanad.lateCheckLines false the second look waits for check.md, so the line says that.
+      { text: `side by side: while you read the ticket and the code, a ${worker(c)} runs the places search below from the ticket's names; ${f.switches.lateCheckLines === false ? 'launch the second look once check.md exists' : 'when places.md exists, launch the second look at once'}; the check lines and the plan wait for both answers, before any code` +
         // 2026-11-28 (owner, batch c task 4): on Small and Medium the second look judges the design too, so it needs it.
         (['small', 'medium'].includes(f.lane) ? '; on this size write design.md while the search runs: the second look gets the places list and the design together' : ''), plain: true },
     ] },
@@ -227,9 +236,10 @@ export const STEPS = [
     ] },
   { id: 'tests-fix', loop: 'Step 3, items 1-2', lanes: ALL,
     done: (f) => f.git.ahead > 0 || f.git.changed,
-    lines: () => [{ text: 'write the tests, then the fix of the rule in every place that shares it: each place on the list and any other with that rule or data', plain: true },
-      // 2026-11-28 (owner, batch b task 3; test 4: 5 minutes on tests before the fix): the tests are written beside the fix.
-      { text: 'side by side: a sonnet-worker writes the tests from the ticket lines and the check lines (with the planned breaks in words), never from the fix\'s code, while you write the fix; its brief says each test quotes its ticket line word for word in a comment above it, with the [Cn] tag in its title; read and own its diff before the commit', plain: true }] },
+    lines: (c) => [{ text: 'write the fix of the rule in every place that shares it: each place on the list and any other with that rule or data', plain: true },
+      // 2026-11-28 (owner, batch b task 3; test 4: 5 minutes on tests before the fix): the tests are written beside the fix,
+      // by the worker of the task engine.
+      { text: `side by side: a ${worker(c)} writes the tests` + ' from the ticket lines and the check lines (with the planned breaks in words), never from the fix\'s code, while you write the fix; its brief says each test quotes its ticket line word for word in a comment above it, with the [Cn] tag in its title; read and own its diff before the commit', plain: true }] },
   { id: 'new-tests-once', loop: 'Step 3, item 2', lanes: CODE, beside: 'commit',
     done: (f) => f.git.ahead > 0 && f.git.clean,
     lines: (c) => [
@@ -247,7 +257,7 @@ export const STEPS = [
     lines: (c) => [
       { text: `git -C ${p(c.repo)} diff ${q(c.base || 'BASE')}...HEAD` },
       { text: `read it as a hostile reviewer against the "Every change" lines of ${p(CHECKLIST)}; fix what you find (test first) and commit`, plain: true },
-      { text: `${tool(c, 'sanad.mjs')} self-read --repo ${p(c.repo)} --notes ${p(c.notes)} --found FOUND   (FOUND: what you found and fixed, or none)` },
+      ...withNote({ text: `${tool(c, 'sanad.mjs')} self-read --repo ${p(c.repo)} --notes ${p(c.notes)} --found FOUND` }, 'FOUND: what you found and fixed, or none'),
     ] },
   // 2026-11-23 (owner, one proof per round): every check that needs no proof runs before it, all parts, and the proof
   // waits for its pass on this very code (pre-review-cache.mjs rememberBeforeProof). Run 3 of the small task ran only
@@ -260,7 +270,7 @@ export const STEPS = [
       ...installLines(f),
       ...noTicketLines(c, f),
       ...sideLines(c),
-      ...prepLines(c),
+      ...prepLines(c, f),
       ...fastSuiteLines(c, f),
       { text: preReview(c, ' --before-proof') },
       { text: 'fix what it finds and commit, then run it again: the proof waits until it passes on this commit', plain: true },
@@ -314,7 +324,7 @@ export const STEPS = [
           // 2026-11-25 (owner, "the check fits the change"): every fix round runs the partial proof of what changed;
           // the full proof and the suite run once, at the end (the last-round step). The brief tool picks the check:
           // a re-check round, or past the stop round the short check, which is no round.
-          ...(lightLane(f) ? [] : sidesOf(c).map((s) => ({ text: proofLine(c, s, f.lastPin.ref || f.lastPin.commit) + '   (PARTIAL)' }))),
+          ...(lightLane(f) ? [] : sidesOf(c).flatMap((s) => withNote({ text: proofLine(c, s, f.lastPin.ref || f.lastPin.commit) }, 'PARTIAL: the proof of what changed since the last review'))),
           { text: brief(c, f, '--recheck') },
         ]),
         ...ownerList(f),
@@ -347,7 +357,7 @@ export const STEPS = [
       // It only prints; no done test or guard reads its result.
       ...(pageSide(c) ? [
         { text: `the change touches a page: write ${note(c, 'browser-plan.json')} from the ticket (pages, roles, languages, the lines that name something visible) and start the app${f && f.switches && f.switches.remoteHost ? ' (bash ~/.claude/scripts/remote/remote-web.sh start prints its address)' : ''}`, plain: true },
-        { text: `${tool(c, 'browser-check.mjs')} run --notes ${p(c.notes)} --repo ${p(c.repo)}   (its table and screenshot paths go in the final report; a failed row is fixed or noted with its reason; a NOT DONE line goes there too)` },
+        ...withNote({ text: `${tool(c, 'browser-check.mjs')} run --notes ${p(c.notes)} --repo ${p(c.repo)}` }, 'its table and screenshot paths go in the final report; a failed row is fixed or noted with its reason; a NOT DONE line goes there too'),
       ] : []),
       { text: `${tool(c, 'sanad.mjs')} ready --repo ${p(c.repo)}` },
       { text: `${tool(c, 'sanad.mjs')} pr-body --repo ${p(c.repo)}` },
@@ -360,7 +370,7 @@ export const STEPS = [
       { text: `${tool(c, 'review-brief.mjs')} --drop-pins --notes ${p(c.notes)}` },
       { text: `${tool(c, 'review-score.mjs')} --log` },
       { text: `${tool(c, 'guard-score.mjs')}` },
-      { text: `${tool(c, 'sanad-timer.mjs')} report ${p(c.notes)}   (its totals go in the task-metrics line)` },
+      ...withNote({ text: `${tool(c, 'sanad-timer.mjs')} report ${p(c.notes)}` }, 'its totals go in the task-metrics line'),
       { text: `${tool(c, 'sanad.mjs')} owed --repo ${p(c.repo)}` },
     ] },
 ];

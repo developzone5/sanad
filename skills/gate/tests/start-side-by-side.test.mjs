@@ -61,3 +61,25 @@ test('every line cut from loop.md keeps its twin in loop-rare-cases.md, word for
   assert.match(loop, /Server proofs: Warm copies in \[loop-rare-cases\.md\]\(loop-rare-cases\.md\)\./);
   assert.match(loop, /the rest: Browser check in \[loop-rare-cases\.md\]\(loop-rare-cases\.md\)\./);
 });
+
+// Owner list (batch b, items 7 and 8): the tests step said "write the tests, then the fix" above "a helper writes the
+// tests beside the fix", and named sonnet-worker on a Codex task; with sanad.lateCheckLines false the start said to
+// launch the second look when places.md exists, though it then waits for check.md.
+test('the tests step says one order and names the helper of the task engine', () => {
+  const claude = step('tests-fix').lines(ctx, facts()).map((l) => l.text).join('\n');
+  assert.doesNotMatch(claude, /write the tests, then the fix/);
+  assert.match(claude, /^write the fix of the rule in every place that shares it/m);
+  const codex = step('tests-fix').lines({ ...ctx, engine: 'codex' }, facts()).map((l) => l.text).join('\n');
+  assert.match(codex, /side by side: a sanad-worker writes the tests/);
+  assert.doesNotMatch(codex, /sonnet-worker/);
+});
+
+test('with late check lines off, the start launches the second look once check.md exists', () => {
+  const late = facts();
+  late.switches = { ...late.switches, lateCheckLines: false };
+  const text = render(due(late), ctx, late).join('\n');
+  assert.match(text, /launch the second look once check\.md exists/);
+  assert.doesNotMatch(text, /when places\.md exists, launch the second look at once/);
+  const codex = render(due(facts()), { ...ctx, engine: 'codex' }, facts()).join('\n');
+  assert.match(codex, /a sanad-worker runs the places search below/);
+});
