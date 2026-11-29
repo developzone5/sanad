@@ -131,7 +131,10 @@ test('a Gap (HYGIENE) holds neither the stop nor the push, and keeps its number'
   // The push guard refuses while openReviewNotes holds a note (policy-guard.js); the stop gate reads the same list.
   assert.deepEqual(r.openReviewNotes, []);
   assert.deepEqual(scan.openNotesAfter(r, 'REVIEW: PASS'), []);
-  assert.equal(stop(report, { last: 'REVIEW: PASS' }).decision, 'allow');
+  // The notes lock holds nothing; the verdict line alone is sent on with its next step (2026-11-29, final 1 task 2).
+  const alone = stop(report, { last: 'REVIEW: PASS' });
+  assert.doesNotMatch(alone.text, /SG-NOTES|^NOTE 1 \(/m, alone.text);
+  assert.match(alone.text, /\(SG-GO-ON\)$/);
   // A plain Gap beside it still holds the pass.
   const mixed = reviewerRun('rv4', 'RECOMMEND: FAIL\n\n' + HYGIENE + '\n- Gap — Upload.cs:9 — the error text is not translated');
   const held = stop(mixed, { last: 'REVIEW: PASS' });
