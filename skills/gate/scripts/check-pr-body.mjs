@@ -140,12 +140,18 @@ async function main(argv) {
   const file = argv[2];
   const at = argv.indexOf('--notes');
   const notes = at > 2 ? argv[at + 1] : '';
-  if (!file || !fs.existsSync(file) || (at > 2 && !notes) || argv.slice(3).some((a, i) => a.startsWith('--') ? a !== '--notes' : argv[i + 2] !== '--notes')) {
-    console.error('Usage: node check-pr-body.mjs <pr-body.md> [--notes <task notes folder>]');
+  // 2026-11-30 (owner, part D task 3; test 6: a shell that starts in another folder checked another branch): the
+  // repository comes from --repo when it is given; the shell folder is only the old default.
+  const atRepo = argv.indexOf('--repo');
+  const repoArg = atRepo > 2 ? argv[atRepo + 1] : '';
+  const flagOk = (a, i) => (a.startsWith('--') ? a === '--notes' || a === '--repo' : argv[i + 2] === '--notes' || argv[i + 2] === '--repo');
+  if (!file || !fs.existsSync(file) || (at > 2 && !notes) || (atRepo > 2 && !repoArg) || argv.slice(3).some((a, i) => !flagOk(a, i))) {
+    console.error('Usage: node check-pr-body.mjs <pr-body.md> [--notes <task notes folder>] [--repo <repository>]');
     return 2;
   }
+  const repo = path.resolve(repoArg || process.cwd());
   const text = fs.readFileSync(file, 'utf8');
-  const kept = keptWords(process.cwd());
+  const kept = keptWords(repo);
   if (missingOneJob(text, kept)) {
     console.log(`ONE JOB — the user kept this change as one PR ("${kept}"): add a line "One job: <why this is one PR>"`);
     return 1;
@@ -157,7 +163,7 @@ async function main(argv) {
     try {
       const { readFacts, evidenceBlock, loadNotesTools, trustedFacts } = await import('./sanad.mjs');
       await loadNotesTools();
-      const facts = readFacts({ repo: process.cwd(), notes: path.resolve(notes), deep: true });
+      const facts = readFacts({ repo, notes: path.resolve(notes), deep: true });
       // Review (task 1 PR): the block's suite line comes from the trusted reading, as pr-body prints it.
       if (typeof trustedFacts === 'function') await trustedFacts(facts);
       evidence = evidenceProblems(text, facts, evidenceBlock(facts));

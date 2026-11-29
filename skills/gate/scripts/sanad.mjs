@@ -902,6 +902,20 @@ export function engineSetting(top) {
   return v === 'claude' || v === 'codex' ? { engine: v } : { bad: v };
 }
 
+/**
+ * A side's folder, full path (2026-11-30, owner, part D task 3; test 6 problem 2: `--cwd eduquest-frontend` was resolved
+ * against the shell folder, another work tree, and every later step printed that folder). A relative folder is read
+ * from the repository top; the folder must be the top or inside it.
+ */
+export function sideFolder(top, cwd) {
+  const dir = path.resolve(top, cwd);
+  // Review (2026-11-30): a link or junction inside the repository may lead to another checkout; the real folders count.
+  const real = (d) => { try { return fs.realpathSync.native(d); } catch { return path.resolve(d); } };
+  const inside = (a, b) => { const rel = path.relative(a, b); return !(rel.startsWith('..') || path.isAbsolute(rel)); };
+  if (!inside(path.resolve(top), dir) || !inside(real(top), real(dir))) throw new Error(`--cwd ${cwd} is outside the repository ${top}: give the side's folder inside it`);
+  return dir;
+}
+
 function start(o) {
   if (!o.notes) throw new Error('start needs --notes <dir>');
   const top = git(o.repo, ['rev-parse', '--show-toplevel']);
@@ -917,7 +931,7 @@ function start(o) {
   if (!task.engine && setting.engine) task.engine = setting.engine;
   if (o.side) {
     if (!o.sideCommand.length) throw new Error('--side needs its test command after --');
-    const side = { name: o.side, cwd: o.cwd ? path.resolve(o.cwd) : '', testCommand: o.sideCommand, server: Boolean(o.server), fixFiles: o.fixFiles ? o.fixFiles.split(',').filter(Boolean) : [] };
+    const side = { name: o.side, cwd: o.cwd ? sideFolder(top, o.cwd) : '', testCommand: o.sideCommand, server: Boolean(o.server), fixFiles: o.fixFiles ? o.fixFiles.split(',').filter(Boolean) : [] };
     task.sides = [...task.sides.filter((s) => s && s.name !== side.name), side];
   }
   if (notesDir?.writeTask) { const { top: _top, version: _version, ...mine } = task; notesDir.writeTask(notes, mine); }

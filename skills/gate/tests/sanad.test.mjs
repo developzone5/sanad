@@ -116,7 +116,7 @@ test('each state of a small task prints its due step, with every path filled', a
   fs.writeFileSync(path.join(fx.repo, 'a.js'), 'export const a = 2;\n');
   r = run(fx, 'next');
   assert.deepEqual(stepsOf(r.out), ['new-tests-once', 'commit']);
-  assert.match(r.out, /\$ node --test a\.test\.mjs/);
+  assert.match(r.out, /\$ cd '[^']*my repo' && node --test a\.test\.mjs/);
   gitIn(fx.repo, 'commit', '-q', '-am', 'fix');
   // 2026-11-22 (owner, PR 3 item 1): the author reads its own diff before the checks, the proof and the review.
   r = run(fx, 'next');
@@ -143,7 +143,7 @@ test('each state of a small task prints its due step, with every path filled', a
   r = run(fx, 'next');
   assert.deepEqual(stepsOf(r.out), ['checks-before-proof']);
   // 2026-11-23 (owner, one proof per round): every part, in the foreground; the proof waits for its pass on this code.
-  assert.match(r.out, /^ {2}\$ node \S*pre-review\.mjs --before-proof --was small/m);
+  assert.match(r.out, /^ {2}\$ node \S*pre-review\.mjs --before-proof --repo '[^']*my repo' --was small/m);
   assert.doesNotMatch(r.out, /--part code/);
   note(fx, 'breaks.json', JSON.stringify([{ name: 'b1', file: 'a.js', find: 'a = 2', put: 'a = 1', mustFail: ['x'] }]));
   r = run(fx, 'next');
