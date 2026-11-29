@@ -26,7 +26,7 @@ jobs:
 
       - name: Bundled Codex roles and canonical entrypoints
         shell: pwsh
-        run: node --test hooks/tests/skills.test.js hooks/tests/engines.test.mjs hooks/tests/grade-first-text.test.mjs
+        run: node --test hooks/tests/skills.test.js hooks/tests/engines.test.mjs hooks/tests/grade-first-text.test.mjs skills/gate/tests/small-both-engines.test.mjs
 
       - name: Hook suite (from the installed copy)
         shell: pwsh
