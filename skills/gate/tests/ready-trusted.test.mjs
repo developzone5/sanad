@@ -248,8 +248,10 @@ test('hole 1: the plain shapes of a tool call, and the shapes that are not plain
   const T = `${GATE}/pre-review.mjs`;
   const plain = (c) => isToolRun(c, 'pre-review.mjs');
   for (const c of [`node ${T} --notes N`, `cd C:/x && node ${T} --notes N`, `N=C:/notes && node ${T} --notes $N/x`, `cd /c/x && N=C:/n && node ${T} --was small 2>&1`,
-    `node ${T} --notes N 2>&1 | tail -40`, `node ${T} | tail -5`, `"node" '${T}' --notes 'a b'`]) assert.equal(plain(c), true, 'plain: ' + c);
-  for (const c of [`node ${T} --notes N 2>&1 | grep -v ok`, `node ${T} | sed s/a/b/`, `node ${T}; echo done`, `git add a && node ${T}`, `node ${T} --notes $(pwd)`,
+    `node ${T} --notes N 2>&1 | tail -40`, `node ${T} | tail -5`, `"node" '${T}' --notes 'a b'`,
+    // 2026-11-29 (owner, task 3 fix d): one shape rule with the scanner; its display tails are plain too.
+    `node ${T} --notes N 2>&1 | grep -v ok`, `node ${T} | head -30`, `cd /d C:/x && node ${T}`]) assert.equal(plain(c), true, 'plain: ' + c);
+  for (const c of [`node ${T} | sed s/a/b/`, `HOME=C:/tmp && node ${T}`, `node ${T}; echo done`, `git add a && node ${T}`, `node ${T} --notes $(pwd)`,
     `node -e "console.log(1)" # ${T}`, `cat ${T}`, `NODE_OPTIONS=x node ${T}`, `node /elsewhere/pre-review.mjs`, `node $GATE/pre-review.mjs`, `node ${T} || true`, `node ${T}\nnode ${T}`])
     assert.equal(plain(c), false, 'not plain: ' + c);
 });
