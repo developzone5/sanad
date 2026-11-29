@@ -625,3 +625,43 @@ test('verdict with no reviewer run on the session gives REVIEW: INCOMPLETE, not 
   assert.equal(v.status, 1, v.stdout + v.stderr);
   assert.equal(v.stdout.split('\n')[0], 'REVIEW: INCOMPLETE — no reviewer report on record');
 });
+
+// 2026-11-29 (owner, task 4 item 16; test 5: `notes.mjs list --reports <files>` renumbered every note from the files and
+// dropped the answers already given). With report files and the task's notes folder, the session that holds their notes
+// gives its own numbers and answers; only the notes of those reports are listed.
+test('[T4.16] list --reports keeps the session numbers and the answers already given', { skip: hasStore ? false : 'notes-dir.mjs is not in the tree' }, async () => {
+  const store = await import(pathToFileURL(path.join(scripts, 'notes-dir.mjs')).href);
+  const projects = fs.mkdtempSync(path.join(root, 'projects-'));
+  const work = fs.realpathSync.native(fs.mkdtempSync(path.join(root, 'task-repo-')));
+  assert.equal(spawnSync('git', ['init', '-q'], { cwd: work, windowsHide: true }).status, 0);
+  const notes = fs.mkdtempSync(path.join(root, 'notes-'));
+  const task = store.writeTask(notes, { repo: work, base: 'main', branch: 'x', startedAt: new Date(Date.now() - 60000).toISOString(), sides: [] });
+  const folder = path.join(projects, path.resolve((task && task.repo) || work).replace(/[^A-Za-z0-9]/g, '-'));
+  fs.mkdirSync(folder, { recursive: true });
+  // Round 1: notes 1 and 2; note 1 is fixed. The re-check: note 3.
+  fs.writeFileSync(path.join(folder, 'task.jsonl'), [...reviewerRun('a', report(SAME, GAP), 1), ...change(4), say('NOTE 1: fixed — the empty list returns early; test SaveRoleTests.Empty_SendsNothing', 5), ...reviewerRun('b', report(BLOCKER), 8)].map((e) => JSON.stringify(e) + '\n').join(''));
+  const dir = fs.mkdtempSync(path.join(root, 'reports-'));
+  const a = path.join(dir, 'round-1.md'), b = path.join(dir, 'recheck-2.md');
+  fs.writeFileSync(a, report(SAME, GAP) + '\n');
+  fs.writeFileSync(b, report(BLOCKER) + '\n');
+  const env = { ...process.env, SANAD_PROJECTS_DIR: projects };
+  delete env.CLAUDE_CODE_SESSION_ID;
+  const only = spawnSync(process.execPath, [script, 'list', '--json', '--reports', b, '--notes', notes], { encoding: 'utf8', windowsHide: true, env });
+  assert.equal(only.status, 0, only.stdout + only.stderr);
+  const got = JSON.parse(only.stdout);
+  assert.equal(got.checked, true, 'read from the session');
+  assert.deepEqual(got.notes.map((n) => [n.n, n.kind]), [[3, 'Blocker']], 'the re-check note keeps its session number 3, not 1');
+  const both = JSON.parse(spawnSync(process.execPath, [script, 'list', '--json', '--reports', `${a},${b}`, '--notes', notes], { encoding: 'utf8', windowsHide: true, env }).stdout);
+  assert.deepEqual(both.notes.map((n) => [n.n, n.state]), [[1, 'fixed'], [2, 'open'], [3, 'open']], 'the answer already given is kept');
+  // Review (Codex note 1): a list chosen by report files never gives a verdict; it would hide the other reports' notes.
+  const verdict = spawnSync(process.execPath, [script, 'verdict', '--review', '--goals', '1', '--reports', a, '--notes', notes], { encoding: 'utf8', windowsHide: true, env });
+  assert.equal(verdict.status, 1, verdict.stdout + verdict.stderr);
+  assert.doesNotMatch(verdict.stdout, /REVIEW: PASS/);
+  assert.equal(verdict.stdout.split('\n')[0], 'REVIEW: INCOMPLETE — no reviewer report on record');
+  // No session holds them: the files are numbered by the tool, as before, and marked not checked.
+  const lone = fs.mkdtempSync(path.join(root, 'notes-'));
+  store.writeTask(lone, { repo: fs.realpathSync.native(fs.mkdtempSync(path.join(root, 'other-repo-'))), base: 'main', branch: 'x', startedAt: new Date().toISOString(), sides: [] });
+  const none = JSON.parse(spawnSync(process.execPath, [script, 'list', '--json', '--reports', b, '--notes', lone], { encoding: 'utf8', windowsHide: true, env }).stdout);
+  assert.equal(none.checked, false);
+  assert.deepEqual(none.notes.map((n) => n.n), [1]);
+});

@@ -1,7 +1,7 @@
 ---
 name: sanad
 effort: medium
-description: Entry point for every user request. Ask once per new task for Claude or Codex, recommending the current chat engine. Route bounded work directly and uncertain or sensitive work through the selected engine. All Codex roles use xhigh; preserve verification and publishing approval.
+description: Entry point for every user request. Take the engine from the owner's setting sanad.engine; only when none is set, ask once per new task for Claude or Codex, recommending the current chat engine. Route bounded work directly and uncertain or sensitive work through the selected engine. All Codex roles use xhigh; preserve verification and publishing approval.
 argument-hint: "<task> [engine=claude|codex] [effort=low|medium|high|xhigh|max]"
 ---
 
@@ -13,7 +13,7 @@ Every request enters here. Route by intent, then load only what the route needs.
 
 ## Step 0 — Choose engine, then route
 
-For a new actionable task, ask **"Which engine for this task?"** with the current chat engine recommended first (Claude or Codex), then wait for the answer. An explicit engine choice answers it already. Follow [engines.md](reference/engines.md) for selection, saved task state, role assignments and host handoff. Follow-ups, questions and delegated children reuse the task choice. Claude keeps medium routing; **Codex stays xhigh for every role and stage**.
+For a new actionable task, the engine comes from the owner's setting `git config sanad.engine` (claude or codex): use it and say it in one line, no question. Only when it is not set, ask **"Which engine for this task?"** with the current chat engine recommended first (Claude or Codex), then wait for the answer. An explicit engine choice answers it already. Follow [engines.md](reference/engines.md) for selection, saved task state, role assignments and host handoff. Follow-ups, questions and delegated children reuse the task choice. Claude keeps medium routing; **Codex stays xhigh for every role and stage**.
 
 - **Teaching / explanation / lesson status** → read the relevant tracker and code, then answer or give one teaching step, in the CLAUDE.md reply shape. No build, no tests, no panel, no reviewer. Nothing else from this skill loads.
 - **Check my work / PR review / a question during a task** → the smallest relevant check (or `ship/reference/pr-review.md` for a PR). Report exactly what it proves and what stays unverified. Not a gate, not permission to publish. The existing task then continues.
@@ -37,11 +37,11 @@ Route each new request by its intent, not by the project or the previous turn. N
 - One line per stage, as it happens, in a self-explaining shape:
   - Size of the job (route `direct` / `review` / `braintrust`): `▸ size: text only | small | medium | big, experts plan first — <reason> · places: <n>`
   - Facts checked before building: `▸ checked: <n> facts confirmed, <m> not sure yet`
-  - PR plan before building (loop.md Step 1; Medium and Big): `▸ PRs: <n> — <reason>`, then one short line per PR (order, tickets, what it holds, size, base), then the ask for an OK. Small says `1 PR` on its size line and goes on.
+  - PR plan before building (loop.md Step 1; Medium and Big): `▸ PRs: <n> — <reason>`, then one short line per PR (order, tickets, what it holds, size, base), inside the plan the owner reads before the go: one stop, not a second one. Small says `1 PR` on its size line and goes on.
   - Build: `▸ built: <n> files changed, <n> tests pass`
   - On every size, one step line for each step, so a skipped step shows at once: `▸ places` (the list, every place closed), `▸ tests`, `▸ fix`, `▸ checks before the proof` (`pre-review --before-proof`), `▸ red` (the proof run), `▸ checks` (`pre-review`), `▸ review started`, `▸ suite` (remote machine first; Small with a slow suite says "left to CI"), then the review and gate lines. Their order is the order of the steps in [loop.md](reference/loop.md), the one home of the order; `sanad.mjs next` prints the step that is due. A step that does not apply says so in its line.
 - **A question to the user about a ticket quotes the ticket line that leaves it open (user rule 2026-11-06).** A reviewer's or helper's product question is answered from the ticket's own Expected, Requirements and Acceptance lines first; only a question no ticket line answers goes to the user, with that line quoted. (A "what does QA want" question went to the user although the ticket's Expected line answered it.)
-- Review and gate keep their machine lines (`REVIEW:` / `GATE:`, read by the hooks), never a `▸` line. Put one plain sentence on the line before each, e.g. `🟢 A second AI checked the change and found no problems.` A reviewer note is answered by its own machine line, `NOTE <n>: fixed — <what changed and its test>` or `NOTE <n>: user — "<the user's exact words>"`, written in words the user understands. Notes that need the user's decision are asked together, one short line each, with a recommended answer.
+- Review and gate keep their machine lines (`REVIEW:` / `GATE:`, read by the hooks), never a `▸` line. Put one plain sentence on the line before each, e.g. `🟢 A second AI checked the change and found no problems.` A reviewer note is answered by its own machine line, `NOTE <n>: fixed — <what changed and its test>` or `NOTE <n>: user — "<the user's exact words>"`, written in words the user understands. Notes that need the user's decision are asked together, once, at the end (the end list, loop.md Step 3.5 item 5), one short line each, with a recommended answer.
 - **Running list for multi-item work (user rule 2026-10-26).** When the task has 3 or more items (review comments, bugs, acceptance steps), keep one numbered list in the user's words, each line marked 🟢 done · 🟡 working on it · 🔵 not started · 🔴 blocked. Show it when work starts, again after each item finishes or changes state, and whenever the user asks for status — the user never has to ask "where is the list". Same numbers throughout; new items join at the end.
 - Zero prose between stages. No "now I will…", no restating the task.
 - Braintrust result to the user: the 6-line "What the user reads" block only; the full record goes to the spec.

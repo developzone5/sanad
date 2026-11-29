@@ -98,7 +98,8 @@ test('1. a round past the limit with no exception: the brief tool refuses and wr
   console.log('CASE 1 RESULT: exit ' + r.status + ' · ' + r.stderr.trim());
   assert.equal(r.status, 2, r.stdout + r.stderr);
   assert.match(r.stderr, /^REVIEW-BRIEF: ROUND LIMIT: round 3 is past the owner's stop round 2 \(git config sanad\.stopRound; 3 when it is not set\)\. No brief was written\./m);
-  assert.match(r.stderr, /Only an open Blocker, security note or ticket-line note, or the fix of one found in the last round, opens another round; the owner's words on a note of the last round open the short check \(--recheck\), not a round; only the owner raises the limit\./);
+  // 2026-11-29 (owner, task 2): only a Blocker or a Bug opens a fix past the limit, and it gets the short check.
+  assert.match(r.stderr, /The other open notes wait for the end list \(notes\.mjs ask, once, at the end\)\. Only an open Blocker or Bug \(a ticket line not met counts as a Bug\), the fix of a note found in the last round, or the owner's words on a note of the last round, opens the short check of the fix \(--recheck\); never a new round\. Only the owner raises the limit\./);
   assert.equal(fs.existsSync(path.join(f.notes, 'brief-recheck-3.md')), false, 'no brief for round 3');
   assert.deepEqual(readPins(f.notes).map((p) => p.round), [1, 2], 'no round 3 saved');
   // A new full round (--pin) past the limit is refused the same way.
@@ -113,21 +114,24 @@ test('1. a round past the limit with no exception: the brief tool refuses and wr
   assert.deepEqual(readPins(g.notes).map((p) => p.round), [1, 2]);
 });
 
-test('2. a round past the limit with an open Blocker: it is allowed; a security note or a ticket-line note too', (t) => {
+test('2. [T2.1] past the limit an open Blocker opens the short check of the fix, never a round; a Bug or a ticket-line note too, a security Gap does not', (t) => {
   const f = fixture(t, { stop: 2, report: WITH_BLOCKER });
   f.reach(2);
   f.fix();
   const r = f.run('--recheck');
-  console.log('CASE 2 RESULT: exit ' + r.status + ' · ' + (r.stdout.split('\n').find((l) => l.startsWith('RECHECK:')) || r.stderr.trim()));
+  console.log('CASE 2 RESULT: exit ' + r.status + ' · ' + (r.stdout.split('\n').find((l) => l.startsWith('SHORT CHECK:')) || r.stderr.trim()));
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.match(r.stdout, /^RECHECK: round 3 · /m);
-  assert.ok(fs.existsSync(path.join(f.notes, 'brief-recheck-3.md')));
-  // The same rule, on the notes as the tool reads them: each kind of exception opens the round, an answered one does not.
+  assert.match(r.stdout, /^SHORT CHECK: after round 2, the last round \(no new round\) · /m);
+  assert.doesNotMatch(r.stdout, /^RECHECK: round 3/m);
+  assert.equal(countedRounds(readPins(f.notes)), 2, 'no round 3');
+  // The same rule, on the notes as the tool reads them: each kind of exception opens the check, an answered one does not.
   const gap = { kind: 'Gap', text: 'Gap — a.js:2 — no test for 0', state: 'open' };
   const refused = (list) => roundLimitRefusal({ round: 3, stop: 2, notes: { list } });
   assert.match(refused([gap]), /^ROUND LIMIT/);
-  assert.equal(refused([gap, { kind: 'Bug', text: 'Bug — api.js:4 — a teacher reads another tenant\'s file (access)', state: 'open' }]), '', 'a security note');
-  assert.equal(refused([gap, { kind: 'Bug', text: 'Bug — [T2] the due date is not shown', state: 'open' }]), '', 'a ticket-line note');
+  assert.equal(refused([gap, { kind: 'Bug', text: 'Bug — api.js:4 — a teacher reads another tenant\'s file (access)', state: 'open' }]), '', 'a Bug');
+  assert.equal(refused([gap, { kind: 'Bug', text: 'Bug — a.js:9 — a value of 9 is shown as 0', state: 'open' }]), '', 'a Bug with no security word');
+  assert.match(refused([gap, { kind: 'Gap', text: 'Gap — api.js:4 — no test for the access check', state: 'open' }]), /^ROUND LIMIT/, 'a security word in a Gap opens no fix: it waits for the end list');
+  assert.equal(refused([gap, { kind: 'Gap', text: 'Gap — [T2] the due date is not shown', state: 'open' }]), '', 'a ticket line not met counts as a Bug');
   assert.equal(refused([gap, { kind: 'Blocker', text: 'Blocker — a.js:1 — two saves', state: 'open' }]), '', 'a Blocker');
   assert.match(refused([gap, { kind: 'Blocker', text: 'Blocker — a.js:1 — two saves', state: 'fixed' }]), /^ROUND LIMIT/, 'only an OPEN note counts');
   assert.match(roundLimitRefusal({ round: 3, stop: 2, notes: { failed: 'no session log' } }), /The notes could not be read \(no session log\)/, 'unread notes show no exception');
@@ -164,6 +168,19 @@ test('2b. the fix of a Blocker found in the last round, or the owner\'s words on
   assert.equal(countedRounds(readPins(h.notes)), 2, 'still 2 rounds');
 });
 
+// 2026-11-29 (owner, tasks 1 and 2): a Gap of the stop round is fixed in the ticket, never asked; its fix gets the short
+// check (no round). Before, only a fixed Blocker, security or ticket-line note opened it, and the fix stood unchecked.
+test('2c. [T2.2] the fix of a Gap found in the stop round gets the short check, not a refusal and not a round', (t) => {
+  const f = fixture(t, { stop: 2, report: GAP_ONLY });
+  f.reach(2);
+  f.append([...reviewerRun('r2', 'RECOMMEND: FAIL\n\nGap — a.js:2 — a value of 9 is not tested → 9 would pass unseen — add the test', 20), ...fixedAnswer(30, 2)]);
+  f.fix();
+  const r = f.run('--recheck');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /^SHORT CHECK: after round 2, the last round \(no new round\) · /m);
+  assert.equal(countedRounds(readPins(f.notes)), 2);
+});
+
 // 2026-11-25 (owner, "the check fits the change"): past the stop round a fix gets a check of its own size, picked by the
 // tool from what changed; it is no round, and every finding it sees is still written.
 test('4. past the limit, the owner\'s words open the short check: product code reads the changed lines and callers; every Bug or Gap goes to the end list', (t) => {
@@ -180,7 +197,10 @@ test('4. past the limit, the owner\'s words open the short check: product code r
   const pins = readPins(f.notes);
   assert.deepEqual([pins.length, pins[2].short, pins[2].testsOnly, countedRounds(pins)], [3, true, false, 2]);
   const brief = fs.readFileSync(r.stdout.match(/^BRIEF: (.+)$/m)[1].trim(), 'utf8');
-  assert.match(brief, /^Short check after round 2, the last review round: it is no new round\. Report every finding you see, as always\. Only a Blocker, a security note or a ticket-line note opens a new round; each Bug or Gap goes to the owner's end list, one line each\.$/m);
+  // 2026-11-29 (owner, task 2): the fix's lines and what they call or feed; only a Blocker or a Bug the fix causes.
+  assert.match(brief, /^Short check after round 2, the last review round: it is no new round\. Read the fix's own lines and what they call or feed\. Raise only a Blocker or a Bug that this fix causes, also on a line the fix did not change; a ticket line the change does not meet is a Bug\. Raise no Gap, Question, EXTRA TEST or OUTSIDE PR line here, and nothing the fix did not cause/m);
+  assert.doesNotMatch(brief, /A problem you see outside the fix is still reported/);
+  assert.doesNotMatch(brief, /## Ticket|## Check/, 'never the whole change');
   assert.match(brief, /## Callers of the changed functions/);
   assert.doesNotMatch(brief, /Only test files changed/);
   const launch = fs.readFileSync(path.join(f.notes, 'launch.md'), 'utf8');
@@ -206,7 +226,7 @@ test('5. past the limit, a fix of test files only gets the short check of its ch
   assert.match(brief, /Only test files changed: no product function changed, so there is no caller to read\./);
 });
 
-test('6. a short check does not count as a round: the next owner answer opens another short check; an open Blocker opens a full round', (t) => {
+test('6. a short check does not count as a round: the next owner answer opens another short check; an open Blocker does too, never a round', (t) => {
   const f = fixture(t, { stop: 2, report: GAP_ONLY });
   f.reach(2);
   f.append([...reviewerRun('r2', 'RECOMMEND: FAIL\n\nBug — a.js:2 — 9 shown as 0 → wrong total — fix', 20), ownerSays('fix now with a test', 25), say('NOTE 2: user — "fix now with a test"', 26)]);
@@ -219,13 +239,13 @@ test('6. a short check does not count as a round: the next owner answer opens an
   assert.equal(again.status, 0, again.stdout + again.stderr);
   assert.match(again.stdout, /^SHORT CHECK: after round 2/m);
   assert.equal(countedRounds(readPins(f.notes)), 2);
-  // The next short check reports a Blocker, left open: the fix of it opens a full round 3.
+  // The next short check reports a Blocker, left open: its fix gets one more short check (2026-11-29: never a round).
   f.append(reviewerRun('r4', 'RECOMMEND: FAIL\n\nBlocker — a.js:1 — two saves at once → both write the value — guard the write', 60));
   f.fix();
   const round = f.run('--recheck');
   assert.equal(round.status, 0, round.stdout + round.stderr);
-  assert.match(round.stdout, /^RECHECK: round /m);
-  assert.equal(countedRounds(readPins(f.notes)), 3);
+  assert.match(round.stdout, /^SHORT CHECK: after round 2/m);
+  assert.equal(countedRounds(readPins(f.notes)), 2);
 });
 
 test('nextCheck: the rule on the notes as the tool reads them', () => {
@@ -234,14 +254,17 @@ test('nextCheck: the rule on the notes as the tool reads them', () => {
   assert.equal(nextCheck({ round: 2, stop: 2, notes: null }), 'round', 'within the limit');
   assert.match(nextCheck({ round: 3, stop: 2, notes: { list: [gap] }, since: 2 }), /^ROUND LIMIT/, 'an open Gap past the limit: the owner decides first');
   assert.equal(nextCheck({ round: 3, stop: 2, notes: { list: [user] }, since: 2 }), 'short', 'the owner\'s words: the short check');
-  assert.equal(nextCheck({ round: 3, stop: 2, notes: { list: [user, { n: 4, kind: 'Blocker', text: 'Blocker — two saves', state: 'open' }] }, since: 2 }), 'round', 'an open Blocker: a round');
-  assert.equal(nextCheck({ round: 3, stop: 2, notes: { list: [{ n: 4, kind: 'Blocker', text: 'Blocker — two saves', state: 'fixed' }] }, since: 2 }), 'round', 'the fix of a last-round Blocker: a round');
+  // 2026-11-29 (owner, task 2): past the limit every check is the short check of the fix; never a round.
+  assert.equal(nextCheck({ round: 3, stop: 2, notes: { list: [user, { n: 4, kind: 'Blocker', text: 'Blocker — two saves', state: 'open' }] }, since: 2 }), 'short', 'an open Blocker: the short check');
+  assert.equal(nextCheck({ round: 3, stop: 2, notes: { list: [{ n: 4, kind: 'Blocker', text: 'Blocker — two saves', state: 'fixed' }] }, since: 2 }), 'short', 'the fix of a last-round Blocker: the short check');
+  assert.equal(nextCheck({ round: 3, stop: 2, notes: { list: [{ n: 4, kind: 'Bug', text: 'Bug — 9 shown as 0', state: 'open' }] }, since: 2 }), 'short', 'an open Bug opens the fix');
+  assert.match(nextCheck({ round: 3, stop: 2, notes: { list: [{ n: 4, kind: 'Gap', text: 'Gap — the access check has no test', state: 'open' }] }, since: 2 }), /^ROUND LIMIT/, 'a security word in a Gap waits for the end list');
   assert.equal(countedRounds([{ round: 1 }, { round: 2 }, { round: 3, short: true }]), 2);
-  // Review finding: a Blocker, security or ticket-line note of the last round answered with the owner's words still
-  // opens a round ("fix this Blocker now"); a note of an earlier round does not.
+  // A Blocker or ticket-line note of the last round answered with the owner's words opens the short check; a note of an
+  // earlier round does not by itself.
   const ownerBlocker = { n: 4, kind: 'Blocker', text: 'Blocker — two saves', state: 'user' };
-  assert.equal(nextCheck({ round: 3, stop: 2, notes: { list: [ownerBlocker] }, since: 2 }), 'round');
-  assert.equal(nextCheck({ round: 3, stop: 2, notes: { list: [{ ...ownerBlocker, kind: 'Bug', text: 'Bug — [T2] the due date is not shown' }] }, since: 2 }), 'round', 'a ticket-line note');
+  assert.equal(nextCheck({ round: 3, stop: 2, notes: { list: [ownerBlocker] }, since: 2 }), 'short');
+  assert.equal(nextCheck({ round: 3, stop: 2, notes: { list: [{ ...ownerBlocker, kind: 'Bug', text: 'Bug — [T2] the due date is not shown' }] }, since: 2 }), 'short', 'a ticket-line note');
   assert.equal(nextCheck({ round: 3, stop: 2, notes: { list: [user, { ...ownerBlocker, n: 1 }] }, since: 2 }), 'short', 'an earlier round\'s Blocker');
 });
 

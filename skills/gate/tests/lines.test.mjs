@@ -46,7 +46,8 @@ test('a ticket text with no ticket ID prints the --no-ticket command; with an ID
   fs.writeFileSync(from, 'Show the due date in the list\n');
   let r = run(['--from', from, '--out', out]);
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.match(r.stdout, /^NOTE: no ticket ID in the text — if this task has no ticket, run: node .*lines\.mjs --from .*t\.txt --out .*lines\.md --no-ticket --repo <the repository>$/m);
+  // 2026-11-29 (owner, task 4 item 2): the mark alone, now, before the first commit.
+  assert.match(r.stdout, /^NO TICKET ID: the text holds no ticket ID — if this task has no ticket, mark it now, before the first commit \(the commit check asks for an ID otherwise\): node .*lines\.mjs --no-ticket --repo <the repository>$/m);
   assert.ok(fs.existsSync(out));
   r = run(['--from', from, '--out', out, '--repo', '/some/repo']);
   assert.match(r.stdout, /--no-ticket --repo \/some\/repo$/m);

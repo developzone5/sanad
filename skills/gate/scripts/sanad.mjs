@@ -119,7 +119,7 @@ export function reviewReported(pin, reviews, reports, reportFiles) {
 // The finish times of the reports the other engine left in the notes folder (codex-review.md, codex-whole.md,
 // claude-fresh.md, ...). The folder is the one notes-dir.mjs names. An empty file is no report.
 const FINISHED_REPORT = /^[ \t]*(?:[-*•>#]+[ \t]*)?[`*_]*RECOMMEND:[`*_ \t]*(?:PASS|FAIL)(?![|\w])/m;
-function otherReports(dir, engine, every = false, { firstRoundOnly = false } = {}) {
+export function otherReports(dir, engine, every = false, { firstRoundOnly = false } = {}) {
   const out = [];
   if (!dir) return out;
   let folder = dir;
@@ -131,7 +131,8 @@ function otherReports(dir, engine, every = false, { firstRoundOnly = false } = {
     for (const n of fs.readdirSync(folder)) {
       if (!wanted(n.toLowerCase()) || !/\.md$/i.test(n)) continue;
       // Review (task 1 PR): a re-check's report (codex-recheck-<round>….md) never fills a first-round seat.
-      if (firstRoundOnly && /re-?check/i.test(n)) continue;
+      // Review (2026-11-29, Codex note 3): nor does the other engine's read of a large fix (codex-bigfix-<round>.md).
+      if (firstRoundOnly && /re-?check|bigfix/i.test(n)) continue;
       const st = fs.statSync(path.join(folder, n));
       // 2026-11-28 (owner, batch c note 7): a stopped run can leave an error text or half a report; a report counts as
       // finished only when it holds its verdict line (RECOMMEND: PASS or FAIL, the first line the brief asks for).
@@ -230,6 +231,25 @@ export function sameCommand(words, mark) {
   return want.length > 0 && want.length === got.length && program(want[0]) === program(got[0]) && want.slice(1).every((w, i) => w === got[i + 1]);
 }
 
+/**
+ * The exact evidence command of the suite `mark`, for the printed steps (2026-11-29, owner, task 4 item 23): the spec
+ * file in `dirs` (the task's evidence folders, one level) whose command is the suite word for word; with none, the line
+ * says to write one there. It only prints; no record or check reads it.
+ */
+export function suiteRunCommand(dirs, mark) {
+  const tool = `node ${q(`${GATE_DIR}/evidence.mjs`)} --spec`;
+  for (const dir of (Array.isArray(dirs) ? dirs : []).filter(Boolean)) {
+    let names = [];
+    try { names = fs.readdirSync(dir).filter((n) => n.toLowerCase().endsWith('.json') && n !== 'metadata.json').sort(); } catch { continue; }
+    for (const n of names) {
+      const spec = readJson(path.join(dir, n));
+      if (spec && typeof spec.executable === 'string' && Array.isArray(spec.args) && sameCommand([spec.executable, ...spec.args], mark)) return `${tool} ${q(path.join(dir, n).replace(/\\/g, '/'))}`;
+    }
+  }
+  const where = (Array.isArray(dirs) && dirs.find(Boolean)) || '<notes>/evidence';
+  return `${tool} ${q(`${String(where).replace(/\\/g, '/')}/suite.json`)} (write that spec first: {"executable","args","cwd","outputRoot"} for \`${Array.isArray(mark) ? mark.join(' ') : mark}\`)`;
+}
+
 // The full-suite receipts evidence.mjs wrote: passed, the same tree before and after the run.
 function suiteReceipt(dirs, mark, tree) {
   if (!mark || !tree) return null;
@@ -249,6 +269,32 @@ function suiteReceipt(dirs, mark, tree) {
 const sidesOfTask = (task) => (Array.isArray(task?.sides) ? task.sides : []).filter((s) => s && s.name && (Array.isArray(s.testCommand) ? s.testCommand.length : s.test))
   .map((s) => ({ ...s, test: Array.isArray(s.testCommand) ? s.testCommand.map(q).join(' ') : String(s.test) }));
 
+/** The commit where HEAD left `base`, when `base` has moved on since; else `base` as named (a ref, or nothing known). */
+export function realBase(top, base) {
+  const tip = git(top, ['rev-parse', '--verify', '-q', `${base}^{commit}`]);
+  const fork = tip ? git(top, ['merge-base', 'HEAD', tip]) : '';
+  return tip && fork && fork !== tip ? fork : base;
+}
+
+/**
+ * The package installs a new work tree still needs (2026-11-29, owner, task 4 item 8; test 5: a borrowed node_modules
+ * lacked exceljs, so a type check failed and a 3-minute `npm ci` came late). For the repository root and each side's
+ * folder with a package-lock.json: no node_modules, or a lock package that node_modules does not hold. [{ dir, command }].
+ */
+export function packageInstalls(top, sides = []) {
+  const dirs = [...new Set([top, ...sides.map((s) => s && s.cwd).filter(Boolean)].map((d) => path.resolve(d)))];
+  const out = [];
+  for (const dir of dirs) {
+    const lock = readJson(path.join(dir, 'package-lock.json'));
+    if (!lock) continue;
+    const installed = readJson(path.join(dir, 'node_modules', '.package-lock.json'));
+    const want = Object.keys((lock && lock.packages) || {}).filter((k) => k.startsWith('node_modules/'));
+    const have = installed && installed.packages ? installed.packages : null;
+    if (!have || want.some((k) => !(k in have))) out.push({ dir: dir.replace(/\\/g, '/'), command: 'npm ci' });
+  }
+  return out;
+}
+
 /** Every fact the steps and the lists read, from the notes folder, the state folder and git. */
 export function readFacts({ repo, notes, last = false, deep = false, sessionNotes = sessionNotesOf, trust = null }) {
   const head = (git(repo, ['rev-parse', '--show-toplevel', 'HEAD', 'HEAD^{tree}']) || '').split(/\r?\n/);
@@ -258,6 +304,11 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
   const task = readJson(at('task.json')) || {};
   const sw = {};
   for (const l of (git(top, ['config', '--get-regexp', '^sanad\\.']) || '').split(/\r?\n/)) { const m = /^sanad\.(\S+)\s*(.*)$/i.exec(l); if (m) sw[m[1].toLowerCase()] = m[2]; }
+  // 2026-11-29 (owner, task 4 item 2): whether the ticket text holds a ticket ID (null: no text yet), and whether the
+  // branch is marked as a task with no ticket, so the steps name the mark before the commit check asks for an ID.
+  const ticketText = [typeof task.ticket === 'string' ? task.ticket : '', at('ticket-text.md'), at('ticket.md')].filter(Boolean).map(readText).find((t) => t.trim()) || '';
+  const branchNow = git(top, ['symbolic-ref', '--short', '-q', 'HEAD']) || '';
+  const ticket = { hasId: ticketText ? /\b[A-Z][A-Z0-9]+-\d+\b/.test(ticketText) : null, marked: Boolean(branchNow) && /^true$/i.test(git(top, ['config', '--get', `branch.${branchNow}.sanadNoTicket`]) || ''), required: !/^false$/i.test(String(sw.ticketrequired || '').trim()) };
   // Where each owner switch came from: the last line git prints for a key wins.
   const hits = new Map();
   for (const l of (git(top, ['config', '--show-origin', '--show-scope', '--get-regexp', '^sanad\.(ticketrequired|stopround|testsonlylane|designchoice|carrydecision|replayblocks)$']) || '').split(/\r?\n/)) {
@@ -270,6 +321,9 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
   // 2026-11-28 (owner, batch b task 1): the base is the repository's integration branch (git config sanad.integration);
   // task.json's base counts only when none is set there.
   const base = sw.integration ? 'origin/' + sw.integration : (typeof task.base === 'string' && task.base) || 'origin/staging';
+  // 2026-11-29 (owner, task 4 item 4; test 5 swapped origin/staging for c33e1cbe13f by hand on every proof, places and breaks
+  // step): the printed steps use the work tree's real base, where it left the base branch, when the branch moved on since.
+  const printBase = realBase(top, base);
   // The suite command and the CI job: the repository's own setting (git config --local sanad.suite / sanad.suiteCi) when
   // one is set, task.json only when none is (owner, batch b answer 2). `from` names where it came from, for the output.
   const local = (key) => git(top, ['config', '--local', '--get', key]) || '';
@@ -365,7 +419,7 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
   if (deep || (receipt || ci) && pinAtHead) { const up = git(top, ['rev-parse', '--verify', '-q', '@{u}']); pushed = Boolean(up && head[1] && up === head[1]); }
 
   return {
-    top, notesDir: dir, task, lane, size, typedSize: typed, last, base, sizeRecord: sizeRec,
+    top, notesDir: dir, task, lane, size, typedSize: typed, last, base, printBase, sizeRecord: sizeRec, ticket, installs: packageInstalls(top, sidesOfTask(task)),
     testsOnly, textProof,
     switches: { stopRound: sw.stopround, testsOnlyLane: on(sw.testsonlylane), designChoice: on(sw.designchoice), lateCheckLines: String(sw.latechecklines || '').trim().toLowerCase() !== 'false', remoteHost: sw.remotehost || '' },
     stop: stopRound(sw.stopround), switchHits,
@@ -383,7 +437,8 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
     proof: { done: proofDone, missingSides, entries: ents.length, oldBlocking: current.length ? oldBlocking : [], breaks: current.reduce((s, e) => s + (Number(e.breaks) || 0), 0), early: clean && proofStartedEarly(logs, head[2] || '', sides.length), progress, logs },
     // beforeProof (2026-11-23): the last whole `pre-review --before-proof` run passed on the work tree as it is now.
     checks: { code: undefined, all: undefined, beforeProof: !foreign && ahead > 0 && dir ? beforeProofPassed(top, undefined, notesInputs(BEFORE_PROOF_FILES.map((n) => at(n))), base) : false },
-    suite: { done: Boolean(receipt || ci), receipt, ci, ciJob, mark: suiteMark, from: suiteFrom, ciFrom },
+    // run: the exact evidence command of the suite, for the printed steps (2026-11-29, task 4 item 23).
+    suite: { done: Boolean(receipt || ci), receipt, ci, ciJob, mark: suiteMark, from: suiteFrom, ciFrom, run: suiteMark ? suiteRunCommand(receiptDirs, suiteMark) : '' },
     notes: { known: read.known, all, open: read.known ? all.filter(isOpen) : [] },
     // The session as the scanner read it (batch b task 1): its log, its finished reviewer runs and its passing receipts.
     session: { transcript: read.transcript, reviews: read.reviews, passing: read.passing }, engine, trust,
@@ -396,7 +451,7 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
 
 /** The values the command builders fill in: every path of the task. */
 export function context(f) {
-  return { gate: GATE_DIR, lane: f.lane, repo: f.top, notes: f.notesDir, base: f.base, engine: f.task.engine || readText(path.join(f.notesDir, 'engine.txt')).trim() || 'claude',
+  return { gate: GATE_DIR, lane: f.lane, repo: f.top, notes: f.notesDir, base: f.printBase || f.base, engine: f.task.engine || readText(path.join(f.notesDir, 'engine.txt')).trim() || 'claude',
     size: f.size, textProof: Boolean(f.textProof), ticket: f.task.ticket || '', sides: sidesOfTask(f.task) };
 }
 
@@ -551,6 +606,12 @@ function suiteText(f) {
   if (t && !t.override && t.size === 'small' && f.suite.ciJob) return `left to CI: ${f.suite.ciJob}`;
   return t && !t.override && t.receipt ? 'passed on this tree' : 'NOT RUN on this tree';
 }
+/** The builder's own choices (notes.mjs decide --kind mine), one `DECIDED: <choice> — <reason>` line each. */
+export function mineLines(decisions) {
+  const one = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+  return (Array.isArray(decisions) ? decisions : []).filter((d) => d && d.kind === 'mine' && one(d.words))
+    .map((d) => `DECIDED: ${one(d.words).slice(0, 200)} — ${one(d.why || d.question).slice(0, 200)} (my choice; yours to overturn)`);
+}
 export function evidenceBlock(f) {
   const kinds = f.pins.map((p) => (p.short ? 'short check' : p.kind || 'full')).join(', ');
   const answered = f.notes.all.filter((n) => !f.notes.open.includes(n));
@@ -570,6 +631,8 @@ export function evidenceBlock(f) {
     `- Notes: ${f.notes.known ? `${by(/^fixed/i)} fixed, ${by(/^user/i)} decided by the user, ${by(/^refuted/i)} refuted, ${f.notes.open.length} open` : 'not read'}`,
     ...words('drop-line').map((w) => `- Dropped line: ${w}`),
     ...words('note').map((w) => `- Decided by the user: ${w}`),
+    // 2026-11-29 (owner, task 1): every choice the builder made alone after the go, so the owner can overturn one.
+    ...mineLines(f.decisions).map((l) => `- ${l}`),
     EVIDENCE_CLOSE,
   ];
   return lines;
@@ -664,6 +727,13 @@ function saveSize(f, o, print) {
   return 0;
 }
 
+/** The owner's engine setting (`git config sanad.engine`, any scope): { engine } when it is claude or codex, { bad } else. */
+export function engineSetting(top) {
+  const v = String(git(top, ['config', '--get', 'sanad.engine']) || '').trim().toLowerCase();
+  if (!v) return {};
+  return v === 'claude' || v === 'codex' ? { engine: v } : { bad: v };
+}
+
 function start(o) {
   if (!o.notes) throw new Error('start needs --notes <dir>');
   const top = git(o.repo, ['rev-parse', '--show-toplevel']);
@@ -674,6 +744,9 @@ function start(o) {
   const old = readJson(file) || {};
   const task = { version: 1, ...old, repo: top, top: canonical(top), sides: Array.isArray(old.sides) ? old.sides : [], base: o.base || old.base || '', branch: git(top, ['rev-parse', '--abbrev-ref', 'HEAD']) || '', startedAt: old.startedAt || new Date().toISOString() };
   for (const [key, from] of [['engine', 'engine'], ['ticket', 'ticket'], ['suite', 'suite'], ['suiteCi', 'suiteCi'], ['receipts', 'receipts']]) if (o[from]) task[key] = key === 'ticket' || key === 'receipts' ? path.resolve(o[from]) : o[from];
+  // 2026-11-29 (owner, task 1): the engine comes from the owner's setting; it is asked only when none is set.
+  const setting = engineSetting(top);
+  if (!task.engine && setting.engine) task.engine = setting.engine;
   if (o.side) {
     if (!o.sideCommand.length) throw new Error('--side needs its test command after --');
     const side = { name: o.side, cwd: o.cwd ? path.resolve(o.cwd) : '', testCommand: o.sideCommand, server: Boolean(o.server), fixFiles: o.fixFiles ? o.fixFiles.split(',').filter(Boolean) : [] };
@@ -685,14 +758,17 @@ function start(o) {
     fs.writeFileSync(temp, JSON.stringify(task, null, 2));
     fs.renameSync(temp, file);
   }
-  if (o.engine && !fs.existsSync(path.join(notes, 'engine.txt'))) fs.writeFileSync(path.join(notes, 'engine.txt'), o.engine + '\n');
+  if (task.engine && !fs.existsSync(path.join(notes, 'engine.txt'))) fs.writeFileSync(path.join(notes, 'engine.txt'), task.engine + '\n');
   setTaskDir(top, notes);
   if (!old.startedAt) requestStart(new Date(), { repo: top, unlessFresh: true });
   // 2026-11-20 (timed task: the author named ticket-text.md, breaks-page.json, proof-page.log; later steps asked for ticket.md,
   // breaks.json, proof-tests.log, and files were copied by hand): the file names of the task folder, printed once.
   const shown = notes.replace(/\\/g, '/');
   const logs = (task.sides.length ? task.sides.map((s) => s.name) : ['tests']).map((s) => `proof-${s}.log`).join(', ');
-  return [`START: task notes ${shown} for ${top} (base ${task.base || 'the integration branch'})`,
+  const engineLine = o.engine ? `ENGINE: ${o.engine} — given to start` : setting.engine ? `ENGINE: ${setting.engine} — from the owner's setting sanad.engine; not asked`
+    : setting.bad ? `ENGINE: not set — sanad.engine is "${setting.bad}", not claude or codex: ask the owner "Which engine for this task?", then start again with --engine <claude|codex>`
+      : task.engine ? `ENGINE: ${task.engine} — saved for this task` : 'ENGINE: not set — ask the owner "Which engine for this task?", then start again with --engine <claude|codex>';
+  return [`START: task notes ${shown} for ${top} (base ${task.base || 'the integration branch'})`, engineLine,
     `FILES in ${shown}: ticket-text.md (the ticket's words you save) · ticket.md (made by lines.mjs) · lines.md · check.md · places.md · siblings-report.md · siblings.md · breaks.json (one file, all sides) · proof logs: ${logs} (one per side) — use these names, the later steps read them`];
 }
 

@@ -389,10 +389,11 @@ function known({ touched, other, decided = [], decisions = [] }) {
     ...decidedBlock({ decided, decisions }),
   ];
 }
-// One line per decision of this task: its id, what was asked, and the owner's own words.
+// One line per decision of this task: its id, what was asked, and the owner's own words. The builder's own choices
+// (kind mine, 2026-11-29) are no owner decision: they are left out here, so a reviewer may still question them.
 export function decisionLines(decisions = []) {
   const one = s => String(s || '').replace(/\s+/g, ' ').trim();
-  return decisions.filter(d => d && one(d.words)).map(d => `${d.id || 'D?'} (${one(d.kind) || 'decision'})${one(d.question) ? ': ' + one(d.question) : ''} — the user: "${one(d.words)}"${Array.isArray(d.notes) && d.notes.length ? ` [${d.notes.join(', ')}]` : ''}`);
+  return decisions.filter(d => d && one(d.words) && d.kind !== 'mine').map(d => `${d.id || 'D?'} (${one(d.kind) || 'decision'})${one(d.question) ? ': ' + one(d.question) : ''} — the user: "${one(d.words)}"${Array.isArray(d.notes) && d.notes.length ? ` [${d.notes.join(', ')}]` : ''}`);
 }
 const focusedBlock = ['## Focused brief (small change)', '',
   'Trace the changed hunks, each caller and each Check line; do not re-derive the whole screen or file. About 15 tool calls; stop once every line is traced.'];
@@ -799,45 +800,41 @@ async function readSessionNotes(repo, notesDir, { taskOnly = false } = {}) {
 
 // 2026-11-22 (owner): the round limit is a refusal, not printed text. A re-run ran 4 review rounds with
 // sanad.stopRound 2, because only the step printer knew the limit. Past the owner's stop round (git config
-// sanad.stopRound, 3 when it is not set) this tool writes no brief for a new round unless:
-//   - an OPEN note is a Blocker, a security note or a ticket-line note (steps.mjs reopensRound); or
-//   - a note of the last round (numbered after the last pin's `notes` count) is such a note answered `fixed`: its fix
-//     needs the re-check the push guard asks for; or
-//   - a note of the last round was answered with the owner's own words (`user`), such as "fix now".
+// sanad.stopRound, 3 when it is not set) this tool writes no brief unless:
+//   - an OPEN note is a Blocker or a Bug, or says a ticket line is not met (steps.mjs reopensRound); or
+//   - a note of the last round (numbered after the last pin's `notes` count) is answered `fixed`: its fix needs the
+//     re-check the push guard asks for; or
+//   - a note of the last round was answered with the owner's own words (`user`).
 // Only the owner raises the limit; the author never sets a switch. Notes that cannot be read show no exception, so the
-// round is refused. `since`: the last pin's note count (none for an older pin: only the open rule). '' when it may run.
+// check is refused. `since`: the last pin's note count (none for an older pin: only the open rule). '' when it may run.
+// 2026-11-29 (owner, task 2): past the stop round only a Blocker or a Bug opens a fix; every other note waits for the
+// end list, and every check past the limit is the short check of the fix's own lines (nextCheck), never a round.
 export function roundLimitRefusal({ round, stop, notes, since }) {
   if (!(Number(round) > Number(stop))) return '';
   const head = `ROUND LIMIT: round ${round} is past the owner's stop round ${stop} (git config sanad.stopRound; 3 when it is not set). No brief was written.`;
-  const tail = ' The open notes go to the owner in one list (notes.mjs ask): fix now, or a known limit in the PR text. Only an open Blocker, security note or ticket-line note, or the fix of one found in the last round, opens another round; the owner\'s words on a note of the last round open the short check (--recheck), not a round; only the owner raises the limit.';
-  if (!notes || notes.failed || !Array.isArray(notes.list)) return `${head} The notes could not be read (${(notes && notes.failed) || 'no list'}), so no open Blocker, security note or ticket-line note can be shown.${tail}`;
+  const tail = ' The other open notes wait for the end list (notes.mjs ask, once, at the end). Only an open Blocker or Bug (a ticket line not met counts as a Bug), the fix of a note found in the last round, or the owner\'s words on a note of the last round, opens the short check of the fix (--recheck); never a new round. Only the owner raises the limit.';
+  if (!notes || notes.failed || !Array.isArray(notes.list)) return `${head} The notes could not be read (${(notes && notes.failed) || 'no list'}), so no open Blocker or Bug can be shown.${tail}`;
   const lastRound = (n) => Number.isInteger(since) && Number(n.n) > since;
+  // 2026-11-29 (owner, task 1): a note of the last check that can be fixed inside the ticket is fixed, never asked; its
+  // fix needs the re-check the push guard asks for, so any `fixed` note of the last check opens the short check.
   const opens = (n) => {
     const state = n.state || 'open';
     if (state === 'open') return reopensRound(n);
     if (!lastRound(n)) return false;
-    return state === 'user' || (state === 'fixed' && reopensRound(n));
+    return state === 'user' || state === 'fixed';
   };
   return notes.list.some((n) => n && opens(n)) ? '' : head + tail;
 }
 
 // 2026-11-25 (owner, "the check fits the change"): past the stop round a fix gets a check of its own size. What the
-// next --recheck is: 'round' (a full re-check round: within the limit, or an open Blocker, security note or ticket-line
-// note, or the fix of one found in the last round), 'short' (the short check: only the owner's words on a note of the
-// last round opened it; it is no round) or the refusal text. The tool decides, never the author.
+// next --recheck is: 'round' (a re-check round, within the limit), 'short' (past the limit: the short check of the fix's
+// own lines, no round) or the refusal text. The tool decides, never the author. 2026-11-29 (owner, task 2): past the
+// stop round a fix of a Blocker or a Bug gets the short check too; it never opens a round again (test 5: rounds 2 to 4
+// took 18.5 minutes, each opened by one deeper case).
 export function nextCheck({ round, stop, notes, since }) {
   if (!(Number(round) > Number(stop))) return 'round';
   const refusal = roundLimitRefusal({ round, stop, notes, since });
-  if (refusal) return refusal;
-  const lastRound = (n) => Number.isInteger(since) && Number(n.n) > since;
-  // A Blocker, a security note or a ticket-line note of the last round opens a round however it was answered: fixed, or
-  // with the owner's words (review: "fix this Blocker now", recorded as `user`, got the short check).
-  const reopens = (n) => {
-    const state = n.state || 'open';
-    if (state === 'open') return reopensRound(n);
-    return lastRound(n) && (state === 'fixed' || state === 'user') && reopensRound(n);
-  };
-  return notes.list.some((n) => n && reopens(n)) ? 'round' : 'short';
+  return refusal || 'short';
 }
 // The rounds a task has had: its pins, but for the short checks (they are no round).
 export const countedRounds = (pins) => (pins || []).filter((p) => p && !p.short).length;
@@ -905,16 +902,22 @@ function noteRows(notes) {
 // so and tells the reviewer where the reports are; it never shows an empty list as "no earlier notes".
 // `callers`: { text } from the size check's range form, or { failed }.
 // `short` (2026-11-25): the short check after the last round, { afterRound, testsOnly, tooLarge }. It is no round.
-export function buildRecheckBrief({ repo, branch, from, to, round, fromRound = '', files = [], callers = {}, notes = {}, decided = [], decisions = [], notesDir = '', code = [], short = null }) {
+// What the short check reads and may raise (2026-11-29, owner, task 2).
+export const SHORT_SCOPE = 'Read the fix\'s own lines and what they call or feed. Raise only a Blocker or a Bug that this fix causes, also on a line the fix did not change; a ticket line the change does not meet is a Bug. Raise no Gap, Question, EXTRA TEST or OUTSIDE PR line here, and nothing the fix did not cause: the rest of the change was reviewed in the rounds before.';
+// `bigFix` (2026-11-29): the reasons a fix within the limit is large; its own diff is read whole, never the whole change.
+export function buildRecheckBrief({ repo, branch, from, to, round, fromRound = '', files = [], callers = {}, notes = {}, decided = [], decisions = [], notesDir = '', code = [], short = null, bigFix = [] }) {
   const list = Array.isArray(notes.list) ? notes.list : [];
   const why = notes.failed || (list.length ? '' : 'the notes reader gave no note for this task');
   return tidy([
     'You are a code reviewer on a re-check after a fix. Read-only: no builds, no tests, no edits. Report: `RECOMMEND: PASS|FAIL` first, then the findings, most severe first, one line each: ' + FINDING_SHAPE + '; ' + GRADE_FIRST + '; or "no findings" and what you checked. ' + TEST_IN_NOTE + ' Then `OUTSIDE PR:` and `EXTRA TEST:` lines, if any.', '',
     ...(short ? [
-      `Short check after round ${short.afterRound}, the last review round: it is no new round. Report every finding you see, as always. Only a Blocker, a security note or a ticket-line note opens a new round; each Bug or Gap goes to the owner's end list, one line each.`,
+      // 2026-11-29 (owner, task 2): past the stop round the re-check reads the fix's lines and what they call or feed, and
+      // raises only a Blocker or a Bug that the fix causes, also on a line the fix did not change.
+      `Short check after round ${short.afterRound}, the last review round: it is no new round. ${SHORT_SCOPE}`,
       ...(short.testsOnly ? ['Only test files changed in this fix: read each changed test and the product code it tests; can each changed test still fail?'] : []),
-      ...(short.tooLarge && short.tooLarge.length ? [`This fix is large (${short.tooLarge.join('; ')}): read every changed file whole.`] : []),
-    ] : [`Re-check, round ${round}. The round number is information only: report every finding you have.`]), '',
+      ...(short.tooLarge && short.tooLarge.length ? [`This fix is large (${short.tooLarge.join('; ')}): read every changed file whole, as the fix's own diff; it is still no review of the whole change.`] : []),
+    ] : [`Re-check, round ${round}. The round number is information only: report every finding you have.`,
+      ...(bigFix && bigFix.length ? [`This fix is large (${bigFix.join('; ')}): read every changed file whole, as the fix's own diff; it is still no review of the whole change.`] : [])]), '',
     `Repo: ${repo}, branch ${branch}. The fix is the change from commit ${from}${fromRound ? ` (round ${fromRound}, already reviewed)` : ''} to commit ${to}: \`git diff ${from} ${to}\`. Only these two commits count. When a file in the folder differs from the new commit, the commit counts: \`git show ${to}:<path>\`.`, '',
     '## Files the fix changed', '',
     ...(files.length ? files.map(f => `- ${f.name}${f.added ? ' (new in this fix: read the whole file)' : f.deleted ? ' (deleted by this fix)' : ` — ${f.lines} changed line(s)`}`) : ['- none']), '',
@@ -931,7 +934,7 @@ export function buildRecheckBrief({ repo, branch, from, to, round, fromRound = '
     '- Each caller of a changed function: does the fix change a result that caller relies on? A hole the fix opens outside the changed lines is a finding.',
     '- Each new file and each new test: can the test fail? Name the product change it would let through.',
     '- A `refuted` or `user` answer is not a fix: check only that the code still matches what the answer says.',
-    '- A problem you see outside the fix is still reported, on its own line, with the words "outside the fix".', '',
+    ...(short ? [`- ${SHORT_SCOPE}`] : ['- A problem you see outside the fix is still reported, on its own line, with the words "outside the fix".']), '',
     ...code,
   ]);
 }
@@ -939,7 +942,18 @@ export function buildRecheckBrief({ repo, branch, from, to, round, fromRound = '
 // The re-check's launch lines. Every prompt starts with the reviewer words and holds "re-check", so the guards count
 // the run and give its notes the re-check seat (hooks/lib/transcript-scan.js REVIEWER_PROMPT, reviewerSeat).
 // `risk`: the fix's risk signals with their files (fixSignals); with one, the risk reviewer re-checks too.
-export function buildRecheckLaunch({ brief, repo, round, engine = 'claude', risk = {}, files = [], codexHome = '', short = false }) {
+// `bigFix` (2026-11-29, owner, task 2): a fix over RECHECK_LIMIT is no new review of the whole change. Its own diff is read
+// in full, once, by the other engine's fresh-eyes seat, launched beside the task engine's re-check.
+function bigFixSeat({ brief, repo, round, engine, codexHome }) {
+  const dir = path.posix.dirname(String(brief).replace(/\\/g, '/'));
+  const prompt = `You are the independent reviewer — re-check, FRESH EYES of the other engine on this large fix as its own diff (never the whole change). Read and follow only the brief at ${brief}. Do not open any other file in that folder. Read every file the fix changed, whole. Read-only: no builds, no tests, no edits. Your final message is the report in the shape the brief gives.`;
+  if (engine === 'codex') return ['## Large fix, fresh eyes of the other engine (Claude) — Bash, run_in_background (claude -p), once', '',
+    '```bash', `cd "${shq(repo)}" && claude -p --agent independent-reviewer --permission-mode plan "${shq(prompt)}" < /dev/null > "${shq(`${dir}/claude-bigfix-${round}.md`)}" 2> "${shq(`${dir}/claude-bigfix-${round}.log`)}"`, '```', ''];
+  return ['## Large fix, fresh eyes of the other engine (Codex) — Bash, run_in_background, once', '',
+    ...codexRun({ repo, out: `${dir}/codex-bigfix-${round}.md`, log: `${dir}/codex-bigfix-${round}.log`, prompt: `${prompt} ${roleSentence(CODEX_ROLE.fresh)}`, role: CODEX_ROLE.fresh, codexHome })];
+}
+
+export function buildRecheckLaunch({ brief, repo, round, engine = 'claude', risk = {}, files = [], codexHome = '', short = false, bigFix = false }) {
   if (!ENGINES.includes(engine)) throw new Error('--engine must be one of ' + ENGINES.join(', '));
   // `risk` null: the size check gave no signals, so the risk reviewer gets every changed file and every question.
   const withRisk = risk === null || Object.keys(risk).length > 0;
@@ -957,6 +971,7 @@ export function buildRecheckLaunch({ brief, repo, round, engine = 'claude', risk
         ...(withRisk ? ['## Re-check, risk files (Codex) — Bash, run_in_background', '', ...codex('-risk', [`${riskPrompt[0]} ${roleSentence(CODEX_ROLE.risk)}${tail}`, ...riskPrompt.slice(1)].join('\n'), CODEX_ROLE.risk)] : [])]
       : ['## Re-check, whole diff (Claude) — Agent recheck-reviewer, run_in_background', '', whole, '',
         ...(withRisk ? ['## Re-check, risk files (Claude) — Agent independent-reviewer, run_in_background', '', ...riskPrompt, ''] : [])]),
+    ...(bigFix ? bigFixSeat({ brief, repo, round, engine, codexHome }) : []),
   ].join('\n');
 }
 
@@ -1119,7 +1134,6 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
       try { execFileSync('git', ['update-ref', ref, head], { cwd: repo, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'], encoding: 'utf8' }); return ''; }
       catch (e) { return `NOTE: the ref ${ref} could not be written (${String(e.stderr || e.message).trim().split(/\r?\n/)[0]}): commit ${head.slice(0, 12)} is not kept alive after an amend.\n`; }
     };
-    let tooLargeLine = '';
     if (o.recheck) {
       const pins = readPins(notesDir);
       if (!pins.some(p => p.kind === 'full')) throw new Error(`--recheck needs a full review round first, and ${notePaths(notesDir).pins} holds none: run the review with --pin, make the fix, commit it, then --recheck`);
@@ -1147,37 +1161,37 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
         const risk = testsOnly ? {} : facts.signals ? fixSignals(facts.signals, files) : null;
         const withRisk = risk === null || Object.keys(risk).length > 0;
         const afterRound = countedRounds(pins);
-        const saved = addPin(notesDir, { kind: 'recheck', short: true, testsOnly, commit: head, tree: git(repo, ['rev-parse', head + '^{tree}']), mergeBase, seats: ['whole diff', ...(withRisk ? ['risk files'] : [])], frozen: '', signals: signalKeys, noteCount: await noteCount() });
+        // Review (2026-11-29, Codex note 2): a large fix's other-engine read is a seat of the check, so it counts only once it reported.
+        const saved = addPin(notesDir, { kind: 'recheck', short: true, testsOnly, commit: head, tree: git(repo, ['rev-parse', head + '^{tree}']), mergeBase, seats: ['whole diff', ...(withRisk ? ['risk files'] : []), ...(tooLarge.length ? ['other engine'] : [])], frozen: '', signals: signalKeys, noteCount: await noteCount() });
         const refNote = keepPin(saved.round);
         const branchNow = git(repo, ['branch', '--show-current']) || '(detached)';
         const briefFile = path.join(notesDir, `brief-short-${saved.round}.md`), launchFile = path.join(notesDir, 'launch.md');
         const engineNow = resolveEngine(notesDir, o.engine);
         fs.writeFileSync(briefFile, buildRecheckBrief({ repo, branch: branchNow, from: last.commit, to: head, code: codeBlock({ repo, mergeBase: last.commit, pin: head, rows: range.rows || [] }), round: saved.round, fromRound: last.round, files, callers: testsOnly ? { tests: true } : range.failed ? { failed: range.failed } : { text: range.callers }, notes, decided: outside.decided, decisions, notesDir: notesDir.replace(/\\/g, '/'), short: { afterRound, testsOnly, tooLarge } }));
-        fs.writeFileSync(launchFile, buildRecheckLaunch({ brief: briefFile.replace(/\\/g, '/'), repo, round: saved.round, engine: engineNow, risk, files, short: true }));
+        fs.writeFileSync(launchFile, buildRecheckLaunch({ brief: briefFile.replace(/\\/g, '/'), repo, round: saved.round, engine: engineNow, risk, files, short: true, bigFix: tooLarge.length > 0 }));
         const code = files.filter(f => isCodeFile(f.name) && !TEST_FILE.test(f.name));
         process.stdout.write(refNote + `ENGINE: ${engineNow}\n` +
           `SHORT CHECK: after round ${afterRound}, the last round (no new round) · ${testsOnly ? 'test files only' : 'product code'} · git diff ${last.commit.slice(0, 12)} ${head.slice(0, 12)} · ${files.length} file(s), ${code.reduce((s, f) => s + f.lines, 0)} code line(s) · seats: ${saved.seats.join(', ')}\n` +
           `BRIEF: ${briefFile}\nLAUNCH: ${launchFile}\n`);
         return;
       }
-      if (tooLarge.length) {
-        tooLargeLine = `Re-check too large (${tooLarge.join('; ')}): this is the full brief for the next round, from the pinned commit.`;
-        // Not a re-check any more: the full briefs are written below, pinned to HEAD, as a new full round.
-        process.stdout.write(`RECHECK TOO LARGE: ${tooLarge.join('; ')}. This round gets the full brief; launch every line of launch.md.\n`);
-      } else {
+      // 2026-11-29 (owner, task 2): a fix over the limit is no new review of the whole change any more. It is re-checked as
+      // its own diff, read whole, and the other engine's fresh-eyes seat reads it in full once, beside the re-check.
+      {
+        if (tooLarge.length) process.stdout.write(`LARGE FIX: ${tooLarge.join('; ')}. The fix is re-checked as its own diff, read whole, and the other engine's fresh eyes reads it once; no review of the whole change.\n`);
         // The callers of what the fix changed, from the size check's range form. No answer is said, never shown as "none".
         const range = sizeFacts(repo, base, { extra: ['--from', last.commit, '--at', head] });
         const notes = await readSessionNotes(repo, notesDir);
         // With no signals (the size check failed) the risk reviewer re-checks too: nothing says the fix is free of risk.
         const risk = facts.signals ? fixSignals(facts.signals, files) : null;
         const withRisk = risk === null || Object.keys(risk).length > 0;
-        const saved = addPin(notesDir, { kind: 'recheck', commit: head, tree: git(repo, ['rev-parse', head + '^{tree}']), mergeBase, seats: ['whole diff', ...(withRisk ? ['risk files'] : [])], frozen: '', signals: signalKeys, noteCount: await noteCount() });
+        const saved = addPin(notesDir, { kind: 'recheck', commit: head, tree: git(repo, ['rev-parse', head + '^{tree}']), mergeBase, seats: ['whole diff', ...(withRisk ? ['risk files'] : []), ...(tooLarge.length ? ['other engine'] : [])], frozen: '', signals: signalKeys, noteCount: await noteCount() });
         const refNote = keepPin(saved.round);
         const branchNow = git(repo, ['branch', '--show-current']) || '(detached)';
         const briefFile = path.join(notesDir, `brief-recheck-${saved.round}.md`), launchFile = path.join(notesDir, 'launch.md');
         const engineNow = resolveEngine(notesDir, o.engine);
-        fs.writeFileSync(briefFile, buildRecheckBrief({ repo, branch: branchNow, from: last.commit, to: head, code: codeBlock({ repo, mergeBase: last.commit, pin: head, rows: range.rows }), round: saved.round, fromRound: last.round, files, callers: range.failed ? { failed: range.failed } : { text: range.callers }, notes, decided: outside.decided, decisions, notesDir: notesDir.replace(/\\/g, '/') }));
-        fs.writeFileSync(launchFile, buildRecheckLaunch({ brief: briefFile.replace(/\\/g, '/'), repo, round: saved.round, engine: engineNow, risk, files }));
+        fs.writeFileSync(briefFile, buildRecheckBrief({ repo, branch: branchNow, from: last.commit, to: head, code: codeBlock({ repo, mergeBase: last.commit, pin: head, rows: range.rows }), round: saved.round, fromRound: last.round, files, callers: range.failed ? { failed: range.failed } : { text: range.callers }, notes, decided: outside.decided, decisions, notesDir: notesDir.replace(/\\/g, '/'), bigFix: tooLarge }));
+        fs.writeFileSync(launchFile, buildRecheckLaunch({ brief: briefFile.replace(/\\/g, '/'), repo, round: saved.round, engine: engineNow, risk, files, bigFix: tooLarge.length > 0 }));
         const code = files.filter(f => isCodeFile(f.name) && !TEST_FILE.test(f.name));
         process.stdout.write(refNote + (facts.failed ? `SIZE CHECK FAILED: ${facts.failed}\n` : '') + `ENGINE: ${engineNow}\n` +
           `RECHECK: round ${saved.round} · git diff ${last.commit.slice(0, 12)} ${head.slice(0, 12)} · ${files.length} file(s), ${code.reduce((s, f) => s + f.lines, 0)} code line(s) in ${code.length} code file(s) · seats: ${saved.seats.join(', ')} · notes: ${notes.failed ? 'not read (' + notes.failed + ')' : notes.list.length} · callers: ${range.failed ? 'not given' : range.callers ? 'yes' : 'none found'}\n` +
@@ -1238,8 +1252,6 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
     const designerDone = designerReport(path.dirname(out), reqTime) || (o['designer-done'] ? '--designer-done' : '');
     // With a copy, the launch lines name it: the reviewers (and the Codex -C path) read the pinned commit there.
     fs.writeFileSync(launch, buildLaunch({ brief: out.replace(/\\/g, '/'), fresh: fresh.replace(/\\/g, '/'), repo: copy || repo, branch, size: chosen.size, sizeNote: chosen.note, facts, changed: changedFiles, designerDone, engine }));
-    // The first line of each brief names the re-check, so the round count (P9) and the guards see it.
-    if (tooLargeLine) for (const f of [out, fresh]) { try { fs.writeFileSync(f, tooLargeLine + '\n\n' + fs.readFileSync(f, 'utf8')); } catch { /* a brief that was not written has no first line to mark */ } }
     process.stdout.write((chosen.note ? chosen.note + '\n' : '') + (facts.failed ? `SIZE CHECK FAILED: ${facts.failed}\n` : '') + `ENGINE: ${engine}\n` + pinLines +
       `BRIEF: ${out} · ${checks.length} check line(s) C1..C${checks.length} · ${outside.other.length + outside.touched.length} known item(s), ${outside.touched.length} in touched files, ${outside.decided.length + decisions.length} decided · callers: ${facts.failed ? 'SIZE CHECK FAILED' : facts.callers ? 'yes' : 'none yet'} · proof: ${proof.length ? 'yes' : lightLane ? 'none (light path)' : 'none yet'} · ${changedFiles.length} changed file(s), ${changedFiles.length - tracked.length} new untracked · places: ${placesState ? `${placesState.count}, ${placesState.open.length} open` : 'none (text-only change)'}\n` +
       `FRESH: ${fresh}\nLAUNCH: ${launch}\n`);

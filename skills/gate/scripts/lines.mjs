@@ -25,6 +25,7 @@
 //       rewritten as the result the change must prove. A check file that exists is never overwritten.
 //
 // Usage: node lines.mjs --from <ticket text file> --out <notes>/lines.md [--no-ticket --repo <path>]
+//        node lines.mjs --no-ticket --repo <path>   (marks the branch only; the lines file stays as it is)
 //        node lines.mjs --drop T<n> --words "<the user's words>" --out <notes>/lines.md
 //        node lines.mjs --seed-check <notes>/check.md [--out <notes>/lines.md]
 // Exit 0: written. 2: usage error (no such file, no line in it, --no-ticket outside a branch, a refused drop).
@@ -164,6 +165,13 @@ function main(argv) {
     process.stdout.write(`LINES: T${dropped.n} dropped by the user: "${dropped.words}" — ${path.resolve(file)}; no line has a new number\n`);
     return;
   }
+  // 2026-11-29 (owner, task 4 item 2): a task with no ticket ID is marked at the start, even after the lines file was
+  // written: `--no-ticket --repo <path>` alone marks the branch and changes no file (test 5: the commit check failed later).
+  if (noTicket && !from && !out) {
+    if (!repo) throw new Error('--no-ticket needs --repo <path> (the branch is marked there)');
+    process.stdout.write(`NO TICKET: branch ${markNoTicket(path.resolve(repo))} — the commit check asks for no ticket ID\n`);
+    return;
+  }
   if (!from || !out) throw new Error('give --from <ticket text file> and --out <notes>/lines.md');
   if (noTicket && !repo) throw new Error('--no-ticket needs --repo <path> (the branch is marked there)');
   if (!fs.existsSync(from)) throw new Error('no such file: ' + from);
@@ -181,7 +189,7 @@ function main(argv) {
   // No ticket ID in the text and no --no-ticket: tell the author how to mark a task that has no ticket.
   if (!noTicket && !/\b[A-Z][A-Z0-9]+-\d+\b/.test(text)) {
     const me = path.resolve(process.argv[1] || 'lines.mjs').split(path.sep).join('/');
-    process.stdout.write(`NOTE: no ticket ID in the text — if this task has no ticket, run: node ${me} --from ${from} --out ${out} --no-ticket --repo ${repo || '<the repository>'}
+    process.stdout.write(`NO TICKET ID: the text holds no ticket ID — if this task has no ticket, mark it now, before the first commit (the commit check asks for an ID otherwise): node ${me} --no-ticket --repo ${repo || '<the repository>'}
 `);
   }
   if (branch) process.stdout.write(`NO TICKET: branch ${branch} — the commit check asks for no ticket ID\n`);

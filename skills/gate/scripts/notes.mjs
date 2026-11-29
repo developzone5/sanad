@@ -20,6 +20,8 @@
 //                         [--for N12,N14] [--question "<what was asked>"] --notes <dir>
 //       One decision record in <notes>/decisions.json (notes-dir.mjs). Kind note asks the scanner first: words the
 //       owner did not type after the report are refused. No guard reads the record.
+//   node notes.mjs decide --kind mine --words "<the choice>" --why "<the reason>" --notes <dir>
+//       The builder's own choice after the owner's go: prints DECIDED: <choice> — <reason>. No owner words, no note.
 //   node notes.mjs verdict --review|--gate           the REVIEW or GATE line with its numbers counted from the
 //       scanner's notes and the lines file. With an open note it prints FAIL and names it.
 // Where the notes come from, on every command: --transcript <file.jsonl>, or --repo <path> (the session of that
@@ -29,6 +31,7 @@
 // Exit 0: done. 1: an answer or a decision the guards would not accept, or a FAIL verdict. 2: usage error.
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { isMain } from './is-main.mjs';
 import { loadScan, codexUserMessages, findTranscript, transcriptCandidates, sessionHolds, readReport, placeOf, placeGroups, LIST as CHECK_LIST } from './note-check.mjs';
@@ -40,7 +43,12 @@ try { store = await import('./notes-dir.mjs'); } catch (error) { storeError = St
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const NOT_CHECKED = 'not checked against the session';
-export const KINDS = ['note', 'design', 'drop-line', 'one-job', 'outside', 'push-now'];
+export const KINDS = ['note', 'design', 'drop-line', 'one-job', 'outside', 'push-now', 'mine'];
+// 2026-11-29 (owner, task 1): after the owner's go, a choice that has the builder's pick and can be undone is no question.
+// The builder saves it as kind mine with its reason. It is never the owner's word and closes no note; the PR text and
+// the final report list it, so the owner can overturn it.
+export const MINE = 'mine';
+export const MINE_SOURCE = 'the builder (not the owner)';
 // The printed steps name the design decision `design-choice` (as the git config key sanad.designChoice): the same kind.
 const KIND_ALIAS = { 'design-choice': 'design' };
 // The same floor as the guards' user line (transcript-scan.js applyOutcome): the owner's words, 8 characters or more.
@@ -104,7 +112,20 @@ function reportFileNotes(files, scan) {
 export function sessionNotes({ repo, transcript, reports = [], notes } = {}) {
   const scan = loadScan();
   const files = reports.map((p) => path.resolve(p));
-  let since = 0, searched = false;
+  let since = 0, searched = false, onlyReports = false;
+  // 2026-11-29 (owner, task 4 item 16; test 5: a listing from report files renumbered every note and dropped the
+  // answers already given): with report files alone, the session that holds their notes is looked up first, through
+  // the task's repository (--notes) or the folder the tool runs in. Found: the notes keep the session's numbers and
+  // answers, and the list holds only the notes of those reports. Not found: the files are numbered, as before.
+  if (transcript === undefined && repo === undefined && files.length) {
+    let task = null;
+    if (notes && store) { try { task = store.readTask(path.resolve(notes)); } catch { task = null; } }
+    let here = '';
+    if (!task) { try { here = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { here = ''; } }
+    if (task && task.repo) { repo = task.repo; const started = Date.parse(task.startedAt || ''); if (Number.isFinite(started)) since = started; }
+    else if (here) repo = here;
+    onlyReports = repo !== undefined;
+  }
   if (transcript === undefined && repo === undefined && !files.length && notes) {
     if (!store) throw usage(`the task of ${slash(notes)} cannot be read (notes-dir.mjs: ${storeError}): give --repo <path> or --transcript <file.jsonl>`);
     const task = store.readTask(path.resolve(notes));
@@ -132,14 +153,16 @@ export function sessionNotes({ repo, transcript, reports = [], notes } = {}) {
   if (found) {
     const r = scan.scanTranscript(found) || {};
     const seats = r.reviewNoteSeats || [];
+    const ofReports = onlyReports ? new Set(reportFileNotes(files, scan).map((n) => oneLine(n.text))) : null;
     list = (r.reviewNotes || []).map((n, i) => ({
       n: n.n, seat: seats[i] || 'reviewer', kind: n.kind, state: n.outcome || 'open',
       // The scanner keeps the note check's evidence of a refuted note; the words of a fixed or user line are not kept.
       answer: n.outcome === 'refuted' ? n.evidence || '' : '',
       place: placeOf(n.text), text: oneLine(n.text), ...(n.asks ? { asks: true } : {}), ...(n.problem ? { problem: n.problem } : {}),
-    }));
+    })).filter((n) => !ofReports || ofReports.has(n.text));
     // searched: the log was found by search, not named: the caller shows which one was read.
-    Object.assign(list, { source: 'session', transcript: found, checked: true, scan: r, searched });
+    // partial (review, 2026-11-29): only the notes of the given reports are listed; a verdict never reads such a list.
+    Object.assign(list, { source: 'session', transcript: found, checked: true, scan: r, searched, ...(ofReports ? { partial: true } : {}) });
   } else {
     if (!files.length) throw usage(repo !== undefined ? `no session log of ${slash(repo)} holds a review note: pass --transcript <file.jsonl>, or --reports <files> on a host with no session log` : 'the notes cannot be read: give --transcript <file.jsonl>, --repo <path> or --reports <file1,file2,...>');
     list = reportFileNotes(files, scan).map((n, i) => ({ n: i + 1, seat: n.seat, kind: n.kind, state: n.none ? 'none' : n.hygiene ? 'hygiene' : 'open', answer: '', place: placeOf(n.text), text: oneLine(n.text), ...(n.asks ? { asks: true } : {}) }));
@@ -377,7 +400,7 @@ export async function gateRecords(o, list) {
   return { tests, lines, review, proof, shapes: t.shapeLine(used) };
 }
 
-const VALUE = ['--repo', '--transcript', '--reports', '--notes', '--fixed', '--what', '--user', '--decision', '--words', '--refuted', '--kind', '--for', '--question', '--untested', '--goals', '--tests', '--build', '--attack', '--security', '--ran'];
+const VALUE = ['--repo', '--transcript', '--reports', '--notes', '--fixed', '--what', '--user', '--decision', '--words', '--refuted', '--kind', '--for', '--question', '--why', '--untested', '--goals', '--tests', '--build', '--attack', '--security', '--ran'];
 const FLAG = ['--open', '--json', '--review', '--gate'];
 const COMMANDS = ['list', 'answer', 'ask', 'decide', 'verdict'];
 function parse(argv) {
@@ -397,6 +420,7 @@ const USAGE = 'Usage: node notes.mjs list [--open] [--json] <source>\n' +
   '       node notes.mjs answer [--fixed N1,G2 --what "<what changed and its test>"] [--user N3 (--decision D1 --notes <dir> | --words "<the owner\'s exact words>")] [--refuted N4] <source>\n' +
   '       node notes.mjs ask [--notes <dir>] <source>\n' +
   '       node notes.mjs decide --kind ' + KINDS.join('|') + ' --words "<the owner\'s exact words>" [--for N1,N2] [--question "<text>"] --notes <dir> [<source>]\n' +
+  '       node notes.mjs decide --kind mine --words "<the choice>" --why "<the reason>" --notes <dir>\n' +
   '       node notes.mjs verdict --review|--gate [--notes <dir>] [--goals <k>] [--untested <n>] [--tests <n>/<n>] <source>\n' +
   '       <source>: --transcript <file.jsonl> | --repo <path> [--reports <file1,file2,...>] | --reports <file1,file2,...> | --notes <dir> alone (the repository of its task.json)\n';
 
@@ -450,14 +474,15 @@ async function runAnswer(o, out, err) {
   if (!o.fixed && !o.user && !o.refuted) throw usage('answer needs --fixed, --user or --refuted');
   if (o.fixed && !o.what) throw usage('--fixed needs --what "<what changed and its test>"');
   if (o.user && [o.decision, o.words].filter((x) => x !== undefined).length !== 1) throw usage('--user needs one of --decision D<n> or --words "<the owner\'s exact words>"');
-  const list = readNotes(o);
   let words = o.words;
   if (o.user && o.decision !== undefined) {
     if (!o.notes) throw usage('--decision needs --notes <dir>, the folder of decisions.json');
     const d = (await readDecisionList(path.resolve(o.notes))).find((x) => x.id.toLowerCase() === String(o.decision).trim().toLowerCase());
     if (!d) throw usage(`no decision ${o.decision} in ${slash(path.resolve(o.notes))}: run decide first`);
+    if (d.kind === MINE) throw usage(`${d.id} is the builder's own choice, not the owner's words: it closes no note`);
     words = d.words;
   }
+  const list = readNotes(o);
   const sel = { fixed: o.fixed ? resolveTargets(o.fixed, list) : [], what: o.what, user: o.user ? resolveTargets(o.user, list) : [], words, refuted: o.refuted ? resolveTargets(o.refuted, list) : [] };
   const twice = [...sel.fixed, ...sel.user, ...sel.refuted].filter((n, i, all) => all.indexOf(n) !== i);
   if (twice.length) throw usage(`NOTE ${twice[0]} has two answers in one run: give each note one answer`);
@@ -544,6 +569,8 @@ async function runDecide(o, out, err) {
   const notesDir = path.resolve(o.notes);
   if (!isDir(notesDir)) throw usage('no such notes folder: ' + notesDir);
   const words = oneLine(o.words || '');
+  if (o.kind === MINE) return decideMine(o, notesDir, words, out);
+  if (o.why !== undefined) throw usage('--why is for --kind mine only');
   if (!words) throw usage('decide needs --words "<the owner\'s exact words>"');
   if (o.kind === 'note' && !o.for) throw usage('--kind note needs --for N<n>[,N<n>]: the notes the words answer');
   let targets = [], checked = false;
@@ -593,6 +620,22 @@ NOTES: no decision written
   return 0;
 }
 
+// The builder's own choice (kind mine): the choice and its reason; no owner words, no note numbers.
+async function decideMine(o, notesDir, words, out) {
+  const why = oneLine(o.why || '');
+  if (!words) throw usage('--kind mine needs --words "<the choice>"');
+  if (!why) throw usage('--kind mine needs --why "<the reason>": the owner reads it to judge the choice');
+  if (o.for) throw usage("--kind mine closes no note: a note is closed by a fix, the note check or the owner's words");
+  const store = await decisionStore();
+  const same = (await readDecisionList(notesDir)).find((d) => d.kind === MINE && d.words === words);
+  if (same) { out(`ALREADY DECIDED: ${same.id} (the same choice): no second record\n`); return 0; }
+  const made = store.addDecision(notesDir, { kind: MINE, question: why, why, words, source: MINE_SOURCE, notes: [] });
+  const id = String((made && made.id) || ((await readDecisionList(notesDir)).pop() || {}).id || '');
+  out(`DECIDED: ${words} — ${why}\n`);
+  out(`SAVED: ${id} · the builder's choice; the PR text and the final report list it, so the owner can overturn it\n`);
+  return 0;
+}
+
 async function runVerdict(o, out) {
   if (o.review && o.gate) throw usage('verdict takes one of --review or --gate');
   if (!o.gate) o.review = true;   // the review line is the default: the printed steps call `verdict --notes <dir>`
@@ -605,7 +648,9 @@ async function runVerdict(o, out) {
   if (untested > goals) throw usage('--untested is larger than the number of goals');
   if (o.gate && o.tests !== undefined && !/^\d+\/\d+$/.test(o.tests)) throw usage('--tests is <passed>/<run>, as 412/412');
   // A finished reviewer run on record, read as sanad.mjs reads it (reviewsOf). No scan, or no run: not reviewed.
-  const runs = list.scan && Array.isArray(list.scan.reviews) ? list.scan.reviews.filter((r) => r && r.launchAt && r.doneAt) : [];
+  // Review (2026-11-29, Codex note 1): a list of some reports' notes only (`partial`) would hide the notes of the other
+  // reports, so it never counts as reviewed: the verdict stays INCOMPLETE, as a list from report files always was.
+  const runs = list.scan && !list.partial && Array.isArray(list.scan.reviews) ? list.scan.reviews.filter((r) => r && r.launchAt && r.doneAt) : [];
   const reviewed = runs.length > 0;
   const trusted = o.gate ? await (o.gateRecords || gateRecords)(o, list) : {};
   const v = o.review ? reviewLine(list, { goals, untested, reviewed }) : gateLine(list, { goals, untested, reviewed, tests: o.tests, evidence: { build: o.build, attack: o.attack, security: o.security, ran: o.ran }, trusted });

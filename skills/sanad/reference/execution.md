@@ -4,9 +4,9 @@ Read once per substantive task. Keep a short task record outside application sou
 
 ## Scope and decisions
 
-- Every changed file must serve the request or its required correctness/security proof. Do not add optional URLs, recovery features, settings, abstractions or preventive cleanup merely because a reviewer suggests them. Such a suggestion is still a reviewer note: it goes to the user, who decides it (loop.md rule 5). A small condition change can still need caller and negative tests; do not expand its product behavior by default.
+- Every changed file must serve the request or its required correctness/security proof. Do not add optional URLs, recovery features, settings, abstractions or preventive cleanup merely because a reviewer suggests them. Such a suggestion is still a reviewer note: it waits for the end list, where the user decides it (loop.md rule 5, Step 3.5 item 5). A small condition change can still need caller and negative tests; do not expand its product behavior by default.
 - Supply all reviewers the same original request, accepted decisions with evidence, supported optional/empty states, and prior finding dispositions. External guarantees remain assumptions until verified. An accepted risk is not proof that the external system is safe.
-- When reviewers disagree, put both notes to the user with the evidence and a recommended answer; their words decide (loop.md rule 5). A new fact that invalidates a decision warrants a scoped reassessment.
+- When reviewers disagree, put both notes on the end list with the evidence and a recommended answer; the user's words decide (loop.md rule 5). A new fact that invalidates a decision warrants a scoped reassessment.
 - Read an existing file before editing it. Use targeted edits, inspect removed lines/assertions, and finish formatting/comment cleanup before verification and review. Passing tests do not detect tests accidentally deleted.
 
 ## Synchronize before final verification
