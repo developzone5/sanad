@@ -1395,3 +1395,17 @@ test('the log holds the green and old-code runs while a slow break still runs', 
   assert.ok(seenAt && exitAt - seenAt > 3000, 'the two first runs were in the log seconds before the proof ended (seen ' + (seenAt ? (exitAt - seenAt) + ' ms' : 'never') + ' before the end):\n' + fs.readFileSync(log, 'utf8'));
   assert.match(fs.readFileSync(log, 'utf8'), /^RED-PROOF-LOG: tree [0-9a-f]{40,64} /m, 'the final log keeps its tree line');
 });
+
+// 2026-11-30 (light path C review): the printed proof runs --strict-tests; on the test machine the flag was dropped, so a
+// new test red on no old code and named by no caught break still passed there.
+test('--show-remote: --strict-tests reaches the test machine command', () => {
+  const { repo, breaks } = breakFixture();
+  writeBreaks(breaks, ['saves nothing']);
+  const config = (k, v) => execFileSync('git', ['config', k, v], { cwd: repo });
+  config('sanad.remoteHost', 'pc-test'); config('sanad.remoteRepo', 'C:/r/repo');
+  const strict = run(['--repo', repo, '--base', 'HEAD', '--breaks', breaks, '--strict-tests', '--show-remote', '--', 'node', 'node_modules/vitest/vitest.mjs', 'run', 'a.test.ts']);
+  assert.equal(strict.status, 0, strict.stdout);
+  assert.match(strict.stdout, / --strict-tests .* -- node node_modules\/vitest\/vitest\.mjs run a\.test\.ts$/m);
+  const plain = run(['--repo', repo, '--base', 'HEAD', '--breaks', breaks, '--show-remote', '--', 'node', 'node_modules/vitest/vitest.mjs', 'run', 'a.test.ts']);
+  assert.doesNotMatch(plain.stdout, /--strict-tests/);
+});
