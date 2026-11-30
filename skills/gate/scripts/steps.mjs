@@ -190,7 +190,9 @@ const suiteLines = (c, f) => (f.suite.ci
   : [{ text: `the full suite, once, through the evidence helper, on this tree: ${f.git.tree ? f.git.tree.slice(0, 10) : 'commit first'}`, plain: true },
     f.suite.mark
       ? { text: `its receipt goes in ${note(c, 'evidence')} (the spec's outputRoot), with the command the task names: ${f.suite.mark}`, plain: true }
-      : { text: `first name the suite command: ${tool(c, 'sanad.mjs')} start --repo ${p(c.repo)} --notes ${p(c.notes)} --suite "<the full suite command>"; its receipt goes in ${note(c, 'evidence')}`, plain: true }]);
+      : { text: `first name the suite command: ${tool(c, 'sanad.mjs')} start --repo ${p(c.repo)} --notes ${p(c.notes)} --suite "<the full suite command>"; its receipt goes in ${note(c, 'evidence')}`, plain: true },
+    // 2026-11-30 (part D review): the exact evidence command as a command line, so the worker's brief carries it.
+    ...(f.suite.mark && f.suite.run ? [{ text: f.suite.run }] : [])]);
 
 // The three steps that failed most in test 4, before the checks (2026-11-25): the places list refreshed for the changed
 // code, one commit, and each test tagged with its check line and quoting its ticket line.
@@ -219,7 +221,9 @@ const sideLines = (c) => (c.sides && c.sides.length ? [] : [
 // Item 23: a fast suite (a page suite) runs once right after the first build, before the review. Not on Small (2026-11-30, owner,
 // light path A): a small change runs no full suite on the test machine; it is left to CI.
 const fastSuiteLines = (c, f) => (pageSide(c) && f.lane !== 'small' && !(f.pins && f.pins.length) && !(f.suite && (f.suite.done || f.suite.ci))
-  ? [{ text: `the page suite is fast: run it once now, right after the first build, before the review: ${f.suite && f.suite.run ? f.suite.run : `first name it: ${tool(c, 'sanad.mjs')} start --repo ${p(c.repo)} --notes ${p(c.notes)} --suite "<the full suite command>"`}`, plain: true }] : []);
+  ? [{ text: `the page suite is fast: run it once now, right after the first build, before the review: ${f.suite && f.suite.run ? f.suite.run : `first name it: ${tool(c, 'sanad.mjs')} start --repo ${p(c.repo)} --notes ${p(c.notes)} --suite "<the full suite command>"`}`, plain: true },
+    // 2026-11-30 (part D review): the exact evidence command as a command line, so the worker's brief carries it.
+    ...(f.suite && f.suite.run ? [{ text: f.suite.run }] : [])] : []);
 
 // True when the ticket text file exists and holds no ticket ID (a word like ABC-123): the task has no ticket.
 const noTicketText = (file) => {
@@ -520,19 +524,38 @@ export function due(f) {
   // The review starts when the passing run and the old-code run are in the proof log, while the breaks finish
   // (2026-11-22: the default; the switch sanad.reviewEarly is gone). The proof is often printed beside a step with no
   // record of its own (the cheap checks), so it need not be the first one printed.
-  if (out.some((s) => s.id === 'proof') && f.proof.early && f.git.clean) {
+  // 2026-11-30 (owner, part D task 1: the reviews start beside the code, not after it): on the first round the review
+  // also starts with the proof itself, once the checks before the proof passed on this commit and nothing holds the
+  // proof. The reviewers read the code; the proof's result is a separate record that "ready" still needs.
+  const besideProof = !f.pins.length && f.checks && f.checks.beforeProof === true && !proofHold(f, { notes: false });
+  if (out.some((s) => s.id === 'proof') && (f.proof.early || besideProof) && f.git.clean) {
     const review = steps.find((s) => s.id === 'review');
     if (review && !review.done(f) && !out.includes(review)) out.push(review);
   }
   return out;
 }
 
+// 2026-11-30 (owner, part D task 1; test 6: the main session waited 38.8 of 64.8 minutes on its own runs of the proof,
+// the checks and the tests): the routine commands a fast worker runs, in the background, word for word. The main session
+// keeps the plan, the design, the fix, the notes and every verdict line; it never hands over a reviewer launch, a note
+// answer, a decision, a commit or a size.
+// Review (2026-11-30): a gate path with a space is one quoted word; `ready` is a verdict the main session reads.
+const WORKER_TOOLS = /^node (?:'[^']*\/|\S*\/)(?:(?:pre-review|red-proof|evidence|check-pr-body|sanad-timer)\.mjs'? |breaks\.mjs'? seed |places\.mjs'? --refresh |sanad\.mjs'? (?:pr-body|status) )|^cd (?:'[^']*'|\S+)(?: |$)/;
+/** True for a printed command line a worker may run as it is. */
+export const workerLine = (text) => WORKER_TOOLS.test(String(text || '')) && !/\bnpm ci\b/.test(String(text || ''));
+
 /** The printed form of the due steps. */
 export function render(steps, c, f) {
   const out = [];
+  let chores = 0;
   for (const s of steps) {
     out.push(`STEP ${s.id} — loop.md ${s.loop}`);
-    for (const l of s.lines(c, f)) out.push(l.plain ? `  ${l.text}` : `  ${l.background ? 'BACKGROUND ' : ''}$ ${l.text}`);
+    for (const l of s.lines(c, f)) {
+      out.push(l.plain ? `  ${l.text}` : `  ${l.background ? 'BACKGROUND ' : ''}$ ${l.text}`);
+      if (!l.plain && workerLine(l.text)) chores++;
+    }
   }
+  // A Codex host keeps no helper logs the scanner reads, so there the worker's runs would not count: no WORKER line.
+  if (chores && c && c.notes && c.engine !== 'codex') out.push(`WORKER: ${chores} of these command(s) are routine: ${tool(c, 'chores.mjs')} --repo ${p(c.repo)} --notes ${p(c.notes)} writes the worker's brief; launch the ${worker(c)} it names in the background, one worker at a time, and go on with the design, the fix or the notes`);
   return out;
 }
