@@ -663,7 +663,8 @@ function shellWord(file) {
   return /^[\w./@+-]+$/.test(file) ? file : '"' + file + '"';
 }
 // The spec's args with the failing files and the longer timeout added; for ssh, at the end of its remote line.
-function rerunArgs(executable, args, files, runner) {
+function rerunArgs(executable, args, files, runner, timeout = RERUN_TIMEOUT) {
+  const limit = timeout ? [timeout] : [];
   if (typeof executable !== 'string' || !Array.isArray(args) || args.some(a => typeof a !== 'string') || !files.length) return null;
   // Jest reads each file as a pattern: a pattern sign in a name could match no file, and an empty run proves nothing.
   if (runner === 'jest' && files.some(f => /[[\](){}+*?^$|]/.test(f))) return null;
@@ -673,18 +674,18 @@ function rerunArgs(executable, args, files, runner) {
     const tail = last && !last.words.some(w => RERUN_UNSAFE.test(w)) ? runnerTail(last.words, runner) : null;
     const words = files.map(shellWord);
     if (!tail || words.includes(null)) return null;
-    const added = [...(tail.dashDash ? ['--'] : []), ...words, RERUN_TIMEOUT].join(' ');
+    const added = [...(tail.dashDash ? ['--'] : []), ...words, ...limit].join(' ');
     return [...args.slice(0, -1), line.slice(0, last.end).replace(/\s+$/, '') + ' ' + added + line.slice(last.end)];
   }
   if (args.some(a => RERUN_UNSAFE.test(a))) return null;
   const tail = runnerTail([executable, ...args], runner);
-  return tail ? [...args, ...(tail.dashDash ? ['--'] : []), ...files, RERUN_TIMEOUT] : null;
+  return tail ? [...args, ...(tail.dashDash ? ['--'] : []), ...files, ...limit] : null;
 }
 
 // The rerun offer for a finished check: { file, spec, lines } (the CLI writes the spec and prints the lines), or
 // null. `specArg` is the spec path as given on the command line and `script` this helper's path: the stop hook
 // matches CHECK RETIRED's `failed` against the command as typed (quotes dropped), so it is built the same way.
-export async function rerunSuggestion({ receipt, spec, specArg, script }) {
+export async function rerunSuggestion({ receipt, spec, specArg, script, timeout = RERUN_TIMEOUT }) {
   try {
     if (!receipt || receipt.status !== 'failed' || receipt.reason || receipt.signal || !Number.isInteger(receipt.nativeExitCode) || receipt.nativeExitCode === 0) return null;
     if (!receipt.source || typeof receipt.source.toplevel !== 'string' || !spec || typeof specArg !== 'string' || typeof script !== 'string' || /["\r\n]/.test(specArg + script)) return null;
@@ -698,7 +699,7 @@ export async function rerunSuggestion({ receipt, spec, specArg, script }) {
     // Each failing file must be a file of this repository (its name was read right) that this task does not touch.
     const git = taskFiles(receipt.source.toplevel);
     if (!git || failures.files.some(f => !git.tracked.some(t => sameFile(t, f)) || touched(f, git.changed))) return null;
-    const args = rerunArgs(spec.executable, spec.args || [], failures.files, failures.runner);
+    const args = rerunArgs(spec.executable, spec.args || [], failures.files, failures.runner, timeout);
     if (!args) return null;
     const quote = p => (/\s/.test(p) ? `"${p}"` : p);
     const command = file => `node ${quote(script)} --spec ${quote(file)}`;
@@ -709,8 +710,65 @@ export async function rerunSuggestion({ receipt, spec, specArg, script }) {
     if (lines.some(l => redact(l) !== l)) return null;   // a masked word would make a wrong command
     // The CLI refuses a spec over 64 KB (see below): such a rerun spec would only fail.
     if (Buffer.byteLength(JSON.stringify({ ...spec, args }, null, 2) + '\n') > 64000) return null;
-    return { file: path.join(path.dirname(path.resolve(specArg)), name + RERUN_SUFFIX + '.json'), spec: { ...spec, args }, lines };
+    return { file: path.join(path.dirname(path.resolve(specArg)), name + RERUN_SUFFIX + '.json'), spec: { ...spec, args }, lines, files: [...failures.files], runner: failures.runner };
   } catch { return null; }
+}
+
+// The rerun's own totals say every one of its `files` ran and every test in them passed: Vitest `Test Files  N passed (N)`
+// and `Tests  M passed (M)`, Jest `Test Suites: N passed, N total` and `Tests: M passed, M total`. Anything else (a
+// skipped or todo test, another count, another runner) is false.
+const ANSI_CODES = /\x1b\[[0-9;]*[A-Za-z]/g;
+export function everyTestPassed(text, runner, files) {
+  const lines = String(text || '').replace(ANSI_CODES, '').split(/\r?\n/).map((l) => l.trim());
+  const one = (re) => { const hits = lines.map((l) => re.exec(l)).filter(Boolean); return hits.length ? hits[hits.length - 1] : null; };
+  const both = (m) => Boolean(m) && m[1] === m[2] && Number(m[1]) > 0;
+  if (runner === 'vitest') {
+    const f = one(/^Test Files\s+(\d+) passed \((\d+)\)$/), t = one(/^Tests\s+(\d+) passed \((\d+)\)$/);
+    return both(f) && Number(f[1]) === files && both(t);
+  }
+  if (runner === 'jest') {
+    const f = one(/^Test Suites:\s+(\d+) passed, (\d+) total$/), t = one(/^Tests:\s+(\d+) passed, (\d+) total$/);
+    return both(f) && Number(f[1]) === files && both(t);
+  }
+  return false;
+}
+
+// 2026-11-30 (owner, light path C, task 2: "a known timeout is not the builder's problem"). Test 6: one timeout in a test
+// file the task never touched cost two CHECK RETIRED lines, two reruns and 5 idle minutes. When the rerun offer above
+// exists (every failure a test timeout, in test files this change does not touch), the tool now runs that rerun itself,
+// at once. Both runs on the same code, the rerun passed: the check counts as passed, and its receipt says so — `retired`
+// names the files, the first exit code and the rerun's receipt; `nativeExitCode` is the check's result after the rerun,
+// 0. The rerun failed too, or any doubt: the first receipt stays failed, as before, and the rerun's own summary shows.
+// Only timeouts: a failure of another kind in an untouched test can be this change's bug (shared state), and stays the
+// builder's. `run`: tests only (in place of runCommand). Returns { receipt, lines } or null (no rerun to make).
+// Review (2026-11-30, both reviewers): the rerun keeps the suite's own timeout (no 60 s limit: a slowdown this change
+// caused times out again), and its output must show every rerun file and every test in them passed (a test that
+// skipped itself, or a file that did not run, is no pass).
+export async function retireTimeouts({ receipt, spec, specArg, script, run = runCommand, note }) {
+  const offer = await rerunSuggestion({ receipt, spec, specArg, script, timeout: '' });
+  if (!offer) return null;
+  const files = offer.files.join(', ');
+  fs.writeFileSync(offer.file, JSON.stringify(offer.spec, null, 2) + '\n');
+  let again = null;
+  try { again = await run({ ...offer.spec, note }); } catch (e) { again = { status: 'failed', reason: String(e && e.message || e) }; }
+  const first = receipt.source || {}, next = (again && again.source) || {};
+  const sameCode = Boolean(first.treeAfter) && first.treeBefore === first.treeAfter && next.treeBefore === first.treeAfter && next.treeAfter === first.treeAfter;
+  const readLog = (file) => { try { return fs.readFileSync(file, 'utf8'); } catch { return ''; } };
+  const ran = again ? readLog(again.stdout) + '\n' + readLog(again.stderr) : '';
+  const allPassed = Boolean(again) && everyTestPassed(ran, offer.runner, offer.files.length);
+  if (!again || again.status !== 'passed' || again.nativeExitCode !== 0 || again.reason || again.signal || !sameCode || !allPassed) {
+    const { summaryLines } = await import('./run-summary.mjs');
+    const why = again && again.status === 'passed' && again.nativeExitCode === 0
+      ? (!sameCode ? 'the code changed between the two runs' : 'the rerun does not show every test of those files passed (one skipped, or a file did not run)')
+      : 'the rerun alone failed too';
+    return { receipt, lines: [`NOT RETIRED: ${files} — ${why}; the check stays failed`, ...summaryLines(again || {}).map((l) => redact(l))] };
+  }
+  const retired = { ...receipt, status: 'passed', nativeExitCode: 0,
+    retired: { files: [...offer.files], firstExitCode: receipt.nativeExitCode, rerunRunId: again.runId, rerunStdout: again.stdout || '', at: new Date().toISOString() } };
+  delete retired.runDir;
+  if (receipt.runDir) fs.writeFileSync(path.join(receipt.runDir, 'metadata.json'), JSON.stringify(retired, null, 2));
+  return { receipt: { ...retired, ...(receipt.runDir ? { runDir: receipt.runDir } : {}) },
+    lines: [`RETIRED: ${files} — timed out in the full run and passed when run again alone (rerun receipt ${again.runId}); the check counts as passed, and the final report names it`] };
 }
 
 if (isMain(import.meta.url)) {
@@ -719,20 +777,18 @@ if (isMain(import.meta.url)) {
     const spec = path.resolve(process.argv[3]);
     if (fs.statSync(spec).size > 64000) throw new Error('Verification specification exceeds 64 KB.');
     const input = JSON.parse(fs.readFileSync(spec, 'utf8'));
-    const result = await runCommand({ ...input, note: line => process.stdout.write(line + '\n') });
+    const say = line => process.stdout.write(line + '\n');
+    let result = await runCommand({ ...input, note: say });
     // A failed check names its totals and failing tests here, read from its saved logs (run-summary.mjs,
-    // 2026-11-13); the receipt line stays last and unchanged.
+    // 2026-11-13); the receipt line stays last.
     const { summaryLines } = await import('./run-summary.mjs');
-    for (const line of summaryLines(result)) process.stdout.write(redact(line) + '\n');
-    // Only test timeouts, in test files this task does not touch: a ready rerun spec and CHECK RETIRED line (2026-11-14).
-    // The lines print only once the spec is written; any error offers nothing and changes neither the receipt nor the exit.
-    try {
-      const offer = await rerunSuggestion({ receipt: result, spec: input, specArg: process.argv[3], script: path.resolve(process.argv[1]).replace(/\\/g, '/') });
-      if (offer) {
-        fs.writeFileSync(offer.file, JSON.stringify(offer.spec, null, 2) + '\n');
-        for (const line of offer.lines) process.stdout.write(line + '\n');
-      }
-    } catch { /* no offer */ }
+    // Only test timeouts, in test files this task does not touch: the tool reruns them alone at once (retireTimeouts,
+    // 2026-11-30); a passing rerun retires them. Any error leaves the first receipt and its exit as they were.
+    let retire = null;
+    try { retire = await retireTimeouts({ receipt: result, spec: input, specArg: process.argv[3], script: path.resolve(process.argv[1]).replace(/\\/g, '/'), note: say }); } catch { retire = null; }
+    if (retire && retire.receipt.status === 'passed') result = retire.receipt;
+    else for (const line of summaryLines(result)) say(redact(line));
+    for (const line of retire ? retire.lines : []) say(line);
     process.stdout.write('CHECK_COMPLETED ' + JSON.stringify(result) + '\n');
     process.exitCode = result.status === 'passed' ? 0 : result.nativeExitCode || 1;
   } catch (error) { process.stderr.write('CHECK_FAILED ' + redact(error.message) + '\n'); process.exitCode = 1; }
