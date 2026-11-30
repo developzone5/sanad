@@ -35,6 +35,7 @@ import { foreignLine as foreignText } from './change-set.mjs';
 import { beforeProofPassed, notesInputs, BEFORE_PROOF_FILES, readFullRun, fullRunFits } from './pre-review-cache.mjs';
 import { sessionRuns, seenReceipts, seenRecord, reviewRecord, firstRound, taskStartSeen, shapeLine, launchPrompts } from './trusted.mjs';
 import { due, render, switchLines, stopFor, breakPlan, budgetLine, askOwner, pathFor, GATE_DIR, q } from './steps.mjs';
+import { readProject, projectLines } from './project.mjs';
 
 export const EVIDENCE_OPEN = (tree) => `<!-- sanad-evidence tree=${tree} -->`;
 export const EVIDENCE_CLOSE = '<!-- /sanad-evidence -->';
@@ -934,6 +935,11 @@ function start(o) {
     const side = { name: o.side, cwd: o.cwd ? sideFolder(top, o.cwd) : '', testCommand: o.sideCommand, server: Boolean(o.server), fixFiles: o.fixFiles ? o.fixFiles.split(',').filter(Boolean) : [] };
     task.sides = [...task.sides.filter((s) => s && s.name !== side.name), side];
   }
+  // 2026-11-30 (owner, part D task 2): every task starts from the project record (project.mjs learn, once per
+  // repository); its lines are printed below. Review (2026-11-30, both reviewers): the record's sides are printed as
+  // ready start lines, never copied into the task: a page-only fix needs no server proof, and a side's proof runs the
+  // changed test files, not the whole suite.
+  const project = readProject(top);
   if (notesDir?.writeTask) { const { top: _top, version: _version, ...mine } = task; notesDir.writeTask(notes, mine); }
   else {
     const temp = `${file}.${process.pid}.tmp`;
@@ -955,7 +961,8 @@ function start(o) {
     : setting.bad ? `ENGINE: not set — sanad.engine is "${setting.bad}", not claude or codex: ask the owner "Which engine for this task?", then start again with --engine <claude|codex>`
       : task.engine ? `ENGINE: ${task.engine} — saved for this task` : 'ENGINE: not set — ask the owner "Which engine for this task?", then start again with --engine <claude|codex>';
   return [`START: task notes ${shown} for ${top} (base ${task.base || 'the integration branch'})`, engineLine,
-    `FILES in ${shown}: ticket-text.md (the ticket's words you save) · ticket.md (made by lines.mjs) · lines.md · check.md · places.md · siblings-report.md · siblings.md · breaks.json (one file, all sides) · proof logs: ${logs} (one per side) — use these names, the later steps read them`];
+    `FILES in ${shown}: ticket-text.md (the ticket's words you save) · ticket.md (made by lines.mjs) · lines.md · check.md · places.md · siblings-report.md · siblings.md · breaks.json (one file, all sides) · proof logs: ${logs} (one per side) — use these names, the later steps read them`,
+    ...projectLines(project, GATE_DIR, { notes })];
 }
 
 export async function main(argv, print = (line) => process.stdout.write(line + '\n'), { sessionNotes, trust } = {}) {
