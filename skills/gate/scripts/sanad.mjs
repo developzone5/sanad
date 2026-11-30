@@ -603,7 +603,10 @@ export async function trustedFacts(f) {
   const shapes = shapeLine(found.filter((x) => x.toolFile !== 'evidence.mjs' || (receipt && x.runId === receipt.runId)));
   // Review (task 1 PR, hole 2): a projects folder named by SANAD_PROJECTS_DIR is a session log the caller chose.
   const override = !Array.isArray(inj.runs) && process.env.SANAD_PROJECTS_DIR ? 'SANAD_PROJECTS_DIR is set, so the session log is one the caller chose: run ready without it' : '';
-  f.trustedFacts = { size, live, riskSignals: liveRisk, focused, seats, review, round, startSeen, since, receipt, full, fullFits, fullSeen, shapes, override };
+  // 2026-11-30 (light path C review): every passing receipt of this tree with a timeout the tool retired, a focused check's
+  // too, so the PR text names each retired test, not only one in the suite's own receipt.
+  const retired = tree ? seenReceipts(runs, f.session?.passing).filter((r) => r.retired && r.source && r.source.treeAfter === tree) : [];
+  f.trustedFacts = { size, live, riskSignals: liveRisk, focused, seats, review, round, startSeen, since, receipt, full, fullFits, fullSeen, shapes, override, retired };
   return f.trustedFacts;
 }
 
@@ -695,7 +698,13 @@ export async function owedItems(f) {
 // ready and pr-body read first); a receipt file in the notes folder alone never makes it "passed".
 function suiteText(f) {
   const t = f.trustedFacts;
-  if (t && !t.override && t.receipt) return 'passed on this tree';
+  if (t && !t.override && t.receipt) {
+    // 2026-11-30 (light path C, task 2): a timeout the tool retired (evidence.mjs retireTimeouts) is named in the report.
+    // Review (2026-11-30): a focused check's retired timeout on this tree is named too (t.retired: every such receipt seen).
+    const all = [t.receipt, ...(Array.isArray(t.retired) ? t.retired : [])].map((x) => x && x.retired).filter(Boolean);
+    const files = [...new Set(all.flatMap((r) => (Array.isArray(r.files) ? r.files : [])).filter((x) => typeof x === 'string' && x))].join(', ');
+    return files ? `passed on this tree (retired by the tool: ${files} timed out in the full run and passed when run again alone)` : 'passed on this tree';
+  }
   if (t && !t.override && CI_SIZES.includes(t.size)) return `left to CI: ${f.suite.ciJob || SMALL_CI}`;
   return 'NOT RUN on this tree';
 }
