@@ -177,3 +177,19 @@ test('the reviewers keep their strongest setting: the fresh eyes and the risk re
   for (const f of roles) assert.match(fs.readFileSync(path.join(codex, f), 'utf8'), /^model_reasoning_effort = "xhigh"$/m, f);
 });
 
+// The project record needs no loop.md line: `start` prints it, and prints the learn command when there is none.
+test('loop.md names the worker line and the early review, under 14,000 bytes; the moved test rules live in loop-rare-cases.md', () => {
+  const ref = path.join(here, '..', '..', 'sanad', 'reference');
+  const loop = fs.readFileSync(path.join(ref, 'loop.md'), 'utf8');
+  const rare = fs.readFileSync(path.join(ref, 'loop-rare-cases.md'), 'utf8');
+  assert.ok(Buffer.byteLength(loop) < 14000, `loop.md is ${Buffer.byteLength(loop)} bytes`);
+  assert.match(loop, /Its `WORKER:` line hands routine runs to a worker\./);
+  assert.match(loop, /in one message; round 1 starts beside the proof\./);
+  for (const moved of ['A stricter rule on an old field gets the two `OLD DATA` tests of [review-checklist.md](review-checklist.md).', 'Every wait in a test has its own bound.']) {
+    assert.ok(rare.includes(moved), 'twin missing: ' + moved);
+    assert.ok(!loop.includes(moved), 'still in loop.md: ' + moved);
+  }
+  // Review (2026-11-30, Claude note): the rules read on every task stay in loop.md.
+  for (const kept of ['A data write runs on the real database provider.', 'A new or stricter rule on a field that already has rows: count the rows that break it; those rows become test data.']) assert.ok(loop.includes(kept), kept);
+  assert.match(loop, /More: Tests in \[loop-rare-cases\.md\]\(loop-rare-cases\.md\)\./);
+});
