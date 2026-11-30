@@ -139,11 +139,16 @@ export function reopensRound(n) {
 
 // A side's proof line. `since` makes it the fix round's short form (PARTIAL). On a path without the break plan
 // (`breaks` false) it is the one-run proof: the old code red and the fix green, every new test red on the old code.
+// With the break plan, --strict-tests too (2026-11-30, light path C, test 6 problem 12): a new test that fails neither
+// on the old code nor under a caught break fails the proof that first runs it, by name, with its fix (a break whose
+// mustFail names it); before, the proof passed and only the later pre-review found it. One side only (review,
+// 2026-11-30): with a page and a server side each proof runs one folder's tests, and the other side's new tests would fail it.
 function proofLine(c, side, since, breaks = true) {
   const files = side.fixFiles && side.fixFiles.length ? side.fixFiles.join(',') : 'FIX-FILES';
   const cwd = side.cwd ? ` --cwd ${p(side.cwd)}` : '';
   const scope = since && breaks ? ` --changed-since ${q(since)}` : '';
-  const plan = breaks ? ` --breaks ${note(c, 'breaks.json')}${scope} --then-green` : ' --then-green --strict-tests';
+  const strict = sidesOf(c).length === 1 ? ' --strict-tests' : '';
+  const plan = breaks ? ` --breaks ${note(c, 'breaks.json')}${scope} --then-green${strict}` : ' --then-green --strict-tests';
   return `${tool(c, 'red-proof.mjs')} --repo ${p(c.repo)} --old ${q(c.base)} --files ${q(files)}${plan} --log ${note(c, `proof-${side.name}.log`)}${cwd} -- ${side.test}`;
 }
 // The proof step's done test: an entry that ended PROVED on today's code, and on a path with the break plan one that ran breaks.
@@ -417,9 +422,10 @@ export const STEPS = [
         { text: `the change touches a page: write ${note(c, 'browser-plan.json')} from the ticket (pages, roles, languages, the lines that name something visible) and start the app${f && f.switches && f.switches.remoteHost ? ' (bash ~/.claude/scripts/remote/remote-web.sh start prints its address)' : ''}`, plain: true },
         ...withNote({ text: `${tool(c, 'browser-check.mjs')} run --notes ${p(c.notes)} --repo ${p(c.repo)}` }, 'its table and screenshot paths go in the final report; a failed row is fixed or noted with its reason; a NOT DONE line goes there too'),
       ] : []),
-      { text: `${tool(c, 'sanad.mjs')} ready --repo ${p(c.repo)}` },
+      // 2026-11-30 (light path C, test 6 problem 13): pr-body writes <notes>/pr-body.md, so it comes before ready, which reads it.
       { text: `${tool(c, 'sanad.mjs')} pr-body --repo ${p(c.repo)}` },
       { text: `${tool(c, 'check-pr-body.mjs')} ${note(c, 'pr-body.md')} --notes ${p(c.notes)}` },
+      { text: `${tool(c, 'sanad.mjs')} ready --repo ${p(c.repo)}` },
     ] },
   { id: 'after-push', loop: 'Step 5', lanes: ALL, when: (f) => f.pushed === true,
     done: () => false,

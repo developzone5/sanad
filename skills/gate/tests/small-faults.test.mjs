@@ -199,3 +199,95 @@ test('[T4.23] the fast suite\'s run right after the first build is printed as a 
   assert.doesNotMatch(stepText('checks-before-proof', ctx(), facts({ suite: { done: true, mark: 'x', run: 'y' } })), /suite is fast/, 'already run on this tree');
   assert.doesNotMatch(stepText('checks-before-proof', ctx(), facts({ pins: [{ round: 1 }] })), /suite is fast/, 'after the review it is the last-round suite');
 });
+
+// ---- 2026-11-30 (owner, light path C, task 3): the small tool faults of test 6 ----
+
+// Problem 5: a proved run saved as proof-tests.log did not count for the side "page"; the full proof ran again.
+test('problem 5: a proof log of this tree counts whatever its name; with two sides, each side by its name or its folder', () => {
+  const top = repo();
+  const notes = path.join(root, 'notes-p5-' + n);
+  fs.mkdirSync(notes);
+  const tree = git(top, 'rev-parse', 'HEAD^{tree}');
+  const web = path.join(top, 'web'), api = path.join(top, 'api');
+  const side = (name, cwd) => ({ name, cwd, testCommand: ['node', '--test'], server: false, fixFiles: [] });
+  const task = (sides) => fs.writeFileSync(path.join(notes, 'task.json'), JSON.stringify({ version: 1, repo: top, top: top.split(path.sep).join('/').toLowerCase(), base: 'main', branch: 'main', startedAt: new Date().toISOString(), sides }));
+  const log = (name, cwd, at = tree) => fs.writeFileSync(path.join(notes, name), `RED-PROOF-LOG: tree ${at} at 2026-11-30T00:00:00.000Z cwd ${cwd.split(path.sep).join('/')}\n  ran green: exit 0\n  ran old code: exit 1\n`);
+  const early = () => sanad.readFacts({ repo: top, notes }).proof.early;
+  log('proof-tests.log', web);
+  task([side('page', web)]);
+  assert.equal(early(), true, 'one side: proof-tests.log counts for "page"');
+  task([side('page', web), side('server', api)]);
+  assert.equal(early(), false, 'two sides: the page log stands for the page only');
+  log('proof-run2.log', api);
+  assert.equal(early(), true, 'two sides: each by the folder its log names');
+  task([side('page', top), side('server', top)]);
+  assert.equal(early(), false, 'two sides in one folder: only the logs named after them tell them apart');
+  log('proof-tests.log', web, '0'.repeat(40));
+  fs.rmSync(path.join(notes, 'proof-run2.log'));
+  task([side('page', web)]);
+  assert.equal(early(), false, 'a log of another tree counts for nothing');
+});
+
+test('problem 5: the proof log\'s first line names its test folder', () => {
+  const top = repo();
+  const log = path.join(root, 'stamp-' + n + '.log');
+  const r = tool('red-proof.mjs', ['--repo', top, '--break', 'a.js', '--find', 'export const a = 1;', '--put', 'export const a = 0;', '--log', log, '--timeout-min', '1', '--', process.execPath, '-e', 'process.exit(1)'], top);
+  assert.ok(fs.existsSync(log), r.stdout + r.stderr);
+  assert.match(fs.readFileSync(log, 'utf8').split(/\r?\n/)[0], new RegExp(`^RED-PROOF-LOG: tree [0-9a-f]{40} at \\S+ cwd ${top.split(path.sep).join('/').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`));
+});
+
+// Problem 11: breaks.mjs add --must-fail takes words of a title, and left the seeded empty entries beside the new break.
+test('problem 11: breaks add fills the one seeded empty entry whose title holds its words; several such titles are named, none filled', () => {
+  const top = repo();
+  git(top, 'branch', 'base');
+  fs.writeFileSync(path.join(top, 'a.test.js'), "it('shows the total once', () => {});\nit('shows the total in Arabic', () => {});\nit('hides the badge', () => {});\n");
+  const list = path.join(root, 'breaks-p11-' + n + '.json');
+  assert.equal(tool('breaks.mjs', ['seed', '--breaks', list, '--repo', top, '--base', 'base']).status, 0);
+  const r = tool('breaks.mjs', ['add', '--breaks', list, '--repo', top, '--file', 'a.js', '--line', '1', '--put', 'export const a = 0;', '--must-fail', 'total once']);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /^Filled the seeded empty entry: "shows the total once"$/m);
+  const saved = JSON.parse(fs.readFileSync(list, 'utf8'));
+  assert.deepEqual(saved.map((b) => [b.name, b.file]), [['total once', 'a.js'], ['shows the total in Arabic', ''], ['hides the badge', '']], 'the break in that entry\'s place');
+  // Review (2026-11-30): words that two seeded titles hold may need two breaks: added, none filled, both named.
+  fs.writeFileSync(path.join(top, 'b.test.js'), "it('lists the role in English', () => {});\nit('lists the role in Arabic', () => {});\n");
+  const list2 = path.join(root, 'breaks-p11b-' + n + '.json');
+  assert.equal(tool('breaks.mjs', ['seed', '--breaks', list2, '--repo', top, '--base', 'base']).status, 0);
+  const two = tool('breaks.mjs', ['add', '--breaks', list2, '--repo', top, '--file', 'a.js', '--line', '2', '--put', 'export const b = 0;', '--must-fail', 'lists the role']);
+  assert.equal(two.status, 0, two.stdout + two.stderr);
+  assert.doesNotMatch(two.stdout, /^Filled/m);
+  assert.match(two.stdout, /^Not filled: 2 seeded empty entries hold these words \("lists the role in Arabic", "lists the role in English"\)|^Not filled: 2 seeded empty entries hold these words \("lists the role in English", "lists the role in Arabic"\)/m);
+  assert.equal(JSON.parse(fs.readFileSync(list2, 'utf8')).filter((b) => b.file === '' && /lists the role/.test(b.name)).length, 2);
+});
+
+// Problem 12: a new test that cannot fail on the old code was found only by the pre-review run after the proof.
+test('problem 12: the printed proof runs with --strict-tests on a one-side task, so the proof itself fails such a test by name', () => {
+  // The checks before the proof passed on this code: the proof line is due.
+  assert.match(stepText('proof', ctx(), facts({ checks: { beforeProof: true } })), /red-proof\.mjs .* --then-green --strict-tests --log \/n\/proof-page\.log/);
+  // Review (2026-11-30): with two sides each proof runs one folder's tests; strict there would fail on the other side's new tests.
+  const twoSides = ctx({ sides: [{ name: 'page', cwd: '/r/web', test: 'npx vitest run', fixFiles: ['web/a.ts'] }, { name: 'server', cwd: '/r/api', test: 'dotnet test', fixFiles: ['api/A.cs'] }] });
+  assert.doesNotMatch(stepText('proof', twoSides, facts({ checks: { beforeProof: true } })), /--strict-tests/);
+});
+
+// Problem 13: ready asked for <notes>/pr-body.md, and pr-body only printed the block.
+test('problem 13: pr-body writes the PR text file ready reads; a file with a block gets the new block, other lines kept', () => {
+  const dir = path.join(root, 'notes-p13-' + n);
+  fs.mkdirSync(dir);
+  const file = path.join(dir, 'pr-body.md');
+  const block = (tree) => [sanad.EVIDENCE_OPEN(tree), '- Suite: passed on this tree', sanad.EVIDENCE_CLOSE];
+  assert.match(sanad.writePrBody(file, block('aaa')), /^PR TEXT: wrote .*pr-body\.md — fill the line in <…> with your words/);
+  const first = fs.readFileSync(file, 'utf8');
+  assert.ok(first.includes('<what changed and why, in plain words>') && first.includes(block('aaa').join('\n')), first);
+  fs.writeFileSync(file, first.replace('<what changed and why, in plain words>', 'The total shows once.'));
+  assert.match(sanad.writePrBody(file, block('bbb')), /^PR TEXT: the evidence block in .* is now the block above; your other lines are kept$/);
+  const second = fs.readFileSync(file, 'utf8');
+  assert.ok(second.includes('The total shows once.') && second.includes(block('bbb').join('\n')) && !second.includes('tree=aaa'), second);
+  fs.writeFileSync(file, 'My own text, no block.\n');
+  assert.match(sanad.writePrBody(file, block('ccc')), /has your text and no evidence block: paste the block above into it$/);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'My own text, no block.\n', 'left alone');
+});
+
+test('problem 13: the end step prints pr-body before ready, which reads the file it writes', () => {
+  const end = steps.STEPS.find((s) => s.lines && /pr-body --repo/.test(s.lines(ctx(), facts()).map((l) => l.text).join('\n')));
+  const text = end.lines(ctx(), facts()).map((l) => l.text).join('\n');
+  assert.ok(text.indexOf('sanad.mjs pr-body') < text.indexOf('sanad.mjs ready'), text);
+});
