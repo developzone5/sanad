@@ -42,7 +42,7 @@ let files = 0;
 const scanOf = (entries) => { const f = path.join(root, 't' + (++files) + '.jsonl'); fs.writeFileSync(f, entries.map((e) => JSON.stringify(e) + '\n').join('')); return scan.scanTranscript(f); };
 const outcomes = (r) => r.reviewNotes.map((n) => n.outcome);
 
-const GAP = 'RECOMMEND: PASS\n- Gap — Upload.cs:9 — the error text is not translated';
+const GAP = 'RECOMMEND: PASS\n\nNOTES:\nGap | Upload.cs:9 | the error text | is not translated\nEND NOTES';
 const WORDS = 'keep the English text for now';
 const USER_LINE = 'NOTE 1: user — "' + WORDS + '"';
 const FIXED_LINE = 'NOTE 1: fixed — translated the text at Upload.cs:9; UploadTests covers it';
@@ -76,7 +76,7 @@ test('a tool-printed fixed or refuted line closes nothing; the typed rules are a
   assert.deepEqual(outcomes(scanOf([...review(GAP), ...edit(4), say(FIXED_LINE, 6)])), [null], 'typed fixed with an edit and no passing check stays open');
   assert.deepEqual(outcomes(scanOf([...review(GAP), ...edit(4), ...pass(5), say(FIXED_LINE, 6)])), ['fixed'], 'typed fixed after an edit and a passing check');
   // A Blocker is never closed as refuted, typed or printed.
-  const blocker = 'RECOMMEND: FAIL\n- Blocker — Upload.cs:9 — any user can read the file of another user';
+  const blocker = 'RECOMMEND: FAIL\n\nNOTES:\nBlocker | Upload.cs:9 | a user opening the file of another user | the file is sent\nEND NOTES';
   const evidence = 'Upload.cs:9 already checks the owner before it reads the file';
   const checked = [...review(blocker), ...launch('nc1', 4, CHECKER), notice('nc1', 5, 'REFUTED 1 — ' + evidence)];
   assert.deepEqual(outcomes(scanOf([...checked, say('NOTE 1: refuted — ' + evidence, 7)])), [null], 'typed');
@@ -90,7 +90,7 @@ test('the same answer twice, an answer before its note, and a number that names 
   // The answer and the owner's words come before the report: they are not about this note.
   assert.deepEqual(outcomes(scanOf([userSays(WORDS, 1), say(USER_LINE, 2), ...review(GAP, 3)])), [null], 'an answer before its note');
   // Two notes: the line names note 2 with the words the owner gave after both; only note 2 closes.
-  const two = 'RECOMMEND: FAIL\n- Gap — Upload.cs:9 — the error text is not translated\n- Bug — Upload.cs:12 — a null id throws';
+  const two = 'RECOMMEND: FAIL\n\nNOTES:\nGap | Upload.cs:9 | the error text | is not translated\nBug | Upload.cs:12 | a null id | throws\nEND NOTES';
   const r = scanOf([...review(two), userSays(WORDS, 4), say('NOTE 2: user — "' + WORDS + '"', 6)]);
   assert.deepEqual(outcomes(r), [null, 'user'], 'the number decides which note closes');
   assert.deepEqual(outcomes(scanOf([...review(two), userSays(WORDS, 4), say('NOTE 3: user — "' + WORDS + '"', 6)])), [null, null], 'a number with no note');

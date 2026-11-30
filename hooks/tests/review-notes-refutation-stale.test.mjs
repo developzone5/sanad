@@ -42,7 +42,7 @@ const arrive = (id, n, report) => [handBack(id, report, n), notice(id, n, report
 const run = (id, n, input, report) => [...launch(id, n, input), ...arrive(id, n + 1, report)];
 const REVIEWER = { subagent_type: 'independent-reviewer', prompt: 'You are the independent reviewer (read-only). Review the diff.' };
 const CHECKER = { subagent_type: 'braintrust-expert-sonnet', prompt: 'Seat: Note check. Try to refute each open note. Read-only.' };
-const GAP = 'RECOMMEND: FAIL\n- Gap — Upload.cs:9 — the error text is not translated';
+const GAP = 'RECOMMEND: FAIL\n\nNOTES:\nGap | Upload.cs:9 | the error text of a too big file | it is not translated\nEND NOTES';
 const EV = 'ar.json:12 already holds upload.errorTooBig, so the text is translated';
 const REFUTED = 'REFUTED 1 — ' + EV;
 const REF = 'NOTE 1: refuted — ' + EV;
@@ -105,7 +105,7 @@ test('2: must not change: reads, a formatter run, a prose write and a change of 
 // 2026-11-18 (scoped staleness): the documented flow (loop-rare-cases.md): the check is launched in the same message as
 // the first fixes of plainly right notes; a refuted note is then closed without running the check again.
 test('S1: the documented flow: a plainly right note in another file is fixed while the check runs', () => {
-  const two = 'RECOMMEND: FAIL\n- Gap — Upload.cs:9 — the error text is not translated\n- Bug — Policy.cs:4 — the policy ignores the school id';
+  const two = 'RECOMMEND: FAIL\n\nNOTES:\nGap | Upload.cs:9 | the error text of a too big file | it is not translated\nBug | Policy.cs:4 | a user of school 2 | the policy ignores the school id\nEND NOTES';
   const flow = [...run('rv1', 1, REVIEWER, two), ...launch('nc1', 4, CHECKER), ...edit(5, repo + '/src/Policy.cs'), ...pass(6), ...arrive('nc1', 8, REFUTED + '\nCONFIRMED 2 — Policy.cs:4 has no school filter')];
   const r = scanOf([...flow, say(REF + '\nNOTE 2: fixed — added the school filter and PolicyTests.FiltersSchool', 11)]);
   assert.deepEqual(outcomes(r), ['refuted', 'fixed']);
@@ -154,7 +154,7 @@ test('5: a CONFIRMED inside a code block still withdraws or reopens', () => {
 });
 
 test('8: a Gap that asks the user to decide is never refutable', () => {
-  const asks = 'RECOMMEND: FAIL\n- Gap — Upload.cs:9 — the limit is 50 here and 100 in the ticket: you decide which one.';
+  const asks = 'RECOMMEND: FAIL\n\nNOTES:\nGap | Upload.cs:9 | a 70 MB upload | the limit is 50 here and 100 in the ticket: you decide which one.\nEND NOTES';
   const r = scanOf([...run('rv1', 1, REVIEWER, asks), ...run('nc1', 4, CHECKER, REFUTED), say(REF, 8)]);
   assert.equal(r.reviewNotes[0].kind, 'Gap');
   assert.deepEqual(outcomes(r), [null]);
@@ -185,7 +185,7 @@ test('R1: an absolute Windows path in the evidence is cancelled by an edit of th
     assert.deepEqual(outcomes(scanOf([...closedOn(cite), ...edit(9, repo + '/src/Other.cs'), ...pass(10)])), ['refuted'], 'must not change: another file: ' + cite);
   }
   // the note text itself names the absolute path of its file
-  const abs = 'RECOMMEND: FAIL\n- Gap — C:\\repos\\example\\src\\Upload.cs:9 — the error text is not translated';
+  const abs = 'RECOMMEND: FAIL\n\nNOTES:\nGap | C:\\repos\\example\\src\\Upload.cs:9 | the error text of a too big file | it is not translated\nEND NOTES';
   assert.deepEqual(outcomes(scanOf([...run('rv1', 1, REVIEWER, abs), ...run('nc1', 4, CHECKER, REFUTED), ...edit(7, repo + '/src/Upload.cs'), say(REF, 9)])), [null], 'the note names an absolute path');
 });
 test('R2: other normal citation shapes are matched too: leading slash, diff prefix, dot-dot, brackets, plus, space', () => {

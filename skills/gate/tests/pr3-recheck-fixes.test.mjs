@@ -35,11 +35,13 @@ test('a round written again (the brief made twice) keeps its first note count', 
   assert.deepEqual(readPins(notes).map((p) => [p.round, p.noteCount]), [[1, 2], [2, 5]]);
 });
 
-test('"Bug: none." is no bug in the REVIEW line, and the note check gets nothing to check for it', () => {
-  const line = reviewLine([{ n: 1, kind: 'Bug', state: 'none' }, { n: 2, kind: 'Bug', state: 'fixed' }], { goals: 1 });
+// Retired 2026-11-30 (light path B task 1): a "Bug: none." line as a closed note (state 'none') was a free-text reading
+// rule; only the NOTES block is read now, and nothing to say is `NOTES: none` (note-block.test.mjs).
+test('lines outside the NOTES block give the note check nothing to check', () => {
+  const line = reviewLine([{ n: 1, kind: 'Bug', state: 'fixed' }], { goals: 1 });
   assert.match(line.line, /^REVIEW: PASS — bugs 1\/1,/);
   const file = path.join(root, 'review-a.md');
-  fs.writeFileSync(file, 'RECOMMEND: FAIL\n\nEXTRA TEST: none.\nBug: none.\nGap — a.ts:3 — no test for 0\n');
+  fs.writeFileSync(file, 'RECOMMEND: FAIL\n\nEXTRA TEST: none.\nBug: none.\nNOTES:\nGap | a.ts:3 | the count 0 | no test for it\nEND NOTES\n');
   assert.deepEqual(collectNotes([file], scan.reportNotes).map((k) => k.kind), ['Gap']);
 });
 

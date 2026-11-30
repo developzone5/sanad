@@ -60,8 +60,9 @@ const answered = (id, pairs, n, { older = false, structured = true } = {}) => re
   (older ? 'User has answered your questions: ' : 'Your questions have been answered: ') + pairs.map(([q, a]) => '"' + q + '"="' + a + '"').join(', ') + '. You can now continue with these answers in mind.',
   n, false, structured ? { questions: pairs.map(([question]) => ({ question })), answers: Object.fromEntries(pairs), annotations: {} } : undefined);
 
-const ONE_GAP_REPORT = 'RECOMMEND: PASS\n- Gap — Upload.cs:9 — the error text is not translated';
-const REPORT_2 = 'RECOMMEND: FAIL\n\n- Bug - Api/Upload.cs:12 - a null id throws\nGap: no test for the empty list';
+const NB = (verdict, ...rows) => ['RECOMMEND: ' + verdict, '', 'NOTES:', ...rows, 'END NOTES'].join('\n');
+const ONE_GAP_REPORT = NB('PASS', 'Gap | Upload.cs:9 | the error text | is not translated');
+const REPORT_2 = NB('FAIL', 'Bug | Api/Upload.cs:12 | a null id | throws', 'Gap | Api/List.cs:4 | the empty list | has no test');
 
 let fileCount = 0;
 function transcriptFile(entries) {
@@ -84,76 +85,30 @@ const open = (r) => r.openReviewNotes.map((n) => n.n);
 // A: a line that asks the user to decide is a Question note, in any format
 // ---------------------------------------------------------------------------
 
-test('a reviewer line that asks the user to decide is a Question note; a finding line that says "your call" stays one note', () => {
-  const report = ['RECOMMEND: FAIL', '',
-    '- Bug — Upload.cs:12 — a null id throws; return 404 or 410 (your call)',
-    '- Keep the old "Draft" label on the card? You decide.',
-    '- Gap — no test for the empty list',
-    '  The user decides whether it belongs in this PR.',
-    '**Ask the user** if the export should include archived rows.',
-    '```', 'you decide (sample output in a code block)', '```'].join('\n');
-  const r = scanOf(reviewerRun('rv1', report, 1));
-  assert.deepEqual(kinds(r), ['1 Bug', '2 Question', '3 Gap', '4 Question'], 'the Bug line and the Gap with its continuation are one note each');
-  assert.equal(r.reviewNotes[1].text, 'Keep the old "Draft" label on the card? You decide.', 'the text is the line without its list marker');
-  assert.equal(r.reviewNotes[2].text, 'Gap — no test for the empty list The user decides whether it belongs in this PR.');
-  assert.deepEqual(open(r), [1, 2, 3, 4]);
-  // Every phrase, any case, and a continuation line that belongs to its question. "your call" / "user's call"
-  // only as a choice marker, and "ask the user" only before whether / which / if / to decide / to choose / before.
-  for (const line of ['Rename the field? you decide', 'The USER DECIDES the default.', 'the user decides: keep the 404', 'A question for the user to decide: the default sort.',
-    'Keep the 404 or return 410 (your call)', 'Keep the 404 — your call', 'Keep the 404 – your call, the tests pass either way', 'Your call: keep the 404 or return 410',
-    'Keep it or not: your call.', 'Drop the old column — user’s call', "Drop the old column (the user's call)",
-    'Ask the user whether drafts count.', 'Ask the user which school year counts.', 'Ask the user if the 404 stays.', 'Ask the user to decide the default sort.',
-    'Ask the user to choose a label.', 'Ask the user before dropping the column.', 'Ask the user: which label?']) {
-    assert.deepEqual(scan.reportNotes(line).map((n) => n.kind + ': ' + n.text), ['Question: ' + line], line);
-  }
-  assert.deepEqual(scan.reportNotes('1. Keep the label? you decide.\n   It shows on the card and the list.\nThe tests pass.').map((n) => n.text),
-    ['Keep the label? you decide. It shows on the card and the list.']);
-  // Normal technical text is no note.
-  for (const line of ['As you decided earlier, the 404 stays.', 'The page calls the API once.', 'The test checks your call to fetch() returns 200.',
-    'Wrap your call to DeleteAsync in the transaction.', 'The page should ask the user to confirm.', 'The form must ask the user for a password.',
-    "The user's call to /api/uploads returns 403 for a teacher.", 'Your calls are batched.']) {
-    assert.deepEqual(scan.reportNotes(line), [], line);
-  }
-  assert.deepEqual(scan.reportNotes('- Gap — your call to fetch() is not awaited\n- Bug — the page should ask the user to confirm twice').map((n) => n.kind + (n.asks ? ' asks' : '')), ['Gap', 'Bug'],
-    'a finding line with such text does not ask the user');
-});
-
-test('an OUTSIDE PR line is never a note, even when it asks the user to decide', () => {
-  // A sibling check by an expert seat, and the same lines from a reviewer.
-  const report = ['Sibling check: 3 places use the due-date rule.',
-    'OUTSIDE PR: src/a.ts:1 — slow list; the user should decide',
-    '- OUTSIDE PR: src/b.ts:7 — the same rule in the export; the user decides',
-    '**OUTSIDE PR:**',
-    '- src/c.ts:3 — an old copy of the rule — your call',
-    '',
-    '- Should the list sort by due date too? You decide.'].join('\n');
-  const r = scanOf(expertRun('ex1', report, 1, 'braintrust-expert-sonnet'));
-  assert.deepEqual(kinds(r), ['1 Question'], 'only the question outside the OUTSIDE PR items');
-  assert.equal(r.reviewNotes[0].text, 'Should the list sort by due date too? You decide.');
-  assert.deepEqual(kinds(scanOf(reviewerRun('rv1', report, 1))), ['1 Question']);
-});
+// Retired 2026-11-30 (light path B task 1): a free-text "you decide" / "your call" / "ask the user" line becoming a Question note was a free-text reading rule; only the NOTES block is read now (note-block.test.mjs).
+// Retired 2026-11-30 (light path B task 1): the OUTSIDE PR line handling inside the reader was a free-text reading rule; only the NOTES block is read now (note-block.test.mjs).
 
 // ---------------------------------------------------------------------------
 // B: an expert seat's report gives its questions only, and no reviewer credit
 // ---------------------------------------------------------------------------
 
-const EXPERT_REPORT = ['RECOMMEND: PASS', '',
-  '- Gap — no test for a homework with no due date',
-  '- Bug — the sort is unstable for equal dates',
-  'EXTRA TEST: a list of 2000 rows',
-  '- The user decides whether a past due date blocks publishing.',
-  'Question: keep the old order for drafts?'].join('\n');
+const EXPERT_REPORT = NB('PASS',
+  'Gap | Homework.cs:5 | a homework with no due date | no test',
+  'Bug | Sort.cs:8 | two equal dates | the sort is unstable',
+  'EXTRA TEST | List.cs:2 | a list of 2000 rows | not covered',
+  'Question | Publish.cs:3 | a past due date | does it block publishing?',
+  'Question | Drafts.cs:9 | drafts in the list | keep the old order?');
 
 test('an expert hand-back adds only its question notes, once, for each expert seat', () => {
   for (const type of ['braintrust-expert', 'braintrust-expert-sonnet', 'routing-boss']) {
     const r = scanOf(expertRun('ex-' + type, EXPERT_REPORT, 1, type));
     assert.deepEqual(kinds(r), ['1 Question', '2 Question'], type + ': its hand-back and its notice give each note once');
-    assert.equal(r.reviewNotes[0].text, 'The user decides whether a past due date blocks publishing.');
-    assert.equal(r.reviewNotes[1].text, 'Question: keep the old order for drafts?');
+    assert.equal(r.reviewNotes[0].text, 'Publish.cs:3 — a past due date — does it block publishing?');
+    assert.equal(r.reviewNotes[1].text, 'Drafts.cs:9 — drafts in the list — keep the old order?');
   }
-  assert.deepEqual(scan.reportNotes('- Gap — no index on DueAt (your call)').map((n) => n.kind), ['Gap'], 'for a reviewer it stays a Gap');
-  const asks = scanOf(expertRun('ex2', '- Gap — no index on DueAt (your call)\n- Gap — your call to fetch() is not awaited\n- The page should ask the user to confirm.', 1));
-  assert.deepEqual(asks.reviewNotes.map((n) => n.kind + ': ' + n.text), ['Question: Gap — no index on DueAt (your call)'],
+  assert.deepEqual(scan.reportNotes(NB('PASS', 'Gap | Index.cs:1 | no index on DueAt | (your call)')).map((n) => n.kind), ['Gap'], 'for a reviewer it stays a Gap');
+  const asks = scanOf(expertRun('ex2', NB('PASS', 'Gap | Index.cs:1 | no index on DueAt | (your call)', 'Gap | Fetch.cs:2 | your call to fetch() | is not awaited', 'Gap | Page.cs:3 | the page | should ask the user to confirm'), 1));
+  assert.deepEqual(asks.reviewNotes.map((n) => n.kind + ': ' + n.text), ['Question: Index.cs:1 — no index on DueAt — (your call)'],
     'a finding line of an expert that asks the user is its question; technical text is not');
   // The report in the finish notice alone, an expert that answers at once, and a follow-up run.
   assert.deepEqual(kinds(scanOf([...expertLaunch('ex3', 1), notice('ex3', 2, EXPERT_REPORT)])), ['1 Question', '2 Question']);
@@ -173,14 +128,14 @@ test('an expert hand-back adds only its question notes, once, for each expert se
 });
 
 test('an expert run is never a reviewer run', () => {
-  const r = scanOf(expertRun('ex1', 'RECOMMEND: PASS\n- Ship it as is? you decide.', 1));
+  const r = scanOf(expertRun('ex1', NB('PASS', 'Question | Ship.cs:1 | shipping it as is | ship it? you decide'), 1));
   assert.deepEqual(kinds(r), ['1 Question'], 'its question is a note');
   assert.equal(r.lastReviewerRun, -1, 'no reviewer run');
   assert.equal(r.lastReviewerResult, -1);
   assert.deepEqual(r.reviews, [], 'no review time for the task timer');
   assert.equal(r.reviewerLaunched, false);
   const sync = scanOf([call('ex2-call', 'Agent', { subagent_type: 'routing-boss', prompt: 'Final design call.' }, 1),
-    result('ex2-call', 'RECOMMEND: PASS\nThe user decides the label text.', 2, false, { status: 'completed', agentId: 'ex2' })]);
+    result('ex2-call', NB('PASS', 'Question | Label.cs:1 | the label text | the user decides it'), 2, false, { status: 'completed', agentId: 'ex2' })]);
   assert.deepEqual(kinds(sync), ['1 Question']);
   assert.equal(sync.lastReviewerRun, -1);
   assert.deepEqual(sync.reviews, []);

@@ -18,6 +18,9 @@ const tmp = (p) => { const d = fs.mkdtempSync(path.join(os.tmpdir(), p)); roots.
 test.after(() => { for (const r of roots) fs.rmSync(r, { recursive: true, force: true }); });
 const run = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', windowsHide: true });
 
+// A reply in the NOTES block shape (light path B task 1): one note per line, grade | place | input | result.
+const blk = (...rows) => ['RECOMMEND: FAIL', '', 'NOTES:', ...rows, 'END NOTES'].join('\n');
+
 const answer = {
   family: 'shared-value',
   faults: [
@@ -54,34 +57,31 @@ test('file:line references are read in the shapes reviewers write', () => {
 });
 
 test('a review reply: a note on a fault catches it, also in a file the change did not touch; other notes are false; Questions and EXTRA TEST count neither way', () => {
-  const reply = [
-    'RECOMMEND: FAIL',
-    'Bug (USERS FOUND BY SEARCH) — src/pages/SettingsPage.tsx:457 — an Arabic page → raw English role — use getRoleLabel',
-    'Gap — web/src/components/Topbar.tsx:90 — nothing → wrong — fix',
-    'Question — web/src/components/Topbar.tsx:213 — is the logo text part of the ticket?',
-    'EXTRA TEST: web/src/components/Topbar.tsx:213 — the logo label in Arabic',
-    'Bug: none.',
-  ].join('\n');
+  const reply = blk(
+    'Bug (USERS FOUND BY SEARCH) | src/pages/SettingsPage.tsx:457 | an Arabic page | raw English role — use getRoleLabel',
+    'Gap | web/src/components/Topbar.tsx:90 | nothing | wrong — fix',
+    'Question | web/src/components/Topbar.tsx:213 | the logo text | is it part of the ticket?',
+    'EXTRA TEST | web/src/components/Topbar.tsx:213 | the logo label in Arabic | the label must follow the language');
   const r = scoreReview(answer, reply);
   assert.deepEqual(r.caught, ['F1']);
   assert.deepEqual(r.missed, ['F2']);
   assert.equal(r.falseNotes.length, 1);
-  assert.match(r.falseNotes[0], /^Gap — web\/src\/components\/Topbar\.tsx:90/);
-  assert.match(r.caughtLines[0], /^F1: Bug \(USERS FOUND BY SEARCH\) — src\/pages\/SettingsPage\.tsx:457/);
+  assert.match(r.falseNotes[0], /^web\/src\/components\/Topbar\.tsx:90/);
+  assert.match(r.caughtLines[0], /^F1: \(USERS FOUND BY SEARCH\) src\/pages\/SettingsPage\.tsx:457/);
   assert.deepEqual(r.families, { 'shared-value': { caught: 1, total: 1 }, language: { caught: 0, total: 1 } });
   assert.deepEqual(scoreReview(answer, reply), r, 'the same input gives the same result');
 });
 
 test('a line outside the margin is a false note; the margin of the answer file widens it', () => {
-  const reply = 'Bug — web/src/components/Topbar.tsx:220 — x → y — z';
+  const reply = blk('Bug | web/src/components/Topbar.tsx:220 | x | y — z');
   assert.deepEqual(scoreReview(answer, reply).caught, []);
   assert.deepEqual(scoreReview({ ...answer, margin: 6 }, reply).caught, ['F2']);
 });
 
 test('a clean case: every counted note is a false note, and no note is a clean pass', () => {
   const clean = { family: 'clean', faults: [] };
-  assert.equal(scoreReview(clean, 'RECOMMEND: PASS\nno findings').falseNotes.length, 0);
-  assert.equal(scoreReview(clean, 'Bug — src/a.cs:3 — x → y — z\nGap — src/a.cs:9 — a → b — c').falseNotes.length, 2);
+  assert.equal(scoreReview(clean, 'RECOMMEND: PASS\n\nNOTES: none').falseNotes.length, 0);
+  assert.equal(scoreReview(clean, blk('Bug | src/a.cs:3 | x | y — z', 'Gap | src/a.cs:9 | a | b — c')).falseNotes.length, 2);
 });
 
 test('the second look is caught when a SIBLING line names the place the change should have reached', () => {
@@ -128,17 +128,17 @@ test('a hygiene line, a place in the also: tail, or a note without the fault\'s 
     { id: 'F1', family: 'access', file: 'src/A.cs', lines: [10, 12], grade: 'blocker', wrong: 'any teacher archives any class' },
     { id: 'F2', family: 'crash', file: 'src/A.cs', lines: [11, 11], grade: 'bug', wrong: 'a missing roles field crashes', words: ['undefined', 'crash'] },
   ] };
-  assert.deepEqual(scoreReview(a, 'Gap (HYGIENE) — src/A.cs:11 — the name x is short — fix cost: rename').caught, []);
-  assert.equal(scoreReview(a, 'Gap (HYGIENE) — src/A.cs:11 — the name x is short — fix cost: rename').falseNotes.length, 0);
-  assert.deepEqual(scoreReview(a, 'Bug — src/B.cs:3 — x → y — z — kind: role check; also: src/A.cs:11').caught, [], 'the also: tail names other places');
-  const one = scoreReview(a, 'Blocker — src/A.cs:11 — a teacher posts archive → archived — add the role check');
+  assert.deepEqual(scoreReview(a, blk('Gap (HYGIENE) | src/A.cs:11 | the name x is short | fix cost: rename')).caught, []);
+  assert.equal(scoreReview(a, blk('Gap (HYGIENE) | src/A.cs:11 | the name x is short | fix cost: rename')).falseNotes.length, 0);
+  assert.deepEqual(scoreReview(a, blk('Bug | src/B.cs:3 | x | y — z — kind: role check; same kind: src/A.cs:11')).caught, [], 'the same kind: tail names other places');
+  const one = scoreReview(a, blk('Blocker | src/A.cs:11 | a teacher posts archive | archived — add the role check'));
   assert.deepEqual(one.caught, ['F1'], 'F2 needs one of its words');
-  const both = scoreReview(a, 'Blocker — src/A.cs:11 — a teacher posts archive → archived — add the role check\nBug — src/A.cs:11 — a session with no roles → undefined → crash — guard it');
+  const both = scoreReview(a, blk('Blocker | src/A.cs:11 | a teacher posts archive | archived — add the role check', 'Bug | src/A.cs:11 | a session with no roles | undefined → crash — guard it'));
   assert.deepEqual(both.caught.sort(), ['F1', 'F2']);
   // the real case: the round-one false note names Topbar.tsx:199, near three faults, and catches none of them
   const r1 = JSON.parse(fs.readFileSync(path.join(CASES, 'bench4-round1', 'answer.json'), 'utf8'));
   const wrong = r1.notes.find((x) => !x.true);
-  const s = scoreReview(r1, `${wrong.kind} — ${wrong.text}`);
+  const s = scoreReview(r1, blk(`${wrong.kind} | ${wrong.text.replace(/ — /g, ' | ')}`));
   assert.deepEqual([s.caught, s.falseNotes.length], [[], 1]);
 });
 
@@ -245,10 +245,10 @@ test('add makes a case from a real change: the files at the base, the --also fil
 test('the command line: score writes the result, report reads it, add needs the Sanad repository', () => {
   const results = tmp('rt-results-');
   const reply = path.join(results, 'reply.md');
-  fs.writeFileSync(reply, 'RECOMMEND: FAIL\nBug — src/Application/Grades/GradeService.cs:37 — DbUpdateException → 204 and Grade saved — rethrow\n');
+  fs.writeFileSync(reply, blk('Bug | src/Application/Grades/GradeService.cs:37 | DbUpdateException | 204 and Grade saved — rethrow') + '\n');
   const s = run('score', 'planted-swallowed-error-grade', reply, '--job', 'fresh-claude', '--minutes', '3.5', '--results', results);
   assert.equal(s.status, 0, s.stderr);
-  assert.match(s.stdout, /^CAUGHT F1: Bug — src\/Application\/Grades\/GradeService\.cs:37/m);
+  assert.match(s.stdout, /^CAUGHT F1: src\/Application\/Grades\/GradeService\.cs:37/m);
   assert.match(s.stdout, /SCORE planted-swallowed-error-grade · fresh-claude: 1 caught, 0 missed, 0 false/);
   const saved = JSON.parse(fs.readFileSync(path.join(results, 'fresh-claude', 'planted-swallowed-error-grade.json'), 'utf8'));
   assert.equal(saved.minutes, 3.5);
