@@ -518,3 +518,42 @@ test('review: with the tests-only switch on, ready sizes the change once (the la
   f.sizedNow = { ...f.sizedNow, size: 'medium' };   // a marker: trustedFacts reads this answer, it does not size again
   assert.equal((await trustedFacts(f)).live, 'medium');
 });
+
+// 2026-11-30 (owner, light path A task 3): a time budget per size, in the settings, with the targets as defaults.
+test('[A3.1] the budget of the size and the time used: ready, next and the PR report show them; the setting wins', async () => {
+  const fx = fixture();
+  await task(fx);
+  allTrusted(fx);
+
+  // The task's timer in its notes folder: 30 minutes of work, 10 of them waiting for the owner.
+  const ago = (min) => new Date(Date.now() - min * 60000).toISOString();
+  note(fx, 'timer.tsv', [`${ago(40)}\tstep\tstart: the user's request`, `${ago(30)}\twait\tthe owner reads the plan`, `${ago(20)}\tstep\tcode`, ''].join('\n'));
+  let out = (await cmd(fx, 'ready')).out;
+  assert.match(out, /^READY time: budget 20 min \(small, default\), used 30 min — budget reached: open items but a Blocker or a Bug went to the end list$/m, out);
+  assert.match((await cmd(fx, 'next', '--notes', fx.notes)).out, /^BUDGET REACHED: 30 of 20 min \(small, default\)/m);
+  assert.match((await cmd(fx, 'pr-body')).out, /^\(time: budget 20 min \(small, default\), used 30 min/m);
+  gitIn(fx.repo, 'config', 'sanad.budgetSmall', '45');
+  out = (await cmd(fx, 'ready')).out;
+  assert.match(out, /^READY time: budget 45 min \(small, git config sanad\.budgetSmall\), used 30 min$/m, out);
+  assert.doesNotMatch((await cmd(fx, 'next', '--notes', fx.notes)).out, /BUDGET REACHED/);
+  // Medium and Big have their own defaults.
+  note(fx, 'size.txt', 'big\n');
+  assert.match((await cmd(fx, 'ready')).out, /^READY time: budget 75 min \(big, default\), used 30 min$/m);
+  note(fx, 'size.txt', 'medium\n');
+  assert.match((await cmd(fx, 'ready')).out, /^READY time: budget 40 min \(medium, default\)/m);
+});
+
+test('[A3.1] review: start keeps the task timer folder, so a later session still reads the time used', async () => {
+  const fx = fixture();
+  await task(fx);
+  allTrusted(fx);
+  const saved = fs.readFileSync(path.join(fx.notes, 'timer-dir.txt'), 'utf8').trim();
+  assert.ok(saved && fs.existsSync(path.join(saved, 'timer.tsv')), 'start saved the timer folder: ' + saved);
+  // The timer of that folder: 25 minutes of work. Another session has no pointer to it.
+  const ago = (min) => new Date(Date.now() - min * 60000).toISOString();
+  fs.writeFileSync(path.join(saved, 'timer.tsv'), [`${ago(25)}\tstep\tstart: the user's request`, ''].join('\n'));
+  const keep = process.env.CLAUDE_CODE_SESSION_ID;
+  process.env.CLAUDE_CODE_SESSION_ID = 'another-session';
+  try { assert.match((await cmd(fx, 'ready')).out, /^READY time: budget 20 min \(small, default\), used 25 min — budget reached/m); }
+  finally { if (keep === undefined) delete process.env.CLAUDE_CODE_SESSION_ID; else process.env.CLAUDE_CODE_SESSION_ID = keep; }
+});

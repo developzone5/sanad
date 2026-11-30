@@ -100,6 +100,22 @@ export function sessionTimer() {
 
 // 2026-11-22 (owner): no time limit and no time target. The stage budgets (budgets.json) and the OVER line
 // are gone; the timer only measures and reports minutes per stage.
+// 2026-11-30 (owner, light path A task 3): one budget per size of task, in the settings (sanad.mjs budgetOf). It stops
+// nothing: once it is reached, every open item but a Blocker or a Bug goes to the end list and the builder finishes.
+// The timer gives the minutes used (workMinutes); the waits for the owner are not counted.
+
+/** The work minutes of a timer folder (total minus waits, as `report` counts them), or null with no marks. */
+export function workMinutes(dir, now = new Date()) {
+  const marks = readMarks(dir).filter((m) => m.kind !== 'side');
+  if (!marks.length) return null;
+  const isEnd = (m) => m.kind === 'step' && /^end(?: \(|$)/.test(m.text);
+  let work = 0;
+  marks.forEach((m, i) => {
+    const end = i + 1 < marks.length ? marks[i + 1].at : isEnd(m) ? m.at : now;
+    if (m.kind !== 'wait') work += Math.max(0, (end - m.at) / 60000);
+  });
+  return work;
+}
 
 /** Names the timer the hooks mark idle time on. A different timer that was running pauses. */
 export function setActive(dir, now = new Date()) {
