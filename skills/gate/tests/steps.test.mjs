@@ -214,7 +214,8 @@ test('after a clean re-check the full proof and the suite are printed; a suite t
 
 // 2026-11-22 (owner): early review is the default; there is no switch for it.
 test('the review starts with the proof once both first runs are in the log, with no switch', () => {
-  assert.deepEqual(ids(facts({ checks: { code: true } })), ['proof']);
+  // 2026-11-30 (owner, part D task 1): once the checks before the proof passed, the first review starts with the proof.
+  assert.deepEqual(ids(facts({ checks: { code: true } })), ['proof', 'review']);
   assert.deepEqual(ids(facts({ checks: { code: true }, proof: { early: true } })), ['proof', 'review']);
   assert.ok(!ids(facts({ checks: { code: true }, proof: { early: true }, git: { clean: false } })).includes('review'), 'not on an unsaved tree');
   // The cheap checks have no record of their own, so the proof is printed beside them, not first: the review still starts.
@@ -267,7 +268,7 @@ test('a pinned commit without passing checks: the proof waits and its step print
 test('one proof per round: the proof is not offered before the checks pass on this code, nor while a note to fix is open', () => {
   // Before the first review: the checks before the proof come first, and the proof is not printed beside them.
   assert.deepEqual(ids(facts({ checks: { beforeProof: false } })), ['checks-before-proof']);
-  assert.deepEqual(ids(facts({ checks: { beforeProof: true } })), ['proof']);
+  assert.deepEqual(ids(facts({ checks: { beforeProof: true } })), ['proof', 'review'], 'the first review starts beside the proof (2026-11-30)');
   // A fix round: a Bug or a Gap still open holds the proof and the re-check; a Question or a note that asks the owner does not.
   const pin = { round: 1, kind: 'full', commit: 'h1', ref: 'refs/sanad/review/t/1' };
   const round = (open) => text(facts({ lane: 'big', round: 1, pins: [pin], lastPin: pin, notes: { known: true, all: open, open } }));
@@ -344,7 +345,8 @@ test('U3: a text-path change that adds a test file has the proof step (one run, 
   assert.equal(pathFor('text').some((s) => s.id === 'proof'), false);
   const withTest = facts({ lane: 'text', size: 'tiny', textProof: true, has: { breaks: false } });
   assert.ok(!ids(withTest).includes('breaks'));
-  assert.deepEqual(ids(withTest), ['proof']);
+  // The first review starts beside the proof once the checks passed (2026-11-30, part D task 1).
+  assert.deepEqual(ids(withTest), ['proof', 'review']);
   assert.match(text(withTest), /red-proof\.mjs [^\n]*--then-green --strict-tests/);
   const noTest = facts({ lane: 'text', size: 'tiny', textProof: false, has: { breaks: false } });
   assert.ok(!ids(noTest).includes('breaks'));
@@ -505,12 +507,12 @@ test('[A1.1] the break plan: Big always, Medium only with a risk signal, Small a
   assert.equal(stepsTool.breakPlan({ lane: 'text' }), false);
   // Small: no breaks step; the proof line is the one-run proof (no --breaks, --strict-tests).
   const small = facts({ has: { breaks: false }, checks: { beforeProof: true } });
-  assert.deepEqual(ids(small), ['proof']);
+  assert.deepEqual(ids(small), ['proof', 'review'], 'the first review starts beside the proof (part D task 1)');
   const line = text(small);
   assert.doesNotMatch(line, /--breaks|breaks\.mjs/);
   assert.match(line, /red-proof\.mjs --repo '\/r\/my repo' --old origin\/staging --files web\/a\.ts --then-green --strict-tests --log \/n\/proof-page\.log/);
   // Medium without a risk signal: the same; with one: the breaks step comes first.
-  assert.deepEqual(ids(facts({ lane: 'medium', riskSignals: [], has: { breaks: false } })), ['proof']);
+  assert.deepEqual(ids(facts({ lane: 'medium', riskSignals: [], has: { breaks: false } })), ['proof', 'review']);
   assert.deepEqual(ids(facts({ lane: 'medium', riskSignals: ['contract'], has: { breaks: false } })), ['breaks']);
 });
 
