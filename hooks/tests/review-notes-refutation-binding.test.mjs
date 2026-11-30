@@ -41,8 +41,8 @@ const arrive = (id, n, report) => [handBack(id, report, n), notice(id, n, report
 const run = (id, n, input, report) => [...launch(id, n, input), ...arrive(id, n + 1, report)];
 const REVIEWER = { subagent_type: 'independent-reviewer', prompt: 'You are the independent reviewer (read-only). Review the diff.' };
 const CHECKER = { subagent_type: 'braintrust-expert-sonnet', prompt: 'Seat: Note check. Try to refute each open note. Read-only.' };
-const GAP = 'RECOMMEND: FAIL\n- Gap — Upload.cs:9 — the error text is not translated';
-const ASK = 'RECOMMEND: PASS\n- Question — Upload.cs:9 — should the limit be 50 or 100?';
+const GAP = 'RECOMMEND: FAIL\n\nNOTES:\nGap | Upload.cs:9 | the error text of a too big file | it is not translated\nEND NOTES';
+const ASK = 'RECOMMEND: PASS\n\nNOTES:\nQuestion | Upload.cs:9 | a 70 MB upload | should the limit be 50 or 100?\nEND NOTES';
 const EV = 'ar.json:12 already holds upload.errorTooBig, so the text is translated';
 const REFUTED = 'REFUTED 1 — ' + EV;
 const CONFIRMED = 'CONFIRMED 1 — Upload.cs:9 the text is still English';
@@ -123,8 +123,8 @@ test('C5: a Question is never refutable, whatever the checker says', () => {
   assert.deepEqual(outcomes(r), [null]);
   assert.match(r.reviewNotes[0].problem, /Question is closed only by the words the user typed/);
   assert.deepEqual(r.reviewRefutable, []);
-  const decide = scanOf([...run('rv1', 1, REVIEWER, 'RECOMMEND: PASS\nThe export may also include archived rows: you decide.'), ...run('nc1', 4, CHECKER, REFUTED), say(REF, 8)]);
-  assert.equal(decide.reviewNotes[0].kind, 'Question');
+  const decide = scanOf([...run('rv1', 1, REVIEWER, 'RECOMMEND: PASS\n\nNOTES:\nGap | Export.cs:4 | an export of archived rows | the export may also include them: you decide\nEND NOTES'), ...run('nc1', 4, CHECKER, REFUTED), say(REF, 8)]);
+  assert.equal(decide.reviewNotes[0].kind, 'Gap');
   assert.deepEqual(outcomes(decide), [null]);
   // the user's own words close it
   const closed = scanOf([...ask(), ...run('nc1', 4, CHECKER, REFUTED), userSays('keep the limit at fifty please', 8), say('NOTE 1: user — "keep the limit at fifty"', 9)]);

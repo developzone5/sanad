@@ -46,8 +46,16 @@ const reviewerRun = (id, report, n) => [
 ];
 const lines = (entries) => entries.map((e) => JSON.stringify(e) + '\n').join('');
 
-const REPORT_1 = ['RECOMMEND: FAIL', '', 'Bug — src/save.ts:12 saveRole() sends the request when the role list is empty', 'Gap — no test covers a user with two roles in one school'].join('\n');
-const REPORT_2 = ['RECOMMEND: FAIL', '', 'Blocker — src/queue.ts:40 two workers can take the same row'].join('\n');
+// 2026-11-30 (light path B task 1): a reviewer's notes are read only from its NOTES block (grade | place | input | wrong result).
+const block = (...rows) => ['RECOMMEND: FAIL', '', 'NOTES:', ...rows, 'END NOTES'].join('\n');
+const BUG_LINE = 'Bug | src/save.ts:12 | saveRole() with an empty role list | the request is sent anyway';
+const BUG_TEXT = 'src/save.ts:12 — saveRole() with an empty role list — the request is sent anyway';
+const GAP_LINE = 'Gap | T2 | a user with two roles in one school | no test covers it';
+const GAP_TEXT = 'T2 — a user with two roles in one school — no test covers it';
+const BLOCKER_LINE = 'Blocker | src/queue.ts:40 | two workers take the same row | both workers get it';
+const BLOCKER_TEXT = 'src/queue.ts:40 — two workers take the same row — both workers get it';
+const REPORT_1 = block(BUG_LINE, GAP_LINE);
+const REPORT_2 = block(BLOCKER_LINE);
 
 // A folder with a reviewer report file and a session transcript: two reviewer runs (guard notes 1, 2, then 3), and
 // the user closes note 1 in their own words, so notes 2 and 3 stay open.
@@ -82,8 +90,8 @@ test('--brief --transcript lists the open notes under the guards\' own NOTE numb
   assert.equal(r.status, 0, r.stdout + r.stderr);
   // Note 1 is closed by the user; 2 and 3 are open and keep their numbers, not K1 and K2.
   assert.deepEqual(kLines(f.brief), [
-    'NOTE 2 · Gap · Gap — no test covers a user with two roles in one school',
-    'NOTE 3 · Blocker · Blocker — src/queue.ts:40 two workers can take the same row',
+    `NOTE 2 · Gap · ${GAP_TEXT}`,
+    `NOTE 3 · Blocker · ${BLOCKER_TEXT}`,
   ]);
   const text = fs.readFileSync(f.brief, 'utf8');
   assert.match(text, /^Numbering: the guards' NOTE numbers, from /m);
@@ -95,8 +103,8 @@ test('--brief --transcript lists the open notes under the guards\' own NOTE numb
   const rec = run(['--record', f.answer, '--notes', f.notes]);
   assert.equal(rec.status, 0, rec.stdout + rec.stderr);
   assert.deepEqual(kLines(f.list), [
-    'NOTE 2 · REFUTED · Gap · Gap — no test covers a user with two roles in one school — tests/roles.test.ts:88 already saves a user with two roles',
-    'NOTE 3 · REFUTED · Blocker · Blocker — src/queue.ts:40 two workers can take the same row — src/queue.ts:44 takes the row with a guarded UPDATE',
+    `NOTE 2 · REFUTED · Gap · ${GAP_TEXT} — tests/roles.test.ts:88 already saves a user with two roles`,
+    `NOTE 3 · REFUTED · Blocker · ${BLOCKER_TEXT} — src/queue.ts:44 takes the row with a guarded UPDATE`,
   ]);
   const out = rec.stdout.split(/\r?\n/).filter(Boolean);
   assert.equal(out[0], 'NOTE CHECK: 2 note(s) — 0 confirmed, 2 refuted, 0 unsure');
@@ -115,7 +123,7 @@ test('a K-numbered answer for a guard brief is read too, but a bare number in a 
 
   const notes = fs.mkdtempSync(path.join(root, 'notes-'));
   const rep = path.join(notes, 'review.md');
-  fs.writeFileSync(rep, 'Bug — src/a.ts:1 alpha is wrong when the list is empty\n');
+  fs.writeFileSync(rep, block('Bug | src/a.ts:1 | an empty list | alpha is wrong') + '\n');
   assert.equal(run(['--brief', '--notes', notes, '--reports', rep]).status, 0);
   fs.writeFileSync(path.join(notes, 'note-check-report.md'), `BRIEF ${idOf(path.join(notes, 'note-check-brief.md'))}\nCONFIRMED 1 files read, nothing found\n`);
   const r = run(['--record', path.join(notes, 'note-check-report.md'), '--notes', notes]);
@@ -127,8 +135,8 @@ test('no transcript: the reports\' K numbering stands; an explicit transcript th
   const none = run(['--brief', '--notes', f.notes, '--reports', f.report, '--repo', f.repo], { SANAD_PROJECTS_DIR: path.join(root, 'no-such-projects') });
   assert.equal(none.status, 0, none.stdout + none.stderr);
   assert.deepEqual(kLines(f.brief), [
-    'K1 · Bug · from review-fresh.md · Bug — src/save.ts:12 saveRole() sends the request when the role list is empty',
-    'K2 · Gap · from review-fresh.md · Gap — no test covers a user with two roles in one school',
+    `K1 · Bug · from review-fresh.md · ${BUG_TEXT}`,
+    `K2 · Gap · from review-fresh.md · ${GAP_TEXT}`,
   ]);
   assert.doesNotMatch(fs.readFileSync(f.brief, 'utf8'), /Numbering:/);
   assert.doesNotMatch(none.stdout, /guards' NOTE numbers/);
@@ -145,7 +153,7 @@ test('no transcript: the reports\' K numbering stands; an explicit transcript th
 
   // A transcript whose notes are all closed gives no guard note: the reports' K numbering stands.
   const h = fixture();
-  fs.writeFileSync(h.transcript, lines([...reviewerRun('rev1', 'RECOMMEND: PASS\n\nNo Blocker or Bug found.', 1)]));
+  fs.writeFileSync(h.transcript, lines([...reviewerRun('rev1', 'RECOMMEND: PASS\n\nNOTES: none\n\nNo Blocker or Bug found.', 1)]));
   const r = run(['--brief', '--notes', h.notes, '--reports', h.report, '--transcript', h.transcript]);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.equal(kLines(h.brief).length, 2);
@@ -158,7 +166,7 @@ test('--repo finds the newest transcript of its project folder: the slug is the 
   const folder = path.join(projects, path.resolve(f.repo).replace(/[^A-Za-z0-9]/g, '-'));
   fs.mkdirSync(folder, { recursive: true });
   const older = path.join(folder, 'old.jsonl'), newer = path.join(folder, 'new.jsonl');
-  fs.writeFileSync(older, lines([...reviewerRun('rev0', 'RECOMMEND: FAIL\n\nBug — src/old.ts:1 the old session note', 1)]));
+  fs.writeFileSync(older, lines([...reviewerRun('rev0', block('Bug | src/old.ts:1 | the old session | a note from it'), 1)]));
   fs.copyFileSync(f.transcript, newer);
   fs.utimesSync(older, new Date(Date.now() - 60000), new Date(Date.now() - 60000));
   const r = run(['--brief', '--notes', f.notes, '--reports', f.report, '--repo', f.repo], { SANAD_PROJECTS_DIR: projects });
@@ -178,20 +186,20 @@ const checkerRun = (id, answer, n, prompt = SEAT) => [
 ];
 let written = 0;
 const write = (entries) => { const f = path.join(root, 'scan-' + (++written) + '.jsonl'); fs.writeFileSync(f, lines(entries)); return f; };
-const PAY = 'Bug — src/pay.ts:9 money is charged twice on retry';
-const RETRY = 'Gap — no test for the retry path';
-const OTHER = 'Gap — src/list.ts:3 the list has no test for an empty page';
+const PAY = 'Bug | src/pay.ts:9 | a retry of a paid order | money is charged twice';
+const RETRY = 'Gap | T4 | the retry path | no test covers it';
+const OTHER = 'Gap | src/list.ts:3 | an empty page | the list has no test for it';
 
 test("--repo uses a project-folder session only when it holds the notes of the reports; another session's numbers are never labelled the guards'", () => {
   const notes = fs.mkdtempSync(path.join(root, 'notes-'));
   const repo = fs.mkdtempSync(path.join(root, 'repo-'));
   const report = path.join(notes, 'review.md');
-  fs.writeFileSync(report, `RECOMMEND: FAIL\n\n${PAY}\n${RETRY}\n`);
+  fs.writeFileSync(report, block(PAY, RETRY) + '\n');
   const projects = path.join(root, 'projects-a');
   const folder = path.join(projects, path.resolve(repo).replace(/[^A-Za-z0-9]/g, '-'));
   fs.mkdirSync(folder, { recursive: true });
   // (a) only another session is there: its note is in none of the reports.
-  fs.writeFileSync(path.join(folder, 'other-session.jsonl'), lines(reviewerRun('o1', 'RECOMMEND: FAIL\n\n' + OTHER, 1)));
+  fs.writeFileSync(path.join(folder, 'other-session.jsonl'), lines(reviewerRun('o1', block(OTHER), 1)));
   const a = run(['--brief', '--notes', notes, '--reports', report, '--repo', repo], { SANAD_PROJECTS_DIR: projects });
   assert.equal(a.status, 0, a.stdout + a.stderr);
   const briefFile = path.join(notes, 'note-check-brief.md');
@@ -201,7 +209,7 @@ test("--repo uses a project-folder session only when it holds the notes of the r
   assert.doesNotMatch(a.stdout, /the guards' NOTE numbers, from/);
   // The author's own session is there, but older than the other one: it is the one used.
   const mine = path.join(folder, 'mine.jsonl');
-  fs.writeFileSync(mine, lines([...reviewerRun('m1', `RECOMMEND: FAIL\n\n${PAY}\n${RETRY}`, 1)]));
+  fs.writeFileSync(mine, lines([...reviewerRun('m1', block(PAY, RETRY), 1)]));
   fs.utimesSync(mine, new Date(Date.now() - 60000), new Date(Date.now() - 60000));
   const b = run(['--brief', '--notes', notes, '--reports', report, '--repo', repo], { SANAD_PROJECTS_DIR: projects });
   assert.equal(b.status, 0, b.stdout + b.stderr);
@@ -270,30 +278,30 @@ test('a later CONFIRMED or UNSURE for the refuted note withdraws the author line
 });
 
 test("with the guards' numbers the reports are still read: a long note is given in full, a bad report is refused, a report note the session never showed is named", () => {
-  const long = 'Bug — when a manager who owns two schools saves a role change for a teacher of the second school, the scope check reads only the first school of the manager, finds the teacher outside it, falls back to the scope of the whole organisation and never walks the rest of the list of schools, so the role is written for the third school too, which the manager does not own: see src/Roles/SaveRoleHandler.cs:214 (IsInScope) and its caller at src/Roles/RolesController.cs:88';
+  const long = 'Bug | src/Roles/SaveRoleHandler.cs:214 | a manager who owns two schools saves a role change for a teacher of the second school, the scope check reads only the first school of the manager, finds the teacher outside it, falls back to the scope of the whole organisation and never walks the rest of the list of schools | the role is written for the third school too, which the manager does not own: see IsInScope and its caller at src/Roles/RolesController.cs:88';
   const notes = fs.mkdtempSync(path.join(root, 'notes-'));
   const report = path.join(notes, 'review.md');
-  fs.writeFileSync(report, 'RECOMMEND: FAIL\n\n' + long + '\n');
-  const session = write(reviewerRun('rev1', 'RECOMMEND: FAIL\n\n' + long, 1));
+  fs.writeFileSync(report, block(long) + '\n');
+  const session = write(reviewerRun('rev1', block(long), 1));
   const r = run(['--brief', '--notes', notes, '--reports', report, '--transcript', session]);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   const text = fs.readFileSync(path.join(notes, 'note-check-brief.md'), 'utf8');
   assert.match(text, /^NOTE 1 · Bug · /m);
-  assert.ok(text.includes('src/Roles/SaveRoleHandler.cs:214 (IsInScope) and its caller at src/Roles/RolesController.cs:88'), text);
+  assert.ok(text.includes('see IsInScope and its caller at src/Roles/RolesController.cs:88'), text);
   assert.match(text, /^    NOTE 1 in full \(the line above is cut at \d+ characters\): /m);
 
   // Empty, and UTF-16 without a byte order mark: refused by name, as in K mode.
-  for (const content of [Buffer.alloc(0), Buffer.from(PAY + '\r\n', 'utf16le')]) {
+  for (const content of [Buffer.alloc(0), Buffer.from(block(PAY) + '\r\n', 'utf16le')]) {
     fs.writeFileSync(report, content);
     const bad = run(['--brief', '--notes', notes, '--reports', report, '--transcript', session]);
     assert.equal(bad.status, 2, bad.stdout + bad.stderr);
     assert.match(bad.stderr.split(/\r?\n/)[0], /review\.md (is empty|is not plain text)/);
   }
   // A report note the session never showed is named, and left out of the brief.
-  fs.writeFileSync(report, `RECOMMEND: FAIL\n\n${long}\nBlocker — src/pay.ts:9 money is charged twice on retry\n`);
+  fs.writeFileSync(report, block(long, 'Blocker | src/pay.ts:9 | a retry of a paid order | money is charged twice') + '\n');
   const u = run(['--brief', '--notes', notes, '--reports', report, '--transcript', session]);
   assert.equal(u.status, 0, u.stdout + u.stderr);
-  assert.match(u.stdout, /^NOT AN OPEN NOTE OF THE SESSION \(left out of the brief\): Blocker · Blocker — src\/pay\.ts:9 money is charged twice on retry$/m);
+  assert.ok(u.stdout.split(/\r?\n/).includes('NOT AN OPEN NOTE OF THE SESSION (left out of the brief): Blocker · src/pay.ts:9 — a retry of a paid order — money is charged twice'), u.stdout);
   assert.match(u.stdout, / · 1 note\(s\)/);
 });
 
@@ -312,9 +320,10 @@ test('the wider CONFIRMED and UNSURE spellings withdraw the author line, as the 
 test('a Question with a guard number: asked of the user with the checker view, no author line, and the guards hold nothing refutable', () => {
   const notes = fs.mkdtempSync(path.join(root, 'notes-'));
   const report = path.join(notes, 'review-q.md');
-  const Q = 'Question — src/limits.ts:5 should the limit be 50 or 100?';
-  fs.writeFileSync(report, `RECOMMEND: PASS\n\n${Q}\n`);
-  const before = reviewerRun('rev1', `RECOMMEND: PASS\n\n${Q}`, 1);
+  const Q = 'Question | src/limits.ts:5 | the limit | should it be 50 or 100?';
+  const pass = block(Q).replace('RECOMMEND: FAIL', 'RECOMMEND: PASS');
+  fs.writeFileSync(report, pass + '\n');
+  const before = reviewerRun('rev1', pass, 1);
   const transcript = write(before);
   assert.equal(run(['--brief', '--notes', notes, '--reports', report, '--transcript', transcript]).status, 0);
   const brief = path.join(notes, 'note-check-brief.md');
@@ -346,7 +355,7 @@ test('a CONFIRMED or UNSURE line inside a code block withdraws the refutation, i
 test('a Gap that asks the user to decide, with a guard number: asked of the user with the checker view, no author line', () => {
   const notes = fs.mkdtempSync(path.join(root, 'notes-'));
   const report = path.join(notes, 'review.md');
-  const body = 'RECOMMEND: FAIL\n- Gap — src/limit.ts:9 the limit is 50 here and 100 in the ticket: you decide which one.';
+  const body = block('- Gap | src/limit.ts:9 | the limit is 50 here and 100 in the ticket | you decide which one');
   fs.writeFileSync(report, body + '\n');
   const session = path.join(root, 'asks-' + path.basename(notes) + '.jsonl');
   fs.writeFileSync(session, lines(reviewerRun('rev1', body, 1)));
@@ -377,8 +386,8 @@ test('R1: an unbound brief with the guards\' numbers: a REFUTED answer prints no
 // gives the ready answer for every refuted NOTE number of a group. A split group gets two verdicts.
 test('a brief of two groups with a session log: NOTE numbers, both texts of each group, a split gives two verdicts', () => {
   const f = fixture();
-  const A = ['RECOMMEND: FAIL', '', 'Bug — src/save.ts:12 saveRole() sends the request when the role list is empty', 'Bug — src/queue.ts:40 two workers can take the same row'].join('\n');
-  const B = ['RECOMMEND: FAIL', '', 'Bug — src/save.ts:12 the role list is read before it is loaded', 'Gap — src/queue.ts:40 no test takes one row from two workers'].join('\n');
+  const A = block('Bug | src/save.ts:12 | saveRole() with an empty role list | the request is sent anyway', 'Bug | src/queue.ts:40 | two workers take the same row | both workers get it');
+  const B = block('Bug | src/save.ts:12 | the role list read before it is loaded | the list is empty', 'Gap | src/queue.ts:40 | no test takes one row from two workers | the race is not covered');
   const a = path.join(f.notes, 'review-a.md'), b = path.join(f.notes, 'review-b.md');
   fs.writeFileSync(a, A + '\n');
   fs.writeFileSync(b, B + '\n');
@@ -388,10 +397,10 @@ test('a brief of two groups with a session log: NOTE numbers, both texts of each
   const text = fs.readFileSync(f.brief, 'utf8').split(/\r?\n/);
   assert.deepEqual(text.filter((l) => /^G\d/.test(l)), ['G1 · src/save.ts:12 · NOTE 1, NOTE 3', 'G2 · src/queue.ts:40 · NOTE 2, NOTE 4']);
   assert.deepEqual(kLines(f.brief), [
-    'NOTE 1 · Bug · Bug — src/save.ts:12 saveRole() sends the request when the role list is empty',
-    'NOTE 2 · Bug · Bug — src/queue.ts:40 two workers can take the same row',
-    'NOTE 3 · Bug · Bug — src/save.ts:12 the role list is read before it is loaded',
-    'NOTE 4 · Gap · Gap — src/queue.ts:40 no test takes one row from two workers',
+    'NOTE 1 · Bug · src/save.ts:12 — saveRole() with an empty role list — the request is sent anyway',
+    'NOTE 2 · Bug · src/queue.ts:40 — two workers take the same row — both workers get it',
+    'NOTE 3 · Bug · src/save.ts:12 — the role list read before it is loaded — the list is empty',
+    'NOTE 4 · Gap · src/queue.ts:40 — no test takes one row from two workers — the race is not covered',
   ]);
   assert.doesNotMatch(text.join('\n'), /^K\d/m);
 

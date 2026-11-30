@@ -53,22 +53,22 @@ const session = (entries) => {
 const openOf = (file) => (scan.scanTranscript(file).openReviewNotes || []).map((n) => n.n);
 const listed = (file, extra = []) => { const r = run(['list', '--open', '--json', '--transcript', file, ...extra]); assert.equal(r.status, 0, r.stdout + r.stderr); return JSON.parse(r.stdout); };
 
-const SAME = 'Bug — src/save.ts:12 saveRole() sends the request when the role list is empty';
-const GAP = 'Gap — no test covers a user with two roles in one school';
-const BLOCKER = 'Blocker — src/queue.ts:40 two workers can take the same row';
-const QUESTION = 'Question — should an empty role list clear the roles in core-api?';
-const report = (...rows) => ['RECOMMEND: FAIL', '', ...rows].join('\n');
+const SAME = 'Bug | src/save.ts:12 | saveRole() with an empty role list | the request is sent';
+const GAP = 'Gap | src/roles.ts:30 | a user with two roles in one school | no test covers it';
+const BLOCKER = 'Blocker | src/queue.ts:40 | two workers take the same row | the row is taken twice';
+const QUESTION = 'Question | T2 | an empty role list | should it clear the roles in core-api?';
+const report = (...rows) => ['RECOMMEND: FAIL', '', 'NOTES:', ...rows, 'END NOTES'].join('\n');
 
 test('three reviewers write the same finding at one file and line: one group with three NOTE numbers, every text shown', () => {
-  const file = session([...reviewerRun('a', report(SAME, GAP), 1), ...reviewerRun('b', report(SAME), 4), ...reviewerRun('c', report('Bug — src/save.ts:12 the role list is read before it is loaded'), 7)]);
+  const file = session([...reviewerRun('a', report(SAME, GAP), 1), ...reviewerRun('b', report(SAME), 4), ...reviewerRun('c', report('Bug | src/save.ts:12 | the role list is read before it is loaded | an empty list is used'), 7)]);
   const got = listed(file);
   assert.deepEqual(got.notes.map((n) => n.n), [1, 2, 3, 4]);
   assert.deepEqual(got.groups, [{ id: 'G1', place: 'src/save.ts:12', notes: [1, 3, 4] }]);
   const text = run(['list', '--open', '--transcript', file]).stdout;
   assert.match(text, /^G1 · src\/save\.ts:12 · N1, N3, N4 /m);
   // Two different findings on one line: both texts stay visible under the group, and each keeps its number.
-  assert.match(text, /^  N1 · Bug · open · .* · Bug — src\/save\.ts:12 saveRole\(\) sends/m);
-  assert.match(text, /^  N4 · Bug · open · .* · Bug — src\/save\.ts:12 the role list is read before it is loaded$/m);
+  assert.match(text, /^  N1 · Bug · open · .* · src\/save\.ts:12 — saveRole\(\) with an empty role list — the request is sent$/m);
+  assert.match(text, /^  N4 · Bug · open · .* · src\/save\.ts:12 — the role list is read before it is loaded — an empty list is used$/m);
   assert.match(text, /^N2 · Gap · open · /m);
 });
 
@@ -141,7 +141,9 @@ test('a fixed note and a note that waits for the owner in one run: the fixed one
 // a note or a verdict are an example: they give no extra note, and no verdict of their own.
 const FENCED_REPORT = [
   'RECOMMEND: FAIL', '',
-  'Bug (CLIENT STATE) — src/save.ts:12 — an empty role list → the request is still sent — return early',
+  'NOTES:',
+  'Bug (CLIENT STATE) | src/save.ts:12 | an empty role list | the request is still sent',
+  'END NOTES', '',
   '```ts',
   "test('Bug — an empty list sends nothing', async () => {",
   "  // RECOMMEND: PASS",
@@ -155,19 +157,15 @@ test('a Bug with its test in a fenced block: one note, and the fenced lines give
   const file = session(reviewerRun('a', FENCED_REPORT, 1));
   const open = scan.scanTranscript(file).openReviewNotes || [];
   assert.deepEqual(open.map((n) => [n.n, n.kind]), [[1, 'Bug']]);
-  assert.match(open[0].text, /^Bug \(CLIENT STATE\) — src\/save\.ts:12/);
+  assert.match(open[0].text, /^\(CLIENT STATE\) src\/save\.ts:12 — an empty role list/);
   // A PASS report that quotes a test holding "RECOMMEND: FAIL" and a Bug-shaped line: no note at all.
-  const pass = session(reviewerRun('b', ['RECOMMEND: PASS', '', 'no findings', '```js', '// RECOMMEND: FAIL', 'Bug — x.ts:1 — a → b', '```'].join('\n'), 1));
+  const pass = session(reviewerRun('b', ['RECOMMEND: PASS', '', 'NOTES: none', '```js', '// RECOMMEND: FAIL', 'Bug — x.ts:1 — a → b', '```'].join('\n'), 1));
   assert.deepEqual(scan.scanTranscript(pass).openReviewNotes || [], []);
 });
 
-test('"EXTRA TEST: none." is closed by the guards and keeps its number; a PASS report quoting a bare FAIL verdict in a fence gives no Blocker', () => {
-  const file = session(reviewerRun('a', ['RECOMMEND: FAIL', '', 'EXTRA TEST: none.', SAME, 'Gap: none.', GAP].join('\n'), 1));
-  const r = scan.scanTranscript(file);
-  assert.deepEqual(r.reviewNotes.map((n) => [n.n, n.kind, n.outcome]), [[1, 'EXTRA TEST', 'none'], [2, 'Bug', null], [3, 'Gap', 'none'], [4, 'Gap', null]]);
-  assert.deepEqual(r.openReviewNotes.map((n) => n.n), [2, 4]);
-  assert.deepEqual(listed(file).notes.map((n) => n.n), [2, 4]);
-  const pass = session(reviewerRun('b', ['RECOMMEND: PASS', '', 'no findings', '```', 'RECOMMEND: FAIL', '```'].join('\n'), 1));
+// Retired 2026-11-30 (light path B task 1): "EXTRA TEST: none." / "Gap: none." none-lines were a free-text reading rule; only the NOTES block is read now (note-block.test.mjs).
+test('a PASS report quoting a bare FAIL verdict in a fence gives no Blocker', () => {
+  const pass = session(reviewerRun('b', ['RECOMMEND: PASS', '', 'NOTES: none', '```', 'RECOMMEND: FAIL', '```'].join('\n'), 1));
   assert.deepEqual(scan.scanTranscript(pass).openReviewNotes, []);
 });
 
@@ -190,7 +188,7 @@ test('answer --user: words that are not in the session log are refused; the owne
 });
 
 test('a refuted answer for a Blocker or a Question is refused, and so is a group that holds one', () => {
-  const file = session(reviewerRun('a', report(BLOCKER, QUESTION, 'Bug — src/queue.ts:40 the row is read without a lock'), 1));
+  const file = session(reviewerRun('a', report(BLOCKER, QUESTION, 'Bug | src/queue.ts:40 | the row is read without a lock | a stale row is used'), 1));
   for (const mark of ['N1', 'N2', 'N3', 'G1']) {
     const r = run(['answer', '--refuted', mark, '--transcript', file]);
     assert.equal(r.status, 1, mark + r.stdout + r.stderr);
@@ -222,7 +220,7 @@ test('verdict --review prints the REVIEW line of the loop page with counted numb
   const fail = run(['verdict', '--review', '--goals', '4', '--transcript', open]);
   assert.equal(fail.status, 1, fail.stdout + fail.stderr);
   assert.equal(fail.stdout.split('\n')[0], 'REVIEW: FAIL — bugs 1/1, goals tested 4/4 ✓, untested 0, open: NOTE 2');
-  assert.match(fail.stdout, /^OPEN: NOTE 2 \(Gap\): Gap — no test covers/m);
+  assert.match(fail.stdout, /^OPEN: NOTE 2 \(Gap\): src\/roles\.ts:30 — a user with two roles in one school — no test covers it$/m);
   const done = session([...entries, userSays('leave the two roles case, it is fine', 6), say('NOTE 2: user — "leave the two roles case"', 7)]);
   // The goals are counted from the lines file of the notes folder.
   const notes = fs.mkdtempSync(path.join(root, 'notes-'));
@@ -410,7 +408,7 @@ test('sessionNotes gives each note with number, seat, kind, state, answer and pl
   const notes = sessionNotes({ transcript: file });
   assert.deepEqual(notes.map((n) => [n.n, n.kind, n.state, n.answer, n.place]), [
     [1, 'Bug', 'refuted', evidence, 'src/save.ts:12'],
-    [2, 'Gap', 'user', '', ''],
+    [2, 'Gap', 'user', '', 'src/roles.ts:30'],
     [3, 'Blocker', 'open', '', 'src/queue.ts:40'],
   ]);
   assert.ok(notes.every((n) => typeof n.seat === 'string' && n.seat), JSON.stringify(notes));
@@ -428,14 +426,14 @@ test('a note longer than the guards\' cut keeps its number and the text the guar
 });
 
 test('a Question is in ASK NOW once, with its mark; after decide it is under the decisions and not asked again', { skip: hasStore ? false : 'notes-dir.mjs (part P1) is not in the tree' }, () => {
-  const file = session([...reviewerRun('a', report(QUESTION, 'Gap — (RARE) two saves in the same second keep the older role', GAP), 1), userSays('yes clear the roles in core-api when the list is empty', 5)]);
+  const file = session([...reviewerRun('a', report(QUESTION, 'Gap (RARE) | src/save.ts:20 | two saves in the same second | the older role is kept', GAP), 1), userSays('yes clear the roles in core-api when the list is empty', 5)]);
   const notes = fs.mkdtempSync(path.join(root, 'notes-'));
   const first = run(['ask', '--notes', notes, '--transcript', file]);
   assert.equal(first.status, 0, first.stdout + first.stderr);
   const rows = first.stdout.trim().split('\n');
   assert.equal(rows[0], 'ASK NOW: 2 question(s) for the owner, in one message');
   assert.equal(rows.filter((l) => l.includes('[N1]')).length, 1);
-  assert.match(rows[1], /^1\. \[N1\] Question — should an empty role list clear the roles in core-api\? · Recommended: /);
+  assert.match(rows[1], /^1\. \[N1\] T2 — an empty role list — should it clear the roles in core-api\? · Recommended: /);
   assert.match(rows[2], /^2\. \[N2\] \(rare case\) .* · Recommended: name it in the PR text as a known limit/);
   assert.equal(rows.length, 3);
 
@@ -650,7 +648,7 @@ function cleanTask(entries) {
 const runIn = (args, env) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', windowsHide: true, env });
 
 test('verdict after a clean review: a finished reviewer run and no note gives REVIEW: PASS', () => {
-  const { work, env } = cleanTask([...reviewerRun('a', 'RECOMMEND: PASS\n\nNo finding.', 1)]);
+  const { work, env } = cleanTask([...reviewerRun('a', 'RECOMMEND: PASS\n\nNOTES: none\n', 1)]);
   const v = runIn(['verdict', '--review', '--goals', '1', '--repo', work], env);
   assert.equal(v.status, 0, v.stdout + v.stderr);
   assert.equal(v.stdout.split('\n')[0], 'REVIEW: PASS — bugs 0/0, goals tested 1/1 ✓, untested 0, open: none');

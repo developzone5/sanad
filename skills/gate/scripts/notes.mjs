@@ -58,8 +58,6 @@ const RARE = /\(RARE\)/i;
 // A rare note is a known limit only when its text shows no effect on access, security, saved data or a ticket line.
 const RARE_EFFECT = /\b[TC]\d+\b|\b(?:tickets?|security|access|permissions?|data loss|saved data|delete[sd]?|deleting)\b/i;
 export const isRare = (n) => RARE.test(String((n && n.text) || '')) && !RARE_EFFECT.test(String((n && n.text) || ''));
-// The verdict line of a FAIL report (as the guards' FAIL_VERDICT): such a report with no readable finding is a Blocker.
-const FAIL_REPORT = /^[ \t]*(?:(?:[-*•]|\d{1,3}[.)]|#{1,6}|>)[ \t]+)?[`*_]*RECOMMEND:[`*_ \t]*FAIL(?![|\w])/m;
 
 class UsageError extends Error {}
 const usage = (message) => new UsageError(message);
@@ -81,7 +79,7 @@ export function groupNotes(notes) {
 }
 
 // The notes of report files, numbered by this tool (a host with no session log): every note of every report, in
-// order, none merged. A FAIL report with no readable finding gives one Blocker, as the guards do.
+// order, none merged. A report not in the NOTES shape gives one Blocker first, with the guards' own text (reportProblem).
 function reportFileNotes(files, scan) {
   const out = [];
   for (const file of files) {
@@ -90,14 +88,13 @@ function reportFileNotes(files, scan) {
     const classes = [];
     const read = scan.reportNotes(text, classes);
     const seat = path.basename(file);
-    if (!read.some((n) => !n.none && /^(?:Blocker|Bug|Gap)$/.test(n.kind)) && FAIL_REPORT.test(text.replace(/\r/g, '').replace(/```[\s\S]*?```|~~~[\s\S]*?~~~/g, ''))) {
-      out.push({ kind: 'Blocker', text: 'the reviewer said FAIL but no finding line could be read: ask it to restate each finding as a line that starts with Blocker, Bug, Gap or Question', seat });
-    }
-    // A line that only says there is none keeps its number, closed (state 'none'), as the guards keep it.
+    if (typeof scan.reportProblem !== 'function') throw usage("the hooks' scanner has no reportProblem: install the hooks of the same release as this script.");
+    const problem = scan.reportProblem(text);
+    if (problem) out.push({ kind: 'Blocker', text: problem, seat });
     // A hygiene note is set aside (state 'hygiene'), by the scanner's own rule (hygieneNote).
     for (const [i, n] of read.entries()) {
-      const hygiene = !n.none && typeof scan.hygieneNote === 'function' && scan.hygieneNote(n.kind, classes[i], n.text, n.asks);
-      out.push({ kind: n.kind, text: n.text, seat, ...(n.asks ? { asks: true } : {}), ...(n.none ? { none: true } : {}), ...(hygiene ? { hygiene: true } : {}) });
+      const hygiene = typeof scan.hygieneNote === 'function' && scan.hygieneNote(n.kind, classes[i], n.text, n.asks);
+      out.push({ kind: n.kind, text: n.text, seat, ...(n.asks ? { asks: true } : {}), ...(hygiene ? { hygiene: true } : {}) });
     }
   }
   return out;
@@ -165,7 +162,7 @@ export function sessionNotes({ repo, transcript, reports = [], notes } = {}) {
     Object.assign(list, { source: 'session', transcript: found, checked: true, scan: r, searched, ...(ofReports ? { partial: true } : {}) });
   } else {
     if (!files.length) throw usage(repo !== undefined ? `no session log of ${slash(repo)} holds a review note: pass --transcript <file.jsonl>, or --reports <files> on a host with no session log` : 'the notes cannot be read: give --transcript <file.jsonl>, --repo <path> or --reports <file1,file2,...>');
-    list = reportFileNotes(files, scan).map((n, i) => ({ n: i + 1, seat: n.seat, kind: n.kind, state: n.none ? 'none' : n.hygiene ? 'hygiene' : 'open', answer: '', place: placeOf(n.text), text: oneLine(n.text), ...(n.asks ? { asks: true } : {}) }));
+    list = reportFileNotes(files, scan).map((n, i) => ({ n: i + 1, seat: n.seat, kind: n.kind, state: n.hygiene ? 'hygiene' : 'open', answer: '', place: placeOf(n.text), text: oneLine(n.text), ...(n.asks ? { asks: true } : {}) }));
     Object.assign(list, { source: 'reports', transcript: '', checked: false, scan: null });
   }
   list.groups = groupNotes(list);
@@ -293,8 +290,7 @@ function goalCount(notesDir) {
 export function reviewLine(list, { goals, untested = 0, reviewed = true }) {
   // No finished reviewer run on record: no PASS and no FAIL, the review has not happened.
   if (!reviewed) return { pass: false, open: [], line: NO_REVIEW };
-  // A "Bug: none." line (state 'none') is no bug.
-  const bugs = list.filter((n) => n.state !== 'none' && /^(?:Blocker|Bug)$/i.test(n.kind));
+  const bugs = list.filter((n) => /^(?:Blocker|Bug)$/i.test(n.kind));
   const open = list.filter((n) => n.state === 'open');
   const tested = goals - untested;
   const pass = !open.length && untested === 0;

@@ -1411,67 +1411,31 @@ function taskNotifications(entry) {
 // Reviewer notes (2026-11-12). Rule 5: every note a second AI reviewer writes is fixed, or the user
 // decides it; the author never decides alone. As text only, the rule did not hold: three reviewer notes
 // were dropped without being shown to the user, and a teammate then reported the same things as bugs.
-// A note is a finding line in a reviewer report. It stays open until a later assistant text line says
+// A note is a line of a reviewer report's NOTES block (see noteBlock). It stays open until a later assistant text line says
 //   NOTE <n>: fixed — <what changed and its test>
 //   NOTE <n>: user — "<words the user typed after that report>"
 // The stop gate refuses a passing verdict, and the push guard a push, while a note is open.
 // ---------------------------------------------------------------------------
 
-// A finding line: an optional list marker, optional bold, then the kind and its separator. "No Blocker
-// or Bug found" and "Bugs: none" do not start with a kind followed by its separator, so they are no note.
-// A short qualifier may sit before the separator: real reports write `Gap (low) —`, `Bug (rare race) —`
-// and `EXTRA TEST (optional): …` (2026-11-12, 19 such findings in one session would have been dropped).
-const QUALIFIER = '(?:\\*\\*|__)?(?:\\s*(?:\\([^()\\n]{1,80}\\)|\\[[^\\[\\]\\n]{1,80}\\])){0,2}(?:\\*\\*|__)?';
-const NOTE_LINE = new RegExp('^(\\s*)((?:[-*•]|\\d{1,3}[.)])\\s+)?(?:(?:\\*\\*|__)\\s*)?' +
-  '(?:(Blocker|Bug|Gap|Question)' + QUALIFIER + '(?:\\s+[—–](?:\\s|$)|\\s+-(?:\\s|$)|\\s*:)|(EXTRA TEST)' + QUALIFIER + ':)');
-const FENCE_LINE = /^\s*(```|~~~)/;
+// One shape for every note (2026-11-30, owner, light path B task 1). Two tries at reading free review text failed
+// review: one pattern took 11.8 s on `Bug` + 500 spaces, and fifteen shapes of finding were still dropped. So a
+// reviewer writes its notes in one fixed block, and only that block is read:
+//   NOTES:
+//   <grade> | <file:line> | <the exact input> | <the wrong result>
+//   END NOTES
+// or the one line `NOTES: none`. A grade is Blocker, Bug, Gap, Question or EXTRA TEST; a checklist name in round
+// brackets may follow it (`Gap (HYGIENE)`, `Bug (RARE)`). A Question's place may be a ticket line (T3) and its last
+// field is the ask. Lines outside the block are never notes. A line inside it that is not in the shape is kept as
+// a bad line, so a real note is never read as nothing (addReport turns it into the restate Blocker).
+// Speed: a line is cut at ' | ' with split, and the grade is compared as a word; no pattern runs over a whole line
+// with a run of spaces. The few patterns below run on a note text that is already cut to NOTE_CHARS.
 const NOTE_CHARS = 300;
-// A finding line that only says there is none (2026-11-22, owner: "EXTRA TEST: none." is no note). The whole text is
-// none, n/a, nothing or not applicable, with a full stop at most. Only an EXTRA TEST line may add a reason after a dash
-// ("EXTRA TEST: none — the tests cover it"), and only one that names no file:line and no defect: "Bug: none — the save
-// drops page 2" stays a note (attack, 2026-11-22). Such a line keeps its number, closed at once (see addReport).
-const NONE_ONLY = /^(?:none|n\/a|nothing|not applicable)\s*[.!]?$/i;
-const NONE_REASON = /^(?:none|n\/a|nothing|not applicable)\s*[.!]?\s*[—–-]\s+(.+)$/i;
-// The reason must say why no test is missing (re-check, 2026-11-22: "none — retries duplicate invoices" names a defect
-// in words no list of defect words holds): it says the tests cover it, or that nothing is missing, and names no
-// file:line and no "but".
-const COVERED_REASON = /\b(?:cover(?:s|ed|ing)?|already (?:tested|covered|checked)|tested (?:above|already)|nothing (?:else|more|to add|missing)|no (?:gap|extra test|other case|case left)|not needed)\b/i;
-const DEFECT_WORDS = /\w\.\w+[`*_"']*:\d|\b(?:but|except|however|although|though|missing|untested|not tested|fails?|failing|wrong|broken|bug|crash\w*|drops?|loses?|leaks?)\b/i;
-function noneFinding(kind, rest) {
-  const text = String(rest || '').replace(/[*_`]+/g, '').trim();
-  if (NONE_ONLY.test(text)) return true;
-  const r = kind === 'EXTRA TEST' ? NONE_REASON.exec(text) : null;
-  return Boolean(r) && COVERED_REASON.test(r[1]) && !DEFECT_WORDS.test(r[1]);
-}
-// A finding-shaped line the note parser did not read (2026-11-17, audit 2): a severity or priority tag at the start of
-// the line (after an optional list mark and bold), then text: [P0]..[P4], P1: / P1 —, [High], High:, Critical, Major,
-// Severe, Medium, Low, Severity:, Issue, Finding, Problem, Defect, Vulnerability. Narrow on purpose: prose, headings,
-// trace-list lines and "none" lines are no finding. A word tag needs its separator (a colon or a dash).
-// Repair (2026-11-17): a leading list mark, heading or quote mark, bold, backticks or a status emoji may stand before
-// the tag; the bare "P2:" of the places list is no tag (a bare P<n> counts only when a file:line follows it at once);
-// Blocker, Bug and Gap in a form NOTE_LINE does not read ([Blocker], BLOCKER:, Bug 1:) are tags; one noun may sit
-// between a severity word and its separator (Critical bug, High severity).
-const SEP = '(?:\\*\\*|__)?[ \\t]*(?:[:—–]|-(?=\\s))(?:\\*\\*|__)?';
-const TAG_MARKS = '^[ \\t]*(?:(?:[-*•>]|#{1,6}|\\d{1,3}[.)])[ \\t]+)*(?:\\*\\*|__|`)*[ \\t]*(?:\\p{Extended_Pictographic}[\\uFE0F\\u200D]*[ \\t]*)*(?:\\*\\*|__|`)*[ \\t]*';
-const LABEL_WORDS = '(?:Severity|Priority|Issues?|Findings?|Problems?|Defects?|Vulnerabilit(?:y|ies)|Vulns?)';
-const QUAL = '(?:[ \\t]*\\([^()\\n]{1,80}\\))?';
-const FINDING_SHAPE = new RegExp(TAG_MARKS + '(?:' +
-  '\\[(?:P[0-4]|Critical|High|Medium|Low|Major|Minor|Severe|Blocker|Bug|Gap)\\]' +
-  '|\\((?:P[0-4]|Critical|High|Medium|Low|Major|Severe)\\)' +
-  '|P[0-4](?=[ \\t]*(?:[:—–-][ \\t]*)?[\\w./\\\\-]+\\.\\w+:\\d)' +
-  '|(?:Critical|High|Major|Severe|Medium|Low)(?:[ \\t]+(?:bug|issue|severity|priority|risk|finding))?' + QUAL + SEP +
-  '|(?:Blocker|Bug|Gap)(?:[ \\t]*#?\\d{1,3})?' + QUAL + SEP +
-  '|(?:Severity|Priority)[ \\t]*:' +
-  '|' + LABEL_WORDS.replace('Severity|Priority|', '') + '(?:[ \\t]*#?\\d{1,3})?' + QUAL + SEP +
-  ')(?:\\*\\*|__|`)*[ \\t]*(?=\\S)', 'iu');
-// A field label of a finding (Severity: High, Problem: ...): quiet when it sits right under a note that was read.
-const LABEL_LINE = new RegExp(TAG_MARKS + LABEL_WORDS + '\\b', 'iu');
-const NO_FINDING_TEXT = /^[\s*_(`]*(?:none|no|n\/a|nothing|not applicable)(?![A-Za-z0-9])/i;
-// A count-only text ("1 Bug, 1 Gap", "0") is no finding; a number inside a sentence is.
-const COUNT_WORDS = /\d+|\b(?:blockers?|bugs?|gaps?|findings?|issues?|notes?|questions?|critical|high|medium|low|major|minor|and|in total|total)\b|[\s*_(),;/&+.:`-]/gi;
-const noFindingText = (t) => NO_FINDING_TEXT.test(t) || (/\d/.test(t) && !t.replace(COUNT_WORDS, ''));
-// A line that asks the user to decide is a question for the user, in any format (2026-11-16, PR #784: an
-// expert wrote "you decide" in a plain line; it never became a note and the user was never asked).
+const BLOCK_LINE_CHARS = 4000;   // a block line longer than this is not in the shape
+const BLOCK_END = 'END NOTES';
+const GRADES = ['Blocker', 'Bug', 'Gap', 'Question', 'EXTRA TEST'];
+const FENCE_LINE = /^\s*(```|~~~)/;
+// A line that asks the user to decide (2026-11-16, PR #784): inside the block, a Gap or Bug that says "you decide"
+// is the user's, like a Question. Read on the cut note text only.
 // "your call" (and "user's call") counts only as a choice marker: "(your call)", "— your call" ending a clause,
 // "your call:", or "your call." ending a sentence; never "your call to fetch()". "ask the user" counts only before
 // whether / which / if / to decide / to choose / before; never "the page should ask the user to confirm".
@@ -1482,80 +1446,97 @@ const ASKS_USER = new RegExp('\\b(?:you decide|user decides|for the user to deci
   '|\\b' + CALL + '\\s*:' +
   '|\\b' + CALL + '\\.(?=\\s|$)' +
   '|\\bask the user(?:\\*\\*|__)?[:,]?\\s+(?:whether|which|if|to decide|to choose|before)\\b', 'i');
-// An OUTSIDE PR line (and its list) is an end-of-task item the user answers at the end: never a note (2026-11-16).
-const OUTSIDE_LINE = /^\s*(?:(?:[-*•]|\d{1,3}[.)])\s+)?(?:(?:\*\*|__)\s*)?OUTSIDE PR(?:\*\*|__)?\s*:/i;
-const LIST_START = /^(\s*)((?:[-*•]|\d{1,3}[.)])\s+)?/;
-const asksUser = (l) => ASKS_USER.test(l) && !OUTSIDE_LINE.test(l);
-// The end (exclusive) of row i's lines: its more-indented continuation lines, or, when nothing follows its
-// separator (said is empty), the lines below it up to a blank line. A finding line or a code fence ends it.
-function rowsOf(rows, i, said) {
-  const indent = (l) => /^\s*/.exec(l)[0].length;
-  let j = i + 1;
-  for (; j < rows.length; j++) {
-    const next = rows[j];
-    if (!next.trim() || NOTE_LINE.test(next) || FENCE_LINE.test(next) || (said && indent(next) <= indent(rows[i]))) break;
-  }
-  return j;
-}
-// The review-checklist line a finding names in its qualifier (2026-11-17, review score): `Bug (CLIENT STATE) — …`
-// gives 'CLIENT STATE', so the kinds of finding that repeat across tasks can be counted. Only upper-case words
-// count (letters, spaces, slashes, hyphens: the checklist's own names, as FAILURES / LOCALES and HALF-DONE);
-// `Gap (low) —` and a line with no qualifier give ''. head: the part of the line NOTE_LINE matched, where the
-// qualifiers are round or square brackets, up to two; the first that is a class name wins.
+// The checklist line a grade names in its brackets (2026-11-17, review score): `Bug (CLIENT STATE)` gives
+// 'CLIENT STATE'. Only upper-case words count (letters, spaces, slashes, hyphens); `Gap (low)` gives ''.
 const CLASS_NAME = /^[A-Z]+(?:(?: ?\/ ?|[ -])[A-Z]+)*$/;
-function noteClass(head) {
-  const pair = /\(([^()\n]{1,80})\)|\[([^\[\]\n]{1,80})\]/g;
-  for (let q = pair.exec(head); q; q = pair.exec(head)) {
-    const name = (q[1] || q[2]).replace(/\s+/g, ' ').trim();
-    if (name.length > 1 && CLASS_NAME.test(name)) return name.replace(/ ?\/ ?/g, ' / ');
-  }
-  return '';
+// The block's opening line, as words: { none } or null. `NOTES:`, alone or with `none`.
+function blockHead(t) {
+  if (!t.startsWith('NOTES')) return null;
+  let rest = t.slice(5).trim();
+  if (!rest.startsWith(':')) return null;
+  rest = rest.slice(1).trim();
+  if (rest && rest.toLowerCase() !== 'none') return null;
+  return { none: rest !== '' };
 }
-// Each note of a report, in order: { kind, text, asks? }. Text: the line without its list marker, plus its
-// more-indented continuation lines, cut to 300 characters. A note with nothing after its separator
-// (`EXTRA TEST:` over a list) takes the lines below it up to a blank line. Lines in a code block are examples.
-// A line that asks the user to decide (ASKS_USER) and is no finding line is a Question note; a continuation
-// line belongs to its note, which then asks the user too (asks: true), so no line counts twice (2026-11-16).
-// classes: an array, when given, takes each note's checklist line (see noteClass) at the note's index; the
-// note objects keep their shape.
-// unread: an array, when given, takes each finding-shaped line that no note took (see FINDING_SHAPE), as text.
-function reportNotes(report, classes, unread) {
+// The grade field: { kind, qualifier } or null. The grade word, then at most one bracket of up to 80 characters.
+function gradeOf(field) {
+  for (const g of GRADES) {
+    if (field.length < g.length || field.slice(0, g.length).toLowerCase() !== g.toLowerCase()) continue;
+    const rest = field.slice(g.length).trim();
+    if (!rest) return { kind: g, qualifier: '' };
+    if (rest.length > 82 || rest[0] !== '(' || rest[rest.length - 1] !== ')') return null;
+    const inner = rest.slice(1, -1).trim();
+    if (!inner || inner.includes('(') || inner.includes(')')) return null;
+    return { kind: g, qualifier: inner };
+  }
+  return null;
+}
+// One line inside the block: a note { kind, qualifier, text } or null when it is not in the shape. The input is
+// every field between the place and the last one, so an input may hold ' | ' itself.
+function blockNote(t) {
+  if (t.length > BLOCK_LINE_CHARS) return null;
+  const parts = t.split(' | ').map((p) => p.trim());
+  if (parts.length < 4) return null;
+  const grade = gradeOf(parts[0]);
+  const place = parts[1], input = parts.slice(2, -1).join(' | '), result = parts[parts.length - 1];
+  if (!grade || !place || !input || !result) return null;
+  const text = (grade.qualifier ? '(' + grade.qualifier + ') ' : '') + place + ' — ' + input + ' — ' + result;
+  return { kind: grade.kind, qualifier: grade.qualifier, text: text.replace(/\s+/g, ' ') };
+}
+// A line without one list mark in front (`- `, `* `, `• `, `1. `, `1) `): a reviewer that lists its block lines is
+// still read. Only the first characters are looked at.
+function unmarked(t) {
+  if (t.startsWith('- ') || t.startsWith('* ') || t.startsWith('• ')) return t.slice(2).trim();
+  let i = 0;
+  while (i < 3 && t.charCodeAt(i) >= 48 && t.charCodeAt(i) <= 57) i++;
+  return i > 0 && (t[i] === '.' || t[i] === ')') && t[i + 1] === ' ' ? t.slice(i + 2).trim() : t;
+}
+// Every block of a report: { found, none, notes: [{ kind, cls, text, whole, asks? }], bad: [text] }.
+// found: a block's opening line was seen. whole: the note's uncut text.
+function noteBlock(report) {
   const rows = String(report || '').replace(/\r/g, '').split('\n');
-  const notes = [];
-  let fence = '', taken = -1;   // taken: the last row already part of a note or an OUTSIDE PR item
-  let under = false;            // under: the rows since the last note have had no blank line (its field labels)
-  for (let i = 0; i < rows.length; i++) {
-    const f = FENCE_LINE.exec(rows[i]);
-    if (f) { if (!fence) fence = f[1]; else if (f[1] === fence) fence = ''; continue; }
-    if (fence) continue;
-    if (!rows[i].trim()) under = false;
-    const m = NOTE_LINE.exec(rows[i]);
-    if (!m && i <= taken) continue;
-    if (!m && OUTSIDE_LINE.test(rows[i])) { under = false; taken = rowsOf(rows, i, rows[i].replace(OUTSIDE_LINE, '').replace(/^\s*(?:\*\*|__)/, '').trim()) - 1; continue; }
-    if (!m && !asksUser(rows[i])) {
-      const shaped = Array.isArray(unread) && FINDING_SHAPE.test(rows[i]);
-      // Repair (2026-11-17): "Severity: High" or "Problem: ..." right under a note that was read is its field label,
-      // unless it names a file and line (then it is a finding of its own).
-      if (shaped && under && LABEL_LINE.test(rows[i]) && !/\w\.\w+[`*_"']*:\d+/.test(rows[i])) continue;
-      if (rows[i].trim()) under = false;
-      if (shaped && !noFindingText(rows[i].replace(FINDING_SHAPE, ''))) unread.push(rows[i].trim().slice(0, NOTE_CHARS));
+  const out = { found: false, none: false, notes: [], bad: [] };
+  let inside = false;
+  for (const row of rows) {
+    const t = unmarked(row.trim());
+    if (!inside) {
+      const head = blockHead(t);
+      if (!head) continue;
+      out.found = true;
+      if (head.none) { out.none = true; continue; }
+      inside = true;
       continue;
     }
-    under = true;
-    const start = m || LIST_START.exec(rows[i]);
-    const parts = [rows[i].slice(start[1].length + (start[2] || '').length)];
-    const end = rowsOf(rows, i, m ? rows[i].slice(m[0].length).trim() : parts[0].trim());
-    for (let j = i + 1; j < end; j++) parts.push(rows[j]);
-    taken = end - 1;
-    const note = { kind: m ? m[3] || m[4] : 'Question', text: parts.join(' ').replace(/\s+/g, ' ').trim().slice(0, NOTE_CHARS) };
-    // 2026-11-22: a line that only says there is none (noneFinding) stays in the list, so every later note keeps its
-    // number; it is marked, and addReport closes it at once.
-    if (m && end === i + 1 && noneFinding(note.kind, rows[i].slice(m[0].length))) note.none = true;
-    if (rows.slice(i, end).some(asksUser)) note.asks = true;
-    notes.push(note);
-    if (Array.isArray(classes)) classes.push(m ? noteClass(m[0]) : '');
+    if (!t || FENCE_LINE.test(t.slice(0, 4))) continue;
+    if (t === BLOCK_END) { inside = false; continue; }
+    if (t.toLowerCase() === 'none') { out.none = true; continue; }
+    const note = blockNote(t);
+    if (!note) { out.bad.push(t.slice(0, 160)); continue; }
+    const text = note.text.slice(0, NOTE_CHARS).trim();
+    const cls = note.qualifier.length > 1 && CLASS_NAME.test(note.qualifier) ? note.qualifier.replace(/ ?\/ ?/g, ' / ') : '';
+    out.notes.push({ kind: note.kind, cls, text, whole: note.text, ...(note.kind !== 'Question' && ASKS_USER.test(text) ? { asks: true } : {}) });
   }
+  return out;
+}
+// Each note of a report's block, in order: { kind, text, asks? }.
+// classes: an array, when given, takes each note's checklist line at the note's index; the note objects keep their shape.
+// unread: an array, when given, takes each block line that is not in the shape.
+function reportNotes(report, classes, unread) {
+  const block = noteBlock(report);
+  const notes = [];
+  block.notes.forEach((n, i) => {
+    const note = { kind: n.kind, text: n.text, ...(n.asks ? { asks: true } : {}) };
+    notes.push(note);
+    if (Array.isArray(classes)) classes.push(n.cls);
+  });
+  if (Array.isArray(unread)) unread.push(...block.bad);
   return notes;
+}
+// The uncut text of each note of a report's block, in the order reportNotes gives (note-check.mjs: a cut note is
+// shown in full to the note checker).
+function wholeNotes(report) {
+  const block = noteBlock(report);
+  return block.notes.map((n) => n.whole);
 }
 
 // A helper's hand-back: { id, report } or null. The host writes it twice in one session: queued (an
@@ -1651,44 +1632,71 @@ function addReport(st, report, key, seq, at, seat, questionsOnly = false, readKe
   const classes = [];
   const unread = [];
   const read = reportNotes(report, classes, unread);
-  // Audit 4 (2026-11-17): a FAIL report that no note could be read from must not become an empty pass.
-  // One Blocker, once per report (a keyless file report is keyed by its own text).
-  // Audit 2 (2026-11-17): the same Blocker when notes were read but a finding-shaped line was not (a severity tag the
-  // reader does not know), so one minor note cannot hide a serious finding; its text counts and quotes those lines.
-  const noneRead = !read.some((n) => !n.none && /^(?:Blocker|Bug|Gap)$/.test(n.kind));
-  // 2026-11-22 (owner): a verdict line inside a fenced code block (a reviewer's test) is an example, not the verdict.
-  if (!questionsOnly && (noneRead || unread.length) && FAIL_VERDICT.test(String(report || '').replace(/\r/g, '').replace(FENCED, ''))) {
-    const failKey = (key || 'file@' + require('crypto').createHash('sha1').update(String(report).replace(/\r/g, '').trim()).digest('hex')) + '#fail';
-    if (!st.reportKeys.includes(failKey)) {
-      st.reportKeys.push(failKey);
-      const text = noneRead ? UNREADABLE_FAIL : unreadLinesText(unread);
-      notes.push({ n: notes.length + 1, kind: 'Blocker', text, outcome: null });
-      st.noteSeqs.push(seq); st.noteSeats.push(seat || 'reviewer'); st.noteClasses.push('');
+  // 2026-11-30 (owner, task 1): a reviewer report that is not in the NOTES shape goes back to its reviewer once (see
+  // reportProblem). One Blocker per reviewer (agent): the same reviewer's next report in the shape closes it by itself
+  // (outcome 'restated'); a next report still not in the shape leaves it open for the owner (asks: true).
+  const agent = key ? key.slice(0, key.lastIndexOf('@')) : 'file:' + (seat || FILE_SEAT);
+  const held = questionsOnly ? null : st.restates.find((r) => r.agent === agent);
+  const problem = questionsOnly ? '' : reportProblem(report);
+  // While its Blocker is open, a reviewer's notes are kept in from: its restated report repeats them, and they keep their numbers.
+  const pending = Boolean(held) && Boolean(notes[held.n - 1]) && !notes[held.n - 1].outcome;
+  if (!questionsOnly) {
+    const once = key || 'file@' + require('crypto').createHash('sha1').update(String(report).replace(/\r/g, '').trim()).digest('hex');
+    if (problem && !st.reportKeys.includes(once + '#restate')) {
+      st.reportKeys.push(once + '#restate');
+      const blocker = held && notes[held.n - 1];
+      if (!held) {
+        notes.push({ n: notes.length + 1, kind: 'Blocker', text: problem, outcome: null });
+        st.noteSeqs.push(seq); st.noteSeats.push(seat || 'reviewer'); st.noteClasses.push('');
+        st.restates.push({ agent, n: notes.length, from: [] });
+      } else if (blocker && blocker.outcome === 'restated') {
+        // A reviewer whose restated report was read, and that later sends one not in the shape again: open again.
+        blocker.outcome = null; blocker.text = problem; delete blocker.asks; held.again = false; held.from = [];
+      } else if (blocker && !blocker.outcome && !held.again) {
+        held.again = true; blocker.text = RESTATED_AGAIN + ' (' + problem.split(':')[0] + ')'; blocker.asks = true;
+      }
+    } else if (!problem && held) {
+      const blocker = notes[held.n - 1];
+      if (blocker && !blocker.outcome) { blocker.outcome = 'restated'; delete blocker.problem; }
     }
   }
+  const live = st.restates.find((r) => r.agent === agent);
+  const restate = live && notes[live.n - 1] && !notes[live.n - 1].outcome ? live : null;
   for (const [i, found] of read.entries()) {
     if (questionsOnly && found.kind !== 'Question' && !found.asks) continue;
     const note = questionsOnly ? { kind: 'Question', text: found.text } : found;
+    // A restated report repeats the notes its reviewer's first report already gave: those keep their numbers.
     const seen = key ? st.reportKeys.some((k) => k.startsWith(key + '#') && (notes[Number(k.slice(key.length + 1)) - 1] || {}).text === note.text)
       : notes.some((n) => n.text === note.text);
-    if (seen) continue;
+    if (seen || (pending && held.from.some((n) => (notes[n - 1] || {}).text === note.text))) continue;
     // asks (2026-11-18, audit 3): a Gap or Bug that asks the user to decide is the user's, like a Question.
-    // A "none" line keeps its number, closed from the start (outcome 'none'): no answer is asked for it.
-    // A hygiene note keeps its number too, set aside from the start (outcome 'hygiene'): it goes to the owner's end list.
-    const outcome = found.none ? 'none' : !questionsOnly && hygieneNote(note.kind, classes[i], note.text, note.asks) ? 'hygiene' : null;
+    // A hygiene note keeps its number, set aside from the start (outcome 'hygiene'): it goes to the owner's end list.
+    const outcome = questionsOnly ? null : hygieneNote(note.kind, classes[i], note.text, note.asks) ? 'hygiene' : null;
     notes.push({ n: notes.length + 1, kind: note.kind, text: note.text, outcome, ...(note.asks ? { asks: true } : {}) });
     st.noteSeqs.push(seq);
     st.noteSeats.push(seat || 'reviewer');
     st.noteClasses.push(classes[i] || '');
     if (key) st.reportKeys.push(key + '#' + notes.length);
+    if (restate) restate.from.push(notes.length);
   }
 }
 
-// Audit 4 (2026-11-17): the verdict line of a FAIL report, and the Blocker a FAIL report with no readable finding gives.
+// Audit 4 (2026-11-17): the verdict line of a FAIL report.
 const FAIL_VERDICT = /^[ \t]*(?:(?:[-*•]|\d{1,3}[.)]|#{1,6}|>)[ \t]+)?[`*_]*RECOMMEND:[`*_ \t]*FAIL(?![|\w])/m;
-const UNREADABLE_FAIL = 'the reviewer said FAIL but no finding line could be read: ask it to restate each finding as a line that starts with Blocker, Bug, Gap or Question';
-const unreadLinesText = (unread) => 'the report holds ' + unread.length + ' line(s) the guards could not read as findings, the first: "' + unread[0].slice(0, 160) +
-  '": ask the reviewer to restate each finding as a line that starts with Blocker, Bug, Gap or Question';
+// 2026-11-30 (owner, task 1): what the author sends the reviewer, once, when its report is not in the NOTES shape.
+const RESTATE_ASK = 'send the reviewer this, once: "Restate your notes in one block: the line NOTES:, then one line per note <grade> | <file:line> | <the exact input> | <the wrong result>, then the line END NOTES; or the one line NOTES: none."';
+const RESTATED_AGAIN = 'the reviewer restated once and its report is still not in the NOTES shape: the owner decides it (end list)';
+// Why a reviewer report is not in the shape, as the Blocker's text, or '' when it is: no NOTES block; a block line
+// that is not in the shape; a FAIL verdict over a block with no Blocker, Bug or Gap (audit 4, 2026-11-17: a FAIL never
+// becomes an empty pass). A verdict line inside a fenced code block (a reviewer's test) is an example (2026-11-22).
+function reportProblem(report) {
+  const block = noteBlock(report);
+  if (!block.found) return 'the report holds no NOTES block: ' + RESTATE_ASK;
+  if (block.bad.length) return 'the report\'s NOTES block holds ' + block.bad.length + ' line(s) not in the shape, the first: "' + block.bad[0] + '": ' + RESTATE_ASK;
+  const failed = FAIL_VERDICT.test(String(report || '').replace(/\r/g, '').replace(FENCED, ''));
+  if (failed && !block.notes.some((n) => /^(?:Blocker|Bug|Gap)$/.test(n.kind))) return 'the reviewer said FAIL but its NOTES block holds no Blocker, Bug or Gap: ' + RESTATE_ASK;
+  return '';
+}
 // The note checker (2026-11-17, user decision): an independent run whose prompt starts "Seat: Note check" may refute
 // a note; the author alone never can. Its `REFUTED <n> — <evidence>` lines make note n refutable (st.refutable:
 // { n, evidence }) when the note exists, is open, was written before that run started and is no Blocker.
@@ -2147,7 +2155,8 @@ function newScanState() {
     verdictLaunch: [],         // the newest checker launch that gave a verdict for a note: { n, launch } (see giveVerdict)
     noteSeqs: [],            // the seq of the report each reviewer note came in (same order as res.reviewNotes)
     noteSeats: [],             // the seat that wrote each note (same order; 2026-11-17, review score)
-    noteClasses: [],           // the checklist line each note names, or an empty string (same order; see noteClass)
+    noteClasses: [],           // the checklist line each note names, or an empty string (same order; see noteBlock)
+    restates: [],              // a reviewer sent back to restate its report: { agent, n (its Blocker), from: [n], again? } (see addReport)
     reportKeys: [],            // each note a reviewer run gave: '<agent id>@<launch seq>#<note number>' (see addReport)
     userWords: [],             // what the user typed while a note was open: { seq, text } (see pruneUserWords)
     decisions: [],             // the owner's dialog answers: { id (the AskUserQuestion call), seq, text } (see keepDecision)
@@ -2157,7 +2166,7 @@ function newScanState() {
   };
 }
 const STATE_MAPS = ['pending', 'background', 'verificationStates', 'providerStates', 'reviewerCalls', 'reviewerAgents', 'reviewerAt', 'helperCalls', 'helpersRunning', 'stopCalls', 'helperPending', 'expertCalls', 'expertAgents', 'askCalls', 'seatCalls'];
-const STATE_LISTS = ['reviews', 'retirements', 'probes', 'passes', 'remoteCheckouts', 'syncMoves', 'helperEdits', 'noteSeqs', 'editSeqs', 'changeSeqs', 'refutable', 'verdictLaunch', 'noteSeats', 'noteClasses', 'reportKeys', 'userWords', 'decisions', 'sameAs', 'closedBy'];
+const STATE_LISTS = ['reviews', 'retirements', 'probes', 'passes', 'remoteCheckouts', 'syncMoves', 'helperEdits', 'noteSeqs', 'editSeqs', 'changeSeqs', 'refutable', 'verdictLaunch', 'noteSeats', 'noteClasses', 'restates', 'reportKeys', 'userWords', 'decisions', 'sameAs', 'closedBy'];
 function saveState(st) {
   const o = { ...st, finishedUncollected: [...st.finishedUncollected] };
   for (const k of STATE_MAPS) o[k] = [...st[k]];
@@ -2353,8 +2362,11 @@ function feedLine(st, l) {
       // with no result, as older hosts write it, still finishes the re-run, as before.
       const rerunReport = !agent || !agent.rerun || !RERUN_POINTER.test(String(note.result || ''));
       const finished = !!agent && note.status === 'completed' && !interimNotice(note) && rerunReport && !(note.result && reportSeen(agent, note.result, 'notice'));
-      // Its finish notice can carry its report too (see addReport: each note counts once per run).
-      if (finished && note.result) addReport(st, note.result, note.id + '@' + agent.launch, st.seq, entry.timestamp, agent.seat);
+      // Its finish notice can carry its report too (see addReport: each note counts once per run). A notice that only
+      // points at the hand-back ("…delivered to you as a message…") and holds no NOTES block is no report (2026-11-30:
+      // read as one, it gave the restate Blocker for a report the hand-back gives whole).
+      const pointerOnly = RERUN_POINTER.test(String(note.result || '')) && !noteBlock(note.result).found;
+      if (finished && note.result && !pointerOnly) addReport(st, note.result, note.id + '@' + agent.launch, st.seq, entry.timestamp, agent.seat);
       if (finished) creditReviewer(st, agent, st.seq, entry.timestamp);
       // An expert seat's finish notice can carry its report too: its questions only, never a reviewer run.
       const expert = st.expertAgents.get(note.id);
@@ -3114,7 +3126,7 @@ module.exports = {
   segmentEditPaths, shellEditPaths, shellWriteTargets, verifyFailed, resultText,
   scanTranscript, workerHelperFiles,
   verificationCommand,
-  humanWords, reportNotes, claimsReview, openNotesMessage, openNotesAfter, stateFolder, stateAllowed,
+  humanWords, reportNotes, noteBlock, wholeNotes, reportProblem, claimsReview, openNotesMessage, openNotesAfter, stateFolder, stateAllowed,
   hygieneNote, noteAnswersOnly, linesAloneOnly,
   // The one shape rule of a tool run (2026-11-29, owner, task 3 fix d): trusted.mjs reads it, so "ready" and the gate
   // count the same shapes the scanner credits.

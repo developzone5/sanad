@@ -66,23 +66,19 @@ const handBackDelivered = (id, report, n) => ({ type: 'user', message: { role: '
 const interimNotice = (id, n) => ({ type: 'attachment', timestamp: at(n), attachment: { type: 'queued_command', commandMode: 'task-notification',
   prompt: '<task-notification>\n<task-id>' + id + '</task-id>\n<status>completed</status>\n<summary>Agent "Independent review" is waiting on its own background work</summary>\n<result>This agent has not reported yet: it is waiting on its own background work and will deliver its report through SubagentHandback when that finishes.\n</result>\n</task-notification>' } });
 
-const REPORT_1 = [
-  'RECOMMEND: FAIL',
-  '',
-  'FINDINGS (most severe first)',
-  '',
-  '1. Gap — pr-body.md:9 — says the sweeper runs "every 5 min for 3 h".',
-  '   The code now runs hourly after that. Fix: reword the line.',
-  '- Bug — AssignmentsController.cs:717 — the re-read returns null and the new object is kept with no log line.',
-  '* **Blocker** — HomeworkAccess.cs:40 — a teacher of another school can read the file.',
-  'Question: should a cancelled request also delete the upload?',
-  'EXTRA TEST: a second GetByIdAsync returning null must never call DeleteAsync.',
-  '',
-  'No Blocker or Bug found in the parent dashboard.',
-].join('\n');
-const ONE_GAP_REPORT = 'RECOMMEND: PASS\n- Gap — Upload.cs:9 — the error text is not translated';
+// 2026-11-30 (light path B task 1): a report's notes are read only from the NOTES block, one note per line.
+const blk = (recommend, ...rows) => ['RECOMMEND: ' + recommend, '', 'NOTES:', ...rows, 'END NOTES', '', 'NOT VERIFIED: none'].join('\n');
+const GAP_ROW = 'Gap | Upload.cs:9 | the error text | is not translated';
+const BUG_ROW = 'Bug | Upload.cs:12 | a null id | throws when the row is gone';
+const REPORT_1 = blk('FAIL',
+  'Gap | pr-body.md:9 | the PR body says the sweeper runs every 5 min for 3 h | the code runs hourly after that',
+  'Bug | AssignmentsController.cs:717 | the re-read returns null | the new object is kept with no log line',
+  'Blocker | HomeworkAccess.cs:40 | a teacher of another school opens the file | the file is read',
+  'Question | T3 | a cancelled request | should it also delete the upload?',
+  'EXTRA TEST | Upload.cs:5 | a second GetByIdAsync returning null | DeleteAsync must never be called');
+const ONE_GAP_REPORT = blk('PASS', GAP_ROW);
 // The other engine's report, read from a file with a shell command.
-const REPORT_2 = 'RECOMMEND: FAIL\n\n- Bug - Api/Upload.cs:12 - a null id throws ' + 'x'.repeat(400) + '\nGap: no test for the empty list';
+const REPORT_2 = blk('FAIL', 'Bug | Api/Upload.cs:12 | a null id | throws ' + 'x'.repeat(400), 'Gap | Api/List.cs:3 | the empty list | no test for it');
 
 let fileCount = 0;
 function transcriptFile(entries) {
@@ -117,46 +113,27 @@ test('notes of each kind are found and numbered across two reports', () => {
     ...shell('cx', 'cat C:/tmp/codex-review.md', REPORT_2, 5),
   ]);
   assert.deepEqual(kinds(r), ['1 Gap', '2 Bug', '3 Blocker', '4 Question', '5 EXTRA TEST', '6 Bug', '7 Gap'], 'the hand-back and the notice of one run give its notes once');
-  assert.match(r.reviewNotes[0].text, /^Gap — pr-body\.md:9 .* The code now runs hourly after that\. Fix: reword the line\.$/, 'an indented continuation line belongs to its note');
+  assert.match(r.reviewNotes[0].text, /^pr-body\.md:9 — .* — the code runs hourly after that$/, 'the note text is place — input — result');
   assert.equal(r.reviewNotes[5].text.length, 300, 'a long note is cut to 300 characters');
   assert.ok(r.reviewNotes.every((n) => n.outcome === null));
   assert.deepEqual(open(r), [1, 2, 3, 4, 5, 6, 7]);
 });
 
 test('a report in the completion notice alone, a reviewer that answers at once, and a Read of a report file all count', () => {
-  const noticeOnly = scanOf([...reviewerLaunch('rv2', 1), notice('rv2', 2, 'RECOMMEND: PASS\n- Gap — a stale comment in Upload.cs')]);
+  const noticeOnly = scanOf([...reviewerLaunch('rv2', 1), notice('rv2', 2, blk('PASS', 'Gap | Upload.cs:1 | a stale comment | it names the old key'))]);
   assert.deepEqual(kinds(noticeOnly), ['1 Gap']);
   const sync = scanOf([call('rv3-call', 'Agent', { prompt: 'You are the independent reviewer. Review it.' }, 1),
-    result('rv3-call', 'RECOMMEND: FAIL\n- Bug — Upload.cs:3 — the size check is off by one', 2, false, { status: 'completed', agentId: 'rv3' })]);
+    result('rv3-call', blk('FAIL', 'Bug | Upload.cs:3 | a file of the exact limit | the size check is off by one'), 2, false, { status: 'completed', agentId: 'rv3' })]);
   assert.deepEqual(kinds(sync), ['1 Bug']);
-  const read = scanOf([...reviewerLaunch('rv4', 0), call('rd', 'Read', { file_path: 'C:/tmp/codex.md' }, 1), result('rd', '1\tRECOMMEND: FAIL\n2\t\n3\t- Bug — Api/X.cs:4 — wrong status code', 2)]);
+  const read = scanOf([...reviewerLaunch('rv4', 0), call('rd', 'Read', { file_path: 'C:/tmp/codex.md' }, 1), result('rd', blk('FAIL', 'Bug | Api/X.cs:4 | a missing id | wrong status code').split('\n').map((l, i) => (i + 1) + '\t' + l).join('\n'), 2)]);
   assert.deepEqual(kinds(read), ['1 Bug'], 'the Read tool shows each line after its number');
-  const other = scanOf([...reviewerLaunch('h1', 1, 'Seat: Test designer.'), handBack('h1', 'RECOMMEND: PASS\n- Gap — not a reviewer', 2), notice('h1', 2, 'RECOMMEND: PASS\n- Gap — not a reviewer')]);
+  const other = scanOf([...reviewerLaunch('h1', 1, 'Seat: Test designer.'), handBack('h1', blk('PASS', 'Gap | a.cs:1 | not a reviewer | none'), 2), notice('h1', 2, blk('PASS', 'Gap | a.cs:1 | not a reviewer | none'))]);
   assert.deepEqual(kinds(other), [], 'a helper that is not the independent reviewer writes no reviewer report');
   const quoted = scanOf(shell('g', 'grep -n RECOMMEND C:/tmp/codex.md', '142:RECOMMEND: PASS\n150:- Gap — x', 1));
   assert.deepEqual(kinds(quoted), [], 'a line that does not start with RECOMMEND is no report');
 });
 
-// Shapes seen in real reviewer reports (2026-11-12): a qualifier before the separator, and an
-// "EXTRA TEST:" header over a list at the same indent.
-test('a qualifier before the separator is still a note, and an EXTRA TEST header takes the list below it', () => {
-  const report = ['RECOMMEND: PASS', '',
-    '3. Bug (rare race) — SubmissionService.cs:1226 — a resubmit between two reads keeps the old grade.',
-    '7. Gap (low) — formValuesFromAssignment leaves fileGradePoints empty for a legacy row.',
-    'Question (low) — HomeworkDetailsTab.tsx:1236 — is the message written before the dialog opens?',
-    '- **Gap** (hygiene): a stale comment at Upload.cs:4',
-    'EXTRA TEST (optional, not a defect): a live homework with no due date.',
-    '',
-    'EXTRA TEST:',
-    '- Row projection as Teacher and Manager on real MySQL.',
-    '- Panel with resultsOnly still shows an enabled button.',
-    '',
-    'OUTSIDE PR: none new.'].join('\n');
-  const r = scanOf(reviewerRun('rv1', report, 1));
-  assert.deepEqual(kinds(r), ['1 Bug', '2 Gap', '3 Question', '4 Gap', '5 EXTRA TEST', '6 EXTRA TEST']);
-  assert.equal(r.reviewNotes[5].text, 'EXTRA TEST: - Row projection as Teacher and Manager on real MySQL. - Panel with resultsOnly still shows an enabled button.');
-  assert.deepEqual(scan.reportNotes('Gap (none).\nBug (see above)\nQuestions (2): below'), [], 'a qualifier without a separator is no note');
-});
+// Retired 2026-11-30 (light path B task 1): a qualifier before the separator and an EXTRA TEST header over a list were free-text reading rules; only the NOTES block is read now (note-block.test.mjs).
 
 test('a finish notice that only points to the hand-back adds nothing and hides nothing, in either order', () => {
   const pointer = 'This agent\'s report was delivered to you as a message from "rv1" (its SubagentHandback call). Read it there; it is not repeated here.\n';
@@ -170,26 +147,18 @@ test('a finish notice that only points to the hand-back adds nothing and hides n
   assert.deepEqual(kinds(again), ['1 Gap', '2 Gap']);
 });
 
-test('"No findings" and "No Blocker or Bug found" give no note', () => {
-  const report = ['RECOMMEND: PASS', '', 'No findings.', 'No Blocker or Bug found.', 'No open Bug or Blocker.', 'Bugs: none', 'Gaps — none of the earlier ones remain.', 'The Gap — fixed earlier — is closed.'].join('\n');
-  const r = scanOf(reviewerRun('rv1', report, 1));
-  assert.deepEqual(r.reviewNotes, []);
-  assert.deepEqual(r.openReviewNotes, []);
-});
+// Retired 2026-11-30 (light path B task 1): "No findings" lines giving no note was a free-text reading rule; only the NOTES block is read now (note-block.test.mjs).
 
-test('a note inside a code fence is not a note', () => {
-  const report = ['RECOMMEND: FAIL', '```', '- Bug — this is sample output, not a finding', 'Gap: also sample', '```', '- Gap — the real one'].join('\n');
-  assert.deepEqual(kinds(scanOf(reviewerRun('rv1', report, 1))), ['1 Gap']);
-});
+// Retired 2026-11-30 (light path B task 1): a free-text note inside a code fence was a free-text reading rule; only the NOTES block is read now (note-block.test.mjs).
 
 // ---------------------------------------------------------------------------
 // Outcomes
 // ---------------------------------------------------------------------------
 
-const ONE_GAP = 'RECOMMEND: PASS\n- Gap — Upload.cs:9 — the error text is not translated';
+const ONE_GAP = ONE_GAP_REPORT;
 
 test('`NOTE n: fixed — …` closes it; a bare or placeholder line does not', () => {
-  const base = (rest => [...rest, ...chg(4)])(reviewerRun('rv1', ONE_GAP +'\n- Bug — Upload.cs:12 — null id throws', 1));
+  const base = (rest => [...rest, ...chg(4)])(reviewerRun('rv1', blk('PASS', GAP_ROW, BUG_ROW), 1));
   const fixed = scanOf([...base, say('NOTE 1: fixed — added the AR/EN key upload.errorTooBig; test UploadTests.TooBig_ShowsText', 5)]);
   assert.deepEqual(fixed.reviewNotes.map((n) => n.outcome), ['fixed', null]);
   assert.deepEqual(open(fixed), [2]);
@@ -330,12 +299,12 @@ function invoke(hook, entries, options = {}) {
 }
 
 const stop = (entries, last, extra = {}, options = {}) => invoke('stop-gate.js', entries, { ...options, input: { ...(last === undefined ? {} : { last_assistant_message: last }), ...extra } });
-const report = () => reviewerRun('rv1', ONE_GAP + '\n- Bug — Upload.cs:12 — null id throws when the row is gone', 1);
+const report = () => reviewerRun('rv1', blk('PASS', GAP_ROW, BUG_ROW), 1);
 
 test('a stop with REVIEW: PASS and an open note is blocked with the list', () => {
   const r = stop([...report(), say('REVIEW: PASS', 5)], 'All checks done.\nREVIEW: PASS');
   assert.equal(r.decision, 'block');
-  assert.match(r.reason, /^NOTE 1 \(Gap\): Gap — Upload\.cs:9 — the error text is not translated$/m);
+  assert.match(r.reason, /^NOTE 1 \(Gap\): Upload\.cs:9 — the error text — is not translated$/m);
   assert.match(r.reason, /^NOTE 2 \(Bug\): /m);
   // 2026-11-16: the instruction also says the NOTE lines go in a message with no tool call.
   assert.match(r.reason, /Answer each one in your next message, on its own line: `NOTE 1: fixed — <what changed and its test>` \(only after a code change and a passing test that follow the note\), `NOTE 1: refuted — <the note check's evidence>` \(only a note the note check refuted, never a Blocker\) or `NOTE 1: user — "<the user's exact words>"`\. The NOTE lines go in a message with no tool call \(text in a message that also runs a tool may never reach the record\)\. A note is never closed by the author's own judgement\. \(SG-NOTES\)$/);
@@ -433,10 +402,10 @@ const proven = (between = []) => [...edit(1), ...shell('test', 'dotnet test', 'P
 test('a push with an open note is denied; with the note closed it is allowed', () => {
   const denied = invoke('policy-guard.js', proven());
   assert.equal(denied.decision, 'deny');
-  assert.match(denied.reason, /NOTE 1 \(Gap\): Gap — Upload\.cs:9/);
+  assert.match(denied.reason, /NOTE 1 \(Gap\): Upload\.cs:9/);
   // 2026-11-17: the fix changes code after the report, so the run is: report, change + passing test, proof, a re-check, then the fixed line.
   const fixedRun = [...reviewerRun('rv1', ONE_GAP, 1), ...chg(2), ...shell('bound', 'node C:/Users/Asus/.claude/skills/gate/scripts/evidence.mjs --spec "C:/checks/bound.json"', 'CHECK_COMPLETED ' + JSON.stringify(checkRecord), 3),
-    ...reviewerRun('rv2', 'RECOMMEND: PASS', 4), say('NOTE 1: fixed — added the AR/EN key and UploadTests.TooBig_ShowsText', 6), say('REVIEW: PASS', 8), say('GATE: PASS', 9)];
+    ...reviewerRun('rv2', 'RECOMMEND: PASS\nNOTES: none', 4), say('NOTE 1: fixed — added the AR/EN key and UploadTests.TooBig_ShowsText', 6), say('REVIEW: PASS', 8), say('GATE: PASS', 9)];
   assert.equal(invoke('policy-guard.js', fixedRun).decision, 'allow');
   assert.equal(invoke('policy-guard.js', proven([userSays('skip the translation note, it is a known gap', 6), say('NOTE 1: user — "skip the translation note"', 7)])).decision, 'allow');
   assert.equal(invoke('policy-guard.js', proven([say('NOTE 1: user — "skip the translation note"', 7)])).decision, 'deny', 'words the user never typed');
@@ -511,14 +480,14 @@ test('an interim finish notice does not complete the review; the hand-back after
   const interim = scanOf([...reviewerLaunch('rv1', 1), interimNotice('rv1', 2)]);
   assert.equal(interim.lastReviewerRun, -1, 'not a completed reviewer run');
   assert.deepEqual(interim.reviews, []);
-  const later = scanOf([...reviewerLaunch('rv1', 1), interimNotice('rv1', 2), handBack('rv1', 'RECOMMEND: PASS\nNo findings.', 3)]);
+  const later = scanOf([...reviewerLaunch('rv1', 1), interimNotice('rv1', 2), handBack('rv1', 'RECOMMEND: PASS\nNOTES: none', 3)]);
   assert.ok(later.lastReviewerRun > 0 && later.lastReviewerResult > later.lastReviewerRun);
   assert.equal(later.reviews.length, 1);
-  const finished = scanOf([...reviewerLaunch('rv1', 1), notice('rv1', 2, 'RECOMMEND: PASS\nNo findings.')]);
+  const finished = scanOf([...reviewerLaunch('rv1', 1), notice('rv1', 2, 'RECOMMEND: PASS\nNOTES: none')]);
   assert.ok(finished.lastReviewerRun > 0, 'a finish notice with the report still completes it');
   const pointer = scanOf([...reviewerLaunch('rv1', 1), notice('rv1', 2, 'This agent\'s report was delivered to you as a message from "rv1" (its SubagentHandback call). Read it there; it is not repeated here.')]);
   assert.ok(pointer.lastReviewerRun > 0, 'so does the notice that points to a delivered hand-back');
-  const quoting = scanOf([...reviewerLaunch('rv1', 1), notice('rv1', 2, 'RECOMMEND: FAIL\n- Gap — stop-gate.js:90 — a notice that says "has not reported yet" is not checked')]);
+  const quoting = scanOf([...reviewerLaunch('rv1', 1), notice('rv1', 2, blk('FAIL', 'Gap | stop-gate.js:90 | a notice that says "has not reported yet" | it is not checked'))]);
   assert.ok(quoting.lastReviewerRun > 0, 'a report that only quotes the words is a finished report');
   assert.deepEqual(kinds(quoting), ['1 Gap']);
   // The push gate: the same proof with an interim notice in place of the run asks for the reviewer.
@@ -528,8 +497,8 @@ test('an interim finish notice does not complete the review; the hand-back after
   const asked = invoke('policy-guard.js', run([interimNotice('rv1', 5)]));
   assert.equal(asked.decision, 'deny');
   assert.match(asked.reason, /completed independent reviewer run/);
-  assert.equal(invoke('policy-guard.js', run([interimNotice('rv1', 5), handBack('rv1', 'RECOMMEND: PASS\nNo findings.', 6)])).decision, 'allow');
-  assert.equal(invoke('policy-guard.js', run([notice('rv1', 5, 'RECOMMEND: PASS\nNo findings.')])).decision, 'allow');
+  assert.equal(invoke('policy-guard.js', run([interimNotice('rv1', 5), handBack('rv1', 'RECOMMEND: PASS\nNOTES: none', 6)])).decision, 'allow');
+  assert.equal(invoke('policy-guard.js', run([notice('rv1', 5, 'RECOMMEND: PASS\nNOTES: none')])).decision, 'allow');
 });
 
 // ---------------------------------------------------------------------------
