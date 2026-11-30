@@ -94,7 +94,7 @@ function reportFileNotes(files, scan) {
     // A hygiene note is set aside (state 'hygiene'), by the scanner's own rule (hygieneNote).
     for (const [i, n] of read.entries()) {
       const hygiene = typeof scan.hygieneNote === 'function' && scan.hygieneNote(n.kind, classes[i], n.text, n.asks);
-      out.push({ kind: n.kind, text: n.text, seat, ...(n.asks ? { asks: true } : {}), ...(hygiene ? { hygiene: true } : {}) });
+      out.push({ kind: n.kind, text: n.text, seat, ...(n.asks ? { asks: true } : {}), ...(n.endList ? { endList: true } : hygiene ? { hygiene: true } : {}) });
     }
   }
   return out;
@@ -162,7 +162,7 @@ export function sessionNotes({ repo, transcript, reports = [], notes } = {}) {
     Object.assign(list, { source: 'session', transcript: found, checked: true, scan: r, searched, ...(ofReports ? { partial: true } : {}) });
   } else {
     if (!files.length) throw usage(repo !== undefined ? `no session log of ${slash(repo)} holds a review note: pass --transcript <file.jsonl>, or --reports <files> on a host with no session log` : 'the notes cannot be read: give --transcript <file.jsonl>, --repo <path> or --reports <file1,file2,...>');
-    list = reportFileNotes(files, scan).map((n, i) => ({ n: i + 1, seat: n.seat, kind: n.kind, state: n.hygiene ? 'hygiene' : 'open', answer: '', place: placeOf(n.text), text: oneLine(n.text), ...(n.asks ? { asks: true } : {}) }));
+    list = reportFileNotes(files, scan).map((n, i) => ({ n: i + 1, seat: n.seat, kind: n.kind, state: n.endList ? 'end-list' : n.hygiene ? 'hygiene' : 'open', answer: '', place: placeOf(n.text), text: oneLine(n.text), ...(n.asks ? { asks: true } : {}) }));
     Object.assign(list, { source: 'reports', transcript: '', checked: false, scan: null });
   }
   list.groups = groupNotes(list);
@@ -251,6 +251,13 @@ export async function readDecisionList(notesDir) {
 export function askList(list, decisions = [], views = new Map()) {
   const ask = [], decided = [];
   for (const n of list) {
+    // A note set aside for the end list (2026-11-30, task 2) is asked here once, with the owner's other questions.
+    if (n.state === 'end-list') {
+      const d = decisions.find((x) => x.notes.includes(n.n));
+      if (d) { decided.push({ n: n.n, id: d.id, words: d.words }); continue; }
+      ask.push({ n: n.n, mark: `[N${n.n}]`, kind: n.kind, text: n.text, rare: false, later: true, recommended: views.get(n.n) || 'leave it for a separate PR (fix now only on your word)' });
+      continue;
+    }
     if (n.state !== 'open') continue;
     const rare = isRare(n);
     if (!isQuestion(n) && !rare) continue;
@@ -488,6 +495,13 @@ function runList(o, out) {
     rows.push(`FOR THE OWNER'S END LIST — ${hygiene.length} hygiene note(s): they hold no stop and no push; each is fixed only if the owner says so`);
     for (const n of hygiene) rows.push(`  N${n.n} · ${n.text}`);
   }
+  // 2026-11-30 (owner, light path B task 2): on Small and Medium a reviewer gives five notes; the rest (and its `also:`
+  // line) wait for the owner's end list. They hold no stop and no push, and are not answered during the task.
+  const later = list.filter((n) => n.state === 'end-list');
+  if (later.length) {
+    rows.push(`FOR THE OWNER'S END LIST — ${later.length} note(s) past the reviewer's five: they hold no stop and no push; the owner answers them once, at the end (notes.mjs ask)`);
+    for (const n of later) rows.push(`  N${n.n} · ${n.kind} · ${n.text}`);
+  }
   out(rows.join('\n') + '\n');
   return 0;
 }
@@ -531,7 +545,7 @@ async function runAsk(o, out) {
   const notesDir = o.notes ? path.resolve(o.notes) : '';
   const { ask, decided } = askList(list, await readDecisionList(notesDir), checkerViews(notesDir, list));
   const rows = ask.length ? [`ASK NOW: ${ask.length} question(s) for the owner, in one message${list.checked ? '' : ' (' + NOT_CHECKED + ')'}`] : ['ASK NOW: nothing to ask'];
-  ask.forEach((a, i) => rows.push(`${i + 1}. ${a.mark} ${a.rare ? '(rare case) ' : ''}${a.text} · Recommended: ${a.recommended}`));
+  ask.forEach((a, i) => rows.push(`${i + 1}. ${a.mark} ${a.rare ? '(rare case) ' : a.later ? '(past the five) ' : ''}${a.text} · Recommended: ${a.recommended}`));
   for (const d of decided) rows.push(`DECIDED (not asked again): N${d.n} · ${d.id} · "${d.words}"`);
   out(rows.join('\n') + '\n');
   return 0;
@@ -595,11 +609,19 @@ async function runDecide(o, out, err) {
   if (o.why !== undefined) throw usage('--why is for --kind mine only');
   if (!words) throw usage('decide needs --words "<the owner\'s exact words>"');
   if (o.kind === 'note' && !o.for) throw usage('--kind note needs --for N<n>[,N<n>]: the notes the words answer');
-  let targets = [], checked = false;
+  let targets = [], checked = false, endListOnly = false;
   if (o.for) {
     const list = readNotes(o);
     targets = resolveTargets(o.for, list);
-    if (o.kind === 'note') {
+    // A note set aside for the end list (2026-11-30, task 2) is closed already for the guards: the owner's answer to it is
+    // a record only, and its words must still be in a message the owner typed.
+    endListOnly = o.kind === 'note' && targets.length > 0 && targets.every((n) => (list.find((x) => x.n === n) || {}).state === 'end-list');
+    if (endListOnly && (words.length < MIN_WORDS || ownerSaid(words, o) !== true)) {
+      err(`REFUSED: these words are not in any message the owner typed in this session (or the session log cannot be read): ${words}\nNOTES: no decision written\n`);
+      return 1;
+    }
+    if (endListOnly) checked = list.checked;
+    if (o.kind === 'note' && !endListOnly) {
       // The guards' own rule for a user line, asked of the scanner: the words must be in a message the owner typed after the report.
       const { refused } = judgeAnswers(list, { user: targets, words });
       if (refused.length) {
@@ -635,7 +657,8 @@ NOTES: no decision written
   }
   const shell = words.replace(/"/g, '\\"');
   const script = (name) => quote(slash(path.join(here, name)));
-  if (o.kind === 'note') out(`NEXT: node ${script('notes.mjs')} answer --user ${targets.map((n) => 'N' + n).join(',')} --decision ${id} --notes ${quote(slash(notesDir))} ${sourceArgs(o)}\n`);
+  if (o.kind === 'note' && endListOnly) out('END LIST: the owner\'s answer is saved; these notes hold no stop and no push, so no NOTE line is sent for them\n');
+  if (o.kind === 'note' && !endListOnly) out(`NEXT: node ${script('notes.mjs')} answer --user ${targets.map((n) => 'N' + n).join(',')} --decision ${id} --notes ${quote(slash(notesDir))} ${sourceArgs(o)}\n`);
   if (o.kind === 'one-job') out(`NEXT: node ${script('one-job.mjs')}${o.repo ? ' --repo ' + quote(slash(path.resolve(o.repo))) : ''} --keep "${shell}"\n`);
   if (o.kind === 'drop-line') out(`NEXT: node ${script('lines.mjs')} --drop <T number> --words "${shell}"\n`);
   if (o.kind !== 'note') out(`PR TEXT: Decided by the owner (${id}, ${o.kind}): "${words}"\n`);
