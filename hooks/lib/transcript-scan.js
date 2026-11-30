@@ -1420,8 +1420,9 @@ function taskNotifications(entry) {
 // One shape for every note (2026-11-30, owner, light path B task 1). Two tries at reading free review text failed
 // review: one pattern took 11.8 s on `Bug` + 500 spaces, and fifteen shapes of finding were still dropped. So a
 // reviewer writes its notes in one fixed block, and only that block is read:
-//   NOTES:
+//   NOTES:                                   (Small and Medium: `NOTES (max 5):`)
 //   <grade> | <file:line> | <the exact input> | <the wrong result>
+//   also: <everything past the five, one line>   (only under a cap)
 //   END NOTES
 // or the one line `NOTES: none`. A grade is Blocker, Bug, Gap, Question or EXTRA TEST; a checklist name in round
 // brackets may follow it (`Gap (HYGIENE)`, `Bug (RARE)`). A Question's place may be a ticket line (T3) and its last
@@ -1430,6 +1431,7 @@ function taskNotifications(entry) {
 // Speed: a line is cut at ' | ' with split, and the grade is compared as a word; no pattern runs over a whole line
 // with a run of spaces. The few patterns below run on a note text that is already cut to NOTE_CHARS.
 const NOTE_CHARS = 300;
+const NOTE_CAP = 5;
 const BLOCK_LINE_CHARS = 4000;   // a block line longer than this is not in the shape
 const BLOCK_END = 'END NOTES';
 const GRADES = ['Blocker', 'Bug', 'Gap', 'Question', 'EXTRA TEST'];
@@ -1449,14 +1451,15 @@ const ASKS_USER = new RegExp('\\b(?:you decide|user decides|for the user to deci
 // The checklist line a grade names in its brackets (2026-11-17, review score): `Bug (CLIENT STATE)` gives
 // 'CLIENT STATE'. Only upper-case words count (letters, spaces, slashes, hyphens); `Gap (low)` gives ''.
 const CLASS_NAME = /^[A-Z]+(?:(?: ?\/ ?|[ -])[A-Z]+)*$/;
-// The block's opening line, as words: { none } or null. `NOTES:`, alone or with `none`.
+// The block's opening line, as words: { cap, none } or null. `NOTES:` or `NOTES (max 5):`, alone or with `none`.
 function blockHead(t) {
   if (!t.startsWith('NOTES')) return null;
-  let rest = t.slice(5).trim();
+  let rest = t.slice(5).trim(), cap = 0;
+  if (rest.startsWith('(max 5)')) { cap = NOTE_CAP; rest = rest.slice(7).trim(); }
   if (!rest.startsWith(':')) return null;
   rest = rest.slice(1).trim();
   if (rest && rest.toLowerCase() !== 'none') return null;
-  return { none: rest !== '' };
+  return { cap, none: rest !== '' };
 }
 // The grade field: { kind, qualifier } or null. The grade word, then at most one bracket of up to 80 characters.
 function gradeOf(field) {
@@ -1491,17 +1494,18 @@ function unmarked(t) {
   while (i < 3 && t.charCodeAt(i) >= 48 && t.charCodeAt(i) <= 57) i++;
   return i > 0 && (t[i] === '.' || t[i] === ')') && t[i + 1] === ' ' ? t.slice(i + 2).trim() : t;
 }
-// Every block of a report: { found, none, notes: [{ kind, cls, text, whole, asks? }], bad: [text] }.
-// found: a block's opening line was seen. whole: the note's uncut text.
+// Every block of a report: { found, none, cap, notes: [{ kind, cls, text, whole, asks? }], also: [text], bad: [text] }.
+// found: a block's opening line was seen. cap: the cap of the first block (0: none). whole: the note's uncut text.
 function noteBlock(report) {
   const rows = String(report || '').replace(/\r/g, '').split('\n');
-  const out = { found: false, none: false, notes: [], bad: [] };
+  const out = { found: false, none: false, cap: 0, notes: [], also: [], bad: [] };
   let inside = false;
   for (const row of rows) {
     const t = unmarked(row.trim());
     if (!inside) {
       const head = blockHead(t);
       if (!head) continue;
+      if (!out.found) out.cap = head.cap;
       out.found = true;
       if (head.none) { out.none = true; continue; }
       inside = true;
@@ -1510,6 +1514,11 @@ function noteBlock(report) {
     if (!t || FENCE_LINE.test(t.slice(0, 4))) continue;
     if (t === BLOCK_END) { inside = false; continue; }
     if (t.toLowerCase() === 'none') { out.none = true; continue; }
+    if (t.slice(0, 5).toLowerCase() === 'also:') {
+      const said = t.slice(5).trim().slice(0, BLOCK_LINE_CHARS).replace(/\s+/g, ' ');
+      if (said && said.toLowerCase() !== 'none') out.also.push(said);
+      continue;
+    }
     const note = blockNote(t);
     if (!note) { out.bad.push(t.slice(0, 160)); continue; }
     const text = note.text.slice(0, NOTE_CHARS).trim();
@@ -1518,7 +1527,9 @@ function noteBlock(report) {
   }
   return out;
 }
-// Each note of a report's block, in order: { kind, text, asks? }.
+// Each note of a report's block, in order: { kind, text, asks? }. Past the cap of a capped block a note that is no
+// Blocker is marked endList, and each `also:` line is one more endList Gap (2026-11-30, owner, light path B task 2: on
+// Small and Medium the five notes that matter are answered in the task; the rest go to the end list, never mid-task).
 // classes: an array, when given, takes each note's checklist line at the note's index; the note objects keep their shape.
 // unread: an array, when given, takes each block line that is not in the shape.
 function reportNotes(report, classes, unread) {
@@ -1526,9 +1537,14 @@ function reportNotes(report, classes, unread) {
   const notes = [];
   block.notes.forEach((n, i) => {
     const note = { kind: n.kind, text: n.text, ...(n.asks ? { asks: true } : {}) };
+    if (block.cap && i >= block.cap && n.kind !== 'Blocker') note.endList = true;
     notes.push(note);
     if (Array.isArray(classes)) classes.push(n.cls);
   });
+  for (const said of block.also) {
+    notes.push({ kind: 'Gap', text: ('also: ' + said).slice(0, NOTE_CHARS), endList: true });
+    if (Array.isArray(classes)) classes.push('');
+  }
   if (Array.isArray(unread)) unread.push(...block.bad);
   return notes;
 }
@@ -1536,7 +1552,7 @@ function reportNotes(report, classes, unread) {
 // shown in full to the note checker).
 function wholeNotes(report) {
   const block = noteBlock(report);
-  return block.notes.map((n) => n.whole);
+  return [...block.notes.map((n) => n.whole), ...block.also.map((s) => 'also: ' + s)];
 }
 
 // A helper's hand-back: { id, report } or null. The host writes it twice in one session: queued (an
@@ -1671,7 +1687,9 @@ function addReport(st, report, key, seq, at, seat, questionsOnly = false, readKe
     if (seen || (pending && held.from.some((n) => (notes[n - 1] || {}).text === note.text))) continue;
     // asks (2026-11-18, audit 3): a Gap or Bug that asks the user to decide is the user's, like a Question.
     // A hygiene note keeps its number, set aside from the start (outcome 'hygiene'): it goes to the owner's end list.
-    const outcome = questionsOnly ? null : hygieneNote(note.kind, classes[i], note.text, note.asks) ? 'hygiene' : null;
+    // A note past the five of a capped block, and an `also:` line, keep their numbers too, set aside for the owner's
+    // end list from the start (outcome 'end-list', 2026-11-30, owner, light path B task 2).
+    const outcome = questionsOnly ? null : found.endList ? 'end-list' : hygieneNote(note.kind, classes[i], note.text, note.asks) ? 'hygiene' : null;
     notes.push({ n: notes.length + 1, kind: note.kind, text: note.text, outcome, ...(note.asks ? { asks: true } : {}) });
     st.noteSeqs.push(seq);
     st.noteSeats.push(seat || 'reviewer');
