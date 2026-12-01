@@ -5,7 +5,7 @@ Loaded by the `sanad-implementation` stage. "Sanad Step N" anywhere means the st
 - [review-checklist.md](review-checklist.md) — what a reviewer checks.
 - [loop-rare-cases.md](loop-rare-cases.md) — the rare cases, and what each tool answer means.
 
-`<notes>` is the task's notes folder (scratch, outside the repository). `<gate>` is `~/.claude/skills/gate/scripts`. After `node <gate>/sanad.mjs start --repo <repo> --notes <notes>`, `sanad.mjs next` prints every step that is due as a whole command: take the exact line from it.
+`<notes>` is the task's notes folder. `<gate>` is `~/.claude/skills/gate/scripts`. After `node <gate>/sanad.mjs start --repo <repo> --notes <notes>`, `sanad.mjs next` prints every step that is due as a whole command: take the exact line from it.
 
 ## The six rules — every task, every size
 
@@ -22,11 +22,12 @@ Loaded by the `sanad-implementation` stage. "Sanad Step N" anywhere means the st
 
 Before code: `node <gate>/sanad.mjs size --notes <notes> --files <planned files> --names <names>` saves the size; type none. `pre-review` reruns `size-check.mjs`; on `SIZE GREW` add `--up <size> --fact "<the missed fact>"`.
 
-- **Small** — one side (page or server) and no risk signal. No experts, no waiting. Fresh eyes and the other engine, started with the proof's first two runs. A slow suite is left to CI and the PR text says so.
-- **Medium** — both sides, a query, the shared API or another medium signal. The proof, fresh eyes and the other engine, the full suite.
+- **Small** — one side (page or server) and no risk signal. No experts, no break plan. Fresh eyes and the other engine, started with the proof's first two runs. One round; the suite is left to CI.
+- **Medium** — both sides, a query, the shared API or another medium signal. Breaks only with a risk signal. Fresh eyes and the other engine, one round, the full suite.
 - **Big** — access, money, a migration, concurrency, files or URLs, a dependency, or a function with more than 10 callers. The boss routes ([boss-routing.md](boss-routing.md)); experts plan first (`/braintrust`); then the full review round.
 - **Text only** (the check says tiny) — Small without rules 1 to 3: no list and no test. Lint, a look at the screen, the two reviews.
 - **Tests only** (owner's yes; switch `sanad.testsOnlyLane`) — only tests change: no places list, no second look; the proof of each new or changed test, the two reviews, the suite once.
+- **go quick** (owner's plan answer) — no review: `sanad.mjs quick --words "<their words>"`; reports start NOT REVIEWED; the owner pushes.
 
 **Budget** per size (`sanad.budgetSmall`, `budgetMedium`, `budgetBig`): once used up, open items but a Blocker or a Bug go to the end list.
 
@@ -43,12 +44,12 @@ Before code: `node <gate>/sanad.mjs size --notes <notes> --files <planned files>
    Open each place it lists: another way to the same rule, role, screen, API field, export or report? Its name joins `--names`; run again.
 5. **Check lines.** `<notes>/check.md`: one line per result the change must prove. Each line starts with its source: `[T2]` (a ticket line), `[change]` (what the change itself touches, a place included), `[rule: <project rule>]` or `[design]` (my own choice: reviewers attack it). The lines are numbered C1, C2, ... in order; write no number. They are the task's `Done means`. Nothing else becomes a check line.
 6. **Second look (rule 1).** `node <gate>/siblings.mjs --brief --notes <notes> --repo <repo>`, then launch its `LAUNCH` line: a second AI names each place with the same rule or defect the list misses. Save it as `<notes>/siblings-report.md`, then: `siblings.mjs --record <notes>/siblings-report.md --notes <notes>`. Each `S<n>` line gets `→ P<n>` (add its name to the places search, then close that place too) or `→ none: <reason>`. Its `OUTSIDE PR` lines wait for the end list. Its `J<n>` lines are hints, never a design pick: `→ reuse` or `→ not: <why>`.
-7. **Close every place.** In `places.md` each place ends with `→ C<n>` or `→ none: <why this place needs no change and no test>`. A place that holds two rules gets a check line for each: `→ C2, C3`. Many places at once: `node <gate>/places.mjs --close <notes>/places.md --set "file:<path>=none: <reason>"` (or `P3,P7=C1`, `name:<name>=…`, `fn:<function>=…`), never a hand-made script; read the list it prints, and give a place you did not open its own outcome.
+7. **Close every place.** In `places.md` each place ends with `→ C<n>` or `→ none: <why this place needs no change and no test>`. A place that holds two rules gets a check line for each: `→ C2, C3`. Many places at once: `node <gate>/places.mjs --close <notes>/places.md --set "file:<path>=none: <reason>"`, never a hand-made script; read the list it prints, and give a place you did not open its own outcome.
 8. **Size line.** `▸ size: small | medium | big — <reason> · places: <n>`. Then the plan, with the PR plan and any design choice in it: the one stop before code. Wait for the user's go.
 
 ## Step 1.5 — Check the facts
 
-A fact the change depends on that lives outside the changed code (another system, real data, configuration) is proven with a dated sample from the target environment, the normal case and the empty case. A fact that cannot be proven now is an open assumption, named to the user. A new or stricter rule on a field that already has rows: count the rows that break it; those rows become test data.
+A fact outside the changed code (another system, real data, configuration) is proven with a dated sample from the target environment: the normal case and the empty case. A fact that cannot be proven now is an open assumption, named to the user. A new or stricter rule on a field that already has rows: count the rows that break it; those rows become test data.
 
 Exit: `▸ checked: <n> facts confirmed, <m> not sure yet`.
 
@@ -66,14 +67,14 @@ After the go, a choice with my pick that can be undone is no question: `DECIDED:
 
 DB writes, migrations, transactions, workers or exports → [backend-scaling.md](backend-scaling.md) first.
 
-1. **Tests.** A `sonnet-worker` writes them beside the fix, from the ticket and check lines and the planned breaks, never from the fix's code; I own its diff. One test per check line, tagged `[Cn]` in its title, with the ticket line it proves quoted in a comment above it. A test goes through the public entry point. Its input is valid except for the rule under test, so that rule is the only reason for the result; a test of the first error also has a second error. A data write runs on the real database provider. A stricter rule on an old field gets the two `OLD DATA` tests of [review-checklist.md](review-checklist.md). Every wait in a test has its own bound.
+1. **Tests.** A `sonnet-worker` writes them beside the fix, from the ticket and check lines and the planned breaks, never from the fix's code; I own its diff. One test per check line, tagged `[Cn]` in its title, with the ticket line it proves quoted in a comment above it. A test goes through the public entry point. Its input breaks only the rule under test; a test of the first error also has a second error. A data write runs on the real database provider. A stricter rule on an old field gets the two `OLD DATA` tests of [review-checklist.md](review-checklist.md). Every wait in a test has its own bound.
 2. **Fix.** The change that fixes the rule in every place that shares it: the list's places and any other place with that rule or data. Finish every edit before the proof: a later edit voids it.
 3. **Cheap checks first.** Commit, then `node <gate>/pre-review.mjs --before-proof` with Step 3.5 item 1's options. Fix and commit until it passes: one proof per round, after it.
-4. **Breaks.** `<notes>/breaks.json` comes from the tool, never typed: `node <gate>/breaks.mjs add --breaks <notes>/breaks.json --repo <repo> --file <f> --line <n> (--put <text> | --put-file <file>) --must-fail <words>` reads the text to break from the file (`seed` first: an entry per new test). One break per rule; `mustFail` names only that rule's tests.
+4. **Breaks** (Big; Medium with a risk signal). `<notes>/breaks.json` comes from the tool, never typed: `node <gate>/breaks.mjs add --breaks <notes>/breaks.json --repo <repo> --file <f> --line <n> (--put <text> | --put-file <file>) --must-fail <words>` reads the text to break from the file (`seed` first: an entry per new test). One break per rule; `mustFail` names only that rule's tests.
 5. **Proof (rule 3).**
    `node <gate>/red-proof.mjs --repo <repo> --old <base> --files <fix files> --breaks <notes>/breaks.json --then-green --log <notes>/proof.log -- <test command for the changed test files>`
-   The server proof and the page proof may start together. Never show a red run by hand.
-6. **Suite (rule 4).** While fixing, run only the touched test files. A slower suite runs once, on the final tree, with no edit while it runs. Checks run through the evidence helper (`/gate`), never straight over ssh, its last line shown.
+   No break plan: no `--breaks`, add `--strict-tests` (one run). The server and page proofs may start together. Never show a red run by hand.
+6. **Suite (rule 4).** While fixing, run only the touched test files. A slower suite runs once, on the final tree, with no edit while it runs. Checks run through the evidence helper (`/gate`), never straight over ssh.
 7. **Browser check (rule 6).** `bash ~/.claude/scripts/remote/remote-web.sh start`, quote its `READY` line; the rest: Browser check in [loop-rare-cases.md](loop-rare-cases.md).
 
 Exit: `▸ built: <n> files changed, <n> tests pass, checks clean`.
@@ -91,7 +92,7 @@ Exit: `▸ built: <n> files changed, <n> tests pass, checks clean`.
    `NOTE <n>: refuted — <the note check's evidence>` (never a Blocker or a Question)
    There is no other answer. Before fixing, a note's fenced test runs on the reviewed code, and the note check ([loop-rare-cases.md](loop-rare-cases.md)) tries to disprove the rest; only a note it refuted may take the third line, and the ship brief lists those. A note fixable inside the ticket is fixed, never asked; a related bug too, on every sibling path.
 5. **End list.** What needs the user's words (a known limit, a separate PR, an `OUTSIDE PR` line) is asked once, at the end, in one list (`notes.mjs ask`), my recommended answer on each line; one reply answers it. The ship brief lists every `DECIDED` line.
-6. **Fix round.** First list the round's notes by cause, one line each, and fix each cause once: a test of the reported case and one of another input of its kind. Answer every note, commit, pass `pre-review.mjs --before-proof`. A fix's proof is partial (`--changed-since <the last reviewed commit>`); the full proof and suite run once, after the last check. The proof and a fresh reviewer (brief: `review-brief.mjs --notes <notes> --recheck`) start in the same message; it re-checks the changed lines and their callers, plus the risk reviewer for a fix on a sensitive boundary; a fix over the limit is read whole as its own diff, also once by the other engine's fresh eyes. **Stop rule:** past the stop round (3 unless the owner sets `sanad.stopRound`), every new note but a Blocker or a Bug (a ticket line not met is a Bug; a bad-data note with no real source is no Bug) waits for the end list (item 5), never asked in the middle. Past it, a fix gets the short check, no round: its lines and what they call or feed; only a Blocker or Bug it causes. The step ends when the latest report has no open note.
+6. **Fix round.** List the notes by cause and fix each cause once, with a test of the case and of another input of its kind. Answer every note, commit, pass `pre-review.mjs --before-proof`. With breaks, the fix's proof is partial (`--changed-since <the last reviewed commit>`) once a break run passed, full after the last check; without, the one-run proof again. The suite runs once, at the end (Small: CI). The proof and a fresh reviewer (brief: `review-brief.mjs --notes <notes> --recheck`) start in the same message; it re-checks the changed lines and their callers, plus the risk reviewer for a fix on a sensitive boundary; a fix over the limit is read whole as its own diff, also once by the other engine's fresh eyes. **Stop rule:** past the stop round (Small, Medium: 1; Big: 3 or `sanad.stopRound`), every new note but a Blocker or a Bug (a ticket line not met is a Bug; a bad-data note with no real source is no Bug) waits for the end list (item 5), never asked in the middle. Past it, a fix gets the short check, no round: its lines and what they call or feed; only a Blocker or Bug it causes. The step ends when the latest report has no open note.
 7. **Verdict.** One plain sentence for the user, then the line `notes.mjs verdict --review` prints, on its own line, plain, in a message with no tool call:
    `REVIEW: PASS|FAIL — bugs <found>/<fixed>, goals tested <k>/<k> ✓, untested <n>, open: <none|list>`
    PASS needs `open: none`. The only allowed open item is the user's browser check, named as pending.
@@ -102,4 +103,4 @@ Run `/gate` (`notes.mjs verdict --gate` needs `--tests <passed>/<run> --build --
 
 ## Step 5 — Ask to ship
 
-Run `node <gate>/sanad.mjs ready`, `sanad.mjs pr-body` and `node <gate>/check-pr-body.mjs <PR body file>`, then give the ship brief per `/ship`, with the timer report under it, and the one push command for the user. Wait for the explicit yes; a yes to the task was never a yes to the push. After the push: `sanad.mjs owed`, `pr-watch.mjs` in the background, `review-score.mjs --log`, and the task's line in `memory/task-metrics.md`: minutes, and bugs found after the push.
+Run `node <gate>/sanad.mjs ready`, `sanad.mjs pr-body` and `node <gate>/check-pr-body.mjs <PR body file>`, then give the ship brief per `/ship`, and the one push command for the user. Wait for the explicit yes; a yes to the task was never a yes to the push. After the push: the lines `sanad.mjs next` prints, and the task's line in `memory/task-metrics.md`.
