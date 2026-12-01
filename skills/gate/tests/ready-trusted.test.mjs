@@ -836,3 +836,30 @@ test('[R1.5] the owner\'s go-quick words are shown whole, however long', async (
   const v = gateLine([], { goals: 1, tests: '1/1', evidence: { build: 'pass', attack: 'pass', security: 'pass', ran: 'pass' }, trusted: { tests: { ok: true, command: 'x' }, lines: ok, review: { ok: true, quick: long }, proof: ok } });
   assert.ok(v.line.includes(long), v.line);
 });
+
+// 2026-11-30 (owner, light path C, task 2): a timeout the evidence tool retired (it failed once, in a test file the change
+// does not touch, and passed when run again alone) is named in the final report's suite line.
+test('pr-body: a suite receipt with a timeout the tool retired names it in the suite line', async () => {
+  const fx = fixture();
+  await task(fx);
+  allTrusted(fx);
+  const retired = { files: ['src/utils/slow.test.ts'], firstExitCode: 1, rerunRunId: 'r2', rerunStdout: '', at: '2026-11-28T10:00:30Z' };
+  const run = evidenceRun(fx);
+  run.output = run.output.replace('"nativeExitCode":0', '"nativeExitCode":0,"retired":' + JSON.stringify(retired));
+  fx.trust.runs = [startRun(fx), run, fullRun(fx)];
+  assert.match((await cmd(fx, 'pr-body')).out, /^- Suite: passed on this tree \(retired by the tool: src\/utils\/slow\.test\.ts timed out in the full run and passed when run again alone\)$/m);
+});
+
+// Review (2026-11-30): a timeout the tool retired in a focused check of this tree is named too, beside a plain suite pass.
+test('pr-body: a focused check\'s retired timeout on this tree is named in the suite line', async () => {
+  const fx = fixture();
+  await task(fx);
+  allTrusted(fx);
+  const focused = evidenceRun(fx, ['run', 'focused']);
+  focused.id = 'e2';
+  focused.output = focused.output.replace(RUN_ID, '1f8b5c9e-1d2a-4b3c-8d4e-5f6a7b8c9d0e')
+    .replace('"nativeExitCode":0', '"nativeExitCode":0,"retired":' + JSON.stringify({ files: ['src/a/slow.test.ts'], firstExitCode: 1, rerunRunId: 'r9' }));
+  fx.trust.runs = [startRun(fx), focused, evidenceRun(fx), fullRun(fx)];
+  fx.notesList.passing = [...passingFor(fx), ...passingFor(fx)];
+  assert.match((await cmd(fx, 'pr-body')).out, /^- Suite: passed on this tree \(retired by the tool: src\/a\/slow\.test\.ts timed out in the full run and passed when run again alone\)$/m);
+});

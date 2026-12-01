@@ -20,8 +20,10 @@ const scripts = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 's
 const script = path.join(scripts, 'note-check.mjs');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'note-check-'));
 process.env.SANAD_STATE_DIR = path.join(root, 'state');
+// The session logs this file's runs may look at: an empty folder of its own, never the machine's real ones.
+if (!process.env.SANAD_PROJECTS_DIR) process.env.SANAD_PROJECTS_DIR = path.join(root, 'projects');
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
-const run = (args, file = script) => spawnSync(process.execPath, [file, ...args], { encoding: 'utf8', windowsHide: true });
+const run =(args, file = script) => spawnSync(process.execPath, [file, ...args], { encoding: 'utf8', windowsHide: true });
 const slash = (p) => p.replace(/\\/g, '/');
 // A folder's real name: on CI the temp folder is RUNNER~1 to Node (2026-11-13).
 const real = (p) => fs.realpathSync.native(p).toLowerCase();
@@ -473,7 +475,8 @@ test('the brief id follows the notes and the repo; a brief changed after it was 
   assert.equal(run(['--record', f.report, '--notes', f.notes]).status, 0);
 });
 
-test('--brief starts a new check: the last answer and list are removed, and the old brief too when no note is left', () => {
+// 2026-11-30 (light path C, test 6 problem 10): the last check's files are moved aside into note-check-last/, kept to read.
+test('--brief starts a new check: the last answer and list are moved aside, and the old brief too when no note is left', () => {
   const answer = 'REFUTED K1 — src/save.ts:9 returns early when the list is empty\n';
   const f = briefed(answer);
   let r = run(['--record', f.report, '--notes', f.notes]);
@@ -483,12 +486,16 @@ test('--brief starts a new check: the last answer and list are removed, and the 
   // A new brief: the answer and the list of the last check are gone, and the output names them.
   r = run(['--brief', '--notes', f.notes, '--reports', f.reports]);
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.equal(fs.existsSync(f.report), false, 'the last answer is removed');
-  assert.equal(fs.existsSync(f.list), false, 'the last list is removed');
+  assert.equal(fs.existsSync(f.report), false, 'the last answer is out of the brief\'s names');
+  assert.equal(fs.existsSync(f.list), false, 'the last list is out of the brief\'s names');
   assert.equal(fs.existsSync(f.brief), true);
-  assert.deepEqual(starting(r.stdout, 'REMOVED: '), ["REMOVED: note-check-report.md, note-check.md (the last check's files: a new --brief starts a new check)"]);
+  const last = path.join(f.notes, 'note-check-last');
+  assert.equal(fs.readFileSync(path.join(last, 'note-check-report.md'), 'utf8').includes(answer.trim()), true, 'the last answer is kept to read');
+  assert.equal(fs.existsSync(path.join(last, 'note-check.md')), true, 'the last list is kept to read');
+  const aside = (files) => `MOVED ASIDE: ${files} into ${last.replace(/\\/g, '/')} (the last check's files, kept to read: a new --brief starts a new check)`;
+  assert.deepEqual(starting(r.stdout, 'MOVED ASIDE: '), [aside('note-check-report.md, note-check.md')]);
   r = run(['--brief', '--notes', f.notes, '--reports', f.reports]);
-  assert.deepEqual(starting(r.stdout, 'REMOVED: '), [], 'nothing to remove, no line');
+  assert.deepEqual(starting(r.stdout, 'MOVED ASIDE: '), [], 'nothing to move, no line');
 
   // The next round's report holds no note: no brief stays for the old answer to be recorded against.
   fs.writeFileSync(f.report, `BRIEF ${idOf(f.brief)}\n` + answer);
@@ -497,11 +504,8 @@ test('--brief starts a new check: the last answer and list are removed, and the 
   fs.writeFileSync(clean, 'RECOMMEND: PASS\n\nNo Blocker or Bug found.\n');
   r = run(['--brief', '--notes', f.notes, '--reports', clean]);
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  for (const file of [f.brief, f.report, f.list]) assert.equal(fs.existsSync(file), false, 'removed: ' + path.basename(file));
-  assert.deepEqual(r.stdout.split(/\r?\n/).filter(Boolean), [
-    'NOTE CHECK: no note to check',
-    "REMOVED: note-check-report.md, note-check.md, note-check-brief.md (the last check's files: a new --brief starts a new check)",
-  ]);
+  for (const file of [f.brief, f.report, f.list]) assert.equal(fs.existsSync(file), false, 'moved aside: ' + path.basename(file));
+  assert.deepEqual(r.stdout.split(/\r?\n/).filter(Boolean), ['NOTE CHECK: no note to check', aside('note-check-report.md, note-check.md, note-check-brief.md')]);
   fs.writeFileSync(f.report, `BRIEF ${f.id}\n` + answer);
   refused(run(['--record', f.report, '--notes', f.notes]), /run --brief first/);
   assert.equal(fs.existsSync(f.list), false, 'the old verdicts are not written again');

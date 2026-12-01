@@ -219,13 +219,23 @@ function add(list, entry) {
   if (list.some(b => namesTest(b, entry.name) && b.file === entry.file && b.find === entry.find && b.put === entry.put)) {
     throw new Error(`Break already exists: ${JSON.stringify(entry.name)}`);
   }
-  const slot = list.findIndex(b => namesTest(b, entry.name) && b.file === '' && b.find === '' && b.put === '');
-  if (slot < 0) {
-    list.push(entry);
-    return [entry];
+  const empty = (b) => b && b.file === '' && b.find === '' && b.put === '' && namesTest(b, b.name);
+  const slot = list.findIndex(b => namesTest(b, entry.name) && empty(b));
+  if (slot >= 0) {
+    list[slot] = { ...list[slot], ...entry };
+    return [list[slot]];
   }
-  list[slot] = { ...list[slot], ...entry };
-  return [list[slot]];
+  // 2026-11-30 (light path C, test 6 problem 11): --must-fail takes words of a title, and a seeded empty entry was
+  // filled only by its whole title, so 9 empty entries stayed beside the new ones and were removed by hand. The new
+  // break takes the place of the ONE seeded empty entry whose title holds its words (as red-proof matches a part: case
+  // aside), and the CLI names it. Review (2026-11-30): when several seeded titles hold the words, each test may need its
+  // own break, so none is filled: the break is added, and the CLI names the entries it left.
+  const words = String(entry.name).toLowerCase();
+  const covered = list.map((b, i) => (empty(b) && String(b.name).toLowerCase().includes(words) ? i : -1)).filter((i) => i >= 0);
+  if (covered.length !== 1) { list.push(entry); return [entry, [], covered.map((i) => list[i].name)]; }
+  const filled = [list[covered[0]].name];
+  list[covered[0]] = entry;
+  return [entry, filled, []];
 }
 
 // The breaks of one test title, with their place in the list; `nth` (1-based) picks one when there are several.
@@ -278,8 +288,10 @@ function main(args) {
   const nth = opts.has('--nth') ? Number(opts.get('--nth')) : 0;
   if (command === 'add') {
     const entry = addEntry(repo, output, opts);
-    const [written] = updateList(output, list => add(list, entry));
+    const [written, filled, left] = updateList(output, list => add(list, entry));
     console.log(JSON.stringify(written));
+    if (filled && filled.length) console.log(`Filled the seeded empty entry: ${JSON.stringify(filled[0])}`);
+    if (left && left.length) console.log(`Not filled: ${left.length} seeded empty entries hold these words (${left.map((n) => JSON.stringify(n)).join(', ')}); give each its own break with its whole title, or remove the ones this break covers: breaks.mjs remove --name "<title>"`);
   } else if (command === 'replace') {
     const entry = addEntry(repo, output, opts);
     const [written] = updateList(output, list => replace(list, entry, nth));

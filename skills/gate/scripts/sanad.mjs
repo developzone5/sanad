@@ -234,6 +234,16 @@ export function proofStartedEarly(logs, tree, sides = 1) {
   }
   return early > 0 && early >= Math.max(1, sides);
 }
+// 2026-11-30 (light path C review, test 6 problem 5): with two sides, each side needs its own early log: the log named
+// after it, or a log of any name (proof*.log) whose first line names that side's test folder (`cwd <dir>`, red-proof.mjs),
+// when no other side has the same folder. One side's logs never stand for the other side.
+const LOG_CWD = /^RED-PROOF-LOG: tree [0-9a-f]{40,64}(?: dirty)? at \S+ cwd (.+)$/m;
+const sameDir = (a, b) => Boolean(a && b) && path.resolve(String(a)).replace(/\\/g, '/').toLowerCase() === path.resolve(String(b)).replace(/\\/g, '/').toLowerCase();
+export function sidesStartedEarly(sides, named, others, tree) {
+  if (!tree || !sides.length) return false;
+  return sides.every((s, i) => proofStartedEarly([named[i]], tree, 1) || (Boolean(s.cwd) && sides.filter((x) => sameDir(x.cwd, s.cwd)).length === 1
+    && others.some((l) => sameDir((LOG_CWD.exec(readText(l)) || [])[1], s.cwd) && proofStartedEarly([l], tree, 1))));
+}
 
 export function refusedJobs(text) {
   try {
@@ -416,8 +426,16 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
   const blocking = Object.entries(record?.entries || {}).filter(([k, e]) => e && !(e.ok === true && e.code && e.code === today) && !old.get(k)?.released);
   const proofDone = current.length > 0 && Boolean(today) && !blocking.length && !missingSides.length;
   const oldBlocking = blocking.map(([k, e]) => ({ command: Array.isArray(e.command) ? e.command.join(' ') : '', why: old.get(k)?.why || (old.get(k)?.files || []).filter((x) => !x.released).map((x) => `${x.file}: ${x.why}`).join('; ') || 'not proved on today\'s code' }));
-  const logs = (sides.length ? sides : [{ name: 'tests' }]).map((s) => at(`proof-${s.name}.log`));
-  const progress = logs.map((l) => readJson(l + '.progress.json')).filter(Boolean);
+  const named = (sides.length ? sides : [{ name: 'tests' }]).map((s) => at(`proof-${s.name}.log`));
+  const progress = named.map((l) => readJson(l + '.progress.json')).filter(Boolean);
+  // 2026-11-30 (light path C, test 6 problem 5): a proved run saved as proof-tests.log did not count for the side
+  // "page", and the full proof ran again. With one side, every proof*.log of the notes folder counts by its own first
+  // line (the tree it names). With two sides each side by its own name, or by the test folder its first line names
+  // (sidesStartedEarly, review 2026-11-30).
+  let others = [];
+  if (dir) { try { others = fs.readdirSync(dir).filter((n) => /^proof.*\.log$/i.test(n)).sort().map((n) => at(n)).filter((l) => !named.includes(l)); } catch { others = []; } }
+  const logs = [...named, ...others];
+  const earlyProof = (tree) => (sides.length > 1 ? sidesStartedEarly(sides, named, others, tree) : proofStartedEarly(logs, tree, 1));
 
   // Review (2026-11-25): a size typed into size.txt below the size the size check saved (size.json) is no size: the larger
   // one is used, so a hand-typed `small` never sends a `big` task's suite to CI. Sizing down goes through `sanad.mjs size --down`.
@@ -504,7 +522,7 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
     pins, lastPin, pinAtHead, round: pins.filter((p) => p && !p.short).length, reviewReported: pinAtHead && reviewReported(lastPin, read.reviews, reports, reportFiles), reviewSeats: reviewProgress(lastPin, read.reviews, reports, reportFiles),
     // 2026-11-20 (timed task): every proof log of the folder (proof*.log), so the review step names them all.
     proofLogs: dir ? (() => { try { return fs.readdirSync(dir).filter((n) => /^proof.*\.log$/i.test(n)).sort().map((n) => at(n)); } catch { return []; } })() : [],
-    proof: { done: proofDone, withBreaks: current.some((e) => Number(e.breaks) > 0), breaksEver: ents.some((e) => e.ok === true && Number(e.breaks) > 0), missingSides, entries: ents.length, oldBlocking: current.length ? oldBlocking : [], breaks: current.reduce((s, e) => s + (Number(e.breaks) || 0), 0), early: clean && proofStartedEarly(logs, head[2] || '', sides.length), progress, logs },
+    proof: { done: proofDone, withBreaks: current.some((e) => Number(e.breaks) > 0), breaksEver: ents.some((e) => e.ok === true && Number(e.breaks) > 0), missingSides, entries: ents.length, oldBlocking: current.length ? oldBlocking : [], breaks: current.reduce((s, e) => s + (Number(e.breaks) || 0), 0), early: clean && earlyProof(head[2] || ''), progress, logs },
     // beforeProof (2026-11-23): the last whole `pre-review --before-proof` run passed on the work tree as it is now.
     checks: { code: undefined, all: undefined, beforeProof: !foreign && ahead > 0 && dir ? beforeProofPassed(top, undefined, notesInputs(BEFORE_PROOF_FILES.map((n) => at(n))), base) : false },
     // run: the exact evidence command of the suite, for the printed steps (2026-11-29, task 4 item 23).
@@ -603,7 +621,10 @@ export async function trustedFacts(f) {
   const shapes = shapeLine(found.filter((x) => x.toolFile !== 'evidence.mjs' || (receipt && x.runId === receipt.runId)));
   // Review (task 1 PR, hole 2): a projects folder named by SANAD_PROJECTS_DIR is a session log the caller chose.
   const override = !Array.isArray(inj.runs) && process.env.SANAD_PROJECTS_DIR ? 'SANAD_PROJECTS_DIR is set, so the session log is one the caller chose: run ready without it' : '';
-  f.trustedFacts = { size, live, riskSignals: liveRisk, focused, seats, review, round, startSeen, since, receipt, full, fullFits, fullSeen, shapes, override };
+  // 2026-11-30 (light path C review): every passing receipt of this tree with a timeout the tool retired, a focused check's
+  // too, so the PR text names each retired test, not only one in the suite's own receipt.
+  const retired = tree ? seenReceipts(runs, f.session?.passing).filter((r) => r.retired && r.source && r.source.treeAfter === tree) : [];
+  f.trustedFacts = { size, live, riskSignals: liveRisk, focused, seats, review, round, startSeen, since, receipt, full, fullFits, fullSeen, shapes, override, retired };
   return f.trustedFacts;
 }
 
@@ -690,12 +711,37 @@ export async function owedItems(f) {
   return { decision, items: open };
 }
 
+// 2026-11-30 (light path C, test 6 problem 13): `ready` asks for <notes>/pr-body.md, and `pr-body` only printed the block.
+// It now writes that file: a missing file gets a start (one line to fill in your words, then the block; `ready` names
+// the line until it is filled); a file with a block gets the block of now in its place, every other line kept; a file
+// with your text and no block is left alone, and the line says to paste the block. Returns the line to print.
+export function writePrBody(file, block) {
+  const text = readText(file);
+  const shown = file.replace(/\\/g, '/');
+  if (!text) {
+    fs.writeFileSync(file, ['## What changed and why', '', '<what changed and why, in plain words>', '', '## How it was checked', '', ...block, ''].join('\n'));
+    return `PR TEXT: wrote ${shown} — fill the line in <…> with your words; the evidence block is in it`;
+  }
+  const rows = text.split(/\r?\n/);
+  const from = rows.findIndex((l) => /^<!-- sanad-evidence tree=[0-9a-f]* -->$/.test(l.trimEnd()));
+  const to = from < 0 ? -1 : rows.findIndex((l, i) => i > from && l.trimEnd() === EVIDENCE_CLOSE);
+  if (from < 0 || to < 0) return `PR TEXT: ${shown} has your text and no evidence block: paste the block above into it`;
+  fs.writeFileSync(file, [...rows.slice(0, from), ...block, ...rows.slice(to + 1)].join(text.includes('\r\n') ? '\r\n' : '\n'));
+  return `PR TEXT: the evidence block in ${shown} is now the block above; your other lines are kept`;
+}
+
 /** The evidence block of the PR text: every line from a record, between two lines that name the tree. */
 // The suite line of the evidence block (review, task 1 PR): only what the trusted reading shows (trustedFacts, which
 // ready and pr-body read first); a receipt file in the notes folder alone never makes it "passed".
 function suiteText(f) {
   const t = f.trustedFacts;
-  if (t && !t.override && t.receipt) return 'passed on this tree';
+  if (t && !t.override && t.receipt) {
+    // 2026-11-30 (light path C, task 2): a timeout the tool retired (evidence.mjs retireTimeouts) is named in the report.
+    // Review (2026-11-30): a focused check's retired timeout on this tree is named too (t.retired: every such receipt seen).
+    const all = [t.receipt, ...(Array.isArray(t.retired) ? t.retired : [])].map((x) => x && x.retired).filter(Boolean);
+    const files = [...new Set(all.flatMap((r) => (Array.isArray(r.files) ? r.files : [])).filter((x) => typeof x === 'string' && x))].join(', ');
+    return files ? `passed on this tree (retired by the tool: ${files} timed out in the full run and passed when run again alone)` : 'passed on this tree';
+  }
   if (t && !t.override && CI_SIZES.includes(t.size)) return `left to CI: ${f.suite.ciJob || SMALL_CI}`;
   return 'NOT RUN on this tree';
 }
@@ -942,6 +988,7 @@ export async function main(argv, print = (line) => process.stdout.write(line + '
     if (o.out) fs.writeFileSync(path.resolve(o.out), block.join('\n') + '\n');
     for (const l of block) print(l);
     if (o.cmd === 'pr-body') print(`(${timeLine(f)})`);
+    if (o.cmd === 'pr-body' && !o.out && f.notesDir) print(writePrBody(path.join(f.notesDir, 'pr-body.md'), block));
     if (o.cmd === 'pr-body' && f.notesDir) { const t = timerReport(f.notesDir).split('\n').pop(); if (t && !/no marks/.test(t)) print(`(timer, for the task-metrics line: ${t.trim()})`); }
     return 0;
   } catch (error) {

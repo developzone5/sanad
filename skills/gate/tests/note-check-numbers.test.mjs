@@ -442,3 +442,42 @@ test('transcriptCandidates: the session the host names is the only candidate, no
     for (const [k, v] of [['SANAD_PROJECTS_DIR', old.p], ['CLAUDE_CODE_SESSION_ID', old.s]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   }
 });
+
+// 2026-11-30 (light path C, test 6 problem 10): the session that ran the task was opened in another folder than the repo,
+// so --repo found no log of these notes and the brief used K numbers, then ran again. A log of any project folder that
+// names this notes folder (and holds every note of the reports) gives the guards' NOTE numbers.
+test('--repo: a session log in another project folder that names the notes folder gives the NOTE numbers', () => {
+  const f = fixture();
+  const projects = path.join(root, 'projects-by-notes');
+  const other = path.join(projects, 'C--somewhere-else');
+  fs.mkdirSync(other, { recursive: true });
+  const log = path.join(other, 'session.jsonl');
+  fs.writeFileSync(log, fs.readFileSync(f.transcript, 'utf8') + JSON.stringify(say(`the notes are in ${slash(f.notes)}`, 90)) + '\n');
+  const r = run(['--brief', '--notes', f.notes, '--reports', f.report, '--repo', f.repo], { SANAD_PROJECTS_DIR: projects });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(kLines(f.brief).map((l) => l.split(' · ').slice(0, 2).join(' · ')), ['NOTE 2 · Gap', 'NOTE 3 · Blocker']);
+  // A log that does not name the notes folder is not looked at by this path: K numbers, as before.
+  const g = fixture();
+  const elsewhere = path.join(root, 'projects-not-named', 'C--x');
+  fs.mkdirSync(elsewhere, { recursive: true });
+  fs.copyFileSync(g.transcript, path.join(elsewhere, 'session.jsonl'));
+  const k = run(['--brief', '--notes', g.notes, '--reports', g.report, '--repo', g.repo], { SANAD_PROJECTS_DIR: path.join(root, 'projects-not-named') });
+  assert.equal(k.status, 0, k.stdout + k.stderr);
+  assert.ok(kLines(g.brief).every((l) => l.startsWith('K')), kLines(g.brief).join('\n'));
+});
+
+// Review (2026-11-30): a log of an earlier session where these notes were all closed is not taken by the notes path.
+test('--repo: a log that names the notes folder but holds these notes closed gives the K numbers, not "nothing to check"', () => {
+  const f = fixture();
+  const projects = path.join(root, 'projects-closed');
+  const other = path.join(projects, 'C--earlier');
+  fs.mkdirSync(other, { recursive: true });
+  // The notes all closed there: the reviewer run with the report, then the user's words on each note.
+  const closedLog = lines([...reviewerRun('revc', REPORT_1, 1), userSays('leave the empty list as it is, it never happens; leave the two-role test out too', 5),
+    say('NOTE 1: user — "leave the empty list as it is"', 6), say('NOTE 2: user — "leave the two-role test out too"', 7)]) + JSON.stringify(say(`the notes are in ${slash(f.notes)}`, 9)) + '\n';
+  fs.writeFileSync(path.join(other, 'session.jsonl'), closedLog);
+  const r = run(['--brief', '--notes', f.notes, '--reports', f.report, '--repo', f.repo], { SANAD_PROJECTS_DIR: projects });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.doesNotMatch(r.stdout, /no note to check/);
+  assert.ok(kLines(f.brief).every((l) => l.startsWith('K')), kLines(f.brief).join('\n'));
+});
