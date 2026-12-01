@@ -43,7 +43,8 @@ test('every ticket line needs a Check line, and every Check line names its sourc
   const brief = buildBrief({ repo: 'C:/r', branch: 'b', base: 'origin/staging', mergeBase: 'a'.repeat(40), ticket: 't', ticketLines, checks: good, outside: { other: [], touched: [] }, facts: { stack: '', size: '', callers: '' } });
   assert.match(brief, /## Ticket lines — every one has a Check line\n\n- T1\. create a homework/);
   assert.match(brief, /- C1\. \[T1, T2\] Once after Save/);
-  assert.match(brief, /`EXTRA TEST:` line/);
+  assert.match(brief, /`EXTRA TEST \| <file:line> \| <the case> \| <why it matters>`/);
+  assert.match(brief, /an `EXTRA TEST` note \(the case and why it matters\): the user decides it/);
   assert.match(brief, /## Problems outside the ticket — known, do not report again/);
 });
 
@@ -640,10 +641,10 @@ test('a missing test for a rule this change adds, widens or newly exposes is a G
   for (const [name, brief] of [['framed', buildBrief(args)], ['fresh', buildFreshBrief(args)]]) {
     const rules = brief.split('## Rules')[1].split(/\r?\n/).filter(l => l.startsWith('- '));
     assert.equal(rules.length, 5, name + ': still five rules, the sentence joins the test rule');
-    const rule = rules.find(l => l.includes('`EXTRA TEST:` line')) || '';
+    const rule = rules.find(l => l.includes('`EXTRA TEST` note')) || '';
     assert.match(rule, /^- A test weakness on a Check line is reported as a concrete break/, name);
-    assert.match(rule, /a missing test for a correctness or security rule that this change adds, widens or newly exposes \(access, tenant, a concurrent or repeated request, a rollback, a failure path\) is a `Gap` finding, whatever the ticket says/, name);
-    assert.match(rule, /`EXTRA TEST:` is for every other case\.$/, name);
+    assert.match(rule, /a missing test for a correctness or security rule that this change adds, widens or newly exposes \(access, tenant, a concurrent or repeated request, a rollback, a failure path\) is a `Gap` note, whatever the ticket says/, name);
+    assert.match(rule, /`EXTRA TEST` is for every other case\.$/, name);
   }
 });
 

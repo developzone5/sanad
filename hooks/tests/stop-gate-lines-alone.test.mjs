@@ -117,7 +117,7 @@ test('hole 2: a text with a question in it is never sent on', () => {
     assert.doesNotMatch(stop(last).text, /SG-GO-ON/, last);
   }
   // A note answer may quote the owner's own question: it is still a line sent alone.
-  const report = 'RECOMMEND: FAIL\n\n- Gap — Upload.cs:9 — the error text is not translated';
+  const report = 'RECOMMEND: FAIL\n\nNOTES:\nGap | Upload.cs:9 | the error text | is not translated\nEND NOTES';
   const entries = [user('go'), ...reviewerRun('rq0', report), user('can we leave the translation for later?')];
   const r = stop('NOTE 1: user — "can we leave the translation for later?"\nREVIEW: PASS', { entries });
   assert.equal(r.decision, 'block', r.text);
@@ -127,9 +127,9 @@ test('hole 2: a text with a question in it is never sent on', () => {
 test('hole 3: a text that asks the owner, or a stop while a note waits for the owner, is never sent on', () => {
   assert.doesNotMatch(stop('You decide whether note 3 stays.\nREVIEW: FAIL').text, /SG-GO-ON/);
   // A reviewer Question is open: only the owner's words close it, so the builder waits for the owner.
-  const asked = [user('go'), ...reviewerRun('rq1', 'RECOMMEND: FAIL\n\nQuestion — keep the old label or drop it?')];
+  const asked = [user('go'), ...reviewerRun('rq1', 'RECOMMEND: PASS\n\nNOTES:\nQuestion | T1 | the old label | keep it or drop it?\nEND NOTES')];
   assert.doesNotMatch(stop('REVIEW: FAIL', { entries: asked }).text, /SG-GO-ON/);
-  const asks = [user('go'), ...reviewerRun('rq2', 'RECOMMEND: FAIL\n\nGap — a.ts:3 — the old label stays (your call)')];
+  const asks = [user('go'), ...reviewerRun('rq2', 'RECOMMEND: FAIL\n\nNOTES:\nGap | a.ts:3 | the old label | stays (your call)\nEND NOTES')];
   assert.doesNotMatch(stop('GATE: FAIL', { entries: asks }).text, /SG-GO-ON/);
 });
 

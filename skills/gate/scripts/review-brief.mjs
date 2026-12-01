@@ -322,17 +322,20 @@ export function chooseSize(facts, routed) {
   return { size, note: asked && measured && asked !== measured ? `size: routed ${asked}, measured ${measured} → using ${size}` : '' };
 }
 
-// The sentence on the checklist line (2026-11-17, review score): a finding that names its line in brackets after
-// the kind can be counted by kind across tasks (hooks/lib/transcript-scan.js noteClass, review-score.mjs).
-// 2026-11-19: the finding line's shape stands once, here; the review brief and the re-check brief both use it.
-export const FINDING_SHAPE = '`Blocker|Bug|Gap|Question — file:line — <input> → <wrong result> — <one-line fix>`';
-// 2026-11-28 (owner, batch c task 1, text part; first reviewer run: 36 notes started with a status emoji and went
-// unread): the grade word comes first, and the owner's chat rules are not this report's rules.
-export const GRADE_FIRST = 'each line starts with its grade word, with no status emoji, number, bullet or bold before it (the owner\'s chat rules do not apply to this report)';
+// 2026-11-30 (owner, light path B task 1): a note has one shape. Only the NOTES block is read
+// (hooks/lib/transcript-scan.js noteBlock); a report without it goes back to its reviewer once. The block stands once,
+// here; the review brief and the re-check brief both use it. A checklist name in brackets after the grade lets a note
+// be counted by kind across tasks (review-score.mjs).
+export const NOTE_BLOCK = 'Write every note in one block, one note per line: the line `NOTES:`, then each note as `<grade> | <file:line> | <the exact input> | <the wrong result>`, then the line `END NOTES`; with no note, the one line `NOTES: none`. The grade is Blocker, Bug, Gap, Question or EXTRA TEST; when a note falls under a line of the review checklist, its name goes in round brackets after the grade, as the checklist names it (CALLERS, CLIENT STATE, DATABASE, FAILURES / LOCALES, USERS FOUND BY SEARCH, …): `Bug (CLIENT STATE) | …`. A Question: `Question | <file:line or the ticket line T<n>> | "<the quoted line that leaves it open>" | <the ask>`. An extra test: `EXTRA TEST | <file:line> | <the case> | <why it matters>`. Only this block is read: a note anywhere else is never seen, and a block line in another shape sends the report back to you. The owner\'s chat rules (plain words, status emoji) do not apply to this report';
 // 2026-11-22 (owner, PR 3 item 3): a Bug or a Blocker brings the test that shows it, fenced so the scanner never reads
 // its lines as notes or a verdict. The reviewer stays read-only; the author adds the test and runs it.
-export const TEST_IN_NOTE = 'Where a test can show a Bug or a Blocker, put that test\'s code under the note, always inside a fenced code block (```); you run no test: the author adds it and runs it on the reviewed code.';
-const ROLE = 'You are a code reviewer. Read-only: no builds, no tests, no edits. Report: `RECOMMEND: PASS|FAIL` first, then the findings, most severe first, one line each: ' + FINDING_SHAPE + '; ' + GRADE_FIRST + '; or "no findings" and what you checked. When a finding falls under a line of the review checklist, name that line in round brackets ( ) after the kind, as the checklist names it (CALLERS, CLIENT STATE, DATABASE, FAILURES / LOCALES, USERS FOUND BY SEARCH, …): `Bug (CLIENT STATE) — file:line — …`. ' + TEST_IN_NOTE + ' Then `OUTSIDE PR:` and `EXTRA TEST:` lines, if any. Last, one line `ONE JOB: yes|no`: does this PR do more than one thing? A yes is also a `Question` finding that names the jobs (user rule 2026-11-15).';
+export const TEST_IN_NOTE = 'Where a test can show a Bug or a Blocker, put that test\'s code after the `END NOTES` line, under `Test for <grade> <file:line>:`, always inside a fenced code block (```); you run no test: the author adds it and runs it on the reviewed code.';
+// 2026-11-30 (owner, light path B task 2; test 6: 28 notes on 59 changed lines): on a Small or Medium task (and a tiny
+// one) a reviewer gives its five most important notes; the rest go on one `also:` line to the owner's end list. The
+// guards read the cap from the block's own opening line (transcript-scan.js noteBlock). Big has no cap.
+export const NOTE_CAP_TEXT = 'This task is Small or Medium: open the block with `NOTES (max 5):`, not `NOTES:`, and give at most five notes: the five a user would see first, in that order. Everything else goes on one line `also: <each other finding, short, separated by ;>`, the last line before `END NOTES`; it goes to the owner\'s end list and is not answered during the task. A Blocker always gets its own line, also past five.';
+export const noteCap = (size) => (/^(?:tiny|small|medium)$/.test(String(size || '')) ? ' ' + NOTE_CAP_TEXT : '');
+const ROLE = 'You are a code reviewer. Read-only: no builds, no tests, no edits. Report: `RECOMMEND: PASS|FAIL` first, then the NOTES block, most severe first. ' + NOTE_BLOCK + '. ' + TEST_IN_NOTE + ' Then `OUTSIDE PR:` lines, if any. Last, one line `ONE JOB: yes|no`: does this PR do more than one thing? A yes is also a `Question` note that names the jobs (user rule 2026-11-15).';
 // The standing rules. A new rule replaces one of these or becomes a script check. The last two (2026-11-16, PR #784:
 // a teammate found 6 real issues after 5 reviewers passed the PR): the author's design was never attacked, and weak
 // spots passed because "the old code does it too".
@@ -341,7 +344,7 @@ const ROLE = 'You are a code reviewer. Read-only: no builds, no tests, no edits.
 // adds was only an EXTRA TEST line. It is a Gap now; EXTRA TEST is for every other case.
 const RULES = [
   '- A `Question` is only for what the ticket lines above leave open: quote the line that leaves it open. A question those lines already answer (an "Expected" line, a rule row) is not listed; check the change against that answer instead. A better design is a different `Question`: see the design rule below.',
-  '- A test weakness on a Check line is reported as a concrete break: the change to the product code (file, what changes) that the tests would let through, and the test that should then fail. A case that no Check line covers and the ticket does not name is an `EXTRA TEST:` line (one line: the case and why it matters), not a finding: the user decides it. But a missing test for a correctness or security rule that this change adds, widens or newly exposes (access, tenant, a concurrent or repeated request, a rollback, a failure path) is a `Gap` finding, whatever the ticket says; `EXTRA TEST:` is for every other case.',
+  '- A test weakness on a Check line is reported as a concrete break: the change to the product code (file, what changes) that the tests would let through, and the test that should then fail. A case that no Check line covers and the ticket does not name is an `EXTRA TEST` note (the case and why it matters): the user decides it. But a missing test for a correctness or security rule that this change adds, widens or newly exposes (access, tenant, a concurrent or repeated request, a rollback, a failure path) is a `Gap` note, whatever the ticket says; `EXTRA TEST` is for every other case.',
   '- A defect on a path the change neither touches, exposes nor makes reachable goes under `OUTSIDE PR:`. A problem outside the ticket that is already listed is not reported, unless this change alters or worsens it; then it is a finding.',
   '- Attack the design, not only the code: is this the best way to do the job, and does the repo already do the same kind of job another way (a queue table and its worker, a shared helper, an existing screen)? A better way is a `Question` finding that names it, with file:line. A `[design]` Check line is the author\'s choice, never a goal: a change that only matches it has not passed.',
   '- "The old code does it too" or "the other calls do the same" is never a pass. When the change relies on, copies or widens a weak spot (a token never cleared, an error kept as text, a missing retry), it is a `Gap` or `Bug` finding that names the weak spot; the user decides it.',
@@ -467,7 +470,7 @@ export function onLightLane(repo, base) {
 export function buildBrief({ repo, branch, base, mergeBase, ticket, ticketLines = [], checks, outside, facts, size, proof = [], changed, places = null, pin = '', copy = '', dropped = [], lightLane = false, code = [], hints = [] }) {
   const gone = new Set(dropped.map(d => d.n));
   return tidy([
-    ROLE, '', diffLine({ repo, branch, base, mergeBase, pin, copy }), '',
+    ROLE + noteCap(chooseSize(facts, size).size), '', diffLine({ repo, branch, base, mergeBase, pin, copy }), '',
     facts.stack || 'Stack: unknown', facts.size || '', callersLine(facts), '',
     ...changedBlock(changed),
     '## Ticket (verbatim)', '', ticket.trim(), '',
@@ -495,7 +498,7 @@ export function buildFreshBrief({ repo, branch, base, mergeBase, ticket, outside
   const oneReview = /^(?:tiny|small|medium)$/.test(chooseSize(facts, size).size);
   const afterSave = oneReview && facts.signals && facts.signals.afterSave ? ['- ' + TRACE.afterSave] : [];
   return tidy([
-    ROLE.replace('You are a code reviewer.', 'You are a code reviewer with fresh eyes: judge the change only against the ticket and the code.'), '',
+    ROLE.replace('You are a code reviewer.', 'You are a code reviewer with fresh eyes: judge the change only against the ticket and the code.') + noteCap(chooseSize(facts, size).size), '',
     diffLine({ repo, branch, base, mergeBase, pin, copy }), '', facts.stack || 'Stack: unknown', callersLine(facts), '',
     ...changedBlock(changed),
     '## Ticket (verbatim)', '', ticket.trim(), '',
@@ -905,11 +908,14 @@ function noteRows(notes) {
 // What the short check reads and may raise (2026-11-29, owner, task 2).
 export const SHORT_SCOPE = 'Read the fix\'s own lines and what they call or feed. Raise only a Blocker or a Bug that this fix causes, also on a line the fix did not change; a ticket line the change does not meet is a Bug. Raise no Gap, Question, EXTRA TEST or OUTSIDE PR line here, and nothing the fix did not cause: the rest of the change was reviewed in the rounds before.';
 // `bigFix` (2026-11-29): the reasons a fix within the limit is large; its own diff is read whole, never the whole change.
-export function buildRecheckBrief({ repo, branch, from, to, round, fromRound = '', files = [], callers = {}, notes = {}, decided = [], decisions = [], notesDir = '', code = [], short = null, bigFix = [] }) {
+export function buildRecheckBrief({ repo, branch, from, to, round, fromRound = '', files = [], callers = {}, notes = {}, decided = [], decisions = [], notesDir = '', code = [], short = null, bigFix = [], size = '' }) {
   const list = Array.isArray(notes.list) ? notes.list : [];
   const why = notes.failed || (list.length ? '' : 'the notes reader gave no note for this task');
+  // The task's size (task 2 cap): given, else the size saved in the notes folder; none known gives no cap.
+  let sized = size;
+  if (!sized && notesDir) { try { sized = resolveSize(notesDir) || ''; } catch { sized = ''; } }
   return tidy([
-    'You are a code reviewer on a re-check after a fix. Read-only: no builds, no tests, no edits. Report: `RECOMMEND: PASS|FAIL` first, then the findings, most severe first, one line each: ' + FINDING_SHAPE + '; ' + GRADE_FIRST + '; or "no findings" and what you checked. ' + TEST_IN_NOTE + ' Then `OUTSIDE PR:` and `EXTRA TEST:` lines, if any.', '',
+    'You are a code reviewer on a re-check after a fix. Read-only: no builds, no tests, no edits. Report: `RECOMMEND: PASS|FAIL` first, then the NOTES block, most severe first. ' + NOTE_BLOCK + '. ' + TEST_IN_NOTE + ' Then `OUTSIDE PR:` lines, if any.' + noteCap(sized), '',
     ...(short ? [
       // 2026-11-29 (owner, task 2): past the stop round the re-check reads the fix's lines and what they call or feed, and
       // raises only a Blocker or a Bug that the fix causes, also on a line the fix did not change.

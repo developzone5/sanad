@@ -87,8 +87,10 @@ const fixedAnswer = (n, note) => [
 ];
 const ownerSays = (text, n) => ({ type: 'user', message: { role: 'user', content: text }, timestamp: at(n), origin: { kind: 'human' }, userType: 'external', promptId: 'p' + n });
 
-const GAP_ONLY = 'RECOMMEND: FAIL\n\nGap — a.js:2 — no test for a value of 0 → a 0 would pass unseen — add the test';
-const WITH_BLOCKER = GAP_ONLY + '\nBlocker — a.js:1 — two saves at once → both write the value — guard the write';
+// A reviewer report in the shape the reader needs: the NOTES block, one note per line.
+const nb = (...rows) => ['RECOMMEND: FAIL', '', 'NOTES:', ...rows, 'END NOTES'].join('\n');
+const GAP_ONLY = nb('Gap | a.js:2 | no test for a value of 0 | a 0 would pass unseen — add the test');
+const WITH_BLOCKER = nb('Gap | a.js:2 | no test for a value of 0 | a 0 would pass unseen — add the test', 'Blocker | a.js:1 | two saves at once | both write the value — guard the write');
 
 test('1. a round past the limit with no exception: the brief tool refuses and writes nothing', (t) => {
   const f = fixture(t, { stop: 2, report: GAP_ONLY });
@@ -141,7 +143,7 @@ test('2b. the fix of a Blocker found in the last round, or the owner\'s words on
   // A Blocker of round 2, fixed and answered: its fix needs the re-check the push guard asks for.
   const f = fixture(t, { stop: 2, report: GAP_ONLY });
   f.reach(2);
-  f.append([...reviewerRun('r2', 'RECOMMEND: FAIL\n\nBlocker — a.js:1 — two saves at once → both write the value — guard the write', 20), ...fixedAnswer(30, 2)]);
+  f.append([...reviewerRun('r2', nb('Blocker | a.js:1 | two saves at once | both write the value — guard the write'), 20), ...fixedAnswer(30, 2)]);
   f.fix();
   const fixed = f.run('--recheck');
   console.log('CASE 2b RESULT (fixed Blocker of the last round): exit ' + fixed.status + ' · ' + (fixed.stdout.split('\n').find((l) => l.startsWith('RECHECK:')) || fixed.stderr.trim()).slice(0, 60));
@@ -158,7 +160,7 @@ test('2b. the fix of a Blocker found in the last round, or the owner\'s words on
   // it is no round.
   const h = fixture(t, { stop: 2, report: GAP_ONLY });
   h.reach(2);
-  h.append([...reviewerRun('r2', 'RECOMMEND: FAIL\n\nGap — a.js:2 — a value of 9 is not tested → 9 would pass unseen — add the test', 20), ownerSays('fix it now, before the push', 25), say('NOTE 2: user — "fix it now, before the push"', 26)]);
+  h.append([...reviewerRun('r2', nb('Gap | a.js:2 | a value of 9 is not tested | 9 would pass unseen — add the test'), 20), ownerSays('fix it now, before the push', 25), say('NOTE 2: user — "fix it now, before the push"', 26)]);
   h.fix();
   const owner = h.run('--recheck');
   console.log('CASE 2b RESULT (owner words on a last-round note): exit ' + owner.status + ' · ' + (owner.stdout.split('\n').find((l) => l.startsWith('SHORT CHECK:')) || owner.stderr.trim()).slice(0, 90));
@@ -173,7 +175,7 @@ test('2b. the fix of a Blocker found in the last round, or the owner\'s words on
 test('2c. [T2.2] the fix of a Gap found in the stop round gets the short check, not a refusal and not a round', (t) => {
   const f = fixture(t, { stop: 2, report: GAP_ONLY });
   f.reach(2);
-  f.append([...reviewerRun('r2', 'RECOMMEND: FAIL\n\nGap — a.js:2 — a value of 9 is not tested → 9 would pass unseen — add the test', 20), ...fixedAnswer(30, 2)]);
+  f.append([...reviewerRun('r2', nb('Gap | a.js:2 | a value of 9 is not tested | 9 would pass unseen — add the test'), 20), ...fixedAnswer(30, 2)]);
   f.fix();
   const r = f.run('--recheck');
   assert.equal(r.status, 0, r.stdout + r.stderr);
@@ -186,7 +188,7 @@ test('2c. [T2.2] the fix of a Gap found in the stop round gets the short check, 
 test('4. past the limit, the owner\'s words open the short check: product code reads the changed lines and callers; every Bug or Gap goes to the end list', (t) => {
   const f = fixture(t, { stop: 2, report: GAP_ONLY });
   f.reach(2);
-  f.append([...reviewerRun('r2', 'RECOMMEND: FAIL\n\nBug — a.js:2 — a value of 9 is shown as 0 → wrong total — fix the read', 20), ownerSays('fix now with a test', 25), say('NOTE 2: user — "fix now with a test"', 26)]);
+  f.append([...reviewerRun('r2', nb('Bug | a.js:2 | a value of 9 is shown as 0 | wrong total — fix the read'), 20), ownerSays('fix now with a test', 25), say('NOTE 2: user — "fix now with a test"', 26)]);
   f.fix();
   // A full round (--pin) past the limit on the owner's words is refused: the short check is the way.
   const pin = f.run('--pin');
@@ -211,7 +213,7 @@ test('4. past the limit, the owner\'s words open the short check: product code r
 test('5. past the limit, a fix of test files only gets the short check of its changed tests, with no callers and no risk reviewer', (t) => {
   const f = fixture(t, { stop: 2, report: GAP_ONLY });
   f.reach(2);
-  f.append([...reviewerRun('r2', 'RECOMMEND: FAIL\n\nGap — a.test.js:1 — the test has no case for 9 → 9 would pass unseen — add the case', 20), ownerSays('fix now, add the case', 25), say('NOTE 2: user — "fix now, add the case"', 26)]);
+  f.append([...reviewerRun('r2', nb('Gap | a.test.js:1 | the test has no case for 9 | 9 would pass unseen — add the case'), 20), ownerSays('fix now, add the case', 25), say('NOTE 2: user — "fix now, add the case"', 26)]);
   // The fix touches only a test file.
   fs.writeFileSync(path.join(f.repo, 'a.test.js'), "import { valueOfA } from './a.js';\nit('is 2', () => { if (valueOfA !== 2) throw new Error('no'); });\n");
   execFileSync('git', ['add', 'a.test.js'], { cwd: f.repo, windowsHide: true });
@@ -229,18 +231,18 @@ test('5. past the limit, a fix of test files only gets the short check of its ch
 test('6. a short check does not count as a round: the next owner answer opens another short check; an open Blocker does too, never a round', (t) => {
   const f = fixture(t, { stop: 2, report: GAP_ONLY });
   f.reach(2);
-  f.append([...reviewerRun('r2', 'RECOMMEND: FAIL\n\nBug — a.js:2 — 9 shown as 0 → wrong total — fix', 20), ownerSays('fix now with a test', 25), say('NOTE 2: user — "fix now with a test"', 26)]);
+  f.append([...reviewerRun('r2', nb('Bug | a.js:2 | 9 shown as 0 | wrong total — fix'), 20), ownerSays('fix now with a test', 25), say('NOTE 2: user — "fix now with a test"', 26)]);
   f.fix();
   assert.equal(f.run('--recheck').status, 0);
   // The short check found a Gap; the owner said fix now again: a second short check, still 2 rounds.
-  f.append([...reviewerRun('r3', 'RECOMMEND: FAIL\n\nGap — a.js:3 — no test for 0 → 0 would pass unseen — add the test', 40), ownerSays('fix this one now too', 45), say('NOTE 3: user — "fix this one now too"', 46)]);
+  f.append([...reviewerRun('r3', nb('Gap | a.js:3 | no test for 0 | 0 would pass unseen — add the test'), 40), ownerSays('fix this one now too', 45), say('NOTE 3: user — "fix this one now too"', 46)]);
   f.fix();
   const again = f.run('--recheck');
   assert.equal(again.status, 0, again.stdout + again.stderr);
   assert.match(again.stdout, /^SHORT CHECK: after round 2/m);
   assert.equal(countedRounds(readPins(f.notes)), 2);
   // The next short check reports a Blocker, left open: its fix gets one more short check (2026-11-29: never a round).
-  f.append(reviewerRun('r4', 'RECOMMEND: FAIL\n\nBlocker — a.js:1 — two saves at once → both write the value — guard the write', 60));
+  f.append(reviewerRun('r4', nb('Blocker | a.js:1 | two saves at once | both write the value — guard the write'), 60));
   f.fix();
   const round = f.run('--recheck');
   assert.equal(round.status, 0, round.stdout + round.stderr);
@@ -271,7 +273,7 @@ test('nextCheck: the rule on the notes as the tool reads them', () => {
 test('7. tests only is judged on the two commits: a fix that changes a test and puts product code back is product code', (t) => {
   const f = fixture(t, { stop: 2, report: GAP_ONLY });
   f.reach(2);
-  f.append([...reviewerRun('r2', 'RECOMMEND: FAIL\n\nGap — a.js:2 — a value of 9 is not tested → 9 would pass unseen — add the test', 20), ownerSays('fix now with a test', 25), say('NOTE 2: user — "fix now with a test"', 26)]);
+  f.append([...reviewerRun('r2', nb('Gap | a.js:2 | a value of 9 is not tested | 9 would pass unseen — add the test'), 20), ownerSays('fix now with a test', 25), say('NOTE 2: user — "fix now with a test"', 26)]);
   // One commit that adds a test and puts a.js back to the branch base (the base has valueOfA = 1).
   fs.writeFileSync(path.join(f.repo, 'a.js'), 'export const valueOfA = 1;\n');
   fs.writeFileSync(path.join(f.repo, 'a.test.js'), "it('a', () => {});\n");
@@ -294,7 +296,7 @@ test('8. a fix of a test-named file that product code imports is product code: c
   fs.writeFileSync(path.join(f.repo, 'b.js'), "import { two } from './test/helpers.js';\nexport const shownValue = two;\n");
   commit(['test/helpers.js', 'b.js']);
   f.reach(2);
-  f.append([...reviewerRun('r2', 'RECOMMEND: FAIL\n\nGap — a.js:2 — a value of 9 is not tested → 9 would pass unseen — add the test', 20), ownerSays('fix now with a test', 25), say('NOTE 2: user — "fix now with a test"', 26)]);
+  f.append([...reviewerRun('r2', nb('Gap | a.js:2 | a value of 9 is not tested | 9 would pass unseen — add the test'), 20), ownerSays('fix now with a test', 25), say('NOTE 2: user — "fix now with a test"', 26)]);
   // The fix changes only the helper: the product value goes from 2 to 0.
   fs.writeFileSync(path.join(f.repo, 'test', 'helpers.js'), 'export const two = 0;\n');
   commit(['test/helpers.js']);

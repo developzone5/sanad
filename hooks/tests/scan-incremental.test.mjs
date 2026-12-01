@@ -68,11 +68,11 @@ function sessionParts(dir) {
     ...shell('t2', 'dotnet test', passingDotnet, 11),
     call('rv-call', 'Agent', { description: 'review', prompt: 'You are the independent reviewer. Review it.', run_in_background: true }, 12),
     result('rv-call', 'Async agent launched successfully.', 12, false, { isAsync: true, status: 'async_launched', agentId: 'rv1' }),
-    ...shell('cx', 'cat C:/tmp/codex-review.md', 'RECOMMEND: FAIL\n\n- Bug — Api/X.cs:4 — the wrong status code for a gone row', 13),
+    ...shell('cx', 'cat C:/tmp/codex-review.md', 'RECOMMEND: FAIL\n\nNOTES:\nBug | Api/X.cs:4 | a gone row | the wrong status code\nEND NOTES', 13),
     { type: 'user', message: { role: 'user', content: 'keep the status code as it is for now' }, timestamp: at(14), origin: { kind: 'human' } },
   ];
   const part3 = [
-    { type: 'attachment', timestamp: at(20), attachment: { type: 'queued_command', commandMode: 'task-notification', prompt: '<task-notification>\n<task-id>rv1</task-id>\n<status>completed</status>\n<summary>Agent "review" completed</summary>\n<result>RECOMMEND: PASS\n- Gap — Api/X.cs:9 — a stale comment</result>\n</task-notification>' } },
+    { type: 'attachment', timestamp: at(20), attachment: { type: 'queued_command', commandMode: 'task-notification', prompt: '<task-notification>\n<task-id>rv1</task-id>\n<status>completed</status>\n<summary>Agent "review" completed</summary>\n<result>RECOMMEND: PASS\n\nNOTES:\nGap | Api/X.cs:9 | a stale comment | it names the old key\nEND NOTES</result>\n</task-notification>' } },
     // 2026-11-17 (audit 3): the fixed line below needs a code edit and a passing test after the note's report.
     ...edit('fx1', 20.5, repo + '/src/Api.cs'), ...shell('fx2', 'dotnet test', passingDotnet, 20.6),
     verdict('NOTE 1: user — "keep the status code as it is"\nNOTE 2: fixed — removed the stale comment at Api/X.cs:9; no behavior change', 21),
@@ -379,7 +379,7 @@ test('a cache of an older version is ignored; the state with the kept dialog ans
   const part1 = [
     call('rv-call', 'Agent', { description: 'review', prompt: 'You are the independent reviewer. Review it.', run_in_background: true }, 1),
     result('rv-call', 'Async agent launched successfully.', 1, false, { isAsync: true, status: 'async_launched', agentId: 'rv1' }),
-    { type: 'attachment', timestamp: at(2), attachment: { type: 'queued_command', commandMode: 'task-notification', prompt: '<task-notification>\n<task-id>rv1</task-id>\n<status>completed</status>\n<summary>Agent "review" completed</summary>\n<result>RECOMMEND: PASS\n- Gap — Api/X.cs:4 — the wrong status code for a gone row</result>\n</task-notification>' } },
+    { type: 'attachment', timestamp: at(2), attachment: { type: 'queued_command', commandMode: 'task-notification', prompt: '<task-notification>\n<task-id>rv1</task-id>\n<status>completed</status>\n<summary>Agent "review" completed</summary>\n<result>RECOMMEND: PASS\n\nNOTES:\nGap | Api/X.cs:4 | a gone row | the wrong status code\nEND NOTES</result>\n</task-notification>' } },
     call('q1', 'AskUserQuestion', { questions: [{ question, header: 'Note', multiSelect: false, options: [{ label: 'Fix it now', description: 'a' }, { label: 'Leave it', description: 'b' }] }] }, 3),
     result('q1', 'Your questions have been answered: "' + question + '"="Keep the status code for this release". You can now continue with these answers in mind.', 4, false, { questions: [{ question }], answers: { [question]: 'Keep the status code for this release' }, annotations: {} }),
   ].map((e) => ({ ...e, cwd: 'C:/repos/example' }));

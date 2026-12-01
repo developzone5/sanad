@@ -32,8 +32,8 @@ const launch = id => [
 ];
 const finish = (id, report) => ({type: 'attachment', timestamp: at(), attachment: {type: 'queued_command', commandMode: 'task-notification',
   prompt: '<task-notification>\n<task-id>' + id + '</task-id>\n<tool-use-id>toolu_x</tool-use-id>\n<status>completed</status>\n<summary>Agent "Independent review" completed</summary>\n<result>' + report + '</result>\n</task-notification>'}});
-const reviewerRun = (id, report = 'RECOMMEND: PASS\nNo findings.') => [...launch(id), finish(id, report)];
-const BLOCKER = 'RECOMMEND: FAIL\n\nFINDINGS (most severe first)\n\n1. Blocker — src/App.ts:3 — any user can read another tenant.\n   Fix: check the owner.\n';
+const reviewerRun = (id, report = 'RECOMMEND: PASS\n\nNOTES: none') => [...launch(id), finish(id, report)];
+const BLOCKER = 'RECOMMEND: FAIL\n\nNOTES:\nBlocker | src/App.ts:3 | a user of tenant 2 reads tenant 1 | the data is returned\nEND NOTES\n';
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'review-repair-'));
 const stateDir = path.join(scratch, 'state');

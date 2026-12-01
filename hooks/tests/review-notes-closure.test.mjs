@@ -8,7 +8,7 @@ import test from 'node:test';
 
 // 2026-11-17 (audits 3 and 4 + user decision): how a reviewer note may be closed.
 // A: "fixed" needs a code edit and a passing check after the note's report. B: a FAIL report with no readable
-// finding adds one Blocker. C: "refuted" closes a note only after a note checker's REFUTED line (never a Blocker).
+// finding adds one Blocker (now: a report with no NOTES block). C: "refuted" closes a note only after a note checker's REFUTED line (never a Blocker).
 const hooks = process.env.WORKFLOW_HOOKS_ROOT || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const realRequire = createRequire(import.meta.url);
 const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'review-notes-closure-')));
@@ -39,8 +39,9 @@ const launch = (id, n, input) => [call(id + '-call', 'Agent', { description: 'x'
 const run = (id, n, input, report) => [...launch(id, n, input), handBack(id, report, n + 1), notice(id, n + 1, report)];
 const REVIEWER = { subagent_type: 'independent-reviewer', prompt: 'You are the independent reviewer (read-only). Review the diff.' };
 const CHECKER = () => ({ subagent_type: 'braintrust-expert-sonnet', prompt: 'Seat: Note check. Try to refute each open note. Read-only.' });
-const GAP = 'RECOMMEND: FAIL\n- Gap — Upload.cs:9 — the error text is not translated';
-const BLOCKER = 'RECOMMEND: FAIL\n- Blocker — Upload.cs:9 — a teacher can read any file';
+const NB = (...rows) => ['RECOMMEND: FAIL', '', 'NOTES:', ...rows, 'END NOTES'].join('\n');
+const GAP = NB('Gap | Upload.cs:9 | the error text | is not translated');
+const BLOCKER = NB('Blocker | Upload.cs:9 | a teacher of school 2 | can read any file');
 let k = 0;
 const edit = (n) => { k++; return [call('e' + k, 'Edit', { file_path: repo + '/src/App.cs' }, n), result('e' + k, 'File updated.', n)]; };
 const pass = (n) => { k++; return shell('t' + k, 'dotnet test', 'Passed!  - Failed:     0, Passed:     3', n); };
@@ -76,12 +77,12 @@ test('A: the final text of the stop is judged the same way (openNotesAfter)', ()
   assert.equal(scan.openNotesAfter(scanOf([...rep, ...edit(4), ...pass(5)]), FIXED).length, 0);
 });
 
-test('B: a FAIL report with no readable finding adds one Blocker; a PASS report adds none', () => {
+test('B: a FAIL report with no NOTES block adds one Blocker; a PASS report adds none', () => {
   const unreadable = 'RECOMMEND: FAIL\n\n[P1] High: closure trusts any claim\nThe guard accepts it.';
   const r = scanOf(run('rv1', 1, REVIEWER, unreadable));
   assert.deepEqual(r.reviewNotes.map((n) => n.kind), ['Blocker']);
-  assert.match(r.reviewNotes[0].text, /the reviewer said FAIL but no finding line could be read/);
-  assert.equal(scanOf(run('rv1', 1, REVIEWER, 'RECOMMEND: PASS\n\nNothing found.')).reviewNotes.length, 0);
+  assert.match(r.reviewNotes[0].text, /the report holds no NOTES block/);
+  assert.equal(scanOf(run('rv1', 1, REVIEWER, 'RECOMMEND: PASS\n\nNOTES: none')).reviewNotes.length, 0);
   assert.deepEqual(scanOf(run('rv1', 1, REVIEWER, GAP)).reviewNotes.map((n) => n.kind), ['Gap'], 'a readable finding adds no extra Blocker');
 });
 
@@ -142,21 +143,21 @@ test('A: a git move or a formatter run is not the code edit', () => {
 });
 
 test('B: more FAIL verdict shapes, a side line, a BOM, and one Blocker per report', () => {
-  const body = '\n\n[P1] High: closure trusts any claim\nThe guard accepts it.';
+  const body = '\n\nNOTES:\nQuestion | a.ts:1 | closure trusts any claim | is that meant?\nEND NOTES';
   for (const head of ['1. RECOMMEND: FAIL', '**RECOMMEND:** FAIL', 'RECOMMEND: **FAIL**', '## RECOMMEND: FAIL', '> RECOMMEND: FAIL', '`RECOMMEND: FAIL`', '1) RECOMMEND: FAIL']) {
-    assert.deepEqual(scanOf(run('rv1', 1, REVIEWER, head + body)).reviewNotes.map((n) => n.kind), ['Blocker'], head);
+    assert.deepEqual(scanOf(run('rv1', 1, REVIEWER, head + body)).reviewNotes.map((n) => n.kind).filter((k) => k === 'Blocker'), ['Blocker'], head);
   }
-  const side = scanOf(run('rv1', 1, REVIEWER, 'RECOMMEND: FAIL\n\n[P1] High: a teacher can read any file (Upload.cs:9)\n\nEXTRA TEST: a 403 case for the other teacher'));
-  assert.ok(side.reviewNotes.some((n) => n.kind === 'Blocker'), 'a side line does not hide the unreadable finding');
+  const side = scanOf(run('rv1', 1, REVIEWER, 'RECOMMEND: FAIL\n\nNOTES:\nEXTRA TEST | Upload.cs:9 | a 403 case for the other teacher | not covered\nEND NOTES'));
+  assert.ok(side.reviewNotes.some((n) => n.kind === 'Blocker'), 'a side line does not hide the missing finding');
   const q = scanOf(run('rv1', 1, REVIEWER, 'RECOMMEND: FAIL\n\n[P1] a\n[P2] b\n\nShip with these open or not: you decide.'));
   assert.ok(q.reviewNotes.some((n) => n.kind === 'Blocker'));
   const rep = 'RECOMMEND: FAIL' + body;
-  const base = run('rv1', 1, REVIEWER, 'RECOMMEND: PASS');
+  const base = run('rv1', 1, REVIEWER, 'RECOMMEND: PASS\n\nNOTES: none');
   const show = (id, text, n) => shell(id, 'cat codex-review.md', text, n);
-  const bom = scanOf([...base, ...show('c1', '\uFEFFRECOMMEND: FAIL\n- Bug — Upload.cs:9 — a teacher can read any file', 5)]);
+  const bom = scanOf([...base, ...show('c1', '\uFEFFRECOMMEND: FAIL\n\nNOTES:\nBug | Upload.cs:9 | a teacher of school 2 | can read any file\nEND NOTES', 5)]);
   assert.deepEqual(bom.reviewNotes.map((n) => n.kind), ['Bug']);
   const twice = scanOf([...base, ...show('c1', rep, 5), ...show('c2', rep + '\n', 6)]);
-  assert.deepEqual(twice.reviewNotes.map((n) => n.kind), ['Blocker']);
+  assert.deepEqual(twice.reviewNotes.map((n) => n.kind).filter((k) => k === 'Blocker'), ['Blocker']);
 });
 
 test('C: an incremental scan equals a from-zero scan across the closure steps', () => {
@@ -177,67 +178,8 @@ test('C: an incremental scan equals a from-zero scan across the closure steps', 
   assert.equal(scan.scanTranscript(file).refutedNotes.length, 1);
 });
 
-// 2026-11-17 (audit 2, S1): in a FAIL report a finding-shaped line the guards could not read as a note must not vanish
-// beside one readable minor note. Narrow: a severity or priority tag at the start of the line, then text.
-const READ_GAP = '- Gap — app.js:2 — fix the stale comment.';
-const UNREAD_TEXT = /the report holds 1 line\(s\) the guards could not read as findings/;
-test('S1: a FAIL report with one readable note and one unread severity-tagged line adds one Blocker that quotes the line', () => {
-  const r = scanOf(run('rv1', 1, REVIEWER, 'RECOMMEND: FAIL\n[P1] app.js:1 — every user now passes authorization.\n' + READ_GAP.replace('- ', '')));
-  assert.deepEqual(r.reviewNotes.map((n) => n.kind).sort(), ['Blocker', 'Gap']);
-  const b = r.reviewNotes.find((n) => n.kind === 'Blocker');
-  assert.match(b.text, UNREAD_TEXT);
-  assert.ok(b.text.includes('every user now passes authorization'), b.text);
-  assert.equal(r.reviewNotes.length, 2);
-  const two = scanOf(run('rv1', 1, REVIEWER, 'RECOMMEND: FAIL\n' + READ_GAP + '\n[P1] a.js:1 — one\n**High:** b.js:2 two\n- Severity: Critical — c.js:3 three'));
-  assert.equal(two.reviewNotes.filter((n) => n.kind === 'Blocker').length, 1, 'once per report');
-  assert.match(two.reviewNotes.find((n) => n.kind === 'Blocker').text, /holds 3 line\(s\)/);
-});
+// Retired 2026-11-30 (light path B task 1): the unread severity-tagged line Blocker (S1 tests) was a free-text reading rule; only the NOTES block is read now (note-block.test.mjs).
 
-test('S1: the tags the rule reads, and only at the start of a line', () => {
-  for (const line of ['[P0] x.js:1 — bad', 'P2: x.js:1 bad', 'P1 — x.js:1 bad', '- [High] x.js:1 bad', 'High: x.js:1 bad', '**Critical** — x.js:1 bad', 'Major: x.js:1 bad',
-    '1. Severe - x.js:1 bad', 'Medium: x.js:1 bad', 'Low: x.js:1 bad', 'Severity: High x.js:1 bad', 'Issue: x.js:1 bad', 'Finding 2: x.js:1 bad', 'Problem — x.js:1 bad',
-    'Defect: x.js:1 bad', 'Vulnerability: x.js:1 bad']) {
-    const r = scanOf(run('rv1', 1, REVIEWER, 'RECOMMEND: FAIL\n' + READ_GAP + '\n' + line));
-    assert.ok(r.reviewNotes.some((n) => n.kind === 'Blocker' && UNREAD_TEXT.test(n.text)), line);
-  }
-});
-
-test('S1: must not change: no extra Blocker for a PASS report, prose, none-lines, headings, fences, continuations, trace lines, questions', () => {
-  const quiet = (name, text, kinds = ['Gap']) => assert.deepEqual(scanOf(run('rv1', 1, REVIEWER, text)).reviewNotes.map((n) => n.kind), kinds, name);
-  quiet('pass report', 'RECOMMEND: PASS\n' + READ_GAP + '\n[P1] a.js:1 — noted but passing', ['Gap']);
-  const cases = {
-    prose: 'The high level design is fine and the low risk parts are tidy.',
-    noBlocker: 'No Blocker or Bug found in the auth code.',
-    bugsNone: 'Bugs: none',
-    issuesNone: 'Issues: none',
-    heading: '## High risk files\n### Findings',
-    fence: '```\n[P1] a.js:1 — an example inside a code block\nHigh: another example\n```',
-    continuation: '  High: this evidence line belongs to the Gap above (app.js:2)',
-    trace: 'T1 — input empty list → OK (Roles.cs:40)\nT2 — input null → OK (Roles.cs:44)',
-    extra: 'EXTRA TEST: a 403 case for the other teacher',
-    question: 'Question — app.js:5 — should the limit be 50 or 100?',
-  };
-  for (const [name, extra] of Object.entries(cases)) {
-    const text = 'RECOMMEND: FAIL\n' + READ_GAP + '\n' + extra;
-    const kinds = scanOf(run('rv1', 1, REVIEWER, text)).reviewNotes.map((n) => n.kind);
-    assert.ok(!kinds.includes('Blocker'), name + ': ' + kinds.join(','));
-  }
-});
-
-test('S1: the same report twice gives one Blocker; an incremental scan equals a from-zero scan', () => {
-  const rep = 'RECOMMEND: FAIL\n[P1] app.js:1 — every user now passes authorization.\n' + READ_GAP;
-  const twice = scanOf(run('rv1', 1, REVIEWER, rep).concat(notice('rv1', 4, rep)));
-  assert.equal(twice.reviewNotes.filter((n) => n.kind === 'Blocker').length, 1);
-  const file = path.join(root, 'grow-unread.jsonl');
-  fs.writeFileSync(file, '');
-  for (const step of [run('rv1', 1, REVIEWER, rep), [say('ok', 5)], run('rv2', 6, REVIEWER, 'RECOMMEND: FAIL\n[High] b.js:2 — second\n' + READ_GAP + ' again')]) {
-    fs.appendFileSync(file, lines(step));
-    assert.deepEqual(scan.scanTranscript(file), fullScan(file));
-  }
-  const r = scan.scanTranscript(file);
-  assert.equal(r.reviewNotes.filter((n) => n.kind === 'Blocker').length, 2);
-  assert.equal(r.reviewNotes.length, 4);
-});
 
 // 2026-11-17 (S2): the checker's last verdict for a note wins while the note is open.
 test('S2: a later CONFIRMED or UNSURE for a note withdraws its refutation (same report or a later run)', () => {
@@ -288,27 +230,4 @@ test('S2 repair: a second copy of an earlier checker run does not re-arm a refut
   assert.deepEqual(outcomes(r), [null]);
 });
 
-const underGap = (line) => scanOf(run('rv1', 1, REVIEWER, 'RECOMMEND: FAIL\n' + READ_GAP + '\n' + line)).reviewNotes;
-test('S1 repair: a place line "P2: ..." is no finding', () => {
-  const r = scanOf(run('rv1', 1, REVIEWER, 'RECOMMEND: FAIL\n- Bug — Upload.cs:9 — a null id throws → 500 — check the id\nPlaces checked:\nP2: the none reason holds, it only logs (Service.cs:40)\nP3 · Service.cs · lines 10-20 → OK'));
-  assert.deepEqual(r.reviewNotes.map((n) => n.kind), ['Bug']);
-});
-
-test('S1 repair: more spellings of a severity or priority tag are counted', () => {
-  for (const line of ['### [P1] app.js:1 — every user now passes authorization', '`[P1]` app.js:1 — every user passes', '> [P1] app.js:1 — every user passes', '(P1) app.js:1 — every user passes',
-    'P1 app.js:1 every user passes', '[Blocker] app.js:1 — every user passes', 'BLOCKER: app.js:1 every user passes', 'Bug 1: app.js:1 every user passes',
-    '\u{1F534} Blocker — app.js:1 — every user passes', 'Critical bug — app.js:1 every user passes', 'High severity: app.js:1 every user passes',
-    'Priority: P1 — app.js:1 every user passes', 'Finding #1 (High): app.js:1 every user passes']) {
-    const n = underGap(line);
-    assert.ok(n.some((x) => x.kind === 'Blocker' && UNREAD_TEXT.test(x.text)), line + ' -> ' + JSON.stringify(n));
-  }
-});
-
-test('S1 repair: label and count lines are no finding', () => {
-  const quiet = (text) => assert.ok(!scanOf(run('rv1', 1, REVIEWER, text)).reviewNotes.some((n) => n.kind === 'Blocker'), text);
-  quiet('RECOMMEND: FAIL\nBug — Upload.cs:9 — a null id throws → 500 — check the id\nSeverity: High');
-  quiet('RECOMMEND: FAIL\n**Bug — Upload.cs:9**\nProblem: a null id throws.');
-  for (const l of ['Findings: 1 Bug, 1 Gap', 'Issues: 0', 'High: 0', 'Findings: _none_', 'Findings: (none besides the Gap above)']) quiet('RECOMMEND: FAIL\n' + READ_GAP + '\n\n' + l);
-  // a real finding with a number in it still counts
-  assert.ok(underGap('Critical: 3 callers pass an unchecked id (app.js:1)').some((x) => x.kind === 'Blocker'));
-});
+// Retired 2026-11-30 (light path B task 1): severity-tag, place-line, label and count-line reading (S1 repair tests) was a free-text reading rule; only the NOTES block is read now (note-block.test.mjs).

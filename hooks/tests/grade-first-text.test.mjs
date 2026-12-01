@@ -3,6 +3,9 @@
 // rules, and the note reader read none of those 36 notes. Promise: every reviewer agent file, the Codex reviewer roles,
 // the report shape and the review briefs say a note starts with its grade word and that the owner's chat rules do not
 // apply to a review reply. Read from the staged candidate when there is one, else from the installed copy.
+// 2026-11-30 (owner, light path B task 1): a note has one shape now. The promise: every one of these files gives the
+// NOTES block line `<grade> | <file:line> | <the exact input> | <the wrong result>`, says only the block is read, keeps
+// the chat-rules sentence, and names the two other inputs of a Bug `same kind:` (the old in-note `also:` is gone).
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -24,7 +27,7 @@ const codexRoot = candidate ? path.join(staged, 'codex') : repo ? path.join(repo
 const codexRoles = ['sanad-reviewer.toml', 'sanad-risk-reviewer.toml'].map((n) => path.join(codexRoot, 'agents', n));
 const codexHere = codexRoles.every((f) => fs.existsSync(f));
 
-test('the reviewer files, the report shape and the review briefs say the grade word comes first', (t) => {
+test('the reviewer files, the report shape and the review briefs give the one NOTES block shape', (t) => {
   if (!codexHere) t.diagnostic(`the Codex roles are not installed here (${codexRoot}); the repository run checks them`);
   const files = [
     path.join(claudeRoot, 'agents', 'independent-reviewer.md'), path.join(claudeRoot, 'agents', 'routine-reviewer.md'),
@@ -33,10 +36,14 @@ test('the reviewer files, the report shape and the review briefs say the grade w
   ];
   for (const file of files) {
     const text = fs.readFileSync(file, 'utf8');
-    assert.match(text, /starts with its grade word[^.]*no status emoji, number, bullet or bold before it/, file);
+    assert.ok(text.includes('<grade> | <file:line> | <the exact input> | <the wrong result>'), file);
+    assert.match(text, /`NOTES:`[^.]*`END NOTES`/, file);
+    assert.match(text, /only (?:that|this) block is read/i, file);
     assert.match(text, /chat rules[^.]*do not apply to a review reply/, file);
+    assert.match(text, /same kind: </, file);
+    assert.doesNotMatch(text, /; also: </, file);
   }
   const brief = fs.readFileSync(path.join(claudeRoot, 'skills', 'gate', 'scripts', 'review-brief.mjs'), 'utf8');
-  assert.match(brief, /export const GRADE_FIRST = 'each line starts with its grade word, with no status emoji/);
-  assert.equal(brief.split("one line each: ' + FINDING_SHAPE + '; ' + GRADE_FIRST + '; or").length - 1, 2, 'the review brief and the re-check brief');
+  assert.match(brief, /export const NOTE_BLOCK = 'Write every note in one block, one note per line: the line `NOTES:`, then each note as `<grade> \| <file:line> \| <the exact input> \| <the wrong result>`/);
+  assert.equal(brief.split("then the NOTES block, most severe first. ' + NOTE_BLOCK").length - 1, 2, 'the review brief and the re-check brief');
 });
