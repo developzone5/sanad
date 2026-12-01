@@ -314,3 +314,39 @@ test('3. no sanad.stopRound set: the default limit of 3 applies (round 3 is writ
   assert.match(r.stderr, /ROUND LIMIT: round 4 is past the owner's stop round 3/);
   assert.deepEqual(readPins(f.notes).map((p) => p.round), [1, 2, 3]);
 });
+
+// 2026-11-30 (owner, light path A task 1): a small or medium task has one round; after it a fix gets the short check,
+// whatever the owner's stop round. Big keeps the owner's stop round. The saved size (size.txt) decides.
+test('[A1.2] a small task: the fix after round 1 gets the short check; a big task gets re-check round 2', (t) => {
+  for (const [size, want] of [['small', /^SHORT CHECK: after round 1, the last round \(no new round\)/m], ['medium', /^SHORT CHECK: after round 1/m], ['big', /^RECHECK: round 2 /m]]) {
+    const f = fixture(t, { stop: 3, report: WITH_BLOCKER });
+    fs.writeFileSync(path.join(f.notes, 'size.txt'), size + '\n');
+    f.reach(1);
+    f.fix();
+    const r = f.run('--recheck');
+    assert.equal(r.status, 0, size + ': ' + r.stdout + r.stderr);
+    assert.match(r.stdout, want, size + ': ' + r.stdout);
+  }
+});
+
+// Review of light path A (2026-12-01, task 1 hole 1): a Small fix after a clean review (no note at all, or a Gap only)
+// was refused, so no reviewer could run after the last change. On a one-round size every fix gets the short check.
+test('[H1.1] a small task with a clean review or a Gap only: the fix after round 1 still gets the short check', (t) => {
+  for (const report of ['RECOMMEND: PASS\n\nNo findings.', GAP_ONLY]) {
+    for (const size of ['small', 'medium', 'tiny']) {
+      const f = fixture(t, { stop: 2, report });
+      fs.writeFileSync(path.join(f.notes, 'size.txt'), size + '\n');
+      f.reach(1);
+      f.fix();
+      const r = f.run('--recheck');
+      assert.equal(r.status, 0, `${size}: ` + r.stdout + r.stderr);
+      assert.match(r.stdout, /^SHORT CHECK: after round 1, the last round \(no new round\)/m, size);
+    }
+  }
+  // Big keeps the owner's limit (2 here): past it, a Gap alone is still refused.
+  const big = fixture(t, { stop: 2, report: GAP_ONLY });
+  fs.writeFileSync(path.join(big.notes, 'size.txt'), 'big\n');
+  big.reach(2);
+  big.fix();
+  assert.equal(big.run('--recheck').status, 2);
+});
