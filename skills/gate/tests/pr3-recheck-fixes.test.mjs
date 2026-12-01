@@ -56,3 +56,9 @@ test('a lock file that cannot be written stops the run: it never goes on unlocke
     assert.match(said[0], /^TEST MACHINE: the lock file .* cannot be written .* this run stops and does not run unlocked\./);
   } finally { process.env.SANAD_STATE_DIR = keep; }
 });
+
+// 2026-11-30 (light path B, review): a resend request its reviewer's restated report closed is no bug in the REVIEW line.
+test('a restated resend request is not counted as a bug', () => {
+  const line = reviewLine([{ n: 1, kind: 'Blocker', state: 'restated' }, { n: 2, kind: 'Bug', state: 'fixed' }], { goals: 1 });
+  assert.match(line.line, /^REVIEW: PASS — bugs 1\/1,/);
+});

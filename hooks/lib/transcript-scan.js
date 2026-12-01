@@ -1461,20 +1461,27 @@ function blockHead(t) {
   if (rest && rest.toLowerCase() !== 'none') return null;
   return { cap, none: rest !== '' };
 }
-// The grade field: { kind, qualifier } or null. The grade word, then at most one bracket of up to 80 characters.
+// The grade field: { kind, qualifiers: [text] } or null. The grade word, then at most two brackets of up to 80
+// characters each (review 2026-11-30: the checklist allows a class and `(RARE)` together, `Bug (CLIENT STATE) (RARE)`).
 function gradeOf(field) {
   for (const g of GRADES) {
     if (field.length < g.length || field.slice(0, g.length).toLowerCase() !== g.toLowerCase()) continue;
-    const rest = field.slice(g.length).trim();
-    if (!rest) return { kind: g, qualifier: '' };
-    if (rest.length > 82 || rest[0] !== '(' || rest[rest.length - 1] !== ')') return null;
-    const inner = rest.slice(1, -1).trim();
-    if (!inner || inner.includes('(') || inner.includes(')')) return null;
-    return { kind: g, qualifier: inner };
+    let rest = field.slice(g.length).trim();
+    const qualifiers = [];
+    while (rest) {
+      if (qualifiers.length === 2 || rest[0] !== '(') return null;
+      const close = rest.indexOf(')');
+      if (close < 0 || close > 81) return null;
+      const inner = rest.slice(1, close).trim();
+      if (!inner || inner.includes('(')) return null;
+      qualifiers.push(inner);
+      rest = rest.slice(close + 1).trim();
+    }
+    return { kind: g, qualifiers };
   }
   return null;
 }
-// One line inside the block: a note { kind, qualifier, text } or null when it is not in the shape. The input is
+// One line inside the block: a note { kind, qualifiers, text } or null when it is not in the shape. The input is
 // every field between the place and the last one, so an input may hold ' | ' itself.
 function blockNote(t) {
   if (t.length > BLOCK_LINE_CHARS) return null;
@@ -1483,8 +1490,8 @@ function blockNote(t) {
   const grade = gradeOf(parts[0]);
   const place = parts[1], input = parts.slice(2, -1).join(' | '), result = parts[parts.length - 1];
   if (!grade || !place || !input || !result) return null;
-  const text = (grade.qualifier ? '(' + grade.qualifier + ') ' : '') + place + ' — ' + input + ' — ' + result;
-  return { kind: grade.kind, qualifier: grade.qualifier, text: text.replace(/\s+/g, ' ') };
+  const text = grade.qualifiers.map((q) => '(' + q + ') ').join('') + place + ' — ' + input + ' — ' + result;
+  return { kind: grade.kind, qualifiers: grade.qualifiers, text: text.replace(/\s+/g, ' ') };
 }
 // A line without one list mark in front (`- `, `* `, `• `, `1. `, `1) `): a reviewer that lists its block lines is
 // still read. Only the first characters are looked at.
@@ -1496,23 +1503,29 @@ function unmarked(t) {
 }
 // Every block of a report: { found, none, cap, notes: [{ kind, cls, text, whole, asks? }], also: [text], bad: [text] }.
 // found: a block's opening line was seen. cap: the cap of the first block (0: none). whole: the note's uncut text.
+// A block that opens inside a fenced code block is an example (a reviewer's test or a quoted shape), never read (review
+// 2026-11-30): a report whose only block is fenced holds no block, and goes back to its reviewer.
 function noteBlock(report) {
   const rows = String(report || '').replace(/\r/g, '').split('\n');
   const out = { found: false, none: false, cap: 0, notes: [], also: [], bad: [] };
-  let inside = false;
+  let inside = false, fence = '', lines = 0;
   for (const row of rows) {
     const t = unmarked(row.trim());
     if (!inside) {
+      const f = FENCE_LINE.exec(t.slice(0, 4));
+      if (f) { if (!fence) fence = f[1]; else if (f[1] === fence) fence = ''; continue; }
+      if (fence) continue;
       const head = blockHead(t);
       if (!head) continue;
       if (!out.found) out.cap = head.cap;
       out.found = true;
       if (head.none) { out.none = true; continue; }
-      inside = true;
+      inside = true; lines = 0;
       continue;
     }
     if (!t || FENCE_LINE.test(t.slice(0, 4))) continue;
     if (t === BLOCK_END) { inside = false; continue; }
+    lines++;
     if (t.toLowerCase() === 'none') { out.none = true; continue; }
     if (t.slice(0, 5).toLowerCase() === 'also:') {
       const said = t.slice(5).trim().slice(0, BLOCK_LINE_CHARS).replace(/\s+/g, ' ');
@@ -1522,9 +1535,13 @@ function noteBlock(report) {
     const note = blockNote(t);
     if (!note) { out.bad.push(t.slice(0, 160)); continue; }
     const text = note.text.slice(0, NOTE_CHARS).trim();
-    const cls = note.qualifier.length > 1 && CLASS_NAME.test(note.qualifier) ? note.qualifier.replace(/ ?\/ ?/g, ' / ') : '';
+    const name = note.qualifiers.find((q) => q.length > 1 && CLASS_NAME.test(q));
+    const cls = name ? name.replace(/ ?\/ ?/g, ' / ') : '';
     out.notes.push({ kind: note.kind, cls, text, whole: note.text, ...(note.kind !== 'Question' && ASKS_USER.test(text) ? { asks: true } : {}) });
   }
+  // A block opened and never closed, with no line in it (review 2026-11-30: a cut-off report read as "no note") is not the
+  // shape: the report goes back to its reviewer.
+  if (inside && !lines) out.bad.push('NOTES: opened, with no line and no END NOTES');
   return out;
 }
 // Each note of a report's block, in order: { kind, text, asks? }. Past the cap of a capped block a note that is no
@@ -1542,7 +1559,8 @@ function reportNotes(report, classes, unread) {
     if (Array.isArray(classes)) classes.push(n.cls);
   });
   for (const said of block.also) {
-    notes.push({ kind: 'Gap', text: ('also: ' + said).slice(0, NOTE_CHARS), endList: true });
+    // The whole also: line, not cut at NOTE_CHARS (review 2026-11-30: its twelfth finding was cut away): the owner reads it.
+    notes.push({ kind: 'Gap', text: 'also: ' + said, endList: true });
     if (Array.isArray(classes)) classes.push('');
   }
   if (Array.isArray(unread)) unread.push(...block.bad);
@@ -1640,7 +1658,8 @@ function recommendReport(text) {
 // it names go in st.noteSeats and st.noteClasses, at the note's index (2026-11-17, review score).
 const expertReadKey = (id, expert) => (expert.msg ? id + '@' + expert.launch + '~' + expert.msg : '');
 // readKey: the note checker's one-reading key, which a SendMessage to it changes while its launch stays (2026-11-18).
-function addReport(st, report, key, seq, at, seat, questionsOnly = false, readKey = '') {
+// file: the path a report file was read from ('' when not known; see reportPaths).
+function addReport(st, report, key, seq, at, seat, questionsOnly = false, readKey = '', file = '') {
   if (typeof st.since === 'number') { const t = Date.parse(at || ''); if (Number.isFinite(t) && t < st.since) return; }
   // A note checker's report (2026-11-17, user decision): its REFUTED lines make a note refutable; it adds no note.
   if (seat === NOTE_CHECK_SEAT) { readRefutations(st, report, key, readKey); return; }
@@ -1648,10 +1667,16 @@ function addReport(st, report, key, seq, at, seat, questionsOnly = false, readKe
   const classes = [];
   const unread = [];
   const read = reportNotes(report, classes, unread);
+  // An expert, the boss or the second look that wrote no NOTES block (review 2026-11-30): its lines that leave a choice to
+  // the user are still Questions, so the PR #784 miss (an expert's "you decide" never asked) cannot come back.
+  if (questionsOnly && !read.length && !noteBlock(report).found) read.push(...askLines(report));
   // 2026-11-30 (owner, task 1): a reviewer report that is not in the NOTES shape goes back to its reviewer once (see
   // reportProblem). One Blocker per reviewer (agent): the same reviewer's next report in the shape closes it by itself
-  // (outcome 'restated'); a next report still not in the shape leaves it open for the owner (asks: true).
-  const agent = key ? key.slice(0, key.lastIndexOf('@')) : 'file:' + (seat || FILE_SEAT);
+  // (outcome 'restated'); a next report still not in the shape leaves it open for the owner (asks: true). A report file
+  // is its own reviewer, by its path (review 2026-11-30: a clean second file closed the first file's Blocker); a file
+  // read where its path is not known is one of its own, which only the owner's words close.
+  const agent = key ? key.slice(0, key.lastIndexOf('@'))
+    : 'file:' + (file ? pathKey(file) : 'report@' + require('crypto').createHash('sha1').update(String(report).replace(/\r/g, '').trim()).digest('hex'));
   const held = questionsOnly ? null : st.restates.find((r) => r.agent === agent);
   const problem = questionsOnly ? '' : reportProblem(report);
   // While its Blocker is open, a reviewer's notes are kept in from: its restated report repeats them, and they keep their numbers.
@@ -1684,7 +1709,11 @@ function addReport(st, report, key, seq, at, seat, questionsOnly = false, readKe
     // A restated report repeats the notes its reviewer's first report already gave: those keep their numbers.
     const seen = key ? st.reportKeys.some((k) => k.startsWith(key + '#') && (notes[Number(k.slice(key.length + 1)) - 1] || {}).text === note.text)
       : notes.some((n) => n.text === note.text);
-    if (seen || (pending && held.from.some((n) => (notes[n - 1] || {}).text === note.text))) continue;
+    if (seen || (pending && held.from.some((n) => (notes[n - 1] || {}).text === note.text))) {
+      // A note set aside past a reviewer's five that a report now gives among its five is open again (review 2026-11-30).
+      if (!questionsOnly && !found.endList) for (const n of notes) if (n.text === note.text && n.outcome === 'end-list') n.outcome = null;
+      continue;
+    }
     // asks (2026-11-18, audit 3): a Gap or Bug that asks the user to decide is the user's, like a Question.
     // A hygiene note keeps its number, set aside from the start (outcome 'hygiene'): it goes to the owner's end list.
     // A note past the five of a capped block, and an `also:` line, keep their numbers too, set aside for the owner's
@@ -1714,6 +1743,36 @@ function reportProblem(report) {
   const failed = FAIL_VERDICT.test(String(report || '').replace(/\r/g, '').replace(FENCED, ''));
   if (failed && !block.notes.some((n) => /^(?:Blocker|Bug|Gap)$/.test(n.kind))) return 'the reviewer said FAIL but its NOTES block holds no Blocker, Bug or Gap: ' + RESTATE_ASK;
   return '';
+}
+// The report file a tool call reads, or '': the Read tool's .md or .txt file, or the last .md or .txt word of a shell
+// command that shows a file (cat, type, Get-Content). Only the newest REPORT_PATHS_KEPT calls are kept.
+const REPORT_PATHS_KEPT = 50;
+const SHOW_FILE = /^\s*(?:cat|type|Get-Content|gc|head|tail|more|less)\b/i;
+function reportPathOf(blk) {
+  const input = blk.input || {};
+  if (blk.name === 'Read' && typeof input.file_path === 'string' && /\.(?:md|txt)$/i.test(input.file_path)) return input.file_path;
+  if (!SHELL_TOOLS.has(blk.name)) return '';
+  const command = String(input.command || '').slice(0, 2000);
+  for (const part of command.split(/&&|;|\|/).reverse()) {
+    if (!SHOW_FILE.test(part)) continue;
+    const words = part.trim().split(/\s+/).map((w) => w.replace(/^["']|["']$/g, ''));
+    const file = words.reverse().find((w) => /\.(?:md|txt)$/i.test(w));
+    if (file) return file;
+  }
+  return '';
+}
+// The lines of a report with no NOTES block that leave a choice to the user, as Questions (an expert seat's report only):
+// each line outside a fenced code block, cut to NOTE_CHARS before the pattern runs.
+function askLines(report) {
+  const out = [];
+  let fence = '';
+  for (const row of String(report || '').replace(/\r/g, '').split('\n')) {
+    const f = FENCE_LINE.exec(row.slice(0, 8));
+    if (f) { if (!fence) fence = f[1]; else if (f[1] === fence) fence = ''; continue; }
+    const text = row.trim().slice(0, NOTE_CHARS).replace(/\s+/g, ' ');
+    if (!fence && text && ASKS_USER.test(text)) out.push({ kind: 'Question', text: unmarked(text) });
+  }
+  return out;
 }
 // The note checker (2026-11-17, user decision): an independent run whose prompt starts "Seat: Note check" may refute
 // a note; the author alone never can. Its `REFUTED <n> — <evidence>` lines make note n refutable (st.refutable:
@@ -2151,6 +2210,7 @@ function newScanState() {
     expertAgents: new Map(),   // agent id -> { launch, seat } (latest run, incl. SendMessage follow-ups)
     seatCalls: new Map(),      // Agent tool_use id of a reviewer or expert launch -> its seat (2026-11-17; see reviewerSeat)
     askCalls: new Map(),       // AskUserQuestion tool_use id -> its question texts (its answers are the user's words)
+    reportPaths: new Map(),    // tool_use id of a call that shows a .md or .txt file -> its path (see reportPathOf; 2026-11-30)
     // For the task timer: each finished reviewer run, { launchAt, doneAt } (the entries' own times). A review
     // runs beside the other stages, so the timer lists it apart (2026-11-11: the report showed no review time).
     reviewerAt: new Map(),     // Agent tool_use id -> the launch entry's time
@@ -2183,7 +2243,7 @@ function newScanState() {
     cwd: '',                   // the session's folder, from its newest entry (the owner's switch is read there)
   };
 }
-const STATE_MAPS = ['pending', 'background', 'verificationStates', 'providerStates', 'reviewerCalls', 'reviewerAgents', 'reviewerAt', 'helperCalls', 'helpersRunning', 'stopCalls', 'helperPending', 'expertCalls', 'expertAgents', 'askCalls', 'seatCalls'];
+const STATE_MAPS = ['pending', 'background', 'verificationStates', 'providerStates', 'reviewerCalls', 'reviewerAgents', 'reviewerAt', 'helperCalls', 'helpersRunning', 'stopCalls', 'helperPending', 'expertCalls', 'expertAgents', 'askCalls', 'seatCalls', 'reportPaths'];
 const STATE_LISTS = ['reviews', 'retirements', 'probes', 'passes', 'remoteCheckouts', 'syncMoves', 'helperEdits', 'noteSeqs', 'editSeqs', 'changeSeqs', 'refutable', 'verdictLaunch', 'noteSeats', 'noteClasses', 'restates', 'reportKeys', 'userWords', 'decisions', 'sameAs', 'closedBy'];
 function saveState(st) {
   const o = { ...st, finishedUncollected: [...st.finishedUncollected] };
@@ -2438,11 +2498,14 @@ function feedLine(st, l) {
     // An expert seat's own result is never read as such a report (2026-11-16: it gives its questions only).
     if (blk.type === 'tool_result' && res.reviewerLaunched && !(blk.tool_use_id && (st.reviewerCalls.has(blk.tool_use_id) || st.expertCalls.has(blk.tool_use_id))) && l.includes('RECOMMEND: ')) {
       const report = recommendReport(resultText(blk, null));
-      if (report) addReport(st, report, '', seq, entry.timestamp, FILE_SEAT);
+      if (report) addReport(st, report, '', seq, entry.timestamp, FILE_SEAT, false, '', st.reportPaths.get(blk.tool_use_id) || '');
     }
 
     if (blk.type === 'tool_use' && blk.input && typeof blk.input === 'object') {
       const rec = emptyRecord(blk.input.run_in_background === true);
+      // The path a report file may be read from (review 2026-11-30: a report file's resend request is keyed by its path).
+      const readPath = reportPathOf(blk);
+      if (readPath) { st.reportPaths.set(blk.id, readPath); if (st.reportPaths.size > REPORT_PATHS_KEPT) st.reportPaths.delete(st.reportPaths.keys().next().value); }
       if (EDIT_TOOLS.has(blk.name) || SHELL_TOOLS.has(blk.name)) {
         fillToolRecord(rec, blk, entry, seq);
       } else if ((blk.name === 'TaskStop' || blk.name === 'KillShell') && st.background.has(String(blk.input.task_id || blk.input.shell_id || ''))) {

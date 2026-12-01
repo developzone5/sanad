@@ -86,7 +86,7 @@ Exit: `▸ built: <n> files changed, <n> tests pass, checks clean`.
 2. **The brief**, always from the tool, never typed or copied:
    `node <gate>/review-brief.mjs --pin --notes <notes> [--proof-log <notes>/proof.log] --engine <claude|codex> --size <size>`
 3. **Launch** every line of `<notes>/launch.md` in one message; round 1 starts beside the proof. Big: the risk files with their trace list, fresh eyes and the other engine (a Codex task: its whole diff too). No source edit while they read.
-4. **Notes (rule 5).** A report line that starts with `Blocker`, `Bug`, `Gap`, `Question` or `EXTRA TEST`, or that leaves a choice to the user ("you decide"), is a note; the guards number it (`notes.mjs list --open`). Each gets one answer through `notes.mjs answer` (`--fixed`, `--refuted`, or `--user` after `notes.mjs decide` saved the user's words). It refuses what the guards would refuse and prints the lines to send, each on its own line, in a message with no tool call:
+4. **Notes (rule 5).** Each line of a report's `NOTES:` block is a note (Small, Medium: five, the rest on its `also:` line for the end list); a report without one goes back to its reviewer once. The guards number notes (`notes.mjs list --open`). Each gets one answer through `notes.mjs answer` (`--fixed`, `--refuted`, or `--user` after `notes.mjs decide` saved the user's words). It refuses what the guards refuse and prints the lines to send, one per line, in a message with no tool call:
    `NOTE <n>: fixed — <what changed and the test that proves it>`
    `NOTE <n>: user — "<the user's exact words>"`
    `NOTE <n>: refuted — <the note check's evidence>` (never a Blocker or a Question)

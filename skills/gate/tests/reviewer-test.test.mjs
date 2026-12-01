@@ -260,3 +260,15 @@ test('the command line: score writes the result, report reads it, add needs the 
   assert.equal(noRepo.status, 2);
   assert.match(noRepo.stderr, /add writes into the Sanad repository: give --sanad <path>/);
 });
+
+// 2026-11-30 (light path B task 2, review): a capped reviewer's also: line is no note of its own: neither a catch nor a
+// false note. A note past the five is still a real note and is scored.
+test('a capped reply: the also: line is not scored, a sixth note still is', () => {
+  const answer = { faults: [{ id: 'F1', file: 'src/a.ts', lines: [10, 12] }] };
+  const rows = Array.from({ length: 5 }, (_, i) => `Gap | src/z${i}.ts:${i + 1} | input | result`);
+  const reply = ['RECOMMEND: FAIL', '', 'NOTES (max 5):', ...rows, 'Bug | src/a.ts:11 | a saved role [7] | crash', 'also: src/q.ts:4 pads a role; src/r.ts:9 trims twice', 'END NOTES'].join('\n');
+  const r = scoreReview(answer, reply);
+  assert.deepEqual(r.caught, ['F1']);
+  assert.equal(r.falseNotes.length, 5, r.falseNotes.join('\n'));
+  assert.ok(!r.falseNotes.some((t) => /^also: /.test(t)));
+});

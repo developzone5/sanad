@@ -44,9 +44,9 @@ test('the block is read: one note per line, the grade first, the place, the inpu
   assert.deepEqual(classes, ['', 'CLIENT STATE', '', '', '']);
 });
 
-test('an input may hold " | " itself; a list mark before a line and a fenced block are read too', () => {
+test('an input may hold " | " itself, and a list mark before a line is read too', () => {
   assert.deepEqual(read(block('- Bug | a.ts:3 | the filter `a | b` with b empty | every row is shown')), ['Bug: a.ts:3 — the filter `a | b` with b empty — every row is shown']);
-  assert.deepEqual(read(['```', 'NOTES:', '1. Gap | b.ts:9 | 51 rows | page 2 is empty', 'END NOTES', '```'].join('\n')), ['Gap: b.ts:9 — 51 rows — page 2 is empty']);
+  assert.deepEqual(read(block('1. Gap | b.ts:9 | 51 rows | page 2 is empty')), ['Gap: b.ts:9 — 51 rows — page 2 is empty']);
 });
 
 test('`NOTES: none` gives no note; a Gap or Bug that leaves the choice to the user asks the user', () => {
