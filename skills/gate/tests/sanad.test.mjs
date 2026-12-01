@@ -81,6 +81,7 @@ function upToSize(fx) {
   note(fx, 'size.txt', 'small\n');
 }
 
+// 2026-11-30 (owner, light path A): the small path has no break plan, the one-run proof, and its suite is left to CI.
 test('each state of a small task prints its due step, with every path filled', async () => {
   const fx = fixture();
   const first = start(fx);
@@ -134,13 +135,13 @@ test('each state of a small task prints its due step, with every path filled', a
   assert.equal(read.status, 0, read.out);
   assert.match(read.out, /^SELF-READ: recorded for commit [0-9a-f]{10} — none$/m);
   r = run(fx, 'next');
-  assert.deepEqual(stepsOf(r.out), ['checks-before-proof', 'breaks']);
+  assert.deepEqual(stepsOf(r.out), ['checks-before-proof']);
   // A later commit makes the step due again: the record is for the commit read.
   gitIn(fx.repo, 'commit', '-q', '--allow-empty', '-m', 'one more');
   assert.deepEqual(stepsOf(run(fx, 'next').out), ['self-read']);
   assert.equal(selfRead(fx, 'fixed the empty-list case; test a.test.mjs').status, 0);
   r = run(fx, 'next');
-  assert.deepEqual(stepsOf(r.out), ['checks-before-proof', 'breaks']);
+  assert.deepEqual(stepsOf(r.out), ['checks-before-proof']);
   // 2026-11-23 (owner, one proof per round): every part, in the foreground; the proof waits for its pass on this code.
   assert.match(r.out, /^ {2}\$ node \S*pre-review\.mjs --before-proof --was small/m);
   assert.doesNotMatch(r.out, /--part code/);
@@ -151,7 +152,7 @@ test('each state of a small task prints its due step, with every path filled', a
   await beforeProofPassedHere(fx);
   r = run(fx, 'next');
   assert.deepEqual(stepsOf(r.out), ['proof']);
-  assert.ok(r.out.includes(`--old base --files a.js --breaks ${n}/breaks.json --then-green --log ${n}/proof-page.log -- node --test a.test.mjs`), r.out);
+  assert.ok(r.out.includes(`--old base --files a.js --then-green --strict-tests --log ${n}/proof-page.log -- node --test a.test.mjs`), r.out);
   // No printed command keeps a path to fill in.
   for (const line of r.out.split(/\r?\n/).filter((l) => l.includes('$ '))) assert.doesNotMatch(line, /<[a-z ]+>/i, line);
 
@@ -177,10 +178,11 @@ test('each state of a small task prints its due step, with every path filled', a
   assert.match((await runIn(fx, 'next')).out, /the proof and the re-check wait: 1 note\(s\) still to fix and answer \(notes\.mjs answer\): NOTE 1/);
   fx.notesList = { known: true, all: [{ n: 1, kind: 'Bug', text: 'the date is a day off', state: 'fixed' }] };
   r = await runIn(fx, 'next');
-  assert.match(r.out, /--changed-since refs\/sanad\/review\/t\/1 /);
-  // 2026-11-25 (owner): a fix round runs the partial proof, also in the last round; the full proof runs once, at the end.
+  // The small path reruns its one-run proof in a fix round: no partial run, since it has no breaks.
+  assert.match(r.out, /red-proof\.mjs [^\n]*--then-green --strict-tests[^\n]*\n {2}the one-run proof again, on the fixed code/);
+  assert.doesNotMatch(r.out, /--changed-since/);
   const lastRound = (await runIn(fx, 'next', '--last')).out;
-  assert.match(lastRound, /--changed-since refs\/sanad\/review\/t\/1 /);
+  assert.doesNotMatch(lastRound, /--changed-since/);
   assert.doesNotMatch(lastRound, /the last round: the full proof/);
 
   // A clean re-check of that commit: the full proof (the record is for the older tree), the suite, the checks.
@@ -191,13 +193,13 @@ test('each state of a small task prints its due step, with every path filled', a
   assert.deepEqual(stepsOf(r.out), ['last-round']);
   assert.match(r.out, /red-proof\.mjs .*--then-green/);
   assert.doesNotMatch(r.out, /--changed-since/);
-  assert.match(r.out, /the full suite, once/);
-  // The suite passed on this tree: its line is not printed again.
+  // A small change runs no full suite on the test machine: it is left to CI.
+  assert.doesNotMatch(r.out, /the full suite, once/);
   proved(fx);
-  receipt(fx, gitIn(fx.repo, 'rev-parse', 'HEAD^{tree}'));
   r = await runIn(fx, 'next');
   assert.doesNotMatch(r.out, /the full suite, once/);
-  assert.deepEqual(stepsOf(r.out), ['verdict', 'ready']);
+  // The gate stays printed beside the verdict: with the suite left to CI no record shows it done (it is "unknown").
+  assert.deepEqual(stepsOf(r.out), ['verdict', 'gate', 'ready']);
 });
 
 
@@ -213,18 +215,21 @@ test('a push-now decision with the owner words moves the open items to owed; the
   const r = run(fx, 'owed');
   assert.equal(r.status, 1);
   assert.match(r.out, /OWED — proof: no proof record/);
-  assert.match(r.out, /OWED — suite: /);
+  assert.match(r.out, /OWED — ticket lines: /);
+  // A small change leaves the full suite to CI; since review round 2 (H2) it still owes its focused tests' run.
+  assert.match(r.out, /OWED — suite: left to CI: [^\n]*but the focused tests have no passing receipt on this tree/);
   assert.match(r.out, /A green CI run clears none of them/);
   // The proof done on this tree leaves the list; the rest stays owed.
   proved(fx);
   assert.doesNotMatch(run(fx, 'owed').out, /OWED — proof/);
-  assert.match(run(fx, 'status').out, /owed: .*suite/);
+  assert.match(run(fx, 'status').out, /owed: .*ticket lines/);
 });
 
 test('status prints real numbers: the proof progress file, the rounds and the open notes by group', async () => {
   const fx = fixture();
   start(fx);
   upToSize(fx);
+  note(fx, 'size.txt', 'big\n');
   const head = commit(fx, 'export const a = 2;\n');
   note(fx, 'proof-page.log.progress.json', JSON.stringify({ done: 7, total: 48, minutesLeft: 28 }));
   pinFile(fx, [{ round: 1, kind: 'full', commit: head }]);
@@ -237,6 +242,9 @@ test('status prints real numbers: the proof progress file, the rounds and the op
   assert.match(out, /open notes: Bug 2, Gap 1/);
   gitIn(fx.repo, 'config', 'sanad.stopRound', '2');
   assert.match((await runIn(fx, 'status')).out, /rounds: 1 of 2 before the stop rule/);
+  // 2026-11-30 (owner, light path A): a small task has one round, whatever the owner's stop round.
+  note(fx, 'size.txt', 'small\n');
+  assert.match((await runIn(fx, 'status')).out, /rounds: 1 of 1 before the stop rule/);
 });
 
 test('two work trees of one repository hold two tasks, and next in one never reads the other', () => {
@@ -330,6 +338,7 @@ test('pr-body prints the evidence between two lines that name the tree; open lis
   const fx = fixture();
   start(fx);
   upToSize(fx);
+  note(fx, 'size.txt', 'big\n');   // a small change's suite is left to CI (2026-11-30)
   const head = commit(fx, 'export const a = 2;\n');
   const tree = gitIn(fx.repo, 'rev-parse', 'HEAD^{tree}');
   proved(fx);
