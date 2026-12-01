@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import * as timerTool from '../scripts/sanad-timer.mjs';
 import { mark, readMarks, report, week, requestStart } from '../scripts/sanad-timer.mjs';
 
 const script = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'sanad-timer.mjs');
@@ -591,4 +592,18 @@ test('week adds up the timers of the last 7 days only', () => {
   const text = week(root, new Date('2026-11-10T00:00:00Z'));
   assert.match(text, /WEEK: 1 timers · work 6\.0 min · workflow 2\.0 min · proof 2\.0 min/);
   fs.rmSync(root, { recursive: true, force: true });
+});
+
+// 2026-11-30 (owner, light path A task 3): the time budget reads the work minutes; the waits for the owner are not counted.
+test('[A3.2] workMinutes counts the work and leaves the waits out; no marks gives null', () => {
+  assert.equal(typeof timerTool.workMinutes, 'function', 'sanad-timer.mjs has workMinutes');
+  const dir = tmp();
+  assert.equal(timerTool.workMinutes(dir), null);
+  mark(dir, 'step', "start: the user's request", at('05:00'));
+  mark(dir, 'wait', 'the owner reads the plan', at('05:10'));
+  mark(dir, 'step', 'code', at('05:15'));
+  mark(dir, 'side', 'run red-proof.mjs t1', at('05:20'));
+  assert.equal(timerTool.workMinutes(dir, at('05:30')), 25);
+  mark(dir, 'step', 'end', at('05:40'));
+  assert.equal(timerTool.workMinutes(dir, at('09:00')), 35, 'an end mark takes no time');
 });

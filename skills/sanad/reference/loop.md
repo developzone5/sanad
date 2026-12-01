@@ -28,6 +28,8 @@ Before code: `node <gate>/sanad.mjs size --notes <notes> --files <planned files>
 - **Text only** (the check says tiny) — Small without rules 1 to 3: no list and no test. Lint, a look at the screen, the two reviews.
 - **Tests only** (owner's yes; switch `sanad.testsOnlyLane`) — only tests change: no places list, no second look; the proof of each new or changed test, the two reviews, the suite once.
 
+**Budget** per size (`sanad.budgetSmall`, `budgetMedium`, `budgetBig`): once used up, open items but a Blocker or a Bug go to the end list.
+
 **One job per PR.** Over about 400 logic lines or 30 code files, `pre-review` asks the user: split it, or keep it as one job (`one-job.mjs --keep "<their words>"`)?
 
 ## Step 1 — Understand
@@ -38,9 +40,9 @@ Before code: `node <gate>/sanad.mjs size --notes <notes> --files <planned files>
 4. **Places list (rule 1).** Name what the change touches: each function, rule, helper, constant, error code, text key and field. Then:
    `node <gate>/places.mjs --repo <repo> --names <name1,name2,...> --out <notes>/places.md`
    The search is exact: give both spellings of a field (`DueAt,dueAt`).
-   Open every place it lists and ask: is this another way to reach the same rule, another role, another screen, an API field, an export or a report? A new name joins `--names` and the command runs again.
+   Open each place it lists: another way to the same rule, role, screen, API field, export or report? Its name joins `--names`; run again.
 5. **Check lines.** `<notes>/check.md`: one line per result the change must prove. Each line starts with its source: `[T2]` (a ticket line), `[change]` (what the change itself touches, a place included), `[rule: <project rule>]` or `[design]` (my own choice: reviewers attack it). The lines are numbered C1, C2, ... in order; write no number. They are the task's `Done means`. Nothing else becomes a check line.
-6. **Second look (rule 1).** `node <gate>/siblings.mjs --brief --notes <notes> --repo <repo>`, then launch the `LAUNCH` line it prints: a second AI names every other place with the same rule or defect that the list misses. Save its answer as `<notes>/siblings-report.md` and record it: `siblings.mjs --record <notes>/siblings-report.md --notes <notes>`. Each `S<n>` line gets `→ P<n>` (add its name to the places search, then close that place too) or `→ none: <reason>`. Its `OUTSIDE PR` lines wait for the end list. Its `J<n>` lines are hints, never a design pick: `→ reuse` or `→ not: <why>`.
+6. **Second look (rule 1).** `node <gate>/siblings.mjs --brief --notes <notes> --repo <repo>`, then launch its `LAUNCH` line: a second AI names each place with the same rule or defect the list misses. Save it as `<notes>/siblings-report.md`, then: `siblings.mjs --record <notes>/siblings-report.md --notes <notes>`. Each `S<n>` line gets `→ P<n>` (add its name to the places search, then close that place too) or `→ none: <reason>`. Its `OUTSIDE PR` lines wait for the end list. Its `J<n>` lines are hints, never a design pick: `→ reuse` or `→ not: <why>`.
 7. **Close every place.** In `places.md` each place ends with `→ C<n>` or `→ none: <why this place needs no change and no test>`. A place that holds two rules gets a check line for each: `→ C2, C3`. Many places at once: `node <gate>/places.mjs --close <notes>/places.md --set "file:<path>=none: <reason>"` (or `P3,P7=C1`, `name:<name>=…`, `fn:<function>=…`), never a hand-made script; read the list it prints, and give a place you did not open its own outcome.
 8. **Size line.** `▸ size: small | medium | big — <reason> · places: <n>`. Then the plan, with the PR plan and any design choice in it: the one stop before code. Wait for the user's go.
 
@@ -100,4 +102,4 @@ Run `/gate` (`notes.mjs verdict --gate` needs `--tests <passed>/<run> --build --
 
 ## Step 5 — Ask to ship
 
-Run `node <gate>/sanad.mjs ready` (the required list), `sanad.mjs pr-body` and `node <gate>/check-pr-body.mjs <PR body file>`, then give the ship brief per `/ship`, with the timer report under it, and the one push command for the user. Wait for the explicit yes; a yes to the task was never a yes to the push. After the push: `sanad.mjs owed`, `pr-watch.mjs` in the background, `review-score.mjs --log`, and the task's line in `memory/task-metrics.md`: minutes, and bugs found after the push.
+Run `node <gate>/sanad.mjs ready`, `sanad.mjs pr-body` and `node <gate>/check-pr-body.mjs <PR body file>`, then give the ship brief per `/ship`, with the timer report under it, and the one push command for the user. Wait for the explicit yes; a yes to the task was never a yes to the push. After the push: `sanad.mjs owed`, `pr-watch.mjs` in the background, `review-score.mjs --log`, and the task's line in `memory/task-metrics.md`: minutes, and bugs found after the push.
