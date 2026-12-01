@@ -199,49 +199,103 @@ function failedReceipt(repo, stdout, stderr) {
 const SCRIPT = 'C:/u/.claude/skills/gate/scripts/evidence.mjs';
 const vitestSpec = web => ({ executable: process.execPath, args: ['node_modules/vitest/vitest.mjs', 'run'], cwd: web, outputRoot: root });
 
-test('CLI: a suite that failed only by a timeout in a test file the task does not touch gets a rerun spec and a CHECK RETIRED line the stop hook accepts', () => {
+// 2026-11-30 (owner, light path C, task 2): the tool runs that rerun itself, at once. A pass retires the timeout: the
+// check counts as passed, its receipt names what was retired, and the stop hook asks for no CHECK RETIRED line.
+// `alone`: how the stand-in answers the slow file run alone, under the suite's own timeout. 'pass': it passes (load
+// noise); 'fail': it times out again (a real failure); 'slow': it passes only with a 60 s limit (a slowdown this change
+// caused, review 2026-11-30); 'skip': exit 0 with the test skipped (review 2026-11-30).
+function timeoutCase(label, alone) {
   const { web } = taskRepo();
-  // A stand-in for vitest: the full run fails by the timeout; it passes only when asked for that file with the longer timeout.
+  // A stand-in for vitest: the full run fails by the timeout; asked for that file alone, it answers as `alone` says.
   fs.mkdirSync(path.join(web, 'node_modules', 'vitest'), { recursive: true });
-  fs.writeFileSync(path.join(web, 'node_modules', 'vitest', 'vitest.mjs'), `const a = process.argv.slice(2);
-if (a.join(' ') === 'run ${SLOW} --testTimeout=60000') console.log(' Test Files  1 passed (1)\\n      Tests  12 passed (12)');
+  fs.writeFileSync(path.join(web, 'node_modules', 'vitest', 'vitest.mjs'), `const a = process.argv.slice(2).join(' ');
+const mode = ${JSON.stringify(alone)};
+if (mode === 'pass' && a === 'run ${SLOW}') console.log(' Test Files  1 passed (1)\\n      Tests  12 passed (12)');
+else if (mode === 'slow' && a === 'run ${SLOW} --testTimeout=60000') console.log(' Test Files  1 passed (1)\\n      Tests  12 passed (12)');
+else if (mode === 'skip' && a === 'run ${SLOW}') console.log(' Test Files  1 passed (1)\\n      Tests  11 passed | 1 skipped (12)');
 else { process.stdout.write(${JSON.stringify(vitestOut([{ file: SLOW }]))}); process.stderr.write(${JSON.stringify(vitestErr([{ file: SLOW }]))}); process.exitCode = 1; }\n`);
   // The hook credits only the helper under a .claude folder; the spec folder has a space in its name.
-  const scripts = path.join(root, 'home', '.claude', 'skills', 'gate', 'scripts');
+  const scripts = path.join(root, 'home-' + label, '.claude', 'skills', 'gate', 'scripts');
   fs.mkdirSync(scripts, { recursive: true });
   for (const name of ['evidence.mjs', 'run-summary.mjs', 'is-main.mjs', 'test-machine-lock.mjs']) fs.copyFileSync(fileURLToPath(new URL('../scripts/' + name, import.meta.url)), path.join(scripts, name));
   const script = path.join(scripts, 'evidence.mjs').replace(/\\/g, '/');
-  fs.mkdirSync(path.join(root, 'check specs'), { recursive: true });
-  const specArg = path.join(root, 'check specs').replace(/\\/g, '/') + '/frontend-full.json';
-  const rerunArg = specArg.replace('frontend-full.json', 'frontend-full-rerun-timeouts.json');
+  const folder = path.join(root, 'check specs ' + label);
+  fs.mkdirSync(folder, { recursive: true });
+  const specArg = folder.replace(/\\/g, '/') + '/frontend-full.json';
   fs.writeFileSync(specArg, JSON.stringify(vitestSpec(web)));
-  const cli = spec => spawnSync(process.execPath, [script, '--spec', spec], { encoding: 'utf8', windowsHide: true });
-  const red = cli(specArg);
-  assert.equal(red.status, 1, 'the native exit stays: ' + red.stderr);
-  const lines = red.stdout.trim().split(/\r?\n/);
-  assert.equal(JSON.parse(lines.pop().replace(/^CHECK_COMPLETED /, '')).status, 'failed', 'the receipt stays the last line');
-  assert.equal(lines.at(-2), 'CHECK_RERUN: only timeouts, in test files this change does not touch: ' + SLOW);
-  const typed = spec => `node ${script} --spec "${spec}"`;
-  const retire = JSON.parse(/^CHECK RETIRED: (\{.*\})$/.exec(lines.at(-1))[1]);
-  assert.deepEqual([retire.failed, retire.replacement], [typed(specArg), typed(rerunArg)]);
-  assert.match(retire.reason, /timeout.*exam-results-export\.test\.ts/);
-  assert.deepEqual(JSON.parse(fs.readFileSync(rerunArg, 'utf8')), { ...vitestSpec(web), args: ['node_modules/vitest/vitest.mjs', 'run', SLOW, '--testTimeout=60000'] });
-  const green = cli(rerunArg);
-  assert.equal(green.status, 0, green.stdout + green.stderr);
-  // The stop hook's own scanner: the printed line, sent as written, retires the failure once the rerun passes.
+  const out = spawnSync(process.execPath, [script, '--spec', specArg], { encoding: 'utf8', windowsHide: true });
+  const lines = out.stdout.trim().split(/\r?\n/);
+  const receipt = JSON.parse(lines.at(-1).replace(/^CHECK_COMPLETED /, ''));
+  // The stop hook's own scanner, on the session as it would read it.
   const scan = createRequire(import.meta.url)('../../../hooks/lib/transcript-scan.js');
   const message = (role, content) => ({ type: role, message: { role, content } });
-  const run = (id, command, out, isError) => [message('assistant', [{ type: 'tool_use', name: 'Bash', id, input: { command } }]),
-    message('user', [{ type: 'tool_result', tool_use_id: id, content: out, is_error: isError }])];
-  let n = 0;
-  const scanOf = entries => { const file = path.join(root, `transcript-${++n}.jsonl`); fs.writeFileSync(file, entries.map(e => JSON.stringify(e)).join('\n') + '\n'); return scan.scanTranscript(file); };
+  const entries = [message('assistant', [{ type: 'tool_use', name: 'Bash', id: 'full', input: { command: `node ${script} --spec "${specArg}"` } }]),
+    message('user', [{ type: 'tool_result', tool_use_id: 'full', content: out.stdout, is_error: out.status !== 0 }])];
+  const file = path.join(root, `transcript-${label}.jsonl`);
+  fs.writeFileSync(file, entries.map(e => JSON.stringify(e)).join('\n') + '\n');
   const state = process.env.SANAD_STATE_DIR;
   delete process.env.SANAD_STATE_DIR;   // a test transcript writes no hook state
-  try {
-    const redRun = run('red', typed(specArg), red.stdout, true), greenRun = run('green', typed(rerunArg), green.stdout, false);
-    assert.ok(scanOf([...redRun, ...greenRun]).lastFailedVerifyStop >= 0, 'the line in the tool output alone retires nothing');
-    assert.equal(scanOf([...redRun, message('assistant', [{ type: 'text', text: lines.at(-1) }]), ...greenRun]).lastFailedVerifyStop, -1);
-  } finally { if (state !== undefined) process.env.SANAD_STATE_DIR = state; }
+  let scanned;
+  try { scanned = scan.scanTranscript(file); } finally { if (state !== undefined) process.env.SANAD_STATE_DIR = state; }
+  return { out, lines, receipt, scanned, web, rerunSpec: specArg.replace('frontend-full.json', 'frontend-full-rerun-timeouts.json') };
+}
+
+test('CLI: a timeout in a test file the task does not touch that passes when run again alone is retired by the tool; no CHECK RETIRED line is asked', () => {
+  const { out, lines, receipt, scanned, web, rerunSpec } = timeoutCase('pass', 'pass');
+  assert.equal(out.status, 0, out.stdout + out.stderr);
+  assert.match(lines.at(-2), new RegExp(`^RETIRED: ${SLOW.replace(/\./g, '\\.')} — timed out in the full run and passed when run again alone \\(rerun receipt [0-9a-f-]{36}\\); the check counts as passed, and the final report names it$`));
+  assert.ok(!lines.some(l => /^CHECK RETIRED:|^CHECK_SUMMARY/.test(l)), 'no line for the builder to send, no failure summary: ' + out.stdout);
+  assert.equal(receipt.status, 'passed'); assert.equal(receipt.nativeExitCode, 0);
+  assert.deepEqual(receipt.retired.files, [SLOW]); assert.equal(receipt.retired.firstExitCode, 1);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(receipt.runDir, 'metadata.json'), 'utf8')).retired.rerunRunId, receipt.retired.rerunRunId, 'the saved receipt says the same');
+  assert.deepEqual(JSON.parse(fs.readFileSync(rerunSpec, 'utf8')), { ...vitestSpec(web), args: ['node_modules/vitest/vitest.mjs', 'run', SLOW] }, 'the suite\'s own timeout');
+  assert.equal(scanned.lastFailedVerifyStop, -1, 'the stop hook sees a passed check');
+});
+
+test('CLI: a timeout that passes only with a longer limit (a slowdown), or a rerun that skips the test, stays failed', () => {
+  for (const [mode, why] of [['slow', 'the rerun alone failed too'], ['skip', 'the rerun does not show every test of those files passed (one skipped, or a file did not run)']]) {
+    const { out, lines, receipt, scanned } = timeoutCase(mode, mode);
+    assert.equal(out.status, 1, mode + ': ' + out.stdout);
+    assert.equal(receipt.status, 'failed'); assert.equal(receipt.retired, undefined);
+    assert.ok(lines.includes(`NOT RETIRED: ${SLOW} — ${why}; the check stays failed`), out.stdout);
+    assert.ok(scanned.lastFailedVerifyStop >= 0, mode);
+  }
+});
+
+test('everyTestPassed: every rerun file and every test passed, by the runner\'s own totals', async () => {
+  const { everyTestPassed } = await import('../scripts/evidence.mjs');
+  assert.equal(everyTestPassed(' Test Files  2 passed (2)\n      Tests  9 passed (9)', 'vitest', 2), true);
+  assert.equal(everyTestPassed(' Test Files  1 passed (1)\n      Tests  9 passed (9)', 'vitest', 2), false, 'a file did not run');
+  assert.equal(everyTestPassed(' Test Files  1 passed (1)\n      Tests  8 passed | 1 todo (9)', 'vitest', 1), false);
+  assert.equal(everyTestPassed('Test Suites: 1 passed, 1 total\nTests:       4 passed, 4 total', 'jest', 1), true);
+  assert.equal(everyTestPassed('Test Suites: 1 passed, 1 total\nTests:       3 passed, 1 skipped, 4 total', 'jest', 1), false);
+  assert.equal(everyTestPassed('ok', 'dotnet', 1), false);
+});
+
+test('CLI: a timeout that fails again when run alone stays failed, with the rerun\'s summary; the stop hook still stops', () => {
+  const { out, lines, receipt, scanned } = timeoutCase('fail', 'fail');
+  assert.equal(out.status, 1);
+  assert.equal(receipt.status, 'failed'); assert.equal(receipt.retired, undefined);
+  assert.ok(lines.includes(`NOT RETIRED: ${SLOW} — the rerun alone failed too; the check stays failed`), out.stdout);
+  assert.ok(lines.filter(l => /^CHECK_SUMMARY/.test(l)).length === 2, 'both runs show their failing tests');
+  assert.ok(scanned.lastFailedVerifyStop >= 0);
+});
+
+test('retireTimeouts: a rerun on other code, or one that throws, retires nothing', async () => {
+  const { retireTimeouts } = await import('../scripts/evidence.mjs');
+  const { repo, web } = taskRepo();
+  const first = { ...failedReceipt(repo, vitestOut([{ file: SLOW }]), vitestErr([{ file: SLOW }])), runId: 'r1' };
+  first.source.treeBefore = first.source.treeAfter = 'aaaa';
+  const specArg = path.join(fs.mkdtempSync(path.join(root, 'spec-')), 'frontend-full.json').replace(/\\/g, '/');
+  const ask = (run) => retireTimeouts({ receipt: first, spec: vitestSpec(web), specArg, script: SCRIPT, run });
+  const moved = await ask(async () => ({ status: 'passed', nativeExitCode: 0, runId: 'r2', source: { treeBefore: 'aaaa', treeAfter: 'bbbb' } }));
+  assert.equal(moved.receipt.status, 'failed'); assert.match(moved.lines[0], /^NOT RETIRED: .* — the code changed between the two runs/);
+  const threw = await ask(async () => { throw new Error('ssh: connect refused'); });
+  assert.equal(threw.receipt.status, 'failed');
+  const log = path.join(path.dirname(specArg), 'rerun.log');
+  fs.writeFileSync(log, ' Test Files  1 passed (1)\n      Tests  12 passed (12)\n');
+  const ok = await ask(async () => ({ status: 'passed', nativeExitCode: 0, runId: 'r3', stdout: log, stderr: log + '.none', source: { treeBefore: 'aaaa', treeAfter: 'aaaa' } }));
+  assert.equal(ok.receipt.status, 'passed'); assert.equal(ok.receipt.retired.rerunRunId, 'r3');
 });
 
 test('no rerun suggestion for a timeout in a test file the task changed, next to a source file it changed, or without a base', async () => {

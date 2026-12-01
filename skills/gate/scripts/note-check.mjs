@@ -624,18 +624,48 @@ export function launchLine(brief, guard = true) {
     'Do not open any other file in that folder. Read-only: no builds, no tests, no edits. Your final message is only the BRIEF line the brief gives, then the CONFIRMED, REFUTED and UNSURE lines, one per note.';
 }
 
-// Removes a file of the last check: true when there was one. A file that cannot be removed stops the run, so
-// an old answer never stays beside a new brief without a word.
-function removeOld(file) {
-  try { fs.unlinkSync(file); return true; }
-  catch (error) {
-    if (error.code === 'ENOENT') return false;
-    throw usage(`the old ${file} cannot be removed (${error.code}): close it and run --brief again`);
+// 2026-11-30 (light path C, test 6 problem 10): a new brief deleted the last check's answer and list, and the builder
+// needed them. They are moved aside into <notes>/note-check-last/ (the one before is replaced): out of the names
+// --record and the brief read, so the last round's verdicts are never given again, but kept to read. true when moved.
+export const LAST_DIR = 'note-check-last';
+function keepOld(notes, name) {
+  const from = path.join(notes, name);
+  if (!isFile(from)) return false;
+  const dir = path.join(notes, LAST_DIR);
+  try { fs.mkdirSync(dir, { recursive: true }); fs.rmSync(path.join(dir, name), { force: true }); fs.renameSync(from, path.join(dir, name)); return true; }
+  catch (error) { throw usage(`the old ${from} cannot be moved aside (${error.code}): close it and run --brief again`); }
+}
+
+// 2026-11-30 (light path C, test 6 problem 10): with no --transcript the brief looked only in the repo's own project
+// folders, and the session that ran this task (opened in another folder) was not found: K numbers, and the brief ran
+// twice. The newest session logs of every project folder that name this notes folder are looked at too (at most
+// MAX_BY_NOTES, changed in the last two days); each must still hold every note of the reports (sessionHolds).
+const MAX_BY_NOTES = 12;
+export function transcriptsByNotes(notes) {
+  const root = process.env.SANAD_PROJECTS_DIR || path.join(os.homedir(), '.claude', 'projects');
+  const since = Date.now() - 2 * 24 * 3600 * 1000;
+  const files = [];
+  let dirs = [];
+  try { dirs = fs.readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => path.join(root, d.name)); } catch { return []; }
+  for (const dir of dirs) {
+    let names = [];
+    try { names = fs.readdirSync(dir).filter((n) => /\.jsonl$/i.test(n)); } catch { continue; }
+    for (const n of names) { try { const at = fs.statSync(path.join(dir, n)).mtimeMs; if (at >= since) files.push({ file: path.join(dir, n), at }); } catch { /* gone */ } }
   }
+  const abs = path.resolve(notes);
+  const forms = [...new Set([abs, abs.replace(/\\/g, '/'), JSON.stringify(abs).slice(1, -1), abs.replace(/\\/g, '/').toLowerCase()])].filter(Boolean);
+  const out = [];
+  for (const { file } of files.sort((a, b) => b.at - a.at).slice(0, MAX_BY_NOTES)) {
+    let text = '';
+    try { text = fs.readFileSync(file, 'utf8'); } catch { continue; }
+    const low = text.toLowerCase();
+    if (forms.some((f) => text.includes(f) || low.includes(f.toLowerCase()))) out.push(file);
+  }
+  return out;
 }
 
 // Writes the brief, or nothing when no report has a note: { brief ('' when not written), notes, removed }.
-// A new brief starts a new check: the last one's answer and list are removed (removed: their names), and the
+// A new brief starts a new check: the last one's answer and list are moved aside (removed: their names), and the
 // old brief too when no note is left, so --record can never give the last round's verdicts again.
 export function writeBrief({ notes, reports, repo, transcript }) {
   if (!isDir(notes)) throw usage('no such notes folder: ' + notes);
@@ -654,6 +684,15 @@ export function writeBrief({ notes, reports, repo, transcript }) {
     found = candidates.find((c) => sessionHolds(c, scan, fromReports)) || '';
     if (!found && candidates.length) skipped = candidates[0];
   }
+  // With --repo (the printed step gives it), and no log of the repo's folders holding these notes: by the notes path.
+  if (transcript === undefined && repo !== undefined && !found) {
+    const tried = new Set(transcriptCandidates(repo).slice(0, MAX_SESSIONS).map((c) => path.resolve(c).toLowerCase()));
+    // Review (2026-11-30): only a log where these notes are still open: an earlier session of the same task, where they
+    // were closed, would say nothing is left to check while this session still holds them open.
+    found = transcriptsByNotes(notes).filter((c) => !tried.has(path.resolve(c).toLowerCase()))
+      .find((c) => sessionHolds(c, scan, fromReports) && guardNotes(c, scan).length > 0) || '';
+    if (found) skipped = '';
+  }
   // The session's open notes, as the guards number them; none open (or no transcript): the reports' own K numbering.
   const open = found ? guardNotes(found, scan) : [];
   const unmatched = open.length ? fromReports.filter((r) => !open.some((g) => g.text === oneLine(r.text))) : [];
@@ -667,8 +706,10 @@ export function writeBrief({ notes, reports, repo, transcript }) {
   const closed = found && !open.length && sessionHolds(found, scan, fromReports) ? fromReports : [];
   const list = open.length ? open : closed.length ? [] : fromReports;
   const numbering = open.length ? found : '';
-  const removed = [REPORT, LIST, ...(list.length ? [] : [BRIEF])].filter((name) => removeOld(path.join(notes, name)));
-  removeOld(path.join(notes, FILES));   // the file fingerprint of the last brief goes with it, silently
+  const removed = [REPORT, LIST, ...(list.length ? [] : [BRIEF])].filter((name) => keepOld(notes, name));
+  // Review (2026-11-30): the last brief (replaced below) and its file fingerprint go aside with them, silently.
+  if (list.length) keepOld(notes, BRIEF);
+  keepOld(notes, FILES);
   if (!list.length) return { brief: '', notes: list, removed, transcript: '', unmatched: closed, skipped, bound: true };
   const brief = path.join(notes, BRIEF);
   const code = repo === undefined ? { top: '', code: '' } : codeState(repo);
@@ -929,7 +970,7 @@ function main() {
       const reports = o.reports.split(',').map((s) => s.trim()).filter(Boolean).map((p) => path.resolve(p));
       if (!reports.length) throw usage('--reports names no file');
       const b = writeBrief({ notes, reports, repo: o.repo === undefined ? undefined : path.resolve(o.repo), transcript: o.transcript === undefined ? undefined : path.resolve(o.transcript) });
-      const removed = b.removed.length ? `REMOVED: ${b.removed.join(', ')} (the last check's files: a new --brief starts a new check)\n` : '';
+      const removed = b.removed.length ? `MOVED ASIDE: ${b.removed.join(', ')} into ${slash(path.join(notes, LAST_DIR))} (the last check's files, kept to read: a new --brief starts a new check)\n` : '';
       if (!b.notes.length) { process.stdout.write('NOTE CHECK: no note to check\n' + b.unmatched.map((u) => `NOT AN OPEN NOTE OF THE SESSION (already closed there): ${u.kind} · ${oneLine(u.text)}\n`).join('') + removed); return; }
       const report = quote(slash(path.join(notes, REPORT)));
       process.stdout.write(`NOTE CHECK BRIEF: ${slash(b.brief)} · ${b.notes.length} note(s)${b.transcript ? ` · the guards' NOTE numbers, from ${slash(b.transcript)}` : ''}\n` +

@@ -103,4 +103,4 @@ Run `/gate` (`notes.mjs verdict --gate` needs `--tests <passed>/<run> --build --
 
 ## Step 5 — Ask to ship
 
-Run `node <gate>/sanad.mjs ready`, `sanad.mjs pr-body` and `node <gate>/check-pr-body.mjs <PR body file>`, then give the ship brief per `/ship`, and the one push command for the user. Wait for the explicit yes; a yes to the task was never a yes to the push. After the push: the lines `sanad.mjs next` prints, and the task's line in `memory/task-metrics.md`.
+Run `sanad.mjs pr-body` (writes `<notes>/pr-body.md`), `check-pr-body.mjs` on it, then `node <gate>/sanad.mjs ready`, then give the ship brief per `/ship`, and the one push command for the user. Wait for the explicit yes; a yes to the task was never a yes to the push. After the push: the lines `sanad.mjs next` prints, and the task's line in `memory/task-metrics.md`.

@@ -1109,7 +1109,9 @@ async function main() {
   // (process.exit included), so an older run's PROVED never stays in it. Its first line names the tree
   // this run proves (on the test machine, the synced commit's); review-brief.mjs can compare it with the
   // tree under review.
-  const stamp = (tree) => `RED-PROOF-LOG: tree ${tree} at ${new Date().toISOString()}`;
+  // 2026-11-30 (light path C review): the first line also names the test folder (--cwd, else the repo), so a log with any
+  // name counts for its own side of a two-side task (sanad.mjs).
+  const stamp = (tree) => `RED-PROOF-LOG: tree ${tree} at ${new Date().toISOString()} cwd ${String(cwdHere || '').replace(/\\/g, '/')}`;
   if (opt('--log') && !checkPlan) {
     state.logPath = path.resolve(opt('--log'));
     state.head = stamp(repo ? treeId(repo, plan?.commit || '') : 'unknown (no --repo)');
@@ -1661,6 +1663,8 @@ async function main() {
     const pathFirst = !plainDir ? '' : windows ? `set "PATH=${nodeDir.replace(/\//g, '\\')};%PATH%" && ` : `PATH='${nodeDir}':"$PATH" `;
     const remoteCmd = pathFirst + [q(remoteNode), q(dir + '/red-proof.mjs'), '--repo', q(remoteRepo), '--local', '--plan', q(dir + '/' + planName),
       ...(opt('--parallel') ? ['--parallel', String(parallel)] : []), '--timeout-min', String(timeoutMin), ...(envFile ? ['--test-env', q(envFile)] : []),
+      // 2026-11-30 (light path C review): --strict-tests reaches the test machine too (it was dropped there).
+      ...(opts.includes('--strict-tests') ? ['--strict-tests'] : []),
       '--base', 'HEAD', '--cwd', q(rel ? remoteRepo + '/' + rel : remoteRepo), '--log', q(dir + '/' + logName),
       '--', q(exe), ...command.slice(1).map(q)].join(' ');
     if (opts.includes('--show-remote')) { say(`RED-PROOF: on ${remoteHost} this runs: ${remoteCmd}`); process.exit(0); }
