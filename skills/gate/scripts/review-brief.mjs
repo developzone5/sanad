@@ -75,7 +75,7 @@ import { changeSet, foreignLine } from './change-set.mjs';
 import { paths as notePaths, readPins, addPin, readDecisions } from './notes-dir.mjs';
 import { makeCopy, dropCopies } from './review-copy.mjs';
 import { lateCheckLines, parseSiblings } from './siblings.mjs';
-import { stopRound, reopensRound } from './steps.mjs';
+import { stopFor, reopensRound, ONE_ROUND } from './steps.mjs';
 // Read as a whole, so an export a later release adds (droppedLines) is used when it is there.
 import * as ticketLinesTool from './check-ticket-lines.mjs';
 
@@ -993,6 +993,13 @@ export function resolveEngine(notesDir, given) {
 // engine. The tool runs twice per task and the written command has no --size, so a chosen Big review became the measured
 // size's plan. A later run reads it back; the size used is never smaller than the saved one (chooseSize still raises it
 // to the measured size). An unreadable saved value is refused, never ignored.
+/** The size the task saved (the larger of size.txt and size.json's saved size), or '' when none is saved. It writes nothing. */
+export function savedSize(notesDir) {
+  const read = (n) => { try { return fs.readFileSync(path.join(notesDir, n), 'utf8'); } catch { return ''; } };
+  let json = ''; try { json = JSON.parse(read('size.json') || '{}').saved || ''; } catch { json = ''; }
+  const got = [read('size.txt').trim(), json].filter((x) => SIZES.includes(x));
+  return got.length ? got.reduce((a, b) => (SIZES.indexOf(b) > SIZES.indexOf(a) ? b : a)) : '';
+}
 export function resolveSize(notesDir, given) {
   const file = path.join(notesDir, 'size.txt');
   let saved = '';
@@ -1091,7 +1098,12 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
       if (again && last.short) return 'short';
       const counted = countedRounds(pins);
       const round = again ? counted : counted + 1;
-      const stop = stopRound(git(repo, ['config', '--get', 'sanad.stopRound']));
+      // 2026-11-30 (owner, light path A task 1): a text, small or medium task has one round; Big keeps the owner's stop round.
+      const sized = savedSize(notesDir);
+      const stop = stopFor(sized, git(repo, ['config', '--get', 'sanad.stopRound']));
+      // Review of light path A (2026-12-01): on a one-round size every fix after the review gets the short check, with or
+      // without a note (a fix found in the final checks has none); the push guard needs a reviewer run after it.
+      if (kind === 'recheck' && round > stop && ONE_ROUND.includes(sized)) return 'short';
       const next = nextCheck({ round, stop, notes: round > stop ? await taskNotes() : null, since: Number.isInteger(last.noteCount) ? last.noteCount : undefined });
       if (next !== 'round' && next !== 'short') throw new Error(next);
       if (next === 'short' && kind === 'full') throw new Error(`ROUND LIMIT: round ${round} is past the owner's stop round ${stop}. Past it, the owner's words on a note of the last round open the short check, not a new full round: commit the fix and run --recheck. No brief was written.`);

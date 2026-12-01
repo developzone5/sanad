@@ -40,6 +40,31 @@ export function stopRound(value) {
   return Number.isInteger(n) && n >= MIN_STOP_ROUND ? n : DEFAULT_STOP_ROUND;
 }
 
+// 2026-11-30 (owner, light path A task 1): the path fits the size. A text, small or medium change has one review round:
+// after it a fix gets the short check (no second round; the push guard still needs a reviewer run after the last
+// change). Big keeps the owner's stop round. A size that is not known keeps the owner's stop round too.
+export const ONE_ROUND = ['tiny', 'text', 'small', 'medium'];
+/** The stop round of a task of this size: 1 for a text, small or medium change, else stopRound(value). */
+export function stopFor(size, value) {
+  return ONE_ROUND.includes(String(size || '')) ? 1 : stopRound(value);
+}
+
+/**
+ * Whether the path has the break plan (breaks.json and the break proof): Big always; Medium only when the change
+ * carries a risk signal (`f.riskSignals`: the size check's medium or big signals but "both sides"; null when it could
+ * not be read, which counts as a risk); text and Small never. Without it the proof is one run: the new tests fail on
+ * the old code and pass on the new (red-proof.mjs --old --then-green --strict-tests, no breaks).
+ */
+export function breakPlan(f) {
+  if (f.lane === 'big') return true;
+  if (f.lane !== 'medium') return false;
+  return f.riskSignals == null || f.riskSignals.length > 0;
+}
+
+// "go quick" (owner, light path A task 1): at the plan stop the owner may answer "go quick". The path then keeps the
+// places search, the code and the tests with their proof, and has no review: these steps leave it.
+export const QUICK_SKIP = ['second-look', 'review', 'notes', 'fix-round', 'last-round', 'verdict'];
+
 // A note on a ticket line: its [Tn] tag, or the words that name one.
 const TICKET_LINE = /\[T\d+\]|\bticket line\b|\bT\d+\b(?=[\s:,.)])/i;
 /**
@@ -112,13 +137,27 @@ export function reopensRound(n) {
   return /^(?:blocker|bug)$/i.test(String(n.kind || '')) || ticketLineNote(n);
 }
 
-// A side's proof line. `since` makes it the fix round's short form (PARTIAL).
-function proofLine(c, side, since) {
+// A side's proof line. `since` makes it the fix round's short form (PARTIAL). On a path without the break plan
+// (`breaks` false) it is the one-run proof: the old code red and the fix green, every new test red on the old code.
+function proofLine(c, side, since, breaks = true) {
   const files = side.fixFiles && side.fixFiles.length ? side.fixFiles.join(',') : 'FIX-FILES';
   const cwd = side.cwd ? ` --cwd ${p(side.cwd)}` : '';
-  const scope = since ? ` --changed-since ${q(since)}` : '';
-  return `${tool(c, 'red-proof.mjs')} --repo ${p(c.repo)} --old ${q(c.base)} --files ${q(files)} --breaks ${note(c, 'breaks.json')}${scope} --then-green --log ${note(c, `proof-${side.name}.log`)}${cwd} -- ${side.test}`;
+  const scope = since && breaks ? ` --changed-since ${q(since)}` : '';
+  const plan = breaks ? ` --breaks ${note(c, 'breaks.json')}${scope} --then-green` : ' --then-green --strict-tests';
+  return `${tool(c, 'red-proof.mjs')} --repo ${p(c.repo)} --old ${q(c.base)} --files ${q(files)}${plan} --log ${note(c, `proof-${side.name}.log`)}${cwd} -- ${side.test}`;
 }
+// The proof step's done test: an entry that ended PROVED on today's code, and on a path with the break plan one that ran breaks.
+const proofDone = (f) => f.proof.done && (!breakPlan(f) || f.proof.withBreaks !== false);
+// The break plan's two lines (the breaks step, and a fix round where the plan became due after the review).
+const breakLines = (c) => [
+  { text: `${tool(c, 'breaks.mjs')} seed --breaks ${note(c, 'breaks.json')} --repo ${p(c.repo)} --base ${q(c.base)}` },
+  { text: `${tool(c, 'breaks.mjs')} add --breaks ${note(c, 'breaks.json')} --repo ${p(c.repo)} --file FILE --line N --put-file REPLACEMENT-FILE --must-fail WORDS` },
+];
+// Review of light path A (2026-12-01, hole 4): the break plan is due and was never made (a risk signal after the review).
+const lateBreaks = (f) => breakPlan(f) && !(f.has && f.has.breaks) && !lightLane(f);
+// Review round 2 (H4): the break proof runs whole until a break run of this task ever passed (a plan new after the review,
+// filled in since, has no break run that a partial one could build on).
+const wholeBreaks = (f) => breakPlan(f) && !lightLane(f) && Boolean(f.proof) && f.proof.breaksEver === false;
 // The owner's tests-only path: the switch is on and the change is tests only. It has no breaks and no proof step.
 const lightLane = (f) => Boolean(f.testsOnly && f.switches && f.switches.testsOnlyLane);
 const sidesOf =(c) => (c.sides && c.sides.length ? c.sides : [{ name: 'tests', cwd: '', test: 'TEST-COMMAND', fixFiles: [] }]);
@@ -137,8 +176,12 @@ const noProofStep = (f) => lightLane(f) || (f.lane === 'text' && !f.textProof);
 const proofLogs = (f) => (Array.isArray(f.proofLogs) ? f.proofLogs : []).map((l) => ' --proof-log ' + p(l)).join('');
 const brief = (c, f, extra) => `${tool(c, 'review-brief.mjs')} ${extra} --out ${note(c, 'brief.md')} --ticket ${note(c, 'ticket.md')} --lines ${note(c, 'lines.md')} --check ${note(c, 'check.md')} --places ${note(c, 'places.md')}${(c.lane === 'text' && !f.textProof) || lightLane(f) ? '' : proofLogs(f)} --engine ${q(c.engine || 'claude')} --size ${q(c.size || 'SIZE')}`;
 // 2026-11-25 (owner): the suite step says where its receipt goes, so the suite runs once (test 4: it ran twice).
+// Review of light path A (2026-12-01, hole 2): with the suite left to CI, the gate reads the focused tests' receipt (a
+// side's own test command through the evidence helper, on this tree); that run is the push guard's evidence check too.
 const suiteLines = (c, f) => (f.suite.ci
-  ? [{ text: `left to CI: ${f.suite.ci}`, plain: true }]
+  ? [{ text: `left to CI: ${f.suite.ci}`, plain: true },
+    ...(f.suite.focused ? [] : [{ text: `the focused tests, once, through the evidence helper, on this tree: ${f.suite.focusedRun || `first name the test command: ${tool(c, 'sanad.mjs')} start --repo ${p(c.repo)} --notes ${p(c.notes)} --side <name> -- <test command>`}`, plain: true },
+      { text: `its receipt goes in ${note(c, 'evidence')} (the spec's outputRoot)`, plain: true }])]
   : [{ text: `the full suite, once, through the evidence helper, on this tree: ${f.git.tree ? f.git.tree.slice(0, 10) : 'commit first'}`, plain: true },
     f.suite.mark
       ? { text: `its receipt goes in ${note(c, 'evidence')} (the spec's outputRoot), with the command the task names: ${f.suite.mark}`, plain: true }
@@ -168,8 +211,9 @@ const noTicketLines = (c, f) => (f.ticket && f.ticket.required && !f.ticket.mark
 const sideLines = (c) => (c.sides && c.sides.length ? [] : [
   { text: `${tool(c, 'sanad.mjs')} start --repo ${p(c.repo)} --notes ${p(c.notes)} --side <name> [--cwd <dir>] -- <test command for the changed test files>` },
   { text: 'name the proof\'s test command first: the break plan check of the first pre-review needs it', plain: true }]);
-// Item 23: a fast suite (a page suite) runs once right after the first build, before the review.
-const fastSuiteLines = (c, f) => (pageSide(c) && !(f.pins && f.pins.length) && !(f.suite && (f.suite.done || f.suite.ci))
+// Item 23: a fast suite (a page suite) runs once right after the first build, before the review. Not on Small (2026-11-30, owner,
+// light path A): a small change runs no full suite on the test machine; it is left to CI.
+const fastSuiteLines = (c, f) => (pageSide(c) && f.lane !== 'small' && !(f.pins && f.pins.length) && !(f.suite && (f.suite.done || f.suite.ci))
   ? [{ text: `the page suite is fast: run it once now, right after the first build, before the review: ${f.suite && f.suite.run ? f.suite.run : `first name it: ${tool(c, 'sanad.mjs')} start --repo ${p(c.repo)} --notes ${p(c.notes)} --suite "<the full suite command>"`}`, plain: true }] : []);
 
 // True when the ticket text file exists and holds no ticket ID (a word like ABC-123): the task has no ticket.
@@ -273,7 +317,7 @@ export const STEPS = [
   // `--part code` here, started the proof beside it, and the test-assert, ticket-quote and places fixes the later run
   // asked for voided two proofs.
   { id: 'checks-before-proof', loop: 'Step 3, item 3', lanes: ALL, beside: 'breaks',
-    done: (f) => f.checks.beforeProof === true || f.proof.done || f.pinAtHead,
+    done: (f) => f.checks.beforeProof === true || proofDone(f) || f.pinAtHead,
     // 2026-11-25 (owner, "the checks pass the first time"): the three steps that failed most in test 4 come first, in order.
     lines: (c, f) => [
       ...installLines(f),
@@ -284,18 +328,15 @@ export const STEPS = [
       { text: preReview(c, ' --before-proof') },
       { text: 'fix what it finds and commit, then run it again: the proof waits until it passes on this commit', plain: true },
     ] },
-  { id: 'breaks', loop: 'Step 3, item 4', lanes: CODE, light: true,
+  { id: 'breaks', loop: 'Step 3, item 4', lanes: CODE, light: true, when: (f) => breakPlan(f),
     done: (f) => f.has.breaks,
-    lines: (c) => [
-      { text: `${tool(c, 'breaks.mjs')} seed --breaks ${note(c, 'breaks.json')} --repo ${p(c.repo)} --base ${q(c.base)}` },
-      { text: `${tool(c, 'breaks.mjs')} add --breaks ${note(c, 'breaks.json')} --repo ${p(c.repo)} --file FILE --line N --put-file REPLACEMENT-FILE --must-fail WORDS` },
-    ] },
+    lines: (c) => breakLines(c) },
   { id: 'proof', loop: 'Step 3, item 5', lanes: CODE, light: true,
-    done: (f) => f.proof.done,
+    done: (f) => proofDone(f),
     lines: (c, f) => {
       // One proof per round (re-check 3): after a review, an open note to fix holds the proof too, since its fix changes the code.
       const hold = proofHold(f, { notes: true });
-      if (!hold) return sidesOf(c).map((s) => ({ text: proofLine(c, s) }));
+      if (!hold) return sidesOf(c).map((s) => ({ text: proofLine(c, s, '', breakPlan(f)) }));
       // The way on is printed too (re-check, 2026-11-23: at a pinned commit the checks step is over, so only this step
       // can name the command that opens the proof).
       return [{ text: `the proof waits: ${hold}`, plain: true }, ...(f.checks && f.checks.beforeProof === false ? [{ text: preReview(c, ' --before-proof') }] : [])];
@@ -305,7 +346,7 @@ export const STEPS = [
     lines: (c, f) => [
       // 2026-11-25 (owner): the full checks only after the proof; before it, only --before-proof (test 4: the full run
       // before the proof failed on new tests with no proof yet, three times).
-      ...(noProofStep(f) || f.proof.done ? [{ text: preReview(c) }] : [{ text: preReview(c, ' --before-proof') }, { text: 'the full checks run after the proof', plain: true }]),
+      ...(noProofStep(f) || proofDone(f) ? [{ text: preReview(c) }] : [{ text: preReview(c, ' --before-proof') }, { text: 'the full checks run after the proof', plain: true }]),
       { text: brief(c, f, '--pin') },
       { text: `launch every line of ${note(c, 'launch.md')} in one message`, plain: true },
       ...(f.lane === 'small' ? [{ text: "suggestion, not measured: start the gate's focused evidence runs while the two reviewers read", plain: true }] : []),
@@ -333,7 +374,11 @@ export const STEPS = [
           // 2026-11-25 (owner, "the check fits the change"): every fix round runs the partial proof of what changed;
           // the full proof and the suite run once, at the end (the last-round step). The brief tool picks the check:
           // a re-check round, or past the stop round the short check, which is no round.
-          ...(lightLane(f) ? [] : sidesOf(c).flatMap((s) => withNote({ text: proofLine(c, s, f.lastPin.ref || f.lastPin.commit) }, 'PARTIAL: the proof of what changed since the last review'))),
+          // Review of light path A (2026-12-01, hole 4): a risk signal that came after the review makes the break plan due
+          // now; it is made first, and the break proof runs whole (a partial run needs the breaks of the round before).
+          ...(lateBreaks(f) ? [{ text: 'a risk signal came after the review: the break plan is due now (Medium with a risk signal); make it first', plain: true }, ...breakLines(c)] : []),
+          // Review round 2 (H1): a text change with no proof step gets no proof in its fix round either.
+          ...(noProofStep(f) ? [] : sidesOf(c).flatMap((s) => withNote({ text: proofLine(c, s, wholeBreaks(f) ? '' : f.lastPin.ref || f.lastPin.commit, breakPlan(f)) }, wholeBreaks(f) ? 'the break proof, whole: no break run of this task has passed yet' : breakPlan(f) ? 'PARTIAL: the proof of what changed since the last review' : 'the one-run proof again, on the fixed code'))),
           { text: brief(c, f, '--recheck') },
         ]),
         ...ownerList(f),
@@ -342,23 +387,27 @@ export const STEPS = [
   { id: 'last-round', loop: 'Step 3.5, item 6', lanes: ALL,
     // After a re-check with no open note: the full proof, the suite once, the full checks.
     when: (f) => f.pinAtHead && f.lastPin.kind === 'recheck',
-    done: (f) => (noProofStep(f) || f.proof.done) && f.suite.done && f.checks.all !== false,
+    done: (f) => (noProofStep(f) || proofDone(f)) && f.suite.done && f.checks.all !== false,
     lines: (c, f) => {
-      const hold = noProofStep(f) || f.proof.done ? '' : proofHold(f, { notes: true });
+      const hold = noProofStep(f) || proofDone(f) ? '' : proofHold(f, { notes: true });
       return [
-        ...(noProofStep(f) || f.proof.done ? [] : hold ? [{ text: `the proof waits: ${hold}`, plain: true }, ...(f.checks && f.checks.beforeProof === false ? [{ text: preReview(c, ' --before-proof') }] : [])] : sidesOf(c).map((s) => ({ text: proofLine(c, s) }))),
+        ...(noProofStep(f) || proofDone(f) ? [] : hold ? [{ text: `the proof waits: ${hold}`, plain: true }, ...(f.checks && f.checks.beforeProof === false ? [{ text: preReview(c, ' --before-proof') }] : [])] : [...(lateBreaks(f) ? breakLines(c) : []), ...sidesOf(c).map((s) => ({ text: proofLine(c, s, '', breakPlan(f)) }))]),
         ...(f.suite.done ? [] : suiteLines(c, f)),
-        ...(noProofStep(f) || f.proof.done ? [{ text: preReview(c) }] : [{ text: 'the full checks run after the proof', plain: true }]),
+        ...(noProofStep(f) || proofDone(f) ? [{ text: preReview(c) }] : [{ text: 'the full checks run after the proof', plain: true }]),
       ];
     } },
   { id: 'verdict', loop: 'Step 3.5, item 7', lanes: ALL, unknown: () => true,
     done: (f) => f.pushed === true,
     // The full checks come first, once the proof is done (review: the last round ended with the proof and the suite and
     // never offered them, since no record shows their pass to this printer).
-    lines: (c, f) => [...(f && (noProofStep(f) || f.proof.done) ? [{ text: preReview(c) }] : []), ...endListLines(c, f), { text: `${tool(c, 'notes.mjs')} verdict --review --repo ${p(c.repo)}` }] },
-  { id: 'gate', loop: 'Step 4', lanes: ALL, unknown: (f) => Boolean(f.suite.ci),
-    done: (f) => Boolean(f.suite.receipt) || f.pushed === true,
-    lines: (c, f) => [{ text: '/gate   (the Definition of Done and the security list, each claim with its output)', plain: true }, ...suiteLines(c, f), { text: `${tool(c, 'notes.mjs')} verdict --gate --repo ${p(c.repo)} --notes ${p(c.notes)} --tests <passed>/<run> --build "pass: <real result>" --attack "pass: <real result>" --security "pass: <real result>" --ran "pass: <real result>"` }, { text: 'Each flag carries the real result of that check; a passed check starts with the word pass or passed, then a space or one mark such as a colon (pass: 0 errors, pass:0 errors): the first word decides and the detail after it is never read; any other first word is not a pass; without them the line is GATE: INCOMPLETE. The PASS also needs a passing evidence receipt of this tree and a whole pre-review run of this tree, both seen in this session.', plain: true }] },
+    lines: (c, f) => [...(f && (noProofStep(f) || proofDone(f)) ? [{ text: preReview(c) }] : []), ...endListLines(c, f), { text: `${tool(c, 'notes.mjs')} verdict --review --repo ${p(c.repo)}` }] },
+  // Review round 2 (H3): after "go quick" the gate is the only step that prints the full checks, so no early suite receipt
+  // ends it: it stays printed (no record of its own) until the push.
+  { id: 'gate', loop: 'Step 4', lanes: ALL, unknown: (f) => Boolean(f.suite.ci) || Boolean(f.quick),
+    done: (f) => (!f.quick && (Boolean(f.suite.receipt) || Boolean(f.suite.ci && f.suite.focused))) || f.pushed === true,
+    // Review of light path A (2026-12-01, hole 3): after "go quick" the review and verdict steps are gone, so the gate step
+    // names the full checks itself (the gate reads their whole run).
+    lines: (c, f) => [...(f && f.quick ? [{ text: preReview(c) }] : []), { text: '/gate   (the Definition of Done and the security list, each claim with its output)', plain: true }, ...suiteLines(c, f), { text: `${tool(c, 'notes.mjs')} verdict --gate --repo ${p(c.repo)} --notes ${p(c.notes)} --tests <passed>/<run> --build "pass: <real result>" --attack "pass: <real result>" --security "pass: <real result>" --ran "pass: <real result>"` }, { text: 'Each flag carries the real result of that check; a passed check starts with the word pass or passed, then a space or one mark such as a colon (pass: 0 errors, pass:0 errors): the first word decides and the detail after it is never read; any other first word is not a pass; without them the line is GATE: INCOMPLETE. The PASS also needs a passing evidence receipt of this tree and a whole pre-review run of this tree, both seen in this session.', plain: true }] },
   { id: 'ready', loop: 'Step 5', lanes: ALL,
     done: (f) => f.pushed === true,
     lines: (c, f) => [
@@ -424,9 +473,9 @@ export function switchLines(f) {
 }
 
 /** The steps of one size, in order. A tests-only change on the light path has no places list and no second look. */
-export function pathFor(lane, { testsOnlyLight = false, designChoice = false, textProof = false } = {}) {
+export function pathFor(lane, { testsOnlyLight = false, designChoice = false, textProof = false, quick = false } = {}) {
   if (!LANES.includes(lane)) throw new Error(`unknown size "${lane}": one of ${LANES.join(', ')}`);
-  return STEPS.filter((s) => (s.lanes.includes(lane) || (textProof && lane === 'text' && (s.id === 'breaks' || s.id === 'proof'))) && !(testsOnlyLight && s.light) && (s.id !== 'design-choice' || designChoice));
+  return STEPS.filter((s) => (s.lanes.includes(lane) || (textProof && lane === 'text' && s.id === 'proof')) && !(testsOnlyLight && s.light) && (s.id !== 'design-choice' || designChoice) && !(quick && QUICK_SKIP.includes(s.id)));
 }
 
 /**
@@ -434,7 +483,7 @@ export function pathFor(lane, { testsOnlyLight = false, designChoice = false, te
  * beside it. A fix after the last review is the fix round, whatever else is open.
  */
 export function due(f) {
-  const steps = pathFor(f.lane, { testsOnlyLight: lightLane(f), designChoice: f.switches.designChoice, textProof: Boolean(f.textProof) && !lightLane(f) });
+  const steps = pathFor(f.lane, { testsOnlyLight: lightLane(f), designChoice: f.switches.designChoice, textProof: Boolean(f.textProof) && !lightLane(f), quick: Boolean(f.quick) });
   const active = (s) => !s.when || s.when(f);
   const fix = steps.find((s) => s.id === 'fix-round');
   if (fix && active(fix)) {
