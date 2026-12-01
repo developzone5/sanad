@@ -1,2 +1,5 @@
 *.sh text eol=lf
 *.toml text eol=lf
+# 2026-12-01: the Windows CI checkout turned .md line ends into CRLF, so loop.md measured 14,096 bytes there
+# (13,982 here) and its 14,000-byte test failed on main. Rule text is LF everywhere, as it is installed.
+*.md text eol=lf

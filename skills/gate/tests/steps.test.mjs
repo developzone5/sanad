@@ -214,7 +214,8 @@ test('after a clean re-check the full proof and the suite are printed; a suite t
 
 // 2026-11-22 (owner): early review is the default; there is no switch for it.
 test('the review starts with the proof once both first runs are in the log, with no switch', () => {
-  assert.deepEqual(ids(facts({ checks: { code: true } })), ['proof']);
+  // 2026-11-30 (owner, part D task 1): once the checks before the proof passed, the first review starts with the proof.
+  assert.deepEqual(ids(facts({ checks: { code: true } })), ['proof', 'review']);
   assert.deepEqual(ids(facts({ checks: { code: true }, proof: { early: true } })), ['proof', 'review']);
   assert.ok(!ids(facts({ checks: { code: true }, proof: { early: true }, git: { clean: false } })).includes('review'), 'not on an unsaved tree');
   // The cheap checks have no record of their own, so the proof is printed beside them, not first: the review still starts.
@@ -237,7 +238,7 @@ test('the steps printed side by side: the second look with the check lines, the 
   assert.deepEqual(ids(facts({ lane: 'big', has: { breaks: false }, checks: { beforeProof: false } })), ['checks-before-proof', 'breaks']);
   // 2026-11-23: every part, in the foreground, and the proof waits for its pass (it was `--part code`, in the background).
   const cheap = text(facts({ lane: 'big', has: { breaks: false }, checks: { beforeProof: false } }));
-  assert.match(cheap, /^ {2}\$ node \/g\/pre-review\.mjs --before-proof --was/m);
+  assert.match(cheap, /^ {2}\$ node \/g\/pre-review\.mjs --before-proof --repo '\/r\/my repo' --was/m);
   assert.doesNotMatch(cheap, /--part code|BACKGROUND \$ node \/g\/pre-review/);
   assert.match(cheap, /the proof waits until it passes on this commit/);
 });
@@ -267,7 +268,7 @@ test('a pinned commit without passing checks: the proof waits and its step print
 test('one proof per round: the proof is not offered before the checks pass on this code, nor while a note to fix is open', () => {
   // Before the first review: the checks before the proof come first, and the proof is not printed beside them.
   assert.deepEqual(ids(facts({ checks: { beforeProof: false } })), ['checks-before-proof']);
-  assert.deepEqual(ids(facts({ checks: { beforeProof: true } })), ['proof']);
+  assert.deepEqual(ids(facts({ checks: { beforeProof: true } })), ['proof', 'review'], 'the first review starts beside the proof (2026-11-30)');
   // A fix round: a Bug or a Gap still open holds the proof and the re-check; a Question or a note that asks the owner does not.
   const pin = { round: 1, kind: 'full', commit: 'h1', ref: 'refs/sanad/review/t/1' };
   const round = (open) => text(facts({ lane: 'big', round: 1, pins: [pin], lastPin: pin, notes: { known: true, all: open, open } }));
@@ -344,7 +345,8 @@ test('U3: a text-path change that adds a test file has the proof step (one run, 
   assert.equal(pathFor('text').some((s) => s.id === 'proof'), false);
   const withTest = facts({ lane: 'text', size: 'tiny', textProof: true, has: { breaks: false } });
   assert.ok(!ids(withTest).includes('breaks'));
-  assert.deepEqual(ids(withTest), ['proof']);
+  // The first review starts beside the proof once the checks passed (2026-11-30, part D task 1).
+  assert.deepEqual(ids(withTest), ['proof', 'review']);
   assert.match(text(withTest), /red-proof\.mjs [^\n]*--then-green --strict-tests/);
   const noTest = facts({ lane: 'text', size: 'tiny', textProof: false, has: { breaks: false } });
   assert.ok(!ids(noTest).includes('breaks'));
@@ -389,26 +391,26 @@ test('the full checks are never offered before the proof: the review step and th
   // The review step, with the proof not done for this code.
   const step = STEPS.find((s) => s.id === 'review');
   const review = step.lines(ctx, facts({ proof: { done: false, early: true } })).map((l) => l.text).join('\n');
-  assert.doesNotMatch(review, /pre-review\.mjs --was/, 'no full checks before the proof');
+  assert.doesNotMatch(review, /pre-review\.mjs --repo '[^']*' --was/, 'no full checks before the proof');
   assert.match(review, /pre-review\.mjs --before-proof/);
   assert.match(review, /the full checks run after the proof/);
-  assert.match(step.lines(ctx, facts({ proof: { done: true } })).map((l) => l.text).join('\n'), /pre-review\.mjs --was/);
+  assert.match(step.lines(ctx, facts({ proof: { done: true } })).map((l) => l.text).join('\n'), /pre-review\.mjs --repo '[^']*' --was/);
   const pin = { round: 1, kind: 'recheck', commit: 'h2', ref: 'refs/sanad/review/t/1' };
   const last = text(facts({ round: 1, pins: [pin], lastPin: pin, pinAtHead: true, proof: { done: false } }));
-  assert.doesNotMatch(last, /pre-review\.mjs --was/);
+  assert.doesNotMatch(last, /pre-review\.mjs --repo '[^']*' --was/);
   assert.match(last, /the full checks run after the proof/);
   // With the proof done, the full checks are offered.
   const done = text(facts({ round: 1, pins: [pin], lastPin: pin, pinAtHead: true, proof: { done: true } }));
-  assert.match(done, /pre-review\.mjs --was/);
+  assert.match(done, /pre-review\.mjs --repo '[^']*' --was/);
   // Review finding: when the proof and the suite are both done, the last round is over; the full checks still come,
   // before the verdict line.
   const over = text(facts({ round: 1, pins: [pin], lastPin: pin, pinAtHead: true, proof: { done: true }, suite: { done: true, receipt: { runId: 'r' } } }));
-  assert.ok(over.search(/pre-review\.mjs --was/) >= 0 && over.search(/pre-review\.mjs --was/) < over.search(/notes\.mjs verdict --review/), over);
+  assert.ok(over.search(/pre-review\.mjs --repo '[^']*' --was/) >= 0 && over.search(/pre-review\.mjs --repo '[^']*' --was/) < over.search(/notes\.mjs verdict --review/), over);
   // Review finding (Claude): an early full review with no note never reaches the last round; the full checks still
   // come once the proof is done, before the verdict.
   const full = { round: 1, kind: 'full', commit: 'h2', ref: 'refs/sanad/review/t/1' };
   const early = text(facts({ round: 1, pins: [full], lastPin: full, pinAtHead: true, proof: { done: true }, reviewReported: true, notes: { known: true, all: [], open: [] } }));
-  assert.ok(early.search(/pre-review\.mjs --was/) >= 0 && early.search(/pre-review\.mjs --was/) < early.search(/notes\.mjs verdict --review/), early);
+  assert.ok(early.search(/pre-review\.mjs --repo '[^']*' --was/) >= 0 && early.search(/pre-review\.mjs --repo '[^']*' --was/) < early.search(/notes\.mjs verdict --review/), early);
 });
 
 test('the suite step says where its receipt goes, and asks for the suite command when the task names none', () => {
@@ -505,12 +507,12 @@ test('[A1.1] the break plan: Big always, Medium only with a risk signal, Small a
   assert.equal(stepsTool.breakPlan({ lane: 'text' }), false);
   // Small: no breaks step; the proof line is the one-run proof (no --breaks, --strict-tests).
   const small = facts({ has: { breaks: false }, checks: { beforeProof: true } });
-  assert.deepEqual(ids(small), ['proof']);
+  assert.deepEqual(ids(small), ['proof', 'review'], 'the first review starts beside the proof (part D task 1)');
   const line = text(small);
   assert.doesNotMatch(line, /--breaks|breaks\.mjs/);
   assert.match(line, /red-proof\.mjs --repo '\/r\/my repo' --old origin\/staging --files web\/a\.ts --then-green --strict-tests --log \/n\/proof-page\.log/);
   // Medium without a risk signal: the same; with one: the breaks step comes first.
-  assert.deepEqual(ids(facts({ lane: 'medium', riskSignals: [], has: { breaks: false } })), ['proof']);
+  assert.deepEqual(ids(facts({ lane: 'medium', riskSignals: [], has: { breaks: false } })), ['proof', 'review']);
   assert.deepEqual(ids(facts({ lane: 'medium', riskSignals: ['contract'], has: { breaks: false } })), ['breaks']);
 });
 
@@ -586,5 +588,5 @@ test('[R1.1] go quick: the gate step stays printed, with the full checks, though
   const f = facts({ lane: 'medium', size: 'medium', riskSignals: [], quick: { words: 'go quick' }, proof: { done: true, withBreaks: false }, suite: { done: true, receipt: { runId: 'r1' }, ci: '', mark: 'full' } });
   const ids = due(f).map((s) => s.id);
   assert.ok(ids.includes('gate'), ids.join(', '));
-  assert.match(text(f), /pre-review\.mjs --was [^\n]*--notes \/n$/m);
+  assert.match(text(f), /pre-review\.mjs --repo (?:'[^']*'|\S+) --was [^\n]*--notes \/n$/m);
 });

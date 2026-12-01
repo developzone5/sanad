@@ -2728,8 +2728,36 @@ function settle(st, rec, blk, entry) {
 
 function helperFolder(transcriptPath) { return String(transcriptPath).replace(/\.jsonl$/i, '') + '/subagents'; }
 
+// 2026-11-30 (owner, part D task 1; test 6: the main session waited 38.8 of 64.8 minutes on its own check runs): the
+// task's worker (sonnet-worker) runs the routine checks while the main session goes on. A worker's own plain
+// evidence.mjs run counts as the session's, by the session's rules: its receipt, its tree, its place in time. Only a
+// worker's: a reviewer runs tests to show a bug (red on purpose), so no other helper's check counts. The host names a
+// helper's type in agent-<id>.meta.json beside its log.
+const WORKER_AGENTS = new Set(['sonnet-worker']);
+function helperIsWorker(folder, name) {
+  try {
+    const meta = JSON.parse(fs.readFileSync(path.join(folder, name.replace(/\.jsonl$/i, '.meta.json')), 'utf8'));
+    return !!meta && WORKER_AGENTS.has(String(meta.agentType || ''));
+  } catch (e) { return false; }
+}
+function workerHelperFiles(transcriptPath) {
+  const folder = helperFolder(transcriptPath);
+  let names;
+  try { names = fs.readdirSync(folder).filter((n) => /^agent-[^\\/]+\.jsonl$/i.test(n)).sort(); } catch (e) { return []; }
+  return names.filter((n) => helperIsWorker(folder, n)).map((n) => folder + '/' + n);
+}
+// The check part of a worker's shell call, or null: a plain evidence run, or a red-proof run that is the only check of
+// its command (review, 2026-11-30: the worker runs the printed proof, and the stop gate must see it), in the foreground.
+function helperCheck(blk, entry) {
+  if (!SHELL_TOOLS.has(blk.name) || blk.input.run_in_background === true) return null;
+  const rec = emptyRecord(false);
+  fillToolRecord(rec, blk, entry, 0, false);
+  if (!rec.evidence && !rec.proof) return null;
+  return { verifyKey: rec.verifyKey, command: rec.command, evidence: !!rec.evidence, evidenceDecorated: !!rec.evidenceDecorated, proof: rec.proof || null, hidden: rec.hidden || null };
+}
+
 const HELPER_TOOL = /"name":"(?:Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell)"/;
-function feedHelperLine(st, file, l, pos) {
+function feedHelperLine(st, file, l, pos, worker = false) {
   if (l.startsWith('{"type":"api-request')) return;
   // Only an Edit-like or shell call, or the result of one that edits, can matter here.
   const call = l.includes('"tool_use"') && HELPER_TOOL.test(l);
@@ -2743,8 +2771,9 @@ function feedHelperLine(st, file, l, pos) {
     if (blk.type === 'tool_use' && blk.input && typeof blk.input === 'object' && (EDIT_TOOLS.has(blk.name) || SHELL_TOOLS.has(blk.name))) {
       const rec = emptyRecord(false);
       fillToolRecord(rec, blk, entry, 0, true);
-      if (rec.editSeq !== -1 || rec.contentChangeSeq !== -1) {
-        st.helperPending.set(file + '\n' + blk.id, { editPath: rec.editPath, nonGit: rec.nonGitEditSeq !== -1, noteEdit: rec.noteEditSeq !== -1, content: rec.contentChangeSeq !== -1, contentPaths: rec.contentChanges.map((c) => c.path), nonRemote: rec.nonRemoteEditSeq !== -1,
+      const check = worker ? helperCheck(blk, entry) : null;
+      if (rec.editSeq !== -1 || rec.contentChangeSeq !== -1 || check) {
+        st.helperPending.set(file + '\n' + blk.id, { ...(check ? { check } : {}), editPath: rec.editPath, nonGit: rec.nonGitEditSeq !== -1, noteEdit: rec.noteEditSeq !== -1, content: rec.contentChangeSeq !== -1, contentPaths: rec.contentChanges.map((c) => c.path), nonRemote: rec.nonRemoteEditSeq !== -1,
           gitRepo: rec.gitRepo, remotes: rec.remotes.map((r) => r.repo), verifies: rec.verifySeq !== -1, at: String(entry.timestamp || ''),
           nonSync: rec.nonSyncEditSeq !== -1, nonSyncPath: rec.nonSyncEditPath, syncs: rec.syncs.map((c) => ({ repo: c.repo, remote: c.remote })) });
       }
@@ -2753,9 +2782,15 @@ function feedHelperLine(st, file, l, pos) {
       const edit = st.helperPending.get(key);
       st.helperPending.delete(key);
       // The same rule as the session's own edits (settle): a rejected or failed edit changed nothing.
-      if (userRejected(blk, entry) || (blk.is_error === true && !edit.verifies)) continue;
+      if (userRejected(blk, entry) || (blk.is_error === true && !edit.verifies && !edit.check)) continue;
       const t = Date.parse(entry.timestamp || edit.at || '');
       if (!Number.isFinite(t)) continue;
+      // A worker's check keeps what settle reads of its result: the text, the error flag, the exit code (2026-11-30).
+      if (edit.check) {
+        const u = entry.toolUseResult || {};
+        edit.check.result = { text: resultText(blk, entry), isError: blk.is_error === true, exit: u.task?.exitCode ?? u.exitCode ?? u.exit_code ?? null, interrupted: u.interrupted === true,
+          background: !!(u.backgroundTaskId || u.background_task_id), at: String(entry.timestamp || '') };
+      }
       // Kept in time order (then file, then place in the file), so every read order gives the same queue.
       const item = { t, file, pos, edit };
       const before = (a, b) => a.t - b.t || (a.file < b.file ? -1 : a.file > b.file ? 1 : 0) || a.pos - b.pos;
@@ -2775,6 +2810,22 @@ function placeHelperEdits(st, timestamp) {
   while (st.helperEdits.length && st.helperEdits[0].t < t) creditHelperEdit(st, st.helperEdits.shift());
 }
 function creditHelperEdit(st, { edit }) {
+  creditHelperWrites(st, edit);
+  if (edit.check && edit.check.result) creditHelperCheck(st, edit.check);
+}
+// A worker's evidence run, settled as the session's own run at its place in time (2026-11-30). A run still going in
+// the background is not judged here.
+function creditHelperCheck(st, check) {
+  const r = check.result;
+  if (r.background) return;
+  const s = ++st.seq;
+  const rec = { ...emptyRecord(false), verifySeq: s + 0.001, verifyKey: check.verifyKey, command: check.command, evidence: check.evidence !== false, evidenceDecorated: !!check.evidenceDecorated,
+    ...(check.proof ? { proof: check.proof } : {}), ...(check.hidden ? { hidden: check.hidden } : {}) };
+  const toolUseResult = { ...(r.exit !== null && r.exit !== undefined ? { exitCode: r.exit } : {}), ...(r.interrupted ? { interrupted: true } : {}) };
+  settle(st, rec, { type: 'tool_result', content: r.text, is_error: r.isError }, { timestamp: r.at, toolUseResult });
+}
+function creditHelperWrites(st, edit) {
+  if (!edit.editPath && !edit.content && edit.check) return;   // a check only: no write to credit
   const s = ++st.seq;
   if (edit.content === undefined ? edit.nonGit : edit.content) {   // an edit kept before this field counts as before
     const paths = Array.isArray(edit.contentPaths) && edit.contentPaths.length ? edit.contentPaths : [''];
@@ -2901,9 +2952,10 @@ function readHelpers(st, transcriptPath, known) {
       if (size < seen.offset) return null;
       if (size === seen.offset) continue;
       if (seen.offset > 0 && fileMark(fd, seen.offset) !== seen.mark) return null;
-      const { done, tail } = readLines(fd, seen.offset, size, (line, end) => feedHelperLine(st, name, line, end));
+      const worker = helperIsWorker(folder, name);
+      const { done, tail } = readLines(fd, seen.offset, size, (line, end) => feedHelperLine(st, name, line, end, worker));
       if (done !== seen.offset) { known[name] = { offset: done, mark: fileMark(fd, done) }; changed = true; }
-      if (tail) tails.push({ name, tail, pos: size });
+      if (tail) tails.push({ name, tail, pos: size, worker });
     } finally { fs.closeSync(fd); }
   }
   return { changed, tails };
@@ -2955,7 +3007,7 @@ function scanOpen(transcriptPath, fd) {
   if (file && done !== saved) save(done);
   // Lines not finished yet (or a file without a final newline) count now and are read again next time.
   if (tail) feedLine(st, tail);
-  for (const h of read.tails) feedHelperLine(st, h.name, h.tail, h.pos);
+  for (const h of read.tails) feedHelperLine(st, h.name, h.tail, h.pos, h.worker);
   return finishScan(st);
 }
 
@@ -3060,7 +3112,7 @@ module.exports = {
   EDIT_TOOLS, SHELL_TOOLS,
   isCodePath, isProsePath, splitSegments, tokenize, segmentIsVerify, hasVerify, segmentIsProvider,
   segmentEditPaths, shellEditPaths, shellWriteTargets, verifyFailed, resultText,
-  scanTranscript,
+  scanTranscript, workerHelperFiles,
   verificationCommand,
   humanWords, reportNotes, claimsReview, openNotesMessage, openNotesAfter, stateFolder, stateAllowed,
   hygieneNote, noteAnswersOnly, linesAloneOnly,

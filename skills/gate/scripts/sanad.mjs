@@ -35,6 +35,7 @@ import { foreignLine as foreignText } from './change-set.mjs';
 import { beforeProofPassed, notesInputs, BEFORE_PROOF_FILES, readFullRun, fullRunFits } from './pre-review-cache.mjs';
 import { sessionRuns, seenReceipts, seenRecord, reviewRecord, firstRound, taskStartSeen, shapeLine, launchPrompts } from './trusted.mjs';
 import { due, render, switchLines, stopFor, breakPlan, budgetLine, askOwner, pathFor, GATE_DIR, q } from './steps.mjs';
+import { readProject, projectLines } from './project.mjs';
 
 export const EVIDENCE_OPEN = (tree) => `<!-- sanad-evidence tree=${tree} -->`;
 export const EVIDENCE_CLOSE = '<!-- /sanad-evidence -->';
@@ -66,7 +67,11 @@ export const SMALL_CI = "the PR's CI checks (a small change runs no full suite o
 // The sizes whose full suite is left to CI (lane names and the size check's names): small, and text (tiny).
 export const CI_SIZES = ['small', 'text', 'tiny'];
 /** One folder, written either way (slashes, a trailing slash, and on Windows the letter case). */
-export const sameFolder = (a, b) => { const n = (x) => path.resolve(String(x || '.')).replace(/\\/g, '/').replace(/\/+$/, ''); return process.platform === 'win32' ? n(a).toLowerCase() === n(b).toLowerCase() : n(a) === n(b); };
+// 2026-12-01 (CI on main, the Windows runner): a receipt keeps the folder's real path (C:/Users/runneradmin/...) and a
+// task the short spelling of the same folder (C:/Users/RUNNER~1/...); a link or junction is another such pair. The real
+// folders are compared; a folder that does not exist is compared by its written path, as before.
+const realFolder = (x) => { const r = path.resolve(String(x || '.')); try { return fs.realpathSync.native(r); } catch { return r; } };
+export const sameFolder = (a, b) => { const n = (x) => realFolder(x).replace(/\\/g, '/').replace(/\/+$/, ''); return process.platform === 'win32' ? n(a).toLowerCase() === n(b).toLowerCase() : n(a) === n(b); };
 export const QUICK_RECORD = 'quick.json';
 // The size check's signals that make the break plan due on Medium: every medium or big signal but "both sides" (code on the
 // page and the server alone names no rule at risk). Null when the size check gave no answer.
@@ -902,6 +907,20 @@ export function engineSetting(top) {
   return v === 'claude' || v === 'codex' ? { engine: v } : { bad: v };
 }
 
+/**
+ * A side's folder, full path (2026-11-30, owner, part D task 3; test 6 problem 2: `--cwd eduquest-frontend` was resolved
+ * against the shell folder, another work tree, and every later step printed that folder). A relative folder is read
+ * from the repository top; the folder must be the top or inside it.
+ */
+export function sideFolder(top, cwd) {
+  const dir = path.resolve(top, cwd);
+  // Review (2026-11-30): a link or junction inside the repository may lead to another checkout; the real folders count.
+  const real = (d) => { try { return fs.realpathSync.native(d); } catch { return path.resolve(d); } };
+  const inside = (a, b) => { const rel = path.relative(a, b); return !(rel.startsWith('..') || path.isAbsolute(rel)); };
+  if (!inside(path.resolve(top), dir) || !inside(real(top), real(dir))) throw new Error(`--cwd ${cwd} is outside the repository ${top}: give the side's folder inside it`);
+  return dir;
+}
+
 function start(o) {
   if (!o.notes) throw new Error('start needs --notes <dir>');
   const top = git(o.repo, ['rev-parse', '--show-toplevel']);
@@ -917,9 +936,14 @@ function start(o) {
   if (!task.engine && setting.engine) task.engine = setting.engine;
   if (o.side) {
     if (!o.sideCommand.length) throw new Error('--side needs its test command after --');
-    const side = { name: o.side, cwd: o.cwd ? path.resolve(o.cwd) : '', testCommand: o.sideCommand, server: Boolean(o.server), fixFiles: o.fixFiles ? o.fixFiles.split(',').filter(Boolean) : [] };
+    const side = { name: o.side, cwd: o.cwd ? sideFolder(top, o.cwd) : '', testCommand: o.sideCommand, server: Boolean(o.server), fixFiles: o.fixFiles ? o.fixFiles.split(',').filter(Boolean) : [] };
     task.sides = [...task.sides.filter((s) => s && s.name !== side.name), side];
   }
+  // 2026-11-30 (owner, part D task 2): every task starts from the project record (project.mjs learn, once per
+  // repository); its lines are printed below. Review (2026-11-30, both reviewers): the record's sides are printed as
+  // ready start lines, never copied into the task: a page-only fix needs no server proof, and a side's proof runs the
+  // changed test files, not the whole suite.
+  const project = readProject(top);
   if (notesDir?.writeTask) { const { top: _top, version: _version, ...mine } = task; notesDir.writeTask(notes, mine); }
   else {
     const temp = `${file}.${process.pid}.tmp`;
@@ -941,7 +965,8 @@ function start(o) {
     : setting.bad ? `ENGINE: not set — sanad.engine is "${setting.bad}", not claude or codex: ask the owner "Which engine for this task?", then start again with --engine <claude|codex>`
       : task.engine ? `ENGINE: ${task.engine} — saved for this task` : 'ENGINE: not set — ask the owner "Which engine for this task?", then start again with --engine <claude|codex>';
   return [`START: task notes ${shown} for ${top} (base ${task.base || 'the integration branch'})`, engineLine,
-    `FILES in ${shown}: ticket-text.md (the ticket's words you save) · ticket.md (made by lines.mjs) · lines.md · check.md · places.md · siblings-report.md · siblings.md · breaks.json (one file, all sides) · proof logs: ${logs} (one per side) — use these names, the later steps read them`];
+    `FILES in ${shown}: ticket-text.md (the ticket's words you save) · ticket.md (made by lines.mjs) · lines.md · check.md · places.md · siblings-report.md · siblings.md · breaks.json (one file, all sides) · proof logs: ${logs} (one per side) — use these names, the later steps read them`,
+    ...projectLines(project, GATE_DIR, { notes })];
 }
 
 export async function main(argv, print = (line) => process.stdout.write(line + '\n'), { sessionNotes, trust } = {}) {

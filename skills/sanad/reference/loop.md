@@ -5,7 +5,7 @@ Loaded by the `sanad-implementation` stage. "Sanad Step N" anywhere means the st
 - [review-checklist.md](review-checklist.md) — what a reviewer checks.
 - [loop-rare-cases.md](loop-rare-cases.md) — the rare cases, and what each tool answer means.
 
-`<notes>` is the task's notes folder. `<gate>` is `~/.claude/skills/gate/scripts`. After `node <gate>/sanad.mjs start --repo <repo> --notes <notes>`, `sanad.mjs next` prints every step that is due as a whole command: take the exact line from it.
+`<notes>` is the task's notes folder. `<gate>` is `~/.claude/skills/gate/scripts`. After `node <gate>/sanad.mjs start --repo <repo> --notes <notes>`, `sanad.mjs next` prints every step that is due as a whole command: take the exact line from it. Its `WORKER:` line hands routine runs to a worker.
 
 ## The six rules — every task, every size
 
@@ -67,7 +67,7 @@ After the go, a choice with my pick that can be undone is no question: `DECIDED:
 
 DB writes, migrations, transactions, workers or exports → [backend-scaling.md](backend-scaling.md) first.
 
-1. **Tests.** A `sonnet-worker` writes them beside the fix, from the ticket and check lines and the planned breaks, never from the fix's code; I own its diff. One test per check line, tagged `[Cn]` in its title, with the ticket line it proves quoted in a comment above it. A test goes through the public entry point. Its input breaks only the rule under test; a test of the first error also has a second error. A data write runs on the real database provider. A stricter rule on an old field gets the two `OLD DATA` tests of [review-checklist.md](review-checklist.md). Every wait in a test has its own bound.
+1. **Tests.** A `sonnet-worker` writes them beside the fix, from the ticket and check lines and the planned breaks, never from the fix's code; I own its diff. One test per check line, tagged `[Cn]` in its title, with the ticket line it proves quoted in a comment above it. A test goes through the public entry point. Its input breaks only the rule under test; a test of the first error also has a second error. A data write runs on the real database provider. More: Tests in [loop-rare-cases.md](loop-rare-cases.md).
 2. **Fix.** The change that fixes the rule in every place that shares it: the list's places and any other place with that rule or data. Finish every edit before the proof: a later edit voids it.
 3. **Cheap checks first.** Commit, then `node <gate>/pre-review.mjs --before-proof` with Step 3.5 item 1's options. Fix and commit until it passes: one proof per round, after it.
 4. **Breaks** (Big; Medium with a risk signal). `<notes>/breaks.json` comes from the tool, never typed: `node <gate>/breaks.mjs add --breaks <notes>/breaks.json --repo <repo> --file <f> --line <n> (--put <text> | --put-file <file>) --must-fail <words>` reads the text to break from the file (`seed` first: an entry per new test). One break per rule; `mustFail` names only that rule's tests.
@@ -85,7 +85,7 @@ Exit: `▸ built: <n> files changed, <n> tests pass, checks clean`.
    `node <gate>/pre-review.mjs --was <size> --notes <notes>`
 2. **The brief**, always from the tool, never typed or copied:
    `node <gate>/review-brief.mjs --pin --notes <notes> [--proof-log <notes>/proof.log] --engine <claude|codex> --size <size>`
-3. **Launch** every line of `<notes>/launch.md` in one message. Big: the risk files with their trace list, fresh eyes and the other engine (a Codex task: its whole diff too). No source edit while they read.
+3. **Launch** every line of `<notes>/launch.md` in one message; round 1 starts beside the proof. Big: the risk files with their trace list, fresh eyes and the other engine (a Codex task: its whole diff too). No source edit while they read.
 4. **Notes (rule 5).** A report line that starts with `Blocker`, `Bug`, `Gap`, `Question` or `EXTRA TEST`, or that leaves a choice to the user ("you decide"), is a note; the guards number it (`notes.mjs list --open`). Each gets one answer through `notes.mjs answer` (`--fixed`, `--refuted`, or `--user` after `notes.mjs decide` saved the user's words). It refuses what the guards would refuse and prints the lines to send, each on its own line, in a message with no tool call:
    `NOTE <n>: fixed — <what changed and the test that proves it>`
    `NOTE <n>: user — "<the user's exact words>"`
