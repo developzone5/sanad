@@ -67,7 +67,11 @@ export const SMALL_CI = "the PR's CI checks (a small change runs no full suite o
 // The sizes whose full suite is left to CI (lane names and the size check's names): small, and text (tiny).
 export const CI_SIZES = ['small', 'text', 'tiny'];
 /** One folder, written either way (slashes, a trailing slash, and on Windows the letter case). */
-export const sameFolder = (a, b) => { const n = (x) => path.resolve(String(x || '.')).replace(/\\/g, '/').replace(/\/+$/, ''); return process.platform === 'win32' ? n(a).toLowerCase() === n(b).toLowerCase() : n(a) === n(b); };
+// 2026-12-01 (CI on main, the Windows runner): a receipt keeps the folder's real path (C:/Users/runneradmin/...) and a
+// task the short spelling of the same folder (C:/Users/RUNNER~1/...); a link or junction is another such pair. The real
+// folders are compared; a folder that does not exist is compared by its written path, as before.
+const realFolder = (x) => { const r = path.resolve(String(x || '.')); try { return fs.realpathSync.native(r); } catch { return r; } };
+export const sameFolder = (a, b) => { const n = (x) => realFolder(x).replace(/\\/g, '/').replace(/\/+$/, ''); return process.platform === 'win32' ? n(a).toLowerCase() === n(b).toLowerCase() : n(a) === n(b); };
 export const QUICK_RECORD = 'quick.json';
 // The size check's signals that make the break plan due on Medium: every medium or big signal but "both sides" (code on the
 // page and the server alone names no rule at risk). Null when the size check gave no answer.
