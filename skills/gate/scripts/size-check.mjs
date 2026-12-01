@@ -117,6 +117,10 @@ const RE = {
   accessField: /(?<![A-Za-z0-9])_?(?:currentUser\w*|tenant\w*|campusIds?|ownerId|owner)\b|(?<![A-Za-z0-9])GetCurrentUserId\s*\(/i,
   compare: /\.(?:Where|Any|All|Contains)\s*\(|\.(?:First|Single)\w*\s*\(|\bif\s*\(|[!=]==?|&&|\|\||\s\?\s|\?\?|\[Authorize|\bRoles\b|\bClaims\b/,
   accessUi: /\bRoleGuard\b|\bProtectedRoute\b|\ballowedRoles\b|\bhasRole\b|\bisAdmin\b|\bcanManage\b|\brole\s*===?\s*['"]/i,
+  // 2026-11-30 (owner, part D task 3; test 6 problem 8): a type check on a value is not role gating. `typeof role ===
+  // 'string'` in a text helper sized a display fix Medium. The type check is taken out of a line before accessUi reads it.
+  // Strings are emptied before this reads a line (codeOnly), so the type name may be gone: `typeof role === ''`.
+  typeCheck: /\btypeof\s+[\w$.?[\]]+\s*[!=]==?\s*(['"`])\w*\1|(['"`])\w*\2\s*[!=]==?\s*typeof\s+[\w$.?[\]]+/g,
   // Stored-file code counts by its calls (a file storage service, S3 object calls and keys, file name and
   // extension handling), not by words: with comments no longer read, commit ff3b3b0405, which copies a stored
   // file across schools, had no "files" word left in its code (2026-11-12).
@@ -290,8 +294,15 @@ export const fileKind = KIND;
 // Signal → list of "file:hint" pieces of evidence.
 // Page code: what runs in the browser. Server TypeScript (route handlers, "use server") is the server side.
 const PAGE_CODE = /\.(?:[cm]?[jt]sx?|vue|svelte)$/i;
+// 2026-11-30 (owner, part D task 3; test 5 problem 13: upload code elsewhere in a named page component sized a small
+// display fix Medium): in a plan, these page signals found in a named function's body do not set the size. They print
+// as LOOK lines; the diff check before the review reads the changed lines and grows the size when they hold one. Server
+// signals and the API contract still size the plan: their seats must be there before code.
+export const PLAN_LOOK_ONLY = new Set(['accessUi', 'filesUi', 'concurrencyUi']);
 export function signals(files, { plan = false, repo } = {}) {
   const found = new Map();
+  const look = new Map();
+  found.look = look;
   const sides = { server: '', page: '' };
   const add = (key, where) => {
     if (!found.has(key)) found.set(key, []);
@@ -317,7 +328,14 @@ export function signals(files, { plan = false, repo } = {}) {
     const read = plan
       ? (f.named || []).map(d => ({ where: `${base}:${d.name}`, keys: contentSignals(d.code, d.raw, { server, db }) }))
       : [{ where: base, keys: contentSignals(changedCode(repo, f), lines, { server }) }];
-    const content = key => { for (const r of read) if (r.keys.has(key)) add(key, r.where); };
+    const content = key => {
+      for (const r of read) {
+        if (!r.keys.has(key)) continue;
+        if (!plan || !PLAN_LOOK_ONLY.has(key)) { add(key, r.where); continue; }
+        if (!look.has(key)) look.set(key, []);
+        if (!look.get(key).includes(r.where)) look.get(key).push(r.where);
+      }
+    };
     if (RE.schemaPath.test(f.name)) add('schema', base); else content('schema');
     if (!plan && db && queryChanged(repo, f)) add('query', base); else content('query');
     if (RE.contractPath.test(f.name)) add('contract', base); else content('contract');
@@ -360,7 +378,8 @@ function contentSignals(code, raw, { server, db = false }) {
   if (db && hit(RE.query, RAW.query)) keys.add('query');
   if (hit(RE.contractLine)) keys.add('contract');
   const scopedFilter = code.some(l => RE.accessField.test(l) && RE.compare.test(l));
-  if (server ? hit(RE.access) || scopedFilter : hit(RE.accessUi)) keys.add(server ? 'access' : 'accessUi');
+  const uiGate = code.some(l => RE.accessUi.test(String(l).replace(RE.typeCheck, '')));
+  if (server ? hit(RE.access) || scopedFilter : uiGate) keys.add(server ? 'access' : 'accessUi');
   if (hit(RE.files, RAW.files)) keys.add(server ? 'files' : 'filesUi');
   if (server && hit(RE.concurrency, RAW.concurrency)) keys.add('concurrency');
   if (hit(RE.concurrencyUi, RAW.concurrencyUi)) keys.add('concurrencyUi');
@@ -1574,7 +1593,7 @@ function sizeTaskNow({ repo, base, files: planned, names = null, range = null })
   const tests = testsOnlyOf(root, files, extra);
   const r = { mode: plan ? 'plan' : 'diff', size, stack: stack && stack.line, signals: Object.fromEntries(found), roles: roles(size, found), callers: callerRows,
     moreSymbols: Math.max(0, allRows.length - MAX_SYMBOLS), moved, files: files.length, codeFiles, lines, renamed: extra.renamed, binary: extra.binary,
-    names: named, read, unread,
+    names: named, read, unread, look: Object.fromEntries(found.look || []),
     // 2026-11-19: every row, in the order the functions were analysed. `callers` above stays the printed, capped list.
     allCallers: allRows, testsOnly: tests.testsOnly, testsUsedBy: tests.usedBy, limits: [AFTER_SAVE_LIMIT] };
   if (pinned) r.range = pinned;
@@ -1663,6 +1682,8 @@ export function format(r, was) {
   if (r.read && r.read.length) out.push('  read: ' + r.read.join(', '));
   // A name with no definition here was not read: a field or a text key, or a function in a file not planned.
   if (r.unread && r.unread.length) out.push('  not read (no definition in the planned files): ' + r.unread.join(', '));
+  const look = Object.entries(r.look || {}).filter(([k]) => !(k in (r.signals || {})));
+  if (look.length) out.push('  LOOK (not sized: the unchanged body of a named function; the check before the review judges the changed lines): ' + look.map(([k, w]) => `${SIGNALS[k].label} (${w.join(', ')})`).join('; '));
   if (r.mode === 'diff') out.push(`  files: ${r.files} (${r.codeFiles} code, ${r.lines} code lines changed)`);
   if (r.renamed && r.renamed.length) out.push('  renamed: ' + r.renamed.join(', '));
   if (r.binary && r.binary.length) out.push('  binary: ' + r.binary.join(', '));

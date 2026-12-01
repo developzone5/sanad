@@ -54,6 +54,10 @@ The timer starts, marks its stages and ends by itself: the first code edit start
 - **Joins of a dependent PR** (one marked `depends on #n`, started after that one merged; open PRs are never stacked). A join that needed conflict edits is reviewed on `git show --remerge-diff <merge>` as soon as it is committed. One full suite then runs on the top branch.
 - **A requested review of a whole PR** is [full-pr-review.md](full-pr-review.md): one session per PR. A re-check's PASS covers only its scope: report it as "this fix passed", never "this PR passed".
 
+## Tests (loop.md Step 3, item 1)
+
+- A stricter rule on an old field gets the two `OLD DATA` tests of [review-checklist.md](review-checklist.md). Every wait in a test has its own bound.
+
 ## Several PRs
 
 One PR per ticket by default. The plan is shown before code and waits for the user's OK (loop.md Step 1).

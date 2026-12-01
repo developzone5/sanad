@@ -116,7 +116,7 @@ test('each state of a small task prints its due step, with every path filled', a
   fs.writeFileSync(path.join(fx.repo, 'a.js'), 'export const a = 2;\n');
   r = run(fx, 'next');
   assert.deepEqual(stepsOf(r.out), ['new-tests-once', 'commit']);
-  assert.match(r.out, /\$ node --test a\.test\.mjs/);
+  assert.match(r.out, /\$ cd '[^']*my repo' && node --test a\.test\.mjs/);
   gitIn(fx.repo, 'commit', '-q', '-am', 'fix');
   // 2026-11-22 (owner, PR 3 item 1): the author reads its own diff before the checks, the proof and the review.
   r = run(fx, 'next');
@@ -143,15 +143,16 @@ test('each state of a small task prints its due step, with every path filled', a
   r = run(fx, 'next');
   assert.deepEqual(stepsOf(r.out), ['checks-before-proof']);
   // 2026-11-23 (owner, one proof per round): every part, in the foreground; the proof waits for its pass on this code.
-  assert.match(r.out, /^ {2}\$ node \S*pre-review\.mjs --before-proof --was small/m);
+  assert.match(r.out, /^ {2}\$ node \S*pre-review\.mjs --before-proof --repo '[^']*my repo' --was small/m);
   assert.doesNotMatch(r.out, /--part code/);
   note(fx, 'breaks.json', JSON.stringify([{ name: 'b1', file: 'a.js', find: 'a = 2', put: 'a = 1', mustFail: ['x'] }]));
   r = run(fx, 'next');
   assert.deepEqual(stepsOf(r.out), ['checks-before-proof'], 'the proof is not printed beside checks that have not passed');
-  // The checks passed on this code (what a passing `pre-review --before-proof` keeps): the proof is due.
+  // The checks passed on this code (what a passing `pre-review --before-proof` keeps): the proof is due, and
+  // (2026-11-30, owner, part D task 1) the first review starts beside it.
   await beforeProofPassedHere(fx);
   r = run(fx, 'next');
-  assert.deepEqual(stepsOf(r.out), ['proof']);
+  assert.deepEqual(stepsOf(r.out), ['proof', 'review']);
   assert.ok(r.out.includes(`--old base --files a.js --then-green --strict-tests --log ${n}/proof-page.log -- node --test a.test.mjs`), r.out);
   // No printed command keeps a path to fill in.
   for (const line of r.out.split(/\r?\n/).filter((l) => l.includes('$ '))) assert.doesNotMatch(line, /<[a-z ]+>/i, line);

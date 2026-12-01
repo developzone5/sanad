@@ -42,8 +42,17 @@ function loadScanner() {
 const SHELL = new Set(['Bash', 'PowerShell', 'shell', 'exec_command']);
 
 /** The shell calls of one session log with their output: [{ id, command, output, at }]. An unreadable log gives []. */
+// 2026-11-30 (owner, part D task 1): the task's worker runs the routine checks; its own runs count as the session's, read
+// from its log beside the session's (the scanner's workerHelperFiles: only a sonnet-worker, never a reviewer). All runs
+// are kept in time order, so a later failure of the same check still outranks an earlier pass.
 export function sessionRuns(file, scan = loadScanner()) {
   if (!file || !scan) return [];
+  const workers = typeof scan.workerHelperFiles === 'function' ? scan.workerHelperFiles(file) : [];
+  const all = [file, ...workers].flatMap((f, i) => logRuns(f, scan).map((r, k) => ({ ...r, key: [i ? 1 : 0, Date.parse(r.at) || 0, i, k] })));
+  all.sort((a, b) => a.key[1] - b.key[1] || a.key[0] - b.key[0] || a.key[2] - b.key[2] || a.key[3] - b.key[3]);
+  return all.map(({ key, ...r }) => r);
+}
+function logRuns(file, scan) {
   let text = '';
   try { text = fs.readFileSync(file, 'utf8'); } catch { return []; }
   const calls = new Map();
@@ -56,10 +65,14 @@ export function sessionRuns(file, scan = loadScanner()) {
     for (const blk of content) {
       if (!blk || typeof blk !== 'object') continue;
       if (blk.type === 'tool_use' && SHELL.has(blk.name) && blk.input && typeof blk.input.command === 'string') calls.set(blk.id, { command: blk.input.command, at: String(entry.timestamp || '') });
-      else if (blk.type === 'tool_result' && calls.has(blk.tool_use_id) && blk.is_error !== true) {
+      else if (blk.type === 'tool_result' && calls.has(blk.tool_use_id)) {
         const call = calls.get(blk.tool_use_id);
         let output = '';
         try { output = String(scan.resultText(blk, entry) || ''); } catch { output = ''; }
+        // Review (2026-11-30): a run that ended in an error is kept when it printed an evidence receipt: its own
+        // status says it failed, and a later failure of the same check must outrank an earlier pass. Any other
+        // error result stays out, as before.
+        if (blk.is_error === true && !/^CHECK_COMPLETED /m.test(output)) continue;
         out.push({ id: blk.tool_use_id, command: call.command, output, at: String(entry.timestamp || call.at) });
       }
     }

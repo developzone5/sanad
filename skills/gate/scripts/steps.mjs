@@ -171,7 +171,7 @@ export const pageSide = (c) => (c.sides || []).some((s) => s && (/\b(?:page|page
 const listFlags = (c) => `--lines ${note(c, 'lines.md')} --check ${note(c, 'check.md')} --places ${note(c, 'places.md')} --siblings ${note(c, 'siblings.md')}`;
 // --notes too (attack, 2026-11-23): only with it does --before-proof read the folder's break list and the task's test
 // command, so the break plan check runs (or fails when no command is named).
-const preReview = (c, extra = '') => `${tool(c, 'pre-review.mjs')}${extra} --was ${q(c.size || 'SIZE')} ${listFlags(c)} --notes ${p(c.notes)}`;
+const preReview = (c, extra = '') => `${tool(c, 'pre-review.mjs')}${extra} --repo ${p(c.repo)} --was ${q(c.size || 'SIZE')} ${listFlags(c)} --notes ${p(c.notes)}`;
 // A text-path change that adds or changes a test file has the proof steps too (f.textProof). The brief tool
 // rejects a --proof-log file that is not there: the text path and the tests-only lane have no proof log.
 const noProofStep = (f) => lightLane(f) || (f.lane === 'text' && !f.textProof);
@@ -179,7 +179,7 @@ const noProofStep = (f) => lightLane(f) || (f.lane === 'text' && !f.textProof);
 // log of the notes folder (proof*.log) that exists, one quoted --proof-log each (a folder name may hold a comma).
 // Fix round: with no log on disk the option is left out, never a name of a file that is not there.
 const proofLogs = (f) => (Array.isArray(f.proofLogs) ? f.proofLogs : []).map((l) => ' --proof-log ' + p(l)).join('');
-const brief = (c, f, extra) => `${tool(c, 'review-brief.mjs')} ${extra} --out ${note(c, 'brief.md')} --ticket ${note(c, 'ticket.md')} --lines ${note(c, 'lines.md')} --check ${note(c, 'check.md')} --places ${note(c, 'places.md')}${(c.lane === 'text' && !f.textProof) || lightLane(f) ? '' : proofLogs(f)} --engine ${q(c.engine || 'claude')} --size ${q(c.size || 'SIZE')}`;
+const brief = (c, f, extra) => `${tool(c, 'review-brief.mjs')} ${extra} --repo ${p(c.repo)} --out ${note(c, 'brief.md')} --ticket ${note(c, 'ticket.md')} --lines ${note(c, 'lines.md')} --check ${note(c, 'check.md')} --places ${note(c, 'places.md')}${(c.lane === 'text' && !f.textProof) || lightLane(f) ? '' : proofLogs(f)} --engine ${q(c.engine || 'claude')} --size ${q(c.size || 'SIZE')}`;
 // 2026-11-25 (owner): the suite step says where its receipt goes, so the suite runs once (test 4: it ran twice).
 // Review of light path A (2026-12-01, hole 2): with the suite left to CI, the gate reads the focused tests' receipt (a
 // side's own test command through the evidence helper, on this tree); that run is the push guard's evidence check too.
@@ -190,7 +190,9 @@ const suiteLines = (c, f) => (f.suite.ci
   : [{ text: `the full suite, once, through the evidence helper, on this tree: ${f.git.tree ? f.git.tree.slice(0, 10) : 'commit first'}`, plain: true },
     f.suite.mark
       ? { text: `its receipt goes in ${note(c, 'evidence')} (the spec's outputRoot), with the command the task names: ${f.suite.mark}`, plain: true }
-      : { text: `first name the suite command: ${tool(c, 'sanad.mjs')} start --repo ${p(c.repo)} --notes ${p(c.notes)} --suite "<the full suite command>"; its receipt goes in ${note(c, 'evidence')}`, plain: true }]);
+      : { text: `first name the suite command: ${tool(c, 'sanad.mjs')} start --repo ${p(c.repo)} --notes ${p(c.notes)} --suite "<the full suite command>"; its receipt goes in ${note(c, 'evidence')}`, plain: true },
+    // 2026-11-30 (part D review): the exact evidence command as a command line, so the worker's brief carries it.
+    ...(f.suite.mark && f.suite.run ? [{ text: f.suite.run }] : [])]);
 
 // The three steps that failed most in test 4, before the checks (2026-11-25): the places list refreshed for the changed
 // code, one commit, and each test tagged with its check line and quoting its ticket line.
@@ -214,12 +216,14 @@ const noTicketLines = (c, f) => (f.ticket && f.ticket.required && !f.ticket.mark
   ? withNote({ text: `${tool(c, 'lines.mjs')} --no-ticket --repo ${p(c.repo)}` }, 'the ticket text holds no ticket ID: mark the task now, or the commit check asks for one') : []);
 // Item 22: the proof's test command is named before the first pre-review (its break plan check needs it).
 const sideLines = (c) => (c.sides && c.sides.length ? [] : [
-  { text: `${tool(c, 'sanad.mjs')} start --repo ${p(c.repo)} --notes ${p(c.notes)} --side <name> [--cwd <dir>] -- <test command for the changed test files>` },
+  { text: `${tool(c, 'sanad.mjs')} start --repo ${p(c.repo)} --notes ${p(c.notes)} --side <name> [--cwd <the side's folder, full path or inside the repo>] -- <test command for the changed test files>` },
   { text: 'name the proof\'s test command first: the break plan check of the first pre-review needs it', plain: true }]);
 // Item 23: a fast suite (a page suite) runs once right after the first build, before the review. Not on Small (2026-11-30, owner,
 // light path A): a small change runs no full suite on the test machine; it is left to CI.
 const fastSuiteLines = (c, f) => (pageSide(c) && f.lane !== 'small' && !(f.pins && f.pins.length) && !(f.suite && (f.suite.done || f.suite.ci))
-  ? [{ text: `the page suite is fast: run it once now, right after the first build, before the review: ${f.suite && f.suite.run ? f.suite.run : `first name it: ${tool(c, 'sanad.mjs')} start --repo ${p(c.repo)} --notes ${p(c.notes)} --suite "<the full suite command>"`}`, plain: true }] : []);
+  ? [{ text: `the page suite is fast: run it once now, right after the first build, before the review: ${f.suite && f.suite.run ? f.suite.run : `first name it: ${tool(c, 'sanad.mjs')} start --repo ${p(c.repo)} --notes ${p(c.notes)} --suite "<the full suite command>"`}`, plain: true },
+    // 2026-11-30 (part D review): the exact evidence command as a command line, so the worker's brief carries it.
+    ...(f.suite && f.suite.run ? [{ text: f.suite.run }] : [])] : []);
 
 // True when the ticket text file exists and holds no ticket ID (a word like ABC-123): the task has no ticket.
 const noTicketText = (file) => {
@@ -237,8 +241,10 @@ export const STEPS = [
       // 2026-11-29 (owner, task 4 item 2): before the ticket text is saved the tool cannot tell; the step says it.
       ...(f.ticket && f.ticket.required && f.ticket.hasId === null && !f.ticket.marked ? [{ text: `a task with no ticket ID (no word like ABC-123): add --no-ticket --repo ${p(c.repo)} to that line, now; the commit check asks for an ID otherwise`, plain: true }] : []),
       ...installLines(f),
-      ...(f.switches.remoteHost ? [{ text: 'bash ~/.claude/scripts/remote/remote-preflight.sh --connect', background: true }] : []),
-      ...(f.switches.remoteHost && sidesOf(c).some((s) => s.server) ? [{ text: 'bash ~/.claude/scripts/remote/remote-preflight.sh --db', background: true }] : []),
+      // 2026-11-30 (part D review): the test machine script reads its settings from git config in the shell folder: it
+      // starts in the task repository, so another project's host or database is never used.
+      ...(f.switches.remoteHost ? [{ text: `cd ${p(c.repo)} && bash ~/.claude/scripts/remote/remote-preflight.sh --connect`, background: true }] : []),
+      ...(f.switches.remoteHost && sidesOf(c).some((s) => s.server) ? [{ text: `cd ${p(c.repo)} && bash ~/.claude/scripts/remote/remote-preflight.sh --db`, background: true }] : []),
       ...(f.switches.remoteHost ? sidesOf(c).filter((s) => s.server).map((s) => ({ text: `${tool(c, 'red-proof.mjs')} --repo ${p(c.repo)} --warm${s.cwd ? ` --cwd ${p(s.cwd)}` : ''} -- ${s.test}`, background: true })) : []),
       // 2026-11-28 (owner, batch b task 3; test 4: 6 minutes reading and planning, then 2.5 on places and the second look,
       // one after another): the places search and the second look run while the builder reads.
@@ -267,6 +273,7 @@ export const STEPS = [
       // Medium always and never on Big.
       { text: `${tool(c, 'siblings.mjs')} --brief --notes ${p(c.notes)} --repo ${p(c.repo)}${['tiny', 'small', 'medium', 'big'].includes(f.size) ? ` --size ${f.size}` : ''}` },
       { text: 'launch the LAUNCH line it prints, save the answer as siblings-report.md', plain: true },
+      // --record reads only the notes folder (siblings.mjs refuses --repo with it): no shell folder is read.
       { text: `${tool(c, 'siblings.mjs')} --record ${note(c, 'siblings-report.md')} --notes ${p(c.notes)}` },
       ...(['small', 'medium'].includes(f.lane) ? [{ text: 'its D1 line judges the design: follow it, or write not: <why> after its → and show the owner that one line', plain: true }] : []),
     ] },
@@ -290,7 +297,7 @@ export const STEPS = [
     done: (f) => f.decisions.some((d) => d.kind === 'design' && String(d.words || '').trim()),
     lines: (c) => [
       { text: 'ASK, inside the plan before the go (one stop): the two designs in six lines (lines of code, new tables, rough hours); the owner picks one', plain: true },
-      { text: `${tool(c, 'notes.mjs')} decide --kind design --words OWNER-WORDS --notes ${p(c.notes)}` },
+      { text: `${tool(c, 'notes.mjs')} decide --kind design --words OWNER-WORDS --notes ${p(c.notes)} --repo ${p(c.repo)}` },
     ] },
   { id: 'tests-fix', loop: 'Step 3, items 1-2', lanes: ALL,
     done: (f) => f.git.ahead > 0 || f.git.changed,
@@ -302,7 +309,7 @@ export const STEPS = [
     done: (f) => f.git.ahead > 0 && f.git.clean,
     lines: (c) => [
       ...sideLines(c),
-      ...sidesOf(c).map((s) => ({ text: `${s.cwd ? `cd ${p(s.cwd)} && ` : ''}${s.test}` })),
+      ...sidesOf(c).map((s) => ({ text: `cd ${p(s.cwd || c.repo)} && ${s.test}` })),
       { text: 'suggestion, not measured: run the new tests once on the fixed code before the commit', plain: true },
     ] },
   { id: 'commit', loop: 'Step 3, item 3', lanes: ALL,
@@ -424,14 +431,14 @@ export const STEPS = [
       ] : []),
       // 2026-11-30 (light path C, test 6 problem 13): pr-body writes <notes>/pr-body.md, so it comes before ready, which reads it.
       { text: `${tool(c, 'sanad.mjs')} pr-body --repo ${p(c.repo)}` },
-      { text: `${tool(c, 'check-pr-body.mjs')} ${note(c, 'pr-body.md')} --notes ${p(c.notes)}` },
+      { text: `${tool(c, 'check-pr-body.mjs')} ${note(c, 'pr-body.md')} --notes ${p(c.notes)} --repo ${p(c.repo)}` },
       { text: `${tool(c, 'sanad.mjs')} ready --repo ${p(c.repo)}` },
     ] },
   { id: 'after-push', loop: 'Step 5', lanes: ALL, when: (f) => f.pushed === true,
     done: () => false,
     lines: (c) => [
       { text: `${tool(c, 'pr-watch.mjs')} --repo ${p(c.repo)}`, background: true },
-      { text: `${tool(c, 'review-brief.mjs')} --drop-pins --notes ${p(c.notes)}` },
+      { text: `${tool(c, 'review-brief.mjs')} --drop-pins --notes ${p(c.notes)} --repo ${p(c.repo)}` },
       { text: `${tool(c, 'review-score.mjs')} --log` },
       { text: `${tool(c, 'guard-score.mjs')}` },
       ...withNote({ text: `${tool(c, 'sanad-timer.mjs')} report ${p(c.notes)}` }, 'its totals go in the task-metrics line'),
@@ -517,19 +524,38 @@ export function due(f) {
   // The review starts when the passing run and the old-code run are in the proof log, while the breaks finish
   // (2026-11-22: the default; the switch sanad.reviewEarly is gone). The proof is often printed beside a step with no
   // record of its own (the cheap checks), so it need not be the first one printed.
-  if (out.some((s) => s.id === 'proof') && f.proof.early && f.git.clean) {
+  // 2026-11-30 (owner, part D task 1: the reviews start beside the code, not after it): on the first round the review
+  // also starts with the proof itself, once the checks before the proof passed on this commit and nothing holds the
+  // proof. The reviewers read the code; the proof's result is a separate record that "ready" still needs.
+  const besideProof = !f.pins.length && f.checks && f.checks.beforeProof === true && !proofHold(f, { notes: false });
+  if (out.some((s) => s.id === 'proof') && (f.proof.early || besideProof) && f.git.clean) {
     const review = steps.find((s) => s.id === 'review');
     if (review && !review.done(f) && !out.includes(review)) out.push(review);
   }
   return out;
 }
 
+// 2026-11-30 (owner, part D task 1; test 6: the main session waited 38.8 of 64.8 minutes on its own runs of the proof,
+// the checks and the tests): the routine commands a fast worker runs, in the background, word for word. The main session
+// keeps the plan, the design, the fix, the notes and every verdict line; it never hands over a reviewer launch, a note
+// answer, a decision, a commit or a size.
+// Review (2026-11-30): a gate path with a space is one quoted word; `ready` is a verdict the main session reads.
+const WORKER_TOOLS = /^node (?:'[^']*\/|\S*\/)(?:(?:pre-review|red-proof|evidence|check-pr-body|sanad-timer)\.mjs'? |breaks\.mjs'? seed |places\.mjs'? --refresh |sanad\.mjs'? (?:pr-body|status) )|^cd (?:'[^']*'|\S+)(?: |$)/;
+/** True for a printed command line a worker may run as it is. */
+export const workerLine = (text) => WORKER_TOOLS.test(String(text || '')) && !/\bnpm ci\b/.test(String(text || ''));
+
 /** The printed form of the due steps. */
 export function render(steps, c, f) {
   const out = [];
+  let chores = 0;
   for (const s of steps) {
     out.push(`STEP ${s.id} — loop.md ${s.loop}`);
-    for (const l of s.lines(c, f)) out.push(l.plain ? `  ${l.text}` : `  ${l.background ? 'BACKGROUND ' : ''}$ ${l.text}`);
+    for (const l of s.lines(c, f)) {
+      out.push(l.plain ? `  ${l.text}` : `  ${l.background ? 'BACKGROUND ' : ''}$ ${l.text}`);
+      if (!l.plain && workerLine(l.text)) chores++;
+    }
   }
+  // A Codex host keeps no helper logs the scanner reads, so there the worker's runs would not count: no WORKER line.
+  if (chores && c && c.notes && c.engine !== 'codex') out.push(`WORKER: ${chores} of these command(s) are routine: ${tool(c, 'chores.mjs')} --repo ${p(c.repo)} --notes ${p(c.notes)} writes the worker's brief; launch the ${worker(c)} it names in the background, one worker at a time, and go on with the design, the fix or the notes`);
   return out;
 }
