@@ -171,6 +171,7 @@ test('ready: a suite receipt file in the notes folder is no suite; the session m
   const fx = fixture();
   await task(fx);
   allTrusted(fx);
+  fx.trust.size = 'medium'; fx.trust.riskSignals = [];   // a medium change: its suite runs on the test machine (2026-11-30)
   fs.mkdirSync(path.join(fx.notes, 'evidence', 'check-1'), { recursive: true });
   fs.writeFileSync(path.join(fx.notes, 'evidence', 'check-1', 'metadata.json'), JSON.stringify({ runId: 'r1', status: 'passed', executable: 'node', args: ['run', 'full-suite'], source: { treeBefore: fx.tree, treeAfter: fx.tree } }));
   fx.trust.runs = [fullRun(fx)];
@@ -195,6 +196,7 @@ test('ready: the repository setting names the suite before task.json, and ready 
   const fx = fixture();
   await task(fx);
   allTrusted(fx);
+  fx.trust.size = 'medium'; fx.trust.riskSignals = [];   // a medium change: its suite runs on the test machine (2026-11-30)
   gitIn(fx.repo, 'config', 'sanad.suite', "node run 'spec files/all.mjs'");
   assert.match(item((await cmd(fx, 'ready')).out, 'suite'), /^READY NOT DONE — suite: no passing receipt of `node run 'spec files\/all\.mjs'` \(from git config sanad\.suite\)/);
   fx.trust.runs = [evidenceRun(fx, ['run', 'spec', 'files/all.mjs']), fullRun(fx)];
@@ -318,7 +320,13 @@ test('hole 4: "left to CI" only when the change, sized now, is small; a typed sm
   fx.trust.size = 'big';
   assert.match(item((await cmd(fx, 'ready')).out, 'suite'), /^READY NOT DONE — suite: .*\(left to CI is only for a small change; sized now it is big\)/);
   fx.trust.size = 'small';
-  assert.match(item((await cmd(fx, 'ready')).out, 'suite'), /^READY done {5}— suite: left to CI: ci: full \(named in task\.json; the change sized now is small\)/);
+  // Review round 2 (H2): left to CI, "ready" asks for the focused tests' receipt, which the path runs at the gate.
+  assert.match(item((await cmd(fx, 'ready')).out, 'suite'), /^READY NOT DONE — suite: left to CI: ci: full, but the focused tests have no passing receipt on this tree/);
+  fx.trust.runs = [startRun(fx), fullRun(fx), evidenceRun(fx, ['--test', 'a.test.mjs'])];
+  assert.match(item((await cmd(fx, 'ready')).out, 'suite'), /^READY done {5}— suite: left to CI: ci: full \(named in task\.json; the change sized now is small\); the focused tests passed on this tree/);
+  // The same command run in another folder is another run.
+  fx.trust.runs = [startRun(fx), fullRun(fx), { ...evidenceRun(fx, ['--test', 'a.test.mjs']), output: evidenceRun(fx, ['--test', 'a.test.mjs']).output.replace(JSON.stringify(fx.repo), JSON.stringify(path.join(fx.repo, 'web'))) }];
+  assert.match(item((await cmd(fx, 'ready')).out, 'suite'), /^READY NOT DONE — suite: left to CI/);
 });
 
 test('hole 4: the gate sizes the change now, once, never from a kept answer', async () => {
@@ -497,6 +505,7 @@ test('review: the PR text\'s suite line comes from the trusted reading, not from
   const fx = fixture();
   await task(fx);
   allTrusted(fx);
+  fx.trust.size = 'medium'; fx.trust.riskSignals = [];   // a medium change: its suite runs on the test machine (2026-11-30)
   fs.mkdirSync(path.join(fx.notes, 'evidence', 'check-1'), { recursive: true });
   fs.writeFileSync(path.join(fx.notes, 'evidence', 'check-1', 'metadata.json'), JSON.stringify({ runId: 'r1', status: 'passed', executable: 'node', args: ['run', 'full-suite'], source: { treeBefore: fx.tree, treeAfter: fx.tree } }));
   fx.trust.runs = [startRun(fx), fullRun(fx)];   // the session shows no suite receipt
@@ -556,4 +565,274 @@ test('[A3.1] review: start keeps the task timer folder, so a later session still
   process.env.CLAUDE_CODE_SESSION_ID = 'another-session';
   try { assert.match((await cmd(fx, 'ready')).out, /^READY time: budget 20 min \(small, default\), used 25 min — budget reached/m); }
   finally { if (keep === undefined) delete process.env.CLAUDE_CODE_SESSION_ID; else process.env.CLAUDE_CODE_SESSION_ID = keep; }
+});
+
+// 2026-11-30 (owner, light path A tasks 1 and 2): "ready" asks each size for exactly what its path ran.
+const oneRun = (fx) => { process.env.SANAD_STATE_DIR = fx.state; writeEntry(fx.repo, 'k1', { ok: true, breaks: 0, old: true, green: true, code: codeFingerprint(fx.repo), files: {}, targets: {}, caught: {} }); };
+
+test('[A1.5] a small task is never ready without its tests proven; the one-run proof proves them', async () => {
+  const fx = fixture();
+  await task(fx);
+  allTrusted(fx);
+  process.env.SANAD_STATE_DIR = fx.state;
+  writeEntry(fx.repo, 'k1', { ok: false, reason: 'a new test passed on the old code' });
+  let out = (await cmd(fx, 'ready')).out;
+  assert.match(item(out, 'proof'), /^READY NOT DONE/, out);
+  assert.match(out, /^READY: no — /m);
+  oneRun(fx);
+  out = (await cmd(fx, 'ready')).out;
+  assert.match(item(out, 'proof'), /^READY done {5}— proof: the one-run proof ended PROVED on this tree: every new test failed on the old code and passes on the new \(a small change: no break plan\)/, out);
+});
+
+test('[A1.5] a small task is never ready without both reviews finished', async () => {
+  const fx = fixture();
+  await task(fx);
+  allTrusted(fx);
+  oneRun(fx);
+  fs.rmSync(path.join(fx.notes, 'codex-review.md'));
+  assert.match(item((await cmd(fx, 'ready')).out, 'review'), /^READY NOT DONE — review: .*1 of 2 first-round seat\(s\) of a small change .*missing other engine/);
+  otherReport(fx, '2026-11-28T09:15:00Z');
+  fx.notesList.reviews = [];
+  assert.match(item((await cmd(fx, 'ready')).out, 'review'), /^READY NOT DONE — review: .*missing fresh eyes/);
+  fx.notesList.reviews = [fresh];
+  assert.match(item((await cmd(fx, 'ready')).out, 'review'), /^READY done/);
+});
+
+test('[A2.7] the break proof is asked only on Big and on a Medium with a risk signal', async () => {
+  const fx = fixture();
+  await task(fx);
+  allTrusted(fx);
+  oneRun(fx);
+  fx.trust.size = 'medium'; fx.trust.riskSignals = ['query'];
+  assert.match(item((await cmd(fx, 'ready')).out, 'proof'), /^READY NOT DONE — proof: a medium change with a risk signal \(query\) needs the break proof \(breaks\.json\); the one-run proof is not enough/);
+  fx.trust.riskSignals = [];
+  assert.match(item((await cmd(fx, 'ready')).out, 'proof'), /^READY done .*\(a medium change with no risk signal: no break plan\)/);
+  fx.trust.size = 'big';
+  assert.match(item((await cmd(fx, 'ready')).out, 'proof'), /^READY NOT DONE — proof: a big change needs the break proof/);
+  process.env.SANAD_STATE_DIR = fx.state;
+  writeEntry(fx.repo, 'k1', { ok: true, breaks: 2, code: codeFingerprint(fx.repo), files: {}, targets: {}, caught: {} });
+  assert.match(item((await cmd(fx, 'ready')).out, 'proof'), /^READY done {5}— proof: 2 break\(s\) caught on this tree/);
+});
+
+test('[A1.4] a small change runs no full suite on the test machine: with no CI job named it is left to the PR checks', async () => {
+  const fx = fixture();
+  await task(fx);
+  allTrusted(fx);
+  fx.trust.runs = [startRun(fx), fullRun(fx), evidenceRun(fx, ['--test', 'a.test.mjs'])];   // no full-suite receipt; the focused tests ran (review round 2, H2)
+  assert.match(item((await cmd(fx, 'ready')).out, 'suite'), /^READY done {5}— suite: left to CI: the PR's CI checks \(a small change runs no full suite on the test machine\) \(the change sized now is small\)/);
+  assert.match((await cmd(fx, 'pr-body')).out, /^- Suite: left to CI: the PR's CI checks/m);
+  fx.trust.size = 'medium'; fx.trust.riskSignals = [];
+  assert.match(item((await cmd(fx, 'ready')).out, 'suite'), /^READY NOT DONE — suite: no passing receipt/);
+});
+
+test('[A1.6] "go quick": the owner words are saved; ready and the PR text start with NOT REVIEWED and ask no review', async () => {
+  const fx = fixture();
+  await task(fx);
+  allTrusted(fx);
+  oneRun(fx);
+  fx.notesList.reviews = [];
+  fs.rmSync(path.join(fx.notes, 'codex-review.md'));
+  const refused = await cmd(fx, 'quick', '--notes', fx.notes, '--words', 'go');
+  assert.equal(refused.status, 2, refused.out);
+  assert.match(refused.out, /QUICK: not saved/);
+  assert.match(item((await cmd(fx, 'ready')).out, 'review'), /^READY NOT DONE/, 'without the owner words the review is asked');
+  const saved = await cmd(fx, 'quick', '--notes', fx.notes, '--words', 'go quick');
+  assert.equal(saved.status, 0, saved.out);
+  const out = (await cmd(fx, 'ready')).out;
+  assert.match(out.split('\n')[0], /^READY NOT REVIEWED — the owner said "go quick" at the plan: no reviewer read this change$/);
+  assert.equal(item(out, 'review'), '');
+  assert.equal(item(out, 'notes'), '');
+  assert.match(item(out, 'proof'), /^READY done/, 'the tests are still proven');
+  const body = (await cmd(fx, 'pr-body')).out.split('\n');
+  assert.match(body[0], /^NOT REVIEWED — the owner said "go quick"/);
+  assert.ok(body.includes('- NOT REVIEWED — the owner said "go quick" at the plan: no reviewer read this change'), body.join('\n'));
+});
+
+// ---- Review of light path A (2026-12-01): the holes of tasks 1 and 2, each with a test that fails before its fix ----
+
+test('[H1.2] a small change: the gate takes the focused tests\' receipt (a side\'s test command), the full suite is left to CI', async () => {
+  const fx = fixture();
+  await task(fx);
+  const { gateRecords } = await import('../scripts/notes.mjs');
+  const focused = await gateRecords({ repo: fx.repo, notes: fx.notes, sizedNow: 'small' }, sessionLog(fx, ['--test', 'a.test.mjs']));
+  assert.equal(focused.tests.ok, true, focused.tests.why);
+  assert.match(focused.tests.command, /^node --test a\.test\.mjs \(the focused tests; the full suite is left to CI: a small change\)$/);
+  // A text change too (the size check calls it tiny).
+  assert.equal((await gateRecords({ repo: fx.repo, notes: fx.notes, sizedNow: 'tiny' }, sessionLog(fx, ['--test', 'a.test.mjs']))).tests.ok, true);
+  // Sized now medium: the full suite's receipt is still asked for.
+  const medium = await gateRecords({ repo: fx.repo, notes: fx.notes, sizedNow: 'medium' }, sessionLog(fx, ['--test', 'a.test.mjs']));
+  assert.equal(medium.tests.ok, false);
+  // Another command's receipt is still no receipt on Small.
+  const other = await gateRecords({ repo: fx.repo, notes: fx.notes, sizedNow: 'small' }, sessionLog(fx, ['--test', 'other.test.mjs']));
+  assert.equal(other.tests.ok, false);
+  assert.match(other.tests.why, /A small change leaves the full suite to CI: a passing receipt of a side's test command on this tree counts too \(`node --test a\.test\.mjs`\)/);
+});
+
+test('[H1.3] go quick: the gate asks for no review record and its PASS line says NOT REVIEWED', async () => {
+  const fx = fixture();
+  await task(fx);
+  const { gateRecords, gateLine } = await import('../scripts/notes.mjs');
+  const list = sessionLog(fx, ['--test', 'a.test.mjs']);
+  assert.equal((await gateRecords({ repo: fx.repo, notes: fx.notes, sizedNow: 'small' }, list)).review.ok, false, 'no review record, no go quick');
+  note(fx, 'quick.json', JSON.stringify({ words: 'go quick', at: '2026-11-28T08:30:00Z' }));
+  const r = await gateRecords({ repo: fx.repo, notes: fx.notes, sizedNow: 'small' }, list);
+  assert.deepEqual(r.review, { ok: true, quick: 'go quick' });
+  const ok = { ok: true };
+  const v = gateLine([], { goals: 1, tests: '3/3', evidence: { build: 'pass', attack: 'pass', security: 'pass', ran: 'pass' }, reviewed: true, trusted: { tests: { ok: true, command: 'x' }, lines: ok, review: r.review, proof: ok } });
+  assert.equal(v.pass, true);
+  assert.match(v.line, /ran it ✓, NOT REVIEWED \(go quick: the owner said "go quick"\), goals 1\/1 ✓$/);
+});
+
+test('[H1.7] "No quick pass, keep both reviews" is no go quick: nothing is saved', async () => {
+  const fx = fixture();
+  await task(fx);
+  const { isGoQuick } = await import('../scripts/sanad.mjs');
+  for (const words of ['No quick pass, keep both reviews', 'do not go quick', "don't go quick", 'not quick', 'quick question: why?']) {
+    assert.equal(isGoQuick(words), false, words);
+    const r = await cmd(fx, 'quick', '--notes', fx.notes, '--words', words);
+    assert.equal(r.status, 2, words + '\n' + r.out);
+    assert.equal(fs.existsSync(path.join(fx.notes, 'quick.json')), false, words);
+  }
+  for (const words of ['go quick', 'Go quick.', 'ok, go quick']) assert.equal(isGoQuick(words), true, words);
+  assert.equal((await cmd(fx, 'quick', '--notes', fx.notes, '--words', 'go quick')).status, 0);
+  assert.equal(fs.existsSync(path.join(fx.notes, 'quick.json')), true);
+});
+
+test('[H1.9] the NOT REVIEWED line keeps the owner\'s words whole (no letter s dropped)', async () => {
+  const { quickLine } = await import('../scripts/sanad.mjs');
+  assert.equal(quickLine({ quick: { words: 'go quick,   yes  sir' } }), 'NOT REVIEWED — the owner said "go quick, yes sir" at the plan: no reviewer read this change');
+});
+
+test('[H1.8] a fix over the limit: ready waits for the other engine\'s report on it', async () => {
+  const fx = fixture();
+  await task(fx);
+  allTrusted(fx);
+  const pins = [
+    { round: 1, kind: 'full', commit: 'a'.repeat(40), at: '2026-11-28T08:30:00Z', seats: ['fresh eyes', 'other engine'] },
+    { round: 2, kind: 'recheck', short: true, commit: fx.head, at: '2026-11-28T09:20:00Z', seats: ['whole diff', 'other engine'] },
+  ];
+  note(fx, 'review-pin.json', JSON.stringify({ version: 1, pins }));
+  const before = (await cmd(fx, 'ready')).out;
+  assert.match(item(before, 'review'), /^READY NOT DONE — review: .*the other engine's read of the fix over the limit \(check 2\) has no finished report/, before);
+  otherReport(fx, '2026-11-28T09:40:00Z', 'codex-bigfix-2.md');
+  const after = (await cmd(fx, 'ready')).out;
+  assert.doesNotMatch(item(after, 'review'), /the other engine's read of the fix/, after);
+});
+
+test('[H1.6] a text change (sized now tiny) leaves the full suite to CI, as a small one does', async () => {
+  const fx = fixture();
+  await task(fx);
+  allTrusted(fx);
+  note(fx, 'size.txt', 'tiny\n');
+  fx.trust.runs = [startRun(fx), fullRun(fx), evidenceRun(fx, ['--test', 'a.test.mjs'])];   // the focused tests (review round 2, H2)
+  fx.trust.size = 'tiny';
+  const out = (await cmd(fx, 'ready')).out;
+  assert.match(item(out, 'suite'), /^READY done +— suite: left to CI: the PR's CI checks .*\(the change sized now is tiny\); the focused tests passed on this tree/, out);
+  fx.trust.size = 'medium';
+  assert.match(item((await cmd(fx, 'ready')).out, 'suite'), /^READY NOT DONE/);
+});
+
+// The walk's last step on real records (light-path-walk.test.mjs): "ready" says yes for each path on what that path ran.
+const oneRunEntry = (fx) => { process.env.SANAD_STATE_DIR = fx.state; writeEntry(fx.repo, 'k1', { ok: true, breaks: 0, old: true, green: true, oneRun: true, code: codeFingerprint(fx.repo), files: {}, targets: {}, caught: {} }); };
+const allDone = (out) => { for (const id of ['proof', 'suite', 'ticket lines', 'one commit']) assert.match(item(out, id), /^READY done/, `${id}\n${out}`); };
+
+test('[W.5] Small: ready says yes with the one-run proof and the suite left to CI, after one review', async () => {
+  const fx = fixture();
+  await task(fx);
+  allTrusted(fx);
+  fx.trust.runs = [startRun(fx), fullRun(fx), evidenceRun(fx, ['--test', 'a.test.mjs'])];   // the focused tests (review round 2, H2)
+  oneRunEntry(fx);
+  const out = (await cmd(fx, 'ready')).out;
+  allDone(out);
+  for (const id of ['review', 'notes']) assert.match(item(out, id), /^READY done/, `${id}\n${out}`);
+  assert.match(item(out, 'proof'), /the one-run proof ended PROVED on this tree/);
+  assert.match(item(out, 'suite'), /left to CI/);
+});
+
+test('[W.6] Medium with no risk signal: ready says yes with the one-run proof and the full suite\'s receipt', async () => {
+  const fx = fixture();
+  await task(fx);
+  note(fx, 'size.txt', 'medium\n');
+  allTrusted(fx);
+  fx.trust.size = 'medium';
+  fx.trust.riskSignals = [];
+  oneRunEntry(fx);
+  const out = (await cmd(fx, 'ready')).out;
+  allDone(out);
+  assert.match(item(out, 'proof'), /a medium change with no risk signal: no break plan/);
+  assert.match(item(out, 'suite'), /passed on this tree: `node run full-suite`/);
+  // With a risk signal the one-run proof is not enough.
+  fx.trust.riskSignals = ['query'];
+  assert.match(item((await cmd(fx, 'ready')).out, 'proof'), /^READY NOT DONE — proof: a medium change with a risk signal \(query\) needs the break proof/);
+});
+
+test('[W.7] go quick: ready says yes with no review, and its first line says the change was not reviewed', async () => {
+  const fx = fixture();
+  await task(fx);
+  allTrusted(fx);
+  fx.trust.runs = [startRun(fx), fullRun(fx), evidenceRun(fx, ['--test', 'a.test.mjs'])];   // the focused tests (review round 2, H2)
+  fx.trust.reviewStore = { identity: () => 'dir:x', load: () => [] };
+  fx.notesList = { known: true, all: [], reviews: [], passing: passingFor(fx), transcript: '' };
+  oneRunEntry(fx);
+  note(fx, 'quick.json', JSON.stringify({ words: 'go quick', at: '2026-11-28T08:30:00Z' }));
+  // The last printed step before ready: the PR text, which starts with the same NOT REVIEWED line.
+  const body = await cmd(fx, 'pr-body', '--out', path.join(fx.notes, 'pr-body.md'));
+  assert.match(body.out.split('\n')[0], /^NOT REVIEWED — the owner said "go quick"/);
+  const out = (await cmd(fx, 'ready')).out;
+  assert.match(out.split('\n')[0], /^READY NOT REVIEWED — the owner said "go quick" at the plan/);
+  allDone(out);
+  assert.equal(item(out, 'review'), '', 'no review item');
+  assert.equal(item(out, 'notes'), '', 'no notes item');
+  assert.doesNotMatch(out, /READY NOT DONE/, out);
+});
+
+// ---- Review round 2 (the other engine on the fix diff, 2026-12-01): task 1's findings ----
+
+test('[R1.2] a text change with no test command: the gate takes any passing check of the tree', async () => {
+  const fx = fixture();
+  await cmd(fx, 'start', '--notes', fx.notes, '--base', 'base');
+  note(fx, 'lines.md', 'T1. fix the label\n');
+  note(fx, 'size.txt', 'tiny\n');
+  fs.writeFileSync(path.join(fx.repo, 'a.js'), 'export const a = 2;\n');
+  gitIn(fx.repo, 'commit', '-q', '-am', 'fix');
+  fx.tree = gitIn(fx.repo, 'rev-parse', 'HEAD^{tree}');
+  const { gateRecords } = await import('../scripts/notes.mjs');
+  const r = await gateRecords({ repo: fx.repo, notes: fx.notes, sizedNow: 'tiny' }, sessionLog(fx, ['run', 'lint']));
+  assert.equal(r.tests.ok, true, r.tests.why);
+  assert.match(r.tests.command, /\(a text change: a passing check of this tree; it has no test command\)$/);
+});
+
+test('[R1.3] go quick words: "but keep both reviews" keeps the review; "no need for reviews" is a go quick', async () => {
+  const { isGoQuick } = await import('../scripts/sanad.mjs');
+  assert.equal(isGoQuick('Go quick, but keep both reviews'), false);
+  assert.equal(isGoQuick('go quick with one review'), false);
+  assert.equal(isGoQuick('Go quick, no need for reviews'), true);
+  assert.equal(isGoQuick('go quick, skip the review'), true);
+  assert.equal(isGoQuick('go quick'), true);
+});
+
+test('[R1.4] the other engine\'s read counts only for the fix it was asked about', async () => {
+  const fx = fixture();
+  await task(fx);
+  allTrusted(fx);
+  const pins = [
+    { round: 1, kind: 'full', commit: 'a'.repeat(40), at: '2026-11-28T08:30:00Z', seats: ['fresh eyes', 'other engine'] },
+    { round: 2, kind: 'recheck', short: true, commit: 'b'.repeat(40), at: '2026-11-28T09:00:00Z', seats: ['whole diff', 'other engine'] },
+    { round: 3, kind: 'recheck', short: true, commit: fx.head, at: '2026-11-28T09:20:00Z', seats: ['whole diff', 'other engine'] },
+  ];
+  note(fx, 'review-pin.json', JSON.stringify({ version: 1, pins }));
+  otherReport(fx, '2026-11-28T09:40:00Z', 'codex-bigfix-2.md');   // the read of fix 2, late
+  assert.match(item((await cmd(fx, 'ready')).out, 'review'), /the other engine's read of the fix over the limit \(check 3\) has no finished report/);
+  otherReport(fx, '2026-11-28T09:45:00Z', 'codex-bigfix-3.md');
+  assert.doesNotMatch(item((await cmd(fx, 'ready')).out, 'review'), /the other engine's read/);
+});
+
+test('[R1.5] the owner\'s go-quick words are shown whole, however long', async () => {
+  const { quickLine } = await import('../scripts/sanad.mjs');
+  const long = 'go quick ' + 'and keep the old screen exactly as it is '.repeat(5).trim();
+  assert.ok(quickLine({ quick: { words: long } }).includes(long));
+  const { gateLine } = await import('../scripts/notes.mjs');
+  const ok = { ok: true };
+  const v = gateLine([], { goals: 1, tests: '1/1', evidence: { build: 'pass', attack: 'pass', security: 'pass', ran: 'pass' }, trusted: { tests: { ok: true, command: 'x' }, lines: ok, review: { ok: true, quick: long }, proof: ok } });
+  assert.ok(v.line.includes(long), v.line);
 });

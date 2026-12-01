@@ -211,6 +211,15 @@ export function writeEntry(top, key, entry) {
   });
 }
 
+// Puts one proof's entry back as it was (2026-11-30, light path A task 2): `before` undefined removes the entry, an
+// object is written back as it was, its own time kept. Used when a run stopped in setup before any test ran.
+export function restoreEntry(top, key, before) {
+  changeRecordFile(recordPath(top), (record) => {
+    if (before === undefined) delete record.entries[key];
+    else record.entries[key] = before;
+  });
+}
+
 // ---- One result per break (2026-11-19) ----
 
 // The states a break's run can end in. Only 'caught' can ever count as proof.
@@ -419,7 +428,10 @@ const treeOnce = (top) => { let tree; return () => (tree === undefined ? (tree =
 function provenOn(top, record, treeOf) {
   const proven = new Map();
   for (const entry of Object.values(record?.entries || {})) {
-    if (!entry || !entry.ok || !(entry.breaks >= 1) || !entry.files || !entry.targets || !Object.keys(entry.targets).length) continue;
+    // Review of light path A (2026-12-01, task 2 hole 3): a one-run proof entry (no breaks: every new test failed on the old
+    // code and passes on the new) proves the tests it names, as a caught break proves the tests its mustFail names.
+    const oneRun = Boolean(entry && entry.ok && entry.oneRun === true && entry.old === true);
+    if (!entry || !entry.ok || (!(entry.breaks >= 1) && !oneRun) || !entry.files || !entry.targets || (!Object.keys(entry.targets).length && !oneRun)) continue;
     if (!entry.code || !entry.caught || typeof entry.caught !== 'object') continue;
     if (!Object.entries(entry.targets).every(([f, h]) => hashOrNull(top, f) === h)) continue;
     const today = treeOf();
@@ -908,6 +920,24 @@ export function testSpans(text, file = '') {
   return spans;
 }
 
+// The suites around a line of a JavaScript test file, outermost first: the titles of the describe() or suite() calls
+// whose body holds it (light path A review, 2026-12-01: a runner names a test by its suites too, so a new test's suites
+// tell it from an older test of another suite with the same title). C# and a suite with no plain title: none.
+export function suitesOf(text, file, line) {
+  if (isCs(file)) return [];
+  const src = String(text);
+  const exec = executableText(src, file);
+  const out = [];
+  for (const m of exec.matchAll(/(?<![\w$.])(?:describe|suite)(?:\.(?:only|concurrent|sequential))?\s*\(/g)) {
+    const open = m.index + m[0].length - 1;
+    const close = closeOf(src, open);
+    if (close < 0 || lineAt(src, m.index) > line || lineAt(src, close) < line) continue;
+    const title = /^\s*(['"`])((?:\\.|(?!\1)[^\\])*)\1/.exec(src.slice(open + 1, close));
+    if (title) out.push({ at: m.index, title: title[2].replace(/\\(.)/g, '$1') });
+  }
+  return out.sort((a, b) => a.at - b.at).map((x) => x.title);
+}
+
 // The test that holds a line (1-based): the innermost span around it, or null when the line is in no test (a
 // helper, a hook, the top of the file).
 export function enclosingTest(spans, line) {
@@ -1096,8 +1126,11 @@ export function oldEntries(top, record = readRecord(top), today = codeFingerprin
   const out = new Map();
   const all = Object.entries(record?.entries || {}).filter(([, e]) => e && typeof e === 'object');
   const time = (e) => Date.parse(e.at || '') || 0;
-  const counts = (e) => Boolean(today) && e.ok === true && e.breaks >= 1 && e.code === today && e.caught && typeof e.caught === 'object'
-    && e.files && typeof e.files === 'object' && e.targets && typeof e.targets === 'object' && Object.keys(e.targets).length > 0
+  // Review of light path A (2026-12-01, task 2 hole 6): a passing one-run entry (no breaks) on today's code counts too, so a
+  // wider one-run proof (a test file added after the review) releases the older entry its tests cover.
+  const oneRun = (e) => e.oneRun === true && e.old === true;
+  const counts = (e) => Boolean(today) && e.ok === true && (e.breaks >= 1 || oneRun(e)) && e.code === today && e.caught && typeof e.caught === 'object'
+    && e.files && typeof e.files === 'object' && e.targets && typeof e.targets === 'object' && (Object.keys(e.targets).length > 0 || oneRun(e))
     && Object.entries(e.targets).every(([f, h]) => hashOrNull(top, f) === h);
   const live = all.filter(([, e]) => counts(e));
   for (const [key, old] of all) {
@@ -1153,6 +1186,13 @@ export function oldEntries(top, record = readRecord(top), today = codeFingerprin
       let text;
       try { text = fs.readFileSync(path.join(top, file), 'utf8'); } catch { return { file, released: false, why: 'the file cannot be read' }; }
       const spans = testSpans(text, file);
+      // Review round 2 (T6): an old one-run entry proved only the new tests it named, never the file's older tests, so a
+      // newer one-run entry on today's code releases it when each test it named (by title) is among the newer one's;
+      // the file's unchanged older tests were never this entry's to prove. A break entry keeps the whole-file rule.
+      if (oneRun(old) && live.some(([k, e]) => k !== key && oneRun(e) && time(e) > time(old) && now && objOf(e.files)[file] === now)) {
+        const lost = tests.filter((t) => !newer.some((n) => n.title === t.title));
+        return lost.length ? { file, released: false, why: `the file changed, and ${lost.length} of the tests it named are in no newer passing entry` } : { file, released: true, why: 'the file changed, and each test it named is in a newer passing one-run entry' };
+      }
       const unproved = spans.filter((s) => !provenHas(newer, s));
       if (unproved.length) return { file, released: false, why: `the file changed, and ${unproved.length} of its ${spans.length} tests today are in no newer passing entry` };
       const gone = tests.filter((t) => !printedIn(t, newer));

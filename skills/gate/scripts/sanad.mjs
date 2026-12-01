@@ -34,7 +34,7 @@ import { readRecord, codeFingerprint, recordKey, oldEntries } from './proof-reco
 import { foreignLine as foreignText } from './change-set.mjs';
 import { beforeProofPassed, notesInputs, BEFORE_PROOF_FILES, readFullRun, fullRunFits } from './pre-review-cache.mjs';
 import { sessionRuns, seenReceipts, seenRecord, reviewRecord, firstRound, taskStartSeen, shapeLine, launchPrompts } from './trusted.mjs';
-import { due, render, switchLines, stopRound, budgetLine, askOwner, pathFor, GATE_DIR, q } from './steps.mjs';
+import { due, render, switchLines, stopFor, breakPlan, budgetLine, askOwner, pathFor, GATE_DIR, q } from './steps.mjs';
 
 export const EVIDENCE_OPEN = (tree) => `<!-- sanad-evidence tree=${tree} -->`;
 export const EVIDENCE_CLOSE = '<!-- /sanad-evidence -->';
@@ -60,6 +60,20 @@ export function taskTimer(notes, top) {
   const active = sessionTimer();
   const name = path.basename(String(top || '')).replace(/[^A-Za-z0-9_.-]/g, '_');
   return active && name && path.basename(active).endsWith('-' + name) ? active : '';
+}
+// The suite of a small change with no CI job named (2026-11-30, owner, light path A task 1).
+export const SMALL_CI = "the PR's CI checks (a small change runs no full suite on the test machine)";
+// The sizes whose full suite is left to CI (lane names and the size check's names): small, and text (tiny).
+export const CI_SIZES = ['small', 'text', 'tiny'];
+/** One folder, written either way (slashes, a trailing slash, and on Windows the letter case). */
+export const sameFolder = (a, b) => { const n = (x) => path.resolve(String(x || '.')).replace(/\\/g, '/').replace(/\/+$/, ''); return process.platform === 'win32' ? n(a).toLowerCase() === n(b).toLowerCase() : n(a) === n(b); };
+export const QUICK_RECORD = 'quick.json';
+// The size check's signals that make the break plan due on Medium: every medium or big signal but "both sides" (code on the
+// page and the server alone names no rule at risk). Null when the size check gave no answer.
+export function riskOf(judged) {
+  if (!judged || typeof judged !== 'object' || !judged.signals || typeof judged.signals !== 'object') return null;
+  const S = sizeTool?.SIGNALS || {};
+  return Object.keys(judged.signals).filter((k) => k !== 'bothSides' && S[k] && S[k].size !== 'small' && S[k].size !== 'tiny');
 }
 
 // The only process this file starts. cp.execFileSync is read at call time, so a test can swap it.
@@ -140,6 +154,17 @@ export function reviewReported(pin, reviews, reports, reportFiles) {
 // The finish times of the reports the other engine left in the notes folder (codex-review.md, codex-whole.md,
 // claude-fresh.md, ...). The folder is the one notes-dir.mjs names. An empty file is no report.
 const FINISHED_REPORT = /^[ \t]*(?:[-*•>#]+[ \t]*)?[`*_]*RECOMMEND:[`*_ \t]*(?:PASS|FAIL)(?![|\w])/m;
+/** Whether the other engine's read of the fix of check `round` (<other>-bigfix-<round>.md) finished after `after` (ms). */
+export function bigFixRead(dir, engine, round, after) {
+  if (!dir || !Number.isInteger(Number(round))) return false;
+  let folder = dir;
+  try { const p = notesDir?.paths?.(dir)?.dir; if (typeof p === 'string' && p) folder = p; } catch { /* the folder as given */ }
+  const file = path.join(folder, `${engine === 'codex' ? 'claude-' : 'codex-'}bigfix-${Number(round)}.md`);
+  try {
+    const st = fs.statSync(file);
+    return st.isFile() && st.size > 0 && (!Number.isFinite(after) || st.mtimeMs > after) && FINISHED_REPORT.test(readText(file).replace(/^﻿/, ''));
+  } catch { return false; }
+}
 export function otherReports(dir, engine, every = false, { firstRoundOnly = false } = {}) {
   const out = [];
   if (!dir) return out;
@@ -287,7 +312,7 @@ function suiteReceipt(dirs, mark, tree) {
 }
 
 // A side of the task with its test command as one shell line (task.json keeps the words).
-const sidesOfTask = (task) => (Array.isArray(task?.sides) ? task.sides : []).filter((s) => s && s.name && (Array.isArray(s.testCommand) ? s.testCommand.length : s.test))
+export const sidesOfTask = (task) => (Array.isArray(task?.sides) ? task.sides : []).filter((s) => s && s.name && (Array.isArray(s.testCommand) ? s.testCommand.length : s.test))
   .map((s) => ({ ...s, test: Array.isArray(s.testCommand) ? s.testCommand.map(q).join(' ') : String(s.test) }));
 
 /** The commit where HEAD left `base`, when `base` has moved on since; else `base` as named (a ref, or nothing known). */
@@ -420,11 +445,27 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
   }
   const receiptDirs = [typeof task.receipts === 'string' && task.receipts ? task.receipts : at('evidence')];
   const receipt = suiteReceipt(receiptDirs, suiteMark, tree);
-  const ci = lane === 'small' && ciJob ? ciJob : '';
   // The time budget of the size (2026-11-30, owner, light path A task 3) and the work minutes the task's timer counted.
   const budget = { ...budgetOf(lane, sw), used: null, reached: false };
   budget.used = workMinutes(taskTimer(dir, top) || path.join(os.tmpdir(), 'sanad-no-timer'));
   budget.reached = Number.isFinite(budget.used) && budget.used >= budget.minutes;
+  // 2026-11-30 (owner, light path A task 1): a small change runs no full suite on the test machine: it is left to CI,
+  // the CI job the task names or else the PR's own checks. Review (2026-12-01, hole 5): a text change too.
+  const ci = CI_SIZES.includes(lane) ? ciJob || SMALL_CI : '';
+  // Review (2026-12-01, hole 2): with the suite left to CI the gate reads a passing receipt of a side's own test command
+  // (the focused tests) on this tree, which also is the evidence check the push guard asks for.
+  // Each side's command and the folder it runs in (review round 2, H2: the same command in another folder is another run).
+  const focusSides = ci ? sidesOfTask(task).map((s) => ({ test: s.test, cwd: path.resolve(top, String(s.cwd || '.')) })) : [];
+  const focusTests = focusSides.map((s) => s.test);
+  const focused = focusTests.map((m) => suiteReceipt(receiptDirs, m, tree)).find(Boolean) || null;
+  const focusedRun = focusTests.length ? suiteRunCommand(receiptDirs, focusTests[0]) : '';
+  // Medium has the break plan only when the change carries a risk signal (steps.mjs breakPlan). Read from the size check
+  // on the change as it is now; a check that cannot be read counts as a risk (null).
+  let riskSignals = [];
+  if (lane === 'medium') riskSignals = foreign ? null : riskOf(judge());
+  // "go quick": the owner's words at the plan stop (sanad.mjs quick).
+  const quickRec = readJson(at(QUICK_RECORD));
+  const quick = quickRec && String(quickRec.words || '').trim() ? { words: String(quickRec.words).trim(), at: quickRec.at || '' } : null;
 
   // The notes matter from the first review on; before it the session log is not read at all.
   let read = { known: false, all: [], reviews: null, transcript: '', passing: [] };
@@ -447,7 +488,7 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
     top, notesDir: dir, task, lane, size, typedSize: typed, last, base, printBase, sizeRecord: sizeRec, ticket, installs: packageInstalls(top, sidesOfTask(task)),
     testsOnly, textProof,
     switches: { stopRound: sw.stopround, testsOnlyLane: on(sw.testsonlylane), designChoice: on(sw.designchoice), lateCheckLines: String(sw.latechecklines || '').trim().toLowerCase() !== 'false', remoteHost: sw.remotehost || '' },
-    stop: stopRound(sw.stopround), switchHits, budget,
+    stop: stopFor(lane, sw.stopround), switchHits, riskSignals, quick, budget,
     has: {
       lines: fs.existsSync(at('lines.md')), places: fs.existsSync(at('places.md')), siblings: fs.existsSync(at('siblings.md')),
       check: /\S/.test(readText(at('check.md'))), size: Boolean(size),
@@ -456,14 +497,18 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
     open: { places: openCount(readText(at('places.md')), 'P'), siblings: openCount(readText(at('siblings.md')), 'SJ') + refusedJobs(readText(at('siblings.md')), dir) },
     git: { head: head[1] || '', headTree: head[2] || '', tree, clean, changed: tracked > 0 || untracked > 0, ahead, untracked, foreign, foreignDirs: foreign ? foreignDirs(loose) : [] },
     // A short check after the last round is no round (review-brief.mjs nextCheck, 2026-11-25).
+    // Review of light path A (2026-12-01, hole 8): the last check had the other engine's seat (a fix over the limit) and its
+    // finished report is newer than that check; null when the last check had no such seat. Review round 2: the report of that
+    // very check (its file <other engine>-bigfix-<round>.md), so a late report of an earlier fix never counts for this one.
+    otherRead: lastPin && Array.isArray(lastPin.seats) && lastPin.seats.some((s) => OTHER_SEAT.test(String(s || ''))) ? bigFixRead(dir, engine, lastPin.round, Date.parse(lastPin.at)) : null,
     pins, lastPin, pinAtHead, round: pins.filter((p) => p && !p.short).length, reviewReported: pinAtHead && reviewReported(lastPin, read.reviews, reports, reportFiles), reviewSeats: reviewProgress(lastPin, read.reviews, reports, reportFiles),
     // 2026-11-20 (timed task): every proof log of the folder (proof*.log), so the review step names them all.
     proofLogs: dir ? (() => { try { return fs.readdirSync(dir).filter((n) => /^proof.*\.log$/i.test(n)).sort().map((n) => at(n)); } catch { return []; } })() : [],
-    proof: { done: proofDone, missingSides, entries: ents.length, oldBlocking: current.length ? oldBlocking : [], breaks: current.reduce((s, e) => s + (Number(e.breaks) || 0), 0), early: clean && proofStartedEarly(logs, head[2] || '', sides.length), progress, logs },
+    proof: { done: proofDone, withBreaks: current.some((e) => Number(e.breaks) > 0), breaksEver: ents.some((e) => e.ok === true && Number(e.breaks) > 0), missingSides, entries: ents.length, oldBlocking: current.length ? oldBlocking : [], breaks: current.reduce((s, e) => s + (Number(e.breaks) || 0), 0), early: clean && proofStartedEarly(logs, head[2] || '', sides.length), progress, logs },
     // beforeProof (2026-11-23): the last whole `pre-review --before-proof` run passed on the work tree as it is now.
     checks: { code: undefined, all: undefined, beforeProof: !foreign && ahead > 0 && dir ? beforeProofPassed(top, undefined, notesInputs(BEFORE_PROOF_FILES.map((n) => at(n))), base) : false },
     // run: the exact evidence command of the suite, for the printed steps (2026-11-29, task 4 item 23).
-    suite: { done: Boolean(receipt || ci), receipt, ci, ciJob, mark: suiteMark, from: suiteFrom, ciFrom, run: suiteMark ? suiteRunCommand(receiptDirs, suiteMark) : '' },
+    suite: { done: Boolean(receipt || ci), receipt, ci, ciJob, mark: suiteMark, from: suiteFrom, ciFrom, run: suiteMark ? suiteRunCommand(receiptDirs, suiteMark) : '', focused, focusTests, focusSides, focusedRun },
     notes: { known: read.known, all, open: read.known ? all.filter(isOpen) : [] },
     // The session as the scanner read it (batch b task 1): its log, its finished reviewer runs and its passing receipts.
     session: { transcript: read.transcript, reviews: read.reviews, passing: read.passing }, engine, trust,
@@ -519,8 +564,11 @@ export async function trustedFacts(f) {
   // The size: the size check's answer on the change as it is now; size.json/size.txt may only raise it.
   // 2026-11-28 (owner, task 1 hole 4): sized again here, never from a kept answer (`fresh`), once, at the gate only.
   let live = typeof inj.size === 'string' ? inj.size : '';
-  if (!live && f.sizedNow && f.sizedNow.size) live = f.sizedNow.size;   // sized now already, for the lane
-  if (!live && !f.git.foreign) { try { live = sizeTool?.sizeTask ? sizeTool.sizeTask({ repo: f.top, base: f.base, fresh: true })?.size || '' : ''; } catch { live = ''; } }
+  // The signals of that same answer (2026-11-30, light path A): a medium change with a risk signal needs the break proof.
+  let liveRisk = Object.prototype.hasOwnProperty.call(inj, 'riskSignals') ? inj.riskSignals : undefined;
+  if (!live && f.sizedNow && f.sizedNow.size) { live = f.sizedNow.size; if (liveRisk === undefined) liveRisk = riskOf(f.sizedNow); }   // sized now already, for the lane
+  if (!live && !f.git.foreign) { try { const r = sizeTool?.sizeTask ? sizeTool.sizeTask({ repo: f.top, base: f.base, fresh: true }) : null; live = r?.size || ''; if (liveRisk === undefined) liveRisk = riskOf(r); } catch { live = ''; } }
+  if (liveRisk === undefined) liveRisk = f.riskSignals === undefined ? null : f.riskSignals;
   const typed = SIZE_RANK.includes(f.size) ? f.size : '';
   const size = !live ? '' : typed && SIZE_RANK.indexOf(typed) > SIZE_RANK.indexOf(live) ? typed : live;
   let seats = [];
@@ -545,6 +593,9 @@ export async function trustedFacts(f) {
   // Fix 1 (owner: count only): each record line's call is noted with its shape; nothing is refused for it.
   const found = [];
   const receipt = tree && f.suite.mark ? seenReceipts(runs, f.session?.passing, { found }).find((r) => r.source.treeAfter === tree && sameCommand([r.executable, ...r.args], f.suite.mark)) || null : null;
+  // Review round 2 (H2): with the suite left to CI, the focused tests' receipt (a side's command, in its folder) on this tree.
+  const sides = sidesOfTask(f.task).map((x) => ({ test: x.test, cwd: path.resolve(f.top, String(x.cwd || '.')) }));
+  const focused = tree && sides.length ? seenReceipts(runs, f.session?.passing, { found: [] }).find((r) => r.source.treeAfter === tree && sides.some((x) => sameCommand([r.executable, ...r.args], x.test) && sameFolder(r.cwd, x.cwd))) || null : null;
   const full = readFullRun(f.top);
   const listsNow = notesInputs(BEFORE_PROOF_FILES.map((n) => path.join(f.notesDir || '.', n)));
   const fullFits = Boolean(tree) && fullRunFits(f.top, full, { tree, inputs: listsNow, base: f.base });
@@ -552,7 +603,7 @@ export async function trustedFacts(f) {
   const shapes = shapeLine(found.filter((x) => x.toolFile !== 'evidence.mjs' || (receipt && x.runId === receipt.runId)));
   // Review (task 1 PR, hole 2): a projects folder named by SANAD_PROJECTS_DIR is a session log the caller chose.
   const override = !Array.isArray(inj.runs) && process.env.SANAD_PROJECTS_DIR ? 'SANAD_PROJECTS_DIR is set, so the session log is one the caller chose: run ready without it' : '';
-  f.trustedFacts = { size, live, seats, review, round, startSeen, since, receipt, full, fullFits, fullSeen, shapes, override };
+  f.trustedFacts = { size, live, riskSignals: liveRisk, focused, seats, review, round, startSeen, since, receipt, full, fullFits, fullSeen, shapes, override };
   return f.trustedFacts;
 }
 
@@ -573,20 +624,35 @@ export async function readyItems(f) {
       : !Number.isFinite(t.since) ? `this session shows no start of this task, so no reviewer run can be tied to it: run ${startCmd} in this session, then the first-round reviews`
         : !t.seats.length ? `the seats of a ${t.size} change cannot be read (review-brief.mjs), so none is known to be filled`
           : t.round.missing.length ? `${t.round.have} of ${t.round.need} first-round seat(s) of a ${t.size} change have a finished run launched for this task's notes folder: missing ${t.round.missing.join(', ')} (a re-check never fills a first-round seat)` : '';
-  const reviewDone = f.git.clean && t.review.ok && t.size && t.seats.length > 0 && Array.isArray(f.session?.reviews) && Number.isFinite(t.since) && !t.round.missing.length;
-  add('review', reviewDone, reviewDone ? `the review record holds an accepted REVIEW: PASS for HEAD, and each of the ${t.round.need} first-round seat(s) of a ${t.size} change (${t.seats.join(', ')}) has a finished run`
-    : [!f.git.clean ? 'uncommitted or untracked work: no review record can be for this tree' : !t.review.ok ? t.review.why : '', seatsWhy].filter(Boolean).join('; '));
-  add('notes', f.notes.known && !f.notes.open.length, !f.notes.known ? 'the notes list could not be read' : f.notes.open.length ? `${f.notes.open.length} note(s) open: ${f.notes.open.map((n) => n.n).join(', ')}` : 'every note answered');
+  // Review of light path A (2026-12-01, hole 8): a fix over the limit is read by the other engine too; "ready" waits for its report.
+  const otherWhy = f.otherRead === false ? `the other engine's read of the fix over the limit (check ${f.lastPin.round}) has no finished report in the notes folder yet: wait for it` : '';
+  const reviewDone = f.git.clean && t.review.ok && t.size && t.seats.length > 0 && Array.isArray(f.session?.reviews) && Number.isFinite(t.since) && !t.round.missing.length && !otherWhy;
+  // "go quick" (owner, light path A task 1): no review ran, so the list has no review and no notes item; the first line of
+  // the output says the change was not reviewed.
+  if (!f.quick) add('review', reviewDone, reviewDone ? `the review record holds an accepted REVIEW: PASS for HEAD, and each of the ${t.round.need} first-round seat(s) of a ${t.size} change (${t.seats.join(', ')}) has a finished run`
+    : [!f.git.clean ? 'uncommitted or untracked work: no review record can be for this tree' : !t.review.ok ? t.review.why : '', seatsWhy, otherWhy].filter(Boolean).join('; '));
+  if (!f.quick) add('notes', f.notes.known && !f.notes.open.length, !f.notes.known ? 'the notes list could not be read' : f.notes.open.length ? `${f.notes.open.length} note(s) open: ${f.notes.open.map((n) => n.n).join(', ')}` : 'every note answered');
   // On the tests-only lane (switch on and tests only) no PROVED proof entry is asked for.
-  if (!noProof && !light) add('proof', f.proof.done, f.proof.done ? `${f.proof.breaks} break(s) caught on this tree` : f.git.foreign ? 'not read: too many untracked files' : f.proof.missingSides.length ? `no proof of the side(s): ${f.proof.missingSides.join(', ')}` : f.proof.oldBlocking?.length ? `an older proof entry still blocks: ${f.proof.oldBlocking.slice(0, 2).map((o) => `\`${o.command.slice(0, 100)}\` (${o.why.slice(0, 200)})`).join('; ')}${f.proof.oldBlocking.length > 2 ? ` and ${f.proof.oldBlocking.length - 2} more` : ''}: run that proof again on this tree` : f.proof.entries ? 'the proof record is not for this tree, or a run did not end PROVED (a partial run is no proof)' : 'no proof record');
+  // 2026-11-30 (owner, light path A task 2): the proof fits the risk. The size sized now decides whether the break proof is
+  // needed (Big; Medium with a risk signal); every other path needs the one-run proof (old code red, fix green).
+  const lane = t.size === 'tiny' ? 'text' : ['small', 'medium', 'big'].includes(t.size) ? t.size : f.lane;
+  const needBreaks = !t.size || breakPlan({ lane, riskSignals: t.riskSignals });
+  const proofOk = f.proof.done && (!needBreaks || f.proof.withBreaks);
+  if (!noProof && !light) add('proof', proofOk, proofOk ? (f.proof.withBreaks ? `${f.proof.breaks} break(s) caught on this tree` : `the one-run proof ended PROVED on this tree: every new test failed on the old code and passes on the new (a ${t.size} change${t.size === 'medium' ? ' with no risk signal' : ''}: no break plan)`)
+    : f.proof.done && needBreaks ? `a ${t.size || 'size-unknown'} change${t.size === 'medium' ? ` with a risk signal (${(t.riskSignals || ['not read']).join(', ')})` : ''} needs the break proof (breaks.json); the one-run proof is not enough`
+    : f.git.foreign ? 'not read: too many untracked files' : f.proof.missingSides.length ? `no proof of the side(s): ${f.proof.missingSides.join(', ')}` : f.proof.oldBlocking?.length ? `an older proof entry still blocks: ${f.proof.oldBlocking.slice(0, 2).map((o) => `\`${o.command.slice(0, 100)}\` (${o.why.slice(0, 200)})`).join('; ')}${f.proof.oldBlocking.length > 2 ? ` and ${f.proof.oldBlocking.length - 2} more` : ''}: run that proof again on this tree` : f.proof.entries ? 'the proof record is not for this tree, or a run did not end PROVED (a partial run is no proof)' : 'no proof record');
   // The suite: a passing evidence receipt of the suite command on this tree that the session shows and the scanner read as
   // passing. The output names the command it accepted and where that command came from.
   // 2026-11-28 (owner, task 1 hole 4): "left to CI" only when the change, sized now at the gate, is small; the typed
   // size and the lane never decide it.
-  const ci = t.size === 'small' && f.suite.ciJob ? f.suite.ciJob : '';
+  const ci = CI_SIZES.includes(t.size) ? f.suite.ciJob || SMALL_CI : '';
   const ciRefused = !ci && f.suite.ciJob ? ` (left to CI is only for a small change; sized now it is ${t.size || 'not known'})` : '';
-  add('suite', ci || t.receipt, ci ? `left to CI: ${ci} (named in ${f.suite.ciFrom}; the change sized now is small)`
-    : t.receipt ? `passed on this tree: \`${f.suite.mark}\` (from ${f.suite.from}; receipt ${t.receipt.runId}, seen passing in the session)`
+  // Review round 2 (H2): left to CI, "ready" asks for what the path ran instead: the focused tests' receipt on this tree,
+  // as the gate does (a change with no test command, a text change, has none to ask for).
+  const focusNeeded = Boolean(ci) && !t.receipt && sidesOfTask(f.task).length > 0;
+  add('suite', t.receipt || (ci && (!focusNeeded || t.focused)), t.receipt ? `passed on this tree: \`${f.suite.mark}\` (from ${f.suite.from}; receipt ${t.receipt.runId}, seen passing in the session)`
+    : ci && focusNeeded && !t.focused ? `left to CI: ${ci}, but the focused tests have no passing receipt on this tree seen in the session: run a side's test command once through the evidence helper (${f.suite.focusedRun || `node ${q(`${GATE_DIR}/evidence.mjs`)} --spec <its spec>`})`
+    : ci ? `left to CI: ${ci}${f.suite.ciJob ? ` (named in ${f.suite.ciFrom}; the change sized now is ${t.size})` : ` (the change sized now is ${t.size})`}${t.focused ? `; the focused tests passed on this tree (receipt ${t.focused.runId})` : ''}`
       : !f.git.tree ? 'uncommitted or untracked work: no receipt can be for this tree'
         : !f.suite.mark ? 'no suite command named: set it with git config sanad.suite "<the full suite command>" (or start --suite)'
           : `no passing receipt of \`${f.suite.mark}\` (from ${f.suite.from}) on this tree is seen in the session: run it once on this tree, alone: node ${q(`${GATE_DIR}/evidence.mjs`)} --spec <its spec>${ciRefused}`);
@@ -629,8 +695,9 @@ export async function owedItems(f) {
 // ready and pr-body read first); a receipt file in the notes folder alone never makes it "passed".
 function suiteText(f) {
   const t = f.trustedFacts;
-  if (t && !t.override && t.size === 'small' && f.suite.ciJob) return `left to CI: ${f.suite.ciJob}`;
-  return t && !t.override && t.receipt ? 'passed on this tree' : 'NOT RUN on this tree';
+  if (t && !t.override && t.receipt) return 'passed on this tree';
+  if (t && !t.override && CI_SIZES.includes(t.size)) return `left to CI: ${f.suite.ciJob || SMALL_CI}`;
+  return 'NOT RUN on this tree';
 }
 /** The builder's own choices (notes.mjs decide --kind mine), one `DECIDED: <choice> — <reason>` line each. */
 export function mineLines(decisions) {
@@ -640,6 +707,8 @@ export function mineLines(decisions) {
 }
 /** The budget and the time used (2026-11-30, owner, light path A task 3), for ready and the report. */
 export const timeLine = (f) => { const b = f.budget || {}; return `time: budget ${b.minutes} min (${b.size}, ${b.from}), used ${Number.isFinite(b.used) ? `${Math.round(b.used)} min` : 'not known (no timer for this task)'}${b.reached ? ' — budget reached: open items but a Blocker or a Bug went to the end list' : ''}`; };
+/** The line a "go quick" task's reports start with. */
+export const quickLine = (f) => `NOT REVIEWED — the owner said "${String(f.quick.words).replace(/\s+/g, ' ')}" at the plan: no reviewer read this change`;
 export function evidenceBlock(f) {
   const kinds = f.pins.map((p) => (p.short ? 'short check' : p.kind || 'full')).join(', ');
   const answered = f.notes.all.filter((n) => !f.notes.open.includes(n));
@@ -650,9 +719,10 @@ export function evidenceBlock(f) {
   const words = (kind) => f.decisions.filter((d) => d.kind === kind && String(d.words || '').trim()).map((d) => `${String(d.question || d.id || kind).slice(0, 120)} — the user said "${String(d.words).trim().slice(0, 200)}"${findingText(d)}`);
   const lines = [
     EVIDENCE_OPEN(f.git.headTree),
+    ...(f.quick ? [`- ${quickLine(f)}`] : []),
     `- Lane: ${f.testsOnly && f.switches.testsOnlyLane ? 'tests-only (light path)' : 'normal'}`,
     ...switchLines(f).map((l) => `- ${l}`),
-    `- Breaks caught: ${f.lane === 'text' && !f.textProof ? 'none needed (text only)' : f.testsOnly && f.switches.testsOnlyLane ? 'none needed (tests-only light path)' : f.proof.done ? `${f.proof.breaks}, on this tree` : 'NOT PROVEN on this tree'}`,
+    `- Breaks caught: ${f.lane === 'text' && !f.textProof ? 'none needed (text only)' : f.testsOnly && f.switches.testsOnlyLane ? 'none needed (tests-only light path)' : f.proof.done ? (f.proof.withBreaks ? `${f.proof.breaks}, on this tree` : 'no break plan on this path: the one-run proof, on this tree') : 'NOT PROVEN on this tree'}`,
     // Review (task 1 PR): with the trusted reading at hand (ready, pr-body), the suite line says only what it shows.
     `- Suite: ${suiteText(f)}`,
     `- Review rounds: ${f.round}${kinds ? ` (${kinds})` : ''}${f.pinAtHead ? '' : ' — the last one did not read this commit'}`,
@@ -701,7 +771,7 @@ function parse(argv) {
   return o;
 }
 
-export const USAGE = 'Usage: sanad.mjs start --repo <repo> --notes <dir> [--base <ref>] [--engine claude|codex] [--ticket <file>] [--suite <words>] [--suite-ci <job>] [--receipts <dir>] [--side <name> [--cwd <dir>] [--server] [--fix-files <a,b>] -- <test command>]\n       sanad.mjs next|status|ready|owed|pr-body [--repo <repo>] [--notes <dir>] [--last] [--out <file>]\n       sanad.mjs self-read [--repo <repo>] [--notes <dir>] --found <what you found and fixed, or none>\n       sanad.mjs size [--repo <repo>] [--notes <dir>] --files <planned files> [--names <names>] [--up <size> --fact "<the fact the size check missed>" | --down <size> --words "<the owner\'s words>"]';
+export const USAGE = 'Usage: sanad.mjs start --repo <repo> --notes <dir> [--base <ref>] [--engine claude|codex] [--ticket <file>] [--suite <words>] [--suite-ci <job>] [--receipts <dir>] [--side <name> [--cwd <dir>] [--server] [--fix-files <a,b>] -- <test command>]\n       sanad.mjs next|status|ready|owed|pr-body [--repo <repo>] [--notes <dir>] [--last] [--out <file>]\n       sanad.mjs self-read [--repo <repo>] [--notes <dir>] --found <what you found and fixed, or none>\n       sanad.mjs size [--repo <repo>] [--notes <dir>] --files <planned files> [--names <names>] [--up <size> --fact "<the fact the size check missed>" | --down <size> --words "<the owner\'s words>"]\n       sanad.mjs quick [--repo <repo>] [--notes <dir>] --words "<the owner\'s words at the plan stop>"';
 
 // 2026-11-22 (owner, PR 3 item 1): the author reads its own diff against the "Every change" lines of review-checklist.md
 // and fixes what it finds before the checks, the proof and the review. The record holds the commit read, so a later
@@ -752,6 +822,30 @@ function saveSize(f, o, print) {
   print(up ? `SIZE UP: ${tool} → ${saved} — the fact the size check missed: ${up.fact}`
     : down ? `SIZE DOWN: ${tool} → ${saved} — the owner's words: "${down.words}"`
       : `SIZE SAVED: ${saved} — the size check's own answer; the printed steps carry it`);
+  return 0;
+}
+
+// "go quick" (2026-11-30, owner, light path A task 1): at the plan stop the owner may answer "go quick": the places
+// search, the code and the tests with their proof, and no review. The owner's words are saved; ready and the PR text
+// then start with the line that the change was not reviewed. Only the step printer and ready read it; no guard does.
+/** True when the owner's words are a plain "go quick": they say go quick and hold no word that turns it around. */
+export function isGoQuick(words) {
+  const w = String(words || '');
+  if (!/\bgo\s+quick\b/i.test(w)) return false;
+  // Review round 2 (H7): words that drop the review agree with go quick ("no need for reviews", "without review", "skip
+  // the review"); any other words about a review ask for one ("but keep both reviews"): no go quick.
+  const rest = w.replace(/\b(?:no need (?:for|of)|no|without|skip(?:ping)?)\s+(?:the\s+|any\s+|a\s+)?reviews?\b/gi, ' ');
+  if (/\breview/i.test(rest)) return false;
+  return !/\b(?:no|not|never|don'?t|doesn'?t|won'?t|isn'?t|without|nor|cancel|stop)\b|n't\b/i.test(rest);
+}
+function saveQuick(f, o, print) {
+  if (!f.notesDir) { print('SANAD: no task for this work tree — run start first'); return 3; }
+  const words = String(o.words || '').replace(/\s+/g, ' ').trim();
+  // Review of light path A (2026-12-01, hole 7): "No quick pass, keep both reviews" was saved as a go quick. Only words
+  // that say "go quick" and hold no "no" or "not" are a go quick; anything else keeps the review.
+  if (!isGoQuick(words)) { print('QUICK: not saved — --words needs the owner\'s own words at the plan stop that say "go quick", with no "no" or "not" in them; anything else keeps the review'); return 2; }
+  fs.writeFileSync(path.join(f.notesDir, QUICK_RECORD), JSON.stringify({ words, at: new Date().toISOString() }, null, 2) + '\n');
+  print(`QUICK: saved — "${words}": no review steps; ready and the PR text start with NOT REVIEWED`);
   return 0;
 }
 
@@ -807,7 +901,7 @@ function start(o) {
 export async function main(argv, print = (line) => process.stdout.write(line + '\n'), { sessionNotes, trust } = {}) {
   let o;
   try { o = parse(argv); } catch (error) { process.stderr.write(`SANAD: ${error.message}\n${USAGE}\n`); return 2; }
-  if (!['start', 'next', 'status', 'ready', 'owed', 'pr-body', 'self-read', 'size'].includes(o.cmd)) { process.stderr.write(USAGE + '\n'); return 2; }
+  if (!['start', 'next', 'status', 'ready', 'owed', 'pr-body', 'self-read', 'size', 'quick'].includes(o.cmd)) { process.stderr.write(USAGE + '\n'); return 2; }
   try {
     if (o.cmd === 'start') { for (const l of [...start(o), ...nextLines(readFacts({ repo: o.repo, notes: path.resolve(o.notes) }))]) print(l); return 0; }
     const ask = { repo: path.resolve(o.repo), notes: o.notes ? path.resolve(o.notes) : '', last: Boolean(o.last), deep: o.cmd !== 'next', ...(sessionNotes ? { sessionNotes } : {}), ...(trust ? { trust } : {}) };
@@ -818,10 +912,12 @@ export async function main(argv, print = (line) => process.stdout.write(line + '
     if (o.cmd === 'next') { for (const l of nextLines(f)) print(l); return 0; }
     if (o.cmd === 'self-read') return selfRead(f, o.found, print);
     if (o.cmd === 'size') return saveSize(f, o, print);
+    if (o.cmd === 'quick') return saveQuick(f, o, print);
     if (!f.notesDir) { print('SANAD: no task for this work tree — run start first'); return 3; }
     if (o.cmd === 'status') { for (const l of await statusLines(f)) print(l); return 0; }
     if (o.cmd === 'ready') {
       const items = await readyItems(f);
+      if (f.quick) print(`READY ${quickLine(f)}`);
       for (const l of switchLines(f)) print(l);
       print(`READY ${timeLine(f)}`);
       print(`READY lane: ${f.testsOnly && f.switches.testsOnlyLane ? 'tests-only (light path)' : 'normal'}`);
@@ -842,6 +938,7 @@ export async function main(argv, print = (line) => process.stdout.write(line + '
     }
     await trustedFacts(f);   // the evidence block's suite line comes from the trusted reading (review, task 1 PR)
     const block = evidenceBlock(f);
+    if (f.quick) print(quickLine(f));
     if (o.out) fs.writeFileSync(path.resolve(o.out), block.join('\n') + '\n');
     for (const l of block) print(l);
     if (o.cmd === 'pr-body') print(`(${timeLine(f)})`);

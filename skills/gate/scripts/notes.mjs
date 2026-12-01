@@ -349,7 +349,8 @@ export function gateLine(list, { goals, untested = 0, tests, evidence = {}, revi
   const t = trusted && typeof trusted === 'object' ? trusted : {};
   const records = [['tests', 'a passing test receipt of this tree'], ['lines', 'a whole pre-review run of this tree'], ['review', 'the review record of HEAD'], ['proof', 'a proof of this tree']].filter(([k]) => !(t[k] && t[k].ok === true));
   if (records.length) return { pass: false, open, line: `GATE: INCOMPLETE — no record: ${records.map(([k, what]) => `${what} (${(t[k] && t[k].why) || 'not read'})`).join('; ')}` };
-  return { pass: true, open, line: `GATE: PASS — build ✓, tests ${tests} ✓ (receipt: ${t.tests.command || 'seen'}), attack tests ✓, security ✓, ran it ✓, review ✓, goals ${goals}/${goals} ✓` };
+  const reviewText = t.review.quick ? `NOT REVIEWED (go quick: the owner said "${String(t.review.quick).replace(/\s+/g, ' ')}")` : 'review ✓';
+  return { pass: true, open, line: `GATE: PASS — build ✓, tests ${tests} ✓ (receipt: ${t.tests.command || 'seen'}), attack tests ✓, security ✓, ran it ✓, ${reviewText}, goals ${goals}/${goals} ✓` };
 }
 
 // The trusted records of the gate (batch b task 1), for the repository's HEAD tree.
@@ -379,8 +380,6 @@ export async function gateRecords(o, list) {
   const { sameCommand } = await import('./sanad.mjs');
   const found = [];
   const seen = suite ? t.seenReceipts(runs, list.scan && list.scan.passingReceipts, { found }).filter((r) => r.source.treeAfter === tree && sameCommand([r.executable, ...r.args], suite)) : [];
-  const tests = seen.length ? { ok: true, command: `${suite} (from ${from})` }
-    : { ok: false, why: !suite ? 'no suite command named: git config sanad.suite "<the full suite command>" (or start --suite)' : list.transcript ? `no passing receipt of \`${suite}\` (from ${from}) on this tree is seen in the session: run it once, alone: node ${slash(path.join(here, 'evidence.mjs'))} --spec <its spec>` : 'no session log' };
   const integration = git(top, ['config', '--get', 'sanad.integration']);
   let base = integration ? 'origin/' + integration : '';
   if (!base && o.notes && store) { try { base = String(store.readTask(path.resolve(o.notes))?.base || ''); } catch { base = ''; } }
@@ -391,18 +390,39 @@ export async function gateRecords(o, list) {
   // Review (task 1 PR): the task's facts as "ready" reads them (the lane, the check lines, the proof record).
   let facts = null;
   try { facts = (await import('./sanad.mjs')).readFacts({ repo: top, notes: o.notes ? path.resolve(o.notes) : '' }); } catch { facts = null; }
+  // Review of light path A (2026-12-01, hole 2): a change that, sized now, is small or text leaves the full suite to CI;
+  // its test receipt is then a passing receipt of a side's own test command (the focused tests) on this tree.
+  let sizedNow = typeof o.sizedNow === 'string' ? o.sizedNow : '';
+  if (!sizedNow && facts && !facts.git.foreign) { try { sizedNow = (await import('./size-check.mjs')).sizeTask({ repo: top, base: facts.base, fresh: true })?.size || ''; } catch { sizedNow = ''; } }
+  // Review round 2 (H2, H5): each side's command in its own folder; a text change with no test command takes any passing
+  // check of this tree (lint, a build): it has no test to run, and the push guard asks for one evidence check of the tree.
+  const sanadTool = await import('./sanad.mjs');
+  const ciSize = Boolean(facts) && ['small', 'tiny', 'text'].includes(sizedNow);
+  const sidesNow = ciSize ? sanadTool.sidesOfTask(facts.task).map((x) => ({ test: x.test, cwd: path.resolve(top, String(x.cwd || '.')) })) : [];
+  const focus = sidesNow.map((x) => x.test);
+  const textOnly = ciSize && !sidesNow.length && ['tiny', 'text'].includes(sizedNow);
+  const onTree = ciSize && !seen.length ? t.seenReceipts(runs, list.scan && list.scan.passingReceipts, { found }).filter((r) => r.source.treeAfter === tree) : [];
+  const seenFocus = sidesNow.length ? onTree.filter((r) => sidesNow.some((x) => sameCommand([r.executable, ...r.args], x.test) && sanadTool.sameFolder(r.cwd, x.cwd))) : textOnly ? onTree : [];
+  const named = !suite && !focus.length && !textOnly ? 'no suite command named: git config sanad.suite "<the full suite command>" (or start --suite)' : '';
+  const asked = suite ? `\`${suite}\` (from ${from})` : textOnly ? 'any check (a text change has no test command)' : `a side's test command (${focus.map((m) => `\`${m}\``).join(', ')})`;
+  const focusHint = focus.length && suite ? ` A ${sizedNow} change leaves the full suite to CI: a passing receipt of a side's test command on this tree counts too (${focus.map((m) => `\`${m}\``).join(', ')}).` : '';
+  const tests = seen.length ? { ok: true, command: `${suite} (from ${from})` }
+    : seenFocus.length ? { ok: true, command: `${[seenFocus[0].executable, ...seenFocus[0].args].join(' ')}${textOnly ? ' (a text change: a passing check of this tree; it has no test command)' : ` (the focused tests; the full suite is left to CI: a ${sizedNow} change)`}` }
+      : { ok: false, why: named || (list.transcript ? `no passing receipt of ${asked} on this tree is seen in the session: run it once, alone: node ${slash(path.join(here, 'evidence.mjs'))} --spec <its spec>${focusHint}` : 'no session log') };
   const checkLines = Boolean(facts) && (facts.lane === 'text' || facts.has.check);
   const lines = checkLines && fits && t.seenRecord(runs, { toolFile: 'pre-review.mjs', kind: 'pre-review', tree, record, found })
     ? { ok: true } : { ok: false, why: !o.notes ? 'give --notes <dir>' : !facts ? 'the task cannot be read' : !checkLines ? 'no check lines (check.md is missing or blank), so the whole pre-review run checked none' : !record ? 'no whole pre-review run has passed here' : !fits ? 'the last whole pre-review pass was on other code, another base or other list files' : 'the session does not show the pre-review run that wrote it' };
   // Review (task 1 PR): the gate's review is the hooks' review record for HEAD, as for "ready", not any finished run.
   const head = git(top, ['rev-parse', 'HEAD']);
   const rr = t.reviewRecord(top, head, tree, o.reviewStore || null);
-  const review = rr.ok ? { ok: true } : { ok: false, why: rr.why };
+  // Review of light path A (2026-12-01, hole 3): after the owner's "go quick" no review runs; the gate says so and does
+  // not ask for a review record (the push guard still asks its REVIEW: PASS, so the owner pushes such a change).
+  const review = rr.ok ? { ok: true } : facts && facts.quick ? { ok: true, quick: facts.quick.words } : { ok: false, why: rr.why };
   // Review (task 1 PR): the gate reads the proof record too (the lanes that ask for no proof, as "ready" reads them).
   const noProofLane = Boolean(facts) && ((facts.lane === 'text' && !facts.textProof) || (facts.testsOnly && facts.switches.testsOnlyLane));
   const proof = facts && (noProofLane || facts.proof.done) ? { ok: true } : { ok: false, why: !facts ? 'the task cannot be read' : 'the proof record holds no PROVED entry of this tree (sanad.mjs ready names what is missing)' };
   // Fix 1 (owner: count only): the record lines that came from a call that ran other commands too.
-  const used = found.filter((x) => x.toolFile !== 'evidence.mjs' || (seen[0] && x.runId === seen[0].runId));
+  const used = found.filter((x) => x.toolFile !== 'evidence.mjs' || ((seen[0] || seenFocus[0]) && x.runId === (seen[0] || seenFocus[0]).runId));
   return { tests, lines, review, proof, shapes: t.shapeLine(used) };
 }
 
@@ -657,8 +677,9 @@ async function runVerdict(o, out) {
   // Review (2026-11-29, Codex note 1): a list of some reports' notes only (`partial`) would hide the notes of the other
   // reports, so it never counts as reviewed: the verdict stays INCOMPLETE, as a list from report files always was.
   const runs = list.scan && !list.partial && Array.isArray(list.scan.reviews) ? list.scan.reviews.filter((r) => r && r.launchAt && r.doneAt) : [];
-  const reviewed = runs.length > 0;
   const trusted = o.gate ? await (o.gateRecords || gateRecords)(o, list) : {};
+  // Review of light path A (2026-12-01, hole 3): a "go quick" task has no reviewer run by the owner's words; its gate goes on.
+  const reviewed = runs.length > 0 || Boolean(o.gate && trusted && trusted.review && trusted.review.quick);
   const v = o.review ? reviewLine(list, { goals, untested, reviewed }) : gateLine(list, { goals, untested, reviewed, tests: o.tests, evidence: { build: o.build, attack: o.attack, security: o.security, ran: o.ran }, trusted });
   out(v.line + '\n' + v.open.map((n) => `OPEN: NOTE ${n.n} (${n.kind}): ${n.text.slice(0, 140)}`).join('\n') + (v.open.length ? '\n' : '') + (list.checked ? '' : `NOT CHECKED: ${NOT_CHECKED}\n`)
     + (trusted && trusted.shapes ? `RECORDS: ${trusted.shapes}\n` : ''));
