@@ -228,7 +228,7 @@ const launch = (id) => [call(id + '-call', 'Agent', { description: 'Independent 
   done(id + '-call', 'Async agent launched successfully.', { isAsync: true, status: 'async_launched', agentId: id })];
 const notice = (id, report) => ({ type: 'attachment', timestamp: at(), attachment: { type: 'queued_command', commandMode: 'task-notification',
   prompt: '<task-notification>\n<task-id>' + id + '</task-id>\n<status>completed</status>\n<summary>Agent "Independent review" completed</summary>\n<result>' + report + '</result>\n</task-notification>' } });
-const GAP = 'RECOMMEND: PASS\n- Gap — Upload.cs:9 — the error text is not translated';
+const GAP = 'RECOMMEND: PASS\n\nNOTES:\nGap | Upload.cs:9 | the error text | is not translated\nEND NOTES';
 // The open-notes list carries the id SG-NOTES at its end.
 test('a block reason carries its rule id; the notes lock is not changed by the memory', () => {
   const s = blockedOnce().add(launch('rev-once'), handBack('rev-once', GAP), notice('rev-once', GAP));

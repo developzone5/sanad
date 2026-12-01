@@ -21,13 +21,13 @@ const msg = (role, content, rest = {}) => ({type: role, message: {role, content}
 const say = text => msg('assistant', [{type: 'text', text}]);
 const call = (id, name, input) => msg('assistant', [{type: 'tool_use', id, name, input}]);
 const result = (id, content, toolUseResult) => msg('user', [{type: 'tool_result', tool_use_id: id, content, is_error: false}], toolUseResult ? {toolUseResult} : {});
-const reviewerRun = (id, report = 'RECOMMEND: PASS\nNo findings.') => [
+const reviewerRun = (id, report = 'RECOMMEND: PASS\n\nNOTES: none') => [
   call(id + '-call', 'Agent', {description: 'Independent review', prompt: 'You are the independent reviewer (read-only). Review the diff.', run_in_background: true}),
   result(id + '-call', 'Async agent launched successfully.', {isAsync: true, status: 'async_launched', agentId: id}),
   {type: 'attachment', timestamp: at(), attachment: {type: 'queued_command', commandMode: 'task-notification',
     prompt: '<task-notification>\n<task-id>' + id + '</task-id>\n<tool-use-id>toolu_x</tool-use-id>\n<status>completed</status>\n<summary>Agent "Independent review" completed</summary>\n<result>' + report + '</result>\n</task-notification>'}},
 ];
-const NOTE_REPORT = 'RECOMMEND: FAIL\n\nFINDINGS (most severe first)\n\n1. Gap — src/App.ts:3 — a missing check.\n   Fix: add it.\n';
+const NOTE_REPORT = 'RECOMMEND: FAIL\n\nNOTES:\nGap | src/App.ts:3 | a call with no owner | the check is missing\nEND NOTES\n';
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'review-record-'));
 const stateDir = path.join(scratch, 'state');

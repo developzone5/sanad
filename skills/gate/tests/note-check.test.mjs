@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const scripts = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts');
@@ -59,8 +60,8 @@ const REFUTED_RULE = 'Refuted notes are not fixed now: ask the user now, with th
 test('a K brief of two groups lists both texts of each group, and the checker\'s split gives two verdicts', () => {
   const notes = fs.mkdtempSync(path.join(root, 'groups-'));
   const a = path.join(notes, 'review-a.md'), b = path.join(notes, 'review-b.md');
-  fs.writeFileSync(a, 'RECOMMEND: FAIL\n\nBug — src/save.ts:12 saveRole() sends the request when the role list is empty\nBug — src/queue.ts:40 two workers can take the same row\n');
-  fs.writeFileSync(b, 'RECOMMEND: FAIL\n\nBug — src/save.ts:12 the role list is read before it is loaded\nGap — src/queue.ts:40 no test takes one row from two workers\nGap — no test covers a user with two roles\n');
+  fs.writeFileSync(a, block('Bug | src/save.ts:12 | saveRole() with an empty role list | the request is sent anyway', 'Bug | src/queue.ts:40 | two workers take the same row | both workers get it'));
+  fs.writeFileSync(b, block('Bug | src/save.ts:12 | the role list read before it is loaded | the list is empty', 'Gap | src/queue.ts:40 | no test takes one row from two workers | the race is not covered', 'Gap | T2 | a user with two roles | no test covers it'));
   const r = run(['--brief', '--notes', notes, '--reports', a + ',' + b]);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   const brief = path.join(notes, 'note-check-brief.md');
@@ -70,11 +71,11 @@ test('a K brief of two groups lists both texts of each group, and the checker\'s
   assert.ok(text.some((l) => l.includes('You may split a group')), 'the checker is told it may split a group');
   // Both texts of each group are K lines of their own; the note with no place is in no group.
   assert.deepEqual(kLines(brief).map((l) => l.replace(/ · from review-[ab]\.md/, '')), [
-    'K1 · Bug · Bug — src/save.ts:12 saveRole() sends the request when the role list is empty',
-    'K2 · Bug · Bug — src/queue.ts:40 two workers can take the same row',
-    'K3 · Bug · Bug — src/save.ts:12 the role list is read before it is loaded',
-    'K4 · Gap · Gap — src/queue.ts:40 no test takes one row from two workers',
-    'K5 · Gap · Gap — no test covers a user with two roles',
+    'K1 · Bug · src/save.ts:12 — saveRole() with an empty role list — the request is sent anyway',
+    'K2 · Bug · src/queue.ts:40 — two workers take the same row — both workers get it',
+    'K3 · Bug · src/save.ts:12 — the role list read before it is loaded — the list is empty',
+    'K4 · Gap · src/queue.ts:40 — no test takes one row from two workers — the race is not covered',
+    'K5 · Gap · T2 — a user with two roles — no test covers it',
   ]);
   const answer = path.join(notes, 'note-check-report.md');
   fs.writeFileSync(answer, `BRIEF ${idOf(brief)}\nCONFIRMED K1 — src/save.ts:12 sends with an empty list\nUNSURE K3 — the load order could not be read\nCONFIRMED K2 — src/queue.ts:40 has no lock\nCONFIRMED K4 — no such test in tests/queue.test.ts:1\nCONFIRMED K5 — no such test\n`);
@@ -87,39 +88,42 @@ test('a K brief of two groups lists both texts of each group, and the checker\'s
   // A brief with no two notes at one place has no Groups part.
   const single = fs.mkdtempSync(path.join(root, 'nogroup-'));
   const one = path.join(single, 'review.md');
-  fs.writeFileSync(one, 'RECOMMEND: FAIL\n\nBug — src/save.ts:12 saveRole() sends the request when the role list is empty\n');
+  fs.writeFileSync(one, block(BUG_LINE));
   assert.equal(run(['--brief', '--notes', single, '--reports', one]).status, 0);
   assert.doesNotMatch(fs.readFileSync(path.join(single, 'note-check-brief.md'), 'utf8'), /## Groups|^G\d/m);
 });
 
-// Two reviewer reports. The first has CRLF lines and a byte order mark; the second is UTF-16. Between them:
-// one note of each kind, a line that asks the user to decide (a Question to the hooks), the same Bug in both
-// reports, and three things that are no note: an OUTSIDE PR line, "No Blocker or Bug found", a code block.
+// Two reviewer reports, each with its NOTES block (2026-11-30, light path B task 1: only the block is read). The first
+// has CRLF lines and a byte order mark; the second is UTF-16. Between them: one note of each kind, the same Bug in both
+// reports, and things outside the block that are no note: an OUTSIDE PR line, "No Blocker or Bug found", a code block.
+const BUG_LINE = 'Bug | src/save.ts:12 | saveRole() with an empty role list | the request is sent anyway';
+const BUG_TEXT = 'src/save.ts:12 — saveRole() with an empty role list — the request is sent anyway';
+const GAP_LINE = 'Gap | T2 | a user with two roles in one school | no test covers it';
+const GAP_TEXT = 'T2 — a user with two roles in one school — no test covers it';
+const Q_LINE = 'Question | src/export.ts:20 | an export with archived rows | should archived rows be listed?';
+const Q_TEXT = 'src/export.ts:20 — an export with archived rows — should archived rows be listed?';
+const BLOCKER_LINE = 'Blocker | src/queue.ts:40 | two workers take the same row | both workers get it';
+const BLOCKER_TEXT = 'src/queue.ts:40 — two workers take the same row — both workers get it';
+const EXTRA_LINE = 'EXTRA TEST | T3 | a role removed and added again in one save | the role is saved once';
+const EXTRA_TEXT = 'T3 — a role removed and added again in one save — the role is saved once';
+// A report in the shape: the block, then what a reviewer writes after it.
+const block = (...rows) => ['RECOMMEND: FAIL', '', 'NOTES:', ...rows, 'END NOTES', ''].join('\n');
 const FRESH = [
-  'RECOMMEND: FAIL',
-  '',
-  'Bug — src/save.ts:12 saveRole() sends the request when the role list is empty',
-  '- Gap — no test covers a user with two roles in one school',
-  'The export may also include archived rows: you decide.',
+  block(BUG_LINE, '- ' + GAP_LINE, Q_LINE),
   'OUTSIDE PR: src/list.ts:3 — the list loads every row at once',
   'No Blocker or Bug found in the queue worker.',
-].join('\r\n') + '\r\n';
+].join('\n').replace(/\n/g, '\r\n') + '\r\n';
 const RISK = [
-  'RECOMMEND: FAIL',
-  '',
-  '1. Blocker — src/queue.ts:40 two workers can take the same row',
-  '2. Bug — src/save.ts:12 saveRole() sends the request when the role list is empty',
-  '',
-  'EXTRA TEST: a role removed and added again in one save',
+  block('1. ' + BLOCKER_LINE, '2. ' + BUG_LINE, EXTRA_LINE),
   '```',
   'Bug — an example line inside a code block',
   '```',
 ].join('\n') + '\n';
-const BUG = 'Bug · Bug — src/save.ts:12 saveRole() sends the request when the role list is empty';
-const GAP = 'Gap · Gap — no test covers a user with two roles in one school';
-const QUESTION = 'Question · The export may also include archived rows: you decide.';
-const BLOCKER = 'Blocker · Blocker — src/queue.ts:40 two workers can take the same row';
-const EXTRA = 'EXTRA TEST · EXTRA TEST: a role removed and added again in one save';
+const BUG = 'Bug · ' + BUG_TEXT;
+const GAP = 'Gap · ' + GAP_TEXT;
+const QUESTION = 'Question · ' + Q_TEXT;
+const BLOCKER = 'Blocker · ' + BLOCKER_TEXT;
+const EXTRA = 'EXTRA TEST · ' + EXTRA_TEXT;
 
 // A notes folder with the two reviewer reports in it.
 function fixture() {
@@ -166,13 +170,13 @@ test('--brief lists the notes of two reports once each, in order, under the fixe
   assert.equal(real(/^Repo: (.+)$/m.exec(text)[1]), real(repo));
   // Where a note's file is: without this line the agent looks for src/save.ts in its own folder.
   assert.ok(text.split(/\r?\n/).includes('A file a note names is relative to the repo above.'), text);
-  // The hooks' parser gives the notes: the Bug of both reports once, the "you decide" line as a Question.
+  // The hooks' parser gives the notes of the NOTES blocks: the Bug of both reports once.
   assert.deepEqual(kLines(f.brief), [
-    'K1 · Bug · from review-fresh-eyes.md · Bug — src/save.ts:12 saveRole() sends the request when the role list is empty',
-    'K2 · Gap · from review-fresh-eyes.md · Gap — no test covers a user with two roles in one school',
-    'K3 · Question · from review-fresh-eyes.md · The export may also include archived rows: you decide.',
-    'K4 · Blocker · from review-risk.md · Blocker — src/queue.ts:40 two workers can take the same row',
-    'K5 · EXTRA TEST · from review-risk.md · EXTRA TEST: a role removed and added again in one save',
+    `K1 · Bug · from review-fresh-eyes.md · ${BUG_TEXT}`,
+    `K2 · Gap · from review-fresh-eyes.md · ${GAP_TEXT}`,
+    `K3 · Question · from review-fresh-eyes.md · ${Q_TEXT}`,
+    `K4 · Blocker · from review-risk.md · ${BLOCKER_TEXT}`,
+    `K5 · EXTRA TEST · from review-risk.md · ${EXTRA_TEXT}`,
   ]);
   assert.doesNotMatch(text, /OUTSIDE PR|No Blocker or Bug found|inside a code block/, 'an OUTSIDE PR line, a "none found" line and a code block are no note');
   const head = starting(r.stdout, 'NOTE CHECK BRIEF: ');
@@ -221,7 +225,7 @@ test('reports with no note: "NOTE CHECK: no note to check", no brief, exit 0', (
   const notes = fs.mkdtempSync(path.join(root, 'notes-'));
   const clean = path.join(notes, 'review-fresh-eyes.md');
   fs.writeFileSync(clean, [
-    'RECOMMEND: PASS', '',
+    'RECOMMEND: PASS', '', 'NOTES: none', '',
     'No Blocker or Bug found.',
     'Bugs: none',
     'OUTSIDE PR: src/list.ts:3 — the list loads every row at once',
@@ -281,9 +285,9 @@ test('--record writes one line per note: the three verdicts with their evidence,
   // A refuted note is not closed and not fixed: the user is asked, with the evidence (rule 5).
   // 2026-11-18: a Question is asked of the user too, with the checker's view (it is never refuted).
   assert.deepEqual(out.slice(1, 5), [
-    'ASK THE USER: K2 · Gap — no test covers a user with two roles in one school — refuted: tests/roles.test.ts:88 already saves a user with two roles in one school',
-    `ASK THE USER: K3 · The export may also include archived rows: you decide. — Question, the checker's view (UNSURE): the export code is not in this repo`,
-    'ASK THE USER: K4 · Blocker — src/queue.ts:40 two workers can take the same row — refuted: `src/queue.ts:44` takes the row with a guarded UPDATE, so one worker wins',
+    `ASK THE USER: K2 · ${GAP_TEXT} — refuted: tests/roles.test.ts:88 already saves a user with two roles in one school`,
+    `ASK THE USER: K3 · ${Q_TEXT} — Question, the checker's view (UNSURE): the export code is not in this repo`,
+    `ASK THE USER: K4 · ${BLOCKER_TEXT} — refuted: \`src/queue.ts:44\` takes the row with a guarded UPDATE, so one worker wins`,
     REFUTED_RULE,
   ]);
 });
@@ -326,8 +330,8 @@ test('--record: REFUTED with fewer than 12 characters of evidence counts as UNSU
   ]);
   assert.match(r.stdout, /^NOTE CHECK: 5 note\(s\) — 1 confirmed, 1 refuted, 3 unsure$/m);
   assert.deepEqual(starting(r.stdout, 'ASK THE USER: '), [
-    "ASK THE USER: K3 · The export may also include archived rows: you decide. — Question, the checker's view (UNSURE (no verdict)): no view given",
-    'ASK THE USER: K4 · Blocker — src/queue.ts:40 two workers can take the same row — refuted: src/a.ts:120']);
+    `ASK THE USER: K3 · ${Q_TEXT} — Question, the checker's view (UNSURE (no verdict)): no view given`,
+    `ASK THE USER: K4 · ${BLOCKER_TEXT} — refuted: src/a.ts:120`]);
 });
 
 test('--record: the last verdict line for a note wins; with no refuted note nobody is asked; recorded again, the list follows the newest report', () => {
@@ -400,7 +404,7 @@ test('--record: an answer written for an older brief is refused by its id, and a
   const at = (name) => path.join(notes, name);
   const fresh = at('review-fresh.md'), codex = at('review-codex.md');
   const brief = at('note-check-brief.md'), report = at('note-check-report.md'), list = at('note-check.md');
-  fs.writeFileSync(fresh, 'Bug — src/a.ts:1 alpha is wrong when the list is empty\nGap — no test for beta with two roles\n');
+  fs.writeFileSync(fresh, block('Bug | src/a.ts:1 | an empty list | alpha is wrong', 'Gap | T1 | beta with two roles | no test names beta'));
   let r = run(['--brief', '--notes', notes, '--reports', fresh]);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   const first = idBare(brief);
@@ -408,10 +412,10 @@ test('--record: an answer written for an older brief is refused by its id, and a
   const late = `BRIEF ${first}\nREFUTED K1 — src/a.ts:3 returns early when the list is empty\nCONFIRMED K2 — no test names beta\n`;
 
   // A second reviewer's report arrives and a new brief is written: K1 is now its Blocker.
-  fs.writeFileSync(codex, 'Blocker — src/pay.ts:9 money is charged twice on retry\n');
+  fs.writeFileSync(codex, block('Blocker | src/pay.ts:9 | a retry of a paid order | money is charged twice'));
   r = run(['--brief', '--notes', notes, '--reports', codex + ',' + fresh]);
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.equal(kLines(brief)[0], 'K1 · Blocker · from review-codex.md · Blocker — src/pay.ts:9 money is charged twice on retry');
+  assert.equal(kLines(brief)[0], 'K1 · Blocker · from review-codex.md · src/pay.ts:9 — a retry of a paid order — money is charged twice');
   const second = idBare(brief);
 
   // The first agent answers late. Its K1 was the Bug: recorded, the Blocker would be set aside on the Bug's evidence.
@@ -438,9 +442,9 @@ test('--record: an answer written for an older brief is refused by its id, and a
   r = run(['--record', report, '--notes', notes]);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.deepEqual(kLines(list), [
-    'K1 · CONFIRMED · Blocker · Blocker — src/pay.ts:9 money is charged twice on retry — src/pay.ts:9 charges before the retry check',
-    'K2 · UNSURE (no verdict) · Bug · Bug — src/a.ts:1 alpha is wrong when the list is empty',
-    'K3 · UNSURE (no verdict) · Gap · Gap — no test for beta with two roles',
+    'K1 · CONFIRMED · Blocker · src/pay.ts:9 — a retry of a paid order — money is charged twice — src/pay.ts:9 charges before the retry check',
+    'K2 · UNSURE (no verdict) · Bug · src/a.ts:1 — an empty list — alpha is wrong',
+    'K3 · UNSURE (no verdict) · Gap · T1 — beta with two roles — no test names beta',
   ]);
 });
 
@@ -501,7 +505,7 @@ test('--brief starts a new check: the last answer and list are moved aside, and 
   fs.writeFileSync(f.report, `BRIEF ${idOf(f.brief)}\n` + answer);
   assert.equal(run(['--record', f.report, '--notes', f.notes]).status, 0);
   const clean = path.join(f.notes, 'review-round-2.md');
-  fs.writeFileSync(clean, 'RECOMMEND: PASS\n\nNo Blocker or Bug found.\n');
+  fs.writeFileSync(clean, 'RECOMMEND: PASS\n\nNOTES: none\n\nNo Blocker or Bug found.\n');
   r = run(['--brief', '--notes', f.notes, '--reports', clean]);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   for (const file of [f.brief, f.report, f.list]) assert.equal(fs.existsSync(file), false, 'moved aside: ' + path.basename(file));
@@ -517,20 +521,16 @@ test('--brief starts a new check: the last answer and list are moved aside, and 
 });
 
 // One finding line of 400 characters and more: the files it names are past the hooks' cut (300 characters today).
-const LONG = 'Bug — when a manager who owns two schools saves a role change for a teacher of the second school, the scope check reads only the first school of the manager, finds the teacher outside it, falls back to the scope of the whole organisation and never walks the rest of the list of schools, so the role is written for the third school too, which the manager does not own: see src/Roles/SaveRoleHandler.cs:214 (IsInScope) and its caller at src/Roles/RolesController.cs:88';
-// A note over four lines, and a note with nothing after its separator, over a list.
-const GAP_ROWS = [
-  'Gap — the list of schools is read again for every role in the request:',
-  'one query per role, each loading every school of the organisation and every campus under it, with no paging',
-  'and no filter on the manager, so a manager of two schools still loads all of them, once for every role;',
-  'the fix is one query before the loop, in src/Roles/SaveRoleHandler.cs:150 (LoadSchools).',
+// 2026-11-30 (light path B task 1): a note is one line of the NOTES block, so a long note is one long line, and the
+// hooks' wholeNotes give its uncut text.
+const LONG_FIELDS = [
+  'src/Roles/SaveRoleHandler.cs:214',
+  'a manager who owns two schools saves a role change for a teacher of the second school, the scope check reads only the first school of the manager, finds the teacher outside it, falls back to the scope of the whole organisation and never walks the rest of the list of schools',
+  'the role is written for the third school too, which the manager does not own: see IsInScope and its caller at src/Roles/RolesController.cs:88',
 ];
-const EXTRA_ROWS = [
-  'EXTRA TEST:',
-  '- a manager of two schools saves a role for a teacher of the second school, and the role is written once',
-  '- a manager of one school saves a role for a teacher of another school, and the answer is 403 with no row written at all',
-  '- an admin saves the same role twice in one request, and one row is written: tests/Roles/SaveRoleTests.cs:40',
-];
+const LONG_LINE = ['Bug', ...LONG_FIELDS].join(' | ');
+const LONG = LONG_FIELDS.join(' — ');
+// Retired 2026-11-30 (light path B task 1): a note over four lines, and a note with nothing after its separator, over a list (GAP_ROWS, EXTRA_ROWS) were free-text reading rules; only the NOTES block is read now (note-block.test.mjs).
 
 test('a note longer than the hooks cut reaches the agent whole: its lines from the report, under its K line', () => {
   for (const eol of ['\n', '\r\n']) {
@@ -538,13 +538,12 @@ test('a note longer than the hooks cut reaches the agent whole: its lines from t
     const file = path.join(notes, 'review-long.md'), brief = path.join(notes, 'note-check-brief.md');
     fs.writeFileSync(file, [
       'RECOMMEND: FAIL', '',
-      '1. ' + LONG,
-      '2. ' + GAP_ROWS[0], ...GAP_ROWS.slice(1).map((l) => '   ' + l),
-      'Not a line of the note above: the handler also logs every role twice.',
+      'NOTES:',
+      '1. ' + LONG_LINE,
+      '2. Bug | src/a.ts:1 | a short input | a short result',
+      'END NOTES',
       '',
-      ...EXTRA_ROWS,
-      '',
-      'Bug — src/a.ts:1 a short note',
+      'Not a line of a note: the handler also logs every role twice.',
       '',
     ].join(eol));
     let r = run(['--brief', '--notes', notes, '--reports', file, '--repo', citedRepo()]);
@@ -557,28 +556,25 @@ test('a note longer than the hooks cut reaches the agent whole: its lines from t
       return { text: rows[at].slice(start.length), next: rows[at + 1] };
     };
     // The K line keeps the hooks' own text, cut; the line under it has every word of the note.
-    const k1 = under(1, 'Bug'), k2 = under(2, 'Gap'), k3 = under(3, 'EXTRA TEST'), k4 = under(4, 'Bug');
+    const k1 = under(1, 'Bug'), k2 = under(2, 'Bug');
     const cut = k1.text.length;
-    assert.ok(cut < LONG.indexOf('src/Roles/SaveRoleHandler.cs:214') && LONG.startsWith(k1.text), 'the K line is cut before the file it names: ' + k1.text);
+    assert.equal(cut, 300, 'the hooks cut a note at 300 characters');
+    assert.ok(cut < LONG.indexOf('src/Roles/RolesController.cs:88') && LONG.startsWith(k1.text), 'the K line is cut before the file it names: ' + k1.text);
     assert.equal(k1.next, `    K1 in full (the K line is cut at ${cut} characters): ${LONG}`);
-    assert.ok(!k2.text.includes('SaveRoleHandler.cs:150'), k2.text);
-    assert.equal(k2.next, `    K2 in full (the K line is cut at ${cut} characters): ${GAP_ROWS.join(' ')}`);
-    assert.ok(!k3.text.includes('SaveRoleTests.cs:40'), k3.text);
-    assert.equal(k3.next, `    K3 in full (the K line is cut at ${cut} characters): ${EXTRA_ROWS.join(' ')}`);
-    assert.equal(k4.text, 'Bug — src/a.ts:1 a short note');
-    assert.equal(k4.next, '', 'a short note has no second line');
-    assert.ok(!rows.join('\n').includes('Not a line of the note above'), 'a line the hooks do not count in the note is not in it here');
-    assert.equal(kLines(brief).length, 4, 'the lines in full are no K lines');
+    assert.equal(k2.text, 'src/a.ts:1 — a short input — a short result');
+    assert.equal(k2.next, '', 'a short note has no second line');
+    assert.ok(!rows.join('\n').includes('Not a line of a note'), 'a line outside the block is not in the brief');
+    assert.equal(kLines(brief).length, 2, 'the line in full is no K line');
 
     // The answer is recorded against the same four notes.
     const report = path.join(notes, 'note-check-report.md');
-    fs.writeFileSync(report, `BRIEF ${idOf(brief)}\nCONFIRMED K1 — src/Roles/SaveRoleHandler.cs:214 reads only the first school\nREFUTED K2 — src/Roles/SaveRoleHandler.cs:150 loads the schools once, before the loop\n`);
+    fs.writeFileSync(report, `BRIEF ${idOf(brief)}\nCONFIRMED K1 — src/Roles/SaveRoleHandler.cs:214 reads only the first school\nREFUTED K2 — src/a.ts:1 holds the guard before the call\n`);
     r = run(['--record', report, '--notes', notes]);
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const listed = kLines(path.join(notes, 'note-check.md'));
-    assert.equal(listed.length, 4, listed.join('\n'));
-    assert.ok(listed[1].startsWith('K2 · REFUTED · Gap · Gap — the list of schools is read again'), listed[1]);
-    assert.ok(listed[1].endsWith(' — src/Roles/SaveRoleHandler.cs:150 loads the schools once, before the loop'), listed[1]);
+    assert.equal(listed.length, 2, listed.join('\n'));
+    assert.ok(listed[1].startsWith('K2 · REFUTED · Bug · src/a.ts:1 — a short input'), listed[1]);
+    assert.ok(listed[1].endsWith(' — src/a.ts:1 holds the guard before the call'), listed[1]);
   }
 });
 
@@ -587,18 +583,26 @@ test('a note that ends at the cut has no second line; a cut note whose other lin
   const notes = fs.mkdtempSync(path.join(root, 'notes-'));
   const file = path.join(notes, 'review-odd.md');
   // A parser that cuts at 40 characters: every "Bug — " line is a note of one line.
+  // 2026-11-30 (light path B task 1): the third argument is the hooks' wholeNotes: the uncut text of each note, same order.
   const lines = (text) => text.split('\n').filter((l) => l.startsWith('Bug — ')).map((l) => ({ kind: 'Bug', text: l.slice(0, 40) }));
+  const wholes = (text) => text.split('\n').filter((l) => l.startsWith('Bug — '));
   const exact = 'Bug — ' + 'y'.repeat(34);
   fs.writeFileSync(file, exact + '\nBug — ' + 'w'.repeat(60) + ' src/a.ts:9\n');
-  assert.deepEqual(collectNotes([file], lines), [
+  assert.deepEqual(collectNotes([file], lines, wholes), [
     { n: 1, kind: 'Bug', from: 'review-odd.md', text: exact },
     { n: 2, kind: 'Bug', from: 'review-odd.md', text: 'Bug — ' + 'w'.repeat(34), cut: 40, whole: 'Bug — ' + 'w'.repeat(60) + ' src/a.ts:9' },
   ]);
-  // A parser whose note text is in no line of the report: the rest of the note cannot be found.
-  const odd = (text) => (text.startsWith('Bug — word') ? [{ kind: 'Bug', text: text.slice(0, 40) }] : text.includes('ODD') ? [{ kind: 'Bug', text: 'Bug — ' + 'z'.repeat(34) }] : []);
-  fs.writeFileSync(file, 'ODD report\n');
-  const list = collectNotes([file], odd);
-  assert.deepEqual(list, [{ n: 1, kind: 'Bug', from: 'review-odd.md', text: 'Bug — ' + 'z'.repeat(34), cut: 40, whole: '' }]);
+  // With no wholeNotes given the cut text stands alone, with no second line.
+  assert.deepEqual(collectNotes([file], lines).map((k) => k.cut), [undefined, undefined]);
+  // A block line over 300 characters, read by the hooks' own reader: cut at 300, and its whole text comes from wholeNotes.
+  const scan = createRequire(import.meta.url)('../../../hooks/lib/transcript-scan.js');
+  fs.writeFileSync(file, block(LONG_LINE));
+  const [long] = collectNotes([file], scan.reportNotes, scan.wholeNotes);
+  assert.equal(long.cut, 300);
+  assert.equal(long.whole, LONG);
+  assert.equal(long.text, LONG.slice(0, 300).trim());
+  // A cut note whose whole text is not known (a brief made by an older run): the brief asks for UNSURE when the part shown is not enough.
+  const list = [{ n: 1, kind: 'Bug', from: 'review-odd.md', text: 'Bug — ' + 'z'.repeat(34), cut: 40, whole: '' }];
   const rows = buildBrief({ notes: list }).split('\n');
   assert.equal(rows[rows.indexOf('K1 · Bug · from review-odd.md · Bug — ' + 'z'.repeat(34)) + 1],
     '    K1 is cut at 40 characters, and its other lines were not found in review-odd.md: answer UNSURE when the part shown is not enough to check.');
@@ -659,7 +663,7 @@ test('--record says that K numbers are not NOTE numbers, in its output and in th
 });
 
 test('a report that cannot be read is refused by name, never taken as a clean report: empty, or UTF-16 without its byte order mark', () => {
-  const text = 'RECOMMEND: FAIL\r\n\r\nBug — src/a.ts:1 alpha is wrong\r\n';
+  const text = block('Bug | src/a.ts:1 | an empty list | alpha is wrong').replace(/\n/g, '\r\n');
   const be = Buffer.from(text, 'utf16le').swap16();
   for (const [what, bytes, reason] of [
     ['an empty file', Buffer.alloc(0), /review-fresh\.md is empty/],
@@ -682,7 +686,7 @@ test('a report that cannot be read is refused by name, never taken as a clean re
   const fresh = path.join(notes, 'review-fresh.md');
   fs.writeFileSync(fresh, utf16(text));
   assert.equal(run(['--brief', '--notes', notes, '--reports', fresh]).status, 0);
-  assert.deepEqual(kLines(path.join(notes, 'note-check-brief.md')), ['K1 · Bug · from review-fresh.md · Bug — src/a.ts:1 alpha is wrong']);
+  assert.deepEqual(kLines(path.join(notes, 'note-check-brief.md')), ['K1 · Bug · from review-fresh.md · src/a.ts:1 — an empty list — alpha is wrong']);
   // The agent's answer saved the same wrong way is refused by name too.
   const f = briefed((id) => Buffer.from(`BRIEF ${id}\r\nCONFIRMED K1 — src/save.ts:12 sends with an empty list\r\n`, 'utf16le'));
   refused(run(['--record', f.report, '--notes', f.notes]), /note-check-report\.md is not plain text/);
@@ -922,7 +926,7 @@ test('9: must not change: the right run is recorded, and again (changed 2026-11-
 test('8: a Gap or Bug that asks the user to decide is asked of the user with the checker view, never offered to the author', () => {
   const notes = fs.mkdtempSync(path.join(root, 'notes-'));
   const report = path.join(notes, 'review.md');
-  fs.writeFileSync(report, 'RECOMMEND: FAIL\n- Gap — src/limit.ts:9 the limit is 50 here and 100 in the ticket: you decide which one.\n- Bug — src/save.ts:12 sends with an empty list\n');
+  fs.writeFileSync(report, block('- Gap | src/limit.ts:9 | the limit is 50 here and 100 in the ticket | you decide which one', '- Bug | src/save.ts:12 | an empty list | the request is sent'));
   assert.equal(run(['--brief', '--notes', notes, '--reports', report, '--repo', citedRepo()]).status, 0);
   const brief = path.join(notes, 'note-check-brief.md');
   assert.match(fs.readFileSync(brief, 'utf8'), /^K1 · Gap \(asks the user\) · from review\.md · /m);
@@ -1072,7 +1076,7 @@ function scenario({ files, ignore, report, answer, change, before }) {
 }
 const ADMIN = 'class P { bool Can() { return user.IsAdmin; } }\n';
 const OPEN = 'class P { bool Can() { return true; } }\n';
-const NOTE = 'Bug — any student can delete a material, there is no role check.\n';
+const NOTE = block('Bug | T1 | a student deletes a material | there is no role check');
 const refutedCount = (out) => Number(/(\d+) refuted/.exec(out)[1]);
 
 test('R4 (1): a bare file name after ( [ or @ is read: its change turns the answer UNSURE, the untouched one stays REFUTED', () => {
@@ -1088,7 +1092,7 @@ test('R4 (1): a bare file name after ( [ or @ is read: its change turns the answ
   }
 });
 test('R4 (2): an honest refutation of an untouched bare-name file in ( ) is REFUTED', () => {
-  const out = scenario({ files: { 'src/Policy.cs': ADMIN }, report: 'Bug — src/Policy.cs:4 lets any user delete a material, there is no role check.\n', answer: () => 'REFUTED K1 — the admin guard is already there (Policy.cs:4) and it blocks a student' });
+  const out = scenario({ files: { 'src/Policy.cs': ADMIN }, report: block('Bug | src/Policy.cs:4 | any user deletes a material | there is no role check'), answer: () => 'REFUTED K1 — the admin guard is already there (Policy.cs:4) and it blocks a student' });
   assert.equal(refutedCount(out), 1, out);
   assert.doesNotMatch(out, /NOT SHOWN UNCHANGED/);
 });
@@ -1113,7 +1117,7 @@ test('R4 (4): one cited file that git does not list and that changed makes the a
 test('R4 (5): a file with no extension (Dockerfile) that changed is seen when the answer also cites a file with an extension', () => {
   const files = { 'Dockerfile': 'FROM x\nUSER app\n', 'docker-compose.yml': 'a: 1\n' };
   const answer = () => 'REFUTED K1 — Dockerfile:2 sets USER app; see docker-compose.yml:1';
-  const report = 'Bug — the container runs as root (Dockerfile).\n';
+  const report = block('Bug | Dockerfile | the container starts | it runs as root');
   const changed = scenario({ files, report, answer, change: (repo, put) => put('Dockerfile', 'FROM x\nUSER root\n') });
   assert.equal(refutedCount(changed), 0, changed);
   assert.match(changed, /unsure/);

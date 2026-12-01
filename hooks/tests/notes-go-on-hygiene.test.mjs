@@ -64,7 +64,8 @@ const scanOf = (entries) => {
 // ---------------------------------------------------------------------------
 // 1. Go on after note answers
 // ---------------------------------------------------------------------------
-const ONE_GAP = 'RECOMMEND: FAIL\n\n- Gap — Upload.cs:9 — the error text is not translated — add the EN/AR keys';
+const NB = (verdict, ...rows) => ['RECOMMEND: ' + verdict, '', 'NOTES:', ...rows, 'END NOTES'].join('\n');
+const ONE_GAP = NB('FAIL', 'Gap | Upload.cs:9 | the error text | is not translated — add the EN/AR keys');
 const WORDS = 'leave the translation for later please';
 const answered = () => [...reviewerRun('rv1', ONE_GAP), user(WORDS)];
 const ANSWER = 'NOTE 1: user — "leave the translation for later"';
@@ -76,7 +77,7 @@ test('a final text with only accepted note answers is held once, with the next s
   assert.match(r.text, /sanad\.mjs next --repo "/);
   assert.match(r.text, /If it prints that nothing is due, send the ship brief\. \(SG-GO-ON\)$/);
   // Two answers, a list marker and blank lines are still only note answers.
-  const two = [...reviewerRun('rv2', ONE_GAP + '\n- Gap — Upload.cs:14 — the size limit text is not translated'), user(WORDS)];
+  const two = [...reviewerRun('rv2', NB('FAIL', 'Gap | Upload.cs:9 | the error text | is not translated — add the EN/AR keys', 'Gap | Upload.cs:14 | the size limit text | is not translated')), user(WORDS)];
   assert.equal(stop(two, { last: '- ' + ANSWER + '\n\n- NOTE 2: user — "leave the translation for later"' }).decision, 'block');
 });
 
@@ -120,10 +121,10 @@ test('a stop another rule blocks keeps that block alone', () => {
 // ---------------------------------------------------------------------------
 // 2. A hygiene note goes to the owner's end list
 // ---------------------------------------------------------------------------
-const HYGIENE = '- Gap (HYGIENE) — Upload.cs:30 — the size limit 5 MB is copied from UploadOptions — use the constant — fix cost: one line';
+const HYGIENE = 'Gap (HYGIENE) | Upload.cs:30 | the size limit 5 MB is copied from UploadOptions | use the constant — fix cost: one line';
 
 test('a Gap (HYGIENE) holds neither the stop nor the push, and keeps its number', () => {
-  const report = reviewerRun('rv3', 'RECOMMEND: PASS\n\n' + HYGIENE);
+  const report = reviewerRun('rv3', NB('PASS', HYGIENE));
   const r = scanOf(report);
   assert.equal(r.reviewNotes.length, 1);
   assert.equal(r.reviewNotes[0].n, 1);
@@ -136,7 +137,7 @@ test('a Gap (HYGIENE) holds neither the stop nor the push, and keeps its number'
   assert.doesNotMatch(alone.text, /SG-NOTES|^NOTE 1 \(/m, alone.text);
   assert.match(alone.text, /\(SG-GO-ON\)$/);
   // A plain Gap beside it still holds the pass.
-  const mixed = reviewerRun('rv4', 'RECOMMEND: FAIL\n\n' + HYGIENE + '\n- Gap — Upload.cs:9 — the error text is not translated');
+  const mixed = reviewerRun('rv4', NB('FAIL', HYGIENE, 'Gap | Upload.cs:9 | the error text | is not translated'));
   const held = stop(mixed, { last: 'REVIEW: PASS' });
   assert.equal(held.decision, 'block');
   assert.match(held.text, /^NOTE 2 \(Gap\): /m);
@@ -146,16 +147,16 @@ test('a Gap (HYGIENE) holds neither the stop nor the push, and keeps its number'
 // The owner's sentence: "A Blocker, a Bug and a security note are never treated this way, whatever mark they carry."
 test('a Blocker, a Bug and a security note are never set aside, whatever mark they carry', () => {
   const never = [
-    '- Blocker (HYGIENE) — Upload.cs:30 — the copied limit lets a 50 MB file through',
-    '- Bug (HYGIENE) — Upload.cs:31 — the renamed field is never saved',
-    '- Gap (HYGIENE) — Upload.cs:32 — the copied check skips the tenant of the file',
-    '- Gap (HYGIENE) — Upload.cs:33 — the copied helper logs the access token',
-    '- Gap (HYGIENE) (SECURITY) — Upload.cs:34 — the copied guard is weaker',
-    '- Gap (SECURITY) (HYGIENE) — Upload.cs:35 — the copied guard is weaker',
-    '- Gap (HYGIENE) — Upload.cs:36 — the copied code loses saved data on a retry',
-    '- Gap (HYGIENE) — Upload.cs:37 — the copied check skips the role of the caller',
+    'Blocker (HYGIENE) | Upload.cs:30 | a 50 MB file | the copied limit lets it through',
+    'Bug (HYGIENE) | Upload.cs:31 | the renamed field | is never saved',
+    'Gap (HYGIENE) | Upload.cs:32 | the copied check | skips the tenant of the file',
+    'Gap (HYGIENE) | Upload.cs:33 | the copied helper | logs the access token',
+    'Gap (HYGIENE) | Upload.cs:34 | the copied guard (SECURITY) | is weaker',
+    'Gap (SECURITY) | Upload.cs:35 | the copied guard | is weaker',
+    'Gap (HYGIENE) | Upload.cs:36 | the copied code on a retry | loses saved data',
+    'Gap (HYGIENE) | Upload.cs:37 | the copied check | skips the role of the caller',
   ];
-  const r = scanOf(reviewerRun('rv5', 'RECOMMEND: FAIL\n\n' + never.join('\n')));
+  const r = scanOf(reviewerRun('rv5', NB('FAIL', ...never)));
   assert.equal(r.reviewNotes.length, never.length);
   for (const n of r.reviewNotes) assert.equal(n.outcome, null, 'still open: ' + n.text);
   assert.equal(r.openReviewNotes.length, never.length);
@@ -166,7 +167,7 @@ test('a Blocker, a Bug and a security note are never set aside, whatever mark th
   assert.equal(scan.hygieneNote('Gap', 'HYGIENE', 'copied code' + COST, true), false, 'a note that asks the owner stays the owner\'s question');
   assert.equal(scan.hygieneNote('Gap', '', 'copied code' + COST), false, 'no mark, no hygiene note');
   // Review fixes: security or a wrong result in other words, a cut text, and an older tag with no cost stay open.
-  const head = 'Gap (HYGIENE) — A.cs:1 — ';
+  const head = '(HYGIENE) A.cs:1 — ';
   for (const t of ['the copied guard lets an unauthorized caller read any file' + COST,
     'the copied helper logs the user credentials' + COST,
     'the copied query skips the school filter, so a manager sees another school\'s rows' + COST,
@@ -177,14 +178,14 @@ test('a Blocker, a Bug and a security note are never set aside, whatever mark th
     'the copied constant ' + 'x'.repeat(240) + COST + ' — and the tenant of the file is not checked'])
     assert.equal(scan.hygieneNote('Gap', 'HYGIENE', (head + t).slice(0, 300)), false, t.slice(0, 80));
   // The push guard and the stop gate see every one of them open.
-  assert.equal(stop(reviewerRun('rv6', 'RECOMMEND: FAIL\n\n' + never.join('\n')), { last: 'REVIEW: PASS' }).decision, 'block');
+  assert.equal(stop(reviewerRun('rv6', NB('FAIL', ...never)), { last: 'REVIEW: PASS' }).decision, 'block');
 });
 
 test('notes.mjs list shows the hygiene note in the owner\'s end list, with its fix cost', async () => {
   const gate = path.resolve(hooks, '..', 'skills', 'gate', 'scripts', 'notes.mjs');
   if (!fs.existsSync(gate)) return;   // a hooks-only copy
   const file = path.join(root, 'report.md');
-  fs.writeFileSync(file, 'RECOMMEND: FAIL\n\n' + HYGIENE + '\n- Gap (HYGIENE) — Upload.cs:40 — the name x says nothing\n- Bug (HYGIENE) — Upload.cs:41 — the copied loop skips the last row\n');
+  fs.writeFileSync(file, NB('FAIL', HYGIENE, 'Gap (HYGIENE) | Upload.cs:40 | the name x | says nothing', 'Bug (HYGIENE) | Upload.cs:41 | the copied loop | skips the last row') + '\n');
   const out = execFileSync(process.execPath, [gate, 'list', '--open', '--reports', file], { env, encoding: 'utf8', windowsHide: true, timeout: 60000 });
   assert.match(out, /FOR THE OWNER'S END LIST — 1 hygiene note\(s\)/);
   assert.match(out, /^ {2}N1 · .*fix cost: one line$/m);

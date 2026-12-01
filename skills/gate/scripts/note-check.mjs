@@ -16,8 +16,8 @@
 //
 //   node note-check.mjs --brief --notes <dir> --reports <file1,file2,...> [--repo <path>]
 //       Reads each reviewer report and takes its notes with the hooks' own parser (reportNotes in
-//       hooks/lib/transcript-scan.js: Blocker / Bug / Gap / Question / EXTRA TEST lines and lines that ask the
-//       user to decide; never an OUTSIDE PR line), so the notes here are the notes the hooks read. A note with
+//       hooks/lib/transcript-scan.js: the lines of the report's NOTES block, 2026-11-30), so the notes here are the
+//       notes the hooks read. A note with
 //       the same text in two reports is listed once. Writes <notes>/note-check-brief.md: the brief's id (a short
 //       hash of the repo and the note lines), the repo when given, fixed instructions, the line the answer must
 //       start with (`BRIEF <id>`), then `K<n> · <kind> · from <report file name> · <note text>` per note. The
@@ -334,60 +334,23 @@ export function guardNotes(transcript, scan) {
   return (res.openReviewNotes || []).map((n) => ({ n: n.n, kind: n.kind, text: oneLine(n.text), guard: true, ...(n.asks ? { asks: true } : {}) }));
 }
 
-// The hooks' parser cuts a long note. Where it cuts is measured from the parser, not copied: a second number
-// here would drift from the hooks. Infinity when it does not cut.
-export function noteLimit(reportNotes) {
-  const probe = 'Bug — ' + 'word '.repeat(2000).trim();
-  const got = reportNotes(probe);
-  return got.length === 1 && got[0].text.length < probe.length ? got[0].text.length : Infinity;
-}
-
-// The whole text of note number `index` (from 0) of a report, for a note the parser cut: the brief tells the
-// agent to open the file and line the note names, and they can be past the cut. Which lines are one note is the
-// parser's rule, so the parser is asked, never copied. The note's first line is the first line that brings the
-// parser to this note. A line under it is in the note when the parser, given the two lines alone, joins them;
-// a first line that reaches the cut by itself is replaced there by a short line with the same indent (both
-// have words after the separator, which is all the parser's rule looks at). '' when the lines are not found.
-export function wholeNote(report, index, reportNotes, limit = noteLimit(reportNotes)) {
-  const rows = String(report).replace(/\r/g, '').split('\n');
-  const upTo = (i) => reportNotes(rows.slice(0, i + 1).join('\n'));
-  const cut = upTo(rows.length - 1)[index];
-  if (!cut) return '';
-  let first = 0, last = rows.length - 1;
-  while (first < last) {
-    const mid = (first + last) >> 1;
-    if (upTo(mid).length > index) last = mid; else first = mid + 1;
-  }
-  const length = (text) => ((reportNotes(text)[0] || {}).text || '').length;
-  const head = length(rows[first]) < limit ? rows[first] : /^\s*/.exec(rows[first])[0] + 'Bug — x';
-  const alone = length(head);
-  if (!alone) return '';
-  let end = first + 1;
-  while (end < rows.length && length(head + '\n' + rows[end]) > alone) end++;
-  const lines = oneLine(rows.slice(first, end).join(' '));
-  const at = lines.indexOf(cut.text.trim());
-  return at < 0 ? '' : lines.slice(at);
-}
-
-// The notes of the reports, in order: { n, kind, from, text }, plus { cut, whole } for a note the parser cut
-// (cut: where; whole: its whole text, '' when not found). A note whose text is already on the list (the same
-// finding in two reports) is not listed again, so the agent checks it once. The hooks number notes their own
-// way: the same finding from two reviewer runs is two NOTE numbers there, and NOTE numbers go on from round to
-// round while K starts at 1 in every brief. So a K number is never a NOTE number (K_RULE says it to the author).
-export function collectNotes(files, reportNotes) {
+// The notes of the reports, in order: { n, kind, from, text }, plus { cut, whole } for a note the hooks cut (cut: the
+// length shown; whole: its uncut text from the hooks' own wholeNotes, '' when not given). A note whose text is already
+// on the list (the same finding in two reports) is not listed again, so the agent checks it once. The hooks number
+// notes their own way: the same finding from two reviewer runs is two NOTE numbers there, and NOTE numbers go on from
+// round to round while K starts at 1 in every brief. So a K number is never a NOTE number (K_RULE says it to the author).
+// 2026-11-30 (owner, light path B task 1): a note is one line of the report's NOTES block, so its whole text is that
+// line, read by the hooks (wholeNotes); the old search for the lines of a cut note is gone.
+export function collectNotes(files, reportNotes, wholeNotes = null) {
   const list = [];
-  const limit = noteLimit(reportNotes);
   for (const file of files) {
     const report = readReport(file);
+    const wholes = typeof wholeNotes === 'function' ? wholeNotes(report) : [];
     for (const [index, found] of reportNotes(report).entries()) {
-      // A line that only says there is none ("EXTRA TEST: none.") is closed by the guards: nothing to check.
-      if (found.none || list.some((k) => k.text === found.text)) continue;
+      if (list.some((k) => k.text === found.text)) continue;
       const note = { n: list.length + 1, kind: found.kind, from: path.basename(file), text: found.text, ...(found.asks ? { asks: true } : {}) };
-      if (found.text.length >= limit) {
-        const whole = wholeNote(report, index, reportNotes, limit);
-        // The same text: the note ends where the parser cuts, and nothing is missing.
-        if (whole !== found.text.trim()) Object.assign(note, { cut: limit, whole });
-      }
+      const whole = oneLine(wholes[index] || '');
+      if (whole && whole !== oneLine(found.text)) Object.assign(note, { cut: found.text.length, whole });
       list.push(note);
     }
   }
@@ -676,7 +639,7 @@ export function writeBrief({ notes, reports, repo, transcript }) {
   for (const file of reports) if (own.includes(path.resolve(file).toLowerCase())) throw usage(`${file} is this check's own file, not a reviewer report`);
   const scan = loadScan();
   // The reports' notes, always read: an empty or unreadable report is refused here too, and a long note is given in full.
-  const fromReports = collectNotes(reports, scan.reportNotes);
+  const fromReports = collectNotes(reports, scan.reportNotes, scan.wholeNotes);
   let found = '', skipped = '';
   if (transcript !== undefined) found = findTranscript({ transcript });
   else if (repo !== undefined) {

@@ -59,8 +59,9 @@ const answered = (id, question, answer, n) => result(id, 'Your questions have be
 let k = 0;
 const edit = (n, file) => { k++; return [call('e' + k, 'Edit', { file_path: file }, n), result('e' + k, 'File updated.', n)]; };
 
-const FIRST = 'RECOMMEND: PASS\n- Gap — Upload.cs:9 — the error text is not translated';
-const LATER = 'RECOMMEND: PASS\n- Gap — Upload.cs:14 — the error text of the second branch is not translated';
+const NB = (verdict, ...rows) => ['RECOMMEND: ' + verdict, '', 'NOTES:', ...rows, 'END NOTES'].join('\n');
+const FIRST = NB('PASS', 'Gap | Upload.cs:9 | the error text | is not translated');
+const LATER = NB('PASS', 'Gap | Upload.cs:14 | the error text of the second branch | is not translated');
 const Q = 'NOTE 1: the error text is not translated. Fix it now?';
 const WORDS = 'Leave the English text for this release';
 const CLOSE_1 = 'NOTE 1: user — "' + WORDS + '"';
@@ -100,7 +101,7 @@ test('with the switch off or unset, the same session leaves the later note open,
 test('only the independent note checker links two notes; the author never does', () => {
   assert.deepEqual(outcomes(scanOf(session({ checker: null }))), ['user', null], 'no SAME line');
   assert.deepEqual(outcomes(scanOf(session({ checker: null, line: 'SAME 2 = 1\n' + CLOSE_2 }))), ['user', null], 'the author writes the line');
-  assert.deepEqual(outcomes(scanOf(session({ checker: null, between: [...run('rv3', 9.2, REVIEWER, 'RECOMMEND: PASS\nSAME 2 = 1')] }))), ['user', null], 'a reviewer writes the line');
+  assert.deepEqual(outcomes(scanOf(session({ checker: null, between: [...run('rv3', 9.2, REVIEWER, 'RECOMMEND: PASS\n\nNOTES: none\nSAME 2 = 1')] }))), ['user', null], 'a reviewer writes the line');
   assert.deepEqual(outcomes(scanOf(session({ checker: null, between: [...run('ex1', 9.2, { subagent_type: 'braintrust-expert', prompt: 'Seat: Skeptic. Read the plan.' }, 'SAME 2 = 1')] }))), ['user', null], 'another expert seat writes the line');
   assert.deepEqual(outcomes(scanOf(session({ checker: 'The plan:\n```\nSAME 2 = 1\n```\nCONFIRMED 2' }))), ['user', null], 'the line inside a code block');
   assert.deepEqual(outcomes(scanOf(session({ checker: 'The SAME 2 = 1 form is not given here.\nsame 2 = 1' }))), ['user', null], 'prose and lower case');
@@ -129,14 +130,14 @@ test('the first note must be closed by the owner\'s own dialog answer, and the q
 });
 
 test('a Blocker, a security note and a ticket-line note are never closed by an earlier answer', () => {
-  const blocker = 'RECOMMEND: FAIL\n- Blocker — Upload.cs:14 — the error text of the second branch is not translated';
+  const blocker = NB('FAIL', 'Blocker | Upload.cs:14 | the error text of the second branch | is not translated');
   assert.deepEqual(outcomes(scanOf(session({ later: blocker }))), ['user', null], 'a Blocker');
-  const security = 'RECOMMEND: PASS\n- Gap — Upload.cs:14 — the second branch skips the permission check, the same shape as note 1';
+  const security = NB('PASS', 'Gap | Upload.cs:14 | the second branch | skips the permission check, the same shape as note 1');
   assert.deepEqual(outcomes(scanOf(session({ later: security }))), ['user', null], 'a security note');
-  const ticket = 'RECOMMEND: PASS\n- Gap — Upload.cs:14 — ticket line 3 says the text is Arabic; it is not translated';
+  const ticket = NB('PASS', 'Gap | Upload.cs:14 | ticket line 3 says the text is Arabic | it is not translated');
   assert.deepEqual(outcomes(scanOf(session({ later: ticket }))), ['user', null], 'a ticket-line note');
   for (const tag of ['[T3]', '[C2]', '[C1, C2]', '[C1][C2]', '[T1,T2]', 'C2', 'T3']) {
-    const tagged = 'RECOMMEND: PASS\n- Gap — Upload.cs:14 — ' + tag + ' is not met in the second branch';
+    const tagged = NB('PASS', 'Gap | Upload.cs:14 | ' + tag + ' | is not met in the second branch');
     assert.deepEqual(outcomes(scanOf(session({ later: tagged }))), ['user', null], 'a note holding ' + tag);
   }
 });
@@ -144,17 +145,17 @@ test('a Blocker, a security note and a ticket-line note are never closed by an e
 test('the limit holds for the EARLIER note too, and data loss or saved data is a limited matter', () => {
   const headFor = (first) => [...run('rv1', 1, REVIEWER, first), ask('q1', Q, 4), answered('q1', Q, WORDS, 5), say(CLOSE_1, 6)];
   const firsts = [
-    'RECOMMEND: FAIL\n- Blocker — Upload.cs:9 — the error text is not translated',
-    'RECOMMEND: PASS\n- Gap — Upload.cs:9 — the error text is not translated and the permission check is skipped',
-    'RECOMMEND: PASS\n- Gap — Upload.cs:9 — ticket line 3 says the error text is Arabic; it is not translated',
-    'RECOMMEND: PASS\n- Gap — Upload.cs:9 — [T3] the error text is not translated',
-    'RECOMMEND: PASS\n- Gap — Upload.cs:9 — [C1, C2] the error text is not translated',
-    'RECOMMEND: PASS\n- Gap — Upload.cs:9 — C2 has no test; the error text is not translated',
-    'RECOMMEND: PASS\n- Gap — Upload.cs:9 — the error text is not translated and a retry can cause data loss',
+    NB('FAIL', 'Blocker | Upload.cs:9 | the error text | is not translated'),
+    NB('PASS', 'Gap | Upload.cs:9 | the error text | is not translated and the permission check is skipped'),
+    NB('PASS', 'Gap | Upload.cs:9 | ticket line 3 says the error text is Arabic | it is not translated'),
+    NB('PASS', 'Gap | Upload.cs:9 | [T3] the error text | is not translated'),
+    NB('PASS', 'Gap | Upload.cs:9 | [C1, C2] the error text | is not translated'),
+    NB('PASS', 'Gap | Upload.cs:9 | C2 has no test; the error text | is not translated'),
+    NB('PASS', 'Gap | Upload.cs:9 | the error text | is not translated and a retry can cause data loss'),
   ];
   for (const first of firsts) assert.deepEqual(outcomes(scanOf(session({ head: headFor(first) }))), ['user', null], first);
   for (const word of ['data loss', 'saved data']) {
-    const later = 'RECOMMEND: PASS\n- Gap — Upload.cs:14 — the second branch risks ' + word + '; the error text is not translated';
+    const later = NB('PASS', 'Gap | Upload.cs:14 | the second branch risks ' + word + ' | the error text is not translated');
     assert.deepEqual(outcomes(scanOf(session({ later }))), ['user', null], word);
   }
   assert.deepEqual(outcomes(scanOf(session())), ['user', 'user'], 'a plain pair still carries');

@@ -57,14 +57,16 @@ const RISK = 'You are the independent reviewer — risk files pass (Pass A). Rea
 
 // One task's session: three seats and a report read from a file. Three notes led to a change, the user
 // decided two, and the file report's note is still open.
+// A reviewer report in the NOTES block shape (light path B task 1): one note per line, grade | place | input | result.
+const blk = (...rows) => ['RECOMMEND: FAIL', '', 'NOTES:', ...rows, 'END NOTES'].join('\n');
 const SESSION = [
-  ...helper('fe1', 1, { prompt: FRESH }, ['RECOMMEND: FAIL', '',
-    '- Bug (CLIENT STATE) — Card.tsx:40 — the editor is seeded from the cache',
-    '- Gap (CALLERS) — Jobs.cs:12 — the job caller passes no acting user',
-    '- Gap (low) — Card.tsx:9 — a stale comment'].join('\n')),
-  ...helper('rk1', 3, { prompt: RISK }, 'RECOMMEND: FAIL\n1. Blocker (CLIENT STATE) — Exam.tsx:7 — the deadline uses the browser clock'),
-  ...helper('ex1', 5, { subagent_type: 'braintrust-expert-sonnet', prompt: 'Seat: Test designer. Read your role guide first.' }, 'Two designs fit.\n- Keep one table or split it? You decide.'),
-  call('cx', 'Bash', { command: 'cat C:/notes/codex-review.md' }, 7), result('cx', 'RECOMMEND: FAIL\n\n- Bug (DATABASE) - Repo.cs:3 - a query per row', 7),
+  ...helper('fe1', 1, { prompt: FRESH }, blk(
+    '- Bug (CLIENT STATE) | Card.tsx:40 | the editor is opened at once | it is seeded from the cache',
+    '- Gap (CALLERS) | Jobs.cs:12 | the job runs | the caller passes no acting user',
+    '- Gap | Card.tsx:9 | a stale comment | the comment is wrong')),
+  ...helper('rk1', 3, { prompt: RISK }, blk('1. Blocker (CLIENT STATE) | Exam.tsx:7 | the browser clock is set back | the deadline uses the browser clock')),
+  ...helper('ex1', 5, { subagent_type: 'braintrust-expert-sonnet', prompt: 'Seat: Test designer. Read your role guide first.' }, 'Two designs fit.\nNOTES:\n- Question | T2 | "one table or two" | keep one table or split it? You decide.\nEND NOTES'),
+  call('cx', 'Bash', { command: 'cat C:/notes/codex-review.md' }, 7), result('cx', blk('- Bug (DATABASE) | Repo.cs:3 | a list of 50 rows | a query per row'), 7),
   userSays('leave the stale comment for now', 8),
   userSays('keep one table for both', 9),
   // 2026-11-17 (audit 3): a fixed line counts only after a code edit and a passing test that follow the notes.
@@ -317,21 +319,22 @@ test('the reviewer brief asks for the checklist line in brackets after the kind,
   const checklist = fs.readFileSync(path.join(here, '..', '..', 'sanad', 'reference', 'review-checklist.md'), 'utf8');
   const args = { repo: 'C:/r', branch: 'b', base: 'origin/staging', mergeBase: 'a'.repeat(40), ticket: 't', checks: ['[change] x'], outside: { other: [], touched: [] }, facts: { stack: '', size: '', callers: '' } };
   for (const brief of [buildBrief(args), buildFreshBrief(args)]) {
-    const m = /name that line in round brackets [(] [)] after the kind, as the checklist names it \(([^)]+)\): `([^`]+)`/.exec(brief);
+    const m = /its name goes in round brackets after the grade, as the checklist names it \(([^)]+)\): `([^`]+)`/.exec(brief);
     assert.ok(m, 'the sentence is in the brief');
-    assert.ok(m.index > brief.indexOf('<one-line fix>') && m.index < brief.indexOf('`OUTSIDE PR:`'), 'right after the findings format');
+    assert.ok(m.index > brief.indexOf('NOTES:') && m.index < brief.indexOf('`OUTSIDE PR:`'), 'inside the NOTES block rules, before the OUTSIDE PR lines');
     // The names it gives are the checklist's own lines, and each one reads back as a class.
     const names = m[1].split(', ').filter((name) => name !== '…');
     assert.ok(names.length >= 3, m[1]);
     for (const name of names) {
       assert.ok(checklist.includes('- `' + name + ':`'), name + ' is a line of the review checklist');
       const read = [];
-      scan.reportNotes('- Gap (' + name + ') — a.ts:1 — x', read);
+      scan.reportNotes('NOTES:\n- Gap (' + name + ') | a.ts:1 | x | y\nEND NOTES', read);
       assert.deepEqual(read, [name]);
     }
-    // Its example is a finding line as before, and its class is read.
+    // Its example opens a note line (the grade and the class, then "| …"); filled in to the four fields, its class is read.
     const classes = [];
-    assert.deepEqual(scan.reportNotes(m[2], classes).map((note) => note.kind), ['Bug']);
+    assert.match(m[2], /^Bug \(CLIENT STATE\) \| …$/);
+    assert.deepEqual(scan.reportNotes('NOTES:\n' + m[2].replace('…', 'a.ts:1 | x | y') + '\nEND NOTES', classes).map((note) => note.kind), ['Bug']);
     assert.deepEqual(classes, ['CLIENT STATE']);
   }
 });
@@ -341,7 +344,7 @@ test('the reviewer brief asks for the checklist line in brackets after the kind,
 // ---------------------------------------------------------------------------
 
 const REFUTED_SESSION = [
-  ...helper('fe1', 1, { prompt: FRESH }, ['RECOMMEND: FAIL', '- Bug (CLIENT STATE) — Card.tsx:40 — the editor is seeded from the cache', '- Gap (CALLERS) — Jobs.cs:12 — the job caller passes no acting user'].join('\n')),
+  ...helper('fe1', 1, { prompt: FRESH }, blk('- Bug (CLIENT STATE) | Card.tsx:40 | the editor is opened at once | it is seeded from the cache', '- Gap (CALLERS) | Jobs.cs:12 | the job runs | the caller passes no acting user')),
   ...helper('nc', 3, { subagent_type: 'braintrust-expert-sonnet', prompt: 'Seat: Note check, before any fix.' }, 'REFUTED 2 — Jobs.cs:12 passes ActingUserId on line 14; the note misread the overload'),
   say('NOTE 2: refuted — Jobs.cs:14 passes ActingUserId; the checker agrees', 5),
   call('fx1', 'Edit', { file_path: 'C:/repos/example/src/Card.tsx' }, 6), result('fx1', 'File updated.', 6),
@@ -364,7 +367,7 @@ test('a refuted note is neither open nor a change, and its class is not counted'
 
 test('a session the host names, whose file is in another project folder, is found there; never the newest file here', () => {
   const dir = project(), other = project();
-  transcript(dir, 'old-session', helper('fe1', 1, { prompt: FRESH }, 'RECOMMEND: FAIL\n- Bug (DATABASE) — Repo.cs:3 — a query per row'), hour(7));
+  transcript(dir, 'old-session', helper('fe1', 1, { prompt: FRESH }, blk('- Bug (DATABASE) | Repo.cs:3 | a list of 50 rows | a query per row')), hour(7));
   transcript(other, 'current-session', SESSION, hour(8));
   const r = run(['--repo', dir, '--log'], { CLAUDE_CODE_SESSION_ID: 'current-session' });
   assert.equal(r.status, 0, r.stdout + r.stderr);
@@ -380,7 +383,7 @@ test('the worktrees of one repository add to one log, so --repeats counts a clas
   fs.writeFileSync(path.join(main, 'README.md'), 'x\n');
   git(main, 'add', 'README.md');
   git(main, 'commit', '-q', '-m', 'base');
-  const report = 'RECOMMEND: FAIL\n- Bug (CLIENT STATE) — Card.tsx:40 — old title saved';
+  const report = blk('- Bug (CLIENT STATE) | Card.tsx:40 | a title edited twice | old title saved');
   let last;
   for (const name of ['wt-a', 'wt-b', 'wt-c']) {
     const tree = path.join(root, 'multi-' + name);

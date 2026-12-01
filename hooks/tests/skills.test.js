@@ -116,7 +116,8 @@ test('review template and evidence rules carry entry points, metric meaning, hyg
   for (const line of ['ENTRY POINTS:', 'MEANING:', 'HYGIENE:', 'CI-SKIPPED:', 'USERS FOUND BY SEARCH:']) assert.ok(checklist.includes('- `' + line + '`'), line);
   assert.match(checklist, /one unit = <before> → <after>/);
   for (const line of ['BEST DESIGN:', 'OLD CODE TOO:']) assert.ok(checklist.includes('- `' + line + '`'), line);
-  assert.match(checklist, /EXTRA TEST: /);
+  // 2026-11-30 (light path B task 1): an extra test is a line of the NOTES block.
+  assert.match(checklist, /`EXTRA TEST \| <file:line> \| /);
   assert.ok(checklist.includes('`RECOMMEND: PASS|FAIL`'), 'the report shape is in the checklist');
   for (const name of ['independent-reviewer', 'routine-reviewer']) {
     const text = fs.readFileSync(path.join(agentRoot, name + '.md'), 'utf8');

@@ -116,6 +116,7 @@ Spawn the K advisors **concurrently** — one native subagent call per advisor (
   - `TRAPS:` options that look right but fail here (hidden cost, will not scale, breaks a rule of this codebase) — one line each with the reason, or `none`.
   - `DISSENT:` where they disagree with the naive/default answer.
   - `CONFIDENCE:` high / medium / low, with the one fact that would change their mind.
+  - A choice only the user can make goes last, in a NOTES block, one line each: `NOTES:`, then `Question | <file:line or T<n>> | "<the line that leaves it open>" | <the ask>`, then `END NOTES`. The guards read only that block; with nothing to ask, leave it out.
   - **Seated auditors add their sweep field** — the Database optimizer appends `DB SWEEP:`, the Security auditor appends `SEC SWEEP:` (per Step 2), one line per dimension marked `✓ cleared` / `→ finding` / `? unchecked`. This field is required for those two seats and must not be dropped for brevity.
 
 Launch each advisor with its engine-mapped deep-risk or practical agent type, at its engines.md effort and read-only. Name the seat and its role guide in the prompt. Use the host's real runtime controls for a supported explicit user model override. After collecting the specialist reports, resume the separate selected-engine boss for Step 6 at every panel size.

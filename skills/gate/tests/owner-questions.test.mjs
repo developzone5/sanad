@@ -207,3 +207,15 @@ test('[T1.1] the size step keeps the one stop before code and names the DECIDED 
   assert.match(out, /the plan with the PR plan and any design choice in it: the one stop before code; wait for the go/);
   assert.match(out, /DECIDED: <choice> — <reason> \(notes\.mjs decide --kind mine\)/);
 });
+
+// 2026-11-30 (light path B task 2, review): notes past a reviewer's five are set aside for the end list from the start
+// (state 'end-list', closed for the guards). With no other open note the end of the path still prints `notes.mjs ask`.
+test('[light B] notes past the reviewer\'s five keep the end-list ask, also with nothing else open', () => {
+  const later = [{ n: 6, kind: 'Gap', state: 'end-list', text: 'src/a6.ts:6 — input 6 — result 6' }, { n: 7, kind: 'Gap', state: 'end-list', text: 'also: a padded role' }];
+  const f = facts({ notes: { known: true, all: later, open: [] } });
+  const out = text(f);
+  const end = out.indexOf('STEP verdict');
+  assert.ok(end >= 0, out);
+  assert.match(out.slice(end), /notes\.mjs\S* ask --repo \/r --notes \/n/);
+  assert.match(out.slice(end), /2 note\(s\) past the reviewers' five wait for this list too/);
+});

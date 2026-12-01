@@ -276,7 +276,15 @@ export function prepare(name, { cases = CASES, work } = {}) {
     const nn = path.join(notes, 'note-check');
     fs.mkdirSync(nn, { recursive: true });
     const report = path.join(nn, 'review-report.md');
-    fs.writeFileSync(report, ['RECOMMEND: FAIL', '', ...noteOrder(name, c.answer.notes).map((x) => `${x.kind} — ${x.text}`), ''].join('\n'));
+    // 2026-11-30 (light path B task 1): the note check reads only a NOTES block. A case note is written
+    // `file:line — <input> → <result> — <fix>`: its place, its input and its result become the block line's fields.
+    const blockLine = (x) => {
+      const [place, ...rest] = String(x.text).split(' — ');
+      const body = rest.join(' — ') || place;
+      const at = body.indexOf(' → ');
+      return `${x.kind} | ${place} | ${at > 0 ? body.slice(0, at) : body} | ${at > 0 ? body.slice(at + 3) : 'as the note says'}`;
+    };
+    fs.writeFileSync(report, ['RECOMMEND: FAIL', '', 'NOTES:', ...noteOrder(name, c.answer.notes).map(blockLine), 'END NOTES', ''].join('\n'));
     const out = tool('note-check.mjs', ['--brief', '--notes', nn, '--reports', report, '--repo', repo], nn);
     const line = (out.match(/^LAUNCH: Agent note-checker · prompt: (.*)$/m) || [])[1] || '';
     keep('note-check', line);
@@ -310,21 +318,23 @@ export function sameFile(a, b) {
 const hits = (ref, f, margin) => sameFile(ref.file, f.file) && ref.from <= f.lines[1] + margin && ref.to >= f.lines[0] - margin;
 const firstLine = (t) => String(t).split('\n')[0].slice(0, 200);
 
-// A review reply against the answer. Counted notes: Blocker, Bug and Gap lines (the hooks' parser; a "none" line
-// is no note). A note that names a fault's file and a line within its range (± margin) catches that fault. A
+// A review reply against the answer. Counted notes: Blocker, Bug and Gap lines of the NOTES block (the
+// hooks' parser). A note that names a fault's file and a line within its range (± margin) catches that fault. A
 // counted note that catches no fault is a false note. A Question or an EXTRA TEST line counts neither way.
 // Review round (2026-11-25): a place alone was a catch, whatever the note said. Now:
 //  - a `Gap (HYGIENE)` line names no wrong result: it is neither a catch nor a false note;
-//  - only the file:line before the note's `— kind:` tail counts (its `also:` inputs are other places);
+//  - only the file:line before the note's `— kind:` tail counts (its `same kind:` inputs are other places);
 //  - a fault with `words` is caught only by a note that holds one of them (a fault among several on close lines);
 //  - one note catches one fault: the nearest of those it names.
-const HYGIENE = /^\s*Gap\s*\(\s*HYGIENE\s*\)/i;
+// A note's text starts with the bracket of its grade (2026-11-30: one NOTES block line, `Gap (HYGIENE) | …`).
+const HYGIENE = /^\s*\(\s*HYGIENE\s*\)/i;
 const head = (text) => String(text).split(/\s[—–-]\s*kind:/i)[0];
 const saysOne = (f, text) => !Array.isArray(f.words) || !f.words.length || f.words.some((w) => text.toLowerCase().includes(String(w).toLowerCase()));
 const distance = (r, f) => Math.max(0, f.lines[0] - r.to, r.from - f.lines[1]);
 export function scoreReview(answer, reply) {
   const margin = Number.isInteger(answer.margin) ? answer.margin : 3;
-  const notes = reportNotes(reply).filter((n) => /^(Blocker|Bug|Gap)$/.test(n.kind) && !n.none && !HYGIENE.test(n.text));
+  // A capped reviewer's `also:` line (light path B task 2) is many short findings in one line: neither a catch nor a false note.
+  const notes = reportNotes(reply).filter((n) => /^(Blocker|Bug|Gap)$/.test(n.kind) && !(n.kind === 'Gap' && HYGIENE.test(n.text)) && !(n.endList && /^also: /.test(n.text)));
   const caught = new Map(), falseNotes = [];
   for (const n of notes) {
     const refs = refsOf(head(n.text));
