@@ -297,7 +297,8 @@ function goalCount(notesDir) {
 export function reviewLine(list, { goals, untested = 0, reviewed = true }) {
   // No finished reviewer run on record: no PASS and no FAIL, the review has not happened.
   if (!reviewed) return { pass: false, open: [], line: NO_REVIEW };
-  const bugs = list.filter((n) => /^(?:Blocker|Bug)$/i.test(n.kind));
+  // A resend request closed by its reviewer's restated report (state 'restated') was a report shape, never a bug.
+  const bugs = list.filter((n) => n.state !== 'restated' && /^(?:Blocker|Bug)$/i.test(n.kind));
   const open = list.filter((n) => n.state === 'open');
   const tested = goals - untested;
   const pass = !open.length && untested === 0;

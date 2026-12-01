@@ -333,7 +333,8 @@ const saysOne = (f, text) => !Array.isArray(f.words) || !f.words.length || f.wor
 const distance = (r, f) => Math.max(0, f.lines[0] - r.to, r.from - f.lines[1]);
 export function scoreReview(answer, reply) {
   const margin = Number.isInteger(answer.margin) ? answer.margin : 3;
-  const notes = reportNotes(reply).filter((n) => /^(Blocker|Bug|Gap)$/.test(n.kind) && !(n.kind === 'Gap' && HYGIENE.test(n.text)));
+  // A capped reviewer's `also:` line (light path B task 2) is many short findings in one line: neither a catch nor a false note.
+  const notes = reportNotes(reply).filter((n) => /^(Blocker|Bug|Gap)$/.test(n.kind) && !(n.kind === 'Gap' && HYGIENE.test(n.text)) && !(n.endList && /^also: /.test(n.text)));
   const caught = new Map(), falseNotes = [];
   for (const n of notes) {
     const refs = refsOf(head(n.text));

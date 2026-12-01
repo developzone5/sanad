@@ -462,8 +462,12 @@ function endListLines(c, f) {
   // 2026-11-30 (light path A task 3, review): the notes the budget sent to the end list are named here, one line each:
   // `notes.mjs ask` does not know the budget, so its list may leave them out.
   const byBudget = f && f.budget && f.budget.reached ? wait : [];
+  // 2026-11-30 (light path B task 2, review): the notes past a reviewer's five (and its also: line) are set aside for the
+  // end list from the start; they are closed for the guards, so only this list asks them.
+  const later = f && f.notes && f.notes.known && Array.isArray(f.notes.all) ? f.notes.all.filter((n) => n && n.state === 'end-list') : [];
   return [
-    ...(wait.length ? [{ text: `${tool(c, 'notes.mjs')} ask --repo ${p(c.repo)} --notes ${p(c.notes)}` }] : []),
+    ...(wait.length || later.length ? [{ text: `${tool(c, 'notes.mjs')} ask --repo ${p(c.repo)} --notes ${p(c.notes)}` }] : []),
+    ...(later.length ? [{ text: `${later.length} note(s) past the reviewers' five wait for this list too (notes.mjs ask names them)`, plain: true }] : []),
     ...(byBudget.length ? [{ text: `the time budget is reached: these ${byBudget.length} note(s) go on the end list too, whatever the list above says`, plain: true },
       ...byBudget.map((n) => ({ text: `  NOTE ${n.n}: ${String(n.text || '').slice(0, 160)}`, plain: true }))] : []),
     { text: `ASK THE END LIST, once, in one message: ${wait.length ? `the ${wait.length} note(s) above, ` : ''}each OUTSIDE PR line, each known limit and each separate PR, one line each with your recommended answer; then answer each note with the owner's words (notes.mjs decide, notes.mjs answer --user)`, plain: true },
