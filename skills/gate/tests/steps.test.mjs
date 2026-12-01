@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { STEPS, LANES, pathFor, due, render, stopRound, askOwner, reopensRound, q, DEFAULT_STOP_ROUND, switchLines } from '../scripts/steps.mjs';
+import * as stepsTool from '../scripts/steps.mjs';
 
 // The facts of a small task after its first commit; a test changes only what it is about.
 function facts(over = {}) {
@@ -446,4 +447,29 @@ test('no printed command line carries a note in brackets after the command', () 
   const ready = STEPS.find((s) => s.id === 'ready').lines(ctx, facts({ switches: { remoteHost: 'pc2' } }));
   for (const l of ready) if (!l.plain && /\s{2,}\(/.test(l.text)) bad.push(`ready: ${l.text}`);
   assert.deepEqual(bad, []);
+});
+
+// 2026-11-30 (owner, light path A task 3): once the budget is reached, every open item but a Blocker or a Bug goes to
+// the end list, and the builder finishes.
+test('[A3.3] budget reached: a Gap goes to the end list and no longer holds the proof; a Bug is still fixed', () => {
+  const pin = { round: 1, kind: 'full', commit: 'h1', ref: 'refs/sanad/review/t/1' };
+  const open = [{ n: 4, kind: 'Gap', text: 'no test for a value of 0' }, { n: 5, kind: 'Bug', text: 'the total is a day off' }];
+  const base = { lane: 'big', round: 1, pins: [pin], lastPin: pin, notes: { known: true, all: open, open } };
+  const before = text(facts(base));
+  assert.match(before, /2 note\(s\) still to fix and answer \(notes\.mjs answer\): NOTE 4, NOTE 5/);
+  const spent = text(facts({ ...base, budget: { size: 'big', minutes: 75, used: 80, reached: true, from: 'default' } }));
+  assert.match(spent.slice(spent.indexOf('FOR THE END LIST')), /NOTE 4: no test for a value of 0/);
+  assert.match(spent, /1 note\(s\) still to fix and answer \(notes\.mjs answer\): NOTE 5$/m);
+  assert.equal(typeof stepsTool.budgetLine, 'function', 'steps.mjs has budgetLine');
+  assert.equal(stepsTool.budgetLine({ reached: false, minutes: 20, used: 3 }), '');
+  assert.equal(stepsTool.budgetLine({ size: 'small', minutes: 20, used: 23.4, reached: true, from: 'default' }), 'BUDGET REACHED: 23 of 20 min (small, default) — every open item but a Blocker or a Bug goes to the end list; finish the path');
+});
+
+test('[A3.3] review: with the budget reached the end-list step names every note the budget sent there', () => {
+  const pin = { round: 1, kind: 'full', commit: 'h2', ref: 'refs/sanad/review/t/1' };
+  const open = [{ n: 4, kind: 'Gap', text: 'no test for a value of 0' }];
+  const f = facts({ lane: 'big', round: 1, pins: [pin], lastPin: pin, pinAtHead: true, proof: { done: true }, notes: { known: true, all: open, open }, budget: { size: 'big', minutes: 75, used: 80, reached: true, from: 'default' } });
+  const out = STEPS.find((s) => s.id === 'verdict').lines(ctx, f).map((l) => l.text).join('\n');
+  assert.match(out, /the time budget is reached: these 1 note\(s\) go on the end list too/);
+  assert.match(out, /^ {2}NOTE 4: no test for a value of 0$/m);
 });

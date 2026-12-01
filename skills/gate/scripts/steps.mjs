@@ -65,7 +65,16 @@ export function waitsForOwner(f) {
   const owner = new Set(askOwner(f.notes.open, checks, f.stop).map((n) => n.n));
   // Review (2026-11-29, both reviewers): a Blocker, a Bug or a ticket line not met never waits for the owner, even when it
   // asks a question: it is fixed (task 2, "never sent to the end list").
-  return (f.notes.open || []).filter((n) => n && !reopensRound(n) && (/^question$/i.test(String(n.kind || '')) || n.asks || owner.has(n.n)));
+  // 2026-11-30 (owner, light path A task 3): once the size's time budget is reached, every open note but a Blocker or a
+  // Bug (a ticket line not met counts as a Bug) goes to the end list, and the builder finishes.
+  const spent = Boolean(f.budget && f.budget.reached);
+  return (f.notes.open || []).filter((n) => n && !reopensRound(n) && (spent || /^question$/i.test(String(n.kind || '')) || n.asks || owner.has(n.n)));
+}
+
+/** The line `next` prints once the time budget is reached, or '' before (2026-11-30, light path A task 3). */
+export function budgetLine(b) {
+  if (!b || !b.reached) return '';
+  return `BUDGET REACHED: ${Math.round(b.used)} of ${b.minutes} min (${b.size}, ${b.from}) — every open item but a Blocker or a Bug goes to the end list; finish the path`;
 }
 
 /**
@@ -388,8 +397,13 @@ function ownerList(f) {
 // one message with the recommended answer on each line; the owner answers the whole list in one message.
 function endListLines(c, f) {
   const wait = f && f.notes && f.notes.known ? waitsForOwner(f) : [];
+  // 2026-11-30 (light path A task 3, review): the notes the budget sent to the end list are named here, one line each:
+  // `notes.mjs ask` does not know the budget, so its list may leave them out.
+  const byBudget = f && f.budget && f.budget.reached ? wait : [];
   return [
     ...(wait.length ? [{ text: `${tool(c, 'notes.mjs')} ask --repo ${p(c.repo)} --notes ${p(c.notes)}` }] : []),
+    ...(byBudget.length ? [{ text: `the time budget is reached: these ${byBudget.length} note(s) go on the end list too, whatever the list above says`, plain: true },
+      ...byBudget.map((n) => ({ text: `  NOTE ${n.n}: ${String(n.text || '').slice(0, 160)}`, plain: true }))] : []),
     { text: `ASK THE END LIST, once, in one message: ${wait.length ? `the ${wait.length} note(s) above, ` : ''}each OUTSIDE PR line, each known limit and each separate PR, one line each with your recommended answer; then answer each note with the owner's words (notes.mjs decide, notes.mjs answer --user)`, plain: true },
   ];
 }

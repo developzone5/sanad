@@ -29,17 +29,38 @@ import os from 'node:os';
 import path from 'node:path';
 import { isMain } from './is-main.mjs';
 import { parseSiblings, jobOpenReason } from './siblings.mjs';
-import { requestStart, report as timerReport } from './sanad-timer.mjs';
+import { requestStart, report as timerReport, workMinutes, sessionTimer } from './sanad-timer.mjs';
 import { readRecord, codeFingerprint, recordKey, oldEntries } from './proof-record.mjs';
 import { foreignLine as foreignText } from './change-set.mjs';
 import { beforeProofPassed, notesInputs, BEFORE_PROOF_FILES, readFullRun, fullRunFits } from './pre-review-cache.mjs';
 import { sessionRuns, seenReceipts, seenRecord, reviewRecord, firstRound, taskStartSeen, shapeLine, launchPrompts } from './trusted.mjs';
-import { due, render, switchLines, stopRound, askOwner, pathFor, GATE_DIR, q } from './steps.mjs';
+import { due, render, switchLines, stopRound, budgetLine, askOwner, pathFor, GATE_DIR, q } from './steps.mjs';
 
 export const EVIDENCE_OPEN = (tree) => `<!-- sanad-evidence tree=${tree} -->`;
 export const EVIDENCE_CLOSE = '<!-- /sanad-evidence -->';
 export const EVIDENCE_MARK = /<!-- sanad-evidence tree=([0-9a-f]*) -->/;
 const FOREIGN_LIMIT = 200;
+// The time budget of each size, in work minutes (2026-11-30, owner, light path A task 3): the targets on the timed
+// small ticket. `git config sanad.budgetSmall|budgetMedium|budgetBig <minutes>` sets one; a text change uses Small's.
+export const BUDGET_DEFAULTS = { small: 20, medium: 40, big: 75 };
+/** The budget of a lane: { size, minutes, from }. `sw` holds the sanad.* settings, keys in lower case. */
+export function budgetOf(lane, sw = {}) {
+  const size = lane === 'medium' || lane === 'big' ? lane : 'small';
+  const key = 'budget' + size[0].toUpperCase() + size.slice(1);
+  const set = Number(String(sw[key.toLowerCase()] ?? '').trim());
+  return Number.isFinite(set) && set > 0 ? { size, minutes: set, from: `git config sanad.${key}` } : { size, minutes: BUDGET_DEFAULTS[size], from: 'default' };
+}
+// The file of the notes folder that names the task's timer folder (written by start).
+export const TIMER_FILE = 'timer-dir.txt';
+/** The task's timer folder: the notes folder when it holds timer.tsv, the folder start saved, else this session's timer when it is this repository's. */
+export function taskTimer(notes, top) {
+  if (notes && fs.existsSync(path.join(notes, 'timer.tsv'))) return notes;
+  const saved = notes ? readText(path.join(notes, TIMER_FILE)).trim() : '';
+  if (saved && fs.existsSync(path.join(saved, 'timer.tsv'))) return saved;
+  const active = sessionTimer();
+  const name = path.basename(String(top || '')).replace(/[^A-Za-z0-9_.-]/g, '_');
+  return active && name && path.basename(active).endsWith('-' + name) ? active : '';
+}
 
 // The only process this file starts. cp.execFileSync is read at call time, so a test can swap it.
 function git(repo, args) {
@@ -400,6 +421,10 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
   const receiptDirs = [typeof task.receipts === 'string' && task.receipts ? task.receipts : at('evidence')];
   const receipt = suiteReceipt(receiptDirs, suiteMark, tree);
   const ci = lane === 'small' && ciJob ? ciJob : '';
+  // The time budget of the size (2026-11-30, owner, light path A task 3) and the work minutes the task's timer counted.
+  const budget = { ...budgetOf(lane, sw), used: null, reached: false };
+  budget.used = workMinutes(taskTimer(dir, top) || path.join(os.tmpdir(), 'sanad-no-timer'));
+  budget.reached = Number.isFinite(budget.used) && budget.used >= budget.minutes;
 
   // The notes matter from the first review on; before it the session log is not read at all.
   let read = { known: false, all: [], reviews: null, transcript: '', passing: [] };
@@ -422,7 +447,7 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
     top, notesDir: dir, task, lane, size, typedSize: typed, last, base, printBase, sizeRecord: sizeRec, ticket, installs: packageInstalls(top, sidesOfTask(task)),
     testsOnly, textProof,
     switches: { stopRound: sw.stopround, testsOnlyLane: on(sw.testsonlylane), designChoice: on(sw.designchoice), lateCheckLines: String(sw.latechecklines || '').trim().toLowerCase() !== 'false', remoteHost: sw.remotehost || '' },
-    stop: stopRound(sw.stopround), switchHits,
+    stop: stopRound(sw.stopround), switchHits, budget,
     has: {
       lines: fs.existsSync(at('lines.md')), places: fs.existsSync(at('places.md')), siblings: fs.existsSync(at('siblings.md')),
       check: /\S/.test(readText(at('check.md'))), size: Boolean(size),
@@ -474,6 +499,7 @@ export function nextLines(f) {
   const out = [`NEXT — size ${f.size || 'not set (the small path until size.txt exists)'} · round ${f.round} · tree ${f.git.tree ? f.git.tree.slice(0, 10) : 'uncommitted work'}`];
   if (f.git.foreign) out.push(foreignLine(f));
   out.push(...switchLines(f));
+  if (budgetLine(f.budget)) out.push(budgetLine(f.budget));
   // 2026-11-25 (owner, run 3): a size the size check did not save is said, with the way to save it.
   const rec = f.sizeRecord && typeof f.sizeRecord === 'object' ? f.sizeRecord : null;
   if (f.typedSize && (!rec || rec.saved !== f.typedSize)) out.push(`SIZE NOT FROM THE SIZE CHECK: size.txt says ${f.typedSize}${rec ? `, the size check saved ${rec.saved}` : ', and the size check saved none'}; save it with the size step (${q(`${GATE_DIR}/sanad.mjs`)} size --files PLANNED-FILES --names NAMES, and --up <size> --fact "<the fact it missed>" to size up)`);
@@ -612,6 +638,8 @@ export function mineLines(decisions) {
   return (Array.isArray(decisions) ? decisions : []).filter((d) => d && d.kind === 'mine' && one(d.words))
     .map((d) => `DECIDED: ${one(d.words).slice(0, 200)} — ${one(d.why || d.question).slice(0, 200)} (my choice; yours to overturn)`);
 }
+/** The budget and the time used (2026-11-30, owner, light path A task 3), for ready and the report. */
+export const timeLine = (f) => { const b = f.budget || {}; return `time: budget ${b.minutes} min (${b.size}, ${b.from}), used ${Number.isFinite(b.used) ? `${Math.round(b.used)} min` : 'not known (no timer for this task)'}${b.reached ? ' — budget reached: open items but a Blocker or a Bug went to the end list' : ''}`; };
 export function evidenceBlock(f) {
   const kinds = f.pins.map((p) => (p.short ? 'short check' : p.kind || 'full')).join(', ');
   const answered = f.notes.all.filter((n) => !f.notes.open.includes(n));
@@ -760,7 +788,11 @@ function start(o) {
   }
   if (task.engine && !fs.existsSync(path.join(notes, 'engine.txt'))) fs.writeFileSync(path.join(notes, 'engine.txt'), task.engine + '\n');
   setTaskDir(top, notes);
-  if (!old.startedAt) requestStart(new Date(), { repo: top, unlessFresh: true });
+  if (!old.startedAt) {
+    const timer = requestStart(new Date(), { repo: top, unlessFresh: true });
+    // 2026-11-30 (light path A task 3, review): the timer folder is kept with the task, so a later session still finds it.
+    if (timer && timer.dir && !fs.existsSync(path.join(notes, TIMER_FILE))) fs.writeFileSync(path.join(notes, TIMER_FILE), timer.dir + '\n');
+  }
   // 2026-11-20 (timed task: the author named ticket-text.md, breaks-page.json, proof-page.log; later steps asked for ticket.md,
   // breaks.json, proof-tests.log, and files were copied by hand): the file names of the task folder, printed once.
   const shown = notes.replace(/\\/g, '/');
@@ -791,6 +823,7 @@ export async function main(argv, print = (line) => process.stdout.write(line + '
     if (o.cmd === 'ready') {
       const items = await readyItems(f);
       for (const l of switchLines(f)) print(l);
+      print(`READY ${timeLine(f)}`);
       print(`READY lane: ${f.testsOnly && f.switches.testsOnlyLane ? 'tests-only (light path)' : 'normal'}`);
       for (const i of items) print(`READY ${i.done ? 'done    ' : 'NOT DONE'} — ${i.id}: ${i.why}`);
       // Task 1 fix 1 (owner: count only): the record lines that came from a call that ran other commands too.
@@ -811,6 +844,7 @@ export async function main(argv, print = (line) => process.stdout.write(line + '
     const block = evidenceBlock(f);
     if (o.out) fs.writeFileSync(path.resolve(o.out), block.join('\n') + '\n');
     for (const l of block) print(l);
+    if (o.cmd === 'pr-body') print(`(${timeLine(f)})`);
     if (o.cmd === 'pr-body' && f.notesDir) { const t = timerReport(f.notesDir).split('\n').pop(); if (t && !/no marks/.test(t)) print(`(timer, for the task-metrics line: ${t.trim()})`); }
     return 0;
   } catch (error) {
