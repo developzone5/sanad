@@ -641,6 +641,8 @@ export function parsePlaces(text) {
   const repo = field('Repo'), names = field('Names').split(',').map(s => s.trim()).filter(Boolean);
   if (!repo || !names.length) return null;
   const places = [], folded = [];
+  let called = {};
+  try { const c = JSON.parse(field('Callers only') || '{}'); if (c && typeof c === 'object' && !Array.isArray(c)) called = c; } catch { /* not readable: the plain word search */ }
   for (const row of rows) {
     const m = PLACE.exec(row);
     if (m) places.push({ n: Number(m[1]), mark: m[2] || '', name: m[3], file: m[4], fn: m[5] || FILE_PART, lines: m[6].trim(), outcome: m[7].trim() });
@@ -650,7 +652,7 @@ export function parsePlaces(text) {
   // `Uses:` place number → hash of its use lines; a list of an older release has none, and keeps every outcome.
   let uses = {};
   try { const u = JSON.parse(field('Uses') || '{}'); if (u && typeof u === 'object' && !Array.isArray(u)) uses = u; } catch { /* not readable: as a list with no hashes */ }
-  return { repo, names, searched: field('Searched'), places, uses, folded, unfolded: field('Unfolded').split(',').map(s => s.trim()).filter(Boolean) };
+  return { repo, names, searched: field('Searched'), places, uses, folded, called, unfolded: field('Unfolded').split(',').map(s => s.trim()).filter(Boolean) };
 }
 
 const linesText = (lines) => lines.length
@@ -660,7 +662,7 @@ const linesText = (lines) => lines.length
 const where = (p) => `${p.name} · ${p.file} · ${p.fn || FILE_PART}`;
 export const placeLine = (p) => `P${p.n}${p.mark ? ` (${p.mark})` : ''} · ${where(p)} · lines ${p.lines} → ${p.outcome}`;
 
-export function renderPlaces({ repo, names, searched, places, tests, uses = {}, folded = [], unfolded = [] }) {
+export function renderPlaces({ repo, names, searched, places, tests, uses = {}, folded = [], unfolded = [], called = {} }) {
   const out = [
     '# Places that use what this change touches', '',
     `Repo: ${repo.replace(/\\/g, '/')}`,
@@ -669,7 +671,9 @@ export function renderPlaces({ repo, names, searched, places, tests, uses = {}, 
     // 2026-11-19: the tool's own lines. Uses: the hash of each place's use lines. Unfolded: the Type.Member names
     // whose other-type uses are listed as places.
     ...(Object.keys(uses).length ? [`Uses: ${JSON.stringify(uses)}`] : []),
-    ...(unfolded.length ? [`Unfolded: ${unfolded.join(', ')}`] : []), '',
+    ...(unfolded.length ? [`Unfolded: ${unfolded.join(', ')}`] : []),
+    // 2026-12-02: the names the tool added itself, each with the changed file that declares it (searchCallers).
+    ...(Object.keys(called).length ? [`Callers only: ${JSON.stringify(called)}`] : []), '',
     'Write the outcome after each →: `C<n>` (check line n covers this place) or `none: <why this place needs no change and no test>`.',
     'places.mjs rewrites this file on each run and keeps every outcome; write nothing else here.', '',
   ];
@@ -694,11 +698,35 @@ function renderFolded(list, out) {
   return rows.join('\n');
 }
 
+// 2026-12-02 (test 7, problem 5): --add-changed searched the bare word of each changed JS or TS function, so a changed
+// page component opened every import, route, comment and document that holds its word (30, then 48 places that had
+// nothing to do with the change). A name the TOOL adds is now listed where the change reaches: its own declaration and
+// its real callers, as size-check.mjs counts them (imports followed, also under another name). null = not sure (the
+// file no longer declares it once, an object member, a caller that cannot be resolved): the plain word search stays.
+const JS_FILE = /\.[cm]?[jt]sx?$/i;
+export function searchCallers(repo, name, files) {
+  if (!Array.isArray(files) || !files.length || !/^[A-Za-z_$][\w$]*$/.test(name)) return null;
+  const product = new Map();
+  const add = (file, line) => product.set(file, [...new Set([...(product.get(file) || []), line])].sort((a, b) => a - b));
+  for (const file of files) {
+    let lines;
+    try { lines = fs.readFileSync(path.join(repo, file), 'utf8').split(/\r?\n/); } catch { return null; }
+    const at = definedNames(lines).map((d, i) => (d === name ? i : -1)).filter((i) => i >= 0);
+    if (at.length !== 1) return null;
+    let row;
+    try { [row] = sizeCheck.callers(repo, [{ name, file, shared: true, at: at[0] }]); } catch { return null; }
+    if (!row || !Array.isArray(row.places) || (row.unresolved && row.unresolved.length)) return null;
+    add(file, at[0] + 1);
+    for (const p of row.places) { const m = /^(.+):(\d+)$/.exec(p); if (m) add(m[1], Number(m[2])); }
+  }
+  return { product };
+}
+
 // Search every name and merge with the list already in `out` (if any). Throws a usage error for a name
 // that is too wide, and for a newly given name with no hit; a stored name with no hit now only marks its
 // places gone (the change may have renamed or removed it).
 // `dry`: search and merge as always, write nothing (stampUses reads the hashes of the code as it is now).
-export function writePlaces({ repo, names = [], out, now = new Date(), unfold = [], dry = false }) {
+export function writePlaces({ repo, names = [], out, now = new Date(), unfold = [], dry = false, called = {} }) {
   const top = toplevel(repo);
   if (!top) throw usage('not inside a git repository: ' + repo);
   const old = fs.existsSync(out) ? parsePlaces(fs.readFileSync(out, 'utf8')) : null;
@@ -707,6 +735,9 @@ export function writePlaces({ repo, names = [], out, now = new Date(), unfold = 
   const all = [...new Set([...stored, ...names.map(s => s.trim()).filter(Boolean)])];
   if (!all.length) throw usage('--names is required: the function, rule, constant, error code, text key or field the change touches');
   const found = new Map(), tests = new Map(), wide = new Map();
+  // A name the author wrote keeps the word search; only a name the tool adds now (or added before) is callers only.
+  const callersOnly = { ...(old ? old.called : {}), ...Object.fromEntries(Object.entries(called).filter(([n]) => all.includes(n) && !stored.includes(n))) };
+  for (const n of names) if (!Object.hasOwn(called, n.trim())) delete callersOnly[n.trim()];
   // 2026-11-18 (audit): a list written before 2026-11-17 gave a place a bare function name whatever the file held.
   const legacy = Boolean(old && old.searched && old.searched < '2026-11-17');
   // 2026-11-19: folding. `unfolded`: the Type.Member names whose other-type uses are places (--unfold, or a type
@@ -751,6 +782,8 @@ export function writePlaces({ repo, names = [], out, now = new Date(), unfold = 
     if (data && unfolded.has(name)) for (const [file, lines] of data.folded) data.product.set(file, [...new Set([...(data.product.get(file) || []), ...lines])].sort((a, b) => a - b));
     else if (data && data.folded.size) folds.set(name, { kind: 'read only', rows: [...data.folded].map(([file, lines]) => ({ file, lines })).sort((a, b) => (a.file < b.file ? -1 : 1)), tests: [] });
     const hit = data ? { product: data.product, tests: data.tests } : keptName(byMember ? tm[2] : name);
+    const reached = Object.hasOwn(callersOnly, name) ? keptSearch('callers', [name, callersOnly[name]], () => searchCallers(top, name, callersOnly[name]), (v) => (v ? { product: mapOut(v.product) } : null), (v) => (v ? { product: new Map(v.product) } : null)) : null;
+    if (reached) hit.product = reached.product;
     if (byMember && family && family.extension) extensions.push(name);
     if (byMember && family && !family.extension && !unfolded.has(name)) {
       // A file stays when it names the type, a derived type or its interface; a file that cannot be read stays.
@@ -840,7 +873,7 @@ export function writePlaces({ repo, names = [], out, now = new Date(), unfold = 
   // Every search kept: the list says when it was really searched, and the run prints one line that says so.
   const allKept = searchedNow === 0 && keptAt.length > 0;
   const searched = allKept ? keptAt.sort()[0] : now.toISOString();
-  const list = { repo: top, names: all, searched, places, tests, wide, uses, folded, unfolded: [...unfolded], reopened, extensions,
+  const list = { repo: top, names: all, searched, places, tests, wide, uses, folded, called: callersOnly, unfolded: [...unfolded], reopened, extensions,
     kept: { searches: keptAt.length, searchedNow, all: allKept, at: allKept ? searched : '' } };
   if (dry) return list;
   fs.mkdirSync(path.dirname(path.resolve(out)), { recursive: true });
@@ -859,7 +892,7 @@ export function changedNames(repo, base) {
   const r = sizeCheck.sizeTask({ repo, base });
   const rows = r.allCallers || r.callers || [];
   const top = toplevel(repo) || repo;
-  const names = new Set();
+  const names = new Set(), called = {};
   for (const c of rows) {
     if (!(c.count > 0 || (c.unresolved && c.unresolved.length))) continue;
     const types = new Set();
@@ -872,9 +905,13 @@ export function changedNames(repo, base) {
         if (defs[i] === c.name || (m && m.bare === c.name)) { const t = containingType(lines, i); if (t) types.add(t); }
       });
     }
-    if (types.size) for (const t of types) names.add(`${t}.${c.name}`); else names.add(c.name);
+    if (types.size) for (const t of types) names.add(`${t}.${c.name}`);
+    else {
+      names.add(c.name);
+      if (JS_FILE.test(c.file || '') && /^[A-Za-z_$][\w$]*$/.test(c.name)) called[c.name] = [...new Set([...(called[c.name] || []), c.file])];
+    }
   }
-  return { names: [...names], more: r.allCallers ? 0 : r.moreSymbols || 0 };
+  return { names: [...names], called, more: r.allCallers ? 0 : r.moreSymbols || 0 };
 }
 
 export function readPlaces(file) {
@@ -885,11 +922,11 @@ export function readPlaces(file) {
 }
 
 // The stored search again, in the stored repo or in `repo` (a worktree of the same repository).
-export function refreshPlaces(file, { repo, names = [], unfold = [] } = {}) {
+export function refreshPlaces(file, { repo, names = [], unfold = [], called = {} } = {}) {
   const list = readPlaces(file);
   const where = repo || list.repo;
   if (!fs.existsSync(where)) throw usage(`the stored repo is gone: ${where}; give --repo`);
-  return writePlaces({ repo: where, out: file, names, unfold });
+  return writePlaces({ repo: where, out: file, names, unfold, called });
 }
 
 // Why a place is still open ('' = closed). `checkCount`: how many check lines there are, when known.
@@ -1123,12 +1160,13 @@ async function main() {
     }
     // 2026-11-19 (--add-changed): the changed functions with callers join the names. Names only add, every outcome
     // stays, and the tool writes none.
-    let added = [], addNote = '';
+    let added = [], addNote = '', called = {};
     if (o['add-changed']) {
       const repo = path.resolve(o.repo || readPlaces(path.resolve(o.refresh)).repo);
       const has = new Set([...(o.names ? o.names.split(',') : []), ...(o.refresh ? readPlaces(path.resolve(o.refresh)).names : [])].map(s => s.trim()));
       // A bare name already on the list searches every type: its Type.Member form would only repeat places.
       const changed = changedNames(repo, o.base);
+      called = Object.fromEntries(Object.entries(changed.called).filter(([n]) => !(o.names || '').split(',').map((s) => s.trim()).includes(n)));
       added = changed.names.filter(n => !has.has(n) && !has.has(n.slice(n.lastIndexOf('.') + 1)));
       addNote = `ADDED: ${added.length ? added.join(', ') : 'no name'} — ${changed.names.length} changed function(s) with callers against ${o.base}${added.length ? '; each of their places is open' : ', all on the list already'}\n`
         + (changed.more ? `NOTE: ${changed.more} more changed function(s) were not handed over by size-check.mjs (it gave only its printed rows); add them with --names\n` : '');
@@ -1146,12 +1184,12 @@ async function main() {
     // 2026-11-19: a bare wide name is told how to fold the other types.
     const widths = (wide) => [...(wide || [])].map(([name, n]) => `WIDE: ${name} is used in ${n} files (more than ${MAX_FILES}): one place per declaration, as for any name; close many at once with --close <list> --set "name:${name}=<outcome>"${TYPE_MEMBER.test(name) ? '' : '; write it as Type.Member to fold other types'}\n`).join('');
     if (o.out) {
-      const list = writePlaces({ repo: path.resolve(o.repo), names: [...(o.names ? o.names.split(',') : []), ...added], out: path.resolve(o.out) });
+      const list = writePlaces({ repo: path.resolve(o.repo), names: [...(o.names ? o.names.split(',') : []), ...added], out: path.resolve(o.out), called });
       const { count, open, folded } = checkPlaces(list);
       process.stdout.write(`${keptLine(list)}${addNote}${widths(list.wide)}${folds(list)}${splits(open)}PLACES: ${tally(count, open.length, folded)} — written to ${path.resolve(o.out)}; write C<n> or none: <reason> after each →\n`);
     } else {
       let refreshed;
-      if (o.refresh) refreshed = refreshPlaces(path.resolve(o.refresh), { repo: o.repo && path.resolve(o.repo), names: added, unfold: o.unfold ? o.unfold.split(',') : [] });
+      if (o.refresh) refreshed = refreshPlaces(path.resolve(o.refresh), { repo: o.repo && path.resolve(o.repo), names: added, unfold: o.unfold ? o.unfold.split(',') : [], called });
       if (!o.check) {
         const { count, open, folded } = checkPlaces(readPlaces(path.resolve(o.refresh)));
         process.stdout.write(`${keptLine(refreshed)}${addNote}${widths(refreshed && refreshed.wide)}${folds(refreshed)}${splits(open)}PLACES: ${tally(count, open.length, folded)} — refreshed ${path.resolve(o.refresh)}\n`);

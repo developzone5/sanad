@@ -38,6 +38,7 @@ import { due, render, switchLines, stopFor, breakPlan, budgetLine, askOwner, pat
 import { readProject, projectLines } from './project.mjs';
 import { browserState } from './browser-check.mjs';
 import { specFor, writeSpec } from './specs.mjs';
+import { ranCommand, ranTests, remoteWords } from './test-runs.mjs';
 
 export const EVIDENCE_OPEN = (tree) => `<!-- sanad-evidence tree=${tree} -->`;
 export const EVIDENCE_CLOSE = '<!-- /sanad-evidence -->';
@@ -306,7 +307,7 @@ export function suiteRunCommand(dirs, mark) {
     try { names = fs.readdirSync(dir).filter((n) => n.toLowerCase().endsWith('.json') && n !== 'metadata.json').sort(); } catch { continue; }
     for (const n of names) {
       const spec = readJson(path.join(dir, n));
-      if (spec && typeof spec.executable === 'string' && Array.isArray(spec.args) && sameCommand([spec.executable, ...spec.args], mark)) return `${tool} ${q(path.join(dir, n).replace(/\\/g, '/'))}`;
+      if (spec && typeof spec.executable === 'string' && Array.isArray(spec.args) && (sameCommand([spec.executable, ...spec.args], mark) || sameCommand(remoteWords(spec), mark))) return `${tool} ${q(path.join(dir, n).replace(/\\/g, '/'))}`;
     }
   }
   const where = (Array.isArray(dirs) && dirs.find(Boolean)) || '<notes>/evidence';
@@ -348,16 +349,16 @@ export function fillSpecs(f) {
   return f;
 }
 
-// The full-suite receipts evidence.mjs wrote: passed, the same tree before and after the run.
-function suiteReceipt(dirs, mark, tree) {
-  if (!mark || !tree) return null;
+// The receipts evidence.mjs wrote that `ran` accepts (the suite, or a side's tests): passed, the same tree before and after.
+function suiteReceipt(dirs, ran, tree) {
+  if (!ran || !tree) return null;
   for (const dir of dirs) {
     let names = [];
     try { names = fs.readdirSync(dir).filter((n) => n.startsWith('check-')); } catch { continue; }
     for (const n of names) {
       const r = readJson(path.join(dir, n, 'metadata.json'));
       if (!r || r.status !== 'passed' || !r.source || r.source.treeBefore !== tree || r.source.treeAfter !== tree) continue;
-      if (sameCommand([r.executable, ...(Array.isArray(r.args) ? r.args : [])], mark)) return r;
+      if (ran(r)) return r;
     }
   }
   return null;
@@ -386,7 +387,9 @@ export function packageInstalls(top, sides = []) {
     const lock = readJson(path.join(dir, 'package-lock.json'));
     if (!lock) continue;
     const installed = readJson(path.join(dir, 'node_modules', '.package-lock.json'));
-    const want = Object.keys((lock && lock.packages) || {}).filter((k) => k.startsWith('node_modules/'));
+    // 2026-12-02 (test 7, problem 2): an optional package of another system (@esbuild/aix-ppc64) is in the lock and never
+    // installed here, so a good `npm ci` looked incomplete for good (61 packages on the EduQuest page).
+    const want = Object.entries((lock && lock.packages) || {}).filter(([k, v]) => k.startsWith('node_modules/') && !(v && v.optional)).map(([k]) => k);
     const have = installed && installed.packages ? installed.packages : null;
     if (!have || want.some((k) => !(k in have))) out.push({ dir: dir.replace(/\\/g, '/'), command: 'npm ci' });
   }
@@ -504,7 +507,7 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
     textProof = names.some((n) => sizeTool.fileKind(n.replace(/\\/g, '/')) === 'test');
   }
   const receiptDirs = [typeof task.receipts === 'string' && task.receipts ? task.receipts : at('evidence')];
-  const receipt = suiteReceipt(receiptDirs, suiteMark, tree);
+  const receipt = suiteReceipt(receiptDirs, suiteMark && ((r) => ranCommand(r, suiteMark)), tree);
   // The time budget of the size (2026-11-30, owner, light path A task 3) and the work minutes the task's timer counted.
   const budget = { ...budgetOf(lane, sw), used: null, reached: false };
   budget.used = workMinutes(taskTimer(dir, top) || path.join(os.tmpdir(), 'sanad-no-timer'));
@@ -517,7 +520,7 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
   // Each side's command and the folder it runs in (review round 2, H2: the same command in another folder is another run).
   const focusSides = ci ? sidesOfTask(task).map((s) => ({ test: s.test, cwd: path.resolve(top, String(s.cwd || '.')) })) : [];
   const focusTests = focusSides.map((s) => s.test);
-  const focused = focusTests.map((m) => suiteReceipt(receiptDirs, m, tree)).find(Boolean) || null;
+  const focused = focusSides.map((s) => suiteReceipt(receiptDirs, (r) => ranTests(r, s, top), tree)).find(Boolean) || null;
   const focusedRun = focusTests.length ? suiteRunCommand(receiptDirs, focusTests[0]) : '';
   // Medium has the break plan only when the change carries a risk signal (steps.mjs breakPlan). Read from the size check
   // on the change as it is now; a check that cannot be read counts as a risk (null).
@@ -582,7 +585,7 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
 
 /** The values the command builders fill in: every path of the task. */
 export function context(f) {
-  return { gate: GATE_DIR, lane: f.lane, repo: f.top, notes: f.notesDir, base: f.printBase || f.base, engine: f.task.engine || readText(path.join(f.notesDir, 'engine.txt')).trim() || 'claude',
+  return { gate: GATE_DIR, lane: f.lane, repo: f.top, notes: f.notesDir, base: f.printBase || f.base, checkBase: f.base, engine: f.task.engine || readText(path.join(f.notesDir, 'engine.txt')).trim() || 'claude',
     size: f.size, textProof: Boolean(f.textProof), ticket: f.task.ticket || '', sides: sidesOfTask(f.task) };
 }
 
@@ -653,10 +656,10 @@ export async function trustedFacts(f) {
   const tree = f.git.tree;
   // Fix 1 (owner: count only): each record line's call is noted with its shape; nothing is refused for it.
   const found = [];
-  const receipt = tree && f.suite.mark ? seenReceipts(runs, f.session?.passing, { found }).find((r) => r.source.treeAfter === tree && sameCommand([r.executable, ...r.args], f.suite.mark)) || null : null;
+  const receipt = tree && f.suite.mark ? seenReceipts(runs, f.session?.passing, { found }).find((r) => r.source.treeAfter === tree && ranCommand(r, f.suite.mark)) || null : null;
   // Review round 2 (H2): with the suite left to CI, the focused tests' receipt (a side's command, in its folder) on this tree.
   const sides = sidesOfTask(f.task).map((x) => ({ test: x.test, cwd: path.resolve(f.top, String(x.cwd || '.')) }));
-  const focused = tree && sides.length ? seenReceipts(runs, f.session?.passing, { found: [] }).find((r) => r.source.treeAfter === tree && sides.some((x) => sameCommand([r.executable, ...r.args], x.test) && sameFolder(r.cwd, x.cwd))) || null : null;
+  const focused = tree && sides.length ? seenReceipts(runs, f.session?.passing, { found: [] }).find((r) => r.source.treeAfter === tree && sides.some((x) => ranTests(r, x, f.top))) || null : null;
   const full = readFullRun(f.top);
   const listsNow = notesInputs(BEFORE_PROOF_FILES.map((n) => path.join(f.notesDir || '.', n)));
   const fullFits = Boolean(tree) && fullRunFits(f.top, full, { tree, inputs: listsNow, base: f.base });
@@ -679,7 +682,7 @@ export async function readyItems(f) {
   const items = [];
   const add = (id, done, why) => items.push({ id, done: Boolean(done), why });
   const t = await trustedFacts(f);
-  const preReviewCmd = `node ${q(`${GATE_DIR}/pre-review.mjs`)} --repo ${q(f.top.replace(/\\/g, '/'))} --notes ${q(String(f.notesDir || 'NOTES').replace(/\\/g, '/'))}`;
+  const preReviewCmd = `node ${q(`${GATE_DIR}/pre-review.mjs`)} --repo ${q(f.top.replace(/\\/g, '/'))} --base ${q(f.base)} --notes ${q(String(f.notesDir || 'NOTES').replace(/\\/g, '/'))}`;
   // The review: an accepted REVIEW: PASS on the hooks' review record for HEAD, and for each seat the size asks for a
   // finished first-round run the scanner saw (a re-check never fills one).
   const startCmd = `node ${q(`${GATE_DIR}/sanad.mjs`)} start --repo ${q(f.top.replace(/\\/g, '/'))} --notes ${q(String(f.notesDir || 'NOTES').replace(/\\/g, '/'))}`;

@@ -233,7 +233,7 @@ test('--record again keeps each S line\'s number and outcome and adds the new si
   ]);
 });
 
-test('--check: every S line needs P<n> on the places list (not gone) or none: <reason>; open lines are named', () => {
+test('--check: every S line needs P<n> on the places list or none: <reason>; open lines are named', () => {
   const { repo, notes, places, report, list, write } = briefed(TWO);
   assert.equal(run(['--record', report, '--notes', notes]).status, 0);
   let r = run(['--check', list, '--places', places]);
@@ -258,7 +258,7 @@ test('--check: every S line needs P<n> on the places list (not gone) or none: <r
   // Without --places any P<n> is taken.
   r = run(['--check', list]);
   assert.deepEqual(r.stdout.split(/\r?\n/).filter((l) => l.startsWith('OPEN:')).map((l) => l.slice(0, 9)), ['OPEN: S1 ']);
-  // The author adds the sibling's name: it becomes a place, P4. A place gone from the list does not close it.
+  // The author adds the sibling's name: it becomes a place, P4. A place of another file does not close it, gone or not.
   const added = spawnSync(process.execPath, [path.join(scripts, 'places.mjs'), '--repo', repo, '--names', 'DueDatePicker', '--out', places], { encoding: 'utf8', windowsHide: true });
   assert.equal(added.status, 0, added.stderr);
   assert.match(fs.readFileSync(places, 'utf8'), /^P4 \(new\) · DueDatePicker · src\/DatePicker\.tsx · DueDatePicker · lines 1 → $/m);
@@ -268,7 +268,12 @@ test('--check: every S line needs P<n> on the places list (not gone) or none: <r
   fill({ S1: 'P4', S2: 'P1' });
   r = run(['--check', list, '--places', places]);
   assert.equal(r.status, 1, r.stdout);
-  assert.match(r.stdout, /^OPEN: S2 · src\/StudentList\.tsx:1 · studentIds — P1 is gone from the places list$/m);
+  assert.match(r.stdout, /^OPEN: S2 · src\/StudentList\.tsx:1 · studentIds — P1 is in src\/ChipGroup\.tsx, not in src\/StudentList\.tsx: /m);
+  // 2026-12-02 (test 7, problem 6): the sibling's own place, gone after the fix moved its use, still closes it.
+  fs.writeFileSync(places, fs.readFileSync(places, 'utf8').replace(/^P4 (?:\(new\) )?(.*)lines 1 →.*$/m, 'P4 (gone) $1lines none → C1'));
+  assert.match(fs.readFileSync(places, 'utf8'), /^P4 \(gone\) /m);
+  r = run(['--check', list, '--places', places]);
+  assert.doesNotMatch(r.stdout, /^OPEN: S1 /m);
   fill({ S2: 'none: the student list has its own focus handling, tested in its own file' });
   r = run(['--check', list, '--places', places]);
   assert.equal(r.status, 0, r.stdout + r.stderr);

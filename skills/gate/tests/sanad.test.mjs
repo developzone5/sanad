@@ -143,7 +143,7 @@ test('each state of a small task prints its due step, with every path filled', a
   r = run(fx, 'next');
   assert.deepEqual(stepsOf(r.out), ['checks-before-proof']);
   // 2026-11-23 (owner, one proof per round): every part, in the foreground; the proof waits for its pass on this code.
-  assert.match(r.out, /^ {2}\$ node \S*pre-review\.mjs --before-proof --repo '[^']*my repo' --was small/m);
+  assert.match(r.out, /^ {2}\$ node \S*pre-review\.mjs --before-proof --repo '[^']*my repo' --base \S+ --was small/m);
   assert.doesNotMatch(r.out, /--part code/);
   note(fx, 'breaks.json', JSON.stringify([{ name: 'b1', file: 'a.js', find: 'a = 2', put: 'a = 1', mustFail: ['x'] }]));
   r = run(fx, 'next');
