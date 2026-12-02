@@ -101,30 +101,30 @@ test('without Sanad\'s browser tool the run says so in one line, exits 3, and is
   const r = spawnSync(process.execPath, [script, 'run', '--notes', notes, '--site', site], { encoding: 'utf8', windowsHide: true, env: { ...process.env, SANAD_BROWSER_TOOL_DIR: tmp('bc-empty-'), BC_TEST_ADMIN_PW: 'x' } });
   assert.equal(r.status, 3, r.stdout + r.stderr);
   assert.equal(r.stdout.trim().split('\n').length, 1);
-  assert.match(r.stdout, /^BROWSER CHECK: NOT DONE — no browser tool in Sanad's folder .* — run: node .*browser-check\.mjs setup/);
+  assert.match(r.stdout, /^browser check: not done — no browser tool in Sanad's folder .* — run: node .*browser-check\.mjs setup/);
   assert.ok(!fs.existsSync(path.join(notes, 'browser.json')), 'no result is written');
-  assert.match(fs.readFileSync(path.join(notes, 'browser.md'), 'utf8'), /^BROWSER CHECK: NOT DONE — no browser tool/, 'the NOT DONE line is the notes\' result');
+  assert.match(fs.readFileSync(path.join(notes, 'browser.md'), 'utf8'), /^browser check: not done — no browser tool/, 'the not-done line is the notes\' result');
 });
 
 test('a run that does not finish takes an older passing result away (review round)', () => {
   const notes = tmp('bc-notes-');
   fs.writeFileSync(path.join(notes, 'browser.json'), '{"rows":[{"passed":true}]}');
   fs.writeFileSync(path.join(notes, 'browser.md'), 'BROWSER CHECK: 1 row(s), 0 failed\n');
-  const r = spawnSync(process.execPath, [script, 'run', '--notes', notes], { encoding: 'utf8', windowsHide: true });
+  const site = path.join(tmp('bc-site-'), 'site.json');
+  fs.writeFileSync(site, JSON.stringify(SITE));
+  const r = spawnSync(process.execPath, [script, 'run', '--notes', notes, '--site', site], { encoding: 'utf8', windowsHide: true });
   assert.equal(r.status, 2);
   assert.ok(!fs.existsSync(path.join(notes, 'browser.json')));
-  assert.match(fs.readFileSync(path.join(notes, 'browser.md'), 'utf8'), /^BROWSER CHECK: NOT DONE — no plan/);
+  assert.match(fs.readFileSync(path.join(notes, 'browser.md'), 'utf8'), /^browser check: not done — no plan/);
 });
 
-test('a run with no plan or no site file is a usage error that names the file to write', () => {
+test('a run with an accounts record and no plan is a usage error that names the file to write', () => {
   const notes = tmp('bc-notes-');
-  const r = spawnSync(process.execPath, [script, 'run', '--notes', notes], { encoding: 'utf8', windowsHide: true });
+  const site = path.join(tmp('bc-site-'), 'site.json');
+  fs.writeFileSync(site, JSON.stringify(SITE));
+  const r = spawnSync(process.execPath, [script, 'run', '--notes', notes, '--site', site], { encoding: 'utf8', windowsHide: true });
   assert.equal(r.status, 2);
   assert.match(r.stderr, /no plan: write .*browser-plan\.json from the ticket/);
-  fs.writeFileSync(path.join(notes, 'browser-plan.json'), JSON.stringify(PLAN));
-  const s = spawnSync(process.execPath, [script, 'run', '--notes', notes, '--site', path.join(notes, 'none.json')], { encoding: 'utf8', windowsHide: true });
-  assert.equal(s.status, 2);
-  assert.match(s.stderr, /no site file .*none\.json: it holds the sign-in steps, the address and one test account per role/);
 });
 
 // A small site: a sign-in form, a page whose role word follows the language stored in localStorage, a page with a

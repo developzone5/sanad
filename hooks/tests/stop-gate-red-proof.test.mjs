@@ -6,6 +6,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { runCommand } from '../../skills/gate/scripts/evidence.mjs';
+process.env.SANAD_STOP_NOTES = '1';   // these tests read the gate's quiet notes too
 
 // 2026-11-15: three stops in one task were blocked with "no build/test has run since the last edit" right after
 // `node red-proof.mjs … --then-green … -- dotnet test … > proof-run.out 2>&1; echo "exit $?" >> proof-run.out`,

@@ -625,6 +625,32 @@ test('[A1.4] a small change runs no full suite on the test machine: with no CI j
   assert.match(item((await cmd(fx, 'ready')).out, 'suite'), /^READY NOT DONE — suite: no passing receipt/);
 });
 
+// 2026-12-02 (test 7, problem 14): the new tests passed in a wider run, and "ready" sent the builder to run them again.
+test('[T5] ready, next and the gate take a wider passing run that holds the side\'s tests, and one on the test machine', async () => {
+  const fx = fixture();
+  await task(fx);
+  allTrusted(fx);
+  const ready = async () => item((await cmd(fx, 'ready')).out, 'suite');
+  fx.trust.runs = [startRun(fx), fullRun(fx), evidenceRun(fx, ['--test', 'b.test.mjs', 'a.test.mjs'])];
+  assert.match(await ready(), /^READY done {5}— suite: left to CI: .*; the focused tests passed on this tree/);
+  const { gateRecords } = await import('../scripts/notes.mjs');
+  const gate = await gateRecords({ repo: fx.repo, notes: fx.notes, sizedNow: 'small' }, sessionLog(fx, ['--test', 'b.test.mjs', 'a.test.mjs']));
+  assert.equal(gate.tests.ok, true, gate.tests.why);
+  // The same tests on the test machine, on the same tree; with another tree there it is no receipt.
+  const far = (treeThere) => {
+    const run = evidenceRun(fx);
+    const rec = JSON.parse(run.output.slice('CHECK_COMPLETED '.length));
+    Object.assign(rec, { executable: 'C:/Git/ssh.exe', args: ['pc2', 'cd /d C:\\r\\app && C:/n/node.exe --test a.test.mjs'], remote: { host: 'pc2', repo: 'C:/r/app', treeBefore: treeThere, treeAfter: treeThere } });
+    return { ...run, output: 'CHECK_COMPLETED ' + JSON.stringify(rec) };
+  };
+  fx.trust.runs = [startRun(fx), fullRun(fx), far(fx.tree)];
+  assert.match(await ready(), /^READY done/);
+  fx.trust.runs = [startRun(fx), fullRun(fx), far('b'.repeat(40))];
+  assert.match(await ready(), /^READY NOT DONE/);
+  fx.trust.runs = [startRun(fx), fullRun(fx), evidenceRun(fx, ['--test', '--test-name-pattern=x', 'a.test.mjs'])];
+  assert.match(await ready(), /^READY NOT DONE/, 'a name filter');
+});
+
 test('[A1.6] "go quick": the owner words are saved; ready and the PR text start with NOT REVIEWED and ask no review', async () => {
   const fx = fixture();
   await task(fx);

@@ -591,9 +591,9 @@ const RERUN_UNSAFE = /^(?:--(?:passWithNoTests|changed|related|findRelatedTests|
 // This task's files: those that differ between the merge base of HEAD with origin/<git config
 // sanad.integration, default staging> and the working tree, untracked ones included; and every tracked
 // file. null when git or that base is missing.
-function taskFiles(toplevel) {
+function taskFiles(toplevel, named = '') {
   try {
-    const base = sourceGit(toplevel, ['merge-base', 'HEAD', 'origin/' + (configValue(toplevel, 'sanad.integration') || 'staging')]);
+    const base = sourceGit(toplevel, ['merge-base', 'HEAD', named || 'origin/' + (configValue(toplevel, 'sanad.integration') || 'staging')]);
     if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(base)) return null;
     const list = args => sourceGit(toplevel, args).split('\0').filter(Boolean);
     return { changed: [...list(['diff', '--name-only', '--no-renames', '-z', base, '--']), ...list(['ls-files', '--others', '--exclude-standard', '-z'])],
@@ -630,6 +630,7 @@ function runnerTail(words, runner) {
     if (/(?:^|\/)node_modules\/vitest\/vitest\.mjs$/i.test(script)) return direct('vitest');
     if (/(?:^|\/)node_modules\/(?:jest|jest-cli)\/bin\/jest(?:\.js)?$/i.test(script)) return direct('jest');
     if (/(?:^|\/)node_modules\/npm\/bin\/npm-cli\.js$/i.test(script)) return npm(words.slice(2));
+    if (/(?:^|\/)node_modules\/npm\/bin\/npx-cli\.js$/i.test(script)) return direct(executableWord(words.slice(2).find(w => !w.startsWith('-'))));
     return null;
   }
   if (program === 'vitest' || program === 'jest') return direct(program);
@@ -655,14 +656,45 @@ function lastCommand(line) {
   const end = start + /(?:\s+\d?>&\d)*\s*$/.exec(line.slice(start)).index;
   const command = line.slice(start, end);
   if (/[<>()`$%^!]/.test(command)) return null;
-  return { words: (command.match(/"[^"]*"|\S+/g) || []).map(w => w.replace(/"/g, '')), end };
+  const found = [...command.matchAll(/"[^"]*"|\S+/g)];
+  return { words: found.map(m => m[0].replace(/"/g, '')), spans: found.map(m => [start + m.index, start + m.index + m[0].length]), start, end };
+}
+// The remote command of an ssh spec ({ words, start }, see lastCommand) and the line it is in; null when it is none.
+export function remoteCommand(executable, args) {
+  if (executableWord(executable) !== 'ssh' || !Array.isArray(args) || !args.length) return null;
+  const line = String(args[args.length - 1] || '');
+  const last = lastCommand(line);
+  return last && last.words.length ? { words: last.words, before: line.slice(0, last.start) } : null;
+}
+// 2026-12-02 (test 7, problem 9): the words of a Vitest or Jest command that name test files or folders (their places in
+// `words`). The word after an option is that option's value, but for an option that takes none. [] = none, or not sure.
+const NO_VALUE = /^--(?:no-.+|run|silent|coverage|ci|runInBand|verbose|color|globals|dom|isolate)$/;
+export function testFilters(words, runner) {
+  const program = executableWord(words[0]);
+  const npmCli = program === 'node' && /(?:^|\/)npm-cli\.js$/i.test(String(words[1] || '').replace(/\\/g, '/'));
+  let from;
+  if (program === 'npm' || npmCli) { from = words.indexOf('--') + 1; if (!from) return []; }
+  else if (program === 'node' && /(?:^|\/)npx-cli\.js$/i.test(String(words[1] || '').replace(/\\/g, '/'))) from = words.findIndex((w, i) => i > 1 && !w.startsWith('-')) + 1;
+  else if (program === 'node') from = 2;
+  else if (program === 'npx') from = words.findIndex((w, i) => i > 0 && !w.startsWith('-')) + 1;
+  else from = 1;
+  if (runner === 'vitest' && /^(?:run|watch|dev)$/.test(words[from] || '')) from++;
+  const out = [];
+  for (let i = from; i < words.length; i++) {
+    const before = words[i - 1] || '';
+    if (words[i].startsWith('-') || (i > from && before.startsWith('-') && !before.includes('=') && !NO_VALUE.test(before))) continue;
+    out.push(i);
+  }
+  return out;
 }
 // A file name added to a remote shell line: quoted when it holds more than plain path signs.
 function shellWord(file) {
   if (/["%$`!^&|<>\r\n\\]/.test(file)) return null;
   return /^[\w./@+-]+$/.test(file) ? file : '"' + file + '"';
 }
-// The spec's args with the failing files and the longer timeout added; for ssh, at the end of its remote line.
+// The spec's args with the failing files in place of the files and folders it named, and the longer timeout; for ssh, at
+// the end of its remote line. 2026-12-02: the files were added to the folders, so all of them ran again and the rerun
+// never showed "this one file passed" (test 7: a known slow test was never excused).
 function rerunArgs(executable, args, files, runner, timeout = RERUN_TIMEOUT) {
   const limit = timeout ? [timeout] : [];
   if (typeof executable !== 'string' || !Array.isArray(args) || args.some(a => typeof a !== 'string') || !files.length) return null;
@@ -675,11 +707,14 @@ function rerunArgs(executable, args, files, runner, timeout = RERUN_TIMEOUT) {
     const words = files.map(shellWord);
     if (!tail || words.includes(null)) return null;
     const added = [...(tail.dashDash ? ['--'] : []), ...words, ...limit].join(' ');
-    return [...args.slice(0, -1), line.slice(0, last.end).replace(/\s+$/, '') + ' ' + added + line.slice(last.end)];
+    const drop = testFilters(last.words, runner).map(i => last.spans[i]);
+    const kept = drop.reduceRight((text, [a, b]) => text.slice(0, a).replace(/\s+$/, '') + text.slice(b), line.slice(0, last.end));
+    return [...args.slice(0, -1), kept.replace(/\s+$/, '') + ' ' + added + line.slice(last.end)];
   }
   if (args.some(a => RERUN_UNSAFE.test(a))) return null;
   const tail = runnerTail([executable, ...args], runner);
-  return tail ? [...args, ...(tail.dashDash ? ['--'] : []), ...files, ...limit] : null;
+  const drop = new Set(testFilters([executable, ...args], runner).map(i => i - 1));
+  return tail ? [...args.filter((_, i) => !drop.has(i)), ...(tail.dashDash ? ['--'] : []), ...files, ...limit] : null;
 }
 
 // The rerun offer for a finished check: { file, spec, lines } (the CLI writes the spec and prints the lines), or
@@ -697,7 +732,7 @@ export async function rerunSuggestion({ receipt, spec, specArg, script, timeout 
     const failures = timeoutFailures(read(receipt.stdout) + '\n' + read(receipt.stderr));
     if (!failures) return null;
     // Each failing file must be a file of this repository (its name was read right) that this task does not touch.
-    const git = taskFiles(receipt.source.toplevel);
+    const git = taskFiles(receipt.source.toplevel, typeof spec.base === 'string' && /^[\w./-]+$/.test(spec.base) && !spec.base.startsWith('-') ? spec.base : '');
     if (!git || failures.files.some(f => !git.tracked.some(t => sameFile(t, f)) || touched(f, git.changed))) return null;
     const args = rerunArgs(spec.executable, spec.args || [], failures.files, failures.runner, timeout);
     if (!args) return null;

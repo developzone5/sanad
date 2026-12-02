@@ -46,7 +46,7 @@ test('a worker may run the checks, the proof, the suite and the bookkeeping; nev
 
 test('the printed steps name the worker once when a routine command is due, and not when only judgement is due', () => {
   const cheap = render(due(facts({ checks: { beforeProof: false } })), ctx, facts({ checks: { beforeProof: false } })).join('\n');
-  assert.match(cheap, /^WORKER: \d+ of these command\(s\) are routine: node \/g\/chores\.mjs --repo '\/r\/my repo' --notes \/n writes the worker's brief; launch the sonnet-worker/m);
+  assert.match(cheap, /^WORKER: \d+ routine command\(s\) of this round go to a worker, never run by you: node \/g\/chores\.mjs --repo '\/r\/my repo' --notes \/n writes its brief; launch the sonnet-worker/m);
   assert.equal(cheap.split('\nWORKER:').length, 2, 'one WORKER line');
   const pin = { round: 1, kind: 'full', commit: 'h2', ref: 'refs/sanad/review/t/1' };
   const notes = facts({ pins: [pin], lastPin: pin, pinAtHead: true, proof: { done: true }, notes: { known: true, all: [{ n: 1, kind: 'Bug', text: 'x' }], open: [{ n: 1, kind: 'Bug', text: 'x' }] } });

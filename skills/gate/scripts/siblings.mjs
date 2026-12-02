@@ -519,8 +519,8 @@ export function openReason(row, places, { ignoreCase } = {}) {
   if (!places) return '';
   const missing = nums.filter((n) => !places.places.some((p) => p.n === n));
   if (missing.length) return `${names(missing)} not on the places list: add the sibling's name with places.mjs --names`;
-  const gone = nums.filter((n) => places.places.some((p) => p.n === n && p.mark === 'gone'));
-  if (gone.length) return `${names(gone)} gone from the places list`;
+  // 2026-12-02 (test 7, problem 6): a place that left the list (the fix moved or removed its use) keeps its file and
+  // function there, marked (gone), so it still answers the sibling it was given for: judged as any place below.
   const spot = siblingSpot(row.body);
   if (!spot) return 'no file named: start the line with <file>:<line>, or write none: <reason>';
   const file = spot.file;

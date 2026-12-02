@@ -91,8 +91,8 @@ test('every printed command names the task repository or a full folder, so a she
 
 test('the checks and the brief carry --repo; a side with no folder runs its tests from the repository', () => {
   const all = commandLines().map((c) => c.text).join('\n');
-  assert.match(all, /pre-review\.mjs --before-proof --repo '\/r\/my repo' --was/);
-  assert.match(all, /review-brief\.mjs --(?:pin|recheck) --repo '\/r\/my repo' --out/);
+  assert.match(all, /pre-review\.mjs --before-proof --repo '\/r\/my repo' --base \S+ --was/);
+  assert.match(all, /review-brief\.mjs --(?:pin|recheck) --repo '\/r\/my repo' --base [^ ]+ --out/);
   assert.match(all, /check-pr-body\.mjs \/n\/pr-body\.md --notes \/n --repo '\/r\/my repo'/);
   assert.match(all, /^cd '\/r\/my repo' && dotnet test$/m);
 });

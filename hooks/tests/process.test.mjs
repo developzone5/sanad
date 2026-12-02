@@ -7,6 +7,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { runCommand } from '../../skills/gate/scripts/evidence.mjs';
+process.env.SANAD_STOP_NOTES = '1';   // these tests read the gate's quiet notes too
 
 const hooks = process.env.WORKFLOW_HOOKS_ROOT || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const msg = (role, content, rest = {}) => ({ type: role, message: { role, content }, ...rest });

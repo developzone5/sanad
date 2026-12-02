@@ -20,7 +20,8 @@
 # A FOREIGN? line (exit 1) stops a sync that would copy another task's files.
 # 2026-11-11 (TUW-242, TUW-243): every step was typed by hand. A link to an old web server held the ports
 # here, the new server came up on another port behind it, and three web servers stayed on the test machine.
-# Env: REMOTE_WEB_WAIT_SECONDS (default 90); REMOTE_WEB_SYNC, REMOTE_WEB_PREFLIGHT (tests: stand-ins).
+# Env: PREFLIGHT_WAIT_SECONDS (60 here, for the browser check only; 240 in remote-preflight.sh);
+#      REMOTE_WEB_WAIT_SECONDS (default 90); REMOTE_WEB_SYNC, REMOTE_WEB_PREFLIGHT (tests: stand-ins).
 set -uo pipefail
 
 action="${1:-}"; [ "$#" -gt 0 ] && shift
@@ -163,7 +164,8 @@ flags=()
 [ -n "$(git config --get sanad.remoteAppUp || true)" ] && flags+=(--app)
 ready=""
 if [ ${#flags[@]} -gt 0 ]; then
-  pre=$(bash "${REMOTE_WEB_PREFLIGHT:-$here/remote-preflight.sh}" "${flags[@]}" --hold "$hold" 2>&1); code=$?
+  # 2026-12-02: a browser check waits at most 60 s for the container engine (test 7 waited 240 s for nothing).
+  pre=$(PREFLIGHT_WAIT_SECONDS="${PREFLIGHT_WAIT_SECONDS:-60}" bash "${REMOTE_WEB_PREFLIGHT:-$here/remote-preflight.sh}" "${flags[@]}" --hold "$hold" 2>&1); code=$?
   ready=$(printf '%s\n' "$pre" | grep -m1 '^READY ' || true)
   if [ "$code" != 0 ] || [ -z "$ready" ]; then
     [ -n "$pre" ] && printf '%s\n' "$pre" || echo "FAILED: the preflight printed nothing"

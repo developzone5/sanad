@@ -292,7 +292,7 @@ export function planChecks({ repo, base, was, lines, check, places, siblings, no
   // 2026-11-19 (owner yes): the tests-only light path. With `git config sanad.testsOnlyLane true`, a change size-check
   // calls tests only skips the new-test evidence part (one line says why). Switch off: the check runs as before.
   const lightLane = testsOnlyLane(repo, base);
-  checks.push({ name: 'test asserts', cmd: process.execPath, args: [path.join(here, 'check-test-asserts.mjs'), '--repo', repo, '--base', base, ...(check && !textOnly ? ['--check', check] : []), ...(beforeProof ? ['--before-proof'] : []), ...(lightLane ? ['--tests-only-lane'] : [])], cwd: repo, show: true });
+  checks.push({ name: 'test asserts', cmd: process.execPath, args: [path.join(here, 'check-test-asserts.mjs'), '--repo', repo, '--base', base, ...(check && !textOnly ? ['--check', check] : []), ...(beforeProof ? ['--before-proof', ...(breaks ? ['--break-plan'] : [])] : []), ...(lightLane ? ['--tests-only-lane'] : [])], cwd: repo, show: true });
   checks.push({ name: 'commits', cmd: process.execPath, args: [path.join(here, 'check-commits.mjs'), '--repo', repo, '--base', base], cwd: repo });
   // 2026-11-19: asked as data (--json). The text shown is made from it (sizeView), and every caller row is kept
   // for the places check: the printed rows are capped.
@@ -501,7 +501,7 @@ export function fixLines(results, { repo = '<repo>', base = '<base>', notes = '<
   const q = (s) => (/[\s"'$`]/.test(String(s)) ? `"${String(s)}"` : String(s));
   const out = [];
   for (const r of results || []) {
-    if (!r || r.code === 0 || /^not run: a check above failed/.test(String(r.out || ''))) continue;
+    if (!r || r.code === 0) continue;
     const text = String(r.out || '') + ' ' + String(r.notRun || '');
     const name = String(r.name);
     let fix;
@@ -671,10 +671,12 @@ export async function preReview(opts) {
       // All at once; when the list refuses one name (too wide, or no hit), each alone, so the others still join.
       let added = [];
       try {
-        const { writePlaces } = await import('./places.mjs');
-        try { writePlaces({ repo: opts.repo, names: missing, out: opts.places }); added = [...missing]; }
+        const { writePlaces, changedNames } = await import('./places.mjs');
+        let called = {};
+        try { called = changedNames(opts.repo, opts.base).called || {}; } catch { /* the plain word search */ }
+        try { writePlaces({ repo: opts.repo, names: missing, out: opts.places, called }); added = [...missing]; }
         catch {
-          for (const n of missing) { try { writePlaces({ repo: opts.repo, names: [n], out: opts.places }); added.push(n); } catch { /* named below, for the author */ } }
+          for (const n of missing) { try { writePlaces({ repo: opts.repo, names: [n], out: opts.places, called }); added.push(n); } catch { /* named below, for the author */ } }
         }
       } catch { /* the list tool cannot be loaded: every name is named below */ }
       if (added.length) {
@@ -719,20 +721,13 @@ export async function preReview(opts) {
   };
   // The list checks start first; the results keep the plan's order.
   // 2026-11-25 (owner, "the checks pass the first time"): the cheap checks run first (all but lint and the type check,
-  // which may run on the test machine). When one of them fails the run stops there: lint and the type check are named
-  // as not run, so no sync and no slow run is spent on code that must change anyway. Every cheap failure is named at
-  // once, each with its fix (fixLines).
+  // which may run on the test machine), and every failure is named with its fix (fixLines). 2026-12-02 (test 7, problem
+  // 6): lint and the type check run too when a cheap check failed: a list line to close is no code change, and their
+  // first answer came a round later. Their pass is kept for the same code.
   const order = [...checks].sort((a, b) => Number(!LISTS.test(a.name)) - Number(!LISTS.test(b.name)));
   const cheap = order.filter((c) => !isHeavyCheck(c)), heavy = order.filter(isHeavyCheck);
   const firstEnded = await runChecks(cheap, run);
-  const cheapFailed = firstEnded.some((r) => r && r.code !== 0);
-  // A heavy check with a pass kept for this exact code is still read and shown: reading it runs nothing.
-  const heavyEnded = cheapFailed
-    ? await Promise.all(heavy.map(async (c) => {
-      if (c.cached) return run(c);
-      const r = { ...c, code: 1, out: 'not run: a check above failed — fix it first (see FIX), then run again', ms: 0 }; emit(r); return r;
-    }))
-    : await runChecks(heavy, run);
+  const heavyEnded = await runChecks(heavy, run);
   const ended = order.map((c) => (cheap.includes(c) ? firstEnded[cheap.indexOf(c)] : heavyEnded[heavy.indexOf(c)]));
   const results = [...checks.map(c => ended[order.indexOf(c)]), ...owedResults];
   const skippedText = skipped.length ? ` · ${skipped.length} skipped: ${skipped.map(s => s.name).join(', ')}` : '';
