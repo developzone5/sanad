@@ -33,11 +33,13 @@
 // The new lines and the "nothing happens" test live in new-lines.mjs (2026-11-15): red-proof.mjs reads the same
 // lines the same way before any run, and refuses a proof that would leave one of them unproven here.
 //
-// Usage: node check-test-asserts.mjs --repo <path> [--base <ref>] [--check <file>] [--before-proof] [--strict-evidence]
+// Usage: node check-test-asserts.mjs --repo <path> [--base <ref>] [--check <file>] [--before-proof [--break-plan]] [--strict-evidence]
 //   The evidence rows (NOT PROVEN TEST, NO EVIDENCE) fail by default; `git config sanad.strictEvidence false` makes
 //   them warnings. --strict-evidence fails them even then.
 //   --before-proof: skip the proof part (pre-review.mjs --before-proof, run before red-proof.mjs): the
-//                   "nothing happens" proof and the evidence of new tests and check lines.
+//                   "nothing happens" proof and the evidence of new tests and check lines. A check line whose only tagged
+//                   tests no old-code run can prove (a .each table, an older test) is refused now, not after the proof
+//                   (2026-12-02, test 7); --break-plan: a break plan is there, and a break can name such a test.
 // Exit 0: all clear. 1: found (each printed). 2: usage error.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -255,7 +257,16 @@ if (isMain(import.meta.url)) {
     for (const n of missing) console.log(`UNTAGGED: check line C${n} has no new test tagged [C${n}]`);
     // Before the proof a running tagged test is taken as it is: only what no proof can change is said now (a tag
     // on no test, a tag on skipped tests only), so a whole proof is not spent to learn it.
-    noEvidence = checkLinesWithoutEvidence(count, tagged, beforeProof || skipEvidence ? () => true : has);
+    // 2026-12-02 (test 7, problem 7): but for a tagged test the old-code run can never count (it records new plain tests
+    // only, newTests): a .each table or an older test. With no break plan to name it, the check after the proof refused it.
+    const plain = (t) => fresh.some((x) => x.file === t.file && x.line === t.line);
+    const early = skipEvidence || !strict || argv.includes('--break-plan') ? () => true : plain;
+    noEvidence = checkLinesWithoutEvidence(count, tagged, beforeProof || skipEvidence ? early : has);
+    if (beforeProof) for (const c of noEvidence.filter((x) => x.byProof)) {
+      const t = tagged.get(c.n).tests.find((s) => !s.skipped);
+      c.byProof = false;
+      c.why = `${t.file}:${t.line} "${t.titles[t.titles.length - 1] ?? ''}" can get no proof: the run on the old code counts only a new test written as it('…'), not a table (it.each) or an older test. Write [C${c.n}] as one new it('[C${c.n}] …') that loops over the rows inside it, or name this test in a break (breaks.json)`;
+    }
     for (const c of noEvidence) console.log(`NO EVIDENCE: C${c.n} — ${c.why}`);
   }
   // The two ways to give evidence, said once, and only when a proof run can still give it.

@@ -81,7 +81,8 @@ One exception (owner, 2026-11-25): Sanad's own browser check
 change touches a page: each page, once per role and language the ticket names,
 in the installed Edge or Chrome. Its table and screenshot paths go in the final
 report; a failed row is fixed or written as a note with its reason, never left
-out. It adds nothing to the project, and it does not replace the user's own
+out. Without an accounts record for the project it is reported `not done` in one
+line and no app is started. It adds nothing to the project, and it does not replace the user's own
 browser check, which stays as written above. For a browser-only navigation/layout/wiring fix, this manual before/after evidence
 can satisfy UI reproduction and acceptance without a new executable browser test.
 State that no automated browser regression was added. Existing applicable tests

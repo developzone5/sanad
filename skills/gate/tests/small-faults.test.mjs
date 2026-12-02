@@ -176,7 +176,7 @@ test('[T4.10] breaks.mjs refuses a comma list of tags where it takes one test ti
 
 test('[T4.22] the step that names the proof\'s test command is printed before the first pre-review', () => {
   const none = stepText('checks-before-proof', ctx({ sides: [] }), facts());
-  assert.match(none, /sanad\.mjs start --repo \/r --notes \/n --side <name> \[--cwd <the side's folder, full path or inside the repo>\] -- <test command for the changed test files>/);
+  assert.match(none, /sanad\.mjs start --repo \/r --notes \/n --side <name> --fix-files <the files of the fix, a,b> \[--cwd <the side's folder, full path or inside the repo>\] -- <test command for the changed test files>/);
   assert.ok(none.indexOf('--side <name>') < none.indexOf('pre-review.mjs'), 'before the pre-review line');
   assert.match(stepText('new-tests-once', ctx({ sides: [] }), facts()), /--side <name>/);
   assert.doesNotMatch(stepText('checks-before-proof', ctx(), facts()), /--side <name>/, 'a named side needs no step');

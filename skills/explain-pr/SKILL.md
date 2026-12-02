@@ -23,7 +23,7 @@ A check the PR changed is marked `changed`. A check that does not act on this re
 ## 1. Get the whole change
 
 - **PR number:** `gh pr view <n> --json number,title,author,headRefName,baseRefName,body,commits,files,mergeCommit`, `gh pr diff <n>`, and `gh pr checks <n>`. The full file list is `gh pr view <n> --json files --jq '.files[].path'`. Read code at the PR head (or its merge commit once merged: `git show <oid>:<path>`) so line numbers match.
-- **No number:** the integration branch is `git config sanad.integration`, else the first of `staging` → `develop` → `dev` → `main` on `origin`. Files = `git diff --name-only origin/<base>...HEAD`, plus `git diff --name-only HEAD` and `git ls-files --others --exclude-standard` when the tree is dirty. If the branch changes while you read it, say so and stop — explain a stable PR instead.
+- **No number:** the integration branch is `git config --get sanad.integration`, else the first of `staging` → `develop` → `dev` → `main` on `origin`. Files = `git diff --name-only origin/<base>...HEAD`, plus `git diff --name-only HEAD` and `git ls-files --others --exclude-standard` when the tree is dirty. If the branch changes while you read it, say so and stop — explain a stable PR instead.
 
 ## 2. One lesson per feature or fix
 

@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+process.env.SANAD_STOP_NOTES = '1';   // these tests read the gate's quiet notes too
 
 // 2026-11-18, the promise of the stop gate and the scanner behind it: a final message that claims a pass, or hands
 // over a push command, while code changed after the last passing test (or a check failed, or still runs) is blocked;

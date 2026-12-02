@@ -291,7 +291,7 @@ function invoke(hook, entries, options = {}) {
         } };
         throw Error('Unexpected require: ' + n);
       },
-      process: { cwd: () => repo, stdout: { write: (s) => { stdout += s; } }, exit: () => { throw halt; } },
+      process: { env: { SANAD_STOP_NOTES: '1' }, cwd: () => repo, stdout: { write: (s) => { stdout += s; } }, exit: () => { throw halt; } },
     }, { timeout: 4000 });
   } catch (e) { if (e !== halt) throw e; }
   const output = stdout ? JSON.parse(stdout) : {};
@@ -305,6 +305,7 @@ test('a stop with REVIEW: PASS and an open note is blocked with the list', () =>
   const r = stop([...report(), say('REVIEW: PASS', 5)], 'All checks done.\nREVIEW: PASS');
   assert.equal(r.decision, 'block');
   assert.match(r.reason, /^NOTE 1 \(Gap\): Upload\.cs:9 — the error text — is not translated$/m);
+  assert.match(r.reason, /for you, not for the user[^.]*do not send it again/, 'review: the open notes are for the builder');
   assert.match(r.reason, /^NOTE 2 \(Bug\): /m);
   // 2026-11-16: the instruction also says the NOTE lines go in a message with no tool call.
   assert.match(r.reason, /Answer each one in your next message, on its own line: `NOTE 1: fixed — <what changed and its test>` \(only after a code change and a passing test that follow the note\), `NOTE 1: refuted — <the note check's evidence>` \(only a note the note check refuted, never a Blocker\) or `NOTE 1: user — "<the user's exact words>"`\. The NOTE lines go in a message with no tool call \(text in a message that also runs a tool may never reach the record\)\. A note is never closed by the author's own judgement\. \(SG-NOTES\)$/);

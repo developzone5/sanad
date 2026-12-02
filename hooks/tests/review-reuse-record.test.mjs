@@ -7,6 +7,7 @@ import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {createRequire} from 'node:module';
 import {runCommand} from '../../skills/gate/scripts/evidence.mjs';
+process.env.SANAD_STOP_NOTES = '1';   // these tests read the gate's quiet notes too
 
 // 2026-11-18, audit finding 2 (High): `REVIEW: PASS — reused` was accepted on equal patches alone. An unreviewed commit
 // amended only in its message shows equal code in a real range-diff, so a "reused" verdict passed with

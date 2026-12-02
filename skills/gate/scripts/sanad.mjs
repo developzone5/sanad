@@ -34,8 +34,11 @@ import { readRecord, codeFingerprint, recordKey, oldEntries } from './proof-reco
 import { foreignLine as foreignText } from './change-set.mjs';
 import { beforeProofPassed, notesInputs, BEFORE_PROOF_FILES, readFullRun, fullRunFits } from './pre-review-cache.mjs';
 import { sessionRuns, seenReceipts, seenRecord, reviewRecord, firstRound, taskStartSeen, shapeLine, launchPrompts } from './trusted.mjs';
-import { due, render, switchLines, stopFor, breakPlan, budgetLine, askOwner, pathFor, GATE_DIR, q } from './steps.mjs';
+import { due, render, switchLines, stopFor, breakPlan, budgetLine, askOwner, pathFor, pageSide, GATE_DIR, q } from './steps.mjs';
 import { readProject, projectLines } from './project.mjs';
+import { browserState } from './browser-check.mjs';
+import { specFor, writeSpec } from './specs.mjs';
+import { ranCommand, ranTests, remoteWords } from './test-runs.mjs';
 
 export const EVIDENCE_OPEN = (tree) => `<!-- sanad-evidence tree=${tree} -->`;
 export const EVIDENCE_CLOSE = '<!-- /sanad-evidence -->';
@@ -288,7 +291,10 @@ export function markWords(mark) {
 const program = (w) => String(w).replace(/\\/g, '/').split('/').pop().toLowerCase().replace(/\.(?:exe|cmd|bat)$/, '');
 export function sameCommand(words, mark) {
   const want = markWords(mark);
-  const got = words.map(String);
+  // `node …/npm/bin/npx-cli.js x` is `npx x` (specs.mjs writes it so on Windows).
+  const cli = (w) => (program(w[0] || '') === 'node' && /(?:^|[\\/])npm[\\/]bin[\\/](npm|npx)-cli\.js$/i.exec(w[1] || ''));
+  const raw = words.map(String), by = cli(raw);
+  const got = by && !cli(want) ? [by[1].toLowerCase(), ...raw.slice(2)] : raw;
   return want.length > 0 && want.length === got.length && program(want[0]) === program(got[0]) && want.slice(1).every((w, i) => w === got[i + 1]);
 }
 
@@ -304,23 +310,58 @@ export function suiteRunCommand(dirs, mark) {
     try { names = fs.readdirSync(dir).filter((n) => n.toLowerCase().endsWith('.json') && n !== 'metadata.json').sort(); } catch { continue; }
     for (const n of names) {
       const spec = readJson(path.join(dir, n));
-      if (spec && typeof spec.executable === 'string' && Array.isArray(spec.args) && sameCommand([spec.executable, ...spec.args], mark)) return `${tool} ${q(path.join(dir, n).replace(/\\/g, '/'))}`;
+      if (spec && typeof spec.executable === 'string' && Array.isArray(spec.args) && (sameCommand([spec.executable, ...spec.args], mark) || sameCommand(remoteWords(spec), mark))) return `${tool} ${q(path.join(dir, n).replace(/\\/g, '/'))}`;
     }
   }
   const where = (Array.isArray(dirs) && dirs.find(Boolean)) || '<notes>/evidence';
   return `${tool} ${q(`${String(where).replace(/\\/g, '/')}/suite.json`)} (write that spec first: {"executable","args","cwd","outputRoot"} for \`${Array.isArray(mark) ? mark.join(' ') : mark}\`)`;
 }
 
-// The full-suite receipts evidence.mjs wrote: passed, the same tree before and after the run.
-function suiteReceipt(dirs, mark, tree) {
-  if (!mark || !tree) return null;
+// The folder the suite runs in: the one that holds a file the command names, else the one with its package.json.
+function suiteFolder(f, words) {
+  const dirs = [f.top, ...sidesOfTask(f.task).map((x) => path.resolve(f.top, String(x.cwd || '.')))];
+  const named = words.slice(1).filter((w) => /[\\/.]/.test(w) && !w.startsWith('-') && w !== '.');
+  return dirs.find((d) => named.some((w) => fs.existsSync(path.join(d, w))))
+    || (/^(?:npm|npx|pnpm|yarn)(?:\.cmd)?$/i.test(words[0] || '') && dirs.find((d) => fs.existsSync(path.join(d, 'package.json')))) || f.top;
+}
+/**
+ * The evidence specs of the task's own commands, written by the tool (2026-12-02, test 7 problem 4), so the printed run is
+ * a command a worker runs as it is: each side's tests and the suite, on the test machine when the repository has one. A
+ * spec the builder wrote for the same command is kept.
+ */
+export function fillSpecs(f) {
+  if (!f.notesDir || !f.suite) return f;
+  const dir = typeof f.task?.receipts === 'string' && f.task.receipts ? f.task.receipts : path.join(f.notesDir, 'evidence');
+  const get = (key) => (f.config || {})[key.toLowerCase().replace(/^sanad\./, '')] || '';
+  const host = get('sanad.remoteHost'), repo = host ? get('sanad.remoteRepo') : '';
+  const machine = host && repo ? { host, repo } : null;
+  const run = (file) => `node ${q(`${GATE_DIR}/evidence.mjs`)} --spec ${q(file)}`;
+  const make = (name, mark, cwd) => {
+    const words = markWords(mark);
+    const kept = suiteRunCommand([dir], words);
+    if (!kept.includes('(write that spec first') && !/\/auto-[\w-]+\.json/.test(kept)) return kept;
+    return run(writeSpec(dir, name, specFor({ words, cwd, top: f.top, outputRoot: dir, machine, node: get('sanad.node'), base: f.base })));
+  };
+  try {
+    f.suite.focusedRuns = (f.suite.focusSides || []).map((s, i) => make(`tests-${sidesOfTask(f.task)[i]?.name || i + 1}`, s.test, s.cwd));
+    if (f.suite.focusedRuns.length) f.suite.focusedRun = f.suite.focusedRuns[0];
+    if (f.suite.mark) f.suite.run = make('suite', f.suite.mark, suiteFolder(f, markWords(f.suite.mark)));
+    // The test machine runs the code that was last sent there: it is sent first.
+    f.suite.sync = machine && (f.suite.focusedRuns.length || f.suite.run) ? `cd ${q(f.top.replace(/\\/g, '/'))} && bash ~/.claude/scripts/remote/remote-sync.sh` : '';
+  } catch { /* the printed line says how to write the spec */ }
+  return f;
+}
+
+// The receipts evidence.mjs wrote that `ran` accepts (the suite, or a side's tests): passed, the same tree before and after.
+function suiteReceipt(dirs, ran, tree) {
+  if (!ran || !tree) return null;
   for (const dir of dirs) {
     let names = [];
     try { names = fs.readdirSync(dir).filter((n) => n.startsWith('check-')); } catch { continue; }
     for (const n of names) {
       const r = readJson(path.join(dir, n, 'metadata.json'));
       if (!r || r.status !== 'passed' || !r.source || r.source.treeBefore !== tree || r.source.treeAfter !== tree) continue;
-      if (sameCommand([r.executable, ...(Array.isArray(r.args) ? r.args : [])], mark)) return r;
+      if (ran(r)) return r;
     }
   }
   return null;
@@ -349,7 +390,9 @@ export function packageInstalls(top, sides = []) {
     const lock = readJson(path.join(dir, 'package-lock.json'));
     if (!lock) continue;
     const installed = readJson(path.join(dir, 'node_modules', '.package-lock.json'));
-    const want = Object.keys((lock && lock.packages) || {}).filter((k) => k.startsWith('node_modules/'));
+    // 2026-12-02 (test 7, problem 2): an optional package of another system (@esbuild/aix-ppc64) is in the lock and never
+    // installed here, so a good `npm ci` looked incomplete for good (61 packages on the EduQuest page).
+    const want = Object.entries((lock && lock.packages) || {}).filter(([k, v]) => k.startsWith('node_modules/') && !(v && v.optional)).map(([k]) => k);
     const have = installed && installed.packages ? installed.packages : null;
     if (!have || want.some((k) => !(k in have))) out.push({ dir: dir.replace(/\\/g, '/'), command: 'npm ci' });
   }
@@ -467,7 +510,7 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
     textProof = names.some((n) => sizeTool.fileKind(n.replace(/\\/g, '/')) === 'test');
   }
   const receiptDirs = [typeof task.receipts === 'string' && task.receipts ? task.receipts : at('evidence')];
-  const receipt = suiteReceipt(receiptDirs, suiteMark, tree);
+  const receipt = suiteReceipt(receiptDirs, suiteMark && ((r) => ranCommand(r, suiteMark)), tree);
   // The time budget of the size (2026-11-30, owner, light path A task 3) and the work minutes the task's timer counted.
   const budget = { ...budgetOf(lane, sw), used: null, reached: false };
   budget.used = workMinutes(taskTimer(dir, top) || path.join(os.tmpdir(), 'sanad-no-timer'));
@@ -478,9 +521,9 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
   // Review (2026-12-01, hole 2): with the suite left to CI the gate reads a passing receipt of a side's own test command
   // (the focused tests) on this tree, which also is the evidence check the push guard asks for.
   // Each side's command and the folder it runs in (review round 2, H2: the same command in another folder is another run).
-  const focusSides = ci ? sidesOfTask(task).map((s) => ({ test: s.test, cwd: path.resolve(top, String(s.cwd || '.')) })) : [];
+  const focusSides = sidesOfTask(task).map((s) => ({ test: s.test, cwd: path.resolve(top, String(s.cwd || '.')) }));
   const focusTests = focusSides.map((s) => s.test);
-  const focused = focusTests.map((m) => suiteReceipt(receiptDirs, m, tree)).find(Boolean) || null;
+  const focused = focusSides.map((s) => suiteReceipt(receiptDirs, (r) => ranTests(r, s, top), tree)).find(Boolean) || null;
   const focusedRun = focusTests.length ? suiteRunCommand(receiptDirs, focusTests[0]) : '';
   // Medium has the break plan only when the change carries a risk signal (steps.mjs breakPlan). Read from the size check
   // on the change as it is now; a check that cannot be read counts as a risk (null).
@@ -510,6 +553,7 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
   return {
     top, notesDir: dir, task, lane, size, typedSize: typed, last, base, printBase, sizeRecord: sizeRec, ticket, installs: packageInstalls(top, sidesOfTask(task)),
     testsOnly, textProof,
+    browser: dir && pageSide({ sides: sidesOfTask(task) }) ? browserState(top, dir, tree) : null,
     switches: { stopRound: sw.stopround, testsOnlyLane: on(sw.testsonlylane), designChoice: on(sw.designchoice), lateCheckLines: String(sw.latechecklines || '').trim().toLowerCase() !== 'false', remoteHost: sw.remotehost || '' },
     stop: stopFor(lane, sw.stopround), switchHits, riskSignals, quick, budget,
     has: {
@@ -531,6 +575,7 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
     // beforeProof (2026-11-23): the last whole `pre-review --before-proof` run passed on the work tree as it is now.
     checks: { code: undefined, all: undefined, beforeProof: !foreign && ahead > 0 && dir ? beforeProofPassed(top, undefined, notesInputs(BEFORE_PROOF_FILES.map((n) => at(n))), base) : false },
     // run: the exact evidence command of the suite, for the printed steps (2026-11-29, task 4 item 23).
+    config: sw,
     suite: { done: Boolean(receipt || ci), receipt, ci, ciJob, mark: suiteMark, from: suiteFrom, ciFrom, run: suiteMark ? suiteRunCommand(receiptDirs, suiteMark) : '', focused, focusTests, focusSides, focusedRun },
     notes: { known: read.known, all, open: read.known ? all.filter(isOpen) : [] },
     // The session as the scanner read it (batch b task 1): its log, its finished reviewer runs and its passing receipts.
@@ -544,7 +589,7 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
 
 /** The values the command builders fill in: every path of the task. */
 export function context(f) {
-  return { gate: GATE_DIR, lane: f.lane, repo: f.top, notes: f.notesDir, base: f.printBase || f.base, engine: f.task.engine || readText(path.join(f.notesDir, 'engine.txt')).trim() || 'claude',
+  return { gate: GATE_DIR, lane: f.lane, repo: f.top, notes: f.notesDir, base: f.printBase || f.base, checkBase: f.base, engine: f.task.engine || readText(path.join(f.notesDir, 'engine.txt')).trim() || 'claude',
     size: f.size, textProof: Boolean(f.textProof), ticket: f.task.ticket || '', sides: sidesOfTask(f.task) };
 }
 
@@ -615,10 +660,10 @@ export async function trustedFacts(f) {
   const tree = f.git.tree;
   // Fix 1 (owner: count only): each record line's call is noted with its shape; nothing is refused for it.
   const found = [];
-  const receipt = tree && f.suite.mark ? seenReceipts(runs, f.session?.passing, { found }).find((r) => r.source.treeAfter === tree && sameCommand([r.executable, ...r.args], f.suite.mark)) || null : null;
+  const receipt = tree && f.suite.mark ? seenReceipts(runs, f.session?.passing, { found }).find((r) => r.source.treeAfter === tree && ranCommand(r, f.suite.mark)) || null : null;
   // Review round 2 (H2): with the suite left to CI, the focused tests' receipt (a side's command, in its folder) on this tree.
   const sides = sidesOfTask(f.task).map((x) => ({ test: x.test, cwd: path.resolve(f.top, String(x.cwd || '.')) }));
-  const focused = tree && sides.length ? seenReceipts(runs, f.session?.passing, { found: [] }).find((r) => r.source.treeAfter === tree && sides.some((x) => sameCommand([r.executable, ...r.args], x.test) && sameFolder(r.cwd, x.cwd))) || null : null;
+  const focused = tree && sides.length ? seenReceipts(runs, f.session?.passing, { found: [] }).find((r) => r.source.treeAfter === tree && sides.some((x) => ranTests(r, x, f.top))) || null : null;
   const full = readFullRun(f.top);
   const listsNow = notesInputs(BEFORE_PROOF_FILES.map((n) => path.join(f.notesDir || '.', n)));
   const fullFits = Boolean(tree) && fullRunFits(f.top, full, { tree, inputs: listsNow, base: f.base });
@@ -641,7 +686,7 @@ export async function readyItems(f) {
   const items = [];
   const add = (id, done, why) => items.push({ id, done: Boolean(done), why });
   const t = await trustedFacts(f);
-  const preReviewCmd = `node ${q(`${GATE_DIR}/pre-review.mjs`)} --repo ${q(f.top.replace(/\\/g, '/'))} --notes ${q(String(f.notesDir || 'NOTES').replace(/\\/g, '/'))}`;
+  const preReviewCmd = `node ${q(`${GATE_DIR}/pre-review.mjs`)} --repo ${q(f.top.replace(/\\/g, '/'))} --base ${q(f.base)} --notes ${q(String(f.notesDir || 'NOTES').replace(/\\/g, '/'))}`;
   // The review: an accepted REVIEW: PASS on the hooks' review record for HEAD, and for each seat the size asks for a
   // finished first-round run the scanner saw (a re-check never fills one).
   const startCmd = `node ${q(`${GATE_DIR}/sanad.mjs`)} start --repo ${q(f.top.replace(/\\/g, '/'))} --notes ${q(String(f.notesDir || 'NOTES').replace(/\\/g, '/'))}`;
@@ -980,7 +1025,7 @@ export async function main(argv, print = (line) => process.stdout.write(line + '
     let f = readFacts(ask);
     // After the first review the notes decide the step: read them, with the scanner's reader.
     if (!ask.deep && !sessionNotes && f.pins.length) { await loadNotesTools(); f = readFacts(ask); }
-    if (o.cmd === 'next') { for (const l of nextLines(f)) print(l); return 0; }
+    if (o.cmd === 'next') { fillSpecs(f); for (const l of nextLines(f)) print(l); return 0; }
     if (o.cmd === 'self-read') return selfRead(f, o.found, print);
     if (o.cmd === 'size') return saveSize(f, o, print);
     if (o.cmd === 'quick') return saveQuick(f, o, print);
@@ -995,6 +1040,7 @@ export async function main(argv, print = (line) => process.stdout.write(line + '
       for (const i of items) print(`READY ${i.done ? 'done    ' : 'NOT DONE'} — ${i.id}: ${i.why}`);
       // Task 1 fix 1 (owner: count only): the record lines that came from a call that ran other commands too.
       if (f.trustedFacts && f.trustedFacts.shapes) print(`READY note — records: ${f.trustedFacts.shapes}`);
+      if (f.browser) print(`READY ${f.browser.line}`);   // shown, never counted (2026-12-02)
       const left = items.filter((i) => !i.done);
       print(`READY: ${left.length ? `no — ${left.length} of ${items.length} not done` : `yes — ${items.length} of ${items.length} done`} for tree ${f.git.tree ? f.git.tree.slice(0, 10) : 'with uncommitted work'}`);
       if (left.length) print(`A push the owner orders now is saved first: node ${q(`${GATE_DIR}/notes.mjs`)} decide --kind push-now --words OWNER-WORDS --notes ${q(f.notesDir.replace(/\\/g, '/'))}`);
