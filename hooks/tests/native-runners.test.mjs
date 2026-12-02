@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import scan from '../lib/transcript-scan.js';
 import target from '../lib/verification-target.cjs';
 import { runCommand } from '../../skills/gate/scripts/evidence.mjs';
+process.env.SANAD_STOP_NOTES = '1';   // these tests read the gate's quiet notes too
 
 // A real TypeScript install is machine-specific: WORKFLOW_TYPESCRIPT_RUNNER names <any>/node_modules/typescript/bin/tsc
 // (CI sets it; workflow-install.sh finds one under ~/source/repos). The recognition test needs only the path shape.

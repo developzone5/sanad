@@ -5,6 +5,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+process.env.SANAD_STOP_NOTES = '1';   // these tests read the gate's quiet notes too
 
 // 2026-11-19, one block per unverified change. Before, the stop gate blocked every new stop while the same
 // change was unverified (21 identical blocks hit question turns in one day). Now it remembers the change it
@@ -63,7 +64,7 @@ const blockedOnce = () => { const s = session().add(edit('src/App.ts')); blocked
 test('an unverified change is blocked once; the same change at a later stop only warns', () => {
   const s = session().add(edit('src/App.ts'));
   const first = blocked(s, { last: 'I changed App.ts.' });
-  assert.match(first.text, /^Code files were edited this session \(last edit: App\.ts\) but no build\/test has run since the last edit\./);
+  assert.match(first.text, /^Code files were edited this session \(last edit: App\.ts, in [^)]+\) but no build\/test has run since the last edit\./);
   // The host's own second stop of the same turn: the warning, as before.
   assert.match(passed(s, { last: 'Tests have not run yet.', active: true }).text, /NOT verified/);
   // A new user turn with a plain answer: no block again, the warning text.

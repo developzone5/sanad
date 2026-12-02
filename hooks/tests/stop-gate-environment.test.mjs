@@ -5,6 +5,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+process.env.SANAD_STOP_NOTES = '1';   // these tests read the gate's quiet notes too
 
 // 2026-11-20, stop gate P4 (the "promote students" task). The same failed proof blocked the stop on every reply:
 //  1. The gate remembers a blocked change only for a transcript under .claude/projects. An Orca session keeps its

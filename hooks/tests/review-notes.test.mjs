@@ -291,7 +291,7 @@ function invoke(hook, entries, options = {}) {
         } };
         throw Error('Unexpected require: ' + n);
       },
-      process: { cwd: () => repo, stdout: { write: (s) => { stdout += s; } }, exit: () => { throw halt; } },
+      process: { env: { SANAD_STOP_NOTES: '1' }, cwd: () => repo, stdout: { write: (s) => { stdout += s; } }, exit: () => { throw halt; } },
     }, { timeout: 4000 });
   } catch (e) { if (e !== halt) throw e; }
   const output = stdout ? JSON.parse(stdout) : {};
