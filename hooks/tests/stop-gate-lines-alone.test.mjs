@@ -11,6 +11,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+process.env.SANAD_STOP_NOTES = '1';   // these tests read the gate's quiet notes too
 
 const hooks = process.env.WORKFLOW_HOOKS_ROOT || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'lines-alone-')));

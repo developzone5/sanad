@@ -67,8 +67,14 @@ function out(obj) {
   // held was marked, and the same text after the fix was let through).
   if (goOnBlock && !(obj && obj.decision === 'block') && goOnHeldNow()) obj = { decision: 'block', reason: goOnBlock + (obj && obj.systemMessage ? '\n\n' + obj.systemMessage : '') };
   if (!obj || obj.decision !== 'block') markIdle();
+  // 2026-12-02 (owner, test 7 problems 1 and 10): a quiet screen. The host shows `systemMessage` to the user and the
+  // reason to the builder. A plain "verified" or "still running" note asks nobody for a decision, so it is not sent; a
+  // stop that passes unverified (its text has the stop sign) still is. The tests read the notes by the switch.
+  if (obj && obj.decision === 'block') obj = { ...obj, reason: String(obj.reason || '').replace(/ (?=\(SG-(?:UNVERIFIED|PENDING|CLAIM)\))/, FOR_BUILDER).replace(/(?<=a failing run is not verification\.) /, FOR_BUILDER) };
+  else if (obj && typeof obj.systemMessage === 'string' && !obj.systemMessage.includes('⛔') && !(process.env && process.env.SANAD_STOP_NOTES === '1')) obj = {};
   process.stdout.write(JSON.stringify(obj)); process.exit(0);
 }
+const FOR_BUILDER = ' This text is for you, not for the user: they already have your last message, so do not send it again and do not tell them about this check. ';
 function allow() { if (notesBlock || notesWarn || goOnBlock) out({}); markIdle(); process.exit(0); }
 
 function readStdin() {
@@ -172,13 +178,23 @@ function goOnMark(hash) { return parseInt(hash.slice(0, 12), 16) || 1; }
 // 2026-11-29 (owner, final 1 task 2; bench 5 problem 20): the same for every line the workflow asks to send alone: a
 // verdict line (`REVIEW:` / `GATE:`, with one plain sentence before it at most) and a CHECK RETIRED line, alone or
 // with note answers (transcript-scan.js linesAloneOnly). The way on names the step each line leaves due.
+// The work tree of the task: the one the last edit landed in, else the one the last check ran on, else the session's
+// folder. A task's work tree is often not the folder the session started in (2026-12-02, test 7 problem 10).
+function taskFolder() {
+  let dir = '';
+  try { dir = require('./lib/review-store.cjs').reviewedDir(r, input.cwd || process.cwd()); } catch (e) { dir = ''; }
+  const seen = r.completedCheck && r.completedCheck.source && r.completedCheck.source.toplevel;
+  if (!dir && seen && fs.existsSync(String(seen))) dir = String(seen);
+  if (dir) { try { dir = require('child_process').execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 4000, windowsHide: true }).trim() || dir; } catch (e) { /* the folder itself */ } }
+  return String(dir || input.cwd || r.reviewCwd || '').replace(/\\/g, '/');
+}
 try {
   const last = typeof input.last_assistant_message === 'string' ? input.last_assistant_message : null;
   const kinds = last !== null && typeof scan.linesAloneOnly === 'function' ? scan.linesAloneOnly(r, last) : null;
   if (kinds) {
     goOnText = last;
     const next = path.join(__dirname, '..', 'skills', 'gate', 'scripts', 'sanad.mjs').replace(/\\/g, '/');
-    const repo = String(input.cwd || r.reviewCwd || '').replace(/\\/g, '/');
+    const repo = taskFolder();
     const nextCommand = '`node ' + next + ' next' + (repo ? ' --repo "' + repo + '"' : '') + '`';
     if (!kinds.verdicts.length && !kinds.retired) {
       goOnBlock = 'Your last message held only note answers, and the task is not done: do not wait for the user. ' +
@@ -386,7 +402,7 @@ function shown(command) { const c = String(command || '').replace(/\s+/g, ' ').t
 // The edit that is owed, named too. Once the syncs after it are credited (the remote-tip memo), the owed edit
 // is an earlier one: blaming the git change there sent the author after the wrong cause (2026-11-17).
 const owed = synced ? String(r.lastNonSyncEditPath || '') : lastEdit === r.lastNonSyncEdit ? String(r.lastNonSyncEditPath || r.lastEditPath || '') : r.lastEditPath;
-const file = /^<git(?:-remote)?>$/.test(owed) ? ' (last change: a git merge/reset/switch/stash)' : owed && owed !== '<generated>' ? ' (last edit: ' + path.basename(owed) + ')' : '';
+const file = /^<git(?:-remote)?>$/.test(owed) ? ' (last change: a git merge/reset/switch/stash)' : owed && owed !== '<generated>' ? ' (last edit: ' + path.basename(owed) + (taskFolder() ? ', in ' + taskFolder() : '') + ')' : '';
 
 // A live background check of the current work, and nothing failed: its finish notice brings the next
 // stop back to this gate, so the stop waits instead of blocking. Blocking here only made every status

@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+process.env.SANAD_STOP_NOTES = '1';   // these tests read the gate's quiet notes too
 
 // 2026-11-25 (owner), two rules about reviewer notes.
 // 1. Go on after note answers: the NOTE lines go in a message with no tool call, which ends the turn, and the author

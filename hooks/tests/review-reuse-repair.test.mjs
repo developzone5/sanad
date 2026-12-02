@@ -7,6 +7,7 @@ import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {createRequire} from 'node:module';
 import {runCommand} from '../../skills/gate/scripts/evidence.mjs';
+process.env.SANAD_STOP_NOTES = '1';   // these tests read the gate's quiet notes too
 
 // 2026-11-18, repair round on the review record (audit finding 2). THE PROMISE: `REVIEW: PASS — reused` is accepted only
 // when (1) a completed independent review of the ORIGINAL commits is on record and (2) the pushed commits equal them.
