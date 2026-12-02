@@ -123,3 +123,8 @@ test('next and the worker\'s brief of a real task name the same list, and its sp
   const spec = JSON.parse(fs.readFileSync(notes + '/evidence/auto-tests-tests.json', 'utf8'));
   assert.deepEqual(spec.args, ['--test', 'src/a.test.mjs']);
 });
+
+test('the printed commit step names the folder, so no permission question opens (test 7 problem 10)', () => {
+  const shown = steps.render(steps.due(facts()), ctx, facts()).join('\n');
+  assert.match(shown, /git -C \/r add FILES, then git -C \/r commit -m MESSAGE \(each fix: git -C \/r commit --amend --no-edit\)/);
+});

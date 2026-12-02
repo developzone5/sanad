@@ -205,7 +205,7 @@ const prepLines = (c, f) => {
   const places = !((f.lane || c.lane) === 'text' || lightLane(f));
   return [
     ...(places ? [{ text: `before the checks: 1) the places of the changed code: ${refreshLine(c)}, then close each open place`, plain: true }] : []),
-    { text: `${places ? '2)' : 'before the checks: 1)'} one commit on the base (amend each fix into it)`, plain: true },
+    { text: `${places ? '2)' : 'before the checks: 1)'} one commit on the base: git -C ${p(c.repo)} add FILES, then git -C ${p(c.repo)} commit -m MESSAGE (each fix: git -C ${p(c.repo)} commit --amend --no-edit). Keep the folder written out: a variable or a cd opens a question on the user's screen`, plain: true },
     { text: `${places ? '3)' : '2)'} each new test has its [Cn] tag in its title and quotes its ticket line word for word in a comment above it (the ticket-quote check reads the exact words)`, plain: true },
   ];
 };

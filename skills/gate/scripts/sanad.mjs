@@ -329,7 +329,7 @@ function suiteFolder(f, words) {
 export function fillSpecs(f) {
   if (!f.notesDir || !f.suite) return f;
   const dir = typeof f.task?.receipts === 'string' && f.task.receipts ? f.task.receipts : path.join(f.notesDir, 'evidence');
-  const get = (key) => git(f.top, ['config', '--get', key]) || '';
+  const get = (key) => (f.config || {})[key.toLowerCase().replace(/^sanad\./, '')] || '';
   const host = get('sanad.remoteHost'), repo = host ? get('sanad.remoteRepo') : '';
   const machine = host && repo ? { host, repo } : null;
   const run = (file) => `node ${q(`${GATE_DIR}/evidence.mjs`)} --spec ${q(file)}`;
@@ -572,6 +572,7 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
     // beforeProof (2026-11-23): the last whole `pre-review --before-proof` run passed on the work tree as it is now.
     checks: { code: undefined, all: undefined, beforeProof: !foreign && ahead > 0 && dir ? beforeProofPassed(top, undefined, notesInputs(BEFORE_PROOF_FILES.map((n) => at(n))), base) : false },
     // run: the exact evidence command of the suite, for the printed steps (2026-11-29, task 4 item 23).
+    config: sw,
     suite: { done: Boolean(receipt || ci), receipt, ci, ciJob, mark: suiteMark, from: suiteFrom, ciFrom, run: suiteMark ? suiteRunCommand(receiptDirs, suiteMark) : '', focused, focusTests, focusSides, focusedRun },
     notes: { known: read.known, all, open: read.known ? all.filter(isOpen) : [] },
     // The session as the scanner read it (batch b task 1): its log, its finished reviewer runs and its passing receipts.
