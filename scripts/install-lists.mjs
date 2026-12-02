@@ -30,7 +30,7 @@ const GATE = 'claude/skills/gate/scripts/';
 export const PROOF_FILES = [
   ...['change-set.mjs', 'check-ticket-lines.mjs', 'git-bash.mjs', 'is-main.mjs', 'kept.mjs', 'new-lines.mjs', 'note-check.mjs', 'proof-record.mjs',
     'proof-select.mjs', 'red-proof.mjs', 'run-record.mjs', 'size-check.mjs', 'stack.mjs', 'test-machine-lock.mjs', 'test-names.mjs', 'ts-parser.mjs'].map((n) => GATE + n),
-  ...['code-paths.cjs', 'content-edit.cjs', 'process-start.cjs', 'transcript-scan.js', 'verification-target.cjs', 'shell-command.cjs', 'session-root.cjs'].map((n) => 'claude/hooks/lib/' + n),
+  ...['code-paths.cjs', 'process-start.cjs', 'transcript-scan.js', 'verification-target.cjs', 'shell-command.cjs', 'session-root.cjs'].map((n) => 'claude/hooks/lib/' + n),
 ];
 // The test machine's own scripts (the sync, the preflight, the launch and wait helpers).
 export const PROOF_PREFIXES = ['claude/scripts/remote/'];

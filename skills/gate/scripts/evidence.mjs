@@ -630,6 +630,7 @@ function runnerTail(words, runner) {
     if (/(?:^|\/)node_modules\/vitest\/vitest\.mjs$/i.test(script)) return direct('vitest');
     if (/(?:^|\/)node_modules\/(?:jest|jest-cli)\/bin\/jest(?:\.js)?$/i.test(script)) return direct('jest');
     if (/(?:^|\/)node_modules\/npm\/bin\/npm-cli\.js$/i.test(script)) return npm(words.slice(2));
+    if (/(?:^|\/)node_modules\/npm\/bin\/npx-cli\.js$/i.test(script)) return direct(executableWord(words.slice(2).find(w => !w.startsWith('-'))));
     return null;
   }
   if (program === 'vitest' || program === 'jest') return direct(program);
@@ -673,6 +674,7 @@ export function testFilters(words, runner) {
   const npmCli = program === 'node' && /(?:^|\/)npm-cli\.js$/i.test(String(words[1] || '').replace(/\\/g, '/'));
   let from;
   if (program === 'npm' || npmCli) { from = words.indexOf('--') + 1; if (!from) return []; }
+  else if (program === 'node' && /(?:^|\/)npx-cli\.js$/i.test(String(words[1] || '').replace(/\\/g, '/'))) from = words.findIndex((w, i) => i > 1 && !w.startsWith('-')) + 1;
   else if (program === 'node') from = 2;
   else if (program === 'npx') from = words.findIndex((w, i) => i > 0 && !w.startsWith('-')) + 1;
   else from = 1;

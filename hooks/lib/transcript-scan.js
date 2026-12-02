@@ -62,9 +62,6 @@ function isCodeToken(p) {
 // One command grammar for every hook: segment splitting and tokenizing live in
 // shell-command.cjs (quote- and heredoc-aware); re-exported here unchanged.
 const shellCommand = require('./shell-command.cjs');
-// 2026-12-02: without it (a copy that lacks the file) nothing can be judged, and every rule below keeps its old answer.
-let contentJudge = () => ({ judge: () => null, topOf: () => '' });
-try { contentJudge = require('./content-edit.cjs').contentJudge; } catch (e) { /* the old rules */ }
 const { parseCommand, shellPath } = shellCommand;
 // The same command is split and tokenized many times while it is judged; a whole session has tens of
 // thousands of commands (2026-11-12: the first read of a 449 MB session spent seconds here). Each
@@ -2230,8 +2227,6 @@ function newScanState() {
     syncMoves: [],             // those moves and the git syncs (see gitSync): { seq, repo, remote } (2026-11-14)
     helperEdits: [],           // helper agents' edits not yet placed in time: { t, file, pos, edit }
     helperPending: new Map(),  // '<helper file>\n<tool_use id>' -> a helper's edit awaiting its result
-    unknownWrites: [],         // calls whose writes their text does not name: { seq, at, dirs, wrote } (see judgeUnknown; 2026-12-02)
-    contents: [],              // known contents of a work tree: { seq, dir, id, at, full } (a check's source tree, a commit, a git move)
     editSeqs: [],              // seq of every code or test edit (audit 3: a fixed line needs one after its note)
     changeSeqs: [],            // every content change: { seq, path } (path '' = unknown; see creditContent; 2026-11-18)
     refutable: [],             // notes a note checker refuted: { n, evidence, launch, reading }
@@ -2249,7 +2244,7 @@ function newScanState() {
   };
 }
 const STATE_MAPS = ['pending', 'background', 'verificationStates', 'providerStates', 'reviewerCalls', 'reviewerAgents', 'reviewerAt', 'helperCalls', 'helpersRunning', 'stopCalls', 'helperPending', 'expertCalls', 'expertAgents', 'askCalls', 'seatCalls', 'reportPaths'];
-const STATE_LISTS = ['reviews', 'retirements', 'probes', 'passes', 'remoteCheckouts', 'syncMoves', 'helperEdits', 'noteSeqs', 'editSeqs', 'changeSeqs', 'refutable', 'verdictLaunch', 'noteSeats', 'noteClasses', 'restates', 'reportKeys', 'userWords', 'decisions', 'sameAs', 'closedBy', 'unknownWrites', 'contents'];
+const STATE_LISTS = ['reviews', 'retirements', 'probes', 'passes', 'remoteCheckouts', 'syncMoves', 'helperEdits', 'noteSeqs', 'editSeqs', 'changeSeqs', 'refutable', 'verdictLaunch', 'noteSeats', 'noteClasses', 'restates', 'reportKeys', 'userWords', 'decisions', 'sameAs', 'closedBy'];
 function saveState(st) {
   const o = { ...st, finishedUncollected: [...st.finishedUncollected] };
   for (const k of STATE_MAPS) o[k] = [...st[k]];
@@ -2273,96 +2268,12 @@ function restoreState(o) {
   return st;
 }
 
-// ---------------------------------------------------------------------------
-// An edit is an edit, whatever made it (2026-12-02, test 7 problems 8, 15, 16)
-// ---------------------------------------------------------------------------
-// A file outside every repository (the notes folder, a scratch script) is never code of the task, when the session
-// itself works in a repository on disk.
-const places = contentJudge(0);
-function outsideWork(p, cwd) {
-  const file = stripQuotes(p).replace(/^\/([A-Za-z])(?=\/)/, proc && proc.platform === 'win32' ? '$1:' : '/$1');
-  if (!cwd || !/^(?:[A-Za-z]:[\\/]|\/)/.test(file)) return false;
-  try { return !!places.topOf(cwd) && !places.topOf(file) && fs.existsSync(path.dirname(file)); } catch (e) { return false; }
-}
-// Any program may write files its text does not name (`node fix.mjs`, `./tidy.sh`, `gofmt -w src`, `xargs sed -i`), so every
-// call is judged by content but for the programs known to only read, git (judged by its own rules), Sanad's own tools
-// and the checks (review, 2026-12-02: a list of writing programs always missed one).
-const READS_ONLY = /^(?:ls|dir|cat|head|tail|less|more|wc|grep|egrep|fgrep|rg|sort|uniq|cut|tr|nl|od|xxd|diff|cmp|comm|stat|file|du|df|pwd|cd|chdir|pushd|popd|echo|printf|true|false|test|\[|\[\[|sleep|date|which|where|type|whoami|hostname|uname|env|export|set|unset|source|\.|exit|return|read|wait|kill|ps|tasklist|taskkill|basename|dirname|realpath|readlink|seq|jq|git|gh|ssh|curl|ping|if|then|else|elif|fi|for|do|done|while|until|case|esac|in|function|break|continue|local|declare|shift|trap|eval|get-[\w-]+|select-[\w-]+|test-path|write-output|write-host|measure-object|sort-object|where-object|foreach-object|format-[\w-]+|start-sleep|set-location)$/;
-function runsScript(seg) {
-  if (/^\s*[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|\S*)\s*$/.test(String(seg))) return false;   // only a variable is set
-  const { program, args } = programArgs(String(seg).replace(/^\s*(?:(?:do|then|else|!|\{|\()\s+)+/, ''));
-  if (!program || !/^[\w.@+-]+$/.test(program) || READS_ONLY.test(program)) return false;
-  if (/^(?:sed|awk|gawk)$/.test(program) && !args.some((x) => /^-[A-Za-z]*i|^--in-place/.test(x))) return false;
-  if (program === 'find' && !args.some((x) => /^-(?:exec|execdir|ok|okdir|delete|fprint)/.test(x))) return false;
-  if (/^(?:node|nodejs|python[\d.]*|py|bash|sh)$/.test(program) && !args.length) return false;
-  if (/\/\.claude\/|\/skills\/gate\/scripts\//i.test(String(seg).replace(/\\/g, '/'))) return false;
-  return !segmentIsVerify(seg) && !isEvidenceCommand(seg);
-}
-// The folders a call may write in: where it runs, and every absolute path its text names.
-// The folder the session stands in is last, with a mark: alone it does not make that folder the task's (see judge).
-function callDirs(blk, entry, dir) {
-  const cwd = String(entry.cwd || '');
-  const out = new Set(dir && dir !== cwd && dir !== joinFolder(cwd, '', false) && dir !== joinFolder(cwd, '', true) ? [dir] : []);
-  for (const m of String(blk.input.command || '').matchAll(/(?<![\w/:.])(?:[A-Za-z]:[\\/]|\/[a-z]\/)[^'"`\s;|&<>()$*?,]+/g)) {
-    if (out.size >= 12) break;
-    out.add(m[0].replace(/\\+/g, '/'));
-  }
-  return [...out, ...(cwd ? ['cwd:' + cwd] : [])];
-}
-// A commit, or a git move of the work tree: HEAD after it is a known content.
-function headMove(seg, paths) {
-  const { program, args } = programArgs(seg);
-  if (program !== 'git') return null;
-  const commit = gitSubcommand(args).sub === 'commit';
-  if (!commit && !paths.some((p) => GIT_CHANGE.test(p))) return null;
-  const at = args.indexOf('-C');
-  return { commit, dir: at !== -1 ? stripQuotes(args[at + 1] || '') : '' };
-}
-// Keeps what a finished call says of contents: its unnamed writes, and HEAD after its commits and git moves.
-function keepContents(st, rec, text, at, isErr) {
-  // A background call is settled twice, at its launch and at its finish: what it wrote can come after a check that ran
-  // between them, so its finish is judged as a write of its own.
-  for (const u of rec.unknown || []) st.unknownWrites.push({ ...u, ...(rec.settledOnce ? { seq: ++st.seq } : {}), wrote: u.wrote && !(isErr && rec.verifySeq === -1) });
-  if (rec.settledOnce) rec.unknown = [];
-  rec.settledOnce = true;
-  const ids = [...String(text || '').matchAll(/^\[[^\]\r\n]* ([0-9a-f]{7,64})\]/gm)].map((m) => m[1]);
-  const commits = (rec.heads || []).filter((h) => h.commit).length;
-  let k = 0;
-  for (const h of rec.heads || []) {
-    const id = h.commit && ids.length === commits ? ids[k++] : '';
-    if (h.dir && (id || !isErr)) st.contents.push({ seq: h.seq, dir: h.dir, id, at, full: false });
-  }
-}
-// The author's edits a `NOTE n: fixed` line may rest on: the named ones, and the unnamed ones that changed code.
-function editsForNotes(st, text) {
-  if (!st.unknownWrites.length || !/\bNOTE\s+\d+\W{0,4}fixed\b/i.test(text)) return st.editSeqs;
-  return [...st.editSeqs, ...judgeUnknown(st, contentJudge(), true)].sort((a, b) => a - b);
-}
-// The unnamed writes, judged. forNotes: only the sequence numbers of those that changed code (the state is not changed).
-// Otherwise each one that changed code is credited as an edit of the file it changed; one that changed none is dropped;
-// one nobody can judge keeps the old rule (a call whose text writes is an edit, any other is none).
-function judgeUnknown(st, judge, forNotes) {
-  const items = [...st.unknownWrites].sort((a, b) => b.seq - a.seq);
-  if (forNotes) {
-    const from = st.noteSeqs.length ? Math.min(...st.noteSeqs) : Infinity;
-    return items.filter((u) => u.seq > from).filter((u) => { const v = judge.judge(u, st.contents); return !!v && v.edit; }).map((u) => u.seq);
-  }
-  for (const u of items) {
-    const v = judge.judge(u, st.contents);
-    if (v ? !v.edit : !u.wrote) continue;
-    const file = v ? v.top + '/' + v.paths[0] : '<generated>';
-    creditEdit(st, { editSeq: u.seq, editPath: file, nonGitEditSeq: u.seq, noteEditSeq: v ? u.seq : -1, nonRemoteEditSeq: u.seq, nonSyncEditSeq: u.seq, nonSyncEditPath: file, remotes: [], syncs: [] });
-    if (v) for (const p of v.paths.slice(0, 200)) creditContent(st, u.seq, v.top + '/' + p);
-  }
-  return [];
-}
-
 // The edit (and check) facts of an Edit-like or shell tool use, the same for the session and its helpers
 // (editsOnly: a helper's, whose checks never count; only whether it verifies is kept, for the error rule).
-function fillToolRecord(rec, blk, entry, seq, editsOnly = false, worker = false) {
+function fillToolRecord(rec, blk, entry, seq, editsOnly = false) {
   if (EDIT_TOOLS.has(blk.name)) {
     const p = String(blk.input.file_path || blk.input.notebook_path || '');
-    if (isCodePath(p) && !outsideWork(p, entry.cwd)) { rec.editSeq = seq; rec.editPath = p; rec.nonGitEditSeq = seq; rec.noteEditSeq = seq; rec.nonRemoteEditSeq = seq; rec.nonSyncEditSeq = seq; rec.nonSyncEditPath = p; }
+    if (isCodePath(p)) { rec.editSeq = seq; rec.editPath = p; rec.nonGitEditSeq = seq; rec.noteEditSeq = seq; rec.nonRemoteEditSeq = seq; rec.nonSyncEditSeq = seq; rec.nonSyncEditPath = p; }
     if (isContentPath(p)) noteContentChange(rec, seq, p);   // 2026-11-18: any file counts for the note check, with its path
     return;
   }
@@ -2404,20 +2315,12 @@ function fillToolRecord(rec, blk, entry, seq, editsOnly = false, worker = false)
       // 2026-11-17 (audit H1): only a bare run can be read as proof; a redirect, a substitution or a one-sided filter hides the new/changed commits.
       rec.rangeDiffReadable = rangeDiffCommandReadable(String(segs[i]));
     }
-    let paths = [...segmentEditPaths(expanded[i], cdDir, i + 1 < expanded.length && readsStdin(expanded[i + 1]), i > 0 && (segmentIsVerify(segs[i - 1]) || isEvidenceCommand(segs[i - 1])), i > 0 && isReporter(segs[i - 1])), ...(i === heredocAt ? ['<generated>'] : [])].filter((p) => !(stashBundle && p === '<git>' && /\bstash\b/i.test(segs[i])))
-      .filter((p) => p[0] === '<' || !outsideWork(joinFolder(p, syncDir, gitBash), entry.cwd));
-    // 2026-12-02 (test 7): what a script wrote is told by the files' content, not by its text (see judgeUnknown).
-    const wrote = paths.includes('<generated>');
-    if (wrote) paths = paths.filter((p) => p !== '<generated>');
-    if (wrote || ((!editsOnly || worker) && runsScript(expanded[i]))) rec.unknown.push({ seq: frac, at: String(entry.timestamp || ''), dirs: callDirs(blk, entry, syncDir), wrote });
-    const head = headMove(expanded[i], paths);
-    if (head) rec.heads.push({ seq: frac, dir: head.dir ? joinFolder(head.dir, syncDir, gitBash) : syncDir, commit: head.commit });
+    const paths = [...segmentEditPaths(expanded[i], cdDir, i + 1 < expanded.length && readsStdin(expanded[i + 1]), i > 0 && (segmentIsVerify(segs[i - 1]) || isEvidenceCommand(segs[i - 1])), i > 0 && isReporter(segs[i - 1])), ...(i === heredocAt ? ['<generated>'] : [])].filter((p) => !(stashBundle && p === '<git>' && /\bstash\b/i.test(segs[i])));
     // 2026-11-18 (audit 3 repair; scoped staleness): each change keeps its path; a git move has none ('').
     const noMove = gitMovesNoContent(expanded[i]);   // 2026-11-18 (repair 6): a git form that moves no file content
     for (const p of paths) if (p !== '<generated>' && !(noMove && GIT_CHANGE.test(p))) noteContentChange(rec, frac, GIT_CHANGE.test(p) ? '' : p);
     for (const p of contentChange(expanded[i], cdDir)) noteContentChange(rec, frac, p);
     if (paths.length) {
-      if (paths.some((p) => !GIT_CHANGE.test(p))) rec.shellWrite = { at: String(entry.timestamp || ''), dirs: callDirs(blk, entry, syncDir) };
       rec.editSeq = frac; rec.editPath = paths[0];
       if (paths.some((p) => !GIT_CHANGE.test(p))) rec.nonGitEditSeq = frac; if (paths.some((p) => !GIT_CHANGE.test(p) && p !== '<generated>')) rec.noteEditSeq = frac; // a git move or a formatter run is no author edit
       if (paths.some((p) => p !== '<git-remote>')) rec.nonRemoteEditSeq = frac;
@@ -2445,7 +2348,7 @@ function fillToolRecord(rec, blk, entry, seq, editsOnly = false, worker = false)
     if (proof) rec.proof = proof;
   }
 }
-const emptyRecord = (background) => ({ unknown: [], heads: [], editSeq: -1, editPath: '', nonGitEditSeq: -1, noteEditSeq: -1, contentChangeSeq: -1, contentChanges: [], nonRemoteEditSeq: -1, remotes: [], nonSyncEditSeq: -1, nonSyncEditPath: '', syncs: [], verifySeq: -1, verifyKey: '', evidence: false, providerSeq: -1, rangeDiffSeq: -1, gitRepo: '', background });
+const emptyRecord = (background) => ({ editSeq: -1, editPath: '', nonGitEditSeq: -1, noteEditSeq: -1, contentChangeSeq: -1, contentChanges: [], nonRemoteEditSeq: -1, remotes: [], nonSyncEditSeq: -1, nonSyncEditPath: '', syncs: [], verifySeq: -1, verifyKey: '', evidence: false, providerSeq: -1, rangeDiffSeq: -1, gitRepo: '', background });
 
 // Each finished run is its own entry, even when two share a launch time (2026-11-20): id = the tool-use id of
 // the launch, seat = who it was. An entry saved by an older scan has no id: it stays valid, and the first run
@@ -2585,7 +2488,7 @@ function feedLine(st, l) {
       }
       // Reviewer notes (2026-11-12): what this turn claims, and each note's outcome line.
       if (claimsReview(blk.text)) res.turnClaim = true;
-      if (applyOutcomes(res.reviewNotes, st.noteSeqs, st.userWords, plain, { seq, edits: editsForNotes(st, plain), changes: st.changeSeqs, passes: st.passes.map((p) => p.seq), refutable: st.refutable, same: st.sameAs, decisions: st.decisions, closedBy: st.closedBy, carry: () => carrySwitch(st.cwd) })) pruneUserWords(st);
+      if (applyOutcomes(res.reviewNotes, st.noteSeqs, st.userWords, plain, { seq, edits: st.editSeqs, changes: st.changeSeqs, passes: st.passes.map((p) => p.seq), refutable: st.refutable, same: st.sameAs, decisions: st.decisions, closedBy: st.closedBy, carry: () => carrySwitch(st.cwd) })) pruneUserWords(st);
       continue;
     }
 
@@ -2635,7 +2538,7 @@ function feedLine(st, l) {
         Object.assign(rec, st.background.get(blk.input.task_id), { editSeq: -1, taskId: blk.input.task_id });
       }
       if (blk.name === 'Agent') st.helperCalls.set(blk.id, seq);
-      if (rec.editSeq !== -1 || rec.contentChangeSeq !== -1 || rec.verifySeq !== -1 || rec.providerSeq !== -1 || rec.rangeDiffSeq !== -1 || rec.unknown.length || rec.heads.length) st.pending.set(blk.id, rec);
+      if (rec.editSeq !== -1 || rec.contentChangeSeq !== -1 || rec.verifySeq !== -1 || rec.providerSeq !== -1 || rec.rangeDiffSeq !== -1) st.pending.set(blk.id, rec);
       continue;
     }
 
@@ -2846,9 +2749,6 @@ function settle(st, rec, blk, entry) {
   // An Edit/Write that errored changed nothing; a shell segment that
   // wrote a file usually did, even if a later segment failed.
   if (rec.editSeq !== -1 && !(isErr && rec.verifySeq === -1)) creditEdit(st, rec);
-  // `sed -i … && grep -q x`: the write happened, the later part failed. The content says whether it did (review, 2026-12-02).
-  else if (rec.editSeq !== -1 && rec.shellWrite) st.unknownWrites.push({ seq: rec.editSeq, ...rec.shellWrite, wrote: false });
-  keepContents(st, rec, rec.heads.length ? resultText(blk, entry) : '', String(entry.timestamp || ''), isErr);
   if ((rec.contentChangeSeq ?? -1) !== -1 && !(isErr && rec.verifySeq === -1)) {
     // Each change with its own seq and path (2026-11-18, scoped staleness); a record without the list is one unknown path.
     if (Array.isArray(rec.contentChanges) && rec.contentChanges.length) for (const c of rec.contentChanges) creditContent(st, c.seq, c.path);
@@ -2856,8 +2756,6 @@ function settle(st, rec, blk, entry) {
   }
   if (rec.verifySeq !== -1) {
     const receipt = rec.evidence ? checkReceipt(blk, entry) : null;
-    const held = receipt && receipt.record.source;
-    if (held && held.toplevel && held.treeBefore && held.treeBefore === held.treeAfter) st.contents.push({ seq: rec.verifySeq, dir: String(held.toplevel), id: String(held.treeAfter), at: '', full: true });
     const key = receipt?.key || rec.verifyKey;
     // A decorated run (output sent to a file, cut by a tail) may show no receipt line: no credit, not a failure.
     const checkOutcome = rec.evidence && outcome !== 'pending' ? receipt?.outcome || (rec.evidenceDecorated ? 'none' : 'failed') : outcome;
@@ -2965,10 +2863,10 @@ function feedHelperLine(st, file, l, pos, worker = false) {
     if (!blk || typeof blk !== 'object') continue;
     if (blk.type === 'tool_use' && blk.input && typeof blk.input === 'object' && (EDIT_TOOLS.has(blk.name) || SHELL_TOOLS.has(blk.name))) {
       const rec = emptyRecord(false);
-      fillToolRecord(rec, blk, entry, 0, true, worker);
+      fillToolRecord(rec, blk, entry, 0, true);
       const check = worker ? helperCheck(blk, entry) : null;
-      if (rec.editSeq !== -1 || rec.contentChangeSeq !== -1 || rec.unknown.length || check) {
-        st.helperPending.set(file + '\n' + blk.id, { ...(check ? { check } : {}), ...(rec.unknown.length ? { unknown: rec.unknown.map((u) => ({ at: u.at, dirs: u.dirs, wrote: u.wrote })) } : {}), ...(rec.shellWrite ? { shellWrite: rec.shellWrite } : {}), editPath: rec.editPath, nonGit: rec.nonGitEditSeq !== -1, noteEdit: rec.noteEditSeq !== -1, content: rec.contentChangeSeq !== -1, contentPaths: rec.contentChanges.map((c) => c.path), nonRemote: rec.nonRemoteEditSeq !== -1,
+      if (rec.editSeq !== -1 || rec.contentChangeSeq !== -1 || check) {
+        st.helperPending.set(file + '\n' + blk.id, { ...(check ? { check } : {}), editPath: rec.editPath, nonGit: rec.nonGitEditSeq !== -1, noteEdit: rec.noteEditSeq !== -1, content: rec.contentChangeSeq !== -1, contentPaths: rec.contentChanges.map((c) => c.path), nonRemote: rec.nonRemoteEditSeq !== -1,
           gitRepo: rec.gitRepo, remotes: rec.remotes.map((r) => r.repo), verifies: rec.verifySeq !== -1, at: String(entry.timestamp || ''),
           nonSync: rec.nonSyncEditSeq !== -1, nonSyncPath: rec.nonSyncEditPath, syncs: rec.syncs.map((c) => ({ repo: c.repo, remote: c.remote })) });
       }
@@ -2977,13 +2875,7 @@ function feedHelperLine(st, file, l, pos, worker = false) {
       const edit = st.helperPending.get(key);
       st.helperPending.delete(key);
       // The same rule as the session's own edits (settle): a rejected or failed edit changed nothing.
-      if (userRejected(blk, entry)) continue;
-      if (blk.is_error === true && !edit.verifies && !edit.check) {
-        // A script that wrote and then failed: judged by content alone.
-        const tried = [...(edit.unknown || []), ...(edit.shellWrite ? [edit.shellWrite] : [])].map((u) => ({ ...u, wrote: false }));
-        if (!tried.length) continue;
-        Object.assign(edit, { unknown: tried, editPath: '', content: false, contentPaths: [], nonGit: false });
-      }
+      if (userRejected(blk, entry) || (blk.is_error === true && !edit.verifies && !edit.check)) continue;
       const t = Date.parse(entry.timestamp || edit.at || '');
       if (!Number.isFinite(t)) continue;
       // A worker's check keeps what settle reads of its result: the text, the error flag, the exit code (2026-11-30).
@@ -3026,10 +2918,8 @@ function creditHelperCheck(st, check) {
   settle(st, rec, { type: 'tool_result', content: r.text, is_error: r.isError }, { timestamp: r.at, toolUseResult });
 }
 function creditHelperWrites(st, edit) {
-  if (!edit.editPath && !edit.content && !edit.unknown && edit.check) return;   // a check only: no write to credit
+  if (!edit.editPath && !edit.content && edit.check) return;   // a check only: no write to credit
   const s = ++st.seq;
-  for (const u of edit.unknown || []) st.unknownWrites.push({ seq: s, at: u.at, dirs: u.dirs, wrote: u.wrote !== false });
-  if (edit.unknown && !edit.editPath && !edit.content) return;
   if (edit.content === undefined ? edit.nonGit : edit.content) {   // an edit kept before this field counts as before
     const paths = Array.isArray(edit.contentPaths) && edit.contentPaths.length ? edit.contentPaths : [''];
     for (const p of new Set(paths)) creditContent(st, s, p);
@@ -3051,7 +2941,7 @@ function creditHelperWrites(st, edit) {
 // ---------------------------------------------------------------------------
 
 // 2: the saved state gained the owner's dialog answers, the SAME lines and the session folder (2026-11-19).
-const SCAN_CACHE_VERSION = 3;
+const SCAN_CACHE_VERSION = 2;
 const MARK_BYTES = 4096;
 const CHECKPOINT_MS = 2000;
 function fileMark(fd, offset) {
@@ -3065,7 +2955,7 @@ function fileMark(fd, offset) {
 function codeStamp() {
   if (typeof __filename !== 'string' || typeof __dirname !== 'string') return '';
   try {
-    return [__filename, path.join(__dirname, 'shell-command.cjs'), path.join(__dirname, 'verification-target.cjs'), path.join(__dirname, 'content-edit.cjs'), path.join(__dirname, 'code-paths.cjs')]
+    return [__filename, path.join(__dirname, 'shell-command.cjs'), path.join(__dirname, 'verification-target.cjs')]
       .map((f) => { const s = fs.statSync(f); return s.size + ':' + s.mtimeMs; }).join('|');
   } catch (e) { return ''; }
 }
@@ -3218,7 +3108,6 @@ function scanOpen(transcriptPath, fd) {
 function finishScan(st) {
   // Helper edits later than every session entry read so far happened last.
   while (st.helperEdits.length) creditHelperEdit(st, st.helperEdits.shift());
-  if (st.unknownWrites.length) judgeUnknown(st, contentJudge(), false);
   const res = st.res;
   const { verificationStates, providerStates, retirements, probes, passes, background, pending, helpersRunning, finishedUncollected, remoteCheckouts, reviews } = st;
   // The same failed check is retired only by its named replacement passing AFTER the line.
