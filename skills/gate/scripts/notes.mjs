@@ -381,9 +381,9 @@ export async function gateRecords(o, list) {
   // git config sanad.suite, else the task's suite (task.json). The typed --tests count can only block.
   let suite = git(top, ['config', '--local', '--get', 'sanad.suite']) || '', from = suite ? 'git config sanad.suite' : '';
   if (!suite && o.notes && store) { try { suite = String(store.readTask(path.resolve(o.notes))?.suite || ''); from = suite ? 'task.json' : ''; } catch { suite = ''; } }
-  const { sameCommand } = await import('./sanad.mjs');
+  const { ranCommand, ranTests } = await import('./test-runs.mjs');
   const found = [];
-  const seen = suite ? t.seenReceipts(runs, list.scan && list.scan.passingReceipts, { found }).filter((r) => r.source.treeAfter === tree && sameCommand([r.executable, ...r.args], suite)) : [];
+  const seen = suite ? t.seenReceipts(runs, list.scan && list.scan.passingReceipts, { found }).filter((r) => r.source.treeAfter === tree && ranCommand(r, suite)) : [];
   const integration = git(top, ['config', '--get', 'sanad.integration']);
   let base = integration ? 'origin/' + integration : '';
   if (!base && o.notes && store) { try { base = String(store.readTask(path.resolve(o.notes))?.base || ''); } catch { base = ''; } }
@@ -406,7 +406,7 @@ export async function gateRecords(o, list) {
   const focus = sidesNow.map((x) => x.test);
   const textOnly = ciSize && !sidesNow.length && ['tiny', 'text'].includes(sizedNow);
   const onTree = ciSize && !seen.length ? t.seenReceipts(runs, list.scan && list.scan.passingReceipts, { found }).filter((r) => r.source.treeAfter === tree) : [];
-  const seenFocus = sidesNow.length ? onTree.filter((r) => sidesNow.some((x) => sameCommand([r.executable, ...r.args], x.test) && sanadTool.sameFolder(r.cwd, x.cwd))) : textOnly ? onTree : [];
+  const seenFocus = sidesNow.length ? onTree.filter((r) => sidesNow.some((x) => ranTests(r, x, top))) : textOnly ? onTree : [];
   const named = !suite && !focus.length && !textOnly ? 'no suite command named: git config sanad.suite "<the full suite command>" (or start --suite)' : '';
   const asked = suite ? `\`${suite}\` (from ${from})` : textOnly ? 'any check (a text change has no test command)' : `a side's test command (${focus.map((m) => `\`${m}\``).join(', ')})`;
   const focusHint = focus.length && suite ? ` A ${sizedNow} change leaves the full suite to CI: a passing receipt of a side's test command on this tree counts too (${focus.map((m) => `\`${m}\``).join(', ')}).` : '';

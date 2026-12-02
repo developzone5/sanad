@@ -171,7 +171,10 @@ export const pageSide = (c) => (c.sides || []).some((s) => s && (/\b(?:page|page
 const listFlags = (c) => `--lines ${note(c, 'lines.md')} --check ${note(c, 'check.md')} --places ${note(c, 'places.md')} --siblings ${note(c, 'siblings.md')}`;
 // --notes too (attack, 2026-11-23): only with it does --before-proof read the folder's break list and the task's test
 // command, so the break plan check runs (or fails when no command is named).
-const preReview = (c, extra = '') => `${tool(c, 'pre-review.mjs')}${extra} --repo ${p(c.repo)} --was ${q(c.size || 'SIZE')} ${listFlags(c)} --notes ${p(c.notes)}`;
+// 2026-12-02 (test 7, problem 3): each printed check names the task's base, the one `next` and `ready` judge it by. With none
+// the tool took origin/staging, and a task on another base ran every check on the wrong change.
+const checkBase = (c) => (c.checkBase || c.base ? ` --base ${q(c.checkBase || c.base)}` : '');
+const preReview = (c, extra = '') => `${tool(c, 'pre-review.mjs')}${extra} --repo ${p(c.repo)}${checkBase(c)} --was ${q(c.size || 'SIZE')} ${listFlags(c)} --notes ${p(c.notes)}`;
 // A text-path change that adds or changes a test file has the proof steps too (f.textProof). The brief tool
 // rejects a --proof-log file that is not there: the text path and the tests-only lane have no proof log.
 const noProofStep = (f) => lightLane(f) || (f.lane === 'text' && !f.textProof);
@@ -179,7 +182,7 @@ const noProofStep = (f) => lightLane(f) || (f.lane === 'text' && !f.textProof);
 // log of the notes folder (proof*.log) that exists, one quoted --proof-log each (a folder name may hold a comma).
 // Fix round: with no log on disk the option is left out, never a name of a file that is not there.
 const proofLogs = (f) => (Array.isArray(f.proofLogs) ? f.proofLogs : []).map((l) => ' --proof-log ' + p(l)).join('');
-const brief = (c, f, extra) => `${tool(c, 'review-brief.mjs')} ${extra} --repo ${p(c.repo)} --out ${note(c, 'brief.md')} --ticket ${note(c, 'ticket.md')} --lines ${note(c, 'lines.md')} --check ${note(c, 'check.md')} --places ${note(c, 'places.md')}${(c.lane === 'text' && !f.textProof) || lightLane(f) ? '' : proofLogs(f)} --engine ${q(c.engine || 'claude')} --size ${q(c.size || 'SIZE')}`;
+const brief = (c, f, extra) => `${tool(c, 'review-brief.mjs')} ${extra} --repo ${p(c.repo)}${checkBase(c)} --out ${note(c, 'brief.md')} --ticket ${note(c, 'ticket.md')} --lines ${note(c, 'lines.md')} --check ${note(c, 'check.md')} --places ${note(c, 'places.md')}${(c.lane === 'text' && !f.textProof) || lightLane(f) ? '' : proofLogs(f)} --engine ${q(c.engine || 'claude')} --size ${q(c.size || 'SIZE')}`;
 // 2026-11-25 (owner): the suite step says where its receipt goes, so the suite runs once (test 4: it ran twice).
 // Review of light path A (2026-12-01, hole 2): with the suite left to CI, the gate reads the focused tests' receipt (a
 // side's own test command through the evidence helper, on this tree); that run is the push guard's evidence check too.
@@ -305,7 +308,7 @@ export const STEPS = [
     lines: (c) => [{ text: 'write the fix of the rule in every place that shares it: each place on the list and any other with that rule or data', plain: true },
       // 2026-11-28 (owner, batch b task 3; test 4: 5 minutes on tests before the fix): the tests are written beside the fix,
       // by the worker of the task engine.
-      { text: `side by side: a ${worker(c)} writes the tests` + ' from the ticket lines and the check lines (with the planned breaks in words), never from the fix\'s code, while you write the fix; its brief says each test quotes its ticket line word for word in a comment above it, with the [Cn] tag in its title; read and own its diff before the commit', plain: true }] },
+      { text: `side by side: a ${worker(c)} writes the tests` + ' from the ticket lines and the check lines (with the planned breaks in words), never from the fix\'s code, while you write the fix; its brief says each test quotes its ticket line word for word in a comment above it, with the [Cn] tag in its title, and is a plain it(…) that loops over its rows, never an it.each table (the proof cannot count one); read and own its diff before the commit', plain: true }] },
   { id: 'new-tests-once', loop: 'Step 3, item 2', lanes: CODE, beside: 'commit',
     done: (f) => f.git.ahead > 0 && f.git.clean,
     lines: (c) => [

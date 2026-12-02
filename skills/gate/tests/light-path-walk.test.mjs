@@ -130,7 +130,7 @@ test('[W.4] a "go quick" task reaches ready: places, code, tests and their proof
   for (const id of ['review', 'notes', 'fix-round', 'last-round', 'verdict', 'second-look']) assert.ok(!order.includes(id), `go quick has no ${id}: ${order.join(' → ')}`);
   for (const id of ['places', 'proof', 'gate']) assert.ok(order.includes(id), `go quick walks ${id}: ${order.join(' → ')}`);
   assert.doesNotMatch(text, /review-brief\.mjs/);
-  assert.match(text, /pre-review\.mjs --repo \S+ --was [^\n]*--notes \/n$/m, 'the full checks the gate reads are printed (not --before-proof)');
+  assert.match(text, /pre-review\.mjs --repo \S+ --base \S+ --was [^\n]*--notes \/n$/m, 'the full checks the gate reads are printed (not --before-proof)');
   assert.match(text, /notes\.mjs verdict --gate/);
 });
 
