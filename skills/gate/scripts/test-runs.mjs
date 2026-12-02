@@ -90,18 +90,32 @@ function dotnetCovers(want, got) {
 
 // The output names the test file on a line that passed (Vitest `✓ src/a.test.ts (3 tests)`, Jest `PASS src/a.test.ts`).
 const ANSI = /\x1b\[[0-9;]*[A-Za-z]/g;
+// The whole name: a space, `|`, `/` or the start before it; a space, `|` or the end after it. A name may hold spaces and brackets.
+function named(line, want) {
+  for (let i = line.indexOf(want); i >= 0; i = line.indexOf(want, i + 1)) {
+    if ((i === 0 || /[\s|/]/.test(line[i - 1])) && (i + want.length === line.length || /[\s|]/.test(line[i + want.length]))) return true;
+  }
+  return false;
+}
 function showsPassed(log, file) {
   const want = slash(file);
-  return log.replace(ANSI, '').split(/\r?\n/).some((l) => /^\s*(?:✓|√|PASS\b)/.test(l) && l.split(/[\s|()]+/).some((w) => slash(w) === want || slash(w).endsWith('/' + want)) && !/\b0 tests?\b/.test(l));
+  return log.replace(ANSI, '').split(/\r?\n/).some((l) => /^\s*(?:✓|√|PASS\b)/.test(l) && named(slash(l), want) && !/\b0 tests?\b/.test(l));
 }
+
+// `node …/npm/bin/npx-cli.js vitest run` is `npx vitest run`: specs.mjs writes it so on Windows.
+const plainWords = (words) => {
+  const m = program(words[0] || '') === 'node' && /(?:^|\/)npm\/bin\/(npm|npx)-cli\.js$/i.exec(slash(words[1] || ''));
+  return m ? [m[1].toLowerCase(), ...words.slice(2)] : words;
+};
 
 /** The receipt ran the tests of `side` ({ test: the test command, cwd: its folder }): the same command or a wider one. */
 export function ranTests(r, side, top) {
   const exact = [r.executable, ...(Array.isArray(r.args) ? r.args : [])];
   if (sameCommand(exact, side.test) && sameFolder(r.cwd, side.cwd)) return true;
-  const run = runOf(r, top), want = markWords(side.test);
+  const run = runOf(r, top), want = plainWords(markWords(side.test));
   if (!run || !want.length || !run.inFolder(path.resolve(top, String(side.cwd || '.')))) return false;
   if (sameCommand(run.words, side.test)) return true;
+  run.words = plainWords(run.words);
   // `npm test` holds `npm test -- a.test.ts`: the same script, and the output shows each named file passed.
   const script = (w) => { const m = /^(npm|pnpm|yarn)$/.test(program(w[0])) ? w.indexOf('--') : -2; return m === -2 ? null : { head: (m < 0 ? w : w.slice(0, m)).slice(1).join(' '), tail: m < 0 ? [] : w.slice(m + 1) }; };
   const ws = script(want), gs = script(run.words);

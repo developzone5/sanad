@@ -220,7 +220,7 @@ const noTicketLines = (c, f) => (f.ticket && f.ticket.required && !f.ticket.mark
   ? withNote({ text: `${tool(c, 'lines.mjs')} --no-ticket --repo ${p(c.repo)}` }, 'the ticket text holds no ticket ID: mark the task now, or the commit check asks for one') : []);
 // Item 22: the proof's test command is named before the first pre-review (its break plan check needs it).
 const sideLines = (c) => (c.sides && c.sides.length ? [] : [
-  { text: `${tool(c, 'sanad.mjs')} start --repo ${p(c.repo)} --notes ${p(c.notes)} --side <name> [--cwd <the side's folder, full path or inside the repo>] -- <test command for the changed test files>` },
+  { text: `${tool(c, 'sanad.mjs')} start --repo ${p(c.repo)} --notes ${p(c.notes)} --side <name> --fix-files <the files of the fix, a,b> [--cwd <the side's folder, full path or inside the repo>] -- <test command for the changed test files>` },
   { text: 'name the proof\'s test command first: the break plan check of the first pre-review needs it', plain: true }]);
 // Item 23: a fast suite (a page suite) runs once right after the first build, before the review. Not on Small (2026-11-30, owner,
 // light path A): a small change runs no full suite on the test machine; it is left to CI.
@@ -632,6 +632,8 @@ export function render(steps, c, f) {
   }
   // A Codex host keeps no helper logs the scanner reads, so there the worker's runs would not count: no WORKER line.
   const chores = c && c.notes && c.engine !== 'codex' && f && f.git ? workerLines(c, f, steps) : { lines: [] };
+  const unnamed = (chores.waits || []).find((w) => /name the files of the fix/.test(w));
+  if (unnamed) out.push(`WAITS: ${unnamed}`);
   if (chores.lines.length) out.push(`WORKER: ${chores.lines.length} routine command(s) of this round go to a worker, never run by you: ${tool(c, 'chores.mjs')} --repo ${p(c.repo)} --notes ${p(c.notes)} writes its brief; launch the ${worker(c)} it names in the background, one worker at a time; meanwhile ${chores.beside}`);
   return out;
 }

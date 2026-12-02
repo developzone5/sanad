@@ -164,3 +164,11 @@ test('review: the code is sent to the test machine before the full suite runs th
   const at = (re) => choreLines(f, ctx).findIndex((l) => re.test(l.text));
   assert.ok(at(/remote-sync/) >= 0 && at(/remote-sync/) < at(/auto-suite/), tools(f).join(','));
 });
+
+test('re-check: the printed start line names the fix files, and next says what an empty list waits for', async () => {
+  const c = { ...ctx, sides: [{ ...ctx.sides[0], fixFiles: [] }] }, f = facts({ checks: { beforeProof: true } });
+  const { render, due } = await load('steps.mjs');
+  assert.match(render(due(f), c, f).join('\n'), /^WAITS: the proof waits: name the files of the fix first .*--fix-files/m);
+  assert.doesNotMatch(render(due(f), ctx, f).join('\n'), /^WAITS:/m);
+  assert.match(fs.readFileSync(new URL('../scripts/steps.mjs', import.meta.url), 'utf8'), /--side <name> --fix-files <the files of the fix, a,b> \[--cwd/);
+});

@@ -212,3 +212,24 @@ test('review: an option that picks no test, and the whole npm script, do not hid
   assert.equal(ran(['npm', 'test'], 'npm test -- src/a.test.ts', ' ✓ src/a.test.ts (3 tests) 5ms'), true);
   assert.equal(ran(['npm', 'test'], 'npm test -- src/a.test.ts', ' ✓ src/b.test.ts (3 tests) 5ms'), false);
 });
+
+test('re-check: the npx form the tool writes on Windows is a wider run too, and a file name may hold brackets and spaces', async () => {
+  const { ranTests } = await import('../scripts/test-runs.mjs');
+  const top = fs.mkdtempSync(path.join(root, 'cli-')), log = path.join(top, 'out.log');
+  const ran = (words, test, text) => { fs.writeFileSync(log, text); return ranTests({ executable: words[0], args: words.slice(1), cwd: top, stdout: log, source: { treeAfter: TREE } }, { test, cwd: top }, top); };
+  const cli = ['C:/node/node.exe', 'C:/node/node_modules/npm/bin/npx-cli.js', 'vitest', 'run'];
+  assert.equal(ran(cli, 'npx vitest run src/a.test.ts', ' ✓ src/a.test.ts (3 tests) 5ms'), true);
+  assert.equal(ran(cli, 'npx vitest run src/a.test.ts', ' ✓ src/a.test.tsx (3 tests) 5ms'), false);
+  assert.equal(ran(['C:/node/node.exe', 'C:/node/node_modules/npm/bin/npm-cli.js', 'test'], 'npm test -- src/a.test.ts', ' ✓ src/a.test.ts (3 tests) 5ms'), true);
+  for (const name of ['app/(auth)/login.test.ts', 'src/My Page.test.ts']) {
+    assert.equal(ran(['npx', 'vitest', 'run'], `npx vitest run "${name}"`, ` ✓ ${name} (3 tests) 5ms`), true, name);
+    assert.equal(ran(['npx', 'vitest', 'run'], `npx vitest run "${name}"`, ` ✓ ${name}x (3 tests) 5ms`), false, name);
+  }
+});
+
+test('re-check: the rerun of a slow test knows the files of the npx form the tool writes on Windows', async () => {
+  const { testFilters } = await import('../scripts/evidence.mjs');
+  const w = ['C:/node/node.exe', 'C:/node/node_modules/npm/bin/npx-cli.js', 'vitest', 'run', 'src/a.test.ts'];
+  assert.deepEqual(testFilters(w, 'vitest'), [4]);
+  assert.deepEqual(testFilters(['npx', ...w.slice(2)], 'vitest'), [3]);
+});
