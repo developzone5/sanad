@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
-const root = fs.mkdtempSync(path.join(os.tmpdir(), 'project-'));
+const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'project-')));
 process.env.SANAD_STATE_DIR = path.join(root, 'state');
 const emptyConfig = path.join(root, 'empty.gitconfig');
 fs.writeFileSync(emptyConfig, '');
