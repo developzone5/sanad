@@ -12,8 +12,14 @@
 // own folder and drives the Edge or Chrome already on this PC. Nothing is added to any project."). `setup` installs
 // playwright-core, pinned, once in Sanad's own folder (~/.claude/tools/browser-check; SANAD_BROWSER_TOOL_DIR in tests);
 // it drives the installed Edge, else Chrome (channel msedge / chrome), and downloads no browser. On a PC without that
-// install, or without Edge and Chrome, the run prints one line, `BROWSER CHECK: NOT DONE — …`, exits 3, and the step is
+// install, or without Edge and Chrome, the run prints one line, `browser check: not done — …`, exits 3, and the step is
 // not done.
+//
+// 2026-12-02 (owner, the last faults of test 7): the check never waits for nothing. `run` looks for the accounts record
+// (the site file) first: without it, one line, `browser check: not done — no accounts record for <repo>`, and no app is
+// started. With it, and with a browser on this PC, `run` starts the app itself (remote-web.sh on the test machine, which
+// gives the container engine 60 s); an app that does not start is the same one line with the reason. `--url <address>`
+// names an app that already runs this code: none is started.
 //
 // Where the test accounts come from: the site file, outside every repository and outside the notes folder. The site
 // file is `--site <file>`, else `git config sanad.browserSite`, else ~/.claude/state/browser-sites/<repository folder
@@ -35,7 +41,8 @@
 //        node browser-check.mjs run --notes <dir> [--plan <file>] [--site <file>] [--repo <path>] [--url <base url>]
 //        node browser-check.mjs status
 // Exit 0: every row passed. 1: a row failed (fix it, or write it as a note with the reason; never leave it out of the
-// report). 2: a usage error (a bad plan or site file). 3: NOT DONE (no browser tool or no browser on this PC).
+// report). 2: a usage error (a bad plan or site file). 3: not done (no accounts record, no browser tool or browser on this
+// PC, or the app did not start).
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -43,12 +50,15 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { isMain } from './is-main.mjs';
+import { bashEnv, gitBash } from './git-bash.mjs';
+import { workTreeId } from './kept.mjs';
 
 export const PLAYWRIGHT_VERSION = '1.65.0';
 export const toolDir = (env = process.env) => env.SANAD_BROWSER_TOOL_DIR || path.join(os.homedir(), '.claude', 'tools', 'browser-check');
 class UsageError extends Error {}
 const usage = (m) => new UsageError(m);
 const slash = (p) => String(p).replace(/\\/g, '/');
+export const NOT_DONE = 'browser check: not done — ';
 
 // ---- the plan and the site file ------------------------------------------------------------------------------
 
@@ -103,15 +113,31 @@ export function readSite(text, roles, env = process.env) {
   const secret = (r) => (accounts[r].passwordEnv !== undefined ? env[accounts[r].passwordEnv] : accounts[r].password);
   return { login: l, language: s.language || null, user: (r) => accounts[r].user, secret, url: s.url ? String(s.url).replace(/\/+$/, '') : '' };
 }
+// The main checkout's folder name: every worktree of a repository shares one accounts record.
+export function repoName(repo) {
+  try { return path.basename(execFileSync('git', ['-C', repo, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).trim().replace(/[\\/]\.git$/, '')); } catch { return path.basename(repo); }
+}
 export function siteFile(repo, given, env = process.env) {
   if (given) return path.resolve(given);
   let configured = '';
   try { configured = execFileSync('git', ['-C', repo, 'config', '--get', 'sanad.browserSite'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).trim(); } catch { configured = ''; }
   if (configured) return path.resolve(configured);
-  let top = repo;
-  try { top = execFileSync('git', ['-C', repo, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).trim().replace(/[\\/]\.git$/, ''); } catch { /* the folder itself */ }
   const state = env.SANAD_STATE_DIR || path.join(os.homedir(), '.claude', 'state');
-  return path.join(state, 'browser-sites', `${path.basename(top)}.json`);
+  return path.join(state, 'browser-sites', `${repoName(repo)}.json`);
+}
+/** What `ready` shows of the browser check: { record, line }. Only a finished run of this very code counts as a run; the
+ *  line is information, never one of the counted items. */
+export function browserState(repo, notes, tree) {
+  const record = fs.existsSync(siteFile(repo));
+  let saved = null, said = '';
+  try { saved = JSON.parse(fs.readFileSync(path.join(notes, 'browser.json'), 'utf8')); } catch { /* no finished run */ }
+  try { said = fs.readFileSync(path.join(notes, 'browser.md'), 'utf8').split('\n')[0].trim(); } catch { /* no run */ }
+  const rows = saved && Array.isArray(saved.rows) && saved.rows.length ? saved.rows : null;
+  const line = rows && tree && saved.tree === tree ? `browser check: ${rows.length} row(s), ${rows.filter((r) => !r || r.passed !== true).length} failed`
+    : !record ? `${NOT_DONE}no accounts record for ${repoName(repo)}`
+    : rows ? `${NOT_DONE}the last run read other code: run it again`
+    : said.startsWith(NOT_DONE) ? said : `${NOT_DONE}not run yet`;
+  return { record, line };
 }
 
 // ---- the rows ------------------------------------------------------------------------------------------------
@@ -244,14 +270,36 @@ async function checkRow(browser, base, site, plan, row, shotDir, timeoutMs) {
   }
 }
 
-export async function runCheck({ plan, site, notes, url, browser, timeoutMs = 15000 }) {
+// The one address of the run, checked before any app is started.
+function baseOf({ plan, site, url }) {
   const base = (url || plan.url || site.url || '').replace(/\/+$/, '');
   if (!/^https?:\/\//.test(base)) throw usage('no address: give --url, or url in the plan or the site file');
   if (!SAME(site.url, base)) throw usage(`the address ${base} is not the site file's address ${site.url}: its accounts are typed only there`);
+  return base;
+}
+export async function runCheck({ plan, site, notes, url, browser, timeoutMs = 15000 }) {
+  const base = baseOf({ plan, site, url });
   const shotDir = path.join(notes, 'browser');
   const results = [];
   for (const row of rowsOf(plan)) results.push(await checkRow(browser, base, site, plan, row, shotDir, timeoutMs));
   return results;
+}
+
+// ---- the app ----------------------------------------------------------------------------------------------------
+
+// Starts the app for this run: { ready } (what it printed) or { why }. With a test machine set up for it, remote-web.sh
+// puts this folder's code there and starts it; without one the app must answer at the address already.
+export async function startApp({ repo, base, running = false, env = process.env }) {
+  const conf = (k) => { try { return execFileSync('git', ['-C', repo, 'config', '--get', k], { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).trim(); } catch { return ''; } };
+  if (!running && conf('sanad.remoteHost') && conf('sanad.remoteWebUp')) {
+    const web = env.SANAD_REMOTE_WEB || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../scripts/remote/remote-web.sh');
+    const r = spawnSync(gitBash().exe, [web, 'start'], { cwd: repo, env: bashEnv(env), encoding: 'utf8', windowsHide: true });
+    const said = `${r.stdout || ''}${r.stderr || ''}`.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    if (r.status === 0 && said.some((l) => l.startsWith('READY '))) return { ready: said.join('\n') };
+    const reason = said.find((l) => /^(?!NOTE\b)[A-Z][A-Z-]+\??:/.test(l)) || said[said.length - 1] || String((r.error && r.error.message) || `exit ${r.status}`);
+    return { why: `the app did not start: ${reason.slice(0, 300)}` };
+  }
+  try { await fetch(base, { redirect: 'manual', signal: AbortSignal.timeout(5000) }); return { ready: '' }; } catch { return { why: `the app does not answer at ${base}` }; }
 }
 
 // ---- setup ---------------------------------------------------------------------------------------------------
@@ -285,9 +333,9 @@ async function main(argv) {
   if (cmd === 'setup') { const dir = setup(); process.stdout.write(`BROWSER TOOL: playwright-core ${PLAYWRIGHT_VERSION} in ${slash(dir)} (drives the installed Edge or Chrome; no browser downloaded)\n`); return 0; }
   if (cmd === 'status') {
     const { pw, dir, why } = loadPlaywright();
-    if (!pw) { process.stdout.write(`BROWSER CHECK: NOT DONE — ${why}\n`); return 3; }
+    if (!pw) { process.stdout.write(`${NOT_DONE}${why}\n`); return 3; }
     const { browser, channel, why: noBrowser } = await launch(pw);
-    if (!browser) { process.stdout.write(`BROWSER CHECK: NOT DONE — ${noBrowser}\n`); return 3; }
+    if (!browser) { process.stdout.write(`${NOT_DONE}${noBrowser}\n`); return 3; }
     await browser.close();
     process.stdout.write(`BROWSER TOOL: ready — ${slash(dir)}, browser ${channel}\n`);
     return 0;
@@ -300,28 +348,38 @@ async function main(argv) {
   // its own NOT DONE line in browser.md.
   try { fs.rmSync(path.join(notes, 'browser.json'), { force: true }); } catch { /* none */ }
   const notDone = (why) => {
-    const line = `BROWSER CHECK: NOT DONE — ${why}`;
+    const line = `${NOT_DONE}${why}`;
     try { fs.mkdirSync(notes, { recursive: true }); fs.writeFileSync(path.join(notes, 'browser.md'), line + '\n'); } catch { /* the line still prints */ }
     return line;
   };
-  let plan, sf, site;
+  const repo = o.repo ? path.resolve(o.repo) : process.cwd();
+  const sf = siteFile(repo, o.site);
+  // The accounts record first: without it nothing else is asked, read or started.
+  if (!fs.existsSync(sf)) { process.stdout.write(notDone(`no accounts record for ${repoName(repo)}`) + '\n'); return 3; }
+  let plan, site, base;
   try {
     const planFile = o.plan ? path.resolve(o.plan) : path.join(notes, 'browser-plan.json');
     if (!fs.existsSync(planFile)) throw usage(`no plan: write ${slash(planFile)} from the ticket (pages, roles, languages, the lines that name something visible)`);
     plan = readPlan(fs.readFileSync(planFile, 'utf8'));
-    sf = siteFile(o.repo ? path.resolve(o.repo) : process.cwd(), o.site);
-    if (!fs.existsSync(sf)) throw usage(`no site file ${slash(sf)}: it holds the sign-in steps, the address and one test account per role (see the head of this tool); the owner makes it, outside every repository`);
     site = readSite(fs.readFileSync(sf, 'utf8'), plan.roles);
+    base = baseOf({ plan, site, url: o.url });
   } catch (e) { notDone(e.message); throw e; }
   const { pw, why } = loadPlaywright();
   if (!pw) { process.stdout.write(notDone(why) + '\n'); return 3; }
   const { browser, channel, why: noBrowser } = await launch(pw);
   if (!browser) { process.stdout.write(notDone(noBrowser) + '\n'); return 3; }
   let results;
-  try { results = await runCheck({ plan, site, notes, url: o.url, browser }); } catch (e) { notDone(e.message); throw e; } finally { await browser.close().catch(() => null); }
+  // The code the app serves: read before its start, so an edit during the run makes the result one of other code.
+  const tree = workTreeId(repo);
+  try {
+    const app = await startApp({ repo, base, running: Boolean(o.url) });
+    if (app.why) { process.stdout.write(notDone(app.why) + '\n'); return 3; }
+    if (app.ready) process.stdout.write(app.ready + '\n');
+    results = await runCheck({ plan, site, notes, url: o.url, browser });
+  } catch (e) { notDone(e.message); throw e; } finally { await browser.close().catch(() => null); }
   const table = tableText(results);
   fs.writeFileSync(path.join(notes, 'browser.md'), `Browser check (${channel}), accounts from ${slash(sf)}\n\n` + table);
-  fs.writeFileSync(path.join(notes, 'browser.json'), JSON.stringify({ at: new Date().toISOString(), channel, rows: results.map((r) => ({ ...r, passed: rowPassed(r) })) }, null, 2) + '\n');
+  fs.writeFileSync(path.join(notes, 'browser.json'), JSON.stringify({ at: new Date().toISOString(), tree, channel, rows: results.map((r) => ({ ...r, passed: rowPassed(r) })) }, null, 2) + '\n');
   process.stdout.write(`Browser: ${channel} · accounts: the site file ${slash(sf)} (no password is shown)\n` + table);
   return results.every(rowPassed) ? 0 : 1;
 }

@@ -75,7 +75,7 @@ DB writes, migrations, transactions, workers or exports → [backend-scaling.md]
    `node <gate>/red-proof.mjs --repo <repo> --old <base> --files <fix files> --breaks <notes>/breaks.json --then-green --log <notes>/proof.log -- <test command for the changed test files>`
    No break plan: no `--breaks`, add `--strict-tests` (one run). The server and page proofs may start together. Never show a red run by hand.
 6. **Suite (rule 4).** While fixing, run only the touched test files. A slower suite runs once, on the final tree, with no edit while it runs. Checks run through the evidence helper (`/gate`), never straight over ssh.
-7. **Browser check (rule 6).** `bash ~/.claude/scripts/remote/remote-web.sh start`, quote its `READY` line; the rest: Browser check in [loop-rare-cases.md](loop-rare-cases.md).
+7. **Browser check (rule 6).** `browser-check.mjs run` starts the app itself; `not done`: quote it, go on; the rest: Browser check in [loop-rare-cases.md](loop-rare-cases.md).
 
 Exit: `▸ built: <n> files changed, <n> tests pass, checks clean`.
 

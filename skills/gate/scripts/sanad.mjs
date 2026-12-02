@@ -34,8 +34,9 @@ import { readRecord, codeFingerprint, recordKey, oldEntries } from './proof-reco
 import { foreignLine as foreignText } from './change-set.mjs';
 import { beforeProofPassed, notesInputs, BEFORE_PROOF_FILES, readFullRun, fullRunFits } from './pre-review-cache.mjs';
 import { sessionRuns, seenReceipts, seenRecord, reviewRecord, firstRound, taskStartSeen, shapeLine, launchPrompts } from './trusted.mjs';
-import { due, render, switchLines, stopFor, breakPlan, budgetLine, askOwner, pathFor, GATE_DIR, q } from './steps.mjs';
+import { due, render, switchLines, stopFor, breakPlan, budgetLine, askOwner, pathFor, pageSide, GATE_DIR, q } from './steps.mjs';
 import { readProject, projectLines } from './project.mjs';
+import { browserState } from './browser-check.mjs';
 
 export const EVIDENCE_OPEN = (tree) => `<!-- sanad-evidence tree=${tree} -->`;
 export const EVIDENCE_CLOSE = '<!-- /sanad-evidence -->';
@@ -510,6 +511,7 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
   return {
     top, notesDir: dir, task, lane, size, typedSize: typed, last, base, printBase, sizeRecord: sizeRec, ticket, installs: packageInstalls(top, sidesOfTask(task)),
     testsOnly, textProof,
+    browser: dir && pageSide({ sides: sidesOfTask(task) }) ? browserState(top, dir, tree) : null,
     switches: { stopRound: sw.stopround, testsOnlyLane: on(sw.testsonlylane), designChoice: on(sw.designchoice), lateCheckLines: String(sw.latechecklines || '').trim().toLowerCase() !== 'false', remoteHost: sw.remotehost || '' },
     stop: stopFor(lane, sw.stopround), switchHits, riskSignals, quick, budget,
     has: {
@@ -995,6 +997,7 @@ export async function main(argv, print = (line) => process.stdout.write(line + '
       for (const i of items) print(`READY ${i.done ? 'done    ' : 'NOT DONE'} — ${i.id}: ${i.why}`);
       // Task 1 fix 1 (owner: count only): the record lines that came from a call that ran other commands too.
       if (f.trustedFacts && f.trustedFacts.shapes) print(`READY note — records: ${f.trustedFacts.shapes}`);
+      if (f.browser) print(`READY ${f.browser.line}`);   // shown, never counted (2026-12-02)
       const left = items.filter((i) => !i.done);
       print(`READY: ${left.length ? `no — ${left.length} of ${items.length} not done` : `yes — ${items.length} of ${items.length} done`} for tree ${f.git.tree ? f.git.tree.slice(0, 10) : 'with uncommitted work'}`);
       if (left.length) print(`A push the owner orders now is saved first: node ${q(`${GATE_DIR}/notes.mjs`)} decide --kind push-now --words OWNER-WORDS --notes ${q(f.notesDir.replace(/\\/g, '/'))}`);
