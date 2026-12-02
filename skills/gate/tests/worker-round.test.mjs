@@ -128,3 +128,39 @@ test('the printed commit step names the folder, so no permission question opens 
   const shown = steps.render(steps.due(facts()), ctx, facts()).join('\n');
   assert.match(shown, /git -C \/r add FILES, then git -C \/r commit -m MESSAGE \(each fix: git -C \/r commit --amend --no-edit\)/);
 });
+
+// Review (2026-12-02).
+test('review: a fix on a Big task gets its focused tests on the list, so its note can be answered', () => {
+  const pin = { round: 1, kind: 'full', commit: 'h1', ref: 'refs/sanad/review/t/1' }, bug = { n: 1, kind: 'Bug', text: 'x' };
+  const f = facts({ lane: 'big', has: { breaks: true }, checks: { beforeProof: true }, suite: { ci: '', done: false, mark: 'npx vitest run' }, pins: [pin], lastPin: pin, notes: { known: true, all: [bug], open: [bug] } });
+  assert.ok(tools(f).includes('evidence'), tools(f).join(','));
+});
+
+test('review: the full suite that is still due at the end is on the list beside the full checks', () => {
+  const pin = { round: 1, kind: 'full', commit: 'h2', ref: 'refs/sanad/review/t/1' };
+  const f = facts({ lane: 'big', has: { breaks: true }, checks: { beforeProof: true }, proof: { done: true, withBreaks: true }, pins: [pin], lastPin: pin, pinAtHead: true,
+    suite: { ci: '', done: false, receipt: null, mark: 'dotnet test', run: 'node /g/evidence.mjs --spec /n/evidence/auto-suite.json' } });
+  assert.ok(choreLines(f, ctx).some((l) => /auto-suite/.test(l.text)), tools(f).join(','));
+  assert.ok(!choreLines(f, ctx).some((l) => /pr-body/.test(l.text)), 'the PR text waits for the round');
+});
+
+test('review: a side with no fix files named gives the worker no proof with a blank in it', () => {
+  const c = { ...ctx, sides: [{ ...ctx.sides[0], fixFiles: [] }] };
+  assert.ok(!choreLines(facts({ checks: { beforeProof: true } }), c).some((l) => /FIX-FILES/.test(l.text)));
+});
+
+test('review: npx on Windows runs without a shell, and its receipt still is the named command', { skip: process.platform !== 'win32' }, async () => {
+  const { specFor } = await load('specs.mjs');
+  const { sameCommand } = await load('sanad.mjs');
+  const s = specFor({ words: ['npx', '--version'], cwd: root, top: root, outputRoot: root });
+  assert.match(execFileSync(s.executable, s.args, { encoding: 'utf8', windowsHide: true }), /^\d+\./);
+  assert.ok(sameCommand([s.executable, ...s.args], 'npx --version'));
+});
+
+test('review: the code is sent to the test machine before the full suite runs there', () => {
+  const pin = { round: 1, kind: 'full', commit: 'h2', ref: 'refs/sanad/review/t/1' };
+  const f = facts({ lane: 'big', has: { breaks: true }, checks: { beforeProof: true }, proof: { done: true, withBreaks: true }, pins: [pin], lastPin: pin, pinAtHead: true,
+    suite: { ci: '', done: false, receipt: null, mark: 'dotnet test', run: 'node /g/evidence.mjs --spec /n/evidence/auto-suite.json' } });
+  const at = (re) => choreLines(f, ctx).findIndex((l) => re.test(l.text));
+  assert.ok(at(/remote-sync/) >= 0 && at(/remote-sync/) < at(/auto-suite/), tools(f).join(','));
+});

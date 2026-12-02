@@ -176,3 +176,20 @@ test('ready shows the browser line and its count does not change with it', async
   begin(server, 'api');
   assert.doesNotMatch(await ready(server), /browser check/, 'a server task has none');
 });
+
+// Review (2026-12-02).
+test('review: a start that hangs ends at its limit; another address than the record, or a server error, is named at once', async () => {
+  const slow = fixture({ web: 'echo "SYNCED code"; sleep 8; echo "READY http://localhost:1"' });
+  slow.plan();
+  assert.match((await slow.run([], { ...BROWSER, SANAD_APP_START_LIMIT_MS: '2500' })).out, /^browser check: not done — the app did not start: no answer after/);
+  const moved = fixture({ web: 'echo "READY http://localhost:4300 · ports"', url: 'http://localhost:4200' });
+  moved.plan();
+  assert.match((await moved.run([], BROWSER)).out, /not done — the app started at http:\/\/localhost:4300, and the accounts record names http:\/\/localhost:4200/);
+  const server = http.createServer((q, s) => { s.statusCode = 503; s.end('no'); });
+  await new Promise((d) => server.listen(0, '127.0.0.1', d));
+  try {
+    const down = fixture({ remote: false, url: `http://127.0.0.1:${server.address().port}` });
+    down.plan();
+    assert.match((await down.run([], BROWSER)).out, /not done — the app answers 503 at/);
+  } finally { server.close(); }
+});

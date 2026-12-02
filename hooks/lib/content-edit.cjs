@@ -99,8 +99,12 @@ function contentJudge(budgetMs = 6000) {
   function judge(item, points) {
     try {
       const all = new Set();
-      for (const d of item.dirs || []) { const t = topOf(d); if (t) all.add(t); }
-      for (const p of [...points].sort((a, b) => b.seq - a.seq)) { if (all.size >= 6) break; const t = topOf(p.dir); if (t) all.add(t); }
+      // Only the task's work trees: the ones the call names or moved into, and the one last checked or committed before it.
+      // Review (2026-12-02): another session's edit in the folder this session only stands in was blamed on this one.
+      for (const d of item.dirs || []) { const t = /^cwd:/.test(d) ? '' : topOf(d); if (t) all.add(t); }
+      const by = [...points].sort((a, b) => b.seq - a.seq), last = by.find((p) => p.seq < item.seq && topOf(p.dir)) || by.find((p) => topOf(p.dir));
+      if (last) all.add(topOf(last.dir));
+      else for (const d of item.dirs || []) { const t = /^cwd:/.test(d) ? topOf(d.slice(4)) : ''; if (t) all.add(t); }
       if (!all.size) return null;
       let unsure = false;
       for (const top of all) {

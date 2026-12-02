@@ -287,19 +287,27 @@ export async function runCheck({ plan, site, notes, url, browser, timeoutMs = 15
 
 // ---- the app ----------------------------------------------------------------------------------------------------
 
+const START_LIMIT_MS = Number(process.env.SANAD_APP_START_LIMIT_MS) || 180000;   // the whole start, the app's restart included
 // Starts the app for this run: { ready } (what it printed) or { why }. With a test machine set up for it, remote-web.sh
 // puts this folder's code there and starts it; without one the app must answer at the address already.
 export async function startApp({ repo, base, running = false, env = process.env }) {
   const conf = (k) => { try { return execFileSync('git', ['-C', repo, 'config', '--get', k], { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).trim(); } catch { return ''; } };
   if (!running && conf('sanad.remoteHost') && conf('sanad.remoteWebUp')) {
     const web = env.SANAD_REMOTE_WEB || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../scripts/remote/remote-web.sh');
-    const r = spawnSync(gitBash().exe, [web, 'start'], { cwd: repo, env: bashEnv(env), encoding: 'utf8', windowsHide: true });
+    const r = spawnSync(gitBash().exe, [web, 'start'], { cwd: repo, env: bashEnv(env), encoding: 'utf8', windowsHide: true, timeout: START_LIMIT_MS });
+    if (r.error && r.error.code === 'ETIMEDOUT') return { why: `the app did not start: no answer after ${START_LIMIT_MS / 60000} minutes (${(String(r.stdout || '').trim().split(/\r?\n/).pop() || 'it printed nothing').slice(0, 200)})` };
     const said = `${r.stdout || ''}${r.stderr || ''}`.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-    if (r.status === 0 && said.some((l) => l.startsWith('READY '))) return { ready: said.join('\n') };
+    const ready = said.find((l) => l.startsWith('READY '));
+    if (r.status === 0 && ready) {
+      const at = (/https?:\/\/\S+/.exec(ready) || [''])[0];
+      // The accounts record may name another port, where an older copy of the app can still answer.
+      if (at && new URL(at).port !== new URL(base).port) return { why: `the app started at ${at}, and the accounts record names ${base}: make them the same address` };
+      return { ready: said.join('\n') };
+    }
     const reason = said.find((l) => /^(?!NOTE\b)[A-Z][A-Z-]+\??:/.test(l)) || said[said.length - 1] || String((r.error && r.error.message) || `exit ${r.status}`);
     return { why: `the app did not start: ${reason.slice(0, 300)}` };
   }
-  try { await fetch(base, { redirect: 'manual', signal: AbortSignal.timeout(5000) }); return { ready: '' }; } catch { return { why: `the app does not answer at ${base}` }; }
+  try { const a = await fetch(base, { redirect: 'manual', signal: AbortSignal.timeout(5000) }); return a.status >= 500 ? { why: `the app answers ${a.status} at ${base}` } : { ready: '' }; } catch { return { why: `the app does not answer at ${base}` }; }
 }
 
 // ---- setup ---------------------------------------------------------------------------------------------------

@@ -72,6 +72,9 @@ function dotnetCovers(want, got) {
     for (let i = 1; i < words.length; i++) {
       const m = /^--filter(?:=(.*))?$/.exec(words[i]);
       if (m) { filters.push(m[1] !== undefined ? m[1] : words[++i] || ''); continue; }
+      // Options that pick no test: where the output goes, how it is built or shown.
+      if (/^(?:--artifacts-path|--configuration|-c|--verbosity|-v|--logger|-l|--results-directory|--output|-o)$/.test(words[i])) { i++; continue; }
+      if (/^(?:--(?:no-build|no-restore|nologo|artifacts-path=.*|configuration=.*|verbosity=.*|logger=.*))$/.test(words[i])) continue;
       rest.push(slash(words[i]));
     }
     return { rest: JSON.stringify(rest), filter: filters.length ? filters.join('&') : '' };
@@ -89,7 +92,7 @@ function dotnetCovers(want, got) {
 const ANSI = /\x1b\[[0-9;]*[A-Za-z]/g;
 function showsPassed(log, file) {
   const want = slash(file);
-  return log.replace(ANSI, '').split(/\r?\n/).some((l) => /^\s*(?:✓|√|PASS\b)/.test(l) && slash(l).includes(want) && !/\b0 tests?\b/.test(l));
+  return log.replace(ANSI, '').split(/\r?\n/).some((l) => /^\s*(?:✓|√|PASS\b)/.test(l) && l.split(/[\s|()]+/).some((w) => slash(w) === want || slash(w).endsWith('/' + want)) && !/\b0 tests?\b/.test(l));
 }
 
 /** The receipt ran the tests of `side` ({ test: the test command, cwd: its folder }): the same command or a wider one. */
@@ -99,6 +102,13 @@ export function ranTests(r, side, top) {
   const run = runOf(r, top), want = markWords(side.test);
   if (!run || !want.length || !run.inFolder(path.resolve(top, String(side.cwd || '.')))) return false;
   if (sameCommand(run.words, side.test)) return true;
+  // `npm test` holds `npm test -- a.test.ts`: the same script, and the output shows each named file passed.
+  const script = (w) => { const m = /^(npm|pnpm|yarn)$/.test(program(w[0])) ? w.indexOf('--') : -2; return m === -2 ? null : { head: (m < 0 ? w : w.slice(0, m)).slice(1).join(' '), tail: m < 0 ? [] : w.slice(m + 1) }; };
+  const ws = script(want), gs = script(run.words);
+  if (ws && gs && ws.head === gs.head && !gs.tail.length && ws.tail.length && ws.tail.every((x) => !x.startsWith('-'))) {
+    const said = readText(r.stdout || '') + '\n' + readText(r.stderr || '');
+    return ws.tail.every((x) => showsPassed(said, x));
+  }
   const runner = runnerOf(want);
   if (!runner || runnerOf(run.words) !== runner) return false;
   const log = readText(r.stdout || '') + '\n' + readText(r.stderr || '');

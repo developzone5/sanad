@@ -149,7 +149,7 @@ function proofLine(c, side, since, breaks = true) {
   const scope = since && breaks ? ` --changed-since ${q(since)}` : '';
   const strict = sidesOf(c).length === 1 ? ' --strict-tests' : '';
   const plan = breaks ? ` --breaks ${note(c, 'breaks.json')}${scope} --then-green${strict}` : ' --then-green --strict-tests';
-  return `${tool(c, 'red-proof.mjs')} --repo ${p(c.repo)} --old ${q(c.base)} --files ${q(files)}${plan} --log ${note(c, `proof-${side.name}.log`)}${cwd} -- ${side.test}`;
+  return `${tool(c, 'red-proof.mjs')} --repo ${p(c.repo)}${checkBase(c)} --old ${q(c.base)} --files ${q(files)}${plan} --log ${note(c, `proof-${side.name}.log`)}${cwd} -- ${side.test}`;
 }
 // The proof step's done test: an entry that ended PROVED on today's code, and on a path with the break plan one that ran breaks.
 const proofDone = (f) => f.proof.done && (!breakPlan(f) || f.proof.withBreaks !== false);
@@ -432,7 +432,7 @@ export const STEPS = [
       // 2026-12-02: the accounts record is looked for first. Without it one line and nothing to run; with it `run` starts the
       // app itself, so no app start is printed here.
       ...(!pageSide(c) ? [] : f && f.browser && f.browser.record === false ? [{ text: `${f.browser.line}: it goes in the final report; start no app for it and go on`, plain: true }] : [
-        { text: `the change touches a page: write ${note(c, 'browser-plan.json')} from the ticket (pages, roles, languages, the lines that name something visible); the run below starts the app itself`, plain: true },
+        { text: `the change touches a page: write ${note(c, 'browser-plan.json')} from the ticket (pages, roles, languages, the lines that name something visible); ${f && f.config && (!f.config.remotehost || !f.config.remotewebup) ? 'start the app first at the address of the accounts record (no test machine starts it here)' : 'the run below starts the app itself'}`, plain: true },
         ...withNote({ text: `${tool(c, 'browser-check.mjs')} run --notes ${p(c.notes)} --repo ${p(c.repo)}` }, 'its table and screenshot paths go in the final report; a failed row is fixed or noted with its reason; a "not done" line goes there too, and you go on'),
       ]),
       // 2026-11-30 (light path C, test 6 problem 13): pr-body writes <notes>/pr-body.md, so it comes before ready, which reads it.
@@ -561,8 +561,12 @@ export function workerLines(c, f, steps = due(f)) {
     try { own = s.lines(c, f); } catch { continue; }
     for (const l of own) {
       // The PR text comes after the round, and its check after the builder's own words are in it.
-      const later = s.id === 'new-tests-once' || /check-pr-body/.test(l.text) || (round.lines.length && ['ready', 'gate', 'verdict'].includes(s.id)) || (round.waits.length && /red-proof|pre-review/.test(l.text)) || (round.lines.some((x) => x.step === 'checks-before-proof') && /pre-review\.mjs/.test(l.text)) || (round.lines.some((x) => x.step === 'proof') && /red-proof\.mjs|pre-review\.mjs/.test(l.text));
-      if (!l.plain && workerLine(l.text) && !later && !lines.some((x) => x.text === l.text)) lines.push({ step: s.id, text: l.text });
+      const later = s.id === 'new-tests-once' || /check-pr-body/.test(l.text) || (round.lines.length && /sanad\.mjs pr-body/.test(l.text)) || (round.waits.length && /red-proof|pre-review/.test(l.text)) || (round.lines.some((x) => x.step === 'checks-before-proof') && /pre-review\.mjs/.test(l.text)) || (round.lines.some((x) => x.step === 'proof') && /red-proof\.mjs|pre-review\.mjs/.test(l.text));
+      if (!l.plain && workerLine(l.text) && !later && !lines.some((x) => x.text === l.text)) {
+        // The test machine runs the code that was last sent there.
+        if (f.suite.sync && l.text === f.suite.run && !lines.some((x) => x.text === f.suite.sync)) lines.push({ step: s.id, text: f.suite.sync });
+        lines.push({ step: s.id, text: l.text });
+      }
     }
   }
   return { ...round, lines };
@@ -597,6 +601,7 @@ export function roundLines(c, f) {
   if (!proof) {
     const hold = proofHold(f, { notes: true });
     if (hold) waits.push(`the proof waits: ${hold}`);
+    else if (sidesOf(c).some((s) => !(s.fixFiles && s.fixFiles.length))) waits.push('the proof waits: name the files of the fix first (sanad.mjs start --side <name> --fix-files <a,b> -- <test command>)');
     else if (breakPlan(f) && !(f.has && f.has.breaks)) waits.push('the proof waits: the break plan is due first (breaks.json)');
     else {
       const since = f.pins.length && !f.pinAtHead && !wholeBreaks(f) && f.lastPin ? f.lastPin.ref || f.lastPin.commit : '';
@@ -608,7 +613,7 @@ export function roundLines(c, f) {
   // `fixed` answer needs a passing test after the fix.
   const open = f.notes.open.length > 0;
   if (open && f.pinAtHead) return { lines, beside: 'go on with the notes', waits: ['the open notes are answered first'] };
-  if (f.suite.ci && !f.suite.focused && (open || !waits.length)) {
+  if (!f.suite.focused && (open || (f.suite.ci && !waits.length))) {
     if (f.suite.sync) add('tests', f.suite.sync);
     for (const r of f.suite.focusedRuns || []) add('tests', r);
   }

@@ -75,6 +75,11 @@ test('places --add-changed opens the changed functions and their real callers, n
   r.write('web/Late.tsx', "import Topbar from './Topbar';\nexport function Late() {\n  return <Topbar />;\n}\n");
   assert.equal(tool('places.mjs', ['--refresh', out]).status, 0);
   assert.deepEqual(places(out).sort(), [...want, 'Topbar · web/Late.tsx · Late · lines 3'].sort());
+  // Review (2026-12-02): the same name, changed later in another file, opens its own callers too.
+  r.write('web/other-roles.ts', "export function roleWord(r: string) {\n  return r + '!';\n}\n");
+  r.write('web/UsesOther.ts', "import { roleWord } from './other-roles';\nexport const y = () => {\n  return roleWord('a');\n};\n");
+  assert.equal(tool('places.mjs', ['--refresh', out, '--repo', r.dir, '--add-changed', '--base', 'HEAD']).status, 0);
+  assert.ok(places(out).some((p) => p.includes('web/UsesOther.ts')), places(out).join('\n'));
   // A name the author gives keeps the word search, also one the tool had added.
   assert.equal(tool('places.mjs', ['--repo', r.dir, '--names', 'Topbar', '--out', out]).status, 0);
   assert.ok(places(out).some((p) => p.startsWith('Topbar · web/store.ts')) && !places(out).some((p) => p.startsWith('roleWord · web/Server.cs')), fs.readFileSync(out, 'utf8'));
@@ -165,6 +170,7 @@ test('ready: a run on the test machine and a wider run that shows the new tests 
   assert.equal(here(['src/layout', 'src/users', '--exclude', '**/Users*']), false, 'an option not known here');
   assert.equal(here(['src/layout', 'src/users'], { log: [NEW[0]] }), false, 'the output does not show one new file');
   assert.equal(here(['src/layout', 'src/users'], { cwd: top }), false, 'another folder');
+  assert.equal(here(['src/layout', 'src/users'], { log: [NEW[0], NEW[1] + 'x'] }), false, 'review: a longer file name that starts with the new one');
   assert.equal(there(cmd('src/layout src/users'), { remote: { ...remote, treeAfter: 'b'.repeat(40) } }), false, 'other code on the test machine');
   assert.equal(there(cmd('src/layout src/users'), { remote: undefined }), false, 'not known which code ran there');
   assert.equal(there(cmd(NEW.join(' ')).replace('EduQuest\\web', 'Other\\web')), false, 'another repository there');
@@ -193,4 +199,16 @@ test('ready: dotnet and node --test runs that hold the named tests count', async
   assert.equal(node(['--test', 'a.test.mjs', 'b.test.mjs']), true);
   assert.equal(node(['--test', 'b.test.mjs']), false);
   assert.equal(node(['--test', '--test-name-pattern=x', 'a.test.mjs']), false);
+});
+
+test('review: an option that picks no test, and the whole npm script, do not hide a wider run', async () => {
+  const { ranTests } = await import('../scripts/test-runs.mjs');
+  const top = fs.mkdtempSync(path.join(root, 'wide-')), log = path.join(top, 'out.log');
+  const ran = (words, test, text) => { fs.writeFileSync(log, text); return ranTests({ executable: words[0], args: words.slice(1), cwd: top, stdout: log, source: { treeAfter: TREE } }, { test, cwd: top }, top); };
+  const one = 'dotnet test App.Tests --filter FullyQualifiedName~Foo', pass = 'Passed!  - Failed:     0, Passed:     9';
+  assert.equal(ran(['dotnet', 'test', 'App.Tests', '--artifacts-path', 'bin/hosttest'], one, pass), true);
+  assert.equal(ran(['dotnet', 'test', 'Other.Tests', '--artifacts-path', 'bin/hosttest'], one, pass), false);
+  assert.equal(ran(['dotnet', 'test', 'App.Tests', '--filter', 'FullyQualifiedName~Bar'], one, pass), false);
+  assert.equal(ran(['npm', 'test'], 'npm test -- src/a.test.ts', ' ✓ src/a.test.ts (3 tests) 5ms'), true);
+  assert.equal(ran(['npm', 'test'], 'npm test -- src/a.test.ts', ' ✓ src/b.test.ts (3 tests) 5ms'), false);
 });

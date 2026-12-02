@@ -187,3 +187,64 @@ test('the same log read in two steps gives the same answer as read once', () => 
   const a = scan.scanTranscript(part), b = scan.scanTranscript(whole);
   assert.deepEqual([a.lastEdit, a.lastEditPath, a.reviewNotes], [b.lastEdit, b.lastEditPath, b.reviewNotes]);
 });
+
+// Review (2026-12-02).
+test('a generator in the background that writes after a check makes that check stale', () => {
+  const t = reviewed([], 'PASS');
+  const at = () => new Date().toISOString();
+  t.log.push({ type: 'assistant', cwd: t.other, timestamp: at(), message: { role: 'assistant', content: [{ type: 'tool_use', id: 'bg', name: 'Bash', input: { command: `node ${t.repo}/gen.mjs`, run_in_background: true } }] } });
+  t.log.push({ type: 'user', cwd: t.other, timestamp: at(), toolUseResult: { backgroundTaskId: 'b77' }, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'bg', content: 'Command running in background with ID: b77' }] } });
+  t.check();
+  t.write('src/App.ts', 'export const a = 77;\n');
+  t.log.push({ type: 'user', cwd: t.other, timestamp: at(), message: { role: 'user', content: '<task-notification>\n<task-id>b77</task-id>\n<tool-use-id>bg</tool-use-id>\n<status>completed</status>\n<summary>Background command completed (exit code 0)</summary>\n</task-notification>' } });
+  const r = t.scan();
+  assert.ok(r.lastEdit > r.lastVerify, `edit ${r.lastEdit}, check ${r.lastVerify}`);
+});
+
+test('a script run as a program is an edit too', () => {
+  const t = reviewed([], 'PASS');
+  t.bash(`cd ${t.repo} && ./generate.sh`, () => t.write('src/App.ts', 'export const a = 8;\n'));
+  assert.ok(t.scan().lastEdit > t.scan().lastReviewerRun);
+});
+
+test('any program that may write is judged by content, and one that only reads is not', () => {
+  for (const cmd of ['python3.12 gen.py', 'bun gen.ts', 'gofmt -w src', 'ls src/*.ts | xargs sed -i s/2/7/']) {
+    const t = reviewed([], 'PASS');
+    t.bash(`cd ${t.repo} && ${cmd}`, () => t.write('src/App.ts', 'export const a = 7;\n'));
+    assert.ok(t.scan().lastEdit > t.scan().lastReviewerRun, cmd);
+  }
+  const t = reviewed([], 'PASS');
+  for (const cmd of ['ls src', `S="${t.repo}"`, 'for f in a b; do echo $f; done', 'bun gen.ts']) t.bash(`cd ${t.repo} && ${cmd}`, () => 'x');
+  assert.ok(t.scan().lastEdit < t.scan().lastReviewerRun);
+});
+
+test('a command that wrote a code file and then failed is an edit; one that wrote nothing is none', () => {
+  for (const [act, edit] of [[(t) => t.write('src/App.ts', 'export const a = 7;\n'), true], [() => {}, false]]) {
+    const t = reviewed([], 'PASS');
+    t.call('Bash', { command: `cd ${t.repo} && sed -i s/2/7/ src/App.ts && grep -q nothing src/App.ts` }, 'Exit code 1', () => { act(t); }, true);
+    assert.equal(t.scan().lastEdit > t.scan().lastReviewerRun, edit);
+  }
+});
+
+test('another session\'s edit in the folder this session only stands in is not blamed on it', () => {
+  const t = reviewed([], 'PASS');
+  t.bash('node -e "console.log(1)"', () => { fs.writeFileSync(t.other + '/Foreign.ts', 'x'); return '1'; });
+  const r = t.scan();
+  assert.ok(r.lastEdit < r.lastReviewerRun, r.lastEditPath);
+});
+
+test('a worker\'s script that changes code after the review is an edit', () => {
+  const t = reviewed([], 'PASS');
+  t.bash('ls ' + t.repo, () => 'x');
+  const at = new Date().toISOString();
+  t.write('src/App.ts', 'export const a = 70;\n');
+  pause(20);
+  t.say('done');
+  const f = t.file(), sub = f.replace(/\.jsonl$/, '') + '/subagents';
+  fs.mkdirSync(sub, { recursive: true });
+  fs.writeFileSync(sub + '/agent-w.meta.json', '{"agentType":"sonnet-worker"}');
+  const e = (type, content) => JSON.stringify({ type, cwd: t.other, timestamp: at, message: { role: type, content: [content] } }) + '\n';
+  fs.writeFileSync(sub + '/agent-w.jsonl', e('assistant', { type: 'tool_use', id: 'w1', name: 'Bash', input: { command: `cd ${t.repo} && node codemod.mjs` } }) + e('user', { type: 'tool_result', tool_use_id: 'w1', content: 'ok' }));
+  const r = scan.scanTranscript(f);
+  assert.ok(r.lastEdit > r.lastReviewerRun);
+});
