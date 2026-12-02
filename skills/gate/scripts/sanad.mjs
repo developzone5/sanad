@@ -37,6 +37,7 @@ import { sessionRuns, seenReceipts, seenRecord, reviewRecord, firstRound, taskSt
 import { due, render, switchLines, stopFor, breakPlan, budgetLine, askOwner, pathFor, pageSide, GATE_DIR, q } from './steps.mjs';
 import { readProject, projectLines } from './project.mjs';
 import { browserState } from './browser-check.mjs';
+import { specFor, writeSpec } from './specs.mjs';
 
 export const EVIDENCE_OPEN = (tree) => `<!-- sanad-evidence tree=${tree} -->`;
 export const EVIDENCE_CLOSE = '<!-- /sanad-evidence -->';
@@ -310,6 +311,41 @@ export function suiteRunCommand(dirs, mark) {
   }
   const where = (Array.isArray(dirs) && dirs.find(Boolean)) || '<notes>/evidence';
   return `${tool} ${q(`${String(where).replace(/\\/g, '/')}/suite.json`)} (write that spec first: {"executable","args","cwd","outputRoot"} for \`${Array.isArray(mark) ? mark.join(' ') : mark}\`)`;
+}
+
+// The folder the suite runs in: the one that holds a file the command names, else the one with its package.json.
+function suiteFolder(f, words) {
+  const dirs = [f.top, ...sidesOfTask(f.task).map((x) => path.resolve(f.top, String(x.cwd || '.')))];
+  const named = words.slice(1).filter((w) => /[\\/.]/.test(w) && !w.startsWith('-') && w !== '.');
+  return dirs.find((d) => named.some((w) => fs.existsSync(path.join(d, w))))
+    || (/^(?:npm|npx|pnpm|yarn)(?:\.cmd)?$/i.test(words[0] || '') && dirs.find((d) => fs.existsSync(path.join(d, 'package.json')))) || f.top;
+}
+/**
+ * The evidence specs of the task's own commands, written by the tool (2026-12-02, test 7 problem 4), so the printed run is
+ * a command a worker runs as it is: each side's tests and the suite, on the test machine when the repository has one. A
+ * spec the builder wrote for the same command is kept.
+ */
+export function fillSpecs(f) {
+  if (!f.notesDir || !f.suite) return f;
+  const dir = typeof f.task?.receipts === 'string' && f.task.receipts ? f.task.receipts : path.join(f.notesDir, 'evidence');
+  const get = (key) => git(f.top, ['config', '--get', key]) || '';
+  const host = get('sanad.remoteHost'), repo = host ? get('sanad.remoteRepo') : '';
+  const machine = host && repo ? { host, repo } : null;
+  const run = (file) => `node ${q(`${GATE_DIR}/evidence.mjs`)} --spec ${q(file)}`;
+  const make = (name, mark, cwd) => {
+    const words = markWords(mark);
+    const kept = suiteRunCommand([dir], words);
+    if (!kept.includes('(write that spec first') && !/\/auto-[\w-]+\.json/.test(kept)) return kept;
+    return run(writeSpec(dir, name, specFor({ words, cwd, top: f.top, outputRoot: dir, machine, node: get('sanad.node') })));
+  };
+  try {
+    f.suite.focusedRuns = (f.suite.ci ? f.suite.focusSides || [] : []).map((s, i) => make(`tests-${sidesOfTask(f.task)[i]?.name || i + 1}`, s.test, s.cwd));
+    if (f.suite.focusedRuns.length) f.suite.focusedRun = f.suite.focusedRuns[0];
+    if (f.suite.mark) f.suite.run = make('suite', f.suite.mark, suiteFolder(f, markWords(f.suite.mark)));
+    // The test machine runs the code that was last sent there: it is sent first.
+    f.suite.sync = machine && f.suite.focusedRuns.length ? `cd ${q(f.top.replace(/\\/g, '/'))} && bash ~/.claude/scripts/remote/remote-sync.sh` : '';
+  } catch { /* the printed line says how to write the spec */ }
+  return f;
 }
 
 // The full-suite receipts evidence.mjs wrote: passed, the same tree before and after the run.
@@ -982,7 +1018,7 @@ export async function main(argv, print = (line) => process.stdout.write(line + '
     let f = readFacts(ask);
     // After the first review the notes decide the step: read them, with the scanner's reader.
     if (!ask.deep && !sessionNotes && f.pins.length) { await loadNotesTools(); f = readFacts(ask); }
-    if (o.cmd === 'next') { for (const l of nextLines(f)) print(l); return 0; }
+    if (o.cmd === 'next') { fillSpecs(f); for (const l of nextLines(f)) print(l); return 0; }
     if (o.cmd === 'self-read') return selfRead(f, o.found, print);
     if (o.cmd === 'size') return saveSize(f, o, print);
     if (o.cmd === 'quick') return saveQuick(f, o, print);
