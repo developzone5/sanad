@@ -201,7 +201,7 @@ test('after a clean re-check the full proof and the suite are printed; a suite t
   const f = facts({ lane: 'big', round: 2, pins: [pin], lastPin: pin, pinAtHead: true, proof: { done: false } });
   assert.deepEqual(ids(f), ['last-round']);
   const out = text(f);
-  assert.match(out, /red-proof\.mjs --repo '\/r\/my repo' --old origin\/staging --files web\/a\.ts --breaks \/n\/breaks\.json --then-green/);
+  assert.match(out, /red-proof\.mjs --repo '\/r\/my repo' --base origin\/staging --old origin\/staging --files web\/a\.ts --breaks \/n\/breaks\.json --then-green/);
   assert.doesNotMatch(out, /--changed-since/);
   assert.match(out, /the full suite, once/);
   const again = facts({ lane: 'big', round: 2, pins: [pin], lastPin: pin, pinAtHead: true, proof: { done: true }, suite: { done: true, receipt: { runId: 'r' } } });
@@ -511,7 +511,7 @@ test('[A1.1] the break plan: Big always, Medium only with a risk signal, Small a
   assert.deepEqual(ids(small), ['proof', 'review'], 'the first review starts beside the proof (part D task 1)');
   const line = text(small);
   assert.doesNotMatch(line, /--breaks|breaks\.mjs/);
-  assert.match(line, /red-proof\.mjs --repo '\/r\/my repo' --old origin\/staging --files web\/a\.ts --then-green --strict-tests --log \/n\/proof-page\.log/);
+  assert.match(line, /red-proof\.mjs --repo '\/r\/my repo' --base origin\/staging --old origin\/staging --files web\/a\.ts --then-green --strict-tests --log \/n\/proof-page\.log/);
   // Medium without a risk signal: the same; with one: the breaks step comes first.
   assert.deepEqual(ids(facts({ lane: 'medium', riskSignals: [], has: { breaks: false } })), ['proof', 'review']);
   assert.deepEqual(ids(facts({ lane: 'medium', riskSignals: ['contract'], has: { breaks: false } })), ['breaks']);

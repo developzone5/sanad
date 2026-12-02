@@ -72,6 +72,7 @@ function out(obj) {
   // stop that passes unverified (its text has the stop sign) still is. The tests read the notes by the switch.
   if (obj && obj.decision === 'block') obj = { ...obj, reason: String(obj.reason || '').replace(/ (?=\(SG-(?:UNVERIFIED|PENDING|CLAIM)\))/, FOR_BUILDER).replace(/(?<=a failing run is not verification\.) /, FOR_BUILDER) };
   else if (obj && typeof obj.systemMessage === 'string' && !obj.systemMessage.includes('⛔') && !(process.env && process.env.SANAD_STOP_NOTES === '1')) obj = {};
+  if (obj && obj.decision === 'block' && !obj.reason.includes(FOR_BUILDER.trim())) obj.reason = FOR_BUILDER.trim() + '\n' + obj.reason;
   process.stdout.write(JSON.stringify(obj)); process.exit(0);
 }
 const FOR_BUILDER = ' This text is for you, not for the user: they already have your last message, so do not send it again and do not tell them about this check. ';

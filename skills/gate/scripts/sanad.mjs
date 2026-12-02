@@ -291,7 +291,10 @@ export function markWords(mark) {
 const program = (w) => String(w).replace(/\\/g, '/').split('/').pop().toLowerCase().replace(/\.(?:exe|cmd|bat)$/, '');
 export function sameCommand(words, mark) {
   const want = markWords(mark);
-  const got = words.map(String);
+  // `node …/npm/bin/npx-cli.js x` is `npx x` (specs.mjs writes it so on Windows).
+  const cli = (w) => (program(w[0] || '') === 'node' && /(?:^|[\\/])npm[\\/]bin[\\/](npm|npx)-cli\.js$/i.exec(w[1] || ''));
+  const raw = words.map(String), by = cli(raw);
+  const got = by && !cli(want) ? [by[1].toLowerCase(), ...raw.slice(2)] : raw;
   return want.length > 0 && want.length === got.length && program(want[0]) === program(got[0]) && want.slice(1).every((w, i) => w === got[i + 1]);
 }
 
@@ -337,14 +340,14 @@ export function fillSpecs(f) {
     const words = markWords(mark);
     const kept = suiteRunCommand([dir], words);
     if (!kept.includes('(write that spec first') && !/\/auto-[\w-]+\.json/.test(kept)) return kept;
-    return run(writeSpec(dir, name, specFor({ words, cwd, top: f.top, outputRoot: dir, machine, node: get('sanad.node') })));
+    return run(writeSpec(dir, name, specFor({ words, cwd, top: f.top, outputRoot: dir, machine, node: get('sanad.node'), base: f.base })));
   };
   try {
-    f.suite.focusedRuns = (f.suite.ci ? f.suite.focusSides || [] : []).map((s, i) => make(`tests-${sidesOfTask(f.task)[i]?.name || i + 1}`, s.test, s.cwd));
+    f.suite.focusedRuns = (f.suite.focusSides || []).map((s, i) => make(`tests-${sidesOfTask(f.task)[i]?.name || i + 1}`, s.test, s.cwd));
     if (f.suite.focusedRuns.length) f.suite.focusedRun = f.suite.focusedRuns[0];
     if (f.suite.mark) f.suite.run = make('suite', f.suite.mark, suiteFolder(f, markWords(f.suite.mark)));
     // The test machine runs the code that was last sent there: it is sent first.
-    f.suite.sync = machine && f.suite.focusedRuns.length ? `cd ${q(f.top.replace(/\\/g, '/'))} && bash ~/.claude/scripts/remote/remote-sync.sh` : '';
+    f.suite.sync = machine && (f.suite.focusedRuns.length || f.suite.run) ? `cd ${q(f.top.replace(/\\/g, '/'))} && bash ~/.claude/scripts/remote/remote-sync.sh` : '';
   } catch { /* the printed line says how to write the spec */ }
   return f;
 }
@@ -518,7 +521,7 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
   // Review (2026-12-01, hole 2): with the suite left to CI the gate reads a passing receipt of a side's own test command
   // (the focused tests) on this tree, which also is the evidence check the push guard asks for.
   // Each side's command and the folder it runs in (review round 2, H2: the same command in another folder is another run).
-  const focusSides = ci ? sidesOfTask(task).map((s) => ({ test: s.test, cwd: path.resolve(top, String(s.cwd || '.')) })) : [];
+  const focusSides = sidesOfTask(task).map((s) => ({ test: s.test, cwd: path.resolve(top, String(s.cwd || '.')) }));
   const focusTests = focusSides.map((s) => s.test);
   const focused = focusSides.map((s) => suiteReceipt(receiptDirs, (r) => ranTests(r, s, top), tree)).find(Boolean) || null;
   const focusedRun = focusTests.length ? suiteRunCommand(receiptDirs, focusTests[0]) : '';

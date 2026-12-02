@@ -737,6 +737,8 @@ export function writePlaces({ repo, names = [], out, now = new Date(), unfold = 
   const found = new Map(), tests = new Map(), wide = new Map();
   // A name the author wrote keeps the word search; only a name the tool adds now (or added before) is callers only.
   const callersOnly = { ...(old ? old.called : {}), ...Object.fromEntries(Object.entries(called).filter(([n]) => all.includes(n) && !stored.includes(n))) };
+  // The same name changed later in another file: its callers there are places too.
+  for (const [n, files] of Object.entries(called)) if (old && old.called[n]) callersOnly[n] = [...new Set([...old.called[n], ...files])];
   for (const n of names) if (!Object.hasOwn(called, n.trim())) delete callersOnly[n.trim()];
   // 2026-11-18 (audit): a list written before 2026-11-17 gave a place a bare function name whatever the file held.
   const legacy = Boolean(old && old.searched && old.searched < '2026-11-17');

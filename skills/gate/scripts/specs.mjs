@@ -18,10 +18,10 @@ function remoteWord(word, windows) {
 }
 
 /** The spec of one command: { executable, args, cwd, outputRoot, timeoutMs }. `machine`: { host, repo } or null. */
-export function specFor({ words, cwd, top, outputRoot, machine = null, node = '' }) {
+export function specFor({ words, cwd, top, outputRoot, machine = null, node = '', base: from = '' }) {
   const [first, ...rest] = words.map(String);
   const isNode = /^node(?:\.exe)?$/i.test(first.replace(/\\/g, '/').split('/').pop());
-  const base = { cwd: slash(cwd), outputRoot: slash(outputRoot), timeoutMs: 1500000 };
+  const base = { cwd: slash(cwd), outputRoot: slash(outputRoot), timeoutMs: 1500000, ...(from ? { base: from } : {}) };
   if (machine && machine.host && machine.repo) {
     const windows = /^[A-Za-z]:/.test(machine.repo);
     const inside = slash(path.relative(top, cwd));
@@ -32,6 +32,12 @@ export function specFor({ words, cwd, top, outputRoot, machine = null, node = ''
     if (!inside.startsWith('..') && at && line.every((w) => w !== null)) {
       return { executable: fs.existsSync(SSH) ? SSH : 'ssh', args: ['-o', 'BatchMode=yes', '-o', 'ServerAliveInterval=30', machine.host, `${windows ? 'cd /d' : 'cd'} ${at} && ${line.join(' ')}`], ...base };
     }
+  }
+  // Windows starts no .cmd file without a shell: npm and npx run through their own script, with Node.
+  const cli = process.platform === 'win32' && /^(npm|npx)(?:\.cmd)?$/i.exec(first);
+  if (cli) {
+    const script = [node && path.dirname(node), path.dirname(process.execPath)].filter(Boolean).map((d) => slash(path.join(d, 'node_modules/npm/bin', `${cli[1].toLowerCase()}-cli.js`))).find((f) => fs.existsSync(f));
+    if (script) return { executable: slash(node && script.startsWith(slash(path.dirname(node))) ? node : process.execPath), args: [script, ...rest], ...base };
   }
   return { executable: isNode && node ? slash(node) : first, args: rest, ...base };
 }

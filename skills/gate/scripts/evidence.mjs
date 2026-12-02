@@ -591,9 +591,9 @@ const RERUN_UNSAFE = /^(?:--(?:passWithNoTests|changed|related|findRelatedTests|
 // This task's files: those that differ between the merge base of HEAD with origin/<git config
 // sanad.integration, default staging> and the working tree, untracked ones included; and every tracked
 // file. null when git or that base is missing.
-function taskFiles(toplevel) {
+function taskFiles(toplevel, named = '') {
   try {
-    const base = sourceGit(toplevel, ['merge-base', 'HEAD', 'origin/' + (configValue(toplevel, 'sanad.integration') || 'staging')]);
+    const base = sourceGit(toplevel, ['merge-base', 'HEAD', named || 'origin/' + (configValue(toplevel, 'sanad.integration') || 'staging')]);
     if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(base)) return null;
     const list = args => sourceGit(toplevel, args).split('\0').filter(Boolean);
     return { changed: [...list(['diff', '--name-only', '--no-renames', '-z', base, '--']), ...list(['ls-files', '--others', '--exclude-standard', '-z'])],
@@ -730,7 +730,7 @@ export async function rerunSuggestion({ receipt, spec, specArg, script, timeout 
     const failures = timeoutFailures(read(receipt.stdout) + '\n' + read(receipt.stderr));
     if (!failures) return null;
     // Each failing file must be a file of this repository (its name was read right) that this task does not touch.
-    const git = taskFiles(receipt.source.toplevel);
+    const git = taskFiles(receipt.source.toplevel, typeof spec.base === 'string' && /^[\w./-]+$/.test(spec.base) && !spec.base.startsWith('-') ? spec.base : '');
     if (!git || failures.files.some(f => !git.tracked.some(t => sameFile(t, f)) || touched(f, git.changed))) return null;
     const args = rerunArgs(spec.executable, spec.args || [], failures.files, failures.runner, timeout);
     if (!args) return null;
