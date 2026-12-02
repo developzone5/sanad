@@ -56,5 +56,6 @@ test('the next step after a line sent alone names the task\'s work tree, not the
   const o = stop([edit(), build()], 'GATE: PASS — all done\nREVIEW: PASS — no open note');
   assert.equal(o.decision, 'block', JSON.stringify(o));
   assert.ok(o.reason.includes(`--repo "${task}"`), o.reason);
+  assert.match(o.reason, /for you, not for the user[^.]*do not send it again/, 'review: this held stop says it too');
   assert.ok(!o.reason.includes(session), o.reason);
 });
