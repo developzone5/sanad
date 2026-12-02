@@ -392,7 +392,7 @@ test('a cache of an older version is ignored; the state with the kept dialog ans
     return path.join(stateDir, 'scan-cache', name);
   };
   const saved = JSON.parse(fs.readFileSync(cacheOf(), 'utf8'));
-  assert.equal(saved.v, 2, 'the cache version');
+  assert.equal(saved.v, 3, 'the cache version');
   assert.deepEqual(saved.state.decisions.map((d) => [d.id, d.text]), [['q1', 'keep the status code for this release']], 'the dialog answer with its call id');
   assert.deepEqual([saved.state.sameAs, saved.state.closedBy, saved.state.cwd], [[], [], 'C:/repos/example']);
   // An old cache, with a state that would give a wrong answer if it were read.
@@ -400,14 +400,15 @@ test('a cache of an older version is ignored; the state with the kept dialog ans
   for (const [name, change] of [
     ['version 1', (c) => { c.v = 1; }],
     ['version 1 without the new lists', (c) => { c.v = 1; delete c.state.decisions; delete c.state.sameAs; delete c.state.closedBy; delete c.state.cwd; }],
-    ['version 2 without the dialog answers', (c) => { delete c.state.decisions; }],
-    ['version 2 without the folder', (c) => { delete c.state.cwd; }],
+    ['version 2 (before the content rule)', (c) => { c.v = 2; delete c.state.unknownWrites; delete c.state.contents; }],
+    ['version 3 without the dialog answers', (c) => { delete c.state.decisions; }],
+    ['version 3 without the folder', (c) => { delete c.state.cwd; }],
   ]) {
     poisoned(change);
     const r = scan.scanTranscript(file);
     assert.equal(r.lastVerify, -1, name + ': the old state is not read');
     assert.deepEqual(r, fullScan(file), name);
-    assert.equal(JSON.parse(fs.readFileSync(cacheOf(), 'utf8')).v, 2, name + ': a new cache replaces it');
+    assert.equal(JSON.parse(fs.readFileSync(cacheOf(), 'utf8')).v, 3, name + ': a new cache replaces it');
   }
   // The restored state closes the note as a scan from zero does, and keeps which dialog answer closed it.
   fs.appendFileSync(file, lines(part2));
