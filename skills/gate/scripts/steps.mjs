@@ -560,7 +560,8 @@ export function workerLines(c, f, steps = due(f)) {
     let own = [];
     try { own = s.lines(c, f); } catch { continue; }
     for (const l of own) {
-      const later = s.id === 'new-tests-once' || (round.waits.length && /red-proof|pre-review/.test(l.text)) || (round.lines.some((x) => x.step === 'checks-before-proof') && /pre-review\.mjs/.test(l.text)) || (round.lines.some((x) => x.step === 'proof') && /red-proof\.mjs|pre-review\.mjs/.test(l.text));
+      // The PR text comes after the round, and its check after the builder's own words are in it.
+      const later = s.id === 'new-tests-once' || /check-pr-body/.test(l.text) || (round.lines.length && ['ready', 'gate', 'verdict'].includes(s.id)) || (round.waits.length && /red-proof|pre-review/.test(l.text)) || (round.lines.some((x) => x.step === 'checks-before-proof') && /pre-review\.mjs/.test(l.text)) || (round.lines.some((x) => x.step === 'proof') && /red-proof\.mjs|pre-review\.mjs/.test(l.text));
       if (!l.plain && workerLine(l.text) && !later && !lines.some((x) => x.text === l.text)) lines.push({ step: s.id, text: l.text });
     }
   }
