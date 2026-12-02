@@ -197,10 +197,11 @@ const suiteLines = (c, f) => (f.suite.ci
 // The three steps that failed most in test 4, before the checks (2026-11-25): the places list refreshed for the changed
 // code, one commit, and each test tagged with its check line and quoting its ticket line.
 // The text lane and the tests-only lane keep no places list, so they get no refresh line.
+const refreshLine = (c) => `${tool(c, 'places.mjs')} --refresh ${note(c, 'places.md')} --repo ${p(c.repo)} --add-changed --base ${q(c.base)}`;
 const prepLines = (c, f) => {
   const places = !((f.lane || c.lane) === 'text' || lightLane(f));
   return [
-    ...(places ? [{ text: `before the checks: 1) the places of the changed code: ${tool(c, 'places.mjs')} --refresh ${note(c, 'places.md')} --repo ${p(c.repo)} --add-changed --base ${q(c.base)}, then close each open place`, plain: true }] : []),
+    ...(places ? [{ text: `before the checks: 1) the places of the changed code: ${refreshLine(c)}, then close each open place`, plain: true }] : []),
     { text: `${places ? '2)' : 'before the checks: 1)'} one commit on the base (amend each fix into it)`, plain: true },
     { text: `${places ? '3)' : '2)'} each new test has its [Cn] tag in its title and quotes its ticket line word for word in a comment above it (the ticket-quote check reads the exact words)`, plain: true },
   ];
@@ -547,21 +548,81 @@ export function due(f) {
 // answer, a decision, a commit or a size.
 // Review (2026-11-30): a gate path with a space is one quoted word; `ready` is a verdict the main session reads.
 const WORKER_TOOLS = /^node (?:'[^']*\/|\S*\/)(?:(?:pre-review|red-proof|evidence|check-pr-body|sanad-timer)\.mjs'? |breaks\.mjs'? seed |places\.mjs'? --refresh |sanad\.mjs'? (?:pr-body|status) )|^cd (?:'[^']*'|\S+)(?: |$)/;
+/** The round's list, then every other routine command of the steps that are due. */
+export function workerLines(c, f, steps = due(f)) {
+  const round = roundLines(c, f);
+  const lines = [...round.lines];
+  // While a command of the round waits (an open note, a missing break plan), its step's own lines wait too.
+  for (const s of steps) {
+    let own = [];
+    try { own = s.lines(c, f); } catch { continue; }
+    for (const l of own) {
+      const later = s.id === 'new-tests-once' || (round.waits.length && /red-proof|pre-review/.test(l.text)) || (round.lines.some((x) => x.step === 'checks-before-proof') && /pre-review\.mjs/.test(l.text)) || (round.lines.some((x) => x.step === 'proof') && /red-proof\.mjs|pre-review\.mjs/.test(l.text));
+      if (!l.plain && workerLine(l.text) && !later && !lines.some((x) => x.text === l.text)) lines.push({ step: s.id, text: l.text });
+    }
+  }
+  return { ...round, lines };
+}
 /** True for a printed command line a worker may run as it is. */
 export const workerLine = (text) => WORKER_TOOLS.test(String(text || '')) && !/\bnpm ci\b/.test(String(text || ''));
+
+/**
+ * The routine commands of the whole round, in order (2026-12-02, owner, test 7: the worker's list held only the commands
+ * of the step due at that second; an open place was due, so the list was empty and the main session ran all 117 calls).
+ * Two lists a round, so the main session always has its own work beside one:
+ *  - after the commit: the missing packages, the places of the changed code, the checks before the proof (the main
+ *    session reads its own diff meanwhile);
+ *  - once those checks passed: the proof of each side, the new tests through the evidence helper, the full checks (the
+ *    reviewers read meanwhile).
+ * Before any commit only the missing packages. { lines: [{ step, text }], beside, waits }.
+ */
+export function roundLines(c, f) {
+  const lines = [], waits = [];
+  const add = (step, text) => { if (text && !lines.some((l) => l.text === text)) lines.push({ step, text }); };
+  for (const l of installLines(f)) if (!l.plain) add('packages', l.text);
+  if (!(f.git.ahead > 0 && f.git.clean) || f.git.foreign) return { lines, beside: 'go on with the reading, the design or the code', waits };
+  const text = f.lane === 'text';
+  if (!text && !lightLane(f) && !(c.sides && c.sides.length)) return { lines, beside: 'name the test command', waits: ['name the proof\'s test command first (sanad.mjs start --side): no check can run without it'] };
+  if (f.checks.beforeProof !== true && !(proofDone(f) && f.pinAtHead)) {
+    if (!text && !lightLane(f) && f.has.places) add('places', refreshLine(c));
+    add('checks-before-proof', preReview(c, ' --before-proof'));
+    return { lines, beside: 'read your own diff (the self-read step)', waits };
+  }
+  const proof = noProofStep(f) || proofDone(f);
+  let proofComes = proof;
+  if (!proof) {
+    const hold = proofHold(f, { notes: true });
+    if (hold) waits.push(`the proof waits: ${hold}`);
+    else if (breakPlan(f) && !(f.has && f.has.breaks)) waits.push('the proof waits: the break plan is due first (breaks.json)');
+    else {
+      const since = f.pins.length && !f.pinAtHead && !wholeBreaks(f) && f.lastPin ? f.lastPin.ref || f.lastPin.commit : '';
+      for (const s of sidesOf(c)) add('proof', proofLine(c, s, since, breakPlan(f)));
+      proofComes = !since || !breakPlan(f);   // a partial proof is no full one: the full checks come with the last round
+    }
+  }
+  // Open notes on this very commit: a fix comes first, so nothing more runs on it. On the fix commit the tests do run: a
+  // `fixed` answer needs a passing test after the fix.
+  const open = f.notes.open.length > 0;
+  if (open && f.pinAtHead) return { lines, beside: 'go on with the notes', waits: ['the open notes are answered first'] };
+  if (f.suite.ci && !f.suite.focused && (open || !waits.length)) {
+    if (f.suite.sync) add('tests', f.suite.sync);
+    for (const r of f.suite.focusedRuns || []) add('tests', r);
+  }
+  if (proofComes && !open && !waits.length) add('full checks', preReview(c));
+  return { lines, beside: f.pinAtHead ? 'go on with the notes' : 'launch the reviews in the same message (the review step)', waits };
+}
 
 /** The printed form of the due steps. */
 export function render(steps, c, f) {
   const out = [];
-  let chores = 0;
   for (const s of steps) {
     out.push(`STEP ${s.id} — loop.md ${s.loop}`);
     for (const l of s.lines(c, f)) {
       out.push(l.plain ? `  ${l.text}` : `  ${l.background ? 'BACKGROUND ' : ''}$ ${l.text}`);
-      if (!l.plain && workerLine(l.text)) chores++;
     }
   }
   // A Codex host keeps no helper logs the scanner reads, so there the worker's runs would not count: no WORKER line.
-  if (chores && c && c.notes && c.engine !== 'codex') out.push(`WORKER: ${chores} of these command(s) are routine: ${tool(c, 'chores.mjs')} --repo ${p(c.repo)} --notes ${p(c.notes)} writes the worker's brief; launch the ${worker(c)} it names in the background, one worker at a time, and go on with the design, the fix or the notes`);
+  const chores = c && c.notes && c.engine !== 'codex' && f && f.git ? workerLines(c, f, steps) : { lines: [] };
+  if (chores.lines.length) out.push(`WORKER: ${chores.lines.length} routine command(s) of this round go to a worker, never run by you: ${tool(c, 'chores.mjs')} --repo ${p(c.repo)} --notes ${p(c.notes)} writes its brief; launch the ${worker(c)} it names in the background, one worker at a time; meanwhile ${chores.beside}`);
   return out;
 }
