@@ -311,7 +311,8 @@ test('the ready step prints the browser check for a page side, and nothing for a
   const ready = STEPS.find((s) => s.id === 'ready');
   const page = ready.lines(ctx, facts({ switches: { remoteHost: 'pc2' } })).map((l) => l.text).join('\n');
   assert.match(page, /the change touches a page: write \/n\/browser-plan\.json from the ticket \(pages, roles, languages/);
-  assert.match(page, /remote-web\.sh start prints its address/);
+  assert.match(page, /the run below starts the app itself/);
+  assert.doesNotMatch(page, /remote-web\.sh/);
   assert.match(page, /node \/g\/browser-check\.mjs run --notes \/n --repo '\/r\/my repo'\nits table and screenshot paths go in the final report/);
   assert.ok(page.search(/browser-check\.mjs run/) < page.search(/sanad\.mjs ready/), 'before the ready list');
   const server = ready.lines({ ...ctx, sides: [{ name: 'api', cwd: '/r/my repo/api', test: 'dotnet test', server: true }] }, facts()).map((l) => l.text).join('\n');
