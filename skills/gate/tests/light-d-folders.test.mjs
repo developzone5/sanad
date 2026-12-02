@@ -14,7 +14,7 @@ import { sizeTask } from '../scripts/size-check.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const scripts = path.join(here, '..', 'scripts');
-const root = fs.mkdtempSync(path.join(os.tmpdir(), 'light-d-folders-'));
+const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'light-d-folders-')));
 process.env.SANAD_STATE_DIR = path.join(root, 'state');
 const emptyConfig = path.join(root, 'empty.gitconfig');
 fs.writeFileSync(emptyConfig, '');
