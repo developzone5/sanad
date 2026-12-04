@@ -72,7 +72,7 @@ finish() {
       for _i in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$suites_lock_pid" 2>/dev/null || break; sleep 0.3; done
       kill "$suites_lock_pid" 2>/dev/null; wait "$suites_lock_pid" 2>/dev/null
     fi
-    [ ! -f "$SW/there.txt" ] || bash "$SUITES_SH" clean "$SW" >/dev/null 2>&1
+    [ ! -f "$SW/there.txt" ] || bash "$SUITES_SH" clean "$SW" 2>/dev/null | grep '^SUITES: '
     [ "${suites_keep:-0}" = 1 ] || rm -rf "$SW"
   fi
   if [ "$phase" = writing ]; then
@@ -239,6 +239,8 @@ again_ok() {   # $1 = hooks|gate, $2 = its tests folder, or `there` (the copy on
     if [ "$2" = there ]; then bash "$SUITES_SH" again "$SW" "$1" "$file" "$one" || rc=$?
     else (cd "$2" && env -u FORCE_COLOR NO_COLOR=1 SANAD_SUITES=here node --test --test-reporter=spec "$file" < /dev/null) > "$one" 2>&1 || rc=$?; fi
     { echo "== $file"; cat "$one"; } >> "$again"
+    # No answer from the other PC for this run alone (exit 75) is no verdict: nothing failed, and nothing passed.
+    if [ "$2" = there ] && [ "$rc" = 75 ]; then again_lost="$(grep '^SUITES: ' "$one" | tail -1)"; again_lost="${again_lost:-SUITES: run here — the answer for $file, run alone, did not come back from $suites_host}"; return 1; fi
     suite_ok "$rc" "$one" && node "$LISTS" passed-alone "$3" "$one" "$file" || { echo "  $file did not pass alone (log: $again)"; return 1; }
   done <<< "$files"
   echo "SUITE $1: only test files with a wall-clock limit failed under the load of both suites, and they passed alone: $(printf '%s ' $files)(log: $again)"
@@ -263,14 +265,17 @@ name_failures() {   # the failing tests of each log named, ten at most for each
 # need": with no other PC, or no answer from it, one line says so and both suites run here after the write, as
 # before. SANAD_SUITES=here asks for that.
 SUITES_SH="$CAND/claude/scripts/remote/remote-suites.sh"; LOCK_JS="$CAND/claude/skills/gate/scripts/test-machine-lock.mjs"
-SW=""; suites_before=0; suites_keep=0; suites_lock_pid=; hooks_pid=; gate_pid=
+SW=""; suites_before=0; suites_keep=0; suites_lock_pid=; hooks_pid=; gate_pid=; again_lost=""
 suites_host="$(git config --global --get sanad.remoteHost 2>/dev/null || true)"
 # A proof and a test run never share the test machine (test-machine-lock.mjs): this install holds its 'check' side
 # while the gate suite runs there. A proof that runs there is waited for, SANAD_SUITES_WAIT_SECONDS (1800) at most.
+# The hold ends when this install says so (lock.stop) or when this install is gone, never by a clock of its own
+# (2026-12-04, review: a suite allowed to run longer than the hold lost the machine to a proof).
 hold_machine() {
-  local told=0
+  local told=0 me
+  me="$(cat "/proc/$$/winpid" 2>/dev/null || echo $$)"   # Git Bash numbers its processes its own way; Node needs the Windows one
   : > "$SW/lock.out"
-  node "$LOCK_JS" hold "$suites_host" check workflow-install "$SW/lock.stop" "${SANAD_SUITES_WAIT_SECONDS:-1800}" > "$SW/lock.out" 2>&1 & suites_lock_pid=$!
+  node "$LOCK_JS" hold "$suites_host" check workflow-install "$SW/lock.stop" "${SANAD_SUITES_WAIT_SECONDS:-1800}" 0 "$me" > "$SW/lock.out" 2>&1 & suites_lock_pid=$!
   until grep -qx 'HELD' "$SW/lock.out" 2>/dev/null; do
     if [ "$told" = 0 ] && grep -q '^TEST MACHINE: waiting' "$SW/lock.out" 2>/dev/null; then grep '^TEST MACHINE: waiting' "$SW/lock.out" || true; told=1; fi
     if ! kill -0 "$suites_lock_pid" 2>/dev/null; then
@@ -284,7 +289,7 @@ hold_machine() {
 }
 drop_machine() {   # lets the other PC go and removes the copy there
   if [ -n "$suites_lock_pid" ]; then : > "$SW/lock.stop"; wait "$suites_lock_pid" 2>/dev/null || true; suites_lock_pid=; fi
-  bash "$SUITES_SH" clean "$SW" >/dev/null 2>&1 || true
+  { bash "$SUITES_SH" clean "$SW" 2>/dev/null || true; } | { grep '^SUITES: ' || true; }   # a folder that stays there is said
 }
 if [ "${SANAD_SUITES:-}" = here ]; then echo "SUITES: run here — SANAD_SUITES=here"
 elif [ -z "$suites_host" ]; then echo "SUITES: run here — no other PC is set (git config --global sanad.remoteHost <its ssh name>)"
@@ -300,8 +305,10 @@ else
     hooks_conc="$(conc_flag alone)"; hooks_rc=0; there_rc=0
     stamp suites-before-start
     bash "$SUITES_SH" run "$SW" gate > "$SW/run-gate.out" 2>&1 & gate_pid=$!
+    # The second reporter writes the test file of each skipped test (skipped-files.mjs), as the runner on the other PC does.
     # shellcheck disable=SC2086 — an empty flag is no word
-    (cd "$SW/stage/claude/hooks/tests" && env -u FORCE_COLOR NO_COLOR=1 SANAD_SUITES=here node --test $hooks_conc --test-reporter=spec) > "$SW/tests-hooks.log" 2>&1 & hooks_pid=$!
+    (cd "$SW/stage/claude/hooks/tests" && env -u FORCE_COLOR NO_COLOR=1 SANAD_SUITES=here node --test $hooks_conc --test-reporter=spec --test-reporter-destination=stdout \
+      --test-reporter=../../scripts/remote/skipped-files.mjs "--test-reporter-destination=$SW/skipped-hooks.txt") > "$SW/tests-hooks.log" 2>&1 & hooks_pid=$!
     wait "$hooks_pid" || hooks_rc=$?
     wait "$gate_pid" || there_rc=$?
     hooks_pid=; gate_pid=
@@ -315,7 +322,9 @@ else
       echo "hooks: $hooks"; echo "gate: $gate"
       failed=0
       suite_ok "$hooks_rc" "$SW/tests-hooks.log" || again_ok hooks "$SW/stage/claude/hooks/tests" "$SW/tests-hooks.log" || { echo "  suite failed (tests-hooks): exit $hooks_rc, summary: ${hooks:-none}"; failed=1; }
-      suite_ok "$gate_rc" "$SW/tests-gate.log" || again_ok gate there "$SW/tests-gate.log" || { echo "  suite failed (tests-gate): exit $gate_rc, summary: ${gate:-none}"; failed=1; }
+      # A file run again alone there whose answer did not come back (again_lost) is no failed test: the other PC stopped
+      # answering, so nothing is judged from the gate run and both suites run here after the write.
+      suite_ok "$gate_rc" "$SW/tests-gate.log" || again_ok gate there "$SW/tests-gate.log" || [ -n "$again_lost" ] || { echo "  suite failed (tests-gate): exit $gate_rc, summary: ${gate:-none}"; failed=1; }
       if [ "$failed" = 1 ]; then
         name_failures "$SW/tests-hooks.log" "$SW/tests-gate.log"
         drop_machine; suites_keep=1   # the logs stay in $SW for reading; no backup folder is made, so the same release name can run again
@@ -324,10 +333,7 @@ else
         echo "TESTS FAILED before the install (the gate suite on $suites_host, the hook suite here); nothing was changed."
         exit 2
       fi
-      # Both passed. Apart from the files this install writes, does this PC still hold what the suites read? A live file
-      # that changed meanwhile (a text edit from another session) is one line, and both suites run here after the write.
-      if same_out="$(bash "$SUITES_SH" same "$C" "$A" "$X" "$SW/changed.txt" "$SW" 2>&1)"; then suites_before=1
-      else printf '%s\n' "$same_out" | grep '^SUITES: ' || echo "SUITES: run here — this PC's files could not be compared with the files the suites read"; fi
+      if [ -n "$again_lost" ]; then echo "$again_lost"; else suites_before=1; fi
     fi
   fi
   drop_machine
@@ -342,7 +348,10 @@ drift_guard || { echo "ABORTED: live files changed during the end-to-end runs; n
 # (deleted) and "added-dir <live folder>" (a folder the install makes; removed when empty again).
 mkdir -p "$B"; : > "$B/manifest.txt"
 # The logs of both suites, when they ran before this write (2026-12-04): kept beside the backup, as the logs of a run here are.
-if [ "$suites_before" = 1 ]; then cp "$SW"/tests-*.log "$B/"; fi
+if [ "$suites_before" = 1 ]; then
+  cp "$SW"/tests-*.log "$B/"
+  for _f in "$SW"/skipped-*.txt; do [ ! -f "$_f" ] || cp "$_f" "$B/"; done   # the test file of each skipped test, for run-here below
+fi
 for f in "${changed[@]}"; do
   L="$(live "$f")"
   if [ -f "$L" ]; then mkdir -p "$B/$(dirname "$f")"; cp -p "$L" "$B/$f"; echo "replaced $f" >> "$B/manifest.txt"
@@ -361,6 +370,16 @@ printf '%s, writing live files since %s; if it was killed, undo it by hand from 
 for f in "${changed[@]}"; do L="$(live "$f")"; mkdir -p "$(dirname "$L")"; cp "$CAND/$f" "$L"; done
 for f in "${removed[@]}"; do rm -f "$(live "$f")"; done
 echo "INSTALLED ${#changed[@]} changed, ${#removed[@]} removed. Backup: $B"
+# 2026-12-04 (review): the files this PC now holds must be, byte for byte, the files both suites read before the write.
+# A candidate file edited while they ran was installed with bytes no test had read, and a live file another session
+# changed meanwhile was kept. Then nothing of that run is reused: one line, and both whole suites run here on the
+# installed files, as before this change.
+if [ "$suites_before" = 1 ]; then
+  if ! same_out="$(bash "$SUITES_SH" same "$C" "$A" "$X" "$SW" 2>&1)"; then
+    printf '%s\n' "$same_out" | grep '^SUITES: ' || echo "SUITES: run here — the installed files could not be compared with the files the suites read"
+    suites_before=0
+  fi
+fi
 
 # --test-reporter=spec: Node 22 prints TAP ("# pass N") when stdout is not a terminal; without it
 # the "ℹ pass N" lines are missing and the install ends with exit 1 (seen on the Sanad CI).
@@ -379,12 +398,12 @@ hooks_rc=0; gate_rc=0
 hooks_files=""; gate_files=""; hooks_log="$B/tests-hooks.log"; gate_log="$B/tests-gate.log"
 if [ "$suites_before" = 1 ]; then
   here_files() {   # $1 = hooks|gate, $2 = its installed tests folder → the file names on one line, `*` (the whole suite) or nothing
-    local files; files="$(node "$LISTS" run-here "$1" "$B/tests-$1.log" "$2" 2>/dev/null)" || files='*'
+    local files; files="$(node "$LISTS" run-here "$1" "$B/tests-$1.log" "$B/skipped-$1.txt" "$2" 2>/dev/null)" || files='*'
     files="$(printf '%s' "$files" | tr '\n' ' ')"; printf '%s' "${files% }"
   }
   here_say() {   # $1 = hooks|gate, $2 = its answer of here_files
     case "$2" in
-      '*') echo "SUITES: the whole $1 suite runs here again — a test that did not run before the write could not be traced to its file" ;;
+      '*') echo "SUITES: the whole $1 suite runs here again — the files of the tests that were skipped before the write are not known for sure" ;;
       '') echo "SUITES: no $1 test file needs this PC" ;;
       *) echo "SUITES: $1 test files that run here, on the installed files: $2" ;;
     esac
