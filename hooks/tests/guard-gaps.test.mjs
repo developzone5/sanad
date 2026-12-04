@@ -339,6 +339,7 @@ test('lib missing: guarded actions fail closed, deletes ask, other commands pass
   const cwd = repo('nolib');
   const run = async (hook, command) => {
     const r = await spawnHook(path.join(staged, hook), JSON.stringify({ cwd, tool_name: 'PowerShell', tool_input: { command } }), { timeout: 30000 });
+    assert.equal(r.killed, false, hook + ' gave no decision before the test stopped it: ' + command);
     return (JSON.parse(r.stdout.trim() || '{}').hookSpecificOutput || {}).permissionDecision || 'allow';
   };
   assert.equal(await run('policy-guard.js', 'gh pr merge 1'), 'deny');

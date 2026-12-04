@@ -26,12 +26,12 @@ after(() => { try { fs.rmSync(root, { recursive: true, force: true, maxRetries: 
 function spawnHook(script, input, { env = process.env, timeout = 60000 } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [script], { windowsHide: true, env, stdio: ['pipe', 'pipe', 'pipe'] });
-    let stdout = '', stderr = '';
+    let stdout = '', stderr = '', killed = false;
     child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
     child.stdout.on('data', d => { stdout += d; }); child.stderr.on('data', d => { stderr += d; });
-    const timer = setTimeout(() => child.kill(), timeout);
+    const timer = setTimeout(() => { killed = true; child.kill(); }, timeout);
     child.once('error', e => { clearTimeout(timer); reject(e); });
-    child.once('close', status => { clearTimeout(timer); resolve({ status, stdout, stderr }); });
+    child.once('close', status => { clearTimeout(timer); resolve({ status, stdout, stderr, killed }); });
     child.stdin.end(input);
   });
 }
@@ -39,6 +39,7 @@ async function decide(hook, command, { cwd, tool = 'PowerShell' } = {}) {
   const input = JSON.stringify({ cwd, tool_name: tool, hook_event_name: 'PreToolUse', tool_input: { command } });
   const started = Date.now();
   const run = await spawnHook(path.join(hooks, hook), input, { env: { ...process.env, TEMP: fakeTemp, TMP: fakeTemp } });
+  assert.equal(run.killed, false, hook + ' gave no decision before the test stopped it: ' + command);
   const out = run.stdout.trim() ? JSON.parse(run.stdout) : {};
   const h = out.hookSpecificOutput || {};
   return { decision: h.permissionDecision || 'allow', reason: h.permissionDecisionReason || '', stderr: run.stderr, ms: Date.now() - started };

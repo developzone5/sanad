@@ -34,7 +34,7 @@ const fakeProof = [
   "if (started) fs.writeFileSync(started, 'started\\n');",
   'const end = Date.now() + 90000;',
   'while (go && !fs.existsSync(go)) {',
-  '  if (Date.now() > end) process.exit(1);',
+  "  if (Date.now() > end) { fs.writeFileSync(go + '.late', 'late'); process.exit(1); }",
   '  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);',
   '}',
   ''
@@ -340,6 +340,7 @@ test('I2: a second install while one holds the lock aborts untouched; the first 
     await first;
   }
   const done = await first;
+  assert.ok(!fs.existsSync(go + '.late'), 'the test said go before the first install stopped waiting');
   assert.equal(done.status, 0, done.stdout + done.stderr);
   assert.match(done.stdout, /^INSTALLED 4 changed, 1 removed\./m);
   assert.deepEqual(fs.readFileSync(path.join(f.live, 'claude/hooks/kept.js')), newKept);
