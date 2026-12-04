@@ -249,16 +249,23 @@ suite_ok() {   # $1 = the runner's own exit, $2 = its log
   [ "$1" -eq 0 ] && grep -aqE '^ℹ fail 0[[:space:]]*$' "$2" && grep -aqE '^ℹ pass [1-9][0-9]*[[:space:]]*$' "$2" \
     && ! grep -aqE '^ℹ fail [1-9]' "$2"
 }
-# A suite that failed only in the few named test files with a wall-clock limit (install-lists.mjs TIME_LIMIT_TESTS) runs
-# those files again, alone, after both suites; they must pass there. Any other failing test is a real failure.
+# A suite that failed only in tests with a wall-clock limit (install-lists.mjs TIME_LIMIT_TESTS, HELPER_LIMIT_FILES) runs
+# their files again, each alone, after both suites; they must pass there. Any other failing test is a real failure.
 again_ok() {   # $1 = hooks|gate, $2 = its tests folder, $3 = its log; true when the files ran again alone and passed
   [ -f "$LISTS" ] || return 1
   local files; files="$(node "$LISTS" retry "$3" "$1" 2>/dev/null || echo NONE)"
   { [ -n "$files" ] && [ "$files" != NONE ]; } || return 1
-  local rc=0 again="${3%.log}-again.log"
-  # shellcheck disable=SC2046 — one word per file name
-  (cd "$2" && env -u FORCE_COLOR NO_COLOR=1 node --test --test-reporter=spec $(printf '%s\n' "$files")) > "$again" 2>&1 || rc=$?
-  suite_ok "$rc" "$again" || return 1
+  # 2026-12-04: one file at a time (together they share the machine again), and each test that failed must show a pass:
+  # a test that skips itself when it runs again proves nothing.
+  local rc file one="${3%.log}-again-one.log" again="${3%.log}-again.log"
+  : > "$again"
+  while IFS= read -r file; do
+    [ -n "$file" ] || continue
+    rc=0
+    (cd "$2" && env -u FORCE_COLOR NO_COLOR=1 node --test --test-reporter=spec "$file" < /dev/null) > "$one" 2>&1 || rc=$?
+    { echo "== $file"; cat "$one"; } >> "$again"
+    suite_ok "$rc" "$one" && node "$LISTS" passed-alone "$3" "$one" "$file" || { echo "  $file did not pass alone (log: $again)"; return 1; }
+  done <<< "$files"
   echo "SUITE $1: only test files with a wall-clock limit failed under the load of both suites, and they passed alone: $(printf '%s ' $files)(log: $again)"
 }
 hooks=$(grep -aE '^ℹ (pass|fail)' "$B/tests-hooks.log" 2>/dev/null | tr '\n' ' ') || true
