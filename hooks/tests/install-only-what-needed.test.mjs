@@ -71,15 +71,12 @@ const SCAN = ['scan-incremental.test.mjs', 'a large transcript is read in pieces
 const failingLog = (...fails) => ['ℹ tests 9', `ℹ pass ${9 - fails.length}`, `ℹ fail ${fails.length}`, '', '✖ failing tests:', '',
   ...fails.flatMap(([file, title, line], i) => [`test at ${file}:1${i}:1`, `✖ ${title} (1396.25ms)`, `  ${line}`, '']), ''].join('\n');
 test('retry: only a named wall-clock test failing on its time assertion runs again alone; any other failure is real', () => {
-  assert.equal(lists.TIME_LIMIT_TESTS.length <= 8, true, 'the list is short');
   assert.deepEqual(lists.retryFiles(failingLog(SANAD), 'gate'), ['sanad.test.mjs']);
   assert.deepEqual(lists.retryFiles(failingLog(CHANGE, SANAD), 'gate'), ['change-set.test.mjs', 'sanad.test.mjs']);
-  // 2026-11-28 (owner, option 1): the remote-preflight time window, as the installs' logs printed it; its other
-  // assertions are real failures.
+  // 2026-11-28 (owner, option 1): the remote-preflight time window. 2026-12-04 (owner: every time-limited test): its tool
+  // runs under a limit of 1 to 5 seconds, so its exit code and its APP-DOWN line can also be the clock (time-limit-list.test.mjs).
   const PREFLIGHT = ['remote-preflight.test.mjs', 'starting health still has a time limit', 'AssertionError [ERR_ASSERTION]: The expression evaluated to a falsy value:\n  \n    assert.ok(t.calls().filter(line => line.includes(\'docker inspect\')).length > 2)'];
   assert.deepEqual(lists.retryFiles(failingLog(PREFLIGHT), 'hooks'), ['remote-preflight.test.mjs']);
-  assert.equal(lists.retryFiles(failingLog([PREFLIGHT[0], PREFLIGHT[1], 'AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:\n\n0 !== 8']), 'hooks'), null, 'its exit-code assertion is real');
-  assert.equal(lists.retryFiles(failingLog([PREFLIGHT[0], PREFLIGHT[1], 'AssertionError [ERR_ASSERTION]: The input did not match the regular expression /^APP-DOWN/']), 'hooks'), null, 'its APP-DOWN assertion is real');
   assert.equal(lists.retryFiles(failingLog(SANAD, ['pre-review.test.mjs', 'a check', 'AssertionError [ERR_ASSERTION]: took 9 ms']), 'gate'), null, 'one real failure: no retry');
   assert.equal(lists.retryFiles(failingLog(SANAD), 'hooks'), null, 'the file of another suite');
   assert.deepEqual(lists.retryFiles(failingLog(SCAN), 'hooks'), ['scan-incremental.test.mjs']);
@@ -134,12 +131,15 @@ function fixture(t, { proofMarker = true } = {}) {
 // A fake `node` first on PATH for `node --test …` (any other call is the real node). mode:
 //   together — each suite writes its mark and waits for the other's (20 s at most): run one after the other, it fails.
 //   slow-gate — the gate suite's full run fails only with <failure> ([file, title, assertion line]); a run that names files passes.
+//   fails-alone — the same, and the run that names files fails too.
 function fakeRunner(f, mode, failure = SANAD) {
   const bin = path.join(f.root, 'bin');
   fs.mkdirSync(bin, { recursive: true });
-  const clean = 'ℹ tests 1\nℹ pass 1\nℹ fail 0\n';
+  const failures = Array.isArray(failure[0]) ? failure : [failure];
+  // `skips-alone`: the failed test skips itself in the run alone, and another test of the file passes.
+  const clean = failures.map((f) => (mode === 'skips-alone' ? `﹣ ${f[1]} (0.1ms) # SKIP\n✔ another test (1ms)\n` : `✔ ${f[1]} (1ms)\n`)).join('') + 'ℹ tests 1\nℹ pass 1\nℹ fail 0\n';
   fs.writeFileSync(path.join(f.root, 'clean.txt'), clean);
-  fs.writeFileSync(path.join(f.root, 'failing.txt'), failingLog(failure));
+  fs.writeFileSync(path.join(f.root, 'failing.txt'), failingLog(...failures));
   fs.writeFileSync(path.join(bin, 'node'), [
     '#!/usr/bin/env bash',
     'if [ "${1:-}" != "--test" ]; then exec "$SANAD_TEST_REAL_NODE" "$@"; fi',
@@ -152,6 +152,7 @@ function fakeRunner(f, mode, failure = SANAD) {
     'fi',
     'if [ "$suite" = gate ] && [ "$named" = 0 ]; then cat "$SANAD_FAKE_DIR/failing.txt"; exit 1; fi',
     'if [ "$named" = 1 ]; then echo "ran: $*" >> "$SANAD_FAKE_DIR/again.txt"; fi',
+    'if [ "$named" = 1 ] && [ "$SANAD_FAKE_MODE" = fails-alone ]; then cat "$SANAD_FAKE_DIR/failing.txt"; exit 1; fi',
     'cat "$SANAD_FAKE_DIR/clean.txt"; exit 0',
     '',
   ].join('\n'), { mode: 0o755 });
@@ -238,6 +239,35 @@ describe('the install runs only what the change needs', { concurrency: 4 }, () =
     assert.match(r.stdout, /^SUITE gate: only test files with a wall-clock limit failed under the load of both suites, and they passed alone: sanad\.test\.mjs /m);
     assert.match(fs.readFileSync(path.join(f.root, 'again.txt'), 'utf8'), /^ran: --test --test-reporter=spec sanad\.test\.mjs$/m);
     assert.match(f.releases(), /slow-gate/);
+  });
+
+  it('two files with a wall-clock failure each run alone, one after the other', async (t) => {
+    const f = fixture(t);
+    f.put(f.cand, 'claude/skills/gate/reference/a.md', 'new text\n');
+    const SIZE = ['size-check.test.mjs', '2026-11-19: 1,500 untracked files end the run with the FOREIGN? line in under 5 seconds, nothing sized', 'AssertionError [ERR_ASSERTION]: took 6100 ms'];
+    const r = await f.run('two-files', fakeRunner(f, 'slow-gate', [SANAD, SIZE]));
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.deepEqual(fs.readFileSync(path.join(f.root, 'again.txt'), 'utf8').trim().split(/\r?\n/), ['ran: --test --test-reporter=spec sanad.test.mjs', 'ran: --test --test-reporter=spec size-check.test.mjs']);
+  });
+
+  it('a test on the list that skips itself when it runs alone has not passed: the install rolls back', async (t) => {
+    const f = fixture(t);
+    f.put(f.cand, 'claude/skills/gate/reference/a.md', 'new text\n');
+    const r = await f.run('skips-alone', fakeRunner(f, 'skips-alone', SANAD));
+    assert.notEqual(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /^ {2}sanad\.test\.mjs did not pass alone/m);
+    assert.match(r.stdout, /^ROLLED BACK: the previous files are live again$/m);
+  });
+
+  it('a test on the list that also fails when its file runs alone is real: the install rolls back', async (t) => {
+    const f = fixture(t);
+    f.put(f.cand, 'claude/skills/gate/reference/a.md', 'new text\n');
+    const r = await f.run('fails-alone', fakeRunner(f, 'fails-alone', SANAD));
+    assert.notEqual(r.status, 0, r.stdout + r.stderr);
+    assert.match(fs.readFileSync(path.join(f.root, 'again.txt'), 'utf8'), /^ran: --test --test-reporter=spec sanad\.test\.mjs$/m);
+    assert.match(r.stdout, /^ROLLED BACK: the previous files are live again$/m);
+    assert.equal(fs.readFileSync(path.join(f.live, 'claude/skills/gate/reference/a.md'), 'utf8'), 'old text\n');
+    assert.equal(f.releases(), '');
   });
 
   it('a failure in any other test file is real: no run alone, and the install rolls back', async (t) => {
