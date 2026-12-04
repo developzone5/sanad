@@ -41,6 +41,11 @@
 set -uo pipefail
 
 ROOTS="CLAUDE.md agents hooks output-styles scripts skills"
+# Two folders under ~/.claude/skills are the Claude app's own: the skills it syncs on its own clock, and its bin of
+# removed ones. No release holds them. 2026-12-04: a sync round rewrote two files there while a trial's suites ran; the
+# comparison after the write would have sent both suites back to this PC for files no install writes. They stay in the
+# copy the suites read, the comparison leaves them out, and a release that names one of them runs both suites here.
+APP_OWNED='^claude/skills/(synced|[.]trash)/'
 SSH=(ssh -o BatchMode=yes -o ConnectTimeout=12 -o ServerAliveInterval=30 -o ServerAliveCountMax=6)
 SCP=(scp -q -o BatchMode=yes -o ConnectTimeout=12 -o ServerAliveInterval=30 -o ServerAliveCountMax=6)
 host=""; rdir=""; rbash=""; via=()
@@ -69,7 +74,8 @@ sums() {   # $1 = a .claude folder, $2 = a skills mirror, $3 = a .codex folder
   local r f
   for r in $ROOTS; do
     [ -e "$1/$r" ] || continue
-    (cd "$1" && find -L "$r" -type f -print0 | xargs -0 -r sha1sum) | sed -E 's|^\\?([0-9a-f]{40}) [ *](.*)$|claude/\2\t\1|' || return 1
+    (cd "$1" && find -L "$r" -type f -print0 | xargs -0 -r sha1sum) | sed -E 's|^\\?([0-9a-f]{40}) [ *](.*)$|claude/\2\t\1|' \
+      | awk -F'\t' -v own="$APP_OWNED" '$1 !~ own' || return 1
   done
   if [ -d "$2" ]; then
     (cd "$2" && find -L . -type f -print0 | xargs -0 -r sha1sum) | sed -E 's|^\\?([0-9a-f]{40}) [ *]\./(.*)$|agents/skills/\2\t\1|' || return 1
@@ -102,6 +108,7 @@ cmd_stage() {
     f="${f%$'\r'}"
     case "$f" in claude/*|agents/skills/*|codex/config.toml|codex/AGENTS.md|codex/agents/*.toml) ;; *) continue ;; esac
     case "$f" in *..*) here "a changed path holds two dots: $f" ;; esac
+    if printf '%s\n' "$f" | grep -qE "$APP_OWNED"; then here "the release changes $f, a file the Claude app keeps itself, which no comparison covers"; fi
     if [ -f "$cand/$f" ]; then { mkdir -p "$(dirname "$stage/$f")" && cp "$cand/$f" "$stage/$f"; } || here "the changed file $f could not be copied"
     else rm -f "$stage/$f"; fi
   done < "$list"

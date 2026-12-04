@@ -13,16 +13,25 @@
 // The file is the one the runner STARTED, not the one that holds the call of test() (re-check, 2026-12-04: a test made by
 // a helper in shared.test.mjs was reported for that file, and feature.test.mjs, which calls the helper, never ran again).
 // The runner reports the tests of one started file together and ends them with that file's own summary, which names the
-// file and counts its skipped tests. So each skip waits for the summary that follows it. A skip that no file's summary
-// follows (a runner that sends none) is written with no file name: the list is then not whole, and the reader runs the
-// whole suite.
+// file and counts its skipped tests. So each skip waits for the summary that follows it.
+// That holds only when every started file sends its summary (second re-check: a file that ends before its summary left
+// its skip to the summary of the next file). So the started files are counted too. When one of them has no summary, when
+// the runner names no started file, or when a skip has no summary after it, one line with no file name is written: the
+// list is then not whole, and the reader runs the whole suite.
 import path from 'node:path';
 
 export default async function* skippedFiles(source) {
   let lines = 0;   // the S lines written so far
   let open = 0;    // skipped tests and groups seen since the last file's summary
+  const started = new Set(), summed = new Set();
+  const same = (file) => path.resolve(String(file)).toLowerCase();
   for await (const event of source) {
     const data = event.data || {};
+    if (event.type === 'test:enqueue') {
+      // A started file is a test of its own at the top: its name is its path from the tests folder.
+      if (data.nesting === 0 && data.file && data.name && same(data.name) === same(data.file)) started.add(same(data.file));
+      continue;
+    }
     if (event.type === 'test:pass' || event.type === 'test:fail') {
       if (data.skip !== undefined && data.skip !== false) open++;
       continue;
@@ -34,11 +43,13 @@ export default async function* skippedFiles(source) {
       const file = path.relative(process.cwd(), data.file).split(path.sep).join('/');
       for (let i = 0; i < n; i++) yield `S\t${file}\n`;
       lines += n; open = 0;
+      summed.add(same(data.file));
       continue;
     }
     // The summary of the whole run.
-    for (let i = 0; i < open; i++) yield 'S\t\n';
-    lines += open; open = 0;
+    const whole = open === 0 && started.size > 0 && [...started].every((file) => summed.has(file));
+    if (!whole) { yield 'S\t\n'; lines++; }
+    open = 0;
     yield `END\t${lines}\n`;
   }
 }

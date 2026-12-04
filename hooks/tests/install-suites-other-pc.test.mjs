@@ -552,11 +552,14 @@ describe('the copy the suites read', { concurrency: 2 }, () => {
     f.put(f.live, 'claude/CLAUDE.md', 'rules\n');
     f.put(f.live, 'claude/skills/a b/S K.md', 'a name with spaces\n');
     f.put(f.live, 'agents/skills/gate/SKILL.md', 'the mirror\n');
+    f.put(f.live, 'claude/skills/synced/app/manifest.json', '{"round":1}\n');
+    f.put(f.live, 'claude/skills/.trash/old/SKILL.md', 'removed by the app\n');
     for (const n of ['config.toml', 'auth.json', 'agents/sanad-boss.toml']) f.put(f.live, 'codex/' + n, n + '\n');
     const list = f.root + '/changed.txt', work = f.root + '/work';
     fs.writeFileSync(list, 'claude/skills/gate/reference/a.md\n');
     const roots = [f.live + '/claude', f.live + '/agents/skills', f.live + '/codex'];
     assert.equal((await f.script(['stage', f.cand, ...roots, list, work])).status, 0);
+    assert.equal(fs.readFileSync(work + '/stage/claude/skills/synced/app/manifest.json', 'utf8'), '{"round":1}\n', 'the suites read the app\'s own skills as they are');
     const same = async () => { const r = await f.script(['same', ...roots, work]); return [r.status, r.stdout.trim()]; };
     const named = (path_) => [3, NOT_THE_SAME(path_)];
     assert.deepEqual(await same(), named('claude/skills/gate/reference/a.md'), 'before the write this PC still holds the old file');
@@ -567,6 +570,19 @@ describe('the copy the suites read', { concurrency: 2 }, () => {
     f.put(f.live, 'claude/settings.json', '{}\n');
     fs.writeFileSync(work + '/stage/claude/hooks/tests/left-by-a-test.txt', 'scratch\n');
     assert.deepEqual(await same(), [0, 'SAME']);
+    // 2026-12-04: the Claude app rewrites its own two folders under skills on its own clock (a sync round at 20:20, while
+    // a trial's suites ran). No release holds them, so a change there is no word either.
+    f.put(f.live, 'claude/skills/synced/app/manifest.json', '{"round":2}\n');
+    f.put(f.live, 'claude/skills/synced/app/new-skill/SKILL.md', 'synced meanwhile\n');
+    fs.rmSync(f.live + '/claude/skills/.trash/old/SKILL.md');
+    assert.deepEqual(await same(), [0, 'SAME']);
+    f.put(f.live, 'claude/skills/synced-by-hand/SKILL.md', 'a folder with a name that only looks like the app\'s\n');
+    assert.deepEqual(await same(), named('claude/skills/synced-by-hand/SKILL.md'));
+    fs.rmSync(f.live + '/claude/skills/synced-by-hand', { recursive: true });
+    // A release that names a file there is not staged: both suites then run here on the installed files.
+    fs.writeFileSync(f.root + '/app-list.txt', 'claude/skills/gate/reference/a.md\nclaude/skills/synced/app/manifest.json\n');
+    const refused = await f.script(['stage', f.cand, ...roots, f.root + '/app-list.txt', f.root + '/work-2']);
+    assert.deepEqual([refused.status, refused.stdout.trim()], [3, 'SUITES: run here — the release changes claude/skills/synced/app/manifest.json, a file the Claude app keeps itself, which no comparison covers']);
     // Review, 2026-12-04: a file on the changed list was left out of the comparison, so one edited while the suites ran
     // was installed and never seen. It is the first one here.
     for (const [rel, text] of [['claude/skills/gate/reference/a.md', 'new text, edited while the suites ran\n'], ['claude/skills/a b/S K.md', 'edited\n'], ['agents/skills/gate/SKILL.md', 'edited\n'], ['codex/agents/sanad-boss.toml', 'edited\n'], ['claude/hooks/new-hook.js', 'added\n']]) {
@@ -694,17 +710,50 @@ test('the real runner names the file of each skipped test: a title built from tw
   const all = await run();
   assert.equal(all.status, 0, all.log);
   assert.match(all.log, /^ℹ skipped 3$/m, all.log);
+  // A runner that sends no summary for each started file (an older Node) leaves the list not whole. The one safe answer
+  // then is the whole suite, and there is no more to check on this Node.
+  if (lists.skippedFiles(all.report) === null) {
+    assert.equal(lists.runHere('gate', all.log, all.report, ['pane.test.mjs']).all, true, all.report);
+    t.diagnostic(`node ${process.version} names no started file: the whole suite runs after the write`);
+    return;
+  }
   assert.equal(all.report.split('\n').sort().join('\n'), '\nEND\t4\nS\tdeep/group.test.mjs\nS\tdeep/group.test.mjs\nS\tfeature.test.mjs\nS\tpane.test.mjs', 'three skipped tests and one skipped group');
   assert.match(all.report, /\nEND\t4\n$/, 'the number of lines is the last line');
   const names = ['deep/group.test.mjs', 'feature.test.mjs', 'other.test.mjs', 'pane.test.mjs', 'plain.test.mjs', 'shared.test.mjs'];
   assert.deepEqual(lists.runHere('gate', all.log, all.report, names), { all: false, files: ['deep/group.test.mjs', 'feature.test.mjs', 'pane.test.mjs'] },
     'the file the runner started: not the file that holds the words of the title, and not the file of a helper');
-  // A runner that names no started file (all test files in one process) leaves the list not whole: the whole suite runs.
-  const together = await run('--test-isolation=none');
-  assert.equal(together.status, 0, together.log);
-  assert.equal(lists.runHere('gate', together.log, together.report, names).all, true, together.report);
   const one = await run('plain.test.mjs');
   assert.deepEqual([one.status, one.report], [0, 'END\t0\n'], 'a run with no skipped test says so');
+});
+
+// Second re-check, 2026-12-04: a test file that ended before its summary left its skipped test to the summary of the next
+// file, so the wrong file ran again here. The list is whole only when every started file sent its summary. The runner's
+// events are given by hand here, so the check does not depend on the Node version that runs it.
+test('the list of skipped tests is whole only when every started file sent its summary; else the whole suite runs here', async () => {
+  const reporter = (await import(pathToFileURL(path.join(top, 'scripts/remote/skipped-files.mjs')).href)).default;
+  const at = (name) => path.join(process.cwd(), name);
+  const started = (name) => ({ type: 'test:enqueue', data: { nesting: 0, file: at(name), name } });
+  const aTest = (file, name, skip) => [{ type: 'test:enqueue', data: { nesting: 0, file: at(file), name } }, { type: 'test:pass', data: { nesting: 0, file: at(file), name, skip } }];
+  const summary = (name, skipped) => ({ type: 'test:summary', data: { file: name ? at(name) : undefined, counts: { skipped } } });
+  const written = async (events) => { let out = ''; for await (const chunk of reporter((async function* () { yield* events; })())) out += chunk; return out; };
+  const both = [started('feature.test.mjs'), started('deep/shared.test.mjs')];
+  // The helper's file is named on the skipped test; the file that started it is the one written.
+  const whole = await written([...both, ...aTest('deep/shared.test.mjs', 'needs a tool', 'no tool'), ...aTest('feature.test.mjs', 'runs'), summary('feature.test.mjs', 1), ...aTest('deep/shared.test.mjs', 'own'), summary('deep/shared.test.mjs', 0), summary(null, 1)]);
+  assert.equal(whole, 'S\tfeature.test.mjs\nEND\t1\n');
+  assert.deepEqual(lists.skippedFiles(whole), ['feature.test.mjs']);
+  const notWhole = {
+    'a started file sent no summary': [...both, ...aTest('deep/shared.test.mjs', 'needs a tool', 'no tool'), summary('deep/shared.test.mjs', 0), summary(null, 1)],
+    'the runner names no started file': [...aTest('feature.test.mjs', 'needs a tool', true), summary('feature.test.mjs', 1), summary(null, 1)],
+    'a skip has no file summary after it': [started('feature.test.mjs'), summary('feature.test.mjs', 0), ...aTest('feature.test.mjs', 'late', true), summary(null, 1)],
+    'no file summary at all': [...both, ...aTest('feature.test.mjs', 'needs a tool', true), summary(null, 1)],
+    'the run was cut short': [started('feature.test.mjs'), ...aTest('feature.test.mjs', 'needs a tool', true), summary('feature.test.mjs', 1)],
+  };
+  for (const [why, events] of Object.entries(notWhole)) {
+    const out = await written(events);
+    assert.equal(lists.skippedFiles(out), null, `${why}: ${JSON.stringify(out)}`);
+    assert.equal(lists.runHere('gate', skipping('needs a tool'), out, ['feature.test.mjs', 'deep/shared.test.mjs']).all, true, why);
+  }
+  assert.equal(await written([started('feature.test.mjs'), ...aTest('feature.test.mjs', 'runs'), summary('feature.test.mjs', 0), summary(null, 0)]), 'END\t0\n');
 });
 
 test('a suite alone on its PC: a fifth of the cores as slots here, all but two there', () => {
