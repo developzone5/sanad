@@ -130,7 +130,7 @@ test('a real check (evidence.mjs) holds a lock this hook honours while the check
     const ask = `const r=require("node:child_process").spawnSync(process.execPath,[${JSON.stringify(hook)}],{input:${JSON.stringify(JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_input: { file_path: app }, cwd: repo }))},encoding:"utf8",windowsHide:true});process.stdout.write(r.stdout)`;
     const run = await runCommand({ executable: process.execPath, args: ['-e', ask], cwd: repo, outputRoot: path.join(root, 'evidence-out'), timeoutMs: 60000 });
     const out = fs.readFileSync(run.stdout, 'utf8');
-    assert.equal(run.status, 'passed', out);
+    assert.equal(run.status, 'passed', `${run.status}: ${run.reason || ''}\n${out}`);
     assert.match(out, /"permissionDecision":"deny"/, out);
     assert.deepEqual(fs.readdirSync(locks), [], 'released when the check ends');
   } finally {

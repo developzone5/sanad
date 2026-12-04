@@ -22,7 +22,7 @@ function setup(scriptPath = script) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'remote-busy-start-'));
   const state = path.join(root, 'state'), mine = path.join(root, 'mine'), other = path.join(root, 'other');
   for (const d of [state, mine, other]) fs.mkdirSync(d);
-  const ask = () => spawnSync(process.execPath, [scriptPath, mine, 'pc2', REMOTE], { encoding: 'utf8', windowsHide: true, timeout: 30000, env: { ...process.env, SANAD_STATE_DIR: state, SANAD_CHECK_LOCK_DIR: '' } }).stdout.trim();
+  const ask = () => { const r = spawnSync(process.execPath, [scriptPath, mine, 'pc2', REMOTE], { encoding: 'utf8', windowsHide: true, timeout: 30000, env: { ...process.env, SANAD_STATE_DIR: state, SANAD_CHECK_LOCK_DIR: '' } }); if (r.error) throw r.error; return r.stdout.trim(); };
   // `pidStartedAt` left out writes the old lock format (no start time).
   const lock = (over = {}) => {
     const dir = path.join(state, 'check-locks');

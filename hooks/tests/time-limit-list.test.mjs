@@ -1,0 +1,157 @@
+// 2026-12-04 (owner: "find every hook and gate test that has a wall-clock limit and put them all on the list now, so this
+// does not come back with a fifth one"): the installer runs both suites at once, and a test with a time limit can fail
+// there only because the machine is busy. Three installs in a row were rolled back that way, each time by a test that was
+// not on TIME_LIMIT_TESTS (scripts/install-lists.mjs). This file reads every test of both suites and names each one with a
+// time limit that is not on the list, and each entry of the list that names no such test.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const top = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const lists = await import(pathToFileURL(path.join(top, 'scripts', 'install-lists.mjs')).href);
+const SUITES = { hooks: 'hooks/tests/', gate: 'skills/gate/tests/' };
+const SELF = 'time-limit-list.test.mjs';
+
+// A check on measured time that a busy machine can push past: an upper bound, or the gap between two moments.
+const MEASURED = /Date\.now\(\) - [\w.]+(?:\.getTime\(\))?\)?|performance\.now\(\) - \w+\)?|\b(?:\w+\.)?ms|\btook|\bat\('[^']+'\)|\b\w+\.at|\w+At - \w+At/;
+const TIME_CHECK = [
+  new RegExp(`assert\\b.*(?:${MEASURED.source}) *<=? *\\d`),
+  /assert\b.*\w+At - \w+At *>=? *\d/,
+  /assert\b.*Date\.now\(\) <=? *\w+/,
+];
+// A short limit the test gives to a tool or to its own wait: the answer is another one when the time runs out first.
+const SHORT_LIMIT = [
+  /'--timeout-min', '(?:0\.\d+|1)'/, /\bwaitMs: *\d/, /\btimeoutMs: *\d{1,4}\b/, /\btimeout: *\d{1,3}\b/, /_LIMIT_MS: *'\d+'/,
+  /_WAIT_SECONDS: *'\d+'/, /_HEAL_SECONDS: *'\d+'/, /\bfixture\(\d{4,5}\)/, /'together'\)/, /\bwhile *\([^\n]*Date\.now\(\)/, /\bawait until\(/, /\bPromise\.race\(/,
+  /within the wait/,
+];
+
+/** The tests of one file that have a time limit: [{ title, line, words }]. A title is the first argument of test( or it(. */
+export function timedTests(source) {
+  const out = [];
+  let title = null;
+  const all = source.split(/\r?\n/);
+  // A name that holds a measured time, whatever it is called: `const elapsed = Date.now() - start`.
+  const times = new Set([...source.matchAll(/\b(?:const|let)? *(\w+) = [^\n;]*(?:Date\.now\(\)|performance\.now\(\)|hrtime\.bigint\(\)) *- /g)].map((m) => m[1]));
+  const measured = times.size ? new RegExp(`assert\\b.*\\b(?:${[...times].join('|')})\\b *<=? *\\d`) : null;
+  all.forEach((first, i) => {
+    // An assertion over several lines is read as one.
+    let line = first;
+    if (/^\s*assert\b/.test(first)) for (let k = i + 1; k < all.length && k <= i + 6 && (line.match(/\(/g) || []).length > (line.match(/\)/g) || []).length; k++) line += ' ' + all[k].trim();
+    const head = /^ {0,4}(?:await )?(?:t\.)?(?:test|it)\((?:'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)"|`((?:[^`\\]|\\.)*)`)/.exec(line);
+    if (head) title = (head[1] ?? head[2] ?? head[3]).replace(/\\(.)/g, '$1');
+    else if (/^(?:const|let|function|async function|export|describe)\b/.test(line)) title = null;   // a helper between two tests
+    if (/^\s*\/\//.test(line)) return;
+    if (title !== null && [...TIME_CHECK, ...SHORT_LIMIT, ...(measured ? [measured] : [])].some((re) => re.test(line)) && !out.some((o) => o.title === title && o.line === i + 1)) out.push({ title, line: i + 1, words: line.trim() });
+  });
+  return out;
+}
+// The names `node --test` runs, in every folder below the suite's.
+const isTestFile = (f) => /(?:^|\/)(?:test|test-[^/]+|[^/]+[._-]test)\.[cm]?js$/.test(f);
+const testFiles = (suite) => fs.readdirSync(path.join(top, SUITES[suite]), { recursive: true }).map((f) => String(f).replace(/\\/g, '/')).filter((f) => isTestFile(f) && f !== SELF).sort();
+const read = (suite, f) => fs.readFileSync(path.join(top, SUITES[suite], f), 'utf8');
+const named = (file, title) => lists.TIME_LIMIT_TESTS.some((t) => t.file === file && (t.title === undefined || t.title === title));
+
+// A limit after which the test stops a helper process (git, a hook, a script).
+const HELPER_LIMIT = /\btimeout: *[A-Za-z0-9]|\btimeout *= *\d|setTimeout\(\(\) => (?:\{ *killed = true; )?child\.kill/;
+
+if (process.env.SANAD_PRINT_TIMED) {
+  for (const suite of Object.keys(SUITES)) for (const f of testFiles(suite)) for (const t of timedTests(read(suite, f))) {
+    console.log(`${named('claude/' + SUITES[suite] + f, t.title) ? 'listed ' : 'MISSING'} ${f}:${t.line} | ${t.title}\n          ${t.words.slice(0, 190)}`);
+  }
+}
+
+test('every hook and gate test with a time limit is on the installer\'s list', () => {
+  const missing = [];
+  for (const suite of Object.keys(SUITES)) for (const f of testFiles(suite)) for (const t of timedTests(read(suite, f))) {
+    if (!named('claude/' + SUITES[suite] + f, t.title)) missing.push(`${SUITES[suite]}${f}:${t.line} — "${t.title}": ${t.words}`);
+  }
+  assert.deepEqual(missing, [], 'add each to TIME_LIMIT_TESTS in scripts/install-lists.mjs:\n' + missing.join('\n'));
+});
+
+test('every test file that stops a helper process after a limit is on the installer\'s list, and no other file', () => {
+  const found = Object.keys(SUITES).flatMap((suite) => testFiles(suite).filter((f) => HELPER_LIMIT.test(read(suite, f))).map((f) => 'claude/' + SUITES[suite] + f));
+  assert.deepEqual([...lists.HELPER_LIMIT_FILES].sort(), found.sort());
+});
+
+test('an entry of the list that names no test is named: a renamed test leaves no dead entry', () => {
+  const dead = lists.TIME_LIMIT_TESTS.filter((t) => {
+    const suite = t.file.startsWith('claude/hooks/') ? 'hooks' : 'gate', f = t.file.slice(('claude/' + SUITES[suite]).length);
+    if (!testFiles(suite).includes(f)) return true;
+    return t.title !== undefined && !read(suite, f).replace(/\\(['"`])/g, '$1').includes(t.title);
+  });
+  assert.deepEqual(dead, []);
+});
+
+test('the reader finds a new time limit, and takes no plain check for one', () => {
+  const one = (body) => timedTests(`test('a new test', () => {\n${body}\n});\n`).length;
+  for (const line of ["  assert.ok(Date.now() - started < 3000, 'fast');", '  assert.ok(took < 5000);', '  assert.ok(ms < 100, name);', "  const r = run('--timeout-min', '0.05');",
+    "  const t = setup({ PREFLIGHT_WAIT_SECONDS: '2' });", '  add(x, { waitMs: 200 });', '  while (!done() && Date.now() < end) await sleep(5);']) assert.equal(one(line), 1, line);
+  assert.equal(one("  const elapsed = Date.now() - start;\n  assert.ok(elapsed < 1000, 'fast');"), 1, 'a measured time under any name');
+  assert.equal(one("  assert.ok(\n    Date.now() - start < 1000,\n    'fast');"), 1, 'an assertion over several lines');
+  assert.deepEqual(['a.test.mjs', 'locks/wait.test.mjs', 'locks/test-wait.js', 'a_test.cjs', 'helper.mjs', 'latest.mjs'].filter(isTestFile), ['a.test.mjs', 'locks/wait.test.mjs', 'locks/test-wait.js', 'a_test.cjs']);
+  for (const line of ["  assert.ok(Date.now() - started >= 300, 'it waited');", '  assert.ok(items.length < 5);', '  // assert.ok(took < 5000);', "  assert.equal(r.status, 0);"]) assert.equal(one(line), 0, line);
+});
+
+// What the installs of 2026-12-03 and 2026-12-04 printed. Each failure alone rolled an install back.
+const log = (...fails) => ['ℹ tests 99', `ℹ pass ${99 - fails.length}`, `ℹ fail ${fails.length}`, '', '✖ failing tests:', '',
+  ...fails.flatMap(([file, title, text]) => [`test at hooks\\tests\\${file}:1:1`, `✖ ${title} (36618.0579ms)`, `  AssertionError [ERR_ASSERTION]: ${text}`, '      at TestContext.<anonymous> (file:///x:1:1)', ''])].join('\n');
+const PREFLIGHT = 'remote-preflight.test.mjs';
+const REAL = [
+  ['remote-sync.test.mjs', 'a lock left by a sync that is gone is taken over at once', 'no long wait for a process that is gone'],
+  [PREFLIGHT, 'starting health is waited for, and a container without a health check can be ready', 'NOTE: eduquest-api is exited (health unhealthy); starting it\n  APP-DOWN: eduquest-api on pc2 is running (health starting) after 5s. Its last lines:\n  \n  8 !== 0\n'],
+  [PREFLIGHT, 'starting health still has a time limit', 'NOTE: eduquest-api is exited (health unhealthy); starting it\n  \n  null !== 8\n'],
+  ['note-block.test.mjs', 'the reader never hangs: a line of 10,000 spaces and other long lines are read in under 100 ms', '5,000 note lines: 139.3 ms'],
+];
+test('the failures that rolled three installs back run again alone, one by one and together', () => {
+  for (const f of REAL) assert.deepEqual(lists.retryFiles(log(f), 'hooks'), [f[0]], f[1]);
+  assert.deepEqual(lists.retryFiles(log(...REAL), 'hooks'), ['remote-sync.test.mjs', PREFLIGHT, 'note-block.test.mjs']);
+});
+
+test('any other failure is real: another check of a timed test, a test not on the list, or one beside a timed one', () => {
+  const sync = REAL[0];
+  const real = [[sync[0], sync[1], 'Expected values to be strictly equal:\n\n  5 !== 0\n'], [sync[0], 'a dirty clone there is refused', 'no long wait for a process that is gone'],
+    ['note-block.test.mjs', REAL[3][1], 'a blank line in the block is no note'], ['stop-gate-once.test.mjs', 'a held stop', 'Expected values to be strictly equal:\n\n  1 !== 0\n']];
+  for (const f of real) {
+    assert.equal(lists.retryFiles(log(f), 'hooks'), null, f.join(' | '));
+    assert.equal(lists.retryFiles(log(sync, f), 'hooks'), null, 'beside a timed failure: ' + f.join(' | '));
+  }
+});
+
+test('a helper process stopped by its limit is the clock only in a file that has such a limit', () => {
+  const stopped = ['null !== 0', 'spawnSync C:\\Program Files\\nodejs\\node.exe ETIMEDOUT', 'Script execution timed out after 1000ms', 'test timed out after 5000ms'];
+  assert.equal(lists.retryFiles(log(['red-proof.test.mjs', 'any test', "+ actual - expected\n+ 'ETIMEDOUT'\n- 'ECONNREFUSED'\n"]), 'gate'), null, 'a compared error code is no stopped process');
+  for (const text of stopped) {
+    assert.deepEqual(lists.retryFiles(log(['stop-gate-once.test.mjs', 'any test', '\n  ' + text + '\n']), 'hooks'), ['stop-gate-once.test.mjs'], text);
+    assert.equal(lists.retryFiles(log(['code-paths.test.mjs', 'any test', '\n  ' + text + '\n']), 'hooks'), null, text);
+  }
+});
+
+// 2026-12-04 (review): limits that sit inside the tool, or in words the first list did not match.
+test('a tool that names its own time limit is the clock, and the same test failing otherwise is real', () => {
+  const rows = [
+    ['hooks', 'scan-incremental.test.mjs', 'a large transcript is read in pieces and a later call reads only the new part fast', 'a later call took 455.125 ms'],
+    ['hooks', 'check-lock-guard.test.mjs', 'a real check (evidence.mjs) holds a lock this hook honours while the check runs', 'failed: Timed out after 60000 ms\n'],
+    ['hooks', 'remote-sync.test.mjs', 'two syncs started together both finish: the second waits for the first', 'FAILED: another sync from this machine has run for 10 minutes (x)\n\n1 !== 0\n'],
+    ['hooks', 'remote-web.test.mjs', 'a persistent HTTP error prints the last code and logs, and stops the link and server', 'The input did not match. Input:\n\n"WEB-ERROR: HTTP 500 from localhost:39411. Its last lines:"\n'],
+    ['gate', 'test-machine-lock.test.mjs', "two proofs share the machine (the server's and the page's), and another host is never waited for", 'a check on another host waited'],
+    ['gate', 'test-machine-lock.test.mjs', 'a proof waits while a test run holds the machine', 'the proof did not wait'],
+    ['gate', 'notes-dir.test.mjs', 'two processes add pins at once and every pin is kept, each with its own round', 'ERR locked the lock is held\n\n3 !== 0\n'],
+    ['gate', 'ready-trusted.test.mjs', '[A3.1] the budget of the size and the time used: ready, next and the PR report show them; the setting wins', 'READY time: budget 20 min (small, default), used 31 min'],
+  ];
+  for (const [suite, file, title, text] of rows) {
+    assert.deepEqual(lists.retryFiles(log([file, title, text]), suite), [file], title);
+    assert.equal(lists.retryFiles(log([file, title, 'another check of it\n\n  5 !== 0\n']), suite), null, title);
+  }
+});
+
+test('run again alone: each failed test must show a pass; a skipped or missing one is no pass', () => {
+  const [file, title, text] = REAL[0], full = log([file, title, text]);
+  assert.equal(lists.passedAlone(full, `✔ ${title} (12.5ms)\nℹ pass 1\n`, file), true);
+  assert.equal(lists.passedAlone(full, `▶ a group\n  ✔ ${title} (12.5ms)\n`, file), true, 'a test inside a group');
+  assert.equal(lists.passedAlone(full, `﹣ ${title} (0.2ms) # no browser here\n✔ another test (1ms)\nℹ pass 1\nℹ fail 0\n`, file), false, 'skipped');
+  assert.equal(lists.passedAlone(full, '✔ another test (1ms)\n', file), false, 'not there');
+  assert.equal(lists.passedAlone(full, `✔ ${title} (12.5ms)\n`, 'note-block.test.mjs'), false, 'another file');
+});
