@@ -18,6 +18,8 @@
 //   node install-lists.mjs decide <file with one changed path per line>   prints E2E=run|skip and REPLAY=run|skip, each with why
 //   node install-lists.mjs retry <suite log> <suite: hooks|gate>          prints the files to run again alone, or NONE
 //   node install-lists.mjs concurrency <hooks|gate> [<cores>]              prints the --test-concurrency of that suite
+//   node install-lists.mjs concurrency-alone <here|there> [<cores>]        the same for a suite that is alone on its PC
+//   node install-lists.mjs run-here <hooks|gate> <log of the run before the write> <tests folder>   the test files that run on this PC after the write, or *
 import fs from 'node:fs';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -95,6 +97,8 @@ export const TIME_LIMIT_TESTS = [
   { file: 'claude/hooks/tests/remote-preflight.test.mjs' },
   ...inTool('claude/hooks/tests/install-only-what-needed.test.mjs',
     'the hook suite and the gate suite run at the same time'),
+  ...inTool('claude/hooks/tests/install-suites-other-pc.test.mjs',
+    'a proof that holds the other PC is waited for; one that stays past the wait is one line and both suites here'),
   ...inTool('claude/skills/gate/tests/browser-check.test.mjs',
     'a real run in the installed Edge or Chrome: loaded, console errors, failed requests, ticket lines and one screenshot per row'),
   ...inTool('claude/skills/gate/tests/browser-start.test.mjs',
@@ -151,14 +155,17 @@ export const TIME_LIMIT_TESTS = [
     'problem 5: the proof log\'s first line names its test folder'),
   ...inTool('claude/skills/gate/tests/test-machine-lock.test.mjs',
     'a wait past its limit stops the run (null) and says so: it never runs beside the other side',
-    'a lock file being written (not readable yet) is waited for, never removed; an old broken one is removed'),
+    'a lock file being written (not readable yet) is waited for, never removed; an old broken one is removed',
+    'the command holds a side for a shell script: HELD, a proof waits, and the stop file lets the machine go',
+    'the command stops with exit 3 and the reason when the other side stays past the wait, and never says HELD',
+    'the command lets the machine go by itself after its hold seconds, and a wrong call is exit 2 with the usage'),
 ];
 // The test files that stop a helper process (git, a hook, a script) after a limit. Any test of them can fail on that stop, so
 // these failures are the clock there: the stop itself, or an exit code that is null because the process was stopped.
 export const HELPER_LIMIT_FILES = [
   ...[
     'ask-decision.test.mjs', 'check-lock-guard.test.mjs', 'engines.test.mjs', 'guard-gaps.test.mjs', 'guard-nested.test.mjs',
-    'install-only-what-needed.test.mjs', 'native-runners.test.mjs', 'notes-go-on-hygiene.test.mjs', 'process-start.test.mjs', 'process.test.mjs',
+    'install-only-what-needed.test.mjs', 'install-suites-other-pc.test.mjs', 'native-runners.test.mjs', 'notes-go-on-hygiene.test.mjs', 'process-start.test.mjs', 'process.test.mjs',
     'publishing.test.mjs', 'push-guard-promise.test.mjs', 'push-lock.test.mjs', 'remote-busy-start.test.mjs', 'remote-preflight.test.mjs',
     'remote-web.test.mjs', 'review-notes.test.mjs', 'review-reuse-equivalence.test.mjs', 'review-reuse-record.test.mjs',
     'review-reuse-repair.test.mjs', 'session-start-behind.test.mjs', 'session-start-switches.test.mjs', 'stop-gate-environment.test.mjs',
@@ -246,6 +253,73 @@ export function concurrency(suite, cores) {
   return suite === 'hooks' ? 2 : Math.max(1, n - 2);
 }
 
+/**
+ * The --test-concurrency of a suite that is alone on its PC (2026-12-04, owner: with another PC set, "the gate group runs
+ * there and the hook group runs here, at the same time ... This PC must stay usable while it runs: the hook group uses at
+ * most half the cores"). `here`: the hook suite on the PC the user works on. A test slot is not one core: a test file
+ * starts git, node and bash, and the virus scanner reads each. Measured that day on 16 cores: 8 slots kept 14 cores busy,
+ * 4 slots 10, 3 slots 8. So a fifth of the cores, as slots, keeps about half of them busy. `there`: the gate suite on the
+ * other PC, which keeps 2 cores free.
+ */
+export function concurrencyAlone(where, cores) {
+  const n = Math.max(1, Number.isFinite(cores) && cores > 0 ? Math.floor(cores) : 4);
+  return where === 'here' ? Math.max(1, Math.floor(n / 5)) : Math.max(1, n - 2);
+}
+
+// 2026-12-04 (owner: "everything heavy runs on the other PC"): with a test machine set, both suites run before the first
+// live write, on a copy of the files this PC will hold after the install (scripts/remote/remote-suites.sh): the gate suite
+// on the other PC, the hook suite here. These test files run once more on THIS PC after the write: outside a copied tree
+// each reads what is installed on the machine it runs on (the Codex roles in ~/.codex, the mirrors in ~/.agents/skills,
+// the installed rule and agent files), and a copy cannot show that the write itself went right.
+// hooks/tests/install-suites-other-pc.test.mjs reads both suites and names a file that is missing here.
+export const RUN_HERE_FILES = [
+  ...['engines.test.mjs', 'grade-first-text.test.mjs', 'one-home.test.mjs', 'skills.test.js'].map((n) => 'claude/hooks/tests/' + n),
+  ...['bad-data-source.test.mjs', 'design-before-code.test.mjs', 'small-both-engines.test.mjs'].map((n) => 'claude/skills/gate/tests/' + n),
+];
+
+/** The titles of the tests a spec-reporter log shows as skipped; null when their number is not the log's own `ℹ skipped <n>`. */
+export function skippedTitles(log) {
+  const text = String(log || '').replace(/\r\n/g, '\n');
+  const titles = [...text.matchAll(/^ *﹣ (.+?) \(\d+(?:\.\d+)?m?s\)(?: # .*)?$/gm)].map((m) => m[1]);
+  const said = [...text.matchAll(/^ℹ skipped (\d+)\s*$/gm)].map((m) => Number(m[1]));
+  return said.length === 1 && said[0] === titles.length ? titles : null;
+}
+
+/**
+ * The test files of one suite that run on this PC after the write, when the suite ran before it on the copied tree: the
+ * listed ones, and every file that holds a test that run skipped (on the other PC a tool may be missing; a test that did
+ * not run is not lost: its file runs here, as it did before). `all` when a skipped test cannot be traced to a file: the
+ * whole suite then runs here.
+ * `sources`: { '<file, as node --test names it in the tests folder>': '<its text>' }.
+ */
+export function runHere(suite, log, sources) {
+  const folder = suite === 'hooks' ? 'claude/hooks/tests/' : 'claude/skills/gate/tests/';
+  const names = Object.keys(sources || {});
+  if (names.some((f) => /[^\w./-]/.test(f))) return { all: true, files: [], why: 'a test file name holds a space or a sign the command line cannot carry' };
+  const files = new Set(RUN_HERE_FILES.filter((f) => f.startsWith(folder)).map((f) => f.slice(folder.length)).filter((f) => names.includes(f)));
+  const skipped = skippedTitles(log);
+  if (!skipped) return { all: true, files: [], why: 'the log of the run before the write does not show each skipped test' };
+  const plain = names.map((f) => [f, String(sources[f]).replace(/\\(['"`])/g, '$1')]);
+  for (const title of skipped) {
+    const holders = plain.filter(([, text]) => text.includes(title)).map(([f]) => f);
+    if (!holders.length) return { all: true, files: [], why: `no test file holds the title of a test that was skipped before the write: ${title}` };
+    for (const f of holders) files.add(f);
+  }
+  return { all: false, files: [...files].sort() };
+}
+
+// The files `node --test` runs in a tests folder, in every folder below it: { name: text }.
+const isTestFile = (f) => /(?:^|\/)(?:test|test-[^/]+|[^/]+[._-]test)\.[cm]?js$/.test(f);
+function testSources(dir) {
+  const out = {};
+  for (const entry of fs.readdirSync(dir, { recursive: true })) {
+    const f = String(entry).replace(/\\/g, '/');
+    if (!isTestFile(f) || f.split('/').includes('node_modules')) continue;
+    try { out[f] = fs.readFileSync(dir + '/' + f, 'utf8'); } catch { /* a folder with a test-like name */ }
+  }
+  return out;
+}
+
 if (process.argv[1] && fileURLToPath(import.meta.url).toLowerCase() === fs.realpathSync(process.argv[1]).toLowerCase()) {
   const [cmd, a, b, c] = process.argv.slice(2);
   try {
@@ -259,6 +333,14 @@ if (process.argv[1] && fileURLToPath(import.meta.url).toLowerCase() === fs.realp
       process.exitCode = passedAlone(fs.readFileSync(a, 'utf8'), fs.readFileSync(b, 'utf8'), c) ? 0 : 1;
     } else if (cmd === 'concurrency') {
       process.stdout.write(String(concurrency(a, b ? Number(b) : (os.availableParallelism ? os.availableParallelism() : os.cpus().length))) + '\n');
-    } else { process.stderr.write('usage: install-lists.mjs decide <file> | retry <log> <hooks|gate> | passed-alone <log> <again log> <test file> | concurrency <hooks|gate> [<cores>]\n'); process.exitCode = 2; }
+    } else if (cmd === 'concurrency-alone') {
+      if (a !== 'here' && a !== 'there') throw new Error('concurrency-alone needs here or there');
+      process.stdout.write(String(concurrencyAlone(a, b ? Number(b) : (os.availableParallelism ? os.availableParallelism() : os.cpus().length))) + '\n');
+    } else if (cmd === 'run-here') {
+      if (a !== 'hooks' && a !== 'gate') throw new Error('run-here needs hooks or gate');
+      const r = runHere(a, fs.readFileSync(b, 'utf8'), testSources(c));
+      if (r.all) process.stderr.write(`install-lists: the whole ${a} suite runs here: ${r.why}\n`);
+      process.stdout.write(r.all ? '*\n' : r.files.map((f) => f + '\n').join(''));
+    } else { process.stderr.write('usage: install-lists.mjs decide <file> | retry <log> <hooks|gate> | passed-alone <log> <again log> <test file> | concurrency <hooks|gate> [<cores>] | concurrency-alone <here|there> [<cores>] | run-here <hooks|gate> <log> <tests folder>\n'); process.exitCode = 2; }
   } catch (e) { process.stderr.write('install-lists: ' + String(e && e.message) + '\n'); process.exitCode = 2; }
 }

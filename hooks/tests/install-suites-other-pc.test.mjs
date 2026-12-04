@@ -1,0 +1,498 @@
+// 2026-12-04 (owner): "This PC is the manager: it edits, commits and runs the sessions. Everything heavy runs on the
+// other PC", and the same day: "the gate group runs there and the hook group runs here, at the same time ... This PC must
+// stay usable while it runs: the hook group uses at most half the cores. If the other PC does not answer, both run here
+// as planned." Both suites of one install kept this PC at 100% for 13 to 15 minutes: the limit of test slots was never
+// passed (the installer asked Node the wrong question), and no suite ever ran on the other PC.
+// With another PC set, workflow-install.sh now runs both suites before the first live write, on a copy of the files this
+// PC will hold after the install: the gate suite there, the hook suite here. After the write only the test files that
+// need this PC run. "A second PC is an option, never a need": no other PC, or no answer, is one line and both suites here.
+import { test, describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn, execFileSync } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const top = path.resolve(here, '../..');
+const installer = path.join(top, 'scripts/workflow-install.sh');
+const suitesScript = path.join(top, 'scripts/remote/remote-suites.sh');
+const lockScript = path.join(top, 'skills/gate/scripts/test-machine-lock.mjs');
+const slash = (v) => v.replaceAll('\\', '/');
+const lists = await import(pathToFileURL(path.join(top, 'scripts/install-lists.mjs')).href);
+const cores = os.availableParallelism ? os.availableParallelism() : os.cpus().length;
+const HOST = 'fake-pc.invalid';   // never a real machine: a name under .invalid resolves nowhere
+
+// Git's own bash and its tools first on PATH (remote-sync.test.mjs: `bash` on PATH can be the WSL launcher, and Git's
+// bin\bash.exe puts its own ssh before the stand-in below).
+function gitBash() {
+  if (process.platform !== 'win32') return { exe: 'bash', tools: '' };
+  try {
+    const exec = execFileSync('git', ['--exec-path'], { encoding: 'utf8', windowsHide: true }).trim();
+    const tools = path.resolve(exec, '..', '..', '..', 'usr', 'bin');
+    if (fs.existsSync(path.join(tools, 'bash.exe'))) return { exe: path.join(tools, 'bash.exe'), tools };
+  } catch { /* no git on PATH: plain bash */ }
+  return { exe: 'bash', tools: '' };
+}
+const BASH = gitBash();
+
+// The other PC, played by a folder: C:\FakeTemp there is <bin>/remote here. Every command the script sends is answered
+// as a Windows PC with Git for Windows answers it, and the runner script really runs, inside the copied tree.
+//   <bin>/down: it does not answer. <bin>/only-address: it answers only at that address. <bin>/drop: the connection is
+//   lost while a suite runs. <bin>/os, <bin>/git-exec-path, <bin>/node-version: its answers.
+const FAKE_SSH = String.raw`#!/usr/bin/env bash
+d="$(dirname "$0")"
+for last in "$@"; do :; done
+printf '%s\n' "$last" >> "$d/ssh-calls"
+[ -f "$d/down" ] && exit 255
+if [ -f "$d/only-address" ]; then case " $* " in *" HostName=$(cat "$d/only-address") "*) ;; *) exit 255 ;; esac; fi
+map() { printf '%s' "$1" | tr '\\' '/' | sed "s|^C:/FakeTemp|$d/remote|"; }
+quoted() { printf '%s' "$last" | sed 's/^[^"]*"\([^"]*\)".*$/\1/'; }
+case "$last" in
+  'echo ok') echo ok ;;
+  'echo %OS%') cat "$d/os" ;;
+  'echo %TEMP%') echo 'C:\FakeTemp' ;;
+  'git --exec-path') cat "$d/git-exec-path" ;;
+  *' --version') cat "$d/node-version" ;;
+  *'bash.exe" echo there') echo there ;;
+  'if not exist "'*) mkdir -p "$(map "$(quoted)")" ;;
+  'mkdir "'*) mkdir -p "$(map "$(quoted)")" ;;
+  'if exist "'*'echo there') [ -d "$(map "$(quoted)")" ] && echo there ;;
+  'cd /d "'*) (cd "$(map "$(quoted)")" && tar -xzf stage.tgz && rm stage.tgz && echo unpacked) ;;
+  *'run-suites.sh" '*)
+    [ -f "$d/drop" ] && exit 255
+    script="$(printf '%s' "$last" | sed 's/^.*" -l "\([^"]*\)".*$/\1/')"
+    words="$(printf '%s' "$last" | sed 's/^.*run-suites\.sh" //')"
+    bash "$(map "$script")" $words ;;
+  'if exist "'*'rmdir /s /q'*) rm -rf "$(map "$(quoted)")" ;;
+  *) echo "fake ssh: unknown command: $last" >&2; exit 1 ;;
+esac
+exit 0
+`;
+const FAKE_SCP = String.raw`#!/usr/bin/env bash
+d="$(dirname "$0")"
+[ -f "$d/down" ] && exit 255
+if [ -f "$d/only-address" ]; then case " $* " in *" HostName=$(cat "$d/only-address") "*) ;; *) exit 255 ;; esac; fi
+map() { case "$1" in *:C:/FakeTemp*) printf '%s' "$1" | sed "s|^[^:]*:C:/FakeTemp|$d/remote|" ;; *) printf '%s' "$1" ;; esac; }
+dest=""; sources=""
+while [ $# -gt 0 ]; do
+  case "$1" in -q) shift ;; -o) shift; shift ;; *) [ -z "$dest" ] || sources="$sources
+$dest"; dest="$1"; shift ;; esac
+done
+printf '%s\n' "$sources" | while IFS= read -r s; do [ -n "$s" ] || continue; cp "$(map "$s")" "$(map "$dest")" || exit 1; done
+`;
+// A fake `node` first on PATH for `node --test …` (any other call is the real node). Each run writes one line to
+// <bin>/runs.txt: where it ran (there = the copy on the other PC, stage = the copy here, live = the installed files),
+// the suite, its arguments, what the copied file and the live file held at that moment, whether the other PC was held,
+// its temp folder and its SANAD_SUITES. It prints <bin>/<where>-<suite>.txt (a run that names files: <where>-<suite>-named.txt when
+// there is one), else a clean log; its exit is 1 when that log has a failing test.
+const FAKE_NODE = String.raw`#!/usr/bin/env bash
+if [ "$1" != "--test" ]; then exec "$SANAD_TEST_REAL_NODE" "$@"; fi
+d="$SANAD_FAKE_DIR"
+suite=gate; doc="$PWD/../reference/a.md"
+case "$PWD" in */hooks/tests) suite=hooks; doc="$PWD/../../skills/gate/reference/a.md" ;; esac
+where=live; case "$PWD" in */remote/*) where=there ;; */stage/*) where=stage ;; esac
+named=0; for a in "$@"; do case "$a" in *.test.*) named=1 ;; esac; done
+held="$(ls "$SANAD_STATE_DIR"/test-machine/*/check-*.json 2>/dev/null | wc -l | tr -d ' ')"
+echo "$where $suite | $* | copy: $(tr -d '\r\n' < "$doc") | live: $(tr -d '\r\n' < "$SANAD_FAKE_LIVE_DOC") | held: $held | temp: $TEMP | nested: $SANAD_SUITES" >> "$d/runs.txt"
+# A test leaves a file of its own in the copy it runs in; <bin>/edit-live names a live file that changes while the suites run.
+if [ "$where" = stage ]; then echo scratch > "$PWD/left-by-a-test.txt"; fi
+if [ "$where" = stage ] && [ -f "$d/edit-live" ]; then echo "changed by another session" >> "$(cat "$d/edit-live")"; fi
+out="$d/$where-$suite.txt"
+if [ "$named" = 1 ] && [ -f "$d/$where-$suite-named.txt" ]; then out="$d/$where-$suite-named.txt"; fi
+[ -f "$out" ] || out="$d/clean.txt"
+cat "$out"
+grep -q '^ℹ fail 0' "$out"
+`;
+const CLEAN = '✔ fixture (1ms)\nℹ tests 1\nℹ pass 1\nℹ fail 0\nℹ skipped 0\n';
+// A log with one failing test, as node's spec reporter prints it.
+const failing = (file, title, line) => ['ℹ tests 2', 'ℹ pass 1', 'ℹ fail 1', 'ℹ skipped 0', '', '✖ failing tests:', '', `test at ${file}:10:1`, `✖ ${title} (1396.25ms)`, `  ${line}`, ''].join('\n');
+// A log with skipped tests.
+const skipping = (...titles) => ['✔ fixture (1ms)', ...titles.map((t) => `﹣ ${t} (0.2114ms) # a tool is not on this PC`), `ℹ tests ${titles.length + 1}`, 'ℹ pass 1', 'ℹ fail 0', `ℹ skipped ${titles.length}`, ''].join('\n');
+const SLOW = ['sanad.test.mjs', 'next answers in under 1 second on a repository with 1,500 untracked files, and reads no proof for it', 'AssertionError [ERR_ASSERTION]: next took 1396 ms'];
+
+// A small live tree, a base and a candidate that changes one text file, with the installer pointed at the live tree.
+// `config`: more lines of the [sanad] part of the global git config; `host`: '' sets no other PC.
+function fixture(t, { host = HOST, config = '' } = {}) {
+  const root = slash(fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'sanad-other-pc-'))));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+  const base = root + '/base', cand = root + '/candidate', live = root + '/live', bin = root + '/bin';
+  const put = (folder, rel, content) => { const target = path.join(folder, rel); fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, content); };
+  for (const folder of [base, cand, live]) {
+    put(folder, 'claude/hooks/tests/fixture.test.cjs', 'require("node:test")("fixture", () => {});\n');
+    put(folder, 'claude/hooks/tests/skills.test.js', 'require("node:test")("reads the installed files", () => {});\n');
+    put(folder, 'claude/skills/gate/tests/fixture.test.cjs', 'require("node:test")("fixture", () => {});\n');
+    put(folder, 'claude/skills/gate/tests/tool.test.mjs', "import test from 'node:test';\ntest('needs a tool of this PC', () => {});\n");
+    put(folder, 'claude/skills/gate/reference/a.md', 'old text\n');
+    // The real scripts of this tree; one that is not there yet is left out (the old copy has no script for the other PC).
+    for (const rel of ['scripts/install-lists.mjs', 'scripts/remote/remote-suites.sh', 'skills/gate/scripts/test-machine-lock.mjs', 'skills/gate/scripts/is-main.mjs']) {
+      if (fs.existsSync(path.join(top, rel))) put(folder, 'claude/' + rel, fs.readFileSync(path.join(top, rel), 'utf8').replaceAll('\r\n', '\n'));
+    }
+  }
+  put(cand, 'claude/skills/gate/reference/a.md', 'new text\n');
+  const source = fs.readFileSync(installer, 'utf8').replaceAll('\r\n', '\n');
+  const rootLine = 'C="$HOME/.claude"; A="$HOME/.agents/skills"; X="$HOME/.codex"';
+  assert.equal(source.split(rootLine).length, 2);
+  fs.writeFileSync(root + '/install.sh', source.replace(rootLine, `C='${live}/claude'; A='${live}/agents/skills'; X='${live}/codex'`));
+  fs.writeFileSync(root + '/gitconfig', host || config ? `[sanad]\n${host ? `\tremoteHost = ${host}\n` : ''}${config}` : '');
+  fs.mkdirSync(bin + '/remote', { recursive: true });
+  for (const [name, text] of [['ssh', FAKE_SSH], ['scp', FAKE_SCP], ['node', FAKE_NODE]]) fs.writeFileSync(`${bin}/${name}`, text, { mode: 0o755 });
+  const there = (name, text) => fs.writeFileSync(`${bin}/${name}`, text);
+  there('os', 'Windows_NT\n'); there('git-exec-path', 'C:/Program Files/Git/mingw64/libexec/git-core\n'); there('node-version', process.version + '\n'); there('clean.txt', CLEAN);
+  const env = { ...process.env, SANAD_E2E_RUN: 'none', SANAD_REPLAY: 'none', GIT_CONFIG_GLOBAL: root + '/gitconfig', GIT_CONFIG_NOSYSTEM: '1',
+    SANAD_STATE_DIR: root + '/state', WORKFLOW_TYPESCRIPT_RUNNER: 'fixture', HOME: root + '/home', USERPROFILE: root + '/home',
+    SANAD_FAKE_DIR: bin, SANAD_FAKE_LIVE_DOC: live + '/claude/skills/gate/reference/a.md', SANAD_TEST_REAL_NODE: slash(process.execPath) };
+  for (const key of Object.keys(env)) if (key.toUpperCase() === 'PATH' || key === 'NODE_TEST_CONTEXT' || key.startsWith('SANAD_SUITES')) delete env[key];
+  env.PATH = [bin, BASH.tools, process.env.PATH ?? process.env.Path].filter(Boolean).join(path.delimiter);
+  const start = (args, extra = {}) => new Promise((resolve) => {
+    const child = spawn(BASH.exe, args, { env: { ...env, ...extra }, windowsHide: true, timeout: 150000 });
+    let stdout = '', stderr = '';
+    child.stdout.setEncoding('utf8').on('data', (c) => { stdout += c; });
+    child.stderr.setEncoding('utf8').on('data', (c) => { stderr += c; });
+    child.on('close', (status) => resolve({ status, stdout, stderr, all: stdout + stderr }));
+  });
+  const text = (file) => { try { return fs.readFileSync(file, 'utf8'); } catch { return ''; } };
+  return {
+    root, base, cand, live, bin, put, there, env,
+    run: (name, extra) => start([root + '/install.sh', cand, base, name], extra),
+    script: (args, extra) => start([suitesScript, ...args], extra),
+    runs: () => text(bin + '/runs.txt').split('\n').filter(Boolean),
+    sent: () => text(bin + '/ssh-calls').split('\n').filter(Boolean),
+    doc: () => text(live + '/claude/skills/gate/reference/a.md'),
+    releases: () => text(live + '/claude/backups/RELEASES.md'),
+    copiesThere: () => fs.readdirSync(bin + '/remote'),
+    held: () => { try { return fs.readdirSync(`${root}/state/test-machine/${HOST}`).filter((n) => n.endsWith('.json')); } catch { return []; } },
+  };
+}
+const slots = (n) => `--test --test-concurrency=${n} --test-reporter=spec`;
+const BOTH_HERE = [`live gate | ${slots(lists.concurrency('gate', cores))} |`, `live hooks | ${slots(lists.concurrency('hooks', cores))} |`];
+// The runs of one install, without what each run saw: 'where suite | arguments |'.
+const shape = (f) => f.runs().map((l) => l.split(' | ').slice(0, 2).join(' | ').trimEnd() + ' |').sort();
+
+describe('an install with another PC set', { concurrency: 4 }, () => {
+  it('with no other PC, one line says so and both suites run here, each with its limit of test slots', async (t) => {
+    const f = fixture(t, { host: '' });
+    const r = await f.run('one-pc');
+    assert.equal(r.status, 0, r.all);
+    assert.match(r.stdout, /^SUITES: run here — no other PC is set \(git config --global sanad\.remoteHost <its ssh name>\)$/m);
+    assert.deepEqual(shape(f), BOTH_HERE, 'the limit reaches node: the hook suite 2 slots, the gate suite the rest');
+    assert.ok(f.runs().every((l) => l.includes('| live: new text |')), 'as before, both run after the write');
+    assert.deepEqual(f.sent(), [], 'nothing is sent anywhere');
+  });
+
+  it('the gate suite runs on the other PC and the hook suite here, both before any file is written, on the files this PC will hold', async (t) => {
+    const f = fixture(t);
+    const r = await f.run('split');
+    assert.equal(r.status, 0, r.all);
+    assert.match(r.stdout, /^SUITES: before the install, on the files this PC will hold after it — the gate suite on fake-pc\.invalid, the hook suite here$/m);
+    const runs = f.runs();
+    const gate = runs.find((l) => l.startsWith('there gate | '));
+    const hooks = runs.find((l) => l.startsWith('stage hooks | '));
+    assert.ok(gate && hooks, runs.join('\n'));
+    assert.ok(gate.startsWith(`there gate | ${slots(lists.concurrencyAlone('there', cores))} | copy: new text | live: old text | held: 1 | `), gate);
+    assert.match(gate, /\| temp: .*[\\/]remote[\\/]sanad-suites-\d+-\d+[\\/]t \| /, 'each scratch folder of a test is inside the copy');
+    assert.ok(runs.every((l) => l.endsWith(' | nested: here')), 'a test that runs an installer of its own never sends a suite to another PC:\n' + runs.join('\n'));
+    assert.ok(hooks.startsWith(`stage hooks | ${slots(lists.concurrencyAlone('here', cores))} | copy: new text | live: old text | `), hooks);
+    // After the write: only the test file that reads the installed files, on the installed files.
+    assert.match(r.stdout, /^SUITES: hooks test files that run here, on the installed files: skills\.test\.js$/m);
+    assert.match(r.stdout, /^SUITES: no gate test file needs this PC$/m);
+    const after = runs.filter((l) => l.startsWith('live '));
+    assert.equal(after.length, 1, runs.join('\n'));
+    assert.ok(after[0].startsWith(`live hooks | ${slots(lists.concurrency('hooks', cores))} skills.test.js | copy: new text | live: new text | held: 0 | `), after[0]);
+    assert.equal(f.doc(), 'new text\n');
+    assert.match(f.releases(), /split .*· before the write: the gate suite on fake-pc\.invalid, the hook suite here\n$/);
+    const backup = f.live + '/claude/backups/split';
+    assert.deepEqual(['tests-gate.log', 'tests-hooks-here.log', 'tests-hooks.log'].filter((n) => !fs.existsSync(`${backup}/${n}`)), [], 'the logs of every run are kept');
+    assert.deepEqual(f.copiesThere(), [], 'the copy on the other PC is removed');
+    assert.deepEqual(f.held(), [], 'the other PC is let go');
+  });
+
+  it('a test the other PC skipped runs here after the write, in its file; one that cannot be traced runs the whole suite here', async (t) => {
+    const f = fixture(t);
+    f.there('there-gate.txt', skipping('needs a tool of this PC'));
+    const r = await f.run('skipped-there');
+    assert.equal(r.status, 0, r.all);
+    assert.match(r.stdout, /^SUITES: gate test files that run here, on the installed files: tool\.test\.mjs$/m);
+    assert.ok(f.runs().some((l) => l.startsWith(`live gate | ${slots(lists.concurrency('gate', cores))} tool.test.mjs | copy: new text | live: new text | `)), f.runs().join('\n'));
+    const g = fixture(t);
+    g.there('there-gate.txt', skipping('a title no test file holds'));
+    const s = await g.run('skipped-unknown');
+    assert.equal(s.status, 0, s.all);
+    assert.match(s.stdout, /^SUITES: the whole gate suite runs here again — a test that did not run before the write could not be traced to its file$/m);
+    assert.ok(g.runs().some((l) => l.startsWith(`live gate | ${slots(lists.concurrency('gate', cores))} | copy: new text | live: new text | `)), g.runs().join('\n'));
+  });
+
+  it('a failing test on the other PC stops the install before any file is written, and names the test and the way on', async (t) => {
+    const f = fixture(t);
+    f.there('there-gate.txt', failing('pre-review.test.mjs', 'a check that is really broken', 'AssertionError [ERR_ASSERTION]: Expected values to be strictly equal: true !== false'));
+    const r = await f.run('fails-there');
+    assert.equal(r.status, 2, r.all);
+    assert.match(r.stdout, /^ {2}suite failed \(tests-gate\): exit 1, summary: ℹ pass 1 ℹ fail 1 $/m);
+    assert.match(r.stdout, /^ {2}failed \(tests-gate\): a check that is really broken$/m);
+    assert.match(r.stdout, /^TESTS FAILED before the install \(the gate suite on fake-pc\.invalid, the hook suite here\); nothing was changed\.$/m);
+    assert.match(r.stdout, /^A test that fails only on fake-pc\.invalid: SANAD_SUITES=here before the same command runs both suites on this PC\.$/m);
+    assert.doesNotMatch(r.stdout, /ROLLED BACK|INSTALLED/);
+    assert.equal(f.doc(), 'old text\n');
+    assert.equal(fs.existsSync(f.live + '/claude/backups/fails-there'), false, 'no backup folder: the same release name can run again');
+    assert.equal(f.releases(), '');
+    assert.equal(f.runs().some((l) => l.startsWith('live ')), false, 'nothing ran on the installed files');
+    const kept = /^Full test output: (.+tests-hooks\.log) and (.+tests-gate\.log)$/m.exec(r.stdout);
+    assert.ok(kept, r.stdout);
+    assert.match(fs.readFileSync(kept[2], 'utf8'), /a check that is really broken/);
+    fs.rmSync(path.dirname(kept[2]), { recursive: true, force: true });
+    assert.deepEqual([f.copiesThere(), f.held()], [[], []], 'the copy there is removed and the other PC is let go');
+  });
+
+  it('a failing hook test in the copy here stops the install before any file is written', async (t) => {
+    const f = fixture(t);
+    f.there('stage-hooks.txt', failing('policy-guard.test.mjs', 'a guard that is really broken', 'AssertionError [ERR_ASSERTION]: Expected values to be strictly equal: 1 !== 2'));
+    const r = await f.run('hooks-fail');
+    assert.equal(r.status, 2, r.all);
+    assert.match(r.stdout, /^ {2}failed \(tests-hooks\): a guard that is really broken$/m);
+    assert.match(r.stdout, /nothing was changed\.$/m);
+    assert.equal(f.doc(), 'old text\n');
+    const kept = /^Full test output: (.+tests-hooks\.log) and /m.exec(r.stdout);
+    fs.rmSync(path.dirname(kept[1]), { recursive: true, force: true });
+  });
+
+  it('a wall-clock failure on the other PC runs its file again alone, there, and the install goes on', async (t) => {
+    const f = fixture(t);
+    f.there('there-gate.txt', failing(...SLOW));
+    f.there('there-gate-named.txt', `✔ ${SLOW[1]} (1ms)\nℹ tests 1\nℹ pass 1\nℹ fail 0\n`);
+    const r = await f.run('slow-there');
+    assert.equal(r.status, 0, r.all);
+    assert.match(r.stdout, /^SUITE gate: only test files with a wall-clock limit failed under the load of both suites, and they passed alone: sanad\.test\.mjs /m);
+    assert.ok(f.runs().some((l) => l.startsWith('there gate | --test --test-reporter=spec sanad.test.mjs | copy: new text | live: old text | held: 1 | ')), f.runs().join('\n'));
+    assert.equal(f.doc(), 'new text\n');
+  });
+
+  it('the other PC does not answer: one line, and both suites run here as before', async (t) => {
+    const f = fixture(t);
+    f.there('down', '');
+    const r = await f.run('no-answer');
+    assert.equal(r.status, 0, r.all);
+    assert.match(r.stdout, /^SUITES: run here — fake-pc\.invalid does not answer by name or by any sanad\.remoteAddress$/m);
+    assert.deepEqual(shape(f), BOTH_HERE);
+    assert.ok(f.runs().every((l) => l.includes('| live: new text |')));
+    assert.doesNotMatch(f.releases(), /before the write/);
+    assert.deepEqual(f.held(), []);
+  });
+
+  it('the other PC answers only at its address: the copy and the suite go there', async (t) => {
+    const f = fixture(t, { config: '\tremoteAddress = 10.9.9.9\n' });
+    f.there('only-address', '10.9.9.9');
+    const r = await f.run('by-address');
+    assert.equal(r.status, 0, r.all);
+    assert.match(r.stdout, /^SENT fake-pc\.invalid \(at 10\.9\.9\.9\)$/m);
+    assert.ok(f.runs().some((l) => l.startsWith('there gate | ')), f.runs().join('\n'));
+  });
+
+  it('another Node version there: the line names both versions and the setting, and both suites run here', async (t) => {
+    const f = fixture(t);
+    f.there('node-version', 'v0.0.1\n');
+    const r = await f.run('other-node');
+    assert.equal(r.status, 0, r.all);
+    assert.match(r.stdout, new RegExp(`^SUITES: run here — Node differs: ${process.version.replaceAll('.', '\\.')} here, v0\\.0\\.1 on fake-pc\\.invalid\\. Install Node ${process.version.replaceAll('.', '\\.')} there, or name one that is there: git config --global sanad\\.suitesNode <path of node\\.exe on fake-pc\\.invalid>$`, 'm'));
+    assert.deepEqual(shape(f), BOTH_HERE);
+    assert.deepEqual([f.copiesThere(), f.held()], [[], []]);
+    const g = fixture(t, { config: '\tsuitesNode = C:/tools/node-9/node.exe\n\tsuitesDir = C:/FakeTemp/kept out\n' });
+    const s = await g.run('named-node');
+    assert.equal(s.status, 0, s.all);
+    assert.ok(g.sent().includes('"C:\\tools\\node-9\\node.exe" --version'), g.sent().join('\n'));
+    assert.match(g.runs().find((l) => l.startsWith('there gate | ')) ?? '', /\| temp: .*[\\/]remote[\\/]kept out[\\/]sanad-suites-\d+-\d+[\\/]t \| /, 'the copy is in the folder sanad.suitesDir names');
+  });
+
+  it('the connection is lost while the gate suite runs there: one line, and both suites run here', async (t) => {
+    const f = fixture(t);
+    f.there('drop', '');
+    const r = await f.run('lost');
+    assert.equal(r.status, 0, r.all);
+    assert.match(r.stdout, /^SUITES: run here — the answer of the gate suite did not come back from fake-pc\.invalid \(no result within 3600 s, or the connection was lost\)$/m);
+    assert.deepEqual(shape(f).filter((l) => l.startsWith('live ')), BOTH_HERE);
+    assert.ok(f.runs().filter((l) => l.startsWith('live ')).every((l) => l.includes('| live: new text |')));
+    assert.deepEqual([f.copiesThere(), f.held()], [[], []]);
+  });
+
+  it('a PC that is not Windows, or has no Git for Windows, is one line and both suites here', async (t) => {
+    const f = fixture(t);
+    f.there('os', '%OS%\n');
+    const r = await f.run('not-windows');
+    assert.equal(r.status, 0, r.all);
+    assert.match(r.stdout, /^SUITES: run here — fake-pc\.invalid is not a Windows PC, and a suite runs there on Windows only$/m);
+    assert.deepEqual(shape(f), BOTH_HERE);
+    const g = fixture(t);
+    g.there('git-exec-path', '\n');
+    const s = await g.run('no-git');
+    assert.equal(s.status, 0, s.all);
+    assert.match(s.stdout, /^SUITES: run here — fake-pc\.invalid has no Git for Windows, and its bash runs the suite$/m);
+    assert.deepEqual(shape(g), BOTH_HERE);
+  });
+
+  it('a live file that changes while the suites run: one line names it, and both suites run here after the write', async (t) => {
+    const f = fixture(t);
+    f.put(f.live, 'claude/CLAUDE.md', 'rules\n');
+    f.there('edit-live', f.live + '/claude/CLAUDE.md');
+    const r = await f.run('live-changed');
+    assert.equal(r.status, 0, r.all);
+    assert.match(r.stdout, /^SUITES: run here — a live file changed while the suites ran \(claude\/CLAUDE\.md\), so they did not read the files this PC will hold$/m);
+    assert.deepEqual(shape(f).filter((l) => l.startsWith('live ')), BOTH_HERE, 'both whole suites, on the installed files');
+    assert.ok(f.runs().filter((l) => l.startsWith('live ')).every((l) => l.includes('| live: new text |')));
+    assert.doesNotMatch(f.releases(), /before the write/);
+    assert.deepEqual([f.copiesThere(), f.held()], [[], []]);
+  });
+
+  it('SANAD_SUITES=here runs both suites on this PC, and says so', async (t) => {
+    const f = fixture(t);
+    const r = await f.run('asked-here', { SANAD_SUITES: 'here' });
+    assert.equal(r.status, 0, r.all);
+    assert.match(r.stdout, /^SUITES: run here — SANAD_SUITES=here$/m);
+    assert.deepEqual(shape(f), BOTH_HERE);
+    assert.deepEqual(f.sent(), []);
+  });
+
+  it('a proof that holds the other PC is waited for; one that stays past the wait is one line and both suites here', async (t) => {
+    const holder = (f, ms) => new Promise((resolve, reject) => {
+      const code = `const { holdTestMachine } = await import(${JSON.stringify(pathToFileURL(lockScript).href)});
+        await holdTestMachine(${JSON.stringify(HOST)}, 'proof', 'red-proof', { say: () => {} }); process.stdout.write('HELD\\n'); setTimeout(() => process.exit(0), ${ms});`;
+      const child = spawn(process.execPath, ['--input-type=module', '-e', code], { env: f.env, stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true });
+      t.after(() => child.kill());
+      child.stdout.on('data', (d) => { if (String(d).includes('HELD')) resolve(); });
+      child.on('exit', (c) => reject(new Error('the proof ended before it held the machine: exit ' + c)));
+    });
+    const f = fixture(t);
+    await holder(f, 6000);
+    const r = await f.run('waits', { SANAD_SUITES_WAIT_SECONDS: '60' });
+    assert.equal(r.status, 0, r.all);
+    assert.match(r.stdout, /^TEST MACHINE: waiting for the red-proof run \(pid \d+\) on fake-pc\.invalid to end: a proof and a test run never share it$/m);
+    assert.ok(f.runs().some((l) => l.startsWith('there gate | ')), 'the gate suite ran there once the proof ended');
+    const g = fixture(t);
+    await holder(g, 60000);
+    const s = await g.run('stays-busy', { SANAD_SUITES_WAIT_SECONDS: '1' });
+    assert.equal(s.status, 0, s.all);
+    assert.match(s.stdout, /^TEST MACHINE: still busy with red-proof \(pid \d+\) after 0 min; this run stops and does not run beside it\. Run it again when that run ends\.$/m);
+    assert.match(s.stdout, /^SUITES: run here — fake-pc\.invalid could not be held for this install's gate suite$/m);
+    assert.deepEqual(shape(g), BOTH_HERE);
+  });
+});
+
+describe('the copy the suites read', { concurrency: 2 }, () => {
+  it('holds the live folders, the changed files over them and no removed file; from the Codex folder only what an install writes', async (t) => {
+    const f = fixture(t);
+    f.put(f.live, 'claude/CLAUDE.md', 'rules\n');
+    f.put(f.live, 'claude/settings.json', '{}\n');
+    f.put(f.live, 'claude/projects/p/memory.md', 'private\n');
+    f.put(f.live, 'claude/skills/gate/reference/gone.md', 'removed by this release\n');
+    f.put(f.live, 'agents/skills/gate/SKILL.md', 'the mirror\n');
+    for (const n of ['config.toml', 'AGENTS.md', 'auth.json', 'history.jsonl', 'agents/sanad-boss.toml', 'agents/notes.txt', 'sanad-old.toml']) f.put(f.live, 'codex/' + n, n + '\n');
+    f.put(f.cand, 'codex/agents/sanad-boss.toml', 'the new role\n');
+    f.put(f.cand, 'agents/skills/gate/SKILL.md', 'the new mirror\n');
+    fs.writeFileSync(f.root + '/changed.txt', ['claude/skills/gate/reference/a.md', 'codex/agents/sanad-boss.toml', 'agents/skills/gate/SKILL.md', 'claude/skills/gate/reference/gone.md', 'codex/auth.json', 'elsewhere/x'].join('\n') + '\n');
+    f.put(f.cand, 'codex/auth.json', 'never copied\n');
+    const r = await f.script(['stage', f.cand, f.live + '/claude', f.live + '/agents/skills', f.live + '/codex', f.root + '/changed.txt', f.root + '/work']);
+    assert.equal(r.status, 0, r.all);
+    assert.match(r.stdout, /^STAGED$/m);
+    const stage = f.root + '/work/stage';
+    const all = fs.readdirSync(stage, { recursive: true }).map((n) => slash(String(n))).filter((n) => fs.statSync(`${stage}/${n}`).isFile()).sort();
+    assert.deepEqual(all.filter((n) => n.startsWith('codex/')), ['codex/AGENTS.md', 'codex/agents/sanad-boss.toml', 'codex/config.toml']);
+    assert.deepEqual(all.filter((n) => /settings\.json|projects\/|gone\.md|elsewhere/.test(n)), []);
+    const read = (n) => fs.readFileSync(`${stage}/${n}`, 'utf8');
+    assert.deepEqual([read('claude/skills/gate/reference/a.md'), read('codex/agents/sanad-boss.toml'), read('agents/skills/gate/SKILL.md'), read('claude/CLAUDE.md')], ['new text\n', 'the new role\n', 'the new mirror\n', 'rules\n']);
+    assert.ok(all.includes('claude/hooks/tests/fixture.test.cjs') && all.includes('claude/scripts/install-lists.mjs'));
+  });
+
+  it('same: this PC still holds what the suites read, apart from the changed files; a changed, new or deleted live file is named', async (t) => {
+    const f = fixture(t);
+    f.put(f.live, 'claude/CLAUDE.md', 'rules\n');
+    f.put(f.live, 'claude/skills/a b/S K.md', 'a name with spaces\n');
+    f.put(f.live, 'agents/skills/gate/SKILL.md', 'the mirror\n');
+    for (const n of ['config.toml', 'auth.json', 'agents/sanad-boss.toml']) f.put(f.live, 'codex/' + n, n + '\n');
+    const list = f.root + '/changed.txt', work = f.root + '/work';
+    fs.writeFileSync(list, 'claude/skills/gate/reference/a.md\n');
+    const roots = [f.live + '/claude', f.live + '/agents/skills', f.live + '/codex', list, work];
+    assert.equal((await f.script(['stage', f.cand, ...roots])).status, 0);
+    const same = async () => { const r = await f.script(['same', ...roots]); return [r.status, r.stdout.trim()]; };
+    assert.deepEqual(await same(), [0, 'SAME']);
+    // What an install may change meanwhile without a word here: a file on its own changed list (the drift guard reads
+    // those), a file no suite reads, and a file a test left in the copy.
+    f.put(f.live, 'claude/skills/gate/reference/a.md', 'drifted\n');
+    f.put(f.live, 'codex/auth.json', 'a new sign-in\n');
+    f.put(f.live, 'claude/settings.json', '{}\n');
+    fs.writeFileSync(work + '/stage/claude/hooks/tests/left-by-a-test.txt', 'scratch\n');
+    assert.deepEqual(await same(), [0, 'SAME']);
+    const named = (path_) => [3, `SUITES: run here — a live file changed while the suites ran (${path_}), so they did not read the files this PC will hold`];
+    for (const [rel, text] of [['claude/skills/a b/S K.md', 'edited\n'], ['agents/skills/gate/SKILL.md', 'edited\n'], ['codex/agents/sanad-boss.toml', 'edited\n'], ['claude/hooks/new-hook.js', 'added\n']]) {
+      const file = path.join(f.live, rel), before = fs.existsSync(file) ? fs.readFileSync(file) : null;
+      f.put(f.live, rel, text);
+      assert.deepEqual(await same(), named(rel));
+      if (before === null) fs.rmSync(file); else fs.writeFileSync(file, before);
+      assert.deepEqual(await same(), [0, 'SAME'], rel + ' is back');
+    }
+    fs.rmSync(f.live + '/claude/CLAUDE.md');
+    assert.deepEqual(await same(), named('claude/CLAUDE.md'));
+    fs.rmSync(work + '/staged.sums');
+    assert.deepEqual(await same(), [3, `SUITES: run here — the list of the files the suites read is missing in ${work}`]);
+  });
+
+  it('clean removes on the other PC only a folder this script made', async (t) => {
+    const f = fixture(t);
+    const work = f.root + '/work';
+    const record = (dir) => { fs.mkdirSync(work, { recursive: true }); fs.writeFileSync(work + '/there.txt', `host=${HOST}\nvia=\ndir=${dir}\nbash=C:\\Git\\bin\\bash.exe\n`); };
+    for (const name of ['precious', 'sanad-suites-1204-7', 'sanad-suites-12041530-77x', 'sanad-suites-12041530-77']) f.put(f.bin + '/remote', name + '/kept.txt', 'x\n');
+    for (const dir of ['C:\\FakeTemp\\precious', 'C:\\FakeTemp', 'C:\\FakeTemp\\sanad-suites-12041530-77x', 'C:\\FakeTemp\\sanad-suites-12041530-77\\..\\precious']) {
+      record(dir);
+      assert.equal((await f.script(['clean', work])).status, 0);
+    }
+    assert.deepEqual(f.sent(), [], 'nothing was asked of the other PC');
+    assert.deepEqual(f.copiesThere().sort(), ['precious', 'sanad-suites-1204-7', 'sanad-suites-12041530-77', 'sanad-suites-12041530-77x']);
+    record('C:\\FakeTemp\\sanad-suites-12041530-77');
+    assert.equal((await f.script(['clean', work])).status, 0);
+    assert.deepEqual(f.copiesThere().sort(), ['precious', 'sanad-suites-1204-7', 'sanad-suites-12041530-77x'], 'the folder of this run is removed, and no other');
+    assert.equal(fs.existsSync(work + '/there.txt'), false);
+  });
+
+  it('a name of the other PC with a shell character is refused, and nothing is sent', async (t) => {
+    const f = fixture(t);
+    fs.mkdirSync(f.root + '/work/stage/claude', { recursive: true });
+    const r = await f.script(['send', 'pc2&calc', f.root + '/work']);
+    assert.equal(r.status, 3, r.all);
+    assert.match(r.stdout, /^SUITES: run here — the name of the other PC holds a shell character$/m);
+    assert.deepEqual(f.sent(), []);
+    const s = await f.script(['again', f.root + '/work', 'gate', '../../x.test.mjs', f.root + '/out.log']);
+    assert.equal(s.status, 2, s.all);
+    assert.deepEqual(f.sent(), []);
+  });
+});
+
+test('run-here: the listed files, each file with a test that was skipped, and the whole suite when a skip cannot be traced', () => {
+  const sources = { 'a.test.mjs': "test('reads a tool', () => {});\n", 'deep/b.test.mjs': "it('it\\'s \"quoted\"', () => {});\n", 'small-both-engines.test.mjs': '', 'c.test.mjs': "test('reads a tool', () => {});\n" };
+  assert.deepEqual(lists.runHere('gate', skipping(), sources), { all: false, files: ['small-both-engines.test.mjs'] });
+  assert.deepEqual(lists.runHere('hooks', skipping(), sources), { all: false, files: [] }, 'a listed file of the other suite is not this suite\'s');
+  assert.deepEqual(lists.runHere('gate', skipping('reads a tool', 'it\'s "quoted"'), sources).files, ['a.test.mjs', 'c.test.mjs', 'deep/b.test.mjs', 'small-both-engines.test.mjs'], 'every file that holds the title');
+  assert.equal(lists.runHere('gate', skipping('no file holds this'), sources).all, true);
+  assert.equal(lists.runHere('gate', skipping('reads a tool').replace('ℹ skipped 1', 'ℹ skipped 2'), sources).all, true, 'the log shows fewer skipped tests than it counts');
+  assert.equal(lists.runHere('gate', 'no summary at all\n', sources).all, true);
+  assert.equal(lists.runHere('gate', skipping(), { ...sources, 'a b.test.mjs': '' }).all, true, 'a file name the command line cannot carry');
+  assert.deepEqual(lists.skippedTitles('  ﹣ a nested one (1.5ms) # SKIP\n﹣ plain (12ms)\nℹ skipped 2\n'), ['a nested one', 'plain']);
+});
+
+test('a suite alone on its PC: a fifth of the cores as slots here, all but two there', () => {
+  assert.deepEqual([16, 8, 4, 1, 32].map((n) => lists.concurrencyAlone('here', n)), [3, 1, 1, 1, 6]);
+  assert.deepEqual([16, 8, 2, 1].map((n) => lists.concurrencyAlone('there', n)), [14, 6, 1, 1]);
+  assert.equal(lists.concurrencyAlone('here', NaN), 1);
+});
+
+// A test file that reads the copied tree when it sits in one, and the installed files otherwise, proves the write only
+// when it runs after it. Each such file of both suites is on the list, and the list names no other file.
+test('every test file that reads the installed files outside a copy is on the run-here list, and no other file', () => {
+  const found = [];
+  for (const folder of ['hooks/tests/', 'skills/gate/tests/']) {
+    for (const entry of fs.readdirSync(path.join(top, folder), { recursive: true })) {
+      const f = slash(String(entry));
+      if (!/(?:^|\/)(?:test|test-[^/]+|[^/]+[._-]test)\.[cm]?js$/.test(f) || f === 'install-suites-other-pc.test.mjs') continue;
+      const text = fs.readFileSync(path.join(top, folder, f), 'utf8');
+      if (/existsSync\(path\.join\(\w+, 'claude\/skills\/sanad\/SKILL\.md'\)\)/.test(text)) found.push('claude/' + folder + f);
+    }
+  }
+  assert.deepEqual([...lists.RUN_HERE_FILES].sort(), found.sort());
+});
