@@ -374,12 +374,13 @@ echo "INSTALLED ${#changed[@]} changed, ${#removed[@]} removed. Backup: $B"
 # A candidate file edited while they ran was installed with bytes no test had read, and a live file another session
 # changed meanwhile was kept. Then nothing of that run is reused: one line, and both whole suites run here on the
 # installed files, as before this change.
-if [ "$suites_before" = 1 ]; then
-  if ! same_out="$(bash "$SUITES_SH" same "$C" "$A" "$X" "$SW" 2>&1)"; then
-    printf '%s\n' "$same_out" | grep '^SUITES: ' || echo "SUITES: run here — the installed files could not be compared with the files the suites read"
-    suites_before=0
-  fi
-fi
+still_tested() {   # true when this PC holds the files the suites read; else one line says which file differs
+  local out
+  if out="$(bash "$SUITES_SH" same "$C" "$A" "$X" "$SW" 2>&1)"; then return 0; fi
+  printf '%s\n' "$out" | grep '^SUITES: ' || echo "SUITES: run here — the installed files could not be compared with the files the suites read"
+  return 1
+}
+if [ "$suites_before" = 1 ] && ! still_tested; then suites_before=0; fi
 
 # --test-reporter=spec: Node 22 prints TAP ("# pass N") when stdout is not a terminal; without it
 # the "ℹ pass N" lines are missing and the install ends with exit 1 (seen on the Sanad CI).
@@ -390,6 +391,7 @@ fi
 # 2026-11-17 (audit I1): both commands ended in `|| true` and only "fail [1-9]" was searched, so a runner
 # that could not start (exit 42, no summary at all) read as a clean install. Each suite's own exit is kept
 # now, and suite_ok above judges it.
+suites_here() {   # what must run on the installed files; a failing test is exit 2, and the EXIT trap puts the old files back
 hooks_rc=0; gate_rc=0
 # The test files each suite runs here: none named = the whole suite, `-` = no file. With both suites already passed
 # before the write (2026-12-04), only the files install-lists.mjs run-here names run now, on the installed files: the
@@ -447,6 +449,12 @@ if [ "$failed" = 1 ]; then
   echo "TESTS FAILED after install."
   exit 2   # phase is still "writing": the EXIT trap rolls the install back and says so (2026-11-17, audit I2)
 fi
+}
+suites_here
+# 2026-12-04 (re-check): a live file that changed while only the chosen test files ran here was kept, and the release was
+# recorded on the verdict of the run before the write. The files are compared once more: when they are no longer the
+# tested ones, both whole suites run here on them, as an install with no other PC runs them.
+if [ "$suites_before" = 1 ] && ! still_tested; then suites_before=0; suites_here; fi
 # The release line is written only now, for an install that stays (2026-11-17, audit I2: it used to be
 # written before the verdict, so a failed install was logged as a release).
 { printf -- '- %s · %s · changed: %s' "$(date -u +%Y-%m-%dT%H:%MZ)" "$NAME" "${changed[*]}"

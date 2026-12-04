@@ -181,9 +181,11 @@ cmd_send() {
 
   rdir="$rroot\\sanad-suites-$(date +%m%d%H%M%S)-$$"
   local rfwd="${rdir//\\//}"
+  # The folder's name is written down before it is made (re-check, 2026-12-04: a folder that was made, but whose check
+  # got no answer, stayed there and nobody named it): `clean` removes what this file names, or says that it stays.
+  printf 'host=%s\nvia=%s\ndir=%s\nbash=%s\n' "$host" "$via_addr" "$rdir" "$rbash" > "$work/there.txt" || here "$work cannot be written"
   on "mkdir \"$rdir\"" >/dev/null
   [ "$(on "if exist \"$rdir\\\" echo there")" = there ] || here "a scratch folder could not be made on $host"
-  printf 'host=%s\nvia=%s\ndir=%s\nbash=%s\n' "$host" "$via_addr" "$rdir" "$rbash" > "$work/there.txt" || here "$work cannot be written"
   (cd "$work" && bounded 900 "${SCP[@]}" ${via[@]+"${via[@]}"} stage.tgz "$host:$rfwd/stage.tgz" < /dev/null) || here "the copy to $host failed"
   [ "$(on_for "$LONG" "cd /d \"$rdir\" && tar -xzf stage.tgz && del stage.tgz && echo unpacked")" = unpacked ] || here "the tree could not be unpacked on $host"
   rm -f "$work/stage.tgz"
@@ -272,7 +274,12 @@ cmd_again() {
   case "$file" in ''|*[!A-Za-z0-9._/-]*|*..*|/*) echo "remote-suites: not a test file name: $file" >> "$out"; exit 2 ;; esac
   # 2026-12-04 (review): each run alone has its own name there. A run that never started (the connection failed) found
   # the log of the file before it and passed with it; and no answer is no verdict (exit 75), never a failed test.
-  local run="a$(date +%s)x$RANDOM"
+  # The name is the next number of this work dir, which has one copy there (re-check: a name made from the clock and a
+  # random number can come twice).
+  local n; n="$(cat "$work/again.count" 2>/dev/null || echo 0)"; case "$n" in ''|*[!0-9]*) n=0 ;; esac
+  n=$((n + 1))
+  echo "$n" > "$work/again.count" || { echo "SUITES: run here — $work cannot be written" >> "$out"; exit 75; }
+  local run="a${n}p$$"
   there "again $suite $file $run" > /dev/null 2>&1 || true
   fetch "$work" "again-$run.log" "again-$run.exit" \
     || { echo "SUITES: run here — the answer for $file, run alone, did not come back from $host" >> "$out"; exit 75; }
@@ -290,9 +297,13 @@ cmd_clean() {
   if load "$work" && ! unsafe "$rdir" && [[ "$rdir" =~ [\\]sanad-suites-[0-9]+-[0-9]+$ ]]; then
     on_for "$LONG" "if exist \"$rdir\" rmdir /s /q \"$rdir\"" >/dev/null 2>&1 || true
     # A folder that could not be removed (a test still runs in it, or the other PC stopped answering) is said, not hidden.
-    [ "$(on "if exist \"$rdir\" (echo there) else (echo gone)")" = gone ] || echo "SUITES: a folder of this install stays on $host: $rdir"
+    case "$(on "if exist \"$rdir\" (echo there) else (echo gone)")" in
+      gone) ;;
+      there) echo "SUITES: a folder of this install stays on $host: $rdir" ;;
+      *) echo "SUITES: $host did not answer, so a folder of this install may still be there: $rdir" ;;
+    esac
   fi
-  rm -rf "$work/stage" "$work/stage.tgz" "$work/there.txt" "$work/live.sums" "$work/live.sorted" "$work/staged.sorted"
+  rm -rf "$work/stage" "$work/stage.tgz" "$work/there.txt" "$work/again.count" "$work/live.sums" "$work/live.sorted" "$work/staged.sorted"
 }
 
 case "${1:-}" in

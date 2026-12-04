@@ -41,7 +41,8 @@ const BASH = gitBash();
 // as a Windows PC with Git for Windows answers it, and the runner script really runs, inside the copied tree.
 //   <bin>/down: it does not answer. <bin>/only-address: it answers only at that address. <bin>/drop: the connection is
 //   lost while a suite runs. <bin>/drop-again: it is lost when a file runs again alone. <bin>/stall-clean: the removal of
-//   the copy hangs there. <bin>/os, <bin>/git-exec-path, <bin>/node-version: its answers.
+//   the copy hangs there. <bin>/lose-one-check: its next answer to "is this there?" is lost. <bin>/os,
+//   <bin>/git-exec-path, <bin>/node-version: its answers.
 const FAKE_SSH = String.raw`#!/usr/bin/env bash
 d="$(dirname "$0")"
 for last in "$@"; do :; done
@@ -60,7 +61,7 @@ case "$last" in
   'if not exist "'*) mkdir -p "$(map "$(quoted)")" ;;
   'mkdir "'*) mkdir -p "$(map "$(quoted)")" ;;
   'if exist "'*'(echo there) else (echo gone)') if [ -e "$(map "$(quoted)")" ]; then echo there; else echo gone; fi ;;
-  'if exist "'*'echo there') [ -e "$(map "$(quoted)")" ] && echo there ;;
+  'if exist "'*'echo there') if [ -f "$d/lose-one-check" ]; then rm "$d/lose-one-check"; exit 255; fi; [ -e "$(map "$(quoted)")" ] && echo there ;;
   'cd /d "'*) (cd "$(map "$(quoted)")" && tar -xzf stage.tgz && rm stage.tgz && echo unpacked) ;;
   *'run-suites.sh" '*)
     [ -f "$d/drop" ] && exit 255
@@ -116,6 +117,8 @@ echo "$where $suite |$args | copy: $(tr -d '\r\n' < "$doc") | live: $(tr -d '\r\
 # A test leaves a file of its own in the copy it runs in; <bin>/edit-live names a live file that changes while the suites run.
 if [ "$where" = stage ]; then echo scratch > "$PWD/left-by-a-test.txt"; fi
 if [ "$where" = stage ] && [ -f "$d/edit-live" ]; then echo "changed by another session" >> "$(cat "$d/edit-live")"; fi
+# <bin>/edit-late names a live file that changes once, while only the chosen test files run on the installed files.
+if [ "$where" = live ] && [ "$named" = 1 ] && [ -f "$d/edit-late" ]; then echo "changed by another session" >> "$(cat "$d/edit-late")"; rm "$d/edit-late"; fi
 if [ -n "$report" ] && [ ! -f "$d/no-report" ]; then { cat "$d/$where-$suite-skipped.txt" 2>/dev/null || printf 'END\t0\n'; } > "$report"; fi
 out="$d/$where-$suite.txt"
 if [ "$named" = 1 ] && [ -f "$d/$where-$suite-named.txt" ]; then out="$d/$where-$suite-named.txt"; fi
@@ -447,6 +450,44 @@ describe('an install with another PC set', { concurrency: 4 }, () => {
     assert.equal(g.doc(), 'old text\n');
   });
 
+  // Re-check, 2026-12-04: the files were compared once, right after the write. A live file edited while only the chosen
+  // test files ran here was kept, and the release was recorded on the verdict of the run before the write.
+  it('a live file that changes while only the chosen test files run here: both whole suites then run on the installed files', async (t) => {
+    const f = fixture(t);
+    f.put(f.live, 'claude/CLAUDE.md', 'rules\n');
+    f.there('edit-late', f.live + '/claude/CLAUDE.md');
+    const r = await f.run('late-change');
+    assert.equal(r.status, 0, r.all);
+    assert.ok(r.stdout.split('\n').includes(NOT_THE_SAME('claude/CLAUDE.md')), r.stdout);
+    const after = shape(f).filter((l) => l.startsWith('live '));
+    assert.deepEqual(after, [...BOTH_HERE, `live hooks | ${slots(lists.concurrency('hooks', cores))} skills.test.js |`].sort(), 'the chosen file first, then both whole suites');
+    assert.doesNotMatch(f.releases(), /before the write/);
+    assert.match(f.releases(), /late-change /);
+    // A failing test in that second run puts the old files back.
+    const g = fixture(t);
+    g.put(g.live, 'claude/CLAUDE.md', 'rules\n');
+    g.there('edit-late', g.live + '/claude/CLAUDE.md');
+    g.there('live-gate.txt', failing('no-time-targets.test.mjs', 'no file names a time target', 'AssertionError [ERR_ASSERTION]: Target: 5 minutes'));
+    const s = await g.run('late-change-fails');
+    assert.equal(s.status, 2, s.all);
+    assert.match(s.stdout, /^TESTS FAILED after install\.$/m);
+    assert.match(s.stdout, /^ROLLED BACK: the previous files are live again$/m);
+    assert.equal(g.releases(), '');
+  });
+
+  // Re-check, 2026-12-04: the folder was made there, the answer to "is it there?" was lost, and the folder stayed with no
+  // word about it: its name was written down only after that answer.
+  it('a folder that was made on the other PC, but whose check got no answer, is removed; both suites run here', async (t) => {
+    const f = fixture(t);
+    f.there('lose-one-check', '');
+    const r = await f.run('lost-check');
+    assert.equal(r.status, 0, r.all);
+    assert.match(r.stdout, /^SUITES: run here — a scratch folder could not be made on fake-pc\.invalid$/m);
+    assert.deepEqual(shape(f), BOTH_HERE);
+    assert.ok(f.sent().some((l) => /^mkdir ".*sanad-suites-\d+-\d+"$/.test(l)), 'the folder was made there:\n' + f.sent().join('\n'));
+    assert.deepEqual([f.copiesThere(), f.held()], [[], []], 'the folder there is removed and the other PC is let go');
+  });
+
   it('SANAD_SUITES=here runs both suites on this PC, and says so', async (t) => {
     const f = fixture(t);
     const r = await f.run('asked-here', { SANAD_SUITES: 'here' });
@@ -556,6 +597,11 @@ describe('the copy the suites read', { concurrency: 2 }, () => {
     assert.equal((await f.script(['clean', work])).status, 0);
     assert.deepEqual(f.copiesThere().sort(), ['precious', 'sanad-suites-1204-7', 'sanad-suites-12041530-77x'], 'the folder of this run is removed, and no other');
     assert.equal(fs.existsSync(work + '/there.txt'), false);
+    // A folder that may still be there is named: the other PC does not answer when the copy is to be removed.
+    record('C:\\FakeTemp\\sanad-suites-1204-7');
+    f.there('down', '');
+    const silent = await f.script(['clean', work]);
+    assert.deepEqual([silent.status, silent.stdout], [0, 'SUITES: fake-pc.invalid did not answer, so a folder of this install may still be there: C:\\FakeTemp\\sanad-suites-1204-7\n']);
   });
 
   // Review, 2026-12-04: every run alone wrote again.log there. A run that never started (the connection failed) found
@@ -579,6 +625,10 @@ describe('the copy the suites read', { concurrency: 2 }, () => {
     const third = await f.script(['again', work, 'gate', 'tool.test.mjs', f.root + '/three.log']);
     assert.equal(third.status, 75, 'no answer for this run is no verdict: ' + third.all);
     assert.equal(fs.readFileSync(f.root + '/three.log', 'utf8'), 'SUITES: run here — the answer for tool.test.mjs, run alone, did not come back from fake-pc.invalid\n');
+    // Re-check, 2026-12-04: a name made from the clock and a random number can come twice. Each run has the next number.
+    const answers = fs.readdirSync(`${f.bin}/remote/${f.copiesThere()[0]}`).filter((n) => n.startsWith('again')).sort();
+    assert.deepEqual(answers.map((n) => n.replace(/p\d+\./, 'p<pid>.')), ['again-a1p<pid>.exit', 'again-a1p<pid>.log', 'again-a2p<pid>.exit', 'again-a2p<pid>.log'], answers.join(' '));
+    assert.equal(fs.readFileSync(work + '/again.count', 'utf8').trim(), '3', 'the run that got no answer took a number too');
     const clean = await f.script(['clean', work]);
     assert.deepEqual([clean.status, clean.stdout, f.copiesThere()], [0, '', []]);
   });
@@ -627,6 +677,10 @@ test('the real runner names the file of each skipped test: a title built from tw
   put('claude/skills/gate/tests/other.test.mjs', "import test from 'node:test';\ntest('nothing opens pane two', () => {});\n");
   put('claude/skills/gate/tests/deep/group.test.mjs', "import { describe, it } from 'node:test';\ndescribe('a skipped group', { skip: true }, () => { it('child', () => {}); });\ndescribe('an open group', () => { it('skips in its body', (t) => t.skip('later')); });\n");
   put('claude/skills/gate/tests/plain.test.mjs', "import test from 'node:test';\ntest('a todo is not a skipped test', { todo: true }, () => {});\n");
+  // Re-check, 2026-12-04: a test made by a helper of another test file was reported for the helper's file, and the file
+  // that calls the helper never ran again. The file is the one the runner started.
+  put('claude/skills/gate/tests/shared.test.mjs', "import test from 'node:test';\nexport function needsTool(name) { test(name, { skip: 'a tool is not on this PC' }, () => {}); }\ntest('the helper file has a test of its own', () => {});\n");
+  put('claude/skills/gate/tests/feature.test.mjs', "import test from 'node:test';\nimport { needsTool } from './shared.test.mjs';\nneedsTool('a feature that needs the tool');\ntest('the feature file has a test of its own', async () => { await new Promise((r) => setTimeout(r, 300)); });\n");
   const env = { ...process.env, NO_COLOR: '1' };
   for (const key of Object.keys(env)) if (key === 'NODE_TEST_CONTEXT' || key === 'FORCE_COLOR') delete env[key];
   const run = (...files) => new Promise((resolve) => {
@@ -639,10 +693,16 @@ test('the real runner names the file of each skipped test: a title built from tw
   });
   const all = await run();
   assert.equal(all.status, 0, all.log);
-  assert.match(all.log, /^ℹ skipped 2$/m, all.log);
-  assert.equal(all.report.split('\n').sort().join('\n'), '\nEND\t3\nS\tdeep/group.test.mjs\nS\tdeep/group.test.mjs\nS\tpane.test.mjs', 'two skipped tests and one skipped group');
-  const names = ['deep/group.test.mjs', 'other.test.mjs', 'pane.test.mjs', 'plain.test.mjs'];
-  assert.deepEqual(lists.runHere('gate', all.log, all.report, names), { all: false, files: ['deep/group.test.mjs', 'pane.test.mjs'] }, 'the file of the test, not the file that holds its words');
+  assert.match(all.log, /^ℹ skipped 3$/m, all.log);
+  assert.equal(all.report.split('\n').sort().join('\n'), '\nEND\t4\nS\tdeep/group.test.mjs\nS\tdeep/group.test.mjs\nS\tfeature.test.mjs\nS\tpane.test.mjs', 'three skipped tests and one skipped group');
+  assert.match(all.report, /\nEND\t4\n$/, 'the number of lines is the last line');
+  const names = ['deep/group.test.mjs', 'feature.test.mjs', 'other.test.mjs', 'pane.test.mjs', 'plain.test.mjs', 'shared.test.mjs'];
+  assert.deepEqual(lists.runHere('gate', all.log, all.report, names), { all: false, files: ['deep/group.test.mjs', 'feature.test.mjs', 'pane.test.mjs'] },
+    'the file the runner started: not the file that holds the words of the title, and not the file of a helper');
+  // A runner that names no started file (all test files in one process) leaves the list not whole: the whole suite runs.
+  const together = await run('--test-isolation=none');
+  assert.equal(together.status, 0, together.log);
+  assert.equal(lists.runHere('gate', together.log, together.report, names).all, true, together.report);
   const one = await run('plain.test.mjs');
   assert.deepEqual([one.status, one.report], [0, 'END\t0\n'], 'a run with no skipped test says so');
 });
