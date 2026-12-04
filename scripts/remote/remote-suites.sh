@@ -10,9 +10,10 @@
 # Usage:
 #   remote-suites.sh stage <candidate> <live .claude> <live .agents/skills> <live .codex> <changed list> <work dir>
 #   remote-suites.sh send <host> <work dir>
-#   remote-suites.sh same <live .claude> <live .agents/skills> <live .codex> <changed list> <work dir>
+#   remote-suites.sh same <live .claude> <live .agents/skills> <live .codex> <work dir>
 #   remote-suites.sh run <work dir> <hooks|gate>
-#   remote-suites.sh again <work dir> <hooks|gate> <test file> <out log>   one test file alone, there; its exit is the runner's
+#   remote-suites.sh again <work dir> <hooks|gate> <test file> <out log>   one test file alone, there; its exit is the runner's,
+#                                                                            or 75 when no answer came back for this very run
 #   remote-suites.sh clean <work dir>                                        removes the copy there and the tree here
 #
 # `stage` builds <work dir>/stage: the live folders the suites read, the release's changed files over them and its
@@ -20,30 +21,40 @@
 # will hold after the install. A test under it reads that tree, not a machine's own install (it sits three folders
 # under a claude/skills/sanad/SKILL.md). From ~/.codex only the files an install writes are copied: config.toml,
 # AGENTS.md and agents/*.toml.
-# `same` is asked after both suites passed: apart from the files this install writes, does this PC still hold what the
-# suites read? A live file that changed meanwhile (a text edit from another session) means the verdict is not about the
-# files this PC will hold, and both suites run here after the install.
+# `same` is asked after the install's write: are the files this PC now holds, byte for byte, the files the suites read?
+# A candidate file edited while they ran, or a live file another session changed meanwhile, means the verdict is not
+# about the installed files, and both suites run here on them.
 # `send` checks the other PC (it answers, runs Windows, has Git for Windows and the same Node version as this PC),
 # copies the tree to a scratch folder there as one archive and unpacks it.
-# `run` runs one suite there under Git's own bash and brings back <work dir>/tests-<suite>.log and <suite>.exit.
+# `run` runs one suite there under Git's own bash and brings back <work dir>/tests-<suite>.log, <suite>.exit and
+# skipped-<suite>.txt (skipped-files.mjs: the test file of each test that was skipped there).
 #   exit 0, last line `STAGED`, `SENT <host>`, `SAME` or `RAN <host> <suite> <the runner's exit>`
 #   exit 3, last line `SUITES: run here — <why>`: nothing was judged there
 # The other PC runs Windows, as for remote-sync.sh. It is reached by its name, then by each sanad.remoteAddress.
-# Node there: `node` on its PATH, or `git config --global sanad.suitesNode <path of node.exe there>`.
+# Node there: `node` on its PATH, or `git config --global sanad.suitesNode <path of node.exe there>` (the node.exe of a
+# whole Node install: a test runs npx, which sits beside it).
 # The copy's folder there: that PC's temp folder, or `git config --global sanad.suitesDir <folder there>` (for example
 # one the virus scanner leaves out: the tests start thousands of small programs and write thousands of small files).
-# Env: SANAD_SUITES_LIMIT_SECONDS (3600): the longest wait for one suite, where the `timeout` command exists.
+# Env: SANAD_SUITES_LIMIT_SECONDS (3600): the longest wait for one suite. SANAD_SUITES_STEP_SECONDS (120): the longest
+# wait for any other step on the other PC; unpacking the tree there and removing it may take five times that, the copy
+# of the archive 900. No step waits for ever (where the `timeout` command exists).
 set -uo pipefail
 
 ROOTS="CLAUDE.md agents hooks output-styles scripts skills"
 SSH=(ssh -o BatchMode=yes -o ConnectTimeout=12 -o ServerAliveInterval=30 -o ServerAliveCountMax=6)
 SCP=(scp -q -o BatchMode=yes -o ConnectTimeout=12 -o ServerAliveInterval=30 -o ServerAliveCountMax=6)
 host=""; rdir=""; rbash=""; via=()
+STEP="${SANAD_SUITES_STEP_SECONDS:-120}"; case "$STEP" in ''|*[!0-9]*|0*) STEP=120 ;; esac
 
 here() { echo "SUITES: run here — $1"; exit 3; }
 # A value that goes into a command line of the other PC (cmd.exe) holds none of these.
 unsafe() { case "$1" in *[\"\&\|\<\>\^%\'\`\$\;\!]*|*$'\n'*|*$'\r'*) return 0;; esac; return 1; }
-on() { "${SSH[@]}" ${via[@]+"${via[@]}"} "$host" "$@" 2>/dev/null | tr -d '\r'; }
+# A command that ends after $1 seconds at the latest (2026-12-04, review: a clean-up that hung on the other PC kept the
+# install, and its lock, for ever).
+bounded() { if command -v timeout >/dev/null 2>&1; then timeout "$@"; else shift; "$@"; fi; }
+on_for() { local s="$1"; shift; bounded "$s" "${SSH[@]}" ${via[@]+"${via[@]}"} "$host" "$@" 2>/dev/null < /dev/null | tr -d '\r'; }
+on() { on_for "$STEP" "$@"; }
+LONG=$((STEP * 5))   # unpacking the tree there and removing it: thousands of small files
 
 # What `send` found: where the copy is and how the other PC is reached (run, again and clean read it).
 state() { sed -n "s/^$2=//p" "$1/there.txt" 2>/dev/null | head -1; }
@@ -68,8 +79,6 @@ sums() {   # $1 = a .claude folder, $2 = a skills mirror, $3 = a .codex folder
     (cd "$3" && sha1sum "${f#"$3"/}") | sed -E 's|^\\?([0-9a-f]{40}) [ *](.*)$|codex/\2\t\1|' || return 1
   done
 }
-# The lines of every path that is not on the changed list, in one order: stdin = sums lines, $1 = the changed list.
-rest() { awk -F'\t' 'NR == FNR { sub(/\r$/, ""); skip[$0] = 1; next } !($1 in skip)' "$1" - | LC_ALL=C sort; }
 
 cmd_stage() {
   local cand="${1:?candidate}" c="${2:?live .claude}" a="${3:?live .agents/skills}" x="${4:?live .codex}" list="${5:?changed list}" work="${6:?work dir}"
@@ -96,8 +105,8 @@ cmd_stage() {
     if [ -f "$cand/$f" ]; then { mkdir -p "$(dirname "$stage/$f")" && cp "$cand/$f" "$stage/$f"; } || here "the changed file $f could not be copied"
     else rm -f "$stage/$f"; fi
   done < "$list"
-  { [ -d "$stage/claude/hooks/tests" ] && [ -d "$stage/claude/skills/gate/tests" ] && [ -f "$stage/claude/scripts/install-lists.mjs" ]; } \
-    || here "the tree has no hook tests, gate tests or lists file"
+  { [ -d "$stage/claude/hooks/tests" ] && [ -d "$stage/claude/skills/gate/tests" ] && [ -f "$stage/claude/scripts/install-lists.mjs" ] \
+    && [ -f "$stage/claude/scripts/remote/skipped-files.mjs" ]; } || here "the tree has no hook tests, gate tests, lists file or skipped-files.mjs"
   # What the suites read, file by file, written before any test can add a file to the tree: `same` compares this PC with it.
   { sums "$stage/claude" "$stage/agents/skills" "$stage/codex" > "$work/staged.sums" && [ -s "$work/staged.sums" ]; } \
     || here "the files of the tree could not be listed (find, xargs, sha1sum and sed are needed)"
@@ -105,14 +114,14 @@ cmd_stage() {
 }
 
 cmd_same() {
-  local c="${1:?live .claude}" a="${2:?live .agents/skills}" x="${3:?live .codex}" list="${4:?changed list}" work="${5:?work dir}"
+  local c="${1:?live .claude}" a="${2:?live .agents/skills}" x="${3:?live .codex}" work="${4:?work dir}"
   [ -s "$work/staged.sums" ] || here "the list of the files the suites read is missing in $work"
-  { sums "$c" "$a" "$x" > "$work/live.sums" && [ -s "$work/live.sums" ]; } || here "the live files could not be listed"
-  { rest "$list" < "$work/staged.sums" > "$work/staged.rest" && rest "$list" < "$work/live.sums" > "$work/live.rest"; } \
-    || here "the two lists of files could not be compared"
-  if ! cmp -s "$work/staged.rest" "$work/live.rest"; then
-    local first; first="$(diff "$work/staged.rest" "$work/live.rest" | sed -n 's/^[<>] \([^\t]*\)\t.*$/\1/p' | head -1)"
-    here "a live file changed while the suites ran (${first:-it is not named}), so they did not read the files this PC will hold"
+  { sums "$c" "$a" "$x" > "$work/live.sums" && [ -s "$work/live.sums" ]; } || here "the installed files could not be listed"
+  { LC_ALL=C sort "$work/staged.sums" > "$work/staged.sorted" && LC_ALL=C sort "$work/live.sums" > "$work/live.sorted" \
+    && [ -s "$work/staged.sorted" ] && [ -s "$work/live.sorted" ]; } || here "the two lists of files could not be compared"
+  if ! cmp -s "$work/staged.sorted" "$work/live.sorted"; then
+    local first; first="$(diff "$work/staged.sorted" "$work/live.sorted" | sed -n 's/^[<>] \([^\t]*\)\t.*$/\1/p' | head -1)"
+    here "the installed files are not the files the suites read (${first:-a file that is not named} differs): a file changed while they ran"
   fi
   echo "SAME"
 }
@@ -122,7 +131,7 @@ cmd_send() {
   [ -d "$stage/claude" ] || here "there is no tree in $work"
   unsafe "$host" && here "the name of the other PC holds a shell character"
   local via_addr=""
-  reach() { "${SSH[@]}" "$@" "$host" "echo ok" 2>/dev/null | tr -d '\r' | grep -qx ok; }
+  reach() { bounded "$STEP" "${SSH[@]}" "$@" "$host" "echo ok" 2>/dev/null < /dev/null | tr -d '\r' | grep -qx ok; }
   if ! reach; then
     local a
     for a in $(git config --global --get-all sanad.remoteAddress 2>/dev/null); do
@@ -158,6 +167,12 @@ cmd_send() {
   local nhere nthere; nhere="$(node --version 2>/dev/null || true)"; nthere="$(on "\"${rnode//\//\\}\" --version")"
   { [ -n "$nhere" ] && [ "$nhere" = "$nthere" ]; } \
     || here "Node differs: ${nhere:-none} here, ${nthere:-none} on $host. Install Node ${nhere:-of this PC} there, or name one that is there: git config --global sanad.suitesNode <path of node.exe on $host>"
+  # A named node.exe is the one of a whole Node install: a gate test runs npx, which sits beside it.
+  case "$rnode" in *[\\/]*)
+    local nhome="${rnode//\//\\}"; nhome="${nhome%\\*}"
+    [ "$(on "if exist \"$nhome\\node_modules\\npm\\bin\\npx-cli.js\" echo there")" = there ] \
+      || here "sanad.suitesNode names a node.exe with no npm beside it on $host ($nhome): name the node.exe of a whole Node install" ;;
+  esac
 
   printf '%s\n' "$rnode" > "$stage/node.txt"
   runner > "$stage/run-suites.sh"
@@ -169,8 +184,8 @@ cmd_send() {
   on "mkdir \"$rdir\"" >/dev/null
   [ "$(on "if exist \"$rdir\\\" echo there")" = there ] || here "a scratch folder could not be made on $host"
   printf 'host=%s\nvia=%s\ndir=%s\nbash=%s\n' "$host" "$via_addr" "$rdir" "$rbash" > "$work/there.txt" || here "$work cannot be written"
-  (cd "$work" && "${SCP[@]}" ${via[@]+"${via[@]}"} stage.tgz "$host:$rfwd/stage.tgz") || here "the copy to $host failed"
-  [ "$(on "cd /d \"$rdir\" && tar -xzf stage.tgz && del stage.tgz && echo unpacked")" = unpacked ] || here "the tree could not be unpacked on $host"
+  (cd "$work" && bounded 900 "${SCP[@]}" ${via[@]+"${via[@]}"} stage.tgz "$host:$rfwd/stage.tgz" < /dev/null) || here "the copy to $host failed"
+  [ "$(on_for "$LONG" "cd /d \"$rdir\" && tar -xzf stage.tgz && del stage.tgz && echo unpacked")" = unpacked ] || here "the tree could not be unpacked on $host"
   rm -f "$work/stage.tgz"
   echo "SENT $host${via_addr:+ (at $via_addr)}"
 }
@@ -193,12 +208,17 @@ if [ -z "${WORKFLOW_TYPESCRIPT_RUNNER:-}" ]; then
     [ -f "$c" ] && export WORKFLOW_TYPESCRIPT_RUNNER="$c" && break
   done
 fi
-case "${2:-}" in hooks) tests="$R/claude/hooks/tests" ;; gate) tests="$R/claude/skills/gate/tests" ;; *) exit 2 ;; esac
+case "${2:-}" in
+  hooks) tests="$R/claude/hooks/tests"; reporter=../../scripts/remote/skipped-files.mjs ;;
+  gate) tests="$R/claude/skills/gate/tests"; reporter=../../../scripts/remote/skipped-files.mjs ;;
+  *) exit 2 ;;
+esac
 rc=0
 if [ "${1:-}" = again ]; then
-  rm -f "$R/again.exit"
-  (cd "$tests" && env -u FORCE_COLOR NO_COLOR=1 SANAD_SUITES=here node --test --test-reporter=spec "$3" < /dev/null) > "$R/again.log" 2>&1 || rc=$?
-  echo "$rc" > "$R/again.exit"
+  # $4 names this very run: its log and its exit code are never those of another file's run.
+  case "${4:-}" in ''|*[!A-Za-z0-9]*) exit 2 ;; esac
+  (cd "$tests" && env -u FORCE_COLOR NO_COLOR=1 SANAD_SUITES=here node --test --test-reporter=spec "$3" < /dev/null) > "$R/again-$4.log" 2>&1 || rc=$?
+  echo "$rc" > "$R/again-$4.exit"
   exit 0
 fi
 [ "${1:-}" = run ] || exit 2
@@ -209,8 +229,10 @@ if node --test-concurrency=1 -e 0 >/dev/null 2>&1; then
   n="$(node "$R/claude/scripts/install-lists.mjs" concurrency-alone there 2>/dev/null || true)"
   case "$n" in ''|*[!0-9]*) ;; *) conc="--test-concurrency=$n" ;; esac
 fi
-rm -f "$R/$2.exit"
-(cd "$tests" && env -u FORCE_COLOR NO_COLOR=1 SANAD_SUITES=here node --test $conc --test-reporter=spec < /dev/null) > "$R/tests-$2.log" 2>&1 || rc=$?
+rm -f "$R/$2.exit" "$R/skipped-$2.txt"
+# The second reporter writes the test file of each skipped test (skipped-files.mjs): the runner names it, nobody guesses it.
+(cd "$tests" && env -u FORCE_COLOR NO_COLOR=1 SANAD_SUITES=here node --test $conc --test-reporter=spec --test-reporter-destination=stdout \
+  "--test-reporter=$reporter" "--test-reporter-destination=$(win -m "$R/skipped-$2.txt")" < /dev/null) > "$R/tests-$2.log" 2>&1 || rc=$?
 echo "$rc" > "$R/$2.exit"
 RUNNER
 }
@@ -218,14 +240,13 @@ RUNNER
 # One command of the runner there; with the `timeout` command, at most SANAD_SUITES_LIMIT_SECONDS.
 there() {
   local limit="${SANAD_SUITES_LIMIT_SECONDS:-3600}" line="\"$rbash\" -l \"${rdir//\\//}/run-suites.sh\" $1"
-  if command -v timeout >/dev/null 2>&1; then timeout "$limit" "${SSH[@]}" ${via[@]+"${via[@]}"} "$host" "$line" < /dev/null
-  else "${SSH[@]}" ${via[@]+"${via[@]}"} "$host" "$line" < /dev/null; fi
+  bounded "$limit" "${SSH[@]}" ${via[@]+"${via[@]}"} "$host" "$line" < /dev/null
 }
 # Brings files of the copy there into the work dir: $1 = work dir, the rest = file names.
 fetch() {
   local work="$1" rfwd="${rdir//\\//}" f from=(); shift
   for f in "$@"; do rm -f "$work/$f"; from+=("$host:$rfwd/$f"); done
-  (cd "$work" && "${SCP[@]}" ${via[@]+"${via[@]}"} "${from[@]}" . 2>/dev/null) || return 1
+  (cd "$work" && bounded "$STEP" "${SCP[@]}" ${via[@]+"${via[@]}"} "${from[@]}" . 2>/dev/null < /dev/null) || return 1
   for f in "$@"; do [ -f "$work/$f" ] || return 1; done
 }
 
@@ -238,6 +259,8 @@ cmd_run() {
     || here "the answer of the $suite suite did not come back from $host (no result within ${SANAD_SUITES_LIMIT_SECONDS:-3600} s, or the connection was lost)"
   local rc; rc="$(tr -d '\r\n ' < "$work/$suite.exit")"
   case "$rc" in ''|*[!0-9]*) here "the answer of the $suite suite from $host names no exit code" ;; esac
+  # The list of skipped tests is asked for alone: without it the verdict stands, and the whole suite runs here after the write.
+  fetch "$work" "skipped-$suite.txt" || rm -f "$work/skipped-$suite.txt"
   echo "RAN $host $suite $rc"
 }
 
@@ -247,11 +270,17 @@ cmd_again() {
   load "$work" || { echo "remote-suites: no copy on the other PC is recorded in $work" >> "$out"; exit 2; }
   case "$suite" in hooks|gate) ;; *) echo "remote-suites: unknown suite $suite" >> "$out"; exit 2 ;; esac
   case "$file" in ''|*[!A-Za-z0-9._/-]*|*..*|/*) echo "remote-suites: not a test file name: $file" >> "$out"; exit 2 ;; esac
-  there "again $suite $file" > /dev/null 2>&1 || true
-  fetch "$work" again.log again.exit || { echo "remote-suites: the answer for $file did not come back from $host" >> "$out"; exit 2; }
-  cat "$work/again.log" > "$out"
-  local rc; rc="$(tr -d '\r\n ' < "$work/again.exit")"
-  case "$rc" in ''|*[!0-9]*) echo "remote-suites: the answer for $file from $host names no exit code" >> "$out"; exit 2 ;; esac
+  # 2026-12-04 (review): each run alone has its own name there. A run that never started (the connection failed) found
+  # the log of the file before it and passed with it; and no answer is no verdict (exit 75), never a failed test.
+  local run="a$(date +%s)x$RANDOM"
+  there "again $suite $file $run" > /dev/null 2>&1 || true
+  fetch "$work" "again-$run.log" "again-$run.exit" \
+    || { echo "SUITES: run here — the answer for $file, run alone, did not come back from $host" >> "$out"; exit 75; }
+  cat "$work/again-$run.log" > "$out"
+  local rc; rc="$(tr -d '\r\n ' < "$work/again-$run.exit")"
+  rm -f "$work/again-$run.log" "$work/again-$run.exit"
+  case "$rc" in ''|*[!0-9]*) echo "SUITES: run here — the answer for $file, run alone on $host, names no exit code" >> "$out"; exit 75 ;; esac
+  [ "$rc" != 75 ] || rc=1   # 75 is this script's own word for "no answer"
   exit "$rc"
 }
 
@@ -259,9 +288,11 @@ cmd_clean() {
   local work="${1:?work dir}"
   # Only a folder this script made is removed there: its name ends in sanad-suites-<date>-<number>.
   if load "$work" && ! unsafe "$rdir" && [[ "$rdir" =~ [\\]sanad-suites-[0-9]+-[0-9]+$ ]]; then
-    on "if exist \"$rdir\" rmdir /s /q \"$rdir\"" >/dev/null 2>&1 || true
+    on_for "$LONG" "if exist \"$rdir\" rmdir /s /q \"$rdir\"" >/dev/null 2>&1 || true
+    # A folder that could not be removed (a test still runs in it, or the other PC stopped answering) is said, not hidden.
+    [ "$(on "if exist \"$rdir\" (echo there) else (echo gone)")" = gone ] || echo "SUITES: a folder of this install stays on $host: $rdir"
   fi
-  rm -rf "$work/stage" "$work/stage.tgz" "$work/there.txt" "$work/staged.rest" "$work/live.sums" "$work/live.rest"
+  rm -rf "$work/stage" "$work/stage.tgz" "$work/there.txt" "$work/live.sums" "$work/live.sorted" "$work/staged.sorted"
 }
 
 case "${1:-}" in
@@ -271,5 +302,5 @@ case "${1:-}" in
   run) shift; cmd_run "$@" ;;
   again) shift; cmd_again "$@" ;;
   clean) shift; cmd_clean "$@" ;;
-  *) echo "usage: remote-suites.sh stage <candidate> <live .claude> <live .agents/skills> <live .codex> <changed list> <work dir> | send <host> <work dir> | same <live .claude> <live .agents/skills> <live .codex> <changed list> <work dir> | run <work dir> <hooks|gate> | again <work dir> <hooks|gate> <test file> <out log> | clean <work dir>"; exit 2 ;;
+  *) echo "usage: remote-suites.sh stage <candidate> <live .claude> <live .agents/skills> <live .codex> <changed list> <work dir> | send <host> <work dir> | same <live .claude> <live .agents/skills> <live .codex> <work dir> | run <work dir> <hooks|gate> | again <work dir> <hooks|gate> <test file> <out log> | clean <work dir>"; exit 2 ;;
 esac
