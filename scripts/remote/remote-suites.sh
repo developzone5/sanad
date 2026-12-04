@@ -1,0 +1,275 @@
+#!/usr/bin/env bash
+# remote-suites.sh — an install's test suite on the other PC, on the files this PC will hold after the install.
+#
+# 2026-12-04 (owner): "This PC is the manager: it edits, commits and runs the sessions. Everything heavy runs on the
+# other PC." Both suites of one install kept this PC at 100% for 13 to 15 minutes. With another PC set
+# (git config --global sanad.remoteHost), workflow-install.sh runs the gate suite there and the hook suite here, at the
+# same time, before it writes any file here. "A second PC is an option, never a need": whenever a step here cannot be
+# done, or its answer does not come back, it says why in one line and the installer runs both suites here, as before.
+#
+# Usage:
+#   remote-suites.sh stage <candidate> <live .claude> <live .agents/skills> <live .codex> <changed list> <work dir>
+#   remote-suites.sh send <host> <work dir>
+#   remote-suites.sh same <live .claude> <live .agents/skills> <live .codex> <changed list> <work dir>
+#   remote-suites.sh run <work dir> <hooks|gate>
+#   remote-suites.sh again <work dir> <hooks|gate> <test file> <out log>   one test file alone, there; its exit is the runner's
+#   remote-suites.sh clean <work dir>                                        removes the copy there and the tree here
+#
+# `stage` builds <work dir>/stage: the live folders the suites read, the release's changed files over them and its
+# removed files taken out (<changed list>: one path per line, as the installer names them). That is the tree this PC
+# will hold after the install. A test under it reads that tree, not a machine's own install (it sits three folders
+# under a claude/skills/sanad/SKILL.md). From ~/.codex only the files an install writes are copied: config.toml,
+# AGENTS.md and agents/*.toml.
+# `same` is asked after both suites passed: apart from the files this install writes, does this PC still hold what the
+# suites read? A live file that changed meanwhile (a text edit from another session) means the verdict is not about the
+# files this PC will hold, and both suites run here after the install.
+# `send` checks the other PC (it answers, runs Windows, has Git for Windows and the same Node version as this PC),
+# copies the tree to a scratch folder there as one archive and unpacks it.
+# `run` runs one suite there under Git's own bash and brings back <work dir>/tests-<suite>.log and <suite>.exit.
+#   exit 0, last line `STAGED`, `SENT <host>`, `SAME` or `RAN <host> <suite> <the runner's exit>`
+#   exit 3, last line `SUITES: run here — <why>`: nothing was judged there
+# The other PC runs Windows, as for remote-sync.sh. It is reached by its name, then by each sanad.remoteAddress.
+# Node there: `node` on its PATH, or `git config --global sanad.suitesNode <path of node.exe there>`.
+# The copy's folder there: that PC's temp folder, or `git config --global sanad.suitesDir <folder there>` (for example
+# one the virus scanner leaves out: the tests start thousands of small programs and write thousands of small files).
+# Env: SANAD_SUITES_LIMIT_SECONDS (3600): the longest wait for one suite, where the `timeout` command exists.
+set -uo pipefail
+
+ROOTS="CLAUDE.md agents hooks output-styles scripts skills"
+SSH=(ssh -o BatchMode=yes -o ConnectTimeout=12 -o ServerAliveInterval=30 -o ServerAliveCountMax=6)
+SCP=(scp -q -o BatchMode=yes -o ConnectTimeout=12 -o ServerAliveInterval=30 -o ServerAliveCountMax=6)
+host=""; rdir=""; rbash=""; via=()
+
+here() { echo "SUITES: run here — $1"; exit 3; }
+# A value that goes into a command line of the other PC (cmd.exe) holds none of these.
+unsafe() { case "$1" in *[\"\&\|\<\>\^%\'\`\$\;\!]*|*$'\n'*|*$'\r'*) return 0;; esac; return 1; }
+on() { "${SSH[@]}" ${via[@]+"${via[@]}"} "$host" "$@" 2>/dev/null | tr -d '\r'; }
+
+# What `send` found: where the copy is and how the other PC is reached (run, again and clean read it).
+state() { sed -n "s/^$2=//p" "$1/there.txt" 2>/dev/null | head -1; }
+load() {   # $1 = work dir
+  host="$(state "$1" host)"; rdir="$(state "$1" dir)"; rbash="$(state "$1" bash)"
+  local a; a="$(state "$1" via)"; via=(); [ -z "$a" ] || via=(-o "HostName=$a")
+  [ -n "$host" ] && [ -n "$rdir" ] && [ -n "$rbash" ]
+}
+
+# One line for each file of a tree the suites read: "<path as the installer names it><TAB><hash of its content>".
+sums() {   # $1 = a .claude folder, $2 = a skills mirror, $3 = a .codex folder
+  local r f
+  for r in $ROOTS; do
+    [ -e "$1/$r" ] || continue
+    (cd "$1" && find -L "$r" -type f -print0 | xargs -0 -r sha1sum) | sed -E 's|^\\?([0-9a-f]{40}) [ *](.*)$|claude/\2\t\1|' || return 1
+  done
+  if [ -d "$2" ]; then
+    (cd "$2" && find -L . -type f -print0 | xargs -0 -r sha1sum) | sed -E 's|^\\?([0-9a-f]{40}) [ *]\./(.*)$|agents/skills/\2\t\1|' || return 1
+  fi
+  for f in "$3/config.toml" "$3/AGENTS.md" "$3"/agents/*.toml; do
+    [ -f "$f" ] || continue
+    (cd "$3" && sha1sum "${f#"$3"/}") | sed -E 's|^\\?([0-9a-f]{40}) [ *](.*)$|codex/\2\t\1|' || return 1
+  done
+}
+# The lines of every path that is not on the changed list, in one order: stdin = sums lines, $1 = the changed list.
+rest() { awk -F'\t' 'NR == FNR { sub(/\r$/, ""); skip[$0] = 1; next } !($1 in skip)' "$1" - | LC_ALL=C sort; }
+
+cmd_stage() {
+  local cand="${1:?candidate}" c="${2:?live .claude}" a="${3:?live .agents/skills}" x="${4:?live .codex}" list="${5:?changed list}" work="${6:?work dir}"
+  local stage="$work/stage" r f
+  rm -rf "$stage"; mkdir -p "$stage/claude" || here "the tree cannot be made in $work"
+  for r in $ROOTS; do
+    [ -e "$c/$r" ] || continue
+    cp -rL "$c/$r" "$stage/claude/$r" || here "the live folder $r could not be copied"
+  done
+  if [ -d "$a" ]; then { mkdir -p "$stage/agents" && cp -rL "$a" "$stage/agents/skills"; } || here "the live folder of the Codex skills could not be copied"; fi
+  for f in config.toml AGENTS.md; do
+    [ -f "$x/$f" ] || continue
+    { mkdir -p "$stage/codex" && cp "$x/$f" "$stage/codex/$f"; } || here "the live Codex file $f could not be copied"
+  done
+  for f in "$x"/agents/*.toml; do
+    [ -f "$f" ] || continue
+    { mkdir -p "$stage/codex/agents" && cp "$f" "$stage/codex/agents/"; } || here "the live Codex role files could not be copied"
+  done
+  # The same paths as the installer's own write: claude/…, agents/skills/…, and from codex the three kinds above.
+  while IFS= read -r f || [ -n "$f" ]; do
+    f="${f%$'\r'}"
+    case "$f" in claude/*|agents/skills/*|codex/config.toml|codex/AGENTS.md|codex/agents/*.toml) ;; *) continue ;; esac
+    case "$f" in *..*) here "a changed path holds two dots: $f" ;; esac
+    if [ -f "$cand/$f" ]; then { mkdir -p "$(dirname "$stage/$f")" && cp "$cand/$f" "$stage/$f"; } || here "the changed file $f could not be copied"
+    else rm -f "$stage/$f"; fi
+  done < "$list"
+  { [ -d "$stage/claude/hooks/tests" ] && [ -d "$stage/claude/skills/gate/tests" ] && [ -f "$stage/claude/scripts/install-lists.mjs" ]; } \
+    || here "the tree has no hook tests, gate tests or lists file"
+  # What the suites read, file by file, written before any test can add a file to the tree: `same` compares this PC with it.
+  { sums "$stage/claude" "$stage/agents/skills" "$stage/codex" > "$work/staged.sums" && [ -s "$work/staged.sums" ]; } \
+    || here "the files of the tree could not be listed (find, xargs, sha1sum and sed are needed)"
+  echo "STAGED"
+}
+
+cmd_same() {
+  local c="${1:?live .claude}" a="${2:?live .agents/skills}" x="${3:?live .codex}" list="${4:?changed list}" work="${5:?work dir}"
+  [ -s "$work/staged.sums" ] || here "the list of the files the suites read is missing in $work"
+  { sums "$c" "$a" "$x" > "$work/live.sums" && [ -s "$work/live.sums" ]; } || here "the live files could not be listed"
+  { rest "$list" < "$work/staged.sums" > "$work/staged.rest" && rest "$list" < "$work/live.sums" > "$work/live.rest"; } \
+    || here "the two lists of files could not be compared"
+  if ! cmp -s "$work/staged.rest" "$work/live.rest"; then
+    local first; first="$(diff "$work/staged.rest" "$work/live.rest" | sed -n 's/^[<>] \([^\t]*\)\t.*$/\1/p' | head -1)"
+    here "a live file changed while the suites ran (${first:-it is not named}), so they did not read the files this PC will hold"
+  fi
+  echo "SAME"
+}
+
+cmd_send() {
+  host="${1:?host}"; local work="${2:?work dir}" stage="$2/stage"
+  [ -d "$stage/claude" ] || here "there is no tree in $work"
+  unsafe "$host" && here "the name of the other PC holds a shell character"
+  local via_addr=""
+  reach() { "${SSH[@]}" "$@" "$host" "echo ok" 2>/dev/null | tr -d '\r' | grep -qx ok; }
+  if ! reach; then
+    local a
+    for a in $(git config --global --get-all sanad.remoteAddress 2>/dev/null); do
+      if reach -o "HostName=$a"; then via_addr="$a"; break; fi
+    done
+    [ -n "$via_addr" ] || here "$host does not answer by name or by any sanad.remoteAddress"
+    via=(-o "HostName=$via_addr")
+  fi
+
+  [ "$(on 'echo %OS%')" = Windows_NT ] || here "$host is not a Windows PC, and a suite runs there on Windows only"
+  # Where the copy goes there: the folder sanad.suitesDir names, else that PC's temp folder. Every scratch folder a
+  # test makes is inside the copy too (the runner below), so one folder holds all the work and `clean` removes all of it.
+  local rroot; rroot="$(git config --global --get sanad.suitesDir 2>/dev/null || true)"
+  if [ -n "$rroot" ]; then
+    rroot="${rroot//\//\\}"; rroot="${rroot%\\}"
+    unsafe "$rroot" && here "sanad.suitesDir holds a shell character"
+    on "if not exist \"$rroot\\\" mkdir \"$rroot\"" >/dev/null
+    [ "$(on "if exist \"$rroot\\\" echo there")" = there ] || here "the folder sanad.suitesDir names ($rroot) is not on $host and could not be made"
+  else
+    rroot="$(on 'echo %TEMP%')"
+    { [ -n "$rroot" ] && [ "$rroot" != '%TEMP%' ] && ! unsafe "$rroot"; } || here "$host named no usable temp folder"
+  fi
+  local gitexec; gitexec="$(on 'git --exec-path')"
+  case "$gitexec" in
+    ?:/*/libexec/git-core) rbash="${gitexec%/*/libexec/git-core}/bin/bash.exe"; rbash="${rbash//\//\\}" ;;
+    *) here "$host has no Git for Windows, and its bash runs the suite" ;;
+  esac
+  unsafe "$rbash" && here "the path of Git on $host holds a shell character"
+  [ "$(on "if exist \"$rbash\" echo there")" = there ] || here "$host has no $rbash"
+
+  local rnode; rnode="$(git config --global --get sanad.suitesNode 2>/dev/null || true)"; rnode="${rnode:-node}"
+  unsafe "$rnode" && here "sanad.suitesNode holds a shell character"
+  local nhere nthere; nhere="$(node --version 2>/dev/null || true)"; nthere="$(on "\"${rnode//\//\\}\" --version")"
+  { [ -n "$nhere" ] && [ "$nhere" = "$nthere" ]; } \
+    || here "Node differs: ${nhere:-none} here, ${nthere:-none} on $host. Install Node ${nhere:-of this PC} there, or name one that is there: git config --global sanad.suitesNode <path of node.exe on $host>"
+
+  printf '%s\n' "$rnode" > "$stage/node.txt"
+  runner > "$stage/run-suites.sh"
+  rm -f "$work/stage.tgz"
+  (cd "$stage" && tar -czf ../stage.tgz .) || here "the tree could not be packed"
+
+  rdir="$rroot\\sanad-suites-$(date +%m%d%H%M%S)-$$"
+  local rfwd="${rdir//\\//}"
+  on "mkdir \"$rdir\"" >/dev/null
+  [ "$(on "if exist \"$rdir\\\" echo there")" = there ] || here "a scratch folder could not be made on $host"
+  printf 'host=%s\nvia=%s\ndir=%s\nbash=%s\n' "$host" "$via_addr" "$rdir" "$rbash" > "$work/there.txt" || here "$work cannot be written"
+  (cd "$work" && "${SCP[@]}" ${via[@]+"${via[@]}"} stage.tgz "$host:$rfwd/stage.tgz") || here "the copy to $host failed"
+  [ "$(on "cd /d \"$rdir\" && tar -xzf stage.tgz && del stage.tgz && echo unpacked")" = unpacked ] || here "the tree could not be unpacked on $host"
+  rm -f "$work/stage.tgz"
+  echo "SENT $host${via_addr:+ (at $via_addr)}"
+}
+
+# The script that runs on the other PC, inside the copied tree (Git's bash, a login shell: its tools and that PC's PATH).
+runner() {
+  cat <<'RUNNER'
+#!/usr/bin/env bash
+# Written by remote-suites.sh. `run <hooks|gate>`: that suite, with its log and its exit code.
+# `again <hooks|gate> <test file>`: one test file alone.
+R="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Each test's scratch folder is made inside this copy, not in the PC's temp folder: one folder holds all the work.
+win() { if command -v cygpath >/dev/null 2>&1; then cygpath "$@"; else printf '%s\n' "${@: -1}"; fi; }
+mkdir -p "$R/t" && export TMPDIR="$R/t" TEMP="$(win -w "$R/t")" TMP="$(win -w "$R/t")"
+node_exe="$(head -1 "$R/node.txt" 2>/dev/null | tr -d '\r')"
+case "$node_exe" in *[\\/]*) PATH="$(dirname "$(win -u "$node_exe")"):$PATH" ;; esac
+# The native-runner test needs a real TypeScript install: the same search as workflow-install.sh.
+if [ -z "${WORKFLOW_TYPESCRIPT_RUNNER:-}" ]; then
+  for c in "$HOME"/source/repos/*/node_modules/typescript/bin/tsc "$HOME"/source/repos/*/*/node_modules/typescript/bin/tsc; do
+    [ -f "$c" ] && export WORKFLOW_TYPESCRIPT_RUNNER="$c" && break
+  done
+fi
+case "${2:-}" in hooks) tests="$R/claude/hooks/tests" ;; gate) tests="$R/claude/skills/gate/tests" ;; *) exit 2 ;; esac
+rc=0
+if [ "${1:-}" = again ]; then
+  rm -f "$R/again.exit"
+  (cd "$tests" && env -u FORCE_COLOR NO_COLOR=1 SANAD_SUITES=here node --test --test-reporter=spec "$3" < /dev/null) > "$R/again.log" 2>&1 || rc=$?
+  echo "$rc" > "$R/again.exit"
+  exit 0
+fi
+[ "${1:-}" = run ] || exit 2
+# The suite is alone on this PC: its test slots come from this PC's own cores (install-lists.mjs concurrency-alone).
+# SANAD_SUITES=here: a test that runs an installer of its own never sends a suite to another PC.
+conc=""
+if node --test-concurrency=1 -e 0 >/dev/null 2>&1; then
+  n="$(node "$R/claude/scripts/install-lists.mjs" concurrency-alone there 2>/dev/null || true)"
+  case "$n" in ''|*[!0-9]*) ;; *) conc="--test-concurrency=$n" ;; esac
+fi
+rm -f "$R/$2.exit"
+(cd "$tests" && env -u FORCE_COLOR NO_COLOR=1 SANAD_SUITES=here node --test $conc --test-reporter=spec < /dev/null) > "$R/tests-$2.log" 2>&1 || rc=$?
+echo "$rc" > "$R/$2.exit"
+RUNNER
+}
+
+# One command of the runner there; with the `timeout` command, at most SANAD_SUITES_LIMIT_SECONDS.
+there() {
+  local limit="${SANAD_SUITES_LIMIT_SECONDS:-3600}" line="\"$rbash\" -l \"${rdir//\\//}/run-suites.sh\" $1"
+  if command -v timeout >/dev/null 2>&1; then timeout "$limit" "${SSH[@]}" ${via[@]+"${via[@]}"} "$host" "$line" < /dev/null
+  else "${SSH[@]}" ${via[@]+"${via[@]}"} "$host" "$line" < /dev/null; fi
+}
+# Brings files of the copy there into the work dir: $1 = work dir, the rest = file names.
+fetch() {
+  local work="$1" rfwd="${rdir//\\//}" f from=(); shift
+  for f in "$@"; do rm -f "$work/$f"; from+=("$host:$rfwd/$f"); done
+  (cd "$work" && "${SCP[@]}" ${via[@]+"${via[@]}"} "${from[@]}" . 2>/dev/null) || return 1
+  for f in "$@"; do [ -f "$work/$f" ] || return 1; done
+}
+
+cmd_run() {
+  local work="${1:?work dir}" suite="${2:?hooks|gate}"
+  case "$suite" in hooks|gate) ;; *) echo "remote-suites: unknown suite $suite"; exit 2 ;; esac
+  load "$work" || here "no copy on the other PC is recorded in $work"
+  there "run $suite" > "$work/ssh-$suite.out" 2>&1 || true   # what the connection printed; the verdict is the two files below
+  fetch "$work" "tests-$suite.log" "$suite.exit" \
+    || here "the answer of the $suite suite did not come back from $host (no result within ${SANAD_SUITES_LIMIT_SECONDS:-3600} s, or the connection was lost)"
+  local rc; rc="$(tr -d '\r\n ' < "$work/$suite.exit")"
+  case "$rc" in ''|*[!0-9]*) here "the answer of the $suite suite from $host names no exit code" ;; esac
+  echo "RAN $host $suite $rc"
+}
+
+cmd_again() {
+  local work="${1:?work dir}" suite="${2:?hooks|gate}" file="${3:?test file}" out="${4:?out log}"
+  : > "$out"
+  load "$work" || { echo "remote-suites: no copy on the other PC is recorded in $work" >> "$out"; exit 2; }
+  case "$suite" in hooks|gate) ;; *) echo "remote-suites: unknown suite $suite" >> "$out"; exit 2 ;; esac
+  case "$file" in ''|*[!A-Za-z0-9._/-]*|*..*|/*) echo "remote-suites: not a test file name: $file" >> "$out"; exit 2 ;; esac
+  there "again $suite $file" > /dev/null 2>&1 || true
+  fetch "$work" again.log again.exit || { echo "remote-suites: the answer for $file did not come back from $host" >> "$out"; exit 2; }
+  cat "$work/again.log" > "$out"
+  local rc; rc="$(tr -d '\r\n ' < "$work/again.exit")"
+  case "$rc" in ''|*[!0-9]*) echo "remote-suites: the answer for $file from $host names no exit code" >> "$out"; exit 2 ;; esac
+  exit "$rc"
+}
+
+cmd_clean() {
+  local work="${1:?work dir}"
+  # Only a folder this script made is removed there: its name ends in sanad-suites-<date>-<number>.
+  if load "$work" && ! unsafe "$rdir" && [[ "$rdir" =~ [\\]sanad-suites-[0-9]+-[0-9]+$ ]]; then
+    on "if exist \"$rdir\" rmdir /s /q \"$rdir\"" >/dev/null 2>&1 || true
+  fi
+  rm -rf "$work/stage" "$work/stage.tgz" "$work/there.txt" "$work/staged.rest" "$work/live.sums" "$work/live.rest"
+}
+
+case "${1:-}" in
+  stage) shift; cmd_stage "$@" ;;
+  send) shift; cmd_send "$@" ;;
+  same) shift; cmd_same "$@" ;;
+  run) shift; cmd_run "$@" ;;
+  again) shift; cmd_again "$@" ;;
+  clean) shift; cmd_clean "$@" ;;
+  *) echo "usage: remote-suites.sh stage <candidate> <live .claude> <live .agents/skills> <live .codex> <changed list> <work dir> | send <host> <work dir> | same <live .claude> <live .agents/skills> <live .codex> <changed list> <work dir> | run <work dir> <hooks|gate> | again <work dir> <hooks|gate> <test file> <out log> | clean <work dir>"; exit 2 ;;
+esac

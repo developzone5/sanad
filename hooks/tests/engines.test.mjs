@@ -81,7 +81,7 @@ function fixture(t) {
   const isolated = source.replace(rootLine, `C=${quote(path.join(live,'claude'))}; A=${quote(path.join(live,'agents/skills'))}; X=${quote(path.join(live,'codex'))}`);
   const script = path.join(root, 'install.sh');
   fs.writeFileSync(script, isolated);
-  const env = {...process.env, SANAD_E2E_RUN: 'none'};   // never this machine's own end-to-end runs
+  const env = {...process.env, SANAD_E2E_RUN: 'none', SANAD_SUITES: 'here'};   // never this machine's own end-to-end runs, nor its other PC
   delete env.NODE_TEST_CONTEXT;
   const run = (name, extra = {}) => spawnSync(bash, [script, cand, base, name], {encoding:'utf8', env: {...env, ...extra}, timeout:30000});
   return {root, base, cand, live, put, run};

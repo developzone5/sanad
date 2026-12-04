@@ -124,3 +124,54 @@ test('the proof holds the machine before its sync, and the evidence helper befor
   assert.ok(take < evidence.indexOf('const there = await askRemote();'), 'the check reads the clone before it holds the machine');
   assert.ok(evidence.indexOf('freeMachine();\n    failure ||= sourceFailure;') > evidence.lastIndexOf('const there = await askRemote();'), 'the machine is freed before the last look at the clone');
 });
+
+// 2026-12-04 (owner: "everything heavy runs on the other PC"): workflow-install.sh is a shell script, and it holds the
+// 'check' side while an install's gate suite runs on the test machine. The command holds a side for it.
+const lockCli = path.join(scripts, 'test-machine-lock.mjs');
+function command(...args) {
+  const child = spawn(process.execPath, [lockCli, ...args], { env: { ...process.env }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  let out = '';
+  const held = new Promise((resolve) => { child.stdout.on('data', (d) => { out += d; if (out.includes('HELD\n')) resolve(true); }); child.on('exit', () => resolve(false)); });
+  child.stderr.on('data', (d) => { out += d; });
+  const ended = new Promise((resolve) => child.on('exit', (code) => resolve({ code, out })));
+  return { child, held, ended };
+}
+
+test('the command holds a side for a shell script: HELD, a proof waits, and the stop file lets the machine go', async () => {
+  const stop = path.join(root, 'stop-g');
+  const run = command('hold', 'pc2g', 'check', 'workflow-install', stop, '30', '30');
+  assert.equal(await run.held, true, 'the command did not hold the machine');
+  assert.deepEqual(fs.readdirSync(lockDir('pc2g')), [`check-${run.child.pid}.json`]);
+  const said = [];
+  assert.equal(await holdTestMachine('pc2g', 'proof', 'red-proof', { waitMs: 300, stepMs: 100, say: (l) => said.push(l) }), null, 'a proof went on beside the held check');
+  assert.match(said[0], /^TEST MACHINE: waiting for the workflow-install run \(pid \d+\) on pc2g to end/);
+  fs.writeFileSync(stop, '');
+  assert.equal((await run.ended).code, 0);
+  assert.deepEqual(fs.readdirSync(lockDir('pc2g')), [], 'the command left its lock file');
+});
+
+test('the command stops with exit 3 and the reason when the other side stays past the wait, and never says HELD', async () => {
+  const proof = holder('pc2h', 'proof', 4000);
+  await proof.held;
+  const run = command('hold', 'pc2h', 'check', 'workflow-install', path.join(root, 'stop-h'), '1', '5');
+  const { code, out } = await run.ended;
+  assert.equal(code, 3, out);
+  assert.match(out, /^TEST MACHINE: waiting for the other-proof run \(pid \d+\) on pc2h to end/m);
+  assert.match(out, /^TEST MACHINE: still busy with other-proof .* this run stops and does not run beside it/m);
+  assert.doesNotMatch(out, /^HELD$/m);
+  assert.deepEqual(fs.readdirSync(lockDir('pc2h')).filter((n) => n.startsWith('check-')), []);
+  await proof.ended;
+});
+
+test('the command lets the machine go by itself after its hold seconds, and a wrong call is exit 2 with the usage', async () => {
+  const run = command('hold', 'pc2i', 'check', 'workflow-install', path.join(root, 'stop-i'), '30', '1');
+  assert.equal(await run.held, true);
+  assert.equal((await run.ended).code, 0);
+  assert.deepEqual(fs.readdirSync(lockDir('pc2i')), []);
+  for (const args of [[], ['hold', 'pc2i', 'both', 'tool', 'stop'], ['hold', 'pc2i', 'check', 'tool'], ['hold', 'pc2i', 'check', 'tool', 'stop', 'soon'], ['take', 'pc2i', 'check', 'tool', 'stop']]) {
+    const wrong = await command(...args).ended;
+    assert.equal(wrong.code, 2, args.join(' '));
+    assert.match(wrong.out, /^usage: test-machine-lock\.mjs hold <host> <proof\|check> <tool> <stop file>/m);
+  }
+  assert.equal(fs.existsSync(lockDir('pc2i')) ? fs.readdirSync(lockDir('pc2i')).length : 0, 0, 'a wrong call takes no lock');
+});

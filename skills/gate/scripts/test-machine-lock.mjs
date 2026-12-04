@@ -15,6 +15,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { isMain } from './is-main.mjs';
 
 const SIDES = ['proof', 'check'];
 const STALE_MS = 60 * 1000;
@@ -100,4 +101,26 @@ export async function holdTestMachine(host, side, tool, { waitMs = 90 * 60 * 100
   const release = () => { if (released) return; released = true; drop(); process.removeListener('exit', release); };
   process.on('exit', release);
   return release;
+}
+
+// 2026-12-04 (owner: "everything heavy runs on the other PC"): a shell script holds a side for as long as its own run
+// there takes. workflow-install.sh holds 'check' while an install's gate suite runs on the test machine.
+//   node test-machine-lock.mjs hold <host> <proof|check> <tool> <stop file> [<wait seconds> [<hold seconds>]]
+// It waits as holdTestMachine does (30 minutes unless <wait seconds> says otherwise), prints HELD once it holds the
+// machine, and holds it until <stop file> exists, <hold seconds> pass (2 hours unless said) or it is ended.
+// Exit 0: it held the machine and let it go. Exit 3: the wait passed, and the TEST MACHINE line says why. Exit 2: a wrong call.
+if (isMain(import.meta.url)) {
+  const [cmd, host, side, tool, stopFile, waitSeconds = '1800', holdSeconds = '7200'] = process.argv.slice(2);
+  const seconds = (v) => (/^\d+$/.test(v) ? Number(v) : NaN);
+  if (cmd !== 'hold' || !host || !SIDES.includes(side) || !tool || !stopFile || Number.isNaN(seconds(waitSeconds)) || Number.isNaN(seconds(holdSeconds))) {
+    process.stderr.write('usage: test-machine-lock.mjs hold <host> <proof|check> <tool> <stop file> [<wait seconds> [<hold seconds>]]\n');
+    process.exit(2);
+  }
+  const release = await holdTestMachine(host, side, tool, { waitMs: seconds(waitSeconds) * 1000, say: (l) => process.stdout.write(l + '\n') });
+  if (!release) process.exit(3);
+  process.stdout.write('HELD\n');
+  const until = Date.now() + seconds(holdSeconds) * 1000;
+  while (!fs.existsSync(stopFile) && Date.now() < until) await sleep(250);
+  release();
+  process.exit(0);
 }
