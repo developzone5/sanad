@@ -87,6 +87,22 @@ sums() {   # $1 = a .claude folder, $2 = a skills mirror, $3 = a .codex folder
   done
 }
 
+# Is a changed path one of the app's own files? Yes when its spelling says so, with no regard to case (the app's folder
+# may not be on this PC yet), or when the place this PC writes it to is the app's folder or lies inside it.
+# The folder is compared, not its spelling (second short check, 2026-12-05: a short name such as TRASH~1, another case
+# or a link reaches .trash or synced, so the disk says which folder it is: `-ef`, false when either one is missing).
+app_owned() {   # $1 = a changed path as the installer names it, $2 = the live .claude folder
+  printf '%s\n' "$1" | grep -qiE "$APP_OWNED" && return 0
+  case "$1" in claude/*) ;; *) return 1 ;; esac
+  local d="$2/${1#claude/}" own
+  while [ "${#d}" -gt "${#2}" ]; do   # the place itself, then each folder above it, up to the .claude folder
+    for own in synced .trash; do [ "$d" -ef "$2/skills/$own" ] && return 0; done
+    [ "${d%/*}" != "$d" ] || break
+    d="${d%/*}"
+  done
+  return 1
+}
+
 cmd_stage() {
   local cand="${1:?candidate}" c="${2:?live .claude}" a="${3:?live .agents/skills}" x="${4:?live .codex}" list="${5:?changed list}" work="${6:?work dir}"
   local stage="$work/stage" r f
@@ -109,7 +125,7 @@ cmd_stage() {
     f="${f%$'\r'}"
     case "$f" in claude/*|agents/skills/*|codex/config.toml|codex/AGENTS.md|codex/agents/*.toml) ;; *) continue ;; esac
     case "$f" in *..*) here "a changed path holds two dots: $f" ;; esac
-    if printf '%s\n' "$f" | grep -qiE "$APP_OWNED"; then here "the release changes $f, a file the Claude app keeps itself, which no comparison covers"; fi
+    if app_owned "$f" "$c"; then here "the release changes $f, a file the Claude app keeps itself, which no comparison covers"; fi
     if [ -f "$cand/$f" ]; then { mkdir -p "$(dirname "$stage/$f")" && cp "$cand/$f" "$stage/$f"; } || here "the changed file $f could not be copied"
     else rm -f "$stage/$f"; fi
   done < "$list"
