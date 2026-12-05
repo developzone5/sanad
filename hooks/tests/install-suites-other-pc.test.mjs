@@ -161,7 +161,9 @@ function fixture(t, { host = HOST, config = '' } = {}) {
   for (const [name, text] of [['ssh', FAKE_SSH], ['scp', FAKE_SCP], ['node', FAKE_NODE]]) fs.writeFileSync(`${bin}/${name}`, text, { mode: 0o755 });
   const there = (name, text) => fs.writeFileSync(`${bin}/${name}`, text);
   there('os', 'Windows_NT\n'); there('git-exec-path', 'C:/Program Files/Git/mingw64/libexec/git-core\n'); there('node-version', process.version + '\n'); there('clean.txt', CLEAN);
-  const env = { ...process.env, SANAD_E2E_RUN: 'none', SANAD_REPLAY: 'none', GIT_CONFIG_GLOBAL: root + '/gitconfig', GIT_CONFIG_NOSYSTEM: '1',
+  fs.writeFileSync(root + '/review-report.md', 'The other engine read this release.\n');
+  // 2026-12-05: these files test the whole install; the fast path has its own file
+  const env = { ...process.env, SANAD_INSTALL: 'whole', SANAD_REVIEW: root + '/review-report.md', SANAD_E2E_RUN: 'none', SANAD_REPLAY: 'none', GIT_CONFIG_GLOBAL: root + '/gitconfig', GIT_CONFIG_NOSYSTEM: '1',
     SANAD_STATE_DIR: root + '/state', WORKFLOW_TYPESCRIPT_RUNNER: 'fixture', HOME: root + '/home', USERPROFILE: root + '/home',
     SANAD_FAKE_DIR: bin, SANAD_FAKE_LIVE_DOC: live + '/claude/skills/gate/reference/a.md', SANAD_TEST_REAL_NODE: slash(process.execPath) };
   for (const key of Object.keys(env)) if (key.toUpperCase() === 'PATH' || key === 'NODE_TEST_CONTEXT' || key.startsWith('SANAD_SUITES')) delete env[key];

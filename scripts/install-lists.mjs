@@ -13,6 +13,9 @@
 //   - TIME_LIMIT_TESTS and HELPER_LIMIT_FILES: every test with a wall-clock limit, which can fail only because both suites
 //     share the machine. A suite that failed only in those runs their files again, alone, and they must pass there; any
 //     other failing test is a real failure and the install rolls back.
+//   - 2026-12-05 (owner, the fast path): a change to a pass-or-stop file is read by the other engine BEFORE the install
+//     (REVIEW_FIRST_PREFIXES, PRINTS_ONLY); a file on no list too. Before the write only the tests of the changed files
+//     run (changedTests); both whole suites run after the install, in the background.
 // Paths are the candidate's: claude/... (mirrors ~/.claude), agents/skills/..., codex/...
 //
 //   node install-lists.mjs decide <file with one changed path per line>   prints E2E=run|skip and REPLAY=run|skip, each with why
@@ -21,6 +24,11 @@
 //   node install-lists.mjs concurrency-alone <here|there> [<cores>]        the same for a suite that is alone on its PC
 //   node install-lists.mjs run-here <hooks|gate> <log of the run before the write> <its skipped-files report> <tests folder>
 //                                                                          the test files that run on this PC after the write, or *
+//   node install-lists.mjs review-first <file with one changed path per line>
+//                                                                          prints REVIEW=first|after, a tab and why
+//   node install-lists.mjs changed-tests <file with one changed path per line> <tree root with claude/hooks/tests and
+//                                        claude/skills/gate/tests>         prints hooks<TAB>file and gate<TAB>file lines, then
+//                                                                          END<TAB><their number>
 import fs from 'node:fs';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -167,7 +175,7 @@ export const TIME_LIMIT_TESTS = [
 export const HELPER_LIMIT_FILES = [
   ...[
     'ask-decision.test.mjs', 'check-lock-guard.test.mjs', 'engines.test.mjs', 'guard-gaps.test.mjs', 'guard-nested.test.mjs',
-    'install-only-what-needed.test.mjs', 'install-suites-other-pc.test.mjs', 'native-runners.test.mjs', 'notes-go-on-hygiene.test.mjs', 'process-start.test.mjs', 'process.test.mjs',
+    'install-fast-path.test.mjs', 'install-only-what-needed.test.mjs', 'install-suites-other-pc.test.mjs', 'native-runners.test.mjs', 'notes-go-on-hygiene.test.mjs', 'process-start.test.mjs', 'process.test.mjs',
     'publishing.test.mjs', 'push-guard-promise.test.mjs', 'push-lock.test.mjs', 'remote-busy-start.test.mjs', 'remote-preflight.test.mjs',
     'remote-web.test.mjs', 'review-notes.test.mjs', 'review-reuse-equivalence.test.mjs', 'review-reuse-record.test.mjs',
     'review-reuse-repair.test.mjs', 'session-start-behind.test.mjs', 'session-start-switches.test.mjs', 'stop-gate-environment.test.mjs',
@@ -326,6 +334,75 @@ function testFiles(dir) {
     .filter((f) => isTestFile(f) && !f.split('/').includes('node_modules') && fs.statSync(dir + '/' + f).isFile());
 }
 
+// 2026-12-05 (owner): "3. A change that touches a pass-or-stop file (anything under hooks/, the proof tools, pre-review,
+// evidence, the size check, the "ready" check, the installer itself) keeps one review by the other engine before the
+// install. Its full test groups still run in the background after it." A file under these folders is a pass-or-stop file.
+export const REVIEW_FIRST_PREFIXES = ['claude/hooks/', 'claude/scripts/', 'claude/skills/gate/scripts/'];
+// The gate scripts that only print or prepare, and that no other gate script loads: a change to one of them passes or stops
+// nothing, so its review comes after the install (base names in claude/skills/gate/scripts/).
+export const PRINTS_ONLY = ['breaks.mjs', 'chores.mjs', 'guard-score.mjs', 'lines.mjs', 'review-score.mjs', 'reviewer-test.mjs'];
+const isPrintsOnly = (f) => f.startsWith(GATE) && PRINTS_ONLY.includes(f.slice(GATE.length));
+
+/**
+ * Does the other engine read the release before the install? { first, why }. First for a pass-or-stop file (a file under
+ * REVIEW_FIRST_PREFIXES that is not on PRINTS_ONLY), for a file on no list (decide().onNoList: when unsure, the review comes
+ * first), and when no file is named.
+ */
+export function reviewFirst(changedFiles) {
+  const files = [...new Set((changedFiles || []).map(norm).filter(Boolean))];
+  if (!files.length) return { first: true, why: 'no changed file was named, so the review comes first' };
+  const stops = files.filter((f) => REVIEW_FIRST_PREFIXES.some((p) => f.startsWith(p)) && !isPrintsOnly(f));
+  if (stops.length) return { first: true, why: `${stops[0]} is a pass-or-stop file (${stops.length} such file(s) in this release)` };
+  const { onNoList } = decide(files);
+  if (onNoList.length) return { first: true, why: `${onNoList[0]} is on no list (${onNoList.length} such file(s)), so the review comes first` };
+  return { first: false, why: 'no changed file is a pass-or-stop file' };
+}
+
+/**
+ * The test files of each suite that belong to the change: the tests of the changed files, the only ones that run before the
+ * write on the fast path (2026-12-05, owner: "once the tests of the changed files pass, it is installed at once").
+ * `suites`: { hooks: [{ name, text }], gate: [...] }, every test file of the tree (name: its path in its tests folder).
+ * A test file belongs to the change when it is itself a changed file, or when its text holds the base name of a changed or
+ * removed file that is not a test file. A base name on `shared` (more than one file of the tree has it: SKILL.md,
+ * README.md) counts only when the text also holds the name of that file's folder. null when a test file name holds a sign
+ * the command line cannot carry (as in runHere).
+ */
+export function changedTests(changedFiles, suites, shared = []) {
+  const files = [...new Set((changedFiles || []).map(norm).filter(Boolean))];
+  const folders = { hooks: 'claude/hooks/tests/', gate: 'claude/skills/gate/tests/' };
+  const tests = { hooks: (suites && suites.hooks) || [], gate: (suites && suites.gate) || [] };
+  if ([...tests.hooks, ...tests.gate].some((t) => /[^\w./-]/.test(String(t.name)))) return null;
+  const words = files.filter((f) => !isTestFile(f)).map((f) => {
+    const parts = f.split('/'), base = parts[parts.length - 1];
+    return { base, folder: shared.includes(base) ? parts[parts.length - 2] || '' : null };
+  }).filter((w) => w.base);
+  const out = { hooks: [], gate: [] };
+  for (const suite of ['hooks', 'gate']) {
+    const picked = new Set();
+    for (const t of tests[suite]) {
+      const text = String(t.text || '');
+      if (files.includes(folders[suite] + t.name) || words.some((w) => text.includes(w.base) && (w.folder === null || text.includes(w.folder)))) picked.add(t.name);
+    }
+    out[suite] = [...picked].sort();
+  }
+  return out;
+}
+
+// The base names that more than one file of a tree carries (claude/, agents/ and codex/ under it; no node_modules, no .git).
+function sharedNames(root) {
+  const count = new Map();
+  const walk = (dir) => {
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      if (e.isDirectory()) { if (e.name !== 'node_modules' && e.name !== '.git') walk(dir + '/' + e.name); }
+      else count.set(e.name, (count.get(e.name) || 0) + 1);
+    }
+  };
+  for (const top of ['claude', 'agents', 'codex']) walk(root + '/' + top);
+  return [...count].filter(([, n]) => n > 1).map(([name]) => name);
+}
+
 if (process.argv[1] && fileURLToPath(import.meta.url).toLowerCase() === fs.realpathSync(process.argv[1]).toLowerCase()) {
   const [cmd, a, b, c, d] = process.argv.slice(2);
   try {
@@ -348,6 +425,21 @@ if (process.argv[1] && fileURLToPath(import.meta.url).toLowerCase() === fs.realp
       const r = runHere(a, fs.readFileSync(b, 'utf8'), report, testFiles(d));
       if (r.all) process.stderr.write(`install-lists: the whole ${a} suite runs here: ${r.why}\n`);
       process.stdout.write(r.all ? '*\n' : r.files.map((f) => f + '\n').join(''));
-    } else { process.stderr.write('usage: install-lists.mjs decide <file> | retry <log> <hooks|gate> | passed-alone <log> <again log> <test file> | concurrency <hooks|gate> [<cores>] | concurrency-alone <here|there> [<cores>] | run-here <hooks|gate> <log> <skipped-files report> <tests folder>\n'); process.exitCode = 2; }
+    } else if (cmd === 'review-first') {
+      const r = reviewFirst(fs.readFileSync(a, 'utf8').split('\n'));
+      process.stdout.write(`REVIEW=${r.first ? 'first' : 'after'}\t${r.why}\n`);
+    } else if (cmd === 'changed-tests') {
+      if (!a || !b) throw new Error('changed-tests needs <changed list file> <tree root>');
+      const listed = fs.readFileSync(a, 'utf8').split('\n');
+      const suites = {};
+      for (const [suite, rel] of [['hooks', 'claude/hooks/tests'], ['gate', 'claude/skills/gate/tests']]) {
+        const dir = b + '/' + rel;
+        suites[suite] = testFiles(dir).map((name) => ({ name, text: fs.readFileSync(dir + '/' + name, 'utf8') }));
+      }
+      const r = changedTests(listed, suites, sharedNames(b));
+      if (!r) throw new Error('a test file name holds a space or a sign the command line cannot carry');
+      const found = [...r.hooks.map((f) => `hooks\t${f}`), ...r.gate.map((f) => `gate\t${f}`)];
+      process.stdout.write(found.map((l) => l + '\n').join('') + `END\t${found.length}\n`);
+    } else { process.stderr.write('usage: install-lists.mjs decide <file> | retry <log> <hooks|gate> | passed-alone <log> <again log> <test file> | concurrency <hooks|gate> [<cores>] | concurrency-alone <here|there> [<cores>] | run-here <hooks|gate> <log> <skipped-files report> <tests folder> | review-first <file> | changed-tests <file> <tree root>\n'); process.exitCode = 2; }
   } catch (e) { process.stderr.write('install-lists: ' + String(e && e.message) + '\n'); process.exitCode = 2; }
 }
