@@ -594,6 +594,41 @@ describe('the copy the suites read', { concurrency: 2 }, () => {
       fs.rmSync(f.cand + '/claude/skills/Synced', { recursive: true, force: true });
       fs.rmSync(f.cand + '/claude/skills/.TRASH', { recursive: true, force: true });
     }
+    // 2026-12-05, second short check: the folder itself is compared, not its spelling.
+    const refuse = async (rel, why) => {
+      turn += 1;
+      f.put(f.cand, rel, 'text\n');
+      fs.writeFileSync(`${f.root}/case-list-${turn}.txt`, `claude/skills/gate/reference/a.md\n${rel}\n`);
+      const r = await f.script(['stage', f.cand, ...roots, `${f.root}/case-list-${turn}.txt`, `${f.root}/work-case-${turn}`]);
+      assert.deepEqual([r.status, r.stdout.trim()], [3, `SUITES: run here — the release changes ${rel}, a file the Claude app keeps itself, which no comparison covers`], why);
+    };
+    // A link in the live skills folder that points into the app's folder (a junction needs no rights on Windows).
+    fs.symlinkSync(f.live + '/claude/skills/synced', f.live + '/claude/skills/app-link', 'junction');
+    try {
+      await refuse('claude/skills/app-link/app/check.mjs', 'a link into the app folder');
+      await refuse('claude/skills/app-link/new-skill/deep/SKILL.md', 'a link into the app folder, folders not on the disk yet');
+      // The control: a file of an ordinary folder is still staged.
+      turn += 1;
+      f.put(f.cand, 'claude/skills/gate/reference/b.md', 'text\n');
+      fs.writeFileSync(`${f.root}/case-list-${turn}.txt`, 'claude/skills/gate/reference/b.md\n');
+      const control = await f.script(['stage', f.cand, ...roots, `${f.root}/case-list-${turn}.txt`, `${f.root}/work-case-${turn}`]);
+      assert.deepEqual([control.status, /^STAGED$/m.test(control.stdout)], [0, true], control.all);
+      // The short name the disk gives to the .trash folder (a disk that makes none prints the long name).
+      if (process.platform === 'win32') {
+        let short = '.trash';
+        try {
+          const folder = (f.live + '/claude/skills/.trash').split('/').join(String.fromCharCode(92));
+          short = execFileSync('cmd', ['/d', '/s', '/c', `"for %I in ("${folder}") do @echo %~nxsI"`], { encoding: 'utf8', windowsHide: true, windowsVerbatimArguments: true }).trim();
+        } catch { short = '.trash'; }
+        if (short && short.toLowerCase() !== '.trash') await refuse(`claude/skills/${short}/old/SKILL.md`, 'the short name of the .trash folder');
+        else t.diagnostic('this disk makes no short name for .trash: the short-name spelling is not run here');
+      }
+    } finally {
+      // The link only: rmSync does not follow it, so the files of the app's folder stay.
+      fs.rmSync(f.live + '/claude/skills/app-link', { force: true });
+      for (const rel of ['app-link', 'gate/reference/b.md']) fs.rmSync(f.cand + '/claude/skills/' + rel, { recursive: true, force: true });
+      if (process.platform === 'win32') for (const entry of fs.readdirSync(f.cand + '/claude/skills')) if (/~\d/.test(entry)) fs.rmSync(f.cand + '/claude/skills/' + entry, { recursive: true, force: true });
+    }
     // Review, 2026-12-04: a file on the changed list was left out of the comparison, so one edited while the suites ran
     // was installed and never seen. It is the first one here.
     for (const [rel, text] of [['claude/skills/gate/reference/a.md', 'new text, edited while the suites ran\n'], ['claude/skills/a b/S K.md', 'edited\n'], ['agents/skills/gate/SKILL.md', 'edited\n'], ['codex/agents/sanad-boss.toml', 'edited\n'], ['claude/hooks/new-hook.js', 'added\n']]) {
