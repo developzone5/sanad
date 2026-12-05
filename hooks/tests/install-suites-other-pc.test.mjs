@@ -238,6 +238,31 @@ describe('an install with another PC set', { concurrency: 4 }, () => {
     assert.match(f.lockCalls()[0], / hold fake-pc\.invalid check workflow-install \S+\/lock\.stop 1800 0 [1-9]\d*$/);
   });
 
+  // 2026-12-05, fifth short check: an install started by a shell with pattern expansion off stopped after the backup folder was made.
+  const endsAsAnyOther = async (t, name, env) => {
+    const f = fixture(t);
+    const r = await f.run(name, env);
+    assert.equal(r.status, 0, r.all);
+    assert.match(r.stdout, /^SUITES: before the install, on the files this PC will hold after it — the gate suite on fake-pc\.invalid, the hook suite here$/m);
+    const runs = f.runs();
+    const gate = runs.find((l) => l.startsWith('there gate | '));
+    const hooks = runs.find((l) => l.startsWith('stage hooks | '));
+    assert.ok(gate && hooks, runs.join('\n'));
+    assert.ok(gate.startsWith(`there gate | ${before(lists.concurrencyAlone('there', cores), 'gate')} | copy: new text | live: old text | held: 1 | `), gate);
+    assert.ok(hooks.startsWith(`stage hooks | ${before(lists.concurrencyAlone('here', cores), 'hooks')} | copy: new text | live: old text | `), hooks);
+    // After the write: only the test file that reads the installed files, on the installed files.
+    assert.match(r.stdout, /^SUITES: hooks test files that run here, on the installed files: skills\.test\.js$/m);
+    const after = runs.filter((l) => l.startsWith('live '));
+    assert.equal(after.length, 1, runs.join('\n'));
+    assert.ok(after[0].startsWith(`live hooks | ${slots(lists.concurrency('hooks', cores))} skills.test.js | copy: new text | live: new text | held: 0 | `), after[0]);
+    assert.equal(f.doc(), 'new text\n');
+    assert.match(f.releases(), new RegExp(`${name} .*· before the write: the gate suite on fake-pc\\.invalid, the hook suite here\\n$`));
+  };
+  it('an install started with pattern expansion off still runs both suites before the write and ends as any other', (t) => endsAsAnyOther(t, 'noglob-split', { SHELLOPTS: 'noglob' }));
+
+  // 2026-12-05: a shell that took 'fail when a pattern matches nothing' from its environment (BASHOPTS=failglob) stopped the install where a pattern found no file.
+  it('an install started by a shell that fails when a pattern matches nothing ends as any other', (t) => endsAsAnyOther(t, 'failglob-split', { BASHOPTS: 'failglob' }));
+
   // Review, 2026-12-04: the file was found by a search for the skipped title. A title built from two strings was found in
   // another file, and the real test never ran here. The runner now names the file of each skipped test.
   it('a test the other PC skipped runs here after the write, in the file the runner named; with no list of them the whole suite runs here', async (t) => {
@@ -701,6 +726,10 @@ describe('the copy the suites read', { concurrency: 2 }, () => {
           holder.on('error', () => { clearTimeout(timer); resolve(false); });
         });
         if (!held) return t.diagnostic('the file could not be held open here: the case is not run');
+        // Not every Git Bash is stopped by a hold: the shell of this test must fail to read the file, or the case proves nothing.
+        let shellReads = true;
+        try { execFileSync(BASH.exe, ['-c', 'cat -- "$1" > /dev/null 2>&1', '_', file], { env: f.env, windowsHide: true }); } catch { shellReads = false; }
+        if (shellReads) return t.diagnostic('this shell can read a file that another process holds: the case is not run here');
         unreadable(await same());
       } finally {
         holder.kill();
@@ -718,6 +747,47 @@ describe('the copy the suites read', { concurrency: 2 }, () => {
         fs.chmodSync(file, 0o644);
       }
     }
+  });
+
+  // 2026-12-05, fifth short check: a shell started with pattern expansion off (SHELLOPTS=noglob) copied no Codex role file into the copy, and the comparison then said 'differs' on every install.
+  it('a shell that starts with pattern expansion off still copies the Codex role files, and the comparison says SAME', async (t) => {
+    const f = fixture(t);
+    f.put(f.live, 'claude/CLAUDE.md', 'rules\n');
+    f.put(f.live, 'codex/config.toml', 'config\n');
+    f.put(f.live, 'codex/agents/sanad-boss.toml', 'the role\n');
+    const list = f.root + '/changed.txt', work = f.root + '/work';
+    fs.writeFileSync(list, 'claude/skills/gate/reference/a.md\n');
+    const roots = [f.live + '/claude', f.live + '/agents/skills', f.live + '/codex'];
+    const env = { SHELLOPTS: 'noglob' };
+    const made = await f.script(['stage', f.cand, ...roots, list, work], env);
+    assert.equal(made.status, 0, made.all);
+    assert.match(made.stdout, /^STAGED$/m);
+    assert.equal(fs.readFileSync(work + '/stage/codex/agents/sanad-boss.toml', 'utf8'), 'the role\n');
+    f.put(f.live, 'claude/skills/gate/reference/a.md', 'new text\n');   // the install's write
+    const same = async () => { const r = await f.script(['same', ...roots, work], env); return [r.status, r.stdout.trim()]; };
+    assert.deepEqual(await same(), [0, 'SAME']);
+    f.put(f.live, 'codex/agents/sanad-boss.toml', 'edited\n');
+    assert.deepEqual(await same(), [3, NOT_THE_SAME('codex/agents/sanad-boss.toml')]);
+  });
+
+  // 2026-12-05: a shell that took 'fail when a pattern matches nothing' from its environment (BASHOPTS=failglob) ended the script at the loop over the Codex role files when there was none: a bare 'no match' line, exit 1, and no copy.
+  it('a shell that fails when a pattern matches nothing still compares the Codex files when there is no role file', async (t) => {
+    const f = fixture(t);
+    f.put(f.live, 'claude/CLAUDE.md', 'rules\n');
+    f.put(f.live, 'codex/config.toml', 'one\n');
+    const list = f.root + '/changed.txt', work = f.root + '/work';
+    fs.writeFileSync(list, 'claude/skills/gate/reference/a.md\n');
+    const roots = [f.live + '/claude', f.live + '/agents/skills', f.live + '/codex'];
+    const env = { BASHOPTS: 'failglob' };
+    const made = await f.script(['stage', f.cand, ...roots, list, work], env);
+    assert.equal(made.status, 0, made.all);
+    assert.match(made.stdout, /^STAGED$/m);
+    assert.equal(fs.readFileSync(work + '/stage/codex/config.toml', 'utf8'), 'one\n');
+    f.put(f.live, 'claude/skills/gate/reference/a.md', 'new text\n');   // the install's write
+    const same = async () => { const r = await f.script(['same', ...roots, work], env); return [r.status, r.stdout.trim()]; };
+    assert.deepEqual(await same(), [0, 'SAME']);
+    f.put(f.live, 'codex/config.toml', 'two\n');
+    assert.deepEqual(await same(), [3, NOT_THE_SAME('codex/config.toml')]);
   });
 
   it('clean removes on the other PC only a folder this script made', async (t) => {

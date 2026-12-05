@@ -41,6 +41,12 @@
 # wait for any other step on the other PC; unpacking the tree there and removing it may take five times that, the copy
 # of the archive 900. No step waits for ever (where the `timeout` command exists).
 set -uo pipefail
+# This script keeps its shell options to itself, turns pattern expansion on, and turns off an inherited "fail when a
+# pattern matches nothing" (failglob), which would end it at a loop that finds no file, such as no Codex role file. A
+# shell that got SHELLOPTS or BASHOPTS from its environment keeps them exported, and so hands every option of this
+# script (nounset, no pattern expansion) to each bash it starts (fifth short check, 2026-12-05: started with pattern
+# expansion off, the copy held no Codex role file).
+set +f; shopt -u failglob; export -n SHELLOPTS BASHOPTS
 
 ROOTS="CLAUDE.md agents hooks output-styles scripts skills"
 # Two folders under ~/.claude/skills are the Claude app's own: the skills it syncs on its own clock, and its bin of
@@ -97,7 +103,8 @@ hash_of() { local h; h="$(sha1sum < "$1" 2>/dev/null)" || return 1; h="${h%% *}"
 # an empty file is no lines (fourth short check, 2026-12-05: a `while … done < file` whose file could not be opened
 # skipped its loop in silence, and `same` could say SAME). The text is split at its newlines in the shell itself, with
 # no pattern expanded: bash 3.2 has no mapfile, and a here-string is one more redirection that could fail in silence.
-# A blank line is no line; neither list says anything on one. This script never turns pattern expansion off elsewhere.
+# A blank line is no line; neither list says anything on one. The script turns pattern expansion on at its start, so
+# the `set +f` here gives back the state the script set.
 lines_of() { local t; t="$(cat -- "$1" 2>/dev/null)" || return 1; local IFS=$'\n'; set -f; rows=($t); set +f; }
 
 cmd_stage() {
@@ -247,6 +254,13 @@ runner() {
 #!/usr/bin/env bash
 # Written by remote-suites.sh. `run <hooks|gate>`: that suite, with its log and its exit code.
 # `again <hooks|gate> <test file>`: one test file alone.
+# Pattern expansion on: the search for TypeScript below needs it, whatever this PC's shell began with (fifth short
+# check, 2026-12-05: with it off the search finds nothing, the native-runner test is skipped here, and its file runs
+# again on the PC that sent this copy). An inherited "fail when a pattern matches nothing" (failglob) would end this
+# script at that search when it finds nothing, so it is off. The test files start bash themselves, and SHELLOPTS or
+# BASHOPTS that came from this PC's environment stay exported: they are kept from those shells, as the installer keeps
+# its own options.
+set +f; shopt -u failglob; export -n SHELLOPTS BASHOPTS
 R="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Each test's scratch folder is made inside this copy, not in the PC's temp folder: one folder holds all the work.
 win() { if command -v cygpath >/dev/null 2>&1; then cygpath "$@"; else printf '%s\n' "${@: -1}"; fi; }
