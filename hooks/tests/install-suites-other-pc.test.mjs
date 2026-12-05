@@ -921,7 +921,11 @@ test('the real runner names the file of each skipped test: a title built from tw
 // Second re-check, 2026-12-04: a test file that ended before its summary left its skipped test to the summary of the next
 // file, so the wrong file ran again here. The list is whole only when every started file sent its summary. The runner's
 // events are given by hand here, so the check does not depend on the Node version that runs it.
-test('the list of skipped tests is whole only when every started file sent its summary; else the whole suite runs here', async () => {
+// 2026-12-05, real trial, check line: "A started test file that reports no test (it holds only comments, or it ends
+// before its tests run) sends no summary; the runner reports the file itself as passed. The list of skipped tests then
+// stays whole and names that file, so the file runs again on this PC after the write and a test it hid is not lost. A
+// started file with neither a summary nor that pass, or whose own report is failed or skipped, is still not whole."
+test('the list of skipped tests is whole only when every started file sent its summary or was reported itself as passed; else the whole suite runs here', async () => {
   const reporter = (await import(pathToFileURL(path.join(top, 'scripts/remote/skipped-files.mjs')).href)).default;
   const at = (name) => path.join(process.cwd(), name);
   const started = (name) => ({ type: 'test:enqueue', data: { nesting: 0, file: at(name), name } });
@@ -933,13 +937,26 @@ test('the list of skipped tests is whole only when every started file sent its s
   const whole = await written([...both, ...aTest('deep/shared.test.mjs', 'needs a tool', 'no tool'), ...aTest('feature.test.mjs', 'runs'), summary('feature.test.mjs', 1), ...aTest('deep/shared.test.mjs', 'own'), summary('deep/shared.test.mjs', 0), summary(null, 1)]);
   assert.equal(whole, 'S\tfeature.test.mjs\nEND\t1\n');
   assert.deepEqual(lists.skippedFiles(whole), ['feature.test.mjs']);
-  // 2026-12-05, real trial: a test file that holds only comments sends no summary; the runner reports the file itself as passed.
   const fileLevel = (name, type = 'test:pass', extra = {}) => ({ type, data: { nesting: 0, file: at(name), name, ...extra } });
   const emptyFile = (...events) => [started('empty.test.mjs'), started('feature.test.mjs'), ...aTest('feature.test.mjs', 'needs a tool', 'no tool'), summary('feature.test.mjs', 1), ...events, summary(null, 1)];
-  assert.equal(await written(emptyFile(fileLevel('empty.test.mjs'))), 'S\tfeature.test.mjs\nEND\t1\n', 'a file with no test is answered by its own pass');
+  const filesOf = (out, n) => { assert.match(out, new RegExp('\\nEND\\t' + n + '\\n$')); return lists.skippedFiles(out)?.slice().sort(); };
+  const out1 = await written(emptyFile(fileLevel('empty.test.mjs')));
+  assert.deepEqual(filesOf(out1, 2), ['empty.test.mjs', 'feature.test.mjs'], 'a file with no test is named with the file of the skipped test: ' + JSON.stringify(out1));
+  assert.deepEqual(lists.runHere('gate', skipping('needs a tool'), out1, ['feature.test.mjs', 'empty.test.mjs', 'other.test.mjs']), { all: false, files: ['empty.test.mjs', 'feature.test.mjs'] });
+  const out2 = await written([started('empty.test.mjs'), started('feature.test.mjs'), ...aTest('feature.test.mjs', 'runs'), summary('feature.test.mjs', 0), fileLevel('empty.test.mjs'), summary(null, 0)]);
+  assert.equal(out2, 'S\tempty.test.mjs\nEND\t1\n', 'no skipped test anywhere: the file with no test is still named');
+  assert.deepEqual(lists.runHere('gate', skipping(), out2, ['feature.test.mjs', 'empty.test.mjs']), { all: false, files: ['empty.test.mjs'] });
+  const out3 = await written([started('deep/empty.test.mjs'), started('exits.test.mjs'), fileLevel('deep/empty.test.mjs'), fileLevel('exits.test.mjs'), summary(null, 0)]);
+  assert.deepEqual(filesOf(out3, 2), ['deep/empty.test.mjs', 'exits.test.mjs'], 'only such files, one in a subfolder: ' + JSON.stringify(out3));
+  const out4 = await written([started('empty.test.mjs'), started('feature.test.mjs'), fileLevel('empty.test.mjs'), ...aTest('feature.test.mjs', 'needs a tool', 'no tool'), summary('feature.test.mjs', 1), summary(null, 1)]);
+  assert.deepEqual(filesOf(out4, 2), ['empty.test.mjs', 'feature.test.mjs'], 'the own pass comes before the other file: ' + JSON.stringify(out4));
   const notWhole = {
     'a started file with no summary has a failed file-level event': emptyFile(fileLevel('empty.test.mjs', 'test:fail', { details: { error: new Error('the file failed') } })),
     'a started file with no summary has a skipped file-level event': emptyFile(fileLevel('empty.test.mjs', 'test:pass', { skip: true })),
+    'the pass names another spelling of the started file': [started('Empty.test.mjs'), started('feature.test.mjs'), ...aTest('feature.test.mjs', 'runs'), summary('feature.test.mjs', 0), fileLevel('empty.test.mjs'), summary(null, 0)],
+    'one file reported itself as passed, and another started file sent neither a summary nor a pass': [started('empty.test.mjs'), started('feature.test.mjs'), started('deep/shared.test.mjs'), fileLevel('empty.test.mjs'), ...aTest('feature.test.mjs', 'runs'), summary('feature.test.mjs', 0), summary(null, 0)],
+    'a file reported itself as passed, and a skip has no file summary after it': [started('empty.test.mjs'), started('feature.test.mjs'), summary('feature.test.mjs', 0), ...aTest('feature.test.mjs', 'late', true), fileLevel('empty.test.mjs'), summary(null, 1)],
+    'the run was cut short after a file reported itself as passed': [started('empty.test.mjs'), fileLevel('empty.test.mjs')],
     'a started file sent no summary': [...both, ...aTest('deep/shared.test.mjs', 'needs a tool', 'no tool'), summary('deep/shared.test.mjs', 0), summary(null, 1)],
     'the runner names no started file': [...aTest('feature.test.mjs', 'needs a tool', true), summary('feature.test.mjs', 1), summary(null, 1)],
     'a skip has no file summary after it': [started('feature.test.mjs'), summary('feature.test.mjs', 0), ...aTest('feature.test.mjs', 'late', true), summary(null, 1)],
@@ -959,8 +976,11 @@ test('the list of skipped tests is whole only when every started file sent its s
   assert.equal(await written([started('Feature.test.mjs'), started('feature.test.mjs'), ...aTest('Feature.test.mjs', 'needs a tool', 'no tool'), summary('Feature.test.mjs', 1), ...aTest('feature.test.mjs', 'runs'), summary('feature.test.mjs', 0), summary(null, 1)]), 'S\tFeature.test.mjs\nEND\t1\n');
 });
 
-// 2026-12-05, real trial: a test file that holds only comments sends no summary; the runner reports the file itself as passed.
-test('the real runner and a test file that holds no test: the list stays whole and names only the file of the skipped test', async (t) => {
+// 2026-12-05, real trial, check line: "A started test file that reports no test (it holds only comments, or it ends
+// before its tests run) sends no summary; the runner reports the file itself as passed. The list of skipped tests then
+// stays whole and names that file, so the file runs again on this PC after the write and a test it hid is not lost. A
+// started file with neither a summary nor that pass, or whose own report is failed or skipped, is still not whole."
+test('the real runner and a test file that reports no test: the list stays whole and names that file, so it runs again here', async (t) => {
   const root = slash(fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'sanad-skipped-'))));
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
   const tests = root + '/claude/hooks/tests';
@@ -968,15 +988,18 @@ test('the real runner and a test file that holds no test: the list stays whole a
   put('claude/scripts/remote/skipped-files.mjs', fs.readFileSync(path.join(top, 'scripts/remote/skipped-files.mjs'), 'utf8'));
   put('claude/hooks/tests/empty.test.mjs', '// this file holds only a comment\n');
   put('claude/hooks/tests/one.test.mjs', "import test from 'node:test';\ntest('runs', () => {});\ntest('needs a tool', { skip: 'no tool' }, () => {});\n");
+  put('claude/hooks/tests/selfskip.test.mjs', "import test from 'node:test';\nif (!process.env.SANAD_NO_SUCH_TOOL) process.exit(0);\ntest('uses the tool', () => {});\n");
   const env = { ...process.env, NO_COLOR: '1' };
+  delete env.SANAD_NO_SUCH_TOOL;
   for (const key of Object.keys(env)) if (key === 'NODE_TEST_CONTEXT' || key === 'FORCE_COLOR') delete env[key];
   const run = (...files) => new Promise((resolve) => {
-    const child = spawn(process.execPath, ['--test', '--test-reporter=spec', '--test-reporter-destination=stdout', '--test-reporter=../../scripts/remote/skipped-files.mjs', `--test-reporter-destination=${root}/skipped-hooks.txt`, ...files],
+    const second = files[0] === '--plain' ? (files.shift(), []) : ['--test-reporter=../../scripts/remote/skipped-files.mjs', `--test-reporter-destination=${root}/skipped-hooks.txt`];
+    const child = spawn(process.execPath, ['--test', '--test-reporter=spec', '--test-reporter-destination=stdout', ...second, ...files],
       { cwd: tests, env, windowsHide: true, timeout: 120000 });
     let log = '';
     child.stdout.setEncoding('utf8').on('data', (c) => { log += c; });
     child.stderr.setEncoding('utf8').on('data', (c) => { log += c; });
-    child.on('close', (status) => resolve({ status, log, report: fs.readFileSync(root + '/skipped-hooks.txt', 'utf8') }));
+    child.on('close', (status) => resolve({ status, log, report: second.length ? fs.readFileSync(root + '/skipped-hooks.txt', 'utf8') : '' }));
   });
   // A runner that sends no summary for each started file (an older Node) leaves even this one file's list not whole.
   const alone = await run('one.test.mjs');
@@ -984,7 +1007,21 @@ test('the real runner and a test file that holds no test: the list stays whole a
   if (lists.skippedFiles(alone.report) === null) return t.diagnostic(`node ${process.version} names no started file: the whole suite runs after the write`);
   const both = await run();
   assert.equal(both.status, 0, both.log);
-  assert.equal(both.report, 'S\tone.test.mjs\nEND\t1\n', both.log);
+  const names = ['empty.test.mjs', 'one.test.mjs', 'selfskip.test.mjs'];
+  assert.deepEqual(lists.skippedFiles(both.report)?.slice().sort(), names, both.log + both.report);
+  assert.match(both.report, /\nEND\t3\n$/, both.log + both.report);
+  assert.deepEqual(lists.runHere('hooks', both.log, both.report, names), { all: false, files: names }, both.log + both.report);
+  // The named files pass when they run alone, as the installer runs them after the write.
+  const again = await run('--plain', 'empty.test.mjs', 'selfskip.test.mjs');
+  assert.equal(again.status, 0, again.log);
+  assert.match(again.log, /^ℹ pass 2$/m, again.log);
+  assert.match(again.log, /^ℹ fail 0$/m, again.log);
+  // A file that ends before its skipped test is reported must not hide that test.
+  put('claude/hooks/tests/exitsync.test.mjs', "import test from 'node:test';\ntest('needs a tool', { skip: 'no tool' }, () => {});\nprocess.exit(0);\n");
+  const hidden = await run('exitsync.test.mjs', 'one.test.mjs');
+  assert.equal(hidden.status, 0, hidden.log);
+  const r = lists.runHere('hooks', hidden.log, hidden.report, ['exitsync.test.mjs', 'one.test.mjs']);
+  assert.ok(r.all || r.files.includes('exitsync.test.mjs'), 'a file that ends before its skipped test is reported is not lost: it runs here: ' + JSON.stringify(r) + hidden.log + hidden.report);
 });
 
 test('a suite alone on its PC: a fifth of the cores as slots here, all but two there', () => {

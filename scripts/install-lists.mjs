@@ -294,9 +294,9 @@ export function skippedFiles(report) {
 
 /**
  * The test files of one suite that run on this PC after the write, when the suite ran before it on the copied tree: the
- * listed ones, and every file with a test that run skipped (on the other PC a tool may be missing; a test that did not
- * run is not lost: its file runs here, as it did before). `all` when the files of the skipped tests are not known for
- * sure: the whole suite then runs here.
+ * listed ones, every file with a test that run skipped, and every file that reported no test (on the other PC a tool may
+ * be missing; a test that did not run is not lost: its file runs here, as it did before). `all` when the files of the
+ * skipped tests are not known for sure: the whole suite then runs here.
  * 2026-12-04 (review): the file comes from the runner (`report`), not from a search for the test's title: a title built
  * from two strings was found in another file, and the real test never ran.
  * `log`: the spec log of the run; `report`: its skipped-files report; `names`: the installed test files of the suite.
