@@ -579,56 +579,6 @@ describe('the copy the suites read', { concurrency: 2 }, () => {
     f.put(f.live, 'claude/skills/synced-by-hand/SKILL.md', 'a folder with a name that only looks like the app\'s\n');
     assert.deepEqual(await same(), named('claude/skills/synced-by-hand/SKILL.md'));
     fs.rmSync(f.live + '/claude/skills/synced-by-hand', { recursive: true });
-    // A release that names a file there is not staged: both suites then run here on the installed files.
-    fs.writeFileSync(f.root + '/app-list.txt', 'claude/skills/gate/reference/a.md\nclaude/skills/synced/app/manifest.json\n');
-    const refused = await f.script(['stage', f.cand, ...roots, f.root + '/app-list.txt', f.root + '/work-2']);
-    assert.deepEqual([refused.status, refused.stdout.trim()], [3, 'SUITES: run here — the release changes claude/skills/synced/app/manifest.json, a file the Claude app keeps itself, which no comparison covers']);
-    // 2026-12-05, short check: Windows writes `Synced/…` into `synced`, so the letters' case must not matter.
-    let turn = 0;
-    for (const rel of ['claude/skills/Synced/app/check.mjs', 'claude/skills/.TRASH/old/SKILL.md']) {
-      turn += 1;
-      f.put(f.cand, rel, 'text\n');
-      fs.writeFileSync(`${f.root}/case-list-${turn}.txt`, `claude/skills/gate/reference/a.md\n${rel}\n`);
-      const cased = await f.script(['stage', f.cand, ...roots, `${f.root}/case-list-${turn}.txt`, `${f.root}/work-case-${turn}`]);
-      assert.deepEqual([cased.status, cased.stdout.trim()], [3, `SUITES: run here — the release changes ${rel}, a file the Claude app keeps itself, which no comparison covers`], rel);
-      fs.rmSync(f.cand + '/claude/skills/Synced', { recursive: true, force: true });
-      fs.rmSync(f.cand + '/claude/skills/.TRASH', { recursive: true, force: true });
-    }
-    // 2026-12-05, second short check: the folder itself is compared, not its spelling.
-    const refuse = async (rel, why) => {
-      turn += 1;
-      f.put(f.cand, rel, 'text\n');
-      fs.writeFileSync(`${f.root}/case-list-${turn}.txt`, `claude/skills/gate/reference/a.md\n${rel}\n`);
-      const r = await f.script(['stage', f.cand, ...roots, `${f.root}/case-list-${turn}.txt`, `${f.root}/work-case-${turn}`]);
-      assert.deepEqual([r.status, r.stdout.trim()], [3, `SUITES: run here — the release changes ${rel}, a file the Claude app keeps itself, which no comparison covers`], why);
-    };
-    // A link in the live skills folder that points into the app's folder (a junction needs no rights on Windows).
-    fs.symlinkSync(f.live + '/claude/skills/synced', f.live + '/claude/skills/app-link', 'junction');
-    try {
-      await refuse('claude/skills/app-link/app/check.mjs', 'a link into the app folder');
-      await refuse('claude/skills/app-link/new-skill/deep/SKILL.md', 'a link into the app folder, folders not on the disk yet');
-      // The control: a file of an ordinary folder is still staged.
-      turn += 1;
-      f.put(f.cand, 'claude/skills/gate/reference/b.md', 'text\n');
-      fs.writeFileSync(`${f.root}/case-list-${turn}.txt`, 'claude/skills/gate/reference/b.md\n');
-      const control = await f.script(['stage', f.cand, ...roots, `${f.root}/case-list-${turn}.txt`, `${f.root}/work-case-${turn}`]);
-      assert.deepEqual([control.status, /^STAGED$/m.test(control.stdout)], [0, true], control.all);
-      // The short name the disk gives to the .trash folder (a disk that makes none prints the long name).
-      if (process.platform === 'win32') {
-        let short = '.trash';
-        try {
-          const folder = (f.live + '/claude/skills/.trash').split('/').join(String.fromCharCode(92));
-          short = execFileSync('cmd', ['/d', '/s', '/c', `"for %I in ("${folder}") do @echo %~nxsI"`], { encoding: 'utf8', windowsHide: true, windowsVerbatimArguments: true }).trim();
-        } catch { short = '.trash'; }
-        if (short && short.toLowerCase() !== '.trash') await refuse(`claude/skills/${short}/old/SKILL.md`, 'the short name of the .trash folder');
-        else t.diagnostic('this disk makes no short name for .trash: the short-name spelling is not run here');
-      }
-    } finally {
-      // The link only: rmSync does not follow it, so the files of the app's folder stay.
-      fs.rmSync(f.live + '/claude/skills/app-link', { force: true });
-      for (const rel of ['app-link', 'gate/reference/b.md']) fs.rmSync(f.cand + '/claude/skills/' + rel, { recursive: true, force: true });
-      if (process.platform === 'win32') for (const entry of fs.readdirSync(f.cand + '/claude/skills')) if (/~\d/.test(entry)) fs.rmSync(f.cand + '/claude/skills/' + entry, { recursive: true, force: true });
-    }
     // Review, 2026-12-04: a file on the changed list was left out of the comparison, so one edited while the suites ran
     // was installed and never seen. It is the first one here.
     for (const [rel, text] of [['claude/skills/gate/reference/a.md', 'new text, edited while the suites ran\n'], ['claude/skills/a b/S K.md', 'edited\n'], ['agents/skills/gate/SKILL.md', 'edited\n'], ['codex/agents/sanad-boss.toml', 'edited\n'], ['claude/hooks/new-hook.js', 'added\n']]) {
@@ -642,6 +592,57 @@ describe('the copy the suites read', { concurrency: 2 }, () => {
     assert.deepEqual(await same(), named('claude/CLAUDE.md'));
     fs.rmSync(work + '/staged.sums');
     assert.deepEqual(await same(), [3, `SUITES: run here — the list of the files the suites read is missing in ${work}`]);
+  });
+
+  // 2026-12-05, third short check: a refusal by spelling never ends (Synced, TRASH~1, a link); each file of the release is compared by itself, so no spelling matters.
+  it('same: every file of the release is compared where the install writes it, also in the app\'s own folders, behind a link and outside the folders the suites read', async (t) => {
+    const f = fixture(t);
+    f.put(f.live, 'claude/CLAUDE.md', 'rules\n');
+    f.put(f.live, 'claude/skills/a b/S K.md', 'a name with spaces\n');
+    f.put(f.live, 'agents/skills/gate/SKILL.md', 'the mirror\n');
+    f.put(f.live, 'claude/skills/synced/app/manifest.json', '{"round":1}\n');
+    f.put(f.live, 'claude/skills/.trash/old/SKILL.md', 'removed by the app\n');
+    for (const n of ['config.toml', 'auth.json', 'agents/sanad-boss.toml']) f.put(f.live, 'codex/' + n, n + '\n');
+    fs.mkdirSync(f.live + '/claude/skills/synced/team', { recursive: true });
+    const links = [[f.live + '/claude/skills/synced/team', f.live + '/claude/dev']];
+    for (const [target, link] of links) fs.symlinkSync(target, link, 'junction');
+    try {
+      const release = ['claude/skills/gate/reference/a.md', 'claude/skills/synced/app/check.mjs', 'claude/skills/.trash/old/kept.md', 'claude/dev/SKILL.md', 'claude/skills/a b/S K.md', 'agents/skills/gate/SKILL.md', 'codex/agents/sanad-boss.toml'];
+      const removed = 'claude/dev/old.md';
+      const staged = (rel) => `staged: ${rel}\n`;
+      for (const rel of release) f.put(f.cand, rel, staged(rel));
+      f.put(f.live, removed, 'to be removed\n');
+      const list = f.root + '/changed.txt', work = f.root + '/work';
+      fs.writeFileSync(list, [...release, removed].join('\n') + '\n');
+      const roots = [f.live + '/claude', f.live + '/agents/skills', f.live + '/codex'];
+      const made = await f.script(['stage', f.cand, ...roots, list, work]);
+      assert.equal(made.status, 0, made.all);
+      assert.match(made.stdout, /^STAGED$/m);
+      const same = async () => { const r = await f.script(['same', ...roots, work]); return [r.status, r.stdout.trim()]; };
+      // The install's write, by hand.
+      for (const rel of release) f.put(f.live, rel, staged(rel));
+      fs.rmSync(path.join(f.live, removed));
+      assert.deepEqual(await same(), [0, 'SAME']);
+      // A file of the release that changes while the suites run is named, wherever it lands.
+      for (const rel of release) {
+        f.put(f.live, rel, 'edited while the suites ran\n');
+        assert.deepEqual(await same(), [3, NOT_THE_SAME(rel)], rel);
+        f.put(f.live, rel, staged(rel));
+        assert.deepEqual(await same(), [0, 'SAME'], rel + ' is back');
+      }
+      // A removed file that is there again is named too.
+      f.put(f.live, removed, 'came back\n');
+      assert.deepEqual(await same(), [3, NOT_THE_SAME(removed)]);
+      fs.rmSync(path.join(f.live, removed));
+      assert.deepEqual(await same(), [0, 'SAME']);
+      fs.rmSync(work + '/release.sums');
+      const lost = await same();
+      assert.equal(lost[0], 3);
+      assert.ok(lost[1].startsWith('SUITES: run here — '), lost[1]);
+    } finally {
+      // The links only: without `recursive`, rmSync removes the link and leaves the folder it points to.
+      for (const [, link] of links.slice().reverse()) fs.rmSync(link, { force: true });
+    }
   });
 
   it('clean removes on the other PC only a folder this script made', async (t) => {

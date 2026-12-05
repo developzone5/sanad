@@ -20,10 +20,12 @@
 # removed files taken out (<changed list>: one path per line, as the installer names them). That is the tree this PC
 # will hold after the install. A test under it reads that tree, not a machine's own install (it sits three folders
 # under a claude/skills/sanad/SKILL.md). From ~/.codex only the files an install writes are copied: config.toml,
-# AGENTS.md and agents/*.toml.
+# AGENTS.md and agents/*.toml. It writes down what the suites read: staged.sums, each file of the tree, and
+# release.sums, each file of the release (its hash in the tree, or `gone` for a removed one).
 # `same` is asked after the install's write: are the files this PC now holds, byte for byte, the files the suites read?
-# A candidate file edited while they ran, or a live file another session changed meanwhile, means the verdict is not
-# about the installed files, and both suites run here on them.
+# Each file of the release is compared at the place the install wrote it, then the whole tree. A candidate file edited
+# while they ran, or a live file another session changed meanwhile, means the verdict is not about the installed files,
+# and both suites run here on them.
 # `send` checks the other PC (it answers, runs Windows, has Git for Windows and the same Node version as this PC),
 # copies the tree to a scratch folder there as one archive and unpacks it.
 # `run` runs one suite there under Git's own bash and brings back <work dir>/tests-<suite>.log, <suite>.exit and
@@ -42,10 +44,11 @@ set -uo pipefail
 
 ROOTS="CLAUDE.md agents hooks output-styles scripts skills"
 # Two folders under ~/.claude/skills are the Claude app's own: the skills it syncs on its own clock, and its bin of
-# removed ones. No release holds them. 2026-12-04: a sync round rewrote two files there while a trial's suites ran; the
-# comparison after the write would have sent both suites back to this PC for files no install writes. They stay in the
-# copy the suites read, the comparison leaves them out, and a release that names one of them runs both suites here.
-# A release's path is matched with no regard to case (short check, 2026-12-05: Windows writes Synced/… into synced).
+# removed ones. 2026-12-04: a sync round rewrote two files there while a trial's suites ran; the comparison after the
+# write would have sent both suites back to this PC for files no install writes. They stay in the copy the suites read,
+# and the comparison of the two trees leaves them out. A file of the release is compared by itself, at the place the
+# install writes it (release.sums), so no spelling of its path matters: another case, a short name such as TRASH~1, a
+# link, a folder the suites do not read (third short check, 2026-12-05: each spelling refused let one more through).
 APP_OWNED='^claude/skills/(synced|[.]trash)/'
 SSH=(ssh -o BatchMode=yes -o ConnectTimeout=12 -o ServerAliveInterval=30 -o ServerAliveCountMax=6)
 SCP=(scp -q -o BatchMode=yes -o ConnectTimeout=12 -o ServerAliveInterval=30 -o ServerAliveCountMax=6)
@@ -87,25 +90,13 @@ sums() {   # $1 = a .claude folder, $2 = a skills mirror, $3 = a .codex folder
   done
 }
 
-# Is a changed path one of the app's own files? Yes when its spelling says so, with no regard to case (the app's folder
-# may not be on this PC yet), or when the place this PC writes it to is the app's folder or lies inside it.
-# The folder is compared, not its spelling (second short check, 2026-12-05: a short name such as TRASH~1, another case
-# or a link reaches .trash or synced, so the disk says which folder it is: `-ef`, false when either one is missing).
-app_owned() {   # $1 = a changed path as the installer names it, $2 = the live .claude folder
-  printf '%s\n' "$1" | grep -qiE "$APP_OWNED" && return 0
-  case "$1" in claude/*) ;; *) return 1 ;; esac
-  local d="$2/${1#claude/}" own
-  while [ "${#d}" -gt "${#2}" ]; do   # the place itself, then each folder above it, up to the .claude folder
-    for own in synced .trash; do [ "$d" -ef "$2/skills/$own" ] && return 0; done
-    [ "${d%/*}" != "$d" ] || break
-    d="${d%/*}"
-  done
-  return 1
-}
+# The sha1 of one file's bytes, read from stdin so that no file name is in the output; fails when there is no file to
+# read or the tool gives no hash, so a failure never reads as "the same".
+hash_of() { local h; h="$(sha1sum < "$1" 2>/dev/null)" || return 1; h="${h%% *}"; [[ "$h" =~ ^[0-9a-f]{40}$ ]] || return 1; printf '%s' "$h"; }
 
 cmd_stage() {
   local cand="${1:?candidate}" c="${2:?live .claude}" a="${3:?live .agents/skills}" x="${4:?live .codex}" list="${5:?changed list}" work="${6:?work dir}"
-  local stage="$work/stage" r f
+  local stage="$work/stage" r f h
   rm -rf "$stage"; mkdir -p "$stage/claude" || here "the tree cannot be made in $work"
   for r in $ROOTS; do
     [ -e "$c/$r" ] || continue
@@ -121,13 +112,17 @@ cmd_stage() {
     { mkdir -p "$stage/codex/agents" && cp "$f" "$stage/codex/agents/"; } || here "the live Codex role files could not be copied"
   done
   # The same paths as the installer's own write: claude/…, agents/skills/…, and from codex the three kinds above.
+  # release.sums: each of them as the tree holds it, "<path><TAB><hash>", or "<path><TAB>gone" for a removed file.
+  : > "$work/release.sums" || here "the list of the release's files cannot be written in $work"
   while IFS= read -r f || [ -n "$f" ]; do
     f="${f%$'\r'}"
     case "$f" in claude/*|agents/skills/*|codex/config.toml|codex/AGENTS.md|codex/agents/*.toml) ;; *) continue ;; esac
     case "$f" in *..*) here "a changed path holds two dots: $f" ;; esac
-    if app_owned "$f" "$c"; then here "the release changes $f, a file the Claude app keeps itself, which no comparison covers"; fi
-    if [ -f "$cand/$f" ]; then { mkdir -p "$(dirname "$stage/$f")" && cp "$cand/$f" "$stage/$f"; } || here "the changed file $f could not be copied"
-    else rm -f "$stage/$f"; fi
+    if [ -f "$cand/$f" ]; then
+      { mkdir -p "$(dirname "$stage/$f")" && cp "$cand/$f" "$stage/$f"; } || here "the changed file $f could not be copied"
+      h="$(hash_of "$stage/$f")" || here "the changed file $f is not a file in the tree after its copy"
+    else rm -f "$stage/$f"; h=gone; fi
+    printf '%s\t%s\n' "$f" "$h" >> "$work/release.sums" || here "the list of the release's files cannot be written in $work"
   done < "$list"
   { [ -d "$stage/claude/hooks/tests" ] && [ -d "$stage/claude/skills/gate/tests" ] && [ -f "$stage/claude/scripts/install-lists.mjs" ] \
     && [ -f "$stage/claude/scripts/remote/skipped-files.mjs" ]; } || here "the tree has no hook tests, gate tests, lists file or skipped-files.mjs"
@@ -140,6 +135,23 @@ cmd_stage() {
 cmd_same() {
   local c="${1:?live .claude}" a="${2:?live .agents/skills}" x="${3:?live .codex}" work="${4:?work dir}"
   [ -s "$work/staged.sums" ] || here "the list of the files the suites read is missing in $work"
+  [ -f "$work/release.sums" ] || here "the list of the release's files is missing in $work"
+  # Each file of the release at the place the install wrote it (the places of live() in workflow-install.sh), wherever
+  # that is; then the two trees. Read from the file, not a pipe: `here` must end this script, not a subshell.
+  local line p h L now
+  while IFS= read -r line || [ -n "$line" ]; do
+    p="${line%$'\t'*}"; h="${line##*$'\t'}"
+    { [ "$p" != "$line" ] && { [ "$h" = gone ] || [[ "$h" =~ ^[0-9a-f]{40}$ ]]; }; } || here "the list of the release's files cannot be read in $work"
+    case "$p" in
+      claude/*) L="$c/${p#claude/}" ;;
+      agents/skills/*) L="$a/${p#agents/skills/}" ;;
+      codex/config.toml|codex/AGENTS.md|codex/agents/*.toml) L="$x/${p#codex/}" ;;
+      *) here "the list of the release's files names a path the install does not write: $p" ;;
+    esac
+    # What the place holds now, in the words of the list: `gone`, or its hash (a hash that cannot be made is neither).
+    if [ ! -e "$L" ]; then now=gone; else now="$(hash_of "$L")" || now=unread; fi
+    [ "$now" = "$h" ] || here "the installed files are not the files the suites read ($p differs): a file changed while they ran"
+  done < "$work/release.sums"
   { sums "$c" "$a" "$x" > "$work/live.sums" && [ -s "$work/live.sums" ]; } || here "the installed files could not be listed"
   { LC_ALL=C sort "$work/staged.sums" > "$work/staged.sorted" && LC_ALL=C sort "$work/live.sums" > "$work/live.sorted" \
     && [ -s "$work/staged.sorted" ] && [ -s "$work/live.sorted" ]; } || here "the two lists of files could not be compared"
@@ -327,6 +339,7 @@ cmd_clean() {
       *) echo "SUITES: $host did not answer, so a folder of this install may still be there: $rdir" ;;
     esac
   fi
+  # staged.sums and release.sums stay: `same` reads them after the install's write, and clean runs before it.
   rm -rf "$work/stage" "$work/stage.tgz" "$work/there.txt" "$work/again.count" "$work/live.sums" "$work/live.sorted" "$work/staged.sorted"
 }
 
