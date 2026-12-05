@@ -933,7 +933,13 @@ test('the list of skipped tests is whole only when every started file sent its s
   const whole = await written([...both, ...aTest('deep/shared.test.mjs', 'needs a tool', 'no tool'), ...aTest('feature.test.mjs', 'runs'), summary('feature.test.mjs', 1), ...aTest('deep/shared.test.mjs', 'own'), summary('deep/shared.test.mjs', 0), summary(null, 1)]);
   assert.equal(whole, 'S\tfeature.test.mjs\nEND\t1\n');
   assert.deepEqual(lists.skippedFiles(whole), ['feature.test.mjs']);
+  // 2026-12-05, real trial: a test file that holds only comments sends no summary; the runner reports the file itself as passed.
+  const fileLevel = (name, type = 'test:pass', extra = {}) => ({ type, data: { nesting: 0, file: at(name), name, ...extra } });
+  const emptyFile = (...events) => [started('empty.test.mjs'), started('feature.test.mjs'), ...aTest('feature.test.mjs', 'needs a tool', 'no tool'), summary('feature.test.mjs', 1), ...events, summary(null, 1)];
+  assert.equal(await written(emptyFile(fileLevel('empty.test.mjs'))), 'S\tfeature.test.mjs\nEND\t1\n', 'a file with no test is answered by its own pass');
   const notWhole = {
+    'a started file with no summary has a failed file-level event': emptyFile(fileLevel('empty.test.mjs', 'test:fail', { details: { error: new Error('the file failed') } })),
+    'a started file with no summary has a skipped file-level event': emptyFile(fileLevel('empty.test.mjs', 'test:pass', { skip: true })),
     'a started file sent no summary': [...both, ...aTest('deep/shared.test.mjs', 'needs a tool', 'no tool'), summary('deep/shared.test.mjs', 0), summary(null, 1)],
     'the runner names no started file': [...aTest('feature.test.mjs', 'needs a tool', true), summary('feature.test.mjs', 1), summary(null, 1)],
     'a skip has no file summary after it': [started('feature.test.mjs'), summary('feature.test.mjs', 0), ...aTest('feature.test.mjs', 'late', true), summary(null, 1)],
@@ -951,6 +957,34 @@ test('the list of skipped tests is whole only when every started file sent its s
   assert.equal(await written([started('feature.test.mjs'), ...aTest('feature.test.mjs', 'runs'), summary('feature.test.mjs', 0), summary(null, 0)]), 'END\t0\n');
   // 2026-12-05, short check: when both spellings send their summaries, the file keeps its own spelling.
   assert.equal(await written([started('Feature.test.mjs'), started('feature.test.mjs'), ...aTest('Feature.test.mjs', 'needs a tool', 'no tool'), summary('Feature.test.mjs', 1), ...aTest('feature.test.mjs', 'runs'), summary('feature.test.mjs', 0), summary(null, 1)]), 'S\tFeature.test.mjs\nEND\t1\n');
+});
+
+// 2026-12-05, real trial: a test file that holds only comments sends no summary; the runner reports the file itself as passed.
+test('the real runner and a test file that holds no test: the list stays whole and names only the file of the skipped test', async (t) => {
+  const root = slash(fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'sanad-skipped-'))));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+  const tests = root + '/claude/hooks/tests';
+  const put = (rel, content) => { fs.mkdirSync(path.dirname(`${root}/${rel}`), { recursive: true }); fs.writeFileSync(`${root}/${rel}`, content); };
+  put('claude/scripts/remote/skipped-files.mjs', fs.readFileSync(path.join(top, 'scripts/remote/skipped-files.mjs'), 'utf8'));
+  put('claude/hooks/tests/empty.test.mjs', '// this file holds only a comment\n');
+  put('claude/hooks/tests/one.test.mjs', "import test from 'node:test';\ntest('runs', () => {});\ntest('needs a tool', { skip: 'no tool' }, () => {});\n");
+  const env = { ...process.env, NO_COLOR: '1' };
+  for (const key of Object.keys(env)) if (key === 'NODE_TEST_CONTEXT' || key === 'FORCE_COLOR') delete env[key];
+  const run = (...files) => new Promise((resolve) => {
+    const child = spawn(process.execPath, ['--test', '--test-reporter=spec', '--test-reporter-destination=stdout', '--test-reporter=../../scripts/remote/skipped-files.mjs', `--test-reporter-destination=${root}/skipped-hooks.txt`, ...files],
+      { cwd: tests, env, windowsHide: true, timeout: 120000 });
+    let log = '';
+    child.stdout.setEncoding('utf8').on('data', (c) => { log += c; });
+    child.stderr.setEncoding('utf8').on('data', (c) => { log += c; });
+    child.on('close', (status) => resolve({ status, log, report: fs.readFileSync(root + '/skipped-hooks.txt', 'utf8') }));
+  });
+  // A runner that sends no summary for each started file (an older Node) leaves even this one file's list not whole.
+  const alone = await run('one.test.mjs');
+  assert.equal(alone.status, 0, alone.log);
+  if (lists.skippedFiles(alone.report) === null) return t.diagnostic(`node ${process.version} names no started file: the whole suite runs after the write`);
+  const both = await run();
+  assert.equal(both.status, 0, both.log);
+  assert.equal(both.report, 'S\tone.test.mjs\nEND\t1\n', both.log);
 });
 
 test('a suite alone on its PC: a fifth of the cores as slots here, all but two there', () => {
