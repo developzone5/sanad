@@ -219,6 +219,8 @@ bash ~/.claude/scripts/workflow-install.sh <candidate> <base> <release-name>
 
 It checks for drift, backs up every replaced file, installs, runs both test suites and appends one line to `backups/RELEASES.md`.
 
+A second PC is an option, never a need. With one set (`git config --global sanad.remoteHost <ssh name>`, a Windows PC with Git for Windows and the same Node version), both suites run before the install, on a copy of the files this PC will hold after it: the gate suite on the other PC, the hook suite here with few test slots, so this PC stays usable. A failing test then stops the install with nothing changed. After the install only the test files that need this PC run here. With no other PC, or no answer from it, one `SUITES: run here — <why>` line says so and both suites run here, as before; `SANAD_SUITES=here` asks for that. Two more settings are optional: `sanad.suitesNode <path of node.exe there>` when the other PC's own Node is another version (the node.exe of a whole Node install, with npm beside it), and `sanad.suitesDir <folder there>` for the copy (for example a folder the virus scanner leaves out).
+
 ## FAQ
 
 **Does it call other models or need API keys?**
