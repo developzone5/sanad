@@ -20,6 +20,13 @@
 #    No other PC, or no answer from it: one `SUITES: run here — <why>` line, and both suites run here as above.
 # One install at a time: the lock is the folder ~/.claude/backups/.install.lock.
 set -euo pipefail
+# This script keeps its shell options to itself, turns pattern expansion on, and turns off an inherited "fail when a
+# pattern matches nothing" (failglob), which would end it at a loop that finds no file. A shell that got SHELLOPTS or
+# BASHOPTS from its environment keeps them exported, and so hands every option of this script (errexit, nounset, no
+# pattern expansion) to each bash it starts. Fifth short check, 2026-12-05: started with pattern expansion off, an
+# install found no TypeScript, its copy held no Codex role file, the copy of the suites' logs ("$SW"/tests-*.log)
+# failed, and the backup folder stayed.
+set +f; shopt -u failglob; export -n SHELLOPTS BASHOPTS
 
 # A candidate may contain this very script. Bash reads a script as it runs, so
 # overwriting it mid-install corrupts the run: always execute from a scratch copy.
