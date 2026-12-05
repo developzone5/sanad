@@ -114,7 +114,9 @@ function fixture(t, { proofMarker = true } = {}) {
   const script = path.join(root, 'install.sh');
   fs.writeFileSync(script, source.replace(rootLine, `C=${quote(path.join(live, 'claude'))}; A=${quote(path.join(live, 'agents/skills'))}; X=${quote(path.join(live, 'codex'))}`));
   fs.writeFileSync(path.join(root, 'empty.gitconfig'), '');
-  const env = { ...process.env, SANAD_E2E_RUN: `${slash(root)}|.|node -v`, SANAD_REPLAY: '', GIT_CONFIG_GLOBAL: path.join(root, 'empty.gitconfig'), GIT_CONFIG_NOSYSTEM: '1',
+  fs.writeFileSync(path.join(root, 'review-report.md'), 'The other engine read this release.\n');
+  // 2026-12-05: these files test the whole install; the fast path has its own file
+  const env = { ...process.env, SANAD_INSTALL: 'whole', SANAD_REVIEW: path.join(root, 'review-report.md'), SANAD_E2E_RUN: `${slash(root)}|.|node -v`, SANAD_REPLAY: '', GIT_CONFIG_GLOBAL: path.join(root, 'empty.gitconfig'), GIT_CONFIG_NOSYSTEM: '1',
     SANAD_STATE_DIR: path.join(root, 'state'), WORKFLOW_TYPESCRIPT_RUNNER: 'fixture', HOME: path.join(root, 'home'), USERPROFILE: path.join(root, 'home') };
   delete env.NODE_TEST_CONTEXT;
   const run = (name, extra = {}) => new Promise((resolve) => {
