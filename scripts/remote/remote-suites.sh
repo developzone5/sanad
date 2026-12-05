@@ -45,6 +45,7 @@ ROOTS="CLAUDE.md agents hooks output-styles scripts skills"
 # removed ones. No release holds them. 2026-12-04: a sync round rewrote two files there while a trial's suites ran; the
 # comparison after the write would have sent both suites back to this PC for files no install writes. They stay in the
 # copy the suites read, the comparison leaves them out, and a release that names one of them runs both suites here.
+# A release's path is matched with no regard to case (short check, 2026-12-05: Windows writes Synced/… into synced).
 APP_OWNED='^claude/skills/(synced|[.]trash)/'
 SSH=(ssh -o BatchMode=yes -o ConnectTimeout=12 -o ServerAliveInterval=30 -o ServerAliveCountMax=6)
 SCP=(scp -q -o BatchMode=yes -o ConnectTimeout=12 -o ServerAliveInterval=30 -o ServerAliveCountMax=6)
@@ -108,7 +109,7 @@ cmd_stage() {
     f="${f%$'\r'}"
     case "$f" in claude/*|agents/skills/*|codex/config.toml|codex/AGENTS.md|codex/agents/*.toml) ;; *) continue ;; esac
     case "$f" in *..*) here "a changed path holds two dots: $f" ;; esac
-    if printf '%s\n' "$f" | grep -qE "$APP_OWNED"; then here "the release changes $f, a file the Claude app keeps itself, which no comparison covers"; fi
+    if printf '%s\n' "$f" | grep -qiE "$APP_OWNED"; then here "the release changes $f, a file the Claude app keeps itself, which no comparison covers"; fi
     if [ -f "$cand/$f" ]; then { mkdir -p "$(dirname "$stage/$f")" && cp "$cand/$f" "$stage/$f"; } || here "the changed file $f could not be copied"
     else rm -f "$stage/$f"; fi
   done < "$list"

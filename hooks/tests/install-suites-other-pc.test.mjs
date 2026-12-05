@@ -583,6 +583,17 @@ describe('the copy the suites read', { concurrency: 2 }, () => {
     fs.writeFileSync(f.root + '/app-list.txt', 'claude/skills/gate/reference/a.md\nclaude/skills/synced/app/manifest.json\n');
     const refused = await f.script(['stage', f.cand, ...roots, f.root + '/app-list.txt', f.root + '/work-2']);
     assert.deepEqual([refused.status, refused.stdout.trim()], [3, 'SUITES: run here — the release changes claude/skills/synced/app/manifest.json, a file the Claude app keeps itself, which no comparison covers']);
+    // 2026-12-05, short check: Windows writes `Synced/…` into `synced`, so the letters' case must not matter.
+    let turn = 0;
+    for (const rel of ['claude/skills/Synced/app/check.mjs', 'claude/skills/.TRASH/old/SKILL.md']) {
+      turn += 1;
+      f.put(f.cand, rel, 'text\n');
+      fs.writeFileSync(`${f.root}/case-list-${turn}.txt`, `claude/skills/gate/reference/a.md\n${rel}\n`);
+      const cased = await f.script(['stage', f.cand, ...roots, `${f.root}/case-list-${turn}.txt`, `${f.root}/work-case-${turn}`]);
+      assert.deepEqual([cased.status, cased.stdout.trim()], [3, `SUITES: run here — the release changes ${rel}, a file the Claude app keeps itself, which no comparison covers`], rel);
+      fs.rmSync(f.cand + '/claude/skills/Synced', { recursive: true, force: true });
+      fs.rmSync(f.cand + '/claude/skills/.TRASH', { recursive: true, force: true });
+    }
     // Review, 2026-12-04: a file on the changed list was left out of the comparison, so one edited while the suites ran
     // was installed and never seen. It is the first one here.
     for (const [rel, text] of [['claude/skills/gate/reference/a.md', 'new text, edited while the suites ran\n'], ['claude/skills/a b/S K.md', 'edited\n'], ['agents/skills/gate/SKILL.md', 'edited\n'], ['codex/agents/sanad-boss.toml', 'edited\n'], ['claude/hooks/new-hook.js', 'added\n']]) {
@@ -747,6 +758,9 @@ test('the list of skipped tests is whole only when every started file sent its s
     'a skip has no file summary after it': [started('feature.test.mjs'), summary('feature.test.mjs', 0), ...aTest('feature.test.mjs', 'late', true), summary(null, 1)],
     'no file summary at all': [...both, ...aTest('feature.test.mjs', 'needs a tool', true), summary(null, 1)],
     'the run was cut short': [started('feature.test.mjs'), ...aTest('feature.test.mjs', 'needs a tool', true), summary('feature.test.mjs', 1)],
+    // 2026-12-05, short check: a folder that tells two spellings apart holds two started files.
+    'two started files differ only in the case of a letter, and the one with the skipped test sent no summary': [started('Feature.test.mjs'), started('feature.test.mjs'), ...aTest('Feature.test.mjs', 'needs a tool', 'no tool'), ...aTest('feature.test.mjs', 'runs'), summary('feature.test.mjs', 0), summary(null, 1)],
+    'two started files differ only in the case of a letter, and the other one sent no summary': [started('Feature.test.mjs'), started('feature.test.mjs'), ...aTest('feature.test.mjs', 'needs a tool', 'no tool'), ...aTest('Feature.test.mjs', 'runs'), summary('Feature.test.mjs', 0), summary(null, 1)],
   };
   for (const [why, events] of Object.entries(notWhole)) {
     const out = await written(events);
@@ -754,6 +768,8 @@ test('the list of skipped tests is whole only when every started file sent its s
     assert.equal(lists.runHere('gate', skipping('needs a tool'), out, ['feature.test.mjs', 'deep/shared.test.mjs']).all, true, why);
   }
   assert.equal(await written([started('feature.test.mjs'), ...aTest('feature.test.mjs', 'runs'), summary('feature.test.mjs', 0), summary(null, 0)]), 'END\t0\n');
+  // 2026-12-05, short check: when both spellings send their summaries, the file keeps its own spelling.
+  assert.equal(await written([started('Feature.test.mjs'), started('feature.test.mjs'), ...aTest('Feature.test.mjs', 'needs a tool', 'no tool'), summary('Feature.test.mjs', 1), ...aTest('feature.test.mjs', 'runs'), summary('feature.test.mjs', 0), summary(null, 1)]), 'S\tFeature.test.mjs\nEND\t1\n');
 });
 
 test('a suite alone on its PC: a fifth of the cores as slots here, all but two there', () => {

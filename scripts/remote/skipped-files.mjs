@@ -18,18 +18,21 @@
 // its skip to the summary of the next file). So the started files are counted too. When one of them has no summary, when
 // the runner names no started file, or when a skip has no summary after it, one line with no file name is written: the
 // list is then not whole, and the reader runs the whole suite.
+// A file is known by its path exactly as the runner spells it, case kept (short check, 2026-12-05: lower-cased, the
+// Feature.test.mjs and feature.test.mjs of a disk that tells them apart were one file, and the summary of one closed the
+// skip of the other). Two spellings are two started files, so a file with no summary leaves the list not whole.
 import path from 'node:path';
 
 export default async function* skippedFiles(source) {
   let lines = 0;   // the S lines written so far
   let open = 0;    // skipped tests and groups seen since the last file's summary
   const started = new Set(), summed = new Set();
-  const same = (file) => path.resolve(String(file)).toLowerCase();
+  const key = (file) => path.resolve(String(file));
   for await (const event of source) {
     const data = event.data || {};
     if (event.type === 'test:enqueue') {
       // A started file is a test of its own at the top: its name is its path from the tests folder.
-      if (data.nesting === 0 && data.file && data.name && same(data.name) === same(data.file)) started.add(same(data.file));
+      if (data.nesting === 0 && data.file && data.name && key(data.name) === key(data.file)) started.add(key(data.file));
       continue;
     }
     if (event.type === 'test:pass' || event.type === 'test:fail') {
@@ -43,7 +46,7 @@ export default async function* skippedFiles(source) {
       const file = path.relative(process.cwd(), data.file).split(path.sep).join('/');
       for (let i = 0; i < n; i++) yield `S\t${file}\n`;
       lines += n; open = 0;
-      summed.add(same(data.file));
+      summed.add(key(data.file));
       continue;
     }
     // The summary of the whole run.
