@@ -93,6 +93,12 @@ sums() {   # $1 = a .claude folder, $2 = a skills mirror, $3 = a .codex folder
 # The sha1 of one file's bytes, read from stdin so that no file name is in the output; fails when there is no file to
 # read or the tool gives no hash, so a failure never reads as "the same".
 hash_of() { local h; h="$(sha1sum < "$1" 2>/dev/null)" || return 1; h="${h%% *}"; [[ "$h" =~ ^[0-9a-f]{40}$ ]] || return 1; printf '%s' "$h"; }
+# The lines of a list file, into `rows`, all read before one is used; fails when the file cannot be opened or read, and
+# an empty file is no lines (fourth short check, 2026-12-05: a `while … done < file` whose file could not be opened
+# skipped its loop in silence, and `same` could say SAME). The text is split at its newlines in the shell itself, with
+# no pattern expanded: bash 3.2 has no mapfile, and a here-string is one more redirection that could fail in silence.
+# A blank line is no line; neither list says anything on one. This script never turns pattern expansion off elsewhere.
+lines_of() { local t; t="$(cat -- "$1" 2>/dev/null)" || return 1; local IFS=$'\n'; set -f; rows=($t); set +f; }
 
 cmd_stage() {
   local cand="${1:?candidate}" c="${2:?live .claude}" a="${3:?live .agents/skills}" x="${4:?live .codex}" list="${5:?changed list}" work="${6:?work dir}"
@@ -112,18 +118,24 @@ cmd_stage() {
     { mkdir -p "$stage/codex/agents" && cp "$f" "$stage/codex/agents/"; } || here "the live Codex role files could not be copied"
   done
   # The same paths as the installer's own write: claude/…, agents/skills/…, and from codex the three kinds above.
-  # release.sums: each of them as the tree holds it, "<path><TAB><hash>", or "<path><TAB>gone" for a removed file.
-  : > "$work/release.sums" || here "the list of the release's files cannot be written in $work"
-  while IFS= read -r f || [ -n "$f" ]; do
+  local rows=() kept=()
+  lines_of "$list" || here "the list of the changed files cannot be read: $list"
+  for f in ${rows[@]+"${rows[@]}"}; do
     f="${f%$'\r'}"
     case "$f" in claude/*|agents/skills/*|codex/config.toml|codex/AGENTS.md|codex/agents/*.toml) ;; *) continue ;; esac
     case "$f" in *..*) here "a changed path holds two dots: $f" ;; esac
-    if [ -f "$cand/$f" ]; then
-      { mkdir -p "$(dirname "$stage/$f")" && cp "$cand/$f" "$stage/$f"; } || here "the changed file $f could not be copied"
-      h="$(hash_of "$stage/$f")" || here "the changed file $f is not a file in the tree after its copy"
-    else rm -f "$stage/$f"; h=gone; fi
+    if [ -f "$cand/$f" ]; then { mkdir -p "$(dirname "$stage/$f")" && cp "$cand/$f" "$stage/$f"; } || here "the changed file $f could not be copied"
+    else rm -f "$stage/$f"; fi
+    kept+=("$f")
+  done
+  # release.sums: each of those paths as the tree holds it after all the writes above, "<path><TAB><hash>", or
+  # "<path><TAB>gone" when nothing is there (fourth short check, 2026-12-05: two paths of one release can reach one file
+  # of the tree, and the suites read the last bytes written to it, not the bytes of an earlier copy).
+  : > "$work/release.sums" || here "the list of the release's files cannot be written in $work"
+  for f in ${kept[@]+"${kept[@]}"}; do
+    if [ ! -e "$stage/$f" ]; then h=gone; else h="$(hash_of "$stage/$f")" || here "the tree holds a folder or an unreadable file at $f, a path of the release"; fi
     printf '%s\t%s\n' "$f" "$h" >> "$work/release.sums" || here "the list of the release's files cannot be written in $work"
-  done < "$list"
+  done
   { [ -d "$stage/claude/hooks/tests" ] && [ -d "$stage/claude/skills/gate/tests" ] && [ -f "$stage/claude/scripts/install-lists.mjs" ] \
     && [ -f "$stage/claude/scripts/remote/skipped-files.mjs" ]; } || here "the tree has no hook tests, gate tests, lists file or skipped-files.mjs"
   # What the suites read, file by file, written before any test can add a file to the tree: `same` compares this PC with it.
@@ -137,9 +149,10 @@ cmd_same() {
   [ -s "$work/staged.sums" ] || here "the list of the files the suites read is missing in $work"
   [ -f "$work/release.sums" ] || here "the list of the release's files is missing in $work"
   # Each file of the release at the place the install wrote it (the places of live() in workflow-install.sh), wherever
-  # that is; then the two trees. Read from the file, not a pipe: `here` must end this script, not a subshell.
-  local line p h L now
-  while IFS= read -r line || [ -n "$line" ]; do
+  # that is; then the two trees. The whole list is read first: a list that cannot be read is no answer, never SAME.
+  local rows=() line p h L now
+  lines_of "$work/release.sums" || here "the list of the release's files cannot be read in $work"
+  for line in ${rows[@]+"${rows[@]}"}; do
     p="${line%$'\t'*}"; h="${line##*$'\t'}"
     { [ "$p" != "$line" ] && { [ "$h" = gone ] || [[ "$h" =~ ^[0-9a-f]{40}$ ]]; }; } || here "the list of the release's files cannot be read in $work"
     case "$p" in
@@ -151,7 +164,7 @@ cmd_same() {
     # What the place holds now, in the words of the list: `gone`, or its hash (a hash that cannot be made is neither).
     if [ ! -e "$L" ]; then now=gone; else now="$(hash_of "$L")" || now=unread; fi
     [ "$now" = "$h" ] || here "the installed files are not the files the suites read ($p differs): a file changed while they ran"
-  done < "$work/release.sums"
+  done
   { sums "$c" "$a" "$x" > "$work/live.sums" && [ -s "$work/live.sums" ]; } || here "the installed files could not be listed"
   { LC_ALL=C sort "$work/staged.sums" > "$work/staged.sorted" && LC_ALL=C sort "$work/live.sums" > "$work/live.sorted" \
     && [ -s "$work/staged.sorted" ] && [ -s "$work/live.sorted" ]; } || here "the two lists of files could not be compared"

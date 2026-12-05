@@ -645,6 +645,81 @@ describe('the copy the suites read', { concurrency: 2 }, () => {
     }
   });
 
+  // 2026-12-05, fourth short check: the copy keeps only the second of two paths that reach one file, so the first file's bytes were never read by the suites.
+  it('same: two paths of one release that reach one file of the copy: the bytes the suites did not read are named', async (t) => {
+    const f = fixture(t);
+    const none = () => t.diagnostic('this disk makes no short names: two paths cannot reach one file of the copy here');
+    fs.mkdirSync(f.root + '/probe/Probe Folder Sn', { recursive: true });
+    if (!fs.existsSync(f.root + '/probe/PROBEF~1')) return none();
+    // The folder with the literal short name is made first, so the long one gets another short name in the candidate.
+    f.put(f.cand, 'claude/dev/TEAMFI~1/x.md', 'second bytes\n');
+    f.put(f.cand, 'claude/dev/Team Files/x.md', 'first bytes\n');
+    const read = (file) => fs.readFileSync(file, 'utf8');
+    if (read(f.cand + '/claude/dev/TEAMFI~1/x.md') !== 'second bytes\n' || read(f.cand + '/claude/dev/Team Files/x.md') !== 'first bytes\n') return none();
+    const list = f.root + '/changed.txt', work = f.root + '/work';
+    fs.writeFileSync(list, 'claude/skills/gate/reference/a.md\nclaude/dev/Team Files/x.md\nclaude/dev/TEAMFI~1/x.md\n');
+    const roots = [f.live + '/claude', f.live + '/agents/skills', f.live + '/codex'];
+    const made = await f.script(['stage', f.cand, ...roots, list, work]);
+    assert.equal(made.status, 0, made.all);
+    assert.match(made.stdout, /^STAGED$/m);
+    // In the copy the folder `Team Files` is made first and takes the short name TEAMFI~1: the second write lands in the same file.
+    if (read(work + '/stage/claude/dev/Team Files/x.md') !== 'second bytes\n') return none();
+    // The install's write, with both files apart on this PC.
+    f.put(f.live, 'claude/dev/TEAMFI~1/x.md', 'second bytes\n');
+    f.put(f.live, 'claude/dev/Team Files/x.md', 'first bytes\n');
+    f.put(f.live, 'claude/skills/gate/reference/a.md', 'new text\n');
+    assert.deepEqual([read(f.live + '/claude/dev/TEAMFI~1/x.md'), read(f.live + '/claude/dev/Team Files/x.md')], ['second bytes\n', 'first bytes\n']);
+    const after = await f.script(['same', ...roots, work]);
+    assert.deepEqual([after.status, after.stdout.trim()], [3, NOT_THE_SAME('claude/dev/Team Files/x.md')]);
+  });
+
+  // 2026-12-05, fourth short check: a list of the release's files that cannot be opened is a reason to run here, never SAME.
+  it('same: a list of the release\'s files that cannot be opened is one line, never SAME', async (t) => {
+    const f = fixture(t);
+    const list = f.root + '/changed.txt', work = f.root + '/work';
+    fs.writeFileSync(list, 'claude/skills/gate/reference/a.md\n');
+    const roots = [f.live + '/claude', f.live + '/agents/skills', f.live + '/codex'];
+    const made = await f.script(['stage', f.cand, ...roots, list, work]);
+    assert.equal(made.status, 0, made.all);
+    f.put(f.live, 'claude/skills/gate/reference/a.md', 'new text\n');
+    const same = async () => { const r = await f.script(['same', ...roots, work]); return [r.status, r.stdout.trim()]; };
+    assert.deepEqual(await same(), [0, 'SAME']);
+    const file = work + '/release.sums';
+    const unreadable = (answer) => {
+      assert.equal(answer[0], 3);
+      assert.ok(answer[1].startsWith('SUITES: run here — '), answer[1]);
+      assert.notEqual(answer[1], 'SAME');
+    };
+    if (process.platform === 'win32') {
+      const holder = spawn('powershell', ['-NoProfile', '-Command', "$h=[IO.File]::Open($env:SANAD_HOLD,'Open','Read','None'); [Console]::Out.WriteLine('HELD'); [Console]::Out.Flush(); Start-Sleep 60"], { env: { ...process.env, SANAD_HOLD: path.normalize(file) }, windowsHide: true });
+      const gone = new Promise((resolve) => { holder.on('exit', resolve); holder.on('error', resolve); });
+      try {
+        const held = await new Promise((resolve) => {
+          let seen = '';
+          const timer = setTimeout(() => resolve(false), 20000);
+          holder.stdout.setEncoding('utf8').on('data', (c) => { seen += c; if (seen.includes('HELD')) { clearTimeout(timer); resolve(true); } });
+          holder.on('error', () => { clearTimeout(timer); resolve(false); });
+        });
+        if (!held) return t.diagnostic('the file could not be held open here: the case is not run');
+        unreadable(await same());
+      } finally {
+        holder.kill();
+        await gone;
+      }
+    } else {
+      if ((process.getuid && process.getuid() === 0)) return t.diagnostic('the file could not be made unreadable here: the case is not run');
+      fs.chmodSync(file, 0o000);
+      try {
+        let readable = true;
+        try { fs.accessSync(file, fs.constants.R_OK); } catch { readable = false; }
+        if (readable) return t.diagnostic('the file could not be made unreadable here: the case is not run');
+        unreadable(await same());
+      } finally {
+        fs.chmodSync(file, 0o644);
+      }
+    }
+  });
+
   it('clean removes on the other PC only a folder this script made', async (t) => {
     const f = fixture(t);
     const work = f.root + '/work';
