@@ -26,19 +26,16 @@ jobs:
 
       - name: Bundled Codex roles and canonical entrypoints
         shell: pwsh
-        run: node --test hooks/tests/skills.test.js hooks/tests/engines.test.mjs hooks/tests/grade-first-text.test.mjs skills/gate/tests/small-both-engines.test.mjs
+        run: node --test hooks/tests/skills.test.js hooks/tests/engines.test.mjs hooks/tests/grade-first-text.test.mjs skills/gate/tests/small-both-engines.test.mjs .github/scripts/run-suite.test.mjs
 
       - name: Hook suite (from the installed copy)
         shell: pwsh
         working-directory: ${{ github.workspace }}
         env:
           WORKFLOW_TYPESCRIPT_RUNNER: ${{ runner.temp }}/tsfixture/node_modules/typescript/bin/tsc
-        run: |
-          Set-Location (Join-Path $env:USERPROFILE '.claude\hooks\tests')
-          node --test
+        # A failure only in tests with a wall-clock limit runs their files again alone, as the installer does (run-suite.mjs).
+        run: node .github/scripts/run-suite.mjs hooks (Join-Path $env:USERPROFILE '.claude\hooks\tests') (Join-Path $env:USERPROFILE '.claude\scripts\install-lists.mjs')
 
       - name: Gate suite (from the installed copy)
         shell: pwsh
-        run: |
-          Set-Location (Join-Path $env:USERPROFILE '.claude\skills\gate\tests')
-          node --test
+        run: node .github/scripts/run-suite.mjs gate (Join-Path $env:USERPROFILE '.claude\skills\gate\tests') (Join-Path $env:USERPROFILE '.claude\scripts\install-lists.mjs')
