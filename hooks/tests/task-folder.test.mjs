@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import { taskName, taskFolder, taskOf, prepare, remove, stale } from '../../scripts/remote/task-folder.mjs';
 
@@ -53,18 +53,52 @@ test('the name: the branch, then 6 letters from the work folder; another folder 
   assert.equal(t.node, 'node');
 });
 
-test('prepare makes the folder beside the clone at the commit, links the packages when the lock file is the same, and names the tree', () => {
+test('prepare makes the folder beside the clone at the commit, installs its own packages even when the lock file is the same, and names the tree', () => {
   const { p, head } = project();
   const name = 'feat-a-abc123', folder = taskFolder(p, name);
   const { say, out } = lines();
   assert.equal(prepare({ project: p, folder, name, commit: head, owner: 'C:/work/a', machine: 'PC1' }, say), 0, out.join('\n'));
   assert.match(out[0], new RegExp(`^TASK-FOLDER: made ${folder} for C:/work/a$`));
-  assert.ok(out.includes("PACKAGES web: linked from the project's folder (the same lock file)"), out.join('\n'));
+  assert.ok(out.includes("PACKAGES web: installed in the task folder (its own copy: the project's packages are never shared)"), out.join('\n'));
   assert.equal(out.find((l) => l.startsWith('TREE ')), 'TREE ' + git(p, 'rev-parse', 'HEAD^{tree}'));
-  assert.equal(fs.readFileSync(path.join(folder, 'web', 'node_modules', 'INSTALLED'), 'utf8'), "the project's packages\n", 'the link reaches the project\'s packages');
-  assert.ok(fs.lstatSync(path.join(folder, 'web', 'node_modules')).isSymbolicLink(), 'a link, not a copy');
-  assert.equal(git(folder, 'status', '--porcelain'), '', 'the link is ignored by git: the folder is clean');
+  assert.equal(fs.lstatSync(path.join(folder, 'web', 'node_modules')).isSymbolicLink(), false, 'its own folder, not a link');
+  assert.equal(fs.existsSync(path.join(folder, 'web', 'node_modules', 'INSTALLED')), false, 'nothing of the project\'s packages is in it');
+  assert.equal(git(folder, 'status', '--porcelain'), '', 'the packages are ignored by git: the folder is clean');
   assert.equal(git(p, 'rev-parse', 'HEAD'), head, 'the clone itself is not moved');
+});
+
+// 2026-12-06 (owner): "a build in a task folder can never delete or change the packages of the main project folder on the
+// other PC". Until then a lock file equal to the project's was linked to the project's node_modules.
+test('a build in the task folder that runs npm ci, deletes in node_modules or writes a cache there never changes the project\'s packages', () => {
+  const { p, head } = project();
+  const name = 'build-abc123', folder = taskFolder(p, name);
+  const { say, out } = lines();
+  assert.equal(prepare({ project: p, folder, name, commit: head, owner: 'C:/work/build', machine: 'PC1' }, say), 0, out.join('\n'));
+  const mods = path.join(folder, 'web', 'node_modules');
+  // What builds do: write a cache (vite), delete an entry, reinstall.
+  fs.mkdirSync(path.join(mods, '.vite'), { recursive: true });
+  fs.writeFileSync(path.join(mods, '.vite', 'deps.json'), '{}\n');
+  fs.rmSync(path.join(mods, 'INSTALLED'), { force: true });
+  const cli = path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+  const ci = spawnSync(process.execPath, [cli, 'ci', '--prefer-offline', '--no-audit', '--no-fund', '--loglevel=error'], { cwd: path.join(folder, 'web'), encoding: 'utf8', windowsHide: true, timeout: 300000 });
+  assert.equal(ci.status, 0, ci.stderr || ci.stdout);
+  const shared = path.join(p, 'web', 'node_modules');
+  assert.deepEqual(fs.readdirSync(shared), ['INSTALLED'], 'the project\'s node_modules holds what it held, and nothing more');
+  assert.equal(fs.readFileSync(path.join(shared, 'INSTALLED'), 'utf8'), "the project's packages\n");
+});
+
+test('a link to the project\'s packages that an earlier version made is removed, never followed, at the next prepare', () => {
+  const { p, head } = project();
+  const name = 'old-abc123', folder = taskFolder(p, name);
+  assert.equal(prepare({ project: p, folder, name, commit: head, owner: 'C:/work/old', machine: 'PC1' }, () => {}), 0);
+  const mods = path.join(folder, 'web', 'node_modules');
+  fs.rmSync(mods, { recursive: true, force: true });
+  fs.symlinkSync(path.join(p, 'web', 'node_modules'), mods, 'junction');
+  const { say, out } = lines();
+  assert.equal(prepare({ project: p, folder, name, commit: head, owner: 'C:/work/old', machine: 'PC1' }, say), 0, out.join('\n'));
+  assert.equal(fs.lstatSync(mods).isSymbolicLink(), false);
+  assert.ok(out.some((l) => l.startsWith('PACKAGES web: installed in the task folder')), out.join('\n'));
+  assert.equal(fs.readFileSync(path.join(p, 'web', 'node_modules', 'INSTALLED'), 'utf8'), "the project's packages\n");
 });
 
 test('prepare again: the folder is cleaned and moved to the new commit; a changed lock file is installed there, once; the other folders are named', () => {
@@ -89,7 +123,7 @@ test('prepare again: the folder is cleaned and moved to the new commit; a change
   assert.equal(git(folder, 'rev-parse', 'HEAD'), next);
   assert.equal(fs.existsSync(path.join(folder, 'web', 'Leftover.js')), false, 'a file an earlier run left is gone');
   assert.equal(fs.readFileSync(path.join(folder, 'web', 'a.js'), 'utf8'), 'a\n', 'a changed file is put back');
-  assert.ok(out.includes('PACKAGES web: installed (its lock file differs from the project\'s folder)'), out.join('\n'));
+  assert.ok(out.includes("PACKAGES web: installed in the task folder (its own copy: the project's packages are never shared)"), out.join('\n'));
   assert.equal(fs.lstatSync(path.join(folder, 'web', 'node_modules')).isSymbolicLink(), false, 'its own packages, not the link');
   assert.equal(fs.readFileSync(path.join(p, 'web', 'node_modules', 'INSTALLED'), 'utf8'), "the project's packages\n", 'the project\'s packages are untouched');
   assert.ok(out.includes(`TASK\tother-abc124\t${taskFolder(p, 'other-abc124')}\tC:/work/other\tPC1`), out.join('\n'));
@@ -112,10 +146,73 @@ test('a folder with that name that the tool did not make is never cleaned; a fol
   assert.match(wrong.out[0], /^FAILED: .* is not the task folder of mine-abc123$/);
 });
 
+// ---- the review of the own-packages fix (2026-12-06) ----
+
+// A project whose top holds a package-lock.json that npm ci refuses (its package.json names a package the lock file
+// does not): the install stops at the top, before the web folder's turn.
+function withTopLock(p) {
+  fs.writeFileSync(path.join(p, 'package.json'), '{"name":"top","version":"1.0.0","dependencies":{"left-pad":"1.3.0"}}\n');
+  fs.writeFileSync(path.join(p, 'package-lock.json'), JSON.stringify({ name: 'top', version: '1.0.0', lockfileVersion: 3, requires: true, packages: { '': { name: 'top', version: '1.0.0' } } }, null, 2) + '\n');
+  git(p, 'add', '-A'); git(p, 'commit', '-qm', 'top lock');
+  return git(p, 'rev-parse', 'HEAD');
+}
+
+test('every node_modules link is removed before any npm runs: an install at the top cannot reach the project\'s packages through a link below it', () => {
+  const { p, head } = project();
+  const name = 'top-abc123', folder = taskFolder(p, name);
+  assert.equal(prepare({ project: p, folder, name, commit: head, owner: 'C:/work/top', machine: 'PC1' }, () => {}), 0);
+  const mods = path.join(folder, 'web', 'node_modules');
+  fs.rmSync(mods, { recursive: true, force: true });
+  fs.symlinkSync(path.join(p, 'web', 'node_modules'), mods, 'junction');
+  const next = withTopLock(p);
+  const { say, out } = lines();
+  assert.equal(prepare({ project: p, folder, name, commit: next, owner: 'C:/work/top', machine: 'PC1' }, say), 1, out.join('\n'));
+  assert.match(out.join('\n'), /^FAILED: npm ci in \. of the task folder/m, 'the top is installed first, and fails');
+  assert.equal(fs.existsSync(mods) && fs.lstatSync(mods).isSymbolicLink(), false, 'the link below was gone before that install ran');
+  assert.equal(fs.readFileSync(path.join(p, 'web', 'node_modules', 'INSTALLED'), 'utf8'), "the project's packages\n");
+});
+
+test('a link in a folder with no lock file any more is removed too: a proof copies only real package folders', () => {
+  const { p, head } = project();
+  const name = 'nolock-abc123', folder = taskFolder(p, name);
+  assert.equal(prepare({ project: p, folder, name, commit: head, owner: 'C:/work/nolock', machine: 'PC1' }, () => {}), 0);
+  fs.mkdirSync(path.join(folder, 'old'));
+  fs.symlinkSync(path.join(p, 'web', 'node_modules'), path.join(folder, 'old', 'node_modules'), 'junction');
+  fs.symlinkSync(path.join(p, 'web', 'node_modules'), path.join(folder, 'node_modules'), 'junction');
+  assert.equal(prepare({ project: p, folder, name, commit: head, owner: 'C:/work/nolock', machine: 'PC1' }, () => {}), 0);
+  assert.equal(fs.existsSync(path.join(folder, 'old', 'node_modules')), false);
+  assert.equal(fs.existsSync(path.join(folder, 'node_modules')), false);
+  assert.equal(fs.readFileSync(path.join(p, 'web', 'node_modules', 'INSTALLED'), 'utf8'), "the project's packages\n");
+});
+
+test('a package.json changed without its lock file is installed again, and npm\'s refusal fails the sync: no pass on the packages of before', () => {
+  const { p, head } = project();
+  const name = 'manifest-abc123', folder = taskFolder(p, name);
+  assert.equal(prepare({ project: p, folder, name, commit: head, owner: 'C:/work/manifest', machine: 'PC1' }, () => {}), 0);
+  fs.writeFileSync(path.join(p, 'web', 'package.json'), '{"name":"web","version":"1.0.0","dependencies":{"left-pad":"1.3.0"}}\n');
+  git(p, 'commit', '-qam', 'a dependency, no lock change');
+  const { say, out } = lines();
+  assert.equal(prepare({ project: p, folder, name, commit: git(p, 'rev-parse', 'HEAD'), owner: 'C:/work/manifest', machine: 'PC1' }, say), 1, out.join('\n'));
+  assert.match(out.join('\n'), /^FAILED: npm ci in web of the task folder/m);
+  assert.ok(!out.some((l) => l.startsWith('TREE ')));
+});
+
+test('a sync waits longer than one package install there, so a slow first install ends with its own line', async () => {
+  const { INSTALL_LIMIT_MS } = await import('../../scripts/remote/task-folder.mjs');
+  const { SYNC_LIMIT_MS: proof } = await import('../../skills/gate/scripts/red-proof.mjs');
+  const { SYNC_LIMIT_MS: checks } = await import('../../skills/gate/scripts/pre-review.mjs');
+  assert.ok(INSTALL_LIMIT_MS > 0);
+  assert.ok(proof > INSTALL_LIMIT_MS, `red-proof waits ${proof} ms`);
+  assert.ok(checks > INSTALL_LIMIT_MS, `pre-review waits ${checks} ms`);
+});
+
 test('remove takes the folder away, its links first: the project\'s own packages stay; a name with no record is refused', () => {
   const { p, head } = project();
   const name = 'gone-abc123', folder = taskFolder(p, name);
   assert.equal(prepare({ project: p, folder, name, commit: head, owner: 'C:/work/gone', machine: 'PC1' }, () => {}), 0);
+  // A folder an earlier version made: its node_modules is a link to the project's packages.
+  fs.rmSync(path.join(folder, 'web', 'node_modules'), { recursive: true, force: true });
+  fs.symlinkSync(path.join(p, 'web', 'node_modules'), path.join(folder, 'web', 'node_modules'), 'junction');
   const { say, out } = lines();
   assert.equal(remove({ project: p, name }, say), 0, out.join('\n'));
   assert.deepEqual(out, [`REMOVED ${folder}`]);
@@ -144,7 +241,7 @@ test('npm workspaces: the packages are installed in the task folder, never linke
   const project = slash(p), name = 'ws-abc123', folder = taskFolder(project, name);
   const { say, out } = lines();
   assert.equal(prepare({ project, folder, name, commit: git(p, 'rev-parse', 'HEAD'), owner: 'C:/work/ws', machine: 'PC1' }, say), 0, out.join('\n'));
-  assert.ok(out.includes("PACKAGES web: installed (its workspace packages must be this folder's own)"), out.join('\n'));
+  assert.ok(out.includes("PACKAGES web: installed in the task folder (its own copy: the project's packages are never shared)"), out.join('\n'));
   assert.equal(fs.lstatSync(path.join(folder, 'web', 'node_modules')).isSymbolicLink(), false);
   assert.equal(fs.readFileSync(path.join(p, 'web', 'node_modules', 'INSTALLED'), 'utf8'), "the project's packages\n");
 });

@@ -6,8 +6,11 @@
 // The task's folder sits beside the project's folder, named after the task's branch:
 //   <project>-sanad-<branch>-<id>    (<id>: 6 letters from this work folder's path, so two folders never share one)
 // It is a git worktree of the project's clone there (shared objects: no second download). Packages: each package-lock.json
-// of the task's code that is the same as the project folder's own is linked to the project's node_modules; a different
-// one is installed in the task's folder (npm ci), once per lock file.
+// of the task's code is installed in the task's own folder (npm ci, from npm's cache when it can), once per lock file.
+// 2026-12-06 (owner: "a build in a task folder can never delete or change the packages of the main project folder on
+// the other PC"): until then a lock file equal to the project's was LINKED to the project's node_modules, so a build
+// that ran `npm ci`, or wrote a cache into node_modules, changed the project's own packages. Nothing is shared now; a
+// link an earlier version made is removed (never followed) at the next prepare.
 //
 // Commands (paths with forward slashes):
 //   where <work folder here>                 → "<name>\t<task folder there>\t<this machine>" (or nothing: no test machine)
@@ -63,6 +66,8 @@ const readRecord = (project, name) => { try { return JSON.parse(fs.readFileSync(
 const isLink = (p) => { try { return fs.lstatSync(p).isSymbolicLink(); } catch { return false; } };
 const locksOf = (folder) => git(folder, ['ls-tree', '-r', '--name-only', 'HEAD']).split(/\r?\n/)
   .filter((f) => /(^|\/)package-lock\.json$/.test(f) && !/(^|\/)node_modules\//.test(f));
+// How long one npm ci may take there. The syncs that wait for it (pre-review, red-proof) wait longer: SYNC_LIMIT_MS.
+export const INSTALL_LIMIT_MS = 15 * 60 * 1000;
 // The npm of the Node that runs this script (the pinned one), on Windows and elsewhere.
 const npmCli = () => [path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js'),
   path.join(path.dirname(process.execPath), '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js')].find((f) => fs.existsSync(f));
@@ -87,35 +92,33 @@ export function prepare({ project, folder, name, commit, owner, machine }, say =
       git(folder, ['-c', 'advice.detachedHead=false', 'checkout', '-q', '--detach', commit]);
     }
   } catch (e) { say(`FAILED: the task folder ${folder}: ${String(e.stderr || e.message).split(/\r?\n/).find((l) => l.trim()) || 'git failed'}`); return 1; }
-  for (const lock of locksOf(folder)) {
+  const locks = locksOf(folder);
+  // Every node_modules link (an earlier version's, or one a build made) goes first, itself only, before any npm runs: an
+  // install at the top (npm workspaces) reaches into the packages' folders, and a proof copies the links it finds
+  // (review, 2026-12-06). The places: the top, each folder of a lock file, and each first-level folder.
+  const spots = new Set(['node_modules', ...locks.map((l) => path.posix.join(path.posix.dirname(l), 'node_modules'))]);
+  try { for (const d of fs.readdirSync(folder)) spots.add(d + '/node_modules'); } catch { /* the top alone */ }
+  for (const rel of spots) { const p = path.join(folder, rel); if (isLink(p)) fs.unlinkSync(p); }
+  for (const lock of locks) {
     const dir = path.posix.dirname(lock) === '.' ? '' : path.posix.dirname(lock);
-    const want = git(folder, ['rev-parse', `HEAD:${lock}`]);
-    let have = '';
-    try { if (fs.existsSync(path.join(project, lock))) have = git(project, ['hash-object', lock]); } catch { have = ''; }
-    const shared = path.join(project, dir, 'node_modules'), own = path.join(folder, dir, 'node_modules');
+    const own = path.join(folder, dir, 'node_modules');
     const label = dir || '.';
-    let lockText = '';
-    try { lockText = fs.readFileSync(path.join(folder, lock), 'utf8'); } catch { /* read as no workspace links */ }
-    const workspaces = /"link"\s*:\s*true/.test(lockText);
-    if (want === have && fs.existsSync(shared) && !workspaces) {
-      if (isLink(own) && path.resolve(fs.realpathSync.native(own)).toLowerCase() === path.resolve(fs.realpathSync.native(shared)).toLowerCase()) continue;
-      if (isLink(own)) fs.unlinkSync(own); else if (fs.existsSync(own)) fs.rmSync(own, { recursive: true, force: true });
-      fs.symlinkSync(shared, own, 'junction');
-      say(`PACKAGES ${label}: linked from the project's folder (the same lock file)`);
-      continue;
-    }
-    if (isLink(own)) fs.unlinkSync(own);
+    // Installed for this lock file AND this package.json: npm ci refuses a package.json the lock file does not match, and
+    // that answer must come here too, not a pass on the packages of before (review, 2026-12-06).
+    let manifest = '';
+    try { manifest = git(folder, ['rev-parse', `HEAD:${dir ? dir + '/' : ''}package.json`]); } catch { /* no package.json */ }
+    const want = git(folder, ['rev-parse', `HEAD:${lock}`]) + ' ' + manifest;
     let installed = '';
     try { installed = fs.readFileSync(path.join(own, '.sanad-lock'), 'utf8').trim(); } catch { /* not installed by the tool */ }
     if (installed === want) continue;
     const cli = npmCli();
     if (!cli) { say(`FAILED: no npm beside ${process.execPath}, so the packages of ${label} cannot be installed`); return 1; }
     const env = { ...process.env, PATH: path.dirname(process.execPath) + path.delimiter + (process.env.PATH || process.env.Path || '') };
-    const r = spawnSync(process.execPath, [cli, 'ci', '--no-audit', '--no-fund', '--loglevel=error'], { cwd: path.join(folder, dir), env, encoding: 'utf8', windowsHide: true, timeout: 15 * 60 * 1000 });
+    const r = spawnSync(process.execPath, [cli, 'ci', '--prefer-offline', '--no-audit', '--no-fund', '--loglevel=error'], { cwd: path.join(folder, dir), env, encoding: 'utf8', windowsHide: true, timeout: INSTALL_LIMIT_MS });
     if (r.status !== 0) { say(`FAILED: npm ci in ${label} of the task folder: ${String(r.stderr || r.stdout || r.error?.message || '').split(/\r?\n/).find((l) => l.trim()) || 'exit ' + r.status}`); return 1; }
     fs.mkdirSync(own, { recursive: true });
     fs.writeFileSync(path.join(own, '.sanad-lock'), want + '\n');
-    say(`PACKAGES ${label}: installed (${workspaces ? 'its workspace packages must be this folder\'s own' : 'its lock file differs from the project\'s folder'})`);
+    say(`PACKAGES ${label}: installed in the task folder (its own copy: the project's packages are never shared)`);
   }
   let changed = '';
   try { changed = git(folder, ['status', '--porcelain', '--untracked-files=all']).trim(); } catch (e) { changed = 'git status failed'; }
