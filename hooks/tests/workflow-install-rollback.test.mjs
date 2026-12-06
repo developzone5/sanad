@@ -92,8 +92,11 @@ function fixture(t) {
   const script = path.join(root, 'install.sh');
   fs.writeFileSync(script, isolated);
   fs.writeFileSync(path.join(root, 'empty.gitconfig'), '');
+  const review = path.join(root, 'review-report.md');
+  fs.writeFileSync(review, 'The other engine read this release.\n');
   const env = {
     ...process.env,
+    SANAD_INSTALL: 'whole', SANAD_REVIEW: review,            // 2026-12-05: these files test the whole install; the fast path has its own file
     SANAD_E2E_RUN: 'none',                                   // never this machine's own end-to-end runs
     GIT_CONFIG_GLOBAL: path.join(root, 'empty.gitconfig'),   // nor its git config
     GIT_CONFIG_NOSYSTEM: '1',
