@@ -161,7 +161,9 @@ function fixture(t, { host = HOST, config = '' } = {}) {
   for (const [name, text] of [['ssh', FAKE_SSH], ['scp', FAKE_SCP], ['node', FAKE_NODE]]) fs.writeFileSync(`${bin}/${name}`, text, { mode: 0o755 });
   const there = (name, text) => fs.writeFileSync(`${bin}/${name}`, text);
   there('os', 'Windows_NT\n'); there('git-exec-path', 'C:/Program Files/Git/mingw64/libexec/git-core\n'); there('node-version', process.version + '\n'); there('clean.txt', CLEAN);
-  const env = { ...process.env, SANAD_E2E_RUN: 'none', SANAD_REPLAY: 'none', GIT_CONFIG_GLOBAL: root + '/gitconfig', GIT_CONFIG_NOSYSTEM: '1',
+  fs.writeFileSync(root + '/review-report.md', 'The other engine read this release.\n');
+  // 2026-12-05: these files test the whole install; the fast path has its own file
+  const env = { ...process.env, SANAD_INSTALL: 'whole', SANAD_REVIEW: root + '/review-report.md', SANAD_E2E_RUN: 'none', SANAD_REPLAY: 'none', GIT_CONFIG_GLOBAL: root + '/gitconfig', GIT_CONFIG_NOSYSTEM: '1',
     SANAD_STATE_DIR: root + '/state', WORKFLOW_TYPESCRIPT_RUNNER: 'fixture', HOME: root + '/home', USERPROFILE: root + '/home',
     SANAD_FAKE_DIR: bin, SANAD_FAKE_LIVE_DOC: live + '/claude/skills/gate/reference/a.md', SANAD_TEST_REAL_NODE: slash(process.execPath) };
   for (const key of Object.keys(env)) if (key.toUpperCase() === 'PATH' || key === 'NODE_TEST_CONTEXT' || key.startsWith('SANAD_SUITES')) delete env[key];
@@ -228,7 +230,7 @@ describe('an install with another PC set', { concurrency: 4 }, () => {
     assert.equal(after.length, 1, runs.join('\n'));
     assert.ok(after[0].startsWith(`live hooks | ${slots(lists.concurrency('hooks', cores))} skills.test.js | copy: new text | live: new text | held: 0 | `), after[0]);
     assert.equal(f.doc(), 'new text\n');
-    assert.match(f.releases(), /split .*· before the write: the gate suite on fake-pc\.invalid, the hook suite here\n$/);
+    assert.match(f.releases(), /split .*· before the write: the gate suite on fake-pc\.invalid, the hook suite here · review: before the install \(review-report\.md\)\n$/);
     const backup = f.live + '/claude/backups/split';
     assert.deepEqual(['tests-gate.log', 'tests-hooks-here.log', 'tests-hooks.log'].filter((n) => !fs.existsSync(`${backup}/${n}`)), [], 'the logs of every run are kept');
     assert.deepEqual(f.copiesThere(), [], 'the copy on the other PC is removed');
@@ -256,7 +258,7 @@ describe('an install with another PC set', { concurrency: 4 }, () => {
     assert.equal(after.length, 1, runs.join('\n'));
     assert.ok(after[0].startsWith(`live hooks | ${slots(lists.concurrency('hooks', cores))} skills.test.js | copy: new text | live: new text | held: 0 | `), after[0]);
     assert.equal(f.doc(), 'new text\n');
-    assert.match(f.releases(), new RegExp(`${name} .*· before the write: the gate suite on fake-pc\\.invalid, the hook suite here\\n$`));
+    assert.match(f.releases(), new RegExp(`${name} .*· before the write: the gate suite on fake-pc\\.invalid, the hook suite here · review: before the install \\(review-report\\.md\\)\\n$`));
   };
   it('an install started with pattern expansion off still runs both suites before the write and ends as any other', (t) => endsAsAnyOther(t, 'noglob-split', { SHELLOPTS: 'noglob' }));
 
@@ -358,7 +360,7 @@ describe('an install with another PC set', { concurrency: 4 }, () => {
     assert.equal(r.status, 0, r.all);
     assert.match(r.stdout, /^SUITES: a folder of this install stays on fake-pc\.invalid: C:\\FakeTemp\\sanad-suites-\d+-\d+$/m);
     assert.ok(seconds < 70, `the install waited ${Math.round(seconds)} s for a removal that takes 90 s`);
-    assert.match(f.releases(), /stalled .*· before the write: the gate suite on fake-pc\.invalid, the hook suite here\n$/, 'the verdict of both suites stands');
+    assert.match(f.releases(), /stalled .*· before the write: the gate suite on fake-pc\.invalid, the hook suite here · review: before the install \(review-report\.md\)\n$/, 'the verdict of both suites stands');
     assert.deepEqual(f.held(), [], 'the other PC is let go');
     assert.equal(fs.existsSync(f.live + '/claude/backups/.install.lock'), false, 'the install lock is free');
   });
@@ -420,6 +422,23 @@ describe('an install with another PC set', { concurrency: 4 }, () => {
     assert.deepEqual(shape(f).filter((l) => l.startsWith('live ')), BOTH_HERE);
     assert.ok(f.runs().filter((l) => l.startsWith('live ')).every((l) => l.includes('| live: new text |')));
     assert.deepEqual([f.copiesThere(), f.held()], [[], []]);
+  });
+
+  // 2026-12-06 (review): the hook suite's failure here was dropped when the gate suite's answer was lost, and the install
+  // went on to run both suites here, where the test could pass.
+  it('the connection is lost while the gate suite runs there and a hook test failed here: the install stops before any file is written', async (t) => {
+    const f = fixture(t);
+    f.there('drop', '');
+    f.there('stage-hooks.txt', failing('policy-guard.test.mjs', 'a guard that is really broken', 'AssertionError [ERR_ASSERTION]: Expected values to be strictly equal: 1 !== 2'));
+    const r = await f.run('lost-and-failed');
+    assert.equal(r.status, 2, r.all);
+    assert.match(r.stdout, /^SUITES: run here — the answer of the gate suite did not come back from fake-pc\.invalid/m);
+    assert.match(r.stdout, /^ {2}failed \(tests-hooks\): a guard that is really broken$/m);
+    assert.match(r.stdout, /nothing was changed\.$/m);
+    assert.equal(f.doc(), 'old text\n');
+    assert.equal(f.runs().filter((l) => l.startsWith('live ')).length, 0, 'no suite runs on the installed files');
+    const kept = /^Full test output: (.+tests-hooks\.log) and /m.exec(r.stdout);
+    fs.rmSync(path.dirname(kept[1]), { recursive: true, force: true });
   });
 
   it('a PC that is not Windows, or has no Git for Windows, is one line and both suites here', async (t) => {
