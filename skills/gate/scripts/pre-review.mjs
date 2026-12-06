@@ -9,13 +9,17 @@
 //   types       tsc --noEmit on each package with a changed .ts/.tsx file: once per project the root
 //               tsconfig.json references (tsconfig.app.json and tsconfig.node.json, as `tsc -b` does),
 //               else tsconfig.app.json or tsconfig.json
-//               Both run here when the package's node_modules is here. A task's own folder (a new git
-//               worktree) has none: they then run in the clone on the test machine (git config
-//               sanad.remoteHost, sanad.remoteRepo), after a sync of this folder's exact code, and with
-//               no test machine they show as NOT RUN and fail the run. Never left out silently.
+//               With a test machine set (git config sanad.remoteHost, sanad.remoteRepo) both run in its clone,
+//               after a sync of this folder's exact code (2026-12-06, owner: "Everything heavy runs on the other
+//               PC"); when it cannot be used, or its clone lacks the tool, they run here when the package's
+//               node_modules is here, and one HERE line says why. With no test machine they run here; a package
+//               with no node_modules here then shows them as NOT RUN and fails the run. Never left out silently.
 //   format      `dotnet csharpier check` on the changed .cs, .csproj, .props and .targets files, from the
 //               folder whose tool manifest (.config/dotnet-tools.json) lists CSharpier: the project's own
-//               version, CI's command
+//               version, CI's command; on the test machine first, as lint and types
+//   build       each side's build command, named once per project: git config --add sanad.build "<folder>|<command>"
+//               (2026-12-06), when a changed file under that folder is not a doc; on the test machine first, as
+//               lint and types. No setting: no build, named as skipped
 //   ticket      check-ticket-lines.mjs, when --lines is given
 //   asserts     check-test-asserts.mjs: new test lines — a range where the exact value is known, a "nothing
 //               happens" check no break run proved, and (with --check) a check line with no [Cn] test
@@ -38,7 +42,7 @@
 //               sibling fields of a focus fix were found only at the final review, a full fix round)
 //   mechanical  the project's own script, when `git config sanad.mechanical <path>` is set
 // A part left out because its option is missing (--lines, --check, --was) is printed as skipped.
-// A .NET change is built and tested by the test step, not here.
+// A .NET change is tested by the test step, not here; it is built here when the project names its build (build).
 //
 // Usage: node pre-review.mjs [--repo <path>] [--base <ref>] [--was <size>] [--notes <dir>] [--lines <file>] [--check <file>] [--places <file>] [--siblings <file>] [--node <path>] [--part lists|code] [--before-proof] [--no-cache]
 //   --before-proof (2026-11-13): run right before red-proof.mjs. Everything runs except the proof part of
@@ -72,13 +76,16 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { createRequire } from 'node:module';
 import { isMain } from './is-main.mjs';
 import { fileKind, format as formatSize, sizeTask } from './size-check.mjs';
 import { bashEnv, gitBash } from './git-bash.mjs';
 import { checkKey, claim, lookup, release, remember, runIdentity, runningNow, rememberBeforeProof, rememberFullRun, workTree, notesInputs, notesParts, inputsOf, BEFORE_PROOF_FILES } from './pre-review-cache.mjs';
 import { recordLine } from './trusted.mjs';
 import { changeSet, foreignLine } from './change-set.mjs';
+// The task's own folder on the test machine (2026-12-06). A copy of this file without the remote tools beside it has no
+// test machine: every check runs here.
+let taskOf = () => null;
+try { ({ taskOf } = await import(new URL('../../../scripts/remote/task-folder.mjs', import.meta.url))); } catch { /* no remote tools here */ }
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = /\.(?:[cm]?[jt]sx?)$/i;
@@ -110,7 +117,7 @@ export function tscInfoFile(pkg, config) {
 
 // --part: one half of the checks. lists also holds the size check: the places check needs its answer.
 const LISTS = /^(?:ticket lines|check lines|places|siblings)$/;
-const CODE = /^(?:lint|types|format) /;
+const CODE = /^(?:lint|types|format|build) /;
 export const PARTS = ['lists', 'code'];
 const inPart = (part, name) => (part === 'lists' ? LISTS.test(name) || name === 'size' : CODE.test(name));
 
@@ -197,16 +204,16 @@ function lists(pkg, tool) {
   } catch { return false; }
 }
 
-// The test machine and this repository's clone there (git config sanad.remoteHost, sanad.remoteRepo,
-// sanad.remoteNode), or null when one of the two is not set.
+// The test machine and this work folder's own folder there (git config sanad.remoteHost, sanad.remoteRepo,
+// sanad.remoteNode; 2026-12-06: the task folder beside the clone, task-folder.mjs), or null when one of the two is not set.
 export function remoteOf(repo) {
-  const host = git(repo, ['config', '--get', 'sanad.remoteHost']);
-  const there = git(repo, ['config', '--get', 'sanad.remoteRepo']).replace(/\\/g, '/').replace(/\/$/, '');
-  return host && there ? { host, repo: there, node: git(repo, ['config', '--get', 'sanad.remoteNode']) || 'node' } : null;
+  const t = taskOf(repo);
+  return t ? { host: t.host, repo: t.folder, node: t.node } : null;
 }
 
-// One command in a folder of the clone on the test machine, as the line its shell runs.
-function remoteLine(remote, rel, words) {
+// One command in a folder of the clone on the test machine, as the line its shell runs. `more`: commands that run after
+// it in the same folder, each only when the one before passed.
+function remoteLine(remote, rel, words, ...more) {
   const windows = /^[A-Za-z]:\//.test(remote.repo);
   const dir = remote.repo + (rel && rel !== '.' ? '/' + rel : '');
   const q = (a) => (/[\s"&|<>^()]/.test(a) ? '"' + a.replace(/"/g, '\\"') + '"' : a);
@@ -214,8 +221,39 @@ function remoteLine(remote, rel, words) {
   // (npx, npm, a child node) finds the pinned Node, not the machine's own. A folder with a sign the shell reads is left off.
   const nodeDir = /[\\/]/.test(remote.node || '') ? path.posix.dirname(String(remote.node).replace(/\\/g, '/')) : '';
   const first = !nodeDir || /["'%&|<>^`$!;\r\n]/.test(nodeDir) ? '' : windows ? `set "PATH=${nodeDir.replace(/\//g, '\\')};%PATH%" && ` : `PATH='${nodeDir}':"$PATH"; `;
-  return windows ? `${first}cd /d ${q(dir.replace(/\//g, '\\'))} && ${words.map(q).join(' ')}` : `${first}cd '${dir}' && ${words.map(q).join(' ')}`;
+  // A command given as one string (a build named in sanad.build) goes to the shell as written: its `&&` must stay `&&`.
+  const cmds = [words, ...more].map((w) => (typeof w === 'string' ? w : w.map(q).join(' '))).join(' && ');
+  return windows ? `${first}cd /d ${q(dir.replace(/\//g, '\\'))} && ${cmds}` : `${first}cd '${dir}' && ${cmds}`;
 }
+
+// 2026-12-06 (owner, part 2: "a task in a project: lint, types, format and build also run on the other PC"): the build
+// commands of a project, one per side, named once: `git config --add sanad.build "<folder>|<command>"` (the folder is
+// relative to the repository's top; `.` is the top). An entry that cannot be used is kept with its reason.
+export function buildsOf(repo) {
+  let raw = '';
+  try { raw = execFileSync('git', ['config', '--get-all', 'sanad.build'], { cwd: repo, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return []; }
+  return raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((entry) => {
+    const bar = entry.indexOf('|');
+    const folder = (bar < 0 ? '' : entry.slice(0, bar)).trim().replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').replace(/\/+$/, '') || '.';
+    const command = bar < 0 ? '' : entry.slice(bar + 1).trim();
+    let bad = '';
+    if (bar < 0 || !command) bad = `the setting sanad.build "${entry}" names no command: it is "<folder>|<command>"`;
+    else if (path.isAbsolute(folder) || /^[A-Za-z]:/.test(folder) || folder.split('/').includes('..')) bad = `the setting sanad.build "${entry}" names a folder outside the repository`;
+    else if (!fs.existsSync(path.join(repo, folder))) bad = `the setting sanad.build "${entry}" names a folder that is not in this repository`;
+    return { entry, folder, command, bad };
+  });
+}
+// The old paths of the files a change moved (renamed), from the merge base to the work tree (or to --at).
+function movedAway(repo, set) {
+  if (!set?.mergeBase) return [];
+  try {
+    const out = execFileSync('git', ['diff', '--name-status', '-z', '--find-renames', set.mergeBase, ...(set.at ? [set.at] : []), '--'], { cwd: repo, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).split('\0');
+    const old = [];
+    for (let i = 0; i < out.length; i++) if (/^R/.test(out[i])) { old.push(out[i + 1]); i += 2; } else i++;
+    return old.filter(Boolean);
+  } catch { return []; }
+}
+const underFolder = (file, folder) => folder === '.' || file === folder || file.startsWith(folder + '/');
 const sshArgs = (remote, line) => ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=30', remote.host, line];
 
 // `remote`: the test machine (remoteOf); undefined reads it from git config, null means none.
@@ -234,32 +272,39 @@ export function planChecks({ repo, base, was, lines, check, places, siblings, no
     if (!byPackage.has(pkg)) byPackage.set(pkg, []);
     byPackage.get(pkg).push(path.relative(pkg, path.join(repo, f)).replace(/\\/g, '/'));
   }
+  // 2026-12-06 (owner, part 2: "Everything heavy runs on the other PC"): with a test machine set, lint, types, format and
+  // build run there first, also when the package's tools are installed here. When it cannot be used (no answer, busy,
+  // not clean) or its clone lacks the tool, a check whose tools are here runs here, and one line says so (`local`).
+  const place = ({ kind, name, detail, rel, words, more = [], local, owedWhy, serial }) => {
+    const localName = `${kind} ${name}${detail ? ` (${detail})` : ''}`;
+    if (remote) {
+      checks.push({ name: `${kind} ${name} (${[detail, `on ${remote.host}`].filter(Boolean).join(', ')})`, kind, cmd: 'ssh', args: sshArgs(remote, remoteLine(remote, rel, words, ...more)), cwd: repo, remote: true,
+        ...(serial ? { serial: serial.there } : {}), ...(local ? { local: { ...local, name: localName, ...(serial ? { serial: serial.here } : {}) } } : {}) });
+    } else if (local) checks.push({ ...local, name: localName, ...(serial ? { serial: serial.here } : {}) });
+    else checks.push({ name: localName, notRun: owedWhy });
+  };
   for (const [pkg, list] of byPackage) {
     const name = path.relative(repo, pkg).replace(/\\/g, '/') || '.';
     const count = `${list.length} file${list.length === 1 ? '' : 's'}`;
     // 2026-11-11 (TUW-242, TUW-243): a task's own folder (a new git worktree) has no node_modules, so lint
     // and types were left out without a word, and the summary still read "6 of 6 checks passed". A check
     // the package lists is owed: it runs here, or in the clone on the test machine, or shows as NOT RUN.
-    const owed = (kind, detail, words) => {
-      const extra = [detail, remote ? `on ${remote.host}` : ''].filter(Boolean).join(', ');
-      const label = `${kind} ${name}${extra ? ` (${extra})` : ''}`;
-      if (remote) checks.push({ name: label, cmd: 'ssh', args: sshArgs(remote, remoteLine(remote, name, [remote.node, ...words])), cwd: repo, remote: true });
-      else checks.push({ name: label, notRun: `no node_modules in ${name}, and no test machine is set (git config sanad.remoteHost and sanad.remoteRepo): run \`npm ci\` in ${name}, then pre-review again.` });
-    };
+    const owedWhy = `no node_modules in ${name}, and no test machine is set (git config sanad.remoteHost and sanad.remoteRepo): run \`npm ci\` in ${name}, then pre-review again.`;
     // Warnings do not fail this check (2026-11-12): 14 of the project's 757 script files carry old warnings, and
     // a task that edits one of them would go red for lines it did not write.
     const eslint = path.join(pkg, 'node_modules', 'eslint', 'bin', 'eslint.js');
-    if (fs.existsSync(eslint)) checks.push({ name: `lint ${name} (${count})`, cmd: node, args: [eslint, ...list], cwd: pkg });
-    else if (lists(pkg, 'eslint')) owed('lint', count, ['node_modules/eslint/bin/eslint.js', ...list]);
+    const lintHere = fs.existsSync(eslint) ? { cmd: node, args: [eslint, ...list], cwd: pkg } : null;
+    if (lintHere || lists(pkg, 'eslint')) place({ kind: 'lint', name, detail: count, rel: name, words: [remote?.node, 'node_modules/eslint/bin/eslint.js', ...list], local: lintHere, owedWhy });
     const tsc = path.join(pkg, 'node_modules', 'typescript', 'bin', 'tsc');
-    if (list.some(f => /\.tsx?$/i.test(f))) {
+    if (list.some(f => /\.tsx?$/i.test(f)) && (fs.existsSync(tsc) || lists(pkg, 'typescript'))) {
       for (const { config, label } of tsProjects(pkg)) {
         // Incremental, with its build info outside the repo: a repeat run reads only what changed.
-        const infoName = tscInfoName(remote && !fs.existsSync(tsc) ? remote.repo + '/' + name : pkg, config);
         // `serial`: two type checks of one project write one build-info file, so they never run at the same
         // time, also when their code differs (a background `--part code`, then an edit and the full run).
-        if (fs.existsSync(tsc)) checks.push({ name: `types ${name}${label ? ` (${label})` : ''}`, cmd: node, args: [tsc, '-p', config, '--noEmit', '--incremental', '--tsBuildInfoFile', tscInfoFile(pkg, config)], cwd: pkg, serial: 'one-' + infoName });
-        else if (lists(pkg, 'typescript')) { owed('types', label, ['node_modules/typescript/bin/tsc', '-p', config, '--noEmit', '--incremental', '--tsBuildInfoFile', (remote && /^[A-Za-z]:\//.test(remote.repo) ? '%TEMP%\\' : '/tmp/') + infoName]); if (remote) checks.at(-1).serial = 'one-' + infoName; }
+        const hereInfo = tscInfoName(pkg, config), thereInfo = remote ? tscInfoName(remote.repo + '/' + name, config) : '';
+        const typesHere = fs.existsSync(tsc) ? { cmd: node, args: [tsc, '-p', config, '--noEmit', '--incremental', '--tsBuildInfoFile', tscInfoFile(pkg, config)], cwd: pkg } : null;
+        place({ kind: 'types', name, detail: label, rel: name, local: typesHere, owedWhy, serial: { here: 'one-' + hereInfo, there: 'one-' + thereInfo },
+          words: [remote?.node, 'node_modules/typescript/bin/tsc', '-p', config, '--noEmit', '--incremental', '--tsBuildInfoFile', (remote && /^[A-Za-z]:\//.test(remote.repo) ? '%TEMP%\\' : '/tmp/') + thereInfo] });
       }
     }
   }
@@ -279,12 +324,29 @@ export function planChecks({ repo, base, was, lines, check, places, siblings, no
     const name = path.relative(repo, dir).replace(/\\/g, '/') || '.';
     const cs = list.filter(f => /\.cs$/i.test(f)).length;
     const what = [cs ? plural(cs, 'C# file') : '', list.length - cs ? plural(list.length - cs, 'project file') : ''].filter(Boolean).join(', ');
-    checks.push({ name: `format ${name} (${what})`, cmd: 'dotnet', args: ['csharpier', 'check', ...list], cwd: dir });
+    // There the project's tools are restored first (a clone that never ran `dotnet tool restore` has no CSharpier).
+    place({ kind: 'format', name, detail: what, rel: name, words: ['dotnet', 'tool', 'restore', '--verbosity', 'quiet'], more: [['dotnet', 'csharpier', 'check', ...list]],
+      local: { cmd: 'dotnet', args: ['csharpier', 'check', ...list], cwd: dir } });
   }
   // 2026-11-18 (audit finding 6): a genuine text-only change (every file is a doc or locale text: no test, no style, no
   // code) is asked for no new test (loop.md, Text only): the ticket-lines and tag checks are left out, named as skipped.
   const everyPath = allChangedPaths(repo, base, set);
   const textOnly = everyPath.length > 0 && everyPath.every(f => ['doc', 'locale'].includes(fileKind(f)) && !(fileKind(f) === 'locale' && localeHoldsCode(repo, base, f)));
+  // 2026-12-06 (owner, part 2): the build. Each side the project names (buildsOf) is built when a changed file under its
+  // folder is not a doc; on the test machine first, here when it cannot be used. No setting: no build, and one line says so.
+  // A build of one folder writes one output, so two never run at the same time (`serial`).
+  let buildSkip = null;
+  const builds = buildsOf(repo);
+  // The change set names a moved file by its new path only; the side it left changed too (review, 2026-12-06).
+  const movedFrom = builds.length ? movedAway(repo, set) : [];
+  if (!builds.length) { if (!textOnly && everyPath.some((f) => fileKind(f) !== 'doc')) buildSkip = { name: 'build', why: 'no build is named: git config --add sanad.build "<folder>|<command>", one per side' }; }
+  for (const b of builds) {
+    if (b.bad) { checks.push({ name: `build ${b.folder}`, notRun: b.bad }); continue; }
+    if (![...everyPath, ...movedFrom].some((f) => underFolder(f, b.folder) && fileKind(f) !== 'doc')) continue;
+    const key = 'build-' + crypto.createHash('sha1').update(b.folder.toLowerCase()).digest('hex').slice(0, 12);
+    place({ kind: 'build', name: b.folder, detail: '', rel: b.folder, words: b.command, serial: { here: key + '-here', there: key + '-there' },
+      local: { cmd: b.command, args: [], cwd: path.join(repo, b.folder), shell: true } });
+  }
   if (lines && !textOnly) checks.push({ name: 'ticket lines', cmd: process.execPath, args: [path.join(here, 'check-ticket-lines.mjs'), '--lines', lines, '--repo', repo, '--base', base], cwd: repo });
   // 2026-11-16: the Check lines' sources were read only by review-brief, after the proof; a line in the wrong shape
   // passed both pre-review runs. Checked here, in the first run.
@@ -325,10 +387,11 @@ export function planChecks({ repo, base, was, lines, check, places, siblings, no
     lines ? (textOnly ? { name: 'ticket lines', why: 'a text-only change' } : null) : { name: 'ticket lines', why: 'no --lines' },
     check ? (textOnly ? { name: 'test labels', why: 'a text-only change' } : null) : { name: 'test labels', why: 'no --check' },
     was ? null : { name: 'size growth', why: 'no --was' },
+    buildSkip,
   ].filter(Boolean);
   if (part) {
     const lists = part === 'lists';
-    return { files, checks: checks.filter(c => inPart(part, c.name)), remote, skipped: lists ? skipped.filter(s => s.name !== 'test labels') : [], placesOwed: lists && !places, siblingsOwed: lists && !siblings };
+    return { files, checks: checks.filter(c => inPart(part, c.name)), remote, skipped: lists ? skipped.filter(s => s.name !== 'test labels' && s.name !== 'build') : skipped.filter(s => s.name === 'build'), placesOwed: lists && !places, siblingsOwed: lists && !siblings };
   }
   return { files, checks, remote, skipped, placesOwed: !places, siblingsOwed: !siblings };
 }
@@ -420,38 +483,15 @@ function localHandler(m, entry, { repo, changed } = {}) {
   return end >= 0 && spots.every(s => Number(s[2]) - 1 > open && Number(s[2]) - 1 <= end);
 }
 
-// Same folder as checkLockDir() in evidence.mjs: a lock per source-bound check that runs right now.
-export function otherTaskOnRemote(repo, remote) {
-  const dir = process.env.SANAD_CHECK_LOCK_DIR || path.join(os.homedir(), '.claude', 'state', 'check-locks');
-  const same = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
-  // 2026-11-14: an id handed to a later process kept a stale lock "alive" here, and the sync (with lint and
-  // types on the test machine) was skipped. The lock counts only while the process that wrote it holds the id
-  // (hooks/lib/process-start.cjs, as in check-lock-guard.js), asked last, for a lock that would count. No
-  // helper: the id check alone, as before.
-  const sameProcess = (lock) => { try { return createRequire(import.meta.url)('../../../hooks/lib/process-start.cjs').sameProcess(lock); } catch { return true; } };
-  let names = [];
-  try { names = fs.readdirSync(dir).filter(n => n.endsWith('.json')); } catch { return ''; }
-  for (const n of names) {
-    try {
-      const lock = JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8'));
-      if (!(Date.parse(lock.expiresAt) > Date.now()) || same(String(lock.toplevel || ''), repo)) continue;
-      try { process.kill(lock.pid, 0); } catch (e) { if (e.code !== 'EPERM') continue; }
-      if (new RegExp(`(?:^|[\\s@])${remote.host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:\\s|$)`).test(String(lock.command || '')) && sameProcess(lock)) return String(lock.toplevel);
-    } catch { /* a lock being written: not a running check yet */ }
-  }
-  return '';
-}
-
-// Puts this folder's exact code on the test machine (scripts/remote/remote-sync.sh), unless another task's
-// check runs there now: the clone is one folder, and a sync would change the code under that check.
+// Puts this folder's exact code in its own folder on the test machine (scripts/remote/remote-sync.sh). 2026-12-06: each
+// task has its own folder there (task-folder.mjs), so another task's check no longer stops this sync; a check that
+// runs in this task's own folder still does (remote-busy.mjs, inside the sync).
 function syncRemote(repo, remote) {
-  const other = otherTaskOnRemote(repo, remote);
-  if (other) return { ok: false, text: `another task's check runs on ${remote.host} now (${other}), and a sync would change the code under it. Run pre-review again when it ends.` };
   // 2026-11-19: not a blocking call any more. The checks that run here start and print while the sync runs;
   // only the checks on the test machine wait for it.
   return new Promise(resolve => {
     const done = (out) => {
-      const synced = /^SYNCED \S+ \S+ tree (\S+)/m.exec(out);
+      const synced = SYNCED_LINE.exec(out);
       const via = /^VIA (\S+)/m.exec(out);
       resolve(synced ? { ok: true, tree: synced[1], via: via ? via[1] : '' } : { ok: false, text: (out.split(/\r?\n/).find(l => l.trim()) || 'the sync printed nothing').trim() });
     };
@@ -465,6 +505,21 @@ function syncRemote(repo, remote) {
   });
 }
 
+// remote-sync.sh's last line: `SYNCED <host>:<folder> <commit> tree <tree>`; the folder may hold a space (review, 2026-12-06).
+export const SYNCED_LINE = /^SYNCED .+ [0-9a-f]{7,} tree ([0-9a-f]{7,})\s*$/m;
+
+// A run on the test machine that gave no answer about the code: the connection was lost (ssh's own exit 255), or the
+// clone there lacks the tool (a package or a .NET tool that is not installed in it). '' for any other answer.
+// A build's own failure is never read as a missing tool: only a lost connection sends it here (review, 2026-12-06).
+export function lostThere(r, kind = '') {
+  if (!r || r.code === 0) return '';
+  if (r.code === 255) return 'the connection was lost (ssh exit 255)';
+  const out = String(r.out || '');
+  if ((kind === 'lint' || kind === 'types') && /Cannot find module '[^']*node_modules[\\/](?:eslint|typescript)[\\/]/.test(out)) return 'its clone has no installed packages for this check';
+  if (kind === 'format' && /Could not execute because the specified command or file was not found/i.test(out)) return 'its clone has no CSharpier';
+  return '';
+}
+
 function runOne(check) {
   return new Promise(resolve => {
     const started = Date.now();
@@ -472,7 +527,8 @@ function runOne(check) {
     let child;
     // A check that could not run is a failed check with its reason, never a missing line.
     if (check.notRun) { resolve({ ...check, code: 1, out: check.notRun, ms: 0 }); return; }
-    try { child = spawn(check.cmd, check.args, { cwd: check.cwd, windowsHide: true, shell: false, ...(check.remote ? { timeout: 10 * 60 * 1000 } : {}) }); }
+    // `shell`: a build command named in the setting (npm, dotnet) runs as the project's own shell runs it.
+    try { child = spawn(check.cmd, check.args, { cwd: check.cwd, windowsHide: true, shell: Boolean(check.shell), ...(check.remote ? { timeout: 10 * 60 * 1000 } : {}) }); }
     catch (e) { resolve({ ...check, code: -1, out: String(e.message), ms: 0 }); return; }
     child.stdout.on('data', d => { out += d; });
     child.stderr.on('data', d => { out += d; });
@@ -490,9 +546,9 @@ export function failureLines(text) {
   return [...keep].sort((a, b) => a - b).map(i => text[i]);
 }
 
-// The checks that can be slow or run on the test machine: lint, the type check and the formatter (2026-11-25). Every
-// other check is cheap and runs first.
-export const isHeavyCheck = (c) => Boolean(c && (c.remote || /^(?:lint|types|format)\b/.test(String(c.name))));
+// The checks that can be slow or run on the test machine: lint, the type check, the formatter (2026-11-25) and the build
+// (2026-12-06). Every other check is cheap and runs first.
+export const isHeavyCheck = (c) => Boolean(c && (c.remote || /^(?:lint|types|format|build)\b/.test(String(c.name))));
 
 // One `FIX <check>:` line per failed check, with the command that fixes it (2026-11-25, owner: "one run names every
 // failure, each with the exact command that fixes it"). A check that did not run because one above failed gets none.
@@ -615,11 +671,28 @@ export async function preReview(opts) {
   const syncOnce = () => {
     if (!syncing) {
       syncing = Promise.resolve().then(() => (opts.sync || syncRemote)(opts.repo, remote)).then(sync => {
-        if (sync.ok) { synced = `  (no node_modules here: lint and types run on ${remote.host}, on this folder's code${sync.tree ? ', tree ' + String(sync.tree).slice(0, 12) : ''})`; say(synced); }
+        // The code changed after this run began: a pass there (or here) would be kept for code no check read.
+        if (sync.ok && sync.tree && startTree && sync.tree !== startTree) return { ok: false, moved: true, text: `the code changed after pre-review began (tree ${String(sync.tree).slice(0, 12)} there, ${startTree.slice(0, 12)} at the start): run pre-review again` };
+        if (sync.ok) { synced = `  (lint, types, format and build run on ${remote.host}, on this folder's code${sync.tree ? ', tree ' + String(sync.tree).slice(0, 12) : ''})`; say(synced); }
         return sync;
       });
     }
     return syncing;
+  };
+  // 2026-12-06 (owner: "if the other PC does not answer, the work runs here as today, with one line that says so"): a
+  // check whose tools are here runs here when the test machine cannot be used, or its clone lacks the tool. Each reason
+  // is one line, said once.
+  const hereLines = [];
+  const tellHere = (why) => {
+    const line = `  HERE: ${why}; the checks whose tools are on this PC run here`;
+    if (!hereLines.includes(line)) { hereLines.push(line); say(line); }
+  };
+  const runHere = async (c, why) => {
+    tellHere(why);
+    const l = { ...c.local };
+    const r = await inTurn(l, () => exec(l));
+    // Not kept: the kept answer would be read later under the test machine's name (review, 2026-12-06).
+    return { ...r, key: c.key, name: c.local.name, ranHere: true };
   };
   const exec = opts.run || runOne;
   // A check with `serial` waits for its turn: one at a time per name, across runs (at most 10 minutes, then it
@@ -632,10 +705,13 @@ export async function preReview(opts) {
   const fresh = async (c) => {
     if (c.remote) {
       const sync = await syncOnce();
+      if (!sync.ok && c.local && !sync.moved) return runHere(c, `${remote.host} could not be used (${sync.text})`);
       if (!sync.ok) c.notRun = `not run on ${remote.host}: ${sync.text}`;
       else if (sync.via) c.args = ['-o', 'HostName=' + sync.via, ...c.args];
     }
-    return inTurn(c, () => exec(c));
+    const r = await inTurn(c, () => exec(c));
+    const lost = c.remote && c.local && !c.notRun ? lostThere(r, c.kind) : '';
+    return lost ? runHere(c, `${remote.host}: ${lost}`) : r;
   };
   // One check: read when it is kept, else run, and kept at once when it passed. A check that another run has on
   // this very code right now is not started a second time: this run waits for it and reads its answer. When that
@@ -649,7 +725,7 @@ export async function preReview(opts) {
           // Another run may have finished between our lookup and our lock: read again before starting.
           const late = lookup(c.key);
           if (late) return { ...c, cached: late, code: 0, out: late.out, ms: 0 };
-          const r = await fresh(c); remember([r]); return r;
+          const r = await fresh(c); if (!r.ranHere) remember([r]); return r;
         }
         finally { release(c.key); }
       }
@@ -734,6 +810,7 @@ export async function preReview(opts) {
   const summary = `${label}: ${results.filter(r => r.code === 0).length} of ${results.length} checks passed${skippedText} · ${files.length} changed file(s) · ${opts.repo}`;
   const lines = [summary];
   if (synced) lines.push(synced);
+  lines.push(...hereLines);
   for (const r of results) lines.push(...resultLines(r));
   for (const s of skipped) lines.push(`  – ${s.name}: skipped (${s.why})`);
   for (const s of skipped) say(`  – ${s.name}: skipped (${s.why})`);

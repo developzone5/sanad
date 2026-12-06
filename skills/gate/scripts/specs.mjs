@@ -30,7 +30,11 @@ export function specFor({ words, cwd, top, outputRoot, machine = null, node = ''
     const line = [isNode ? 'node' : first, ...rest].map((w) => remoteWord(w, windows));
     const at = remoteWord(windows ? folder.replace(/\//g, '\\') : folder, windows);
     if (!inside.startsWith('..') && at && line.every((w) => w !== null)) {
-      return { executable: fs.existsSync(SSH) ? SSH : 'ssh', args: ['-o', 'BatchMode=yes', '-o', 'ServerAliveInterval=30', machine.host, `${windows ? 'cd /d' : 'cd'} ${at} && ${line.join(' ')}`], ...base };
+      // 2026-12-06 (owner): the same command for this PC goes with it (`here`): evidence.mjs runs it when the machine does
+      // not answer before the check, and says so in one line.
+      const { executable, args, cwd: hereCwd } = specFor({ words, cwd, top, outputRoot, machine: null, node, base: from });
+      return { executable: fs.existsSync(SSH) ? SSH : 'ssh', args: ['-o', 'BatchMode=yes', '-o', 'ServerAliveInterval=30', machine.host, `${windows ? 'cd /d' : 'cd'} ${at} && ${line.join(' ')}`], ...base,
+        here: { executable, args, cwd: hereCwd } };
     }
   }
   // Windows starts no .cmd file without a shell: npm and npx run through their own script, with Node.
