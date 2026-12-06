@@ -424,6 +424,23 @@ describe('an install with another PC set', { concurrency: 4 }, () => {
     assert.deepEqual([f.copiesThere(), f.held()], [[], []]);
   });
 
+  // 2026-12-06 (review): the hook suite's failure here was dropped when the gate suite's answer was lost, and the install
+  // went on to run both suites here, where the test could pass.
+  it('the connection is lost while the gate suite runs there and a hook test failed here: the install stops before any file is written', async (t) => {
+    const f = fixture(t);
+    f.there('drop', '');
+    f.there('stage-hooks.txt', failing('policy-guard.test.mjs', 'a guard that is really broken', 'AssertionError [ERR_ASSERTION]: Expected values to be strictly equal: 1 !== 2'));
+    const r = await f.run('lost-and-failed');
+    assert.equal(r.status, 2, r.all);
+    assert.match(r.stdout, /^SUITES: run here — the answer of the gate suite did not come back from fake-pc\.invalid/m);
+    assert.match(r.stdout, /^ {2}failed \(tests-hooks\): a guard that is really broken$/m);
+    assert.match(r.stdout, /nothing was changed\.$/m);
+    assert.equal(f.doc(), 'old text\n');
+    assert.equal(f.runs().filter((l) => l.startsWith('live ')).length, 0, 'no suite runs on the installed files');
+    const kept = /^Full test output: (.+tests-hooks\.log) and /m.exec(r.stdout);
+    fs.rmSync(path.dirname(kept[1]), { recursive: true, force: true });
+  });
+
   it('a PC that is not Windows, or has no Git for Windows, is one line and both suites here', async (t) => {
     const f = fixture(t);
     f.there('os', '%OS%\n');

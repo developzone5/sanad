@@ -73,16 +73,17 @@ if [ -n "${SANAD_REVIEW+set}" ]; then review_given=1; review_value="$SANAD_REVIE
 CHECK_WAIT="${SANAD_CHECK_WAIT_SECONDS:-7200}"; case "$CHECK_WAIT" in ''|*[!0-9]*) CHECK_WAIT=7200 ;; esac
 handed="${WORKFLOW_INSTALL_HANDED:-0}"
 unset SANAD_INSTALL SANAD_REVIEW SANAD_CHECK_WAIT_SECONDS WORKFLOW_INSTALL_HANDED
-if [ "$MODE" != install ]; then
-  case "$NAME" in
-    ''|.|..|*/*|*\\*)
-      echo "usage: $HOW <candidate> <base> <release-name>"
-      echo "       $HOW check|wait <release-name>"
-      echo "       $HOW review <release-name> keep <report file>"
-      echo "       $HOW review <release-name> undo <report file> <why>"
-      exit 2 ;;
-  esac
-fi
+# A release name is one folder name in every mode (2026-12-06, review: an install named docs/update was installed, and
+# check, wait and review refused that name, so its printed commands could not close it).
+case "$NAME" in
+  ''|.|..|*/*|*\\*)
+    echo "usage: $HOW <candidate> <base> <release-name>"
+    echo "       $HOW check|wait <release-name>"
+    echo "       $HOW review <release-name> keep <report file>"
+    echo "       $HOW review <release-name> undo <report file> <why>"
+    echo "  (a release name is one folder name: no / or \\)"
+    exit 2 ;;
+esac
 
 # 2026-11-17 (audit I2): one install at a time, and a failed install undoes itself.
 # The lock is a folder: `mkdir` without -p fails when the folder exists, so two installs can never both
@@ -138,10 +139,11 @@ finish() {
       status=4
     fi
     [ "$status" -ne 0 ] || status=1
-    # 2026-12-05: a release of the fast path that broke while it was written is closed by its rollback: no check runs for it.
-    if [ "${fast:-0}" = 1 ] && [ -f "$B/check.txt" ]; then
-      if [ "$status" = 4 ]; then state_add "$B" result "undo-not-complete the install broke while it wrote the files (exit $status), and its rollback is not complete"
-      else state_add "$B" result "undone the install broke while it wrote the files (exit $status), and it was rolled back"; fi
+    # 2026-12-05: a release with a state file (the fast path, or since 2026-12-06 a whole install whose review is open) that
+    # an install rolled back is closed by that rollback: no check runs for it, and no review closes it.
+    if [ -f "$B/check.txt" ]; then
+      if [ "$status" = 4 ]; then state_add "$B" result "undo-not-complete the install ended with exit $status before it was done, and its rollback is not complete"
+      else state_add "$B" result "undone the install ended with exit $status before it was done, and it was rolled back"; fi
     fi
   fi
   # 2026-12-05 (spec of the fast path): only a failing test undoes a release that is live. A background check that ends any
@@ -199,13 +201,24 @@ check_lock_live() {   # true while a live process holds the check lock; a lock w
   fi
   [ -z "$(find "$CHECK_LOCK" -maxdepth 0 -mmin +1 2>/dev/null)" ]
 }
+# A lock whose process is gone is taken over by one process at a time: the taker holds .check.take (a folder, so two can
+# never both make it) and looks again under it (2026-12-06, review: two `wait` commands after a killed check both removed
+# the dead lock and both took it; one recorded KEPT while the other undid the release). A .check.take older than a minute
+# was left by a taker that was killed, and is removed.
 take_check_lock() {   # true when this process holds the check lock now; false while a live process holds it
-  local i
-  for i in 1 2 3; do
+  local i take="$CHECK_LOCK.take"
+  for i in 1 2 3 4 5; do
     if mkdir "$CHECK_LOCK" 2>/dev/null; then echo "$$" > "$CHECK_LOCK/pid"; check_locked=1; return 0; fi
     if [ "$(tr -d '\r\n ' < "$CHECK_LOCK/pid" 2>/dev/null || true)" = "$$" ]; then check_locked=1; return 0; fi
     ! check_lock_live || return 1
-    rm -rf "$CHECK_LOCK"   # its process is gone: the lock is taken over
+    if mkdir "$take" 2>/dev/null; then
+      if [ -d "$CHECK_LOCK" ] && ! check_lock_live; then rm -rf "$CHECK_LOCK"; fi
+      if mkdir "$CHECK_LOCK" 2>/dev/null; then echo "$$" > "$CHECK_LOCK/pid"; check_locked=1; rmdir "$take" 2>/dev/null || true; return 0; fi
+      rmdir "$take" 2>/dev/null || true
+    else
+      [ -z "$(find "$take" -maxdepth 0 -mmin +1 2>/dev/null)" ] || rmdir "$take" 2>/dev/null || true
+      sleep 1
+    fi
   done
   return 1
 }
@@ -353,6 +366,14 @@ case "$_review_answer" in
   "REVIEW=first$TAB"?*) review_why="${_review_answer#*"$TAB"}" ;;
   "REVIEW=after$TAB"?*) review_need=after; review_why="${_review_answer#*"$TAB"}" ;;
 esac
+# The installer and the lists file decide this rule, so a change to either is read first whatever the candidate's lists
+# file answers (2026-12-06, review: a lists file that lost its own prefix by mistake answered "after" for itself).
+for _f in "${changed[@]}" "${removed[@]}"; do
+  case "$_f" in
+    claude/scripts/workflow-install.sh|claude/scripts/install-lists.mjs)
+      review_need=first; review_why="$_f decides which change is read first, so the review comes first"; break ;;
+  esac
+done
 if [ "$review_given" = 1 ]; then
   readable_report "$review_value" || { echo "ABORTED: SANAD_REVIEW names no readable report file ($review_value); nothing was changed."; exit 1; }
   review_state="before $review_value"
@@ -550,17 +571,24 @@ else
     hooks_pid=; gate_pid=
     stamp suites-before-done
     gate_rc="$(sed -n 's/^RAN .* gate \([0-9][0-9]*\)$/\1/p' "$SW/run-gate.out" | tail -1)"
-    if [ "$there_rc" != 0 ] || [ -z "$gate_rc" ]; then
-      # No verdict came back from the other PC: nothing is judged from this run, and both suites run here after the write.
+    # No verdict from the other PC: nothing is judged from the gate run, and both suites run here after the write. The hook
+    # suite ran here, so it is judged either way (2026-12-06, review: a failing hook test was dropped when the answer of
+    # the gate suite was lost, and the run here afterwards could pass).
+    no_verdict=0
+    if [ "$there_rc" != 0 ] || [ -z "$gate_rc" ]; then no_verdict=1; fi
+    hooks="$(summary "$SW/tests-hooks.log")"
+    if [ "$no_verdict" = 1 ]; then
       grep '^SUITES: ' "$SW/run-gate.out" || echo "SUITES: run here — the gate suite's run on $suites_host stopped (exit $there_rc) with no result"
     else
-      hooks="$(summary "$SW/tests-hooks.log")"; gate="$(summary "$SW/tests-gate.log")"
+      gate="$(summary "$SW/tests-gate.log")"
       echo "hooks: $hooks"; echo "gate: $gate"
+    fi
+    {
       failed=0
       suite_ok "$hooks_rc" "$SW/tests-hooks.log" || again_ok hooks "$SW/stage/claude/hooks/tests" "$SW/tests-hooks.log" || { echo "  suite failed (tests-hooks): exit $hooks_rc, summary: ${hooks:-none}"; failed=1; }
       # A file run again alone there whose answer did not come back (again_lost) is no failed test: the other PC stopped
       # answering, so nothing is judged from the gate run and both suites run here after the write.
-      suite_ok "$gate_rc" "$SW/tests-gate.log" || again_ok gate there "$SW/tests-gate.log" || [ -n "$again_lost" ] || { echo "  suite failed (tests-gate): exit $gate_rc, summary: ${gate:-none}"; failed=1; }
+      [ "$no_verdict" = 1 ] || suite_ok "$gate_rc" "$SW/tests-gate.log" || again_ok gate there "$SW/tests-gate.log" || [ -n "$again_lost" ] || { echo "  suite failed (tests-gate): exit $gate_rc, summary: ${gate:-none}"; failed=1; }
       if [ "$failed" = 1 ]; then
         name_failures "$SW/tests-hooks.log" "$SW/tests-gate.log"
         if [ "$MODE" != install ]; then   # the background check: the logs go beside the backup, and the check answers
@@ -574,8 +602,9 @@ else
         echo "TESTS FAILED before the install (the gate suite on $suites_host, the hook suite here); nothing was changed."
         exit 2
       fi
-      if [ -n "$again_lost" ]; then echo "$again_lost"; else suites_before=1; fi
-    fi
+      if [ "$no_verdict" = 1 ]; then :
+      elif [ -n "$again_lost" ]; then echo "$again_lost"; else suites_before=1; fi
+    }
   fi
   drop_machine
 fi
@@ -684,8 +713,11 @@ done
 # S5 (2026-12-05): what the background check and its undo read, written before the first live write: the release's
 # paths, the bytes the install writes for each changed file (installed/<path>: the undo's guard compares with them, and
 # the write copies from them, so they are the bytes that go live), and check.txt last.
+# 2026-12-06 (review): a whole install whose review comes after it (no SANAD_REVIEW) keeps the same state, so the review
+# command can close it: kept, or undone with the guard of the undo.
+track="$fast"; [ "$review_state" != open ] || track=1
 WRITE_FROM="$CAND"
-if [ "$fast" = 1 ]; then
+if [ "$track" = 1 ]; then
   : > "$B/changed.txt"; : > "$B/removed.txt"
   for f in "${changed[@]}"; do printf '%s\n' "$f" >> "$B/changed.txt"; mkdir -p "$B/installed/$(dirname "$f")"; cp "$CAND/$f" "$B/installed/$f"; done
   for f in "${removed[@]}"; do printf '%s\n' "$f" >> "$B/removed.txt"; done
@@ -1036,5 +1068,13 @@ suites_here
 if [ "$suites_before" = 1 ] && ! still_tested; then suites_before=0; suites_here; fi
 # The release line is written only now, for an install that stays (2026-11-17, audit I2: it used to be
 # written before the verdict, so a failed install was logged as a release).
+if [ "$track" = 1 ]; then
+  # Both suites passed and the review is still open: the release waits for it, as a release of the fast path does.
+  state_add "$B" line "$(release_line)"; state_add "$B" suites passed
+  printf '%s\n' "$NAME" > "$PENDING"
+  phase=done
+  echo "REVIEW: the other engine reads this release now. Record its answer: $HOW review $NAME keep|undo <report file> [\"why\"]"
+  exit 0
+fi
 { release_line; printf '\n'; } >> "$C/backups/RELEASES.md"
 phase=done

@@ -650,7 +650,9 @@ describe('the fast path of an install', { concurrency: 3 }, () => {
   });
 
   // ---- 12 ----
-  it('12a. (S3) SANAD_INSTALL=whole: the FAST PATH not used line, both suites before the release line, no .pending, no check.txt, exit 0 only after the suites', { timeout: LIMIT }, async (t) => {
+  // 2026-12-06 (review): a whole install whose review comes after it waits for that review as the fast path does; before,
+  // it wrote its release line with no review, and the printed review command refused the release.
+  it('12a. (S3) SANAD_INSTALL=whole: the FAST PATH not used line, both suites before the install ends, no .pending while they run; with the review still open the release waits for it, and review keep closes it', { timeout: LIMIT }, async (t) => {
     const f = fixture(t);
     const h = f.begin('whole', { SANAD_INSTALL: 'whole' });
     let ended = false; h.done.then(() => { ended = true; });
@@ -658,15 +660,69 @@ describe('the fast path of an install', { concurrency: 3 }, () => {
     assert.equal(ended, false, 'the install waits for its suites');
     assert.equal(f.releases(), '');
     assert.equal(f.pending(), '');
-    assert.equal(fs.existsSync(f.B('whole') + '/check.txt'), false);
     hasLine(h.out(), 'FAST PATH: not used — SANAD_INSTALL=whole; every suite runs before the install counts, as before');
     f.go('hooks', 'gate');
     const r = await h.done;
     assert.equal(r.status, 0, r.all);
-    assert.match(f.releaseLine('whole') ?? '', /hooks: ℹ pass 1 ℹ fail 0\s*· gate: ℹ pass 2 ℹ fail 0/);
+    assert.equal(r.stdout.includes('BACKGROUND CHECK'), false);
+    hasLine(r.stdout, 'REVIEW: the other engine reads this release now. Record its answer: bash ~/.claude/scripts/workflow-install.sh review whole keep|undo <report file> ["why"]');
+    assert.equal(f.releases(), '', 'no release line while the review is open');
+    assert.equal(f.pending(), 'whole');
+    const state = f.check('whole');
+    assert.equal(state.filter((l) => l.startsWith('suites ')).at(-1), 'suites passed', state.join('\n'));
+    assert.equal(state.filter((l) => l.startsWith('review ')).at(-1), 'review open', state.join('\n'));
+    const k = await f.cmd(['review', 'whole', 'keep', f.report()]);
+    assert.equal(k.status, 0, k.all);
+    assert.match(k.stdout, /^KEPT whole: /m);
+    assert.match(f.releaseLine('whole') ?? '', /hooks: ℹ pass 1 ℹ fail 0\s*· gate: ℹ pass 2 ℹ fail 0.* · review: after the install \(report\.md\)$/);
     assert.equal(f.releases().includes('checked in the background'), false);
     assert.equal(f.pending(), '');
-    assert.equal(fs.existsSync(f.B('whole') + '/check.txt'), false);
+  });
+  it('12c. (S3) SANAD_INSTALL=whole with the review open and a failing suite: rolled back, closed as undone, no .pending; review undo of a whole install puts the old files back', { timeout: LIMIT }, async (t) => {
+    const f = fixture(t, { full: true });
+    const before = f.snapshot();
+    fs.writeFileSync(f.dir + '/fail-gate', 'fail');
+    f.go('hooks', 'gate');
+    const r = await f.run('whole-fails', { SANAD_INSTALL: 'whole' });
+    assert.equal(r.status, 2, r.all);
+    hasLine(r.stdout, 'ROLLED BACK: the previous files are live again');
+    assert.deepEqual(f.snapshot(), before);
+    assert.equal(f.pending(), '');
+    assert.ok(f.check('whole-fails').some((l) => l.startsWith('result undone ')), f.check('whole-fails').join('\n'));
+    fs.rmSync(f.dir + '/fail-gate');
+    const ok = await f.run('whole-undo', { SANAD_INSTALL: 'whole' });
+    assert.equal(ok.status, 0, ok.all);
+    assert.equal(f.doc(), 'new text\n');
+    const u = await f.cmd(['review', 'whole-undo', 'undo', f.report(), 'a builder gets a wrong pass']);
+    assert.equal(u.status, 0, u.all);
+    hasLine(u.stdout, 'UNDONE whole-undo: the review by the other engine: a builder gets a wrong pass — the previous files are live again');
+    assert.deepEqual(f.snapshot(), before);
+    assert.equal(f.pending(), '');
+    assert.equal(f.releases(), '');
+  });
+  it('12d. a release name with / or \\ is refused by the install too (exit 2, the usage), before anything is changed', { timeout: LIMIT }, async (t) => {
+    const f = fixture(t);
+    const before = f.snapshot();
+    for (const name of ['docs/update', 'docs\\update']) {
+      const r = await f.cmd([f.cand, f.base, name]);
+      assert.equal(r.status, 2, r.all);
+      assert.match(r.stdout, /^ {2}\(a release name is one folder name: no \/ or \\\)$/m);
+      assert.deepEqual(f.snapshot(), before);
+      assert.equal(fs.existsSync(f.backups), false, 'no backups folder');
+    }
+  });
+  it('12e. a change to the lists file is read first even when that lists file answers "after" for it', { timeout: LIMIT }, async (t) => {
+    const f = fixture(t);
+    const file = f.cand + '/claude/scripts/install-lists.mjs';
+    const src = fs.readFileSync(file, 'utf8');
+    const cut = src.replace(/export const REVIEW_FIRST_PREFIXES = \[[^\]]*\];/, 'export const REVIEW_FIRST_PREFIXES = [];');
+    assert.notEqual(cut, src, 'the fixture lost its own prefix');
+    fs.writeFileSync(file, cut);
+    const before = f.snapshot();
+    const r = await f.run('lists-lost-prefix');
+    assert.equal(r.status, 5, r.all);
+    hasLine(r.stdout, 'REVIEW FIRST: claude/scripts/install-lists.mjs decides which change is read first, so the review comes first. The other engine reads the release before the install; then run the same command with SANAD_REVIEW=<its report file>. Nothing was changed.');
+    assert.deepEqual(f.snapshot(), before);
   });
   it('12b. (S3) a candidate with no remote-suites.sh: the FAST PATH not used line, then the whole install', { timeout: LIMIT }, async (t) => {
     const f = fixture(t);
@@ -704,6 +760,27 @@ describe('the fast path of an install', { concurrency: 3 }, () => {
     const u = await f.cmd(['check', 'no-such-release']);
     assert.equal(u.status, 2, u.all);
     hasLine(u.stdout, 'check: no-such-release is not a release with a background check');
+  });
+
+  // 2026-12-06 (review): two `wait` commands after a killed check both took its dead lock and both ran the check.
+  it('13b. a killed check and two wait commands at once: only one of them runs the check again; both say KEPT', { timeout: LIMIT }, async (t) => {
+    const f = fixture(t);
+    assert.equal((await f.run('raced', { SANAD_REVIEW: f.report() })).status, 0);
+    await until(() => f.marked('hooks.started'), 'the check to start');
+    await f.killCheck();
+    const starts = () => f.mark('order.txt').split('\n').filter((l) => l === 'hooks-start').length;
+    const before = starts();
+    fs.rmSync(f.dir + '/hooks.started');
+    const w1 = f.start(['wait', 'raced']), w2 = f.start(['wait', 'raced']);
+    await until(() => f.marked('hooks.started'), 'a check to start again');
+    await nap(4000);   // a second check, if one was let in, starts its hook suite within this time
+    assert.equal(starts(), before + 1, 'one check runs again, not two');
+    f.go('hooks', 'gate');
+    for (const w of [await w1.done, await w2.done]) {
+      assert.equal(w.status, 0, w.all);
+      assert.match(w.stdout, keptRe('raced'));
+    }
+    assert.equal(f.releases().split('\n').filter((l) => l.includes(' · raced · ')).length, 1, 'one release line');
   });
 
   // ---- 14 ----
