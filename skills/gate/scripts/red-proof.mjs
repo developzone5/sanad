@@ -217,6 +217,10 @@ const TESTS_RAN = /^\s*(?:Passed!|Failed!)\s|^\s*Total tests:\s*[1-9]|^\s*Test R
 const NODE_TESTS_RAN = /^\s*(?:#|ℹ)\s*tests\s+[1-9]/m;
 // remote-sync.sh's line `SYNCED <host>:<folder> <commit> tree <tree>`: the commit, then the tree. The folder may hold a
 // space (review, 2026-12-06).
+// The longest a sync may take: longer than one package install there (task-folder.mjs INSTALL_LIMIT_MS, 15 minutes), so
+// a slow first install ends with its own line, not a sync cut off with none (review, 2026-12-06).
+export const SYNC_LIMIT_MS = 20 * 60 * 1000;
+
 export const SYNCED_PROOF = /^SYNCED .+ ([0-9a-f]{7,}) tree ([0-9a-f]{7,})\s*$/m;
 // The folder of that line (`<host>:<folder>`); a line without one names none.
 export const SYNCED_FOLDER = /^SYNCED [^:\s]+:(.+) [0-9a-f]{7,} tree [0-9a-f]{7,}\s*$/m;
@@ -1750,8 +1754,8 @@ async function main() {
     let treeBefore = '';
     if (keepsFacts || keepsRecord) { treeBefore = treeId(repo); proof.code = codeFingerprint(repo); if (treeId(repo) !== treeBefore) treeBefore = ''; }
     refuseRepeatInvalid(proof.code);
-    const sync = spawnSync(gitBash().exe, [path.join(os.homedir(), '.claude', 'scripts', 'remote', 'remote-sync.sh')], { cwd: repo, env: bashEnv(), encoding: 'utf8', windowsHide: true, timeout: 10 * 60 * 1000 });
-    const syncOut = (sync.stdout || '') + (sync.stderr || '');
+    const sync = spawnSync(gitBash().exe, [path.join(os.homedir(), '.claude', 'scripts', 'remote', 'remote-sync.sh')], { cwd: repo, env: bashEnv(), encoding: 'utf8', windowsHide: true, timeout: SYNC_LIMIT_MS });
+    const syncOut = (sync.stdout || '') + (sync.stderr || '') + (sync.error?.code === 'ETIMEDOUT' ? `\nFAILED: the sync did not end in ${SYNC_LIMIT_MS / 60000} minutes; run the proof again (npm's cache makes a second package install there faster)` : '');
     const remoteDown = 'RED-PROOF: REMOTE-DOWN — the test machine stopped answering during the proof; run it again (with the machine still down, it runs on this PC).';
     if (sync.status === 4 || /^REMOTE-DOWN\b/m.test(syncOut)) {
       // Nothing was sent: the same proof runs here, as with --local, and one line says so (2026-12-06).

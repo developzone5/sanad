@@ -190,7 +190,7 @@ export const HELPER_LIMIT_FILES = [
     'remote-web.test.mjs', 'review-notes.test.mjs', 'review-reuse-equivalence.test.mjs', 'review-reuse-record.test.mjs',
     'review-reuse-repair.test.mjs', 'session-start-behind.test.mjs', 'session-start-switches.test.mjs', 'stop-gate-environment.test.mjs',
     'stop-gate-lines-alone.test.mjs', 'stop-gate-once.test.mjs', 'stop-gate-promise.test.mjs', 'stop-gate-red-proof.test.mjs',
-    'stop-gate-remote-tip.test.mjs', 'stop-gate-switch-other-folder.test.mjs', 'timer-first-request.test.mjs', 'workflow-install-rollback.test.mjs',
+    'stop-gate-remote-tip.test.mjs', 'stop-gate-switch-other-folder.test.mjs', 'task-folder.test.mjs', 'timer-first-request.test.mjs', 'workflow-install-rollback.test.mjs',
     'workflow.test.js',
   ].map((n) => 'claude/hooks/tests/' + n),
   ...[
