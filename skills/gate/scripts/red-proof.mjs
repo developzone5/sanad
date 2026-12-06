@@ -174,6 +174,17 @@ import { holdTestMachine } from './test-machine-lock.mjs';
 import { syntaxProblem } from './ts-parser.mjs';
 import { titleMatches } from './test-names.mjs';
 
+// runRemote's answer when the test machine did not answer at the sync: the proof runs here (2026-12-06).
+const RUN_HERE = Symbol('run here');
+// This work folder's own folder on the test machine (task-folder.mjs, read only on this PC: the copy sent to the test
+// machine never runs runRemote, so it needs no remote tools beside it). '' when the tools are missing.
+async function taskFolderThere(repo) {
+  try {
+    const { taskOf } = await import(new URL('../../../scripts/remote/task-folder.mjs', import.meta.url));
+    return taskOf(repo)?.folder || '';
+  } catch { return ''; }
+}
+
 // Why each test failed (2026-11-06). An assertion about behavior proves the code is wrong. A
 // missing element, a type, reference or build error, or a timeout means the test itself (or the
 // machine) is wrong, so the run proves nothing yet: exit 3, SETUP.
@@ -204,6 +215,19 @@ const TESTS_RAN = /^\s*(?:Passed!|Failed!)\s|^\s*Total tests:\s*[1-9]|^\s*Test R
 // 2026-11-30 (owner, light path A task 2): the node runner's totals ("# tests 3", "ℹ tests 3") count too. A file that
 // fails to load counts as a test there, so such a run reads as one where a test ran: the safe side.
 const NODE_TESTS_RAN = /^\s*(?:#|ℹ)\s*tests\s+[1-9]/m;
+// remote-sync.sh's line `SYNCED <host>:<folder> <commit> tree <tree>`: the commit, then the tree. The folder may hold a
+// space (review, 2026-12-06).
+export const SYNCED_PROOF = /^SYNCED .+ ([0-9a-f]{7,}) tree ([0-9a-f]{7,})\s*$/m;
+// The folder of that line (`<host>:<folder>`); a line without one names none.
+export const SYNCED_FOLDER = /^SYNCED [^:\s]+:(.+) [0-9a-f]{7,} tree [0-9a-f]{7,}\s*$/m;
+
+// Every node_modules folder of the repository's top and its first-level folders, a link to one included (a task
+// folder on the test machine links its packages to the clone's: review, 2026-12-06).
+export function moduleFolders(repo) {
+  return ['node_modules', ...fs.readdirSync(repo).map(d => d + '/node_modules')]
+    .filter(m => { try { const st = fs.lstatSync(path.join(repo, m)); return st.isDirectory() || (st.isSymbolicLink() && fs.statSync(path.join(repo, m)).isDirectory()); } catch { return false; } });
+}
+
 /** True when the run's output shows no test that ran: no totals and no failing test but setup ones. */
 export function noTestRan(r) {
   const output = String(r && r.output || '');
@@ -1612,10 +1636,15 @@ async function main() {
 
   // On the test machine when there is one, by itself (2026-11-07: the rule "tests run on the test
   // machine" was written, but this script only ran here, so the proof ran on the busy desktop).
-  // `--local` runs here instead (only when the user says so, or there is no test machine).
+  // `--local` runs here instead (only when the user says so, or there is no test machine). 2026-12-06 (owner: "if the other
+  // PC does not answer, the work runs here as today, with one line that says so"): a machine that does not answer at the
+  // sync, before anything is sent, runs the proof here too.
   const gitText = (args) => { try { return execFileSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; } };
   const remoteHost = gitText(['config', '--get', 'sanad.remoteHost']);
-  if (remoteHost && !opts.includes('--local') && !plan && !breaks.some(b => b.single)) return runRemote();
+  if (remoteHost && !opts.includes('--local') && !plan && !breaks.some(b => b.single)) {
+    const went = await runRemote();
+    if (went !== RUN_HERE) return went;
+  }
   if (opts.includes('--show-remote')) { say('RED-PROOF: this proof runs here (no git config sanad.remoteHost, --local, or one --break); there is no remote command to show.'); process.exit(2); }
 
   // The env file's variables for every run, read where the tests run. Only the names are shown.
@@ -1641,7 +1670,11 @@ async function main() {
     if (!remoteRepo) { say('RED-PROOF: git config sanad.remoteHost is set but sanad.remoteRepo is not; set it, or run with --local.'); process.exit(2); }
     const remoteNode = gitText(['config', '--get', 'sanad.remoteNode']) || 'node';
     const windows = /^[A-Za-z]:\//.test(remoteRepo);
+    // The proof's own files stay in the clone's .git (a task folder's .git is a file); the proof runs in this work
+    // folder's own folder there (2026-12-06, task-folder.mjs), where remote-sync.sh puts the code.
     const dir = remoteRepo + '/.git/sanad-proof';
+    const taskDir = await taskFolderThere(repo);
+    if (!taskDir) { say('RED-PROOF: the task folder on the test machine cannot be named (~/.claude/scripts/remote/task-folder.mjs is missing); nothing ran.'); process.exit(2); }
     // Each proof has its own plan and log there (2026-11-11: two proofs started together, the server's and
     // the page's, shared one plan.json and one proof.log). Both are removed when the proof ends.
     const runId = `${process.pid}-${Date.now().toString(36)}`;
@@ -1661,16 +1694,19 @@ async function main() {
     const plainDir = Boolean(nodeDir) && !/["'%&|<>^`$!;\r\n]/.test(nodeDir);
     if (nodeDir && !plainDir) say(`RED-PROOF: the pinned Node's folder (${nodeDir}) holds a sign the shell reads, so it is not put first on the path of the test machine; only a bare \`node\` uses the pinned Node.`);
     const pathFirst = !plainDir ? '' : windows ? `set "PATH=${nodeDir.replace(/\//g, '\\')};%PATH%" && ` : `PATH='${nodeDir}':"$PATH" `;
-    const remoteCmd = pathFirst + [q(remoteNode), q(dir + '/red-proof.mjs'), '--repo', q(remoteRepo), '--local', '--plan', q(dir + '/' + planName),
+    // The folder the code is in there: this task's own folder, or the one the sync names (`remoteIn` below).
+    const remoteIn = (taskDir) => pathFirst + [q(remoteNode), q(dir + '/red-proof.mjs'), '--repo', q(taskDir), '--local', '--plan', q(dir + '/' + planName),
       ...(opt('--parallel') ? ['--parallel', String(parallel)] : []), '--timeout-min', String(timeoutMin), ...(envFile ? ['--test-env', q(envFile)] : []),
       // 2026-11-30 (light path C review): --strict-tests reaches the test machine too (it was dropped there).
       ...(opts.includes('--strict-tests') ? ['--strict-tests'] : []),
-      '--base', 'HEAD', '--cwd', q(rel ? remoteRepo + '/' + rel : remoteRepo), '--log', q(dir + '/' + logName),
+      '--base', 'HEAD', '--cwd', q(rel ? taskDir + '/' + rel : taskDir), '--log', q(dir + '/' + logName),
       '--', q(exe), ...command.slice(1).map(q)].join(' ');
+    let remoteCmd = remoteIn(taskDir);
     if (opts.includes('--show-remote')) { say(`RED-PROOF: on ${remoteHost} this runs: ${remoteCmd}`); process.exit(0); }
     // 2026-11-22 (owner): never beside a test run on the test machine; held until this process ends. A wait that runs
     // out stops the proof (exit 2); it never runs beside the other run.
-    if (!(await holdTestMachine(remoteHost, 'proof', 'red-proof', { say }))) process.exit(2);
+    const heldMachine = await holdTestMachine(remoteHost, 'proof', 'red-proof', { say });
+    if (!heldMachine) process.exit(2);
     const dbContainer = gitText(['config', '--get', 'sanad.remoteDbContainer']);
     const watchDb = dotnetRun && !warm && Boolean(dbContainer);
     let dbReady = false, dbPreflight;
@@ -1716,9 +1752,18 @@ async function main() {
     refuseRepeatInvalid(proof.code);
     const sync = spawnSync(gitBash().exe, [path.join(os.homedir(), '.claude', 'scripts', 'remote', 'remote-sync.sh')], { cwd: repo, env: bashEnv(), encoding: 'utf8', windowsHide: true, timeout: 10 * 60 * 1000 });
     const syncOut = (sync.stdout || '') + (sync.stderr || '');
-    const remoteDown = 'RED-PROOF: REMOTE-DOWN — the test machine does not answer. Ask the user before running here (--local).';
-    if (sync.status === 4 || /^REMOTE-DOWN\b/m.test(syncOut)) { say(remoteDown); process.exit(4); }
-    const synced = /SYNCED \S+ (\w+) tree (\w+)/.exec(syncOut);
+    const remoteDown = 'RED-PROOF: REMOTE-DOWN — the test machine stopped answering during the proof; run it again (with the machine still down, it runs on this PC).';
+    if (sync.status === 4 || /^REMOTE-DOWN\b/m.test(syncOut)) {
+      // Nothing was sent: the same proof runs here, as with --local, and one line says so (2026-12-06).
+      say(`RED-PROOF: HERE — ${remoteHost} does not answer, so this proof runs on this PC`);
+      heldMachine();
+      return RUN_HERE;
+    }
+    const synced = SYNCED_PROOF.exec(syncOut);
+    // The proof runs where the sync put the code: a sync of before (2026-12-06: the installer's own end-to-end run of a
+    // new proof uses the live sync) puts it in the clone, not in the task folder.
+    const syncedDir = SYNCED_FOLDER.exec(syncOut)?.[1];
+    if (synced && syncedDir) remoteCmd = remoteIn(syncedDir);
     if (!synced) { say('RED-PROOF: the test machine was not synced — ' + (syncOut.split(/\r?\n/).find(l => /NO-REMOTE|REMOTE-DIRTY|FAILED|fatal|error/i.test(l)) || 'no SYNCED line')); process.exit(2); }
     // The address remote-sync reached when the machine's name did not answer (its VIA line).
     const via = /^VIA (\S+)/m.exec(syncOut);
@@ -2370,8 +2415,7 @@ async function main() {
 
   async function runParallel(list) {
     const { dirty, head, commonDir } = treeUnderTest();
-    const modules = ['node_modules', ...fs.readdirSync(repo).map(d => d + '/node_modules')]
-      .filter(m => { try { return fs.lstatSync(path.join(repo, m)).isDirectory(); } catch { return false; } });
+    const modules = moduleFolders(repo);
     const cwdRel = path.relative(repo, cwdHere);
     const width = Math.min(parallel, list.length);
     const dotnet = isDotnetCommand(command);

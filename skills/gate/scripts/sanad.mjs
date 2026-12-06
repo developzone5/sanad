@@ -39,6 +39,9 @@ import { readProject, projectLines } from './project.mjs';
 import { browserState } from './browser-check.mjs';
 import { specFor, writeSpec } from './specs.mjs';
 import { ranCommand, ranTests, remoteWords } from './test-runs.mjs';
+// The task's own folder on the test machine (2026-12-06, task-folder.mjs); a copy without the remote tools writes local specs.
+let folderThere = () => '';
+try { const t = await import(new URL('../../../scripts/remote/task-folder.mjs', import.meta.url)); folderThere = (top, project) => t.taskFolder(project, t.nameOf(top)); } catch { /* no remote tools here */ }
 
 export const EVIDENCE_OPEN = (tree) => `<!-- sanad-evidence tree=${tree} -->`;
 export const EVIDENCE_CLOSE = '<!-- /sanad-evidence -->';
@@ -333,7 +336,8 @@ export function fillSpecs(f) {
   if (!f.notesDir || !f.suite) return f;
   const dir = typeof f.task?.receipts === 'string' && f.task.receipts ? f.task.receipts : path.join(f.notesDir, 'evidence');
   const get = (key) => (f.config || {})[key.toLowerCase().replace(/^sanad\./, '')] || '';
-  const host = get('sanad.remoteHost'), repo = host ? get('sanad.remoteRepo') : '';
+  const host = get('sanad.remoteHost'), project = host ? get('sanad.remoteRepo') : '';
+  const repo = project ? folderThere(f.top, project) : '';
   const machine = host && repo ? { host, repo } : null;
   const run = (file) => `node ${q(`${GATE_DIR}/evidence.mjs`)} --spec ${q(file)}`;
   const make = (name, mark, cwd) => {

@@ -77,7 +77,7 @@ test('siblings: a code change with no --siblings is NOT RUN and fails, with the 
   write('web/src/a.ts', 'export const a = 14;\n');
   const r = run(repo, ['--places', placesFor(repo)]);
   assert.equal(r.status, 1, r.stdout + r.stderr);
-  assert.match(r.stdout, /^PRE-REVIEW: 7 of 8 checks passed · 3 skipped/m);
+  assert.match(r.stdout, /^PRE-REVIEW: 7 of 8 checks passed · 4 skipped/m);
   const cmd = `node ${siblingsScript.replace(/\\/g, '/')} --brief --notes <notes> --repo ${fs.realpathSync.native(repo).replace(/\\/g, '/')}`;
   assert.ok(r.stdout.toLowerCase().includes(`  ✗ siblings — NOT RUN\n      look for the places the list misses, before code: ${cmd}`.toLowerCase()), r.stdout);
   assert.match(r.stdout, /--record <report> --notes <notes>/);
@@ -137,7 +137,7 @@ test('places: a code change with no --places is NOT RUN and fails, with the comm
   const r = run(repo);
   assert.equal(r.status, 1, r.stdout + r.stderr);
   // 2026-11-14: the sibling check is owed too, and shows as its own NOT RUN line.
-  assert.match(r.stdout, /^PRE-REVIEW: 6 of 8 checks passed · 3 skipped/m);
+  assert.match(r.stdout, /^PRE-REVIEW: 6 of 8 checks passed · 4 skipped/m);
   // The repo as git names it: on CI the temp folder is RUNNER~1 to Node and runneradmin to git (2026-11-13).
   const cmd = `node ${placesScript.replace(/\\/g, '/')} --repo ${fs.realpathSync.native(repo).replace(/\\/g, '/')} --names <names> --out <notes>/places.md`;
   assert.ok(r.stdout.toLowerCase().includes(`  ✗ places — NOT RUN\n      list every place that uses what you change: ${cmd}`.toLowerCase()), r.stdout);
@@ -278,7 +278,10 @@ test('a package with no node_modules here: lint and types run in the clone on th
   const remote = { host: 'pc2', repo: 'C:/r/My App', node: 'C:/n/node.exe' };
   const { checks } = planChecks({ repo, base: 'base', node: process.execPath, remote });
   const named = (start) => checks.filter(c => c.name.startsWith(start));
-  assert.deepEqual(named('lint').map(c => c.name).sort(), ['lint app (1 file, on pc2)', 'lint web (1 file)'], 'the package with node_modules stays here');
+  // 2026-12-06 (owner, part 2): the package with node_modules here runs there too, with this PC as its fallback.
+  assert.deepEqual(named('lint').map(c => c.name).sort(), ['lint app (1 file, on pc2)', 'lint web (1 file, on pc2)']);
+  assert.equal(named('lint app')[0].local, undefined, 'no tools here: no fallback here');
+  assert.equal(named('lint web')[0].local.name, 'lint web (1 file)');
   const [lint] = named('lint app'), [types] = named('types app');
   assert.equal(lint.cmd, 'ssh'); assert.equal(lint.remote, true);
   // 2026-11-25 (owner, test 4): the pinned Node's folder comes first on the path, so a program the check starts finds it too.
@@ -287,7 +290,8 @@ test('a package with no node_modules here: lint and types run in the clone on th
   assert.equal(types.name, 'types app (on pc2)');
   assert.ok(types.args.at(-1).startsWith(there + String.raw`node_modules/typescript/bin/tsc -p tsconfig.json --noEmit --incremental --tsBuildInfoFile %TEMP%\sanad-tsc-`), types.args.at(-1));
   assert.match(types.args.at(-1), /sanad-tsc-[0-9a-f]{12}\.tsbuildinfo$/);
-  assert.equal(named('types web')[0].cmd, process.execPath, 'types of the package with node_modules stay here');
+  assert.equal(named('types web')[0].cmd, 'ssh');
+  assert.equal(named('types web')[0].local.cmd, process.execPath, 'types of the package with node_modules fall back to here');
   // A clone on a machine that is not Windows.
   const posix = planChecks({ repo, base: 'base', node: process.execPath, remote: { host: 'box', repo: '/srv/app', node: 'node' } }).checks.find(c => c.name.startsWith('lint app'));
   assert.equal(posix.args.at(-1), "cd '/srv/app/app' && node node_modules/eslint/bin/eslint.js src/b.ts");
@@ -329,10 +333,10 @@ test('a part left out for a missing option is named as skipped, and is not a fai
   write('web/src/a.ts', 'export const a = 7;\n');
   const r = run(repo, closed(repo));
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.match(r.stdout.trimEnd().split(/\r?\n/).at(-1), /^PRE-REVIEW: 8 of 8 checks passed · 3 skipped: ticket lines, test labels, size growth · 1 changed file\(s\) · /);
+  assert.match(r.stdout.trimEnd().split(/\r?\n/).at(-1), /^PRE-REVIEW: 8 of 8 checks passed · 4 skipped: ticket lines, test labels, size growth, build · 1 changed file\(s\) · /);
   assert.match(r.stdout, /\n {2}– ticket lines: skipped \(no --lines\)\n {2}– test labels: skipped \(no --check\)\n {2}– size growth: skipped \(no --was\)/);
   const all = planChecks({ repo, base: 'base', node: process.execPath, remote: null, lines: 'l.md', check: 'c.md', was: 'small', places: 'p.md' });
-  assert.deepEqual(all.skipped, [], 'every option given: nothing skipped');
+  assert.deepEqual(all.skipped.map((s) => s.name), ['build'], 'every option given: only the build is skipped (no sanad.build set)');
 });
 
 test('the project check\'s GAP and NOTE lines show also when it passes', () => {
@@ -377,7 +381,7 @@ test('types run for every project the root tsconfig references, each under its o
   write('web/src/a.ts', 'export const a = 10;\n');
   write('app/src/b.ts', 'export const b = 2;\n');
   const { checks } = planChecks({ repo, base: 'base', node: process.execPath, remote: { host: 'pc2', repo: 'C:/r/App', node: 'node' } });
-  const here = checks.filter((c) => c.name.startsWith('types web'));
+  const here = checks.filter((c) => c.name.startsWith('types web')).map((c) => c.local);
   assert.deepEqual(here.map((c) => c.name), ['types web (app)', 'types web (node)']);
   assert.deepEqual(here.map((c) => c.args[c.args.indexOf('-p') + 1]), ['tsconfig.app.json', 'tsconfig.node.json']);
   assert.notEqual(here[0].args.at(-1), here[1].args.at(-1), 'each project keeps its own build info');
@@ -415,33 +419,6 @@ test('ESLint fails on a warning, and the C# format check also gets changed proje
   assert.equal(format.length, 1);
   assert.deepEqual(format[0].args, ['csharpier', 'check', 'Api.csproj', 'Build.targets', 'Directory.Build.props']);
   assert.equal(format[0].name, 'format Api (3 project files)');
-});
-
-// The clone on the test machine is one folder: a sync while another task's check runs there would change
-// the code under that check.
-test('another task whose check runs on the test machine now is seen; this task, a finished or a dead one is not', async () => {
-  const { otherTaskOnRemote } = await import('../scripts/pre-review.mjs');
-  const dir = fs.mkdtempSync(path.join(root, 'locks-'));
-  const before = process.env.SANAD_CHECK_LOCK_DIR;
-  process.env.SANAD_CHECK_LOCK_DIR = dir;
-  try {
-    const remote = { host: 'pc2', repo: 'C:/r/App', node: 'node' };
-    const mine = path.join(root, 'mine'), other = path.join(root, 'other');
-    const lock = (name, over) => fs.writeFileSync(path.join(dir, name + '.json'), JSON.stringify({ toplevel: other, pid: process.pid,
-      expiresAt: new Date(Date.now() + 600000).toISOString(), command: 'C:/Windows/System32/OpenSSH/ssh.exe -o BatchMode=yes pc2 cd /d C:\r\App && dotnet test', ...over }));
-    assert.equal(otherTaskOnRemote(mine, remote), '', 'no lock, no other task');
-    lock('same', { toplevel: mine });
-    lock('expired', { expiresAt: new Date(Date.now() - 1000).toISOString() });
-    lock('dead', { pid: 2147483646 });
-    lock('local', { command: 'dotnet test App.sln' });
-    lock('other-host', { command: 'ssh pc20 dotnet test' });
-    fs.writeFileSync(path.join(dir, 'half-written.json'), '{"toplevel":');
-    assert.equal(otherTaskOnRemote(mine, remote), '');
-    lock('running');
-    assert.equal(otherTaskOnRemote(mine, remote), other);
-  } finally {
-    if (before === undefined) delete process.env.SANAD_CHECK_LOCK_DIR; else process.env.SANAD_CHECK_LOCK_DIR = before;
-  }
 });
 
 // 2026-11-16: a Check line in the wrong shape ("- C1 [T1] …") passed both pre-review runs and was refused only by

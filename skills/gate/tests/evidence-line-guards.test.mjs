@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { taskOf } from '../../../scripts/remote/task-folder.mjs';
 import { runCommand, remoteTarget, redact, rerunSuggestion } from '../scripts/evidence.mjs';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workflow-evidence-guards-'));
@@ -24,10 +25,12 @@ const copyAs = name => {
   return file;
 };
 const ssh = copyAs('ssh');
-const THERE = 'C:/Users/Tester/source/repos/App';
-const WIN_THERE = THERE.replace(/\//g, '\\');
+// 2026-12-06 (part 2): a run is bound to this work folder's own folder beside the clone; each fixture sets it.
+const PROJECT = 'C:/Users/Tester/source/repos/App';
+let THERE = PROJECT;
+let WIN_THERE = THERE.replace(/\//g, '\\');
 
-function fixture({ host = 'pc2', remoteRepo = THERE } = {}) {
+function fixture({ host = 'pc2', remoteRepo = PROJECT } = {}) {
   const repo = fs.mkdtempSync(path.join(root, 'repo-'));
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   git('init', '-q'); git('config', 'user.name', 'Evidence fixture'); git('config', 'user.email', 'fixture@example.invalid');
@@ -36,6 +39,8 @@ function fixture({ host = 'pc2', remoteRepo = THERE } = {}) {
   if (remoteRepo) git('config', 'sanad.remoteRepo', remoteRepo);
   fs.writeFileSync(path.join(repo, 'app.js'), 'export const value = 1;\n');
   git('add', 'app.js'); git('commit', '-qm', 'fixture');
+  const task = taskOf(repo);
+  if (task) { THERE = task.folder; WIN_THERE = THERE.replace(/\//g, '\\'); }
   return { repo, git };
 }
 const treeOf = async repo => (await runCommand({ executable: process.execPath, args: ['-e', '0'], cwd: repo, outputRoot: out })).source.treeBefore;
@@ -103,7 +108,7 @@ test('the host of an ssh run is the test machine in any case and with a user@; a
   // An address that is not the configured name cannot be known to be the same machine: not bound, so not credited.
   const ip = await remoteRun(repo, '192.168.1.20', line, sameTreeProbe(await treeOf(repo)));
   assert.equal(ip.result.status, 'failed');
-  assert.match(ip.result.reason, /not bound to the test machine clone/);
+  assert.match(ip.result.reason, /not bound to the test machine/);
   assert.equal(ip.ran, false);
   // Inside another shell line it is not bound either.
   const bash = copyAs('bash');
@@ -132,7 +137,7 @@ test('a sibling folder that starts like the clone, a later cd, or a mere mention
   const probe = sameTreeProbe(await treeOf(repo));
   const { result, ran } = await remoteRun(repo, 'pc2', `cd /d ${WIN_THERE}-old && node -v`, probe);
   assert.equal(result.status, 'failed');
-  assert.match(result.reason, /not bound to the test machine clone/);
+  assert.match(result.reason, /not bound to the test machine/);
   assert.equal(ran, false);
 });
 

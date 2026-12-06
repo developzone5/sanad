@@ -17,9 +17,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 
-const [top, host, remoteRepo] = process.argv.slice(2);
+// 2026-12-06 (part 2): `--checks-only` for a task's own folder there (task-folder.mjs): the browser-check app is served
+// from the clone, not from it, so only a check in that folder counts.
+const [top, host, remoteRepo, only] = process.argv.slice(2);
 if (!top || !host || !remoteRepo) process.exit(0);
 const flat = (text) => String(text || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+// The folder as a whole path in the command: the clone C:/r/App is not inside the task folder C:/r/App-sanad-x.
+const inCommand = (command, folder) => {
+  const f = flat(folder).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?:^|[\\s"'=])${f}(?:$|[\\s"'/&|;])`).test(flat(command));
+};
 // Two names of one folder are the same folder: the 8.3 short name of a temp folder (C:\Users\RUNNER~1\…,
 // seen on the CI machine the day this shipped), a link, another letter case. The real path decides; a
 // folder that is gone keeps its written name.
@@ -39,12 +46,13 @@ for (const name of names) {
   try {
     const lock = JSON.parse(fs.readFileSync(path.join(lockDir, name), 'utf8'));
     if (!(Date.parse(lock.expiresAt) > Date.now()) || !lock.toplevel || same(lock.toplevel, top) || !alive(lock.pid)) continue;
-    if (!flat(lock.command).includes(flat(remoteRepo)) || !sameProcess(lock)) continue;
+    if (!inCommand(lock.command, remoteRepo) || !sameProcess(lock)) continue;
     console.log(`a check of ${flat(lock.toplevel) === flat(path.resolve(lock.toplevel)) ? lock.toplevel : String(lock.toplevel).replace(/\\/g, '/')} is running in ${host}:${remoteRepo} (since ${lock.startedAt}), and a sync would change the code under it. Wait for it to end, then run this again.`);
     process.exit(0);
   } catch { /* a lock being written: not a running check yet */ }
 }
 
+if (only === '--checks-only') process.exit(0);
 try {
   const owner = fs.readFileSync(path.join(state, `remote-web-${host}.owner`), 'utf8').trim();
   const [pid, winpid] = fs.readFileSync(path.join(state, `remote-web-${host}.link`), 'utf8').trim().split(/\s+/);

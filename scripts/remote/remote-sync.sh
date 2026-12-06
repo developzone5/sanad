@@ -1,23 +1,28 @@
 #!/usr/bin/env bash
 # remote-sync.sh — put exactly the code of this folder on the remote test machine, without a push.
 #
-# Usage: bash ~/.claude/scripts/remote/remote-sync.sh
+# Usage: bash ~/.claude/scripts/remote/remote-sync.sh [--project]
 #   Optional setting (none set = run everything locally, as before):
 #     git config --global sanad.remoteHost <ssh-alias>      the remote test machine
 #     git config sanad.remoteRepo <path-on-remote>          this repository's clone there (per repo)
 #     git config --global --add sanad.remoteAddress <ip>   tried when the alias's name does not answer
 #   The commit here plus every uncommitted, not-ignored change goes over as a git bundle (your index
-#   and branch are untouched). The remote clone, which must be clean, checks out that exact tree
-#   (detached). Then run builds and tests there as a plain command, judged by its output:
-#     ssh <alias> "cd /d <path-on-remote>\<subfolder> && <command>"
+#   and branch are untouched). 2026-12-06 (owner, part 2): the code goes to THIS work folder's own folder there,
+#   beside the clone and named after the branch (task-folder.mjs: <clone>-sanad-<branch>-<id>), made on the first
+#   sync; two tasks no longer wait for one clone. A task folder whose work folder here is gone is removed (one line
+#   each). --project (the browser-check app, remote-web.sh) checks the exact tree out in the clone itself, which
+#   must be clean, as before. Then run builds and tests there as a plain command, judged by its output:
+#     ssh <alias> "cd /d <folder-on-remote>\<subfolder> && <command>"
 # Prints SYNCED <alias>:<path> <commit> tree <tree> (exit 0), or NO-REMOTE (3: run locally),
-# REMOTE-DOWN (4: ask the user before running locally), REMOTE-DIRTY (5), FAILED (1),
-# REMOTE-BUSY (11: another task's check or browser-check app uses the clone now; wait or stop it).
+# REMOTE-DOWN (4: run on this machine and say so in one line), REMOTE-DIRTY (5), FAILED (1),
+# REMOTE-BUSY (11: another task's check or browser-check app uses the folder now; wait or stop it).
 # A fetch on the remote that fails is tried once more after 5 s; it prints RETRY: <what> on <alias> (stderr).
-# 2026-11-06: the user's desktop ran a full suite at a third of its speed with timeouts; the user's
-# rule is "the remote machine first, ask before using this one".
+# 2026-11-06: the user's desktop ran a full suite at a third of its speed with timeouts: the remote machine first.
+# 2026-12-04 (owner): "if the other PC does not answer, the work runs here as today, with one line that says so".
 set -uo pipefail
 
+mode=task
+case "${1:-}" in --project) mode=project ;; '') ;; *) echo "FAILED: usage: remote-sync.sh [--project]"; exit 1 ;; esac
 host=$(git config --get sanad.remoteHost || true)
 [ -n "$host" ] || { echo "NO-REMOTE: no sanad.remoteHost is set; run locally."; exit 3; }
 top=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "FAILED: not inside a git repository"; exit 1; }
@@ -25,6 +30,17 @@ rrepo=$(git -C "$top" config --get sanad.remoteRepo || true)
 [ -n "$rrepo" ] || { echo "NO-REMOTE: sanad.remoteHost is $host, but this repository has no sanad.remoteRepo; run locally or set it."; exit 3; }
 case "$rrepo" in *[\"\&\|\<\>\^%]*) echo "FAILED: sanad.remoteRepo holds a shell character"; exit 1;; esac
 integ=$(git -C "$top" config --get sanad.integration || echo staging)
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+target=$rrepo
+if [ "$mode" = task ]; then
+  where=$(node "$here/task-folder.mjs" where "$top" 2>/dev/null | tr -d '\r')
+  IFS=$'\t' read -r tname tdir tmach <<< "$where"
+  [ -n "${tdir:-}" ] && [ -n "${tmach:-}" ] || { echo "FAILED: the task folder could not be named (node $here/task-folder.mjs where $top)"; exit 1; }
+  case "$tdir$top$tmach" in *[\"\&\|\<\>\^%\`\$\!\;]*) echo "FAILED: the task folder, this folder or this machine's name holds a shell character"; exit 1;; esac
+  rnode=$(git -C "$top" config --get sanad.remoteNode || echo node)
+  case "$rnode" in *[\"\&\|\<\>\^%]*) echo "FAILED: sanad.remoteNode holds a shell character"; exit 1;; esac
+  target=$tdir
+fi
 
 # The machine by its name first, then by each saved address (2026-11-08: the name stopped resolving
 # while the address answered): git config --global --add sanad.remoteAddress <ip>.
@@ -35,7 +51,7 @@ if ! reach; then
   for a in $(git config --get-all sanad.remoteAddress 2>/dev/null); do
     if reach -o "HostName=$a"; then found=$a; break; fi
   done
-  [ -n "$found" ] || { echo "REMOTE-DOWN: $host does not answer by name or by any sanad.remoteAddress. Ask the user before running on this machine."; exit 4; }
+  [ -n "$found" ] || { echo "REMOTE-DOWN: $host does not answer by name or by any sanad.remoteAddress. Run the work on this machine, and say so in one line."; exit 4; }
   via=(-o "HostName=$found")
 fi
 ssh_q() { ssh -o BatchMode=yes -o ConnectTimeout=12 ${via[@]+"${via[@]}"} "$host" "$@"; }
@@ -49,12 +65,11 @@ fetch_twice() { # <what, for the RETRY line> <command run there>
   ssh_q "$2" >/dev/null 2>&1
 }
 
-# 2026-11-12: the clone on the test machine is ONE folder for every worktree of this repository. A sync
-# while another task's check runs in it, or while another task's browser-check app is served from it,
-# changes the code under that task: its tests then ran on mixed code and still "passed". Refuse, and say
-# who holds the clone (remote-busy.mjs). This folder's own check or app does not block.
-here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-busy=$(node "$here/remote-busy.mjs" "$top" "$host" "$rrepo" 2>/dev/null || true)
+# 2026-11-12: a sync while another task's check runs in the folder, or while another task's browser-check app is
+# served from the clone, changes the code under that task: its tests then ran on mixed code and still "passed".
+# Refuse, and say who holds it (remote-busy.mjs). This folder's own check or app does not block. A task folder is
+# this work folder's alone: only a check in it counts, never the app (2026-12-06).
+busy=$(node "$here/remote-busy.mjs" "$top" "$host" "$target" ${tdir:+--checks-only} 2>/dev/null || true)
 [ -z "$busy" ] || { echo "REMOTE-BUSY: $busy"; exit 11; }
 
 # One sync at a time from this machine (2026-11-11: two proofs started together, the server's and the page's,
@@ -86,8 +101,11 @@ else commit=$(git -C "$top" commit-tree "$tree" -p "$head" -m "sanad remote run 
 # The remote fetches the integration branch itself; the bundle carries only what it lacks.
 # Files there that are not in git count too (2026-11-12): the checkout below keeps them, and a leftover
 # source or test file is compiled into the run, so the result is not for this folder's code alone.
-dirty=$(ssh_q "cd /d \"$rrepo\" && git status --porcelain" 2>/dev/null | tr -d '\r')
-[ -z "$dirty" ] || { echo "REMOTE-DIRTY: $host:$rrepo has uncommitted changes or files that are not in git:"; echo "$dirty" | head -5; exit 5; }
+# A task folder is cleaned by task-folder.mjs instead: only the tool writes there.
+if [ "$mode" = project ]; then
+  dirty=$(ssh_q "cd /d \"$rrepo\" && git status --porcelain" 2>/dev/null | tr -d '\r')
+  [ -z "$dirty" ] || { echo "REMOTE-DIRTY: $host:$rrepo has uncommitted changes or files that are not in git:"; echo "$dirty" | head -5; exit 5; }
+fi
 fetch_twice "git fetch" "cd /d \"$rrepo\" && git fetch -q origin" || { echo "FAILED: git fetch on $host"; exit 1; }
 base=$(git -C "$top" merge-base "origin/$integ" "$commit" 2>/dev/null || true)
 ref="refs/sanad/remote-run"
@@ -101,9 +119,34 @@ else
   fetch_twice "fetch the bundle" "cd /d \"$rrepo\" && git fetch -q -f .git/sanad-run.bundle +$ref:$ref && del .git\\sanad-run.bundle" || { git -C "$top" update-ref -d "$ref"; echo "FAILED: fetch the bundle on $host"; exit 1; }
 fi
 git -C "$top" update-ref -d "$ref"
-ssh_q "cd /d \"$rrepo\" && git -c advice.detachedHead=false checkout -q --detach $commit" >/dev/null 2>&1 || { echo "FAILED: checkout on $host"; exit 1; }
-got=$(ssh_q "cd /d \"$rrepo\" && git rev-parse HEAD^^{tree}" 2>/dev/null | tr -d '\r' | tail -1)
-[ "$got" = "$tree" ] || { echo "FAILED: $host has tree $got, expected $tree"; exit 1; }
-echo "SYNCED $host:$rrepo $commit tree $tree"
+if [ "$mode" = project ]; then
+  ssh_q "cd /d \"$rrepo\" && git -c advice.detachedHead=false checkout -q --detach $commit" >/dev/null 2>&1 || { echo "FAILED: checkout on $host"; exit 1; }
+  got=$(ssh_q "cd /d \"$rrepo\" && git rev-parse HEAD^^{tree}" 2>/dev/null | tr -d '\r' | tail -1)
+  [ "$got" = "$tree" ] || { echo "FAILED: $host has tree $got, expected $tree"; exit 1; }
+else
+  # The task folder: made or reused there by task-folder.mjs, run with the pinned Node (one call), its packages linked
+  # or installed. Its lines (TASK-FOLDER, PACKAGES, FAILED) are shown; TREE is checked; TASK names the other folders.
+  tool="$rrepo/.git/sanad-task-folder.mjs"
+  scp -q -o BatchMode=yes ${via[@]+"${via[@]}"} "$here/task-folder.mjs" "$host:$tool" || { echo "FAILED: copy task-folder.mjs to $host"; exit 1; }
+  run_tool() { ssh_q "cd /d \"$rrepo\" && \"$rnode\" \"$tool\" $*" 2>&1 | tr -d '\r'; }
+  out=$(run_tool prepare --project "\"$rrepo\"" --folder "\"$tdir\"" --name "$tname" --commit "$commit" --owner "\"$top\"" --machine "\"$tmach\"")
+  printf '%s\n' "$out" | grep -E '^(TASK-FOLDER|PACKAGES|FAILED)' || true
+  got=$(printf '%s\n' "$out" | sed -n 's/^TREE //p' | tail -1)
+  [ "$got" = "$tree" ] || { printf '%s\n' "$out" | grep -q '^FAILED' || echo "FAILED: $host:$tdir has tree ${got:-none}, expected $tree"; exit 1; }
+fi
+echo "SYNCED $host:$target $commit tree $tree"
 [ ${#via[@]} -eq 0 ] || echo "VIA ${via[1]#HostName=} (the name $host did not answer; this address did)"
-echo "Run there: ssh ${via[@]+"${via[@]} "}$host \"cd /d $rrepo\\<subfolder> && <command>\""
+echo "Run there: ssh ${via[@]+"${via[@]} "}$host \"cd /d $target\\<subfolder> && <command>\""
+# 2026-12-06 (owner, part 2): a task folder whose work folder here is gone (or that this work folder left for another
+# branch) is removed; only one the tool made, one line each. A removal that fails is said and changes nothing above.
+if [ "$mode" = task ]; then
+  printf '%s\n' "$out" | node "$here/task-folder.mjs" stale --top "$top" --name "$tname" --machine "$tmach" 2>/dev/null | tr -d '\r' |
+  while IFS=$'\t' read -r oname why; do
+    case "$oname" in ''|*[!A-Za-z0-9._-]*) continue ;; esac
+    said=$(run_tool remove --project "\"$rrepo\"" --name "$oname" | grep -m1 -E '^(REMOVED|FAILED)')
+    case "$said" in
+      REMOVED*) echo "TASK-FOLDER: removed $host:${said#REMOVED } ($why)" ;;
+      *) echo "TASK-FOLDER: not removed $oname on $host ($why): ${said:-no answer}" ;;
+    esac
+  done
+fi
