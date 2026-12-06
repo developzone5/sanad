@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { runCommand } from '../scripts/evidence.mjs';
+import { taskOf } from '../../../scripts/remote/task-folder.mjs';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workflow-evidence-remote-dirty-'));
 // Best effort: Windows may hold the copied program for a moment after its last run.
@@ -59,14 +60,16 @@ let cases = 0;
 // commit; without, a path that only a stand-in probe is asked about.
 function fixture({ clone = false } = {}) {
   const dir = path.join(root, 'case' + (++cases));
-  const repo = path.join(dir, 'repo'), there = path.join(dir, 'clone').replace(/\\/g, '/');
+  const repo = path.join(dir, 'repo'), project = path.join(dir, 'clone').replace(/\\/g, '/');
   fs.mkdirSync(repo, { recursive: true });
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   git('init', '-q'); git('config', 'user.name', 'Evidence fixture'); git('config', 'user.email', 'fixture@example.invalid');
   git('config', 'core.autocrlf', 'false'); git('config', 'core.excludesFile', emptyIgnore);
-  git('config', 'sanad.remoteHost', HOST); git('config', 'sanad.remoteRepo', there);
+  git('config', 'sanad.remoteHost', HOST); git('config', 'sanad.remoteRepo', project);
   fs.writeFileSync(path.join(repo, 'app.js'), 'export const value = 1;\n');
   git('add', 'app.js'); git('commit', '-qm', 'fixture');
+  // 2026-12-06 (part 2): the run is bound to this work folder's own folder beside the clone (task-folder.mjs).
+  const there = taskOf(repo).folder;
   if (clone) git('clone', '-q', '-c', 'core.autocrlf=false', repo, there);
   return { repo, there };
 }

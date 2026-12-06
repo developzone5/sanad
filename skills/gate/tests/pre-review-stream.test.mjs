@@ -107,8 +107,8 @@ test('--part code runs lint and types only; --part lists runs the list checks an
   let seen = [];
   const code = await preReview({ ...opts, part: 'code', run: fake({ seen }) });
   assert.deepEqual(seen.sort(), ['lint web (1 file)', 'types web']);
-  assert.match(code.text, /^PRE-REVIEW \(part: code\): 2 of 2 checks passed · 1 changed file\(s\)/);
-  assert.doesNotMatch(code.text, /skipped|NOT RUN/, 'nothing of the other half is named or owed');
+  assert.match(code.text, /^PRE-REVIEW \(part: code\): 2 of 2 checks passed · 1 skipped: build · 1 changed file\(s\)/);
+  assert.doesNotMatch(code.text, /ticket lines|places|siblings|size|NOT RUN/, 'nothing of the other half is named or owed');
   seen = [];
   const lists = await preReview({ ...opts, part: 'lists', run: fake({ seen, out: { size: 'SIZE: small (diff) — x' } }) });
   assert.deepEqual(seen.sort(), ['places', 'siblings', 'size', 'ticket lines']);

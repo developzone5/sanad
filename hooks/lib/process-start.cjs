@@ -8,7 +8,7 @@
 // PowerShell, 2-3 s, more than 6 s under a full test suite's load, so it gets 10 s; Linux reads /proc;
 // macOS runs ps). A lock without pidStartedAt (the old format), or a start the system does not tell in
 // time, keeps the id check alone; only an id now free counts as gone.
-// 2026-11-14: moved here from check-lock-guard.js, so remote-busy.mjs and pre-review.mjs (otherTaskOnRemote)
+// 2026-11-14: moved here from check-lock-guard.js, so remote-busy.mjs (and, until 2026-12-06, pre-review.mjs)
 // use the same check: they asked the id alone, and a reused id kept a stale lock alive there.
 const fs = require('fs');
 const path = require('path');

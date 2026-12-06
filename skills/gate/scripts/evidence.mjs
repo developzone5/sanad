@@ -6,6 +6,10 @@ import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { isMain } from './is-main.mjs';
 import { holdTestMachine } from './test-machine-lock.mjs';
+// The task's own folder on the test machine (2026-12-06, task-folder.mjs). A copy of this file without the remote tools
+// beside it binds no ssh run, so such a run is refused (lineProblem), never bound to the wrong folder.
+let taskOf = () => null;
+try { ({ taskOf } = await import(new URL('../../../scripts/remote/task-folder.mjs', import.meta.url))); } catch { /* no remote tools here */ }
 
 // Credential key names are matched as whole words after splitting camelCase,
 // PascalCase, snake_case and kebab-case (accessToken, ClientSecret, x-api-key
@@ -159,10 +163,13 @@ function takeLock(receipt, timeoutMs) {
 // before the command starts (otherwise the command does not start: a run on other code is a wasted
 // run) and still hold it when the command ends. The test machine runs Windows, as for remote-sync.sh.
 function configValue(cwd, key) { try { return sourceGit(cwd, ['config', '--get', key]); } catch { return ''; } }
+// 2026-12-06 (owner, part 2): each work folder has its own folder there (task-folder.mjs); a run is bound to that folder,
+// not to the shared clone, which no task's sync moves any more.
 export function remoteTarget(executable, args, toplevel) {
   if (!/^ssh(?:\.exe)?$/i.test(path.basename(String(executable)))) return null;
-  const host = configValue(toplevel, 'sanad.remoteHost'), repo = configValue(toplevel, 'sanad.remoteRepo');
-  if (!host || !repo) return null;
+  const task = taskOf(toplevel);
+  if (!task) return null;
+  const host = task.host, repo = task.folder;
   // 2026-11-18: the host is the same machine in any case and with a `user@` in front (DESKTOP-PC2, desktop-pc2,
   // tester@DESKTOP-PC2); and the line must `cd /d` into the clone (or a folder inside it) as its LAST cd, not only
   // mention its path: a sibling folder App-old beside App, or a later cd, is another folder's code.
@@ -392,7 +399,11 @@ export function lineProblem(executable, args, cwd, source, remote) {
     if (hiding) return `The shell line has ${hiding} outside quotes: the exit code is the last command's, so an earlier failure would not fail this check. Run the check command alone (no pipe, "||", ";" or single "&").`;
     if (executableWord(executable) !== 'ssh' && /(?:^|[\s&|;("'])ssh(?:\.exe)?(?=[\s"'])/i.test(line.script)) return 'An ssh inside another shell line is not bound to the test machine clone. Run ssh as the check command itself.';
   }
-  if (executableWord(executable) === 'ssh' && source && !remote) return 'An ssh run is not bound to the test machine clone: sanad.remoteHost and sanad.remoteRepo must be set, the host must be that machine, and the remote line must "cd /d" into the clone (or a folder inside it) as its last cd. Otherwise the receipt would only describe this folder.';
+  if (executableWord(executable) === 'ssh' && source && !remote) {
+    const task = taskOf(source.toplevel);
+    return 'An ssh run is not bound to the test machine: sanad.remoteHost and sanad.remoteRepo must be set, the host must be that machine, and the remote line must "cd /d" into this work folder\'s own folder there' +
+      (task ? ` (${task.folder}, or a folder inside it)` : ' (the folder remote-sync.sh names, or a folder inside it)') + ' as its last cd. Otherwise the receipt would only describe this folder.';
+  }
   // 2026-11-18: on the test machine a path that leaves the clone runs other code, and the receipt would be bound to the clone.
   if (remote && line) {
     const stray = remoteStray(line.script, remote.repo);
@@ -405,6 +416,18 @@ export function lineProblem(executable, args, cwd, source, remote) {
     if (other) return `The command points at another Git work tree (${other.word}, in ${other.top}); this receipt is bound to ${source.toplevel}. Use a path inside this repository.`;
   }
   return null;
+}
+
+// A run for the test machine whose spec names this PC's command too (`here`, an executable and its argv), and that stopped
+// because the machine's folder could not be read BEFORE the command started (no answer, or no folder yet): that command
+// runs here instead (2026-12-06). Any other end of the run (a failure there, other code there, a busy machine) is its
+// answer, as before.
+export function hereFallback(spec, result) {
+  const here = spec && spec.here;
+  if (!here || typeof here.executable !== 'string' || !here.executable || !Array.isArray(here.args) || here.args.some((a) => typeof a !== 'string')) return false;
+  if (here.cwd !== undefined && (typeof here.cwd !== 'string' || !path.isAbsolute(here.cwd))) return false;
+  if (/^ssh(?:\.exe)?$/i.test(path.basename(here.executable))) return false;
+  return Boolean(result && result.remote && result.nativeExitCode === null && /^Cannot read the code on the test machine \([^)]*\) before the check\.$/.test(String(result.reason || '')));
 }
 
 // `remoteProbe` (a function, so never from a JSON spec) stands in for the test machine in tests.
@@ -814,13 +837,23 @@ if (isMain(import.meta.url)) {
     const input = JSON.parse(fs.readFileSync(spec, 'utf8'));
     const say = line => process.stdout.write(line + '\n');
     let result = await runCommand({ ...input, note: say });
+    // 2026-12-06 (owner: "if the other PC does not answer, the work runs here as today, with one line that says so"): a
+    // spec for the test machine carries the same command for this PC (`here`, specs.mjs). When the machine gave no answer
+    // before the command started, that command runs here, bound to this folder's code as every local run is.
+    let ranSpec = input;
+    if (result.status === 'failed' && hereFallback(input, result)) {
+      say(`HERE: the test machine (${result.remote.host}) did not answer before the check (or has no folder for this task yet), so this check runs on this PC`);
+      ranSpec = { ...input, ...input.here };
+      delete ranSpec.here;
+      result = await runCommand({ ...ranSpec, note: say });
+    }
     // A failed check names its totals and failing tests here, read from its saved logs (run-summary.mjs,
     // 2026-11-13); the receipt line stays last.
     const { summaryLines } = await import('./run-summary.mjs');
     // Only test timeouts, in test files this task does not touch: the tool reruns them alone at once (retireTimeouts,
     // 2026-11-30); a passing rerun retires them. Any error leaves the first receipt and its exit as they were.
     let retire = null;
-    try { retire = await retireTimeouts({ receipt: result, spec: input, specArg: process.argv[3], script: path.resolve(process.argv[1]).replace(/\\/g, '/'), note: say }); } catch { retire = null; }
+    try { retire = await retireTimeouts({ receipt: result, spec: ranSpec, specArg: process.argv[3], script: path.resolve(process.argv[1]).replace(/\\/g, '/'), note: say }); } catch { retire = null; }
     if (retire && retire.receipt.status === 'passed') result = retire.receipt;
     else for (const line of summaryLines(result)) say(redact(line));
     for (const line of retire ? retire.lines : []) say(line);

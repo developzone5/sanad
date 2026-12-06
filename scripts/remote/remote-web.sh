@@ -153,7 +153,7 @@ for p in $ports; do
   if listening_here "$p"; then echo "PORT-BUSY: port $p on this machine is in use, not by this script's link. Find it and ask the user before stopping it."; exit 9; fi
 done
 
-sync=$(bash "${REMOTE_WEB_SYNC:-$here/remote-sync.sh}" 2>&1); code=$?
+sync=$(bash "${REMOTE_WEB_SYNC:-$here/remote-sync.sh}" --project 2>&1); code=$?
 synced=$(printf '%s\n' "$sync" | grep -m1 '^SYNCED ' || true)
 [ "$code" = 0 ] && [ -n "$synced" ] || { printf '%s\n' "$sync" | grep -m1 . || echo "FAILED: the sync printed nothing"; exit $([ "$code" = 0 ] && echo 1 || echo "$code"); }
 
