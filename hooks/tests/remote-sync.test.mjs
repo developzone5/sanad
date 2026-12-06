@@ -28,8 +28,11 @@ const FAKE_SSH = `#!/usr/bin/env bash
 d="$(dirname "$0")"
 cmd="\${@: -1}"
 attempt() { date +%s >> "$d/$1-calls"; [ "$(wc -l < "$d/$1-calls")" -gt "$(cat "$d/$1-fails" 2>/dev/null || echo 0)" ]; }
+[ -f "$d/down" ] && exit 255
 case "$cmd" in
   "echo ok") echo ok ;;
+  *"sanad-task-folder.mjs"*" prepare "*) echo "$cmd" >> "$d/prepare-calls"; cat "$d/prepare-extra" 2>/dev/null; echo "TREE $(cat "$d/tree")" ;;
+  *"sanad-task-folder.mjs"*" remove "*) echo "$cmd" >> "$d/remove-calls"; echo "REMOVED C:/repos/App-sanad-gone-abc123" ;;
   *"--untracked-files=no"*) : ;;
   *"status --porcelain"*) cat "$d/status" 2>/dev/null ;;
   *"fetch -q origin"*) attempt origin || exit 1 ;;
@@ -43,6 +46,7 @@ esac
 // and then only one of them finds the bundle. A sync that runs alone goes on after the wait.
 const FAKE_SCP = `#!/usr/bin/env bash
 d="$(dirname "$0")"
+case "$*" in *task-folder.mjs*) echo "$*" >> "$d/tool-copies"; exit 0 ;; esac
 touch "$d/bundle" "$d/scp.$$"
 for i in $(seq 1 25); do
   [ "$(ls "$d"/scp.* 2>/dev/null | wc -l)" -ge 2 ] && break
@@ -68,14 +72,17 @@ function setup() {
   fs.writeFileSync(path.join(bin, 'tree'), git('rev-parse', 'HEAD^{tree}') + '\n');
   for (const key of Object.keys(env)) if (key.toUpperCase() === 'PATH') delete env[key];
   env.PATH = [bin, BASH.tools, process.env.PATH].filter(Boolean).join(path.delimiter);
-  const run = (extra = {}) => new Promise((resolve) => {
-    const child = spawn(BASH.exe, [script], { cwd: repo, env: { ...env, ...extra }, windowsHide: true });
+  const run = (extra = {}, args = []) => new Promise((resolve) => {
+    const child = spawn(BASH.exe, [script, ...args], { cwd: repo, env: { ...env, ...extra }, windowsHide: true });
     let out = '';
     child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { out += d; });
     child.on('close', (code) => resolve({ code, out }));
   });
-  return { root, state, run, git };
+  return { root, state, run, git, repo };
 }
+// 2026-12-06 (part 2): a task's sync goes to its own folder beside the clone; --project keeps the clone (the app).
+const TASK = String.raw`C:/repos/App-sanad-[\w.-]+-[0-9a-f]{6}`;
+const PROJECT = ['--project'];
 
 // The times (seconds) of the fake test machine's fetches of one kind: 'origin' or 'bundle'.
 function fetchTimes(root, kind) {
@@ -92,7 +99,7 @@ test('two syncs started together both finish: the second waits for the first', a
     const results = await Promise.all([run(), run()]);
     for (const r of results) {
       assert.equal(r.code, 0, r.out);
-      assert.match(r.out, /^SYNCED pc2:C:\/repos\/App [0-9a-f]{40} tree [0-9a-f]{40}$/m);
+      assert.match(r.out, new RegExp(`^SYNCED pc2:${TASK} [0-9a-f]{40} tree [0-9a-f]{40}$`, 'm'));
       assert.doesNotMatch(r.out, /RETRY/, 'a fetch that works the first time is not tried again');
     }
     assert.equal(fs.existsSync(path.join(state, 'remote-sync.lock')), false, 'the lock is gone when both are done');
@@ -114,7 +121,7 @@ test("a sync is refused while another task's check runs in the test machine's cl
   const { root, state, run } = setup();
   try {
     checkLock(state, { toplevel: 'C:/work/other-task' });
-    const r = await run();
+    const r = await run({}, PROJECT);
     assert.equal(r.code, 11, r.out);
     assert.match(r.out, /^REMOTE-BUSY: a check of C:\/work\/other-task is running in pc2:C:\/repos\/App/m);
     assert.doesNotMatch(r.out, /SYNCED/);
@@ -129,7 +136,9 @@ test("this folder's own check, a check that is gone or expired, and a check outs
     checkLock(state, { toplevel: 'C:/work/other-task', minutes: -1 });
     checkLock(state, { toplevel: 'C:/work/other-task', command: 'ssh pc2 cd /d C:\\repos\\Else && dotnet test' });
     checkLock(state, { toplevel: 'C:/work/other-task', command: 'node node_modules/vitest/vitest.mjs run' });
-    const r = await run();
+    // 2026-12-06: a check in another task's own folder (App-sanad-…) is not in the clone App.
+    checkLock(state, { toplevel: 'C:/work/other-task', command: 'ssh pc2 cd /d C:\\repos\\App-sanad-other-abc123\\Server && dotnet test' });
+    const r = await run({}, PROJECT);
     assert.equal(r.code, 0, r.out);
     assert.match(r.out, /^SYNCED /m);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
@@ -141,17 +150,17 @@ test("a sync is refused while another task's browser-check app is served from th
     const owner = path.join(state, 'remote-web-pc2.owner'), link = path.join(state, 'remote-web-pc2.link');
     fs.writeFileSync(owner, 'C:/work/other-task\n');
     fs.writeFileSync(link, `1 ${process.pid} 3000 5050\n`);
-    const other = await run();
+    const other = await run({}, PROJECT);
     assert.equal(other.code, 11, other.out);
     assert.match(other.out, /^REMOTE-BUSY: the browser-check app of C:\/work\/other-task is served from pc2:C:\/repos\/App/m);
     assert.match(other.out, /remote-web\.sh stop/);
 
     fs.writeFileSync(link, '1 999999 3000 5050\n');
-    assert.equal((await run()).code, 0, 'a link that is gone holds nothing');
+    assert.equal((await run({}, PROJECT)).code, 0, 'a link that is gone holds nothing');
 
     fs.writeFileSync(owner, path.join(root, 'repo') + '\n');
     fs.writeFileSync(link, `1 ${process.pid} 3000 5050\n`);
-    assert.equal((await run()).code, 0, 'its own app does not block its own sync');
+    assert.equal((await run({}, PROJECT)).code, 0, 'its own app does not block its own sync');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -159,7 +168,7 @@ test('files on the test machine that are not in git make its clone dirty: they w
   const { root, run } = setup();
   try {
     fs.writeFileSync(path.join(root, 'bin', 'status'), '?? Server/Leftover.cs\n');
-    const r = await run();
+    const r = await run({}, PROJECT);
     assert.equal(r.code, 5, r.out);
     assert.match(r.out, /^REMOTE-DIRTY: /m);
     assert.match(r.out, /Leftover\.cs/);
@@ -187,7 +196,7 @@ test('a git fetch on the test machine that fails once is tried again after about
     fs.writeFileSync(path.join(root, 'bin', 'origin-fails'), '1\n');
     const r = await run(); // the script's own pause
     assert.equal(r.code, 0, r.out);
-    assert.match(r.out, /^SYNCED pc2:C:\/repos\/App [0-9a-f]{40} tree [0-9a-f]{40}$/m);
+    assert.match(r.out, new RegExp(`^SYNCED pc2:${TASK} [0-9a-f]{40} tree [0-9a-f]{40}$`, 'm'));
     assert.equal(count(r.out, /^RETRY: git fetch on pc2$/gm), 1, r.out);
     assert.doesNotMatch(r.out, /FAILED|RETRY: fetch the bundle/);
     const times = fetchTimes(root, 'origin');
@@ -219,7 +228,7 @@ test('the bundle fetch on the test machine that fails once is tried again, and t
     fs.writeFileSync(path.join(root, 'bin', 'bundle-fails'), '1\n');
     const r = await run({ SANAD_SYNC_RETRY_SECONDS: '0' });
     assert.equal(r.code, 0, r.out);
-    assert.match(r.out, /^SYNCED pc2:C:\/repos\/App [0-9a-f]{40} tree [0-9a-f]{40}$/m);
+    assert.match(r.out, new RegExp(`^SYNCED pc2:${TASK} [0-9a-f]{40} tree [0-9a-f]{40}$`, 'm'));
     assert.equal(count(r.out, /^RETRY: fetch the bundle on pc2$/gm), 1, r.out);
     assert.doesNotMatch(r.out, /FAILED|RETRY: git fetch/);
     assert.equal(fetchTimes(root, 'bundle').length, 2, 'one failed fetch, one retry');
@@ -239,5 +248,55 @@ test('a bundle fetch that fails twice stops the sync with the same FAILED line a
     assert.equal(fetchTimes(root, 'bundle').length, 2, 'tried twice, not more');
     assert.throws(() => git('rev-parse', '--verify', '-q', 'refs/sanad/remote-run'), 'the run ref is removed, as before');
     assert.equal(fs.existsSync(path.join(state, 'remote-sync.lock')), false);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+// 2026-12-06 (owner, part 2: "one folder per task on the other PC"): a task's sync no longer waits for the shared clone.
+test("a task's sync goes to its own folder there: the tool is sent, the folder named for this work folder; another task's check or app in the clone, or a dirty clone, does not stop it", async () => {
+  const { root, state, run, repo } = setup();
+  try {
+    checkLock(state, { toplevel: 'C:/work/other-task' });
+    fs.writeFileSync(path.join(state, 'remote-web-pc2.owner'), 'C:/work/other-task\n');
+    fs.writeFileSync(path.join(state, 'remote-web-pc2.link'), `1 ${process.pid} 3000 5050\n`);
+    fs.writeFileSync(path.join(root, 'bin', 'status'), '?? Server/Leftover.cs\n');
+    const r = await run();
+    assert.equal(r.code, 0, r.out);
+    const synced = new RegExp(`^SYNCED pc2:(${TASK}) [0-9a-f]{40} tree [0-9a-f]{40}$`, 'm').exec(r.out);
+    assert.ok(synced, r.out);
+    assert.match(r.out, new RegExp(`^Run there: ssh pc2 "cd /d ${synced[1]}\\\\<subfolder> && <command>"$`, 'm'));
+    assert.match(fs.readFileSync(path.join(root, 'bin', 'tool-copies'), 'utf8'), /task-folder\.mjs pc2:C:\/repos\/App\/\.git\/sanad-task-folder\.mjs/);
+    const call = fs.readFileSync(path.join(root, 'bin', 'prepare-calls'), 'utf8');
+    assert.ok(call.includes(`--folder "${synced[1]}"`), call);
+    assert.ok(call.includes(`--owner "${execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: repo, encoding: 'utf8' }).trim()}"`), call);
+    assert.ok(call.includes(`--machine "${os.hostname()}"`), call);
+    assert.equal(fs.existsSync(path.join(root, 'bin', 'remove-calls')), false, 'nothing to remove');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a task folder whose work folder here is gone is removed, one line each; a live one, or one made from another machine, is kept', async () => {
+  const { root, run } = setup();
+  try {
+    const me = os.hostname();
+    fs.writeFileSync(path.join(root, 'bin', 'prepare-extra'), [
+      `TASK\tgone-abc123\tC:/repos/App-sanad-gone-abc123\tC:/work/sanad-no-such-folder-${process.pid}\t${me}`,
+      `TASK\tlive-abc124\tC:/repos/App-sanad-live-abc124\t${root.replace(/\\/g, '/')}\t${me}`,
+      `TASK\tfar-abc125\tC:/repos/App-sanad-far-abc125\tC:/work/sanad-no-such-folder-${process.pid}\tANOTHER-PC`, ''].join('\n'));
+    const r = await run();
+    assert.equal(r.code, 0, r.out);
+    const removed = fs.readFileSync(path.join(root, 'bin', 'remove-calls'), 'utf8').trim().split(/\r?\n/);
+    assert.equal(removed.length, 1, removed.join('\n'));
+    assert.match(removed[0], / remove --project "C:\/repos\/App" --name gone-abc123$/);
+    assert.match(r.out, new RegExp(`^TASK-FOLDER: removed pc2:C:/repos/App-sanad-gone-abc123 \\(its work folder C:/work/sanad-no-such-folder-${process.pid} is gone\\)$`, 'm'));
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a test machine that does not answer: REMOTE-DOWN (exit 4) says the work runs on this machine, with one line', async () => {
+  const { root, run } = setup();
+  try {
+    fs.writeFileSync(path.join(root, 'bin', 'down'), '');
+    const r = await run();
+    assert.equal(r.code, 4, r.out);
+    assert.match(r.out, /^REMOTE-DOWN: pc2 does not answer by name or by any sanad\.remoteAddress\. Run the work on this machine, and say so in one line\.$/m);
+    assert.doesNotMatch(r.out, /Ask the user/);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });

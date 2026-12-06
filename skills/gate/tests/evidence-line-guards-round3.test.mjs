@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { taskOf } from '../../../scripts/remote/task-folder.mjs';
 import { runCommand, remoteTarget, rerunSuggestion } from '../scripts/evidence.mjs';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workflow-evidence-round3-'));
@@ -22,17 +23,21 @@ const copyAs = name => {
   return file;
 };
 const ssh = copyAs('ssh');
-const THERE = 'C:/Users/Tester/source/repos/App';
-const WIN_THERE = THERE.replace(/\//g, '\\');
+// 2026-12-06 (part 2): a run is bound to this work folder's own folder beside the clone; each fixture sets it.
+const PROJECT = 'C:/Users/Tester/source/repos/App';
+let THERE = PROJECT;
+let WIN_THERE = THERE.replace(/\//g, '\\');
 
 function fixture() {
   const repo = fs.mkdtempSync(path.join(root, 'repo-'));
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   git('init', '-q'); git('config', 'user.name', 'Evidence fixture'); git('config', 'user.email', 'fixture@example.invalid');
   git('config', 'core.autocrlf', 'false'); git('config', 'core.excludesFile', emptyIgnore);
-  git('config', 'sanad.remoteHost', 'pc2'); git('config', 'sanad.remoteRepo', THERE);
+  git('config', 'sanad.remoteHost', 'pc2'); git('config', 'sanad.remoteRepo', PROJECT);
   fs.writeFileSync(path.join(repo, 'app.js'), 'export const value = 1;\n');
   git('add', 'app.js'); git('commit', '-qm', 'fixture');
+  const task = taskOf(repo);
+  if (task) { THERE = task.folder; WIN_THERE = THERE.replace(/\//g, '\\'); }
   return { repo, git };
 }
 const treeOf = async repo => (await runCommand({ executable: process.execPath, args: ['-e', '0'], cwd: repo, outputRoot: out })).source.treeBefore;
@@ -54,10 +59,10 @@ test('a cd written without a space, or a cd-like word that cannot be read, leave
   }
   const { result, ran } = await remoteRun(repo, `cd /d ${WIN_THERE} && cd..\\App-old && node check.js`, sameTreeProbe(await treeOf(repo)));
   assert.equal(result.status, 'failed');
-  assert.match(result.reason, /not bound to the test machine clone/);
+  assert.match(result.reason, /not bound to the test machine/);
   assert.equal(ran, false);
-  // must not change: a tight cd that stays inside the clone, and words that only start with "cd"
-  for (const line of [`cd /d ${WIN_THERE} && cd..\\App\\web && node -v`, `cd/d ${WIN_THERE}\\web && node -v`, `cd /d ${WIN_THERE} && cdk synth`, `cd /d ${WIN_THERE} && cd web && cd .. && node -v`]) {
+  // must not change: a tight cd that stays inside the task folder, and words that only start with "cd"
+  for (const line of [`cd /d ${WIN_THERE} && cd..\\${THERE.split('/').pop()}\\web && node -v`, `cd/d ${WIN_THERE}\\web && node -v`, `cd /d ${WIN_THERE} && cdk synth`, `cd /d ${WIN_THERE} && cd web && cd .. && node -v`]) {
     assert.ok(remoteTarget(ssh, ['pc2', line], repo), line);
   }
 });

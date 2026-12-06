@@ -138,7 +138,8 @@ cp.spawnSync = (file, args, opts) => {
   if (isPreflight(args)) return { status: 6, stdout: dbDown };
   if (args.some(a => a.includes('remote-sync.sh'))) {
     const id = ref => spawnSync('git', ['rev-parse', ref], { ...opts, encoding: 'utf8' }).stdout.trim();
-    return { status: 0, stdout: 'SYNCED pc-test ' + id('HEAD') + ' tree ' + id('HEAD^{tree}') };
+    const where = process.env.PROOF_SYNC_FOLDER ? ':' + process.env.PROOF_SYNC_FOLDER : '';
+    return { status: 0, stdout: 'SYNCED pc-test' + where + ' ' + id('HEAD') + ' tree ' + id('HEAD^{tree}') };
   }
   if (file === 'scp' && args[args.length - 2].includes('/proof-')) return { status: 0 };
   if (file === 'scp') {
@@ -184,6 +185,7 @@ cp.spawn = (file, args, opts) => {
     return test;
   }
   if (file !== 'ssh') return spawn(file, args, opts);
+  if (process.env.PROOF_SYNC_FOLDER) note('remote ' + args[args.length - 1]);
   const dbReady = () => { note('database ready'); db?.finish(0, ready); };
   if (scenario === 'ready-first') dbReady();
   if (['only-skipped', 'unknown-count', 'mixed-counts', 'skipped-bang', 'break-db-down'].includes(scenario)) db?.finish(6, dbDown);
@@ -200,7 +202,7 @@ cp.spawn = (file, args, opts) => {
 };
 syncBuiltinESMExports();
 `);
-function fakeProof(scenario, parallel = 2, green = true) {
+function fakeProof(scenario, parallel = 2, green = true, extra = {}) {
   const { repo, git, breaks } = remoteFixture();
   fs.writeFileSync(breaks, JSON.stringify(JSON.parse(fs.readFileSync(breaks, 'utf8')).slice(0, 1)));
   git('add', '.'); git('commit', '-qm', 'tests');
@@ -213,7 +215,7 @@ function fakeProof(scenario, parallel = 2, green = true) {
   fs.writeFileSync(events, '');
   const result = run(['--repo', repo, '--base', 'HEAD', '--old', old, '--files', 'r2.cjs', '--breaks', breaks, ...(green ? ['--then-green'] : []), '--log', log, ...dotnet], {
     NODE_OPTIONS: '--import=' + pathToFileURL(transport).href,
-    PROOF_SCENARIO: scenario, PROOF_SCRIPT: script, PROOF_REPO: repo, PROOF_EVENTS: events, PROOF_PARALLEL: String(parallel),
+    PROOF_SCENARIO: scenario, PROOF_SCRIPT: script, PROOF_REPO: repo, PROOF_EVENTS: events, PROOF_PARALLEL: String(parallel), ...extra,
   });
   return { ...result, log: fs.readFileSync(log, 'utf8'), events: fs.readFileSync(events, 'utf8').trim().split('\n').filter(Boolean) };
 }
@@ -284,14 +286,31 @@ test('a proof without green waits before it starts the old and break runs', () =
   assert.deepEqual(r.events, ['preflight started', 'compile', 'database ready', 'old', 'break']);
 });
 
-test('a test machine that does not answer is REMOTE-DOWN', () => {
+// 2026-12-06 (owner: "if the other PC does not answer, the work runs here as today, with one line that says so"): it
+// stopped with REMOTE-DOWN (exit 4) and "ask the user"; the same proof now runs on this PC.
+test('a test machine that does not answer at the sync: the proof runs on this PC, and one line says so', () => {
   const { repo, breaks } = remoteFixture();
-  const message = 'echo "REMOTE-DOWN pc-test does not answer"\nexit 4';
+  fs.writeFileSync(breaks, JSON.stringify(JSON.parse(fs.readFileSync(breaks, 'utf8')).slice(0, 1)));
+  const message = 'echo "REMOTE-DOWN: pc-test does not answer"\nexit 4';
   const down = fakeHome(message, message);
-  const d = run(['--repo', repo, '--base', 'HEAD', '--breaks', breaks, ...dotnet], atHome(down.home));
-  assert.equal(d.status, 4, d.stdout + d.stderr);
-  assert.match(d.stdout, /RED-PROOF: REMOTE-DOWN/);
-  assert.ok(down.calls().length > 0, 'the proof checks whether the machine answers');
+  const d = run(['--repo', repo, '--base', 'HEAD', '--breaks', breaks, '--', process.execPath, 'check.cjs'], atHome(down.home));
+  assert.equal(d.status, 0, d.stdout + d.stderr);
+  assert.match(d.stdout, /^RED-PROOF: HERE — pc-test does not answer, so this proof runs on this PC$/m);
+  assert.match(d.stdout, /BREAK ✓ rule one off/);
+  assert.doesNotMatch(d.stdout, /RED-PROOF: on pc-test|Ask the user/);
+  assert.ok(down.calls().some((l) => l.startsWith('sync')), 'the proof asked the machine first');
+});
+
+// 2026-12-06 (part 2, the installer's own end-to-end run): a new proof with a sync of before. That sync put the code in
+// the clone, and the proof looked for it in the task folder: "the synced commit is not on this machine".
+test('the proof runs in the folder the sync names: the clone for a sync of before, the task folder for a new one', () => {
+  const old = fakeProof('ready-first', 1, true, { PROOF_SYNC_FOLDER: 'C:/r/repo' });
+  const sent = old.events.find((e) => e.startsWith('remote '));
+  assert.ok(sent, old.events.join('\n'));
+  assert.match(sent, / --repo C:\/r\/repo --local /);
+  assert.match(sent, / --cwd C:\/r\/repo /);
+  const task = fakeProof('ready-first', 1, true, { PROOF_SYNC_FOLDER: 'C:/r/repo-sanad-main-abc123' });
+  assert.match(task.events.find((e) => e.startsWith('remote ')), / --repo C:\/r\/repo-sanad-main-abc123 --local /);
 });
 
 test('no database check for a page proof, a warm-up, or a repository with no database container set', () => {
