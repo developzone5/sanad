@@ -230,7 +230,7 @@ describe('an install with another PC set', { concurrency: 4 }, () => {
     assert.equal(after.length, 1, runs.join('\n'));
     assert.ok(after[0].startsWith(`live hooks | ${slots(lists.concurrency('hooks', cores))} skills.test.js | copy: new text | live: new text | held: 0 | `), after[0]);
     assert.equal(f.doc(), 'new text\n');
-    assert.match(f.releases(), /split .*· before the write: the gate suite on fake-pc\.invalid, the hook suite here\n$/);
+    assert.match(f.releases(), /split .*· before the write: the gate suite on fake-pc\.invalid, the hook suite here · review: before the install \(review-report\.md\)\n$/);
     const backup = f.live + '/claude/backups/split';
     assert.deepEqual(['tests-gate.log', 'tests-hooks-here.log', 'tests-hooks.log'].filter((n) => !fs.existsSync(`${backup}/${n}`)), [], 'the logs of every run are kept');
     assert.deepEqual(f.copiesThere(), [], 'the copy on the other PC is removed');
@@ -258,7 +258,7 @@ describe('an install with another PC set', { concurrency: 4 }, () => {
     assert.equal(after.length, 1, runs.join('\n'));
     assert.ok(after[0].startsWith(`live hooks | ${slots(lists.concurrency('hooks', cores))} skills.test.js | copy: new text | live: new text | held: 0 | `), after[0]);
     assert.equal(f.doc(), 'new text\n');
-    assert.match(f.releases(), new RegExp(`${name} .*· before the write: the gate suite on fake-pc\\.invalid, the hook suite here\\n$`));
+    assert.match(f.releases(), new RegExp(`${name} .*· before the write: the gate suite on fake-pc\\.invalid, the hook suite here · review: before the install \\(review-report\\.md\\)\\n$`));
   };
   it('an install started with pattern expansion off still runs both suites before the write and ends as any other', (t) => endsAsAnyOther(t, 'noglob-split', { SHELLOPTS: 'noglob' }));
 
@@ -360,7 +360,7 @@ describe('an install with another PC set', { concurrency: 4 }, () => {
     assert.equal(r.status, 0, r.all);
     assert.match(r.stdout, /^SUITES: a folder of this install stays on fake-pc\.invalid: C:\\FakeTemp\\sanad-suites-\d+-\d+$/m);
     assert.ok(seconds < 70, `the install waited ${Math.round(seconds)} s for a removal that takes 90 s`);
-    assert.match(f.releases(), /stalled .*· before the write: the gate suite on fake-pc\.invalid, the hook suite here\n$/, 'the verdict of both suites stands');
+    assert.match(f.releases(), /stalled .*· before the write: the gate suite on fake-pc\.invalid, the hook suite here · review: before the install \(review-report\.md\)\n$/, 'the verdict of both suites stands');
     assert.deepEqual(f.held(), [], 'the other PC is let go');
     assert.equal(fs.existsSync(f.live + '/claude/backups/.install.lock'), false, 'the install lock is free');
   });
