@@ -496,7 +496,7 @@ function syncRemote(repo, remote) {
       resolve(synced ? { ok: true, tree: synced[1], via: via ? via[1] : '' } : { ok: false, text: (out.split(/\r?\n/).find(l => l.trim()) || 'the sync printed nothing').trim() });
     };
     let out = '', child;
-    try { child = spawn(gitBash().exe, [path.join(os.homedir(), '.claude', 'scripts', 'remote', 'remote-sync.sh')], { cwd: repo, env: bashEnv(), windowsHide: true, timeout: 10 * 60 * 1000, stdio: ['ignore', 'pipe', 'pipe'] }); }
+    try { child = spawn(gitBash().exe, [path.join(os.homedir(), '.claude', 'scripts', 'remote', 'remote-sync.sh')], { cwd: repo, env: bashEnv(), windowsHide: true, timeout: SYNC_LIMIT_MS, stdio: ['ignore', 'pipe', 'pipe'] }); }
     catch (e) { done(String(e.message)); return; }
     child.stdout.on('data', d => { out += d; });
     child.stderr.on('data', d => { out += d; });
@@ -506,6 +506,8 @@ function syncRemote(repo, remote) {
 }
 
 // remote-sync.sh's last line: `SYNCED <host>:<folder> <commit> tree <tree>`; the folder may hold a space (review, 2026-12-06).
+// The longest a sync may take: longer than one package install there (task-folder.mjs, 15 minutes).
+export const SYNC_LIMIT_MS = 20 * 60 * 1000;
 export const SYNCED_LINE = /^SYNCED .+ [0-9a-f]{7,} tree ([0-9a-f]{7,})\s*$/m;
 
 // A run on the test machine that gave no answer about the code: the connection was lost (ssh's own exit 255), or the
