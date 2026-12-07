@@ -52,19 +52,52 @@ export function sessionRuns(file, scan = loadScanner()) {
   all.sort((a, b) => a.key[1] - b.key[1] || a.key[0] - b.key[0] || a.key[2] - b.key[2] || a.key[3] - b.key[3]);
   return all.map(({ key, ...r }) => r);
 }
+// 2026-12-07 (owner, speed part 1, task 2): a shell call run in the background ends in its finish notice; its output is the
+// notice's output file, read as the scanner reads it (transcript-scan.js taskNotifications), and the run counts at the
+// notice's time. A notice with no exit code, or for a call this log did not start, adds nothing.
+// Review (2026-12-07, Codex notes 3 and 7): a notice counts only for the output file its launch named (when the launch
+// named one), and a background run collected through TaskOutput counts as the scanner counts it: a completed task.
+const BACKGROUND_ID = /running in (?:the )?background with ID:\s*([A-Za-z0-9_-]+)/i;
+const OUTPUT_FILE = /Output is being written to:\s*(\S+)/;
+const samePath = (a, b) => path.resolve(String(a || '')).replace(/\\/g, '/').toLowerCase() === path.resolve(String(b || '')).replace(/\\/g, '/').toLowerCase();
 function logRuns(file, scan) {
   let text = '';
   try { text = fs.readFileSync(file, 'utf8'); } catch { return []; }
   const calls = new Map();
+  const background = new Map();
+  const collects = new Map();
   const out = [];
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
     let entry;
     try { entry = JSON.parse(line); } catch { continue; }
+    let notes = [];
+    try { notes = typeof scan.taskNotifications === 'function' ? scan.taskNotifications(entry) : []; } catch { notes = []; }
+    for (const note of notes) {
+      const call = background.get(note.id);
+      if (!call || !note.file || (note.status === 'completed' && note.exitCode === undefined)) continue;
+      if (call.file && !samePath(call.file, note.file)) continue;
+      background.delete(note.id);
+      let output = '';
+      try { output = fs.readFileSync(note.file, 'utf8'); } catch { continue; }
+      out.push({ id: call.id, command: call.command, output, at: String(entry.timestamp || call.at) });
+    }
     const content = entry && entry.message && Array.isArray(entry.message.content) ? entry.message.content : [];
     for (const blk of content) {
       if (!blk || typeof blk !== 'object') continue;
       if (blk.type === 'tool_use' && SHELL.has(blk.name) && blk.input && typeof blk.input.command === 'string') calls.set(blk.id, { command: blk.input.command, at: String(entry.timestamp || '') });
+      else if (blk.type === 'tool_use' && blk.name === 'TaskOutput' && blk.input && background.has(String(blk.input.task_id))) collects.set(blk.id, String(blk.input.task_id));
+      else if (blk.type === 'tool_result' && collects.has(blk.tool_use_id)) {
+        const task = collects.get(blk.tool_use_id);
+        collects.delete(blk.tool_use_id);
+        const state = (entry.toolUseResult && entry.toolUseResult.task) || {};
+        if (blk.is_error === true || state.status !== 'completed' || !background.has(task)) continue;
+        const call = background.get(task);
+        background.delete(task);
+        let output = '';
+        try { output = String(scan.resultText(blk, entry) || ''); } catch { output = ''; }
+        out.push({ id: call.id, command: call.command, output, at: String(entry.timestamp || call.at) });
+      }
       else if (blk.type === 'tool_result' && calls.has(blk.tool_use_id)) {
         const call = calls.get(blk.tool_use_id);
         let output = '';
@@ -73,6 +106,9 @@ function logRuns(file, scan) {
         // status says it failed, and a later failure of the same check must outrank an earlier pass. Any other
         // error result stays out, as before.
         if (blk.is_error === true && !/^CHECK_COMPLETED /m.test(output)) continue;
+        const u = entry.toolUseResult || {};
+        const task = u.backgroundTaskId || u.background_task_id || (BACKGROUND_ID.exec(output) || [])[1];
+        if (task && blk.is_error !== true) { background.set(String(task), { id: blk.tool_use_id, command: call.command, at: String(entry.timestamp || call.at), file: (OUTPUT_FILE.exec(output) || [])[1] || '' }); continue; }
         out.push({ id: blk.tool_use_id, command: call.command, output, at: String(entry.timestamp || call.at) });
       }
     }
@@ -185,9 +221,23 @@ export function isToolRun(command, toolFile, { installedDir = here } = {}) {
 // The rule that decides today (unchanged in this PR): a call that names the tool and does not itself hold the record words.
 const runsTool = (command, toolFile) => new RegExp(`(?:^|[\\s"'/\\\\])${toolFile.replace(/[.]/g, '\\.')}(?=["'\\s]|$)`).test(command) && !command.includes(RECORD_WORD) && !command.includes('CHECK_COMPLETED');
 
+/** Whether `command` is a plain run of the installed `sanad.mjs round`, in the one shape the scanner credits (transcript-scan.js
+ *  roundRun): its receipt lines and its whole pre-review record line count as those tools' own runs (2026-12-07, owner,
+ *  speed part 1, task 2). run-steps.mjs prints such a line only after it checked it on disk. */
+export function isRoundRun(command, { installedDir = here } = {}) {
+  const scan = loadScanner();
+  const c = String(command || '');
+  if (!scan || typeof scan.roundRun !== 'function' || c.includes(RECORD_WORD) || c.includes('CHECK_COMPLETED')) return false;
+  try { if (!scan.roundRun(scan.splitSegments(c))) return false; } catch { return false; }
+  return isToolRun(c, 'sanad.mjs', { installedDir });
+}
+const ROUND_TOOLS = new Set(['evidence.mjs', 'pre-review.mjs']);
+const toolOrRound = (command, toolFile, installedDir = here) => runsTool(command, toolFile) || (ROUND_TOOLS.has(toolFile) && isRoundRun(command, { installedDir }));
+
 /** The shape of a call that ran `toolFile`, in words: 'plain' when isToolRun accepts it. */
 export function callShape(command, toolFile, { installedDir = here } = {}) {
   if (isToolRun(command, toolFile, { installedDir })) return 'plain';
+  if (ROUND_TOOLS.has(toolFile) && isRoundRun(command, { installedDir })) return 'plain';
   const c = String(command || '');
   const bare = c.replace(/"[^"]*"|'[^']*'/g, 'Q');
   if (/\n/.test(c)) return 'more than one line';
@@ -211,7 +261,7 @@ export function seenRecord(runs, { toolFile, kind, tree, record, installedDir = 
   const id = recordId(record);
   let seen = false;
   for (const r of runs) {
-    if (!runsTool(r.command, toolFile) || ![...r.output.matchAll(RECORD_LINE)].some((m) => m[1] === kind && m[2] === tree && m[3] === id)) continue;
+    if (!toolOrRound(r.command, toolFile, installedDir) || ![...r.output.matchAll(RECORD_LINE)].some((m) => m[1] === kind && m[2] === tree && m[3] === id)) continue;
     seen = true;
     if (Array.isArray(found)) found.push({ command: r.command, toolFile, shape: callShape(r.command, toolFile, { installedDir }) });
   }
@@ -236,7 +286,7 @@ export function seenReceipts(runs, passing, { installedDir = here, found = null 
   const slash = (v) => String(v || '').replace(/\\/g, '/').toLowerCase();
   const all = [];
   runs.forEach((r, order) => {
-    if (!runsTool(r.command, 'evidence.mjs')) return;
+    if (!toolOrRound(r.command, 'evidence.mjs', installedDir)) return;
     for (const line of r.output.split('\n')) {
       if (!line.startsWith('CHECK_COMPLETED ')) continue;
       let rec;

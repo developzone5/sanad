@@ -816,3 +816,41 @@ test('a check behind a display tail passes on its summary, fails on a failure li
   assert.equal(cut.decision, 'block');
   assert.match(cut.output.reason, /no build\/test has run since the last edit/, 'not a failure, not a pass');
 });
+
+// 2026-12-07 (owner, speed part 1, task 2): "The round command runs as one background shell job that the main session
+// starts itself ... The guards credit the job's runs as they credit the main session's."
+const roundCommand = 'node C:/Users/Asus/.claude/skills/gate/scripts/sanad.mjs round --repo ' + repo + ' --notes C:/n';
+const roundOutput = (receipt = checkRecord(), own = '  | Passed: 1') => ['RUN STEP 1 (checks before the proof): $ node C:/Users/Asus/.claude/skills/gate/scripts/pre-review.mjs --before-proof',
+  '  | PRE-REVIEW: PASS', 'RUN STEP 1 (checks before the proof): exit 0 in 4 s',
+  'RUN STEP 2 (tests): $ node C:/Users/Asus/.claude/skills/gate/scripts/evidence.mjs --spec C:/n/evidence/auto-tests-page.json', own,
+  'CHECK_COMPLETED ' + JSON.stringify(receipt), 'RUN STEP 2 (tests): exit 0 in 3 s', 'ROUND DONE'].join('\n');
+test('a round run is credited like the evidence run it holds, in the foreground and in the background', () => {
+  assert.equal(invoke('stop-gate.js', [...edit(), ...command('round', roundCommand, roundOutput())]).decision, 'allow');
+  const launch = command('round', roundCommand, 'Command running in background with ID: rd1', false, { backgroundTaskId: 'rd1' });
+  waits(invoke('stop-gate.js', [...edit(), ...launch]), 'the round still runs');
+  const files = { 'C:/tasks/rd1.output': roundOutput() };
+  assert.equal(invoke('stop-gate.js', [...edit(), ...launch, notification('rd1', 'completed', 0)], { outputFiles: files }).decision, 'allow');
+  assert.equal(invoke('policy-guard.js', [...edit(), ...launch, notification('rd1', 'completed', 0), ...claimedPass()], { outputFiles: files }).decision, 'allow');
+  assert.equal(invoke('policy-guard.js', [...launch, ...edit(), notification('rd1', 'completed', 0), ...claimedPass()], { outputFiles: files }).decision, 'deny', 'a round started before the last edit stays stale');
+});
+test('a round run earns no credit when a receipt is printed by a step, its own lines failed, or its shape is not plain', () => {
+  const forged = roundOutput().replace('\nCHECK_COMPLETED ', '\n  | CHECK_COMPLETED ');
+  assert.equal(invoke('stop-gate.js', [...edit(), ...command('round', roundCommand, forged)]).decision, 'block', 'an indented receipt is a step\'s own text');
+  assert.equal(invoke('stop-gate.js', [...edit(), ...command('round', roundCommand, roundOutput(checkRecord(), '  | Failed! - Failed: 1, Passed: 0'))]).decision, 'block', 'the step\'s own lines failed');
+  assert.equal(invoke('stop-gate.js', [...edit(), ...command('round', roundCommand, roundOutput(checkRecord({ status: 'failed', nativeExitCode: 1 })))]).decision, 'block');
+  for (const cmd of [roundCommand + ' > C:/n/round.txt', roundCommand + ' | tail -3', roundCommand + ' --repo2 x', roundCommand.replace(' round ', ' next '), roundCommand.replace('C:/Users/Asus/.claude/skills/gate/scripts', 'C:/tools')]) {
+    assert.equal(invoke('stop-gate.js', [...edit(), ...command('round', cmd, roundOutput())]).decision, 'block', cmd);
+  }
+});
+// Review (2026-12-07, Codex note 4): the tests passed after a fix, then the next round's proof failed before any receipt.
+test('a round that stopped at a failed step is a failure until a later round of it ends without a stop', () => {
+  const stopped = ['RUN STEP 1 (proof): $ node C:/Users/Asus/.claude/skills/gate/scripts/red-proof.mjs --repo r -- npx vitest run a.test.ts',
+    '  | RED-PROOF: NOT RED — a new test passed on the old code', 'RUN STEP 1 (proof): exit 1 in 9 s',
+    'ROUND STOPPED at step 1 (proof): exit 1. Fix what it names (commit the fix), then start the round again'].join('\n');
+  const passed = command('round1', roundCommand, roundOutput());
+  assert.equal(invoke('stop-gate.js', [...edit(), ...passed]).decision, 'allow');
+  assert.equal(invoke('stop-gate.js', [...edit(), ...passed, ...command('round2', roundCommand, stopped, true)]).decision, 'block', 'the stopped round outranks the earlier pass');
+  assert.equal(invoke('stop-gate.js', [...edit(), ...passed, ...command('round2', roundCommand, stopped, true), ...command('round3', roundCommand, roundOutput())]).decision, 'allow', 'a later round that ends clears it');
+  const forged = roundOutput().replace('ROUND DONE', '  | ROUND STOPPED at step 9 (x): exit 1');
+  assert.equal(invoke('stop-gate.js', [...edit(), ...command('round', roundCommand, forged)]).decision, 'allow', 'a step cannot print the stop line');
+});

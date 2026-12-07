@@ -1,21 +1,19 @@
-// 2026-12-02 (owner, test 7 problem 4): the fast worker really runs the routine work. In test 7 its list was empty, because
-// it held only the commands of the step due at that second, and an open place was due. The main session ran all 117 tool
-// calls itself and waited 25.4 minutes. Now the list is the whole round's, in order, and the tool writes the test specs.
+// 2026-12-02 (owner, test 7 problem 4): the round's routine commands are the whole round's, in order, and the tool writes
+// the test specs. 2026-12-07 (owner, speed part 1, tasks 1 and 2): they run in one shell job, `sanad.mjs round`, that the
+// main session starts itself in the background; no worker agent runs them. roundPlan gives each batch of that job.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { createRequire } from 'node:module';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const gate = (process.env.SANAD_GATE_SCRIPTS || path.join(here, '..', 'scripts'));
 const load = (name) => import(pathToFileURL(path.join(gate, name)).href);
-const { choreLines } = await load('chores.mjs');
 const steps = await load('steps.mjs');
-const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'worker-round-'))).replace(/\\/g, '/');
+const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'round-plan-'))).replace(/\\/g, '/');
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
 function facts(over = {}) {
@@ -25,7 +23,7 @@ function facts(over = {}) {
     has: { lines: true, places: true, siblings: true, check: true, size: true, breaks: false },
     open: { places: 0, siblings: 0 },
     git: { head: 'h2', headTree: 't2', tree: 't2', clean: true, changed: false, ahead: 1, untracked: 0, foreign: false },
-    pins: [], lastPin: null, pinAtHead: false,
+    pins: [], lastPin: null, pinAtHead: false, reviewReported: false,
     proof: { done: false, early: false, breaks: 0, entries: 0, progress: [], logs: [] },
     checks: { beforeProof: false },
     suite: { done: true, receipt: null, ci: "the PR's own checks", mark: '', focused: null, focusedRun: 'node /g/evidence.mjs --spec /n/evidence/auto-tests-page.json', focusedRuns: ['node /g/evidence.mjs --spec /n/evidence/auto-tests-page.json'], sync: 'cd /r && bash ~/.claude/scripts/remote/remote-sync.sh' },
@@ -35,25 +33,40 @@ function facts(over = {}) {
   return base;
 }
 const ctx = { gate: '/g', repo: '/r', notes: '/n', base: 'c33e1cb', engine: 'claude', size: 'small', lane: 'small', sides: [{ name: 'page', cwd: '/r/web', test: 'npx vitest run a.test.ts', fixFiles: ['web/a.ts'] }] };
-const tools = (f, c = ctx) => choreLines(f, c).map((l) => (/(\w[\w-]*)\.(?:mjs|sh)/.exec(l.text) || [, l.text.replace(/^cd \S+ && /, '')])[1] + (/--before-proof/.test(l.text) ? ' before' : ''));
+const plan = (f, c = ctx) => steps.roundPlan(c, f);
+const tools = (f, c = ctx) => plan(f, c).lines.map((l) => (/(\w[\w-]*)\.(?:mjs|sh)/.exec(l.text) || [, l.text.replace(/^cd \S+ && /, '')])[1] + (/--before-proof/.test(l.text) ? ' before' : ''));
+const pinned = { round: 1, kind: 'full', commit: 'h2', ref: 'refs/sanad/review/t/1' };
 
-test('an open place does not empty the worker\'s list: the checks of the round are on it', () => {
+test('an open place does not empty the round: the checks of the round come first', () => {
   assert.deepEqual(tools(facts({ open: { places: 30 }, installs: [{ dir: '/r/web', command: 'npm ci' }] })), ['npm ci', 'places', 'pre-review before']);
 });
 
-test('the list is there while the builder reads its own diff', () => {
+test('the round is there while the builder reads its own diff, and next names it in one ROUND line with no worker', () => {
   assert.deepEqual(tools(facts({ selfRead: '' })), ['places', 'pre-review before']);
-  assert.match(steps.render(steps.due(facts({ selfRead: '' })), ctx, facts({ selfRead: '' })).join('\n'), /^STEP self-read[\s\S]*^WORKER: 2 routine command/m);
+  const shown = steps.render(steps.due(facts({ selfRead: '' })), ctx, facts({ selfRead: '' })).join('\n');
+  assert.match(shown, /^STEP self-read[\s\S]*^ROUND: 2 routine command\(s\) are due; .*start node \/g\/sanad\.mjs round --repo \/r --notes \/n once, as a background shell job \(run_in_background\)/m);
+  assert.doesNotMatch(shown, /^WORKER:|chores\.mjs|sonnet-worker/m);
 });
 
-test('after the checks: the proof, the new tests through the evidence helper and the full checks, beside the reviews', () => {
-  const f = facts({ checks: { beforeProof: true } });
+test('after the checks: the review brief and a pause, so the reviews start beside the proof', () => {
+  const p = plan(facts({ checks: { beforeProof: true } }));
+  assert.deepEqual(p.lines.map((l) => l.step), ['review']);
+  assert.match(p.lines[0].text, /review-brief\.mjs --pin /);
+  assert.match(p.pause, /^launch every line of \/n\/launch\.md in one message, and in that same message start this round again in the background: node \/g\/sanad\.mjs round --repo \/r --notes \/n$/);
+});
+
+test('once the review reads this commit: the proof, the new tests through the evidence helper and the full checks', () => {
+  const f = facts({ checks: { beforeProof: true }, pins: [pinned], lastPin: pinned, pinAtHead: true });
   assert.deepEqual(tools(f), ['red-proof', 'remote-sync', 'evidence', 'pre-review']);
-  const shown = steps.render(steps.due(f), ctx, f).join('\n');
-  assert.match(shown, /^WORKER: 4 .*launch the reviews in the same message/m);
+  assert.equal(plan(f).pause, '');
 });
 
-test('the packages of a new work tree go to the worker at the start, beside the reading', () => {
+test('task 3: a whole run that passed on this tree is not run again', () => {
+  const f = facts({ checks: { beforeProof: true, full: true }, proof: { done: true }, pins: [pinned], lastPin: pinned, pinAtHead: true, suite: { focused: { runId: 'r' } } });
+  assert.deepEqual(tools(f), []);
+});
+
+test('the packages of a new work tree come first, beside the reading', () => {
   assert.deepEqual(tools(facts({ has: { lines: false }, git: { ahead: 0 }, installs: [{ dir: '/r/web', command: 'npm ci' }] }))[0], 'npm ci');
 });
 
@@ -61,9 +74,9 @@ test('nothing runs that cannot pass yet: an open note, uncommitted work, a missi
   const pin = { round: 1, kind: 'full', commit: 'h1', ref: 'refs/sanad/review/t/1' };
   const bug = { n: 1, kind: 'Bug', text: 'x' };
   assert.deepEqual(tools(facts({ checks: { beforeProof: true }, pins: [pin], lastPin: pin, notes: { known: true, all: [bug], open: [bug] } })), ['remote-sync', 'evidence'], 'a fixed answer needs a passing test after the fix');
-  assert.deepEqual(tools(facts({ checks: { beforeProof: true }, pins: [pin], lastPin: pin, pinAtHead: true, notes: { known: true, all: [bug], open: [bug] } })), []);
+  assert.deepEqual(tools(facts({ checks: { beforeProof: true }, pins: [pinned], lastPin: pinned, pinAtHead: true, reviewReported: true, notes: { known: true, all: [bug], open: [bug] } })), []);
   assert.deepEqual(tools(facts({ git: { clean: false, tree: '' } })), []);
-  assert.deepEqual(tools(facts({ lane: 'big', checks: { beforeProof: true } })).filter((t) => /red-proof|^pre-review$/.test(t)), []);
+  assert.deepEqual(tools(facts({ lane: 'big', checks: { beforeProof: true }, pins: [pinned], lastPin: pinned, pinAtHead: true })).filter((t) => /red-proof|^pre-review$/.test(t)), []);
   assert.ok(!tools(facts(), { ...ctx, sides: [] }).includes('pre-review before'));
 });
 
@@ -80,29 +93,7 @@ test('the tool writes the test spec itself: for the test machine when there is o
   assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), mine);
 });
 
-test('the guards credit every command of the list that a worker runs: its check, its proof and its test run', () => {
-  const scan = createRequire(import.meta.url)(path.join(here, '..', '..', '..', 'hooks', 'lib', 'transcript-scan.js'));
-  const home = (process.env.HOME || os.homedir()).replace(/\\/g, '/') + '/.claude/skills/gate/scripts';
-  const list = choreLines(facts({ checks: { beforeProof: true } }), { ...ctx, gate: home }).map((l) => l.text.replace('/g/', home + '/'));
-  const tree = 'a'.repeat(40), id = '0f8b5c9e-1d2a-4b3c-8d4e-5f6a7b8c9d0e';
-  const say = (c) => (/evidence\.mjs/.test(c) ? 'Tests  3 passed (3)\nCHECK_COMPLETED ' + JSON.stringify({ runId: id, status: 'passed', nativeExitCode: 0, cwd: '/r/web', executable: 'npx', args: ['vitest', 'run', 'a.test.ts'], source: { toplevel: '/r', treeBefore: tree, treeAfter: tree } })
-    : /red-proof/.test(c) ? 'RED-PROOF: PROVED ✓ — one run (no break plan): every new test failed on the old code, and the fix is green' : 'ok');
-  for (const [k, command] of list.entries()) {
-    const dir = path.join(root, 'log' + k);
-    fs.mkdirSync(path.join(dir, 's', 'subagents'), { recursive: true });
-    const row = (o) => JSON.stringify({ cwd: root, ...o }) + '\n';
-    fs.writeFileSync(path.join(dir, 's.jsonl'), row({ type: 'assistant', timestamp: '2026-12-02T10:09:00Z', message: { role: 'assistant', content: [{ type: 'text', text: 'done' }] } }));
-    fs.writeFileSync(path.join(dir, 's', 'subagents', 'agent-w.meta.json'), '{"agentType":"sonnet-worker"}');
-    fs.writeFileSync(path.join(dir, 's', 'subagents', 'agent-w.jsonl'), row({ type: 'assistant', timestamp: '2026-12-02T10:01:00Z', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'x', name: 'Bash', input: { command, timeout: 600000 } }] } }) +
-      row({ type: 'user', timestamp: '2026-12-02T10:02:00Z', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'x', content: say(command) }] } }));
-    const r = scan.scanTranscript(path.join(dir, 's.jsonl'));
-    if (/evidence\.mjs/.test(command)) assert.ok(r.passingReceipts.some((x) => x.treeAfter === tree), command);
-    if (/red-proof/.test(command)) assert.notEqual(r.lastVerify, -1, command);
-    assert.equal(r.lastEdit, -1, 'a routine command is no edit: ' + command);
-  }
-});
-
-test('next and the worker\'s brief of a real task name the same list, and its spec is on disk', () => {
+test('next of a real task names the round, and the round\'s test spec is on disk', () => {
   const repo = root + '/repo', notes = root + '/tasknotes';
   fs.mkdirSync(repo + '/src', { recursive: true }); fs.mkdirSync(notes, { recursive: true });
   const git = (...a) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@e.x', ...a], { encoding: 'utf8', windowsHide: true });
@@ -115,11 +106,7 @@ test('next and the worker\'s brief of a real task name the same list, and its sp
   const run = (tool, ...a) => execFileSync(process.execPath, [path.join(gate, tool), ...a], { encoding: 'utf8', windowsHide: true, env, stdio: ['ignore', 'pipe', 'pipe'] });
   run('sanad.mjs', 'start', '--repo', repo, '--notes', notes, '--side', 'tests', '--', 'node', '--test', 'src/a.test.mjs');
   const next = run('sanad.mjs', 'next', '--repo', repo, '--notes', notes);
-  const said = run('chores.mjs', '--repo', repo, '--notes', notes);
-  const count = /^WORKER: (\d+) /m.exec(next);
-  assert.ok(count, next);
-  assert.match(said, new RegExp(`^CHORES: ${count[1]} command`, 'm'));
-  assert.match(fs.readFileSync(notes + '/chores.md', 'utf8'), /pre-review\.mjs --before-proof/);
+  assert.match(next, /^ROUND: 2 routine command\(s\) are due; .*sanad\.mjs round --repo/m);
   const spec = JSON.parse(fs.readFileSync(notes + '/evidence/auto-tests-tests.json', 'utf8'));
   assert.deepEqual(spec.args, ['--test', 'src/a.test.mjs']);
 });
@@ -129,24 +116,27 @@ test('the printed commit step names the folder, so no permission question opens 
   assert.match(shown, /git -C \/r add FILES, then git -C \/r commit -m MESSAGE \(each fix: git -C \/r commit --amend --no-edit\)/);
 });
 
-// Review (2026-12-02).
-test('review: a fix on a Big task gets its focused tests on the list, so its note can be answered', () => {
+test('review: a fix on a Big task gets its focused tests in the round, so its note can be answered', () => {
   const pin = { round: 1, kind: 'full', commit: 'h1', ref: 'refs/sanad/review/t/1' }, bug = { n: 1, kind: 'Bug', text: 'x' };
   const f = facts({ lane: 'big', has: { breaks: true }, checks: { beforeProof: true }, suite: { ci: '', done: false, mark: 'npx vitest run' }, pins: [pin], lastPin: pin, notes: { known: true, all: [bug], open: [bug] } });
   assert.ok(tools(f).includes('evidence'), tools(f).join(','));
 });
 
-test('review: the full suite that is still due at the end is on the list beside the full checks', () => {
-  const pin = { round: 1, kind: 'full', commit: 'h2', ref: 'refs/sanad/review/t/1' };
-  const f = facts({ lane: 'big', has: { breaks: true }, checks: { beforeProof: true }, proof: { done: true, withBreaks: true }, pins: [pin], lastPin: pin, pinAtHead: true,
+test('review: the full suite that is still due at the end is in the round, after the code is sent, beside the full checks', () => {
+  const f = facts({ lane: 'big', has: { breaks: true }, checks: { beforeProof: true }, proof: { done: true, withBreaks: true }, pins: [pinned], lastPin: pinned, pinAtHead: true, reviewReported: true,
     suite: { ci: '', done: false, receipt: null, mark: 'dotnet test', run: 'node /g/evidence.mjs --spec /n/evidence/auto-suite.json' } });
-  assert.ok(choreLines(f, ctx).some((l) => /auto-suite/.test(l.text)), tools(f).join(','));
-  assert.ok(!choreLines(f, ctx).some((l) => /pr-body/.test(l.text)), 'the PR text waits for the round');
+  const lines = plan(f).lines;
+  const at = (re) => lines.findIndex((l) => re.test(l.text));
+  assert.ok(at(/auto-suite/) >= 0, tools(f).join(','));
+  assert.ok(at(/remote-sync/) >= 0 && at(/remote-sync/) < at(/auto-suite/), tools(f).join(','));
+  assert.ok(!lines.some((l) => /pr-body/.test(l.text)), 'the PR text is the end command\'s');
+  // Before the review reported, the suite waits: it runs once, on the final tree.
+  assert.ok(!plan({ ...f, reviewReported: false }).lines.some((l) => /auto-suite/.test(l.text)));
 });
 
-test('review: a side with no fix files named gives the worker no proof with a blank in it', () => {
+test('review: a side with no fix files named gives no proof with a blank in it', () => {
   const c = { ...ctx, sides: [{ ...ctx.sides[0], fixFiles: [] }] };
-  assert.ok(!choreLines(facts({ checks: { beforeProof: true } }), c).some((l) => /FIX-FILES/.test(l.text)));
+  assert.ok(!plan(facts({ checks: { beforeProof: true }, pins: [pinned], lastPin: pinned, pinAtHead: true }), c).lines.some((l) => /FIX-FILES/.test(l.text)));
 });
 
 test('review: npx on Windows runs without a shell, and its receipt still is the named command', { skip: process.platform !== 'win32' }, async () => {
@@ -157,18 +147,21 @@ test('review: npx on Windows runs without a shell, and its receipt still is the 
   assert.ok(sameCommand([s.executable, ...s.args], 'npx --version'));
 });
 
-test('review: the code is sent to the test machine before the full suite runs there', () => {
-  const pin = { round: 1, kind: 'full', commit: 'h2', ref: 'refs/sanad/review/t/1' };
-  const f = facts({ lane: 'big', has: { breaks: true }, checks: { beforeProof: true }, proof: { done: true, withBreaks: true }, pins: [pin], lastPin: pin, pinAtHead: true,
-    suite: { ci: '', done: false, receipt: null, mark: 'dotnet test', run: 'node /g/evidence.mjs --spec /n/evidence/auto-suite.json' } });
-  const at = (re) => choreLines(f, ctx).findIndex((l) => re.test(l.text));
-  assert.ok(at(/remote-sync/) >= 0 && at(/remote-sync/) < at(/auto-suite/), tools(f).join(','));
-});
-
 test('re-check: the printed start line names the fix files, and next says what an empty list waits for', async () => {
   const c = { ...ctx, sides: [{ ...ctx.sides[0], fixFiles: [] }] }, f = facts({ checks: { beforeProof: true } });
   const { render, due } = await load('steps.mjs');
   assert.match(render(due(f), c, f).join('\n'), /^WAITS: the proof waits: name the files of the fix first .*--fix-files/m);
   assert.doesNotMatch(render(due(f), ctx, f).join('\n'), /^WAITS:/m);
   assert.match(fs.readFileSync(new URL('../scripts/steps.mjs', import.meta.url), 'utf8'), /--side <name> --fix-files <the files of the fix, a,b> \[--cwd/);
+});
+
+// Review (2026-12-07, Codex note 5): the page tests passed, the server tests failed; the retry on the same commit runs the
+// server tests again and not the page tests.
+test('review: a side whose tests passed on this tree is not run again; a side with no receipt is', () => {
+  const runs = ['node /g/evidence.mjs --spec /n/evidence/auto-tests-page.json', 'node /g/evidence.mjs --spec /n/evidence/auto-tests-server.json'];
+  const at = (each) => plan(facts({ checks: { beforeProof: true }, proof: { done: true }, pins: [pinned], lastPin: pinned, pinAtHead: true,
+    suite: { focused: each.some(Boolean) ? { runId: 'r' } : null, focusedEach: each, focusedRuns: runs } })).lines.filter((l) => l.step === 'tests').map((l) => l.text);
+  assert.deepEqual(at([true, false]), ['cd /r && bash ~/.claude/scripts/remote/remote-sync.sh', runs[1]]);
+  assert.deepEqual(at([false, false]), ['cd /r && bash ~/.claude/scripts/remote/remote-sync.sh', ...runs]);
+  assert.deepEqual(at([true, true]), []);
 });

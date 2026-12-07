@@ -9,6 +9,9 @@
 //   node sanad.mjs ready   [--repo <repo>] [--notes <dir>]            the required list, done or not, for this tree
 //   node sanad.mjs owed    [--repo <repo>] [--notes <dir>]            what a push-now decision left open
 //   node sanad.mjs pr-body [--repo <repo>] [--notes <dir>] [--out <file>]   the evidence block for the PR text
+//   node sanad.mjs start ... --names <a,b> [--data <x>]   also runs the lines, the places search, the check lines, the second-look brief
+//   node sanad.mjs round   [--repo <repo>] [--notes <dir>]            runs the round's routine commands (run-steps.mjs)
+//   node sanad.mjs end     [--repo <repo>] [--notes <dir>]            runs pr-body, its check, and ready
 //
 // 2026-11-19: the notes folder was picked by hand, the path lists were typed three times a round, three
 // files gave three step orders, the owner heard "10 minutes" when 28 were left, a suite ran four times,
@@ -18,7 +21,9 @@
 // - A step is done only by facts read from saved files and records (the lists' own open lines, the proof
 //   record, the review pins, the evidence receipts). A done mark typed into task.json is never read.
 // - It starts no process but git, and runs no check: every printed command is typed by the author, so
-//   the guards see it in the session log as today.
+//   the guards see it in the session log as today. Three commands are the exception (2026-12-07, owner, speed part 1):
+//   `start --names`, `round` and `end` run the printed steps in order through run-steps.mjs, which prints only the
+//   record lines it checked on disk; the guards credit a plain run of `sanad.mjs round` as the evidence runs it holds.
 // - A missing or broken record file reads as "not done". No command here stops on one.
 // - `next` reads no file of the repository; with more than 200 untracked files it says so and reads no
 //   proof record for that tree.
@@ -527,7 +532,9 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
   // Each side's command and the folder it runs in (review round 2, H2: the same command in another folder is another run).
   const focusSides = sidesOfTask(task).map((s) => ({ test: s.test, cwd: path.resolve(top, String(s.cwd || '.')) }));
   const focusTests = focusSides.map((s) => s.test);
-  const focused = focusSides.map((s) => suiteReceipt(receiptDirs, (r) => ranTests(r, s, top), tree)).find(Boolean) || null;
+  // Review (2026-12-07, Codex note 5): each side's own receipt, so the round reruns only the sides with none on this tree.
+  const focusedEach = focusSides.map((s) => suiteReceipt(receiptDirs, (r) => ranTests(r, s, top), tree) || null);
+  const focused = focusedEach.find(Boolean) || null;
   const focusedRun = focusTests.length ? suiteRunCommand(receiptDirs, focusTests[0]) : '';
   // Medium has the break plan only when the change carries a risk signal (steps.mjs breakPlan). Read from the size check
   // on the change as it is now; a check that cannot be read counts as a risk (null).
@@ -571,16 +578,21 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
     // Review of light path A (2026-12-01, hole 8): the last check had the other engine's seat (a fix over the limit) and its
     // finished report is newer than that check; null when the last check had no such seat. Review round 2: the report of that
     // very check (its file <other engine>-bigfix-<round>.md), so a late report of an earlier fix never counts for this one.
-    otherRead: lastPin && Array.isArray(lastPin.seats) && lastPin.seats.some((s) => OTHER_SEAT.test(String(s || ''))) ? bigFixRead(dir, engine, lastPin.round, Date.parse(lastPin.at)) : null,
+    // 2026-12-07 (speed part 1, the clean walk): only a check after a fix; the first round's "other engine" seat is read
+    // from its own report (codex-review.md), so a clean Small task never waited here for a fix report that cannot come.
+    otherRead: lastPin && lastPin.kind !== 'full' && Array.isArray(lastPin.seats) && lastPin.seats.some((s) => OTHER_SEAT.test(String(s || ''))) ? bigFixRead(dir, engine, lastPin.round, Date.parse(lastPin.at)) : null,
     pins, lastPin, pinAtHead, round: pins.filter((p) => p && !p.short).length, reviewReported: pinAtHead && reviewReported(lastPin, read.reviews, reports, reportFiles), reviewSeats: reviewProgress(lastPin, read.reviews, reports, reportFiles),
     // 2026-11-20 (timed task): every proof log of the folder (proof*.log), so the review step names them all.
     proofLogs: dir ? (() => { try { return fs.readdirSync(dir).filter((n) => /^proof.*\.log$/i.test(n)).sort().map((n) => at(n)); } catch { return []; } })() : [],
     proof: { done: proofDone, withBreaks: current.some((e) => Number(e.breaks) > 0), breaksEver: ents.some((e) => e.ok === true && Number(e.breaks) > 0), missingSides, entries: ents.length, oldBlocking: current.length ? oldBlocking : [], breaks: current.reduce((s, e) => s + (Number(e.breaks) || 0), 0), early: clean && earlyProof(head[2] || ''), progress, logs },
     // beforeProof (2026-11-23): the last whole `pre-review --before-proof` run passed on the work tree as it is now.
-    checks: { code: undefined, all: undefined, beforeProof: !foreign && ahead > 0 && dir ? beforeProofPassed(top, undefined, notesInputs(BEFORE_PROOF_FILES.map((n) => at(n))), base) : false },
+    checks: { code: undefined, all: undefined, beforeProof: !foreign && ahead > 0 && dir ? beforeProofPassed(top, undefined, notesInputs(BEFORE_PROOF_FILES.map((n) => at(n))), base) : false,
+      // full (2026-12-07, owner, speed part 1, task 3): a whole pre-review run passed on this very tree, base and list files,
+      // so no step prints it again. "ready" still asks the session to show that run (trustedFacts).
+      full: Boolean(tree) && !foreign && Boolean(dir) && fullRunFits(top, readFullRun(top), { tree, inputs: notesInputs(BEFORE_PROOF_FILES.map((n) => at(n))), base }) },
     // run: the exact evidence command of the suite, for the printed steps (2026-11-29, task 4 item 23).
     config: sw,
-    suite: { done: Boolean(receipt || ci), receipt, ci, ciJob, mark: suiteMark, from: suiteFrom, ciFrom, run: suiteMark ? suiteRunCommand(receiptDirs, suiteMark) : '', focused, focusTests, focusSides, focusedRun },
+    suite: { done: Boolean(receipt || ci), receipt, ci, ciJob, mark: suiteMark, from: suiteFrom, ciFrom, run: suiteMark ? suiteRunCommand(receiptDirs, suiteMark) : '', focused, focusedEach: focusedEach.map(Boolean), focusTests, focusSides, focusedRun },
     notes: { known: read.known, all, open: read.known ? all.filter(isOpen) : [] },
     // The session as the scanner read it (batch b task 1): its log, its finished reviewer runs and its passing receipts.
     session: { transcript: read.transcript, reviews: read.reviews, passing: read.passing }, engine, trust,
@@ -860,7 +872,7 @@ export async function statusLines(f) {
 function parse(argv) {
   const o = { cmd: argv[0] || '', repo: '.', notes: '', sideCommand: [] };
   const flags = new Set(['--last', '--server']);
-  const known = new Set(['--repo', '--notes', '--base', '--engine', '--ticket', '--suite', '--suite-ci', '--side', '--cwd', '--fix-files', '--out', '--receipts', '--found', '--files', '--names', '--up', '--fact', '--down', '--words']);
+  const known = new Set(['--repo', '--notes', '--base', '--engine', '--ticket', '--suite', '--suite-ci', '--side', '--cwd', '--fix-files', '--out', '--receipts', '--found', '--files', '--names', '--up', '--fact', '--down', '--words', '--data']);
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--') { o.sideCommand = argv.slice(i + 1); break; }
@@ -871,7 +883,10 @@ function parse(argv) {
   return o;
 }
 
-export const USAGE = 'Usage: sanad.mjs start --repo <repo> --notes <dir> [--base <ref>] [--engine claude|codex] [--ticket <file>] [--suite <words>] [--suite-ci <job>] [--receipts <dir>] [--side <name> [--cwd <dir>] [--server] [--fix-files <a,b>] -- <test command>]\n       sanad.mjs next|status|ready|owed|pr-body [--repo <repo>] [--notes <dir>] [--last] [--out <file>]\n       sanad.mjs self-read [--repo <repo>] [--notes <dir>] --found <what you found and fixed, or none>\n       sanad.mjs size [--repo <repo>] [--notes <dir>] --files <planned files> [--names <names>] [--up <size> --fact "<the fact the size check missed>" | --down <size> --words "<the owner\'s words>"]\n       sanad.mjs quick [--repo <repo>] [--notes <dir>] --words "<the owner\'s words at the plan stop>"';
+export const USAGE = 'Usage: sanad.mjs start --repo <repo> --notes <dir> [--base <ref>] [--engine claude|codex] [--ticket <file>] [--suite <words>] [--suite-ci <job>] [--receipts <dir>] [--names <a,b> [--data <owner.field>]] [--side <name> [--cwd <dir>] [--server] [--fix-files <a,b>] -- <test command>]\n       sanad.mjs round|end [--repo <repo>] [--notes <dir>]\n       sanad.mjs next|status|ready|owed|pr-body [--repo <repo>] [--notes <dir>] [--last] [--out <file>]\n       sanad.mjs self-read [--repo <repo>] [--notes <dir>] --found <what you found and fixed, or none>\n       sanad.mjs size [--repo <repo>] [--notes <dir>] --files <planned files> [--names <names>] [--up <size> --fact "<the fact the size check missed>" | --down <size> --words "<the owner\'s words>"]\n       sanad.mjs quick [--repo <repo>] [--notes <dir>] --words "<the owner\'s words at the plan stop>"';
+// The functions run-steps.mjs reads the task with, handed to it (an import of this entry module from inside its own
+// top-level await never settles).
+const SELF = { readFacts, loadNotesTools, fillSpecs, context };
 
 // 2026-11-22 (owner, PR 3 item 1): the author reads its own diff against the "Every change" lines of review-checklist.md
 // and fixes what it finds before the checks, the proof and the review. The record holds the commit read, so a later
@@ -1018,11 +1033,21 @@ function start(o) {
     ...projectLines(project, GATE_DIR, { notes })];
 }
 
-export async function main(argv, print = (line) => process.stdout.write(line + '\n'), { sessionNotes, trust } = {}) {
+export async function main(argv, print = (line) => process.stdout.write(line + '\n'), { sessionNotes, trust, notesTools } = {}) {
+  // 2026-12-07 (speed part 1, the end command): notes.mjs verdict --gate runs ready through this main while notes.mjs is
+  // still the entry module; importing it again here waited for itself and the process ended with exit 13. It hands its
+  // own functions in instead.
+  if (notesTools) { notesTool ||= notesTools.notes || null; noteCheck ||= notesTools.noteCheck || null; }
   let o;
   try { o = parse(argv); } catch (error) { process.stderr.write(`SANAD: ${error.message}\n${USAGE}\n`); return 2; }
-  if (!['start', 'next', 'status', 'ready', 'owed', 'pr-body', 'self-read', 'size', 'quick'].includes(o.cmd)) { process.stderr.write(USAGE + '\n'); return 2; }
+  if (!['start', 'next', 'status', 'ready', 'owed', 'pr-body', 'self-read', 'size', 'quick', 'round', 'end'].includes(o.cmd)) { process.stderr.write(USAGE + '\n'); return 2; }
+  // 2026-12-07 (owner, speed part 1): the three commands that run the printed steps themselves (run-steps.mjs).
+  if (o.cmd === 'round' || o.cmd === 'end') return (await import('./run-steps.mjs')).runCommand(o.cmd, { repo: o.repo, notes: o.notes, sanad: SELF }, print);
   try {
+    if (o.cmd === 'start' && o.names) {
+      for (const l of start(o)) print(l);
+      return (await import('./run-steps.mjs')).runCommand('start', { repo: o.repo, notes: o.notes, names: o.names, data: o.data, sanad: SELF }, print);
+    }
     if (o.cmd === 'start') { for (const l of [...start(o), ...nextLines(readFacts({ repo: o.repo, notes: path.resolve(o.notes) }))]) print(l); return 0; }
     const ask = { repo: path.resolve(o.repo), notes: o.notes ? path.resolve(o.notes) : '', last: Boolean(o.last), deep: o.cmd !== 'next', ...(sessionNotes ? { sessionNotes } : {}), ...(trust ? { trust } : {}) };
     if (ask.deep && !sessionNotes) await loadNotesTools();

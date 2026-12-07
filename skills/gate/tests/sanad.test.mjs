@@ -8,6 +8,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { main, readFacts, evidenceBlock, openCount, proofStartedEarly } from '../scripts/sanad.mjs';
 import { writeEntry, codeFingerprint } from '../scripts/proof-record.mjs';
+import { rememberFullRun, notesInputs, BEFORE_PROOF_FILES } from '../scripts/pre-review-cache.mjs';
 
 const script = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'sanad.mjs');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sanad-next-'));
@@ -199,8 +200,15 @@ test('each state of a small task prints its due step, with every path filled', a
   proved(fx);
   r = await runIn(fx, 'next');
   assert.doesNotMatch(r.out, /the full suite, once/);
+  // 2026-12-07 (owner, speed part 1, task 3): the last round holds the full checks once, until a whole run passed on this tree.
+  assert.deepEqual(stepsOf(r.out), ['last-round']);
+  assert.match(r.out, /pre-review\.mjs(?![^\n]*--before-proof)[^\n]*--was/);
+  rememberFullRun(fx.repo, { tree: gitIn(fx.repo, 'rev-parse', 'HEAD^{tree}'), head: gitIn(fx.repo, 'rev-parse', 'HEAD'), base: 'base', inputs: notesInputs(BEFORE_PROOF_FILES.map((n) => path.join(fx.notes, n))) });
+  r = await runIn(fx, 'next');
   // The gate stays printed beside the verdict: with the suite left to CI no record shows it done (it is "unknown").
   assert.deepEqual(stepsOf(r.out), ['verdict', 'gate', 'ready']);
+  // The whole run passed on this tree: the verdict prints no pre-review line again (the checks run twice, not four times).
+  assert.doesNotMatch(r.out.split(/^STEP gate/m)[0], /pre-review\.mjs/);
 });
 
 
