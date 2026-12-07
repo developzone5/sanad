@@ -180,16 +180,19 @@ function fullRunFile(repo) { const f = beforeProofFile(repo); return path.join(p
 /** Saves a passed whole run and returns the record (null when nothing was saved). */
 export function rememberFullRun(repo, { tree, head, base, inputs }) {
   if (!tree || !head) return null;
-  const record = { kind: 'pre-review', tree, head: String(head), base: baseRev(repo, base), inputs: String(inputs || ''), ok: true };
+  // 2026-12-07 (speed part 3, Codex review): the build setting the run ran with, so the gate can tell a run before it.
+  const record = { kind: 'pre-review', tree, head: String(head), base: baseRev(repo, base), inputs: String(inputs || ''), ok: true, builds: buildSetting(repo) };
   const file = fullRunFile(repo);
   try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify({ ...record, at: new Date().toISOString() })); return record; } catch { return null; }
 }
+/** The repository's build commands (git config sanad.build, every entry), as one string; '' when none is named. */
+export function buildSetting(repo) { return git(repo, ['config', '--get-all', 'sanad.build']).replace(/\r/g, ''); }
 /** The saved whole run as written (its `at` left out, as recordId hashes it), or null. */
 export function readFullRun(repo) {
   try {
     const r = JSON.parse(fs.readFileSync(fullRunFile(repo), 'utf8'));
     if (!r || typeof r !== 'object') return null;
-    return { kind: r.kind, tree: r.tree, head: r.head, base: r.base, inputs: r.inputs, ok: r.ok };
+    return { kind: r.kind, tree: r.tree, head: r.head, base: r.base, inputs: r.inputs, ok: r.ok, builds: r.builds };
   } catch { return null; }
 }
 /** Whether the saved whole run is for this tree, HEAD, base and these list files. */

@@ -74,7 +74,7 @@ const MIN_REASON = 12;
 export const BRIEF = 'siblings-brief.md';
 export const LIST = 'siblings.md';
 export const REPORT = 'siblings-report.md';
-export const INSTRUCTIONS = "Before any code. Read the ticket lines and the check lines first: they are the goal. Then the places, and the code at each place and around it. Name every OTHER place where the ticket's own rule or defect applies and that is not on the list: another field, another screen or role, another entry point (create, edit, publish, import, a job), an API field, an export. A place with a different problem, or one the ticket lines do not reach, is no sibling: write it as 'OUTSIDE PR: <file>:<line> — <what>', and the user decides it at the end. Then, separately: how does this repo already do the same KIND of job the ticket needs? Search by what the code does, not by the names above (for example 'send a change to another system after a save' → an outbox table and the worker that sends it; 'a list with filters' → the screen that already pages and filters). Name each one as 'SAME JOB: <file>:<line> · <what> — <how it does the job>', at most three, the nearest to this job first, or write the single line 'SAME JOB: none' after searching. These are hints: the author designs the change, and you do not choose the design. When the brief carries the author's design, check it for gaps and missed places: each one is a SIBLING line. Answer only with lines 'SIBLING: <file>:<line> · <function or field> — <why it is the ticket's rule>', 'OUTSIDE PR:' lines and 'SAME JOB:' lines, or 'SIBLINGS: none' and 'SAME JOB: none', plus the one 'DESIGN:' line when the brief holds the author's design. Do not edit.";
+export const INSTRUCTIONS = "Before any code. Read the ticket lines and the check lines first: they are the goal. Then the places, and the code at each place and around it. Name every OTHER place where the ticket's own rule or defect applies and that is not on the list: another field, another screen or role, another entry point (create, edit, publish, import, a job), an API field, an export. A place that shows the ticket's own fault (the same wrong word, value or rule) is a SIBLING even when the ticket lines name another screen: it is fixed in this task, never in a separate PR. Only a place with a different problem is no sibling: write it as 'OUTSIDE PR: <file>:<line> — <what>', and the user decides it at the end. Then, separately: how does this repo already do the same KIND of job the ticket needs? Search by what the code does, not by the names above (for example 'send a change to another system after a save' → an outbox table and the worker that sends it; 'a list with filters' → the screen that already pages and filters). Name each one as 'SAME JOB: <file>:<line> · <what> — <how it does the job>', at most three, the nearest to this job first, or write the single line 'SAME JOB: none' after searching. These are hints: the author designs the change, and you do not choose the design. When the brief carries the author's design, check it for gaps and missed places: each one is a SIBLING line. Answer only with lines 'SIBLING: <file>:<line> · <function or field> — <why it is the ticket's rule>', 'OUTSIDE PR:' lines and 'SAME JOB:' lines, or 'SIBLINGS: none' and 'SAME JOB: none', plus the one 'DESIGN:' line when the brief holds the author's design. Do not edit.";
 // A planning seat, never a review (2026-11-14): a prompt that starts "You are the independent reviewer" is
 // counted by the stop and push hooks as a finished review, so this check, run before any code, could have
 // stood in for the real review of the code written after it.
@@ -278,11 +278,13 @@ export function parseReport(text) {
 // (open), never dropped.
 export function parseSiblings(text) {
   const rows = [], jobs = [], design = [];
-  let none = false, jobNone = false, sources = '', holds = {}, lineHashes = null, checkHashes = null, best = null, recorded = '';
+  let none = false, jobNone = false, sources = '', holds = {}, outsideHolds = {}, lineHashes = null, checkHashes = null, best = null, recorded = '';
   const hashes = (s) => s.split(/\s+/).filter((h) => /^[0-9a-f]+$/.test(h));
   for (const line of String(text).split(/\r?\n/)) {
     const hold = /^Holds: (\{.*\})\s*$/.exec(line);
     if (hold) { try { holds = JSON.parse(hold[1]); } catch { /* an unreadable line holds nothing */ } continue; }
+    const oHold = /^Outside holds: (\{.*\})\s*$/.exec(line);
+    if (oHold) { try { outsideHolds = JSON.parse(oHold[1]); } catch { /* an unreadable line holds nothing */ } continue; }
     const src = /^Sources: ([0-9a-f]+)\s*$/.exec(line);
     if (src) { sources = src[1]; continue; }
     // One short hash per ticket line and per check line the second look read; null on a list of an earlier release.
@@ -301,7 +303,7 @@ export function parseSiblings(text) {
     (m[1] === 'S' ? rows : m[1] === 'J' ? jobs : design).push({ n: Number(m[2]), body: (arrow < 0 ? m[3] : m[3].slice(0, arrow)).trim(), outcome: arrow < 0 ? '' : m[3].slice(arrow + 1).trim() });
   }
   for (const r of rows) if (holds && typeof holds[r.n] === 'string') r.holds = holds[r.n];
-  return { rows, none, jobs, jobNone: jobNone && !jobs.length, sources, lineHashes, checkHashes, best, recorded, design };
+  return { rows, none, jobs, jobNone: jobNone && !jobs.length, sources, lineHashes, checkHashes, best, recorded, design, outsideHolds: outsideHolds && typeof outsideHolds === 'object' ? outsideHolds : {} };
 }
 
 // One line's short hash: its words, with runs of spaces as one space.
@@ -346,7 +348,7 @@ export function parseOutside(text) {
   return String(text).split(/\r?\n/).map((l) => /^- OUTSIDE PR:\s*(.*)$/.exec(l)).filter(Boolean).map((m) => m[1].trim());
 }
 
-export function renderSiblings({ brief, report, recorded, rows, outside = [], jobs = [], jobNone = false, sources = '', lineHashes = null, checkHashes = null, design = [] }) {
+export function renderSiblings({ brief, report, recorded, rows, outside = [], jobs = [], jobNone = false, sources = '', lineHashes = null, checkHashes = null, design = [], outsideHolds = {} }) {
   return [
     '# Siblings — places with the same rule or defect that the places list missed', '',
     `Brief: ${slash(brief)}`,
@@ -356,7 +358,9 @@ export function renderSiblings({ brief, report, recorded, rows, outside = [], jo
     ...(lineHashes ? [`Lines: ${lineHashes.join(' ') || 'none'}`] : []),
     ...(checkHashes ? [`Checks: ${checkHashes.join(' ') || 'none'}`] : []),
     // 2026-11-18 (repair round): the function that held each sibling's line when it was recorded, before the code moved it.
-    ...(rows.some((r) => r.holds) ? [`Holds: ${JSON.stringify(Object.fromEntries(rows.filter((r) => r.holds).map((r) => [r.n, r.holds])))}`] : []), '',
+    ...(rows.some((r) => r.holds) ? [`Holds: ${JSON.stringify(Object.fromEntries(rows.filter((r) => r.holds).map((r) => [r.n, r.holds])))}`] : []),
+    // 2026-12-07 (speed part 3, Codex review): the function that held each OUTSIDE line when it was recorded.
+    ...(Object.keys(outsideHolds).length ? [`Outside holds: ${JSON.stringify(outsideHolds)}`] : []), '',
     "Write the outcome after each →: `P<n>` (add the sibling's name with places.mjs --names; n is the place it gets in the sibling's own file) or `none: <why it is not the same rule>`.",
     'siblings.mjs --record keeps every outcome when it records again; pre-review.mjs --siblings checks this file.', '',
     ...(rows.length ? rows.map(siblingLine) : ['SIBLINGS: none']), '',
@@ -420,12 +424,17 @@ export function recordSiblings({ report, notes, now = new Date() }) {
   for (const b of found.jobs) if (!jobs.some((r) => r.body === b)) jobs.push({ n: nextJob++, body: b, outcome: '' });
   const jobNone = !jobs.length && (found.jobNone || old.jobNone);
   const outside = parseOutside(oldText);
-  for (const b of found.outside) if (!outside.includes(b)) outside.push(b);
+  const outsideHolds = { ...(old.outsideHolds || {}) };
+  for (const b of found.outside) {
+    if (!outside.includes(b)) outside.push(b);
+    const spot = siblingSpot(b), at = spot && repoOf && !outsideHolds[b] ? functionAt(repoOf, spot.file, spot.line) : null;
+    if (at) outsideHolds[b] = at;
+  }
   // Batch c task 4: the second look's view of the design keeps its number and the builder's answer when recorded again.
   const design = old.design;
   let nextDesign = design.reduce((n, r) => Math.max(n, r.n), 0) + 1;
   for (const b of found.design || []) if (!design.some((r) => r.body === b)) design.push({ n: nextDesign++, body: b, outcome: '' });
-  const text = renderSiblings({ brief, report: path.resolve(report), recorded: now.toISOString(), rows, outside, jobs, jobNone, sources: sources || old.sources, lineHashes: lineHashes || old.lineHashes, checkHashes: checkHashes || old.checkHashes, design });
+  const text = renderSiblings({ brief, report: path.resolve(report), recorded: now.toISOString(), rows, outside, jobs, jobNone, sources: sources || old.sources, lineHashes: lineHashes || old.lineHashes, checkHashes: checkHashes || old.checkHashes, design, outsideHolds });
   fs.writeFileSync(out, oldText.includes('\r\n') ? text.replace(/\n/g, '\r\n') : text);
   return { out, rows, outside, jobs, jobNone, design };
 }
@@ -548,9 +557,11 @@ export function openReason(row, places, { ignoreCase } = {}) {
 // read). The list is stale when a ticket line that is not dropped today is not among the recorded ones. The check
 // lines: any change makes it stale, as since 2026-11-18; with `late` (the owner's switch) a check line the second
 // look never read is a NOTE line and no reason to run again. A list of the release before has one hash for all.
-export function checkSiblings({ rows, jobs, jobNone, sources, lineHashes, checkHashes }, { places, sources: current, now, late = false } = {}) {
+export function checkSiblings({ rows, jobs, jobNone, sources, lineHashes, checkHashes, outside = [], outsideHolds = {} }, { places, sources: current, now, late = false } = {}) {
   const open = rows.map((r) => ({ r, why: openReason(r, places) })).filter((x) => x.why);
   const lines = open.map(({ r, why }) => `OPEN: S${r.n} · ${r.body.split(' — ')[0]}${why === 'no outcome' ? '' : ' — ' + why}`);
+  const outsideOpen = places ? outsideIntoPlaces(outside, places, outsideHolds) : [];
+  for (const x of outsideOpen) lines.push(`OPEN: OUTSIDE ${x.spot} — the second look found a fault in P${x.p.n} (${x.p.fn}), a place on the list closed as none:. If it is the ticket's fault, fix it in this task with its test (C<n>) or write keep: <what fixing it breaks>; if it is another fault, start that place's reason with "none: other fault —"`);
   // 2026-11-18 (audit): recorded for other ticket lines or check lines than the ones given now.
   let stale = Boolean(sources && current && sources !== current), what = '';
   const added = [];
@@ -575,7 +586,31 @@ export function checkSiblings({ rows, jobs, jobNone, sources, lineHashes, checkH
   }
   // The second look never searched siblings for these; the review brief gives them to the reviewer (lateCheckLines).
   for (const c of added) lines.push(`NOTE: C${c.n} added after the second look`);
-  return { ok: !open.length && !jobsOpen.length && !searchMissing && !stale, open, jobsOpen, count: rows.length, stale, late: added, text: lines.join('\n') };
+  return { ok: !open.length && !jobsOpen.length && !searchMissing && !stale && !outsideOpen.length, open, jobsOpen, outsideOpen, count: rows.length, stale, late: added, text: lines.join('\n') };
+}
+
+// 2026-12-07 (owner, speed part 3 task 4: in test 9 the second look wrote the view-as strip's English "Applicant" as an
+// OUTSIDE PR line, the places list had closed that strip as none:, and the fault went to a separate PR). An OUTSIDE PR
+// line that points into a live place of the list (the function that holds its line, or one of the place's own lines)
+// whose outcome is a plain none: is open: the place is fixed here (C<n>, or the tool's auto:), kept with keep: <what
+// fixing it breaks>, or its reason says it is another fault (`none: other fault — …`). [{ spot, p }].
+const OTHER_FAULT = /^none:\s*other fault\b/i;
+export function outsideIntoPlaces(outside, places, holds = {}) {
+  const found = [];
+  for (const body of outside || []) {
+    const spot = siblingSpot(body);
+    if (!spot) continue;
+    const at = (f) => listPath(f, places.repo);
+    // The function that held the line when it was recorded counts, and the one that holds it now: lines move with edits.
+    const fns = [holds && holds[body], functionAt(places.repo, spot.file, spot.line)].filter(Boolean);
+    const hit = places.places.filter((p) => p.mark !== 'gone' && at(p.file) === at(spot.file)
+      && ([...String(p.lines).matchAll(/\d+/g)].some((m) => Number(m[0]) === spot.line) || (p.fn !== '(file)' && fns.some((fn) => sameFunction(p.fn, fn)))));
+    for (const p of hit) {
+      const o = String(p.outcome || '').trim();
+      if (/^none:/i.test(o) && !OTHER_FAULT.test(o)) found.push({ spot: `${slash(spot.file)}:${spot.line}`, p });
+    }
+  }
+  return found;
 }
 
 // 2026-11-19 (13 outcomes went through a hand-made script): many outcomes at once. `sets`: [{ which: 'S1,S3',
@@ -618,8 +653,10 @@ export function closeSiblings(file, sets, { places } = {}) {
 
 export function readSiblings(file) {
   if (!fs.existsSync(file)) throw usage('no such siblings list: ' + file);
-  const list = parseSiblings(readText(file));
+  const text = readText(file);
+  const list = parseSiblings(text);
   if (!list.rows.length && !list.none) throw usage(`${file} has no S line and no "SIBLINGS: none" line: record the agent's report with --record first`);
+  list.outside = parseOutside(text);
   return list;
 }
 
