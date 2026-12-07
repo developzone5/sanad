@@ -181,6 +181,9 @@ function goOnMark(hash) { return parseInt(hash.slice(0, 12), 16) || 1; }
 // with note answers (transcript-scan.js linesAloneOnly). The way on names the step each line leaves due.
 // The work tree of the task: the one the last edit landed in, else the one the last check ran on, else the session's
 // folder. A task's work tree is often not the folder the session started in (2026-12-02, test 7 problem 10).
+// 2026-12-07 (owner, speed part 2 task 2): a note the owner closes (a Question, or a note that asks the owner) is still
+// open; it never stops the builder (the owner was asked nothing yet): it goes in the end list, asked once at the end.
+const END_LIST_STEP = 'A Question or a note that asks the user is still open: it waits for the end list, so do the due steps first, then ask it in that one message (notes.mjs ask prints it).';
 function taskFolder() {
   let dir = '';
   try { dir = require('./lib/review-store.cjs').reviewedDir(r, input.cwd || process.cwd()); } catch (e) { dir = ''; }
@@ -200,13 +203,15 @@ try {
     if (!kinds.verdicts.length && !kinds.retired) {
       goOnBlock = 'Your last message held only note answers, and the task is not done: do not wait for the user. ' +
         'Run ' + nextCommand + ' and do the step it prints (the re-check after a fix, the verdict, the gate or the ship brief). ' +
-        'If it prints that nothing is due, send the ship brief. (SG-GO-ON)';
+        (kinds.ask ? END_LIST_STEP + ' ' : '') + 'If it prints that nothing is due, send the ship brief. (SG-GO-ON)';
     } else {
       const steps = [];
       if (kinds.retired) steps.push('run the rerun command your CHECK RETIRED line names, exactly as written, now; it must pass');
-      if (kinds.verdicts.some((v) => !v.pass)) steps.push('a FAIL verdict: fix its cause, check the fix, then say the verdict again');
+      // Review round 1: a FAIL whose only open notes are the owner's has no cause to fix: the end list is the step.
+      if (kinds.verdicts.some((v) => !v.pass)) steps.push(kinds.onlyAsk ? 'a FAIL verdict that only notes the user decides keep open: do not say it again; send the end list now (notes.mjs ask prints it)' : 'a FAIL verdict: fix its cause, check the fix, then say the verdict again');
       if (kinds.verdicts.some((v) => v.pass && v.word === 'REVIEW') || kinds.notes) steps.push('run ' + nextCommand + ' and do the step it prints (the gate, or the ship brief)');
       if (kinds.verdicts.some((v) => v.pass && v.word === 'GATE')) steps.push('after GATE: PASS, send the ship brief');
+      if (kinds.ask && !(kinds.onlyAsk && kinds.verdicts.some((v) => !v.pass))) steps.push(END_LIST_STEP.replace(/\.$/, '').replace(/^A/, 'a'));
       goOnBlock = 'Your last message held only lines sent alone (a note answer, a verdict or a CHECK RETIRED line), and the task is not done: do not wait for the user. ' +
         'Next: ' + steps.join('; then ') + '. (SG-GO-ON)';
     }

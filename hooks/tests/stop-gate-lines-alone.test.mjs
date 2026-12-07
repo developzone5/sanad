@@ -125,13 +125,30 @@ test('hole 2: a text with a question in it is never sent on', () => {
   assert.match(r.text, /\(SG-GO-ON\)$/);
 });
 
-test('hole 3: a text that asks the owner, or a stop while a note waits for the owner, is never sent on', () => {
+test('hole 3: a text that asks the owner is never sent on', () => {
   assert.doesNotMatch(stop('You decide whether note 3 stays.\nREVIEW: FAIL').text, /SG-GO-ON/);
-  // A reviewer Question is open: only the owner's words close it, so the builder waits for the owner.
-  const asked = [user('go'), ...reviewerRun('rq1', 'RECOMMEND: PASS\n\nNOTES:\nQuestion | T1 | the old label | keep it or drop it?\nEND NOTES')];
-  assert.doesNotMatch(stop('REVIEW: FAIL', { entries: asked }).text, /SG-GO-ON/);
-  const asks = [user('go'), ...reviewerRun('rq2', 'RECOMMEND: FAIL\n\nNOTES:\nGap | a.ts:3 | the old label | stays (your call)\nEND NOTES')];
-  assert.doesNotMatch(stop('GATE: FAIL', { entries: asks }).text, /SG-GO-ON/);
+});
+
+// 2026-12-07 (owner, speed part 2 task 2; test 9 problem 9): NOTE 1/3/8 lines alone ended the turn because NOTES 2 and 9
+// (Questions) were still open, and the owner typed "continue to ready" 1.6 minutes later. The owner had been asked
+// nothing: an open Question goes to the end list, so the builder goes on and asks it there.
+test('a line sent alone goes on while a Question or a note that asks the owner is open, with the end list as a step', () => {
+  const report = 'RECOMMEND: FAIL\n\nNOTES:\nGap | a.ts:3 | the label | is not translated\nQuestion | T1 | the old label | keep it or drop it?\nEND NOTES';
+  const entries = [user('go'), ...reviewerRun('rq1', report), user('leave the label for a later PR')];
+  const r = stop('NOTE 1: user — "leave the label for a later PR"', { entries });
+  assert.equal(r.decision, 'block', r.text);
+  assert.match(r.text, /end list/);
+  assert.match(r.text, /\(SG-GO-ON\)$/);
+  const asked = [user('go'), ...reviewerRun('rq2', 'RECOMMEND: PASS\n\nNOTES:\nQuestion | T1 | the old label | keep it or drop it?\nEND NOTES')];
+  const fail = stop('REVIEW: FAIL', { entries: asked });
+  assert.equal(fail.decision, 'block', fail.text);
+  assert.match(fail.text, /end list/);
+  const asks = [user('go'), ...reviewerRun('rq3', 'RECOMMEND: FAIL\n\nNOTES:\nGap | a.ts:3 | the old label | stays (your call)\nEND NOTES')];
+  const gate = stop('GATE: FAIL', { entries: asks });
+  assert.equal(gate.decision, 'block', gate.text);
+  assert.match(gate.text, /end list/);
+  // The end list itself asks the owner (a question mark): it ends the turn, so nothing loops.
+  assert.doesNotMatch(stop('NOTE 1: user — "leave the label for a later PR"\nKeep the old label or drop it?', { entries }).text, /SG-GO-ON/);
 });
 
 test('a stop another rule blocks keeps that block alone', () => {
@@ -140,4 +157,18 @@ test('a stop another rule blocks keeps that block alone', () => {
   assert.equal(r.decision, 'block');
   assert.match(r.text, /\(SG-(?:UNVERIFIED|CLAIM)\)/);
   assert.doesNotMatch(r.text, /SG-GO-ON/);
+});
+
+// Review round 1 (2026-12-07): a verdict that names a URL with a query is no question; a FAIL kept open only by the
+// owner's notes has no cause to fix, so its step is the end list, never "say the verdict again".
+test('review round 1: a ? inside a URL is no question, and a FAIL kept open only by a Question leads to the end list', () => {
+  const report = 'RECOMMEND: FAIL\n\nNOTES:\nGap | a.ts:3 | the label | is not translated\nEND NOTES';
+  const url = stop('GATE: FAIL — /search?q=demo returns 500', { entries: [user('go'), ...reviewerRun('ru1', report)] });
+  assert.equal(url.decision, 'block', url.text);
+  assert.match(url.text, /\(SG-GO-ON\)$/);
+  const asked = [user('go'), ...reviewerRun('ru2', 'RECOMMEND: PASS\n\nNOTES:\nQuestion | T1 | the old label | keep it or drop it?\nEND NOTES')];
+  const fail = stop('REVIEW: FAIL', { entries: asked });
+  assert.equal(fail.decision, 'block', fail.text);
+  assert.match(fail.text, /do not say it again; send the end list now/);
+  assert.doesNotMatch(fail.text, /fix its cause/);
 });
