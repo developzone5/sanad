@@ -37,8 +37,9 @@ import { parseSiblings, jobOpenReason } from './siblings.mjs';
 import { requestStart, report as timerReport, workMinutes, sessionTimer } from './sanad-timer.mjs';
 import { readRecord, codeFingerprint, recordKey, oldEntries } from './proof-record.mjs';
 import { foreignLine as foreignText } from './change-set.mjs';
-import { beforeProofPassed, notesInputs, BEFORE_PROOF_FILES, readFullRun, fullRunFits } from './pre-review-cache.mjs';
-import { sessionRuns, seenReceipts, seenRecord, reviewRecord, firstRound, taskStartSeen, shapeLine, launchPrompts } from './trusted.mjs';
+import { beforeProofPassed, notesInputs, BEFORE_PROOF_FILES, readFullRun, fullRunFits, cacheFile, workTree } from './pre-review-cache.mjs';
+import { sessionRuns, seenReceipts, seenRecord, reviewRecord, firstRound, taskStartSeen, shapeLine, launchPrompts, recordLine } from './trusted.mjs';
+import { startRoundRecord, HELD_LINE, launchTimes, seenRounds, roundHolds, roundReceipts, roundReceiptWhy, fullRunTime, filteredRunSeen } from './run-record.mjs';
 import { due, render, switchLines, stopFor, breakPlan, budgetLine, askOwner, pathFor, pageSide, GATE_DIR, q } from './steps.mjs';
 import { readProject, projectLines } from './project.mjs';
 import { browserState } from './browser-check.mjs';
@@ -676,21 +677,42 @@ export async function trustedFacts(f) {
   const tree = f.git.tree;
   // Fix 1 (owner: count only): each record line's call is noted with its shape; nothing is refused for it.
   const found = [];
-  const receipt = tree && f.suite.mark ? seenReceipts(runs, f.session?.passing, { found }).find((r) => r.source.treeAfter === tree && ranCommand(r, f.suite.mark)) || null : null;
+  // 2026-12-07 (owner, bench 10 problem 9): the round job's own record (run-record.mjs) for a round call the session shows
+  // whose output went to a file; its receipt counts only beside the scanner's own pass of this tree in that folder (the
+  // push guard's condition).
+  const launches = inj.launches instanceof Map ? inj.launches : launchTimes(f.session?.transcript);
+  const rounds = tree ? seenRounds(runs, { top: f.top, tree, launches }) : [];
+  const fromRounds = roundReceipts(rounds, tree);
+  // Review (2026-12-07, Blocker): the scanner's pass must not be another command's, and the latest result of the same
+  // command on this tree wins, a direct run's too (run-record.mjs roundReceiptWhy). '' = it counts.
+  const roundWhy = (r, same) => roundReceiptWhy(r, { passing: f.session?.passing, runs, same });
+  let receipt = tree && f.suite.mark ? seenReceipts(runs, f.session?.passing, { found }).find((r) => r.source.treeAfter === tree && ranCommand(r, f.suite.mark)) || null : null;
+  const roundSuite = tree && f.suite.mark && !receipt ? fromRounds.find((r) => ranCommand(r, f.suite.mark)) || null : null;
+  const suiteWhy = roundSuite ? roundWhy(roundSuite, (r) => ranCommand(r, f.suite.mark)) : '';
+  if (roundSuite && !suiteWhy) receipt = { ...roundSuite, fromRound: true };
   // Review round 2 (H2): with the suite left to CI, the focused tests' receipt (a side's command, in its folder) on this tree.
   const sides = sidesOfTask(f.task).map((x) => ({ test: x.test, cwd: path.resolve(f.top, String(x.cwd || '.')) }));
-  const focused = tree && sides.length ? seenReceipts(runs, f.session?.passing, { found: [] }).find((r) => r.source.treeAfter === tree && sides.some((x) => ranTests(r, x, f.top))) || null : null;
+  let focused = tree && sides.length ? seenReceipts(runs, f.session?.passing, { found: [] }).find((r) => r.source.treeAfter === tree && sides.some((x) => ranTests(r, x, f.top))) || null : null;
+  const roundFocus = tree && sides.length && !focused ? fromRounds.find((r) => sides.some((x) => ranTests(r, x, f.top))) || null : null;
+  const focusWhy = roundFocus ? roundWhy(roundFocus, (r) => sides.some((x) => ranTests(roundFocus, x, f.top) && ranTests(r, x, f.top))) : '';
+  if (roundFocus && !focusWhy) focused = { ...roundFocus, fromRound: true };
+  // A receipt a round record holds that does not count: why, named in the "no" line ('' when none).
+  const roundUnseen = (!receipt && roundSuite && suiteWhy) || (!focused && roundFocus && focusWhy) || '';
   const full = readFullRun(f.top);
   const listsNow = notesInputs(BEFORE_PROOF_FILES.map((n) => path.join(f.notesDir || '.', n)));
   const fullFits = Boolean(tree) && fullRunFits(f.top, full, { tree, inputs: listsNow, base: f.base });
-  const fullSeen = fullFits && seenRecord(runs, { toolFile: 'pre-review.mjs', kind: 'pre-review', tree, record: full, found });
+  // The run that wrote the record: its line in the session, or in a round record the session shows a call for, or a whole
+  // pre-review call with its output filtered during which pre-review wrote the record (run-record.mjs).
+  const fullSeen = fullFits && (seenRecord(runs, { toolFile: 'pre-review.mjs', kind: 'pre-review', tree, record: full, found })
+    || roundHolds(rounds, recordLine('pre-review', tree, full), { runs, top: f.top })
+    || filteredRunSeen(runs, { top: f.top, at: fullRunTime(full, cacheFile()), launches }));
   const shapes = shapeLine(found.filter((x) => x.toolFile !== 'evidence.mjs' || (receipt && x.runId === receipt.runId)));
   // Review (task 1 PR, hole 2): a projects folder named by SANAD_PROJECTS_DIR is a session log the caller chose.
   const override = !Array.isArray(inj.runs) && process.env.SANAD_PROJECTS_DIR ? 'SANAD_PROJECTS_DIR is set, so the session log is one the caller chose: run ready without it' : '';
   // 2026-11-30 (light path C review): every passing receipt of this tree with a timeout the tool retired, a focused check's
   // too, so the PR text names each retired test, not only one in the suite's own receipt.
   const retired = tree ? seenReceipts(runs, f.session?.passing).filter((r) => r.retired && r.source && r.source.treeAfter === tree) : [];
-  f.trustedFacts = { size, live, riskSignals: liveRisk, focused, seats, review, round, startSeen, since, receipt, full, fullFits, fullSeen, shapes, override, retired };
+  f.trustedFacts = { size, live, riskSignals: liveRisk, focused, seats, review, round, startSeen, since, receipt, full, fullFits, fullSeen, shapes, override, retired, roundUnseen };
   return f.trustedFacts;
 }
 
@@ -737,12 +759,14 @@ export async function readyItems(f) {
   // Review round 2 (H2): left to CI, "ready" asks for what the path ran instead: the focused tests' receipt on this tree,
   // as the gate does (a change with no test command, a text change, has none to ask for).
   const focusNeeded = Boolean(ci) && !t.receipt && sidesOfTask(f.task).length > 0;
-  add('suite', t.receipt || (ci && (!focusNeeded || t.focused)), t.receipt ? `passed on this tree: \`${f.suite.mark}\` (from ${f.suite.from}; receipt ${t.receipt.runId}, seen passing in the session)`
-    : ci && focusNeeded && !t.focused ? `left to CI: ${ci}, but the focused tests have no passing receipt on this tree seen in the session: run a side's test command once through the evidence helper (${f.suite.focusedRun || `node ${q(`${GATE_DIR}/evidence.mjs`)} --spec <its spec>`})`
+  // 2026-12-07 (bench 10 problem 9): a receipt only a round record holds is named, with why it does not count yet.
+  const roundWhy = t.roundUnseen ? ` (a round job's record holds a passing receipt of it on this tree, but ${t.roundUnseen})` : '';
+  add('suite', t.receipt || (ci && (!focusNeeded || t.focused)), t.receipt ? `passed on this tree: \`${f.suite.mark}\` (from ${f.suite.from}; receipt ${t.receipt.runId}, ${t.receipt.fromRound ? 'run by a round job the session shows (its record)' : 'seen passing in the session'})`
+    : ci && focusNeeded && !t.focused ? `left to CI: ${ci}, but the focused tests have no passing receipt on this tree seen in the session${roundWhy}: run a side's test command once through the evidence helper (${f.suite.focusedRun || `node ${q(`${GATE_DIR}/evidence.mjs`)} --spec <its spec>`})`
     : ci ? `left to CI: ${ci}${f.suite.ciJob ? ` (named in ${f.suite.ciFrom}; the change sized now is ${t.size})` : ` (the change sized now is ${t.size})`}${t.focused ? `; the focused tests passed on this tree (receipt ${t.focused.runId})` : ''}`
       : !f.git.tree ? 'uncommitted or untracked work: no receipt can be for this tree'
         : !f.suite.mark ? 'no suite command named: set it with git config sanad.suite "<the full suite command>" (or start --suite)'
-          : `no passing receipt of \`${f.suite.mark}\` (from ${f.suite.from}) on this tree is seen in the session: run it once on this tree, alone: node ${q(`${GATE_DIR}/evidence.mjs`)} --spec <its spec>${ciRefused}`);
+          : `no passing receipt of \`${f.suite.mark}\` (from ${f.suite.from}) on this tree is seen in the session${roundWhy}: run it once on this tree, alone: node ${q(`${GATE_DIR}/evidence.mjs`)} --spec <its spec>${ciRefused}`);
   // The ticket lines and the places: a whole pre-review run that passed on this tree, with these list files, whose run the
   // session shows (it prints the record's line). The lines file must be there too (a notes file only ever adds a "no").
   // Review (task 1 PR): with no check lines the whole run checked none, so a code change also needs check.md.
@@ -750,7 +774,7 @@ export async function readyItems(f) {
     : !text && !f.has.check ? 'no check lines (check.md is missing or blank), so the whole pre-review run checked none'
     : !t.full ? `no whole pre-review run has passed for this work tree: run ${preReviewCmd}`
       : !t.fullFits ? `the last whole pre-review run that passed was on other code, another base or other list files: run ${preReviewCmd}`
-        : !t.fullSeen ? `the session does not show the pre-review run that wrote its record for this tree: run ${preReviewCmd} in this session`
+        : !t.fullSeen ? `the session does not show the pre-review run that wrote its record for this tree: run ${preReviewCmd} in this session (no record line in a call's output, no round job of this tree the session shows holds it, and no whole pre-review call ran when it was written)`
           : `a whole pre-review run passed on this tree with these lists (${text ? 'lines file kept' : light ? 'tests-only lane' : `${f.open.places} place(s) and ${f.open.siblings} second-look line(s) open`})`);
   add('one commit', f.git.ahead === 1 && f.git.clean, `${f.git.ahead} commit(s) on ${f.base}${f.git.clean ? '' : ', with uncommitted or untracked work'}`);
   // Review (task 1 PR, hole 2): under SANAD_PROJECTS_DIR the session log is the caller's choice: no item read from it is done.
@@ -1033,6 +1057,20 @@ function start(o) {
     ...projectLines(project, GATE_DIR, { notes })];
 }
 
+// 2026-12-07 (owner, bench 10 problem 9): the round leaves its own record when it ends (run-record.mjs startRoundRecord):
+// the tree at its start and end, and the checked record lines it printed as they are, so a round whose output went to a
+// file still shows the gate what it ran. `run`: the round itself (tests hand in a stand-in).
+export async function roundWithRecord(o, print, run = null) {
+  const top = git(o.repo || '.', ['rev-parse', '--show-toplevel']) || path.resolve(o.repo || '.');
+  const finish = startRoundRecord({ argv: ['round', ...(o.repo ? ['--repo', o.repo] : []), ...(o.notes ? ['--notes', o.notes] : [])], top, tree: () => workTree(top) });
+  const held = [];
+  const say = (l) => { if (HELD_LINE.test(String(l))) held.push(String(l)); print(l); };
+  let code = 3;
+  try { code = run ? await run(say) : await (await import('./run-steps.mjs')).runCommand('round', { repo: o.repo, notes: o.notes, sanad: SELF }, say); }
+  finally { finish(code, held); }
+  return code;
+}
+
 export async function main(argv, print = (line) => process.stdout.write(line + '\n'), { sessionNotes, trust, notesTools } = {}) {
   // 2026-12-07 (speed part 1, the end command): notes.mjs verdict --gate runs ready through this main while notes.mjs is
   // still the entry module; importing it again here waited for itself and the process ended with exit 13. It hands its
@@ -1042,7 +1080,8 @@ export async function main(argv, print = (line) => process.stdout.write(line + '
   try { o = parse(argv); } catch (error) { process.stderr.write(`SANAD: ${error.message}\n${USAGE}\n`); return 2; }
   if (!['start', 'next', 'status', 'ready', 'owed', 'pr-body', 'self-read', 'size', 'quick', 'round', 'end'].includes(o.cmd)) { process.stderr.write(USAGE + '\n'); return 2; }
   // 2026-12-07 (owner, speed part 1): the three commands that run the printed steps themselves (run-steps.mjs).
-  if (o.cmd === 'round' || o.cmd === 'end') return (await import('./run-steps.mjs')).runCommand(o.cmd, { repo: o.repo, notes: o.notes, sanad: SELF }, print);
+  if (o.cmd === 'round') return roundWithRecord(o, print);
+  if (o.cmd === 'end') return (await import('./run-steps.mjs')).runCommand(o.cmd, { repo: o.repo, notes: o.notes, sanad: SELF }, print);
   try {
     if (o.cmd === 'start' && o.names) {
       for (const l of start(o)) print(l);

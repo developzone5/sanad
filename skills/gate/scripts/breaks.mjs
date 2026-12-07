@@ -6,6 +6,10 @@ import { execFileSync } from 'node:child_process';
 import { TEST_FILE } from './check-ticket-lines.mjs';
 import { isMain } from './is-main.mjs';
 import { breakHits, markNewTests } from './red-proof.mjs';
+// 2026-12-07 (bench 10, problem 1): a Small or text task has no break plan; add, replace and seed are refused there in one
+// line (siblings.mjs noBreakPlan, SMALL_ADVICE).
+import { noBreakPlan, SMALL_ADVICE, NO_BREAK_SIZES } from './siblings.mjs';
+export { noBreakPlan, SMALL_ADVICE, NO_BREAK_SIZES };
 
 const COMMON = ['--breaks', '--repo'];
 const ADD = ['--file', '--line', '--to', '--put', '--put-file', '--put-from', '--must-fail'];
@@ -286,6 +290,9 @@ function main(args) {
   const target = path.resolve(opts.get('--breaks'));
   const output = path.join(fs.realpathSync.native(path.dirname(target)), path.basename(target));
   const nth = opts.has('--nth') ? Number(opts.get('--nth')) : 0;
+  // A Small task writes no break list: refused before anything is read or locked. remove still works, so a list made
+  // by mistake can be emptied.
+  if (command !== 'remove' && noBreakPlan(path.dirname(output))) throw new Error(`REFUSED — ${SMALL_ADVICE[0].toUpperCase()}${SMALL_ADVICE.slice(1)}`);
   if (command === 'add') {
     const entry = addEntry(repo, output, opts);
     const [written, filled, left] = updateList(output, list => add(list, entry));

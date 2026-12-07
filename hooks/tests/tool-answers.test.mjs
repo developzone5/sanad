@@ -75,11 +75,12 @@ test('a tool-printed fixed or refuted line closes nothing; the typed rules are a
   assert.deepEqual(outcomes(scanOf([...review(GAP), say(FIXED_LINE, 6)])), [null], 'typed fixed with no edit after the note stays open');
   assert.deepEqual(outcomes(scanOf([...review(GAP), ...edit(4), say(FIXED_LINE, 6)])), [null], 'typed fixed with an edit and no passing check stays open');
   assert.deepEqual(outcomes(scanOf([...review(GAP), ...edit(4), ...pass(5), say(FIXED_LINE, 6)])), ['fixed'], 'typed fixed after an edit and a passing check');
-  // A Blocker is never closed as refuted, typed or printed.
+  // 2026-12-07 (owner, test 10 problem 10): a Blocker the note check refuted closes by its typed refuted line; printed by
+  // a tool it still closes nothing.
   const blocker = 'RECOMMEND: FAIL\n\nNOTES:\nBlocker | Upload.cs:9 | a user opening the file of another user | the file is sent\nEND NOTES';
   const evidence = 'Upload.cs:9 already checks the owner before it reads the file';
   const checked = [...review(blocker), ...launch('nc1', 4, CHECKER), notice('nc1', 5, 'REFUTED 1 — ' + evidence)];
-  assert.deepEqual(outcomes(scanOf([...checked, say('NOTE 1: refuted — ' + evidence, 7)])), [null], 'typed');
+  assert.deepEqual(outcomes(scanOf([...checked, say('NOTE 1: refuted — ' + evidence, 7)])), ['refuted'], 'typed');
   assert.deepEqual(outcomes(scanOf([...checked, ...shell(notesTool, 'NOTE 1: refuted — ' + evidence, 7)])), [null], 'printed');
 });
 

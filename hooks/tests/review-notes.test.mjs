@@ -308,7 +308,7 @@ test('a stop with REVIEW: PASS and an open note is blocked with the list', () =>
   assert.match(r.reason, /for you, not for the user[^.]*do not send it again/, 'review: the open notes are for the builder');
   assert.match(r.reason, /^NOTE 2 \(Bug\): /m);
   // 2026-11-16: the instruction also says the NOTE lines go in a message with no tool call.
-  assert.match(r.reason, /Answer each one in your next message, on its own line: `NOTE 1: fixed — <what changed and its test>` \(only after a code change and a passing test that follow the note\), `NOTE 1: refuted — <the note check's evidence>` \(only a note the note check refuted, never a Blocker\) or `NOTE 1: user — "<the user's exact words>"`\. The NOTE lines go in a message with no tool call \(text in a message that also runs a tool may never reach the record\)\. A note is never closed by the author's own judgement\. \(SG-NOTES\)$/);
+  assert.match(r.reason, /Answer each one in your next message, on its own line: `NOTE 1: fixed — <what changed and its test>` \(only after a code change and a passing test that follow the note\), `NOTE 1: refuted — <the note check's evidence>` \(only a note the note check refuted, never a Question\) or `NOTE 1: user — "<the user's exact words>"`\. The NOTE lines go in a message with no tool call \(text in a message that also runs a tool may never reach the record\)\. A note is never closed by the author's own judgement\. \(SG-NOTES\)$/);
   assert.equal(stop([...report(), say('GATE: PASS', 5)], 'GATE: PASS').decision, 'block', 'GATE: PASS too');
   const handed = stop([...report()], 'Run this to push:\n```bash\ngit -C C:/repos/example push -u origin fix/upload\n```');
   assert.equal(handed.decision, 'block', 'a push command handed to the user');

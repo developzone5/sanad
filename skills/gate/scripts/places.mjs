@@ -503,9 +503,15 @@ export const readLabel = (fn) => { const m = LABEL.exec(fn || ''); return m ? { 
 //   3. A label with no line that is not found again (a twin came or went, or the list is from before
 //      2026-11-17): a place and a row with the same function name, the same scope when the label names one and
 //      the same parameter list when it has one, continue each other when each is the only candidate of the other.
+//   2b. 2026-12-07 (bench 10, problem 6: closed places reopened after lines were added above them): when rule 2
+//      fails, a place of such a label continues the row of the same name, scope and parameter list whose use lines
+//      read the same (the stored `Uses:` hash: the text without spaces, no line number). Places and rows of one
+//      text pair in file order, and only when there are as many of each: a twin with the same text that came or
+//      went pairs none of them. A place whose use text changed finds no row and is gone, its declaration new.
 //   4. Any other place is gone and any other row is new and open: an outcome is never moved to a declaration it
 //      may not have been written for. A gone place comes back only under its own label, and never by a line.
-function continued(mine, rows, scope, legacy = false) {
+// `text`: { place(p) → its stored use hash or '', row(r) → the hash of its use lines now }; without it no 2b.
+function continued(mine, rows, scope, legacy = false, text = null) {
   const to = new Map(), used = new Set();
   const pair = (p, r) => { to.set(p, r); used.add(r); };
   const label = (p) => p.fn || FILE_PART;
@@ -520,8 +526,21 @@ function continued(mine, rows, scope, legacy = false) {
   for (const x of live) if (x.l && x.l.line) byLine.set(key(x.l), [...(byLine.get(key(x.l)) || []), x]);
   for (const xs of byLine.values()) {
     const rs = rows.filter(r => { const l = readLabel(r.fn); return l && l.line && key(l) === key(xs[0].l); });
-    if (rs.length !== xs.length || !xs.every(x => rs.some(r => r.fn === label(x.p)))) continue;
-    for (const x of xs) pair(x.p, rs.find(r => r.fn === label(x.p)));
+    if (rs.length === xs.length && xs.every(x => rs.some(r => r.fn === label(x.p)))) {
+      for (const x of xs) pair(x.p, rs.find(r => r.fn === label(x.p)));
+      continue;
+    }
+    if (!text) continue;
+    const same = new Map();
+    const group = (h) => { if (!same.has(h)) same.set(h, { xs: [], rs: [] }); return same.get(h); };
+    for (const x of xs) { const h = text.place(x.p); if (h) group(h).xs.push(x); }
+    for (const r of rs) if (!used.has(r)) group(text.row(r)).rs.push(r);
+    for (const g of same.values()) {
+      if (!g.xs.length || g.xs.length !== g.rs.length) continue;
+      g.xs.sort((a, b) => a.l.line - b.l.line);
+      g.rs.sort((a, b) => a.at - b.at);
+      g.xs.forEach((x, i) => pair(x.p, g.rs[i]));
+    }
   }
   const rest = live.filter(x => x.l && !x.l.line && !to.has(x.p)).map(x => ({ ...x, rows: rows.filter(r => fits(x.l, r)) }));
   for (const x of rest) if (x.rows.length === 1 && rest.filter(y => y.rows.includes(x.rows[0])).length === 1) pair(x.p, x.rows[0]);
@@ -838,9 +857,11 @@ export function writePlaces({ repo, names = [], out, now = new Date(), unfold = 
   const spots = new Map();
   for (const p of old ? old.places : []) { const k = p.name + '\0' + p.file; spots.set(k, [...(spots.get(k) || []), p]); }
   const rowOf = new Map();
+  // Rule 2b of continued: a place whose label carries a line follows the row whose use lines read the same.
+  const sameText = { place: (p) => (old && old.uses[p.n]) || '', row: (r) => useHash(linesOf(r.file), r.lines) };
   for (const [k, mine] of spots) {
     const [name, file] = k.split('\0');
-    for (const [p, r] of continued(mine, (hits.get(name) || []).filter(row => row.file === file), scope, legacy)) rowOf.set(p, r);
+    for (const [p, r] of continued(mine, (hits.get(name) || []).filter(row => row.file === file), scope, legacy, sameText)) rowOf.set(p, r);
   }
   // 2026-11-19: an outcome stays on a place only while that place's own use lines are unchanged. Before, the same
   // declaration found again kept its outcome whatever changed inside it: a new call in a closed function inherited
