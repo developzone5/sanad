@@ -3,7 +3,7 @@
 // reviewer runs, and a whole pre-review run whose run the session shows. Never on a file in the notes folder.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawnSync, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -704,9 +704,9 @@ test('[H1.3] go quick: the gate asks for no review record and its PASS line says
   const r = await gateRecords({ repo: fx.repo, notes: fx.notes, sizedNow: 'small' }, list);
   assert.deepEqual(r.review, { ok: true, quick: 'go quick' });
   const ok = { ok: true };
-  const v = gateLine([], { goals: 1, tests: '3/3', evidence: { build: 'pass', attack: 'pass', security: 'pass', ran: 'pass' }, reviewed: true, trusted: { tests: { ok: true, command: 'x' }, lines: ok, review: r.review, proof: ok } });
+  const v = gateLine([], { goals: 1, reviewed: true, trusted: { tests: { ok: true, command: 'x', count: { passed: 3, failed: 0, total: 3 } }, lines: ok, review: r.review, proof: ok } });
   assert.equal(v.pass, true);
-  assert.match(v.line, /ran it ✓, NOT REVIEWED \(go quick: the owner said "go quick"\), goals 1\/1 ✓$/);
+  assert.match(v.line, /proof ✓, NOT REVIEWED \(go quick: the owner said "go quick"\), goals 1\/1 ✓$/);
 });
 
 test('[H1.7] "No quick pass, keep both reviews" is no go quick: nothing is saved', async () => {
@@ -859,7 +859,7 @@ test('[R1.5] the owner\'s go-quick words are shown whole, however long', async (
   assert.ok(quickLine({ quick: { words: long } }).includes(long));
   const { gateLine } = await import('../scripts/notes.mjs');
   const ok = { ok: true };
-  const v = gateLine([], { goals: 1, tests: '1/1', evidence: { build: 'pass', attack: 'pass', security: 'pass', ran: 'pass' }, trusted: { tests: { ok: true, command: 'x' }, lines: ok, review: { ok: true, quick: long }, proof: ok } });
+  const v = gateLine([], { goals: 1, trusted: { tests: { ok: true, command: 'x' }, lines: ok, review: { ok: true, quick: long }, proof: ok } });
   assert.ok(v.line.includes(long), v.line);
 });
 
@@ -888,4 +888,29 @@ test('pr-body: a focused check\'s retired timeout on this tree is named in the s
   fx.trust.runs = [startRun(fx), focused, evidenceRun(fx), fullRun(fx)];
   fx.notesList.passing = [...passingFor(fx), ...passingFor(fx)];
   assert.match((await cmd(fx, 'pr-body')).out, /^- Suite: passed on this tree \(retired by the tool: src\/a\/slow\.test\.ts timed out in the full run and passed when run again alone\)$/m);
+});
+
+// Codex review of speed part 3 (2026-12-07): a whole pre-review run made before the build was named never counts as
+// the build's pass.
+test('review: the gate\'s checks need a whole pre-review run made with today\'s build setting', async () => {
+  const fx = fixture();
+  await task(fx);
+  allTrusted(fx);
+  const { gateRecords } = await import('../scripts/notes.mjs');
+  const withRun = () => {
+    const log = sessionLog(fx, ['run', 'full-suite']);
+    fs.appendFileSync(log.transcript, [
+      { type: 'assistant', timestamp: '2026-11-28T10:02:00Z', message: { content: [{ type: 'tool_use', id: 'p9', name: 'Bash', input: { command: fullRun(fx).command } }] } },
+      { type: 'user', timestamp: '2026-11-28T10:03:00Z', message: { content: [{ type: 'tool_result', tool_use_id: 'p9', content: fullRun(fx).output }] } },
+    ].map((x) => JSON.stringify(x)).join('\n') + '\n');
+    return log;
+  };
+  const log = withRun();
+  const before = await gateRecords({ repo: fx.repo, notes: fx.notes }, log);
+  assert.doesNotMatch(String(before.lines.why || ''), /build setting/, JSON.stringify(before.lines));
+  // The build is named after that run: its record holds no build, so the gate asks for the run again.
+  execFileSync('git', ['config', '--add', 'sanad.build', '.|node -e 0'], { cwd: fx.repo });
+  const after = await gateRecords({ repo: fx.repo, notes: fx.notes }, log);
+  assert.equal(after.lines.ok, false);
+  assert.match(after.lines.why, /the build setting \(git config sanad\.build\) is not the one the last whole pre-review run ran with/);
 });

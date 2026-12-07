@@ -31,6 +31,7 @@ Every line of the NOTES block is a note, except a `Gap (HYGIENE)` line (item 6).
 - `OLD CODE TOO:` "the old code does it too" or "the other calls do the same" is never a pass. A weak spot the old code already has, and the change leaves as it was, is an `OUTSIDE PR:` line (Report item 5). When the change relies on, copies or widens a weak spot (a token never cleared, an error kept as text, a missing retry), it is a `Gap` or `Bug` note that names the weak spot; the user decides it.
 - `TESTS CAN FAIL:` each new or changed test was shown red on the old code (quoted in the proof), or you name the line of the change that makes it fail without the fix. A test that passes on the old code is a Gap.
 - `TYPES:` a new literal (status, code, kind, file extension list) used in more than one place has one shared constant, union or enum; two hand-copied lists are a Gap.
+- `UNASKED CHANGE:` each change a user can see that the ticket did not ask for (a new word, column, button, order or default) is named in the plan the user read before code; quote that plan line. One found only in the diff is a `Question` note.
 
 ## Only for this type of change
 
@@ -54,5 +55,6 @@ The trigger is in brackets. When it does not apply, leave the line out (`DATABAS
   - **Real provider:** every new or changed query shape runs on the real database. When the statement count is the claim, a command-counting test that fails on the old code. Missing → Gap.
 - `TIME:` [a rule that compares times] tests at the precision the screen shows (the first and last second of the shown minute or day, and the next one); both sides of each compare on the same clock; one clock read per method; local time only at the UI edge; a state that depends on time (open, overdue, closed) is computed from the clock, never only from a stored status.
 - `API FIELDS:` [a changed rule] every DTO or API field that carries the same fact (a late flag, a status, a count) reads the one shared rule, whether or not a page reads it today. Search the DTOs and their projections, not only the frontend callers. A field left on the old rule is a Bug.
+- `TEXT KEYS:` [a new text a user sees] each new text has its own key. It never borrows a key whose meaning is something else, such as a table column title used as the "no role" word: a borrowed key is a Gap, and a wrong word on the screen today is a Bug.
 - `UI:` [a changed screen] every CSS class, token or icon it uses exists in this repo; the layout holds at phone width, in RTL and with long text; focus stays in place when part of the screen swaps; every control works by keyboard and has a screen-reader name; contrast meets WCAG 2.1 AA; a file or media type the screen opens works in the target browsers. Proof: the code, plus a line in the user's browser checklist.
 - `CI-SKIPPED:` [proof that lives only in a test CI skips] the local command run after the last edit with its quoted result (a skip is not a pass), and the note in the PR text. Missing → open.
