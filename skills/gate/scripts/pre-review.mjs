@@ -275,12 +275,13 @@ export function planChecks({ repo, base, was, lines, check, places, siblings, no
   // 2026-12-06 (owner, part 2: "Everything heavy runs on the other PC"): with a test machine set, lint, types, format and
   // build run there first, also when the package's tools are installed here. When it cannot be used (no answer, busy,
   // not clean) or its clone lacks the tool, a check whose tools are here runs here, and one line says so (`local`).
-  const place = ({ kind, name, detail, rel, words, more = [], local, owedWhy, serial }) => {
+  // `stack` (2026-12-07, speed part 1, task 3): the code a lint, types or format check reads (pre-review-cache.mjs stackTree).
+  const place = ({ kind, name, detail, rel, words, more = [], local, owedWhy, serial, stack }) => {
     const localName = `${kind} ${name}${detail ? ` (${detail})` : ''}`;
     if (remote) {
-      checks.push({ name: `${kind} ${name} (${[detail, `on ${remote.host}`].filter(Boolean).join(', ')})`, kind, cmd: 'ssh', args: sshArgs(remote, remoteLine(remote, rel, words, ...more)), cwd: repo, remote: true,
-        ...(serial ? { serial: serial.there } : {}), ...(local ? { local: { ...local, name: localName, ...(serial ? { serial: serial.here } : {}) } } : {}) });
-    } else if (local) checks.push({ ...local, name: localName, ...(serial ? { serial: serial.here } : {}) });
+      checks.push({ name: `${kind} ${name} (${[detail, `on ${remote.host}`].filter(Boolean).join(', ')})`, kind, ...(stack ? { stack } : {}), cmd: 'ssh', args: sshArgs(remote, remoteLine(remote, rel, words, ...more)), cwd: repo, remote: true,
+        ...(serial ? { serial: serial.there } : {}), ...(local ? { local: { ...local, name: localName, ...(stack ? { stack } : {}), ...(serial ? { serial: serial.here } : {}) } } : {}) });
+    } else if (local) checks.push({ ...local, name: localName, ...(stack ? { stack } : {}), ...(serial ? { serial: serial.here } : {}) });
     else checks.push({ name: localName, notRun: owedWhy });
   };
   for (const [pkg, list] of byPackage) {
@@ -294,7 +295,7 @@ export function planChecks({ repo, base, was, lines, check, places, siblings, no
     // a task that edits one of them would go red for lines it did not write.
     const eslint = path.join(pkg, 'node_modules', 'eslint', 'bin', 'eslint.js');
     const lintHere = fs.existsSync(eslint) ? { cmd: node, args: [eslint, ...list], cwd: pkg } : null;
-    if (lintHere || lists(pkg, 'eslint')) place({ kind: 'lint', name, detail: count, rel: name, words: [remote?.node, 'node_modules/eslint/bin/eslint.js', ...list], local: lintHere, owedWhy });
+    if (lintHere || lists(pkg, 'eslint')) place({ kind: 'lint', stack: 'js', name, detail: count, rel: name, words: [remote?.node, 'node_modules/eslint/bin/eslint.js', ...list], local: lintHere, owedWhy });
     const tsc = path.join(pkg, 'node_modules', 'typescript', 'bin', 'tsc');
     if (list.some(f => /\.tsx?$/i.test(f)) && (fs.existsSync(tsc) || lists(pkg, 'typescript'))) {
       for (const { config, label } of tsProjects(pkg)) {
@@ -303,7 +304,7 @@ export function planChecks({ repo, base, was, lines, check, places, siblings, no
         // time, also when their code differs (a background `--part code`, then an edit and the full run).
         const hereInfo = tscInfoName(pkg, config), thereInfo = remote ? tscInfoName(remote.repo + '/' + name, config) : '';
         const typesHere = fs.existsSync(tsc) ? { cmd: node, args: [tsc, '-p', config, '--noEmit', '--incremental', '--tsBuildInfoFile', tscInfoFile(pkg, config)], cwd: pkg } : null;
-        place({ kind: 'types', name, detail: label, rel: name, local: typesHere, owedWhy, serial: { here: 'one-' + hereInfo, there: 'one-' + thereInfo },
+        place({ kind: 'types', stack: 'js', name, detail: label, rel: name, local: typesHere, owedWhy, serial: { here: 'one-' + hereInfo, there: 'one-' + thereInfo },
           words: [remote?.node, 'node_modules/typescript/bin/tsc', '-p', config, '--noEmit', '--incremental', '--tsBuildInfoFile', (remote && /^[A-Za-z]:\//.test(remote.repo) ? '%TEMP%\\' : '/tmp/') + thereInfo] });
       }
     }
@@ -325,7 +326,7 @@ export function planChecks({ repo, base, was, lines, check, places, siblings, no
     const cs = list.filter(f => /\.cs$/i.test(f)).length;
     const what = [cs ? plural(cs, 'C# file') : '', list.length - cs ? plural(list.length - cs, 'project file') : ''].filter(Boolean).join(', ');
     // There the project's tools are restored first (a clone that never ran `dotnet tool restore` has no CSharpier).
-    place({ kind: 'format', name, detail: what, rel: name, words: ['dotnet', 'tool', 'restore', '--verbosity', 'quiet'], more: [['dotnet', 'csharpier', 'check', ...list]],
+    place({ kind: 'format', stack: 'dotnet', name, detail: what, rel: name, words: ['dotnet', 'tool', 'restore', '--verbosity', 'quiet'], more: [['dotnet', 'csharpier', 'check', ...list]],
       local: { cmd: 'dotnet', args: ['csharpier', 'check', ...list], cwd: dir } });
   }
   // 2026-11-18 (audit finding 6): a genuine text-only change (every file is a doc or locale text: no test, no style, no

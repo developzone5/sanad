@@ -756,7 +756,10 @@ export async function runVerdict(o, out) {
 
 // sanad.mjs ready, through its own main: the same list, the same records.
 async function readyList({ repo, notes }, print) {
-  try { return await (await import('./sanad.mjs')).main(['ready', '--repo', repo, '--notes', notes], print); }
+  // 2026-12-07 (speed part 1): this file's own functions go in, so sanad.mjs never imports this entry module again (it
+  // waited for itself: exit 13 on every real run).
+  const notesTools = { notes: { sessionNotes }, noteCheck: { transcriptCandidates, loadScan } };
+  try { return await (await import('./sanad.mjs')).main(['ready', '--repo', repo, '--notes', notes], print, { notesTools }); }
   catch (error) { print(`READY: no — the ready list could not be read (${String(error && error.message || error).split(/\r?\n/)[0]})`); return 3; }
 }
 

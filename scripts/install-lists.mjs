@@ -198,7 +198,7 @@ export const HELPER_LIMIT_FILES = [
     'red-proof-ambiguous.test.mjs', 'red-proof-changed-since.test.mjs', 'red-proof-check-plan.test.mjs', 'red-proof-named-tests.test.mjs',
     'red-proof-nothing.test.mjs', 'red-proof-old-red-facts.test.mjs', 'red-proof-one-run.test.mjs', 'red-proof-resume.test.mjs',
     'red-proof-run-record.test.mjs', 'red-proof-scripts.test.mjs', 'red-proof-stuck-db.test.mjs', 'red-proof-u2.test.mjs', 'red-proof-v1.test.mjs',
-    'red-proof-warm-join.test.mjs', 'red-proof-z3.test.mjs', 'red-proof.test.mjs', 'review-brief.test.mjs', 'worker-round.test.mjs',
+    'red-proof-warm-join.test.mjs', 'red-proof-z3.test.mjs', 'red-proof.test.mjs', 'review-brief.test.mjs', 'run-steps.test.mjs',
   ].map((n) => 'claude/skills/gate/tests/' + n),
 ];
 export const HELPER_STOPPED = /\bspawn(?:Sync)? [^\n]* ETIMEDOUT\b|test timed out after \d+ms|Script execution timed out after \d+ms|Native probe must complete, not time out\.|gave no decision before the test stopped it|^\s*null !== \d+\s*$/m;
@@ -350,7 +350,7 @@ function testFiles(dir) {
 export const REVIEW_FIRST_PREFIXES = ['claude/hooks/', 'claude/scripts/', 'claude/skills/gate/scripts/'];
 // The gate scripts that only print or prepare, and that no other gate script loads: a change to one of them passes or stops
 // nothing, so its review comes after the install (base names in claude/skills/gate/scripts/).
-export const PRINTS_ONLY = ['breaks.mjs', 'chores.mjs', 'guard-score.mjs', 'lines.mjs', 'review-score.mjs', 'reviewer-test.mjs'];
+export const PRINTS_ONLY = ['breaks.mjs', 'guard-score.mjs', 'lines.mjs', 'review-score.mjs', 'reviewer-test.mjs'];
 const isPrintsOnly = (f) => f.startsWith(GATE) && PRINTS_ONLY.includes(f.slice(GATE.length));
 
 /**

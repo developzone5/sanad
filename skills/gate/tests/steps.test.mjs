@@ -80,8 +80,12 @@ test('Y5: tests-only lane (switch on and tests only) prints no breaks and no pro
   assert.ok(ids(facts({ lane: 'big', has: { breaks: false }, testsOnly: false, switches: { testsOnlyLane: true } })).includes('breaks'));
   // The last round of the light lane is done without a proof.
   const pin = { round: 1, kind: 'recheck', commit: 'h2', ref: 'r' };
-  const last = facts({ testsOnly: true, switches: { testsOnlyLane: true }, pins: [pin], lastPin: pin, pinAtHead: true, suite: { done: true }, notes: { known: true, all: [], open: [] } });
+  const last = facts({ testsOnly: true, switches: { testsOnlyLane: true }, pins: [pin], lastPin: pin, pinAtHead: true, suite: { done: true }, notes: { known: true, all: [], open: [] }, checks: { full: true } });
   assert.ok(!ids(last).includes('last-round'));
+  // 2026-12-07 (owner, speed part 1, task 3): the last round ends only after a whole passing run on this tree.
+  const unchecked = facts({ testsOnly: true, switches: { testsOnlyLane: true }, pins: [pin], lastPin: pin, pinAtHead: true, suite: { done: true }, notes: { known: true, all: [], open: [] } });
+  assert.ok(ids(unchecked).includes('last-round'));
+  assert.match(text(unchecked), /pre-review\.mjs --repo '[^']*' --base \S+ --was/);
 });
 
 test('Y5: the printed gate command carries --notes, so the goals can be counted', () => {
@@ -157,7 +161,8 @@ test('with sanad.stopRound 2 the notes of the short check after round 2 are name
   const two = text(facts({ ...after, stop: 2 }));
   assert.match(two, /FOR THE END LIST \(asked once, at the end; go on with the rest\)/);
   assert.doesNotMatch(two, /ASK THE OWNER/);
-  const ownerPart = two.slice(two.indexOf('FOR THE END LIST'));
+  // The end list's own lines (2026-12-07, speed part 1: a WAITS line after it names the note still to fix).
+  const ownerPart = two.slice(two.indexOf('FOR THE END LIST')).split('\n').filter((l, i) => i === 0 || /^ {4}/.test(l)).join('\n');
   assert.match(ownerPart, /NOTE 4: a rare case/);
   assert.doesNotMatch(ownerPart, /NOTE 5/);
   // 2026-11-23: the Blocker is the builder's to fix, so the proof and the re-check wait for it; the owner's note does not hold them.
@@ -207,7 +212,11 @@ test('after a clean re-check the full proof and the suite are printed; a suite t
   const again = facts({ lane: 'big', round: 2, pins: [pin], lastPin: pin, pinAtHead: true, proof: { done: true }, suite: { done: true, receipt: { runId: 'r' } } });
   assert.doesNotMatch(text(again), /the full suite, once/);
   // Small with the suite left to CI names the job and prints no suite run.
-  const ci = facts({ round: 2, pins: [pin], lastPin: pin, pinAtHead: true, proof: { done: true }, suite: { done: true, ci: 'backend-tests' } });
+  // 2026-12-07 (owner, speed part 1, task 3): the whole checks on this tree come first; then the gate names the CI job.
+  const unchecked = facts({ round: 2, pins: [pin], lastPin: pin, pinAtHead: true, proof: { done: true }, suite: { done: true, ci: 'backend-tests' } });
+  assert.deepEqual(ids(unchecked), ['last-round']);
+  assert.match(text(unchecked), /pre-review\.mjs --repo '[^']*' --base \S+ --was/);
+  const ci = facts({ round: 2, pins: [pin], lastPin: pin, pinAtHead: true, proof: { done: true }, suite: { done: true, ci: 'backend-tests' }, checks: { full: true } });
   assert.match(text(ci), /left to CI: backend-tests/);
   assert.doesNotMatch(text(ci), /the full suite, once/);
 });
@@ -366,7 +375,8 @@ test('U3: a text-path change that adds a test file has the proof step (one run, 
   assert.match(text(pinned), /--proof-log/);
   // The last round asks for the proof on the text path with a test, and not without one.
   const pin = { round: 2, kind: 'recheck', commit: 'h2', ref: 'r' };
-  const last = (textProof) => facts({ lane: 'text', size: 'tiny', textProof, pins: [pin], lastPin: pin, pinAtHead: true, suite: { done: true }, notes: { known: true, all: [], open: [] } });
+  // (2026-12-07, speed part 1, task 3: the whole checks passed on this tree, so only the proof can keep the step.)
+  const last = (textProof) => facts({ lane: 'text', size: 'tiny', textProof, pins: [pin], lastPin: pin, pinAtHead: true, suite: { done: true }, notes: { known: true, all: [], open: [] }, checks: { full: true } });
   assert.ok(ids(last(true)).includes('last-round'));
   assert.ok(!ids(last(false)).includes('last-round'));
 });
@@ -401,9 +411,12 @@ test('before the checks the three steps that failed most in test 4 are printed, 
 test('the full checks are never offered before the proof: the review step and the last round print --before-proof only', () => {
   // The review step, with the proof not done for this code.
   const step = STEPS.find((s) => s.id === 'review');
-  const review = step.lines(ctx, facts({ proof: { done: false, early: true } })).map((l) => l.text).join('\n');
+  const review = step.lines(ctx, facts({ proof: { done: false, early: true }, checks: { beforeProof: false } })).map((l) => l.text).join('\n');
   assert.doesNotMatch(review, /pre-review\.mjs --repo '[^']*' --base \S+ --was/, 'no full checks before the proof');
   assert.match(review, /pre-review\.mjs --before-proof/);
+  // 2026-12-07 (owner, speed part 1, task 3): checks that passed on this tree are not printed again.
+  assert.doesNotMatch(step.lines(ctx, facts({ proof: { done: false, early: true } })).map((l) => l.text).join('\n'), /pre-review\.mjs/);
+  assert.doesNotMatch(step.lines(ctx, facts({ proof: { done: true }, checks: { full: true } })).map((l) => l.text).join('\n'), /pre-review\.mjs/);
   assert.match(review, /the full checks run after the proof/);
   assert.match(step.lines(ctx, facts({ proof: { done: true } })).map((l) => l.text).join('\n'), /pre-review\.mjs --repo '[^']*' --base \S+ --was/);
   const pin = { round: 1, kind: 'recheck', commit: 'h2', ref: 'refs/sanad/review/t/1' };
@@ -415,8 +428,13 @@ test('the full checks are never offered before the proof: the review step and th
   assert.match(done, /pre-review\.mjs --repo '[^']*' --base \S+ --was/);
   // Review finding: when the proof and the suite are both done, the last round is over; the full checks still come,
   // before the verdict line.
+  // 2026-12-07 (owner, speed part 1, task 3): the last round holds the full checks, so the verdict line waits for them.
   const over = text(facts({ round: 1, pins: [pin], lastPin: pin, pinAtHead: true, proof: { done: true }, suite: { done: true, receipt: { runId: 'r' } } }));
-  assert.ok(over.search(/pre-review\.mjs --repo '[^']*' --base \S+ --was/) >= 0 && over.search(/pre-review\.mjs --repo '[^']*' --base \S+ --was/) < over.search(/notes\.mjs verdict --review/), over);
+  assert.match(over, /pre-review\.mjs --repo '[^']*' --base \S+ --was/);
+  assert.doesNotMatch(over, /notes\.mjs verdict --review/, over);
+  const checked = text(facts({ round: 1, pins: [pin], lastPin: pin, pinAtHead: true, proof: { done: true }, suite: { done: true, receipt: { runId: 'r' } }, checks: { full: true } }));
+  assert.match(checked, /notes\.mjs verdict --review/);
+  assert.doesNotMatch(checked, /pre-review\.mjs/, 'passed on this tree: not printed again');
   // Review finding (Claude): an early full review with no note never reaches the last round; the full checks still
   // come once the proof is done, before the verdict.
   const full = { round: 1, kind: 'full', commit: 'h2', ref: 'refs/sanad/review/t/1' };

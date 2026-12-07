@@ -1,6 +1,6 @@
 // 2026-11-30 (owner, part D task 1): the strong model thinks, a fast worker does the routine. Test 6: the main session
 // waited 38.8 of 64.8 minutes on its own runs of the proof, the checks and the tests. The steps name the routine
-// commands for a worker (chores.mjs writes its brief), the review starts beside the proof, a worker's own evidence run
+// commands (since 2026-12-07 one round job, no worker), the review starts beside the proof, a worker's own evidence run
 // counts as the session's (never a reviewer's), and the reviewers keep their strongest setting.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { STEPS, due, render, workerLine } from '../scripts/steps.mjs';
+import { STEPS, due, render } from '../scripts/steps.mjs';
 import { sessionRuns } from '../scripts/trusted.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -36,21 +36,16 @@ function facts(over = {}) {
 }
 const ctx = { gate: '/g', repo: '/r/my repo', notes: '/n', base: 'origin/staging', engine: 'claude', size: 'small', lane: 'small', sides: [{ name: 'page', cwd: '/r/my repo/web', test: 'npx vitest run a.test.ts', fixFiles: ['web/a.ts'] }] };
 
-test('a worker may run the checks, the proof, the suite and the bookkeeping; never a note answer, a brief, a commit or an install', () => {
-  for (const yes of ["node /g/pre-review.mjs --before-proof --repo '/r/my repo' --was small", "node /g/red-proof.mjs --repo '/r/my repo' --old x -- npx vitest", 'node /g/evidence.mjs --spec /n/s.json',
-    "node /g/breaks.mjs seed --breaks /n/breaks.json --repo '/r/my repo' --base x", "node /g/places.mjs --refresh /n/places.md --repo '/r/my repo'", "node /g/sanad.mjs pr-body --repo '/r/my repo'",
-    "cd '/r/my repo/web' && npx vitest run a.test.ts"]) assert.ok(workerLine(yes), yes);
-  for (const no of ["node /g/notes.mjs list --open --repo '/r/my repo'", "node /g/review-brief.mjs --pin --repo '/r/my repo'", "git -C '/r/my repo' status --short",
-    "node /g/sanad.mjs size --repo '/r/my repo'", "node /g/siblings.mjs --brief --notes /n", "cd '/r/my repo/web' && npm ci", "node /g/places.mjs --close /n/places.md --set X"]) assert.equal(workerLine(no), false, no);
-});
-
-test('the printed steps name the worker once when a routine command is due, and not when only judgement is due', () => {
+// 2026-12-07 (owner, speed part 1, task 2): the round's routine commands run in one shell job the main session starts; no
+// worker agent and no brief for one.
+test('the printed steps name the round once when a routine command is due, and not when only judgement is due', () => {
   const cheap = render(due(facts({ checks: { beforeProof: false } })), ctx, facts({ checks: { beforeProof: false } })).join('\n');
-  assert.match(cheap, /^WORKER: \d+ routine command\(s\) of this round go to a worker, never run by you: node \/g\/chores\.mjs --repo '\/r\/my repo' --notes \/n writes its brief; launch the sonnet-worker/m);
-  assert.equal(cheap.split('\nWORKER:').length, 2, 'one WORKER line');
+  assert.match(cheap, /^ROUND: \d+ routine command\(s\) are due; never type them one by one and never hand them to a worker: start node \/g\/sanad\.mjs round --repo '\/r\/my repo' --notes \/n once, as a background shell job/m);
+  assert.equal(cheap.split('\nROUND:').length, 2, 'one ROUND line');
+  assert.doesNotMatch(cheap, /^WORKER:|chores\.mjs/m);
   const pin = { round: 1, kind: 'full', commit: 'h2', ref: 'refs/sanad/review/t/1' };
-  const notes = facts({ pins: [pin], lastPin: pin, pinAtHead: true, proof: { done: true }, notes: { known: true, all: [{ n: 1, kind: 'Bug', text: 'x' }], open: [{ n: 1, kind: 'Bug', text: 'x' }] } });
-  assert.doesNotMatch(render(due(notes), ctx, notes).join('\n'), /^WORKER:/m, 'the notes are judged by the main session');
+  const notes = facts({ pins: [pin], lastPin: pin, pinAtHead: true, reviewReported: true, proof: { done: true }, notes: { known: true, all: [{ n: 1, kind: 'Bug', text: 'x' }], open: [{ n: 1, kind: 'Bug', text: 'x' }] } });
+  assert.doesNotMatch(render(due(notes), ctx, notes).join('\n'), /^ROUND:/m, 'the notes are judged by the main session');
 });
 
 test('the review starts beside the proof once the checks before the proof passed, without waiting for the proof\'s first runs', () => {
@@ -59,18 +54,6 @@ test('the review starts beside the proof once the checks before the proof passed
   assert.ok(ids.includes('proof') && ids.includes('review'), ids.join(','));
   assert.ok(!due(facts({ checks: { beforeProof: false } })).map((s) => s.id).includes('review'), 'not before the checks pass');
   assert.ok(!due(facts({ checks: { beforeProof: true }, selfRead: 'h1' })).map((s) => s.id).includes('review'), 'not while the proof is held');
-});
-
-test('chores.mjs writes the worker\'s brief: only the due routine commands, word for word, and the rules', async () => {
-  const { choreLines, choresText, RULES } = await import('../scripts/chores.mjs');
-  const f = facts({ checks: { beforeProof: false } });
-  const lines = choreLines(f, ctx);
-  assert.ok(lines.length > 0);
-  assert.ok(lines.every((l) => workerLine(l.text)));
-  assert.ok(lines.some((l) => /pre-review\.mjs --before-proof --repo '\/r\/my repo'/.test(l.text)));
-  const text = choresText(f, ctx, lines);
-  for (const r of RULES) assert.ok(text.includes(r));
-  assert.match(text, /never write a NOTE, REVIEW, GATE or CHECK RETIRED line/);
 });
 
 // A session log, and one helper log beside it with the given agent type, whose single call is an evidence run.
@@ -148,19 +131,17 @@ test('the scanner counts a worker\'s plain red-proof run that proved the fix', (
   assert.equal(scanner.scanTranscript(other).lastVerify, -1, 'never a reviewer\'s proof');
 });
 
-test('the worker line: a quoted gate path counts; ready stays with the main session; no WORKER line on a Codex host; the brief says one worker at a time', async () => {
-  assert.ok(workerLine("node '/home/a b/.claude/skills/gate/scripts/pre-review.mjs' --before-proof --repo x"));
-  assert.equal(workerLine("node /g/sanad.mjs ready --repo '/r/my repo'"), false);
+test('on a Codex host the round runs once in the foreground: no background line there', () => {
   const f = facts({ checks: { beforeProof: false } });
-  assert.doesNotMatch(render(due(f), { ...ctx, engine: 'codex' }, f).join('\n'), /^WORKER:/m);
-  const { RULES } = await import('../scripts/chores.mjs');
-  assert.ok(RULES.some((r) => /You are the only worker running/.test(r)));
+  const shown = render(due(f), { ...ctx, engine: 'codex' }, f).join('\n');
+  assert.match(shown, /^ROUND: .* --notes \/n once; it runs them in order/m);
+  assert.doesNotMatch(shown, /run_in_background|^WORKER:/m);
 });
 
 test('the suite step prints its exact evidence command as a command line, so the worker\'s brief carries it', () => {
   const f = facts({ suite: { done: false, receipt: null, ci: '', mark: 'node x', run: "node /g/evidence.mjs --spec /n/specs/suite.json" } });
   const lines = STEPS.find((s) => s.id === 'gate').lines(ctx, f);
-  assert.ok(lines.some((l) => !l.plain && l.text === 'node /g/evidence.mjs --spec /n/specs/suite.json' && workerLine(l.text)), JSON.stringify(lines));
+  assert.ok(lines.some((l) => !l.plain && l.text === 'node /g/evidence.mjs --spec /n/specs/suite.json'), JSON.stringify(lines));
 });
 
 test('the reviewers keep their strongest setting: the fresh eyes and the risk reviewer on Opus at xhigh, every Codex role at xhigh', () => {
@@ -178,12 +159,12 @@ test('the reviewers keep their strongest setting: the fresh eyes and the risk re
 });
 
 // The project record needs no loop.md line: `start` prints it, and prints the learn command when there is none.
-test('loop.md names the worker line and the early review, under 14,000 bytes; the moved test rules live in loop-rare-cases.md', () => {
+test('loop.md names the round command and the early review, under 14,000 bytes; the moved test rules live in loop-rare-cases.md', () => {
   const ref = path.join(here, '..', '..', 'sanad', 'reference');
   const loop = fs.readFileSync(path.join(ref, 'loop.md'), 'utf8');
   const rare = fs.readFileSync(path.join(ref, 'loop-rare-cases.md'), 'utf8');
   assert.ok(Buffer.byteLength(loop) < 14000, `loop.md is ${Buffer.byteLength(loop)} bytes`);
-  assert.match(loop, /Its `WORKER:` line hands routine runs to a worker\./);
+  assert.match(loop, /Its `ROUND:` line names `sanad\.mjs round`/);
   assert.match(loop, /in one message; round 1 starts beside the proof\./);
   for (const moved of ['A stricter rule on an old field gets the two `OLD DATA` tests of [review-checklist.md](review-checklist.md).', 'Every wait in a test has its own bound.']) {
     assert.ok(rare.includes(moved), 'twin missing: ' + moved);

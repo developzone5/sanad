@@ -1364,20 +1364,65 @@ function receiptIsVerify(executable, args) {
   return segmentIsVerify(words.map(word => '"' + word.replace(/"/g, '\\"') + '"').join(' '));
 }
 
+// One CHECK_COMPLETED line read as a receipt of a check: { record, key, passedRecord }, or null.
+function receiptLine(line) {
+  if (!line.startsWith('CHECK_COMPLETED ')) return null;
+  try {
+    const record = JSON.parse(line.slice('CHECK_COMPLETED '.length));
+    if (!/^[a-f0-9-]{36}$/i.test(record.runId || '') || typeof record.cwd !== 'string' || typeof record.executable !== 'string' || !Array.isArray(record.args) || record.args.some(arg => typeof arg !== 'string') || !['passed', 'failed'].includes(record.status)) return null;
+    if (!receiptIsVerify(record.executable, record.args)) return null;
+    const invalidTarget = invalidVerificationTarget(record.executable, record.args, record.cwd);
+    const passedRecord = !invalidTarget && record.status === 'passed' && record.nativeExitCode === 0 && !record.reason && !record.signal;
+    return { record, passedRecord, key: record.cwd.replace(/\\/g, '/').toLowerCase() + '\n' + JSON.stringify([record.executable, ...record.args]) };
+  } catch { return null; /* incomplete or forged output is not a completed check */ }
+}
 function checkReceipt(block, entry) {
   for (const line of resultText(block, entry).split('\n')) {
-    if (!line.startsWith('CHECK_COMPLETED ')) continue;
-    try {
-      const record = JSON.parse(line.slice('CHECK_COMPLETED '.length));
-      if (!/^[a-f0-9-]{36}$/i.test(record.runId || '') || typeof record.cwd !== 'string' || typeof record.executable !== 'string' || !Array.isArray(record.args) || record.args.some(arg => typeof arg !== 'string') || !['passed', 'failed'].includes(record.status)) continue;
-      if (!receiptIsVerify(record.executable, record.args)) continue;
-      const invalidTarget = invalidVerificationTarget(record.executable, record.args, record.cwd);
-      const seen = !invalidTarget && record.status === 'passed' && record.nativeExitCode === 0 && !record.reason && !record.signal ? verificationResult(block, entry) : 'failed';
-      // A receipt of a run that tested nothing ('none') is no passing receipt and no failure (finding 2, 2026-11-18).
-      return { key: record.cwd.replace(/\\/g, '/').toLowerCase() + '\n' + JSON.stringify([record.executable, ...record.args]), outcome: seen === 'passed' ? 'passed' : seen === 'none' ? 'none' : 'failed', record };
-    } catch { /* incomplete or forged output is not a completed check */ }
+    const r = receiptLine(line);
+    if (!r) continue;
+    const seen = r.passedRecord ? verificationResult(block, entry) : 'failed';
+    // A receipt of a run that tested nothing ('none') is no passing receipt and no failure (finding 2, 2026-11-18).
+    return { key: r.key, outcome: seen === 'passed' ? 'passed' : seen === 'none' ? 'none' : 'failed', record: r.record };
   }
   return null;
+}
+// 2026-12-07 (owner, speed part 1, task 2): the receipts of a round run (sanad.mjs round, run-steps.mjs), each judged as
+// its own evidence run: by its own record, and by the lines of its own step (from its `RUN STEP <n> (...): $` line to the
+// receipt), never by the round's exit code or another step's lines. run-steps.mjs prints a receipt line only after it
+// checked it against the receipt file, and every other line of a step indented, so no step can print one.
+const ROUND_STEP_HEAD = /^RUN STEP \d+ \([^)]*\): \$ /;
+function roundReceipts(text) {
+  const lines = String(text || '').split(/\r?\n/);
+  const out = [];
+  let from = 0;
+  lines.forEach((line, i) => {
+    if (ROUND_STEP_HEAD.test(line)) { from = i; return; }
+    const r = receiptLine(line);
+    if (!r) return;
+    const own = lines.slice(from, i).join('\n');
+    const seen = !r.passedRecord || verifyFailed(own, false, true) ? 'failed' : noTestRan(own) ? 'none' : 'passed';
+    out.push({ key: r.key, outcome: seen, record: r.record });
+  });
+  return out;
+}
+// 2026-12-07 (owner, speed part 1, task 2): a plain run of the installed `sanad.mjs round` (the round's routine commands in
+// one shell job, run-steps.mjs). The same leading shapes as an evidence run; nothing after it (no tail that cuts its lines,
+// no file it writes to) and no option but --repo and --notes: any other shape earns no credit.
+function isRoundCommand(segment) {
+  const words = tokenize(segment);
+  if (words.some((w) => /^(?:&>|\d*>>?|<)/.test(w) && !/^\d*>&(?:\d+|-)$/.test(w))) return false;
+  const core = stripRedirects(words);
+  return /^node(?:\.exe)?$/i.test((core[0] || '').split(/[\\/]/).pop()) &&
+    /(?:^|\/)\.claude\/skills\/gate\/scripts\/sanad\.mjs$/i.test((core[1] || '').replace(/\\/g, '/')) && core[2] === 'round' &&
+    core.length % 2 === 1 && core.slice(3).every((w, i) => (i % 2 === 0 ? /^--(?:repo|notes)$/.test(w) : !w.startsWith('-')));
+}
+function roundRun(segs) {
+  const at = segs.length - 1;
+  if (at < 0 || !isRoundCommand(segs[at])) return false;
+  if (segs.slice(0, at).some((s) => !leadingSegment(s))) return false;
+  // As an evidence run: with a variable set first, the tool's own path may hold no `$`.
+  if (segs.slice(0, at).some((s) => isLeadingName(s)) && (tokenize(segs[at])[1] || '').includes('$')) return false;
+  return true;
 }
 
 // A host-written background completion: { id, status, exitCode, file } or null.
@@ -2296,6 +2341,7 @@ function fillToolRecord(rec, blk, entry, seq, editsOnly = false) {
     rec.command = commandIdentity(blk.input.command);
     const evidenceCall = evidenceRun(segs);
     if (evidenceCall) { rec.evidence = true; rec.verifySeq = seq + 0.001; if (evidenceCall.decorated) rec.evidenceDecorated = true; }
+    else if (roundRun(segs)) { rec.evidence = true; rec.round = true; rec.verifySeq = seq + 0.001; }
   }
   const expanded = expandVariables(segs);
   // A red-proof bundle (`git stash push; <test>; git stash pop`) restores
@@ -2862,15 +2908,63 @@ function settle(st, rec, blk, entry) {
     if (Array.isArray(rec.contentChanges) && rec.contentChanges.length) for (const c of rec.contentChanges) creditContent(st, c.seq, c.path, runs);
     else creditContent(st, rec.contentChangeSeq, '');
   }
-  if (rec.verifySeq !== -1) {
+  if (rec.round && rec.verifySeq !== -1) {
+    // A round run (2026-12-07, speed part 1): each receipt it holds settles as its own evidence run, in its order; the
+    // round's exit code and its other steps' lines decide nothing. Still running: the finish notice settles it. A round
+    // that printed no receipt earns no credit and is no failure.
+    if (outcome === 'pending') {
+      const launch = st.verificationStates.get(rec.verifyKey);
+      if (!launch || rec.verifySeq >= launch.seq) st.verificationStates.set(rec.verifyKey, { seq: rec.verifySeq, outcome: 'pending', command: rec.command });
+    } else {
+      const launch = st.verificationStates.get(rec.verifyKey);
+      if (launch?.outcome === 'pending' && launch.seq === rec.verifySeq) st.verificationStates.delete(rec.verifyKey);
+      const said = resultText(blk, entry);
+      roundReceipts(said).forEach((receipt, i) => settleCheck(st, { ...rec, verifySeq: rec.verifySeq + (i + 1) / 1e6 }, receipt, receipt.outcome, false));
+      // Review (2026-12-07, Codex note 4): a round that stopped at a failed step (a proof, a check, a test run that printed
+      // no receipt) is a failed run of the round itself, as that tool's own plain run was; it holds until a later round
+      // of the same command ends without a stop. A step's own lines are indented, so no step can print this line.
+      const previous = st.verificationStates.get(rec.verifyKey);
+      if (/^ROUND STOPPED\b/m.test(said)) settleCheck(st, { ...rec, verifySeq: rec.verifySeq + 0.0009 }, null, 'failed', false);
+      else if (previous && previous.outcome === 'failed' && previous.seq < rec.verifySeq) st.verificationStates.delete(rec.verifyKey);
+    }
+  } else if (rec.verifySeq !== -1) {
     const receipt = rec.evidence ? checkReceipt(blk, entry) : null;
-    const key = receipt?.key || rec.verifyKey;
     // A decorated run (output sent to a file, cut by a tail) may show no receipt line: no credit, not a failure.
     const checkOutcome = rec.evidence && outcome !== 'pending' ? receipt?.outcome || (rec.evidenceDecorated ? 'none' : 'failed') : outcome;
     if (receipt && checkOutcome !== 'pending') {
       const launch = st.verificationStates.get(rec.verifyKey);
       if (launch?.outcome === 'pending' && launch.seq === rec.verifySeq) st.verificationStates.delete(rec.verifyKey);
     }
+    settleCheck(st, rec, receipt, checkOutcome, green);
+  }
+  if (rec.rangeDiffSeq !== -1 && outcome === 'passed') {
+    res.lastRangeDiff = Math.max(res.lastRangeDiff, rec.rangeDiffSeq);
+    // 2026-11-17 (audit H1): range-diff exits 0 when the series differ, so its OUTPUT decides: at least one pair line and every pair line equal.
+    const series = rangeDiffSeries(resultText(blk, entry));
+    const pairs = series.marks;
+    // A range compared with itself proves nothing: the old side must differ from the new side (audit F1, case 4).
+    const same = series.oldHashes.length > 0 && series.oldHashes.every((h, k) => h === series.newHashes[k]);
+    if (rec.rangeDiffReadable && pairs.length > 0 && pairs.every((m) => m === '=') && !same) {
+      if (rec.rangeDiffSeq > res.lastRangeDiffProof) { res.lastRangeDiffProof = rec.rangeDiffSeq; res.lastRangeDiffNew = series.newHashes; res.lastRangeDiffOld = series.oldHashes; /* 2026-11-18: the old side, for the review record */ }
+    }
+    else if (rec.rangeDiffReadable && pairs.some((m) => m !== '=')) res.lastRangeDiffChanged = Math.max(res.lastRangeDiffChanged, rec.rangeDiffSeq);
+  }
+  if (rec.providerSeq !== -1) {
+    const previous = st.providerStates.get(rec.verifyKey);
+    if (!previous || rec.providerSeq >= previous.seq) st.providerStates.set(rec.verifyKey, { seq: rec.providerSeq, outcome });
+    if (outcome === 'passed') {
+      res.lastProviderRun = Math.max(res.lastProviderRun, rec.providerSeq);
+      res.lastProviderResult = st.seq;
+    }
+  }
+}
+
+// One check's outcome, with its receipt when it has one: the stop gate's state of its key, and for a pass the trees and
+// receipts the push guard reads (2026-12-07: shared by an evidence run and each receipt of a round run).
+function settleCheck(st, rec, receipt, checkOutcome, green) {
+  const res = st.res;
+  const key = receipt?.key || rec.verifyKey;
+  {
     if (checkOutcome === 'none') {
       // A hidden exit code and no marker either way proves nothing; its own launch is no longer running (H4).
       const launch = st.verificationStates.get(key);
@@ -2895,26 +2989,6 @@ function settle(st, rec, blk, entry) {
         if (rec.verifySeq > res.lastVerify) res.lastVerify = rec.verifySeq;
         res.lastVerifyResult = st.seq;
       }
-    }
-  }
-  if (rec.rangeDiffSeq !== -1 && outcome === 'passed') {
-    res.lastRangeDiff = Math.max(res.lastRangeDiff, rec.rangeDiffSeq);
-    // 2026-11-17 (audit H1): range-diff exits 0 when the series differ, so its OUTPUT decides: at least one pair line and every pair line equal.
-    const series = rangeDiffSeries(resultText(blk, entry));
-    const pairs = series.marks;
-    // A range compared with itself proves nothing: the old side must differ from the new side (audit F1, case 4).
-    const same = series.oldHashes.length > 0 && series.oldHashes.every((h, k) => h === series.newHashes[k]);
-    if (rec.rangeDiffReadable && pairs.length > 0 && pairs.every((m) => m === '=') && !same) {
-      if (rec.rangeDiffSeq > res.lastRangeDiffProof) { res.lastRangeDiffProof = rec.rangeDiffSeq; res.lastRangeDiffNew = series.newHashes; res.lastRangeDiffOld = series.oldHashes; /* 2026-11-18: the old side, for the review record */ }
-    }
-    else if (rec.rangeDiffReadable && pairs.some((m) => m !== '=')) res.lastRangeDiffChanged = Math.max(res.lastRangeDiffChanged, rec.rangeDiffSeq);
-  }
-  if (rec.providerSeq !== -1) {
-    const previous = st.providerStates.get(rec.verifyKey);
-    if (!previous || rec.providerSeq >= previous.seq) st.providerStates.set(rec.verifyKey, { seq: rec.providerSeq, outcome });
-    if (outcome === 'passed') {
-      res.lastProviderRun = Math.max(res.lastProviderRun, rec.providerSeq);
-      res.lastProviderResult = st.seq;
     }
   }
 }
@@ -3320,4 +3394,6 @@ module.exports = {
   // The one shape rule of a tool run (2026-11-29, owner, task 3 fix d): trusted.mjs reads it, so "ready" and the gate
   // count the same shapes the scanner credits.
   isDisplaySegment, leadingSegment,
+  // 2026-12-07 (owner, speed part 1, task 2): the round run and a background run's finish notice, read the same way there.
+  roundRun, taskNotifications,
 };
