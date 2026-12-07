@@ -26,7 +26,11 @@ test('the start prints the places search beside it, with the side-by-side line',
   const steps = due(facts());
   assert.deepEqual(steps.map((s) => s.id), ['start', 'places']);
   const text = render(steps, ctx, facts()).join('\n');
-  assert.match(text, /side by side: while you read the ticket and the code, a sonnet-worker runs the places search below/);
+  assert.match(text, /side by side: while you read the ticket and the code, the START command below runs the places search/);
+  // 2026-12-07 (owner, speed part 1, task 1): one command runs the start's routine steps, in order.
+  assert.match(text, /^START: one command runs the lines, the places search, the check lines and the second look's brief, in order: node G\/sanad\.mjs start --repo R --notes N --names NAMES --data DATA/m);
+  const later = facts({ lines: true, places: true, check: true, siblings: true });
+  assert.doesNotMatch(render(due(later), ctx, later).join('\n'), /^START:/m, 'not once the second look is recorded');
   assert.match(text, /when places\.md exists, launch the second look at once; the check lines and the plan wait for both answers, before any code/);
   // Once the places list exists, the check lines and the second look are printed together.
   assert.deepEqual(due(facts({ lines: true, places: true })).map((s) => s.id), ['check-lines', 'second-look']);
@@ -42,7 +46,7 @@ test('the tests-and-fix step prints the test helper beside the fix', () => {
 test('loop.md says it in Step 1 and Step 3, stays under 14,000 bytes, and keeps its two fixed lines', () => {
   const loop = lf('loop.md');
   assert.ok(Buffer.byteLength(loop) < 14000, `loop.md is ${Buffer.byteLength(loop)} bytes`);
-  assert.match(loop, /3\. \*\*Read the code\.\*\* .*Meanwhile a `sonnet-worker` runs item 4; item 6 starts once `places\.md` exists; the plan waits for both\./);
+  assert.match(loop, /3\. \*\*Read the code\.\*\* .*`sanad\.mjs start --names` runs item 4 and item 6's brief at once; the plan waits for both\./);
   assert.match(loop, /1\. \*\*Tests\.\*\* A `sonnet-worker` writes them beside the fix, from the ticket and check lines and the planned breaks, never from the fix's code; I own its diff\./);
   for (const fixed of ['Never reword a line to pass a lock.', 'Nothing else becomes a check line.']) assert.ok(loop.includes(fixed), fixed);
 });
@@ -81,5 +85,5 @@ test('with late check lines off, the start launches the second look once check.m
   assert.match(text, /launch the second look once check\.md exists/);
   assert.doesNotMatch(text, /when places\.md exists, launch the second look at once/);
   const codex = render(due(facts()), { ...ctx, engine: 'codex' }, facts()).join('\n');
-  assert.match(codex, /a sanad-worker runs the places search below/);
+  assert.match(codex, /^START: /m);
 });

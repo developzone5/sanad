@@ -5,7 +5,7 @@ Loaded by the `sanad-implementation` stage. "Sanad Step N" anywhere means the st
 - [review-checklist.md](review-checklist.md) — what a reviewer checks.
 - [loop-rare-cases.md](loop-rare-cases.md) — the rare cases, and what each tool answer means.
 
-`<notes>` is the task's notes folder. `<gate>` is `~/.claude/skills/gate/scripts`. After `node <gate>/sanad.mjs start --repo <repo> --notes <notes>`, `sanad.mjs next` prints every step that is due as a whole command: take the exact line from it. Its `WORKER:` line hands routine runs to a worker.
+`<notes>` is the task's notes folder. `<gate>` is `~/.claude/skills/gate/scripts`. After `node <gate>/sanad.mjs start --repo <repo> --notes <notes>`, `sanad.mjs next` prints every step that is due as a whole command: take the exact line from it. Its `ROUND:` line names `sanad.mjs round`: start it yourself, in the background; no worker.
 
 ## The six rules — every task, every size
 
@@ -37,7 +37,7 @@ Before code: `node <gate>/sanad.mjs size --notes <notes> --files <planned files>
 
 1. **Test machine.** With `git config sanad.remoteHost` set, start `bash ~/.claude/scripts/remote/remote-preflight.sh --connect` in the background (`--db` only for a server proof). The app starts only for the browser check. Server proofs: Warm copies in [loop-rare-cases.md](loop-rare-cases.md).
 2. **Lines file.** Save the ticket text as it is, then `node <gate>/lines.mjs --from <ticket text file> --out <notes>/lines.md`: every line becomes T1..Tn, and the text is kept as `<notes>/ticket.md`. No ticket → the user's own words are the lines, plus `--no-ticket --repo <repo>`. When chat words differ from the ticket, quote both and ask which one holds.
-3. **Read the code.** The method or component, its callers and what it calls. Meanwhile a `sonnet-worker` runs item 4; item 6 starts once `places.md` exists; the plan waits for both.
+3. **Read the code.** The method or component, its callers and what it calls. `sanad.mjs start --names` runs item 4 and item 6's brief at once; the plan waits for both.
 4. **Places list (rule 1).** Name what the change touches: each function, rule, helper, constant, error code, text key and field. Then:
    `node <gate>/places.mjs --repo <repo> --names <name1,name2,...> --out <notes>/places.md`
    The search is exact: give both spellings of a field (`DueAt,dueAt`).
@@ -69,7 +69,7 @@ DB writes, migrations, transactions, workers or exports → [backend-scaling.md]
 
 1. **Tests.** A `sonnet-worker` writes them beside the fix, from the ticket and check lines and the planned breaks, never from the fix's code; I own its diff. One test per check line, tagged `[Cn]` in its title, with the ticket line it proves quoted in a comment above it. A test goes through the public entry point. Its input breaks only the rule under test; a test of the first error also has a second error. A data write runs on the real database provider. More: Tests in [loop-rare-cases.md](loop-rare-cases.md).
 2. **Fix.** The change that fixes the rule in every place that shares it: the list's places and any other place with that rule or data. Finish every edit before the proof: a later edit voids it.
-3. **Cheap checks first.** Commit, then `node <gate>/pre-review.mjs --before-proof` with Step 3.5 item 1's options. Fix and commit until it passes: one proof per round, after it.
+3. **Cheap checks first.** Commit; the round job runs `pre-review.mjs --before-proof`. Fix and commit until it passes: one proof per round, after it.
 4. **Breaks** (Big; Medium with a risk signal). `<notes>/breaks.json` comes from the tool, never typed: `node <gate>/breaks.mjs add --breaks <notes>/breaks.json --repo <repo> --file <f> --line <n> (--put <text> | --put-file <file>) --must-fail <words>` reads the text to break from the file (`seed` first: an entry per new test). One break per rule; `mustFail` names only that rule's tests.
 5. **Proof (rule 3).**
    `node <gate>/red-proof.mjs --repo <repo> --old <base> --files <fix files> --breaks <notes>/breaks.json --then-green --log <notes>/proof.log -- <test command for the changed test files>`

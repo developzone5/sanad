@@ -188,3 +188,41 @@ test('a kept size answer that starts with a line break and is over 20,000 charac
     if (old === undefined) delete process.env.SANAD_STATE_DIR; else process.env.SANAD_STATE_DIR = old;
   }
 });
+
+// 2026-12-07 (owner, speed part 1, task 3): "A fix round runs only the checks its change can affect." A lint, types or
+// format check keeps its pass when only the other stack's folder changed; the build and the other checks never do.
+test('task 3: a fix in the server keeps the page lint pass, and a fix in the page keeps the server format pass', async () => {
+  const { checkKey } = await import('../scripts/pre-review-cache.mjs');
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'stack-key-'));
+  const git = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@e.x', '-c', 'commit.gpgsign=false', ...a], { cwd: repo, encoding: 'utf8', windowsHide: true }).trim();
+  git('init', '-q', '-b', 'main');
+  const put = (f, t) => { fs.mkdirSync(path.dirname(path.join(repo, f)), { recursive: true }); fs.writeFileSync(path.join(repo, f), t); };
+  put('web/package.json', '{}'); put('web/a.ts', 'export const a = 1;\n');
+  put('Api/Api.sln', ''); put('Api/Api.Web/Api.Web.csproj', '<Project />'); put('Api/Api.Web/A.cs', 'class A {}\n');
+  put('README.md', 'x\n');
+  git('add', '-A'); git('commit', '-qm', 'base');
+  const ident = () => ({ head: git('rev-parse', 'HEAD'), tree: git('rev-parse', 'HEAD^{tree}'), base: 'b0', node: 'v20' });
+  const lint = { name: 'lint page', cmd: 'npx', args: ['eslint'], cwd: repo, stack: 'js' };
+  const format = { name: 'format server', cmd: 'dotnet', args: ['format'], cwd: repo, stack: 'dotnet' };
+  const build = { name: 'build server', cmd: 'dotnet', args: ['build'], cwd: repo };
+  const before = ident();
+  put('Api/Api.Web/A.cs', 'class A { int b; }\n'); git('commit', '-qam', 'server fix');
+  const server = ident();
+  assert.equal(checkKey(lint, server), checkKey(lint, before), 'a server fix keeps the page lint pass');
+  assert.notEqual(checkKey(format, server), checkKey(format, before), 'the server format runs again');
+  assert.notEqual(checkKey(build, server), checkKey(build, before), 'the build always holds the whole tree');
+  put('web/a.ts', 'export const a = 2;\n'); git('commit', '-qam', 'page fix');
+  const page = ident();
+  assert.equal(checkKey(format, page), checkKey(format, server), 'a page fix keeps the server format pass');
+  assert.notEqual(checkKey(lint, page), checkKey(lint, server), 'the page lint runs again');
+  put('README.md', 'y\n'); git('commit', '-qam', 'shared file');
+  const shared = ident();
+  assert.notEqual(checkKey(lint, shared), checkKey(lint, page), 'a root file stays in every key');
+  assert.notEqual(checkKey(format, shared), checkKey(format, page));
+  // Review (2026-12-07, Codex note 1): a web tsconfig may read a JSON file in the server folder; such a file stays in
+  // the page check's key, so a change to it runs the page check again.
+  put('Api/compiler-options.json', '{ "strict": true }\n'); git('add', '-A'); git('commit', '-qm', 'shared json in the server folder');
+  const json = ident();
+  assert.notEqual(checkKey(lint, json), checkKey(lint, shared), 'a JSON file in the server folder stays in the page key');
+  fs.rmSync(repo, { recursive: true, force: true });
+});

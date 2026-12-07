@@ -117,10 +117,30 @@ function argFiles(args = []) {
   return out;
 }
 
+// 2026-12-07 (owner, speed part 1, task 3: "a fix round runs only the checks its change can affect"): a lint, types or
+// format check reads the files of one stack. Its key holds the tree without the files that check can never read (a C#
+// file for a JS check, a page file for a .NET check), so a fix on the page keeps the server's format pass and the other
+// way round. Only files are dropped, by their kind, never folders: a JSON, config or other shared file stays in every key,
+// as any file a tool might read through its config (review, 2026-12-07: a web tsconfig that reads a JSON file in the
+// server folder). The build and every other check keep the whole tree. `stack`: 'js' or 'dotnet' (planChecks).
+const NEVER_READ = {
+  js: /\.(?:cs|csx|vb|fs|fsx|csproj|vbproj|fsproj|sln|slnx|props|targets|cshtml|razor|resx|ruleset)$/i,
+  dotnet: /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs|vue|svelte|css|scss|sass|less|html?|svg|png|jpe?g|gif|webp|ico|woff2?)$/i,
+};
+export function stackTree(tree, cwd, stack) {
+  const drop = NEVER_READ[stack];
+  if (!drop || !tree) return tree;
+  const all = (git(cwd, ['ls-tree', '-r', '-z', tree]) || '').split('\0').filter(Boolean);
+  if (!all.length) return tree;
+  const kept = all.filter((entry) => !drop.test(entry.slice(entry.indexOf('\t') + 1)));
+  return kept.length === all.length ? tree : `stack:${stack}:${sha(kept.join('\0'))}`;
+}
+
 // `ident.node`: tests only (in place of the real Node version).
 export function checkKey(check, ident) {
   if (!ident || !ident.head || !ident.tree || !ident.base || NEVER.has(check.name) || check.notRun) return '';
-  const { head, node, ...code } = ident;
+  const { head, node, ...whole } = ident;
+  const code = check.stack ? { ...whole, tree: stackTree(whole.tree, check.cwd || '.', check.stack) } : whole;
   return sha(JSON.stringify({
     name: check.name, cmd: check.cmd, args: check.args, cwd: path.resolve(check.cwd || '.').toLowerCase(), ...code,
     ...(HEAD_CHECKS.has(check.name) ? { head } : {}),
