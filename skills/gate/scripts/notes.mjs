@@ -34,7 +34,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { isMain } from './is-main.mjs';
-import { loadScan, codexUserMessages, findTranscript, transcriptCandidates, sessionHolds, readReport, placeOf, placeGroups, LIST as CHECK_LIST } from './note-check.mjs';
+import { loadScan, codexUserMessages, findTranscript, transcriptCandidates, sessionHolds, readReport, placeOf, placeGroups, LIST as CHECK_LIST, newestPin, redNotes, redCommand, RED_HINT } from './note-check.mjs';
 
 // The notes folder map (task.json, decisions.json) of the same release. An install that lacks it still lists and
 // answers notes; a command that needs it then says what is missing.
@@ -188,6 +188,9 @@ export function resolveTargets(spec, list) {
   return [...new Set(out)];
 }
 
+// 2026-12-07 (task 4): the way to answer a note past the reviewer's five, and why the words were refused for one.
+export const PAST_FIVE_WAY = 'a note past the reviewer\'s five waits for the owner\'s end list: after the owner answers, write it with --user N<n> --words "<the owner\'s exact words>" (or --decision D<n>)';
+export const PAST_FIVE_WORDS = 'a note past the reviewer\'s five is answered with the owner\'s words: these are not in any message the owner typed in this session (8 characters or more)';
 const isQuestion = (n) => /^Question$/i.test(n.kind) || n.asks === true;
 // The owner's words as they go between the quotes of a user line: one line, and no quote mark inside (the guards
 // read up to the first closing quote). With a quote mark inside, the longest part without one is used.
@@ -205,23 +208,38 @@ export function judgeAnswers(list, sel) {
   const byN = new Map(list.map((n) => [n.n, n]));
   const lines = [], refused = [];
   const refutable = (list.scan && list.scan.reviewRefutable) || [];
-  const add = (n, line) => {
+  const later = [];
+  const add = (n, line, kind) => {
     const note = byN.get(n);
     if (!note) { refused.push({ n, reason: 'no such note in ' + (list.source === 'session' ? 'this session' : 'these reports') }); return; }
+    // 2026-12-07 (owner, speed part 2 task 4; test 9 problem 10): a note past the reviewer's five waits for the owner's end
+    // list; once the owner answered, it is answered with the owner's words (a user line), never as fixed or refuted. The
+    // words must be in a message the owner typed; with no session log to read (report files only) they are not checked.
+    if (note.state === 'end-list') {
+      if (kind !== 'user') { refused.push({ n, reason: PAST_FIVE_WAY }); return; }
+      const said = quotable(sel.words || '');
+      // Review round 1: typed after the note was given (its text in the session log), not words of an earlier answer.
+      const typed = said.length < MIN_WORDS ? false : sel.ownerSaid ? sel.ownerSaid(said, note.text) : null;
+      if (typed === true || (typed === null && !list.checked)) { lines.push({ n, line }); later.push(n); return; }
+      refused.push({ n, reason: PAST_FIVE_WORDS });
+      return;
+    }
     if (note.state !== 'open') { refused.push({ n, reason: 'already closed (' + note.state + ')' }); return; }
     lines.push({ n, line });
   };
-  for (const n of sel.fixed || []) add(n, `NOTE ${n}: fixed — ${oneLine(sel.what || '')}`);
-  for (const n of sel.user || []) add(n, `NOTE ${n}: user — "${quotable(sel.words || '')}"`);
-  for (const n of sel.refuted || []) add(n, `NOTE ${n}: refuted — ${oneLine(((refutable.find((x) => x.n === n) || {}).evidence) || "no note check refuted this note")}`);
+  for (const n of sel.fixed || []) add(n, `NOTE ${n}: fixed — ${oneLine(sel.what || '')}`, 'fixed');
+  for (const n of sel.user || []) add(n, `NOTE ${n}: user — "${quotable(sel.words || '')}"`, 'user');
+  for (const n of sel.refuted || []) add(n, `NOTE ${n}: refuted — ${oneLine(((refutable.find((x) => x.n === n) || {}).evidence) || "no note check refuted this note")}`, 'refuted');
+  // A past-five note is closed for the guards already: its owner line is a record, judged above, not by the guards' rules.
+  const judged = lines.filter((l) => !later.includes(l.n));
   if (list.source === 'session') {
-    const still = scan.openNotesAfter(list.scan, lines.map((l) => l.line).join('\n'));
-    for (const l of lines) {
+    const still = scan.openNotesAfter(list.scan, judged.map((l) => l.line).join('\n'));
+    for (const l of judged) {
       const open = still.find((x) => x.n === l.n);
       if (open) refused.push({ n: l.n, reason: open.problem || 'the guards did not read the line as an answer (a code block mark in the text?)' });
     }
   } else {
-    for (const l of lines) {
+    for (const l of judged) {
       const note = byN.get(l.n);
       if ((sel.refuted || []).includes(l.n)) refused.push({ n: l.n, reason: isQuestion(note) || /^Blocker$/i.test(note.kind) ? 'a Blocker or a Question is never closed as refuted: the owner decides it' : 'only a note the note check refuted can be closed as refuted, and this host has no session log that shows the note check' });
       else if ((sel.fixed || []).includes(l.n) && oneLine(sel.what || '').length < 12) refused.push({ n: l.n, reason: 'a fixed line must say what changed and its test (12 characters or more)' });
@@ -520,7 +538,7 @@ async function runAnswer(o, out, err) {
     words = d.words;
   }
   const list = readNotes(o);
-  const sel = { fixed: o.fixed ? resolveTargets(o.fixed, list) : [], what: o.what, user: o.user ? resolveTargets(o.user, list) : [], words, refuted: o.refuted ? resolveTargets(o.refuted, list) : [] };
+  const sel = { fixed: o.fixed ? resolveTargets(o.fixed, list) : [], what: o.what, user: o.user ? resolveTargets(o.user, list) : [], words, refuted: o.refuted ? resolveTargets(o.refuted, list) : [], ownerSaid: (said, text) => ownerSaid(said, o, false, text ? [text] : []) };
   const twice = [...sel.fixed, ...sel.user, ...sel.refuted].filter((n, i, all) => all.indexOf(n) !== i);
   if (twice.length) throw usage(`NOTE ${twice[0]} has two answers in one run: give each note one answer`);
   const judged = judgeAnswers(list, sel);
@@ -538,6 +556,15 @@ async function runAnswer(o, out, err) {
   }
   out(lines.map((l) => l.line).join('\n') + '\n' + (list.checked ? '' : lines.map((l) => `NOT CHECKED: NOTE ${l.n} — ${NOT_CHECKED}`).join('\n') + '\n'));
   err('SEND: these NOTE lines as one message with no tool call, unless the guards of this release read them from this run.\n');
+  // 2026-12-07 (owner, speed part 2 task 3; test 9 problem 8): a fixed note with no red run on the reviewed code gets the
+  // exact red run through the proof tool, never a hand-made probe (a git stash cost a 173 s permission window).
+  if (o.notes && sel.fixed.length) {
+    const notesDir = path.resolve(o.notes);
+    const pin = (newestPin(notesDir) || {}).commit;
+    const red = pin ? redNotes(notesDir, pin) : new Map();
+    const owed = sel.fixed.filter((n) => lines.some((l) => l.n === n) && !red.has(n));
+    for (const n of pin ? owed : []) err(`RED RUN — NOTE ${n} has no red run on the reviewed code (${RED_HINT}): ${redCommand(notesDir, n)}\n`);
+  }
   return refused.length ? 1 : 0;
 }
 
@@ -567,10 +594,12 @@ const dialogAnswers = (file, scan) => {
 };
 // Claude first, Codex second (2026-11-20): when no Claude session log of the repository holds the words, the typed
 // messages of the newest Codex session of the repository are read (note-check.mjs, codexUserMessages). The exact rule stays.
-export function ownerSaid(words, o = {}, exact = false) {
+// after (review round 1): note texts; the words count only in an owner message typed after every one of them appears in the
+// log. A note whose text is not found there (no plain run of 12 characters, another log) leaves the whole log, as before.
+export function ownerSaid(words, o = {}, exact = false, after = []) {
   let repo = o.repo;
   if (!o.transcript && repo === undefined && o.notes && store) { try { const task = store.readTask(path.resolve(o.notes)); repo = task && task.repo; } catch { /* no task */ } }
-  const claude = claudeOwnerSaid(words, o, exact, repo);
+  const claude = claudeOwnerSaid(words, o, exact, repo, after);
   if (claude === true || o.transcript || repo === undefined) return claude;
   let said;
   try { said = codexUserMessages(repo); } catch { return claude; }
@@ -578,7 +607,10 @@ export function ownerSaid(words, o = {}, exact = false) {
   const want = flat(words);
   return said.some((m) => (exact ? flat(m) === want : flat(m).includes(want))) ? true : (claude === null ? false : claude);
 }
-function claudeOwnerSaid(words, o, exact, repo) {
+// The needle of a note: the longest run of its text that a session log row holds as written (the scanner joins the
+// report's columns with " — "; a quote or a backslash is escaped in the row), 12 characters or more.
+const needleOf = (text) => { const runs = String(text || '').split(' — ').flatMap((c) => c.match(/[^"\\\u0000-\u001f]{12,}/g) || []).map((x) => x.trim()).filter((x) => x.length >= 12); const best = runs.sort((x, y) => y.length - x.length)[0]; return best ? best.slice(0, 80) : ''; };
+function claudeOwnerSaid(words, o, exact, repo, after = []) {
   let scan;
   try { scan = loadScan(); } catch { return null; }
   if (typeof scan.humanWords !== 'function') return null;
@@ -589,12 +621,19 @@ function claudeOwnerSaid(words, o, exact, repo) {
   } catch { return null; }
   if (!file || !isFile(file)) return null;
   const want = flat(words);
-  for (const row of fs.readFileSync(file, 'utf8').split('\n')) {
+  const rows = fs.readFileSync(file, 'utf8').split('\n');
+  let pending = [...new Set(after.map(needleOf).filter(Boolean))];
+  const seen = pending.filter((w) => rows.some((row) => row.includes(w)));
+  if (seen.length < pending.length) pending = [];   // a note not in this log: the whole log, as before
+  let any = false;
+  for (const row of rows) {
     if (!row.trim()) continue;
+    if (pending.length) pending = pending.filter((w) => !row.includes(w));
     let entry; try { entry = JSON.parse(row); } catch { continue; }
     let said = null; try { said = scan.humanWords(entry); } catch { said = null; }
-    if (said && (exact ? flat(said) === want : flat(said).includes(want))) return true;
+    if (said && (exact ? flat(said) === want : flat(said).includes(want))) { if (!pending.length) return true; any = true; }
   }
+  if (any) return false;   // typed only before the note was given
   if (exact && dialogAnswers(file, scan).some((opt) => flat(opt) === want)) return true;
   return false;
 }
@@ -617,14 +656,15 @@ async function runDecide(o, out, err) {
     // A note set aside for the end list (2026-11-30, task 2) is closed already for the guards: the owner's answer to it is
     // a record only, and its words must still be in a message the owner typed.
     endListOnly = o.kind === 'note' && targets.length > 0 && targets.every((n) => (list.find((x) => x.n === n) || {}).state === 'end-list');
-    if (endListOnly && (words.length < MIN_WORDS || ownerSaid(words, o) !== true)) {
+    if (endListOnly && (words.length < MIN_WORDS || ownerSaid(words, o, false, targets.map((n) => (list.find((x) => x.n === n) || {}).text || '')) !== true)) {
       err(`REFUSED: these words are not in any message the owner typed in this session (or the session log cannot be read): ${words}\nNOTES: no decision written\n`);
       return 1;
     }
     if (endListOnly) checked = list.checked;
     if (o.kind === 'note' && !endListOnly) {
       // The guards' own rule for a user line, asked of the scanner: the words must be in a message the owner typed after the report.
-      const { refused } = judgeAnswers(list, { user: targets, words });
+      // Review round 1: a past-five note among the targets is judged with the owner's words, as answer --user does.
+      const { refused } = judgeAnswers(list, { user: targets, words, ownerSaid: (said, text) => ownerSaid(said, o, false, text ? [text] : []) });
       if (refused.length) {
         err(refused.map((r) => `REFUSED: NOTE ${r.n} — ${r.reason}`).join('\n') + '\nNOTES: no decision written\n');
         return 1;
@@ -667,11 +707,16 @@ NOTES: no decision written
 }
 
 // The builder's own choice (kind mine): the choice and its reason; no owner words, no note numbers.
+// 2026-12-07 (owner, speed part 2 task 4; test 9 problem 10): the first refusal names every problem of the call and the
+// one right shape; test 9 needed two failed calls (no --why, then --for).
+export const MINE_SHAPE = 'node notes.mjs decide --kind mine --words "<the choice>" --why "<the reason>" --notes <dir>';
 async function decideMine(o, notesDir, words, out) {
   const why = oneLine(o.why || '');
-  if (!words) throw usage('--kind mine needs --words "<the choice>"');
-  if (!why) throw usage('--kind mine needs --why "<the reason>": the owner reads it to judge the choice');
-  if (o.for) throw usage("--kind mine closes no note: a note is closed by a fix, the note check or the owner's words");
+  const problems = [];
+  if (!words) problems.push('--kind mine needs --words "<the choice>"');
+  if (!why) problems.push('--kind mine needs --why "<the reason>": the owner reads it to judge the choice');
+  if (o.for) problems.push("--kind mine closes no note: drop --for (a note is closed by a fix, the note check or the owner's words)");
+  if (problems.length) throw usage(problems.join('; ') + '. The one shape: ' + MINE_SHAPE);
   const store = await decisionStore();
   const same = (await readDecisionList(notesDir)).find((d) => d.kind === MINE && d.words === words);
   if (same) { out(`ALREADY DECIDED: ${same.id} (the same choice): no second record\n`); return 0; }
