@@ -202,7 +202,11 @@ export function quotable(words) {
 
 // The answer lines for a selection, judged by the scanner: { lines: [{ n, line }], refused: [{ n, reason }] }.
 // sel: { fixed: [n], what, user: [n], words, refuted: [n] }. With no session log nothing can be asked: only the
-// rules that need no log are applied (a Blocker or a Question is never refuted, the text floors).
+// rules that need no log are applied (a Question is never refuted, the text floors).
+// 2026-12-07 (owner, bench 10 problem 10): a Blocker the note check refuted is closed by its refuted line; a Blocker the
+// check did not refute still needs a fix or the owner's words. With a session log the scanner's own rule decides
+// (hooks/lib/transcript-scan.js applyOutcome and giveVerdict): this tool adds no rule of its own there.
+export const REFUTE_OWNER = 'a Question (or a note that asks the owner) is never closed as refuted: the owner decides it';
 export function judgeAnswers(list, sel) {
   const scan = loadScan();
   const byN = new Map(list.map((n) => [n.n, n]));
@@ -241,7 +245,9 @@ export function judgeAnswers(list, sel) {
   } else {
     for (const l of judged) {
       const note = byN.get(l.n);
-      if ((sel.refuted || []).includes(l.n)) refused.push({ n: l.n, reason: isQuestion(note) || /^Blocker$/i.test(note.kind) ? 'a Blocker or a Question is never closed as refuted: the owner decides it' : 'only a note the note check refuted can be closed as refuted, and this host has no session log that shows the note check' });
+      // 2026-12-07 (owner, bench 10 problem 10): a Blocker the note check refuted closes with its refuted line, as any note
+      // the check refuted; a Question (or a note that asks the owner) still needs the owner's words.
+      if ((sel.refuted || []).includes(l.n)) refused.push({ n: l.n, reason: isQuestion(note) ? REFUTE_OWNER : 'only a note the note check refuted can be closed as refuted, and this host has no session log that shows the note check' });
       else if ((sel.fixed || []).includes(l.n) && oneLine(sel.what || '').length < 12) refused.push({ n: l.n, reason: 'a fixed line must say what changed and its test (12 characters or more)' });
       else if ((sel.user || []).includes(l.n) && quotable(sel.words || '').length < MIN_WORDS) refused.push({ n: l.n, reason: "a user line needs the user's exact words in quotes (8 characters or more)" });
     }
@@ -265,15 +271,21 @@ export async function readDecisionList(notesDir) {
   return asList(store.readDecisions(notesDir)).map((d) => ({ id: String(d.id || ''), kind: String(d.kind || ''), words: wordsOf(d), notes: notesOf(d), raw: d }));
 }
 
-// The ASK NOW list: { ask: [{ n, mark, kind, text, rare, recommended }], decided: [{ n, id, words }] }.
-export function askList(list, decisions = [], views = new Map()) {
-  const ask = [], decided = [];
+// The ASK NOW list: { ask: [{ n, mark, kind, text, rare, recommended }], decided: [{ n, id, words }], added: [...] }.
+// asked: the texts of the notes an earlier end list asked (end-list.json). Once the end list was asked, a note past the
+// five found later is no new question: it goes to `added` (2026-12-07, bench 10 "Stops for the owner" item 3).
+// recorded: an end list was asked, even one with no note past the five (only a Question): a note past the five found
+// after it is added too, never a second owner stop (review of owner task 8, finding 1).
+export function askList(list, decisions = [], views = new Map(), asked = [], recorded = asked.length > 0) {
+  const ask = [], decided = [], added = [];
   for (const n of list) {
     // A note set aside for the end list (2026-11-30, task 2) is asked here once, with the owner's other questions.
     if (n.state === 'end-list') {
       const d = decisions.find((x) => x.notes.includes(n.n));
       if (d) { decided.push({ n: n.n, id: d.id, words: d.words }); continue; }
-      ask.push({ n: n.n, mark: `[N${n.n}]`, kind: n.kind, text: n.text, rare: false, later: true, recommended: views.get(n.n) || 'leave it for a separate PR (fix now only on your word)' });
+      const row = { n: n.n, mark: `[N${n.n}]`, kind: n.kind, text: n.text, rare: false, later: true, recommended: views.get(n.n) || 'leave it for a separate PR (fix now only on your word)' };
+      if (recorded && !asked.includes(n.text)) { added.push(row); continue; }
+      ask.push(row);
       continue;
     }
     if (n.state !== 'open') continue;
@@ -286,7 +298,49 @@ export function askList(list, decisions = [], views = new Map()) {
       : '<write your recommended answer here before you send this>');
     ask.push({ n: n.n, mark: `[N${n.n}]`, kind: n.kind, text: n.text, rare, recommended });
   }
-  return { ask, decided };
+  return { ask, decided, added };
+}
+
+// 2026-12-07 (owner, bench 10 "Stops for the owner" item 3: one late note past the five, found after the last re-check,
+// cost a second owner stop): the end list's record, <notes>/end-list.json. `asked`: the notes past the five an `ask` put
+// to the owner (by text: a number can move with a list read from report files). `added`: each note past the five found
+// after that, written once, as an added line. Such a note holds no stop and no push (as every note past the five); it
+// opens no new owner stop either: the gate prints it and the ship brief names it under Not done, so the owner sees it at
+// the push question. The owner's earlier answer (a decision of notes N<n>) never covers it: only words given for its own
+// number do (decide --kind note --for N<n>).
+export const END_LIST = 'end-list.json';
+export function readEndList(notesDir) {
+  try {
+    const j = JSON.parse(fs.readFileSync(path.join(notesDir, END_LIST), 'utf8'));
+    return { asked: Array.isArray(j && j.asked) ? j.asked.filter((a) => a && Array.isArray(a.notes)) : [], added: Array.isArray(j && j.added) ? j.added.filter((a) => a && typeof a.text === 'string') : [] };
+  } catch { return { asked: [], added: [] }; }
+}
+const askedTexts = (record) => record.asked.flatMap((a) => a.notes.map((x) => String((x && x.text) || '')));
+/** The added lines no decision covers by their own number: [{ n, text, kind, recommended, at }]. */
+export function openAdded(record, decisions = []) {
+  return record.added.filter((a) => !decisions.some((d) => d.notes.includes(Number(a.n))));
+}
+const addedRow = (a) => `END LIST ADDED: [N${a.n}] (past the five, found after the end list was asked) ${a.text} · Recommended: ${a.recommended} — no new stop: it is on the end list's record as an added line; the owner's earlier answer does not cover it: name it in the ship brief under Not done`;
+// Each row of `added` not yet on the record (by text) is written on it once. True when the record changed.
+function addToEndList(record, added, at) {
+  const fresh = added.filter((a, i) => !record.added.some((x) => x.text === a.text) && added.findIndex((y) => y.text === a.text) === i);
+  record.added.push(...fresh.map((a) => ({ n: a.n, kind: a.kind, text: a.text, recommended: a.recommended, at })));
+  return fresh.length > 0;
+}
+const writeEndList = (notesDir, record) => fs.writeFileSync(path.join(notesDir, END_LIST), JSON.stringify({ version: 1, ...record }, null, 2) + '\n');
+// The END LIST ADDED lines of a verdict (review of owner task 8, finding 2: a final review adds a note past the five and
+// the builder runs the verdict before another ask). Once an end list was asked, each note past the five of this review
+// that no decision of its own number covers and that the end list did not ask is written on the record first (once), so
+// no such note is left out. No end list asked yet: only the record's own added lines, as before.
+async function endListAdded(notesDir, list) {
+  let record, decisions;
+  try { record = readEndList(notesDir); decisions = await readDecisionList(notesDir); }
+  catch { return []; /* no decision store or no notes folder: the ask command names it */ }
+  if (record.asked.length) {
+    const { added } = askList(list, decisions, checkerViews(notesDir, list), askedTexts(record), true);
+    if (addToEndList(record, added, new Date().toISOString())) writeEndList(notesDir, record);
+  }
+  return openAdded(record, decisions).map(addedRow);
 }
 
 // The note checker's view of each note, from <notes>/note-check.md (`NOTE <n> · <label> · <kind> · <text> — <view>`).
@@ -371,14 +425,29 @@ export async function gateRecords(o, list) {
   const status = git(top, ['status', '--porcelain', '--untracked-files=all']);
   const tree = status === '' ? git(top, ['rev-parse', 'HEAD^{tree}']) : '';
   if (!tree) return no('uncommitted or untracked work: no record can be for this tree');
-  const runs = t.sessionRuns(list.transcript || '');
+  // o.runs (tests only: the command line has no such option) stands for the session's shell calls, as sanad.mjs f.trust.runs.
+  const runs = Array.isArray(o.runs) ? o.runs : t.sessionRuns(list.transcript || '');
   // 2026-11-28 (owner, task 1 hole 3): the test receipt is the suite's, chosen as "ready" chooses it: the repository's own
   // git config sanad.suite, else the task's suite (task.json).
   let suite = git(top, ['config', '--local', '--get', 'sanad.suite']) || '', from = suite ? 'git config sanad.suite' : '';
   if (!suite && o.notes && store) { try { suite = String(store.readTask(path.resolve(o.notes))?.suite || ''); from = suite ? 'task.json' : ''; } catch { suite = ''; } }
   const { ranCommand, ranTests } = await import('./test-runs.mjs');
   const found = [];
-  const seen = suite ? t.seenReceipts(runs, list.scan && list.scan.passingReceipts, { found }).filter((r) => r.source.treeAfter === tree && ranCommand(r, suite)) : [];
+  // 2026-12-07 (owner, bench 10 problem 9): a round call the session shows whose output went to a file counts by the round
+  // job's own record (run-record.mjs), and its receipt only beside the scanner's own pass of this tree in that folder (the
+  // push guard's condition), as "ready" reads them.
+  const runRec = await import('./run-record.mjs');
+  const launches = o.launches instanceof Map ? o.launches : runRec.launchTimes(list.transcript || '');
+  const rounds = runRec.seenRounds(runs, { top, tree, launches });
+  const passing = list.scan && list.scan.passingReceipts;
+  const fromRounds = runRec.roundReceipts(rounds, tree);
+  // Review (2026-12-07, Codex finding 3): as "ready" reads it, a round receipt counts only beside the scanner's pass of the
+  // same command, and the latest result of that command on this tree wins, a direct run's too (run-record.mjs roundReceiptWhy).
+  const roundWhyOf = (r, same) => runRec.roundReceiptWhy(r, { passing, runs, same });
+  let seen = suite ? t.seenReceipts(runs, passing, { found }).filter((r) => r.source.treeAfter === tree && ranCommand(r, suite)) : [];
+  const roundSuite = suite && !seen.length ? fromRounds.filter((r) => ranCommand(r, suite)) : [];
+  const suiteWhy = roundSuite.length ? roundWhyOf(roundSuite[0], (x) => ranCommand(x, suite)) : '';
+  if (roundSuite.length && !suiteWhy) seen = [roundSuite[0]];
   const integration = git(top, ['config', '--get', 'sanad.integration']);
   let base = integration ? 'origin/' + integration : '';
   if (!base && o.notes && store) { try { base = String(store.readTask(path.resolve(o.notes))?.base || ''); } catch { base = ''; } }
@@ -400,8 +469,14 @@ export async function gateRecords(o, list) {
   const sidesNow = ciSize ? sanadTool.sidesOfTask(facts.task).map((x) => ({ test: x.test, cwd: path.resolve(top, String(x.cwd || '.')) })) : [];
   const focus = sidesNow.map((x) => x.test);
   const textOnly = ciSize && !sidesNow.length && ['tiny', 'text'].includes(sizedNow);
-  const onTree = ciSize && !seen.length ? t.seenReceipts(runs, list.scan && list.scan.passingReceipts, { found }).filter((r) => r.source.treeAfter === tree) : [];
-  const seenFocus = sidesNow.length ? onTree.filter((r) => sidesNow.some((x) => ranTests(r, x, top))) : textOnly ? onTree : [];
+  const onTree = ciSize && !seen.length ? t.seenReceipts(runs, passing, { found }).filter((r) => r.source.treeAfter === tree) : [];
+  let seenFocus = sidesNow.length ? onTree.filter((r) => sidesNow.some((x) => ranTests(r, x, top))) : textOnly ? onTree : [];
+  const roundFocus = ciSize && !seen.length && !seenFocus.length ? fromRounds.filter((r) => (sidesNow.length ? sidesNow.some((x) => ranTests(r, x, top)) : textOnly)) : [];
+  const focusWhy = roundFocus.length ? roundWhyOf(roundFocus[0], (x) => (sidesNow.length ? sidesNow.some((s) => ranTests(x, s, top)) : textOnly)) : '';
+  if (roundFocus.length && !focusWhy) seenFocus = [roundFocus[0]];
+  // A receipt only a round record holds that does not count: named with its reason, never counted.
+  const whyNot = suiteWhy || focusWhy;
+  const roundWhy = !seen.length && !seenFocus.length && whyNot ? ` (a round job's record holds a passing receipt of it on this tree, but ${whyNot})` : '';
   const named = !suite && !focus.length && !textOnly ? 'no suite command named: git config sanad.suite "<the full suite command>" (or start --suite)' : '';
   const asked = suite ? `\`${suite}\` (from ${from})` : textOnly ? 'any check (a text change has no test command)' : `a side's test command (${focus.map((m) => `\`${m}\``).join(', ')})`;
   const focusHint = focus.length && suite ? ` A ${sizedNow} change leaves the full suite to CI: a passing receipt of a side's test command on this tree counts too (${focus.map((m) => `\`${m}\``).join(', ')}).` : '';
@@ -409,11 +484,16 @@ export async function gateRecords(o, list) {
   const { testCount } = await import('./run-summary.mjs');
   const tests = seen.length ? { ok: true, command: `${suite} (from ${from})`, count: testCount(seen[0]) }
     : seenFocus.length ? { ok: true, count: textOnly ? null : testCount(seenFocus[0]), command: `${[seenFocus[0].executable, ...seenFocus[0].args].join(' ')}${textOnly ? ' (a text change: a passing check of this tree; it has no test command)' : ` (the focused tests; the full suite is left to CI: a ${sizedNow} change)`}` }
-      : { ok: false, why: named || (list.transcript ? `no passing receipt of ${asked} on this tree is seen in the session: run it once, alone: node ${slash(path.join(here, 'evidence.mjs'))} --spec <its spec>${focusHint}` : 'no session log') };
+      : { ok: false, why: named || (list.transcript ? `no passing receipt of ${asked} on this tree is seen in the session${roundWhy}: run it once, alone: node ${slash(path.join(here, 'evidence.mjs'))} --spec <its spec>${focusHint}` : 'no session log') };
   const checkLines = Boolean(facts) && (facts.lane === 'text' || facts.has.check);
   // 2026-12-07 (speed part 3, Codex review): the build counts only when the run ran with today's build setting.
   const builds = cache.buildSetting(top), sameBuilds = Boolean(record) && String(record.builds ?? '') === builds;
-  const lines = checkLines && fits && sameBuilds && t.seenRecord(runs, { toolFile: 'pre-review.mjs', kind: 'pre-review', tree, record, found })
+  // 2026-12-07 (bench 10 problem 9): the run that wrote the record is its line in a call's output, or in a round record the
+  // session shows a call for, or a whole pre-review call (its output filtered) that ran when pre-review wrote the record.
+  const runSeen = () => t.seenRecord(runs, { toolFile: 'pre-review.mjs', kind: 'pre-review', tree, record, found })
+    || runRec.roundHolds(rounds, t.recordLine('pre-review', tree, record), { runs, top })
+    || runRec.filteredRunSeen(runs, { top, at: runRec.fullRunTime(record, cache.cacheFile()), launches });
+  const lines = checkLines && fits && sameBuilds && runSeen()
     ? { ok: true, what: `the whole pre-review run of this tree: lint, types${builds ? ', the build' : ''}, ticket lines, places` } : { ok: false, why: !o.notes ? 'give --notes <dir>' : !facts ? 'the task cannot be read' : !checkLines ? 'no check lines (check.md is missing or blank), so the whole pre-review run checked none' : !record ? 'no whole pre-review run has passed here' : !fits ? 'the last whole pre-review pass was on other code, another base or other list files' : !sameBuilds ? 'the build setting (git config sanad.build) is not the one the last whole pre-review run ran with: run pre-review again' : 'the session does not show the pre-review run that wrote it' };
   // Review (task 1 PR): the gate's review is the hooks' review record for HEAD, as for "ready", not any finished run.
   const head = git(top, ['rev-parse', 'HEAD']);
@@ -553,10 +633,22 @@ async function runAnswer(o, out, err) {
 async function runAsk(o, out) {
   const list = readNotes(o);
   const notesDir = o.notes ? path.resolve(o.notes) : '';
-  const { ask, decided } = askList(list, await readDecisionList(notesDir), checkerViews(notesDir, list));
+  const record = notesDir ? readEndList(notesDir) : { asked: [], added: [] };
+  const decisions = await readDecisionList(notesDir);
+  const { ask, decided, added } = askList(list, decisions, checkerViews(notesDir, list), askedTexts(record), record.asked.length > 0);
   const rows = ask.length ? [`ASK NOW: ${ask.length} question(s) for the owner, in one message${list.checked ? '' : ' (' + NOT_CHECKED + ')'}`] : ['ASK NOW: nothing to ask'];
   ask.forEach((a, i) => rows.push(`${i + 1}. ${a.mark} ${a.rare ? '(rare case) ' : a.later ? '(past the five) ' : ''}${a.text} · Recommended: ${a.recommended}`));
   for (const d of decided) rows.push(`DECIDED (not asked again): N${d.n} · ${d.id} · "${d.words}"`);
+  // The end list's record: the first ask that puts any question to the owner saves it, with its notes past the five (none
+  // when it holds only a Question: review of owner task 8, finding 1); a later one adds each new note past the five.
+  if (notesDir) {
+    const at = new Date().toISOString();
+    let changed = false;
+    if (!record.asked.length && ask.length) { record.asked.push({ at, notes: ask.filter((a) => a.later).map((a) => ({ n: a.n, text: a.text })) }); changed = true; }
+    if (addToEndList(record, added, at)) changed = true;
+    if (changed) writeEndList(notesDir, record);
+  }
+  for (const a of added) rows.push(addedRow(a));
   out(rows.join('\n') + '\n');
   return 0;
 }
@@ -738,12 +830,17 @@ export async function runVerdict(o, out) {
   const readyCode = !both ? 0 : repo ? await (o.ready || readyList)({ repo, notes: path.resolve(o.notes) }, (l) => readyLines.push(l)) : 3;
   if (both && !repo) readyLines.push('READY: no — the repository cannot be read: give --repo <repo>');
   if (both && v.pass && readyCode !== 0) v = { pass: false, open: v.open, line: 'GATE: INCOMPLETE — the records passed, but the ready list says no: the READY lines below name what is missing' };
+  // 2026-12-07 (bench 10, owner stop 3): a note past the five found after the end list was asked, that no owner words of
+  // its own number answer: printed by the verdict (review or gate), so the ship brief names it and the owner sees it at
+  // the push question. A note of this review not yet on the record is written there first (endListAdded).
+  const endListRows = o.notes ? await endListAdded(path.resolve(o.notes), list) : [];
   out(v.line + '\n' + v.open.map((n) => `OPEN: NOTE ${n.n} (${n.kind}): ${n.text.slice(0, 140)}`).join('\n') + (v.open.length ? '\n' : '') + (list.checked ? '' : `NOT CHECKED: ${NOT_CHECKED}\n`)
     + (trusted && trusted.shapes ? `RECORDS: ${trusted.shapes}\n` : ''));
-  if (!both) return v.pass ? 0 : 1;
+  if (!both) { if (endListRows.length) out(endListRows.map((l) => l + '\n').join('')); return v.pass ? 0 : 1; }
   // 2026-12-07 (owner, speed part 3 tasks 1 and 3): the gate and "ready" are one command, and it prints the last two
   // steps itself, so a task loads neither the gate nor the ship skill file. The ready list is sanad.mjs ready's own.
   out(readyLines.map((l) => l + '\n').join(''));
+  for (const l of endListRows) out(l + '\n');
   out('OPEN (yours): the browser check — only the owner can say it; the ship brief names it as not done until the owner gives the result\n');
   const ready = readyCode === 0;
   if (!v.pass || !ready) {
@@ -775,7 +872,7 @@ export function shipSteps({ repo, base, notes }) {
     '  1. One plain sentence, then the GATE line above, alone, in a message with no tool call.',
     `  2. Before the brief: git fetch origin. If this branch's PR is merged, or \`git merge-tree --write-tree --quiet origin/${into} HEAD\` exits 1 (a conflict), read ~/.claude/skills/ship/SKILL.md "Pre-flight" and follow it.`,
     '  3. Read your own diff once as a hostile reviewer (debug left, secrets, scope creep, dead code, the missing test).',
-    `  4. The ship brief, under 12 lines, plain words, one line each: What I changed and why · How I checked it (the GATE and READY lines) · Risk · Not done (the browser check is yours; every DECIDED line of the PR text) · Where it goes: Pushing ${branch} → PR base ${into}. Approve?`,
+    `  4. The ship brief, under 12 lines, plain words, one line each: What I changed and why · How I checked it (the GATE and READY lines) · Risk · Not done (the browser check is yours; every DECIDED line of the PR text; every END LIST ADDED line above, with its recommended answer) · Where it goes: Pushing ${branch} → PR base ${into}. Approve?`,
     '  5. Wait for the explicit yes; a yes to the task is not a yes to the push. Then give the owner these commands, in one block:',
     `     git push -u origin ${branch}`,
     `     gh pr create --draft --base ${into} --title ${JSON.stringify(subject)} --body-file ${slash(path.join(notes, 'pr-body.md'))}`,

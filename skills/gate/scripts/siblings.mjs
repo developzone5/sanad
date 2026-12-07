@@ -171,6 +171,17 @@ export function taskSize(notes, given = '') {
   const known = [saved, typed].filter((s) => SIZE_ORDER.includes(s));
   return known.sort((a, b) => SIZE_ORDER.indexOf(b) - SIZE_ORDER.indexOf(a))[0] || '';
 }
+// 2026-12-07 (bench 10, problem 1: on a Small task the builder made breaks.json, then pre-review asked for a break per
+// "nothing happens" check, ~8 minutes lost): a Small or text task has no break plan (steps.mjs breakPlan). The size is
+// the one the notes folder saved (taskSize above); no saved size keeps today's behavior. Medium and Big are never refused
+// here: Medium's break plan hangs on a risk signal the size check reads, which pre-review and the proof judge. Here, not in
+// breaks.mjs, so pre-review reads it without loading a print-only tool (install-lists.mjs PRINTS_ONLY).
+export const NO_BREAK_SIZES = ['tiny', 'small'];
+export const SMALL_ADVICE = 'a Small task has no break plan. Prove each new test with one run: red-proof.mjs --old <base> --files <fix files> --strict-tests --then-green (no --breaks); assert the exact text that is shown in place of each "nothing happens" check.';
+/** True when `folder` (the break list's folder, the notes folder) saved a size that has no break plan. */
+export function noBreakPlan(folder) {
+  try { return NO_BREAK_SIZES.includes(taskSize(folder)); } catch { return false; }
+}
 // true: asked and required; false: never asked; null: the size is not known (the design is asked when design.md exists).
 export const designAsked = (size) => (size === 'small' || size === 'medium' ? true : size === 'big' || size === 'tiny' ? false : null);
 // The brief's design section heading: --record reads it to know the DESIGN line is required.

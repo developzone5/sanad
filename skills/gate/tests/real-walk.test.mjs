@@ -30,7 +30,13 @@ globalThis.test = (name, fn) => all.push([name, fn]);
   let bad = 0;
   for (const file of process.argv.slice(3)) {
     const from = all.length;
-    await import(pathToFileURL(file).href);
+    // A test file that cannot load prints as vitest does: the file named alone, then the reason.
+    try { await import(pathToFileURL(file).href); } catch (e) {
+      const spec = (/['"]([^'"]+\.mjs)['"]/.exec(String(e.message)) || [])[1] || '?';
+      console.log(' FAIL  ' + file + ' [ ' + file + ' ]\nError: Failed to resolve import "./' + spec.replace(/\\/g, '/').split('/').pop() + '" from "' + file + '". Does the file exist?');
+      bad++;
+      continue;
+    }
     const failed = [];
     for (const [name, fn] of all.slice(from)) { try { fn(); } catch (e) { failed.push(' FAIL  ' + file + ' > ' + name + '\nAssertionError: ' + String(e.message).split('\n')[0]); } }
     console.log(failed.length ? failed.join('\n') : ' ✓ ' + file + ' (' + (all.length - from) + ' tests) 5ms');
@@ -51,15 +57,37 @@ test('[C1] an order with no due date shows No date', () => {
 });
 ${second ? `// ${TICKET}\ntest('[C1] an empty due date shows No date', () => {\n  assert.equal(dueLabel(' '), 'No date');\n});\n` : ''}`;
 
-/** One walk in a home folder of its own. `bug`: the first review finds a bug, so one fix round follows. */
-function walk(t, { bug }) {
+// 2026-12-07 (owner, the proof tool): the fix adds a new helper file. The tests go through the screen (row), as the test
+// brief says, and each also calls the new helper itself: on the real old tree that file is absent, so the test file does
+// not load there, and a test is red on the old code only when its own lines use the helper (review, 2026-12-07).
+const helperTestText = `import assert from 'node:assert/strict';
+import { noDate } from './when.mjs';
+import { row } from './list.mjs';
+// ${TICKET}
+test('[C1] an order with no due date shows No date on its row', () => {
+  assert.equal(row({ name: 'A', due: null }), 'A No date');
+  assert.equal(noDate(undefined), 'No date');
+});
+// ${TICKET}
+test('[C1] the date words say No date for no date', () => {
+  assert.equal(noDate(null), 'No date');
+  assert.equal(row({ name: 'B', due: '5 May' }), 'B Due 5 May');
+});
+`;
+
+/**
+ * One walk in a home folder of its own. `bug`: the first review finds a bug, so one fix round follows. `helper`: the fix
+ * adds a new helper file (src/when.mjs). `limit`: the old walks keep their wall-clock limit on each command; the new one
+ * sets none (owner, 2026-12-07).
+ */
+function walk(t, { bug, helper: newHelper = false, limit = true }) {
   const home = slash(fs.realpathSync.native(fs.mkdtempSync(path.join(os.homedir(), 'sanad-walk-'))));
   homes.push(home);
   const gate = home + '/.claude/skills/gate/scripts', repo = home + '/work/shop', notes = home + '/notes/due';
   const env = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CODE_SESSION_ID: sid, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: home + '/gitconfig' };
   for (const k of Object.keys(env)) if (/^SANAD_|^CLAUDE_CONFIG_DIR$|^WORKFLOW_|^NODE_TEST_CONTEXT$/i.test(k)) delete env[k];
   const sh = (command) => {
-    const r = spawnSync(bash, ['-c', command], { cwd: home, env, encoding: 'utf8', windowsHide: true, timeout: 300000 });
+    const r = spawnSync(bash, ['-c', command], { cwd: home, env, encoding: 'utf8', windowsHide: true, ...(limit ? { timeout: 300000 } : {}) });
     return { out: `${r.stdout || ''}${r.stderr || ''}`.trim(), code: r.status };
   };
 
@@ -151,7 +179,14 @@ function walk(t, { bug }) {
   function round(out) {
     const m = /^ROUND: .*?: start (node \S+\/sanad\.mjs round --repo \S+ --notes \S+) once/m.exec(out);
     assert.ok(m, 'the round is printed\n' + out);
-    let said = ok(background(m[1]));
+    // A new helper's name is a new place the round's checks find: the builder closes it as the printed FIX line says,
+    // then starts the round again (the checks only, no proof ran before them).
+    let first = background(m[1]);
+    if (newHelper && first.code !== 0 && /FIX places: /m.test(first.out)) {
+      ok(run(`node ${gate}/places.mjs --close ${notes}/places.md --set "name:noDate=C1"`));
+      first = background(m[1]);
+    }
+    let said = ok(first);
     if (/^ROUND PAUSE: /m.test(said)) { launchReviews(); said = ok(background(m[1])); }
     return said;
   }
@@ -169,9 +204,11 @@ function walk(t, { bug }) {
     if (/^START: /m.test(out)) {
       // The start command: the ticket's words and the design first, then one command for the routine start steps.
       write(notes + '/ticket-text.md', TICKET + '\n');
-      write(notes + '/design.md', 'Change dueLabel, the one place that words the due date.\nIts callers stay as they are.\nNo new helper.\nNOT: a check in the list row — the label would differ elsewhere\n');
+      write(notes + '/design.md', newHelper
+        ? 'Change dueLabel, the one place that words the due date, through a new helper noDate in src/when.mjs.\nIts callers stay as they are.\nThe tests go through the list row.\nNOT: a check in the list row — the label would differ elsewhere\n'
+        : 'Change dueLabel, the one place that words the due date.\nIts callers stay as they are.\nNo new helper.\nNOT: a check in the list row — the label would differ elsewhere\n');
       const startLine = /^START: .*?in order: (node \S+\/sanad\.mjs start --repo \S+ --notes \S+ --names NAMES --data DATA)/m.exec(out)[1].replace('NAMES', 'dueLabel').replace(' --data DATA', '');
-      const said = ok(run(startLine.replace(' --names ', ` --side app --cwd ${repo} --fix-files src/due.mjs --names `) + ' -- node node_modules/vitest/vitest.mjs run src/due.test.mjs'));
+      const said = ok(run(startLine.replace(' --names ', ` --side app --cwd ${repo} --fix-files ${newHelper ? 'src/due.mjs,src/when.mjs' : 'src/due.mjs'} --names `) + ' -- node node_modules/vitest/vitest.mjs run src/due.test.mjs'));
       assert.match(said, /^START DONE: launch the LAUNCH line above/m, said);
       const answer = helper('second-look', `Seat: Sibling check. Read ${notes}/siblings-brief.md and answer.`, () => 'SIBLINGS: none\nSAME JOB: none\nDESIGN: agree — one place words the date');
       write(notes + '/siblings-report.md', answer + '\n');
@@ -180,7 +217,11 @@ function walk(t, { bug }) {
     }
     if (id === 'places-closed') ok(run(`node ${gate}/places.mjs --close ${notes}/places.md --set "name:dueLabel=C1"`));
     else if (id === 'size') { ok(run(commands(out)[0])); if (!fs.existsSync(notes + '/size.txt')) write(notes + '/size.txt', 'small\n'); }
-    else if (id === 'tests-fix') {
+    else if (id === 'tests-fix' && newHelper) {
+      write(repo + '/src/due.test.mjs', helperTestText);
+      write(repo + '/src/when.mjs', 'export const noDate = (date) => (date ? `Due ${date}` : "No date");\n');
+      write(repo + '/src/due.mjs', "import { noDate } from './when.mjs';\nexport function dueLabel(date) {\n  return noDate(date);\n}\n");
+    } else if (id === 'tests-fix') {
       write(repo + '/src/due.test.mjs', testText(false));
       write(repo + '/src/due.mjs', 'export function dueLabel(date) {\n  return date ? `Due ${date}` : "No date";\n}\n');
     } else if (id === 'new-tests-once' || id === 'commit') {
@@ -222,7 +263,8 @@ function walk(t, { bug }) {
   assert.ok(!fs.existsSync(`${logDir}/${sid}/subagents`) || !fs.readdirSync(`${logDir}/${sid}/subagents`).some((f) => /sonnet-worker/.test(fs.readFileSync(`${logDir}/${sid}/subagents/${f}`, 'utf8'))), 'no worker');
   for (const c of calls.filter((c) => !/sanad\.mjs round /.test(c))) assert.doesNotMatch(c, /(?:pre-review|red-proof|evidence|places)\.mjs(?! --close)|remote-sync/, 'typed by hand: ' + c);
   const checks = rounds.join('\n').split('\n').filter((l) => /^RUN STEP \d+ \([^)]*\): \$ node \S*\/pre-review\.mjs/.test(l));
-  return { checks, trace };
+  const proofs = rounds.join('\n').split('\n').filter((l) => /^RUN STEP \d+ \([^)]*\): \$ node \S*\/red-proof\.mjs/.test(l));
+  return { checks, trace, proofs, rounds };
 }
 
 test('a clean Small task, start to ready 7 of 7 through start, round and end: the checks run twice', { timeout: 900000 }, (t) => {
@@ -231,6 +273,16 @@ test('a clean Small task, start to ready 7 of 7 through start, round and end: th
   assert.equal(checks.length, 2, checks.join('\n') + '\n--- the walk:\n' + trace.join('\n'));
   assert.match(checks[0], /--before-proof/);
   assert.doesNotMatch(checks[1], /--before-proof/);
+});
+
+// 2026-12-07 (owner, the proof tool): "A walk test takes a Small task with a new helper file from start to "ready" 7 of 7
+// with one proof run." No time limit on this test or on its commands.
+test('a Small task that adds a new helper file, start to ready 7 of 7 with one proof run', (t) => {
+  const { proofs, trace, rounds } = walk(t, { bug: false, helper: true, limit: false });
+  assert.equal(proofs.length, 1, proofs.join('\n') + '\n--- the walk:\n' + trace.join('\n'));
+  const all = rounds.join('\n');
+  assert.match(all, /RED-PROOF: PROVED ✓ — one run/, all);
+  assert.doesNotMatch(all, /stays at the fix for the old-code run/, 'the new helper file is absent from the old tree');
 });
 
 test('a Small task with one fix round, start to ready 7 of 7: the whole checks run once on each reviewed tree', { timeout: 900000 }, (t) => {

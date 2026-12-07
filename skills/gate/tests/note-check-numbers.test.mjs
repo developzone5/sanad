@@ -108,10 +108,10 @@ test('--brief --transcript lists the open notes under the guards\' own NOTE numb
   ]);
   const out = rec.stdout.split(/\r?\n/).filter(Boolean);
   assert.equal(out[0], 'NOTE CHECK: 2 note(s) — 0 confirmed, 2 refuted, 0 unsure');
-  // The exact line for a refuted note; a Blocker is asked of the user, never closed so.
+  // The exact line for a refuted note; a refuted Blocker too since 2026-12-07 (owner, test 10 problem 10).
   assert.ok(out.includes('THE AUTHOR MAY NOW WRITE: NOTE 2: refuted — tests/roles.test.ts:88 already saves a user with two roles'), rec.stdout);
-  assert.ok(out.includes('NOTE 3 is a Blocker: ask the user; the guards do not close a Blocker as refuted.'), rec.stdout);
-  assert.ok(!out.some((l) => l.startsWith('THE AUTHOR MAY NOW WRITE: NOTE 3')), rec.stdout);
+  assert.ok(out.includes('THE AUTHOR MAY NOW WRITE: NOTE 3: refuted — src/queue.ts:44 takes the row with a guarded UPDATE'), rec.stdout);
+  assert.ok(!out.some((l) => /is a Blocker: ask the user/.test(l)), rec.stdout);
 });
 
 test('a K-numbered answer for a guard brief is read too, but a bare number in a prose line is no verdict in a K brief', () => {

@@ -187,14 +187,15 @@ test('answer --user: words that are not in the session log are refused; the owne
   assert.deepEqual(scan.openNotesAfter(scan.scanTranscript(file), ok.stdout), []);
 });
 
-test('a refuted answer for a Blocker or a Question is refused, and so is a group that holds one', () => {
+// 2026-12-07 (owner, test 10 problem 10): a Blocker the note check refuted may close as refuted; with no note check here it is refused.
+test('a refuted answer with no note check, or for a Question, is refused, and so is a group that holds one', () => {
   const file = session(reviewerRun('a', report(BLOCKER, QUESTION, 'Bug | src/queue.ts:40 | the row is read without a lock | a stale row is used'), 1));
   for (const mark of ['N1', 'N2', 'N3', 'G1']) {
     const r = run(['answer', '--refuted', mark, '--transcript', file]);
     assert.equal(r.status, 1, mark + r.stdout + r.stderr);
     assert.equal(r.stdout, '', mark);
   }
-  assert.match(run(['answer', '--refuted', 'N1', '--transcript', file]).stderr, /STILL OPEN: NOTE 1 — only a note the note check refuted can be closed as refuted \(a Blocker or a Question: never\)/);
+  assert.match(run(['answer', '--refuted', 'N1', '--transcript', file]).stderr, /STILL OPEN: NOTE 1 — only a note the note check refuted can be closed as refuted \(a Question: never\)/);
   assert.match(run(['answer', '--refuted', 'N2', '--transcript', file]).stderr, /STILL OPEN: NOTE 2 — a Question is closed only by the words the user typed/);
   // The group G1 holds the Blocker (N1) and the Bug (N3): no line for either.
   assert.match(run(['answer', '--refuted', 'G1', '--transcript', file]).stderr, /STILL OPEN: NOTE 1 [\s\S]*STILL OPEN: NOTE 3 /);
