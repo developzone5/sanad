@@ -785,8 +785,12 @@ describe('the fast path of an install', { concurrency: 3 }, () => {
 
   // ---- 14 ----
   // 2026-12-05 (owner): "Text-only edits should go through the fast path too."
-  it('14. the pages say the fast path: the kinds line of skills/sanad/SKILL.md, remote-host.md, and (in the repository only) README.md and codex/README.md', () => {
-    const skill = fs.readFileSync(path.join(here, '../../skills/sanad/SKILL.md'), 'utf8');
+  it('14. the pages say the fast path: the kinds line of skills/sanad/reference/workflow-changes.md, remote-host.md, and (in the repository only) README.md and codex/README.md', () => {
+    // 2026-12-07 (owner, speed part 3 task 3): the kinds moved out of SKILL.md, which every project task loads, into their own page.
+    const skill = fs.readFileSync(path.join(here, '../../skills/sanad/reference/workflow-changes.md'), 'utf8');
+    const entry = fs.readFileSync(path.join(here, '../../skills/sanad/SKILL.md'), 'utf8');
+    assert.ok(entry.includes('[workflow-changes.md](reference/workflow-changes.md)'), 'SKILL.md lacks the pointer to the kinds page');
+    assert.equal(entry.includes('Workflow changes have three kinds'), false, 'SKILL.md still holds the kinds line');
     const kinds = skill.split(/\r?\n/).find((l) => l.startsWith('- **Workflow changes have three kinds'));
     assert.ok(kinds, 'the kinds line is missing');
     for (const part of ['Every kind is built as a release:', '`bash ~/.claude/scripts/workflow-install.sh wait <release-name>`', '`SANAD_REVIEW=<its report file>`',

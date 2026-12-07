@@ -324,55 +324,32 @@ export function reviewLine(list, { goals, untested = 0, reviewed = true }) {
   return { pass, open, line: `REVIEW: ${pass ? 'PASS' : 'FAIL'} — bugs ${bugs.length}/${bugs.filter((n) => n.state === 'fixed').length}, goals tested ${tested}/${goals}${tested === goals ? ' ✓' : ''}, untested ${untested}, open: ${names.length ? names.join(', ') : 'none'}` };
 }
 export const NO_REVIEW = 'REVIEW: INCOMPLETE — no reviewer report on record';
-// What an evidence mark says: 'pass', 'fail' or 'unclear'. The one place that defines the accepted forms.
-// 2026-11-28 (owner, batch b task 1): one exact set. A mark passes ONLY when the whole value (trimmed, lower case) is
-// `pass` or `passed`, alone or followed by plain detail after a colon or a dash ("pass: 215 tests", "pass — 0 warnings").
-// ok, green, clean, success, ✓ and "0 errors" alone no longer pass: they are unclear, and the output names the value.
-// Any negation word anywhere is a fail.
-export const PASS_WORDS = ['pass', 'passed'];
-// 2026-11-29 (owner, task 3 fix a): a value is judged by its first word only, `pass` or `passed`; the detail after it is
-// never read. Test 5: "pass: … 0 failures, no type errors" was read as a failure for its words "fails" and "no", and the
-// gate needed four tries. The first word ends at the end, at a space, or at one mark (`:`, `.`, `,`, `;`, `!` or a long
-// dash `—` / `–`), with or without a space after that mark (owner, note 54): `pass:0 errors`, `passed:215/215` and
-// `pass—0 warnings` are passes, as they were before. A plain `-` is part of the word (owner, 2026-11-29): `pass-fail` is
-// no pass word. Two marks (`pass::`) or any other letter or sign glued to it (`pass_count=0`, `pass/fail`, `passed_not`,
-// `passes`) make no pass word (review of the first try). A first word that is a fail word is a fail; any other first
-// word is no pass word (INCOMPLETE).
-const MARK = '[:.,;!–—]';
-const PASS_FIRST = new RegExp(`^(?:${PASS_WORDS.join('|')})(?:$|\\s|${MARK}(?!${MARK}))`);
-const FAIL_FIRST = /^(?:fail|failed|failing|fails|error|errors|broken|red|crash|crashed|refused|blocked|no|not|never|unpassed)(?:$|[\s:.,;!–—])/;
-export function markResult(value) {
-  const text = String(value === undefined || value === null ? '' : value).toLowerCase().replace(/\s+/g, ' ').trim();
-  if (!text) return 'unclear';
-  if (PASS_FIRST.test(text)) return 'pass';
-  return FAIL_FIRST.test(text) ? 'fail' : 'unclear';
-}
 // The GATE line of the gate skill. The tool counts the review and the goals.
 // 2026-11-28 (owner, batch b task 1): the gate says yes only on records the guards trust (`trusted`, read by runVerdict
 // through trusted.mjs): `tests` a passing evidence receipt of this tree that the session shows and the scanner read as
 // passing; `lines` a whole pre-review run that passed on this tree (the ticket lines and places), whose run the session
-// shows. The author's own words (--tests, --build, --attack, --security, --ran, --untested) are still required, and
-// they may only block: none of them turns a "no" into a pass. With no `trusted` given, nothing is trusted.
-export const GATE_MARKS = [['build', 'build'], ['attack', 'attack tests'], ['security', 'security'], ['ran', 'ran it']];
-const shown = (v) => JSON.stringify(String(v).replace(/\s+/g, ' ').trim().slice(0, 80));
-export function gateLine(list, { goals, untested = 0, tests, evidence = {}, reviewed = true, trusted = {} }) {
+// shows. With no `trusted` given, nothing is trusted.
+// 2026-12-07 (owner, speed part 3 task 1: "the gate asks the builder to type results that the trusted records already
+// hold"): the gate judges from the records alone. The typed results (--tests, --build, --attack, --security, --ran) are
+// gone: runVerdict refuses them. tests = the trusted receipt, with the counts read from its own log (run-summary.mjs
+// testCount); the checks (lint, types, the build when `sanad.build` is set) = the whole pre-review run of this tree; the
+// attack and security cases = the proof (every new test failed on the old code) and the review record (both reviewers
+// read the security list); ran it = the proof's own run. What only a person can say, the browser check, is printed as
+// a named open item after the line, never counted as done.
+export const GATE_TYPED = ['tests', 'build', 'attack', 'security', 'ran'];
+export function gateLine(list, { goals, untested = 0, reviewed = true, trusted = {} }) {
   if (!reviewed) return { pass: false, open: [], line: NO_REVIEW.replace('REVIEW', 'GATE') };
   const open = list.filter((n) => n.state === 'open');
   const names = [...open.map((n) => 'NOTE ' + n.n), ...(untested ? [untested + ' untested goal(s)'] : [])];
   if (open.length || untested) return { pass: false, open, line: `GATE: FAIL — review ✗, open: ${names.join(', ')}` };
-  const m = /^(\d+)\/(\d+)$/.exec(String(tests || ''));
-  if (m && (Number(m[2]) === 0 || Number(m[1]) !== Number(m[2]))) return { pass: false, open, line: `GATE: FAIL — tests ${tests} ✗: a PASS needs at least one test and every test passing` };
-  const failed = GATE_MARKS.filter(([k]) => markResult(evidence[k]) === 'fail');
-  if (failed.length) return { pass: false, open, line: `GATE: FAIL — ${failed.map(([k, label]) => `${label} ✗ (${shown(evidence[k])})`).join(', ')}` };
-  const missing = [...(m ? [] : ['--tests <passed>/<run>']), ...GATE_MARKS.filter(([k]) => markResult(evidence[k]) !== 'pass').map(([k, label]) => (String(evidence[k] ?? '').trim()
-    ? `--${k} ${shown(evidence[k])} is not a pass word (a ${label} value starts with ${PASS_WORDS.join(' or ')})`
-    : `--${k} "<${label}: the real result, starting with pass>"`))];
-  if (missing.length) return { pass: false, open, line: `GATE: INCOMPLETE — no pass line printed; missing evidence: ${missing.join(', ')}` };
   const t = trusted && typeof trusted === 'object' ? trusted : {};
   const records = [['tests', 'a passing test receipt of this tree'], ['lines', 'a whole pre-review run of this tree'], ['review', 'the review record of HEAD'], ['proof', 'a proof of this tree']].filter(([k]) => !(t[k] && t[k].ok === true));
   if (records.length) return { pass: false, open, line: `GATE: INCOMPLETE — no record: ${records.map(([k, what]) => `${what} (${(t[k] && t[k].why) || 'not read'})`).join('; ')}` };
-  const reviewText = t.review.quick ? `NOT REVIEWED (go quick: the owner said "${String(t.review.quick).replace(/\s+/g, ' ')}")` : 'review ✓';
-  return { pass: true, open, line: `GATE: PASS — build ✓, tests ${tests} ✓ (receipt: ${t.tests.command || 'seen'}), attack tests ✓, security ✓, ran it ✓, ${reviewText}, goals ${goals}/${goals} ✓` };
+  const c = t.tests.count;
+  if (c && (c.failed > 0 || c.passed === 0)) return { pass: false, open, line: `GATE: FAIL — tests ${c.passed}/${c.total} ✗ (receipt log: ${c.failed} failed): a PASS needs at least one test and no test failing` };
+  const counted = c ? `${c.passed}/${c.total} ` : '';
+  const reviewText = t.review.quick ? `NOT REVIEWED (go quick: the owner said "${String(t.review.quick).replace(/\s+/g, ' ')}")` : 'review ✓ (security list read)';
+  return { pass: true, open, line: `GATE: PASS — tests ${counted}✓ (receipt: ${t.tests.command || 'seen'}${c ? '' : '; count not read from its log'}), checks ✓ (${t.lines.what || 'the whole pre-review run'}), proof ✓, ${reviewText}, goals ${goals}/${goals} ✓` };
 }
 
 // The trusted records of the gate (batch b task 1), for the repository's HEAD tree.
@@ -396,7 +373,7 @@ export async function gateRecords(o, list) {
   if (!tree) return no('uncommitted or untracked work: no record can be for this tree');
   const runs = t.sessionRuns(list.transcript || '');
   // 2026-11-28 (owner, task 1 hole 3): the test receipt is the suite's, chosen as "ready" chooses it: the repository's own
-  // git config sanad.suite, else the task's suite (task.json). The typed --tests count can only block.
+  // git config sanad.suite, else the task's suite (task.json).
   let suite = git(top, ['config', '--local', '--get', 'sanad.suite']) || '', from = suite ? 'git config sanad.suite' : '';
   if (!suite && o.notes && store) { try { suite = String(store.readTask(path.resolve(o.notes))?.suite || ''); from = suite ? 'task.json' : ''; } catch { suite = ''; } }
   const { ranCommand, ranTests } = await import('./test-runs.mjs');
@@ -428,12 +405,16 @@ export async function gateRecords(o, list) {
   const named = !suite && !focus.length && !textOnly ? 'no suite command named: git config sanad.suite "<the full suite command>" (or start --suite)' : '';
   const asked = suite ? `\`${suite}\` (from ${from})` : textOnly ? 'any check (a text change has no test command)' : `a side's test command (${focus.map((m) => `\`${m}\``).join(', ')})`;
   const focusHint = focus.length && suite ? ` A ${sizedNow} change leaves the full suite to CI: a passing receipt of a side's test command on this tree counts too (${focus.map((m) => `\`${m}\``).join(', ')}).` : '';
-  const tests = seen.length ? { ok: true, command: `${suite} (from ${from})` }
-    : seenFocus.length ? { ok: true, command: `${[seenFocus[0].executable, ...seenFocus[0].args].join(' ')}${textOnly ? ' (a text change: a passing check of this tree; it has no test command)' : ` (the focused tests; the full suite is left to CI: a ${sizedNow} change)`}` }
+  // 2026-12-07 (speed part 3 task 1): the counts come from the receipt's own log, never from the builder.
+  const { testCount } = await import('./run-summary.mjs');
+  const tests = seen.length ? { ok: true, command: `${suite} (from ${from})`, count: testCount(seen[0]) }
+    : seenFocus.length ? { ok: true, count: textOnly ? null : testCount(seenFocus[0]), command: `${[seenFocus[0].executable, ...seenFocus[0].args].join(' ')}${textOnly ? ' (a text change: a passing check of this tree; it has no test command)' : ` (the focused tests; the full suite is left to CI: a ${sizedNow} change)`}` }
       : { ok: false, why: named || (list.transcript ? `no passing receipt of ${asked} on this tree is seen in the session: run it once, alone: node ${slash(path.join(here, 'evidence.mjs'))} --spec <its spec>${focusHint}` : 'no session log') };
   const checkLines = Boolean(facts) && (facts.lane === 'text' || facts.has.check);
-  const lines = checkLines && fits && t.seenRecord(runs, { toolFile: 'pre-review.mjs', kind: 'pre-review', tree, record, found })
-    ? { ok: true } : { ok: false, why: !o.notes ? 'give --notes <dir>' : !facts ? 'the task cannot be read' : !checkLines ? 'no check lines (check.md is missing or blank), so the whole pre-review run checked none' : !record ? 'no whole pre-review run has passed here' : !fits ? 'the last whole pre-review pass was on other code, another base or other list files' : 'the session does not show the pre-review run that wrote it' };
+  // 2026-12-07 (speed part 3, Codex review): the build counts only when the run ran with today's build setting.
+  const builds = cache.buildSetting(top), sameBuilds = Boolean(record) && String(record.builds ?? '') === builds;
+  const lines = checkLines && fits && sameBuilds && t.seenRecord(runs, { toolFile: 'pre-review.mjs', kind: 'pre-review', tree, record, found })
+    ? { ok: true, what: `the whole pre-review run of this tree: lint, types${builds ? ', the build' : ''}, ticket lines, places` } : { ok: false, why: !o.notes ? 'give --notes <dir>' : !facts ? 'the task cannot be read' : !checkLines ? 'no check lines (check.md is missing or blank), so the whole pre-review run checked none' : !record ? 'no whole pre-review run has passed here' : !fits ? 'the last whole pre-review pass was on other code, another base or other list files' : !sameBuilds ? 'the build setting (git config sanad.build) is not the one the last whole pre-review run ran with: run pre-review again' : 'the session does not show the pre-review run that wrote it' };
   // Review (task 1 PR): the gate's review is the hooks' review record for HEAD, as for "ready", not any finished run.
   const head = git(top, ['rev-parse', 'HEAD']);
   const rr = t.reviewRecord(top, head, tree, o.reviewStore || null);
@@ -445,7 +426,7 @@ export async function gateRecords(o, list) {
   const proof = facts && (noProofLane || facts.proof.done) ? { ok: true } : { ok: false, why: !facts ? 'the task cannot be read' : 'the proof record holds no PROVED entry of this tree (sanad.mjs ready names what is missing)' };
   // Fix 1 (owner: count only): the record lines that came from a call that ran other commands too.
   const used = found.filter((x) => x.toolFile !== 'evidence.mjs' || ((seen[0] || seenFocus[0]) && x.runId === (seen[0] || seenFocus[0]).runId));
-  return { tests, lines, review, proof, shapes: t.shapeLine(used) };
+  return { tests, lines, review, proof, shapes: t.shapeLine(used), top, base };
 }
 
 const VALUE = ['--repo', '--transcript', '--reports', '--notes', '--fixed', '--what', '--user', '--decision', '--words', '--refuted', '--kind', '--for', '--question', '--why', '--untested', '--goals', '--tests', '--build', '--attack', '--security', '--ran'];
@@ -469,7 +450,8 @@ const USAGE = 'Usage: node notes.mjs list [--open] [--json] <source>\n' +
   '       node notes.mjs ask [--notes <dir>] <source>\n' +
   '       node notes.mjs decide --kind ' + KINDS.join('|') + ' --words "<the owner\'s exact words>" [--for N1,N2] [--question "<text>"] --notes <dir> [<source>]\n' +
   '       node notes.mjs decide --kind mine --words "<the choice>" --why "<the reason>" --notes <dir>\n' +
-  '       node notes.mjs verdict --review|--gate [--notes <dir>] [--goals <k>] [--untested <n>] [--tests <n>/<n>] <source>\n' +
+  '       node notes.mjs verdict --review [--notes <dir>] [--goals <k>] [--untested <n>] <source>\n' +
+  '       node notes.mjs verdict --gate --notes <dir>     (the gate and ready in one: every result read from the records)\n' +
   '       <source>: --transcript <file.jsonl> | --repo <path> [--reports <file1,file2,...>] | --reports <file1,file2,...> | --notes <dir> alone (the repository of its task.json)\n';
 
 const sourceOf = (o) => ({
@@ -727,7 +709,7 @@ async function decideMine(o, notesDir, words, out) {
   return 0;
 }
 
-async function runVerdict(o, out) {
+export async function runVerdict(o, out) {
   if (o.review && o.gate) throw usage('verdict takes one of --review or --gate');
   if (!o.gate) o.review = true;   // the review line is the default: the printed steps call `verdict --notes <dir>`
   const list = readNotes(o);
@@ -737,7 +719,9 @@ async function runVerdict(o, out) {
   if (goals === null) throw usage('the goals cannot be counted: give --notes <dir> with its lines.md, or --goals <k>');
   const untested = o.untested === undefined ? 0 : count(o.untested, '--untested');
   if (untested > goals) throw usage('--untested is larger than the number of goals');
-  if (o.gate && o.tests !== undefined && !/^\d+\/\d+$/.test(o.tests)) throw usage('--tests is <passed>/<run>, as 412/412');
+  // 2026-12-07 (owner, speed part 3 task 1): the gate reads every result from the records; the builder types none.
+  const typed = GATE_TYPED.filter((k) => o[k] !== undefined);
+  if (typed.length) throw usage(`verdict takes no typed result (${typed.map((k) => '--' + k).join(', ')}): the gate reads the test receipt, the whole pre-review run, the proof and the review record itself. Run: node ${slash(path.join(here, 'notes.mjs'))} verdict --gate --notes <dir>`);
   // A finished reviewer run on record, read as sanad.mjs reads it (reviewsOf). No scan, or no run: not reviewed.
   // Review (2026-11-29, Codex note 1): a list of some reports' notes only (`partial`) would hide the notes of the other
   // reports, so it never counts as reviewed: the verdict stays INCOMPLETE, as a list from report files always was.
@@ -745,10 +729,54 @@ async function runVerdict(o, out) {
   const trusted = o.gate ? await (o.gateRecords || gateRecords)(o, list) : {};
   // Review of light path A (2026-12-01, hole 3): a "go quick" task has no reviewer run by the owner's words; its gate goes on.
   const reviewed = runs.length > 0 || Boolean(o.gate && trusted && trusted.review && trusted.review.quick);
-  const v = o.review ? reviewLine(list, { goals, untested, reviewed }) : gateLine(list, { goals, untested, reviewed, tests: o.tests, evidence: { build: o.build, attack: o.attack, security: o.security, ran: o.ran }, trusted });
+  let v = o.review ? reviewLine(list, { goals, untested, reviewed }) : gateLine(list, { goals, untested, reviewed, trusted });
+  // 2026-12-07 (speed part 3, Codex review): with --notes the gate and ready are one verdict: the ready list is read
+  // first, and a GATE: PASS is never printed above a READY: no.
+  const both = Boolean(o.gate && o.notes);
+  const repo = both ? (trusted && trusted.top) || (o.repo ? path.resolve(o.repo) : '') : '';
+  const readyLines = [];
+  const readyCode = !both ? 0 : repo ? await (o.ready || readyList)({ repo, notes: path.resolve(o.notes) }, (l) => readyLines.push(l)) : 3;
+  if (both && !repo) readyLines.push('READY: no — the repository cannot be read: give --repo <repo>');
+  if (both && v.pass && readyCode !== 0) v = { pass: false, open: v.open, line: 'GATE: INCOMPLETE — the records passed, but the ready list says no: the READY lines below name what is missing' };
   out(v.line + '\n' + v.open.map((n) => `OPEN: NOTE ${n.n} (${n.kind}): ${n.text.slice(0, 140)}`).join('\n') + (v.open.length ? '\n' : '') + (list.checked ? '' : `NOT CHECKED: ${NOT_CHECKED}\n`)
     + (trusted && trusted.shapes ? `RECORDS: ${trusted.shapes}\n` : ''));
-  return v.pass ? 0 : 1;
+  if (!both) return v.pass ? 0 : 1;
+  // 2026-12-07 (owner, speed part 3 tasks 1 and 3): the gate and "ready" are one command, and it prints the last two
+  // steps itself, so a task loads neither the gate nor the ship skill file. The ready list is sanad.mjs ready's own.
+  out(readyLines.map((l) => l + '\n').join(''));
+  out('OPEN (yours): the browser check — only the owner can say it; the ship brief names it as not done until the owner gives the result\n');
+  const ready = readyCode === 0;
+  if (!v.pass || !ready) {
+    out(`NEXT: fix what the GATE and READY lines above name, then run this command again: node ${slash(path.join(here, 'notes.mjs'))} verdict --gate --notes ${slash(path.resolve(o.notes))}\n`);
+    return 1;
+  }
+  for (const l of shipSteps({ repo, base: trusted.base, notes: path.resolve(o.notes) })) out(l + '\n');
+  return 0;
+}
+
+// sanad.mjs ready, through its own main: the same list, the same records.
+async function readyList({ repo, notes }, print) {
+  try { return await (await import('./sanad.mjs')).main(['ready', '--repo', repo, '--notes', notes], print); }
+  catch (error) { print(`READY: no — the ready list could not be read (${String(error && error.message || error).split(/\r?\n/)[0]})`); return 3; }
+}
+
+// The last two steps (loop.md Steps 4 and 5), printed so the builder reads no skill file for them. The rules behind them
+// stay in ship/SKILL.md, read only for the rare cases these lines name.
+export function shipSteps({ repo, base, notes }) {
+  const git = (args) => { try { return execFileSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; } };
+  const branch = git(['branch', '--show-current']) || '<branch>';
+  const into = String(base || 'origin/staging').replace(/^origin\//, '');
+  const subject = git(['log', '-1', '--format=%s']) || '<the commit subject>';
+  return [
+    'NEXT — the last steps (no gate or ship skill file to read):',
+    '  1. One plain sentence, then the GATE line above, alone, in a message with no tool call.',
+    `  2. Before the brief: git fetch origin. If this branch's PR is merged, or \`git merge-tree --write-tree --quiet origin/${into} HEAD\` exits 1 (a conflict), read ~/.claude/skills/ship/SKILL.md "Pre-flight" and follow it.`,
+    '  3. Read your own diff once as a hostile reviewer (debug left, secrets, scope creep, dead code, the missing test).',
+    `  4. The ship brief, under 12 lines, plain words, one line each: What I changed and why · How I checked it (the GATE and READY lines) · Risk · Not done (the browser check is yours; every DECIDED line of the PR text) · Where it goes: Pushing ${branch} → PR base ${into}. Approve?`,
+    '  5. Wait for the explicit yes; a yes to the task is not a yes to the push. Then give the owner these commands, in one block:',
+    `     git push -u origin ${branch}`,
+    `     gh pr create --draft --base ${into} --title ${JSON.stringify(subject)} --body-file ${slash(path.join(notes, 'pr-body.md'))}`,
+  ];
 }
 
 export async function main(argv = process.argv.slice(2), out = (s) => process.stdout.write(s), err = (s) => process.stderr.write(s)) {

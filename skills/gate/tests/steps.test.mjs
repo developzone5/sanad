@@ -85,8 +85,8 @@ test('Y5: tests-only lane (switch on and tests only) prints no breaks and no pro
 });
 
 test('Y5: the printed gate command carries --notes, so the goals can be counted', () => {
-  const gate = STEPS.find((s) => s.id === 'gate');
-  assert.match(gate.lines(ctx, facts()).map((l) => l.text).join('\n'), /verdict --gate --repo .* --notes \/n --tests/);
+  const ready = STEPS.find((s) => s.id === 'ready');
+  assert.match(ready.lines(ctx, facts()).map((l) => l.text).join('\n'), /verdict --gate --repo .* --notes \/n$/m);
 });
 
 // 2026-11-22 (owner): from the stop round on, only a Blocker, a security note and a ticket-line note reopen a round;
@@ -321,18 +321,21 @@ test('the ready step prints the browser check for a page side, and nothing for a
   assert.match(told({ remotehost: 'pc2', remotewebup: 'up' }), /the run below starts the app itself/);
   assert.doesNotMatch(page, /remote-web\.sh/);
   assert.match(page, /node \/g\/browser-check\.mjs run --notes \/n --repo '\/r\/my repo'\nits table and screenshot paths go in the final report/);
-  assert.ok(page.search(/browser-check\.mjs run/) < page.search(/sanad\.mjs ready/), 'before the ready list');
+  assert.ok(page.search(/browser-check\.mjs run/) < page.search(/notes\.mjs verdict --gate/), 'before the gate and ready list');
   const server = ready.lines({ ...ctx, sides: [{ name: 'api', cwd: '/r/my repo/api', test: 'dotnet test', server: true }] }, facts()).map((l) => l.text).join('\n');
   assert.doesNotMatch(server, /browser-check/);
   assert.match(ready.lines({ ...ctx, sides: [{ name: 'tests', test: 'node node_modules/vitest/vitest.mjs run' }] }, facts()).map((l) => l.text).join('\n'), /browser-check\.mjs run/, 'a vitest side holds pages');
   assert.equal(ready.done(facts({ pushed: false })), false, 'the done test is unchanged: nothing reads the browser result');
 });
 
-test('the gate step shows verdict --gate with every evidence flag', () => {
-  const gate = STEPS.find((s) => s.id === 'gate');
-  const out = gate.lines(ctx, facts()).map((l) => l.text).join('\n');
-  for (const flag of ['--tests', '--build', '--attack', '--security', '--ran']) assert.ok(out.includes(flag), flag);
-  assert.match(out, /real result/);
+// 2026-12-07 (owner, speed part 3 tasks 1 and 3): the gate types no result and loads no skill file; the gate and ready
+// are one command, printed after the PR text.
+test('the gate and ready are one printed command, with no typed result and no /gate skill', () => {
+  const gate = STEPS.find((s) => s.id === 'gate'), ready = STEPS.find((s) => s.id === 'ready');
+  const out = [...gate.lines(ctx, facts()), ...ready.lines(ctx, facts())].map((l) => l.text).join('\n');
+  for (const flag of ['--tests', '--build', '--attack', '--security', '--ran', 'real result', '/gate ', 'sanad.mjs ready']) assert.ok(!out.includes(flag), flag);
+  assert.match(out, /notes\.mjs verdict --gate --repo .* --notes \/n$/m);
+  assert.ok(out.search(/pr-body --repo/) < out.search(/verdict --gate/), 'the PR text first: ready reads it');
 });
 
 test('U3: on the tests-only lane the review-brief command has no --proof-log; the normal lane keeps it', () => {

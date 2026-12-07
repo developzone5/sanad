@@ -929,11 +929,18 @@ test('2026-11-19: code that only moved or was only re-spaced keeps its outcome; 
   // Run twice more: the hash does not move by itself.
   run(['--refresh', out]); run(['--refresh', out]);
   assert.equal(rowOfPlace(out, n), `${n} · dueAfterPublish · src/svc.ts · save · lines 13 → C1`);
-  // Another string in the use line.
+  // Another string in the use line. 2026-12-07 (speed part 3 task 2): only new places open after a change; a place a
+  // check line covers keeps C1 (its test covers the new code). A none: place still reopens (the 2026-11-19 tests).
   write('src/svc.ts', SVC("  if (dueAfterPublish(a, 'published')) return 1;\n"));
   const r = run(['--refresh', out, '--check', out]);
-  assert.equal(rowOfPlace(out, n), `${n} (changed) · dueAfterPublish · src/svc.ts · save · lines 3 → was: C1`);
-  assert.ok(r.stdout.split(/\r?\n/).some(l => l.startsWith(`OPEN: ${n} · `) && l.includes('(was: C1)')), r.stdout);
+  assert.equal(rowOfPlace(out, n), `${n} · dueAfterPublish · src/svc.ts · save · lines 3 → C1`);
+  assert.ok(!r.stdout.split(/\r?\n/).some(l => l.startsWith(`OPEN: ${n} · `)), r.stdout);
+  // The same change on a none: place reopens it.
+  fill(out, { [n]: 'none: it only reads the flag here' });
+  run(['--refresh', out]);
+  write('src/svc.ts', SVC("  if (dueAfterPublish(a, 'draft')) return 1;\n"));
+  run(['--refresh', out]);
+  assert.equal(rowOfPlace(out, n), `${n} (changed) · dueAfterPublish · src/svc.ts · save · lines 3 → was: none: it only reads the flag here`);
 });
 
 test('2026-11-19: a list written before this release (no Uses: line) reads and refreshes with every number and outcome kept', () => {

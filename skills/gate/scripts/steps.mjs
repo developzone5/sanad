@@ -423,7 +423,9 @@ export const STEPS = [
     done: (f) => (!f.quick && (Boolean(f.suite.receipt) || Boolean(f.suite.ci && f.suite.focused))) || f.pushed === true,
     // Review of light path A (2026-12-01, hole 3): after "go quick" the review and verdict steps are gone, so the gate step
     // names the full checks itself (the gate reads their whole run).
-    lines: (c, f) => [...(f && f.quick ? [{ text: preReview(c) }] : []), { text: '/gate   (the Definition of Done and the security list, each claim with its output)', plain: true }, ...suiteLines(c, f), { text: `${tool(c, 'notes.mjs')} verdict --gate --repo ${p(c.repo)} --notes ${p(c.notes)} --tests <passed>/<run> --build "pass: <real result>" --attack "pass: <real result>" --security "pass: <real result>" --ran "pass: <real result>"` }, { text: 'Each flag carries the real result of that check; a passed check starts with the word pass or passed, then a space or one mark such as a colon (pass: 0 errors, pass:0 errors): the first word decides and the detail after it is never read; any other first word is not a pass; without them the line is GATE: INCOMPLETE. The PASS also needs a passing evidence receipt of this tree and a whole pre-review run of this tree, both seen in this session.', plain: true }] },
+    // 2026-12-07 (owner, speed part 3 tasks 1 and 3): the gate types no result and loads no skill file: its verdict and the
+    // ready list are one command, printed in the next step, which reads every result from the records.
+    lines: (c, f) => [...(f && f.quick ? [{ text: preReview(c) }] : []), ...suiteLines(c, f), { text: 'the gate and ready are one command, in the next step: it reads every result from the records (you type none) and prints the last steps', plain: true }] },
   { id: 'ready', loop: 'Step 5', lanes: ALL,
     done: (f) => f.pushed === true,
     lines: (c, f) => [
@@ -438,7 +440,7 @@ export const STEPS = [
       // 2026-11-30 (light path C, test 6 problem 13): pr-body writes <notes>/pr-body.md, so it comes before ready, which reads it.
       { text: `${tool(c, 'sanad.mjs')} pr-body --repo ${p(c.repo)}` },
       { text: `${tool(c, 'check-pr-body.mjs')} ${note(c, 'pr-body.md')} --notes ${p(c.notes)} --repo ${p(c.repo)}` },
-      { text: `${tool(c, 'sanad.mjs')} ready --repo ${p(c.repo)}` },
+      ...withNote({ text: `${tool(c, 'notes.mjs')} verdict --gate --repo ${p(c.repo)} --notes ${p(c.notes)}` }, 'the gate and ready in one: the GATE line, the ready list, the browser check as yours, then the last steps (the ship brief and the push commands)'),
     ] },
   { id: 'after-push', loop: 'Step 5', lanes: ALL, when: (f) => f.pushed === true,
     done: () => false,
