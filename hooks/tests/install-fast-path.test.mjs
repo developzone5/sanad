@@ -419,7 +419,7 @@ describe('the fast path of an install', { concurrency: 3 }, () => {
   // ---- 6 ----
   it('6. reviewFirst: each prefix is first, a PRINTS_ONLY script, a skill page, a gate test, an agent file and a Codex role are after, a file on no list is first, no file is first', () => {
     assert.deepEqual(lists.REVIEW_FIRST_PREFIXES, ['claude/hooks/', 'claude/scripts/', 'claude/skills/gate/scripts/']);
-    assert.deepEqual([...lists.PRINTS_ONLY].sort(), ['breaks.mjs', 'chores.mjs', 'guard-score.mjs', 'lines.mjs', 'review-score.mjs', 'reviewer-test.mjs']);
+    assert.deepEqual([...lists.PRINTS_ONLY].sort(), ['breaks.mjs', 'guard-score.mjs', 'lines.mjs', 'review-score.mjs', 'reviewer-test.mjs']);
     const stop = (file, n = 1) => ({ first: true, why: `${file} is a pass-or-stop file (${n} such file(s) in this release)` });
     for (const file of ['claude/hooks/x.js', 'claude/hooks/lib/y.cjs', 'claude/scripts/z.sh', 'claude/skills/gate/scripts/pre-review.mjs']) assert.deepEqual(lists.reviewFirst([file]), stop(file), file);
     const after = { first: false, why: 'no changed file is a pass-or-stop file' };

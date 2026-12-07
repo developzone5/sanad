@@ -914,3 +914,65 @@ test('review: the gate\'s checks need a whole pre-review run made with today\'s 
   assert.equal(after.lines.ok, false);
   assert.match(after.lines.why, /the build setting \(git config sanad\.build\) is not the one the last whole pre-review run ran with/);
 });
+
+// 2026-12-07 (owner, speed part 1, task 2): "The guards credit the job's runs as they credit the main session's." The round
+// job (`sanad.mjs round`) runs in the background; "ready" reads its output from the finish notice, and counts the receipt
+// and record lines the job printed itself (run-steps.mjs checked each on disk), never one a step printed (indented).
+test('task 2: ready reads a background round run from its finish notice, and counts its own record lines only', async () => {
+  const { sessionRuns, isRoundRun } = await import('../scripts/trusted.mjs');
+  const dir = path.join(root, 'round-bg');
+  const installed = path.join(dir, '.claude', 'skills', 'gate', 'scripts');
+  fs.mkdirSync(installed, { recursive: true });
+  for (const f of ['sanad.mjs', 'pre-review.mjs', 'evidence.mjs']) fs.writeFileSync(path.join(installed, f), '');
+  const at = installed.replace(/\\/g, '/');
+  const command = `node ${at}/sanad.mjs round --repo C:/r --notes C:/n`;
+  assert.equal(isRoundRun(command, { installedDir: installed }), true);
+  for (const loose of [command + ' > C:/n/x.txt', command + ' --size big', `node ${at}/sanad.mjs next --repo C:/r`]) assert.equal(isRoundRun(loose, { installedDir: installed }), false, loose);
+  const tree = 'b'.repeat(40), record = { pass: true, tree };
+  const line = recordLine('pre-review', tree, record);
+  const outFile = path.join(dir, 'rd1.output');
+  fs.writeFileSync(outFile, ['RUN STEP 1 (full checks): $ node ' + at + '/pre-review.mjs --was small', '  | PRE-REVIEW: PASS', line, 'RUN STEP 1 (full checks): exit 0 in 9 s', 'ROUND DONE'].join('\n'));
+  const log = path.join(dir, 'session.jsonl');
+  const row = (o) => JSON.stringify({ cwd: dir, ...o });
+  fs.writeFileSync(log, [
+    row({ type: 'assistant', timestamp: '2026-12-07T10:00:00Z', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'r1', name: 'Bash', input: { command, run_in_background: true } }] } }),
+    row({ type: 'user', timestamp: '2026-12-07T10:00:01Z', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'r1', content: 'Command running in background with ID: rd1' }] }, toolUseResult: { backgroundTaskId: 'rd1' } }),
+    row({ type: 'attachment', timestamp: '2026-12-07T10:05:00Z', attachment: { type: 'queued_command', commandMode: 'task-notification', prompt: `<task-notification>\n<task-id>rd1</task-id>\n<output-file>${outFile.replace(/\\/g, '/')}</output-file>\n<status>completed</status>\n<summary>Background command "round" completed (exit code 0)</summary>\n</task-notification>` } }),
+  ].join('\n') + '\n');
+  const runs = sessionRuns(log);
+  assert.ok(runs.some((r) => r.id === 'r1' && r.output.includes(line)), JSON.stringify(runs));
+  assert.equal(seenRecord(runs, { toolFile: 'pre-review.mjs', kind: 'pre-review', tree, record, installedDir: installed }), true);
+  // A record line a step printed (indented) is not the job's own.
+  const stepSaid = runs.map((r) => ({ ...r, output: r.output.replace(line, '  | ' + line) }));
+  assert.equal(seenRecord(stepSaid, { toolFile: 'pre-review.mjs', kind: 'pre-review', tree, record, installedDir: installed }), false);
+  // Another tool's record (the proof) never comes through the round's credit.
+  assert.equal(seenRecord(runs, { toolFile: 'red-proof.mjs', kind: 'pre-review', tree, record, installedDir: installed }), false);
+
+  // Review (2026-12-07, Codex note 3): a notice that names another job's output file adds nothing to this launch.
+  const launchNamed = (log2, notice) => fs.writeFileSync(log2, [
+    row({ type: 'assistant', timestamp: '2026-12-07T10:00:00Z', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'r2', name: 'Bash', input: { command, run_in_background: true } }] } }),
+    row({ type: 'user', timestamp: '2026-12-07T10:00:01Z', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'r2', content: `Command running in background with ID: rd2. Output is being written to: ${path.join(dir, 'rd2.output').replace(/\\/g, '/')}` }] }, toolUseResult: { backgroundTaskId: 'rd2' } }),
+    notice,
+  ].join('\n') + '\n');
+  const noticeOf = (file) => row({ type: 'attachment', timestamp: '2026-12-07T10:05:00Z', attachment: { type: 'queued_command', commandMode: 'task-notification', prompt: `<task-notification>\n<task-id>rd2</task-id>\n<output-file>${file.replace(/\\/g, '/')}</output-file>\n<status>completed</status>\n<summary>Background command "round" completed (exit code 0)</summary>\n</task-notification>` } });
+  const other = path.join(dir, 'other.jsonl');
+  launchNamed(other, noticeOf(outFile));
+  assert.equal(sessionRuns(other).some((r) => r.id === 'r2'), false, 'another job\'s output file');
+  fs.copyFileSync(outFile, path.join(dir, 'rd2.output'));
+  launchNamed(other, noticeOf(path.join(dir, 'rd2.output')));
+  assert.ok(sessionRuns(other).some((r) => r.id === 'r2' && r.output.includes(line)), 'its own output file');
+
+  // Review (2026-12-07, Codex note 7): a round collected through TaskOutput counts when the task completed.
+  const collected = (status) => {
+    const f2 = path.join(dir, `collect-${status}.jsonl`);
+    fs.writeFileSync(f2, [
+      row({ type: 'assistant', timestamp: '2026-12-07T10:00:00Z', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'r3', name: 'Bash', input: { command, run_in_background: true } }] } }),
+      row({ type: 'user', timestamp: '2026-12-07T10:00:01Z', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'r3', content: 'Command running in background with ID: rd3' }] }, toolUseResult: { backgroundTaskId: 'rd3' } }),
+      row({ type: 'assistant', timestamp: '2026-12-07T10:05:00Z', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'c3', name: 'TaskOutput', input: { task_id: 'rd3' } }] } }),
+      row({ type: 'user', timestamp: '2026-12-07T10:05:01Z', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'c3', content: fs.readFileSync(outFile, 'utf8') }] }, toolUseResult: { task: { status, exitCode: status === 'completed' ? 0 : undefined } } }),
+    ].join('\n') + '\n');
+    return sessionRuns(f2);
+  };
+  assert.ok(seenRecord(collected('completed'), { toolFile: 'pre-review.mjs', kind: 'pre-review', tree, record, installedDir: installed }));
+  assert.equal(seenRecord(collected('running'), { toolFile: 'pre-review.mjs', kind: 'pre-review', tree, record, installedDir: installed }), false, 'still running: nothing yet');
+});

@@ -1,0 +1,227 @@
+#!/usr/bin/env node
+// run-steps.mjs — runs the printed steps of a task in order, as three commands of sanad.mjs:
+//   sanad.mjs start ... --names <a,b> [--data <owner.field>]   the lines file, the places search, the check lines, the
+//                                                             second-look brief (its LAUNCH line is printed)
+//   sanad.mjs round [--repo <repo>] [--notes <dir>]            the round's routine commands (steps.mjs roundPlan)
+//   sanad.mjs end   [--repo <repo>] [--notes <dir>]            the PR text, its check, and the gate with ready
+//
+// 2026-12-07 (owner, speed part 1; test 9: a small task took 190 tool calls, 9 pre-review runs and 12 worker launches that
+// each cost 15 to 30 s to start for a command of a few seconds): the printed path becomes a few commands that each run
+// their own steps in order and stop at the first failure. The round is one shell job the main session starts itself, in
+// the background; no worker agent runs it.
+//
+// What the guards read (the trust rules, unchanged in kind):
+// - Each step runs exactly the command `sanad.mjs next` prints, through bash, in the repository's top folder.
+// - Every line a step prints is passed on indented ("  | "), so no output of a test or a tool can start a line the guards
+//   read. Only two kinds of line are printed as they are, each after it was checked on disk:
+//     CHECK_COMPLETED <receipt>   the last stdout line of an evidence.mjs step, whose receipt file (metadata.json under
+//                                 the spec's outputRoot) has the same run id and status;
+//     SANAD-RECORD pre-review ... the record line of a whole pre-review run, equal to the line of the saved record.
+// - Each step starts with a `RUN STEP <n> (<step>): $ <command>` line, so a reader can tell the steps apart.
+// - A step that a record shows done on this tree is not run again (the plan is read from the records before each batch).
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { isMain } from './is-main.mjs';
+import { gitBash, bashEnv } from './git-bash.mjs';
+import { recordLine } from './trusted.mjs';
+import { readFullRun } from './pre-review-cache.mjs';
+import { roundPlan, STEPS } from './steps.mjs';
+
+export const STEP_HEAD = 'RUN STEP';
+const MAX_BATCHES = 8;
+
+/** Runs one printed command line through bash in `cwd`: { code, stdout: [lines], all: [lines in arrival order] }. */
+export function runShell(text, cwd, onLine = () => {}) {
+  return new Promise((resolve) => {
+    const { exe } = gitBash();
+    let child;
+    try { child = spawn(exe, ['-c', text], { cwd, env: bashEnv(process.env), windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }); }
+    catch (error) { resolve({ code: 127, stdout: [], all: [`could not start bash: ${error.message}`] }); return; }
+    const stdout = [], all = [];
+    const reader = (into) => { let rest = ''; return { push(chunk) { rest += chunk; const parts = rest.split(/\r?\n/); rest = parts.pop(); for (const l of parts) { into?.push(l); all.push(l); onLine(l); } }, end() { if (rest) { into?.push(rest); all.push(rest); onLine(rest); } rest = ''; } }; };
+    const out = reader(stdout), err = reader(null);
+    child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (d) => out.push(d)); child.stderr.on('data', (d) => err.push(d));
+    child.on('error', (error) => { all.push(`could not start bash: ${error.message}`); });
+    child.on('close', (code, signal) => { out.end(); err.end(); resolve({ code: code ?? (signal ? 128 : 1), stdout, all }); });
+  });
+}
+
+// The spec file of a printed evidence command (`node <gate>/evidence.mjs --spec <file>`), or ''.
+function specOf(text) {
+  const m = /evidence\.mjs'?\s+--spec\s+('(?:[^']|'\\'')*'|\S+)\s*$/.exec(String(text));
+  if (!m) return '';
+  const w = m[1];
+  return w.startsWith("'") ? w.slice(1, -1).replace(/'\\''/g, "'") : w;
+}
+
+/** The last stdout line of an evidence step when it is a receipt line whose receipt file on disk agrees, else ''. */
+export function checkedReceipt(text, stdout) {
+  const spec = specOf(text);
+  const last = [...stdout].reverse().find((l) => l.trim());
+  if (!spec || !last || !last.startsWith('CHECK_COMPLETED ')) return '';
+  let rec, root;
+  try { rec = JSON.parse(last.slice('CHECK_COMPLETED '.length)); root = JSON.parse(fs.readFileSync(spec, 'utf8')).outputRoot; } catch { return ''; }
+  if (!rec || typeof rec.runId !== 'string' || typeof root !== 'string' || !root) return '';
+  let names = [];
+  try { names = fs.readdirSync(root).filter((n) => n.startsWith('check-')); } catch { return ''; }
+  for (const n of names) {
+    let meta;
+    try { meta = JSON.parse(fs.readFileSync(path.join(root, n, 'metadata.json'), 'utf8')); } catch { continue; }
+    if (meta && meta.runId === rec.runId && meta.status === rec.status && String(meta.source?.treeAfter || '') === String(rec.source?.treeAfter || '')) return last;
+  }
+  return '';
+}
+
+/** The record line of a whole pre-review run when it is the line of the record saved now for `top`, else ''. */
+export function checkedRecord(top, lines) {
+  const full = readFullRun(top);
+  if (!full || !full.tree) return '';
+  const want = recordLine('pre-review', full.tree, full);
+  return lines.some((l) => l.trim() === want) ? want : '';
+}
+
+/** Runs one step and prints its lines (indented) and the checked record lines. { code }. */
+async function runStep(n, step, text, top, print) {
+  print(`${STEP_HEAD} ${n} (${step}): $ ${text}`);
+  const began = Date.now();
+  const raw = /^LAUNCH: /;
+  const held = /^(?:CHECK_COMPLETED |SANAD-RECORD )/;
+  const r = await runShell(text, top, (l) => { if (raw.test(l)) print(l); else if (!held.test(l)) print(`  | ${l}`); });
+  const evidence = specOf(text) ? checkedReceipt(text, r.stdout) : '';
+  const record = /pre-review\.mjs/.test(text) && !/--before-proof/.test(text) ? checkedRecord(top, r.all) : '';
+  for (const l of r.all.filter((x) => held.test(x))) {
+    if ((evidence && l === evidence) || (record && l.trim() === record)) print(l);
+    else print(`  | ${l}`);
+  }
+  print(`${STEP_HEAD} ${n} (${step}): exit ${r.code} in ${Math.round((Date.now() - began) / 1000)} s`);
+  return r.code;
+}
+
+// `s`: the sanad.mjs module. Run from sanad.mjs itself it is handed in: an import of the entry module from inside its own
+// top-level await never settles.
+async function facts(repo, notes, s0) {
+  const s = s0 || await import('./sanad.mjs');
+  const ask = { repo: path.resolve(repo || '.'), notes: notes ? path.resolve(notes) : '' };
+  let f = s.readFacts(ask);
+  // As `next` does: after the first review the notes decide the steps, so they are read.
+  if (f.pins && f.pins.length) { await s.loadNotesTools(); f = s.readFacts(ask); }
+  s.fillSpecs(f);
+  return { f, c: f.notesDir ? s.context(f) : null };
+}
+
+async function round(o, print) {
+  const seen = new Set();
+  let n = 0;
+  for (let batch = 0; batch < MAX_BATCHES; batch++) {
+    const { f, c } = await facts(o.repo, o.notes, o.sanad);
+    if (!c) { print('ROUND: no task for this work tree — run sanad.mjs start first'); return 3; }
+    const plan = roundPlan(c, f);
+    const todo = plan.lines.filter((l) => !seen.has(l.text));
+    if (!todo.length) {
+      for (const w of plan.waits) print(`ROUND WAITS: ${w}`);
+      print(n ? `ROUND DONE: ${n} step(s) ran; nothing more is due now. Next: node ${c.gate}/sanad.mjs next --repo ${c.repo}` : 'ROUND DONE: nothing is due now');
+      return 0;
+    }
+    for (const l of todo) {
+      seen.add(l.text);
+      const code = await runStep(++n, l.step, l.text, f.top, print);
+      if (code !== 0) {
+        print(`ROUND STOPPED at step ${n} (${l.step}): exit ${code}. Fix what it names (commit the fix), then start the round again; the steps before it are not run again while their records hold.`);
+        return 1;
+      }
+    }
+    if (plan.pause) { print(`ROUND PAUSE: ${plan.pause}`); return 0; }
+  }
+  print(`ROUND STOPPED: ${MAX_BATCHES} batches ran and steps are still due: run sanad.mjs next and read what holds`);
+  return 1;
+}
+
+const unquoteList = (s) => String(s || '').split(',').map((x) => x.trim()).filter(Boolean).join(',');
+const sh = (v) => (/^[A-Za-z0-9_\/.:=,@%+~-]+$/.test(String(v)) ? String(v) : `'${String(v).replace(/'/g, `'\\''`)}'`);
+
+async function begin(o, print) {
+  const { f, c } = await facts(o.repo, o.notes, o.sanad);
+  if (!c) { print('START: no task for this work tree'); return 3; }
+  const step = (id) => STEPS.find((s) => s.id === id).lines(c, f).filter((l) => !l.plain);
+  let n = 0;
+  const go = async (name, text) => {
+    const code = await runStep(++n, name, text, f.top, print);
+    if (code !== 0) print(`START STOPPED at step ${n} (${name}): exit ${code}. Fix what it names, then run this start command again: the steps that are done are not run again.`);
+    return code;
+  };
+  const at = (name) => path.join(c.notes, name);
+  if (!fs.existsSync(at('lines.md'))) {
+    const ticket = c.ticket || at('ticket-text.md');
+    if (!fs.existsSync(ticket)) { print(`START WAITS: save the ticket's words in ${ticket.replace(/\\/g, '/')}, then run this start command again`); return 0; }
+    const code = await go('lines', step('start')[0].text);
+    if (code) return code;
+  }
+  // Review (2026-12-07, Codex note 8): a start run again with names (a new name or data field found before coding) runs
+  // the search again; places.mjs keeps every place's number and outcome and adds the names to the stored ones.
+  if (!fs.existsSync(at('places.md')) || unquoteList(o.names) || unquoteList(o.data)) {
+    const names = unquoteList(o.names);
+    let text = step('places')[0].text.replace('--names NAMES', `--names ${sh(names)}`);
+    text = o.data ? text.replace('--data DATA', `--data ${sh(unquoteList(o.data))}`) : text.replace(' --data DATA', '');
+    const code = await go('places', text);
+    if (code) return code;
+  } else print('START: places.md is there: kept (the round refreshes it for the changed code)');
+  if (!/\S/.test(fs.existsSync(at('check.md')) ? fs.readFileSync(at('check.md'), 'utf8') : '')) {
+    const code = await go('check lines', STEPS.find((s) => s.id === 'check-lines').lines(c, f)[0].text);
+    if (code) return code;
+  }
+  if (!fs.existsSync(at('siblings.md'))) {
+    const size = String(f.size || '');
+    if (size !== 'big' && !fs.existsSync(at('design.md'))) {
+      print(`START WAITS: write ${at('design.md').replace(/\\/g, '/')} (the design in three lines, then NOT: <one way you turned down> — <why>), and the check lines in check.md; then run this start command again: the second look judges the design with the places list`);
+      return 0;
+    }
+    const brief = step('second-look').find((l) => /siblings\.mjs'? --brief/.test(l.text));
+    const code = await go('second look', brief.text);
+    if (code) return code;
+    // Review (2026-12-07, Codex note 9): the paths of the printed command are quoted, so a folder with a space works.
+    const slash = (v) => String(v).replace(/\\/g, '/');
+    print(`START DONE: launch the LAUNCH line above; save its answer as ${slash(at('siblings-report.md'))}, then: node ${sh(slash(path.join(c.gate, 'siblings.mjs')))} --record ${sh(slash(at('siblings-report.md')))} --notes ${sh(slash(c.notes))}`);
+    return 0;
+  }
+  print('START DONE: the lines, the places, the check lines and the second look are there');
+  return 0;
+}
+
+async function end(o, print) {
+  const { f, c } = await facts(o.repo, o.notes, o.sanad);
+  if (!c) { print('END: no task for this work tree'); return 3; }
+  const lines = STEPS.find((s) => s.id === 'ready').lines(c, f).filter((l) => !l.plain && /sanad\.mjs'? (?:pr-body|ready)\b|check-pr-body\.mjs|notes\.mjs'? verdict --gate\b/.test(l.text));
+  let n = 0;
+  // Review (2026-12-07, Codex note 10): every step reads the same task: the PR text and ready get this notes folder too.
+  const withNotes = (text) => (/--notes /.test(text) ? text : `${text} --notes ${sh(String(c.notes).replace(/\\/g, '/'))}`);
+  for (const l of lines) {
+    // 2026-12-07 (rebase on speed part 3): the ready step ends with notes.mjs verdict --gate, the gate and ready in one.
+    const name = /check-pr-body/.test(l.text) ? 'PR text check' : /pr-body/.test(l.text) ? 'PR text' : /verdict --gate/.test(l.text) ? 'gate and ready' : 'ready';
+    const code = await runStep(++n, name, withNotes(l.text), f.top, print);
+    if (code !== 0) {
+      print(`END STOPPED at step ${n} (${name}): exit ${code}. ${name === 'PR text check' ? `Fill the lines it names in ${c.notes.replace(/\\/g, '/')}/pr-body.md with your words` : 'Do what it names'}, then run end again.`);
+      return 1;
+    }
+  }
+  print('END DONE: follow the NEXT lines above: the GATE line alone, then the ship brief, and wait for the yes');
+  return 0;
+}
+
+/** sanad.mjs start --names, round and end. */
+export async function runCommand(cmd, o, print = (l) => process.stdout.write(l + '\n')) {
+  try {
+    if (cmd === 'round') return await round(o, print);
+    if (cmd === 'end') return await end(o, print);
+    if (cmd === 'start') return await begin(o, print);
+  } catch (error) { print(`${cmd.toUpperCase()}: could not run (${String(error && error.message || error).split(/\r?\n/)[0]}); nothing was marked done`); return 3; }
+  return 2;
+}
+
+if (isMain(import.meta.url)) {
+  const [cmd, ...rest] = process.argv.slice(2);
+  const o = {};
+  for (let i = 0; i < rest.length; i += 2) o[rest[i].replace(/^--/, '')] = rest[i + 1];
+  process.exitCode = await runCommand(cmd, o);
+}
