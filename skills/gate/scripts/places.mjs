@@ -542,6 +542,15 @@ export function useHash(fileLines, hitLines) {
 }
 // An outcome the tool set aside when the place's use lines changed: `was: none: …`. It is no outcome.
 const WAS = /^was:\s*/i;
+// 2026-12-07 (speed part 3): an outcome that a test covers: check lines, or the tool's own auto close.
+const COVERED = /^(?:C\d+(?:\s*,\s*C\d+)*(?![\w])|auto:)/i;
+const AUTO = /^auto:/i;
+const KEEP = /^keep:\s*(.*)$/i;
+// 2026-12-07 (owner, speed part 3 task 4: test 9 left "Applicant" in English in the Excel export and the view-as strip,
+// two places its search had found, "for a separate PR"): a place the search found is never put off to other work. An
+// outcome that says so is refused; the one way to leave a place with the ticket's fault is `keep: <what fixing it
+// breaks>`, shown to the owner in the plan before code.
+export const DEFER = /\b(?:separate|another|other|own|new|next|later|future|follow[- ]?up|subsequent)\s+(?:PR|pull request|ticket|task|branch|story|issue)s?\b|\bfollow[- ]?ups?\b|\bout of (?:the )?scope\b|\boutside (?:the |this )?(?:PR|ticket|scope|task)\b|\b(?:not|never) (?:in )?(?:this|the) (?:PR|ticket|task)\b|\b(?:fix|do|handle|address|change|move)(?:ed)? (?:it |them |this )?later\b|\bdefer(?:red)?\b|\b(?:PR|pull request|ticket|issue)\s*#?\d+|#\d{2,}\b|\b(?:will|to|should|can) be (?:fixed|done|handled|changed|addressed|cleaned up)\b/i;
 
 // 2026-11-19: a name written Type.Member.
 const TYPE_MEMBER = /^([A-Za-z_]\w*)\.([A-Za-z_]\w*)$/;
@@ -675,6 +684,7 @@ export function renderPlaces({ repo, names, searched, places, tests, uses = {}, 
     // 2026-12-02: the names the tool added itself, each with the changed file that declares it (searchCallers).
     ...(Object.keys(called).length ? [`Callers only: ${JSON.stringify(called)}`] : []), '',
     'Write the outcome after each →: `C<n>` (check line n covers this place) or `none: <why this place needs no change and no test>`.',
+    'A place the change touches closes by itself (`auto:`) when a changed test is tagged `[P<n>]` for it. A place with the ticket\'s fault is fixed in this task, never put off to another PR; the only other outcome is `keep: <what fixing it breaks>`, shown in the plan before code.',
     'places.mjs rewrites this file on each run and keeps every outcome; write nothing else here.', '',
   ];
   for (const name of names) {
@@ -848,7 +858,11 @@ export function writePlaces({ repo, names = [], out, now = new Date(), unfold = 
       continue;
     }
     const hash = hashOf(r), judged = Boolean(p.outcome) && !WAS.test(p.outcome);
-    const changed = judged && Boolean(old.uses[p.n]) && old.uses[p.n] !== hash;
+    // 2026-12-07 (owner, speed part 3 task 2: test 9 reopened 12 and 13 places after each change, each closed by hand):
+    // after a change only new places open. A place a check line covers (`C<n>`) or the tool closed (`auto:`) keeps its
+    // outcome when its use lines change: its tagged test covers the new code. A `none:` or `keep:` place still reopens:
+    // its reason was written about the code before, and a new use inside it may not fit that reason (2026-11-19 rule).
+    const changed = judged && Boolean(old.uses[p.n]) && old.uses[p.n] !== hash && !COVERED.test(p.outcome);
     uses[p.n] = hash;
     const mark = changed ? 'changed' : p.mark === 'gone' || (p.mark === 'changed' && judged) ? '' : p.mark;
     places.push({ ...p, fn: r.fn, lines: linesText(r.lines), mark, outcome: changed ? `was: ${p.outcome}` : p.outcome });
@@ -920,6 +934,8 @@ export function readPlaces(file) {
   if (!fs.existsSync(file)) throw usage('no such places list: ' + file);
   const list = parsePlaces(fs.readFileSync(file, 'utf8'));
   if (!list) throw usage(`${file} is not a places list (no Repo: and Names: header): make it with --repo --names --out`);
+  // 2026-12-07 (speed part 3 task 2): the base the auto close reads the change against: the task's, beside the list.
+  list.base = taskBase(file);
   return list;
 }
 
@@ -928,16 +944,28 @@ export function refreshPlaces(file, { repo, names = [], unfold = [], called = {}
   const list = readPlaces(file);
   const where = repo || list.repo;
   if (!fs.existsSync(where)) throw usage(`the stored repo is gone: ${where}; give --repo`);
-  return writePlaces({ repo: where, out: file, names, unfold, called });
+  const now = writePlaces({ repo: where, out: file, names, unfold, called });
+  now.base = list.base;
+  return now;
 }
 
 // Why a place is still open ('' = closed). `checkCount`: how many check lines there are, when known.
-export function openReason(p, checkCount) {
+// `auto`: Map(place number → why it closes itself now) from autoClosed; without it no place closes itself.
+export function openReason(p, checkCount, auto) {
   if (p.mark === 'gone') return '';
   const o = p.outcome.trim();
+  // 2026-12-07 (speed part 3 task 2): a place with no outcome of the builder's that the change touched and that a test
+  // tagged [P<n>] covers is closed by the tool. An `auto:` outcome is proved again on every check: typed by hand, or
+  // no longer true (the test or the change went away), it counts as no outcome.
+  if ((!o || WAS.test(o) || AUTO.test(o)) && auto && auto.has(p.n)) return '';
+  if (AUTO.test(o)) return 'its auto close no longer holds (the change does not touch it, or no changed test is tagged [P' + p.n + ']): tag a test [P' + p.n + '], or write C<n> or none: <reason>';
   if (!o) return 'no outcome';
   // 2026-11-19: an outcome the tool set aside is shown, never counted.
   if (WAS.test(o)) return `its use lines changed after its outcome was written (${o.length > SHOWN_OUTCOME + 5 ? o.slice(0, SHOWN_OUTCOME + 4) + '…' : o}): read it again and write C<n> or none: <reason>`;
+  // 2026-12-07 (speed part 3 task 4): no place is put off to other work.
+  if (DEFER.test(o)) return 'a place the search found is fixed in this task, with its test (C<n>): it is never put off to another PR or later work. If it does not have the ticket\'s fault, say why in none: <reason>; if fixing it breaks something else, write keep: <what it breaks> and show that line in the plan';
+  const keep = KEEP.exec(o);
+  if (keep) return keep[1].trim().length >= MIN_REASON ? '' : `the reason after keep: needs at least ${MIN_REASON} characters: what fixing this place breaks`;
   const none = /^none:\s*(.*)$/i.exec(o);
   if (none) return none[1].trim().length >= MIN_REASON ? '' : `the reason after none: needs at least ${MIN_REASON} characters`;
   const cs = /^(C\d+(?:\s*,\s*C\d+)*)(?![\w])/i.exec(o);
@@ -946,6 +974,78 @@ export function openReason(p, checkCount) {
   const known = checkCount === undefined ? 'check lines start at C1' : checkCount ? `C1..C${checkCount}` : 'the check file has none';
   if (bad.length) return `${bad.map(n => 'C' + n).join(', ')} ${bad.length === 1 ? 'is' : 'are'} not a check line (${known})`;
   return '';
+}
+
+// 2026-12-07 (owner, speed part 3 task 2): the places that close by themselves. A place closes when the change (the
+// diff against `base`, untracked files too) touches it — a changed line inside the function that holds its first use
+// line, or, for a `(file)` place, one of its own use lines — and a test file of the change has an added line tagged
+// `[P<n>]`. Returns Map(n → the auto outcome). No base, no repo or no readable diff: an empty map, and every place
+// waits for the builder as before. A deleted line marks its neighbours as changed.
+export const AUTO_TAG = /\[P(\d+)\]/g;
+// 2026-12-07 (speed part 3, Codex review): the tag counts only on the line that declares a test (its title), never in
+// a comment or a helper: it(...), test(...), describe(...) and their .each/.only forms, or a .NET DisplayName.
+export const TEST_TITLE = /(?:^|[^\w.])(?:it|test|describe|context|specify)(?:\.\w+)*(?:\([^)]*\))?\s*\(\s*[`'"]|\b(?:DisplayName|Description)\s*=\s*"/;
+export function autoClosed(list, { base } = {}) {
+  const auto = new Map();
+  if (!base || !list || !list.repo || !fs.existsSync(list.repo)) return auto;
+  let files;
+  try { files = sizeCheck.readDiff(list.repo, base); } catch { return auto; }
+  const tagged = new Map(), changed = new Map();
+  for (const f of files) {
+    if (f.deleted) continue;
+    if (TEST_FILE.test(f.name)) {
+      for (const line of f.added) if (TEST_TITLE.test(String(line))) for (const m of String(line).matchAll(AUTO_TAG)) if (!tagged.has(Number(m[1]))) tagged.set(Number(m[1]), f.name);
+      continue;
+    }
+    // A deletion leaves no line of its own: it counts inside a function's span only, never as a changed use line.
+    const set = new Set(), gone = new Set();
+    for (const h of f.hunks || []) {
+      if (h.count === 0) { gone.add(Math.max(1, h.start)); gone.add(h.start + 1); }
+      for (let i = 0; i < h.count; i++) set.add(h.start + i);
+    }
+    changed.set(f.name, { set, gone });
+  }
+  const texts = new Map();
+  const linesOf = (file) => { if (!texts.has(file)) { let t = null; try { t = fs.readFileSync(path.join(list.repo, file), 'utf8').split(/\r?\n/); } catch { /* gone */ } texts.set(file, t); } return texts.get(file); };
+  for (const p of list.places) {
+    if (p.mark === 'gone' || !tagged.has(p.n)) continue;
+    const { set, gone } = changed.get(p.file) || { set: new Set(), gone: new Set() };
+    if (!set.size && !gone.size) continue;
+    const nums = [...String(p.lines).replace(/\(\+\d+ more\)/, '').matchAll(/\d+/g)].map(m => Number(m[0]));
+    if (!nums.length) continue;
+    let touched = nums.some(n => set.has(n));
+    const lines = linesOf(p.file);
+    if (!touched && p.fn && p.fn !== FILE_PART && lines && typeof sizeCheck.functionSpan === 'function') {
+      const span = sizeCheck.functionSpan(lines, nums[0] - 1);
+      if (span) for (const n of [...set, ...gone]) if (n >= span.start + 1 && n <= span.end + 1) { touched = true; break; }
+    }
+    if (touched) auto.set(p.n, `auto: changed here, test [P${p.n}] in ${tagged.get(p.n)}`);
+  }
+  return auto;
+}
+
+// The base of the task whose notes folder holds the list (task.json `base`), or ''.
+export function taskBase(listFile) {
+  try { const t = JSON.parse(fs.readFileSync(path.join(path.dirname(path.resolve(listFile)), 'task.json'), 'utf8')); return typeof t.base === 'string' && t.base && !t.base.startsWith('-') ? t.base : ''; } catch { return ''; }
+}
+
+// Writes the auto outcome on each place that has none of the builder's (empty, `was:` or an older `auto:`); every
+// other line of the file stays. The check proves each one again; the line is there for the reader.
+export function writeAuto(file, auto) {
+  if (!auto.size) return 0;
+  const text = fs.readFileSync(file, 'utf8');
+  const rows = text.split(/\r?\n/);
+  let n = 0;
+  for (let i = 0; i < rows.length; i++) {
+    const m = PLACE.exec(rows[i]);
+    if (!m || !auto.has(Number(m[1]))) continue;
+    const p = { n: Number(m[1]), mark: m[2] || '', name: m[3], file: m[4], fn: m[5] || FILE_PART, lines: m[6].trim(), outcome: m[7].trim() };
+    if (p.mark === 'gone' || (p.outcome && !WAS.test(p.outcome) && !AUTO.test(p.outcome)) || p.outcome === auto.get(p.n)) continue;
+    rows[i] = placeLine({ ...p, mark: p.mark === 'changed' ? '' : p.mark, outcome: auto.get(p.n) });
+    n++;
+  }
+  if (n) fs.writeFileSync(file, rows.join(text.includes('\r\n') ? '\r\n' : '\n'));
+  return n;
 }
 
 // "file:web/src/**/x.ts" as a regular expression over a list path.
@@ -1063,9 +1163,11 @@ function liveCode(repo, p) {
   return nums.some(n => n < 1 || n > lines.length || re.test(codeOnly(lines[n - 1])));
 }
 
-export function checkPlaces(list, { checkCount } = {}) {
+export function checkPlaces(list, { checkCount, auto } = {}) {
+  // A caller that names no auto map gets the one of the list's own task base (readPlaces and refreshPlaces set it).
+  if (auto === undefined) auto = autoClosed(list, { base: list.base });
   const live = list.places.filter(p => p.mark !== 'gone');
-  const open = live.map(p => ({ p, why: openReason(p, checkCount) })).filter(x => x.why).map(x => {
+  const open = live.map(p => ({ p, why: openReason(p, checkCount, auto) })).filter(x => x.why).map(x => {
     const split = x.why === 'no outcome' ? splitNote(x.p, list.places) : '';
     return split ? { ...x, why: split, split: true } : x;
   });
@@ -1087,10 +1189,15 @@ export function checkPlaces(list, { checkCount } = {}) {
     }
   }
   const lines = open.map(({ p, why }) => `OPEN: P${p.n} · ${where(p)}${why === 'no outcome' ? '' : ' — ' + why}`);
+  // 2026-12-07 (speed part 3 task 4): every place left with the ticket's fault is named, for the plan before code.
+  const kept = live.filter(p => KEEP.test(p.outcome.trim()) && !open.some(x => x.p === p));
+  for (const p of kept) lines.push(`KEEP: P${p.n} · ${where(p)} — ${KEEP.exec(p.outcome.trim())[1].trim()} (show this line in the plan, before code)`);
+  // 2026-12-07 (speed part 3 task 2): how many places the tool closed itself.
+  const autoN = auto ? live.filter(p => auto.has(p.n) && !open.some(x => x.p === p) && (!p.outcome.trim() || WAS.test(p.outcome.trim()) || AUTO.test(p.outcome.trim()))).length : 0;
   // 2026-11-19: an F line is closed by the tool and counted apart; a place is never shrunk to a count.
   const folded = (list.folded || []).reduce((n, f) => n + f.uses, 0);
-  lines.push(`PLACES: ${tally(live.length, open.length, folded)}`);
-  return { ok: !open.length, open, count: live.length, folded, text: lines.join('\n') };
+  lines.push(`PLACES: ${tally(live.length, open.length, folded)}${autoN ? `, ${autoN} closed by the tool (changed here, tagged test)` : ''}`);
+  return { ok: !open.length, open, count: live.length, folded, kept, auto: autoN, text: lines.join('\n') };
 }
 // "17 place(s), 0 open, 377 folded"; a list with nothing folded reads as before.
 const tally = (count, open, folded) => `${count} place(s), ${open} open${folded ? `, ${folded} folded` : ''}`;
@@ -1125,7 +1232,11 @@ function parse(argv) {
   if (o.set.length) throw usage('--set goes with --close');
   if (!o.out && !o.refresh && !o.check) throw usage('give --out (make or update a list), --refresh <list>, --check <list> or --close <list>');
   if (o.out && (o.refresh || o.check)) throw usage('--out makes a list; use --refresh or --check on it in another run');
-  if (!o['add-changed'] !== !o.base) throw usage('--add-changed and --base <ref> go together');
+  if (o['add-changed'] && !o.base) throw usage('--add-changed and --base <ref> go together');
+  // 2026-12-07 (speed part 3 task 2): --base alone names the base the auto close reads the change against (default: the
+  // task's base in task.json beside the list).
+  if (o.base && !o['add-changed'] && !o.refresh && !o.check) throw usage('--base goes with --add-changed, --refresh or --check');
+  if (o.base && o.base.startsWith('-')) throw usage('--base names a commit, not an option: ' + o.base);
   if (o['add-changed'] && !o.out && !o.refresh) throw usage('--add-changed goes with --out or --refresh: it adds names and searches them');
   if (o.out && (!o.repo || (!o.names && !o['add-changed']))) throw usage('--out needs --repo and --names');
   if (o.unfold && !o.refresh) throw usage('--unfold F<n> goes with --refresh <list>');
@@ -1192,9 +1303,16 @@ async function main() {
     } else {
       let refreshed;
       if (o.refresh) refreshed = refreshPlaces(path.resolve(o.refresh), { repo: o.repo && path.resolve(o.repo), names: added, unfold: o.unfold ? o.unfold.split(',') : [], called });
+      // 2026-12-07 (speed part 3 task 2): the places the change touched and a tagged test covers are closed by the tool,
+      // written on the list for the reader, and proved again by the check below.
+      const listFile = path.resolve(o.check || o.refresh);
+      const readNow = () => { const l = readPlaces(listFile); if (o.base) l.base = o.base; return l; };
+      const autoNow = autoClosed(readNow(), { base: o.base || taskBase(listFile) });
+      const wrote = writeAuto(listFile, autoNow);
+      const autoNote = wrote ? `AUTO: ${wrote} place(s) closed by the tool — the change touched each one and a changed test is tagged [P<n>] for it\n` : '';
       if (!o.check) {
-        const { count, open, folded } = checkPlaces(readPlaces(path.resolve(o.refresh)));
-        process.stdout.write(`${keptLine(refreshed)}${addNote}${widths(refreshed && refreshed.wide)}${folds(refreshed)}${splits(open)}PLACES: ${tally(count, open.length, folded)} — refreshed ${path.resolve(o.refresh)}\n`);
+        const { count, open, folded } = checkPlaces(readNow(), { auto: autoNow });
+        process.stdout.write(`${keptLine(refreshed)}${addNote}${autoNote}${widths(refreshed && refreshed.wide)}${folds(refreshed)}${splits(open)}PLACES: ${tally(count, open.length, folded)} — refreshed ${path.resolve(o.refresh)}\n`);
       } else {
         let checkCount;
         if (o['check-lines']) {
@@ -1203,8 +1321,8 @@ async function main() {
           const { checkLines } = await import('./review-brief.mjs');
           checkCount = checkLines(fs.readFileSync(o['check-lines'], 'utf8')).length;
         }
-        const r = checkPlaces(readPlaces(path.resolve(o.check)), { checkCount });
-        process.stdout.write(keptLine(refreshed) + addNote + widths(refreshed && refreshed.wide) + folds(refreshed) + r.text + '\n');
+        const r = checkPlaces(readNow(), { checkCount, auto: autoNow });
+        process.stdout.write(keptLine(refreshed) + addNote + autoNote + widths(refreshed && refreshed.wide) + folds(refreshed) + r.text + '\n');
         process.exitCode = r.ok ? 0 : 1;
       }
     }

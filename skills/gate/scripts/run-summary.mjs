@@ -166,3 +166,47 @@ function jestTimeouts(lines) {
   if (!seen.size || [...seen.values()].some(e => !e.ok) || seen.size !== tests || failing.length !== files) return null;
   return { runner: 'jest', files: failing };
 }
+
+// 2026-12-07 (owner, Sanad speed part 3 task 1: "the gate asks the builder to type results that the trusted records
+// already hold"): the passed, failed and total counts of a passing receipt's run, read from its saved logs, as the gate
+// shows them. Vitest/Jest (each `Tests` total line, summed over the runs in the log), dotnet test (each project's
+// Passed!/Failed! line, summed) and node --test (ℹ tests / pass / fail). null when no count can be read (another runner,
+// a log that is gone): the receipt still stands, and the gate says the count was not read.
+export function testCount(receipt) {
+  const read = (p) => { try { return p ? fs.readFileSync(p, 'utf8') : ''; } catch { return ''; } };
+  const sum = countLog(read(receipt && receipt.stdout) + '\n' + read(receipt && receipt.stderr));
+  // 2026-12-07 (speed part 3, Codex review): a timeout the evidence tool retired (rerun alone, passed) is no failure:
+  // the rerun's passed tests take the place of the first run's failed ones.
+  const again = receipt && receipt.retired && receipt.retired.rerunStdout ? countLog(read(receipt.retired.rerunStdout)) : null;
+  if (sum && again && again.failed === 0) { const fixed = Math.min(sum.failed, again.passed); sum.failed -= fixed; sum.passed += fixed; }
+  return sum;
+}
+
+// The counts of one log: every summary line of every run in it, summed. null when no summary line is read.
+function countLog(text) {
+  const lines = String(text).replace(ANSI, '').split(/\r?\n/);
+  const sum = { passed: 0, failed: 0, total: 0 };
+  let seen = false;
+  const add = (p, f, t) => { sum.passed += p; sum.failed += f; sum.total += t; seen = true; };
+  const num = (text, w) => Number((new RegExp(`(\\d+) ${w}`).exec(text) || [0, 0])[1]);
+  for (const l of lines) {
+    // vitest: "Tests  8 passed | 1 skipped (9)", and a run with every test skipped: "Tests  3 skipped (3)".
+    const v = /^\s*Tests\s+(.*)\((\d+)\)\s*$/.exec(l);
+    if (v && /\d+ (?:passed|failed|skipped|todo)/.test(v[1])) { add(num(v[1], 'passed'), num(v[1], 'failed'), Number(v[2])); continue; }
+    // jest: "Tests:       1 failed, 11 passed, 12 total".
+    const j = /^\s*Tests:\s+(.*?)(\d+) total\s*$/.exec(l);
+    if (j) { add(num(j[1], 'passed'), num(j[1], 'failed'), Number(j[2])); continue; }
+    // dotnet test: "Passed!  - Failed: 0, Passed: 12, Skipped: 0, Total: 12", and the .NET 9 summary line.
+    const d = /^\s*(?:Passed|Failed)!\s+-\s+Failed:\s+(\d+),\s+Passed:\s+(\d+),\s+Skipped:\s+(\d+),\s+Total:\s+(\d+)/.exec(l);
+    if (d) { add(Number(d[2]), Number(d[1]), Number(d[4])); continue; }
+    const d9 = /^\s*Test summary:\s+total:\s+(\d+),\s+failed:\s+(\d+),\s+succeeded:\s+(\d+)/i.exec(l);
+    if (d9) { add(Number(d9[3]), Number(d9[2]), Number(d9[1])); continue; }
+  }
+  if (!seen) {
+    // node --test: the "ℹ tests N" summary (spec) or "# tests N" (TAP); a log with several runs sums each of them.
+    const all = (w) => lines.map((l) => new RegExp(`^(?:ℹ|#) ${w} (\\d+)$`).exec(l.trim())).filter(Boolean).map((m) => Number(m[1]));
+    const t = all('tests'), p = all('pass'), f = all('fail');
+    if (t.length && p.length) add(p.reduce((a, b) => a + b, 0), f.reduce((a, b) => a + b, 0), t.reduce((a, b) => a + b, 0));
+  }
+  return seen ? sum : null;
+}

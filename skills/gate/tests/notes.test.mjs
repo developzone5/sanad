@@ -231,36 +231,26 @@ test('verdict --review prints the REVIEW line of the loop page with counted numb
   const untested = run(['verdict', '--review', '--notes', notes, '--untested', '1', '--transcript', done]);
   assert.equal(untested.status, 1);
   assert.equal(untested.stdout, 'REVIEW: FAIL — bugs 1/1, goals tested 2/3, untested 1, open: 1 untested goal(s)\n');
-  const ev = ['--build', 'pass: dotnet build 0 errors', '--attack', 'pass: null and empty cases', '--security', 'pass: 401 and 403 tests', '--ran', 'pass: ran the endpoint, 200'];
-  // 2026-11-28 (batch b task 1): every typed value passes, but no trusted record is there (no repository, no session
-  // receipt): the words alone never give PASS.
-  const gate = run(['verdict', '--gate', '--notes', notes, '--tests', '412/412', ...ev, '--transcript', done]);
+  // 2026-11-28 (batch b task 1): no trusted record is there (no repository, no session receipt): no PASS.
+  const gate = run(['verdict', '--gate', '--notes', notes, '--transcript', done]);
   assert.equal(gate.status, 1, gate.stdout);
   // (Hole 2: a log the caller names is never read for the records.)
   assert.match(gate.stdout, /^GATE: INCOMPLETE — no record: a passing test receipt of this tree \(the gate reads its records only from this repository's own session log/);
   assert.doesNotMatch(gate.stdout, /GATE: PASS/);
-  assert.match(run(['verdict', '--gate', '--notes', notes, '--tests', '412/412', ...ev, '--transcript', open]).stdout, /^GATE: FAIL — review ✗, open: NOTE 2$/m);
+  assert.match(run(['verdict', '--gate', '--notes', notes, '--transcript', open]).stdout, /^GATE: FAIL — review ✗, open: NOTE 2$/m);
 });
 
-test('verdict --gate prints no PASS for failing, empty or unproven results', () => {
+// 2026-12-07 (owner, speed part 3 task 1): the gate reads every result from the records; a typed result is refused.
+test('verdict --gate refuses every typed result: --tests, --build, --attack, --security, --ran', () => {
   const done = session([...reviewerRun('a', report(SAME), 1), ...change(4), say('NOTE 1: fixed — the empty list returns early; test SaveRoleTests.Empty_SendsNothing', 5)]);
   const notes = fs.mkdtempSync(path.join(root, 'notes-'));
   fs.writeFileSync(path.join(notes, 'lines.md'), '# Lines\n\nT1. one\n');
-  const ev = ['--build', 'ok', '--attack', 'ok', '--security', 'ok', '--ran', 'ok'];
-  const g = (...a) => run(['verdict', '--gate', '--notes', notes, '--transcript', done, ...a]);
-  for (const bad of ['9/10', '0/0']) {
-    const r = g('--tests', bad, ...ev);
-    assert.equal(r.status, 1);
-    assert.doesNotMatch(r.stdout, /GATE: PASS/);
-    assert.match(r.stdout, /^GATE: FAIL — tests/);
+  for (const typed of [['--tests', '5/5'], ['--build', 'pass'], ['--attack', 'pass'], ['--security', 'pass'], ['--ran', 'pass']]) {
+    const r = run(['verdict', '--gate', '--notes', notes, '--transcript', done, ...typed]);
+    assert.equal(r.status, 2, typed.join(' ') + '\n' + r.stdout + r.stderr);
+    assert.match(r.stderr, new RegExp(`verdict takes no typed result \\(${typed[0]}\\): the gate reads the test receipt`));
+    assert.doesNotMatch(r.stdout, /PASS/);
   }
-  const noEvidence = g('--tests', '5/5');
-  assert.equal(noEvidence.status, 1);
-  assert.doesNotMatch(noEvidence.stdout, /PASS/);
-  assert.match(noEvidence.stdout, /^GATE: INCOMPLETE .*--build .*--attack .*--security .*--ran /);
-  const noTests = g(...ev);
-  assert.doesNotMatch(noTests.stdout, /PASS/);
-  assert.match(noTests.stdout, /--tests/);
 });
 
 test('a rare note is a known limit only when its text shows no effect on data, access, security or a ticket line', async () => {
@@ -475,60 +465,30 @@ test('a Question is in ASK NOW once, with its mark; after decide it is under the
   assert.match(keep.stdout, /^PR TEXT: Decided by the owner \(D2, one-job\): "keep it as one job"$/m);
 });
 
-test('verdict --gate: a failed mark never gives PASS; an unclear one is INCOMPLETE', () => {
-  const done = session([...reviewerRun('a', report(SAME), 1), ...change(4), say('NOTE 1: fixed — the empty list returns early; test SaveRoleTests.Empty_SendsNothing', 5)]);
-  const notes = fs.mkdtempSync(path.join(root, 'notes-'));
-  fs.writeFileSync(path.join(notes, 'lines.md'), '# Lines\n\nT1. one\n');
-  const g = (ev) => run(['verdict', '--gate', '--notes', notes, '--transcript', done, '--tests', '5/5', ...ev]);
-  const base = { '--build': 'pass: dotnet build 0 errors', '--attack': 'pass', '--security': 'pass', '--ran': 'passed' };
-  const args = (over) => Object.entries({ ...base, ...over }).flat();
-  // 2026-11-29 (owner, task 3 fix a): the first word decides; a value that does not start with pass or passed is never a pass.
-  const failedBuild = g(args({ '--build': 'failed with 3 errors' }));
-  assert.equal(failedBuild.status, 1);
-  assert.equal(failedBuild.stdout.split('\n')[0], 'GATE: FAIL — build ✗ ("failed with 3 errors")');
-  assert.doesNotMatch(failedBuild.stdout, /PASS/);
-  assert.match(g(args({ '--attack': 'not run yet' })).stdout, /^GATE: FAIL — attack tests ✗ \("not run yet"\)$/m);
-  const notFirst = g(args({ '--attack': 'did not pass' }));
-  assert.equal(notFirst.status, 1);
-  assert.match(notFirst.stdout, /^GATE: INCOMPLETE .*--attack "did not pass" is not a pass word/m);
-  const unclear = g(args({ '--security': 'looked at it' }));
-  assert.equal(unclear.status, 1);
-  assert.match(unclear.stdout, /^GATE: INCOMPLETE .*--security "looked at it" is not a pass word/);
-  // 2026-11-28 (owner, batch b task 1): the old words no longer pass, and the value is named.
-  for (const old of ['ok', 'green', 'clean', 'success', '✓', '0 errors']) assert.match(g(args({ '--ran': old })).stdout, new RegExp(`^GATE: INCOMPLETE .*--ran "${old}" is not a pass word \\(a ran it value starts with pass or passed\\)`, 'm'), old);
-  // Every typed value passes, and still no PASS without the trusted records.
-  const words = g(args({}));
-  assert.equal(words.status, 1);
-  assert.match(words.stdout, /^GATE: INCOMPLETE — no record: /m);
-});
-
-test('gateLine: PASS only with both trusted records; the typed words only ever block', async () => {
+test('gateLine: PASS on the four trusted records alone; the counts come from the receipt log and only ever block', async () => {
   const { gateLine } = await import('../scripts/notes.mjs');
-  const ev = { build: 'pass', attack: 'pass: null cases', security: 'pass — 403 tests', ran: 'passed' };
-  const ok = { tests: { ok: true, command: 'node run full-suite' }, lines: { ok: true }, review: { ok: true }, proof: { ok: true } };
-  const g = (over = {}) => gateLine([], { goals: 2, tests: '9/9', evidence: ev, reviewed: true, trusted: ok, ...over });
-  assert.equal(g().line, 'GATE: PASS — build ✓, tests 9/9 ✓ (receipt: node run full-suite), attack tests ✓, security ✓, ran it ✓, review ✓, goals 2/2 ✓');
+  const ok = { tests: { ok: true, command: 'node run full-suite', count: { passed: 9, failed: 0, total: 9 } }, lines: { ok: true, what: 'the whole pre-review run of this tree: lint, types, ticket lines, places' }, review: { ok: true }, proof: { ok: true } };
+  const g = (over = {}) => gateLine([], { goals: 2, reviewed: true, trusted: ok, ...over });
+  assert.equal(g().line, 'GATE: PASS — tests 9/9 ✓ (receipt: node run full-suite), checks ✓ (the whole pre-review run of this tree: lint, types, ticket lines, places), proof ✓, review ✓ (security list read), goals 2/2 ✓');
   assert.equal(g({ trusted: undefined }).pass, false, 'no trusted records: no pass');
-  // Review (task 1 PR): the review record of HEAD and the proof record are records of the gate too.
   assert.match(g({ trusted: { ...ok, review: { ok: false, why: 'no accepted REVIEW: PASS' } } }).line, /^GATE: INCOMPLETE — no record: the review record of HEAD \(no accepted REVIEW: PASS\)/);
   assert.match(g({ trusted: { ...ok, proof: { ok: false, why: 'no PROVED entry' } } }).line, /^GATE: INCOMPLETE — no record: a proof of this tree \(no PROVED entry\)/);
   assert.match(g({ trusted: { ...ok, tests: { ok: false, why: 'no passing evidence.mjs receipt of this tree is seen in the session' } } }).line, /^GATE: INCOMPLETE — no record: a passing test receipt of this tree \(no passing evidence\.mjs receipt/);
   assert.match(g({ trusted: { ...ok, lines: { ok: false, why: 'the session does not show the pre-review run that wrote it' } } }).line, /^GATE: INCOMPLETE — no record: a whole pre-review run of this tree/);
-  // Words block even with both records.
-  assert.match(g({ evidence: { ...ev, security: 'not run' } }).line, /^GATE: FAIL — security ✗/);
   assert.match(g({ untested: 1 }).line, /^GATE: FAIL — review ✗/);
-  assert.match(g({ tests: '8/9' }).line, /^GATE: FAIL — tests 8\/9/);
-  assert.match(g({ evidence: { ...ev, attack: '' } }).line, /^GATE: INCOMPLETE .*--attack "<attack tests: the real result, starting with pass>"/);
+  // The receipt's own log: a failed test or none at all blocks; a log that cannot be read says so, and the receipt stands.
+  assert.match(g({ trusted: { ...ok, tests: { ...ok.tests, count: { passed: 8, failed: 1, total: 9 } } } }).line, /^GATE: FAIL — tests 8\/9 ✗ \(receipt log: 1 failed\)/);
+  assert.match(g({ trusted: { ...ok, tests: { ...ok.tests, count: { passed: 0, failed: 0, total: 0 } } } }).line, /^GATE: FAIL — tests 0\/0 ✗/);
+  assert.match(g({ trusted: { ...ok, tests: { ok: true, command: 'x', count: null } } }).line, /^GATE: PASS — tests ✓ \(receipt: x; count not read from its log\)/);
 });
 
 test('verdict --review and --gate: no finished reviewer run on record gives INCOMPLETE, never a pass', () => {
   const files = [path.join(root, 'rep-norun.txt')];
   fs.writeFileSync(files[0], report(SAME) + '\n');
-  const ev = ['--build', 'ok', '--attack', 'ok', '--security', 'ok', '--ran', 'ok'];
   const rev = run(['verdict', '--review', '--goals', '1', '--reports', files.join(',')]);
   assert.equal(rev.status, 1, rev.stdout + rev.stderr);
   assert.equal(rev.stdout.split('\n')[0], 'REVIEW: INCOMPLETE — no reviewer report on record');
-  const gate = run(['verdict', '--gate', '--goals', '1', '--tests', '1/1', ...ev, '--reports', files.join(',')]);
+  const gate = run(['verdict', '--gate', '--goals', '1', '--reports', files.join(',')]);
   assert.equal(gate.status, 1);
   assert.doesNotMatch(gate.stdout, /PASS|review ✓/);
   assert.match(gate.stdout, /^GATE: INCOMPLETE — no reviewer report on record$/m);
@@ -541,50 +501,6 @@ test('decide --kind design is refused when the session log cannot be read', { sk
   assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.match(r.stderr, /REFUSED: .*not in any message the owner typed/);
   assert.equal(fs.existsSync(path.join(notes, 'decisions.json')), false);
-});
-
-// 2026-11-29 (owner, task 3 fix a): the first word decides, pass or passed; the detail after it is never read.
-test('[T3a] markResult: the first word decides; pass or passed is a pass whatever follows; a fail word first is a fail; the rest is unclear', async () => {
-  const { markResult } = await import('../scripts/notes.mjs');
-  for (const ok of ['pass', 'Passed', 'pass — 0 warnings', 'pass: 215 tests', 'passed - 0 errors', 'PASS.', 'pass, 3 tests',
-    // test 5's own values: words like "fails" and "no" inside a passing value are detail, never read.
-    'pass: pre-review lint 13 files and types clean, no type errors', 'pass: 0 failures; the test that fails on the old code is red there', 'passed (no new warnings)']) assert.equal(markResult(ok), 'pass', ok);
-  for (const bad of ['not successful', 'not ok', 'never green', 'failed', 'fail: 2 tests', 'Fails on login', 'no', 'error in the build', 'blocked by the proxy']) assert.equal(markResult(bad), 'fail', bad);
-  for (const other of ['ran the endpoint', '', 'looks fine', 'success and then more words', 'ok', 'green', 'clean', 'success', '✓', '✔', '0 errors', '0 failed', 'ok: 215 tests', 'passing', 'bypass', 'did not pass', '3 errors', '✗', '✗ pass', '- pass']) assert.equal(markResult(other), 'unclear', other);
-});
-
-// Review of the first try (notes 7 and 28): a letter or sign glued to the word that is not one mark makes no pass word.
-test('[T3a] markResult: a first word glued to more text is no pass word: pass_count=0, pass/fail, pass-fail, passed_not', async () => {
-  const { markResult } = await import('../scripts/notes.mjs');
-  for (const v of ['pass_count=0', 'pass/fail not run yet', 'pass-fail: unknown', 'passed_not', 'pass/skip', 'pass_partial', 'passes', 'passing', 'pass=0']) assert.notEqual(markResult(v), 'pass', v);
-  for (const v of ['pass:', 'pass.', 'pass,', 'pass;', 'pass!', 'pass -', 'passed—', 'pass–']) assert.equal(markResult(v), 'pass', v);
-});
-
-// Owner, note 54 and 2026-11-29: a word ends at a space, or at one of : . , ; ! or a long dash (— or –). A plain "-"
-// joined to letters is part of the word. One test for each value the owner named.
-for (const v of ['pass-fail', 'pass-fail: unknown', 'passed_not']) {
-  test(`[T3a] markResult: "${v}" is no pass (a plain hyphen or an underscore is part of the word)`, async () => {
-    const { markResult } = await import('../scripts/notes.mjs');
-    assert.notEqual(markResult(v), 'pass');
-  });
-}
-for (const v of ['pass:0 errors', 'passed:215/215', 'pass—0 warnings']) {
-  test(`[T3a] markResult: "${v}" is a pass (a mark ends the word, with or without a space after it)`, async () => {
-    const { markResult } = await import('../scripts/notes.mjs');
-    assert.equal(markResult(v), 'pass');
-  });
-}
-
-test('[T3a] markResult: a mark glued to the next word still ends the first word; a long dash is a mark, a plain hyphen is not', async () => {
-  const { markResult } = await import('../scripts/notes.mjs');
-  for (const v of ['pass:0 errors', 'passed:215/215', 'pass—0 warnings', 'pass–0 warnings', 'pass,3 tests', 'passed.']) assert.equal(markResult(v), 'pass', v);
-  for (const v of ['pass::', 'pass_count=0', 'pass-0 errors', 'passed-ok']) assert.notEqual(markResult(v), 'pass', v);
-});
-
-// Review (Codex): one ending mark only, as the rule says.
-test('[T3a] markResult: two ending marks are no pass word: pass::, pass.., passed!!', async () => {
-  const { markResult } = await import('../scripts/notes.mjs');
-  for (const v of ['pass::', 'pass..', 'pass:;', 'passed!!', 'pass:: 0 errors', 'pass—–']) assert.notEqual(markResult(v), 'pass', v);
 });
 
 test('isRare: a grouped or bare ticket or check tag is never rare', async () => {
@@ -702,4 +618,79 @@ test('[T4.16] list --reports keeps the session numbers and the answers already g
   const none = JSON.parse(spawnSync(process.execPath, [script, 'list', '--json', '--reports', b, '--notes', lone], { encoding: 'utf8', windowsHide: true, env }).stdout);
   assert.equal(none.checked, false);
   assert.deepEqual(none.notes.map((n) => n.n), [1]);
+});
+
+// 2026-12-07 (owner, speed part 3 tasks 1 and 3): one command is the gate and "ready": the GATE line from the records,
+// the ready list, the browser check named as the owner's, and the last steps printed (no gate or ship skill file read).
+test('verdict --gate --notes: the GATE line, the ready list, the browser check as the owner\'s, and the last steps, from one command', async () => {
+  const { runVerdict } = await import('../scripts/notes.mjs');
+  const done = session([...reviewerRun('a', report(SAME), 1), ...change(4), say('NOTE 1: fixed — the empty list returns early; test SaveRoleTests.Empty_SendsNothing', 5)]);
+  const notes = fs.mkdtempSync(path.join(root, 'notes-'));
+  fs.writeFileSync(path.join(notes, 'lines.md'), '# Lines\n\nT1. one\n');
+  const records = { tests: { ok: true, command: 'npm test', count: { passed: 4, failed: 0, total: 4 } }, lines: { ok: true, what: 'the whole pre-review run of this tree' }, review: { ok: true }, proof: { ok: true }, top: process.cwd(), base: 'origin/main' };
+  const go = async (readyCode, over = {}) => {
+    let text = '';
+    const code = await runVerdict({ command: 'verdict', gate: true, notes, transcript: done, gateRecords: async () => ({ ...records, ...over }), ready: async (_, print) => { print(readyCode ? 'READY: no — 1 of 7 not done for tree abc' : 'READY: yes — 7 of 7 done for tree abc'); return readyCode; } }, (s) => { text += s; });
+    return { code, text };
+  };
+  const yes = await go(0);
+  assert.equal(yes.code, 0, yes.text);
+  const lines = yes.text.split('\n');
+  assert.ok(lines[0].startsWith('GATE: PASS — tests 4/4 ✓ (receipt: npm test)'), yes.text);
+  assert.ok(lines.includes('READY: yes — 7 of 7 done for tree abc'), yes.text);
+  assert.ok(lines.some((l) => l.startsWith('OPEN (yours): the browser check')), yes.text);
+  assert.ok(lines.includes('NEXT — the last steps (no gate or ship skill file to read):'), yes.text);
+  assert.ok(lines.some((l) => /^ {5}git push -u origin \S+$/.test(l)), yes.text);
+  assert.ok(lines.some((l) => /^ {5}gh pr create --draft --base main --title ".+" --body-file .*pr-body\.md$/.test(l)), yes.text);
+  // Ready says no: no last steps, exit 1, and the one command to run again.
+  const no = await go(1);
+  assert.equal(no.code, 1);
+  assert.doesNotMatch(no.text, /git push|gh pr create/);
+  // Codex review: a GATE: PASS is never printed above a READY: no.
+  assert.doesNotMatch(no.text, /GATE: PASS/);
+  assert.match(no.text.split('\n')[0], /^GATE: INCOMPLETE — the records passed, but the ready list says no/);
+  assert.match(no.text, /^NEXT: fix what the GATE and READY lines above name, then run this command again: node .*notes\.mjs verdict --gate --notes /m);
+  // A failing count in the receipt's log: no PASS, no last steps.
+  const red = await go(0, { tests: { ok: true, command: 'npm test', count: { passed: 3, failed: 1, total: 4 } } });
+  assert.equal(red.code, 1);
+  assert.match(red.text, /^GATE: FAIL — tests 3\/4 ✗/m);
+  assert.doesNotMatch(red.text, /git push/);
+});
+
+test('testCount reads the counts of a passing run from its own log: vitest, jest, dotnet, node --test', async () => {
+  const { testCount } = await import('../scripts/run-summary.mjs');
+  const log = (text) => { const f = path.join(fs.mkdtempSync(path.join(root, 'log-')), 'stdout.log'); fs.writeFileSync(f, text); return { stdout: f, stderr: '' }; };
+  assert.deepEqual(testCount(log(' Test Files  3 passed (3)\n      Tests  8 passed | 1 skipped (9)\n')), { passed: 8, failed: 0, total: 9 });
+  assert.deepEqual(testCount(log('Tests:       1 failed, 11 passed, 12 total\n')), { passed: 11, failed: 1, total: 12 });
+  assert.deepEqual(testCount(log('Passed!  - Failed:     0, Passed:    12, Skipped:     0, Total:    12, Duration: 2 s\nPassed!  - Failed:     0, Passed:     3, Skipped:     0, Total:     3\n')), { passed: 15, failed: 0, total: 15 });
+  assert.deepEqual(testCount(log('ℹ tests 5\nℹ suites 0\nℹ pass 5\nℹ fail 0\n')), { passed: 5, failed: 0, total: 5 });
+  assert.equal(testCount(log('all good\n')), null);
+  assert.equal(testCount({ stdout: path.join(root, 'gone.log') }), null);
+});
+
+// Codex review of speed part 3 (2026-12-07): no count from a run that skipped every test, every run of a log summed,
+// and a timeout the evidence tool retired is no failure.
+test('testCount: a skip-only run counts 0 passed; TAP and .NET 9 summaries are read; two node runs are summed', async () => {
+  const { testCount } = await import('../scripts/run-summary.mjs');
+  const log = (text) => { const f = path.join(fs.mkdtempSync(path.join(root, 'log-')), 'stdout.log'); fs.writeFileSync(f, text); return { stdout: f, stderr: '' }; };
+  assert.deepEqual(testCount(log(' Test Files  1 skipped (1)\n      Tests  3 skipped (3)\n')), { passed: 0, failed: 0, total: 3 });
+  assert.deepEqual(testCount(log('TAP version 13\n# tests 4\n# suites 0\n# pass 0\n# fail 0\n# skipped 4\n')), { passed: 0, failed: 0, total: 4 });
+  assert.deepEqual(testCount(log('Test summary: total: 6, failed: 1, succeeded: 5, skipped: 0, duration: 1.2s\n')), { passed: 5, failed: 1, total: 6 });
+  assert.deepEqual(testCount(log('ℹ tests 3\nℹ pass 2\nℹ fail 1\n...\nℹ tests 5\nℹ pass 5\nℹ fail 0\n')), { passed: 7, failed: 1, total: 8 });
+  const { gateLine } = await import('../scripts/notes.mjs');
+  const ok = { ok: true };
+  const skipped = gateLine([], { goals: 1, reviewed: true, trusted: { tests: { ok: true, command: 'x', count: testCount(log('      Tests  3 skipped (3)\n')) }, lines: ok, review: ok, proof: ok } });
+  assert.equal(skipped.pass, false, skipped.line);
+});
+
+test('testCount: a timeout the evidence tool retired (rerun alone, passed) is no failure', async () => {
+  const { testCount } = await import('../scripts/run-summary.mjs');
+  const dir = fs.mkdtempSync(path.join(root, 'retired-'));
+  fs.writeFileSync(path.join(dir, 'stdout.log'), '      Tests  1 failed | 41 passed (42)\n');
+  fs.writeFileSync(path.join(dir, 'rerun.log'), '      Tests  6 passed (6)\n');
+  const receipt = { stdout: path.join(dir, 'stdout.log'), stderr: '', status: 'passed', retired: { files: ['slow.test.ts'], rerunStdout: path.join(dir, 'rerun.log') } };
+  assert.deepEqual(testCount(receipt), { passed: 42, failed: 0, total: 42 });
+  // A rerun that failed retires nothing.
+  fs.writeFileSync(path.join(dir, 'rerun.log'), '      Tests  1 failed | 5 passed (6)\n');
+  assert.equal(testCount(receipt).failed, 1);
 });
