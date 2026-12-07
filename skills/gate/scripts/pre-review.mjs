@@ -82,6 +82,7 @@ import { bashEnv, gitBash } from './git-bash.mjs';
 import { checkKey, claim, lookup, release, remember, runIdentity, runningNow, rememberBeforeProof, rememberFullRun, workTree, notesInputs, notesParts, inputsOf, BEFORE_PROOF_FILES } from './pre-review-cache.mjs';
 import { recordLine } from './trusted.mjs';
 import { changeSet, foreignLine } from './change-set.mjs';
+import { noBreakPlan, SMALL_ADVICE } from './siblings.mjs';
 // The task's own folder on the test machine (2026-12-06). A copy of this file without the remote tools beside it has no
 // test machine: every check runs here.
 let taskOf = () => null;
@@ -262,6 +263,10 @@ const sshArgs = (remote, line) => ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=
 // and `proofCwd`: one command and its folder, as before).
 export function planChecks({ repo, base, was, lines, check, places, siblings, node, remote, beforeProof, part, set, breaks, proof, proofCwd, proofs }) {
   if (!set) set = changeSet(repo, base);
+  // 2026-12-07 (bench 10, problem 1): a break list in the folder of a task whose saved size is Small (or text) is no
+  // break plan: no break plan check, and the test asserts check is not told there is one (`smallBreaks`: say the advice).
+  const smallBreaks = Boolean(beforeProof && breaks && noBreakPlan(path.dirname(path.resolve(repo, breaks))));
+  if (smallBreaks) breaks = null;
   const files = changedFiles(repo, base, set);
   const checks = [];
   if (remote === undefined) remote = remoteOf(repo);
@@ -392,9 +397,9 @@ export function planChecks({ repo, base, was, lines, check, places, siblings, no
   ].filter(Boolean);
   if (part) {
     const lists = part === 'lists';
-    return { files, checks: checks.filter(c => inPart(part, c.name)), remote, skipped: lists ? skipped.filter(s => s.name !== 'test labels' && s.name !== 'build') : skipped.filter(s => s.name === 'build'), placesOwed: lists && !places, siblingsOwed: lists && !siblings };
+    return { files, checks: checks.filter(c => inPart(part, c.name)), remote, skipped: lists ? skipped.filter(s => s.name !== 'test labels' && s.name !== 'build') : skipped.filter(s => s.name === 'build'), placesOwed: lists && !places, siblingsOwed: lists && !siblings, smallBreaks };
   }
-  return { files, checks, remote, skipped, placesOwed: !places, siblingsOwed: !siblings };
+  return { files, checks, remote, skipped, placesOwed: !places, siblingsOwed: !siblings, smallBreaks };
 }
 
 // With no --places, the size check's answer decides (preReview): a text-only change (size tiny) skips the
@@ -660,7 +665,9 @@ export async function preReview(opts) {
     ? { tree: workTree(opts.repo), head: git(opts.repo, ['rev-parse', 'HEAD']), base: baseAt(), inputs: notesInputs(BEFORE_PROOF_FILES.filter((n) => n !== 'places.md').map((n) => path.join(opts.notes, n))) }
     : { tree: '' };
   let placesChecked = null;
-  const { files, checks, remote, skipped, placesOwed, siblingsOwed } = planChecks({ ...opts, set });
+  const { files, checks, remote, skipped, placesOwed, siblingsOwed, smallBreaks } = planChecks({ ...opts, set });
+  const smallLine = smallBreaks ? `  NO BREAK PLAN: breaks.json is not read — ${SMALL_ADVICE}` : '';
+  if (smallLine) say(smallLine);
   // Checks that passed on this exact code before are read, not run (pre-review-cache.mjs).
   const ident = opts.noCache ? null : runIdentity(opts.repo, opts.base);
   const startTree = ident ? ident.tree : (opts.beforeProof && !opts.part ? workTree(opts.repo) : '');
@@ -814,6 +821,7 @@ export async function preReview(opts) {
   const lines = [summary];
   if (synced) lines.push(synced);
   lines.push(...hereLines);
+  if (smallLine) lines.push(smallLine);
   for (const r of results) lines.push(...resultLines(r));
   for (const s of skipped) lines.push(`  – ${s.name}: skipped (${s.why})`);
   for (const s of skipped) say(`  – ${s.name}: skipped (${s.why})`);

@@ -1839,7 +1839,9 @@ const NOT_REFUTED_RE = /^[ \t]*(?:(?:[-*•]|\d{1,3}[.)]|#{1,6}|>)[ \t]+)?[`*_ \
 // 2026-11-18 (audit 3, user decision): a note kind the checker never refutes. A Blocker and a Question go to the user;
 // the checker gives its view, the user's words close them.
 // A note that asks the user to decide (a Gap or Bug line with "you decide", asks: true) is the user's too.
-const NEVER_REFUTED = /^(?:Blocker|Question)$/;
+// 2026-12-07 (owner, test 10 problem 10): a Blocker the note check refuted closes with its refuted line; only a Question
+// (or a note that asks the user) still waits for the user's words.
+const NEVER_REFUTED = /^Question$/;
 const neverRefuted = (note) => NEVER_REFUTED.test(note.kind) || note.asks === true;
 // One verdict of the checker run launched at `launch` for note n. refuted: the evidence of a valid REFUTED line, or
 // null for a verdict that is not a refutation (CONFIRMED, UNSURE, an invalid REFUTED); confirmed: a CONFIRMED line.
@@ -2163,7 +2165,7 @@ function linesAloneOnly(r, text) {
   return kinds;
 }
 const FIXED_NEEDS_CHANGE ='a fixed line needs a code change and a passing test after the note; a note that needs no change, or a text-only fix (a doc, a locale or a config file), is refuted by the note check or closed by the words the user typed';
-const REFUTE_NEEDS_CHECK = 'only a note the note check refuted can be closed as refuted (a Blocker or a Question: never)';
+const REFUTE_NEEDS_CHECK = 'only a note the note check refuted can be closed as refuted (a Question: never)';
 const REFUTE_QUESTION = 'a Question is closed only by the words the user typed: the note check gives its view to the user, it never closes a Question (nor a note that asks the user to decide)';
 const REFUTE_STALE = 'the code or a test changed after the note check started: run the note check again, and refute only on its newest answer';
 function applyOutcome(notes, seqs, words, n, kind, rest, ctx) {
@@ -2183,9 +2185,10 @@ function applyOutcome(notes, seqs, words, n, kind, rest, ctx) {
     return;
   }
   if (kind.toLowerCase() === 'refuted') {
-    // Only an independent note checker may refute, never a Blocker (user decision 2026-11-17) or a Question (2026-11-18).
+    // Only an independent note checker may refute, never a Question (2026-11-18). A Blocker it refuted closes too (owner,
+    // 2026-12-07, test 10 problem 10: refuted Blockers still went to the owner).
     if (note.kind === 'Question' || note.asks === true) { note.problem = REFUTE_QUESTION; return; }
-    const hit = note.kind !== 'Blocker' && c.refutable.find((r) => r.n === n);
+    const hit = c.refutable.find((r) => r.n === n);
     if (!hit) { note.problem = REFUTE_NEEDS_CHECK; return; }
     // 2026-11-18: the check holds only for the code it looked at: a code or test edit after its launch cancels it.
     // Any content change counts (a git move, git apply, a locale file), not only a code or test edit (audit 3 repair).
@@ -2238,7 +2241,7 @@ function openNotesMessage(open) {
   // may never reach the transcript, so its outcome lines never counted.
   return 'Reviewer notes without an outcome (rule 5: every reviewer note is fixed, or the user decides it):\n' + rows.join('\n') + '\n' +
     'To ask the user about a note, stop with the question and no verdict line or push command.\n' +
-    'Answer each one in your next message, on its own line: `NOTE ' + k + ': fixed — <what changed and its test>` (only after a code change and a passing test that follow the note), `NOTE ' + k + ': refuted — <the note check\'s evidence>` (only a note the note check refuted, never a Blocker) or `NOTE ' + k + ': user — "<the user\'s exact words>"`. ' +
+    'Answer each one in your next message, on its own line: `NOTE ' + k + ': fixed — <what changed and its test>` (only after a code change and a passing test that follow the note), `NOTE ' + k + ': refuted — <the note check\'s evidence>` (only a note the note check refuted, never a Question) or `NOTE ' + k + ': user — "<the user\'s exact words>"`. ' +
     'The NOTE lines go in a message with no tool call (text in a message that also runs a tool may never reach the record). A note is never closed by the author\'s own judgement. (SG-NOTES)';
 }
 
