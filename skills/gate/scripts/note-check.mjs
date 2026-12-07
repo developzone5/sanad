@@ -49,6 +49,17 @@
 //       is unchanged since the brief (a file new, gone or unreadable counts as changed); otherwise it is `UNSURE (the
 //       code it cites changed: check again)`, a `CHANGED SINCE THE BRIEF:` line names it, and it gets no author line.
 //       An answer for an older generation than the newest recorded (or than the brief on disk) is refused.
+//   node note-check.mjs --red N8 --test "<the title of the note's test>" [--test ...] --notes <dir> [--side <name>] [--local]
+//       2026-12-07 (owner, speed part 2 tasks 1 and 3; test 9 problems 6 and 8): the red run of a note's test, through
+//       the proof tool and never by hand. After the note's test and fix are written, it runs red-proof.mjs with --old
+//       <the newest review pin's commit: the code the reviewer read> --files <the files changed since it, tests left out>
+//       --then-green, in red-proof's own copies: the work folder is never touched, so nothing is stashed or reverted.
+//       The test command and folder are the task's (task.json; --side names one of several, else each side is tried).
+//       One note per run, and its own test named (--test, part of the title the runner prints): the run counts only when
+//       a named test is among the tests that failed on the reviewed code (review round 1: another note's test, or a build
+//       that does not compile, proves nothing for this note). RED and GREEN: the note is saved in <notes>/note-red.json
+//       for that pin, and --brief leaves it out. Not red: an earlier run of the note on that pin is removed, and the note
+//       stays in the note check. Exit 0 red and green, 1 not, 2 usage. The log is <notes>/note-red-N<n>.log.
 // Exit 0: written, or no note to check. 2: usage error, a missing or unreadable file, the hooks' parser cannot
 // be loaded, an answer for another brief, a report with no verdict.
 import crypto from 'node:crypto';
@@ -56,7 +67,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { createRequire } from 'node:module';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { isMain } from './is-main.mjs';
 
@@ -459,6 +470,7 @@ export function citedState(top, saved, texts, since) {
   const cites = [];
   const prefix = keyOf(top) + '/';
   for (const t of texts) for (const m of String(t || '').matchAll(CITED_FILE)) {
+    const ranges = citedRanges(String(t || ''), m.index + m[0].length, m[2], m.index + m[0].length);
     const spellings = [];
     for (const w of new Set([m[1], ...m[1].split(/\s+/).flatMap((x) => [x, x.replace(/^[(\[@+]+/, '')])])) {
       let raw = rawOf(w);
@@ -470,25 +482,25 @@ export function citedState(top, saved, texts, since) {
       if (!k) continue;
       spellings.push({ k, raw, outside: abs && !inRoot && !isFileOnDisk(path.join(top, raw)) });
     }
-    if (spellings.length) cites.push({ spellings, lined: !!m[2], rels: null });
+    if (spellings.length) cites.push({ spellings, lined: !!m[2], rels: null, ranges });
   }
   const noExt = [];
   for (const t of texts) for (const m of String(t || '').matchAll(NO_EXT_FILE)) {
     const k = keyOf(m[1]);
     if (k && !baseOf(k).includes('.')) noExt.push(k.startsWith(prefix) ? k.slice(prefix.length) : k);
   }
-  if (!cites.length && !noExt.length) return { changed: [], found: false, unresolved: false };
+  if (!cites.length && !noExt.length) return { changed: [], found: false, unresolved: false, changedCites: [] };
   const now = listRepoFiles(top);
   const rels = [...new Set([...Object.keys(saved), ...now])];
   const nowSet = new Set(now);
-  const changed = [];
+  const changed = [], changedCites = [];
   let found = false, unresolved = false;
   const fresh = (hits) => !hits.some((rel) => !(rel in saved) || !nowSet.has(rel) || !saved[rel] || hashRepoFile(top, rel) !== saved[rel]);
   for (const name of new Set(noExt)) {
     const hits = rels.filter((rel) => { const k = rel.toLowerCase(); return !baseOf(k).includes('.') && (k === name || k.endsWith('/' + name)); });
     if (!hits.length) continue;   // "line:4" and the like: no file of that name
     found = true;
-    if (!fresh(hits)) changed.push(name);
+    if (!fresh(hits)) { changed.push(name); changedCites.push({ name, rels: [], ranges: null }); }
   }
   for (const c of cites) {
     let hits = [...new Set(c.spellings.flatMap((s) => rels.filter((rel) => { const k = rel.toLowerCase(); return k === s.k || k.endsWith('/' + s.k); })))];
@@ -507,7 +519,7 @@ export function citedState(top, saved, texts, since) {
         try { if (fs.statSync(file).mtimeMs > since) moved = true; } catch { moved = true; }
       }
       if (barred) {
-        if (shown) { found = true; if (moved) changed.push(name); }
+        if (shown) { found = true; if (moved) { changed.push(name); changedCites.push({ name, rels: [], ranges: null }); } }
         else if (c.lined) unresolved = true;
         continue;
       }
@@ -516,12 +528,185 @@ export function citedState(top, saved, texts, since) {
       if (!hits.length) { if (c.lined) unresolved = true; continue; }   // no file of this repository: nothing is shown for it
     }
     found = true;
-    if (!fresh(hits)) changed.push(name);
+    if (!fresh(hits)) { changed.push(name); changedCites.push({ name, rels: hits, ranges: c.ranges }); }
   }
-  return { changed, found, unresolved };
+  return { changed, found, unresolved, changedCites };
+}
+
+// 2026-12-07 (owner, speed part 2 task 1; test 9 problem 6): "a fix made while the note check runs does not void its
+// answer for a note the fix did not touch". A changed file that the note or the evidence cites with line numbers voids the
+// answer only when a changed line lies within LINE_MARGIN lines of a cited line; a file cited with no line, a file whose
+// earlier content is not kept, or one that is gone still voids it, as before. The lines are those of the code at --brief.
+export const LINE_MARGIN = 3;
+const BARE_LINES = /(?:^|[\s(,;])(?:at[ \t]+)?:(\d+)(?:[ \t]*[-–][ \t]*(\d+))?(?![\w:])/g;
+// Where the next file name starts (a word with an extension), so a bare line after it is that file's.
+const CITED_FILE_START = /[\p{L}\p{N}_@\-\/\\]+\.\p{L}[\p{L}\p{N}_]{0,9}(?![\p{L}\p{N}_])/u;
+// The lines a citation names, read from the text right after the file name: ":12", ":12-20", and the bare ":30" or
+// ":66-69" that follow it (", :66-69", " and :70"). null: no line, the whole file counts.
+export function citedRanges(text, at, first, end = at) {
+  if (!first) return null;
+  const ranges = [];
+  // A bare ":66-69" further on ("setProfilePicture at :66-69"), before the next file name, is a line of this file too.
+  const tail = text.slice(end);
+  const stop = tail.search(CITED_FILE_START);
+  for (const b of (stop === -1 ? tail : tail.slice(0, stop)).matchAll(BARE_LINES)) {
+    const a = Number(b[1]), z = b[2] ? Number(b[2]) : a;
+    ranges.push([Math.min(a, z), Math.max(a, z)]);
+  }
+  let rest = text.slice(at - first.length);
+  const one = /^:(\d+)(?:[ \t]*[-–][ \t]*(\d+))?/;
+  const next = /^[ \t]*(?:,|;|and|&)?[ \t]*(?:at[ \t]+)?:(\d+)(?:[ \t]*[-–][ \t]*(\d+))?/;
+  let m = one.exec(rest);
+  while (m) {
+    const a = Number(m[1]), b = m[2] ? Number(m[2]) : a;
+    ranges.push([Math.min(a, b), Math.max(a, b)]);
+    rest = rest.slice(m[0].length);
+    m = next.exec(rest);
+  }
+  return ranges.length ? ranges : null;
+}
+// The changed runs between two texts: [[from, to, delta]] in the lines of the first (to = from - 1: lines added before
+// line from). By git diff --no-index -U0; null when git cannot compare them.
+export function changedRuns(before, afterFile) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'note-check-lines-'));
+  try {
+    const old = path.join(dir, 'before');
+    fs.writeFileSync(old, before);
+    const r = spawnSync('git', ['diff', '--no-index', '--no-color', '--no-ext-diff', '--no-textconv', '-U0', '--', old, afterFile], { encoding: 'utf8', windowsHide: true, maxBuffer: 256 * 1024 * 1024 });
+    if (r.status !== 0 && r.status !== 1) return null;
+    const runs = [];
+    for (const m of String(r.stdout || '').matchAll(/^@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@/gm)) {
+      const a = Number(m[1]), b = m[2] === undefined ? 1 : Number(m[2]), d = m[3] === undefined ? 1 : Number(m[3]);
+      runs.push(b === 0 ? [a + 1, a, d] : [a, a + b - 1, d - b]);
+    }
+    return runs;
+  } catch { return null; } finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* a temp folder */ } }
+}
+// Whether a run of changes touches a cited range: a changed line within LINE_MARGIN of it, or lines added inside that reach.
+export const runTouches = (run, [lo, hi]) => run[0] <= hi + LINE_MARGIN && Math.max(run[1], run[0] - 1) >= lo - LINE_MARGIN;
+// Review round 1: the checker may have read the file after lines were added or removed above a cited line, so its line
+// numbers may be of any state between --brief and now. A range widens by every line added or removed above it.
+export const widened = (runs, [lo, hi]) => { const s = runs.filter((r) => Math.max(r[1], r[0] - 1) < lo).reduce((a, r) => a + Math.abs(r[2]), 0); return [lo - s, hi + s]; };
+// A note or evidence this long may have been cut (the guards keep 300 characters): a citation after the cut is not seen,
+// so the whole file counts (review round 1).
+export const CUT_CHARS = 290;
+// The content of a file at --brief: its kept blob (a file that differed from HEAD then), else HEAD's at --brief. null: not kept.
+function briefContent(top, side, rel) {
+  const blob = side && side.blobs && typeof side.blobs === 'object' ? side.blobs[rel] : undefined;
+  const spec = blob ? blob : side && side.head && !(side.blobs && rel in side.blobs) ? side.head + ':' + rel : '';
+  if (!spec || blob === '') return null;
+  const r = spawnSync('git', ['cat-file', blob ? 'blob' : '-p', spec], { cwd: top, windowsHide: true, maxBuffer: 256 * 1024 * 1024 });
+  return r.status === 0 ? r.stdout : null;
+}
+// Every changed citation is cited with lines, and no changed line touches them: the answer stands.
+export function untouched(top, side, changedCites) {
+  return changedCites.length > 0 && changedCites.every((c) => c.ranges && c.rels.length && c.rels.every((rel) => {
+    const before = briefContent(top, side, rel);
+    const now = path.join(top, rel);
+    if (before === null || !isFileOnDisk(now)) return false;
+    // A cited line past the end of the code at --brief names no line of it (a typo, another version): the whole file counts.
+    const text = String(before);
+    const count = text.split(/\r?\n/).length - (/\n$/.test(text) ? 1 : 0);
+    if (c.ranges.some(([lo]) => lo > count)) return false;
+    const runs = changedRuns(before, now);
+    return runs !== null && !runs.some((run) => c.ranges.some((range) => runTouches(run, widened(runs, range))));
+  }));
+}
+// At --brief: HEAD, and a blob in the object store of every listed file that differs from HEAD (git hash-object -w), so
+// --record can read the code the checker read. Any failure keeps none: the whole-file rule then applies.
+export function briefBlobs(top) {
+  try {
+    const head = execFileSync('git', ['rev-parse', '--verify', '-q', 'HEAD'], { cwd: top, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    const out = execFileSync('git', ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames'], { cwd: top, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 256 * 1024 * 1024 });
+    const dirty = out.split('\0').filter(Boolean).map((row) => row.slice(3)).filter((rel) => { try { const st = fs.statSync(path.join(top, rel)); return st.isFile() && st.size <= HASH_CAP; } catch { return false; } });
+    const blobs = {};
+    if (dirty.length) {
+      const ids = execFileSync('git', ['hash-object', '-w', '--stdin-paths'], { cwd: top, input: dirty.join('\n') + '\n', encoding: 'utf8', windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }).trim().split(/\r?\n/);
+      dirty.forEach((rel, i) => { blobs[rel] = /^[0-9a-f]{40,64}$/.test(ids[i] || '') ? ids[i] : ''; });
+    }
+    // A file deleted since HEAD: no content to keep, and HEAD's is not what the checker read.
+    for (const row of out.split('\0').filter(Boolean)) if (/D/.test(row.slice(0, 2))) blobs[row.slice(3)] = '';
+    return { head: /^[0-9a-f]{40,64}$/.test(head) ? head : '', blobs };
+  } catch { return { head: '', blobs: {} }; }
 }
 
 function readJson(file) { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } }
+
+// ---- 2026-12-07 (owner, speed part 2 tasks 1 and 3): the red run of a note's test ----
+export const RED = 'note-red.json';
+// The one command the builder runs for a note's red run: one plain node call with literal paths, no cd, no && and no
+// $( ): it opens no permission window, and the tool never stashes or reverts the fix.
+// One note per run; the test title is the one word the builder fills in (the title of the test written for the note).
+export const redCommand = (notes, n) => `node ${quote(slash(path.join(here, 'note-check.mjs')))} --red N${n} --test "<the title of its test>" --notes ${quote(slash(notes))}`;
+export const RED_HINT = 'after its test and fix are written, with the title of that test; the proof tool runs the reviewed code in its own copy, so never stash or revert the fix by hand';
+// The newest review pin of the notes folder (review-pin.json, notes-dir.mjs): the code the reviewer read. null: none saved.
+export function newestPin(notes) {
+  const data = readJson(path.join(notes, 'review-pin.json'));
+  const pins = data && Array.isArray(data.pins) ? data.pins.filter((x) => x && typeof x.commit === 'string' && /^[0-9a-f]{40,64}$/.test(x.commit)) : [];
+  return pins.length ? pins[pins.length - 1] : null;
+}
+// The notes whose red run passed on the reviewed code of `pin` (a commit), from note-red.json.
+export function redNotes(notes, pin) {
+  const data = readJson(path.join(notes, RED));
+  const runs = data && Array.isArray(data.runs) ? data.runs : [];
+  const out = new Map();
+  for (const r of runs) if (r && r.pin === pin && Array.isArray(r.notes)) for (const n of r.notes) if (Number.isInteger(n)) out.set(n, r);
+  return out;
+}
+const gitOut = (top, args) => execFileSync('git', args, { cwd: top, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 });
+// The runs of note-red.json without the runs of note `n` on `pin`.
+function otherRuns(notes, n, pin) {
+  const data = readJson(path.join(notes, RED));
+  return (data && Array.isArray(data.runs) ? data.runs : []).filter((x) => !(x && x.pin === pin && Array.isArray(x.notes) && x.notes.includes(n)));
+}
+export async function redRun({ notes, numbers, tests: named = [], side: sideName, local = false, say = (t) => process.stdout.write(t) }) {
+  if (numbers.length !== 1) throw usage('--red takes one note per run, as --red N8: each note is proved by its own test');
+  if (!named.length) throw usage('--red needs --test "<the title of the note\'s test>": only that test failing on the reviewed code proves the note');
+  // task.json read here (the shape notes-dir.mjs writes), not through notes-dir.mjs: red-proof loads this file, and the
+  // proof's file list stays the same.
+  const task = readJson(path.join(notes, 'task.json'));
+  if (!task) throw usage(`no task.json in ${slash(notes)}: the red run takes the task's test command from it (sanad.mjs start writes it)`);
+  if (typeof task.repo !== 'string' || !task.repo || !Array.isArray(task.sides)) throw usage(`${slash(path.join(notes, 'task.json'))} names no repository or has no sides list: run sanad.mjs start again`);
+  const sides = task.sides.filter((x) => x && Array.isArray(x.testCommand) && x.testCommand.length);
+  // No --side: each side with a test command is tried in turn (review round 1: the printed command names no side).
+  const tried = sideName === undefined ? sides : sides.filter((x) => x.name === sideName);
+  if (!tried.length) throw usage(sideName === undefined ? 'the task has no side with a test command (task.json)' : `no side ${sideName} with a test command in the task (${sides.map((x) => x.name).join(', ') || 'none'})`);
+  const pin = newestPin(notes);
+  if (!pin || !pin.commit) throw usage(`no review pin in ${slash(notes)}: the code the reviewer read is not known, so no red run is possible; the note stays in the note check`);
+  const top = task.repo;
+  let changed;
+  try { changed = gitOut(top, ['diff', '--name-only', '-z', '--no-renames', pin.commit, '--']).split('\0').filter(Boolean); }
+  catch { throw usage(`git cannot compare ${slash(top)} with the reviewed commit ${pin.commit.slice(0, 12)}: fix the repository, then run again`); }
+  // Loaded here, not at the top: an install of this script alone still briefs and records.
+  const { TEST_FILE } = await import('./check-ticket-lines.mjs');
+  const files = changed.filter((f) => !TEST_FILE.test(f));
+  if (!files.length) throw usage(`no file but tests changed since the reviewed commit ${pin.commit.slice(0, 12)}: write the fix first; a test alone proves no fix`);
+  const n = numbers[0];
+  const log = path.join(notes, `note-red-N${n}.log`);
+  const file = path.join(notes, RED);
+  let why = 'no test failed on the reviewed code';
+  for (const side of tried) {
+    const args = [path.join(here, 'red-proof.mjs'), '--repo', top, '--old', pin.commit, '--files', files.join(','), '--then-green', '--log', log,
+      ...(side.cwd ? ['--cwd', side.cwd] : []), ...(local ? ['--local'] : []), '--', ...side.testCommand];
+    say(`RED RUN: NOTE ${n}${tried.length > 1 ? ` (side ${side.name})` : ''} — the reviewed code ${pin.commit.slice(0, 12)} with ${files.length} fix file(s) put back, in the proof tool's own copies (the work folder is not touched)\n`);
+    const r = spawnSync(process.execPath, args, { encoding: 'utf8', windowsHide: true, maxBuffer: 256 * 1024 * 1024 });
+    const out = String(r.stdout || '') + String(r.stderr || '');
+    say(out.split(/\r?\n/).filter((l) => /^(?:RED-PROOF|\s+GREEN|\s+✓ assert|\s+✗)/.test(l)).join('\n') + '\n');
+    const red = /^RED-PROOF: RED ✓/m.test(out), green = /^\s*GREEN ✓/m.test(out);
+    const failed = [...out.matchAll(/^\s+✓ assert\s+(.+?) — /gm)].map((m) => m[1].trim());
+    const own = failed.filter((t) => named.some((w) => t.includes(w)));
+    if (r.status === 0 && red && green && own.length) {
+      fs.writeFileSync(file, JSON.stringify({ version: 1, runs: [...otherRuns(notes, n, pin.commit), { notes: [n], pin: pin.commit, files, tests: own, log: slash(log), at: new Date().toISOString() }] }, null, 2) + '\n');
+      say(`CONFIRMED BY A TEST: NOTE ${n} — its test (${own.join('; ')}) failed on the reviewed code and the tests pass now; --brief leaves it out of the note check. Close it with its fixed line.\n`);
+      return 0;
+    }
+    why = !red || !failed.length ? 'no test failed on the reviewed code' : !own.length ? `no test named ${named.map((w) => JSON.stringify(w)).join(' or ')} failed on the reviewed code (failed: ${failed.join('; ')})` : 'the tests do not pass on the code now';
+  }
+  // A run that is not red undoes an earlier red run of this note on this pin (review round 1: a changed fix).
+  if (fs.existsSync(file)) fs.writeFileSync(file, JSON.stringify({ version: 1, runs: otherRuns(notes, n, pin.commit) }, null, 2) + '\n');
+  say(`NOT RED: NOTE ${n} — ${why} (log: ${slash(log)}); the note stays in the note check\n`);
+  return 1;
+}
 // { issued: the number of the last --brief run, recorded: the newest generation recorded }.
 export function readGenerations(notes) {
   const s = readJson(path.join(notes, GENERATION)) || {};
@@ -657,7 +842,13 @@ export function writeBrief({ notes, reports, repo, transcript }) {
     if (found) skipped = '';
   }
   // The session's open notes, as the guards number them; none open (or no transcript): the reports' own K numbering.
-  const open = found ? guardNotes(found, scan) : [];
+  const all = found ? guardNotes(found, scan) : [];
+  // 2026-12-07 (task 1): a note whose test failed on the reviewed code (note-check.mjs --red, on the newest pin) is confirmed:
+  // it is not sent to the checker. Only with the guards' numbers: a K number is not the note the red run named.
+  const pinNow = (newestPin(notes) || {}).commit;
+  const red = all.length && pinNow ? redNotes(notes, pinNow) : new Map();
+  const leftOut = all.filter((g) => red.has(g.n)).map((g) => ({ ...g, red: red.get(g.n) }));
+  const open = all.filter((g) => !red.has(g.n));
   const unmatched = open.length ? fromReports.filter((r) => !open.some((g) => g.text === oneLine(r.text))) : [];
   for (const g of open) {
     const r = fromReports.find((x) => oneLine(x.text) === g.text);
@@ -666,14 +857,14 @@ export function writeBrief({ notes, reports, repo, transcript }) {
   // 2026-11-19: with the session log of these notes the brief always uses NOTE numbers. When every note of the
   // reports is a note of that session and none is open, nothing is left to check (they came back as K notes before).
   // A log that does not hold these notes is not their log: the K numbering stands, as with no log.
-  const closed = found && !open.length && sessionHolds(found, scan, fromReports) ? fromReports : [];
-  const list = open.length ? open : closed.length ? [] : fromReports;
+  const closed = found && !all.length && sessionHolds(found, scan, fromReports) ? fromReports : [];
+  const list = open.length ? open : closed.length || leftOut.length ? [] : fromReports;
   const numbering = open.length ? found : '';
   const removed = [REPORT, LIST, ...(list.length ? [] : [BRIEF])].filter((name) => keepOld(notes, name));
   // Review (2026-11-30): the last brief (replaced below) and its file fingerprint go aside with them, silently.
   if (list.length) keepOld(notes, BRIEF);
   keepOld(notes, FILES);
-  if (!list.length) return { brief: '', notes: list, removed, transcript: '', unmatched: closed, skipped, bound: true };
+  if (!list.length) return { brief: '', notes: list, removed, transcript: '', unmatched: closed, skipped, bound: true, leftOut };
   const brief = path.join(notes, BRIEF);
   const code = repo === undefined ? { top: '', code: '' } : codeState(repo);
   // 2026-11-18: every --brief run has its own generation, and a bound one saves the fingerprint of the repository's files.
@@ -681,11 +872,12 @@ export function writeBrief({ notes, reports, repo, transcript }) {
   const generation = state.issued + 1;
   const at = Date.now();   // 2026-11-18 (repair 3): a file git does not list is shown unchanged by its modified time against this
   const files = code.code ? fileFingerprint(code.top) : null;
+  const kept = files ? briefBlobs(code.top) : null;
   const text = buildBrief({ repo, notes: list, transcript: numbering, code, generation });
   writeGenerations(notes, { issued: generation, recorded: state.recorded });
   fs.writeFileSync(brief, text);
-  if (files) fs.writeFileSync(path.join(notes, FILES), JSON.stringify({ brief: briefIds(text).written, generation, root: code.top, at, files }));
-  return { brief, notes: list, removed, transcript: numbering, unmatched, skipped, bound: !!code.code, generation };
+  if (files) fs.writeFileSync(path.join(notes, FILES), JSON.stringify({ brief: briefIds(text).written, generation, root: code.top, at, files, ...(kept || {}) }));
+  return { brief, notes: list, removed, transcript: numbering, unmatched, skipped, bound: !!code.code, generation, leftOut };
 }
 
 // The kind of a brief line, without the asks mark: { kind, asks? }.
@@ -843,7 +1035,12 @@ export function recordCheck({ report, notes, now = new Date() }) {
       if (r.verdict !== 'REFUTED') return r;
       let changed = !saved || !top;   // no fingerprint of that brief, or no repository now: nothing shows the files unchanged
       const since = side && Number.isFinite(side.at) ? side.at : undefined;
-      if (!changed) changed = citedState(top, saved, [r.text, r.evidence], since).changed.length > 0;
+      if (!changed) {
+        const state = citedState(top, saved, [r.text, r.evidence], since);
+        // 2026-12-07 (task 1): a change that touches no line the note or the evidence names leaves the answer standing.
+        const cut = [r.text, r.evidence].some((t) => String(t || '').length >= CUT_CHARS);
+        changed = state.changed.length > 0 && (cut || !untouched(top, side, state.changedCites));
+      }
       if (!changed) {
         // The note's own text may name a line that is gone (a typo, an old line): only the answer's citations must all be shown.
         const { found, unresolved } = citedState(top, saved, [r.evidence], since);
@@ -897,10 +1094,24 @@ function parse(argv) {
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
     if (k === '--brief') { o.brief = true; continue; }
-    if (!['--notes', '--reports', '--repo', '--record', '--transcript'].includes(k) || argv[i + 1] === undefined) throw usage('Unknown or empty option: ' + k);
+    if (k === '--local') { o.local = true; continue; }
+    if (!['--notes', '--reports', '--repo', '--record', '--transcript', '--red', '--side', '--test'].includes(k) || argv[i + 1] === undefined) throw usage('Unknown or empty option: ' + k);
+    if (k === '--test') { (o.tests = o.tests || []).push(argv[++i]); continue; }
     o[k.slice(2)] = argv[++i];
   }
-  if ([o.brief, o.record].filter(Boolean).length !== 1) throw usage('give one of --brief or --record <report>');
+  if ([o.brief, o.record, o.red !== undefined].filter(Boolean).length !== 1) throw usage('give one of --brief, --record <report> or --red N<n>');
+  if (o.red !== undefined) {
+    if (!o.notes) throw usage('--red needs --notes <dir>, the task\'s notes folder');
+    if (o.reports !== undefined || o.repo !== undefined || o.transcript !== undefined) throw usage('--reports, --repo and --transcript go with --brief; --red takes the repository from task.json');
+    const mark = o.red.trim();
+    if (!/^(?:NOTE\s*|N)?\d{1,4}$/i.test(mark)) throw usage(`--red takes one of the guards' note numbers, as N8, not '${mark}'`);
+    o.numbers = [Number(mark.replace(/\D+/g, ''))];
+    const tests = (o.tests || []).map((t) => t.trim()).filter((t) => t && !/^<.*>$/.test(t));
+    if (!tests.length) throw usage('--red needs --test "<the title of the note\'s test>" (part of the title the test runner prints)');
+    o.tests = tests;
+    return o;
+  }
+  if (o.side !== undefined || o.local || o.tests) throw usage('--side, --test and --local go with --red');
   if (!o.notes) throw usage((o.brief ? '--brief' : '--record') + ' needs --notes <dir>');
   if (o.brief && !o.reports) throw usage('--brief needs --reports <file1,file2,...>');
   if (o.record && (o.reports !== undefined || o.repo !== undefined)) throw usage('--reports and --repo go with --brief');
@@ -912,7 +1123,8 @@ function parse(argv) {
 }
 
 const USAGE = 'Usage: node note-check.mjs --brief --notes <dir> --reports <file1,file2,...> [--repo <path>] [--transcript <file.jsonl>]\n' +
-  '       node note-check.mjs --record <report file> --notes <dir>\n';
+  '       node note-check.mjs --record <report file> --notes <dir>\n' +
+  '       node note-check.mjs --red N<n> --test "<the title of its test>" --notes <dir> [--side <name>] [--local]\n';
 
 // What the author may write for a refuted note that has a guard number. The guards never close a Blocker so.
 // Printed only when the guards' own reader takes the checker's line as a refutation of this note (2026-11-17: nine
@@ -925,16 +1137,21 @@ const authorLine = (r, answer) => {
     : `NOTE ${r.n}: the guards cannot read the checker's line as a refutation: ask the checker to restate it as a plain line \`REFUTED ${r.n} — <file:line that makes the claim false>\` (no code block, no marks inside the line) and record again.\n`;
 };
 
-function main() {
+async function main() {
   try {
     const o = parse(process.argv.slice(2));
     const notes = path.resolve(o.notes);
+    if (o.red !== undefined) { process.exitCode = await redRun({ notes, numbers: o.numbers, tests: o.tests, side: o.side, local: !!o.local }); return; }
+    // 2026-12-07 (task 1): the notes a red run confirmed, named once; they are not in the brief.
+    const leftOutLines = (b) => (b.leftOut || []).map((g) => `LEFT OUT: NOTE ${g.n} — its test failed on the reviewed code (${slash(g.red.log || RED)}): confirmed; close it with its fixed line\n`).join('');
+    // 2026-12-07 (task 3): the exact red run of a note fixed before or while the check runs.
+    const redLine = () => `RED RUN for a note you fix now (${RED_HINT}): ${redCommand(notes, '<n>')}\n`;
     if (o.brief) {
       const reports = o.reports.split(',').map((s) => s.trim()).filter(Boolean).map((p) => path.resolve(p));
       if (!reports.length) throw usage('--reports names no file');
       const b = writeBrief({ notes, reports, repo: o.repo === undefined ? undefined : path.resolve(o.repo), transcript: o.transcript === undefined ? undefined : path.resolve(o.transcript) });
       const removed = b.removed.length ? `MOVED ASIDE: ${b.removed.join(', ')} into ${slash(path.join(notes, LAST_DIR))} (the last check's files, kept to read: a new --brief starts a new check)\n` : '';
-      if (!b.notes.length) { process.stdout.write('NOTE CHECK: no note to check\n' + b.unmatched.map((u) => `NOT AN OPEN NOTE OF THE SESSION (already closed there): ${u.kind} · ${oneLine(u.text)}\n`).join('') + removed); return; }
+      if (!b.notes.length) { process.stdout.write('NOTE CHECK: no note to check\n' + leftOutLines(b) + b.unmatched.map((u) => `NOT AN OPEN NOTE OF THE SESSION (already closed there): ${u.kind} · ${oneLine(u.text)}\n`).join('') + removed); return; }
       const report = quote(slash(path.join(notes, REPORT)));
       process.stdout.write(`NOTE CHECK BRIEF: ${slash(b.brief)} · ${b.notes.length} note(s)${b.transcript ? ` · the guards' NOTE numbers, from ${slash(b.transcript)}` : ''}\n` +
         launchLine(b.brief, b.notes.every((k) => k.guard)) + '\n' +
@@ -942,6 +1159,7 @@ function main() {
         `THEN: save the agent's final message as ${report}, then run: node ${quote(slash(path.join(here, 'note-check.mjs')))} --record ${report} --notes ${quote(slash(notes))}\n` +
         (b.skipped ? `NUMBERING: no session in ${slash(path.dirname(b.skipped))} holds these notes, so K numbers are used (pass --transcript <file.jsonl> for the guards' NOTE numbers)\n` : '') +
         b.unmatched.map((u) => `NOT AN OPEN NOTE OF THE SESSION (left out of the brief): ${u.kind} · ${oneLine(u.text)}\n`).join('') +
+        leftOutLines(b) + (b.notes.every((k) => k.guard) ? redLine() : '') +
         removed);
     } else {
       const { out, rows, answer, unbound, changedNotes, unshown } = recordCheck({ report: path.resolve(o.record), notes });
@@ -966,6 +1184,8 @@ function main() {
         (unshown.length ? `NOT SHOWN UNCHANGED: ${unshown.join(', ')} — nothing shows the code it cites unchanged since the brief (see the label in the list): its REFUTED does not stand; no author line\n` : '') +
         (changedNotes.length ? `CHANGED SINCE THE BRIEF: ${changedNotes.join(', ')} — the code it cites changed: check again (its REFUTED does not stand; no author line)\n` : '') +
         (refuted.some((r) => !isQuestion(r)) ? refutedRule(rows) + '\n' : '') +
+        // 2026-12-07 (task 3): each confirmed note's red run, the exact command; never a hand-made probe.
+        rows.filter((r) => r.guard && r.verdict === 'CONFIRMED' && !isQuestion(r)).map((r) => `RED RUN — NOTE ${r.n} (${RED_HINT}): ${redCommand(notes, r.n)}\n`).join('') +
         (rows.length && rows.every((r) => r.guard) ? GUARD_RULE : K_RULE) + '\n' +
         `WRITTEN: ${slash(out)}\n`);
     }
@@ -976,4 +1196,4 @@ function main() {
   }
 }
 
-if (isMain(import.meta.url)) main();
+if (isMain(import.meta.url)) await main();

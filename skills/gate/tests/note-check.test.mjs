@@ -387,7 +387,8 @@ test('--record is refused when the report has no verdict for a note of the brief
   refused(early, /^no note-check-brief\.md in .*: run --brief first and launch the line it prints$/);
   assert.equal(fs.existsSync(g.list), false, 'nothing written');
 
-  const one = /^give one of --brief or --record <report>$/, withBrief = /^--reports and --repo go with --brief$/;
+  // 2026-12-07: a third mode, --red (speed part 2 task 1).
+  const one = /^give one of --brief, --record <report> or --red N<n>$/, withBrief = /^--reports and --repo go with --brief$/;
   refused(run([]), one);
   refused(run(['--brief', '--record', f.report, '--notes', f.notes, '--reports', f.fresh]), one);
   refused(run(['--record', f.report]), /^--record needs --notes <dir>$/);
