@@ -289,5 +289,6 @@ test('problem 13: pr-body writes the PR text file ready reads; a file with a blo
 test('problem 13: the end step prints pr-body before ready, which reads the file it writes', () => {
   const end = steps.STEPS.find((s) => s.lines && /pr-body --repo/.test(s.lines(ctx(), facts()).map((l) => l.text).join('\n')));
   const text = end.lines(ctx(), facts()).map((l) => l.text).join('\n');
-  assert.ok(text.indexOf('sanad.mjs pr-body') < text.indexOf('sanad.mjs ready'), text);
+  // 2026-12-07 (speed part 3): ready is read by the gate's one command, notes.mjs verdict --gate.
+  assert.ok(text.indexOf('sanad.mjs pr-body') > -1 && text.indexOf('sanad.mjs pr-body') < text.indexOf('notes.mjs verdict --gate'), text);
 });
