@@ -152,6 +152,9 @@ function segmentIsVerify(seg) {
   // (2026-11-11, TUW-242: a proved tree left the stop asking for tests on every turn of a paused task). Its
   // other modes (warm, drop copies, restore, show the remote command, check the break plan: 2026-11-19) and a
   // run without --then-green test no fixed tree.
+  // A note's red run (note-check.mjs --red, 2026-12-07) runs red-proof with --then-green: the same test run.
+  // Only the whole call (a note and its test named); a call without --test is refused before any test runs.
+  if (/^node(?:\.exe)?\s+\S*note-check\.mjs"?\s(?:.*\s)?--red\s/i.test(command)) return /(?:^|\s)--test\s/.test(command);
   if (/^node(?:\.exe)?\s+\S*red-proof\.mjs(?:\s|$)/i.test(command)) {
     const own = command.split(/\s--\s/)[0];
     return /(?:^|\s)--then-green(?:\s|$)/.test(own) && !/(?:^|\s)--(?:warm|drop-copies|restore|show-remote|check-plan)(?:\s|$)/.test(own);
@@ -2072,17 +2075,23 @@ function noteAnswersOnly(r, text) {
 // accepted note answer (as noteAnswersOnly), a verdict line (`REVIEW:` or `GATE:` with PASS or FAIL), a CHECK RETIRED
 // line with its JSON, or one plain sentence right before a verdict line (the sentence the owner reads before it). A
 // question, a code block, a push command or any other line makes it no such text. Gives null, or the kinds found:
-// { notes, verdicts: [{ word: 'REVIEW' | 'GATE', pass }], retired }.
+// { notes, verdicts: [{ word: 'REVIEW' | 'GATE', pass }], retired, ask, onlyAsk }.
 const VERDICT_ALONE = /^(REVIEW|GATE):[ \t]*(PASS|FAIL)\b[^\n]*$/;
 const RETIRED_ALONE = /^CHECK RETIRED:[ \t]*(\{.*\})[ \t]*$/;
 // Review round 1 (2026-11-29): a line with a question mark, or a line that asks the owner to decide, makes it no such
-// text (the builder waits for the owner); a note answer's own line is exempt, since it may quote the owner's words. Nor
-// is any text while an open note is the owner's to close (a Question, or a note that asks the owner).
+// text (the builder waits for the owner); a note answer's own line is exempt, since it may quote the owner's words.
+// 2026-12-07 (owner, speed part 2 task 2; test 9 problem 9): an open note that is the owner's to close (a Question, or a
+// note that asks the owner) no longer makes it no such text: the owner was asked nothing, and such a note goes to the
+// end list. The kinds then hold ask: true, and the way on ends with the end list.
+// A question mark that ends a question: before a space, the end, or a closing mark. Not the ? of a URL or a query
+// ("/search?q=demo"), review round 1.
+const ASKS_MARK = /\?(?=$|[\s"'`)\]*_.,;:!?])/;
 function linesAloneOnly(r, text) {
   const rows = String(text || '').replace(/\r/g, '').split('\n').filter((l) => l.trim());
-  if (!rows.length || rows.some((l) => !OUTCOME_ONE.test(l) && (l.includes('?') || ASKS_USER.test(l)))) return null;
-  if (openNotesAfter(r, text).some((n) => n.kind === 'Question' || n.asks)) return null;
-  const kinds = { notes: false, verdicts: [], retired: false };
+  if (!rows.length || rows.some((l) => !OUTCOME_ONE.test(l) && (ASKS_MARK.test(l) || ASKS_USER.test(l)))) return null;
+  const open = openNotesAfter(r, text), mine = (n) => n.kind === 'Question' || n.asks;
+  // onlyAsk (review round 1): every open note is the owner's, so a FAIL has no cause the builder can fix.
+  const kinds = { notes: false, verdicts: [], retired: false, ask: open.some(mine), onlyAsk: open.length > 0 && open.every(mine) };
   const named = [];
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
@@ -2136,7 +2145,8 @@ function applyOutcome(notes, seqs, words, n, kind, rest, ctx) {
     // 2026-11-18: the check holds only for the code it looked at: a code or test edit after its launch cancels it.
     // Any content change counts (a git move, git apply, a locale file), not only a code or test edit (audit 3 repair).
     // 2026-11-18 (scoped staleness): only a change of a file the note or the evidence names, or one with no known path.
-    if ((c.changes || []).some((e) => { const ch = typeof e === 'number' ? { seq: e, path: '' } : e; return ch.seq > hit.launch && ch.seq < c.seq && changeCancels(ch, note, hit.evidence); })) { note.problem = REFUTE_STALE; return; }
+    // 2026-12-07 (task 1): and of such a file, only a change that touches a line the note or the evidence names (changesCancel).
+    if (changesCancel(c.changes || [], hit.launch, c.seq, note, hit.evidence)) { note.problem = REFUTE_STALE; return; }
     note.outcome = 'refuted'; note.evidence = hit.evidence; delete note.problem;
     return;
   }
@@ -2680,11 +2690,105 @@ function changeCancels(change, note, evidence) {
   if (!path) return true;   // no known path: any file may have changed
   return citedFiles(note && note.text, evidence).some((n) => pathMatches(path, n));
 }
-function creditContent(st, seq, path = '') {
-  st.changeSeqs.push({ seq, path: String(path || '') });
+// 2026-12-07 (owner, speed part 2 task 1; test 9 problem 6): "a fix made while the note check runs does not void its answer
+// for a note the fix did not touch". A file the note or the evidence cites WITH line numbers is touched only when a changed
+// line lies within LINE_MARGIN lines of a cited line. The lines are those of the code the checker read: each change after
+// the launch moves them by the lines it added or removed above them. Only an Edit or Write whose result carries its line
+// changes (the host's structuredPatch) is read by line; a shell write, a git move, a helper's edit, a new file or a file
+// cited with no line still cancels by its path alone, as before. note-check.mjs --record keeps the same rule.
+const LINE_MARGIN = 3;
+// The lines a citation names, read right after the file name ends at `end`: ":12", ":12-20", and the bare ":30" or ":66-69"
+// that follow it (", :66-69", " and :70"). null: no line, the whole file counts.
+function citedRangesAt(text, end) {
+  let rest = String(text).slice(end);
+  const lead = /^[`*_"']*/.exec(rest);
+  rest = rest.slice(lead ? lead[0].length : 0);
+  const one = /^:(\d+)(?:[ \t]*[-–][ \t]*(\d+))?/;
+  const next = /^[`*_"']*[ \t]*(?:,|;|and|&)?[ \t]*(?:at[ \t]+)?:(\d+)(?:[ \t]*[-–][ \t]*(\d+))?/;
+  const ranges = [];
+  let m = one.exec(rest);
+  while (m) {
+    const a = Number(m[1]), b = m[2] ? Number(m[2]) : a;
+    ranges.push([Math.min(a, b), Math.max(a, b)]);
+    rest = rest.slice(m[0].length);
+    m = next.exec(rest);
+  }
+  return ranges.length ? ranges : null;
+}
+// Each citation of the texts: { keys (the spellings citedFiles reads), ranges | null }.
+// A bare ":66-69" further on ("setProfilePicture at :66-69") is a line of the last file named before it.
+const BARE_LINES = /(?:^|[\s(,;])(?:at[ \t]+)?:(\d+)(?:[ \t]*[-–][ \t]*(\d+))?(?![\w:])/g;
+function citedPlaces(...texts) {
+  const out = [];
+  for (const t of texts) {
+    const text = String(t || '');
+    const here = [];
+    for (const m of text.matchAll(CITED_FILE)) {
+      const keys = new Set();
+      const add = (x) => { const k = pathKey(x).replace(/\.+$/, ''); if (k && /\.[a-z]\w{0,9}$/.test(k)) keys.add(k); };
+      add(m[0]); for (const w of m[0].split(/\s+/)) add(w);
+      if (keys.size) here.push({ keys: [...keys], ranges: citedRangesAt(text, m.index + m[0].length), end: m.index + m[0].length });
+    }
+    for (const b of text.matchAll(BARE_LINES)) {
+      const owner = here.filter((c) => c.end <= b.index + 1).pop();
+      if (!owner || !owner.ranges) continue;   // no file before it, or a file cited with no line: the whole file counts already
+      const a = Number(b[1]), z = b[2] ? Number(b[2]) : a;
+      if (!owner.ranges.some(([lo, hi]) => lo === Math.min(a, z) && hi === Math.max(a, z))) owner.ranges.push([Math.min(a, z), Math.max(a, z)]);
+    }
+    out.push(...here.map(({ keys, ranges }) => ({ keys, ranges })));
+  }
+  return out;
+}
+// A run [from, to, delta] (lines of the file before the change; to = from - 1: lines added before line from) touches a range.
+const runTouches = (run, range) => run[0] <= range[1] + LINE_MARGIN && Math.max(run[1], run[0] - 1) >= range[0] - LINE_MARGIN;
+// How far a line moves: the lines added or removed by the runs wholly above it.
+const shiftAt = (runs, line) => runs.reduce((sum, run) => (Math.max(run[1], run[0] - 1) < line && run[0] <= line ? sum + run[2] : sum), 0);
+// The runs of an Edit or Write result: from its structuredPatch hunks (' ' kept, '-' removed, '+' added). null: not read.
+const MAX_RUNS = 200;
+function patchRuns(toolUseResult) {
+  const patch = toolUseResult && Array.isArray(toolUseResult.structuredPatch) ? toolUseResult.structuredPatch : null;
+  if (!patch || !patch.length || toolUseResult.type === 'create') return null;
+  const runs = [];
+  for (const h of patch) {
+    if (!h || !Number.isInteger(h.oldStart) || !Array.isArray(h.lines)) return null;
+    let old = h.oldStart, run = null;
+    const close = () => { if (run) { runs.push([run.from, run.to, run.added - run.removed]); run = null; } };
+    for (const l of h.lines) {
+      const c = String(l)[0];
+      if (c === '-') { if (!run) run = { from: old, to: old - 1, added: 0, removed: 0 }; run.to = old; run.removed++; old++; }
+      else if (c === '+') { if (!run) run = { from: old, to: old - 1, added: 0, removed: 0 }; run.added++; }
+      else if (c === '\\') continue;
+      else { close(); old++; }
+    }
+    close();
+    if (runs.length > MAX_RUNS) return null;
+  }
+  return runs;
+}
+// Whether the changes after `launch` and before `upto` cancel a refutation of the note with this evidence.
+// Review round 1: a note or evidence near NOTE_CHARS may have been cut; a citation past the cut is not seen, so no line counts.
+function changesCancel(changes, launch, upto, note, evidence) {
+  const cut = [note && note.text, evidence].some((t) => String(t || '').length >= NOTE_CHARS - 10);
+  const places = citedPlaces(note && note.text, evidence).map((c) => ({ keys: c.keys, ranges: !cut && c.ranges ? c.ranges.map((r) => r.slice()) : null }));
+  const after = changes.map((e) => (typeof e === 'number' ? { seq: e, path: '' } : e)).filter((ch) => ch && ch.seq > launch && ch.seq < upto).sort((a, b) => a.seq - b.seq);
+  for (const ch of after) {
+    if (!ch.path) return true;   // no known path: any file may have changed
+    for (const c of places) {
+      if (!c.keys.some((k) => pathMatches(ch.path, k))) continue;
+      if (!c.ranges || !Array.isArray(ch.runs)) return true;
+      if (ch.runs.some((run) => c.ranges.some((range) => runTouches(run, range)))) return true;
+      // Review round 1: the checker may have read the file before or after this change, so its line numbers may be of
+      // either: a range widens by the lines added or removed above it, both ways.
+      c.ranges = c.ranges.map(([lo, hi]) => [lo - Math.abs(shiftAt(ch.runs, lo)), hi + Math.abs(shiftAt(ch.runs, hi))]);
+    }
+  }
+  return false;
+}
+function creditContent(st, seq, path = '', runs = null) {
+  st.changeSeqs.push({ seq, path: String(path || ''), ...(Array.isArray(runs) ? { runs } : {}) });
   for (const r of st.refutable) {
     const note = st.res.reviewNotes[r.n - 1];
-    if (note && note.outcome === 'refuted' && r.launch < seq && changeCancels({ path }, note, r.evidence)) { note.outcome = null; delete note.evidence; note.problem = REFUTE_STALE; }
+    if (note && note.outcome === 'refuted' && r.launch < seq && changesCancel(st.changeSeqs, r.launch, Infinity, note, r.evidence)) { note.outcome = null; delete note.evidence; note.problem = REFUTE_STALE; }
   }
 }
 
@@ -2751,7 +2855,11 @@ function settle(st, rec, blk, entry) {
   if (rec.editSeq !== -1 && !(isErr && rec.verifySeq === -1)) creditEdit(st, rec);
   if ((rec.contentChangeSeq ?? -1) !== -1 && !(isErr && rec.verifySeq === -1)) {
     // Each change with its own seq and path (2026-11-18, scoped staleness); a record without the list is one unknown path.
-    if (Array.isArray(rec.contentChanges) && rec.contentChanges.length) for (const c of rec.contentChanges) creditContent(st, c.seq, c.path);
+    // 2026-12-07 (task 1): an Edit or Write of one file keeps the lines it changed (patchRuns), so a refutation that cites
+    // other lines of that file stands (changesCancel).
+    const done = entry && entry.toolUseResult;
+    const runs = done && typeof done.filePath === 'string' && Array.isArray(rec.contentChanges) && rec.contentChanges.length === 1 && pathKey(done.filePath) === pathKey(rec.contentChanges[0].path) ? patchRuns(done) : null;
+    if (Array.isArray(rec.contentChanges) && rec.contentChanges.length) for (const c of rec.contentChanges) creditContent(st, c.seq, c.path, runs);
     else creditContent(st, rec.contentChangeSeq, '');
   }
   if (rec.verifySeq !== -1) {
