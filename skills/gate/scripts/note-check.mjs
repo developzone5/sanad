@@ -120,10 +120,10 @@ export const PROMPT_START = 'Seat: Note check, before any fix.';
 // brief always uses the guards' NOTE numbers (see writeBrief).
 export const PROMPT_START_K = 'Check each K note, before any fix.';
 // 2026-11-19: the old text said "ask the user about them together". With the guards' numbers that is stale since the
-// note check may refute (2026-11-17): a refuted note is closed by its own refuted line, and only a Blocker or a
-// Question goes to the user. With K numbers the guards do not take the check as a refutation, so the user is still
+// note check may refute (2026-11-17): a refuted note is closed by its own refuted line, and only a Question goes to
+// the user (a refuted Blocker too until 2026-12-07). With K numbers the guards do not take the check as a refutation, so the user is still
 // asked: now, when the answer arrives, not later with other questions.
-export const REFUTED_RULE = "Refuted notes are not fixed: a note the note check refuted is closed by its own line `NOTE <n>: refuted — <this evidence>` (never a Blocker or a Question: the user's words close those, rule 5). The ship brief lists every refuted note.";
+export const REFUTED_RULE = "Refuted notes are not fixed: a note the note check refuted is closed by its own line `NOTE <n>: refuted — <this evidence>`, a Blocker too (never a Question or a note that asks the user: the user's words close those, rule 5). The ship brief lists every refuted note.";
 export const REFUTED_RULE_K = 'Refuted notes are not fixed now: ask the user now, with this evidence and a recommended answer; their words close each one (rule 5).';
 const refutedRule = (rows) => (rows.length && rows.every((r) => r.guard) ? REFUTED_RULE : REFUTED_RULE_K);
 // The hooks number notes their own way (see collectNotes): an author who writes "NOTE 2: …" for K2 names another note.
@@ -659,6 +659,38 @@ function otherRuns(notes, n, pin) {
   const data = readJson(path.join(notes, RED));
   return (data && Array.isArray(data.runs) ? data.runs : []).filter((x) => !(x && x.pin === pin && Array.isArray(x.notes) && x.notes.includes(n)));
 }
+// 2026-12-07 (test 10 problem 4): the proof tool prints a failing test as `  <mark>  <name> — <reason>`, and a name may
+// hold " — " itself (em dash, quotes, brackets, Arabic: any character). The name is read whole: everything before the
+// last " — " of the line. A reason holding " — " leaves part of it in the name: a longer name still holds the title.
+const testName = (rest) => { const at = rest.lastIndexOf(' — '); return (at < 0 ? rest : rest.slice(0, at)).trim(); };
+// Review of task 4: a requested title matches a failure line only at title boundaries: it starts the line's text or
+// follows " > ", and it ends the text or is followed by " — ". A word inside another test's reason (`expected Save — to
+// equal Save!`) is no match; a title with " — " inside still is. The name shown is the text up to the title's end.
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+export const titleIn = (rest, title) => {
+  const m = new RegExp(`(?:^| > )${escapeRe(String(title).trim())}(?= — |$)`).exec(rest);
+  return m ? rest.slice(0, m.index + m[0].length).trim() : null;
+};
+const FAIL_MARKS = '(?:✓ assert|✗ setup|✗ env|\\? missing|\\? other)';
+const markedLines = (out, mark) => [...String(out).matchAll(new RegExp(`^\\s+${mark}\\s+(.+?)\\r?$`, 'gm'))].map((m) => m[1]);
+// The failure lines of tests failing by an assertion on the reviewed code (the only failures that prove a note).
+export const assertNames = (out) => markedLines(out, '✓ assert');
+// Every failure line the proof tool prints there, by an assertion or not (setup, env, missing, other).
+export const failureNames = (out) => markedLines(out, FAIL_MARKS);
+// Review of task 4: the proof tool prints at most a fixed number of the old code's failing tests (showWhy) and gives
+// their total on its RED ✓ line ("A of W failing test(s)"). { total, shown } when that list is cut short, else null.
+export function cutFailures(out) {
+  const lines = String(out).split(/\r?\n/);
+  const at = lines.findIndex((l) => /^RED-PROOF: RED ✓ — .*\(exit [^;]*; \d+ of \d+ failing test\(s\)/.test(l));
+  if (at < 0) return null;
+  const total = Number(/; \d+ of (\d+) failing test\(s\)/.exec(lines[at])[1]);
+  const marked = new RegExp(`^\\s+${FAIL_MARKS}\\s`);
+  let shown = 0;
+  for (let i = at - 1; i >= 0 && marked.test(lines[i]); i--) shown++;
+  return total > shown ? { total, shown } : null;
+}
+// The refusal when the note's test passes on the reviewed code: its first line is the one thing to do.
+export const notRedAction = (n) => `NOTE ${n}: NOT RED — its test passes on the reviewed code; make the test fail there: assert the exact result the fix changes (or fold the case into a test that fails on the reviewed code), then run --red again.`;
 export async function redRun({ notes, numbers, tests: named = [], side: sideName, local = false, say = (t) => process.stdout.write(t) }) {
   if (numbers.length !== 1) throw usage('--red takes one note per run, as --red N8: each note is proved by its own test');
   if (!named.length) throw usage('--red needs --test "<the title of the note\'s test>": only that test failing on the reviewed code proves the note');
@@ -684,7 +716,7 @@ export async function redRun({ notes, numbers, tests: named = [], side: sideName
   const n = numbers[0];
   const log = path.join(notes, `note-red-N${n}.log`);
   const file = path.join(notes, RED);
-  let why = 'no test failed on the reviewed code';
+  let why = 'no test failed on the reviewed code', passed = false;
   for (const side of tried) {
     const args = [path.join(here, 'red-proof.mjs'), '--repo', top, '--old', pin.commit, '--files', files.join(','), '--then-green', '--log', log,
       ...(side.cwd ? ['--cwd', side.cwd] : []), ...(local ? ['--local'] : []), '--', ...side.testCommand];
@@ -693,17 +725,23 @@ export async function redRun({ notes, numbers, tests: named = [], side: sideName
     const out = String(r.stdout || '') + String(r.stderr || '');
     say(out.split(/\r?\n/).filter((l) => /^(?:RED-PROOF|\s+GREEN|\s+✓ assert|\s+✗)/.test(l)).join('\n') + '\n');
     const red = /^RED-PROOF: RED ✓/m.test(out), green = /^\s*GREEN ✓/m.test(out);
-    const failed = [...out.matchAll(/^\s+✓ assert\s+(.+?) — /gm)].map((m) => m[1].trim());
-    const own = failed.filter((t) => named.some((w) => t.includes(w)));
+    const failed = assertNames(out).map(testName);
+    const own = [...new Set(assertNames(out).map((t) => named.map((w) => titleIn(t, w)).find(Boolean)).filter(Boolean))];
+    const cut = cutFailures(out);
     if (r.status === 0 && red && green && own.length) {
       fs.writeFileSync(file, JSON.stringify({ version: 1, runs: [...otherRuns(notes, n, pin.commit), { notes: [n], pin: pin.commit, files, tests: own, log: slash(log), at: new Date().toISOString() }] }, null, 2) + '\n');
       say(`CONFIRMED BY A TEST: NOTE ${n} — its test (${own.join('; ')}) failed on the reviewed code and the tests pass now; --brief leaves it out of the note check. Close it with its fixed line.\n`);
       return 0;
     }
-    why = !red || !failed.length ? 'no test failed on the reviewed code' : !own.length ? `no test named ${named.map((w) => JSON.stringify(w)).join(' or ')} failed on the reviewed code (failed: ${failed.join('; ')})` : 'the tests do not pass on the code now';
+    why = !red || !failed.length ? 'no test failed on the reviewed code' : !own.length ? `no test named ${named.map((w) => JSON.stringify(w)).join(' or ')} failed on the reviewed code (failed: ${failed.join('; ')}${cut ? `; the proof names only ${cut.shown} of ${cut.total} failing tests` : ''})` : 'the tests do not pass on the code now';
+    // 2026-12-07 (test 10 problem 7): the named test ran and passed on the reviewed code (the proof says the tests pass
+    // there, or other tests failed and the named one is on no failure line): the refusal opens with the one thing to do.
+    // Review of task 4: a cut failure list (more failing tests than lines shown) never says the test passed.
+    passed = !own.length && (/^RED-PROOF: NOT RED ✗ — the tests pass on /m.test(out) || (red && !cut && !failureNames(out).some((t) => named.some((w) => titleIn(t, w)))));
   }
   // A run that is not red undoes an earlier red run of this note on this pin (review round 1: a changed fix).
   if (fs.existsSync(file)) fs.writeFileSync(file, JSON.stringify({ version: 1, runs: otherRuns(notes, n, pin.commit) }, null, 2) + '\n');
+  if (passed) say(notRedAction(n) + '\n');
   say(`NOT RED: NOTE ${n} — ${why} (log: ${slash(log)}); the note stays in the note check\n`);
   return 1;
 }
@@ -972,7 +1010,7 @@ export function renderCheck({ brief, report, recorded, rows }) {
     `Recorded: ${recorded}`, '',
     'No note is closed here (rule 5). CONFIRMED: fix it with a test. UNSURE: not proven either way; check the missing fact first (a reproducer, or the file the checker could not read), fix it only when the fact holds, and a product choice goes to the user.',
     rows.length && rows.every((r) => r.guard)
-      ? 'REFUTED: build no fix; the note is closed by its own refuted line with this evidence (never a Blocker or a Question: the user decides those).'
+      ? 'REFUTED: build no fix; the note is closed by its own refuted line with this evidence, a Blocker too (never a Question: the user decides those).'
       : 'REFUTED: build no fix now; ask the user with this evidence and a recommended answer, and their words close it.',
     ...(rows.some(isQuestion) ? [QUESTION_LIST_RULE] : []),
     rows.length && rows.every((r) => r.guard) ? GUARD_RULE : K_RULE, '',
@@ -1126,12 +1164,11 @@ const USAGE = 'Usage: node note-check.mjs --brief --notes <dir> --reports <file1
   '       node note-check.mjs --record <report file> --notes <dir>\n' +
   '       node note-check.mjs --red N<n> --test "<the title of its test>" --notes <dir> [--side <name>] [--local]\n';
 
-// What the author may write for a refuted note that has a guard number. The guards never close a Blocker so.
-// Printed only when the guards' own reader takes the checker's line as a refutation of this note (2026-11-17: nine
-// answer shapes this script read were not read by the guards, and the printed line was then refused).
+// What the author may write for a refuted note that has a guard number; a Blocker too since 2026-12-07 (owner, test 10
+// problem 10). Printed only when the guards' own reader takes the checker's line as a refutation of this note (2026-11-17:
+// nine answer shapes this script read were not read by the guards, and the printed line was then refused).
 const authorLine = (r, answer) => {
   if (!r.guard || isQuestion(r)) return '';
-  if (/^Blocker$/i.test(r.kind)) return `NOTE ${r.n} is a Blocker: ask the user; the guards do not close a Blocker as refuted.\n`;
   const held = guardEvidence(answer, r.n);
   return held ? `THE AUTHOR MAY NOW WRITE: NOTE ${r.n}: refuted — ${held}\n`
     : `NOTE ${r.n}: the guards cannot read the checker's line as a refutation: ask the checker to restate it as a plain line \`REFUTED ${r.n} — <file:line that makes the claim false>\` (no code block, no marks inside the line) and record again.\n`;

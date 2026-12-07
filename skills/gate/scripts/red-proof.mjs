@@ -87,6 +87,9 @@
 // --old with a fix file that only adds lines, and adds names the tests use (a new message, a new
 // constant): that file stays at the fix for the old-code run, so the old code compiles; the run says so.
 // 2026-11-20: a related file may hide the fix. Keep it only if its diff also just adds lines.
+// 2026-12-07: a file the change added never stays at the fix: the old-code run removes it, as the old tree has
+// no such file. A test file that then fails to load because it imports that file counts each of its tests red on
+// the old code ("imports <file>, which the old tree does not have"). Any other load failure stays SETUP.
 // The tests are read as code: a name only a comment or a string's text holds is not a use (2026-11-15).
 // --warm: at the task's start, the kept copies (below) are brought to the tree and built once.
 // A passing --breaks run records, under its command and folder, the tests its breaks made fail (each by its
@@ -237,12 +240,76 @@ export function noTestRan(r) {
   const output = String(r && r.output || '');
   // Review of light path A (2026-12-01, task 2 hole 5): a test file that failed to load (vitest names it "file [ file ]",
   // a setup failure) ran no test; any other failure read from the output is a test that ran.
-  return !TESTS_RAN.test(output) && !NODE_TESTS_RAN.test(output) && !(r && Array.isArray(r.why) && r.why.some((w) => !fileLoadFailure(w)));
+  // A test that never ran because its file imports an added file (absentImports, kind 'unrun') is no test that ran either.
+  return !TESTS_RAN.test(output) && !NODE_TESTS_RAN.test(output) && !(r && Array.isArray(r.why) && r.why.some((w) => !fileLoadFailure(w) && w.kind !== 'unrun'));
 }
 /** True for a runner's failure of a whole test file before any of its tests ran (vitest: "FAIL  a.test.ts [ a.test.ts ]"). */
 export function fileLoadFailure(w) {
   // Whatever the error (a missing import, or a plain Error thrown while the file loads): the header names the file alone.
   return Boolean(w) && /^(\S+) \[ \1 \]$/.test(String(w.name || '').trim());
+}
+// The local names a test file binds from its imports of `added` (a file the change added): an import or require whose
+// specifier is `spec` (the one the runner printed) or a relative path to that file. A named, default or namespace import
+// and a plain or destructured require each bind theirs. null when no import of the file is written there.
+export function addedImportNames(text, file, added, spec = '') {
+  const slash = (p) => String(p).replace(/\\/g, '/');
+  const bare = (p) => slash(p).replace(/^(?:\.\/)+/, '').replace(/\.[cm]?[jt]sx?$/i, '');
+  const names = (clause) => {
+    const c = String(clause || '').replace(/^\s*type\s+/, '');
+    const out = [];
+    const brace = /\{([^}]*)\}/.exec(c);
+    if (brace) for (const part of brace[1].split(',')) {
+      const m = /^\s*(?:type\s+)?([\w$]+)(?:\s*(?:\bas\b|:)\s*([\w$]+))?\s*$/.exec(part);
+      if (m) out.push(m[2] || m[1]);
+    }
+    const ns = /\*\s*as\s+([\w$]+)/.exec(c);
+    if (ns) out.push(ns[1]);
+    for (const part of c.replace(/\{[^}]*\}/, '').replace(/\*\s*as\s+[\w$]+/, '').split(',')) if (/^\s*[\w$]+\s*$/.test(part)) out.push(part.trim());
+    return out;
+  };
+  const isAdded = (s) => s === spec || (s.startsWith('.') && bare(path.posix.normalize(path.posix.join(path.posix.dirname(slash(file)), slash(s)))) === bare(added));
+  const src = String(text);
+  let found = false;
+  const out = [];
+  for (const m of src.matchAll(/\bimport\s+([^'"`;]+?)\s+from\s*(['"])([^'"]+)\2/g)) if (isAdded(m[3])) { found = true; out.push(...names(m[1])); }
+  for (const m of src.matchAll(/\bimport\s*(['"])([^'"]+)\1/g)) if (isAdded(m[2])) found = true;
+  for (const m of src.matchAll(/(?:\b(?:const|let|var)\s+([\w$]+|\{[^}]*\})\s*=\s*)?\brequire\s*\(\s*(['"])([^'"]+)\2\s*\)/g)) if (isAdded(m[3])) { found = true; out.push(...names(m[1])); }
+  return found ? [...new Set(out)] : null;
+}
+// The old-code run's failing tests, where a test file that failed to load (fileLoadFailure) because it imports a file the
+// change added (`added`: the old tree does not have it) stands for its tests (2026-12-07, bench 10 problem 2: such a file
+// stopped the proof as SETUP). Review (2026-12-07): no test of that file ran, so a test is red on the old code only when
+// its own lines (its span, as red by build counts) use a name the file imports from that file, with the reason "imports
+// <file>, which the old tree does not have". Every other test of the file is kind 'unrun': it never ran on the old code,
+// so it is not proven. A load failure for any other reason, or a file whose tests cannot be read, stays as it is (SETUP).
+// `testFiles` are the repository paths of the test files; `textOf` reads one.
+export function absentImports(why, added, testFiles, textOf) {
+  if (!Array.isArray(why) || !added?.length) return why;
+  const slash = (p) => String(p).replace(/\\/g, '/');
+  const bare = (p) => slash(p).replace(/^(?:\.\/)+/, '').replace(/\.[cm]?[jt]sx?$/i, '');
+  return why.flatMap((w) => {
+    if (!fileLoadFailure(w)) return [w];
+    const printed = /^(\S+) \[ \1 \]$/.exec(String(w.name).trim())[1];
+    const spec = /(?:Failed to resolve import|Cannot find module)\s+["']([^"']+)["']/.exec(String(w.why || ''));
+    const file = (testFiles || []).find((f) => sameFile(printed, f));
+    if (!spec || !file) return [w];
+    const want = slash(spec[1]).startsWith('.') ? path.posix.normalize(path.posix.join(path.posix.dirname(slash(file)), slash(spec[1]))) : slash(spec[1]);
+    // A full path (node's "Cannot find module 'C:/…/x.js'") may carry the folder of the repository before the file.
+    const full = /^(?:[A-Za-z]:)?\//.test(want);
+    const hit = added.find((a) => bare(want) === bare(a) || (full && bare(want).endsWith('/' + bare(a))));
+    if (!hit) return [w];
+    let text;
+    try { text = textOf(file); } catch { return [w]; }
+    const tests = declaredTests(text, file);
+    if (!tests.length) return [w];
+    const names = addedImportNames(text, file, hit, spec[1]) || [];
+    return tests.map((d) => {
+      const name = [file, ...suitesOf(text, file, d.line), ...d.titles].join(' > ');
+      return usesNames(text, file, d, names)
+        ? { name, kind: 'other', why: `imports ${hit}, which the old tree does not have`, runner: 'vitest' }
+        : { name, kind: 'unrun', why: `never ran: its file imports ${hit}, which the old tree does not have, and this test uses no name it imports`, runner: 'vitest' };
+    });
+  });
 }
 // The lines of a setup stop before any test ran (the proof's exit reads them, here or from the test machine).
 export const NO_TEST_SETUP_LINE = 'RED-PROOF: SETUP — no test ran before this stop, so it leaves no proof entry behind';
@@ -1513,14 +1580,14 @@ async function main() {
     const files = [];
     for (const f of oldFiles) {
       let oldText = null, fixedText = '', diff;
-      try { oldText = git('show', `${oldRef}:${f}`).toString('utf8'); } catch { /* a new file: every line is added */ }
+      try { oldText = git('show', `${oldRef}:${f}`).toString('utf8'); } catch { /* a new file: the old tree does not have it */ }
       try { fixedText = textAt(f); } catch { /* a removed file has no code now */ }
-      try {
-        diff = oldText !== null ? git('diff', '--no-color', '-U0', oldRef, '--', f).toString('utf8')
-          : fixedText.split(/\r?\n/).map(l => '+' + l).join('\n');
-      } catch { continue; }
+      // 2026-12-07 (bench 10, problem 2): a file the change added is never kept at the fix, nor as a related file. The
+      // old-code run removes it, as the old tree has no such file, so a test of a new helper fails there as it should.
+      if (oldText === null) { files.push({ file: f, beforeNames: new Set(), fixedNames: codeNames(testCode(fixedText, f)), addOnly: false }); continue; }
+      try { diff = git('diff', '--no-color', '-U0', oldRef, '--', f).toString('utf8'); } catch { continue; }
       if (!diff) continue;
-      const before = testCode(oldText || '', f);
+      const before = testCode(oldText, f);
       const beforeNames = codeNames(before), fixedNames = codeNames(testCode(fixedText, f));
       const added = addedLines(diff);
       files.push({ file: f, beforeNames, fixedNames, addOnly: added.length > 0 });
@@ -1540,6 +1607,9 @@ async function main() {
     }
   }
   const oldRun = oldFiles.filter(f => !keptAtFix.some(k => k.file === f));
+  // The files the change added: the old-code run removes them (here: absent at --old; on the test machine: no old content).
+  const addedFiles = !hasOld ? [] : oldPlan ? oldPlan.filter(o => o.content64 == null).map(o => o.file)
+    : oldRun.filter(f => { try { git('cat-file', '-e', `${oldRef}:${f}`); return false; } catch { return true; } });
   for (const k of keptAtFix) say(`RED-PROOF: ${k.file} stays at the fix for the old-code run: ${k.related ? 'it declares or uses the same new names' : 'it only adds lines, and the tests use its new names'} (${k.names.slice(0, 4).join(', ')}).`);
   // Product files that differ from the old code but are not in --files stay at the fix for the old-code
   // run (2026-11-12, S7: a fix file left out made a mix of old and new read as "fails on the old code").
@@ -2034,12 +2104,17 @@ async function main() {
     const titleOf = (t) => String(t.titles[t.titles.length - 1]);
     if (!fresh.length) { say('  TEST NOT PROVEN ✗ the changed test files this command runs hold no new test, so this one-run proof proves nothing: add the test that fails on the old code'); return null; }
     const skipped = (t) => skippedOnFix(t, greenOutput);
+    // The file the change added that the test's file imports ('' for none), read here, as the test machine sends no reason.
+    const importsAdded = (t) => { try { const text = textAt(t.file); return addedFiles.find((a) => addedImportNames(text, t.file, a)) || ''; } catch { return ''; } };
     let all = true;
     for (const s of newSkipped.filter((x) => scope.has(x.file))) { say(`  TEST NOT PROVEN ✗ ${String(s.titles[s.titles.length - 1] ?? 'a test')}: this change adds it skipped, so it never runs and cannot fail`); all = false; }
     for (const t of fresh) {
       if (skipped(t)) { say(`  TEST NOT PROVEN ✗ ${titleOf(t)}: it is skipped on the fixed tree, so it did not pass there`); all = false; }
       else if (red.includes(t)) say(`  TEST ✓ ${titleOf(t)}: old code RED${byBuild ? ' (by build: it uses a name the old code lacks)' : ''}`);
       else if (byBuild) { say(`  TEST NOT PROVEN ✗ ${titleOf(t)}: the old code did not build, and this test uses no name the old code lacks, so it never ran there: prove it with a break whose mustFail names it (breaks.mjs, then this proof with --breaks)`); all = false; }
+      // Review (2026-12-07): its file imports a file the change added, so the file did not load on the old tree and this
+      // test, which uses no name imported from that file, never ran there (absentImports).
+      else if (importsAdded(t)) { const via = importsAdded(t); say(`  TEST NOT PROVEN ✗ ${titleOf(t)}: it never ran on the old code, because its file imports ${via}, which the old tree does not have: move it to a test file that does not import ${via}, or make it use the new helper`); all = false; }
       else { say(`  TEST NOT PROVEN ✗ ${titleOf(t)}: it did not fail on the old code, so it cannot fail`); all = false; }
     }
     return all ? fresh.map((t) => ({ file: t.file, line: t.line, title: titleOf(t), ran: titleOf(t), by: 'old code' })) : null;
@@ -2162,7 +2237,7 @@ async function main() {
       finish(3);
     }
   }
-  function showWhy(r) { for (const w of r.why.slice(0, 12)) say(`  ${w.kind === 'assert' ? '✓ assert' : w.kind === 'setup' ? '✗ setup ' : w.kind === 'env' ? '✗ env   ' : w.kind === 'missing' ? '? missing' : '? other '}  ${w.name}${w.why ? ' — ' + w.why : ''}`); }
+  function showWhy(r) { for (const w of r.why.slice(0, 12)) say(`  ${w.kind === 'assert' ? '✓ assert' : w.kind === 'setup' ? '✗ setup ' : w.kind === 'env' ? '✗ env   ' : w.kind === 'missing' ? '? missing' : w.kind === 'unrun' ? '- not run' : '? other '}  ${w.name}${w.why ? ' — ' + w.why : ''}`); }
 
   // The DisplayName ↔ method pairs of the C# files that hold a mustFail part (see survivors).
   function namePairs() {
@@ -2681,6 +2756,11 @@ async function main() {
       const buildLines = new Set(errors);
       r.why = failureReasons(r.output.replace(/\x1b\[[0-9;]*m/g, '').split(/\r?\n/).filter(l => !buildLines.has(l)).join('\n'));
     }
+    // A test file that could not load because it imports a file the change added: each of its tests that uses a name it
+    // imports from that file is red on the old code (bench 10, problem 2); the others never ran there (kind 'unrun').
+    // reads[0].why carries the red ones on to the one-run list, the saved facts and the test machine's line.
+    if (!results[0].timedOut && r.code !== 0) r.why = absentImports(r.why, addedFiles, oldTestFiles || [], textAt);
+    const failedOld = r.why.filter((w) => w.kind !== 'unrun').length;
     const buildRed = greenPassed && missingNames.length && !r.why.length
       && !/^\s*(?:Failed!|Test Run Failed|Tests\s+\d+ failed)/m.test(r.output);
     if (results[0].timedOut) ok = false;
@@ -2699,10 +2779,11 @@ async function main() {
       const others = r.why.filter((w) => w.kind === 'other').length;
       const none = NO_TESTS.exec(r.output);
       const extra = [others ? `${others} by another error` : '', missingNote(missing)].filter(Boolean).join(', ');
-      if (asserts || others || missing) say(`RED-PROOF: RED ✓ — the tests fail on ${oldLabel} for ${(oldPlan ? oldNames : oldRun).join(', ')} (exit ${r.code}; ${asserts} of ${r.why.length} failing test(s) by an assertion${extra ? `, ${extra}: check above that it is the bug` : ''}); files restored.`);
+      if (asserts || others || missing) say(`RED-PROOF: RED ✓ — the tests fail on ${oldLabel} for ${(oldPlan ? oldNames : oldRun).join(', ')} (exit ${r.code}; ${asserts} of ${failedOld} failing test(s) by an assertion${extra ? `, ${extra}: check above that it is the bug` : ''}${failedOld < r.why.length ? `; ${r.why.length - failedOld} never ran there, as their file imports a file the change added` : ''}); files restored.`);
+      else if (r.why.length && !failedOld) say(`RED-PROOF: NOT RED ✗ — no test ran on ${oldLabel} (exit ${r.code}): their file imports a file the change added, and none of its tests uses a name it imports from that file; files restored.`);
       else if (none) say(`RED-PROOF: NOT RED ✗ — no test ran on ${oldLabel} (exit ${r.code}: "${none[0]}"); check the test command and its file filter; files restored.`);
       else if (!r.why.length) say(`RED-PROOF: NOT RED ✗ — the run fails on ${oldLabel} (exit ${r.code}), but no failing test was named (failure reasons not read from this runner); a crash or a run with no test proves nothing. Run the tests with a runner that names its failures (vitest, dotnet test); files restored.`);
-      else say(`RED-PROOF: NOT RED ✗ — ${r.why.length} test(s) fail on ${oldLabel} (exit ${r.code}), but none by an assertion (${[...new Set(r.why.map(w => w.kind))].join(', ')}); a crash proves nothing. Make the test assert the behavior; files restored.`);
+      else say(`RED-PROOF: NOT RED ✗ — ${failedOld} test(s) fail on ${oldLabel} (exit ${r.code}), but none by an assertion (${[...new Set(r.why.filter(w => w.kind !== 'unrun').map(w => w.kind))].join(', ')}); a crash proves nothing. Make the test assert the behavior; files restored.`);
       if (!asserts && !others && !missing) ok = false;
     } else {
       say(`RED-PROOF: NOT RED ✗ — the tests pass on ${oldLabel}, so they do not prove the fix; files restored.`); ok = false;
@@ -2713,7 +2794,7 @@ async function main() {
   // The old code was red: the failing names go to the machine that asked, which knows the new tests (oldRedLine).
   if (plan && hasOld && !partial && reads[0] && reads[0].code !== 0 && !results[0].timedOut) {
     // Review of light path A (2026-12-01, task 2 hole 4): red by build, the new tests that use a name the old code lacks are the red ones.
-    process.stdout.write(oldRedLine(oldRedByBuild ? buildRedTests().map(buildRedName) : reads[0].why.filter(w => w.kind !== 'env').map(w => String(w.name))) + '\n');
+    process.stdout.write(oldRedLine(oldRedByBuild ? buildRedTests().map(buildRedName) : reads[0].why.filter(w => w.kind !== 'env' && w.kind !== 'unrun').map(w => String(w.name))) + '\n');
   }
   // 2. Each break of the rule under test, judged against the titles read before the runs (pairs, declared, spans).
   // A result saved when its run ended must be the one this report gives: a saved 'caught' that the report does
@@ -2789,11 +2870,11 @@ async function main() {
     // code lacks (its own lines name it); another new test of that build never ran on the old code, so it is not proven.
     const byBuild = oldRedByBuild ? buildRedTests() : [];
     const red = oldRedByBuild ? (newTests || []).filter(t => byBuild.includes(t))
-      : (reads[0] && reads[0].code !== 0 && !results[0].timedOut) ? redOldMatches(newTests || [], reads[0].why.map(w => String(w.name))) : [];
+      : (reads[0] && reads[0].code !== 0 && !results[0].timedOut) ? redOldMatches(newTests || [], reads[0].why.filter(w => w.kind !== 'unrun').map(w => String(w.name))) : [];
     oneRunCaught = oneRunList(red, { byBuild: oldRedByBuild, greenOutput: green ? String(reads[reads.length - 1]?.output || '') : '' });
     if (!oneRunCaught) ok = false;
   } else if (reportedTests?.length && !partial && !late.length && !plan?.oneRun) {
-    const oldRed = (hasOld && reads[0] && reads[0].code !== 0 && !results[0].timedOut) ? redOldMatches(reportedTests, reads[0].why.map(w => String(w.name))) : [];
+    const oldRed = (hasOld && reads[0] && reads[0].code !== 0 && !results[0].timedOut) ? redOldMatches(reportedTests, reads[0].why.filter(w => w.kind !== 'unrun').map(w => String(w.name))) : [];
     for (const t of reportedTests) {
       const title = String(t.titles[t.titles.length - 1]);
       const by = caughtBreaks.find(b => namedBy(b.mustFail, t));
@@ -2806,7 +2887,7 @@ async function main() {
   // The new tests red on the old code are saved beside the green fact (2026-11-19), so the checks before review read
   // "old code" for them. Only when the old run was red; the green fact is the one greenNow saved for this run.
   if (hasOld && keepsFacts && saveTree && newTests?.length && !late.length && reads[0] && reads[0].code !== 0 && !results[0].timedOut) {
-    const red = redOldTests(newTests, reads[0].why.map(w => String(w.name)));
+    const red = redOldTests(newTests, reads[0].why.filter(w => w.kind !== 'unrun').map(w => String(w.name)));
     // Without a green run here, the facts of the run that already passed on this tree are kept (its run id), not replaced.
     if (red.length) {
       try {

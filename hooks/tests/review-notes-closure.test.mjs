@@ -8,7 +8,7 @@ import test from 'node:test';
 
 // 2026-11-17 (audits 3 and 4 + user decision): how a reviewer note may be closed.
 // A: "fixed" needs a code edit and a passing check after the note's report. B: a FAIL report with no readable
-// finding adds one Blocker (now: a report with no NOTES block). C: "refuted" closes a note only after a note checker's REFUTED line (never a Blocker).
+// finding adds one Blocker (now: a report with no NOTES block). C: "refuted" closes a note only after a note checker's REFUTED line (a Blocker too since 2026-12-07).
 const hooks = process.env.WORKFLOW_HOOKS_ROOT || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const realRequire = createRequire(import.meta.url);
 const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'review-notes-closure-')));
@@ -86,7 +86,7 @@ test('B: a FAIL report with no NOTES block adds one Blocker; a PASS report adds 
   assert.deepEqual(scanOf(run('rv1', 1, REVIEWER, GAP)).reviewNotes.map((n) => n.kind), ['Gap'], 'a readable finding adds no extra Blocker');
 });
 
-test('C: refuted closes a note only after a note checker refuted it; never a Blocker', () => {
+test('C: refuted closes a note only after a note checker refuted it; a Blocker too (2026-12-07)', () => {
   const REF = 'NOTE 1: refuted — the checker showed the key exists at ar.json:12';
   const gap = run('rv1', 1, REVIEWER, GAP);
   const checker = run('nc1', 4, CHECKER(), 'CONFIRMED 2 — a real one\n- **REFUTED 1** — ar.json:12 already holds upload.errorTooBig, so the text is translated');
@@ -100,8 +100,11 @@ test('C: refuted closes a note only after a note checker refuted it; never a Blo
   assert.deepEqual(outcomes(scanOf([...gap, ...run('nc1', 4, CHECKER(), 'REFUTED 2 — something else entirely here'), say(REF, 8)])), [null], 'another number');
   assert.deepEqual(outcomes(scanOf([...gap, ...run('nc1', 4, CHECKER(), 'REFUTED 1 — short'), say(REF, 8)])), [null], 'evidence under 12 characters');
   const blocker = scanOf([...run('rv1', 1, REVIEWER, BLOCKER), ...run('nc1', 4, CHECKER(), 'REFUTED 1 — Upload.cs:9 the checker believes it is wrong here'), say(REF, 8)]);
-  assert.deepEqual(outcomes(blocker), [null], 'a Blocker is never refuted');
-  assert.deepEqual(blocker.refutedNotes, []);
+  // 2026-12-07 (owner, test 10 problem 10): a Blocker the note check refuted closes with its refuted line.
+  assert.deepEqual(outcomes(blocker), ['refuted'], 'a refuted Blocker closes');
+  assert.equal(blocker.refutedNotes.length, 1);
+  // A Blocker the check did not refute stays open.
+  assert.deepEqual(outcomes(scanOf([...run('rv1', 1, REVIEWER, BLOCKER), ...run('nc1', 4, CHECKER(), 'CONFIRMED 1 — Upload.cs:9 the claim holds there'), say(REF, 8)])), [null], 'a confirmed Blocker stays open');
 });
 
 test('C: a checker launched before the note does not count, and a checker report alone adds no note', () => {

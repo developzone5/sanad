@@ -1113,7 +1113,8 @@ export function proofHint(own) {
 // And one newer passing entry, run in the same folder, holds every word of the old entry's command, so it ran every test
 // file and folder the old one ran. A newer passing entry counts as provenTests counts an entry: ok, at least one break,
 // today's code id, every break target as it was. An entry that is not ok (a failed or stopped proof) names no test, so nothing but a passing run of its own
-// command (which replaces it) clears it: another proof's pass never does. An entry that names no test never stops blocking.
+// command (which replaces it) clears it: another proof's pass never does, unless the failed command names a test file no
+// longer in the work tree (it can never run again) and the newer pass, in the same folder, holds every other word of it (bench 10 problem 8). An entry that names no test never stops blocking.
 // 2026-11-28 (batch b task 1 item 5): entries of one command are kept apart by the spots their breaks change (entryKey).
 // A not-ok entry is cleared only by a NEWER passing entry on today's code, of the same command in the same folder, whose
 // breaks cover every spot of the failed one (sites); an entry written before 2026-11-28 has no sites, and a newer
@@ -1141,7 +1142,20 @@ export function oldEntries(top, record = readRecord(top), today = codeFingerprin
       const oldSites = Array.isArray(old.sites) ? old.sites.map(String) : null;
       const same = (e) => Array.isArray(e.command) && Array.isArray(old.command) && e.command.map(String).join('\0') === old.command.map(String).join('\0') && String(e.cwd || '') === String(old.cwd || '');
       const covered = live.some(([k, e]) => k !== key && time(e) > time(old) && same(e) && (oldSites === null || oldSites.every((s) => Array.isArray(e.sites) && e.sites.includes(s))));
+      // Bench 10 problem 8 (2026-12-07): a failed run whose command names a test file no longer in the work tree can never
+      // run again, so it stops blocking once a NEWER counting passing entry on today's code, run in the same folder, holds
+      // every word of its command except the gone test files, and adds only test files (as ranAll below). A pass of another
+      // command never releases it: `a b` failed, b deleted, a pass of `c` leaves a unproved (review 2026-12-07). A word with
+      // a glob character names no single file. A failed entry newer than every pass still blocks, and so does one whose
+      // named test files are all here (owner case 2).
+      const failedWords = Array.isArray(old.command) ? old.command.map(String) : [];
+      const goneWords = new Set(failedWords.filter((w, i) => i > 0 && !w.startsWith('-') && !/[*?[\]{}]/.test(w)
+        && TEST_FILE.test(w.replace(/\\/g, '/')) && !fs.existsSync(path.resolve(top, String(old.cwd || ''), w))));
+      const newerPass = goneWords.size > 0 && live.some(([k, e]) => k !== key && time(e) > time(old) && String(e.cwd || '') === String(old.cwd || '')
+        && Array.isArray(e.command) && failedWords.every((w) => goneWords.has(w) || e.command.map(String).includes(w))
+        && e.command.map(String).every((w) => failedWords.includes(w) || (TEST_FILE.test(w) && !w.startsWith('-'))));
       out.set(key, covered ? { released: true, files: [], why: 'a newer passing run of its command, on today\'s code, covers each of its breaks' }
+        : newerPass ? { released: true, files: [], why: 'its command names a test file no longer in the tree, and a newer passing entry on today\'s code, in the same folder, ran every other part of it' }
         : { released: false, files: [], why: 'its last run did not end PROVED: only a passing run of its own command clears it, and that run must cover each of its breaks' });
       continue;
     }
