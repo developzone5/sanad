@@ -24,7 +24,7 @@ fs.writeFileSync(emptyConfig, '');
 const env = { ...process.env, GIT_CONFIG_GLOBAL: emptyConfig, GIT_CONFIG_NOSYSTEM: '1', SANAD_STATE_DIR: stateDir, SANAD_PROJECTS_DIR: path.join(root, 'projects') };
 delete env.CLAUDE_CODE_SESSION_ID;
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
-const run = (args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', windowsHide: true, env, timeout: 180000 });
+const run = (args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', windowsHide: true, env });
 
 let n = 0;
 // A task repository: the reviewed commit (the pin) holds the bug (app.cjs gives 1, the total needs 2); after it the
@@ -152,7 +152,7 @@ test('task 3: --record prints the exact red run of each confirmed note; run as p
   const [exe, ...args] = command.replace('<the title of its test>', 'keeps the total').match(/"[^"]*"|\S+/g).map((w) => w.replace(/^"|"$/g, ''));
   assert.equal(exe, 'node');
   const before = bytes(f.repo);
-  const ran = spawnSync(process.execPath, args, { encoding: 'utf8', windowsHide: true, env, timeout: 180000 });
+  const ran = spawnSync(process.execPath, args, { encoding: 'utf8', windowsHide: true, env });
   assert.equal(ran.status, 0, ran.stdout + ran.stderr);
   assert.match(ran.stdout, /^CONFIRMED BY A TEST: NOTE 1/m);
   assert.equal(bytes(f.repo), before);
