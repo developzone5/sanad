@@ -12,6 +12,7 @@
 //   node sanad.mjs start ... --names <a,b> [--data <x>]   also runs the lines, the places search, the check lines, the second-look brief
 //   node sanad.mjs round   [--repo <repo>] [--notes <dir>]            runs the round's routine commands (run-steps.mjs)
 //   node sanad.mjs end     [--repo <repo>] [--notes <dir>]            runs pr-body, its check, and ready
+//   node sanad.mjs clean   [--task] [--repo <repo>] [--keep <dir>]    removes merged Sanad worktrees (worktree-clean.mjs)
 //
 // 2026-11-19: the notes folder was picked by hand, the path lists were typed three times a round, three
 // files gave three step orders, the owner heard "10 minutes" when 28 were left, a suite ran four times,
@@ -907,7 +908,7 @@ function parse(argv) {
   return o;
 }
 
-export const USAGE = 'Usage: sanad.mjs start --repo <repo> --notes <dir> [--base <ref>] [--engine claude|codex] [--ticket <file>] [--suite <words>] [--suite-ci <job>] [--receipts <dir>] [--names <a,b> [--data <owner.field>]] [--side <name> [--cwd <dir>] [--server] [--fix-files <a,b>] -- <test command>]\n       sanad.mjs round|end [--repo <repo>] [--notes <dir>]\n       sanad.mjs next|status|ready|owed|pr-body [--repo <repo>] [--notes <dir>] [--last] [--out <file>]\n       sanad.mjs self-read [--repo <repo>] [--notes <dir>] --found <what you found and fixed, or none>\n       sanad.mjs size [--repo <repo>] [--notes <dir>] --files <planned files> [--names <names>] [--up <size> --fact "<the fact the size check missed>" | --down <size> --words "<the owner\'s words>"]\n       sanad.mjs quick [--repo <repo>] [--notes <dir>] --words "<the owner\'s words at the plan stop>"';
+export const USAGE = 'Usage: sanad.mjs start --repo <repo> --notes <dir> [--base <ref>] [--engine claude|codex] [--ticket <file>] [--suite <words>] [--suite-ci <job>] [--receipts <dir>] [--names <a,b> [--data <owner.field>]] [--side <name> [--cwd <dir>] [--server] [--fix-files <a,b>] -- <test command>]\n       sanad.mjs round|end [--repo <repo>] [--notes <dir>]\n       sanad.mjs next|status|ready|owed|pr-body [--repo <repo>] [--notes <dir>] [--last] [--out <file>]\n       sanad.mjs self-read [--repo <repo>] [--notes <dir>] --found <what you found and fixed, or none>\n       sanad.mjs size [--repo <repo>] [--notes <dir>] --files <planned files> [--names <names>] [--up <size> --fact "<the fact the size check missed>" | --down <size> --words "<the owner\'s words>"]\n       sanad.mjs quick [--repo <repo>] [--notes <dir>] --words "<the owner\'s words at the plan stop>"\n       sanad.mjs clean [--task] [--repo <repo>] [--keep <worktree>]';
 // The functions run-steps.mjs reads the task with, handed to it (an import of this entry module from inside its own
 // top-level await never settles).
 const SELF = { readFacts, loadNotesTools, fillSpecs, context };
@@ -1076,6 +1077,8 @@ export async function main(argv, print = (line) => process.stdout.write(line + '
   // still the entry module; importing it again here waited for itself and the process ended with exit 13. It hands its
   // own functions in instead.
   if (notesTools) { notesTool ||= notesTools.notes || null; noteCheck ||= notesTools.noteCheck || null; }
+  // 2026-12-08 (owner, install-scope part 5): a merged task cleans up after itself; worktree-clean.mjs reads its own options.
+  if (argv[0] === 'clean') return (await import('./worktree-clean.mjs')).main(argv.slice(1), print);
   let o;
   try { o = parse(argv); } catch (error) { process.stderr.write(`SANAD: ${error.message}\n${USAGE}\n`); return 2; }
   if (!['start', 'next', 'status', 'ready', 'owed', 'pr-body', 'self-read', 'size', 'quick', 'round', 'end'].includes(o.cmd)) { process.stderr.write(USAGE + '\n'); return 2; }

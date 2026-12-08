@@ -184,7 +184,10 @@ function goOnMark(hash) { return parseInt(hash.slice(0, 12), 16) || 1; }
 // 2026-12-07 (owner, speed part 2 task 2): a note the owner closes (a Question, or a note that asks the owner) is still
 // open; it never stops the builder (the owner was asked nothing yet): it goes in the end list, asked once at the end.
 const END_LIST_STEP = 'A Question or a note that asks the user is still open: it waits for the end list, so do the due steps first, then ask it in that one message (notes.mjs ask prints it).';
-function taskFolder() {
+// Asked once per stop (review 2026-12-08, Codex: each call ran git with its own 4 s wait, and the git judge adds calls).
+let taskFolderKnown = null;
+function taskFolder() { return taskFolderKnown === null ? (taskFolderKnown = findTaskFolder()) : taskFolderKnown; }
+function findTaskFolder() {
   let dir = '';
   try { dir = require('./lib/review-store.cjs').reviewedDir(r, input.cwd || process.cwd()); } catch (e) { dir = ''; }
   const seen = r.completedCheck && r.completedCheck.source && r.completedCheck.source.toplevel;
@@ -256,6 +259,9 @@ function claimBlock(why) {
  *   4. unverified, already blocked once        → allow + warning (never loop)
  *   5. last verify after the edit FAILED       → block ONCE: fix, re-run
  *   6. no verify at all since the last edit    → block ONCE: run the gate
+ * The git judge (2026-12-08, see judgeWrites and gitSaysChanged) moves a stop between 2 and 4–6: what was written
+ * since the last passing run lies outside every repository and git shows no tracked code change → 2; a tracked code
+ * file changed unseen after that run → 6, naming it.
  * ------------------------------------------------------------------------- */
 
 // The review record (2026-11-18, audit finding 2). A normal review verdict accepted here (a completed reviewer
@@ -270,7 +276,9 @@ try {
   store.atStop(transcriptPath, r, last, input.cwd || process.cwd(), input.session_id);
 } catch (e) { /* the record is an extra; the gate goes on */ }
 
-if (r.lastEdit === -1) allow();
+// Review (2026-12-08, Codex): a session with a passing run and no edit of its own goes on to the git judge (direction 2,
+// below): a script it ran may have changed tracked code after that run. With no passing run, nothing to compare.
+if (r.lastEdit === -1 && !(r.lastVerify > -1)) allow();
 
 // Same-tree memo. A git switch/pull/merge counts as a change, but when the
 // folder it changed is clean and its tree is byte-identical to a tree a passing
@@ -360,6 +368,191 @@ function syncsAtRemoteTips() {
   }
   return true;
 }
+// The git judge (2026-12-08, owner, install scope part 3: "no false alerts on my screen"). The scanner counts a write of
+// any code path as an edit, wherever it lands: an install script or a notes rewrite in the handoff folder held three
+// stops, and a stop after the round job had run the tests on the same tree still said "code changed after the last
+// passing build/test". The stop gate now asks git whether a tracked code file of the task's repository changed since
+// the last passing run it can see (round receipts included):
+//  1. The scanner says unverified, with no failed and no pending run since the last passing one: when every code file
+//     this session wrote since that run lies outside every repository (one it wrote inside a repository is a real edit,
+//     tracked or new), and no tracked code file of the task's repositories (each one the session wrote in, and the
+//     task's folder) changed since that run started (the session's start when none passed), the stop is verified. A
+//     write with no file name (a script fed a heredoc, a git move) is judged by the repository of the folder it ran in.
+//  2. The scanner saw no edit after the last passing run (or none at all): when a tracked code file of the task's
+//     repositories (the last edit's and the passing run's) changed after the run's result (and by the session's newest
+//     entry), something edited it unseen (a script, a helper, an editor): the same block as an edit, naming the file.
+//     Not after a git move the memos above took.
+// Untracked files no write of this session names never count (another tool's output, a helper script). Any doubt (no
+// time, a path or a folder that cannot be placed, a git error, the time budget spent) keeps the scanner's verdict:
+// never an allow by error.
+const JUDGE_BUDGET_MS = 5000, JUDGE_SLACK_MS = 2000;
+const NO_NAME = /^<[a-z-]+>$/;                 // '<git>', '<git-remote>', '<generated>': a change with no file name
+const OUTSIDE = '<outside>';
+let judgeDeadline = 0;
+function judgeRead(args, dir, raw) {
+  if (!judgeDeadline) judgeDeadline = Date.now() + JUDGE_BUDGET_MS;
+  const left = judgeDeadline - Date.now();
+  return left > 0 ? gitRead(args, dir, left, raw) : null;
+}
+// A path in one spelling (forward slashes; Git Bash's /c/ as C:/; ~ as the home folder); '' when it holds a variable.
+function plainPath(p) {
+  let s = String(p || '').trim().replace(/^["']+|["']+$/g, '').replace(/\\/g, '/');
+  if (process.platform === 'win32') s = s.replace(/^\/([A-Za-z])(?=\/|$)/, '$1:');
+  if (/^~(?=\/|$)/.test(s)) s = require('os').homedir().replace(/\\/g, '/') + s.slice(1);
+  return /[$%`]/.test(s) ? '' : s;
+}
+const absolute = (s) => /^(?:[A-Za-z]:\/|\/)/.test(s);
+// The repository that holds a folder: the nearest folder at or above it with a .git entry (a work tree, a linked
+// worktree, a submodule). OUTSIDE when the folder exists and none above it has one; '' when that cannot be known.
+function repoAbove(dir) {
+  try {
+    const start = path.resolve(dir), exists = fs.existsSync(start);
+    for (let d = start, i = 0; i < 64; i++) {
+      if (fs.existsSync(path.join(d, '.git'))) return d.replace(/\\/g, '/');
+      const up = path.dirname(d);
+      if (up === d) break;
+      d = up;
+    }
+    return exists ? OUTSIDE : '';
+  } catch (e) { return ''; }
+}
+// A path the scanner credited, with the folder its command ran in: { file?, repo } (repo: a folder, OUTSIDE or ''), or
+// null when it cannot be placed (a variable, a relative name with no known folder).
+function placeWrite(e) {
+  const dir = plainPath(e && e.dir);
+  if (NO_NAME.test(String((e && e.path) || ''))) return dir && absolute(dir) ? { repo: repoAbove(dir) } : null;
+  const p = plainPath(e && e.path);
+  const file = !p ? '' : absolute(p) ? p : dir && absolute(dir) ? dir.replace(/\/+$/, '') + '/' + p : '';
+  return file ? { file: path.resolve(file), repo: repoAbove(path.dirname(path.resolve(file))) } : null;
+}
+// The time a file that is gone was removed at the latest: its nearest folder's last change (removing a file changes it).
+function goneAt(top, name, times) {
+  const parts = name.split('/');
+  for (parts.pop(); ; parts.pop()) {
+    const rel = parts.join('/');
+    if (times.has(rel)) return times.get(rel);
+    try { const ms = fs.statSync(rel ? path.join(top, rel) : top).mtimeMs; times.set(rel, ms); return ms; } catch (e) { if (!parts.length) return undefined; }
+  }
+}
+// The newest tracked code file of a repository changed after `after` (and not after `until`, when given), or gone since:
+// { file, ms }; null for none; undefined when git, the disk or the time budget cannot tell. A sparse-checkout entry
+// (not on disk by design) and a submodule (its own repository) are left out.
+function trackedChange(top, after, until) {
+  const text = judgeRead(['--no-optional-locks', 'ls-files', '-z', '-t'], top, true);
+  if (text === null) return undefined;
+  const times = new Map();
+  let newest = null;
+  for (const item of text.split('\0')) {
+    if (!item) continue;
+    if (Date.now() > judgeDeadline) return undefined;
+    const name = item.slice(2);
+    if (item[0] === 'S' || item[1] !== ' ' || !name || !scan.isCodePath('repo/' + name)) continue;
+    let ms;
+    try {
+      const s = fs.statSync(path.join(top, name));
+      if (s.isDirectory()) continue;
+      ms = s.mtimeMs;
+    } catch (e) {
+      if (!e || (e.code !== 'ENOENT' && e.code !== 'ENOTDIR')) return undefined;
+      ms = goneAt(top, name, times);
+      if (ms === undefined) return undefined;
+    }
+    if (ms > after && !(until !== undefined && ms > until) && (!newest || ms > newest.ms)) newest = { file: top + '/' + name, ms };
+  }
+  // Review (2026-12-08, Codex): a file removed from the index too (git rm, staged or committed) is no longer listed above.
+  // The code files gone since HEAD and since the tree the last passing run checked here are judged by their folder's time.
+  const same = (a, b) => String(a || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase() === String(b || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  const tested = (Array.isArray(r.passingReceipts) ? r.passingReceipts : []).filter((x) => x && same(x.toplevel, top) && /^[0-9a-f]{40,64}$/i.test(String(x.treeAfter || ''))).pop();
+  for (const base of ['HEAD', ...(tested ? [tested.treeAfter] : [])]) {
+    const gone = judgeRead(['--no-optional-locks', 'diff', '--no-renames', '--name-only', '-z', '--diff-filter=D', base], top, true);
+    if (gone === null && Date.now() >= judgeDeadline) return undefined;     // the time budget ran out: unknown
+    if (gone === null) continue;   // no HEAD yet, or a tested tree git has pruned: the other base still counts
+    for (const name of gone.split('\0')) {
+      if (!name || !scan.isCodePath('repo/' + name) || fs.existsSync(path.join(top, name))) continue;
+      const ms = goneAt(top, name, times);
+      if (ms === undefined) return undefined;
+      if (ms > after && !(until !== undefined && ms > until) && (!newest || ms > newest.ms)) newest = { file: top + '/' + name, ms };
+    }
+  }
+  return newest;
+}
+// Direction 1: { verified, inside, changed }. verified: git and the disk show that nothing of code changed since the
+// last passing run, in every repository the task wrote in and in the task's folder. inside: the newest code file this
+// session wrote inside a repository since that run ({ file, repo }): a real edit, tracked or new (a new source file with
+// no test run after it still alerts), the one a block names. changed: else, the tracked code file git found changed
+// since that run ({ file, ms, repo }: a script that edited it). Before, the block named the newest write anywhere: an
+// install script in the handoff folder. An untracked helper script outside every repository is never code edited.
+function judgeWrites() {
+  const verdict = { verified: false, inside: null, changed: null };
+  try {
+    if (!Array.isArray(r.editPaths)) return verdict;
+    const repos = new Set();
+    let unknown = false, newest = -Infinity;
+    for (const e of r.editPaths) {
+      if (!e) continue;
+      const since = e.seq > r.lastVerify, w = placeWrite(e);
+      // A write with no file name, run in a folder outside every repository, can land anywhere.
+      if (!w || !w.repo || (!w.file && w.repo === OUTSIDE)) { if (since) unknown = true; continue; }
+      if (w.repo === OUTSIDE) continue;
+      repos.add(w.repo);                                   // a repository the task wrote in: git decides there
+      if (since && w.file && fs.existsSync(w.file) && e.seq >= newest) { newest = e.seq; verdict.inside = { file: w.file.replace(/\\/g, '/'), repo: w.repo }; }
+    }
+    if (unknown || verdict.inside) return verdict;
+    if ((r.lastFailedVerifyStop ?? r.lastFailedVerify) > r.lastVerify || (r.lastPendingVerifyStop ?? r.lastPendingVerify) > r.lastVerify ||
+        (r.lastStuckVerifyStop ?? -1) > r.lastVerify) return verdict;
+    const after = Date.parse(String((r.lastVerify > -1 ? r.lastVerifyStartAt : r.sessionStartAt) || ''));
+    if (!Number.isFinite(after) || (r.editPathsCut ?? -1) > r.lastVerify) return verdict;
+    const task = plainPath(taskFolder());
+    if (!task || !absolute(task)) return verdict;
+    const top = repoAbove(task);
+    if (!top) return verdict;
+    if (top !== OUTSIDE) repos.add(top);
+    for (const repo of repos) {
+      const found = trackedChange(repo, after);
+      if (found === undefined) return verdict;
+      if (found) { verdict.changed = { ...found, repo }; return verdict; }
+    }
+    verdict.verified = true;
+    return verdict;
+  } catch (e) { return { verified: false, inside: null, changed: null }; }
+}
+// The task's own repositories for direction 2: the one the last edit landed in, and the one the last passing run checked
+// (review 2026-12-08, Codex: tests passed in A, the last named edit was in B, a script then changed A). Never the
+// session's folder alone: other sessions work there too.
+function taskRepos() {
+  const p = String(r.lastEditPath || ''), dir = plainPath(r.lastEditDir), tops = new Set();
+  let start = '';
+  if (/^<git(?:-remote)?>$/.test(p)) start = plainPath(r.lastGitRepo) || dir;
+  else if (NO_NAME.test(p)) start = dir;
+  else if (p) { const w = placeWrite({ path: p, dir }); start = w && w.file ? path.dirname(w.file) : ''; }
+  if (start && absolute(plainPath(start))) tops.add(repoAbove(start));
+  const seen = plainPath(r.completedCheck && r.completedCheck.source && r.completedCheck.source.toplevel);
+  if (seen && absolute(seen) && fs.existsSync(seen)) tops.add(repoAbove(seen));
+  // The folder the last passing run ran in (its `cd`), and every repository this session wrote in.
+  const ran = plainPath(r.lastVerifyDir);
+  if (ran && absolute(ran)) tops.add(repoAbove(ran));
+  for (const e of Array.isArray(r.editPaths) ? r.editPaths : []) { const w = placeWrite(e); if (w && w.repo) tops.add(w.repo); }
+  return [...tops].filter((t) => t && t !== OUTSIDE);
+}
+// Direction 2: the tracked code file that changed unseen after the last passing run's result, or null. Only after a
+// command or an agent this session launched after that result (callAfterVerifyAt): a change with none (a file whose
+// time on disk is later than a log's own times, the user's editor) is no unseen edit of this session. Asked once per stop.
+let gitChangeKnown;
+function gitSaysChanged() { return gitChangeKnown === undefined ? (gitChangeKnown = findGitChange()) : gitChangeKnown; }
+function findGitChange() {
+  try {
+    if (!(r.lastVerify > -1) || r.lastEdit > r.lastVerify) return null;
+    const after = Math.max(Date.parse(String(r.lastVerifyAt || '')), Date.parse(String(r.callAfterVerifyAt || '')));
+    const until = Date.parse(String(r.lastEntryAt || ''));
+    if (!Number.isFinite(after) || !Number.isFinite(until)) return null;
+    for (const top of taskRepos()) {
+      const found = trackedChange(top, after, until + JUDGE_SLACK_MS);
+      if (found) return { ...found, repo: top };
+    }
+    return null;
+  } catch (e) { return null; }
+}
+
 const remoteOnly = remoteRefsOnly();
 if (remoteOnly && (r.lastNonRemoteEdit ?? -1) === -1) allow();             // no code change of its own this session
 const treeVerified = !remoteOnly && r.lastEditPath === '<git>' && verifiedTreeCheckedOut();
@@ -372,24 +565,28 @@ const memo = synced ? ' The last change only synced clean folders to remote bran
   : treeVerified ? ' The checked-out tree is identical to one a passing evidence check verified (' + verifiedTree.slice(0, 12) + '), so the git-only change needs no rerun.'
   : remoteOnly ? ' The last change only moved a clean folder to a fetched remote ref, so it needs no rerun.' : '';
 
+// No edit of its own, and git shows no tracked code file changed after the last passing run: as before, nothing to judge.
+if (r.lastEdit === -1 && !gitSaysChanged()) allow();
 // A failure declared with `PROBE EXPECTED:` (a review probe that proves someone
 // else's bug) does not block the stop; the push guard still counts it.
-const failedAfterEdit = (r.lastFailedVerifyStop ?? r.lastFailedVerify) > lastEdit;
+const failedAfterEdit = r.lastEdit !== -1 && (r.lastFailedVerifyStop ?? r.lastFailedVerify) > lastEdit;
 // Only a background command can still be running at a stop (see transcript-scan.js).
-const pendingAfterEdit = (r.lastPendingVerifyStop ?? r.lastPendingVerify) > lastEdit;
-if (!failedAfterEdit && !pendingAfterEdit && lastEdit === -1) {
+const pendingAfterEdit = r.lastEdit !== -1 && (r.lastPendingVerifyStop ?? r.lastPendingVerify) > lastEdit;
+// Direction 2 of the git judge (above): a tracked code file a command changed unseen after the last passing run.
+const gitChange = !failedAfterEdit && !pendingAfterEdit && r.lastVerify > lastEdit ? gitSaysChanged() : null;
+if (!failedAfterEdit && !pendingAfterEdit && lastEdit === -1 && !gitChange) {
   out({ systemMessage: 'No code change since the last passing evidence check.' + memo });
 }
-if (!failedAfterEdit && !pendingAfterEdit && r.lastVerify > lastEdit) {
+if (!failedAfterEdit && !pendingAfterEdit && r.lastVerify > lastEdit && !gitChange) {
   out({ systemMessage: 'A verification command completed successfully after the last code edit.' + memo + ' This is not the full Definition-of-Done: finish /gate with behavior evidence before /ship.' });
 }
 // A red-proof run whose green run passed on the tree after the last edit, while the proof itself failed (NOT
 // RED, a break not caught): the tests ran green, so no test run is missing (2026-11-15). The push guard still
 // counts the failed proof (see transcript-scan.js "Red-proof runs").
-if (!failedAfterEdit && !pendingAfterEdit && (r.lastGreenProof ?? -1) > lastEdit) {
+if (!failedAfterEdit && !pendingAfterEdit && (r.lastGreenProof ?? -1) > lastEdit && !gitChange) {
   out({ systemMessage: 'The tests ran green after the last code edit (a red-proof green run), but the proof itself did not hold (NOT RED, or a break not caught or invalid: see its RED-PROOF line).' + memo + ' Fix the tests and prove again: the push guard still counts the failed proof.' });
 }
-if (!failedAfterEdit && !pendingAfterEdit && r.lastProbeFailure > lastEdit) {
+if (!failedAfterEdit && !pendingAfterEdit && r.lastProbeFailure > lastEdit && !gitChange) {
   claimBlock('the last build/test after your code edit failed (a declared probe), so nothing here passed');
   out({ systemMessage: 'Declared review probe(s) failed as expected. That is evidence about the code under review, not verification of your own change; the push guard still refuses while they fail.' });
 }
@@ -407,8 +604,22 @@ if (!failedAfterEdit && !pendingAfterEdit && (r.lastRunningHelper ?? -1) > r.las
 function shown(command) { const c = String(command || '').replace(/\s+/g, ' ').trim(); return c ? (c.length > 160 ? c.slice(0, 157) + '…' : c) : 'unknown'; }
 // The edit that is owed, named too. Once the syncs after it are credited (the remote-tip memo), the owed edit
 // is an earlier one: blaming the git change there sent the author after the wrong cause (2026-11-17).
-const owed = synced ? String(r.lastNonSyncEditPath || '') : lastEdit === r.lastNonSyncEdit ? String(r.lastNonSyncEditPath || r.lastEditPath || '') : r.lastEditPath;
-const file = /^<git(?:-remote)?>$/.test(owed) ? ' (last change: a git merge/reset/switch/stash)' : owed && owed !== '<generated>' ? ' (last edit: ' + path.basename(owed) + (taskFolder() ? ', in ' + taskFolder() : '') + ')' : '';
+// The git judge (above) names the change a block is for: one git found after the last passing run (direction 2) with
+// its own repository; else, with no memo and no git move last, the newest code file written inside a repository since
+// that run, or the tracked code file git found changed since then (not a script or notes written outside every
+// repository, and not the session's folder for a file written by a relative path). It is "the last edit" when this
+// session wrote that file itself after the last passing run.
+let judged = null;
+const judge = () => judged || (judged = judgeWrites());
+const named = gitChange ? null : !memo && !/^<git(?:-remote)?>$/.test(String(r.lastEditPath || '')) ? judge().inside || judge().changed : null;
+const sameFile = (a, b) => String(a || '').replace(/\\/g, '/').toLowerCase() === String(b || '').replace(/\\/g, '/').toLowerCase();
+const ownWrite = named && (Array.isArray(r.editPaths) ? r.editPaths : []).some((e) => { if (!(e && e.seq > r.lastVerify)) return false; const w = placeWrite(e); return !!(w && w.file && sameFile(w.file, named.file)); });
+const owed = gitChange ? gitChange.file : named ? named.file : synced ? String(r.lastNonSyncEditPath || '') : lastEdit === r.lastNonSyncEdit ? String(r.lastNonSyncEditPath || r.lastEditPath || '') : r.lastEditPath;
+// A file git found is not called the session's own edit unless this session wrote it: a script, or someone else, may have.
+const file = gitChange ? ' (' + path.basename(owed) + ' in ' + gitChange.repo + ': git shows it changed after the last passing run)'
+  : named && ownWrite ? ' (last edit: ' + path.basename(owed) + ', in ' + named.repo + ')'
+  : named ? ' (' + path.basename(owed) + ' in ' + named.repo + ': git shows it changed ' + (r.lastVerify > -1 ? 'since the last passing run began' : 'in this session') + ')'
+  : /^<git(?:-remote)?>$/.test(owed) ? ' (last change: a git merge/reset/switch/stash)' : owed && owed !== '<generated>' ? ' (last edit: ' + path.basename(owed) + (taskFolder() ? ', in ' + taskFolder() : '') + ')' : '';
 
 // A live background check of the current work, and nothing failed: its finish notice brings the next
 // stop back to this gate, so the stop waits instead of blocking. Blocking here only made every status
@@ -431,6 +642,11 @@ function warnUnverified() {
       : '⛔ Gate NOT verified: code changed after the last passing build/test. Run /gate before shipping.',
   });
 }
+// Direction 1 of the git judge (above): what was written since the last passing run is no code of a repository.
+if (!failedAfterEdit && !pendingAfterEdit && !gitChange && judge().verified) {
+  out({ systemMessage: (r.lastVerify > -1 ? 'Git shows no tracked code file changed since the last passing build/test' : 'Git shows no tracked code file changed in this session') +
+    ': what was written since (notes, scripts) lies outside the repositories, so there is no code to rerun.' + memo });
+}
 if (input.stop_hook_active) warnUnverified();
 
 // One block per unverified change (2026-11-19). The block below came back on every new stop while the same
@@ -450,7 +666,8 @@ function unverifiedChange() {
   const check = failedAfterEdit ? [r.lastFailedVerifyStop ?? r.lastFailedVerify, r.lastFailedVerifyStopCommand]
     : pendingAfterEdit ? [r.lastStuckVerifyStop, r.lastStuckVerifyStopCommand] : [-1, ''];
   if (!Number.isFinite(lastEdit) || !Number.isFinite(check[0])) return '';   // a number may hold a fraction (10.001)
-  return JSON.stringify([path.resolve(transcriptPath).toLowerCase(), lastEdit, String(owed || ''), state, check[0], String(check[1] || '')]);
+  // A change git found (direction 2) is the same change only at the same time on disk.
+  return JSON.stringify([path.resolve(transcriptPath).toLowerCase(), lastEdit, String(owed || ''), state, check[0], String(check[1] || ''), ...(gitChange ? [gitChange.ms] : [])]);
 }
 // True only when this session was already blocked for exactly this change.
 function blockedBefore(change) {

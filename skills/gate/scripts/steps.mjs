@@ -295,7 +295,8 @@ export const STEPS = [
       { text: `${tool(c, 'sanad.mjs')} size --repo ${p(c.repo)} --notes ${p(c.notes)} --files PLANNED-FILES --names NAMES` },
       { text: 'it runs the size check on the plan and saves its size; the builder types no size. To size up, add --up <size> --fact "<the fact the size check missed>" (the owner sees that line); sizing down needs the owner\'s words: --down <size> --words "<the owner\'s words>"', plain: true },
       // 2026-11-29 (owner, task 1): one stop before code. After the go, a choice with your pick that can be undone is no question.
-      { text: 'the size line, then the plan with the PR plan and any design choice in it: the one stop before code; wait for the go. After it: DECIDED: <choice> — <reason> (notes.mjs decide --kind mine) for a choice with your pick that can be undone', plain: true },
+      // 2026-12-08 (owner, install-scope part 2, rule 2): every change beyond the ticket is named in the plan, in one list.
+      { text: 'the size line, then the plan with the PR plan and any design choice in it: the one stop before code; wait for the go. The plan names every change beyond the ticket in one list (BEYOND THE TICKET: <each change, or none>); after the go, add nothing to that list without asking the owner. After the go: DECIDED: <choice> — <reason> (notes.mjs decide --kind mine) for a choice with your pick that can be undone', plain: true },
     ] },
   { id: 'design-choice', loop: 'Step 2', lanes: ['big'], when: (f) => f.switches.designChoice,
     done: (f) => f.decisions.some((d) => d.kind === 'design' && String(d.words || '').trim()),
@@ -455,6 +456,8 @@ export const STEPS = [
       { text: `${tool(c, 'guard-score.mjs')}` },
       ...withNote({ text: `${tool(c, 'sanad-timer.mjs')} report ${p(c.notes)}` }, 'its totals go in the task-metrics line'),
       { text: `${tool(c, 'sanad.mjs')} owed --repo ${p(c.repo)}` },
+      // 2026-12-08 (owner, install-scope part 5): a merged task cleans up after itself (worktree-clean.mjs).
+      ...withNote({ text: `${tool(c, 'sanad.mjs')} clean --task --repo ${p(c.repo)}` }, 'git says whether the branch is merged: merged, it removes this worktree and its branch; not yet, it keeps them and says why in one line'),
     ] },
 ];
 
