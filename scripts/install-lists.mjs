@@ -14,12 +14,14 @@
 //     share the machine. A suite that failed only in those runs their files again, alone, and they must pass there; any
 //     other failing test is a real failure and the install rolls back.
 //   - 2026-12-05 (owner, the fast path): a change to a pass-or-stop file is read by the other engine BEFORE the install
-//     (REVIEW_FIRST_PREFIXES, PRINTS_ONLY); a file on no list too. Before the write only the tests of the changed files
-//     run (changedTests); both whole suites run after the install, in the background.
+//     (REVIEW_FIRST_PREFIXES, PRINTS_ONLY); a file on no list too. Before the write only the test files the change added
+//     or edited run, plus ALWAYS_BEFORE (changedTests, 2026-12-08); both whole suites run after the install, in the
+//     background, and every test file that fails there runs once more alone before an undo (failedFiles).
 // Paths are the candidate's: claude/... (mirrors ~/.claude), agents/skills/..., codex/...
 //
 //   node install-lists.mjs decide <file with one changed path per line>   prints E2E=run|skip and REPLAY=run|skip, each with why
 //   node install-lists.mjs retry <suite log> <suite: hooks|gate>          prints the files to run again alone, or NONE
+//   node install-lists.mjs failed-files <suite log>                       prints every file with a failing test, or NONE
 //   node install-lists.mjs concurrency <hooks|gate> [<cores>]              prints the --test-concurrency of that suite
 //   node install-lists.mjs concurrency-alone <here|there> [<cores>]        the same for a suite that is alone on its PC
 //   node install-lists.mjs run-here <hooks|gate> <log of the run before the write> <its skipped-files report> <tests folder>
@@ -27,8 +29,9 @@
 //   node install-lists.mjs review-first <file with one changed path per line>
 //                                                                          prints REVIEW=first|after, a tab and why
 //   node install-lists.mjs changed-tests <file with one changed path per line> <tree root with claude/hooks/tests and
-//                                        claude/skills/gate/tests>         prints hooks<TAB>file and gate<TAB>file lines, then
-//                                                                          END<TAB><their number>
+//                                        claude/skills/gate/tests>         prints hooks<TAB>file and gate<TAB>file lines (the
+//                                                                          test files the change added or edited, and
+//                                                                          ALWAYS_BEFORE), then END<TAB><their number>
 import fs from 'node:fs';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -245,6 +248,17 @@ export function failingTests(log) {
   return out;
 }
 
+// The path of a failing test file in its suite's tests folder. The runner names it from the folder it runs in
+// ("sub/x.test.mjs"); a path that holds a suite folder ("hooks/tests/x.test.mjs", an absolute one) is cut after it.
+// Review (2026-12-08, Codex): the cut after the first "tests/" turned "checks/tests/basic.test.mjs" into "basic.test.mjs",
+// another file, whose pass could keep a release. A path that starts with "tests/" was printed from the suite's own parent
+// folder (skills/gate, hooks): that first folder is the suite's, and is cut too.
+export function suiteFile(file) {
+  const f = String(file || '').replace(/\\/g, '/').replace(/^\.\//, '');
+  const m = /(?:^|\/)(?:claude\/)?(?:hooks|skills\/gate)\/tests\/(.+)$/.exec(f) || /^tests\/(.+)$/.exec(f);
+  return m ? m[1] : f;
+}
+
 /** The files of a failed suite to run again alone, as paths in its tests folder, or null when any failure is real. */
 export function retryFiles(log, suite) {
   const failed = failingTests(log);
@@ -252,7 +266,7 @@ export function retryFiles(log, suite) {
   const folder = suite === 'hooks' ? 'claude/hooks/tests/' : 'claude/skills/gate/tests/';
   const names = [];
   for (const f of failed) {
-    const name = f.file.replace(/^.*?tests\//, '');
+    const name = suiteFile(f.file);
     const clock = TIME_LIMIT_TESTS.some((t) => t.file === folder + name && (t.title === undefined || t.title === f.title) && (!t.timing || t.timing.test(f.text)));
     if (!clock && !(HELPER_LIMIT_FILES.includes(folder + name) && HELPER_STOPPED.test(f.text))) return null;
     if (!names.includes(name)) names.push(name);
@@ -260,11 +274,32 @@ export function retryFiles(log, suite) {
   return names;
 }
 
-/** Does the run of one file alone show a pass for each of its tests that failed in the suite? A skipped test is no pass. */
+/**
+ * Every test file with a failing test in a suite's log, as paths in its tests folder, each once; null when the log does not
+ * name each failure (failingTests). The background check runs each of them once more alone before it undoes a release
+ * (2026-12-08, owner: "Before an undo, every failed test file runs once more alone; the undo happens only if it fails
+ * again"); a failure the log does not name undoes the release, as before.
+ */
+export function failedFiles(log) {
+  const failed = failingTests(log);
+  if (!failed) return null;
+  return [...new Set(failed.map((f) => suiteFile(f.file)))];
+}
+
+/**
+ * Does the run of one file alone show a pass for each of its tests that failed in the suite? A skipped test is no pass.
+ * Review (2026-12-08, Codex): two tests of a file may share a title; each failed one needs a pass of its own, and a title
+ * that is skipped in the run alone is no pass, even when another test of that title passed.
+ */
 export function passedAlone(log, again, file) {
-  const failed = (failingTests(log) || []).filter((f) => f.file.replace(/^.*?tests\//, '') === file);
-  const passed = new Set([...String(again || '').replace(/\r\n/g, '\n').matchAll(/^ *✔ (.+?) \(\d+(?:\.\d+)?m?s\)$/gm)].map((m) => m[1]));
-  return failed.length > 0 && failed.every((f) => passed.has(f.title));
+  const failed = (failingTests(log) || []).filter((f) => suiteFile(f.file) === file);
+  const text = String(again || '').replace(/\r\n/g, '\n');
+  const passed = new Map();
+  for (const m of text.matchAll(/^ *✔ (.+?) \(\d+(?:\.\d+)?m?s\)$/gm)) passed.set(m[1], (passed.get(m[1]) || 0) + 1);
+  const skipped = new Set([...text.matchAll(/^ *﹣ (.+?) \(\d+(?:\.\d+)?m?s\)/gm)].map((m) => m[1]));
+  const need = new Map();
+  for (const f of failed) need.set(f.title, (need.get(f.title) || 0) + 1);
+  return failed.length > 0 && [...need].every(([title, n]) => (passed.get(title) || 0) >= n && !skipped.has(title));
 }
 
 /** The --test-concurrency of a suite when both run at once: the hook suite gets 2 slots, the gate suite the rest. */
@@ -368,49 +403,32 @@ export function reviewFirst(changedFiles) {
   return { first: false, why: 'no changed file is a pass-or-stop file' };
 }
 
+// The hook test that keeps TIME_LIMIT_TESTS and HELPER_LIMIT_FILES equal to the timed tests of both suites: it runs before
+// every write, so a change that adds a timed test without its entry stops before the install.
+export const ALWAYS_BEFORE = { hooks: ['time-limit-list.test.mjs'], gate: [] };
+
 /**
- * The test files of each suite that belong to the change: the tests of the changed files, the only ones that run before the
- * write on the fast path (2026-12-05, owner: "once the tests of the changed files pass, it is installed at once").
- * `suites`: { hooks: [{ name, text }], gate: [...] }, every test file of the tree (name: its path in its tests folder).
- * A test file belongs to the change when it is itself a changed file, or when its text holds the base name of a changed or
- * removed file that is not a test file. A base name on `shared` (more than one file of the tree has it: SKILL.md,
- * README.md) counts only when the text also holds the name of that file's folder. null when a test file name holds a sign
- * the command line cannot carry (as in runHere).
+ * The test files of each suite that run before the write on the fast path: the test files this change added or edited, plus
+ * ALWAYS_BEFORE. Every other test runs after the write, in the background check, which undoes the release when one fails.
+ * 2026-12-08 (owner): "before the write, the installer runs only the test files this change added or edited, plus
+ * time-limit-list.test.mjs; every other test runs after the write, in the background check". Until then a test file also
+ * ran before the write when its text held the base name of a changed file: an install of 22 changed files ran 1,300 tests
+ * on this PC for 55 minutes before it wrote a file, twice.
+ * `suites`: { hooks: [{ name }], gate: [...] }, every test file of the tree (name: its path in its tests folder). A removed
+ * test file is not in the tree, so it is not named. null when a test file name holds a sign the command line cannot carry
+ * (as in runHere).
  */
-export function changedTests(changedFiles, suites, shared = []) {
-  const files = [...new Set((changedFiles || []).map(norm).filter(Boolean))];
+export function changedTests(changedFiles, suites) {
+  const files = new Set((changedFiles || []).map(norm).filter(Boolean));
   const folders = { hooks: 'claude/hooks/tests/', gate: 'claude/skills/gate/tests/' };
   const tests = { hooks: (suites && suites.hooks) || [], gate: (suites && suites.gate) || [] };
   if ([...tests.hooks, ...tests.gate].some((t) => /[^\w./-]/.test(String(t.name)))) return null;
-  const words = files.filter((f) => !isTestFile(f)).map((f) => {
-    const parts = f.split('/'), base = parts[parts.length - 1];
-    return { base, folder: shared.includes(base) ? parts[parts.length - 2] || '' : null };
-  }).filter((w) => w.base);
   const out = { hooks: [], gate: [] };
   for (const suite of ['hooks', 'gate']) {
-    const picked = new Set();
-    for (const t of tests[suite]) {
-      const text = String(t.text || '');
-      if (files.includes(folders[suite] + t.name) || words.some((w) => text.includes(w.base) && (w.folder === null || text.includes(w.folder)))) picked.add(t.name);
-    }
-    out[suite] = [...picked].sort();
+    out[suite] = tests[suite].map((t) => String(t.name))
+      .filter((name) => files.has(folders[suite] + name) || ALWAYS_BEFORE[suite].includes(name)).sort();
   }
   return out;
-}
-
-// The base names that more than one file of a tree carries (claude/, agents/ and codex/ under it; no node_modules, no .git).
-function sharedNames(root) {
-  const count = new Map();
-  const walk = (dir) => {
-    let entries;
-    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-    for (const e of entries) {
-      if (e.isDirectory()) { if (e.name !== 'node_modules' && e.name !== '.git') walk(dir + '/' + e.name); }
-      else count.set(e.name, (count.get(e.name) || 0) + 1);
-    }
-  };
-  for (const top of ['claude', 'agents', 'codex']) walk(root + '/' + top);
-  return [...count].filter(([, n]) => n > 1).map(([name]) => name);
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url).toLowerCase() === fs.realpathSync(process.argv[1]).toLowerCase()) {
@@ -421,6 +439,9 @@ if (process.argv[1] && fileURLToPath(import.meta.url).toLowerCase() === fs.realp
       process.stdout.write(`E2E=${d.e2e.run ? 'run' : 'skip'}\t${d.e2e.why}\nREPLAY=${d.replay.run ? 'run' : 'skip'}\t${d.replay.why}\n`);
     } else if (cmd === 'retry') {
       const r = retryFiles(fs.readFileSync(a, 'utf8'), b);
+      process.stdout.write(r ? r.join('\n') + '\n' : 'NONE\n');
+    } else if (cmd === 'failed-files') {
+      const r = failedFiles(fs.readFileSync(a, 'utf8'));
       process.stdout.write(r ? r.join('\n') + '\n' : 'NONE\n');
     } else if (cmd === 'passed-alone') {
       process.exitCode = passedAlone(fs.readFileSync(a, 'utf8'), fs.readFileSync(b, 'utf8'), c) ? 0 : 1;
@@ -443,13 +464,12 @@ if (process.argv[1] && fileURLToPath(import.meta.url).toLowerCase() === fs.realp
       const listed = fs.readFileSync(a, 'utf8').split('\n');
       const suites = {};
       for (const [suite, rel] of [['hooks', 'claude/hooks/tests'], ['gate', 'claude/skills/gate/tests']]) {
-        const dir = b + '/' + rel;
-        suites[suite] = testFiles(dir).map((name) => ({ name, text: fs.readFileSync(dir + '/' + name, 'utf8') }));
+        suites[suite] = testFiles(b + '/' + rel).map((name) => ({ name }));
       }
-      const r = changedTests(listed, suites, sharedNames(b));
+      const r = changedTests(listed, suites);
       if (!r) throw new Error('a test file name holds a space or a sign the command line cannot carry');
       const found = [...r.hooks.map((f) => `hooks\t${f}`), ...r.gate.map((f) => `gate\t${f}`)];
       process.stdout.write(found.map((l) => l + '\n').join('') + `END\t${found.length}\n`);
-    } else { process.stderr.write('usage: install-lists.mjs decide <file> | retry <log> <hooks|gate> | passed-alone <log> <again log> <test file> | concurrency <hooks|gate> [<cores>] | concurrency-alone <here|there> [<cores>] | run-here <hooks|gate> <log> <skipped-files report> <tests folder> | review-first <file> | changed-tests <file> <tree root>\n'); process.exitCode = 2; }
+    } else { process.stderr.write('usage: install-lists.mjs decide <file> | retry <log> <hooks|gate> | failed-files <log> | passed-alone <log> <again log> <test file> | concurrency <hooks|gate> [<cores>] | concurrency-alone <here|there> [<cores>] | run-here <hooks|gate> <log> <skipped-files report> <tests folder> | review-first <file> | changed-tests <file> <tree root>\n'); process.exitCode = 2; }
   } catch (e) { process.stderr.write('install-lists: ' + String(e && e.message) + '\n'); process.exitCode = 2; }
 }

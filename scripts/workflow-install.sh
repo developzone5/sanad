@@ -21,13 +21,15 @@
 # 2. Drift guard: every changed live file must still equal its base copy; otherwise abort untouched.
 #    Then the end-to-end runs on the test machine (sanad.e2eRun), with the candidate's own proof script,
 #    and the drift guard once more, right before the first live write.
-# 3. The fast path: only the tests of the changed files (install-lists.mjs changed-tests) run before the write, on a copy
-#    of the files this PC will hold after the install. One fails: exit 2, nothing changed.
+# 3. The fast path: only the test files the change added or edited, plus time-limit-list.test.mjs (install-lists.mjs
+#    changed-tests), run before the write, on a copy of the files this PC will hold after the install. One fails: exit 2,
+#    nothing changed. Every other test runs after the write, in the background check.
 # 4. Back up every replaced/removed live file to ~/.claude/backups/<release-name>/, with manifest.txt:
 #    every replaced, added and removed path. Install.
 # 5. The fast path: both whole suites run after the install, in the background (`check`: on the other PC when one is set,
 #    else here, one after the other). A failing test, or a review by the other engine that says undo, puts the previous
-#    files back, except a file that changed after the install (it is named). `wait` prints the answer. The line in
+#    files back, except a file that changed after the install (it is named); before that undo, every test file that failed
+#    runs once more alone, and the undo happens only when one fails again. `wait` prints the answer. The line in
 #    ~/.claude/backups/RELEASES.md is written once both suites passed and the review is done.
 #    The whole install (SANAD_INSTALL=whole, or a step of the fast path that cannot be done): install and run the hook
 #    and gate suites. Both pass: one line in ~/.claude/backups/RELEASES.md.
@@ -37,7 +39,8 @@
 #    this PC will hold after the install: the gate suite on the other PC, the hook suite here. A failing test then
 #    stops the install with nothing changed, and after the write only the test files that need this PC run here.
 #    No other PC, or no answer from it: one `SUITES: run here — <why>` line, and both suites run here as above.
-# One install at a time: the lock is the folder ~/.claude/backups/.install.lock. One background check at a time:
+# One install at a time: the lock is the folder ~/.claude/backups/.install.lock, with the process id of its holder; a lock
+# whose process is gone is cleared with one LOCK line (take_install_lock). One background check at a time:
 # ~/.claude/backups/.check.lock, with the process id of its holder.
 set -euo pipefail
 # This script keeps its shell options to itself, turns pattern expansion on, and turns off an inherited "fail when a
@@ -154,7 +157,7 @@ finish() {
     echo "CHECK ERROR $NAME: the background check ended with exit $status and gave no answer (log: $B/check.log)"
   fi
   [ "${check_locked:-0}" != 1 ] || free_check_lock
-  if [ "$locked" = 1 ]; then rm -f "$LOCK/owner"; rmdir "$LOCK" 2>/dev/null; fi
+  if [ "$locked" = 1 ]; then rm -f "$LOCK/owner" "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null; fi
   if [ "$made_backups" = 1 ]; then rmdir "$C/backups" 2>/dev/null; fi   # an abort leaves nothing new behind
   exit "$status"
 }
@@ -305,16 +308,69 @@ last_release_first() {
   exit 1
 }
 
+# 2026-12-08 (owner): "A lock whose process is gone is cleared with one line said." The holder writes its process id into
+# $LOCK/pid. A lock whose process is gone is cleared by one process at a time (it holds $LOCK.take, as take_check_lock
+# does), with one LOCK line. It stays, and the install stops as before, when it names no process (a lock of an installer
+# from before this rule, or one still being made), when its process still runs, or when its note says the stopped run was
+# writing live files: those may be half written, and only the manifest the note names can undo them.
+lock_pid() { tr -d '\r\n ' < "$LOCK/pid" 2>/dev/null || true; }
+lock_gone() {   # true when the lock names a process id and that process is gone
+  local p; p="$(lock_pid)"
+  case "$p" in ''|*[!0-9]*) return 1 ;; esac
+  ! kill -0 "$p" 2>/dev/null
+}
+# Review (2026-12-08, Codex): the note is read again only once its process is known to be gone (a dead process writes no
+# note), so a holder that wrote "writing live files" just before it died is never cleared; and $LOCK.take names its own
+# process, so a taker that is slow but alive keeps it, and only the lock whose dead process was read is removed.
+take_gone() {   # true when $LOCK.take names a process that is gone, or names none and is older than a minute
+  local t; t="$(tr -d '\r\n ' < "$LOCK.take/pid" 2>/dev/null || true)"
+  case "$t" in
+    ''|*[!0-9]*) [ -n "$(find "$LOCK.take" -maxdepth 0 -mmin +1 2>/dev/null)" ] ;;
+    *) ! kill -0 "$t" 2>/dev/null ;;
+  esac
+}
+take_install_lock() {   # $1 = the note; 0 = held, 1 = a live holder (its note in lock_note), 2 = the folder cannot be made, 3 = a stopped writer (said)
+  local note take="$LOCK.take" p
+  for _try in 1 2 3; do
+    if mkdir "$LOCK" 2>/dev/null; then
+      locked=1; printf '%s\n' "$$" > "$LOCK/pid"; printf '%s\n' "$1" > "$LOCK/owner"; return 0
+    fi
+    [ -d "$LOCK" ] || return 2
+    lock_note="$(cat "$LOCK/owner" 2>/dev/null || echo "no owner note")"
+    lock_gone || return 1
+    if mkdir "$take" 2>/dev/null; then
+      printf '%s\n' "$$" > "$take/pid"
+      p="$(lock_pid)"
+      if [ -d "$LOCK" ] && lock_gone; then
+        note="$(cat "$LOCK/owner" 2>/dev/null || echo "no owner note")"; lock_note="$note"
+        case "$note" in *"writing live files"*)
+          rm -rf "$take"
+          echo "ABORTED: a stopped install left its lock while it wrote live files ($note); nothing was changed. Undo that install by hand from the manifest its note names, then remove $LOCK"
+          return 3 ;;
+        esac
+        if [ "$(lock_pid)" = "$p" ]; then
+          rm -rf "$LOCK"
+          echo "LOCK: cleared the lock of a stopped install ($note); its process $p is gone"
+        fi
+      fi
+      rm -rf "$take"
+    else
+      if take_gone; then rm -rf "$take"; else sleep 1; fi
+    fi
+  done
+  lock_note="$(cat "$LOCK/owner" 2>/dev/null || echo "no owner note")"
+  return 1
+}
+lock_note=""
 if [ "$MODE" = install ]; then
 if [ ! -d "$C/backups" ]; then mkdir -p "$C/backups"; made_backups=1; fi
-if mkdir "$LOCK" 2>/dev/null; then
-  locked=1; printf '%s, started %s\n' "$NAME" "$(date -u +%Y-%m-%dT%H:%MZ)" > "$LOCK/owner"
-elif [ -d "$LOCK" ]; then
-  echo "ABORTED: another install is running ($(cat "$LOCK/owner" 2>/dev/null || echo "no owner note")); nothing was changed. If none is running, remove $LOCK"
-  exit 1
-else
-  echo "ABORTED: cannot create the lock folder $LOCK; nothing was changed."; exit 1
-fi
+_lock_rc=0; take_install_lock "$NAME, started $(date -u +%Y-%m-%dT%H:%MZ)" || _lock_rc=$?
+case "$_lock_rc" in
+  0) ;;
+  1) echo "ABORTED: another install is running ($lock_note); nothing was changed. If none is running, remove $LOCK"; exit 1 ;;
+  3) exit 1 ;;
+  *) echo "ABORTED: cannot create the lock folder $LOCK; nothing was changed."; exit 1 ;;
+esac
 [ -e "$B" ] && { echo "ABORTED: $B already exists"; exit 1; }
 last_release_first
 fi
@@ -477,9 +533,17 @@ suite_ok() {   # $1 = the runner's own exit, $2 = its log
 }
 # A suite that failed only in tests with a wall-clock limit (install-lists.mjs TIME_LIMIT_TESTS, HELPER_LIMIT_FILES) runs
 # their files again, each alone, after both suites; they must pass there. Any other failing test is a real failure.
+# 2026-12-08 (owner): "Before an undo, every failed test file runs once more alone; the undo happens only if it fails
+# again." In the background check (the only step that undoes a live release) every file with a failing test runs again
+# alone (install-lists.mjs failed-files), not only the timed ones. Before the write a failing test still stops the install
+# unless it is timed: nothing is live there to undo.
 again_ok() {   # $1 = hooks|gate, $2 = its tests folder, or `there` (the copy on the other PC), $3 = its log; true when the files ran again alone and passed
   [ -f "$LISTS" ] || return 1
-  local files; files="$(node "$LISTS" retry "$3" "$1" 2>/dev/null || echo NONE)"
+  local files what="only test files with a wall-clock limit failed under the load of both suites, and they passed alone"
+  if [ "$MODE" != install ]; then
+    files="$(node "$LISTS" failed-files "$3" 2>/dev/null || echo NONE)"
+    what="every test file that failed in the background check ran once more alone and passed, so the release is not undone"
+  else files="$(node "$LISTS" retry "$3" "$1" 2>/dev/null || echo NONE)"; fi
   { [ -n "$files" ] && [ "$files" != NONE ]; } || return 1
   # 2026-12-04: one file at a time (together they share the machine again), and each test that failed must show a pass:
   # a test that skips itself when it runs again proves nothing.
@@ -495,7 +559,7 @@ again_ok() {   # $1 = hooks|gate, $2 = its tests folder, or `there` (the copy on
     if [ "$2" = there ] && [ "$rc" = 75 ]; then again_lost="$(grep '^SUITES: ' "$one" | tail -1)"; again_lost="${again_lost:-SUITES: run here — the answer for $file, run alone, did not come back from $suites_host}"; return 1; fi
     suite_ok "$rc" "$one" && node "$LISTS" passed-alone "$3" "$one" "$file" || { echo "  $file did not pass alone (log: $again)"; return 1; }
   done <<< "$files"
-  echo "SUITE $1: only test files with a wall-clock limit failed under the load of both suites, and they passed alone: $(printf '%s ' $files)(log: $again)"
+  echo "SUITE $1: $what: $(printf '%s ' $files)(log: $again)"
 }
 name_failures() {   # the failing tests of each log named, ten at most for each
   local log
@@ -611,7 +675,8 @@ fi
 }
 
 # S3 and S4, the fast path (2026-12-05, owner 1: "once the tests of the changed files pass, it is installed at once").
-# Before any live write only the test files that belong to the change run (install-lists.mjs changed-tests), on a copy of
+# Before any live write only the test files the change added or edited run, plus time-limit-list.test.mjs (2026-12-08,
+# owner; install-lists.mjs changed-tests), on a copy of
 # the files this PC will hold after the install (remote-suites.sh stage), the hook files first, then the gate files, each
 # with the test slots of a suite alone on this PC. A step that cannot be done means the whole install, as before.
 fast=0; FW=""; fast_keep=0; hooks_changed=""; gate_changed=""
@@ -645,20 +710,20 @@ fast_path() {   # sets fast=1 when the tests of the changed files passed on the 
   fi
   tests="$(node "$LISTS" changed-tests "$FW/changed.txt" "$FW/stage" 2>/dev/null)" || tests=""
   if ! fast_list "$tests"; then fast_not "the candidate's lists file does not name the tests of the changed files"; return 0; fi
-  echo "FAST PATH: the tests of the changed files run now; both whole suites run in the background after the install"
-  if [ -n "$hooks_changed" ]; then echo "TESTS: hooks: $hooks_changed"; else echo "TESTS: no hooks test file names a changed file"; fi
-  if [ -n "$gate_changed" ]; then echo "TESTS: gate: $gate_changed"; else echo "TESTS: no gate test file names a changed file"; fi
+  echo "FAST PATH: the test files this change added or edited, and time-limit-list.test.mjs, run now; every other test runs in the background check after the install"
+  if [ -n "$hooks_changed" ]; then echo "TESTS: hooks: $hooks_changed"; else echo "TESTS: no hooks test file runs before the install"; fi
+  if [ -n "$gate_changed" ]; then echo "TESTS: gate: $gate_changed"; else echo "TESTS: no gate test file runs before the install"; fi
   conc="$(conc_flag alone)"; h_log="$FW/tests-hooks-changed.log"; g_log="$FW/tests-gate-changed.log"
   stamp changed-tests-start
   # Colour off and SANAD_SUITES=here, as the suites below. A suite with no file of the change gets its line as its log.
   if [ -n "$hooks_changed" ]; then
     # shellcheck disable=SC2086 — an empty flag is no word, and the file names are words
     (cd "$FW/stage/claude/hooks/tests" && env -u FORCE_COLOR NO_COLOR=1 SANAD_SUITES=here node --test $conc --test-reporter=spec $hooks_changed < /dev/null) > "$h_log" 2>&1 || h_rc=$?
-  else echo "TESTS: no hooks test file names a changed file" > "$h_log"; fi
+  else echo "TESTS: no hooks test file runs before the install" > "$h_log"; fi
   if [ -n "$gate_changed" ]; then
     # shellcheck disable=SC2086
     (cd "$FW/stage/claude/skills/gate/tests" && env -u FORCE_COLOR NO_COLOR=1 SANAD_SUITES=here node --test $conc --test-reporter=spec $gate_changed < /dev/null) > "$g_log" 2>&1 || g_rc=$?
-  else echo "TESTS: no gate test file names a changed file" > "$g_log"; fi
+  else echo "TESTS: no gate test file runs before the install" > "$g_log"; fi
   stamp changed-tests-done
   if [ -n "$hooks_changed" ]; then
     sum="$(summary "$h_log")"; echo "hooks changed: $sum"
@@ -730,7 +795,11 @@ printf '%s, writing live files since %s; if it was killed, undo it by hand from 
 for f in "${changed[@]}"; do L="$(live "$f")"; mkdir -p "$(dirname "$L")"; cp "$WRITE_FROM/$f" "$L"; done
 for f in "${removed[@]}"; do rm -f "$(live "$f")"; done
 # The fast path: right after the write .pending names this release; from here no step undoes it, the background check does.
-if [ "$fast" = 1 ]; then printf '%s\n' "$NAME" > "$PENDING"; phase=installed; fi
+# Its lock note then says the files are written whole, so a lock this run leaves when it is stopped now can be cleared.
+if [ "$fast" = 1 ]; then
+  printf '%s\n' "$NAME" > "$PENDING"; phase=installed
+  printf '%s, its files written whole at %s; its background check decides\n' "$NAME" "$(date -u +%Y-%m-%dT%H:%MZ)" > "$LOCK/owner"
+fi
 echo "INSTALLED ${#changed[@]} changed, ${#removed[@]} removed. Backup: $B"
 if [ "$fast" = 1 ]; then
   # S5: the files this PC now holds are, byte for byte, the files the tests of the changed files read; else one line,
@@ -1041,13 +1110,13 @@ review_main() {   # keep|undo <report file> [why]
   # undo: recorded first, so a check that runs now undoes the release itself when its suites end
   state_add "$B" review "undo $why"
   wait_check_free || { echo "review: the background check of $NAME still runs after $CHECK_WAIT s; it undoes the release when it ends: $HOW wait $NAME"; exit 3; }
-  if mkdir "$LOCK" 2>/dev/null; then
-    locked=1; printf '%s, review undo since %s\n' "$NAME" "$(date -u +%Y-%m-%dT%H:%MZ)" > "$LOCK/owner"
-  elif [ -d "$LOCK" ]; then
-    echo "ABORTED: an install runs now ($(cat "$LOCK/owner" 2>/dev/null || echo "no owner note")); run the same command when it ends"; exit 1
-  else
-    echo "ABORTED: cannot create the lock folder $LOCK; run the same command again"; exit 1
-  fi
+  _lock_rc=0; take_install_lock "$NAME, review undo since $(date -u +%Y-%m-%dT%H:%MZ)" || _lock_rc=$?
+  case "$_lock_rc" in
+    0) ;;
+    1) echo "ABORTED: an install runs now ($lock_note); run the same command when it ends"; exit 1 ;;
+    3) exit 1 ;;
+    *) echo "ABORTED: cannot create the lock folder $LOCK; run the same command again"; exit 1 ;;
+  esac
   take_check_lock || { echo "review: a background check of $NAME started again; it undoes the release when it ends: $HOW wait $NAME"; exit 3; }
   [ -n "$(state_get "$B" result)" ] || undo_release "the review by the other engine: $why"
   answer "$NAME" "$B" || rc=$?

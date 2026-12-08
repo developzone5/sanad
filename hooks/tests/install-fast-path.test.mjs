@@ -52,7 +52,7 @@ const BG = (name, how) => `BACKGROUND CHECK: started for ${name} — both whole 
 const THIS_PC = 'on this PC, one after the other';
 const REVIEW_OPEN = (n) => `REVIEW: the other engine reads this release now, in the background. Record its answer: bash ~/.claude/scripts/workflow-install.sh review ${n} keep|undo <report file> ["why"]`;
 const STILL_OPEN = (n) => `REVIEW: still open for ${n} — bash ~/.claude/scripts/workflow-install.sh review ${n} keep|undo <report file> ["why"]`;
-const FAST_FIRST = 'FAST PATH: the tests of the changed files run now; both whole suites run in the background after the install';
+const FAST_FIRST = 'FAST PATH: the test files this change added or edited, and time-limit-list.test.mjs, run now; every other test runs in the background check after the install';
 const keptRe = (name, h = 1, g = 2) => new RegExp(`^KEPT ${esc(name)}: both whole suites passed in the background \\(hooks: ℹ pass ${h} ℹ fail 0\\s*· gate: ℹ pass ${g} ℹ fail 0\\s*\\)$`, 'm');
 const failWhy = (suite) => `a test of the ${suite === 'hooks' ? 'hook' : 'gate'} suite failed in the background check: ${suite} suite held`;
 
@@ -167,7 +167,7 @@ function spawnBash(env, args) {
 //   full: also a replaced... no: one page replaced (a.md), one removed (retired.md) and one added in two new folders (note.md)
 //   other: another PC is set (the fake one); failChanged: the test of a.md throws; watch / record: see the tests that use them
 function fixture(t, o = {}) {
-  const { other = false, failChanged = false, watch = false, record = false, full = false } = o;
+  const { other = false, failChanged = false, watch = false, record = false, full = false, edited = false } = o;
   const root = slash(fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'sanad-fast-path-'))));
   const base = root + '/base', cand = root + '/candidate', live = root + '/live', bin = root + '/bin', dir = root + '/marks';
   const names = [];
@@ -189,6 +189,8 @@ function fixture(t, o = {}) {
     }
   }
   put(cand, 'claude/skills/gate/reference/a.md', 'new text\n');
+  // edited: the change edits the test of a.md too, so it runs before the write (2026-12-08: only an added or edited test file does)
+  if (edited) put(cand, 'claude/skills/gate/tests/names-a.test.cjs', namesTest(dir, liveDoc, failChanged) + '// edited with a.md\n');
   if (full) {
     for (const folder of [base, live]) put(folder, 'claude/skills/gate/reference/retired.md', 'retired page\r\n');
     put(cand, 'claude/skills/fresh/reference/note.md', 'a new note\n');
@@ -279,15 +281,15 @@ const hasLine = (out, line) => assert.ok(lines(out).includes(line), `missing lin
 describe('the fast path of an install', { concurrency: 3 }, () => {
   // ---- 1 ----
   it('1. (owner 1, S4-S6) a release with no pass-or-stop file: the tests of the changed files run on the copy before any live write, the install ends with its suites still held, then wait and review close it', { timeout: LIMIT }, async (t) => {
-    const f = fixture(t);
+    const f = fixture(t, { edited: true });
     const report = f.report();
     const r = await f.run('first');
     assert.equal(r.status, 0, r.all);
     const B = f.B('first');
     // S4: the test of a.md read the copy (new text) while the live page still held the old one.
     assert.equal(f.mark('changed-ran.txt').split('\n')[0], 'copy=new text live=old text');
-    inOrder(r.stdout, [FAST_FIRST, 'TESTS: no hooks test file names a changed file', 'TESTS: gate: names-a.test.cjs', /^gate changed: ℹ pass 1 ℹ fail 0\s*$/,
-      `INSTALLED 1 changed, 0 removed. Backup: ${B}`, BG('first', THIS_PC), REVIEW_OPEN('first')]);
+    inOrder(r.stdout, [FAST_FIRST, 'TESTS: no hooks test file runs before the install', 'TESTS: gate: names-a.test.cjs', /^gate changed: ℹ pass 1 ℹ fail 0\s*$/,
+      `INSTALLED 2 changed, 0 removed. Backup: ${B}`, BG('first', THIS_PC), REVIEW_OPEN('first')]);
     // the whole suites are still held open: no release line yet, the check is not closed
     await until(() => f.marked('hooks.started'), 'the background hook suite to start');
     assert.equal(f.releases(), '');
@@ -313,7 +315,7 @@ describe('the fast path of an install', { concurrency: 3 }, () => {
 
   // ---- 2 ----
   it('2. (S4) only the test files that belong to the change run before the write; a failing one stops with the lines of S4, exit 2, nothing changed', { timeout: LIMIT }, async (t) => {
-    const f = fixture(t, { failChanged: true });
+    const f = fixture(t, { failChanged: true, edited: true });
     const before = f.snapshot();
     const r = await f.run('stopped');
     assert.equal(r.status, 2, r.all);
@@ -448,19 +450,20 @@ describe('the fast path of an install', { concurrency: 3 }, () => {
   });
 
   // ---- 7 ----
-  it('7. changedTests: a changed test file, the base name of a changed or removed file, sorted, once per suite, a missing test file left out, a name with a space fails', () => {
-    const t = (name, body = '') => ({ name, text: body });
-    // a changed test file is itself in the answer (and a test that only names it is not: it is a test file); one not in the tree is left out
-    assert.deepEqual(lists.changedTests(['claude/hooks/tests/x.test.cjs', 'claude/hooks/tests/gone.test.cjs'], { hooks: [t('x.test.cjs'), t('y.test.cjs', 'x.test.cjs')], gate: [] }), { hooks: ['x.test.cjs'], gate: [] });
-    // the base name of a changed file, and of a removed one (a path the tree no longer holds), in either suite; sorted, each once
-    const suites = { hooks: [t('z.test.cjs', 'a.cjs and b.cjs'), t('c.test.cjs', 'b.cjs'), t('d.test.cjs', 'none')], gate: [t('g.test.cjs', 'gone.md')] };
-    assert.deepEqual(lists.changedTests(['claude/hooks/lib/a.cjs', 'claude/hooks/lib/b.cjs', 'claude/skills/gate/reference/gone.md'], suites), { hooks: ['c.test.cjs', 'z.test.cjs'], gate: ['g.test.cjs'] });
-    assert.deepEqual(lists.changedTests([], suites), { hooks: [], gate: [] });
+  it('7. changedTests: only a changed or added test file and time-limit-list.test.mjs, sorted, once per suite; a missing test file left out, a name with a space fails', () => {
+    const t = (name) => ({ name });
+    // a changed test file is itself in the answer (and a test that only names it is not); one not in the tree is left out
+    assert.deepEqual(lists.changedTests(['claude/hooks/tests/x.test.cjs', 'claude/hooks/tests/gone.test.cjs'], { hooks: [t('x.test.cjs'), t('y.test.cjs')], gate: [] }), { hooks: ['x.test.cjs'], gate: [] });
+    // 2026-12-08: a test that names a changed or removed file is no longer run before the write
+    const suites = { hooks: [t('z.test.cjs'), t('c.test.cjs'), t('time-limit-list.test.mjs')], gate: [t('g.test.cjs')] };
+    assert.deepEqual(lists.changedTests(['claude/hooks/lib/a.cjs', 'claude/hooks/lib/b.cjs', 'claude/skills/gate/reference/gone.md'], suites), { hooks: ['time-limit-list.test.mjs'], gate: [] });
+    assert.deepEqual(lists.changedTests(['claude/hooks/tests/z.test.cjs', 'claude/skills/gate/tests/g.test.cjs'], suites), { hooks: ['time-limit-list.test.mjs', 'z.test.cjs'], gate: ['g.test.cjs'] });
+    assert.deepEqual(lists.changedTests([], { hooks: [t('z.test.cjs')], gate: [] }), { hooks: [], gate: [] });
     // a test file name the command line cannot carry makes the answer fail
     const failed = (fn) => { try { const r = fn(); return r === null || r === undefined || r === false; } catch { return true; } };
-    assert.equal(failed(() => lists.changedTests(['claude/hooks/lib/a.cjs'], { hooks: [t('my test.test.cjs', 'a.cjs')], gate: [] })), true);
+    assert.equal(failed(() => lists.changedTests(['claude/hooks/lib/a.cjs'], { hooks: [t('my test.test.cjs')], gate: [] })), true);
   });
-  it('7b. the CLI: changed-tests (a base name two files share needs the folder name too; the END line and its count) and review-first', { timeout: LIMIT }, (t) => {
+  it('7b. the CLI: changed-tests (the changed test files and the time-limit list; the END line and its count) and review-first', { timeout: LIMIT }, (t) => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sanad-fast-lists-'));
     t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
     const put = (rel, body) => { const target = path.join(root, rel); fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, body); };
@@ -473,14 +476,15 @@ describe('the fast path of an install', { concurrency: 3 }, () => {
     put('tree/claude/hooks/tests/h-unrelated.test.cjs', '// nothing\n');
     put('tree/claude/hooks/tests/sub/h-nested.test.cjs', '// a.md\n');
     put('tree/claude/skills/gate/tests/g-b.test.cjs', '// code-paths.cjs and a.md\n');
+    put('tree/claude/hooks/tests/time-limit-list.test.mjs', '// the list\n');
     const cli = (...args) => spawnSync(process.execPath, [listsFile, ...args], { encoding: 'utf8', windowsHide: true });
     put('changed.txt', ['claude/hooks/lib/code-paths.cjs', 'claude/skills/alpha/SKILL.md', 'claude/skills/gate/reference/a.md', 'claude/skills/gate/reference/old.md',
-      'claude/hooks/tests/h-unrelated.test.cjs', 'claude/hooks/tests/gone.test.cjs'].join('\n') + '\n');
+      'claude/hooks/tests/h-unrelated.test.cjs', 'claude/hooks/tests/gone.test.cjs', 'claude/hooks/tests/sub/h-nested.test.cjs'].join('\n') + '\n');
     const r = cli('changed-tests', root + '/changed.txt', tree);
     assert.equal(r.status, 0, r.stderr);
-    assert.equal(r.stdout, ['hooks\th-code.test.cjs', 'hooks\th-removed.test.cjs', 'hooks\th-skill-alpha.test.cjs', 'hooks\th-unrelated.test.cjs', 'hooks\tsub/h-nested.test.cjs', 'gate\tg-b.test.cjs', 'END\t6', ''].join('\n'));
+    assert.equal(r.stdout, ['hooks\th-unrelated.test.cjs', 'hooks\tsub/h-nested.test.cjs', 'hooks\ttime-limit-list.test.mjs', 'END\t3', ''].join('\n'));
     put('none.txt', 'claude/skills/gate/reference/unknown.md\n');
-    assert.equal(cli('changed-tests', root + '/none.txt', tree).stdout, 'END\t0\n');
+    assert.equal(cli('changed-tests', root + '/none.txt', tree).stdout, 'hooks\ttime-limit-list.test.mjs\nEND\t1\n');
     put('spaced/claude/hooks/tests/bad name.test.cjs', '// a.md\n');
     put('spaced/claude/skills/gate/tests/ok.test.cjs', '// a.md\n');
     const bad = cli('changed-tests', root + '/changed.txt', root + '/spaced');
@@ -551,6 +555,7 @@ describe('the fast path of an install', { concurrency: 3 }, () => {
     assert.equal((await f.run('first', { SANAD_REVIEW: report })).status, 0);
     await until(() => f.marked('hooks.started'), 'the first check to start');
     const trees = { cand: f.clone(f.cand, 'newer text\n'), base: f.clone(f.cand) };
+    fs.appendFileSync(trees.cand + '/claude/skills/gate/tests/names-a.test.cjs', '// edited with a.md\n');   // its test runs before the write
     const second = f.begin('second', { SANAD_REVIEW: report }, trees);
     let ended = false; second.done.then(() => { ended = true; });
     await until(() => second.out().includes('WAITING: the background check of first still runs; this install goes on when it ends\n'), 'the WAITING line');
