@@ -67,9 +67,15 @@ const codexRoles = ['sanad-reviewer.toml', 'sanad-risk-reviewer.toml'];
 const codexHere = codexRoles.every((role) => fs.existsSync(path.join(codexRoot, 'agents', role)));
 const read = (...p) => fs.readFileSync(path.join(...p), 'utf8').replace(/\r\n/g, '\n');
 test('the Codex reviewer roles say what is not a note, and the rule pages give Small both engines', (t) => {
+  // 2026-12-08 (owner, last fix part 1, Codex short check): the repository and a staged candidate must hold both roles;
+  // only an installed copy on a machine with no Codex install may leave them out.
+  if ((repo || candidate) && !codexHere) assert.fail(`the Codex roles are missing from ${codexRoot}`);
   if (!codexHere) t.diagnostic(`the Codex roles are not installed here (${codexRoot}); the repository run checks them`);
   for (const role of codexHere ? codexRoles : []) {
     assert.match(read(codexRoot, 'agents', role), /Three things are not notes, so never write them as a Blocker, Bug, Gap or Question line: a missing test, a file that is not in the change, and behavior the ticket asks for\./, role);
+    // 2026-12-08 (owner, last fix part 1, A1): the ticket's own fault at a found place wins over "a file that is not in
+    // the change is not a note" (review-checklist.md, Report item 5).
+    assert.match(read(codexRoot, 'agents', role), /One exception wins over that line: a place the places search found that has the fault the ticket fixes is part of the ticket, so left unfixed, without a keep: line the user approved in the plan, it is a Blocker note, also in a file that is not in the change \(review-checklist\.md, Report item 5\)\./, role);
   }
   assert.match(read(claudeRoot, 'CLAUDE.md'), /Small and Medium get one FRESH EYES review[^\n]*and the other engine's fresh eyes, launched together/);
   assert.match(read(claudeRoot, 'skills', 'gate', 'SKILL.md'), /fresh eyes and the other engine for Small and Medium \(one finished report from each engine\)/);
