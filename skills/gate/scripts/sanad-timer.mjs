@@ -169,9 +169,91 @@ export function readMarks(dir) {
   }).filter((m) => !Number.isNaN(m.at.getTime()));
 }
 
+// 2026-12-08 (owner, last fix part 2, C9; test 11): "The timer books the loop's work under its own stages, not under
+// 'code'." Test 11 said code 30 min, though most of it was the loop's tools run by `sanad.mjs round` (the hooks mark a
+// stage only for a tool the session types itself). The loop's tools leave records with a start and an end:
+//   proof                  <state>/proof/runs/*.json (red-proof.mjs, run-record.mjs keepRunRecord)
+//   tests                  each CHECK_COMPLETED receipt a round record holds (<state>/proof/rounds/*.json), and the
+//                          receipts in the notes folder's evidence/check-*/metadata.json (report given the notes folder)
+//   checks before review   <state>/pre-review-runs/*.json (pre-review.mjs, pre-review-cache.mjs rememberRunTime)
+//   round job              the rest of a round record (sanad.mjs round: its own reading and printing)
+// The report splits each "code" stretch by them: the minutes under a record go to its stage (the first in this list
+// when two overlap), the rest stays code. Only "code" stretches are split; the total, the waits and the work minutes
+// (workMinutes, the budget) stay the same. A record counts for this timer when its folder is the timer's repository:
+// the name in the timer's folder, a "side repo <path>" mark, or the task.json of the notes folder given.
+const LOOP_STAGES = ['proof', 'tests', 'checks before review', 'round job'];
+// The notes folder's pointer to its timer (sanad.mjs TIMER_FILE).
+const TIMER_POINTER = 'timer-dir.txt';
+const stateDir = () => process.env.SANAD_STATE_DIR || path.join(os.homedir(), '.claude', 'state');
+const clean = (s) => String(s || '').replace(/[^A-Za-z0-9_.-]/g, '_').toLowerCase();
+function jsonFiles(dir) {
+  let names = [];
+  try { names = fs.readdirSync(dir).filter((n) => n.endsWith('.json')); } catch { return []; }
+  const out = [];
+  for (const n of names) { try { out.push(JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8'))); } catch { /* unreadable: not counted */ } }
+  return out;
+}
+/** The repository names this timer's records are matched by. */
+function timerRepos(dir, notes) {
+  const names = new Set();
+  const m = /^\d{4}-\d{2}-\d{2}T\d{4}-(.+)$/.exec(path.basename(path.resolve(dir)));
+  if (m) names.add(clean(m[1]));
+  for (const x of readMarks(dir)) if (x.kind === 'side' && x.text.startsWith('repo ')) names.add(clean(path.basename(x.text.slice(5).trim().replace(/[\\/]+$/, ''))));
+  if (notes) { try { const t = JSON.parse(fs.readFileSync(path.join(notes, 'task.json'), 'utf8')); if (t && t.repo) names.add(clean(path.basename(String(t.repo).replace(/[\\/]+$/, '')))); } catch { /* no task file */ } }
+  names.delete('');
+  return names;
+}
+/** The loop's timed records for this timer: [{ stage, from, to }] (ms). */
+export function loopStretches(dir, { notes = '' } = {}) {
+  const repos = timerRepos(dir, notes);
+  const ours = (...folders) => folders.some((f) => String(f || '').split(/[\\/]+/).some((s) => s && repos.has(clean(s))));
+  const out = [];
+  const add = (stage, a, b) => { const from = Date.parse(a), to = Date.parse(b); if (Number.isFinite(from) && Number.isFinite(to) && to > from) out.push({ stage, from, to }); };
+  const proof = path.join(stateDir(), 'proof');
+  for (const r of jsonFiles(path.join(proof, 'runs'))) {
+    const argv = Array.isArray(r && r.argv) ? r.argv.map(String) : [];
+    const at = argv.indexOf('--repo');
+    if (r && ours(r.cwd, at >= 0 ? argv[at + 1] : '')) add('proof', r.startedAt, r.endedAt);
+  }
+  for (const r of jsonFiles(path.join(proof, 'rounds'))) {
+    if (!r || r.kind !== 'round' || !ours(r.top)) continue;
+    add('round job', r.startedAt, r.endedAt);
+    for (const l of Array.isArray(r.lines) ? r.lines : []) {
+      if (!String(l).startsWith('CHECK_COMPLETED ')) continue;
+      try { const x = JSON.parse(String(l).slice('CHECK_COMPLETED '.length)); add('tests', x.startedAt, x.completedAt); } catch { /* not a receipt */ }
+    }
+  }
+  for (const r of jsonFiles(path.join(stateDir(), 'pre-review-runs'))) if (r && ours(r.top)) add('checks before review', r.startedAt, r.endedAt);
+  if (notes) {
+    let names = [];
+    try { names = fs.readdirSync(path.join(notes, 'evidence')).filter((n) => n.startsWith('check-')); } catch { /* none */ }
+    for (const n of names) { try { const x = JSON.parse(fs.readFileSync(path.join(notes, 'evidence', n, 'metadata.json'), 'utf8')); add('tests', x.startedAt, x.completedAt); } catch { /* none */ } }
+  }
+  return out;
+}
+/** The minutes of [from, to) (ms) by stage: each part under a loop record goes to its stage, the rest to 'code'. */
+function splitCode(from, to, stretches) {
+  const cuts = new Set([from, to]);
+  for (const s of stretches) for (const t of [s.from, s.to]) if (t > from && t < to) cuts.add(t);
+  const pts = [...cuts].sort((a, b) => a - b);
+  const out = new Map();
+  for (let i = 0; i + 1 < pts.length; i++) {
+    const mid = (pts[i] + pts[i + 1]) / 2;
+    const stage = LOOP_STAGES.find((st) => stretches.some((s) => s.stage === st && s.from <= mid && s.to > mid)) || 'code';
+    out.set(stage, (out.get(stage) || 0) + (pts[i + 1] - pts[i]) / 60000);
+  }
+  return out;
+}
+
 // Each mark lasts until the next one; the last lasts until `now`. Waits are listed apart so the user sees
 // what was work and what was waiting.
 export function report(dir, now = new Date()) {
+  // 2026-12-08 (C9): a notes folder is read through its pointer to its timer (steps.mjs prints `report <notes>`), and
+  // its task and receipts name the loop's records.
+  let notes = '';
+  if (!fs.existsSync(path.join(dir, FILE))) {
+    try { const saved = fs.readFileSync(path.join(dir, TIMER_POINTER), 'utf8').trim(); if (saved && fs.existsSync(path.join(saved, FILE))) { notes = dir; dir = saved; } } catch { /* a timer folder, or none */ }
+  }
   const all = readMarks(dir);
   // A "side" line is a review that ran beside the stages ("review <start> <end>"): not a step of the timeline.
   const marks = all.filter((m) => m.kind !== 'side');
@@ -198,15 +280,20 @@ export function report(dir, now = new Date()) {
   // longest first (2026-11-11: the slow part of a task was spread over a dozen lines).
   const byStage = new Map();
   let stage = '';
+  const stretches = loopStretches(dir, { notes });
+  let moved = 0;
   for (const r of rows) {
     if (r.kind === 'wait') { byStage.set('waiting', (byStage.get('waiting') || 0) + r.minutes); continue; }
     // The automatic timer's first marks, by what happens in them: reading and planning, then code.
     const name = r.text.replace(/^resumed: /, '').replace(/^start(?: \(auto(?:, estimate)?\))?: the user's (?:message|request).*$/, 'read and plan').replace(/^(?:start \(auto\): )?first code edit.*$/, 'code');
     if (name !== 'resumed') stage = name;
     if (isEnd(r)) continue;
-    byStage.set(stage || name, (byStage.get(stage || name) || 0) + r.minutes);
+    const at = stage || name;
+    // 2026-12-08 (C9): a code stretch gives the loop's records their own stages.
+    const parts = at === 'code' && stretches.length ? splitCode(r.at.getTime(), r.at.getTime() + r.minutes * 60000, stretches) : new Map([[at, r.minutes]]);
+    for (const [s, n] of parts) { byStage.set(s, (byStage.get(s) || 0) + n); if (s !== at) moved += n; }
   }
-  if (byStage.size < rows.filter((r) => !isEnd(r)).length || beside.length) {
+  if (byStage.size < rows.filter((r) => !isEnd(r)).length || beside.length || moved > 0) {
     const parts = [...byStage].filter(([, n]) => n >= 0.05).sort((a, b) => b[1] - a[1]).map(([name, n]) => `${name} ${fmt(n).trim()}`);
     const sideSum = new Map();
     for (const s of beside) sideSum.set(s.name, (sideSum.get(s.name) || 0) + s.minutes);

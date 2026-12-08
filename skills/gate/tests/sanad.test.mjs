@@ -29,7 +29,10 @@ function fixture() {
   fs.mkdirSync(repo, { recursive: true });
   gitIn(repo, 'init', '-q', '-b', 'base');
   fs.writeFileSync(path.join(repo, 'a.js'), 'export const a = 1;\n');
-  gitIn(repo, 'add', 'a.js');
+  // 2026-12-08 (last fix part 2, C6): "left to CI" now needs a CI job that runs the side's suite; these cases keep one.
+  fs.mkdirSync(path.join(repo, '.github', 'workflows'), { recursive: true });
+  fs.writeFileSync(path.join(repo, '.github', 'workflows', 'ci.yml'), 'on: pull_request\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node --test\n');
+  gitIn(repo, 'add', 'a.js', '.github');
   gitIn(repo, 'commit', '-q', '-m', 'base');
   gitIn(repo, 'checkout', '-q', '-b', 'feat');
   return { dir, repo, notes: path.join(dir, 'notes'), state: path.join(dir, 'state') };
@@ -137,8 +140,10 @@ test('each state of a small task prints its due step, with every path filled', a
   assert.match(read.out, /^SELF-READ: recorded for commit [0-9a-f]{10} — none$/m);
   r = run(fx, 'next');
   assert.deepEqual(stepsOf(r.out), ['checks-before-proof']);
-  // A later commit makes the step due again: the record is for the commit read.
-  gitIn(fx.repo, 'commit', '-q', '--allow-empty', '-m', 'one more');
+  // A later commit makes the step due again: the record is for the commit read. (2026-12-08, C5: a commit with the same
+  // tree, such as a squash, carries the read over; this one changes a file.)
+  fs.writeFileSync(path.join(fx.repo, 'a.js'), 'export const a = 22;\n');
+  gitIn(fx.repo, 'commit', '-q', '-am', 'one more');
   assert.deepEqual(stepsOf(run(fx, 'next').out), ['self-read']);
   assert.equal(selfRead(fx, 'fixed the empty-list case; test a.test.mjs').status, 0);
   r = run(fx, 'next');
