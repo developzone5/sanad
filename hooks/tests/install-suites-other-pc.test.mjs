@@ -365,15 +365,17 @@ describe('an install with another PC set', { concurrency: 4 }, () => {
     assert.equal(fs.existsSync(f.live + '/claude/backups/.install.lock'), false, 'the install lock is free');
   });
 
-  it('the other PC does not answer: one line, and both suites run here as before', async (t) => {
+  // 2026-12-08 (owner): "It never moves the suites to this PC without telling me." Until then this case ran both suites
+  // here with one line nobody had to read; now the install asks before any test (install-other-pc-ask.test.mjs).
+  it('the other PC does not answer: the install asks in one line, exit 6, and nothing runs or changes', async (t) => {
     const f = fixture(t);
     f.there('down', '');
     const r = await f.run('no-answer');
-    assert.equal(r.status, 0, r.all);
-    assert.match(r.stdout, /^SUITES: run here — fake-pc\.invalid does not answer by name or by any sanad\.remoteAddress$/m);
-    assert.deepEqual(shape(f), BOTH_HERE);
-    assert.ok(f.runs().every((l) => l.includes('| live: new text |')));
-    assert.doesNotMatch(f.releases(), /before the write/);
+    assert.equal(r.status, 6, r.all);
+    assert.match(r.stdout, /^ASK: fake-pc\.invalid does not answer at its saved address; its name is not known yet\. Send its new address and save it with: git config --global --replace-all sanad\.remoteAddress <new address> — or run on this PC: SANAD_SUITES=here SANAD_INSTALL=whole SANAD_REVIEW=\S+ bash ~\/\.claude\/scripts\/workflow-install\.sh \S+ \S+ no-answer$/m);
+    assert.deepEqual(f.runs(), []);
+    assert.equal(f.doc(), 'old text\n');
+    assert.equal(f.releases(), '');
     assert.deepEqual(f.held(), []);
   });
 
