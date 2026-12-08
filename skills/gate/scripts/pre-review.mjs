@@ -79,7 +79,7 @@ import { fileURLToPath } from 'node:url';
 import { isMain } from './is-main.mjs';
 import { fileKind, format as formatSize, sizeTask } from './size-check.mjs';
 import { bashEnv, gitBash } from './git-bash.mjs';
-import { checkKey, claim, lookup, release, remember, runIdentity, runningNow, rememberBeforeProof, rememberFullRun, workTree, notesInputs, notesParts, inputsOf, BEFORE_PROOF_FILES } from './pre-review-cache.mjs';
+import { checkKey, claim, lookup, release, remember, runIdentity, runningNow, rememberBeforeProof, rememberFullRun, rememberRunTime, workTree, notesInputs, notesParts, inputsOf, BEFORE_PROOF_FILES } from './pre-review-cache.mjs';
 import { recordLine } from './trusted.mjs';
 import { changeSet, foreignLine } from './change-set.mjs';
 import { noBreakPlan, SMALL_ADVICE } from './siblings.mjs';
@@ -558,6 +558,14 @@ export function failureLines(text) {
 // (2026-12-06). Every other check is cheap and runs first.
 export const isHeavyCheck = (c) => Boolean(c && (c.remote || /^(?:lint|types|format|build)\b/.test(String(c.name))));
 
+// The open places a places check printed (`OPEN: P<n> · …`), as `P3..P9` when they run on, else `P3, P5`; '' for none.
+export function openPlaces(text) {
+  const ns = [...new Set([...String(text || '').matchAll(/^\s*OPEN: P(\d+)\b/gm)].map((m) => Number(m[1])))].sort((a, b) => a - b);
+  if (!ns.length) return '';
+  if (ns.length === 1) return `P${ns[0]}`;
+  return ns.every((v, i) => i === 0 || v === ns[i - 1] + 1) ? `P${ns[0]}..P${ns[ns.length - 1]}` : ns.map((v) => `P${v}`).join(', ');
+}
+
 // One `FIX <check>:` line per failed check, with the command that fixes it (2026-11-25, owner: "one run names every
 // failure, each with the exact command that fixes it"). A check that did not run because one above failed gets none.
 export function fixLines(results, { repo = '<repo>', base = '<base>', notes = '<notes>' } = {}) {
@@ -570,6 +578,10 @@ export function fixLines(results, { repo = '<repo>', base = '<base>', notes = '<
     const name = String(r.name);
     let fix;
     if (name === 'commits') fix = `make one commit: git reset --soft $(git merge-base ${q(base)} HEAD) && git commit -m "<type(scope): what>"`;
+    // 2026-12-08 (C4): the open places by number, so the line names what to close before the slow checks can start.
+    else if (name === 'places' && openPlaces(text) && !/search it with places\.mjs --names/.test(text)) {
+      fix = `${openPlaces(text)} open — close them, then run again: node ${q(gate + '/places.mjs')} --close ${q(n('places.md'))} --set "P<n>=C<k>" (or "P<n>=none: <why>")`;
+    }
     else if (name === 'places') fix = /not on the places list/.test(text)
       ? `add the changed code's places: node ${q(gate + '/places.mjs')} --refresh ${q(n('places.md'))} --repo ${q(repo)} --add-changed --base ${q(base)}; then open and close each OPEN place: node ${q(gate + '/places.mjs')} --close ${q(n('places.md'))} --set "P<n>=C<k>" (or "P<n>=none: <why>")`
       : `open each OPEN place above, then close it: node ${q(gate + '/places.mjs')} --close ${q(n('places.md'))} --set "P<n>=C<k>" (or "P<n>=none: <why>")`;
@@ -650,6 +662,7 @@ export async function preReview(opts) {
     const block = resultLines({ name: 'changed files', code: 1, out: foreignLine(set), ms: Date.now() - began });
     const summary = `${label}: 0 of 1 checks passed · ${opts.repo}`;
     say(block.join('\n')); say(summary);
+    rememberRunTime(opts.repo, began, false);
     return { ok: false, text: [summary, ...block].join('\n') };
   }
   // The list files as they are before the checks are chosen (re-check 3: a break list that appeared after the plan was
@@ -813,9 +826,15 @@ export async function preReview(opts) {
   const order = [...checks].sort((a, b) => Number(!LISTS.test(a.name)) - Number(!LISTS.test(b.name)));
   const cheap = order.filter((c) => !isHeavyCheck(c)), heavy = order.filter(isHeavyCheck);
   const firstEnded = await runChecks(cheap, run);
-  const heavyEnded = await runChecks(heavy, run);
+  // 2026-12-08 (owner, last fix part 2, C4; test 11 problem 7): each commit opened new caller places, and two runs
+  // failed on the test machine after 90 to 150 s. The places check runs here first; while it fails, the slow checks
+  // (lint, types, format, build, all remote ones) do not start: they are listed as skipped, and FIX places names the
+  // places to close and the command. This wins over the 2026-12-02 rule above for the places check only.
+  const placesFailed = cheap.some((c, i) => c.name === 'places' && firstEnded[i] && firstEnded[i].code !== 0);
+  if (placesFailed) for (const c of heavy) skipped.push({ name: c.name, why: 'it starts when the places list passes' });
+  const heavyEnded = placesFailed ? [] : await runChecks(heavy, run);
   const ended = order.map((c) => (cheap.includes(c) ? firstEnded[cheap.indexOf(c)] : heavyEnded[heavy.indexOf(c)]));
-  const results = [...checks.map(c => ended[order.indexOf(c)]), ...owedResults];
+  const results = [...checks.map(c => ended[order.indexOf(c)]).filter(Boolean), ...owedResults];
   const skippedText = skipped.length ? ` · ${skipped.length} skipped: ${skipped.map(s => s.name).join(', ')}` : '';
   const summary = `${label}: ${results.filter(r => r.code === 0).length} of ${results.length} checks passed${skippedText} · ${files.length} changed file(s) · ${opts.repo}`;
   const lines = [summary];
@@ -857,6 +876,8 @@ export async function preReview(opts) {
     const record = steady ? rememberFullRun(opts.repo, { tree: fullStart.tree, head: fullStart.head, base: opts.base, inputs: inputsOf(parts) }) : null;
     if (record) { const l = recordLine('pre-review', record.tree, record); lines.push(l); say(l); }
   }
+  // 2026-12-08 (C9): the run's start and end, for the timer's "checks before review" stage.
+  rememberRunTime(opts.repo, began, ok);
   return { ok, text: lines.join('\n') };
 }
 

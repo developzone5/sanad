@@ -231,7 +231,7 @@ export function judgeAnswers(list, sel) {
     if (note.state !== 'open') { refused.push({ n, reason: 'already closed (' + note.state + ')' }); return; }
     lines.push({ n, line });
   };
-  for (const n of sel.fixed || []) add(n, `NOTE ${n}: fixed — ${oneLine(sel.what || '')}`, 'fixed');
+  for (const n of sel.fixed || []) add(n, `NOTE ${n}: fixed${sel.noBehavior ? ', no behavior change' : ''} — ${oneLine(sel.what || '')}`, 'fixed');
   for (const n of sel.user || []) add(n, `NOTE ${n}: user — "${quotable(sel.words || '')}"`, 'user');
   for (const n of sel.refuted || []) add(n, `NOTE ${n}: refuted — ${oneLine(((refutable.find((x) => x.n === n) || {}).evidence) || "no note check refuted this note")}`, 'refuted');
   // A past-five note is closed for the guards already: its owner line is a record, judged above, not by the guards' rules.
@@ -465,7 +465,10 @@ export async function gateRecords(o, list) {
   // Review round 2 (H2, H5): each side's command in its own folder; a text change with no test command takes any passing
   // check of this tree (lint, a build): it has no test to run, and the push guard asks for one evidence check of the tree.
   const sanadTool = await import('./sanad.mjs');
-  const ciSize = Boolean(facts) && ['small', 'tiny', 'text'].includes(sizedNow);
+  // 2026-12-08 (owner, last fix part 2, C6; test 11 problem 12): "left to CI" only when the repo's CI runs every side's
+  // suite (sanad.mjs ciCoverage, read for a small change); otherwise the full suite's own receipt is asked for, as on a
+  // medium change. A text change still needs no suite.
+  const ciSize = Boolean(facts) && ['small', 'tiny', 'text'].includes(sizedNow) && (sizedNow !== 'small' || sanadTool.ciCoverage(top, facts.task, facts.base).all);
   const sidesNow = ciSize ? sanadTool.sidesOfTask(facts.task).map((x) => ({ test: x.test, cwd: path.resolve(top, String(x.cwd || '.')) })) : [];
   const focus = sidesNow.map((x) => x.test);
   const textOnly = ciSize && !sidesNow.length && ['tiny', 'text'].includes(sizedNow);
@@ -510,7 +513,7 @@ export async function gateRecords(o, list) {
 }
 
 const VALUE = ['--repo', '--transcript', '--reports', '--notes', '--fixed', '--what', '--user', '--decision', '--words', '--refuted', '--kind', '--for', '--question', '--why', '--untested', '--goals', '--tests', '--build', '--attack', '--security', '--ran'];
-const FLAG = ['--open', '--json', '--review', '--gate'];
+const FLAG = ['--open', '--json', '--review', '--gate', '--no-behavior', '--now'];
 const COMMANDS = ['list', 'answer', 'ask', 'decide', 'verdict'];
 function parse(argv) {
   const o = { command: argv[0] };
@@ -527,7 +530,8 @@ function parse(argv) {
 
 const USAGE = 'Usage: node notes.mjs list [--open] [--json] <source>\n' +
   '       node notes.mjs answer [--fixed N1,G2 --what "<what changed and its test>"] [--user N3 (--decision D1 --notes <dir> | --words "<the owner\'s exact words>")] [--refuted N4] <source>\n' +
-  '       node notes.mjs ask [--notes <dir>] <source>\n' +
+  '       node notes.mjs answer --fixed N1 --no-behavior --what "<what changed>" --notes <dir> <source>   (a refactor the re-check confirmed)\n' +
+  '       node notes.mjs ask [--notes <dir>] [--now] <source>   (--now: a choice that cannot be undone, asked before the proof)\n' +
   '       node notes.mjs decide --kind ' + KINDS.join('|') + ' --words "<the owner\'s exact words>" [--for N1,N2] [--question "<text>"] --notes <dir> [<source>]\n' +
   '       node notes.mjs decide --kind mine --words "<the choice>" --why "<the reason>" --notes <dir>\n' +
   '       node notes.mjs verdict --review [--notes <dir>] [--goals <k>] [--untested <n>] <source>\n' +
@@ -587,9 +591,65 @@ function runList(o, out) {
   return 0;
 }
 
+// 2026-12-08 (owner, last fix part 2, B2; test 11 problem 10): a refactor (N1, N2, N10) has no test that fails on the
+// reviewed code, so it could not close as fixed and went to the owner as done work. `answer --fixed N<n> --no-behavior`
+// closes it as "fixed, no behavior change" only on what the re-check reviewer and git show, never on the builder's word:
+//   1. a re-check pin (review-pin.json, kind recheck) after the reviewed pin: the fix round was re-checked;
+//   2. its report, <notes>/recheck-review.md, written after that pin, says RECOMMEND: PASS and re-raises no note at the
+//      note's file:line (its NOTES block names no N<n> and no such place);
+//   3. git diff between the reviewed commit and the re-checked commit changes the note's lines (its file:line, 3 lines
+//      either way): the change the note asked for is in the code the re-check read.
+// The guards still judge the line as any fixed line: a code change and a passing test after the note.
+export const RECHECK_REPORT = 'recheck-review.md';
+// The notes a no-behavior answer recorded as waiting for the re-check: { notes: [{ n, text }] } in <notes>/RECHECK_WAIT.
+// sanad.mjs reads it (facts.notes.recheckWait) and steps.mjs proofHold lets such a note hold nothing. It closes nothing.
+export const RECHECK_WAIT = 'recheck-wait.json';
+// The noBehaviorWhy reasons that only wait for the re-check (it is not pinned, reported or saved yet).
+const RECHECK_DUE = /^(?:no re-check of the fix round is pinned yet|the re-check report is not saved|the saved re-check report is older)/;
+function writeRecheckWait(notesDir, waiting) {
+  const file = path.join(notesDir, RECHECK_WAIT);
+  let had = [];
+  try { had = JSON.parse(fs.readFileSync(file, 'utf8')).notes || []; } catch { had = []; }
+  const all = [...had.filter((h) => !waiting.some((w) => w.text === h.text)), ...waiting];
+  fs.writeFileSync(file, JSON.stringify({ notes: all }, null, 2) + '\n');
+}
+const MARGIN = 3;
+export function noBehaviorWhy(notesDir, note, repo) {
+  let data = null;
+  try { data = JSON.parse(fs.readFileSync(path.join(notesDir, 'review-pin.json'), 'utf8')); } catch { data = null; }
+  const pins = data && Array.isArray(data.pins) ? data.pins.filter((x) => x && /^[0-9a-f]{40,64}$/.test(String(x.commit || ''))) : [];
+  const reviewedAt = pins.map((x) => x.kind !== 'recheck').lastIndexOf(true);
+  const recheck = reviewedAt < 0 ? null : pins.slice(reviewedAt + 1).filter((x) => x.kind === 'recheck').pop();
+  if (!recheck) return 'no re-check of the fix round is pinned yet: run the re-check first (review-brief.mjs --recheck), then answer again';
+  const file = path.join(notesDir, RECHECK_REPORT);
+  if (!isFile(file)) return `the re-check report is not saved: save the re-check reviewer's report as ${slash(file)}`;
+  const pinnedAt = Date.parse(recheck.at || '');
+  if (Number.isFinite(pinnedAt) && fs.statSync(file).mtimeMs < pinnedAt) return 'the saved re-check report is older than the re-check pin: save the newest re-check report';
+  const text = fs.readFileSync(file, 'utf8');
+  if (!/^\s*RECOMMEND:\s*PASS\b/m.test(text)) return 'the re-check report does not say RECOMMEND: PASS';
+  const place = placeOf(note.text);
+  const m = /^(.*):(\d+)$/.exec(place);
+  if (!m) return 'the note names no file:line, so git cannot show that its lines changed: answer it with the note check or the owner';
+  const block = (/^\s*NOTES:([\s\S]*?)^\s*END NOTES\b/m.exec(text) || [, ''])[1];
+  const fileName = path.basename(m[1]).toLowerCase();
+  if (new RegExp(`\\b(?:N|NOTE\\s*)${note.n}\\b`, 'i').test(block) || block.toLowerCase().includes(fileName + ':' + m[2])) return `the re-check report raises NOTE ${note.n} (or its place) again`;
+  const reviewed = pins[reviewedAt].commit;
+  let diff = '';
+  try { diff = execFileSync('git', ['diff', '-U0', reviewed, recheck.commit, '--', m[1]], { cwd: repo, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }); }
+  catch { return `git cannot compare ${reviewed.slice(0, 12)} and ${recheck.commit.slice(0, 12)} in ${slash(repo || '?')}`; }
+  const line = Number(m[2]);
+  const touched = [...diff.matchAll(/^@@ -(\d+)(?:,(\d+))? \+\d+(?:,\d+)? @@/gm)].some((h) => {
+    const start = Number(h[1]), count = h[2] === undefined ? 1 : Number(h[2]);
+    const lo = start, hi = count === 0 ? start + 1 : start + count - 1;
+    return lo <= line + MARGIN && hi >= line - MARGIN;
+  });
+  return touched ? '' : `git shows no change at ${place} (${MARGIN} lines either way) between the reviewed and the re-checked commit`;
+}
+
 async function runAnswer(o, out, err) {
   if (!o.fixed && !o.user && !o.refuted) throw usage('answer needs --fixed, --user or --refuted');
   if (o.fixed && !o.what) throw usage('--fixed needs --what "<what changed and its test>"');
+  if (o['no-behavior'] && (!o.fixed || !o.notes)) throw usage('--no-behavior needs --fixed N<n> --what "<what changed>" --notes <dir> (the folder of the review pins and the re-check report)');
   if (o.user && [o.decision, o.words].filter((x) => x !== undefined).length !== 1) throw usage('--user needs one of --decision D<n> or --words "<the owner\'s exact words>"');
   let words = o.words;
   if (o.user && o.decision !== undefined) {
@@ -603,8 +663,30 @@ async function runAnswer(o, out, err) {
   const sel = { fixed: o.fixed ? resolveTargets(o.fixed, list) : [], what: o.what, user: o.user ? resolveTargets(o.user, list) : [], words, refuted: o.refuted ? resolveTargets(o.refuted, list) : [], ownerSaid: (said, text) => ownerSaid(said, o, false, text ? [text] : []) };
   const twice = [...sel.fixed, ...sel.user, ...sel.refuted].filter((n, i, all) => all.indexOf(n) !== i);
   if (twice.length) throw usage(`NOTE ${twice[0]} has two answers in one run: give each note one answer`);
+  sel.noBehavior = Boolean(o['no-behavior']);
   const judged = judgeAnswers(list, sel);
   const refused = judged.refused;
+  if (sel.noBehavior) {
+    const notesDir = path.resolve(o.notes);
+    let repo = o.repo ? path.resolve(o.repo) : '';
+    if (!repo && store) { try { repo = String(store.readTask(notesDir)?.repo || ''); } catch { repo = ''; } }
+    const waiting = [];
+    for (const n of sel.fixed) {
+      const note = list.find((x) => x.n === n);
+      if (!note || refused.some((r) => r.n === n)) continue;
+      const why = noBehaviorWhy(notesDir, note, repo);
+      if (why) refused.push({ n, reason: `not closed as fixed, no behavior change: ${why}` });
+      if (why && RECHECK_DUE.test(why)) waiting.push({ n, text: note.text });
+    }
+    refused.sort((a, b) => a.n - b.n);
+    // 2026-12-08 (review by Codex): the re-check this line needs must not wait for this note. The note is recorded as
+    // waiting for the re-check (RECHECK_WAIT): it holds neither the proof nor the re-check, and stays open until the
+    // re-check reports and this answer is given again.
+    if (waiting.length) {
+      writeRecheckWait(notesDir, waiting);
+      err(`WAITS FOR THE RE-CHECK: ${waiting.map((w) => 'NOTE ' + w.n).join(', ')} — the proof and the re-check go on; once the re-check reports, run this answer again\n`);
+    }
+  }
   // 2026-11-22 (owner): a note the guards accept as answered closes, even when another note of the same run is still
   // open (a fixed note no longer waits for a note that waits for the owner). The open ones are named, and the run
   // still ends with exit 1, so nothing is called done.
@@ -620,7 +702,8 @@ async function runAnswer(o, out, err) {
   err('SEND: these NOTE lines as one message with no tool call, unless the guards of this release read them from this run.\n');
   // 2026-12-07 (owner, speed part 2 task 3; test 9 problem 8): a fixed note with no red run on the reviewed code gets the
   // exact red run through the proof tool, never a hand-made probe (a git stash cost a 173 s permission window).
-  if (o.notes && sel.fixed.length) {
+  // A no-behavior fix has no red run by its nature: the re-check and git stood in for it above.
+  if (o.notes && sel.fixed.length && !sel.noBehavior) {
     const notesDir = path.resolve(o.notes);
     const pin = (newestPin(notesDir) || {}).commit;
     const red = pin ? redNotes(notesDir, pin) : new Map();
@@ -630,12 +713,49 @@ async function runAnswer(o, out, err) {
   return refused.length ? 1 : 0;
 }
 
+// What the end list waits for: 'the proof' (the task's proof record has no PROVED entry of this tree, in a lane that asks
+// for one) and 'the re-check' (a note was fixed, and no re-check pin after the reviewed pin has a finished reviewer run).
+// A task that cannot be read waits for nothing: the end list is asked as before.
+export async function owedBeforeAsk({ notesDir, list, repo }) {
+  const owed = [];
+  let facts = null, top = repo ? path.resolve(repo) : '';
+  if (!top) { try { top = String(store?.readTask(notesDir)?.repo || ''); } catch { top = ''; } }
+  if (top) { try { facts = (await import('./sanad.mjs')).readFacts({ repo: top, notes: notesDir }); } catch { facts = null; } }
+  const noProofLane = Boolean(facts) && ((facts.lane === 'text' && !facts.textProof) || (facts.testsOnly && facts.switches && facts.switches.testsOnlyLane));
+  if (facts && facts.proof && !facts.proof.done && !noProofLane) owed.push('the proof');
+  if (list.some((n) => n.state === 'fixed')) {
+    let pins = [];
+    try { pins = JSON.parse(fs.readFileSync(path.join(notesDir, 'review-pin.json'), 'utf8')).pins || []; } catch { pins = []; }
+    const reviewedAt = pins.map((x) => x && x.kind !== 'recheck').lastIndexOf(true);
+    const recheck = pins.slice(reviewedAt + 1).filter((x) => x && x.kind === 'recheck').pop();
+    const at = recheck ? Date.parse(recheck.at || '') : NaN;
+    const runs = list.scan && Array.isArray(list.scan.reviews) ? list.scan.reviews : null;
+    // Review by Codex (2026-12-08): with report files only (no session log), a pin is not a report. The re-check counts
+    // once its saved report is newer than the pin, as noBehaviorWhy reads it.
+    const saved = () => { try { return fs.statSync(path.join(notesDir, RECHECK_REPORT)).mtimeMs >= (Number.isFinite(at) ? at : 0); } catch { return false; } };
+    const done = recheck && (runs ? runs.some((r) => r && r.doneAt && !(Date.parse(r.launchAt || '') < at)) : saved());
+    if (!done) owed.push('the re-check');
+  }
+  return owed;
+}
+
 async function runAsk(o, out) {
   const list = readNotes(o);
   const notesDir = o.notes ? path.resolve(o.notes) : '';
   const record = notesDir ? readEndList(notesDir) : { asked: [], added: [] };
   const decisions = await readDecisionList(notesDir);
   const { ask, decided, added } = askList(list, decisions, checkerViews(notesDir, list), askedTexts(record), record.asked.length > 0);
+  // 2026-12-08 (owner, last fix part 2, B4; test 11 problem 11): a Question never holds the proof or the re-check. Before
+  // both are done the end list is not asked: its items are printed "for later" and nothing is saved. --now asks at once
+  // (a choice that cannot be undone, as the notes step says).
+  const owed = ask.length && notesDir && !o.now ? await owedBeforeAsk({ notesDir, list, repo: o.repo }) : [];
+  if (owed.length) {
+    const rows = [`END LIST LATER: the end list is asked once, after ${owed.join(' and ')}. Do those first; ask nothing now.`];
+    ask.forEach((a) => rows.push(`for later: ${a.mark} ${a.text}`));
+    rows.push(`NEXT: after ${owed.join(' and ')}, run: node ${slash(path.join(here, 'notes.mjs'))} ask --notes ${quote(slash(notesDir))}`);
+    out(rows.join('\n') + '\n');
+    return 0;
+  }
   const rows = ask.length ? [`ASK NOW: ${ask.length} question(s) for the owner, in one message${list.checked ? '' : ' (' + NOT_CHECKED + ')'}`] : ['ASK NOW: nothing to ask'];
   ask.forEach((a, i) => rows.push(`${i + 1}. ${a.mark} ${a.rare ? '(rare case) ' : a.later ? '(past the five) ' : ''}${a.text} · Recommended: ${a.recommended}`));
   for (const d of decided) rows.push(`DECIDED (not asked again): N${d.n} · ${d.id} · "${d.words}"`);
@@ -657,8 +777,8 @@ async function runAsk(o, out) {
 // in the session, read with the scanner's own humanWords. Guarded: a scanner without humanWords export, or no session
 // log to read, gives null (not checked) and the old behaviour stays. true = found, false = not in any owner message.
 const flat = (s) => String(s).toLowerCase().replace(/[\s"'`‘’“”]+/g, ' ').trim();
-// exact = true (a design choice): one whole owner message must EQUAL the words (or a question-dialog answer's chosen option
-// equals them). A longer message that only contains them ("do not use option B") does not count.
+// exact = true (a design choice): the words must be whole sentences of one owner message (wholeSentences), or a
+// question-dialog answer's chosen option equals them. Part of a sentence ("do not use option B") does not count.
 // The question-dialog answers are read by the scanner itself (hooks/lib/transcript-scan.js, askAnswers: both host
 // wordings and toolUseResult.answers); it exposes them as reviewDecisions on its scan result. This tool never
 // parses the dialog text.
@@ -679,7 +799,32 @@ export function ownerSaid(words, o = {}, exact = false, after = []) {
   try { said = codexUserMessages(repo); } catch { return claude; }
   if (!said.length) return claude;
   const want = flat(words);
-  return said.some((m) => (exact ? flat(m) === want : flat(m).includes(want))) ? true : (claude === null ? false : claude);
+  return said.some((m) => (exact ? wholeSentences(m, words) : flat(m).includes(want))) ? true : (claude === null ? false : claude);
+}
+// 2026-12-08 (owner, last fix part 2, B3; test 11 problem 3): the exact rule refused the owner's plan-stop words and a
+// mid-turn message 4 times: each was one sentence of a longer message. The exact rule now reads whole sentences: the words
+// equal one or more whole sentences of one owner message, in order ("..." or "…" between parts skips sentences). Part of a
+// sentence ("use option B" of "Do not use option B.") still does not count.
+const SENTENCE_END = /(?<=[.!?])\s+/;
+export function wholeSentences(message, words) {
+  const sentences = String(message || '').split(SENTENCE_END).map(flat).filter(Boolean);
+  const parts = String(words || '').split(/\s*(?:\.\.\.|…)\s*/).map(flat).filter(Boolean);
+  if (!parts.length) return false;
+  let from = 0;
+  for (const part of parts) {
+    let hit = -1;
+    for (let i = from; i < sentences.length && hit < 0; i++) {
+      let run = '';
+      for (let j = i; j < sentences.length; j++) {
+        run = run ? run + ' ' + sentences[j] : sentences[j];
+        if (run === part) { hit = j; break; }
+        if (run.length > part.length) break;
+      }
+    }
+    if (hit < 0) return false;
+    from = hit + 1;
+  }
+  return true;
 }
 // The needle of a note: the longest run of its text that a session log row holds as written (the scanner joins the
 // report's columns with " — "; a quote or a backslash is escaped in the row), 12 characters or more.
@@ -705,7 +850,7 @@ function claudeOwnerSaid(words, o, exact, repo, after = []) {
     if (pending.length) pending = pending.filter((w) => !row.includes(w));
     let entry; try { entry = JSON.parse(row); } catch { continue; }
     let said = null; try { said = scan.humanWords(entry); } catch { said = null; }
-    if (said && (exact ? flat(said) === want : flat(said).includes(want))) { if (!pending.length) return true; any = true; }
+    if (said && (exact ? wholeSentences(said, words) : flat(said).includes(want))) { if (!pending.length) return true; any = true; }
   }
   if (any) return false;   // typed only before the note was given
   if (exact && dialogAnswers(file, scan).some((opt) => flat(opt) === want)) return true;
@@ -762,9 +907,12 @@ NOTES: no decision written
     return 1;
   }
   const store = await decisionStore();
-  const same = (await readDecisionList(notesDir)).find((d) => d.kind === o.kind && d.words === words && d.notes.join(',') === targets.join(','));
+  // Review by Codex (2026-12-08): the same words for two questions ("Yes, include it" for P3, then for P4) are two
+  // decisions; only the same kind, words, notes and question is the same one.
+  const asked = oneLine(o.question || '');
+  const same = (await readDecisionList(notesDir)).find((d) => d.kind === o.kind && d.words === words && d.notes.join(',') === targets.join(',') && oneLine(String((d.raw && d.raw.question) || '')) === asked);
   let id = same && same.id;
-  if (same) out(`ALREADY DECIDED: ${id} (the same kind, words and notes): no second record\n`);
+  if (same) out(`ALREADY DECIDED: ${id} (the same kind, words, notes and question): no second record\n`);
   else {
     const made = store.addDecision(notesDir, { kind: o.kind, question: oneLine(o.question || ''), words, source: o.kind === 'note' ? (checked ? 'session' : NOT_CHECKED) : 'typed by the author', notes: targets.map((n) => 'N' + n) });
     id = String((made && made.id) || (typeof made === 'string' ? made : '') || ((await readDecisionList(notesDir)).pop() || {}).id || '');

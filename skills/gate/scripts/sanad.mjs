@@ -26,7 +26,7 @@
 //   `start --names`, `round` and `end` run the printed steps in order through run-steps.mjs, which prints only the
 //   record lines it checked on disk; the guards credit a plain run of `sanad.mjs round` as the evidence runs it holds.
 // - A missing or broken record file reads as "not done". No command here stops on one.
-// - `next` reads no file of the repository; with more than 200 untracked files it says so and reads no
+// - `next` reads no file of the repository but its CI files (.github/workflows, C6 2026-12-08); with more than 200 untracked files it says so and reads no
 //   proof record for that tree.
 import cp from 'node:child_process';
 import crypto from 'node:crypto';
@@ -34,7 +34,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { isMain } from './is-main.mjs';
-import { parseSiblings, jobOpenReason } from './siblings.mjs';
+import { parseSiblings, jobOpenReason, openSiblingNames } from './siblings.mjs';
 import { requestStart, report as timerReport, workMinutes, sessionTimer } from './sanad-timer.mjs';
 import { readRecord, codeFingerprint, recordKey, oldEntries } from './proof-record.mjs';
 import { foreignLine as foreignText } from './change-set.mjs';
@@ -43,6 +43,7 @@ import { sessionRuns, seenReceipts, seenRecord, reviewRecord, firstRound, taskSt
 import { startRoundRecord, HELD_LINE, launchTimes, seenRounds, roundHolds, roundReceipts, roundReceiptWhy, fullRunTime, filteredRunSeen } from './run-record.mjs';
 import { due, render, switchLines, stopFor, breakPlan, budgetLine, askOwner, pathFor, pageSide, GATE_DIR, q } from './steps.mjs';
 import { readProject, projectLines } from './project.mjs';
+import { planFacts } from './plan-places.mjs';
 import { browserState } from './browser-check.mjs';
 import { specFor, writeSpec } from './specs.mjs';
 import { ranCommand, ranTests, remoteWords } from './test-runs.mjs';
@@ -79,6 +80,128 @@ export function taskTimer(notes, top) {
 export const SMALL_CI = "the PR's CI checks (a small change runs no full suite on the test machine)";
 // The sizes whose full suite is left to CI (lane names and the size check's names): small, and text (tiny).
 export const CI_SIZES = ['small', 'text', 'tiny'];
+// 2026-12-08 (owner, last fix part 2, C6; test 11 problem 12): "The PR text says 'left to CI' for a side only when the
+// repo's CI really runs that side's suite. Where it does not, a Small task runs that side's suite once and the text says
+// so." The repo's CI files are read, simply: a workflow that runs on a push or a pull request, with a step whose `run:`
+// holds a test command, in the side's folder (`working-directory:` of the step or the job, or `cd <folder>` before it),
+// or at the top naming a path in the folder (`dotnet test EduQuest/EduQuest.sln`). What it cannot tell is not left to CI.
+const TEST_RUN = /\b(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test(?::\S+)?|npx\s+vitest|vitest|jest|mocha|node\s+--test|dotnet\s+test|pytest|go\s+test|cargo\s+test|mvn\b[^\n]*\btest|gradlew?\b[^\n]*\btest)\b/;
+const cleanDir = (d) => String(d || '').trim().replace(/^['"]|['"]$/g, '').replace(/\\/g, '/').replace(/^\.\/?/, '').replace(/\/+$/, '');
+// Review by Codex (2026-12-08): a test command that names one test file or a test filter runs part of the suite, never
+// the suite (`npx vitest run smoke.test.ts`, `dotnet test --filter Smoke`).
+const PART_RUN = /\S+\.(?:test|spec)\.[cm]?[jt]sx?\b|\s(?:-t|--grep|--filter|--testNamePattern|--test-name-pattern|-k)(?:[\s=]|$)/;
+/**
+ * The workflow's triggers that run on a pull request of the task: { pr: boolean } read from its `on:` part. Review by
+ * Codex (2026-12-08): a push only to main runs nothing on a feature PR. A pull_request trigger counts when it has no
+ * branch filter or its filter names `base` (the PR's base branch); a push counts only with no branch filter (it runs on
+ * the feature branch's own push). A filter with no known base, or a form it cannot read, does not count.
+ */
+export function ciRunsOnPr(head, base = '') {
+  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const names = (t) => (base ? new RegExp(`(?:^|[\\s\\[,'"])${esc(base)}(?:[\\s\\],'"]|$)`, 'm').test(t) : null);
+  const inline = /^(?:on|"on"|'on'|true):[ \t]*(\S.*)$/m.exec(head);
+  if (inline) return inline[1].replace(/[[\]"']/g, ' ').split(/[\s,]+/).some((w) => /^(?:pull_request(?:_target)?|push)$/.test(w));
+  const ls = head.split(/\r?\n/);
+  const at = ls.findIndex((l) => /^(?:on|"on"|'on'|true):\s*$/.test(l));
+  if (at < 0) return false;
+  const trig = [];
+  let cur = null;
+  for (const l of ls.slice(at + 1)) {
+    if (!l.trim() || /^\s*#/.test(l)) continue;
+    const ind = l.length - l.trimStart().length;
+    if (ind === 0) break;
+    const t = /^\s*([\w-]+):/.exec(l);
+    if (!cur || ind <= cur.ind) { if (t) { cur = { name: t[1], ind, text: '' }; trig.push(cur); } continue; }
+    cur.text += l + '\n';
+  }
+  return trig.some((t) => {
+    const only = /^\s*branches:/m.test(t.text), ignore = /^\s*branches-ignore:/m.test(t.text);
+    if (/^pull_request(?:_target)?$/.test(t.name)) return only ? names(t.text) === true : ignore ? names(t.text) === false : true;
+    return t.name === 'push' && !only && !ignore;
+  });
+}
+/**
+ * The test steps of one workflow file: [{ dir, run }] (dir: '' for the top, null when it cannot be told). `base`: the PR's
+ * base branch, for the triggers' branch filters (ciRunsOnPr).
+ */
+export function ciTestSteps(text, base = '') {
+  const lines = String(text || '').split(/\r?\n/);
+  const out = [];
+  const indent = (l) => l.length - l.trimStart().length;
+  const jobsAt = lines.findIndex((l) => /^jobs:\s*$/.test(l));
+  if (jobsAt < 0) return out;
+  if (!ciRunsOnPr(lines.slice(0, jobsAt).join('\n'), base)) return out;
+  // The workflow's own `defaults: run: working-directory:` holds for every job that sets none.
+  const fileDir = (lines.slice(0, jobsAt).map((l) => /^\s+working-directory:\s*(.+)$/.exec(l)).find(Boolean) || [])[1] || '';
+  let jobDir = fileDir, stepsIndent = -1, step = null;
+  const flush = () => {
+    if (!step || !TEST_RUN.test(step.run)) { step = null; return; }
+    const wd = step.wd !== undefined ? step.wd : jobDir;
+    const dir = /\$\{\{/.test(wd) ? null : cleanDir(wd);
+    // A `cd <folder>` before the test command moves it there (a cd with a variable cannot be told).
+    const cdm = /(?:^|[;&|\n]\s*)cd\s+([^\s;&|]+)/.exec(step.run.slice(0, step.run.search(TEST_RUN)));
+    const cd = cdm ? (/[$`]/.test(cdm[1]) ? null : cleanDir(cdm[1])) : '';
+    out.push({ dir: dir === null || cd === null ? null : [dir, cd].filter(Boolean).join('/'), run: step.run });
+    step = null;
+  };
+  for (let i = jobsAt + 1; i < lines.length; i++) {
+    const l = lines[i];
+    if (!l.trim() || /^\s*#/.test(l)) continue;
+    const at = indent(l);
+    if (at === 0) break;
+    if (at === 2 && /^\s*[\w.-]+:\s*$/.test(l)) { flush(); jobDir = fileDir; stepsIndent = -1; continue; }   // a new job
+    if (/^\s*steps:\s*$/.test(l)) { flush(); stepsIndent = at; continue; }
+    const item = /^(\s*)-\s+(.*)$/.exec(l);
+    if (stepsIndent >= 0 && item && item[1].length >= stepsIndent && item[1].length <= stepsIndent + 2) { flush(); step = { run: '', wd: undefined }; }
+    const body = item && step && item[1].length <= stepsIndent + 2 ? item[2] : l.trim();
+    const wd = /^working-directory:\s*(.+)$/.exec(body);
+    if (wd) { if (step) step.wd = wd[1]; else jobDir = wd[1]; continue; }
+    const run = /^run:\s*(.*)$/.exec(body);
+    if (run && step) {
+      if (/^[|>][-+]?\s*$/.test(run[1])) { const own = indent(l); const block = []; while (i + 1 < lines.length && (!lines[i + 1].trim() || indent(lines[i + 1]) > own)) block.push(lines[++i].trim()); step.run = block.join('\n'); }
+      else step.run = run[1];
+    }
+  }
+  flush();
+  return out;
+}
+/**
+ * Whether the repo's CI runs the suite of every side of the task (the top when it has none): { all, missing: [{ name, why }] }.
+ * One side CI does not run is enough to run the full suite here once.
+ */
+export function ciCoverage(top, task, base = '') {
+  const sides = sidesOfTask(task);
+  const missing = [];
+  for (const s of sides.length ? sides : [{ name: 'tests', cwd: '' }]) { const r = ciRunsSuite(top, s, base); if (!r.runs) missing.push({ name: s.name, why: r.why }); }
+  return { all: !missing.length, missing };
+}
+/** The PR text's words for a suite CI does not run: which side, and why. */
+const notByCi = (cover) => `the repo's CI does not run the suite of ${cover.missing.map((m) => `${m.name} (${m.why})`).join('; ')}`;
+/**
+ * Whether the repo's CI runs the suite of a side: { runs, why }. `side`: a side ({ cwd }) or a folder; '' is the top.
+ * The check reads `.github/workflows/*.yml|yaml` of the repository at its top. `base`: the PR's base branch (a remote
+ * ref such as origin/staging is read as staging); with none, `git config sanad.integration`.
+ */
+export function ciRunsSuite(repo, side, base = '') {
+  const top = git(repo, ['rev-parse', '--show-toplevel']) || path.resolve(repo);
+  const into = String(base || git(top, ['config', '--get', 'sanad.integration']) || '').trim().replace(/^(?:refs\/remotes\/)?origin\//, '');
+  const folder = typeof side === 'string' ? side : side && side.cwd ? side.cwd : '';
+  const rel = cleanDir(folder ? path.relative(top, path.resolve(top, folder)) : '');
+  const where = rel || 'the repository top';
+  const dir = path.join(top, '.github', 'workflows');
+  let names = [];
+  try { names = fs.readdirSync(dir).filter((n) => /\.ya?ml$/i.test(n)).sort(); } catch { return { runs: false, why: `the repo has no CI files (.github/workflows), so no CI job is known to run the tests in ${where}` }; }
+  for (const n of names) {
+    for (const s of ciTestSteps(readText(path.join(dir, n)), into)) {
+      if (s.dir === null) continue;
+      // The test command's own line: one naming a test file or a filter runs part of the suite only.
+      if (PART_RUN.test(s.run.slice(s.run.search(TEST_RUN)).split('\n')[0])) continue;
+      const named = !s.dir && rel && new RegExp(`(?:^|[\\s'"=])(?:\\./)?${rel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:/|\\s|$)`).test(s.run.slice(s.run.search(TEST_RUN)));
+      if (s.dir === rel || named) return { runs: true, why: `.github/workflows/${n} runs \`${s.run.split('\n').find((x) => TEST_RUN.test(x)).trim().slice(0, 100)}\` in ${where}` };
+    }
+  }
+  return { runs: false, why: `no CI job in .github/workflows runs a test command in ${where}` };
+}
 /** One folder, written either way (slashes, a trailing slash, and on Windows the letter case). */
 // 2026-12-01 (CI on main, the Windows runner): a receipt keeps the folder's real path (C:/Users/runneradmin/...) and a
 // task the short spelling of the same folder (C:/Users/RUNNER~1/...); a link or junction is another such pair. The real
@@ -528,7 +651,11 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
   budget.reached = Number.isFinite(budget.used) && budget.used >= budget.minutes;
   // 2026-11-30 (owner, light path A task 1): a small change runs no full suite on the test machine: it is left to CI,
   // the CI job the task names or else the PR's own checks. Review (2026-12-01, hole 5): a text change too.
-  const ci = CI_SIZES.includes(lane) ? ciJob || SMALL_CI : '';
+  // 2026-12-08 (owner, last fix part 2, C6): and only when the repo's CI runs the suite of every side (ciCoverage).
+  // Where it does not, the suite step is due as on Medium: once, through the evidence helper, on the final tree. A text
+  // change keeps no suite run at all (loop.md "Text only": lint, a look at the screen, the two reviews), CI or not.
+  const ciCover = lane === 'small' ? ciCoverage(top, task, base) : { all: true, missing: [] };
+  const ci = CI_SIZES.includes(lane) && ciCover.all ? ciJob || SMALL_CI : '';
   // Review (2026-12-01, hole 2): with the suite left to CI the gate reads a passing receipt of a side's own test command
   // (the focused tests) on this tree, which also is the evidence check the push guard asks for.
   // Each side's command and the folder it runs in (review round 2, H2: the same command in another folder is another run).
@@ -575,6 +702,7 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
       breaks: breakList.length > 0 && breakList.every((b) => b && String(b.find || '').length && b.put !== undefined && b.put !== ''),
     },
     open: { places: openCount(readText(at('places.md')), 'P'), siblings: openCount(readText(at('siblings.md')), 'SJ') + refusedJobs(readText(at('siblings.md')), dir) },
+    siblingAdds: openSiblingNames(readText(at('siblings.md'))),
     git: { head: head[1] || '', headTree: head[2] || '', tree, clean, changed: tracked > 0 || untracked > 0, ahead, untracked, foreign, foreignDirs: foreign ? foreignDirs(loose) : [] },
     // A short check after the last round is no round (review-brief.mjs nextCheck, 2026-11-25).
     // Review of light path A (2026-12-01, hole 8): the last check had the other engine's seat (a fix over the limit) and its
@@ -594,12 +722,16 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
       full: Boolean(tree) && !foreign && Boolean(dir) && fullRunFits(top, readFullRun(top), { tree, inputs: notesInputs(BEFORE_PROOF_FILES.map((n) => at(n))), base }) },
     // run: the exact evidence command of the suite, for the printed steps (2026-11-29, task 4 item 23).
     config: sw,
-    suite: { done: Boolean(receipt || ci), receipt, ci, ciJob, mark: suiteMark, from: suiteFrom, ciFrom, run: suiteMark ? suiteRunCommand(receiptDirs, suiteMark) : '', focused, focusedEach: focusedEach.map(Boolean), focusTests, focusSides, focusedRun },
-    notes: { known: read.known, all, open: read.known ? all.filter(isOpen) : [] },
+    suite: { done: Boolean(receipt || ci), receipt, ci, ciCover, ciJob, mark: suiteMark, from: suiteFrom, ciFrom, run: suiteMark ? suiteRunCommand(receiptDirs, suiteMark) : '', focused, focusedEach: focusedEach.map(Boolean), focusTests, focusSides, focusedRun },
+    // recheckWait (2026-12-08, review by Codex): the notes a no-behavior answer left waiting for the re-check (notes.mjs
+    // RECHECK_WAIT); they hold neither the proof nor the re-check (steps.mjs proofHold).
+    notes: { known: read.known, all, open: read.known ? all.filter(isOpen) : [], recheckWait: dir ? ((readJson(at('recheck-wait.json')) || {}).notes || []).filter((w) => w && typeof w === 'object') : [] },
     // The session as the scanner read it (batch b task 1): its log, its finished reviewer runs and its passing receipts.
     session: { transcript: read.transcript, reviews: read.reviews, passing: read.passing }, engine, trust,
     decisions, pushed,
-    selfRead: dir ? String((readJson(at(SELF_READ)) || {}).commit || '') : '',
+    // 2026-12-08 (owner, last fix part 2, A2): the plan's place block and the places added after the go (plan-places.mjs).
+    plan: dir ? planFacts(dir) : null,
+    selfRead: dir ? selfReadFor(top, String((readJson(at(SELF_READ)) || {}).commit || ''), head[1] || '', head[2] || '') : '',
     // The change as sized now for the lane, when it was (review, task 1 PR): "ready" reads it, so it sizes once.
     sizedNow: judged && typeof judged === 'object' ? judged : null,
   };
@@ -741,7 +873,11 @@ export async function readyItems(f) {
   // the output says the change was not reviewed.
   if (!f.quick) add('review', reviewDone, reviewDone ? `the review record holds an accepted REVIEW: PASS for HEAD, and each of the ${t.round.need} first-round seat(s) of a ${t.size} change (${t.seats.join(', ')}) has a finished run`
     : [!f.git.clean ? 'uncommitted or untracked work: no review record can be for this tree' : !t.review.ok ? t.review.why : '', seatsWhy, otherWhy].filter(Boolean).join('; '));
-  if (!f.quick) add('notes', f.notes.known && !f.notes.open.length, !f.notes.known ? 'the notes list could not be read' : f.notes.open.length ? `${f.notes.open.length} note(s) open: ${f.notes.open.map((n) => n.n).join(', ')}` : 'every note answered');
+  // 2026-12-08 (owner, last fix part 2, A2): "Nothing is added after my go without asking me": a place added since the saved
+  // plan (plan-places.mjs) with no owner's words naming it holds this item; it is not a new item, so the count stays.
+  const planAsk = f.plan && Array.isArray(f.plan.asks) ? f.plan.asks.filter((l) => /^ASK THE OWNER: /.test(l)) : [];
+  if (!f.quick) add('notes', f.notes.known && !f.notes.open.length && !planAsk.length, !f.notes.known ? 'the notes list could not be read' : f.notes.open.length ? `${f.notes.open.length} note(s) open: ${f.notes.open.map((n) => n.n).join(', ')}`
+    : planAsk.length ? `${planAsk.length} place(s) added after the go were not asked: ${planAsk.map((l) => l.replace(/^ASK THE OWNER: /, '')).join('; ')} (plan-places.mjs --check prints the command for the owner's words)` : 'every note answered');
   // On the tests-only lane (switch on and tests only) no PROVED proof entry is asked for.
   // 2026-11-30 (owner, light path A task 2): the proof fits the risk. The size sized now decides whether the break proof is
   // needed (Big; Medium with a risk signal); every other path needs the one-run proof (old code red, fix green).
@@ -755,8 +891,11 @@ export async function readyItems(f) {
   // passing. The output names the command it accepted and where that command came from.
   // 2026-11-28 (owner, task 1 hole 4): "left to CI" only when the change, sized now at the gate, is small; the typed
   // size and the lane never decide it.
-  const ci = CI_SIZES.includes(t.size) ? f.suite.ciJob || SMALL_CI : '';
-  const ciRefused = !ci && f.suite.ciJob ? ` (left to CI is only for a small change; sized now it is ${t.size || 'not known'})` : '';
+  // 2026-12-08 (owner, last fix part 2, C6): and only when the repo's CI runs the suite of every side.
+  const cover = f.suite.ciCover || { all: true, missing: [] };
+  const ci = CI_SIZES.includes(t.size) && cover.all ? f.suite.ciJob || SMALL_CI : '';
+  const ciRefused = CI_SIZES.includes(t.size) && !cover.all ? ` (not left to CI: ${notByCi(cover)}; run the full suite here once)`
+    : !ci && f.suite.ciJob ? ` (left to CI is only for a small change; sized now it is ${t.size || 'not known'})` : '';
   // Review round 2 (H2): left to CI, "ready" asks for what the path ran instead: the focused tests' receipt on this tree,
   // as the gate does (a change with no test command, a text change, has none to ask for).
   const focusNeeded = Boolean(ci) && !t.receipt && sidesOfTask(f.task).length > 0;
@@ -831,8 +970,13 @@ function suiteText(f) {
     // Review (2026-11-30): a focused check's retired timeout on this tree is named too (t.retired: every such receipt seen).
     const all = [t.receipt, ...(Array.isArray(t.retired) ? t.retired : [])].map((x) => x && x.retired).filter(Boolean);
     const files = [...new Set(all.flatMap((r) => (Array.isArray(r.files) ? r.files : [])).filter((x) => typeof x === 'string' && x))].join(', ');
-    return files ? `passed on this tree (retired by the tool: ${files} timed out in the full run and passed when run again alone)` : 'passed on this tree';
+    const retiredText = files ? ` (retired by the tool: ${files} timed out in the full run and passed when run again alone)` : '';
+    // 2026-12-08 (owner, last fix part 2, C6): a small change whose suite CI does not run says so, never "left to CI".
+    const cover = f.suite.ciCover;
+    if (CI_SIZES.includes(t.size) && cover && !cover.all) return `full suite: run once here (receipt ${t.receipt.runId})${retiredText} — ${notByCi(cover)}`;
+    return `passed on this tree${retiredText}`;
   }
+  if (t && !t.override && CI_SIZES.includes(t.size) && f.suite.ciCover && !f.suite.ciCover.all) return `NOT RUN on this tree — ${notByCi(f.suite.ciCover)}, so the full suite runs here once`;
   if (t && !t.override && CI_SIZES.includes(t.size)) return `left to CI: ${f.suite.ciJob || SMALL_CI}`;
   return 'NOT RUN on this tree';
 }
@@ -915,8 +1059,19 @@ const SELF = { readFacts, loadNotesTools, fillSpecs, context };
 
 // 2026-11-22 (owner, PR 3 item 1): the author reads its own diff against the "Every change" lines of review-checklist.md
 // and fixes what it finds before the checks, the proof and the review. The record holds the commit read, so a later
-// commit makes the step due again. It is the step printer's record only: no guard reads it.
+// commit with other code makes the step due again (a commit of the very same tree does not: selfReadFor below). It is
+// the step printer's record only: no guard reads it.
 export const SELF_READ = 'self-read.json';
+/**
+ * The commit the self-read record counts for: HEAD when the commit read holds HEAD's very tree, else the commit read.
+ * 2026-12-08 (owner, last fix part 2, C5; test 11 problem 8): a squash of the read commits keeps the same tree, and the
+ * read had to be recorded again for the new hash. The same code was read, so the record carries over; any other commit
+ * (one changed line) still makes the step due again. steps.mjs compares `f.selfRead !== f.git.head` and needs no change.
+ */
+export function selfReadFor(top, commit, head, headTree) {
+  if (!commit || !head || commit === head || !headTree) return commit;
+  return git(top, ['rev-parse', '--verify', '-q', `${commit}^{tree}`]) === headTree ? head : commit;
+}
 function selfRead(f, found, print) {
   if (!f.notesDir) { print('SANAD: no task for this work tree — run start first'); return 3; }
   if (!f.git.clean || !(f.git.ahead > 0) || !f.git.head) { print('SELF-READ: not recorded — commit the change first: the record is for one commit, and only a clean tree has one'); return 1; }
@@ -1010,6 +1165,32 @@ export function sideFolder(top, cwd) {
   return dir;
 }
 
+/**
+ * The fix files of a side, each repo-relative (2026-12-08, owner, last fix part 2, C3; test 11 problem 4: `--fix-files`
+ * given from the frontend folder held the proof on "name the files of the fix first", then warned "files not in
+ * --files"). A path found from the repository top is kept; one found only from the side's folder is stored from the top.
+ * A file the fix will create (the walk's new helper src/when.mjs) is kept too: from the top when the side is the top,
+ * when it lies in the side's folder, or when its folder exists from the top; else from the side's folder when its folder
+ * exists there. Only a path with no folder either way is refused at once, with both paths tried.
+ */
+export function fixFilesOf(top, cwd, list) {
+  const slash = (x) => x.replace(/\\/g, '/');
+  const inside = (base, p) => { const rel = path.relative(base, p); return !(rel.startsWith('..') || path.isAbsolute(rel)); };
+  const sub = cwd && path.relative(top, path.resolve(cwd)) ? path.resolve(cwd) : '';
+  const out = [];
+  for (const name of String(list || '').split(',').map((x) => x.trim()).filter(Boolean)) {
+    const fromTop = path.resolve(top, name);
+    const fromSide = cwd ? path.resolve(cwd, name) : '';
+    const dirOf = (p) => fs.existsSync(path.dirname(p));
+    if (inside(top, fromTop) && fs.existsSync(fromTop)) out.push(slash(path.relative(top, fromTop)));
+    else if (fromSide && inside(top, fromSide) && fs.existsSync(fromSide)) out.push(slash(path.relative(top, fromSide)));
+    else if (inside(top, fromTop) && (!sub || inside(sub, fromTop) || dirOf(fromTop))) out.push(slash(path.relative(top, fromTop)));
+    else if (fromSide && inside(top, fromSide) && dirOf(fromSide)) out.push(slash(path.relative(top, fromSide)));
+    else throw new Error(`--fix-files ${name}: no such file, and its folder is found neither from the repository top (${slash(fromTop)})${fromSide ? ` nor from the side's folder (${slash(fromSide)})` : ''}: give each fix file's path from the repository top`);
+  }
+  return out;
+}
+
 function start(o) {
   if (!o.notes) throw new Error('start needs --notes <dir>');
   const top = git(o.repo, ['rev-parse', '--show-toplevel']);
@@ -1024,8 +1205,16 @@ function start(o) {
   const setting = engineSetting(top);
   if (!task.engine && setting.engine) task.engine = setting.engine;
   if (o.side) {
-    if (!o.sideCommand.length) throw new Error('--side needs its test command after --');
-    const side = { name: o.side, cwd: o.cwd ? sideFolder(top, o.cwd) : '', testCommand: o.sideCommand, server: Boolean(o.server), fixFiles: o.fixFiles ? o.fixFiles.split(',').filter(Boolean) : [] };
+    // 2026-12-08 (owner, last fix part 2, C2; test 11 problem 2): running start again keeps what is already written. A
+    // side named again keeps its folder, its test command, its server mark and its fix files; only the flags given change.
+    const was = task.sides.find((s) => s && s.name === o.side) || null;
+    const testCommand = o.sideCommand.length ? o.sideCommand : (was && Array.isArray(was.testCommand) ? was.testCommand : []);
+    if (!testCommand.length) throw new Error('--side needs its test command after --');
+    const cwd = o.cwd ? sideFolder(top, o.cwd) : (was && was.cwd) || '';
+    // C3: the test command is saved as given (its test files may not be written yet); the fix files are stored
+    // repo-relative, read from the repository top or else from the side's folder.
+    const fixFiles = o.fixFiles ? fixFilesOf(top, cwd, o.fixFiles) : (was && Array.isArray(was.fixFiles) ? was.fixFiles : []);
+    const side = { name: o.side, cwd, testCommand, server: Boolean(o.server) || Boolean(was && was.server), fixFiles };
     task.sides = [...task.sides.filter((s) => s && s.name !== side.name), side];
   }
   // 2026-11-30 (owner, part D task 2): every task starts from the project record (project.mjs learn, once per

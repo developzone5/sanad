@@ -774,12 +774,20 @@ function contentChange(seg, base) {
 }
 // 2026-11-18 (repair 6): a git command that moves no file content: a new branch from where it stands, a soft or mixed
 // reset, a restore of the index only. It cancels no refutation (the note check only). Every other git form stays a move.
+// 2026-12-08 (owner, last fix part 2, B1; test 11 problem 9): the squash the tools print (pre-review.mjs: `git reset --soft
+// $(git merge-base <base> HEAD)`) changes no file, yet its `$(` made it an unknown change: every refutation went stale and
+// a second note check ran (139 s). A `$(git merge-base …)` or `$(git rev-parse …)` names only a commit: read as one.
+const COMMIT_SUBST = /\$\(\s*git(?:\.exe)?\s+(?:merge-base|rev-parse)(?:\s+[^\s()$`;&|<>]+)+\s*\)/g;
 function gitMovesNoContent(seg) {
-  const s = String(seg);
+  const s = String(seg).replace(COMMIT_SUBST, 'COMMIT');
   if (/\$\(|`|[<>]\(/.test(s)) return false;
   const { program, args } = programArgs(s.replace(/^\s*\(\s*/, ''));
   if (program !== 'git') return false;
   const { sub, rest } = gitSubcommand(args);
+  // Review by Codex (2026-12-08): a substitution may print more than one word (`$(git rev-parse --abbrev-ref HEAD main)`),
+  // which turns `checkout -b <name>` into `checkout -b <name> main`. Only a reset, soft or mixed, touches no file whatever
+  // words it gets, so only a reset takes a substitution.
+  if (s !== String(seg) && sub !== 'reset') return false;
   const flags = rest.filter((a) => a.startsWith('-')), plain = rest.filter((a) => !a.startsWith('-'));
   if (sub === 'checkout') return flags.length === 1 && /^-[bB]$/.test(flags[0]) && plain.length === 1;
   if (sub === 'switch') return flags.length === 1 && /^-[cC]$/.test(flags[0]) && plain.length === 1;
@@ -1345,8 +1353,14 @@ function evidenceRun(segs) {
   // Review (2026-11-29, Codex): with a variable set first, the tool's own path may hold no `$`: a variable may name the
   // arguments, never which copy of the evidence tool runs.
   if (segs.slice(0, at).some((s) => isLeadingName(s)) && (tokenize(segs[at])[1] || '').includes('$')) return null;
-  const toFile = tokenize(segs[at]).some((w) => !/^\d*>&(?:\d+|-)$/.test(w) && /^(?:&>|\d*>>?|<)/.test(w));
-  return { decorated: toFile || at < segs.length - 1 };
+  const words = tokenize(segs[at]);
+  const toFile = words.some((w) => !/^\d*>&(?:\d+|-)$/.test(w) && /^(?:&>|\d*>>?|<)/.test(w));
+  const core = stripRedirects(words);
+  const spec = core[2] === '--spec' ? core[3] : String(core[2] || '').replace(/^--spec=/, '');
+  // The folder a relative spec path is read from: the last leading `cd <dir>`, else the command's own folder ('').
+  let dir = '';
+  for (const s of segs.slice(0, at)) { const cd = /^\s*(?:cd|Set-Location|pushd)\s+(?:\/d\s+)?("[^"]+"|'[^']+'|[^\s;&|]+)\s*$/i.exec(String(s)); if (cd) dir = stripQuotes(cd[1]); }
+  return { decorated: toFile || at < segs.length - 1, spec: stripQuotes(String(spec || '')), dir };
 }
 
 // A receipt's command is a list of words, not a shell line. A run on the test machine is judged from
@@ -1383,6 +1397,37 @@ function checkReceipt(block, entry) {
     const seen = r.passedRecord ? verificationResult(block, entry) : 'failed';
     // A receipt of a run that tested nothing ('none') is no passing receipt and no failure (finding 2, 2026-11-18).
     return { key: r.key, outcome: seen === 'passed' ? 'passed' : seen === 'none' ? 'none' : 'failed', record: r.record };
+  }
+  return null;
+}
+// 2026-12-08 (owner, last fix part 2, C7; test 11 problem 13): "A receipt whose output was piped is either counted or
+// refused at once with the command to use." In test 11 `evidence.mjs --spec … 2>&1 | tail -4 | cut -c1-300` cut the
+// receipt line, so the gate did not count a passing run. A display tail (decorated) that cut the line still shows its start,
+// `CHECK_COMPLETED {"runId":"<id>"`: the receipt is then read from the run's own record, as run-steps.mjs checkedReceipt
+// does (the spec's outputRoot, check-*/metadata.json with that runId), and judged by the whole logs the record names, not by
+// the cut text. No record, another runId, or an unreadable log: no credit, as before.
+const CUT_RECEIPT = /^CHECK_COMPLETED \{"runId":"([a-f0-9-]{36})"/im;
+function cutReceipt(block, entry, spec, cwd) {
+  const m = CUT_RECEIPT.exec(resultText(block, entry));
+  if (!m || !spec) return null;
+  let root;
+  try {
+    const file = path.resolve(String(cwd || '.'), spec);
+    root = JSON.parse(fs.readFileSync(file, 'utf8')).outputRoot;
+    if (typeof root !== 'string' || !root) return null;
+    root = path.resolve(path.dirname(file), root);
+  } catch { return null; }
+  let names = [];
+  try { names = fs.readdirSync(root).filter((n) => n.startsWith('check-')); } catch { return null; }
+  for (const n of names) {
+    let meta, logs;
+    try { meta = JSON.parse(fs.readFileSync(path.join(root, n, 'metadata.json'), 'utf8')); } catch { continue; }
+    if (!meta || meta.runId !== m[1]) continue;
+    const r = receiptLine('CHECK_COMPLETED ' + JSON.stringify(meta));
+    if (!r) return null;
+    try { logs = fs.readFileSync(String(meta.stdout), 'utf8') + '\n' + fs.readFileSync(String(meta.stderr), 'utf8'); } catch { return null; }
+    const seen = !r.passedRecord || verifyFailed(logs, false, true) ? 'failed' : noTestRan(logs) ? 'none' : 'passed';
+    return { key: r.key, outcome: seen, record: r.record };
   }
   return null;
 }
@@ -1936,18 +1981,14 @@ function humanWords(entry) {
   return own && !/^(?:<|\[Request interrupted|Stop hook feedback|Caveat:)/.test(own) && !HAND_BACK_FRAME.test(own) ? own : null;
 }
 
-// The oldest report that still has an open note: only the user's words after it can close a note.
-function oldestOpenReport(st) {
-  let from = Infinity;
-  st.res.reviewNotes.forEach((n, i) => { if (!n.outcome && st.noteSeqs[i] < from) from = st.noteSeqs[i]; });
-  return from;
-}
-// The user's words are kept only while a note is open, and at most about 60 000 characters (the
-// newest), so the saved scan state stays small.
+// The user's words are kept, at most about 60 000 characters (the newest), so the saved scan state stays small.
+// 2026-12-08 (owner, last fix part 2, B3; test 11 problem 3): "My words typed at the plan stop or in the middle of a task
+// are accepted …, and a Question they already answer is not asked again." N9 (a Question) had to be asked again in the end
+// list, because only words typed while a note was open were kept. Words are now kept when no note is open too; a Question
+// (or a note that asks the user) may be closed by words typed before its report (applyOutcome). Every other note still
+// needs words typed after its report.
 const USER_WORDS_CHARS = 60000;
 function pruneUserWords(st) {
-  const from = oldestOpenReport(st);
-  st.userWords = from === Infinity ? [] : st.userWords.filter((w) => w.seq > from);
   let total = 0;
   for (let i = st.userWords.length - 1; i >= 0; i--) {
     total += st.userWords[i].text.length;
@@ -1955,7 +1996,6 @@ function pruneUserWords(st) {
   }
 }
 function keepUserWords(st, seq, words) {
-  if (oldestOpenReport(st) === Infinity) return;
   st.userWords.push({ seq, text: userText(words).slice(0, USER_WORDS_CHARS) });
   pruneUserWords(st);
 }
@@ -2080,7 +2120,9 @@ function askAnswers(blk, entry, questions) {
 
 // An outcome line in an assistant text (code blocks already removed): optional list marker, bold or
 // backtick, then `NOTE <n>: fixed|user —`.
-const OUTCOME_RE = /^[ \t]*(?:[-*•][ \t]+)?(?:\*\*|`)?NOTE[ \t]+(\d{1,4})[ \t]*:[ \t]*(fixed|user|refuted|Fixed|User|Refuted|FIXED|USER|REFUTED)\b(?:\*\*)?[ \t]*[—–-][ \t]*(.*)$/gm;
+// 2026-12-08 (owner, last fix part 2, B2; test 11 problem 10): `fixed, no behavior change —` is a fixed line too (a refactor
+// the re-check confirmed); it is judged by the same rule as any fixed line (a code change and a passing test after the note).
+const OUTCOME_RE = /^[ \t]*(?:[-*•][ \t]+)?(?:\*\*|`)?NOTE[ \t]+(\d{1,4})[ \t]*:[ \t]*(fixed|user|refuted|Fixed|User|Refuted|FIXED|USER|REFUTED)\b(?:,[ \t]*no behavior change)?(?:\*\*)?[ \t]*[—–-][ \t]*(.*)$/gm;
 const FENCED = /```[\s\S]*?```|~~~[\s\S]*?~~~/g;
 // Each outcome line of a text (code blocks removed) on notes; seqs: each note's report seq; words: the
 // user's words kept for open notes. A note already closed stays as it is, so applying twice changes nothing.
@@ -2202,7 +2244,10 @@ function applyOutcome(notes, seqs, words, n, kind, rest, ctx) {
   const quote = q ? userText(q[1]) : '';
   if (quote.length < 8) { note.problem = 'a user line needs the user\'s exact words in quotes (8 characters or more)'; return; }
   const after = seqs[n - 1];
-  const typed = words.find((w) => w.seq > after && w.text.includes(quote));
+  // B3 (2026-12-08): a Question, or a note that asks the user, is the user's own call: words they typed before its report
+  // answer it too, so it is not asked again. Any other note needs words typed after its report.
+  const owners = note.kind === 'Question' || note.asks === true;
+  const typed = words.find((w) => (owners || w.seq > after) && w.seq < c.seq && w.text.includes(quote));
   if (typed) {
     note.outcome = 'user'; delete note.problem;
     // Closed by a dialog answer: its call id is kept, so the note checker may tie a later note to it.
@@ -2348,7 +2393,7 @@ function fillToolRecord(rec, blk, entry, seq, editsOnly = false) {
     rec.verifyKey = String(blk.input.cwd || blk.input.workdir || entry.cwd || '') + '\n' + identitySegments(segs).map(verificationIdentity).join(' ; ');
     rec.command = commandIdentity(blk.input.command);
     const evidenceCall = evidenceRun(segs);
-    if (evidenceCall) { rec.evidence = true; rec.verifySeq = seq + 0.001; if (evidenceCall.decorated) rec.evidenceDecorated = true; }
+    if (evidenceCall) { rec.evidence = true; rec.verifySeq = seq + 0.001; if (evidenceCall.decorated) { rec.evidenceDecorated = true; rec.evidenceSpec = evidenceCall.spec; rec.evidenceDir = evidenceCall.dir || String(blk.input.cwd || blk.input.workdir || entry.cwd || ''); } }
     else if (roundRun(segs)) { rec.evidence = true; rec.round = true; rec.verifySeq = seq + 0.001; }
   }
   const expanded = expandVariables(segs);
@@ -2979,7 +3024,10 @@ function settle(st, rec, blk, entry) {
       else if (previous && previous.outcome === 'failed' && previous.seq < rec.verifySeq) st.verificationStates.delete(rec.verifyKey);
     }
   } else if (rec.verifySeq !== -1) {
-    const receipt = rec.evidence ? checkReceipt(blk, entry) : null;
+    // Review by Codex (2026-12-08): a display tail can keep the whole receipt line and drop every test line, so the shown
+    // text cannot tell a run that tested nothing. A decorated run is judged by its record's whole logs first (cutReceipt
+    // reads a whole line too); the shown text only when the record cannot be read.
+    const receipt = !rec.evidence ? null : rec.evidenceDecorated ? cutReceipt(blk, entry, rec.evidenceSpec, rec.evidenceDir) || checkReceipt(blk, entry) : checkReceipt(blk, entry);
     // A decorated run (output sent to a file, cut by a tail) may show no receipt line: no credit, not a failure.
     const checkOutcome = rec.evidence && outcome !== 'pending' ? receipt?.outcome || (rec.evidenceDecorated ? 'none' : 'failed') : outcome;
     if (receipt && checkOutcome !== 'pending') {

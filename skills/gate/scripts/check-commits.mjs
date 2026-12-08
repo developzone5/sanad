@@ -39,15 +39,33 @@ function git(cwd, args) {
   catch { return null; }
 }
 
+/**
+ * The commits on HEAD since it left `base`: { from, commits } (oldest first), or null when there is no merge base.
+ * 2026-12-08 (owner, last fix part 2, C5; test 11 problem 8): `sanad.mjs round` reads it first, so two commits are said
+ * before the round starts, not by a failed pre-review run.
+ */
+export function commitsSince(top, base) {
+  const from = git(top, ['merge-base', base, 'HEAD']);
+  if (!from) return null;
+  return { from, commits: (git(top, ['rev-list', '--reverse', `${from}..HEAD`]) || '').split(/\r?\n/).filter(Boolean) };
+}
+/** The exact squash command: the merge base written out (no variable, no subshell), then one commit. */
+// Review by Codex (2026-12-08): a folder with a space (C:/Work/My Project) is quoted, or git gets C:/Work/My.
+export const squashCommand = (top, from) => {
+  const s = String(top).replace(/\\/g, '/');
+  const r = /^[A-Za-z0-9_./:~+@%,-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`;
+  return `git -C ${r} reset --soft ${from} && git -C ${r} commit -m MESSAGE`;
+};
+
 if (isMain(import.meta.url)) {
   const argv = process.argv.slice(2);
   const opt = (name) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
   const top = git(path.resolve(opt('--repo') || process.cwd()), ['rev-parse', '--show-toplevel']);
   if (!top) { console.error('check-commits: not inside a git repository'); process.exit(2); }
   const base = opt('--base') || 'origin/' + (git(top, ['config', '--get', 'sanad.integration']) || 'staging');
-  const from = git(top, ['merge-base', base, 'HEAD']);
-  if (!from) { console.error('check-commits: no merge base with ' + base); process.exit(2); }
-  const commits = (git(top, ['rev-list', '--reverse', `${from}..HEAD`]) || '').split(/\r?\n/).filter(Boolean);
+  const since = commitsSince(top, base);
+  if (!since) { console.error('check-commits: no merge base with ' + base); process.exit(2); }
+  const { commits } = since;
   // A task the user called "no ticket" (lines.mjs --no-ticket marks its branch, 2026-11-13): said once, the
   // check does not ask again.
   const branch = git(top, ['symbolic-ref', '--short', '-q', 'HEAD']) || '';

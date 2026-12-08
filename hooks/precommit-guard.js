@@ -112,7 +112,66 @@ function resolveAlias(word, dir) {
   const r = git(['config', '--get', 'alias.' + word], dir, { okStatus: [0, 1] });
   return r.ok ? r.out.trim() : '';
 }
-const records = shell.parseCommand(cmd, { cwd, tool: data.tool_name === 'Bash' ? 'Bash' : 'PowerShell', home: os.homedir(), tmp: os.tmpdir(), resolveAlias });
+// 2026-12-08 (owner, last fix part 2, C8; test 11 problem 14): two commits waited 125 s and 175 s on a permission
+// window. The builder wrote `R=<repo>; ... cd $R && git commit`, the folder `$R` could not be resolved, and this guard
+// asked. A Bash variable set once, as its own statement at the top level, to a plain path (no quote, no space, no
+// `$`), is put in place before the command is read, so the scan runs in the real folder. Anything else (set twice,
+// set inside ( ) or { }, a value with a `$` or a quote, PowerShell) is left as it was: the guard still asks.
+function plainVariables(text) {
+  if (data.tool_name !== 'Bash') return text;
+  const found = new Map(), twice = new Set();
+  let depth = 0, quote = '', start = true;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote) { if (c === quote) quote = ''; else if (c === '\\' && quote === '"') i++; continue; }
+    if (c === "'" || c === '"') { quote = c; start = false; continue; }
+    if (c === '\\') { i++; start = false; continue; }
+    if (c === '(' || c === '{') { depth++; start = true; continue; }
+    if (c === ')' || c === '}') { depth--; start = false; continue; }
+    if (c === ';' || c === '\n' || c === '&' || c === '|') { start = true; continue; }
+    if (/\s/.test(c)) continue;
+    if (start) {
+      const m = /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(text.slice(i));
+      if (m) {
+        const name = m[1];
+        const value = /^[A-Za-z0-9_\/.:~+@%,-]*/.exec(text.slice(i + m[0].length))[0];
+        const after = text[i + m[0].length + value.length];
+        // Its own statement: a ; && || or the end follows. `NAME=v cmd` only sets it for that one command.
+        const own = after === undefined || after === ';' || after === '\n' || after === '&' || after === '|';
+        if (found.has(name) || twice.has(name)) { twice.add(name); found.delete(name); }
+        else if (depth === 0 && own && value && !/^~/.test(value)) found.set(name, { value, from: i + m[0].length + value.length });
+        else twice.add(name);
+        i += m[0].length + value.length - 1;
+        start = false;
+        continue;
+      }
+    }
+    start = false;
+  }
+  // Only a use after the assignment takes its value; a use before it is left as it was. Latest assignment first, so
+  // the positions of the earlier ones do not move.
+  let out = text;
+  for (const [name, { value, from }] of [...found].sort((a, b) => b[1].from - a[1].from)) out = useValue(out, from, name, value);
+  return out;
+}
+// Puts `value` in place of each use of $NAME / ${NAME} after `from` that bash would expand: never inside single quotes
+// ('$R' is the folder named $R) and never after a backslash (\$R). Review (Codex, 2026-12-08): `R=docs; cd '$R'` read as docs.
+function useValue(text, from, name, value) {
+  const use = new RegExp('^\\$(?:\\{' + name + '\\}|' + name + '(?![A-Za-z0-9_]))');
+  let out = text.slice(0, from), q = '';
+  for (let i = from; i < text.length; i++) {
+    const c = text[i];
+    if (q === "'") { out += c; if (c === "'") q = ''; continue; }
+    if (c === '\\') { out += c + (text[i + 1] === undefined ? '' : text[i + 1]); i++; continue; }
+    if (c === "'" && q !== '"') { q = "'"; out += c; continue; }
+    if (c === '"') { q = q === '"' ? '' : '"'; out += c; continue; }
+    const m = c === '$' ? use.exec(text.slice(i)) : null;
+    if (m) { out += value; i += m[0].length - 1; continue; }
+    out += c;
+  }
+  return out;
+}
+const records = shell.parseCommand(plainVariables(cmd), { cwd, tool: data.tool_name === 'Bash' ? 'Bash' : 'PowerShell', home: os.homedir(), tmp: os.tmpdir(), resolveAlias });
 const actions = records.filter((r) => r.git && (r.git.sub === 'commit' || r.git.sub === 'push'));
 if (!actions.length) {
   const hits = shell.tripwire(cmd);

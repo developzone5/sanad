@@ -28,7 +28,10 @@ function fixture() {
   fs.mkdirSync(repo, { recursive: true });
   gitIn(repo, 'init', '-q', '-b', 'base');
   fs.writeFileSync(path.join(repo, 'a.js'), 'export const a = 1;\n');
-  gitIn(repo, 'add', 'a.js');
+  // 2026-12-08 (last fix part 2, C6): "left to CI" now needs a CI job that runs the side's suite; these cases keep one.
+  fs.mkdirSync(path.join(repo, '.github', 'workflows'), { recursive: true });
+  fs.writeFileSync(path.join(repo, '.github', 'workflows', 'ci.yml'), 'on: pull_request\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node --test\n');
+  gitIn(repo, 'add', 'a.js', '.github');
   gitIn(repo, 'commit', '-q', '-m', 'base');
   gitIn(repo, 'checkout', '-q', '-b', 'feat');
   const fx = { dir, repo, notes: path.join(dir, 'notes'), state: path.join(dir, 'state') };

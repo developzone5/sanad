@@ -80,8 +80,10 @@ test('[C1] the date words say No date for no date', () => {
  * adds a new helper file (src/when.mjs). `limit`: the old walks keep their wall-clock limit on each command; the new one
  * sets none (owner, 2026-12-07). `outside`: right after the start, before any code change, notes files and scripts are
  * written outside the repository, and the stop after them must not ask for a build/test (owner, 2026-12-08).
+ * `sibling`: src/card.mjs words the due date the same wrong way; the second look names it, it is closed with C1, the
+ * plan names it as fixed (WILL FIX) and the fix and its test cover it (owner, last fix part 2, 2026-12-08).
  */
-function walk(t, { bug, helper: newHelper = false, limit = true, outside = false }) {
+function walk(t, { bug, helper: newHelper = false, limit = true, outside = false, sibling = false }) {
   const home = slash(fs.realpathSync.native(fs.mkdtempSync(path.join(os.homedir(), 'sanad-walk-'))));
   homes.push(home);
   const gate = home + '/.claude/skills/gate/scripts', repo = home + '/work/shop', notes = home + '/notes/due';
@@ -156,10 +158,14 @@ function walk(t, { bug, helper: newHelper = false, limit = true, outside = false
   fs.writeFileSync(repo + '/package.json', '{ "name": "shop", "type": "module" }\n');
   fs.writeFileSync(repo + '/src/due.mjs', 'export function dueLabel(date) {\n  return date ? `Due ${date}` : "";\n}\n');
   fs.writeFileSync(repo + '/src/list.mjs', "import { dueLabel } from './due.mjs';\nexport const row = (o) => `${o.name} ${dueLabel(o.due)}`;\n");
+  if (sibling) fs.writeFileSync(repo + '/src/card.mjs', 'export const card = (o) => (o.due ? `Due ${o.due}` : "");\n');
   fs.mkdirSync(repo + '/node_modules/vitest', { recursive: true });
   fs.writeFileSync(repo + '/node_modules/vitest/vitest.mjs', RUNNER);
   fs.writeFileSync(repo + '/.gitignore', 'node_modules/\n');
-  git('add', 'package.json', 'src', '.gitignore'); git('commit', '-qm', 'base');
+  // 2026-12-08 (owner, C6): a Small task leaves the suite to CI only when the repo's CI runs it on the PR; this repo's does.
+  fs.mkdirSync(repo + '/.github/workflows', { recursive: true });
+  fs.writeFileSync(repo + '/.github/workflows/ci.yml', 'name: CI\non:\n  pull_request:\n    branches: [staging]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: node node_modules/vitest/vitest.mjs run\n');
+  git('add', 'package.json', 'src', '.gitignore', '.github'); git('commit', '-qm', 'base');
   git('update-ref', 'refs/remotes/origin/staging', 'HEAD'); git('switch', '-qc', 'fix/due');
 
   const NEXT = () => ok(run(`node ${gate}/sanad.mjs next --repo ${repo} --notes ${notes}`));
@@ -205,7 +211,8 @@ function walk(t, { bug, helper: newHelper = false, limit = true, outside = false
     assert.equal(fs.readFileSync(handoff + '/release/base.txt', 'utf8').trim(), 'base2', 'the commands ran for real');
     outsideStops.push(stop('The install notes and scripts are written.'));
   }
-  let out = '', last = '', fixed = false, answered = false, wroteOutside = false;
+  let out = '', last = '', fixed = false, answered = false, wroteOutside = false, planOut = '';
+  const printed = [];   // a command copied whole from a step's printed lines is not typed by hand
   for (let turn = 0; turn < 40; turn++) {
     out = NEXT();
     const id = (/^STEP (\S+)/m.exec(out) || [])[1];
@@ -220,9 +227,11 @@ function walk(t, { bug, helper: newHelper = false, limit = true, outside = false
         ? 'Change dueLabel, the one place that words the due date, through a new helper noDate in src/when.mjs.\nIts callers stay as they are.\nThe tests go through the list row.\nNOT: a check in the list row — the label would differ elsewhere\n'
         : 'Change dueLabel, the one place that words the due date.\nIts callers stay as they are.\nNo new helper.\nNOT: a check in the list row — the label would differ elsewhere\n');
       const startLine = /^START: .*?in order: (node \S+\/sanad\.mjs start --repo \S+ --notes \S+ --names NAMES --data DATA)/m.exec(out)[1].replace('NAMES', 'dueLabel').replace(' --data DATA', '');
-      const said = ok(run(startLine.replace(' --names ', ` --side app --cwd ${repo} --fix-files ${newHelper ? 'src/due.mjs,src/when.mjs' : 'src/due.mjs'} --names `) + ' -- node node_modules/vitest/vitest.mjs run src/due.test.mjs'));
+      const said = ok(run(startLine.replace(' --names ', ` --side app --cwd ${repo} --fix-files ${newHelper ? 'src/due.mjs,src/when.mjs' : sibling ? 'src/due.mjs,src/card.mjs' : 'src/due.mjs'} --names `) + ' -- node node_modules/vitest/vitest.mjs run src/due.test.mjs'));
       assert.match(said, /^START DONE: launch the LAUNCH line above/m, said);
-      const answer = helper('second-look', `Seat: Sibling check. Read ${notes}/siblings-brief.md and answer.`, () => 'SIBLINGS: none\nSAME JOB: none\nDESIGN: agree — one place words the date');
+      const answer = helper('second-look', `Seat: Sibling check. Read ${notes}/siblings-brief.md and answer.`, () => (sibling
+        ? 'SIBLING: src/card.mjs:1 · card — the card words a missing due date as an empty word too\nSAME JOB: none\nDESIGN: agree — one place words the date'
+        : 'SIBLINGS: none\nSAME JOB: none\nDESIGN: agree — one place words the date'));
       write(notes + '/siblings-report.md', answer + '\n');
       ok(run(/^START DONE: .*then: (node .*)$/m.exec(said)[1]));
       // The outside writes come before the code fix: the review record follows the last edit's folder, so a script
@@ -231,12 +240,35 @@ function walk(t, { bug, helper: newHelper = false, limit = true, outside = false
       if (outside && !wroteOutside) { wroteOutside = true; writeOutside(); }
       continue;
     }
-    if (id === 'places-closed') ok(run(`node ${gate}/places.mjs --close ${notes}/places.md --set "name:dueLabel=C1"`));
-    else if (id === 'size') { ok(run(commands(out)[0])); if (!fs.existsSync(notes + '/size.txt')) write(notes + '/size.txt', 'small\n'); }
+    if (id === 'places-closed') {
+      ok(run(`node ${gate}/places.mjs --close ${notes}/places.md --set "name:dueLabel=C1"`));
+      // The second look's sibling: its own name goes on the places list (the REFUSED line says so), closed with C1, and
+      // the S line points at that place.
+      if (sibling) {
+        // The printed commands of the step: the one that adds the sibling's name, and the one that closes its S line.
+        const add = commands(out).find((c) => /places\.mjs --repo \S+ --names card --out /.test(c));
+        const close = commands(out).find((c) => /siblings\.mjs --close \S+ --set "S1=P<n>" --places /.test(c));
+        assert.ok(add && close, 'the step prints both commands\n' + out);
+        printed.push(add);
+        ok(run(add));
+        const p = (/^P(\d+)(?: \(new\))? · card · src\/card\.mjs/m.exec(fs.readFileSync(notes + '/places.md', 'utf8')) || [])[1];
+        assert.ok(p, fs.readFileSync(notes + '/places.md', 'utf8'));
+        ok(run(`node ${gate}/places.mjs --close ${notes}/places.md --set "name:card=C1"`));
+        ok(run(close.replace('P<n>', 'P' + p)));
+      }
+    } else if (id === 'size') {
+      ok(run(commands(out)[0])); if (!fs.existsSync(notes + '/size.txt')) write(notes + '/size.txt', 'small\n');
+      // The plan stop: the plan shows the printed place block; saving it is the printed command after the block.
+      if (sibling) { planOut = out; const save = commands(out).find((c) => /plan-places\.mjs --save/.test(c)); printed.push(save); ok(run(save)); }
+    }
     else if (id === 'tests-fix' && newHelper) {
       write(repo + '/src/due.test.mjs', helperTestText);
       write(repo + '/src/when.mjs', 'export const noDate = (date) => (date ? `Due ${date}` : "No date");\n');
       write(repo + '/src/due.mjs', "import { noDate } from './when.mjs';\nexport function dueLabel(date) {\n  return noDate(date);\n}\n");
+    } else if (id === 'tests-fix' && sibling) {
+      write(repo + '/src/due.test.mjs', testText(false) + `import { card } from './card.mjs';\n// ${TICKET}\ntest('[C1] a card with no due date shows No date', () => {\n  assert.equal(card({ due: null }), 'No date');\n});\n`);
+      write(repo + '/src/due.mjs', 'export function dueLabel(date) {\n  return date ? `Due ${date}` : "No date";\n}\n');
+      write(repo + '/src/card.mjs', 'export const card = (o) => (o.due ? `Due ${o.due}` : "No date");\n');
     } else if (id === 'tests-fix') {
       write(repo + '/src/due.test.mjs', testText(false));
       write(repo + '/src/due.mjs', 'export function dueLabel(date) {\n  return date ? `Due ${date}` : "No date";\n}\n');
@@ -277,10 +309,10 @@ function walk(t, { bug, helper: newHelper = false, limit = true, outside = false
   assert.match(ready, /^ {2}\| GATE: PASS/m, ready);
   // Task 2: no worker agent ran a routine command, and the main session typed no routine command one by one.
   assert.ok(!fs.existsSync(`${logDir}/${sid}/subagents`) || !fs.readdirSync(`${logDir}/${sid}/subagents`).some((f) => /sonnet-worker/.test(fs.readFileSync(`${logDir}/${sid}/subagents/${f}`, 'utf8'))), 'no worker');
-  for (const c of calls.filter((c) => !/sanad\.mjs round /.test(c))) assert.doesNotMatch(c, /(?:pre-review|red-proof|evidence|places)\.mjs(?! --close)|remote-sync/, 'typed by hand: ' + c);
+  for (const c of calls.filter((c) => !/sanad\.mjs round /.test(c) && !printed.includes(c))) assert.doesNotMatch(c, /(?:pre-review|red-proof|evidence|places)\.mjs(?! --close)|remote-sync/, 'typed by hand: ' + c);
   const checks = rounds.join('\n').split('\n').filter((l) => /^RUN STEP \d+ \([^)]*\): \$ node \S*\/pre-review\.mjs/.test(l));
   const proofs = rounds.join('\n').split('\n').filter((l) => /^RUN STEP \d+ \([^)]*\): \$ node \S*\/red-proof\.mjs/.test(l));
-  return { checks, trace, proofs, rounds, outsideStops };
+  return { checks, trace, proofs, rounds, outsideStops, planOut, ready };
 }
 
 test('a clean Small task, start to ready 7 of 7 through start, round and end: the checks run twice', { timeout: 900000 }, (t) => {
@@ -313,4 +345,15 @@ test('a Small task with one fix round, start to ready 7 of 7: the whole checks r
   const { checks, trace } = walk(t, { bug: true });
   const whole = checks.filter((l) => !/--before-proof/.test(l));
   assert.ok(whole.length >= 1 && whole.length <= 2, checks.join('\n') + '\n--- the walk:\n' + trace.join('\n'));
+});
+
+// 2026-12-08 (owner, last fix part 2): "Walk test: a Small task from start to "ready" 7 of 7 through printed commands, with
+// the real gate and the real stop hook. Its plan names a sibling place with the same fault as fixed." No time limit on this
+// test or on its commands.
+test('a Small task with a sibling place of the same fault: the plan names it as fixed, ready 7 of 7', (t) => {
+  const { planOut, ready, trace } = walk(t, { bug: false, limit: false, sibling: true });
+  assert.match(planOut, /^ {4}WILL FIX: P\d+ dueLabel src\/due\.mjs:\d+ → C1$/m, planOut);
+  assert.match(planOut, /^ {4}WILL FIX: P\d+ card src\/card\.mjs:1 \(second look S1\) → C1$/m, planOut);
+  assert.match(planOut, /^ {4}SAME FAULT, NOT FIXED: none$/m, planOut);
+  assert.match(ready, /^ {2}\| READY: yes — 7 of 7 done/m, trace.join('\n'));
 });

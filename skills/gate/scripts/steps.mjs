@@ -119,11 +119,20 @@ export function proofHold(f, { notes = true } = {}) {
   if (notes && f.pins.length && !f.notes.known) return "the review's notes could not be read here: fix and answer them first (sanad.mjs status reads them)";
   if (notes && f.pins.length && f.notes.known) {
     const owner = new Set(waitsForOwner(f).map((n) => n.n));
-    const fixable = f.notes.open.filter((n) => n && !owner.has(n.n));
+    // 2026-12-08 (review by Codex): a note fixed with no behavior change closes only after the re-check (notes.mjs
+    // --no-behavior), so a note that answer recorded as waiting for the re-check holds nothing here.
+    const fixable = f.notes.open.filter((n) => n && !owner.has(n.n) && !waitsForRecheck(f, n));
     if (fixable.length) return `${fixable.length} note(s) still to fix and answer (notes.mjs answer): ${fixable.slice(0, 8).map((n) => 'NOTE ' + n.n).join(', ')}`;
   }
   return '';
 }
+/**
+ * A note a no-behavior answer left waiting for the re-check (facts.notes.recheckWait, by its text, else its number), while
+ * that re-check has not reported on HEAD; once it has, the note is due again: the same answer then closes it.
+ */
+const recheckReported = (f) => Boolean(f.pinAtHead && f.lastPin && f.lastPin.kind === 'recheck' && f.reviewReported);
+export const waitsForRecheck = (f, n) => Boolean(f && f.notes && Array.isArray(f.notes.recheckWait) && !recheckReported(f)
+  && f.notes.recheckWait.some((w) => (w.text ? w.text === n.text : w.n === n.n)));
 
 /** A note on a ticket line the change does not meet: it counts as a Bug at any round, never an end-list item. */
 export const ticketLineNote = (n) => Boolean(n && (n.ticketLine || TICKET_LINE.test(String(n.text || ''))));
@@ -134,6 +143,10 @@ export const ticketLineNote = (n) => Boolean(n && (n.ticketLine || TICKET_LINE.t
  */
 export function reopensRound(n) {
   if (!n) return false;
+  // 2026-12-08 (owner, last fix part 2, B4; test 11 problem 11): "A Question never holds the proof or the re-check." N9, a
+  // Question whose text began "T1 — …" (the reviewer names the ticket line each note is about), read as a ticket line not
+  // met, so it was a note to fix: it held the proof and the re-check, and the end list was asked mid-loop.
+  if (/^question$/i.test(String(n.kind || ''))) return false;
   return /^(?:blocker|bug)$/i.test(String(n.kind || '')) || ticketLineNote(n);
 }
 
@@ -229,6 +242,15 @@ const fastSuiteLines = (c, f) => (pageSide(c) && f.lane !== 'small' && !(f.pins 
     // 2026-11-30 (part D review): the exact evidence command as a command line, so the worker's brief carries it.
     ...(f.suite && f.suite.run ? [{ text: f.suite.run }] : [])] : []);
 
+// 2026-12-08 (owner, last fix part 2, A2): the plan's place block, once places.md is closed. Its names come from the
+// files (f.plan.block, read by plan-places.mjs), never typed here. The save command keeps what the owner says go to.
+const planLines = (c, f) => (f && f.plan && f.plan.closed && f.plan.block.length ? [
+  ...f.plan.block.map((l) => ({ text: '  ' + l, plain: true })),
+  ...withNote({ text: `${tool(c, 'plan-places.mjs')} --save --notes ${p(c.notes)}` }, 'run it when you show the plan: it saves these places, so a place added after the go is asked, never added silently'),
+] : []);
+// After the go (the size is saved): each place added since the saved plan is asked, with the command for the owner's words.
+const planAsks = (f) => (f && f.plan && f.has && f.has.size && Array.isArray(f.plan.asks) ? f.plan.asks : []);
+
 // True when the ticket text file exists and holds no ticket ID (a word like ABC-123): the task has no ticket.
 const noTicketText = (file) => {
   try { return !/\b[A-Z][A-Z0-9]+-\d+\b/.test(fs.readFileSync(file, 'utf8')); } catch { return false; }
@@ -286,10 +308,17 @@ export const STEPS = [
     lines: (c, f) => [
       { text: `open: ${f.open.places} place(s), ${f.open.siblings} second-look line(s)`, plain: true },
       { text: `${tool(c, 'places.mjs')} --close ${note(c, 'places.md')} --set OUTCOMES` },
+      // 2026-12-08 (the sibling walk): an open S line names a sibling with the ticket's fault; the exact commands that
+      // put its name on the list and close the S line with the place it gets, instead of "add it with places.mjs --names".
+      ...((f.siblingAdds || []).length ? [
+        { text: `each open S line is a sibling with the ticket's fault: put its name on the places list, close that place with its check line (above), then close the S line with the place's number, or with none: <reason> when it is not the same fault`, plain: true },
+        { text: `${tool(c, 'places.mjs')} --repo ${p(c.repo)} --names ${[...new Set(f.siblingAdds.map((s) => s.name))].join(',')} --out ${note(c, 'places.md')}` },
+        { text: `${tool(c, 'siblings.mjs')} --close ${note(c, 'siblings.md')} ${f.siblingAdds.map((s) => `--set "S${s.n}=P<n>"`).join(' ')} --places ${note(c, 'places.md')}` },
+      ] : []),
     ] },
   { id: 'size', loop: 'Step 1, item 8', lanes: ALL,
     done: (f) => f.has.size,
-    lines: (c) => [
+    lines: (c, f) => [
       // 2026-11-25 (owner, run 3: the size check said Small twice, the builder wrote Medium, and the full suite ran for
       // nothing): the size check saves the size (size.txt and size.json), and every later step carries it.
       { text: `${tool(c, 'sanad.mjs')} size --repo ${p(c.repo)} --notes ${p(c.notes)} --files PLANNED-FILES --names NAMES` },
@@ -297,6 +326,9 @@ export const STEPS = [
       // 2026-11-29 (owner, task 1): one stop before code. After the go, a choice with your pick that can be undone is no question.
       // 2026-12-08 (owner, install-scope part 2, rule 2): every change beyond the ticket is named in the plan, in one list.
       { text: 'the size line, then the plan with the PR plan and any design choice in it: the one stop before code; wait for the go. The plan names every change beyond the ticket in one list (BEYOND THE TICKET: <each change, or none>); after the go, add nothing to that list without asking the owner. After the go: DECIDED: <choice> — <reason> (notes.mjs decide --kind mine) for a choice with your pick that can be undone', plain: true },
+      // 2026-12-08 (owner, last fix part 2, A2; test 11 problem 1): the plan names each place it fixes and each place with
+      // the same fault it leaves, from places.md (plan-places.mjs planFacts, passed by sanad.mjs as f.plan), and saves them.
+      ...planLines(c, f),
     ] },
   { id: 'design-choice', loop: 'Step 2', lanes: ['big'], when: (f) => f.switches.designChoice,
     done: (f) => f.decisions.some((d) => d.kind === 'design' && String(d.words || '').trim()),
@@ -312,7 +344,9 @@ export const STEPS = [
       // 2026-12-07 (owner, test 10 problems 1, 2, 3, 5): range asserts, "nothing happens" asserts and tests of a new
       // helper file alone each made the proof refuse a sound test. The brief names the assert shapes the checks accept
       // (check-test-asserts.mjs rangeAsserts, new-lines.mjs nothingChecks) before any test is written.
-      { text: `side by side: a ${worker(c)} writes the tests` + ' from the ticket lines and the check lines (with the planned breaks in words), never from the fix\'s code, while you write the fix; its brief says each test quotes its ticket line word for word in a comment above it, with the [Cn] tag in its title, and is a plain it(…) that loops over its rows, never an it.each table (the proof cannot count one). Its brief also gives the assert shapes the proof accepts, before any test is written: (1) assert the exact text or value: toBe or toEqual, and for a screen\'s text expect(el.textContent).toBe(\'<the full text>\') (toHaveTextContent(\'Save\') also matches \'Save draft\'); (2) no "nothing happens" assert (not called, null, empty, zero, never: toBeNull, not.toBeInTheDocument, not.toHaveBeenCalled, toHaveLength(0)), not even beside other asserts: the proof wants a break run for each one. Assert the exact full text that IS shown instead; extra text then fails it; (3) no range assert (toBeLessThan, toBeGreaterThan, Assert.InRange): assert the exact value; (4) test a new helper file through a real screen or public entry point that uses it, never the helper alone: a test of the helper alone proves no screen; read and own its diff before the commit', plain: true }] },
+      { text: `side by side: a ${worker(c)} writes the tests` + ' from the ticket lines and the check lines (with the planned breaks in words), never from the fix\'s code, while you write the fix; its brief says each test quotes its ticket line word for word in a comment above it, with the [Cn] tag in its title, and is a plain it(…) that loops over its rows, never an it.each table (the proof cannot count one). Its brief also gives the assert shapes the proof accepts, before any test is written: (1) assert the exact text or value: toBe or toEqual, and for a screen\'s text expect(el.textContent).toBe(\'<the full text>\') (toHaveTextContent(\'Save\') also matches \'Save draft\'); (2) no "nothing happens" assert (not called, null, empty, zero, never: toBeNull, not.toBeInTheDocument, not.toHaveBeenCalled, toHaveLength(0)), not even beside other asserts: the proof wants a break run for each one. Assert the exact full text that IS shown instead; extra text then fails it; (3) no range assert (toBeLessThan, toBeGreaterThan, Assert.InRange): assert the exact value; (4) test a new helper file through a real screen or public entry point that uses it, never the helper alone: a test of the helper alone proves no screen; ' +
+        // 2026-12-08 (owner, last fix part 2, C10; test 11 problem 5): the switch test passed here and timed out on the slower test machine.
+        '(5) a test never depends on a short wait for a first lazy import (a lazy-loaded module, language bundle or chunk): load it before the test acts (await the import in beforeAll), then assert; read and own its diff before the commit', plain: true }] },
   { id: 'new-tests-once', loop: 'Step 3, item 2', lanes: CODE, beside: 'commit',
     done: (f) => f.git.ahead > 0 && f.git.clean,
     lines: (c) => [
@@ -370,14 +404,17 @@ export const STEPS = [
       ...(noProofStep(f) || proofDone(f) ? (f.checks.full ? [] : [{ text: preReview(c) }]) : [...(f.checks.beforeProof ? [] : [{ text: preReview(c, ' --before-proof') }]), { text: 'the full checks run after the proof', plain: true }]),
       { text: brief(c, f, '--pin') },
       { text: `launch every line of ${note(c, 'launch.md')} in one message`, plain: true },
+      // 2026-12-08 (owner, last fix part 2, C10; test 11 problem 6): a test-only edit while the Codex reviewer read.
+      { text: 'no edit while the reviewers read, test files included: a test-only fix waits until both reviewers return, then goes in the fix round', plain: true },
       ...(f.lane === 'small' ? [{ text: "suggestion, not measured: start the gate's focused evidence runs while the two reviewers read", plain: true }] : []),
     ] },
   { id: 'notes', loop: 'Step 3.5, item 4', lanes: ALL, unknown: (f) => !f.notes.known,
     // 2026-11-29 (owner, task 1): done when every open note waits for the owner's words; those are asked once, at the end.
-    done: (f) => f.notes.known && f.notes.open.length === waitsForOwner(f).length,
+    // A note a no-behavior answer left waiting for the re-check is answered too, until the re-check reports (2026-12-08).
+    done: (f) => f.notes.known && f.notes.open.filter((n) => !waitsForRecheck(f, n)).length === waitsForOwner(f).filter((n) => !waitsForRecheck(f, n)).length,
     lines: (c, f) => [
       { text: `${tool(c, 'notes.mjs')} list --open --repo ${p(c.repo)}` },
-      { text: 'the note check on the open notes (loop-rare-cases.md), then one fix batch, test first: every note that can be fixed inside the ticket is fixed, never asked; a Question with your pick: take it (notes.mjs decide --kind mine) and fix, unless the choice cannot be undone, adds or removes something a user sees that the ticket did not ask for, or you have no pick: then ask the owner at once', plain: true },
+      { text: 'the note check on the open notes (loop-rare-cases.md), then one fix batch, test first: every note that can be fixed inside the ticket is fixed, never asked; a Question with your pick: take it (notes.mjs decide --kind mine) and fix, unless the choice cannot be undone, adds or removes something a user sees that the ticket did not ask for, or you have no pick: then build nothing for it and ask the owner at once (notes.mjs ask --now), as loop.md says; it holds neither the proof nor the re-check: go on with them. Every other question for the owner waits for the end list, asked once after the proof and the re-check', plain: true },
       ...ownerList(f),
     ] },
   { id: 'fix-round', loop: 'Step 3.5, item 6', lanes: ALL,
@@ -466,9 +503,27 @@ export const STEPS = [
 function ownerList(f) {
   const wait = waitsForOwner(f);
   if (!wait.length) return [];
-  return [{ text: `FOR THE END LIST (asked once, at the end; go on with the rest): ${wait.length} note(s) that need the owner's words`, plain: true },
+  return [{ text: `FOR THE END LIST (asked once, at the end; go on with the rest): ${wait.length} note(s) that need the owner's words, for the end list, later: asked once the proof and the re-check are done`, plain: true },
     ...wait.map((n) => ({ text: `  NOTE ${n.n}: ${String(n.text || '').slice(0, 160)}`, plain: true }))];
 }
+
+// What the end list still waits for ('' = nothing): the proof (when the path has one), the review of the last commit (the
+// re-check after a fix) and its report, and every note that can be fixed. With no facts (an older caller) nothing.
+function endListWait(f) {
+  if (!f || !f.git) return '';
+  if (!(noProofStep(f) || proofDone(f))) return 'the proof is not done yet';
+  const pins = Array.isArray(f.pins) ? f.pins : [];
+  if (!pins.length) return 'the review has not read this change yet';
+  if (!f.pinAtHead) return 'the re-check of the fix has not read it yet';
+  if (f.reviewReported === false) return 'the re-check has not reported yet';
+  if (f.notes && f.notes.known) {
+    const owner = new Set(waitsForOwner(f).map((n) => n.n));
+    const fixable = (f.notes.open || []).filter((n) => n && !owner.has(n.n));
+    if (fixable.length) return `${fixable.length} note(s) still to fix first`;
+  }
+  return '';
+}
+const endListReady = (f) => !endListWait(f);
 
 // The one end list: every note that waits for the owner's words, plus the outside lines and the known limits, asked in
 // one message with the recommended answer on each line; the owner answers the whole list in one message.
@@ -480,6 +535,9 @@ function endListLines(c, f) {
   // 2026-11-30 (light path B task 2, review): the notes past a reviewer's five (and its also: line) are set aside for the
   // end list from the start; they are closed for the guards, so only this list asks them.
   const later = f && f.notes && f.notes.known && Array.isArray(f.notes.all) ? f.notes.all.filter((n) => n && n.state === 'end-list') : [];
+  // 2026-12-08 (owner, last fix part 2, B4): "The end list is asked once, after them": before the proof and the re-check
+  // are done, the list is only named for later.
+  if (!endListReady(f)) return [{ text: `the end list waits: ${endListWait(f)}; it is asked once, after them, never in the middle`, plain: true }];
   return [
     ...(wait.length || later.length ? [{ text: `${tool(c, 'notes.mjs')} ask --repo ${p(c.repo)} --notes ${p(c.notes)}` }] : []),
     ...(later.length ? [{ text: `${later.length} note(s) past the reviewers' five wait for this list too (notes.mjs ask names them)`, plain: true }] : []),
@@ -598,7 +656,10 @@ export function roundPlan(c, f) {
     return { lines, pause: '', waits: [`the round waits: ${hold}`] };
   }
   // Open notes on this very commit, after its review reported: a fix comes first, so nothing more runs on it.
-  const open = f.notes.open.length > 0;
+  // 2026-12-08 (B4, review by Codex): a note that waits for the owner's end list is no fix: it holds nothing here, or a
+  // Question returned before the proof would wait for the end list, which waits for the proof.
+  const owner = new Set(waitsForOwner(f).map((n) => n.n));
+  const open = f.notes.open.some((n) => !owner.has(n.n));
   if (open && f.pinAtHead && f.reviewReported) return { lines, pause: '', waits: ['the open notes are answered first'] };
   const unnamed = !proof && sidesOf(c).some((s) => !(s.fixFiles && s.fixFiles.length));
   if (unnamed) waits.push('the proof waits: name the files of the fix first (sanad.mjs start --side <name> --fix-files <a,b> -- <test command>)');
@@ -645,6 +706,8 @@ export function render(steps, c, f) {
   // 2026-12-07 (owner, speed part 1): one shell job runs the round's routine commands; no worker agent runs them.
   const round = c && c.notes && f && f.git ? roundPlan(c, f) : { lines: [], waits: [] };
   for (const w of round.waits || []) if (/name the files of the fix|the round waits/.test(w)) out.push(`WAITS: ${w}`);
+  // 2026-12-08 (owner, last fix part 2, A2): nothing is added after the go without asking the owner.
+  out.push(...planAsks(f));
   // 2026-12-07 (owner, speed part 1, task 1): the start's routine commands (the lines, the places search, the check lines,
   // the second look's brief) are one command too; it stops at the first failure and says what it waits for.
   const startIds = new Set(['start', 'places', 'check-lines', 'second-look']);
