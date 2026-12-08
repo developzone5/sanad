@@ -9,6 +9,7 @@
 #
 # Usage:
 #   remote-suites.sh stage <candidate> <live .claude> <live .agents/skills> <live .codex> <changed list> <work dir>
+#   remote-suites.sh reach <host>                                            does the other PC answer? (an install asks first)
 #   remote-suites.sh send <host> <work dir>
 #   remote-suites.sh same <live .claude> <live .agents/skills> <live .codex> <work dir>
 #   remote-suites.sh run <work dir> <hooks|gate>
@@ -30,9 +31,12 @@
 # copies the tree to a scratch folder there as one archive and unpacks it.
 # `run` runs one suite there under Git's own bash and brings back <work dir>/tests-<suite>.log, <suite>.exit and
 # skipped-<suite>.txt (skipped-files.mjs: the test file of each test that was skipped there).
-#   exit 0, last line `STAGED`, `SENT <host>`, `SAME` or `RAN <host> <suite> <the runner's exit>`
+#   exit 0, last line `STAGED`, `REACHED <host>[ (at <the way that answered>)]`, `SENT <host>`, `SAME` or `RAN <host> <suite> <the runner's exit>`
 #   exit 3, last line `SUITES: run here — <why>`: nothing was judged there
-# The other PC runs Windows, as for remote-sync.sh. It is reached by its name, then by each sanad.remoteAddress.
+#   exit 4 (`reach` only), last line `SUITES: run here — <host> does not answer at …`: no way to the other PC answered
+# The other PC runs Windows, as for remote-sync.sh. It is reached by its ssh name (at the address its ssh config saves),
+# then by its machine name (sanad.remoteName, kept each time it answers) and that name with .local, then by each
+# sanad.remoteAddress.
 # Node there: `node` on its PATH, or `git config --global sanad.suitesNode <path of node.exe there>` (the node.exe of a
 # whole Node install: a test runs npx, which sits beside it).
 # The copy's folder there: that PC's temp folder, or `git config --global sanad.suitesDir <folder there>` (for example
@@ -58,7 +62,7 @@ ROOTS="CLAUDE.md agents hooks output-styles scripts skills"
 APP_OWNED='^claude/skills/(synced|[.]trash)/'
 SSH=(ssh -o BatchMode=yes -o ConnectTimeout=12 -o ServerAliveInterval=30 -o ServerAliveCountMax=6)
 SCP=(scp -q -o BatchMode=yes -o ConnectTimeout=12 -o ServerAliveInterval=30 -o ServerAliveCountMax=6)
-host=""; rdir=""; rbash=""; via=()
+host=""; rdir=""; rbash=""; via=(); via_addr=""; tried=()
 STEP="${SANAD_SUITES_STEP_SECONDS:-120}"; case "$STEP" in ''|*[!0-9]*|0*) STEP=120 ;; esac
 
 here() { echo "SUITES: run here — $1"; exit 3; }
@@ -70,6 +74,57 @@ bounded() { if command -v timeout >/dev/null 2>&1; then timeout "$@"; else shift
 on_for() { local s="$1"; shift; bounded "$s" "${SSH[@]}" ${via[@]+"${via[@]}"} "$host" "$@" 2>/dev/null < /dev/null | tr -d '\r'; }
 on() { on_for "$STEP" "$@"; }
 LONG=$((STEP * 5))   # unpacking the tree there and removing it: thousands of small files
+
+# 2026-12-08 (owner): "its address changed from 10.20.40.46 to 10.20.40.52 and the whole suites ran on this PC with no
+# word to me. New rule: when the saved address does not answer, the installer tries the PC by its name." The ways to the
+# other PC, in order: its ssh name (the address its ssh config saves), the machine name it gave the last time it answered
+# (sanad.remoteName) and that name with .local, then each sanad.remoteAddress. Each try is bounded. A way is given to ssh
+# as `-o HostName=<way>`, so one with any sign but a letter, a digit or . _ : - is left out.
+answers() { bounded "$STEP" "${SSH[@]}" "$@" "$host" "echo ok" 2>/dev/null < /dev/null | tr -d '\r' | grep -qx ok; }
+saved_name() {   # sanad.remoteName, when it is a machine name
+  local n; n="$(git config --global --get sanad.remoteName 2>/dev/null | tr -d '\r')"
+  [[ "$n" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,62}$ ]] && printf '%s' "$n"
+}
+saved_address() {   # the address the ssh config gives $host (ssh -G reads it without a connection); nothing when it gives none
+  local a; a="$(bounded "$STEP" ssh -G "$host" 2>/dev/null < /dev/null | tr -d '\r' | sed -n 's/^hostname //p' | head -1)"
+  [ "$a" != "$host" ] && [[ "$a" =~ ^[A-Za-z0-9._:-]+$ ]] && printf '%s' "$a"
+}
+way_in() {   # sets via_addr and via to the first way that answers (none for the ssh name itself); false when none answers
+  via_addr=""; via=(); tried=()
+  answers && return 0
+  local name a seen ways=()
+  name="$(saved_name)"; seen=" $(saved_address) "
+  [ -z "$name" ] || ways=("$name" "$name.local")
+  while IFS= read -r a; do [ -z "$a" ] || ways+=("${a%$'\r'}"); done <<< "$(git config --global --get-all sanad.remoteAddress 2>/dev/null)"
+  for a in ${ways[@]+"${ways[@]}"}; do
+    case "$a" in ''|*[!A-Za-z0-9._:-]*) continue ;; esac
+    case "$seen" in *" $a "*) continue ;; esac
+    seen="$seen$a "
+    case "$a" in "$name"|"$name.local") ;; *) tried+=("$a") ;; esac
+    if answers -o "HostName=$a"; then via_addr="$a"; via=(-o "HostName=$a"); return 0; fi
+  done
+  return 1
+}
+lost_why() {   # after way_in found none: the ways that were tried, in one line
+  local addr name parts=() why
+  addr="$(saved_address)"; name="$(saved_name)"
+  parts=("at its saved address${addr:+ ($addr)}")
+  [ -z "$name" ] || parts+=("by its name ($name)")
+  [ ${#tried[@]} -eq 0 ] || parts+=("at sanad.remoteAddress ($(printf '%s, ' "${tried[@]}" | sed 's/, $//'))")
+  case ${#parts[@]} in
+    1) why="${parts[0]}" ;;
+    2) why="${parts[0]} or ${parts[1]}" ;;
+    *) why="${parts[0]}, ${parts[1]} or ${parts[2]}" ;;
+  esac
+  [ -n "$name" ] || why="$why; its name is not known yet"
+  printf '%s does not answer %s' "$host" "$why"
+}
+keep_name() {   # the other PC answered: the machine name it gives (`hostname` there) is kept for the next time its address fails
+  local n; n="$(on hostname)"
+  [[ "$n" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,62}$ ]] || return 0
+  [ "$(git config --global --get sanad.remoteName 2>/dev/null | tr -d '\r')" = "$n" ] \
+    || git config --global --replace-all sanad.remoteName "$n" > /dev/null 2>&1 || true
+}
 
 # What `send` found: where the copy is and how the other PC is reached (run, again and clean read it).
 state() { sed -n "s/^$2=//p" "$1/there.txt" 2>/dev/null | head -1; }
@@ -182,20 +237,22 @@ cmd_same() {
   echo "SAME"
 }
 
+# `reach` is asked by an install before its first test: when no way answers, the install stops and asks the owner, so the
+# suites never move to this PC without a word (exit 4, its own code: any other failure is not a lost PC).
+cmd_reach() {
+  host="${1:?host}"
+  unsafe "$host" && here "the name of the other PC holds a shell character"
+  way_in || { echo "SUITES: run here — $(lost_why)"; exit 4; }
+  keep_name
+  echo "REACHED $host${via_addr:+ (at $via_addr)}"
+}
+
 cmd_send() {
   host="${1:?host}"; local work="${2:?work dir}" stage="$2/stage"
   [ -d "$stage/claude" ] || here "there is no tree in $work"
   unsafe "$host" && here "the name of the other PC holds a shell character"
-  local via_addr=""
-  reach() { bounded "$STEP" "${SSH[@]}" "$@" "$host" "echo ok" 2>/dev/null < /dev/null | tr -d '\r' | grep -qx ok; }
-  if ! reach; then
-    local a
-    for a in $(git config --global --get-all sanad.remoteAddress 2>/dev/null); do
-      if reach -o "HostName=$a"; then via_addr="$a"; break; fi
-    done
-    [ -n "$via_addr" ] || here "$host does not answer by name or by any sanad.remoteAddress"
-    via=(-o "HostName=$via_addr")
-  fi
+  way_in || here "$(lost_why)"
+  keep_name
 
   [ "$(on 'echo %OS%')" = Windows_NT ] || here "$host is not a Windows PC, and a suite runs there on Windows only"
   # Where the copy goes there: the folder sanad.suitesDir names, else that PC's temp folder. Every scratch folder a
@@ -372,10 +429,11 @@ cmd_clean() {
 
 case "${1:-}" in
   stage) shift; cmd_stage "$@" ;;
+  reach) shift; cmd_reach "$@" ;;
   send) shift; cmd_send "$@" ;;
   same) shift; cmd_same "$@" ;;
   run) shift; cmd_run "$@" ;;
   again) shift; cmd_again "$@" ;;
   clean) shift; cmd_clean "$@" ;;
-  *) echo "usage: remote-suites.sh stage <candidate> <live .claude> <live .agents/skills> <live .codex> <changed list> <work dir> | send <host> <work dir> | same <live .claude> <live .agents/skills> <live .codex> <work dir> | run <work dir> <hooks|gate> | again <work dir> <hooks|gate> <test file> <out log> | clean <work dir>"; exit 2 ;;
+  *) echo "usage: remote-suites.sh stage <candidate> <live .claude> <live .agents/skills> <live .codex> <changed list> <work dir> | reach <host> | send <host> <work dir> | same <live .claude> <live .agents/skills> <live .codex> <work dir> | run <work dir> <hooks|gate> | again <work dir> <hooks|gate> <test file> <out log> | clean <work dir>"; exit 2 ;;
 esac

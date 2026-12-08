@@ -2254,7 +2254,12 @@ function newScanState() {
       // finishScan. turnClaim: an assistant text since the user's last message has a REVIEW/GATE: PASS line or a
       // handed-over push (the stop gate's answer when the host does not send the last message).
       // reviewerLaunched: this session launched an independent reviewer (a report in a tool result counts only then).
-      reviewNotes: [], openReviewNotes: [], turnClaim: false, reviewerLaunched: false },
+      reviewNotes: [], openReviewNotes: [], turnClaim: false, reviewerLaunched: false,
+      // The stop gate's git judge (2026-12-08, install scope part 3): the session's first and newest entry times, when the
+      // last passing run started, when its result came and the folder it ran in, the launch of the first command or agent
+      // after that result, the folder of the last edit, and the paths written with their folders (newest write once;
+      // editPathsCut: the newest one dropped from the list, -1 for none). See keepEditPath.
+      sessionStartAt: '', lastEntryAt: '', lastVerifyStartAt: '', lastVerifyAt: '', lastVerifyDir: '', callAfterVerifyAt: '', lastEditDir: '', editPaths: [], editPathsCut: -1 },
     seq: 0,
     pending: new Map(), // tool_use_id -> { editSeq, editPath, verifySeq }
     background: new Map(), // task id -> originating command (not its polling command)
@@ -2331,7 +2336,7 @@ function restoreState(o) {
 function fillToolRecord(rec, blk, entry, seq, editsOnly = false) {
   if (EDIT_TOOLS.has(blk.name)) {
     const p = String(blk.input.file_path || blk.input.notebook_path || '');
-    if (isCodePath(p)) { rec.editSeq = seq; rec.editPath = p; rec.nonGitEditSeq = seq; rec.noteEditSeq = seq; rec.nonRemoteEditSeq = seq; rec.nonSyncEditSeq = seq; rec.nonSyncEditPath = p; }
+    if (isCodePath(p)) { rec.editSeq = seq; rec.editPath = p; rec.nonGitEditSeq = seq; rec.noteEditSeq = seq; rec.nonRemoteEditSeq = seq; rec.nonSyncEditSeq = seq; rec.nonSyncEditPath = p; rec.edits = [{ seq, path: p, dir: '' }]; }
     if (isContentPath(p)) noteContentChange(rec, seq, p);   // 2026-11-18: any file counts for the note check, with its path
     return;
   }
@@ -2367,7 +2372,7 @@ function fillToolRecord(rec, blk, entry, seq, editsOnly = false) {
     const cd = /^\s*(?:cd|Set-Location|pushd)\s+(?:\/d\s+)?("[^"]+"|'[^']+'|[^\s;&|]+)\s*$/i.exec(String(expanded[i]));
     if (cd) { cdDir = stripQuotes(cd[1]); syncDir = joinFolder(cd[1], syncDir, gitBash); }
     else if (/^\s*\(?\s*(?:cd|chdir|sl|Set-Location|pushd|popd|Push-Location|Pop-Location)(?:\s|$)/i.test(String(expanded[i]))) syncDir = '';
-    if (segmentIsVerify(segs[i])) rec.verifySeq = frac;
+    if (segmentIsVerify(segs[i])) { rec.verifySeq = frac; rec.verifyDir = syncDir; }   // verifyDir: the stop gate's git judge (2026-12-08)
     if (!editsOnly && segs.length === 1 && segmentIsProvider(segs[i])) rec.providerSeq = frac;
     if (!editsOnly && segs.length === 1 && /^git(?:\.exe)?\s+range-diff\s/i.test(String(segs[i]).trim())) {
       rec.rangeDiffSeq = frac;
@@ -2380,6 +2385,10 @@ function fillToolRecord(rec, blk, entry, seq, editsOnly = false) {
     for (const p of paths) if (p !== '<generated>' && !(noMove && GIT_CHANGE.test(p))) noteContentChange(rec, frac, GIT_CHANGE.test(p) ? '' : p);
     for (const p of contentChange(expanded[i], cdDir)) noteContentChange(rec, frac, p);
     if (paths.length) {
+      // For the stop gate's git judge (2026-12-08): each path with the folder the command was in ('' when it cannot be
+      // followed); a git change with its -C folder.
+      const gitC = /\bgit(?:\.exe)?\s+-C\s+("[^"]+"|'[^']+'|\S+)/i.exec(String(expanded[i]));
+      for (const p of paths) rec.edits.push({ seq: frac, path: p, dir: GIT_CHANGE.test(p) && gitC ? joinFolder(gitC[1], syncDir, gitBash) : syncDir });
       rec.editSeq = frac; rec.editPath = paths[0];
       if (paths.some((p) => !GIT_CHANGE.test(p))) rec.nonGitEditSeq = frac; if (paths.some((p) => !GIT_CHANGE.test(p) && p !== '<generated>')) rec.noteEditSeq = frac; // a git move or a formatter run is no author edit
       if (paths.some((p) => p !== '<git-remote>')) rec.nonRemoteEditSeq = frac;
@@ -2407,7 +2416,9 @@ function fillToolRecord(rec, blk, entry, seq, editsOnly = false) {
     if (proof) rec.proof = proof;
   }
 }
-const emptyRecord = (background) => ({ editSeq: -1, editPath: '', nonGitEditSeq: -1, noteEditSeq: -1, contentChangeSeq: -1, contentChanges: [], nonRemoteEditSeq: -1, remotes: [], nonSyncEditSeq: -1, nonSyncEditPath: '', syncs: [], verifySeq: -1, verifyKey: '', evidence: false, providerSeq: -1, rangeDiffSeq: -1, gitRepo: '', background });
+// edits: every path written, with its folder (see keepEditPath); at: the launch entry's time; verifyDir: the folder a
+// check ran in (see settleCheck).
+const emptyRecord = (background) => ({ editSeq: -1, editPath: '', nonGitEditSeq: -1, noteEditSeq: -1, contentChangeSeq: -1, contentChanges: [], nonRemoteEditSeq: -1, remotes: [], nonSyncEditSeq: -1, nonSyncEditPath: '', syncs: [], verifySeq: -1, verifyKey: '', evidence: false, providerSeq: -1, rangeDiffSeq: -1, gitRepo: '', edits: [], at: '', verifyDir: '', background });
 
 // Each finished run is its own entry, even when two share a launch time (2026-11-20): id = the tool-use id of
 // the launch, seat = who it was. An entry saved by an older scan has no id: it stays valid, and the first run
@@ -2433,12 +2444,26 @@ function answersAny(l, maps) {
   return !found;   // no id read: judge the whole line
 }
 
+// The stop gate's git judge (2026-12-08): the time of the session's first entry and of its newest one, from every line (a
+// command's result that no call waits for is not parsed, so its own time field is read: the last one, near the line's end).
+const TIME_FIELD = '"timestamp":"';
+function noteTime(res, l) {
+  const at = l.lastIndexOf(TIME_FIELD);
+  if (at === -1) return;
+  const from = at + TIME_FIELD.length, t = l.slice(from, l.indexOf('"', from));
+  const ms = /^\d{4}-\d\d-\d\dT/.test(t) ? Date.parse(t) : NaN;
+  if (!Number.isFinite(ms)) return;
+  if (!res.sessionStartAt) res.sessionStartAt = t;
+  if (!res.lastEntryAt || ms > Date.parse(res.lastEntryAt)) res.lastEntryAt = t;
+}
+
 // One line of the session's own transcript.
 function feedLine(st, l) {
   // The host also writes a copy of each API request (`api-request-blob`): old tool calls,
   // results and verdicts again, out of order. Copies are not events (2026-11-09: copied
   // launches stayed "pending" and refused a PR; a copied old pass could follow a newer edit).
   if (l.startsWith('{"type":"api-request')) return;
+  noteTime(st.res, l);
   if (!maybeLine(l) && !maybeHuman(l)) return;
   // A result no recorded call waits for changes nothing (most of a long session: Read, Grep and the
   // like), so it is not parsed (2026-11-12: the first read of a 449 MB session). One with a reviewer
@@ -2562,6 +2587,10 @@ function feedLine(st, l) {
 
     if (blk.type === 'tool_use' && blk.input && typeof blk.input === 'object') {
       const rec = emptyRecord(blk.input.run_in_background === true);
+      rec.at = String(entry.timestamp || '');
+      // The first command or agent launched after the last passing run's result (see settleCheck): before it, nothing
+      // of this session could change a file unseen (the stop gate's git judge).
+      if (!st.res.callAfterVerifyAt && (SHELL_TOOLS.has(blk.name) || blk.name === 'Agent' || blk.name === 'Task')) st.res.callAfterVerifyAt = rec.at;
       // The path a report file may be read from (review 2026-11-30: a report file's resend request is keyed by its path).
       const readPath = reportPathOf(blk);
       if (readPath) { st.reportPaths.set(blk.id, readPath); if (st.reportPaths.size > REPORT_PATHS_KEPT) st.reportPaths.delete(st.reportPaths.keys().next().value); }
@@ -2689,7 +2718,12 @@ function cancel(st, id) {
 function creditEdit(st, rec) {
   const res = st.res;
   if (typeof rec.noteEditSeq === 'number' && rec.noteEditSeq !== -1) st.editSeqs.push(rec.noteEditSeq); // audit 3 (2026-11-17): the author's own edit, not a git move or a formatter run
-  if (rec.editSeq > res.lastEdit) { res.lastEdit = rec.editSeq; res.lastEditPath = rec.editPath; res.lastGitRepo = GIT_CHANGE.test(rec.editPath) ? rec.gitRepo || '' : ''; }
+  const written = Array.isArray(rec.edits) && rec.edits.length ? rec.edits : [{ seq: rec.editSeq, path: rec.editPath, dir: '' }];
+  if (rec.editSeq > res.lastEdit) {
+    res.lastEdit = rec.editSeq; res.lastEditPath = rec.editPath; res.lastGitRepo = GIT_CHANGE.test(rec.editPath) ? rec.gitRepo || '' : '';
+    res.lastEditDir = String((written.find((e) => e.path === rec.editPath) || {}).dir || '');
+  }
+  for (const e of written) keepEditPath(res, e);
   // The last edit that was not a git merge/switch/pull: the same-tree memo falls back to it.
   if ((rec.nonGitEditSeq ?? -1) > res.lastNonGitEdit) res.lastNonGitEdit = rec.nonGitEditSeq;
   // The last change that was not a move to a fetched remote ref, and those moves themselves.
@@ -2701,6 +2735,19 @@ function creditEdit(st, rec) {
   const nonSync = rec.nonSyncEditSeq ?? rec.editSeq;
   if (nonSync > res.lastNonSyncEdit) { res.lastNonSyncEdit = nonSync; res.lastNonSyncEditPath = rec.nonSyncEditPath || rec.editPath || ''; st.syncMoves = st.syncMoves.filter((c) => c.seq > nonSync); }
   for (const c of rec.syncs || []) st.syncMoves.push(c);
+}
+
+// The stop gate's git judge (2026-12-08, install scope part 3): the paths this session wrote, with the folder of the
+// command, so it can tell a file outside every repository (a handoff script, notes) from a real edit, and knows the
+// repositories the task wrote in. Each path once, at its newest write. At most EDIT_PATHS_KEPT, the newest: the place
+// of the newest one dropped is kept in editPathsCut, and the judge decides nothing when it is after the last passing run.
+const EDIT_PATHS_KEPT = 60;
+function keepEditPath(res, e) {
+  const p = String((e && e.path) || ''), dir = String((e && e.dir) || ''), seq = Number(e && e.seq);
+  if (!p || !Number.isFinite(seq) || res.editPaths.some((x) => x.path === p && x.dir === dir && x.seq >= seq)) return;
+  res.editPaths = res.editPaths.filter((x) => !(x.path === p && x.dir === dir));
+  res.editPaths.push({ seq, path: p, dir });
+  while (res.editPaths.length > EDIT_PATHS_KEPT) res.editPathsCut = Math.max(res.editPathsCut, res.editPaths.shift().seq);
 }
 
 // A content change at seq (2026-11-18, audit 3 repair): it ends every refutation of a check launched before it. A note
@@ -2889,6 +2936,7 @@ function settle(st, rec, blk, entry) {
   const res = st.res;
   if (userRejected(blk, entry)) return;              // nothing ran
   const isErr = blk.is_error === true;
+  const doneAt = String((entry && entry.timestamp) || '');   // when the result came (see settleCheck)
   let outcome = rec.hidden ? hiddenVerificationResult(blk, entry, rec.hidden) : verificationResult(blk, entry);
   // A red-proof run: its green run decides the stop gate's credit; its record stands in for output sent to a file.
   let green = false;
@@ -2922,7 +2970,7 @@ function settle(st, rec, blk, entry) {
       const launch = st.verificationStates.get(rec.verifyKey);
       if (launch?.outcome === 'pending' && launch.seq === rec.verifySeq) st.verificationStates.delete(rec.verifyKey);
       const said = resultText(blk, entry);
-      roundReceipts(said).forEach((receipt, i) => settleCheck(st, { ...rec, verifySeq: rec.verifySeq + (i + 1) / 1e6 }, receipt, receipt.outcome, false));
+      roundReceipts(said).forEach((receipt, i) => settleCheck(st, { ...rec, verifySeq: rec.verifySeq + (i + 1) / 1e6 }, receipt, receipt.outcome, false, doneAt));
       // Review (2026-12-07, Codex note 4): a round that stopped at a failed step (a proof, a check, a test run that printed
       // no receipt) is a failed run of the round itself, as that tool's own plain run was; it holds until a later round
       // of the same command ends without a stop. A step's own lines are indented, so no step can print this line.
@@ -2938,7 +2986,7 @@ function settle(st, rec, blk, entry) {
       const launch = st.verificationStates.get(rec.verifyKey);
       if (launch?.outcome === 'pending' && launch.seq === rec.verifySeq) st.verificationStates.delete(rec.verifyKey);
     }
-    settleCheck(st, rec, receipt, checkOutcome, green);
+    settleCheck(st, rec, receipt, checkOutcome, green, doneAt);
   }
   if (rec.rangeDiffSeq !== -1 && outcome === 'passed') {
     res.lastRangeDiff = Math.max(res.lastRangeDiff, rec.rangeDiffSeq);
@@ -2964,7 +3012,8 @@ function settle(st, rec, blk, entry) {
 
 // One check's outcome, with its receipt when it has one: the stop gate's state of its key, and for a pass the trees and
 // receipts the push guard reads (2026-12-07: shared by an evidence run and each receipt of a round run).
-function settleCheck(st, rec, receipt, checkOutcome, green) {
+// doneAt: the time its result came (a tool result, a finish notice, a worker's result).
+function settleCheck(st, rec, receipt, checkOutcome, green, doneAt = '') {
   const res = st.res;
   const key = receipt?.key || rec.verifyKey;
   {
@@ -2989,7 +3038,12 @@ function settleCheck(st, rec, receipt, checkOutcome, green) {
           const slash = (v) => typeof v === 'string' ? v.replace(/\\/g, '/') : '';
           res.passingReceipts.push({ toplevel: slash(source.toplevel), treeBefore: String(source.treeBefore || ''), treeAfter: String(source.treeAfter || ''), cwd: slash(receipt.record.cwd), seq: rec.verifySeq });
         }
-        if (rec.verifySeq > res.lastVerify) res.lastVerify = rec.verifySeq;
+        if (rec.verifySeq > res.lastVerify) {
+          res.lastVerify = rec.verifySeq;
+          // The stop gate's git judge (2026-12-08): when this run started, when its result came, the folder it ran in; no
+          // call after it yet.
+          res.lastVerifyStartAt = String(rec.at || ''); res.lastVerifyAt = String(doneAt || ''); res.lastVerifyDir = String(rec.verifyDir || ''); res.callAfterVerifyAt = '';
+        }
         res.lastVerifyResult = st.seq;
       }
     }
@@ -3053,7 +3107,8 @@ function feedHelperLine(st, file, l, pos, worker = false) {
       if (rec.editSeq !== -1 || rec.contentChangeSeq !== -1 || check) {
         st.helperPending.set(file + '\n' + blk.id, { ...(check ? { check } : {}), editPath: rec.editPath, nonGit: rec.nonGitEditSeq !== -1, noteEdit: rec.noteEditSeq !== -1, content: rec.contentChangeSeq !== -1, contentPaths: rec.contentChanges.map((c) => c.path), nonRemote: rec.nonRemoteEditSeq !== -1,
           gitRepo: rec.gitRepo, remotes: rec.remotes.map((r) => r.repo), verifies: rec.verifySeq !== -1, at: String(entry.timestamp || ''),
-          nonSync: rec.nonSyncEditSeq !== -1, nonSyncPath: rec.nonSyncEditPath, syncs: rec.syncs.map((c) => ({ repo: c.repo, remote: c.remote })) });
+          nonSync: rec.nonSyncEditSeq !== -1, nonSyncPath: rec.nonSyncEditPath, syncs: rec.syncs.map((c) => ({ repo: c.repo, remote: c.remote })),
+          edits: rec.edits.map((e) => ({ path: e.path, dir: e.dir })) });
       }
     } else if (blk.type === 'tool_result' && blk.tool_use_id && st.helperPending.has(file + '\n' + blk.tool_use_id)) {
       const key = file + '\n' + blk.tool_use_id;
@@ -3089,15 +3144,15 @@ function placeHelperEdits(st, timestamp) {
 }
 function creditHelperEdit(st, { edit }) {
   creditHelperWrites(st, edit);
-  if (edit.check && edit.check.result) creditHelperCheck(st, edit.check);
+  if (edit.check && edit.check.result) creditHelperCheck(st, edit.check, edit.at);
 }
 // A worker's evidence run, settled as the session's own run at its place in time (2026-11-30). A run still going in
-// the background is not judged here.
-function creditHelperCheck(st, check) {
+// the background is not judged here. at: its launch time.
+function creditHelperCheck(st, check, at) {
   const r = check.result;
   if (r.background) return;
   const s = ++st.seq;
-  const rec = { ...emptyRecord(false), verifySeq: s + 0.001, verifyKey: check.verifyKey, command: check.command, evidence: check.evidence !== false, evidenceDecorated: !!check.evidenceDecorated,
+  const rec = { ...emptyRecord(false), at: String(at || ''), verifySeq: s + 0.001, verifyKey: check.verifyKey, command: check.command, evidence: check.evidence !== false, evidenceDecorated: !!check.evidenceDecorated,
     ...(check.proof ? { proof: check.proof } : {}), ...(check.hidden ? { hidden: check.hidden } : {}) };
   const toolUseResult = { ...(r.exit !== null && r.exit !== undefined ? { exitCode: r.exit } : {}), ...(r.interrupted ? { interrupted: true } : {}) };
   settle(st, rec, { type: 'tool_result', content: r.text, is_error: r.isError }, { timestamp: r.at, toolUseResult });
@@ -3113,7 +3168,8 @@ function creditHelperWrites(st, edit) {
   creditEdit(st, { editSeq: s, editPath: edit.editPath, nonGitEditSeq: edit.nonGit ? s : -1, noteEditSeq: (edit.noteEdit === undefined ? edit.nonGit : edit.noteEdit) ? s : -1, nonRemoteEditSeq: edit.nonRemote ? s : -1,
     remotes: edit.remotes.map((repo) => ({ seq: s, repo })), gitRepo: edit.gitRepo,
     // An edit kept without these fields (2026-11-14) is a change of its own, never a sync.
-    nonSyncEditSeq: edit.nonSync === false ? -1 : s, nonSyncEditPath: edit.nonSyncPath || '', syncs: Array.isArray(edit.syncs) ? edit.syncs.map((c) => ({ seq: s, repo: c.repo, remote: c.remote })) : [] });
+    nonSyncEditSeq: edit.nonSync === false ? -1 : s, nonSyncEditPath: edit.nonSyncPath || '', syncs: Array.isArray(edit.syncs) ? edit.syncs.map((c) => ({ seq: s, repo: c.repo, remote: c.remote })) : [],
+    edits: Array.isArray(edit.edits) ? edit.edits.map((e) => ({ seq: s, path: e.path, dir: e.dir })) : [] });
 }
 
 // ---------------------------------------------------------------------------
