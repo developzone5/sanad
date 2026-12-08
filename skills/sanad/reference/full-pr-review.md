@@ -6,9 +6,23 @@ Read when the user asks for a review of any kind, on any project: the user's own
 
 - One session per PR, never one session across a series. Run all of them at once: they only read, so they are light. A series also gets one session for work that is not in a PR yet.
 - Run it when a PR is built, before the next PR starts, not after all of them exist.
-- Run it on both engines: this one's reviewers and the other engine (see `engines.md`). The other engine runs where it is signed in, with its report written to a file.
-- Scope for one PR: `git diff <OLD> <NEW>`, where OLD is the PR below it in a series, or the merge base with the integration branch for the first or an independent PR. NEW is the revision that will be pushed. Check that NEW is that revision before starting.
-- Give each session this brief, with PR name, OLD, NEW and report path in the prompt. Add the project's own stack line, and its specs when it has them. No author framing: never say what the change intends beyond the brief.
+- Run it on both engines: this one's reviewers and the other engine (see `engines.md`). The other engine runs where it is signed in.
+- Scope for one PR: `git diff <OLD> <NEW>`, where OLD is the PR below it in a series, or the merge base with the integration branch for the first or an independent PR. For a merged PR, OLD is the merge base of NEW and the first parent of its merge commit (`gh pr view <n> --json mergeCommit --jq .mergeCommit.oid`), since today's integration branch already holds NEW. NEW is the revision that will be pushed. Check that NEW is that revision before starting.
+- A pushed PR is reviewed and tested on its head commit, never on another commit: NEW is `gh pr view <n> --json headRefOid --jq .headRefOid`. Fetch it (`git fetch origin pull/<n>/head`) and add the review worktree at it (`git worktree add --detach <dir> <NEW>`). A merged PR keeps its head commit. Never the integration branch, the merge commit or a local branch tip. Before the verdict, read the head again: a new head means the review starts again on it.
+- Give each session this brief, with PR name, OLD and NEW in the prompt; each session's final message is its report, and the main session saves it (Codex: `codex exec -o <report file>`). Add the project's own stack line, and its specs when it has them. No author framing: never say what the change intends beyond the brief.
+- Every step of this page runs on every review, also when the caller asks for a quick look. This page wins over "the smallest relevant check" in `sanad/SKILL.md` for a PR review. A step that did not run is named in the report, with why.
+
+## Who writes and who runs
+
+The reviewer sessions and the checking sessions only read, as the brief says. Only the main review session writes and runs proof tests: new untracked files inside its own review worktree. It never edits a tracked file, commits or pushes. This holds also when the caller says "read only" or "do not change any file": such a proof file is no change to the PR, and it is deleted when the review ends. A fix is never part of the review: on the user's yes, the user's own PR gets it as a task through the loop ([loop.md](loop.md)), and a teammate's PR gets a comment.
+
+## Tests the main session runs
+
+1. In the review worktree at NEW, ask CI about that exact commit, every page of it: `gh api --paginate "repos/{owner}/{repo}/commits/<NEW>/check-runs" --jq '.check_runs[] | [.name, .status, .conclusion, .head_sha] | @tsv'`, with the full hash of NEW in place of `<NEW>`. Read the CI workflow at NEW to know which jobs run the tests, and check that each of them is listed. Ask for the commit statuses too, the newest one of each context: `gh api --paginate "repos/{owner}/{repo}/commits/<NEW>/status" --jq '.statuses[] | [.context, .state] | @tsv'`. Read the list, not the overall `state`: with no status at all, GitHub says `pending`.
+2. CI passed on NEW: every check run on NEW has finished, none failed, no context in that status list is `failure`, `error` or `pending`, and every job that runs tests shows `success`. A run of a `pull_request` workflow counts: GitHub lists it on NEW, though it tested NEW merged with its base of that time. Then do not rerun the full suite. Run only the tests of the changed files (the test files the PR changes, and the test files of each changed source file), every test CI skips (a skipped job, a test gated on a setting CI does not set, such as MySQL-only tests), and your proof tests.
+3. CI did not pass, did not run, is still running, or passed only on another commit: run the full suite once at NEW, as before, with the groups CI skips turned on. A group that cannot run here is named in `TESTS:`.
+4. No time limit or time budget decides what runs: only a CI pass on the same commit lets a test be skipped.
+5. The report has a `TESTS:` line: what ran here, with the command and its quoted result, and what was taken from CI, with the job name and the commit.
 
 ## Brief
 
@@ -21,7 +35,7 @@ Check everything in this PR. Give special care to:
 - CORRECTNESS: nulls, empties, failures, concurrency and retries; every changed state and error path; server and page agree.
 - OLD DATA: rows written before this PR (missing or odd values) still load, edit and display; a new rule does not lock them out; migrations are guarded and safe to re-run.
 - ACCESS PAIRS: for each endpoint or query touched, role and owner checks hold on every path, including the sibling endpoint that reaches the same data. Tenant isolation holds.
-- EVERY READER: for each rule this PR adds or changes, search every page, report, export, dashboard and role that reads the same data, including roles the ticket does not name. Each reader follows the rule.
+- EVERY READER: for each rule this PR adds or changes, search every page, report, export, dashboard and role that reads the same data, including roles the ticket does not name. Each reader follows the rule. A place with the same fault this PR fixes, left unfixed, is a finding of this PR, never out of scope.
 - REAL USE: a page left open for minutes, data changed by someone else meanwhile, refresh, back, two tabs; older data saved through the new form loses nothing.
 - CLIENT STATE: cached queries, autosave, offline, retries, two tabs, a stale page after a server refusal; cache keys carry user scope.
 - NEW BLOCKS: any new disabled or refused state must not stop a valid action.
@@ -31,14 +45,14 @@ Check everything in this PR. Give special care to:
 - TESTS: each new behavior has a test that would fail on the old code.
 Do not report style or personal taste. Do not report a problem that exists only because of a later PR's unfinished work unless it breaks users at this PR.
 
-Write the report at the path in the prompt: one entry per finding, most severe first, with severity (P0 blocker, P1 bug, P2 minor), file:line at NEW, the concrete input and the wrong result, and the fix idea. If none: "none". The last line is exactly "VERDICT: PASS" or "VERDICT: FIX".
+Your final message is the report; write no file. One entry per finding, most severe first, with severity (P0 blocker, P1 bug, P2 minor), file:line at NEW, the concrete input and the wrong result, and the fix idea. If none: "none". The last line is exactly "VERDICT: PASS" or "VERDICT: FIX".
 ```
 
 ## After the reports
 
-1. Check each finding still exists on the top branch; later work may have removed the file.
-2. Confirm or dismiss each one by reading the code, and record why. A finding is a lead until then. A P2 needs no separate checking session: write its test first, and if the test cannot fail, the finding is not real.
-3. Fix each real one with a test that fails first, using exact briefs ([loop-rare-cases.md](loop-rare-cases.md)).
-4. Re-check each fix and the code around it, callers included: a fix can open a new hole, and changed lines alone do not show that. Run the full review again when the fixes changed a large part of a PR.
-5. Finish line: a PR passes at 0 confirmed bugs in normal use and 0 that lose data or give wrong access. Rare display items get fixed or are listed for the user to decide. Report the real count: confirmed, dismissed, gone, and how many happen in normal use.
-6. Report with the required list in `ship/SKILL.md`, pre-flight item 5.
+1. Decide each finding at NEW. In a series, a finding a later PR removes is still a finding of this PR; report it with the later PR that removes it.
+2. Confirm or dismiss each one, and record why. A finding is a lead until then. Each P0 and P1 gets its own separate checking session: a new read-only session gets the finding and the code at NEW, not your view, and answers confirmed or dismissed with file:line. A P2 needs no separate checking session: write its test first, and if the test cannot fail, the finding is not real.
+3. Record every finding with the findings command, which keeps how each one was verified and prints the report: `node ~/.claude/skills/gate/scripts/pr-findings.mjs add --file <notes>/findings-<NEW>.json --severity P0|P1|P2 --where <file:line> --text "<the finding>" --verified session|test|repro|code-only [--session <its own checking session>] [--how "<the failing test and its line, or the repro steps run and their result>"]`. The four values are a separate session, a failing test, repro steps run, and code only. `session` needs `--session`; `test` and `repro` need `--how`; with none of them, use `code-only`. One findings file per head: a review that starts again on a new head starts a new file. A P0 or P1 with no checking session of its own is shown as `code only`, whatever value was typed, and its missing session is listed as a step that did not run. Record every other step that did not run: `node ~/.claude/skills/gate/scripts/pr-findings.mjs skip --file <notes>/findings-<NEW>.json --step "<the step>" --why "<why>"`.
+4. Prove each real one with a test that fails at NEW, written as the main session's untracked proof file (Who writes and who runs). The review writes no fix. When the user's own PR gets fixes later, through the loop, each fix and the code around it is re-checked, callers included: a fix can open a new hole, and changed lines alone do not show that. Run the full review again when the fixes changed a large part of a PR.
+5. Finish line: a PR passes at 0 confirmed bugs in normal use and 0 that lose data or give wrong access. A P0 or P1 left `code only` is not dismissed: while one is open, the review is not complete and the PR does not pass. Rare display items get fixed or are listed for the user to decide. Report the real count: confirmed, dismissed, gone, code only, and how many happen in normal use.
+6. Report with the required list in `ship/SKILL.md`, pre-flight item 5, the `TESTS:` line, and the output of `node ~/.claude/skills/gate/scripts/pr-findings.mjs report --file <notes>/findings-<NEW>.json`: each finding with how it was verified, and every step that did not run, with why.

@@ -1,14 +1,14 @@
 # Reviewing a PR
 
-When handed a PR to review, the human's job is to approve and merge — so end in a decision they can act on, as short points: what it does, what to fix, why. Run the review itself as [full-pr-review.md](../../sanad/reference/full-pr-review.md): one session per PR, both engines, every finding confirmed in the code.
+When handed a PR to review, the human's job is to approve and merge — so end in a decision they can act on, as short points: what it does, what to fix, why. Run the review itself as [full-pr-review.md](../../sanad/reference/full-pr-review.md): one session per PR, both engines, every finding confirmed in the code. Its rules win over this page: every step on every review, tests on the PR's head commit only (with CI's pass on that same commit, only the changed files' tests and the tests CI skips), a separate checking session for each P0 and P1, and only the main session writes proof tests, untracked, in its own review worktree.
 
 - **Lead with the verdict** — "Merge it" / "Don't merge — fix X first." One line, up top.
 - **Don't review the diff alone.** First pull approval state + CI (review decision, reviews, mergeability, checks), then read the surrounding source — callers, helpers, the whole method — not just the changed hunks. Trace each new branch with concrete inputs.
 - **Red-team it** — null/empty/huge/malformed input, edge values, concurrency/duplicate, off-by-one. Findings come from attacking it, not reading it.
 - **Each issue = problem + fix + why**, one bullet.
 - **Separate blockers from low-severity/follow-up notes** — a non-blocker must not read like a blocker.
-- **Distinguish introduced-by-this-PR from pre-existing/out-of-scope** — don't block a merge on debt the PR didn't create; mention it separately.
-- **State what you did NOT verify** (e.g. "didn't compile locally, relying on green CI").
+- **Distinguish introduced-by-this-PR from pre-existing/out-of-scope** — don't block a merge on debt the PR didn't create; mention it separately. A place with the same fault the PR fixes, left unfixed, is not debt: it is a finding of this PR.
+- **State what you did NOT verify** and which tests ran here or were taken from CI on the head commit (the `TESTS:` line).
 - Offer the next action (approve now, or open a follow-up) — don't do it unasked, and never perform the merge yourself (see Push only to the integration branch).
 
 ## Walking the user through the findings
@@ -27,7 +27,7 @@ The user reviews to understand every problem well enough to discuss it with the 
   Fix: <one sentence>
   ```
 
-  Blocker = must fix before merge; Bug = wrong behavior, should fix; Question = the author must decide. Pre-existing issues not introduced by the PR get no comment unless the PR newly exposes them to more users, and then only a Question.
+  Blocker = must fix before merge; Bug = wrong behavior, should fix; Question = the author must decide. Pre-existing issues not introduced by the PR get no comment unless the PR newly exposes them to more users; then they are a finding of this PR, a Bug or a Blocker by their effect, as `review-checklist.md` Report item 5 says. A place with the same fault the PR fixes, left unfixed, is not pre-existing: it gets a Bug comment.
 - **Submit** as one GitHub review ("Start a review" per comment, then "Finish your review" → Request changes when any Blocker exists) with a short summary: blockers numbered, counts of bugs/gaps/questions, one design suggestion if any. Posting stays the user's action unless they ask you to post.
 
 ## A teammate reviewed our PR
@@ -43,5 +43,6 @@ When a teammate leaves comments on the user's own PR, answer every comment with 
 
 ## Testing a PR locally
 
+- Proof tests are written and run only in the review worktree at the PR's head commit ([full-pr-review.md](../../sanad/reference/full-pr-review.md), Who writes and who runs). The script below only runs the app for the browser; it gets no test file.
 - EduQuest: `bash ~/.claude/scripts/eduquest/review-local.sh start <PR#> [--account email:Role[:campusId]]...` then `... done` to return. It refuses a dirty tree, checks out `pr-<N>`, restarts the bind-mounted API (the PR's migrations apply to the local DB) and creates test accounts with password `Review@1234` without reading any secret out of the containers. **It switches the branch and restarts the shared API — run it only after the user says go, never as a dry run, and check `git status` and the current branch first: another session may be working in the same repo.**
 - Probe tests written to prove the PR's bugs are expected to fail. After the red run, declare each one on its own line in plain text (not inside a code block): `PROBE EXPECTED: {"command":"<the exact test command>","reason":"<the PR bug it proves>"}`. The stop hook then stops blocking on it; the push guard still refuses while it fails, so a probe never ships. Keep probe files untracked and delete them when the review ends.
