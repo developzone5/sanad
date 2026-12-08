@@ -205,6 +205,21 @@ export function rememberFullRun(repo, { tree, head, base, inputs }) {
   const file = fullRunFile(repo);
   try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify({ ...record, at: new Date().toISOString() })); return record; } catch { return null; }
 }
+// 2026-12-08 (owner, last fix part 2, C9; test 11): the timer booked the checks' minutes as code. Each pre-review run,
+// passed or failed, leaves <state>/pre-review-runs/<start ms>-<pid>.json: { top, startedAt, endedAt, ok }. The timer
+// report books that stretch as "checks before review" (sanad-timer.mjs loopStretches). Records older than 7 days go.
+export function runTimesDir() { return path.join(process.env.SANAD_STATE_DIR || path.join(os.homedir(), '.claude', 'state'), 'pre-review-runs'); }
+/** Writes one run's times; never throws (the run's own result stands). */
+export function rememberRunTime(top, startedAt, ok, now = new Date()) {
+  try {
+    const dir = runTimesDir();
+    fs.mkdirSync(dir, { recursive: true });
+    const start = new Date(startedAt);
+    fs.writeFileSync(path.join(dir, `${start.getTime()}-${process.pid}.json`), JSON.stringify({ v: 1, top: String(top || ''), startedAt: start.toISOString(), endedAt: now.toISOString(), ok: ok === true }) + '\n');
+    const old = now.getTime() - 7 * 24 * 3600 * 1000;
+    for (const n of fs.readdirSync(dir)) { const m = /^(\d+)-\d+\.json$/.exec(n); if (m && Number(m[1]) < old) fs.rmSync(path.join(dir, n), { force: true }); }
+  } catch { /* the timer then books this stretch as code */ }
+}
 /** The repository's build commands (git config sanad.build, every entry), as one string; '' when none is named. */
 export function buildSetting(repo) { return git(repo, ['config', '--get-all', 'sanad.build']).replace(/\r/g, ''); }
 /** The saved whole run as written (its `at` left out, as recordId hashes it), or null. */

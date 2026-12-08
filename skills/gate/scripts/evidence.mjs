@@ -829,7 +829,24 @@ export async function retireTimeouts({ receipt, spec, specArg, script, run = run
     lines: [`RETIRED: ${files} — timed out in the full run and passed when run again alone (rerun receipt ${again.runId}); the check counts as passed, and the final report names it`] };
 }
 
+// 2026-12-08 (owner, last fix part 2, C7; test 11 problem 13): a focused run typed as `… 2>&1 | tail -4 | cut -c1-300`
+// cut the CHECK_COMPLETED line, and the gate read the receipt only from that printed line, so the run was not counted
+// and this was found only at the end. The gate now counts a run whose receipt line shows at least its start
+// (`CHECK_COMPLETED {"runId":"<id>"`: a tail keeps it, a cut keeps its start) by reading the run's own record
+// (hooks/lib/transcript-scan.js cutReceipt). A pipe that drops the receipt line (a head) is the case left: this tool
+// cannot tell such a pipe from one that keeps every line (a round's step runner reads it through a pipe too), so it
+// refuses nothing and says, first, on stderr, in a line short enough to outlive a head or a cut, how a run is counted and
+// the exact command to run alone. A step runner that checks the receipt itself sets SANAD_RUN_STEP=1 and gets no such
+// line. The receipt is the same either way: this changes no proof.
+export function outputIsPiped(fd = 1) {
+  try { const s = fs.fstatSync(fd); return !s.isFile() && !s.isCharacterDevice() && !(fd === 1 && process.stdout.isTTY); } catch { return false; }
+}
+export const pipedLine = (script, specArg) => `PIPED: counted only if the last line, CHECK_COMPLETED {"runId":…, stays in view (| tail keeps it, | head drops it). Or run it alone: node ${String(script).replace(/\\/g, '/')} --spec ${specArg}`;
+
 if (isMain(import.meta.url)) {
+  const piped = outputIsPiped(1) && process.env.SANAD_RUN_STEP !== '1' && process.argv.length === 4
+    ? pipedLine(path.resolve(process.argv[1]), process.argv[3]) : '';
+  if (piped) process.stderr.write(piped + '\n');
   try {
     if (process.argv.length !== 4 || process.argv[2] !== '--spec') throw new Error('Use --spec ABSOLUTE_JSON_FILE.');
     const spec = path.resolve(process.argv[3]);

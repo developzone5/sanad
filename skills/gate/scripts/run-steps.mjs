@@ -27,6 +27,7 @@ import { gitBash, bashEnv } from './git-bash.mjs';
 import { recordLine } from './trusted.mjs';
 import { readFullRun } from './pre-review-cache.mjs';
 import { roundPlan, STEPS } from './steps.mjs';
+import { commitsSince, squashCommand } from './check-commits.mjs';
 
 export const STEP_HEAD = 'RUN STEP';
 const MAX_BATCHES = 8;
@@ -36,7 +37,9 @@ export function runShell(text, cwd, onLine = () => {}) {
   return new Promise((resolve) => {
     const { exe } = gitBash();
     let child;
-    try { child = spawn(exe, ['-c', text], { cwd, env: bashEnv(process.env), windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }); }
+    // 2026-12-08 (last fix part 2, C7): SANAD_RUN_STEP=1 tells evidence.mjs that this runner reads its receipt itself
+    // (checkedReceipt), so it prints no PIPED line here.
+    try { child = spawn(exe, ['-c', text], { cwd, env: { ...bashEnv(process.env), SANAD_RUN_STEP: '1' }, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }); }
     catch (error) { resolve({ code: 127, stdout: [], all: [`could not start bash: ${error.message}`] }); return; }
     const stdout = [], all = [];
     const reader = (into) => { let rest = ''; return { push(chunk) { rest += chunk; const parts = rest.split(/\r?\n/); rest = parts.pop(); for (const l of parts) { into?.push(l); all.push(l); onLine(l); } }, end() { if (rest) { into?.push(rest); all.push(rest); onLine(rest); } rest = ''; } }; };
@@ -117,6 +120,17 @@ async function round(o, print) {
   for (let batch = 0; batch < MAX_BATCHES; batch++) {
     const { f, c } = await facts(o.repo, o.notes, o.sanad);
     if (!c) { print('ROUND: no task for this work tree — run sanad.mjs start first'); return 3; }
+    // 2026-12-08 (owner, last fix part 2, C5; test 11 problem 8): the one-commit rule is read first. With more than one
+    // commit since the base the round starts no check: a pre-review run would only fail on it, after 90 s or more.
+    if (batch === 0) {
+      const since = commitsSince(f.top, f.base);
+      if (since && since.commits.length > 1) {
+        print(`SQUASH FIRST: ${since.commits.length} commits since ${f.base}; the round starts no check until there is one`);
+        print(`  $ ${squashCommand(f.top, since.from)}`);
+        print(`  MESSAGE: one Conventional Commit subject (type(scope): what), then start the round again: node ${c.gate}/sanad.mjs round --repo ${c.repo} --notes ${String(c.notes).replace(/\\/g, '/')}`);
+        return 1;
+      }
+    }
     const plan = roundPlan(c, f);
     const todo = plan.lines.filter((l) => !seen.has(l.text));
     if (!todo.length) {
