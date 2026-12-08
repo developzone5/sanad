@@ -168,7 +168,9 @@ test('[T1.4][T1.5] a Question waits for the end list; the notes step asks nothin
 
 // Review (2026-11-29, both reviewers): a Bug, a Blocker or a ticket line not met never waits for the owner, even when it
 // asks a question or is graded a Question; it holds the notes step and the proof until it is fixed.
-test('[T2.1] a Bug that asks the owner, or a Question on a ticket line not met, is fixed, never put on the end list', () => {
+// 2026-12-08 (owner, last fix part 2, B4): "A Question never holds the proof or the re-check": a Question that names a
+// ticket line waits for the end list too (it was fixed before); a ticket line not met is graded Bug by the reviewer.
+test('[T2.1] a Bug that asks the owner is fixed, never put on the end list; a Question waits for the end list', () => {
   const open = [
     { n: 1, kind: 'Bug', text: 'the export crashes on a role named Constructor — fix now or a known limit?', asks: true },
     { n: 2, kind: 'Question', text: '[T2] the role does not follow a live switch: is that wanted?' },
@@ -176,7 +178,7 @@ test('[T2.1] a Bug that asks the owner, or a Question on a ticket line not met, 
     { n: 4, kind: 'Question', text: 'one shared helper for all screens?' },
   ];
   const f = facts({ notes: { known: true, all: open, open } });
-  assert.deepEqual(waitsForOwner(f).map((x) => x.n), [4]);
+  assert.deepEqual(waitsForOwner(f).map((x) => x.n), [2, 4]);
   assert.match(text(f), /STEP notes/);
 });
 
@@ -187,8 +189,9 @@ test('[T1.4] a fixable note holds the notes step and is never put to the owner',
   const out = text(f);
   assert.match(out, /STEP notes/);
   assert.match(out, /every note that can be fixed inside the ticket is fixed, never asked/);
-  // Review (Codex, task 1 item 6): the step keeps the cases that still go to the owner at once.
-  assert.match(out, /unless the choice cannot be undone, adds or removes something a user sees that the ticket did not ask for, or you have no pick: then ask the owner at once/);
+  // Review (Codex, task 1 item 6): the step keeps the cases that go to the owner at once. 2026-12-08 (owner, B4): asked
+  // with ask --now, holding neither the proof nor the re-check.
+  assert.match(out, /unless the choice cannot be undone, adds or removes something a user sees that the ticket did not ask for, or you have no pick: then build nothing for it and ask the owner at once \(notes\.mjs ask --now\)/);
   assert.doesNotMatch(out, /END LIST|ASK THE OWNER/);
 });
 

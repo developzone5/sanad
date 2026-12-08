@@ -146,14 +146,25 @@ test('task 4: an OUTSIDE PR line of the second look that points into a place clo
   let r = check();
   assert.equal(r.ok, false, r.text);
   assert.ok(r.text.split('\n').some((l) => l.startsWith(`OPEN: OUTSIDE src/svc.ts:6 — the second look found a fault in P${other} (other)`)), r.text);
-  // A line in a place that a check line covers is fine (another fault there goes to the end list).
-  assert.equal(sib.checkSiblings({ rows: [], none: true, jobs: [], jobNone: true, outside: ['src/svc.ts:3 — a different fault in save'] }, { places: places.readPlaces(out) }).ok, true);
-  // Fixed here, kept, or named another fault: closed.
-  for (const o of ['C1', 'keep: the payroll export reads this word, changing it breaks the import', 'none: other fault — the name fallback, not the role word']) {
+  // A line in a place that a check line covers is fine when it names another fault (it goes to the end list).
+  // 2026-12-08 (owner, last fix part 2, A2 wins): "A place with the ticket's own fault is part of the ticket, never
+  // outside", so a line there that does not say "other fault —" is the ticket's fault and is open (last2-plan-places A2.4).
+  assert.equal(sib.checkSiblings({ rows: [], none: true, jobs: [], jobNone: true, outside: ['src/svc.ts:3 — other fault — a different fault in save'] }, { places: places.readPlaces(out) }).ok, true);
+  assert.equal(sib.checkSiblings({ rows: [], none: true, jobs: [], jobNone: true, outside: ['src/svc.ts:3 — a different fault in save'] }, { places: places.readPlaces(out) }).ok, false);
+  // Named another fault: closed.
+  fill(out, other, 'none: other fault — the name fallback, not the role word');
+  r = check();
+  assert.equal(r.ok, true, r.text);
+  // 2026-12-08 (owner, last fix part 2, A2 wins over this test's 2026-12-07 "fixed here or kept: closed"): fixed here or
+  // kept, the place has the ticket's fault and is part of the ticket, so its OUTSIDE line is false: it stays open until
+  // the line is taken out of the OUTSIDE list.
+  for (const o of ['C1', 'keep: the payroll export reads this word, changing it breaks the import']) {
     fill(out, other, o);
     r = check();
-    assert.equal(r.ok, true, o + '\n' + r.text);
+    assert.equal(r.ok, false, o + '\n' + r.text);
+    assert.ok(r.text.includes('take the line out of the OUTSIDE list of siblings.md'), o + '\n' + r.text);
   }
+  assert.equal(sib.checkSiblings({ rows: [], none: true, jobs: [], jobNone: true, outside: [] }, { places: places.readPlaces(out) }).ok, true, 'the line taken out: closed');
 });
 
 // Codex review of the release (2026-12-07): four wrong passes, one test each.

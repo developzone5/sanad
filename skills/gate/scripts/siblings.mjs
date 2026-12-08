@@ -401,8 +401,8 @@ export function recordSiblings({ report, notes, now = new Date() }) {
   // 2026-11-18 (audit): the brief was written for the ticket lines and check lines of that time. When the notes
   // folder holds them and they are not the ones in the brief any more, the report answers an older question.
   // The function that holds each new sibling's line is read now, before the code: line numbers move with the fix.
-  let repoOf = '';
-  try { const pl = parsePlaces(readText(path.join(notes, 'places.md'))); repoOf = pl ? pl.repo : ''; } catch { /* no places list: no stored function */ }
+  let repoOf = '', placesList = null;
+  try { const pl = parsePlaces(readText(path.join(notes, 'places.md'))); repoOf = pl ? pl.repo : ''; placesList = pl || null; } catch { /* no places list: no stored function */ }
   // 2026-11-19: a ticket line counts by its own words. The report is refused when a ticket line that is not dropped
   // today was not in the brief (new, or a word changed); a dropped or removed line and a new order are no change.
   // The check lines must be the brief's, as before, unless the owner's switch is on (lateChecksOn).
@@ -434,6 +434,9 @@ export function recordSiblings({ report, notes, now = new Date() }) {
   let nextJob = jobs.reduce((n, r) => Math.max(n, r.n), 0) + 1;
   for (const b of found.jobs) if (!jobs.some((r) => r.body === b)) jobs.push({ n: nextJob++, body: b, outcome: '' });
   const jobNone = !jobs.length && (found.jobNone || old.jobNone);
+  // 2026-12-08 (owner, A2): an OUTSIDE PR line on a place with the ticket's own fault is refused; nothing is written.
+  const fault = outsideTicketFault(found.outside, { places: placesList, rows, holds: old.outsideHolds });
+  if (fault.length) throw usage(fault.map((x) => `OUTSIDE PR: ${x.spot} — ${TICKET_FAULT} (${x.why}). Write it as a SIBLING line in ${slash(report)} and record again; if it is another fault in the same place, start its why with "other fault —".`).join('\n'));
   const outside = parseOutside(oldText);
   const outsideHolds = { ...(old.outsideHolds || {}) };
   for (const b of found.outside) {
@@ -481,6 +484,12 @@ export const siblingFile = (body) => { const s = siblingSpot(body); return s ? s
 
 // The function part of "<file>:<line> · <function or field> — <why>", as a place of the list names it: no "()".
 const functionPart = (body) => { const m = /^.+?:\d+(?:[-–]\d+)? · (.+?) — /.exec(String(body).trim()); return m ? m[1].trim().replace(/\(\)$/, '') : ''; };
+// 2026-12-08 (the sibling walk): the open S lines with the name each gives, so the places step prints the exact command
+// that adds the sibling's name to the list ([{ n, name }]; a line with no name is left out).
+export function openSiblingNames(text) {
+  try { return parseSiblings(text).rows.filter((r) => !r.outcome).map((r) => ({ n: r.n, name: functionPart(r.body) })).filter((r) => /^[\w$.]+$/.test(r.name)); }
+  catch { return []; }
+}
 
 // The place label of the declaration that holds `line` of `file` (the list's repo), as places.mjs names it; null when
 // the file cannot be read there.
@@ -573,6 +582,9 @@ export function checkSiblings({ rows, jobs, jobNone, sources, lineHashes, checkH
   const lines = open.map(({ r, why }) => `OPEN: S${r.n} · ${r.body.split(' — ')[0]}${why === 'no outcome' ? '' : ' — ' + why}`);
   const outsideOpen = places ? outsideIntoPlaces(outside, places, outsideHolds) : [];
   for (const x of outsideOpen) lines.push(`OPEN: OUTSIDE ${x.spot} — the second look found a fault in P${x.p.n} (${x.p.fn}), a place on the list closed as none:. If it is the ticket's fault, fix it in this task with its test (C<n>) or write keep: <what fixing it breaks>; if it is another fault, start that place's reason with "none: other fault —"`);
+  // 2026-12-08 (owner, A2): an OUTSIDE line on a place with the ticket's own fault is open until it leaves the list.
+  const faultOpen = outsideTicketFault(outside, { places, rows, holds: outsideHolds });
+  for (const x of faultOpen) lines.push(`OPEN: OUTSIDE ${x.spot} — ${TICKET_FAULT} (${x.why}); take the line out of the OUTSIDE list of siblings.md`);
   // 2026-11-18 (audit): recorded for other ticket lines or check lines than the ones given now.
   let stale = Boolean(sources && current && sources !== current), what = '';
   const added = [];
@@ -597,7 +609,7 @@ export function checkSiblings({ rows, jobs, jobNone, sources, lineHashes, checkH
   }
   // The second look never searched siblings for these; the review brief gives them to the reviewer (lateCheckLines).
   for (const c of added) lines.push(`NOTE: C${c.n} added after the second look`);
-  return { ok: !open.length && !jobsOpen.length && !searchMissing && !stale && !outsideOpen.length, open, jobsOpen, outsideOpen, count: rows.length, stale, late: added, text: lines.join('\n') };
+  return { ok: !open.length && !jobsOpen.length && !searchMissing && !stale && !outsideOpen.length && !faultOpen.length, open, jobsOpen, outsideOpen, faultOpen, count: rows.length, stale, late: added, text: lines.join('\n') };
 }
 
 // 2026-12-07 (owner, speed part 3 task 4: in test 9 the second look wrote the view-as strip's English "Applicant" as an
@@ -620,6 +632,34 @@ export function outsideIntoPlaces(outside, places, holds = {}) {
       const o = String(p.outcome || '').trim();
       if (/^none:/i.test(o) && !OTHER_FAULT.test(o)) found.push({ spot: `${slash(spot.file)}:${spot.line}`, p });
     }
+  }
+  return found;
+}
+
+// 2026-12-08 (owner, last fix part 2, A2: "A place with the ticket's own fault is part of the ticket, never outside"; test
+// 11: 3 OUTSIDE lines pointed at places of the list): an OUTSIDE PR line is refused when it names a place with the
+// ticket's own fault: a live place of the list closed with a check line, auto: or keep: (found as outsideIntoPlaces finds
+// it), or the file and line of an S line (the second look's own sibling) that is not closed none:. [{ spot, why }].
+export const TICKET_FAULT = "this place has the ticket's own fault: it is part of the ticket — fix it (→ C<n>) or keep it with a reason (→ keep: …), never OUTSIDE";
+const FIXED_OR_KEPT = /^(?:C\d+(?:\s*,\s*C\d+)*(?![\w])|auto:|keep:)/i;
+const OUTSIDE_OTHER_FAULT = /^\S.*?:\d+(?:[-–]\d+)?\s+—\s+other fault\s*—/i;
+export function outsideTicketFault(outside, { places, rows = [], holds = {} } = {}) {
+  const found = [];
+  for (const body of outside || []) {
+    const spot = siblingSpot(body);
+    if (!spot) continue;
+    // Review by Codex (2026-12-08): one function can hold the ticket's fault and another one. An OUTSIDE line whose why
+    // starts "other fault —" names that other one, as a `none: other fault —` place does: it stays outside.
+    if (OUTSIDE_OTHER_FAULT.test(body)) continue;
+    const where = `${slash(spot.file)}:${spot.line}`;
+    const at = (f) => listPath(f, places ? places.repo : '');
+    const sib = rows.find((r) => { const s = siblingSpot(r.body); return s && s.line === spot.line && at(s.file) === at(spot.file) && !/^none:/i.test(String(r.outcome || '').trim()); });
+    if (sib) { found.push({ spot: where, why: `S${sib.n} names the same line as a sibling` }); continue; }
+    if (!places) continue;
+    const fns = [holds && holds[body], functionAt(places.repo, spot.file, spot.line)].filter(Boolean);
+    const hit = places.places.find((p) => p.mark !== 'gone' && at(p.file) === at(spot.file) && FIXED_OR_KEPT.test(String(p.outcome || '').trim())
+      && ([...String(p.lines).matchAll(/\d+/g)].some((m) => Number(m[0]) === spot.line) || (p.fn !== '(file)' && fns.some((fn) => sameFunction(p.fn, fn)))));
+    if (hit) found.push({ spot: where, why: `P${hit.n} (${hit.fn}) is closed ${String(hit.outcome).trim().split(/\s/)[0]}` });
   }
   return found;
 }
