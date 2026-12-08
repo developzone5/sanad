@@ -78,9 +78,10 @@ test('[C1] the date words say No date for no date', () => {
 /**
  * One walk in a home folder of its own. `bug`: the first review finds a bug, so one fix round follows. `helper`: the fix
  * adds a new helper file (src/when.mjs). `limit`: the old walks keep their wall-clock limit on each command; the new one
- * sets none (owner, 2026-12-07).
+ * sets none (owner, 2026-12-07). `outside`: right after the start, before any code change, notes files and scripts are
+ * written outside the repository, and the stop after them must not ask for a build/test (owner, 2026-12-08).
  */
-function walk(t, { bug, helper: newHelper = false, limit = true }) {
+function walk(t, { bug, helper: newHelper = false, limit = true, outside = false }) {
   const home = slash(fs.realpathSync.native(fs.mkdtempSync(path.join(os.homedir(), 'sanad-walk-'))));
   homes.push(home);
   const gate = home + '/.claude/skills/gate/scripts', repo = home + '/work/shop', notes = home + '/notes/due';
@@ -193,7 +194,18 @@ function walk(t, { bug, helper: newHelper = false, limit = true }) {
 
   row(log, { type: 'user', message: { role: 'user', content: 'An order with no due date must show "No date".' } });
   ok(run(`node ${gate}/sanad.mjs start --repo ${repo} --notes ${notes}`));
-  let out = '', last = '', fixed = false, answered = false;
+  // 2026-12-08 (owner, install scope part 3): a handoff folder outside the repository gets notes and scripts, as the
+  // install work of 2026-12-07 did: the Write tool, a heredoc, sed, and node fed a heredoc from the repository's folder.
+  const handoff = home + '/handoff/due', outsideStops = [];
+  function writeOutside() {
+    write(handoff + '/NOTES.md', '# Install notes\n\nThe fix is committed; the release copy follows.\n');
+    write(handoff + '/install.sh', '#!/usr/bin/env bash\nH="$(dirname "$0")"\necho "install started" >> "$H/TIMES.txt"\n');
+    ok(run(`H=${handoff}; cat > $H/make-release.sh <<'EOF'\n#!/usr/bin/env bash\nB=base1\nmkdir -p "$(dirname "$0")/release" && echo "$B" > "$(dirname "$0")/release/base.txt"\nEOF\nsed -i 's|B=base1|B=base2|' $H/make-release.sh && bash $H/make-release.sh; echo "exit $?"`));
+    ok(run(`N=${handoff}; node - "$N/places-copy.md" <<'EOF'\nconst fs=require('fs');const f=process.argv[2];\nfs.writeFileSync(f, 'P1 → C1\\n');\nEOF`));
+    assert.equal(fs.readFileSync(handoff + '/release/base.txt', 'utf8').trim(), 'base2', 'the commands ran for real');
+    outsideStops.push(stop('The install notes and scripts are written.'));
+  }
+  let out = '', last = '', fixed = false, answered = false, wroteOutside = false;
   for (let turn = 0; turn < 40; turn++) {
     out = NEXT();
     const id = (/^STEP (\S+)/m.exec(out) || [])[1];
@@ -213,6 +225,10 @@ function walk(t, { bug, helper: newHelper = false, limit = true }) {
       const answer = helper('second-look', `Seat: Sibling check. Read ${notes}/siblings-brief.md and answer.`, () => 'SIBLINGS: none\nSAME JOB: none\nDESIGN: agree — one place words the date');
       write(notes + '/siblings-report.md', answer + '\n');
       ok(run(/^START DONE: .*then: (node .*)$/m.exec(said)[1]));
+      // The outside writes come before the code fix: the review record follows the last edit's folder, so a script
+      // written outside after the review would leave HEAD with no record (an older limit of review-store.cjs, on the
+      // owner's end list; the stop gate's tests cover writes after a passing run).
+      if (outside && !wroteOutside) { wroteOutside = true; writeOutside(); }
       continue;
     }
     if (id === 'places-closed') ok(run(`node ${gate}/places.mjs --close ${notes}/places.md --set "name:dueLabel=C1"`));
@@ -264,7 +280,7 @@ function walk(t, { bug, helper: newHelper = false, limit = true }) {
   for (const c of calls.filter((c) => !/sanad\.mjs round /.test(c))) assert.doesNotMatch(c, /(?:pre-review|red-proof|evidence|places)\.mjs(?! --close)|remote-sync/, 'typed by hand: ' + c);
   const checks = rounds.join('\n').split('\n').filter((l) => /^RUN STEP \d+ \([^)]*\): \$ node \S*\/pre-review\.mjs/.test(l));
   const proofs = rounds.join('\n').split('\n').filter((l) => /^RUN STEP \d+ \([^)]*\): \$ node \S*\/red-proof\.mjs/.test(l));
-  return { checks, trace, proofs, rounds };
+  return { checks, trace, proofs, rounds, outsideStops };
 }
 
 test('a clean Small task, start to ready 7 of 7 through start, round and end: the checks run twice', { timeout: 900000 }, (t) => {
@@ -283,6 +299,14 @@ test('a Small task that adds a new helper file, start to ready 7 of 7 with one p
   const all = rounds.join('\n');
   assert.match(all, /RED-PROOF: PROVED ✓ — one run/, all);
   assert.doesNotMatch(all, /stays at the fix for the old-code run/, 'the new helper file is absent from the old tree');
+});
+
+// 2026-12-08 (owner, install scope part 3): "add one walk case where notes files and a script are written OUTSIDE the
+// repo during the task and no SG-UNVERIFIED stop comes from them". No time limit on this test or on its commands.
+test('a Small task with notes files and scripts written outside the repository: no stop asks for a build/test, ready 7 of 7', (t) => {
+  const { outsideStops, trace } = walk(t, { bug: false, limit: false, outside: true });
+  assert.equal(outsideStops.length, 1, 'the outside writes ran once\n' + trace.join('\n'));
+  assert.doesNotMatch(outsideStops[0], /SG-UNVERIFIED|⛔/, outsideStops[0]);
 });
 
 test('a Small task with one fix round, start to ready 7 of 7: the whole checks run once on each reviewed tree', { timeout: 900000 }, (t) => {

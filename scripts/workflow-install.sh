@@ -19,6 +19,9 @@
 #    install; without SANAD_REVIEW=<its report> it stops here, exit 5, nothing changed. Any other change is read after the
 #    install, and its answer is recorded with `review`.
 # 2. Drift guard: every changed live file must still equal its base copy; otherwise abort untouched.
+#    With another PC set (sanad.remoteHost) and SANAD_SUITES not `here`, it is asked whether it answers, before any test:
+#    at its saved address, by its name, at each sanad.remoteAddress (remote-suites.sh reach). None answers: one ASK line
+#    with the command that saves its new address and the command that runs this install on this PC; exit 6, nothing changed.
 #    Then the end-to-end runs on the test machine (sanad.e2eRun), with the candidate's own proof script,
 #    and the drift guard once more, right before the first live write.
 # 3. The fast path: only the test files the change added or edited, plus time-limit-list.test.mjs (install-lists.mjs
@@ -176,7 +179,7 @@ trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP
 # 4. A new install waits for the background check of the last one.
 # 5. With one PC only it works the same, and the background run uses at most half the cores."
 # The state of a release whose whole suites run after its install is in its backup folder: check.txt holds lines
-# "<key> <value>", added one after the other; the last line of a key wins (suites, review, result, line). A release is
+# "<key> <value>", added one after the other; the last line of a key wins (suites, review, result, line, here). A release is
 # closed when it has a result. .pending names the release whose check is not closed. The process that runs a check holds
 # .check.lock, with its process id in it; a lock whose process is gone is taken over.
 PENDING="$C/backups/.pending"; CHECK_LOCK="$C/backups/.check.lock"; check_locked=0; check_running=0
@@ -192,6 +195,15 @@ file_name() { local n="${1##*/}"; printf '%s' "${n##*\\}"; }   # a report file's
 readable_report() {   # $1 = a report file: there, readable and not empty, its name on one line
   case "$1" in ''|*$'\n'*|*$'\r'*) return 1 ;; esac
   [ -f "$1" ] && [ -r "$1" ] && [ -s "$1" ]
+}
+abs_path() { case "$1" in /*|[A-Za-z]:[\\/]*) printf '%s' "$1" ;; *) printf '%s/%s' "$PWD" "$1" ;; esac; }
+same_command() {   # this install's command, to paste again from any folder: its settings, then its paths, each quoted for bash
+  local out="" p
+  [ -z "$INSTALL_MODE" ] || out="SANAD_INSTALL=$(printf '%q' "$INSTALL_MODE") "
+  [ "$review_given" != 1 ] || out="${out}SANAD_REVIEW=$(printf '%q' "$(abs_path "$review_value")") "
+  out="$out$HOW"
+  for p in "$CAND" "$BASE"; do out="$out $(printf '%q' "$(abs_path "$p")")"; done
+  printf '%s %s' "$out" "$(printf '%q' "$NAME")"
 }
 is_release() { [ -f "$B/check.txt" ]; }
 check_lock_live() {   # true while a live process holds the check lock; a lock with no process id yet counts for one minute
@@ -243,8 +255,13 @@ kept_line() {   # $1 = a release name, $2 = its folder
   echo "KEPT $1: both whole suites passed in the background (hooks: $(summary "$2/tests-hooks.log")· gate: $(summary "$2/tests-gate.log"))"
 }
 answer() {   # $1 = a release name, $2 = its folder, $3 = the exit of a check that gave no answer: its answer line(s), and the exit
-  local result suites review rc="${3:-}"
+  local result suites review moved rc="${3:-}"
   result="$(state_get "$2" result)"; suites="$(state_get "$2" suites)"; review="$(state_get "$2" review)"
+  # 2026-12-08 (owner): "It never moves the suites to this PC without telling me." A check that ran the whole suites here
+  # while another PC is set (check.txt `here <why>`) says so before its verdict; a check with no verdict says nothing of it.
+  moved="$(state_get "$2" here)"
+  case "$result" in kept|"undone "*|"undo-not-complete "*) ;; *) [ "$suites" = passed ] || moved="" ;; esac
+  [ -z "$moved" ] || echo "SUITES: ran on this PC — $moved"
   case "$result" in
     kept) kept_line "$1" "$2"; return 0 ;;
     "undone "*) echo "UNDONE $1: ${result#undone } — the previous files are live again"; return 2 ;;
@@ -451,6 +468,25 @@ drift_guard() {
   [ "$drift" = 0 ]
 }
 drift_guard || { echo "ABORTED: nothing was changed."; exit 1; }
+
+# 2026-12-08 (owner): "Fact: its address changed from 10.20.40.46 to 10.20.40.52 and the whole suites ran on this PC with
+# no word to me. New rule: when the saved address does not answer, the installer tries the PC by its name. If that fails
+# too, it stops before any test starts and asks me in one line for the new address, with one command I can paste to save
+# it, and offers "run on this PC" as the other answer. It never moves the suites to this PC without telling me."
+# Asked here, before the end-to-end, the fast path and the suites. No answer: the ASK line and exit 6; no backup folder is
+# made yet, and the EXIT trap frees the lock. Any other failure of `reach` (an older candidate, a name with a shell sign)
+# is no lost PC: the install goes on, and the step that cannot use the other PC says why in its own line.
+ask_host="$(git config --global --get sanad.remoteHost 2>/dev/null || true)"
+if [ -n "$ask_host" ] && [ "${SANAD_SUITES:-}" != here ] && [ -f "$CAND/claude/scripts/remote/remote-suites.sh" ]; then
+  _reach_rc=0; _reach="$(bash "$CAND/claude/scripts/remote/remote-suites.sh" reach "$ask_host" 2>/dev/null)" || _reach_rc=$?
+  if [ "$_reach_rc" = 4 ]; then
+    _why="$(printf '%s\n' "$_reach" | sed -n 's/^SUITES: run here — //p' | tail -1)"
+    echo "ASK: ${_why:-$ask_host does not answer}. Send its new address and save it with: git config --global --replace-all sanad.remoteAddress <new address> — or run on this PC: SANAD_SUITES=here $(same_command)"
+    exit 6
+  fi
+  _at="$(printf '%s\n' "$_reach" | sed -n 's/^REACHED .* (at \(.*\))$/\1/p' | tail -1)"
+  [ -z "$_at" ] || echo "OTHER PC: $ask_host answers at $_at, not at its saved address"
+fi
 
 # End to end on the test machine, BEFORE anything is installed (2026-11-14: a release passed every local
 # suite and CI, and the first real proof on the test machine crashed: a new shared file was missing from what
@@ -1008,6 +1044,9 @@ check_failed() {   # a failing test (owner 2): `suites failed <why>`, then the u
   answer "$NAME" "$B" || rc=$?
   exit "$rc"
 }
+moved_here() {   # $1 = why: the whole suites run on this PC while another PC is set; `answer` says it (check.txt `here`)
+  [ -z "$suites_host" ] || state_add "$B" here "$1"
+}
 check_run() {   # both whole suites on the installed files, with their own tools, as an install runs them; exits by the answer
   local f same_out rc=0 rel_changed=() rel_removed=()
   check_running=1
@@ -1020,6 +1059,7 @@ check_run() {   # both whole suites on the installed files, with their own tools
   review_state="$(state_get "$B" review)"
   said_out="$(mktemp "${TMPDIR:-/tmp}/workflow-install-check.XXXXXX")"
   here_why="the run on the other PC gave no verdict"; before_failed=0; here_failed=0
+  [ -z "$(state_get "$B" here)" ] || state_add "$B" here ""   # what a check that was stopped before this one said is not this run's
   said suites_before_write
   if [ "$before_failed" = 1 ]; then check_failed; fi
   if [ "$suites_before" = 1 ]; then
@@ -1030,13 +1070,13 @@ check_run() {   # both whole suites on the installed files, with their own tools
       same_out="$(printf '%s\n' "$same_out" | sed -n 's/^SUITES: run here — //p' | tail -1)"; [ -z "$same_out" ] || here_why="$same_out"
     fi
   fi
-  [ "$suites_before" = 1 ] || echo "SUITES: in the background on this PC, one after the other — $here_why"
+  if [ "$suites_before" != 1 ]; then echo "SUITES: in the background on this PC, one after the other — $here_why"; moved_here "$here_why"; fi
   said suites_here
   if [ "$here_failed" = 1 ]; then check_failed; fi
   if [ "$suites_before" = 1 ] && ! same_out="$(still_tested)"; then
     printf '%s\n' "$same_out"; suites_before=0
     same_out="$(printf '%s\n' "$same_out" | sed -n 's/^SUITES: run here — //p' | tail -1)"; [ -z "$same_out" ] || here_why="$same_out"
-    echo "SUITES: in the background on this PC, one after the other — $here_why"
+    echo "SUITES: in the background on this PC, one after the other — $here_why"; moved_here "$here_why"
     said suites_here
     if [ "$here_failed" = 1 ]; then check_failed; fi
   fi
