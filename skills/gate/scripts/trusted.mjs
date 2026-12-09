@@ -78,8 +78,12 @@ function logRuns(file, scan) {
       if (!call || !note.file || (note.status === 'completed' && note.exitCode === undefined)) continue;
       if (call.file && !samePath(call.file, note.file)) continue;
       background.delete(note.id);
+      // 2026-12-09 (owner, sanad-last-4 item 1; test 12 problem 5): the output files of test 12's background rounds are gone
+      // (removed by the host), and a call whose file could not be read was dropped, so its own round record (run-record.mjs)
+      // could never count. A notice whose file is gone is kept as a run with no output: it shows only that the call ran and
+      // when it ended, and no receipt or record line can come from it.
       let output = '';
-      try { output = fs.readFileSync(note.file, 'utf8'); } catch { continue; }
+      try { output = fs.readFileSync(note.file, 'utf8'); } catch { output = ''; }
       out.push({ id: call.id, command: call.command, output, at: String(entry.timestamp || call.at) });
     }
     const content = entry && entry.message && Array.isArray(entry.message.content) ? entry.message.content : [];
@@ -230,6 +234,18 @@ export function isRoundRun(command, { installedDir = here } = {}) {
   if (!scan || typeof scan.roundRun !== 'function' || c.includes(RECORD_WORD) || c.includes('CHECK_COMPLETED')) return false;
   try { if (!scan.roundRun(scan.splitSegments(c))) return false; } catch { return false; }
   return isToolRun(c, 'sanad.mjs', { installedDir });
+}
+/** Why a `sanad.mjs round` call is not the one form the push guard credits (isRoundRun), in words: '' when it is, and ''
+ *  when the scanner cannot be loaded here (then nothing can be judged, so nothing is refused). 2026-12-09 (owner,
+ *  sanad-last-4 item 1; test 12 problem 5): the round refuses any other form at once (sanad.mjs roundWithRecord). */
+export function roundFormWhy(command, { installedDir = here } = {}) {
+  if (!loadScanner() || isRoundRun(command, { installedDir })) return '';
+  const bare = String(command || '').replace(/"[^"]*"|'[^']*'/g, 'Q');
+  const after = bare.slice(Math.max(0, bare.search(/sanad\.mjs/)));
+  if (/&>|(?:^|[^\d&])>|\d>(?!&)/.test(after)) return 'its output is sent to a file';
+  if (/\|(?!\|)/.test(after)) return 'its output goes through a filter (a pipe)';
+  if (/;|&&|\|\||\n/.test(after)) return 'other commands run after it in the same call';
+  return 'it is not the one form the push guard credits: node, the full path of the installed sanad.mjs, round, and only --repo and --notes (a short path after cd does not count)';
 }
 const ROUND_TOOLS = new Set(['evidence.mjs', 'pre-review.mjs']);
 const toolOrRound = (command, toolFile, installedDir = here) => runsTool(command, toolFile) || (ROUND_TOOLS.has(toolFile) && isRoundRun(command, { installedDir }));

@@ -335,13 +335,15 @@ export async function readDecisionList(notesDir) {
 // five found later is no new question: it goes to `added` (2026-12-07, bench 10 "Stops for the owner" item 3).
 // recorded: an end list was asked, even one with no note past the five (only a Question): a note past the five found
 // after it is added too, never a second owner stop (review of owner task 8, finding 1).
-export function askList(list, decisions = [], views = new Map(), asked = [], recorded = asked.length > 0) {
-  const ask = [], decided = [], added = [];
+export function askList(list, decisions = [], views = new Map(), asked = [], recorded = asked.length > 0, done = new Map()) {
+  const ask = [], decided = [], added = [], closed = [];
   for (const n of list) {
     // A note set aside for the end list (2026-11-30, task 2) is asked here once, with the owner's other questions.
     if (n.state === 'end-list') {
       const d = decisions.find((x) => x.notes.includes(n.n));
       if (d) { decided.push({ n: n.n, id: d.id, words: d.words }); continue; }
+      // 2026-12-09 (owner, sanad-last-4 item 5): a note whose work is done (endListDone) is no question: it is named as done.
+      if (done.has(n.n)) { closed.push({ n: n.n, text: n.text, why: done.get(n.n) }); continue; }
       const row = { n: n.n, mark: `[N${n.n}]`, kind: n.kind, text: n.text, rare: false, later: true, recommended: views.get(n.n) || 'leave it for a separate PR (fix now only on your word)' };
       if (recorded && !asked.includes(n.text)) { added.push(row); continue; }
       ask.push(row);
@@ -357,8 +359,64 @@ export function askList(list, decisions = [], views = new Map(), asked = [], rec
       : '<write your recommended answer here before you send this>');
     ask.push({ n: n.n, mark: `[N${n.n}]`, kind: n.kind, text: n.text, rare, recommended });
   }
-  return { ask, decided, added };
+  return { ask, decided, added, closed };
 }
+
+// 2026-12-09 (owner, sanad-last-4 item 5; test 12 end list, item 3): the end list asked the owner about N8 (a Settings test
+// that unmounts before the switch), though the fix round had already changed that test. A note set aside for the end list
+// whose work is done is not asked: git shows a code line of its file changed (3 lines either way of its line) between the
+// reviewed commit (the last full review pin) and the commit the newest re-check after it read (review by Codex, 2026-12-09,
+// note 5: a change no re-check read, or a comment or blank line only, is no sign the work is done). It is printed as DONE
+// (not asked), so the owner still sees it. A note that names no file:line, a file git cannot place, no re-check after the
+// review, or no such change is asked as before. Which wins: this rule wins over "every note past the five is asked once at
+// the end"; a note with the owner's decision stays DECIDED, as before.
+// Returns Map(n → why). No pin, no repo or a git error: an empty map (every note is asked, as before).
+const COMMENT_LINE = /^\s*(?:$|\/\/|\/\*|\*|#|<!--|--\s)/;
+export function endListDone(notesDir, list, repo) {
+  const done = new Map();
+  if (!notesDir || !repo) return done;
+  let pins = [];
+  try { pins = JSON.parse(fs.readFileSync(path.join(notesDir, 'review-pin.json'), 'utf8')).pins || []; } catch { return done; }
+  const sha = (x) => x && /^[0-9a-f]{40,64}$/.test(String(x.commit || ''));
+  const at = pins.map((x, i) => (sha(x) && x.kind !== 'recheck' ? i : -1)).filter((i) => i >= 0).pop();
+  if (at === undefined) return done;
+  const reviewed = pins[at];
+  const checked = pins.slice(at + 1).filter((x) => sha(x) && x.kind === 'recheck').pop();
+  if (!checked || checked.commit === reviewed.commit) return done;
+  const run = (args) => { try { return execFileSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }); } catch { return null; } };
+  for (const n of list) {
+    if (n.state !== 'end-list') continue;
+    const m = /^(.*):(\d+)$/.exec(placeOf(n.text));
+    if (!m) continue;
+    // A bare file name ("SettingsPage.test.tsx:68") is placed when exactly one tracked file of the reviewed commit has it.
+    let file = m[1];
+    if (!file.includes('/')) {
+      const hits = (run(['ls-tree', '-r', '--name-only', reviewed.commit]) || '').split(/\r?\n/).filter((f) => f === file || f.endsWith('/' + file));
+      if (hits.length !== 1) continue;
+      file = hits[0];
+    }
+    const diff = run(['diff', '-U0', reviewed.commit, checked.commit, '--', file]);
+    if (!diff) continue;
+    const line = Number(m[2]);
+    // Each hunk with its own lines: it counts when it lies near the note's line and changes a line that is not a comment.
+    const touched = diff.split(/^(?=@@ )/m).some((hunk) => {
+      const h = /^@@ -(\d+)(?:,(\d+))? \+\d+(?:,\d+)? @@/.exec(hunk);
+      if (!h) return false;
+      const start = Number(h[1]), count = h[2] === undefined ? 1 : Number(h[2]);
+      const near = start <= line + MARGIN && (count === 0 ? start + 1 : start + count - 1) >= line - MARGIN;
+      return near && hunk.split(/\r?\n/).slice(1).some((l) => /^[+-]/.test(l) && !COMMENT_LINE.test(l.slice(1)));
+    });
+    if (touched) done.set(n.n, `git shows a code line near ${file}:${line} changed after the review (${reviewed.commit.slice(0, 12)}), read by the re-check (${checked.commit.slice(0, 12)})`);
+  }
+  return done;
+}
+// The task's repository: --repo, else the notes folder's task.json; '' when neither names one.
+function taskRepo(o, notesDir) {
+  if (o && o.repo) return path.resolve(o.repo);
+  if (!notesDir || !store) return '';
+  try { return String(store.readTask(notesDir)?.repo || ''); } catch { return ''; }
+}
+const doneRow = (d) => `DONE (not asked): [N${d.n}] ${d.text} — ${d.why}; name it in the PR text as fixed`;
 
 // 2026-12-07 (owner, bench 10 "Stops for the owner" item 3: one late note past the five, found after the last re-check,
 // cost a second owner stop): the end list's record, <notes>/end-list.json. `asked`: the notes past the five an `ask` put
@@ -396,7 +454,7 @@ async function endListAdded(notesDir, list) {
   try { record = readEndList(notesDir); decisions = await readDecisionList(notesDir); }
   catch { return []; /* no decision store or no notes folder: the ask command names it */ }
   if (record.asked.length) {
-    const { added } = askList(list, decisions, checkerViews(notesDir, list), askedTexts(record), true);
+    const { added } = askList(list, decisions, checkerViews(notesDir, list), askedTexts(record), true, endListDone(notesDir, list, taskRepo({}, notesDir)));
     if (addToEndList(record, added, new Date().toISOString())) writeEndList(notesDir, record);
   }
   return openAdded(record, decisions).map(addedRow);
@@ -839,7 +897,7 @@ async function runAsk(o, out) {
   const notesDir = o.notes ? path.resolve(o.notes) : '';
   const record = notesDir ? readEndList(notesDir) : { asked: [], added: [] };
   const decisions = await readDecisionList(notesDir);
-  const { ask, decided, added } = askList(list, decisions, checkerViews(notesDir, list), askedTexts(record), record.asked.length > 0);
+  const { ask, decided, added, closed } = askList(list, decisions, checkerViews(notesDir, list), askedTexts(record), record.asked.length > 0, endListDone(notesDir, list, taskRepo(o, notesDir)));
   // 2026-12-08 (owner, last fix part 2, B4; test 11 problem 11): a Question never holds the proof or the re-check. Before
   // both are done the end list is not asked: its items are printed "for later" and nothing is saved. --now asks at once
   // (a choice that cannot be undone, as the notes step says).
@@ -854,6 +912,7 @@ async function runAsk(o, out) {
   const rows = ask.length ? [`ASK NOW: ${ask.length} question(s) for the owner, in one message${list.checked ? '' : ' (' + NOT_CHECKED + ')'}`] : ['ASK NOW: nothing to ask'];
   ask.forEach((a, i) => rows.push(`${i + 1}. ${a.mark} ${a.rare ? '(rare case) ' : a.later ? '(past the five) ' : ''}${a.text} · Recommended: ${a.recommended}`));
   for (const d of decided) rows.push(`DECIDED (not asked again): N${d.n} · ${d.id} · "${d.words}"`);
+  for (const d of closed) rows.push(doneRow(d));
   // The end list's record: the first ask that puts any question to the owner saves it, with its notes past the five (none
   // when it holds only a Question: review of owner task 8, finding 1); a later one adds each new note past the five.
   if (notesDir) {
@@ -872,6 +931,10 @@ async function runAsk(o, out) {
 // in the session, read with the scanner's own humanWords. Guarded: a scanner without humanWords export, or no session
 // log to read, gives null (not checked) and the old behaviour stays. true = found, false = not in any owner message.
 const flat = (s) => String(s).toLowerCase().replace(/[\s"'`‘’“”]+/g, ' ').trim();
+// exact = WHOLE_MESSAGE (2026-12-09, sanad-last-4 item 7): the words are one owner message whole, its end mark aside.
+export const WHOLE_MESSAGE = 'message';
+const bare = (s) => flat(s).replace(/[\s.!]+$/, '');
+const saidAs = (message, words, exact) => (exact === WHOLE_MESSAGE ? Boolean(bare(words)) && bare(message) === bare(words) : exact ? wholeSentences(message, words) : flat(message).includes(flat(words)));
 // exact = true (a design choice): the words must be whole sentences of one owner message (wholeSentences), or a
 // question-dialog answer's chosen option equals them. Part of a sentence ("do not use option B") does not count.
 // The question-dialog answers are read by the scanner itself (hooks/lib/transcript-scan.js, askAnswers: both host
@@ -893,8 +956,9 @@ export function ownerSaid(words, o = {}, exact = false, after = []) {
   let said;
   try { said = codexUserMessages(repo); } catch { return claude; }
   if (!said.length) return claude;
-  const want = flat(words);
-  return said.some((m) => (exact ? wholeSentences(m, words) : flat(m).includes(want))) ? true : (claude === null ? false : claude);
+  // A short word (WHOLE_MESSAGE) counts only as the newest typed message (review by Codex, 2026-12-09, note 8).
+  const hit = exact === WHOLE_MESSAGE ? saidAs(said[said.length - 1], words, exact) : said.some((m) => saidAs(m, words, exact));
+  return hit ? true : (claude === null ? false : claude);
 }
 // 2026-12-08 (owner, last fix part 2, B3; test 11 problem 3): the exact rule refused the owner's plan-stop words and a
 // mid-turn message 4 times: each was one sentence of a longer message. The exact rule now reads whole sentences: the words
@@ -939,13 +1003,21 @@ function claudeOwnerSaid(words, o, exact, repo, after = []) {
   let pending = [...new Set(after.map(needleOf).filter(Boolean))];
   const seen = pending.filter((w) => rows.some((row) => row.includes(w)));
   if (seen.length < pending.length) pending = [];   // a note not in this log: the whole log, as before
-  let any = false;
+  let any = false, newest = null;
   for (const row of rows) {
     if (!row.trim()) continue;
     if (pending.length) pending = pending.filter((w) => !row.includes(w));
     let entry; try { entry = JSON.parse(row); } catch { continue; }
     let said = null; try { said = scan.humanWords(entry); } catch { said = null; }
-    if (said && (exact ? wholeSentences(said, words) : flat(said).includes(want))) { if (!pending.length) return true; any = true; }
+    if (said) newest = said;
+    if (exact === WHOLE_MESSAGE) continue;
+    if (said && saidAs(said, words, exact)) { if (!pending.length) return true; any = true; }
+  }
+  // Review by Codex (2026-12-09, note 8): a short word counts only as the owner's newest typed message, never a "go" given
+  // for an earlier plan in the same session. A question-dialog answer equal to the words still counts, as before.
+  if (exact === WHOLE_MESSAGE) {
+    if (newest !== null && saidAs(newest, words, exact)) return true;
+    return dialogAnswers(file, scan).some((opt) => flat(opt) === want);
   }
   if (any) return false;   // typed only before the note was given
   if (exact && dialogAnswers(file, scan).some((opt) => flat(opt) === want)) return true;
@@ -986,10 +1058,15 @@ async function runDecide(o, out, err) {
       checked = list.checked;
     }
   } else if (words.length < MIN_WORDS && o.kind === 'one-job') throw usage("--kind one-job needs the owner's own words (8 characters or more), as one-job.mjs --keep does");
-  if (o.kind === 'design' && words.length < MIN_WORDS) throw usage("--kind design needs the owner's own words (8 characters or more), found in a message the owner typed");
+  // 2026-12-09 (owner, sanad-last-4 item 7; test 12 problem 6): the plan stop asks for one word ("go"), and the printed
+  // design step saves it, yet words under 8 characters were a usage error twice. Short words count now only as one whole
+  // owner message (WHOLE_MESSAGE: "go", "go." or "Go!" alone, never "go" inside "do not go"); 8 characters or more are
+  // whole sentences of one owner message, as before. Which wins: this rule wins over the 8-character floor for --kind
+  // design only; every other kind keeps its floor.
+  const short = o.kind === 'design' && words.length < MIN_WORDS;
   // A design choice needs proof: no readable session log, or no owner words in it, is a refusal. Never an author-entered choice.
-  if (o.kind === 'design' && ownerSaid(words, o, true) !== true) {
-    err(`REFUSED: these words are not in any message the owner typed in this session (or the session log cannot be read): ${words}
+  if (o.kind === 'design' && ownerSaid(words, o, short ? WHOLE_MESSAGE : true) !== true) {
+    err(`REFUSED: these words are not in any message the owner typed in this session (or the session log cannot be read): ${words}${short ? ` (words under ${MIN_WORDS} characters count only when they are the owner's whole message, as "go")` : ''}
 NOTES: no decision written
 `);
     return 1;

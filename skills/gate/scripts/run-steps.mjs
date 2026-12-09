@@ -118,8 +118,14 @@ async function round(o, print) {
   const seen = new Set();
   let n = 0;
   for (let batch = 0; batch < MAX_BATCHES; batch++) {
-    const { f, c } = await facts(o.repo, o.notes, o.sanad);
+    let { f, c } = await facts(o.repo, o.notes, o.sanad);
     if (!c) { print('ROUND: no task for this work tree — run sanad.mjs start first'); return 3; }
+    // 2026-12-09 (owner, sanad-last-4 item 2): the fix-file list follows the task. Each product file the task changed after
+    // the review is added to its side's list before this batch's steps, so the proof's old-code copy takes it back too.
+    const s = o.sanad || await import('./sanad.mjs');
+    const grown = typeof s.followFixFiles === 'function' ? s.followFixFiles(f.top, f.notesDir, f.base) : [];
+    for (const g of grown) print(`FIX FILES: ${g.side} += ${g.added.join(', ')} — changed after the review and not on the list; the proof's old-code copy takes them back too`);
+    if (grown.length) ({ f, c } = await facts(o.repo, o.notes, o.sanad));
     // 2026-12-08 (owner, last fix part 2, C5; test 11 problem 8): the one-commit rule is read first. With more than one
     // commit since the base the round starts no check: a pre-review run would only fail on it, after 90 s or more.
     if (batch === 0) {
@@ -142,6 +148,9 @@ async function round(o, print) {
       seen.add(l.text);
       const code = await runStep(++n, l.step, l.text, f.top, print);
       if (code !== 0) {
+        // 2026-12-09 (owner, sanad-last-4 item 6): the places check now stops the round before pre-review starts; it
+        // prints pre-review's own FIX line for it, so the builder closes the places as before.
+        if (l.step === 'places' && code === 1) print(`FIX places: open each OPEN place above, then close it: node ${sh(slash(`${c.gate}/places.mjs`))} --close ${sh(slash(path.join(c.notes, 'places.md')))} --set "P<n>=C<k>" (or "P<n>=none: <why>"); then start the round again`);
         print(`ROUND STOPPED at step ${n} (${l.step}): exit ${code}. Fix what it names (commit the fix), then start the round again; the steps before it are not run again while their records hold.`);
         return 1;
       }
