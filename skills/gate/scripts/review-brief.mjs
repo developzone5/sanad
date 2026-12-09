@@ -1060,8 +1060,13 @@ function coverageMain(argv) {
   const at = (k) => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : undefined; };
   if (!at('--lines') || !at('--check')) throw new Error('--coverage needs --lines <file> and --check <file>');
   const checks = checkLines(fs.readFileSync(at('--check'), 'utf8'));
-  const ticketLines = readLines(fs.readFileSync(at('--lines'), 'utf8'));
-  const gaps = !checks.length ? ['the check file has no lines'] : coverageProblems(ticketLines, checks);
+  const linesText = fs.readFileSync(at('--lines'), 'utf8');
+  const ticketLines = readLines(linesText);
+  // 2026-12-09 (owner, sanad-last-4 item 5; test 12 problem 1): `lines.mjs --drop T2` was honoured by the ticket-lines
+  // check, but this check asked a Check line for T2 and the first pre-review failed. A dropped line needs none here too,
+  // as the brief reads it (droppedLines). Which wins: the owner's drop wins over "every ticket line has a Check line".
+  const dropped = typeof ticketLinesTool.droppedLines === 'function' ? ticketLinesTool.droppedLines(linesText) : [];
+  const gaps = !checks.length ? ['the check file has no lines'] : coverageProblems(ticketLines, checks, dropped);
   process.stdout.write(gaps.length ? gaps.join('\n') + '\n' : `CHECK LINES: ${checks.length} line(s), each with its source; T1..T${ticketLines.length} covered\n`);
   process.exitCode = gaps.length ? 1 : 0;
 }

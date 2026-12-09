@@ -38,9 +38,10 @@ import { parseSiblings, jobOpenReason, openSiblingNames } from './siblings.mjs';
 import { requestStart, report as timerReport, workMinutes, sessionTimer } from './sanad-timer.mjs';
 import { readRecord, codeFingerprint, recordKey, oldEntries } from './proof-record.mjs';
 import { foreignLine as foreignText } from './change-set.mjs';
+import { TEST_FILE } from './check-ticket-lines.mjs';
 import { beforeProofPassed, notesInputs, BEFORE_PROOF_FILES, readFullRun, fullRunFits, cacheFile, workTree } from './pre-review-cache.mjs';
 import { sessionRuns, seenReceipts, seenRecord, reviewRecord, firstRound, taskStartSeen, shapeLine, launchPrompts, recordLine } from './trusted.mjs';
-import { startRoundRecord, HELD_LINE, launchTimes, seenRounds, roundHolds, roundReceipts, roundReceiptWhy, fullRunTime, filteredRunSeen } from './run-record.mjs';
+import { startRoundRecord, HELD_LINE, ownRoundCall, launchTimes, seenRounds, roundHolds, roundReceipts, roundReceiptWhy, fullRunTime, filteredRunSeen } from './run-record.mjs';
 import { due, render, switchLines, stopFor, breakPlan, budgetLine, askOwner, pathFor, pageSide, GATE_DIR, q } from './steps.mjs';
 import { readProject, projectLines } from './project.mjs';
 import { planFacts } from './plan-places.mjs';
@@ -1158,7 +1159,7 @@ function parse(argv) {
 export const USAGE = 'Usage: sanad.mjs start --repo <repo> --notes <dir> [--base <ref>] [--engine claude|codex] [--ticket <file>] [--suite <words>] [--suite-ci <job>] [--receipts <dir>] [--names <a,b> [--data <owner.field>]] [--side <name> [--cwd <dir>] [--server] [--fix-files <a,b>] -- <test command>]\n       sanad.mjs round|end [--repo <repo>] [--notes <dir>]\n       sanad.mjs next|status|ready|owed|pr-body [--repo <repo>] [--notes <dir>] [--last] [--out <file>]\n       sanad.mjs self-read [--repo <repo>] [--notes <dir>] --found <what you found and fixed, or none>\n       sanad.mjs size [--repo <repo>] [--notes <dir>] --files <planned files> [--names <names>] [--up <size> --fact "<the fact the size check missed>" | --down <size> --words "<the owner\'s words>"]\n       sanad.mjs quick [--repo <repo>] [--notes <dir>] --words "<the owner\'s words at the plan stop>"\n       sanad.mjs clean [--task] [--repo <repo>] [--keep <worktree>]';
 // The functions run-steps.mjs reads the task with, handed to it (an import of this entry module from inside its own
 // top-level await never settles).
-const SELF = { readFacts, loadNotesTools, fillSpecs, context };
+const SELF = { readFacts, loadNotesTools, fillSpecs, context, followFixFiles };
 
 // 2026-11-22 (owner, PR 3 item 1): the author reads its own diff against the "Every change" lines of review-checklist.md
 // and fixes what it finds before the checks, the proof and the review. The record holds the commit read, so a later
@@ -1318,6 +1319,52 @@ export function fixFilesOf(top, cwd, list) {
   return out;
 }
 
+/**
+ * 2026-12-09 (owner, sanad-last-4 item 2; test 12 problem 4): the fix round changed AppLayout.tsx and PublicLayout.tsx,
+ * which were not on the fix-file list named at start; the next proof built its old-code copy with the new layouts, so the
+ * test of that fix could not fail there ("TEST NOT PROVEN"), and start had to run again by hand. The list now follows the
+ * task: the round adds each product file the task changes after the review (git diff of the reviewed commit, and new
+ * files), that also differs from the base, to the side whose folder holds it, before any proof of that round. Only a side
+ * whose list was named at start grows; a test file, a Markdown file and a deleted file are never added. Which wins: this
+ * rule wins over "start --fix-files names the list" (C2 of last fix part 2) for the files a fix round changes; start
+ * still sets the list, and every file it named stays on it. Returns [{ side, added: [files] }] (nothing written: []).
+ */
+export function followFixFiles(top, notesDir, base) {
+  if (!top || !notesDir) return [];
+  const file = path.join(notesDir, 'task.json');
+  const task = readJson(file);
+  if (!task || !Array.isArray(task.sides) || !task.sides.some((s) => s && Array.isArray(s.fixFiles) && s.fixFiles.length)) return [];
+  const pins = listOf(readJson(path.join(notesDir, 'review-pin.json')), 'pins').filter((x) => x && /^[0-9a-f]{40,64}$/.test(String(x.commit || '')));
+  const reviewed = pins.filter((x) => x.kind !== 'recheck').pop();
+  if (!reviewed) return [];
+  const names = (args) => { try { return cp.execFileSync('git', args, { cwd: top, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }).split('\0').filter(Boolean); } catch { return null; } };
+  const since = names(['diff', '--name-only', '--no-renames', '-z', reviewed.commit, '--']);
+  const fromBase = base ? names(['diff', '--name-only', '--no-renames', '-z', base, '--']) : null;
+  const fresh = names(['ls-files', '-z', '--others', '--exclude-standard']);
+  if (!since || !fromBase || !fresh) return [];
+  const differs = new Set([...fromBase, ...fresh]);
+  const notesRel = path.relative(top, notesDir).replace(/\\/g, '/');
+  const changed = [...new Set([...since, ...fresh])].filter((f) => differs.has(f) && !TEST_FILE.test(f) && !/\.md$/i.test(f)
+    && !(notesRel && !notesRel.startsWith('..') && (f === notesRel || f.startsWith(notesRel + '/'))) && fs.existsSync(path.join(top, f)));
+  const relOf = (s) => { const r = s && s.cwd ? path.relative(top, path.resolve(top, String(s.cwd))).replace(/\\/g, '/') : ''; return r === '.' ? '' : r; };
+  const out = [];
+  for (const f of changed) {
+    const named = task.sides.filter((s) => s && Array.isArray(s.fixFiles) && s.fixFiles.length && !relOf(s).startsWith('..'));
+    const owners = named.filter((s) => !relOf(s) || f.startsWith(relOf(s) + '/'));
+    // Review by Codex (2026-12-09, note 3): a file outside every side's folder (shared/roles.ts beside web/) can hold the
+    // fix of any side, so every side whose list was named takes it (fix files are paths from the top, fixFilesOf).
+    const takers = owners.length ? [owners.sort((a, b) => relOf(b).length - relOf(a).length)[0]] : named;
+    for (const side of takers) {
+      if (side.fixFiles.includes(f)) continue;
+      side.fixFiles.push(f);
+      const row = out.find((x) => x.side === side.name) || (out.push({ side: side.name, added: [] }), out[out.length - 1]);
+      row.added.push(f);
+    }
+  }
+  if (out.length) { const temp = `${file}.${process.pid}.tmp`; fs.writeFileSync(temp, JSON.stringify(task, null, 2)); fs.renameSync(temp, file); }
+  return out;
+}
+
 function start(o) {
   if (!o.notes) throw new Error('start needs --notes <dir>');
   const top = git(o.repo, ['rev-parse', '--show-toplevel']);
@@ -1380,6 +1427,11 @@ function start(o) {
 // file still shows the gate what it ran. `run`: the round itself (tests hand in a stand-in).
 export async function roundWithRecord(o, print, run = null) {
   const top = git(o.repo || '.', ['rev-parse', '--show-toplevel']) || path.resolve(o.repo || '.');
+  // 2026-12-09 (owner, sanad-last-4 item 1; test 12 problem 5): a round call the session log shows in a form the push
+  // guard does not credit (its output sent to a file or a filter, other commands after it) is refused before anything
+  // runs, with the one form to use, so its suite and pre-review are never run twice (run-record.mjs ownRoundCall).
+  const misuse = await roundMisuse(top, o);
+  if (misuse.length) { for (const l of misuse) print(l); return 2; }
   const finish = startRoundRecord({ argv: ['round', ...(o.repo ? ['--repo', o.repo] : []), ...(o.notes ? ['--notes', o.notes] : [])], top, tree: () => workTree(top) });
   const held = [];
   const say = (l) => { if (HELD_LINE.test(String(l))) held.push(String(l)); print(l); };
@@ -1392,6 +1444,24 @@ export async function roundWithRecord(o, print, run = null) {
   try { code = run ? await run(say) :await (await import('./run-steps.mjs')).runCommand('round', { repo: o.repo, notes: o.notes, sanad: SELF }, say); }
   finally { finish(code, held); }
   return code;
+}
+
+// The refusal lines of a round started in a form the push guard does not credit, or [] (no session log, no such call, or
+// the plain form). o.sessionLog and o.installedDir: tests hand in their own log and installed folder.
+async function roundMisuse(top, o) {
+  let file = o.sessionLog || '';
+  if (!file) { try { file = (await import('./note-check.mjs')).transcriptCandidates(top)[0] || ''; } catch { file = ''; } }
+  const call = file ? ownRoundCall(file, top) : null;
+  if (!call) return [];
+  const { roundFormWhy } = await import('./trusted.mjs');
+  const why = roundFormWhy(call.command, o.installedDir ? { installedDir: o.installedDir } : {});
+  if (!why) return [];
+  const form = `node ${q(`${o.installedDir ? String(o.installedDir).replace(/\\/g, '/') : GATE_DIR}/sanad.mjs`)} round${o.repo ? ` --repo ${q(String(o.repo).replace(/\\/g, '/'))}` : ''}${o.notes ? ` --notes ${q(String(o.notes).replace(/\\/g, '/'))}` : ''}`;
+  // Review by Codex (2026-12-09, note 1): a copy the push guard never credits (a checkout, not the installed folder) would
+  // print this same form again: nothing is refused then, and the round runs as before.
+  if (roundFormWhy(form, o.installedDir ? { installedDir: o.installedDir } : {})) return [];
+  return [`ROUND REFUSED: nothing ran — ${why}. The push guard reads a round's test receipts only in the call's own output, so the gate would not count this round's suite and checks, and they would run a second time.`,
+    `ROUND FORM: start it again with nothing before or after it (as a background shell job is fine; read its output when it ends): ${form}`];
 }
 
 export async function main(argv, print = (line) => process.stdout.write(line + '\n'), { sessionNotes, trust, notesTools } = {}) {

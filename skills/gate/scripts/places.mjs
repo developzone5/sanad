@@ -1024,7 +1024,7 @@ export function openReason(p, checkCount, auto) {
   // tagged [P<n>] covers is closed by the tool. An `auto:` outcome is proved again on every check: typed by hand, or
   // no longer true (the test or the change went away), it counts as no outcome.
   if ((!o || WAS.test(o) || AUTO.test(o)) && auto && auto.has(p.n)) return '';
-  if (AUTO.test(o)) return 'its auto close no longer holds (the change does not touch it, or no changed test is tagged [P' + p.n + ']): tag a test [P' + p.n + '], or write C<n> or none: <reason>';
+  if (AUTO.test(o)) return 'its auto close no longer holds (the change does not touch it, or no changed test is tagged [P' + p.n + '] or loads its file): tag a test [P' + p.n + '], or write C<n> or none: <reason>';
   if (!o) return 'no outcome';
   // 2026-11-19: an outcome the tool set aside is shown, never counted.
   if (WAS.test(o)) return `its use lines changed after its outcome was written (${o.length > SHOWN_OUTCOME + 5 ? o.slice(0, SHOWN_OUTCOME + 4) + '…' : o}): read it again and write C<n> or none: <reason>`;
@@ -1056,11 +1056,15 @@ export function autoClosed(list, { base } = {}) {
   if (!base || !list || !list.repo || !fs.existsSync(list.repo)) return auto;
   let files;
   try { files = sizeCheck.readDiff(list.repo, base); } catch { return auto; }
-  const tagged = new Map(), changed = new Map();
+  const tagged = new Map(), changed = new Map(), loaders = [];
   for (const f of files) {
     if (f.deleted) continue;
     if (TEST_FILE.test(f.name)) {
       for (const line of f.added) if (TEST_TITLE.test(String(line))) for (const m of String(line).matchAll(AUTO_TAG)) if (!tagged.has(Number(m[1]))) tagged.set(Number(m[1]), f.name);
+      // 2026-12-09 (owner, sanad-last-4 item 6; test 12 problem 2): a test file of the change with an added test titled
+      // with a check line's tag [C<k>] (the brief asks one in every title) loads files; see loadsFile below.
+      const check = f.added.map((line) => (TEST_TITLE.test(String(line)) ? CHECK_TAG.exec(String(line)) : null)).find(Boolean);
+      if (check) { let text = ''; try { text = fs.readFileSync(path.join(list.repo, f.name), 'utf8'); } catch { text = ''; } if (text) loaders.push({ name: f.name, tag: 'C' + check[1], text }); }
       continue;
     }
     // A deletion leaves no line of its own: it counts inside a function's span only, never as a changed use line.
@@ -1074,7 +1078,9 @@ export function autoClosed(list, { base } = {}) {
   const texts = new Map();
   const linesOf = (file) => { if (!texts.has(file)) { let t = null; try { t = fs.readFileSync(path.join(list.repo, file), 'utf8').split(/\r?\n/); } catch { /* gone */ } texts.set(file, t); } return texts.get(file); };
   for (const p of list.places) {
-    if (p.mark === 'gone' || !tagged.has(p.n)) continue;
+    // A place with no [P<n>] tag of its own: a test file that loads its file and has a test titled [C<k>] (loadsFile).
+    const loader = tagged.has(p.n) ? null : loaders.find((t) => loadsFile(t, p.file));
+    if (p.mark === 'gone' || (!tagged.has(p.n) && !loader)) continue;
     const { set, gone } = changed.get(p.file) || { set: new Set(), gone: new Set() };
     if (!set.size && !gone.size) continue;
     const nums = [...String(p.lines).replace(/\(\+\d+ more\)/, '').matchAll(/\d+/g)].map(m => Number(m[0]));
@@ -1085,14 +1091,63 @@ export function autoClosed(list, { base } = {}) {
       const span = sizeCheck.functionSpan(lines, nums[0] - 1);
       if (span) for (const n of [...set, ...gone]) if (n >= span.start + 1 && n <= span.end + 1) { touched = true; break; }
     }
-    if (touched) auto.set(p.n, `auto: changed here, test [P${p.n}] in ${tagged.get(p.n)}`);
+    if (touched) auto.set(p.n, loader ? `auto: changed here, test [${loader.tag}] in ${loader.name} loads ${p.file}` : `auto: changed here, test [P${p.n}] in ${tagged.get(p.n)}`);
   }
   return auto;
+}
+// 2026-12-09 (owner, sanad-last-4 item 6; test 12 problem 2): each commit opened new caller places (P33-P54, then P55-P60)
+// whose numbers did not exist when the tests were written, so no test could carry their [P<n>] tag; two pre-review runs
+// failed on them. A place the change touched also closes when a test file of the change has an added test titled with a
+// check line's tag [C<k>] and loads the place's file: a JS or TS import or require of it (its name without the extension,
+// or its folder for an index file), or, for a C# file, its type name as a word. Every other new place stays open and the
+// round lists it before the checks start (steps.mjs roundPlan). Which wins: a [P<n>] tag names its place and wins; an
+// outcome the builder wrote (C<n>, none:, keep:) wins over both, as before.
+export const CHECK_TAG = /\[C(\d+)\]/;
+export function loadsFile(test, file) {
+  const base = path.posix.basename(String(file).replace(/\\/g, '/'));
+  const ext = /\.([A-Za-z]+)$/.exec(base);
+  if (!ext) return false;
+  const stem = base.slice(0, -ext[0].length);
+  if (/^cs$/i.test(ext[1])) {
+    if (!/^[A-Za-z_]\w*$/.test(stem)) return false;
+    const word = new RegExp(`(?<![\\w.])${stem}(?!\\w)`);
+    return String(test.text).split(/\r?\n/).some((l) => !/^\s*(?:\/\/|\/\*|\*)/.test(l) && word.test(l.replace(/"(?:[^"\\]|\\.)*"/g, '""')));
+  }
+  if (!/^(?:[cm]?[jt]sx?)$/i.test(ext[1])) return false;
+  // Review by Codex (2026-12-09, note 6): the import must name the place's own file, never another file of the same name
+  // ('./admin/svc' is not public/svc.ts). A relative path is resolved from the test file's folder and must equal the
+  // place's path; any other path (an alias such as '@/utils/x') must end with the place's path from a folder on, a
+  // folder and a file at least ('@/svc' or a bare package name could be any file: never counted). The extension may be
+  // left out; an index file is its folder. A place no import counts for stays open and is listed before the checks.
+  const own = String(file).replace(/\\/g, '/').replace(/\.[^./]+$/, '');
+  const targets = stem === 'index' ? [own, path.posix.dirname(own)] : [own];
+  const from = path.posix.dirname(String(test.name || '').replace(/\\/g, '/'));
+  // A mock of the file (vi.mock, jest.mock) replaces it: no load. Only an import or a require counts.
+  const specs = [...String(test.text).matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|^\s*import\s+)['"]([^'"\n]+)['"]/gm)].map((m) => m[1].replace(/[?#].*$/, '').replace(/\.[cm]?[jt]sx?$/i, ''));
+  return specs.some((s) => {
+    if (s.startsWith('.')) return targets.includes(path.posix.normalize(path.posix.join(from, s)));
+    const tail = s.replace(/^(?:@|~|#)\//, '');
+    if (!tail.includes('/')) return false;
+    return targets.some((t) => t === tail || t.endsWith('/' + tail));
+  });
 }
 
 // The base of the task whose notes folder holds the list (task.json `base`), or ''.
 export function taskBase(listFile) {
-  try { const t = JSON.parse(fs.readFileSync(path.join(path.dirname(path.resolve(listFile)), 'task.json'), 'utf8')); return typeof t.base === 'string' && t.base && !t.base.startsWith('-') ? t.base : ''; } catch { return ''; }
+  let t;
+  try { t = JSON.parse(fs.readFileSync(path.join(path.dirname(path.resolve(listFile)), 'task.json'), 'utf8')); } catch { return ''; }
+  // 2026-12-09 (sanad-last-4 item 6; review by Codex, note 7): the base the printed steps use, in the same order as
+  // sanad.mjs facts and ready (`ready: the base is the repository's integration branch; task.json's base counts only
+  // when none is set`): origin/<sanad.integration>, else the task's own base, else origin/staging. The checks that read
+  // this list (pre-review's places check, the review brief) then prove a place the round's places step closed against
+  // the base it was closed on. Which wins: this order wins over the older "task.json's base only" here.
+  let into = '';
+  if (typeof t.repo === 'string' && t.repo) {
+    try { into = execFileSync('git', ['config', '--get', 'sanad.integration'], { cwd: t.repo, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { into = ''; }
+  }
+  if (/^[\w./-]+$/.test(into) && !into.startsWith('-')) return 'origin/' + into.replace(/^(?:refs\/remotes\/)?origin\//, '');
+  if (typeof t.base === 'string' && t.base) return t.base.startsWith('-') ? '' : t.base;
+  return 'origin/staging';
 }
 
 // Writes the auto outcome on each place that has none of the builder's (empty, `was:` or an older `auto:`); every
@@ -1395,7 +1450,7 @@ async function main() {
       const readNow = () => { const l = readPlaces(listFile); if (o.base) l.base = o.base; return l; };
       const autoNow = autoClosed(readNow(), { base: o.base || taskBase(listFile) });
       const wrote = writeAuto(listFile, autoNow);
-      const autoNote = wrote ? `AUTO: ${wrote} place(s) closed by the tool — the change touched each one and a changed test is tagged [P<n>] for it\n` : '';
+      const autoNote = wrote ? `AUTO: ${wrote} place(s) closed by the tool — the change touched each one, and a changed test is tagged [P<n>] for it, or a changed test file with a test titled [C<k>] loads its file\n` : '';
       if (!o.check) {
         const { count, open, folded } = checkPlaces(readNow(), { auto: autoNow });
         process.stdout.write(`${keptLine(refreshed)}${addNote}${autoNote}${widths(refreshed && refreshed.wide)}${folds(refreshed)}${splits(open)}PLACES: ${tally(count, open.length, folded)} — refreshed ${path.resolve(o.refresh)}\n`);

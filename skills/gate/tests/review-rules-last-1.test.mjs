@@ -4,12 +4,14 @@
 //     its test; "outside the ticket" means a different fault only; it wins over every "outside" or "separate PR" line,
 //     and a reviewer does not ask whether such a place ships in this change.
 // D1: a PR review tests the PR's head commit; with CI passed on that exact commit, only the changed files' tests and the
-//     tests CI skips; otherwise the full suite; the report says what ran here and what came from CI.
+//     CI-skipped tests that cover the changed code (2026-12-09, sanad-last-4 item 8: was "every test CI skips");
+//     otherwise the full suite; the report says what ran here and what came from CI.
 // D2: every review step every time; a separate checking session per P1; how each finding was verified; a P1 with no
 //     verification is "code only"; the report names each step that did not run, and why.
 // D3: reviewers read only; only the main review session writes and runs proof tests, untracked, in its own review
 //     worktree; never a tracked edit, commit or push; also when the caller says "read only".
-// D4: no time limit or time budget; D1 skips only tests CI passed on the same commit.
+// D4: no time limit or time budget; D1 skips only tests CI passed on the same commit, and CI-skipped tests that do not
+//     cover the changed code (sanad-last-4 item 8).
 // The brief is read from the real script's output, never from its source.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -104,7 +106,7 @@ test('[A1] a PR review: a place with the same fault the PR fixes, left unfixed, 
   assert.doesNotMatch(page, /and then only a Question/);
 });
 
-test('[D1] a PR review tests the head commit; CI passed on that exact commit means only the changed files\' tests and the tests CI skips; the report says what ran here and what came from CI', () => {
+test('[D1] a PR review tests the head commit; CI passed on that exact commit means only the changed files\' tests and the CI-skipped tests that cover the changed code; the report says what ran here and what came from CI', () => {
   const page = fullReview();
   assert.match(page, /A pushed PR is reviewed and tested on its head commit, never on another commit: NEW is `gh pr view <n> --json headRefOid --jq \.headRefOid`\./);
   assert.match(page, /`git worktree add --detach <dir> <NEW>`\)\. A merged PR keeps its head commit\. Never the integration branch, the merge commit or a local branch tip\. Before the verdict, read the head again: a new head means the review starts again on it\./);
@@ -113,7 +115,7 @@ test('[D1] a PR review tests the head commit; CI passed on that exact commit mea
   assert.match(page, /`gh api --paginate "repos\/\{owner\}\/\{repo\}\/commits\/<NEW>\/check-runs" --jq '\.check_runs\[\] \| \[\.name, \.status, \.conclusion, \.head_sha\] \| @tsv'`, with the full hash of NEW in place of `<NEW>`\./);
   // The newest status of each context (the combined status), and the list, not the overall state (`pending` with no status).
   assert.match(page, /the newest one of each context: `gh api --paginate "repos\/\{owner\}\/\{repo\}\/commits\/<NEW>\/status" --jq '\.statuses\[\] \| \[\.context, \.state\] \| @tsv'`\. Read the list, not the overall `state`: with no status at all, GitHub says `pending`\./);
-  assert.match(page, /CI passed on NEW: every check run on NEW has finished, none failed, no context in that status list is `failure`, `error` or `pending`, and every job that runs tests shows `success`\. A run of a `pull_request` workflow counts: GitHub lists it on NEW, though it tested NEW merged with its base of that time\. Then do not rerun the full suite\. Run only the tests of the changed files \(the test files the PR changes, and the test files of each changed source file\), every test CI skips \(a skipped job, a test gated on a setting CI does not set, such as MySQL-only tests\), and your proof tests\./);
+  assert.match(page, /CI passed on NEW: every check run on NEW has finished, none failed, no context in that status list is `failure`, `error` or `pending`, and every job that runs tests shows `success`\. A run of a `pull_request` workflow counts: GitHub lists it on NEW, though it tested NEW merged with its base of that time\. Then do not rerun the full suite\. Run only the tests of the changed files \(the test files the PR changes, and the test files of each changed source file\), the CI-skipped tests that cover the PR's changed code, and your proof tests\./);
   assert.match(page, /CI did not pass, did not run, is still running, or passed only on another commit: run the full suite once at NEW, as before, with the groups CI skips turned on\. A group that cannot run here is named in `TESTS:`\./);
   assert.match(page, /1\. Decide each finding at NEW\. In a series, a finding a later PR removes is still a finding of this PR; report it with the later PR that removes it\./);
   assert.match(page, /The report has a `TESTS:` line: what ran here, with the command and its quoted result, and what was taken from CI, with the job name and the commit\./);
@@ -153,7 +155,7 @@ test('[D3] reviewers only read; only the main review session writes proof tests,
 
 test('[D4] no time limit or time budget decides what runs; only a CI pass on the same commit lets a test be skipped', () => {
   const page = fullReview();
-  assert.match(page, /No time limit or time budget decides what runs: only a CI pass on the same commit lets a test be skipped\./);
+  assert.match(page, /No time limit or time budget decides what runs\. A test is left out only when CI passed it on the same commit, or when CI skips it and it does not cover the changed code \(item 2\)\. A slow test that covers the changed code still runs\./);
   // None of the pages and neither printed brief sets a review time limit or budget.
   const pages = { 'full-pr-review.md': page, 'pr-review.md': prReview(), 'review-checklist.md': checklist(), ...printedBriefs() };
   for (const [name, text] of Object.entries(pages)) assert.doesNotMatch(text, /\b(?:at most|within|under|budget of) \d+ ?(?:min|minutes|seconds|s)\b/i, name);

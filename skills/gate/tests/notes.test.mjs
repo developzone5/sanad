@@ -384,9 +384,11 @@ test('--notes alone names the task: the repository of its task.json gives the se
   assert.equal(design.status, 0, design.stdout + design.stderr);
   assert.match(design.stdout, /^DECIDED: D1 · design · "take the small design"$/m);
   // Words the owner never typed in the session are refused for every kind, not only a note.
+  // 2026-12-09 (owner, sanad-last-4 item 7): short words count for a design choice when they are the owner's whole
+  // message; "ok" was never typed here, so it is still refused, now by the session log (it wins over the old floor).
   const shortWords = spawnSync(process.execPath, [script, 'decide', '--kind', 'design', '--words', 'ok', '--notes', notes], { encoding: 'utf8', windowsHide: true, env });
-  assert.equal(shortWords.status, 2, shortWords.stdout + shortWords.stderr);
-  assert.match(shortWords.stderr, /design needs the owner's own words/);
+  assert.equal(shortWords.status, 1, shortWords.stdout + shortWords.stderr);
+  assert.match(shortWords.stderr, /not in any message the owner typed .*: ok \(words under \d+ characters count only when they are the owner's whole message, as "go"\)/);
   const untyped = spawnSync(process.execPath, [script, 'decide', '--kind', 'design', '--words', 'words nobody typed here', '--notes', notes], { encoding: 'utf8', windowsHide: true, env });
   assert.equal(untyped.status, 1, untyped.stdout + untyped.stderr);
   assert.match(untyped.stderr, /not in any message the owner typed/);
