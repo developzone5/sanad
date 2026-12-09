@@ -33,7 +33,7 @@ Each part follows the **Fast test loop** and is re-checked as soon as it reports
 
 ## Wait only through the waiter
 
-`bash ~/.claude/scripts/remote/wait-files.sh <ssh-host> <remote-file> [<remote-file> ...]` in the background. It prints `READY` only when every file exists, reports a lost connection without giving up, and stops with `TIMEOUT` after `WAIT_MAX_SECONDS` (default 10800). Do not hand-write `if exist … & exit` one-liners: cmd folds the `&` into the `if` and the wait ends at once.
+`bash ~/.claude/scripts/remote/wait-files.sh <ssh-host> <remote-file> [<remote-file> ...]` in the foreground, with `WAIT_MAX_SECONDS=540` before it (under the shell tool's 10-minute limit), and again after each `TIMEOUT` while the helpers work. Never end the turn to wait for helpers (2026-12-09, owner: "The builder never ends its turn while it waits for a background job of its own task"; the stop gate refuses that stop while a job of the task, such as `guard-helpers.sh`, still runs). Which wins: this replaces the background wait of before; `guard-helpers.sh` stays in the background beside it. It prints `READY` only when every file exists, reports a lost connection without giving up, and stops with `TIMEOUT` after `WAIT_MAX_SECONDS` (default 10800). Do not hand-write `if exist … & exit` one-liners: cmd folds the `&` into the `if` and the wait ends at once.
 
 ## Builds and containers on the remote
 
