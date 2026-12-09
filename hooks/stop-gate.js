@@ -276,6 +276,57 @@ try {
   store.atStop(transcriptPath, r, last, input.cwd || process.cwd(), input.session_id);
 } catch (e) { /* the record is an extra; the gate goes on */ }
 
+// The wait rule (2026-12-09, owner, sanad-last-5 item 1). A builder ended its turn with "Waiting for the walks before
+// reinstalling" and "The background check is running; I'll report its result", and stayed stopped until the owner typed.
+// Inside a Sanad task (an active task timer Sanad routed, lib/timer-idle.cjs taskOpen) or a change to Sanad itself (the
+// session ran workflow-install.sh, transcript-scan.js ranInstall), a stop is refused
+// while a background job this session started still runs or has ended with its result unread (transcript-scan.js
+// openJobs), with one line that names the job and the command that waits for it in the foreground. Not refused: a session
+// with no Sanad task (an Orca bot chat, a Slack reply), and a final text whose last line asks the user a question (the
+// stop waits for the answer). A helper agent is no such job: no command waits for it, so its old exit stands (below).
+// Which wins: this rule comes before every exit below. It wins over exit 3 (a background check of the work still runs:
+// allow and wait) and over SG-PENDING inside a Sanad task; outside one they stand as before. The notes lock adds its list
+// to this block (out()); a final text of lines sent alone gets this block, not SG-GO-ON. The same 5-in-a-row count as
+// the locks above (key '#job'): the 6th stop in a row passes, so a job the scanner cannot see close never locks a session.
+// Any error: no block.
+const ASK_END = /\?[\s*_)"'`»]*$/;
+function asksUser(text) {
+  const lines = String(text || '').replace(/```[\s\S]*?```|~~~[\s\S]*?~~~/g, '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  return lines.length > 0 && ASK_END.test(lines[lines.length - 1]);
+}
+// A release name as one shell word (review note 6: a name the installer takes, such as `rel+1`, is quoted when it must be).
+const shellWord = (s) => (/^[A-Za-z0-9._@%+=,-]+$/.test(String(s)) ? String(s) : "'" + String(s).replace(/'/g, "'\\''") + "'");
+function jobWaitCommand(job) {
+  if (job.release && job.waitsCheck) return 'SANAD_CHECK_WAIT_SECONDS=540 bash ~/.claude/scripts/workflow-install.sh wait ' + shellWord(job.release);
+  const waiter = path.join(__dirname, '..', 'skills', 'gate', 'scripts', 'wait-job.mjs').replace(/\\/g, '/');
+  if (job.file) return 'node ' + waiter + ' "' + String(job.file).replace(/\\/g, '/') + '"';
+  return job.ended ? 'read its result' : 'TaskOutput ' + job.id;
+}
+try {
+  const jobs = Array.isArray(r.openJobs) ? r.openJobs.filter((j) => j && j.id) : [];
+  const ask = asksUser(typeof input.last_assistant_message === 'string' ? input.last_assistant_message : '');
+  if (jobs.length && !ask && (r.ranInstall === true || require('./lib/timer-idle.cjs').taskOpen(input))) {
+    let hold = !input.stop_hook_active;
+    const count = notesBlockCount((n) => (n >= NOTES_BLOCKS_MAX ? 0 : n + 1), '#job');
+    if (count !== null) hold = count < NOTES_BLOCKS_MAX;
+    if (hold) {
+      const job = jobs.find((j) => !j.ended) || jobs[jobs.length - 1];
+      const name = '"' + (job.desc || shownJob(job.command) || job.id) + '" (' + job.id + ')';
+      const more = jobs.length > 1 ? ' (' + (jobs.length - 1) + ' more open: ' + jobs.filter((j) => j !== job).map((j) => j.id).join(', ') + ')' : '';
+      const wait = jobWaitCommand(job);
+      stopBusy = true;
+      out({
+        decision: 'block',
+        reason: (job.ended
+          ? 'A background job of this task ended and its result is unread: ' + name + more + '. The task is not done, so do not end the turn: run `' + wait + '` now, read its result, then go on.'
+          : 'A background job of this task still runs: ' + name + more + '. The task is not done, so do not end the turn to wait for it: run `' + wait + '` in the foreground now (Bash timeout 600000; run it again while it says the job still runs), read its result, then go on.') +
+          ' Stop only to ask the user a real question. (SG-WAIT)',
+      });
+    }
+  } else notesBlockCount(() => 0, '#job');
+} catch (e) { /* the wait rule is an extra; the stop goes on */ }
+function shownJob(command) { const c = String(command || '').replace(/\s+/g, ' ').trim(); return c.length > 120 ? c.slice(0, 117) + '…' : c; }
+
 // Review (2026-12-08, Codex): a session with a passing run and no edit of its own goes on to the git judge (direction 2,
 // below): a script it ran may have changed tracked code after that run. With no passing run, nothing to compare.
 if (r.lastEdit === -1 && !(r.lastVerify > -1)) allow();
