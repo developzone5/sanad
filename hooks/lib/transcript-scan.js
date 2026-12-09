@@ -2343,7 +2343,11 @@ function newScanState() {
       // last passing run started, when its result came and the folder it ran in, the launch of the first command or agent
       // after that result, the folder of the last edit, and the paths written with their folders (newest write once;
       // editPathsCut: the newest one dropped from the list, -1 for none). See keepEditPath.
-      sessionStartAt: '', lastEntryAt: '', lastVerifyStartAt: '', lastVerifyAt: '', lastVerifyDir: '', callAfterVerifyAt: '', lastEditDir: '', editPaths: [], editPathsCut: -1 },
+      sessionStartAt: '', lastEntryAt: '', lastVerifyStartAt: '', lastVerifyAt: '', lastVerifyDir: '', callAfterVerifyAt: '', lastEditDir: '', editPaths: [], editPathsCut: -1,
+      // The stop gate's wait rule (2026-12-09, sanad-last-5 item 1): this session's background jobs still running or
+      // ended with their result unread: { id, desc, command, file, release, ended }. See noteJobCall.
+      // ranInstall: this session ran workflow-install.sh for a release (a change to Sanad itself).
+      openJobs: [], ranInstall: false },
     seq: 0,
     pending: new Map(), // tool_use_id -> { editSeq, editPath, verifySeq }
     background: new Map(), // task id -> originating command (not its polling command)
@@ -2389,10 +2393,15 @@ function newScanState() {
     sameAs: [],                // the note checker's SAME lines: { n, k, launch } (see readSameLines)
     closedBy: [],              // notes closed by a dialog answer: { n, id } (see applyOutcome)
     cwd: '',                   // the session's folder, from its newest entry (the owner's switch is read there)
+    // This session's background jobs (2026-12-09, sanad-last-5 item 1; see noteJobCall).
+    jobCalls: new Map(),       // tool_use id of a shell command launched in the background -> { command, desc, seq, at }
+    jobs: new Map(),           // task id (or 'install:<release>') -> { id, command, desc, file, targets, release, seq, at, endSeq }
+    jobReads: new Map(),       // tool_use id of a foreground call that names a job -> [task ids]
+    installs: [],              // the releases this session ran workflow-install.sh for (their background check is its job)
   };
 }
-const STATE_MAPS = ['pending', 'background', 'verificationStates', 'providerStates', 'reviewerCalls', 'reviewerAgents', 'reviewerAt', 'helperCalls', 'helpersRunning', 'stopCalls', 'helperPending', 'expertCalls', 'expertAgents', 'askCalls', 'seatCalls', 'reportPaths'];
-const STATE_LISTS = ['reviews', 'retirements', 'probes', 'passes', 'remoteCheckouts', 'syncMoves', 'helperEdits', 'noteSeqs', 'editSeqs', 'scriptWrites', 'changeSeqs', 'refutable', 'verdictLaunch', 'noteSeats', 'noteClasses', 'restates', 'reportKeys', 'userWords', 'decisions', 'sameAs', 'closedBy'];
+const STATE_MAPS = ['pending', 'background', 'verificationStates', 'providerStates', 'reviewerCalls', 'reviewerAgents', 'reviewerAt', 'helperCalls', 'helpersRunning', 'stopCalls', 'helperPending', 'expertCalls', 'expertAgents', 'askCalls', 'seatCalls', 'reportPaths', 'jobCalls', 'jobs', 'jobReads'];
+const STATE_LISTS = ['reviews', 'retirements', 'probes', 'passes', 'remoteCheckouts', 'syncMoves', 'helperEdits', 'noteSeqs', 'editSeqs', 'scriptWrites', 'changeSeqs', 'refutable', 'verdictLaunch', 'noteSeats', 'noteClasses', 'restates', 'reportKeys', 'userWords', 'decisions', 'sameAs', 'closedBy', 'installs'];
 function saveState(st) {
   const o = { ...st, finishedUncollected: [...st.finishedUncollected] };
   for (const k of STATE_MAPS) o[k] = [...st[k]];
@@ -2558,7 +2567,10 @@ function feedLine(st, l) {
   // A result no recorded call waits for changes nothing (most of a long session: Read, Grep and the
   // like), so it is not parsed (2026-11-12: the first read of a 449 MB session). One with a reviewer
   // report's RECOMMEND line still counts: its notes need an outcome.
-  if (l.includes('"type":"tool_result"') && !answersAny(l, [st.pending, st.helperCalls, st.reviewerCalls, st.stopCalls, st.expertCalls, st.askCalls]) && !l.includes('RECOMMEND: ')) return;
+  // 2026-12-09 (sanad-last-5 item 1): a result a job launch or a job read waits for counts, and one that starts or answers
+  // an install's background check (see noteJobCall).
+  if (l.includes('"type":"tool_result"') && !answersAny(l, [st.pending, st.helperCalls, st.reviewerCalls, st.stopCalls, st.expertCalls, st.askCalls, st.jobCalls, st.jobReads]) && !l.includes('RECOMMEND: ') &&
+      !l.includes('BACKGROUND CHECK: started for ') && !(st.jobs.size && JOB_ANSWER_LINE.test(l))) return;
   let entry = null;
   try { entry = JSON.parse(l); } catch (e) { return; }
   if (!entry || /^api-request/.test(String(entry.type || ''))) return;
@@ -2597,6 +2609,9 @@ function feedLine(st, l) {
       // attachment instead of a TaskOutput result. The command's saved output
       // file is its collected result; a completion without an exit code stays pending.
       st.seq++;
+      // A job of this session ended: its result is still unread until a later call reads it (see noteJobCall).
+      const job = st.jobs.get(note.id);
+      if (job && job.endSeq === -1 && !/^(?:running|pending|in_progress)$/i.test(String(note.status || ''))) job.endSeq = st.seq;
       if (st.background.has(note.id) && (note.status !== 'completed' || note.exitCode !== undefined)) {
         let output = '';
         try { output = note.file ? fs.readFileSync(note.file, 'utf8') : ''; } catch (e) { output = ''; }
@@ -2716,9 +2731,12 @@ function feedLine(st, l) {
         Object.assign(rec, st.background.get(blk.input.task_id), { editSeq: -1, taskId: blk.input.task_id });
       }
       if (blk.name === 'Agent') st.helperCalls.set(blk.id, seq);
+      noteJobCall(st, blk, seq, entry);
       if (rec.editSeq !== -1 || rec.contentChangeSeq !== -1 || rec.verifySeq !== -1 || rec.providerSeq !== -1 || rec.rangeDiffSeq !== -1) st.pending.set(blk.id, rec);
       continue;
     }
+
+    if (blk.type === 'tool_result') settleJobCall(st, blk, entry);
 
     if (blk.type === 'tool_result' && blk.tool_use_id && st.helperCalls.has(blk.tool_use_id)) {
       const launch = st.helperCalls.get(blk.tool_use_id);
@@ -2803,6 +2821,122 @@ function cancel(st, id) {
   if (rec.verifySeq !== -1 && state && state.outcome === 'pending' && state.seq === rec.verifySeq) st.verificationStates.set(rec.verifyKey, { ...state, outcome: 'cancelled' });
   const provider = st.providerStates.get(rec.verifyKey);
   if (rec.providerSeq !== -1 && provider && provider.outcome === 'pending' && provider.seq === rec.providerSeq) st.providerStates.set(rec.verifyKey, { ...provider, outcome: 'cancelled' });
+}
+
+// This session's background jobs (2026-12-09, owner, sanad-last-5 item 1). A builder ended its turn with "Waiting for the
+// walks before reinstalling" and "The background check is running; I'll report its result", and stayed stopped until the
+// owner typed. The stop gate refuses such a stop inside a Sanad task (stop-gate.js, SG-WAIT); this keeps what it needs:
+//  - a shell command launched in the background, once its launch result names its task id (and its output file);
+//  - the background check an install starts (`BACKGROUND CHECK: started for <release>` in any result): 'install:<release>'.
+// A job is open while it runs, and after its finish notice until a later foreground call reads it: a call that names its
+// id, its output file or a file its command wrote to. A foreground call that shows the end itself closes a running job
+// too: the host's `[exited with code N]` line or wait-job.mjs's `JOB ENDED` line from its output file, or a stop. An
+// install's answer line (`KEPT <release>:`, `UNDONE <release>:`, `UNDO NOT COMPLETE <release>:`, `CHECK ERROR <release>:`)
+// in any result closes every job of that release. A job is never closed by a guess: no notice and no answer keep it open.
+// Review 2026-12-09 (Codex, note 11): the cap is far above the jobs a task runs at once, and a closed job leaves the map,
+// so the cap never drops a job still open in practice.
+const JOBS_KEPT = 200;
+// A release name is one folder name, as the installer takes it: no / and no \ (review note 6: `rel+1` was cut to `rel`).
+const RELEASE_NAME = '[^\\s/\\\\:"\']+';
+const STARTED_RE = new RegExp('^BACKGROUND CHECK: started for (' + RELEASE_NAME + ')', 'gm');
+const ANSWER_RE = new RegExp('^(?:KEPT|UNDONE|UNDO NOT COMPLETE|CHECK ERROR) (' + RELEASE_NAME + '):', 'gm');
+// A command that serves or follows and never ends by itself (execution.md: a development service runs in the background
+// with its PID kept): a dev server, a watcher, a port link, a log follower. It is no job to wait for.
+const SERVICE_RE = /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:dev|start|serve|preview|watch)\b|\bvite(?:\.js)?["']?(?!\s+build)(?:\s|$)|\bdotnet\s+(?:watch|run)\b|\b(?:ng|next|nuxt|astro)\s+(?:serve|dev|start)\b|\bhttp-server\b|\bhttp\.server\b|\btail\s+-[a-zA-Z]*[fF]|\bdocker\s+compose\s+(?:logs\s+-f|up(?![^;&|]*\s-d\b))|\bssh\b[^;&|]*\s-[a-zA-Z]*[NL]\b|\bremote-web\.sh["']?\s+start\b/;
+const JOB_ANSWER_LINE =new RegExp('(?:\\\\n|")(?:KEPT|UNDONE|UNDO NOT COMPLETE|CHECK ERROR) ' + RELEASE_NAME + ':');   // in a raw line
+const JOB_END_RE = /\[exited with code -?\d+\]|^JOB ENDED\b|\bsuccessfully\s+(?:stopped|killed|terminated|cancell?ed)\b/im;
+const jobKey = (s) => String(s || '').replace(/\\\\?/g, '/').toLowerCase();
+// The words of a shell command, quotes taken off (review note 5: `"C:/Work Dir/cand"` is one word); an operator ends a word.
+function shellWords(command) {
+  const words = [];
+  for (const m of String(command || '').matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'|([;&|<>]+)|([^\s"';&|<>]+)/g)) {
+    if (m[3] !== undefined) words.push({ op: m[3] });
+    else words.push({ w: m[1] !== undefined ? m[1] : m[2] !== undefined ? m[2] : m[4] });
+  }
+  return words;
+}
+// The release an install command names: `workflow-install.sh wait|check|review <release>`, or the third word of an install.
+// mode: 'install' (the install itself), 'other' (wait, check or review), '' when no workflow-install.sh runs.
+function installCall(command) {
+  const words = shellWords(command);
+  const at = words.findIndex((x) => x.w !== undefined && /(?:^|[\\/])workflow-install\.sh$/.test(x.w));
+  if (at === -1) return { mode: '', release: '' };
+  const args = [];
+  for (let i = at + 1; i < words.length && words[i].op === undefined; i++) args.push(words[i].w);
+  if (/^(?:wait|check|review)$/.test(args[0] || '')) return { mode: 'other', release: args[1] && !/[\\/]/.test(args[1]) ? args[1] : '' };
+  return { mode: 'install', release: args[2] && !/[\\/]/.test(args[2]) ? args[2] : '' };
+}
+const installRelease = (command) => installCall(command).release;
+// Reading a file a job writes its output to reads the job's result. A variable the command sets itself (`H=C:/notes; … > $H/install.log`) is filled in.
+function withOwnVariables(command) {
+  const c = String(command || ''), vars = new Map();
+  for (const m of c.matchAll(/(?:^|[\s;&])([A-Za-z_]\w*)=("[^"]*"|'[^']*'|[^\s;&|]+)/g)) vars.set(m[1], m[2].replace(/^["']|["']$/g, ''));
+  return vars.size ? c.replace(/\$\{?([A-Za-z_]\w*)\}?/g, (all, name) => (vars.has(name) ? vars.get(name) : all)) : c;
+}
+// The files a command writes its output to: `> file`, `>> file`, `| tee file`, and `-o file` / `--output file`.
+function jobTargets(command) {
+  const out = [], c = withOwnVariables(command);
+  for (const m of c.matchAll(/(?:\d?>>?|\btee(?:\s+-a)?|\s-o|\s--output(?:-file)?=?)\s*("[^"]+"|'[^']+'|[^\s;&|<>()]+)/g)) {
+    const t = m[1].replace(/^["']|["']$/g, '');
+    if (t && !/^&|^\/dev\/null$|^nul$/i.test(t) && /[./\\]/.test(t)) out.push(t);
+  }
+  return out;
+}
+function addJob(st, job) {
+  st.jobs.delete(job.id);
+  st.jobs.set(job.id, job);
+  while (st.jobs.size > JOBS_KEPT) st.jobs.delete(st.jobs.keys().next().value);
+}
+// A tool call: a background launch is kept until its result names the task; a foreground call that names an open job is
+// kept until its result says whether it read it.
+function noteJobCall(st, blk, seq, entry) {
+  // An install this session runs itself: only its background check becomes a job (an old install log read later, in a
+  // session that never ran that install, starts none; 2026-12-09 replay of a review session).
+  const command = SHELL_TOOLS.has(blk.name) ? String(blk.input.command || '') : '';
+  const call = command ? installCall(command) : { mode: '' };
+  const installed = call.mode === 'install' ? call.release : '';
+  if (installed && !st.installs.includes(installed)) { st.installs.push(installed); if (st.installs.length > JOBS_KEPT) st.installs.shift(); }
+  if (SHELL_TOOLS.has(blk.name) && blk.input.run_in_background === true) {
+    if (SERVICE_RE.test(command)) return;   // a server, a link or a log follower is meant to keep running: no job
+    st.jobCalls.set(blk.id, { command: String(blk.input.command || ''), desc: String(blk.input.description || ''), seq, at: String(entry.timestamp || '') });
+    return;
+  }
+  if (!st.jobs.size || blk.input.run_in_background === true) return;
+  let text = '';
+  try { text = jobKey(JSON.stringify(blk.input)); } catch (e) { return; }
+  // A shell call that names a file through a variable it sets itself (`H=C:/notes; cat $H/review.md`) names that file.
+  if (SHELL_TOOLS.has(blk.name)) text += '\n' + jobKey(withOwnVariables(String(blk.input.command || '')));
+  const waits = call.mode === 'other' ? call.release : '';
+  const named = [...st.jobs.values()].filter((j) => [j.id.startsWith('install:') ? '' : j.id, j.file, ...(j.targets || [])].some((k) => k && text.includes(jobKey(k))) ||
+    (j.release && waits === j.release)).map((j) => j.id);
+  if (named.length) st.jobReads.set(blk.id, named);
+}
+function settleJobCall(st, blk, entry) {
+  const id = blk.tool_use_id;
+  const text = resultText(blk, entry);
+  const rejected = userRejected(blk, entry);
+  if (id && st.jobCalls.has(id)) {
+    const launch = st.jobCalls.get(id);
+    st.jobCalls.delete(id);
+    const t = entry.toolUseResult || {};
+    const task = String(t.backgroundTaskId || t.background_task_id || (/running in (?:the )?background with ID:\s*([A-Za-z0-9_-]+)/i.exec(text) || [])[1] || '');
+    if (task && !rejected) {
+      const file = String((/Output is being written to:\s*(.+?\.output)\b/i.exec(text) || [])[1] || '').trim();
+      addJob(st, { id: task, command: launch.command, desc: launch.desc, file, targets: jobTargets(launch.command), release: installRelease(launch.command), seq: launch.seq, at: launch.at, endSeq: -1 });
+    }
+  } else if (id && st.jobReads.has(id)) {
+    const ids = st.jobReads.get(id);
+    st.jobReads.delete(id);
+    // Review notes 7 and 8: a TaskOutput result that says the task ended ends it too; a read that failed (the waiter could
+    // not open the file, an error result) reads nothing, so the job stays open.
+    const t = entry.toolUseResult || {};
+    const ended = JOB_END_RE.test(text) || /^(?:completed|failed|killed|cancelled|canceled|stopped)$/i.test(String((t.task && t.task.status) || t.status || ''));
+    const failed = blk.is_error === true || /^JOB UNKNOWN\b/m.test(text);
+    if (!rejected && !failed) for (const j of ids) { const job = st.jobs.get(j); if (job && (job.endSeq !== -1 || (!j.startsWith('install:') && ended))) st.jobs.delete(j); }
+  }
+  if (rejected || !text) return;
+  for (const m of text.matchAll(STARTED_RE)) if (st.installs.includes(m[1])) addJob(st, { id: 'install:' + m[1], command: '', desc: 'the background check of ' + m[1], file: '', targets: [], release: m[1], seq: st.seq, at: String(entry.timestamp || ''), endSeq: -1 });
+  for (const m of text.matchAll(ANSWER_RE)) for (const job of [...st.jobs.values()]) if (job.release === m[1]) st.jobs.delete(job.id);
 }
 
 function creditEdit(st, rec) {
@@ -3514,6 +3648,12 @@ function finishScan(st) {
   const stuck = (rec) => { if (rec.verifySeq > res.lastStuckVerifyStop) { res.lastStuckVerifyStop = rec.verifySeq; res.lastStuckVerifyStopCommand = rec.command || ''; } };
   for (const [id, rec] of background) { holdStop(rec); if (finishedUncollected.has(id)) stuck(rec); }
   for (const rec of pending.values()) if (rec.background) { holdStop(rec); stuck(rec); }
+  // This session's background jobs still running or ended unread, oldest first (see noteJobCall).
+  // waitsCheck: the job is an install's background check, or a wait or check for one (its foreground wait is `wait`).
+  res.openJobs = [...st.jobs.values()].map((j) => ({ id: j.id, desc: j.desc, command: String(j.command || '').slice(0, 400), file: j.file, release: j.release, ended: j.endSeq !== -1,
+    waitsCheck: !!j.release && (j.id.startsWith('install:') || installCall(j.command).mode === 'other') }));
+  // This session ran an install of Sanad itself: it changes Sanad (the stop gate's wait rule applies; review note 3).
+  res.ranInstall = st.installs.length > 0;
   // Reviewer notes with no outcome yet: the stop gate and the push guard refuse while any is open (2026-11-12).
   // The report seqs and the user's kept words let the stop gate apply the final text's outcome lines too.
   res.openReviewNotes = res.reviewNotes.filter((n) => !n.outcome);

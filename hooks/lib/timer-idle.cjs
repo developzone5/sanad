@@ -87,6 +87,21 @@ function resume(input, now = new Date()) {
   return true;
 }
 
+/** A Sanad task is open in this session: a real session with an active timer that Sanad routed, not ended. */
+// 2026-12-09 (owner, sanad-last-5 item 1): the stop gate's wait rule applies only then (or while changing Sanad itself:
+// the stop gate also counts a session that ran workflow-install.sh), never in a session that is no Sanad task (an Orca
+// bot chat, a Slack reply). Review note 4: a timer the hooks started by themselves at a code edit (`start (auto…`) is no
+// Sanad task: a bot that writes a file in a work tree gets one. Only `sanad-timer.mjs request`, Sanad's Step 0, writes
+// `start: the user's request`. Any error: no task.
+function taskOpen(input, now = new Date()) {
+  try {
+    const t = realSession(input) && activeTimer(input, now);
+    if (!t) return false;
+    const first = fs.readFileSync(t.file, 'utf8').split(/\r?\n/)[0] || '';
+    return /^start: the user's request\b/.test(first.split('\t').slice(2).join(' '));
+  } catch (e) { return false; }
+}
+
 // The stage a timer is in: its last step, without the "resumed: " of a step that went on.
 const stageName = (text) => String(text || '').replace(/^resumed: /, '');
 function lastStage(file) {
@@ -426,4 +441,4 @@ function sideReviews(input, scan, now = new Date()) {
   return added;
 }
 
-module.exports = { idle, resume, autoStart, autoEnd, autoStage, sideReviews, userEntries, pointerName, IDLE, STALE_HOURS };
+module.exports = { idle, resume, autoStart, autoEnd, autoStage, sideReviews, userEntries, pointerName, taskOpen, IDLE, STALE_HOURS };
