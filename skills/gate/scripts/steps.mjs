@@ -359,7 +359,12 @@ export const STEPS = [
       // (check-test-asserts.mjs rangeAsserts, new-lines.mjs nothingChecks) before any test is written.
       { text: `side by side: a ${worker(c)} writes the tests` + ' from the ticket lines and the check lines (with the planned breaks in words), never from the fix\'s code, while you write the fix; its brief says each test quotes its ticket line word for word in a comment above it, with the [Cn] tag in its title, and is a plain it(…) that loops over its rows, never an it.each table (the proof cannot count one). Its brief also gives the assert shapes the proof accepts, before any test is written: (1) assert the exact text or value: toBe or toEqual, and for a screen\'s text expect(el.textContent).toBe(\'<the full text>\') (toHaveTextContent(\'Save\') also matches \'Save draft\'); (2) no "nothing happens" assert (not called, null, empty, zero, never: toBeNull, not.toBeInTheDocument, not.toHaveBeenCalled, toHaveLength(0)), not even beside other asserts: the proof wants a break run for each one. Assert the exact full text that IS shown instead; extra text then fails it; (3) no range assert (toBeLessThan, toBeGreaterThan, Assert.InRange): assert the exact value; (4) test a new helper file through a real screen or public entry point that uses it, never the helper alone: a test of the helper alone proves no screen; ' +
         // 2026-12-08 (owner, last fix part 2, C10; test 11 problem 5): the switch test passed here and timed out on the slower test machine.
-        '(5) a test never depends on a short wait for a first lazy import (a lazy-loaded module, language bundle or chunk): load it before the test acts (await the import in beforeAll), then assert; read and own its diff before the commit', plain: true }] },
+        '(5) a test never depends on a short wait for a first lazy import (a lazy-loaded module, language bundle or chunk): load it before the test acts (await the import in beforeAll), then assert; read and own its diff before the commit; ' +
+        // 2026-12-09 (owner, sanad-last-4 item 4; test 12 problem 7): the workers wrote English-only tests and a switch test
+        // that pass on the old code, and the strict proof needs every new test red there; they were merged by hand.
+        // Which wins: this line wins over "a test for every ticket line and every place" in how a test is shaped; it asks
+        // no fewer tests, it only puts a check of unchanged behavior inside a test that fails on the old code.
+        '(6) every new test must fail on the old code (the proof runs each one there and refuses a test that passes): a check that behavior which does not change still works (the English words, a screen that stays as it was) is never a test of its own; it goes inside a test that fails on the old code, as one more assert after the assert that fails there', plain: true }] },
   { id: 'new-tests-once', loop: 'Step 3, item 2', lanes: CODE, beside: 'commit',
     done: (f) => f.git.ahead > 0 && f.git.clean,
     lines: (c) => [
@@ -648,7 +653,11 @@ export function roundPlan(c, f) {
   const text = f.lane === 'text';
   if (!text && !lightLane(f) && !(c.sides && c.sides.length)) return { lines, pause: '', waits: ['name the proof\'s test command first (sanad.mjs start --side): no check can run without it'] };
   if (f.checks.beforeProof !== true && !(proofDone(f) && f.pinAtHead)) {
-    if (!text && !lightLane(f) && f.has.places) add('places', refreshLine(c));
+    // 2026-12-09 (owner, sanad-last-4 item 6; test 12 problem 2): the refresh also checks, so a place a commit opened and
+    // nothing closed stops the round here, listed in seconds, before the pre-review run starts (it failed twice on them,
+    // after about 100 s each). Which wins: this stop comes before pre-review's own places check; that check still runs
+    // in pre-review, unchanged.
+    if (!text && !lightLane(f) && f.has.places) add('places', `${refreshLine(c)} --check ${note(c, 'places.md')}${f.has.check ? ` --check-lines ${note(c, 'check.md')}` : ''}`);
     add('checks before the proof', preReview(c, ' --before-proof'));
     return { lines, pause: '', waits };
   }
@@ -736,6 +745,6 @@ export function render(steps, c, f) {
   if (c && c.notes && steps.some((s) => s.id === 'ready') && !round.lines.length) {
     out.push(`END: one command writes the PR text, checks it and runs the gate with ready, in order: ${tool(c, 'sanad.mjs')} end --repo ${p(c.repo)} --notes ${p(c.notes)}; when it stops at the PR text check, fill the lines it names with your words and run it again`);
   }
-  if (round.lines.length) out.push(`ROUND: ${round.lines.length} routine command(s) are due; never type them one by one and never hand them to a worker: start ${tool(c, 'sanad.mjs')} round --repo ${p(c.repo)} --notes ${p(c.notes)} ${c.engine === 'codex' ? 'once' : 'once, as a background shell job (run_in_background)'}; it runs them in order, stops at the first failure, and pauses once for the reviews`);
+  if (round.lines.length) out.push(`ROUND: ${round.lines.length} routine command(s) are due; never type them one by one and never hand them to a worker: start ${tool(c, 'sanad.mjs')} round --repo ${p(c.repo)} --notes ${p(c.notes)} ${c.engine === 'codex' ? 'once' : 'once, as a background shell job (run_in_background)'}; it runs them in order, stops at the first failure, and pauses once for the reviews. Start it exactly as written here, with nothing before or after it (no cd, no "> file", no filter: the push guard reads its receipts only in its own output, and the round refuses any other form)`);
   return out;
 }

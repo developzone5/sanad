@@ -2136,7 +2136,7 @@ function applyOutcomes(notes, seqs, words, plain, ctx) {
 function openNotesAfter(r, text) {
   const notes = (r && Array.isArray(r.reviewNotes) ? r.reviewNotes : []).map((n) => ({ ...n }));
   applyOutcomes(notes, (r && r.reviewNoteSeqs) || [], (r && r.reviewUserWords) || [], String(text || '').replace(FENCED, ''),
-    { seq: Infinity, edits: (r && r.reviewEditSeqs) || [], changes: (r && r.reviewChangeSeqs) || [], passes: (r && r.reviewPassSeqs) || [], refutable: (r && r.reviewRefutable) || [],
+    { seq: Infinity, edits: (r && r.reviewEditSeqs) || [], scripts: (r && r.reviewScriptWrites) || [], changes: (r && r.reviewChangeSeqs) || [], passes: (r && r.reviewPassSeqs) || [], refutable: (r && r.reviewRefutable) || [],
       same: (r && r.reviewSame) || [], decisions: (r && r.reviewDecisions) || [], closedBy: [...((r && r.reviewClosedBy) || [])], carry: () => carrySwitch(r && r.reviewCwd) });
   return notes.filter((n) => !n.outcome);
 }
@@ -2207,6 +2207,35 @@ function linesAloneOnly(r, text) {
   return kinds;
 }
 const FIXED_NEEDS_CHANGE ='a fixed line needs a code change and a passing test after the note; a note that needs no change, or a text-only fix (a doc, a locale or a config file), is refuted by the note check or closed by the words the user typed';
+// Whether a script write { dir, from, to, names } changed a code file: a file of the repository that holds `dir` (tracked,
+// or new and not ignored) that is a code path, whose file name the script's own text holds (names), and whose time on
+// disk lies between the script's launch and its result (2 s either way). The answer is kept on the write once known; no
+// folder, no times, a git error or the 5 s budget spent: false (the
+// note stays open, as before: never a pass by error).
+const SCRIPT_SLACK_MS = 2000, SCRIPT_BUDGET_MS = 5000;
+function scriptChangedCode(w) {
+  if (typeof w.changed === 'boolean') return w.changed;
+  const from = Date.parse(w.from || ''), to = Date.parse(w.to || '');
+  const dir = String(w.dir || '');
+  if (!Number.isFinite(from) || !Number.isFinite(to) || !dir || !/^(?:[A-Za-z]:[\\/]|\/)/.test(dir)) return false;
+  const until = Date.now() + SCRIPT_BUDGET_MS;
+  const git = (args, cwd) => { try { return require('child_process').execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: Math.max(500, until - Date.now()), windowsHide: true, maxBuffer: 64 * 1024 * 1024 }); } catch (e) { return null; } };
+  const folder = process.platform === 'win32' ? dir.replace(/^\/([A-Za-z])(?=\/|$)/, '$1:') : dir;
+  const top = (git(['rev-parse', '--show-toplevel'], folder) || '').trim();
+  if (!top) return false;
+  const listed = git(['--no-optional-locks', 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], top);
+  if (listed === null) return false;
+  const named = new Set(Array.isArray(w.names) ? w.names : []);
+  for (const name of new Set(listed.split('\0'))) {
+    if (Date.now() > until) return false;
+    if (!name || !isCodePath('repo/' + name) || !named.has(path.posix.basename(name).toLowerCase())) continue;
+    let ms;
+    try { ms = fs.statSync(path.join(top, name)).mtimeMs; } catch (e) { continue; }
+    if (ms >= from - SCRIPT_SLACK_MS && ms <= to + SCRIPT_SLACK_MS) { w.changed = true; return true; }
+  }
+  w.changed = false;
+  return false;
+}
 const REFUTE_NEEDS_CHECK = 'only a note the note check refuted can be closed as refuted (a Question: never)';
 const REFUTE_QUESTION = 'a Question is closed only by the words the user typed: the note check gives its view to the user, it never closes a Question (nor a note that asks the user to decide)';
 const REFUTE_STALE = 'the code or a test changed after the note check started: run the note check again, and refute only on its newest answer';
@@ -2222,7 +2251,17 @@ function applyOutcome(notes, seqs, words, n, kind, rest, ctx) {
     // code or test edit, and a passing check launched after that edit.
     const after = seqs[n - 1];
     const edit = c.edits.find((e) => e > after && e < c.seq);
-    if (edit === undefined || !c.passes.some((p) => p > edit && p < c.seq)) { note.problem = FIXED_NEEDS_CHANGE; return; }
+    // 2026-12-09 (owner, sanad-last-4 item 3; test 12 problem 3): two fixes written by a Python script fed a heredoc were
+    // refused twice, because such a write names no file and so is no author edit. Now git is asked: a script write after
+    // the note, with a passing check after it, counts as the fix edit when a code file of its folder's repository changed
+    // on disk while that script ran (scriptChangedCode). Which wins: this rule wins over "a write with no file name is no
+    // author edit" for a fixed line only; a formatter run, a git move and a script that changed no code file still count
+    // as nothing, and a text-only fix still needs the note check or the user's words.
+    const runs = (c.scripts || []).filter((w) => w && w.seq > after && w.seq < c.seq && c.passes.some((p) => p > w.seq && p < c.seq));
+    if ((edit === undefined || !c.passes.some((p) => p > edit && p < c.seq)) && !runs.some((w) => scriptChangedCode(w))) {
+      note.problem = FIXED_NEEDS_CHANGE + (runs.length ? `; git shows no code file changed while the ${runs.length} script run(s) after the note ran` : '');
+      return;
+    }
     note.outcome = 'fixed'; delete note.problem;
     return;
   }
@@ -2336,6 +2375,7 @@ function newScanState() {
     helperEdits: [],           // helper agents' edits not yet placed in time: { t, file, pos, edit }
     helperPending: new Map(),  // '<helper file>\n<tool_use id>' -> a helper's edit awaiting its result
     editSeqs: [],              // seq of every code or test edit (audit 3: a fixed line needs one after its note)
+    scriptWrites: [],          // interpreters fed a heredoc that write: { seq, dir, from, to, changed? } (scriptChangedCode)
     changeSeqs: [],            // every content change: { seq, path } (path '' = unknown; see creditContent; 2026-11-18)
     refutable: [],             // notes a note checker refuted: { n, evidence, launch, reading }
     verdictLaunch: [],         // the newest checker launch that gave a verdict for a note: { n, launch } (see giveVerdict)
@@ -2352,7 +2392,7 @@ function newScanState() {
   };
 }
 const STATE_MAPS = ['pending', 'background', 'verificationStates', 'providerStates', 'reviewerCalls', 'reviewerAgents', 'reviewerAt', 'helperCalls', 'helpersRunning', 'stopCalls', 'helperPending', 'expertCalls', 'expertAgents', 'askCalls', 'seatCalls', 'reportPaths'];
-const STATE_LISTS = ['reviews', 'retirements', 'probes', 'passes', 'remoteCheckouts', 'syncMoves', 'helperEdits', 'noteSeqs', 'editSeqs', 'changeSeqs', 'refutable', 'verdictLaunch', 'noteSeats', 'noteClasses', 'restates', 'reportKeys', 'userWords', 'decisions', 'sameAs', 'closedBy'];
+const STATE_LISTS = ['reviews', 'retirements', 'probes', 'passes', 'remoteCheckouts', 'syncMoves', 'helperEdits', 'noteSeqs', 'editSeqs', 'scriptWrites', 'changeSeqs', 'refutable', 'verdictLaunch', 'noteSeats', 'noteClasses', 'restates', 'reportKeys', 'userWords', 'decisions', 'sameAs', 'closedBy'];
 function saveState(st) {
   const o = { ...st, finishedUncollected: [...st.finishedUncollected] };
   for (const k of STATE_MAPS) o[k] = [...st[k]];
@@ -2425,6 +2465,11 @@ function fillToolRecord(rec, blk, entry, seq, editsOnly = false) {
       rec.rangeDiffReadable = rangeDiffCommandReadable(String(segs[i]));
     }
     const paths = [...segmentEditPaths(expanded[i], cdDir, i + 1 < expanded.length && readsStdin(expanded[i + 1]), i > 0 && (segmentIsVerify(segs[i - 1]) || isEvidenceCommand(segs[i - 1])), i > 0 && isReporter(segs[i - 1])), ...(i === heredocAt ? ['<generated>'] : [])].filter((p) => !(stashBundle && p === '<git>' && /\bstash\b/i.test(segs[i])));
+    // 2026-12-09 (owner, sanad-last-4 item 3): an interpreter fed a heredoc that writes is kept with its folder, so a fixed
+    // line can ask git (scriptChangedCode) whether it changed a code file; by itself it is still no author edit.
+    // Review by Codex (2026-12-09, note 4): with the file names the script holds (at most 200), so a code file that
+    // something else changed meanwhile (a watcher, a code generator) never counts for it.
+    if (i === heredocAt && !editsOnly) rec.scriptWrite = { seq: frac, dir: syncDir || joinFolder(cdDir, '', gitBash), names: [...new Set((String(blk.input.command || '').match(/[\w.@+-]+\.[A-Za-z][\w]{0,9}\b/g) || []).map((x) => x.toLowerCase()))].slice(0, 200) };
     // 2026-11-18 (audit 3 repair; scoped staleness): each change keeps its path; a git move has none ('').
     const noMove = gitMovesNoContent(expanded[i]);   // 2026-11-18 (repair 6): a git form that moves no file content
     for (const p of paths) if (p !== '<generated>' && !(noMove && GIT_CHANGE.test(p))) noteContentChange(rec, frac, GIT_CHANGE.test(p) ? '' : p);
@@ -2617,7 +2662,7 @@ function feedLine(st, l) {
       }
       // Reviewer notes (2026-11-12): what this turn claims, and each note's outcome line.
       if (claimsReview(blk.text)) res.turnClaim = true;
-      if (applyOutcomes(res.reviewNotes, st.noteSeqs, st.userWords, plain, { seq, edits: st.editSeqs, changes: st.changeSeqs, passes: st.passes.map((p) => p.seq), refutable: st.refutable, same: st.sameAs, decisions: st.decisions, closedBy: st.closedBy, carry: () => carrySwitch(st.cwd) })) pruneUserWords(st);
+      if (applyOutcomes(res.reviewNotes, st.noteSeqs, st.userWords, plain, { seq, edits: st.editSeqs, scripts: st.scriptWrites, changes: st.changeSeqs, passes: st.passes.map((p) => p.seq), refutable: st.refutable, same: st.sameAs, decisions: st.decisions, closedBy: st.closedBy, carry: () => carrySwitch(st.cwd) })) pruneUserWords(st);
       continue;
     }
 
@@ -2995,6 +3040,9 @@ function settle(st, rec, blk, entry) {
   // An Edit/Write that errored changed nothing; a shell segment that
   // wrote a file usually did, even if a later segment failed.
   if (rec.editSeq !== -1 && !(isErr && rec.verifySeq === -1)) creditEdit(st, rec);
+  // 2026-12-09 (owner, sanad-last-4 item 3): a script write, once its result is in (a background one at its finish notice),
+  // with its launch and result times for scriptChangedCode.
+  if (rec.scriptWrite && !(outcome === 'pending' && taskId) && !userRejected(blk, entry)) st.scriptWrites.push({ ...rec.scriptWrite, from: String(rec.at || ''), to: doneAt });
   if ((rec.contentChangeSeq ?? -1) !== -1 && !(isErr && rec.verifySeq === -1)) {
     // Each change with its own seq and path (2026-11-18, scoped staleness); a record without the list is one unknown path.
     // 2026-12-07 (task 1): an Edit or Write of one file keeps the lines it changed (patchRuns), so a refutation that cites
@@ -3471,6 +3519,7 @@ function finishScan(st) {
   res.openReviewNotes = res.reviewNotes.filter((n) => !n.outcome);
   res.reviewNoteSeqs = st.noteSeqs;
   res.reviewEditSeqs = st.editSeqs;
+  res.reviewScriptWrites = st.scriptWrites;
   res.reviewChangeSeqs = st.changeSeqs;
   res.reviewPassSeqs = st.passes.map((p) => p.seq);
   res.reviewRefutable = st.refutable;

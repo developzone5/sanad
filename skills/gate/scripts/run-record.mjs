@@ -134,9 +134,52 @@ function repoFits(command, top) {
   return realLow(toDrive(v)) === realLow(top);
 }
 const FORGED = (c) => c.includes('SANAD-RECORD') || c.includes('CHECK_COMPLETED');
-const isRoundCall = (c) => /(?:^|[\s"'/\\])sanad\.mjs['"]?\s+round(?=\s|$|;|&|\|)/.test(c) && !FORGED(c);
+// Review by Codex (2026-12-09, note 2): a quoted "round", or one with its redirect right after it (round>out.txt), is a
+// round call too, so the round finds it and refuses it with the one form to use.
+const isRoundCall = (c) => /(?:^|[\s"'/\\])sanad\.mjs['"]?\s+(?:"round"|'round'|round)(?=\s|$|;|&|\||>|<)/.test(c) && !FORGED(c);
 const isWholePreReview = (c) => /(?:^|[\s"'/\\])pre-review\.mjs(?=["'\s]|$)/.test(c) && !FORGED(c) && /\s--notes[ =]/.test(c) && !/\s--(?:before-proof|part)\b/.test(c);
 const launchOf = (r, launches) => (Number.isFinite(Date.parse(r.launchAt)) ? Date.parse(r.launchAt) : launches instanceof Map ? launches.get(r.id) : undefined);
+
+// 2026-12-09 (owner, sanad-last-4 item 1; test 12 problem 5): the builder sent every round's output to a scratch file and
+// showed a grep of it. The push guard reads a receipt only in the call's own output, so the gate never counted the last
+// round's suite and pre-review, and both ran a second time. The round now finds its own call in the session log before it
+// runs anything (the host writes a call to the log before it runs it) and refuses any form the push guard does not credit,
+// at once, with the form to use. Which wins: this refusal wins over the round record of bench 10 problem 9 for a call the
+// session log shows; the record still counts a round no log of this PC shows (another PC, a Codex host) and a background
+// round whose output file the host removed (sessionRuns keeps it).
+const SHELL_CALLS = new Set(['Bash', 'PowerShell', 'shell', 'exec_command']);
+const OWN_CALL_MS = 15 * 60 * 1000;
+/** The newest unfinished `sanad.mjs round` call of `top` in the session log `file`, launched within the last 15 minutes:
+ *  { id, command, at } or null. Unfinished: no result yet, or a background launch with no finish notice yet. */
+export function ownRoundCall(file, top, { now = Date.now() } = {}) {
+  let text = '';
+  try { text = fs.readFileSync(file, 'utf8'); } catch { return null; }
+  const calls = new Map(), bg = new Map();
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    let entry;
+    try { entry = JSON.parse(line); } catch { continue; }
+    const content = entry && entry.message ? entry.message.content : null;
+    const textOf = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.map((b) => (b && typeof b.text === 'string' ? b.text : '')).join('\n') : '');
+    const notice = textOf(content) + (entry && entry.attachment && typeof entry.attachment.prompt === 'string' ? entry.attachment.prompt : '');
+    for (const m of notice.matchAll(/<task-id>([A-Za-z0-9_-]+)<\/task-id>/g)) { const id = bg.get(m[1]); if (id) calls.delete(id); }
+    if (!Array.isArray(content)) continue;
+    for (const blk of content) {
+      if (!blk || typeof blk !== 'object') continue;
+      if (blk.type === 'tool_use' && SHELL_CALLS.has(blk.name) && blk.input && typeof blk.input.command === 'string') {
+        const command = blk.input.command;
+        if (isRoundCall(command) && repoFits(command, top)) calls.set(blk.id, { id: blk.id, command, at: Date.parse(entry.timestamp) });
+      } else if (blk.type === 'tool_result' && calls.has(blk.tool_use_id)) {
+        const out = textOf(blk.content);
+        const task = (entry.toolUseResult && (entry.toolUseResult.backgroundTaskId || entry.toolUseResult.background_task_id)) || (/running in (?:the )?background with ID:\s*([A-Za-z0-9_-]+)/i.exec(out) || [])[1];
+        if (task && blk.is_error !== true) bg.set(String(task), blk.tool_use_id);
+        else calls.delete(blk.tool_use_id);
+      }
+    }
+  }
+  const open = [...calls.values()].filter((c) => Number.isFinite(c.at) && c.at <= now + SLACK_MS && now - c.at <= OWN_CALL_MS);
+  return open.sort((a, b) => a.at - b.at).pop() || null;
+}
 
 /** The round records the session shows a call for: [{ run, record }]. runs: the session's shell calls (trusted.mjs
  *  sessionRuns; a test may give launchAt on a run); launches: launchTimes of the log. Only records of `top` whose tree
