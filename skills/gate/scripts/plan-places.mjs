@@ -35,6 +35,8 @@ const here = path.dirname(fileURLToPath(import.meta.url)).replace(/\\/g, '/');
 // (KINDS: note, design, drop-line, one-job, outside, push-now, mine); `outside` is the kind for words on work beyond the plan.
 export const SCOPE_KIND = 'outside';
 const slash = (p) => String(p).replace(/\\/g, '/');
+// One shell word for Git Bash, as steps.mjs q (2026-12-09, owner: "every path in a printed command is quoted").
+const word = (p) => { const v = slash(p); return /^[A-Za-z0-9_\/.:=,@%+~-]+$/.test(v) ? v : `'${v.replace(/'/g, `'\\''`)}'`; };
 const CHECKS = /^(C\d+(?:\s*,\s*C\d+)*)(?![\w])/i;
 const AUTO = /^auto:/i;
 const KEEP = /^keep:\s*(.*)$/i;
@@ -162,7 +164,7 @@ export function planFacts(notes, { gate = here } = {}) {
   const decisions = saved ? decided(notes) : [];
   const asks = saved ? additions(saved, got.list, got.checks).filter((a) => !answered(decisions, a.p)).flatMap(({ p, why }) => [
     `ASK THE OWNER: P${p.n} ${p.name} was not in the plan you said go to (${spot(p)}; ${why})`,
-    `  then record the owner's words: node ${slash(gate)}/notes.mjs decide --kind ${SCOPE_KIND} --question "P${p.n} ${p.name} was not in the plan" --words "<owner words>" --notes ${slash(notes)}`,
+    `  then record the owner's words: node ${word(`${slash(gate)}/notes.mjs`)} decide --kind ${SCOPE_KIND} --question "P${p.n} ${p.name} was not in the plan" --words "<owner words>" --notes ${word(notes)}`,
   ]) : [];
   return { closed, block: closed ? planBlock(got.list, got.rows) : [], saved: Boolean(saved), asks };
 }

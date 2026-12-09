@@ -14,10 +14,20 @@
 // In the other tools "P1" means place 1 (places.mjs, siblings.mjs). Here a severity is only given as --severity and always
 // printed as "severity P1", never a bare P1, so the two cannot be mixed up.
 //
+// 2026-12-09 (owner; two reviews of safcsp/Schools PR #845 gave MERGE and DO NOT MERGE): a finding whose harm depends on a
+// fact the reviewer cannot check from the repo, CI or the PR (how production is deployed, whether a file is used outside
+// the repo) is not P0 or P1. It is its own value, `--severity release`: a question under "Before production release",
+// with the fact that would make it P1 (--fact) and the places searched for the answer (--searched; "I cannot know" with
+// no place named is refused). It never changes the verdict; the report prints the section and its count. A finding proven
+// inside the repo (a failing test, repro steps run, a separate checking session) keeps its severity, so a release
+// question that names such a proof is refused. Which rule wins: full-pr-review.md "Release questions".
+//
 // Usage:
 //   pr-findings.mjs add --file <findings.json> --severity P0|P1|P2 --where <file:line> --text "<the finding>"
 //                       --verified session|test|repro|code-only [--session <its own checking session>]
 //                       [--how "<the test file, or the repro steps run and their result>"]
+//   pr-findings.mjs add --file <findings.json> --severity release --where <file:line> --text "<the question>"
+//                       --fact "<the fact that would make it P1>" --searched "<the files and folders searched for it>"
 //   pr-findings.mjs skip --file <findings.json> --step "<the step that did not run>" --why "<why>"
 //   pr-findings.mjs report --file <findings.json>
 import fs from 'node:fs';
@@ -25,6 +35,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const SEVERITIES = ['P0', 'P1', 'P2'];
+// A question to answer before production: its own value, never P0, P1 or P2.
+export const RELEASE = 'release';
+// The places searched: at least one file or folder named: a folder with its slash (docs/, .github/workflows/), a file with
+// its extension (DEPLOY.md, docker-compose.yml) or a deploy file with none (Dockerfile). Review by Codex (2026-12-09):
+// "N/A" names nothing (a slash between single letters), and "e.g." is no file.
+const NAMES_A_PLACE = /(?:^|[\s,;:("'`])(?:[\w.-]*[A-Za-z0-9_-]{2,}[\\/]|[\w.-]*[A-Za-z0-9_-]\.[A-Za-z][A-Za-z0-9]{1,7}\b|(?:Dockerfile|Containerfile|Makefile|Procfile|Jenkinsfile)\b)/;
 export const VERIFIED = {
   session: 'separate session',
   test: 'failing test',
@@ -33,7 +49,7 @@ export const VERIFIED = {
 };
 // A finding of these severities needs a checking session of its own (D2).
 const OWN_SESSION = ['P0', 'P1'];
-export const USAGE = 'Usage: pr-findings.mjs add --file <findings.json> --severity P0|P1|P2 --where <file:line> --text "<the finding>" --verified session|test|repro|code-only [--session <its own checking session>] [--how "<test file or repro steps and result>"]\n       pr-findings.mjs skip --file <findings.json> --step "<the step that did not run>" --why "<why>"\n       pr-findings.mjs report --file <findings.json>';
+export const USAGE = 'Usage: pr-findings.mjs add --file <findings.json> --severity P0|P1|P2 --where <file:line> --text "<the finding>" --verified session|test|repro|code-only [--session <its own checking session>] [--how "<test file or repro steps and result>"]\n       pr-findings.mjs add --file <findings.json> --severity release --where <file:line> --text "<the question>" --fact "<the fact that would make it P1>" --searched "<the files and folders searched>"\n       pr-findings.mjs skip --file <findings.json> --step "<the step that did not run>" --why "<why>"\n       pr-findings.mjs report --file <findings.json>';
 
 function read(file) {
   if (!fs.existsSync(file)) return { findings: [], skipped: [] };
@@ -69,7 +85,8 @@ export function judge(findings) {
 
 /** The report lines: each finding with its value, then every step that did not run. */
 export function report(data) {
-  const judged = judge(data.findings);
+  const questions = data.findings.filter((f) => f.severity === RELEASE);
+  const judged = judge(data.findings.filter((f) => f.severity !== RELEASE));
   const lines = [`PR FINDINGS: ${judged.length}`];
   for (const f of judged) {
     lines.push(`${f.id} · severity ${f.severity} · ${f.where} · verified: ${VERIFIED[f.shown]}${f.shown === 'session' ? ` (${f.session})` : ''}${f.how ? ` — ${f.how}` : ''}`);
@@ -81,6 +98,14 @@ export function report(data) {
   ];
   lines.push(`STEPS NOT RUN: ${notRun.length ? notRun.length : 'none'}`);
   for (const s of notRun) lines.push(`   - ${s}`);
+  // 2026-12-09: the questions to answer before production; they never change the verdict.
+  lines.push(`BEFORE PRODUCTION RELEASE: ${questions.length ? `${questions.length} question(s) to answer; none changes the verdict` : 'none'}`);
+  questions.forEach((q, i) => {
+    lines.push(`R${i + 1} · release question · ${q.where}`);
+    lines.push(`   ${q.text}`);
+    lines.push(`   severity P1 if: ${q.fact}`);
+    lines.push(`   searched: ${q.searched}`);
+  });
   return lines.join('\n');
 }
 
@@ -105,15 +130,28 @@ export function main(argv) {
   if (o._.length > 1) throw new Error(`REFUSED: a bare word (${o._[1]}) is not read: give the severity as --severity P0|P1|P2\n${USAGE}`);
   const data = read(o.file);
   if (cmd === 'add') {
-    const severity = String(o.severity || '').toUpperCase();
-    if (!SEVERITIES.includes(severity)) throw new Error(`REFUSED: --severity must be P0, P1 or P2 (the finding's severity, not a place number)\n${USAGE}`);
+    const raw = String(o.severity || '');
+    if (raw.toLowerCase() === RELEASE) {
+      if (!o.where || !o.text) throw new Error(`REFUSED: --where <file:line> and --text "<the question>" are needed\nNothing recorded.`);
+      // Review by Codex (2026-12-09): a proof given by --how or --session is a proof too: the finding keeps its severity.
+      const proof = o.verified && o.verified !== 'code-only' ? `--verified ${o.verified}` : o.how ? '--how' : o.session ? '--session' : '';
+      if (proof) throw new Error(`REFUSED: a finding proven inside the repo (${proof}) keeps its severity: record it as P0, P1 or P2, not as a release question\nNothing recorded.`);
+      const fact = String(o.fact || '').trim(), searched = String(o.searched || '').trim();
+      if (!fact) throw new Error('REFUSED: a release question needs --fact "<the fact that would make it P1>"\nNothing recorded.');
+      if (!searched || !NAMES_A_PLACE.test(searched)) throw new Error('REFUSED: a release question needs --searched "<the files and folders searched for the answer: deploy files, CI config, docs>"; "I cannot know" with no place named is not accepted\nName each file with its extension (DEPLOY.md) and each folder with its slash (docs/).\nNothing recorded.');
+      data.findings.push({ severity: RELEASE, where: o.where, text: o.text, fact, searched });
+      save(o.file, data);
+      return `RECORDED: R${data.findings.filter((f) => f.severity === RELEASE).length} · release question · severity P1 if: ${fact}`;
+    }
+    const severity = raw.toUpperCase();
+    if (!SEVERITIES.includes(severity)) throw new Error(`REFUSED: --severity must be P0, P1, P2 or release (the finding's severity, not a place number)\n${USAGE}`);
     if (!o.verified || !Object.hasOwn(VERIFIED, o.verified)) throw new Error(`REFUSED: a severity ${severity} finding needs how it was verified: --verified session|test|repro|code-only\nNothing recorded.`);
     if (!o.where || !o.text) throw new Error(`REFUSED: --where <file:line> and --text "<the finding>" are needed\nNothing recorded.`);
     if (o.verified === 'session' && !o.session) throw new Error('REFUSED: --verified session needs --session <the name of its own checking session>\nNothing recorded.');
     if ((o.verified === 'test' || o.verified === 'repro') && !o.how) throw new Error(`REFUSED: --verified ${o.verified} needs --how "<${o.verified === 'test' ? 'the test file and its failing line' : 'the steps run and their result'}>"\nNothing recorded.`);
     data.findings.push({ severity, where: o.where, text: o.text, verified: o.verified, ...(o.session ? { session: o.session } : {}), ...(o.how ? { how: o.how } : {}) });
     save(o.file, data);
-    const me = judge(data.findings).at(-1);
+    const me = judge(data.findings.filter((f) => f.severity !== RELEASE)).at(-1);
     return `RECORDED: ${me.id} · severity ${severity} · verified: ${VERIFIED[me.shown]}${me.why ? ` — ${me.why}` : ''}`;
   }
   if (cmd === 'skip') {

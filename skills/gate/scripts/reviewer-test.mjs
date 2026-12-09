@@ -61,6 +61,8 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const CASES = path.resolve(HERE, '..', 'reviewer-cases');
 const CHECKLIST = path.resolve(HERE, '..', '..', 'sanad', 'reference', 'review-checklist.md');
 const slash = (p) => String(p).replace(/\\/g, '/');
+// One shell word for Git Bash, as steps.mjs q (2026-12-09, owner: "every path in a printed command is quoted").
+const word = (p) => { const v = slash(p); return /^[A-Za-z0-9_\/.:=,@%+~-]+$/.test(v) ? v : `'${v.replace(/'/g, `'\\''`)}'`; };
 class UsageError extends Error {}
 const usage = (m) => new UsageError(m);
 
@@ -600,7 +602,7 @@ function main(argv) {
     if (!o.cases && !o.sanad) throw usage('add writes into the Sanad repository: give --sanad <path> (or --cases <dir>)');
     const also = o.also ? String(o.also).split(',').map((s) => s.trim()).filter(Boolean) : [];
     const r = add({ from: o.from, ticket: o.ticket, name: o.name, step: o.step, checklist: o.checklist, repo: o.repo ? path.resolve(o.repo) : process.cwd(), cases, also });
-    process.stdout.write(`ADDED ${r.dir}: ${r.files} file(s); fill answer.json (the faults), case.json (the places names), then run: node ${slash(fileURLToPath(import.meta.url))} check --cases ${slash(cases)}\n`);
+    process.stdout.write(`ADDED ${r.dir}: ${r.files} file(s); fill answer.json (the faults), case.json (the places names), then run: node ${word(fileURLToPath(import.meta.url))} check --cases ${word(cases)}\n`);
     return 0;
   }
   throw usage('give one of check, prepare, score, report, add');

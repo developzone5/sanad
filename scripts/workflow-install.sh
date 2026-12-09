@@ -185,6 +185,14 @@ trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP
 PENDING="$C/backups/.pending"; CHECK_LOCK="$C/backups/.check.lock"; check_locked=0; check_running=0
 summary() { grep -aE '^ℹ (pass|fail)' "$1" 2>/dev/null | tr '\n' ' ' || true; }   # $1 = a suite's log
 stamp() { echo "TIME: $1 $(date -u +%H:%M:%S)"; }
+# 2026-12-09 (owner: "One PC is the default and must stay usable"; cores.mjs): self_pid is the Windows process number of
+# this shell (Git Bash keeps it in /proc/$$/winpid), so cores.mjs can hold it to the core limit; the processes it starts
+# later inherit the limit.
+self_pid() { if [ -r "/proc/$$/winpid" ]; then cat "/proc/$$/winpid"; else echo "$$"; fi; }
+hold_cores() {   # $1 = cores.mjs, $2 = what is held, $3 = --here when it runs here because the other PC could not be used
+  [ -f "$1" ] || return 0
+  node "$1" apply --pid "$(self_pid)" --what "$2" ${3:+"$3"} || true
+}
 state_get() {   # $1 = a release folder, $2 = a key: the value of its last line, or nothing
   { sed -n "s/^$2 //p" "$1/check.txt" 2>/dev/null || true; } | tail -1 | tr -d '\r'
 }
@@ -487,6 +495,15 @@ if [ -n "$ask_host" ] && [ "${SANAD_SUITES:-}" != here ] && [ -f "$CAND/claude/s
   _at="$(printf '%s\n' "$_reach" | sed -n 's/^REACHED .* (at \(.*\))$/\1/p' | tail -1)"
   [ -z "$_at" ] || echo "OTHER PC: $ask_host answers at $_at, not at its saved address"
 fi
+# 2026-12-09 (owner): "One PC is the default and must stay usable ... Say in one line at the start of a task or install
+# which mode is in use." With no other PC set, or SANAD_SUITES=here (the owner's answer to the question above), this
+# install holds itself to at most half of this PC's cores, or to sanad.cores (cores.mjs): the fast path's tests and the
+# background check with its two suites start from it and inherit the limit. With another PC set and answering, nothing
+# changes. The question above comes first: the install never runs here held or not without the owner's answer.
+if [ -f "$CAND/claude/skills/gate/scripts/cores.mjs" ]; then
+  node "$CAND/claude/skills/gate/scripts/cores.mjs" mode || true
+  hold_cores "$CAND/claude/skills/gate/scripts/cores.mjs" "this install, its tests and its background check"
+fi
 
 # End to end on the test machine, BEFORE anything is installed (2026-11-14: a release passed every local
 # suite and CI, and the first real proof on the test machine crashed: a new shared file was missing from what
@@ -589,7 +606,9 @@ again_ok() {   # $1 = hooks|gate, $2 = its tests folder, or `there` (the copy on
     [ -n "$file" ] || continue
     rc=0
     if [ "$2" = there ]; then bash "$SUITES_SH" again "$SW" "$1" "$file" "$one" || rc=$?
-    else (cd "$2" && env -u FORCE_COLOR NO_COLOR=1 SANAD_SUITES=here node --test --test-reporter=spec "$file" < /dev/null) > "$one" 2>&1 || rc=$?; fi
+    # Review by Codex (2026-12-09, note 14): the fast path's retry keeps the linked temp folder (tmp_env of fast_path, set
+    # only there), so a test that fails only through the link fails again alone. The background check has none.
+    else (cd "$2" && env -u FORCE_COLOR NO_COLOR=1 SANAD_SUITES=here ${tmp_env[@]+"${tmp_env[@]}"} node --test --test-reporter=spec "$file" < /dev/null) > "$one" 2>&1 || rc=$?; fi
     { echo "== $file"; cat "$one"; } >> "$again"
     # No answer from the other PC for this run alone (exit 75) is no verdict: nothing failed, and nothing passed.
     if [ "$2" = there ] && [ "$rc" = 75 ]; then again_lost="$(grep '^SUITES: ' "$one" | tail -1)"; again_lost="${again_lost:-SUITES: run here — the answer for $file, run alone, did not come back from $suites_host}"; return 1; fi
@@ -750,15 +769,25 @@ fast_path() {   # sets fast=1 when the tests of the changed files passed on the 
   if [ -n "$hooks_changed" ]; then echo "TESTS: hooks: $hooks_changed"; else echo "TESTS: no hooks test file runs before the install"; fi
   if [ -n "$gate_changed" ]; then echo "TESTS: gate: $gate_changed"; else echo "TESTS: no gate test file runs before the install"; fi
   conc="$(conc_flag alone)"; h_log="$FW/tests-hooks-changed.log"; g_log="$FW/tests-gate-changed.log"
+  # 2026-12-09 (owner; CI of PR #100 failed on main): on the GitHub runner the temp folder is written C:\Users\RUNNER~1\...
+  # (a short name) while git writes C:/Users/runneradmin/..., and two new tests took one for the other. Here and on the
+  # other PC the user folder has a short name already, so both spell it the same and the tests passed. The changed tests
+  # now run with their temp folder reached through a link (a junction on Windows), which git also writes another way.
+  local tmp_link="$FW/temp-link" tmp_env=()
+  mkdir -p "$FW/temp-real"
+  if node -e "require('fs').symlinkSync(process.argv[1], process.argv[2], 'junction')" "$FW/temp-real" "$tmp_link" >/dev/null 2>&1 && [ -d "$tmp_link" ]; then
+    tmp_env=(TMP="$tmp_link" TEMP="$tmp_link" TMPDIR="$tmp_link")
+    echo "TESTS: their temp folder is reached through a link, as the GitHub runner's short name RUNNER~1: a test that takes a written path for the one git gives fails here"
+  else echo "TESTS: no link could be made for their temp folder; they run with the usual one"; fi
   stamp changed-tests-start
   # Colour off and SANAD_SUITES=here, as the suites below. A suite with no file of the change gets its line as its log.
   if [ -n "$hooks_changed" ]; then
     # shellcheck disable=SC2086 — an empty flag is no word, and the file names are words
-    (cd "$FW/stage/claude/hooks/tests" && env -u FORCE_COLOR NO_COLOR=1 SANAD_SUITES=here node --test $conc --test-reporter=spec $hooks_changed < /dev/null) > "$h_log" 2>&1 || h_rc=$?
+    (cd "$FW/stage/claude/hooks/tests" && env -u FORCE_COLOR NO_COLOR=1 SANAD_SUITES=here ${tmp_env[@]+"${tmp_env[@]}"} node --test $conc --test-reporter=spec $hooks_changed < /dev/null) > "$h_log" 2>&1 || h_rc=$?
   else echo "TESTS: no hooks test file runs before the install" > "$h_log"; fi
   if [ -n "$gate_changed" ]; then
     # shellcheck disable=SC2086
-    (cd "$FW/stage/claude/skills/gate/tests" && env -u FORCE_COLOR NO_COLOR=1 SANAD_SUITES=here node --test $conc --test-reporter=spec $gate_changed < /dev/null) > "$g_log" 2>&1 || g_rc=$?
+    (cd "$FW/stage/claude/skills/gate/tests" && env -u FORCE_COLOR NO_COLOR=1 SANAD_SUITES=here ${tmp_env[@]+"${tmp_env[@]}"} node --test $conc --test-reporter=spec $gate_changed < /dev/null) > "$g_log" 2>&1 || g_rc=$?
   else echo "TESTS: no gate test file runs before the install" > "$g_log"; fi
   stamp changed-tests-done
   if [ -n "$hooks_changed" ]; then
@@ -914,6 +943,10 @@ hooks_conc="$(conc_flag hooks)"; gate_conc="$(conc_flag gate)"
 if [ "$MODE" != install ]; then
   hooks_conc="$(conc_flag alone)"; gate_conc="$hooks_conc"
   [ "$hooks_files" = - ] || rm -f "$hooks_log"; [ "$gate_files" = - ] || rm -f "$gate_log"
+  # 2026-12-09 (owner: one PC is the default): both suites on this PC (here_why is set) run held to the core limit, also
+  # when this check was started again later by `wait` (not from the held install). `--here` when another PC is set:
+  # it could not be used. With another PC set and answering, only the hook suite runs here, as before.
+  if [ -n "${here_why:-}" ]; then hold_cores "$C/skills/gate/scripts/cores.mjs" "the background check" ${suites_host:+--here}; fi
 fi
 stamp suites-start
 # Colour off (audit I1 follow-up): FORCE_COLOR put a colour code before each summary line, so a green suite read as "no summary".

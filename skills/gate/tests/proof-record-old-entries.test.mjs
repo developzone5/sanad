@@ -92,6 +92,8 @@ test('the test file changed: released only when every test the file has today is
   let r = oldEntries(top, record, TODAY).get('old');
   assert.equal(r.released, false);
   assert.match(r.files[0].why, /1 of its 2 tests today are in no newer passing entry/);
+  // 2026-12-09 (the Big walk): the reason names the test, so the step that prints it can say which test needs a break.
+  assert.match(r.files[0].why, /: "\[C2\] shows the name"$/);
   // Both of today's tests proved on the file as it is now: released.
   record = { entries: { old, all: entry(top, { 't/a.test.js': [[1, '[C2] shows the name'], [2, '[C1] shows the role']] }, { at: NEW_AT }) } };
   r = oldEntries(top, record, TODAY).get('old');

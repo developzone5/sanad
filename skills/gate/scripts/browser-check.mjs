@@ -58,6 +58,8 @@ export const toolDir = (env = process.env) => env.SANAD_BROWSER_TOOL_DIR || path
 class UsageError extends Error {}
 const usage = (m) => new UsageError(m);
 const slash = (p) => String(p).replace(/\\/g, '/');
+// One shell word for Git Bash, as steps.mjs q (2026-12-09, owner: "every path in a printed command is quoted").
+const word = (p) => { const v = slash(p); return /^[A-Za-z0-9_\/.:=,@%+~-]+$/.test(v) ? v : `'${v.replace(/'/g, `'\\''`)}'`; };
 export const NOT_DONE = 'browser check: not done — ';
 
 // ---- the plan and the site file ------------------------------------------------------------------------------
@@ -194,7 +196,7 @@ export function tableText(results) {
 export function loadPlaywright(env = process.env) {
   const dir = toolDir(env);
   try { return { pw: createRequire(path.join(dir, 'package.json'))('playwright-core'), dir }; } catch {
-    return { pw: null, dir, why: `no browser tool in Sanad's folder ${slash(dir)} — run: node ${slash(fileURLToPath(import.meta.url))} setup` };
+    return { pw: null, dir, why: `no browser tool in Sanad's folder ${slash(dir)} — run: node ${word(fileURLToPath(import.meta.url))} setup` };
   }
 }
 // The installed Edge, else Chrome. Never a downloaded browser.
