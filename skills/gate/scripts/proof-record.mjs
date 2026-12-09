@@ -1208,7 +1208,8 @@ export function oldEntries(top, record = readRecord(top), today = codeFingerprin
         return lost.length ? { file, released: false, why: `the file changed, and ${lost.length} of the tests it named are in no newer passing entry` } : { file, released: true, why: 'the file changed, and each test it named is in a newer passing one-run entry' };
       }
       const unproved = spans.filter((s) => !provenHas(newer, s));
-      if (unproved.length) return { file, released: false, why: `the file changed, and ${unproved.length} of its ${spans.length} tests today are in no newer passing entry` };
+      // 2026-12-09 (the Big walk): the tests are named, so the step that prints this can say which test needs a break.
+      if (unproved.length) return { file, released: false, why: `the file changed, and ${unproved.length} of its ${spans.length} tests today are in no newer passing entry: ${unproved.map((s) => JSON.stringify(String(s.titles[0] ?? ''))).join(', ')}` };
       const gone = tests.filter((t) => !printedIn(t, newer));
       if (gone.length) return { file, released: false, why: `the file changed, and ${gone.length} of the tests it named by their printed name are in no newer passing entry` };
       return { file, released: true, why: 'the file changed, and every test it has today is in a newer passing entry' };

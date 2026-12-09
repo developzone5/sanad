@@ -83,12 +83,15 @@ import { checkKey, claim, lookup, release, remember, runIdentity, runningNow, re
 import { recordLine } from './trusted.mjs';
 import { changeSet, foreignLine } from './change-set.mjs';
 import { noBreakPlan, SMALL_ADVICE } from './siblings.mjs';
+import { holdToLimit, heldLine } from './cores.mjs';
 // The task's own folder on the test machine (2026-12-06). A copy of this file without the remote tools beside it has no
 // test machine: every check runs here.
 let taskOf = () => null;
 try { ({ taskOf } = await import(new URL('../../../scripts/remote/task-folder.mjs', import.meta.url))); } catch { /* no remote tools here */ }
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+// One shell word for Git Bash, as steps.mjs q (2026-12-09, owner: "every path in a printed command is quoted").
+const word = (p) => { const v = String(p).replace(/\\/g, '/'); return /^[A-Za-z0-9_\/.:=,@%+~-]+$/.test(v) ? v : `'${v.replace(/'/g, `'\\''`)}'`; };
 const SCRIPT = /\.(?:[cm]?[jt]sx?)$/i;
 
 function git(cwd, args) {
@@ -406,7 +409,7 @@ export function planChecks({ repo, base, was, lines, check, places, siblings, no
 // list; any other change owes it, and the run fails with the command that makes it (2026-11-12).
 export function placesWithout(sizeOut, repo) {
   if (/^SIZE: tiny\b/m.test(String(sizeOut || ''))) return { skipped: { name: 'places', why: 'a text-only change' } };
-  const cmd = `node ${path.join(here, 'places.mjs')} --repo ${repo} --names <names> --out <notes>/places.md`.replace(/\\/g, '/');
+  const cmd = `node ${word(path.join(here, 'places.mjs'))} --repo ${word(repo)} --names <names> --out <notes>/places.md`;
   return { result: { name: 'places', notRun: true, code: 1, ms: 0, out: `list every place that uses what you change: ${cmd}` } };
 }
 
@@ -414,7 +417,7 @@ export function placesWithout(sizeOut, repo) {
 // the run fails with the steps that make it.
 export function siblingsWithout(sizeOut, repo) {
   if (/^SIZE: tiny\b/m.test(String(sizeOut || ''))) return { skipped: { name: 'siblings', why: 'a text-only change' } };
-  const cmd = `node ${path.join(here, 'siblings.mjs')} --brief --notes <notes> --repo ${repo}`.replace(/\\/g, '/');
+  const cmd = `node ${word(path.join(here, 'siblings.mjs'))} --brief --notes <notes> --repo ${word(repo)}`;
   return { result: { name: 'siblings', notRun: true, code: 1, ms: 0, out: `look for the places the list misses, before code: ${cmd}; launch the line it prints, then --record <report> --notes <notes>, and give pre-review --siblings <notes>/siblings.md` } };
 }
 
@@ -570,7 +573,11 @@ export function openPlaces(text) {
 // failure, each with the exact command that fixes it"). A check that did not run because one above failed gets none.
 export function fixLines(results, { repo = '<repo>', base = '<base>', notes = '<notes>' } = {}) {
   const gate = here.replace(/\\/g, '/'), n = (f) => `${String(notes || '<notes>').replace(/\\/g, '/')}/${f}`;
-  const q = (s) => (/[\s"'$`]/.test(String(s)) ? `"${String(s)}"` : String(s));
+  // 2026-12-09 (the Big walk of the follow-up to PR #100): a Windows path is written with slashes, and quoted for bash with
+  // single quotes. The printed `--repo C:\Users\...` lost every backslash in Git Bash, so the printed fix could not run.
+  // Review by Codex (2026-12-09, note 12): every sign bash reads as its own ( ) & ; | < > * ? [ ] ! # quotes the path too:
+  // only the safe signs stay bare, as notes.mjs quote does. A <placeholder> of this line stays as it is.
+  const q = (s) => { const v = String(s).replace(/\\/g, '/'); return /^[A-Za-z0-9_\/.:=,@%+~-]+$/.test(v.replace(/<[\w -]+>/g, '')) ? v : `'${v.replace(/'/g, `'\\''`)}'`; };
   const out = [];
   for (const r of results || []) {
     if (!r || r.code === 0) continue;
@@ -592,9 +599,17 @@ export function fixLines(results, { repo = '<repo>', base = '<base>', notes = '<
     else if (name === 'test asserts') fix = /NOT PROVEN TEST|no evidence/.test(text)
       ? 'a new or changed test has no proof yet: run the proof first (sanad.mjs next prints it), then this check again'
       : 'fix each test named above';
-    else if (name === 'break plan') fix = /no test command/.test(text)
-      ? `name the test command: node ${q(gate + '/sanad.mjs')} start --repo ${q(repo)} --notes ${q(notes)} --side <name> [--cwd <dir>] -- <test command>`
-      : `make each break named above again on the code as it is now: node ${q(gate + '/breaks.mjs')} add --breaks ${q(n('breaks.json'))} --repo ${q(repo)} --file <f> --line <n> --put-file <file> --must-fail <words of a test title>`;
+    else if (name === 'break plan') {
+      // 2026-12-09 (the Big walk): a break whose line the fix changed matches 0 times. The printed `add` made a second break
+      // and left the old one, so the check failed again for ever: the break of that test is rewritten in place (replace).
+      // Review by Codex (2026-12-09, note 11): a file name may hold a space (`src/order totals.mjs`).
+      const stale = [...text.matchAll(/break "([^"]+)" matches \d+ time\(s\) in (.+?); it must match exactly once/g)];
+      fix = /no test command/.test(text)
+        ? `name the test command: node ${q(gate + '/sanad.mjs')} start --repo ${q(repo)} --notes ${q(notes)} --side <name> [--cwd <dir>] -- <test command>`
+        : stale.length
+          ? `rewrite each break named above in place, on the code as it is now (add would keep the old one): ${stale.map(([, title, file]) => `node ${q(gate + '/breaks.mjs')} replace --breaks ${q(n('breaks.json'))} --repo ${q(repo)} --file ${q(file)} --line <n> --put-file <file> --must-fail ${q(title)}`).join(' ; ')}`
+          : `make each break named above again on the code as it is now: node ${q(gate + '/breaks.mjs')} add --breaks ${q(n('breaks.json'))} --repo ${q(repo)} --file <f> --line <n> --put-file <file> --must-fail <words of a test title>`;
+    }
     else if (name === 'size') fix = 'add what the larger size needs (SIZE GREW), or bring the owner\'s words';
     else if (name === 'one job') fix = `ask the owner: split it, or keep it as one job (node ${q(gate + '/one-job.mjs')} --keep "<their words>")`;
     else fix = 'fix what the lines above name';
@@ -710,8 +725,19 @@ export async function preReview(opts) {
     const line = `  HERE: ${why}; the checks whose tools are on this PC run here`;
     if (!hereLines.includes(line)) { hereLines.push(line); say(line); }
   };
+  // 2026-12-09 (owner: "One PC is the default and must stay usable"): a check that runs on this PC first holds this run
+  // to the core limit (cores.mjs; its children inherit it). `here`: it runs here because the other PC could not be used.
+  // With another PC set and answering, nothing changes. Said once.
+  let held = null;
+  const hold = (here) => {
+    if (held && (held.held !== 'none' || !here)) return;
+    held = (opts.hold || holdToLimit)({ cwd: opts.repo, here });
+    const line = heldLine(held, 'pre-review');
+    if (line) say('  ' + line);
+  };
   const runHere = async (c, why) => {
     tellHere(why);
+    hold(true);
     const l = { ...c.local };
     const r = await inTurn(l, () => exec(l));
     // Not kept: the kept answer would be read later under the test machine's name (review, 2026-12-06).
@@ -731,7 +757,7 @@ export async function preReview(opts) {
       if (!sync.ok && c.local && !sync.moved) return runHere(c, `${remote.host} could not be used (${sync.text})`);
       if (!sync.ok) c.notRun = `not run on ${remote.host}: ${sync.text}`;
       else if (sync.via) c.args = ['-o', 'HostName=' + sync.via, ...c.args];
-    }
+    } else if (!c.notRun) hold(false);
     const r = await inTurn(c, () => exec(c));
     const lost = c.remote && c.local && !c.notRun ? lostThere(r, c.kind) : '';
     return lost ? runHere(c, `${remote.host}: ${lost}`) : r;

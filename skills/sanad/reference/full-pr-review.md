@@ -24,6 +24,17 @@ The reviewer sessions and the checking sessions only read, as the brief says. On
 4. No time limit or time budget decides what runs: only a CI pass on the same commit lets a test be skipped.
 5. The report has a `TESTS:` line: what ran here, with the command and its quoted result, and what was taken from CI, with the job name and the commit.
 
+## Release questions
+
+Two reviews of one PR gave MERGE and DO NOT MERGE: its Major hung on whether any server deploys with DEPLOY.md and docker compose, a fact the reviewer could not know, and one run rated it P1 as if the answer were yes.
+
+- If a finding's harm depends on a fact the reviewer cannot check from the repo, CI or the PR (for example how production is deployed, or whether a file is used outside the repo), it is not P0 or P1. It is reported under "Before production release" as a question, with the fact that would make it P1.
+- The reviewer first looks for the answer in the repo (deploy files, CI config, docs) and writes where it looked. "I cannot know" with no search named is not accepted.
+- A finding proven inside the repo (a failing test, repro steps run, a separate checking session) keeps its severity.
+- The verdict does not change with such a question: it is MERGE or DO NOT MERGE from the proven findings, and its first line names the count of release questions to answer before production.
+- Record each one: `node ~/.claude/skills/gate/scripts/pr-findings.mjs add --file <notes>/findings-<NEW>.json --severity release --where <file:line> --text "<the question>" --fact "<the fact that would make it P1>" --searched "<the files and folders searched>"`. The command refuses it without the fact or without a searched place, and refuses one that names a proof inside the repo. Its report prints the "Before production release" section and its count.
+- Which rule wins: this rule decides first whether a finding is P0 or P1 at all. So a release question gets no checking session of its own (After the reports, item 2), is never a `code only` P1 (item 3), and does not hold the finish line (item 5). Once the fact is known and makes the harm real, the finding is a P1 and all of those apply. A proof inside the repo wins over this rule: that finding keeps its severity. The brief's severities stay P0, P1 and P2; a release question is a fourth value beside them. In [pr-review.md](../../ship/reference/pr-review.md) it is a Question comment, never a Blocker or a Bug.
+
 ## Brief
 
 ```text
@@ -44,8 +55,9 @@ Check everything in this PR. Give special care to:
 - UI TEXT: every new text exists in each language, placeholders and plural forms match.
 - TESTS: each new behavior has a test that would fail on the old code.
 Do not report style or personal taste. Do not report a problem that exists only because of a later PR's unfinished work unless it breaks users at this PR.
+A finding whose harm depends on a fact you cannot check from the repo, CI or the PR (for example how production is deployed, or whether a file is used outside the repo) is not P0 or P1. First look for the answer in the repo (deploy files, CI config, docs) and write where you looked; "I cannot know" with no search named is not accepted. Report it under "Before production release" as a question, with the fact that would make it P1. A finding proven inside the repo keeps its severity. Such a question does not change your verdict.
 
-Your final message is the report; write no file. One entry per finding, most severe first, with severity (P0 blocker, P1 bug, P2 minor), file:line at NEW, the concrete input and the wrong result, and the fix idea. If none: "none". The last line is exactly "VERDICT: PASS" or "VERDICT: FIX".
+Your final message is the report; write no file. One entry per finding, most severe first, with severity (P0 blocker, P1 bug, P2 minor), file:line at NEW, the concrete input and the wrong result, and the fix idea. If none: "none". After the findings, the line "Before production release:" with each question, the fact that would make it P1 and where you looked, or "none". The last line is exactly "VERDICT: PASS" or "VERDICT: FIX".
 ```
 
 ## After the reports

@@ -42,7 +42,7 @@ const GATE = 'claude/skills/gate/scripts/';
 // Review (batch b): and the hook files those scripts and the test machine's scripts load with require (size-check.mjs
 // loads code-paths.cjs, remote-busy.mjs loads process-start.cjs, note-check.mjs loads the scanner and what it requires).
 export const PROOF_FILES = [
-  ...['change-set.mjs', 'check-ticket-lines.mjs', 'git-bash.mjs', 'is-main.mjs', 'kept.mjs', 'new-lines.mjs', 'note-check.mjs', 'proof-record.mjs',
+  ...['change-set.mjs', 'check-ticket-lines.mjs', 'cores.mjs', 'git-bash.mjs', 'is-main.mjs', 'kept.mjs', 'new-lines.mjs', 'note-check.mjs', 'proof-record.mjs',
     'proof-select.mjs', 'red-proof.mjs', 'run-record.mjs', 'size-check.mjs', 'stack.mjs', 'test-machine-lock.mjs', 'test-names.mjs', 'ts-parser.mjs'].map((n) => GATE + n),
   ...['code-paths.cjs', 'process-start.cjs', 'transcript-scan.js', 'verification-target.cjs', 'shell-command.cjs', 'session-root.cjs'].map((n) => 'claude/hooks/lib/' + n),
 ];
@@ -129,6 +129,9 @@ export const TIME_LIMIT_TESTS = [
   ...inTool('claude/skills/gate/tests/evidence.test.mjs',
     'process timeout, spawn failure and output overflow cannot pass',
     'HTTP asserts expected rejection, code and persisted state and rejects false smoke success'),
+  // 2026-12-09 (one PC is the default): the test waits for a child that was held to one core, with PowerShell's start time.
+  ...inTool('claude/skills/gate/tests/last3-recheck-notes.test.mjs',
+    'one PC: the hold the install uses reaches the process it names, and every process it starts after that'),
   ...inTool('claude/skills/gate/tests/notes-dir.test.mjs',
     'with a live lock the second writer waits; it never writes without the lock',
     'a lock left by a dead process is taken over; an unsigned or very old one only when it is old enough',
@@ -197,7 +200,7 @@ export const HELPER_LIMIT_FILES = [
     'workflow.test.js',
   ].map((n) => 'claude/hooks/tests/' + n),
   ...[
-    'evidence.test.mjs', 'pr-watch.test.mjs', 'project-checks-other-pc.test.mjs', 'proof-record-identity.test.mjs', 'proof-select.test.mjs', 'real-walk.test.mjs',
+    'evidence.test.mjs', 'last3-recheck-notes.test.mjs', 'pr-watch.test.mjs', 'project-checks-other-pc.test.mjs', 'proof-record-identity.test.mjs', 'proof-select.test.mjs', 'real-walk.test.mjs',
     'red-proof-ambiguous.test.mjs', 'red-proof-changed-since.test.mjs', 'red-proof-check-plan.test.mjs', 'red-proof-named-tests.test.mjs',
     'red-proof-nothing.test.mjs', 'red-proof-old-red-facts.test.mjs', 'red-proof-one-run.test.mjs', 'red-proof-resume.test.mjs',
     'red-proof-run-record.test.mjs', 'red-proof-scripts.test.mjs', 'red-proof-stuck-db.test.mjs', 'red-proof-u2.test.mjs', 'red-proof-v1.test.mjs',
@@ -449,7 +452,12 @@ if (process.argv[1] && fileURLToPath(import.meta.url).toLowerCase() === fs.realp
       process.stdout.write(String(concurrency(a, b ? Number(b) : (os.availableParallelism ? os.availableParallelism() : os.cpus().length))) + '\n');
     } else if (cmd === 'concurrency-alone') {
       if (a !== 'here' && a !== 'there') throw new Error('concurrency-alone needs here or there');
-      process.stdout.write(String(concurrencyAlone(a, b ? Number(b) : (os.availableParallelism ? os.availableParallelism() : os.cpus().length))) + '\n');
+      // 2026-12-09 (one PC is the default): the slots of a suite alone here are a fifth of ALL this PC's cores, as measured
+      // on 2026-12-04; a check held to half of them (cores.mjs) sees only those, and would get too few slots to fill them.
+      // Review by Codex (2026-12-09, note 15): the other PC is never held by Sanad, so there the cores it may use count, as
+      // before (a runner given 4 of its 32 cores gets 2 slots, not 30).
+      const usable = os.availableParallelism ? os.availableParallelism() : os.cpus().length || 4;
+      process.stdout.write(String(concurrencyAlone(a, b ? Number(b) : a === 'here' ? os.cpus().length || usable : usable)) + '\n');
     } else if (cmd === 'run-here') {
       if (a !== 'hooks' && a !== 'gate') throw new Error('run-here needs hooks or gate');
       let report = ''; try { report = fs.readFileSync(c, 'utf8'); } catch { /* no report: the whole suite */ }

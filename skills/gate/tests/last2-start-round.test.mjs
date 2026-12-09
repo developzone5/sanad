@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { main, readFacts } from '../scripts/sanad.mjs';
+import { main, readFacts, sameFolder } from '../scripts/sanad.mjs';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sanad-last2-start-'));
 const gitIn = (repo, ...args) => {
@@ -58,7 +58,9 @@ test('C2: start run again with a new test command keeps the side\'s folder, fix 
   const side = sideOf(fx);
   assert.deepEqual(side.testCommand, ['npx', 'vitest', 'run', 'src/a.test.ts', 'src/b.test.ts'], 'the new test command is saved');
   assert.deepEqual(side.fixFiles, ['web/src/a.ts'], 'the fix files given before are kept');
-  assert.equal(path.resolve(side.cwd), path.resolve(fx.repo, 'web'), 'the side\'s folder given before is kept');
+  // 2026-12-09 (CI of PR #100): on the GitHub runner fx.repo is written C:\Users\RUNNER~1\... and git writes the same
+  // folder C:/Users/runneradmin/...: the folders are compared, not their spelling.
+  assert.ok(sameFolder(side.cwd, path.join(fx.repo, 'web')), `the side's folder given before is kept: ${side.cwd}`);
   for (const [n, t] of Object.entries(written)) assert.equal(fs.readFileSync(path.join(fx.notes, n), 'utf8'), t, `${n} is kept as written`);
   // The side named with only --fix-files keeps its test command.
   const third = await cmd(fx, 'start', '--notes', fx.notes, '--side', 'page', '--fix-files', 'web/src/b.ts');

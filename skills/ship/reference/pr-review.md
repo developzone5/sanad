@@ -2,7 +2,8 @@
 
 When handed a PR to review, the human's job is to approve and merge — so end in a decision they can act on, as short points: what it does, what to fix, why. Run the review itself as [full-pr-review.md](../../sanad/reference/full-pr-review.md): one session per PR, both engines, every finding confirmed in the code. Its rules win over this page: every step on every review, tests on the PR's head commit only (with CI's pass on that same commit, only the changed files' tests and the tests CI skips), a separate checking session for each P0 and P1, and only the main session writes proof tests, untracked, in its own review worktree.
 
-- **Lead with the verdict** — "Merge it" / "Don't merge — fix X first." One line, up top.
+- **Lead with the verdict** — "Merge it" / "Don't merge — fix X first." One line, up top. The verdict comes from the proven findings only, and the same line names how many release questions to answer before production: "Merge it — 1 question to answer before production".
+- **A fact you cannot check is a question, not a P1** — when a finding's harm depends on a fact outside the repo, CI and the PR (how production is deployed, a file used outside the repo), first look for it in the repo (deploy files, CI config, docs) and say where you looked; "I cannot know" with no search named is not accepted. Then it is a Question under "Before production release", with the fact that would make it a Bug, and it never changes the verdict. A finding proven inside the repo keeps its severity. The details: [full-pr-review.md](../../sanad/reference/full-pr-review.md), Release questions.
 - **Don't review the diff alone.** First pull approval state + CI (review decision, reviews, mergeability, checks), then read the surrounding source — callers, helpers, the whole method — not just the changed hunks. Trace each new branch with concrete inputs.
 - **Red-team it** — null/empty/huge/malformed input, edge values, concurrency/duplicate, off-by-one. Findings come from attacking it, not reading it.
 - **Each issue = problem + fix + why**, one bullet.
@@ -27,7 +28,7 @@ The user reviews to understand every problem well enough to discuss it with the 
   Fix: <one sentence>
   ```
 
-  Blocker = must fix before merge; Bug = wrong behavior, should fix; Question = the author must decide. Pre-existing issues not introduced by the PR get no comment unless the PR newly exposes them to more users; then they are a finding of this PR, a Bug or a Blocker by their effect, as `review-checklist.md` Report item 5 says. A place with the same fault the PR fixes, left unfixed, is not pre-existing: it gets a Bug comment.
+  Blocker = must fix before merge; Bug = wrong behavior, should fix; Question = the author must decide; a release question is a Question that names the fact that would make it a Bug. Pre-existing issues not introduced by the PR get no comment unless the PR newly exposes them to more users; then they are a finding of this PR, a Bug or a Blocker by their effect, as `review-checklist.md` Report item 5 says. A place with the same fault the PR fixes, left unfixed, is not pre-existing: it gets a Bug comment.
 - **Submit** as one GitHub review ("Start a review" per comment, then "Finish your review" → Request changes when any Blocker exists) with a short summary: blockers numbered, counts of bugs/gaps/questions, one design suggestion if any. Posting stays the user's action unless they ask you to post.
 
 ## A teammate reviewed our PR
