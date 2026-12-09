@@ -80,6 +80,8 @@ import { stopFor, reopensRound, ONE_ROUND } from './steps.mjs';
 import * as ticketLinesTool from './check-ticket-lines.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+// One shell word for Git Bash, as steps.mjs q (2026-12-09, owner: "every path in a printed command is quoted").
+const word = (p) => { const v = String(p).replace(/\\/g, '/'); return /^[A-Za-z0-9_\/.:=,@%+~-]+$/.test(v) ? v : `'${v.replace(/'/g, `'\\''`)}'`; };
 
 // Each Check line's sources: "[T1, T3]", "[change]", "[rule: both languages]", "[design]" or a mix, at its start —
 // in one bracket or several ("[T1] [T2] …", 2026-11-09: only the first bracket was read, so steps needed a line each).
@@ -449,7 +451,7 @@ function placesBlock(list) {
 export function placesRefusal({ measured, list, file, checkCount, repo }) {
   if (measured === 'tiny') return '';
   if (!list) {
-    const cmd = `node ${path.join(here, 'places.mjs')} --repo ${repo} --names <names> --out <notes>/places.md`.replace(/\\/g, '/');
+    const cmd = `node ${word(path.join(here, 'places.mjs'))} --repo ${word(repo)} --names <names> --out <notes>/places.md`;
     return `no --places: ${measured ? `a ${measured} change` : 'a change of unknown size (the size check failed)'} needs the list of every place that uses what it changes: ${cmd}`;
   }
   const { open } = checkPlaces(list, { checkCount });

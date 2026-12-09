@@ -22,6 +22,10 @@ const lockScript = path.join(top, 'skills/gate/scripts/test-machine-lock.mjs');
 const slash = (v) => v.replaceAll('\\', '/');
 const lists = await import(pathToFileURL(path.join(top, 'scripts/install-lists.mjs')).href);
 const cores = os.availableParallelism ? os.availableParallelism() : os.cpus().length;
+// 2026-12-09 (one PC is the default): a suite alone here gets the slots of ALL this PC's cores (install-lists.mjs
+// concurrency-alone); a check held to half of them sees only those in availableParallelism. The other PC is never held:
+// there the cores it may use count (review by Codex, note 15).
+const allCores = os.cpus().length || cores;
 const HOST = 'fake-pc.invalid';   // never a real machine: a name under .invalid resolves nowhere
 
 // Git's own bash and its tools first on PATH (remote-sync.test.mjs: `bash` on PATH can be the WSL launcher, and Git's
@@ -222,7 +226,7 @@ describe('an install with another PC set', { concurrency: 4 }, () => {
     assert.ok(gate.startsWith(`there gate | ${before(lists.concurrencyAlone('there', cores), 'gate')} | copy: new text | live: old text | held: 1 | `), gate);
     assert.match(gate, /\| temp: .*[\\/]remote[\\/]sanad-suites-\d+-\d+[\\/]t \| /, 'each scratch folder of a test is inside the copy');
     assert.ok(runs.every((l) => l.endsWith(' | nested: here')), 'a test that runs an installer of its own never sends a suite to another PC:\n' + runs.join('\n'));
-    assert.ok(hooks.startsWith(`stage hooks | ${before(lists.concurrencyAlone('here', cores), 'hooks')} | copy: new text | live: old text | `), hooks);
+    assert.ok(hooks.startsWith(`stage hooks | ${before(lists.concurrencyAlone('here', allCores), 'hooks')} | copy: new text | live: old text | `), hooks);
     // After the write: only the test file that reads the installed files, on the installed files.
     assert.match(r.stdout, /^SUITES: hooks test files that run here, on the installed files: skills\.test\.js$/m);
     assert.match(r.stdout, /^SUITES: no gate test file needs this PC$/m);
@@ -251,7 +255,7 @@ describe('an install with another PC set', { concurrency: 4 }, () => {
     const hooks = runs.find((l) => l.startsWith('stage hooks | '));
     assert.ok(gate && hooks, runs.join('\n'));
     assert.ok(gate.startsWith(`there gate | ${before(lists.concurrencyAlone('there', cores), 'gate')} | copy: new text | live: old text | held: 1 | `), gate);
-    assert.ok(hooks.startsWith(`stage hooks | ${before(lists.concurrencyAlone('here', cores), 'hooks')} | copy: new text | live: old text | `), hooks);
+    assert.ok(hooks.startsWith(`stage hooks | ${before(lists.concurrencyAlone('here', allCores), 'hooks')} | copy: new text | live: old text | `), hooks);
     // After the write: only the test file that reads the installed files, on the installed files.
     assert.match(r.stdout, /^SUITES: hooks test files that run here, on the installed files: skills\.test\.js$/m);
     const after = runs.filter((l) => l.startsWith('live '));

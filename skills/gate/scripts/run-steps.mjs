@@ -127,7 +127,7 @@ async function round(o, print) {
       if (since && since.commits.length > 1) {
         print(`SQUASH FIRST: ${since.commits.length} commits since ${f.base}; the round starts no check until there is one`);
         print(`  $ ${squashCommand(f.top, since.from)}`);
-        print(`  MESSAGE: one Conventional Commit subject (type(scope): what), then start the round again: node ${c.gate}/sanad.mjs round --repo ${c.repo} --notes ${String(c.notes).replace(/\\/g, '/')}`);
+        print(`  MESSAGE: one Conventional Commit subject (type(scope): what), then start the round again: node ${sh(slash(`${c.gate}/sanad.mjs`))} round --repo ${sh(slash(c.repo))} --notes ${sh(slash(c.notes))}`);
         return 1;
       }
     }
@@ -135,7 +135,7 @@ async function round(o, print) {
     const todo = plan.lines.filter((l) => !seen.has(l.text));
     if (!todo.length) {
       for (const w of plan.waits) print(`ROUND WAITS: ${w}`);
-      print(n ? `ROUND DONE: ${n} step(s) ran; nothing more is due now. Next: node ${c.gate}/sanad.mjs next --repo ${c.repo}` : 'ROUND DONE: nothing is due now');
+      print(n ? `ROUND DONE: ${n} step(s) ran; nothing more is due now. Next: node ${sh(slash(`${c.gate}/sanad.mjs`))} next --repo ${sh(slash(c.repo))}` : 'ROUND DONE: nothing is due now');
       return 0;
     }
     for (const l of todo) {
@@ -154,6 +154,8 @@ async function round(o, print) {
 
 const unquoteList = (s) => String(s || '').split(',').map((x) => x.trim()).filter(Boolean).join(',');
 const sh = (v) => (/^[A-Za-z0-9_\/.:=,@%+~-]+$/.test(String(v)) ? String(v) : `'${String(v).replace(/'/g, `'\\''`)}'`);
+// 2026-12-09 (owner: "every path in a printed command is quoted"): the round's own SQUASH and DONE lines, as steps.mjs p.
+const slash = (v) => String(v).replace(/\\/g, '/');
 
 async function begin(o, print) {
   const { f, c } = await facts(o.repo, o.notes, o.sanad);
@@ -195,7 +197,6 @@ async function begin(o, print) {
     const code = await go('second look', brief.text);
     if (code) return code;
     // Review (2026-12-07, Codex note 9): the paths of the printed command are quoted, so a folder with a space works.
-    const slash = (v) => String(v).replace(/\\/g, '/');
     print(`START DONE: launch the LAUNCH line above; save its answer as ${slash(at('siblings-report.md'))}, then: node ${sh(slash(path.join(c.gate, 'siblings.mjs')))} --record ${sh(slash(at('siblings-report.md')))} --notes ${sh(slash(c.notes))}`);
     return 0;
   }

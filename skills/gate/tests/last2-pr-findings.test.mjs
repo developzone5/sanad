@@ -66,6 +66,8 @@ test('[C11] a P1 with no checking session of its own is "code only": none named,
     '   - the checking session of F2 (severity P1): the session "check-all" also checked another P0 or P1 finding; each needs its own',
     '   - the checking session of F3 (severity P1): the session "check-all" also checked another P0 or P1 finding; each needs its own',
     '   - the full suite: the test machine did not answer',
+    // 2026-12-09 (owner, release questions): the report always ends with this section and its count.
+    'BEFORE PRODUCTION RELEASE: none',
   ].join('\n'));
 });
 
@@ -94,5 +96,5 @@ test('[C11] every step ran: the report says STEPS NOT RUN: none', () => {
   const file = fresh();
   assert.equal(run('add', '--file', file, '--severity', 'P0', '--where', 'src/a.ts:1', '--text', 'any user deletes any file', '--verified', 'repro', '--session', 'check-1', '--how', 'DELETE /files/9 as a student: 204').code, 0);
   const r = run('report', '--file', file);
-  assert.equal(r.out.trim(), 'PR FINDINGS: 1\nF1 · severity P0 · src/a.ts:1 · verified: repro steps run — DELETE /files/9 as a student: 204\n   any user deletes any file\nSTEPS NOT RUN: none');
+  assert.equal(r.out.trim(), 'PR FINDINGS: 1\nF1 · severity P0 · src/a.ts:1 · verified: repro steps run — DELETE /files/9 as a student: 204\n   any user deletes any file\nSTEPS NOT RUN: none\nBEFORE PRODUCTION RELEASE: none');
 });

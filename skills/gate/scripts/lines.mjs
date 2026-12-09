@@ -36,6 +36,8 @@ import { isMain } from './is-main.mjs';
 import { readLines, droppedOf } from './check-ticket-lines.mjs';
 
 const MIN_WORDS = 8;
+// One shell word for Git Bash, as steps.mjs q (2026-12-09, owner: "every path in a printed command is quoted").
+const word = (p) => { const v = String(p).replace(/\\/g, '/'); return /^[A-Za-z0-9_\/.:=,@%+~-]+$/.test(v) ? v : `'${v.replace(/'/g, `'\\''`)}'`; };
 
 // The ticket's lines, in order: one per sentence, a heading or bullet mark taken off, the words untouched.
 // 2026-11-25 (owner, run 3): a ticket sentence wrapped over four lines became T2 to T4, each cut mid-sentence. A line
@@ -199,11 +201,11 @@ function main(argv) {
   if (path.resolve(from) !== path.resolve(ticket)) fs.writeFileSync(ticket, text);
   const branch = noTicket ? markNoTicket(path.resolve(repo)) : '';
   process.stdout.write(`LINES: ${lines.length} line(s) T1..T${lines.length} — ${path.resolve(out)}; ticket text in ${ticket}\n`);
-  process.stdout.write(`BACKGROUND: a sentence with nothing to prove goes in the plan as "T<n>: background, no check"; after the owner's go on that plan: node ${path.resolve(process.argv[1] || 'lines.mjs').split(path.sep).join('/')} --drop T<n> --go "<the owner's go, quoted>" --out ${out}\n`);
+  process.stdout.write(`BACKGROUND: a sentence with nothing to prove goes in the plan as "T<n>: background, no check"; after the owner's go on that plan: node ${word(path.resolve(process.argv[1] || 'lines.mjs'))} --drop T<n> --go "<the owner's go, quoted>" --out ${word(out)}\n`);
   // No ticket ID in the text and no --no-ticket: tell the author how to mark a task that has no ticket.
   if (!noTicket && !/\b[A-Z][A-Z0-9]+-\d+\b/.test(text)) {
-    const me = path.resolve(process.argv[1] || 'lines.mjs').split(path.sep).join('/');
-    process.stdout.write(`NO TICKET ID: the text holds no ticket ID — if this task has no ticket, mark it now, before the first commit (the commit check asks for an ID otherwise): node ${me} --no-ticket --repo ${repo || '<the repository>'}
+    const me = word(path.resolve(process.argv[1] || 'lines.mjs'));
+    process.stdout.write(`NO TICKET ID: the text holds no ticket ID — if this task has no ticket, mark it now, before the first commit (the commit check asks for an ID otherwise): node ${me} --no-ticket --repo ${repo ? word(repo) : '<the repository>'}
 `);
   }
   if (branch) process.stdout.write(`NO TICKET: branch ${branch} — the commit check asks for no ticket ID\n`);
