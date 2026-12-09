@@ -47,6 +47,7 @@ import { planFacts } from './plan-places.mjs';
 import { browserState } from './browser-check.mjs';
 import { specFor, writeSpec } from './specs.mjs';
 import { ranCommand, ranTests, remoteWords } from './test-runs.mjs';
+import { holdToLimit, heldLine, coreLimit, modeLine } from './cores.mjs';
 // The task's own folder on the test machine (2026-12-06, task-folder.mjs); a copy without the remote tools writes local specs.
 let folderThere = () => '';
 try { const t = await import(new URL('../../../scripts/remote/task-folder.mjs', import.meta.url)); folderThere = (top, project) => t.taskFolder(project, t.nameOf(top)); } catch { /* no remote tools here */ }
@@ -89,7 +90,23 @@ const TEST_RUN = /\b(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test(?::\S+)?|npx\s+vi
 const cleanDir = (d) => String(d || '').trim().replace(/^['"]|['"]$/g, '').replace(/\\/g, '/').replace(/^\.\/?/, '').replace(/\/+$/, '');
 // Review by Codex (2026-12-08): a test command that names one test file or a test filter runs part of the suite, never
 // the suite (`npx vitest run smoke.test.ts`, `dotnet test --filter Smoke`).
-const PART_RUN = /\S+\.(?:test|spec)\.[cm]?[jt]sx?\b|\s(?:-t|--grep|--filter|--testNamePattern|--test-name-pattern|-k)(?:[\s=]|$)/;
+// 2026-12-09 (review by Codex, note 8): a test file of another language too (test_x.py, x_test.py, x_test.go, x_spec.rb,
+// FooTest.java, FooTests.cs), a pytest node id (file.py::name), and the filters of go, maven and gradle (-run, -Dtest=,
+// --tests). A project or a solution (`dotnet test Api/Api.Tests.csproj`) is still the whole suite.
+const PART_RUN = /(?:^|[\s/'"=])(?:test_[\w.-]*\.py|[\w.-]+_test\.(?:py|go)|[\w.-]+_spec\.rb|[\w.-]*(?:Tests?|Spec)\.(?:java|kt|cs|scala|php))\b|\S+\.(?:test|spec)\.[cm]?[jt]sx?\b|\S+\.py::\S+|\s(?:-t|--grep|--filter|--testNamePattern|--test-name-pattern|-k|-run|--tests|-Dtest|-m|--lf|--last-failed|--deselect|--changed|--onlyChanged|--findRelatedTests|--shard|--testPathPattern|--testPathPatterns)(?:[\s=]|$)/;
+// Review by Codex (2026-12-09, note 9): the rule is "a flag that selects tests", so the selecting flags of pytest (-m, --lf,
+// --deselect), jest and vitest (--changed, --onlyChanged, --findRelatedTests, --shard, --testPathPattern) count too.
+/**
+ * The test command of a step's run, from its first word: its own line, and each next line a trailing backslash joins to it
+ * (2026-12-09, review by Codex, note 9: a test file on the continuation line was not read).
+ */
+function testCommand(run) {
+  const ls = run.slice(run.search(TEST_RUN)).split('\n');
+  let cmd = ls[0];
+  // Review by Codex (2026-12-09, note 10): a PowerShell backtick and a cmd caret end a line that goes on too.
+  for (let i = 1; /[\\`^]\s*$/.test(cmd) && i < ls.length; i++) cmd = cmd.replace(/[\\`^]\s*$/, ' ') + ls[i];
+  return cmd;
+}
 /**
  * The workflow's triggers that run on a pull request of the task: { pr: boolean } read from its `on:` part. Review by
  * Codex (2026-12-08): a push only to main runs nothing on a feature PR. A pull_request trigger counts when it has no
@@ -98,7 +115,6 @@ const PART_RUN = /\S+\.(?:test|spec)\.[cm]?[jt]sx?\b|\s(?:-t|--grep|--filter|--t
  */
 export function ciRunsOnPr(head, base = '') {
   const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const names = (t) => (base ? new RegExp(`(?:^|[\\s\\[,'"])${esc(base)}(?:[\\s\\],'"]|$)`, 'm').test(t) : null);
   const inline = /^(?:on|"on"|'on'|true):[ \t]*(\S.*)$/m.exec(head);
   if (inline) return inline[1].replace(/[[\]"']/g, ' ').split(/[\s,]+/).some((w) => /^(?:pull_request(?:_target)?|push)$/.test(w));
   const ls = head.split(/\r?\n/);
@@ -110,14 +126,47 @@ export function ciRunsOnPr(head, base = '') {
     if (!l.trim() || /^\s*#/.test(l)) continue;
     const ind = l.length - l.trimStart().length;
     if (ind === 0) break;
-    const t = /^\s*([\w-]+):/.exec(l);
-    if (!cur || ind <= cur.ind) { if (t) { cur = { name: t[1], ind, text: '' }; trig.push(cur); } continue; }
+    // 2026-12-09 (review by Codex, note 6): the rest of the trigger's own line is its text too, so the flow form
+    // `push: {branches: [main]}` keeps its filter.
+    const t = /^\s*['"]?([\w-]+)['"]?\s*:(.*)$/.exec(l);
+    if (!cur || ind <= cur.ind) { if (t) { cur = { name: t[1], ind, text: t[2].trim() ? t[2] + '\n' : '' }; trig.push(cur); } continue; }
     cur.text += l + '\n';
   }
+  // Review by Codex (2026-12-09, notes 7 and 8): a key may be quoted ('tags':), and only the values of `branches` or
+  // `branches-ignore` name branches: a `paths: [staging]` beside them is no branch. Their values are read in each YAML form
+  // (`[a, b]`, one value, or a `- a` list under the key) and matched as GitHub matches them: * within a name, ** across
+  // slashes, ? one sign, and a later !pattern takes a name out. A list that cannot be read counts for nothing.
+  const key = (k) => new RegExp(`(?:^|[\\s{,])['"]?${k}['"]?\\s*:`, 'm');
+  const unq = (s) => s.trim().replace(/^['"]|['"]$/g, '').trim();
+  const values = (text, k) => {
+    const flow = new RegExp(`(?:^|[\\s{,])['"]?${k}['"]?\\s*:\\s*\\[([^\\]]*)\\]`, 'm').exec(text);
+    if (flow) return flow[1].split(',').map(unq).filter(Boolean);
+    const one = new RegExp(`(?:^|[\\s{,])['"]?${k}['"]?\\s*:[ \\t]*([^\\s,{}\\[\\]#][^,{}\\n#]*)`, 'm').exec(text);
+    if (one) return [unq(one[1])].filter(Boolean);
+    const ls = text.split('\n');
+    const i = ls.findIndex((l) => new RegExp(`^\\s*['"]?${k}['"]?\\s*:\\s*(?:#.*)?$`).test(l));
+    if (i < 0) return [];
+    const ind = ls[i].length - ls[i].trimStart().length, out = [];
+    for (const l of ls.slice(i + 1)) {
+      if (!l.trim() || /^\s*#/.test(l)) continue;
+      const m = /^(\s*)-\s+(.+?)\s*(?:#.*)?$/.exec(l);
+      if (!m || m[1].length < ind) break;
+      out.push(unq(m[2]));
+    }
+    return out.filter(Boolean);
+  };
+  const glob = (p) => new RegExp('^' + p.split(/(\*\*|\*|\?)/).map((s) => (s === '**' ? '.*' : s === '*' ? '[^/]*' : s === '?' ? '.' : esc(s))).join('') + '$');
+  const hits = (list, b) => { let r = false; for (const p of list) { if (p.startsWith('!')) { if (glob(p.slice(1)).test(b)) r = false; } else if (glob(p).test(b)) r = true; } return r; };
   return trig.some((t) => {
-    const only = /^\s*branches:/m.test(t.text), ignore = /^\s*branches-ignore:/m.test(t.text);
-    if (/^pull_request(?:_target)?$/.test(t.name)) return only ? names(t.text) === true : ignore ? names(t.text) === false : true;
-    return t.name === 'push' && !only && !ignore;
+    const only = key('branches').test(t.text), ignore = key('branches-ignore').test(t.text);
+    if (/^pull_request(?:_target)?$/.test(t.name)) {
+      if (!only && !ignore) return true;
+      const list = values(t.text, only ? 'branches' : 'branches-ignore');
+      if (!base || !list.length) return false;
+      return only ? hits(list, base) : !hits(list, base);
+    }
+    // 2026-12-09 (review by Codex, note 7): a push with a tags filter and no branch filter runs on tags only.
+    return t.name === 'push' && !only && !ignore && !key('tags(?:-ignore)?').test(t.text);
   });
 }
 /**
@@ -158,8 +207,14 @@ export function ciTestSteps(text, base = '') {
     if (wd) { if (step) step.wd = wd[1]; else jobDir = wd[1]; continue; }
     const run = /^run:\s*(.*)$/.exec(body);
     if (run && step) {
-      if (/^[|>][-+]?\s*$/.test(run[1])) { const own = indent(l); const block = []; while (i + 1 < lines.length && (!lines[i + 1].trim() || indent(lines[i + 1]) > own)) block.push(lines[++i].trim()); step.run = block.join('\n'); }
-      else step.run = run[1];
+      // 2026-12-09 (review by Codex, note 9): every line of the run is read. The lines that belong to it are deeper than
+      // its `run:` key (two past the dash of `- run:`); a folded `>` block and a plain value on more lines join with spaces.
+      const col = item && item[1].length <= stepsIndent + 2 ? item[1].length + 2 : at;
+      const block = [];
+      while (i + 1 < lines.length && (!lines[i + 1].trim() || indent(lines[i + 1]) > col)) block.push(lines[++i].trim());
+      if (/^\|[-+]?\s*$/.test(run[1])) step.run = block.join('\n');
+      else if (/^>[-+]?\s*$/.test(run[1])) step.run = block.join('\n').replace(/([^\n])\n(?=[^\n])/g, '$1 ');
+      else step.run = [run[1], ...block].filter((x) => x.trim()).join(' ');
     }
   }
   flush();
@@ -195,7 +250,7 @@ export function ciRunsSuite(repo, side, base = '') {
     for (const s of ciTestSteps(readText(path.join(dir, n)), into)) {
       if (s.dir === null) continue;
       // The test command's own line: one naming a test file or a filter runs part of the suite only.
-      if (PART_RUN.test(s.run.slice(s.run.search(TEST_RUN)).split('\n')[0])) continue;
+      if (PART_RUN.test(testCommand(s.run))) continue;
       const named = !s.dir && rel && new RegExp(`(?:^|[\\s'"=])(?:\\./)?${rel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:/|\\s|$)`).test(s.run.slice(s.run.search(TEST_RUN)));
       if (s.dir === rel || named) return { runs: true, why: `.github/workflows/${n} runs \`${s.run.split('\n').find((x) => TEST_RUN.test(x)).trim().slice(0, 100)}\` in ${where}` };
     }
@@ -209,6 +264,37 @@ export function ciRunsSuite(repo, side, base = '') {
 const realFolder = (x) => { const r = path.resolve(String(x || '.')); try { return fs.realpathSync.native(r); } catch { return r; } };
 export const sameFolder = (a, b) => { const n = (x) => realFolder(x).replace(/\\/g, '/').replace(/\/+$/, ''); return process.platform === 'win32' ? n(a).toLowerCase() === n(b).toLowerCase() : n(a) === n(b); };
 export const QUICK_RECORD = 'quick.json';
+// 2026-12-09 (owner): "At the plan stop of a Small or Medium task, Sanad says which lane it recommends and why, in the
+// plan's first line: "go quick" when the task has no risk signal, "go" (the full lane) when it has one. I still answer with
+// one word. A new setting, sanad.quickUpTo, with values none (default), small, medium: a task of that size or smaller with
+// no risk signal takes the quick lane by itself, and the plan line says so. A task with a risk signal, and every Big task,
+// always take the full lane, whatever the setting. With the default none, nothing changes but the recommendation line."
+// A risk signal: a signal riskOf counts (every medium or big signal of the size check but both sides alone), a size up (a
+// fact the size check missed), or a size check with no answer. Which rule wins: loop-rare-cases.md "The user's switches".
+export const QUICK_UP_TO = ['none', 'small', 'medium'];
+/** The owner's sanad.quickUpTo: { value } (none when not set), with `bad` when it holds another word (read as none). */
+export function quickUpToOf(top, get = (k) => git(top, ['config', '--get', k])) {
+  const v = String(get('sanad.quickUpTo') || '').trim().toLowerCase();
+  return !v ? { value: 'none' } : QUICK_UP_TO.includes(v) ? { value: v } : { value: 'none', bad: v };
+}
+/**
+ * The lane of a task at the plan stop: { lane: 'quick'|'full'|'', auto, line }. `auto`: the setting takes the quick lane by
+ * itself. `line`: the LANE line, the plan's first line ('' where nothing is said: a Big task, or a tiny one, with no setting).
+ */
+export function laneAdvice({ size, risk = [], up = null, upTo = { value: 'none' } } = {}) {
+  const set = QUICK_UP_TO.includes(upTo && upTo.value) ? upTo.value : 'none', at = SIZE_ORDER.indexOf(size);
+  const bad = upTo && upTo.bad ? ` (sanad.quickUpTo = ${upTo.bad} is not none, small or medium: read as none)` : '';
+  const S = sizeTool?.SIGNALS || {};
+  const why = risk == null ? ['the size check gave no answer'] : [...risk.map((k) => S[k]?.label || k), ...(up && up.fact ? [`the fact the size check missed: ${up.fact}`] : [])];
+  const planStop = size === 'small' || size === 'medium';
+  if (size === 'big') return { lane: 'full', auto: false, why: 'a big task', line: set !== 'none' || bad ? `LANE: the full lane — a big task always keeps the review, whatever sanad.quickUpTo says${bad}` : '' };
+  if (at < 0) return { lane: '', auto: false, why: '', line: '' };
+  if (why.length) return { lane: 'full', auto: false, why: `risk signal: ${why.join('; ')}`, line: planStop || set !== 'none' ? `LANE: I recommend "go" (the full lane) — risk signal: ${why.join('; ')}; the review stays, whatever sanad.quickUpTo says${bad}` : '' };
+  if (set !== 'none' && at <= SIZE_ORDER.indexOf(set)) return { lane: 'quick', auto: true, line: `LANE: the quick lane, taken by your setting sanad.quickUpTo = ${set} — a ${size} task with no risk signal: no reviewer reads it, and the reports start NOT REVIEWED; "go" goes on` };
+  return { lane: 'quick', auto: false, line: planStop ? `LANE: I recommend "go quick" — a ${size} task with no risk signal; "go" keeps the full lane with the review${set !== 'none' ? ` (sanad.quickUpTo = ${set} covers smaller tasks only)` : ''}${bad}` : '' };
+}
+/** Who chose the quick lane, for the reports' NOT REVIEWED line. */
+export const quickWho = (q) => (q && q.by === 'setting' ? `the owner's setting ${q.words} took the quick lane` : `the owner said "${String(q && q.words).replace(/\s+/g, ' ')}"`);
 // The size check's signals that make the break plan due on Medium: every medium or big signal but "both sides" (code on the
 // page and the server alone names no rule at risk). Null when the size check gave no answer.
 export function riskOf(judged) {
@@ -333,8 +419,10 @@ export function otherReports(dir, engine, every = false, { firstRoundOnly = fals
 // No log, or a scanner that cannot be loaded: not known, and nothing is called answered.
 // 2026-11-28 (batch b task 1): also the session log read and the scanner's passing receipts, for the trusted records.
 const passingOf = (scan) => (scan && Array.isArray(scan.passingReceipts) ? scan.passingReceipts : []);
-function sessionNotesOf(top) {
-  try { const list = notesTool.sessionNotes({ repo: top }); return { known: true, all: [...list], reviews: reviewsOf(list.scan), transcript: list.transcript || '', passing: passingOf(list.scan) }; } catch { /* maybe a session with no note */ }
+// 2026-12-09 (speed part 1 owner list, item 2): the task's notes folder goes in too, so a host with no session log
+// reads the notes of its report files and the answers saved for them (notes.mjs REPORT_ANSWERS) instead of waiting.
+function sessionNotesOf(top, dir = '') {
+  try { const list = notesTool.sessionNotes({ repo: top, ...(dir ? { notes: dir } : {}) }); return { known: true, all: [...list], reviews: reviewsOf(list.scan), transcript: list.transcript || '', passing: passingOf(list.scan) }; } catch { /* maybe a session with no note */ }
   try {
     const newest = noteCheck.transcriptCandidates(top)[0];
     const scan = newest && noteCheck.loadScan().scanTranscript(newest);
@@ -608,6 +696,14 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
   const blocking = Object.entries(record?.entries || {}).filter(([k, e]) => e && !(e.ok === true && e.code && e.code === today) && !old.get(k)?.released);
   const proofDone = current.length > 0 && Boolean(today) && !blocking.length && !missingSides.length;
   const oldBlocking = blocking.map(([k, e]) => ({ command: Array.isArray(e.command) ? e.command.join(' ') : '', why: old.get(k)?.why || (old.get(k)?.files || []).filter((x) => !x.released).map((x) => `${x.file}: ${x.why}`).join('; ') || 'not proved on today\'s code' }));
+  // 2026-12-09 (the Big walk): a proof that passed on today's code while an older entry still blocks it is not run again
+  // until the break plan changes after that pass: the same breaks give the same answer (steps.mjs oldBlockLines).
+  const lastPass = current.reduce((m, e) => Math.max(m, Date.parse(e.at || '') || 0), 0);
+  let breaksAt = 0;
+  try { breaksAt = dir ? fs.statSync(at('breaks.json')).mtimeMs : 0; } catch { breaksAt = 0; }
+  // Review by Codex (2026-12-09, note 2): only entries of OTHER code: a proof that failed on today's code is run again
+  // after its fix, as before (its retry is the next step, not a new break).
+  const oldStuck = current.length > 0 && blocking.length > 0 && blocking.every(([, e]) => !(e.code && e.code === today)) && !missingSides.length && breaksAt <= lastPass;
   const named = (sides.length ? sides : [{ name: 'tests' }]).map((s) => at(`proof-${s.name}.log`));
   const progress = named.map((l) => readJson(l + '.progress.json')).filter(Boolean);
   // 2026-11-30 (light path C, test 6 problem 5): a proved run saved as proof-tests.log did not count for the side
@@ -671,11 +767,18 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
   if (lane === 'medium') riskSignals = foreign ? null : riskOf(judge());
   // "go quick": the owner's words at the plan stop (sanad.mjs quick).
   const quickRec = readJson(at(QUICK_RECORD));
-  const quick = quickRec && String(quickRec.words || '').trim() ? { words: String(quickRec.words).trim(), at: quickRec.at || '' } : null;
+  let quick = quickRec && String(quickRec.words || '').trim() ? { words: String(quickRec.words).trim(), at: quickRec.at || '', ...(quickRec.by === 'setting' ? { by: 'setting' } : {}) } : null;
+  // 2026-12-09 (owner, sanad.quickUpTo): the quick lane the setting took holds only while the task still has no risk signal
+  // and its size, saved or of the change as it is now, is within the setting. The owner's own "go quick" words stay as before.
+  if (quick && quick.by === 'setting') {
+    const now = foreign ? null : judge();
+    const largest = SIZE_ORDER[Math.max(SIZE_ORDER.indexOf(size), SIZE_ORDER.indexOf(now && now.size))] || size;
+    if (!laneAdvice({ size: largest, risk: now ? riskOf(now) : null, up: sizeRec && sizeRec.up, upTo: quickUpToOf(top) }).auto) quick = null;
+  }
 
   // The notes matter from the first review on; before it the session log is not read at all.
   let read = { known: false, all: [], reviews: null, transcript: '', passing: [] };
-  if (deep || pins.length) { try { const got = sessionNotes(top); read = { known: Boolean(got && got.known), all: Array.isArray(got?.all) ? got.all.filter(Boolean) : [], reviews: Array.isArray(got?.reviews) ? got.reviews : null, transcript: typeof got?.transcript === 'string' ? got.transcript : '', passing: Array.isArray(got?.passing) ? got.passing : [] }; } catch { /* not known */ } }
+  if (deep || pins.length) { try { const got = sessionNotes(top, dir); read ={ known: Boolean(got && got.known), all: Array.isArray(got?.all) ? got.all.filter(Boolean) : [], reviews: Array.isArray(got?.reviews) ? got.reviews : null, transcript: typeof got?.transcript === 'string' ? got.transcript : '', passing: Array.isArray(got?.passing) ? got.passing : [] }; } catch { /* not known */ } }
   const all = read.all;
   // The other engine's report files count as a seat's report when they are newer than the pin.
   const engine = task.engine || readText(at('engine.txt')).trim() || 'claude';
@@ -714,7 +817,7 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
     pins, lastPin, pinAtHead, round: pins.filter((p) => p && !p.short).length, reviewReported: pinAtHead && reviewReported(lastPin, read.reviews, reports, reportFiles), reviewSeats: reviewProgress(lastPin, read.reviews, reports, reportFiles),
     // 2026-11-20 (timed task): every proof log of the folder (proof*.log), so the review step names them all.
     proofLogs: dir ? (() => { try { return fs.readdirSync(dir).filter((n) => /^proof.*\.log$/i.test(n)).sort().map((n) => at(n)); } catch { return []; } })() : [],
-    proof: { done: proofDone, withBreaks: current.some((e) => Number(e.breaks) > 0), breaksEver: ents.some((e) => e.ok === true && Number(e.breaks) > 0), missingSides, entries: ents.length, oldBlocking: current.length ? oldBlocking : [], breaks: current.reduce((s, e) => s + (Number(e.breaks) || 0), 0), early: clean && earlyProof(head[2] || ''), progress, logs },
+    proof: { done: proofDone, withBreaks: current.some((e) => Number(e.breaks) > 0), breaksEver: ents.some((e) => e.ok === true && Number(e.breaks) > 0), missingSides, entries: ents.length, oldBlocking: current.length ? oldBlocking : [], oldStuck, breaks: current.reduce((s, e) => s + (Number(e.breaks) || 0), 0), early: clean && earlyProof(head[2] || ''), progress, logs },
     // beforeProof (2026-11-23): the last whole `pre-review --before-proof` run passed on the work tree as it is now.
     checks: { code: undefined, all: undefined, beforeProof: !foreign && ahead > 0 && dir ? beforeProofPassed(top, undefined, notesInputs(BEFORE_PROOF_FILES.map((n) => at(n))), base) : false,
       // full (2026-12-07, owner, speed part 1, task 3): a whole pre-review run passed on this very tree, base and list files,
@@ -989,7 +1092,7 @@ export function mineLines(decisions) {
 /** The budget and the time used (2026-11-30, owner, light path A task 3), for ready and the report. */
 export const timeLine = (f) => { const b = f.budget || {}; return `time: budget ${b.minutes} min (${b.size}, ${b.from}), used ${Number.isFinite(b.used) ? `${Math.round(b.used)} min` : 'not known (no timer for this task)'}${b.reached ? ' — budget reached: open items but a Blocker or a Bug went to the end list' : ''}`; };
 /** The line a "go quick" task's reports start with. */
-export const quickLine = (f) => `NOT REVIEWED — the owner said "${String(f.quick.words).replace(/\s+/g, ' ')}" at the plan: no reviewer read this change`;
+export const quickLine = (f) => `NOT REVIEWED — ${quickWho(f.quick)} at the plan: no reviewer read this change`;
 export function evidenceBlock(f) {
   const kinds = f.pins.map((p) => (p.short ? 'short check' : p.kind || 'full')).join(', ');
   const answered = f.notes.all.filter((n) => !f.notes.open.includes(n));
@@ -1117,6 +1220,21 @@ function saveSize(f, o, print) {
   print(up ? `SIZE UP: ${tool} → ${saved} — the fact the size check missed: ${up.fact}`
     : down ? `SIZE DOWN: ${tool} → ${saved} — the owner's words: "${down.words}"`
       : `SIZE SAVED: ${saved} — the size check's own answer; the printed steps carry it`);
+  // 2026-12-09 (owner, sanad.quickUpTo): the plan's first line, and the quick lane the setting takes by itself. The owner's
+  // own "go quick" words are never replaced; a quick lane the setting took ends when the task no longer fits it.
+  const upTo = quickUpToOf(f.top);
+  const adv = laneAdvice({ size: saved, risk: riskOf(r), up, upTo });
+  const quickFile = path.join(f.notesDir, QUICK_RECORD), had = readJson(quickFile);
+  const ownWords = had && had.by !== 'setting' && String(had.words || '').trim();
+  if (adv.auto && !ownWords) fs.writeFileSync(quickFile, JSON.stringify({ words: `sanad.quickUpTo = ${upTo.value}`, by: 'setting', size: saved, at: new Date().toISOString() }, null, 2) + '\n');
+  else if (!adv.auto && had && had.by === 'setting') {
+    fs.rmSync(quickFile, { force: true });
+    print(`QUICK: off — the quick lane your setting took no longer fits this ${saved} task; the full lane, with the review, is back`);
+  }
+  // Review by Codex (2026-12-09): with the owner's own "go quick" words saved, the plan's first line says the lane those words
+  // keep, and names what would keep the full lane, so the plan never says one lane while the steps run the other.
+  if (ownWords) print(`LANE: the quick lane, by your own words "${ownWords}"${adv.lane === 'full' ? ` — without them this ${saved} task would keep the full lane (${adv.why}); your words win, as before` : ''} (the plan's first line)`);
+  else if (adv.line) print(`${adv.line} (the plan's first line)`);
   return 0;
 }
 
@@ -1126,6 +1244,8 @@ function saveSize(f, o, print) {
 /** True when the owner's words are a plain "go quick": they say go quick and hold no word that turns it around. */
 export function isGoQuick(words) {
   const w = String(words || '');
+  // 2026-12-09 (owner: "I still answer with one word"; review by Codex): the one word "quick" alone is a go quick too.
+  if (/^\s*quick\s*[.!]?\s*$/i.test(w)) return true;
   if (!/\bgo\s+quick\b/i.test(w)) return false;
   // Review round 2 (H7): words that drop the review agree with go quick ("no need for reviews", "without review", "skip
   // the review"); any other words about a review ask for one ("but keep both reviews"): no go quick.
@@ -1159,10 +1279,16 @@ export function engineSetting(top) {
 export function sideFolder(top, cwd) {
   const dir = path.resolve(top, cwd);
   // Review (2026-11-30): a link or junction inside the repository may lead to another checkout; the real folders count.
+  // 2026-12-09 (owner; CI of PR #100 on the Windows runner): the folder may be written another way than git writes the top:
+  // the runner's temp folder C:\Users\RUNNER~1\... is C:/Users/runneradmin/... for git, and a folder reached through a
+  // link is its target for git. Only the real folders are compared (a folder not made yet: its nearest real parent), and
+  // the side's folder is kept as the top's path plus its part inside the top.
   const real = (d) => { try { return fs.realpathSync.native(d); } catch { return path.resolve(d); } };
+  const realUp = (d) => { let at = path.resolve(d); const rest = []; while (!fs.existsSync(at)) { const up = path.dirname(at); if (up === at) return path.resolve(d); rest.unshift(path.basename(at)); at = up; } return path.join(real(at), ...rest); };
   const inside = (a, b) => { const rel = path.relative(a, b); return !(rel.startsWith('..') || path.isAbsolute(rel)); };
-  if (!inside(path.resolve(top), dir) || !inside(real(top), real(dir))) throw new Error(`--cwd ${cwd} is outside the repository ${top}: give the side's folder inside it`);
-  return dir;
+  const rt = real(top), rd = realUp(dir);
+  if (!inside(rt, rd)) throw new Error(`--cwd ${cwd} is outside the repository ${top}: give the side's folder inside it`);
+  return path.join(path.resolve(top), path.relative(rt, rd));
 }
 
 /**
@@ -1181,7 +1307,8 @@ export function fixFilesOf(top, cwd, list) {
   for (const name of String(list || '').split(',').map((x) => x.trim()).filter(Boolean)) {
     const fromTop = path.resolve(top, name);
     const fromSide = cwd ? path.resolve(cwd, name) : '';
-    const dirOf = (p) => fs.existsSync(path.dirname(p));
+    // 2026-12-09 (review by Codex, note 10): a folder, not a file of the same name (a root file `config` beside web/config).
+    const dirOf = (p) => { try { return fs.statSync(path.dirname(p)).isDirectory(); } catch { return false; } };
     if (inside(top, fromTop) && fs.existsSync(fromTop)) out.push(slash(path.relative(top, fromTop)));
     else if (fromSide && inside(top, fromSide) && fs.existsSync(fromSide)) out.push(slash(path.relative(top, fromSide)));
     else if (inside(top, fromTop) && (!sub || inside(sub, fromTop) || dirOf(fromTop))) out.push(slash(path.relative(top, fromTop)));
@@ -1242,7 +1369,8 @@ function start(o) {
   const engineLine = o.engine ? `ENGINE: ${o.engine} — given to start` : setting.engine ? `ENGINE: ${setting.engine} — from the owner's setting sanad.engine; not asked`
     : setting.bad ? `ENGINE: not set — sanad.engine is "${setting.bad}", not claude or codex: ask the owner "Which engine for this task?", then start again with --engine <claude|codex>`
       : task.engine ? `ENGINE: ${task.engine} — saved for this task` : 'ENGINE: not set — ask the owner "Which engine for this task?", then start again with --engine <claude|codex>';
-  return [`START: task notes ${shown} for ${top} (base ${task.base || 'the integration branch'})`, engineLine,
+  // 2026-12-09 (owner): "Say in one line at the start of a task or install which mode is in use" (cores.mjs).
+  return [`START: task notes ${shown} for ${top} (base ${task.base || 'the integration branch'})`, engineLine, modeLine(coreLimit({ cwd: top })),
     `FILES in ${shown}: ticket-text.md (the ticket's words you save) · ticket.md (made by lines.mjs) · lines.md · check.md · places.md · siblings-report.md · siblings.md · breaks.json (one file, all sides) · proof logs: ${logs} (one per side) — use these names, the later steps read them`,
     ...projectLines(project, GATE_DIR, { notes })];
 }
@@ -1255,8 +1383,13 @@ export async function roundWithRecord(o, print, run = null) {
   const finish = startRoundRecord({ argv: ['round', ...(o.repo ? ['--repo', o.repo] : []), ...(o.notes ? ['--notes', o.notes] : [])], top, tree: () => workTree(top) });
   const held = [];
   const say = (l) => { if (HELD_LINE.test(String(l))) held.push(String(l)); print(l); };
+  // 2026-12-09 (owner: "One PC is the default and must stay usable"): the round's checks and tests run under the core
+  // limit (cores.mjs), set once on the round itself; every step inherits it. With another PC set, nothing changes here
+  // (a step that falls back to this PC holds itself: pre-review, red-proof).
+  const cores = heldLine((o.hold || holdToLimit)({ cwd: top }), 'the round');
+  if (cores) print(cores);
   let code = 3;
-  try { code = run ? await run(say) : await (await import('./run-steps.mjs')).runCommand('round', { repo: o.repo, notes: o.notes, sanad: SELF }, say); }
+  try { code = run ? await run(say) :await (await import('./run-steps.mjs')).runCommand('round', { repo: o.repo, notes: o.notes, sanad: SELF }, say); }
   finally { finish(code, held); }
   return code;
 }

@@ -23,12 +23,17 @@ const homes = [];
 test.after(() => { if (!process.env.SANAD_WALK_KEEP) for (const h of homes) fs.rmSync(h, { recursive: true, force: true }); });
 
 // A small runner that prints as vitest does: the proof reads the names of the failing tests from that output.
+// As vitest (2026-12-09, the Big walk): with no test file named it runs every *.test.mjs under src (the full suite ran
+// none and the gate read 0 tests), and the name filter -t with its value is no file.
 const RUNNER = String.raw`import { pathToFileURL } from 'node:url';
+import fs from 'node:fs';
 const all = [];
 globalThis.test = (name, fn) => all.push([name, fn]);
 {
   let bad = 0;
-  for (const file of process.argv.slice(3)) {
+  const words = process.argv.slice(3).filter((w, i, a) => w !== '-t' && a[i - 1] !== '-t');
+  const files = words.length ? words : fs.readdirSync('src').filter((n) => n.endsWith('.test.mjs')).sort().map((n) => 'src/' + n);
+  for (const file of files) {
     const from = all.length;
     // A test file that cannot load prints as vitest does: the file named alone, then the reason.
     try { await import(pathToFileURL(file).href); } catch (e) {
@@ -47,6 +52,9 @@ globalThis.test = (name, fn) => all.push([name, fn]);
 }
 `;
 const TICKET = 'An order with no due date shows "No date".';
+// The Big walk's re-check asks the owner one thing the ticket leaves open, and the owner's answer (2026-12-09, note 1).
+const QUESTION = 'should an order whose due date is in the past also show "Late"?';
+const OWNER_ANSWER = 'No, keep this change to the missing due date.';
 const testText = (second) => `import assert from 'node:assert/strict';
 import { dueLabel } from './due.mjs';
 import { row } from './list.mjs';
@@ -82,8 +90,10 @@ test('[C1] the date words say No date for no date', () => {
  * written outside the repository, and the stop after them must not ask for a build/test (owner, 2026-12-08).
  * `sibling`: src/card.mjs words the due date the same wrong way; the second look names it, it is closed with C1, the
  * plan names it as fixed (WILL FIX) and the fix and its test cover it (owner, last fix part 2, 2026-12-08).
+ * `big`: the builder sizes the task up to Big with the printed size command; the break plan comes with it, and the
+ * re-check of the fix round returns one Question for the owner, asked once on the end list (owner, 2026-12-09, note 1).
  */
-function walk(t, { bug, helper: newHelper = false, limit = true, outside = false, sibling = false }) {
+function walk(t, { bug, helper: newHelper = false, limit = true, outside = false, sibling = false, big = false }) {
   const home = slash(fs.realpathSync.native(fs.mkdtempSync(path.join(os.homedir(), 'sanad-walk-'))));
   homes.push(home);
   const gate = home + '/.claude/skills/gate/scripts', repo = home + '/work/shop', notes = home + '/notes/due';
@@ -178,9 +188,18 @@ function walk(t, { bug, helper: newHelper = false, limit = true, outside = false
       helper('independent-reviewer', `You are the independent reviewer — FRESH EYES (read-only). Read ${notes}/brief-fresh.md and review the diff.`, () => bug
         ? 'RECOMMEND: FAIL\n\nNOTES:\nBug | src/due.mjs:2 | a date of one space | shows "Due  " and not "No date"\nEND NOTES\n\nNOT VERIFIED: none'
         : 'RECOMMEND: PASS\n\nNOTES:\nnone\nEND NOTES\n\nNOT VERIFIED: none');
+      // Big: the launch file also names the risk-files reviewer; its prompt is launched as printed.
+      if (big) {
+        const launch = fs.readFileSync(notes + '/launch.md', 'utf8');
+        const risk = /^## Risk files \(Claude\) — Agent independent-reviewer, run_in_background\n\n(.+)$/m.exec(launch);
+        assert.ok(risk, 'a Big first round names the risk-files reviewer\n' + launch);
+        helper('independent-reviewer', risk[1], () => 'RECOMMEND: PASS\n\nNOTES:\nnone\nEND NOTES\n\nNOT VERIFIED: none');
+      }
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);   // a report is never written in the millisecond of the launch
       fs.writeFileSync(notes + '/codex-review.md', 'RECOMMEND: PASS\n\nNOTES:\nnone\nEND NOTES\n\nNOT VERIFIED: none\n');
-    } else helper('recheck-reviewer', `You are the independent reviewer — RE-CHECK of the fix (read-only). Read ${notes}/brief.md.`, () => 'RECOMMEND: PASS\n\nNOTES:\nnone\nEND NOTES\n\nNOT VERIFIED: none');
+    } else helper('recheck-reviewer', `You are the independent reviewer — RE-CHECK of the fix (read-only). Read ${notes}/brief.md.`, () => (big
+      ? `RECOMMEND: PASS\n\nNOTES:\nQuestion | src/due.mjs:2 | ${QUESTION} | recommend: no, keep this change to the due date\nEND NOTES\n\nNOT VERIFIED: none`
+      : 'RECOMMEND: PASS\n\nNOTES:\nnone\nEND NOTES\n\nNOT VERIFIED: none'));
   }
   // The printed ROUND line, started once; when it pauses for the reviews, they launch and the round starts again.
   function round(out) {
@@ -193,8 +212,21 @@ function walk(t, { bug, helper: newHelper = false, limit = true, outside = false
       ok(run(`node ${gate}/places.mjs --close ${notes}/places.md --set "name:noDate=C1"`));
       first = background(m[1]);
     }
+    // Big: the fix of a note moved the line a break puts back; the round stops with the printed FIX line that makes the
+    // break again on the code as it is now, filled in and run as printed, then the round starts again.
+    if (big && first.code !== 0 && /FIX break plan: /m.test(first.out)) {
+      const fix = /FIX break plan: [^:]*: (node .*)$/m.exec(first.out)[1];
+      printed.push(fix);
+      ok(run(fix.replace('--file <f>', '--file src/due.mjs').replace('--line <n>', '--line 2').replace('--put-file <file>', `--put-file ${home}/break-old-line.txt`).replace('--must-fail <words of a test title>', '--must-fail "an order with no due date shows No date"')));
+      first = background(m[1]);
+    }
     let said = ok(first);
-    if (/^ROUND PAUSE: /m.test(said)) { launchReviews(); said = ok(background(m[1])); }
+    if (/^ROUND PAUSE: /m.test(said)) {
+      // Big: the first proof runs while the first reviewers read (the pause line: launch them and start the round again in
+      // the same message), and their reports come after it. So the fix round's proof is the partial one (note 1).
+      if (big && reviews === 0) said = ok(background(m[1]));
+      launchReviews(); said = ok(background(m[1]));
+    }
     return said;
   }
 
@@ -211,7 +243,7 @@ function walk(t, { bug, helper: newHelper = false, limit = true, outside = false
     assert.equal(fs.readFileSync(handoff + '/release/base.txt', 'utf8').trim(), 'base2', 'the commands ran for real');
     outsideStops.push(stop('The install notes and scripts are written.'));
   }
-  let out = '', last = '', fixed = false, answered = false, wroteOutside = false, planOut = '';
+  let out = '', last = '', fixed = false, answered = false, wroteOutside = false, planOut = '', asked = '';
   const printed = [];   // a command copied whole from a step's printed lines is not typed by hand
   for (let turn = 0; turn < 40; turn++) {
     out = NEXT();
@@ -257,7 +289,8 @@ function walk(t, { bug, helper: newHelper = false, limit = true, outside = false
         ok(run(close.replace('P<n>', 'P' + p)));
       }
     } else if (id === 'size') {
-      ok(run(commands(out)[0])); if (!fs.existsSync(notes + '/size.txt')) write(notes + '/size.txt', 'small\n');
+      // Big: the size up as the step's own line says (--up <size> --fact "<the fact the size check missed>").
+      ok(run(commands(out)[0] + (big ? ' --up big --fact "every order screen words its due date through dueLabel"' : ''))); if (!fs.existsSync(notes + '/size.txt')) write(notes + '/size.txt', 'small\n');
       // The plan stop: the plan shows the printed place block; saving it is the printed command after the block.
       if (sibling) { planOut = out; const save = commands(out).find((c) => /plan-places\.mjs --save/.test(c)); printed.push(save); ok(run(save)); }
     }
@@ -284,8 +317,33 @@ function walk(t, { bug, helper: newHelper = false, limit = true, outside = false
       ok(run(`git -C ${repo} add src && git -C ${repo} commit --amend --no-edit`));
       ok(run(`node ${gate}/sanad.mjs self-read --repo ${repo} --notes ${notes} --found none`));
       fixed = true;
+    } else if (id === 'breaks') {
+      // The break plan (Big): the printed seed, then one break that puts the old line back, which the new test must catch.
+      for (const c of commands(out).filter((c) => /breaks\.mjs seed /.test(c))) ok(run(c));
+      write(home + '/break-old-line.txt', '  return date ? `Due ${date}` : "";\n');
+      const add = commands(out).find((c) => /breaks\.mjs add /.test(c));
+      ok(run(add.replace('--file FILE', '--file src/due.mjs').replace('--line N', '--line 2').replace('--put-file REPLACEMENT-FILE', `--put-file ${home}/break-old-line.txt`).replace('--must-fail WORDS', '--must-fail "an order with no due date shows No date"')));
+    } else if (big && /an older proof entry still blocks it: /.test(out)) {
+      // The test the fix round added was proved red on the old code only; on the break plan it needs a break of its own.
+      // The printed line names it, and the printed command adds the break.
+      const why = out.split('\n').find((l) => /an older proof entry still blocks it: /.test(l));
+      const titles = [...why.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => JSON.parse(`"${m[1]}"`));
+      assert.ok(titles.length, why);
+      const add = commands(out).find((c) => /breaks\.mjs add /.test(c));
+      for (const title of titles) ok(run(add.replace('--file FILE', '--file src/due.mjs').replace('--line N', '--line 2').replace('--put-file REPLACEMENT-FILE', `--put-file ${home}/break-old-line.txt`).replace('--must-fail TITLE', `--must-fail "${title}"`)));
+    } else if (big && id === 'last-round' && /first name the suite command: /.test(out)) {
+      // Big runs the full suite once: the step's line names the command that saves it.
+      ok(run(/first name the suite command: (node \S+\/sanad\.mjs start --repo \S+ --notes \S+ --suite "<the full suite command>")/.exec(out)[1].replace('<the full suite command>', 'node node_modules/vitest/vitest.mjs run')));
     } else if (/^ROUND: /m.test(out)) round(out);
-    else if (fixed && !answered && /still to fix and answer/.test(out)) {
+    else if (big && id === 'verdict' && !asked && /notes\.mjs ask /.test(out)) {
+      // The end list, once the whole proof and the re-check are done: asked once, then answered with the owner's words.
+      asked = ok(run(commands(out).find((c) => /notes\.mjs ask /.test(c))));
+      row(log, { type: 'user', message: { role: 'user', content: OWNER_ANSWER } });
+      const n = (new RegExp(`N(\\d+)\\b[^\\n]*${QUESTION.slice(0, 30).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`).exec(asked) || [])[1];
+      assert.ok(n, asked);
+      const said = ok(run(`node ${gate}/notes.mjs answer --user N${n} --words "${OWNER_ANSWER}" --repo ${repo}`));
+      stop((new RegExp(`^NOTE ${n}: user.*$`, 'm').exec(said) || [said])[0]);
+    } else if (fixed && !answered && /still to fix and answer/.test(out)) {
       // The round ran the fix's tests on this commit: the note is answered, then the re-check goes on.
       answered = true;
       const answer = ok(run(`node ${gate}/notes.mjs answer --fixed N1 --what "a date of only spaces shows No date, with its test" --repo ${repo}`));
@@ -312,7 +370,7 @@ function walk(t, { bug, helper: newHelper = false, limit = true, outside = false
   for (const c of calls.filter((c) => !/sanad\.mjs round /.test(c) && !printed.includes(c))) assert.doesNotMatch(c, /(?:pre-review|red-proof|evidence|places)\.mjs(?! --close)|remote-sync/, 'typed by hand: ' + c);
   const checks = rounds.join('\n').split('\n').filter((l) => /^RUN STEP \d+ \([^)]*\): \$ node \S*\/pre-review\.mjs/.test(l));
   const proofs = rounds.join('\n').split('\n').filter((l) => /^RUN STEP \d+ \([^)]*\): \$ node \S*\/red-proof\.mjs/.test(l));
-  return { checks, trace, proofs, rounds, outsideStops, planOut, ready };
+  return { checks, trace, proofs, rounds, outsideStops, planOut, ready, asked };
 }
 
 test('a clean Small task, start to ready 7 of 7 through start, round and end: the checks run twice', { timeout: 900000 }, (t) => {
@@ -355,5 +413,17 @@ test('a Small task with a sibling place of the same fault: the plan names it as 
   assert.match(planOut, /^ {4}WILL FIX: P\d+ dueLabel src\/due\.mjs:\d+ → C1$/m, planOut);
   assert.match(planOut, /^ {4}WILL FIX: P\d+ card src\/card\.mjs:1 \(second look S1\) → C1$/m, planOut);
   assert.match(planOut, /^ {4}SAME FAULT, NOT FIXED: none$/m, planOut);
+  assert.match(ready, /^ {2}\| READY: yes — 7 of 7 done/m, trace.join('\n'));
+});
+
+// 2026-12-09 (owner, note 1 of the re-check of PR #100): "Add a sixth walk: a Big task whose re-check ends with one owner
+// Question reaches "ready"." Before the fix the round printed the partial proof for ever, and the end list waited for the
+// whole proof. No time limit on this test or on its commands.
+test('a Big task whose re-check ends with one owner Question: the whole proof runs, the end list is asked once, ready 7 of 7', (t) => {
+  const { proofs, asked, ready, trace } = walk(t, { bug: true, big: true, limit: false });
+  assert.match(asked, /^ASK NOW: 1 question\(s\) for the owner, in one message/m, asked);
+  assert.ok(asked.includes(QUESTION), asked);
+  const whole = proofs.filter((l) => !/--changed-since/.test(l));
+  assert.ok(proofs.length >= 2 && whole.length >= 2, 'the first proof and the whole proof after the re-check\n' + proofs.join('\n') + '\n--- the walk:\n' + trace.join('\n'));
   assert.match(ready, /^ {2}\| READY: yes — 7 of 7 done/m, trace.join('\n'));
 });

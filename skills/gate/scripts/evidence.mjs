@@ -841,7 +841,9 @@ export async function retireTimeouts({ receipt, spec, specArg, script, run = run
 export function outputIsPiped(fd = 1) {
   try { const s = fs.fstatSync(fd); return !s.isFile() && !s.isCharacterDevice() && !(fd === 1 && process.stdout.isTTY); } catch { return false; }
 }
-export const pipedLine = (script, specArg) => `PIPED: counted only if the last line, CHECK_COMPLETED {"runId":…, stays in view (| tail keeps it, | head drops it). Or run it alone: node ${String(script).replace(/\\/g, '/')} --spec ${specArg}`;
+// One shell word for Git Bash, as steps.mjs q (2026-12-09, owner: "every path in a printed command is quoted").
+const pathWord = (p) => { const v = String(p).replace(/\\/g, '/'); return /^[A-Za-z0-9_\/.:=,@%+~-]+$/.test(v) ? v : `'${v.replace(/'/g, `'\\''`)}'`; };
+export const pipedLine = (script, specArg) => `PIPED: counted only if the last line, CHECK_COMPLETED {"runId":…, stays in view (| tail keeps it, | head drops it). Or run it alone: node ${pathWord(script)} --spec ${pathWord(specArg)}`;
 
 if (isMain(import.meta.url)) {
   const piped = outputIsPiped(1) && process.env.SANAD_RUN_STEP !== '1' && process.argv.length === 4

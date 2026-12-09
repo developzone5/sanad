@@ -31,6 +31,7 @@
 // Exit 0: done. 1: an answer or a decision the guards would not accept, or a FAIL verdict. 2: usage error.
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { isMain } from './is-main.mjs';
@@ -62,7 +63,9 @@ export const isRare = (n) => RARE.test(String((n && n.text) || '')) && !RARE_EFF
 class UsageError extends Error {}
 const usage = (message) => new UsageError(message);
 const slash = (p) => String(p).replace(/\\/g, '/');
-const quote = (p) => (/\s/.test(p) ? `"${p}"` : p);
+// One shell word for Git Bash, as steps.mjs q (2026-12-09, owner: "every path in a printed command is quoted"): a space,
+// a dollar sign or a quote in a path stays as it is.
+const quote = (p) => (/^[A-Za-z0-9_\/.:=,@%+~-]+$/.test(String(p)) ? String(p) : `'${String(p).replace(/'/g, `'\\''`)}'`);
 const oneLine = (s) => String(s).replace(/\s+/g, ' ').trim();
 const isFile = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
 const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
@@ -88,16 +91,44 @@ function reportFileNotes(files, scan) {
     const classes = [];
     const read = scan.reportNotes(text, classes);
     const seat = path.basename(file);
+    // 2026-12-09: the report's own content, so a saved answer holds for this report only (REPORT_ANSWERS).
+    const report = crypto.createHash('sha256').update(text).digest('hex').slice(0, 16);
     if (typeof scan.reportProblem !== 'function') throw usage("the hooks' scanner has no reportProblem: install the hooks of the same release as this script.");
     const problem = scan.reportProblem(text);
-    if (problem) out.push({ kind: 'Blocker', text: problem, seat });
+    if (problem) out.push({ kind: 'Blocker', text: problem, seat, report });
     // A hygiene note is set aside (state 'hygiene'), by the scanner's own rule (hygieneNote).
     for (const [i, n] of read.entries()) {
       const hygiene = typeof scan.hygieneNote === 'function' && scan.hygieneNote(n.kind, classes[i], n.text, n.asks);
-      out.push({ kind: n.kind, text: n.text, seat, ...(n.asks ? { asks: true } : {}), ...(n.endList ? { endList: true } : hygiene ? { hygiene: true } : {}) });
+      out.push({ kind: n.kind, text: n.text, seat, report, ...(n.asks ? { asks: true } : {}), ...(n.endList ? { endList: true } : hygiene ? { hygiene: true } : {}) });
     }
   }
   return out;
+}
+
+// 2026-12-09 (owner; speed part 1 owner list item 2, note 3 of the last re-check): a host with report files and no
+// readable session log (a task run in Codex). The notes come from the finished report files of the task's notes folder,
+// and an answer given there is saved in it, so a fixed Bug no longer reads as open. On a host with a session log the
+// guards read the answers from the log, and nothing here is used. An answer is saved for its report file, that file's
+// content and the note's text: the same text in another report, or in this file rewritten by a later round, is open.
+export const REPORT_ANSWERS = 'report-answers.json';
+// A finished report: its RECOMMEND line, with the marks the scanner accepts too (transcript-scan.js FAIL_VERDICT:
+// `**RECOMMEND: FAIL**`, a list mark, a heading). Review by Codex (2026-12-09, note 1): a bold FAIL report was left out.
+const FINISHED = /^[ \t]*(?:(?:[-*•]|\d{1,3}[.)]|#{1,6}|>)[ \t]+)?[`*_]*RECOMMEND:[`*_ \t]*(?:PASS|FAIL)(?![|\w])/m;
+export function reportFilesOf(folder) {
+  let names = [];
+  try { names = fs.readdirSync(folder); } catch { return []; }
+  return names.filter((n) => /\.md$/i.test(n) && (/^(?:codex|claude)-/i.test(n) || n === RECHECK_REPORT))
+    .map((n) => path.join(folder, n))
+    .filter((f) => { try { return isFile(f) && FINISHED.test(readReport(f)); } catch { return false; } })
+    .sort((a, b) => fs.statSync(a).mtimeMs - fs.statSync(b).mtimeMs || a.localeCompare(b));
+}
+const answerKey = (n) => `${n.seat}\0${n.report}\0${oneLine(n.text)}`;
+function readReportAnswers(folder) {
+  try { const j = JSON.parse(fs.readFileSync(path.join(folder, REPORT_ANSWERS), 'utf8')); return Array.isArray(j.answers) ? j.answers.filter((a) => a && typeof a.key === 'string') : []; } catch { return []; }
+}
+function saveReportAnswers(folder, rows) {
+  const had = readReportAnswers(folder).filter((a) => !rows.some((r) => r.key === a.key));
+  fs.writeFileSync(path.join(folder, REPORT_ANSWERS), JSON.stringify({ answers: [...had, ...rows] }, null, 2) + '\n');
 }
 
 // Each note with number, seat, kind, state (open | fixed | user | refuted | none | hygiene), answer and place, for this tool, the
@@ -132,13 +163,24 @@ export function sessionNotes({ repo, transcript, reports = [], notes } = {}) {
     const started = Date.parse(task.startedAt || '');
     if (Number.isFinite(started)) since = started;
   }
-  let found = '';
+  // Review by Codex (2026-12-09, note 3): the printed command names --repo (sanad.mjs gives --repo and --notes). The task's
+  // folder and its start are read here too; a session log written before that start is another task's. When no log was
+  // written since the start and the folder holds finished report files, the reports are the notes (a Codex host); the
+  // search of the logs below is as before in every other case.
+  let taskFolder = '', taskSince = since;
+  if (transcript === undefined && repo !== undefined && !files.length && store) {
+    try { taskFolder = notes ? path.resolve(notes) : typeof store.taskDirOf === 'function' ? store.taskDirOf(path.resolve(repo)) || '' : ''; } catch { taskFolder = ''; }
+    if (taskFolder && !taskSince) { try { const s = Date.parse(store.readTask(taskFolder)?.startedAt || ''); if (Number.isFinite(s)) taskSince = s; } catch { taskSince = 0; } }
+  }
+  let found = '', logsOfTask = 0;
   if (transcript !== undefined) found = findTranscript({ transcript });
   else if (repo !== undefined) {
     if (typeof scan.scanTranscript !== 'function') throw usage("the hooks' scanner has no scanTranscript: install the hooks of the same release as this script.");
     const candidates = transcriptCandidates(repo).slice(0, MAX_SESSIONS).filter((c) => { try { return fs.statSync(c).mtimeMs >= since; } catch { return false; } });
+    logsOfTask = candidates.filter((c) => { try { return fs.statSync(c).mtimeMs >= taskSince; } catch { return false; } }).length;
     const wanted = files.length ? reportFileNotes(files, scan) : null;
     searched = true;
+    if (!files.length && taskFolder && logsOfTask === 0 && reportFilesOf(taskFolder).length) candidates.length = 0;
     found = candidates.find((c) => (wanted ? sessionHolds(c, scan, wanted) : ((scan.scanTranscript(c) || {}).reviewNotes || []).length > 0)) || '';
     // A clean review writes no note. The newest session log of the task with a readable scan and zero notes is a
     // known, EMPTY list (sanad.mjs reads it the same way), so the verdict can go on to its other checks.
@@ -161,9 +203,25 @@ export function sessionNotes({ repo, transcript, reports = [], notes } = {}) {
     // partial (review, 2026-11-29): only the notes of the given reports are listed; a verdict never reads such a list.
     Object.assign(list, { source: 'session', transcript: found, checked: true, scan: r, searched, ...(ofReports ? { partial: true } : {}) });
   } else {
-    if (!files.length) throw usage(repo !== undefined ? `no session log of ${slash(repo)} holds a review note: pass --transcript <file.jsonl>, or --reports <files> on a host with no session log` : 'the notes cannot be read: give --transcript <file.jsonl>, --repo <path> or --reports <file1,file2,...>');
-    list = reportFileNotes(files, scan).map((n, i) => ({ n: i + 1, seat: n.seat, kind: n.kind, state: n.endList ? 'end-list' : n.hygiene ? 'hygiene' : 'open', answer: '', place: placeOf(n.text), text: oneLine(n.text), ...(n.asks ? { asks: true } : {}) }));
-    Object.assign(list, { source: 'reports', transcript: '', checked: false, scan: null });
+    // 2026-12-09: no session log here at all (a Codex host): the task's notes folder (--notes, or the work tree's task)
+    // gives its finished report files, and the answers saved for them (REPORT_ANSWERS). A session log that exists but
+    // holds no note never comes here (a known, empty list above), so a Claude host reads the log as before.
+    let folder = '';
+    if (notes) folder = path.resolve(notes);
+    else if (repo !== undefined && store && typeof store.taskDirOf === 'function') { try { folder = store.taskDirOf(path.resolve(repo)) || ''; } catch { folder = ''; } }
+    // Review by Codex (2026-12-09, note 3): "no session log" is no log of THIS task: one written before the task started
+    // is another task's (the search above leaves it out), so it never hides the folder's reports.
+    const own = !files.length && folder && transcript === undefined && logsOfTask === 0 ? reportFilesOf(folder) : [];
+    const read = files.length ? files : own;
+    if (!read.length) throw usage(repo !== undefined ? `no session log of ${slash(repo)} holds a review note: pass --transcript <file.jsonl>, or --reports <files> on a host with no session log` : 'the notes cannot be read: give --transcript <file.jsonl>, --repo <path> or --reports <file1,file2,...>');
+    const saved = folder ? new Map(readReportAnswers(folder).map((a) => [a.key, a])) : new Map();
+    list = reportFileNotes(read, scan).map((n, i) => {
+      const a = saved.get(answerKey(n)), was = n.endList ? 'end-list' : n.hygiene ? 'hygiene' : 'open';
+      // Install check (2026-12-09): a saved answer is no message the guards read, so the note may be answered again (the
+      // new answer replaces it, as before answers were saved); `was` keeps the rules of the note's own state.
+      return { n: i + 1, seat: n.seat, report: n.report, kind: n.kind, state: a ? a.state : was, ...(a ? { saved: true, was } : {}), answer: a ? a.answer : '', place: placeOf(n.text), text: oneLine(n.text), ...(n.asks ? { asks: true } : {}) };
+    });
+    Object.assign(list, { source: 'reports', transcript: '', checked: false, scan: null, folder });
   }
   list.groups = groupNotes(list);
   list.notes = list;
@@ -216,10 +274,11 @@ export function judgeAnswers(list, sel) {
   const add = (n, line, kind) => {
     const note = byN.get(n);
     if (!note) { refused.push({ n, reason: 'no such note in ' + (list.source === 'session' ? 'this session' : 'these reports') }); return; }
+    const state = note.saved ? note.was : note.state;
     // 2026-12-07 (owner, speed part 2 task 4; test 9 problem 10): a note past the reviewer's five waits for the owner's end
     // list; once the owner answered, it is answered with the owner's words (a user line), never as fixed or refuted. The
     // words must be in a message the owner typed; with no session log to read (report files only) they are not checked.
-    if (note.state === 'end-list') {
+    if (state === 'end-list') {
       if (kind !== 'user') { refused.push({ n, reason: PAST_FIVE_WAY }); return; }
       const said = quotable(sel.words || '');
       // Review round 1: typed after the note was given (its text in the session log), not words of an earlier answer.
@@ -228,7 +287,7 @@ export function judgeAnswers(list, sel) {
       refused.push({ n, reason: PAST_FIVE_WORDS });
       return;
     }
-    if (note.state !== 'open') { refused.push({ n, reason: 'already closed (' + note.state + ')' }); return; }
+    if (state !== 'open') { refused.push({ n, reason: 'already closed (' + note.state + ')' }); return; }
     lines.push({ n, line });
   };
   for (const n of sel.fixed || []) add(n, `NOTE ${n}: fixed${sel.noBehavior ? ', no behavior change' : ''} — ${oneLine(sel.what || '')}`, 'fixed');
@@ -402,8 +461,20 @@ export function gateLine(list, { goals, untested = 0, reviewed = true, trusted =
   const c = t.tests.count;
   if (c && (c.failed > 0 || c.passed === 0)) return { pass: false, open, line: `GATE: FAIL — tests ${c.passed}/${c.total} ✗ (receipt log: ${c.failed} failed): a PASS needs at least one test and no test failing` };
   const counted = c ? `${c.passed}/${c.total} ` : '';
-  const reviewText = t.review.quick ? `NOT REVIEWED (go quick: the owner said "${String(t.review.quick).replace(/\s+/g, ' ')}")` : 'review ✓ (security list read)';
+  // 2026-12-09 (owner, sanad.quickUpTo): a quick lane the owner's setting took says so; it is NOT REVIEWED as before.
+  const reviewText = t.review.quick ? (t.review.quickBy === 'setting' ? `NOT REVIEWED (quick lane: the owner's setting ${String(t.review.quick)})` : `NOT REVIEWED (go quick: the owner said "${String(t.review.quick).replace(/\s+/g, ' ')}")`) : 'review ✓ (security list read)';
   return { pass: true, open, line: `GATE: PASS — tests ${counted}✓ (receipt: ${t.tests.command || 'seen'}${c ? '' : '; count not read from its log'}), checks ✓ (${t.lines.what || 'the whole pre-review run'}), proof ✓, ${reviewText}, goals ${goals}/${goals} ✓` };
+}
+
+/**
+ * The gate's review record: the hooks' review record of HEAD (`rr`), or the quick lane's record (`facts.quick`). Review by
+ * Codex (2026-12-09): a quick-lane task keeps its quick record also when a review record of HEAD passed, so the gate goes on
+ * as the quick lane says and never asks for a reviewer run the quick lane has none of.
+ */
+export function gateReview(rr, facts) {
+  const quick = facts && facts.quick ? { quick: facts.quick.words, ...(facts.quick.by ? { quickBy: facts.quick.by } : {}) } : null;
+  if (rr && rr.ok) return { ok: true, ...(quick || {}) };
+  return quick ? { ok: true, ...quick } : { ok: false, why: rr ? rr.why : 'no review record' };
 }
 
 // The trusted records of the gate (batch b task 1), for the repository's HEAD tree.
@@ -487,7 +558,7 @@ export async function gateRecords(o, list) {
   const { testCount } = await import('./run-summary.mjs');
   const tests = seen.length ? { ok: true, command: `${suite} (from ${from})`, count: testCount(seen[0]) }
     : seenFocus.length ? { ok: true, count: textOnly ? null : testCount(seenFocus[0]), command: `${[seenFocus[0].executable, ...seenFocus[0].args].join(' ')}${textOnly ? ' (a text change: a passing check of this tree; it has no test command)' : ` (the focused tests; the full suite is left to CI: a ${sizedNow} change)`}` }
-      : { ok: false, why: named || (list.transcript ? `no passing receipt of ${asked} on this tree is seen in the session${roundWhy}: run it once, alone: node ${slash(path.join(here, 'evidence.mjs'))} --spec <its spec>${focusHint}` : 'no session log') };
+      : { ok: false, why: named || (list.transcript ? `no passing receipt of ${asked} on this tree is seen in the session${roundWhy}: run it once, alone: node ${quote(slash(path.join(here, 'evidence.mjs')))} --spec <its spec>${focusHint}` : 'no session log') };
   const checkLines = Boolean(facts) && (facts.lane === 'text' || facts.has.check);
   // 2026-12-07 (speed part 3, Codex review): the build counts only when the run ran with today's build setting.
   const builds = cache.buildSetting(top), sameBuilds = Boolean(record) && String(record.builds ?? '') === builds;
@@ -503,7 +574,7 @@ export async function gateRecords(o, list) {
   const rr = t.reviewRecord(top, head, tree, o.reviewStore || null);
   // Review of light path A (2026-12-01, hole 3): after the owner's "go quick" no review runs; the gate says so and does
   // not ask for a review record (the push guard still asks its REVIEW: PASS, so the owner pushes such a change).
-  const review = rr.ok ? { ok: true } : facts && facts.quick ? { ok: true, quick: facts.quick.words } : { ok: false, why: rr.why };
+  const review = gateReview(rr, facts);
   // Review (task 1 PR): the gate reads the proof record too (the lanes that ask for no proof, as "ready" reads them).
   const noProofLane = Boolean(facts) && ((facts.lane === 'text' && !facts.textProof) || (facts.testsOnly && facts.switches.testsOnlyLane));
   const proof = facts && (noProofLane || facts.proof.done) ? { ok: true } : { ok: false, why: !facts ? 'the task cannot be read' : 'the proof record holds no PROVED entry of this tree (sanad.mjs ready names what is missing)' };
@@ -605,7 +676,8 @@ export const RECHECK_REPORT = 'recheck-review.md';
 // sanad.mjs reads it (facts.notes.recheckWait) and steps.mjs proofHold lets such a note hold nothing. It closes nothing.
 export const RECHECK_WAIT = 'recheck-wait.json';
 // The noBehaviorWhy reasons that only wait for the re-check (it is not pinned, reported or saved yet).
-const RECHECK_DUE = /^(?:no re-check of the fix round is pinned yet|the re-check report is not saved|the saved re-check report is older)/;
+// 2026-12-09 (review by Codex, note 2): a failed re-check of an older commit too: the fix after it is read by the next one.
+const RECHECK_DUE = /^(?:no re-check of the fix round is pinned yet|the re-check report is not saved|the saved re-check report is older|the re-check report is of an older commit)/;
 function writeRecheckWait(notesDir, waiting) {
   const file = path.join(notesDir, RECHECK_WAIT);
   let had = [];
@@ -626,13 +698,20 @@ export function noBehaviorWhy(notesDir, note, repo) {
   const pinnedAt = Date.parse(recheck.at || '');
   if (Number.isFinite(pinnedAt) && fs.statSync(file).mtimeMs < pinnedAt) return 'the saved re-check report is older than the re-check pin: save the newest re-check report';
   const text = fs.readFileSync(file, 'utf8');
-  if (!/^\s*RECOMMEND:\s*PASS\b/m.test(text)) return 'the re-check report does not say RECOMMEND: PASS';
+  // 2026-12-09 (review by Codex, note 2): the re-check failed on its commit, and the builder fixed it in a later commit
+  // (HEAD moved past the re-check pin). That report does not read the fix: the note waits for the next re-check.
+  const stale = () => {
+    let head = '';
+    if (repo) { try { head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { head = ''; } }
+    return head && head !== recheck.commit ? `the re-check report is of an older commit (${recheck.commit.slice(0, 12)}), not HEAD (${head.slice(0, 12)}): the next re-check reads this fix; once it reports, answer again` : '';
+  };
+  if (!/^\s*RECOMMEND:\s*PASS\b/m.test(text)) return stale() || 'the re-check report does not say RECOMMEND: PASS';
   const place = placeOf(note.text);
   const m = /^(.*):(\d+)$/.exec(place);
   if (!m) return 'the note names no file:line, so git cannot show that its lines changed: answer it with the note check or the owner';
   const block = (/^\s*NOTES:([\s\S]*?)^\s*END NOTES\b/m.exec(text) || [, ''])[1];
   const fileName = path.basename(m[1]).toLowerCase();
-  if (new RegExp(`\\b(?:N|NOTE\\s*)${note.n}\\b`, 'i').test(block) || block.toLowerCase().includes(fileName + ':' + m[2])) return `the re-check report raises NOTE ${note.n} (or its place) again`;
+  if (new RegExp(`\\b(?:N|NOTE\\s*)${note.n}\\b`, 'i').test(block) || block.toLowerCase().includes(fileName + ':' + m[2])) return stale() || `the re-check report raises NOTE ${note.n} (or its place) again`;
   const reviewed = pins[reviewedAt].commit;
   let diff = '';
   try { diff = execFileSync('git', ['diff', '-U0', reviewed, recheck.commit, '--', m[1]], { cwd: repo, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }); }
@@ -643,7 +722,9 @@ export function noBehaviorWhy(notesDir, note, repo) {
     const lo = start, hi = count === 0 ? start + 1 : start + count - 1;
     return lo <= line + MARGIN && hi >= line - MARGIN;
   });
-  return touched ? '' : `git shows no change at ${place} (${MARGIN} lines either way) between the reviewed and the re-checked commit`;
+  // Review by Codex (2026-12-09, note 5): the fix came after the re-checked commit (HEAD moved past its pin): the next
+  // re-check reads it, so the note waits for it, as a failed re-check of an older commit does.
+  return touched ? '' : stale() || `git shows no change at ${place} (${MARGIN} lines either way) between the reviewed and the re-checked commit`;
 }
 
 async function runAnswer(o, out, err) {
@@ -699,6 +780,14 @@ async function runAnswer(o, out, err) {
     if (hit.length > 1) err(`${g.id} · ${g.place} · one answer for ${hit.length} notes, check that it covers each text:\n` + hit.map((n) => `  N${n} · ${list.find((x) => x.n === n).text}`).join('\n') + '\n');
   }
   out(lines.map((l) => l.line).join('\n') + '\n' + (list.checked ? '' : lines.map((l) => `NOT CHECKED: NOTE ${l.n} — ${NOT_CHECKED}`).join('\n') + '\n'));
+  // 2026-12-09: with no session log the answers are saved in the notes folder, for the notes of these reports only, so
+  // the round and the end list read a fixed Bug as fixed (REPORT_ANSWERS). The verdict still reads such a list as
+  // not reviewed (runVerdict): saving changes no pass.
+  if (list.source === 'reports' && list.folder) {
+    const stateOf = (n) => (sel.fixed.includes(n) ? 'fixed' : sel.user.includes(n) ? 'user' : 'refuted');
+    saveReportAnswers(list.folder, lines.map((l) => { const note = list.find((x) => x.n === l.n); return note && note.report ? { key: answerKey(note), state: stateOf(l.n), answer: l.line, at: new Date().toISOString() } : null; }).filter(Boolean));
+    err(`SAVED: ${lines.length} answer(s) in ${slash(path.join(list.folder, REPORT_ANSWERS))} (no session log here: the notes and the round read them from it)\n`);
+  }
   err('SEND: these NOTE lines as one message with no tool call, unless the guards of this release read them from this run.\n');
   // 2026-12-07 (owner, speed part 2 task 3; test 9 problem 8): a fixed note with no red run on the reviewed code gets the
   // exact red run through the proof tool, never a hand-made probe (a git stash cost a 173 s permission window).
@@ -723,16 +812,22 @@ export async function owedBeforeAsk({ notesDir, list, repo }) {
   if (top) { try { facts = (await import('./sanad.mjs')).readFacts({ repo: top, notes: notesDir }); } catch { facts = null; } }
   const noProofLane = Boolean(facts) && ((facts.lane === 'text' && !facts.textProof) || (facts.testsOnly && facts.switches && facts.switches.testsOnlyLane));
   if (facts && facts.proof && !facts.proof.done && !noProofLane) owed.push('the proof');
-  if (list.some((n) => n.state === 'fixed')) {
-    let pins = [];
-    try { pins = JSON.parse(fs.readFileSync(path.join(notesDir, 'review-pin.json'), 'utf8')).pins || []; } catch { pins = []; }
-    const reviewedAt = pins.map((x) => x && x.kind !== 'recheck').lastIndexOf(true);
+  let pins = [];
+  try { pins = JSON.parse(fs.readFileSync(path.join(notesDir, 'review-pin.json'), 'utf8')).pins || []; } catch { pins = []; }
+  const reviewedAt = pins.map((x) => x && x.kind !== 'recheck').lastIndexOf(true);
+  // 2026-12-09 (note 3 of the last re-check): with report files only, a fix round (a re-check pin after the last full
+  // pin) owes its re-check too, whatever the notes' states read: an answer may not be saved there.
+  const fixRound = list.source === 'reports' && pins.slice(reviewedAt + 1).some((x) => x && x.kind === 'recheck');
+  if (list.some((n) => n.state === 'fixed') || fixRound) {
     const recheck = pins.slice(reviewedAt + 1).filter((x) => x && x.kind === 'recheck').pop();
     const at = recheck ? Date.parse(recheck.at || '') : NaN;
     const runs = list.scan && Array.isArray(list.scan.reviews) ? list.scan.reviews : null;
     // Review by Codex (2026-12-08): with report files only (no session log), a pin is not a report. The re-check counts
     // once its saved report is newer than the pin, as noBehaviorWhy reads it.
-    const saved = () => { try { return fs.statSync(path.join(notesDir, RECHECK_REPORT)).mtimeMs >= (Number.isFinite(at) ? at : 0); } catch { return false; } };
+    // 2026-12-09: on a Codex host the re-check writes its own finished report (codex-recheck-<round>.md) in the folder.
+    const since = Number.isFinite(at) ? at : 0;
+    const saved = () => { try { if (fs.statSync(path.join(notesDir, RECHECK_REPORT)).mtimeMs >= since) return true; } catch { /* not saved */ }
+      return reportFilesOf(notesDir).some((f) => /^(?:codex|claude)-recheck-/i.test(path.basename(f)) && fs.statSync(f).mtimeMs >= since); };
     const done = recheck && (runs ? runs.some((r) => r && r.doneAt && !(Date.parse(r.launchAt || '') < at)) : saved());
     if (!done) owed.push('the re-check');
   }
@@ -752,7 +847,7 @@ async function runAsk(o, out) {
   if (owed.length) {
     const rows = [`END LIST LATER: the end list is asked once, after ${owed.join(' and ')}. Do those first; ask nothing now.`];
     ask.forEach((a) => rows.push(`for later: ${a.mark} ${a.text}`));
-    rows.push(`NEXT: after ${owed.join(' and ')}, run: node ${slash(path.join(here, 'notes.mjs'))} ask --notes ${quote(slash(notesDir))}`);
+    rows.push(`NEXT: after ${owed.join(' and ')}, run: node ${quote(slash(path.join(here, 'notes.mjs')))} ask --notes ${quote(slash(notesDir))}`);
     out(rows.join('\n') + '\n');
     return 0;
   }
@@ -961,7 +1056,7 @@ export async function runVerdict(o, out) {
   if (untested > goals) throw usage('--untested is larger than the number of goals');
   // 2026-12-07 (owner, speed part 3 task 1): the gate reads every result from the records; the builder types none.
   const typed = GATE_TYPED.filter((k) => o[k] !== undefined);
-  if (typed.length) throw usage(`verdict takes no typed result (${typed.map((k) => '--' + k).join(', ')}): the gate reads the test receipt, the whole pre-review run, the proof and the review record itself. Run: node ${slash(path.join(here, 'notes.mjs'))} verdict --gate --notes <dir>`);
+  if (typed.length) throw usage(`verdict takes no typed result (${typed.map((k) => '--' + k).join(', ')}): the gate reads the test receipt, the whole pre-review run, the proof and the review record itself. Run: node ${quote(slash(path.join(here, 'notes.mjs')))} verdict --gate --notes <dir>`);
   // A finished reviewer run on record, read as sanad.mjs reads it (reviewsOf). No scan, or no run: not reviewed.
   // Review (2026-11-29, Codex note 1): a list of some reports' notes only (`partial`) would hide the notes of the other
   // reports, so it never counts as reviewed: the verdict stays INCOMPLETE, as a list from report files always was.
@@ -992,7 +1087,7 @@ export async function runVerdict(o, out) {
   out('OPEN (yours): the browser check — only the owner can say it; the ship brief names it as not done until the owner gives the result\n');
   const ready = readyCode === 0;
   if (!v.pass || !ready) {
-    out(`NEXT: fix what the GATE and READY lines above name, then run this command again: node ${slash(path.join(here, 'notes.mjs'))} verdict --gate --notes ${slash(path.resolve(o.notes))}\n`);
+    out(`NEXT: fix what the GATE and READY lines above name, then run this command again: node ${quote(slash(path.join(here, 'notes.mjs')))} verdict --gate --notes ${quote(slash(path.resolve(o.notes)))}\n`);
     return 1;
   }
   for (const l of shipSteps({ repo, base: trusted.base, notes: path.resolve(o.notes) })) out(l + '\n');
@@ -1023,7 +1118,8 @@ export function shipSteps({ repo, base, notes }) {
     `  4. The ship brief, under 12 lines, plain words, one line each: What I changed and why · How I checked it (the GATE and READY lines) · Risk · Not done (the browser check is yours; every DECIDED line of the PR text; every END LIST ADDED line above, with its recommended answer) · Where it goes: Pushing ${branch} → PR base ${into}. Approve?`,
     '  5. Wait for the explicit yes; a yes to the task is not a yes to the push. Then give the owner these commands, in one block:',
     `     git push -u origin ${branch}`,
-    `     gh pr create --draft --base ${into} --title ${JSON.stringify(subject)} --body-file ${slash(path.join(notes, 'pr-body.md'))}`,
+    // 2026-12-09 (speed part 3 owner list, item 6): a notes folder with a space broke the printed --body-file path.
+    `     gh pr create --draft --base ${into} --title ${JSON.stringify(subject)} --body-file ${quote(slash(path.join(notes, 'pr-body.md')))}`,
   ];
 }
 

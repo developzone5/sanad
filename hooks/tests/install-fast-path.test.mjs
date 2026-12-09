@@ -24,6 +24,9 @@ const listsFile = path.join(top, 'scripts/install-lists.mjs');
 const slash = (v) => v.replaceAll('\\', '/');
 const lists = await import(pathToFileURL(listsFile).href);
 const cores = os.availableParallelism ? os.availableParallelism() : os.cpus().length;
+// 2026-12-09 (one PC is the default): a suite alone gets the slots of ALL this PC's cores (install-lists.mjs
+// concurrency-alone); a check held to half of them sees only those in availableParallelism.
+const allCores = os.cpus().length || cores;
 const HOST = 'fake-pc.invalid';
 const LIMIT = 170000;   // no test waits for ever
 
@@ -331,6 +334,30 @@ describe('the fast path of an install', { concurrency: 3 }, () => {
     assert.equal(f.releases(), '');
   });
 
+  // ---- 2b ----
+  // 2026-12-09 (owner): "The CI of merged PR #100 failed on main ... find what differs on the GitHub runner and add a check
+  // that would have caught it before the push." The runner's temp folder is a short name (C:\Users\RUNNER~1) that git
+  // writes another way; the changed tests now run with their temp folder reached through a link, which git also writes
+  // another way.
+  it('2b. the changed tests run with their temp folder reached through a link, as on the GitHub runner, and the line says so', { timeout: LIMIT }, async (t) => {
+    const f = fixture(t);
+    const seen = f.dir + '/temp-seen.txt';
+    f.put(f.cand, 'claude/skills/gate/tests/temp-link.test.cjs', [
+      "const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');",
+      "require('node:test')('records its temp folder', () => {",
+      "  const t = os.tmpdir();",
+      `  fs.appendFileSync(${JSON.stringify(seen)}, path.resolve(t) + '|' + fs.realpathSync.native(t) + '\\n');`,
+      '});', ''].join('\n'));
+    const r = await f.run('temp-link');
+    assert.equal(r.status, 0, r.all);
+    inOrder(r.stdout, [FAST_FIRST, 'TESTS: gate: temp-link.test.cjs',
+      'TESTS: their temp folder is reached through a link, as the GitHub runner\'s short name RUNNER~1: a test that takes a written path for the one git gives fails here',
+      /^gate changed: ℹ pass 1 ℹ fail 0\s*$/]);
+    const [written, real] = f.mark('temp-seen.txt').split('\n')[0].split('|');
+    assert.match(slash(written), /\/temp-link$/, 'the test saw the link as its temp folder');
+    assert.match(slash(real), /\/temp-real$/, 'the link leads to another written path');
+  });
+
   // ---- 3 ----
   for (const suite of ['hooks', 'gate']) {
     it(`3. (owner 2) a whole-suite test that is not a changed test fails in the background (${suite}): the install ends 0, wait says UNDONE, exit 2, the live tree is as before`, { timeout: LIMIT }, async (t) => {
@@ -630,7 +657,7 @@ describe('the fast path of an install', { concurrency: 3 }, () => {
     assert.ok(lines(f.log('one-pc')).includes('SUITES: in the background on this PC, one after the other — no other PC is set (git config --global sanad.remoteHost <its ssh name>)'), f.log('one-pc'));
     assert.equal(f.mark('gate-seen.txt'), 'no', 'the gate suite had not started when the hook suite ended');
     assert.deepEqual(f.mark('order.txt').split('\n').filter(Boolean), ['hooks-start', 'hooks-end', 'gate-start', 'gate-end']);
-    const n = lists.concurrencyAlone('here', cores);
+    const n = lists.concurrencyAlone('here', allCores);
     const whole = f.nodeRuns().filter((r) => r.pwd.includes('/live/claude/'));
     assert.equal(whole.length, 2, JSON.stringify(f.nodeRuns()));
     assert.ok(whole[0].pwd.endsWith('/claude/hooks/tests') && whole[1].pwd.endsWith('/claude/skills/gate/tests'), 'hooks, then gate: ' + JSON.stringify(whole));

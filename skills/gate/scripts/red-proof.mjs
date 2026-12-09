@@ -176,6 +176,7 @@ import { changeSet, foreignLine } from './change-set.mjs';
 import { holdTestMachine } from './test-machine-lock.mjs';
 import { syntaxProblem } from './ts-parser.mjs';
 import { titleMatches } from './test-names.mjs';
+import { holdToLimit, heldLine } from './cores.mjs';
 
 // runRemote's answer when the test machine did not answer at the sync: the proof runs here (2026-12-06).
 const RUN_HERE = Symbol('run here');
@@ -1715,11 +1716,21 @@ async function main() {
   // sync, before anything is sent, runs the proof here too.
   const gitText = (args) => { try { return execFileSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; } };
   const remoteHost = gitText(['config', '--get', 'sanad.remoteHost']);
+  let fellBack = false;
   if (remoteHost && !opts.includes('--local') && !plan && !breaks.some(b => b.single)) {
     const went = await runRemote();
     if (went !== RUN_HERE) return went;
+    fellBack = true;
   }
   if (opts.includes('--show-remote')) { say('RED-PROOF: this proof runs here (no git config sanad.remoteHost, --local, or one --break); there is no remote command to show.'); process.exit(2); }
+  // 2026-12-09 (owner: "One PC is the default and must stay usable"): the old and new copies run under the core limit
+  // (cores.mjs), set once here before the first copy; every copy inherits it. A proof that runs here because the other
+  // PC did not answer, or by --local, is held too. With another PC set, nothing else changes; a plan sent by the other PC
+  // (this is the test machine) runs as before.
+  if (!plan) {
+    const line = heldLine(holdToLimit({ cwd: repo, here: Boolean(remoteHost) && (fellBack || opts.includes('--local')) }), 'the proof');
+    if (line) say(`RED-PROOF: ${line}`);
+  }
 
   // The env file's variables for every run, read where the tests run. Only the names are shown.
   let runEnv = process.env;
@@ -2160,7 +2171,9 @@ async function main() {
       manifest.files.push(entry);
     });
     fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify(manifest, null, 2));
-    say(`RED-PROOF: backups in ${dir} (if this run is killed: node ${process.argv[1]} --restore "${dir}")`);
+    // 2026-12-09 (owner: "every path in a printed command is quoted"): one shell word each, as steps.mjs q.
+    const word = (p) => { const v = String(p).replace(/\\/g, '/'); return /^[A-Za-z0-9_\/.:=,@%+~-]+$/.test(v) ? v : `'${v.replace(/'/g, `'\\''`)}'`; };
+    say(`RED-PROOF: backups in ${dir} (if this run is killed: node ${word(process.argv[1])} --restore ${word(dir)})`);
     let result, swapError = null;
     swapped = dir;
     try {

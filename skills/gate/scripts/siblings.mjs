@@ -83,6 +83,8 @@ export const PROMPT_START = 'Seat: Sibling check, before code.';
 class UsageError extends Error {}
 const usage = (message) => new UsageError(message);
 const slash = (p) => String(p).replace(/\\/g, '/');
+// One shell word for Git Bash, as steps.mjs q (2026-12-09, owner: "every path in a printed command is quoted").
+const word = (p) => { const v = slash(p); return /^[A-Za-z0-9_\/.:=,@%+~-]+$/.test(v) ? v : `'${v.replace(/'/g, `'\\''`)}'`; };
 
 function toplevel(dir) {
   try { return execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: dir, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim(); }
@@ -762,7 +764,7 @@ function main() {
       process.stdout.write(`SIBLINGS BRIEF: ${b.brief} · T1..T${b.ticket.length}${b.dropped.length ? ` (${b.dropped.map((n) => 'T' + n).join(', ')} dropped)` : ''} · ${b.checks.length ? `C1..C${b.checks.length}` : 'no check line yet'} · ${b.places} place(s)${b.design ? ' · your design (design.md)' : ''}\n` +
         (b.design || b.asked === false ? '' : `NOTE: no design.md: on a small or medium task, write the design in three lines and one way you turned down (NOT: <way> — <why>) as ${slash(path.join(notes, 'design.md'))} and run --brief again, so the second look judges it before any code\n`) +
         launchLine(b.brief) + '\n' +
-        `THEN: save the agent's final message as ${slash(path.join(notes, REPORT))}, then run: node ${slash(path.join(here, 'siblings.mjs'))} --record ${slash(path.join(notes, REPORT))} --notes ${slash(notes)}\n`);
+        `THEN: save the agent's final message as ${slash(path.join(notes, REPORT))}, then run: node ${word(path.join(here, 'siblings.mjs'))} --record ${word(path.join(notes, REPORT))} --notes ${word(notes)}\n`);
     } else if (o.record) {
       const { out, rows, outside, jobs, jobNone, design } = recordSiblings({ report: path.resolve(o.record), notes: path.resolve(o.notes) });
       const r = checkSiblings({ rows });

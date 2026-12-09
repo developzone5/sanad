@@ -166,6 +166,16 @@ function proofLine(c, side, since, breaks = true) {
 }
 // The proof step's done test: an entry that ended PROVED on today's code, and on a path with the break plan one that ran breaks.
 const proofDone = (f) => f.proof.done && (!breakPlan(f) || f.proof.withBreaks !== false);
+// 2026-12-09 (the Big walk of the follow-up to PR #100): the proof passed on this code, yet an older proof entry still
+// blocks it, and the break plan has not changed since that pass (sanad.mjs proof.oldStuck). The same proof gives the same
+// answer, so it is not printed again: the reason is, with the command that adds a break. On the break plan the old code
+// never counts, so a test the fix round added needs a break of its own that catches it. Only on the break plan: a path
+// without one keeps its proof line as before.
+const oldStuck = (f) => Boolean(f.proof && f.proof.oldStuck && !f.proof.done && breakPlan(f));
+const oldBlockLines = (c, f) => [
+  { text: `the proof passed on this code, but an older proof entry still blocks it: ${(f.proof.oldBlocking || []).map((b) => b.why).join('; ')}. The same proof gives the same answer. Each test named there needs a break of its own that catches it (on the break plan the old code never counts): add one for each, then the proof runs again`, plain: true },
+  { text: `${tool(c, 'breaks.mjs')} add --breaks ${note(c, 'breaks.json')} --repo ${p(c.repo)} --file FILE --line N --put-file REPLACEMENT-FILE --must-fail TITLE` },
+];
 // The break plan's two lines (the breaks step, and a fix round where the plan became due after the review).
 const breakLines = (c) => [
   { text: `${tool(c, 'breaks.mjs')} seed --breaks ${note(c, 'breaks.json')} --repo ${p(c.repo)} --base ${q(c.base)}` },
@@ -312,7 +322,8 @@ export const STEPS = [
       // put its name on the list and close the S line with the place it gets, instead of "add it with places.mjs --names".
       ...((f.siblingAdds || []).length ? [
         { text: `each open S line is a sibling with the ticket's fault: put its name on the places list, close that place with its check line (above), then close the S line with the place's number, or with none: <reason> when it is not the same fault`, plain: true },
-        { text: `${tool(c, 'places.mjs')} --repo ${p(c.repo)} --names ${[...new Set(f.siblingAdds.map((s) => s.name))].join(',')} --out ${note(c, 'places.md')}` },
+        // 2026-12-09 (review by Codex, note 11): the names are one quoted word, so bash keeps a name such as $state.
+        { text: `${tool(c, 'places.mjs')} --repo ${p(c.repo)} --names ${q([...new Set(f.siblingAdds.map((s) => s.name))].join(','))} --out ${note(c, 'places.md')}` },
         { text: `${tool(c, 'siblings.mjs')} --close ${note(c, 'siblings.md')} ${f.siblingAdds.map((s) => `--set "S${s.n}=P<n>"`).join(' ')} --places ${note(c, 'places.md')}` },
       ] : []),
     ] },
@@ -323,6 +334,8 @@ export const STEPS = [
       // nothing): the size check saves the size (size.txt and size.json), and every later step carries it.
       { text: `${tool(c, 'sanad.mjs')} size --repo ${p(c.repo)} --notes ${p(c.notes)} --files PLANNED-FILES --names NAMES` },
       { text: 'it runs the size check on the plan and saves its size; the builder types no size. To size up, add --up <size> --fact "<the fact the size check missed>" (the owner sees that line); sizing down needs the owner\'s words: --down <size> --words "<the owner\'s words>"', plain: true },
+      // 2026-12-09 (owner, sanad.quickUpTo): the plan's first line is the lane, as the size command prints it.
+      { text: 'the plan\'s first line is the LANE line the size command printed, as it is (Small and Medium: the lane it recommends and why, or the quick lane the owner\'s sanad.quickUpTo took); the owner still answers with one word: "go", or "go quick" (also "quick" alone)', plain: true },
       // 2026-11-29 (owner, task 1): one stop before code. After the go, a choice with your pick that can be undone is no question.
       // 2026-12-08 (owner, install-scope part 2, rule 2): every change beyond the ticket is named in the plan, in one list.
       { text: 'the size line, then the plan with the PR plan and any design choice in it: the one stop before code; wait for the go. The plan names every change beyond the ticket in one list (BEYOND THE TICKET: <each change, or none>); after the go, add nothing to that list without asking the owner. After the go: DECIDED: <choice> — <reason> (notes.mjs decide --kind mine) for a choice with your pick that can be undone', plain: true },
@@ -390,7 +403,7 @@ export const STEPS = [
     lines: (c, f) => {
       // One proof per round (re-check 3): after a review, an open note to fix holds the proof too, since its fix changes the code.
       const hold = proofHold(f, { notes: true });
-      if (!hold) return sidesOf(c).map((s) => ({ text: proofLine(c, s, '', breakPlan(f)) }));
+      if (!hold) return oldStuck(f) ? oldBlockLines(c, f) : sidesOf(c).map((s) => ({ text: proofLine(c, s, '', breakPlan(f)) }));
       // The way on is printed too (re-check, 2026-11-23: at a pinned commit the checks step is over, so only this step
       // can name the command that opens the proof).
       return [{ text: `the proof waits: ${hold}`, plain: true }, ...(f.checks && f.checks.beforeProof === false ? [{ text: preReview(c, ' --before-proof') }] : [])];
@@ -414,7 +427,7 @@ export const STEPS = [
     done: (f) => f.notes.known && f.notes.open.filter((n) => !waitsForRecheck(f, n)).length === waitsForOwner(f).filter((n) => !waitsForRecheck(f, n)).length,
     lines: (c, f) => [
       { text: `${tool(c, 'notes.mjs')} list --open --repo ${p(c.repo)}` },
-      { text: 'the note check on the open notes (loop-rare-cases.md), then one fix batch, test first: every note that can be fixed inside the ticket is fixed, never asked; a Question with your pick: take it (notes.mjs decide --kind mine) and fix, unless the choice cannot be undone, adds or removes something a user sees that the ticket did not ask for, or you have no pick: then build nothing for it and ask the owner at once (notes.mjs ask --now), as loop.md says; it holds neither the proof nor the re-check: go on with them. Every other question for the owner waits for the end list, asked once after the proof and the re-check', plain: true },
+      { text: 'the note check on the open notes (loop-rare-cases.md), then one fix batch, test first: every note that can be fixed inside the ticket is fixed, never asked; a Question with your pick: take it (notes.mjs decide --kind mine) and fix, unless the choice cannot be undone, adds or removes something a user sees that the ticket did not ask for, or you have no pick: then build nothing for it and ask the owner at once (notes.mjs ask --now), as loop.md says; it holds neither the proof nor the re-check: go on with them. Every other question for the owner waits for the end list, asked once after the proof and the re-check. Which wins: for such a Question, ask at once (loop.md:64) wins over the end-list wait, also when a Bug is open beside it', plain: true },
       ...ownerList(f),
     ] },
   { id: 'fix-round', loop: 'Step 3.5, item 6', lanes: ALL,
@@ -449,7 +462,7 @@ export const STEPS = [
     lines: (c, f) => {
       const hold = noProofStep(f) || proofDone(f) ? '' : proofHold(f, { notes: true });
       return [
-        ...(noProofStep(f) || proofDone(f) ? [] : hold ? [{ text: `the proof waits: ${hold}`, plain: true }, ...(f.checks && f.checks.beforeProof === false ? [{ text: preReview(c, ' --before-proof') }] : [])] : [...(lateBreaks(f) ? breakLines(c) : []), ...sidesOf(c).map((s) => ({ text: proofLine(c, s, '', breakPlan(f)) }))]),
+        ...(noProofStep(f) || proofDone(f) ? [] : hold ? [{ text: `the proof waits: ${hold}`, plain: true }, ...(f.checks && f.checks.beforeProof === false ? [{ text: preReview(c, ' --before-proof') }] : [])] : [...(lateBreaks(f) ? breakLines(c) : []), ...(oldStuck(f) ? oldBlockLines(c, f) : sidesOf(c).map((s) => ({ text: proofLine(c, s, '', breakPlan(f)) })))]),
         ...(f.suite.done ? [] : suiteLines(c, f)),
         ...(noProofStep(f) || proofDone(f) ? (f.checks.full ? [] : [{ text: preReview(c) }]) : [{ text: 'the full checks run after the proof', plain: true }]),
       ];
@@ -503,7 +516,8 @@ export const STEPS = [
 function ownerList(f) {
   const wait = waitsForOwner(f);
   if (!wait.length) return [];
-  return [{ text: `FOR THE END LIST (asked once, at the end; go on with the rest): ${wait.length} note(s) that need the owner's words, for the end list, later: asked once the proof and the re-check are done`, plain: true },
+  // 2026-12-09 (review by Codex, note 4): the notes step asks some Questions at once; this line says which rule wins.
+  return [{ text: `FOR THE END LIST (asked once, at the end; go on with the rest): ${wait.length} note(s) that need the owner's words, for the end list, later: asked once the proof and the re-check are done. Which wins: a Question whose choice cannot be undone, adds or removes what a user sees beyond the ticket, or has no pick is asked at once instead (notes.mjs ask --now): ask at once (loop.md:64) wins over this wait, also when a Bug is open beside it`, plain: true },
     ...wait.map((n) => ({ text: `  NOTE ${n.n}: ${String(n.text || '').slice(0, 160)}`, plain: true }))];
 }
 
@@ -673,11 +687,15 @@ export function roundPlan(c, f) {
   if (!proof) {
     if (unnamed) { /* said above */ }
     else if (breakPlan(f) && !(f.has && f.has.breaks)) waits.push('the proof waits: the break plan is due first (breaks.json)');
+    else if (oldStuck(f)) waits.push('the round waits: the proof passed on this code, but an older proof entry still blocks it; next names the test that needs a break of its own');
     else {
       // A fix round's proof is partial (what changed since the review before) while its re-check reads; once that
       // re-check reported with no open note, the whole proof (the last round).
       const prev = f.pinAtHead ? f.pins[f.pins.length - 2] : f.lastPin;
-      const last = f.pinAtHead && f.lastPin && f.lastPin.kind === 'recheck' && f.reviewReported && f.notes.known && !f.notes.open.length;
+      // 2026-12-09 (review by Codex, note 1): a note that waits for the owner's end list is not open here either (`open`
+      // above): on Big a re-check that ended with one Question printed the partial proof for ever, and the end list waits
+      // for the whole proof.
+      const last = f.pinAtHead && f.lastPin && f.lastPin.kind === 'recheck' && f.reviewReported && f.notes.known && !open;
       const since = prev && !last && !wholeBreaks(f) ? prev.ref || prev.commit || '' : '';
       for (const s of sidesOf(c)) add('proof', proofLine(c, s, since, breakPlan(f)));
       proofComes = !since || !breakPlan(f);
