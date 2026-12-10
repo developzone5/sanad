@@ -76,8 +76,11 @@ function shim(pointer = pointerFile()) {
     `# Written by push-lock.cjs install. Remove it with: node <Sanad's plugin folder>/hooks/push-lock.cjs remove --repo <this repository>`,
     `# Sanad's plugin folder is read from ${slash(pointer)} on every push.`,
     `root=$(head -n 1 ${q(pointer)} 2>/dev/null | tr -d '\\r')`,
+    // Review 2026-12-10 (Codex, note 3 and re-check note 4): only an absolute folder of this system; a relative one (and
+    // `C:/...` outside Windows is relative) would run a script of the repository being pushed.
+    process.platform === 'win32' ? 'case "$root" in /*|[A-Za-z]:/*) ;; *) root= ;; esac' : 'case "$root" in /*) ;; *) root= ;; esac',
     'if [ -z "$root" ] || [ ! -f "$root/hooks/push-lock.cjs" ]; then',
-    `  echo "PUSH LOCK: refused — Sanad's plugin folder is not known (no ${slash(pointer)}, or no hooks/push-lock.cjs in the folder it names). Start one Claude session with the sanad plugin so its setup writes it, then push again." >&2`,
+    `  echo "PUSH LOCK: refused — Sanad's plugin folder is not known (no ${slash(pointer)}, a folder that is not absolute, or no hooks/push-lock.cjs in the folder it names). Start one Claude session with the sanad plugin so its setup writes it, then push again." >&2`,
     '  exit 1',
     'fi',
     `exec ${q(process.execPath)} "$root/hooks/push-lock.cjs" check "$@"`, ''].join('\n');
@@ -85,6 +88,9 @@ function shim(pointer = pointerFile()) {
 function install(repo) {
   const h = hooksDir(repo);
   if (h.error) return { code: 1, line: `PUSH LOCK: not installed — ${h.error}.` };
+  // Review 2026-12-10 (Codex re-check 2, note 6): git runs the hook in the checkout, so a relative pointer path would be
+  // read from the repository being pushed, and it could name its own guard.
+  if (!path.isAbsolute(pointerFile())) return { code: 1, line: `PUSH LOCK: not installed — the plugin data folder (${slash(pointerFile())}) is not an absolute path; nothing was changed.` };
   const file = path.join(h.dir, 'pre-push');
   if (fs.existsSync(file)) {
     const text = fs.readFileSync(file, 'utf8');

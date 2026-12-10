@@ -137,6 +137,9 @@ function pick(res) {
   const o = {};
   for (const k of FIELDS) o[k] = res[k];
   o.openNotes = (res.openReviewNotes || []).map((n) => n.n);
+  // Review 2026-12-10 (Codex, note 13): the push guard reads the passing receipts, the stop gate the jobs still open.
+  o.passingReceipts = (res.passingReceipts || []).map((r) => [r.toplevel, r.treeBefore, r.treeAfter, r.cwd, r.seq]);
+  o.openJobs = (res.openJobs || []).map((j) => [j.id, j.ended, j.file]);   // the file: the stop gate names it (re-check note 13)
   return JSON.stringify(o);
 }
 

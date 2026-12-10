@@ -227,6 +227,57 @@ test('5. plugin PR: only this plugin\'s own evidence.mjs by its absolute path co
   }
 });
 
+// Review 2026-12-10 (Codex, note 2): PowerShell reads /c/Users/... as C:\c\Users\..., another file. Only a Git Bash
+// command earns credit with that form; the C:/ form counts in both.
+test('5. plugin PR: the Git Bash /c/ form counts only in the Bash tool, never in PowerShell', { skip: process.platform !== 'win32' && 'the /c/ form is Windows only' }, () => {
+  const m = /^([A-Za-z]):\/(.*)$/.exec(EVIDENCE_JS);
+  const gitBashForm = 'node "/' + m[1].toLowerCase() + '/' + m[2] + '" --spec fixture.json';   // quoted: the checkout path may hold a space
+  const ps = (command, output) => { const id = 'p' + (++seq); return [call(id, 'PowerShell', { command }), done(id, output)]; };
+  assert.equal(scanOf([...edit('src/App.ts'), ...shell(gitBashForm, record() + '\n' + PASS)]).passingReceipts.length, 1, 'Bash');
+  assert.equal(scanOf([...edit('src/App.ts'), ...ps(gitBashForm, record() + '\n' + PASS)]).passingReceipts.length, 0, 'PowerShell');
+  assert.equal(scanOf([...edit('src/App.ts'), ...ps('node "' + EVIDENCE_JS + '" --spec fixture.json', record() + '\n' + PASS)]).passingReceipts.length, 1, 'PowerShell, C:/ form');
+  // Re-check note 7: in PowerShell that form runs another file, so its output sent into a code file is a code edit.
+  const r = scanOf([...shell('dotnet test', PASS), ...ps(gitBashForm + ' > src/App.cs', '')]);
+  assert.ok(r.lastEdit > r.lastVerify, 'PowerShell: the redirect into src/App.cs is an edit after the last check');
+  // Re-check 2, note 10: in Git Bash the same form is the evidence run, and its report file is no code edit.
+  const b = scanOf([...shell('dotnet test', PASS), ...shell(gitBashForm + ' > src/App.cs', '')]);
+  assert.ok(b.lastEdit < b.lastVerify || b.lastEdit === -1, 'Bash: the evidence report is not an edit');
+});
+// Re-check 2, note 5: outside Windows a backslash is part of a file name, so `scripts\evidence.mjs` is another file.
+test('5. plugin PR: outside Windows a backslash in the script path names another file', { skip: process.platform === 'win32' && 'a backslash separates folders on Windows' }, () => {
+  const other = EVIDENCE_JS.replace(/\/evidence\.mjs$/, '\\evidence.mjs');
+  assert.equal(scanOf([...edit('src/App.ts'), ...shell(`node '${other}' --spec fixture.json`, record() + '\n' + PASS)]).passingReceipts.length, 0);
+});
+// Review 2026-12-10 (Codex, note 11): a plugin folder whose name holds `%` or `$`.
+test('5. plugin PR: a % in the plugin folder is plain text and counts; a $ never counts, quoted or not', () => {
+  // The real reader, run from a plugin folder whose name holds `%` and `$` (its own lib files, copied there).
+  const readerFrom = (plugin) => {
+    fs.cpSync(path.join(hooks, 'lib'), path.join(plugin, 'hooks', 'lib'), { recursive: true });
+    return createRequire(path.join(plugin, 'hooks', 'x.js'))('./lib/transcript-scan.js');
+  };
+  const receipts = (reader, command) => {
+    const file = path.join(root, 'scan-' + (++runs) + '.jsonl');
+    fs.writeFileSync(file, [...edit('src/App.ts'), ...shell(command, record() + '\n' + PASS)].map((e) => JSON.stringify(e) + '\n').join(''));
+    return reader.scanTranscript(file).passingReceipts.length;
+  };
+  const pct = path.join(root, 'plugins 100%', 'sanad');
+  const pctWord = pct.replace(/\\/g, '/') + '/skills/gate/scripts/evidence.mjs';
+  assert.equal(receipts(readerFrom(pct), `node "${pctWord}" --spec fixture.json`), 1, '% is plain text');
+  const dollar = path.join(root, 'plugins a$b', 'sanad');
+  const word = dollar.replace(/\\/g, '/') + '/skills/gate/scripts/evidence.mjs';
+  const reader = readerFrom(dollar);
+  // Outside single quotes both shells put a variable's value there; inside them it would be the folder, but one rule for
+  // every form keeps this reader and trusted.mjs the same (review 2026-12-10, Codex re-check notes 3, 8 and 9).
+  assert.equal(receipts(reader, `node '${word}' --spec fixture.json`), 0, 'single quotes');
+  assert.equal(receipts(reader, `node "${word}" --spec fixture.json`), 0, 'double quotes: the shell puts the value of $b there');
+  // Another argument that holds the single-quoted path changes nothing.
+  assert.equal(receipts(reader, `node "${word}" --spec fixture.json '${word}'`), 0, 'quoted copy in another argument');
+  // A variable in place of the folder never counts, quoted or not.
+  for (const v of ['$CLAUDE_PLUGIN_ROOT', '${CLAUDE_PLUGIN_ROOT}', '%CLAUDE_PLUGIN_ROOT%']) {
+    assert.equal(receipts(reader, `node '${v}/skills/gate/scripts/evidence.mjs' --spec fixture.json`), 0, v);
+  }
+});
+
 // ---- finding 6: failure-shaped words in a run that passed ---------------------------------------------------------------
 test('6. with exit 0 and the runner\'s own pass line, loose failure words do not make the run failed', () => {
   allows([...edit('src/App.ts'), ...shell('npx vitest run', 'Import finished: 12 imported, 3 failed rows listed\n Tests  3 passed (3)')]);

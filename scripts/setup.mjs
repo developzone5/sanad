@@ -21,7 +21,8 @@
 //   node setup.mjs --auto     what session-start.js runs: as above for the installed plugin; for a --plugin-dir folder it
 //                             changes nothing and only names what is due (exit 0)
 // Test seams: SANAD_SETUP_HOME (the user's home), CLAUDE_CONFIG_DIR (the Claude home), CLAUDE_PLUGIN_DATA,
-// SANAD_SETUP_INSTALLED=1|0 (treat this folder as the installed plugin or not), SANAD_SETUP_NO_TASKS=1.
+// SANAD_SETUP_INSTALLED=1|0 (treat this folder as the installed plugin or not), SANAD_SETUP_NO_TASKS=1. No seam names
+// another script to run: the task script is always this folder's own (review 2026-12-10, Codex re-check note 1).
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -49,6 +50,7 @@ function isInside(child, parent) {
 const slashRoot = () => ROOT.replace(/\\/g, '/');
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, ''));
 const stamp = () => new Date().toISOString().replace(/[:.]/g, '-');
+const textHash = (text) => crypto.createHash('sha256').update(text).digest('hex');
 
 // ---- 1. settings ---------------------------------------------------------------------------------------------------
 
@@ -106,6 +108,12 @@ function filesUnder(dir) {
     .map((d) => path.relative(dir, path.join(d.parentPath ?? d.path, d.name)));
 }
 
+// A `[table]` or `[[array.table]]` header line, with or without a comment after it (review 2026-12-10, Codex note 4:
+// `[agents] # mine` was missed, and a second `[agents]` table was added; re-check note 12: an `[[array]]` header was not
+// seen as the end of the table before it). An array table's name ends in `[]`, so no wanted key is ever put in one.
+const TABLE_HEADER = /^(?:\[\[\s*([^\[\]]+?)\s*\]\]|\[\s*([^\[\]]+?)\s*\])\s*(?:#.*)?$/;
+const tableOf = (m) => (m[1] !== undefined ? m[1] + '[]' : m[2]);
+
 /** Top-level `key = value` lines and `[table]` keys of a small TOML file: [{ table, key, line }]. */
 function tomlKeys(text) {
   const out = [];
@@ -113,8 +121,8 @@ function tomlKeys(text) {
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
     if (!line || line.startsWith('#')) continue;
-    const t = /^\[([^\]]+)\]$/.exec(line);
-    if (t) { table = t[1].trim(); continue; }
+    const t = TABLE_HEADER.exec(line);
+    if (t) { table = tableOf(t); continue; }
     const kv = /^([A-Za-z0-9_.-]+)\s*=/.exec(line);
     if (kv) out.push({ table, key: kv[1], line });
   }
@@ -125,7 +133,13 @@ function tomlKeys(text) {
 export function mergeToml(text, wanted) {
   let lines = text.replace(/\r\n/g, '\n').split('\n');
   const changes = [];
+  const conflicts = [];
   for (const w of wanted) {
+    // Re-check 2, note 13: a file that holds `[[agents]]` cannot also hold `[agents]` (invalid TOML): the key is left out.
+    if (w.table && lines.some((l) => { const t = TABLE_HEADER.exec(l.trim()); return t && tableOf(t) === w.table + '[]'; })) {
+      conflicts.push(`${w.table}.${w.key}`);
+      continue;
+    }
     let table = '';
     let start = -1;          // index of the first line of the table's body (top level: 0)
     let end = lines.length;  // index of the next table header
@@ -133,10 +147,10 @@ export function mergeToml(text, wanted) {
     if (!w.table) start = 0;
     for (let i = 0; i < lines.length; i++) {
       const s = lines[i].trim();
-      const t = /^\[([^\]]+)\]$/.exec(s);
+      const t = TABLE_HEADER.exec(s);
       if (t) {
         if (table === w.table && start >= 0 && end === lines.length) end = i;
-        table = t[1].trim();
+        table = tableOf(t);
         if (table === w.table && start < 0) start = i + 1;
         continue;
       }
@@ -157,30 +171,54 @@ export function mergeToml(text, wanted) {
   }
   let out = lines.join('\n');
   if (!out.endsWith('\n')) out += '\n';
-  return { text: out, changes };
+  return { text: out, changes, conflicts };
 }
 
 function codexStep(p, plan, manifest) {
   if (!fs.existsSync(p.codex)) { plan.notes.push('Codex: ~/.codex not found, Codex files skipped'); return; }
   const placed = [];
+  const placedHash = {};
+  // Windows file names ignore case (re-check 2, note 7): `A.md` recorded and `a.md` placed are the same file.
+  const key = (f) => (process.platform === 'win32' ? path.resolve(f).toLowerCase() : path.resolve(f));
+  const ownedBefore = new Set((manifest.placed || []).filter((f) => manifest.placedHash && manifest.placedHash[f]).map(key));
   const place = (srcDir, destDir, filter) => {
     for (const rel of filesUnder(srcDir).filter(filter)) {
       const dest = path.join(destDir, rel);
       const text = withRoot(fs.readFileSync(path.join(srcDir, rel), 'utf8'));
-      placed.push(dest);
-      if (!fs.existsSync(dest) || fs.readFileSync(dest, 'utf8') !== text) plan.writes.push({ file: dest, text, why: `Codex: ${path.relative(p.home, dest).replace(/\\/g, '/')}`, backup: fs.existsSync(dest) });
+      const same = fs.existsSync(dest) && fs.statSync(dest).isFile() && fs.readFileSync(dest, 'utf8') === text;
+      if (!same) plan.writes.push({ file: dest, text, why: `Codex: ${path.relative(p.home, dest).replace(/\\/g, '/')}`, backup: fs.existsSync(dest) });
+      // Re-check 2, note 4: a file is recorded as setup's own only when setup writes it now or wrote it before; an equal
+      // file another tool put there first stays that tool's, and a later update never removes it.
+      if (!same || ownedBefore.has(key(dest))) { placed.push(dest); placedHash[dest] = textHash(text); }
     }
   };
   place(path.join(ROOT, 'codex', 'agents'), path.join(p.codex, 'agents'), (f) => f.endsWith('.toml'));
   place(path.join(ROOT, 'codex', 'skills'), p.agents, () => true);
-  // A file placed before that the plugin no longer has.
-  for (const old of manifest.placed || []) if (!placed.includes(old) && fs.existsSync(old)) plan.removes.push({ file: old, why: `Codex: no longer in the plugin: ${old}` });
+  // A file placed before that the plugin no longer has. Review 2026-12-10 (Codex, note 1 and re-check notes 2 and 5): it
+  // is removed only when it is still the file this step wrote (the same content hash, so not a file another tool or the
+  // user put there since), and only inside the two folders this step places into, followed through any link.
+  const real = (f) => { try { return fs.realpathSync.native(f); } catch { return null; } };
+  const within = (f, dir) => { const rf = real(path.dirname(f)), rd = real(dir); return !!rf && !!rd && (rf === rd || isInside(rf, rd)); };
+  const ours = (f) => typeof f === 'string' && path.isAbsolute(f) && (within(f, path.join(p.codex, 'agents')) || within(f, p.agents));
+  const oldHash = manifest.placedHash || {};
+  const placedNow = new Set(placed.map(key));
+  const wantedNow = new Set(plan.writes.map((w) => key(w.file)));
+  for (const old of manifest.placed || []) {
+    if (placedNow.has(key(old)) || wantedNow.has(key(old)) || !ours(old) || !oldHash[old] || !fs.existsSync(old)) continue;
+    // Re-check 2, note 8: only a plain file is read and removed; a link or a folder in its place stays.
+    const st = fs.lstatSync(old);
+    if (st.isSymbolicLink() || !st.isFile()) continue;
+    if (textHash(fs.readFileSync(old, 'utf8')) !== oldHash[old]) continue;
+    plan.removes.push({ file: old, why: `Codex: no longer in the plugin: ${old}` });
+  }
   plan.placed = placed;
+  plan.placedHash = placedHash;
   const example = path.join(ROOT, 'codex', 'config.example.toml');
   if (fs.existsSync(example)) {
     const file = path.join(p.codex, 'config.toml');
     const have = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
-    const { text, changes } = mergeToml(have, tomlKeys(fs.readFileSync(example, 'utf8')));
+    const { text, changes, conflicts } = mergeToml(have, tomlKeys(fs.readFileSync(example, 'utf8')));
+    if (conflicts.length) plan.notes.push(`Codex config: not set, because ${file.replace(/\\/g, '/')} has an array table of the same name: ${conflicts.join(', ')}`);
     if (changes.length) plan.writes.push({ file, text, why: `Codex config: ${changes.join(', ')}`, backup: fs.existsSync(file) });
   }
 }
@@ -193,9 +231,70 @@ function pointerStep(p, plan) {
   if (!fs.existsSync(file) || fs.readFileSync(file, 'utf8') !== text) plan.writes.push({ file, text, why: 'push-lock pointer: the plugin folder', backup: false });
 }
 
+const TASK_SCRIPT = path.join(ROOT, 'scripts', 'docker', 'register-tasks.ps1');
+/** The tasks register-tasks.ps1 makes, read from the script itself: [{ name, ifApp }]. ifApp: the task is made only when
+ *  that program exists (the script's `if (Test-Path $app)` around it). */
+export function taskNames(text) {
+  const out = [];
+  let guarded = false;
+  for (const line of String(text).split(/\r?\n/)) {
+    if (/^\s*if\s*\(\s*Test-Path\s+\$app\s*\)/i.test(line)) guarded = true;
+    const m = /-TaskName\s+'([^']+)'/.exec(line);
+    if (m) out.push({ name: m[1], ifApp: guarded });
+  }
+  return out;
+}
+// 2026-12-10 (owner, after a test run of the old code re-pointed the real "Sanad Docker Idle Stop" task): a test or a
+// proof run never registers or changes a real task. Under a test (node --test sets NODE_TEST_CONTEXT for every process it
+// starts) or with a test home, only tasks named "Sanad Test …" may be registered; any other name refuses the step.
+export const TEST_TASK_PREFIX = 'Sanad Test ';
+/** What a task script would change that is no test task: real names, and any task command whose name is not written
+ *  on its own line as -TaskName '<name>' (a name in a variable, schtasks, Set- or Unregister-ScheduledTask). */
+export function notTestTasks(text) {
+  const out = [];
+  for (const line of String(text).split(/\r?\n/)) {
+    const code = line.replace(/^\s*#.*$/, '');
+    if (/\b(?:schtasks|Set-ScheduledTask|Unregister-ScheduledTask|Disable-ScheduledTask|Enable-ScheduledTask|Start-ScheduledTask|Stop-ScheduledTask|Schedule\.Service|RegisterTaskDefinition)\b/i.test(code)) out.push(`(a task command: ${code.trim().slice(0, 60)})`);
+    const registers = (code.match(/\bRegister-ScheduledTask\b/gi) || []).length;
+    const named = (code.match(/-TaskName\s+'[^']+'/g) || []).length;
+    // Re-check 2, note 2: one registration per line, with its own literal name; two on one line are refused.
+    if (registers > 1 || named > 1) out.push('(more than one task on one line)');
+    else if (registers && !named) out.push('(a task whose name the script does not give as -TaskName \'…\')');
+  }
+  for (const t of taskNames(text)) if (!t.name.startsWith(TEST_TASK_PREFIX)) out.push(t.name);
+  if (!taskNames(text).length) out.push('(no task name in the script)');
+  return out;
+}
+export const underTest = (env) => !!(env.NODE_TEST_CONTEXT || env.SANAD_SETUP_HOME || env.SANAD_SETUP_INSTALLED);
+/** Real tasks are touched only by the plugin installed in the Claude home's plugin cache, outside any test (re-check 2,
+ *  note 1: a proof run outside node --test, or a checkout or copy of the plugin, never registers a real task). */
+export const mayTouchRealTasks = (env, p) => !underTest(env) && isInside(ROOT, path.join(p.claude, 'plugins', 'cache'));
+// Windows programs by their full path (re-check 2, note 3): a bare name is looked up in the current folder first, so a
+// project folder could hold its own schtasks.exe or powershell.exe.
+const SYSTEM32 = () => path.join(process.env.SystemRoot || 'C:\\Windows', 'System32');
+const SCHTASKS = () => path.join(SYSTEM32(), 'schtasks.exe');
+const POWERSHELL = () => path.join(SYSTEM32(), 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+const DOCKER_APP = () => path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Docker', 'Docker', 'Docker Desktop.exe');
+/** The .ps1 files a task definition (schtasks /XML) runs. */
+export function taskScripts(xml) {
+  const text = String(xml || '').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
+  return [...text.matchAll(/([A-Za-z]:\\[^"<>|]*?\.ps1)\b/gi)].map((m) => m[1]);
+}
 function tasksStep(p, plan, manifest, env) {
   if (process.platform !== 'win32' || env.SANAD_SETUP_NO_TASKS === '1') return;
-  if (manifest.tasksRoot !== slashRoot()) plan.tasks = true;
+  if (manifest.tasksRoot !== slashRoot()) { plan.tasks = true; return; }
+  // Review 2026-12-10 (Codex, note 6 and re-check notes 10 and 11): every task the script makes must still be there.
+  // Any answer but "there" (missing, a timeout, an error) makes the registration due again; it is safe to run again.
+  let names = [];
+  try { names = taskNames(fs.readFileSync(TASK_SCRIPT, 'utf8')); } catch { plan.tasks = true; return; }
+  if (!names.length) { plan.tasks = true; return; }
+  for (const t of names) {
+    if (t.ifApp && !fs.existsSync(DOCKER_APP())) continue;
+    const q = spawnSync(SCHTASKS(), ['/Query', '/TN', t.name, '/XML'], { encoding: 'utf8', cwd: ROOT, timeout: 10000, windowsHide: true });
+    if (q.status !== 0) { plan.tasks = true; return; }
+    // Re-check 2, note 9: a task that runs a script of another folder (a removed copy) is due again too.
+    if (taskScripts(q.stdout).some((f) => !isInside(f, ROOT))) { plan.tasks = true; return; }
+  }
 }
 
 // ---- the run -------------------------------------------------------------------------------------------------------
@@ -218,7 +317,7 @@ function readManifest(p) {
 export function plan(env = process.env) {
   const p = places(env);
   const manifest = readManifest(p);
-  const out = { places: p, writes: [], removes: [], notes: [], errors: [], tasks: false, placed: manifest.placed || [] };
+  const out = { places: p, writes: [], removes: [], notes: [], errors: [], tasks: false, placed: manifest.placed || [], placedHash: manifest.placedHash || {} };
   settingsStep(p, out);
   if (p.installed) {
     codexStep(p, out, manifest);
@@ -277,21 +376,32 @@ export function run(args = [], env = process.env, log = console.log) {
   for (const w of pl.writes) { writeFile(w.file, w.text); log(`SETUP: ${w.why}`); }
   for (const r of pl.removes) { fs.rmSync(r.file, { force: true }); log(`SETUP: removed ${r.why}`); }
   let tasksRoot = readManifest(p).tasksRoot;
-  if (pl.tasks) {
-    const ps = path.join(ROOT, 'scripts', 'docker', 'register-tasks.ps1');
-    const r = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ps], { encoding: 'utf8', timeout: 60000 });
+  let failed = false;
+  let realNames = [];
+  if (pl.tasks && !mayTouchRealTasks(env, p)) {
+    try { realNames = notTestTasks(fs.readFileSync(TASK_SCRIPT, 'utf8')); } catch { realNames = ['(unreadable task script)']; }
+  }
+  if (pl.tasks && realNames.length) {
+    failed = true;
+    log(`SETUP ERROR: a test, or a plugin folder that is not the installed one, may register only tasks named "${TEST_TASK_PREFIX}…"; refused: ${realNames.join(', ')}. Nothing was registered.`);
+  } else if (pl.tasks) {
+    const r = spawnSync(POWERSHELL(), ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', TASK_SCRIPT], { encoding: 'utf8', cwd: ROOT, timeout: 60000, windowsHide: true });
     if (r.status === 0) { tasksRoot = slashRoot(); log('SETUP: Windows Docker tasks point at this plugin folder'); }
-    else log(`SETUP ERROR: register-tasks.ps1 failed (${(r.stderr || r.error?.message || `exit ${r.status}`).trim().split('\n')[0]}); it runs again next time`);
+    else {
+      // Review 2026-12-10 (Codex, note 7): a failed registration is a failed setup (exit 1), never a quiet success.
+      failed = true;
+      log(`SETUP ERROR: register-tasks.ps1 failed (${(r.stderr || r.error?.message || `exit ${r.status}`).trim().split(/\r?\n/)[0].trim()}); it runs again next time`);
+    }
   }
   if (backedUp.length) log(`SETUP: backup of ${backedUp.length} file(s) in ${backups.replace(/\\/g, '/')}`);
   if (pl.writes.some((w) => w.file === path.join(p.claude, 'settings.json'))) log('SETUP: the settings apply from the next session');
   if (!quiet) for (const n of pl.notes) log(`SETUP: ${n}`);
   const before = readManifest(p);
   if (!pl.errors.length && (due.length || before.hash !== sourceHash() || before.tasksRoot !== tasksRoot)) {
-    writeFile(path.join(p.data, 'setup.json'), JSON.stringify({ hash: sourceHash(), root: slashRoot(), placed: p.installed ? pl.placed : (readManifest(p).placed || []), tasksRoot, at: new Date().toISOString() }, null, 2) + '\n');
+    writeFile(path.join(p.data, 'setup.json'), JSON.stringify({ hash: sourceHash(), root: slashRoot(), placed: p.installed ? pl.placed : (readManifest(p).placed || []), placedHash: p.installed ? pl.placedHash : (readManifest(p).placedHash || {}), tasksRoot, at: new Date().toISOString() }, null, 2) + '\n');
   }
   if (!due.length && !quiet) log('SETUP: nothing to change');
-  return pl.errors.length ? 1 : 0;
+  return pl.errors.length || failed ? 1 : 0;
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = run(process.argv.slice(2));

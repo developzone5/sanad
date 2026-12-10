@@ -13,7 +13,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const replay = path.resolve(here, '../../scripts/replay/replay.mjs');
 
 // A reader as a tree: claude/hooks/lib/transcript-scan.js. `edits` says what it thinks of a command.
-function reader(root, name, { editWord = '', notes = [], throwOn = '' } = {}) {
+function reader(root, name, { editWord = '', notes = [], throwOn = '', extra = {} } = {}) {
   const dir = path.join(root, name, 'hooks/lib');
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'transcript-scan.js'), [
@@ -25,7 +25,7 @@ function reader(root, name, { editWord = '', notes = [], throwOn = '' } = {}) {
     'exports.scanTranscript = (f) => {',
     `  if (${JSON.stringify(throwOn)} && fs.readFileSync(f, 'utf8').includes(${JSON.stringify(throwOn)})) throw new Error('reader crash');`,
     "  const since = fs.readFileSync(require('node:path').join(process.env.SANAD_STATE_DIR, 'review-notes-since'), 'utf8');",
-    `  return { lastEdit: 1, lastVerify: 2, openReviewNotes: ${JSON.stringify(notes.map((n, i) => ({ n: i + 1 })))}, since };`,
+    `  return { lastEdit: 1, lastVerify: 2, openReviewNotes: ${JSON.stringify(notes.map((n, i) => ({ n: i + 1 })))}, since, ...${JSON.stringify(extra)} };`,
     '};',
     ''
   ].join('\n'));
@@ -85,6 +85,28 @@ test('a changed open-note list of a saved session is printed with the session na
   assert.equal(r.status, 4);
   assert.match(r.stdout, /REPLAY DIFF session .*fixture-session\.jsonl/);
   assert.match(r.stdout, /"openNotes":\[1\]/);
+});
+
+// Review 2026-12-10 (Codex, note 13): the push guard reads the passing receipts, the stop gate the open jobs.
+test('a changed passing receipt or open job of a saved session is a difference', t => {
+  const root = world(t);
+  const base = reader(root, 'base');
+  const receipt = { toplevel: 'C:/r', treeBefore: 'a', treeAfter: 'a', cwd: 'C:/r', seq: 3 };
+  for (const [name, extra, shown] of [
+    ['receipt', { passingReceipts: [receipt] }, /"passingReceipts":\[\["C:\/r","a","a","C:\/r",3\]\]/],
+    ['job', { openJobs: [{ id: 'b1', ended: false, desc: 'x' }] }, /"openJobs":\[\["b1",false(?:,null)?\]\]/],
+  ]) {
+    const cand = reader(root, 'cand-' + name, { extra });
+    const r = run(root, base, cand, '--logs', session(root, name + '.jsonl', '{}\n'));
+    assert.equal(r.status, 4, name + ': ' + r.out);
+    assert.match(r.out, shown, name);
+  }
+  // The same job, ended the same way, with another output file: the stop gate would name another file.
+  const job = (file) => ({ openJobs: [{ id: 'b1', ended: false, file }] });
+  const a = reader(root, 'job-a', { extra: job('C:/t/a.output') }), b = reader(root, 'job-b', { extra: job('C:/t/b.output') });
+  const r = run(root, a, b, '--logs', session(root, 'file.jsonl', '{}\n'));
+  assert.equal(r.status, 4, r.out);
+  assert.match(r.out, /"openJobs":\[\["b1",false,"C:\/t\/b\.output"\]\]/);
 });
 
 test('both readers get an old notes start time, so notes are not hidden', t => {

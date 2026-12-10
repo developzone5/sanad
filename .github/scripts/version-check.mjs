@@ -51,7 +51,9 @@ const versionAt = (ref, cwd) => {
 };
 
 export function run(base, head = 'HEAD', cwd = process.cwd()) {
-  const diff = git(['diff', '--name-only', `${base}...${head}`], cwd);
+  // --no-renames: a file moved out of the plugin is a removal from it (review 2026-12-10, Codex note 12: git named only
+  // the new place, under .github, and the check passed).
+  const diff = git(['diff', '--name-only', '--no-renames', `${base}...${head}`], cwd);
   if (!diff.ok) return { code: 2, line: `VERSION: cannot compare ${base}...${head}: ${diff.err.split('\n')[0]}` };
   const changed = diff.out ? diff.out.split('\n') : [];
   const d = decide({ changed, before: versionAt(base, cwd), after: versionAt(head, cwd) });

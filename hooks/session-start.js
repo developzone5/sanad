@@ -113,6 +113,9 @@ function setupLines() {
   const script = path.join(__dirname, '..', 'scripts', 'setup.mjs');
   const root = process.env.CLAUDE_PLUGIN_ROOT;
   if (!root || !process.env.CLAUDE_PLUGIN_DATA || path.resolve(root) !== path.resolve(__dirname, '..')) return [];
+  // Review 2026-12-10 (Codex, note 8): only the host's SessionStart event runs it, never a hand run that inherited the
+  // plugin's variables.
+  if (!input || input.hook_event_name !== 'SessionStart') return [];
   if (!fs.existsSync(script)) return [];
   try {
     const out = execFileSync(process.execPath, [script, '--auto', '--quiet'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000, windowsHide: true });

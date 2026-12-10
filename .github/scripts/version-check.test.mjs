@@ -80,6 +80,15 @@ test('the command: a hook change without a new version is exit 1; with one it is
   assert.match(ok.out, /^VERSION: 1\.0\.0 → 1\.0\.1, 2 plugin file\(s\) changed$/m);
 });
 
+test('the command: a plugin file moved, unchanged, out of the plugin needs a new version too', () => {
+  const r = repo();
+  fs.mkdirSync(path.join(r.dir, '.github'), { recursive: true });
+  r.g('mv', 'hooks/a.js', '.github/a.js'); r.g('commit', '-qm', 'move');
+  const moved = check(r.dir);
+  assert.equal(moved.code, 1, moved.out);
+  assert.match(moved.out, /hooks\/a\.js/);
+});
+
 test('the command: an unknown base ref or no base at all is exit 2', () => {
   const r = repo();
   const unknown = spawnSync(process.execPath, [SCRIPT, 'no-such-ref'], { cwd: r.dir, encoding: 'utf8' });

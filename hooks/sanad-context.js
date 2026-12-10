@@ -6,8 +6,8 @@
 // rulebook is longer, so hooks.json runs this file once per part ("1", "2", "3") on SessionStart (startup, resume, clear,
 // compact) and on SubagentStart. Each run prints its part; a part the text does not need prints nothing.
 // The text is CLAUDE.md word for word, under the same kind of header Claude Code puts on a CLAUDE.md, after two lines that
-// name the plugin root and the plugin names. Helper agents get it as they got ~/.claude/CLAUDE.md before; Explore and Plan
-// start without CLAUDE.md in Claude Code, so they get nothing here either.
+// name the plugin root and the plugin names. Helper agents get it as they got ~/.claude/CLAUDE.md before; Explore, Plan
+// and web-fetch start without CLAUDE.md in Claude Code, so they get nothing here either.
 // On SessionStart, part 1 also writes CLAUDE_PLUGIN_ROOT=<root> to CLAUDE_ENV_FILE, so a command written with the variable
 // runs in the Bash and PowerShell tools.
 'use strict';
@@ -17,7 +17,9 @@ const path = require('path');
 const ROOT = path.resolve(__dirname, '..');
 const SLASH_ROOT = ROOT.replace(/\\/g, '/');
 const PART_LIMIT = 9500;            // under Claude Code's 10,000-character cap for one additionalContext string
-const NO_CLAUDE_MD = new Set(['Explore', 'Plan']);
+// The built-in agents Claude Code starts without CLAUDE.md (code.claude.com/docs/en/sub-agents, checked 2026-12-10: "The
+// built-in Explore, Plan, and `web-fetch` agents skip this").
+const NO_CLAUDE_MD = new Set(['Explore', 'Plan', 'web-fetch']);
 
 /** The whole text the session gets: header, the two name lines, then CLAUDE.md with the root written in. */
 function fullText(root = ROOT) {
@@ -54,6 +56,11 @@ function parts(root = ROOT, limit = PART_LIMIT) {
   return out;
 }
 
+/** One shell word: plain path characters as they are, anything else in single quotes. */
+function envValue(value) {
+  return /^[\w/:.+@,-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
 function readInput() {
   try { return JSON.parse(fs.readFileSync(0, 'utf8') || '{}'); } catch { return {}; }
 }
@@ -65,7 +72,9 @@ function main() {
   if (event === 'SubagentStart' && NO_CLAUDE_MD.has(String(input.agent_type || ''))) return;
   if (event === 'SessionStart' && n === 1 && process.env.CLAUDE_ENV_FILE) {
     // A plain assignment: Bash reads it as a shell variable, PowerShell copies it into the command's environment.
-    const line = `CLAUDE_PLUGIN_ROOT=${SLASH_ROOT}`;
+    // Review 2026-12-10 (Codex, note 10): a folder with a space or another shell character is quoted, or Bash would
+    // read `CLAUDE_PLUGIN_ROOT=C:/Users/a b/...` as a variable for a command named `b/...`.
+    const line = `CLAUDE_PLUGIN_ROOT=${envValue(SLASH_ROOT)}`;
     try {
       const had = fs.existsSync(process.env.CLAUDE_ENV_FILE) ? fs.readFileSync(process.env.CLAUDE_ENV_FILE, 'utf8') : '';
       if (!had.split(/\r?\n/).includes(line)) fs.appendFileSync(process.env.CLAUDE_ENV_FILE, (had && !had.endsWith('\n') ? '\n' : '') + line + '\n');
@@ -82,4 +91,4 @@ function main() {
 }
 
 if (require.main === module) main();
-module.exports = { fullText, parts, PART_LIMIT, ROOT };
+module.exports = { fullText, parts, envValue, PART_LIMIT, ROOT };

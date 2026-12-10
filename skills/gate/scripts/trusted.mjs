@@ -84,12 +84,12 @@ function logRuns(file, scan) {
       // when it ended, and no receipt or record line can come from it.
       let output = '';
       try { output = fs.readFileSync(note.file, 'utf8'); } catch { output = ''; }
-      out.push({ id: call.id, command: call.command, output, at: String(entry.timestamp || call.at) });
+      out.push({ id: call.id, command: call.command, tool: call.tool, output, at: String(entry.timestamp || call.at) });
     }
     const content = entry && entry.message && Array.isArray(entry.message.content) ? entry.message.content : [];
     for (const blk of content) {
       if (!blk || typeof blk !== 'object') continue;
-      if (blk.type === 'tool_use' && SHELL.has(blk.name) && blk.input && typeof blk.input.command === 'string') calls.set(blk.id, { command: blk.input.command, at: String(entry.timestamp || '') });
+      if (blk.type === 'tool_use' && SHELL.has(blk.name) && blk.input && typeof blk.input.command === 'string') calls.set(blk.id, { command: blk.input.command, tool: blk.name, at: String(entry.timestamp || '') });
       else if (blk.type === 'tool_use' && blk.name === 'TaskOutput' && blk.input && background.has(String(blk.input.task_id))) collects.set(blk.id, String(blk.input.task_id));
       else if (blk.type === 'tool_result' && collects.has(blk.tool_use_id)) {
         const task = collects.get(blk.tool_use_id);
@@ -100,7 +100,7 @@ function logRuns(file, scan) {
         background.delete(task);
         let output = '';
         try { output = String(scan.resultText(blk, entry) || ''); } catch { output = ''; }
-        out.push({ id: call.id, command: call.command, output, at: String(entry.timestamp || call.at) });
+        out.push({ id: call.id, command: call.command, tool: call.tool, output, at: String(entry.timestamp || call.at) });
       }
       else if (blk.type === 'tool_result' && calls.has(blk.tool_use_id)) {
         const call = calls.get(blk.tool_use_id);
@@ -112,8 +112,8 @@ function logRuns(file, scan) {
         if (blk.is_error === true && !/^CHECK_COMPLETED /m.test(output)) continue;
         const u = entry.toolUseResult || {};
         const task = u.backgroundTaskId || u.background_task_id || (BACKGROUND_ID.exec(output) || [])[1];
-        if (task && blk.is_error !== true) { background.set(String(task), { id: blk.tool_use_id, command: call.command, at: String(entry.timestamp || call.at), file: (OUTPUT_FILE.exec(output) || [])[1] || '' }); continue; }
-        out.push({ id: blk.tool_use_id, command: call.command, output, at: String(entry.timestamp || call.at) });
+        if (task && blk.is_error !== true) { background.set(String(task), { id: blk.tool_use_id, command: call.command, tool: call.tool, at: String(entry.timestamp || call.at), file: (OUTPUT_FILE.exec(output) || [])[1] || '' }); continue; }
+        out.push({ id: blk.tool_use_id, command: call.command, tool: call.tool, output, at: String(entry.timestamp || call.at) });
       }
     }
   }
@@ -176,7 +176,12 @@ const norm = (p) => String(p).replace(/\\/g, '/').replace(/^\/([a-zA-Z])\//, '$1
 const realOf = (p) => { let r = p; try { r = fs.realpathSync.native(p); } catch { /* as written */ } return norm(path.resolve(r)).toLowerCase(); };
 const homeDir = () => process.env.HOME || process.env.USERPROFILE || '';
 /** Whether `command` is a real run of the installed `toolFile` (in `installedDir`) in one of the accepted shapes. */
-export function isToolRun(command, toolFile, { installedDir = here } = {}) {
+// msys: the call ran in Git Bash, the only shell that reads /c/... as C:/... (2026-12-10, review of the plugin PR, Codex
+// re-check note 6: the same rule as transcript-scan.js, which credits that form only for the Bash tool). A run read from a
+// session log knows its tool (sessionRuns: run.tool); a caller with a bare command keeps the Git Bash reading.
+const msysOf = (run) => !run || run.tool === undefined || run.tool === 'Bash';
+const MSYS_DRIVE = /^\/[A-Za-z]\//;
+export function isToolRun(command, toolFile, { installedDir = here, msys = true } = {}) {
   const tokens = shellTokens(String(command || '').trim());
   if (!tokens || !tokens.length) return false;
   const parts = [[]];
@@ -187,7 +192,7 @@ export function isToolRun(command, toolFile, { installedDir = here } = {}) {
     // 2026-11-29 (owner, task 3 fix d): the scanner's leading folder forms too (`cd /d X`, Set-Location, pushd).
     const words = p.every((x) => x.t === 'word') ? p.map((x) => x.v) : null;
     const dir = words && /^(?:cd|set-location|pushd)$/i.test(words[0] || '') ? (words.length === 2 ? words[1] : words.length === 3 && /^\/d$/i.test(words[1]) ? words[2] : null) : null;
-    if (typeof dir === 'string' && !dir.includes('$')) {
+    if (typeof dir === 'string' && !dir.includes('$') && (msys || !MSYS_DRIVE.test(dir))) {
       cwd = path.resolve(cwd, norm(dir.replace(/^~(?=\/|$)/, homeDir())));
       continue;
     }
@@ -218,6 +223,9 @@ export function isToolRun(command, toolFile, { installedDir = here } = {}) {
   if (program.includes('$') || !/^node(?:\.exe)?$/i.test(norm(program).split('/').pop())) return false;
   const tool = words[1].v;
   if (tool.includes('$') || norm(tool).split('/').pop() !== toolFile) return false;
+  // Only the tool's own path (and a cd before it) is read as a folder; an argument such as `--notes /a/n` is not (re-check 2,
+  // note 11).
+  if (!msys && MSYS_DRIVE.test(tool)) return false;
   const at = path.resolve(cwd, norm(tool.replace(/^~(?=\/|$)/, homeDir())));
   return realOf(at) === realOf(path.join(installedDir, toolFile));
 }
@@ -228,12 +236,12 @@ const runsTool = (command, toolFile) => new RegExp(`(?:^|[\\s"'/\\\\])${toolFile
 /** Whether `command` is a plain run of the installed `sanad.mjs round`, in the one shape the scanner credits (transcript-scan.js
  *  roundRun): its receipt lines and its whole pre-review record line count as those tools' own runs (2026-12-07, owner,
  *  speed part 1, task 2). run-steps.mjs prints such a line only after it checked it on disk. */
-export function isRoundRun(command, { installedDir = here } = {}) {
+export function isRoundRun(command, { installedDir = here, msys = true } = {}) {
   const scan = loadScanner();
   const c = String(command || '');
   if (!scan || typeof scan.roundRun !== 'function' || c.includes(RECORD_WORD) || c.includes('CHECK_COMPLETED')) return false;
-  try { if (!scan.roundRun(scan.splitSegments(c))) return false; } catch { return false; }
-  return isToolRun(c, 'sanad.mjs', { installedDir });
+  try { if (!scan.roundRun(scan.splitSegments(c), msys)) return false; } catch { return false; }
+  return isToolRun(c, 'sanad.mjs', { installedDir, msys });
 }
 /** Why a `sanad.mjs round` call is not the one form the push guard credits (isRoundRun), in words: '' when it is, and ''
  *  when the scanner cannot be loaded here (then nothing can be judged, so nothing is refused). 2026-12-09 (owner,
@@ -248,12 +256,12 @@ export function roundFormWhy(command, { installedDir = here } = {}) {
   return 'it is not the one form the push guard credits: node, the full path of the installed sanad.mjs, round, and only --repo and --notes (a short path after cd does not count)';
 }
 const ROUND_TOOLS = new Set(['evidence.mjs', 'pre-review.mjs']);
-const toolOrRound = (command, toolFile, installedDir = here) => runsTool(command, toolFile) || (ROUND_TOOLS.has(toolFile) && isRoundRun(command, { installedDir }));
+const toolOrRound = (command, toolFile, installedDir = here, msys = true) => runsTool(command, toolFile) || (ROUND_TOOLS.has(toolFile) && isRoundRun(command, { installedDir, msys }));
 
 /** The shape of a call that ran `toolFile`, in words: 'plain' when isToolRun accepts it. */
-export function callShape(command, toolFile, { installedDir = here } = {}) {
-  if (isToolRun(command, toolFile, { installedDir })) return 'plain';
-  if (ROUND_TOOLS.has(toolFile) && isRoundRun(command, { installedDir })) return 'plain';
+export function callShape(command, toolFile, { installedDir = here, msys = true } = {}) {
+  if (isToolRun(command, toolFile, { installedDir, msys })) return 'plain';
+  if (ROUND_TOOLS.has(toolFile) && isRoundRun(command, { installedDir, msys })) return 'plain';
   const c = String(command || '');
   const bare = c.replace(/"[^"]*"|'[^']*'/g, 'Q');
   if (/\n/.test(c)) return 'more than one line';
@@ -277,9 +285,9 @@ export function seenRecord(runs, { toolFile, kind, tree, record, installedDir = 
   const id = recordId(record);
   let seen = false;
   for (const r of runs) {
-    if (!toolOrRound(r.command, toolFile, installedDir) || ![...r.output.matchAll(RECORD_LINE)].some((m) => m[1] === kind && m[2] === tree && m[3] === id)) continue;
+    if (!toolOrRound(r.command, toolFile, installedDir, msysOf(r)) || ![...r.output.matchAll(RECORD_LINE)].some((m) => m[1] === kind && m[2] === tree && m[3] === id)) continue;
     seen = true;
-    if (Array.isArray(found)) found.push({ command: r.command, toolFile, shape: callShape(r.command, toolFile, { installedDir }) });
+    if (Array.isArray(found)) found.push({ command: r.command, toolFile, shape: callShape(r.command, toolFile, { installedDir, msys: msysOf(r) }) });
   }
   return seen;
 }
@@ -302,7 +310,7 @@ export function seenReceipts(runs, passing, { installedDir = here, found = null 
   const slash = (v) => String(v || '').replace(/\\/g, '/').toLowerCase();
   const all = [];
   runs.forEach((r, order) => {
-    if (!toolOrRound(r.command, 'evidence.mjs', installedDir)) return;
+    if (!toolOrRound(r.command, 'evidence.mjs', installedDir, msysOf(r))) return;
     for (const line of r.output.split('\n')) {
       if (!line.startsWith('CHECK_COMPLETED ')) continue;
       let rec;
@@ -323,7 +331,7 @@ export function seenReceipts(runs, passing, { installedDir = here, found = null 
     if (sameKind.size > scannerPasses(x.place)) continue;
     if (all.some((y) => !y.passed && y.what === x.what && y.order >= x.order && y !== x)) continue;
     out.push(x.rec);
-    if (Array.isArray(found)) found.push({ command: x.run.command, toolFile: 'evidence.mjs', shape: callShape(x.run.command, 'evidence.mjs', { installedDir }), runId: x.rec.runId });
+    if (Array.isArray(found)) found.push({ command: x.run.command, toolFile: 'evidence.mjs', shape: callShape(x.run.command, 'evidence.mjs', { installedDir, msys: msysOf(x.run) }), runId: x.rec.runId });
   }
   return out;
 }

@@ -6,8 +6,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SLASH = ROOT.replace(/\\/g, '/');
@@ -140,13 +141,21 @@ test('Codex: a file setup placed before that the plugin no longer has is removed
   fs.writeFileSync(other, 'not ours');
   const mf = path.join(h, '.claude', 'plugins', 'data', 'sanad-sanad', 'setup.json');
   const m = JSON.parse(fs.readFileSync(mf, 'utf8'));
-  m.placed.push(own);
+  // As setup records a file it wrote: its path and the hash of what it wrote.
+  const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
+  const changed = path.join(h, '.agents', 'skills', 'old-sanad-skill', 'EDITED.md');
+  fs.writeFileSync(changed, 'edited by the user since');
+  m.placed.push(own, changed);
+  m.placedHash = { ...m.placedHash, [own]: sha('old'), [changed]: sha('as setup wrote it') };
   fs.writeFileSync(mf, JSON.stringify(m));
   const r = setup(h);
   assert.equal(r.code, 0, r.out);
   assert.match(r.out, /removed Codex: no longer in the plugin/);
   assert.equal(fs.existsSync(own), false);
   assert.equal(fs.readFileSync(other, 'utf8'), 'not ours');
+  // Review 2026-12-10 (Codex re-check note 5): a file that is no longer what setup wrote (the user's, or another tool's
+  // since) stays.
+  assert.equal(fs.readFileSync(changed, 'utf8'), 'edited by the user since');
 });
 
 test('no ~/.codex: the Codex files are skipped, said once, and settings still merge', () => {
@@ -168,9 +177,9 @@ test('a folder loaded with --plugin-dir (not the installed plugin) changes setti
   assert.ok(fs.existsSync(path.join(h, '.claude', 'settings.json')));
 });
 
-function sessionStart(h, extra) {
+function sessionStart(h, extra, event = { hook_event_name: 'SessionStart', source: 'startup' }) {
   const env = { ...envFor(h, true), ...extra };
-  const r = spawnSync(process.execPath, [SESSION_START], { input: JSON.stringify({ cwd: h }), encoding: 'utf8', env, cwd: h });
+  const r = spawnSync(process.execPath, [SESSION_START], { input: JSON.stringify({ ...event, cwd: h }), encoding: 'utf8', env, cwd: h });
   return r.stdout;
 }
 
@@ -209,5 +218,191 @@ test('session start run by hand (no plugin variables, or another plugin folder) 
   const r = spawnSync(process.execPath, [SESSION_START], { input: JSON.stringify({ cwd: h }), encoding: 'utf8', env, cwd: h });
   assert.doesNotMatch(r.stdout, /SETUP/);
   assert.doesNotMatch(sessionStart(h, { CLAUDE_PLUGIN_ROOT: path.join(base, 'elsewhere') }), /SETUP/);
+  // Review 2026-12-10 (Codex, note 8): a hand run that inherited both plugin variables is no session start either.
+  for (const event of [{}, { hook_event_name: 'Stop' }]) assert.doesNotMatch(sessionStart(h, { CLAUDE_PLUGIN_ROOT: ROOT }, event), /SETUP/, JSON.stringify(event));
   assert.equal(fs.existsSync(path.join(h, '.claude', 'settings.json')), false);
+});
+
+test('a setup record that names a file outside the Codex folders never makes setup delete it', () => {
+  const h = home({ codex: true });
+  assert.equal(setup(h).code, 0);
+  const victim = path.join(h, 'my-notes.txt');
+  const relative = 'relative.txt';
+  fs.writeFileSync(victim, 'mine');
+  fs.writeFileSync(path.join(h, relative), 'mine too');
+  const mf = path.join(h, '.claude', 'plugins', 'data', 'sanad-sanad', 'setup.json');
+  const m = JSON.parse(fs.readFileSync(mf, 'utf8'));
+  // Review 2026-12-10 (Codex re-check note 2): a folder inside ~/.agents/skills that links outside it.
+  const outside = path.join(h, 'outside');
+  fs.mkdirSync(outside);
+  const linkedFile = path.join(outside, 'kept.txt');
+  fs.writeFileSync(linkedFile, 'mine');
+  fs.symlinkSync(outside, path.join(h, '.agents', 'skills', 'linked'), 'junction');
+  const config = path.join(h, '.codex', 'config.toml');
+  const listed = [victim, relative, config, path.join(h, '.agents', 'skills', '..', '..', 'my-notes.txt'), path.join(h, '.agents', 'skills', 'linked', 'kept.txt')];
+  m.placed.push(...listed);
+  // Each with the hash of what is there now, so only the place rule can keep it.
+  const sha = (f) => crypto.createHash('sha256').update(fs.readFileSync(path.resolve(h, f), 'utf8')).digest('hex');
+  m.placedHash = { ...m.placedHash, ...Object.fromEntries(listed.map((f) => [f, sha(f)])) };
+  fs.writeFileSync(mf, JSON.stringify(m));
+  const r = setup(h);
+  assert.equal(r.code, 0, r.out);
+  assert.doesNotMatch(r.out, /removed/);
+  assert.equal(fs.readFileSync(victim, 'utf8'), 'mine');
+  assert.equal(fs.readFileSync(linkedFile, 'utf8'), 'mine');
+  assert.ok(fs.existsSync(config));
+});
+
+test('Codex config: a table header with a comment after it is the same table; no second table is added', async () => {
+  const { mergeToml } = await import(pathToFileURL(SETUP).href);
+  const { text, changes } = mergeToml('[agents] # my agents\ndefault_subagent_reasoning_effort = "low"\n', [{ table: 'agents', key: 'default_subagent_reasoning_effort', line: 'default_subagent_reasoning_effort = "xhigh"' }]);
+  assert.equal(text, '[agents] # my agents\ndefault_subagent_reasoning_effort = "xhigh"\n');
+  assert.deepEqual(changes, ['agents.default_subagent_reasoning_effort']);
+  assert.equal((text.match(/^\[agents\]/gm) || []).length, 1);
+  // Review 2026-12-10 (Codex re-check note 12): an [[array]] header after the table ends the table; the key goes before it.
+  const arr = mergeToml('[agents] # mine\nmax_threads = 4\n\n[[skills.config]]\npath = "a"\n', [{ table: 'agents', key: 'default_subagent_reasoning_effort', line: 'default_subagent_reasoning_effort = "xhigh"' }]);
+  assert.equal(arr.text, '[agents] # mine\nmax_threads = 4\n\ndefault_subagent_reasoning_effort = "xhigh"\n[[skills.config]]\npath = "a"\n');
+  // Re-check 2, note 13: a file with an [[agents]] array cannot also get an [agents] table: the key is left out and named.
+  const same = mergeToml('[[agents]]\nname = "x"\n', [{ table: 'agents', key: 'k', line: 'k = 1' }]);
+  assert.equal(same.text, '[[agents]]\nname = "x"\n');
+  assert.deepEqual(same.changes, []);
+  assert.deepEqual(same.conflicts, ['agents.k']);
+});
+
+test('Codex: setup owns only what it wrote: an equal file another tool put there first, a renamed case, a folder in place', () => {
+  const h = home({ codex: true });
+  // Another tool placed a file equal to one of Sanad's before setup ever ran.
+  const role = fs.readdirSync(path.join(ROOT, 'codex', 'agents')).find((f) => f.endsWith('.toml'));
+  const theirs = path.join(h, '.codex', 'agents', role);
+  fs.mkdirSync(path.dirname(theirs), { recursive: true });
+  fs.writeFileSync(theirs, fs.readFileSync(path.join(ROOT, 'codex', 'agents', role), 'utf8').split('${CLAUDE_PLUGIN_ROOT}').join(ROOT.replace(/\\/g, '/')));
+  assert.equal(setup(h).code, 0);
+  const mf = path.join(h, '.claude', 'plugins', 'data', 'sanad-sanad', 'setup.json');
+  const m = JSON.parse(fs.readFileSync(mf, 'utf8'));
+  assert.equal(m.placed.includes(theirs), false, 'not recorded as setup\'s own');
+  // A recorded file whose place is now a folder: left alone, and the run goes on.
+  const folder = path.join(h, '.agents', 'skills', 'was-a-file');
+  fs.mkdirSync(folder, { recursive: true });
+  m.placed.push(folder);
+  m.placedHash = { ...m.placedHash, [folder]: 'x' };
+  // On Windows a recorded name that differs only in case is the file setup places now: never removed.
+  const placedNow = m.placed.find((f) => f.endsWith('.toml'));
+  const upper = placedNow && process.platform === 'win32' ? placedNow.toUpperCase() : null;
+  if (upper) { m.placed.push(upper); m.placedHash[upper] = m.placedHash[placedNow]; }
+  fs.writeFileSync(mf, JSON.stringify(m));
+  const r = setup(h);
+  assert.equal(r.code, 0, r.out);
+  assert.doesNotMatch(r.out, /removed/);
+  assert.ok(fs.statSync(folder).isDirectory());
+  if (upper) assert.ok(fs.existsSync(placedNow));
+});
+
+// ---- Windows tasks ---------------------------------------------------------------------------------------------------
+// 2026-12-10 (owner): no test and no proof run may register or change a real scheduled task. A task test never runs
+// this repository's setup.mjs with tasks on: it runs a COPY of the plugin whose register-tasks.ps1 is a fake that only
+// writes a marker file and names test-only tasks ("Sanad Test …"). Whatever version of setup.mjs runs (the old code in
+// a red proof too), the only task script it can run is that fake, and no real task name is ever queried for a change.
+function pluginCopy(fakeTaskScript) {
+  const dir = path.join(base, `plugin-${++n}`);
+  fs.mkdirSync(path.join(dir, 'scripts', 'docker'), { recursive: true });
+  fs.copyFileSync(path.join(ROOT, 'settings.json'), path.join(dir, 'settings.json'));
+  fs.copyFileSync(SETUP, path.join(dir, 'scripts', 'setup.mjs'));
+  const marker = path.join(dir, 'fake-ran.txt');
+  fs.writeFileSync(path.join(dir, 'scripts', 'docker', 'register-tasks.ps1'), fakeTaskScript(marker.replace(/'/g, "''")));
+  return { setup: path.join(dir, 'scripts', 'setup.mjs'), ran: () => fs.existsSync(marker) };
+}
+function taskEnv(h) {
+  const env = envFor(h, true);
+  delete env.SANAD_SETUP_NO_TASKS;   // tasks on, but only the copy's fake task script can run
+  return env;
+}
+const testTask = (what) => `Sanad Test ${what} ${process.pid}-${n}`;
+
+test('Windows tasks: a failed registration fails setup (exit 1) and comes again on the next run', { skip: process.platform !== 'win32' && 'Windows tasks only on Windows' }, () => {
+  const h = home();
+  const copy = pluginCopy((marker) => `# -TaskName '${testTask('Fail')}'\nSet-Content -LiteralPath '${marker}' -Value ran\nWrite-Error "no task here"; exit 3\n`);
+  const env = taskEnv(h);
+  const first = spawnSync(process.execPath, [copy.setup], { encoding: 'utf8', env });
+  assert.equal(first.status, 1, first.stdout + first.stderr);
+  assert.ok(copy.ran(), 'the fake task script ran');
+  assert.match(first.stdout, /^SETUP ERROR: register-tasks\.ps1 failed .*it runs again next time$/m);
+  const check = spawnSync(process.execPath, [copy.setup, '--check'], { encoding: 'utf8', env });
+  assert.match(check.stdout, /^DUE: Windows: the Docker tasks point at this plugin folder$/m);
+});
+
+test('Windows tasks: a task removed after it was registered for this folder is due again', { skip: process.platform !== 'win32' && 'Windows tasks only on Windows' }, () => {
+  const h = home();
+  // The fake says it made a test task, and makes none: the task is "removed" from the start.
+  const copy = pluginCopy((marker) => `# -TaskName '${testTask('Missing')}'\nSet-Content -LiteralPath '${marker}' -Value ran\nexit 0\n`);
+  const env = taskEnv(h);
+  const first = spawnSync(process.execPath, [copy.setup], { encoding: 'utf8', env });
+  assert.equal(first.status, 0, first.stdout + first.stderr);
+  assert.ok(copy.ran());
+  // The setup record now names this folder; the task the script names does not exist.
+  const check = spawnSync(process.execPath, [copy.setup, '--check'], { encoding: 'utf8', env });
+  assert.match(check.stdout, /^DUE: Windows: the Docker tasks point at this plugin folder$/m);
+});
+
+test('a test can never register a real task: setup refuses any task name but "Sanad Test …", and runs no task script', { skip: process.platform !== 'win32' && 'Windows tasks only on Windows' }, () => {
+  // The fake names the real tasks but changes nothing: it only writes its marker. A setup that would run it fails here.
+  const real = pluginCopy((marker) => `# -TaskName 'Sanad Docker Idle Stop'\n# -TaskName 'Sanad Docker Desktop'\nSet-Content -LiteralPath '${marker}' -Value ran\nexit 0\n`);
+  // Under node --test (NODE_TEST_CONTEXT), and with only a test home set: refused both ways.
+  const inTest = taskEnv(home());
+  const homeOnly = taskEnv(home());
+  delete homeOnly.NODE_TEST_CONTEXT;
+  for (const [name, env] of [['under node --test', inTest], ['a test home only', homeOnly]]) {
+    const r = spawnSync(process.execPath, [real.setup], { encoding: 'utf8', env });
+    assert.equal(r.status, 1, name + ': ' + r.stdout + r.stderr);
+    assert.match(r.stdout, /^SETUP ERROR: a test, or a plugin folder that is not the installed one, may register only tasks named "Sanad Test …"; refused: Sanad Docker Idle Stop, Sanad Docker Desktop\. Nothing was registered\.$/m, name);
+    assert.equal(real.ran(), false, name + ': the task script did not run');
+  }
+  // Re-check 2, note 2: two registrations on one line, the test task first, are refused.
+  const twoOnOne = pluginCopy((marker) => `if ($false) { Register-ScheduledTask -TaskName '${testTask('First')}'; Register-ScheduledTask -TaskName 'Sanad Docker Idle Stop' }\nSet-Content -LiteralPath '${marker}' -Value ran\nexit 0\n`);
+  const two = spawnSync(process.execPath, [twoOnOne.setup], { encoding: 'utf8', env: taskEnv(home()) });
+  assert.equal(two.status, 1, two.stdout + two.stderr);
+  assert.match(two.stdout, /refused: .*\(more than one task on one line\)/);
+  assert.equal(twoOnOne.ran(), false);
+  // A Register-ScheduledTask line whose name the guard cannot read is refused too.
+  const hidden = pluginCopy((marker) => `# -TaskName '${testTask('Shown')}'\n$n = 'Sanad Docker Idle Stop'\nif ($false) { Register-ScheduledTask -TaskName $n }\nSet-Content -LiteralPath '${marker}' -Value ran\nexit 0\n`);
+  const r = spawnSync(process.execPath, [hidden.setup], { encoding: 'utf8', env: taskEnv(home()) });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /refused: \(a task whose name the script does not give as -TaskName '…'\)/);
+  assert.equal(hidden.ran(), false);
+});
+
+test('real tasks only from the installed plugin outside any test; each test sign alone is enough to refuse', async () => {
+  const { underTest, mayTouchRealTasks } = await import(pathToFileURL(SETUP).href);
+  // Re-check 2, note 15: each sign alone.
+  for (const k of ['NODE_TEST_CONTEXT', 'SANAD_SETUP_HOME', 'SANAD_SETUP_INSTALLED']) assert.equal(underTest({ [k]: '1' }), true, k);
+  assert.equal(underTest({}), false);
+  // Re-check 2, note 1: no test sign at all (a proof outside node --test), but this checkout is not the installed plugin.
+  const claude = path.join(home(), '.claude');
+  assert.equal(mayTouchRealTasks({}, { claude }), false, 'a checkout or copy never touches real tasks');
+  assert.equal(mayTouchRealTasks({}, { claude: path.resolve(ROOT, '..', '..', '..', '..') }), false);
+  // Only a plugin inside <claude home>/plugins/cache, outside any test, may.
+  const cacheHome = path.resolve(ROOT, '..');
+  const asCache = path.join(cacheHome, 'plugins', 'cache');
+  assert.equal(ROOT.startsWith(asCache), false, 'this checkout is not in a cache');
+  // Re-check 2, note 3: setup starts Windows programs by their full path only, never a bare name looked up in a folder.
+  const src = fs.readFileSync(SETUP, 'utf8');
+  assert.doesNotMatch(src, /spawnSync\(\s*'[^'\\/]+'/, 'no bare program name');
+  assert.doesNotMatch(src, /execFileSync\(\s*'[^'\\/]+'/);
+});
+
+test('a task that runs a script of another folder is due again: the script paths are read from the task definition', async () => {
+  const { taskScripts } = await import(pathToFileURL(SETUP).href);
+  const xml = '<Exec><Command>conhost.exe</Command><Arguments>--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;C:\\Users\\me\\AppData\\Local\\Temp\\red\\scripts\\docker\\idle-stop.ps1&quot;</Arguments></Exec>';
+  assert.deepEqual(taskScripts(xml), ['C:\\Users\\me\\AppData\\Local\\Temp\\red\\scripts\\docker\\idle-stop.ps1']);
+  assert.deepEqual(taskScripts('<Command>C:\\Program Files\\Docker\\Docker\\Docker Desktop.exe</Command>'), []);
+});
+
+test('the real task script names only real tasks, so a test run of it is always refused; every task test uses a copy', async () => {
+  const { taskNames } = await import(pathToFileURL(SETUP).href);
+  const text = fs.readFileSync(path.join(ROOT, 'scripts', 'docker', 'register-tasks.ps1'), 'utf8');
+  assert.deepEqual(taskNames(text), [{ name: 'Sanad Docker Idle Stop', ifApp: false }, { name: 'Sanad Docker Desktop', ifApp: true }]);
+  assert.equal((text.match(/Register-ScheduledTask/g) || []).length, 2, 'every registration names its task where the guard reads it');
+  // In this file, tasks are turned on (SANAD_SETUP_NO_TASKS removed) only in taskEnv, and taskEnv's setups are copies.
+  const self = fs.readFileSync(fileURLToPath(import.meta.url), 'utf8');
+  assert.equal((self.match(/delete env\.SANAD_SETUP_NO_TASKS/g) || []).length, 1, 'one place turns tasks on');
+  assert.doesNotMatch(self, /spawnSync\(process\.execPath, \[SETUP[^\]]*\], \{[^}]*taskEnv/, 'no task test runs the real setup');
 });

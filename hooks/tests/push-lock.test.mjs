@@ -165,11 +165,66 @@ test('the shim reads the plugin folder from the pointer file: no pointer, or a f
   assert.notEqual(wrong.status, 0);
   assert.match(refusal(wrong)[0] || '', /^PUSH LOCK: refused — Sanad's plugin folder is not known/, wrong.stderr);
   assert.ok(!f.remoteHas('refs/heads/fix/probe'));
-  // Control: the pointer names this plugin root again, and the same honest push goes out.
-  fs.writeFileSync(f.pointer, plugin + '\n');
+  // Control: the pointer names this plugin root again (as a Windows editor saves it), and the same honest push goes out.
+  fs.writeFileSync(f.pointer, plugin + '\r\n');
   const ok = f.push();
   assert.equal(ok.status, 0, ok.stderr);
   assert.ok(f.remoteHas('refs/heads/fix/probe'));
+});
+
+// Review 2026-12-10 (Codex, note 3): a relative folder in the pointer is read from the repository being pushed, so a
+// push-lock.cjs the repository holds itself would decide. Only an absolute folder counts.
+// Git's own bash (the one git runs the pre-push hook with), found from git itself, as remote-web.test.mjs finds it.
+const BASH = (() => {
+  if (process.platform !== 'win32') return 'bash';
+  try {
+    const exec = execFileSync('git', ['--exec-path'], { encoding: 'utf8', windowsHide: true }).trim();
+    const bash = path.resolve(exec, '..', '..', '..', 'usr', 'bin', 'bash.exe');
+    if (fs.existsSync(bash)) return bash;
+  } catch { /* no git on PATH */ }
+  return 'bash';
+})();
+// Review 2026-12-10 (Codex re-check note 4): outside Windows `C:/x` is a relative folder; only `/…` counts there.
+test('the shim keeps only an absolute folder of its own system: C:/ on Windows, / everywhere, nothing relative', () => {
+  const lock = createRequire(import.meta.url)('../push-lock.cjs');
+  const keep = (platform, root) => {
+    const was = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { value: platform });
+    let text;
+    try { text = lock.shim('/data/root'); } finally { Object.defineProperty(process, 'platform', was); }
+    const line = text.split('\n').find((l) => l.startsWith('case "$root"'));
+    const r = spawnSync(BASH, ['-c', `root="$1"; ${line}; printf '%s' "$root"`, 'x', root], { encoding: 'utf8' });
+    return r.stdout;
+  };
+  assert.equal(keep('linux', 'C:/Users/me/sanad'), '', 'linux: C:/ is relative');
+  assert.equal(keep('darwin', 'hooks/..'), '');
+  assert.equal(keep('linux', '/home/me/sanad'), '/home/me/sanad');
+  assert.equal(keep('win32', 'C:/Users/me/sanad'), 'C:/Users/me/sanad');
+  assert.equal(keep('win32', '/c/Users/me/sanad'), '/c/Users/me/sanad');
+  assert.equal(keep('win32', './x'), '');
+});
+
+test('install refuses a relative plugin data folder: the hook would read its pointer from the repository', (t) => {
+  const f = fixture(t);
+  const r = spawnSync(process.execPath, [path.join(hooks, 'push-lock.cjs'), 'install', '--repo', f.repo], { encoding: 'utf8', cwd: f.repo, env: { ...f.env, CLAUDE_PLUGIN_DATA: 'data' } });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout + r.stderr, /^PUSH LOCK: not installed — the plugin data folder \(data\/root\) is not an absolute path; nothing was changed\.$/m);
+  assert.equal(fs.existsSync(path.join(f.repo, '.git', 'hooks', 'pre-push')), false);
+});
+
+test('a pointer that names a relative folder refuses the push, even when the repository holds its own hooks/push-lock.cjs', (t) => {
+  const f = fixture(t);
+  f.commit('fix/probe', 'src/App.ts');   // no receipt and no verdicts: the real guard refuses this push
+  assert.equal(f.node('install', '--repo', f.repo).status, 0);
+  fs.mkdirSync(path.join(f.repo, 'hooks'), { recursive: true });
+  fs.writeFileSync(path.join(f.repo, 'hooks', 'push-lock.cjs'), 'process.exit(0);\n');
+  for (const relative of ['.', 'hooks/..', './']) {
+    fs.writeFileSync(f.pointer, relative + '\n');
+    const r = f.push();
+    assert.notEqual(r.status, 0, relative);
+    assert.match(refusal(r)[0] || '', /^PUSH LOCK: refused — Sanad's plugin folder is not known/, r.stderr);
+    assert.ok(!f.remoteHas('refs/heads/fix/probe'), relative);
+  }
 });
 
 test('a receipt of another tree is refused', (t) => {

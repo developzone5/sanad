@@ -35,7 +35,13 @@ export const TIME_LIMIT_TESTS = [
   // The limit is inside the tool the test starts, and the tool names it in its answer: only that answer is the clock.
   { file: 'hooks/tests/check-lock-guard.test.mjs', title: 'a real check (evidence.mjs) holds a lock this hook honours while the check runs', timing: /: Timed out/ },
   { file: 'hooks/tests/remote-sync.test.mjs', title: 'two syncs started together both finish: the second waits for the first', timing: /another sync from this machine has run for 10 minutes/ },
-  { file: 'hooks/tests/remote-web.test.mjs', timing: /WEB-ERROR: HTTP \d+|WEB-DOWN: \S+ did not answer within \d+s/ },
+  // Only the tests that wait for the web server to answer (review 2026-12-10, Codex note 15: the other tests of the file
+  // stop before that wait and run everywhere).
+  ...['start brings the app up in one step; a second start and a stop end only what this script started',
+    'only the empty 200 response makes the configured check path ready after 500 and 404',
+    'a redirect on the default path is ready',
+    'a persistent HTTP error prints the last code and logs, and stops the link and server',
+  ].map((title) => ({ file: 'hooks/tests/remote-web.test.mjs', title, timing: /WEB-ERROR: HTTP \d+|WEB-DOWN: \S+ did not answer within \d+s/ })),
   { file: 'hooks/tests/review-store-lock-start-together.test.mjs', timing: /answers: false(?:,false){7}/ },
   { file: 'skills/gate/tests/browser-start.test.mjs', title: 'no browser on this PC: the app is not started either; a running app given by --url is not started again', timing: /the app does not answer at/ },
   { file: 'skills/gate/tests/notes-dir.test.mjs', title: 'two processes add pins at once and every pin is kept, each with its own round', timing: /ERR locked / },
