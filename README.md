@@ -63,28 +63,27 @@ The chat stays short and plain. Every reply, explanations included, is a one-sen
 
 ## Quick install
 
-**Windows (PowerShell), one command after cloning:**
+Sanad is a Claude Code plugin. It runs from its own folder; nothing is copied into `~/.claude`. The repository is private, so Git must be signed in to GitHub first (for example `gh auth login`).
 
-This installs the Claude resources. For Codex roles and shared entrypoints, follow [Codex setup](codex/README.md). Existing installations use the [versioned update procedure](#updating).
-
-```powershell
-git clone https://github.com/developzone5/sanad.git
-cd sanad
-powershell -ExecutionPolicy Bypass -File .\install.ps1
+```shell
+claude plugin marketplace add developzone5/sanad
+claude plugin install sanad@sanad
 ```
 
-The installer:
+Then start a new Claude Code session. Update to a new version with one command:
 
-1. backs up every file it replaces to `%USERPROFILE%\.claude\backups\sanad-install-<timestamp>\`;
-2. copies `CLAUDE.md`, `skills\`, `hooks\`, `agents\`, `output-styles\` and `scripts\workflow-install.sh`;
-3. writes `settings.json` with the hook paths pointed at **your** `.claude\hooks\`;
-4. runs both test suites from the installed location and refuses to finish on a failure.
+```shell
+claude plugin update sanad@sanad
+```
 
-Options: `-Dest <path>` installs somewhere else, `-KeepSettings` leaves your `settings.json` untouched, `-SkipTests` skips step 4.
+A plugin does not load a `CLAUDE.md` and does not carry the model effort or permission settings. Sanad covers both:
 
-Then restart Claude Code and check `/hooks` and `/help`.
+1. **The rulebook.** A start hook gives `CLAUDE.md`, word for word, to every session and every helper agent (`hooks/sanad-context.js`). Every request still enters `/sanad` without typing it.
+2. **Settings and Codex files.** The setup step (`scripts/setup.mjs`) merges Sanad's effort, model and permission keys into `~/.claude/settings.json`, key by key, after a backup in `~/.claude/backups/`. It touches no other key. It also places the Codex roles (`~/.codex/agents/`), the Codex skills (`~/.agents/skills/`) and the Codex config keys, when `~/.codex` exists. It runs by itself at each session start and writes only what is missing or changed; settings apply from the next session. Run it by hand with `node <plugin folder>/scripts/setup.mjs` (`--check` only lists what is due).
 
-**macOS / Linux (manual):** copy the same six items into `~/.claude/`, then open `settings.json` and replace every `C:\\Users\\Asus\\.claude\\hooks\\` with your own absolute hooks path. The hooks are plain Node scripts and run anywhere Node runs.
+The agents keep their model and effort in their own files, inside the plugin. Nothing is added to your project repositories.
+
+**Try a branch of Sanad** without installing it: `claude --plugin-dir <the branch folder>` loads that folder for one session, over the installed copy.
 
 **Requirements:** the selected Claude Code or Codex host, Node.js 20 or newer (tested locally on 25), Git. The C# formatting guard needs [CSharpier](https://csharpier.com) only if you commit `.cs` files.
 
