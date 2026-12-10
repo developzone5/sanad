@@ -80,6 +80,8 @@ import { stopFor, reopensRound, ONE_ROUND } from './steps.mjs';
 import * as ticketLinesTool from './check-ticket-lines.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+// The braintrust pages of this plugin (role guides, playbooks), from this file's own place (2026-12-10, plugin PR).
+const BRAINTRUST = path.resolve(here, '..', '..', 'braintrust').replace(/\\/g, '/');
 // One shell word for Git Bash, as steps.mjs q (2026-12-09, owner: "every path in a printed command is quoted").
 const word = (p) => { const v = String(p).replace(/\\/g, '/'); return /^[A-Za-z0-9_\/.:=,@%+~-]+$/.test(v) ? v : `'${v.replace(/'/g, `'\\''`)}'`; };
 
@@ -632,7 +634,7 @@ function riskBody({ facts, changed = [] }) {
 }
 function riskLaunch({ brief, facts, changed = [] }) {
   return [
-    '## Risk files (Claude) — Agent independent-reviewer, run_in_background', '',
+    '## Risk files (Claude) — Agent sanad:independent-reviewer, run_in_background', '',
     `You are the independent reviewer — risk files pass (Pass A). Read and follow the brief at ${brief}, including its Rules section. Do not open any other file in that folder. Review the risk files below with their callers and writers: answer each trace question for each file by following real inputs through the changed code. ${SEAT_QUESTION.risk} Read-only: no builds, no tests, no edits.`,
     ...riskBody({ facts, changed }), '',
   ];
@@ -716,14 +718,14 @@ function buildCodexLaunch({ brief, fresh, repo, branch, size, sizeNote, facts, c
   // Write and Edit.
   const claudeFresh = [
     '## Fresh eyes (Claude) — Bash, run_in_background (claude -p)', '',
-    '```bash', `cd "${shq(repo)}" && claude -p --agent independent-reviewer --permission-mode plan "${shq(`You are the independent reviewer — FRESH EYES whole-PR review. Read and follow only the brief at ${fresh}, including its Rules section. Do not open any other file in that folder. Read-only: no builds, no tests, no edits. Your final message is the report in the shape the brief gives.`)}" < /dev/null > "${shq(`${dir}/claude-fresh.md`)}" 2> "${shq(`${dir}/claude-fresh.log`)}"`, '```', '',
+    '```bash', `cd "${shq(repo)}" && claude -p --agent sanad:independent-reviewer --permission-mode plan "${shq(`You are the independent reviewer — FRESH EYES whole-PR review. Read and follow only the brief at ${fresh}, including its Rules section. Do not open any other file in that folder. Read-only: no builds, no tests, no edits. Your final message is the report in the shape the brief gives.`)}" < /dev/null > "${shq(`${dir}/claude-fresh.md`)}" 2> "${shq(`${dir}/claude-fresh.log`)}"`, '```', '',
   ];
   return [
     '# Launch lines (copy as they are)', '',
     'Engine: Codex — the reviewers below are Codex launches (codex exec, read-only, xhigh); Claude is the one other engine.', '',
     ...(sizeNote ? [sizeNote, ''] : []),
     ...(two ? [] : designerDone ? [`Test designer: already ran before code (${designerDone})`, ''] : ['## Test designer — Bash, run_in_background (Codex sanad-practical-expert)', '',
-      ...run('designer', `Seat: Test designer. ${roleSentence(CODEX_ROLE.designer)} Read your role guide too: ~/.claude/skills/braintrust/experts/test-designer.md. Use the [TEST] lines of the stack's playbooks in ~/.claude/skills/braintrust/playbooks/. Read-only. The task's brief: ${brief} — read its Ticket, Check and Rules sections. Code: ${repo}, branch ${branch}. ${areaLine(changed)} Deliver per your guide.`),
+      ...run('designer', `Seat: Test designer. ${roleSentence(CODEX_ROLE.designer)} Read your role guide too: ${BRAINTRUST}/experts/test-designer.md. Use the [TEST] lines of the stack's playbooks in ${BRAINTRUST}/playbooks/. Read-only. The task's brief: ${brief} — read its Ticket, Check and Rules sections. Code: ${repo}, branch ${branch}. ${areaLine(changed)} Deliver per your guide.`),
       DESIGNER_AGAIN, '']),
     '## Fresh eyes (Codex) — Bash, run_in_background', '',
     ...run('fresh', `You are the independent reviewer — FRESH EYES whole-PR review. Read and follow only the brief at ${fresh}, including its Rules section. Do not open any other file in that folder. ${roleSentence(CODEX_ROLE.fresh)} ${size === 'medium' ? WHOLE_DIFF_FULL + ' ' : ''}${tail}`),
@@ -757,9 +759,9 @@ export function buildLaunch({ brief, fresh, repo, branch, size = '', sizeNote = 
     ...(sizeNote ? [sizeNote, ''] : []),
     // The Test designer is a Big-task seat (loop-rare-cases.md, the expert panel); a tiny, small or medium change
     // listed it too, and the line looked like a step to run (2026-11-13).
-    ...(two ? [] : designerDone ? [`Test designer: already ran before code (${designerDone})`, ''] : ['## Test designer — Agent braintrust-expert-sonnet, run_in_background', '',
-    `Seat: Test designer. Read your role guide first: ~/.claude/skills/braintrust/experts/test-designer.md. Use the [TEST] lines of the stack's playbooks in ~/.claude/skills/braintrust/playbooks/. Read-only. The task's brief: ${brief} — read its Ticket, Check and Rules sections. Code: ${repo}, branch ${branch}. ${areaLine(changed)} Deliver per your guide.`, '', DESIGNER_AGAIN, '']),
-    '## Fresh eyes (Claude) — Agent independent-reviewer, run_in_background', '',
+    ...(two ? [] : designerDone ? [`Test designer: already ran before code (${designerDone})`, ''] : ['## Test designer — Agent sanad:braintrust-expert-sonnet, run_in_background', '',
+    `Seat: Test designer. Read your role guide first: ${BRAINTRUST}/experts/test-designer.md. Use the [TEST] lines of the stack's playbooks in ${BRAINTRUST}/playbooks/. Read-only. The task's brief: ${brief} — read its Ticket, Check and Rules sections. Code: ${repo}, branch ${branch}. ${areaLine(changed)} Deliver per your guide.`, '', DESIGNER_AGAIN, '']),
+    '## Fresh eyes (Claude) — Agent sanad:independent-reviewer, run_in_background', '',
     `You are the independent reviewer — FRESH EYES whole-PR review. Read and follow only the brief at ${fresh}, including its Rules section. Do not open any other file in that folder. ${size === 'medium' ? WHOLE_DIFF_FULL + ' ' : ''}Read-only: no builds, no tests, no edits.`, '',
     // 2026-11-28 (owner, batch c task 2): no Claude whole-diff seat; the risk files, fresh eyes and the other engine.
     ...(two ? [...codexFresh, two, ''] : [
@@ -961,7 +963,7 @@ function bigFixSeat({ brief, repo, round, engine, codexHome }) {
   const dir = path.posix.dirname(String(brief).replace(/\\/g, '/'));
   const prompt = `You are the independent reviewer — re-check, FRESH EYES of the other engine on this large fix as its own diff (never the whole change). Read and follow only the brief at ${brief}. Do not open any other file in that folder. Read every file the fix changed, whole. Read-only: no builds, no tests, no edits. Your final message is the report in the shape the brief gives.`;
   if (engine === 'codex') return ['## Large fix, fresh eyes of the other engine (Claude) — Bash, run_in_background (claude -p), once', '',
-    '```bash', `cd "${shq(repo)}" && claude -p --agent independent-reviewer --permission-mode plan "${shq(prompt)}" < /dev/null > "${shq(`${dir}/claude-bigfix-${round}.md`)}" 2> "${shq(`${dir}/claude-bigfix-${round}.log`)}"`, '```', ''];
+    '```bash', `cd "${shq(repo)}" && claude -p --agent sanad:independent-reviewer --permission-mode plan "${shq(prompt)}" < /dev/null > "${shq(`${dir}/claude-bigfix-${round}.md`)}" 2> "${shq(`${dir}/claude-bigfix-${round}.log`)}"`, '```', ''];
   return ['## Large fix, fresh eyes of the other engine (Codex) — Bash, run_in_background, once', '',
     ...codexRun({ repo, out: `${dir}/codex-bigfix-${round}.md`, log: `${dir}/codex-bigfix-${round}.log`, prompt: `${prompt} ${roleSentence(CODEX_ROLE.fresh)}`, role: CODEX_ROLE.fresh, codexHome })];
 }
@@ -982,8 +984,8 @@ export function buildRecheckLaunch({ brief, repo, round, engine = 'claude', risk
     ...(engine === 'codex'
       ? ['## Re-check, whole diff (Codex) — Bash, run_in_background', '', ...codex('', `${whole} ${roleSentence(CODEX_ROLE.whole)}${tail}`, CODEX_ROLE.whole),
         ...(withRisk ? ['## Re-check, risk files (Codex) — Bash, run_in_background', '', ...codex('-risk', [`${riskPrompt[0]} ${roleSentence(CODEX_ROLE.risk)}${tail}`, ...riskPrompt.slice(1)].join('\n'), CODEX_ROLE.risk)] : [])]
-      : ['## Re-check, whole diff (Claude) — Agent recheck-reviewer, run_in_background', '', whole, '',
-        ...(withRisk ? ['## Re-check, risk files (Claude) — Agent independent-reviewer, run_in_background', '', ...riskPrompt, ''] : [])]),
+      : ['## Re-check, whole diff (Claude) — Agent sanad:recheck-reviewer, run_in_background', '', whole, '',
+        ...(withRisk ? ['## Re-check, risk files (Claude) — Agent sanad:independent-reviewer, run_in_background', '', ...riskPrompt, ''] : [])]),
     ...(bigFix ? bigFixSeat({ brief, repo, round, engine, codexHome }) : []),
   ].join('\n');
 }

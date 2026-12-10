@@ -505,7 +505,9 @@ function syncRemote(repo, remote) {
       resolve(synced ? { ok: true, tree: synced[1], via: via ? via[1] : '' } : { ok: false, text: (out.split(/\r?\n/).find(l => l.trim()) || 'the sync printed nothing').trim() });
     };
     let out = '', child;
-    try { child = spawn(gitBash().exe, [path.join(os.homedir(), '.claude', 'scripts', 'remote', 'remote-sync.sh')], { cwd: repo, env: bashEnv(), windowsHide: true, timeout: SYNC_LIMIT_MS, stdio: ['ignore', 'pipe', 'pipe'] }); }
+    // 2026-12-10 (plugin PR): the plugin's own script, never the home folder's; SANAD_REMOTE_DIR names stand-ins (tests).
+    const script = path.join(process.env.SANAD_REMOTE_DIR || path.resolve(here, '..', '..', '..', 'scripts', 'remote'), 'remote-sync.sh');
+    try { child = spawn(gitBash().exe, [script], { cwd: repo, env: bashEnv(), windowsHide: true, timeout: SYNC_LIMIT_MS, stdio: ['ignore', 'pipe', 'pipe'] }); }
     catch (e) { done(String(e.message)); return; }
     child.stdout.on('data', d => { out += d; });
     child.stderr.on('data', d => { out += d; });

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # join-chain.sh — merge a chain of PR branches upward on the remote, without an agent session.
 #
-# Usage: bash ~/.claude/scripts/remote/join-chain.sh <ssh-host> <list-file>
+# Usage: bash ${CLAUDE_PLUGIN_ROOT}/scripts/remote/join-chain.sh <ssh-host> <list-file>
 #   <list-file>  one join per line, tab-separated, lowest first: <remote-worktree> <lower-branch> <upper-branch>
 # Each upper branch must be checked out in its worktree. Commit identity is that worktree's git config.
 # The head before the merge is kept in refs/before-join/<upper>, so a re-check can read a PR's own fixes.

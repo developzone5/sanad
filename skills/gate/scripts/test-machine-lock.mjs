@@ -15,7 +15,6 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { isMain } from './is-main.mjs';
 
 const SIDES = ['proof', 'check'];
 const STALE_MS = 60 * 1000;
@@ -101,34 +100,4 @@ export async function holdTestMachine(host, side, tool, { waitMs = 90 * 60 * 100
   const release = () => { if (released) return; released = true; drop(); process.removeListener('exit', release); };
   process.on('exit', release);
   return release;
-}
-
-// 2026-12-04 (owner: "everything heavy runs on the other PC"): a shell script holds a side for as long as its own run
-// there takes. workflow-install.sh holds 'check' while an install's gate suite runs on the test machine.
-//   node test-machine-lock.mjs hold <host> <proof|check> <tool> <stop file> [<wait seconds> [<hold seconds> [<owner pid>]]]
-// It waits as holdTestMachine does (30 minutes unless <wait seconds> says otherwise), prints HELD once it holds the
-// machine, and holds it until <stop file> exists, <hold seconds> pass (2 hours unless said), the process <owner pid> is
-// gone, or it is ended.
-// 2026-12-04 (review): <hold seconds> 0 is no clock at all, and then <owner pid> must be named. An install whose suite
-// may run three hours held the machine for two, and a proof started beside the suite. The hold now lasts as long as the
-// run it is for: until the stop file, or until the process that asked for it is gone.
-// Exit 0: it held the machine and let it go. Exit 3: the wait passed, and the TEST MACHINE line says why. Exit 2: a wrong call.
-if (isMain(import.meta.url)) {
-  const [cmd, host, side, tool, stopFile, waitSeconds = '1800', holdSeconds = '7200', ownerPid = ''] = process.argv.slice(2);
-  const seconds = (v) => (/^\d+$/.test(v) ? Number(v) : NaN);
-  const owner = ownerPid === '' ? 0 : seconds(ownerPid);
-  const wrong = cmd !== 'hold' || !host || !SIDES.includes(side) || !tool || !stopFile || Number.isNaN(seconds(waitSeconds)) || Number.isNaN(seconds(holdSeconds))
-    || Number.isNaN(owner) || (ownerPid !== '' && owner < 1) || (seconds(holdSeconds) === 0 && !owner);
-  if (wrong) {
-    process.stderr.write('usage: test-machine-lock.mjs hold <host> <proof|check> <tool> <stop file> [<wait seconds> [<hold seconds> [<owner pid>]]]\n'
-      + '  <hold seconds> 0 holds with no clock, and then needs <owner pid>: the hold ends when that process is gone\n');
-    process.exit(2);
-  }
-  const release = await holdTestMachine(host, side, tool, { waitMs: seconds(waitSeconds) * 1000, say: (l) => process.stdout.write(l + '\n') });
-  if (!release) process.exit(3);
-  process.stdout.write('HELD\n');
-  const until = seconds(holdSeconds) === 0 ? Infinity : Date.now() + seconds(holdSeconds) * 1000;
-  while (!fs.existsSync(stopFile) && Date.now() < until && (!owner || alive(owner))) await sleep(250);
-  release();
-  process.exit(0);
 }

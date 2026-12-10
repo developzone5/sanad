@@ -16,6 +16,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 
 // 2026-12-06 (part 2): `--checks-only` for a task's own folder there (task-folder.mjs): the browser-check app is served
 // from the clone, not from it, so only a check in that folder counts.
@@ -58,6 +59,6 @@ try {
   const [pid, winpid] = fs.readFileSync(path.join(state, `remote-web-${host}.link`), 'utf8').trim().split(/\s+/);
   const link = /^\d+$/.test(winpid || '') ? Number(winpid) : Number(pid);
   if (owner && !same(owner, top) && alive(link)) {
-    console.log(`the browser-check app of ${owner.replace(/\\/g, '/')} is served from ${host}:${remoteRepo}, and a sync would change the code under it. Stop it first: (cd "${owner.replace(/\\/g, '/')}" && bash ~/.claude/scripts/remote/remote-web.sh stop)`);
+    console.log(`the browser-check app of ${owner.replace(/\\/g, '/')} is served from ${host}:${remoteRepo}, and a sync would change the code under it. Stop it first: (cd "${owner.replace(/\\/g, '/')}" && bash "${fileURLToPath(new URL('./remote-web.sh', import.meta.url)).replace(/\\/g, '/')}" stop)`);
   }
 } catch { /* no app was started from this machine */ }

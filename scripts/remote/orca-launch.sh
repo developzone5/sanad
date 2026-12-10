@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # orca-launch.sh — start one Claude agent on a remote Orca host that reads a brief file.
 #
-# Usage: bash ~/.claude/scripts/remote/orca-launch.sh [--engine claude] [--role <role>] <environment> <remote-worktree> <remote-brief> ["one-line note"]
+# Usage: bash ${CLAUDE_PLUGIN_ROOT}/scripts/remote/orca-launch.sh [--engine claude] [--role <role>] <environment> <remote-worktree> <remote-brief> ["one-line note"]
 #   --engine           the task's engine (default claude). codex is refused in one line: remote launches start Claude
 #                      agents only, and a Codex task never gets one without the user knowing.
 #   --role             picks the model the same way Sanad does on the local machine (default: code). Each is a

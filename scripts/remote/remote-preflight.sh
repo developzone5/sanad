@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # remote-preflight.sh — make the remote test machine ready before the task needs it, in one step.
 #
-# Usage: bash ~/.claude/scripts/remote/remote-preflight.sh --connect | [--db] [--app] [--hold <minutes>]
+# Usage: bash ${CLAUDE_PLUGIN_ROOT}/scripts/remote/remote-preflight.sh --connect | [--db] [--app] [--hold <minutes>]
 #   --connect checks SSH only.
 #   Reaches sanad.remoteHost by name, then by each sanad.remoteAddress; opens the desktop container
 #   app through the "Sanad Docker Desktop" task when its engine does not answer; with --db, starts the

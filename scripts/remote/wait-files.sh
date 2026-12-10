@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # wait-files.sh — wait until every named file exists on a remote Windows host.
 #
-# Usage: bash ~/.claude/scripts/remote/wait-files.sh <ssh-host> <remote-file> [<remote-file> ...]
+# Usage: bash ${CLAUDE_PLUGIN_ROOT}/scripts/remote/wait-files.sh <ssh-host> <remote-file> [<remote-file> ...]
 # Prints READY when all files exist (exit 0), TIMEOUT after WAIT_MAX_SECONDS (default 10800, exit 1).
 # A lost connection is reported once per outage and the wait goes on.
 # Env: WAIT_INTERVAL_SECONDS (default 45).

@@ -56,8 +56,8 @@ Write it to the session scratchpad (fallback: the OS temp folder), never into th
 ## 5. Render, open and self-check
 
 ```bash
-node ~/.claude/skills/explain-pr/render.mjs "<story.json>"
-node ~/.claude/skills/explain-pr/check.mjs "<printed page path>"
+node ${CLAUDE_PLUGIN_ROOT}/skills/explain-pr/render.mjs "<story.json>"
+node ${CLAUDE_PLUGIN_ROOT}/skills/explain-pr/check.mjs "<printed page path>"
 ```
 
 `render.mjs` checks the story — every problem is printed (a file no lesson explains, a sentence missing a language, a snippet with no explained line, a text over its limit); fix the JSON and rerun. It writes `<temp>/explain-pr/<pr>-<time>.html`, prints the path and opens the browser (`--no-open` skips it; `--out <dir>` picks the folder). `check.mjs` clicks through every page in headless Chrome (with software WebGL, so the 3D runs), in both languages, at laptop and phone size, presses a case button and a quiz answer on each lesson, and fails on a script error, a dead or covered click, a quiz with no feedback, a language switch that does not stick, or a page wider than the screen. Report its line as printed; if it says NOT RUN, say so.
