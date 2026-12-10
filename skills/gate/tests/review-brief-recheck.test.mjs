@@ -185,7 +185,7 @@ test('[T2.4] a fix of 200 code lines is re-checked as its own diff, read whole, 
   // Review (Codex note 2): the other engine's read is a seat of this check, so the check is reported only once it reported.
   assert.ok(readPins(f.notes).at(-1).seats.includes('other engine'), JSON.stringify(readPins(f.notes).at(-1).seats));
   const launch = f.read('launch.md');
-  assert.match(launch, /## Re-check, whole diff \(Claude\) — Agent recheck-reviewer/);
+  assert.match(launch, /## Re-check, whole diff \(Claude\) — Agent sanad:recheck-reviewer/);
   assert.equal((launch.match(/## Large fix, fresh eyes of the other engine \(Codex\)/g) || []).length, 1, 'once');
   assert.match(launch, /codex exec -s read-only [^\n]*-o "[^"]+\/codex-bigfix-2\.md"[^\n]*"You are the independent reviewer — re-check, FRESH EYES of the other engine on this large fix as its own diff \(never the whole change\)\. Read and follow only the brief at [^ ]+brief-recheck-2\.md\./);
 });
@@ -209,7 +209,7 @@ test('[T2.4] a Codex task\'s large fix gets the Claude fresh eyes once, on the f
   assert.equal(r.status, 0, r.stdout + r.stderr);
   const launch = f.read('launch.md');
   assert.equal((launch.match(/## Large fix, fresh eyes of the other engine \(Claude\)/g) || []).length, 1);
-  assert.match(launch, /claude -p --agent independent-reviewer --permission-mode plan "You are the independent reviewer — re-check, FRESH EYES of the other engine on this large fix/);
+  assert.match(launch, /claude -p --agent sanad:independent-reviewer --permission-mode plan "You are the independent reviewer — re-check, FRESH EYES of the other engine on this large fix/);
   assert.match(launch, /claude-bigfix-2\.md/);
 });
 
@@ -389,13 +389,13 @@ test('--pin on a medium change saves two seats, the fresh eyes and the other eng
 
 test('the re-check launch names recheck-reviewer; a Big round launches no routine-reviewer', () => {
   const recheck = buildRecheckLaunch({ brief: 'C:/n/brief-recheck-2.md', repo: 'C:/r', round: 2, engine: 'claude', risk: {} });
-  assert.match(recheck, /^## Re-check, whole diff \(Claude\) — Agent recheck-reviewer, run_in_background$/m);
-  assert.doesNotMatch(recheck, /Agent routine-reviewer/);
+  assert.match(recheck, /^## Re-check, whole diff \(Claude\) — Agent sanad:recheck-reviewer, run_in_background$/m);
+  assert.doesNotMatch(recheck, /Agent (?:sanad:)?routine-reviewer/);
   const short = buildRecheckLaunch({ brief: 'C:/n/brief-recheck-2.md', repo: 'C:/r', round: 2, engine: 'claude', risk: {}, short: true });
-  assert.match(short, /Agent recheck-reviewer/, 'the short check after the last round is a re-check too');
+  assert.match(short, /Agent sanad:recheck-reviewer/, 'the short check after the last round is a re-check too');
   // The risk reviewer of a re-check stays the xhigh independent-reviewer.
   const withRisk = buildRecheckLaunch({ brief: 'C:/n/brief-recheck-2.md', repo: 'C:/r', round: 2, engine: 'claude', risk: { access: ['a.js'] }, files: [{ name: 'a.js' }] });
-  assert.match(withRisk, /^## Re-check, risk files \(Claude\) — Agent independent-reviewer, run_in_background$/m);
+  assert.match(withRisk, /^## Re-check, risk files \(Claude\) — Agent sanad:independent-reviewer, run_in_background$/m);
   const big = buildLaunch({ brief: 'C:/n/brief.md', fresh: 'C:/n/brief-fresh.md', repo: 'C:/r', branch: 'b', size: 'big' });
   assert.doesNotMatch(big, /routine-reviewer|^## Whole diff/m, 'no Claude whole-diff seat (2026-11-28)');
   assert.doesNotMatch(big, /recheck-reviewer/);

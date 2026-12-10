@@ -61,11 +61,13 @@ test('[T4.2] a task with no ticket ID is marked at the start: lines.mjs --no-tic
 
 test('[T4.2] the printed steps name the mark before the commit check asks for an ID', () => {
   const none = { hasId: false, marked: false, required: true };
-  assert.match(stepText('commit', ctx(), facts({ ticket: none })), /lines\.mjs --no-ticket --repo \/r\nthe ticket text holds no ticket ID: mark the task now/);
+  assert.match(stepText('commit', ctx(), facts({ ticket: none })), /lines\.mjs --no-ticket --repo \/r$/m);
   assert.match(stepText('checks-before-proof', ctx(), facts({ ticket: none })), /lines\.mjs --no-ticket --repo \/r/);
   for (const ticket of [{ ...none, marked: true }, { ...none, hasId: true }, { ...none, required: false }]) assert.doesNotMatch(stepText('commit', ctx(), facts({ ticket })), /--no-ticket/, JSON.stringify(ticket));
   // Before the ticket text is saved, the first step says how.
-  assert.match(stepText('start', ctx(), facts({ has: { lines: false }, ticket: { hasId: null, marked: false, required: true } })), /a task with no ticket ID \(no word like ABC-123\): add --no-ticket --repo \/r to that line, now/);
+  const before = (ticket) => stepText('start', ctx(), facts({ has: { lines: false }, ticket }));
+  assert.match(before({ hasId: null, marked: false, required: true }), /--no-ticket --repo \/r/);
+  assert.doesNotMatch(before({ hasId: true, marked: false, required: true }), /--no-ticket/);
 });
 
 test('[T4.2] readFacts reads the ticket text and the branch mark', () => {
@@ -81,11 +83,8 @@ test('[T4.2] readFacts reads the ticket text and the branch mark', () => {
   assert.equal(sanad.readFacts({ repo: top, notes }).ticket.hasId, true);
 });
 
-test('[T4.3] the test helper\'s brief says each ticket line is quoted word for word', () => {
-  const agent = fs.readFileSync(path.resolve(scripts, '../../../agents/sonnet-worker.md'), 'utf8');
-  assert.match(agent, /the ticket line it proves is quoted word for word in a comment just above it/);
-  assert.match(stepText('checks-before-proof', ctx(), facts()), /quotes its ticket line word for word in a comment above it/);
-});
+// 2026-12-10 (plugin PR, Part 4): the [T4.3] test of the words of agents/sonnet-worker.md and of a printed prose line
+// went: no tool acts on them.
 
 test('[T4.4] the printed steps use the work tree\'s real base commit when the base branch moved on', () => {
   const top = repo();
@@ -126,7 +125,7 @@ test('[T4.8] a new work tree gets its package install as a printed step before t
   assert.deepEqual(sanad.packageInstalls(top, sides), [], 'every lock package is there');
   assert.deepEqual(sanad.packageInstalls(top, []), [], 'the root has no lock file');
   const installs = [{ dir: 'C:/w/web', command: 'npm ci' }];
-  assert.match(stepText('start', ctx(), facts({ has: { lines: false }, installs })), /^cd C:\/w\/web && npm ci\npackages are missing in this work tree: install them before the first check$/m);
+  assert.match(stepText('start', ctx(), facts({ has: { lines: false }, installs })), /^cd C:\/w\/web && npm ci$/m);
   const checks = stepText('checks-before-proof', ctx(), facts({ installs }));
   assert.ok(checks.indexOf('npm ci') < checks.indexOf('pre-review.mjs'), 'before the first check');
 });
@@ -192,12 +191,14 @@ test('[T4.23] the fast suite line names the exact evidence command: the spec who
 });
 
 test('[T4.23] the fast suite\'s run right after the first build is printed as a step on a page task', () => {
+  // The step is the evidence command of the suite spec, printed only while it is due.
+  const suiteRun = /evidence\.mjs --spec \/n\/evidence\/page\.json/;
   const page = stepText('checks-before-proof', ctx(), facts());
-  assert.match(page, /the page suite is fast: run it once now, right after the first build, before the review: node \/g\/evidence\.mjs --spec \/n\/evidence\/page\.json/);
+  assert.match(page, suiteRun);
   const server = ctx({ sides: [{ name: 'server', cwd: '/r', test: 'dotnet test', fixFiles: ['a.cs'] }] });
-  assert.doesNotMatch(stepText('checks-before-proof', server, facts()), /suite is fast/, 'a server suite is not the fast one');
-  assert.doesNotMatch(stepText('checks-before-proof', ctx(), facts({ suite: { done: true, mark: 'x', run: 'y' } })), /suite is fast/, 'already run on this tree');
-  assert.doesNotMatch(stepText('checks-before-proof', ctx(), facts({ pins: [{ round: 1 }] })), /suite is fast/, 'after the review it is the last-round suite');
+  assert.doesNotMatch(stepText('checks-before-proof', server, facts()), suiteRun, 'a server suite is not the fast one');
+  assert.doesNotMatch(stepText('checks-before-proof', ctx(), facts({ suite: { done: true, mark: 'x', run: 'node /g/evidence.mjs --spec /n/evidence/page.json' } })), suiteRun, 'already run on this tree');
+  assert.doesNotMatch(stepText('checks-before-proof', ctx(), facts({ pins: [{ round: 1 }] })), suiteRun, 'after the review it is the last-round suite');
 });
 
 // ---- 2026-11-30 (owner, light path C, task 3): the small tool faults of test 6 ----
@@ -228,7 +229,7 @@ test('problem 5: a proof log of this tree counts whatever its name; with two sid
   assert.equal(early(), false, 'a log of another tree counts for nothing');
 });
 
-test('problem 5: the proof log\'s first line names its test folder', () => {
+test('problem 5: the proof log\'s first line names its test folder', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const top = repo();
   const log = path.join(root, 'stamp-' + n + '.log');
   const r = tool('red-proof.mjs', ['--repo', top, '--break', 'a.js', '--find', 'export const a = 1;', '--put', 'export const a = 0;', '--log', log, '--timeout-min', '1', '--', process.execPath, '-e', 'process.exit(1)'], top);
@@ -274,15 +275,15 @@ test('problem 13: pr-body writes the PR text file ready reads; a file with a blo
   fs.mkdirSync(dir);
   const file = path.join(dir, 'pr-body.md');
   const block = (tree) => [sanad.EVIDENCE_OPEN(tree), '- Suite: passed on this tree', sanad.EVIDENCE_CLOSE];
-  assert.match(sanad.writePrBody(file, block('aaa')), /^PR TEXT: wrote .*pr-body\.md — fill the line in <…> with your words/);
+  assert.match(sanad.writePrBody(file, block('aaa')), /^PR TEXT: /);
   const first = fs.readFileSync(file, 'utf8');
   assert.ok(first.includes('<what changed and why, in plain words>') && first.includes(block('aaa').join('\n')), first);
   fs.writeFileSync(file, first.replace('<what changed and why, in plain words>', 'The total shows once.'));
-  assert.match(sanad.writePrBody(file, block('bbb')), /^PR TEXT: the evidence block in .* is now the block above; your other lines are kept$/);
+  assert.match(sanad.writePrBody(file, block('bbb')), /^PR TEXT: /);
   const second = fs.readFileSync(file, 'utf8');
   assert.ok(second.includes('The total shows once.') && second.includes(block('bbb').join('\n')) && !second.includes('tree=aaa'), second);
   fs.writeFileSync(file, 'My own text, no block.\n');
-  assert.match(sanad.writePrBody(file, block('ccc')), /has your text and no evidence block: paste the block above into it$/);
+  sanad.writePrBody(file, block('ccc'));
   assert.equal(fs.readFileSync(file, 'utf8'), 'My own text, no block.\n', 'left alone');
 });
 

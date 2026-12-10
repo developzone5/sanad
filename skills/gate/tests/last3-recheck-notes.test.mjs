@@ -62,11 +62,14 @@ test('note 4: the notes step and the end-list line both say that ask at once (lo
   const q = { n: 2, kind: 'Question', text: 'drop the old export button? it cannot be undone after the release' };
   const bug = { n: 3, kind: 'Bug', text: 'the date is a day off' };
   const f = facts({ notes: { known: true, all: [q, bug], open: [q, bug] } });
-  const wins = /ask at once \(loop\.md:64\) wins over (?:the end-list wait|this wait), also when a Bug is open beside it/;
+  // 2026-12-10 (plugin PR, Part 4): the whole sentences became the parts a builder acts on: the rule it points to
+  // (loop.md:64) at both places, and the command that asks at once (notes.mjs ask --now) on the end-list line.
+  const wins = /ask at once \(loop\.md:64\) wins/;
   const step = stepText('notes', f).split('\n');
-  assert.match(step.find((l) => l.startsWith('the note check on the open notes')), /Which wins: for such a Question, ask at once \(loop\.md:64\) wins over the end-list wait, also when a Bug is open beside it$/);
+  assert.match(step.find((l) => l.startsWith('the note check on the open notes')), wins);
   const end = step.find((l) => l.startsWith('FOR THE END LIST'));
-  assert.match(end, /asked once the proof and the re-check are done\. Which wins: a Question whose choice cannot be undone, adds or removes what a user sees beyond the ticket, or has no pick is asked at once instead \(notes\.mjs ask --now\): ask at once \(loop\.md:64\) wins over this wait, also when a Bug is open beside it$/);
+  assert.match(end, /\(notes\.mjs ask --now\)/);
+  assert.match(end, wins);
   assert.equal(render(due(f), ctx, f).filter((l) => wins.test(l)).length, 2, 'both places, in what next prints');
 });
 
@@ -417,24 +420,6 @@ test('one PC: the round and the start of a task, run as the owner runs them, say
   assert.match(start(['remoteHost = pc-other']).stdout, /^MODE: two PCs — heavy runs go to pc-other; this PC runs as before$/m);
 });
 
-test('one PC: the hold the install uses reaches the process it names, and every process it starts after that', { skip: process.platform !== 'win32' && 'processor affinity is read on Windows here' }, async (t) => {
-  const child = (await import('node:child_process')).spawn(process.execPath, ['-e', "process.stdout.write('ready\\n');process.stdin.once('data',()=>{const c=require('child_process').execFileSync(process.execPath,['-e','process.stdout.write(String(require(\"os\").availableParallelism()))'],{encoding:'utf8'});process.stdout.write(require('os').availableParallelism()+' '+c+'\\n');process.exit(0);});"], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
-  // The child waits for a line: it is ended however the test ends, so a failed step never leaves the run waiting.
-  t.after(() => { try { child.kill(); } catch { /* already ended */ } });
-  let out = '';
-  child.stdout.setEncoding('utf8');
-  const until = (re) => new Promise((resolve) => { const on = (d) => { out += d; if (re.test(out)) { child.stdout.off('data', on); resolve(); } }; child.stdout.on('data', on); });
-  await until(/ready\n/);
-  const r = spawnSync(process.execPath, [path.join(here, '..', 'scripts', 'cores.mjs'), 'apply', '--pid', String(child.pid), '--what', 'the background check'], { encoding: 'utf8', windowsHide: true, env: ownerEnv(['cores = 1']), timeout: 60000 });
-  assert.equal(r.stdout.trim(), `CORES: the background check uses at most 1 of ${ALL} cores (one PC)`, r.stderr);
-  const done = until(/\d+ \d+\n/);
-  child.stdin.write('go\n');
-  await done;
-  assert.equal(out.split('\n')[1], '1 1', 'the held process and the one it started after the hold see one core');
-  const two = spawnSync(process.execPath, [path.join(here, '..', 'scripts', 'cores.mjs'), 'apply', '--pid', String(process.pid)], { encoding: 'utf8', windowsHide: true, env: ownerEnv(['remoteHost = pc-other']), timeout: 60000 });
-  assert.equal(two.stdout, '', 'another PC set: nothing is held');
-});
-
 test('one PC: pre-review holds its checks here (here: false), and a check that falls back from the other PC (here: true)', async () => {
   const { preReview } = await import('../scripts/pre-review.mjs');
   const repo = tmp('last3-cores-pr-');
@@ -457,36 +442,14 @@ test('one PC: pre-review holds its checks here (here: false), and a check that f
   assert.ok(holds.includes(true), `a check that fell back to this PC is held: ${JSON.stringify(holds)}`);
 });
 
-test('one PC: the proof holds its copies, the install holds itself and its background check, and the rules say which wins', () => {
-  const read = (rel) => fs.readFileSync(path.join(here, '..', '..', '..', rel), 'utf8').replace(/\r\n/g, '\n');
-  const proof = read('skills/gate/scripts/red-proof.mjs');
+// 2026-12-10 (plugin PR): the install's parts of this test (workflow-install.sh, install-lists.mjs) went with the installer,
+// and the words of remote-host.md are prose the model reads; the proof's own hold stays.
+test('one PC: the proof holds its copies once it knows it runs here, before its first copy', () => {
+  const proof = fs.readFileSync(path.join(here, '..', '..', '..', 'skills/gate/scripts/red-proof.mjs'), 'utf8').replace(/\r\n/g, '\n');
   const at = (text, s) => { const i = text.indexOf(s); assert.ok(i >= 0, `missing: ${s}`); return i; };
   // The proof: held after it knows it runs here, before its first copy; a plan from the other PC is not held.
   assert.ok(at(proof, "heldLine(holdToLimit({ cwd: repo, here: Boolean(remoteHost) && (fellBack || opts.includes('--local')) }), 'the proof')") < at(proof, 'async function runParallel('));
   assert.ok(at(proof, 'if (!plan) {\n    const line = heldLine(') > at(proof, 'fellBack = true;'));
-  const install = read('scripts/workflow-install.sh');
-  // The install: the mode line and the hold come after the other-PC question, before the fast path's tests.
-  assert.ok(at(install, 'echo "ASK: ${_why:-$ask_host does not answer}.') < at(install, 'node "$CAND/claude/skills/gate/scripts/cores.mjs" mode'));
-  assert.ok(at(install, 'hold_cores "$CAND/claude/skills/gate/scripts/cores.mjs" "this install, its tests and its background check"') < at(install, 'FAST PATH: the test files this change added'));
-  assert.ok(at(install, 'self_pid() {') < at(install, 'changed=(); removed=()\nif [ "$MODE" = install ]; then'), 'defined before the install-only part, so the check has it too');
-  assert.match(install, /if \[ -n "\$\{here_why:-\}" \]; then hold_cores "\$C\/skills\/gate\/scripts\/cores\.mjs" "the background check" \$\{suites_host:\+--here\}; fi/);
-  // A suite alone keeps the slots of all the cores (a held check sees only half of them).
-  const lists = spawnSync(process.execPath, [path.join(here, '..', '..', '..', 'scripts', 'install-lists.mjs'), 'concurrency-alone', 'here'], { encoding: 'utf8', windowsHide: true });
-  assert.equal(lists.stdout.trim(), String(Math.max(1, Math.floor(ALL / 5))));
-  // Which wins, written where the rules about the other PC are.
-  const remote = read('skills/sanad/reference/remote-host.md');
-  for (const part of ['**One PC is the default (2026-12-09).**', 'sanad.cores', 'Which wins:', 'sanad.remoteHost', 'sanad.suitesNode', 'the address question']) assert.ok(remote.includes(part), `remote-host.md lacks: ${part}`);
-});
-
-// ---- the rules for changing Sanad itself ----
-// 2026-12-09 (owner): "before the install, run only the test files the change added or edited plus time-limit-list.test.mjs;
-// never run a whole suite by hand, because the install's background check runs both and undoes the install if one fails."
-test('the Sanad change page: before the install only the changed tests and the time-limit list run, never a whole suite by hand', () => {
-  const page = fs.readFileSync(path.join(here, '..', '..', 'sanad', 'reference', 'workflow-changes.md'), 'utf8');
-  const line = page.split(/\r?\n/).find((l) => l.startsWith('- **Tests before the install**'));
-  assert.ok(line, 'the page has its own line for the tests before the install');
-  assert.ok(line.includes('before the install, run only the test files the change added or edited plus `time-limit-list.test.mjs`; never run a whole suite by hand, because the install\'s background check runs both and undoes the install if one fails.'), line);
-  assert.match(line, /Which wins: for a change to Sanad itself this rule wins over CLAUDE\.md "run the FULL suite exactly once per task": the background check is that one full run/);
 });
 
 // ---- the CI of PR #100 (the GitHub runner) ----
@@ -636,39 +599,6 @@ test('review notes 11 and 12: a printed FIX line names a break file with a space
     const r = spawnSync('bash', ['-c', `printf %s ${word}`], { encoding: 'utf8', windowsHide: true });
     assert.equal(r.stdout, repo.replace(/\\/g, '/'), line);
   }
-});
-
-test('review note 13: another PC set and the owner chose to run here: the install is held, as its MODE line says', { skip: process.platform !== 'win32' && 'processor affinity is read on Windows here' }, async (t) => {
-  needCores();
-  const coresTool = path.join(here, '..', 'scripts', 'cores.mjs');
-  const child = (await import('node:child_process')).spawn(process.execPath, ['-e', 'setTimeout(() => {}, 120000)'], { windowsHide: true, stdio: 'ignore' });
-  t.after(() => { try { child.kill(); } catch { /* already ended */ } });
-  const env = { ...ownerEnv(['remoteHost = pc-other', 'cores = 1']), SANAD_SUITES: 'here' };
-  const mode = spawnSync(process.execPath, [coresTool, 'mode'], { encoding: 'utf8', windowsHide: true, env, timeout: 60000 });
-  assert.match(mode.stdout, /^MODE: one PC — heavy runs use at most 1 of \d+ cores \(sanad\.cores\); pc-other did not answer/);
-  const r = spawnSync(process.execPath, [coresTool, 'apply', '--pid', String(child.pid), '--what', 'this install'], { encoding: 'utf8', windowsHide: true, env, timeout: 60000 });
-  assert.equal(r.stdout.trim(), `CORES: this install uses at most 1 of ${ALL} cores (one PC)`, r.stderr);
-});
-
-test('review note 14: the fast path\'s retry of a failed test keeps the linked temp folder', () => {
-  const sh = fs.readFileSync(path.join(here, '..', '..', '..', 'scripts', 'workflow-install.sh'), 'utf8').replace(/\r\n/g, '\n');
-  const fn = (name) => { const m = new RegExp(`\\n${name}\\(\\) \\{[\\s\\S]*?\\n\\}\\n`).exec(sh); assert.ok(m, name); return m[0]; };
-  assert.match(fn('again_ok'), /SANAD_SUITES=here \$\{tmp_env\[@\]\+"\$\{tmp_env\[@\]\}"\} node --test --test-reporter=spec "\$file"/);
-  const fast = fn('fast_path');
-  assert.match(fast, /local tmp_link="\$FW\/temp-link" tmp_env=\(\)/);
-  assert.match(fast, /again_ok gate "\$FW\/stage\/claude\/skills\/gate\/tests"/, 'the retry runs inside fast_path, where tmp_env is set');
-  // Bash gives a function's local list to the functions it calls; elsewhere the list is empty, even under set -u.
-  const r = spawnSync('bash', ['-c', 'set -u; g() { env ${tmp_env[@]+"${tmp_env[@]}"} sh -c \'printf %s "${SANAD_T_LINK:-none}"\'; }; f() { local tmp_env=(SANAD_T_LINK=/link); g; }; f; printf " "; g'], { encoding: 'utf8', windowsHide: true });
-  assert.equal(r.stdout, '/link none', r.stderr);
-});
-
-test('review note 15: the other PC is never held, so its slots come from the cores it may use; here from all of them', { skip: (process.platform !== 'win32' || (os.cpus().length || 1) < 4) && 'a held process is started through cmd start /affinity here' }, () => {
-  const lists = path.join(here, '..', '..', '..', 'scripts', 'install-lists.mjs');
-  const held = (where) => spawnSync('cmd.exe', ['/d', '/s', '/c', `"start "" /b /wait /affinity 3 "${process.execPath}" "${lists}" concurrency-alone ${where}"`], { encoding: 'utf8', windowsHide: true, windowsVerbatimArguments: true, timeout: 60000 });
-  const there = held('there');
-  assert.equal(there.stdout.trim(), '1', `two cores to use there: max(1, 2 - 2) ${there.stderr}`);
-  const at = held('here');
-  assert.equal(at.stdout.trim(), String(Math.max(1, Math.floor(ALL / 5))), `here: a fifth of all the cores, as before ${at.stderr}`);
 });
 
 // ---- the quick lane at the plan stop (2026-12-09, owner: "Sanad says which lane it recommends and why, in the plan's first

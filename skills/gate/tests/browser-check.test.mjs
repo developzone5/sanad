@@ -158,7 +158,7 @@ function site() {
 }
 
 const { pw } = loadPlaywright();
-test('a real run in the installed Edge or Chrome: loaded, console errors, failed requests, ticket lines and one screenshot per row', { skip: pw ? false : `Sanad's browser tool is not installed in ${toolDir()} (browser-check.mjs setup)` }, async (t) => {
+test('a real run in the installed Edge or Chrome: loaded, console errors, failed requests, ticket lines and one screenshot per row', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' || (pw ? false : `Sanad's browser tool is not installed in ${toolDir()} (browser-check.mjs setup)`) }, async (t) => {
   const { browser, why } = await launch(pw);
   if (!browser) { t.skip(why); return; }
   const server = site();

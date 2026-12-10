@@ -149,24 +149,30 @@ test('check fails when the case folder is empty or missing: nothing checked is n
 });
 
 test('the report: one row per seat job with its model, caught of total per family, false notes and minutes', () => {
+  // 2026-12-10 (plugin PR): a Claude seat's file is the plugin's agents/<seat>.md (here a folder of the test's own); a
+  // Codex seat's stays in <home>/.codex/agents (none here, so "?").
   const home = tmp('rt-home-');
-  fs.mkdirSync(path.join(home, '.claude', 'agents'), { recursive: true });
-  fs.writeFileSync(path.join(home, '.claude', 'agents', 'independent-reviewer.md'), '---\nname: independent-reviewer\nmodel: opus\neffort: xhigh\n---\n');
+  const agents = tmp('rt-agents-');
+  fs.writeFileSync(path.join(agents, 'independent-reviewer.md'), '---\nname: independent-reviewer\nmodel: opus\neffort: xhigh\n---\n');
   const rows = [
     { job: 'fresh-claude', families: { 'shared-value': { caught: 1, total: 1 }, language: { caught: 0, total: 1 } }, falseNotes: ['a'], minutes: 4 },
     { job: 'fresh-claude', families: { access: { caught: 1, total: 1 } }, falseNotes: [], minutes: 6 },
     { job: 'whole-codex', families: { access: { caught: 0, total: 1 } }, falseNotes: ['b', 'c'] },
   ];
-  const text = reportText(rows, { home });
+  const text = reportText(rows, { home, agents });
   assert.match(text, /^\| seat · job \| model\/effort \| access \| shared-value \| language \| false notes \| min\/review \|/);
   assert.match(text, /\| independent-reviewer · fresh-claude \| opus\/xhigh \| 1\/1 \| 1\/1 \| 0\/1 \| 1 \| 5\.0 \|/);
   assert.match(text, /\| sanad-reviewer · whole-codex \| \? \| 0\/1 \| – \| – \| 2 \| – \|/);
 });
 
 test('a launch.md section is cut at the next heading', () => {
-  const text = '# Launch\n\n## Fresh eyes (Claude) — Agent independent-reviewer, run_in_background\n\nYou are the independent reviewer — FRESH EYES.\n\n## Whole diff (Claude) — Agent routine-reviewer\n\nother';
-  assert.equal(launchSection(text, JOBS['fresh-claude'].heading), 'You are the independent reviewer — FRESH EYES.');
-  assert.equal(launchSection(text, JOBS['risk-claude'].heading), '');
+  // 2026-12-10 (plugin PR): review-brief.mjs names the plugin agent (sanad:independent-reviewer); a launch.md written
+  // before it, with the bare name, is still read.
+  for (const agent of ['sanad:independent-reviewer', 'independent-reviewer']) {
+    const text = `# Launch\n\n## Fresh eyes (Claude) — Agent ${agent}, run_in_background\n\nYou are the independent reviewer — FRESH EYES.\n\n## Whole diff (Claude) — Agent sanad:routine-reviewer\n\nother`;
+    assert.equal(launchSection(text, JOBS['fresh-claude'].heading), 'You are the independent reviewer — FRESH EYES.', agent);
+    assert.equal(launchSection(text, JOBS['risk-claude'].heading), '', agent);
+  }
 });
 
 test('the case set: at least 14 cases, every family, two clean cases, every case well formed and its patches apply', () => {

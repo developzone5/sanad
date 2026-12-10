@@ -39,7 +39,7 @@ const failed = (r) => r.lastFailedVerify > r.lastEdit;
 const noResult = (r) => r.lastVerify === -1 && r.lastFailedVerify === -1 && r.lastPendingVerify === -1;
 
 const REFUSED = 'RED-PROOF: REFUSED — nothing ran';
-const proof = 'node C:/Users/Asus/.claude/skills/gate/scripts/red-proof.mjs --breaks C:/tmp/breaks.json --then-green --changed-since';
+const proof = 'node C:/sanad/skills/gate/scripts/red-proof.mjs --breaks C:/tmp/breaks.json --then-green --changed-since';
 const usage = 'RED-PROOF: --changed-since needs a git ref (a commit, a branch or a tree id). Nothing ran.';
 const refusal = 'Exit code 2\n' + usage + '\n' + REFUSED;
 
@@ -125,7 +125,7 @@ function background(name, tail, exit, rec) {
   const args = ['--breaks', 'C:/tmp/' + name + '.json', '--then-green', '--changed-since'];
   const out = path.join(root, name + '.output');
   fs.writeFileSync(out, '');
-  const command = 'node C:/Users/Asus/.claude/skills/gate/scripts/red-proof.mjs ' + args.join(' ') + ' > "C:/tmp/' + name + '.out" 2>&1' + tail;
+  const command = 'node C:/sanad/skills/gate/scripts/red-proof.mjs ' + args.join(' ') + ' > "C:/tmp/' + name + '.out" 2>&1' + tail;
   let made = null;
   if (rec) made = record(args, 11, rec === true ? {} : rec);
   const r = scanOf([...edit('e', 1),
@@ -153,14 +153,14 @@ test('a refusal run in the background with its output in a file: no credit, no f
   // refusal does not hide the failed step.
   const args = ['--breaks', 'C:/tmp/fgA.json', '--then-green', '--changed-since'];
   const made = record(args, 11);
-  const command = 'node C:/Users/Asus/.claude/skills/gate/scripts/red-proof.mjs ' + args.join(' ') + ' > "C:/tmp/fgA.out" 2>&1; git stash pop';
+  const command = 'node C:/sanad/skills/gate/scripts/red-proof.mjs ' + args.join(' ') + ' > "C:/tmp/fgA.out" 2>&1; git stash pop';
   const cleanup = scanOf([...edit('e', 1), call('fg', 'Bash', { command }, 10), result('fg', 'Exit code 2\nerror: could not restore untracked files from stash', 20, true)]);
   fs.rmSync(made, { force: true });
   assert.ok(failedCheck(cleanup), 'a failed cleanup step after a refused proof is still a failure');
 });
 
 test('--check-plan is a mode that runs no test: no check, with or without --then-green', () => {
-  const tool = 'node C:/Users/Asus/.claude/skills/gate/scripts/red-proof.mjs';
+  const tool = 'node C:/sanad/skills/gate/scripts/red-proof.mjs';
   assert.equal(scan.segmentIsVerify(tool + ' --breaks b.json --check-plan'), false);
   assert.equal(scan.segmentIsVerify(tool + ' --breaks b.json --check-plan --then-green -- dotnet test'), false);
   assert.equal(scan.segmentIsVerify(tool + ' --breaks b.json --then-green -- dotnet test'), true, 'a real proof is still a test run');

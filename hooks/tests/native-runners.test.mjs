@@ -4,13 +4,18 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import scan from '../lib/transcript-scan.js';
 import target from '../lib/verification-target.cjs';
 import { runCommand } from '../../skills/gate/scripts/evidence.mjs';
 process.env.SANAD_STOP_NOTES = '1';   // these tests read the gate's quiet notes too
 
+// The plugin's own evidence.mjs, by its absolute path: the only copy the guards trust.
+const EVIDENCE_JS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'skills/gate/scripts/evidence.mjs').replace(/\\/g, '/');
+const EVIDENCE = 'node ' + (/\s/.test(EVIDENCE_JS) ? '"' + EVIDENCE_JS + '"' : EVIDENCE_JS);
+
 // A real TypeScript install is machine-specific: WORKFLOW_TYPESCRIPT_RUNNER names <any>/node_modules/typescript/bin/tsc
-// (CI sets it; workflow-install.sh finds one under ~/source/repos). The recognition test needs only the path shape.
+// (CI sets it). The recognition test needs only the path shape.
 const tsc = process.env.WORKFLOW_TYPESCRIPT_RUNNER || '';
 const tscShape = tsc || 'C:/work/app/node_modules/typescript/bin/tsc';
 const npm = path.join(path.dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js');
@@ -59,7 +64,7 @@ test('installed native TypeScript and npm runners produce usable source-bound re
       assert.equal(record.source.treeBefore, record.source.treeAfter);
       const transcript = path.join(scratch, label + '.jsonl');
       fs.writeFileSync(transcript, [
-        message('assistant', [{ type: 'tool_use', name: 'Bash', id: label, input: { command: 'node C:/Users/Asus/.claude/skills/gate/scripts/evidence.mjs --spec fixture.json' } }]),
+        message('assistant', [{ type: 'tool_use', name: 'Bash', id: label, input: { command: EVIDENCE + ' --spec fixture.json' } }]),
         message('user', [{ type: 'tool_result', tool_use_id: label, content: 'CHECK_COMPLETED ' + JSON.stringify(record), is_error: false }]),
       ].map(JSON.stringify).join('\n'));
       const observed = scan.scanTranscript(transcript, repo);
@@ -103,7 +108,7 @@ test('a passing receipt of a run on the test machine counts, with quotes inside 
     const remote = 'cd /d C:\repos\App\Api && (for /f "usebackq tokens=1,* delims==" %a in (C:\Users\t\test.env) do @set "%a=%b") && dotnet test App.sln --artifacts-path bin/hosttest -v q --nologo';
     const record = (status) => ({ runId: '2a5a1133-7fbb-4602-844d-0da4d416fb10', executable: 'C:/Windows/System32/OpenSSH/ssh.exe', args: ['-o', 'BatchMode=yes', '-o', 'ServerAliveInterval=30', 'pc2', remote],
       cwd: 'C:\repos\App\Api', source: { toplevel: 'C:\repos\App', treeBefore: 'a'.repeat(40), treeAfter: 'a'.repeat(40) }, status, nativeExitCode: status === 'passed' ? 0 : 1, signal: null, reason: null });
-    const evidence = 'node C:/Users/Asus/.claude/skills/gate/scripts/evidence.mjs --spec backend-full.json';
+    const evidence = EVIDENCE + ' --spec backend-full.json';
     const edit = [message('assistant', [{ type: 'tool_use', name: 'Edit', id: 'e1', input: { file_path: 'C:/repos/App/Api/Service.cs' } }]), message('user', [{ type: 'tool_result', tool_use_id: 'e1', content: 'ok', is_error: false }])];
     const scanOf = (name, entries) => { const file = path.join(scratch, name + '.jsonl'); fs.writeFileSync(file, entries.map(JSON.stringify).join('\n')); return scan.scanTranscript(file); };
 
@@ -154,7 +159,7 @@ test('the stop hook starts no wait on the task timer while a background check of
     fs.writeFileSync(path.join(state, 'sanad-timer-active-sid-1'), notes);
     const record = { runId: '2a5a1133-7fbb-4602-844d-0da4d416fb11', executable: 'C:/Windows/System32/OpenSSH/ssh.exe', args: ['pc2', 'cd /d C:\repos\App\web && node node_modules/typescript/bin/tsc -b --noEmit'],
       cwd: 'C:\repos\App\web', source: { toplevel: 'C:\repos\App', treeBefore: 'b'.repeat(40), treeAfter: 'b'.repeat(40) }, status: 'passed', nativeExitCode: 0, signal: null, reason: null };
-    const evidence = (spec) => `node C:/Users/Asus/.claude/skills/gate/scripts/evidence.mjs --spec ${spec}`;
+    const evidence = (spec) => `${EVIDENCE} --spec ${spec}`;
     const output = path.join(root, 'suite.output');
     const entries = [
       message('assistant', [{ type: 'tool_use', name: 'Edit', id: 'e1', input: { file_path: 'C:/repos/App/web/src/a.ts' } }]), message('user', [{ type: 'tool_result', tool_use_id: 'e1', content: 'ok', is_error: false }]),

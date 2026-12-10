@@ -51,7 +51,7 @@ const FRESH = 'You are the independent reviewer — FRESH EYES whole-PR review. 
 const RISK = 'You are the independent reviewer — risk files pass (Pass A). Read and follow the brief at C:/notes/brief.md, including its Rules section. Review the risk files below with their callers and writers.';
 const WHOLE = 'You are the independent reviewer — whole-diff pass. Read and follow the brief at C:/notes/brief.md, including its Rules section. Fill the coverage checklist lines that apply (CLIENT STATE, NEW BLOCKS, FAILURES / LOCALES, USERS FOUND BY SEARCH, TESTS CAN FAIL). Read-only: no builds, no tests, no edits.';
 const PLAIN = 'You are the independent reviewer (read-only). Review the diff.';
-const TEST_DESIGNER = 'Seat: Test designer. Read your role guide first: ~/.claude/skills/braintrust/experts/test-designer.md. Read-only. The task\'s brief: C:/notes/brief.md.';
+const TEST_DESIGNER = 'Seat: Test designer. Read your role guide first: C:/sanad/skills/braintrust/experts/test-designer.md. Read-only. The task\'s brief: C:/notes/brief.md.';
 
 // 2026-11-30 (light path B task 1): a report's notes are read only from the NOTES block, one note per line.
 const blk = (recommend, ...rows) => ['RECOMMEND: ' + recommend, '', 'NOTES:', ...rows, 'END NOTES', '', 'NOT VERIFIED: none'].join('\n');
@@ -205,6 +205,13 @@ test('an expert seat is named by its prompt\'s "Seat: <name>", up to the first c
   assert.deepEqual(expertSeatOf({ subagent_type: 'braintrust-expert', prompt: 'Seat: Skeptic (workflow audit). Read-only.' }), ['expert: skeptic']);
   assert.deepEqual(expertSeatOf({ subagent_type: 'braintrust-expert', prompt: 'Seat: Domain specialist — the homework lifecycle. Read-only.' }), ['expert: domain specialist']);
   assert.deepEqual(expertSeatOf({ subagent_type: 'routing-boss', prompt: 'You are the Sanad routing boss. Return at most four lines.' }), ['expert']);
+  // 2026-12-10 (plugin PR): a plugin agent is launched by its plugin name, sanad:<agent>; it is the same seat.
+  assert.deepEqual(expertSeatOf({ subagent_type: 'sanad:braintrust-expert-sonnet', prompt: TEST_DESIGNER }), ['expert: test designer']);
+  assert.deepEqual(expertSeatOf({ subagent_type: 'sanad:braintrust-expert', prompt: 'Seat: Skeptic / red-teamer. You are a staff+ engineer.' }), ['expert: skeptic / red-teamer']);
+  assert.deepEqual(expertSeatOf({ subagent_type: 'sanad:second-look', prompt: 'Seat: Sibling check, before code. Read and follow only the brief at C:/notes/siblings.md.' }), ['expert: sibling check']);
+  assert.deepEqual(expertSeatOf({ subagent_type: 'sanad:routing-boss', prompt: 'You are the Sanad routing boss. Return at most four lines.' }), ['expert']);
+  // Another plugin's agent of the same name is no Sanad seat.
+  assert.deepEqual(expertSeatOf({ subagent_type: 'other:braintrust-expert', prompt: 'Seat: Architect. Read your role guide first.' }), []);
   // An expert that answers at once returns its report in the launch result.
   const sync = scanOf([call('ex9-call', 'Agent', { subagent_type: 'braintrust-expert', prompt: 'Seat: Architect. Read your role guide first.' }, 1),
     result('ex9-call', ASKS, 2, false, { status: 'completed', agentId: 'ex9' })]);

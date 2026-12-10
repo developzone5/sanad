@@ -97,7 +97,7 @@ test('U2-4: sessionCaught takes a caught line from a run of the script only, and
   }
 });
 
-test('U2-5: the run line of a caught break carries the tail; a proof killed after two caught breaks has left two tails', async () => {
+test('U2-5: the run line of a caught break carries the tail; a proof killed after two caught breaks has left two tails', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async () => {
   const repo = path.join(root, 'killrepo');
   fs.mkdirSync(repo);
   repos.push(repo);

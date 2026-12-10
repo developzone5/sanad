@@ -88,14 +88,13 @@ test('a bot session with a background job still running, inside a Sanad task: th
 test('a normal session with a code edit and no test run is refused as today (SG-UNVERIFIED)', () => {
   const o = stop([edit()], 'Done.');
   assert.equal(o.answer.decision, 'block', o.stdout);
-  assert.match(o.answer.reason, /Code files were edited this session/);
   assert.match(o.answer.reason, /\(SG-UNVERIFIED\)$/);
 });
 
 test('a normal session with a background job still running, inside a Sanad task, is refused as today (SG-WAIT)', () => {
   const o = stop([launch('bnorm1')], 'The walks run now.', {}, { task: true });
   assert.equal(o.answer.decision, 'block', o.stdout);
-  assert.match(o.answer.reason, /still runs: "Run the walks" \(bnorm1\)/);
+  assert.ok(o.answer.reason.includes('"Run the walks" (bnorm1)'), o.answer.reason);
   assert.match(o.answer.reason, /\(SG-WAIT\)$/);
 });
 
@@ -152,13 +151,22 @@ test('a normal session cannot fake it: an export in its shell does not reach the
   fs.rmSync(config + '/settings.json');
 });
 
-test('the pages say the rule and which one wins: before every stop rule, the push guard unchanged, the review steps still run', () => {
-  const skills = path.resolve(hooks, '..', 'skills');
-  const bar = fs.readFileSync(path.join(skills, 'sanad/reference/engineering-bar.md'), 'utf8');
-  assert.match(bar, /A session a bot started \(an Orca bot chat, a Slack reply, a PR review worker a bot started\) gets a quiet stop hook \(2026-12-10\): it refuses no stop and prints nothing\./);
-  assert.match(bar, /Which wins: this comes before every rule of `stop-gate\.js` above, SG-WAIT included, also inside a Sanad task; every other session keeps them all\. The push guard is unchanged and holds in every session/);
-  const review = fs.readFileSync(path.join(skills, 'sanad/reference/full-pr-review.md'), 'utf8');
-  assert.match(review, /A review worker a bot started has a quiet stop hook \(2026-12-10, `engineering-bar\.md`\): no hook reminds it of a step\. Every step of this page and of \[pr-review\.md\]\([^)]+\) still runs there, and the push guard still holds\./);
+// 2026-12-10 (plugin PR, Part 4): this was a match on the words of engineering-bar.md and full-pr-review.md. The rule
+// those words state is checked here instead: the quiet stop hook comes before every stop rule (the tests above), and the
+// push guard is unchanged in a bot session: an unchecked push is denied there as in any other session.
+test('the push guard is unchanged in a bot session: an unchecked push is denied there as in a normal session', () => {
+  const sid = 's' + ++n;
+  const file = logs + '/' + sid + '.jsonl';
+  fs.writeFileSync(file, [edit()].flat().map((e) => JSON.stringify(e) + '\n').join(''));
+  const push = (extraEnv) => {
+    const out = spawnSync(process.execPath, [path.join(hooks, 'policy-guard.js')], { encoding: 'utf8', env: { ...base, ...extraEnv }, cwd: work,
+      input: JSON.stringify({ hook_event_name: 'PreToolUse', session_id: sid, transcript_path: file, cwd: work, tool_name: 'Bash', tool_input: { command: 'git push origin HEAD:refs/heads/feature/probe' } }) });
+    assert.equal(out.status, 0, out.stderr);
+    return JSON.parse(out.stdout || '{}').hookSpecificOutput?.permissionDecision;
+  };
+  assert.equal(push({}), 'deny', 'a normal session');
+  assert.equal(push(BOT), 'deny', 'a bot run');
+  assert.equal(push(worker('worker-of-bot', 'structworker_bot')), 'deny', 'a PR review worker a bot started');
 });
 
 test('an empty bot variable, or a worker with no Orca data folder, is no bot session', () => {

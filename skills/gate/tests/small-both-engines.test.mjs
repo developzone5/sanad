@@ -4,10 +4,6 @@
 // seats. The Claude whole-diff seat (routine-reviewer) leaves the Big round; a Codex task keeps its own whole diff.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { reviewSeats } from '../scripts/review-brief.mjs';
 import { reviewReported, reviewProgress } from '../scripts/sanad.mjs';
 
@@ -49,47 +45,5 @@ test('the Codex fresh-eyes line of a Claude plan names its reviewer role on tiny
     assert.match(codex[0], /Your Codex role is sanad-risk-reviewer: read ~\/\.codex\/agents\/sanad-risk-reviewer\.toml first and follow it\./, size);
   }
 });
-
-// The text half: the Codex reviewer roles get the one "not a note" rule, and the rule pages say the new seats. Read from
-// the staged candidate when there is one, else from the installed copy.
-const here = path.dirname(fileURLToPath(import.meta.url));
-const staged = path.resolve(here, '..', '..', '..', '..');
-const candidate = fs.existsSync(path.join(staged, 'claude/skills/sanad/SKILL.md'));
-// 2026-11-29 (CI of main after PR #74 failed: no ~/.codex on the runner). Run from the repository (its codex/ folder holds
-// the roles), every file is the repository's own. Run from an installed copy on a machine with no Codex install (the CI
-// runner's gate suite), the two Codex roles are left out by name, and the CI step "Bundled Codex roles" runs this file
-// from the repository, so they are still checked there.
-const repoRoot = path.resolve(here, '..', '..', '..');
-const repo = !candidate && fs.existsSync(path.join(repoRoot, 'codex', 'config.example.toml'));
-const claudeRoot = candidate ? path.join(staged, 'claude') : repo ? repoRoot : path.join(os.homedir(), '.claude');
-const codexRoot = candidate ? path.join(staged, 'codex') : repo ? path.join(repoRoot, 'codex') : path.join(os.homedir(), '.codex');
-const codexRoles = ['sanad-reviewer.toml', 'sanad-risk-reviewer.toml'];
-const codexHere = codexRoles.every((role) => fs.existsSync(path.join(codexRoot, 'agents', role)));
-const read = (...p) => fs.readFileSync(path.join(...p), 'utf8').replace(/\r\n/g, '\n');
-test('the Codex reviewer roles say what is not a note, and the rule pages give Small both engines', (t) => {
-  // 2026-12-08 (owner, last fix part 1, Codex short check): the repository and a staged candidate must hold both roles;
-  // only an installed copy on a machine with no Codex install may leave them out.
-  if ((repo || candidate) && !codexHere) assert.fail(`the Codex roles are missing from ${codexRoot}`);
-  if (!codexHere) t.diagnostic(`the Codex roles are not installed here (${codexRoot}); the repository run checks them`);
-  for (const role of codexHere ? codexRoles : []) {
-    assert.match(read(codexRoot, 'agents', role), /Three things are not notes, so never write them as a Blocker, Bug, Gap or Question line: a missing test, a file that is not in the change, and behavior the ticket asks for\./, role);
-    // 2026-12-08 (owner, last fix part 1, A1): the ticket's own fault at a found place wins over "a file that is not in
-    // the change is not a note" (review-checklist.md, Report item 5).
-    assert.match(read(codexRoot, 'agents', role), /One exception wins over that line: a place the places search found that has the fault the ticket fixes is part of the ticket, so left unfixed, without a keep: line the user approved in the plan, it is a Blocker note, also in a file that is not in the change \(review-checklist\.md, Report item 5\)\./, role);
-  }
-  assert.match(read(claudeRoot, 'CLAUDE.md'), /Small and Medium get one FRESH EYES review[^\n]*and the other engine's fresh eyes, launched together/);
-  assert.match(read(claudeRoot, 'skills', 'gate', 'SKILL.md'), /fresh eyes and the other engine for Small and Medium \(one finished report from each engine\)/);
-  const loop = read(claudeRoot, 'skills', 'sanad', 'reference', 'loop.md');
-  assert.match(loop, /\*\*Small\*\* — [^\n]*Fresh eyes and the other engine, started with the proof's first two runs\./);
-  assert.doesNotMatch(loop, /one review|One quick review|the whole diff, fresh eyes/);
-  assert.match(read(claudeRoot, 'skills', 'sanad', 'reference', 'full-pr-review.md'), /Small and Medium fresh eyes and the other engine, Big the full round/);
-  assert.doesNotMatch(read(claudeRoot, 'agents', 'recheck-reviewer.md'), /The whole-diff review of a Big task uses routine-reviewer/);
-  // 2026-11-28 (owner, notes 26 and 33): the last places that still said Small gets one review.
-  assert.match(read(claudeRoot, 'CLAUDE.md'), /\*\*Small\*\* \(one side, no risk signal: no experts, fresh eyes and the other engine together,/);
-  assert.match(read(claudeRoot, 'skills', 'sanad', 'reference', 'boss-routing.md'), /\(Small and Medium: fresh eyes and the other engine\)/);
-  assert.match(read(claudeRoot, 'skills', 'sanad', 'reference', 'loop-rare-cases.md'), /the tests-only path \(tests pass, the two reviews, no breaks, no second look\)/);
-  assert.match(read(claudeRoot, 'skills', 'ship', 'SKILL.md'), /Small and Medium: fresh eyes and the other engine; Big:/);
-  for (const page of [['CLAUDE.md'], ['skills', 'sanad', 'reference', 'boss-routing.md'], ['skills', 'sanad', 'reference', 'loop-rare-cases.md'], ['skills', 'ship', 'SKILL.md']]) {
-    assert.doesNotMatch(read(claudeRoot, ...page), /one quick review|Small: one fresh-eyes review|Small: fresh eyes;|tests pass, one review/, page.join('/'));
-  }
-});
+// 2026-12-10 (plugin PR, Part 4): the test of the Codex roles' and the rule pages' words went; reviewSeats and
+// reviewReported above are what acts on "Small gets both engines".

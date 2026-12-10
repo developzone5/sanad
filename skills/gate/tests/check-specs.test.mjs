@@ -6,7 +6,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-// The project's spec writer lives outside the gate skill: ~/.claude/scripts/eduquest/.
+// The project's spec writer lives outside the gate skill: <plugin root>/scripts/eduquest/.
 const script = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'scripts', 'eduquest', 'check-specs.mjs');
 const hasDotnet = (() => { try { execFileSync(process.platform === 'win32' ? 'where' : 'which', ['dotnet'], { stdio: 'ignore', windowsHide: true }); return true; } catch { return false; } })();
 const skip = !fs.existsSync(script) ? 'no scripts/eduquest/check-specs.mjs next to this skill (' + script + ')'

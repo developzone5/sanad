@@ -56,52 +56,25 @@ const WALKS = `cd ${root} && node --test skills/gate/tests/real-walk.test.mjs > 
 test('the 2026-12-09 stop "Waiting for the walks before reinstalling" is refused: it names the job and the foreground wait', () => {
   const o = stop([launch('bwalk1', WALKS, 'Run both walk files on the final code')], 'I also checked the rest. Waiting for the walks before reinstalling.');
   assert.equal(o.decision, 'block', JSON.stringify(o));
-  assert.match(o.reason, /still runs: "Run both walk files on the final code" \(bwalk1\)/);
+  assert.ok(o.reason.includes('"Run both walk files on the final code" (bwalk1)'), o.reason);
   assert.ok(o.reason.includes('wait-job.mjs "' + tasks + '/bwalk1.output"'), o.reason);
-  assert.match(o.reason, /in the foreground now/);
   assert.match(o.reason, /\(SG-WAIT\)$/);
   assert.equal(o.reason.split('\n').length, 2, 'the note for the builder, then one line');
-});
-
-test('the 2026-12-09 stop "The background check is running" is refused with workflow-install.sh wait <release>', () => {
-  const o = stop([
-    bash('bash ~/.claude/scripts/workflow-install.sh cand base rel-b > install-b.log 2>&1', 'INSTALLED rel-b\nBACKGROUND CHECK: started for rel-b — both whole suites, here. Its answer: bash ~/.claude/scripts/workflow-install.sh wait rel-b'),
-    launch('bwait1', 'bash C:/Users/x/.claude/scripts/workflow-install.sh wait rel-b > install-wait-b.log 2>&1; echo "exit $?"', 'Wait for the background check of the reinstall'),
-  ], "The background check is running; I'll report its result.");
-  assert.equal(o.decision, 'block', JSON.stringify(o));
-  assert.ok(o.reason.includes('`SANAD_CHECK_WAIT_SECONDS=540 bash ~/.claude/scripts/workflow-install.sh wait rel-b`'), o.reason);
-  assert.match(o.reason, /\(SG-WAIT\)$/);
-});
-
-test('an install run in the foreground leaves its background check open until a wait gives its answer', () => {
-  const started = bash('bash ~/.claude/scripts/workflow-install.sh cand base rel-c', 'BACKGROUND CHECK: started for rel-c — both whole suites, here. Its answer: bash ~/.claude/scripts/workflow-install.sh wait rel-c');
-  const held = stop([started], 'Installed. The background check runs now.');
-  assert.equal(held.decision, 'block', JSON.stringify(held));
-  assert.match(held.reason, /"the background check of rel-c" \(install:rel-c\)/);
-  assert.ok(held.reason.includes('workflow-install.sh wait rel-c'), held.reason);
-  const still = bash('SANAD_CHECK_WAIT_SECONDS=540 bash ~/.claude/scripts/workflow-install.sh wait rel-c', 'wait: the background check of rel-c still runs after 540 s');
-  assert.equal(stop([started, still], 'Still running.').decision, 'block', 'a wait that ran out is no answer');
-  const kept = bash('SANAD_CHECK_WAIT_SECONDS=540 bash ~/.claude/scripts/workflow-install.sh wait rel-c', 'KEPT rel-c: both whole suites passed in the background (hooks: 850 pass · gate: 1710 pass)');
-  assert.deepEqual(stop([started, still, kept], 'Kept: both whole suites passed.'), {});
-});
-
-test('an old install log read in a session that never ran that install starts no job', () => {
-  assert.deepEqual(stop([bash(`cat ${root}/notes/install-old.log`, 'INSTALLED 17 changed\nBACKGROUND CHECK: started for rel-old — both whole suites. Its answer: bash ~/.claude/scripts/workflow-install.sh wait rel-old')], 'The old install log says it was installed.'), {});
 });
 
 test('a job that ended is refused until its result is read', () => {
   const ran = [launch('bwalk2', WALKS, 'Run the walks'), notice('bwalk2', 'Run the walks')];
   const o = stop(ran, 'The walks ended.');
   assert.equal(o.decision, 'block', JSON.stringify(o));
-  assert.match(o.reason, /ended and its result is unread: "Run the walks" \(bwalk2\)/);
+  assert.ok(o.reason.includes('"Run the walks" (bwalk2)') && o.reason.includes('bwalk2.output'), o.reason);
   assert.deepEqual(stop([...ran, bash(`grep -E "^ℹ (pass|fail)" ${root}/walk5.txt`, 'ℹ pass 11\nℹ fail 0')], 'Walks: 11 of 11 passed.'), {});
   assert.deepEqual(stop([...ran, bash(`cat "${tasks}/bwalk2.output"`, 'exit 0\n\n[exited with code 0]')], 'Walks done.'), {});
 });
 
 test('reading the log a job wrote through a variable of its own command reads its result', () => {
-  const ran = [launch('binst1', `H=${root}/notes; bash ~/.claude/scripts/workflow-install.sh cand base rel-d > $H/install-d.log 2>&1; echo "exit $?"`, 'Install the release'), notice('binst1', 'Install the release')];
-  assert.equal(stop(ran, 'Installed.').decision, 'block');
-  assert.deepEqual(stop([...ran, bash(`grep -E "^(INSTALLED|FAIL)" ${root}/notes/install-d.log`, 'INSTALLED rel-d')], 'Installed.'), {});
+  const ran = [launch('bbuild2', `H=${root}/notes; node build.mjs release-d > $H/build-d.log 2>&1; echo "exit $?"`, 'Build the release'), notice('bbuild2', 'Build the release')];
+  assert.equal(stop(ran, 'Built.').decision, 'block');
+  assert.deepEqual(stop([...ran, bash(`grep -E "^(BUILT|FAIL)" ${root}/notes/build-d.log`, 'BUILT release-d')], 'Built.'), {});
 });
 
 test('the 2026-12-09 review run: a report written with -o and read through the same variable is read', () => {
@@ -120,21 +93,8 @@ test('review note 2: a job that ended while the user was asked stays unread afte
   assert.deepEqual(stop([...ended, bash(wait, `JOB ENDED: bold1 exit 0 — full output: ${tasks}/bold1.output\nexit 0\n\n[exited with code 0]`)], 'Building it.'), {});
 });
 
-test('review note 3: a change to Sanad itself (the session ran an install) is held with no task timer at all', () => {
-  const started = bash('bash ~/.claude/scripts/workflow-install.sh cand base rel-t', 'BACKGROUND CHECK: started for rel-t — both whole suites. Its answer: bash ~/.claude/scripts/workflow-install.sh wait rel-t');
-  assert.equal(stop([started], 'Installed.', { task: false }).decision, 'block');
-});
-
 test('review note 4: a timer the hooks started by themselves (an Orca bot wrote a file in a work tree) is no Sanad task', () => {
   assert.deepEqual(stop([launch('bbot2', 'node build-preview.mjs > preview.log 2>&1', 'Build the preview')], 'Posted the reply.', { start: 'start (auto): first code edit — bot' }), {});
-});
-
-test('review notes 5 and 6: quoted install paths and a release name with + are read whole, and the wait names it', () => {
-  const started = bash(`bash ~/.claude/scripts/workflow-install.sh "C:/Work Dir/cand" "C:/Work Dir/base" rel+1`, 'BACKGROUND CHECK: started for rel+1 — both whole suites. Its answer: bash ~/.claude/scripts/workflow-install.sh wait rel+1');
-  const o = stop([started], 'Installed.');
-  assert.equal(o.decision, 'block', JSON.stringify(o));
-  assert.ok(o.reason.includes('workflow-install.sh wait rel+1`'), o.reason);
-  assert.deepEqual(stop([started, bash('SANAD_CHECK_WAIT_SECONDS=540 bash ~/.claude/scripts/workflow-install.sh wait rel+1', 'KEPT rel+1: both whole suites passed in the background')], 'Kept.'), {});
 });
 
 test('review notes 7 and 8: a TaskOutput result that says the task ended reads it; a wait that could not open the file reads nothing', () => {

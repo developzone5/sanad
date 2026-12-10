@@ -57,6 +57,22 @@ test('must not change: inside a repository everything but prose is code', (t) =>
   assert.equal(isProsePath(slash(path.join(repo, 'README.md'))), true);
 });
 
+// 2026-12-10 (plugin PR): the user's own ~/.claude (settings, state, the installed plugin cache) is no project; a clone of
+// the plugin's repository (a folder loaded with --plugin-dir) is a project like any other, so its edits are code.
+test('the installed plugin under ~/.claude is no project code; a clone of the plugin repository is', (t) => {
+  for (const p of ['C:/Users/example/.claude/plugins/cache/sanad/sanad/1.0.0/hooks/stop-gate.js', '/home/dev/.claude/plugins/cache/sanad/sanad/1.0.0/hooks/lib/transcript-scan.js',
+    '/c/Users/example/.claude/plugins/cache/sanad/sanad/1.0.0/skills/gate/scripts/evidence.mjs', '~/.claude/settings.json', 'C:/Users/example/.claude/state/x.json',
+    'C:\\Users\\example\\.claude\\plugins\\data\\sanad-sanad\\root']) assert.equal(isCodePath(p), false, p);
+  const dir = homeFolder(t);
+  if (!dir) return t.skip('the home folder is inside a repository');
+  const clone = path.join(dir, 'sanad');
+  fs.mkdirSync(path.join(clone, '.git'), { recursive: true });
+  fs.mkdirSync(path.join(clone, 'hooks', 'lib'), { recursive: true });
+  assert.equal(isCodePath(slash(path.join(clone, 'hooks', 'stop-gate.js'))), true);
+  assert.equal(isCodePath(slash(path.join(clone, 'hooks', 'hooks.json'))), true, 'the hook list is code in the repository');
+  assert.equal(isCodePath(slash(path.join(clone, 'skills', 'gate', 'SKILL.md'))), false, 'its pages are prose');
+});
+
 test('must not change: a path that cannot be judged on disk stays code, and so does a relative path', () => {
   assert.equal(isCodePath('C:/repos/example-that-does-not-exist/index.html'), true);
   assert.equal(isCodePath('C:/repos/example-that-does-not-exist/nginx.conf'), true);

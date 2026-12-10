@@ -15,6 +15,9 @@ const load = (name) => import(pathToFileURL(path.join(gate, name)).href);
 const steps = await load('steps.mjs');
 const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'round-plan-'))).replace(/\\/g, '/');
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
+// The sync line sanad.mjs reads into the facts: the plugin's own remote-sync.sh, by its real path (2026-12-10, plugin PR).
+const pluginRoot = path.resolve(here, '..', '..', '..').replace(/\\/g, '/');
+const SYNC = `cd /r && bash ${pluginRoot}/scripts/remote/remote-sync.sh`;
 
 function facts(over = {}) {
   const base = {
@@ -26,7 +29,7 @@ function facts(over = {}) {
     pins: [], lastPin: null, pinAtHead: false, reviewReported: false,
     proof: { done: false, early: false, breaks: 0, entries: 0, progress: [], logs: [] },
     checks: { beforeProof: false },
-    suite: { done: true, receipt: null, ci: "the PR's own checks", mark: '', focused: null, focusedRun: 'node /g/evidence.mjs --spec /n/evidence/auto-tests-page.json', focusedRuns: ['node /g/evidence.mjs --spec /n/evidence/auto-tests-page.json'], sync: 'cd /r && bash ~/.claude/scripts/remote/remote-sync.sh' },
+    suite: { done: true, receipt: null, ci: "the PR's own checks", mark: '', focused: null, focusedRun: 'node /g/evidence.mjs --spec /n/evidence/auto-tests-page.json', focusedRuns: ['node /g/evidence.mjs --spec /n/evidence/auto-tests-page.json'], sync: SYNC },
     notes: { known: true, all: [], open: [] }, decisions: [], pushed: false, selfRead: 'h2',
   };
   for (const [k, v] of Object.entries(over)) base[k] = v && typeof v === 'object' && !Array.isArray(v) && base[k] && typeof base[k] === 'object' ? { ...base[k], ...v } : v;
@@ -161,7 +164,7 @@ test('review: a side whose tests passed on this tree is not run again; a side wi
   const runs = ['node /g/evidence.mjs --spec /n/evidence/auto-tests-page.json', 'node /g/evidence.mjs --spec /n/evidence/auto-tests-server.json'];
   const at = (each) => plan(facts({ checks: { beforeProof: true }, proof: { done: true }, pins: [pinned], lastPin: pinned, pinAtHead: true,
     suite: { focused: each.some(Boolean) ? { runId: 'r' } : null, focusedEach: each, focusedRuns: runs } })).lines.filter((l) => l.step === 'tests').map((l) => l.text);
-  assert.deepEqual(at([true, false]), ['cd /r && bash ~/.claude/scripts/remote/remote-sync.sh', runs[1]]);
-  assert.deepEqual(at([false, false]), ['cd /r && bash ~/.claude/scripts/remote/remote-sync.sh', ...runs]);
+  assert.deepEqual(at([true, false]), [SYNC, runs[1]]);
+  assert.deepEqual(at([false, false]), [SYNC, ...runs]);
   assert.deepEqual(at([true, true]), []);
 });

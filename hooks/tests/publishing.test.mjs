@@ -9,6 +9,9 @@ import {fileURLToPath} from 'node:url';
 import {runCommand} from '../../skills/gate/scripts/evidence.mjs';
 
 const hooks = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// This plugin's own evidence.mjs, by its absolute path: the only copy the guards trust.
+const EVIDENCE_JS = path.resolve(hooks, '..', 'skills/gate/scripts/evidence.mjs').replace(/\\/g, '/');
+const EVIDENCE = 'node ' + (/\s/.test(EVIDENCE_JS) ? '"' + EVIDENCE_JS + '"' : EVIDENCE_JS);
 const msg = (role, content) => ({type: role, message: {role, content}});
 const say = text => msg('assistant', [{type:'text',text}]);
 // A completed independent reviewer run as this host records it: an Agent launch
@@ -53,7 +56,7 @@ test('publishing regressions use real Git and hook processes, never a real push'
    assert.equal(check.status,'passed');
    assert.equal(check.source.treeBefore,git(['rev-parse','HEAD^{tree}']).trim());
    assert.equal(check.source.treeAfter,check.source.treeBefore);
-   const bound=[call('bound','node C:/Users/Asus/.claude/skills/gate/scripts/evidence.mjs --spec fixture.json'),result('bound','CHECK_COMPLETED '+JSON.stringify(check))];
+   const bound=[call('bound',EVIDENCE+' --spec fixture.json'),result('bound','CHECK_COMPLETED '+JSON.stringify(check))];
    const unreviewed=inspect('git push origin HEAD:fix/probe',[...bound,say('GATE: PASS')]);
    assert.equal(unreviewed.permissionDecision,'deny');
    assert.match(unreviewed.permissionDecisionReason,/REVIEW: PASS/);
@@ -78,7 +81,7 @@ test('publishing regressions use real Git and hook processes, never a real push'
    const check={runId:crypto.randomUUID(),cwd:repo,executable:'npx',args:['tsc','--noEmit','-p','.'],status:'passed',nativeExitCode:0,source:{toplevel:repo,treeBefore:tree,treeAfter:tree}};
    // Relative paths intentionally avoid Temp-path exemptions in edit tracking.
    const edited=[msg('assistant',[{type:'tool_use',id:'edit',name:'Edit',input:{file_path:'src/App.ts',old_string:'materials',new_string:'materials'}}]),result('edit','File edited successfully.')];
-   const checked=[call('bound','node C:/Users/Asus/.claude/skills/gate/scripts/evidence.mjs --spec fixture.json'),result('bound','CHECK_COMPLETED '+JSON.stringify(check))];
+   const checked=[call('bound',EVIDENCE+' --spec fixture.json'),result('bound','CHECK_COMPLETED '+JSON.stringify(check))];
    const observed=scan([...edited,...checked]);
    assert.ok(observed.lastEdit>=0,'Relative application edit must advance chronology.');
    assert.ok(observed.lastFailedVerify>observed.lastEdit,'Empty project receipt must record a failed check after the edit.');

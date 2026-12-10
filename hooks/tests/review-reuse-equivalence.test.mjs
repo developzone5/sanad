@@ -10,6 +10,9 @@ import {runCommand} from '../../skills/gate/scripts/evidence.mjs';
 
 // Audit H1: a "reused" review needs a git range-diff whose OUTPUT shows every pair equal.
 const hooks = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// This plugin's own evidence.mjs, by its absolute path: the only copy the guards trust.
+const EVIDENCE_JS = path.resolve(hooks, '..', 'skills/gate/scripts/evidence.mjs').replace(/\\/g, '/');
+const EVIDENCE = 'node ' + (/\s/.test(EVIDENCE_JS) ? '"' + EVIDENCE_JS + '"' : EVIDENCE_JS);
 const msg = (role, content) => ({type: role, message: {role, content}});
 const say = text => msg('assistant', [{type: 'text', text}]);
 const call = (id, command) => msg('assistant', [{type: 'tool_use', id, name: 'Bash', input: {command}}]);
@@ -60,7 +63,7 @@ test('a reused review needs a range-diff whose output proves equal patches', asy
     for (const b of ['new', 'dashx', 'extra', 'changed']) {
       git(['switch', '-q', b]);
       const check = await runCommand({executable: process.execPath, args: ['--check', 'src/App.ts'], cwd: repo, outputRoot: path.join(scratch, 'checks-' + b)});
-      boundBy[b] = [call('bound', 'node C:/Users/Asus/.claude/skills/gate/scripts/evidence.mjs --spec fixture.json'), result('bound', 'CHECK_COMPLETED ' + JSON.stringify(check))];
+      boundBy[b] = [call('bound', EVIDENCE + ' --spec fixture.json'), result('bound', 'CHECK_COMPLETED ' + JSON.stringify(check))];
     }
     const bound = [];
     const verdicts = [say('REVIEW: PASS — reused'), say('GATE: PASS')];

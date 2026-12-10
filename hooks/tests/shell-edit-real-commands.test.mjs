@@ -10,11 +10,11 @@ const hooks = process.env.WORKFLOW_HOOKS_ROOT || path.resolve(path.dirname(fileU
 const require = createRequire(import.meta.url);
 const scan = require(path.join(hooks, 'lib', 'transcript-scan.js'));
 const edits = (c) => scan.shellEditPaths(c);
-const TMP = 'C:/Users/Asus/AppData/Local/Temp/claude/abc/def/scratchpad';
+const TMP = 'C:/Users/example/AppData/Local/Temp/claude/abc/def/scratchpad';
 
 test('1: running a script is never an edit of the script (a word like "copy" in its text)', () => {
-  assert.deepEqual(edits(`P=${TMP}/places.md; G=C:/Users/Asus/.claude/skills/gate/scripts/places.mjs; node $G --close $P --set "P18=none: an exam copy links the same ids" --set "P2=C2"`), []);
-  assert.deepEqual(edits(`G=~/.claude/skills/gate/scripts; node $G/places.mjs --set "P1=a copy of x"; echo "- C4 mv the copy" > ${TMP}/check.md`), []);
+  assert.deepEqual(edits(`P=${TMP}/places.md; G=C:/sanad/skills/gate/scripts/places.mjs; node $G --close $P --set "P18=none: an exam copy links the same ids" --set "P2=C2"`), []);
+  assert.deepEqual(edits(`G=C:/sanad/skills/gate/scripts; node $G/places.mjs --set "P1=a copy of x"; echo "- C4 mv the copy" > ${TMP}/check.md`), []);
 });
 
 test('2: a > inside a quoted string is no redirect, also with an escaped quote', () => {
@@ -27,7 +27,7 @@ test('3: a relative target after a cd into the temp folder is judged there', () 
   assert.deepEqual(edits(`cd "${TMP}" && curl -s -o login.ts https://x/y`), []);
   assert.deepEqual(edits(`S="${TMP}"; cd "$S"; curl -o admin-login.ts https://x/y`), []);
   assert.deepEqual(edits(`cd ${TMP} && printf 'a' > check.cs`), []);
-  assert.deepEqual(edits(`cd /c/Users/Asus/AppData/Local/Temp/claude/abc/scratchpad && curl -o l.ts https://x`), []);
+  assert.deepEqual(edits(`cd /c/Users/example/AppData/Local/Temp/claude/abc/scratchpad && curl -o l.ts https://x`), []);
   assert.deepEqual(edits(`cd ${TMP} && node -e "require('fs').writeFileSync('out.ts','x')"`), []);
   // a folder that is not temp changes nothing: the name stays a project file
   assert.deepEqual(edits('cd /repo/src && curl -o l.ts https://x'), ['l.ts']);
@@ -41,7 +41,7 @@ test('4: curl -o / wget -O count only for a source-file ending', () => {
 
 test('5: docker cp out of a container is no edit; a copy into the project is', () => {
   assert.deepEqual(edits(`docker cp kc:/opt/keycloak/lib/a.jar ${TMP}/jars/`), []);
-  assert.deepEqual(edits('docker cp kc:/opt/x/a.jar C:/Users/Asus/AppData/Local/Temp/a.jar'), []);
+  assert.deepEqual(edits('docker cp kc:/opt/x/a.jar C:/Users/example/AppData/Local/Temp/a.jar'), []);
   assert.deepEqual(edits('docker cp ./x.cs kc:/opt/x.cs'), []);
   assert.deepEqual(edits('docker cp kc:/opt/Foo.cs src/Foo.cs'), ['src/Foo.cs']);
 });

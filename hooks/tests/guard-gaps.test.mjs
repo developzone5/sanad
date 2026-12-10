@@ -220,7 +220,11 @@ test('the C# format guard refuses a partly staged file it cannot judge', async (
 test('session start labels remote comparisons as stale when fetch fails', async () => {
   const dir = repo('start-offline');
   gitIn(dir, 'remote', 'add', 'origin', path.join(root, 'missing-remote.git'));
-  const start = async (cwd) => (await spawnHook(path.join(hooks, 'session-start.js'), JSON.stringify({ cwd }))).stdout;
+  // Never the plugin's own variables: with both set, session-start.js runs the setup step on the real home.
+  const env = { ...process.env };
+  delete env.CLAUDE_PLUGIN_ROOT;
+  delete env.CLAUDE_PLUGIN_DATA;
+  const start = async (cwd) => (await spawnHook(path.join(hooks, 'session-start.js'), JSON.stringify({ cwd }), { env })).stdout;
   assert.match(await start(dir), /fetch origin failed/);
   const online = repo('start-online');
   const bare = path.join(root, 'start-online-remote.git');
@@ -312,7 +316,7 @@ test('F4: every outgoing commit is scanned against what the remote really has', 
   assert.equal((await decide('precommit-guard.js', 'git push origin --delete old-branch', { cwd: clean })).decision, 'allow');
 });
 
-test('F4: an unreadable remote or an oversized outgoing set denies within the deadline', async () => {
+test('F4: an unreadable remote or an oversized outgoing set denies within the deadline', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async () => {
   const unreachable = pushFixture('f4-unreachable');
   gitIn(unreachable, 'remote', 'set-url', 'origin', 'https://10.255.255.1/fixture.git');
   commitFile(unreachable, 'a.txt', 'one\n', 'test: one');

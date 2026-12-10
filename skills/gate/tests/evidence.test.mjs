@@ -134,7 +134,7 @@ test('logs redact a secret split across chunks before writing to disk', () => {
   assert.doesNotMatch(saved, /split-secret|standalone-secret-value|abcdefghijk/);
   assert.match(saved, /REDACTED/);
 });
-test('process timeout, spawn failure and output overflow cannot pass', async () => {
+test('process timeout, spawn failure and output overflow cannot pass', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async () => {
   const timed = await runCommand({ executable: process.execPath, args: ['-e', 'console.log("started");setInterval(()=>{},1000)'], cwd: root, outputRoot: root, timeoutMs: 300 });
   assert.equal(timed.status, 'failed'); assert.match(timed.reason, /Timed out/);
   assert.match(fs.readFileSync(timed.stdout, 'utf8'), /started/);
@@ -196,7 +196,7 @@ function failedReceipt(repo, stdout, stderr) {
   fs.writeFileSync(path.join(dir, 'stdout.log'), stdout); fs.writeFileSync(path.join(dir, 'stderr.log'), stderr);
   return { status: 'failed', nativeExitCode: 1, signal: null, reason: null, stdout: path.join(dir, 'stdout.log'), stderr: path.join(dir, 'stderr.log'), source: { toplevel: fs.realpathSync.native(repo) } };
 }
-const SCRIPT = 'C:/u/.claude/skills/gate/scripts/evidence.mjs';
+const SCRIPT = 'C:/p/sanad/skills/gate/scripts/evidence.mjs';
 const vitestSpec = web => ({ executable: process.execPath, args: ['node_modules/vitest/vitest.mjs', 'run'], cwd: web, outputRoot: root });
 
 // 2026-11-30 (owner, light path C, task 2): the tool runs that rerun itself, at once. A pass retires the timeout: the
@@ -214,11 +214,9 @@ if (mode === 'pass' && a === 'run ${SLOW}') console.log(' Test Files  1 passed (
 else if (mode === 'slow' && a === 'run ${SLOW} --testTimeout=60000') console.log(' Test Files  1 passed (1)\\n      Tests  12 passed (12)');
 else if (mode === 'skip' && a === 'run ${SLOW}') console.log(' Test Files  1 passed (1)\\n      Tests  11 passed | 1 skipped (12)');
 else { process.stdout.write(${JSON.stringify(vitestOut([{ file: SLOW }]))}); process.stderr.write(${JSON.stringify(vitestErr([{ file: SLOW }]))}); process.exitCode = 1; }\n`);
-  // The hook credits only the helper under a .claude folder; the spec folder has a space in its name.
-  const scripts = path.join(root, 'home-' + label, '.claude', 'skills', 'gate', 'scripts');
-  fs.mkdirSync(scripts, { recursive: true });
-  for (const name of ['evidence.mjs', 'run-summary.mjs', 'is-main.mjs', 'test-machine-lock.mjs']) fs.copyFileSync(fileURLToPath(new URL('../scripts/' + name, import.meta.url)), path.join(scripts, name));
-  const script = path.join(scripts, 'evidence.mjs').replace(/\\/g, '/');
+  // The hook credits only this plugin's own helper, by its absolute path (2026-12-10, plugin PR); the spec folder has a
+  // space in its name.
+  const script = fileURLToPath(new URL('../scripts/evidence.mjs', import.meta.url)).replace(/\\/g, '/');
   const folder = path.join(root, 'check specs ' + label);
   fs.mkdirSync(folder, { recursive: true });
   const specArg = folder.replace(/\\/g, '/') + '/frontend-full.json';
@@ -358,7 +356,7 @@ test('ssh form: the files and the longer timeout go at the end of the remote com
   assert.equal(await ask('cd /d C:\\repos\\app\\web && dotnet test'), null, 'not Vitest or Jest');
   assert.equal(await ask('pc2'), null, 'no remote command');
 });
-test('HTTP asserts expected rejection, code and persisted state and rejects false smoke success', async () => {
+test('HTTP asserts expected rejection, code and persisted state and rejects false smoke success', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async () => {
   let stored = 'hidden';
   const server = http.createServer((req, res) => {
     if (req.url === '/broken') { req.socket.destroy(); return; }

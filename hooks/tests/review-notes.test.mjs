@@ -14,6 +14,9 @@ import test from 'node:test';
 // user really typed after the report. The stop gate refuses a REVIEW/GATE: PASS or a handed-over push
 // command while a note is open; the push guard refuses the push itself.
 const hooks = process.env.WORKFLOW_HOOKS_ROOT || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// This plugin's own evidence.mjs, by its absolute path: the only copy the guards trust.
+const EVIDENCE_JS = path.resolve(hooks, '..', 'skills/gate/scripts/evidence.mjs').replace(/\\/g, '/');
+const EVIDENCE = 'node ' + (/\s/.test(EVIDENCE_JS) ? '"' + EVIDENCE_JS + '"' : EVIDENCE_JS);
 const realRequire = createRequire(import.meta.url);
 const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'review-notes-')));
 const stateDir = path.join(root, 'state');
@@ -260,7 +263,7 @@ function invoke(hook, entries, options = {}) {
   const codePaths = { exports: {} };
   vm.runInNewContext(source('lib/code-paths.cjs'), { require: (n) => n === 'fs' ? fakeFs : realRequire(n), module: codePaths }, { timeout: 2000 });
   const scanModule = { exports: {} };
-  vm.runInNewContext(source('lib/transcript-scan.js'), { require: (n) => n === 'fs' ? fakeFs : n === './verification-target.cjs' ? verificationTarget.exports : n === './shell-command.cjs' ? shellCommand.exports : n === './code-paths.cjs' ? codePaths.exports : n === './session-root.cjs' ? realRequire(path.join(hooks, 'lib', 'session-root.cjs')) : realRequire(n), module: scanModule, Buffer }, { timeout: 2000 });
+  vm.runInNewContext(source('lib/transcript-scan.js'), { require: (n) => n === 'fs' ? fakeFs : n === './verification-target.cjs' ? verificationTarget.exports : n === './shell-command.cjs' ? shellCommand.exports : n === './code-paths.cjs' ? codePaths.exports : n === './session-root.cjs' ? realRequire(path.join(hooks, 'lib', 'session-root.cjs')) : realRequire(n), module: scanModule, Buffer, __dirname: path.join(hooks, 'lib') }, { timeout: 2000 });
   let stdout = '';
   const halt = Symbol('exit');
   try {
@@ -269,7 +272,7 @@ function invoke(hook, entries, options = {}) {
       require(n) {
         if (n === 'fs') return fakeFs;
         if (n === 'path') return path;
-        if (n === 'os') return { homedir: () => 'C:/Users/Asus', tmpdir: () => 'C:/Users/Asus/AppData/Local/Temp' };
+        if (n === 'os') return { homedir: () => 'C:/Users/example', tmpdir: () => 'C:/Users/example/AppData/Local/Temp' };
         if (n.endsWith('verification-target.cjs')) return verificationTarget.exports;
         if (n.endsWith('shell-command.cjs')) return shellCommand.exports;
         if (n.endsWith('code-paths.cjs')) return codePaths.exports;   // 2026-11-18: the push guard reads the shared file rule too
@@ -397,7 +400,7 @@ test('outcome lines in the final text close notes for this stop', () => {
 const edit = (n) => [call('edit', 'Edit', { file_path: repo + '/src/App.cs' }, n), result('edit', 'File updated.', n)];
 const checkRecord = { runId: '12345678-1234-1234-1234-123456789abc', cwd: repo, executable: 'dotnet', args: ['test', 'Backend.Tests.csproj'], status: 'passed', nativeExitCode: 0, signal: null, reason: null, source: { toplevel: repo, treeBefore: '1'.repeat(40), treeAfter: '1'.repeat(40) } };
 const proven = (between = []) => [...edit(1), ...shell('test', 'dotnet test', 'Passed!  - Failed:     0, Passed:     3', 2),
-  ...shell('bound', 'node C:/Users/Asus/.claude/skills/gate/scripts/evidence.mjs --spec "C:/checks/bound.json"', 'CHECK_COMPLETED ' + JSON.stringify(checkRecord), 3),
+  ...shell('bound', EVIDENCE + ' --spec "C:/checks/bound.json"', 'CHECK_COMPLETED ' + JSON.stringify(checkRecord), 3),
   ...reviewerRun('rv1', ONE_GAP, 4), ...between, say('REVIEW: PASS', 8), say('GATE: PASS', 9)];
 
 test('a push with an open note is denied; with the note closed it is allowed', () => {
@@ -405,7 +408,7 @@ test('a push with an open note is denied; with the note closed it is allowed', (
   assert.equal(denied.decision, 'deny');
   assert.match(denied.reason, /NOTE 1 \(Gap\): Upload\.cs:9/);
   // 2026-11-17: the fix changes code after the report, so the run is: report, change + passing test, proof, a re-check, then the fixed line.
-  const fixedRun = [...reviewerRun('rv1', ONE_GAP, 1), ...chg(2), ...shell('bound', 'node C:/Users/Asus/.claude/skills/gate/scripts/evidence.mjs --spec "C:/checks/bound.json"', 'CHECK_COMPLETED ' + JSON.stringify(checkRecord), 3),
+  const fixedRun = [...reviewerRun('rv1', ONE_GAP, 1), ...chg(2), ...shell('bound', EVIDENCE + ' --spec "C:/checks/bound.json"', 'CHECK_COMPLETED ' + JSON.stringify(checkRecord), 3),
     ...reviewerRun('rv2', 'RECOMMEND: PASS\nNOTES: none', 4), say('NOTE 1: fixed — added the AR/EN key and UploadTests.TooBig_ShowsText', 6), say('REVIEW: PASS', 8), say('GATE: PASS', 9)];
   assert.equal(invoke('policy-guard.js', fixedRun).decision, 'allow');
   assert.equal(invoke('policy-guard.js', proven([userSays('skip the translation note, it is a known gap', 6), say('NOTE 1: user — "skip the translation note"', 7)])).decision, 'allow');
@@ -493,7 +496,7 @@ test('an interim finish notice does not complete the review; the hand-back after
   assert.deepEqual(kinds(quoting), ['1 Gap']);
   // The push gate: the same proof with an interim notice in place of the run asks for the reviewer.
   const run = (between) => [...edit(1), ...shell('test', 'dotnet test', 'Passed!  - Failed:     0, Passed:     3', 2),
-    ...shell('bound', 'node C:/Users/Asus/.claude/skills/gate/scripts/evidence.mjs --spec "C:/checks/bound.json"', 'CHECK_COMPLETED ' + JSON.stringify(checkRecord), 3),
+    ...shell('bound', EVIDENCE + ' --spec "C:/checks/bound.json"', 'CHECK_COMPLETED ' + JSON.stringify(checkRecord), 3),
     ...reviewerLaunch('rv1', 4), ...between, say('REVIEW: PASS', 8), say('GATE: PASS', 9)];
   const asked = invoke('policy-guard.js', run([interimNotice('rv1', 5)]));
   assert.equal(asked.decision, 'deny');

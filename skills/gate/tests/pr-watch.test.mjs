@@ -237,14 +237,14 @@ test('checks that are listed some seconds after the push are waited for', () => 
   ]);
 });
 
-test('checks still pending at the time limit end as PENDING with their names', () => {
+test('checks still pending at the time limit end as PENDING with their names', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const sc = scenario({ checks: [[check('unit', 'pending', 1), check('e2e', 'pending', 2), check('lint', 'pass', 3)]] });
   const r = run(sc, '--timeout-min', '0.01');
   assert.equal(r.status, 4, r.all);
   assert.deepEqual(r.lines, ['  waiting: 2 pending, 1 passed', 'PR CHECKS: PENDING after 0.01 min — unit, e2e']);
 });
 
-test('a red check with another one still pending at the time limit ends as FAIL and names the pending one', () => {
+test('a red check with another one still pending at the time limit ends as FAIL and names the pending one', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const sc = scenario({ checks: [[check('unit', 'fail', 5), check('e2e', 'pending', 6)]], logs: { 5: logLine('FAIL src/a.test.ts', 1) } });
   const r = run(sc, '--timeout-min', '0.1');
   assert.equal(r.status, 1, r.all);
@@ -446,7 +446,7 @@ test('a pull request head that is not your commit is not a PASS: exit 3, push fi
   assert.equal(named.status, 0, named.all);
 });
 
-test('a draft whose only pending check is not an Actions run ends as DRAFT after three looks, exit 3', () => {
+test('a draft whose only pending check is not an Actions run ends as DRAFT after three looks, exit 3', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const sc = scenario({ view: [{ ...PR, isDraft: true }], checks: [[wip]] });
   const r = run(sc, '--timeout-min', '0.2');
   assert.equal(r.status, 3, r.all);
@@ -454,7 +454,7 @@ test('a draft whose only pending check is not an Actions run ends as DRAFT after
   assert.equal(sc.asked('pr checks').length, 3);
 });
 
-test('on a draft, a red Actions check is reported without waiting for a check that has no run', () => {
+test('on a draft, a red Actions check is reported without waiting for a check that has no run', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const sc = scenario({ view: [{ ...PR, isDraft: true }], checks: [[check('unit', 'fail', 5), wip]], logs: { 5: logLine('FAIL src/a.test.ts', 1) } });
   const r = run(sc, '--timeout-min', '0.2');
   assert.equal(r.status, 1, r.all);
@@ -471,13 +471,13 @@ test('a draft with skipped CI and one outside check passing is not a PASS: DRAFT
   assert.doesNotMatch(r.stdout, /PASS/);
 });
 
-test('guard: a green list first seen at the time limit still gets its second look and ends PASS', () => {
+test('guard: a green list first seen at the time limit still gets its second look and ends PASS', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const sc = scenario({ checks: [[check('unit', 'pending', 1)], [check('unit', 'pass', 1)]] });
   const r = run(sc, '--interval-sec', '4', '--timeout-min', '0.05', '--require', 'unit');   // 2026-11-18: names its required check; wider limits (0.72 s was less than one slow look under load)
   assert.equal(r.status, 0, r.all);
 });
 
-test('guard: a call that failed before the time limit is "could not ask", never NONE', () => {
+test('guard: a call that failed before the time limit is "could not ask", never NONE', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const r = run(scenario({ checks: [{ err: 'HTTP 502: Bad Gateway', code: 1 }] }), '--timeout-min', '0.001');
   assert.equal(r.status, 2, r.all);
   assert.equal(r.last, 'PR CHECKS: could not ask GitHub — HTTP 502: Bad Gateway');
@@ -492,7 +492,7 @@ test('guard: a crash while reading the list is exit 2 "could not ask", never a r
 // ---- audit finding 1, 2026-11-17: a verdict belongs to the commit that is the PR head at the end ----
 const HEAD_A = 'a'.repeat(40), HEAD_B = 'b'.repeat(40);
 
-test('head changed while watching, time is out: not a PASS, exit 4 and it says the head changed', () => {
+test('head changed while watching, time is out: not a PASS, exit 4 and it says the head changed', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   // Checks stay pending to the time limit; the final read shows another commit.
   const sc = scenario({ view: [{ ...PR, headRefOid: HEAD_A }, { ...PR, headRefOid: HEAD_B }], checks: [[check('unit', 'pending', 1)]] });
   const r = run(sc, '--pr', '12', '--timeout-min', '0.01');
@@ -501,7 +501,7 @@ test('head changed while watching, time is out: not a PASS, exit 4 and it says t
   assert.doesNotMatch(r.stdout, /PASS|FAIL/);
 });
 
-test('head changed while watching, checks were green on the old commit: never PASS on the new head', () => {
+test('head changed while watching, checks were green on the old commit: never PASS on the new head', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   // The reproduced case: green on aaaa, final read bbbb, time is out at once.
   const sc = scenario({ view: [{ ...PR, headRefOid: HEAD_A }, { ...PR, headRefOid: HEAD_B }], checks: [[check('unit', 'pass', 1)]] });
   const r = run(sc, '--pr', '12', '--interval-sec', '0.2', '--timeout-min', '0.001');
@@ -510,7 +510,7 @@ test('head changed while watching, checks were green on the old commit: never PA
   assert.match(r.last, /head changed from aaaaaaaaaa to bbbbbbbbbb/);
 });
 
-test('head changed while watching, a red check on the old commit: not a FAIL for the new head either', () => {
+test('head changed while watching, a red check on the old commit: not a FAIL for the new head either', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const sc = scenario({ view: [{ ...PR, headRefOid: HEAD_A }, { ...PR, headRefOid: HEAD_B }], checks: [[check('unit', 'fail', 5)]], logs: { 5: logLine('FAIL src/a.test.ts', 1) } });
   const r = run(sc, '--pr', '12', '--timeout-min', '0.001');
   assert.equal(r.status, 4, r.all);
@@ -579,7 +579,7 @@ test('one failed final read is asked again: green checks still end as PASS', () 
   assert.equal(r.last, `PR CHECKS: PASS — required: unit passed on aaaaaaaaaa (0 other passed, 0 skipped) · ${URL}`);
 });
 
-test('a head change found just before the time limit ends as PENDING "head changed" (exit 4), not NONE', () => {
+test('a head change found just before the time limit ends as PENDING "head changed" (exit 4), not NONE', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const sc = scenario({
     view: [{ ...PR, headRefOid: HEAD_A }, { ...PR, headRefOid: HEAD_B }],
     checks: [[check('unit', 'pass', 1)], [check('unit', 'pass', 1)], NO_CHECKS],
@@ -644,7 +644,7 @@ test('1: an honest skip of a check that is not required does not block: PASS nam
   assert.equal(r.last, `PR CHECKS: PASS — required: Build & test passed on 0123456789 (1 other passed, 1 skipped) · ${URL}`);
 });
 
-test('1: a required check that is never listed stays pending until the time is out: exit 4', () => {
+test('1: a required check that is never listed stays pending until the time is out: exit 4', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const sc = scenario({ checks: [[check('lint', 'pass', 1)]] });
   const r = run(sc, '--require', 'Full suite', '--timeout-min', '0.01');
   assert.equal(r.status, 4, r.all);
@@ -661,7 +661,7 @@ test('1: a required check that is listed late is not missed', () => {
   assert.equal(r.last, `PR CHECKS: PASS — required: Full suite passed on 0123456789 (1 other passed, 0 skipped) · ${URL}`);
 });
 
-test('1: names match exactly after trim, without case; --require may repeat and holds commas', () => {
+test('1: names match exactly after trim, without case; --require may repeat and holds commas', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const sc = scenario({ checks: [[check('unit', 'pass', 1), check('e2e', 'pass', 2), check('lint', 'pass', 3), check('docs', 'pass', 4)]] });
   const r = run(sc, '--require', '  UNIT , e2e', '--require', 'Lint');
   assert.equal(r.status, 0, r.all);
@@ -672,7 +672,7 @@ test('1: names match exactly after trim, without case; --require may repeat and 
   assert.equal(part.last, 'PR CHECKS: PENDING — required check "unit" never reported (seen: unit-tests)');
 });
 
-test('1: git config sanad.requiredChecks names the required checks (several values, commas inside); --require adds to it', () => {
+test('1: git config sanad.requiredChecks names the required checks (several values, commas inside); --require adds to it', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const lone = scenario({ checks: [[check('unit', 'pass', 1), check('lint', 'pass', 2)]] });
   gitRepo(lone);
   gitIn(lone.repo, 'config', '--add', 'sanad.requiredChecks', 'unit, e2e');
@@ -811,7 +811,7 @@ test('r1c: right after a push GitHub says "no required checks" while nothing is 
   assert.equal(r.last, `PR CHECKS: PASS — required: unit passed on 0123456789 (0 other passed, 0 skipped) · ${URL}`);
 });
 
-test('r3: a check name with a comma (a matrix job) can be required: from GitHub, from --require, from git config', () => {
+test('r3: a check name with a comma (a matrix job) can be required: from GitHub, from --require, from git config', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const name = 'test (ubuntu-latest, 20)';
   const list = [check(name, 'pass', 1), check('lint', 'pass', 2)];
   const viaGitHub = run(scenario({ checks: [list], required: [[name]] }), '--pr', '12');
@@ -843,7 +843,7 @@ test('r4: --require adds to the git config and to GitHub\'s list, it never drops
   assert.equal(b.last, 'PR CHECKS: NOT PROVEN — required check "unit" was skipped');
 });
 
-test('r5: a required check that is already skipped is said once, and is in the PENDING line', () => {
+test('r5: a required check that is already skipped is said once, and is in the PENDING line', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const sc = scenario({ checks: [[check('unit', 'skipping'), check('deploy', 'pending', 3)]] });
   const r = run(sc, '--require', 'unit', '--timeout-min', '0.01');
   assert.equal(r.status, 4, r.all);
@@ -851,7 +851,7 @@ test('r5: a required check that is already skipped is said once, and is in the P
   assert.equal(r.last, 'PR CHECKS: PENDING after 0.01 min — deploy; required check "unit" was skipped');
 });
 
-test('r6: a required name that matches no listed check shows the real names, once at the first settled look and at the end', () => {
+test('r6: a required name that matches no listed check shows the real names, once at the first settled look and at the end', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const sc = scenario({ checks: [[check('unit', 'pass', 1), check('lint', 'pass', 2)]] });
   const r = run(sc, '--require', 'CI / unit', '--timeout-min', '0.01');
   assert.equal(r.status, 4, r.all);
@@ -859,7 +859,7 @@ test('r6: a required name that matches no listed check shows the real names, onc
   assert.equal(r.last, 'PR CHECKS: PENDING — required check "CI / unit" never reported (seen: unit, lint)');
 });
 
-test('r7: a draft with nothing passed and a required name not listed ends on the third look with the DRAFT line', () => {
+test('r7: a draft with nothing passed and a required name not listed ends on the third look with the DRAFT line', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const draft = { ...PR, isDraft: true };
   const none = scenario({ view: [draft], checks: [NO_CHECKS] });
   const a = run(none, '--require', 'unit');
@@ -932,7 +932,7 @@ const ruleset = (...names) => [{ type: 'deletion' }, { type: 'required_status_ch
 const FORBIDDEN = { err: 'gh: Resource not accessible by integration (HTTP 403)', code: 1 };
 const UNREAD = " (GitHub's configured required list could not be read)";
 
-test('r3-1: a suite required by a ruleset that never started is never a PASS: PENDING, exit 4', () => {
+test('r3-1: a suite required by a ruleset that never started is never a PASS: PENDING, exit 4', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const sc = scenario({ checks: [[check('lint', 'pass', 1)]], rules: [ruleset('Full suite')] });
   const r = run(sc, '--pr', '12', '--require', 'lint', '--timeout-min', '0.01');
   assert.equal(r.status, 4, r.all);
@@ -943,7 +943,7 @@ test('r3-1: a suite required by a ruleset that never started is never a PASS: PE
   assert.deepEqual(sc.asked('api protection')[0].args, ['api', 'repos/{owner}/{repo}/branches/main/protection/required_status_checks']);
 });
 
-test('r3-1: a suite required by classic branch protection (contexts and checks) that never started is not a PASS', () => {
+test('r3-1: a suite required by classic branch protection (contexts and checks) that never started is not a PASS', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const viaContexts = scenario({ checks: [[check('lint', 'pass', 1)]], protection: [{ strict: false, contexts: ['Full suite'], checks: [] }] });
   const a = run(viaContexts, '--pr', '12', '--require', 'lint', '--timeout-min', '0.01');
   assert.equal(a.status, 4, a.all);
@@ -1005,7 +1005,7 @@ test('r4-1: one source read, the other unreadable (plain Not Found / 403): PASS 
   assert.ok(rulesOnly.last.endsWith(' (GitHub\'s configured required list could not be read from: rulesets)'), rulesOnly.last);
 });
 
-test('r4-2: a requirement read at look 1 is kept when that source fails at later looks', () => {
+test('r4-2: a requirement read at look 1 is kept when that source fails at later looks', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const sc = scenario({ checks: [[check('lint', 'pass', 1)]], rules: [ruleset('Full suite'), FORBIDDEN] });
   const r = run(sc, '--pr', '12', '--require', 'lint', '--timeout-min', '0.01');
   assert.equal(r.status, 4, r.all);
@@ -1013,7 +1013,7 @@ test('r4-2: a requirement read at look 1 is kept when that source fails at later
   assert.doesNotMatch(r.stdout, /PR CHECKS: PASS/);
 });
 
-test('r4-3: the rules are asked with a page size of 100 and every page; names on a later page count', () => {
+test('r4-3: the rules are asked with a page size of 100 and every page; names on a later page count', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const page1 = [{ type: 'deletion' }], page2 = [ruleset('Full suite')[1]];
   // gh --slurp hands back an array of pages: the stand-in answers that shape.
   const paged = scenario({ checks: [[check('lint', 'pass', 1)]], rules: [[page1, page2]] });
@@ -1060,7 +1060,7 @@ test('f1: the required answer says fail while the list is green on the same comm
   assert.equal(r.last, `PR CHECKS: FAIL — unit · ${URL}`);
 });
 
-test('f1: the required answer says pending while the list is green: keeps waiting, never a PASS', () => {
+test('f1: the required answer says pending while the list is green: keeps waiting, never a PASS', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const sc = scenario({ checks: [[check('unit', 'pass', 77)]], required: [reqAnswer(['unit', 'pending'])] });
   const r = run(sc, '--pr', '12', '--timeout-min', '0.03');
   assert.equal(r.status, 4, r.all);

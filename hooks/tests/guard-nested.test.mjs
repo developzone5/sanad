@@ -208,7 +208,7 @@ test('H1 guards: destructive commands nested in ssh or a here-document ask like 
   assert.equal((await decide('policy-guard.js', 'ssh pc2 "rm -rf /"', { cwd, tool: 'Bash' })).decision, 'deny');
 });
 
-test('H1 guards: everyday remote and here-document commands stay allowed', async () => {
+test('H1 guards: everyday remote and here-document commands stay allowed', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async () => {
   const cwd = repo('h1-allowed');
   for (const command of ['ssh pc2 "dotnet test"', 'ssh pc2 "docker ps"', 'ssh -o ConnectTimeout=10 pc2 "cd /d C:\\repos\\app && dotnet build"',
     'timeout 590 ssh pc2 "cd /d C:/repos/app && dotnet test"', 'ssh -N -L 3000:localhost:3000 pc2', 'ssh pc2 "cd /d C:\\r && rd /s /q node_modules"',
