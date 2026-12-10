@@ -806,7 +806,7 @@ export function briefIds(text) {
 }
 
 export function launchLine(brief, guard = true) {
-  return `LAUNCH: Agent note-checker · prompt: ${guard ? PROMPT_START : PROMPT_START_K} Read and follow only the brief at ${slash(brief)}. ` +
+  return `LAUNCH: Agent sanad:note-checker · prompt: ${guard ? PROMPT_START : PROMPT_START_K} Read and follow only the brief at ${slash(brief)}. ` +
     'Do not open any other file in that folder. Read-only: no builds, no tests, no edits. Your final message is only the BRIEF line the brief gives, then the CONFIRMED, REFUTED and UNSURE lines, one per note.';
 }
 

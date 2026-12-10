@@ -125,9 +125,10 @@ function outsideEveryRepository(p) {
   return outside;
 }
 
-// The user's own Claude folder (C:/Users/<name>/.claude, ~/.claude) is the installed workflow, not a project:
-// it stays exempt as a whole, as before this module (changes there ship through the installer). A .claude
-// folder INSIDE a repository is different: only its prose is exempt (see NEVER_PROJECT above).
+// The user's own Claude folder (C:/Users/<name>/.claude, ~/.claude) holds settings, state and installed plugins
+// (plugins/cache, where Sanad itself is installed), not a project: it stays exempt as a whole. A change to Sanad is made
+// in a clone of its repository (2026-12-10, plugin PR), which is a project like any other. A .claude folder INSIDE a
+// repository is different: only its prose is exempt (see NEVER_PROJECT above).
 const HOME_CLAUDE = /^(?:(?:[A-Za-z]:|\/[A-Za-z])?\/(?:Users|home)\/[^/]+|~|\$\{?(?:HOME|USERPROFILE)\}?|\$env:USERPROFILE|%USERPROFILE%)\/\.claude\//i;
 
 function isCodePath(p) {

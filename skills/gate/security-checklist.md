@@ -1,7 +1,7 @@
 <!-- Author: Eng. Mohammed Almutairi - Developzone.net -->
 <!-- Full security gate checklist. Loaded by /gate; also load it directly whenever a
      change touches auth, data access, money, file/URL handling, or user input.
-     The always-on summary lives in ~/.claude/CLAUDE.md ("Security gate" section). -->
+     The always-on summary lives in ${CLAUDE_PLUGIN_ROOT}/CLAUDE.md ("Security gate" section). -->
 
 # 🔒 Security gate — the full checklist
 

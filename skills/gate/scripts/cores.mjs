@@ -16,12 +16,10 @@
 // limit applies once the owner chose to run here (SANAD_SUITES=here), or when a task's run falls back to this PC
 // (REMOTE-DOWN: "the work runs here, and one line says so"). sanad.suitesNode names Node on the other PC only: it never
 // meets this limit.
-//
-//   node cores.mjs mode [--repo <dir>] [--here]            prints the one MODE line
-//   node cores.mjs apply [--repo <dir>] [--here] [--pid N]  holds process N (default: the caller) to the limit
+// 2026-12-10 (plugin PR): the command line (`mode`, `apply`) went with the installer, its only caller; sanad.mjs,
+// pre-review.mjs and red-proof.mjs use the functions below.
 import os from 'node:os';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { isMain } from './is-main.mjs';
 
 /** All the logical cores of this PC (not the ones this process is held to). */
 export function machineCores() {
@@ -94,32 +92,4 @@ export function heldLine(h, what) {
   if (h.held === 'none') return '';
   if (h.held === 'cannot') return `CORES: ${what} runs with no core limit — ${h.why}`;
   return `CORES: ${what} uses at most ${h.limit.cores} of ${h.limit.total} cores (one PC)`;
-}
-
-function parse(argv) {
-  const o = { here: false };
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (a === '--here') o.here = true;
-    else if (a === '--repo' || a === '--pid' || a === '--what') { if (i + 1 >= argv.length) throw new Error(`${a} needs a value`); o[a.slice(2)] = argv[++i]; }
-    else if (!o.cmd) o.cmd = a;
-    else throw new Error(`unknown argument ${a}`);
-  }
-  return o;
-}
-
-if (isMain(import.meta.url)) {
-  try {
-    const o = parse(process.argv.slice(2));
-    const cwd = o.repo || process.cwd();
-    if (o.cmd === 'mode') process.stdout.write(modeLine(coreLimit({ cwd, here: o.here })) + '\n');
-    else if (o.cmd === 'apply') {
-      if (o.pid !== undefined && !/^\d+$/.test(o.pid)) throw new Error('--pid takes a process number');
-      // Review by Codex (2026-12-09, note 13): a copy of this run's own settings, so the owner's SANAD_SUITES=here (the
-      // other PC did not answer) holds the install too, as the MODE line it printed says.
-      const h = holdToLimit({ cwd, here: o.here, pid: o.pid === undefined ? process.ppid : Number(o.pid), env: { ...process.env } });
-      const line = heldLine(h, o.what || 'this run');
-      if (line) process.stdout.write(line + '\n');
-    } else throw new Error('usage: cores.mjs mode|apply [--repo <dir>] [--here] [--pid N] [--what <name>]');
-  } catch (e) { process.stderr.write(`cores.mjs: ${e.message}\n`); process.exitCode = 2; }
 }

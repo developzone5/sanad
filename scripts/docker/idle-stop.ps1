@@ -1,6 +1,6 @@
 # idle-stop.ps1 - stop this machine's containers when nothing has used them for a while.
 # Runs every 5 minutes from the "Sanad Docker Idle Stop" task, so no session has to remember.
-# Settings, per machine, in <claude home>\docker-idle.json (no file = do nothing):
+# Settings, per machine, in ~\.claude\docker-idle.json (no file = do nothing):
 #   { "idleMinutes": 30,
 #     "watch": [ { "container": "app", "request": "HTTP (GET|POST) ", "ignore": "/health" } ] }
 # Busy means: a test run is alive, a container started less than idleMinutes ago, or a watched
@@ -8,7 +8,9 @@
 param([int]$IdleMinutes = -1)
 $ErrorActionPreference = 'Continue'
 
-$home_ = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+# 2026-12-10 (plugin PR): the user's own ~\.claude by name. This script now lives in the plugin, so the folder two
+# levels above it is the plugin root, not the place docker-idle.json and docker-hold.txt (remote-preflight.sh) are kept.
+$home_ = if ($env:USERPROFILE) { Join-Path $env:USERPROFILE '.claude' } else { Join-Path $HOME '.claude' }
 $config = Join-Path $home_ 'docker-idle.json'
 $log = Join-Path $home_ 'docker-idle.log'
 function Note([string]$text) { Add-Content -Path $log -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm') + ' ' + $text) }

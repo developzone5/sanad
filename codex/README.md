@@ -1,25 +1,22 @@
 # Codex setup
 
-Sanad uses one canonical workflow in `~/.claude/skills/`. The files in `codex/skills/` are Codex entrypoints that read those procedures. The six `codex/agents/sanad-*.toml` files define the Codex roles; every role pins xhigh.
+Sanad uses one canonical workflow in the plugin's `${CLAUDE_PLUGIN_ROOT}/skills/`. The files in `codex/skills/` are Codex entrypoints that read those procedures. The six `codex/agents/sanad-*.toml` files define the Codex roles; every role pins xhigh.
 
-The root `install.ps1` installs Claude resources only. It does not install Codex roles, edit Codex settings or connect these entrypoints.
+## Where the files go
 
-## Prepare a release
+The setup step places them: `node <plugin root>/scripts/setup.mjs`. It also runs by itself at the start of a Claude session when something is missing.
 
-For an existing setup, first copy the current files into an untouched base and a separate candidate. Preserve unrelated skills, agents and personal settings. For a new setup, include the canonical Claude resources in the candidate too; absent destination files have no entry in the base. Review the full candidate/base diff before installation.
+| Plugin source | Placed at |
+|---|---|
+| `codex/skills/*` | `~/.agents/skills/` |
+| `codex/agents/sanad-*.toml` | `~/.codex/agents/` |
+| Keys of `config.example.toml` | merged into `~/.codex/config.toml` |
 
-| Bundle source | Candidate path | Installed destination |
-|---|---|---|
-| Root `CLAUDE.md`, `skills/`, `hooks/`, `agents/` and release script | `claude/<same relative path>` | `~/.claude/<same relative path>` |
-| `codex/skills/` | `agents/skills/` | `~/.agents/skills/` |
-| `codex/agents/sanad-*.toml` | `codex/agents/` | `~/.codex/agents/` |
-| Selected settings from `config.example.toml` | Merge into `codex/config.toml` | `~/.codex/config.toml` |
+Codex has no plugin variable, so the setup step replaces each literal `${CLAUDE_PLUGIN_ROOT}` in the copied files with the absolute plugin root. Change the files here, in the plugin, not the placed copies.
 
-`config.example.toml` is a minimal example, not a replacement for personal configuration. Merge its keys into the existing top-level and `[agents]` sections; do not create duplicate tables. Never publish a copied personal config. If Claude hook settings are included in a first setup, adapt their absolute paths for that machine.
+`config.example.toml` is a minimal example, not a replacement for personal configuration. The setup step merges its keys into the existing top-level and `[agents]` sections, with no duplicate tables. Never publish a copied personal config.
 
 Keep the current task's repository instructions. If Codex does not already enter Sanad, explicitly invoke the Sanad skill or add a pointer to the canonical workflow in the project's instructions; do not overwrite an existing `AGENTS.md`.
-
-After the checks pass and the user approves, use the [versioned release installer](../scripts/workflow-install.sh). Use the bundled script path for a first installation, or the installed script for an update. Do not install by copying files over a live setup. A text-only change goes through the installer too (kind 1 of Sanad Step 0, since 2026-12-05): its fast path runs the tests of the changed files, installs, and runs both whole suites in the background. The installer checks drift, backs up changed files and runs the suites. These relative wrappers assume the canonical resources live in `~/.claude`; a nondefault location needs corresponding reference changes in the candidate.
 
 ## Runtime and evidence
 

@@ -1,0 +1,85 @@
+#!/usr/bin/env node
+// sanad-context.js — gives Sanad's rulebook (the plugin's CLAUDE.md) to every session and every helper agent.
+//
+// 2026-12-10 (owner, plugin PR, Part 1): a Claude Code plugin does not load a CLAUDE.md, and the rulebook must still reach
+// every session with the same words and the same effect. A hook's additionalContext is cut at 10,000 characters, and the
+// rulebook is longer, so hooks.json runs this file once per part ("1", "2", "3") on SessionStart (startup, resume, clear,
+// compact) and on SubagentStart. Each run prints its part; a part the text does not need prints nothing.
+// The text is CLAUDE.md word for word, under the same kind of header Claude Code puts on a CLAUDE.md, after two lines that
+// name the plugin root and the plugin names. Helper agents get it as they got ~/.claude/CLAUDE.md before; Explore and Plan
+// start without CLAUDE.md in Claude Code, so they get nothing here either.
+// On SessionStart, part 1 also writes CLAUDE_PLUGIN_ROOT=<root> to CLAUDE_ENV_FILE, so a command written with the variable
+// runs in the Bash and PowerShell tools.
+'use strict';
+const fs = require('fs');
+const path = require('path');
+
+const ROOT = path.resolve(__dirname, '..');
+const SLASH_ROOT = ROOT.replace(/\\/g, '/');
+const PART_LIMIT = 9500;            // under Claude Code's 10,000-character cap for one additionalContext string
+const NO_CLAUDE_MD = new Set(['Explore', 'Plan']);
+
+/** The whole text the session gets: header, the two name lines, then CLAUDE.md with the root written in. */
+function fullText(root = ROOT) {
+  const slash = root.replace(/\\/g, '/');
+  const rules = fs.readFileSync(path.join(root, 'CLAUDE.md'), 'utf8').replace(/\r\n/g, '\n').split('${CLAUDE_PLUGIN_ROOT}').join(slash);
+  const head = [
+    'Codebase and user instructions are shown below. Be sure to adhere to these instructions. IMPORTANT: These instructions OVERRIDE any default behavior and you MUST follow them exactly as written.',
+    '',
+    `Contents of ${slash}/CLAUDE.md (user's private global instructions for all projects, from the sanad plugin):`,
+    '',
+    `Sanad's plugin folder is ${slash}. \`\${CLAUDE_PLUGIN_ROOT}\` in Sanad's pages and commands means this folder; in a command you run, write the folder itself (the guards trust Sanad's scripts only by their real path).`,
+    '`/sanad` and every Sanad skill or agent name in this text mean the plugin name `sanad:<name>`: the skill `sanad:sanad`, the agents `sanad:routing-boss`, `sanad:sonnet-worker` and the others.',
+    '',
+  ].join('\n');
+  return { head, rules };
+}
+
+/** The parts, each under the cap: part 1 holds the header, every next part says which part it is. Cut at line ends only. */
+function parts(root = ROOT, limit = PART_LIMIT) {
+  const { head, rules } = fullText(root);
+  const lines = rules.split(/(?<=\n)/);   // each line keeps its own line end, so the parts joined are the text exactly
+  const out = [];
+  let cur = head;
+  const label = (n) => `(Sanad rulebook, part ${n}, continued from part ${n - 1}:)\n`;
+  for (const add of lines) {
+    if (cur.length + add.length > limit) {
+      out.push(cur);
+      cur = label(out.length + 1);
+      if (cur.length + add.length > limit) throw new Error(`a line of CLAUDE.md is longer than ${limit} characters`);
+    }
+    cur += add;
+  }
+  out.push(cur);
+  return out;
+}
+
+function readInput() {
+  try { return JSON.parse(fs.readFileSync(0, 'utf8') || '{}'); } catch { return {}; }
+}
+
+function main() {
+  const n = Number(process.argv[2] || '1');
+  const input = readInput();
+  const event = input.hook_event_name || 'SessionStart';
+  if (event === 'SubagentStart' && NO_CLAUDE_MD.has(String(input.agent_type || ''))) return;
+  if (event === 'SessionStart' && n === 1 && process.env.CLAUDE_ENV_FILE) {
+    // A plain assignment: Bash reads it as a shell variable, PowerShell copies it into the command's environment.
+    const line = `CLAUDE_PLUGIN_ROOT=${SLASH_ROOT}`;
+    try {
+      const had = fs.existsSync(process.env.CLAUDE_ENV_FILE) ? fs.readFileSync(process.env.CLAUDE_ENV_FILE, 'utf8') : '';
+      if (!had.split(/\r?\n/).includes(line)) fs.appendFileSync(process.env.CLAUDE_ENV_FILE, (had && !had.endsWith('\n') ? '\n' : '') + line + '\n');
+    } catch { /* the rulebook still goes out; the pages also name the folder */ }
+  }
+  let all;
+  try { all = parts(); } catch (e) {
+    process.stdout.write(JSON.stringify({ systemMessage: `Sanad: the rulebook could not be read (${e.message}).` }));
+    return;
+  }
+  const text = all[n - 1];
+  if (!text) return;
+  process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: text } }));
+}
+
+if (require.main === module) main();
+module.exports = { fullText, parts, PART_LIMIT, ROOT };

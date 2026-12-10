@@ -156,7 +156,7 @@ export function buildBrief({ repo, ticket, checks, list, dropped = [], design = 
 }
 
 export function launchLine(brief) {
-  return `LAUNCH: Agent second-look · prompt: ${PROMPT_START} Read and follow only the brief at ${slash(brief)}. ` +
+  return `LAUNCH: Agent sanad:second-look · prompt: ${PROMPT_START} Read and follow only the brief at ${slash(brief)}. ` +
     'Do not open any other file in that folder. Read-only: no builds, no tests, no edits. Your final message is only the SIBLING, OUTSIDE PR and SAME JOB lines (or SIBLINGS: none and SAME JOB: none), and the DESIGN line when the brief holds the author\'s design.';
 }
 
@@ -177,7 +177,7 @@ export function taskSize(notes, given = '') {
 // "nothing happens" check, ~8 minutes lost): a Small or text task has no break plan (steps.mjs breakPlan). The size is
 // the one the notes folder saved (taskSize above); no saved size keeps today's behavior. Medium and Big are never refused
 // here: Medium's break plan hangs on a risk signal the size check reads, which pre-review and the proof judge. Here, not in
-// breaks.mjs, so pre-review reads it without loading a print-only tool (install-lists.mjs PRINTS_ONLY).
+// breaks.mjs, so pre-review reads it without loading a print-only tool.
 export const NO_BREAK_SIZES = ['tiny', 'small'];
 export const SMALL_ADVICE = 'a Small task has no break plan. Prove each new test with one run: red-proof.mjs --old <base> --files <fix files> --strict-tests --then-green (no --breaks); assert the exact text that is shown in place of each "nothing happens" check.';
 /** True when `folder` (the break list's folder, the notes folder) saved a size that has no break plan. */

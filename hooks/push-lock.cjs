@@ -8,8 +8,8 @@
  *
  * THE PROMISE:
  *  1. A git pre-push hook, put in ONE repository by one explicit command and taken out by one command:
- *       node ~/.claude/hooks/push-lock.cjs install --repo <path>
- *       node ~/.claude/hooks/push-lock.cjs remove --repo <path>
+ *       node ${CLAUDE_PLUGIN_ROOT}/hooks/push-lock.cjs install --repo <path>
+ *       node ${CLAUDE_PLUGIN_ROOT}/hooks/push-lock.cjs remove --repo <path>
  *     A repository where it was never installed is not touched. It refuses to install over a pre-push hook it did not
  *     write, and into a hooks folder set by core.hooksPath (that folder may serve other repositories).
  *  2. A push passes only when the records the push guard already trusts say yes for the exact commits being pushed:
@@ -49,7 +49,15 @@ const slash = (p) => String(p).replace(/\\/g, '/');
 function git(cwd, args) {
   try { return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000, windowsHide: true }).trim(); } catch (e) { return null; }
 }
-const NEXT = (repo) => `in a Claude session on this branch run \`node ~/.claude/skills/gate/scripts/sanad.mjs next --repo ${slash(repo)}\` and follow it to a passing check, REVIEW: PASS and GATE: PASS, then push again`;
+const NEXT = (repo) => `in a Claude session on this branch run \`node ${slash(path.join(HERE, '..', 'skills', 'gate', 'scripts', 'sanad.mjs'))} next --repo ${slash(repo)}\` and follow it to a passing check, REVIEW: PASS and GATE: PASS, then push again`;
+// 2026-12-10 (owner, plugin PR): the plugin's folder changes with each version, so the pre-push shim does not name it. It
+// reads the folder from the pointer file Sanad's setup step writes (scripts/setup.mjs: <plugin data>/root) each time it
+// runs. No pointer, or no push-lock.cjs in the folder it names: the push is refused (a lock that cannot ask never passes).
+function pointerFile() {
+  if (process.env.CLAUDE_PLUGIN_DATA) return path.join(process.env.CLAUDE_PLUGIN_DATA, 'root');
+  const claude = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+  return path.join(claude, 'plugins', 'data', 'sanad-sanad', 'root');
+}
 
 // ---- install / remove --------------------------------------------------------------------------------------------
 
@@ -62,10 +70,17 @@ function hooksDir(repo) {
   const dir = git(top, ['rev-parse', '--path-format=absolute', '--git-path', 'hooks']);
   return dir ? { top, dir } : { error: 'the hooks folder of this repository cannot be found' };
 }
-function shim() {
+function shim(pointer = pointerFile()) {
   const q = (s) => "'" + slash(s).replace(/'/g, "'\\''") + "'";
-  return ['#!/bin/sh', MARK, `# Written by push-lock.cjs install. Remove it with: node ${q(path.join(HERE, 'push-lock.cjs'))} remove --repo <this repository>`,
-    `exec ${q(process.execPath)} ${q(path.join(HERE, 'push-lock.cjs'))} check "$@"`, ''].join('\n');
+  return ['#!/bin/sh', MARK,
+    `# Written by push-lock.cjs install. Remove it with: node <Sanad's plugin folder>/hooks/push-lock.cjs remove --repo <this repository>`,
+    `# Sanad's plugin folder is read from ${slash(pointer)} on every push.`,
+    `root=$(head -n 1 ${q(pointer)} 2>/dev/null | tr -d '\\r')`,
+    'if [ -z "$root" ] || [ ! -f "$root/hooks/push-lock.cjs" ]; then',
+    `  echo "PUSH LOCK: refused — Sanad's plugin folder is not known (no ${slash(pointer)}, or no hooks/push-lock.cjs in the folder it names). Start one Claude session with the sanad plugin so its setup writes it, then push again." >&2`,
+    '  exit 1',
+    'fi',
+    `exec ${q(process.execPath)} "$root/hooks/push-lock.cjs" check "$@"`, ''].join('\n');
 }
 function install(repo) {
   const h = hooksDir(repo);
@@ -251,4 +266,4 @@ function main(argv) {
 }
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
-module.exports = { MARK, install, remove, check, pushLines, pushCommand, transcripts, reviewRecord, main };
+module.exports = { MARK, shim, pointerFile, install, remove, check, pushLines, pushCommand, transcripts, reviewRecord, main };

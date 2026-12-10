@@ -2,6 +2,7 @@
 name: Plain and short
 description: Every reply - a one-sentence answer, at most 3 short points, simple English.
 keep-coding-instructions: true
+force-for-plugin: true
 ---
 
 # Plain and short

@@ -2,7 +2,7 @@
 # remote-web.sh — the app for a browser check, in one step: this folder's code on the test machine, its
 # app and web server running there, and their ports on this machine's localhost. And one step to stop it.
 #
-# Usage: bash ~/.claude/scripts/remote/remote-web.sh start [--hold <minutes>] | stop | status
+# Usage: bash ${CLAUDE_PLUGIN_ROOT}/scripts/remote/remote-web.sh start [--hold <minutes>] | stop | status
 #   Per repository (the test machine runs Windows, as for remote-sync.sh):
 #     git config sanad.remoteWebUp '<command run there: starts the web server and stays in the foreground>'
 #     git config sanad.remoteWebPorts '<web port> [more ports]'   linked to localhost here; the first is the web server's
@@ -218,4 +218,4 @@ rpid=$(listener "$web_port")
 
 echo "READY http://localhost:$web_port · ports $ports linked from $host · web server pid ${rpid:-unknown} there · code ${synced#SYNCED }"
 [ -n "$ready" ] && echo "$ready"
-echo "Stop it after the browser check: bash ~/.claude/scripts/remote/remote-web.sh stop"
+echo "Stop it after the browser check: bash \"$here/remote-web.sh\" stop"

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # guard-helpers.sh — restart remote helpers that a network drop stopped mid-work.
 #
-# Usage: bash ~/.claude/scripts/remote/guard-helpers.sh <environment> <list-file>
+# Usage: bash ${CLAUDE_PLUGIN_ROOT}/scripts/remote/guard-helpers.sh <environment> <list-file>
 #   <list-file>  one helper per line, tab-separated: <handle> <role> <remote-worktree> <remote-brief> [report-file-name]
 #                A line whose report file exists on the remote is finished: its terminal is closed once the
 #                screen is idle (or after 3 more checks), because a finished session left open keeps its
@@ -16,7 +16,8 @@
 set -uo pipefail
 
 ENVN="${1:?environment}"; LIST="${2:?list file}"
-L="$HOME/.claude/scripts/remote/orca-launch.sh"
+# The launcher beside this script (2026-12-10, plugin PR: never a home folder path).
+L="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/orca-launch.sh"
 H_SSH="${ORCA_SSH_HOST:-$ENVN}"
 STEP="${GUARD_INTERVAL_SECONDS:-120}"; MAX="${GUARD_MAX_SECONDS:-14400}"; start=$SECONDS
 NOTE='You were restarted after a network drop. Your commits and the uncommitted changes in git status are your work in progress: continue from them, never discard them, and finish the brief.'
