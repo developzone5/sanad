@@ -7,35 +7,72 @@ on:
 
 jobs:
   windows:
-    name: install + hook and gate suites (windows)
+    name: plugin install + hook and gate suites (windows)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the version check compares the PR with its base
 
       - uses: actions/setup-node@v4
         with:
           node-version: 22
 
+      # An update does not deliver a release whose version did not change (workflow-changes.md, Version).
+      - name: Plugin version goes up when plugin files change
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        run: node .github/scripts/version-check.mjs "origin/${{ github.base_ref }}"
+
       - name: Install TypeScript for the native-runner test
         shell: pwsh
         run: npm install --no-save --prefix "$env:RUNNER_TEMP/tsfixture" typescript@5
 
-      - name: Install Sanad into this runner's .claude (fresh machine)
+      # A clean machine installs Sanad the way a developer does: Claude Code, then the plugin from this repository's
+      # marketplace. No login is needed to add a marketplace or install a plugin.
+      - name: Install Claude Code
         shell: pwsh
-        run: powershell -ExecutionPolicy Bypass -File .\install.ps1 -SkipTests
+        run: npm install -g @anthropic-ai/claude-code
 
-      - name: Bundled Codex roles and canonical entrypoints
+      - name: Validate the plugin
         shell: pwsh
-        run: node --test hooks/tests/skills.test.js hooks/tests/engines.test.mjs hooks/tests/grade-first-text.test.mjs skills/gate/tests/small-both-engines.test.mjs .github/scripts/run-suite.test.mjs
+        run: claude plugin validate .
 
-      - name: Hook suite (from the installed copy)
+      - name: Install the plugin (fresh machine)
         shell: pwsh
-        working-directory: ${{ github.workspace }}
+        run: |
+          claude plugin marketplace add ./
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          claude plugin install sanad@sanad
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $installed = Get-Content (Join-Path $env:USERPROFILE '.claude\plugins\installed_plugins.json') -Raw | ConvertFrom-Json
+          $root = $installed.plugins.'sanad@sanad'[0].installPath
+          if (-not $root -or -not (Test-Path (Join-Path $root 'hooks\hooks.json'))) { Write-Error "the plugin is not installed: $root"; exit 1 }
+          "SANAD_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "installed at $root"
+
+      # The settings and Codex files a plugin cannot carry; no Windows tasks on a runner.
+      - name: Setup step (runs again, to show it changes nothing the second time)
+        shell: pwsh
+        env:
+          SANAD_SETUP_NO_TASKS: '1'
+        run: |
+          node (Join-Path $env:SANAD_ROOT 'scripts\setup.mjs')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node (Join-Path $env:SANAD_ROOT 'scripts\setup.mjs') --check
+
+      - name: CI runner tests
+        shell: pwsh
+        run: node --test .github/scripts/run-suite.test.mjs .github/scripts/version-check.test.mjs
+
+      # Tests with a wall-clock limit are skipped off GitHub (GITHUB_ACTIONS); here they run.
+      - name: Hook suite (from the installed plugin)
+        shell: pwsh
         env:
           WORKFLOW_TYPESCRIPT_RUNNER: ${{ runner.temp }}/tsfixture/node_modules/typescript/bin/tsc
-        # A failure only in tests with a wall-clock limit runs their files again alone, as the installer does (run-suite.mjs).
-        run: node .github/scripts/run-suite.mjs hooks (Join-Path $env:USERPROFILE '.claude\hooks\tests') (Join-Path $env:USERPROFILE '.claude\scripts\install-lists.mjs')
+        # A failure only in tests with a wall-clock limit runs their files again alone (run-suite.mjs).
+        run: node .github/scripts/run-suite.mjs hooks (Join-Path $env:SANAD_ROOT 'hooks\tests')
 
-      - name: Gate suite (from the installed copy)
+      - name: Gate suite (from the installed plugin)
         shell: pwsh
-        run: node .github/scripts/run-suite.mjs gate (Join-Path $env:USERPROFILE '.claude\skills\gate\tests') (Join-Path $env:USERPROFILE '.claude\scripts\install-lists.mjs')
+        run: node .github/scripts/run-suite.mjs gate (Join-Path $env:SANAD_ROOT 'skills\gate\tests')

@@ -1,5 +1,5 @@
-// run-suite.test.mjs — the CI suite runner judges a suite as the installer does: a failure only in a listed wall-clock test
-// runs its file again alone and must pass there; any other failure fails the step.
+// run-suite.test.mjs — the CI suite runner: a failure only in a listed wall-clock test (time-limits.mjs) runs its file
+// again alone and must pass there; any other failure fails the step.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -10,7 +10,6 @@ import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const RUNNER = path.join(here, 'run-suite.mjs');
-const LISTS = path.join(here, '..', '..', 'scripts', 'install-lists.mjs');
 // A hook test on TIME_LIMIT_TESTS, with the words of its clock check.
 const TIMED_FILE = 'note-block.test.mjs';
 const TIMED_TITLE = 'the reader never hangs: a line of 10,000 spaces and other long lines are read in under 100 ms';
@@ -32,7 +31,7 @@ const timed = (failWhen) => head + `const marker = new URL('./first-run-done', i
 // The runner's own `node --test` must not report into this test's runner.
 const env0 = { ...process.env }; delete env0.NODE_TEST_CONTEXT;
 const run = (dir, kind = 'hooks') => {
-  const r = spawnSync(process.execPath, [RUNNER, kind, dir, LISTS], { encoding: 'utf8', env: env0 });
+  const r = spawnSync(process.execPath, [RUNNER, kind, dir], { encoding: 'utf8', env: env0 });
   return { code: r.status, out: (r.stdout || '') + (r.stderr || '') };
 };
 const alone = (out) => (out.match(/^== .*, run again alone$/gm) || []);
@@ -77,7 +76,9 @@ test('the same test in the other suite is not the listed one: the step fails', (
 });
 
 test('a wrong call is exit 2 with the usage', () => {
-  const r = spawnSync(process.execPath, [RUNNER, 'both', '.', LISTS], { encoding: 'utf8' });
-  assert.equal(r.status, 2);
-  assert.match(r.stderr, /^usage: node run-suite\.mjs <hooks\|gate> <tests folder> <install-lists\.mjs>$/m);
+  for (const args of [['both', '.'], ['hooks'], ['hooks', path.join(os.tmpdir(), 'no-such-folder-run-suite')]]) {
+    const r = spawnSync(process.execPath, [RUNNER, ...args], { encoding: 'utf8' });
+    assert.equal(r.status, 2, args.join(' '));
+    assert.match(r.stderr, /^usage: node run-suite\.mjs <hooks\|gate> <tests folder>$/m);
+  }
 });
