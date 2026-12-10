@@ -7,6 +7,9 @@ const vm = require('node:vm');
 const { test } = require('node:test');
 
 const root = process.env.WORKFLOW_HOOKS_ROOT || path.resolve(__dirname, '..');
+// The plugin's own scripts folder, by its absolute path: the only evidence.mjs and sanad.mjs the guards trust.
+const SCRIPTS = path.resolve(root, '..', 'skills', 'gate', 'scripts').replace(/\\/g, '/');
+const script = (name) => /\s/.test(SCRIPTS) ? '"' + SCRIPTS + '/' + name + '"' : SCRIPTS + '/' + name;
 const repo = 'C:/repos/example';
 const transcriptPath = 'C:/virtual/transcript.jsonl';
 const source = (name) => fs.readFileSync(path.join(root, name), 'utf8');
@@ -60,7 +63,7 @@ function invoke(hook, entries, options = {}) {
   const codePaths = { exports: {} };
   vm.runInNewContext(source('lib/code-paths.cjs'), { require: n => n === 'fs' ? fakeFs : require(n), module: codePaths }, { timeout: 1000 });
   const module = { exports: {} };
-  vm.runInNewContext(source('lib/transcript-scan.js'), { require: n => n === 'fs' ? fakeFs : n === './verification-target.cjs' ? verificationTarget.exports : n === './shell-command.cjs' ? shellCommand.exports : n === './code-paths.cjs' ? codePaths.exports : n === './session-root.cjs' ? require(path.join(root, 'lib', 'session-root.cjs')) : require(n), module, Buffer }, { timeout: 1000 });
+  vm.runInNewContext(source('lib/transcript-scan.js'), { require: n => n === 'fs' ? fakeFs : n === './verification-target.cjs' ? verificationTarget.exports : n === './shell-command.cjs' ? shellCommand.exports : n === './code-paths.cjs' ? codePaths.exports : n === './session-root.cjs' ? require(path.join(root, 'lib', 'session-root.cjs')) : require(n), module, Buffer, __dirname: path.join(root, 'lib') }, { timeout: 1000 });
   let stdout = '';
   const halt = Symbol('exit');
   const gitReads = [];
@@ -70,7 +73,7 @@ function invoke(hook, entries, options = {}) {
       require(n) {
         if (n === 'fs') return fakeFs;
         if (n === 'path') return path;
-        if (n === 'os') return { homedir: () => 'C:/Users/Asus', tmpdir: () => 'C:/Users/Asus/AppData/Local/Temp' };
+        if (n === 'os') return { homedir: () => 'C:/Users/example', tmpdir: () => 'C:/Users/example/AppData/Local/Temp' };
         if (n.endsWith('verification-target.cjs')) return verificationTarget.exports;
         if (n.endsWith('shell-command.cjs')) return shellCommand.exports;
         if (n.endsWith('transcript-scan.js')) return module.exports;
@@ -314,7 +317,7 @@ test('a review verdict after the gate is denied', () => {
   assert.equal(r.decision, 'deny'); assert.match(reviewReason(r), /REVIEW: PASS/);
 });
 test('a Codex helper command is no longer review evidence', () => {
-  const codex = command('codex', 'node C:/Users/Asus/.claude/skills/codex-review/scripts/run-review.mjs --repo "' + repo + '" --request "C:/request.md" --risk deep', 'CODEX_COMPLETED {}');
+  const codex = command('codex', 'node C:/Users/example/.claude/skills/codex-review/scripts/run-review.mjs --repo "' + repo + '" --request "C:/request.md" --risk deep', 'CODEX_COMPLETED {}');
   const r = invoke('policy-guard.js', [...checkedCode(), ...codex, verdict('GATE: PASS')]);
   assert.equal(r.decision, 'deny'); assert.match(reviewReason(r), /REVIEW: PASS/);
 });
@@ -444,20 +447,25 @@ test('native setup and cleanup failures cannot be hidden by the final display', 
     ...command('red', 'dotnet test Backend.Tests.csproj', 'Failed! - Failed: 1, Passed: 0'),
     ...command('green', 'git stash push; dotnet test Backend.Tests.csproj; git stash pop', 'Passed: 1\nTEST_EXIT=0\n' + marker, false, { exitCode: 0 })]).decision, 'block');
 });
-const evidenceCommand = spec => 'node C:/Users/Asus/.claude/skills/gate/scripts/evidence.mjs --spec "C:/checks/' + spec + '.json"';
+const evidenceCommand = spec => 'node ' + script('evidence.mjs') + ' --spec "C:/checks/' + spec + '.json"';
 const checkRecord = (overrides = {}) => ({ runId: '12345678-1234-1234-1234-123456789abc', cwd: repo, executable: 'dotnet', args: ['test', 'Backend.Tests.csproj'], status: 'passed', nativeExitCode: 0, signal: null, reason: null, runDir: 'C:/checks/run', source: { toplevel: repo, treeBefore: '1'.repeat(40), treeAfter: '1'.repeat(40) }, ...overrides });
 test('saved native red and matching green use check identity across evidence files', () => {
   assert.equal(invoke('stop-gate.js', [...edit(),
     ...command('red', evidenceCommand('red'), 'CHECK_COMPLETED ' + JSON.stringify(checkRecord({ status: 'failed', nativeExitCode: 1 })), true),
     ...command('green', evidenceCommand('green'), 'CHECK_COMPLETED ' + JSON.stringify(checkRecord()))]).decision, 'allow');
 });
-test('the evidence helper counts under any user\'s .claude folder, and only there', () => {
-  const elsewhere = 'node /home/dev/.claude/skills/gate/scripts/evidence.mjs --spec "/tmp/checks/green.json"';
-  assert.equal(invoke('stop-gate.js', [...edit(), ...command('green', elsewhere, 'CHECK_COMPLETED ' + JSON.stringify(checkRecord()))]).decision, 'allow');
-  const windowsUser = 'node "C:\\Users\\Other User\\.claude\\skills\\gate\\scripts\\evidence.mjs" --spec "C:/checks/green.json"';
-  assert.equal(invoke('stop-gate.js', [...edit(), ...command('green', windowsUser, 'CHECK_COMPLETED ' + JSON.stringify(checkRecord()))]).decision, 'allow');
-  const stray = 'node C:/tools/evidence.mjs --spec "C:/checks/green.json"';
-  assert.equal(invoke('stop-gate.js', [...edit(), ...command('green', stray, 'CHECK_COMPLETED ' + JSON.stringify(checkRecord()))]).decision, 'block');
+// 2026-12-10 (plugin PR): the helper counts only as this plugin's own copy, by its absolute path; an old copy under a
+// user's .claude folder is a stray script now.
+test('the evidence helper counts only as this plugin\'s own copy, and a copy under a user\'s .claude folder does not', () => {
+  const ownBackslashes = 'node "' + SCRIPTS.replace(/\//g, '\\') + '\\evidence.mjs" --spec "C:/checks/green.json"';
+  assert.equal(invoke('stop-gate.js', [...edit(), ...command('green', ownBackslashes, 'CHECK_COMPLETED ' + JSON.stringify(checkRecord()))]).decision, 'allow');
+  for (const stray of ['node /home/dev/.claude/skills/gate/scripts/evidence.mjs --spec "/tmp/checks/green.json"',
+    'node "C:\\Users\\Other User\\.claude\\skills\\gate\\scripts\\evidence.mjs" --spec "C:/checks/green.json"',
+    'node ~/.claude/skills/gate/scripts/evidence.mjs --spec "C:/checks/green.json"',
+    'node $env:CLAUDE_PLUGIN_ROOT/skills/gate/scripts/evidence.mjs --spec "C:/checks/green.json"',
+    'node C:/tools/evidence.mjs --spec "C:/checks/green.json"']) {
+    assert.equal(invoke('stop-gate.js', [...edit(), ...command('green', stray, 'CHECK_COMPLETED ' + JSON.stringify(checkRecord()))]).decision, 'block', stray);
+  }
 });
 test('saved native failures cannot be cleared by another check or directory', () => {
   for (const change of [{ cwd: 'C:/elsewhere' }, { args: ['build'] }, { args: ['test', 'Other.Tests.csproj'] }, { status: 'failed', nativeExitCode: 4 }]) {
@@ -713,7 +721,7 @@ test('request copies in the transcript are not new tool calls, results or verdic
 // 2026-11-09: `CHECK RETIRED:` copied from the stop message never matched. The stop message shows the
 // check without its quotes, so reading it again split the quoted ssh command at its `&&` and the sed
 // script at its `;`; `N="C:/…/tuw238"` was shown as `tuw238`. The replacement was written the same way.
-const remoteFull = 'cd C:/repos/example && N="C:/Users/Asus/AppData/Local/Temp/claude/h1/s1/scratchpad/t1" && ssh pc2 "cd /d C:\\repos\\app\\web && C:\\tools\\node20\\node.exe node_modules\\vitest\\vitest.mjs run 2>&1" > "$N/full.log" 2>&1; sed \'s/\\x1b\\[[0-9;]*m//g\' "$N/full.log" | grep -aE "Test Files|Tests  | FAIL " | head -8';
+const remoteFull = 'cd C:/repos/example && N="C:/Users/example/AppData/Local/Temp/claude/h1/s1/scratchpad/t1" && ssh pc2 "cd /d C:\\repos\\app\\web && C:\\tools\\node20\\node.exe node_modules\\vitest\\vitest.mjs run 2>&1" > "$N/full.log" 2>&1; sed \'s/\\x1b\\[[0-9;]*m//g\' "$N/full.log" | grep -aE "Test Files|Tests  | FAIL " | head -8';
 const remoteRerun = 'ssh pc2 "cd /d C:\\repos\\app\\web && C:\\tools\\node20\\node.exe node_modules\\vitest\\vitest.mjs run src/a.test.ts"';
 test('a retirement copied from the stop message clears the failed check; the replacement must pass after the line', () => {
   const red = bash('full', remoteFull, ' FAIL  src/a.test.ts > slow case\n Test Files  1 failed | 104 passed (105)\n      Tests  1 failed | 1709 passed (1710)');
@@ -733,19 +741,19 @@ test('a retirement copied from the stop message clears the failed check; the rep
   assert.equal(invoke('stop-gate.js', [...edit(), ...red, line({ failed: remoteRerun, replacement: remoteRerun }), ...rerun]).decision, 'block', 'only the named failure is retired');
 });
 test('a bare assignment runs nothing, so it is never a verification', () => {
-  for (const cmd of ['T=C:/tools/vitest', 'J="C:/tools/jest"', 'N=C:/Users/Asus/AppData/Local/Temp/claude/h/s/scratchpad/tsc']) {
+  for (const cmd of ['T=C:/tools/vitest', 'J="C:/tools/jest"', 'N=C:/Users/example/AppData/Local/Temp/claude/h/s/scratchpad/tsc']) {
     assert.equal(invoke('stop-gate.js', [...edit(), ...bash('assign', cmd, '')]).decision, 'block', cmd);
   }
 });
 
 // 2026-11-08: a read-only SQL file in the session scratchpad, changed with `cd <scratchpad> && sed -i … find.sql`,
 // counted as a code edit: the relative name was judged without the folder it was in.
-const scratch = 'C:/Users/Asus/AppData/Local/Temp/claude/b9e0c17b/c3f67ad9/scratchpad/grading-q';
+const scratch = 'C:/Users/example/AppData/Local/Temp/claude/b9e0c17b/c3f67ad9/scratchpad/grading-q';
 test('files in the session scratchpad or the temp folder are never code edits, also by cd and a relative name', () => {
   const built = [...edit(), ...command('build', 'dotnet build', 'Build succeeded.')];
   for (const cmd of [
     'cd "' + scratch + '" && sed -i -e \'s/FROM Assignments a/FROM Assignment a/\' find.sql',
-    'cd /c/Users/Asus/AppData/Local/Temp/claude/b9e0c17b/c3f67ad9/scratchpad/q && echo "SELECT 1;" > find.sql',
+    'cd /c/Users/example/AppData/Local/Temp/claude/b9e0c17b/c3f67ad9/scratchpad/q && echo "SELECT 1;" > find.sql',
     'N="' + scratch + '"; cd "$N" && cp base.sql find.sql',
     'cd /tmp/q && sed -i s/a/b/ find.sql',
     'cp ' + repo + '/src/App.cs "$TEMP/App.cs"',
@@ -757,7 +765,7 @@ test('files in the session scratchpad or the temp folder are never code edits, a
     assert.equal(invoke('stop-gate.js', [...built, call('w', 'Write', { file_path: file }), result('w', 'File created.')]).decision, 'allow', file);
   }
   for (const cmd of ['cd C:/repos/example && sed -i s/a/b/ src/App.cs', 'cd "' + scratch + '" && sed -i s/a/b/ ' + repo + '/src/App.cs', 'sed -i s/a/b/ find.sql', 'cd "' + scratch + '" && cd C:/repos/example && sed -i s/a/b/ src/App.cs',
-    'cd "' + scratch + '" && sed -i s/a/b/ ../../../../../../../../repos/example/src/App.cs', 'sed -i s/a/b/ C:/Users/Asus/AppData/Local/Temp/../../../../repos/example/src/App.cs']) {
+    'cd "' + scratch + '" && sed -i s/a/b/ ../../../../../../../../repos/example/src/App.cs', 'sed -i s/a/b/ C:/Users/example/AppData/Local/Temp/../../../../repos/example/src/App.cs']) {
     assert.equal(invoke('stop-gate.js', [...built, ...bash('code', cmd)]).decision, 'block', cmd);
   }
   assert.equal(invoke('policy-guard.js', [...fullProof(), ...bash('scratch', 'cd "' + scratch + '" && sed -i s/a/b/ find.sql')]).decision, 'allow', 'the push guard agrees');
@@ -819,10 +827,10 @@ test('a check behind a display tail passes on its summary, fails on a failure li
 
 // 2026-12-07 (owner, speed part 1, task 2): "The round command runs as one background shell job that the main session
 // starts itself ... The guards credit the job's runs as they credit the main session's."
-const roundCommand = 'node C:/Users/Asus/.claude/skills/gate/scripts/sanad.mjs round --repo ' + repo + ' --notes C:/n';
-const roundOutput = (receipt = checkRecord(), own = '  | Passed: 1') => ['RUN STEP 1 (checks before the proof): $ node C:/Users/Asus/.claude/skills/gate/scripts/pre-review.mjs --before-proof',
+const roundCommand = 'node ' + script('sanad.mjs') + ' round --repo ' + repo + ' --notes C:/n';
+const roundOutput = (receipt = checkRecord(), own = '  | Passed: 1') => ['RUN STEP 1 (checks before the proof): $ node ' + script('pre-review.mjs') + ' --before-proof',
   '  | PRE-REVIEW: PASS', 'RUN STEP 1 (checks before the proof): exit 0 in 4 s',
-  'RUN STEP 2 (tests): $ node C:/Users/Asus/.claude/skills/gate/scripts/evidence.mjs --spec C:/n/evidence/auto-tests-page.json', own,
+  'RUN STEP 2 (tests): $ node ' + script('evidence.mjs') + ' --spec C:/n/evidence/auto-tests-page.json', own,
   'CHECK_COMPLETED ' + JSON.stringify(receipt), 'RUN STEP 2 (tests): exit 0 in 3 s', 'ROUND DONE'].join('\n');
 test('a round run is credited like the evidence run it holds, in the foreground and in the background', () => {
   assert.equal(invoke('stop-gate.js', [...edit(), ...command('round', roundCommand, roundOutput())]).decision, 'allow');
@@ -838,13 +846,13 @@ test('a round run earns no credit when a receipt is printed by a step, its own l
   assert.equal(invoke('stop-gate.js', [...edit(), ...command('round', roundCommand, forged)]).decision, 'block', 'an indented receipt is a step\'s own text');
   assert.equal(invoke('stop-gate.js', [...edit(), ...command('round', roundCommand, roundOutput(checkRecord(), '  | Failed! - Failed: 1, Passed: 0'))]).decision, 'block', 'the step\'s own lines failed');
   assert.equal(invoke('stop-gate.js', [...edit(), ...command('round', roundCommand, roundOutput(checkRecord({ status: 'failed', nativeExitCode: 1 })))]).decision, 'block');
-  for (const cmd of [roundCommand + ' > C:/n/round.txt', roundCommand + ' | tail -3', roundCommand + ' --repo2 x', roundCommand.replace(' round ', ' next '), roundCommand.replace('C:/Users/Asus/.claude/skills/gate/scripts', 'C:/tools')]) {
+  for (const cmd of [roundCommand + ' > C:/n/round.txt', roundCommand + ' | tail -3', roundCommand + ' --repo2 x', roundCommand.replace(' round ', ' next '), roundCommand.replace(SCRIPTS, 'C:/tools'), roundCommand.replace(SCRIPTS, '~/.claude/skills/gate/scripts'), roundCommand.replace(SCRIPTS, '${CLAUDE_PLUGIN_ROOT}/skills/gate/scripts')]) {
     assert.equal(invoke('stop-gate.js', [...edit(), ...command('round', cmd, roundOutput())]).decision, 'block', cmd);
   }
 });
 // Review (2026-12-07, Codex note 4): the tests passed after a fix, then the next round's proof failed before any receipt.
 test('a round that stopped at a failed step is a failure until a later round of it ends without a stop', () => {
-  const stopped = ['RUN STEP 1 (proof): $ node C:/Users/Asus/.claude/skills/gate/scripts/red-proof.mjs --repo r -- npx vitest run a.test.ts',
+  const stopped = ['RUN STEP 1 (proof): $ node ' + script('red-proof.mjs') + ' --repo r -- npx vitest run a.test.ts',
     '  | RED-PROOF: NOT RED — a new test passed on the old code', 'RUN STEP 1 (proof): exit 1 in 9 s',
     'ROUND STOPPED at step 1 (proof): exit 1. Fix what it names (commit the fix), then start the round again'].join('\n');
   const passed = command('round1', roundCommand, roundOutput());

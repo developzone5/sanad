@@ -41,7 +41,7 @@ async function round(n, preLock) {
 // time and answer "not written" (false): that is the honest answer, never a loss, so the count of true answers
 // is not pinned to 8 any more (both tests failed on that count under load while nothing was lost). At least one
 // writer must get through, and every answer must be a plain true or false.
-test('eight processes starting at the same instant, several rounds: no acknowledged record is lost', async () => {
+test('eight processes starting at the same instant, several rounds: no acknowledged record is lost', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async () => {
   for (let n = 0; n < 6; n++) {
     const r = await round(n);
     assert.deepEqual(r.lost, [], 'round ' + n + ' lost: ' + r.answers.join());
@@ -51,7 +51,7 @@ test('eight processes starting at the same instant, several rounds: no acknowled
   }
 });
 
-test('same start with a lock left by a dead owner: taken over once, nothing lost', async () => {
+test('same start with a lock left by a dead owner: taken over once, nothing lost', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async () => {
   for (let n = 10; n < 14; n++) {
     const r = await round(n, '2147483646 ' + Date.now());
     assert.deepEqual(r.lost, [], 'round ' + n + ' lost: ' + r.answers.join());

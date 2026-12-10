@@ -1196,7 +1196,7 @@ const gitIn = (repo) => (...a) => execFileSync('git', a, { cwd: repo, encoding: 
 
 // Another session's folder sat untracked in the repository: 1,498 files, each read line by line, 852 s for one
 // check. The change set answers FOREIGN? from git's listing alone, and the run ends with that line.
-test('2026-11-19: 1,500 untracked files end the run with the FOREIGN? line in under 5 seconds, nothing sized', async () => {
+test('2026-11-19: 1,500 untracked files end the run with the FOREIGN? line in under 5 seconds, nothing sized', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async () => {
   const page = 'export function Page() {\n  return 1;\n}\n';
   const repo = change({ 'src/Page.tsx': page }, { 'src/Page.tsx': page.replace('return 1;', 'return 2;') });
   fs.mkdirSync(path.join(repo, 'other-session', 'src'), { recursive: true });

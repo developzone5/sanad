@@ -15,6 +15,9 @@ process.env.SANAD_STOP_NOTES = '1';   // these tests read the gate's quiet notes
 // git repositories, the real red-proof.mjs, stop-gate.js and policy-guard.js in child processes; state in a
 // temp folder, never the live ~/.claude/state.
 const hooks = process.env.WORKFLOW_HOOKS_ROOT || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// This plugin's own evidence.mjs, by its absolute path: the only copy the guards trust.
+const EVIDENCE_JS = path.resolve(hooks, '..', 'skills/gate/scripts/evidence.mjs').replace(/\\/g, '/');
+const EVIDENCE = 'node ' + (/\s/.test(EVIDENCE_JS) ? '"' + EVIDENCE_JS + '"' : EVIDENCE_JS);
 const redProof = path.resolve(hooks, '..', 'skills', 'gate', 'scripts', 'red-proof.mjs').replace(/\\/g, '/');
 const slash = (p) => p.replace(/\\/g, '/');
 const root = slash(fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'stop-red-proof-'))));
@@ -271,7 +274,7 @@ test('(4) the push guard still demands its evidence receipt after a proof; with 
   // Control: the same session with an evidence.mjs receipt of this tree is allowed, so the receipt was what was missing.
   const check = await runCommand({ executable: process.execPath, args: ['--check', 'app.cjs'], cwd: repo, outputRoot: root + '/checks' });
   assert.equal(check.status, 'passed', check.reason);
-  const bound = [entry('assistant', [{ type: 'tool_use', id: 'bound', name: 'Bash', input: { command: 'node C:/Users/Asus/.claude/skills/gate/scripts/evidence.mjs --spec fixture.json' } }], at()),
+  const bound = [entry('assistant', [{ type: 'tool_use', id: 'bound', name: 'Bash', input: { command: EVIDENCE + ' --spec fixture.json' } }], at()),
     entry('user', [{ type: 'tool_result', tool_use_id: 'bound', content: 'CHECK_COMPLETED ' + JSON.stringify(check), is_error: false }], at())];
   assert.equal(push([...proved, ...bound, ...reviewed()]).permissionDecision, 'allow');
 });

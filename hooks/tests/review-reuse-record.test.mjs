@@ -14,6 +14,9 @@ process.env.SANAD_STOP_NOTES = '1';   // these tests read the gate's quiet notes
 // lastReviewerRun -1. THE PROMISE: a reused verdict is accepted only when (1) a completed independent review of the
 // ORIGINAL commits is on record (lib/review-store.cjs) and (2) the pushed commits equal those commits.
 const hooks = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// This plugin's own evidence.mjs, by its absolute path: the only copy the guards trust.
+const EVIDENCE_JS = path.resolve(hooks, '..', 'skills/gate/scripts/evidence.mjs').replace(/\\/g, '/');
+const EVIDENCE = 'node ' + (/\s/.test(EVIDENCE_JS) ? '"' + EVIDENCE_JS + '"' : EVIDENCE_JS);
 const store = createRequire(import.meta.url)(path.join(hooks, 'lib', 'review-store.cjs'));
 
 let n = 0;
@@ -71,7 +74,7 @@ const checkFor = async branch => {
   if (bound[branch]) return bound[branch];
   git(['switch', '-q', branch]);
   const check = await runCommand({executable: process.execPath, args: ['--check', 'src/App.ts'], cwd: repo, outputRoot: path.join(scratch, 'checks-' + branch)});
-  return bound[branch] = [call('bound', 'Bash', {command: 'node C:/Users/Asus/.claude/skills/gate/scripts/evidence.mjs --spec fixture.json'}), result('bound', 'CHECK_COMPLETED ' + JSON.stringify(check))];
+  return bound[branch] = [call('bound', 'Bash', {command: EVIDENCE + ' --spec fixture.json'}), result('bound', 'CHECK_COMPLETED ' + JSON.stringify(check))];
 };
 const pushDecision = async (branch, entries, opts = {}) => {
   const head = await checkFor(branch);

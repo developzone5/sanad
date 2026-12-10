@@ -322,7 +322,7 @@ test('sanad.mjs starts no process but git, at every step', async () => {
   assert.ok(lines.some((l) => l.startsWith('STEP ')) && lines.some((l) => l.startsWith('READY')));
 });
 
-test('next answers in under 1 second on a repository with 1,500 untracked files, and reads no proof for it', async (t) => {
+test('next answers in under 1 second on a repository with 1,500 untracked files, and reads no proof for it', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async (t) => {
   const fx = fixture();
   start(fx);
   upToSize(fx);

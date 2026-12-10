@@ -155,7 +155,7 @@ test('a timeout in a test is not offered a rerun when a source file of the same 
     fs.writeFileSync(path.join(logs, 'stdout.log'), [' ❯ ' + file + ' (12 tests | 1 failed) 5123ms', ' Test Files  1 failed | 111 passed (112)', '      Tests  1 failed | 1758 passed (1759)'].join('\n') + '\n');
     fs.writeFileSync(path.join(logs, 'stderr.log'), ['', '⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯', '', ` FAIL  ${file} > it > slow`, 'Error: Test timed out in 5000ms.', ' ❯ ' + file + ':4:3', '', '⎯⎯⎯[1/1]⎯', ''].join('\n'));
     return rerunSuggestion({ receipt: { status: 'failed', nativeExitCode: 1, signal: null, reason: null, stdout: path.join(logs, 'stdout.log'), stderr: path.join(logs, 'stderr.log'), source: { toplevel: fs.realpathSync.native(repo) } },
-      spec: { executable: process.execPath, args: ['node_modules/vitest/vitest.mjs', 'run'], cwd: web, outputRoot: root }, specArg: 'C:/checks/frontend-full.json', script: 'C:/u/.claude/skills/gate/scripts/evidence.mjs' });
+      spec: { executable: process.execPath, args: ['node_modules/vitest/vitest.mjs', 'run'], cwd: web, outputRoot: root }, specArg: 'C:/checks/frontend-full.json', script: 'C:/p/sanad/skills/gate/scripts/evidence.mjs' });
   };
   fs.appendFileSync(path.join(web, 'src/api/other.ts'), '// the task\n');
   fs.appendFileSync(path.join(web, 'src/api/examsx.ts'), '// the task\n');

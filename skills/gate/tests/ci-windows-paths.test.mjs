@@ -28,7 +28,7 @@ test('a folder and a link to it are the same folder; another folder is not', () 
 });
 
 test('Markdown files are checked out with LF everywhere, so the rule pages measure the same bytes on every machine', () => {
-  // An installed copy (~/.claude) has no .gitattributes: there the repository's check is the one that counted.
+  // An installed plugin copy (no .git) may have no .gitattributes: there the repository's check is the one that counted.
   const file = path.join(here, '..', '..', '..', '.gitattributes');
   if (!fs.existsSync(path.join(here, '..', '..', '..', '.git')) && !fs.existsSync(file)) return;
   assert.match(fs.readFileSync(file, 'utf8'), /^\*\.md text eol=lf$/m);

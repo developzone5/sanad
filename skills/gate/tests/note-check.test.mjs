@@ -185,7 +185,7 @@ test('--brief lists the notes of two reports once each, in order, under the fixe
   const launch = starting(r.stdout, 'LAUNCH:');
   assert.equal(launch.length, 1, 'one launch line:\n' + r.stdout);
   // The whole line: the words after the brief's path keep the agent read-only and its answer to the lines asked for.
-  assert.equal(launch[0], `LAUNCH: Agent note-checker · prompt: Check each K note, before any fix. Read and follow only the brief at ${slash(f.brief)}. ` +
+  assert.equal(launch[0], `LAUNCH: Agent sanad:note-checker · prompt: Check each K note, before any fix. Read and follow only the brief at ${slash(f.brief)}. ` +
     'Do not open any other file in that folder. Read-only: no builds, no tests, no edits. Your final message is only the BRIEF line the brief gives, then the CONFIRMED, REFUTED and UNSURE lines, one per note.');
   // Never a reviewer prompt: the stop and push hooks count one as a finished review.
   assert.doesNotMatch(launch[0].replace(/^LAUNCH: Agent \S+ · prompt: /, ''), /^\s*You are the independent reviewer\b/i);
@@ -702,7 +702,7 @@ test('--brief with an empty --repo is refused: the current folder is never taken
   assert.equal(fs.existsSync(f.brief), false, 'nothing written');
 });
 
-test('one very long line in the answer is read fast, and a verdict on a long line still counts', async () => {
+test('one very long line in the answer is read fast, and a verdict on a long line still counts', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async () => {
   const { parseVerdicts } = await lib();
   const started = Date.now();
   // 40 000 spaces took 7.7 s and 40 000 stars 2.2 s: the verdict pattern backtracks on such a line.

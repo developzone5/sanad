@@ -73,7 +73,7 @@ test('a record and an app that does not start: one line with the reason, exit 3'
   assert.equal(fx.started(), true);
 });
 
-test('no browser on this PC: the app is not started either; a running app given by --url is not started again', async () => {
+test('no browser on this PC: the app is not started either; a running app given by --url is not started again', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async () => {
   const fx = fixture();
   fx.plan();
   const r = await fx.run();
@@ -178,7 +178,7 @@ test('ready shows the browser line and its count does not change with it', async
 });
 
 // Review (2026-12-02).
-test('review: a start that hangs ends at its limit; another address than the record, or a server error, is named at once', async () => {
+test('review: a start that hangs ends at its limit; another address than the record, or a server error, is named at once', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async () => {
   const slow = fixture({ web: 'echo "SYNCED code"; sleep 8; echo "READY http://localhost:1"' });
   slow.plan();
   assert.match((await slow.run([], { ...BROWSER, SANAD_APP_START_LIMIT_MS: '2500' })).out, /^browser check: not done — the app did not start: no answer after/);

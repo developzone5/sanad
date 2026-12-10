@@ -11,6 +11,9 @@ import { fileURLToPath } from 'node:url';
 // passing evidence, a reviewer run, REVIEW: PASS, GATE: PASS and answered notes, all for the tree that goes out.
 // Real git and real hook processes; nothing is ever pushed. Every "must not change" test names the honest flow.
 const hooks = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// This plugin's own evidence.mjs, by its absolute path: the only copy the guards trust.
+const EVIDENCE_JS = path.resolve(hooks, '..', 'skills/gate/scripts/evidence.mjs').replace(/\\/g, '/');
+const EVIDENCE = 'node ' + (/\s/.test(EVIDENCE_JS) ? '"' + EVIDENCE_JS + '"' : EVIDENCE_JS);
 const msg = (role, content) => ({ type: role, message: { role, content } });
 const say = (text) => msg('assistant', [{ type: 'text', text }]);
 const call = (id, command) => msg('assistant', [{ type: 'tool_use', id, name: 'Bash', input: { command } }]);
@@ -47,7 +50,7 @@ function fixture(t) {
   const receipt = (tree, top = repo) => {
     const id = 'rc' + (++n);
     const rec = { runId: crypto.randomUUID(), cwd: top, executable: 'node', args: ['--test', 'spec' + n + '.json'], status: 'passed', nativeExitCode: 0, source: { toplevel: top, treeBefore: tree, treeAfter: tree } };
-    return [call(id, 'node C:/Users/Asus/.claude/skills/gate/scripts/evidence.mjs --spec fixture' + n + '.json'), result(id, 'CHECK_COMPLETED ' + JSON.stringify(rec))];
+    return [call(id, EVIDENCE + ' --spec fixture' + n + '.json'), result(id, 'CHECK_COMPLETED ' + JSON.stringify(rec))];
   };
   const verdicts = () => [...reviewerRun(), say('REVIEW: PASS'), say('GATE: PASS')];
   const transcript = path.join(scratch, 'transcript.jsonl');

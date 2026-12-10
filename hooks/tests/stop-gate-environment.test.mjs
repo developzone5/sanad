@@ -181,7 +181,7 @@ test('B3: a program that only STARTS with a runner name is not a verify run, wit
 test('B4: a BACKGROUND proof that failed (nothing ran) blocks once, also with reviewer reports between the stops', () => {
   const out = path.join(root, 'bg-proof.output');
   fs.writeFileSync(out, 'RED-PROOF: ENVIRONMENT x - the database on the test machine is not ready (DOCKER-DOWN); nothing ran.\n');
-  const command = 'node C:/Users/Asus/.claude/skills/gate/scripts/red-proof.mjs --breaks b.json --then-green --log p.log -- dotnet test X.csproj';
+  const command = 'node C:/sanad/skills/gate/scripts/red-proof.mjs --breaks b.json --then-green --log p.log -- dotnet test X.csproj';
   const bgCall = 'bg' + (++seq);
   const notice = (task) => ({ type: 'attachment', timestamp: at(), attachment: { type: 'queued_command', commandMode: 'task-notification',
     prompt: '<task-notification>\n<task-id>' + task + '</task-id>\n<status>failed</status>\n<summary>Background command "proof" failed (exit code 6)</summary>\n<output-file>' + out + '</output-file>\n</task-notification>' } });

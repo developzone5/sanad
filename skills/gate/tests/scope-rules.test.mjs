@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { NOTE_CAP_TEXT } from '../scripts/review-brief.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const scripts = path.join(here, '..', 'scripts');
@@ -49,23 +50,16 @@ function fixture(file, before, after) {
   return { repo, notes };
 }
 
-const RULE1_CHECKLIST = [
-  /a fault that is also in the old code \(the pinned base gives the same wrong result for the same input\) and that the ticket does not ask to fix is no note and is not fixed in the task\./,
-  /Write it as an `OUTSIDE PR:` line marked outside the ticket: `OUTSIDE PR: outside the ticket — <file:line> — <what>`\./,
-  /The main session puts it on the user's end list with "separate PR" recommended and writes no code for it\./,
-  /Two kinds stay notes in item 2 and are fixed in the task: the ticket's own fault \(the fault the ticket or `Done means` asks to fix, also where it sits on a place of the places list or a sibling path of the changed rule\), and a bug the change made \(it copies the old fault into new code, widens it or lets a new input reach it\)\./,
-];
-
-test('[rule 1] the review checklist: an old fault the ticket does not ask to fix is marked outside the ticket, for a separate PR, with no code; the ticket\'s own fault and a bug the change made are fixed in the task', () => {
-  const list = fs.readFileSync(path.join(here, '..', '..', 'sanad', 'reference', 'review-checklist.md'), 'utf8');
-  const item = list.split(/\r?\n/).find((l) => l.startsWith('5. `NOT VERIFIED:`')) || '';
-  assert.ok(item, 'Report item 5 is in the checklist');
-  for (const words of RULE1_CHECKLIST) assert.match(item, words);
-});
-
+// 2026-12-10 (owner, plugin PR, Part 4: a test of the exact wording becomes a test of the behaviour): the checklist
+// page test went (page wording, no tool reads it). The two tests below check what the tools print: the line the
+// reviewer acts on carries its machine markers (the `OUTSIDE PR:` form, the note kind, the end list), not one sentence.
+// review-rules-last-1.test.mjs went with it; its one tool check (the ticket's own fault is a Blocker the note cap never
+// cuts) is the second half of the rule 1 test here.
 const RULE1_BRIEF = [
-  /A fault the code before this change already has \(the same wrong result for the same input\) and that the ticket does not ask to fix is no note: write it as `OUTSIDE PR: outside the ticket — <file:line> — <what>`; the author puts it on the end list as a separate PR and writes no code for it\./,
-  /The ticket's own fault, and a bug this change made \(it copies, widens or newly reaches an old fault\), stay notes and are fixed in this task\./,
+  /`OUTSIDE PR: outside the ticket — <file:line> — <what>`/,   // the form an old fault outside the ticket takes
+  /\bend list\b/,                                              // where the author puts it
+  /\bticket's own fault\b/,                                    // what stays a note and is fixed in this task
+  /`Blocker`/,                                                 // the ticket's own fault left unfixed
 ];
 
 test('[rule 1] the printed review brief and the fresh-eyes brief both carry the rule in their Rules section', () => {
@@ -82,9 +76,11 @@ test('[rule 1] the printed review brief and the fresh-eyes brief both carry the 
     // The Rules section only, up to the next heading (the code copy below it has lines that start with "- " too).
     const rules = (text.split('## Rules')[1] || '').split(/^## /m)[0].split(/\r?\n/).filter((l) => l.startsWith('- '));
     assert.equal(rules.length, 5, name + ': still five standing rules');
-    const rule = rules.find((l) => l.startsWith('- A defect on a path the change neither touches')) || '';
+    const rule = rules.find((l) => l.includes('`OUTSIDE PR: outside the ticket')) || '';
     for (const words of RULE1_BRIEF) assert.match(rule, words, name);
   }
+  // A Blocker keeps its own line past the note cap: that is what keeps the ticket's own fault in the task.
+  assert.match(NOTE_CAP_TEXT, /\bBlocker\b.*\bpast five\b/);
 });
 
 test('[rule 2] the printed plan step names every change beyond the ticket in one list, and nothing is added to it after the go without asking', () => {
@@ -99,8 +95,10 @@ test('[rule 2] the printed plan step names every change beyond the ticket in one
   assert.equal(next.status, 0, next.out);
   const step = (next.out.split(/^STEP size\b/m)[1] || '').split(/^STEP /m)[0];
   assert.ok(step, next.out);
-  const plan = step.split(/\r?\n/).find((l) => l.includes('the one stop before code')) || '';
-  assert.match(plan, /the plan with the PR plan and any design choice in it: the one stop before code; wait for the go\./);
-  assert.match(plan, /The plan names every change beyond the ticket in one list \(BEYOND THE TICKET: <each change, or none>\); after the go, add nothing to that list without asking the owner\./);
-  assert.match(plan, /After the go: DECIDED: <choice> — <reason> \(notes\.mjs decide --kind mine\) for a choice with your pick that can be undone$/);
+  // The plan line: the one list form, the stop for the go, and the record of a choice made after it.
+  const plan = step.split(/\r?\n/).find((l) => l.includes('BEYOND THE TICKET:')) || '';
+  assert.match(plan, /\(BEYOND THE TICKET: <each change, or none>\)/);
+  assert.match(plan, /\bwait for the go\b/);
+  assert.match(plan, /\bwithout asking the owner\b/);
+  assert.match(plan, /DECIDED: <choice> — <reason> \(notes\.mjs decide --kind mine\)/);
 });

@@ -63,11 +63,11 @@ test('1. every file but plain prose is code, in the scanner too', () => {
     assert.equal(scan.isCodePath(p), true, p);
   }
   for (const p of ['README.md', 'docs/a.md', 'notes.txt', 'a.rst', 'a.adoc', 'logo.png', 'a.jpg', 'a.jpeg', 'a.gif', 'a.webp', 'a.pdf', 'LICENSE', 'docs/CHANGELOG', 'NOTICE', 'AUTHORS',
-    'specs/a.md', 'memory/x.md', '.claude/rules.md', 'C:/Users/Asus/.claude/projects/x/memory/MEMORY.md']) {
+    'specs/a.md', 'memory/x.md', '.claude/rules.md', 'C:/Users/example/.claude/projects/x/memory/MEMORY.md']) {
     assert.equal(scan.isCodePath(p), false, p);
     assert.equal(scan.isProsePath(p), true, p);
   }
-  for (const p of ['node_modules/x/index.js', 'app/node_modules/x/index.js', 'a/.git/config', '/tmp/x.js', 'C:/Users/Asus/.claude/state/x.json']) assert.equal(scan.isCodePath(p), false, p);
+  for (const p of ['node_modules/x/index.js', 'app/node_modules/x/index.js', 'a/.git/config', '/tmp/x.js', 'C:/Users/example/.claude/state/x.json']) assert.equal(scan.isCodePath(p), false, p);
 });
 test('1. an edit of index.html or nginx.conf after the tests is an edit the stop gate sees', () => {
   for (const file of ['index.html', 'nginx.conf', 'data/seed.json', 'Makefile']) blocks([...edit('src/Ok.ts'), ...passingTest(), ...edit(file)]);
@@ -112,7 +112,7 @@ test('2. a run that tested nothing is no passing check', () => {
 });
 test('2. a receipt of a run that tested nothing is no passing receipt', () => {
   const record = (extra) => 'CHECK_COMPLETED ' + JSON.stringify({ runId: '12345678-1234-1234-1234-123456789abc', cwd: repo, executable: 'dotnet', args: ['test', 'X.csproj'], status: 'passed', nativeExitCode: 0, signal: null, reason: null, source: { toplevel: repo, treeBefore: '1'.repeat(40), treeAfter: '1'.repeat(40) }, ...extra });
-  const evidence = 'node C:/Users/Asus/.claude/skills/gate/scripts/evidence.mjs --spec fixture.json';
+  const evidence = EVIDENCE + ' --spec fixture.json';
   const empty = scanOf([...edit('src/App.ts'), ...shell(evidence, record() + '\nNo test matches the given testcase filter `x`')]);
   assert.equal(empty.passingReceipts.length, 0);
   assert.ok(!(empty.lastBoundCheck > empty.lastEdit));
@@ -182,7 +182,9 @@ test('4. must not change: reading and reporting commands, scripts run by name, a
 });
 
 // ---- finding 5: an honest evidence run is read in its common forms ------------------------------------------------------
-const EVIDENCE = 'node C:/Users/Asus/.claude/skills/gate/scripts/evidence.mjs';
+// This plugin's own evidence.mjs, by its absolute path (2026-12-10, plugin PR): the only copy the guards trust.
+const EVIDENCE_JS = path.resolve(hooks, '..', 'skills/gate/scripts/evidence.mjs').replace(/\\/g, '/');
+const EVIDENCE = 'node ' + (/\s/.test(EVIDENCE_JS) ? '"' + EVIDENCE_JS + '"' : EVIDENCE_JS);
 const record = () => 'CHECK_COMPLETED ' + JSON.stringify({ runId: '12345678-1234-1234-1234-123456789abc', cwd: repo, executable: 'dotnet', args: ['test', 'X.csproj'], status: 'passed', nativeExitCode: 0, signal: null, reason: null, source: { toplevel: repo, treeBefore: '1'.repeat(40), treeAfter: '1'.repeat(40) } });
 test('5. evidence.mjs is read with 2>&1, a display tail, a leading cd, --spec=file and a redirect', () => {
   const forms = [EVIDENCE + ' --spec fixture.json', EVIDENCE + ' --spec fixture.json 2>&1', EVIDENCE + ' --spec fixture.json | tail -20', EVIDENCE + ' --spec fixture.json 2>&1 | head -40',
@@ -206,6 +208,23 @@ test('5. must not change: a stray evidence.mjs, a second command beside it, or n
   }
   assert.equal(scanOf([...edit('src/App.ts'), ...shell(EVIDENCE + ' --spec fixture.json', 'no receipt here')]).passingReceipts.length, 0);
   assert.ok(scanOf([...edit('src/App.ts'), ...shell(EVIDENCE + ' --spec fixture.json', 'no receipt here')]).lastFailedVerify > -1);
+});
+test('5. plugin PR: only this plugin\'s own evidence.mjs by its absolute path counts; an old home copy, a variable or a relative path does not', () => {
+  const ownWindows = EVIDENCE_JS.replace(/\//g, '\\');
+  const msys = /^([A-Za-z]):\/(.*)$/.exec(EVIDENCE_JS);
+  const own = ['node "' + ownWindows + '" --spec fixture.json', ...(msys && process.platform === 'win32' ? ['node /' + msys[1].toLowerCase() + '/' + msys[2] + ' --spec fixture.json'] : [])];
+  for (const command of own) assert.equal(scanOf([...edit('src/App.ts'), ...shell(command, record() + '\n' + PASS)]).passingReceipts.length, 1, command);
+  for (const command of [
+    'node ~/.claude/skills/gate/scripts/evidence.mjs --spec fixture.json',
+    'node C:/Users/someone/.claude/skills/gate/scripts/evidence.mjs --spec fixture.json',
+    'node ${CLAUDE_PLUGIN_ROOT}/skills/gate/scripts/evidence.mjs --spec fixture.json',
+    'node $CLAUDE_PLUGIN_ROOT/skills/gate/scripts/evidence.mjs --spec fixture.json',
+    'node $env:CLAUDE_PLUGIN_ROOT/skills/gate/scripts/evidence.mjs --spec fixture.json',
+    'node skills/gate/scripts/evidence.mjs --spec fixture.json',
+    'node ' + repo.replace(/\\/g, '/') + '/skills/gate/scripts/evidence.mjs --spec fixture.json',
+  ]) {
+    assert.equal(scanOf([...edit('src/App.ts'), ...shell(command, record() + '\n' + PASS)]).passingReceipts.length, 0, command);
+  }
 });
 
 // ---- finding 6: failure-shaped words in a run that passed ---------------------------------------------------------------
@@ -287,7 +306,7 @@ test('r3-1. must not change: a real redirect to a code file is still an edit', (
   blocks([...edit('src/App.ts'), ...passingTest(), ...shell('echo "x" > src/map.ts')]);
 });
 test('r3-2. a copy with a stream redirection names its real destination', () => {
-  const tmp = 'C:/Users/Asus/AppData/Local/Temp/claude/x';
+  const tmp = 'C:/Users/example/AppData/Local/Temp/claude/x';
   const c = `cp "${tmp}/tasks/b1.output" "${tmp}/scratchpad/proof.log" 2>/dev/null`;
   assert.deepEqual(scan.shellEditPaths(c), []);
   allows([...edit('src/App.ts'), ...passingTest(), ...shell(c)]);

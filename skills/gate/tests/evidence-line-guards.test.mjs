@@ -228,7 +228,7 @@ test('a timeout in src/api/__tests__/exams.test.ts is not offered a longer-timeo
     const logs = fs.mkdtempSync(path.join(root, 'logs-')), t = timeout(file);
     fs.writeFileSync(path.join(logs, 'stdout.log'), t.out); fs.writeFileSync(path.join(logs, 'stderr.log'), t.err);
     return rerunSuggestion({ receipt: { status: 'failed', nativeExitCode: 1, signal: null, reason: null, stdout: path.join(logs, 'stdout.log'), stderr: path.join(logs, 'stderr.log'), source: { toplevel: fs.realpathSync.native(repo) } },
-      spec: { executable: process.execPath, args: ['node_modules/vitest/vitest.mjs', 'run'], cwd: web, outputRoot: root }, specArg: 'C:/checks/frontend-full.json', script: 'C:/u/.claude/skills/gate/scripts/evidence.mjs' });
+      spec: { executable: process.execPath, args: ['node_modules/vitest/vitest.mjs', 'run'], cwd: web, outputRoot: root }, specArg: 'C:/checks/frontend-full.json', script: 'C:/p/sanad/skills/gate/scripts/evidence.mjs' });
   };
   fs.appendFileSync(path.join(web, 'src/api/other.ts'), '// the task\n');
   assert.ok(await ask('src/api/__tests__/exams.test.ts'), 'nothing it is named after changed: offered');

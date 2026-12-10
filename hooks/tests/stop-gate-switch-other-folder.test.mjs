@@ -264,12 +264,12 @@ test('an earlier edit that is still owed is named: the credited sync is not blam
   const c = setup();
   syncForReal(c, 'feat/label');
   const sync = shell('cd "' + bashPath(c.clone) + '" && git switch -q main && git pull -q && git switch -q -c feat/label', c.session);
-  // The real stop of case 3 also had this: an installer copied into a release folder, never checked.
-  const owed = shell('R=C:/repos/handoff/r7\ncp ~/.claude/scripts/workflow-install.sh $R/workflow-install.sh', c.session);
+  // The real stop of case 3 also had this: a shell script copied into a release folder, never checked.
+  const owed = shell('R=C:/repos/handoff/r7\ncp ~/tools/make-release.sh $R/make-release.sh', c.session);
   const r = stop([...owed, ...sync], c.session);
   assert.equal(r.decision, 'block');
   assert.match(r.output.reason, NO_CHECK);
-  assert.match(r.output.reason, /last edit: workflow-install\.sh/);
+  assert.match(r.output.reason, /last edit: make-release\.sh/);
   assert.doesNotMatch(r.output.reason, BLAMES_GIT);
   // An Edit before the sync is named the same way.
   const edited = stop([...edit('C:/repos/example/src/App.cs', c.session), ...sync], c.session);
@@ -350,7 +350,7 @@ test('a git change behind a quoted or escaped -C path with a space is seen', () 
   for (const seg of [
     'git -C "C:/My Projects/app" pull -q',
     "git -C 'C:/My Projects/app' reset --hard HEAD~1",
-    'git -C "/c/Users/Asus/My Projects/app" stash pop',
+    'git -C "/c/Users/example/My Projects/app" stash pop',
     'git -C /c/My\\ Projects/app pull',
     'git -C "a b" -C "c d" merge x',
   ]) assert.equal(gitChange(seg), true, seg);

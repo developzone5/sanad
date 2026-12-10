@@ -51,7 +51,7 @@ function fixture(slowMs) {
 }
 const until = async (what, ms = 30000) => { for (const end = Date.now() + ms; Date.now() < end;) { if (what()) return true; await new Promise(r => setTimeout(r, 50)); } return false; };
 
-test('two runs started together execute each slow check once: the second waits and reads the answer', async () => {
+test('two runs started together execute each slow check once: the second waits and reads the answer', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async () => {
   const f = fixture(2500);
   const code = f.start('--part', 'code'), full = f.start();
   const [a, b] = await Promise.all([code.done, full.done]);
@@ -64,7 +64,7 @@ test('two runs started together execute each slow check once: the second waits a
   assert.match(a.stdout.trimEnd().split(/\r?\n/).at(-1), /^PRE-REVIEW \(part: code\): 2 of 2 checks passed/);
 });
 
-test('must not change: a run on other code never waits for, or reads, the pass of the old code', async () => {
+test('must not change: a run on other code never waits for, or reads, the pass of the old code', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async () => {
   // Slow enough that the second run's checks start while the first run's still run.
   const f = fixture(20000);
   const first = f.start('--part', 'code');
@@ -79,7 +79,7 @@ test('must not change: a run on other code never waits for, or reads, the pass o
   assert.equal(f.order('lint'), 'SSEE', 'lint of other code starts at once');
 });
 
-test('killing the first run lets the second run the check itself', async () => {
+test('killing the first run lets the second run the check itself', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async () => {
   const f = fixture(3000);
   const first = f.start('--part', 'code');
   assert.ok(await until(() => f.runs('lint') === 1 && f.runs('types') === 1), 'the first run started its checks');

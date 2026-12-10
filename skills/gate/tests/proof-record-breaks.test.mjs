@@ -191,7 +191,7 @@ test('takeBackRun removes only the results of that run id', () => {
   assert.equal(provenTests(f.repo).size, 0);
 });
 
-test('two processes write their breaks at the same time: every result is kept', async () => {
+test('two processes write their breaks at the same time: every result is kept', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async () => {
   const f = repoWith();
   writeEntry(f.repo, KEY, { ok: false, reason: 'the proof started' });
   const done = await Promise.all(['w1', 'w2', 'w3', 'w4'].map(tag => child(['breaks', f.repo, KEY, tag, '6'])));
@@ -202,7 +202,7 @@ test('two processes write their breaks at the same time: every result is kept', 
   assert.equal(readRecord(f.repo).entries[KEY].reason, 'the proof started', 'the entry is untouched');
 });
 
-test('a lock held by a live writer: the second writer waits for it and writes after', async () => {
+test('a lock held by a live writer: the second writer waits for it and writes after', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async () => {
   const f = repoWith();
   writeEntry(f.repo, KEY, { ok: false, reason: 'first' });
   const file = recordFile(f.repo), lock = file + '.lock';
@@ -222,7 +222,7 @@ test('a lock held by a live writer: the second writer waits for it and writes af
   assert.equal(fs.existsSync(lock), false, 'the writer gave its own lock back');
 });
 
-test('a writer killed between the temp file and the rename: the record reads as before and the next writer goes on at once', () => {
+test('a writer killed between the temp file and the rename: the record reads as before and the next writer goes on at once', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const f = repoWith();
   const tree = codeFingerprint(f.repo);
   writeBreakResult(f.repo, KEY, B1, { state: 'not-caught', tree, run: 'run-1' });

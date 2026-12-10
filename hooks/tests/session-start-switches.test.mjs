@@ -25,6 +25,9 @@ function setup() {
   fs.writeFileSync(globalConfig, '');
   const env = { ...process.env, GIT_CONFIG_GLOBAL: globalConfig, GIT_CONFIG_NOSYSTEM: '1' };
   for (const k of Object.keys(env)) if (/^GIT_CONFIG(?:$|_COUNT$|_KEY_|_VALUE_|_PARAMETERS$)/.test(k)) delete env[k];
+  // Never the plugin's own variables: with both set, session-start.js runs the setup step on the real home.
+  delete env.CLAUDE_PLUGIN_ROOT;
+  delete env.CLAUDE_PLUGIN_DATA;
   const git = (...args) => execFileSync('git', args, { cwd: repo, env, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000 }).trim();
   git('init', '-q', '--initial-branch=main');
   const start = (extraEnv = {}) => {
@@ -32,7 +35,9 @@ function setup() {
     const lines = String(r.stdout || '').split(/\r?\n/);
     const switchLines = lines.filter((l) => l.startsWith(LABEL));
     const switches = switchLines.map((l) => l.replace(/ \[origin: .*\]$/, ''));
-    return { status: r.status, out: String(r.stdout || ''), lines, switches, switchLines };
+    // The switch, its value and its source; the words after ' — ' only explain it.
+    const heads = switches.map((l) => l.split(' — ')[0]);
+    return { status: r.status, out: String(r.stdout || ''), lines, switches, switchLines, heads };
   };
   return { dir, repo, git, start };
 }
@@ -47,9 +52,9 @@ test('no switch on: no switch line; two switches on: two lines', () => {
 
   git('config', 'sanad.stopRound', '2');
   git('config', 'sanad.testsOnlyLane', 'true');
-  assert.deepEqual(start().switches, [
-    LABEL + 'sanad.stopRound = 2 (this repository) — review rounds stop after round 2, not round 3',
-    LABEL + 'sanad.testsOnlyLane = true (this repository) — a change that touches only tests takes the light path',
+  assert.deepEqual(start().heads, [
+    LABEL + 'sanad.stopRound = 2 (this repository)',
+    LABEL + 'sanad.testsOnlyLane = true (this repository)',
   ]);
 });
 
@@ -65,9 +70,7 @@ test('the switch lines come right after the branch line', () => {
 test('a switch set in the global config and unset in the repository is shown as on', () => {
   const { git, start } = setup();
   git('config', '--global', 'sanad.designChoice', 'true');
-  assert.deepEqual(start().switches, [
-    LABEL + 'sanad.designChoice = true (global) — the owner chooses between the two designs before a big design is built',
-  ]);
+  assert.deepEqual(start().heads, [LABEL + 'sanad.designChoice = true (global)']);
   // The repository's own value wins, as git reads it: off here means no line here.
   git('config', 'sanad.designChoice', 'false');
   assert.deepEqual(start().switches, []);
@@ -78,12 +81,12 @@ test('round 3 is silent, round 2 is active and invalid rounds show a warning', (
   git('config', 'sanad.stopRound', '3');
   assert.deepEqual(start().switches, []);
   git('config', 'sanad.stopRound', '2');
-  assert.deepEqual(start().switches, [LABEL + 'sanad.stopRound = 2 (this repository) — review rounds stop after round 2, not round 3']);
+  assert.deepEqual(start().heads, [LABEL + 'sanad.stopRound = 2 (this repository)']);
   for (const bad of ['two', '0', '1', '-1', '2.5']) {
     git('config', 'sanad.stopRound', bad);
     const result = start();
     assert.deepEqual(result.switches, []);
-    assert.ok(result.lines.some((l) => l.startsWith(`Owner switch invalid: sanad.stopRound = ${bad} (this repository) — use a whole number of 2 or more [origin: file:`)));
+    assert.ok(result.lines.some((l) => l.startsWith(`Owner switch invalid: sanad.stopRound = ${bad} (this repository)`) && l.includes(' [origin: file:')), result.out);
   }
 });
 
@@ -125,7 +128,6 @@ test('every owner switch has its own line, in one fixed order; values that mean 
   git('config', 'sanad.testsOnlyLane', 'true');
   git('config', 'sanad.designChoice', 'yes');
   git('config', 'sanad.carryDecision', 'TRUE');
-  git('config', '--global', 'sanad.replayBlocks', 'true');
   // Keys that are no rule switch stay out.
   git('config', 'sanad.integration', 'main');
   git('config', 'sanad.remoteHost', 'pc2');
@@ -136,7 +138,6 @@ test('every owner switch has its own line, in one fixed order; values that mean 
     'sanad.testsOnlyLane = true (this repository)',
     'sanad.designChoice = yes (this repository)',
     'sanad.carryDecision = TRUE (this repository)',
-    'sanad.replayBlocks = true (global)',
   ]);
 
   git('config', '--unset', 'sanad.lane');
@@ -145,26 +146,7 @@ test('every owner switch has its own line, in one fixed order; values that mean 
   git('config', 'sanad.testsOnlyLane', 'false');
   git('config', 'sanad.designChoice', 'no');
   git('config', 'sanad.carryDecision', '');
-  git('config', '--global', 'sanad.replayBlocks', 'false');
   assert.deepEqual(start().switches, []);
-});
-
-test('the installer reads sanad.replayBlocks from the global config: a global yes shows even when the repository says no', () => {
-  const { git, start } = setup();
-  git('config', '--global', 'sanad.replayBlocks', 'true');
-  git('config', 'sanad.replayBlocks', 'false');
-  assert.deepEqual(start().switches, [LABEL + 'sanad.replayBlocks = true (global) — an install stops on a replay difference that is not approved']);
-  git('config', '--global', 'sanad.replayBlocks', 'TRUE');
-  assert.deepEqual(start().switches, []);
-});
-
-test('an included global value cannot shadow the installer setting', () => {
-  const { dir, git, start } = setup();
-  const included = path.join(dir, 'other.gitconfig');
-  fs.writeFileSync(included, '[sanad]\n\treplayBlocks = false\n');
-  git('config', '--global', 'sanad.replayBlocks', 'true');
-  git('config', '--global', 'include.path', included.replace(/\\/g, '/'));
-  assert.match(start().switchLines[0], /sanad\.replayBlocks = true \(global\).* \[origin: file:.*global\.gitconfig\]$/);
 });
 
 test('a value with a newline or a very long text is one short line and forges no other line', () => {
@@ -193,7 +175,8 @@ test('a switch names its actual source and the winning value', () => {
   git('config', 'include.path', included.replace(/\\/g, '/'));
   assert.match(start().switchLines[0], /sanad\.stopRound = 2 \(this repository\).* \[origin: file:.*owner\.gitconfig\]$/);
   const command = start({ GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'sanad.stopRound', GIT_CONFIG_VALUE_0: '4' });
-  assert.deepEqual(command.switchLines, [LABEL + 'sanad.stopRound = 4 (command line) — review rounds stop after round 4, not round 3 [origin: command line:]']);
+  assert.deepEqual(command.heads, [LABEL + 'sanad.stopRound = 4 (command line)']);
+  assert.match(command.switchLines[0], / \[origin: command line:\]$/);
 });
 
 test('inactive values do not look like live switches', () => {
@@ -201,7 +184,6 @@ test('inactive values do not look like live switches', () => {
   git('config', 'sanad.lane', 'workflow\nother');
   git('config', 'sanad.ticketRequired', 'off');
   git('config', 'sanad.carryDecision', 'true\nfalse');
-  git('config', 'sanad.replayBlocks', 'true');
   assert.deepEqual(start().switches, []);
 });
 

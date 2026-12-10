@@ -12,7 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const script = fileURLToPath(new URL('../scripts/evidence.mjs', import.meta.url));
-const hooks = process.env.WORKFLOW_HOOKS_ROOT || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'hooks');
+const hooks = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'hooks');
 const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'receipt-pipe-')));
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
 process.env.SANAD_CHECK_LOCK_DIR = path.join(root, 'locks');
@@ -37,8 +37,8 @@ fs.writeFileSync(runner, [
 git('add', 'app.js', '.gitignore'); git('commit', '-qm', 'fixture');
 const spec = path.join(root, 'spec.json');
 fs.writeFileSync(spec, JSON.stringify({ executable: process.execPath, args: ['node_modules/vitest/vitest.mjs', 'run', 'src/app.test.js'], cwd: repo, outputRoot: path.join(root, 'out') }));
-// The command as the builder types it: the installed path shape the gate looks for.
-const typed = `node ~/.claude/skills/gate/scripts/evidence.mjs --spec ${slash(spec)} 2>&1 | tail -4 | cut -c1-300`;
+// The command as the builder types it: the plugin's own evidence.mjs by its absolute path, the one the gate credits.
+const typed = `node ${slash(script)} --spec ${slash(spec)} 2>&1 | tail -4 | cut -c1-300`;
 const line = `"${slash(process.execPath)}" "${slash(script)}" --spec "${slash(spec)}"`;
 const bash = (cmd, env = {}) => spawnSync('bash', ['-c', cmd], { encoding: 'utf8', windowsHide: true, env: { ...process.env, ...env } });
 
@@ -85,13 +85,15 @@ test('[C7] a run that tested nothing, cut to its whole receipt line by | tail -1
   try {
     const r = bash(`${line} 2>&1 | tail -1`);
     assert.match(r.stdout.trim(), /^CHECK_COMPLETED \{"runId":"[a-f0-9-]{36}".*\}$/, 'the whole receipt line stays');
-    assert.equal(scanOf(`node ~/.claude/skills/gate/scripts/evidence.mjs --spec ${slash(spec)} 2>&1 | tail -1`, r.stdout).passingReceipts.length, 0);
+    assert.equal(scanOf(`node ${slash(script)} --spec ${slash(spec)} 2>&1 | tail -1`, r.stdout).passingReceipts.length, 0);
   } finally { fs.writeFileSync(runner, good); }
 });
 
 test('[C7] a run cut by | head says at once, first, how it is counted and the command to run alone', () => {
   const h = bash(`${line} 2>&1 | head -1`);
-  assert.equal(h.stdout.trim(), `PIPED: counted only if the last line, CHECK_COMPLETED {"runId":…, stays in view (| tail keeps it, | head drops it). Or run it alone: node ${slash(script)} --spec ${slash(spec)}`);
+  // The one line that survives | head -1 is the PIPED line, and it ends with the command to run alone.
+  const shown = h.stdout.trim();
+  assert.ok(shown.startsWith('PIPED: ') && shown.endsWith(`: node ${slash(script)} --spec ${slash(spec)}`), shown);
 });
 
 test('[C7] no PIPED line when the output is not a pipe, or a step runner reads the receipt itself', () => {

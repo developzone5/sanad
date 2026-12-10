@@ -269,7 +269,8 @@ test('stages mark themselves, a stage that goes on is named, and the report adds
     assert.equal(autoStage(run('git add skills/gate/scripts/pre-review.mjs skills/gate/scripts/evidence.mjs x.md && grep -n a skills/gate/scripts/pre-review.mjs'), at(6)), '', 'a script that is only named is not run');
     assert.equal(autoStage(run('cd C:/r && "C:/Program Files/nodejs/node.exe" "C:/u/.claude/skills/gate/scripts/red-proof.mjs" --repo C:/r'), at(6)), '', 'the same stage, by the full path of node');
     assert.equal(autoStage(code, at(8), { isCode }), 'code', 'a fix after the proof is the code stage again');
-    assert.equal(autoStage(run('node ~/.claude/skills/gate/scripts/pre-review.mjs --was small'), at(10)), 'checks before review');
+    // 2026-12-10 (plugin PR): the command as a rule page now gives it, from the plugin root.
+    assert.equal(autoStage(run('node ${CLAUDE_PLUGIN_ROOT}/skills/gate/scripts/pre-review.mjs --was small'), at(10)), 'checks before review');
     assert.equal(autoStage(run('node C:/u/.claude/skills/gate/scripts/evidence.mjs --spec full.json'), at(11)), 'tests');
     assert.equal(idle(call('Bash', {}), at(12), { busy: true }), false, 'a stop while the suite runs is not waiting');
     assert.equal(autoStage(call('Agent', { prompt: 'You are the independent reviewer — FRESH EYES' }), at(21)), 'review');
@@ -500,7 +501,7 @@ test('request ends the active timer of the session, and the end mark does not co
 });
 
 // 2026-11-20: a task in another work tree than the session's folder ran 45 minutes with no timer of its own.
-test('request starts the new timer itself: named after --repo, the active one, and report reads it', () => {
+test('request starts the new timer itself: named after --repo, the active one, and report reads it', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const state = tmp(), notes = tmp(), repo = tmp();
   try {
     execFileSync('git', ['init', '-q'], { cwd: repo, windowsHide: true });

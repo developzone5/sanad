@@ -105,7 +105,7 @@ for (const parallel of ['1', '3']) {
   });
 }
 
-test('one run past the time limit: that break is saved as timeout, never caught; the finished breaks are kept; NOT PROVED, exit 5', () => {
+test('one run past the time limit: that break is saved as timeout, never caught; the finished breaks are kept; NOT PROVED, exit 5', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const f = fixture({ two: 'hang' });
   // A limit no honest run reaches on a busy machine (30 s); the run that hangs is stopped sooner, as stuck, once two
   // others have finished (never under a fifth of the limit). Either way it is a run that did not finish: a timeout.

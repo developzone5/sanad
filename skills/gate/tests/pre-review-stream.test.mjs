@@ -29,7 +29,7 @@ const fake = ({ ms = {}, out = {}, code = {}, seen = [] } = {}) => (c) => new Pr
 });
 const TINY = 'SIZE: tiny (diff) — docs, tests, texts or styles only';
 
-test('three checks of 0.1 s, 1 s and 3 s print their lines at those times, and the summary comes last', async () => {
+test('three checks of 0.1 s, 1 s and 3 s print their lines at those times, and the summary comes last', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async () => {
   const { repo } = fixture();
   // Times are counted from the moment the checks start (reading the change set comes before it).
   let start = 0;
@@ -51,7 +51,7 @@ test('three checks of 0.1 s, 1 s and 3 s print their lines at those times, and t
   assert.deepEqual(lines.filter(l => /^ {2}✓ /.test(l)).map(l => l.replace(/ \(.*$/, '').trim()), ['✓ test asserts', '✓ commits', '✓ size', '✓ one job']);
 });
 
-test('an instant failure is printed at once, with its lines, while a slow check still runs', async () => {
+test('an instant failure is printed at once, with its lines, while a slow check still runs', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async () => {
   const { repo } = fixture();
   // Count from the first check start: reading the change set (git calls) comes before it and is slow on a busy
   // machine. That wait was the cause of a flaky failure; the code prints at once.

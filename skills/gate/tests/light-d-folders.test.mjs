@@ -172,7 +172,11 @@ test('the printed siblings --record line runs as printed', () => {
 test('the test machine lines start in the task repository, so its own settings are read', () => {
   const remote = commandLines().map((c) => c.text).filter((t) => /remote-preflight\.sh/.test(t));
   assert.ok(remote.length >= 2);
-  for (const t of remote) assert.match(t, /^cd '\/r\/my repo' && bash ~\/\.claude\/scripts\/remote\/remote-preflight\.sh --(?:connect|db)$/);
+  // 2026-12-10 (plugin PR): the script is the plugin's own, by its absolute path (one shell word), never the home folder's.
+  const own = path.resolve(here, '..', '..', '..', 'scripts', 'remote', 'remote-preflight.sh').replace(/\\/g, '/');
+  const word = /^[A-Za-z0-9_\/.:=,@%+~-]+$/.test(own) ? own : `'${own.replace(/'/g, `'\\''`)}'`;
+  for (const t of remote) assert.ok(t === `cd '/r/my repo' && bash ${word} --connect` || t === `cd '/r/my repo' && bash ${word} --db`, t);
+  assert.ok(fs.existsSync(own), 'the printed script is there');
 });
 
 test('a side folder that is a link out of the repository is refused', { skip: process.platform !== 'win32' && !fs.symlinkSync }, async () => {

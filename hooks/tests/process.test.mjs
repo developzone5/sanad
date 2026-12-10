@@ -10,6 +10,9 @@ import { runCommand } from '../../skills/gate/scripts/evidence.mjs';
 process.env.SANAD_STOP_NOTES = '1';   // these tests read the gate's quiet notes too
 
 const hooks = process.env.WORKFLOW_HOOKS_ROOT || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// This plugin's own evidence.mjs, by its absolute path: the only copy the guards trust.
+const EVIDENCE_JS = path.resolve(hooks, '..', 'skills/gate/scripts/evidence.mjs').replace(/\\/g, '/');
+const EVIDENCE = 'node ' + (/\s/.test(EVIDENCE_JS) ? '"' + EVIDENCE_JS + '"' : EVIDENCE_JS);
 const msg = (role, content, rest = {}) => ({ type: role, message: { role, content }, ...rest });
 const call = (id, command) => msg('assistant', [{ type: 'tool_use', id, name: 'PowerShell', input: { command } }]);
 const result = (id, run) => msg('user', [{ type: 'tool_result', tool_use_id: id, content: run.stdout + run.stderr, is_error: run.exitCode !== 0 }], { toolUseResult: run });
@@ -110,7 +113,7 @@ test('real hook processes bind checked content and preserve native HTTP failures
     const testRun = { exitCode: bound.nativeExitCode, stdout: fs.readFileSync(bound.stdout, 'utf8'), stderr: fs.readFileSync(bound.stderr, 'utf8') };
     assert.equal(bound.status, 'passed', bound.reason);
     assert.equal(testRun.exitCode, 0, testRun.stderr);
-    const tested = [call('test', 'node C:/Users/Asus/.claude/skills/gate/scripts/evidence.mjs --spec fixture.json'), result('test', { ...testRun, stdout: 'CHECK_COMPLETED ' + JSON.stringify(bound) })];
+    const tested = [call('test', EVIDENCE + ' --spec fixture.json'), result('test', { ...testRun, stdout: 'CHECK_COMPLETED ' + JSON.stringify(bound) })];
     const claimed = [...reviewerRun(), verdict('REVIEW: PASS'), verdict('GATE: PASS')];
     const transcript = path.join(scratch, 'transcript.jsonl');
     let lastReason = '';
@@ -154,7 +157,7 @@ test('real hook processes bind checked content and preserve native HTTP failures
     const complete = [...tested, ...failed.entries, ...passed.entries, ...claimed];
     assert.equal(decision(complete), 'allow', lastReason);
     const staleCheck = { ...bound, source: { ...bound.source, treeAfter: '0'.repeat(40) } };
-    assert.equal(decision([call('stale','node C:/Users/Asus/.claude/skills/gate/scripts/evidence.mjs --spec fixture.json'), result('stale',{exitCode:0,stdout:'CHECK_COMPLETED '+JSON.stringify(staleCheck),stderr:''}), ...passed.entries, ...claimed]), 'deny');
+    assert.equal(decision([call('stale',EVIDENCE + ' --spec fixture.json'), result('stale',{exitCode:0,stdout:'CHECK_COMPLETED '+JSON.stringify(staleCheck),stderr:''}), ...passed.entries, ...claimed]), 'deny');
     git(['remote','add','origin',path.join(scratch,'not-contacted.git')]);
     git(['update-ref','refs/remotes/origin/fix/probe','HEAD']);
     git(['config','branch.fix/probe.remote','origin']);
