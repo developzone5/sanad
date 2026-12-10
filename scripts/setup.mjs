@@ -12,12 +12,14 @@
 //   3. The root pointer (<plugin data>/root), read by the git pre-push shim of push-lock.cjs.
 //   4. Windows: the two Docker tasks (scripts/docker/register-tasks.ps1), again when the plugin folder changed.
 // Steps 2 to 4 point outside files at this folder, so they run only for the installed plugin (a folder under
-// <claude home>/plugins/cache). A folder loaded with --plugin-dir changes settings only, and says so.
-// Nothing is written into a project repository.
+// <claude home>/plugins/cache). A folder loaded with --plugin-dir changes settings only when run by hand, and says so;
+// at a session start (--auto) it changes nothing. Nothing is written into a project repository.
 //
 //   node setup.mjs            place what is missing or changed; prints one line per change
 //   node setup.mjs --check    change nothing; exit 1 and name each change that is due, exit 0 when nothing is due
 //   node setup.mjs --quiet    print only changes and errors
+//   node setup.mjs --auto     what session-start.js runs: as above for the installed plugin; for a --plugin-dir folder it
+//                             changes nothing and only names what is due (exit 0)
 // Test seams: SANAD_SETUP_HOME (the user's home), CLAUDE_CONFIG_DIR (the Claude home), CLAUDE_PLUGIN_DATA,
 // SANAD_SETUP_INSTALLED=1|0 (treat this folder as the installed plugin or not), SANAD_SETUP_NO_TASKS=1.
 import fs from 'node:fs';
@@ -251,6 +253,12 @@ export function run(args = [], env = process.env, log = console.log) {
   const p = pl.places;
   for (const e of pl.errors) log(`SETUP ERROR: ${e}`);
   const due = [...pl.writes.map((w) => w.why), ...pl.removes.map((r) => r.why), ...(pl.tasks ? ['Windows: the Docker tasks point at this plugin folder'] : [])];
+  // 2026-12-10 (plugin PR): the session start runs setup by itself (--auto). For a folder loaded with --plugin-dir (a
+  // branch being tried) it writes nothing: a try never changes the user's settings. It only names what is due.
+  if (args.includes('--auto') && !p.installed) {
+    for (const d of due) log(`DUE: ${d} (a --plugin-dir folder changes nothing by itself; run node ${slashRoot()}/scripts/setup.mjs to apply)`);
+    return 0;
+  }
   if (check) {
     for (const d of due) log(`DUE: ${d}`);
     if (!due.length && !pl.errors.length) log('SETUP: nothing to change');

@@ -187,6 +187,21 @@ test('session start runs setup by itself when Claude Code started it from this p
   assert.match(sessionStart(h, { CLAUDE_PLUGIN_ROOT: ROOT }), /^Sanad SETUP: Codex: \.codex\/agents\/sanad-boss\.toml$/m);
 });
 
+test('session start of a folder loaded with --plugin-dir changes nothing, not even settings, and names what is due', () => {
+  const h = home({ codex: true });
+  const mine = { modelSettings: { 'claude-fable-5-2': { effortLevel: 'high' } } };
+  fs.writeFileSync(path.join(h, '.claude', 'settings.json'), JSON.stringify(mine));
+  const out = sessionStart(h, { CLAUDE_PLUGIN_ROOT: ROOT, SANAD_SETUP_INSTALLED: '0' });
+  assert.match(out, /^Sanad DUE: settings: .*modelSettings\.claude-fable-5-2\.effortLevel.*a --plugin-dir folder changes nothing by itself/m);
+  assert.doesNotMatch(out, /Sanad SETUP: /);
+  assert.deepEqual(settingsOf(h), mine, 'the user\'s own value stays');
+  assert.equal(backups(h).length, 0);
+  assert.equal(fs.existsSync(path.join(h, '.codex', 'agents')), false);
+  // Run by hand, the same folder applies the settings (and only them).
+  assert.equal(setup(h, [], false).code, 0);
+  assert.equal(settingsOf(h).modelSettings['claude-fable-5-2'].effortLevel, pluginSettings.modelSettings['claude-fable-5-2'].effortLevel);
+});
+
 test('session start run by hand (no plugin variables, or another plugin folder) never runs setup', () => {
   const h = home({ codex: true });
   const env = envFor(h, true);
