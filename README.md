@@ -83,7 +83,7 @@ A plugin does not load a `CLAUDE.md` and does not carry the model effort or perm
 
 The agents keep their model and effort in their own files, inside the plugin. Nothing is added to your project repositories.
 
-**Try a branch of Sanad** without installing it: `claude --plugin-dir <the branch folder>` loads that folder for one session, over the installed copy.
+**Try a branch of Sanad** without installing it: `claude --plugin-dir <the branch folder>` loads that folder for one session, over the installed copy. Its session start changes nothing on your machine; it only names the setup changes that branch would make.
 
 **Requirements:** the selected Claude Code or Codex host, Node.js 20 or newer (tested locally on 25), Git. The C# formatting guard needs [CSharpier](https://csharpier.com) only if you commit `.cs` files.
 

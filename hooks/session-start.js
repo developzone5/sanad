@@ -115,7 +115,7 @@ function setupLines() {
   if (!root || !process.env.CLAUDE_PLUGIN_DATA || path.resolve(root) !== path.resolve(__dirname, '..')) return [];
   if (!fs.existsSync(script)) return [];
   try {
-    const out = execFileSync(process.execPath, [script, '--quiet'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000, windowsHide: true });
+    const out = execFileSync(process.execPath, [script, '--auto', '--quiet'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000, windowsHide: true });
     return out.split(/\r?\n/).filter(Boolean).map((l) => 'Sanad ' + l);
   } catch (e) {
     const said = String((e.stdout || '') + (e.stderr || '')).split(/\r?\n/).filter(Boolean);
