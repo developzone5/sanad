@@ -92,6 +92,16 @@ try { input = JSON.parse(readStdin().trim() || '{}'); } catch (e) { allow(); }
 // Gate only the main-agent Stop event.
 if (input.hook_event_name && input.hook_event_name !== 'Stop') allow();
 
+// A session a bot started stays quiet (2026-12-10, owner, sanad-last-6 item 2). The gate's messages reached Orca bot chats
+// and Slack review sessions, and SG-WAIT could keep such a session from replying. In a session an Orca bot started (a bot
+// chat, a Slack reply, a PR review worker a bot started; lib/bot-session.cjs names the launch fact and why a normal
+// session cannot fake it) this hook refuses no stop and prints nothing: no output, no timer, no record. Which wins: this
+// rule comes before every rule of this file (SG-UNVERIFIED, SG-FAILED, SG-PENDING, SG-CLAIM, SG-NOTES, SG-GO-ON, SG-WAIT
+// and every note), also inside a Sanad task. Every other session keeps all of them, Sanad task or not. The push guard
+// (policy-guard.js) is another hook and still holds everywhere, and a PR review worker still follows full-pr-review.md.
+// Any doubt: no bot session, and the gate runs in full.
+try { if (require('./lib/bot-session.cjs').botSessionBounded(input.cwd || process.cwd()).bot) process.exit(0); } catch (e) { /* the gate runs in full */ }
+
 const transcriptPath = input.transcript_path || '';
 if (!transcriptPath || !fs.existsSync(transcriptPath)) allow();
 
@@ -284,6 +294,7 @@ try {
 // openJobs), with one line that names the job and the command that waits for it in the foreground. Not refused: a session
 // with no Sanad task (an Orca bot chat, a Slack reply), and a final text whose last line asks the user a question (the
 // stop waits for the answer). A helper agent is no such job: no command waits for it, so its old exit stands (below).
+// A session a bot started never reaches this rule (the bot rule near the top, 2026-12-10), even inside a Sanad task.
 // Which wins: this rule comes before every exit below. It wins over exit 3 (a background check of the work still runs:
 // allow and wait) and over SG-PENDING inside a Sanad task; outside one they stand as before. The notes lock adds its list
 // to this block (out()); a final text of lines sent alone gets this block, not SG-GO-ON. The same 5-in-a-row count as
