@@ -951,6 +951,17 @@ test('task 2: ready reads a background round run from its finish notice, and cou
   assert.equal(seenRecord(stepSaid, { toolFile: 'pre-review.mjs', kind: 'pre-review', tree, record, installedDir: installed }), false);
   // Another tool's record (the proof) never comes through the round's credit.
   assert.equal(seenRecord(runs, { toolFile: 'red-proof.mjs', kind: 'pre-review', tree, record, installedDir: installed }), false);
+  // 2026-12-10 (plugin PR, Codex re-check note 6): the Git Bash /c/ form counts as the transcript reader counts it, only
+  // for the Bash tool; PowerShell reads /c/Users/... as C:\c\Users\..., another file.
+  const drive = /^([A-Za-z]):\/(.*)$/.exec(at);
+  if (drive && process.platform === 'win32') {
+    const gitBash = `node "/${drive[1].toLowerCase()}/${drive[2]}/sanad.mjs" round --repo C:/r --notes C:/n`;
+    assert.equal(isRoundRun(gitBash, { installedDir: installed }), true, 'a bare command: Git Bash');
+    const asTool = (tool) => runs.map((r) => ({ ...r, command: gitBash, tool }));
+    assert.equal(seenRecord(asTool('Bash'), { toolFile: 'pre-review.mjs', kind: 'pre-review', tree, record, installedDir: installed }), true, 'Bash');
+    assert.equal(seenRecord(asTool('PowerShell'), { toolFile: 'pre-review.mjs', kind: 'pre-review', tree, record, installedDir: installed }), false, 'PowerShell');
+    assert.equal(runs.find((r) => r.id === 'r1').tool, 'Bash', 'a session run knows its tool');
+  }
 
   // Review (2026-12-07, Codex note 3): a notice that names another job's output file adds nothing to this launch.
   const launchNamed = (log2, notice) => fs.writeFileSync(log2, [

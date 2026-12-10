@@ -657,6 +657,10 @@ const stripEngine = t => t.replace(/^Engine: [^\n]*\n\n/m, '');
 // 2026-12-10 (plugin PR): the plan names the plugin agents (sanad:<name>) and the braintrust pages by the plugin's real
 // path. Read back in the old form, the plan must be byte for byte what it was: nothing else changed.
 const BRAINTRUST = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'braintrust').replace(/\\/g, '/');
+// The child Claude reviewer loads this plugin folder (review 2026-12-10, Codex note 14).
+const PLUGIN_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..').replace(/\\/g, '/');
+// As the launch line writes it inside double quotes (review-brief.mjs shq: \ " $ ` escaped; re-check note 17).
+const CLAUDE_CHILD = `claude -p --plugin-dir "${PLUGIN_DIR.replace(/[\\"$`]/g, '\\$&')}" --agent sanad:independent-reviewer --permission-mode plan `.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const asBefore = t => t.replace(/\bsanad:(?=[a-z])/g, '').split(BRAINTRUST + '/').join('~/.claude/skills/braintrust/');
 
 // MUST NOT CHANGE (fails only on the engine line on the old code): the Claude plan is byte for byte today's.
@@ -702,7 +706,7 @@ test('a Codex task: small gets the Codex fresh eyes and the Claude fresh eyes; m
   }
   const medium = buildLaunch({ ...engArgs, size: 'medium', engine: 'codex' });
   assert.deepEqual(seats(medium), ['Fresh eyes (Codex) — Bash, run_in_background', 'Fresh eyes (Claude) — Bash, run_in_background (claude -p)']);
-  assert.match(medium, /claude -p --agent sanad:independent-reviewer --permission-mode plan "You are the independent reviewer — FRESH EYES whole-PR review\. Read and follow only the brief at C:\/n\/brief-fresh\.md/);
+  assert.match(medium, new RegExp(CLAUDE_CHILD + /"You are the independent reviewer — FRESH EYES whole-PR review\. Read and follow only the brief at C:\/n\/brief-fresh\.md/.source));
   assert.match(medium, /^Engine: Codex — [^\n]*; Claude is the one other engine\.$/m);
   assert.doesNotMatch(medium, /Agent (?:sanad:)?(?:routine-reviewer|braintrust)|risk files pass|whole-diff pass|Test designer/);
   assert.match(medium, /Fill the coverage checklist lines that apply/);
@@ -721,7 +725,7 @@ test('a Codex task: a big plan is Codex designer, fresh eyes, risk files and who
   assert.doesNotMatch(launch, /codex-designer\.md/);
   // Finding 4: the other engine is a shell line a Codex host can run (claude -p), never the Claude-only Agent tool.
   assert.equal((launch.match(/Agent /g) || []).length, 0, 'no Claude Agent tool call in a Codex host');
-  assert.equal((launch.match(/claude -p --agent sanad:independent-reviewer --permission-mode plan /g) || []).length, 1, 'one Claude launch, the other engine');
+  assert.equal((launch.match(new RegExp(CLAUDE_CHILD, 'g')) || []).length, 1, 'one Claude launch, the other engine, with this plugin folder');
   assert.match(launch, /> "C:\/n\/claude-fresh\.md" 2> "C:\/n\/claude-fresh\.log"/);
   assert.doesNotMatch(launch, /Agent (?:sanad:)?(?:routine-reviewer|braintrust)/);
   // The risk files and the trace list reach the Codex prompt.

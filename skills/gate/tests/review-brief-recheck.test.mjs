@@ -209,7 +209,9 @@ test('[T2.4] a Codex task\'s large fix gets the Claude fresh eyes once, on the f
   assert.equal(r.status, 0, r.stdout + r.stderr);
   const launch = f.read('launch.md');
   assert.equal((launch.match(/## Large fix, fresh eyes of the other engine \(Claude\)/g) || []).length, 1);
-  assert.match(launch, /claude -p --agent sanad:independent-reviewer --permission-mode plan "You are the independent reviewer — re-check, FRESH EYES of the other engine on this large fix/);
+  // The child Claude reviewer loads this plugin folder (review 2026-12-10, Codex note 14).
+  const plugin = path.resolve(scripts, '..', '..', '..').replace(/\\/g, '/').replace(/[\\"$`]/g, '\\$&');   // as shq writes it
+  assert.ok(launch.includes(`claude -p --plugin-dir "${plugin}" --agent sanad:independent-reviewer --permission-mode plan "You are the independent reviewer — re-check, FRESH EYES of the other engine on this large fix`), launch);
   assert.match(launch, /claude-bigfix-2\.md/);
 });
 

@@ -690,7 +690,8 @@ function isReporter(seg) {
   return false;
 }
 // afterReader: the segment before this one is a read-only reporter (see isReporter).
-function segmentEditPaths(seg, base, wide, afterCheck, afterReader) {
+// msys: the segment ran in Git Bash, so a /c/ script path is the plugin's own (re-check 2, note 10).
+function segmentEditPaths(seg, base, wide, afterCheck, afterReader, msys = false) {
   const out = [];
   let m;
   // A command sent over ssh runs on another machine: its git checkout or file writes change nothing
@@ -704,7 +705,7 @@ function segmentEditPaths(seg, base, wide, afterCheck, afterReader) {
   }
   if (afterCheck && isDisplaySegment(seg)) return [];   // callers pass afterCheck for a build/test run or an evidence run
   // The output of a build or test run sent to a file is the run's report, not code it wrote.
-  const checkRun = segmentIsVerify(seg) || isEvidenceCommand(seg);
+  const checkRun = segmentIsVerify(seg) || isEvidenceCommand(seg, msys);
   // 2026-11-18 (round 3): the targets come from redirectTargets, which blanks quoted text first (`=>`, `->` and `>` in
   // a script, a query or a commit message are no redirection). A read-only reporter (git diff/log/show/status,
   // gh pr view/diff, ls) saved to a .txt/.log/.diff/.patch file writes a report, not code; so does `| tee <that>` after one.
@@ -1325,29 +1326,41 @@ function proofResult(st, rec, blk, entry, outcome) {
 // slashes, or Git Bash's /c/... form). Before, any path under a .claude folder was trusted, because the installer put the
 // scripts there. A variable in the path (`$CLAUDE_PLUGIN_ROOT/...`) is not trusted: the guard cannot see its value.
 const PLUGIN_ROOT = path.resolve(__dirname, '..', '..');
-function samePath(a, b) {
+// msys: the command runs in Git Bash, where /c/... names C:/... (review 2026-12-10, Codex note 2: PowerShell reads
+// /c/Users/... as C:\c\Users\..., another file, so that form counts only in Git Bash).
+function samePath(a, b, msys = false) {
+  const win = !!proc && proc.platform === 'win32';   // the vm the tests load this file in has no `process`
+  // A backslash separates folders only on Windows; elsewhere it is part of a file name (re-check 2, note 5). b is the
+  // plugin's own path: a drive letter there means Windows even where `process` is missing.
+  const backslashIsSep = proc ? win : /^[A-Za-z]:[\\/]/.test(String(b || ''));
   const norm = (p) => {
-    let s = String(p || '').replace(/\\/g, '/');
-    const msys = /^\/([a-zA-Z])\/(.*)$/.exec(s);
-    const win = !!proc && proc.platform === 'win32';   // the vm the tests load this file in has no `process`
-    if (msys && win) s = msys[1] + ':/' + msys[2];
+    let s = backslashIsSep ? String(p || '').replace(/\\/g, '/') : String(p || '');
+    const drive = /^\/([a-zA-Z])\/(.*)$/.exec(s);
+    if (drive && msys && win) s = drive[1] + ':/' + drive[2];
     s = collapseDots(s).replace(/\/+$/, '');
     return win ? s.toLowerCase() : s;
   };
   return norm(a) === norm(b);
 }
-function isOwnScript(word, rel, root = PLUGIN_ROOT) {
+// The word must name the script itself: no `~`, no `$` and no relative path. Review 2026-12-10 (Codex, note 11): a `%`
+// that is part of the real folder's name may be written: Bash and PowerShell read `%` as plain text. A `$` is refused
+// even when the folder's name holds one: outside single quotes both shells put a variable's value there, so another
+// file would run (re-check notes 3, 8 and 9: crediting it only inside single quotes split the scanner from trusted.mjs).
+// msys: the command ran in Git Bash (samePath).
+function isOwnScript(word, rel, msys = false, root = PLUGIN_ROOT) {
   const w = String(word || '');
-  if (!w || w.includes('$') || w.includes('%') || w.startsWith('~')) return false;
-  if (!path.isAbsolute(w) && !/^\/[a-zA-Z]\//.test(w)) return false;
-  return samePath(w, path.join(root, rel));
+  if (!w || w.startsWith('~') || w.includes('$')) return false;
+  if (!path.isAbsolute(w) && !(msys && /^\/[a-zA-Z]\//.test(w))) return false;
+  return samePath(w, path.join(root, rel), msys);
 }
 // 2026-11-18 (finding 5): a stream redirection (`2>&1`, `> check.log`) is no part of the command, and the spec
 // may be given as `--spec=<file>`. Only this plugin's own evidence.mjs counts; any other evidence.mjs is a stray script.
-function isEvidenceCommand(segment) {
+// msys: the command ran in Git Bash (samePath). It is false unless the caller knows the shell (review 2026-12-10, Codex
+// re-check note 7): then a /c/... evidence run is no run, and its redirect into a code file stays a code edit.
+function isEvidenceCommand(segment, msys = false) {
   const words = stripRedirects(tokenize(segment));
   if (!(/^node(?:\.exe)?$/i.test((words[0] || '').split(/[\\/]/).pop()) &&
-    isOwnScript(words[1], path.join('skills', 'gate', 'scripts', 'evidence.mjs')))) return false;
+    isOwnScript(words[1], path.join('skills', 'gate', 'scripts', 'evidence.mjs'), msys))) return false;
   return (words.length === 4 && words[2] === '--spec') || (words.length === 3 && /^--spec=\S/.test(words[2]));
 }
 // The one evidence run of a command, in its common honest forms: a leading `cd <dir> &&`, a display tail
@@ -1369,8 +1382,8 @@ function leadingSegment(seg) {
   const s = String(seg);
   return LEADING_CD.test(s) || isLeadingName(s);
 }
-function evidenceRun(segs) {
-  const at = segs.findIndex(isEvidenceCommand);
+function evidenceRun(segs, msys = false) {
+  const at = segs.findIndex((s) => isEvidenceCommand(s, msys));
   if (at === -1 || segs.slice(at + 1).some((s) => !isDisplaySegment(s))) return null;
   if (segs.slice(0, at).some((s) => !leadingSegment(s))) return null;
   // Review (2026-11-29, Codex): with a variable set first, the tool's own path may hold no `$`: a variable may name the
@@ -1476,17 +1489,17 @@ function roundReceipts(text) {
 // 2026-12-07 (owner, speed part 1, task 2): a plain run of the installed `sanad.mjs round` (the round's routine commands in
 // one shell job, run-steps.mjs). The same leading shapes as an evidence run; nothing after it (no tail that cuts its lines,
 // no file it writes to) and no option but --repo and --notes: any other shape earns no credit.
-function isRoundCommand(segment) {
+function isRoundCommand(segment, msys = false) {
   const words = tokenize(segment);
   if (words.some((w) => /^(?:&>|\d*>>?|<)/.test(w) && !/^\d*>&(?:\d+|-)$/.test(w))) return false;
   const core = stripRedirects(words);
   return /^node(?:\.exe)?$/i.test((core[0] || '').split(/[\\/]/).pop()) &&
-    isOwnScript(core[1], path.join('skills', 'gate', 'scripts', 'sanad.mjs')) && core[2] === 'round' &&
+    isOwnScript(core[1], path.join('skills', 'gate', 'scripts', 'sanad.mjs'), msys) && core[2] === 'round' &&
     core.length % 2 === 1 && core.slice(3).every((w, i) => (i % 2 === 0 ? /^--(?:repo|notes)$/.test(w) : !w.startsWith('-')));
 }
-function roundRun(segs) {
+function roundRun(segs, msys = false) {
   const at = segs.length - 1;
-  if (at < 0 || !isRoundCommand(segs[at])) return false;
+  if (at < 0 || !isRoundCommand(segs[at], msys)) return false;
   if (segs.slice(0, at).some((s) => !leadingSegment(s))) return false;
   // As an evidence run: with a variable set first, the tool's own path may hold no `$`.
   if (segs.slice(0, at).some((s) => isLeadingName(s)) && (tokenize(segs[at])[1] || '').includes('$')) return false;
@@ -2462,9 +2475,10 @@ function fillToolRecord(rec, blk, entry, seq, editsOnly = false) {
   if (!editsOnly) {
     rec.verifyKey = String(blk.input.cwd || blk.input.workdir || entry.cwd || '') + '\n' + identitySegments(segs).map(verificationIdentity).join(' ; ');
     rec.command = commandIdentity(blk.input.command);
-    const evidenceCall = evidenceRun(segs);
+    const inGitBash = blk.name === 'Bash';   // only Git Bash reads /c/... as C:/... (samePath)
+    const evidenceCall = evidenceRun(segs, inGitBash);
     if (evidenceCall) { rec.evidence = true; rec.verifySeq = seq + 0.001; if (evidenceCall.decorated) { rec.evidenceDecorated = true; rec.evidenceSpec = evidenceCall.spec; rec.evidenceDir = evidenceCall.dir || String(blk.input.cwd || blk.input.workdir || entry.cwd || ''); } }
-    else if (roundRun(segs)) { rec.evidence = true; rec.round = true; rec.verifySeq = seq + 0.001; }
+    else if (roundRun(segs, inGitBash)) { rec.evidence = true; rec.round = true; rec.verifySeq = seq + 0.001; }
   }
   const expanded = expandVariables(segs);
   // A red-proof bundle (`git stash push; <test>; git stash pop`) restores
@@ -2494,7 +2508,7 @@ function fillToolRecord(rec, blk, entry, seq, editsOnly = false) {
       // 2026-11-17 (audit H1): only a bare run can be read as proof; a redirect, a substitution or a one-sided filter hides the new/changed commits.
       rec.rangeDiffReadable = rangeDiffCommandReadable(String(segs[i]));
     }
-    const paths = [...segmentEditPaths(expanded[i], cdDir, i + 1 < expanded.length && readsStdin(expanded[i + 1]), i > 0 && (segmentIsVerify(segs[i - 1]) || isEvidenceCommand(segs[i - 1])), i > 0 && isReporter(segs[i - 1])), ...(i === heredocAt ? ['<generated>'] : [])].filter((p) => !(stashBundle && p === '<git>' && /\bstash\b/i.test(segs[i])));
+    const paths = [...segmentEditPaths(expanded[i], cdDir, i + 1 < expanded.length && readsStdin(expanded[i + 1]), i > 0 && (segmentIsVerify(segs[i - 1]) || isEvidenceCommand(segs[i - 1], blk.name === 'Bash')), i > 0 && isReporter(segs[i - 1]), blk.name === 'Bash'), ...(i === heredocAt ? ['<generated>'] : [])].filter((p) => !(stashBundle && p === '<git>' && /\bstash\b/i.test(segs[i])));
     // 2026-12-09 (owner, sanad-last-4 item 3): an interpreter fed a heredoc that writes is kept with its folder, so a fixed
     // line can ask git (scriptChangedCode) whether it changed a code file; by itself it is still no author edit.
     // Review by Codex (2026-12-09, note 4): with the file names the script holds (at most 200), so a code file that

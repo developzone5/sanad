@@ -152,7 +152,7 @@ test('start brings the app up in one step; a second start and a stop end only wh
   } finally { t.done(); }
 });
 
-test('a port another process holds is never taken: PORT-BUSY, and nothing is stopped or started', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async () => {
+test('a port another process holds is never taken: PORT-BUSY, and nothing is stopped or started', async () => {
   const there = setup();
   try {
     fs.writeFileSync(path.join(there.bin, 'netstat'), `  TCP    [::1]:${WEB}             [::]:0                 LISTENING       4216\n  TCP    0.0.0.0:1${WEB}        0.0.0.0:0              LISTENING       9\n`);
@@ -173,7 +173,7 @@ test('a port another process holds is never taken: PORT-BUSY, and nothing is sto
   } finally { server.close(); here.done(); }
 });
 
-test('a web server that does not come up is WEB-DOWN with its last lines, and leaves nothing behind', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
+test('a web server that does not come up is WEB-DOWN with its last lines, and leaves nothing behind', () => {
   const t = setup();
   try {
     fs.writeFileSync(path.join(t.bin, 'web-fails'), '');
@@ -185,7 +185,7 @@ test('a web server that does not come up is WEB-DOWN with its last lines, and le
   } finally { t.done(); }
 });
 
-test('missing settings, no test machine and a failed sync each stop with their own word', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
+test('missing settings, no test machine and a failed sync each stop with their own word', () => {
   const none = setup({ config: { 'sanad.remoteWebUp': null } });
   try {
     const r = none.run('start');
@@ -257,7 +257,7 @@ test('a persistent HTTP error prints the last code and logs, and stops the link 
   } finally { t.done(); }
 });
 
-test('a check target must be a path on localhost', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
+test('a check target must be a path on localhost', () => {
   const t = setup({ config: { 'sanad.remoteWebCheckPath': 'https://other.example/ready' } });
   try {
     const r = t.run('start');
@@ -267,7 +267,7 @@ test('a check target must be a path on localhost', { skip: process.env.GITHUB_AC
   } finally { t.done(); }
 });
 
-test('a failed preflight keeps its exit code and Docker logs', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
+test('a failed preflight keeps its exit code and Docker logs', () => {
   const t = setup();
   try {
     fs.writeFileSync(path.join(t.bin, 'preflight.sh'), `echo 'NOTE: running sanad.remoteAppHeal once'
@@ -283,7 +283,7 @@ exit 8
   } finally { t.done(); }
 });
 
-test('the shared file guard refuses a foreign folder before sync', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
+test('the shared file guard refuses a foreign folder before sync', () => {
   const t = setup({ sync: 'echo "sync must not run"; exit 5' });
   try {
     seedHead(t.repo);

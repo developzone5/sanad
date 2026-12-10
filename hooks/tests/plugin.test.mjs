@@ -100,8 +100,10 @@ test('the hook prints each part as additionalContext of its own event, nothing f
   const sub = runContext(1, { hook_event_name: 'SubagentStart', agent_type: 'sanad:routing-boss' });
   assert.equal(sub.hookSpecificOutput.hookEventName, 'SubagentStart');
   assert.equal(sub.hookSpecificOutput.additionalContext, all[0]);
-  // Explore and Plan start without CLAUDE.md in Claude Code; they get nothing here either.
-  for (const agent of ['Explore', 'Plan']) assert.equal(runContext(1, { hook_event_name: 'SubagentStart', agent_type: agent }), null);
+  // Explore, Plan and web-fetch start without CLAUDE.md in Claude Code (docs: sub-agents); they get nothing here either.
+  for (const agent of ['Explore', 'Plan', 'web-fetch']) assert.equal(runContext(1, { hook_event_name: 'SubagentStart', agent_type: agent }), null, agent);
+  // Every other helper gets it, as it got ~/.claude/CLAUDE.md before.
+  for (const agent of ['general-purpose', 'claude-code-guide']) assert.equal(runContext(1, { hook_event_name: 'SubagentStart', agent_type: agent }).hookSpecificOutput.additionalContext, all[0], agent);
 });
 
 test('session start writes the plugin root to CLAUDE_ENV_FILE once, as a plain assignment; a helper agent does not', () => {
@@ -114,6 +116,31 @@ test('session start writes the plugin root to CLAUDE_ENV_FILE once, as a plain a
   const sub = path.join(tmp, 'env-sub.sh');
   runContext(1, { hook_event_name: 'SubagentStart', agent_type: 'general-purpose' }, { CLAUDE_ENV_FILE: sub });
   assert.equal(fs.existsSync(sub), false);
+});
+
+// Review 2026-12-10 (Codex, note 10): Bash reads the file before each command; a folder with a space must come back whole.
+test('a plugin folder with a space or a quote comes back whole when Bash reads CLAUDE_ENV_FILE', () => {
+  // Git's own bash, found from git itself (Git may live outside its default folder).
+  let bash = 'bash';
+  if (process.platform === 'win32') {
+    const exec = spawnSync('git', ['--exec-path'], { encoding: 'utf8', windowsHide: true }).stdout.trim();
+    const found = path.resolve(exec, '..', '..', '..', 'usr', 'bin', 'bash.exe');
+    if (fs.existsSync(found)) bash = found;
+  }
+  for (const name of ["with space", "it's here"]) {
+    const copy = path.join(tmp, name);
+    fs.mkdirSync(path.join(copy, 'hooks'), { recursive: true });
+    fs.copyFileSync(CONTEXT, path.join(copy, 'hooks', 'sanad-context.js'));
+    fs.copyFileSync(path.join(ROOT, 'CLAUDE.md'), path.join(copy, 'CLAUDE.md'));
+    const envFile = path.join(tmp, `env-${name.replace(/\W/g, '')}.sh`);
+    const r = spawnSync(process.execPath, [path.join(copy, 'hooks', 'sanad-context.js'), '1'], { input: JSON.stringify({ hook_event_name: 'SessionStart' }), encoding: 'utf8', env: { ...process.env, CLAUDE_ENV_FILE: envFile } });
+    assert.equal(r.status, 0, r.stderr);
+    const read = spawnSync(bash, ['-c', `source "$1" && printf '%s' "$CLAUDE_PLUGIN_ROOT"`, 'x', envFile.replace(/\\/g, '/')], { encoding: 'utf8' });
+    assert.equal(read.status, 0, read.stderr);
+    assert.equal(read.stdout, copy.replace(/\\/g, '/'), name);
+  }
+  const { envValue } = require(CONTEXT);
+  assert.equal(envValue('C:/Users/me/.claude/plugins/cache/sanad/sanad/1.0.0'), 'C:/Users/me/.claude/plugins/cache/sanad/sanad/1.0.0', 'a plain folder stays a plain assignment');
 });
 
 test('an unreadable rulebook is said, never a crash and never silence', () => {
