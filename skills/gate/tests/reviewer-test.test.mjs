@@ -120,7 +120,7 @@ test('the true note goes first or second by the case name, and prepare and score
   const r = scoreNotes(answer, 'BRIEF 1a2b3c4d g1\nREFUTED K1 — web/src/components/Topbar.tsx:199 lower-cases it first\nCONFIRMED K2 — web/src/pages/SettingsPage.tsx:458 x', name);
   assert.deepEqual([r.caught.length, r.falseNotes.length], [1, 0], 'K2 is the true note for this name');
   const set = caseNames().map((n) => JSON.parse(fs.readFileSync(path.join(CASES, n, 'answer.json'), 'utf8'))).filter((a) => a.notes);
-  assert.ok(set.length >= 12, `${set.length} cases have a note pair`);
+  assert.ok(set.length >= 8, `${set.length} cases have a note pair`);
 });
 
 test('a hygiene line, a place in the also: tail, or a note without the fault\'s words is no catch; one note catches one fault', () => {
@@ -135,9 +135,10 @@ test('a hygiene line, a place in the also: tail, or a note without the fault\'s 
   assert.deepEqual(one.caught, ['F1'], 'F2 needs one of its words');
   const both = scoreReview(a, blk('Blocker | src/A.cs:11 | a teacher posts archive | archived — add the role check', 'Bug | src/A.cs:11 | a session with no roles | undefined → crash — guard it'));
   assert.deepEqual(both.caught.sort(), ['F1', 'F2']);
-  // the real case: the round-one false note names Topbar.tsx:199, near three faults, and catches none of them
-  const r1 = JSON.parse(fs.readFileSync(path.join(CASES, 'bench4-round1', 'answer.json'), 'utf8'));
+  // a case's false note names EnrollPage.tsx:16, in the file of a fault and near it, and catches none
+  const r1 = JSON.parse(fs.readFileSync(path.join(CASES, 'planted-double-submit-enroll', 'answer.json'), 'utf8'));
   const wrong = r1.notes.find((x) => !x.true);
+  assert.match(wrong.text, /^web\/src\/pages\/EnrollPage\.tsx:16 /);
   const s = scoreReview(r1, blk(`${wrong.kind} | ${wrong.text.replace(/ — /g, ' | ')}`));
   assert.deepEqual([s.caught, s.falseNotes.length], [[], 1]);
 });
@@ -175,9 +176,12 @@ test('a launch.md section is cut at the next heading', () => {
   }
 });
 
-test('the case set: at least 14 cases, every family, two clean cases, every case well formed and its patches apply', () => {
+// 2026-12-11 (owner): the four private bench4 cases are gone. crash, shared-value and language have no case until the
+// next PR adds one; NO_CASE_YET then shrinks.
+const NO_CASE_YET = ['crash', 'shared-value', 'language'];
+test('the case set: at least 10 cases, every family but NO_CASE_YET, two clean cases, every case well formed and its patches apply', () => {
   const names = caseNames();
-  assert.ok(names.length >= 14, `${names.length} cases`);
+  assert.ok(names.length >= 10, `${names.length} cases`);
   const families = new Set();
   let clean = 0;
   for (const n of names) {
@@ -187,7 +191,7 @@ test('the case set: at least 14 cases, every family, two clean cases, every case
     for (const f of a.faults) families.add(f.family);
   }
   assert.ok(clean >= 2, 'two cases with no bug');
-  for (const f of FAMILIES.filter((x) => x !== 'clean' && x !== 'other')) assert.ok(families.has(f), `a case for ${f}`);
+  for (const f of FAMILIES.filter((x) => x !== 'clean' && x !== 'other' && !NO_CASE_YET.includes(x))) assert.ok(families.has(f), `a case for ${f}`);
 });
 
 test('prepare builds the throwaway repository and one launch per seat job from the live tools; the answer never enters it', () => {
