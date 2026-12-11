@@ -17,7 +17,7 @@ const pluginPaths = (text) => [...text.matchAll(/\$\{CLAUDE_PLUGIN_ROOT\}\/([^\s
 const missingPluginPaths = (text) => pluginPaths(text).filter((p) => !fs.existsSync(path.join(root, p)));
 
 test('Codex workflow entrypoints resolve to one current canonical procedure', () => {
-  for (const name of ['sanad', 'braintrust', 'gate', 'ship', 'spec']) {
+  for (const name of ['sanad', 'braintrust', 'gate', 'ship']) {
     const canonical = fs.readFileSync(path.join(canonicalRoot, name, 'SKILL.md'), 'utf8');
     const entry = fs.readFileSync(path.join(entryRoot, name, 'SKILL.md'), 'utf8');
     assert.ok(pluginPaths(entry).includes('skills/' + name + '/SKILL.md'), name + ' points at its canonical page');

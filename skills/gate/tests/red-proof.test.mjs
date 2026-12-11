@@ -289,7 +289,7 @@ test('--parallel: every run in its own copy; the folder is untouched and no work
   assert.equal(worktrees.length, 1, 'every temporary copy is removed: ' + worktrees.join(' | '));
 });
 
-// 2026-11-11 (TUW-242): an older test still expected the old behavior; the proof said so only after its
+// 2026-11-11 (LRK-842): an older test still expected the old behavior; the proof said so only after its
 // four red runs, 7 minutes in. Green now runs first and alone; the red runs start only when it passes.
 test('--parallel: green runs first, then the red runs; a passing proof reads as before', () => {
   const { repo, breaks } = breakFixture();
@@ -569,7 +569,7 @@ test('a run that waits for typed input gets none (no open input pipe), so it can
   assert.match(result.stdout, /RED-PROOF: PROVED ✓/);
 });
 
-// 2026-11-09: opt-in MySQL tests need EDUQUEST_TEST_MYSQL, a connection string with a password.
+// 2026-11-09: opt-in MySQL tests need LARKSPUR_TEST_MYSQL, a connection string with a password.
 // --test-env (a file on the machine that runs the tests) gives every run its variables, and their
 // values never reach the output or the log.
 function envFixture() {

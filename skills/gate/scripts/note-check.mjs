@@ -229,7 +229,7 @@ function pathNeedles(repo) {
   return [...new Set([fwd, back, back.replace(/\\/g, '\\\\')])].map((x) => Buffer.from(x, 'utf8').toString('latin1').toLowerCase());
 }
 // A path mention counts only when the next character is not a letter, digit, "-", "_" or "." (a quote, a slash,
-// a backslash, a space or the end). So ".../EduQuest" does not match ".../EduQuest-other". Bytes above 127 count as letters.
+// a backslash, a space or the end). So ".../Larkspur" does not match ".../Larkspur-other". Bytes above 127 count as letters.
 const PATH_CONTINUES = { test: (c) => /[a-z0-9_.-]/.test(c) || c.charCodeAt(0) > 127 };
 function mentionIn(text, needles, atEnd) {
   for (const x of needles) {

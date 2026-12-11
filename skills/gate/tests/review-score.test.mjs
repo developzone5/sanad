@@ -174,8 +174,8 @@ test('the transcript is the newest .jsonl of the project folder; this session\'s
 test('the project folder is the absolute path with every character that is not a letter or a digit written as "-"', async () => {
   const { slugOf } = await lib();
   const [given, name] = process.platform === 'win32'
-    ? [String.raw`C:\Users\Asus\orca\workspaces\EduQuest\leatherback`, 'C--Users-Asus-orca-workspaces-EduQuest-leatherback']
-    : ['/home/dev/orca/workspaces/EduQuest/leather_back.v2', '-home-dev-orca-workspaces-EduQuest-leather-back-v2'];
+    ? [String.raw`C:\Users\Asus\orca\workspaces\Larkspur\kestrel`, 'C--Users-Asus-orca-workspaces-Larkspur-kestrel']
+    : ['/home/dev/orca/workspaces/Larkspur/kes_trel.v2', '-home-dev-orca-workspaces-Larkspur-kes-trel-v2'];
   assert.equal(slugOf(given), name);
   // A dot, a space and an underscore in the folder's own name: found where the host would keep it.
   const dir = project('My repo_v2.1');

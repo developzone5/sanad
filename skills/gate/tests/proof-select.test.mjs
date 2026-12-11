@@ -16,9 +16,9 @@ import { declaredTests, testSpans, namedBy } from '../scripts/proof-record.mjs';
 
 const scripts = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts');
 
-const CS_FILE = 'EduQuest/EduQuest.Tests/Users/RoleSyncTests.cs';
+const CS_FILE = 'Larkspur/Larkspur.Tests/Users/RoleSyncTests.cs';
 const CS = `
-namespace EduQuest.Tests.Users;
+namespace Larkspur.Tests.Users;
 
 public class RoleSyncTests
 {
@@ -63,8 +63,8 @@ public partial class SplitTests
 `;
 const cs = declaredTests(CS, CS_FILE);
 
-const PAGE_FILE = 'eduquest-frontend/src/pages/users/RoleForm.test.tsx';
-const LIST_FILE = 'eduquest-frontend/src/pages/users/UserList.test.tsx';
+const PAGE_FILE = 'larkspur-frontend/src/pages/users/RoleForm.test.tsx';
+const LIST_FILE = 'larkspur-frontend/src/pages/users/UserList.test.tsx';
 const HARD_TITLE = 'shows "saved" | (twice) for دور المعلم';
 const PAGE = `
 import { describe, it, expect } from 'vitest';
@@ -84,8 +84,8 @@ const js = [...declaredTests(PAGE, PAGE_FILE), ...declaredTests(LIST, LIST_FILE)
 
 const NODE20 = 'C:/Users/Asus/tools/node-v20.20.2-win-x64/node.exe';
 const VITEST = [NODE20, 'node_modules/vitest/vitest.mjs', 'run'];
-const DOTNET = ['dotnet', 'test', 'EduQuest/EduQuest.Tests/EduQuest.Tests.csproj', '--artifacts-path', 'bin/hosttest'];
-const WEB = { cwd: 'eduquest-frontend' };
+const DOTNET = ['dotnet', 'test', 'Larkspur/Larkspur.Tests/Larkspur.Tests.csproj', '--artifacts-path', 'bin/hosttest'];
+const WEB = { cwd: 'larkspur-frontend' };
 
 // The dotnet filter, read the way the runner reads it: terms Name~text (holds), Name=text, Name!=text, joined
 // with | and &, with brackets. & binds tighter than |.
@@ -115,7 +115,7 @@ const filterOf = (command) => {
   const joined = command.find(a => /^--filter[=:]/.test(a));
   return joined === undefined ? undefined : joined.slice(9);
 };
-const NS = 'EduQuest.Tests.Users.';
+const NS = 'Larkspur.Tests.Users.';
 const sameFull = (r, command, why) => {
   assert.equal(r.narrowed, false, 'not narrowed');
   assert.equal(r.command, command, 'the same array comes back');
@@ -135,7 +135,7 @@ test('dotnet test with no filter: --filter is added with the class and method of
 
 test('dotnet test with a filter: the old filter is kept as (old)&(new)', () => {
   for (const shape of [['--filter', 'Category=Fast|Category=Slow'], ['--filter=Category=Fast|Category=Slow'], ['--filter:Category=Fast|Category=Slow']]) {
-    const command = ['dotnet', 'test', 'EduQuest/EduQuest.Tests/EduQuest.Tests.csproj', ...shape, '--no-build'];
+    const command = ['dotnet', 'test', 'Larkspur/Larkspur.Tests/Larkspur.Tests.csproj', ...shape, '--no-build'];
     const r = selectCommand(command, ['Nested_rule_holds'], cs);
     assert.equal(r.narrowed, true, shape[0]);
     assert.equal(filterOf(r.command), '(Category=Fast|Category=Slow)&(FullyQualifiedName~Inner.Nested_rule_holds)');
@@ -329,12 +329,12 @@ test('the runner itself as the command, and jest: a file is given to jest as an 
 test('the folder the command runs in: the top, a subfolder, an absolute copy folder; a file outside it is not narrowed', () => {
   const top = selectCommand(VITEST, ['lists every user'], js);
   assert.equal(top.command[3], LIST_FILE);
-  const copy = selectCommand(VITEST, ['lists every user'], js, { cwd: 'C:\\Temp\\red-proof-copies\\ab12\\0\\eduquest-frontend' });
+  const copy = selectCommand(VITEST, ['lists every user'], js, { cwd: 'C:\\Temp\\red-proof-copies\\ab12\\0\\larkspur-frontend' });
   assert.equal(copy.command[3], 'src/pages/users/UserList.test.tsx');
   // An absolute top folder: nothing of it heads the file, so the whole path is kept (the runner matches a tail).
   const copyTop = selectCommand(VITEST, ['lists every user'], js, { cwd: '/tmp/red-proof-copies/ab12/0' });
   assert.equal(copyTop.command[3], LIST_FILE);
-  sameFull(selectCommand(VITEST, ['lists every user'], js, { cwd: 'EduQuest' }), VITEST, /not under the folder/);
+  sameFull(selectCommand(VITEST, ['lists every user'], js, { cwd: 'Larkspur' }), VITEST, /not under the folder/);
 });
 
 // ---- the full command, unchanged ----
@@ -349,16 +349,16 @@ test('a mustFail part that names no declared test: the full command', () => {
 test('a title with placeholders: the full command (a template title, and a table test seen through testSpans)', () => {
   sameFull(selectCommand(VITEST, ['roles'], js, WEB), VITEST, /placeholders/);
   const table = "it.each([[1], [2]])('adds %s to the list', (n) => {});\nit('adds nothing to the list when empty', () => {});";
-  const spans = testSpans(table, 'eduquest-frontend/src/list.test.ts');
+  const spans = testSpans(table, 'larkspur-frontend/src/list.test.ts');
   sameFull(selectCommand(VITEST, ['to the list'], spans, WEB), VITEST, /placeholders/);
   // declaredTests leaves the table test out, so the same part narrows to the plain test alone.
-  assert.equal(selectCommand(VITEST, ['to the list'], declaredTests(table, 'eduquest-frontend/src/list.test.ts'), WEB).narrowed, true);
+  assert.equal(selectCommand(VITEST, ['to the list'], declaredTests(table, 'larkspur-frontend/src/list.test.ts'), WEB).narrowed, true);
 });
 
 test('printed row numbers, object values and escaped percent signs also use the full command', () => {
   for (const hole of ['%$', '%p', '$الدور', '%%']) {
     const table = `it.each([[1]])('lists ${hole} for the user', () => {});`;
-    const items = testSpans(table, 'eduquest-frontend/src/list.test.ts');
+    const items = testSpans(table, 'larkspur-frontend/src/list.test.ts');
     sameFull(selectCommand(VITEST, ['for the user'], items, WEB), VITEST, /placeholders/);
   }
 });
@@ -377,7 +377,7 @@ test(`${MAX_TERMS + 1} terms: the full command; ${MAX_TERMS} are still narrowed`
   const many = (n) => Array.from({ length: n }, (_, i) => ({ file: 'Tests/BigTests.cs', line: i + 1, titles: [`Rule_${i}_holds`], klass: 'BigTests' }));
   assert.equal(selectCommand(DOTNET, ['_holds'], many(40)).narrowed, true);
   sameFull(selectCommand(DOTNET, ['_holds'], many(41)), DOTNET, /41 test names, more than 40/);
-  const titles = (n) => Array.from({ length: n }, (_, i) => ({ file: 'eduquest-frontend/src/big.test.ts', line: i + 1, titles: [`rule ${i} holds`] }));
+  const titles = (n) => Array.from({ length: n }, (_, i) => ({ file: 'larkspur-frontend/src/big.test.ts', line: i + 1, titles: [`rule ${i} holds`] }));
   assert.equal(selectCommand(VITEST, [' holds'], titles(40), WEB).narrowed, true);
   sameFull(selectCommand(VITEST, [' holds'], titles(41), WEB), VITEST, /41 titles, more than 40/);
 });
@@ -456,7 +456,7 @@ test('run settings can have a filter of their own, so the dotnet command stays f
 
 test('a skipped test is never a named test, and an option with its value is not taken for a file', () => {
   const text = "it.skip('saves the draft later', () => {});\nit('saves the draft', () => {});";
-  const spans = testSpans(text, 'eduquest-frontend/src/draft.test.ts');
+  const spans = testSpans(text, 'larkspur-frontend/src/draft.test.ts');
   const r = selectCommand([...VITEST, '--config', 'vitest.ci.config.ts', '--passWithNoTests'], ['saves the draft'], spans, WEB);
   assert.deepEqual(r.command, [...VITEST, 'src/draft.test.ts', '--config', 'vitest.ci.config.ts', '--passWithNoTests', '-t', '(?:saves the draft)']);
   sameFull(selectCommand(VITEST, ['draft later'], spans, WEB), VITEST, /names no declared test/);
@@ -466,18 +466,18 @@ test('a skipped test is never a named test, and an option with its value is not 
 const dotnetDll = process.env.SANAD_P3_DOTNET_DLL;
 const vitestEntry = process.env.SANAD_P3_VITEST_ENTRY;
 
-test('real dotnet test runs both selected validator tests with the existing filter', { skip: dotnetDll ? false : 'set SANAD_P3_DOTNET_DLL to a built EduQuest.Tests.dll' }, t => {
+test('real dotnet test runs both selected validator tests with the existing filter', { skip: dotnetDll ? false : 'set SANAD_P3_DOTNET_DLL to a built Larkspur.Tests.dll' }, t => {
   const names = ['AcademicYearValidatorTests', 'AssignmentValidatorTests'];
   const method = 'Create_ValidData_ShouldPass';
   const items = names.flatMap(klass => declaredTests(`class ${klass} { [Fact] public void ${method}() {} }`, `${klass}.cs`));
-  const command = ['dotnet', 'test', dotnetDll, '--nologo', '--logger', 'console;verbosity=normal', '--filter', 'EduQuest.Tests.Validators'];
+  const command = ['dotnet', 'test', dotnetDll, '--nologo', '--logger', 'console;verbosity=normal', '--filter', 'Larkspur.Tests.Validators'];
   const selected = selectCommand(command, [method], items);
   assert.equal(selected.narrowed, true, selected.why);
   const [exe, ...args] = selected.command;
   const run = spawnSync(exe, args, { encoding: 'utf8', windowsHide: true, timeout: 60000 });
   const output = (run.stdout || '') + (run.stderr || '');
   assert.equal(run.status, 0, output || String(run.error));
-  for (const klass of names) assert.ok(output.includes(`Passed EduQuest.Tests.Validators.${klass}.${method}`), output);
+  for (const klass of names) assert.ok(output.includes(`Passed Larkspur.Tests.Validators.${klass}.${method}`), output);
   const total = output.match(/^Total tests: 2\s*$/m);
   assert.ok(total, output);
   t.diagnostic('dotnet test: ' + total[0].trim());

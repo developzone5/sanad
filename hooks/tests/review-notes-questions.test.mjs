@@ -50,7 +50,7 @@ const launch = (id, n, input) => [
 ];
 const reviewerLaunch = (id, n) => launch(id, n, { prompt: 'You are the independent reviewer (read-only). Review the diff.' });
 const reviewerRun = (id, report, n) => [...reviewerLaunch(id, n), handBack(id, report, n + 1), notice(id, n + 1, report)];
-const expertLaunch = (id, n, type = 'braintrust-expert', prompt = 'Seat: Test designer. Plan the tests for TUW-250.') => launch(id, n, { subagent_type: type, prompt });
+const expertLaunch = (id, n, type = 'braintrust-expert', prompt = 'Seat: Test designer. Plan the tests for LRK-850.') => launch(id, n, { subagent_type: type, prompt });
 const expertRun = (id, report, n, type) => [...expertLaunch(id, n, type), handBack(id, report, n + 1), notice(id, n + 1, report)];
 
 // The AskUserQuestion dialog: the call, and its result as this host writes it (the text, and
@@ -172,7 +172,7 @@ test('an AskUserQuestion answer closes `NOTE n: user — "<answer>"`; the questi
   const two = [['Which engine?', ['Claude', 'Codex']], [Q, OPTIONS]];
   for (const structured of [true, false]) {
     const r = scanOf([...reviewerRun('rv1', ONE_GAP_REPORT, 1), ask('ask2', two, 3),
-      answered('ask2', [['Which engine?', 'Claude'], [Q, 'Keep it, we fix it in TUW-250']], 4, { structured }), say('NOTE 1: user — "we fix it in TUW-250"', 5)]);
+      answered('ask2', [['Which engine?', 'Claude'], [Q, 'Keep it, we fix it in LRK-850']], 4, { structured }), say('NOTE 1: user — "we fix it in LRK-850"', 5)]);
     assert.equal(r.reviewNotes[0].outcome, 'user', 'free text, structured ' + structured);
   }
   // The question's own text is the assistant's, in both shapes, and also when it quotes the closing words.

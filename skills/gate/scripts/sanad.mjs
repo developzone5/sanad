@@ -86,7 +86,7 @@ export const CI_SIZES = ['small', 'text', 'tiny'];
 // repo's CI really runs that side's suite. Where it does not, a Small task runs that side's suite once and the text says
 // so." The repo's CI files are read, simply: a workflow that runs on a push or a pull request, with a step whose `run:`
 // holds a test command, in the side's folder (`working-directory:` of the step or the job, or `cd <folder>` before it),
-// or at the top naming a path in the folder (`dotnet test EduQuest/EduQuest.sln`). What it cannot tell is not left to CI.
+// or at the top naming a path in the folder (`dotnet test Larkspur/Larkspur.sln`). What it cannot tell is not left to CI.
 const TEST_RUN = /\b(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test(?::\S+)?|npx\s+vitest|vitest|jest|mocha|node\s+--test|dotnet\s+test|pytest|go\s+test|cargo\s+test|mvn\b[^\n]*\btest|gradlew?\b[^\n]*\btest)\b/;
 const cleanDir = (d) => String(d || '').trim().replace(/^['"]|['"]$/g, '').replace(/\\/g, '/').replace(/^\.\/?/, '').replace(/\/+$/, '');
 // Review by Codex (2026-12-08): a test command that names one test file or a test filter runs part of the suite, never
@@ -614,7 +614,7 @@ export function packageInstalls(top, sides = []) {
     if (!lock) continue;
     const installed = readJson(path.join(dir, 'node_modules', '.package-lock.json'));
     // 2026-12-02 (test 7, problem 2): an optional package of another system (@esbuild/aix-ppc64) is in the lock and never
-    // installed here, so a good `npm ci` looked incomplete for good (61 packages on the EduQuest page).
+    // installed here, so a good `npm ci` looked incomplete for good (61 packages on the Larkspur page).
     const want = Object.entries((lock && lock.packages) || {}).filter(([k, v]) => k.startsWith('node_modules/') && !(v && v.optional)).map(([k]) => k);
     const have = installed && installed.packages ? installed.packages : null;
     if (!have || want.some((k) => !(k in have))) out.push({ dir: dir.replace(/\\/g, '/'), command: 'npm ci' });
@@ -1273,7 +1273,7 @@ export function engineSetting(top) {
 }
 
 /**
- * A side's folder, full path (2026-11-30, owner, part D task 3; test 6 problem 2: `--cwd eduquest-frontend` was resolved
+ * A side's folder, full path (2026-11-30, owner, part D task 3; test 6 problem 2: `--cwd larkspur-frontend` was resolved
  * against the shell folder, another work tree, and every later step printed that folder). A relative folder is read
  * from the repository top; the folder must be the top or inside it.
  */

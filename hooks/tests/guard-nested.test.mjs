@@ -200,8 +200,8 @@ test('H1 guards: destructive commands nested in ssh or a here-document ask like 
   const cwd = repo('h1-destroy');
   for (const command of ['ssh pc2 "docker compose down -v"', 'ssh pc2 "rm -rf /data/app"', 'ssh pc2 "git reset --hard"',
     'ssh pc2 "cd /d C:\\r && git clean -fdx"', 'ssh pc2 "docker volume prune -f"', "ssh pc2 'git branch -D old'",
-    "docker exec -i db mysql -uroot <<'SQL'\nDROP TABLE Users;\nSQL", "mysql -uroot eduquest <<SQL\nTRUNCATE TABLE x;\nSQL",
-    'ssh pc2 "docker exec -i eduquest-mysql mysql -uroot eduquest" <<\'SQL\'\nDELETE FROM Users;\nSQL',
+    "docker exec -i db mysql -uroot <<'SQL'\nDROP TABLE Users;\nSQL", "mysql -uroot larkspur <<SQL\nTRUNCATE TABLE x;\nSQL",
+    'ssh pc2 "docker exec -i larkspur-mysql mysql -uroot larkspur" <<\'SQL\'\nDELETE FROM Users;\nSQL',
     "bash <<'EOF'\nrm -rf src\nEOF", "ssh pc2 <<'EOF'\ngit reset --hard origin/staging\nEOF"]) {
     assert.equal((await decide('policy-guard.js', command, { cwd, tool: 'Bash' })).decision, 'ask', command);
   }
@@ -369,15 +369,15 @@ test('H15 gate: any passing receipt of this repository and exact tree counts, no
 });
 
 test('H8 gate: each top-level folder with changed code needs a passing check that ran there', () => {
-  const codePaths = ['EduQuest/EduQuest.Api/Program.cs', 'eduquest-frontend/src/App.tsx', 'docs/notes.md'];
-  const backendOnly = gate({ codePaths, scan: passing({ passingReceipts: [receipt(REPO + '/EduQuest/EduQuest.Tests')] }) });
+  const codePaths = ['Larkspur/Larkspur.Api/Program.cs', 'larkspur-frontend/src/App.tsx', 'docs/notes.md'];
+  const backendOnly = gate({ codePaths, scan: passing({ passingReceipts: [receipt(REPO + '/Larkspur/Larkspur.Tests')] }) });
   assert.equal(backendOnly.decision, 'deny');
-  assert.match(backendOnly.reason, /no passing check ran in eduquest-frontend\/ for this code/);
-  assert.equal(gate({ codePaths, scan: passing({ passingReceipts: [receipt(REPO + '/EduQuest'), receipt(REPO + '/eduquest-frontend')] }) }).decision, 'allow');
+  assert.match(backendOnly.reason, /no passing check ran in larkspur-frontend\/ for this code/);
+  assert.equal(gate({ codePaths, scan: passing({ passingReceipts: [receipt(REPO + '/Larkspur'), receipt(REPO + '/larkspur-frontend')] }) }).decision, 'allow');
   assert.equal(gate({ codePaths, scan: passing({ passingReceipts: [receipt(REPO)] }) }).decision, 'allow', 'a check from the repository root covers every folder');
   assert.equal(gate({ codePaths: ['build.ps1', 'Directory.Build.props'], scan: passing({ passingReceipts: [receipt(REPO + '/tools')] }) }).decision, 'allow', 'root-level code needs any matching receipt');
-  const wrongTree = gate({ codePaths, scan: passing({ passingReceipts: [receipt(REPO + '/EduQuest'), receipt(REPO + '/eduquest-frontend', '9'.repeat(40))] }) });
-  assert.match(wrongTree.reason, /no passing check ran in eduquest-frontend\//, 'a receipt of another tree covers no folder');
+  const wrongTree = gate({ codePaths, scan: passing({ passingReceipts: [receipt(REPO + '/Larkspur'), receipt(REPO + '/larkspur-frontend', '9'.repeat(40))] }) });
+  assert.match(wrongTree.reason, /no passing check ran in larkspur-frontend\//, 'a receipt of another tree covers no folder');
   assert.equal(gate({ codePaths: ['docs/a.md'], scan: passing({ passingReceipts: [] }) }).decision, 'allow', 'prose-only pushes need no check');
 });
 

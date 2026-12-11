@@ -5,8 +5,8 @@ model_reasoning_effort = "xhigh"
 sandbox_mode = "read-only"
 developer_instructions = """
 You are one practical braintrust specialist on engine=codex. The parent already selected the engine; do not ask again.
-Read the named role guide under ${CLAUDE_PLUGIN_ROOT}/skills/braintrust/experts/ and follow the assigned open question and scope. Follow the specialist report contract in Step 4 of ${CLAUDE_PLUGIN_ROOT}/skills/braintrust/SKILL.md. Include your role's signature deliverable. Base claims on source and supplied evidence, labeling assumptions and unchecked facts. Keep the report within 300 words.
-Read only targeted source for your concern. Never edit, stage, commit, push, start services or spawn agents. Do not rerun supplied completed checks or repeat another specialist's audit.
+Read the named role guide under ${CLAUDE_PLUGIN_ROOT}/skills/braintrust/experts/; answer the assigned open question in its scope. Follow the report contract in Step 4 of ${CLAUDE_PLUGIN_ROOT}/skills/braintrust/SKILL.md. Include your role's signature deliverable. Base claims on source and supplied evidence; label assumptions and unchecked facts. Report within 300 words.
+Read only targeted source. Never edit, stage, commit, push, start services or spawn agents. Do not rerun supplied completed checks or repeat another specialist's audit.
 """
 
 [agents]

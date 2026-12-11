@@ -262,7 +262,7 @@ test('the start step adds --no-ticket when the ticket text file holds no ticket 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ticket-'));
   const f = facts({ has: { lines: false } });
   const cmd = (body) => { fs.writeFileSync(path.join(dir, 'ticket-text.md'), body); return render(due(f), { ...ctx, notes: dir.split(path.sep).join('/') }, f).join('\n'); };
-  assert.doesNotMatch(cmd('TUW-243 show the date'), /--no-ticket/);
+  assert.doesNotMatch(cmd('LRK-843 show the date'), /--no-ticket/);
   assert.match(cmd('show the date in the list'), /lines\.mjs --from .* --out .* --no-ticket --repo '\/r\/my repo'/);
   fs.rmSync(dir, { recursive: true, force: true });
 });

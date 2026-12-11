@@ -10,7 +10,7 @@
 //   node sanad-timer.mjs request [--repo <path>]          a new task was routed: end the old timer, start the new one (Sanad Step 0)
 //   node sanad-timer.mjs end <notes-dir>                  the task is done: stop the hooks' idle marks
 //
-// 2026-11-09 (TUW-238): the user asked three times "how much time … which parts take too long", and the
+// 2026-11-09 (LRK-838): the user asked three times "how much time … which parts take too long", and the
 // answer had to be rebuilt from the session log. Each Sanad stage marks itself; `report` is the timer
 // shown with the ship brief. Marks live in <notes-dir>/timer.tsv (ISO time, kind, words).
 // mark and wait also name this timer as the active one, so the hooks mark the session's idle time

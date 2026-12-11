@@ -79,7 +79,7 @@ test('[T4.2] readFacts reads the ticket text and the branch mark', () => {
   assert.deepEqual(sanad.readFacts({ repo: top, notes }).ticket, { hasId: false, marked: false, required: true });
   git(top, 'config', 'branch.task.sanadNoTicket', 'true');
   assert.equal(sanad.readFacts({ repo: top, notes }).ticket.marked, true);
-  fs.writeFileSync(path.join(notes, 'ticket-text.md'), 'TUW-251 Show the role in Arabic\n');
+  fs.writeFileSync(path.join(notes, 'ticket-text.md'), 'LRK-851 Show the role in Arabic\n');
   assert.equal(sanad.readFacts({ repo: top, notes }).ticket.hasId, true);
 });
 

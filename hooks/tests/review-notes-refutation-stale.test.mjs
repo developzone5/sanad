@@ -89,7 +89,7 @@ test('2: a content change with no known path, or of a file the note or the evide
     assert.match(r.reviewNotes[0].problem, /run the note check again/, command);
   }
   // the evidence names ar.json (a locale file): an edit of it cancels, whatever the folder
-  assert.deepEqual(outcomes(scanOf([...gap(), ...run('nc1', 4, CHECKER, REFUTED), ...edit(7, repo + '/eduquest-frontend/public/locales/ar/ar.json'), say(REF, 9)])), [null], 'the file of the evidence');
+  assert.deepEqual(outcomes(scanOf([...gap(), ...run('nc1', 4, CHECKER, REFUTED), ...edit(7, repo + '/larkspur-frontend/public/locales/ar/ar.json'), say(REF, 9)])), [null], 'the file of the evidence');
   assert.deepEqual(outcomes(scanOf([...gap(), ...run('nc1', 4, CHECKER, REFUTED), ...edit(7, 'C:\\repos\\example\\SRC\\UPLOAD.CS'), say(REF, 9)])), [null], 'no case, backslashes');
   assert.deepEqual(outcomes(scanOf([...gap(), ...run('nc1', 4, CHECKER, REFUTED), say(REF, 7), ...shell('m' + (++k), 'git pull', 'done', 8)])), [null], 'after the line');
 });
@@ -97,7 +97,7 @@ test('2: must not change: reads, a formatter run, a prose write and a change of 
   for (const command of ['git status', 'git log --oneline -3', 'git diff', 'ls src', 'npx prettier --write src/Upload.ts', "sed -i 's/a/b/' notes.md", 'sed -i s/a/b/ config/app.settings', 'cp /tmp/x.txt data/rows.csv']) {
     assert.deepEqual(outcomes(scanOf([...gap(), ...run('nc1', 4, CHECKER, REFUTED), ...shell('m' + (++k), command, 'ok', 7), say(REF, 9)])), ['refuted'], command);
   }
-  for (const file of ['EduQuest.Api/Resources/Messages.ar.resx', 'src/Other.cs', 'docs/readme.md']) {
+  for (const file of ['Larkspur.Api/Resources/Messages.ar.resx', 'src/Other.cs', 'docs/readme.md']) {
     assert.deepEqual(outcomes(scanOf([...gap(), ...run('nc1', 4, CHECKER, REFUTED), ...edit(7, repo + '/' + file), say(REF, 9)])), ['refuted'], file);
   }
 });

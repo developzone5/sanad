@@ -258,7 +258,7 @@ test('it checks the repository it is given, not another one, and refuses a non-r
   assert.equal(spawnSync(process.execPath, [script, '--repo', root], { encoding: 'utf8', env }).status, 2);
 });
 
-// 2026-11-11 (TUW-242, TUW-243): a task's own folder (a new git worktree) has no node_modules. Lint and types
+// 2026-11-11 (LRK-842, LRK-843): a task's own folder (a new git worktree) has no node_modules. Lint and types
 // were left out without a word, and the summary still read "6 of 6 checks passed".
 function noModulesFixture() {
   const f = fixture();

@@ -33,7 +33,7 @@ test('a finding parked by the author is flagged', () => {
 
 test('the same words pass with the user\'s or the ticket\'s own words quoted', () => {
   assert.ok(hasAuthority('Left as it is: the user said "leave it, only the comments fix" (2026-11-05).'));
-  assert.ok(hasAuthority('Kept as is: TUW-160 says the last date "can\'t be set to a time that has passed".'));
+  assert.ok(hasAuthority('Kept as is: LRK-760 says the last date "can\'t be set to a time that has passed".'));
   assert.equal(check('Known gap, accepted by the user: «a separate PR later».').length, 0);
   // A quote with no owner, or an owner with no quote, is not enough.
   assert.equal(check('Known gap: "rare in practice".').length, 1);
@@ -41,7 +41,7 @@ test('the same words pass with the user\'s or the ticket\'s own words quoted', (
 });
 
 test('a lead line passes only when every bullet under it quotes the user or the ticket', () => {
-  const ok = ['Left as it is on purpose:', '- Input checks stay exact: TUW-160 says the last date "can\'t be set to a time that has passed".'].join('\n');
+  const ok = ['Left as it is on purpose:', '- Input checks stay exact: LRK-760 says the last date "can\'t be set to a time that has passed".'].join('\n');
   assert.deepEqual(check(ok), []);
   const notOk = ['Pre-existing items left for a follow-up:', '- The parent home compares UTC with the device clock.', '- The at-risk count is date-window based.'].join('\n');
   assert.deepEqual(check(notOk).map((f) => f.line), [1]);
@@ -76,7 +76,7 @@ test('two apostrophes are not a quote, and the bare word "user" is not the user\
   assert.equal(check("Known gap: the teacher's list doesn't refresh for the user.").length, 1);
   assert.equal(check('Known gap: "rare in practice" for the user.').length, 1);
   assert.equal(hasAuthority("Left as is: the user said 'leave it alone'."), false);
-  assert.equal(hasAuthority("Kept as is: TUW-160's 'old rule' stays."), false);
+  assert.equal(hasAuthority("Kept as is: LRK-760's 'old rule' stays."), false);
 });
 
 test('the user\'s own words in double or typographic quotes still pass', () => {

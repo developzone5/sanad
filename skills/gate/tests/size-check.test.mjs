@@ -176,7 +176,7 @@ test('a same-named function in a file that does not import the changed one, and 
   assert.equal(r.size, 'small');
 });
 
-// 2026-11-09 (TUW-239): rewording a JSX comment in a dialog with eleven callers sized a style fix "big".
+// 2026-11-09 (LRK-839): rewording a JSX comment in a dialog with eleven callers sized a style fix "big".
 test('a change to comments only changes no function; a code line in the same place still does', () => {
   const dialog = [
     "export default function Dialog() {",
@@ -596,7 +596,7 @@ test('diff mode: a file named like an access file, or under an Auth or Security 
   assert.equal(client.signals.access, undefined);
 });
 
-// 2026-11-12: "Policy" names business rules as often as access rules. EduQuest's ExamPolicy.cs (exam
+// 2026-11-12: "Policy" names business rules as often as access rules. Larkspur's ExamPolicy.cs (exam
 // settings) would size "big" on every edit once the name rule ran in diff mode.
 test('diff mode: a file named Policy is an access change only when its text speaks of authorization', () => {
   const rules = 'public class ExamPolicy {\n  public int MaxAttempts(int a) { return a; }\n}\n';
@@ -706,7 +706,7 @@ test('a comment-only change, or a line in another statement next to a query, sta
 });
 
 // 2026-11-12 (audit C17): every .ts under i18n/ counted as text, so the i18next setup code (i18n/index.ts)
-// sized "tiny"; locale data modules under locales/ (EduQuest keeps 277 of them as .ts) stay text.
+// sized "tiny"; locale data modules under locales/ (Larkspur keeps 277 of them as .ts) stay text.
 // 2026-11-12 (three sizes, user-approved): "Small: one side only (page or server)". A change with logic on
 // both sides is Medium: its page rule and its server rule must agree (PR #773: a date rule fixed in the
 // validator, the service and the form was sized small, and a teammate found the paths it missed).
@@ -800,7 +800,7 @@ test('more than 12 changed functions says how many were not counted', () => {
   assert.match(out, /^ {2}callers: .*\(\+3 more changed functions, all analysed; rows not printed\)$/m);
 });
 
-// 2026-11-12 (audit M6): TUW-243 changed AssignmentPublishRules.Apply; the bare name `Apply` matched every
+// 2026-11-12 (audit M6): LRK-843 changed AssignmentPublishRules.Apply; the bare name `Apply` matched every
 // other class's Apply (18 "callers", sized big). A C# caller is a line in a file that names the class.
 test('C#: a changed method counts callers only in files that name its class (two rule classes with an Apply each)', () => {
   const rules = n => `internal static class ${n}\n{\n    public static void Apply<T>(Validator<T> v)\n    {\n        v.Rule(1);\n    }\n}\n`;
@@ -854,7 +854,7 @@ test('C#: eleven real callers of a method still give callersMany', () => {
 // 2026-11-13 (PR #773): HomeworkLifecycle.MinuteOf became a one-line call to a new ApiInstant.MinuteOf that holds
 // the same code. A moved body is not a change: the old function's callers are not counted; the new helper is.
 const minuteBody = p => `        new(${p}.Ticks - ${p}.Ticks % TimeSpan.TicksPerMinute, ${p}.Kind);`;
-const lifecycle = minuteOf => ['using EduQuest.Domain.Entities;', '', 'public static class HomeworkLifecycle', '{', '    /// <summary>The start of the minute; every deadline compares with it.</summary>', ...minuteOf, '}', ''].join('\n');
+const lifecycle = minuteOf => ['using Larkspur.Domain.Entities;', '', 'public static class HomeworkLifecycle', '{', '    /// <summary>The start of the minute; every deadline compares with it.</summary>', ...minuteOf, '}', ''].join('\n');
 const instant = extra => ['public static class ApiInstant', '{', '    public static DateTime ToUtc(DateTime value) =>', '        value.Kind == DateTimeKind.Utc ? value : value.ToUniversalTime();', ...extra, '}', ''].join('\n');
 const minuteHelper = (p = 'value', body = minuteBody(p)) => ['', '    /// <summary>The start of the minute, with its Kind kept.</summary>', `    public static DateTime MinuteOf(DateTime ${p}) =>`, body];
 const minuteDelegate = (call, signature = 'public static DateTime MinuteOf(DateTime atUtc)') => lifecycle([`    ${signature} => ${call};`]);

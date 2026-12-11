@@ -7,7 +7,7 @@ index 55b9583..fe63dfd 100644
          return NoContent();
      }
 +
-+    // SCH-410: archive a class; it leaves the classes list.
++    // CMP-610: archive a class; it leaves the classes list.
 +    [HttpPost("{id:int}/archive")]
 +    public async Task<IActionResult> Archive(int id, CancellationToken ct)
 +    {

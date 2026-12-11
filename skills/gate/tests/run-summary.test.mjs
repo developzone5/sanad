@@ -30,9 +30,9 @@ test('vitest: the totals and each failing test line, colours dropped, each line 
 });
 
 test('dotnet and node --test lines are read; an unknown runner still shows its last lines', () => {
-  const dotnet = summarize('  Failed EduQuest.Tests.ExamTests.Locks [12 ms]\n  Error Message:\n   Expected 409 but was 200\nFailed!  - Failed:     1, Passed:   654, Skipped:     3, Total:   658\n');
+  const dotnet = summarize('  Failed Larkspur.Tests.ExamTests.Locks [12 ms]\n  Error Message:\n   Expected 409 but was 200\nFailed!  - Failed:     1, Passed:   654, Skipped:     3, Total:   658\n');
   assert.deepEqual(dotnet.totals, ['Failed!  - Failed:     1, Passed:   654, Skipped:     3, Total:   658']);
-  assert.ok(dotnet.fails.includes('Failed EduQuest.Tests.ExamTests.Locks [12 ms]'));
+  assert.ok(dotnet.fails.includes('Failed Larkspur.Tests.ExamTests.Locks [12 ms]'));
   const node = summarize('✖ F1: a new file is scanned (35475ms)\nℹ tests 272\nℹ pass 271\nℹ fail 1\n');
   assert.deepEqual(node.totals, ['ℹ tests 272', 'ℹ pass 271', 'ℹ fail 1']);
   assert.deepEqual(node.fails, ['✖ F1: a new file is scanned (35475ms)']);

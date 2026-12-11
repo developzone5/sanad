@@ -5,7 +5,7 @@
 // 2026-12-08 (owner, last fix part 2, C11): part 1 adds D2 to the review text: in a PR review each P0 and P1 gets its own
 // checking session; each finding records how it was verified (separate session, failing test, repro steps run, or code
 // only); a P0 or P1 with no verification is "code only"; the report names every step that did not run, and why. One
-// review of safcsp/Schools PR #784 rated two P1 with no checking session; another used one session for all 8 notes; the
+// review of brightorg/Campus PR #184 rated two P1 with no checking session; another used one session for all 8 notes; the
 // verdict flipped between runs until every step ran. This command makes the record follow D2:
 //   - a finding is refused without one of the four values (session, test, repro, code-only);
 //   - a P0 or P1 with no checking session of its own (none named, or the same session named for another P0 or P1) is
@@ -14,7 +14,7 @@
 // In the other tools "P1" means place 1 (places.mjs, siblings.mjs). Here a severity is only given as --severity and always
 // printed as "severity P1", never a bare P1, so the two cannot be mixed up.
 //
-// 2026-12-09 (owner; two reviews of safcsp/Schools PR #845 gave MERGE and DO NOT MERGE): a finding whose harm depends on a
+// 2026-12-09 (owner; two reviews of brightorg/Campus PR #245 gave MERGE and DO NOT MERGE): a finding whose harm depends on a
 // fact the reviewer cannot check from the repo, CI or the PR (how production is deployed, whether a file is used outside
 // the repo) is not P0 or P1. It is its own value, `--severity release`: a question under "Before production release",
 // with the fact that would make it P1 (--fact) and the places searched for the answer (--searched; "I cannot know" with

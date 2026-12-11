@@ -162,15 +162,15 @@ test('stderr redirection after the refspec is not read as a push source', () => 
 test('output redirection to a file after the refspec is not read as a push source', () => assert.equal(invoke('policy-guard.js', proven(), { input: { tool_input: { command: 'git push origin feature/check > push.log' } } }).decision, 'allow'));
 
 // Relational code (ExecuteUpdate / raw SQL / migrations) needs a real-provider run after the last edit.
-const smoke = (id = 'smoke') => command(id, "docker exec eduquest-mysql sh -c 'mysql -uroot eduquest -e \"SELECT COUNT(*) FROM Attendances WHERE SessionId = 5\"'", '8');
+const smoke = (id = 'smoke') => command(id, "docker exec larkspur-mysql sh -c 'mysql -uroot larkspur -e \"SELECT COUNT(*) FROM Attendances WHERE SessionId = 5\"'", '8');
 test('relational change without a provider run is denied', () => assert.equal(invoke('policy-guard.js', proven(), { relationalDiff: true }).decision, 'deny'));
 test('relational change with a provider run after the edit allows push', () => assert.equal(invoke('policy-guard.js', [...edit(), ...command('test', 'dotnet test'), ...smoke(), ...boundCheck(), ...reviewedPass(), verdict('GATE: PASS')], { relationalDiff: true }).decision, 'allow'));
 test('a failure-aware live API request counts as a provider run', () => assert.equal(invoke('policy-guard.js', [...edit(), ...command('test', 'dotnet test'), ...command('api', 'curl --fail -s -o out.json -w "%{http_code}" http://localhost:5050/api/v1/groups/31/members', '200'), ...boundCheck(), ...reviewedPass(), verdict('GATE: PASS')], { relationalDiff: true }).decision, 'allow'));
 test('a provider run before the last edit does not count', () => assert.equal(invoke('policy-guard.js', [...smoke('early'), ...edit(), ...command('test', 'dotnet test'), ...boundCheck(), ...reviewedPass(), verdict('GATE: PASS')], { relationalDiff: true }).decision, 'deny'));
-test('a provider run that errored does not count', () => assert.equal(invoke('policy-guard.js', [...edit(), ...command('test', 'dotnet test'), ...command('smoke', "docker exec eduquest-mysql sh -c 'mysql -uroot -e \"SELECT 1\"'", 'ERROR 1045', true), ...boundCheck(), ...reviewedPass(), verdict('GATE: PASS')], { relationalDiff: true }).decision, 'deny'));
+test('a provider run that errored does not count', () => assert.equal(invoke('policy-guard.js', [...edit(), ...command('test', 'dotnet test'), ...command('smoke', "docker exec larkspur-mysql sh -c 'mysql -uroot -e \"SELECT 1\"'", 'ERROR 1045', true), ...boundCheck(), ...reviewedPass(), verdict('GATE: PASS')], { relationalDiff: true }).decision, 'deny'));
 test('non-relational code needs no provider run', () => assert.equal(invoke('policy-guard.js', proven(), { relationalDiff: false }).decision, 'allow'));
 test('a connectivity probe is not provider proof of the changed feature', () => {
-  for (const cmd of ["docker exec eduquest-mysql sh -c 'mysql -uroot eduquest -e \"SELECT 1\"'", 'mysql -uroot -h 127.0.0.1 -P 3307 -e "SELECT VERSION()"', "docker exec eduquest-mysql mysql -uroot -e 'SHOW TABLES; SELECT 1'", 'curl --fail http://localhost:5050/health', 'curl --fail http://localhost:5050/swagger/index.html']) {
+  for (const cmd of ["docker exec larkspur-mysql sh -c 'mysql -uroot larkspur -e \"SELECT 1\"'", 'mysql -uroot -h 127.0.0.1 -P 3307 -e "SELECT VERSION()"', "docker exec larkspur-mysql mysql -uroot -e 'SHOW TABLES; SELECT 1'", 'curl --fail http://localhost:5050/health', 'curl --fail http://localhost:5050/swagger/index.html']) {
     assert.equal(invoke('policy-guard.js', [...edit(), ...command('test', 'dotnet test'), ...command('probe', cmd, '1'), ...boundCheck(), ...reviewedPass(), verdict('GATE: PASS')], { relationalDiff: true }).decision, 'deny', cmd);
   }
 });

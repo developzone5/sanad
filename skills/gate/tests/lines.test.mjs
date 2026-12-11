@@ -51,7 +51,7 @@ test('a ticket text with no ticket ID prints the --no-ticket command; with an ID
   assert.ok(fs.existsSync(out));
   r = run(['--from', from, '--out', out, '--repo', '/some/repo']);
   assert.match(r.stdout, /--no-ticket --repo \/some\/repo$/m);
-  fs.writeFileSync(from, 'TUW-243 show the due date\n');
+  fs.writeFileSync(from, 'LRK-843 show the due date\n');
   assert.doesNotMatch(run(['--from', from, '--out', out]).stdout, /no ticket ID/);
 });
 

@@ -143,7 +143,7 @@ test('a sibling folder that starts like the clone, a later cd, or a mere mention
 
 test('must not change: the clone itself, a folder inside it, a quoted path, a slash at the end and any letter case are the clone', async () => {
   const { repo } = fixture();
-  for (const line of [`cd /d ${WIN_THERE}`, `cd /d ${WIN_THERE}\\`, `cd /d "${WIN_THERE}\\EduQuest"`, `cd /d ${WIN_THERE.toUpperCase()}\\web`, `cd /d C:\\x && cd /d ${WIN_THERE} && cd web`, `cd ${WIN_THERE}/Server`]) {
+  for (const line of [`cd /d ${WIN_THERE}`, `cd /d ${WIN_THERE}\\`, `cd /d "${WIN_THERE}\\Larkspur"`, `cd /d ${WIN_THERE.toUpperCase()}\\web`, `cd /d C:\\x && cd /d ${WIN_THERE} && cd web`, `cd ${WIN_THERE}/Server`]) {
     assert.ok(remoteTarget(ssh, ['pc2', line + ' && node -v'], repo), line);
   }
 });

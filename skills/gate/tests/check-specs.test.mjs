@@ -6,10 +6,10 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-// The project's spec writer lives outside the gate skill: <plugin root>/scripts/eduquest/.
-const script = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'scripts', 'eduquest', 'check-specs.mjs');
+// The project's spec writer lives outside the gate skill: <plugin root>/scripts/larkspur/.
+const script = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'scripts', 'larkspur', 'check-specs.mjs');
 const hasDotnet = (() => { try { execFileSync(process.platform === 'win32' ? 'where' : 'which', ['dotnet'], { stdio: 'ignore', windowsHide: true }); return true; } catch { return false; } })();
-const skip = !fs.existsSync(script) ? 'no scripts/eduquest/check-specs.mjs next to this skill (' + script + ')'
+const skip = !fs.existsSync(script) ? 'no scripts/larkspur/check-specs.mjs next to this skill (' + script + ')'
   : !hasDotnet ? 'dotnet is not on PATH: check-specs.mjs looks it up first' : false;
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'check-specs-'));
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -21,7 +21,7 @@ const env = {
 
 function repoFixture() {
   const repo = fs.mkdtempSync(path.join(root, 'repo-'));
-  for (const dir of ['.git/objects', '.git/refs', 'EduQuest', 'eduquest-frontend/src']) fs.mkdirSync(path.join(repo, dir), { recursive: true });
+  for (const dir of ['.git/objects', '.git/refs', 'Larkspur', 'larkspur-frontend/src']) fs.mkdirSync(path.join(repo, dir), { recursive: true });
   fs.writeFileSync(path.join(repo, '.git', 'HEAD'), 'ref: refs/heads/main\n');
   return repo;
 }
@@ -34,11 +34,11 @@ const spec = (out, name) => JSON.parse(fs.readFileSync(path.join(out, name), 'ut
 test('with no --repo, the specs run the code of the repository you are in', { skip }, () => {
   const repo = repoFixture();
   const out = path.join(root, 'out-here');
-  const r = run(path.join(repo, 'eduquest-frontend', 'src'), [out]);
+  const r = run(path.join(repo, 'larkspur-frontend', 'src'), [out]);
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.ok(same(spec(out, 'backend-full.json').cwd, path.join(repo, 'EduQuest')), spec(out, 'backend-full.json').cwd);
-  assert.ok(same(spec(out, 'frontend-full.json').cwd, path.join(repo, 'eduquest-frontend')));
-  assert.ok(same(spec(out, 'frontend-tsc.json').cwd, path.join(repo, 'eduquest-frontend')));
+  assert.ok(same(spec(out, 'backend-full.json').cwd, path.join(repo, 'Larkspur')), spec(out, 'backend-full.json').cwd);
+  assert.ok(same(spec(out, 'frontend-full.json').cwd, path.join(repo, 'larkspur-frontend')));
+  assert.ok(same(spec(out, 'frontend-tsc.json').cwd, path.join(repo, 'larkspur-frontend')));
 });
 
 test('outside a repository with no --repo it fails with the usage line; --repo still works', { skip }, () => {
@@ -51,13 +51,13 @@ test('outside a repository with no --repo it fails with the usage line; --repo s
   const out = path.join(root, 'out-given');
   const given = run(outside, [out, '--repo', repo]);
   assert.equal(given.status, 0, given.stdout + given.stderr);
-  assert.ok(same(spec(out, 'backend-full.json').cwd, path.join(repo, 'EduQuest')));
+  assert.ok(same(spec(out, 'backend-full.json').cwd, path.join(repo, 'Larkspur')));
 });
 
 test('the gate and local pre-review share the app build info only', { skip }, async () => {
   const { planChecks } = await import('../scripts/pre-review.mjs');
   const repo = repoFixture();
-  const frontend = path.join(repo, 'eduquest-frontend');
+  const frontend = path.join(repo, 'larkspur-frontend');
   const tsc = path.join(frontend, 'node_modules', 'typescript', 'bin', 'tsc');
   fs.mkdirSync(path.dirname(tsc), { recursive: true });
   fs.writeFileSync(tsc, '');
@@ -69,7 +69,7 @@ test('the gate and local pre-review share the app build info only', { skip }, as
   fs.writeFileSync(path.join(frontend, 'src', 'app.ts'), '');
   const { checks } = planChecks({
     repo, base: 'HEAD', node: process.execPath, remote: null,
-    set: { files: ['eduquest-frontend/src/app.ts'], deleted: [] },
+    set: { files: ['larkspur-frontend/src/app.ts'], deleted: [] },
   });
   const app = checks.find(check => check.args?.includes('tsconfig.app.json'));
   const node = checks.find(check => check.args?.includes('tsconfig.node.json'));

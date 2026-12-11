@@ -91,7 +91,7 @@ function fetchTimes(root, kind) {
 }
 const count = (text, re) => (text.match(re) || []).length;
 
-// 2026-11-11 (TUW-243): the server's proof and the page's proof started together. Both syncs used the one
+// 2026-11-11 (LRK-843): the server's proof and the page's proof started together. Both syncs used the one
 // bundle name; the first fetch deleted the bundle the second was about to fetch: "FAILED: fetch the bundle".
 test('two syncs started together both finish: the second waits for the first', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async () => {
   const { root, state, run } = setup();

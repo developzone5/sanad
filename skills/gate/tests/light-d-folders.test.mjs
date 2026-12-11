@@ -1,6 +1,6 @@
 // 2026-11-30 (owner, part D task 3): no check runs in the wrong folder, and the size is judged on the changed lines.
 // Test 6: every shell call started in another work tree; a printed pre-review with no --repo checked that tree's branch
-// (364 foreign places), and `start --cwd eduquest-frontend` saved a side folder of the other tree. The size check read
+// (364 foreign places), and `start --cwd larkspur-frontend` saved a side folder of the other tree. The size check read
 // `typeof role === 'string'` in a text helper as role gating.
 import test from 'node:test';
 import assert from 'node:assert/strict';

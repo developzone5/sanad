@@ -140,8 +140,8 @@ const log = (...fails) => ['ℹ tests 99', `ℹ pass ${99 - fails.length}`, `ℹ
 const PREFLIGHT = 'remote-preflight.test.mjs';
 const REAL = [
   ['remote-sync.test.mjs', 'a lock left by a sync that is gone is taken over at once', 'no long wait for a process that is gone'],
-  [PREFLIGHT, 'starting health is waited for, and a container without a health check can be ready', 'NOTE: eduquest-api is exited (health unhealthy); starting it\n  APP-DOWN: eduquest-api on pc2 is running (health starting) after 5s. Its last lines:\n  \n  8 !== 0\n'],
-  [PREFLIGHT, 'starting health still has a time limit', 'NOTE: eduquest-api is exited (health unhealthy); starting it\n  \n  null !== 8\n'],
+  [PREFLIGHT, 'starting health is waited for, and a container without a health check can be ready', 'NOTE: larkspur-api is exited (health unhealthy); starting it\n  APP-DOWN: larkspur-api on pc2 is running (health starting) after 5s. Its last lines:\n  \n  8 !== 0\n'],
+  [PREFLIGHT, 'starting health still has a time limit', 'NOTE: larkspur-api is exited (health unhealthy); starting it\n  \n  null !== 8\n'],
   ['note-block.test.mjs', 'the reader never hangs: a line of 10,000 spaces and other long lines are read in under 100 ms', '5,000 note lines: 139.3 ms'],
 ];
 test('the failures that rolled three installs back run again alone, one by one and together', () => {

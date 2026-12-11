@@ -85,7 +85,7 @@ test('installed native TypeScript and npm runners produce usable source-bound re
   }
 });
 
-// 2026-11-11 (TUW-242): a proof that ended GREEN left the stop asking for tests on every turn; a NOT PROVED
+// 2026-11-11 (LRK-842): a proof that ended GREEN left the stop asking for tests on every turn; a NOT PROVED
 // proof behind `| tail` (exit 0) must still read as failed.
 test('a red-proof run with --then-green is a test run; its other modes are not; its own NOT PROVED is a failure', () => {
   const proof = 'node C:/u/.claude/skills/gate/scripts/red-proof.mjs --repo C:/r --old origin/staging --files a.cs';
@@ -147,7 +147,7 @@ test('a passing receipt of a run on the test machine counts, with quotes inside 
   } finally { fs.rmSync(scratch, { recursive: true, force: true }); }
 });
 
-// 2026-11-11 (TUW-243): a stop after a passing check, while the full suite still ran on the test machine,
+// 2026-11-11 (LRK-843): a stop after a passing check, while the full suite still ran on the test machine,
 // started a wait on the task timer: ten minutes of machine work read as "waiting for the user".
 test('the stop hook starts no wait on the task timer while a background check of the work still runs', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'stop-timer-'));

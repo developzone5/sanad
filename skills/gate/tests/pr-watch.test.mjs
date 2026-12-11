@@ -176,7 +176,7 @@ test('at most 40 problem lines and the last 15 lines are shown, each once, in th
 test('every kind of problem line is found; a passing test whose name says "error" is not one', async () => {
   const { failingLines, cleanLine } = await lib();
   const found = ['  FAIL  src/a.test.ts > saves the form', 'not ok 3 - saves the form', `${CROSS} saves the form (4.2ms)`,
-    'AssertionError: expected 1 to be 2', 'Error: connect ECONNREFUSED 127.0.0.1:3306', '  Failed EduQuest.Tests.Users.RoleSync [12 ms]',
+    'AssertionError: expected 1 to be 2', 'Error: connect ECONNREFUSED 127.0.0.1:3306', '  Failed Larkspur.Tests.Users.RoleSync [12 ms]',
     'src/app.ts(3,1): error TS2304: Cannot find name x.'];
   const quiet = [`${TICK} shows an error when the name is empty`, 'ok 1 - returns an error for a bad id', 'PASS src/error-page.test.ts', 'installing packages'];
   const tail = Array.from({ length: 15 }, (_, i) => `closing line ${i}`);
