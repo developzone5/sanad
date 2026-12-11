@@ -169,6 +169,27 @@ test('a session closed before its reply does not use up the welcome (review 2026
   assert.deepEqual(fs.readdirSync(m.data), ['welcome.json']);
 });
 
+test('two runs that judged the same old claim: only one takes it over, the new claim is never removed (re-check, Codex)', () => {
+  const { pendingFree, claimMarker } = require(HOOK);
+  const m = machine();
+  fs.mkdirSync(m.data, { recursive: true });
+  const file = pendingOf(m);
+  const now = Date.now();
+  const stale = JSON.stringify({ session: 's1', at: new Date(now - 11 * 60 * 1000).toISOString(), version: VERSION }) + '\n';
+  fs.writeFileSync(file, stale);
+  // Run A takes it over and puts its own claim in place.
+  assert.equal(pendingFree(file, 'sA', now), true);
+  const fresh = JSON.stringify({ session: 'sA', at: new Date(now).toISOString(), version: VERSION }) + '\n';
+  assert.equal(claimMarker(file, fresh), true);
+  // Run B read the old claim before A replaced it: it must not go on, and A's claim stays.
+  assert.equal(pendingFree(file, 'sB', now, stale), false);
+  assert.equal(fs.readFileSync(file, 'utf8'), fresh);
+  // A's reply ends: done, and the take-over mark is cleaned away.
+  const r = spawnSync(process.execPath, [HOOK], { input: JSON.stringify({ hook_event_name: 'Stop', session_id: 'sA' }), encoding: 'utf8', env: envFor(m), windowsHide: true });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(fs.readdirSync(m.data), ['welcome.json']);
+});
+
 test('a host that gives no session id: the welcome is done at once, as before', () => {
   const m = machine();
   const { session_id, ...noSession } = PROMPT;

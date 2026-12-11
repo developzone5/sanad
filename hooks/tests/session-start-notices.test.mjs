@@ -297,7 +297,8 @@ test('sessions that start together: exactly one of them tells the new version', 
   const env = hostEnv(h, p);
   const runs = await Promise.all(Array.from({ length: 5 }, () => start(work(h), env)));
   for (const r of runs) assert.equal(r.status, 0, r.err);
-  assert.equal(readsOf(p), 5, 'all five read the version: the record was empty for each');
+  // At least two read the empty record (a slow machine may start the last one after the first wrote it): the race is real.
+  assert.ok(readsOf(p) >= 2, `two or more read the version: ${readsOf(p)}`);
   assert.equal(runs.filter((r) => r.shown === UPDATE(next)).length, 1, runs.map((r) => r.out).join('\n---\n'));
   assert.equal(runs.filter(saysUpdate).length, 1, 'and only that one has it in the context');
   assert.equal(cacheOf(h).told, next);
@@ -313,7 +314,10 @@ test('a slow git fetch never costs the notices: later steps are cut or skipped, 
   execFileSync('git', ['remote', 'add', 'origin', `${SERVER}/hang/repo.git`], { cwd: dir, env: baseEnv(h), windowsHide: true });
   let r;
   try {
-    r = await start(dir, hostEnv(h, p, { SANAD_SESSION_BUDGET_MS: '12000', GIT_TERMINAL_PROMPT: '0' }));
+    // 14 s (reserve 3.5 s): the update check, which needs 5 s left after the reserve, still runs after a setup step slow
+    // as 5.5 s; the hanging fetch is then cut by the budget (14 - 3.5 - the time used so far is under its own 10 s), so
+    // the PR lookup after it has no time left.
+    r = await start(dir, hostEnv(h, p, { SANAD_SESSION_BUDGET_MS: '14000', GIT_TERMINAL_PROMPT: '0' }));
   } finally {
     endHangs();
   }
@@ -328,6 +332,23 @@ test('a slow git fetch never costs the notices: later steps are cut or skipped, 
   const named = r.lines.find((l) => l.startsWith('(skipped: slow) '));
   assert.ok(named && named.includes('git fetch') && named.includes('PR lookup'), r.context);
   assert.ok(!r.lines.includes(GH_LINE) && !r.lines.includes('PR: none for this branch (or gh unavailable)'), 'a skipped lookup claims nothing about gh or the PR');
+});
+
+test('a git read skipped for time claims no count and no "never pushed" (re-check 2026-12-11, Codex)', async () => {
+  const h = home();
+  const dir = repo(h, 'feat/y');
+  fs.writeFileSync(path.join(dir, 'README.txt'), 'changed\n');
+  const env = baseEnv(h, { GIT_TERMINAL_PROMPT: '0' });
+  const status = await start(dir, { ...env, SANAD_SESSION_SKIP_STEPS: 'git status' });
+  assert.equal(status.status, 0, status.err);
+  assert.ok(status.lines.includes('No upstream (never pushed) · uncommitted files: (skipped: slow)'), status.context);
+  assert.ok(!status.lines.some((l) => /uncommitted files: \d/.test(l)), status.context);
+  const up = await start(dir, { ...env, SANAD_SESSION_SKIP_STEPS: 'git rev-parse --abbrev-ref --symbolic-full-name @{u}' });
+  assert.ok(up.lines.includes('Upstream: (skipped: slow) · uncommitted files: 1'), up.context);
+  assert.ok(!up.lines.some((l) => l.startsWith('No upstream')), up.context);
+  // Nothing skipped: the real count.
+  const plain = await start(dir, env);
+  assert.ok(plain.lines.includes('No upstream (never pushed) · uncommitted files: 1'), plain.context);
 });
 
 test('only a session start Claude Code ran from this plugin reads the version: a hand run, another event or folder do not', async () => {

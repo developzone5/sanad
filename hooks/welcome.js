@@ -17,6 +17,7 @@
 // Test seams: SANAD_SETUP_HOME (the user's home, as scripts/setup.mjs), PATH (the Codex lookup), GIT_CONFIG_GLOBAL (git's
 // own: the second PC setting).
 'use strict';
+const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -47,16 +48,33 @@ function readJson(file) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
 }
 
-/** The pending claim may be taken: none, or another session's that is older than PENDING_MS (moved aside first, so of
- *  two runs that find it old only one goes on). False while a session is showing the welcome now. */
-function pendingFree(file, session, now) {
-  if (!fs.existsSync(file)) return true;
-  const p = readJson(file);
+/** The pending claim may be taken: none, or another session's that is older than PENDING_MS. False while a session is
+ *  showing the welcome now. `judged`: the claim's text as this run read it (a test passes an earlier read). */
+function pendingFree(file, session, now, judged) {
+  let raw = judged;
+  if (raw === undefined) {
+    try { raw = fs.readFileSync(file, 'utf8'); } catch (e) { return e.code === 'ENOENT'; }
+  }
+  let p = null;
+  try { p = JSON.parse(raw); } catch { /* a broken claim is an old one */ }
   const at = p ? Date.parse(p.at) : NaN;
   if (p && (p.session === session || (Number.isFinite(at) && now - at < PENDING_MS && now >= at))) return false;
-  try { fs.renameSync(file, `${file}.${process.pid}.${now}.old`); } catch { return false; }
-  try { fs.unlinkSync(`${file}.${process.pid}.${now}.old`); } catch { /* gone */ }
+  // Of the runs that judged this same old claim, only the one that creates its take-over mark goes on (re-check
+  // 2026-12-11, Codex: a run that read the old claim must never remove the new claim another run put in its place).
+  const mark = `${file}.takeover-${crypto.createHash('sha1').update(raw).digest('hex').slice(0, 16)}`;
+  try { fs.closeSync(fs.openSync(mark, 'wx')); } catch { return false; }
+  try {
+    if (fs.readFileSync(file, 'utf8') !== raw) return false;
+    fs.unlinkSync(file);
+  } catch { /* already gone */ }
   return true;
+}
+
+/** The take-over marks, removed once the welcome is done. */
+function dropMarks(dir) {
+  try {
+    for (const n of fs.readdirSync(dir)) if (n.startsWith(`${PENDING}.takeover-`)) { try { fs.unlinkSync(path.join(dir, n)); } catch { /* gone */ } }
+  } catch { /* no folder */ }
 }
 
 /** Creates the marker whole (temp file, then link or rename). False when another run created it first. */
@@ -177,6 +195,7 @@ function main() {
     if (!p || !session || p.session !== session) return;
     claimMarker(marker, JSON.stringify({ shownAt: p.at, version: p.version }) + '\n');
     try { fs.unlinkSync(pending); } catch { /* gone */ }
+    dropMarks(env.CLAUDE_PLUGIN_DATA);
     return;
   }
   const home = env.SANAD_SETUP_HOME || os.homedir();
@@ -194,4 +213,4 @@ if (require.main === module) {
   try { main(); } catch { /* fail open: no welcome */ }
   process.exitCode = 0;
 }
-module.exports = { startedByHost, claimMarker, onPath, welcomeText };
+module.exports = { startedByHost, claimMarker, pendingFree, onPath, welcomeText };

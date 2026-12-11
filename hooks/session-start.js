@@ -56,8 +56,11 @@ function stepLimit(want, slow) {
   return left < MIN_STEP_MS ? 0 : Math.min(want, left);
 }
 
+// SANAD_SESSION_SKIP_STEPS, tests only: commands (`|`-separated starts of "<cmd> <args>") treated as out of time.
+const SKIP_SEAM = String(process.env.SANAD_SESSION_SKIP_STEPS || '').split('|').map((s) => s.trim()).filter(Boolean);
 function run(cmd, args, timeout, label) {
-  const limit = stepLimit(timeout || 8000, !!label);
+  const forced = SKIP_SEAM.some((s) => [cmd, ...args].join(' ').startsWith(s));
+  const limit = forced ? 0 : stepLimit(timeout || 8000, !!label);
   if (!limit) { skipped.push(label || cmd + ' ' + args[0]); return ''; }
   try {
     return execFileSync(cmd, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: limit, windowsHide: true }).trim();
@@ -269,9 +272,15 @@ try {
   const stack = fs.existsSync(stackScript) ? run(process.execPath, [stackScript, '--repo', cwd], 8000, 'stack') : '';
   if (/^Stack: /.test(stack)) lines.push(stack);
 
-  const dirty = run('git', ['status', '--porcelain']).split('\n').filter(Boolean).length;
+  // A read stopped or not run for time claims nothing: no "0 uncommitted", no "never pushed" (re-check 2026-12-11, Codex).
+  let mark = skipped.length;
+  const status = run('git', ['status', '--porcelain']);
+  const dirty = skipped.length > mark ? '(skipped: slow)' : status.split('\n').filter(Boolean).length;
+  mark = skipped.length;
   const up = run('git', ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}']);
-  if (up) {
+  if (skipped.length > mark) {
+    lines.push('Upstream: (skipped: slow) · uncommitted files: ' + dirty);
+  } else if (up) {
     const [behind, ahead] = run('git', ['rev-list', '--left-right', '--count', up + '...HEAD']).split(/\s+/);
     lines.push('Upstream ' + up + ': ahead ' + (ahead || 0) + ', behind ' + (behind || 0) + stale + ' · uncommitted files: ' + dirty);
   } else {

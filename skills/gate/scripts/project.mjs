@@ -456,7 +456,8 @@ const CI_BUILD = /(?<![-.\w])(?:build|compile|package)(?![\w])/i;
 // Review (2026-12-11, N3): a CI line is run only when it starts with a known test or build tool. A cleanup step such as
 // `git branch -D test` names "test" too; it must never run. One `cd <folder> &&` may come first; nothing else may chain,
 // pipe or redirect (`|`, `;`, `&&`, `||`, `&`, `<`, `>`, backticks, `$(`).
-const CI_RUNNER = /^(?:npm|pnpm|yarn|npx|bun|deno|make|just|task|go|cargo|dotnet|mvn|\.\/mvnw|mvnw|mvnw\.cmd|gradle|\.\/gradlew|gradlew|gradlew\.bat|python|python3|py|pytest|tox|nox|poetry|pdm|hatch|uv|bundle|rake|rspec|composer|php|vendor\/bin\/phpunit|\.\/vendor\/bin\/phpunit|swift|mix|ctest|cmake)$/;
+// The test runners CI_TEST names are runners too (re-check 2026-12-11, Codex: `run: vitest run` was dropped).
+const CI_RUNNER = /^(?:npm|pnpm|yarn|npx|bun|deno|make|just|task|go|cargo|dotnet|mvn|\.\/mvnw|mvnw|mvnw\.cmd|gradle|\.\/gradlew|gradlew|gradlew\.bat|python|python3|py|pytest|tox|nox|poetry|pdm|hatch|uv|bundle|rake|rspec|composer|php|phpunit|vendor\/bin\/phpunit|\.\/vendor\/bin\/phpunit|vitest|jest|mocha|swift|mix|ctest|cmake)$/;
 function ciRunnable(command) {
   const cd = /^cd\s+("[^"]*"|'[^']*'|[^\s"'&|;<>`$]+)\s*&&\s*([\s\S]*)$/.exec(command);
   const rest = cd ? cd[2] : command;

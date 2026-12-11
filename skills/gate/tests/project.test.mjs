@@ -263,6 +263,12 @@ test('CI files: run: | blocks, joined lines and GitLab script lists give the tes
   ]);
 });
 
+test('CI files: a test runner run by name (vitest, jest, mocha, phpunit) is a test line (re-check 2026-12-11, Codex)', () => {
+  const gh = ['jobs:', '  unit:', '    steps:', '      - run: vitest run', '      - run: jest --ci', '      - run: mocha test', '      - run: phpunit --testdox'].join('\n');
+  const files = { '.github/workflows/ci.yml': gh };
+  assert.deepEqual(ciCommands(Object.keys(files), (n) => files[n]).map((c) => c.command), ['vitest run', 'jest --ci', 'mocha test', 'phpunit --testdox']);
+});
+
 // Review (2026-12-11, N4): a GitHub step that runs in a folder of its own is tried in that folder.
 test('CI files: a step\'s or job\'s working-directory becomes a cd before the command, quoted for this machine\'s shell', () => {
   const gh = [
