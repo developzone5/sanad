@@ -2,11 +2,12 @@
 // What it proves, by behaviour:
 //  - the manifest and the marketplace name one plugin, `sanad`, with a version, from this folder;
 //  - hooks/hooks.json registers every guard the old settings.json registered, each with the plugin root, each file real;
+//    the startup machine check is the one shell-form hook (no args), so it runs where Node.js is missing;
 //  - the rulebook hook (sanad-context.js) gives CLAUDE.md word for word, in parts each under Claude Code's 10,000-character
 //    cap, to every session start (startup, resume, clear, compact) and every helper agent but Explore and Plan; hooks.json
 //    has an entry for every part the text needs; the root is written into the text and into CLAUDE_ENV_FILE once;
-//  - every Claude role keeps the model and effort of engines.md (agent files), every Codex role is xhigh, and the
-//    settings the setup step merges hold the main session's effort per model.
+//  - every Claude role keeps the model and effort of engines.md (agent files), every Codex role is xhigh, the settings
+//    the setup step merges hold no effort, and the implementation stage pins xhigh in its own front matter.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -51,15 +52,25 @@ test('hooks.json registers every guard of the old settings.json, from the plugin
     ['Stop', undefined, 'stop-gate.js'], ['SessionStart', undefined, 'session-start.js'],
   ];
   for (const [event, matcher, file, cond] of want) {
-    const hit = hookEntries(event).find((h) => h.matcher === matcher && h.args[0] === `\${CLAUDE_PLUGIN_ROOT}/hooks/${file}`);
+    const hit = hookEntries(event).find((h) => h.matcher === matcher && h.args && h.args[0] === `\${CLAUDE_PLUGIN_ROOT}/hooks/${file}`);
     assert.ok(hit, `${event} ${matcher || '(all)'} ${file}`);
     assert.equal(hit.command, 'node');
     assert.equal(hit.if, cond);
   }
   for (const event of Object.keys(readJson('hooks/hooks.json').hooks)) for (const h of hookEntries(event)) {
-    assert.ok(fs.existsSync(path.join(ROOT, h.args[0].replace('${CLAUDE_PLUGIN_ROOT}/', ''))), h.args[0]);
     assert.ok(h.timeout > 0 && h.timeout <= 90);
+    if (!h.args) continue;   // the shell-form machine check, checked below
+    assert.equal(h.command, 'node', h.args[0]);
+    assert.ok(fs.existsSync(path.join(ROOT, h.args[0].replace('${CLAUDE_PLUGIN_ROOT}/', ''))), h.args[0]);
   }
+  // 2026-12-11 (owner, any machine): the machine check is shell form (no args: the host runs the text in its shell, no
+  // Node.js needed), on startup only, with the default shell. It is the only hook without args.
+  const shellForm = Object.keys(readJson('hooks/hooks.json').hooks).flatMap((event) => hookEntries(event).filter((h) => !h.args).map((h) => ({ ...h, event })));
+  assert.equal(shellForm.length, 1, JSON.stringify(shellForm.map((h) => h.command)));
+  assert.equal(shellForm[0].event, 'SessionStart');
+  assert.equal(shellForm[0].matcher, 'startup');
+  assert.equal(shellForm[0].shell, undefined);
+  assert.match(shellForm[0].command, /^echo 'Sanad machine check [^']*'; node --version; git --version; echo '[^']*'$/);
   // The old settings registered hooks by a user's home path; the plugin's settings.json holds none.
   assert.equal(readJson('settings.json').hooks, undefined);
   assert.doesNotMatch(fs.readFileSync(path.join(ROOT, 'settings.json'), 'utf8'), /Users[\\/]+Asus/);
@@ -80,11 +91,11 @@ test('the rulebook reaches the session word for word: the parts, joined, are the
   assert.match(head, /`sanad:sanad`/);
   // Every part the text needs has its own hook entry, on every event that gives it.
   for (const event of ['SessionStart', 'SubagentStart']) {
-    const nums = hookEntries(event).filter((h) => /sanad-context\.js$/.test(h.args[0])).map((h) => Number(h.args[1]));
+    const nums = hookEntries(event).filter((h) => h.args && /sanad-context\.js$/.test(h.args[0])).map((h) => Number(h.args[1]));
     assert.ok(nums.length >= all.length, `${event}: ${nums.length} entries for ${all.length} parts`);
     assert.deepEqual(nums, nums.map((_, i) => i + 1));
   }
-  const start = readJson('hooks/hooks.json').hooks.SessionStart.find((g) => g.hooks.some((h) => /sanad-context/.test(h.args[0])));
+  const start = readJson('hooks/hooks.json').hooks.SessionStart.find((g) => g.hooks.some((h) => h.args && /sanad-context/.test(h.args[0])));
   assert.deepEqual(start.matcher.split('|').sort(), ['clear', 'compact', 'resume', 'startup']);
 });
 
@@ -193,11 +204,12 @@ test('every Codex role runs at xhigh, and the setup step merges xhigh as the Cod
   assert.match(example, /\[agents\][\s\S]*^default_subagent_reasoning_effort = "xhigh"$/m);
 });
 
-test('the main session effort per model is in the settings the setup step merges', () => {
+// 2026-12-11 (owner): no general effort setting goes into a developer's settings; the implementation stage carries its own.
+test('the settings the setup step merges hold no effort; the implementation stage pins xhigh in its own front matter', () => {
   const s = readJson('settings.json');
-  assert.equal(s.effortLevel, 'medium');
-  assert.equal(s.modelSettings['claude-opus-5-5'].effortLevel, 'xhigh');
-  assert.equal(s.modelSettings['claude-fable-5-2'].effortLevel, 'xhigh');
+  assert.equal('effortLevel' in s, false, 'effortLevel');
+  assert.equal('modelSettings' in s, false, 'modelSettings');
+  assert.equal(frontMatter(path.join(ROOT, 'skills', 'sanad-implementation', 'SKILL.md')).effort, 'xhigh');
 });
 
 test('the output style is forced while the plugin is on', () => {
