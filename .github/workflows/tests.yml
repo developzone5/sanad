@@ -16,6 +16,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.parts.outputs.matrix }}
+      macos: ${{ steps.parts.outputs.macos }}
     steps:
       - uses: actions/checkout@v4
 
@@ -28,7 +29,7 @@ jobs:
         run: |
           if ! node .github/scripts/parts.mjs matrix > "$RUNNER_TEMP/parts.out"; then cat "$RUNNER_TEMP/parts.out"; exit 1; fi
           cat "$RUNNER_TEMP/parts.out"
-          grep '^matrix=' "$RUNNER_TEMP/parts.out" >> "$GITHUB_OUTPUT"
+          grep -E '^(matrix|macos)=' "$RUNNER_TEMP/parts.out" >> "$GITHUB_OUTPUT"
 
   # 2026-12-11 (owner, any machine): Windows, macOS and Linux run the same jobs: install as a developer does, setup, every
   # test part, the walks. PowerShell (pwsh) is on every GitHub runner, so each step has one text for all three.
@@ -83,7 +84,7 @@ jobs:
       fail-fast: false
       matrix:
         part: ${{ fromJSON(needs.parts.outputs.matrix).part }}
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        os: [windows-latest, ubuntu-latest]
     steps:
       - uses: actions/checkout@v4
 
@@ -105,3 +106,42 @@ jobs:
         env:
           WORKFLOW_TYPESCRIPT_RUNNER: ${{ matrix.part == 'hooks' && format('{0}/tsfixture/node_modules/typescript/bin/tsc', runner.temp) || '' }}
         run: node .github/scripts/run-suite.mjs part '${{ matrix.part }}' $env:SANAD_ROOT
+
+  # macOS: GitHub runs at most 5 macOS jobs at once. With validate, the parts run in 4 jobs (parts.mjs MACOS_GROUPS), each
+  # running its group's parts one after the other; every part is in exactly one group, so every test runs once here too.
+  tests-macos:
+    name: ${{ matrix.group }} (macos-latest)
+    needs: parts
+    runs-on: macos-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        group: ${{ fromJSON(needs.parts.outputs.macos).group }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install TypeScript for the native-runner test
+        if: contains(format('+{0}+', matrix.group), '+hooks+')
+        shell: pwsh
+        run: npm install --no-save --prefix "$env:RUNNER_TEMP/tsfixture" typescript@5
+
+      - uses: ./.github/actions/install-plugin
+
+      # Each part of the group runs, even after one fails; the job fails when any part failed.
+      - name: Tests of this group's parts (from the installed plugin)
+        shell: pwsh
+        run: |
+          $failed = @()
+          foreach ($part in '${{ matrix.group }}'.Split('+')) {
+            $env:WORKFLOW_TYPESCRIPT_RUNNER = if ($part -eq 'hooks') { "$env:RUNNER_TEMP/tsfixture/node_modules/typescript/bin/tsc" } else { '' }
+            Write-Host "::group::part $part"
+            node .github/scripts/run-suite.mjs part $part $env:SANAD_ROOT
+            if ($LASTEXITCODE -ne 0) { $failed += $part }
+            Write-Host "::endgroup::"
+          }
+          if ($failed.Count) { Write-Host "Failed parts: $($failed -join ', ')"; exit 1 }

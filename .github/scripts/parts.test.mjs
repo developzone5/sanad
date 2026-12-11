@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PARTS, problems, testFiles, suiteOf, SUITES } from './parts.mjs';
+import { PARTS, problems, testFiles, suiteOf, SUITES, MACOS_GROUPS, MACOS_JOBS, macosProblems } from './parts.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(here, '..', '..');
@@ -40,6 +40,38 @@ test('this repository: every test file of both suites is in exactly one part, an
   const count = PARTS.reduce((n, p) => n + (p.files ? p.files.length : testFiles(path.join(REPO, p.folder)).length), 0);
   const all = testFiles(path.join(REPO, 'hooks/tests')).length + testFiles(path.join(REPO, 'skills/gate/tests')).length;
   assert.equal(count, all, 'each test file once: the parts hold as many files as the two suites');
+});
+
+// 2026-12-11 (owner): GitHub runs at most 5 macOS jobs at once; validate is one, so the parts run in at most 4.
+test('macOS: every part in exactly one of at most 4 groups, the matrix line names them, and the workflow uses it', () => {
+  assert.equal(MACOS_JOBS, 4);
+  assert.deepEqual(macosProblems(), []);
+  assert.ok(MACOS_GROUPS.length <= MACOS_JOBS);
+  assert.deepEqual(MACOS_GROUPS.flat().sort(), PARTS.map((p) => p.name).sort(), 'each part once');
+  const r = tool('matrix', REPO);
+  const line = r.out.split('\n').find((l) => l.startsWith('macos='));
+  assert.deepEqual(JSON.parse(line.slice('macos='.length)), { group: MACOS_GROUPS.map((g) => g.join('+')) });
+  // The workflow: no part job on macOS; one macOS job per group; with validate, at most 5 macOS jobs.
+  const yml = fs.readFileSync(path.join(REPO, '.github', 'workflows', 'tests.yml'), 'utf8').replace(/\r\n/g, '\n');
+  const jobs = yml.split(/\n(?=  [\w-]+:\n)/);
+  const job = (name) => jobs.find((j) => j.startsWith(`  ${name}:\n`) || j.includes(`\n  ${name}:\n`)) || '';
+  assert.match(job('tests'), /os: \[windows-latest, ubuntu-latest\]/);
+  assert.match(job('tests-macos'), /runs-on: macos-latest/);
+  assert.match(job('tests-macos'), /group: \$\{\{ fromJSON\(needs\.parts\.outputs\.macos\)\.group \}\}/);
+  assert.match(job('parts'), /macos: \$\{\{ steps\.parts\.outputs\.macos \}\}/);
+  assert.match(job('validate'), /os: \[windows-latest, ubuntu-latest, macos-latest\]/);
+  assert.equal(1 + MACOS_GROUPS.length <= 5, true);
+});
+
+test('macOS groups: a part in no group, in two, an unknown name, an empty group and too many groups fail', () => {
+  const parts = [{ name: 'a' }, { name: 'b' }, { name: 'c' }];
+  assert.deepEqual(macosProblems(parts, [['a'], ['b', 'c']]), []);
+  assert.deepEqual(macosProblems(parts, [['a'], ['b']]), ['part c: in no macOS group — add it to one group in MACOS_GROUPS']);
+  assert.deepEqual(macosProblems(parts, [['a', 'b'], ['b', 'c']]), ['part b: in 2 macOS groups']);
+  assert.deepEqual(macosProblems(parts, [['a', 'b', 'c', 'x']]), ['macOS group part x: no such part']);
+  assert.deepEqual(macosProblems(parts, [['a', 'b', 'c'], []]), ['macOS group 2 has no part']);
+  assert.deepEqual(macosProblems(parts, [['a'], ['b'], ['c']], 2), ['macOS: 3 groups, more than 2 jobs']);
+  assert.deepEqual(macosProblems([{ name: 'a+b' }], [['a+b']]), ['part a+b: a "+" in the name — it joins the parts of a macOS group']);
 });
 
 test('the parts: the hook suite whole, the gate suite in parts, the walks in a part of their own', () => {
