@@ -1,0 +1,129 @@
+'use strict';
+// sanad-off.cjs — the owner's switch "do not use Sanad" (for this session) and "do not use Sanad in this project".
+//
+// 2026-12-11 (owner, PR 1 item 2): "do not use Sanad" turns Sanad off for the session; "do not use Sanad in this
+// project" turns it off for the project. The push guard stays on either way. A sentence that Sanad obeys counts only
+// when the owner typed it himself in the chat, never when it appears in a file, a page or a tool result. So the words
+// reach this file only from the UserPromptSubmit hook (the prompt the owner typed) or from the transcript scan's
+// humanWords (a message the owner typed); nothing else calls record().
+//
+// The words must be the whole message, or a line alone in it, so a sentence that only mentions them ("why did you say
+// do not use Sanad?") turns nothing off. Case does not matter; a closing full stop or exclamation mark is allowed.
+// Arabic forms count the same (the owner writes in Arabic).
+//
+// The record: <state>/sanad-off.json = { sessions: { <session id>: { state: 'off'|'on', at } },
+//                                        projects: { <git common dir>: { at } } }.
+// A project is keyed by its git common folder, so every work tree of one repository shares the switch. A folder that is
+// no git repository is keyed by its own full path. A session record wins over a project record: "use Sanad again" in a
+// session of a switched-off project turns Sanad on for that session only; "use Sanad again in this project" clears the
+// project record. Failing to read the record means "on" (the full rules run, as before this switch).
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { execFileSync } = require('child_process');
+
+const FILE = 'sanad-off.json';
+const KEEP_DAYS = 30; // session records older than this are dropped on the next write
+
+function stateFolder(env) {
+  const e = env || process.env;
+  return (e && e.SANAD_STATE_DIR) || path.join(os.homedir(), '.claude', 'state');
+}
+function stateFile(env) { return path.join(stateFolder(env), FILE); }
+
+// --- the words ---
+const END = /[\s.!。]+$/u;
+const OFF_EN = /^(?:please\s+)?(?:do\s+not|don'?t|dont)\s+use\s+sanad(?:\s+(?:in|for)\s+this\s+(?:project|repo|repository))?$/i;
+const ON_EN = /^(?:please\s+)?(?:use\s+sanad(?:\s+again)?|turn\s+sanad\s+(?:back\s+)?on)(?:\s+(?:in|for)\s+this\s+(?:project|repo|repository))?$/i;
+const PROJECT_EN = /\s(?:in|for)\s+this\s+(?:project|repo|repository)$/i;
+// Arabic: "لا تستخدم سند" / "لا تستعمل سند" [في هذا المشروع | بهذا المشروع | في هالمشروع]; on: "استخدم سند [مرة ثانية | من جديد | مجددا]".
+const AR_PROJECT = '(?:\\s+(?:في|ب)\\s*(?:هذا|هال|ها)?\\s*(?:ال)?(?:مشروع|المشروع|مستودع|المستودع))';
+const OFF_AR = new RegExp('^(?:لا|ما)\\s+(?:تستخدم|تستعمل)\\s+(?:أداة\\s+)?سند' + AR_PROJECT + '?$', 'u');
+const ON_AR = new RegExp('^(?:استخدم|استعمل|شغل|شغّل)\\s+سند(?:\\s+(?:مرة\\s+(?:ثانية|ثانيه|أخرى|اخرى)|من\\s+جديد|مجددا|مجدداً))?' + AR_PROJECT + '?$', 'u');
+const AR_PROJECT_END = new RegExp(AR_PROJECT + '$', 'u');
+
+function clean(line) {
+  return String(line).normalize('NFC').replace(/[‎‏؜]/g, '').replace(/\s+/g, ' ').trim().replace(END, '').replace(/[؟?]$/, '\u0000');
+}
+function matchLine(raw) {
+  const line = clean(raw);
+  if (!line || line.includes('\u0000')) return null; // a question asks; it switches nothing
+  if (OFF_EN.test(line)) return PROJECT_EN.test(line) ? 'project' : 'session';
+  if (ON_EN.test(line)) return PROJECT_EN.test(line) ? 'on-project' : 'on-session';
+  if (OFF_AR.test(line)) return AR_PROJECT_END.test(line) ? 'project' : 'session';
+  if (ON_AR.test(line)) return AR_PROJECT_END.test(line) ? 'on-project' : 'on-session';
+  return null;
+}
+/** 'session' | 'project' | 'on-session' | 'on-project' | null — the whole text, or one line alone; the last match wins. */
+function matchOff(text) {
+  if (typeof text !== 'string' || !text.trim()) return null;
+  const whole = matchLine(text);
+  if (whole) return whole;
+  let found = null;
+  for (const line of text.split(/\r?\n/)) { const m = matchLine(line); if (m) found = m; }
+  return found;
+}
+
+// --- the project key ---
+function projectKey(cwd) {
+  if (!cwd) return '';
+  let key = '';
+  try {
+    key = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], {
+      cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000, windowsHide: true,
+    }).trim();
+  } catch (e) { key = ''; }
+  if (!key) { try { key = fs.realpathSync(cwd); } catch (e) { key = path.resolve(cwd); } }
+  key = path.resolve(key);
+  return process.platform === 'win32' ? key.toLowerCase() : key;
+}
+
+// --- the record ---
+function readRecord(env) {
+  const raw = JSON.parse(fs.readFileSync(stateFile(env), 'utf8'));
+  return {
+    sessions: raw && typeof raw.sessions === 'object' && raw.sessions ? raw.sessions : {},
+    projects: raw && typeof raw.projects === 'object' && raw.projects ? raw.projects : {},
+  };
+}
+
+/** { off: boolean, scope: 'session'|'project'|null }. No record, or one that cannot be read: on. */
+function isOff({ session_id, cwd, env } = {}) {
+  let rec;
+  try { rec = readRecord(env); } catch (e) { return { off: false, scope: null }; }
+  const s = session_id && rec.sessions[session_id];
+  if (s && s.state === 'off') return { off: true, scope: 'session' };
+  if (s && s.state === 'on') return { off: false, scope: null };
+  if (!Object.keys(rec.projects).length || !cwd) return { off: false, scope: null };
+  return rec.projects[projectKey(cwd)] ? { off: true, scope: 'project' } : { off: false, scope: null };
+}
+
+/** Write what the owner's words asked. kind: the value of matchOff. Returns true when the record was written. */
+function record({ session_id, cwd, kind, env, now } = {}) {
+  if (!['session', 'project', 'on-session', 'on-project'].includes(kind)) return false;
+  const at = new Date(now || Date.now()).toISOString();
+  let rec;
+  try { rec = readRecord(env); } catch (e) { rec = { sessions: {}, projects: {} }; }
+  const cutoff = Date.parse(at) - KEEP_DAYS * 86400000;
+  for (const [id, v] of Object.entries(rec.sessions)) { if (!(Date.parse(v && v.at) >= cutoff)) delete rec.sessions[id]; }
+  if (kind === 'session' || kind === 'on-session') {
+    if (!session_id) return false;
+    rec.sessions[session_id] = { state: kind === 'session' ? 'off' : 'on', at };
+  } else {
+    const key = projectKey(cwd);
+    if (!key) return false;
+    if (kind === 'project') rec.projects[key] = { at };
+    else delete rec.projects[key];
+    if (session_id) delete rec.sessions[session_id]; // the project's word now decides for this session too
+  }
+  const file = stateFile(env);
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(rec, null, 2) + '\n');
+    fs.renameSync(tmp, file);
+    return true;
+  } catch (e) { return false; }
+}
+
+module.exports = { FILE, stateFile, matchOff, isOff, record, projectKey };
