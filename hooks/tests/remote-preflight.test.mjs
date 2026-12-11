@@ -117,6 +117,22 @@ test('--app starts the app beside the database, under the same hold; --app witho
   fs.rmSync(bare.root, { recursive: true, force: true });
 });
 
+// 2026-12-11 (the macOS run): macOS date has no -d, and the hold came out empty: "(held until )".
+test('macOS date (no -d, takes -v): the hold still has its time', () => {
+  const { root, bin, run, write } = setup({ files: ['engine-up'], config: db });
+  write('db-state', 'running 0 healthy\n');
+  // A date like macOS's: refuses -d, and for -v+<n>M prints a fixed time; it logs what it was asked.
+  write('date', '#!/usr/bin/env bash\necho "$*" >> "$(dirname "$0")/date.log"\n' +
+    'for a in "$@"; do case "$a" in -d) echo "date: illegal option -- d" >&2; exit 1 ;; esac; done\n' +
+    'case "$*" in *-v+*M*) echo 2026-12-11T18:30:00Z ;; *) exit 1 ;; esac\n');
+  fs.chmodSync(path.join(bin, 'date'), 0o755);
+  const r = run('--db', '--hold', '90');
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /READY pc2 docker 29\.9\.2 db larkspur-mysql healthy \(held until 2026-12-11T18:30:00Z\)/);
+  assert.match(fs.readFileSync(path.join(bin, 'date.log'), 'utf8'), /-v\+90M/);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
 test('name down, address answers, engine closed, database stopped: all fixed, then READY with a hold', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const { root, bin, run } = setup({ files: ['name-down'], config: { ...db, 'sanad.remoteAddress': '10.20.40.46' } });
   const r = run('--db', '--hold', '90');

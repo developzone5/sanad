@@ -22,7 +22,8 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '.
 const SLASH = ROOT.replace(/\\/g, '/');
 const CONTEXT = path.join(ROOT, 'hooks', 'sanad-context.js');
 const readJson = (f) => JSON.parse(fs.readFileSync(path.join(ROOT, f), 'utf8'));
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sanad-plugin-test-'));
+// The real path: on macOS the temp folder /var/... is a link to /private/var/..., and a script's own folder is the real one.
+const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'sanad-plugin-test-')));
 test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
 function runContext(part, input, env = {}) {

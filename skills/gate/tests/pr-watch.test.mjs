@@ -511,7 +511,9 @@ test('head changed while watching, checks were green on the old commit: never PA
 });
 
 test('head changed while watching, a red check on the old commit: not a FAIL for the new head either', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
-  const sc = scenario({ view: [{ ...PR, headRefOid: HEAD_A }, { ...PR, headRefOid: HEAD_B }], checks: [[check('unit', 'fail', 5)]], logs: { 5: logLine('FAIL src/a.test.ts', 1) } });
+  // The red check is on the old commit only: a fast runner reads the list again for the new head before the time limit
+  // (2026-12-11, ubuntu), and that read must not show the old red check as the new head's.
+  const sc = scenario({ view: [{ ...PR, headRefOid: HEAD_A }, { ...PR, headRefOid: HEAD_B }], checks: [[check('unit', 'fail', 5)], [check('unit', 'pending', 6)]], logs: { 5: logLine('FAIL src/a.test.ts', 1) } });
   const r = run(sc, '--pr', '12', '--timeout-min', '0.001');
   assert.equal(r.status, 4, r.all);
   assert.doesNotMatch(r.stdout, /PR CHECKS: FAIL/);

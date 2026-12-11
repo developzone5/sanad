@@ -17,6 +17,9 @@ fs.writeFileSync(emptyConfig, '');
 const env = {
   ...process.env, GIT_CONFIG_GLOBAL: emptyConfig, GIT_CONFIG_NOSYSTEM: '1',
   GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.invalid', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.invalid',
+  // No automatic maintenance after a fetch: it packs objects on its own (macOS, 2026-12-11), and the object count
+  // below must change only by what the check writes.
+  GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: 'maintenance.auto', GIT_CONFIG_VALUE_0: 'false', GIT_CONFIG_KEY_1: 'gc.auto', GIT_CONFIG_VALUE_1: '0',
 };
 // Never the plugin's own variables: with both set, session-start.js runs the setup step on the real home.
 delete env.CLAUDE_PLUGIN_ROOT;
@@ -28,10 +31,12 @@ const commit = (cwd, file, text, message) => { fs.writeFileSync(path.join(cwd, f
 const startLine = (cwd) => execFileSync(process.execPath, [path.join(hooks, 'session-start.js')], { input: JSON.stringify({ cwd }), env, encoding: 'utf8', windowsHide: true, timeout: 60000 })
   .split(/\r?\n/).find((l) => l.startsWith('vs origin/staging:')) || '';
 
-/** The loose objects and packs of a clone: what a check that writes nothing leaves as it was. */
+/** The loose objects and packs of a clone: what a check that writes nothing leaves as it was. Only the object folders
+ *  (two hex letters) and pack/: git's own lock files there come and go (maintenance.lock, 2026-12-11, macOS). */
 const objects = (cwd) => {
   const dir = path.join(cwd, '.git', 'objects');
-  return fs.readdirSync(dir).flatMap((d) => (fs.statSync(path.join(dir, d)).isDirectory() ? fs.readdirSync(path.join(dir, d)).map((f) => d + '/' + f) : [])).sort();
+  return fs.readdirSync(dir).filter((d) => /^(?:[0-9a-f]{2}|pack)$/.test(d))
+    .flatMap((d) => fs.readdirSync(path.join(dir, d)).filter((f) => !f.endsWith('.lock')).map((f) => d + '/' + f)).sort();
 };
 
 // A remote with staging, a seed clone that pushes to it, and a feature branch one commit ahead.

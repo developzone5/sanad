@@ -92,7 +92,9 @@ for s in "${services[@]}"; do
 done
 
 # The hold first, so the idle-stop does not stop what is starting.
-until=$(date -u -d "+${hold} minutes" +%Y-%m-%dT%H:%M:%SZ)
+# GNU date (Linux, Git Bash) takes -d; macOS date takes -v instead (2026-12-11, the macOS run: an empty hold).
+until=$(date -u -d "+${hold} minutes" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -v+"${hold}"M +%Y-%m-%dT%H:%M:%SZ)
+case "$until" in [0-9][0-9][0-9][0-9]-*) ;; *) echo "FAILED: could not work out the hold time with this system's date command"; exit 1 ;; esac
 on "echo ${until}> %USERPROFILE%\.claude\docker-hold.txt" >/dev/null
 
 inspect_service() {
