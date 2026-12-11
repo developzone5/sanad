@@ -30,19 +30,24 @@ const HOUR_MS = 60 * 60 * 1000;
 // The stand-in for raw.githubusercontent.com: one answer per path, and how often each path was read.
 const answers = new Map();
 const reads = new Map();
+// A path under /hang/ is never answered: a git fetch from it waits until it is stopped. On Windows the stopped git leaves
+// its http helper running on that connection, so the test that hangs it closes the connection itself (endHangs).
+const hanging = new Set();
+function endHangs() { for (const s of hanging) s.destroy(); hanging.clear(); }
 const server = http.createServer((req, res) => {
   reads.set(req.url, (reads.get(req.url) || 0) + 1);
+  if (req.url.startsWith('/hang/')) { hanging.add(req.socket); return; }
   const a = answers.get(req.url) || { status: 404, body: 'not found' };
-  res.writeHead(a.status, { 'content-type': 'application/json' });
-  res.end(a.body);
+  const answer = () => { res.writeHead(a.status, { 'content-type': 'application/json' }); res.end(a.body); };
+  if (a.delayMs) setTimeout(answer, a.delayMs); else answer();
 });
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 const SERVER = `http://127.0.0.1:${server.address().port}`;
-test.after(() => { server.closeAllConnections?.(); server.close(); });
+test.after(() => { endHangs(); server.closeAllConnections?.(); server.close(); });
 let routes = 0;
-function route(status, body) {
+function route(status, body, delayMs = 0) {
   const p = `/case-${++routes}/plugin.json`;
-  answers.set(p, { status, body: typeof body === 'string' ? body : JSON.stringify(body) });
+  answers.set(p, { status, body: typeof body === 'string' ? body : JSON.stringify(body), delayMs });
   return p;
 }
 const readsOf = (p) => reads.get(p) || 0;
@@ -283,6 +288,48 @@ test('an update.json that is not JSON is read as no record: the version is read 
   assert.equal(cacheOf(h).told, next);
 });
 
+test('sessions that start together: exactly one of them tells the new version', async () => {
+  const h = home();
+  const next = `${major + 1}.0.0`;
+  // The answer comes late, so every session reads the empty record before any of them has written it.
+  const p = route(200, { version: next }, 2000);
+  settle(h, p);
+  const env = hostEnv(h, p);
+  const runs = await Promise.all(Array.from({ length: 5 }, () => start(work(h), env)));
+  for (const r of runs) assert.equal(r.status, 0, r.err);
+  assert.equal(readsOf(p), 5, 'all five read the version: the record was empty for each');
+  assert.equal(runs.filter((r) => r.shown === UPDATE(next)).length, 1, runs.map((r) => r.out).join('\n---\n'));
+  assert.equal(runs.filter(saysUpdate).length, 1, 'and only that one has it in the context');
+  assert.equal(cacheOf(h).told, next);
+});
+
+test('a slow git fetch never costs the notices: later steps are cut or skipped, named, and the output is written', async () => {
+  const h = home();
+  fs.writeFileSync(settingsFile(h), JSON.stringify({ theme: 'dark' }));
+  const next = `${major + 1}.0.0`;
+  const p = route(200, { version: next });
+  const dir = repo(h, 'feat/x');
+  // A remote that never answers: the fetch waits until it is stopped (the hook's own 10 s limit, before this fix).
+  execFileSync('git', ['remote', 'add', 'origin', `${SERVER}/hang/repo.git`], { cwd: dir, env: baseEnv(h), windowsHide: true });
+  let r;
+  try {
+    r = await start(dir, hostEnv(h, p, { SANAD_SESSION_BUDGET_MS: '12000', GIT_TERMINAL_PROMPT: '0' }));
+  } finally {
+    endHangs();
+  }
+  assert.equal(r.status, 0, r.err);
+  assert.ok(r.json, r.out);
+  const shown = r.shown.split('\n');
+  assert.ok(shown.some((l) => l.startsWith('Sanad added to your Claude settings (')), r.shown);
+  assert.ok(shown.includes(UPDATE(next)), r.shown);
+  assert.ok(r.lines.some((l) => l.startsWith('Branch: feat/x')), 'the quick local reads still ran: ' + r.context);
+  assert.ok(r.lines.includes('⚠ git fetch origin failed or timed out — remote comparisons below may be stale; fetch successfully before shipping.'), r.context);
+  assert.ok(r.lines.includes('PR: (skipped: slow)'), r.context);
+  const named = r.lines.find((l) => l.startsWith('(skipped: slow) '));
+  assert.ok(named && named.includes('git fetch') && named.includes('PR lookup'), r.context);
+  assert.ok(!r.lines.includes(GH_LINE) && !r.lines.includes('PR: none for this branch (or gh unavailable)'), 'a skipped lookup claims nothing about gh or the PR');
+});
+
 test('only a session start Claude Code ran from this plugin reads the version: a hand run, another event or folder do not', async () => {
   const next = `${major + 1}.0.0`;
   const cases = [
@@ -393,5 +440,6 @@ test('a repository with no known stack files still gets a Stack line', async () 
   const r = await start(repo(h), baseEnv(h));
   assert.equal(r.status, 0, r.err);
   assert.match(r.out, /^Stack: /m);
+  assert.doesNotMatch(r.out, /skipped: slow/, 'a session start in time skips nothing');
   assert.ok(fs.existsSync(path.join(h, 'state', 'stack')), 'the stack record went to the test folder');
 });

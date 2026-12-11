@@ -69,6 +69,17 @@ function writeCache(file, value) {
   }
 }
 
+// Review 2026-12-11 (Codex, note 10): two sessions that start together both read an empty record and both would tell.
+// Only the session that creates <data>/update-told-<version> (exclusive create) tells. A folder that cannot be written
+// tells anyway: a line said twice is better than one never said.
+function claimTold(dataDir, version) {
+  try {
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.closeSync(fs.openSync(path.join(dataDir, `update-told-${version}`), 'wx'));
+    return true;
+  } catch (e) { return !(e && e.code === 'EEXIST'); }
+}
+
 /** The update line for this session, or ''. `root` is the plugin folder, `dataDir` its data folder. */
 function updateNotice({ root, dataDir, env = process.env, now = Date.now() }) {
   if (!root || !dataDir) return '';
@@ -85,9 +96,11 @@ function updateNotice({ root, dataDir, env = process.env, now = Date.now() }) {
   const next = { ...cache };
   if (due) { next.checkedAt = new Date(now).toISOString(); next.latest = fetchLatest(url); }
   const latest = versionParts(next.latest) ? next.latest : null;
-  const tell = !!latest && newer(latest, current) && next.told !== latest;
-  if (tell) next.told = latest;
-  if (due || tell) writeCache(file, next);
+  const fresh = !!latest && newer(latest, current) && next.told !== latest;
+  // The version is x.y.z (checked above), so the marker name is a plain file name.
+  const tell = fresh && claimTold(dataDir, latest);
+  if (fresh) next.told = latest;
+  if (due || fresh) writeCache(file, next);
   return tell
     ? `Sanad ${latest} is out (this machine has ${current}). Update: claude plugin marketplace update sanad, then claude plugin update sanad@sanad, then restart Claude Code.`
     : '';

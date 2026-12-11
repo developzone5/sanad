@@ -39,20 +39,47 @@ let input = {};
 try { input = JSON.parse(readStdin().trim() || '{}'); } catch (e) { input = {}; }
 const cwd = input.cwd || process.cwd();
 
-function run(cmd, args, timeout) {
+// Review 2026-12-11 (Codex, note 9): the host stops this hook at 45 s (hooks.json), and a stopped hook says nothing, so
+// the setup and update notices of that session would be lost for good (both are saved as said). Every step gets a limit
+// cut to the time left of a 35 s budget; a step with too little time left is not run, and one line names it. A slow step
+// (one with a label: the network, gh, the stack script) leaves RESERVE_MS for the quick local git reads after it.
+// SANAD_SESSION_BUDGET_MS replaces the budget, for tests only.
+const STARTED = Date.now();
+const BUDGET_SEAM = process.env.SANAD_SESSION_BUDGET_MS;
+const BUDGET_MS = BUDGET_SEAM && /^\d+$/.test(BUDGET_SEAM) ? Number(BUDGET_SEAM) : 35000;
+const RESERVE_MS = Math.min(5000, Math.floor(BUDGET_MS / 4));
+const MIN_STEP_MS = 250;
+const skipped = [];   // the steps stopped or not run for time
+/** The limit of a step: its own, cut to the time left. 0: too little time left, do not run it. */
+function stepLimit(want, slow) {
+  const left = STARTED + BUDGET_MS - Date.now() - (slow ? RESERVE_MS : 0);
+  return left < MIN_STEP_MS ? 0 : Math.min(want, left);
+}
+
+function run(cmd, args, timeout, label) {
+  const limit = stepLimit(timeout || 8000, !!label);
+  if (!limit) { skipped.push(label || cmd + ' ' + args[0]); return ''; }
   try {
-    return execFileSync(cmd, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: timeout || 8000, windowsHide: true }).trim();
-  } catch (e) { return ''; }
+    return execFileSync(cmd, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: limit, windowsHide: true }).trim();
+  } catch (e) {
+    if (e && e.code === 'ETIMEDOUT') skipped.push(label || cmd + ' ' + args[0]);
+    return '';
+  }
 }
 // A quiet fetch prints nothing on success, so judge it by its exit status.
-function succeeds(cmd, args, timeout) {
-  return exitCode(cmd, args, timeout) === 0;
+function succeeds(cmd, args, timeout, label) {
+  return exitCode(cmd, args, timeout, label) === 0;
 }
-function exitCode(cmd, args, timeout) {
+function exitCode(cmd, args, timeout, label) {
+  const limit = stepLimit(timeout || 8000, !!label);
+  if (!limit) { skipped.push(label || cmd + ' ' + args[0]); return -1; }
   try {
-    execFileSync(cmd, args, { cwd, stdio: 'ignore', timeout: timeout || 8000, windowsHide: true });
+    execFileSync(cmd, args, { cwd, stdio: 'ignore', timeout: limit, windowsHide: true });
     return 0;
-  } catch (e) { return typeof e.status === 'number' ? e.status : -1; }
+  } catch (e) {
+    if (e && e.code === 'ETIMEDOUT') skipped.push(label || cmd + ' ' + args[0]);
+    return typeof e.status === 'number' ? e.status : -1;
+  }
 }
 
 // These lines show the settings Git reads at startup. They do not prove who set them.
@@ -125,10 +152,14 @@ function setupLines() {
   const script = path.join(ROOT, 'scripts', 'setup.mjs');
   if (!fromHost()) return [];
   if (!fs.existsSync(script)) return [];
+  const limit = stepLimit(30000, true);
+  if (!limit) { skipped.push('setup'); return []; }
   try {
-    const out = execFileSync(process.execPath, [script, '--auto', '--quiet'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000, windowsHide: true });
+    const out = execFileSync(process.execPath, [script, '--auto', '--quiet'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: limit, windowsHide: true });
     return out.split(/\r?\n/).filter(Boolean).map((l) => 'Sanad ' + l);
   } catch (e) {
+    if (e && e.code === 'ETIMEDOUT') skipped.push('setup');
+    // A setup stopped for time still names what it already changed.
     const said = String((e.stdout || '') + (e.stderr || '')).split(/\r?\n/).filter(Boolean);
     return said.length ? said.map((l) => 'Sanad ' + l) : ['Sanad SETUP ERROR: ' + (e.message || 'setup.mjs failed').split('\n')[0]];
   }
@@ -158,6 +189,8 @@ function settingsNotice(setup) {
 // A newer Sanad version: one line, once per version (lib/update-check.cjs), under the same guard as setup.
 function updateLine() {
   if (!fromHost()) return '';
+  // The check may take its whole 5 s; with less time left it waits for the next session (nothing is recorded).
+  if (stepLimit(5000, true) < 5000) { skipped.push('update check'); return ''; }
   try { return require('./lib/update-check.cjs').updateNotice({ root: ROOT, dataDir: process.env.CLAUDE_PLUGIN_DATA }); } catch (e) { return ''; }
 }
 
@@ -174,12 +207,21 @@ const GIT_MISSING = 'Git is not installed or not on PATH: Sanad needs it. Offer 
 const GH_MISSING = 'GitHub CLI (gh): not installed — optional; at the PR step Sanad gives the link to open the PR in the browser.';
 // Without the hook's cwd: a folder that is gone must not read as "git is missing".
 function gitRuns() {
-  try { execFileSync('git', ['--version'], { stdio: 'ignore', timeout: 8000, windowsHide: true }); return true; } catch (e) { return false; }
+  const limit = stepLimit(8000, false);
+  if (!limit) { skipped.push('git --version'); return true; }   // no time to tell: never claim git is missing
+  try { execFileSync('git', ['--version'], { stdio: 'ignore', timeout: limit, windowsHide: true }); return true; } catch (e) {
+    if (e && e.code === 'ETIMEDOUT') { skipped.push('git --version'); return true; }
+    return false;
+  }
 }
 
-// Plain text, as before, when nothing is for the developer's eyes; JSON when something is.
+// Plain text, as before, when nothing is for the developer's eyes; JSON when something is. A step stopped or not run
+// for time is named on the last line.
 function emit(lines, notices) {
-  const text = lines.length ? lines.join('\n') + '\n' : '';
+  const all = skipped.length
+    ? [...lines, '(skipped: slow) ' + [...new Set(skipped)].join(', ') + ': stopped or not run, so this session start ends within its time limit.']
+    : lines;
+  const text = all.length ? all.join('\n') + '\n' : '';
   if (notices.length) {
     process.stdout.write(JSON.stringify({ systemMessage: notices.join('\n'), hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: text } }));
   } else if (text) {
@@ -206,7 +248,7 @@ try {
     process.exit(0);
   }
 
-  const fetched = succeeds('git', ['fetch', 'origin', '--quiet', '--prune'], 10000);
+  const fetched = succeeds('git', ['fetch', 'origin', '--quiet', '--prune'], 10000, 'git fetch');
   const stale = fetched ? '' : ' (⚠ last fetched state — fetch failed)';
   const branch = run('git', ['rev-parse', '--abbrev-ref', 'HEAD']) || '(detached)';
   const remotes = run('git', ['branch', '-r', '--format=%(refname:short)']).split('\n').map((s) => s.trim());
@@ -224,7 +266,7 @@ try {
   // The stack, read from the repository's own project files (saved; re-read only when one changes). 2026-12-11 (owner,
   // plugin PR): an unknown stack is said too, so the first task asks for the test and build commands.
   const stackScript = path.join(__dirname, '..', 'skills', 'gate', 'scripts', 'stack.mjs');
-  const stack = fs.existsSync(stackScript) ? run(process.execPath, [stackScript, '--repo', cwd], 8000) : '';
+  const stack = fs.existsSync(stackScript) ? run(process.execPath, [stackScript, '--repo', cwd], 8000, 'stack') : '';
   if (/^Stack: /.test(stack)) lines.push(stack);
 
   const dirty = run('git', ['status', '--porcelain']).split('\n').filter(Boolean).length;
@@ -242,7 +284,7 @@ try {
     // suite ran again for it). Only a conflict is: the PR's own checks test the combined code. Nothing is written.
     let note = '';
     if (Number(behind) > 0) {
-      const merge = exitCode('git', ['merge-tree', '--write-tree', '--quiet', 'origin/' + integ, 'HEAD'], 15000);
+      const merge = exitCode('git', ['merge-tree', '--write-tree', '--quiet', 'origin/' + integ, 'HEAD'], 15000, 'conflict check');
       note = merge === 0 ? ' — no conflict: no merge needed, the PR checks test the combined code'
         : merge === 1 ? ' — ⚠ conflicts with origin/' + integ + ': merge it into this branch before the ship brief'
           : ' — merge only on a conflict (/ship step 1)';
@@ -251,8 +293,13 @@ try {
   }
 
   if (branch !== '(detached)' && !PROD.test(branch) && branch !== integ) {
-    const prJson = run('gh', ['pr', 'view', '--json', 'number,state,isDraft,baseRefName,url'], 20000);
-    if (prJson) {
+    const before = skipped.length;
+    const prJson = run('gh', ['pr', 'view', '--json', 'number,state,isDraft,baseRefName,url'], 20000, 'PR lookup');
+    // Stopped or not run for time: neither "no PR" nor "gh missing" is known.
+    const ghAnswer = prJson || skipped.length > before ? -1 : exitCode('gh', ['--version'], 10000, 'PR lookup');
+    if (skipped.length > before) {
+      lines.push('PR: (skipped: slow)');
+    } else if (prJson) {
       try {
         const pr = JSON.parse(prJson);
         lines.push('PR #' + pr.number + ' ' + pr.state + (pr.isDraft ? ' (draft)' : '') + ' → base ' + pr.baseRefName + ' · ' + pr.url);
@@ -263,7 +310,7 @@ try {
           lines.push('⚠ PR base is ' + pr.baseRefName + ', not ' + integ);
         }
       } catch (e) { lines.push('PR: (could not parse gh output)'); }
-    } else if (!succeeds('gh', ['--version'], 10000)) {
+    } else if (ghAnswer !== 0) {
       // 2026-12-11 (owner, plugin PR): gh is optional; a missing one is said as such, not as "no PR".
       lines.push(GH_MISSING);
     } else {
