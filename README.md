@@ -143,7 +143,7 @@ Step 2: restart Claude Code, type `/mcp`, choose `atlassian`, choose **Authentic
 
 A stack is "proven" when Sanad has playbooks for it ([skills/braintrust/playbooks](skills/braintrust/playbooks)): .NET, React and Next.js; MySQL, SQL Server and PostgreSQL.
 
-On the first task in a repository, Sanad says whether its stack is proven. If it is not, Sanad asks you once for the test command and the build command. It saves them for this machine, then goes on with the task.
+On the first task in a repository, Sanad says whether its stack is proven. If it is not, Sanad finds the test command and the build command by itself, in this order: the project's own files (package.json scripts, Makefile, pyproject.toml, composer.json and the like), then the project's CI file (for example a GitHub workflow), then the usual commands of the language (Maven, Gradle, Cargo, Go, .NET, pytest). It runs what it found once to see that it works, saves it for this machine, and says in one line which commands it uses and where it found them. It asks you only when nothing works, and then once.
 
 ## Who reviews
 
@@ -432,7 +432,7 @@ claude mcp add --transport http atlassian https://mcp.atlassian.com/v2/mcp
 
 تكون التقنية «مثبتة» إذا كان لدى سند أدلة عمل لها ([skills/braintrust/playbooks](skills/braintrust/playbooks)): ‏.NET وReact وNext.js، وMySQL وSQL Server وPostgreSQL.
 
-في أول مهمة داخل أي مستودع، يخبرك سند هل تقنيته مثبتة أم لا. إن لم تكن، يسألك مرة واحدة عن أمر الاختبار وأمر البناء، ثم يحفظهما لهذا الجهاز ويكمل المهمة.
+في أول مهمة داخل أي مستودع، يخبرك سند هل تقنيته مثبتة أم لا. إن لم تكن، يجد سند أمر الاختبار وأمر البناء بنفسه، بهذا الترتيب: ملفات المشروع نفسه (سكربتات package.json وMakefile وpyproject.toml وcomposer.json وما يشبهها)، ثم ملف CI الخاص بالمشروع (مثل GitHub workflow)، ثم الأوامر المعتادة للغة (Maven وGradle وCargo وGo و.NET وpytest). يشغّل ما وجده مرة واحدة ليتأكد أنه يعمل، ويحفظه لهذا الجهاز، ويخبرك في سطر واحد بالأوامر التي سيستخدمها ومن أين وجدها. لا يسألك إلا إذا لم ينجح شيء، وعندها مرة واحدة فقط.
 
 ## من يراجع
 

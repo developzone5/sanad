@@ -55,7 +55,7 @@ Arguments:
   a new machine, first day:
    4  welcome      a short hello, once, in your language
    5  machine      checks Node.js and Git, offers the install
-   6  stack        proven stack? if not, asks two commands
+   6  stack        proven stack? if not, finds its commands
    7  update       one line when a newer version is out
    8  no gh        the PR as a browser link
 ```
@@ -231,8 +231,10 @@ Then ask: *“Pick a number (or say `all`).”*
 ```
 ┌─ 6 · stack check — the first task in a repo ─────┐
 │ Says if Sanad has playbooks for your stack.      │
-│ If not: asks once for the test and build         │
-│ commands, saves them for this machine, goes on.  │
+│ If not: finds the test and build commands in     │
+│ project files, then CI, then the usual ones;     │
+│ runs them once, saves them for this machine.     │
+│ Asks you only when none works, and then once.    │
 └──────────────────────────────────────────────────┘
 ```
 
@@ -245,14 +247,11 @@ Then ask: *“Pick a number (or say `all`).”*
 A stack with no playbook:
 
 ```
-  This repo's stack is not proven in Sanad:
-  no .NET, React or Next.js project found.
-  What is the test command, and the build command?  ▌
-  you:  go test ./...   ·   go build ./...
-  Saved for this machine. Going on with the task.
+  Stack: no known stack files · not proven — the first task finds and tries the test and build commands
+  PROJECT commands: test: go test -race ./... (from .github/workflows/ci.yml job test step "Test") · build: go build ./... (from usual command for Go (go.mod))
 ```
 
-→ one question per repo and machine, then the loop runs as usual.
+→ no question when a command works; one question per repo and machine only when none does.
 
 ---
 
