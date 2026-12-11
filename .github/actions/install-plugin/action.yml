@@ -1,6 +1,7 @@
 name: Install Sanad the way a developer does
 description: >-
-  A clean machine installs Claude Code, then the plugin from this repository's marketplace, then runs the setup step once.
+  A clean machine installs Claude Code, then the plugin with the one install command (this checkout as the source), then
+  runs the setup step once.
   No login is needed to add a marketplace or install a plugin. Sets SANAD_ROOT to the installed plugin folder.
   Every job of the test run uses it, so each part runs from the installed plugin, as one job did before (2026-12-11).
 runs:
@@ -13,9 +14,8 @@ runs:
     - name: Install the plugin (fresh machine)
       shell: pwsh
       run: |
-        claude plugin marketplace add ./
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        claude plugin install sanad@sanad
+        # The one command of the README, with this checkout as the source instead of developzone5/sanad.
+        claude plugin install sanad --marketplace ./
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         # $HOME is the user's home on Windows, macOS and Linux alike; forward slashes work on all three.
         $installed = Get-Content (Join-Path $HOME '.claude/plugins/installed_plugins.json') -Raw | ConvertFrom-Json
