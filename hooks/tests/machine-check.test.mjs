@@ -83,8 +83,10 @@ function barePath(shell) {
 }
 
 function run(shell, pathValue) {
+  // No input: the check never reads it, and a shell that ends before the input is written breaks the write (EPIPE, the
+  // second three-system run, sh on Linux with an empty PATH). The host's own input is the host's to write.
   const r = spawnSync(shell.exe, shell.args(check.command), {
-    input: JSON.stringify({ hook_event_name: 'SessionStart', source: 'startup' }),
+    stdio: ['ignore', 'pipe', 'pipe'],
     encoding: 'utf8', env: envWithPath(pathValue), windowsHide: true, timeout: 60000,
   });
   assert.equal(r.error, undefined, String(r.error));
