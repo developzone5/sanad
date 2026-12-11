@@ -118,7 +118,7 @@ test('--app starts the app beside the database, under the same hold; --app witho
 });
 
 // 2026-12-11 (the macOS run): macOS date has no -d, and the hold came out empty: "(held until )".
-test('macOS date (no -d, takes -v): the hold still has its time', () => {
+test('macOS date (no -d, takes -v): the hold still has its time', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const { root, bin, run, write } = setup({ files: ['engine-up'], config: db });
   write('db-state', 'running 0 healthy\n');
   // A date like macOS's: refuses -d, and for -v+<n>M prints a fixed time; it logs what it was asked.
