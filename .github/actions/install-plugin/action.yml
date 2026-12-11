@@ -17,9 +17,10 @@ runs:
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         claude plugin install sanad@sanad
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        $installed = Get-Content (Join-Path $env:USERPROFILE '.claude\plugins\installed_plugins.json') -Raw | ConvertFrom-Json
+        # $HOME is the user's home on Windows, macOS and Linux alike; forward slashes work on all three.
+        $installed = Get-Content (Join-Path $HOME '.claude/plugins/installed_plugins.json') -Raw | ConvertFrom-Json
         $root = $installed.plugins.'sanad@sanad'[0].installPath
-        if (-not $root -or -not (Test-Path (Join-Path $root 'hooks\hooks.json'))) { Write-Error "the plugin is not installed: $root"; exit 1 }
+        if (-not $root -or -not (Test-Path (Join-Path $root 'hooks/hooks.json'))) { Write-Error "the plugin is not installed: $root"; exit 1 }
         "SANAD_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
         Write-Host "installed at $root"
 
@@ -28,4 +29,4 @@ runs:
       shell: pwsh
       env:
         SANAD_SETUP_NO_TASKS: '1'
-      run: node (Join-Path $env:SANAD_ROOT 'scripts\setup.mjs')
+      run: node (Join-Path $env:SANAD_ROOT 'scripts/setup.mjs')

@@ -29,7 +29,7 @@ export const PARTS = [
     'evidence-line-guards-round3.test.mjs', 'evidence-remote.test.mjs', 'last2-plan-places.test.mjs',
     'last2-pr-findings.test.mjs', 'last2-start-round.test.mjs', 'note-cap-tools.test.mjs', 'note-check-siblings.test.mjs',
     'orca-launch-effort.test.mjs', 'owner-questions.test.mjs', 'pr-watch.test.mjs', 'pre-review-stream.test.mjs',
-    'pre-review.test.mjs', 'proof-record-same-command.test.mjs', 'red-proof-ambiguous.test.mjs',
+    'pre-review.test.mjs', 'pr-link.test.mjs', 'proof-record-same-command.test.mjs', 'red-proof-ambiguous.test.mjs',
     'review-brief-recheck.test.mjs', 'round-plan.test.mjs', 'run-steps.test.mjs', 'sanad-old-entries.test.mjs',
     'sanad-size.test.mjs',
   ] },

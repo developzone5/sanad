@@ -29,9 +29,15 @@ jobs:
           cat "$RUNNER_TEMP/parts.out"
           grep '^matrix=' "$RUNNER_TEMP/parts.out" >> "$GITHUB_OUTPUT"
 
+  # 2026-12-11 (owner, any machine): Windows, macOS and Linux run the same jobs: install as a developer does, setup, every
+  # test part, the walks. PowerShell (pwsh) is on every GitHub runner, so each step has one text for all three.
   validate:
-    name: validate, install and setup (windows)
-    runs-on: windows-latest
+    name: validate, install and setup (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -43,7 +49,7 @@ jobs:
 
       # An update does not deliver a release whose version did not change (workflow-changes.md, Version).
       - name: Plugin version goes up when plugin files change
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && matrix.os == 'ubuntu-latest'
         shell: pwsh
         run: node .github/scripts/version-check.mjs "origin/${{ github.base_ref }}"
 
@@ -57,7 +63,7 @@ jobs:
         shell: pwsh
         env:
           SANAD_SETUP_NO_TASKS: '1'
-        run: node (Join-Path $env:SANAD_ROOT 'scripts\setup.mjs') --check
+        run: node (Join-Path $env:SANAD_ROOT 'scripts/setup.mjs') --check
 
       # The whole folder, so a new CI runner test is never left out.
       - name: CI runner tests
@@ -66,12 +72,14 @@ jobs:
         run: node --test
 
   tests:
-    name: ${{ matrix.part }} (windows)
+    name: ${{ matrix.part }} (${{ matrix.os }})
     needs: parts
-    runs-on: windows-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.parts.outputs.matrix) }}
+      matrix:
+        part: ${{ fromJSON(needs.parts.outputs.matrix).part }}
+        os: [windows-latest, ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
 
