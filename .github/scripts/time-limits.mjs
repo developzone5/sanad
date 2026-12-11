@@ -1,0 +1,199 @@
+#!/usr/bin/env node
+// time-limits.mjs — the tests with a wall-clock limit, and how CI judges a suite that failed only in them.
+//
+// 2026-12-10 (owner, plugin PR, Part 4): "Tests with a time limit run on GitHub only." Each test on TIME_LIMIT_TESTS is
+// skipped unless GITHUB_ACTIONS is "true" (a `skip` option on the test itself); hooks/tests/time-limit-list.test.mjs keeps
+// this list equal to the timed tests of both suites and checks that each one carries that skip. On GitHub a suite that
+// failed only in those tests, or only in a helper stopped at its limit (HELPER_LIMIT_FILES), runs their files again,
+// alone, and each must pass there (run-suite.mjs). Any other failing test fails the step.
+// The list and its rules came from scripts/install-lists.mjs, which went with the installer; paths are now the plugin's
+// own (hooks/tests/..., skills/gate/tests/...).
+//
+//   timing   the words of the check on measured time: only that check is the clock, another failure of the test is real.
+//   (none)   the limit is inside the tool or the wait the test starts (`--timeout-min 0.05`, a 5 s container wait, a 200 ms
+//            lock wait): when the time runs out first the tool gives another answer, so any check of the test can fail.
+//   no title every test of the file runs under such a limit.
+const inTool = (file, ...titles) => titles.map((title) => ({ file, title }));
+export const TIME_LIMIT_TESTS = [
+  { file: 'skills/gate/tests/sanad.test.mjs', title: 'next answers in under 1 second on a repository with 1,500 untracked files, and reads no proof for it', timing: /AssertionError[^\n]*: next took \d+ ms/ },
+  { file: 'skills/gate/tests/change-set.test.mjs', title: 'a folder with 1,500 untracked files: a FOREIGN? answer in under 2 seconds that names the folder once', timing: /AssertionError[^\n]*: took \d+ ms/ },
+  { file: 'skills/gate/tests/pre-review-stream.test.mjs', title: 'three checks of 0.1 s, 1 s and 3 s print their lines at those times, and the summary comes last', timing: /AssertionError[^\n]*: the (?:0\.1 s check is printed when it ends, not with the slow ones|1 s check at about 1 s): \d+ ms/ },
+  { file: 'skills/gate/tests/pre-review-stream.test.mjs', title: 'an instant failure is printed at once, with its lines, while a slow check still runs', timing: /AssertionError[^\n]*: printed long before the slow check ends: / },
+  { file: 'skills/gate/tests/test-machine-lock.test.mjs', title: 'two proofs share the machine (the server\'s and the page\'s), and another host is never waited for', timing: /AssertionError[^\n]*: (?:a second proof waited|a check on another host waited)/ },
+  { file: 'hooks/tests/scan-incremental.test.mjs', title: 'a large transcript is read in pieces and a later call reads only the new part fast', timing: /AssertionError[^\n]*: a later call took \d+(?:\.\d+)? ms/ },
+  { file: 'hooks/tests/guard-gaps.test.mjs', title: 'F4: an unreadable remote or an oversized outgoing set denies within the deadline', timing: /AssertionError[^\n]*: decision arrives before the hook timeout/ },
+  { file: 'hooks/tests/guard-nested.test.mjs', title: 'H1 guards: everyday remote and here-document commands stay allowed', timing: /AssertionError[^\n]*: does not hang: \d+ ms/ },
+  { file: 'hooks/tests/note-block.test.mjs', title: 'the reader never hangs: a line of 10,000 spaces and other long lines are read in under 100 ms', timing: /AssertionError[^\n]*: [^\n]+: \d+\.\d ms/ },
+  { file: 'hooks/tests/remote-sync.test.mjs', title: 'a lock left by a sync that is gone is taken over at once', timing: /AssertionError[^\n]*: no long wait for a process that is gone/ },
+  { file: 'hooks/tests/review-store-lock.test.mjs', title: 'eight processes write eight records at once: every acknowledged one is readable', timing: /AssertionError[^\n]*: all eight get the lock within the wait/ },
+  { file: 'skills/gate/tests/note-check.test.mjs', title: 'one very long line in the answer is read fast, and a verdict on a long line still counts', timing: /AssertionError[^\n]*: three long lines read in \d+ ms/ },
+  { file: 'skills/gate/tests/pre-review.test.mjs', title: 'a folder with 1,500 untracked files: one failed check with the FOREIGN? line, in under 5 seconds, and no other check starts', timing: /AssertionError[^\n]*: it took \d+ ms/ },
+  { file: 'skills/gate/tests/proof-record-breaks.test.mjs', title: 'a writer killed between the temp file and the rename: the record reads as before and the next writer goes on at once', timing: /AssertionError[^\n]*: the lock of a writer that is gone is taken over at once/ },
+  { file: 'skills/gate/tests/sanad-timer.test.mjs', title: 'request starts the new timer itself: named after --repo, the active one, and report reads it', timing: /falsy value:\s+assert\.ok\(Math\.abs\(Date\.now\(\) - first\.at\.getTime\(\)\) < 60000\)/ },
+  { file: 'skills/gate/tests/size-check.test.mjs', title: '2026-11-19: 1,500 untracked files end the run with the FOREIGN? line in under 5 seconds, nothing sized', timing: /AssertionError[^\n]*: took \d+ ms/ },
+  { file: 'skills/gate/tests/test-machine-lock.test.mjs', title: 'the file of a process that has ended is taken over at once, and an old broken file too', timing: /falsy value:\s+assert\.ok\(Date\.now\(\) - start < 1000\)/ },
+  // The limit is inside the tool the test starts, and the tool names it in its answer: only that answer is the clock.
+  { file: 'hooks/tests/check-lock-guard.test.mjs', title: 'a real check (evidence.mjs) holds a lock this hook honours while the check runs', timing: /: Timed out/ },
+  { file: 'hooks/tests/remote-sync.test.mjs', title: 'two syncs started together both finish: the second waits for the first', timing: /another sync from this machine has run for 10 minutes/ },
+  // Only the tests that wait for the web server to answer (review 2026-12-10, Codex note 15: the other tests of the file
+  // stop before that wait and run everywhere).
+  ...['start brings the app up in one step; a second start and a stop end only what this script started',
+    'only the empty 200 response makes the configured check path ready after 500 and 404',
+    'a redirect on the default path is ready',
+    'a persistent HTTP error prints the last code and logs, and stops the link and server',
+  ].map((title) => ({ file: 'hooks/tests/remote-web.test.mjs', title, timing: /WEB-ERROR: HTTP \d+|WEB-DOWN: \S+ did not answer within \d+s/ })),
+  { file: 'hooks/tests/review-store-lock-start-together.test.mjs', timing: /answers: false(?:,false){7}/ },
+  { file: 'skills/gate/tests/browser-start.test.mjs', title: 'no browser on this PC: the app is not started either; a running app given by --url is not started again', timing: /the app does not answer at/ },
+  { file: 'skills/gate/tests/notes-dir.test.mjs', title: 'two processes add pins at once and every pin is kept, each with its own round', timing: /ERR locked / },
+  { file: 'skills/gate/tests/proof-record-breaks.test.mjs', title: 'two processes write their breaks at the same time: every result is kept', timing: /RECORD_BUSY|record busy: another writer/ },
+  { file: 'skills/gate/tests/proof-record-breaks.test.mjs', title: 'a lock held by a live writer: the second writer waits for it and writes after', timing: /RECORD_BUSY|record busy: another writer/ },
+  { file: 'skills/gate/tests/ready-trusted.test.mjs', title: '[A3.1] the budget of the size and the time used: ready, next and the PR report show them; the setting wins', timing: /used 3[1-9] min|BUDGET REACHED: 3[1-9] of/ },
+  { file: 'skills/gate/tests/ready-trusted.test.mjs', title: '[A3.1] review: start keeps the task timer folder, so a later session still reads the time used', timing: /used 2[6-9] min/ },
+  // The other process holds the lock for 1.2 to 1.5 s: on a busy machine that is over before the test starts to wait.
+  { file: 'skills/gate/tests/test-machine-lock.test.mjs', title: 'a test run waits while a proof holds the machine, and goes on when the proof ends', timing: /AssertionError[^\n]*: the check did not wait/ },
+  { file: 'skills/gate/tests/test-machine-lock.test.mjs', title: 'a proof waits while a test run holds the machine', timing: /AssertionError[^\n]*: the proof did not wait/ },
+  // remote-preflight.sh runs with a 5 s wait there (2 s and 1 s in two tests), and the test stops it after 20 s.
+  { file: 'hooks/tests/remote-preflight.test.mjs' },
+  ...inTool('skills/gate/tests/browser-check.test.mjs',
+    'a real run in the installed Edge or Chrome: loaded, console errors, failed requests, ticket lines and one screenshot per row'),
+  ...inTool('skills/gate/tests/browser-start.test.mjs',
+    'review: a start that hangs ends at its limit; another address than the record, or a server error, is named at once'),
+  ...inTool('skills/gate/tests/evidence.test.mjs',
+    'process timeout, spawn failure and output overflow cannot pass',
+    'HTTP asserts expected rejection, code and persisted state and rejects false smoke success'),
+  ...inTool('skills/gate/tests/notes-dir.test.mjs',
+    'with a live lock the second writer waits; it never writes without the lock',
+    'a lock left by a dead process is taken over; an unsigned or very old one only when it is old enough',
+    'a killed writer leaves a whole file, a reader beside it never sees a part, and the next writer goes on'),
+  ...inTool('skills/gate/tests/pr-watch.test.mjs',
+    'checks still pending at the time limit end as PENDING with their names',
+    'a red check with another one still pending at the time limit ends as FAIL and names the pending one',
+    'a draft whose only pending check is not an Actions run ends as DRAFT after three looks, exit 3',
+    'on a draft, a red Actions check is reported without waiting for a check that has no run',
+    'guard: a green list first seen at the time limit still gets its second look and ends PASS',
+    'guard: a call that failed before the time limit is "could not ask", never NONE',
+    'head changed while watching, time is out: not a PASS, exit 4 and it says the head changed',
+    'head changed while watching, checks were green on the old commit: never PASS on the new head',
+    'head changed while watching, a red check on the old commit: not a FAIL for the new head either',
+    'a head change found just before the time limit ends as PENDING "head changed" (exit 4), not NONE',
+    '1: a required check that is never listed stays pending until the time is out: exit 4',
+    '1: names match exactly after trim, without case; --require may repeat and holds commas',
+    '1: git config sanad.requiredChecks names the required checks (several values, commas inside); --require adds to it',
+    'r3: a check name with a comma (a matrix job) can be required: from GitHub, from --require, from git config',
+    'r5: a required check that is already skipped is said once, and is in the PENDING line',
+    'r6: a required name that matches no listed check shows the real names, once at the first settled look and at the end',
+    'r7: a draft with nothing passed and a required name not listed ends on the third look with the DRAFT line',
+    'r3-1: a suite required by a ruleset that never started is never a PASS: PENDING, exit 4',
+    'r3-1: a suite required by classic branch protection (contexts and checks) that never started is not a PASS',
+    'r4-2: a requirement read at look 1 is kept when that source fails at later looks',
+    'r4-3: the rules are asked with a page size of 100 and every page; names on a later page count',
+    'f1: the required answer says pending while the list is green: keeps waiting, never a PASS'),
+  ...inTool('skills/gate/tests/pre-review-wait.test.mjs',
+    'two runs started together execute each slow check once: the second waits and reads the answer',
+    'must not change: a run on other code never waits for, or reads, the pass of the old code',
+    'killing the first run lets the second run the check itself'),
+  ...inTool('skills/gate/tests/red-proof-resume.test.mjs',
+    'one run past the time limit: that break is saved as timeout, never caught; the finished breaks are kept; NOT PROVED, exit 5'),
+  ...inTool('skills/gate/tests/red-proof-stuck-db.test.mjs',
+    'a red run still going at twice the slowest finished red run is stopped as stuck, long before the time limit',
+    'without two finished red runs there is no stuck stop: only the time limit stops a hang'),
+  ...inTool('skills/gate/tests/red-proof-u2.test.mjs',
+    'U2-5: the run line of a caught break carries the tail; a proof killed after two caught breaks has left two tails'),
+  ...inTool('skills/gate/tests/red-proof.test.mjs',
+    '--timeout-min: a run past the limit is stopped with its whole process tree and named as TIMEOUT; files restored',
+    '--timeout-min with one --break: the file in the working folder comes back after the stop',
+    '--break: SIGINT, SIGTERM and SIGBREAK stop the run, put the file back and end the run',
+    'the log holds the green and old-code runs while a slow break still runs'),
+  ...inTool('skills/gate/tests/review-brief.test.mjs',
+    'a failed size check is named in the brief'),
+  ...inTool('skills/gate/tests/small-faults.test.mjs',
+    'problem 5: the proof log\'s first line names its test folder'),
+  ...inTool('skills/gate/tests/test-machine-lock.test.mjs',
+    'a wait past its limit stops the run (null) and says so: it never runs beside the other side',
+    'a lock file being written (not readable yet) is waited for, never removed; an old broken one is removed'),
+];
+// The test files that stop a helper process (git, a hook, a script) after a limit. Any test of them can fail on that stop, so
+// these failures are the clock there: the stop itself, or an exit code that is null because the process was stopped.
+// These run everywhere (the limit only stops a hang); CI runs a file again alone when only such a stop failed it.
+export const HELPER_LIMIT_FILES = [
+  ...[
+    'ask-decision.test.mjs', 'check-lock-guard.test.mjs', 'guard-gaps.test.mjs', 'guard-nested.test.mjs',
+    'native-runners.test.mjs', 'notes-go-on-hygiene.test.mjs', 'process-start.test.mjs', 'process.test.mjs',
+    'publishing.test.mjs', 'push-guard-promise.test.mjs', 'push-lock.test.mjs', 'remote-busy-start.test.mjs', 'remote-preflight.test.mjs',
+    'remote-web.test.mjs', 'review-notes.test.mjs', 'review-reuse-equivalence.test.mjs', 'review-reuse-record.test.mjs',
+    'review-reuse-repair.test.mjs', 'session-start-behind.test.mjs', 'session-start-switches.test.mjs', 'stop-gate-environment.test.mjs',
+    'stop-gate-lines-alone.test.mjs', 'stop-gate-once.test.mjs', 'stop-gate-promise.test.mjs', 'stop-gate-red-proof.test.mjs',
+    'stop-gate-remote-tip.test.mjs', 'stop-gate-switch-other-folder.test.mjs', 'task-folder.test.mjs', 'timer-first-request.test.mjs',
+    'workflow.test.js',
+  ].map((n) => 'hooks/tests/' + n),
+  ...[
+    'evidence.test.mjs', 'last3-recheck-notes.test.mjs', 'pr-watch.test.mjs', 'project-checks-other-pc.test.mjs', 'proof-record-identity.test.mjs', 'proof-select.test.mjs', 'real-walk.test.mjs',
+    'red-proof-ambiguous.test.mjs', 'red-proof-changed-since.test.mjs', 'red-proof-check-plan.test.mjs', 'red-proof-named-tests.test.mjs',
+    'red-proof-nothing.test.mjs', 'red-proof-old-red-facts.test.mjs', 'red-proof-one-run.test.mjs', 'red-proof-resume.test.mjs',
+    'red-proof-run-record.test.mjs', 'red-proof-scripts.test.mjs', 'red-proof-stuck-db.test.mjs', 'red-proof-u2.test.mjs', 'red-proof-v1.test.mjs',
+    'red-proof-warm-join.test.mjs', 'red-proof-z3.test.mjs', 'red-proof.test.mjs', 'review-brief.test.mjs', 'run-steps.test.mjs',
+  ].map((n) => 'skills/gate/tests/' + n),
+];
+export const HELPER_STOPPED = /\bspawn(?:Sync)? [^\n]* ETIMEDOUT\b|test timed out after \d+ms|Script execution timed out after \d+ms|Native probe must complete, not time out\.|gave no decision before the test stopped it|^\s*null !== \d+\s*$/m;
+
+// The failing tests of a spec-reporter log: [{ file, title, text }], one per block of the "failing tests:" part, each
+// from its `test at <file>:<line>:<col>` line and the `✖ <title> (<n>ms)` line under it. null when the part is missing,
+// a failure has no such lines, or the count differs from the run's own `ℹ fail <n>` (a log cut short).
+export function failingTests(log) {
+  const text = String(log || '').replace(/\r\n/g, '\n');
+  const at = text.indexOf('\n✖ failing tests:');
+  if (at < 0) return null;
+  const summary = [...text.matchAll(/^ℹ fail (\d+)\s*$/gm)].map((m) => Number(m[1]));
+  if (summary.length !== 1 || !(summary[0] > 0)) return null;
+  const part = text.slice(at + 1);
+  const heads = (part.match(/^✖ /gm) || []).length - 1;   // the heading itself is one
+  const blocks = part.split(/\n(?=test at )/).slice(1);
+  const out = [];
+  for (const b of blocks) {
+    const m = /^test at (.+?):\d+:\d+\n✖ (.+?) \(\d+(?:\.\d+)?m?s\)\n/.exec(b);
+    if (!m) return null;
+    out.push({ file: m[1].replace(/\\/g, '/'), title: m[2], text: b });
+  }
+  if (!out.length || out.length !== heads || out.length !== summary[0]) return null;
+  return out;
+}
+
+// The path of a failing test file in its suite's tests folder. The runner names it from the folder it runs in
+// ("sub/x.test.mjs"); a path that holds a suite folder ("hooks/tests/x.test.mjs", an absolute one) is cut after it.
+// 2026-12-08 (Codex review): the cut after the first "tests/" turned "checks/tests/basic.test.mjs" into "basic.test.mjs",
+// another file. A path that starts with "tests/" was printed from the suite's own parent folder (skills/gate, hooks).
+export function suiteFile(file) {
+  const f = String(file || '').replace(/\\/g, '/').replace(/^\.\//, '');
+  const m = /(?:^|\/)(?:hooks|skills\/gate)\/tests\/(.+)$/.exec(f) || /^tests\/(.+)$/.exec(f);
+  return m ? m[1] : f;
+}
+
+/** The files of a failed suite to run again alone, as paths in its tests folder, or null when any failure is real. */
+export function retryFiles(log, suite) {
+  const failed = failingTests(log);
+  if (!failed) return null;
+  const folder = suite === 'hooks' ? 'hooks/tests/' : 'skills/gate/tests/';
+  const names = [];
+  for (const f of failed) {
+    const name = suiteFile(f.file);
+    const clock = TIME_LIMIT_TESTS.some((t) => t.file === folder + name && (t.title === undefined || t.title === f.title) && (!t.timing || t.timing.test(f.text)));
+    if (!clock && !(HELPER_LIMIT_FILES.includes(folder + name) && HELPER_STOPPED.test(f.text))) return null;
+    if (!names.includes(name)) names.push(name);
+  }
+  return names;
+}
+
+/**
+ * Does the run of one file alone show a pass for each of its tests that failed in the suite? A skipped test is no pass.
+ * Two tests of a file may share a title; each failed one needs a pass of its own.
+ */
+export function passedAlone(log, again, file) {
+  const failed = (failingTests(log) || []).filter((f) => suiteFile(f.file) === file);
+  const text = String(again || '').replace(/\r\n/g, '\n');
+  const passed = new Map();
+  for (const m of text.matchAll(/^ *✔ (.+?) \(\d+(?:\.\d+)?m?s\)$/gm)) passed.set(m[1], (passed.get(m[1]) || 0) + 1);
+  const skipped = new Set([...text.matchAll(/^ *﹣ (.+?) \(\d+(?:\.\d+)?m?s\)/gm)].map((m) => m[1]));
+  const need = new Map();
+  for (const f of failed) need.set(f.title, (need.get(f.title) || 0) + 1);
+  return failed.length > 0 && [...need].every(([title, n]) => (passed.get(title) || 0) >= n && !skipped.has(title));
+}

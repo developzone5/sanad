@@ -532,7 +532,7 @@ test('review: with the tests-only switch on, ready sizes the change once (the la
 });
 
 // 2026-11-30 (owner, light path A task 3): a time budget per size, in the settings, with the targets as defaults.
-test('[A3.1] the budget of the size and the time used: ready, next and the PR report show them; the setting wins', async () => {
+test('[A3.1] the budget of the size and the time used: ready, next and the PR report show them; the setting wins', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async () => {
   const fx = fixture();
   await task(fx);
   allTrusted(fx);
@@ -555,7 +555,7 @@ test('[A3.1] the budget of the size and the time used: ready, next and the PR re
   assert.match((await cmd(fx, 'ready')).out, /^READY time: budget 40 min \(medium, default\)/m);
 });
 
-test('[A3.1] review: start keeps the task timer folder, so a later session still reads the time used', async () => {
+test('[A3.1] review: start keeps the task timer folder, so a later session still reads the time used', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async () => {
   const fx = fixture();
   await task(fx);
   allTrusted(fx);
@@ -924,9 +924,10 @@ test('review: the gate\'s checks need a whole pre-review run made with today\'s 
 test('task 2: ready reads a background round run from its finish notice, and counts its own record lines only', async () => {
   const { sessionRuns, isRoundRun } = await import('../scripts/trusted.mjs');
   const dir = path.join(root, 'round-bg');
-  const installed = path.join(dir, '.claude', 'skills', 'gate', 'scripts');
-  fs.mkdirSync(installed, { recursive: true });
-  for (const f of ['sanad.mjs', 'pre-review.mjs', 'evidence.mjs']) fs.writeFileSync(path.join(installed, f), '');
+  fs.mkdirSync(dir, { recursive: true });
+  // 2026-12-10 (plugin PR): the scanner credits only this plugin's own sanad.mjs (its root, not any `.claude` copy),
+  // so the round runs the real gate scripts folder.
+  const installed = GATE;
   const at = installed.replace(/\\/g, '/');
   const command = `node ${at}/sanad.mjs round --repo C:/r --notes C:/n`;
   assert.equal(isRoundRun(command, { installedDir: installed }), true);
@@ -950,6 +951,17 @@ test('task 2: ready reads a background round run from its finish notice, and cou
   assert.equal(seenRecord(stepSaid, { toolFile: 'pre-review.mjs', kind: 'pre-review', tree, record, installedDir: installed }), false);
   // Another tool's record (the proof) never comes through the round's credit.
   assert.equal(seenRecord(runs, { toolFile: 'red-proof.mjs', kind: 'pre-review', tree, record, installedDir: installed }), false);
+  // 2026-12-10 (plugin PR, Codex re-check note 6): the Git Bash /c/ form counts as the transcript reader counts it, only
+  // for the Bash tool; PowerShell reads /c/Users/... as C:\c\Users\..., another file.
+  const drive = /^([A-Za-z]):\/(.*)$/.exec(at);
+  if (drive && process.platform === 'win32') {
+    const gitBash = `node "/${drive[1].toLowerCase()}/${drive[2]}/sanad.mjs" round --repo C:/r --notes C:/n`;
+    assert.equal(isRoundRun(gitBash, { installedDir: installed }), true, 'a bare command: Git Bash');
+    const asTool = (tool) => runs.map((r) => ({ ...r, command: gitBash, tool }));
+    assert.equal(seenRecord(asTool('Bash'), { toolFile: 'pre-review.mjs', kind: 'pre-review', tree, record, installedDir: installed }), true, 'Bash');
+    assert.equal(seenRecord(asTool('PowerShell'), { toolFile: 'pre-review.mjs', kind: 'pre-review', tree, record, installedDir: installed }), false, 'PowerShell');
+    assert.equal(runs.find((r) => r.id === 'r1').tool, 'Bash', 'a session run knows its tool');
+  }
 
   // Review (2026-12-07, Codex note 3): a notice that names another job's output file adds nothing to this launch.
   const launchNamed = (log2, notice) => fs.writeFileSync(log2, [

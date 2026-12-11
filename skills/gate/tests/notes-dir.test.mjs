@@ -206,7 +206,7 @@ test('a version 2 file or a broken file is refused by its name, by readers and w
   }
 });
 
-test('two processes add pins at once and every pin is kept, each with its own round', async () => {
+test('two processes add pins at once and every pin is kept, each with its own round', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async () => {
   const notes = notesDir();
   const done = await Promise.all(['a', 'b', 'c', 'd'].map(tag => start(['pins', notes, '6', tag])));
   for (const d of done) assert.equal(d.code, 0, d.out);
@@ -217,7 +217,7 @@ test('two processes add pins at once and every pin is kept, each with its own ro
   assert.deepEqual(fs.readdirSync(notes), ['review-pin.json'], 'no lock and no temp file is left');
 });
 
-test('with a live lock the second writer waits; it never writes without the lock', async () => {
+test('with a live lock the second writer waits; it never writes without the lock', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async () => {
   const notes = notesDir(), file = paths(notes).pins;
   addPin(notes, pin('A'));
   const before = bytes(file);
@@ -246,7 +246,7 @@ test('with a live lock the second writer waits; it never writes without the lock
   assert.deepEqual(readPins(notes).map(x => x.round), [1, 2]);
 });
 
-test('a lock left by a dead process is taken over; an unsigned or very old one only when it is old enough', () => {
+test('a lock left by a dead process is taken over; an unsigned or very old one only when it is old enough', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const notes = notesDir(), file = paths(notes).decisions;
   addDecision(notes, { kind: 'note', words: 'one' });
   // A writer killed between the temp file and the rename: its lock, its half-written temp file, the old file whole.
@@ -275,7 +275,7 @@ test('a lock left by a dead process is taken over; an unsigned or very old one o
   assert.deepEqual(fs.readdirSync(notes), ['decisions.json']);
 });
 
-test('a killed writer leaves a whole file, a reader beside it never sees a part, and the next writer goes on', async () => {
+test('a killed writer leaves a whole file, a reader beside it never sees a part, and the next writer goes on', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async () => {
   const notes = notesDir();
   let count = 0;
   for (const more of [3, 7, 12]) {

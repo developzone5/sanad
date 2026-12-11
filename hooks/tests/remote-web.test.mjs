@@ -120,7 +120,7 @@ function seedHead(repo) {
 
 // 2026-11-11 (TUW-242, TUW-243): a link to an old web server held the ports here, the new server came up on
 // another port behind it, and three web servers stayed on the test machine.
-test('start brings the app up in one step; a second start and a stop end only what this script started', () => {
+test('start brings the app up in one step; a second start and a stop end only what this script started', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const t = setup();
   try {
     const first = t.run('start', '--hold', '45');
@@ -202,7 +202,7 @@ test('missing settings, no test machine and a failed sync each stop with their o
   } finally { dirty.done(); }
 });
 
-test('only the empty 200 response makes the configured check path ready after 500 and 404', async () => {
+test('only the empty 200 response makes the configured check path ready after 500 and 404', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async () => {
   const checkPath = '/ready?side=app';
   const t = setup({ config: { 'sanad.remoteWebCheckPath': checkPath }, useRealCurl: true });
   const requests = [];
@@ -232,7 +232,7 @@ test('only the empty 200 response makes the configured check path ready after 50
   }
 });
 
-test('a redirect on the default path is ready', () => {
+test('a redirect on the default path is ready', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const t = setup();
   try {
     fs.writeFileSync(path.join(t.bin, 'codes'), '302\n');
@@ -243,7 +243,7 @@ test('a redirect on the default path is ready', () => {
   } finally { t.done(); }
 });
 
-test('a persistent HTTP error prints the last code and logs, and stops the link and server', () => {
+test('a persistent HTTP error prints the last code and logs, and stops the link and server', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const t = setup({ wait: '5' });
   try {
     fs.writeFileSync(path.join(t.bin, 'codes'), '500\n404\n');

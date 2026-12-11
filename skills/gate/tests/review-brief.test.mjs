@@ -243,7 +243,7 @@ test('a medium change gets the Claude fresh eyes with the full brief and the Cod
   assert.equal(reviewers(medium).length, 1);
   assert.match(reviewers(medium)[0], /FRESH EYES whole-PR review\. Read and follow only the brief at C:\/n\/brief-fresh\.md/);
   assert.match(reviewers(medium)[0], /Fill the coverage checklist lines that apply/, 'the Claude fresh eyes fills the checklist the whole-diff pass filled');
-  assert.deepEqual(headings(medium), ['Fresh eyes (Claude) — Agent independent-reviewer, run_in_background', 'Fresh eyes (Codex) — Bash, run_in_background'], 'two seats in one plan: launched together');
+  assert.deepEqual(headings(medium), ['Fresh eyes (Claude) — Agent sanad:independent-reviewer, run_in_background', 'Fresh eyes (Codex) — Bash, run_in_background'], 'two seats in one plan: launched together');
   assert.equal((medium.match(/codex exec -s read-only/g) || []).length, 1, 'one other-engine review');
   assert.match(medium, /^Engine: Claude — the reviewers below are Claude agents; Codex is the one other engine\.$/m);
   assert.doesNotMatch(medium, /whole-diff pass|risk files pass|A tiny or small change/);
@@ -257,7 +257,7 @@ test('a medium change gets the Claude fresh eyes with the full brief and the Cod
     const two = buildLaunch({ ...args, size });
     assert.match(two, /^\(A tiny or small change: fresh eyes and the other engine, launched together; owner decision 2026-11-28\.\)$/m, size);
     assert.equal(reviewers(two).length, 1, size);
-    assert.deepEqual(headings(two), ['Fresh eyes (Claude) — Agent independent-reviewer, run_in_background', 'Fresh eyes (Codex) — Bash, run_in_background'], size);
+    assert.deepEqual(headings(two), ['Fresh eyes (Claude) — Agent sanad:independent-reviewer, run_in_background', 'Fresh eyes (Codex) — Bash, run_in_background'], size);
     assert.equal((two.match(/codex exec -s read-only/g) || []).length, 1, size + ': one other-engine review');
     assert.doesNotMatch(two, /Fill the coverage checklist|whole-diff pass/, size + ' keeps the focused review');
   }
@@ -275,15 +275,15 @@ test('a medium change gets the Claude fresh eyes with the full brief and the Cod
 const riskArgs = { brief: 'C:/n/brief.md', fresh: 'C:/n/brief-fresh.md', repo: 'C:/r', branch: 'b' };
 const riskChanged = [{ name: 'Api/Controllers/FilesController.cs' }, { name: 'Api/Services/Storage.cs', untracked: true }, { name: 'web/src/Page.tsx' }, { name: 'Api.Tests/FilesControllerTests.cs' }];
 const riskFacts = { stack: '', size: 'SIZE: big (diff) — server access rules (FilesController.cs); server file or URL handling (FilesController.cs, Storage.cs)', callers: '', signals: { access: ['FilesController.cs'], files: ['FilesController.cs', 'Storage.cs'] } };
-const riskBlock = launch => launch.split('## Risk files (Claude) — Agent independent-reviewer, run_in_background\n\n')[1].split('\n\n')[0];
+const riskBlock = launch => launch.split('## Risk files (Claude) — Agent sanad:independent-reviewer, run_in_background\n\n')[1].split('\n\n')[0];
 const ACCESS_Q = 'Can a caller without the right role, school/tenant or ownership read or change data through any changed path? Trace anonymous, wrong role, and a signed-in user who does not own the row.';
 const FILES_Q = 'Can a caller-supplied key, path, id or URL reach a stored object or URL it does not own (every spelling the code normalizes: encoded, relative, absolute, doubled prefixes, dot segments)?';
 const CLOSING_Q = 'Does a refused or failed request leave any row half-written, or leak an internal value (a key, a signature, whether an object exists)?';
 
 test('a big change adds the risk-files reviewer after the Claude fresh eyes: repo paths, one question per signal, the closing question', () => {
   const launch = buildLaunch({ ...riskArgs, size: 'big', facts: riskFacts, changed: riskChanged });
-  assert.deepEqual(launch.split(/^## /m).slice(1).map(s => s.split('\n')[0]), ['Test designer — Agent braintrust-expert-sonnet, run_in_background',
-    'Fresh eyes (Claude) — Agent independent-reviewer, run_in_background', 'Risk files (Claude) — Agent independent-reviewer, run_in_background',
+  assert.deepEqual(launch.split(/^## /m).slice(1).map(s => s.split('\n')[0]), ['Test designer — Agent sanad:braintrust-expert-sonnet, run_in_background',
+    'Fresh eyes (Claude) — Agent sanad:independent-reviewer, run_in_background', 'Risk files (Claude) — Agent sanad:independent-reviewer, run_in_background',
     'Fresh eyes (Codex) — Bash, run_in_background']);
   const risk = riskBlock(launch);
   assert.ok(risk.startsWith('You are the independent reviewer — risk files pass (Pass A). Read and follow the brief at C:/n/brief.md, including its Rules section. Do not open any other file in that folder.'), risk);
@@ -493,7 +493,7 @@ test('outside list: whole lines kept, touched by a file named anywhere, FIXED an
 });
 
 // 2026-11-12 (audit C23): a size check that crashed or timed out left "Callers: none yet" in the brief.
-test('a failed size check is named in the brief', () => {
+test('a failed size check is named in the brief', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const brief = buildBrief({ ...base, facts: { stack: '', size: '', callers: '', failed: 'fatal: bad revision' } });
   assert.match(brief, /^SIZE CHECK FAILED: fatal: bad revision$/m);
   assert.doesNotMatch(brief, /Callers: none yet/);
@@ -603,7 +603,7 @@ test('the command leaves the Test designer out of a big launch when its report i
   // No report (an empty file is none): the line stays and says when to launch it again.
   fs.writeFileSync(path.join(notes, 'test-designer.md'), '\n');
   let rows = launchLines();
-  assert.ok(rows.includes('## Test designer — Agent braintrust-expert-sonnet, run_in_background'), 'the fixture is big and has no report: the designer line stays');
+  assert.ok(rows.includes('## Test designer — Agent sanad:braintrust-expert-sonnet, run_in_background'), 'the fixture is big and has no report: the designer line stays');
   assert.equal(rows.filter(l => /only for a requirement that changed after the plan/.test(l)).length, 1);
   assert.ok(!rows.some(l => /already ran before code/.test(l)));
   fs.rmSync(path.join(notes, 'test-designer.md'));
@@ -626,7 +626,7 @@ test('the command leaves the Test designer out of a big launch when its report i
   const hourAgo = new Date(Date.now() - 3600e3);
   fs.utimesSync(report, hourAgo, hourAgo);
   rows = launchLines();
-  assert.ok(rows.includes('## Test designer — Agent braintrust-expert-sonnet, run_in_background'), 'stale report: the designer line stays');
+  assert.ok(rows.includes('## Test designer — Agent sanad:braintrust-expert-sonnet, run_in_background'), 'stale report: the designer line stays');
   assert.ok(!rows.some(l => /already ran before code/.test(l)));
   const old = new Date(Date.now() - 7200e3);
   fs.utimesSync(lines, old, old); fs.utimesSync(check, old, old);
@@ -654,6 +654,14 @@ const engArgs = { brief: 'C:/n/brief.md', fresh: 'C:/n/brief-fresh.md', repo: 'C
 const sha = t => crypto.createHash('sha256').update(t).digest('hex');
 const seats = t => t.split(/^## /m).slice(1).map(s => s.split('\n')[0]);
 const stripEngine = t => t.replace(/^Engine: [^\n]*\n\n/m, '');
+// 2026-12-10 (plugin PR): the plan names the plugin agents (sanad:<name>) and the braintrust pages by the plugin's real
+// path. Read back in the old form, the plan must be byte for byte what it was: nothing else changed.
+const BRAINTRUST = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'braintrust').replace(/\\/g, '/');
+// The child Claude reviewer loads this plugin folder (review 2026-12-10, Codex note 14).
+const PLUGIN_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..').replace(/\\/g, '/');
+// As the launch line writes it inside double quotes (review-brief.mjs shq: \ " $ ` escaped; re-check note 17).
+const CLAUDE_CHILD = `claude -p --plugin-dir "${PLUGIN_DIR.replace(/[\\"$`]/g, '\\$&')}" --agent sanad:independent-reviewer --permission-mode plan `.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const asBefore = t => t.replace(/\bsanad:(?=[a-z])/g, '').split(BRAINTRUST + '/').join('~/.claude/skills/braintrust/');
 
 // MUST NOT CHANGE (fails only on the engine line on the old code): the Claude plan is byte for byte today's.
 test('the Claude plan is unchanged except its engine line', () => {
@@ -667,7 +675,9 @@ test('the Claude plan is unchanged except its engine line', () => {
   // built with an EMPTY codex home, and the Big plan's Codex line then carries the "no model setting found" note line.
   // 2026-11-25 (owner): the medium hash was updated on purpose: a medium plan now holds the Codex fresh eyes too.
   for (const size of ['small', 'medium', 'big']) {
-    assert.equal(sha(stripEngine(buildLaunch({ ...engArgs, size, engine: 'claude', codexHome: EMPTY_HOME }))), gold[size], size);
+    const plan = stripEngine(buildLaunch({ ...engArgs, size, engine: 'claude', codexHome: EMPTY_HOME }));
+    assert.doesNotMatch(plan, /~\/\.claude\/skills/, size + ': no home path to the plugin\'s own pages');
+    assert.equal(sha(asBefore(plan)), gold[size], size);
     assert.equal(buildLaunch({ ...engArgs, size, codexHome: EMPTY_HOME }), buildLaunch({ ...engArgs, size, engine: 'claude', codexHome: EMPTY_HOME }), size + ': claude is the default');
   }
 });
@@ -686,7 +696,7 @@ test('a Codex task: small gets the Codex fresh eyes and the Claude fresh eyes; m
   for (const size of ['tiny', 'small']) {
     const launch = buildLaunch({ ...engArgs, size, engine: 'codex' });
     assert.deepEqual(seats(launch), ['Fresh eyes (Codex) — Bash, run_in_background', 'Fresh eyes (Claude) — Bash, run_in_background (claude -p)'], size);
-    assert.doesNotMatch(launch, /Agent independent-reviewer|Agent routine-reviewer|Agent braintrust/, size);
+    assert.doesNotMatch(launch, /Agent (?:sanad:)?(?:independent-reviewer|routine-reviewer|braintrust)/, size);
     assert.match(launch, /codex exec -s read-only -c model_reasoning_effort="xhigh" -C "C:\/r" -o "C:\/n\/codex-fresh\.md"/, size);
     // 2026-11-18 (finding 2): fresh eyes is the risk reviewer again (loop-rare-cases.md), not the whole-diff role.
     assert.match(launch, /Your Codex role is sanad-risk-reviewer/, size);
@@ -696,9 +706,9 @@ test('a Codex task: small gets the Codex fresh eyes and the Claude fresh eyes; m
   }
   const medium = buildLaunch({ ...engArgs, size: 'medium', engine: 'codex' });
   assert.deepEqual(seats(medium), ['Fresh eyes (Codex) — Bash, run_in_background', 'Fresh eyes (Claude) — Bash, run_in_background (claude -p)']);
-  assert.match(medium, /claude -p --agent independent-reviewer --permission-mode plan "You are the independent reviewer — FRESH EYES whole-PR review\. Read and follow only the brief at C:\/n\/brief-fresh\.md/);
+  assert.match(medium, new RegExp(CLAUDE_CHILD + /"You are the independent reviewer — FRESH EYES whole-PR review\. Read and follow only the brief at C:\/n\/brief-fresh\.md/.source));
   assert.match(medium, /^Engine: Codex — [^\n]*; Claude is the one other engine\.$/m);
-  assert.doesNotMatch(medium, /Agent routine-reviewer|Agent braintrust|risk files pass|whole-diff pass|Test designer/);
+  assert.doesNotMatch(medium, /Agent (?:sanad:)?(?:routine-reviewer|braintrust)|risk files pass|whole-diff pass|Test designer/);
   assert.match(medium, /Fill the coverage checklist lines that apply/);
   assert.doesNotMatch(buildLaunch({ ...engArgs, size: 'small', engine: 'codex' }), /Fill the coverage checklist/);
 });
@@ -715,9 +725,9 @@ test('a Codex task: a big plan is Codex designer, fresh eyes, risk files and who
   assert.doesNotMatch(launch, /codex-designer\.md/);
   // Finding 4: the other engine is a shell line a Codex host can run (claude -p), never the Claude-only Agent tool.
   assert.equal((launch.match(/Agent /g) || []).length, 0, 'no Claude Agent tool call in a Codex host');
-  assert.equal((launch.match(/claude -p --agent independent-reviewer --permission-mode plan /g) || []).length, 1, 'one Claude launch, the other engine');
+  assert.equal((launch.match(new RegExp(CLAUDE_CHILD, 'g')) || []).length, 1, 'one Claude launch, the other engine, with this plugin folder');
   assert.match(launch, /> "C:\/n\/claude-fresh\.md" 2> "C:\/n\/claude-fresh\.log"/);
-  assert.doesNotMatch(launch, /Agent routine-reviewer|Agent braintrust/);
+  assert.doesNotMatch(launch, /Agent (?:sanad:)?(?:routine-reviewer|braintrust)/);
   // The risk files and the trace list reach the Codex prompt.
   assert.match(launch, /Api\/Controllers\/FilesController\.cs — server access rules/);
   assert.ok(launch.includes(ACCESS_Q) && launch.includes(CLOSING_Q));
@@ -756,7 +766,7 @@ test('the command takes --engine, writes it into launch.md, and refuses another 
   assert.match(r.stdout, /^ENGINE: codex$/m);
   assert.match(launch(), /^Engine: Codex\b/m);
   assert.match(launch(), /codex exec/);
-  assert.doesNotMatch(launch(), /Agent independent-reviewer/);
+  assert.doesNotMatch(launch(), /Agent (?:sanad:)?independent-reviewer/);
   r = run('--engine', 'gemini');
   assert.equal(r.status, 2);
   assert.match(r.stderr, /--engine must be one of claude, codex/);

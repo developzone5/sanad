@@ -1,23 +1,23 @@
 #!/usr/bin/env node
-// run-suite.mjs — CI: runs one installed suite and judges it the way the installer does (workflow-install.sh suite_ok and
-// again_ok). A suite passes with exit 0, "ℹ fail 0" and a pass count above 0. A suite that failed only in tests with a
-// wall-clock limit (install-lists.mjs TIME_LIMIT_TESTS, HELPER_LIMIT_FILES) runs their files again, one at a time, alone;
-// each test that failed must show a pass there. Any other failing test fails the step.
+// run-suite.mjs — CI: runs one whole suite of the installed plugin and judges it. A suite passes with exit 0, "ℹ fail 0"
+// and a pass count above 0. A suite that failed only in tests with a wall-clock limit (time-limits.mjs TIME_LIMIT_TESTS,
+// HELPER_LIMIT_FILES) runs their files again, one at a time, alone; each test that failed must show a pass there. Any
+// other failing test fails the step.
 // 2026-12-06: CI had no such rule. PR #87's run failed on note-block.test.mjs ("read in under 100 ms": 101.9 ms) and the
 // run of main after it on sanad.test.mjs ("next took 1074 ms" of 1000); both tests are on the list and the change touched
 // neither tool.
+// 2026-12-10 (owner, plugin PR): the lists came from the installer's install-lists.mjs; they are CI's own now.
 //
-//   node run-suite.mjs <hooks|gate> <tests folder> <install-lists.mjs>
+//   node run-suite.mjs <hooks|gate> <tests folder>
 import { spawn } from 'node:child_process';
-import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import fs from 'node:fs';
 
-const [suite, folder, listsFile] = process.argv.slice(2);
-if ((suite !== 'hooks' && suite !== 'gate') || !folder || !listsFile) {
-  process.stderr.write('usage: node run-suite.mjs <hooks|gate> <tests folder> <install-lists.mjs>\n');
+const [suite, folder] = process.argv.slice(2);
+if ((suite !== 'hooks' && suite !== 'gate') || !folder || !fs.existsSync(folder)) {
+  process.stderr.write('usage: node run-suite.mjs <hooks|gate> <tests folder>\n');
   process.exit(2);
 }
-const { retryFiles, passedAlone } = await import(pathToFileURL(path.resolve(listsFile)).href);
+const { retryFiles, passedAlone } = await import('./time-limits.mjs');
 
 const env = { ...process.env, NO_COLOR: '1' };
 delete env.FORCE_COLOR;   // a colour code before a summary line reads as "no summary"

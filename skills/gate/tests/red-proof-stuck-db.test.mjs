@@ -56,7 +56,7 @@ function gone(pid) {
   return false;
 }
 
-test('a red run still going at twice the slowest finished red run is stopped as stuck, long before the time limit', () => {
+test('a red run still going at twice the slowest finished red run is stopped as stuck, long before the time limit', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const { repo, breaks, pidFile } = fixture();
   const rule = fs.readFileSync(path.join(repo, 'r3.cjs'));
   const started = Date.now();
@@ -77,7 +77,7 @@ test('a red run still going at twice the slowest finished red run is stopped as 
   assert.deepEqual(fs.readFileSync(path.join(repo, 'r3.cjs')), rule, 'files restored');
 });
 
-test('without two finished red runs there is no stuck stop: only the time limit stops a hang', () => {
+test('without two finished red runs there is no stuck stop: only the time limit stops a hang', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const { repo, breaks } = fixture();
   fs.writeFileSync(breaks, JSON.stringify([{ name: 'rule three off', file: 'r3.cjs', find: 'on: true', put: 'on: false', mustFail: ['rule three holds'] },
     { name: 'rule one off', file: 'r1.cjs', find: 'on: true', put: 'on: false', mustFail: ['rule one holds'] }]));
@@ -88,9 +88,10 @@ test('without two finished red runs there is no stuck stop: only the time limit 
 });
 
 // A home folder with stand-in remote scripts: the preflight and the sync each note their call, then answer.
+// 2026-12-10 (plugin PR): red-proof.mjs runs the plugin's own scripts; SANAD_REMOTE_DIR (atHome) names the stand-ins.
 function fakeHome(preflight, sync = 'echo "FAILED: stand-in sync, the test stops here"\nexit 1') {
   const home = fs.mkdtempSync(path.join(root, 'home-'));
-  const dir = path.join(home, '.claude', 'scripts', 'remote');
+  const dir = path.join(home, 'remote');
   fs.mkdirSync(dir, { recursive: true });
   const calls = path.join(home, 'calls.txt');
   const note = (name) => `echo "${name} $*" >> '${calls.replace(/\\/g, '/')}'`;
@@ -111,7 +112,7 @@ function wslFirst() {
   const key = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') || 'PATH';
   return { [key]: path.join(process.env.SystemRoot || 'C:\\Windows', 'System32') + path.delimiter + process.env[key] };
 }
-const atHome = (home) => ({ HOME: home, USERPROFILE: home, ...wslFirst() });
+const atHome = (home) => ({ HOME: home, USERPROFILE: home, SANAD_REMOTE_DIR: path.join(home, 'remote'), ...wslFirst() });
 
 // 2026-11-20: skipped tests passed before Docker was ready. Run the real worker with a fake runner and fake SSH.
 const transport = path.join(root, 'fake-transport.mjs');

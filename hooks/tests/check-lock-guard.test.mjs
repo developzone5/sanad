@@ -121,7 +121,7 @@ test('a lock in the old format (no start time) keeps the process id check alone'
 
 // The start time evidence.mjs writes and the one this hook reads from the system agree on this machine,
 // so a real check's lock blocks while it runs (a wrong reading would let an edit void the run).
-test('a real check (evidence.mjs) holds a lock this hook honours while the check runs', async () => {
+test('a real check (evidence.mjs) holds a lock this hook honours while the check runs', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async () => {
   clearLocks();
   const { runCommand } = await import('../../skills/gate/scripts/evidence.mjs');
   const previous = process.env.SANAD_CHECK_LOCK_DIR;

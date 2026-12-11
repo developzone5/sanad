@@ -5,27 +5,25 @@
 //   2. the step headings of loop.md are the steps of the printed steps table (steps.mjs), in the same order;
 //   3. every tool option loop.md names is an option of that tool.
 // It finds copies, not gaps: a rule that was dropped without a word is for the reviewer who reads the loop.
+// 2026-12-10 (plugin PR, Part 4): the table holds only the machine tokens hooks and scripts read (the report line, the
+// checklist item names, the note answer form, the printed step lines); the prose key sentences went with the other
+// wording tests. Every file is the plugin's own, found from this test's place (the Codex roles in its codex/ folder).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const staged = path.resolve(here, '../../..');
-const candidate = fs.existsSync(path.join(staged, 'claude/skills/sanad/SKILL.md'));
-const claudeRoot = candidate ? path.join(staged, 'claude') : path.join(os.homedir(), '.claude');
-const codexRoot = candidate ? path.join(staged, 'codex') : path.join(os.homedir(), '.codex');
+const claudeRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const codexRoot = path.join(claudeRoot, 'codex');
 const LOOP = 'claude/skills/sanad/reference/loop.md';
 const CHECKLIST = 'claude/skills/sanad/reference/review-checklist.md';
 
-// The rule files, by one logical name each ("claude/..." or "codex/..."), whatever folder they are read from.
+// The rule files, by one logical name each ("claude/..." for the plugin's own pages, "codex/..." for its Codex roles).
 function ruleFiles() {
   const files = new Map();
   const add = (name, file) => { if (fs.existsSync(file)) files.set(name, fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n')); };
   add('claude/CLAUDE.md', path.join(claudeRoot, 'CLAUDE.md'));
-  add('codex/AGENTS.md', path.join(codexRoot, 'AGENTS.md'));
   const agents = path.join(claudeRoot, 'agents');
   if (fs.existsSync(agents)) for (const f of fs.readdirSync(agents)) if (f.endsWith('.md')) add('claude/agents/' + f, path.join(agents, f));
   const roles = path.join(codexRoot, 'agents');
@@ -49,16 +47,11 @@ function ruleFiles() {
 // a tool (the steps table, the brief) or the checklist's own lines, and a copy in a page is the drift this
 // test stops.
 export const HOMES = [
-  { rule: 'the stop rule', key: /\*\*Stop rule:\*\*/, home: LOOP },
-  { rule: 'the stop rule (what happens to a rare case)', key: /waits for the end list \(item 5\), never asked in the middle/, home: LOOP },
-  { rule: 'the suite rule', key: /A slower suite runs once, on the final tree/, home: LOOP },
-  { rule: 'the re-check rule', key: /re-checks the changed lines and their callers/, home: LOOP },
   { rule: 'the note answer forms', key: /NOTE <n>: refuted — <the note check's evidence>/, home: LOOP },
   { rule: 'the report shape', key: /`RECOMMEND: PASS\|FAIL`/, home: CHECKLIST },
   { rule: 'the checklist items', key: /^- `USERS FOUND BY SEARCH:`/m, home: CHECKLIST },
   { rule: 'the checklist items (a list of their names)', key: /COVERAGE, MISSED, HALF-DONE|CALLERS, ENTRY POINTS, REMOVED/, home: null },
   { rule: 'the step order (a chain of step lines)', key: /`▸ [^`\n]+`[^`\n]*→\s*`▸/, home: null },
-  { rule: 'the trace list', key: /the duplicate or concurrent request, the replay after an? (?:unclear|ambiguous) commit/, home: null },
 ];
 
 /** Every way the table is broken for these files: a second copy, or a home that lost its sentence. */
@@ -149,21 +142,24 @@ test('each key sentence is in its one home and in no second rule file', () => {
   assert.deepEqual(homeProblems(HOMES, files), []);
 });
 
-test('a copy of the stop rule in a second file fails, and so does a home that lost it', () => {
-  const stop = HOMES.filter((h) => h.rule.startsWith('the stop rule'));
-  // 2026-11-29 (owner, task 2): the stop rule now ends with what the short check may raise.
-  const sentence = /\*\*Stop rule:\*\*[^\n]*?Blocker or Bug it causes\./.exec(loop);
-  assert.ok(sentence, 'the stop rule sentence is in loop.md');
-  const copied = new Map(files);
-  copied.set('claude/skills/ship/SKILL.md', (files.get('claude/skills/ship/SKILL.md') || '') + '\n' + sentence[0] + '\n');
-  const second = homeProblems(stop, copied);
-  assert.equal(second.length, 2, second.join('\n'));
-  assert.match(second[0], /a second copy in claude\/skills\/ship\/SKILL\.md/);
-  const removed = new Map(files);
-  removed.set(LOOP, loop.replace(sentence[0], ''));
-  const gone = homeProblems(stop, removed);
-  assert.equal(gone.length, 2, gone.join('\n'));
+test('a copy of a keyed line in a second file fails, and so does a home that lost it', () => {
+  // The checker itself, on made-up pages: its answer does not hang on the words of a real page.
+  const table = [{ rule: 'the made-up rule', key: /`MADE-UP: PASS\|FAIL`/, home: 'claude/home.md' }];
+  const pages = new Map([['claude/home.md', 'Report `MADE-UP: PASS|FAIL` first.\n'], ['claude/other.md', 'Other text.\n']]);
+  assert.deepEqual(homeProblems(table, pages), []);
+  const copied = new Map(pages);
+  copied.set('claude/other.md', 'Other text. Report `MADE-UP: PASS|FAIL` first.\n');
+  const second = homeProblems(table, copied);
+  assert.equal(second.length, 1, second.join('\n'));
+  assert.match(second[0], /a second copy in claude\/other\.md/);
+  const removed = new Map(pages);
+  removed.set('claude/home.md', 'Report first.\n');
+  const gone = homeProblems(table, removed);
+  assert.equal(gone.length, 1, gone.join('\n'));
   assert.match(gone[0], /not found in its home/);
+  const lost = new Map(pages);
+  lost.delete('claude/home.md');
+  assert.match(homeProblems(table, lost).join('\n'), /its home claude\/home\.md is missing/);
   // A list of checklist names or a chain of step lines belongs in no page.
   const listed = new Map(files);
   listed.set('claude/agents/routine-reviewer.md', files.get('claude/agents/routine-reviewer.md') + '\nFill COVERAGE, MISSED, HALF-DONE and the rest.\n');
@@ -221,18 +217,15 @@ test('the option reader: a made-up option is found and reported', () => {
 
 test('the reviewer agent files and both Codex role files point to the checklist and hold no item list', () => {
   for (const name of ['claude/agents/independent-reviewer.md', 'claude/agents/routine-reviewer.md', 'claude/agents/recheck-reviewer.md', 'codex/agents/sanad-reviewer.toml', 'codex/agents/sanad-risk-reviewer.toml']) {
-    // The Codex role files are machine-local: a machine without them has nothing to compare.
-    if (name.startsWith('codex/') && !files.has(name)) continue;
     const text = files.get(name);
     assert.ok(text, name + ' exists');
     assert.match(text, /review-checklist\.md/, name);
     assert.doesNotMatch(text, /^\s*(?:- )?`?(?:COVERAGE|MISSED|HALF-DONE|CALLERS|ENTRY POINTS|HYGIENE):/m, name + ' defines no checklist item');
-    assert.doesNotMatch(text, /Report contract — nothing else/, name + ' holds no second report contract');
   }
 });
 
 // The rule pages of the workflow itself. Another agent's or skill's page on this machine is not checked.
-const PAGES = ['claude/CLAUDE.md', 'codex/AGENTS.md', 'claude/agents/independent-reviewer.md', 'claude/agents/routine-reviewer.md',
+const PAGES = ['claude/CLAUDE.md', 'claude/agents/independent-reviewer.md', 'claude/agents/routine-reviewer.md',
   'claude/skills/sanad/SKILL.md', 'claude/skills/gate/SKILL.md', 'claude/skills/ship/SKILL.md', 'claude/skills/braintrust/SKILL.md',
   ...['loop.md', 'loop-rare-cases.md', 'execution.md', 'review-checklist.md', 'engines.md', 'remote-host.md'].map((f) => 'claude/skills/sanad/reference/' + f)];
 

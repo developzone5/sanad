@@ -32,7 +32,7 @@ const child = i => new Promise(resolve => {
   p.on('close', () => resolve(out));
 });
 
-test('eight processes write eight records at once: every acknowledged one is readable', async () => {
+test('eight processes write eight records at once: every acknowledged one is readable', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async () => {
   fs.rmSync(recordsFile, {force: true});
   const answers = await Promise.all([1, 2, 3, 4, 5, 6, 7, 8].map(child));
   const readable = new Set(store.load().map(r => r.head));

@@ -46,7 +46,7 @@ const GAP = 'RECOMMEND: PASS\n\nNOTES:\nGap | Upload.cs:9 | the error text | is 
 const WORDS = 'keep the English text for now';
 const USER_LINE = 'NOTE 1: user — "' + WORDS + '"';
 const FIXED_LINE = 'NOTE 1: fixed — translated the text at Upload.cs:9; UploadTests covers it';
-const notesTool = 'node C:/Users/Asus/.claude/skills/gate/scripts/notes.mjs answer 1 user "' + WORDS + '"';
+const notesTool = 'node C:/sanad/skills/gate/scripts/notes.mjs answer 1 user "' + WORDS + '"';
 
 test('the typed line closes the note; the same line in any tool result closes nothing', () => {
   const head = [...review(GAP), userSays(WORDS, 4)];

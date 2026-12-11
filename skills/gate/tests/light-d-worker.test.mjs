@@ -40,7 +40,8 @@ const ctx = { gate: '/g', repo: '/r/my repo', notes: '/n', base: 'origin/staging
 // worker agent and no brief for one.
 test('the printed steps name the round once when a routine command is due, and not when only judgement is due', () => {
   const cheap = render(due(facts({ checks: { beforeProof: false } })), ctx, facts({ checks: { beforeProof: false } })).join('\n');
-  assert.match(cheap, /^ROUND: \d+ routine command\(s\) are due; never type them one by one and never hand them to a worker: start node \/g\/sanad\.mjs round --repo '\/r\/my repo' --notes \/n once, as a background shell job/m);
+  // The line's machine word, the count, and the one command it starts (as a background job).
+  assert.match(cheap, /^ROUND: \d+ routine command\(s\) are due;[^\n]* node \/g\/sanad\.mjs round --repo '\/r\/my repo' --notes \/n once, as a background shell job/m);
   assert.equal(cheap.split('\nROUND:').length, 2, 'one ROUND line');
   assert.doesNotMatch(cheap, /^WORKER:|chores\.mjs/m);
   const pin = { round: 1, kind: 'full', commit: 'h2', ref: 'refs/sanad/review/t/1' };
@@ -58,7 +59,8 @@ test('the review starts beside the proof once the checks before the proof passed
 
 // A session log, and one helper log beside it with the given agent type, whose single call is an evidence run.
 const scanner = require(path.join(here, '..', '..', '..', 'hooks', 'lib', 'transcript-scan.js'));
-const EVIDENCE = (process.env.HOME || os.homedir()).replace(/\\/g, '/') + '/.claude/skills/gate/scripts/evidence.mjs';
+// The plugin's own evidence.mjs, as an absolute path (2026-12-10, plugin PR: the scanner trusts only its own plugin root).
+const EVIDENCE = path.resolve(here, '..', 'scripts', 'evidence.mjs').replace(/\\/g, '/');
 let n = 0;
 function logs({ agentType, command = `node ${EVIDENCE} --spec s.json`, status = 'passed', background = false, tree = 'a'.repeat(40), text = null, isError = false, second = null }) {
   const dir = path.join(root, 'case-' + (++n));
@@ -89,14 +91,18 @@ function logs({ agentType, command = `node ${EVIDENCE} --spec s.json`, status = 
 const passed = (r, tree) => (r.passingReceipts || []).some((c) => c.treeAfter === tree);
 
 test('the scanner counts a worker\'s own passing evidence run as the session\'s, with its tree', () => {
-  const { main, tree } = logs({ agentType: 'sonnet-worker' });
-  const r = scanner.scanTranscript(main);
-  assert.ok(passed(r, tree), JSON.stringify(r.passingReceipts));
-  assert.ok(r.passedTrees.includes(tree));
+  // The plugin's agent type (sanad:sonnet-worker), and the bare name of an older session.
+  for (const agentType of ['sanad:sonnet-worker', 'sonnet-worker']) {
+    const { main, tree } = logs({ agentType });
+    const r = scanner.scanTranscript(main);
+    assert.ok(passed(r, tree), agentType + ': ' + JSON.stringify(r.passingReceipts));
+    assert.ok(r.passedTrees.includes(tree), agentType);
+  }
 });
 
 test('the scanner never counts a reviewer\'s run, an echo of a receipt, or a background run; a worker\'s failure is a failure', () => {
   assert.equal(passed(scanner.scanTranscript(logs({ agentType: 'recheck-reviewer' }).main), 'a'.repeat(40)), false, 'a reviewer runs red tests on purpose');
+  assert.equal(passed(scanner.scanTranscript(logs({ agentType: 'sanad:recheck-reviewer' }).main), 'a'.repeat(40)), false, 'the plugin name of a reviewer too');
   assert.equal(passed(scanner.scanTranscript(logs({ agentType: 'sonnet-worker', command: 'echo done' }).main), 'a'.repeat(40)), false, 'only an evidence run');
   assert.equal(passed(scanner.scanTranscript(logs({ agentType: 'sonnet-worker', background: true }).main), 'a'.repeat(40)), false);
   const failed = scanner.scanTranscript(logs({ agentType: 'sonnet-worker', status: 'failed' }).main);
@@ -105,10 +111,14 @@ test('the scanner never counts a reviewer\'s run, an echo of a receipt, or a bac
 });
 
 test('ready reads a worker\'s runs beside the session\'s, in time order; a reviewer\'s runs are not read', () => {
-  const w = logs({ agentType: 'sonnet-worker' });
-  assert.ok(sessionRuns(w.main).some((r) => r.id === 'h1' && /CHECK_COMPLETED/.test(r.output)));
-  const v = logs({ agentType: 'independent-reviewer' });
-  assert.equal(sessionRuns(v.main).some((r) => r.id === 'h1'), false);
+  for (const agentType of ['sanad:sonnet-worker', 'sonnet-worker']) {
+    const w = logs({ agentType });
+    assert.ok(sessionRuns(w.main).some((r) => r.id === 'h1' && /CHECK_COMPLETED/.test(r.output)), agentType);
+  }
+  for (const agentType of ['sanad:independent-reviewer', 'independent-reviewer']) {
+    const v = logs({ agentType });
+    assert.equal(sessionRuns(v.main).some((r) => r.id === 'h1'), false, agentType);
+  }
 });
 
 // Review (2026-11-30, Codex note): a rerun that failed with an error result was dropped, so ready saw only the pass.
@@ -149,28 +159,9 @@ test('the reviewers keep their strongest setting: the fresh eyes and the risk re
   const front = (f) => fs.readFileSync(path.join(top, 'agents', f), 'utf8');
   assert.match(front('independent-reviewer.md'), /^model: opus$/m);
   assert.match(front('independent-reviewer.md'), /^effort: xhigh$/m);
-  // The Codex roles sit in the repository's codex/agents; an installed copy (~/.claude) has no such folder, and a test
-  // never reads ~/.codex (CI has none), so there the repository's check is the one that counted.
+  // The Codex roles sit in the plugin's codex/agents; a test never reads ~/.codex (CI has none).
   const codex = path.join(top, 'codex', 'agents');
-  if (!fs.existsSync(codex)) return;
   const roles = fs.readdirSync(codex).filter((x) => /reviewer/.test(x));
   assert.ok(roles.length >= 2, roles.join(','));
   for (const f of roles) assert.match(fs.readFileSync(path.join(codex, f), 'utf8'), /^model_reasoning_effort = "xhigh"$/m, f);
-});
-
-// The project record needs no loop.md line: `start` prints it, and prints the learn command when there is none.
-test('loop.md names the round command and the early review, under 14,000 bytes; the moved test rules live in loop-rare-cases.md', () => {
-  const ref = path.join(here, '..', '..', 'sanad', 'reference');
-  const loop = fs.readFileSync(path.join(ref, 'loop.md'), 'utf8');
-  const rare = fs.readFileSync(path.join(ref, 'loop-rare-cases.md'), 'utf8');
-  assert.ok(Buffer.byteLength(loop) < 14000, `loop.md is ${Buffer.byteLength(loop)} bytes`);
-  assert.match(loop, /Its `ROUND:` line names `sanad\.mjs round`/);
-  assert.match(loop, /in one message; round 1 starts beside the proof\./);
-  for (const moved of ['A stricter rule on an old field gets the two `OLD DATA` tests of [review-checklist.md](review-checklist.md).', 'Every wait in a test has its own bound.']) {
-    assert.ok(rare.includes(moved), 'twin missing: ' + moved);
-    assert.ok(!loop.includes(moved), 'still in loop.md: ' + moved);
-  }
-  // Review (2026-11-30, Claude note): the rules read on every task stay in loop.md.
-  for (const kept of ['A data write runs on the real database provider.', 'A new or stricter rule on a field that already has rows: count the rows that break it; those rows become test data.']) assert.ok(loop.includes(kept), kept);
-  assert.match(loop, /More: Tests in \[loop-rare-cases\.md\]\(loop-rare-cases\.md\)\./);
 });

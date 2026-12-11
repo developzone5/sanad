@@ -23,7 +23,6 @@ fs.writeFileSync(file, include + [
   '\ttestsOnlyLane = false',
   '\tdesignChoice = false',
   '\tcarryDecision = false',
-  '\treplayBlocks = false',
   '\tlateCheckLines = true',
   '\tstrictEvidence = true',
   '',

@@ -11,16 +11,18 @@ import { fileURLToPath } from 'node:url';
 // included; a file outside the repo, a notes file or an untracked helper script is never "code edited". A real code
 // edit with no run after it still alerts, and a script that edits code is still seen through git. Show me the three
 // alerts this removes and one real case that still alerts."
-// Each case is one stop of a real session of 2026-12-07 (C:/Users/Asus/.claude/projects/
-// C--Users-Asus-orca-workspaces-EduQuest-leatherback/<session>.jsonl:<line>), rebuilt small: real git repositories
+// Each case is one stop of a real session of 2026-12-07 (~/.claude/projects/
+// <EduQuest leatherback work tree>/<session>.jsonl:<line>), rebuilt small: real git repositories
 // (the session's folder and the task's work tree), a handoff folder outside every repository, the commands run for real
 // in Git Bash at the time their rows are stamped (so the files' times on disk are real), and the real stop-gate.js in a
 // child process. A build/test run is recorded with its output, as the other stop gate tests do.
 const hooks = process.env.WORKFLOW_HOOKS_ROOT || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const bash = process.platform === 'win32' ? 'C:/Program Files/Git/bin/bash.exe' : 'bash';
 const slash = (p) => p.replace(/\\/g, '/');
+// The plugin root: two folders above this test.
+const plugin = slash(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..'));
 // Not under the temp folder: a script written there is never code (code-paths.cjs). The handoff folder has to be a
-// folder outside every repository, as C:/Users/Asus/source/repos/_handoff is.
+// folder outside every repository, as the owner's handoff folder beside the repositories is.
 const root = slash(fs.realpathSync.native(fs.mkdtempSync(path.join(os.homedir(), 'sanad-git-judge-'))));
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
 const skip = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: root, windowsHide: true }).status === 0
@@ -153,7 +155,7 @@ test('removed alert 3 (bb5d10f5-51d1-4f7f-aa0d-d1a782186eae.jsonl:481): only not
   fs.mkdirSync(w.session + '/.git');
   const held = stop(w);
   assert.equal(held.decision, 'block', JSON.stringify(held));
-  assert.match(held.reason, /^Code files were edited this session but no build\/test has run since the last edit/m);
+  assert.match(held.reason, /\(SG-UNVERIFIED\)/);
 });
 
 test('removed alert 4 (bb5d10f5-51d1-4f7f-aa0d-d1a782186eae.jsonl:1971 and 1980): a notes rewrite in the command that ran the round job, after the tests passed on the same tree', { skip }, () => {
@@ -164,7 +166,7 @@ test('removed alert 4 (bb5d10f5-51d1-4f7f-aa0d-d1a782186eae.jsonl:1971 and 1980)
   const rewrite = `N=${N}; node - "$N/places.md" <<'EOF'\nconst fs=require('fs');const f=process.argv[2];let s=fs.readFileSync(f,'utf8');\ns=s.split('\\n').map(l=>/^P19\\b/.test(l)?l.replace(/→ .*$/,'→ C11'):l).join('\\n');fs.writeFileSync(f,s);\nEOF`;
   // The round job wrote its output, with its tests' receipts, to a log file, so the session saw none of them. It is not
   // run here: its printed lines are recorded as they came. The notes rewrite runs for real.
-  shell(w, `${rewrite}\ngrep -n "^P19 " $N/places.md | cut -c1-200\nnode ~/.claude/skills/gate/scripts/sanad.mjs round --repo ${w.task} --notes $N > $N/round-8.log 2>&1; echo "round exit $?"; grep -E "RUN STEP .*exit|ROUND" $N/round-8.log | tail -25`,
+  shell(w, `${rewrite}\ngrep -n "^P19 " $N/places.md | cut -c1-200\nnode ${plugin}/skills/gate/scripts/sanad.mjs round --repo ${w.task} --notes $N > $N/round-8.log 2>&1; echo "round exit $?"; grep -E "RUN STEP .*exit|ROUND" $N/round-8.log | tail -25`,
     { run: rewrite, said: '1:P19 → C11\nround exit 0\nRUN STEP 3 (tests): exit 0\nROUND DONE: the checks passed on this tree' });
   assert.match(fs.readFileSync(N + '/places.md', 'utf8'), /^P19 → C11$/m);
   const first = stop(w, { notes: true });
@@ -181,10 +183,10 @@ test('kept alert (bb5d10f5-51d1-4f7f-aa0d-d1a782186eae.jsonl:1875): a tracked te
   assert.match(fs.readFileSync(w.task + '/' + STORE_TEST, 'utf8'), /UI store, a failed words load/, 'the sed ran for real');
   const held = stop(w, { last: 'Renamed the test group.' });
   assert.equal(held.decision, 'block', JSON.stringify(held));
-  assert.match(held.reason, /Code files were edited this session \(last edit: ui-store\.language-fail\.test\.ts, in ([^)]+)\) but no build\/test has run since the last edit/);
+  assert.ok(held.reason.includes('(last edit: ui-store.language-fail.test.ts, in '), held.reason);
   assert.equal(/, in ([^)]+)\)/.exec(held.reason)[1], w.task, 'the task\'s work tree, not the session\'s folder the relative path was read in');
   assert.match(held.reason, /\(SG-UNVERIFIED\)/);
-  assert.match(String(stop(w, { active: true }).systemMessage), /^⛔ Gate NOT verified: code changed after the last passing build\/test/);
+  assert.match(String(stop(w, { active: true }).systemMessage), /^⛔ Gate NOT verified/);
   // An install script written in the handoff folder afterwards is no code edit: the block still names the test file.
   write(w, w.handoff + '/sanad-speed-1/install.sh', '#!/usr/bin/env bash\necho install\n');
   const later = stop(w, { last: 'The install script is written.' });

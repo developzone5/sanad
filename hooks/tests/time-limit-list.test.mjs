@@ -3,6 +3,9 @@
 // there only because the machine is busy. Three installs in a row were rolled back that way, each time by a test that was
 // not on TIME_LIMIT_TESTS (scripts/install-lists.mjs). This file reads every test of both suites and names each one with a
 // time limit that is not on the list, and each entry of the list that names no such test.
+// 2026-12-10 (owner, plugin PR, Part 4: "Tests with a time limit run on GitHub only"): the installer and its lists are
+// gone; the list lives in .github/scripts/time-limits.mjs, which CI's run-suite.mjs reads. Each listed test is skipped
+// unless GITHUB_ACTIONS is "true", and no other test is: this file checks both.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -10,7 +13,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const top = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const lists = await import(pathToFileURL(path.join(top, 'scripts', 'install-lists.mjs')).href);
+const lists = await import(pathToFileURL(path.join(top, '.github', 'scripts', 'time-limits.mjs')).href);
 const SUITES = { hooks: 'hooks/tests/', gate: 'skills/gate/tests/' };
 const SELF = 'time-limit-list.test.mjs';
 
@@ -59,26 +62,62 @@ const HELPER_LIMIT = /\btimeout: *[A-Za-z0-9]|\btimeout *= *\d|setTimeout\(\(\) 
 
 if (process.env.SANAD_PRINT_TIMED) {
   for (const suite of Object.keys(SUITES)) for (const f of testFiles(suite)) for (const t of timedTests(read(suite, f))) {
-    console.log(`${named('claude/' + SUITES[suite] + f, t.title) ? 'listed ' : 'MISSING'} ${f}:${t.line} | ${t.title}\n          ${t.words.slice(0, 190)}`);
+    console.log(`${named(SUITES[suite] + f, t.title) ? 'listed ' : 'MISSING'} ${f}:${t.line} | ${t.title}\n          ${t.words.slice(0, 190)}`);
   }
 }
 
-test('every hook and gate test with a time limit is on the installer\'s list', () => {
+test('every hook and gate test with a time limit is on the time-limit list', () => {
   const missing = [];
   for (const suite of Object.keys(SUITES)) for (const f of testFiles(suite)) for (const t of timedTests(read(suite, f))) {
-    if (!named('claude/' + SUITES[suite] + f, t.title)) missing.push(`${SUITES[suite]}${f}:${t.line} — "${t.title}": ${t.words}`);
+    if (!named(SUITES[suite] + f, t.title)) missing.push(`${SUITES[suite]}${f}:${t.line} — "${t.title}": ${t.words}`);
   }
-  assert.deepEqual(missing, [], 'add each to TIME_LIMIT_TESTS in scripts/install-lists.mjs:\n' + missing.join('\n'));
+  assert.deepEqual(missing, [], 'add each to TIME_LIMIT_TESTS in .github/scripts/time-limits.mjs:\n' + missing.join('\n'));
 });
 
-test('every test file that stops a helper process after a limit is on the installer\'s list, and no other file', () => {
-  const found = Object.keys(SUITES).flatMap((suite) => testFiles(suite).filter((f) => HELPER_LIMIT.test(read(suite, f))).map((f) => 'claude/' + SUITES[suite] + f));
+// The declaration of each test: [{ title, head }], head being the text from the title to the end of the next line (where
+// its options are).
+function declarations(source) {
+  const out = [];
+  const text = source.replace(/\r\n/g, '\n');
+  for (const m of text.matchAll(/^ {0,4}(?:await )?(?:t\.)?(?:test|it)\((?:'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)"|`((?:[^`\\]|\\.)*)`)/gm)) {
+    const title = (m[1] ?? m[2] ?? m[3]).replace(/\\(.)/g, '$1');
+    const end = text.indexOf('\n', text.indexOf('\n', m.index) + 1);
+    out.push({ title, head: text.slice(m.index, end < 0 ? text.length : end) });
+  }
+  return out;
+}
+const GITHUB_ONLY = /\bskip:\s*process\.env\.GITHUB_ACTIONS\s*!==\s*'true'/;
+
+test('every listed test runs on GitHub only, and no other test is skipped that way', () => {
+  const wrong = [];
+  for (const suite of Object.keys(SUITES)) for (const f of testFiles(suite)) for (const d of declarations(read(suite, f))) {
+    const listed = named(SUITES[suite] + f, d.title), marked = GITHUB_ONLY.test(d.head);
+    if (listed && !marked) wrong.push(`${SUITES[suite]}${f} — "${d.title}": on the list, but it also runs off GitHub`);
+    if (!listed && marked) wrong.push(`${SUITES[suite]}${f} — "${d.title}": skipped off GitHub, but it has no time limit on the list`);
+  }
+  assert.deepEqual(wrong, [], `a listed test takes { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }:\n` + wrong.join('\n'));
+});
+
+test('the GitHub-only mark is read where it stands, and only there', () => {
+  const src = [
+    "test('timed', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {});",
+    "test('plain', () => {",
+    "  const skip = process.env.GITHUB_ACTIONS !== 'true';",
+    '});',
+    'test("two lines", {',
+    "  skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {});",
+  ].join('\n');
+  assert.deepEqual(declarations(src).map((d) => [d.title, GITHUB_ONLY.test(d.head)]), [['timed', true], ['plain', false], ['two lines', true]]);
+});
+
+test('every test file that stops a helper process after a limit is on the helper list, and no other file', () => {
+  const found = Object.keys(SUITES).flatMap((suite) => testFiles(suite).filter((f) => HELPER_LIMIT.test(read(suite, f))).map((f) => SUITES[suite] + f));
   assert.deepEqual([...lists.HELPER_LIMIT_FILES].sort(), found.sort());
 });
 
 test('an entry of the list that names no test is named: a renamed test leaves no dead entry', () => {
   const dead = lists.TIME_LIMIT_TESTS.filter((t) => {
-    const suite = t.file.startsWith('claude/hooks/') ? 'hooks' : 'gate', f = t.file.slice(('claude/' + SUITES[suite]).length);
+    const suite = t.file.startsWith('hooks/') ? 'hooks' : 'gate', f = t.file.slice(SUITES[suite].length);
     if (!testFiles(suite).includes(f)) return true;
     return t.title !== undefined && !read(suite, f).replace(/\\(['"`])/g, '$1').includes(t.title);
   });

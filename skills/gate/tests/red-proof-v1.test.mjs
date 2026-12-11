@@ -67,11 +67,12 @@ function fixture() {
   const home = (tree = '$tree') => {
     for (const [k, v] of [['sanad.remoteHost', 'pc-test'], ['sanad.remoteRepo', 'C:/r/repo']]) git('config', k, v);
     const h = fs.mkdtempSync(path.join(root, 'home-'));
-    const dir = path.join(h, '.claude', 'scripts', 'remote');
+    // 2026-12-10 (plugin PR): red-proof.mjs runs the plugin's own scripts; SANAD_REMOTE_DIR names this stand-in.
+    const dir = path.join(h, 'remote');
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'remote-sync.sh'), ['#!/usr/bin/env bash', 'tmp=$(mktemp -d)', 'export GIT_INDEX_FILE="$tmp/index"', 'git read-tree HEAD', 'git add --all -- . 2>/dev/null',
       'tree=$(git write-tree)', 'unset GIT_INDEX_FILE', 'rm -rf "$tmp"', `echo "SYNCED pc-test $(git rev-parse HEAD) tree ${tree}"`, ''].join('\n'));
-    const extra = { HOME: h, USERPROFILE: h };
+    const extra = { HOME: h, USERPROFILE: h, SANAD_REMOTE_DIR: dir };
     const pathKey = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') || 'PATH';
     extra[pathKey] = standIn.path + path.delimiter + process.env[pathKey];
     return extra;

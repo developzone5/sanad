@@ -1,11 +1,16 @@
 #!/usr/bin/env node
-// Replay: run the BASE reader and the CANDIDATE reader of transcript-scan.js over saved real work and print
+// Replay: run the MAIN reader and the BRANCH reader of transcript-scan.js over saved real work and print
 // every place where they answer differently. Prints only the summary line when they agree.
-//   node replay.mjs run --base <dir> --cand <dir> [--logs <dir>]... [--corpus <dir>] [--state <dir>]
+//   node replay.mjs <main folder> <branch folder> [options]
+//   node replay.mjs run --main <dir> --branch <dir> [--logs <dir>]... [--corpus <dir>] [--state <dir>]
 //                       [--max-session-mb N] [--max-seconds N] [--approved <file>]
 //   node replay.mjs collect --logs <dir>... --corpus <dir>     (keeps distinct commands and reports, never in a PR)
-// <dir> is a release tree with claude/hooks/lib/transcript-scan.js in it (the base and candidate copies).
-// Exit: 0 no difference (or skipped), 1 differences all approved, 2 bad use, 4 a difference not approved, 5 the replay crashed. The REPLAY lines are the output contract.
+// <dir> is a Sanad plugin folder with hooks/lib/transcript-scan.js in it: a checkout of main, and the branch's folder.
+// --approved <file>: one explained difference per line (a piece of text the difference holds); # starts a comment.
+// 2026-12-10 (owner, plugin PR): it compared the installer's base and candidate release trees; it now compares two
+// plugin folders. A change to transcript-scan.js runs it before its PR; a difference not explained stops the PR.
+// Exit: 0 no difference (or every one approved, or skipped), 2 bad use, 4 a difference not approved, 5 the replay crashed.
+// The REPLAY lines are the output contract.
 // Level 1: every distinct saved shell command and reviewer report, in one process.
 // Level 2: scanTranscript over each whole session, with its own temp state folder (the live cache is untouched).
 import fs from 'node:fs';
@@ -21,12 +26,20 @@ const AGENT = new Set(['Agent', 'Task']);
 const OLD_START = '2000-01-01T00:00:00.000Z\n';
 
 function parseArgs(argv) {
-  const o = { cmd: argv[0], logs: [], base: '', cand: '', corpus: '', state: '', maxMb: 50, maxSeconds: 300, approved: '' };
-  for (let i = 1; i < argv.length; i++) {
+  const o = { cmd: argv[0], logs: [], main: '', branch: '', corpus: '', state: '', maxMb: 50, maxSeconds: 300, approved: '' };
+  let i = 1;
+  // The short form: two folders first, then the options.
+  if (argv[0] && argv[0] !== 'run' && argv[0] !== 'collect' && !argv[0].startsWith('-')) {
+    o.cmd = 'run';
+    o.main = argv[0];
+    o.branch = argv[1] && !argv[1].startsWith('-') ? argv[1] : '';
+    i = o.branch ? 2 : 1;
+  }
+  for (; i < argv.length; i++) {
     const a = argv[i], v = argv[i + 1];
     if (a === '--logs') { o.logs.push(v); i++; }
-    else if (a === '--base') { o.base = v; i++; }
-    else if (a === '--cand') { o.cand = v; i++; }
+    else if (a === '--main') { o.main = v; i++; }
+    else if (a === '--branch') { o.branch = v; i++; }
     else if (a === '--corpus') { o.corpus = v; i++; }
     else if (a === '--state') { o.state = v; i++; }
     else if (a === '--max-session-mb') { o.maxMb = Number(v); i++; }
@@ -80,7 +93,7 @@ function harvest(file, commands, reports) {
 function digest(s) { return crypto.createHash('sha1').update(s).digest('hex'); }
 
 function usage() {
-  console.error('usage: replay.mjs run --base <dir> --cand <dir> [--logs <dir>]... [--corpus <dir>] | collect --logs <dir>... --corpus <dir>');
+  console.error('usage: replay.mjs <main folder> <branch folder> [--logs <dir>]... [--corpus <dir>] [--approved <file>] | run --main <dir> --branch <dir> [...] | collect --logs <dir>... --corpus <dir>');
   return 2;
 }
 
@@ -103,7 +116,7 @@ function readCorpus(dir, name) {
 }
 
 function load(tree) {
-  const f = path.join(path.resolve(tree), 'claude/hooks/lib/transcript-scan.js');
+  const f = path.join(path.resolve(tree), 'hooks', 'lib', 'transcript-scan.js');
   return fs.existsSync(f) ? require(f) : null;
 }
 
@@ -124,6 +137,9 @@ function pick(res) {
   const o = {};
   for (const k of FIELDS) o[k] = res[k];
   o.openNotes = (res.openReviewNotes || []).map((n) => n.n);
+  // Review 2026-12-10 (Codex, note 13): the push guard reads the passing receipts, the stop gate the jobs still open.
+  o.passingReceipts = (res.passingReceipts || []).map((r) => [r.toplevel, r.treeBefore, r.treeAfter, r.cwd, r.seq]);
+  o.openJobs = (res.openJobs || []).map((j) => [j.id, j.ended, j.file]);   // the file: the stop gate names it (re-check note 13)
   return JSON.stringify(o);
 }
 
@@ -139,22 +155,24 @@ function oneLine(s) { return String(s).replace(/\s+/g, ' ').slice(0, 300); }
 
 function run(o) {
   if (process.env.SANAD_REPLAY === 'none') { console.log('REPLAY: skipped (SANAD_REPLAY=none)'); return 0; }
-  if (o.bad || !o.base || !o.cand) return usage();
+  if (o.bad || !o.main || !o.branch) return usage();
   const logDirs = o.logs.length ? o.logs : [path.join(os.homedir(), '.claude', 'projects')];
   const commands = new Set(), reports = new Set();
   if (o.corpus) { readCorpus(o.corpus, 'commands').forEach((s) => commands.add(s)); readCorpus(o.corpus, 'reports').forEach((s) => reports.add(s)); }
   const sessions = [];
   for (const d of logDirs) for (const f of walk(d, [])) sessions.push(f);
   if (!commands.size && !reports.size && !sessions.length) { console.log('REPLAY: skipped (no corpus and no logs)'); return 0; }
-  o.base = path.resolve(o.base); o.cand = path.resolve(o.cand);
-  const base = load(o.base), cand = load(o.cand);
-  if (!base) { console.log('REPLAY: skipped (the base has no transcript reader)'); return 0; }
-  if (!cand) { console.log('REPLAY: skipped (the candidate has no transcript reader)'); return 0; }
+  o.main = path.resolve(o.main); o.branch = path.resolve(o.branch);
+  if (o.main === o.branch) { console.error('replay.mjs: the main folder and the branch folder are the same folder'); return 2; }
+  const base = load(o.main), cand = load(o.branch);
+  // A folder without a reader is a wrong path, not a pass (2026-12-10: the replay now guards a PR, not an install).
+  if (!base) { console.error('replay.mjs: no hooks/lib/transcript-scan.js in the main folder ' + o.main); return 2; }
+  if (!cand) { console.error('replay.mjs: no hooks/lib/transcript-scan.js in the branch folder ' + o.branch); return 2; }
   const approved = [];
   if (o.approved) { try { for (const l of fs.readFileSync(o.approved, 'utf8').split('\n')) if (l.trim() && !l.startsWith('#')) approved.push(l.trim()); } catch (e) { /* none */ } }
   const started = Date.now();
   const diffs = [], left = [];
-  const add = (kind, label, a, b) => diffs.push('REPLAY DIFF ' + kind + ' ' + label + '\n  base: ' + oneLine(a) + '\n  cand: ' + oneLine(b));
+  const add = (kind, label, a, b) => diffs.push('REPLAY DIFF ' + kind + ' ' + label + '\n  main:   ' + oneLine(a) + '\n  branch: ' + oneLine(b));
   for (const f of sessions) harvest(f, commands, reports);
   for (const c of commands) { const a = answerCommand(base, c), b = answerCommand(cand, c); if (a !== b) add('command', JSON.stringify(oneLine(c)), a, b); }
   for (const r of reports) { const a = answerReport(base, r), b = answerReport(cand, r); if (a !== b) add('report', JSON.stringify(oneLine(r).slice(0, 120)), a, b); }
@@ -169,7 +187,7 @@ function run(o) {
       try { size = fs.statSync(f).size; } catch (e) { continue; }
       if (size > o.maxMb * 1048576) { left.push(f + ' (' + Math.round(size / 1048576) + ' MB over the cap)'); continue; }
       if ((Date.now() - started) / 1000 > o.maxSeconds) { left.push(f + ' (out of time)'); continue; }
-      const a = scanWith(base, f, path.join(tmp, 'base')), b = scanWith(cand, f, path.join(tmp, 'cand'));
+      const a = scanWith(base, f, path.join(tmp, 'main')), b = scanWith(cand, f, path.join(tmp, 'branch'));
       scanned++;
       if (a !== b) add('session', f, a, b);
     }
@@ -185,7 +203,7 @@ function run(o) {
   }
   for (const l of left) console.log('REPLAY: left out ' + l);
   console.log('REPLAY: ' + commands.size + ' commands, ' + reports.size + ' reports, ' + scanned + ' sessions, ' + diffs.length + ' differences (' + notApproved + ' not approved)');
-  // 0 = no difference, or every difference approved; 4 = at least one not approved (the installer reads this one).
+  // 0 = no difference, or every difference approved; 4 = at least one not approved (the PR stops).
   // Any other code (a Node start failure is 1) is a replay error.
   return notApproved ? 4 : 0;
 }

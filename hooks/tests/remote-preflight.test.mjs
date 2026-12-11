@@ -101,7 +101,7 @@ const db = { 'sanad.remoteHost': 'pc2', 'sanad.remoteDbUp': 'cd /d C:\\repo && d
 const app = { 'sanad.remoteAppUp': 'cd /d C:\\repo && docker compose up -d --no-build --pull never app', 'sanad.remoteAppContainer': 'eduquest-api' };
 
 // 2026-11-09 (TUW-239): the app was started at the end for the browser check, about 1.5 minutes of waiting.
-test('--app starts the app beside the database, under the same hold; --app without settings refuses', () => {
+test('--app starts the app beside the database, under the same hold; --app without settings refuses', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const { root, bin, run } = setup({ files: ['engine-up'], config: { ...db, ...app } });
   const r = run('--db', '--app');
   assert.equal(r.code, 0, r.out);
@@ -117,7 +117,7 @@ test('--app starts the app beside the database, under the same hold; --app witho
   fs.rmSync(bare.root, { recursive: true, force: true });
 });
 
-test('name down, address answers, engine closed, database stopped: all fixed, then READY with a hold', () => {
+test('name down, address answers, engine closed, database stopped: all fixed, then READY with a hold', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const { root, bin, run } = setup({ files: ['name-down'], config: { ...db, 'sanad.remoteAddress': '10.20.40.46' } });
   const r = run('--db', '--hold', '90');
   assert.equal(r.code, 0, r.out);
@@ -130,7 +130,7 @@ test('name down, address answers, engine closed, database stopped: all fixed, th
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-test('a healthy database and a running engine are left alone', () => {
+test('a healthy database and a running engine are left alone', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const { root, bin, run } = setup({ files: ['engine-up'], config: db });
   fs.writeFileSync(path.join(bin, 'db-state'), 'running 0 healthy\n');
   const r = run('--db');
@@ -141,7 +141,7 @@ test('a healthy database and a running engine are left alone', () => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-test('no machine answers: REMOTE-DOWN, and nothing runs there', () => {
+test('no machine answers: REMOTE-DOWN, and nothing runs there', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const { root, run } = setup({ files: ['all-down'], config: { ...db, 'sanad.remoteAddress': '10.0.0.9' } });
   const r = run('--db');
   assert.equal(r.code, 4, r.out);
@@ -149,7 +149,7 @@ test('no machine answers: REMOTE-DOWN, and nothing runs there', () => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-test('without --db only the engine is checked; --db without settings refuses', () => {
+test('without --db only the engine is checked; --db without settings refuses', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const { root, run } = setup({ files: ['engine-up'], config: { 'sanad.remoteHost': 'pc2' } });
   const plain = run();
   assert.equal(plain.code, 0, plain.out);
@@ -161,7 +161,7 @@ test('without --db only the engine is checked; --db without settings refuses', (
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-test('no remote set: NO-REMOTE', () => {
+test('no remote set: NO-REMOTE', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const { root, run } = setup();
   const r = run();
   assert.equal(r.code, 3, r.out);
@@ -169,7 +169,7 @@ test('no remote set: NO-REMOTE', () => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-test('--connect only checks SSH and keeps the address fallback', () => {
+test('--connect only checks SSH and keeps the address fallback', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const t = setup({ files: ['name-down'], config: { ...db, 'sanad.remoteAddress': '10.20.40.46' } });
   try {
     const r = t.run('--connect');
@@ -183,7 +183,7 @@ test('--connect only checks SSH and keeps the address fallback', () => {
   } finally { fs.rmSync(t.root, { recursive: true, force: true }); }
 });
 
-test('two exited polls end the wait and show both streams from Docker logs', () => {
+test('two exited polls end the wait and show both streams from Docker logs', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const t = setup({ files: ['engine-up', 'app-stuck'], config: { ...db, ...app }, settings: { PREFLIGHT_WAIT_SECONDS: '60' } });
   try {
     const r = t.run('--app');
@@ -195,7 +195,7 @@ test('two exited polls end the wait and show both streams from Docker logs', () 
   } finally { fs.rmSync(t.root, { recursive: true, force: true }); }
 });
 
-test('a growing restart count ends the wait even if the last poll says running', () => {
+test('a growing restart count ends the wait even if the last poll says running', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const t = setup({ files: ['engine-up'], config: { ...db, ...app }, settings: { PREFLIGHT_WAIT_SECONDS: '60' } });
   try {
     t.write('app-after-up', 'restarting 0 starting\nrunning 1 starting\nrunning 1 healthy\n');
@@ -206,7 +206,7 @@ test('a growing restart count ends the wait even if the last poll says running',
   } finally { fs.rmSync(t.root, { recursive: true, force: true }); }
 });
 
-test('starting health is waited for, and a container without a health check can be ready', () => {
+test('starting health is waited for, and a container without a health check can be ready', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const t = setup({ files: ['engine-up'], config: { ...db, ...app } });
   try {
     t.write('app-after-up', 'running 0 starting\nrunning 0 starting\nrunning 0 healthy\n');
@@ -218,7 +218,7 @@ test('starting health is waited for, and a container without a health check can 
   } finally { fs.rmSync(t.root, { recursive: true, force: true }); }
 });
 
-test('starting health still has a time limit', () => {
+test('starting health still has a time limit', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const t = setup({ files: ['engine-up'], config: { ...db, ...app }, settings: { PREFLIGHT_WAIT_SECONDS: '2' } });
   try {
     t.write('app-after-up', 'running 0 starting\n');
@@ -229,7 +229,7 @@ test('starting health still has a time limit', () => {
   } finally { fs.rmSync(t.root, { recursive: true, force: true }); }
 });
 
-test('the app heal runs with its quotes and spaces, then the app starts once more', () => {
+test('the app heal runs with its quotes and spaces, then the app starts once more', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const heal = 'HEAL-APP "C:\\repo path"';
   const t = setup({ files: ['engine-up', 'app-stuck'], config: { ...db, ...app, 'sanad.remoteAppHeal': heal } });
   try {
@@ -242,7 +242,7 @@ test('the app heal runs with its quotes and spaces, then the app starts once mor
   } finally { fs.rmSync(t.root, { recursive: true, force: true }); }
 });
 
-test('the database uses its own heal key and retry', () => {
+test('the database uses its own heal key and retry', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const t = setup({ files: ['engine-up', 'db-stuck'], config: { ...db, 'sanad.remoteDbHeal': 'HEAL-DB', 'sanad.remoteAppHeal': 'HEAL-FAIL' } });
   try {
     const r = t.run('--db');
@@ -255,7 +255,7 @@ test('the database uses its own heal key and retry', () => {
 });
 
 for (const [heal, message] of [['HEAL-FAIL', /heal failed \(exit 5\)/], ['HEAL-HANG', /heal timed out after 1s/]]) {
-  test(`${heal} ends with APP-DOWN and no retry`, () => {
+  test(`${heal} ends with APP-DOWN and no retry`, { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
     const t = setup({ files: ['engine-up', 'app-stuck'], config: { ...db, ...app, 'sanad.remoteAppHeal': heal }, settings: { PREFLIGHT_HEAL_SECONDS: '1' } });
     try {
       const r = t.run('--app');

@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-marketplace.json",
+  "name": "sanad",
+  "owner": { "name": "developzone5" },
+  "plugins": [
+    {
+      "name": "sanad",
+      "source": "./",
+      "description": "A gated engineering loop for Claude Code and Codex. Nothing ships without proof."
+    }
+  ]
+}

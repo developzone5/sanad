@@ -124,7 +124,7 @@ test('with a pin only that commit\'s files are listed; untracked and uncommitted
   assert.throws(() => changeSet(repo, 'base', { at: '--output=x' }), /--at must be a git ref/);
 });
 
-test('a folder with 1,500 untracked files: a FOREIGN? answer in under 2 seconds that names the folder once', () => {
+test('a folder with 1,500 untracked files: a FOREIGN? answer in under 2 seconds that names the folder once', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const { repo, write } = fixture();
   write('src/mine.ts', 'export const a = 1;\n'); write('src/mine.test.ts', 'test\n');
   for (let i = 0; i < 1500; i++) write(`other-session/pkg${i % 30}/f${i}.txt`, 'x\n');

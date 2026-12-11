@@ -121,6 +121,12 @@ test('an expert hand-back adds only its question notes, once, for each expert se
   // An interim notice is no report; another helper type is no expert.
   assert.deepEqual(kinds(scanOf([...expertLaunch('ex6', 1), interimNotice('ex6', 2)])), []);
   assert.deepEqual(kinds(scanOf([...expertLaunch('h1', 1, 'sonnet-worker'), handBack('h1', EXPERT_REPORT, 2), notice('h1', 2, EXPERT_REPORT)])), []);
+  // 2026-12-10 (plugin PR): a plugin agent is launched as sanad:<agent>; it is the same expert, or the same helper.
+  assert.deepEqual(kinds(scanOf([...expertLaunch('ex8', 1, 'sanad:braintrust-expert'), notice('ex8', 2, EXPERT_REPORT)])), ['1 Question', '2 Question']);
+  const pluginBoss = scanOf([call('ex9-call', 'Agent', { subagent_type: 'sanad:routing-boss', prompt: 'Route this task.' }, 1),
+    result('ex9-call', EXPERT_REPORT, 2, false, { status: 'completed', agentId: 'ex9' })]);
+  assert.deepEqual(kinds(pluginBoss), ['1 Question', '2 Question']);
+  assert.deepEqual(kinds(scanOf([...expertLaunch('h2', 1, 'sanad:sonnet-worker'), handBack('h2', EXPERT_REPORT, 2), notice('h2', 2, EXPERT_REPORT)])), []);
   // After a reviewer launch, an expert's own result with a RECOMMEND line still gives its questions only.
   const mixed = scanOf([...reviewerLaunch('rv1', 0), call('ex7-call', 'Agent', { subagent_type: 'braintrust-expert', prompt: 'Seat: Skeptic.' }, 1),
     result('ex7-call', EXPERT_REPORT, 2, false, { status: 'completed', agentId: 'ex7' })]);

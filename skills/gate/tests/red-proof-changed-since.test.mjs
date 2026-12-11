@@ -176,7 +176,8 @@ test('keptSince: a break path matches in any case on Windows only, with backslas
 function remoteSetup(f) {
   for (const [k, v] of [['sanad.remoteHost', 'pc-test'], ['sanad.remoteRepo', 'C:/r/repo']]) f.git('config', k, v);
   const home = fs.mkdtempSync(path.join(root, 'home-'));
-  const dir = path.join(home, '.claude', 'scripts', 'remote');
+  // 2026-12-10 (plugin PR): red-proof.mjs runs the plugin's own scripts; SANAD_REMOTE_DIR names these stand-ins.
+  const dir = path.join(home, 'remote');
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'remote-sync.sh'), '#!/usr/bin/env bash\necho "SYNCED pc-test $(git rev-parse HEAD) tree $(git rev-parse \'HEAD^{tree}\')"\n');
   const bin = fs.mkdtempSync(path.join(root, 'bin-'));
@@ -186,8 +187,8 @@ function remoteSetup(f) {
     else { fs.writeFileSync(path.join(bin, name), '#!/bin/sh\nexit 1\n'); fs.chmodSync(path.join(bin, name), 0o755); }
   }
   const tmp = fs.mkdtempSync(path.join(root, 'tmp-'));
-  const extra = { HOME: home, USERPROFILE: home };
-  const set = (name, value) => { for (const k of Object.keys(process.env)) if (k.toUpperCase() === name && k !== name) extra[k] = value; extra[name] = value; };
+  const extra = { HOME: home, USERPROFILE: home, SANAD_REMOTE_DIR: dir };
+  const set =(name, value) => { for (const k of Object.keys(process.env)) if (k.toUpperCase() === name && k !== name) extra[k] = value; extra[name] = value; };
   set('TEMP', tmp); set('TMP', tmp); set('TMPDIR', tmp);
   const pathKey = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') || 'PATH';
   extra[pathKey] = bin + path.delimiter + process.env[pathKey];

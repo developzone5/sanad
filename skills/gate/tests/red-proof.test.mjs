@@ -695,7 +695,7 @@ function gone(pid) {
   return false;
 }
 
-test('--timeout-min: a run past the limit is stopped with its whole process tree and named as TIMEOUT; files restored', () => {
+test('--timeout-min: a run past the limit is stopped with its whole process tree and named as TIMEOUT; files restored', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const { repo, breaks, pidFile } = hangFixture();
   const rule = fs.readFileSync(path.join(repo, 'rule.cjs'));
   const result = run(['--repo', repo, '--base', 'HEAD', '--old', 'HEAD~1', '--files', 'app.cjs', '--breaks', breaks, '--then-green', '--parallel', '3', '--timeout-min', '0.05', '--', process.execPath, 'check.cjs']);
@@ -1087,7 +1087,7 @@ test('--warm: the kept copies are prepared once before the proof; with a proof i
   assert.match(refused.stdout, /--warm only prepares the kept copies/);
 });
 
-test('--timeout-min with one --break: the file in the working folder comes back after the stop', () => {
+test('--timeout-min with one --break: the file in the working folder comes back after the stop', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const { repo, pidFile } = hangFixture();
   const before = fs.readFileSync(path.join(repo, 'app.cjs'));
   const result = run(['--repo', repo, '--break', 'app.cjs', '--find', 'exports = 2', '--put', 'exports = 3', '--timeout-min', '0.05', '--', process.execPath, 'check.cjs']);
@@ -1289,7 +1289,7 @@ test('the proof record: an entry per command and folder, merged; an old-code-onl
 });
 
 // S13: Ctrl-C (or a stop) during a single --break left the product file broken in the working folder.
-test('--break: SIGINT, SIGTERM and SIGBREAK stop the run, put the file back and end the run', () => {
+test('--break: SIGINT, SIGTERM and SIGBREAK stop the run, put the file back and end the run', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const { repo, pidFile } = hangFixture();
   const before = fs.readFileSync(path.join(repo, 'app.cjs'));
   // Windows has no way to send a signal to another process, so the run's own process raises it.
@@ -1371,7 +1371,7 @@ test('--plan with a commit: the copies are that commit, not the HEAD the folder 
 
 // 2026-11-22 (attack): the log is written line by line while the proof runs, so `sanad next` sees the passing run
 // and the old-code run before a slow break ends, and the review can start early.
-test('the log holds the green and old-code runs while a slow break still runs', async () => {
+test('the log holds the green and old-code runs while a slow break still runs', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async () => {
   const { repo } = fixture();
   fs.writeFileSync(path.join(repo, 'check.cjs'), [
     'const v = require("./app.cjs");',

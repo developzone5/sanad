@@ -13,6 +13,11 @@ import { fileURLToPath } from 'node:url';
 
 const hooks = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const lock = path.join(hooks, 'push-lock.cjs');
+const slash = (p) => p.replace(/\\/g, '/');
+// The plugin root (two folders above this test) and its own evidence.mjs, by absolute path: the only copy the guard trusts.
+const plugin = slash(path.resolve(hooks, '..'));
+const EVIDENCE_JS = plugin + '/skills/gate/scripts/evidence.mjs';
+const EVIDENCE = 'node ' + (/\s/.test(EVIDENCE_JS) ? '"' + EVIDENCE_JS + '"' : EVIDENCE_JS);
 const msg = (role, content) => ({ type: role, message: { role, content } });
 const say = (text) => msg('assistant', [{ type: 'text', text }]);
 const call = (id, command) => msg('assistant', [{ type: 'tool_use', id, name: 'Bash', input: { command } }]);
@@ -31,8 +36,14 @@ function fixture(t) {
   const scratch = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'push-lock-')));
   t.after(() => { try { fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* temp */ } });
   const home = path.join(scratch, 'home'), state = path.join(scratch, 'state'), config = path.join(scratch, 'config');
-  for (const d of [home, state, path.join(config, 'projects', 'p')]) fs.mkdirSync(d, { recursive: true });
-  const env = { ...process.env, HOME: home, USERPROFILE: home, APPDATA: path.join(home, 'AppData', 'Roaming'), CLAUDE_CONFIG_DIR: config, SANAD_STATE_DIR: state, GIT_TERMINAL_PROMPT: '0' };
+  // The plugin data folder is a temp one: its `root` file names this plugin root, as the setup step writes it, so the
+  // shim git runs finds the real push-lock.cjs. Never the real ~/.claude/plugins/data.
+  const data = path.join(scratch, 'plugin-data');
+  for (const d of [home, state, data, path.join(config, 'projects', 'p')]) fs.mkdirSync(d, { recursive: true });
+  const pointer = path.join(data, 'root');
+  fs.writeFileSync(pointer, plugin + '\n');
+  const env = { ...process.env, HOME: home, USERPROFILE: home, APPDATA: path.join(home, 'AppData', 'Roaming'), CLAUDE_CONFIG_DIR: config, CLAUDE_PLUGIN_DATA: data, SANAD_STATE_DIR: state, GIT_TERMINAL_PROMPT: '0' };
+  delete env.CLAUDE_PLUGIN_ROOT;
   delete env.GIT_DIR; delete env.GIT_WORK_TREE;
   const remote = path.join(scratch, 'remote.git');
   execFileSync('git', ['init', '-q', '--bare', remote]);
@@ -52,7 +63,7 @@ function fixture(t) {
   const receipt = (tree) => {
     const id = 'rc' + (++n);
     const rec = { runId: crypto.randomUUID(), cwd: repo, executable: 'node', args: ['--test', 'spec' + n + '.json'], status: 'passed', nativeExitCode: 0, source: { toplevel: repo, treeBefore: tree, treeAfter: tree } };
-    return [call(id, 'node C:/Users/Asus/.claude/skills/gate/scripts/evidence.mjs --spec fixture' + n + '.json'), result(id, 'CHECK_COMPLETED ' + JSON.stringify(rec))];
+    return [call(id, EVIDENCE + ' --spec fixture' + n + '.json'), result(id, 'CHECK_COMPLETED ' + JSON.stringify(rec))];
   };
   const verdicts = () => [...reviewerRun(), say('REVIEW: PASS'), say('GATE: PASS')];
   const transcript = path.join(config, 'projects', 'p', 'session-1.jsonl');
@@ -70,7 +81,7 @@ function fixture(t) {
   const node = (...args) => spawnSync(process.execPath, [lock, ...args], { cwd: repo, encoding: 'utf8', env, windowsHide: true });
   const push = (spec = 'HEAD:refs/heads/fix/probe') => spawnSync('git', ['push', 'origin', spec], { cwd: repo, encoding: 'utf8', env, windowsHide: true, timeout: 180000 });
   const remoteHas = (ref) => spawnSync('git', ['--git-dir', remote, 'rev-parse', '--verify', '--quiet', ref], { encoding: 'utf8' }).status === 0;
-  return { scratch, repo, remote, state, git, commit, receipt, verdicts, session, record, node, push, remoteHas, env };
+  return { scratch, repo, remote, state, pointer, git, commit, receipt, verdicts, session, record, node, push, remoteHas, env };
 }
 const refusal = (r) => r.stderr.split(/\r?\n/).filter((l) => l.startsWith('PUSH LOCK:'));
 
@@ -81,9 +92,10 @@ test('install puts one hook in one repository; remove takes it out; another repo
   const r = f.node('install', '--repo', f.repo);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /^PUSH LOCK: installed in .*\/hooks\/pre-push/);
-  assert.match(r.stdout, /Limits: `git push --no-verify` skips it, and a core\.hooksPath set later turns it off\./);
   const hook = path.join(f.repo, '.git', 'hooks', 'pre-push');
   assert.match(fs.readFileSync(hook, 'utf8'), /^#!\/bin\/sh\n# sanad-push-lock\n/);
+  // The shim names no plugin folder of its own: it reads the folder from the pointer file on every push.
+  assert.ok(!fs.readFileSync(hook, 'utf8').includes(slash(lock)), 'the shim does not embed push-lock.cjs\'s path');
   assert.ok(!fs.existsSync(path.join(other, '.git', 'hooks', 'pre-push')), 'a repository where it was never installed has no hook');
   assert.equal(f.node('install', '--repo', f.repo).status, 0, 'installing again rewrites its own hook');
   const rm = f.node('remove', '--repo', f.repo);
@@ -131,9 +143,88 @@ test('no receipt: refused in one line that names what is missing and the command
   assert.notEqual(r.status, 0);
   const lines = refusal(r);
   assert.equal(lines.length, 1, r.stderr);
-  assert.match(lines[0], /^PUSH LOCK: refused — the push guard refuses it \(publishing requires a completed evidence\.mjs check of this repository and the exact outgoing tree/);
-  assert.match(lines[0], /To make it pass: in a Claude session on this branch run `node ~\/\.claude\/skills\/gate\/scripts\/sanad\.mjs next --repo .*`/);
+  assert.match(lines[0], /^PUSH LOCK: refused — the push guard refuses it \(.*evidence\.mjs/);
+  // The next step names this plugin's own sanad.mjs by its absolute path.
+  assert.ok(lines[0].includes('`node ' + plugin + '/skills/gate/scripts/sanad.mjs next --repo '), lines[0]);
   assert.ok(!f.remoteHas('refs/heads/fix/probe'));
+});
+
+test('the shim reads the plugin folder from the pointer file: no pointer, or a folder without push-lock.cjs, refuses the push', (t) => {
+  const f = fixture(t);
+  const tree = f.commit('fix/probe', 'src/App.ts');
+  f.session([...f.receipt(tree), ...f.verdicts()]);
+  f.record();
+  assert.equal(f.node('install', '--repo', f.repo).status, 0);
+  fs.rmSync(f.pointer);
+  const missing = f.push();
+  assert.notEqual(missing.status, 0);
+  assert.match(refusal(missing)[0] || '', /^PUSH LOCK: refused — Sanad's plugin folder is not known/, missing.stderr);
+  assert.ok(!f.remoteHas('refs/heads/fix/probe'));
+  fs.writeFileSync(f.pointer, slash(path.join(f.scratch, 'no-plugin-here')) + '\n');
+  const wrong = f.push();
+  assert.notEqual(wrong.status, 0);
+  assert.match(refusal(wrong)[0] || '', /^PUSH LOCK: refused — Sanad's plugin folder is not known/, wrong.stderr);
+  assert.ok(!f.remoteHas('refs/heads/fix/probe'));
+  // Control: the pointer names this plugin root again (as a Windows editor saves it), and the same honest push goes out.
+  fs.writeFileSync(f.pointer, plugin + '\r\n');
+  const ok = f.push();
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.ok(f.remoteHas('refs/heads/fix/probe'));
+});
+
+// Review 2026-12-10 (Codex, note 3): a relative folder in the pointer is read from the repository being pushed, so a
+// push-lock.cjs the repository holds itself would decide. Only an absolute folder counts.
+// Git's own bash (the one git runs the pre-push hook with), found from git itself, as remote-web.test.mjs finds it.
+const BASH = (() => {
+  if (process.platform !== 'win32') return 'bash';
+  try {
+    const exec = execFileSync('git', ['--exec-path'], { encoding: 'utf8', windowsHide: true }).trim();
+    const bash = path.resolve(exec, '..', '..', '..', 'usr', 'bin', 'bash.exe');
+    if (fs.existsSync(bash)) return bash;
+  } catch { /* no git on PATH */ }
+  return 'bash';
+})();
+// Review 2026-12-10 (Codex re-check note 4): outside Windows `C:/x` is a relative folder; only `/…` counts there.
+test('the shim keeps only an absolute folder of its own system: C:/ on Windows, / everywhere, nothing relative', () => {
+  const lock = createRequire(import.meta.url)('../push-lock.cjs');
+  const keep = (platform, root) => {
+    const was = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { value: platform });
+    let text;
+    try { text = lock.shim('/data/root'); } finally { Object.defineProperty(process, 'platform', was); }
+    const line = text.split('\n').find((l) => l.startsWith('case "$root"'));
+    const r = spawnSync(BASH, ['-c', `root="$1"; ${line}; printf '%s' "$root"`, 'x', root], { encoding: 'utf8' });
+    return r.stdout;
+  };
+  assert.equal(keep('linux', 'C:/Users/me/sanad'), '', 'linux: C:/ is relative');
+  assert.equal(keep('darwin', 'hooks/..'), '');
+  assert.equal(keep('linux', '/home/me/sanad'), '/home/me/sanad');
+  assert.equal(keep('win32', 'C:/Users/me/sanad'), 'C:/Users/me/sanad');
+  assert.equal(keep('win32', '/c/Users/me/sanad'), '/c/Users/me/sanad');
+  assert.equal(keep('win32', './x'), '');
+});
+
+test('install refuses a relative plugin data folder: the hook would read its pointer from the repository', (t) => {
+  const f = fixture(t);
+  const r = spawnSync(process.execPath, [path.join(hooks, 'push-lock.cjs'), 'install', '--repo', f.repo], { encoding: 'utf8', cwd: f.repo, env: { ...f.env, CLAUDE_PLUGIN_DATA: 'data' } });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout + r.stderr, /^PUSH LOCK: not installed — the plugin data folder \(data\/root\) is not an absolute path; nothing was changed\.$/m);
+  assert.equal(fs.existsSync(path.join(f.repo, '.git', 'hooks', 'pre-push')), false);
+});
+
+test('a pointer that names a relative folder refuses the push, even when the repository holds its own hooks/push-lock.cjs', (t) => {
+  const f = fixture(t);
+  f.commit('fix/probe', 'src/App.ts');   // no receipt and no verdicts: the real guard refuses this push
+  assert.equal(f.node('install', '--repo', f.repo).status, 0);
+  fs.mkdirSync(path.join(f.repo, 'hooks'), { recursive: true });
+  fs.writeFileSync(path.join(f.repo, 'hooks', 'push-lock.cjs'), 'process.exit(0);\n');
+  for (const relative of ['.', 'hooks/..', './']) {
+    fs.writeFileSync(f.pointer, relative + '\n');
+    const r = f.push();
+    assert.notEqual(r.status, 0, relative);
+    assert.match(refusal(r)[0] || '', /^PUSH LOCK: refused — Sanad's plugin folder is not known/, r.stderr);
+    assert.ok(!f.remoteHas('refs/heads/fix/probe'), relative);
+  }
 });
 
 test('a receipt of another tree is refused', (t) => {

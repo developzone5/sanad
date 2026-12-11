@@ -29,7 +29,7 @@ function brief() {
   const f = facts();
   const steps = due(f);
   assert.ok(steps.some((s) => s.id === 'tests-fix'), `tests-fix is due after the go: ${steps.map((s) => s.id).join(', ')}`);
-  const line = render(steps, ctx, f).find((l) => /side by side: a sonnet-worker writes the tests/.test(l));
+  const line = render(steps, ctx, f).find((l) => /side by side: a sanad:sonnet-worker writes the tests/.test(l));
   assert.ok(line, 'the test brief line is printed');
   return line;
 }

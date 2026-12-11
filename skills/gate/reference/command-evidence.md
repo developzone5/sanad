@@ -32,10 +32,10 @@ default per-stream ceiling; exceeding it fails the check instead of certifying
 truncated evidence. Summarize the saved logs only after collecting completion.
 
 ```powershell
-node ~/.claude/skills/gate/scripts/evidence.mjs --spec "<absolute path to>/gate-check.json"
+node ${CLAUDE_PLUGIN_ROOT}/skills/gate/scripts/evidence.mjs --spec "<absolute path to>/gate-check.json"
 ```
 
-The Stop/push scanner recognizes the installed helper's standalone completion
+The Stop/push scanner recognizes the plugin's own helper's standalone completion
 receipt for build/test commands. The publishing guard also requires matching
 source identity in that collected receipt; direct terminal checks alone cannot
 authorize a push or draft PR. Red and green specifications can be different

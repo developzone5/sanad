@@ -629,7 +629,7 @@ test('text only (audit): logic in a locale script is asked for tests; plain loca
 // ---- 2026-11-19 (speed batch) ----
 
 // Another session's folder sat untracked in the repository: 1,498 "changed" files, and one check took 852 s.
-test('a folder with 1,500 untracked files: one failed check with the FOREIGN? line, in under 5 seconds, and no other check starts', () => {
+test('a folder with 1,500 untracked files: one failed check with the FOREIGN? line, in under 5 seconds, and no other check starts', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const { repo, write } = fixture();
   write('web/src/a.ts', 'export const a = 8;\n');
   fs.mkdirSync(path.join(repo, 'other-session', 'src'), { recursive: true });

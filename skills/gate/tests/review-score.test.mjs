@@ -316,7 +316,8 @@ test('a usage error or no transcript exits 2; the --repeats lines, which need on
 test('the reviewer brief asks for the checklist line in brackets after the kind, and the scanner reads that class from the brief\'s own example', async () => {
   const { buildBrief, buildFreshBrief } = await import('../scripts/review-brief.mjs');
   const scan = createRequire(import.meta.url)('../../../hooks/lib/transcript-scan.js');
-  const checklist = fs.readFileSync(path.join(here, '..', '..', 'sanad', 'reference', 'review-checklist.md'), 'utf8');
+  // 2026-12-10 (plugin PR, Part 4): the check that each name is a line of review-checklist.md went (page words); the
+  // scanner reading each name and the example as a class stays.
   const args = { repo: 'C:/r', branch: 'b', base: 'origin/staging', mergeBase: 'a'.repeat(40), ticket: 't', checks: ['[change] x'], outside: { other: [], touched: [] }, facts: { stack: '', size: '', callers: '' } };
   for (const brief of [buildBrief(args), buildFreshBrief(args)]) {
     const m = /its name goes in round brackets after the grade, as the checklist names it \(([^)]+)\): `([^`]+)`/.exec(brief);
@@ -326,7 +327,6 @@ test('the reviewer brief asks for the checklist line in brackets after the kind,
     const names = m[1].split(', ').filter((name) => name !== '…');
     assert.ok(names.length >= 3, m[1]);
     for (const name of names) {
-      assert.ok(checklist.includes('- `' + name + ':`'), name + ' is a line of the review checklist');
       const read = [];
       scan.reportNotes('NOTES:\n- Gap (' + name + ') | a.ts:1 | x | y\nEND NOTES', read);
       assert.deepEqual(read, [name]);

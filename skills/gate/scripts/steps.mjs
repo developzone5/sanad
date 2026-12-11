@@ -20,6 +20,8 @@ export const DEFAULT_STOP_ROUND = 3;
 export const MIN_STOP_ROUND = 2;
 export const GATE_DIR = path.dirname(fileURLToPath(import.meta.url)).replace(/\\/g, '/');
 const CHECKLIST = path.resolve(GATE_DIR, '..', '..', 'sanad', 'reference', 'review-checklist.md').replace(/\\/g, '/');
+// The test machine scripts of this plugin (2026-12-10, plugin PR): found from this file's own place, never the home folder.
+export const REMOTE_DIR = path.resolve(GATE_DIR, '..', '..', '..', 'scripts', 'remote').replace(/\\/g, '/');
 
 /** One shell word for Git Bash: a space, a dollar sign, a backtick or Arabic letters stay as they are. */
 export function q(value) {
@@ -30,7 +32,7 @@ const p = (value) => q(String(value).replace(/\\/g, '/'));
 const tool = (c, name) => `node ${p(`${c.gate || GATE_DIR}/${name}`)}`;
 const note = (c, name) => p(`${c.notes}/${name}`);
 // The helper that edits and runs chores for the task engine (engines.md, "Mechanical worker").
-const worker = (c) => (c.engine === 'codex' ? 'sanad-worker' : 'sonnet-worker');
+const worker = (c) => (c.engine === 'codex' ? 'sanad-worker' : 'sanad:sonnet-worker');
 const ALL = LANES;
 const CODE = ['small', 'medium', 'big'];
 
@@ -279,8 +281,8 @@ export const STEPS = [
       ...installLines(f),
       // 2026-11-30 (part D review): the test machine script reads its settings from git config in the shell folder: it
       // starts in the task repository, so another project's host or database is never used.
-      ...(f.switches.remoteHost ? [{ text: `cd ${p(c.repo)} && bash ~/.claude/scripts/remote/remote-preflight.sh --connect`, background: true }] : []),
-      ...(f.switches.remoteHost && sidesOf(c).some((s) => s.server) ? [{ text: `cd ${p(c.repo)} && bash ~/.claude/scripts/remote/remote-preflight.sh --db`, background: true }] : []),
+      ...(f.switches.remoteHost ? [{ text: `cd ${p(c.repo)} && bash ${p(`${REMOTE_DIR}/remote-preflight.sh`)} --connect`, background: true }] : []),
+      ...(f.switches.remoteHost && sidesOf(c).some((s) => s.server) ? [{ text: `cd ${p(c.repo)} && bash ${p(`${REMOTE_DIR}/remote-preflight.sh`)} --db`, background: true }] : []),
       ...(f.switches.remoteHost ? sidesOf(c).filter((s) => s.server).map((s) => ({ text: `${tool(c, 'red-proof.mjs')} --repo ${p(c.repo)} --warm${s.cwd ? ` --cwd ${p(s.cwd)}` : ''} -- ${s.test}`, background: true })) : []),
       // 2026-11-28 (owner, batch b task 3; test 4: 6 minutes reading and planning, then 2.5 on places and the second look,
       // one after another): the places search and the second look run while the builder reads.

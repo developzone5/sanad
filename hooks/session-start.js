@@ -65,8 +65,6 @@ const OWNER_SWITCHES = [
   { key: 'sanad.testsOnlyLane', on: (v) => YES(taskValue(v)), means: () => 'a change that touches only tests takes the light path' },
   { key: 'sanad.designChoice', on: (v) => YES(taskValue(v)), means: () => 'the owner chooses between the two designs before a big design is built' },
   { key: 'sanad.carryDecision', on: TRUE, means: () => 'an answer the owner gave in this task can close a later note about the same thing' },
-  // The installer compares its Git command output to the exact word true.
-  { key: 'sanad.replayBlocks', on: (v) => v.replace(/\n+$/, '') === 'true', global: true, means: () => 'an install stops on a replay difference that is not approved' },
 ];
 const SCOPE_NAME = { local: 'this repository', worktree: 'this repository', global: 'global', system: 'system', command: 'command line' };
 const SWITCH_KEYS = '^sanad\\.(' + OWNER_SWITCHES.map((sw) => sw.key.split('.')[1].toLowerCase()).join('|') + ')$';
@@ -89,17 +87,10 @@ function switchRecords(pattern, ...options) {
 
 function ownerSwitchLines() {
   const used = new Map();
-  const replay = 'sanad.replayblocks';
-  let globalReplay = false;
-  for (const record of switchRecords(SWITCH_KEYS)) {
-    used.set(record.key, record);
-    if (record.key === replay && record.scope === 'global') globalReplay = true;
-  }
-  // Match the installer's global lookup, which uses Git's global include rules.
-  const replayRecord = globalReplay ? switchRecords('^sanad\\.replayblocks$', '--global').pop() : null;
+  for (const record of switchRecords(SWITCH_KEYS)) used.set(record.key, record);
   const lines = [];
   for (const sw of OWNER_SWITCHES) {
-    const hit = sw.global ? replayRecord : used.get(sw.key.toLowerCase());
+    const hit = used.get(sw.key.toLowerCase());
     if (!hit) continue;
     const scope = SCOPE_NAME[hit.scope] || 'unknown scope';
     const setting = sw.key + ' = ' + shown(hit.value, 40) + ' (' + scope + ')';
@@ -113,8 +104,35 @@ function ownerSwitchLines() {
   return lines;
 }
 
+// 2026-12-10 (owner, plugin PR): what Sanad needs outside its plugin folder (settings, Codex files, the push-lock pointer)
+// is placed by scripts/setup.mjs, and it runs here by itself, every session; it writes only what is missing or changed and
+// prints only those changes (or an error). Its lines lead the output, also outside a git repository.
+// Only when Claude Code started this hook from this plugin (it sets both variables for plugin hooks): a test or a script
+// that runs this file by hand never writes into the user's real settings.
+function setupLines() {
+  const script = path.join(__dirname, '..', 'scripts', 'setup.mjs');
+  const root = process.env.CLAUDE_PLUGIN_ROOT;
+  if (!root || !process.env.CLAUDE_PLUGIN_DATA || path.resolve(root) !== path.resolve(__dirname, '..')) return [];
+  // Review 2026-12-10 (Codex, note 8): only the host's SessionStart event runs it, never a hand run that inherited the
+  // plugin's variables.
+  if (!input || input.hook_event_name !== 'SessionStart') return [];
+  if (!fs.existsSync(script)) return [];
+  try {
+    const out = execFileSync(process.execPath, [script, '--auto', '--quiet'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000, windowsHide: true });
+    return out.split(/\r?\n/).filter(Boolean).map((l) => 'Sanad ' + l);
+  } catch (e) {
+    const said = String((e.stdout || '') + (e.stderr || '')).split(/\r?\n/).filter(Boolean);
+    return said.length ? said.map((l) => 'Sanad ' + l) : ['Sanad SETUP ERROR: ' + (e.message || 'setup.mjs failed').split('\n')[0]];
+  }
+}
+const SELF = path.join(__dirname, 'session-start.js').replace(/\\/g, '/');
+
 try {
-  if (run('git', ['rev-parse', '--is-inside-work-tree']) !== 'true') process.exit(0);
+  const setup = setupLines();
+  if (run('git', ['rev-parse', '--is-inside-work-tree']) !== 'true') {
+    if (setup.length) process.stdout.write(setup.join('\n') + '\n');
+    process.exit(0);
+  }
 
   const fetched = succeeds('git', ['fetch', 'origin', '--quiet', '--prune'], 10000);
   const stale = fetched ? '' : ' (⚠ last fetched state — fetch failed)';
@@ -181,6 +199,6 @@ try {
     lines.push('⚠ On shared branch ' + branch + ' — create a feature branch off origin/' + (integ || branch) + ' before editing anything');
   }
 
-  process.stdout.write('Session start — git state (auto, ~/.claude/hooks/session-start.js):\n' + lines.join('\n') + '\n');
+  process.stdout.write((setup.length ? setup.join('\n') + '\n' : '') + 'Session start — git state (auto, ' + SELF + '):\n' + lines.join('\n') + '\n');
 } catch (e) { /* fail-open */ }
 process.exit(0);

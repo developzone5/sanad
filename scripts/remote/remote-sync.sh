@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # remote-sync.sh — put exactly the code of this folder on the remote test machine, without a push.
 #
-# Usage: bash ~/.claude/scripts/remote/remote-sync.sh [--project]
+# Usage: bash ${CLAUDE_PLUGIN_ROOT}/scripts/remote/remote-sync.sh [--project]
 #   Optional setting (none set = run everything locally, as before):
 #     git config --global sanad.remoteHost <ssh-alias>      the remote test machine
 #     git config sanad.remoteRepo <path-on-remote>          this repository's clone there (per repo)

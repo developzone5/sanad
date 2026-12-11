@@ -93,7 +93,7 @@ const count = (text, re) => (text.match(re) || []).length;
 
 // 2026-11-11 (TUW-243): the server's proof and the page's proof started together. Both syncs used the one
 // bundle name; the first fetch deleted the bundle the second was about to fetch: "FAILED: fetch the bundle".
-test('two syncs started together both finish: the second waits for the first', async () => {
+test('two syncs started together both finish: the second waits for the first', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async () => {
   const { root, state, run } = setup();
   try {
     const results = await Promise.all([run(), run()]);
@@ -153,7 +153,8 @@ test("a sync is refused while another task's browser-check app is served from th
     const other = await run({}, PROJECT);
     assert.equal(other.code, 11, other.out);
     assert.match(other.out, /^REMOTE-BUSY: the browser-check app of C:\/work\/other-task is served from pc2:C:\/repos\/App/m);
-    assert.match(other.out, /remote-web\.sh stop/);
+    // The command that stops it names the plugin's own remote-web.sh by its absolute path (2026-12-10, plugin PR).
+    assert.match(other.out, /remote-web\.sh"? stop/);
 
     fs.writeFileSync(link, '1 999999 3000 5050\n');
     assert.equal((await run({}, PROJECT)).code, 0, 'a link that is gone holds nothing');
@@ -175,7 +176,7 @@ test('files on the test machine that are not in git make its clone dirty: they w
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
-test('a lock left by a sync that is gone is taken over at once', async () => {
+test('a lock left by a sync that is gone is taken over at once', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async () => {
   const { root, state, run } = setup();
   try {
     fs.mkdirSync(path.join(state, 'remote-sync.lock'));

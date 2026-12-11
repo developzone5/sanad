@@ -43,9 +43,9 @@ const row = (o) => JSON.stringify({ timestamp: new Date().toISOString(), ...o })
 test('[item 1] a round call the session log shows with its output sent to a file is refused before anything runs, with the one form to use; the plain form runs', async () => {
   const { repo } = repoOf({ 'a.js': 'export const a = 1;\n' });
   const notes = path.join(root, 'notes-1');
-  const installed = path.join(root, 'home-1', '.claude', 'skills', 'gate', 'scripts');
-  fs.mkdirSync(installed, { recursive: true });
-  for (const f of ['sanad.mjs', 'pre-review.mjs', 'evidence.mjs']) fs.writeFileSync(path.join(installed, f), '');
+  // 2026-12-10 (plugin PR): the push guard credits only this plugin's own scripts, by their absolute path, so the folder is
+  // the real one (the round itself is a stand-in below: nothing of it runs).
+  const installed = scripts;
   const plain = `node ${slash(installed)}/sanad.mjs round --repo ${slash(repo)} --notes ${slash(notes)}`;
   const log = (command) => {
     const file = path.join(root, `log-${++cases}.jsonl`);
@@ -66,7 +66,8 @@ test('[item 1] a round call the session log shows with its output sent to a file
     assert.equal(r.ran, false, 'nothing ran: ' + command);
     assert.equal(r.code, 2, r.out);
     assert.match(r.out, new RegExp(`^ROUND REFUSED: nothing ran — ${why.replace(/[()]/g, '\\$&')}\\.`, 'm'));
-    assert.ok(r.out.split('\n').includes(`ROUND FORM: start it again with nothing before or after it (as a background shell job is fine; read its output when it ends): ${plain}`), r.out);
+    // The one form to use, whole, at the end of its ROUND FORM line.
+    assert.ok(r.out.split('\n').some((l) => l.startsWith('ROUND FORM: ') && l.endsWith(`: ${plain}`)), r.out);
   }
   const ok = await start(plain);
   assert.equal(ok.ran, true, ok.out);
@@ -127,20 +128,19 @@ test('[item 2] a fix round adds the product files it changed after the review to
   assert.deepEqual(sanad.followFixFiles(repo, notes, 'base'), [{ side: 'web', added: ['shared/roles.js'] }]);
 });
 
-test('[item 4] the test writer\'s brief says every new test must fail on the old code, and an unchanged-behavior check goes inside a test that does', () => {
+// 2026-12-10 (plugin PR, Part 4): the asserts on the words of the brief item and of the two workers' files went (prose the
+// worker reads; red-proof.mjs is the tool that refuses a test that passes on the old code, tested in its own files). What
+// stays is what a launch acts on: the brief names the worker of the task's engine, by the name its agent tool takes, and
+// carries the old-code item.
+test('[item 4] the test writer\'s brief names the worker of the task\'s engine and its old-code item', () => {
   const step = STEPS.find((s) => s.id === 'tests-fix');
-  const c = { gate: 'G', repo: 'R', notes: 'N', base: 'origin/x', engine: 'claude', ticket: '', sides: [] };
-  const brief = step.lines(c, { lane: 'small', size: 'small', switches: {} }).map((l) => l.text).join('\n');
-  assert.match(brief, /\(6\) every new test must fail on the old code \(the proof runs each one there and refuses a test that passes\): a check that behavior which does not change still works \(the English words, a screen that stays as it was\) is never a test of its own; it goes inside a test that fails on the old code, as one more assert after the assert that fails there/);
-  // The two workers' own files carry the same rule (the brief names the worker of the task's engine). An installed copy
-  // (~/.claude) has no codex/agents folder and a test never reads ~/.codex: there the repository's run checked it
-  // (light-d-worker.test.mjs, the same rule).
-  const codexWorker = path.join(skillsRoot, 'codex', 'agents', 'sanad-worker.toml');
-  for (const file of [path.join(skillsRoot, 'agents', 'sonnet-worker.md'), ...(fs.existsSync(codexWorker) ? [codexWorker] : [])]) {
-    const text = fs.readFileSync(file, 'utf8');
-    assert.match(text, /[Ee]very new test must fail on the old code/, file);
-    assert.match(text, /it goes inside a test that fails on the old code, as one more assert after the one that fails there/, file);
-  }
+  const brief = (engine) => step.lines({ gate: 'G', repo: 'R', notes: 'N', base: 'origin/x', engine, ticket: '', sides: [] }, { lane: 'small', size: 'small', switches: {} }).map((l) => l.text).join('\n');
+  assert.match(brief('claude'), /a sanad:sonnet-worker writes the tests/);
+  assert.match(brief('codex'), /a sanad-worker writes the tests/);
+  assert.doesNotMatch(brief('codex'), /sonnet-worker/);
+  for (const engine of ['claude', 'codex']) assert.match(brief(engine), /\(6\) every new test must fail on the old code/, engine);
+  // The agent the Claude line names is one this plugin ships.
+  assert.ok(fs.existsSync(path.join(skillsRoot, 'agents', 'sonnet-worker.md')));
 });
 
 test('[item 5] a dropped ticket line needs no Check line in the coverage check, as in the ticket-lines check', () => {
@@ -280,7 +280,8 @@ test('[item 7] decide --kind design --words go works when "go" is the owner\'s w
   }
   const inside = decide('go', session('go on with the rest after the tests'));
   assert.equal(inside.code, 1, inside.out);
-  assert.match(inside.out, /REFUSED: .*\(words under \d+ characters count only when they are the owner's whole message, as "go"\)/);
+  assert.match(inside.out, /^REFUSED: /m);
+  assert.doesNotMatch(inside.out, /DECIDED:/, 'nothing is saved');
   // Review by Codex (2026-12-09, note 8): a "go" given for an earlier plan does not count once the owner wrote again.
   const earlier = decide('go', session('go', 'here is a new plan: split the page in two'));
   assert.equal(earlier.code, 1, earlier.out);

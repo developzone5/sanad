@@ -96,7 +96,8 @@ test('[C1] the date words say No date for no date', () => {
 function walk(t, { bug, helper: newHelper = false, limit = true, outside = false, sibling = false, big = false }) {
   const home = slash(fs.realpathSync.native(fs.mkdtempSync(path.join(os.homedir(), 'sanad-walk-'))));
   homes.push(home);
-  const gate = home + '/.claude/skills/gate/scripts', repo = home + '/work/shop', notes = home + '/notes/due';
+  // 2026-12-10 (owner, plugin PR): Sanad runs from its plugin folder, outside ~/.claude; its state stays in ~/.claude/state.
+  const plugin = home + '/plugin/sanad', gate = plugin + '/skills/gate/scripts', repo = home + '/work/shop', notes = home + '/notes/due';
   const env = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CODE_SESSION_ID: sid, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: home + '/gitconfig' };
   for (const k of Object.keys(env)) if (/^SANAD_|^CLAUDE_CONFIG_DIR$|^WORKFLOW_|^NODE_TEST_CONTEXT$/i.test(k)) delete env[k];
   const sh = (command) => {
@@ -143,10 +144,15 @@ function walk(t, { bug, helper: newHelper = false, limit = true, outside = false
   const say = (text) => row(log, { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] } });
   function stop(text) {
     say(text);
-    const r = spawnSync(process.execPath, [home + '/.claude/hooks/stop-gate.js'], { cwd: repo, env, encoding: 'utf8', input: JSON.stringify({ hook_event_name: 'Stop', session_id: sid, transcript_path: log, cwd: repo, last_assistant_message: text }) });
+    // The host gives a plugin hook its folder (CLAUDE_PLUGIN_ROOT); the Bash tool's commands do not get it.
+    const r = spawnSync(process.execPath, [plugin + '/hooks/stop-gate.js'], { cwd: repo, env: { ...env, CLAUDE_PLUGIN_ROOT: plugin }, encoding: 'utf8', input: JSON.stringify({ hook_event_name: 'Stop', session_id: sid, transcript_path: log, cwd: repo, last_assistant_message: text }) });
+    // Each stop's decision goes on the walk's trace, so two trees can be compared step by step and stop by stop.
+    trace.push(`stop: ${(/"decision"\s*:\s*"(\w+)"/.exec(r.stdout) || [, 'allow'])[1]}`);
     return r.stdout.trim();
   }
-  function helper(type, prompt, act) {
+  function helper(name, prompt, act) {
+    // A plugin's agents run under the plugin's name, as the host writes them in the log (2026-12-10, plugin PR).
+    const type = 'sanad:' + name;
     const id = 'agent' + ++n, dir = `${logDir}/${sid}/subagents`;
     fs.mkdirSync(dir, { recursive: true });
     row(log, { type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'l' + id, name: 'Agent', input: { subagent_type: type, description: type, prompt } }] } });
@@ -157,8 +163,8 @@ function walk(t, { bug, helper: newHelper = false, limit = true, outside = false
   }
   const git = (...a) => { const r = spawnSync('git', a, { cwd: repo, env, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
 
-  for (const d of ['hooks', 'skills', 'scripts', 'agents']) fs.cpSync(path.join(from, d), `${home}/.claude/${d}`, { recursive: true, filter: (s) => !/[\\/](?:tests|reviewer-cases|node_modules|synced)$/.test(s) && !fs.lstatSync(s).isSymbolicLink() });   // the live folder holds links to other skills
-  fs.copyFileSync(path.join(from, 'CLAUDE.md'), home + '/.claude/CLAUDE.md');
+  for (const d of ['hooks', 'skills', 'scripts', 'agents']) fs.cpSync(path.join(from, d), `${plugin}/${d}`, { recursive: true, filter: (s) => !/[\\/](?:tests|reviewer-cases|node_modules|synced)$/.test(s) && !fs.lstatSync(s).isSymbolicLink() });   // the live folder holds links to other skills
+  fs.copyFileSync(path.join(from, 'CLAUDE.md'), plugin + '/CLAUDE.md');
   fs.mkdirSync(home + '/.claude/state', { recursive: true });
   fs.writeFileSync(home + '/.claude/state/review-notes-since', '2026-01-01T00:00:00.000Z\n');
   fs.writeFileSync(home + '/gitconfig', '[user]\n\tname = t\n\temail = t@e.x\n[core]\n\tautocrlf = false\n[sanad]\n\tintegration = staging\n\tengine = claude\n');
@@ -191,7 +197,7 @@ function walk(t, { bug, helper: newHelper = false, limit = true, outside = false
       // Big: the launch file also names the risk-files reviewer; its prompt is launched as printed.
       if (big) {
         const launch = fs.readFileSync(notes + '/launch.md', 'utf8');
-        const risk = /^## Risk files \(Claude\) — Agent independent-reviewer, run_in_background\n\n(.+)$/m.exec(launch);
+        const risk = /^## Risk files \(Claude\) — Agent (?:sanad:)?independent-reviewer, run_in_background\n\n(.+)$/m.exec(launch);
         assert.ok(risk, 'a Big first round names the risk-files reviewer\n' + launch);
         helper('independent-reviewer', risk[1], () => 'RECOMMEND: PASS\n\nNOTES:\nnone\nEND NOTES\n\nNOT VERIFIED: none');
       }

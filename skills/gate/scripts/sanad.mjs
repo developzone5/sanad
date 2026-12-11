@@ -42,7 +42,7 @@ import { TEST_FILE } from './check-ticket-lines.mjs';
 import { beforeProofPassed, notesInputs, BEFORE_PROOF_FILES, readFullRun, fullRunFits, cacheFile, workTree } from './pre-review-cache.mjs';
 import { sessionRuns, seenReceipts, seenRecord, reviewRecord, firstRound, taskStartSeen, shapeLine, launchPrompts, recordLine } from './trusted.mjs';
 import { startRoundRecord, HELD_LINE, ownRoundCall, launchTimes, seenRounds, roundHolds, roundReceipts, roundReceiptWhy, fullRunTime, filteredRunSeen } from './run-record.mjs';
-import { due, render, switchLines, stopFor, breakPlan, budgetLine, askOwner, pathFor, pageSide, GATE_DIR, q } from './steps.mjs';
+import { due, render, switchLines, stopFor, breakPlan, budgetLine, askOwner, pathFor, pageSide, GATE_DIR, REMOTE_DIR, q } from './steps.mjs';
 import { readProject, projectLines } from './project.mjs';
 import { planFacts } from './plan-places.mjs';
 import { browserState } from './browser-check.mjs';
@@ -570,7 +570,7 @@ export function fillSpecs(f) {
     if (f.suite.focusedRuns.length) f.suite.focusedRun = f.suite.focusedRuns[0];
     if (f.suite.mark) f.suite.run = make('suite', f.suite.mark, suiteFolder(f, markWords(f.suite.mark)));
     // The test machine runs the code that was last sent there: it is sent first.
-    f.suite.sync = machine && (f.suite.focusedRuns.length || f.suite.run) ? `cd ${q(f.top.replace(/\\/g, '/'))} && bash ~/.claude/scripts/remote/remote-sync.sh` : '';
+    f.suite.sync = machine && (f.suite.focusedRuns.length || f.suite.run) ? `cd ${q(f.top.replace(/\\/g, '/'))} && bash ${q(`${REMOTE_DIR}/remote-sync.sh`)}` : '';
   } catch { /* the printed line says how to write the spec */ }
   return f;
 }
@@ -638,11 +638,11 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
   const ticket = { hasId: ticketText ? /\b[A-Z][A-Z0-9]+-\d+\b/.test(ticketText) : null, marked: Boolean(branchNow) && /^true$/i.test(git(top, ['config', '--get', `branch.${branchNow}.sanadNoTicket`]) || ''), required: !/^false$/i.test(String(sw.ticketrequired || '').trim()) };
   // Where each owner switch came from: the last line git prints for a key wins.
   const hits = new Map();
-  for (const l of (git(top, ['config', '--show-origin', '--show-scope', '--get-regexp', '^sanad\.(ticketrequired|stopround|testsonlylane|designchoice|carrydecision|replayblocks)$']) || '').split(/\r?\n/)) {
+  for (const l of (git(top, ['config', '--show-origin', '--show-scope', '--get-regexp', '^sanad\.(ticketrequired|stopround|testsonlylane|designchoice|carrydecision)$']) || '').split(/\r?\n/)) {
     const m = /^(\S+)\t(\S+)\tsanad\.(\S+)\s*(.*)$/i.exec(l);
     if (m) hits.set(m[3].toLowerCase(), { key: m[3], scope: m[1], origin: m[2].replace(/^file:/, ''), value: m[4] });
   }
-  const KEYS = { ticketrequired: 'ticketRequired', stopround: 'stopRound', testsonlylane: 'testsOnlyLane', designchoice: 'designChoice', carrydecision: 'carryDecision', replayblocks: 'replayBlocks' };
+  const KEYS = { ticketrequired: 'ticketRequired', stopround: 'stopRound', testsonlylane: 'testsOnlyLane', designchoice: 'designChoice', carrydecision: 'carryDecision' };
   const switchHits = [...hits].map(([k, h]) => ({ ...h, key: KEYS[k] || h.key }));
   const on = (v) => /^(?:true|yes|on|1)$/i.test(String(v || ''));
   // 2026-11-28 (owner, batch b task 1): the base is the repository's integration branch (git config sanad.integration);

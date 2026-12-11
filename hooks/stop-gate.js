@@ -288,8 +288,7 @@ try {
 
 // The wait rule (2026-12-09, owner, sanad-last-5 item 1). A builder ended its turn with "Waiting for the walks before
 // reinstalling" and "The background check is running; I'll report its result", and stayed stopped until the owner typed.
-// Inside a Sanad task (an active task timer Sanad routed, lib/timer-idle.cjs taskOpen) or a change to Sanad itself (the
-// session ran workflow-install.sh, transcript-scan.js ranInstall), a stop is refused
+// Inside a Sanad task (an active task timer Sanad routed, lib/timer-idle.cjs taskOpen), a stop is refused
 // while a background job this session started still runs or has ended with its result unread (transcript-scan.js
 // openJobs), with one line that names the job and the command that waits for it in the foreground. Not refused: a session
 // with no Sanad task (an Orca bot chat, a Slack reply), and a final text whose last line asks the user a question (the
@@ -305,10 +304,7 @@ function asksUser(text) {
   const lines = String(text || '').replace(/```[\s\S]*?```|~~~[\s\S]*?~~~/g, '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   return lines.length > 0 && ASK_END.test(lines[lines.length - 1]);
 }
-// A release name as one shell word (review note 6: a name the installer takes, such as `rel+1`, is quoted when it must be).
-const shellWord = (s) => (/^[A-Za-z0-9._@%+=,-]+$/.test(String(s)) ? String(s) : "'" + String(s).replace(/'/g, "'\\''") + "'");
 function jobWaitCommand(job) {
-  if (job.release && job.waitsCheck) return 'SANAD_CHECK_WAIT_SECONDS=540 bash ~/.claude/scripts/workflow-install.sh wait ' + shellWord(job.release);
   const waiter = path.join(__dirname, '..', 'skills', 'gate', 'scripts', 'wait-job.mjs').replace(/\\/g, '/');
   if (job.file) return 'node ' + waiter + ' "' + String(job.file).replace(/\\/g, '/') + '"';
   return job.ended ? 'read its result' : 'TaskOutput ' + job.id;
@@ -316,7 +312,7 @@ function jobWaitCommand(job) {
 try {
   const jobs = Array.isArray(r.openJobs) ? r.openJobs.filter((j) => j && j.id) : [];
   const ask = asksUser(typeof input.last_assistant_message === 'string' ? input.last_assistant_message : '');
-  if (jobs.length && !ask && (r.ranInstall === true || require('./lib/timer-idle.cjs').taskOpen(input))) {
+  if (jobs.length && !ask && require('./lib/timer-idle.cjs').taskOpen(input)) {
     let hold = !input.stop_hook_active;
     const count = notesBlockCount((n) => (n >= NOTES_BLOCKS_MAX ? 0 : n + 1), '#job');
     if (count !== null) hold = count < NOTES_BLOCKS_MAX;

@@ -40,13 +40,15 @@ test('the second look gets the places list and the design together, and is asked
   const b = run(['--brief', '--notes', f.notes, '--repo', f.repo]);
   assert.equal(b.status, 0, b.stderr);
   const brief = fs.readFileSync(path.join(f.notes, 'siblings-brief.md'), 'utf8');
-  assert.match(brief, /## Places already on the list \(places\.mjs\)[\s\S]*## The author's design \(design\.md\) — judge it before any code/);
-  assert.match(brief, /`DESIGN: agree — <why>`, or, when the project already does the same kind of job in a better way, `DESIGN: better — <file>:<line> · <that way> — <why it is better here>`/);
-  assert.match(brief, /^ {4}NOT: load the whole list once — it reads 40 000 rows for a page of 20\.$/m);
-  assert.match(b.stdout, /and the DESIGN line when the brief holds the author's design/);
+  // The places list comes before the design, and the brief names the two answers --record reads (DESIGN: agree / better).
+  assert.match(brief, /## Places already on the list \(places\.mjs\)[\s\S]*## The author's design \(design\.md\)/);
+  assert.match(brief, /`DESIGN: agree — <why>`[\s\S]*`DESIGN: better — <file>:<line>/);
+  assert.match(brief, /^ {4}NOT: load the whole list once — it reads 40 000 rows for a page of 20\.$/m, 'the design is copied whole, indented');
+  assert.match(b.stdout, /^LAUNCH: Agent sanad:second-look · prompt: [^\n]*DESIGN line/m);
   const none = notesFolder({ design: false });
   const nb = run(['--brief', '--notes', none.notes, '--repo', none.repo]);
-  assert.match(nb.stdout, /NOTE: no design\.md: on a small or medium task, write the design in three lines and one way you turned down/);
+  assert.match(nb.stdout, /^NOTE: no design\.md/m);
+  assert.doesNotMatch(fs.readFileSync(path.join(none.notes, 'siblings-brief.md'), 'utf8'), /^## The author's design/m, 'no design: no design section');
 });
 
 test('the DESIGN line is kept as D1 for the builder, keeps its answer when recorded again, and is printed', () => {
@@ -57,7 +59,7 @@ test('the DESIGN line is kept as D1 for the builder, keeps its answer when recor
   const r = run(['--record', report, '--notes', f.notes]);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /^ {2}D1 · better — src\/feed\.ts:1 · the keyset pager the reports screen uses — no deep offset →$/m);
-  assert.match(r.stdout, /DESIGN: the second look judged your design — write follow or not: <why> after →/);
+  assert.match(r.stdout, /^DESIGN: /m, 'the record names the D line the builder answers');
   const list = path.join(f.notes, 'siblings.md');
   assert.match(fs.readFileSync(list, 'utf8'), /## The second look's view of the design[^\n]*\n\nD1 · better — src\/feed\.ts:1 · the keyset pager the reports screen uses — no deep offset → \n/);
   fs.writeFileSync(list, fs.readFileSync(list, 'utf8').replace(/^(D1 · .*→).*$/m, '$1 follow'));
@@ -76,14 +78,16 @@ test('a small or medium task cannot start the second look without design.md, and
     fs.writeFileSync(path.join(none.notes, 'size.txt'), size + '\n');
     const refused = run(['--brief', '--notes', none.notes, '--repo', none.repo]);
     assert.equal(refused.status, 2, size + ': ' + refused.stdout + refused.stderr);
-    assert.match(refused.stderr, new RegExp(`a ${size} task's second look judges the design: write .*design\\.md first`));
+    assert.match(refused.stderr, /design\.md/, 'the refusal names the file to write');
+    assert.ok(!fs.existsSync(path.join(none.notes, 'siblings-brief.md')), size + ': no brief is written');
     const f = notesFolder();
     assert.equal(run(['--brief', '--notes', f.notes, '--repo', f.repo, '--size', size]).status, 0, size);
     const report = path.join(f.notes, 'siblings-report.md');
     fs.writeFileSync(report, 'SIBLINGS: none\nSAME JOB: none\n');
     const r = run(['--record', report, '--notes', f.notes]);
     assert.equal(r.status, 2, size + ': no DESIGN line is refused');
-    assert.match(r.stderr, /has no DESIGN line, and the brief asked the second look to judge the design/);
+    assert.match(r.stderr, /DESIGN line/);
+    assert.ok(!fs.existsSync(path.join(f.notes, 'siblings.md')), size + ': nothing is recorded');
     fs.writeFileSync(report, 'SIBLINGS: none\nSAME JOB: none\nDESIGN: agree — paging on the server is how the reports screen does it\n');
     assert.equal(run(['--record', report, '--notes', f.notes]).status, 0, size);
   }
@@ -117,9 +121,10 @@ test('the printed steps ask for the design on Small and Medium only; tiny has no
   const facts = (lane) => ({ lane, switches: { remoteHost: '' } });
   for (const lane of ['small', 'medium']) {
     const lines = second.lines(c, facts(lane)).map((l) => l.text);
-    assert.match(lines[0], /^first write N\/design\.md: the design in three lines, then NOT: <one way you turned down> — <why, in one line>$/, lane);
-    assert.match(lines[lines.length - 1], /its D1 line judges the design: follow it, or write not: <why> after its → and show the owner that one line/, lane);
-    assert.match(start.lines(c, facts(lane)).map((l) => l.text).join('\n'), /the second look gets the places list and the design together/, lane);
+    // The design file comes first, and the last line names the D1 answer (follow / not:) siblings.mjs keeps.
+    assert.match(lines[0], /N\/design\.md/, lane);
+    assert.match(lines[lines.length - 1], /\bD1\b[^\n]*follow[^\n]*not: <why>/, lane);
+    assert.match(start.lines(c, facts(lane)).map((l) => l.text).join('\n'), /design\.md/, lane);
   }
   for (const lane of ['big', 'text']) {
     assert.doesNotMatch(second.lines(c, facts(lane)).map((l) => l.text).join('\n'), /design\.md|D1 line/, lane);
@@ -128,18 +133,13 @@ test('the printed steps ask for the design on Small and Medium only; tiny has no
   assert.deepEqual(second.lanes, ['small', 'medium', 'big'], 'a tiny change has no second look at all');
 });
 
-const staged = path.resolve(here, '..', '..', '..', '..');
-const candidate = fs.existsSync(path.join(staged, 'claude/skills/sanad/SKILL.md'));
-const claudeRoot = candidate ? path.join(staged, 'claude') : path.join(os.homedir(), '.claude');
+// The plugin root, from this file's own place (2026-12-10, plugin PR).
+const pluginRoot = path.resolve(here, '..', '..', '..');
 const read = (...p) => fs.readFileSync(path.join(...p), 'utf8').replace(/\r\n/g, '\n');
-test('the loop page and the second look say it, Big is as before, and no guard reads the design lines', () => {
-  const loop = read(claudeRoot, 'skills', 'sanad', 'reference', 'loop.md');
-  assert.match(loop, /^- \*\*Small and Medium:\*\* before item 6, `<notes>\/design\.md`: the design in 3 lines, then `NOT: <way> — <why>`\. The second look judges it \(`D1`\): `→ follow` or `→ not: <why>`, shown to the user\.$/m);
-  assert.match(loop, /^- \*\*Big:\*\* `\/braintrust` before code; two Architects each propose a design, blind to each other, and the boss picks; its verdict is the plan\./m);
-  assert.ok(loop.length < 14000, 'loop.md is ' + loop.length + ' bytes');
-  assert.match(read(claudeRoot, 'skills', 'sanad', 'reference', 'loop-rare-cases.md'), /By the owner's yes \(switch `sanad\.designChoice`\) the user chooses between the two before code when the picked one adds a table, a migration or a worker, or is about twice the other's size/);
-  assert.match(read(claudeRoot, 'agents', 'second-look.md'), /When the brief holds the author's design, you judge it before any code, in one `DESIGN:` line: you agree, or you name a better way this project already uses for the same kind of job, with its file and line\./);
-  const hooks = path.join(claudeRoot, 'hooks');
+// 2026-12-10 (plugin PR, Part 4): the asserts on the words of loop.md, loop-rare-cases.md and second-look.md went (prose
+// the model reads; no tool acts on it). The tool's side of the rule is tested above; what stays is that no guard reads it.
+test('no guard reads the design lines', () => {
+  const hooks = path.join(pluginRoot, 'hooks');
   const files = [...fs.readdirSync(hooks).filter((n) => /\.(?:c?js)$/.test(n)).map((n) => path.join(hooks, n)), ...fs.readdirSync(path.join(hooks, 'lib')).map((n) => path.join(hooks, 'lib', n))];
   for (const file of files) assert.doesNotMatch(read(file), /design\.md|\bD1\b|DESIGN:/, path.basename(file));
 });

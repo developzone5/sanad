@@ -72,13 +72,13 @@ export const FAMILIES = ['access', 'owner', 'query-loop', 'crash', 'shared-value
 export const GRADES = ['blocker', 'bug', 'gap'];
 // Each job: the seat (the agent or Codex role a live review launches), its engine, and what it is scored on.
 export const JOBS = {
-  'fresh-claude': { seat: 'independent-reviewer', engine: 'claude', kind: 'review', heading: /^## Fresh eyes \(Claude\) — Agent independent-reviewer/ },
-  'risk-claude': { seat: 'independent-reviewer', engine: 'claude', kind: 'review', heading: /^## Risk files \(Claude\) — Agent independent-reviewer/ },
+  'fresh-claude': { seat: 'independent-reviewer', engine: 'claude', kind: 'review', heading: /^## Fresh eyes \(Claude\) — Agent (?:sanad:)?independent-reviewer/ },
+  'risk-claude': { seat: 'independent-reviewer', engine: 'claude', kind: 'review', heading: /^## Risk files \(Claude\) — Agent (?:sanad:)?independent-reviewer/ },
   'whole-claude': { seat: 'routine-reviewer', engine: 'claude', kind: 'review' },
   'fresh-codex': { seat: 'sanad-risk-reviewer', engine: 'codex', kind: 'review', heading: /^## Fresh eyes \(Codex\) — Bash/ },
   'risk-codex': { seat: 'sanad-risk-reviewer', engine: 'codex', kind: 'review', heading: /^## Risk files \(Codex\) — Bash/ },
   'whole-codex': { seat: 'sanad-reviewer', engine: 'codex', kind: 'review', heading: /^## Whole diff \(Codex\) — Bash/ },
-  recheck: { seat: 'recheck-reviewer', engine: 'claude', kind: 'review', heading: /^## Re-check, whole diff \(Claude\) — Agent recheck-reviewer/ },
+  recheck: { seat: 'recheck-reviewer', engine: 'claude', kind: 'review', heading: /^## Re-check, whole diff \(Claude\) — Agent (?:sanad:)?recheck-reviewer/ },
   'second-look': { seat: 'second-look', engine: 'claude', kind: 'place' },
   'note-check': { seat: 'note-checker', engine: 'claude', kind: 'notes' },
 };
@@ -271,7 +271,7 @@ export function prepare(name, { cases = CASES, work } = {}) {
     const sn = path.join(notes, 'second-look');
     seedNotes(c, sn, before);
     const out = tool('siblings.mjs', ['--brief', '--notes', sn, '--repo', before], sn);
-    const line = (out.match(/^LAUNCH: Agent second-look · prompt: (.*)$/m) || [])[1] || '';
+    const line = (out.match(/^LAUNCH: Agent (?:sanad:)?second-look · prompt: (.*)$/m) || [])[1] || '';
     keep('second-look', line);
   }
   if (Array.isArray(c.answer.notes)) {
@@ -288,7 +288,7 @@ export function prepare(name, { cases = CASES, work } = {}) {
     };
     fs.writeFileSync(report, ['RECOMMEND: FAIL', '', 'NOTES:', ...noteOrder(name, c.answer.notes).map(blockLine), 'END NOTES', ''].join('\n'));
     const out = tool('note-check.mjs', ['--brief', '--notes', nn, '--reports', report, '--repo', repo], nn);
-    const line = (out.match(/^LAUNCH: Agent note-checker · prompt: (.*)$/m) || [])[1] || '';
+    const line = (out.match(/^LAUNCH: Agent (?:sanad:)?note-checker · prompt: (.*)$/m) || [])[1] || '';
     keep('note-check', line);
   }
   fs.writeFileSync(path.join(control, 'seats.json'), JSON.stringify({ work: slash(root), repo: slash(repo), seats }, null, 2) + '\n');
@@ -427,10 +427,13 @@ export function score(c, reply, job) {
 
 // ---- the report ------------------------------------------------------------------------------------------------
 
-// The model and effort of a seat, from its live role file; '?' when it cannot be read.
-export function seatModel(seat, home = os.homedir()) {
+// The model and effort of a seat, from its live role file; '?' when it cannot be read. 2026-12-10 (plugin PR): a Claude
+// seat's file is this plugin's own agents/<seat>.md (`agents` hands in another folder); a Codex seat's stays in
+// <home>/.codex/agents, where the setup step places it.
+export const AGENTS_DIR = path.resolve(HERE, '..', '..', '..', 'agents');
+export function seatModel(seat, home = os.homedir(), agents = AGENTS_DIR) {
   try {
-    const md = path.join(home, '.claude', 'agents', `${seat}.md`);
+    const md = path.join(agents, `${seat}.md`);
     if (fs.existsSync(md)) {
       const t = fs.readFileSync(md, 'utf8');
       return `${(/^model:\s*(\S+)/m.exec(t) || [])[1] || '?'}/${(/^effort:\s*(\S+)/m.exec(t) || [])[1] || '?'}`;
@@ -448,7 +451,7 @@ export function readResults(dir) {
   }
   return rows;
 }
-export function reportText(rows, { home } = {}) {
+export function reportText(rows, { home, agents } = {}) {
   const fams = FAMILIES.filter((f) => rows.some((r) => r.families && r.families[f]));
   const head = ['seat · job', 'model/effort', ...fams, 'false notes', 'min/review'];
   const lines = [`| ${head.join(' | ')} |`, `|${head.map(() => '---').join('|')}|`];
@@ -462,7 +465,7 @@ export function reportText(rows, { home } = {}) {
     const minutes = mine.filter((r) => typeof r.minutes === 'number');
     const avg = minutes.length ? (minutes.reduce((s, r) => s + r.minutes, 0) / minutes.length).toFixed(1) : '–';
     const falseCount = mine.every((r) => r.falseNotes === null) ? '–' : mine.reduce((s, r) => s + (r.falseNotes || []).length, 0);
-    lines.push(`| ${JOBS[job].seat} · ${job} | ${seatModel(JOBS[job].seat, home)} | ${cells.join(' | ')} | ${falseCount} | ${avg} |`);
+    lines.push(`| ${JOBS[job].seat} · ${job} | ${seatModel(JOBS[job].seat, home, agents)} | ${cells.join(' | ')} | ${falseCount} | ${avg} |`);
   }
   return lines.join('\n') + '\n';
 }

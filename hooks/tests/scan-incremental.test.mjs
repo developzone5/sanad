@@ -46,7 +46,9 @@ function fullScan(file) {
 }
 const cacheFiles = () => { try { return fs.readdirSync(path.join(stateDir, 'scan-cache')).filter((n) => n.endsWith('.json')); } catch { return []; } };
 const passingDotnet = 'Passed!  - Failed:     0, Passed:     3, Skipped:     0, Total:     3';
-const evidenceCommand = (spec) => 'node C:/Users/Asus/.claude/skills/gate/scripts/evidence.mjs --spec "C:/checks/' + spec + '.json"';
+// This plugin's own evidence.mjs, by its absolute path: the only copy the guards trust.
+const EVIDENCE_JS = path.resolve(hooks, '..', 'skills/gate/scripts/evidence.mjs').replace(/\\/g, '/');
+const evidenceCommand = (spec) => 'node ' + (/\s/.test(EVIDENCE_JS) ? '"' + EVIDENCE_JS + '"' : EVIDENCE_JS) + ' --spec "C:/checks/' + spec + '.json"';
 const receipt = (overrides = {}) => 'CHECK_COMPLETED ' + JSON.stringify({ runId: '12345678-1234-1234-1234-123456789abc', cwd: 'C:\\repos\\example', executable: 'dotnet', args: ['test', 'Backend.Tests.csproj'], status: 'passed', nativeExitCode: 0, signal: null, reason: null, source: { toplevel: 'C:\\repos\\example', treeBefore: '1'.repeat(40), treeAfter: '1'.repeat(40) }, ...overrides });
 
 // ---------------------------------------------------------------------------
@@ -154,7 +156,7 @@ test('a torn last line is read again on the next call', () => {
   assert.deepEqual(done, fullScan(file));
 });
 
-test('a large transcript is read in pieces and a later call reads only the new part fast', () => {
+test('a large transcript is read in pieces and a later call reads only the new part fast', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const file = path.join(root, 'large.jsonl');
   const filler = JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'r', content: 'x'.repeat(2 * 1024 * 1024) }] }, timestamp: at(1) }) + '\n';
   const fd = fs.openSync(file, 'w');

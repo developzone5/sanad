@@ -1,0 +1,60 @@
+{
+  "description": "Sanad's guards, and the rulebook (CLAUDE.md) for every session and helper agent.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/policy-guard.js"], "timeout": 25, "statusMessage": "policy-guard: checking the command against CLAUDE.md rules..." },
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/precommit-guard.js"], "timeout": 30, "statusMessage": "precommit-guard: scanning any commit/push for secrets + AI attribution..." },
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/csharpier-guard.js"], "if": "Bash(git*)", "timeout": 90, "statusMessage": "Checking CSharpier formatting on the .cs files in this commit/push..." }
+        ]
+      },
+      {
+        "matcher": "PowerShell",
+        "hooks": [
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/policy-guard.js"], "timeout": 25, "statusMessage": "policy-guard: checking the command against CLAUDE.md rules..." },
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/precommit-guard.js"], "timeout": 30, "statusMessage": "precommit-guard: scanning any commit/push for secrets + AI attribution..." },
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/csharpier-guard.js"], "if": "PowerShell(git*)", "timeout": 90, "statusMessage": "Checking CSharpier formatting on the .cs files in this commit/push..." }
+        ]
+      },
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell",
+        "hooks": [
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/check-lock-guard.js"], "timeout": 15, "statusMessage": "check-lock-guard: is a source-bound check running on this repository?" }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/stop-gate.js"], "timeout": 20, "statusMessage": "Checking Definition-of-Done gate..." }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/sanad-context.js", "1"], "timeout": 15 },
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/sanad-context.js", "2"], "timeout": 15 },
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/sanad-context.js", "3"], "timeout": 15 }
+        ]
+      },
+      {
+        "hooks": [
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/session-start.js"], "timeout": 45, "statusMessage": "Reading git/PR state..." }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/sanad-context.js", "1"], "timeout": 15 },
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/sanad-context.js", "2"], "timeout": 15 },
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/sanad-context.js", "3"], "timeout": 15 }
+        ]
+      }
+    ]
+  }
+}

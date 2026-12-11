@@ -74,7 +74,7 @@ test('a line inside the block that is not in the shape is kept as unread, never 
   assert.deepEqual(unread, ['Bug — save.ts:8 — a blank title → saved as blank', 'Gap | b.ts:9 | 51 rows']);
 });
 
-test('the reader never hangs: a line of 10,000 spaces and other long lines are read in under 100 ms', () => {
+test('the reader never hangs: a line of 10,000 spaces and other long lines are read in under 100 ms', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const spaces = ' '.repeat(10000);
   const cases = {
     'a line of 10,000 spaces outside the block': `RECOMMEND: PASS\n${spaces}\nNOTES: none`,

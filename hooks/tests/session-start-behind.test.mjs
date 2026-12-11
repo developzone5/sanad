@@ -18,6 +18,9 @@ const env = {
   ...process.env, GIT_CONFIG_GLOBAL: emptyConfig, GIT_CONFIG_NOSYSTEM: '1',
   GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.invalid', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.invalid',
 };
+// Never the plugin's own variables: with both set, session-start.js runs the setup step on the real home.
+delete env.CLAUDE_PLUGIN_ROOT;
+delete env.CLAUDE_PLUGIN_DATA;
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, env, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000 }).trim();

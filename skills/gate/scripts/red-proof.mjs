@@ -51,14 +51,14 @@
 //   - --log is emptied when the run starts and written however it ends; its first line names the tree.
 //
 // Usage:
-//   node ~/.claude/skills/gate/scripts/red-proof.mjs --repo <path> [--old <git-ref> --files <a,b>]
+//   node ${CLAUDE_PLUGIN_ROOT}/skills/gate/scripts/red-proof.mjs --repo <path> [--old <git-ref> --files <a,b>]
 //        [--breaks <json> [--changed-since <git ref>]] [--then-green] [--base <ref>] [--cwd <dir>] [--log <file>]
 //        [--parallel <n>] [--timeout-min <n>] [--test-env <path>] [--local] [--show-remote] -- <executable> [args...]
-//   node ~/.claude/skills/gate/scripts/red-proof.mjs --repo <path> --break <file> --find <text> --put <text>
+//   node ${CLAUDE_PLUGIN_ROOT}/skills/gate/scripts/red-proof.mjs --repo <path> --break <file> --find <text> --put <text>
 //        [--cwd <dir>] [--log <file>] [--timeout-min <n>] [--test-env <path>] -- <executable> [args...]
-//   node ~/.claude/skills/gate/scripts/red-proof.mjs --repo <path> --warm [--parallel <n>] [--cwd <dir>] -- <test command>
-//   node ~/.claude/skills/gate/scripts/red-proof.mjs --restore <backup-dir>
-//   node ~/.claude/skills/gate/scripts/red-proof.mjs --repo <path> --drop-copies
+//   node ${CLAUDE_PLUGIN_ROOT}/skills/gate/scripts/red-proof.mjs --repo <path> --warm [--parallel <n>] [--cwd <dir>] -- <test command>
+//   node ${CLAUDE_PLUGIN_ROOT}/skills/gate/scripts/red-proof.mjs --restore <backup-dir>
+//   node ${CLAUDE_PLUGIN_ROOT}/skills/gate/scripts/red-proof.mjs --repo <path> --drop-copies
 // --check-plan (2026-11-19, with the proof's own options and command): only the checks that come before any run
 //   (each break filled in, each find matches once, no AMBIGUOUS part, no UNPROVEN check, every mustFail part names a
 //   test). It ends with the line `PLAN OK` (exit 0) or the refusal (exit 2); no test machine, no copy, no log, no record.
@@ -180,6 +180,10 @@ import { holdToLimit, heldLine } from './cores.mjs';
 
 // runRemote's answer when the test machine did not answer at the sync: the proof runs here (2026-12-06).
 const RUN_HERE = Symbol('run here');
+// The test machine scripts of this plugin, from this file's own place (2026-12-10, plugin PR: never the home folder).
+// SANAD_REMOTE_DIR names another folder of stand-in scripts (tests).
+const REMOTE_SCRIPTS = fileURLToPath(new URL('../../../scripts/remote/', import.meta.url));
+const remoteScript = (name) => path.join(process.env.SANAD_REMOTE_DIR || REMOTE_SCRIPTS, name);
 // This work folder's own folder on the test machine (task-folder.mjs, read only on this PC: the copy sent to the test
 // machine never runs runRemote, so it needs no remote tools beside it). '' when the tools are missing.
 async function taskFolderThere(repo) {
@@ -1759,7 +1763,7 @@ async function main() {
     // folder's own folder there (2026-12-06, task-folder.mjs), where remote-sync.sh puts the code.
     const dir = remoteRepo + '/.git/sanad-proof';
     const taskDir = await taskFolderThere(repo);
-    if (!taskDir) { say('RED-PROOF: the task folder on the test machine cannot be named (~/.claude/scripts/remote/task-folder.mjs is missing); nothing ran.'); process.exit(2); }
+    if (!taskDir) { say('RED-PROOF: the task folder on the test machine cannot be named (' + path.join(REMOTE_SCRIPTS, 'task-folder.mjs').replace(/\\/g, '/') + ' is missing); nothing ran.'); process.exit(2); }
     // Each proof has its own plan and log there (2026-11-11: two proofs started together, the server's and
     // the page's, shared one plan.json and one proof.log). Both are removed when the proof ends.
     const runId = `${process.pid}-${Date.now().toString(36)}`;
@@ -1797,7 +1801,7 @@ async function main() {
     let dbReady = false, dbPreflight;
     if (watchDb) {
       // 2026-11-20: keep startup beside the compile check and the first green run.
-      const pre = spawn(gitBash().exe, [path.join(os.homedir(), '.claude', 'scripts', 'remote', 'remote-preflight.sh'), '--db'],
+      const pre = spawn(gitBash().exe, [remoteScript('remote-preflight.sh'), '--db'],
         { cwd: repo, env: bashEnv(), windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
       let preResult = '', preError = '';
       const readPreflight = (line) => {
@@ -1835,7 +1839,7 @@ async function main() {
     let treeBefore = '';
     if (keepsFacts || keepsRecord) { treeBefore = treeId(repo); proof.code = codeFingerprint(repo); if (treeId(repo) !== treeBefore) treeBefore = ''; }
     refuseRepeatInvalid(proof.code);
-    const sync = spawnSync(gitBash().exe, [path.join(os.homedir(), '.claude', 'scripts', 'remote', 'remote-sync.sh')], { cwd: repo, env: bashEnv(), encoding: 'utf8', windowsHide: true, timeout: SYNC_LIMIT_MS });
+    const sync = spawnSync(gitBash().exe, [remoteScript('remote-sync.sh')], { cwd: repo, env: bashEnv(), encoding: 'utf8', windowsHide: true, timeout: SYNC_LIMIT_MS });
     const syncOut = (sync.stdout || '') + (sync.stderr || '') + (sync.error?.code === 'ETIMEDOUT' ? `\nFAILED: the sync did not end in ${SYNC_LIMIT_MS / 60000} minutes; run the proof again (npm's cache makes a second package install there faster)` : '');
     const remoteDown = 'RED-PROOF: REMOTE-DOWN — the test machine stopped answering during the proof; run it again (with the machine still down, it runs on this PC).';
     if (sync.status === 4 || /^REMOTE-DOWN\b/m.test(syncOut)) {

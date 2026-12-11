@@ -104,7 +104,8 @@ test('[T3b] after a SendMessage, the first run\'s late notice with no report doe
 const shell = (id, command, content, n) => [call(id, 'Bash', { command }, n), result(id, content, n)];
 const tree = '1'.repeat(40);
 const receipt = (over = {}) => 'CHECK_COMPLETED ' + JSON.stringify({ runId: '12345678-1234-1234-1234-123456789abc', cwd: 'C:\\repos\\example', executable: 'dotnet', args: ['test', 'Backend.Tests.csproj'], status: 'passed', nativeExitCode: 0, signal: null, reason: null, source: { toplevel: 'C:\\repos\\example', treeBefore: tree, treeAfter: tree }, ...over });
-const EV = 'node C:/Users/Asus/.claude/skills/gate/scripts/evidence.mjs';
+// The plugin's own evidence.mjs by its absolute path: the one copy the scanner credits (2026-12-10, plugin PR).
+const EV = `node ${path.join(scripts, 'evidence.mjs').replace(/\\/g, '/')}`;
 
 test('[T3d] a run after `NAME=<one word> &&` is credited, as test 5 ran every check', () => {
   for (const command of [
@@ -161,8 +162,8 @@ test('[T3d] a variable value that runs a command is not credited: <(cmd), >(cmd)
 
 // Review (Codex): with a variable set first, the evidence tool's own path may not be made of a variable.
 test('[T3d] a variable never chooses which copy of the evidence tool runs', () => {
-  for (const command of ['N=C:/tmp/x && node $N/.claude/skills/gate/scripts/evidence.mjs --spec C:/checks/a.json',
-    'N=C:/tmp/x && node ${N}/.claude/skills/gate/scripts/evidence.mjs --spec C:/checks/a.json']) {
+  for (const command of ['N=C:/tmp/x && node $N/skills/gate/scripts/evidence.mjs --spec C:/checks/a.json',
+    'N=C:/tmp/x && node ${N}/skills/gate/scripts/evidence.mjs --spec C:/checks/a.json']) {
     assert.equal(scanOf(shell('e1', command, `ok\n${receipt()}`, 1)).res.passingReceipts.length, 0, command);
   }
   // A variable for the arguments still works.
