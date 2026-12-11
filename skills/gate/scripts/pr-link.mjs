@@ -14,7 +14,8 @@ import { isMain } from './is-main.mjs';
 export function githubRepo(url) {
   const s = String(url || '').trim();
   const m = /^(?:https?:\/\/(?:[^@/]+@)?|ssh:\/\/(?:[^@/]+@)?|[^@/\s]+@)([^/:\s]+)(?::\d+)?[/:]([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/i.exec(s);
-  if (!m || !/(^|\.)github\./i.test(m[1])) return null;
+  // GitHub itself, a GitHub Enterprise Server host (github.<company>…) or GitHub Enterprise Cloud (<company>.ghe.com).
+  if (!m || !(/(^|\.)github\./i.test(m[1]) || /(^|\.)ghe\.com$/i.test(m[1]))) return null;
   // ssh.github.com is GitHub's ssh-over-443 host; the web pages are on github.com.
   const host = /^ssh\.github\.com$/i.test(m[1]) ? 'github.com' : m[1].toLowerCase();
   return { host, owner: m[2], repo: m[3] };

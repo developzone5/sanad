@@ -435,7 +435,9 @@ test('the idle task is made only with docker-idle.json, the same file idle-stop.
     assert.ok(reg.includes(line), `register-tasks.ps1: ${line}`);
     assert.ok(idle.includes(line), `idle-stop.ps1: ${line}`);
   }
-  assert.ok(reg.includes('if (Test-Path $config) {'));
+  // Review 2026-12-11 (Codex): only a file counts; a folder named docker-idle.json is no config.
+  assert.ok(reg.includes('if (Test-Path $config -PathType Leaf) {'));
+  assert.equal(taskNames(reg.join('\n')).find((t) => t.name === 'Sanad Docker Idle Stop').ifConfig, true);
   // The guard of the real tasks still refuses both real names, inside their blocks, exactly as before.
   assert.deepEqual(notTestTasks(reg.join('\n')), ['Sanad Docker Idle Stop', 'Sanad Docker Desktop']);
   // A block ends at its `}`: a task after it has no condition; a test of another variable is no condition.
@@ -447,6 +449,18 @@ test('the idle task is made only with docker-idle.json, the same file idle-stop.
   // Setup looks for it in the user's home (a test home here), as idle-stop.ps1 does, not in CLAUDE_CONFIG_DIR.
   const h = path.join(base, 'config-home');
   assert.equal(idleConfigFile(places({ SANAD_SETUP_HOME: h, CLAUDE_CONFIG_DIR: path.join(base, 'elsewhere') })), path.join(h, '.claude', 'docker-idle.json'));
+});
+
+test('a folder named docker-idle.json is no config file; a file is (review 2026-12-11, Codex)', async () => {
+  const { isFile } = await import(pathToFileURL(SETUP).href);
+  const dir = path.join(base, 'idle-dir', '.claude', 'docker-idle.json');
+  fs.mkdirSync(dir, { recursive: true });
+  assert.equal(isFile(dir), false);
+  const file = path.join(base, 'idle-file', 'docker-idle.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, '{}');
+  assert.equal(isFile(file), true);
+  assert.equal(isFile(path.join(base, 'idle-none', 'docker-idle.json')), false);
 });
 
 test('the task registration is due only for a task whose condition holds; with none it is not due and no task is asked', async () => {

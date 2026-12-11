@@ -7,8 +7,12 @@
 //   - Only when the host started it from this plugin (CLAUDE_PLUGIN_ROOT is this folder, CLAUDE_PLUGIN_DATA is set, the
 //     event is UserPromptSubmit), as session-start.js setupLines() checks; never in a non-interactive run
 //     (CLAUDE_CODE_ENTRYPOINT sdk-*: `claude -p` sets sdk-cli, an interactive session cli).
-//   - Once per machine: <plugin data>/welcome.json is claimed before anything is printed; when it exists, nothing is
-//     printed. Two first messages at the same moment: only the run that creates the file prints.
+//   - Once per machine, in two steps (review 2026-12-11, Codex: a session closed before its reply must not use up the
+//     welcome). On the prompt, <plugin data>/welcome-pending.json is claimed with the session id before anything is
+//     printed; two first messages at the same moment: only the run that creates it prints. On the Stop event of that
+//     same session (the reply was given), welcome.json is written and the pending file removed. A pending file of
+//     another session older than PENDING_MS is taken over (that session ended before its reply); a younger one means
+//     another session is showing the welcome now. When welcome.json exists, nothing is printed.
 //   - Fail open: any error prints nothing and exits 0.
 // Test seams: SANAD_SETUP_HOME (the user's home, as scripts/setup.mjs), PATH (the Codex lookup), GIT_CONFIG_GLOBAL (git's
 // own: the second PC setting).
@@ -20,6 +24,8 @@ const { execFileSync } = require('child_process');
 
 const ROOT = path.resolve(__dirname, '..');
 const MARKER = 'welcome.json';
+const PENDING = 'welcome-pending.json';
+const PENDING_MS = 10 * 60 * 1000;
 
 function readInput() {
   try {
@@ -29,12 +35,28 @@ function readInput() {
   } catch { return {}; }
 }
 
-/** Started by the host, from this plugin, for a prompt of an interactive session. */
+/** Started by the host, from this plugin, for a prompt (or the end of a reply) of an interactive session. */
 function startedByHost(input, env) {
   const root = env.CLAUDE_PLUGIN_ROOT;
   if (!root || !env.CLAUDE_PLUGIN_DATA || path.resolve(root) !== ROOT) return false;
-  if (!input || input.hook_event_name !== 'UserPromptSubmit') return false;
+  if (!input || (input.hook_event_name !== 'UserPromptSubmit' && input.hook_event_name !== 'Stop')) return false;
   return !String(env.CLAUDE_CODE_ENTRYPOINT || '').startsWith('sdk');
+}
+
+function readJson(file) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
+}
+
+/** The pending claim may be taken: none, or another session's that is older than PENDING_MS (moved aside first, so of
+ *  two runs that find it old only one goes on). False while a session is showing the welcome now. */
+function pendingFree(file, session, now) {
+  if (!fs.existsSync(file)) return true;
+  const p = readJson(file);
+  const at = p ? Date.parse(p.at) : NaN;
+  if (p && (p.session === session || (Number.isFinite(at) && now - at < PENDING_MS && now >= at))) return false;
+  try { fs.renameSync(file, `${file}.${process.pid}.${now}.old`); } catch { return false; }
+  try { fs.unlinkSync(`${file}.${process.pid}.${now}.old`); } catch { /* gone */ }
+  return true;
 }
 
 /** Creates the marker whole (temp file, then link or rename). False when another run created it first. */
@@ -109,7 +131,7 @@ function welcomeText(env, home) {
   const codex = !!onPath('codex', env) && isDir(path.join(home, '.codex'));
   const pc2 = remoteHost();
   const reviewers = ['Claude reviewers (Opus and Sonnet)'];
-  if (codex) reviewers.push('Codex as the second engine on big tasks');
+  if (codex) reviewers.push('Codex as the second engine on every task');
   if (pc2) reviewers.push(`a second PC (${pc2})`);
   const mcp = atlassianMcp(home);
   const hint = mcp === true ? 'Hint: ~/.claude.json lists an Atlassian MCP server, so its tools are likely in your list.'
@@ -129,7 +151,7 @@ function welcomeText(env, home) {
     '- tries the changed page in a browser;',
     '- never pushes without your yes.',
     '3. How to start: write the task, or give a Jira ticket.',
-    `4. Who reviews on this machine: ${reviewers.join(', ')}.${codex ? '' : ' Codex was not found (it is optional).'}`,
+    `4. Who reviews on this machine: ${reviewers.join(', ')}.${codex ? '' : ' Codex was not found: each task\'s review needs it as the second engine, so install the Codex CLI before the first task.'}`,
     '5. A second task at the same time: claude -w <name> (it opens a separate work folder, a git worktree).',
     '6. Jira. This hook cannot see claude.ai connectors, so decide from your own tool list:',
     '- if you have Atlassian or Jira tools (names like mcp__atlassian__*), say: give the Jira ticket key;',
@@ -146,11 +168,25 @@ function main() {
   const env = process.env;
   if (!startedByHost(input, env)) return;
   const marker = path.join(env.CLAUDE_PLUGIN_DATA, MARKER);
+  const pending = path.join(env.CLAUDE_PLUGIN_DATA, PENDING);
   if (fs.existsSync(marker)) return;
+  const session = String(input.session_id || '');
+  if (input.hook_event_name === 'Stop') {
+    // The reply to the welcomed message was given: the welcome is done for this machine. Prints nothing.
+    const p = readJson(pending);
+    if (!p || !session || p.session !== session) return;
+    claimMarker(marker, JSON.stringify({ shownAt: p.at, version: p.version }) + '\n');
+    try { fs.unlinkSync(pending); } catch { /* gone */ }
+    return;
+  }
   const home = env.SANAD_SETUP_HOME || os.homedir();
   const text = welcomeText(env, home);
-  // The marker comes first: a failed write means no welcome, never a welcome on every message.
-  if (!claimMarker(marker, JSON.stringify({ shownAt: new Date().toISOString(), version: pluginVersion() }) + '\n')) return;
+  const now = Date.now();
+  const body = JSON.stringify({ session, at: new Date(now).toISOString(), version: pluginVersion() }) + '\n';
+  // The claim comes first: a failed write means no welcome, never a welcome on every message. A host that gives no
+  // session id cannot match the Stop event, so the welcome is marked done at once, as before.
+  if (!session) { if (!claimMarker(marker, body)) return; }
+  else if (!pendingFree(pending, session, now) || !claimMarker(pending, body)) return;
   process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: text } }));
 }
 

@@ -77,6 +77,13 @@ function welcome(m, { input = PROMPT, env = {} } = {}) {
   return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : null;
 }
 const markerOf = (m) => path.join(m.data, 'welcome.json');
+const pendingOf = (m) => path.join(m.data, 'welcome-pending.json');
+/** The end of the reply in session `session` (the Stop event): prints nothing. */
+function stopEvent(m, session = PROMPT.session_id) {
+  const r = spawnSync(process.execPath, [HOOK], { input: JSON.stringify({ hook_event_name: 'Stop', session_id: session, stop_hook_active: false }), encoding: 'utf8', env: envFor(m), windowsHide: true, timeout: 30000 });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, '', 'the Stop event prints nothing');
+}
 
 /** A codex the hook can find on PATH: codex.cmd on Windows, an executable codex elsewhere. */
 function fakeCodex(m) {
@@ -90,6 +97,10 @@ test('hooks.json runs welcome.js on every prompt, in exec form from the plugin r
   assert.ok(hit);
   assert.equal(hit.command, 'node');
   assert.ok(hit.timeout > 0 && hit.timeout <= 15, 'a short timeout: it runs with every prompt');
+  // Review 2026-12-11 (Codex): the end of the reply marks the welcome done, so it runs on Stop too.
+  const stop = JSON.parse(fs.readFileSync(path.join(ROOT, 'hooks', 'hooks.json'), 'utf8')).hooks.Stop
+    .flatMap((g) => g.hooks).find((h) => h.args && h.args[0] === '${CLAUDE_PLUGIN_ROOT}/hooks/welcome.js');
+  assert.ok(stop && stop.command === 'node' && stop.timeout > 0 && stop.timeout <= 15);
 });
 
 test('the first message gets the welcome with every required line, and the marker is written first', () => {
@@ -117,19 +128,53 @@ test('the first message gets the welcome with every required line, and the marke
   assert.match(text, /This hook cannot see claude\.ai connectors/);
   // The developer's message is never copied into the context.
   assert.ok(!text.includes(PROMPT.prompt));
+  // Claimed for this session before the reply; done when the reply ends (the Stop event of the same session).
+  assert.deepEqual(fs.readdirSync(m.data), ['welcome-pending.json'], 'no temp file is left behind');
+  assert.equal(JSON.parse(fs.readFileSync(pendingOf(m), 'utf8')).session, PROMPT.session_id);
+  stopEvent(m);
   const marker = JSON.parse(fs.readFileSync(markerOf(m), 'utf8'));
   assert.equal(marker.version, VERSION);
   assert.ok(!Number.isNaN(Date.parse(marker.shownAt)));
-  assert.deepEqual(fs.readdirSync(m.data), ['welcome.json'], 'no temp file is left behind');
+  assert.deepEqual(fs.readdirSync(m.data), ['welcome.json']);
 });
 
 test('a second message gets nothing: once per machine', () => {
   const m = machine();
   assert.ok(welcome(m));
+  assert.equal(welcome(m, { input: { ...PROMPT, prompt: 'next' } }), null, 'the same session, before its reply ended');
+  stopEvent(m);
   const before = fs.readFileSync(markerOf(m), 'utf8');
   assert.equal(welcome(m), null);
-  assert.equal(welcome(m, { input: { ...PROMPT, prompt: 'next' } }), null);
+  assert.equal(welcome(m, { input: { ...PROMPT, session_id: 's2' } }), null, 'another session after the welcome was done');
+  stopEvent(m, 's2');
   assert.equal(fs.readFileSync(markerOf(m), 'utf8'), before, 'the marker is not written again');
+});
+
+test('a session closed before its reply does not use up the welcome (review 2026-12-11, Codex)', () => {
+  const m = machine();
+  assert.ok(welcome(m));
+  // Session s1 closed: no Stop event. Another session's Stop does not mark it done.
+  stopEvent(m, 's9');
+  assert.equal(fs.existsSync(markerOf(m)), false);
+  // A new session at once: s1 might still be showing it, so nothing yet.
+  assert.equal(welcome(m, { input: { ...PROMPT, session_id: 's2' } }), null);
+  // Once the claim is older than ten minutes, the next session shows the welcome and is the one that marks it done.
+  const old = JSON.parse(fs.readFileSync(pendingOf(m), 'utf8'));
+  fs.writeFileSync(pendingOf(m), JSON.stringify({ ...old, at: new Date(Date.now() - 11 * 60 * 1000).toISOString() }));
+  assert.ok(welcome(m, { input: { ...PROMPT, session_id: 's2' } }));
+  stopEvent(m, 's1');
+  assert.equal(fs.existsSync(markerOf(m)), false, 'the old session no longer owns the claim');
+  stopEvent(m, 's2');
+  assert.equal(fs.existsSync(markerOf(m)), true);
+  assert.deepEqual(fs.readdirSync(m.data), ['welcome.json']);
+});
+
+test('a host that gives no session id: the welcome is done at once, as before', () => {
+  const m = machine();
+  const { session_id, ...noSession } = PROMPT;
+  assert.ok(welcome(m, { input: noSession }));
+  assert.equal(fs.existsSync(markerOf(m)), true);
+  assert.equal(welcome(m, { input: noSession }), null);
 });
 
 test('two first messages at the same moment: exactly one welcome', async () => {
@@ -144,7 +189,7 @@ test('two first messages at the same moment: exactly one welcome', async () => {
   const runs = await Promise.all([once(), once(), once(), once()]);
   for (const r of runs) assert.equal(r.code, 0);
   assert.equal(runs.filter((r) => r.out).length, 1, JSON.stringify(runs.map((r) => r.out.length)));
-  assert.deepEqual(fs.readdirSync(m.data), ['welcome.json']);
+  assert.deepEqual(fs.readdirSync(m.data), ['welcome-pending.json']);
 });
 
 test('nothing and no marker: a non-interactive run, missing plugin variables, another plugin folder, another event', () => {
@@ -184,7 +229,8 @@ test('who reviews: Claude only without Codex; Codex only with a codex on PATH an
   if (codexBesideGit()) return t.skip('a codex sits in the same folder as git on this machine');
   const only = (m) => welcome(m).additionalContext.split('\n').find((l) => l.startsWith('4. '));
   const none = machine();
-  assert.equal(only(none), '4. Who reviews on this machine: Claude reviewers (Opus and Sonnet). Codex was not found (it is optional).');
+  // Review 2026-12-11 (Codex): every task's review launches the other engine, so a missing Codex is no option.
+  assert.equal(only(none), '4. Who reviews on this machine: Claude reviewers (Opus and Sonnet). Codex was not found: each task\'s review needs it as the second engine, so install the Codex CLI before the first task.');
   const exeOnly = machine();
   fakeCodex(exeOnly);
   assert.match(only(exeOnly), /Codex was not found/, 'a codex on PATH without ~/.codex is not counted');
@@ -194,7 +240,7 @@ test('who reviews: Claude only without Codex; Codex only with a codex on PATH an
   const both = machine();
   fakeCodex(both);
   fs.mkdirSync(path.join(both.home, '.codex'));
-  assert.equal(only(both), '4. Who reviews on this machine: Claude reviewers (Opus and Sonnet), Codex as the second engine on big tasks.');
+  assert.equal(only(both), '4. Who reviews on this machine: Claude reviewers (Opus and Sonnet), Codex as the second engine on every task.');
 });
 
 test('who reviews: the second PC from the global git setting sanad.remoteHost', (t) => {
@@ -205,11 +251,11 @@ test('who reviews: the second PC from the global git setting sanad.remoteHost', 
   fs.mkdirSync(path.join(m.home, '.codex'));
   fs.writeFileSync(m.gitConfig, '[sanad]\n\tremoteHost = build-pc-2\n');
   const line = welcome(m).additionalContext.split('\n').find((l) => l.startsWith('4. '));
-  assert.equal(line, '4. Who reviews on this machine: Claude reviewers (Opus and Sonnet), Codex as the second engine on big tasks, a second PC (build-pc-2).');
+  assert.equal(line, '4. Who reviews on this machine: Claude reviewers (Opus and Sonnet), Codex as the second engine on every task, a second PC (build-pc-2).');
   const noCodex = machine();
   fs.writeFileSync(noCodex.gitConfig, '[sanad]\n\tremoteHost = build-pc-2\n');
   assert.equal(welcome(noCodex).additionalContext.split('\n').find((l) => l.startsWith('4. ')),
-    '4. Who reviews on this machine: Claude reviewers (Opus and Sonnet), a second PC (build-pc-2). Codex was not found (it is optional).');
+    '4. Who reviews on this machine: Claude reviewers (Opus and Sonnet), a second PC (build-pc-2). Codex was not found: each task\'s review needs it as the second engine, so install the Codex CLI before the first task.');
 });
 
 test('the Jira hint follows ~/.claude.json: an atlassian MCP entry, none, or no readable file', () => {

@@ -13,6 +13,7 @@ jobs:
   parts:
     name: test parts (each test file in exactly one part)
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       matrix: ${{ steps.parts.outputs.matrix }}
     steps:
@@ -31,9 +32,11 @@ jobs:
 
   # 2026-12-11 (owner, any machine): Windows, macOS and Linux run the same jobs: install as a developer does, setup, every
   # test part, the walks. PowerShell (pwsh) is on every GitHub runner, so each step has one text for all three.
+  # The whole run has a 15-minute budget: a job still running at 15 minutes is stopped (GitHub's own limit is 6 hours).
   validate:
     name: validate, install and setup (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -75,6 +78,7 @@ jobs:
     name: ${{ matrix.part }} (${{ matrix.os }})
     needs: parts
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:

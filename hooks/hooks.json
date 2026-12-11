@@ -30,6 +30,11 @@
         "hooks": [
           { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/stop-gate.js"], "timeout": 20, "statusMessage": "Checking Definition-of-Done gate..." }
         ]
+      },
+      {
+        "hooks": [
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/welcome.js"], "timeout": 10 }
+        ]
       }
     ],
     "SessionStart": [

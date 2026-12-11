@@ -32,6 +32,9 @@ test('every GitHub remote form gives owner, repo and the web host', () => {
     assert.deepEqual(githubRepo(url), want, url);
   }
   assert.deepEqual(githubRepo('https://github.example.com/acme/shop.git'), { host: 'github.example.com', owner: 'acme', repo: 'shop' });
+  // GitHub Enterprise Cloud (review 2026-12-11, Codex): its ssh user is the company name.
+  assert.deepEqual(githubRepo('octocorp@octocorp.ghe.com:acme/shop.git'), { host: 'octocorp.ghe.com', owner: 'acme', repo: 'shop' });
+  assert.deepEqual(githubRepo('https://octocorp.ghe.com/acme/shop'), { host: 'octocorp.ghe.com', owner: 'acme', repo: 'shop' });
 });
 
 test('a remote that is not GitHub gives no link', () => {

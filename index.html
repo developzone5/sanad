@@ -381,8 +381,8 @@
         </div>
         <div class="row reveal" style="--c:var(--cyan)">
           <div class="lead-c"><span class="marker"></span><code>codex</code></div>
-          <div class="body"><h3>Codex</h3><p>A second engine. See <a href="#options">Options</a>.</p></div>
-          <div class="role">optional</div>
+          <div class="body"><h3>Codex CLI</h3><p>Every task’s review includes a second AI from the other engine; on a Claude task that is Codex. Without it, the review step cannot finish. Codex as the main engine is an option: see <a href="#options">Options</a>.</p></div>
+          <div class="role">required</div>
         </div>
         <div class="row reveal" style="--c:var(--cyan)">
           <div class="lead-c"><span class="marker"></span><code>docker</code></div>
@@ -492,7 +492,7 @@ xcode-select --install</code></pre>
             <tr><td><code>recheck-reviewer</code></td><td><span class="tag-model sonnet">Sonnet</span></td><td>high</td><td>Re-checks each fix.</td></tr>
             <tr><td><code>braintrust-expert</code></td><td><span class="tag-model opus">Opus</span></td><td>xhigh</td><td>Deep-risk expert seats for a hard design question.</td></tr>
             <tr><td><code>braintrust-expert-sonnet</code></td><td><span class="tag-model sonnet">Sonnet</span></td><td>high</td><td>Practical expert seats.</td></tr>
-            <tr><td><code>codex</code> <span class="q">when installed</span></td><td>Codex</td><td>xhigh</td><td>The second engine on big tasks (the <code>codex</code> command and the <code>~/.codex</code> folder).</td></tr>
+            <tr><td><code>codex</code></td><td>Codex</td><td>xhigh</td><td>The second engine on every task (the <code>codex</code> command and the <code>~/.codex</code> folder).</td></tr>
             <tr><td><code>second PC</code> <span class="q">option</span></td><td>—</td><td>—</td><td>Runs the builds and tests over SSH. See <a href="#options">Options</a>.</td></tr>
           </tbody>
         </table>
@@ -518,8 +518,8 @@ claude plugin update sanad@sanad</code></pre>
         </div>
         <div class="row reveal" style="--c:var(--amber)">
           <div class="lead-c"><span class="marker"></span><code>go back</code></div>
-          <div class="body"><h3>Go back one version</h3><p>Tested on a test install, from 1.0.3 back to 1.0.2.</p>
-<pre class="cmd"><code>claude plugin uninstall sanad@sanad
+          <div class="body"><h3>Go back one version</h3><p>Tested on a test install, from 1.0.3 back to 1.0.2. <code>--keep-data</code> keeps Sanad’s data folder, with the learned expert lessons.</p>
+<pre class="cmd"><code>claude plugin uninstall sanad@sanad --keep-data
 claude plugin marketplace remove sanad
 git clone https://github.com/developzone5/sanad sanad-previous
 cd sanad-previous
@@ -534,7 +534,7 @@ claude plugin install sanad --marketplace ./sanad-previous</code></pre>
         <div class="row reveal" style="--c:var(--green)">
           <div class="lead-c"><span class="marker"></span><code>newest</code></div>
           <div class="body"><h3>Back to the newest version</h3>
-<pre class="cmd"><code>claude plugin uninstall sanad@sanad
+<pre class="cmd"><code>claude plugin uninstall sanad@sanad --keep-data
 claude plugin marketplace remove sanad
 claude plugin install sanad --marketplace developzone5/sanad</code></pre></div>
           <div class="role">rollback</div>
@@ -752,8 +752,8 @@ claude plugin install sanad --marketplace developzone5/sanad</code></pre></div>
         </div>
         <div class="row reveal" style="--c:var(--cyan)">
           <div class="lead-c"><span class="marker"></span><code>codex</code></div>
-          <div class="body"><h3>Codex</h3><p>محرّك ثانٍ. انظر <a href="#ar-options">الخيارات</a>.</p></div>
-          <div class="role">اختياري</div>
+          <div class="body"><h3>Codex CLI</h3><p>في مراجعة كل مهمة ذكاء ثانٍ من المحرّك الآخر؛ وفي مهمة Claude يكون هو Codex. بدونه لا تكتمل خطوة المراجعة. أما استخدام Codex محرّكًا رئيسيًا فهو خيار: انظر <a href="#ar-options">الخيارات</a>.</p></div>
+          <div class="role">مطلوب</div>
         </div>
         <div class="row reveal" style="--c:var(--cyan)">
           <div class="lead-c"><span class="marker"></span><code>docker</code></div>
@@ -863,7 +863,7 @@ xcode-select --install</code></pre>
             <tr><td><code>recheck-reviewer</code></td><td><span class="tag-model sonnet">Sonnet</span></td><td>high</td><td>يعيد الفحص بعد كل إصلاح.</td></tr>
             <tr><td><code>braintrust-expert</code></td><td><span class="tag-model opus">Opus</span></td><td>xhigh</td><td>مقاعد خبراء المخاطر العميقة لسؤال تصميم صعب.</td></tr>
             <tr><td><code>braintrust-expert-sonnet</code></td><td><span class="tag-model sonnet">Sonnet</span></td><td>high</td><td>مقاعد الخبراء العمليين.</td></tr>
-            <tr><td><code>codex</code> <span class="q">إن كان مثبتًا</span></td><td>Codex</td><td>xhigh</td><td>المحرّك الثاني في المهام الكبيرة (الأمر <code>codex</code> والمجلد <code>~/.codex</code>).</td></tr>
+            <tr><td><code>codex</code></td><td>Codex</td><td>xhigh</td><td>المحرّك الثاني في كل مهمة (الأمر <code>codex</code> والمجلد <code>~/.codex</code>).</td></tr>
             <tr><td><code>second PC</code> <span class="q">خيار</span></td><td>—</td><td>—</td><td>يشغّل البناء والاختبارات عبر SSH. انظر <a href="#ar-options">الخيارات</a>.</td></tr>
           </tbody>
         </table>
@@ -889,8 +889,8 @@ claude plugin update sanad@sanad</code></pre>
         </div>
         <div class="row reveal" style="--c:var(--amber)">
           <div class="lead-c"><span class="marker"></span><code>go back</code></div>
-          <div class="body"><h3>الرجوع نسخة واحدة</h3><p>جُرّبت هذه الخطوات على تثبيت تجريبي، من النسخة 1.0.3 إلى 1.0.2.</p>
-<pre class="cmd"><code>claude plugin uninstall sanad@sanad
+          <div class="body"><h3>الرجوع نسخة واحدة</h3><p>جُرّبت هذه الخطوات على تثبيت تجريبي، من النسخة 1.0.3 إلى 1.0.2. الخيار <code>--keep-data</code> يُبقي مجلد بيانات سند، وفيه دروس الخبراء المتعلَّمة.</p>
+<pre class="cmd"><code>claude plugin uninstall sanad@sanad --keep-data
 claude plugin marketplace remove sanad
 git clone https://github.com/developzone5/sanad sanad-previous
 cd sanad-previous
@@ -905,7 +905,7 @@ claude plugin install sanad --marketplace ./sanad-previous</code></pre>
         <div class="row reveal" style="--c:var(--green)">
           <div class="lead-c"><span class="marker"></span><code>newest</code></div>
           <div class="body"><h3>العودة إلى أحدث نسخة</h3>
-<pre class="cmd"><code>claude plugin uninstall sanad@sanad
+<pre class="cmd"><code>claude plugin uninstall sanad@sanad --keep-data
 claude plugin marketplace remove sanad
 claude plugin install sanad --marketplace developzone5/sanad</code></pre></div>
           <div class="role">رجوع</div>

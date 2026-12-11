@@ -239,12 +239,12 @@ function pointerStep(p, plan) {
 const TASK_SCRIPT = path.join(ROOT, 'scripts', 'docker', 'register-tasks.ps1');
 /** The tasks register-tasks.ps1 makes, read from the script itself: [{ name, ifApp, ifConfig }]. ifApp: the task is made
  *  only when the Docker app exists (the script's `if (Test-Path $app)` around it); ifConfig: only when the machine has
- *  docker-idle.json (`if (Test-Path $config)`). A `}` alone at the start of a line closes the block. */
+ *  docker-idle.json as a file (`if (Test-Path $config -PathType Leaf)`). A `}` alone at the start of a line closes the block. */
 export function taskNames(text) {
   const out = [];
   let guard = null;
   for (const line of String(text).split(/\r?\n/)) {
-    const g = /^\s*if\s*\(\s*Test-Path\s+\$(app|config)\s*\)/i.exec(line);
+    const g = /^\s*if\s*\(\s*Test-Path\s+\$(app|config)(?:\s+-PathType\s+Leaf)?\s*\)/i.exec(line);
     if (g) guard = g[1].toLowerCase();
     else if (/^\}\s*$/.test(line)) guard = null;
     const m = /-TaskName\s+'([^']+)'/.exec(line);
@@ -254,6 +254,8 @@ export function taskNames(text) {
 }
 /** The file idle-stop.ps1 reads (`~\.claude\docker-idle.json`, no file = do nothing); the idle task is made only with it. */
 export const idleConfigFile = (p) => path.join(p.home, '.claude', 'docker-idle.json');
+/** True only for a file: a folder of the same name is no config (review 2026-12-11, Codex). */
+export const isFile = (f) => { try { return fs.statSync(f).isFile(); } catch { return false; } };
 /** Whether the task registration is due, from the facts alone (2026-12-11, owner: a machine gets only the tasks whose
  *  condition holds). names: taskNames() of the script; app, config: whether the Docker app and docker-idle.json exist;
  *  tasksRoot: the folder the tasks were last registered for; root: this plugin folder; lookup(name): the registered
@@ -317,7 +319,7 @@ function tasksStep(p, plan, manifest, env) {
     const q = spawnSync(SCHTASKS(), ['/Query', '/TN', name, '/XML'], { encoding: 'utf8', cwd: ROOT, timeout: 10000, windowsHide: true });
     return q.status === 0 ? String(q.stdout || '') : null;
   };
-  plan.tasks = tasksDue({ names, app: fs.existsSync(DOCKER_APP()), config: fs.existsSync(idleConfigFile(p)), tasksRoot: manifest.tasksRoot, root: slashRoot(), lookup });
+  plan.tasks = tasksDue({ names, app: fs.existsSync(DOCKER_APP()), config: isFile(idleConfigFile(p)), tasksRoot: manifest.tasksRoot, root: slashRoot(), lookup });
 }
 
 // ---- the run -------------------------------------------------------------------------------------------------------

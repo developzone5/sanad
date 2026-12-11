@@ -15,7 +15,7 @@ $made = @()
 # The same file idle-stop.ps1 reads, found the same way.
 $home_ = if ($env:USERPROFILE) { Join-Path $env:USERPROFILE '.claude' } else { Join-Path $HOME '.claude' }
 $config = Join-Path $home_ 'docker-idle.json'
-if (Test-Path $config) {
+if (Test-Path $config -PathType Leaf) {
   $script = Join-Path $PSScriptRoot 'idle-stop.ps1'
   $run = New-ScheduledTaskAction -Execute 'conhost.exe' `
     -Argument "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$script`""

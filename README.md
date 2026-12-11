@@ -71,10 +71,11 @@ irm https://claude.ai/install.ps1 | iex
 
 **Git.**
 
+**Codex CLI.** Every task's review includes a second AI from the other engine; on a Claude task that is Codex. Without it, the review step cannot finish. Using Codex as the main engine is an option: see [Options](#options).
+
 Optional:
 
 - **GitHub CLI (`gh`).** Without it, at the PR step Sanad gives you a link to open the pull request in the browser.
-- **Codex.** A second engine. See [Options](#options).
 - **Docker.** Only if your project runs in containers.
 - **CSharpier.** Only if you commit C# (`.cs`) files.
 
@@ -148,7 +149,7 @@ On the first task in a repository, Sanad says whether its stack is proven. If it
 ## Who reviews
 
 - **Claude reviewers.** Opus reviewers check the risky files: access, data, money and files. Sonnet reviewers re-check each fix. A Fable "boss" routes unclear or sensitive work and makes the final design call; it never writes code. Every role is in [engines.md](skills/sanad/reference/engines.md).
-- **Codex**, as the second engine on big tasks, when it is installed (the `codex` command and the `~/.codex` folder).
+- **Codex**, as the second engine on every task (the `codex` command and the `~/.codex` folder).
 - **A second PC**, as an option. See [Options](#options).
 
 The welcome tells you which of these this machine has.
@@ -166,10 +167,10 @@ Then restart Claude Code.
 
 ## Go back one version
 
-These steps were tested on a test install, from 1.0.3 back to 1.0.2.
+These steps were tested on a test install, from 1.0.3 back to 1.0.2. `--keep-data` keeps Sanad's data folder, with the learned expert lessons.
 
 ```shell
-claude plugin uninstall sanad@sanad
+claude plugin uninstall sanad@sanad --keep-data
 claude plugin marketplace remove sanad
 git clone https://github.com/developzone5/sanad sanad-previous
 cd sanad-previous
@@ -189,7 +190,7 @@ Then start a new Claude Code session.
 Back to the newest version:
 
 ```shell
-claude plugin uninstall sanad@sanad
+claude plugin uninstall sanad@sanad --keep-data
 claude plugin marketplace remove sanad
 claude plugin install sanad --marketplace developzone5/sanad
 ```
@@ -344,10 +345,11 @@ irm https://claude.ai/install.ps1 | iex
 
 **Git.**
 
+**Codex CLI.** في مراجعة كل مهمة ذكاء ثانٍ من المحرّك الآخر؛ وفي مهمة Claude يكون هو Codex. بدونه لا تكتمل خطوة المراجعة. أما استخدام Codex محرّكًا رئيسيًا فهو خيار: انظر قسم «خيارات» أدناه.
+
 اختياري:
 
 - **GitHub CLI (`gh`).** بدونه يعطيك سند، عند خطوة طلب الدمج (PR)، رابطًا تفتح به الطلب في المتصفح.
-- **Codex.** محرّك ثانٍ. انظر قسم «خيارات» أدناه.
 - **Docker.** فقط إن كان مشروعك يعمل في حاويات.
 - **CSharpier.** فقط إن كنت تُودِع (commit) ملفات C# (`.cs`).
 
@@ -437,7 +439,7 @@ claude mcp add --transport http atlassian https://mcp.atlassian.com/v2/mcp
 ## من يراجع
 
 - **مراجعو Claude.** يفحص مراجعو Opus الملفات الحساسة: الصلاحيات والبيانات والمال والملفات. ويعيد مراجعو Sonnet الفحص بعد كل إصلاح. و«رئيس» من Fable يوجّه العمل غير الواضح أو الحساس، ويتخذ قرار التصميم الأخير، ولا يكتب كودًا أبدًا. الأدوار كلها في [engines.md](skills/sanad/reference/engines.md).
-- **Codex** محرّكًا ثانيًا في المهام الكبيرة، إن كان مثبتًا (الأمر `codex` والمجلد `~/.codex`).
+- **Codex** محرّكًا ثانيًا في كل مهمة (الأمر `codex` والمجلد `~/.codex`).
 - **جهاز ثانٍ**، خيارًا إضافيًا. انظر قسم «خيارات» أدناه.
 
 يخبرك الترحيب أيّ هؤلاء متاح على جهازك.
@@ -459,12 +461,12 @@ claude plugin update sanad@sanad
 
 ## الرجوع نسخة واحدة
 
-جُرّبت هذه الخطوات على تثبيت تجريبي، من النسخة 1.0.3 إلى 1.0.2.
+جُرّبت هذه الخطوات على تثبيت تجريبي، من النسخة 1.0.3 إلى 1.0.2. الخيار `--keep-data` يُبقي مجلد بيانات سند، وفيه دروس الخبراء المتعلَّمة.
 
 <div dir="ltr">
 
 ```shell
-claude plugin uninstall sanad@sanad
+claude plugin uninstall sanad@sanad --keep-data
 claude plugin marketplace remove sanad
 git clone https://github.com/developzone5/sanad sanad-previous
 cd sanad-previous
@@ -492,7 +494,7 @@ claude plugin install sanad --marketplace ./sanad-previous
 <div dir="ltr">
 
 ```shell
-claude plugin uninstall sanad@sanad
+claude plugin uninstall sanad@sanad --keep-data
 claude plugin marketplace remove sanad
 claude plugin install sanad --marketplace developzone5/sanad
 ```
