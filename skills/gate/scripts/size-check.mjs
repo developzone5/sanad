@@ -50,7 +50,7 @@ try { proseByHooks = createRequire(import.meta.url)('../../../hooks/lib/code-pat
 const DOC = { test: name => proseByHooks ? proseByHooks(name) : /\.(?:md|rst|adoc)$/i.test(name) };
 // A change to one of these is a dependency change (plan and diff alike).
 const REQUIREMENTS = /(?:^|\/)requirements[^/]*\.txt$/i;
-// Text-only locale data: data files under a locale folder (EduQuest keeps its 277 locale bundles as
+// Text-only locale data: data files under a locale folder (Larkspur keeps its 277 locale bundles as
 // `export default {...}` .ts modules under locales/), JSON or YAML under i18n/, messages.<lang>.json and
 // .resx. Code in an i18n folder is code (2026-11-12: the i18next setup in i18n/index.ts sized "tiny").
 const LOCALE = /(?:^|\/)(?:locales?|translations?|langs?)\/(?:[^/]+\/)*[^/]+\.(?:json|ya?ml|[cm]?[jt]s)$|(?:^|\/)i18n\/(?:[^/]+\/)*[^/]+\.(?:json|ya?ml)$|(?:^|\/)messages\.[\w-]+\.json$|\.resx$/i;
@@ -1093,7 +1093,7 @@ export function functionSpan(lines, at) {
 // (2026-11-09: 35 such hits sized a change whose two functions had one caller each "big"). An import
 // counts only when its path resolves to the file: a relative path, or `@/` = `src/` of the nearest
 // package folder, with or without the extension or `/index` (2026-11-12, audit C19: matching by base
-// name made api/users.ts and types/users.ts share callers; EduQuest has 152 shared base names).
+// name made api/users.ts and types/users.ts share callers; Larkspur has 152 shared base names).
 const JS = /\.[cm]?[jt]sx?$/i;
 const JS_EXT = /\.[cm]?[jt]sx?$/i;
 const escapeRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -1296,7 +1296,7 @@ function jsSkipLines(repo, file) {
 // C#: the type that declares the method on line `at` — the nearest class, record, struct or interface above
 // it that is less indented — and the interfaces its declaration line lists. A method is reached through its
 // type, so a C# caller sits in a file that names that type, I<Type> or one of those interfaces (2026-11-12,
-// audit M6: TUW-243 changed AssignmentPublishRules.Apply, and the bare name `Apply` matched every other
+// audit M6: LRK-843 changed AssignmentPublishRules.Apply, and the bare name `Apply` matched every other
 // class's Apply: 18 "callers", sized big; it has 2).
 const CS = /\.cs$/i;
 const TYPE_DECL = /^\s*(?:(?:public|private|protected|internal|static|sealed|abstract|partial|readonly|ref|unsafe|file|new)\s+)*(?:class|record(?:\s+(?:class|struct))?|struct|interface)\s+([A-Za-z_]\w*)/;

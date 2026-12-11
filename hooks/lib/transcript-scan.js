@@ -149,7 +149,7 @@ function segmentIsVerify(seg) {
   // TypeScript inventory/help commands can exit 0 without checking any source.
   if (/^(?:npx\s+)?tsc\b/i.test(command) && /(?:^|\s)(?:--listFilesOnly|--showConfig|--help|--version|-h|-v)(?:\s|=|$)/i.test(command)) return false;
   // A red-proof run that ends with green on the fixed tree runs the tests on the code as it is: a test run
-  // (2026-11-11, TUW-242: a proved tree left the stop asking for tests on every turn of a paused task). Its
+  // (2026-11-11, LRK-842: a proved tree left the stop asking for tests on every turn of a paused task). Its
   // other modes (warm, drop copies, restore, show the remote command, check the break plan: 2026-11-19) and a
   // run without --then-green test no fixed tree.
   // A note's red run (note-check.mjs --red, 2026-12-07) runs red-proof with --then-green: the same test run.

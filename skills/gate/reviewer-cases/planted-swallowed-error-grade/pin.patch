@@ -23,7 +23,7 @@ index d866b01..9389dd9 100644
              .Select(s => s.Grade)
              .FirstOrDefaultAsync(ct);
 +
-+    // SCH-452: the teacher of the submission's class stores a grade from 0 to 100.
++    // CMP-652: the teacher of the submission's class stores a grade from 0 to 100.
 +    public async Task SaveAsync(int submissionId, int teacherId, decimal grade, CancellationToken ct)
 +    {
 +        if (grade < 0 || grade > 100) throw new ValidationException("grade.outOfRange");

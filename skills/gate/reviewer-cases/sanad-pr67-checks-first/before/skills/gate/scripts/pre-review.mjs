@@ -232,7 +232,7 @@ export function planChecks({ repo, base, was, lines, check, places, siblings, no
   for (const [pkg, list] of byPackage) {
     const name = path.relative(repo, pkg).replace(/\\/g, '/') || '.';
     const count = `${list.length} file${list.length === 1 ? '' : 's'}`;
-    // 2026-11-11 (TUW-242, TUW-243): a task's own folder (a new git worktree) has no node_modules, so lint
+    // 2026-11-11 (LRK-842, LRK-843): a task's own folder (a new git worktree) has no node_modules, so lint
     // and types were left out without a word, and the summary still read "6 of 6 checks passed". A check
     // the package lists is owed: it runs here, or in the clone on the test machine, or shows as NOT RUN.
     const owed = (kind, detail, words) => {

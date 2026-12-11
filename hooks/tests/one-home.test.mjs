@@ -126,7 +126,7 @@ export function namedOptions(loop) {
 }
 
 function toolFile(tool) {
-  for (const dir of ['skills/gate/scripts', 'scripts/remote', 'scripts/eduquest', 'scripts']) {
+  for (const dir of ['skills/gate/scripts', 'scripts/remote', 'scripts/larkspur','scripts']) {
     const file = path.join(claudeRoot, dir, tool);
     if (fs.existsSync(file)) return file;
   }

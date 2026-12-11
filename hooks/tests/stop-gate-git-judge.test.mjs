@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 // edit with no run after it still alerts, and a script that edits code is still seen through git. Show me the three
 // alerts this removes and one real case that still alerts."
 // Each case is one stop of a real session of 2026-12-07 (~/.claude/projects/
-// <EduQuest leatherback work tree>/<session>.jsonl:<line>), rebuilt small: real git repositories
+// <Larkspur kestrel work tree>/<session>.jsonl:<line>), rebuilt small: real git repositories
 // (the session's folder and the task's work tree), a handoff folder outside every repository, the commands run for real
 // in Git Bash at the time their rows are stamped (so the files' times on disk are real), and the real stop-gate.js in a
 // child process. A build/test run is recorded with its output, as the other stop gate tests do.
@@ -41,17 +41,17 @@ const git = (cwd, ...args) => { const r = spawnSync('git', args, { cwd, env, enc
 // The clock moves on between two rows, so a file written between them has a time of its own on disk.
 const now = () => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25); return new Date().toISOString(); };
 
-const HELPERS = 'eduquest-frontend/src/utils/role-helpers.ts', STORE_TEST = 'eduquest-frontend/src/stores/ui-store.language-fail.test.ts';
-// One session: leatherback (the folder it started in), bench10-sanad (the task's work tree), the handoff folder; each
+const HELPERS = 'larkspur-frontend/src/utils/role-helpers.ts', STORE_TEST = 'larkspur-frontend/src/stores/ui-store.language-fail.test.ts';
+// One session: kestrel (the folder it started in), bench10-sanad (the task's work tree), the handoff folder; each
 // repository committed before the session's first row.
 let worlds = 0;
 function world() {
   const dir = root + '/w' + ++worlds;
-  const w = { session: dir + '/leatherback', task: dir + '/bench10-sanad', handoff: dir + '/_handoff', rows: [], n: 0 };
+  const w = { session: dir + '/kestrel', task: dir + '/bench10-sanad', handoff: dir + '/_handoff', rows: [], n: 0 };
   w.notes = w.handoff + '/bench10/sanad/notes';
   const files = {
-    [w.session]: { 'EduQuest/EduQuest.Api/Program.cs': 'class Program {}\n', 'eduquest-frontend/src/main.tsx': 'export {};\n', 'README.md': '# EduQuest\n' },
-    [w.task]: { [HELPERS]: 'export const roleLabel = (role: string) => role;\n', [STORE_TEST]: "describe('UI store — a failed words load', () => {});\n", 'README.md': '# EduQuest\n' },
+    [w.session]: { 'Larkspur/Larkspur.Api/Program.cs': 'class Program {}\n', 'larkspur-frontend/src/main.tsx': 'export {};\n', 'README.md': '# Larkspur\n' },
+    [w.task]: { [HELPERS]: 'export const roleLabel = (role: string) => role;\n', [STORE_TEST]: "describe('UI store — a failed words load', () => {});\n", 'README.md': '# Larkspur\n' },
   };
   for (const [repo, list] of Object.entries(files)) {
     for (const [name, text] of Object.entries(list)) put(repo + '/' + name, text);
@@ -85,7 +85,7 @@ function shell(w, command, { run = command, said } = {}) {
   }
   row(w, { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: out, is_error: false }] } });
 }
-const passingRun = (w) => shell(w, `cd ${w.task}/eduquest-frontend && node node_modules/vitest/vitest.mjs run src/stores/ui-store.language-fail.test.ts src/utils/role-helpers.test.ts`,
+const passingRun = (w) => shell(w, `cd ${w.task}/larkspur-frontend && node node_modules/vitest/vitest.mjs run src/stores/ui-store.language-fail.test.ts src/utils/role-helpers.test.ts`,
   { run: '', said: ' ✓ src/stores/ui-store.language-fail.test.ts (3 tests) 9ms\n ✓ src/utils/role-helpers.test.ts (4 tests) 6ms\n\n Test Files  2 passed (2)\n      Tests  7 passed (7)' });
 // The real stop-gate.js on the session's log. `notes`: the hook's plain notes on (SANAD_STOP_NOTES=1), to see which
 // exit a quiet stop took; `active`: the repeated stop of the same turn.
@@ -118,7 +118,7 @@ test('removed alert 1 (6ea9f857-75bf-4788-a439-592200cccb92.jsonl:4753): release
   assert.deepEqual(stop(w), {}, 'nothing on the user\'s screen');
   // Must not change: a code file this session writes inside the work tree is an edit, tracked or new (a new source file
   // with no test run after it still alerts).
-  write(w, w.task + '/scripts/check-roles.sh', '#!/usr/bin/env bash\ngrep -rn roleLabel eduquest-frontend/src\n');
+  write(w, w.task + '/scripts/check-roles.sh', '#!/usr/bin/env bash\ngrep -rn roleLabel larkspur-frontend/src\n');
   const held = stop(w, { last: 'Added a check script.' });
   assert.equal(held.decision, 'block', JSON.stringify(held));
   assert.ok(held.reason.includes('(last edit: check-roles.sh, in ' + w.task + ')'), held.reason);
@@ -258,7 +258,7 @@ test('review: tests passed in one repository, the last named edit was in another
   const w = world();
   editHelpers(w);
   // The last named edit is in the other repository (the session's folder); then the tests pass.
-  write(w, w.session + '/EduQuest/EduQuest.Api/Program.cs', 'class Program { static void Main() {} }\n', 'Edit');
+  write(w, w.session + '/Larkspur/Larkspur.Api/Program.cs', 'class Program { static void Main() {} }\n', 'Edit');
   passingRun(w);
   put(w.handoff + '/tools/fix.mjs', `import fs from 'node:fs';\nconst f = ${JSON.stringify(w.task + '/' + HELPERS)};\nfs.writeFileSync(f, fs.readFileSync(f, 'utf8') + '// changed\\n');\n`);
   shell(w, `node ${w.handoff}/tools/fix.mjs`);

@@ -89,5 +89,5 @@ test('lines that break the brief are found: a range assert, and a toBeNull even 
   assert.deepEqual(rangeAsserts(bad).map((l) => l.line), [2]);
   assert.deepEqual(nothingChecks(bad).map((l) => l.line), [4, 5]);
   // The backend form of a range assert is found too.
-  assert.deepEqual(rangeAsserts(asLines('EduQuest.Tests/RoleTests.cs', 'Assert.InRange(count, 0, 1);')).map((l) => l.line), [1]);
+  assert.deepEqual(rangeAsserts(asLines('Larkspur.Tests/RoleTests.cs', 'Assert.InRange(count, 0, 1);')).map((l) => l.line), [1]);
 });

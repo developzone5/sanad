@@ -53,8 +53,8 @@ case "$cmd" in
   *"docker info"*) if [ -f "$d/engine-up" ]; then echo 29.9.2; else echo "error during connect" >&2; exit 1; fi ;;
   *schtasks*) touch "$d/engine-up" ;;
   *docker-hold.txt*) echo "$cmd" > "$d/hold.txt" ;;
-  *"docker inspect"*eduquest-api) inspect app ;;
-  *"docker inspect"*eduquest-mysql) inspect db ;;
+  *"docker inspect"*larkspur-api) inspect app ;;
+  *"docker inspect"*larkspur-mysql) inspect db ;;
   *"docker logs --tail 20 "*) echo 'last line from stdout'; echo 'last line from stderr' >&2 ;;
   *"compose up"*app)
     if [ -f "$d/app-after-up" ]; then cp "$d/app-after-up" "$d/app-state"
@@ -97,15 +97,15 @@ function setup({ files = [], config = {}, settings = {} } = {}) {
   return { root, bin, run, calls, write };
 }
 
-const db = { 'sanad.remoteHost': 'pc2', 'sanad.remoteDbUp': 'cd /d C:\\repo && docker compose up -d --pull never mysql', 'sanad.remoteDbContainer': 'eduquest-mysql' };
-const app = { 'sanad.remoteAppUp': 'cd /d C:\\repo && docker compose up -d --no-build --pull never app', 'sanad.remoteAppContainer': 'eduquest-api' };
+const db = { 'sanad.remoteHost': 'pc2', 'sanad.remoteDbUp': 'cd /d C:\\repo && docker compose up -d --pull never mysql', 'sanad.remoteDbContainer': 'larkspur-mysql' };
+const app = { 'sanad.remoteAppUp': 'cd /d C:\\repo && docker compose up -d --no-build --pull never app', 'sanad.remoteAppContainer': 'larkspur-api' };
 
-// 2026-11-09 (TUW-239): the app was started at the end for the browser check, about 1.5 minutes of waiting.
+// 2026-11-09 (LRK-839): the app was started at the end for the browser check, about 1.5 minutes of waiting.
 test('--app starts the app beside the database, under the same hold; --app without settings refuses', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const { root, bin, run } = setup({ files: ['engine-up'], config: { ...db, ...app } });
   const r = run('--db', '--app');
   assert.equal(r.code, 0, r.out);
-  assert.match(r.out, /READY pc2 docker 29\.9\.2 db eduquest-mysql healthy app eduquest-api healthy \(held until /);
+  assert.match(r.out, /READY pc2 docker 29\.9\.2 db larkspur-mysql healthy app larkspur-api healthy \(held until /);
   const calls = fs.readFileSync(path.join(bin, 'calls.log'), 'utf8');
   assert.ok(calls.indexOf('docker-hold.txt') < calls.indexOf('compose up'), 'the hold is written before anything starts');
   fs.rmSync(root, { recursive: true, force: true });
@@ -123,7 +123,7 @@ test('name down, address answers, engine closed, database stopped: all fixed, th
   assert.equal(r.code, 0, r.out);
   assert.match(r.out, /answered at 10\.20\.40\.46/);
   assert.match(r.out, /opening it/);
-  assert.match(r.out, /READY pc2 docker 29\.9\.2 db eduquest-mysql healthy \(held until \d{4}-\d\d-\d\dT/);
+  assert.match(r.out, /READY pc2 docker 29\.9\.2 db larkspur-mysql healthy \(held until \d{4}-\d\d-\d\dT/);
   assert.match(fs.readFileSync(path.join(bin, 'hold.txt'), 'utf8'), /^echo \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ> %USERPROFILE%\\\.claude\\docker-hold\.txt/);
   const calls = fs.readFileSync(path.join(bin, 'calls.log'), 'utf8');
   assert.ok(calls.indexOf('docker-hold.txt') < calls.indexOf('compose up'), 'the hold is written before the database starts');
@@ -188,7 +188,7 @@ test('two exited polls end the wait and show both streams from Docker logs', { s
   try {
     const r = t.run('--app');
     assert.equal(r.code, 8, r.out);
-    assert.match(r.out, /^APP-DOWN: eduquest-api on pc2 is exited/m);
+    assert.match(r.out, /^APP-DOWN: larkspur-api on pc2 is exited/m);
     assert.match(r.out, /last line from stdout\n +last line from stderr/);
     assert.equal(t.calls().filter(line => line.includes('docker inspect')).length, 3);
     assert.equal(t.calls().filter(line => line.includes('compose up')).length, 1);
@@ -213,7 +213,7 @@ test('starting health is waited for, and a container without a health check can 
     t.write('db-state', 'running 0 -\n');
     const r = t.run('--db', '--app');
     assert.equal(r.code, 0, r.out);
-    assert.match(r.out, /^READY pc2 docker 29\.9\.2 db eduquest-mysql running app eduquest-api healthy/m);
+    assert.match(r.out, /^READY pc2 docker 29\.9\.2 db larkspur-mysql running app larkspur-api healthy/m);
     assert.equal(t.calls().filter(line => line.includes('compose up')).length, 1);
   } finally { fs.rmSync(t.root, { recursive: true, force: true }); }
 });
@@ -224,7 +224,7 @@ test('starting health still has a time limit', { skip: process.env.GITHUB_ACTION
     t.write('app-after-up', 'running 0 starting\n');
     const r = t.run('--app');
     assert.equal(r.code, 8, r.out);
-    assert.match(r.out, /^APP-DOWN: eduquest-api on pc2 is running \(health starting\) after 2s/m);
+    assert.match(r.out, /^APP-DOWN: larkspur-api on pc2 is running \(health starting\) after 2s/m);
     assert.ok(t.calls().filter(line => line.includes('docker inspect')).length > 2);
   } finally { fs.rmSync(t.root, { recursive: true, force: true }); }
 });
@@ -235,8 +235,8 @@ test('the app heal runs with its quotes and spaces, then the app starts once mor
   try {
     const r = t.run('--app');
     assert.equal(r.code, 0, r.out);
-    assert.match(r.out, /^NOTE: running sanad\.remoteAppHeal once for eduquest-api on pc2$/m);
-    assert.match(r.out, /^READY pc2 docker 29\.9\.2 app eduquest-api healthy/m);
+    assert.match(r.out, /^NOTE: running sanad\.remoteAppHeal once for larkspur-api on pc2$/m);
+    assert.match(r.out, /^READY pc2 docker 29\.9\.2 app larkspur-api healthy/m);
     assert.deepEqual(t.calls().filter(line => /compose up|HEAL-APP/.test(line)).map(line => line.split(' pc2 ')[1]),
       [app['sanad.remoteAppUp'], heal, app['sanad.remoteAppUp']]);
   } finally { fs.rmSync(t.root, { recursive: true, force: true }); }
@@ -247,8 +247,8 @@ test('the database uses its own heal key and retry', { skip: process.env.GITHUB_
   try {
     const r = t.run('--db');
     assert.equal(r.code, 0, r.out);
-    assert.match(r.out, /^NOTE: running sanad\.remoteDbHeal once for eduquest-mysql on pc2$/m);
-    assert.match(r.out, /^READY pc2 docker 29\.9\.2 db eduquest-mysql healthy/m);
+    assert.match(r.out, /^NOTE: running sanad\.remoteDbHeal once for larkspur-mysql on pc2$/m);
+    assert.match(r.out, /^READY pc2 docker 29\.9\.2 db larkspur-mysql healthy/m);
     assert.equal(t.calls().filter(line => line.endsWith('HEAL-DB')).length, 1);
     assert.equal(t.calls().filter(line => line.includes('compose up')).length, 2);
   } finally { fs.rmSync(t.root, { recursive: true, force: true }); }

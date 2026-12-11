@@ -83,7 +83,7 @@ test('must not change: a path that cannot be judged on disk stays code, and so d
 });
 
 test('media and fonts are assets like images; archives and binaries stay code; a glob is still a file name', () => {
-  for (const p of ['out/eduquest-services-ar.mp4', 'docs/demo.mov', 'public/fonts/Inter.woff2', 'assets/click.mp3', 'public/favicon.ico']) {
+  for (const p of ['out/larkspur-services-ar.mp4', 'docs/demo.mov', 'public/fonts/Inter.woff2', 'assets/click.mp3', 'public/favicon.ico']) {
     assert.equal(isCodePath(p), false, p);
     assert.equal(isProsePath(p), true, p);
   }

@@ -25,7 +25,7 @@ index ad5ea78..67856d2 100644
          return Math.Max(course.Capacity - taken, 0);
      }
 +
-+    // SCH-445: one seat for the student, refused when the course is full.
++    // CMP-645: one seat for the student, refused when the course is full.
 +    public async Task EnrollAsync(int courseId, int studentId, CancellationToken ct)
 +    {
 +        var already = await _db.Enrollments.AnyAsync(e => e.CourseId == courseId && e.StudentId == studentId, ct);

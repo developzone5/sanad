@@ -18,7 +18,7 @@
 # Prints READY http://localhost:<port> … (exit 0), STOPPED, or NO-REMOTE (3), REMOTE-DOWN (4), PORT-BUSY (9),
 # WEB-DOWN or WEB-ERROR (10), FAILED (1); a failed sync or preflight keeps its own word and exit code.
 # A FOREIGN? line (exit 1) stops a sync that would copy another task's files.
-# 2026-11-11 (TUW-242, TUW-243): every step was typed by hand. A link to an old web server held the ports
+# 2026-11-11 (LRK-842, LRK-843): every step was typed by hand. A link to an old web server held the ports
 # here, the new server came up on another port behind it, and three web servers stayed on the test machine.
 # Env: PREFLIGHT_WAIT_SECONDS (60 here, for the browser check only; 240 in remote-preflight.sh);
 #      REMOTE_WEB_WAIT_SECONDS (default 90); REMOTE_WEB_SYNC, REMOTE_WEB_PREFLIGHT (tests: stand-ins).

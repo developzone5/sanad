@@ -154,9 +154,9 @@ test('ready: a run on the test machine and a wider run that shows the new tests 
   fs.mkdirSync(path.join(top, 'web'));
   const side = { test: `node ${RUNNER} run ${NEW.join(' ')}`, cwd: path.join(top, 'web') };
   const here = (filters, o) => ranTests(receiptOf(top, [RUNNER, 'run', ...filters], o), side, top);
-  const remote = { host: 'pc2', repo: 'C:/Users/M/EduQuest', treeBefore: TREE, treeAfter: TREE };
+  const remote = { host: 'pc2', repo: 'C:/Users/M/Larkspur', treeBefore: TREE, treeAfter: TREE };
   const there = (line, o = {}) => ranTests(receiptOf(top, ['-o', 'BatchMode=yes', 'pc2', line], { executable: 'C:/Git/ssh.exe', remote, ...o }), side, top);
-  const cmd = (filters) => `cd /d C:\\Users\\M\\EduQuest\\web && C:/t/node.exe ${RUNNER} run ${filters}`.trim();
+  const cmd = (filters) => `cd /d C:\\Users\\M\\Larkspur\\web && C:/t/node.exe ${RUNNER} run ${filters}`.trim();
   assert.equal(here(NEW), true, 'the same command');
   assert.equal(here(['src/layout', 'src/users', 'src/utils']), true, 'the folders that hold them');
   assert.equal(here([]), true, 'the whole suite');
@@ -173,7 +173,7 @@ test('ready: a run on the test machine and a wider run that shows the new tests 
   assert.equal(here(['src/layout', 'src/users'], { log: [NEW[0], NEW[1] + 'x'] }), false, 'review: a longer file name that starts with the new one');
   assert.equal(there(cmd('src/layout src/users'), { remote: { ...remote, treeAfter: 'b'.repeat(40) } }), false, 'other code on the test machine');
   assert.equal(there(cmd('src/layout src/users'), { remote: undefined }), false, 'not known which code ran there');
-  assert.equal(there(cmd(NEW.join(' ')).replace('EduQuest\\web', 'Other\\web')), false, 'another repository there');
+  assert.equal(there(cmd(NEW.join(' ')).replace('Larkspur\\web', 'Other\\web')), false, 'another repository there');
   // The suite command too, on the test machine.
   const suite = receiptOf(top, ['pc2', cmd('')], { executable: 'ssh', remote });
   assert.equal(ranCommand(suite, `node ${RUNNER} run`), true);

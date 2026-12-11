@@ -17,7 +17,7 @@ const tmp = (p) => { const d = fs.mkdtempSync(path.join(os.tmpdir(), p)); roots.
 test.after(() => { for (const r of roots) fs.rmSync(r, { recursive: true, force: true }); });
 
 const PLAN = { url: 'http://localhost:1', pages: ['/settings', '/users'], roles: ['Teacher', 'Admin'], languages: ['ar', 'en'],
-  lines: [{ id: 'T1', see: { ar: ['معلم'], en: ['Teacher'] }, roles: ['Teacher'] }, { id: 'T2', see: ['EduQuest'], pages: ['/users'] }] };
+  lines: [{ id: 'T1', see: { ar: ['معلم'], en: ['Teacher'] }, roles: ['Teacher'] }, { id: 'T2', see: ['Larkspur'], pages: ['/users'] }] };
 const SITE = { url: 'http://localhost:1', login: { path: '/login', user: '#u', password: '#p', submit: '#go' }, language: { localStorage: { 'ui-storage': '{"state":{"language":"{lang}"}}' } },
   accounts: { Teacher: { user: 't@x.test', password: 'Secret-T-123' }, Admin: { user: 'a@x.test', passwordEnv: 'BC_TEST_ADMIN_PW' } } };
 
@@ -45,7 +45,7 @@ test('one row per page, role and language; each row gets only its own lines, in 
   assert.deepEqual(textsFor(p, { page: '/settings', role: 'Teacher', lang: 'ar' }), [{ id: 'T1', texts: ['معلم'] }]);
   assert.deepEqual(textsFor(p, { page: '/settings', role: 'Teacher', lang: 'en' }), [{ id: 'T1', texts: ['Teacher'] }]);
   assert.deepEqual(textsFor(p, { page: '/settings', role: 'Admin', lang: 'en' }), []);
-  assert.deepEqual(textsFor(p, { page: '/users', role: 'Admin', lang: 'ar' }), [{ id: 'T2', texts: ['EduQuest'] }]);
+  assert.deepEqual(textsFor(p, { page: '/users', role: 'Admin', lang: 'ar' }), [{ id: 'T2', texts: ['Larkspur'] }]);
   assert.match(shotName({ page: '/users/42/edit', role: 'Teacher', lang: 'ar' }), /^users-42-edit-[0-9a-f]{6}-Teacher-ar\.png$/);
   assert.match(shotName({ page: '/', role: 'Admin', lang: '' }), /^root-[0-9a-f]{6}-Admin\.png$/);
   // Review round: two pages that read the same once cleaned keep two screenshots.
@@ -82,13 +82,13 @@ test('the site file lives outside the repository: --site, else git config sanad.
 
 test('the table: one row each, a failed row says why and stays in it; it names roles, never an account or a password', () => {
   const ok = { page: '/settings', role: 'Teacher', lang: 'ar', loaded: true, consoleErrors: [], failedRequests: [], lines: [{ id: 'T1', seen: true, missing: [] }], screenshot: 'n/browser/settings-Teacher-ar.png' };
-  const bad = { page: '/users', role: 'Admin', lang: 'en', loaded: false, why: 'status 500', consoleErrors: ['TypeError: x is undefined'], failedRequests: ['GET http://h/api/users — 500'], lines: [{ id: 'T2', seen: false, missing: ['EduQuest'] }], screenshot: '' };
+  const bad = { page: '/users', role: 'Admin', lang: 'en', loaded: false, why: 'status 500', consoleErrors: ['TypeError: x is undefined'], failedRequests: ['GET http://h/api/users — 500'], lines: [{ id: 'T2', seen: false, missing: ['Larkspur'] }], screenshot: '' };
   assert.ok(rowPassed(ok));
   assert.ok(!rowPassed(bad));
   const text = tableText([ok, bad]);
   assert.match(text, /^\| page \| role \| language \| loaded \| console errors \| failed requests \| ticket lines seen \| screenshot \|/);
   assert.match(text, /\| \/settings \| Teacher \| ar \| ✓ \| 0 \| 0 \| T1 ✓ \| n\/browser\/settings-Teacher-ar\.png \|/);
-  assert.match(text, /\| \/users \| Admin \| en \| ✗ status 500 \| 1: TypeError: x is undefined \| 1: GET http:\/\/h\/api\/users — 500 \| T2 ✗ EduQuest \|/);
+  assert.match(text, /\| \/users \| Admin \| en \| ✗ status 500 \| 1: TypeError: x is undefined \| 1: GET http:\/\/h\/api\/users — 500 \| T2 ✗ Larkspur \|/);
   assert.match(text, /BROWSER CHECK: 2 row\(s\), 1 failed — fix each failed row, or write it as a note with the reason; it stays in the report/);
   assert.doesNotMatch(text, /@x\.test|Secret/);
 });
@@ -149,9 +149,9 @@ function site() {
     if (!signed) return send(302, '', { location: '/login' });
     if (u.pathname === '/home') return send(200, page('home'));
     if (u.pathname === '/moved') return send(302, '', { location: '/home' });
-    if (u.pathname === '/leak') return send(200, page('<p>EduQuest</p><script>console.error("token Secret-T-123 in a log");</script>'));
+    if (u.pathname === '/leak') return send(200, page('<p>Larkspur</p><script>console.error("token Secret-T-123 in a log");</script>'));
     if (u.pathname === '/settings') return send(200, page('<p id="r"></p><script>const s=JSON.parse(localStorage.getItem("ui-storage")||"{}");document.getElementById("r").textContent=(s.state&&s.state.language)==="ar"?"معلم":"Teacher";</script>'));
-    if (u.pathname === '/broken') return send(200, page('<p>EduQuest</p><script>console.error("boom on load");fetch("/api/missing");</script>'));
+    if (u.pathname === '/broken') return send(200, page('<p>Larkspur</p><script>console.error("boom on load");fetch("/api/missing");</script>'));
     if (u.pathname === '/api/missing') { res.writeHead(500); return res.end('no'); }
     return send(404, page('nothing'));
   });

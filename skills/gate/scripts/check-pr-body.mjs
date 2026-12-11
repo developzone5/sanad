@@ -11,7 +11,7 @@
 //   A `PLACEHOLDER` line (text left to fill in) also exits 1. With --notes, an `EVIDENCE` line names an
 //   evidence block that is not for HEAD's tree or differs from what `sanad.mjs pr-body` prints now.
 // A line passes when it quotes the user (`user said`, `user:` or `the user's words`, then their words
-// in "…", “…” or «…») or a ticket (a key like TUW-160 and a quoted phrase) — the authority for leaving
+// in "…", “…” or «…») or a ticket (a key like LRK-760 and a quoted phrase) — the authority for leaving
 // it as it is.
 // A branch the user kept as one job (one-job.mjs --keep) also needs a `One job: <why>` line.
 import fs from 'node:fs';

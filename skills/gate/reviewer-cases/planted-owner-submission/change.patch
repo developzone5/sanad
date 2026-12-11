@@ -7,7 +7,7 @@ index 31e602e..364915b 100644
      public async Task<IActionResult> Mine([FromQuery] int assignmentId, CancellationToken ct)
          => Ok(await _submissions.ListMineAsync(User.UserId(), assignmentId, ct));
 +
-+    // SCH-422: one submission with its feedback.
++    // CMP-622: one submission with its feedback.
 +    [HttpGet("{id:int}")]
 +    [Authorize(Roles = "Student")]
 +    public async Task<IActionResult> Get(int id, CancellationToken ct)

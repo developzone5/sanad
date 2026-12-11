@@ -18,7 +18,7 @@ test('1: running a script is never an edit of the script (a word like "copy" in 
 });
 
 test('2: a > inside a quoted string is no redirect, also with an escaped quote', () => {
-  assert.deepEqual(edits('grep -n "\\.mov\\" =>" -B6 EduQuest.Infrastructure/Services/FileValidationHelper.cs'), []);
+  assert.deepEqual(edits('grep -n "\\.mov\\" =>" -B6 Larkspur.Infrastructure/Services/FileValidationHelper.cs'), []);
   assert.deepEqual(edits(`grep -n 'a => b' src/x.cs`), []);
   assert.deepEqual(edits('echo "a => b" > src/map.ts'), ['src/map.ts']);
 });
@@ -57,6 +57,6 @@ test('6: an interpreter write with only literal non-code targets is no edit; unk
 test('7: real edits stay reported', () => {
   assert.deepEqual(edits(`python - <<'PY'\nimport io\np = "src/i18n/locales/ar/takeExam.ts"\nraw = io.open(p, 'rb').read()\nio.open(p,'wb').write(raw)\nPY`), ['<generated>']);
   assert.deepEqual(edits(`cd /repo/src/pages/exams && node -e 'const fs=require("fs");const p="ExamsPage.tsx";fs.writeFileSync(p, "x")'`), ['<generated>']);
-  assert.deepEqual(edits(`cat > EduQuest.Tests/Services/X.cs <<'EOF'\nclass X {}\nEOF`), ['EduQuest.Tests/Services/X.cs']);
+  assert.deepEqual(edits(`cat > Larkspur.Tests/Services/X.cs <<'EOF'\nclass X {}\nEOF`), ['Larkspur.Tests/Services/X.cs']);
   assert.deepEqual(edits(`sed -i 's/a/b/' scripts/remote/*.sh`), ['scripts/remote/*.sh']);
 });

@@ -29,7 +29,7 @@ index 0ca22b6..7364bbc 100644
          await Assert.ThrowsAsync<ValidationException>(() => new AssignmentService(db).CreateAsync(new CreateAssignmentDto(classId, "  ", null), teacherId, default));
      }
 +
-+    // SCH-460: "The title is saved and shown as "Essay 2"."
++    // CMP-660: "The title is saved and shown as "Essay 2"."
 +    [Fact]
 +    public async Task Create_saves_the_title_without_spaces_around_it()
 +    {
@@ -38,7 +38,7 @@ index 0ca22b6..7364bbc 100644
 +        Assert.Equal("Essay 2", (await db.Assignments.FindAsync(id))!.Title);
 +    }
 +
-+    // SCH-460: "A teacher types " Essay 2 " as an assignment title, on create and on edit."
++    // CMP-660: "A teacher types " Essay 2 " as an assignment title, on create and on edit."
 +    [Fact]
 +    public async Task Update_saves_the_title_without_spaces_around_it()
 +    {

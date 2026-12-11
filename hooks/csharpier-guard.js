@@ -97,7 +97,7 @@ if (!rawRoot) allow('no git root from ' + startDir);
 const root = path.resolve(rawRoot);
 dbg('root', root);
 
-// The manifest can sit at the root or one level down (this monorepo keeps it in EduQuest/).
+// The manifest can sit at the root or one level down (this monorepo keeps it in Larkspur/).
 function hasCsharpier(dir) {
   try {
     const manifest = path.join(dir, '.config', 'dotnet-tools.json');

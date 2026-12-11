@@ -72,7 +72,7 @@ test('the hooks mark idle time on the active timer: a stop starts a wait, the ne
     execFileSync(process.execPath, [script, 'mark', notes, 'build'], { encoding: 'utf8', env: { ...process.env } });
     const now = new Date();
     assert.equal(idle(testRun, now), false, 'a hook test run never marks');
-    // 2026-11-11: a proof running on the test machine counted as waiting (TUW-242: 11 work minutes of 18).
+    // 2026-11-11: a proof running on the test machine counted as waiting (LRK-842: 11 work minutes of 18).
     assert.equal(idle(real, now, { busy: true }), false, 'a stop while a check of this work runs is work, not waiting');
     assert.equal(idle(real, now), true);
     assert.equal(idle(real, now), false, 'one wait at a time');
@@ -182,7 +182,7 @@ test('a timer last marked long ago is left alone', async () => {
   }
 });
 
-// 2026-11-11 (TUW-242): a small task's timer was started by hand 10 minutes late, and small and medium timers
+// 2026-11-11 (LRK-842): a small task's timer was started by hand 10 minutes late, and small and medium timers
 // were never ended. The hooks now start one at the first code edit and end it at a passing gate.
 test('the timer starts by itself at the first code edit, from the user message, and ends at GATE: PASS', async () => {
   const { createRequire } = await import('node:module');
@@ -239,7 +239,7 @@ test('the timer starts by itself at the first code edit, from the user message, 
   }
 });
 
-// 2026-11-11 (TUW-243): the automatic timer showed one step ("first code edit: 35 min"), ten minutes of a
+// 2026-11-11 (LRK-843): the automatic timer showed one step ("first code edit: 35 min"), ten minutes of a
 // full suite on the test machine counted as waiting, and a report read long after the end kept growing.
 test('stages mark themselves, a stage that goes on is named, and the report adds a stage together', async () => {
   const { createRequire } = await import('node:module');

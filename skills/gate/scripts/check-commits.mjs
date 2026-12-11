@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 // check-commits.mjs — the branch is one task in one clean commit (team rule 2026-11-08: "Keep each PR
 // to one task and one commit. Write a clean Conventional Commit message with the ticket ID, e.g.
-// fix(homework): clear filter on second click (TUW-225)").
+// fix(homework): clear filter on second click (LRK-825)").
 //
 // Checks the commits on HEAD since it left <base>:
 //   - exactly one commit (none yet passes, with a note: the check runs again before the push)
 //   - its subject is a Conventional Commit: type(scope): text, at most 72 characters
-//   - the subject ends with exactly one ticket ID in brackets, e.g. (TUW-225): one task per PR
+//   - the subject ends with exactly one ticket ID in brackets, e.g. (LRK-825): one task per PR
 // A repository without tickets turns the ID part off: git config sanad.ticketRequired false. One task the
 // user called "no ticket" turns it off for its branch: git config branch.<branch>.sanadNoTicket true
 // (lines.mjs --no-ticket writes it).
@@ -28,7 +28,7 @@ export function subjectProblems(subject, { ticketRequired = true } = {}) {
   if (subject.length > 72) problems.push(`the subject has ${subject.length} characters; at most 72`);
   if (ticketRequired) {
     const ids = subject.match(TICKET) || [];
-    if (!/ \([A-Z][A-Z0-9]+-\d+\)$/.test(subject)) problems.push(`the subject does not end with the ticket ID in brackets, e.g. "fix(homework): clear filter on second click (TUW-225)": ${subject}`);
+    if (!/ \([A-Z][A-Z0-9]+-\d+\)$/.test(subject)) problems.push(`the subject does not end with the ticket ID in brackets, e.g. "fix(homework): clear filter on second click (LRK-825)": ${subject}`);
     else if (ids.length > 1) problems.push(`the subject names ${ids.length} tickets (${ids.join(', ')}): one task per PR`);
   }
   return problems;

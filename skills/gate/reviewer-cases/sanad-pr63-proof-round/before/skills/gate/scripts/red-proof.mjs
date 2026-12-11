@@ -1986,7 +1986,7 @@ async function main() {
     try { writeRunFacts(repo, proof.key, { tree: saveTree, run: runId, green: true }); } catch { /* not saved */ }
   }
   // The runs: the old code, each break, then green on the fixed tree (the order the report reads them in).
-  // Green RUNS first (2026-11-11, TUW-242: an older test still expected the old behavior, and the proof
+  // Green RUNS first (2026-11-11, LRK-842: an older test still expected the old behavior, and the proof
   // said so only after its four red runs, 7 minutes in). It takes about a minute in the copy the compile
   // check warmed; when the fixed tree fails, the red runs are skipped and the proof ends at once.
   const jobs = [];

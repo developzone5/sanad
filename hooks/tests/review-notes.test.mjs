@@ -180,7 +180,7 @@ test('`NOTE n: user — "…"` closes it only when the words are in a later real
   const quote = 'leave the error text as it is for now';
   const answer = say('NOTE 1: user — "' + quote + '"', 9);
   const report = reviewerRun('rv1', ONE_GAP, 2);
-  const closed = scanOf([...report, userSays('ok — Leave the error   text as it is for now, we fix it in TUW-250', 6), answer]);
+  const closed = scanOf([...report, userSays('ok — Leave the error   text as it is for now, we fix it in LRK-850', 6), answer]);
   assert.equal(closed.reviewNotes[0].outcome, 'user', 'case and spaces do not matter');
   assert.deepEqual(closed.openReviewNotes, []);
   assert.equal(scanOf([...report, userQueued('leave the error text as it is for now', 6), answer]).reviewNotes[0].outcome, 'user', 'a message typed while the assistant worked counts');

@@ -1,4 +1,4 @@
-// 2026-12-09 (owner): two reviews of safcsp/Schools PR #845 gave MERGE and DO NOT MERGE. The Major hung on a fact the
+// 2026-12-09 (owner): two reviews of brightorg/Campus PR #245 gave MERGE and DO NOT MERGE. The Major hung on a fact the
 // reviewer could not know (whether any server deploys with DEPLOY.md and docker compose); the reviewer asked it, then
 // rated the finding P1 as if the answer were yes. The rule, in full-pr-review.md and pr-review.md: such a finding is not
 // P0 or P1 but a question under "Before production release", with the fact that would make it P1 and the places searched;

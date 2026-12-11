@@ -467,7 +467,7 @@ test('outside list: whole lines kept, touched by a file named anywhere, FIXED an
   const list = [
     'Format: date · what happens · where · status (open / own PR / ticket / ignored + the user\'s words).',
     '',
-    '- 2026-11-09 · TUW-238 end list — status: open, one by one: (1) attempts cap; (3) names in Swal titles as HTML on GroupsPage.tsx:586 (XSS class fixed in ExamResultsPanel); (6) extra tests',
+    '- 2026-11-09 · LRK-838 end list — status: open, one by one: (1) attempts cap; (3) names in Swal titles as HTML on GroupsPage.tsx:586 (XSS class fixed in ExamResultsPanel); (6) extra tests',
     '- 2026-11-09 · time limit up to 600 minutes · exam-form-schema.ts timeLimitMin · open · 2026-11-11: FIXED in PR #765 commit 1ea7955f08',
     '- 2026-11-10 (from #767 reviews, user kept out): exam start path can still add one attempt (AttemptService.CreateAsync reads the limit without the exam-row lock) · old exams with MaxAttempts 0 · no MySQL test',
     '- 2026-11-10 · teammate PR #770 merged: the due-date order · HomeworkList.tsx:12 · Fixed in PR #770',
@@ -477,18 +477,18 @@ test('outside list: whole lines kept, touched by a file named anywhere, FIXED an
   const items = outsideItems(list);
   const texts = items.map(i => i.what);
   assert.equal(items.length, 3, JSON.stringify(texts));
-  assert.match(texts[0], /^TUW-238 end list[\s\S]*GroupsPage\.tsx:586/, 'a line with two parts is kept whole');
+  assert.match(texts[0], /^LRK-838 end list[\s\S]*GroupsPage\.tsx:586/, 'a line with two parts is kept whole');
   assert.match(texts[1], /^2026-11-10 \(from #767 reviews, user kept out\): exam start path[\s\S]*no MySQL test$/, 'the first of five joined items is kept');
   assert.match(texts[2], /^Slow export test times out once the exam is closed/, 'a lowercase "closed" in the text is not a status');
   assert.ok(!texts.some(t => /600 minutes|due-date order/.test(t)), 'FIXED and "Fixed in PR" items are not open');
   assert.deepEqual(decidedItems(list), ['Wording question — CLOSED: the ticket decides']);
-  const split = splitOutside(items, ['eduquest-frontend/src/pages/groups/GroupsPage.tsx', 'EduQuest/EduQuest.Infrastructure/Services/AttemptService.cs']);
+  const split = splitOutside(items, ['larkspur-frontend/src/pages/groups/GroupsPage.tsx', 'Larkspur/Larkspur.Infrastructure/Services/AttemptService.cs']);
   assert.equal(split.touched.length, 2, JSON.stringify(split));
   assert.equal(split.other.length, 1);
   assert.equal(splitOutside([{ what: 'Twin message · HomeworkForm.tsx:10 · open', where: '' }], ['src/Form.tsx']).touched.length, 0, 'HomeworkForm.tsx is another file than Form.tsx');
   assert.equal(splitOutside([{ what: 'x · src/utils/a-b.ts · open', where: '' }], ['web/src/utils/a-b.ts']).touched.length, 1, 'a base name inside a path');
   const brief = buildBrief({ ...base, outside: { ...split, decided: [] } });
-  assert.match(brief, /CHECK each one against the change[^\n]*\n\n- TUW-238 end list[^\n]*\n- 2026-11-10 \(from #767/);
+  assert.match(brief, /CHECK each one against the change[^\n]*\n\n- LRK-838 end list[^\n]*\n- 2026-11-10 \(from #767/);
   assert.match(brief, /known, do not report again\n\n- Slow export test/);
 });
 

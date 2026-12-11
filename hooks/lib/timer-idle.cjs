@@ -67,7 +67,7 @@ const append = (file, kind, text, now) => fs.appendFileSync(file, `${now.toISOSt
 
 /** At an allowed stop: a wait starts, unless one is already open. */
 // busy: a check or helper of this work still runs (2026-11-11: a proof running on the test machine counted as
-// waiting, so TUW-242 showed 11 work minutes of 18). The machine is working, so the task is too.
+// waiting, so LRK-842 showed 11 work minutes of 18). The machine is working, so the task is too.
 function idle(input, now = new Date(), { busy = false } = {}) {
   if (!realSession(input) || busy) return false;
   const t = activeTimer(input, now);
@@ -115,7 +115,7 @@ function lastStage(file) {
 }
 
 // ---------------------------------------------------------------------------------------------------------
-// The timer starts and ends by itself (2026-11-11, TUW-242: a small task's timer was started by hand 10
+// The timer starts and ends by itself (2026-11-11, LRK-842: a small task's timer was started by hand 10
 // minutes late, and small and medium timers were never ended).
 //   start  the first code edit in a git repository while this session has no active timer starts one in
 //          <state>/timers/<time>-<repo>. Its first mark is the time of the task's first request (the first
@@ -354,7 +354,7 @@ function autoEnd(input, scan, now = new Date()) {
 }
 
 // ---------------------------------------------------------------------------------------------------------
-// Stages mark themselves (2026-11-11, TUW-243: the automatic timer showed one step, "first code edit: 35
+// Stages mark themselves (2026-11-11, LRK-843: the automatic timer showed one step, "first code edit: 35
 // min", so the slow part could not be seen). A tool call that starts another stage adds a step:
 //   code                    an edit of a code file
 //   proof                   red-proof.mjs

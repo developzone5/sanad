@@ -541,7 +541,7 @@ function knownFresh({ touched = [], other = [], decided = [], decisions = [], fi
 }
 
 // A tiny or small change gets ONE review, the Claude fresh eyes (user rule 2026-11-11: "yes skip codex on
-// small fixes"; TUW-242, a one-method fix, was heading to ~25 minutes, half of it three reviews). pre-review
+// small fixes"; LRK-842, a one-method fix, was heading to ~25 minutes, half of it three reviews). pre-review
 // checks each Check line's test mechanically, the job the small whole-diff pass had. 2026-11-12 (user-approved
 // sizes: Small and Medium get one fresh-eyes review, only Big the full round): a medium change gets the same
 // one review, with the full brief and the checklist sentence the whole-diff pass carried.

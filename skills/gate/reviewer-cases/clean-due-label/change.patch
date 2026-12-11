@@ -10,7 +10,7 @@ index 0000000..03abe57
 +import { HomeworkCard } from './HomeworkCard';
 +
 +describe('HomeworkCard due label', () => {
-+  // SCH-466: "It must show the word in the page's language, and change at once when the language is switched."
++  // CMP-666: "It must show the word in the page's language, and change at once when the language is switched."
 +  it('shows the due word in Arabic on an Arabic page and in English after a switch', async () => {
 +    await act(() => i18n.changeLanguage('ar'));
 +    render(<HomeworkCard title="مقال" dueAt="2026-12-01T09:00:00Z" />);

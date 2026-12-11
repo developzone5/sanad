@@ -13,12 +13,12 @@ test.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
 // 2026-11-08 team rule: one task, one commit, a Conventional subject that ends with the ticket ID.
 test('a clean subject passes; each broken rule is named', () => {
-  assert.deepEqual(subjectProblems('fix(homework): clear filter on second click (TUW-225)'), []);
+  assert.deepEqual(subjectProblems('fix(homework): clear filter on second click (LRK-825)'), []);
   assert.deepEqual(subjectProblems('feat: add the export (ABC-7)'), []);
-  assert.match(subjectProblems('Fixed the filter (TUW-225)')[0], /not a Conventional Commit subject/);
+  assert.match(subjectProblems('Fixed the filter (LRK-825)')[0], /not a Conventional Commit subject/);
   assert.match(subjectProblems('fix(homework): clear filter on second click')[0], /does not end with the ticket ID/);
-  assert.match(subjectProblems('fix(homework): two things (TUW-225) (TUW-226)')[0], /names 2 tickets .*one task per PR/);
-  assert.match(subjectProblems('fix(homework): ' + 'x'.repeat(60) + ' (TUW-225)')[0], /characters; at most 72/);
+  assert.match(subjectProblems('fix(homework): two things (LRK-825) (LRK-826)')[0], /names 2 tickets .*one task per PR/);
+  assert.match(subjectProblems('fix(homework): ' + 'x'.repeat(60) + ' (LRK-825)')[0], /characters; at most 72/);
   assert.deepEqual(subjectProblems('chore: tidy the readme', { ticketRequired: false }), []);
 });
 
@@ -33,7 +33,7 @@ test('the command: no commit yet passes, one clean commit passes, two commits or
   let r = run();
   assert.equal(r.status, 0, r.stdout);
   assert.match(r.stdout, /COMMITS: no commit yet/);
-  commit('a.txt', 'fix(homework): show the message once (TUW-228)');
+  commit('a.txt', 'fix(homework): show the message once (LRK-828)');
   r = run();
   assert.equal(r.status, 0, r.stdout);
   assert.match(r.stdout, /COMMITS: one clean commit/);

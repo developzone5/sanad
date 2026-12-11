@@ -18,7 +18,7 @@
 # (exit 0), or
 # NO-REMOTE (3), REMOTE-DOWN (4: ask the user before running here), DOCKER-DOWN (6), DB-DOWN (7),
 # APP-DOWN (8), FAILED (1).
-# 2026-11-09 (TUW-238): the task stopped four times for the remote: its name did not resolve, the
+# 2026-11-09 (LRK-838): the task stopped four times for the remote: its name did not resolve, the
 # container app was closed, and the idle-stop stopped MySQL twice between two test runs.
 # Env: PREFLIGHT_WAIT_SECONDS (240), PREFLIGHT_STEP_SECONDS (10), PREFLIGHT_HEAL_SECONDS (30).
 set -uo pipefail

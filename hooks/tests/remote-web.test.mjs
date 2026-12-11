@@ -118,7 +118,7 @@ function seedHead(repo) {
   fs.writeFileSync(path.join(gitDir, 'refs', 'heads', 'main'), `${tip}\n`);
 }
 
-// 2026-11-11 (TUW-242, TUW-243): a link to an old web server held the ports here, the new server came up on
+// 2026-11-11 (LRK-842, LRK-843): a link to an old web server held the ports here, the new server came up on
 // another port behind it, and three web servers stayed on the test machine.
 test('start brings the app up in one step; a second start and a stop end only what this script started', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const t = setup();
