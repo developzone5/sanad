@@ -123,7 +123,7 @@ test('the command line ends with proven or not proven; --json carries both new f
   const goOnly = repoWith({ 'go.mod': 'module example.com/app\n', 'main.go': 'package main\n' }).repo;
   const r = run('--repo', goOnly);
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.stdout, 'Stack: no known stack files · not proven — the first task asks for the test and build commands\n');
+  assert.equal(r.stdout, 'Stack: no known stack files · not proven — the first task finds and tries the test and build commands\n');
   const json = JSON.parse(run('--repo', goOnly, '--json').stdout);
   assert.deepEqual([json.line, json.proven, json.unproven], ['no known stack files', false, ['no .NET, React or Next.js project found']]);
 });

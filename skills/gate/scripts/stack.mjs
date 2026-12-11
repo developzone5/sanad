@@ -133,7 +133,7 @@ export function parse(files) {
 
 /** The plain CLI line: the stack line and whether Sanad has playbooks for it. */
 export function stackText(stack) {
-  return 'Stack: ' + stack.line + (stack.proven ? ' · proven' : ' · not proven — the first task asks for the test and build commands');
+  return 'Stack: ' + stack.line + (stack.proven ? ' · proven' : ' · not proven — the first task finds and tries the test and build commands');
 }
 
 function inputs(repo) {
