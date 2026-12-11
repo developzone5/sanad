@@ -11,8 +11,11 @@
  *     that PR is already MERGED (start a new branch off fresh origin/<integ>)
  *   - a warning when sitting on a shared branch
  *
- * stdout becomes session context. Not a git repo / git missing → prints
- * nothing; offline → prints local state and labels remote data as stale.
+ * stdout becomes session context. Not a git repo → prints nothing of the git
+ * state; git missing → one line that names its install; offline → prints local
+ * state and labels remote data as stale. When the developer must see something
+ * (setup changed the settings file, a newer Sanad is out), the output is JSON:
+ * systemMessage for the screen, the same text as additionalContext.
  * Fail-OPEN, never blocks.
  *
  * Author: Eng. Mohammed Almutairi - Developzone.net
@@ -20,6 +23,7 @@
 'use strict';
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
 
@@ -109,13 +113,17 @@ function ownerSwitchLines() {
 // prints only those changes (or an error). Its lines lead the output, also outside a git repository.
 // Only when Claude Code started this hook from this plugin (it sets both variables for plugin hooks): a test or a script
 // that runs this file by hand never writes into the user's real settings.
-function setupLines() {
-  const script = path.join(__dirname, '..', 'scripts', 'setup.mjs');
+const ROOT = path.resolve(__dirname, '..');
+function fromHost() {
   const root = process.env.CLAUDE_PLUGIN_ROOT;
-  if (!root || !process.env.CLAUDE_PLUGIN_DATA || path.resolve(root) !== path.resolve(__dirname, '..')) return [];
+  if (!root || !process.env.CLAUDE_PLUGIN_DATA || path.resolve(root) !== ROOT) return false;
   // Review 2026-12-10 (Codex, note 8): only the host's SessionStart event runs it, never a hand run that inherited the
   // plugin's variables.
-  if (!input || input.hook_event_name !== 'SessionStart') return [];
+  return !!input && input.hook_event_name === 'SessionStart';
+}
+function setupLines() {
+  const script = path.join(ROOT, 'scripts', 'setup.mjs');
+  if (!fromHost()) return [];
   if (!fs.existsSync(script)) return [];
   try {
     const out = execFileSync(process.execPath, [script, '--auto', '--quiet'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000, windowsHide: true });
@@ -126,11 +134,75 @@ function setupLines() {
   }
 }
 const SELF = path.join(__dirname, 'session-start.js').replace(/\\/g, '/');
+const slash = (p) => p.replace(/\\/g, '/');
 
+// 2026-12-11 (owner, plugin PR): setup changes the user's own settings file, so the developer sees it on screen, not only
+// the model. Setup writes only a difference, so this is said once. The file is the one setup.mjs writes (same places).
+function settingsNotice(setup) {
+  const changed = setup.map((l) => /^Sanad SETUP: settings: (.+)$/.exec(l)).find(Boolean);
+  if (!changed) return '';
+  const home = process.env.SANAD_SETUP_HOME || os.homedir();
+  const file = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(home, '.claude'), 'settings.json');
+  const backup = setup.map((l) => /^Sanad SETUP: backup of \d+ file\(s\) in (.+)$/.exec(l)).find(Boolean);
+  // The backup may hold only Codex files (a new settings file): the copy is named only when it is there.
+  let copied = false;
+  if (backup) {
+    const rel = path.relative(home, file);
+    const inside = rel && !rel.startsWith('..') && !path.isAbsolute(rel);
+    copied = fs.existsSync(inside ? path.join(backup[1], rel) : path.join(backup[1], 'other', 'settings.json'));
+  }
+  return 'Sanad added to your Claude settings (' + slash(file) + '): ' + changed[1] + '. ' +
+    (copied ? 'A copy of the old file is in ' + backup[1] + '.' : 'The file was new, so there is no backup.');
+}
+
+// A newer Sanad version: one line, once per version (lib/update-check.cjs), under the same guard as setup.
+function updateLine() {
+  if (!fromHost()) return '';
+  try { return require('./lib/update-check.cjs').updateNotice({ root: ROOT, dataDir: process.env.CLAUDE_PLUGIN_DATA }); } catch (e) { return ''; }
+}
+
+// Git or Node trouble the shell check cannot see. SANAD_NODE_VERSION replaces the version read, for tests only.
+function nodeLine() {
+  const seam = process.env.SANAD_NODE_VERSION;
+  const version = seam && /^\d+(?:\.\d+)*$/.test(seam) ? seam : process.versions.node;
+  if (!(parseInt(version, 10) < 20)) return '';
+  return 'Node.js ' + version + ' is older than 20, which Sanad needs: offer the developer the official install command of this system ' +
+    '(Windows winget install OpenJS.NodeJS.LTS; macOS brew install node or nodejs.org; Linux the package manager or nodejs.org), run only after a yes.';
+}
+const GIT_MISSING = 'Git is not installed or not on PATH: Sanad needs it. Offer the official install command ' +
+  '(Windows winget install Git.Git; macOS xcode-select --install; Linux the package manager), run only after a yes.';
+const GH_MISSING = 'GitHub CLI (gh): not installed — optional; at the PR step Sanad gives the link to open the PR in the browser.';
+// Without the hook's cwd: a folder that is gone must not read as "git is missing".
+function gitRuns() {
+  try { execFileSync('git', ['--version'], { stdio: 'ignore', timeout: 8000, windowsHide: true }); return true; } catch (e) { return false; }
+}
+
+// Plain text, as before, when nothing is for the developer's eyes; JSON when something is.
+function emit(lines, notices) {
+  const text = lines.length ? lines.join('\n') + '\n' : '';
+  if (notices.length) {
+    process.stdout.write(JSON.stringify({ systemMessage: notices.join('\n'), hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: text } }));
+  } else if (text) {
+    process.stdout.write(text);
+  }
+}
+
+const head = [];      // the lines that lead the output, also outside a git repository
+const notices = [];   // what the developer sees on screen; each is in the context too
+let emitted = false;
 try {
   const setup = setupLines();
+  head.push(...setup);
+  const added = settingsNotice(setup);
+  if (added) notices.push(added);
+  const update = updateLine();
+  if (update) { head.push(update); notices.push(update); }
+  const oldNode = nodeLine();
+  if (oldNode) head.push(oldNode);
   if (run('git', ['rev-parse', '--is-inside-work-tree']) !== 'true') {
-    if (setup.length) process.stdout.write(setup.join('\n') + '\n');
+    if (!gitRuns()) head.push(GIT_MISSING);
+    emitted = true;
+    emit(head, notices);
     process.exit(0);
   }
 
@@ -149,10 +221,11 @@ try {
     ? ' · integration branch: ' + integ
     : ' · ⚠ no staging/develop/dev on origin — ask which branch is the PR base before shipping'));
   for (const l of ownerSwitchLines()) lines.push(l);
-  // The stack, read from the repository's own project files (saved; re-read only when one changes).
+  // The stack, read from the repository's own project files (saved; re-read only when one changes). 2026-12-11 (owner,
+  // plugin PR): an unknown stack is said too, so the first task asks for the test and build commands.
   const stackScript = path.join(__dirname, '..', 'skills', 'gate', 'scripts', 'stack.mjs');
   const stack = fs.existsSync(stackScript) ? run(process.execPath, [stackScript, '--repo', cwd], 8000) : '';
-  if (/^Stack: /.test(stack) && !/no known stack files/.test(stack)) lines.push(stack);
+  if (/^Stack: /.test(stack)) lines.push(stack);
 
   const dirty = run('git', ['status', '--porcelain']).split('\n').filter(Boolean).length;
   const up = run('git', ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}']);
@@ -190,6 +263,9 @@ try {
           lines.push('⚠ PR base is ' + pr.baseRefName + ', not ' + integ);
         }
       } catch (e) { lines.push('PR: (could not parse gh output)'); }
+    } else if (!succeeds('gh', ['--version'], 10000)) {
+      // 2026-12-11 (owner, plugin PR): gh is optional; a missing one is said as such, not as "no PR".
+      lines.push(GH_MISSING);
     } else {
       lines.push('PR: none for this branch (or gh unavailable)');
     }
@@ -199,6 +275,10 @@ try {
     lines.push('⚠ On shared branch ' + branch + ' — create a feature branch off origin/' + (integ || branch) + ' before editing anything');
   }
 
-  process.stdout.write((setup.length ? setup.join('\n') + '\n' : '') + 'Session start — git state (auto, ' + SELF + '):\n' + lines.join('\n') + '\n');
-} catch (e) { /* fail-open */ }
+  emitted = true;
+  emit([...head, 'Session start — git state (auto, ' + SELF + '):', ...lines], notices);
+} catch (e) {
+  // Fail-open. What setup already changed is still said: it would not be said again.
+  if (!emitted) { try { emit(head, notices); } catch (e2) { /* nothing more to do */ } }
+}
 process.exit(0);

@@ -118,13 +118,13 @@ export const TIME_LIMIT_TESTS = [
 export const HELPER_LIMIT_FILES = [
   ...[
     'ask-decision.test.mjs', 'check-lock-guard.test.mjs', 'guard-gaps.test.mjs', 'guard-nested.test.mjs',
-    'native-runners.test.mjs', 'notes-go-on-hygiene.test.mjs', 'process-start.test.mjs', 'process.test.mjs',
+    'machine-check.test.mjs', 'native-runners.test.mjs', 'notes-go-on-hygiene.test.mjs', 'process-start.test.mjs', 'process.test.mjs',
     'publishing.test.mjs', 'push-guard-promise.test.mjs', 'push-lock.test.mjs', 'remote-busy-start.test.mjs', 'remote-preflight.test.mjs',
     'remote-web.test.mjs', 'review-notes.test.mjs', 'review-reuse-equivalence.test.mjs', 'review-reuse-record.test.mjs',
     'review-reuse-repair.test.mjs', 'session-start-behind.test.mjs', 'session-start-switches.test.mjs', 'stop-gate-environment.test.mjs',
     'stop-gate-lines-alone.test.mjs', 'stop-gate-once.test.mjs', 'stop-gate-promise.test.mjs', 'stop-gate-red-proof.test.mjs',
     'stop-gate-remote-tip.test.mjs', 'stop-gate-switch-other-folder.test.mjs', 'task-folder.test.mjs', 'timer-first-request.test.mjs',
-    'workflow.test.js',
+    'welcome.test.mjs', 'workflow.test.js',
   ].map((n) => 'hooks/tests/' + n),
   ...[
     'evidence.test.mjs', 'last3-recheck-notes.test.mjs', 'pr-watch.test.mjs', 'project-checks-other-pc.test.mjs', 'proof-record-identity.test.mjs', 'proof-select.test.mjs', 'real-walk.test.mjs',

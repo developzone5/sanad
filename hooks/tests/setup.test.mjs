@@ -211,7 +211,9 @@ test('a folder loaded with --plugin-dir (not the installed plugin) changes setti
 function sessionStart(h, extra, event = { hook_event_name: 'SessionStart', source: 'startup' }) {
   const env = { ...envFor(h, true), ...extra };
   const r = spawnSync(process.execPath, [SESSION_START], { input: JSON.stringify({ ...event, cwd: h }), encoding: 'utf8', env, cwd: h });
-  return r.stdout;
+  // 2026-12-11 (owner, any machine): a session start that changed the settings prints JSON (a notice for the developer,
+  // and the usual text as the model's context); the context is the text these tests read.
+  try { return JSON.parse(r.stdout).hookSpecificOutput.additionalContext; } catch { return r.stdout; }
 }
 
 test('session start runs setup by itself when Claude Code started it from this plugin, and prints only the changes', () => {
