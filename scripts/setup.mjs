@@ -1,16 +1,21 @@
 #!/usr/bin/env node
 // setup.mjs — places what Sanad needs outside its plugin folder. Safe to run again; it writes only a difference.
 //
-// 2026-12-10 (owner, plugin PR, Part 1): a plugin cannot carry the effort and permission settings, nor the Codex role files.
+// 2026-12-10 (owner, plugin PR, Part 1): a plugin cannot carry the permission settings, nor the Codex role files.
 // This step places them, and session-start.js runs it by itself when something is missing or the plugin changed.
-//   1. ~/.claude/settings.json: the keys of the plugin's settings.json (effortLevel, modelSettings.<model>.effortLevel,
-//      permissions.allow/deny/ask, attribution, skipWorkflowUsageWarning) are merged key by key. A list gets the missing
-//      items and loses none. Every other key stays as it is. A backup is written before the file changes.
+//   1. ~/.claude/settings.json: the keys of the plugin's settings.json (permissions.allow/deny/ask, attribution,
+//      skipWorkflowUsageWarning) are merged key by key. A list gets the missing items and loses none. Every other key
+//      stays as it is. A backup is written before the file changes.
+//      2026-12-11 (owner): no general effort setting is written (effortLevel, modelSettings): each role keeps its model and
+//      effort in its own file (agents/*.md, skills/sanad-implementation/SKILL.md `effort: xhigh`). A machine that already
+//      has them keeps them as they are: this step never removes or changes a key it does not own.
 //   2. Codex (only when ~/.codex exists): codex/agents/*.toml → ~/.codex/agents/, codex/skills/** → ~/.agents/skills/,
 //      with ${CLAUDE_PLUGIN_ROOT} written as the plugin's folder; the keys of codex/config.example.toml merged into
 //      ~/.codex/config.toml. A file this step placed before and the plugin no longer has is removed.
 //   3. The root pointer (<plugin data>/root), read by the git pre-push shim of push-lock.cjs.
-//   4. Windows: the two Docker tasks (scripts/docker/register-tasks.ps1), again when the plugin folder changed.
+//   4. Windows: the Docker tasks (scripts/docker/register-tasks.ps1), again when the plugin folder changed. Each task is
+//      made only where its condition holds (the idle task: <home>/.claude/docker-idle.json; the app task: Docker
+//      Desktop); with no condition met nothing is due and PowerShell is not started.
 // Steps 2 to 4 point outside files at this folder, so they run only for the installed plugin (a folder under
 // <claude home>/plugins/cache). A folder loaded with --plugin-dir changes settings only when run by hand, and says so;
 // at a session start (--auto) it changes nothing. Nothing is written into a project repository.
@@ -31,7 +36,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const SETTINGS_KEYS = ['effortLevel', 'modelSettings', 'permissions', 'attribution', 'skipWorkflowUsageWarning'];
+const SETTINGS_KEYS = ['permissions', 'attribution', 'skipWorkflowUsageWarning'];
 
 export function places(env = process.env) {
   const home = env.SANAD_SETUP_HOME || os.homedir();
@@ -232,17 +237,42 @@ function pointerStep(p, plan) {
 }
 
 const TASK_SCRIPT = path.join(ROOT, 'scripts', 'docker', 'register-tasks.ps1');
-/** The tasks register-tasks.ps1 makes, read from the script itself: [{ name, ifApp }]. ifApp: the task is made only when
- *  that program exists (the script's `if (Test-Path $app)` around it). */
+/** The tasks register-tasks.ps1 makes, read from the script itself: [{ name, ifApp, ifConfig }]. ifApp: the task is made
+ *  only when the Docker app exists (the script's `if (Test-Path $app)` around it); ifConfig: only when the machine has
+ *  docker-idle.json as a file (`if (Test-Path $config -PathType Leaf)`). A `}` alone at the start of a line closes the block. */
 export function taskNames(text) {
   const out = [];
-  let guarded = false;
+  let guard = null;
   for (const line of String(text).split(/\r?\n/)) {
-    if (/^\s*if\s*\(\s*Test-Path\s+\$app\s*\)/i.test(line)) guarded = true;
+    const g = /^\s*if\s*\(\s*Test-Path\s+\$(app|config)(?:\s+-PathType\s+Leaf)?\s*\)/i.exec(line);
+    if (g) guard = g[1].toLowerCase();
+    else if (/^\}\s*$/.test(line)) guard = null;
     const m = /-TaskName\s+'([^']+)'/.exec(line);
-    if (m) out.push({ name: m[1], ifApp: guarded });
+    if (m) out.push({ name: m[1], ifApp: guard === 'app', ifConfig: guard === 'config' });
   }
   return out;
+}
+/** The file idle-stop.ps1 reads (`~\.claude\docker-idle.json`, no file = do nothing); the idle task is made only with it. */
+export const idleConfigFile = (p) => path.join(p.home, '.claude', 'docker-idle.json');
+/** True only for a file: a folder of the same name is no config (review 2026-12-11, Codex). */
+export const isFile = (f) => { try { return fs.statSync(f).isFile(); } catch { return false; } };
+/** Whether the task registration is due, from the facts alone (2026-12-11, owner: a machine gets only the tasks whose
+ *  condition holds). names: taskNames() of the script; app, config: whether the Docker app and docker-idle.json exist;
+ *  tasksRoot: the folder the tasks were last registered for; root: this plugin folder; lookup(name): the registered
+ *  task's definition (schtasks /XML), or null for any answer but "there" (missing, a timeout, an error). */
+export function tasksDue({ names, app, config, tasksRoot, root, lookup }) {
+  if (!names.length) return true;
+  const wanted = names.filter((t) => (!t.ifApp || app) && (!t.ifConfig || config));
+  if (!wanted.length) return false;
+  if (tasksRoot !== root) return true;
+  // Review 2026-12-10 (Codex, note 6 and re-check notes 10 and 11): every task the script makes must still be there.
+  // Re-check 2, note 9: a task that runs a script of another folder (a removed copy) is due again too.
+  for (const t of wanted) {
+    const xml = lookup(t.name);
+    if (xml === null || xml === undefined) return true;
+    if (taskScripts(xml).some((f) => !isInside(f, root))) return true;
+  }
+  return false;
 }
 // 2026-12-10 (owner, after a test run of the old code re-pointed the real "Sanad Docker Idle Stop" task): a test or a
 // proof run never registers or changes a real task. Under a test (node --test sets NODE_TEST_CONTEXT for every process it
@@ -282,19 +312,14 @@ export function taskScripts(xml) {
 }
 function tasksStep(p, plan, manifest, env) {
   if (process.platform !== 'win32' || env.SANAD_SETUP_NO_TASKS === '1') return;
-  if (manifest.tasksRoot !== slashRoot()) { plan.tasks = true; return; }
-  // Review 2026-12-10 (Codex, note 6 and re-check notes 10 and 11): every task the script makes must still be there.
-  // Any answer but "there" (missing, a timeout, an error) makes the registration due again; it is safe to run again.
+  // An unreadable script makes the registration due; running it again is safe and reports its own failure.
   let names = [];
   try { names = taskNames(fs.readFileSync(TASK_SCRIPT, 'utf8')); } catch { plan.tasks = true; return; }
-  if (!names.length) { plan.tasks = true; return; }
-  for (const t of names) {
-    if (t.ifApp && !fs.existsSync(DOCKER_APP())) continue;
-    const q = spawnSync(SCHTASKS(), ['/Query', '/TN', t.name, '/XML'], { encoding: 'utf8', cwd: ROOT, timeout: 10000, windowsHide: true });
-    if (q.status !== 0) { plan.tasks = true; return; }
-    // Re-check 2, note 9: a task that runs a script of another folder (a removed copy) is due again too.
-    if (taskScripts(q.stdout).some((f) => !isInside(f, ROOT))) { plan.tasks = true; return; }
-  }
+  const lookup = (name) => {
+    const q = spawnSync(SCHTASKS(), ['/Query', '/TN', name, '/XML'], { encoding: 'utf8', cwd: ROOT, timeout: 10000, windowsHide: true });
+    return q.status === 0 ? String(q.stdout || '') : null;
+  };
+  plan.tasks = tasksDue({ names, app: fs.existsSync(DOCKER_APP()), config: isFile(idleConfigFile(p)), tasksRoot: manifest.tasksRoot, root: slashRoot(), lookup });
 }
 
 // ---- the run -------------------------------------------------------------------------------------------------------

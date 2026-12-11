@@ -10,7 +10,13 @@
 // walks take 12 of those minutes alone, so they are a part of their own.
 //
 //   node parts.mjs check [<repo>]    exit 0: every test file is in exactly one part · 1: it is not (each problem named)
-//   node parts.mjs matrix [<repo>]   the check, then the GitHub matrix line: matrix={"part":[…]}
+//   node parts.mjs matrix [<repo>]   the check, then the GitHub matrix lines: matrix={"part":[…]} (Windows and Linux,
+//                                    one job a part) and macos={"group":["a+b",…]} (macOS, the parts in MACOS_GROUPS)
+//
+// 2026-12-11 (owner, any machine): macOS jobs wait in GitHub's queue for a free Mac. Run 3 (48829389367) got 1 to 3 at
+// once, and a job that waited 15 minutes was cancelled. So macOS runs MACOS_JOBS jobs in all: each runs its group's
+// parts one after the other, and the first group's job also validates (tests.yml). Every part is in exactly one group
+// (macosProblems), so every test still runs once on macOS. The groups balance the macOS times of runs 2 and 3.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,8 +35,8 @@ export const PARTS = [
     'evidence-line-guards-round3.test.mjs', 'evidence-remote.test.mjs', 'last2-plan-places.test.mjs',
     'last2-pr-findings.test.mjs', 'last2-start-round.test.mjs', 'note-cap-tools.test.mjs', 'note-check-siblings.test.mjs',
     'orca-launch-effort.test.mjs', 'owner-questions.test.mjs', 'pr-watch.test.mjs', 'pre-review-stream.test.mjs',
-    'pre-review.test.mjs', 'proof-record-same-command.test.mjs', 'red-proof-ambiguous.test.mjs',
-    'review-brief-recheck.test.mjs', 'round-plan.test.mjs', 'run-steps.test.mjs', 'sanad-old-entries.test.mjs',
+    'pre-review.test.mjs', 'pr-link.test.mjs', 'proof-record-same-command.test.mjs', 'red-proof-ambiguous.test.mjs',
+    'remote-no-timeout.test.mjs', 'review-brief-recheck.test.mjs', 'round-plan.test.mjs', 'run-steps.test.mjs', 'sanad-old-entries.test.mjs',
     'sanad-size.test.mjs',
   ] },
   { name: 'gate-3', folder: GATE, files: [
@@ -68,6 +74,26 @@ export const PARTS = [
   ] },
   { name: 'walk', folder: GATE, files: ['real-walk.test.mjs', 'light-path-walk.test.mjs'] },
 ];
+
+export const MACOS_JOBS = 3;
+export const MACOS_GROUPS = [['gate-1', 'gate-2', 'gate-3'], ['hooks', 'gate-5'], ['gate-4', 'gate-6', 'walk']];
+
+/** The problems of the macOS groups: [] when there are at most MACOS_JOBS groups and every part is in exactly one. */
+export function macosProblems(parts = PARTS, groups = MACOS_GROUPS, max = MACOS_JOBS) {
+  const out = [];
+  if (groups.length > max) out.push(`macOS: ${groups.length} groups, more than ${max} jobs`);
+  const names = parts.map((p) => p.name);
+  for (const n of names) if (n.includes('+')) out.push(`part ${n}: a "+" in the name — it joins the parts of a macOS group`);
+  groups.forEach((g, i) => { if (!g.length) out.push(`macOS group ${i + 1} has no part`); });
+  const flat = groups.flat();
+  for (const n of names) {
+    const k = flat.filter((x) => x === n).length;
+    if (!k) out.push(`part ${n}: in no macOS group — add it to one group in MACOS_GROUPS`);
+    if (k > 1) out.push(`part ${n}: in ${k} macOS groups`);
+  }
+  for (const n of new Set(flat)) if (!names.includes(n)) out.push(`macOS group part ${n}: no such part`);
+  return out;
+}
 
 /** The suite of a part, as run-suite.mjs and time-limits.mjs name it. */
 export const suiteOf = (part) => (part.folder === 'hooks/tests' ? 'hooks' : 'gate');
@@ -129,7 +155,7 @@ if (main) {
     process.exit(2);
   }
   const repo = path.resolve(repoArg || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..'));
-  const bad = problems(repo);
+  const bad = [...problems(repo), ...macosProblems()];
   if (bad.length) {
     for (const b of bad) console.log(`PARTS: ${b}`);
     console.log(`PARTS: FAILED — ${bad.length} problem(s)`);
@@ -137,5 +163,8 @@ if (main) {
   }
   const files = PARTS.reduce((n, p) => n + (p.files ? p.files.length : testFiles(path.join(repo, p.folder)).length), 0);
   console.log(`PARTS: every test file is in exactly one part (${files} files, ${PARTS.length} parts)`);
-  if (cmd === 'matrix') console.log(`matrix=${JSON.stringify({ part: PARTS.map((p) => p.name) })}`);
+  if (cmd === 'matrix') {
+    console.log(`matrix=${JSON.stringify({ part: PARTS.map((p) => p.name) })}`);
+    console.log(`macos=${JSON.stringify({ group: MACOS_GROUPS.map((g) => g.join('+')) })}`);
+  }
 }

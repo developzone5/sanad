@@ -92,7 +92,9 @@ for s in "${services[@]}"; do
 done
 
 # The hold first, so the idle-stop does not stop what is starting.
-until=$(date -u -d "+${hold} minutes" +%Y-%m-%dT%H:%M:%SZ)
+# GNU date (Linux, Git Bash) takes -d; macOS date takes -v instead (2026-12-11, the macOS run: an empty hold).
+until=$(date -u -d "+${hold} minutes" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -v+"${hold}"M +%Y-%m-%dT%H:%M:%SZ)
+case "$until" in [0-9][0-9][0-9][0-9]-*) ;; *) echo "FAILED: could not work out the hold time with this system's date command"; exit 1 ;; esac
 on "echo ${until}> %USERPROFILE%\.claude\docker-hold.txt" >/dev/null
 
 inspect_service() {
@@ -144,8 +146,13 @@ heal_service() {
   echo "NOTE: $name on $host is $failure. Its last lines:"
   container_logs
   echo "NOTE: running $heal_key once for $name on $host"
-  timeout -k 2 -- "$heal_max" "${remote_ssh[@]}" "$heal" >/dev/null 2>&1
+  # timeout is GNU coreutils and not on macOS (2026-12-11, the macOS run: exit 127): gtimeout (Homebrew coreutils),
+  # else perl's alarm, whose stop is exit 142.
+  if command -v timeout >/dev/null 2>&1; then timeout -k 2 -- "$heal_max" "${remote_ssh[@]}" "$heal" >/dev/null 2>&1
+  elif command -v gtimeout >/dev/null 2>&1; then gtimeout -k 2 -- "$heal_max" "${remote_ssh[@]}" "$heal" >/dev/null 2>&1
+  else perl -e 'alarm shift; exec @ARGV or exit 127' "$heal_max" "${remote_ssh[@]}" "$heal" >/dev/null 2>&1; fi
   heal_code=$?
+  [ "$heal_code" = 142 ] && heal_code=124
   case "$heal_code" in
     0) inspect_service; start_service ;;
     124|137) failure="$failure; heal timed out after ${heal_max}s"; return 1 ;;

@@ -30,6 +30,11 @@
         "hooks": [
           { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/stop-gate.js"], "timeout": 20, "statusMessage": "Checking Definition-of-Done gate..." }
         ]
+      },
+      {
+        "hooks": [
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/welcome.js"], "timeout": 10 }
+        ]
       }
     ],
     "SessionStart": [
@@ -44,6 +49,19 @@
       {
         "hooks": [
           { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/session-start.js"], "timeout": 45, "statusMessage": "Reading git/PR state..." }
+        ]
+      },
+      {
+        "matcher": "startup",
+        "hooks": [
+          { "type": "command", "command": "echo 'Sanad machine check (Node.js, then Git; a missing version line means that tool is missing):'; node --version; git --version; echo 'If Node.js or Git is missing: tell the developer in one line and offer the official install command, run only after the developer says yes. Node.js 20 or newer: Windows winget install OpenJS.NodeJS.LTS; macOS brew install node (or the installer from nodejs.org); Linux the system package manager or nodejs.org. Git: Windows winget install Git.Git; macOS xcode-select --install; Linux the system package manager (for example sudo apt install git).'", "timeout": 20, "statusMessage": "Checking Node.js and Git..." }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/welcome.js"], "timeout": 10 }
         ]
       }
     ],

@@ -155,24 +155,45 @@ function programName(first, rest = []) {
 // path.resolve would turn /c/Users into C:\c\Users. Anything this closed set
 // cannot translate literally (variables, globs, arrays, providers, UNC paths,
 // drive-relative paths, other MSYS mounts) is unresolved: null.
+// 2026-12-11: those are Windows rules. On Linux and macOS (opts.platform, default
+// this machine) a path that starts with / is a real absolute path in both shells,
+// /tmp is the real /tmp, there are no drive letters, and PowerShell reads \ as /.
 function shellPath(p, cwd, opts = {}) {
   p = String(p == null ? '' : p);
   if (opts.remote) return null;                     // 2026-11-12: a path on another machine names nothing here
   if (!p ||/[$%`*?[\]{},]|::/.test(p) || /^(?:\\\\|\/\/)/.test(p)) return null;
   if (/^[A-Za-z]{2,}:/.test(p) || /^[A-Za-z]:(?![\\/])/.test(p)) return null;
-  if (p === '~' || /^~[\\/]/.test(p)) return opts.home ? path.resolve(opts.home, p.slice(2) || '.') : null;
+  if (!onWindows(opts)) return posixShellPath(p, cwd, opts);
+  const win = path.win32;                           // the same function as path on a Windows machine
+  if (p === '~' || /^~[\\/]/.test(p)) return opts.home ? win.resolve(opts.home, p.slice(2) || '.') : null;
   if (p.startsWith('~')) return null;
   if (opts.tool === 'Bash') {
     const drive = /^\/([A-Za-z])(?:\/(.*))?$/.exec(p);
-    if (drive) return path.resolve(drive[1].toUpperCase() + ':\\', drive[2] || '.');
-    if (/^\/tmp(?:\/|$)/.test(p)) return opts.tmp ? path.resolve(opts.tmp, p.slice(5) || '.') : null;
+    if (drive) return win.resolve(drive[1].toUpperCase() + ':\\', drive[2] || '.');
+    if (/^\/tmp(?:\/|$)/.test(p)) return opts.tmp ? win.resolve(opts.tmp, p.slice(5) || '.') : null;
     if (p.startsWith('/')) return null;
   } else if (/^[\\/]/.test(p)) {
     return null;                                    // PowerShell: rooted on the current drive
   }
-  if (/^[A-Za-z]:[\\/]/.test(p)) return path.resolve(p);
+  if (/^[A-Za-z]:[\\/]/.test(p)) return win.resolve(p);
   if (cwd == null) return null;
-  return path.resolve(cwd, p);
+  return win.resolve(cwd, p);
+}
+
+// This machine is Windows when its path module is the Windows one (no `process` needed: tests load this file in a sandbox).
+const HOST_WINDOWS = path === path.win32;
+function onWindows(opts) { return opts.platform ? opts.platform === 'win32' : HOST_WINDOWS; }
+
+// Linux and macOS: Bash keeps a backslash as a plain character of the name.
+function posixShellPath(p, cwd, opts) {
+  const posix = path.posix;
+  if (opts.tool !== 'Bash') p = p.replace(/\\/g, '/');
+  if (/^[A-Za-z]:/.test(p)) return null;            // a drive letter names nothing on this machine
+  if (p === '~' || p.startsWith('~/')) return opts.home ? posix.resolve(opts.home, p.slice(2) || '.') : null;
+  if (p.startsWith('~')) return null;
+  if (p.startsWith('/')) return posix.resolve(p);
+  if (cwd == null) return null;
+  return posix.resolve(cwd, p);
 }
 
 // ---------------------------------------------------------------------------
@@ -550,14 +571,16 @@ function walk(text, state, opts, out, depth, stdin = '') {
   }
 }
 
-// parseCommand(cmd, { cwd, tool: 'Bash'|'PowerShell', home, tmp, resolveAlias? }) → segment records:
+// parseCommand(cmd, { cwd, tool: 'Bash'|'PowerShell', home, tmp, platform?, resolveAlias? }) → segment records:
 // { raw, text, tokens, env, program, args, cwd|null, certain, nested, remote, stdin?, opaque,
 //   git?: { sub, args, cwd|null, certain, why, config, shell }, gh?: { command, sub, args, repo } }
+// platform: whose path rules apply, 'win32' or another process.platform value (default: this machine's).
 // resolveAlias(word, dir) → the saved `alias.<word>` text or '' (the caller may run git).
 function parseCommand(cmd, o = {}) {
   const opts = { tool: o.tool === 'Bash' ? 'Bash' : 'PowerShell', home: o.home || '', tmp: o.tmp || '', remote: '',
-    resolveAlias: typeof o.resolveAlias === 'function' ? o.resolveAlias : null };
-  const state = { cwd: o.cwd ? path.resolve(String(o.cwd)) : null, stack: [], blocks: [], gitTaint: false };
+    platform: o.platform || '', resolveAlias: typeof o.resolveAlias === 'function' ? o.resolveAlias : null };
+  const host = onWindows(opts) ? path.win32 : path.posix;
+  const state = { cwd: o.cwd ? host.resolve(String(o.cwd)) : null, stack: [], blocks: [], gitTaint: false };
   const out = [];
   walk(String(cmd || ''), state, opts, out, 0);
   return out;

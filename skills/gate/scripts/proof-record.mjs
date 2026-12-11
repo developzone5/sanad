@@ -92,7 +92,9 @@ export function codeFingerprint(top) {
     const run = (args) => execFileSync('git', args, { cwd: top, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
       maxBuffer: 64 * 1024 * 1024, env: { ...process.env, GIT_INDEX_FILE: index } }).trim();
     const real = git(top, ['rev-parse', '--path-format=absolute', '--git-path', 'index']);
-    if (real && fs.existsSync(real)) fs.copyFileSync(real, index); else run(['read-tree', 'HEAD']);
+    // 2026-12-11: the copy keeps the index's own time. Git re-reads a file changed in the same second as the index was
+    // written only when the index file shows that time; Linux gives a copy a new time, so a same-size edit went unseen.
+    if (real && fs.existsSync(real)) { fs.copyFileSync(real, index); const t = fs.statSync(real); fs.utimesSync(index, t.atime, t.mtime); } else run(['read-tree', 'HEAD']);
     run(['add', '--all']);
     // Markdown counts unless it is documentation by its place or name (2026-11-18, audit finding 3).
     const docs = run(['ls-files', '-z']).split('\0').filter(isDocMarkdown);

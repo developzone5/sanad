@@ -257,7 +257,8 @@ test('a test spec for the test machine carries the same command for this PC', as
 test('evidence: a spec for the test machine runs here with one HERE line when the machine does not answer before the check; with no command for here, it fails as before', async () => {
   const { hereFallback } = await import('../scripts/evidence.mjs');
   const down = { status: 'failed', nativeExitCode: null, remote: { host: 'pc2' }, reason: 'Cannot read the code on the test machine (pc2) before the check.' };
-  const cmd = { executable: process.execPath, args: ['-e', '0'], cwd: 'C:/w' };
+  // An absolute folder of this system ("C:/w" is not absolute on Linux or macOS).
+  const cmd = { executable: process.execPath, args: ['-e', '0'], cwd: process.platform === 'win32' ? 'C:/w' : '/w' };
   assert.equal(hereFallback({ here: cmd }, down), true);
   assert.equal(hereFallback({}, down), false, 'no command for here');
   assert.equal(hereFallback({ here: cmd }, { ...down, reason: 'Cannot read the code on the test machine (pc2) after the check.' }), false, 'a run that started there is its answer');

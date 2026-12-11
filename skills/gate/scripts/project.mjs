@@ -7,18 +7,30 @@
 // place). One run per repository saves them; `sanad.mjs start` reads the record and prints it.
 //
 // The record lives in the state folder, keyed by the repository's git common folder, so every work tree of the same
-// clone shares it. It prints and prepares only; no guard reads it to say pass.
+// clone shares it. The state folder is per machine, so the record is too: another machine learns its own. It prints
+// and prepares only; no guard reads it to say pass.
+//
+// 2026-12-11 (owner: "On the first task in a repo say whether its stack is proven or not."): the lines always say
+// whether stack.mjs calls the stack proven, even before the first record.
+// 2026-12-11 (owner, later the same day: "Do not ask the developer first. Sanad finds the test command and the build
+// command by itself, in this order: the project's own files; the project's own GitHub workflow or other CI file, which
+// names the real commands; then the usual commands of that language. It runs what it found once to see that it works.
+// It asks the developer only when all three fail, and then once."): a stack that is not proven gets one RUN line for
+// `detect`, which tries the candidates (commandCandidates) and saves the first that works, per kind, with its source.
 //
 // Usage: node project.mjs learn --repo <repo> [--accounts "<where the test accounts are, the owner's words>"]
 //                           [--set base=<branch>] [--set node.local=<node path>]
+//                           [--set test=<the owner's test command>] [--set build=<the owner's build command>]
+//        node project.mjs detect --repo <repo> [--timeout-min <minutes for each command, default 15>]
 //        node project.mjs show --repo <repo>
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { isMain } from './is-main.mjs';
+import { readStack } from './stack.mjs';
 
 export const VERSION = 1;
 const stateDir = () => process.env.SANAD_STATE_DIR || path.join(os.homedir(), '.claude', 'state');
@@ -28,7 +40,15 @@ function git(repo, args) {
   try { return execFileSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024, timeout: 30000 }).replace(/\r?\n$/, ''); }
   catch { return ''; }
 }
-const canonical = (dir) => { let d = dir; try { d = fs.realpathSync.native(dir); } catch { /* keep */ } return fwd(path.resolve(d)).toLowerCase(); };
+// Review (2026-12-11, N7): only Windows folders ignore case. On Linux /work/App and /work/app are two clones, and must
+// keep two records; macOS keeps the spelling its real path gives. Windows keys stay as they were (lower case).
+export const canonicalPath = (dir, platform = process.platform) => {
+  let d = dir;
+  try { d = fs.realpathSync.native(dir); } catch { /* keep */ }
+  const p = fwd(path.resolve(d));
+  return platform === 'win32' ? p.toLowerCase() : p;
+};
+const canonical = (dir) => canonicalPath(dir);
 const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
 
 /** The repository's top folder and its git common folder (one per clone, shared by its work trees). */
@@ -230,7 +250,12 @@ function sharedValues(top, files, sides) {
   return out.sort((a, b) => b.shownIn.length - a.shownIn.length || (a.name < b.name ? -1 : 1));
 }
 
-/** Learn the record of a repository and save it. `accounts` and `set` are the owner's words and corrections. */
+/**
+ * Learn the record of a repository and save it. `accounts` and `set` are the owner's words and corrections.
+ * `set.test` and `set.build` are the owner's answer when `detect` found no working command (from: "the owner"). The
+ * saved commands, found or given, are kept by a later learn, as `accounts` is. They are this machine's: the record is
+ * in this machine's state folder.
+ */
 export function learn({ repo, accounts = '', set = {} }) {
   const { top, common, key } = repoKey(repo);
   const file = recordFile(key);
@@ -249,6 +274,7 @@ export function learn({ repo, accounts = '', set = {} }) {
     base, baseFrom, sanadBase: integration || '', sides, installs: installsOf(files), node,
     knownTimeouts: knownTimeouts(common),
     accounts: String(accounts || old.accounts || '').trim(),
+    commands: mergeCommands(old.commands, set),
     sharedValues: sharedValues(top, files, sides),
     sources: sourceIds(top, sources),
   };
@@ -276,9 +302,10 @@ export function readProject(repo) {
 export function projectLines(p, gate = path.dirname(fileURLToPath(import.meta.url)), { notes = '' } = {}) {
   const learnCmd = (top) => `node ${q(fwd(path.join(gate, 'project.mjs')))} learn --repo ${q(fwd(top))}`;
   if (!p) return [];
-  if (!p.record) return [`PROJECT: no record for this repository yet — run it once: ${learnCmd(p.top)}`];
+  if (!p.record) return [`PROJECT: no record for this repository yet — run it once: ${learnCmd(p.top)}`, stackLine(p, learnCmd)];
   const r = p.record;
   const out = [`PROJECT: record of ${r.learnedAt.slice(0, 10)} (${fwd(p.file)})${p.old.length ? ` — OLD, these changed since: ${p.old.slice(0, 5).join(', ')}${p.old.length > 5 ? ', …' : ''}; learn again: ${learnCmd(p.top)}` : ''}`];
+  out.push(stackLine(p, learnCmd));
   out.push(`PROJECT base: ${r.base}${r.baseFrom === 'origin HEAD' && !r.sanadBase ? ` (from origin HEAD; Sanad's checks read git config sanad.integration, which is not set: git -C ${q(fwd(p.top))} config sanad.integration ${r.base})` : ''}`);
   // Review (2026-11-30): each side is a ready start line for the side the change touches, never a side of every task
   // (a page-only fix needs no server proof); its command runs the changed test files, named at its end.
@@ -294,25 +321,347 @@ export function projectLines(p, gate = path.dirname(fileURLToPath(import.meta.ur
 }
 const q = (s) => (/^[A-Za-z0-9_\/.:=,@%+~-]+$/.test(s) ? s : `'${String(s).replace(/'/g, `'\\''`)}'`);
 
+/**
+ * The stack line of every task start, with or without a record (stack.mjs readStack). Proven: said. Not proven: the
+ * saved commands and where they came from; none saved yet, a RUN line for `detect` (never a question first); detect
+ * found none and asked the owner, said. A stack that cannot be read is said, and the task goes on.
+ */
+function stackLine(p, learnCmd) {
+  let s;
+  try { s = readStack(p.top); } catch (e) { return `PROJECT stack: not read here (${String(e && e.message).split('\n')[0]})`; }
+  if (s.proven) return `PROJECT stack: proven (${s.line})`;
+  const c = (p.record && p.record.commands) || {};
+  if (c.test || c.build) return `PROJECT stack: not proven (${s.line}) — commands: ${KINDS.map((k) => commandPart(c, k, 'none found')).join(' · ')}`;
+  if (Array.isArray(c.asked) && c.asked.length) return `PROJECT stack: not proven — no working commands found; the owner was asked (${c.asked.join(', ')})`;
+  return `RUN once, before the task's code (do not ask the owner): ${learnCmd(p.top).replace(/ learn --repo /, ' detect --repo ')}`;
+}
+
+const KINDS = ['test', 'build'];
+const commandPart = (c, k, none) => (c[k] ? `${k}: ${c[k]} (from ${c[`${k}From`] || 'the owner'})` : `${k}: ${none}`);
+
+/** The saved commands with the owner's answer (--set test=/build=) put in: kept by every later learn. */
+function mergeCommands(old, set) {
+  const c = { ...(old && typeof old === 'object' ? old : {}) };
+  for (const k of KINDS) {
+    if (set[k]) { c[k] = String(set[k]); c[`${k}From`] = 'the owner'; }
+    else { c[k] = String(c[k] || ''); c[`${k}From`] = c[k] ? String(c[`${k}From`] || 'the owner') : ''; }
+  }
+  return c;
+}
+
+/**
+ * The test and build commands to try, in the owner's order: (a) the project's own files that name a command, (b) the
+ * project's CI files, (c) the usual commands of the language its marker files show. Each kind: [{ command, from }],
+ * the first source of a command kept. `files`: the tracked file names (forward slashes); `read(name)`: a file's text.
+ * The commands are for this machine's shell (`platform`): a wrapper script is `./mvnw` on one and `mvnw.cmd` on another.
+ */
+export function commandCandidates(files, read, platform = process.platform) {
+  const out = { test: [], build: [] };
+  const add = (kind, command, from) => { const c = String(command || '').trim(); if (c && !out[kind].some((x) => x.command === c)) out[kind].push({ command: c, from }); };
+  const kept = files.filter((f) => !SKIP.test(f));
+  const has = (n) => kept.includes(n);
+  const json = (n) => { try { return JSON.parse(read(n)); } catch { return null; } };
+  const win = platform === 'win32';
+  const py = win ? 'python' : 'python3';
+
+  // (a) The project's own files that name a command.
+  if (has('package.json')) {
+    const scripts = (json('package.json') || {}).scripts || {};
+    const pm = has('pnpm-lock.yaml') ? 'pnpm' : has('yarn.lock') ? 'yarn' : 'npm';
+    // npm init's own test script only fails ("no test specified"): it names no command.
+    if (typeof scripts.test === 'string' && scripts.test.trim() && !/no test specified/i.test(scripts.test)) add('test', `${pm} test`, 'package.json scripts.test');
+    if (typeof scripts.build === 'string' && scripts.build.trim()) add('build', pm === 'yarn' ? 'yarn build' : `${pm} run build`, 'package.json scripts.build');
+  }
+  const make = ['GNUmakefile', 'makefile', 'Makefile'].find(has);
+  if (make) { const t = read(make); for (const k of KINDS) if (new RegExp(`^${k}\\s*:(?!=)`, 'm').test(t)) add(k, `make ${k}`, `${make} target ${k}`); }
+  const just = ['justfile', 'Justfile', '.justfile'].find(has);
+  if (just) { const t = read(just); for (const k of KINDS) if (new RegExp(`^${k}(?:[ \\t][^:=\\n]*)?:(?!=)`, 'm').test(t)) add(k, `just ${k}`, `${just} recipe ${k}`); }
+  const taskfile = ['Taskfile.yml', 'Taskfile.yaml'].find(has);
+  if (taskfile) {
+    const tasks = /^tasks:[ \t]*\r?\n([\s\S]*)/m.exec(read(taskfile));
+    if (tasks) for (const k of KINDS) if (new RegExp(`^[ ]{2}${k}:`, 'm').test(tasks[1])) add(k, `task ${k}`, `${taskfile} task ${k}`);
+  }
+  if (has('composer.json')) {
+    const scripts = (json('composer.json') || {}).scripts || {};
+    if (scripts.test) add('test', 'composer test', 'composer.json scripts.test');
+    if (scripts.build) add('build', 'composer run-script build', 'composer.json scripts.build');
+  }
+  if (has('pyproject.toml')) {
+    const sections = tomlSections(read('pyproject.toml'));
+    for (const [section, runner] of [['tool.pdm.scripts', 'pdm run'], ['tool.hatch.envs.default.scripts', 'hatch run'], ['tool.poe.tasks', 'poe'], ['tool.taskipy.tasks', 'task']]) {
+      for (const k of KINDS) {
+        if (new RegExp(`^${k}\\s*=`, 'm').test(sections.get(section) || '') || sections.has(`${section}.${k}`)) add(k, `${runner} ${k}`, `pyproject.toml [${section}] ${k}`);
+      }
+    }
+    if (sections.has('tool.pytest.ini_options')) add('test', `${py} -m pytest`, 'pyproject.toml [tool.pytest.ini_options]');
+    if (sections.has('build-system')) add('build', `${py} -m build`, 'pyproject.toml [build-system]');
+  }
+  if (has('tox.ini')) add('test', 'tox', 'tox.ini');
+
+  // (b) The CI files: the commands the project's own pipeline runs.
+  for (const c of ciCommands(kept, read, platform)) add(c.kind, c.command, c.from);
+
+  // (c) The usual commands of the language, by its marker files.
+  const usual = (lang, marker) => `usual command for ${lang} (${marker})`;
+  if (has('package.json')) add('test', 'npm test', usual('Node.js', 'package.json'));
+  if (has('pom.xml')) {
+    const mvn = win ? (has('mvnw.cmd') ? 'mvnw.cmd' : 'mvn') : (has('mvnw') ? './mvnw' : 'mvn');
+    add('test', `${mvn} -B test`, usual('Java with Maven', 'pom.xml'));
+    add('build', `${mvn} -B package -DskipTests`, usual('Java with Maven', 'pom.xml'));
+  }
+  const gradle = ['build.gradle.kts', 'build.gradle'].find(has);
+  if (gradle) {
+    const g = win ? (has('gradlew.bat') ? 'gradlew.bat' : 'gradle') : (has('gradlew') ? './gradlew' : 'gradle');
+    add('test', `${g} test`, usual('Java with Gradle', gradle));
+    add('build', `${g} build -x test`, usual('Java with Gradle', gradle));
+  }
+  if (has('Cargo.toml')) { add('test', 'cargo test', usual('Rust', 'Cargo.toml')); add('build', 'cargo build', usual('Rust', 'Cargo.toml')); }
+  if (has('go.mod')) { add('test', 'go test ./...', usual('Go', 'go.mod')); add('build', 'go build ./...', usual('Go', 'go.mod')); }
+  const depth = (f) => f.split('/').length;
+  const dotnet = kept.filter((f) => /\.sln$/i.test(f)).sort((a, b) => depth(a) - depth(b) || (a < b ? -1 : 1))[0]
+    || kept.filter((f) => /\.csproj$/i.test(f)).sort((a, b) => depth(a) - depth(b) || (a < b ? -1 : 1))[0];
+  // A name this shell cannot quote safely (Windows: " or %) gives no candidate.
+  const dotnetArg = dotnet ? shellQuote(dotnet, platform) : null;
+  if (dotnetArg !== null) {
+    const target = depth(dotnet) === 1 && /\.csproj$/i.test(dotnet) ? '' : ` ${dotnetArg}`;
+    add('test', `dotnet test${target}`, usual('.NET', dotnet));
+    add('build', `dotnet build${target}`, usual('.NET', dotnet));
+  }
+  const pyMarker = ['pyproject.toml', 'setup.py', 'setup.cfg', 'requirements.txt'].find(has);
+  if (pyMarker) add('test', `${py} -m pytest`, usual('Python', pyMarker));
+  if (has('Gemfile')) add('test', 'bundle exec rake test', usual('Ruby', 'Gemfile'));
+  return out;
+}
+
+/** A TOML file's tables: name → the text under it (enough to see a key; not a TOML reader). */
+function tomlSections(text) {
+  const out = new Map();
+  let name = '';
+  for (const line of String(text).split(/\r?\n/)) {
+    const m = /^\s*\[\[?\s*([^\]]+?)\s*\]\]?\s*(?:#.*)?$/.exec(line);
+    if (m) { name = m[1].replace(/["']/g, ''); if (!out.has(name)) out.set(name, ''); continue; }
+    if (name) out.set(name, out.get(name) + line + '\n');
+  }
+  return out;
+}
+
+const CI_FILE = /^(?:\.github\/workflows\/[^/]+\.ya?ml|\.gitlab-ci\.ya?ml|azure-pipelines\.ya?ml|\.circleci\/config\.ya?ml)$/;
+const CI_KEY = /^(\s*)(-\s+)?(run|script|command):[ \t]*(.*)$/;
+// A command line of a pipeline that runs tests or builds: never a set-up, install, cache, upload, deploy or print step,
+// a lint or format check, a line that needs the pipeline's own values (${{ … }}), or a file command (rm build/…).
+// A word after a dash is an option (`--no-restore`, `--no-cache`), not the step's job.
+const CI_SKIP = /(?<![-\w])(?:install|setup|cache|upload|download|deploy|publish|push|login|logout|echo|sudo|curl|wget|apt|apt-get|brew|choco|ssh|scp|kubectl|helm|terraform|checkout|restore|lint|eslint|prettier|fmt|format)(?!\w)|\$\{\{|^(?:rm|mkdir|cp|mv|ls|cat|export|set|cd)\s+[^&|;]*$|^(?:rm|mkdir|cp|mv)\s/i;
+const CI_TEST = /(?<![-.\w])(?:test|tests|check|pytest|vitest|jest|phpunit|rspec)(?![\w])/i;
+const CI_BUILD = /(?<![-.\w])(?:build|compile|package)(?![\w])/i;
+// Review (2026-12-11, N3): a CI line is run only when it starts with a known test or build tool. A cleanup step such as
+// `git branch -D test` names "test" too; it must never run. One `cd <folder> &&` may come first; nothing else may chain,
+// pipe or redirect (`|`, `;`, `&&`, `||`, `&`, `<`, `>`, backticks, `$(`).
+// The test runners CI_TEST names are runners too (re-check 2026-12-11, Codex: `run: vitest run` was dropped).
+const CI_RUNNER = /^(?:npm|pnpm|yarn|npx|bun|deno|make|just|task|go|cargo|dotnet|mvn|\.\/mvnw|mvnw|mvnw\.cmd|gradle|\.\/gradlew|gradlew|gradlew\.bat|python|python3|py|pytest|tox|nox|poetry|pdm|hatch|uv|bundle|rake|rspec|composer|php|phpunit|vendor\/bin\/phpunit|\.\/vendor\/bin\/phpunit|vitest|jest|mocha|swift|mix|ctest|cmake)$/;
+function ciRunnable(command) {
+  const cd = /^cd\s+("[^"]*"|'[^']*'|[^\s"'&|;<>`$]+)\s*&&\s*([\s\S]*)$/.exec(command);
+  const rest = cd ? cd[2] : command;
+  if (/[|;&<>`]|\$\(/.test(rest)) return false;
+  return CI_RUNNER.test(rest.trim().split(/\s+/)[0]);
+}
+
+/**
+ * A word for this machine's shell: as it is when it holds only plain characters; else POSIX single quotes (a ' inside
+ * written '\''), or Windows double quotes. null when cmd.exe cannot hold it safely (a " or a %): no candidate then.
+ */
+export function shellQuote(s, platform = process.platform) {
+  const t = String(s);
+  if (platform === 'win32') return /^[\w@+:./\\-]+$/.test(t) ? t : /["%\r\n]/.test(t) ? null : `"${t}"`;
+  return /^[\w@%+=:,./-]+$/.test(t) ? t : `'${t.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * The test and build command lines of the CI files: [{ kind, command, from }], in file and line order. A GitHub step's
+ * `working-directory` (or its job's or the file's `defaults.run.working-directory`) becomes `cd <folder> && <command>`,
+ * which cmd.exe and sh both run (review 2026-12-11, N4).
+ */
+export function ciCommands(files, read, platform = process.platform) {
+  const out = [];
+  for (const file of files.filter((f) => CI_FILE.test(f)).sort()) {
+    const lines = String(read(file) || '').split(/\r?\n/);
+    let inJobs = false, job = '', step = '', stepNo = 0, defaults = -1, fileDir = '';
+    const found = [], stepDir = new Map(), jobDir = new Map();
+    const from = () => `${file}${job ? ` job ${job}` : ''}${step ? ` step "${step}"` : ''}`;
+    const take = (raw) => {
+      const command = raw.trim().replace(/^(["'])(.*)\1$/, '$2').trim();
+      if (!command || command.startsWith('#') || CI_SKIP.test(command) || !ciRunnable(command)) return;
+      const kind = CI_TEST.test(command) ? 'test' : CI_BUILD.test(command) ? 'build' : '';
+      if (kind) found.push({ kind, command, from: from(), stepNo, job });
+    };
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      const indent = (/^\s*/.exec(line) || [''])[0].length;
+      if (defaults >= 0 && line.trim() && indent <= defaults) defaults = -1;
+      if (/^\s*defaults:\s*$/.test(line)) { defaults = indent; if (indent === 0) { inJobs = false; job = ''; step = ''; } continue; }
+      if (/^jobs:\s*$/.test(line)) { inJobs = true; continue; }
+      if (indent === 0 && /^[\w.-]+:/.test(line)) {
+        inJobs = /^jobs:/.test(line);
+        const top = /^([\w.-]+):/.exec(line)[1];
+        // A GitLab job is a top-level key that is not one of the file's own settings.
+        job = /^(?:stages|variables|default|include|workflow|image|services|before_script|after_script|cache|version|orbs|executors|commands|trigger|pr|pool|steps|parameters|resources|name|on|env|permissions|concurrency|defaults)$/.test(top) ? '' : top;
+        step = '';
+        continue;
+      }
+      if (inJobs && indent === 2 && /^\s{2}([\w.-]+):\s*$/.test(line)) { job = /^\s{2}([\w.-]+):/.exec(line)[1]; step = ''; continue; }
+      const item = /^\s*-\s+(?:(?:name|displayName):\s*(.+))?/.exec(line);
+      if (item) { stepNo++; step = item[1] ? item[1].trim().replace(/^(["'])(.*)\1$/, '$2') : ''; }
+      else { const named = /^\s*(?:name|displayName):\s*(.+)$/.exec(line); if (named) step = named[1].trim().replace(/^(["'])(.*)\1$/, '$2'); }
+      const wd = /^\s*(?:-\s+)?working-directory:\s*(.*?)\s*$/.exec(line);
+      if (wd) {
+        const dir = wd[1].replace(/\s+#.*$/, '').replace(/^(["'])(.*)\1$/, '$2');
+        if (defaults === 0) fileDir = dir; else if (defaults > 0) jobDir.set(job, dir); else stepDir.set(stepNo, dir);
+        continue;
+      }
+      // `defaults: run:` holds settings, never a command.
+      if (defaults >= 0) continue;
+      const m = CI_KEY.exec(line);
+      if (!m) continue;
+      const column = m[1].length + (m[2] || '').length;
+      const value = m[4].replace(/\s+#.*$/, '').trim();
+      if (/^[|>][-+]?\d*$/.test(value)) {
+        // A block: every line indented under the key, lines ending in \ joined to the next.
+        let joined = '';
+        for (; i + 1 < lines.length; i++) {
+          const next = lines[i + 1];
+          if (next.trim() && (/^\s*/.exec(next)[0].length <= column)) break;
+          const t = next.trim();
+          if (!t) continue;
+          if (t.endsWith('\\')) { joined += t.slice(0, -1).trim() + ' '; continue; }
+          take(joined + t); joined = '';
+        }
+        if (joined) take(joined);
+      } else if (value) take(value);
+      else {
+        // A list of command lines (GitLab `script:`).
+        for (; i + 1 < lines.length; i++) {
+          const next = lines[i + 1];
+          if (!next.trim() || /^\s*#/.test(next)) continue;
+          const li = /^(\s*)-\s+(.*)$/.exec(next);
+          if (!li || li[1].length < m[1].length) break;
+          take(li[2]);
+        }
+      }
+    }
+    for (const f of found) {
+      const dir = stepDir.get(f.stepNo) || jobDir.get(f.job) || fileDir;
+      if (!dir || dir === '.' || dir === './') { out.push({ kind: f.kind, command: f.command, from: f.from }); continue; }
+      // A folder named by the pipeline's own values (${{ … }}) or that this shell cannot quote: not a candidate.
+      const quoted = /\$\{\{/.test(dir) ? null : shellQuote(dir, platform);
+      if (quoted !== null) out.push({ kind: f.kind, command: `cd ${quoted} && ${f.command}`, from: `${f.from} (working-directory ${dir})` });
+    }
+  }
+  return out;
+}
+
+/**
+ * Stops a command: its process group (POSIX) or its process tree (Windows). A process that left the group (one that
+ * started its own session) is not reached; the log says only what was stopped (review 2026-12-11, N6).
+ */
+const STOPPED_WHAT = process.platform === 'win32' ? 'the command and its process tree were stopped' : 'the command and its process group were stopped';
+function stopTree(child) {
+  // By its full path: a bare name is looked up in the current folder first, and a project could hold its own taskkill.exe.
+  if (process.platform === 'win32') spawnSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'), ['/T', '/F', '/PID', String(child.pid)], { stdio: 'ignore', windowsHide: true });
+  else { try { process.kill(-child.pid, 'SIGKILL'); } catch { try { child.kill('SIGKILL'); } catch { /* gone */ } } }
+}
+
+/** Runs one command line through the system shell in `cwd`, its output into the open log `fd`: { code, timedOut, ms }. */
+function runOnce(command, cwd, timeoutMs, fd) {
+  return new Promise((resolve) => {
+    const started = Date.now();
+    let done = false, timedOut = false, child;
+    const finish = (code, error = '') => { if (done) return; done = true; clearTimeout(timer); resolve({ code, timedOut, error, ms: Date.now() - started }); };
+    // CI=true: a test runner that would watch for changes runs once.
+    try { child = spawn(command, { cwd, shell: true, stdio: ['ignore', fd, fd], windowsHide: true, detached: process.platform !== 'win32', env: { ...process.env, CI: 'true' } }); }
+    catch (e) { resolve({ code: null, timedOut, error: e.message, ms: 0 }); return; }
+    const timer = setTimeout(() => { timedOut = true; stopTree(child); }, timeoutMs);
+    child.on('error', (e) => finish(null, e.message));
+    child.on('exit', (code) => finish(code));
+  });
+}
+
+/**
+ * Finds the build and the test command, by trying the candidates in order, each once, until one exits 0. Saves them in
+ * the record (per machine) with where they came from; asks the owner only for a kind with no working command, and only
+ * once (`asked`). A kind the owner already answered (--set) is kept, not tried. Returns { lines, commands, log }.
+ */
+export async function detect({ repo, timeoutMin = 15, platform = process.platform }) {
+  const { top, key } = repoKey(repo);
+  const file = recordFile(key);
+  let record = readJson(file);
+  if (!record || record.version !== VERSION) record = learn({ repo }).record;
+  const old = mergeCommands(record.commands, {});
+  const files = tracked(top);
+  const cands = commandCandidates(files, (n) => { try { return fs.readFileSync(path.join(top, n), 'utf8'); } catch { return ''; } }, platform);
+  const log = path.join(path.dirname(file), `${key}-detect.log`);
+  fs.mkdirSync(path.dirname(log), { recursive: true });
+  const fd = fs.openSync(log, 'w');
+  const commands = { ...old, checkedAt: new Date().toISOString(), asked: Array.isArray(old.asked) ? [...old.asked] : [] };
+  const tried = { test: [], build: [] };
+  try {
+    for (const kind of ['build', 'test']) {
+      if (old[kind] && old[`${kind}From`] === 'the owner') continue;
+      commands[kind] = ''; commands[`${kind}From`] = '';
+      for (const c of cands[kind]) {
+        fs.writeSync(fd, `\n$ ${c.command}    (${kind}, from ${c.from})\n`);
+        const r = await runOnce(c.command, top, timeoutMin * 60000, fd);
+        fs.writeSync(fd, r.timedOut ? `STOPPED after ${timeoutMin} min (timeout): ${STOPPED_WHAT}\n` : `exit ${r.code}${r.error ? ` (${r.error})` : ''} in ${r.ms} ms\n`);
+        tried[kind].push(c);
+        if (r.code === 0 && !r.timedOut) { commands[kind] = c.command; commands[`${kind}From`] = c.from; break; }
+      }
+    }
+  } finally { fs.closeSync(fd); }
+  const missing = KINDS.filter((k) => !commands[k]);
+  const ask = missing.filter((k) => !commands.asked.includes(k));
+  commands.asked = [...new Set([...commands.asked, ...ask])].sort();
+  const latest = readJson(file) || record;
+  latest.commands = commands;
+  const temp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(temp, JSON.stringify(latest, null, 2));
+  fs.renameSync(temp, file);
+  const shown = fwd(log);
+  const lines = [`PROJECT commands: ${KINDS.map((k) => commandPart(commands, k, `none works (log: ${shown})`)).join(' · ')}`];
+  if (ask.length) {
+    const triedText = ask.flatMap((k) => tried[k]).map((c) => `${c.command} from ${c.from}`);
+    const learnCmd = `node ${q(fwd(path.join(path.dirname(fileURLToPath(import.meta.url)), 'project.mjs')))} learn --repo ${q(fwd(top))}`;
+    lines.push(`ASK the owner once: no working ${ask.join(' or ')} command was found (tried: ${triedText.length ? triedText.slice(0, 8).join('; ') + (triedText.length > 8 ? '; …' : '') : 'nothing found to try'}; log: ${shown}). Then: ${learnCmd}${ask.map((k) => ` --set ${k}="<${k} command>"`).join('')}`);
+  }
+  return { lines, commands, log };
+}
+
 function parse(argv) {
-  const o = { cmd: argv[0] || '', repo: '.', accounts: '', set: {} };
+  const o = { cmd: argv[0] || '', repo: '.', accounts: '', set: {}, timeoutMin: 15 };
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i], v = argv[i + 1];
-    if (v === undefined || !['--repo', '--accounts', '--set'].includes(a)) throw new Error('Unknown or empty option: ' + a);
-    if (a === '--set') {
-      const m = /^(base|node\.local)=(.+)$/.exec(v);
-      if (!m) throw new Error('--set takes base=<branch> or node.local=<path>');
-      o.set[m[1]] = m[2];
+    if (v === undefined || !['--repo', '--accounts', '--set', '--timeout-min'].includes(a)) throw new Error('Unknown or empty option: ' + a);
+    if (a === '--timeout-min') {
+      const n = Number(v);
+      if (!Number.isFinite(n) || n <= 0) throw new Error('--timeout-min takes a number of minutes above 0');
+      o.timeoutMin = n;
+    } else if (a === '--set') {
+      // test= and build= keep the owner's command as given (one line; an `=` inside it stays).
+      const m = /^(base|node\.local|test|build)=(.+)$/.exec(v);
+      if (!m || ((m[1] === 'test' || m[1] === 'build') && !m[2].trim())) throw new Error('--set takes base=<branch>, node.local=<path>, test=<command> or build=<command>');
+      o.set[m[1]] = m[1] === 'test' || m[1] === 'build' ? m[2].trim() : m[2];
     } else o[a.slice(2)] = v;
     i++;
   }
   return o;
 }
 
+/** Exit 0 or 2; `detect` runs commands, so it answers with a promise of the same. */
 export function main(argv, print = (l) => process.stdout.write(l + '\n')) {
   let o;
-  try { o = parse(argv); } catch (e) { process.stderr.write(`PROJECT: ${e.message}\nUsage: project.mjs learn|show --repo <repo> [--accounts "<words>"] [--set base=<branch>|node.local=<path>]\n`); return 2; }
-  if (!['learn', 'show'].includes(o.cmd)) { process.stderr.write('Usage: project.mjs learn|show --repo <repo>\n'); return 2; }
+  try { o = parse(argv); } catch (e) { process.stderr.write(`PROJECT: ${e.message}\nUsage: project.mjs learn|show|detect --repo <repo> [--accounts "<words>"] [--set base=<branch>|node.local=<path>|test=<command>|build=<command>] [--timeout-min <n>]\n`); return 2; }
+  if (!['learn', 'show', 'detect'].includes(o.cmd)) { process.stderr.write('Usage: project.mjs learn|show|detect --repo <repo>\n'); return 2; }
+  if (o.cmd === 'detect') {
+    return detect({ repo: o.repo, timeoutMin: o.timeoutMin })
+      .then((r) => { for (const l of r.lines) print(l); return 0; }, (e) => { process.stderr.write(`PROJECT: ${e.message}\n`); return 2; });
+  }
   try {
     if (o.cmd === 'learn') learn({ repo: o.repo, accounts: o.accounts, set: o.set });
     for (const l of projectLines(readProject(o.repo))) print(l);
@@ -320,4 +669,4 @@ export function main(argv, print = (l) => process.stdout.write(l + '\n')) {
   } catch (e) { process.stderr.write(`PROJECT: ${e.message}\n`); return 2; }
 }
 
-if (isMain(import.meta.url)) process.exitCode = main(process.argv.slice(2));
+if (isMain(import.meta.url)) Promise.resolve(main(process.argv.slice(2))).then((code) => { process.exitCode = code; });

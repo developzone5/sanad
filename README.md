@@ -9,11 +9,12 @@
 </p>
 
 <p align="center">
-  <a href="https://developzone.net/Sanad/index.html">Website</a> ·
-  <a href="#quick-install">Install</a> ·
-  <a href="#the-loop">The loop</a> ·
-  <a href="#whats-inside">What's inside</a> ·
-  <a href="#faq">FAQ</a>
+  <a href="#install">Install</a> ·
+  <a href="#what-the-machine-needs">What the machine needs</a> ·
+  <a href="#your-first-session">First session</a> ·
+  <a href="#update">Update</a> ·
+  <a href="#change-sanad-itself">Change Sanad</a> ·
+  <a href="#arabic">العربية</a>
 </p>
 
 <p align="center">
@@ -25,241 +26,590 @@
 
 ---
 
-> *Sanad* (سند) is the verified chain that authenticates a narration. Nothing is accepted until every link is checked. Sanad applies the same idea to code: every change walks one gated loop, and every claim is backed by real command output.
+## What Sanad is
 
-Sanad provides a shared workflow for Claude Code and Codex: an always-on rulebook, one task loop (`/sanad`), and specialist agents. Six deterministic guards enforce parts of the workflow in Claude Code. Codex uses the same canonical instructions and applies review, evidence and approval requirements explicitly; Claude hooks do not run automatically in Codex. The workflow is opinionated and backend-first.
+Sanad is a gated engineering loop for Claude Code (and Codex). Every task walks the same steps, and each step has a check that must pass. Nothing ships without proof: each "it builds" or "it passes" comes with the real command and its real output.
 
-## Table of contents
+The name is Arabic. A *sanad* is the chain of people who passed on a report. The report is trusted only when every link in the chain is checked.
 
-- [How it works](#how-it-works)
-- [Quick install](#quick-install)
-- [The loop](#the-loop)
-- [What's inside](#whats-inside)
-  - [Skills](#skills)
-  - [Agents](#agents)
-  - [Hooks](#hooks)
-  - [The rulebook](#the-rulebook)
-- [Try the demo](#try-the-demo)
-- [Philosophy](#philosophy)
-- [Updating](#updating)
-- [Changing the workflow itself](#changing-the-workflow-itself)
-- [FAQ](#faq)
-- [Contributing](#contributing)
-- [License](#license)
+## What it does
 
-## How it works
+- Finds every place your request touches, by a search, before any code.
+- Shows you a short plan before it writes code.
+- Proves a fix with a test that fails before the fix and passes after it.
+- Sends the change to independent reviewers: AI agents that did not write it.
+- Tries the changed page in a real browser.
+- Never pushes without your yes, and never merges.
 
-Every request enters `/sanad`. It decides what kind of request it is, then does only what that kind needs:
+## Install
 
-Choose Claude or Codex once per new task; an explicit choice or continuation reuses that selection. Every Codex role runs at **xhigh**.
-
-| Request | What happens |
-|---|---|
-| A question or explanation | Direct answer. No build, no panel. |
-| "Check my work" | The smallest relevant check, plus an honest list of what is still unverified. |
-| A feature, fix or change | Routed **before any edit**. Bounded work is self-routed. Uncertain or sensitive work goes to a routing boss that picks a review or a braintrust panel. Then the six-step loop runs. |
-
-The chat stays short and plain. Every reply, explanations included, is a one-sentence answer plus at most three short points in simple English (the `Plain and short` output style). Each stage gets one self-explaining line, such as `▸ size: small fix — <reason>` or `▸ checked: 3 facts confirmed, 0 not sure yet`. A braintrust result is at most six lines, and the final ship brief is under twelve lines. Full evidence is kept and shown only when you ask.
-
-## Quick install
-
-Sanad is a Claude Code plugin. It runs from its own folder; nothing is copied into `~/.claude`. The repository is private, so Git must be signed in to GitHub first (for example `gh auth login`).
+Run one command:
 
 ```shell
-claude plugin marketplace add developzone5/sanad
-claude plugin install sanad@sanad
+claude plugin install sanad --marketplace developzone5/sanad
 ```
 
-Then start a new Claude Code session. Update to a new version with one command:
+Then start a new Claude Code session. Nothing is added to your project repositories.
+
+## What the machine needs
+
+**Claude Code.** The native installer needs no Node.js.
+
+macOS and Linux:
 
 ```shell
+curl -fsSL https://claude.ai/install.sh | bash
+```
+
+Windows (PowerShell):
+
+```powershell
+irm https://claude.ai/install.ps1 | iex
+```
+
+**Node.js 20 or newer.** Sanad's guards and tools are Node.js scripts.
+
+**Git.**
+
+**Codex CLI.** Every task's review includes a second AI from the other engine; on a Claude task that is Codex. Without it, the review step cannot finish. Using Codex as the main engine is an option: see [Options](#options).
+
+Optional:
+
+- **GitHub CLI (`gh`).** Without it, at the PR step Sanad gives you a link to open the pull request in the browser.
+- **Docker.** Only if your project runs in containers.
+- **CSharpier.** Only if you commit C# (`.cs`) files.
+
+**Sanad checks the machine itself.** When a session starts, it checks Git and Node.js. This check works even when Node.js is missing. If one is missing, Sanad tells you and offers the official install command. It runs the command only after your yes.
+
+Windows:
+
+```powershell
+winget install OpenJS.NodeJS.LTS
+winget install Git.Git
+```
+
+macOS:
+
+```shell
+brew install node
+xcode-select --install
+```
+
+Linux: use your system's package manager (for example `sudo apt install git`).
+
+## Windows, macOS and Linux
+
+Sanad works on all three. GitHub tests all three on every pull request. It installs Sanad the way a developer does, runs the setup step, then runs every test part and the walk tests ([tests.yml](.github/workflows/tests.yml)).
+
+## Your first session
+
+**A welcome, once per machine.** It comes with your first message, in the language of that message. It tells you what Sanad does, how to start, who reviews on this machine, and how to run a second task at the same time (`claude -w <name>`).
+
+**What the setup step adds to your Claude settings.** The setup step runs at session start. It adds these keys to `~/.claude/settings.json`, and tells you once what it added:
+
+- `permissions`: `allow` for common git commands (status, log, diff, add, commit, fetch and more), build and test commands, and read-only `gh` commands; `deny` for `gh pr merge`, `gh release create`, `git add .` and `git add -A`; `ask` for `git push`.
+- `attribution`: no AI attribution in commits and PRs, and no session link.
+- `skipWorkflowUsageWarning`: `true`.
+
+The full list is in [settings.json](settings.json). A list gets only the items it is missing; nothing is removed. Every other key stays as it is. Before the file changes, the old file is copied to `~/.claude/backups/sanad-setup-<time>/`. The new settings apply from the next session.
+
+**No general effort settings.** The setup step does not write `effortLevel` or `modelSettings`. Each role keeps its model and effort in its own file (`agents/*.md`). The implementation stage (`skills/sanad-implementation/SKILL.md`) runs at xhigh. A machine that already has those settings keeps them.
+
+**Windows only.** The Docker idle task is registered only when `~/.claude/docker-idle.json` exists. The task that opens Docker Desktop is registered only when Docker Desktop is installed.
+
+## How to start
+
+Write the task in plain words, or give a Jira ticket. You do not need to type a command: every request goes through Sanad.
+
+For a second task at the same time, start another session in its own work folder (a git worktree):
+
+```shell
+claude -w <name>
+```
+
+## Jira
+
+- **With the Atlassian connector:** give the ticket key, for example `ABC-123`.
+- **Without it:** paste the ticket text. Or connect Jira in two steps.
+
+Step 1, in a terminal:
+
+```shell
+claude mcp add --transport http atlassian https://mcp.atlassian.com/v2/mcp
+```
+
+Step 2: restart Claude Code, type `/mcp`, choose `atlassian`, choose **Authenticate**, and sign in in the browser.
+
+## Stacks
+
+A stack is "proven" when Sanad has playbooks for it ([skills/braintrust/playbooks](skills/braintrust/playbooks)): .NET, React and Next.js; MySQL, SQL Server and PostgreSQL.
+
+On the first task in a repository, Sanad says whether its stack is proven. If it is not, Sanad finds the test command and the build command by itself, in this order: the project's own files (package.json scripts, Makefile, pyproject.toml, composer.json and the like), then the project's CI file (for example a GitHub workflow), then the usual commands of the language (Maven, Gradle, Cargo, Go, .NET, pytest). It runs what it found once to see that it works, saves it for this machine, and says in one line which commands it uses and where it found them. It asks you only when nothing works, and then once.
+
+## Who reviews
+
+- **Claude reviewers.** Opus reviewers check the risky files: access, data, money and files. Sonnet reviewers re-check each fix. A Fable "boss" routes unclear or sensitive work and makes the final design call; it never writes code. Every role is in [engines.md](skills/sanad/reference/engines.md).
+- **Codex**, as the second engine on every task (the `codex` command and the `~/.codex` folder).
+- **A second PC**, as an option. See [Options](#options).
+
+The welcome tells you which of these this machine has.
+
+## Update
+
+When a newer version is out, Sanad shows one line at session start, once per version. To update:
+
+```shell
+claude plugin marketplace update sanad
 claude plugin update sanad@sanad
 ```
 
-A plugin does not load a `CLAUDE.md` and does not carry the model effort or permission settings. Sanad covers both:
+Then restart Claude Code.
 
-1. **The rulebook.** A start hook gives `CLAUDE.md`, word for word, to every session and every helper agent (`hooks/sanad-context.js`). Every request still enters `/sanad` without typing it.
-2. **Settings and Codex files.** The setup step (`scripts/setup.mjs`) merges Sanad's effort, model and permission keys into `~/.claude/settings.json`, key by key, after a backup in `~/.claude/backups/`. It touches no other key. It also places the Codex roles (`~/.codex/agents/`), the Codex skills (`~/.agents/skills/`) and the Codex config keys, when `~/.codex` exists. It runs by itself at each session start and writes only what is missing or changed; settings apply from the next session. Run it by hand with `node <plugin folder>/scripts/setup.mjs` (`--check` only lists what is due).
+## Go back one version
 
-The agents keep their model and effort in their own files, inside the plugin. Nothing is added to your project repositories.
+These steps were tested on a test install, from 1.0.3 back to 1.0.2. `--keep-data` keeps Sanad's data folder, with the learned expert lessons.
 
-**Try a branch of Sanad** without installing it: `claude --plugin-dir <the branch folder>` loads that folder for one session, over the installed copy. Its session start changes nothing on your machine; it only names the setup changes that branch would make.
+```shell
+claude plugin uninstall sanad@sanad --keep-data
+claude plugin marketplace remove sanad
+git clone https://github.com/developzone5/sanad sanad-previous
+cd sanad-previous
+git log --format="%h %s" -n 2 -- .claude-plugin/plugin.json
+```
 
-**Requirements:** the selected Claude Code or Codex host, Node.js 20 or newer (tested locally on 25), Git. The C# formatting guard needs [CSharpier](https://csharpier.com) only if you commit `.cs` files.
+The second line of the log is the commit of the version before. Check it out, then install from that folder:
 
-**Not included on purpose:** credentials, machine-local `settings.local.json`, caches, sessions, per-project `memory/`, and the private `autoMode.environment` block.
+```shell
+git checkout <that commit>
+cd ..
+claude plugin install sanad --marketplace ./sanad-previous
+```
 
-## The loop
+Then start a new Claude Code session.
 
-Six rules hold on every task, whatever its size:
+Back to the newest version:
 
-1. Before code, list every place that uses the rule or data the change touches. The list comes from a search.
-2. A test for every ticket line and every place.
-3. Every new test fails on the old code.
-4. Tests, lint, types and the suite pass on the final code.
-5. A second AI reviews. Every note it writes is fixed, or the user decides it. The author never closes a note alone.
-6. The user checks in the browser and pushes.
+```shell
+claude plugin uninstall sanad@sanad --keep-data
+claude plugin marketplace remove sanad
+claude plugin install sanad --marketplace developzone5/sanad
+```
 
-Rules 1, 2, 4 and 5 are locks: a program refuses the next step until the rule holds. A size check picks the depth, not the author: **Small** (one side, no risk signal: no experts, one quick review), **Medium** (both sides, a query or the shared API: one full review and the full suite), **Big** (access, money, migrations, concurrency: experts plan first, then the full review round). One job per PR: over about 400 logic lines or 30 code files, pre-review asks you "split it, or keep it as one job?" (`one-job.mjs`); the size does not change. A branch behind the integration branch is merged only on a conflict: the PR's own checks test the combined code. The final suite starts together with the last re-check, not after it.
+## Options
 
-Best design first, on every size: before code, a second AI also names how the repo already does the same kind of job (`SAME JOB:` lines, e.g. an outbox table and its worker); each one is reused or gets a reason, and pre-review refuses a list without that search. Big tasks always seat an Architect who proposes the best design. Check lines that hold the author's own choices are tagged `[design]`, and reviewers must attack them. "The old code does it too" is never a pass. Any reviewer or expert line that leaves a choice to you ("you decide") becomes a note, and your answers in the question dialog count as your words. In fix rounds the proof reruns only the changed parts (`red-proof.mjs --changed-since`), with the full proof once at the end; from the third round, new rare cases come to you in one list: fix now, or a known limit.
+### Codex
 
-A pass must be a real pass (2026-11-17, after an independent audit reproduced six false passes). A note counts as fixed only after a code change and a passing test that follow it; a wrong note is closed only by an independent note check with file:line evidence (`note-check.mjs`), never a Blocker and never by the author alone; a reviewer report that says FAIL always blocks, whatever its format; a reused review needs a `git range-diff` that shows every commit equal; a proof covers only the tests a break really made fail, and dies when other code changes; a check on the test machine fails when the code there changed during the run; the installers roll themselves back when their tests fail. Counts are honest: one place per method, renamed imports followed, every changed function analysed, an unknown caller count sizes up. On big tasks two architects propose competing designs and a judge picks. After the user publishes the branch, `pr-watch.mjs` watches the pull request checks and shows the failing lines; `review-score.mjs` shows which reviewer seats earn their time and which kinds of finding repeat.
+Install the Codex CLI. When `~/.codex` exists, the setup step places Sanad's Codex roles (`~/.codex/agents/`) and skills (`~/.agents/skills/`), and adds its keys to `~/.codex/config.toml`.
 
-Each guard is held to its promise (2026-11-18, after a third audit): what pass, proved and allowed must mean, not the case that was reported. The watcher passes only when the required checks (`--require`, or `git config sanad.requiredChecks`) ran and passed on the final commit. A reused review needs a recorded review of the original commits. A note the checker refuted is bound to the files it cites, and a reviewer question is closed only by you. One rule says what a code file is, for the stop gate and the push guard alike. Before install, the other engine reviews the release, and the old and new session readers are replayed over real past sessions and commands. The size and the engine chosen for a task are saved in its notes folder, so every later step uses them. The review store is changed under a lock, so parallel sessions keep every record. Codex model names live only in the role settings (`codex/agents/*.toml`): every review launch reads its role there, and no rule file, script or test names a version. A change to the workflow itself has a size too: settings and text are edited and tested directly, one tool gets one builder and one checker, and only a guard gets the full round.
+Without an engine setting, Sanad asks for each new task: Claude or Codex. To set it once:
 
-A substantive change runs six steps. Each step has exactly one exit rule, and there is no next step without it.
+```shell
+git config --global sanad.engine codex
+```
 
-| # | Step | Exit rule |
-|---|---|---|
-| 1 | **Understand** | The ticket's lines, the list of places with every place closed, and the check lines (`Done means`), including what must NOT change. |
-| 2 | **Check the facts** | Every outside fact the design depends on is proven with a real sample, or listed as an open assumption you accept. |
-| 3 | **Design** | The smallest change that covers every place on the list. Small work has no design step; a changed query gets a database seat; big work gets a braintrust. |
-| 4 | **Build and prove** | Red before green for a bug. Tests through the public entry point. The real provider when data writes change. Real output for every claim. |
-| 5 | **Independent review** | Small and Medium: one fresh-eyes review. Big: the risk files, the whole diff, fresh eyes and the other engine, at once. Every note is answered `NOTE n: fixed — …` or `NOTE n: user — "…"`. Fixes receive a fresh scoped re-check. Exit: `REVIEW: PASS`. |
-| 6 | **Gate and ship** | `/gate` verifies the final source with real quoted output. Then a short ship brief and your explicit yes, before any push or **draft PR to the integration branch**. Exit: `GATE: PASS`. |
+Use `claude` instead of `codex` to always use Claude. Claude Code's hooks do not run in Codex. There, a task follows the same steps, and a Sanad script checks that each step is done.
 
-The ship ask is the hard stop. No stage, effort level or mode removes it. Production branches are blocked by default; the human may explicitly designate an integration branch as described below. Sanad never merges or deploys.
+### A second PC
+
+One PC is enough. A second PC is an option: a Windows PC you reach over SSH can run the builds and tests, so your own PC stays free.
+
+```shell
+git config --global sanad.remoteHost <ssh-name>
+```
+
+Then, in each repository, the path of its clone on that PC:
+
+```shell
+git config sanad.remoteRepo <path-on-that-pc>
+```
+
+Sanad sends your exact working tree there, uncommitted work included, with no push. If that PC does not answer, the work runs on this PC, and one line says so. Without a second PC, heavy runs use at most half of this PC's cores.
+
+## Change Sanad itself
+
+1. Make a branch of this repository.
+2. Try it in a session of its own. In that session the setup step changes nothing on your machine; it only lists what it would change.
+
+   ```shell
+   claude --plugin-dir <folder>
+   ```
+
+3. Run only the tests of your change:
+
+   ```shell
+   node --test <test files>
+   ```
+
+4. Raise `version` in `.claude-plugin/plugin.json`. Without it, `claude plugin update` delivers nothing, and the PR check fails.
+5. Open a pull request. GitHub runs every test part on Windows, macOS and Linux.
+
+The full rules: [workflow-changes.md](skills/sanad/reference/workflow-changes.md).
 
 ## What's inside
 
 ```
 sanad/
-├── CLAUDE.md                 the always-on rulebook
-├── settings.json             models, effort per model, permissions, hooks
-├── skills/                   /sanad and the steps it reaches for
-├── agents/                   pinned Claude roles (model + effort + permissions)
-├── codex/                    Codex roles, shared entrypoints, config example
-├── hooks/                    five deterministic guards, shared lib, tests
-├── scripts/workflow-install.sh   versioned releases of the workflow itself
-└── install.ps1               one-command installer (Windows)
+├── .claude-plugin/   the plugin and marketplace files
+├── CLAUDE.md         the rulebook, given to every session and helper agent
+├── settings.json     the settings the setup step adds
+├── hooks/            the guards and session hooks (registered in hooks/hooks.json)
+├── skills/           sanad, sanad-implementation, braintrust, gate, ship, demo
+├── agents/           the Claude roles, each with its own model and effort
+├── codex/            the Codex roles and skills
+├── output-styles/    "Plain and short": short, plain replies
+└── scripts/          the setup step, the second-PC scripts, the Windows Docker tasks
 ```
 
-### Skills
+**Skills.** `sanad` is the entry point for every request and runs the loop. `sanad-implementation` is its build stage (internal). `braintrust` seats experts and a separate boss for a hard design question. `gate` checks the Definition of Done and the security list, with real output. `ship` writes a short brief, then a draft PR after your yes. `demo` is a short tour for a screen share (`/sanad:demo`).
 
-| Skill | Invoke | What it does |
-|---|---|---|
-| **sanad** | automatic / `/sanad` | The entry point for every request. Classifies it, routes implementation before any edit, then runs the loop and reports one line per stage. |
-| **sanad-implementation** | internal | The xhigh-effort implementation stage Sanad switches into after routing. Not user-invocable. |
-| **braintrust** | `/braintrust <question>` | Uses the selected engine's specialists for open questions and a separate boss to judge their reports. A single non-sensitive question can use the boss alone. DB/auth changes always include Database and Security. The `low → max` dial sizes the panel; it does not lower runtime effort. |
-| **gate** | `/gate` | Runs the Definition of Done and the security checklist against the current change: build, tests, red-team, negative tests, with real quoted output. Ends in `GATE: PASS` or `GATE: FAIL`. |
-| **ship** | `/ship` | Teach-back brief (what & why / proof / risk / left / target), then a **draft PR to the integration branch**. Never main, master or prod. Stops for the explicit yes. Also owns PR review and cherry-pick promotion rules. |
-| **demo** | `/demo` | A paced, screen-share walkthrough of the loop. Presentation only: it never builds, tests, commits or opens PRs. |
+**Hooks.** All are registered in [hooks/hooks.json](hooks/hooks.json). They make no model calls.
 
-### Agents
+- `policy-guard.js`: before a shell command. Branch, destructive and publishing rules; a push needs passing proof and a finished review.
+- `precommit-guard.js`: before a commit or push. No secrets, credential files or AI attribution.
+- `csharpier-guard.js`: before a git command. No unformatted C# files.
+- `check-lock-guard.js`: no edit in a repository while a check runs there.
+- `stop-gate.js`: at the end of a turn. A code change needs a real test run.
+- `sanad-context.js`: at session start and for each helper agent. Gives the rulebook (`CLAUDE.md`).
+- `session-start.js`: at session start. Runs the setup step, then shows the branch, ahead/behind, uncommitted files and the PR.
+- The machine check: at session start. Shows the Node.js and Git versions, with a plain shell command.
+- `welcome.js`: with your first message on a new machine. The welcome.
 
-Roles have explicit model and effort assignments. The table below describes Claude; [the engine map](skills/sanad/reference/engines.md) lists both engines. [Codex role definitions](codex/agents/) all pin xhigh. Confirm the actual runtime assignment rather than treating a prompt label as a model switch.
-
-| Agent | Model / effort | Role |
-|---|---|---|
-| `routing-boss` | Fable (newest) / xhigh | Routes uncertain or sensitive work. Reviews braintrust reports and makes the final design call. Read-only, never writes code. |
-| `braintrust-expert` | Opus (newest) / xhigh | Deep-risk seats: Architect, Skeptic, Database optimizer, Security auditor, Authenticity, Client state. Read-only; read-only probes such as `EXPLAIN` are expected. |
-| `braintrust-expert-sonnet` | Sonnet (newest) / xhigh | Practical seats: Pragmatist, Performance, Product advocate, Test designer. Read-only. |
-
-Every seat also loads the lines tagged for it in the stack's playbooks (`skills/braintrust/playbooks/`: .NET, React, Next.js, MySQL, SQL Server, PostgreSQL). The stack comes from `stack.mjs`, and no playbook line names a version without marking it.
-| `independent-reviewer` | Opus (newest) / xhigh | Pass A: sensitive files and callers (auth, tenant, DB, money, files). Read-only. |
-| `routine-reviewer` | Sonnet (newest) / xhigh | Pass B: whole-diff coverage and scoped re-checks. Reports `ESCALATE` for an uncovered sensitive boundary. Read-only. |
-| `sonnet-worker` | Sonnet (newest) / medium | Mechanical edits (typo, rename, one obvious line) and evidence chores (run the named tests, read logs). |
-
-The main session writes all behavior code. Agents advise or do chores; they never own a change. Haiku is not used.
-
-### Hooks
-
-Six plain Node scripts, wired into Claude Code through `settings.json`. They make no model calls. When a guard fires, fix the cause. Codex follows the same requirements explicitly; these hooks are not automatic Codex enforcement.
-
-| Hook | Event | What it enforces |
-|---|---|---|
-| `policy-guard.js` | PreToolUse (Bash, PowerShell) | Branch, destructive-action and publishing controls. A push or PR needs a completed evidence receipt, a finished reviewer run after the last change, then `REVIEW: PASS` and `GATE: PASS`. Refuses `git add .`, pushes to `main`/`prod`, merges and releases. Prose-only pushes need no code proof. A git switch/pull/merge that leaves HEAD identical to the verified tree needs no rerun (same-tree memo). |
-| `precommit-guard.js` | PreToolUse | Denies a commit or push that carries a hardcoded secret (new files included), a credential file or AI attribution. |
-| `csharpier-guard.js` | PreToolUse | Denies a commit with unformatted or partly staged `.cs` files. |
-| `stop-gate.js` | Stop | After a code change, missing, failed or pending verification blocks the turn once, then warns honestly. A dev server is not verification; a real test run is, also one run on another machine over `ssh`. Only a background command can still be "running"; a git change that lands on any tree a passing check verified, in any folder, needs no rerun. |
-| `check-lock-guard.js` | PreToolUse (Edit, Write, Bash, PowerShell) | While a source-bound check runs (`evidence.mjs` holds a lock file), refuses an edit, a git switch or generated files inside that repository: such a change voids the whole run. Ignored paths and other folders stay open; a lock whose process is gone is removed. |
-| `session-start.js` | SessionStart | Prints branch, ahead/behind, uncommitted count, PR state and the repo's stack line before any code is touched. |
-
-Supporting pieces: `hooks/lib/` (shell parsing, transcript scan, verification target), `hooks/tests/` (`node --test`), and `skills/gate/scripts/evidence.mjs`, which runs one real check and saves the receipt the publishing guard reads. `skills/gate/scripts/check-ticket-lines.mjs` checks that every verbatim ticket line has a test that quotes it. `skills/gate/scripts/stack.mjs` reads the stack from the repo's own project files (.NET, React, Next.js; MySQL, SQL Server, PostgreSQL; versions from the files, saved until one changes). `skills/gate/scripts/size-check.mjs` sizes a task from facts (tiny, small, medium, big), names the roles each size needs, lists the callers of every changed function, and fails when the real change grew past its routed size. `skills/gate/scripts/pre-review.mjs` runs every check before review in parallel on the current repo (lint and incremental types of the changed packages, ticket lines, size, one job per PR, new test lines through `check-test-asserts.mjs`, the project's own check from `git config sanad.mechanical`); a repeat run takes seconds: a check that passed on the exact same code, base and notes files is read, not run again (`pre-review-cache.mjs`; `--no-cache` runs every check). `skills/gate/scripts/review-brief.mjs` writes each task's briefs from one template: the framed brief (ticket, numbered Check lines, callers, known and decided items, the proof result), the unframed fresh-eyes brief (ticket, missed-bug classes from `git config sanad.missedBugs`) and `launch.md` with every launch line. `skills/gate/scripts/red-proof.mjs` is one proof run: the tests fail on the old code, each break of the rule under test makes its named tests fail, and the tests pass on the fix; every run gets its own copy, half the cores at a time, on the remote test machine by itself when one is set (`git config sanad.remoteNode` names its node). It names why each failing test failed, and a setup failure (element not found, type error, timeout) is not proof. A server proof on the test machine checks its database first (`git config sanad.remoteDbContainer`), and a red run still going at twice the slowest finished one is stopped as stuck. `skills/gate/scripts/check-test-asserts.mjs` refuses new test lines that assert a range where the exact value is known, a "nothing happens" check no break run proved, a Check line with no `[Cn]` test, and a value read with `!` inside an assertion. `skills/gate/scripts/check-commits.mjs` (in pre-review, and again before the push) wants one task in one commit, with a Conventional subject of at most 72 characters that ends with exactly one ticket ID, e.g. `fix(homework): clear filter on second click (LRK-825)` (`git config sanad.ticketRequired false` for a repository without tickets). `scripts/remote/remote-sync.sh` puts the exact working tree on an optional remote test machine (`git config --global sanad.remoteHost`, `git config sanad.remoteRepo`) without a push, so builds and tests run there. It tries the machine's name first, then each `git config --global --add sanad.remoteAddress <ip>`, and prints the address it used (`VIA`).
-
-### The rulebook
-
-`CLAUDE.md` keeps the always-on requirements: correctness, security, proof, scope and publishing approval. Detailed backend guidance, verification steps and review checks live in [engineering-bar.md](skills/sanad/reference/engineering-bar.md), loaded when needed. The reference stack is ASP.NET Core + EF Core + MySQL, but the rules are written to be adapted. Codex entrypoints link the canonical procedures instead of maintaining duplicate instructions.
-
-## Try the demo
-
-```
-/demo
-```
-
-A screen-share friendly tour: a menu, then one card per step with a realistic example of what running it looks like. `/demo all` prints the whole deck. It makes no tool calls and opens no PRs.
-
-## Philosophy
-
-- **Proof, not claims.** "Builds clean" means the real command and its real output. A pass that was not run is a lie.
-- **The gate is mechanical.** Rules that matter are enforced by scripts, not by asking nicely.
-- **One editor.** The main session owns every behavior change. Experts and reviewers advise.
-- **Short on the outside, rigorous on the inside.** One line per stage in chat; full evidence on request.
-- **The human decides the one-way doors.** Pushing, merging, deleting, anything against a shared database.
-
-## Updating
-
-Use `workflow-install.sh` for an existing installation. First take an untouched base snapshot, prepare a separate candidate, inspect the full diff and run the checks. Obtain approval before installation. The initial `install.ps1` setup is not the update procedure.
-
-The release layout mirrors the installed paths: `claude/` for `~/.claude/`, `agents/skills/` for `~/.agents/skills/`, and `codex/` for approved config/role changes in `~/.codex/`. Keep personal configuration out of the public bundle; merge intended settings into the candidate without replacing unrelated keys.
-
-## Changing the workflow itself
-
-Edits to the workflow (skills, hooks, `CLAUDE.md`, settings, agents) ship as a release, not an in-place edit:
-
-```bash
-bash ~/.claude/scripts/workflow-install.sh <candidate> <base> <release-name>
-```
-
-It checks for drift, runs the tests of the changed files on a copy, backs up every replaced file, installs and returns. Both whole test suites then run in the background by themselves; `bash ~/.claude/scripts/workflow-install.sh wait <release-name>` brings their answer. A pass appends one line to `backups/RELEASES.md`. A failing test puts the old files back by itself and says why in one line. A new install waits for the background check of the last one.
-
-A release that holds a pass-or-stop file (anything under `hooks/` or `scripts/`, and every gate script that decides something) is refused until another engine has read it: run the same command with `SANAD_REVIEW=<its report file>`. Any other release is read right after the install, and `bash ~/.claude/scripts/workflow-install.sh review <release-name> keep|undo <report file> ["why"]` records the answer; `undo` puts the old files back. `SANAD_INSTALL=whole` asks for the install of before, where every suite runs before the install counts.
-
-A second PC is an option, never a need. With one set (`git config --global sanad.remoteHost <ssh name>`, a Windows PC with Git for Windows and the same Node version), the background check runs the gate suite on the other PC and the hook suite here with few test slots, on a copy of the installed files, so this PC stays usable; then only the test files that need this PC run here. With no other PC, or no answer from it, one line says so and both suites run here, one after the other, on about half the cores; `SANAD_SUITES=here` asks for that. Two more settings are optional: `sanad.suitesNode <path of node.exe there>` when the other PC's own Node is another version (the node.exe of a whole Node install, with npm beside it), and `sanad.suitesDir <folder there>` for the copy (for example a folder the virus scanner leaves out).
-
-## FAQ
-
-**Does it call other models or need API keys?**
-Each task runs on the selected Claude or Codex host, using that host's native agents and existing sign-in. Sanad needs no additional API key. Switching providers requires a real handoff; a prompt cannot switch engines. The hooks are plain Node.
-
-**Will it push or merge for me?**
-It may push and open a draft PR to the designated integration branch only after your explicit approval. It never merges. Production branch names are refused by default; the integration override below is a human decision.
-
-**My repo only has `main`.**
-Name it as the integration branch in that clone, yourself, once:
-
-```bash
-git config sanad.integration main
-```
-
-The guard then treats `main` like `staging`: pushes ask, PRs are allowed, and the evidence rules still apply. Claude is not allowed to set `sanad.*` keys; the guard asks first.
-
-**I am editing Sanad's own hooks and skills.**
-Set `git config sanad.lane workflow` in that clone. The independent reviewer is skipped for that lane; the evidence receipt and `GATE: PASS` are still required.
-
-**I only want the hooks.**
-Copy `hooks/` and the `hooks` section of `settings.json`. Run `node --test` in `hooks/tests` to confirm.
-
-**My stack is not .NET.**
-The loop, agents and guards are stack-neutral. Only the backend bar in `CLAUDE.md` and the CSharpier guard are .NET-flavoured; edit or drop those.
-
-**Why not a Claude Code plugin?**
-A plugin does not load `CLAUDE.md` as context or apply model effort settings, and both are core to Sanad. The installer gives the same one-command experience without losing them.
-
-## Contributing
-
-Issues and pull requests are welcome. CI checks the bundled Codex roles and entrypoints, then installs the Claude resources on a clean Windows runner and runs both suites on every PR. Locally:
-
-```bash
-cd hooks/tests && node --test
-cd skills/gate/tests && node --test
-```
-
-One test needs a real TypeScript install and skips otherwise; point `WORKFLOW_TYPESCRIPT_RUNNER` at any `node_modules/typescript/bin/tsc` to run it.
-
-Keep the skills stack-neutral; project-specific lessons belong in that project's memory, not here.
+**Agents** (`agents/`). `routing-boss` runs on Fable. `independent-reviewer`, `second-look`, `note-checker` and `braintrust-expert` run on Opus. `recheck-reviewer`, `routine-reviewer`, `braintrust-expert-sonnet` and `sonnet-worker` run on Sonnet. The main session writes all behavior code; the agents advise or do chores.
 
 ## License
 
 [MIT](LICENSE) © 2026 Mohammed Almutairi · [Developzone.net](https://developzone.net)
+
+---
+
+<a name="arabic"></a>
+
+<div dir="rtl">
+
+# سند — بالعربية
+
+## ما هو سند
+
+سند حلقة عمل هندسية لـ Claude Code (ولـ Codex)، ولكل خطوة فيها بوابة. تمرّ كل مهمة بالخطوات نفسها، ولكل خطوة فحص يجب أن ينجح. لا يخرج أي تغيير دون دليل: كل قولٍ بأن الكود «يُبنى» أو «ينجح» يأتي معه الأمر الحقيقي ومخرجاته الحقيقية.
+
+والاسم عربي: السند هو سلسلة الرواة الذين نقلوا الخبر، ولا يُوثَق بالخبر حتى تُفحص كل حلقة في السلسلة.
+
+## ماذا يفعل
+
+- يبحث عن كل موضع يمسّه طلبك، قبل كتابة أي كود.
+- يعرض عليك خطة قصيرة قبل أن يكتب الكود.
+- يثبت الإصلاح باختبار يفشل قبل الإصلاح وينجح بعده.
+- يرسل التغيير إلى مراجعين مستقلين: وكلاء ذكاء اصطناعي لم يكتبوه.
+- يجرّب الصفحة التي تغيّرت في متصفح حقيقي.
+- لا يدفع (push) شيئًا دون موافقتك، ولا يدمج (merge) أبدًا.
+
+## التثبيت
+
+شغّل أمرًا واحدًا:
+
+<div dir="ltr">
+
+```shell
+claude plugin install sanad --marketplace developzone5/sanad
+```
+
+</div>
+
+ثم افتح جلسة جديدة في Claude Code. لا يُضاف شيء إلى مستودعات مشاريعك.
+
+## ما يحتاجه الجهاز
+
+**Claude Code.** المثبّت الأصلي لا يحتاج إلى Node.js.
+
+على macOS وLinux:
+
+<div dir="ltr">
+
+```shell
+curl -fsSL https://claude.ai/install.sh | bash
+```
+
+</div>
+
+على Windows (في PowerShell):
+
+<div dir="ltr">
+
+```powershell
+irm https://claude.ai/install.ps1 | iex
+```
+
+</div>
+
+**Node.js الإصدار 20 أو أحدث.** حرّاس سند وأدواته سكربتات Node.js.
+
+**Git.**
+
+**Codex CLI.** في مراجعة كل مهمة ذكاء ثانٍ من المحرّك الآخر؛ وفي مهمة Claude يكون هو Codex. بدونه لا تكتمل خطوة المراجعة. أما استخدام Codex محرّكًا رئيسيًا فهو خيار: انظر قسم «خيارات» أدناه.
+
+اختياري:
+
+- **GitHub CLI (`gh`).** بدونه يعطيك سند، عند خطوة طلب الدمج (PR)، رابطًا تفتح به الطلب في المتصفح.
+- **Docker.** فقط إن كان مشروعك يعمل في حاويات.
+- **CSharpier.** فقط إن كنت تُودِع (commit) ملفات C# (`.cs`).
+
+**يفحص سند الجهاز بنفسه.** عند بدء الجلسة يفحص وجود Git وNode.js، ويعمل هذا الفحص حتى لو لم يكن Node.js مثبتًا. إن نقص أحدهما أخبرك سند واقترح عليك أمر التثبيت الرسمي، ولا يشغّله إلا بعد موافقتك.
+
+على Windows:
+
+<div dir="ltr">
+
+```powershell
+winget install OpenJS.NodeJS.LTS
+winget install Git.Git
+```
+
+</div>
+
+على macOS:
+
+<div dir="ltr">
+
+```shell
+brew install node
+xcode-select --install
+```
+
+</div>
+
+على Linux: استخدم مدير الحزم في نظامك (مثل `sudo apt install git`).
+
+## Windows وmacOS وLinux
+
+يعمل سند على الأنظمة الثلاثة، ويختبرها GitHub كلها مع كل طلب دمج: يثبّت سند كما يثبّته المطوّر، ويشغّل خطوة الإعداد، ثم يشغّل كل أجزاء الاختبارات واختبارات المسار الكامل ([tests.yml](.github/workflows/tests.yml)).
+
+## جلستك الأولى
+
+**ترحيب مرة واحدة لكل جهاز.** يظهر مع رسالتك الأولى، وبلغة تلك الرسالة. يخبرك بما يفعله سند، وكيف تبدأ، ومن يراجع على هذا الجهاز، وكيف تعمل على مهمة ثانية في الوقت نفسه (`claude -w <name>`).
+
+**ما تضيفه خطوة الإعداد إلى إعدادات Claude.** تعمل خطوة الإعداد عند بدء الجلسة. تضيف هذه المفاتيح إلى `~/.claude/settings.json`، وتخبرك مرة واحدة بما أضافت:
+
+- `permissions`: قائمة `allow` لأوامر git الشائعة (status وlog وdiff وadd وcommit وfetch وغيرها) وأوامر البناء والاختبار وأوامر `gh` التي تقرأ فقط؛ وقائمة `deny` للأوامر `gh pr merge` و`gh release create` و`git add .` و`git add -A`؛ وقائمة `ask` للأمر `git push`.
+- `attribution`: لا نسبة للذكاء الاصطناعي في الإيداعات وطلبات الدمج، ولا رابط للجلسة.
+- `skipWorkflowUsageWarning`: القيمة `true`.
+
+القائمة الكاملة في [settings.json](settings.json). تُضاف إلى كل قائمة العناصر الناقصة منها فقط، ولا يُحذف شيء، وتبقى المفاتيح الأخرى كما هي. وقبل تغيير الملف تُحفظ نسخة من الملف القديم في `~/.claude/backups/sanad-setup-<time>/`. وتسري الإعدادات الجديدة من الجلسة التالية.
+
+**لا إعدادات جهد عامة.** لا تكتب خطوة الإعداد `effortLevel` ولا `modelSettings`. يحفظ كل دور نموذجه ومستوى جهده في ملفه الخاص (`agents/*.md`)، ومرحلة التنفيذ (`skills/sanad-implementation/SKILL.md`) تعمل بمستوى xhigh. والجهاز الذي فيه هذه الإعدادات من قبل يحتفظ بها.
+
+**على Windows فقط.** لا تُسجَّل مهمة إيقاف Docker عند الخمول إلا إذا وُجد الملف `~/.claude/docker-idle.json`، ولا تُسجَّل مهمة فتح Docker Desktop إلا إذا كان مثبتًا.
+
+## كيف تبدأ
+
+اكتب المهمة بكلمات بسيطة، أو أعطه تذكرة Jira. لا تحتاج إلى كتابة أي أمر: كل طلب يمرّ عبر سند.
+
+لمهمة ثانية في الوقت نفسه، افتح جلسة أخرى في مجلد عمل مستقل (git worktree):
+
+<div dir="ltr">
+
+```shell
+claude -w <name>
+```
+
+</div>
+
+## Jira
+
+- **مع موصل Atlassian:** أعطه مفتاح التذكرة، مثل `ABC-123`.
+- **بدونه:** الصق نص التذكرة، أو اربط Jira بخطوتين.
+
+الخطوة الأولى، في الطرفية:
+
+<div dir="ltr">
+
+```shell
+claude mcp add --transport http atlassian https://mcp.atlassian.com/v2/mcp
+```
+
+</div>
+
+الخطوة الثانية: أعد تشغيل Claude Code، واكتب `/mcp`، واختر `atlassian`، ثم **Authenticate**، وسجّل الدخول في المتصفح.
+
+## التقنيات
+
+تكون التقنية «مثبتة» إذا كان لدى سند أدلة عمل لها ([skills/braintrust/playbooks](skills/braintrust/playbooks)): ‏.NET وReact وNext.js، وMySQL وSQL Server وPostgreSQL.
+
+في أول مهمة داخل أي مستودع، يخبرك سند هل تقنيته مثبتة أم لا. إن لم تكن، يجد سند أمر الاختبار وأمر البناء بنفسه، بهذا الترتيب: ملفات المشروع نفسه (سكربتات package.json وMakefile وpyproject.toml وcomposer.json وما يشبهها)، ثم ملف CI الخاص بالمشروع (مثل GitHub workflow)، ثم الأوامر المعتادة للغة (Maven وGradle وCargo وGo و.NET وpytest). يشغّل ما وجده مرة واحدة ليتأكد أنه يعمل، ويحفظه لهذا الجهاز، ويخبرك في سطر واحد بالأوامر التي سيستخدمها ومن أين وجدها. لا يسألك إلا إذا لم ينجح شيء، وعندها مرة واحدة فقط.
+
+## من يراجع
+
+- **مراجعو Claude.** يفحص مراجعو Opus الملفات الحساسة: الصلاحيات والبيانات والمال والملفات. ويعيد مراجعو Sonnet الفحص بعد كل إصلاح. و«رئيس» من Fable يوجّه العمل غير الواضح أو الحساس، ويتخذ قرار التصميم الأخير، ولا يكتب كودًا أبدًا. الأدوار كلها في [engines.md](skills/sanad/reference/engines.md).
+- **Codex** محرّكًا ثانيًا في كل مهمة (الأمر `codex` والمجلد `~/.codex`).
+- **جهاز ثانٍ**، خيارًا إضافيًا. انظر قسم «خيارات» أدناه.
+
+يخبرك الترحيب أيّ هؤلاء متاح على جهازك.
+
+## التحديث
+
+عند صدور نسخة أحدث، يعرض سند سطرًا واحدًا عند بدء الجلسة، مرة واحدة لكل نسخة. للتحديث:
+
+<div dir="ltr">
+
+```shell
+claude plugin marketplace update sanad
+claude plugin update sanad@sanad
+```
+
+</div>
+
+ثم أعد تشغيل Claude Code.
+
+## الرجوع نسخة واحدة
+
+جُرّبت هذه الخطوات على تثبيت تجريبي، من النسخة 1.0.3 إلى 1.0.2. الخيار `--keep-data` يُبقي مجلد بيانات سند، وفيه دروس الخبراء المتعلَّمة.
+
+<div dir="ltr">
+
+```shell
+claude plugin uninstall sanad@sanad --keep-data
+claude plugin marketplace remove sanad
+git clone https://github.com/developzone5/sanad sanad-previous
+cd sanad-previous
+git log --format="%h %s" -n 2 -- .claude-plugin/plugin.json
+```
+
+</div>
+
+السطر الثاني من السجل هو الإيداع (commit) الذي فيه النسخة السابقة. انتقل إليه، ثم ثبّت من ذلك المجلد:
+
+<div dir="ltr">
+
+```shell
+git checkout <that commit>
+cd ..
+claude plugin install sanad --marketplace ./sanad-previous
+```
+
+</div>
+
+ثم افتح جلسة جديدة في Claude Code.
+
+للعودة إلى أحدث نسخة:
+
+<div dir="ltr">
+
+```shell
+claude plugin uninstall sanad@sanad --keep-data
+claude plugin marketplace remove sanad
+claude plugin install sanad --marketplace developzone5/sanad
+```
+
+</div>
+
+## خيارات
+
+### Codex
+
+ثبّت Codex CLI. إذا وُجد المجلد `~/.codex`، تضع خطوة الإعداد أدوار سند الخاصة بـ Codex في `~/.codex/agents/` ومهاراته في `~/.agents/skills/`، وتضيف مفاتيحه إلى `~/.codex/config.toml`.
+
+إن لم تحدّد محرّكًا، يسألك سند في كل مهمة جديدة: Claude أم Codex. لتحديده مرة واحدة:
+
+<div dir="ltr">
+
+```shell
+git config --global sanad.engine codex
+```
+
+</div>
+
+اكتب `claude` بدل `codex` لتستخدم Claude دائمًا. خطافات (hooks) Claude Code لا تعمل في Codex؛ هناك تتبع المهمة الخطوات نفسها، ويتحقق سكربت من سند من إتمام كل خطوة.
+
+### جهاز ثانٍ
+
+جهاز واحد يكفي، والجهاز الثاني خيار: جهاز Windows تصل إليه عبر SSH يمكنه تشغيل البناء والاختبارات، فيبقى جهازك متفرغًا.
+
+<div dir="ltr">
+
+```shell
+git config --global sanad.remoteHost <ssh-name>
+```
+
+</div>
+
+ثم في كل مستودع، مسار نسخته على ذلك الجهاز:
+
+<div dir="ltr">
+
+```shell
+git config sanad.remoteRepo <path-on-that-pc>
+```
+
+</div>
+
+يرسل سند شجرة العمل كما هي، مع التغييرات غير المودَعة، دون أي push. إن لم يردّ ذلك الجهاز يجري العمل على هذا الجهاز، ويخبرك سطر واحد بذلك. وبدون جهاز ثانٍ، لا تستخدم المهام الثقيلة أكثر من نصف أنوية المعالج في هذا الجهاز.
+
+## تعديل سند نفسه
+
+**أولًا:** أنشئ فرعًا (branch) من هذا المستودع.
+
+**ثانيًا:** جرّبه في جلسة مستقلة. في هذه الجلسة لا تغيّر خطوة الإعداد شيئًا في جهازك، بل تذكر فقط ما كانت ستغيّره.
+
+<div dir="ltr">
+
+```shell
+claude --plugin-dir <folder>
+```
+
+</div>
+
+**ثالثًا:** شغّل اختبارات تغييرك فقط:
+
+<div dir="ltr">
+
+```shell
+node --test <test files>
+```
+
+</div>
+
+**رابعًا:** ارفع قيمة `version` في `.claude-plugin/plugin.json`. بدون ذلك لا يوصل `claude plugin update` أي شيء، ويفشل فحص طلب الدمج.
+
+**خامسًا:** افتح طلب دمج. يشغّل GitHub كل أجزاء الاختبارات على Windows وmacOS وLinux.
+
+القواعد كاملة في [workflow-changes.md](skills/sanad/reference/workflow-changes.md).
+
+## ما بداخله
+
+<div dir="ltr">
+
+```
+sanad/
+├── .claude-plugin/   the plugin and marketplace files
+├── CLAUDE.md         the rulebook, given to every session and helper agent
+├── settings.json     the settings the setup step adds
+├── hooks/            the guards and session hooks (registered in hooks/hooks.json)
+├── skills/           sanad, sanad-implementation, braintrust, gate, ship, demo
+├── agents/           the Claude roles, each with its own model and effort
+├── codex/            the Codex roles and skills
+├── output-styles/    "Plain and short": short, plain replies
+└── scripts/          the setup step, the second-PC scripts, the Windows Docker tasks
+```
+
+</div>
+
+**المهارات.** `sanad` هي نقطة الدخول لكل طلب، وهي التي تدير الحلقة. `sanad-implementation` مرحلة البناء فيها (داخلية). `braintrust` تجمع خبراء و«رئيسًا» مستقلًا لسؤال تصميم صعب. `gate` تفحص تعريف الإنجاز وقائمة الأمان، بمخرجات حقيقية. `ship` تكتب ملخصًا قصيرًا، ثم طلب دمج مسودة بعد موافقتك. `demo` جولة قصيرة لعرضها على الشاشة (`/sanad:demo`).
+
+**الخطافات.** كلها مسجّلة في [hooks/hooks.json](hooks/hooks.json)، ولا تستدعي أي نموذج.
+
+- `policy-guard.js`: قبل أي أمر في الطرفية. قواعد الفروع والأوامر الخطرة والنشر؛ ولا يمرّ push إلا بدليل ناجح ومراجعة مكتملة.
+- `precommit-guard.js`: قبل أي إيداع أو push. لا أسرار، ولا ملفات اعتماد، ولا نسبة للذكاء الاصطناعي.
+- `csharpier-guard.js`: قبل أوامر git. لا ملفات C# غير منسّقة.
+- `check-lock-guard.js`: لا تعديل في مستودع ما دام فيه فحص يعمل.
+- `stop-gate.js`: في نهاية كل دور. أي تغيير في الكود يحتاج إلى تشغيل حقيقي للاختبارات.
+- `sanad-context.js`: عند بدء الجلسة ولكل وكيل مساعد. يعطي كتاب القواعد (`CLAUDE.md`).
+- `session-start.js`: عند بدء الجلسة. يشغّل خطوة الإعداد، ثم يعرض الفرع، وما سبق به الفرع البعيد أو تأخر عنه، والملفات غير المودَعة، وطلب الدمج.
+- فحص الجهاز: عند بدء الجلسة. يعرض إصداري Node.js وGit بأمر طرفية بسيط.
+- `welcome.js`: مع رسالتك الأولى على جهاز جديد. الترحيب.
+
+**الوكلاء** (`agents/`). يعمل `routing-boss` على Fable. ويعمل `independent-reviewer` و`second-look` و`note-checker` و`braintrust-expert` على Opus. ويعمل `recheck-reviewer` و`routine-reviewer` و`braintrust-expert-sonnet` و`sonnet-worker` على Sonnet. الجلسة الرئيسية وحدها تكتب كود السلوك، والوكلاء يقدّمون المشورة أو ينجزون مهام مساندة.
+
+## الترخيص
+
+[MIT](LICENSE) © 2026 Mohammed Almutairi · [Developzone.net](https://developzone.net)
+
+</div>

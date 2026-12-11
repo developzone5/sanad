@@ -357,8 +357,11 @@ function pushContent(action) {
     if (!known.ok) return known;
     boundaries = known.out.split(/\r?\n/).filter((l) => /^[0-9a-f]{40,64} (?:commit|tag)$/.test(l)).map((l) => l.split(' ')[0]);
   }
-  const revs = [...plan.tips, ...(boundaries.length ? ['--not', ...boundaries] : [])].join('\n') + '\n';
-  const log = git(['-c', 'core.quotePath=false', 'log', '--stdin', '-p', '--cc', ...DIFF_ARGS, '--format=%x00C%H%n%B%x00E'],
+  // 2026-12-11: git before 2.42 (Debian 12, Ubuntu 22.04, Apple's git on macOS) refuses any option on stdin, so
+  // `--all`/`--branches`/`--tags` go on the command line and each boundary is `^<sha>` (the same as `--not <sha>`).
+  const pseudo = plan.tips.filter((t) => t.startsWith('--'));
+  const revs = [...plan.tips.filter((t) => !t.startsWith('--')), ...boundaries.map((s) => '^' + s)].join('\n') + '\n';
+  const log = git(['-c', 'core.quotePath=false', 'log', ...pseudo, '--stdin', '-p', '--cc', ...DIFF_ARGS, '--format=%x00C%H%n%B%x00E'],
     g.cwd, { input: revs, maxBytes: MAX_SCAN_BYTES });
   if (!log.ok) {
     const done = (String(log.partial || '').match(/\0E/g) || []).length;

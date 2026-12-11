@@ -68,7 +68,23 @@ case "$cmd" in
 esac
 `;
 
-function setup({ files = [], config = {}, settings = {} } = {}) {
+// A folder that links every system tool but timeout and gtimeout: the PATH of a Mac without GNU coreutils (2026-12-11,
+// the macOS run: the heal ended with exit 127). macOS and Linux only; Git for Windows ships timeout.
+function withoutTimeout(root) {
+  const dir = path.join(root, 'no-timeout');
+  fs.mkdirSync(dir);
+  for (const from of ['/usr/local/bin', '/usr/bin', '/bin']) {
+    let names = [];
+    try { names = fs.readdirSync(from); } catch { continue; }
+    for (const n of names) {
+      if (n === 'timeout' || n === 'gtimeout' || fs.existsSync(path.join(dir, n))) continue;
+      try { fs.symlinkSync(path.join(from, n), path.join(dir, n)); } catch { /* a name already linked */ }
+    }
+  }
+  return dir;
+}
+
+function setup({ files = [], config = {}, settings = {}, noTimeout = false } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'preflight-'));
   const bin = path.join(root, 'bin');
   const repo = path.join(root, 'repo');
@@ -87,7 +103,9 @@ function setup({ files = [], config = {}, settings = {} } = {}) {
   // The fake ssh first, then Git's tools (date, grep, tr), then the rest; one PATH key only.
   const env = { ...gitEnv, PREFLIGHT_WAIT_SECONDS: '5', PREFLIGHT_STEP_SECONDS: '0', ...settings };
   for (const key of Object.keys(env)) if (key.toUpperCase() === 'PATH') delete env[key];
-  env.PATH = [bin, BASH.tools, process.env.PATH].filter(Boolean).join(path.delimiter);
+  env.PATH = noTimeout
+    ? [bin, path.dirname(process.execPath), withoutTimeout(root)].join(path.delimiter)
+    : [bin, BASH.tools, process.env.PATH].filter(Boolean).join(path.delimiter);
   const run = (...args) => {
     const r = spawnSync(BASH.exe, [script, ...args], { cwd: repo, encoding: 'utf8', env, timeout: 20000 });
     return { code: r.status, out: (r.stdout || '') + (r.stderr || '') };
@@ -115,6 +133,22 @@ test('--app starts the app beside the database, under the same hold; --app witho
   assert.equal(missing.code, 1, missing.out);
   assert.match(missing.out, /--app needs git config sanad\.remoteAppUp and sanad\.remoteAppContainer/);
   fs.rmSync(bare.root, { recursive: true, force: true });
+});
+
+// 2026-12-11 (the macOS run): macOS date has no -d, and the hold came out empty: "(held until )".
+test('macOS date (no -d, takes -v): the hold still has its time', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
+  const { root, bin, run, write } = setup({ files: ['engine-up'], config: db });
+  write('db-state', 'running 0 healthy\n');
+  // A date like macOS's: refuses -d, and for -v+<n>M prints a fixed time; it logs what it was asked.
+  write('date', '#!/usr/bin/env bash\necho "$*" >> "$(dirname "$0")/date.log"\n' +
+    'for a in "$@"; do case "$a" in -d) echo "date: illegal option -- d" >&2; exit 1 ;; esac; done\n' +
+    'case "$*" in *-v+*M*) echo 2026-12-11T18:30:00Z ;; *) exit 1 ;; esac\n');
+  fs.chmodSync(path.join(bin, 'date'), 0o755);
+  const r = run('--db', '--hold', '90');
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /READY pc2 docker 29\.9\.2 db larkspur-mysql healthy \(held until 2026-12-11T18:30:00Z\)/);
+  assert.match(fs.readFileSync(path.join(bin, 'date.log'), 'utf8'), /-v\+90M/);
+  fs.rmSync(root, { recursive: true, force: true });
 });
 
 test('name down, address answers, engine closed, database stopped: all fixed, then READY with a hold', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
@@ -254,9 +288,12 @@ test('the database uses its own heal key and retry', { skip: process.env.GITHUB_
   } finally { fs.rmSync(t.root, { recursive: true, force: true }); }
 });
 
-for (const [heal, message] of [['HEAL-FAIL', /heal failed \(exit 5\)/], ['HEAL-HANG', /heal timed out after 1s/]]) {
-  test(`${heal} ends with APP-DOWN and no retry`, { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
-    const t = setup({ files: ['engine-up', 'app-stuck'], config: { ...db, ...app, 'sanad.remoteAppHeal': heal }, settings: { PREFLIGHT_HEAL_SECONDS: '1' } });
+for (const [heal, message, noTimeout] of [['HEAL-FAIL', /heal failed \(exit 5\)/, false], ['HEAL-HANG', /heal timed out after 1s/, false],
+  ['HEAL-FAIL', /heal failed \(exit 5\)/, true], ['HEAL-HANG', /heal timed out after 1s/, true]]) {
+  const where = noTimeout ? ' (no timeout command, as on macOS)' : '';
+  test(`${heal} ends with APP-DOWN and no retry${where}`, { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, (tc) => {
+    if (noTimeout && process.platform === 'win32') return tc.skip('Git for Windows ships timeout');
+    const t = setup({ noTimeout, files: ['engine-up', 'app-stuck'], config: { ...db, ...app, 'sanad.remoteAppHeal': heal }, settings: { PREFLIGHT_HEAL_SECONDS: '1' } });
     try {
       const r = t.run('--app');
       assert.equal(r.code, 8, r.out);

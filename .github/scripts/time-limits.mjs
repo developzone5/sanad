@@ -111,6 +111,12 @@ export const TIME_LIMIT_TESTS = [
   ...inTool('skills/gate/tests/test-machine-lock.test.mjs',
     'a wait past its limit stops the run (null) and says so: it never runs beside the other side',
     'a lock file being written (not readable yet) is waited for, never removed; an old broken one is removed'),
+  // 2026-12-11 (owner, any machine): detect stops a command at --timeout-min; a slow runner can cross it first.
+  ...inTool('skills/gate/tests/project.test.mjs',
+    'detect: a command that runs past the time limit is stopped with what it started, and the next one is tried'),
+  // 2026-12-11 (owner, any machine): the edit must land in the second of the commit; a slow runner can miss that second.
+  ...inTool('skills/gate/tests/proof-record-breaks.test.mjs',
+    'a same-size edit in the second of the commit is seen after that second has passed, by every tree builder'),
 ];
 // The test files that stop a helper process (git, a hook, a script) after a limit. Any test of them can fail on that stop, so
 // these failures are the clock there: the stop itself, or an exit code that is null because the process was stopped.
@@ -118,18 +124,18 @@ export const TIME_LIMIT_TESTS = [
 export const HELPER_LIMIT_FILES = [
   ...[
     'ask-decision.test.mjs', 'check-lock-guard.test.mjs', 'guard-gaps.test.mjs', 'guard-nested.test.mjs',
-    'native-runners.test.mjs', 'notes-go-on-hygiene.test.mjs', 'process-start.test.mjs', 'process.test.mjs',
+    'machine-check.test.mjs', 'native-runners.test.mjs', 'notes-go-on-hygiene.test.mjs', 'process-start.test.mjs', 'process.test.mjs',
     'publishing.test.mjs', 'push-guard-promise.test.mjs', 'push-lock.test.mjs', 'remote-busy-start.test.mjs', 'remote-preflight.test.mjs',
     'remote-web.test.mjs', 'review-notes.test.mjs', 'review-reuse-equivalence.test.mjs', 'review-reuse-record.test.mjs',
     'review-reuse-repair.test.mjs', 'session-start-behind.test.mjs', 'session-start-switches.test.mjs', 'stop-gate-environment.test.mjs',
     'stop-gate-lines-alone.test.mjs', 'stop-gate-once.test.mjs', 'stop-gate-promise.test.mjs', 'stop-gate-red-proof.test.mjs',
     'stop-gate-remote-tip.test.mjs', 'stop-gate-switch-other-folder.test.mjs', 'task-folder.test.mjs', 'timer-first-request.test.mjs',
-    'workflow.test.js',
+    'welcome.test.mjs', 'workflow.test.js',
   ].map((n) => 'hooks/tests/' + n),
   ...[
     'evidence.test.mjs', 'last3-recheck-notes.test.mjs', 'pr-watch.test.mjs', 'project-checks-other-pc.test.mjs', 'proof-record-identity.test.mjs', 'proof-select.test.mjs', 'real-walk.test.mjs',
     'red-proof-ambiguous.test.mjs', 'red-proof-changed-since.test.mjs', 'red-proof-check-plan.test.mjs', 'red-proof-named-tests.test.mjs',
-    'red-proof-nothing.test.mjs', 'red-proof-old-red-facts.test.mjs', 'red-proof-one-run.test.mjs', 'red-proof-resume.test.mjs',
+    'red-proof-nothing.test.mjs', 'red-proof-old-red-facts.test.mjs', 'remote-no-timeout.test.mjs', 'red-proof-one-run.test.mjs', 'red-proof-resume.test.mjs',
     'red-proof-run-record.test.mjs', 'red-proof-scripts.test.mjs', 'red-proof-stuck-db.test.mjs', 'red-proof-u2.test.mjs', 'red-proof-v1.test.mjs',
     'red-proof-warm-join.test.mjs', 'red-proof-z3.test.mjs', 'red-proof.test.mjs', 'review-brief.test.mjs', 'run-steps.test.mjs',
   ].map((n) => 'skills/gate/tests/' + n),

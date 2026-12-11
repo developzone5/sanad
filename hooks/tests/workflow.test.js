@@ -326,7 +326,8 @@ test('test in another directory cannot clear a failure', () => assert.equal(invo
 test('retrying only the last test in a bundle cannot clear its failure', () => assert.equal(invoke('stop-gate.js', [...edit(), ...command('both', 'dotnet test Backend.Tests.csproj; dotnet test Frontend.Tests.csproj', '1 failed'), ...command('front', 'dotnet test Frontend.Tests.csproj', 'Tests passed.')]).decision, 'block'));
 test('one completed background test cannot hide another pending task', () => waits(invoke('stop-gate.js', [...edit(), ...background(), ...command('test2', 'dotnet test', 'Command running in background with ID: task2', false, { backgroundTaskId: 'task2' }), call('wait', 'TaskOutput', { task_id: 'task2' }), result('wait', 'Passed: 20', false, { task: { id: 'task2', status: 'completed', exitCode: 0 } })])));
 test('git -C checks outgoing code in its target worktree', () => {
-  const codeCwd = repo + '/.claude/worktrees/code';
+  // A drive path names nothing on Linux and macOS: there the target is spelled the way that machine spells it.
+  const codeCwd = (process.platform === 'win32' ? repo : '/repos/example') + '/.claude/worktrees/code';
   const r = invoke('policy-guard.js', [], { codeCwd, input: { tool_input: { command: 'git -C "' + codeCwd + '" push origin feature/check' } } });
   assert.equal(r.decision, 'deny');
   assert.equal(path.resolve(r.gitReads.find(r => r.args[0] === 'diff').cwd), path.resolve(codeCwd));
@@ -457,8 +458,10 @@ test('saved native red and matching green use check identity across evidence fil
 // 2026-12-10 (plugin PR): the helper counts only as this plugin's own copy, by its absolute path; an old copy under a
 // user's .claude folder is a stray script now.
 test('the evidence helper counts only as this plugin\'s own copy, and a copy under a user\'s .claude folder does not', () => {
-  const ownBackslashes = 'node "' + SCRIPTS.replace(/\//g, '\\') + '\\evidence.mjs" --spec "C:/checks/green.json"';
-  assert.equal(invoke('stop-gate.js', [...edit(), ...command('green', ownBackslashes, 'CHECK_COMPLETED ' + JSON.stringify(checkRecord()))]).decision, 'allow');
+  // Windows accepts the path with backslashes; on Linux and macOS a backslash is part of a file name, so it is spelled with /.
+  const ownScript = process.platform === 'win32' ? SCRIPTS.replace(/\//g, '\\') + '\\evidence.mjs' : SCRIPTS + '/evidence.mjs';
+  const own = 'node "' + ownScript + '" --spec "C:/checks/green.json"';
+  assert.equal(invoke('stop-gate.js', [...edit(), ...command('green', own, 'CHECK_COMPLETED ' + JSON.stringify(checkRecord()))]).decision, 'allow');
   for (const stray of ['node /home/dev/.claude/skills/gate/scripts/evidence.mjs --spec "/tmp/checks/green.json"',
     'node "C:\\Users\\Other User\\.claude\\skills\\gate\\scripts\\evidence.mjs" --spec "C:/checks/green.json"',
     'node ~/.claude/skills/gate/scripts/evidence.mjs --spec "C:/checks/green.json"',

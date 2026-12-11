@@ -3,8 +3,8 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Sanad سند · A professional engineering framework for Claude Code</title>
-<meta name="description" content="Sanad: a chain of proof for code — seven skills, one gated loop, and a safety net that runs every time. Nothing ships without proof." />
+<title>Sanad سند · A gated engineering loop for Claude Code</title>
+<meta name="description" content="Sanad: a gated engineering loop for Claude Code and Codex. Install with one command. Nothing ships without proof." />
 <link rel="icon" href="logo.png" />
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -120,8 +120,8 @@
 
   /* ---- section frame ---- */
   .sec{padding:72px 0;border-top:1px solid var(--line)}
-  #loop{padding:96px 0}
-  #guards{padding:60px 0}
+  #does,#ar-does{padding:96px 0}
+  #inside,#ar-inside{padding:60px 0}
   .sec-head{display:flex;align-items:flex-start;justify-content:space-between;gap:28px;margin-bottom:38px;flex-wrap:wrap}
   .sec-head h2{font-family:var(--serif);font-weight:600;font-size:clamp(2.1rem,3.5vw,2.7rem);letter-spacing:-.025em;line-height:1.05;margin-top:6px}
   .sec-head .note{font-size:.92rem;color:var(--ink-2);max-width:34ch;margin-top:10px}
@@ -129,7 +129,7 @@
   .idx{font-family:var(--mono);font-size:.78rem;color:var(--sec,var(--ink-3));letter-spacing:.08em}
 
   /* ---- the loop ---- */
-  .loop{display:grid;grid-template-columns:repeat(7,1fr);border-top:1px solid var(--line-2);position:relative}
+  .loop{display:grid;grid-template-columns:repeat(6,1fr);border-top:1px solid var(--line-2);position:relative}
   .loop::before{content:'';position:absolute;top:-1.5px;left:0;height:2px;width:100%;transform:scaleX(0);transform-origin:left;
     background:linear-gradient(90deg,var(--cyan),var(--violet),var(--pink));transition:transform 1s var(--ease) .1s}
   .loop:has(.reveal.in)::before{transform:scaleX(1)}
@@ -185,9 +185,29 @@
   .get h2{font-family:var(--serif);font-weight:600;font-size:2rem;letter-spacing:-.02em;margin-bottom:9px}
   .get p{color:var(--ink-2);font-size:.95rem;max-width:52ch}
   .get p code{font-family:var(--mono);color:var(--violet)}
-  .get .files{font-family:var(--mono);font-size:.8rem;color:var(--ink-3);margin-top:14px;line-height:1.9}
-  .get .files b{color:var(--cyan);font-weight:400}
+  .get>div{min-width:0}
   @media(max-width:680px){.get{grid-template-columns:1fr;gap:24px;padding:30px}}
+
+  /* ---- commands ---- */
+  pre.cmd{direction:ltr;text-align:left;unicode-bidi:isolate;font-family:var(--mono);font-size:.8rem;line-height:1.7;color:var(--ink);
+    background:var(--bg);border:1px solid var(--line-2);border-radius:10px;padding:11px 14px;margin-top:10px;overflow-x:auto;white-space:pre}
+  .get pre.cmd{margin-top:16px}
+  .row .body p+p,.row .body pre+p{margin-top:8px}
+  .row .body{min-width:0}
+
+  /* ---- Arabic, right to left ---- */
+  [lang=ar]{font-family:'Segoe UI',Tahoma,'Geeza Pro','Noto Naskh Arabic','Noto Sans Arabic',system-ui,sans-serif}
+  [lang=ar] .sec-head h2,[lang=ar] .get h2{font-family:inherit;letter-spacing:0;line-height:1.3}
+  [lang=ar] .step h3,[lang=ar] .row .body h3,[lang=ar] .idx,[lang=ar] .row .role,[lang=ar] th{letter-spacing:0}
+  [dir=rtl] th,[dir=rtl] td{text-align:right}
+  [dir=rtl] .row .role{text-align:left}
+  [dir=rtl] .loop .step{border-right:none;border-left:1px solid var(--line)}
+  [dir=rtl] .loop .step:last-child{border-left:none}
+  [dir=rtl] .loop .step::after{left:auto;right:18px}
+  [dir=rtl] .loop::before{transform-origin:right}
+  @media(max-width:820px){[dir=rtl] .loop .step:nth-child(even){border-left:none}}
+  @media(max-width:760px){[dir=rtl] .row .role{text-align:right}}
+  @media(max-width:480px){[dir=rtl] .loop .step{border-left:none}}
 
   /* ---- footer ---- */
   footer{border-top:1px solid var(--line);padding:46px 0}
@@ -233,12 +253,13 @@
     <a class="wordmark" href="#top"><img src="logo.png" alt="Developzone" />Sanad <span class="muted">سند / Developzone</span></a>
     <div class="nav-right">
       <div class="links">
-        <a href="#loop">Loop</a>
-        <a href="#skills">Skills</a>
-        <a href="#dial">Braintrust</a>
-        <a href="#guards">Guardrails</a>
+        <a href="#install">Install</a>
+        <a href="#needs">Machine</a>
+        <a href="#first">First session</a>
+        <a href="#update">Update</a>
+        <a href="#ar" lang="ar">العربية</a>
       </div>
-      <a class="nav-dl" href="https://github.com/developzone5/sanad">↓ Download</a>
+      <a class="nav-dl" href="https://github.com/developzone5/sanad">GitHub ↗</a>
     </div>
   </div>
 </nav>
@@ -249,175 +270,759 @@
       <div class="hero-copy">
         <div class="kicker"><span class="tick"></span>SANAD · CHAIN OF PROOF FOR CLAUDE CODE</div>
         <h1>Nothing ships without a <em>verified chain of proof</em>.</h1>
-        <p class="lead"><b>Sanad</b> (سند) — the authenticated chain that makes a narration trustworthy, rebuilt for code. One command, <code>/sanad</code>, runs one gated loop: understand, check facts, design, build and prove, independent review, gate, ship. Underneath sits an always-on rulebook and an automatic safety net.</p>
+        <p class="lead"><b>Sanad</b> (سند) is a gated engineering loop for Claude Code (and Codex). Every task walks the same steps, and each step has a check that must pass. Each “it builds” or “it passes” comes with the real command and its real output.</p>
         <div class="actions">
-          <a class="btn btn-primary" href="https://github.com/developzone5/sanad">
+          <a class="btn btn-primary" href="#install">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3v12m0 0 4-4m-4 4-4-4M5 21h14"/></svg>
-            Download the setup
+            Install with one command
           </a>
-          <a class="btn btn-ghost" href="README.md">Read the README</a>
+          <a class="btn btn-ghost" href="https://github.com/developzone5/sanad#readme">Read the README</a>
+          <a class="btn btn-ghost" href="#ar" lang="ar">العربية</a>
         </div>
         <p class="hero-byline">By <b>Eng. Mohammed Almutairi</b> · <a href="https://developzone.net" target="_blank" rel="noopener noreferrer">Developzone.net</a></p>
       </div>
       <div class="hero-side">
         <img class="hero-logo" src="logo.png" alt="" />
         <aside class="hero-index" aria-hidden="true">
-          <div class="hi-head"><span>The loop</span><span>6 moves</span></div>
+          <div class="hi-head"><span>What it does</span><span>6 promises</span></div>
           <ol>
-            <li style="--c:var(--cyan)"><span class="hi-n">01</span><span class="hi-c">understand</span><span class="hi-l">Done means</span></li>
-            <li style="--c:var(--amber)"><span class="hi-n">02</span><span class="hi-c">facts</span><span class="hi-l">Prove</span></li>
-            <li style="--c:var(--violet)"><span class="hi-n">03</span><span class="hi-c">/braintrust</span><span class="hi-l">Design</span></li>
-            <li style="--c:var(--green)"><span class="hi-n">04</span><span class="hi-c">build</span><span class="hi-l">Prove</span></li>
-            <li style="--c:var(--pink)"><span class="hi-n">05</span><span class="hi-c">review</span><span class="hi-l">Independent</span></li>
-            <li style="--c:var(--violet)"><span class="hi-n">06</span><span class="hi-c">/gate · /ship</span><span class="hi-l">Ship</span></li>
+            <li style="--c:var(--cyan)"><span class="hi-n">01</span><span class="hi-c">places</span><span class="hi-l">Every one</span></li>
+            <li style="--c:var(--amber)"><span class="hi-n">02</span><span class="hi-c">plan</span><span class="hi-l">Before code</span></li>
+            <li style="--c:var(--violet)"><span class="hi-n">03</span><span class="hi-c">red → green</span><span class="hi-l">Proof</span></li>
+            <li style="--c:var(--green)"><span class="hi-n">04</span><span class="hi-c">review</span><span class="hi-l">Independent</span></li>
+            <li style="--c:var(--pink)"><span class="hi-n">05</span><span class="hi-c">browser</span><span class="hi-l">The page</span></li>
+            <li style="--c:var(--violet)"><span class="hi-n">06</span><span class="hi-c">your yes</span><span class="hi-l">Push</span></li>
           </ol>
         </aside>
       </div>
     </div>
   </section>
 
-  <!-- LOOP -->
-  <section class="sec" id="loop" style="--sec:var(--cyan)" aria-labelledby="loop-h">
+  <!-- WHAT IT DOES -->
+  <section class="sec" id="does" style="--sec:var(--cyan)" aria-labelledby="does-h">
     <div class="wrap">
       <div class="sec-head reveal">
-        <div><span class="idx">01 / THE LOOP</span><h2 id="loop-h">One task, six moves</h2></div>
-        <p class="note">Every request enters <code>/sanad</code>. Questions get a direct answer; real implementation runs these six steps, each with one exit rule. The rulebook (<code>CLAUDE.md</code>) runs beneath all of them.</p>
+        <div><span class="idx">01 / WHAT IT DOES</span><h2 id="does-h">Six promises, every task</h2></div>
+        <p class="note">Every request goes through Sanad. You write the task in plain words; these steps run by themselves.</p>
       </div>
       <div class="loop">
         <div class="step reveal" style="--c:var(--cyan)">
-          <div class="num">01</div><div class="cmd">understand</div><h3>Done means</h3>
-          <p>3 to 8 checkable results in your words, including what must NOT change. Unclear? One question, not a guess.</p>
+          <div class="num">01</div><div class="cmd">places</div><h3>Every place it touches</h3>
+          <p>A search lists every place your request touches, before any code.</p>
         </div>
         <div class="step reveal" style="--c:var(--amber)">
-          <div class="num">02</div><div class="cmd">facts</div><h3>Check the facts</h3>
-          <p>Every outside fact the design depends on is proven with a real sample, or written down as an open assumption you accept.</p>
+          <div class="num">02</div><div class="cmd">plan</div><h3>A short plan first</h3>
+          <p>You see a short plan before any code is written.</p>
         </div>
         <div class="step reveal" style="--c:var(--violet)">
-          <div class="num">03</div><div class="cmd">/braintrust</div><h3>Design</h3>
-          <p>Bounded work is routed directly. Uncertain or sensitive work gets a panel of specialists and one boss decision.</p>
+          <div class="num">03</div><div class="cmd">red → green</div><h3>Proof for a fix</h3>
+          <p>A test that fails before the fix and passes after it.</p>
         </div>
         <div class="step reveal" style="--c:var(--green)">
-          <div class="num">04</div><div class="cmd">build</div><h3>Build and prove</h3>
-          <p>Red before green for a bug. Tests through the public entry point, the real provider when data writes change, run for real.</p>
+          <div class="num">04</div><div class="cmd">review</div><h3>Independent review</h3>
+          <p>AI reviewers that did not write the change check it.</p>
         </div>
         <div class="step reveal" style="--c:var(--pink)">
-          <div class="num">05</div><div class="cmd">review</div><h3>Independent review</h3>
-          <p>A fresh read-only reviewer reads the frozen source for bugs, missed requirements and data or security risk. Exit: REVIEW: PASS.</p>
+          <div class="num">05</div><div class="cmd">browser</div><h3>The page, opened</h3>
+          <p>Sanad tries the changed page in a real browser.</p>
         </div>
         <div class="step reveal" style="--c:var(--violet)">
-          <div class="num">06</div><div class="cmd">/gate · /ship</div><h3>Gate and ship</h3>
-          <p>The gate runs once on the final source with real output. Then a short ship brief, a draft PR to a safe branch, and your explicit yes.</p>
+          <div class="num">06</div><div class="cmd">your yes</div><h3>Never without you</h3>
+          <p>It never pushes without your yes, and never merges.</p>
         </div>
       </div>
     </div>
   </section>
 
-  <!-- SKILLS -->
-  <section class="sec" id="skills" style="--sec:var(--violet)" aria-labelledby="skills-h">
+  <!-- INSTALL -->
+  <section class="sec" id="install" aria-labelledby="install-h">
+    <div class="wrap">
+      <div class="get reveal">
+        <div>
+          <h2 id="install-h">Install with one command</h2>
+          <p>Then start a new Claude Code session. Nothing is added to your project repositories.</p>
+          <pre class="cmd"><code>claude plugin install sanad --marketplace developzone5/sanad</code></pre>
+        </div>
+        <a class="btn btn-primary" href="https://github.com/developzone5/sanad">Open on GitHub</a>
+      </div>
+    </div>
+  </section>
+
+  <!-- MACHINE -->
+  <section class="sec" id="needs" style="--sec:var(--amber)" aria-labelledby="needs-h">
     <div class="wrap">
       <div class="sec-head reveal">
-        <div><span class="idx">02 / SKILLS</span><h2 id="skills-h">The skills in detail</h2></div>
-        <p class="note"><code>/sanad</code> is always the entry point. The others are the steps it reaches for.</p>
+        <div><span class="idx">02 / THE MACHINE</span><h2 id="needs-h">What the machine needs</h2></div>
+        <p class="note"><b>Windows, macOS and Linux.</b> GitHub tests all three on every pull request: install as a developer does, the setup step, every test part and the walk tests (<code>.github/workflows/tests.yml</code>).</p>
+      </div>
+      <div class="ledger">
+        <div class="row reveal" style="--c:var(--violet)">
+          <div class="lead-c"><span class="marker"></span><code>claude</code></div>
+          <div class="body"><h3>Claude Code</h3><p>The native installer needs no Node.js. macOS and Linux:</p>
+<pre class="cmd"><code>curl -fsSL https://claude.ai/install.sh | bash</code></pre>
+<p>Windows (PowerShell):</p>
+<pre class="cmd"><code>irm https://claude.ai/install.ps1 | iex</code></pre></div>
+          <div class="role">required</div>
+        </div>
+        <div class="row reveal" style="--c:var(--green)">
+          <div class="lead-c"><span class="marker"></span><code>node</code></div>
+          <div class="body"><h3>Node.js 20 or newer</h3><p>Sanad’s guards and tools are Node.js scripts.</p></div>
+          <div class="role">required</div>
+        </div>
+        <div class="row reveal" style="--c:var(--green)">
+          <div class="lead-c"><span class="marker"></span><code>git</code></div>
+          <div class="body"><h3>Git</h3><p>Sanad works in your Git repository: branches and commits.</p></div>
+          <div class="role">required</div>
+        </div>
+        <div class="row reveal" style="--c:var(--cyan)">
+          <div class="lead-c"><span class="marker"></span><code>gh</code></div>
+          <div class="body"><h3>GitHub CLI</h3><p>Without it, at the PR step Sanad gives you a link to open the pull request in the browser.</p></div>
+          <div class="role">optional</div>
+        </div>
+        <div class="row reveal" style="--c:var(--cyan)">
+          <div class="lead-c"><span class="marker"></span><code>codex</code></div>
+          <div class="body"><h3>Codex CLI</h3><p>Every task’s review includes a second AI from the other engine; on a Claude task that is Codex. Without it, the review step cannot finish. Codex as the main engine is an option: see <a href="#options">Options</a>.</p></div>
+          <div class="role">required</div>
+        </div>
+        <div class="row reveal" style="--c:var(--cyan)">
+          <div class="lead-c"><span class="marker"></span><code>docker</code></div>
+          <div class="body"><h3>Docker</h3><p>Only if your project runs in containers.</p></div>
+          <div class="role">optional</div>
+        </div>
+        <div class="row reveal" style="--c:var(--cyan)">
+          <div class="lead-c"><span class="marker"></span><code>csharpier</code></div>
+          <div class="body"><h3>CSharpier</h3><p>Only if you commit C# (<code>.cs</code>) files.</p></div>
+          <div class="role">optional</div>
+        </div>
+        <div class="row reveal" style="--c:var(--amber)">
+          <div class="lead-c"><span class="marker"></span><code>machine check</code></div>
+          <div class="body"><h3>Sanad checks the machine itself</h3><p>When a session starts, Sanad checks Git and Node.js, even when Node.js is missing. If one is missing, it offers the official install command and runs it only after your yes. Windows:</p>
+<pre class="cmd"><code>winget install OpenJS.NodeJS.LTS
+winget install Git.Git</code></pre>
+<p>macOS:</p>
+<pre class="cmd"><code>brew install node
+xcode-select --install</code></pre>
+<p>Linux: your system’s package manager (for example <code>sudo apt install git</code>).</p></div>
+          <div class="role">automatic</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- FIRST SESSION -->
+  <section class="sec" id="first" style="--sec:var(--violet)" aria-labelledby="first-h">
+    <div class="wrap">
+      <div class="sec-head reveal">
+        <div><span class="idx">03 / FIRST SESSION</span><h2 id="first-h">Your first session</h2></div>
+        <p class="note">A welcome, then one short note on what the setup step added. Nothing else to do.</p>
       </div>
       <div class="ledger">
         <div class="row reveal" style="--c:var(--cyan)">
-          <div class="lead-c"><span class="marker"></span><code>/sanad</code></div>
-          <div class="body"><h3>sanad</h3><p>The task loop itself. Classifies each request (teach, check, implement), routes implementation before any edit, then walks the six steps and talks in one line per stage.</p></div>
-          <div class="role">Loop</div>
+          <div class="lead-c"><span class="marker"></span><code>welcome</code></div>
+          <div class="body"><h3>A welcome, once per machine</h3><p>It comes with your first message, in the language of that message: what Sanad does, how to start, who reviews on this machine, and <code>claude -w &lt;name&gt;</code> for a second task at the same time.</p></div>
+          <div class="role">once</div>
         </div>
         <div class="row reveal" style="--c:var(--violet)">
-          <div class="lead-c"><span class="marker"></span><code>/braintrust</code></div>
-          <div class="body"><h3>braintrust</h3><p>For a tough call, it seats 2 to 6 specialists for the open questions (pragmatist, architect, skeptic, performance, product, database, security, authenticity). Each makes its case, then a separate boss reviews every report and gives one clear recommendation. Runs entirely on Claude, no API keys.</p></div>
-          <div class="role">Decide</div>
+          <div class="lead-c"><span class="marker"></span><code>settings.json</code></div>
+          <div class="body"><h3>What the setup step adds</h3><p>In <code>~/.claude/settings.json</code>: <code>permissions</code> (allow common git, build, test and read-only <code>gh</code> commands; deny <code>gh pr merge</code>, <code>gh release create</code>, <code>git add .</code> and <code>git add -A</code>; ask before <code>git push</code>), <code>attribution</code> (no AI attribution, no session link) and <code>skipWorkflowUsageWarning</code>. It tells you once what it added.</p><p>A list gets only its missing items; every other key stays as it is. The old file is copied first to <code>~/.claude/backups/sanad-setup-&lt;time&gt;/</code>. The settings apply from the next session.</p></div>
+          <div class="role">setup</div>
         </div>
         <div class="row reveal" style="--c:var(--amber)">
-          <div class="lead-c"><span class="marker"></span><code>/gate</code></div>
-          <div class="body"><h3>gate</h3><p>Checks the change against my full Definition of Done and security list: builds, tests, security, and edge cases, with every claim backed by real command output.</p></div>
-          <div class="role">Verify</div>
+          <div class="lead-c"><span class="marker"></span><code>effort</code></div>
+          <div class="body"><h3>No general effort settings</h3><p>The setup step does not write <code>effortLevel</code> or <code>modelSettings</code>. Each role keeps its model and effort in its own file (<code>agents/*.md</code>); the implementation stage runs at xhigh. A machine that already has those settings keeps them.</p></div>
+          <div class="role">setup</div>
         </div>
-        <div class="row reveal" style="--c:var(--violet)">
-          <div class="lead-c"><span class="marker"></span><code>/ship</code></div>
-          <div class="body"><h3>ship</h3><p>Writes a plain-language brief of the change (what, why, proof, impact), then opens a draft pull request on a safe branch, never straight to production, and waits for your approval.</p></div>
-          <div class="role">Ship</div>
+        <div class="row reveal" style="--c:var(--pink)">
+          <div class="lead-c"><span class="marker"></span><code>windows</code></div>
+          <div class="body"><h3>Docker tasks, only when needed</h3><p>The Docker idle task is registered only when <code>~/.claude/docker-idle.json</code> exists. The task that opens Docker Desktop is registered only when Docker Desktop is installed.</p></div>
+          <div class="role">Windows</div>
         </div>
       </div>
     </div>
   </section>
 
-  <!-- DIAL -->
-  <section class="sec" id="dial" style="--sec:var(--amber)" aria-labelledby="dial-h">
+  <!-- START -->
+  <section class="sec" id="start" style="--sec:var(--green)" aria-labelledby="start-h">
     <div class="wrap">
       <div class="sec-head reveal">
-        <div><span class="idx">03 / BRAINTRUST</span><h2 id="dial-h">Scale the room to the question</h2></div>
-        <p class="note">One word caps how many specialists sit. Each seat uses the model strongest for its lens; a separate boss always reviews the reports and makes the call.</p>
+        <div><span class="idx">04 / START</span><h2 id="start-h">How to start</h2></div>
+        <p class="note">No command to type: every request goes through Sanad.</p>
+      </div>
+      <div class="ledger">
+        <div class="row reveal" style="--c:var(--cyan)">
+          <div class="lead-c"><span class="marker"></span><code>your words</code></div>
+          <div class="body"><h3>Write the task</h3><p>In plain words, or give a Jira ticket.</p></div>
+          <div class="role">start</div>
+        </div>
+        <div class="row reveal" style="--c:var(--violet)">
+          <div class="lead-c"><span class="marker"></span><code>claude -w</code></div>
+          <div class="body"><h3>A second task at the same time</h3><p>Start another session in its own work folder (a git worktree):</p>
+<pre class="cmd"><code>claude -w &lt;name&gt;</code></pre></div>
+          <div class="role">parallel</div>
+        </div>
+        <div class="row reveal" style="--c:var(--amber)">
+          <div class="lead-c"><span class="marker"></span><code>jira</code></div>
+          <div class="body"><h3>A Jira ticket</h3><p>With the Atlassian connector, give the ticket key. Without it, paste the ticket text, or connect Jira in two steps. Step 1, in a terminal:</p>
+<pre class="cmd"><code>claude mcp add --transport http atlassian https://mcp.atlassian.com/v2/mcp</code></pre>
+<p>Step 2: restart Claude Code, type <code>/mcp</code>, choose <code>atlassian</code>, choose Authenticate, and sign in in the browser.</p></div>
+          <div class="role">jira</div>
+        </div>
+        <div class="row reveal" style="--c:var(--green)">
+          <div class="lead-c"><span class="marker"></span><code>stack</code></div>
+          <div class="body"><h3>A proven stack, or commands it finds</h3><p>Proven stacks have playbooks: .NET, React and Next.js; MySQL, SQL Server and PostgreSQL. On the first task in a repository, Sanad says whether yours is proven. If not, it finds the test and build commands itself: first in the project's own files, then in its CI file, then the usual commands of the language. It runs them once, saves them for this machine and says in one line what it uses and where it found it. It asks you only when nothing works, and then once.</p></div>
+          <div class="role">first task</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- WHO REVIEWS -->
+  <section class="sec" id="review" style="--sec:var(--pink)" aria-labelledby="review-h">
+    <div class="wrap">
+      <div class="sec-head reveal">
+        <div><span class="idx">05 / WHO REVIEWS</span><h2 id="review-h">Who reviews</h2></div>
+        <p class="note">The welcome tells you which of these this machine has. Every role is in <code>skills/sanad/reference/engines.md</code>.</p>
       </div>
       <div class="dial reveal">
         <table>
-          <thead><tr><th>Dial</th><th>Specialists</th><th>Seat models</th><th>Boss</th></tr></thead>
+          <thead><tr><th>Role</th><th>Runs on</th><th>Effort</th><th>What it does</th></tr></thead>
           <tbody>
-            <tr><td><code>low</code> <span class="q">quick</span></td><td>2</td><td><span class="tag-model opus">Opus</span> deep-risk · <span class="tag-model sonnet">Sonnet</span> practical</td><td>Fable, xhigh</td></tr>
-            <tr><td><code>medium</code> <span class="q">default</span></td><td>2–3</td><td><span class="tag-model opus">Opus</span> deep-risk · <span class="tag-model sonnet">Sonnet</span> practical</td><td>Fable, xhigh</td></tr>
-            <tr><td><code>high</code> <span class="q">deep</span></td><td>up to 4</td><td><span class="tag-model opus">Opus</span> deep-risk · <span class="tag-model sonnet">Sonnet</span> practical</td><td>Fable, xhigh</td></tr>
-            <tr><td><code>xhigh / max</code> <span class="q">on request</span></td><td>up to 6</td><td><span class="tag-model opus">Opus</span> deep-risk · <span class="tag-model sonnet">Sonnet</span> practical</td><td>Fable, xhigh</td></tr>
+            <tr><td><code>routing-boss</code></td><td>Fable</td><td>xhigh</td><td>Routes unclear or sensitive work and makes the final design call. Never writes code.</td></tr>
+            <tr><td><code>independent-reviewer</code></td><td><span class="tag-model opus">Opus</span></td><td>xhigh</td><td>Checks the risky files: access, data, money and files.</td></tr>
+            <tr><td><code>recheck-reviewer</code></td><td><span class="tag-model sonnet">Sonnet</span></td><td>high</td><td>Re-checks each fix.</td></tr>
+            <tr><td><code>braintrust-expert</code></td><td><span class="tag-model opus">Opus</span></td><td>xhigh</td><td>Deep-risk expert seats for a hard design question.</td></tr>
+            <tr><td><code>braintrust-expert-sonnet</code></td><td><span class="tag-model sonnet">Sonnet</span></td><td>high</td><td>Practical expert seats.</td></tr>
+            <tr><td><code>codex</code></td><td>Codex</td><td>xhigh</td><td>The second engine on every task (the <code>codex</code> command and the <code>~/.codex</code> folder).</td></tr>
+            <tr><td><code>second PC</code> <span class="q">option</span></td><td>—</td><td>—</td><td>Runs the builds and tests over SSH. See <a href="#options">Options</a>.</td></tr>
           </tbody>
         </table>
       </div>
     </div>
   </section>
 
-  <!-- GUARDRAILS -->
-  <section class="sec" id="guards" style="--sec:var(--green)" aria-labelledby="guards-h">
+  <!-- UPDATE -->
+  <section class="sec" id="update" style="--sec:var(--cyan)" aria-labelledby="update-h">
     <div class="wrap">
       <div class="sec-head reveal">
-        <div><span class="idx">04 / GUARDRAILS</span><h2 id="guards-h">The safety net</h2></div>
-        <p class="note">Deterministic Node scripts. They stay out of the way until a rule is about to be broken.</p>
+        <div><span class="idx">06 / UPDATE</span><h2 id="update-h">Update, or go back</h2></div>
+        <p class="note">When a newer version is out, Sanad shows one line at session start, once per version.</p>
       </div>
       <div class="ledger">
-        <div class="row reveal" style="--c:var(--amber)">
-          <div class="lead-c"><span class="marker"></span><code>policy-guard</code></div>
-          <div class="body"><h3>Publishing guard</h3><p>Publishing needs completed passing verification, a real evidence receipt, a finished reviewer run after the last change, then <code>REVIEW: PASS</code> and <code>GATE: PASS</code>. Protected branches and destructive commands are refused.</p></div>
-          <div class="role">hooks/</div>
-        </div>
         <div class="row reveal" style="--c:var(--cyan)">
-          <div class="lead-c"><span class="marker"></span><code>precommit-guard</code></div>
-          <div class="body"><h3>Secrets guard</h3><p>Denies a commit that carries a hardcoded secret (new files included), a credential file, or an AI-attribution line. Plain script, no AI, no delay.</p></div>
-          <div class="role">hooks/</div>
-        </div>
-        <div class="row reveal" style="--c:var(--pink)">
-          <div class="lead-c"><span class="marker"></span><code>stop-gate</code></div>
-          <div class="body"><h3>Definition-of-Done gate</h3><p>After a code change, missing, failed or pending verification blocks the turn once, then warns honestly. A dev server is not verification; a real test run is.</p></div>
-          <div class="role">hooks/</div>
+          <div class="lead-c"><span class="marker"></span><code>update</code></div>
+          <div class="body"><h3>Update</h3>
+<pre class="cmd"><code>claude plugin marketplace update sanad
+claude plugin update sanad@sanad</code></pre>
+<p>Then restart Claude Code.</p></div>
+          <div class="role">update</div>
         </div>
         <div class="row reveal" style="--c:var(--amber)">
-          <div class="lead-c"><span class="marker"></span><code>csharpier · session</code></div>
-          <div class="body"><h3>Format and state</h3><p>Unformatted or partly staged C# files cannot be committed. Every session starts by printing branch, ahead/behind, uncommitted count and PR state.</p></div>
-          <div class="role">hooks/</div>
+          <div class="lead-c"><span class="marker"></span><code>go back</code></div>
+          <div class="body"><h3>Go back one version</h3><p>Tested on a test install, from 1.0.3 back to 1.0.2. <code>--keep-data</code> keeps Sanad’s data folder, with the learned expert lessons.</p>
+<pre class="cmd"><code>claude plugin uninstall sanad@sanad --keep-data
+claude plugin marketplace remove sanad
+git clone https://github.com/developzone5/sanad sanad-previous
+cd sanad-previous
+git log --format="%h %s" -n 2 -- .claude-plugin/plugin.json</code></pre>
+<p>The second line of the log is the commit of the version before. Check it out, then install from that folder:</p>
+<pre class="cmd"><code>git checkout &lt;that commit&gt;
+cd ..
+claude plugin install sanad --marketplace ./sanad-previous</code></pre>
+<p>Then start a new Claude Code session.</p></div>
+          <div class="role">rollback</div>
         </div>
         <div class="row reveal" style="--c:var(--green)">
-          <div class="lead-c"><span class="marker"></span><code>CLAUDE.md</code></div>
-          <div class="body"><h3>The rulebook</h3><p>Always-on: a professional engineering bar, the security gate, Definition of Done, git and PR flow, and a hard "be short by default" rule.</p></div>
-          <div class="role">global</div>
+          <div class="lead-c"><span class="marker"></span><code>newest</code></div>
+          <div class="body"><h3>Back to the newest version</h3>
+<pre class="cmd"><code>claude plugin uninstall sanad@sanad --keep-data
+claude plugin marketplace remove sanad
+claude plugin install sanad --marketplace developzone5/sanad</code></pre></div>
+          <div class="role">rollback</div>
         </div>
       </div>
     </div>
   </section>
 
-  <!-- DOWNLOAD -->
-  <section class="sec" id="get" aria-labelledby="get-h">
+  <!-- OPTIONS -->
+  <section class="sec" id="options" style="--sec:var(--violet)" aria-labelledby="options-h">
     <div class="wrap">
-      <div class="get reveal">
-        <div>
-          <h2 id="get-h">Take the whole setup</h2>
-          <p>One zip with the rulebook, settings, every skill, the pinned agents and all five guards with their tests. Unzip, run <code>install.ps1</code>, restart Claude Code.</p>
-          <div class="files"><b>CLAUDE.md</b> · <b>settings.json</b> · <b>skills/</b> · <b>hooks/</b> · <b>agents/</b> · <b>scripts/</b> · <b>README.md</b></div>
+      <div class="sec-head reveal">
+        <div><span class="idx">07 / OPTIONS</span><h2 id="options-h">Options</h2></div>
+        <p class="note">One PC and Claude Code are enough. These two are extras.</p>
+      </div>
+      <div class="ledger">
+        <div class="row reveal" style="--c:var(--violet)">
+          <div class="lead-c"><span class="marker"></span><code>codex</code></div>
+          <div class="body"><h3>Codex</h3><p>Install the Codex CLI. When <code>~/.codex</code> exists, the setup step places Sanad’s Codex roles (<code>~/.codex/agents/</code>) and skills (<code>~/.agents/skills/</code>), and adds its keys to <code>~/.codex/config.toml</code>. Without an engine setting, Sanad asks for each new task: Claude or Codex. To set it once:</p>
+<pre class="cmd"><code>git config --global sanad.engine codex</code></pre>
+<p>Use <code>claude</code> instead of <code>codex</code> to always use Claude. Claude Code’s hooks do not run in Codex; there, a task follows the same steps, and a Sanad script checks that each step is done.</p></div>
+          <div class="role">engine</div>
         </div>
-        <a class="btn btn-primary" href="https://github.com/developzone5/sanad">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3v12m0 0 4-4m-4 4-4-4M5 21h14"/></svg>
-          Download the setup
-        </a>
+        <div class="row reveal" style="--c:var(--cyan)">
+          <div class="lead-c"><span class="marker"></span><code>second PC</code></div>
+          <div class="body"><h3>A second PC</h3><p>A Windows PC you reach over SSH can run the builds and tests, so your own PC stays free:</p>
+<pre class="cmd"><code>git config --global sanad.remoteHost &lt;ssh-name&gt;</code></pre>
+<p>Then, in each repository, the path of its clone on that PC:</p>
+<pre class="cmd"><code>git config sanad.remoteRepo &lt;path-on-that-pc&gt;</code></pre>
+<p>Sanad sends your exact working tree there, uncommitted work included, with no push. If that PC does not answer, the work runs on this PC, and one line says so. Without a second PC, heavy runs use at most half of this PC’s cores.</p></div>
+          <div class="role">option</div>
+        </div>
       </div>
     </div>
   </section>
+
+  <!-- WHAT'S INSIDE -->
+  <section class="sec" id="inside" style="--sec:var(--green)" aria-labelledby="inside-h">
+    <div class="wrap">
+      <div class="sec-head reveal">
+        <div><span class="idx">08 / WHAT’S INSIDE</span><h2 id="inside-h">The safety net</h2></div>
+        <p class="note">Skills: <code>sanad</code>, <code>sanad-implementation</code>, <code>braintrust</code>, <code>gate</code>, <code>ship</code>, <code>demo</code>. The hooks are registered in <code>hooks/hooks.json</code> and make no model calls.</p>
+      </div>
+      <div class="ledger">
+        <div class="row reveal" style="--c:var(--amber)">
+          <div class="lead-c"><span class="marker"></span><code>policy-guard</code></div>
+          <div class="body"><h3>Publishing guard</h3><p>Before a shell command: branch, destructive and publishing rules. A push needs passing proof and a finished review.</p></div>
+          <div class="role">hooks/</div>
+        </div>
+        <div class="row reveal" style="--c:var(--cyan)">
+          <div class="lead-c"><span class="marker"></span><code>precommit-guard</code></div>
+          <div class="body"><h3>Secrets guard</h3><p>Before a commit or push: no secrets, credential files or AI attribution.</p></div>
+          <div class="role">hooks/</div>
+        </div>
+        <div class="row reveal" style="--c:var(--pink)">
+          <div class="lead-c"><span class="marker"></span><code>stop-gate</code></div>
+          <div class="body"><h3>Definition-of-Done gate</h3><p>At the end of a turn, a code change needs a real test run. A dev server is not proof.</p></div>
+          <div class="role">hooks/</div>
+        </div>
+        <div class="row reveal" style="--c:var(--amber)">
+          <div class="lead-c"><span class="marker"></span><code>csharpier · check-lock</code></div>
+          <div class="body"><h3>Format and lock</h3><p>No unformatted C# files in a commit. No edit in a repository while a check runs there.</p></div>
+          <div class="role">hooks/</div>
+        </div>
+        <div class="row reveal" style="--c:var(--violet)">
+          <div class="lead-c"><span class="marker"></span><code>sanad-context · session-start</code></div>
+          <div class="body"><h3>Rulebook and state</h3><p>Every session and helper agent gets the rulebook (<code>CLAUDE.md</code>). The session start runs the setup step, then shows the branch, ahead/behind, uncommitted files and the PR.</p></div>
+          <div class="role">hooks/</div>
+        </div>
+        <div class="row reveal" style="--c:var(--green)">
+          <div class="lead-c"><span class="marker"></span><code>machine check · welcome</code></div>
+          <div class="body"><h3>A new machine</h3><p>At session start, the Node.js and Git versions, with a plain shell command. With your first message on a new machine, the welcome.</p></div>
+          <div class="role">hooks/</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- CHANGE SANAD -->
+  <section class="sec" id="change" style="--sec:var(--amber)" aria-labelledby="change-h">
+    <div class="wrap">
+      <div class="sec-head reveal">
+        <div><span class="idx">09 / CHANGE SANAD</span><h2 id="change-h">Change Sanad itself</h2></div>
+        <p class="note">The full rules: <code>skills/sanad/reference/workflow-changes.md</code>.</p>
+      </div>
+      <div class="ledger">
+        <div class="row reveal" style="--c:var(--cyan)">
+          <div class="lead-c"><span class="marker"></span><code>1 · branch</code></div>
+          <div class="body"><h3>Make a branch</h3><p>A branch of this repository.</p></div>
+          <div class="role">git</div>
+        </div>
+        <div class="row reveal" style="--c:var(--violet)">
+          <div class="lead-c"><span class="marker"></span><code>2 · try</code></div>
+          <div class="body"><h3>Try it in a session of its own</h3><p>There the setup step changes nothing on your machine; it only lists what it would change.</p>
+<pre class="cmd"><code>claude --plugin-dir &lt;folder&gt;</code></pre></div>
+          <div class="role">try</div>
+        </div>
+        <div class="row reveal" style="--c:var(--green)">
+          <div class="lead-c"><span class="marker"></span><code>3 · test</code></div>
+          <div class="body"><h3>Run only the tests of the change</h3>
+<pre class="cmd"><code>node --test &lt;test files&gt;</code></pre></div>
+          <div class="role">test</div>
+        </div>
+        <div class="row reveal" style="--c:var(--amber)">
+          <div class="lead-c"><span class="marker"></span><code>4 · version</code></div>
+          <div class="body"><h3>Raise the version</h3><p>In <code>.claude-plugin/plugin.json</code>. Without it, <code>claude plugin update</code> delivers nothing, and the PR check fails.</p></div>
+          <div class="role">version</div>
+        </div>
+        <div class="row reveal" style="--c:var(--pink)">
+          <div class="lead-c"><span class="marker"></span><code>5 · PR</code></div>
+          <div class="body"><h3>Open a pull request</h3><p>GitHub runs every test part on Windows, macOS and Linux.</p></div>
+          <div class="role">GitHub</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ARABIC: the same content, right to left -->
+  <div dir="rtl" lang="ar">
+  <section class="sec" id="ar" style="--sec:var(--violet)" aria-labelledby="ar-h">
+    <div class="wrap">
+      <div class="sec-head reveal">
+        <div><span class="idx">سند · بالعربية</span><h2 id="ar-h">لا يخرج أي تغيير دون سلسلة دليل موثّقة.</h2></div>
+        <p class="note"><a href="#top" lang="en" dir="ltr">English ↑</a></p>
+      </div>
+      <p class="lead"><b>سند</b> حلقة عمل هندسية لـ Claude Code (ولـ Codex)، ولكل خطوة فيها بوابة. تمرّ كل مهمة بالخطوات نفسها، ولكل خطوة فحص يجب أن ينجح. كل قولٍ بأن الكود «يُبنى» أو «ينجح» يأتي معه الأمر الحقيقي ومخرجاته الحقيقية.</p>
+      <p class="lead">والاسم عربي: السند هو سلسلة الرواة الذين نقلوا الخبر، ولا يُوثَق بالخبر حتى تُفحص كل حلقة في السلسلة.</p>
+      <div class="actions">
+        <a class="btn btn-primary" href="#ar-install">التثبيت بأمر واحد</a>
+        <a class="btn btn-ghost" href="https://github.com/developzone5/sanad#arabic">اقرأ README</a>
+      </div>
+    </div>
+  </section>
+
+  <!-- AR: WHAT IT DOES -->
+  <section class="sec" id="ar-does" style="--sec:var(--cyan)" aria-labelledby="ar-does-h">
+    <div class="wrap">
+      <div class="sec-head reveal">
+        <div><span class="idx">01 / ماذا يفعل</span><h2 id="ar-does-h">ستة وعود في كل مهمة</h2></div>
+        <p class="note">كل طلب يمرّ عبر سند. تكتب المهمة بكلمات بسيطة، وتجري هذه الخطوات وحدها.</p>
+      </div>
+      <div class="loop">
+        <div class="step reveal" style="--c:var(--cyan)">
+          <div class="num">01</div><div class="cmd">المواضع</div><h3>كل موضع يمسّه طلبك</h3>
+          <p>بحثٌ يسرد كل موضع يمسّه طلبك، قبل كتابة أي كود.</p>
+        </div>
+        <div class="step reveal" style="--c:var(--amber)">
+          <div class="num">02</div><div class="cmd">الخطة</div><h3>خطة قصيرة أولًا</h3>
+          <p>ترى خطة قصيرة قبل أن يُكتب أي كود.</p>
+        </div>
+        <div class="step reveal" style="--c:var(--violet)">
+          <div class="num">03</div><div class="cmd">يفشل ثم ينجح</div><h3>دليل على الإصلاح</h3>
+          <p>اختبار يفشل قبل الإصلاح وينجح بعده.</p>
+        </div>
+        <div class="step reveal" style="--c:var(--green)">
+          <div class="num">04</div><div class="cmd">المراجعة</div><h3>مراجعة مستقلة</h3>
+          <p>يفحص التغييرَ مراجعون من الذكاء الاصطناعي لم يكتبوه.</p>
+        </div>
+        <div class="step reveal" style="--c:var(--pink)">
+          <div class="num">05</div><div class="cmd">المتصفح</div><h3>الصفحة تُفتح فعلًا</h3>
+          <p>يجرّب سند الصفحة التي تغيّرت في متصفح حقيقي.</p>
+        </div>
+        <div class="step reveal" style="--c:var(--violet)">
+          <div class="num">06</div><div class="cmd">موافقتك</div><h3>لا شيء دونك</h3>
+          <p>لا يدفع (push) شيئًا دون موافقتك، ولا يدمج (merge) أبدًا.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- AR: INSTALL -->
+  <section class="sec" id="ar-install" aria-labelledby="ar-install-h">
+    <div class="wrap">
+      <div class="get reveal">
+        <div>
+          <h2 id="ar-install-h">التثبيت بأمر واحد</h2>
+          <p>ثم افتح جلسة جديدة في Claude Code. لا يُضاف شيء إلى مستودعات مشاريعك.</p>
+          <pre class="cmd"><code>claude plugin install sanad --marketplace developzone5/sanad</code></pre>
+        </div>
+        <a class="btn btn-primary" href="https://github.com/developzone5/sanad">افتحه على GitHub</a>
+      </div>
+    </div>
+  </section>
+
+  <!-- AR: MACHINE -->
+  <section class="sec" id="ar-needs" style="--sec:var(--amber)" aria-labelledby="ar-needs-h">
+    <div class="wrap">
+      <div class="sec-head reveal">
+        <div><span class="idx">02 / الجهاز</span><h2 id="ar-needs-h">ما يحتاجه الجهاز</h2></div>
+        <p class="note"><b>Windows وmacOS وLinux.</b> يختبر GitHub الأنظمة الثلاثة مع كل طلب دمج: التثبيت كما يثبّته المطوّر، وخطوة الإعداد، وكل أجزاء الاختبارات، واختبارات المسار الكامل (<code>.github/workflows/tests.yml</code>).</p>
+      </div>
+      <div class="ledger">
+        <div class="row reveal" style="--c:var(--violet)">
+          <div class="lead-c"><span class="marker"></span><code>claude</code></div>
+          <div class="body"><h3>Claude Code</h3><p>المثبّت الأصلي لا يحتاج إلى Node.js. على macOS وLinux:</p>
+<pre class="cmd"><code>curl -fsSL https://claude.ai/install.sh | bash</code></pre>
+<p>على Windows (في PowerShell):</p>
+<pre class="cmd"><code>irm https://claude.ai/install.ps1 | iex</code></pre></div>
+          <div class="role">مطلوب</div>
+        </div>
+        <div class="row reveal" style="--c:var(--green)">
+          <div class="lead-c"><span class="marker"></span><code>node</code></div>
+          <div class="body"><h3>Node.js الإصدار 20 أو أحدث</h3><p>حرّاس سند وأدواته سكربتات Node.js.</p></div>
+          <div class="role">مطلوب</div>
+        </div>
+        <div class="row reveal" style="--c:var(--green)">
+          <div class="lead-c"><span class="marker"></span><code>git</code></div>
+          <div class="body"><h3>Git</h3><p>يعمل سند داخل مستودع Git الخاص بك: الفروع والإيداعات.</p></div>
+          <div class="role">مطلوب</div>
+        </div>
+        <div class="row reveal" style="--c:var(--cyan)">
+          <div class="lead-c"><span class="marker"></span><code>gh</code></div>
+          <div class="body"><h3>GitHub CLI</h3><p>بدونه يعطيك سند، عند خطوة طلب الدمج (PR)، رابطًا تفتح به الطلب في المتصفح.</p></div>
+          <div class="role">اختياري</div>
+        </div>
+        <div class="row reveal" style="--c:var(--cyan)">
+          <div class="lead-c"><span class="marker"></span><code>codex</code></div>
+          <div class="body"><h3>Codex CLI</h3><p>في مراجعة كل مهمة ذكاء ثانٍ من المحرّك الآخر؛ وفي مهمة Claude يكون هو Codex. بدونه لا تكتمل خطوة المراجعة. أما استخدام Codex محرّكًا رئيسيًا فهو خيار: انظر <a href="#ar-options">الخيارات</a>.</p></div>
+          <div class="role">مطلوب</div>
+        </div>
+        <div class="row reveal" style="--c:var(--cyan)">
+          <div class="lead-c"><span class="marker"></span><code>docker</code></div>
+          <div class="body"><h3>Docker</h3><p>فقط إن كان مشروعك يعمل في حاويات.</p></div>
+          <div class="role">اختياري</div>
+        </div>
+        <div class="row reveal" style="--c:var(--cyan)">
+          <div class="lead-c"><span class="marker"></span><code>csharpier</code></div>
+          <div class="body"><h3>CSharpier</h3><p>فقط إن كنت تُودِع (commit) ملفات C# (<code>.cs</code>).</p></div>
+          <div class="role">اختياري</div>
+        </div>
+        <div class="row reveal" style="--c:var(--amber)">
+          <div class="lead-c"><span class="marker"></span><code>machine check</code></div>
+          <div class="body"><h3>يفحص سند الجهاز بنفسه</h3><p>عند بدء الجلسة يفحص سند وجود Git وNode.js، حتى لو لم يكن Node.js مثبتًا. إن نقص أحدهما اقترح عليك أمر التثبيت الرسمي، ولا يشغّله إلا بعد موافقتك. على Windows:</p>
+<pre class="cmd"><code>winget install OpenJS.NodeJS.LTS
+winget install Git.Git</code></pre>
+<p>على macOS:</p>
+<pre class="cmd"><code>brew install node
+xcode-select --install</code></pre>
+<p>على Linux: مدير الحزم في نظامك (مثل <code>sudo apt install git</code>).</p></div>
+          <div class="role">تلقائي</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- AR: FIRST SESSION -->
+  <section class="sec" id="ar-first" style="--sec:var(--violet)" aria-labelledby="ar-first-h">
+    <div class="wrap">
+      <div class="sec-head reveal">
+        <div><span class="idx">03 / الجلسة الأولى</span><h2 id="ar-first-h">جلستك الأولى</h2></div>
+        <p class="note">ترحيب، ثم ملاحظة قصيرة بما أضافته خطوة الإعداد. لا شيء آخر عليك فعله.</p>
+      </div>
+      <div class="ledger">
+        <div class="row reveal" style="--c:var(--cyan)">
+          <div class="lead-c"><span class="marker"></span><code>welcome</code></div>
+          <div class="body"><h3>ترحيب مرة واحدة لكل جهاز</h3><p>يظهر مع رسالتك الأولى، وبلغة تلك الرسالة: ما يفعله سند، وكيف تبدأ، ومن يراجع على هذا الجهاز، والأمر <code>claude -w &lt;name&gt;</code> لمهمة ثانية في الوقت نفسه.</p></div>
+          <div class="role">مرة واحدة</div>
+        </div>
+        <div class="row reveal" style="--c:var(--violet)">
+          <div class="lead-c"><span class="marker"></span><code>settings.json</code></div>
+          <div class="body"><h3>ما تضيفه خطوة الإعداد</h3><p>في <code>~/.claude/settings.json</code>: المفتاح <code>permissions</code> (السماح بأوامر git الشائعة وأوامر البناء والاختبار وأوامر <code>gh</code> التي تقرأ فقط؛ ومنع <code>gh pr merge</code> و<code>gh release create</code> و<code>git add .</code> و<code>git add -A</code>؛ والسؤال قبل <code>git push</code>)، والمفتاح <code>attribution</code> (لا نسبة للذكاء الاصطناعي ولا رابط للجلسة)، والمفتاح <code>skipWorkflowUsageWarning</code>. وتخبرك مرة واحدة بما أضافت.</p><p>تُضاف إلى كل قائمة العناصر الناقصة منها فقط، وتبقى المفاتيح الأخرى كما هي. وتُحفظ أولًا نسخة من الملف القديم في <code>~/.claude/backups/sanad-setup-&lt;time&gt;/</code>. وتسري الإعدادات من الجلسة التالية.</p></div>
+          <div class="role">الإعداد</div>
+        </div>
+        <div class="row reveal" style="--c:var(--amber)">
+          <div class="lead-c"><span class="marker"></span><code>effort</code></div>
+          <div class="body"><h3>لا إعدادات جهد عامة</h3><p>لا تكتب خطوة الإعداد <code>effortLevel</code> ولا <code>modelSettings</code>. يحفظ كل دور نموذجه ومستوى جهده في ملفه الخاص (<code>agents/*.md</code>)، ومرحلة التنفيذ تعمل بمستوى xhigh. والجهاز الذي فيه هذه الإعدادات من قبل يحتفظ بها.</p></div>
+          <div class="role">الإعداد</div>
+        </div>
+        <div class="row reveal" style="--c:var(--pink)">
+          <div class="lead-c"><span class="marker"></span><code>windows</code></div>
+          <div class="body"><h3>مهام Docker عند الحاجة فقط</h3><p>لا تُسجَّل مهمة إيقاف Docker عند الخمول إلا إذا وُجد الملف <code>~/.claude/docker-idle.json</code>، ولا تُسجَّل مهمة فتح Docker Desktop إلا إذا كان مثبتًا.</p></div>
+          <div class="role">Windows</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- AR: START -->
+  <section class="sec" id="ar-start" style="--sec:var(--green)" aria-labelledby="ar-start-h">
+    <div class="wrap">
+      <div class="sec-head reveal">
+        <div><span class="idx">04 / البداية</span><h2 id="ar-start-h">كيف تبدأ</h2></div>
+        <p class="note">لا أمر تكتبه: كل طلب يمرّ عبر سند.</p>
+      </div>
+      <div class="ledger">
+        <div class="row reveal" style="--c:var(--cyan)">
+          <div class="lead-c"><span class="marker"></span><code>your words</code></div>
+          <div class="body"><h3>اكتب المهمة</h3><p>بكلمات بسيطة، أو أعطه تذكرة Jira.</p></div>
+          <div class="role">البداية</div>
+        </div>
+        <div class="row reveal" style="--c:var(--violet)">
+          <div class="lead-c"><span class="marker"></span><code>claude -w</code></div>
+          <div class="body"><h3>مهمة ثانية في الوقت نفسه</h3><p>افتح جلسة أخرى في مجلد عمل مستقل (git worktree):</p>
+<pre class="cmd"><code>claude -w &lt;name&gt;</code></pre></div>
+          <div class="role">بالتوازي</div>
+        </div>
+        <div class="row reveal" style="--c:var(--amber)">
+          <div class="lead-c"><span class="marker"></span><code>jira</code></div>
+          <div class="body"><h3>تذكرة Jira</h3><p>مع موصل Atlassian، أعطه مفتاح التذكرة. وبدونه، الصق نص التذكرة، أو اربط Jira بخطوتين. الخطوة الأولى، في الطرفية:</p>
+<pre class="cmd"><code>claude mcp add --transport http atlassian https://mcp.atlassian.com/v2/mcp</code></pre>
+<p>الخطوة الثانية: أعد تشغيل Claude Code، واكتب <code>/mcp</code>، واختر <code>atlassian</code>، ثم Authenticate، وسجّل الدخول في المتصفح.</p></div>
+          <div class="role">Jira</div>
+        </div>
+        <div class="row reveal" style="--c:var(--green)">
+          <div class="lead-c"><span class="marker"></span><code>stack</code></div>
+          <div class="body"><h3>تقنية مثبتة، أو أوامر يجدها بنفسه</h3><p>التقنيات المثبتة هي التي لدى سند أدلة عمل لها: ‏.NET وReact وNext.js، وMySQL وSQL Server وPostgreSQL. في أول مهمة داخل أي مستودع يخبرك سند هل تقنيته مثبتة. إن لم تكن، يجد أمر الاختبار وأمر البناء بنفسه: أولًا في ملفات المشروع، ثم في ملف CI، ثم الأوامر المعتادة للغة. يشغّلها مرة واحدة، ويحفظها لهذا الجهاز، ويخبرك في سطر واحد بما سيستخدمه ومن أين وجده. لا يسألك إلا إذا لم ينجح شيء، وعندها مرة واحدة فقط.</p></div>
+          <div class="role">أول مهمة</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- AR: WHO REVIEWS -->
+  <section class="sec" id="ar-review" style="--sec:var(--pink)" aria-labelledby="ar-review-h">
+    <div class="wrap">
+      <div class="sec-head reveal">
+        <div><span class="idx">05 / المراجعون</span><h2 id="ar-review-h">من يراجع</h2></div>
+        <p class="note">يخبرك الترحيب أيّ هؤلاء متاح على جهازك. الأدوار كلها في <code>skills/sanad/reference/engines.md</code>.</p>
+      </div>
+      <div class="dial reveal">
+        <table>
+          <thead><tr><th>الدور</th><th>يعمل على</th><th>الجهد</th><th>ماذا يفعل</th></tr></thead>
+          <tbody>
+            <tr><td><code>routing-boss</code></td><td>Fable</td><td>xhigh</td><td>يوجّه العمل غير الواضح أو الحساس، ويتخذ قرار التصميم الأخير. لا يكتب كودًا أبدًا.</td></tr>
+            <tr><td><code>independent-reviewer</code></td><td><span class="tag-model opus">Opus</span></td><td>xhigh</td><td>يفحص الملفات الحساسة: الصلاحيات والبيانات والمال والملفات.</td></tr>
+            <tr><td><code>recheck-reviewer</code></td><td><span class="tag-model sonnet">Sonnet</span></td><td>high</td><td>يعيد الفحص بعد كل إصلاح.</td></tr>
+            <tr><td><code>braintrust-expert</code></td><td><span class="tag-model opus">Opus</span></td><td>xhigh</td><td>مقاعد خبراء المخاطر العميقة لسؤال تصميم صعب.</td></tr>
+            <tr><td><code>braintrust-expert-sonnet</code></td><td><span class="tag-model sonnet">Sonnet</span></td><td>high</td><td>مقاعد الخبراء العمليين.</td></tr>
+            <tr><td><code>codex</code></td><td>Codex</td><td>xhigh</td><td>المحرّك الثاني في كل مهمة (الأمر <code>codex</code> والمجلد <code>~/.codex</code>).</td></tr>
+            <tr><td><code>second PC</code> <span class="q">خيار</span></td><td>—</td><td>—</td><td>يشغّل البناء والاختبارات عبر SSH. انظر <a href="#ar-options">الخيارات</a>.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- AR: UPDATE -->
+  <section class="sec" id="ar-update" style="--sec:var(--cyan)" aria-labelledby="ar-update-h">
+    <div class="wrap">
+      <div class="sec-head reveal">
+        <div><span class="idx">06 / التحديث</span><h2 id="ar-update-h">التحديث، أو الرجوع</h2></div>
+        <p class="note">عند صدور نسخة أحدث، يعرض سند سطرًا واحدًا عند بدء الجلسة، مرة واحدة لكل نسخة.</p>
+      </div>
+      <div class="ledger">
+        <div class="row reveal" style="--c:var(--cyan)">
+          <div class="lead-c"><span class="marker"></span><code>update</code></div>
+          <div class="body"><h3>التحديث</h3>
+<pre class="cmd"><code>claude plugin marketplace update sanad
+claude plugin update sanad@sanad</code></pre>
+<p>ثم أعد تشغيل Claude Code.</p></div>
+          <div class="role">تحديث</div>
+        </div>
+        <div class="row reveal" style="--c:var(--amber)">
+          <div class="lead-c"><span class="marker"></span><code>go back</code></div>
+          <div class="body"><h3>الرجوع نسخة واحدة</h3><p>جُرّبت هذه الخطوات على تثبيت تجريبي، من النسخة 1.0.3 إلى 1.0.2. الخيار <code>--keep-data</code> يُبقي مجلد بيانات سند، وفيه دروس الخبراء المتعلَّمة.</p>
+<pre class="cmd"><code>claude plugin uninstall sanad@sanad --keep-data
+claude plugin marketplace remove sanad
+git clone https://github.com/developzone5/sanad sanad-previous
+cd sanad-previous
+git log --format="%h %s" -n 2 -- .claude-plugin/plugin.json</code></pre>
+<p>السطر الثاني من السجل هو الإيداع (commit) الذي فيه النسخة السابقة. انتقل إليه، ثم ثبّت من ذلك المجلد:</p>
+<pre class="cmd"><code>git checkout &lt;that commit&gt;
+cd ..
+claude plugin install sanad --marketplace ./sanad-previous</code></pre>
+<p>ثم افتح جلسة جديدة في Claude Code.</p></div>
+          <div class="role">رجوع</div>
+        </div>
+        <div class="row reveal" style="--c:var(--green)">
+          <div class="lead-c"><span class="marker"></span><code>newest</code></div>
+          <div class="body"><h3>العودة إلى أحدث نسخة</h3>
+<pre class="cmd"><code>claude plugin uninstall sanad@sanad --keep-data
+claude plugin marketplace remove sanad
+claude plugin install sanad --marketplace developzone5/sanad</code></pre></div>
+          <div class="role">رجوع</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- AR: OPTIONS -->
+  <section class="sec" id="ar-options" style="--sec:var(--violet)" aria-labelledby="ar-options-h">
+    <div class="wrap">
+      <div class="sec-head reveal">
+        <div><span class="idx">07 / الخيارات</span><h2 id="ar-options-h">الخيارات</h2></div>
+        <p class="note">جهاز واحد وClaude Code يكفيان. هذان إضافتان.</p>
+      </div>
+      <div class="ledger">
+        <div class="row reveal" style="--c:var(--violet)">
+          <div class="lead-c"><span class="marker"></span><code>codex</code></div>
+          <div class="body"><h3>Codex</h3><p>ثبّت Codex CLI. إذا وُجد المجلد <code>~/.codex</code>، تضع خطوة الإعداد أدوار سند الخاصة بـ Codex في <code>~/.codex/agents/</code> ومهاراته في <code>~/.agents/skills/</code>، وتضيف مفاتيحه إلى <code>~/.codex/config.toml</code>. إن لم تحدّد محرّكًا، يسألك سند في كل مهمة جديدة: Claude أم Codex. لتحديده مرة واحدة:</p>
+<pre class="cmd"><code>git config --global sanad.engine codex</code></pre>
+<p>اكتب <code>claude</code> بدل <code>codex</code> لتستخدم Claude دائمًا. خطافات (hooks) Claude Code لا تعمل في Codex؛ هناك تتبع المهمة الخطوات نفسها، ويتحقق سكربت من سند من إتمام كل خطوة.</p></div>
+          <div class="role">المحرّك</div>
+        </div>
+        <div class="row reveal" style="--c:var(--cyan)">
+          <div class="lead-c"><span class="marker"></span><code>second PC</code></div>
+          <div class="body"><h3>جهاز ثانٍ</h3><p>جهاز Windows تصل إليه عبر SSH يمكنه تشغيل البناء والاختبارات، فيبقى جهازك متفرغًا:</p>
+<pre class="cmd"><code>git config --global sanad.remoteHost &lt;ssh-name&gt;</code></pre>
+<p>ثم في كل مستودع، مسار نسخته على ذلك الجهاز:</p>
+<pre class="cmd"><code>git config sanad.remoteRepo &lt;path-on-that-pc&gt;</code></pre>
+<p>يرسل سند شجرة العمل كما هي، مع التغييرات غير المودَعة، دون أي push. إن لم يردّ ذلك الجهاز يجري العمل على هذا الجهاز، ويخبرك سطر واحد بذلك. وبدون جهاز ثانٍ، لا تستخدم المهام الثقيلة أكثر من نصف أنوية المعالج في هذا الجهاز.</p></div>
+          <div class="role">خيار</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- AR: WHAT'S INSIDE -->
+  <section class="sec" id="ar-inside" style="--sec:var(--green)" aria-labelledby="ar-inside-h">
+    <div class="wrap">
+      <div class="sec-head reveal">
+        <div><span class="idx">08 / ما بداخله</span><h2 id="ar-inside-h">شبكة الأمان</h2></div>
+        <p class="note">المهارات: <code>sanad</code> و<code>sanad-implementation</code> و<code>braintrust</code> و<code>gate</code> و<code>ship</code> و<code>demo</code>. والخطافات مسجّلة في <code>hooks/hooks.json</code>، ولا تستدعي أي نموذج.</p>
+      </div>
+      <div class="ledger">
+        <div class="row reveal" style="--c:var(--amber)">
+          <div class="lead-c"><span class="marker"></span><code>policy-guard</code></div>
+          <div class="body"><h3>حارس النشر</h3><p>قبل أي أمر في الطرفية: قواعد الفروع والأوامر الخطرة والنشر. ولا يمرّ push إلا بدليل ناجح ومراجعة مكتملة.</p></div>
+          <div class="role">hooks/</div>
+        </div>
+        <div class="row reveal" style="--c:var(--cyan)">
+          <div class="lead-c"><span class="marker"></span><code>precommit-guard</code></div>
+          <div class="body"><h3>حارس الأسرار</h3><p>قبل أي إيداع أو push: لا أسرار، ولا ملفات اعتماد، ولا نسبة للذكاء الاصطناعي.</p></div>
+          <div class="role">hooks/</div>
+        </div>
+        <div class="row reveal" style="--c:var(--pink)">
+          <div class="lead-c"><span class="marker"></span><code>stop-gate</code></div>
+          <div class="body"><h3>بوابة تعريف الإنجاز</h3><p>في نهاية كل دور، يحتاج أي تغيير في الكود إلى تشغيل حقيقي للاختبارات. وتشغيل خادم التطوير ليس دليلًا.</p></div>
+          <div class="role">hooks/</div>
+        </div>
+        <div class="row reveal" style="--c:var(--amber)">
+          <div class="lead-c"><span class="marker"></span><code>csharpier · check-lock</code></div>
+          <div class="body"><h3>التنسيق والقفل</h3><p>لا ملفات C# غير منسّقة في أي إيداع. ولا تعديل في مستودع ما دام فيه فحص يعمل.</p></div>
+          <div class="role">hooks/</div>
+        </div>
+        <div class="row reveal" style="--c:var(--violet)">
+          <div class="lead-c"><span class="marker"></span><code>sanad-context · session-start</code></div>
+          <div class="body"><h3>كتاب القواعد والحالة</h3><p>تحصل كل جلسة وكل وكيل مساعد على كتاب القواعد (<code>CLAUDE.md</code>). وعند بدء الجلسة تعمل خطوة الإعداد، ثم يظهر الفرع، وما سبق به الفرع البعيد أو تأخر عنه، والملفات غير المودَعة، وطلب الدمج.</p></div>
+          <div class="role">hooks/</div>
+        </div>
+        <div class="row reveal" style="--c:var(--green)">
+          <div class="lead-c"><span class="marker"></span><code>machine check · welcome</code></div>
+          <div class="body"><h3>جهاز جديد</h3><p>عند بدء الجلسة يظهر إصدارا Node.js وGit، بأمر طرفية بسيط. ومع رسالتك الأولى على جهاز جديد يظهر الترحيب.</p></div>
+          <div class="role">hooks/</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- AR: CHANGE SANAD -->
+  <section class="sec" id="ar-change" style="--sec:var(--amber)" aria-labelledby="ar-change-h">
+    <div class="wrap">
+      <div class="sec-head reveal">
+        <div><span class="idx">09 / تعديل سند</span><h2 id="ar-change-h">تعديل سند نفسه</h2></div>
+        <p class="note">القواعد كاملة في <code>skills/sanad/reference/workflow-changes.md</code>.</p>
+      </div>
+      <div class="ledger">
+        <div class="row reveal" style="--c:var(--cyan)">
+          <div class="lead-c"><span class="marker"></span><code>1 · branch</code></div>
+          <div class="body"><h3>أنشئ فرعًا</h3><p>فرع (branch) من هذا المستودع.</p></div>
+          <div class="role">git</div>
+        </div>
+        <div class="row reveal" style="--c:var(--violet)">
+          <div class="lead-c"><span class="marker"></span><code>2 · try</code></div>
+          <div class="body"><h3>جرّبه في جلسة مستقلة</h3><p>في هذه الجلسة لا تغيّر خطوة الإعداد شيئًا في جهازك، بل تذكر فقط ما كانت ستغيّره.</p>
+<pre class="cmd"><code>claude --plugin-dir &lt;folder&gt;</code></pre></div>
+          <div class="role">تجربة</div>
+        </div>
+        <div class="row reveal" style="--c:var(--green)">
+          <div class="lead-c"><span class="marker"></span><code>3 · test</code></div>
+          <div class="body"><h3>شغّل اختبارات التغيير فقط</h3>
+<pre class="cmd"><code>node --test &lt;test files&gt;</code></pre></div>
+          <div class="role">اختبار</div>
+        </div>
+        <div class="row reveal" style="--c:var(--amber)">
+          <div class="lead-c"><span class="marker"></span><code>4 · version</code></div>
+          <div class="body"><h3>ارفع رقم النسخة</h3><p>في <code>.claude-plugin/plugin.json</code>. بدون ذلك لا يوصل <code>claude plugin update</code> أي شيء، ويفشل فحص طلب الدمج.</p></div>
+          <div class="role">النسخة</div>
+        </div>
+        <div class="row reveal" style="--c:var(--pink)">
+          <div class="lead-c"><span class="marker"></span><code>5 · PR</code></div>
+          <div class="body"><h3>افتح طلب دمج</h3><p>يشغّل GitHub كل أجزاء الاختبارات على Windows وmacOS وLinux.</p></div>
+          <div class="role">GitHub</div>
+        </div>
+      </div>
+    </div>
+  </section>
+  </div>
 </main>
 
 <footer>
@@ -426,7 +1031,7 @@
       <img src="logo.png" alt="" />
       <span class="sig">Built and maintained by <b>Eng. Mohammed Almutairi</b> · <a href="https://developzone.net" target="_blank" rel="noopener noreferrer">Developzone.net</a></span>
     </div>
-    <span class="seq">understand → facts → design → build → review → gate → ship</span>
+    <span class="seq">places → plan → red → green → review → browser → your yes</span>
   </div>
 </footer>
 

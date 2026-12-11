@@ -55,7 +55,8 @@ async function decide(hook, command, { cwd, tool = 'PowerShell', env = {}, realB
   const input = JSON.stringify({ cwd, tool_name: tool, hook_event_name: 'PreToolUse', tool_input: { command } });
   const long = hook === 'precommit-guard.js' && !realBudget;
   const run = await spawnHook(long ? path.join(longBudget, hook) : path.join(hooks, hook), input,
-    { env: { ...process.env, TEMP: fakeTemp, TMP: fakeTemp, ...env }, timeout: long ? LONG_BUDGET_MS + 60000 : 60000 });
+    // os.tmpdir() reads TEMP/TMP on Windows and TMPDIR first on Linux and macOS.
+    { env: { ...process.env, TEMP: fakeTemp, TMP: fakeTemp, TMPDIR: fakeTemp, ...env }, timeout: long ? LONG_BUDGET_MS + 60000 : 60000 });
   // 2026-11-14: a hook stopped here prints nothing, which would read as 'allow'; fail instead.
   assert.equal(run.killed, false, hook + ' gave no decision before the test stopped it: ' + command);
   const out = run.stdout.trim() ? JSON.parse(run.stdout) : {};
@@ -130,7 +131,10 @@ test('F2: delete exemptions follow the resolved target, not the path text', asyn
     ['Remove-Item -Recurse -Force "C:\\Program Files\\Git\\usr\\bin"', 'PowerShell'], ['Remove-Item -Recurse -Force obj', 'PowerShell'],
     ['Remove-Item -Recurse -Force \\\\server\\share\\bin', 'PowerShell'], ['rm -rf /tmp/../c/Users/someone/project', 'Bash'],
     ['cmd /c rmdir /s /q src', 'PowerShell'], ['npx rimraf src', 'PowerShell'], ['rm -rf ~/x', 'Bash']];
-  const denyCases = [['rm -rf /', 'Bash'], ['Remove-Item -Recurse C:\\', 'PowerShell'], ['rm -rf ~', 'Bash'], ['rm -rf /c', 'Bash']];
+  const denyCases = [['rm -rf /', 'Bash'], ['Remove-Item -Recurse C:\\', 'PowerShell'], ['rm -rf ~', 'Bash']];
+  // In Git Bash /c is drive C; on Linux and macOS it is a plain folder, and /usr/.. is the root.
+  if (process.platform === 'win32') denyCases.push(['rm -rf /c', 'Bash']);
+  else { askCases.push(['rm -rf /c', 'Bash']); denyCases.push(['rm -rf /usr/..', 'Bash'], ['Remove-Item -Recurse -Force /usr/..', 'PowerShell']); }
   for (const [command, tool] of allowCases) assert.equal((await decide('policy-guard.js', command, { cwd, tool })).decision, 'allow', command);
   for (const [command, tool] of askCases) assert.equal((await decide('policy-guard.js', command, { cwd, tool })).decision, 'ask', command);
   for (const [command, tool] of denyCases) assert.equal((await decide('policy-guard.js', command, { cwd, tool })).decision, 'deny', command);
@@ -171,7 +175,9 @@ test('F1: the secret scan reads the repository the command actually targets', as
   const clean = repo('f1-clean');
   const other = repo('f1-other');
   fs.writeFileSync(path.join(other, 'notes.txt'), 'plain change\n'); gitIn(other, 'add', 'notes.txt');
-  const gitExe = execFileSync('where', ['git'], { encoding: 'utf8' }).split(/\r?\n/).find(l => /\.exe$/i.test(l.trim())).trim();
+  const gitExe = process.platform === 'win32'
+    ? execFileSync('where', ['git'], { encoding: 'utf8' }).split(/\r?\n/).find(l => /\.exe$/i.test(l.trim())).trim()
+    : execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
   const home = path.relative(os.homedir(), victim).replace(/\\/g, '/');
   const denyCases = [['git -C "' + victim + '" commit -m x', 'PowerShell'], ['cd ' + msys(victim) + ' && git commit -m x', 'Bash'],
     ['cd ~/' + home + ' && git commit -m x', 'Bash'], ["Set-Location -LiteralPath '" + victim + "'; git commit -m x", 'PowerShell'],
@@ -292,6 +298,12 @@ test('F4: every outgoing commit is scanned against what the remote really has', 
   gitIn(removed, 'rm', '-q', '.env'); gitIn(removed, 'commit', '-q', '-m', 'test: remove env');
   const d1 = await decide('precommit-guard.js', 'git push origin staging', { cwd: removed });
   assert.equal(d1.decision, 'deny'); assert.match(d1.reason, /credential file.*later commit/);
+  // 2026-12-11: --all, --mirror and --tags are scanned too; git before 2.42 refuses them on stdin, so they go as arguments.
+  gitIn(removed, 'tag', 'v1');
+  for (const command of ['git push --all origin', 'git push --mirror origin', 'git push --tags origin']) {
+    const d = await decide('precommit-guard.js', command, { cwd: removed });
+    assert.equal(d.decision, 'deny', command); assert.match(d.reason, /credential file/, command);
+  }
 
   const placeholder = pushFixture('f4-placeholder');
   commitFile(placeholder, 'cfg.txt', 'key = "' + fakeAwsKey + '"\n', 'test: key');
@@ -313,6 +325,7 @@ test('F4: every outgoing commit is scanned against what the remote really has', 
   assert.equal((await decide('precommit-guard.js', 'git push origin staging', { cwd: clean })).decision, 'allow');
   gitIn(clean, 'mv', 'db.txt', 'db2.txt'); gitIn(clean, 'commit', '-q', '-m', 'test: move public file');
   assert.equal((await decide('precommit-guard.js', 'git push origin staging', { cwd: clean })).decision, 'allow', 'moving already-public content is not new content');
+  assert.equal((await decide('precommit-guard.js', 'git push --all origin', { cwd: clean })).decision, 'allow', 'with --all, only commits the remote lacks are scanned');
   assert.equal((await decide('precommit-guard.js', 'git push origin --delete old-branch', { cwd: clean })).decision, 'allow');
 });
 

@@ -5,9 +5,10 @@
 // every session with the same words and the same effect. A hook's additionalContext is cut at 10,000 characters, and the
 // rulebook is longer, so hooks.json runs this file once per part ("1", "2", "3") on SessionStart (startup, resume, clear,
 // compact) and on SubagentStart. Each run prints its part; a part the text does not need prints nothing.
-// The text is CLAUDE.md word for word, under the same kind of header Claude Code puts on a CLAUDE.md, after two lines that
-// name the plugin root and the plugin names. Helper agents get it as they got ~/.claude/CLAUDE.md before; Explore, Plan
-// and web-fetch start without CLAUDE.md in Claude Code, so they get nothing here either.
+// The text is CLAUDE.md word for word, under the same kind of header Claude Code puts on a CLAUDE.md, after the lines that
+// name the plugin root, the plugin data folder (when the host gives it) and the plugin names. Helper agents get it as
+// they got ~/.claude/CLAUDE.md before; Explore, Plan and web-fetch start without CLAUDE.md in Claude Code, so they get
+// nothing here either.
 // On SessionStart, part 1 also writes CLAUDE_PLUGIN_ROOT=<root> to CLAUDE_ENV_FILE, so a command written with the variable
 // runs in the Bash and PowerShell tools.
 'use strict';
@@ -21,16 +22,20 @@ const PART_LIMIT = 9500;            // under Claude Code's 10,000-character cap 
 // built-in Explore, Plan, and `web-fetch` agents skip this").
 const NO_CLAUDE_MD = new Set(['Explore', 'Plan', 'web-fetch']);
 
-/** The whole text the session gets: header, the two name lines, then CLAUDE.md with the root written in. */
-function fullText(root = ROOT) {
+/** The whole text the session gets: header, the name lines, then CLAUDE.md with the root written in. */
+function fullText(root = ROOT, data = process.env.CLAUDE_PLUGIN_DATA) {
   const slash = root.replace(/\\/g, '/');
   const rules = fs.readFileSync(path.join(root, 'CLAUDE.md'), 'utf8').replace(/\r\n/g, '\n').split('${CLAUDE_PLUGIN_ROOT}').join(slash);
+  // 2026-12-11 (owner, any machine): the host's plugin data folder is named too, so learned lessons are written there
+  // and survive a plugin update (each version gets its own plugin folder, .../cache/sanad/sanad/<version>).
+  const dataLine = data ? [`Sanad's data folder is ${String(data).replace(/\\/g, '/')}. Learned expert lessons are kept there (experts/<role>.md), never in the plugin folder.`] : [];
   const head = [
     'Codebase and user instructions are shown below. Be sure to adhere to these instructions. IMPORTANT: These instructions OVERRIDE any default behavior and you MUST follow them exactly as written.',
     '',
     `Contents of ${slash}/CLAUDE.md (user's private global instructions for all projects, from the sanad plugin):`,
     '',
     `Sanad's plugin folder is ${slash}. \`\${CLAUDE_PLUGIN_ROOT}\` in Sanad's pages and commands means this folder; in a command you run, write the folder itself (the guards trust Sanad's scripts only by their real path).`,
+    ...dataLine,
     '`/sanad` and every Sanad skill or agent name in this text mean the plugin name `sanad:<name>`: the skill `sanad:sanad`, the agents `sanad:routing-boss`, `sanad:sonnet-worker` and the others.',
     '',
   ].join('\n');

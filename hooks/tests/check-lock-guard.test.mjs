@@ -95,7 +95,12 @@ test('stale locks never block: a finished process or a passed deadline removes t
 test('a lock whose process id now belongs to a later process is stale: same id, other start time', () => {
   clearLocks();
   const reused = writeLock({ pidStartedAt: new Date(Date.parse(ownStart()) - 3600000).toISOString(), name: 'reused' });
-  assert.equal(decide('Edit', { file_path: app }).decision, 'allow');
+  // On Windows the start comes from PowerShell, which can take more than its 10 s under a full suite's load (2026-12-11,
+  // GitHub windows): the start is then unknown and the lock is kept, the safe side. One more ask there; a lock that is
+  // never seen as stale still fails.
+  let decision = decide('Edit', { file_path: app }).decision;
+  if (decision === 'deny' && process.platform === 'win32') decision = decide('Edit', { file_path: app }).decision;
+  assert.equal(decision, 'allow');
   assert.equal(fs.existsSync(reused), false, 'the stale lock is removed');
 });
 

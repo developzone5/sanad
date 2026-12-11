@@ -240,11 +240,13 @@ function walk(t, { bug, helper: newHelper = false, limit = true, outside = false
   ok(run(`node ${gate}/sanad.mjs start --repo ${repo} --notes ${notes}`));
   // 2026-12-08 (owner, install scope part 3): a handoff folder outside the repository gets notes and scripts, as the
   // install work of 2026-12-07 did: the Write tool, a heredoc, sed, and node fed a heredoc from the repository's folder.
+  // 2026-12-11 (any machine): `sed -i.bak` works with GNU sed and macOS sed alike; a bare `sed -i` reads the edit as the
+  // backup suffix on macOS.
   const handoff = home + '/handoff/due', outsideStops = [];
   function writeOutside() {
     write(handoff + '/NOTES.md', '# Install notes\n\nThe fix is committed; the release copy follows.\n');
     write(handoff + '/install.sh', '#!/usr/bin/env bash\nH="$(dirname "$0")"\necho "install started" >> "$H/TIMES.txt"\n');
-    ok(run(`H=${handoff}; cat > $H/make-release.sh <<'EOF'\n#!/usr/bin/env bash\nB=base1\nmkdir -p "$(dirname "$0")/release" && echo "$B" > "$(dirname "$0")/release/base.txt"\nEOF\nsed -i 's|B=base1|B=base2|' $H/make-release.sh && bash $H/make-release.sh; echo "exit $?"`));
+    ok(run(`H=${handoff}; cat > $H/make-release.sh <<'EOF'\n#!/usr/bin/env bash\nB=base1\nmkdir -p "$(dirname "$0")/release" && echo "$B" > "$(dirname "$0")/release/base.txt"\nEOF\nsed -i.bak 's|B=base1|B=base2|' $H/make-release.sh && rm -f $H/make-release.sh.bak && bash $H/make-release.sh; echo "exit $?"`));
     ok(run(`N=${handoff}; node - "$N/places-copy.md" <<'EOF'\nconst fs=require('fs');const f=process.argv[2];\nfs.writeFileSync(f, 'P1 → C1\\n');\nEOF`));
     assert.equal(fs.readFileSync(handoff + '/release/base.txt', 'utf8').trim(), 'base2', 'the commands ran for real');
     outsideStops.push(stop('The install notes and scripts are written.'));

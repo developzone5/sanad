@@ -896,7 +896,8 @@ function inside(child, parent) {
 }
 function catastrophicPath(r) {
   const home = SHELL_OPTS.home;
-  return /^[A-Za-z]:\\?$/.test(r) || (home && (samePath(r, home) || samePath(r, path.dirname(home)))) || (SHELL_OPTS.tmp && samePath(r, SHELL_OPTS.tmp));
+  // A drive root, or on Linux and macOS the file system root (`rm -rf /usr/..`); on Windows shellPath never returns '/'.
+  return /^[A-Za-z]:\\?$/.test(r) || r === '/' || (home && (samePath(r, home) || samePath(r, path.dirname(home)))) || (SHELL_OPTS.tmp && samePath(r, SHELL_OPTS.tmp));
 }
 function disposable(target, base) {
   if (!target) return false;

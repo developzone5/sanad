@@ -79,7 +79,10 @@ function shell(w, command, { run = command, said } = {}) {
   row(w, { type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'Bash', input: { command } }] } });
   let out = said ?? '';
   if (run) {
-    const r = spawnSync(bash, ['-c', run], { cwd: w.session, env, encoding: 'utf8', windowsHide: true });
+    // The log keeps the command as it was typed (GNU sed). macOS sed reads the word after a bare -i as a backup suffix,
+    // so there it runs with an empty one (2026-12-11, the macOS run).
+    const real = process.platform === 'darwin' ? run.replace(/\bsed -i /g, "sed -i '' ") : run;
+    const r = spawnSync(bash, ['-c', real], { cwd: w.session, env, encoding: 'utf8', windowsHide: true });
     assert.equal(r.status, 0, run + '\n' + r.stdout + r.stderr);
     if (said === undefined) out = `${r.stdout}${r.stderr}`.trim();
   }

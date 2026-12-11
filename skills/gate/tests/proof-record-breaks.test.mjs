@@ -116,6 +116,32 @@ test('a break caught on tree T with a passing run on T is proven on T; an edit o
   assert.equal(provenTests(f.repo).size, 0);
 });
 
+// 2026-12-11 (first Linux and macOS run): the tree was built through a copy of the index, and Linux gives a copy a new
+// time. Git then took a same-size edit made in the second of the commit as unchanged, once that second had passed,
+// and the tree of the old code was given for the edited one. Each tree builder that copies the index is held to it.
+test('a same-size edit in the second of the commit is seen after that second has passed, by every tree builder', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async () => {
+  const { workTree } = await import('../scripts/pre-review-cache.mjs');
+  const { workTreeId } = await import('../scripts/kept.mjs');
+  const repo = path.join(root, 'racy' + (++n));
+  fs.mkdirSync(repo);
+  const git = (...a) => execFileSync('git', a, { cwd: repo, encoding: 'utf8', windowsHide: true }).trim();
+  git('init', '-q', '-b', 'main'); git('config', 'core.autocrlf', 'false');
+  // The commit and the edit at the start of one second, so both fall in it.
+  while (Date.now() % 1000 > 100) await new Promise(r => setTimeout(r, 5));
+  fs.writeFileSync(path.join(repo, 'other.cjs'), 'module.exports = 1;\n');
+  git('add', '--all'); git('commit', '-qm', 'base');
+  fs.writeFileSync(path.join(repo, 'other.cjs'), 'module.exports = 2;\n');
+  const second = Math.floor(Date.now() / 1000);
+  const old = git('rev-parse', 'HEAD^{tree}');
+  while (Math.floor(Date.now() / 1000) === second) await new Promise(r => setTimeout(r, 20));
+  for (let i = 0; i < 2; i++) {
+    assert.notEqual(codeFingerprint(repo), old, 'codeFingerprint');
+    assert.notEqual(workTree(repo), old, 'pre-review workTree');
+    assert.notEqual(workTreeId(repo), old, 'kept workTreeId');
+  }
+  assert.equal(git('status', '--porcelain'), 'M other.cjs', 'the real index is never touched');
+});
+
 test('a passing run that failed on tree T, or no passing run for T: no per-break result of T counts', () => {
   const f = repoWith();
   const tree = codeFingerprint(f.repo);

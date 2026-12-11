@@ -52,14 +52,10 @@ test('settings: Sanad keys merged key by key, every other key kept, a backup bef
   assert.match(first.out, /SETUP: settings: /);
   assert.match(first.out, /the settings apply from the next session/);
   const s = settingsOf(h);
-  // Every key Sanad does not own is as it was.
-  for (const k of ['theme', 'model', 'outputStyle', 'env', 'hooks']) assert.deepEqual(s[k], mine[k], k);
+  // Every key Sanad does not own is as it was, the effort settings included (2026-12-11: Sanad no longer owns them).
+  for (const k of ['theme', 'model', 'outputStyle', 'env', 'hooks', 'effortLevel', 'modelSettings']) assert.deepEqual(s[k], mine[k], k);
   assert.equal(s.permissions.defaultMode, 'acceptEdits');
-  assert.equal(s.modelSettings['claude-opus-5-5'].autoCompactWindow, 200000);
-  assert.deepEqual(s.modelSettings['my-model'], { effortLevel: 'high' });
   // Sanad's keys hold Sanad's values; lists gained the missing items and lost none.
-  assert.equal(s.effortLevel, pluginSettings.effortLevel);
-  for (const [model, v] of Object.entries(pluginSettings.modelSettings)) assert.equal(s.modelSettings[model].effortLevel, v.effortLevel, model);
   for (const kind of ['allow', 'deny', 'ask']) for (const rule of pluginSettings.permissions[kind]) assert.ok(s.permissions[kind].includes(rule), `${kind} ${rule}`);
   assert.ok(s.permissions.allow.includes('Bash(ls*)') && s.permissions.deny.includes('Bash(rm -rf*)'));
   assert.equal(s.permissions.allow.filter((x) => x === 'Bash(git status*)').length, 1, 'no item twice');
@@ -79,7 +75,7 @@ test('settings: Sanad keys merged key by key, every other key kept, a backup bef
 test('settings: no file yet is created with Sanad keys only; a file that is not JSON is never written', () => {
   const h = home();
   assert.equal(setup(h).code, 0);
-  assert.deepEqual(Object.keys(settingsOf(h)).sort(), ['attribution', 'effortLevel', 'modelSettings', 'permissions', 'skipWorkflowUsageWarning']);
+  assert.deepEqual(Object.keys(settingsOf(h)).sort(), ['attribution', 'permissions', 'skipWorkflowUsageWarning']);
   assert.equal(backups(h).length, 0, 'nothing to back up');
   const h2 = home();
   fs.writeFileSync(path.join(h2, '.claude', 'settings.json'), '{ "theme": "dark", ');
@@ -88,6 +84,41 @@ test('settings: no file yet is created with Sanad keys only; a file that is not 
   assert.match(r.out, /SETUP ERROR: .*settings\.json is not valid JSON/);
   assert.equal(fs.readFileSync(path.join(h2, '.claude', 'settings.json'), 'utf8'), '{ "theme": "dark", ');
 });
+
+// 2026-12-11 (owner): setup writes no general effort setting; each role keeps its effort in its own file.
+test('settings: effortLevel and modelSettings are never written, and a file that has them keeps them exactly', () => {
+  assert.equal('effortLevel' in pluginSettings || 'modelSettings' in pluginSettings, false, 'the plugin carries no effort setting');
+  // A new settings file gets none.
+  const fresh = home();
+  assert.equal(setup(fresh).code, 0);
+  assert.equal('effortLevel' in settingsOf(fresh) || 'modelSettings' in settingsOf(fresh), false);
+  // The user's own effort settings stay as they are, while Sanad's keys are added; the change line and the backup line
+  // keep the shapes the session start shows.
+  const own = home();
+  const mine = { effortLevel: 'high', modelSettings: { 'claude-opus-5-5': { effortLevel: 'low' }, 'claude-fable-5-2': { effortLevel: 'max' } } };
+  fs.writeFileSync(path.join(own, '.claude', 'settings.json'), JSON.stringify(mine));
+  const r = setup(own);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /^SETUP: settings: permissions\.allow \(\+\d+\), /m);
+  assert.doesNotMatch(r.out, /effortLevel|modelSettings/);
+  assert.match(r.out, /^SETUP: backup of 1 file\(s\) in .+\/\.claude\/backups\/sanad-setup-[^/\s]+$/m);
+  assert.equal(settingsOf(own).effortLevel, 'high');
+  assert.deepEqual(settingsOf(own).modelSettings, mine.modelSettings);
+  // A machine set up by the earlier plugin (its effort values and Sanad's keys): the file is not touched at all.
+  const old = home();
+  const before = JSON.stringify({ ...wantedNow(), effortLevel: 'medium', modelSettings: { 'claude-fable-5-2': { effortLevel: 'xhigh' }, 'claude-opus-5': { effortLevel: 'medium' }, 'claude-opus-5-5': { effortLevel: 'xhigh' } } }, null, 2) + '\n';
+  fs.writeFileSync(path.join(old, '.claude', 'settings.json'), before);
+  const again = setup(old);
+  assert.equal(again.code, 0, again.out);
+  assert.doesNotMatch(again.out, /SETUP: settings:/);
+  assert.equal(fs.readFileSync(path.join(old, '.claude', 'settings.json'), 'utf8'), before);
+  assert.equal(backups(old).length, 0);
+});
+function wantedNow() {
+  const out = {};
+  for (const k of ['permissions', 'attribution', 'skipWorkflowUsageWarning']) if (k in pluginSettings) out[k] = pluginSettings[k];
+  return out;
+}
 
 test('--check changes nothing: exit 1 with each change that is due, exit 0 once setup ran', () => {
   const h = home({ codex: true });
@@ -180,7 +211,9 @@ test('a folder loaded with --plugin-dir (not the installed plugin) changes setti
 function sessionStart(h, extra, event = { hook_event_name: 'SessionStart', source: 'startup' }) {
   const env = { ...envFor(h, true), ...extra };
   const r = spawnSync(process.execPath, [SESSION_START], { input: JSON.stringify({ ...event, cwd: h }), encoding: 'utf8', env, cwd: h });
-  return r.stdout;
+  // 2026-12-11 (owner, any machine): a session start that changed the settings prints JSON (a notice for the developer,
+  // and the usual text as the model's context); the context is the text these tests read.
+  try { return JSON.parse(r.stdout).hookSpecificOutput.additionalContext; } catch { return r.stdout; }
 }
 
 test('session start runs setup by itself when Claude Code started it from this plugin, and prints only the changes', () => {
@@ -198,17 +231,19 @@ test('session start runs setup by itself when Claude Code started it from this p
 
 test('session start of a folder loaded with --plugin-dir changes nothing, not even settings, and names what is due', () => {
   const h = home({ codex: true });
-  const mine = { modelSettings: { 'claude-fable-5-2': { effortLevel: 'high' } } };
+  const mine = { modelSettings: { 'claude-fable-5-2': { effortLevel: 'high' } }, permissions: { allow: ['Bash(ls*)'] } };
   fs.writeFileSync(path.join(h, '.claude', 'settings.json'), JSON.stringify(mine));
   const out = sessionStart(h, { CLAUDE_PLUGIN_ROOT: ROOT, SANAD_SETUP_INSTALLED: '0' });
-  assert.match(out, /^Sanad DUE: settings: .*modelSettings\.claude-fable-5-2\.effortLevel.*a --plugin-dir folder changes nothing by itself/m);
+  assert.match(out, /^Sanad DUE: settings: .*permissions\.allow \(\+\d+\).*a --plugin-dir folder changes nothing by itself/m);
   assert.doesNotMatch(out, /Sanad SETUP: /);
   assert.deepEqual(settingsOf(h), mine, 'the user\'s own value stays');
   assert.equal(backups(h).length, 0);
   assert.equal(fs.existsSync(path.join(h, '.codex', 'agents')), false);
-  // Run by hand, the same folder applies the settings (and only them).
+  // Run by hand, the same folder applies the settings (and only them); the user's own effort value still stays.
   assert.equal(setup(h, [], false).code, 0);
-  assert.equal(settingsOf(h).modelSettings['claude-fable-5-2'].effortLevel, pluginSettings.modelSettings['claude-fable-5-2'].effortLevel);
+  for (const rule of pluginSettings.permissions.allow) assert.ok(settingsOf(h).permissions.allow.includes(rule), rule);
+  assert.ok(settingsOf(h).permissions.allow.includes('Bash(ls*)'));
+  assert.deepEqual(settingsOf(h).modelSettings, mine.modelSettings);
 });
 
 test('session start run by hand (no plugin variables, or another plugin folder) never runs setup', () => {
@@ -389,6 +424,100 @@ test('real tasks only from the installed plugin outside any test; each test sign
   assert.doesNotMatch(src, /execFileSync\(\s*'[^'\\/]+'/);
 });
 
+// 2026-12-11 (owner): a machine gets only the tasks whose condition holds; the idle task needs docker-idle.json.
+test('the idle task is made only with docker-idle.json, the same file idle-stop.ps1 reads; setup reads each condition from the script', async () => {
+  const { taskNames, notTestTasks, idleConfigFile, places } = await import(pathToFileURL(SETUP).href);
+  const lines = (f) => fs.readFileSync(path.join(ROOT, 'scripts', 'docker', f), 'utf8').split(/\r?\n/);
+  const reg = lines('register-tasks.ps1');
+  const idle = lines('idle-stop.ps1');
+  // The same file, found the same way in both scripts.
+  for (const line of ["$home_ = if ($env:USERPROFILE) { Join-Path $env:USERPROFILE '.claude' } else { Join-Path $HOME '.claude' }", "$config = Join-Path $home_ 'docker-idle.json'"]) {
+    assert.ok(reg.includes(line), `register-tasks.ps1: ${line}`);
+    assert.ok(idle.includes(line), `idle-stop.ps1: ${line}`);
+  }
+  // Review 2026-12-11 (Codex): only a file counts; a folder named docker-idle.json is no config.
+  assert.ok(reg.includes('if (Test-Path $config -PathType Leaf) {'));
+  assert.equal(taskNames(reg.join('\n')).find((t) => t.name === 'Sanad Docker Idle Stop').ifConfig, true);
+  // The guard of the real tasks still refuses both real names, inside their blocks, exactly as before.
+  assert.deepEqual(notTestTasks(reg.join('\n')), ['Sanad Docker Idle Stop', 'Sanad Docker Desktop']);
+  // A block ends at its `}`: a task after it has no condition; a test of another variable is no condition.
+  const text = "if (Test-Path $config) {\n  a -TaskName 'A'\n}\nb -TaskName 'B'\nif (Test-Path $app) {\n  c -TaskName 'C'\n}\nif (Test-Path $other) {\n  d -TaskName 'D'\n}\n";
+  assert.deepEqual(taskNames(text), [
+    { name: 'A', ifApp: false, ifConfig: true }, { name: 'B', ifApp: false, ifConfig: false },
+    { name: 'C', ifApp: true, ifConfig: false }, { name: 'D', ifApp: false, ifConfig: false },
+  ]);
+  // Setup looks for it in the user's home (a test home here), as idle-stop.ps1 does, not in CLAUDE_CONFIG_DIR.
+  const h = path.join(base, 'config-home');
+  assert.equal(idleConfigFile(places({ SANAD_SETUP_HOME: h, CLAUDE_CONFIG_DIR: path.join(base, 'elsewhere') })), path.join(h, '.claude', 'docker-idle.json'));
+});
+
+test('a folder named docker-idle.json is no config file; a file is (review 2026-12-11, Codex)', async () => {
+  const { isFile } = await import(pathToFileURL(SETUP).href);
+  const dir = path.join(base, 'idle-dir', '.claude', 'docker-idle.json');
+  fs.mkdirSync(dir, { recursive: true });
+  assert.equal(isFile(dir), false);
+  const file = path.join(base, 'idle-file', 'docker-idle.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, '{}');
+  assert.equal(isFile(file), true);
+  assert.equal(isFile(path.join(base, 'idle-none', 'docker-idle.json')), false);
+});
+
+test('the task registration is due only for a task whose condition holds; with none it is not due and no task is asked', async () => {
+  const { taskNames, tasksDue } = await import(pathToFileURL(SETUP).href);
+  const names = taskNames(fs.readFileSync(path.join(ROOT, 'scripts', 'docker', 'register-tasks.ps1'), 'utf8'));
+  const root = path.join(base, 'plugin-root').replace(/\\/g, '/');
+  const asked = [];
+  const there = (name) => { asked.push(name); return '<Task><Exec><Command>conhost.exe</Command></Exec></Task>'; };
+  const missing = (name) => { asked.push(name); return null; };
+  const due = (facts) => tasksDue({ names, tasksRoot: root, root, lookup: there, ...facts });
+  // No docker-idle.json and no Docker app: never due, not even for a new plugin folder, and nothing is asked.
+  for (const tasksRoot of [root, undefined, '/old/sanad']) assert.equal(due({ app: false, config: false, tasksRoot, lookup: missing }), false, String(tasksRoot));
+  assert.deepEqual(asked, []);
+  // docker-idle.json only: due for a new folder; for the registered folder only the idle task is asked.
+  assert.equal(due({ app: false, config: true, tasksRoot: undefined }), true);
+  assert.equal(due({ app: false, config: true }), false);
+  assert.deepEqual(asked, ['Sanad Docker Idle Stop']);
+  asked.length = 0;
+  assert.equal(due({ app: false, config: true, lookup: missing }), true, 'the idle task removed');
+  // The Docker app only: only the app task is asked; the missing idle task is no reason to run.
+  asked.length = 0;
+  assert.equal(due({ app: true, config: false }), false);
+  assert.deepEqual(asked, ['Sanad Docker Desktop']);
+  assert.equal(due({ app: true, config: false, tasksRoot: undefined }), true);
+  // Both: both are asked.
+  asked.length = 0;
+  assert.equal(due({ app: true, config: true }), false);
+  assert.deepEqual(asked, ['Sanad Docker Idle Stop', 'Sanad Docker Desktop']);
+  // A script with no task name stays due, as before.
+  assert.equal(due({ names: [], app: false, config: false }), true);
+  // A task that runs a script of another folder is due; one that runs this folder's script is not (Windows paths).
+  if (process.platform === 'win32') {
+    const xml = (dir) => `<Arguments>-File &quot;${dir.replace(/\//g, '\\')}\\scripts\\docker\\idle-stop.ps1&quot;</Arguments>`;
+    assert.equal(due({ app: false, config: true, lookup: () => xml(path.join(base, 'old-copy')) }), true);
+    assert.equal(due({ app: false, config: true, lookup: () => xml(root) }), false);
+  }
+});
+
+test('Windows tasks: without docker-idle.json in the home nothing is due and the task script never starts; with it, it runs', { skip: process.platform !== 'win32' && 'Windows tasks only on Windows' }, () => {
+  const h = home();
+  const copy = pluginCopy((marker) => `$config = '${marker}.none'\nif (Test-Path $config) {\n# -TaskName '${testTask('Idle')}'\n}\nSet-Content -LiteralPath '${marker}' -Value ran\nexit 0\n`);
+  const env = taskEnv(h);
+  const check = spawnSync(process.execPath, [copy.setup, '--check'], { encoding: 'utf8', env });
+  assert.doesNotMatch(check.stdout, /DUE: Windows/, check.stdout);
+  const first = spawnSync(process.execPath, [copy.setup], { encoding: 'utf8', env });
+  assert.equal(first.status, 0, first.stdout + first.stderr);
+  assert.equal(copy.ran(), false, 'PowerShell was not started');
+  assert.doesNotMatch(first.stdout, /Windows Docker tasks/);
+  // The machine gets the file: the registration is due and runs.
+  fs.writeFileSync(path.join(h, '.claude', 'docker-idle.json'), '{ "idleMinutes": 30 }');
+  assert.match(spawnSync(process.execPath, [copy.setup, '--check'], { encoding: 'utf8', env }).stdout, /^DUE: Windows: the Docker tasks point at this plugin folder$/m);
+  const second = spawnSync(process.execPath, [copy.setup], { encoding: 'utf8', env });
+  assert.equal(second.status, 0, second.stdout + second.stderr);
+  assert.ok(copy.ran(), 'the fake task script ran');
+  assert.match(second.stdout, /^SETUP: Windows Docker tasks point at this plugin folder$/m);
+});
+
 test('a task that runs a script of another folder is due again: the script paths are read from the task definition', async () => {
   const { taskScripts } = await import(pathToFileURL(SETUP).href);
   const xml = '<Exec><Command>conhost.exe</Command><Arguments>--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;C:\\Users\\me\\AppData\\Local\\Temp\\red\\scripts\\docker\\idle-stop.ps1&quot;</Arguments></Exec>';
@@ -399,7 +528,7 @@ test('a task that runs a script of another folder is due again: the script paths
 test('the real task script names only real tasks, so a test run of it is always refused; every task test uses a copy', async () => {
   const { taskNames } = await import(pathToFileURL(SETUP).href);
   const text = fs.readFileSync(path.join(ROOT, 'scripts', 'docker', 'register-tasks.ps1'), 'utf8');
-  assert.deepEqual(taskNames(text), [{ name: 'Sanad Docker Idle Stop', ifApp: false }, { name: 'Sanad Docker Desktop', ifApp: true }]);
+  assert.deepEqual(taskNames(text), [{ name: 'Sanad Docker Idle Stop', ifApp: false, ifConfig: true }, { name: 'Sanad Docker Desktop', ifApp: true, ifConfig: false }]);
   assert.equal((text.match(/Register-ScheduledTask/g) || []).length, 2, 'every registration names its task where the guard reads it');
   // In this file, tasks are turned on (SANAD_SETUP_NO_TASKS removed) only in taskEnv, and taskEnv's setups are copies.
   const self = fs.readFileSync(fileURLToPath(import.meta.url), 'utf8');

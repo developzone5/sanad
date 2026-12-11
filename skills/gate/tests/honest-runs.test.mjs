@@ -41,7 +41,9 @@ const launch = (id, prompt, n) => [
 const handBack = (id, report, n) => ({ type: 'attachment', timestamp: at(n), attachment: { type: 'queued_command', commandMode: 'prompt', isMeta: true, origin: { kind: 'peer', from: id, senderTaskId: id, name: 'independent-reviewer' },
   prompt: '<agent-message from="' + id + '">\n' + FRAME + '\n' + report.split('\n').map((l) => '  ' + l).join('\n') + '\n</agent-message>' } });
 const notice = (id, n, report) => msg('user', `<task-notification>\n<task-id>${id}</task-id>\n<status>completed</status>\n<summary>Agent finished</summary>\n<result>${report}</result>\n</task-notification>`, n);
-const FRESH = 'You are the independent reviewer — FRESH EYES whole-PR review. Read and follow only the brief at C:/notes/brief-fresh.md.';
+// The notes folder is an absolute path of this system ("C:/notes" is not absolute on Linux or macOS).
+const NOTES = process.platform === 'win32' ? 'C:/notes' : '/notes';
+const FRESH = `You are the independent reviewer — FRESH EYES whole-PR review. Read and follow only the brief at ${NOTES}/brief-fresh.md.`;
 
 test('[T3b] a reviewer run that finished by a hand-back message counts with its seat; "ready" sees the first-round seat', () => {
   const { res, file } = scanOf([...launch('r1', FRESH, 1), handBack('r1', 'RECOMMEND: PASS\n\nno findings; I checked the top bar and Settings', 5)]);
@@ -50,7 +52,7 @@ test('[T3b] a reviewer run that finished by a hand-back message counts with its 
   assert.equal(run.id, 'r1-call');
   assert.equal(run.seat, 'fresh eyes');
   const prompts = trusted.launchPrompts(file);
-  const round = trusted.firstRound(['fresh eyes'], res.reviews, [], { since: Date.parse(at(0)), prompts, notesDir: 'C:/notes' });
+  const round = trusted.firstRound(['fresh eyes'], res.reviews, [], { since: Date.parse(at(0)), prompts, notesDir: NOTES });
   assert.deepEqual(round.missing, []);
 });
 
