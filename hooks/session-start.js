@@ -25,7 +25,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { execFileSync } = require('child_process');
+const { execFileSync, spawnSync } = require('child_process');
 
 function readStdin() {
   try {
@@ -82,6 +82,30 @@ function exitCode(cmd, args, timeout, label) {
   } catch (e) {
     if (e && e.code === 'ETIMEDOUT') skipped.push(label || cmd + ' ' + args[0]);
     return typeof e.status === 'number' ? e.status : -1;
+  }
+}
+
+// The conflict check, the same on old and new git (2026-12-11, owner): `git merge-tree --write-tree` (git 2.38+) exits
+// 0 when the merge is clean and 1 when it conflicts, the merged tree on its first output line. No --quiet: only recent
+// git takes it (2.39, 2.40, 2.43, 2.45, 2.47 and 2.49 refuse it; 2.53 takes it), and the check then said nothing. The merged
+// objects go to a temp object folder, removed after, so nothing is written in the repository.
+// 0 clean · 1 conflict · -1 not known (old git, an error, no time).
+function conflictCheck(base) {
+  const label = 'conflict check';
+  const objects = run('git', ['rev-parse', '--path-format=absolute', '--git-path', 'objects']);
+  if (!objects) return -1;
+  const limit = stepLimit(15000, true);
+  if (!limit) { skipped.push(label); return -1; }
+  let tmp = '';
+  try {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sanad-merge-'));
+    const env = { ...process.env, GIT_OBJECT_DIRECTORY: tmp, GIT_ALTERNATE_OBJECT_DIRECTORIES: objects };
+    const r = spawnSync('git', ['merge-tree', '--write-tree', base, 'HEAD'], { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: limit, windowsHide: true });
+    if (r.error) { if (r.error.code === 'ETIMEDOUT') skipped.push(label); return -1; }
+    const tree = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(String(r.stdout || '').split(/\r?\n/)[0]);
+    return tree && (r.status === 0 || r.status === 1) ? r.status : -1;
+  } catch { return -1; } finally {
+    if (tmp) { try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* left in the temp folder */ } }
   }
 }
 
@@ -208,6 +232,23 @@ function nodeLine() {
 const GIT_MISSING = 'Git is not installed or not on PATH: Sanad needs it. Offer the official install command ' +
   '(Windows winget install Git.Git; macOS xcode-select --install; Linux the package manager), run only after a yes.';
 const GH_MISSING = 'GitHub CLI (gh): not installed — optional; at the PR step Sanad gives the link to open the PR in the browser.';
+// The oldest git Sanad works with: 2.38 brought `git merge-tree --write-tree`, the conflict check below.
+// SANAD_GIT_VERSION replaces the version read, for tests only.
+const GIT_MIN = [2, 38];
+function gitOldLine() {
+  const seam = process.env.SANAD_GIT_VERSION;
+  let version = seam && /^\d+\.\d+/.test(seam) ? seam : '';
+  if (!version) {
+    const limit = stepLimit(8000, false);
+    if (!limit) return '';   // no time to tell: claim nothing
+    try { version = (/(\d+\.\d+(?:\.\d+)?)/.exec(execFileSync('git', ['--version'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: limit, windowsHide: true })) || [])[1] || ''; } catch { return ''; }
+  }
+  const [major, minor] = version.split('.').map(Number);
+  if (!(major < GIT_MIN[0] || (major === GIT_MIN[0] && minor < GIT_MIN[1]))) return '';
+  return `Git ${version} is older than ${GIT_MIN.join('.')}, which Sanad needs (its check for conflicts with the base branch): offer the official update ` +
+    '(Windows winget upgrade Git.Git; macOS brew install git or xcode-select --install; Linux the package manager), run only after a yes.';
+}
+
 // Without the hook's cwd: a folder that is gone must not read as "git is missing".
 function gitRuns() {
   const limit = stepLimit(8000, false);
@@ -244,6 +285,8 @@ try {
   if (update) { head.push(update); notices.push(update); }
   const oldNode = nodeLine();
   if (oldNode) head.push(oldNode);
+  const oldGit = gitOldLine();
+  if (oldGit) head.push(oldGit);
   if (run('git', ['rev-parse', '--is-inside-work-tree']) !== 'true') {
     if (!gitRuns()) head.push(GIT_MISSING);
     emitted = true;
@@ -293,7 +336,7 @@ try {
     // suite ran again for it). Only a conflict is: the PR's own checks test the combined code. Nothing is written.
     let note = '';
     if (Number(behind) > 0) {
-      const merge = exitCode('git', ['merge-tree', '--write-tree', '--quiet', 'origin/' + integ, 'HEAD'], 15000, 'conflict check');
+      const merge = conflictCheck('origin/' + integ);
       note = merge === 0 ? ' — no conflict: no merge needed, the PR checks test the combined code'
         : merge === 1 ? ' — ⚠ conflicts with origin/' + integ + ': merge it into this branch before the ship brief'
           : ' — merge only on a conflict (/ship step 1)';

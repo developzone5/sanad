@@ -1190,7 +1190,7 @@ export function shipSteps({ repo, base, notes }) {
   return [
     'NEXT — the last steps (no gate or ship skill file to read):',
     '  1. One plain sentence, then the GATE line above, alone, in a message with no tool call.',
-    `  2. Before the brief: git fetch origin. If this branch's PR is merged, or \`git merge-tree --write-tree --quiet origin/${into} HEAD\` exits 1 (a conflict), read ${slash(path.resolve(here, '..', '..', 'ship', 'SKILL.md'))} "Pre-flight" and follow it.`,
+    `  2. Before the brief: git fetch origin. If this branch's PR is merged, or \`git merge-tree --write-tree origin/${into} HEAD\` exits 1 (a conflict), read ${slash(path.resolve(here, '..', '..', 'ship', 'SKILL.md'))} "Pre-flight" and follow it.`,
     '  3. Read your own diff once as a hostile reviewer (debug left, secrets, scope creep, dead code, the missing test).',
     `  4. The ship brief, under 12 lines, plain words, one line each: What I changed and why · How I checked it (the GATE and READY lines) · Risk · Not done (the browser check is yours; every DECIDED line of the PR text; every END LIST ADDED line above, with its recommended answer) · Where it goes: Pushing ${branch} → PR base ${into}. Approve?`,
     '  5. Wait for the explicit yes; a yes to the task is not a yes to the push. Then give the owner these commands, in one block:',

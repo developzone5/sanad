@@ -314,10 +314,10 @@ test('a slow git fetch never costs the notices: later steps are cut or skipped, 
   execFileSync('git', ['remote', 'add', 'origin', `${SERVER}/hang/repo.git`], { cwd: dir, env: baseEnv(h), windowsHide: true });
   let r;
   try {
-    // 14 s (reserve 3.5 s): the update check, which needs 5 s left after the reserve, still runs after a setup step slow
-    // as 5.5 s; the hanging fetch is then cut by the budget (14 - 3.5 - the time used so far is under its own 10 s), so
-    // the PR lookup after it has no time left.
-    r = await start(dir, hostEnv(h, p, { SANAD_SESSION_BUDGET_MS: '14000', GIT_TERMINAL_PROMPT: '0' }));
+    // 13.3 s (reserve 3.325 s): budget minus reserve is under the fetch's own 10 s, so on a fast machine too the hanging
+    // fetch is cut by the budget and the PR lookup after it has no time left; the update check, which needs 5 s left
+    // after the reserve, still runs after a setup step slow as 4.9 s.
+    r = await start(dir, hostEnv(h, p, { SANAD_SESSION_BUDGET_MS: '13300', GIT_TERMINAL_PROMPT: '0' }));
   } finally {
     endHangs();
   }
@@ -332,6 +332,24 @@ test('a slow git fetch never costs the notices: later steps are cut or skipped, 
   const named = r.lines.find((l) => l.startsWith('(skipped: slow) '));
   assert.ok(named && named.includes('git fetch') && named.includes('PR lookup'), r.context);
   assert.ok(!r.lines.includes(GH_LINE) && !r.lines.includes('PR: none for this branch (or gh unavailable)'), 'a skipped lookup claims nothing about gh or the PR');
+});
+
+// 2026-12-11 (owner): one line only for a git older than Sanad works with (2.38, for the conflict check).
+test('a git older than 2.38 gets one update line; 2.38 and newer, Apple\'s 2.39 too, get none', async () => {
+  const h = home();
+  const dir = repo(h, 'feat/g');
+  const OLD = (v) => `Git ${v} is older than 2.38, which Sanad needs (its check for conflicts with the base branch): offer the official update (Windows winget upgrade Git.Git; macOS brew install git or xcode-select --install; Linux the package manager), run only after a yes.`;
+  const env = baseEnv(h, { GIT_TERMINAL_PROMPT: '0' });
+  for (const v of ['2.37.1', '1.9.5', '2.9.0']) {
+    const r = await start(dir, { ...env, SANAD_GIT_VERSION: v });
+    assert.equal(r.lines.filter((l) => l === OLD(v)).length, 1, v + ': ' + r.context);
+  }
+  for (const v of ['2.38.0', '2.39.5', '2.53.0.windows.3', '3.0.0']) {
+    const r = await start(dir, { ...env, SANAD_GIT_VERSION: v });
+    assert.ok(!r.lines.some((l) => / is older than 2\.38/.test(l)), v + ': ' + r.context);
+  }
+  // This machine's real git is new enough: no line.
+  assert.ok(!(await start(dir, env)).lines.some((l) => / is older than 2\.38/.test(l)));
 });
 
 test('a git read skipped for time claims no count and no "never pushed" (re-check 2026-12-11, Codex)', async () => {

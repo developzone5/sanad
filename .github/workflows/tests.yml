@@ -107,6 +107,22 @@ jobs:
           WORKFLOW_TYPESCRIPT_RUNNER: ${{ matrix.part == 'hooks' && format('{0}/tsfixture/node_modules/typescript/bin/tsc', runner.temp) || '' }}
         run: node .github/scripts/run-suite.mjs part '${{ matrix.part }}' $env:SANAD_ROOT
 
+  # 2026-12-11 (owner): Apple's git on macOS is 2.39. The session start's conflict check runs here on that git, in a
+  # container (node:22 is Debian 12, git 2.39), so it gives the same answer on old and new git.
+  old-git:
+    name: conflict check on git 2.39 (container)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    container: node:22-bookworm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: The container's git is 2.39
+        run: git --version | tee /dev/stderr | grep -q '^git version 2\.39\.'
+
+      - name: Conflict check tests on git 2.39
+        run: node --test hooks/tests/session-start-behind.test.mjs
+
   # macOS: GitHub runs at most 5 macOS jobs at once. With validate, the parts run in 4 jobs (parts.mjs MACOS_GROUPS), each
   # running its group's parts one after the other; every part is in exactly one group, so every test runs once here too.
   tests-macos:

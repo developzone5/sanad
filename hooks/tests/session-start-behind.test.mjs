@@ -28,6 +28,12 @@ const commit = (cwd, file, text, message) => { fs.writeFileSync(path.join(cwd, f
 const startLine = (cwd) => execFileSync(process.execPath, [path.join(hooks, 'session-start.js')], { input: JSON.stringify({ cwd }), env, encoding: 'utf8', windowsHide: true, timeout: 60000 })
   .split(/\r?\n/).find((l) => l.startsWith('vs origin/staging:')) || '';
 
+/** The loose objects and packs of a clone: what a check that writes nothing leaves as it was. */
+const objects = (cwd) => {
+  const dir = path.join(cwd, '.git', 'objects');
+  return fs.readdirSync(dir).flatMap((d) => (fs.statSync(path.join(dir, d)).isDirectory() ? fs.readdirSync(path.join(dir, d)).map((f) => d + '/' + f) : [])).sort();
+};
+
 // A remote with staging, a seed clone that pushes to it, and a feature branch one commit ahead.
 let cases = 0;
 function setup() {
@@ -50,8 +56,19 @@ test('behind with no conflict: no merge is asked for; the PR checks test the com
   assert.equal(startLine(work), 'vs origin/staging: ahead 1, behind 0');
   commit(seed, 'other.txt', 'theirs\n', 'unrelated staging work');
   git(seed, 'push', '-q');
+  git(work, 'fetch', '-q');
+  const before = objects(work);
   assert.equal(startLine(work), 'vs origin/staging: ahead 1, behind 1 — no conflict: no merge needed, the PR checks test the combined code');
   assert.equal(git(work, 'status', '--porcelain'), '', 'the check wrote nothing in the folder');
+  assert.deepEqual(objects(work), before, 'and no merged object in the repository');
+});
+
+// 2026-12-11 (owner): the check is the same on old and new git. CI runs this file on git 2.39 too (tests.yml old-git).
+test('the git this runs on: the conflict check gives its answer, not the "merge only on a conflict" fallback', () => {
+  const { seed, work } = setup();
+  commit(seed, 'feature.txt', 'theirs\n', 'the same file, other text');
+  git(seed, 'push', '-q');
+  assert.match(startLine(work), / — ⚠ conflicts with origin\/staging: /, `git ${git(work, '--version')}`);
 });
 
 test('behind with a conflict: merge it before the ship brief', () => {
