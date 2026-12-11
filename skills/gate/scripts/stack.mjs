@@ -22,7 +22,14 @@ import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { isMain } from './is-main.mjs';
 
-export const STACK_FILE = /(?:^|\/)(?:[^/]+\.csproj|Directory\.Packages\.props|package\.json|(?:docker-)?compose(?:\.[^/]+)?\.ya?ml|schema\.prisma)$/i;
+// The marker files of a language with no playbook are read too (review 2026-12-11, N8): a React page with a Python API
+// is not a proven stack.
+const LANGUAGE_FILES = [
+  [/(?:^|\/)(?:pyproject\.toml|setup\.py|requirements\.txt)$/i, 'Python'], [/(?:^|\/)go\.mod$/i, 'Go'], [/(?:^|\/)Cargo\.toml$/i, 'Rust'],
+  [/(?:^|\/)(?:pom\.xml|build\.gradle(?:\.kts)?)$/i, 'Java'], [/(?:^|\/)composer\.json$/i, 'PHP'], [/(?:^|\/)Gemfile$/i, 'Ruby'],
+  [/(?:^|\/)mix\.exs$/i, 'Elixir'], [/(?:^|\/)Package\.swift$/i, 'Swift'],
+];
+export const STACK_FILE = /(?:^|\/)(?:[^/]+\.csproj|Directory\.Packages\.props|package\.json|(?:docker-)?compose(?:\.[^/]+)?\.ya?ml|schema\.prisma|pyproject\.toml|setup\.py|requirements\.txt|go\.mod|Cargo\.toml|pom\.xml|build\.gradle(?:\.kts)?|composer\.json|Gemfile|mix\.exs|Package\.swift)$/i;
 const SKIP = /(?:^|\/)(?:node_modules|\.claude|\.agents|\.codex|vendor|dist|build|bin|obj)\//i;
 
 export function cacheDir() { return process.env.SANAD_STATE_DIR ? path.join(process.env.SANAD_STATE_DIR, 'stack') : path.join(os.homedir(), '.claude', 'state', 'stack'); }
@@ -57,13 +64,15 @@ const OTHER_PRISMA = { mongodb: 'MongoDB' };
 const TEST_PACKAGES = [[/^xunit$/i, 'xUnit'], [/^NUnit$/i, 'NUnit'], [/^MSTest\.TestFramework$|^MSTest$/i, 'MSTest'], [/^vitest$/, 'Vitest'], [/^jest$/, 'Jest'], [/^@playwright\/test$/, 'Playwright'], [/^cypress$/, 'Cypress']];
 
 export function parse(files) {
-  const out = { dotnet: [], ef: '', databases: new Map(), otherDbs: new Set(), frontends: [], orms: new Set(), tests: new Set() };
+  const out = { dotnet: [], ef: '', databases: new Map(), otherDbs: new Set(), languages: new Map(), frontends: [], orms: new Set(), tests: new Set() };
   const central = new Map();
   for (const [name, text] of files) if (/Directory\.Packages\.props$/i.test(name)) {
     for (const m of text.matchAll(/<PackageVersion\s+Include="([^"]+)"\s+Version="([^"]+)"/gi)) central.set(m[1].toLowerCase(), m[2]);
   }
   const dbAdd = (db, version) => { if (!out.databases.has(db) || (!out.databases.get(db) && version)) out.databases.set(db, version || ''); };
   for (const [name, text] of files) {
+    const language = LANGUAGE_FILES.find(([re]) => re.test(name));
+    if (language) { if (!out.languages.has(language[1])) out.languages.set(language[1], name); continue; }
     if (/\.csproj$/i.test(name)) {
       for (const m of text.matchAll(/<TargetFrameworks?>([^<]+)<\/TargetFrameworks?>/gi)) {
         for (const tfm of m[1].split(';')) { const v = /^net(\d+)\.\d+/i.exec(tfm.trim()); if (v && Number(v[1]) >= 5) out.dotnet.push(Number(v[1])); }
@@ -121,6 +130,7 @@ export function parse(files) {
   const unproven = [];
   if (!out.dotnet.length && !out.frontends.length) unproven.push('no .NET, React or Next.js project found');
   for (const db of out.otherDbs) unproven.push('database: ' + db);
+  for (const [lang, file] of out.languages) unproven.push(`language: ${lang} (${file})`);
   return {
     line: parts.join(' · ') || 'no known stack files',
     backend: out.dotnet.length ? { name: '.NET', version: String(Math.max(...out.dotnet)), ef: out.ef } : null,
@@ -147,7 +157,8 @@ function inputs(repo) {
 }
 
 // The saved result's shape. 2 (2026-12-11): `proven` and `unproven`; a result saved before them is read again, never reused.
-const CACHE_VERSION = 2;
+// 3 (2026-12-11, N8): the marker files of other languages count; a result saved without them is read again.
+const CACHE_VERSION = 3;
 
 // The stack of a repository; reuses the saved result while its stack files are unchanged.
 export function readStack(repoPath, { fresh = false } = {}) {

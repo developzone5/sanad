@@ -40,7 +40,15 @@ function git(repo, args) {
   try { return execFileSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024, timeout: 30000 }).replace(/\r?\n$/, ''); }
   catch { return ''; }
 }
-const canonical = (dir) => { let d = dir; try { d = fs.realpathSync.native(dir); } catch { /* keep */ } return fwd(path.resolve(d)).toLowerCase(); };
+// Review (2026-12-11, N7): only Windows folders ignore case. On Linux /work/App and /work/app are two clones, and must
+// keep two records; macOS keeps the spelling its real path gives. Windows keys stay as they were (lower case).
+export const canonicalPath = (dir, platform = process.platform) => {
+  let d = dir;
+  try { d = fs.realpathSync.native(dir); } catch { /* keep */ }
+  const p = fwd(path.resolve(d));
+  return platform === 'win32' ? p.toLowerCase() : p;
+};
+const canonical = (dir) => canonicalPath(dir);
 const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
 
 /** The repository's top folder and its git common folder (one per clone, shared by its work trees). */
@@ -355,7 +363,6 @@ export function commandCandidates(files, read, platform = process.platform) {
   const json = (n) => { try { return JSON.parse(read(n)); } catch { return null; } };
   const win = platform === 'win32';
   const py = win ? 'python' : 'python3';
-  const quote = (s) => (/[\s"&|<>^()]/.test(s) ? `"${s}"` : s);
 
   // (a) The project's own files that name a command.
   if (has('package.json')) {
@@ -392,7 +399,7 @@ export function commandCandidates(files, read, platform = process.platform) {
   if (has('tox.ini')) add('test', 'tox', 'tox.ini');
 
   // (b) The CI files: the commands the project's own pipeline runs.
-  for (const c of ciCommands(kept, read)) add(c.kind, c.command, c.from);
+  for (const c of ciCommands(kept, read, platform)) add(c.kind, c.command, c.from);
 
   // (c) The usual commands of the language, by its marker files.
   const usual = (lang, marker) => `usual command for ${lang} (${marker})`;
@@ -413,8 +420,10 @@ export function commandCandidates(files, read, platform = process.platform) {
   const depth = (f) => f.split('/').length;
   const dotnet = kept.filter((f) => /\.sln$/i.test(f)).sort((a, b) => depth(a) - depth(b) || (a < b ? -1 : 1))[0]
     || kept.filter((f) => /\.csproj$/i.test(f)).sort((a, b) => depth(a) - depth(b) || (a < b ? -1 : 1))[0];
-  if (dotnet) {
-    const target = depth(dotnet) === 1 && /\.csproj$/i.test(dotnet) ? '' : ` ${quote(dotnet)}`;
+  // A name this shell cannot quote safely (Windows: " or %) gives no candidate.
+  const dotnetArg = dotnet ? shellQuote(dotnet, platform) : null;
+  if (dotnetArg !== null) {
+    const target = depth(dotnet) === 1 && /\.csproj$/i.test(dotnet) ? '' : ` ${dotnetArg}`;
     add('test', `dotnet test${target}`, usual('.NET', dotnet));
     add('build', `dotnet build${target}`, usual('.NET', dotnet));
   }
@@ -444,23 +453,50 @@ const CI_KEY = /^(\s*)(-\s+)?(run|script|command):[ \t]*(.*)$/;
 const CI_SKIP = /(?<![-\w])(?:install|setup|cache|upload|download|deploy|publish|push|login|logout|echo|sudo|curl|wget|apt|apt-get|brew|choco|ssh|scp|kubectl|helm|terraform|checkout|restore|lint|eslint|prettier|fmt|format)(?!\w)|\$\{\{|^(?:rm|mkdir|cp|mv|ls|cat|export|set|cd)\s+[^&|;]*$|^(?:rm|mkdir|cp|mv)\s/i;
 const CI_TEST = /(?<![-.\w])(?:test|tests|check|pytest|vitest|jest|phpunit|rspec)(?![\w])/i;
 const CI_BUILD = /(?<![-.\w])(?:build|compile|package)(?![\w])/i;
+// Review (2026-12-11, N3): a CI line is run only when it starts with a known test or build tool. A cleanup step such as
+// `git branch -D test` names "test" too; it must never run. One `cd <folder> &&` may come first; nothing else may chain,
+// pipe or redirect (`|`, `;`, `&&`, `||`, `&`, `<`, `>`, backticks, `$(`).
+const CI_RUNNER = /^(?:npm|pnpm|yarn|npx|bun|deno|make|just|task|go|cargo|dotnet|mvn|\.\/mvnw|mvnw|mvnw\.cmd|gradle|\.\/gradlew|gradlew|gradlew\.bat|python|python3|py|pytest|tox|nox|poetry|pdm|hatch|uv|bundle|rake|rspec|composer|php|vendor\/bin\/phpunit|\.\/vendor\/bin\/phpunit|swift|mix|ctest|cmake)$/;
+function ciRunnable(command) {
+  const cd = /^cd\s+("[^"]*"|'[^']*'|[^\s"'&|;<>`$]+)\s*&&\s*([\s\S]*)$/.exec(command);
+  const rest = cd ? cd[2] : command;
+  if (/[|;&<>`]|\$\(/.test(rest)) return false;
+  return CI_RUNNER.test(rest.trim().split(/\s+/)[0]);
+}
 
-/** The test and build command lines of the CI files: [{ kind, command, from }], in file and line order. */
-export function ciCommands(files, read) {
+/**
+ * A word for this machine's shell: as it is when it holds only plain characters; else POSIX single quotes (a ' inside
+ * written '\''), or Windows double quotes. null when cmd.exe cannot hold it safely (a " or a %): no candidate then.
+ */
+export function shellQuote(s, platform = process.platform) {
+  const t = String(s);
+  if (platform === 'win32') return /^[\w@+:./\\-]+$/.test(t) ? t : /["%\r\n]/.test(t) ? null : `"${t}"`;
+  return /^[\w@%+=:,./-]+$/.test(t) ? t : `'${t.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * The test and build command lines of the CI files: [{ kind, command, from }], in file and line order. A GitHub step's
+ * `working-directory` (or its job's or the file's `defaults.run.working-directory`) becomes `cd <folder> && <command>`,
+ * which cmd.exe and sh both run (review 2026-12-11, N4).
+ */
+export function ciCommands(files, read, platform = process.platform) {
   const out = [];
   for (const file of files.filter((f) => CI_FILE.test(f)).sort()) {
     const lines = String(read(file) || '').split(/\r?\n/);
-    let inJobs = false, job = '', step = '';
+    let inJobs = false, job = '', step = '', stepNo = 0, defaults = -1, fileDir = '';
+    const found = [], stepDir = new Map(), jobDir = new Map();
     const from = () => `${file}${job ? ` job ${job}` : ''}${step ? ` step "${step}"` : ''}`;
     const take = (raw) => {
       const command = raw.trim().replace(/^(["'])(.*)\1$/, '$2').trim();
-      if (!command || command.startsWith('#') || CI_SKIP.test(command)) return;
+      if (!command || command.startsWith('#') || CI_SKIP.test(command) || !ciRunnable(command)) return;
       const kind = CI_TEST.test(command) ? 'test' : CI_BUILD.test(command) ? 'build' : '';
-      if (kind) out.push({ kind, command, from: from() });
+      if (kind) found.push({ kind, command, from: from(), stepNo, job });
     };
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
       const indent = (/^\s*/.exec(line) || [''])[0].length;
+      if (defaults >= 0 && line.trim() && indent <= defaults) defaults = -1;
+      if (/^\s*defaults:\s*$/.test(line)) { defaults = indent; if (indent === 0) { inJobs = false; job = ''; step = ''; } continue; }
       if (/^jobs:\s*$/.test(line)) { inJobs = true; continue; }
       if (indent === 0 && /^[\w.-]+:/.test(line)) {
         inJobs = /^jobs:/.test(line);
@@ -472,8 +508,16 @@ export function ciCommands(files, read) {
       }
       if (inJobs && indent === 2 && /^\s{2}([\w.-]+):\s*$/.test(line)) { job = /^\s{2}([\w.-]+):/.exec(line)[1]; step = ''; continue; }
       const item = /^\s*-\s+(?:(?:name|displayName):\s*(.+))?/.exec(line);
-      if (item) step = item[1] ? item[1].trim().replace(/^(["'])(.*)\1$/, '$2') : '';
+      if (item) { stepNo++; step = item[1] ? item[1].trim().replace(/^(["'])(.*)\1$/, '$2') : ''; }
       else { const named = /^\s*(?:name|displayName):\s*(.+)$/.exec(line); if (named) step = named[1].trim().replace(/^(["'])(.*)\1$/, '$2'); }
+      const wd = /^\s*(?:-\s+)?working-directory:\s*(.*?)\s*$/.exec(line);
+      if (wd) {
+        const dir = wd[1].replace(/\s+#.*$/, '').replace(/^(["'])(.*)\1$/, '$2');
+        if (defaults === 0) fileDir = dir; else if (defaults > 0) jobDir.set(job, dir); else stepDir.set(stepNo, dir);
+        continue;
+      }
+      // `defaults: run:` holds settings, never a command.
+      if (defaults >= 0) continue;
       const m = CI_KEY.exec(line);
       if (!m) continue;
       const column = m[1].length + (m[2] || '').length;
@@ -502,11 +546,22 @@ export function ciCommands(files, read) {
         }
       }
     }
+    for (const f of found) {
+      const dir = stepDir.get(f.stepNo) || jobDir.get(f.job) || fileDir;
+      if (!dir || dir === '.' || dir === './') { out.push({ kind: f.kind, command: f.command, from: f.from }); continue; }
+      // A folder named by the pipeline's own values (${{ … }}) or that this shell cannot quote: not a candidate.
+      const quoted = /\$\{\{/.test(dir) ? null : shellQuote(dir, platform);
+      if (quoted !== null) out.push({ kind: f.kind, command: `cd ${quoted} && ${f.command}`, from: `${f.from} (working-directory ${dir})` });
+    }
   }
   return out;
 }
 
-/** Stops a command and everything it started: the process group (POSIX) or the process tree (Windows). */
+/**
+ * Stops a command: its process group (POSIX) or its process tree (Windows). A process that left the group (one that
+ * started its own session) is not reached; the log says only what was stopped (review 2026-12-11, N6).
+ */
+const STOPPED_WHAT = process.platform === 'win32' ? 'the command and its process tree were stopped' : 'the command and its process group were stopped';
 function stopTree(child) {
   // By its full path: a bare name is looked up in the current folder first, and a project could hold its own taskkill.exe.
   if (process.platform === 'win32') spawnSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'), ['/T', '/F', '/PID', String(child.pid)], { stdio: 'ignore', windowsHide: true });
@@ -553,7 +608,7 @@ export async function detect({ repo, timeoutMin = 15, platform = process.platfor
       for (const c of cands[kind]) {
         fs.writeSync(fd, `\n$ ${c.command}    (${kind}, from ${c.from})\n`);
         const r = await runOnce(c.command, top, timeoutMin * 60000, fd);
-        fs.writeSync(fd, r.timedOut ? `STOPPED after ${timeoutMin} min (timeout), with everything it started\n` : `exit ${r.code}${r.error ? ` (${r.error})` : ''} in ${r.ms} ms\n`);
+        fs.writeSync(fd, r.timedOut ? `STOPPED after ${timeoutMin} min (timeout): ${STOPPED_WHAT}\n` : `exit ${r.code}${r.error ? ` (${r.error})` : ''} in ${r.ms} ms\n`);
         tried[kind].push(c);
         if (r.code === 0 && !r.timedOut) { commands[kind] = c.command; commands[`${kind}From`] = c.from; break; }
       }

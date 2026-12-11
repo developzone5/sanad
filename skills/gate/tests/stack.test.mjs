@@ -90,7 +90,7 @@ test('not proven: no known stack files, or a server with a database but no .NET,
   const none = parse([]);
   assert.deepEqual([none.line, none.proven, none.unproven], ['no known stack files', false, ['no .NET, React or Next.js project found']]);
   const goOnly = parse([['go.mod', 'module example.com/app\n\ngo 1.23\n'], ['main.go', 'package main\n']]);
-  assert.deepEqual([goOnly.proven, goOnly.unproven], [false, ['no .NET, React or Next.js project found']]);
+  assert.deepEqual([goOnly.line, goOnly.proven, goOnly.unproven], ['no known stack files', false, ['no .NET, React or Next.js project found', 'language: Go (go.mod)']]);
   const express = parse([['package.json', JSON.stringify({ dependencies: { express: '5.0.0', mysql2: '3.0.0' } })]]);
   assert.deepEqual([express.line, express.proven, express.unproven], ['MySQL', false, ['no .NET, React or Next.js project found']]);
   // .NET Framework 4.x has no playbook either: only net5.0 and later is read as .NET.
@@ -125,7 +125,25 @@ test('the command line ends with proven or not proven; --json carries both new f
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout, 'Stack: no known stack files · not proven — the first task finds and tries the test and build commands\n');
   const json = JSON.parse(run('--repo', goOnly, '--json').stdout);
-  assert.deepEqual([json.line, json.proven, json.unproven], ['no known stack files', false, ['no .NET, React or Next.js project found']]);
+  assert.deepEqual([json.line, json.proven, json.unproven], ['no known stack files', false, ['no .NET, React or Next.js project found', 'language: Go (go.mod)']]);
+});
+
+// Review (2026-12-11, N8): a React page with a Python API was called proven from React alone.
+test('not proven: a language with no playbook, found by its marker file anywhere in the repository; the line is unchanged', () => {
+  const s = parse([
+    ['web/package.json', JSON.stringify({ dependencies: { react: '19.0.0' } })],
+    ['api/pyproject.toml', '[project]\nname = "api"\n'],
+    ['api/requirements.txt', 'fastapi\n'],
+    ['tools/go.mod', 'module tools\n'],
+  ]);
+  assert.deepEqual([s.line, s.proven, s.unproven], ['React 19', false, ['language: Python (api/pyproject.toml)', 'language: Go (tools/go.mod)']]);
+  for (const [file, lang] of [['pom.xml', 'Java'], ['build.gradle.kts', 'Java'], ['Cargo.toml', 'Rust'], ['composer.json', 'PHP'], ['Gemfile', 'Ruby'], ['mix.exs', 'Elixir'], ['Package.swift', 'Swift'], ['setup.py', 'Python']]) {
+    assert.deepEqual(parse([['package.json', JSON.stringify({ dependencies: { react: '19.0.0' } })], [`svc/${file}`, '']]).unproven, [`language: ${lang} (svc/${file})`], file);
+  }
+  // readStack reads those files: a tracked one turns a React repository to not proven.
+  const { repo } = repoWith({ 'web/package.json': JSON.stringify({ dependencies: { react: '19.0.0' } }), 'api/pyproject.toml': '[project]\nname = "api"\n' });
+  const read = readStack(repo, { fresh: true });
+  assert.deepEqual([read.line, read.proven, read.unproven], ['React 19', false, ['language: Python (api/pyproject.toml)']]);
 });
 
 test('a result saved before `proven` existed is read again, not reused', () => {
@@ -143,6 +161,9 @@ test('a result saved before `proven` existed is read again, not reused', () => {
     const again = readStack(repo);
     assert.deepEqual([again.cached, again.proven, again.unproven], [false, true, []]);
     assert.equal(readStack(repo).cached, true, 'the result saved now is reused');
+    // N8: a result saved by version 2 (before other languages counted) is read again too.
+    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), version: 2 }));
+    assert.equal(readStack(repo).cached, false, 'a version 2 result is not reused');
   } finally {
     process.env.SANAD_STATE_DIR = was;
   }

@@ -18,7 +18,7 @@ process.env.GIT_CONFIG_NOSYSTEM = '1';
 process.env.USERPROFILE = root;
 process.env.HOME = root;
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
-const { learn, readProject, projectLines, main, commandCandidates, ciCommands } = await import('../scripts/project.mjs');
+const { learn, readProject, projectLines, main, commandCandidates, ciCommands, shellQuote, canonicalPath } = await import('../scripts/project.mjs');
 
 const ROLE_TYPE = "export type Role = 'Admin' | 'Teacher' | 'Student';\nexport type Sort = 'title' | 'code' | 'status';\n";
 function fixture() {
@@ -156,7 +156,9 @@ test('a pinned Node with no copy here is said, never silent; a base from origin 
 // files; the project's own GitHub workflow or other CI file; then the usual commands of that language. It runs what it
 // found once to see that it works. It asks the developer only when all three fail, and then once. Save what it found
 // per machine, and say in one line which commands it uses and where it found them.")
-// The fixtures' commands are node scripts, so they run the same under cmd.exe and sh.
+// The fixtures' commands are npm scripts that run node files, so they run the same under cmd.exe and sh. The CI lines
+// name npm: only a known test or build tool is run from a CI file (review N3).
+const PKG = JSON.stringify({ scripts: { 'test:fail': 'node fail.js', 'test:ok': 'node pass.js', 'test:hang': 'node hang.js', 'build:ok': 'node pass.js', 'build:fail': 'node fail.js' } });
 const NODE_SCRIPTS = {
   'pass.js': 'process.exit(0);\n',
   'fail.js': 'process.exit(1);\n',
@@ -201,7 +203,7 @@ test('candidates: the project\'s own files first, then its CI file, then the usu
     'package.json': JSON.stringify({ scripts: { test: 'node pass.js', build: 'node pass.js' } }),
     'pnpm-lock.yaml': '',
     Makefile: 'VAR := 1\ntest:\n\tnode pass.js\nbuild: deps\n\tnode pass.js\n',
-    '.github/workflows/ci.yml': workflow([['Install', 'pnpm install'], ['Unit tests', 'node ci.js test'], ['Again', 'pnpm test'], ['Build it', 'node ci.js build']]),
+    '.github/workflows/ci.yml': workflow([['Install', 'pnpm install'], ['Unit tests', 'pnpm run ci:test'], ['Again', 'pnpm test'], ['Build it', 'pnpm run ci:build']]),
     'go.mod': 'module example.com/app\n',
     'pom.xml': '<project/>', mvnw: '', 'mvnw.cmd': '',
   };
@@ -210,12 +212,12 @@ test('candidates: the project\'s own files first, then its CI file, then the usu
   assert.deepEqual(linux.test, [
     { command: 'pnpm test', from: 'package.json scripts.test' },
     { command: 'make test', from: 'Makefile target test' },
-    { command: 'node ci.js test', from: '.github/workflows/ci.yml job check step "Unit tests"' },
+    { command: 'pnpm run ci:test', from: '.github/workflows/ci.yml job check step "Unit tests"' },
     { command: 'npm test', from: 'usual command for Node.js (package.json)' },
     { command: './mvnw -B test', from: 'usual command for Java with Maven (pom.xml)' },
     { command: 'go test ./...', from: 'usual command for Go (go.mod)' },
   ]);
-  assert.deepEqual(linux.build.map((c) => c.command), ['pnpm run build', 'make build', 'node ci.js build', './mvnw -B package -DskipTests', 'go build ./...']);
+  assert.deepEqual(linux.build.map((c) => c.command), ['pnpm run build', 'make build', 'pnpm run ci:build', './mvnw -B package -DskipTests', 'go build ./...']);
   assert.equal(commandCandidates(Object.keys(files), read, 'win32').test[4].command, 'mvnw.cmd -B test', 'the wrapper of this machine\'s shell');
   // npm init's own failing test script names no command.
   const bare = commandCandidates(['package.json'], () => JSON.stringify({ scripts: { test: 'echo "Error: no test specified" && exit 1' } }), 'linux');
@@ -234,6 +236,17 @@ test('CI files: run: | blocks, joined lines and GitLab script lists give the tes
     '          dotnet test --no-build --filter "Category=Unit"',
     '          dotnet test ${{ matrix.project }}',
     '          rm -rf build',
+    // N3: only a known test or build tool, with at most one `cd <folder> &&` before it, and nothing chained after.
+    '          git branch -D test',
+    '          node run-tests.js test',
+    '          npm test | tee out.log',
+    '          npm test; rm -rf x',
+    '          make test || true',
+    '          npm test > out.txt',
+    '          npm test && rm -rf dist',
+    '          cd web && npm test && rm -rf dist',
+    '          npm test $(git ls-files)',
+    '          cd web && npm test',
     '',
     '      - run: "cargo test --all"',
     '  web:', '    steps:', '      - name: Lint', '        run: npm run lint',
@@ -243,35 +256,97 @@ test('CI files: run: | blocks, joined lines and GitLab script lists give the tes
   assert.deepEqual(ciCommands(Object.keys(files), (n) => files[n]), [
     { kind: 'build', command: 'dotnet build --configuration Release --no-restore', from: '.github/workflows/ci.yaml job unit step "Test and build"' },
     { kind: 'test', command: 'dotnet test --no-build --filter "Category=Unit"', from: '.github/workflows/ci.yaml job unit step "Test and build"' },
+    { kind: 'test', command: 'cd web && npm test', from: '.github/workflows/ci.yaml job unit step "Test and build"' },
     { kind: 'test', command: 'cargo test --all', from: '.github/workflows/ci.yaml job unit' },
     { kind: 'test', command: 'npm run test:unit', from: '.gitlab-ci.yml job unit' },
     { kind: 'build', command: 'npm run build', from: '.gitlab-ci.yml job unit' },
   ]);
 });
 
-test('detect: a failing candidate falls through to the next; one line names each command and its source; saved and kept by learn', async () => {
-  const repo = repoFrom({ '.github/workflows/ci.yml': workflow([['First', 'node fail.js test'], ['Second', 'node pass.js test'], ['Build', 'node pass.js build']]) });
+// Review (2026-12-11, N4): a GitHub step that runs in a folder of its own is tried in that folder.
+test('CI files: a step\'s or job\'s working-directory becomes a cd before the command, quoted for this machine\'s shell', () => {
+  const gh = [
+    'name: ci', 'on: [push]', 'jobs:',
+    '  api:', '    runs-on: ubuntu-latest', '    defaults:', '      run:', '        working-directory: api', '    steps:',
+    '      - run: go test ./...',
+    '      - name: Web', '        working-directory: web app', '        run: npm test',
+    '      - name: Matrix', '        working-directory: ${{ matrix.dir }}', '        run: npm run build',
+    '  plain:', '    steps:', '      - run: cargo build',
+  ].join('\n');
+  const files = { '.github/workflows/ci.yml': gh };
+  const expected = (q) => [
+    { kind: 'test', command: 'cd api && go test ./...', from: '.github/workflows/ci.yml job api (working-directory api)' },
+    { kind: 'test', command: `cd ${q} && npm test`, from: '.github/workflows/ci.yml job api step "Web" (working-directory web app)' },
+    { kind: 'build', command: 'cargo build', from: '.github/workflows/ci.yml job plain' },
+  ];
+  assert.deepEqual(ciCommands(Object.keys(files), (n) => files[n], 'linux'), expected("'web app'"));
+  assert.deepEqual(ciCommands(Object.keys(files), (n) => files[n], 'win32'), expected('"web app"'));
+});
+
+test('detect: a step with a working-directory runs in that folder', async () => {
+  const repo = repoFrom({
+    'api/package.json': JSON.stringify({ scripts: { 'test:ok': 'node ../pass.js' } }),
+    '.github/workflows/ci.yml': 'name: ci\non: [push]\njobs:\n  api:\n    steps:\n      - name: Unit\n        working-directory: api\n        run: npm run test:ok\n',
+  });
   const out = [];
   assert.equal(await main(['detect', '--repo', repo], (l) => out.push(l)), 0);
-  assert.deepEqual(out, ['PROJECT commands: test: node pass.js test (from .github/workflows/ci.yml job check step "Second") · build: node pass.js build (from .github/workflows/ci.yml job check step "Build")']);
+  assert.match(out[0], /^PROJECT commands: test: cd api && npm run test:ok \(from \.github\/workflows\/ci\.yml job api step "Unit" \(working-directory api\)\) · build: none works/);
+});
+
+// Review (2026-12-11, N5): a solution name with a shell character is quoted for the shell that runs it.
+test('a file name in a command is quoted for this machine\'s shell; a name cmd.exe cannot hold gives no command', () => {
+  const sln = (name, platform) => commandCandidates([name], () => '', platform).test.map((c) => c.command);
+  assert.deepEqual(sln('App$Tier.sln', 'linux'), ["dotnet test 'App$Tier.sln'"]);
+  assert.deepEqual(sln('src/`x`.sln', 'linux'), ["dotnet test 'src/`x`.sln'"]);
+  assert.deepEqual(sln("it's.sln", 'linux'), ["dotnet test 'it'\\''s.sln'"]);
+  assert.deepEqual(sln('App$Tier.sln', 'win32'), ['dotnet test "App$Tier.sln"']);
+  assert.deepEqual(sln('100%.sln', 'win32'), []);
+  assert.deepEqual(sln('src/App.sln', 'linux'), ['dotnet test src/App.sln']);
+  assert.equal(shellQuote('a b', 'linux'), "'a b'");
+  assert.equal(shellQuote('a"b', 'win32'), null);
+});
+
+// Review (2026-12-11, N7): only Windows folders ignore case; two Linux clones that differ by case keep two records.
+test('the record key folds case on Windows only', () => {
+  const dir = path.join(root, 'Mixed', 'Case');
+  assert.ok(canonicalPath(dir, 'linux').endsWith('/Mixed/Case'));
+  assert.ok(canonicalPath(dir, 'darwin').endsWith('/Mixed/Case'));
+  assert.ok(canonicalPath(dir, 'win32').endsWith('/mixed/case'));
+});
+
+// Review (2026-12-11, N3): a CI cleanup step that names "test" deleted a branch.
+test('detect: a CI line that is not a known test or build tool is never run', async () => {
+  const repo = repoFrom({ 'package.json': PKG, '.github/workflows/ci.yml': workflow([['Clean', 'git branch -D test'], ['Unit', 'npm run test:ok'], ['Build', 'npm run build:ok']]) });
+  execFileSync('git', ['branch', 'test'], { cwd: repo, windowsHide: true, stdio: 'ignore' });
+  const out = [];
+  assert.equal(await main(['detect', '--repo', repo], (l) => out.push(l)), 0);
+  assert.match(out[0], /^PROJECT commands: test: npm run test:ok /);
+  assert.equal(execFileSync('git', ['branch', '--list', 'test'], { cwd: repo, encoding: 'utf8', windowsHide: true }).trim(), 'test', 'the branch is still there');
+});
+
+test('detect: a failing candidate falls through to the next; one line names each command and its source; saved and kept by learn', async () => {
+  const repo = repoFrom({ 'package.json': PKG, '.github/workflows/ci.yml': workflow([['First', 'npm run test:fail'], ['Second', 'npm run test:ok'], ['Build', 'npm run build:ok']]) });
+  const out = [];
+  assert.equal(await main(['detect', '--repo', repo], (l) => out.push(l)), 0);
+  assert.deepEqual(out, ['PROJECT commands: test: npm run test:ok (from .github/workflows/ci.yml job check step "Second") · build: npm run build:ok (from .github/workflows/ci.yml job check step "Build")']);
   const saved = readProject(repo).record.commands;
-  assert.deepEqual([saved.test, saved.testFrom, saved.build, saved.asked], ['node pass.js test', '.github/workflows/ci.yml job check step "Second"', 'node pass.js build', []]);
+  assert.deepEqual([saved.test, saved.testFrom, saved.build, saved.asked], ['npm run test:ok', '.github/workflows/ci.yml job check step "Second"', 'npm run build:ok', []]);
   assert.match(saved.checkedAt, /^\d{4}-\d\d-\d\dT/);
   assert.ok(readProject(repo).file.startsWith(process.env.SANAD_STATE_DIR), 'the record is in this machine\'s state folder');
   learn({ repo });
-  assert.equal(readProject(repo).record.commands.test, 'node pass.js test', 'a later learn keeps them');
-  assert.ok(projectLines(readProject(repo)).includes('PROJECT stack: not proven (no known stack files) — commands: test: node pass.js test (from .github/workflows/ci.yml job check step "Second") · build: node pass.js build (from .github/workflows/ci.yml job check step "Build")'));
+  assert.equal(readProject(repo).record.commands.test, 'npm run test:ok', 'a later learn keeps them');
+  assert.ok(projectLines(readProject(repo)).includes('PROJECT stack: not proven (no known stack files) — commands: test: npm run test:ok (from .github/workflows/ci.yml job check step "Second") · build: npm run build:ok (from .github/workflows/ci.yml job check step "Build")'));
 });
 
 test('detect: when every candidate fails it asks once, never again; the owner\'s answer is saved and not tried again', async () => {
-  const repo = repoFrom({ '.github/workflows/ci.yml': workflow([['Unit', 'node fail.js test'], ['Build', 'node fail.js build']]) });
+  const repo = repoFrom({ 'package.json': PKG, '.github/workflows/ci.yml': workflow([['Unit', 'npm run test:fail'], ['Build', 'npm run build:fail']]) });
   const first = [];
   assert.equal(await main(['detect', '--repo', repo], (l) => first.push(l)), 0);
   assert.equal(first.length, 2, first.join('\n'));
   assert.match(first[0], /^PROJECT commands: test: none works \(log: .*-detect\.log\) · build: none works \(log: .*-detect\.log\)$/);
-  assert.match(first[1], /^ASK the owner once: no working test or build command was found \(tried: node fail\.js test from \.github\/workflows\/ci\.yml job check step "Unit"; node fail\.js build from \.github\/workflows\/ci\.yml job check step "Build"; log: .*\)\. Then: node .*project\.mjs learn --repo \S+ --set test="<test command>" --set build="<build command>"$/);
+  assert.match(first[1], /^ASK the owner once: no working test or build command was found \(tried: npm run test:fail from \.github\/workflows\/ci\.yml job check step "Unit"; npm test from usual command for Node\.js \(package\.json\); npm run build:fail from \.github\/workflows\/ci\.yml job check step "Build"; log: .*\)\. Then: node .*project\.mjs learn --repo \S+ --set test="<test command>" --set build="<build command>"$/);
   const log = /log: (.*?-detect\.log)/.exec(first[0])[1];
-  assert.match(fs.readFileSync(log, 'utf8'), /\$ node fail\.js test[\s\S]*exit 1/);
+  assert.match(fs.readFileSync(log, 'utf8'), /\$ npm run test:fail[\s\S]*exit 1/);
   assert.deepEqual(readProject(repo).record.commands.asked, ['build', 'test']);
   assert.equal(projectLines(readProject(repo))[1], 'PROJECT stack: not proven — no working commands found; the owner was asked (build, test)');
   const again = [];
@@ -283,25 +358,29 @@ test('detect: when every candidate fails it asks once, never again; the owner\'s
   assert.equal(await main(['detect', '--repo', repo], (l) => third.push(l)), 0);
   assert.match(third[0], /^PROJECT commands: test: node pass\.js --owner \(from the owner\) · build: none works/);
   assert.equal(third.length, 1, 'build was asked before: not asked again');
-  assert.doesNotMatch(fs.readFileSync(log, 'utf8'), /node fail\.js test/, 'the owner\'s command is not tried again, nor replaced');
+  assert.doesNotMatch(fs.readFileSync(log, 'utf8'), /test:fail/, 'the owner\'s command is not tried again, nor replaced');
   assert.equal(main(['learn', '--repo', repo, '--set', 'test='], () => {}), 2, 'an empty command is refused');
   assert.equal(main(['learn', '--repo', repo, '--set', 'build=   '], () => {}), 2, 'a blank command is refused');
   assert.equal(main(['detect', '--repo', repo, '--timeout-min', '0'], () => {}), 2, 'a wrong call');
 });
 
-test('detect: a command that runs past the time limit is stopped with what it started, and the next one is tried', async () => {
-  const repo = repoFrom({ '.github/workflows/ci.yml': workflow([['Hangs', 'node hang.js test'], ['Works', 'node pass.js test'], ['Build', 'node pass.js build']]) });
+test('detect: a command that runs past the time limit is stopped with what it started, and the next one is tried', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async () => {
+  const repo = repoFrom({ 'package.json': PKG, '.github/workflows/ci.yml': workflow([['Hangs', 'npm run test:hang'], ['Works', 'npm run test:ok'], ['Build', 'npm run build:ok']]) });
   const out = [];
   const started = Date.now();
-  assert.equal(await main(['detect', '--repo', repo, '--timeout-min', '0.05'], (l) => out.push(l)), 0);
+  assert.equal(await main(['detect', '--repo', repo, '--timeout-min', '0.1'], (l) => out.push(l)), 0);
   assert.ok(Date.now() - started < 60000, 'the run did not wait for the hanging command');
-  assert.match(out[0], /^PROJECT commands: test: node pass\.js test \(from .*step "Works"\)/);
+  assert.match(out[0], /^PROJECT commands: test: npm run test:ok \(from .*step "Works"\)/);
   const pid = Number(fs.readFileSync(path.join(repo, 'hang.pid'), 'utf8'));
   const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
   for (let i = 0; i < 50 && alive(); i++) await new Promise((r) => setTimeout(r, 100));
   assert.equal(alive(), false, 'the hanging command\'s own child is stopped too');
   const { file } = readProject(repo);
-  assert.match(fs.readFileSync(path.join(path.dirname(file), path.basename(file, '.json') + '-detect.log'), 'utf8'), /\$ node hang\.js test[^\n]*\nSTOPPED after 0\.05 min \(timeout\)/);
+  // Review (2026-12-11, N6): the log says exactly what was stopped, never "everything".
+  const text = fs.readFileSync(path.join(path.dirname(file), path.basename(file, '.json') + '-detect.log'), 'utf8');
+  const what = process.platform === 'win32' ? 'its process tree' : 'its process group';
+  assert.ok(text.includes(`STOPPED after 0.1 min (timeout): the command and ${what} were stopped`), text);
+  assert.doesNotMatch(text, /everything/);
 });
 
 test('a stack that cannot be read is said in one line, and the lines go on', () => {
