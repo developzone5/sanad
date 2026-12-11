@@ -1,0 +1,31 @@
+name: Install Sanad the way a developer does
+description: >-
+  A clean machine installs Claude Code, then the plugin from this repository's marketplace, then runs the setup step once.
+  No login is needed to add a marketplace or install a plugin. Sets SANAD_ROOT to the installed plugin folder.
+  Every job of the test run uses it, so each part runs from the installed plugin, as one job did before (2026-12-11).
+runs:
+  using: composite
+  steps:
+    - name: Install Claude Code
+      shell: pwsh
+      run: npm install -g @anthropic-ai/claude-code
+
+    - name: Install the plugin (fresh machine)
+      shell: pwsh
+      run: |
+        claude plugin marketplace add ./
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        claude plugin install sanad@sanad
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        $installed = Get-Content (Join-Path $env:USERPROFILE '.claude\plugins\installed_plugins.json') -Raw | ConvertFrom-Json
+        $root = $installed.plugins.'sanad@sanad'[0].installPath
+        if (-not $root -or -not (Test-Path (Join-Path $root 'hooks\hooks.json'))) { Write-Error "the plugin is not installed: $root"; exit 1 }
+        "SANAD_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+        Write-Host "installed at $root"
+
+    # The settings and Codex files a plugin cannot carry; no Windows tasks on a runner.
+    - name: Setup step
+      shell: pwsh
+      env:
+        SANAD_SETUP_NO_TASKS: '1'
+      run: node (Join-Path $env:SANAD_ROOT 'scripts\setup.mjs')
