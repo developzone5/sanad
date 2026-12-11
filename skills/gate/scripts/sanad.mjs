@@ -41,6 +41,7 @@ import { requestStart, report as timerReport, workMinutes, sessionTimer } from '
 import { readRecord, codeFingerprint, recordKey, oldEntries } from './proof-record.mjs';
 import { foreignLine as foreignText } from './change-set.mjs';
 import { TEST_FILE } from './check-ticket-lines.mjs';
+import { ticketRule, ticketTextOf } from './check-commits.mjs';
 import { beforeProofPassed, notesInputs, BEFORE_PROOF_FILES, readFullRun, fullRunFits, cacheFile, workTree } from './pre-review-cache.mjs';
 import { sessionRuns, seenReceipts, seenRecord, reviewRecord, firstRound, taskStartSeen, shapeLine, launchPrompts, recordLine } from './trusted.mjs';
 import { startRoundRecord, HELD_LINE, ownRoundCall, launchTimes, seenRounds, roundHolds, roundReceipts, roundReceiptWhy, fullRunTime, filteredRunSeen } from './run-record.mjs';
@@ -644,9 +645,13 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
   try { secondPc = secondPcOf(top, dir || undefined); } catch { /* no second PC */ }
   // 2026-11-29 (owner, task 4 item 2): whether the ticket text holds a ticket ID (null: no text yet), and whether the
   // branch is marked as a task with no ticket, so the steps name the mark before the commit check asks for an ID.
-  const ticketText = [typeof task.ticket === 'string' ? task.ticket : '', at('ticket-text.md'), at('ticket.md')].filter(Boolean).map(readText).find((t) => t.trim()) || '';
+  // 2026-12-11 (owner, PR 1 item 8): the text is read and `required` is decided by the commit check's own rule
+  // (check-commits.mjs ticketTextOf / ticketRule): an ID is asked for only when the task's ticket text holds one, or
+  // with `git config sanad.ticketRequired true`. So the steps never ask for --no-ticket when no ID would be asked anyway.
+  const ticketText = dir ? ticketTextOf(dir).text : '';
   const branchNow = git(top, ['symbolic-ref', '--short', '-q', 'HEAD']) || '';
-  const ticket = { hasId: ticketText ? /\b[A-Z][A-Z0-9]+-\d+\b/.test(ticketText) : null, marked: Boolean(branchNow) && /^true$/i.test(git(top, ['config', '--get', `branch.${branchNow}.sanadNoTicket`]) || ''), required: !/^false$/i.test(String(sw.ticketrequired || '').trim()) };
+  const marked = Boolean(branchNow) && /^true$/i.test(git(top, ['config', '--get', `branch.${branchNow}.sanadNoTicket`]) || '');
+  const ticket = { hasId: ticketText ? /\b[A-Z][A-Z0-9]+-\d+\b/.test(ticketText) : null, marked, required: ticketRule({ ticketRequired: sw.ticketrequired || '', noTicket: marked, notes: dir || '' }).required };
   // Where each owner switch came from: the last line git prints for a key wins.
   const hits = new Map();
   for (const l of (git(top, ['config', '--show-origin', '--show-scope', '--get-regexp', '^sanad\.(ticketrequired|stopround|testsonlylane|designchoice|carrydecision)$']) || '').split(/\r?\n/)) {

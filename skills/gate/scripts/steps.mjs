@@ -241,8 +241,11 @@ const prepLines = (c, f) => {
 const withNote = (command, why) => [command, { text: why, plain: true }];
 const installLines = (f) => (Array.isArray(f.installs) ? f.installs : []).flatMap((i) => withNote({ text: `cd ${p(i.dir)} && ${i.command}` }, 'packages are missing in this work tree: install them before the first check'));
 // Item 2: a task with no ticket ID is marked before the commit check asks for one.
+// 2026-12-11 (owner, PR 1 item 8): f.ticket.required is the commit check's own rule (check-commits.mjs ticketRule, read
+// by sanad.mjs readFacts). Ticket text with no ID asks for no ID, so the mark is printed only when
+// `git config sanad.ticketRequired true` asks for an ID on every task.
 const noTicketLines = (c, f) => (f.ticket && f.ticket.required && !f.ticket.marked && f.ticket.hasId === false
-  ? withNote({ text: `${tool(c, 'lines.mjs')} --no-ticket --repo ${p(c.repo)}` }, 'the ticket text holds no ticket ID: mark the task now, or the commit check asks for one') : []);
+  ? withNote({ text: `${tool(c, 'lines.mjs')} --no-ticket --repo ${p(c.repo)}` }, 'the ticket text holds no ticket ID, and git config sanad.ticketRequired is true: mark the task now, or the commit check asks for one') : []);
 // Item 22: the proof's test command is named before the first pre-review (its break plan check needs it).
 const sideLines = (c) => (c.sides && c.sides.length ? [] : [
   { text: `${tool(c, 'sanad.mjs')} start --repo ${p(c.repo)} --notes ${p(c.notes)} --side <name> --fix-files <the files of the fix, a,b> [--cwd <the side's folder, full path or inside the repo>] -- <test command for the changed test files>` },
@@ -275,9 +278,12 @@ export const STEPS = [
   { id: 'start', loop: 'Step 1, items 1-2', lanes: ALL,
     done: (f) => f.has.lines,
     lines: (c, f) => [
-      { text: `${tool(c, 'lines.mjs')} --from ${p(c.ticket || `${c.notes}/ticket-text.md`)} --out ${note(c, 'lines.md')}${noTicketText(c.ticket || `${c.notes}/ticket-text.md`) ? ` --no-ticket --repo ${p(c.repo)}` : ''}` },
+      // 2026-12-11 (owner, PR 1 item 8): --no-ticket only where the commit check would ask for an ID (f.ticket.required,
+      // check-commits.mjs ticketRule); ticket text with no ID asks for none.
+      { text: `${tool(c, 'lines.mjs')} --from ${p(c.ticket || `${c.notes}/ticket-text.md`)} --out ${note(c, 'lines.md')}${f.ticket && f.ticket.required && !f.ticket.marked && noTicketText(c.ticket || `${c.notes}/ticket-text.md`) ? ` --no-ticket --repo ${p(c.repo)}` : ''}` },
       // 2026-11-29 (owner, task 4 item 2): before the ticket text is saved the tool cannot tell; the step says it.
-      ...(f.ticket && f.ticket.required && f.ticket.hasId === null && !f.ticket.marked ? [{ text: `a task with no ticket ID (no word like ABC-123): add --no-ticket --repo ${p(c.repo)} to that line, now; the commit check asks for an ID otherwise`, plain: true }] : []),
+      // 2026-12-11 (PR 1 item 8): with no ticket text an ID is asked for only under sanad.ticketRequired true.
+      ...(f.ticket && f.ticket.required && f.ticket.hasId === null && !f.ticket.marked ? [{ text: `a task with no ticket ID (no word like ABC-123): add --no-ticket --repo ${p(c.repo)} to that line, now; git config sanad.ticketRequired is true, so the commit check asks for an ID otherwise`, plain: true }] : []),
       ...installLines(f),
       // 2026-11-30 (part D review): the test machine script reads its settings from git config in the shell folder: it
       // starts in the task repository, so another project's host or database is never used.

@@ -291,13 +291,21 @@ test('one proof per round: the proof is not offered before the checks pass on th
   assert.deepEqual(ids(facts({ round: 1, pins: [pin], lastPin: pin, selfRead: 'h1' })), ['self-read']);
 });
 
-test('the start step adds --no-ticket when the ticket text file holds no ticket ID', async () => {
+// 2026-12-11 (owner, PR 1 item 8): only where the commit check would ask for an ID (f.ticket.required, ticketRule).
+test('the start step adds --no-ticket when the ticket text file holds no ticket ID and an ID is asked for', async () => {
   const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ticket-'));
-  const f = facts({ has: { lines: false } });
-  const cmd = (body) => { fs.writeFileSync(path.join(dir, 'ticket-text.md'), body); return render(due(f), { ...ctx, notes: dir.split(path.sep).join('/') }, f).join('\n'); };
-  assert.doesNotMatch(cmd('LRK-843 show the date'), /--no-ticket/);
-  assert.match(cmd('show the date in the list'), /lines\.mjs --from .* --out .* --no-ticket --repo '\/r\/my repo'/);
+  const cmd = (body, ticket) => {
+    const f = facts({ has: { lines: false }, ticket });
+    fs.writeFileSync(path.join(dir, 'ticket-text.md'), body);
+    return render(due(f), { ...ctx, notes: dir.split(path.sep).join('/') }, f).join('\n');
+  };
+  const asked = { hasId: false, marked: false, required: true };
+  assert.doesNotMatch(cmd('LRK-843 show the date', { ...asked, hasId: true }), /--no-ticket/);
+  assert.match(cmd('show the date in the list', asked), /lines\.mjs --from .* --out .* --no-ticket --repo '\/r\/my repo'/);
+  assert.doesNotMatch(cmd('show the date in the list', { ...asked, required: false }), /--no-ticket/, 'no ID asked: no mark');
+  assert.doesNotMatch(cmd('show the date in the list', { ...asked, marked: true }), /--no-ticket/, 'marked already');
+  assert.doesNotMatch(cmd('show the date in the list', undefined), /--no-ticket/, 'no ticket facts: no mark');
   fs.rmSync(dir, { recursive: true, force: true });
 });
 

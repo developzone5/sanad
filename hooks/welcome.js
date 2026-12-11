@@ -153,7 +153,9 @@ function welcomeText(env, home) {
   const pc2 = remoteHost();
   const reviewers = ['Claude reviewers (Opus and Sonnet)'];
   if (codex) reviewers.push('Codex as the second engine on every task');
-  if (pc2) reviewers.push(`a second PC (${pc2})`);
+  // 2026-12-11 (owner, PR 1 item 3): the saved second PC is only where it is; Sanad uses it only when the owner asks for
+  // it in plain words for a task (scripts/remote/second-pc.mjs), so the welcome says so.
+  if (pc2) reviewers.push(`a second PC (${pc2}, used only when you ask for it for a task)`);
   const mcp = atlassianMcp(home);
   const hint = mcp === true ? 'Hint: ~/.claude.json lists an Atlassian MCP server, so its tools are likely in your list.'
     : mcp === false ? 'Hint: ~/.claude.json lists no Atlassian MCP server; a claude.ai connector may still give you Jira tools.'

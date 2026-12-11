@@ -90,7 +90,7 @@ Advisors argue well only about facts. Before spawning anyone, collect the ground
 - **Deploy reality:** instance count, deploy mechanism (containers, startup AutoMigrate, health checks), what keeps serving during a rollout, backup/restore posture. Unknown → a known unknown, never a guess.
 - **Prior art:** decisions recorded in `specs/*.md` or memory. A recorded decision is reopened only by naming it and saying why.
 - **Expert learning:** each seated expert's current linked guide, saved corrections included; the boss gets the same guidance, to tell an absent rule from an overlooked one.
-- **Test machine:** when `git config sanad.remoteHost` is set: its name, each `sanad.remoteAddress`, the repository path there and the database container, with the preflight's `READY` line, so a probe runs there at once.
+- **Test machine:** only when the owner asked for the second PC in this task (`sanad.mjs remote --words`; a saved `git config sanad.remoteHost` alone does not count): its name, each `sanad.remoteAddress`, the repository path there and the database container, with the preflight's `READY` line, so a probe runs there at once.
 - **Known unknowns:** what you could not verify. Hiding them produces confident nonsense.
 
 An abstract question (no repo) gets a pack of constraints plus chat context. Skip the pack only for a pure-preference question with no facts, and say so.

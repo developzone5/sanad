@@ -92,6 +92,9 @@ export const TIME_LIMIT_TESTS = [
     'two runs started together execute each slow check once: the second waits and reads the answer',
     'must not change: a run on other code never waits for, or reads, the pass of the old code',
     'killing the first run lets the second run the check itself'),
+  // A test of the fixture's own 20 ms limit (a 400 ms wait that must time out): red-proof must read it as a timeout.
+  ...inTool('skills/gate/tests/pr1-red-proof-node-test.test.mjs',
+    '[N9] node\'s reports are read: suites, escaped titles, kinds; a failing suite or parent test is no test'),
   ...inTool('skills/gate/tests/red-proof-resume.test.mjs',
     'one run past the time limit: that break is saved as timeout, never caught; the finished breaks are kept; NOT PROVED, exit 5'),
   ...inTool('skills/gate/tests/red-proof-stuck-db.test.mjs',
@@ -134,7 +137,7 @@ export const HELPER_LIMIT_FILES = [
     'welcome.test.mjs', 'workflow.test.js',
   ].map((n) => 'hooks/tests/' + n),
   ...[
-    'evidence.test.mjs', 'last3-recheck-notes.test.mjs', 'pr-watch.test.mjs', 'pr1-lock-heartbeat.test.mjs', 'pr1-second-pc.test.mjs', 'project-checks-other-pc.test.mjs', 'proof-record-identity.test.mjs', 'proof-select.test.mjs', 'real-walk.test.mjs',
+    'evidence.test.mjs', 'last3-recheck-notes.test.mjs', 'pr-watch.test.mjs', 'pr1-lock-heartbeat.test.mjs', 'pr1-red-proof-node-test.test.mjs', 'pr1-second-pc.test.mjs', 'project-checks-other-pc.test.mjs', 'proof-record-identity.test.mjs', 'proof-select.test.mjs', 'real-walk.test.mjs',
     'red-proof-ambiguous.test.mjs', 'red-proof-changed-since.test.mjs', 'red-proof-check-plan.test.mjs', 'red-proof-named-tests.test.mjs',
     'red-proof-nothing.test.mjs', 'red-proof-old-red-facts.test.mjs', 'remote-no-timeout.test.mjs', 'red-proof-one-run.test.mjs', 'red-proof-resume.test.mjs',
     'red-proof-run-record.test.mjs', 'red-proof-scripts.test.mjs', 'red-proof-stuck-db.test.mjs', 'red-proof-u2.test.mjs', 'red-proof-v1.test.mjs',

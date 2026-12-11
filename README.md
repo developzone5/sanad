@@ -223,7 +223,9 @@ Then, in each repository, the path of its clone on that PC:
 git config sanad.remoteRepo <path-on-that-pc>
 ```
 
-Sanad sends your exact working tree there, uncommitted work included, with no push. If that PC does not answer, the work runs on this PC, and one line says so. Without a second PC, heavy runs use at most half of this PC's cores.
+These settings only say where the second PC is. Sanad uses it only when you ask for it in plain words for a task, for example "use the second PC for this task". Without that ask, the whole task runs on this PC.
+
+When you ask, Sanad sends your exact working tree there, uncommitted work included, with no push. If that PC does not answer, the work runs on this PC, and one line says so. On one PC, heavy runs use at most half of this PC's cores.
 
 ## Change Sanad itself
 
@@ -541,7 +543,17 @@ git config sanad.remoteRepo <path-on-that-pc>
 
 </div>
 
-يرسل سند شجرة العمل كما هي، مع التغييرات غير المودَعة، دون أي push. إن لم يردّ ذلك الجهاز يجري العمل على هذا الجهاز، ويخبرك سطر واحد بذلك. وبدون جهاز ثانٍ، لا تستخدم المهام الثقيلة أكثر من نصف أنوية المعالج في هذا الجهاز.
+هذه الإعدادات تحدد مكان الجهاز الثاني فقط. لا يستخدمه سند إلا حين تطلبه بكلمات واضحة لمهمة بعينها، مثل:
+
+<div dir="ltr">
+
+use the second PC for this task
+
+</div>
+
+وبدون هذا الطلب تجري المهمة كلها على هذا الجهاز.
+
+حين تطلبه، يرسل سند شجرة العمل كما هي، مع التغييرات غير المودَعة، دون أي push. إن لم يردّ ذلك الجهاز يجري العمل على هذا الجهاز، ويخبرك سطر واحد بذلك. وعلى جهاز واحد، لا تستخدم المهام الثقيلة أكثر من نصف أنوية المعالج في هذا الجهاز.
 
 ## تعديل سند نفسه
 

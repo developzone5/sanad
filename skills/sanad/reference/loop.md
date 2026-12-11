@@ -35,8 +35,8 @@ Before code, `sanad.mjs size --files <planned files> --names <names>` saves the 
 
 ## Step 1 — Understand
 
-1. **Test machine.** With `git config sanad.remoteHost` set, start `remote-preflight.sh --connect` in the background ([remote-host.md](remote-host.md)). Server proof: rare cases, Warm copies.
-2. **Lines file.** Save the ticket text as is; `lines.mjs --from <ticket text file>` numbers its lines T1..Tn (`<notes>/lines.md`; text kept as `<notes>/ticket.md`). No ticket: the user's words, plus `--no-ticket`. Chat and ticket differ: quote both, ask which holds.
+1. **Test machine.** One PC is the default. A saved `git config sanad.remoteHost` only says where the second PC is; it is never a reason to use it. Sanad uses it only when the owner asks for it in plain words for this task. After `sanad.mjs start`, record that ask with `node ${CLAUDE_PLUGIN_ROOT}/skills/gate/scripts/sanad.mjs remote --repo <repo> --notes <notes> --words "<the owner's exact words>"`, then start `remote-preflight.sh --connect` in the background ([remote-host.md](remote-host.md)). No ask, or a refused one: the whole task runs on this PC. Server proof: rare cases, Warm copies.
+2. **Lines file.** Save the ticket text as is; `lines.mjs --from <ticket text file>` numbers its lines T1..Tn (`<notes>/lines.md`; text kept as `<notes>/ticket.md`). No ticket: the user's words. A commit subject needs a ticket ID only when the ticket text holds one; `--no-ticket` is needed only under `git config sanad.ticketRequired true`. Chat and ticket differ: quote both, ask which holds.
 3. **Read the code** (CLAUDE.md, Read before you touch). `sanad.mjs start --names` runs item 4 and item 6's brief at once; the plan waits for both.
 4. **Places list (rule 1).** Name each touched function, rule, helper, constant, error code, text key and field:
    `places.mjs --names <name1,name2,...>`

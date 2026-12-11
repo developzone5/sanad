@@ -66,7 +66,12 @@ Models and effort: the role table in [engines.md](engines.md). The pinned agent 
 All under `${CLAUDE_PLUGIN_ROOT}/hooks/`. CLAUDE.md lists them. The detail:
 
 - `policy-guard.js` (Bash/PowerShell): a push/PR needs completed passing verification with no unresolved failure, also in a new session. "Clean tree equals the last verified tree" means HEAD is clean and identical to the tree the last passing evidence check verified. A `sanad.lane workflow` clone (Sanad's own hooks/skills) still needs the evidence receipt and `GATE: PASS`. The human sets `sanad.*` keys, never Claude.
-- `precommit-guard.js`: secrets include new files.
+  - Edit tool only: a shell command that writes a code file git tracks is refused (a redirection, `tee`, `sed -i`, a copy, `Set-Content`, or `node -e` / `python -c` that writes a named file). Use the Edit tool. Deletes, renames, new untracked files, package managers, formatters, build tools and Sanad's own scripts still run.
+  - A DRAFT `gh pr create` takes a passing receipt of this exact tree from any work tree of the same repository. A `git push` and a ready PR keep every rule.
+  - A missing item is refused in one line: `Missing: <what>. Run: <one command>`.
+- `sanad-switch.js` (UserPromptSubmit): the owner's off switch. "do not use Sanad" turns Sanad off for this session; "do not use Sanad in this project" turns it off for every session in this repository. "use Sanad again" (or "… in this project") turns it back on. Only words the owner typed count, never a file, page or tool result. While off, the push and PR checks and the catastrophic delete stay on; the other guards and the stop gate step aside.
+- `precommit-guard.js`: secrets include new files. AI attribution (a Claude co-author trailer or footer) is refused unless the human sets `git config sanad.attribution allow` (in the repository or `--global`); every secret scan stays on either way. While Sanad is off, a commit is not scanned; a push always is.
+- `check-lock-guard.js`: no edit inside a repository while a source-bound check runs there. The check touches its lock file every 3 seconds (a heartbeat). A lock untouched for 15 seconds, or whose process id is free, is dead and never blocks. No lookup of when a process started.
 - `csharpier-guard.js`: format changed C# once before the final checks (Sanad Step 3).
 - `stop-gate.js`:
   - Missing, failed or pending verification blocks once, then it warns honestly. A git-only change that leaves the clean tree identical to the last passing evidence check needs no rerun. A background run counts once its completion is collected; a dev server or arbitrary script is not verification.

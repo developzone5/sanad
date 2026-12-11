@@ -272,11 +272,12 @@ test('who reviews: the second PC from the global git setting sanad.remoteHost', 
   fs.mkdirSync(path.join(m.home, '.codex'));
   fs.writeFileSync(m.gitConfig, '[sanad]\n\tremoteHost = build-pc-2\n');
   const line = welcome(m).additionalContext.split('\n').find((l) => l.startsWith('4. '));
-  assert.equal(line, '4. Who reviews on this machine: Claude reviewers (Opus and Sonnet), Codex as the second engine on every task, a second PC (build-pc-2).');
+  // 2026-12-11 (owner, PR 1 item 3): the saved second PC is used only when the owner asks for it for a task.
+  assert.equal(line, '4. Who reviews on this machine: Claude reviewers (Opus and Sonnet), Codex as the second engine on every task, a second PC (build-pc-2, used only when you ask for it for a task).');
   const noCodex = machine();
   fs.writeFileSync(noCodex.gitConfig, '[sanad]\n\tremoteHost = build-pc-2\n');
   assert.equal(welcome(noCodex).additionalContext.split('\n').find((l) => l.startsWith('4. ')),
-    '4. Who reviews on this machine: Claude reviewers (Opus and Sonnet), a second PC (build-pc-2). Codex was not found: each task\'s review needs it as the second engine, so install the Codex CLI before the first task.');
+    '4. Who reviews on this machine: Claude reviewers (Opus and Sonnet), a second PC (build-pc-2, used only when you ask for it for a task). Codex was not found: each task\'s review needs it as the second engine, so install the Codex CLI before the first task.');
 });
 
 test('the Jira hint follows ~/.claude.json: an atlassian MCP entry, none, or no readable file', () => {

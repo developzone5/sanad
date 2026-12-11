@@ -45,7 +45,7 @@ export const PARTS = [
     'notes-end-list-once.test.mjs', 'notes-owner-words.test.mjs', 'places.test.mjs', 'pr3-recheck-fixes.test.mjs',
     'pre-review-full-record.test.mjs', 'project.test.mjs', 'proof-attack-fixes.test.mjs', 'red-proof-added-file.test.mjs',
     'red-proof-scripts.test.mjs', 'red-proof-z3.test.mjs', 'red-proof.test.mjs', 'size-check-callers.test.mjs',
-    'speed-part3-places.test.mjs', 'pr1-second-pc.test.mjs',
+    'speed-part3-places.test.mjs', 'pr1-second-pc.test.mjs', 'pr1-red-proof-node-test.test.mjs',
   ] },
   { name: 'gate-4', folder: GATE, files: [
     'check-commits.test.mjs', 'design-before-code.test.mjs', 'evidence-remote-dirty.test.mjs', 'git-bash.test.mjs',
@@ -72,7 +72,7 @@ export const PARTS = [
     'red-proof-u2.test.mjs', 'review-brief-proof.test.mjs', 'review-copy-links.test.mjs', 'reviewer-test.test.mjs',
     'round-limit.test.mjs', 'run-summary.test.mjs', 'sanad-contract.test.mjs', 'siblings.test.mjs',
     'small-both-engines.test.mjs', 'start-side-by-side.test.mjs', 'steps.test.mjs', 'test-brief-shapes.test.mjs',
-    'ts-parser.test.mjs',
+    'ts-parser.test.mjs', 'pr1-ticket-steps.test.mjs',
   ] },
   { name: 'walk', folder: GATE, files: ['real-walk.test.mjs', 'light-path-walk.test.mjs'] },
 ];
