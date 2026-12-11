@@ -104,6 +104,7 @@ test('[PR1-8] readFacts follows ticketRule exactly (one source of truth)', () =>
     {}, { ticketText: 'x\n' }, { ticketText: 'AB-1 x\n' }, { ticketText: 'x\n', setting: 'true' }, { setting: 'true' },
     { ticketText: 'AB-1 x\n', setting: 'FALSE' }, { ticketText: 'AB-1 x\n', marked: true }, { ticketText: 'x\n', setting: 'True', marked: true },
   ];
+  assert.equal(typeof commits.ticketRule, 'function', 'check-commits.mjs exports the one ticket rule');
   for (const one of cases) {
     const t = task(one);
     const want = commits.ticketRule({ ticketRequired: one.setting || '', noTicket: Boolean(one.marked), notes: t.notes }).required;
