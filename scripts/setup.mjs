@@ -89,7 +89,49 @@ export function mergeSettings(have, want, prefix = '') {
   return { value, changes };
 }
 
-function settingsStep(p, plan) {
+// 2026-12-11 (owner, PR 1 item 7): AI attribution is the owner's setting. With `git config --global sanad.attribution
+// allow`, setup leaves the user's attribution settings as they are instead of blanking them each start. Read from the
+// global git config files themselves (no git process: setup starts no program by a bare name), in the home setup
+// uses: $GIT_CONFIG_GLOBAL alone (outside a test home), else $XDG_CONFIG_HOME/git/config (or ~/.config/git/config)
+// and then ~/.gitconfig; the last value wins, as in git. A value set only through an [include] file is not read: then
+// setup keeps its default and blanks the settings, as before.
+/** The last value of `section.key` in a git config text ('' when it is not set). Section and key ignore case. */
+export function gitConfigValue(text, section, key) {
+  let inSection = false, value = '';
+  for (const raw of String(text || '').split(/\r?\n/)) {
+    const line = raw.replace(/^\s+/, '');
+    if (!line || line.startsWith('#') || line.startsWith(';')) continue;
+    const head = /^\[\s*([A-Za-z0-9.-]+)\s*(?:"[^"]*")?\s*\]/.exec(line);
+    if (head) { inSection = head[1].toLowerCase() === section.toLowerCase() && !/"/.test(line.slice(0, line.indexOf(']'))); continue; }
+    if (!inSection) continue;
+    const kv = /^([A-Za-z][A-Za-z0-9-]*)\s*(?:=\s*(.*))?$/.exec(line);
+    if (!kv || kv[1].toLowerCase() !== key.toLowerCase()) continue;
+    let v = kv[2] === undefined ? 'true' : kv[2];
+    const q = /^"((?:[^"\\]|\\.)*)"/.exec(v);
+    v = q ? q[1] : v.replace(/\s[#;].*$/, '');
+    value = v.trim();
+  }
+  return value;
+}
+export function globalGitConfigFiles(env, p) {
+  const testHome = !!env.SANAD_SETUP_HOME;
+  if (!testHome && env.GIT_CONFIG_GLOBAL) return [env.GIT_CONFIG_GLOBAL];   // git then reads that file alone
+  const xdg = !testHome && env.XDG_CONFIG_HOME ? env.XDG_CONFIG_HOME : path.join(p.home, '.config');
+  // git reads the XDG file first, so a value in ~/.gitconfig wins.
+  return [path.join(xdg, 'git', 'config'), path.join(p.home, '.gitconfig')];
+}
+export function attributionAllowed(env, p) {
+  let value = '';
+  for (const f of globalGitConfigFiles(env, p)) {
+    let text = '';
+    try { text = fs.readFileSync(f, 'utf8'); } catch { continue; }
+    const v = gitConfigValue(text, 'sanad', 'attribution');
+    if (v) value = v;
+  }
+  return value.toLowerCase() === 'allow';
+}
+
+function settingsStep(p, plan, env = process.env) {
   const file = path.join(p.claude, 'settings.json');
   let have = {};
   if (fs.existsSync(file)) {
@@ -98,7 +140,9 @@ function settingsStep(p, plan) {
       return;
     }
   }
-  const { value, changes } = mergeSettings(have, wantedSettings());
+  const want = wantedSettings();
+  if (attributionAllowed(env, p)) delete want.attribution;
+  const { value, changes } = mergeSettings(have, want);
   if (changes.length) plan.writes.push({ file, text: JSON.stringify(value, null, 2) + '\n', why: `settings: ${changes.join(', ')}`, backup: fs.existsSync(file) });
 }
 
@@ -310,6 +354,22 @@ export function taskScripts(xml) {
   const text = String(xml || '').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
   return [...text.matchAll(/([A-Za-z]:\\[^"<>|]*?\.ps1)\b/gi)].map((m) => m[1]);
 }
+// 2026-12-11 (owner, PR #108 open item 9): an idle task registered before PR #108, on a machine without
+// docker-idle.json, stays registered: register-tasks.ps1 now skips it but never removes it. These are the tasks to
+// remove: a task of the script whose condition fails (no Docker app, or no docker-idle.json file) and whose registered
+// action runs scripts\docker\idle-stop.ps1 (of this folder or an older copy). Only that script: a task of the same name
+// that runs anything else is the user's own and stays. lookup(name) as in tasksDue (null = not registered).
+const IDLE_STOP = /[\\/]scripts[\\/]docker[\\/]idle-stop\.ps1$/i;
+export function staleTasks({ names, app, config, lookup }) {
+  const out = [];
+  for (const t of names || []) {
+    if (!((t.ifApp && !app) || (t.ifConfig && !config))) continue;
+    const xml = lookup(t.name);
+    if (xml === null || xml === undefined) continue;
+    if (taskScripts(xml).some((f) => IDLE_STOP.test(f))) out.push(t.name);
+  }
+  return out;
+}
 function tasksStep(p, plan, manifest, env) {
   if (process.platform !== 'win32' || env.SANAD_SETUP_NO_TASKS === '1') return;
   // An unreadable script makes the registration due; running it again is safe and reports its own failure.
@@ -319,7 +379,13 @@ function tasksStep(p, plan, manifest, env) {
     const q = spawnSync(SCHTASKS(), ['/Query', '/TN', name, '/XML'], { encoding: 'utf8', cwd: ROOT, timeout: 10000, windowsHide: true });
     return q.status === 0 ? String(q.stdout || '') : null;
   };
-  plan.tasks = tasksDue({ names, app: fs.existsSync(DOCKER_APP()), config: isFile(idleConfigFile(p)), tasksRoot: manifest.tasksRoot, root: slashRoot(), lookup });
+  const app = fs.existsSync(DOCKER_APP()), config = isFile(idleConfigFile(p));
+  plan.tasks = tasksDue({ names, app, config, tasksRoot: manifest.tasksRoot, root: slashRoot(), lookup });
+  // Item 9: looked for once per plugin update (a new plugin folder), never at every start.
+  if (manifest.tasksRoot !== slashRoot() && manifest.staleRoot !== slashRoot()) {
+    plan.staleChecked = true;
+    plan.stale = staleTasks({ names, app, config, lookup });
+  }
 }
 
 // ---- the run -------------------------------------------------------------------------------------------------------
@@ -342,8 +408,8 @@ function readManifest(p) {
 export function plan(env = process.env) {
   const p = places(env);
   const manifest = readManifest(p);
-  const out = { places: p, writes: [], removes: [], notes: [], errors: [], tasks: false, placed: manifest.placed || [], placedHash: manifest.placedHash || {} };
-  settingsStep(p, out);
+  const out = { places: p, writes: [], removes: [], notes: [], errors: [], tasks: false, stale: [], staleChecked: false, placed: manifest.placed || [], placedHash: manifest.placedHash || {} };
+  settingsStep(p, out, env);
   if (p.installed) {
     codexStep(p, out, manifest);
     pointerStep(p, out);
@@ -360,7 +426,7 @@ export function upToDate(env = process.env) {
   const m = readManifest(p);
   if (m.hash !== sourceHash()) return false;
   const pl = plan(env);
-  return !pl.writes.length && !pl.removes.length && !pl.tasks && !pl.errors.length;
+  return !pl.writes.length && !pl.removes.length && !pl.tasks && !pl.stale.length && !pl.errors.length;
 }
 
 function writeFile(file, text) {
@@ -376,7 +442,7 @@ export function run(args = [], env = process.env, log = console.log) {
   const pl = plan(env);
   const p = pl.places;
   for (const e of pl.errors) log(`SETUP ERROR: ${e}`);
-  const due = [...pl.writes.map((w) => w.why), ...pl.removes.map((r) => r.why), ...(pl.tasks ? ['Windows: the Docker tasks point at this plugin folder'] : [])];
+  const due = [...pl.writes.map((w) => w.why), ...pl.removes.map((r) => r.why), ...(pl.tasks ? ['Windows: the Docker tasks point at this plugin folder'] : []), ...pl.stale.map((n) => `Windows: remove the task "${n}" (its condition no longer holds)`)];
   // 2026-12-10 (plugin PR): the session start runs setup by itself (--auto). For a folder loaded with --plugin-dir (a
   // branch being tried) it writes nothing: a try never changes the user's settings. It only names what is due.
   if (args.includes('--auto') && !p.installed) {
@@ -418,12 +484,31 @@ export function run(args = [], env = process.env, log = console.log) {
       log(`SETUP ERROR: register-tasks.ps1 failed (${(r.stderr || r.error?.message || `exit ${r.status}`).trim().split(/\r?\n/)[0].trim()}); it runs again next time`);
     }
   }
+  // Item 9: a stale task is deleted only where a real task may be touched (the installed plugin, outside any test).
+  let staleRoot = readManifest(p).staleRoot;
+  if (pl.staleChecked) {
+    let removed = true;
+    if (pl.stale.length && !mayTouchRealTasks(env, p)) {
+      removed = false;
+      log(`SETUP: a test, or a plugin folder that is not the installed one, removes no task; not removed: ${pl.stale.join(', ')}`);
+    } else {
+      for (const name of pl.stale) {
+        const r = spawnSync(SCHTASKS(), ['/Delete', '/TN', name, '/F'], { encoding: 'utf8', cwd: ROOT, timeout: 10000, windowsHide: true });
+        if (r.status === 0) log(`SETUP: removed the Windows task "${name}" (its condition no longer holds)`);
+        else {
+          removed = false; failed = true;
+          log(`SETUP ERROR: could not remove the Windows task "${name}" (${(r.stderr || r.error?.message || `exit ${r.status}`).trim().split(/\r?\n/)[0].trim()}); it is tried again next time`);
+        }
+      }
+    }
+    if (removed) staleRoot = slashRoot();
+  }
   if (backedUp.length) log(`SETUP: backup of ${backedUp.length} file(s) in ${backups.replace(/\\/g, '/')}`);
   if (pl.writes.some((w) => w.file === path.join(p.claude, 'settings.json'))) log('SETUP: the settings apply from the next session');
   if (!quiet) for (const n of pl.notes) log(`SETUP: ${n}`);
   const before = readManifest(p);
-  if (!pl.errors.length && (due.length || before.hash !== sourceHash() || before.tasksRoot !== tasksRoot)) {
-    writeFile(path.join(p.data, 'setup.json'), JSON.stringify({ hash: sourceHash(), root: slashRoot(), placed: p.installed ? pl.placed : (readManifest(p).placed || []), placedHash: p.installed ? pl.placedHash : (readManifest(p).placedHash || {}), tasksRoot, at: new Date().toISOString() }, null, 2) + '\n');
+  if (!pl.errors.length && (due.length || before.hash !== sourceHash() || before.tasksRoot !== tasksRoot || before.staleRoot !== staleRoot)) {
+    writeFile(path.join(p.data, 'setup.json'), JSON.stringify({ hash: sourceHash(), root: slashRoot(), placed: p.installed ? pl.placed : (readManifest(p).placed || []), placedHash: p.installed ? pl.placedHash : (readManifest(p).placedHash || {}), tasksRoot, ...(staleRoot ? { staleRoot } : {}), at: new Date().toISOString() }, null, 2) + '\n');
   }
   if (!due.length && !quiet) log('SETUP: nothing to change');
   return pl.errors.length || failed ? 1 : 0;

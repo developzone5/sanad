@@ -322,12 +322,14 @@ test('the ready step prints the browser check for a page side, and nothing for a
   assert.match(page, /the change touches a page: write \/n\/browser-plan\.json from the ticket \(pages, roles, languages/);
   assert.match(page, /the run below starts the app itself/);
   // Review (2026-12-02): without a test machine, or without its start command, nothing starts the app, and the line says so.
-  const told = (config) => ready.lines(ctx, facts({ config })).map((l) => l.text).join(' ');
-  for (const config of [{}, { remotehost: 'pc2' }, { remotewebup: 'up' }]) {
-    assert.match(told(config), /start the app first at the address of the accounts record/);
-    assert.doesNotMatch(told(config), /the run below starts the app itself/);
+  // 2026-12-11 (owner, PR 1 item 3): the test machine is switches.remoteHost, set only when the owner asked for it in this
+  // task; a saved config.remotehost alone starts nothing there.
+  const told = (config, remoteHost = '') => ready.lines(ctx, facts({ config, switches: { ...facts().switches, remoteHost } })).map((l) => l.text).join(' ');
+  for (const [config, host] of [[{}, ''], [{}, 'pc2'], [{ remotewebup: 'up' }, ''], [{ remotehost: 'pc2', remotewebup: 'up' }, '']]) {
+    assert.match(told(config, host), /start the app first at the address of the accounts record/);
+    assert.doesNotMatch(told(config, host), /the run below starts the app itself/);
   }
-  assert.match(told({ remotehost: 'pc2', remotewebup: 'up' }), /the run below starts the app itself/);
+  assert.match(told({ remotehost: 'pc2', remotewebup: 'up' }, 'pc2'), /the run below starts the app itself/);
   assert.doesNotMatch(page, /remote-web\.sh/);
   assert.match(page, /node \/g\/browser-check\.mjs run --notes \/n --repo '\/r\/my repo'\nits table and screenshot paths go in the final report/);
   assert.ok(page.search(/browser-check\.mjs run/) < page.search(/notes\.mjs verdict --gate/), 'before the gate and ready list');

@@ -45,14 +45,15 @@ export const PARTS = [
     'notes-end-list-once.test.mjs', 'notes-owner-words.test.mjs', 'places.test.mjs', 'pr3-recheck-fixes.test.mjs',
     'pre-review-full-record.test.mjs', 'project.test.mjs', 'proof-attack-fixes.test.mjs', 'red-proof-added-file.test.mjs',
     'red-proof-scripts.test.mjs', 'red-proof-z3.test.mjs', 'red-proof.test.mjs', 'size-check-callers.test.mjs',
-    'speed-part3-places.test.mjs',
+    'speed-part3-places.test.mjs', 'pr1-second-pc.test.mjs',
   ] },
   { name: 'gate-4', folder: GATE, files: [
     'check-commits.test.mjs', 'design-before-code.test.mjs', 'evidence-remote-dirty.test.mjs', 'git-bash.test.mjs',
     'is-main.test.mjs', 'kept-results.test.mjs', 'last2-caller-places.test.mjs', 'last2-timer-stages.test.mjs',
     'note-check.test.mjs', 'notes-refusals.test.mjs', 'places-moved-lines.test.mjs', 'proof-record-old-entries.test.mjs',
     'red-proof-run-record.test.mjs', 'red-proof-warm-join.test.mjs', 'review-brief.test.mjs', 'sanad-timer.test.mjs',
-    'sanad.test.mjs', 'small-faults.test.mjs', 'worktree-clean.test.mjs',
+    'sanad.test.mjs', 'small-faults.test.mjs', 'worktree-clean.test.mjs', 'pr1-ticket-from-task.test.mjs',
+    'pr1-integration-branch.test.mjs',
   ] },
   { name: 'gate-5', folder: GATE, files: [
     'change-set.test.mjs', 'check-pr-body.test.mjs', 'evidence-line-guards.test.mjs', 'evidence.test.mjs',
@@ -60,6 +61,7 @@ export const PARTS = [
     'pr-release-questions.test.mjs', 'pre-review-cache.test.mjs', 'project-checks-other-pc.test.mjs',
     'proof-record-breaks.test.mjs', 'proof-record-identity.test.mjs', 'red-proof-nothing.test.mjs',
     'review-score.test.mjs', 'scope-rules.test.mjs', 'size-check.test.mjs', 'wait-job.test.mjs',
+    'pr1-lock-heartbeat.test.mjs', 'pr1-pr108-open-items.test.mjs',
   ] },
   { name: 'gate-6', folder: GATE, files: [
     'breaks-small-refused.test.mjs', 'breaks.test.mjs', 'check-specs.test.mjs', 'ci-windows-paths.test.mjs',

@@ -70,6 +70,18 @@ function readInput() {
   try { return JSON.parse(fs.readFileSync(0, 'utf8') || '{}'); } catch { return {}; }
 }
 
+// The owner's switch (lib/sanad-off.cjs): 'project', 'session', or '' when Sanad is on (or the record cannot be read).
+const OFF_LINE = {
+  project: "Sanad is off for this project; type 'use Sanad again in this project' to turn it on.",
+  session: "Sanad is off for this session; type 'use Sanad again' to turn it on.",
+};
+function switchedOff(input) {
+  try {
+    const state = require('./lib/sanad-off.cjs').isOff({ session_id: input && input.session_id, cwd: (input && input.cwd) || process.cwd() });
+    return state.off === true && OFF_LINE[state.scope] ? state.scope : '';
+  } catch { return ''; }
+}
+
 function main() {
   const n = Number(process.argv[2] || '1');
   const input = readInput();
@@ -84,6 +96,14 @@ function main() {
       const had = fs.existsSync(process.env.CLAUDE_ENV_FILE) ? fs.readFileSync(process.env.CLAUDE_ENV_FILE, 'utf8') : '';
       if (!had.split(/\r?\n/).includes(line)) fs.appendFileSync(process.env.CLAUDE_ENV_FILE, (had && !had.endsWith('\n') ? '\n' : '') + line + '\n');
     } catch { /* the rulebook still goes out; the pages also name the folder */ }
+  }
+  // 2026-12-11 (owner, PR 1 item 2): the owner typed "do not use Sanad in this project" (or "do not use Sanad" in this
+  // session): the rulebook is not given, to the session or its helpers. On SessionStart, part 1 says so once on screen.
+  // The push guard stays on. Any error reads as on: the rulebook goes out as before.
+  const off = switchedOff(input);
+  if (off) {
+    if (event === 'SessionStart' && n === 1) process.stdout.write(JSON.stringify({ systemMessage: OFF_LINE[off] }));
+    return;
   }
   let all;
   try { all = parts(); } catch (e) {

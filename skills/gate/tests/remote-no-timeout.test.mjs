@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { askedRepo } from './second-pc-fixture.mjs';
 
 const remote = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'scripts', 'remote');
 const skip = process.platform === 'win32' && 'Git for Windows ships timeout';
@@ -58,8 +59,11 @@ test('orca-launch.sh with no timeout command: the launch and its screen check st
     `if [ "$1 $2" = "agent launch" ]; then printf '%s\\n' "$@" > "$(dirname "$0")/${args}"; echo "handle: term_fake"; exit 0; fi`,
     `if [ "$1 $2" = "terminal read" ]; then e=$(grep -A1 -x -- --effort "$(dirname "$0")/${args}" | tail -1); echo "b.md"; echo "Sonnet 5.5 with $e effort"; exit 0; fi`,
   ], 0);
+  // 2026-12-11 (PR 1 item 3): an agent starts on the remote host only when the owner asked for the second PC in the task;
+  // the script asks that of Node, so Node's own folder is on the PATH too.
+  const asked = askedRepo();
   try {
-    const r = spawnSync('bash', [path.join(remote, 'orca-launch.sh'), '--role', 'review', 'env', '/w', '/b.md'], { encoding: 'utf8', env: w.env, timeout: 60000 });
+    const r = spawnSync('bash', [path.join(remote, 'orca-launch.sh'), '--role', 'review', 'env', '/w', '/b.md'], { cwd: asked.repo, encoding: 'utf8', env: { ...w.env, ...asked.env, PATH: [w.env.PATH, path.dirname(process.execPath)].join(path.delimiter) }, timeout: 60000 });
     assert.match(r.stdout, /^LAUNCHED term_fake \(engine claude, review: Sonnet 5\.5 with xhigh effort\)/m, r.stdout + r.stderr);
-  } finally { fs.rmSync(w.root, { recursive: true, force: true }); }
+  } finally { fs.rmSync(w.root, { recursive: true, force: true }); fs.rmSync(asked.root, { recursive: true, force: true }); }
 });

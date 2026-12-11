@@ -123,8 +123,9 @@ export const TIME_LIMIT_TESTS = [
 // These run everywhere (the limit only stops a hang); CI runs a file again alone when only such a stop failed it.
 export const HELPER_LIMIT_FILES = [
   ...[
-    'ask-decision.test.mjs', 'check-lock-guard.test.mjs', 'guard-gaps.test.mjs', 'guard-nested.test.mjs',
-    'machine-check.test.mjs', 'native-runners.test.mjs', 'notes-go-on-hygiene.test.mjs', 'process-start.test.mjs', 'process.test.mjs',
+    'ask-decision.test.mjs', 'check-lock-guard.test.mjs', 'guard-gaps.test.mjs', 'guard-nested.test.mjs', 'heartbeat.test.mjs',
+    'machine-check.test.mjs', 'native-runners.test.mjs', 'notes-go-on-hygiene.test.mjs', 'pr1-draft-pr-evidence.test.mjs', 'pr1-lock-guard-off.test.mjs',
+    'pr1-meant-to-fail.test.mjs', 'pr1-sanad-off.test.mjs', 'pr1-second-pc-scripts.test.mjs', 'pr1-session-start-lines.test.mjs', 'process.test.mjs',
     'publishing.test.mjs', 'push-guard-promise.test.mjs', 'push-lock.test.mjs', 'remote-busy-start.test.mjs', 'remote-preflight.test.mjs',
     'remote-web.test.mjs', 'review-notes.test.mjs', 'review-reuse-equivalence.test.mjs', 'review-reuse-record.test.mjs',
     'review-reuse-repair.test.mjs', 'session-start-behind.test.mjs', 'session-start-switches.test.mjs', 'stop-gate-environment.test.mjs',
@@ -133,7 +134,7 @@ export const HELPER_LIMIT_FILES = [
     'welcome.test.mjs', 'workflow.test.js',
   ].map((n) => 'hooks/tests/' + n),
   ...[
-    'evidence.test.mjs', 'last3-recheck-notes.test.mjs', 'pr-watch.test.mjs', 'project-checks-other-pc.test.mjs', 'proof-record-identity.test.mjs', 'proof-select.test.mjs', 'real-walk.test.mjs',
+    'evidence.test.mjs', 'last3-recheck-notes.test.mjs', 'pr-watch.test.mjs', 'pr1-lock-heartbeat.test.mjs', 'pr1-second-pc.test.mjs', 'project-checks-other-pc.test.mjs', 'proof-record-identity.test.mjs', 'proof-select.test.mjs', 'real-walk.test.mjs',
     'red-proof-ambiguous.test.mjs', 'red-proof-changed-since.test.mjs', 'red-proof-check-plan.test.mjs', 'red-proof-named-tests.test.mjs',
     'red-proof-nothing.test.mjs', 'red-proof-old-red-facts.test.mjs', 'remote-no-timeout.test.mjs', 'red-proof-one-run.test.mjs', 'red-proof-resume.test.mjs',
     'red-proof-run-record.test.mjs', 'red-proof-scripts.test.mjs', 'red-proof-stuck-db.test.mjs', 'red-proof-u2.test.mjs', 'red-proof-v1.test.mjs',

@@ -170,7 +170,9 @@ test('a settings file that was new: no backup of it is claimed, even when Codex 
   assert.ok(r.json, r.out);
   assert.match(r.context, /^Sanad SETUP: backup of \d+ file\(s\) in /m);
   assert.match(r.shown, /^Sanad added to your Claude settings \(.+\): .+\. The file was new, so there is no backup\.$/);
-  assert.ok(r.lines.includes('Branch: main · ⚠ no staging/develop/dev on origin — ask which branch is the PR base before shipping'), r.context);
+  // 2026-12-11 (owner, PR 1): the line now tells Claude to ask once and save the typed answer (integration.mjs save).
+  assert.ok(r.lines.some((l) => l.startsWith('Branch: main · ⚠ no staging/develop/dev on origin — before shipping, ask the developer once which branch is the PR base, then save the typed answer: node ') &&
+    /\/skills\/gate\/scripts\/integration\.mjs save --repo ".+" --branch <the branch the developer typed>$/.test(l)), r.context);
   assert.ok(r.lines.some((l) => l.startsWith('Session start — git state (auto, ')), r.context);
 });
 

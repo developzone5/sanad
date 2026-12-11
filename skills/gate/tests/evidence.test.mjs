@@ -90,7 +90,7 @@ test('inherited Git redirection cannot bind a different repository', async () =>
 test('a source-bound run holds a lock on its repository while it runs, and releases it after a pass or a failure', async () => {
   const { repo } = sourceFixture();
   fs.rmSync(lockDir, { recursive: true, force: true });
-  const lister = 'const fs=require("node:fs"),p=require("node:path"),d=process.argv[1];console.log(JSON.stringify(fs.existsSync(d)?fs.readdirSync(d).map(n=>JSON.parse(fs.readFileSync(p.join(d,n),"utf8"))):[]))';
+  const lister = 'const fs=require("node:fs"),p=require("node:path"),d=process.argv[1];console.log(JSON.stringify(fs.existsSync(d)?fs.readdirSync(d).map(n=>({...JSON.parse(fs.readFileSync(p.join(d,n),"utf8")),ageMs:Date.now()-fs.statSync(p.join(d,n)).mtimeMs})):[]))';
   const bound = await runCommand({ executable: process.execPath, args: ['-e', lister, lockDir], cwd: repo, outputRoot: root });
   assert.equal(bound.status, 'passed');
   const seen = JSON.parse(fs.readFileSync(bound.stdout, 'utf8'));
@@ -99,8 +99,10 @@ test('a source-bound run holds a lock on its repository while it runs, and relea
   assert.equal(seen[0].runId, bound.runId);
   assert.ok(Number.isInteger(seen[0].pid));
   assert.ok(Date.parse(seen[0].expiresAt) > Date.parse(seen[0].startedAt));
-  // 2026-11-13: the lock names when its process started, so a later process given the same id is told apart.
-  assert.ok(Date.parse(seen[0].pidStartedAt) <= Date.parse(seen[0].startedAt), 'the lock names its process start: ' + JSON.stringify(seen[0]));
+  // 2026-12-11 (owner, PR 1 item 10): the lock no longer names when its process started (read through PowerShell, /proc
+  // or ps); its holder touches it every 3 s, and a lock touched in the last 15 s is alive (hooks/lib/heartbeat.cjs).
+  assert.equal(seen[0].pidStartedAt, undefined, 'no process start time in the lock: ' + JSON.stringify(seen[0]));
+  assert.ok(seen[0].ageMs < 15000, 'the lock is fresh while the run holds it: ' + JSON.stringify(seen[0]));
   assert.deepEqual(fs.readdirSync(lockDir), [], 'released when the run ends');
   const failed = await runCommand({ executable: process.execPath, args: ['-e', 'process.exitCode = 3'], cwd: repo, outputRoot: root });
   assert.equal(failed.status, 'failed');

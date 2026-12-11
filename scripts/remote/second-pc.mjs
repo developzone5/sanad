@@ -1,0 +1,177 @@
+#!/usr/bin/env node
+// second-pc.mjs — Sanad uses the second PC only when the owner asks for it, and only for that task.
+//
+// 2026-12-11 (owner, PR 1 item 3): "Sanad uses the second PC only when I type in plain English that I want it, and only
+// for that task. Its name and address stay saved in the settings. Without that sentence all work runs on this PC, even
+// when the settings name a second PC." The settings stay where they were (git config sanad.remoteHost, sanad.remoteRepo,
+// sanad.remoteAddress, sanad.remoteNode). What changed is when they count: only while this task's notes folder holds
+// second-pc.json, written by `sanad.mjs remote --words "<the owner's words>"` after two checks:
+//   - the words ask for the second PC (second PC, other PC, PC 2, the saved host's name, remote machine, test machine)
+//     and hold no "not", "don't", "without" or "never", and are no question;
+//   - the words are whole sentences of one message the owner typed (notes.mjs ownerSaid, the session log's typed messages,
+//     never a tool result, a file or a page), typed in the message that started this task or later, when the log says when.
+// The record holds the task's start time (task.json startedAt): a record of an earlier task in the same folder counts for
+// nothing. Every remote decision reads secondPc() (evidence.mjs, pre-review.mjs, red-proof.mjs, sanad.mjs, browser-check.mjs,
+// the shell scripts through `node second-pc.mjs host <top>`).
+//
+// This file is never copied to the second PC. The files that are (task-folder.mjs, cores.mjs, test-machine-lock.mjs and the
+// proof's scripts) never import it statically: they load it lazily, or take the host as a parameter.
+//
+//   node second-pc.mjs host <work folder>   prints the host and exits 0, or prints a NO-REMOTE line and exits 3
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { nameOf, taskFolder } from './task-folder.mjs';
+import { taskDirOf, readTask } from '../../skills/gate/scripts/notes-dir.mjs';
+
+export const RECORD = 'second-pc.json';
+export const VERSION = 1;
+export const NOT_ASKED = 'NO-REMOTE: the owner did not ask for the second PC in this task; run on this PC.';
+export const NO_SETTING = 'NO-REMOTE: no sanad.remoteHost is set; run on this PC.';
+
+const flat = (p) => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '');
+const gitGet = (top, key, env) => {
+  try { return execFileSync('git', ['config', '--get', key], { cwd: top, env, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; }
+};
+const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
+
+/** The notes folder of the task in this work folder: `notes` when given, else the task pointer's; '' when none. */
+function notesOf(top, notes) {
+  if (notes) return path.resolve(notes);
+  try { return taskDirOf(top) || ''; } catch { return ''; }
+}
+/** The task's start time (task.json startedAt), or '' when no task can be read. */
+function startOf(notes) {
+  let task = null;
+  try { task = readTask(notes); } catch { task = null; }
+  return task && typeof task.startedAt === 'string' ? task.startedAt : '';
+}
+
+/**
+ * Whether this task may use the second PC.
+ * { on: true, host, project, name, folder, node, words, at } when the owner asked for it in this task; folder is '' when
+ * no sanad.remoteRepo is set. { on: false, host: <the saved host or ''>, why: 'no-setting'|'no-task'|'not-asked' } else.
+ */
+export function secondPc(top, { notes, env = process.env } = {}) {
+  const host = gitGet(top, 'sanad.remoteHost', env);
+  if (!host) return { on: false, host: '', why: 'no-setting' };
+  const dir = notesOf(top, notes);
+  const startedAt = dir ? startOf(dir) : '';
+  if (!startedAt) return { on: false, host, why: 'no-task' };
+  const rec = readJson(path.join(dir, RECORD));
+  if (!rec || rec.version !== VERSION || rec.startedAt !== startedAt || typeof rec.words !== 'string' || !rec.words.trim()) return { on: false, host, why: 'not-asked' };
+  const project = flat(gitGet(top, 'sanad.remoteRepo', env));
+  const name = project ? nameOf(top) : '';
+  return { on: true, host, project, name, folder: project ? taskFolder(project, name) : '', node: gitGet(top, 'sanad.remoteNode', env) || 'node', words: rec.words, at: rec.at || '' };
+}
+
+/**
+ * The task's folder on the second PC, in the shape of task-folder.mjs taskOf ({ host, project, name, folder, node }), or
+ * null: the owner did not ask for the second PC in this task, or no sanad.remoteRepo is set. The callers that used taskOf.
+ */
+export function taskThere(top, opts) {
+  const pc = secondPc(top, opts);
+  return pc.on && pc.project ? { host: pc.host, project: pc.project, name: pc.name, folder: pc.folder, node: pc.node } : null;
+}
+
+/** The NO-REMOTE line for a secondPc() answer that is off. */
+export const noRemoteLine = (pc) => (pc && pc.why === 'no-setting' ? NO_SETTING : NOT_ASKED);
+
+// The words that name the second PC, and the words that turn a sentence around.
+const NAMES = /\b(?:second|other|another|2nd)\s+(?:pc|computer|machine)\b|\bpc\s*-?\s*(?:2|two)\b|\bremote\s+(?:machine|pc|computer)\b|\btest\s+machine\b/;
+const NEGATION = /\b(?:not|never|without|dont|do\s+not|does\s+not)\b|n't\b/;
+const plain = (s) => String(s || '').replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/\s+/g, ' ').trim().toLowerCase();
+const hostWord = (host) => {
+  const h = plain(host).replace(/^.*@/, '');
+  return h ? new RegExp(`(?<![a-z0-9_.-])${h.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-z0-9_-])`) : null;
+};
+
+/** '' when the words ask for the second PC; else why they do not. */
+export function asksForSecondPc(words, host = '') {
+  const w = plain(words);
+  if (!w) return 'no words were given';
+  if (/\?\s*$/.test(w)) return 'the words ask a question; they do not ask for the second PC';
+  const named = NAMES.test(w) || Boolean(hostWord(host)?.test(w));
+  if (!named) return `the words do not name the second PC (second PC, other PC, PC 2${host ? `, ${host}` : ''}, remote machine or test machine)`;
+  if (NEGATION.test(w)) return 'the words hold "not", "don\'t", "without" or "never"; they do not ask for the second PC';
+  return '';
+}
+
+// The task starts with the owner's message that asked for it, typed just before `sanad.mjs start` wrote task.json. So the
+// bound is that message: the newest one the owner typed before startedAt. An ask in it or in a later message counts; an
+// ask only in an earlier message (an earlier task of the same session) does not.
+// true: such a message holds the words as whole sentences; false: only earlier messages do; null: no session log, no time
+// on the rows, or no reader (ownerSaid alone decides then).
+// `file`: tests hand in their own session log.
+export async function typedSince(words, repo, startedAt, file = '') {
+  let scan, candidates, wholeSentences;
+  try {
+    const nc = await import('../../skills/gate/scripts/note-check.mjs');
+    ({ wholeSentences } = await import('../../skills/gate/scripts/notes.mjs'));
+    scan = nc.loadScan(); candidates = nc.transcriptCandidates;
+  } catch { return null; }
+  if (typeof scan.humanWords !== 'function' || typeof wholeSentences !== 'function') return null;
+  if (!file) { try { file = candidates(repo)[0] || ''; } catch { file = ''; } }
+  let rows;
+  try { rows = fs.readFileSync(file, 'utf8').split('\n'); } catch { return null; }
+  const start = Date.parse(startedAt);
+  if (!Number.isFinite(start)) return null;
+  const typed = [];   // { at, hit } for each message the owner typed, in order
+  for (const row of rows) {
+    if (!row.trim()) continue;
+    let entry; try { entry = JSON.parse(row); } catch { continue; }
+    let said = null; try { said = scan.humanWords(entry); } catch { said = null; }
+    if (!said) continue;
+    typed.push({ at: Date.parse(entry.timestamp), hit: wholeSentences(said, words) });
+  }
+  const hits = typed.filter((m) => m.hit);
+  if (!hits.length || hits.some((m) => !Number.isFinite(m.at))) return null;
+  let first = 0;   // the message that started the task: the newest typed before startedAt
+  typed.forEach((m, i) => { if (Number.isFinite(m.at) && m.at < start) first = i; });
+  return typed.some((m, i) => m.hit && i >= first);
+}
+
+/**
+ * Saves the owner's ask for the second PC in this task's notes folder, after both checks.
+ * { ok: true, host, line } or { ok: false, code, line } (code 3: no task or no setting; 2: the words do not count).
+ * `transcript`: the session log to read (tests); by default the newest log of the task's repository.
+ */
+export async function recordAsk(top, { notes, words, env = process.env, transcript = '', now = Date.now() } = {}) {
+  const text = String(words || '').replace(/\s+/g, ' ').trim();
+  const host = gitGet(top, 'sanad.remoteHost', env);
+  if (!host) return { ok: false, code: 3, line: 'REMOTE: not saved — no second PC is set (git config --global sanad.remoteHost <name>); the work runs on this PC' };
+  const dir = notesOf(top, notes);
+  const startedAt = dir ? startOf(dir) : '';
+  if (!startedAt) return { ok: false, code: 3, line: 'REMOTE: not saved — no task for this work folder; run sanad.mjs start first' };
+  const content = asksForSecondPc(text, host);
+  if (content) return { ok: false, code: 2, line: `REMOTE: not saved — ${content}. The work runs on this PC.` };
+  let said = null;
+  try {
+    const { ownerSaid } = await import('../../skills/gate/scripts/notes.mjs');
+    said = ownerSaid(text, transcript ? { transcript } : { notes: dir }, true);
+  } catch { said = null; }
+  if (said !== true) {
+    return { ok: false, code: 2, line: `REMOTE: not saved — ${said === false ? 'these words are not whole sentences of a message the owner typed' : 'no session log of the owner\'s messages could be read'}; only the owner's own typed words turn the second PC on. The work runs on this PC.` };
+  }
+  let task = null;
+  try { task = readTask(dir); } catch { task = null; }
+  const since = await typedSince(text, task && task.repo ? task.repo : top, startedAt, transcript);
+  if (since === false) return { ok: false, code: 2, line: 'REMOTE: not saved — the owner typed these words before the message that started this task; an ask counts only for its own task. The work runs on this PC.' };
+  const file = path.join(dir, RECORD);
+  const temp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(temp, JSON.stringify({ version: VERSION, words: text, at: new Date(now).toISOString(), startedAt }, null, 2) + '\n');
+  fs.renameSync(temp, file);
+  return { ok: true, host, line: `MODE: two PCs — ${host}, asked by the owner for this task` };
+}
+
+const isMain = process.argv[1] && path.resolve(process.argv[1]).toLowerCase() === path.resolve(fileURLToPath(import.meta.url)).toLowerCase();
+if (isMain) {
+  const [cmd, top] = process.argv.slice(2);
+  if (cmd !== 'host' || !top) { console.error('usage: second-pc.mjs host <work folder>'); process.exitCode = 2; }
+  else {
+    const pc = secondPc(top);
+    if (pc.on) console.log(pc.host);
+    else { console.log(noRemoteLine(pc)); process.exitCode = 3; }
+  }
+}

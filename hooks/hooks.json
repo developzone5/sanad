@@ -61,6 +61,7 @@
     "UserPromptSubmit": [
       {
         "hooks": [
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/sanad-switch.js"], "timeout": 10 },
           { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/welcome.js"], "timeout": 10 }
         ]
       }

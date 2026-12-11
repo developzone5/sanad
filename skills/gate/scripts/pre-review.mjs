@@ -86,8 +86,11 @@ import { noBreakPlan, SMALL_ADVICE } from './siblings.mjs';
 import { holdToLimit, heldLine } from './cores.mjs';
 // The task's own folder on the test machine (2026-12-06). A copy of this file without the remote tools beside it has no
 // test machine: every check runs here.
+// 2026-12-11 (owner, PR 1 item 3): "Sanad uses the second PC only when I type in plain English that I want it, and only
+// for that task. Without that sentence all work runs on this PC, even when the settings name a second PC." The folder
+// there comes from second-pc.mjs taskThere: null unless the owner asked for the second PC in this task.
 let taskOf = () => null;
-try { ({ taskOf } = await import(new URL('../../../scripts/remote/task-folder.mjs', import.meta.url))); } catch { /* no remote tools here */ }
+try { ({ taskThere: taskOf } = await import(new URL('../../../scripts/remote/second-pc.mjs', import.meta.url))); } catch { /* no remote tools here */ }
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 // One shell word for Git Bash, as steps.mjs q (2026-12-09, owner: "every path in a printed command is quoted").
@@ -209,7 +212,8 @@ function lists(pkg, tool) {
 }
 
 // The test machine and this work folder's own folder there (git config sanad.remoteHost, sanad.remoteRepo,
-// sanad.remoteNode; 2026-12-06: the task folder beside the clone, task-folder.mjs), or null when one of the two is not set.
+// sanad.remoteNode; 2026-12-06: the task folder beside the clone, task-folder.mjs), or null when one of the two is not set
+// or the owner did not ask for the second PC in this task (2026-12-11, second-pc.mjs).
 export function remoteOf(repo) {
   const t = taskOf(repo);
   return t ? { host: t.host, repo: t.folder, node: t.node } : null;
@@ -733,7 +737,7 @@ export async function preReview(opts) {
   let held = null;
   const hold = (here) => {
     if (held && (held.held !== 'none' || !here)) return;
-    held = (opts.hold || holdToLimit)({ cwd: opts.repo, here });
+    held = (opts.hold || holdToLimit)({ cwd: opts.repo, here, host: remote ? remote.host : '' });
     const line = heldLine(held, 'pre-review');
     if (line) say('  ' + line);
   };

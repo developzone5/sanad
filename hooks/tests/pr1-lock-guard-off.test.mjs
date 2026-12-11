@@ -1,0 +1,66 @@
+// PR 1 item 2 (owner, 2026-12-11): "do not use Sanad" turns Sanad off for the session or the project; the push guard
+// stays on. check-lock-guard.js then allows every edit, even one a live check lock would refuse, and starts no task
+// timer (it exits before the timer calls). The switch is the record lib/sanad-off.cjs writes from the owner's typed words.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+
+const hooks = process.env.WORKFLOW_HOOKS_ROOT || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const hook = path.join(hooks, 'check-lock-guard.js');
+const off = createRequire(import.meta.url)(path.join(hooks, 'lib', 'sanad-off.cjs'));
+
+function setup() {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'pr1-lock-guard-off-')));
+  const repo = path.join(root, 'repo'), locks = path.join(root, 'locks'), state = path.join(root, 'state');
+  for (const d of [path.join(repo, 'src'), locks, state]) fs.mkdirSync(d, { recursive: true });
+  execFileSync('git', ['init', '-q'], { cwd: repo, windowsHide: true });
+  const app = path.join(repo, 'src', 'app.js');
+  fs.writeFileSync(app, 'export const value = 1;\n');
+  // A live, fresh lock on the repository: without the switch every edit there is refused.
+  fs.writeFileSync(path.join(locks, 'run-1.json'), JSON.stringify({ toplevel: repo, pid: process.pid, runId: 'run-1', startedAt: new Date().toISOString(),
+    expiresAt: new Date(Date.now() + 600000).toISOString(), command: 'node vitest.mjs run' }));
+  const env = { ...process.env, SANAD_CHECK_LOCK_DIR: locks, SANAD_STATE_DIR: state };
+  const decide = (session_id) => {
+    const run = spawnSync(process.execPath, [hook], {
+      input: JSON.stringify({ hook_event_name: 'PreToolUse', session_id, tool_name: 'Edit', tool_input: { file_path: app }, cwd: repo }),
+      encoding: 'utf8', windowsHide: true, timeout: 30000, env,
+    });
+    assert.equal(run.status, 0, run.stderr);
+    return ((run.stdout.trim() ? JSON.parse(run.stdout) : {}).hookSpecificOutput || {}).permissionDecision || 'allow';
+  };
+  return { root, repo, env, decide, done: () => fs.rmSync(root, { recursive: true, force: true }) };
+}
+
+test('Sanad off for this session: a live lock refuses nothing; another session is still refused', () => {
+  const t = setup();
+  try {
+    assert.equal(t.decide('s-1'), 'deny', 'the lock refuses while Sanad is on');
+    assert.equal(off.record({ session_id: 's-1', kind: 'session', env: t.env }), true);
+    assert.equal(t.decide('s-1'), 'allow');
+    assert.equal(t.decide('s-2'), 'deny', 'only the session the owner switched off');
+    assert.equal(off.record({ session_id: 's-1', kind: 'on-session', env: t.env }), true);
+    assert.equal(t.decide('s-1'), 'deny', '"use Sanad again" brings the guard back');
+  } finally { t.done(); }
+});
+
+test('Sanad off for this project: every session in it is let through', () => {
+  const t = setup();
+  try {
+    assert.equal(off.record({ session_id: 's-1', cwd: t.repo, kind: 'project', env: t.env }), true);
+    assert.equal(t.decide('s-1'), 'allow');
+    assert.equal(t.decide('s-9'), 'allow');
+  } finally { t.done(); }
+});
+
+test('a switch record that cannot be read leaves the guard on', () => {
+  const t = setup();
+  try {
+    fs.writeFileSync(off.stateFile(t.env), '{ not json');
+    assert.equal(t.decide('s-1'), 'deny');
+  } finally { t.done(); }
+});

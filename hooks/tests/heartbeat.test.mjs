@@ -59,8 +59,7 @@ test('beat() keeps an old file fresh while the main thread is blocked, and stop(
     assert.equal(alive(file, process.pid), true, 'the first touch is at once');
     fs.utimesSync(file, old, old);
     // Block this thread (as a long execFileSync would); the worker thread still beats.
-    const until = Date.now() + 600;
-    while (Date.now() < until) { /* busy */ }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 600);
     await sleep(50);
     assert.equal(alive(file, process.pid), true, 'beaten while the main thread was blocked');
     h.stop();

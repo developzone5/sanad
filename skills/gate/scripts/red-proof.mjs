@@ -186,11 +186,15 @@ const REMOTE_SCRIPTS = fileURLToPath(new URL('../../../scripts/remote/', import.
 const remoteScript = (name) => path.join(process.env.SANAD_REMOTE_DIR || REMOTE_SCRIPTS, name);
 // This work folder's own folder on the test machine (task-folder.mjs, read only on this PC: the copy sent to the test
 // machine never runs runRemote, so it needs no remote tools beside it). '' when the tools are missing.
-async function taskFolderThere(repo) {
+// 2026-12-11 (owner, PR 1 item 3): "Sanad uses the second PC only when I type in plain English that I want it, and only
+// for that task. Without that sentence all work runs on this PC, even when the settings name a second PC." Whether this
+// proof goes there is second-pc.mjs secondPc: { on, host, folder, why }, loaded lazily (that file is never copied to the
+// test machine). No tools: { on: false } and the proof runs here.
+async function secondPcOf(repo) {
   try {
-    const { taskOf } = await import(new URL('../../../scripts/remote/task-folder.mjs', import.meta.url));
-    return taskOf(repo)?.folder || '';
-  } catch { return ''; }
+    const { secondPc } = await import(new URL('../../../scripts/remote/second-pc.mjs', import.meta.url));
+    return secondPc(repo);
+  } catch { return { on: false, host: '', why: 'no-tools' }; }
 }
 
 // Why each test failed (2026-11-06). An assertion about behavior proves the code is wrong. A
@@ -1719,20 +1723,26 @@ async function main() {
   // PC does not answer, the work runs here as today, with one line that says so"): a machine that does not answer at the
   // sync, before anything is sent, runs the proof here too.
   const gitText = (args) => { try { return execFileSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; } };
-  const remoteHost = gitText(['config', '--get', 'sanad.remoteHost']);
+  // The second PC only when the owner asked for it in this task (second-pc.mjs). A plan sent by the other PC (this is the
+  // test machine) never asks.
+  const pc = plan ? { on: false, host: '', why: 'plan' } : await secondPcOf(repo);
+  const remoteHost = pc.on ? pc.host : '';
+  if (!pc.on && pc.host && pc.why !== 'no-setting' && !opts.includes('--local') && !breaks.some(b => b.single)) {
+    say(`RED-PROOF: this proof runs on this PC — ${pc.host} is saved; the owner did not ask for it in this task`);
+  }
   let fellBack = false;
   if (remoteHost && !opts.includes('--local') && !plan && !breaks.some(b => b.single)) {
     const went = await runRemote();
     if (went !== RUN_HERE) return went;
     fellBack = true;
   }
-  if (opts.includes('--show-remote')) { say('RED-PROOF: this proof runs here (no git config sanad.remoteHost, --local, or one --break); there is no remote command to show.'); process.exit(2); }
+  if (opts.includes('--show-remote')) { say('RED-PROOF: this proof runs here (no git config sanad.remoteHost, the owner did not ask for the second PC in this task, --local, or one --break); there is no remote command to show.'); process.exit(2); }
   // 2026-12-09 (owner: "One PC is the default and must stay usable"): the old and new copies run under the core limit
   // (cores.mjs), set once here before the first copy; every copy inherits it. A proof that runs here because the other
   // PC did not answer, or by --local, is held too. With another PC set, nothing else changes; a plan sent by the other PC
   // (this is the test machine) runs as before.
   if (!plan) {
-    const line = heldLine(holdToLimit({ cwd: repo, here: Boolean(remoteHost) && (fellBack || opts.includes('--local')) }), 'the proof');
+    const line = heldLine(holdToLimit({ cwd: repo, host: remoteHost, here: Boolean(remoteHost) && (fellBack || opts.includes('--local')) }), 'the proof');
     if (line) say(`RED-PROOF: ${line}`);
   }
 
@@ -1755,14 +1765,14 @@ async function main() {
   }
 
   async function runRemote() {
-    const remoteRepo = gitText(['config', '--get', 'sanad.remoteRepo']).replace(/\\/g, '/').replace(/\/$/, '');
+    const remoteRepo = String(pc.project || '').replace(/\\/g, '/').replace(/\/$/, '');
     if (!remoteRepo) { say('RED-PROOF: git config sanad.remoteHost is set but sanad.remoteRepo is not; set it, or run with --local.'); process.exit(2); }
-    const remoteNode = gitText(['config', '--get', 'sanad.remoteNode']) || 'node';
+    const remoteNode = pc.node || 'node';
     const windows = /^[A-Za-z]:\//.test(remoteRepo);
     // The proof's own files stay in the clone's .git (a task folder's .git is a file); the proof runs in this work
     // folder's own folder there (2026-12-06, task-folder.mjs), where remote-sync.sh puts the code.
     const dir = remoteRepo + '/.git/sanad-proof';
-    const taskDir = await taskFolderThere(repo);
+    const taskDir = pc.folder || '';
     if (!taskDir) { say('RED-PROOF: the task folder on the test machine cannot be named (' + path.join(REMOTE_SCRIPTS, 'task-folder.mjs').replace(/\\/g, '/') + ' is missing); nothing ran.'); process.exit(2); }
     // Each proof has its own plan and log there (2026-11-11: two proofs started together, the server's and
     // the page's, shared one plan.json and one proof.log). Both are removed when the proof ends.

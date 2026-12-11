@@ -6,7 +6,10 @@
 // can see (version, Codex, a second PC, an Atlassian MCP entry); the model writes the welcome and then answers.
 //   - Only when the host started it from this plugin (CLAUDE_PLUGIN_ROOT is this folder, CLAUDE_PLUGIN_DATA is set, the
 //     event is UserPromptSubmit), as session-start.js setupLines() checks; never in a non-interactive run
-//     (CLAUDE_CODE_ENTRYPOINT sdk-*: `claude -p` sets sdk-cli, an interactive session cli).
+//     (CLAUDE_CODE_ENTRYPOINT sdk-*: `claude -p` sets sdk-cli; an interactive session sets cli, or remote in a cloud
+//     session, and both get the welcome).
+//   - 2026-12-11 (owner, PR 1 item 2): never while the owner's switch is off ("do not use Sanad", for the session or the
+//     project; lib/sanad-off.cjs), nor on the very prompt that types it (the switch hook runs beside this one).
 //   - Once per machine, in two steps (review 2026-12-11, Codex: a session closed before its reply must not use up the
 //     welcome). On the prompt, <plugin data>/welcome-pending.json is claimed with the session id before anything is
 //     printed; two first messages at the same moment: only the run that creates it prints. On the Stop event of that
@@ -181,6 +184,18 @@ function welcomeText(env, home) {
   ].join('\n');
 }
 
+/** Sanad is off for this prompt: its own words turn it off, or the record says off and its words do not turn it on.
+ *  Any error reads as on (the welcome goes out as before). */
+function switchedOff(input) {
+  try {
+    const off = require('./lib/sanad-off.cjs');
+    const kind = off.matchOff(typeof input.prompt === 'string' ? input.prompt : '');
+    if (kind === 'session' || kind === 'project') return true;
+    if (kind === 'on-session' || kind === 'on-project') return false;
+    return off.isOff({ session_id: input.session_id, cwd: input.cwd || process.cwd() }).off === true;
+  } catch { return false; }
+}
+
 function main() {
   const input = readInput();
   const env = process.env;
@@ -198,6 +213,7 @@ function main() {
     dropMarks(env.CLAUDE_PLUGIN_DATA);
     return;
   }
+  if (switchedOff(input)) return;
   const home = env.SANAD_SETUP_HOME || os.homedir();
   const text = welcomeText(env, home);
   const now = Date.now();

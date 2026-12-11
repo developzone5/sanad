@@ -12,9 +12,10 @@
  * formatter, or regenerates files (package add, migrations add).
  *
  * A lock whose process is gone or whose deadline has passed is stale: it is
- * removed and never blocks. So is a lock whose process id now belongs to a
- * process that started after the lock's own process (lib/process-start.cjs).
- * No live lock → the hook exits at once.
+ * removed and never blocks. So is a lock its holder has not touched for 15
+ * seconds (lib/heartbeat.cjs: the holder touches it every 3 seconds).
+ * No live lock → the hook exits at once. Sanad switched off by the owner
+ * (lib/sanad-off.cjs) → the hook allows everything and starts no timer.
  * Deterministic, no LLM. Fail-OPEN: any error → allow.
  *
  * Author: Eng. Mohammed Almutairi - Developzone.net
@@ -41,6 +42,12 @@ try {
   input = JSON.parse(s.trim() || '{}');
 } catch (e) { allow(); }
 
+// 2026-12-11 (owner, PR 1 item 2): "do not use Sanad" (for this session or this project) turns this guard off, and the
+// task timer with it. Only the push guard stays on. The switch is read from the owner's own typed words (sanad-off.cjs).
+try {
+  if (require('./lib/sanad-off.cjs').isOff({ session_id: input.session_id, cwd: input.cwd || process.cwd() }).off) allow();
+} catch (e) { /* no switch to read: the guard runs */ }
+
 // The first tool call after a stop ends the task timer's idle wait (lib/timer-idle.cjs).
 try { require('./lib/timer-idle.cjs').resume(input); } catch (e) { /* the timer never blocks a tool call */ }
 // A code edit while no task timer runs starts one (lib/timer-idle.cjs autoStart, 2026-11-11).
@@ -51,9 +58,13 @@ try { require('./lib/timer-idle.cjs').autoStage(input); } catch (e) { /* the tim
 // Same folder as checkLockDir() in evidence.mjs.
 const LOCK_DIR = process.env.SANAD_CHECK_LOCK_DIR || path.join(os.homedir(), '.claude', 'state', 'check-locks');
 
-function alive(pid) {
-  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
-}
+// 2026-12-11 (owner, PR 1 item 10): "replace the process start-time lookup (PowerShell, /proc, ps) with a heartbeat. The
+// process that holds a lock touches the lock file every few seconds; a lock not touched for 15 seconds is dead. One way on
+// all three systems." A lock is alive while its process id is taken and its file was touched in the last 15 s
+// (lib/heartbeat.cjs). The look is cheap on every system, so every lock is judged here, before any refusal. A missing
+// helper keeps the id check alone.
+let alive = (file, pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+try { alive = require('./lib/heartbeat.cjs').alive; } catch (e) { /* the id check alone */ }
 
 function liveLocks() {
   let names;
@@ -64,7 +75,7 @@ function liveLocks() {
     const file = path.join(LOCK_DIR, name);
     let lock;
     try { lock = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { continue; } // being written: skip, never delete
-    if (!lock || typeof lock.toplevel !== 'string' || !Number.isInteger(lock.pid) || !(Date.parse(lock.expiresAt) > now) || !alive(lock.pid)) {
+    if (!lock || typeof lock.toplevel !== 'string' || !Number.isInteger(lock.pid) || !(Date.parse(lock.expiresAt) > now) || !alive(file, lock.pid)) {
       try { fs.rmSync(file, { force: true }); } catch (e) { /* the next run retries */ }
       continue;
     }
@@ -75,14 +86,6 @@ function liveLocks() {
 
 const locks = liveLocks();
 if (!locks.length) allow();
-
-// 2026-11-13: an id handed to a later process kept a stale lock alive. A lock whose id is free now, or held
-// by a process that started after the lock's own one, is stale (lib/process-start.cjs; since 2026-11-14 the
-// same check serves remote-busy.mjs and pre-review.mjs). It is asked only for a lock that would refuse this
-// call: Windows needs PowerShell, 2-3 s, so it gets 10 s of the hook's 15. A missing helper leaves the id
-// check alone, the rule for a start the system does not tell.
-let sameProcess = () => true;
-try { ({ sameProcess } = require('./lib/process-start.cjs')); } catch (e) { /* the id check alone */ }
 
 const tool = String(input.tool_name || '');
 const toolInput = input.tool_input || {};
@@ -132,16 +135,10 @@ if (['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(tool)) {
   try { for (const t of scan.shellWriteTargets(command, { cwd, ...opts })) if (!targets.some((x) => x.path === t.path)) targets.push(t); } catch (e) { /* the targets above still count */ }
 }
 
-const checked = new Map(); // lock file → still its own process
 for (const target of targets) {
   for (const lock of locks) {
     if (!inside(target.path, lock.toplevel)) continue;
     if (!target.folder && ignored(lock.toplevel, target.path)) continue;
-    if (!checked.has(lock.file)) checked.set(lock.file, sameProcess(lock));
-    if (!checked.get(lock.file)) {
-      try { fs.rmSync(lock.file, { force: true }); } catch (e) { /* the next run retries */ }
-      continue;
-    }
     deny('A source-bound check is running on ' + lock.toplevel + ' (started ' + lock.startedAt + ': ' + String(lock.command || '').slice(0, 120) + '). ' +
       'Changing ' + target.shown + ' now changes that tree and voids the whole run. Wait for the check to finish, then make the change; ' +
       'collect other fixes meanwhile and apply them in one batch. If no check is running (its process was killed), the lock is stale: delete ' + lock.file + '.');

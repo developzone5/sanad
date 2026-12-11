@@ -173,11 +173,24 @@ function useValue(text, from, name, value) {
 }
 const records = shell.parseCommand(plainVariables(cmd), { cwd, tool: data.tool_name === 'Bash' ? 'Bash' : 'PowerShell', home: os.homedir(), tmp: os.tmpdir(), resolveAlias });
 const actions = records.filter((r) => r.git && (r.git.sub === 'commit' || r.git.sub === 'push'));
+
+// 2026-12-11 (owner, PR 1 item 2): "do not use Sanad" (this session or this project, lib/sanad-off.cjs) skips the commit
+// scan; every push is still scanned. A switch that cannot be read is "on": the scan runs.
+let _off;
+function sanadOff() {
+  if (_off === undefined) {
+    try { _off = !!require(path.join(__dirname, 'lib', 'sanad-off.cjs')).isOff({ session_id: data.session_id, cwd, env: process.env }).off; }
+    catch (e) { _off = false; }
+  }
+  return _off;
+}
+
 if (!actions.length) {
   const hits = shell.tripwire(cmd);
   if (!hits.has('commit') && !hits.has('push')) allow();
   if (!shell.opaque(cmd)) allow();   // only text (an echo, a PR body): nothing is committed or pushed
   if (hits.has('push')) deny('Blocked: this command may push, but its shape (substitution or wrapper) cannot be scanned for secrets. Run `git push` as its own command from the repository directory.');
+  if (sanadOff()) allow();
   emit('ask', 'precommit-guard: this command may commit, but its shape cannot be scanned for secrets. Run `git commit` as its own command, or confirm you know the staged changes hold no secrets.');
 }
 
@@ -405,12 +418,20 @@ function credentialFile(entries) {
   return '';
 }
 
-function check(verb, content) {
+// 2026-12-11 (owner, PR 1 item 7): AI attribution is a setting. `git config sanad.attribution allow` (in the
+// repository, or --global) lets it through; any other value, or none, refuses it as before. Read in the command's own
+// folder; a read that fails keeps the refusal. Only the attribution checks change: every secret scan stays.
+function attributionAllowed(dir) {
+  const r = git(['config', '--get', 'sanad.attribution'], dir, { okStatus: [0, 1] });
+  return r.ok && r.out.trim().toLowerCase() === 'allow';
+}
+
+function check(verb, content, allowAttribution = false) {
   const scope = verb === 'commit' ? 'the staged changes' : 'the commits this push would publish';
-  if (attribution.test(cmd) || attribution.test(content.added)) {
+  if (!allowAttribution && (attribution.test(cmd) || attribution.test(content.added))) {
     deny('Blocked: AI attribution detected (a Claude co-author trailer or a Claude Code generation footer). Remove it before ' + (verb === 'commit' ? 'committing' : 'pushing') + '.');
   }
-  if (content.messages && attribution.test(content.messages)) {
+  if (!allowAttribution && content.messages && attribution.test(content.messages)) {
     deny('Blocked: AI attribution found in a commit message this push would publish. Amend/rebase the offending commit to remove it before pushing.');
   }
   const envFile = credentialFile(content.entries);
@@ -445,6 +466,8 @@ for (const action of actions) {
   const verb = g.sub;
   // 2026-11-12: a commit/push inside `ssh host "…"` runs on another machine; nothing
   // there can be scanned from here. Ask instead of letting it through unseen.
+  // Item 2: while Sanad is off, a commit is not scanned; a push always is.
+  if (verb === 'commit' && sanadOff()) continue;
   if (action.remote) {
     check(verb, { added: '', entries: [], messages: '' });   // the command text itself is still scanned
     pendingAsk = pendingAsk || (verb === 'push'
@@ -468,7 +491,7 @@ for (const action of actions) {
     pendingAsk = pendingAsk || 'precommit-guard: the staged changes could not be scanned for secrets (' + content.why + '). Confirm only if you know they hold none.';
     continue;
   }
-  check(verb, content);
+  check(verb, content, attributionAllowed(g.cwd));
 }
 if (pendingAsk) emit('ask', pendingAsk);
 allow();

@@ -351,7 +351,8 @@ const settings = (over = {}) => (key) => ({ 'sanad.remoteHost': '', 'sanad.cores
 function ownerEnv(lines = []) {
   const dir = tmp('last3-cores-cfg-');
   fs.writeFileSync(path.join(dir, 'gitconfig'), lines.length ? `[sanad]\n${lines.map((l) => `\t${l}\n`).join('')}` : '');
-  const env = { ...process.env, GIT_CONFIG_GLOBAL: path.join(dir, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' };
+  // 2026-12-11 (PR 1 item 3): its own state folder too, so a started task never reaches the live one.
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: path.join(dir, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1', SANAD_STATE_DIR: path.join(dir, 'state') };
   for (const k of Object.keys(env)) if (k === 'NODE_TEST_CONTEXT' || k.startsWith('SANAD_SUITES')) delete env[k];
   return env;
 }
@@ -364,10 +365,13 @@ test('one PC: the limit is half of all the cores; sanad.cores sets it; another P
   assert.equal(cores.coreLimit({ get: settings({ 'sanad.cores': '99' }), total: 16, env: {} }).cores, 16, 'never more than the PC has');
   assert.equal(cores.coreLimit({ get: settings({ 'sanad.cores': 'many' }), total: 16, env: {} }).cores, 8, 'a value that is no number: half');
   assert.equal(cores.coreLimit({ get: settings(), total: 1, env: {} }).cores, 1);
-  const two = cores.coreLimit({ get: settings({ 'sanad.remoteHost': 'pc2' }), total: 16, env: {} });
+  // 2026-12-11 (owner, PR 1 item 3): the other PC counts only when the owner asked for it in the task, so the caller
+  // passes its host (second-pc.mjs); a saved sanad.remoteHost alone changes nothing here.
+  assert.equal(cores.coreLimit({ get: settings({ 'sanad.remoteHost': 'pc2' }), total: 16, env: {} }).mode, 'one', 'saved, not asked for');
+  const two = cores.coreLimit({ get: settings(), host: 'pc2', total: 16, env: {} });
   assert.deepEqual([two.mode, two.cores], ['two', 0]);
-  assert.equal(cores.coreLimit({ get: settings({ 'sanad.remoteHost': 'pc2' }), total: 16, env: {}, here: true }).cores, 8, 'it did not answer: the run here is held');
-  assert.equal(cores.coreLimit({ get: settings({ 'sanad.remoteHost': 'pc2' }), total: 16, env: { SANAD_SUITES: 'here' } }).cores, 8, 'the owner chose "run on this PC"');
+  assert.equal(cores.coreLimit({ get: settings(), host: 'pc2', total: 16, env: {}, here: true }).cores, 8, 'it did not answer: the run here is held');
+  assert.equal(cores.coreLimit({ get: settings(), host: 'pc2', total: 16, env: { SANAD_SUITES: 'here' } }).cores, 8, 'the owner chose "run on this PC"');
   // The one line at the start of a task or an install.
   assert.equal(cores.modeLine(cores.coreLimit({ get: settings(), total: 16, env: {} })), 'MODE: one PC — heavy runs use at most 8 of 16 cores (half of them; git config --global sanad.cores <n> sets another number)');
   assert.equal(cores.modeLine(cores.coreLimit({ get: settings({ 'sanad.cores': '6' }), total: 16, env: {} })), 'MODE: one PC — heavy runs use at most 6 of 16 cores (sanad.cores)');
@@ -389,9 +393,10 @@ test('one PC: a heavy run is held to its first N cores (Windows: processor affin
   assert.equal(env.SANAD_CORES, '3');
   ({ h } = hold({}, { platform: 'linux' }));
   assert.equal(calls.pop(), 'taskset -a -p -c 0-7 4242');
-  ({ h, env } = hold({ 'sanad.remoteHost': 'pc2' }));
+  // 2026-12-11 (owner, PR 1 item 3): the host is passed by a caller that knows the owner asked for it in this task.
+  ({ h, env } = hold({}, { host: 'pc2' }));
   assert.deepEqual([h.held, calls.length, env.SANAD_CORES, cores.heldLine(h, 'the round')], ['none', 0, undefined, '']);
-  ({ h } = hold({ 'sanad.remoteHost': 'pc2' }, { here: true }));
+  ({ h } = hold({}, { host: 'pc2', here: true }));
   assert.equal(h.held, 'set', 'the other PC did not answer: held here');
   calls.length = 0;
   // A run already held (a step of a held round) costs nothing; a system with no way to hold it says so.
@@ -411,13 +416,14 @@ test('one PC: the round and the start of a task, run as the owner runs them, say
   assert.match(r.stdout, new RegExp(`^CORES: the round uses at most ${HALF} of ${ALL} cores \\(one PC\\)$`, 'm'), r.stdout + r.stderr);
   r = round(['cores = 1']);
   assert.match(r.stdout, new RegExp(`^CORES: the round uses at most 1 of ${ALL} cores \\(one PC\\)$`, 'm'), r.stdout + r.stderr);
+  // 2026-12-11 (owner, PR 1 item 3): another PC saved but not asked for in this task: the round runs here, held.
   r = round(['remoteHost = pc-other']);
-  assert.doesNotMatch(r.stdout, /^CORES:/m, 'another PC set: nothing changes');
+  assert.match(r.stdout, new RegExp(`^CORES: the round uses at most ${HALF} of ${ALL} cores \\(one PC\\)$`, 'm'), r.stdout + r.stderr);
   assert.match(r.stdout, /^ROUND: no task for this work tree/m);
   const start = (lines) => spawnSync(process.execPath, [sanad, 'start', '--repo', repo, '--notes', tmp('last3-cores-notes-'), '--engine', 'claude'], { encoding: 'utf8', windowsHide: true, env: ownerEnv(lines), timeout: 60000 });
   assert.match(start([]).stdout, new RegExp(`^MODE: one PC — heavy runs use at most ${HALF} of ${ALL} cores`, 'm'));
   assert.match(start(['cores = 1']).stdout, new RegExp(`^MODE: one PC — heavy runs use at most 1 of ${ALL} cores \\(sanad\\.cores\\)$`, 'm'));
-  assert.match(start(['remoteHost = pc-other']).stdout, /^MODE: two PCs — heavy runs go to pc-other; this PC runs as before$/m);
+  assert.match(start(['remoteHost = pc-other']).stdout, /^MODE: one PC — pc-other is saved; the owner did not ask for it in this task$/m);
 });
 
 test('one PC: pre-review holds its checks here (here: false), and a check that falls back from the other PC (here: true)', async () => {
@@ -448,7 +454,8 @@ test('one PC: the proof holds its copies once it knows it runs here, before its 
   const proof = fs.readFileSync(path.join(here, '..', '..', '..', 'skills/gate/scripts/red-proof.mjs'), 'utf8').replace(/\r\n/g, '\n');
   const at = (text, s) => { const i = text.indexOf(s); assert.ok(i >= 0, `missing: ${s}`); return i; };
   // The proof: held after it knows it runs here, before its first copy; a plan from the other PC is not held.
-  assert.ok(at(proof, "heldLine(holdToLimit({ cwd: repo, here: Boolean(remoteHost) && (fellBack || opts.includes('--local')) }), 'the proof')") < at(proof, 'async function runParallel('));
+  // 2026-12-11 (PR 1 item 3): the host is passed in; remoteHost is set only when the owner asked for the other PC.
+  assert.ok(at(proof, "heldLine(holdToLimit({ cwd: repo, host: remoteHost, here: Boolean(remoteHost) && (fellBack || opts.includes('--local')) }), 'the proof')") < at(proof, 'async function runParallel('));
   assert.ok(at(proof, 'if (!plan) {\n    const line = heldLine(') > at(proof, 'fellBack = true;'));
 });
 

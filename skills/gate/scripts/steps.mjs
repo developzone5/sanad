@@ -495,8 +495,10 @@ export const STEPS = [
       // It only prints; no done test or guard reads its result.
       // 2026-12-02: the accounts record is looked for first. Without it one line and nothing to run; with it `run` starts the
       // app itself, so no app start is printed here.
+      // 2026-12-11 (owner, PR 1 item 3): the second PC starts the app only when the owner asked for it in this task
+      // (f.switches.remoteHost, from second-pc.mjs), not when sanad.remoteHost is only saved.
       ...(!pageSide(c) ? [] : f && f.browser && f.browser.record === false ? [{ text: `${f.browser.line}: it goes in the final report; start no app for it and go on`, plain: true }] : [
-        { text: `the change touches a page: write ${note(c, 'browser-plan.json')} from the ticket (pages, roles, languages, the lines that name something visible); ${f && f.config && (!f.config.remotehost || !f.config.remotewebup) ? 'start the app first at the address of the accounts record (no test machine starts it here)' : 'the run below starts the app itself'}`, plain: true },
+        { text: `the change touches a page: write ${note(c, 'browser-plan.json')} from the ticket (pages, roles, languages, the lines that name something visible); ${f && f.config && (!(f.switches && f.switches.remoteHost) || !f.config.remotewebup) ? 'start the app first at the address of the accounts record (no test machine starts it here)' : 'the run below starts the app itself'}`, plain: true },
         ...withNote({ text: `${tool(c, 'browser-check.mjs')} run --notes ${p(c.notes)} --repo ${p(c.repo)}` }, 'its table and screenshot paths go in the final report; a failed row is fixed or noted with its reason; a "not done" line goes there too, and you go on'),
       ]),
       // 2026-11-30 (light path C, test 6 problem 13): pr-body writes <notes>/pr-body.md, so it comes before ready, which reads it.

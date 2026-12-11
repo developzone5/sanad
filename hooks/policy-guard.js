@@ -12,6 +12,7 @@
  *     - gh pr create without --base, or with a prod base
  *     - gh api / graphql calls that merge, release, or delete
  *     - rm -r on a catastrophic target (/, ~, ., ..)
+ *     - a shell command that writes a tracked code file (edit with the Edit tool only)
  *   ASK (forces the permission prompt even when an allow rule matches):
  *     - force-push, remote-branch delete, --all/--mirror/--tags
  *     - direct push to the integration branch (bypasses the PR flow)
@@ -28,6 +29,8 @@
  * Self-gating: anything else → allow instantly (no git call, no transcript
  * read). Publishing evidence fails closed; other inspection errors preserve an
  * existing denial or leave unrelated commands alone. Deterministic, no LLM.
+ * While the owner has turned Sanad off (lib/sanad-off.cjs), only the push and PR
+ * checks, a sanad.* or alias config write and the catastrophic delete stay on.
  *
  * Author: Eng. Mohammed Almutairi - Developzone.net
  */
@@ -61,8 +64,22 @@ function emit(decision, reason) {
 
 // deny outranks ask; the first reason of the winning kind is reported.
 let verdict = null;
-function deny(reason) { if (!verdict || verdict.d !== 'deny') verdict = { d: 'deny', r: 'Blocked by policy-guard: ' + reason }; }
-function ask(reason) { if (!verdict) verdict = { d: 'ask', r: 'policy-guard: ' + reason + ' — needs explicit confirmation (CLAUDE.md one-way door).' }; }
+// 2026-12-11 (owner, PR 1 item 2): "do not use Sanad" (this session) or "… in this project" turns off every rule here
+// but the push and PR checks and the catastrophic delete. Those run inside kept(); every other deny or ask is dropped
+// while Sanad is off. The switch is read only when a rule would drop (lib/sanad-off.cjs); a switch that cannot be read
+// is "on", so nothing is ever dropped by an error.
+let keep = false, _off;
+function kept(fn) { const was = keep; keep = true; try { return fn(); } finally { keep = was; } }
+function sanadOff() {
+  if (_off === undefined) {
+    try { _off = !!require(path.join(__dirname, 'lib', 'sanad-off.cjs')).isOff({ session_id: input.session_id, cwd, env: process.env }).off; }
+    catch (e) { _off = false; }
+  }
+  return _off;
+}
+function dropped() { return !keep && sanadOff(); }
+function deny(reason) { if (dropped()) return; if (!verdict || verdict.d !== 'deny') verdict = { d: 'deny', r: 'Blocked by policy-guard: ' + reason }; }
+function ask(reason) { if (dropped()) return; if (!verdict) verdict = { d: 'ask', r: 'policy-guard: ' + reason + ' — needs explicit confirmation (CLAUDE.md one-way door).' }; }
 
 function readStdin() {
   try {
@@ -165,7 +182,7 @@ function checkGit(g) {
   const shortHas = (letter) => a.some((t) => new RegExp('^-[a-zA-Z]*' + letter + '[a-zA-Z]*$').test(t));
 
   switch (g.sub) {
-    case 'push': return checkPush(a, g.config || {});
+    case 'push': return kept(() => checkPush(a, g.config || {}));
 
     case 'add': {
       const bad = a.find((t) => /^(\.|\.\/|\*|-A|--all|:\/|:\/\.|--no-ignore-removal)$/.test(t));
@@ -220,14 +237,16 @@ function checkGit(g) {
       return;
     }
     case 'config': {
-      // `sanad.integration` / `sanad.lane` relax this guard for the clone: the human sets them.
+      // `sanad.integration` / `sanad.lane` / `sanad.attribution` relax Sanad's guards for the clone: the human sets them.
+      // 2026-12-11 (owner, PR 1 items 2 and 7): the ask names any sanad.* key, not only the branch and the lane; it stays
+      // on while Sanad is off, since such a key or an alias could loosen the push check itself.
       const reads = has(/^(?:--get|--get-all|--get-regexp|--list|-l|--show-origin|--show-scope)$/);
       const key = a.find((t) => /^sanad\./i.test(t));
-      if (key && !reads) ask('`git config ' + key + '` changes how this guard treats the clone (integration branch / lane) — the human sets it, not Claude');
+      if (key && !reads) kept(() => ask('`git config ' + key + '` changes how Sanad\'s guards treat this clone (a Sanad setting such as the integration branch, the lane or AI attribution) — the human sets it, not Claude'));
       // 2026-11-12: a saved alias puts a push/reset/clean behind a new word.
       const alias = a.findIndex((t) => /^alias\./i.test(t));
       if (alias >= 0 && !reads && /\b(?:push|reset|clean)\b/i.test(a.slice(alias + 1).join(' ')))
-        ask('`git config ' + a[alias] + '` saves an alias that runs push/reset/clean under a new name');
+        kept(() => ask('`git config ' + a[alias] + '` saves an alias that runs push/reset/clean under a new name'));
       return;
     }
     case 'worktree':
@@ -256,6 +275,9 @@ function fileExists(t) {
 const REMOTE_PUSH = 'this runs a push on another machine; the local checks cannot cover it';
 function checkRemoteGit(g) {
   if (g.sub !== 'push') { checkGit(g); return; }
+  kept(() => checkRemotePush(g));
+}
+function checkRemotePush(g) {
   const a = g.args;
   if (a.some((t) => /^(--dry-run|-n)$/.test(t)) && !a.includes('--no-dry-run')) return;
   const words = [];
@@ -398,8 +420,22 @@ function checkPush(a, cliConfig) {
   if (wide) ask('`--all` / `--mirror` / `--tags` pushes more than this branch');
 }
 
+// 2026-12-11 (owner, PR 1 item 6): a refusal for something missing is one line, "Missing: <what>. Run: <one command>",
+// with the command that fixes it, written with this plugin's own folder.
+const PLUGIN = path.resolve(__dirname, '..').replace(/\\/g, '/');
+const RUN_CHECK = 'node ' + PLUGIN + '/skills/gate/scripts/evidence.mjs --spec <gate-check.json>';
+const RUN_GATE = 'node ' + PLUGIN + '/skills/gate/scripts/notes.mjs verdict --gate --notes <notes dir>';
+const RUN_REVIEW_VERDICT = 'node ' + PLUGIN + '/skills/gate/scripts/notes.mjs verdict --review --notes <notes dir>';
+const RUN_REVIEWER = 'node ' + PLUGIN + '/skills/gate/scripts/review-brief.mjs --pin --notes <notes dir>';
+const RUN_RANGE_DIFF = 'git range-diff <old-base>..<old-head> <new-base>..<new-head>';
+function missing(what, command) { deny('Missing: ' + what + '. Run: ' + command); }
+
 // Outgoing code requires current verification and passing review/gate verdicts.
-function gateCheck(base) {
+// opts.draft (2026-12-11, owner, PR 1 item 6): a DRAFT `gh pr create` accepts a passing receipt of this exact tree
+// recorded in any folder of this repository, also in another work tree of it; the rule "each top-level folder with
+// changed code needs a check that ran there" is skipped for it. `git push` keeps every rule.
+function gateCheck(base, opts = {}) {
+  const draft = !!opts.draft;
   if (!scan) { deny('verification scanner is unavailable; restore it before publishing.'); return; }
   publishBase = base || null;
   cachedBase = undefined; cachedPaths = undefined;
@@ -414,7 +450,7 @@ function gateCheck(base) {
     return;
   }
   if (!tp || !fs.existsSync(tp)) {
-    deny('outgoing code has no session verification evidence. Run the review and /gate in this session before pushing.');
+    missing('session verification evidence for the outgoing code (this session has no log to read)', RUN_CHECK);
     return;
   }
   let r;
@@ -429,8 +465,11 @@ function gateCheck(base) {
   // own receipt), and each top-level folder with changed code needs a receipt that ran
   // there or at the root (a lint in one folder does not prove another folder's code).
   const slash = (p) => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  // A draft PR also takes a receipt of this exact tree from another work tree of this repository (item 6). The
+  // repository is asked only for such a receipt, so a push makes no extra git call.
+  const thisRepository = (c) => slash(c.toplevel) === root || (draft && !!c.toplevel && sameRepository(c.toplevel));
   const receipts = Array.isArray(r.passingReceipts)
-    ? r.passingReceipts.filter((c) => c && slash(c.toplevel) === root && c.treeBefore === tree && c.treeAfter === tree)
+    ? r.passingReceipts.filter((c) => c && c.treeBefore === tree && c.treeAfter === tree && thisRepository(c))
     : null;
   const treeMatches = receipts ? receipts.length > 0 : !!checked && String(checked.source?.toplevel || '').replace(/\\/g, '/').toLowerCase() === root &&
     checked.source?.treeBefore === tree && checked.source?.treeAfter === tree;
@@ -482,30 +521,28 @@ function gateCheck(base) {
     }
   }
   if (!treeMatches || r.lastBoundCheck <= lastEdit) {
-    deny('publishing requires a completed evidence.mjs check of this repository and the exact outgoing tree. Run the final check through skills/gate/scripts/evidence.mjs; bare output or a written PASS cannot replace it. Commit or ignore unrelated untracked files before checking.');
-  } else if (receipts) {
+    missing('a completed evidence.mjs check of this repository and the exact outgoing tree, after the last change (bare output or a written PASS does not count; commit or ignore unrelated untracked files first)', RUN_CHECK);
+  } else if (receipts && !draft) {
     const folder = uncheckedFolder(files, receipts, root, slash);
-    if (folder) deny('no passing check ran in ' + folder + '/ for this code. Run its evidence.mjs check on this exact tree, from that folder or the repository root, then /gate again.');
+    if (folder) missing('a passing check in ' + folder + '/ for this code (a check from another folder does not prove it)', RUN_CHECK + ', from ' + folder + '/ or the repository root');
   }
   const file = /^<git(?:-remote)?>$/.test(r.lastEditPath) ? ' (last change: a git merge/reset/switch/stash)' : r.lastEditPath && r.lastEditPath !== '<generated>' ? ' (last edit: ' + path.basename(r.lastEditPath) + ')' : '';
   // A check stopped with TaskStop is neither a pass nor running: it is cleared by a later pass of
   // the same command (in the scanner) or a passing evidence receipt of this exact tree after it.
   const stopped = (r.lastCancelledVerify ?? -1) !== -1 && !(treeMatches && r.lastBoundCheck > r.lastCancelledVerify);
   if (r.lastVerify <= lastEdit || r.lastFailedVerify !== -1 || r.lastPendingVerify !== -1 || stopped) {
-    deny('code has missing, failing, or pending verification' + file + '. ' +
-      (stopped ? 'A check was stopped before it finished (`' + String(r.lastCancelledVerifyCommand || '').slice(0, 160) + '`): rerun that command to a pass, or run a final evidence.mjs check of this tree after it. ' : '') +
-      'Complete the checks, collect their results, then run review and /gate. For a malformed command or lost result that cannot be retried, use the recovery procedure in skills/gate/reference/command-evidence.md; never rerun destructive setup just to clear evidence.');
+    missing('a finished, passing check after the last change' + file + ' (a check is missing, failed or still running' +
+      (stopped ? '; a check was stopped before it finished: `' + String(r.lastCancelledVerifyCommand || '').slice(0, 160) + '`' : '') +
+      '; a malformed check or lost result that cannot be retried takes the recovery procedure in skills/gate/reference/command-evidence.md, never a rerun of destructive setup)', RUN_CHECK);
   }
   if (r.lastGate <= Math.max(lastEdit, lateVerifyOk ? -1 : r.lastVerifyResult) || r.lastGateVerdict !== 'PASS') {
-    deny('code requires `GATE: PASS` after the last edit and completed verification' + file + '. ' +
-         'Run /gate (Definition of Done + security checklist, real quoted output), present the ship brief, get the explicit yes — then push.');
+    missing('`GATE: PASS` after the last change and the passing check' + file, RUN_GATE);
   }
   // Workflow lane (`git config sanad.lane workflow`, set by the human): Sanad's own
   // hooks/skills skip the independent reviewer per CLAUDE.md; evidence and gate stay.
   if (sanadConfig('lane') !== 'workflow') {
     if (r.lastReview <= lastEdit || r.lastReviewVerdict !== 'PASS' || r.lastGate <= r.lastReview) {
-      deny('code requires `REVIEW: PASS` after the last edit and before the passing gate' + file + '. ' +
-           'Run the independent Claude reviewer (/sanad Step 3.5) on the final source, fix its findings, then re-gate.');
+      missing('`REVIEW: PASS` after the last change and before the passing gate' + file, RUN_REVIEW_VERDICT);
     }
     // The verdict must rest on a real reviewer run: an agent whose prompt starts
     // "You are the independent reviewer", launched (or continued) after the last
@@ -521,18 +558,13 @@ function gateCheck(base) {
       if (!found.ok) { reused = false; unrecorded = found.last || 'the old commits'; }
     }
     if (!reused && /reused/i.test(r.lastReviewText || '') && r.lastReviewerRun <= lastEdit) {
-      deny(unrecorded
-        ? 'no completed review is on record for ' + unrecorded + ' (the old side of the range-diff)' + file + ': equal patches show the code is the same, not that anyone reviewed it. Run the independent reviewer on these commits and write `REVIEW: PASS` without "reused".'
-        : (r.lastRangeDiff ?? -1) > lastEdit && (r.lastRangeDiffChanged ?? -1) > lastEdit
-        ? 'the range-diff shows a changed or new commit: this is a new patch and needs its own review' + file + '.'
-        : (r.lastRangeDiff ?? -1) > lastEdit
-          ? 'the range-diff output proves no equal series of the commits being pushed' + file + ': run git range-diff <old-base>..<old-head> <new-base>..<new-head> by itself so its output can be read.'
-          : 'a "reused" review needs a range-diff after the last change' + file + ': run git range-diff <old-base>..<old-head> <new-base>..<new-head> by itself so its output can be read.');
+      if (unrecorded) deny('no completed review is on record for ' + unrecorded + ' (the old side of the range-diff)' + file + ': equal patches show the code is the same, not that anyone reviewed it. Run the independent reviewer on these commits and write `REVIEW: PASS` without "reused".');
+      else if ((r.lastRangeDiff ?? -1) > lastEdit && (r.lastRangeDiffChanged ?? -1) > lastEdit) deny('the range-diff shows a changed or new commit: this is a new patch and needs its own review' + file + '.');
+      else if ((r.lastRangeDiff ?? -1) > lastEdit) missing('a range-diff whose output proves an equal series of the commits being pushed' + file + ' (a "reused" review needs a range-diff that shows equal patches)', RUN_RANGE_DIFF + ', by itself so its output can be read');
+      else missing('a range-diff after the last change' + file + ' (a "reused" review needs a range-diff that shows equal patches)', RUN_RANGE_DIFF + ', by itself so its output can be read');
     }
     if (!reused && (r.lastReviewerRun <= lastEdit || r.lastReviewerResult === -1 || r.lastReview <= r.lastReviewerResult)) {
-      deny('`REVIEW: PASS` needs a completed independent reviewer run after the last change' + file + '. ' +
-           'Launch (or continue) the Sanad Step 3.5 reviewer — its prompt starts "You are the independent reviewer" — collect its finished report, then write the verdict. ' +
-           'A promotion that reuses a review labels the verdict "reused" and runs `git range-diff` after the last change.');
+      missing('a completed independent reviewer run after the last change' + file + ', for `REVIEW: PASS`', RUN_REVIEWER);
     }
     // A normal verdict accepted here is written down when the push goes through (see writeAcceptedReview).
     // lastEdit: the change the guard really judged by (a verified tree relaxes it), so a squash is a normal review here too.
@@ -706,12 +738,21 @@ function pushCodePaths() {
 function checkGh(g, raw) {
   const sub = g.command;
   const act = g.sub === 'new' ? 'create' : g.sub;
+  // 2026-12-11 (owner, PR 1 item 2): the PR, release and API checks stay on while Sanad is off (kept); the alias, repo
+  // and workflow asks do not. The order of the checks is unchanged: each sub-command reaches one branch only.
+  if (sub === 'pr' || sub === 'release' || sub === 'api' || (g.repo !== null && /^(?:create|edit)$/.test(act))) return kept(() => checkGhPublish(g, raw));
+  if (sub === 'alias' && /^(?:set|import)$/.test(act)) return ask('`gh alias ' + act + '` can hide a merge/release command behind a new name');
+  if (sub === 'repo' && /^(delete|archive|rename)$/.test(act)) return deny('`gh repo ' + act + '` is destructive and out of scope.');
+  if ((sub === 'workflow' && act === 'run') || (sub === 'run' && /^(rerun|cancel)$/.test(act))) return ask('triggering/cancelling a workflow run can deploy');
+}
+function checkGhPublish(g, raw) {
+  const sub = g.command;
+  const act = g.sub === 'new' ? 'create' : g.sub;
   const t = g.args;
   if (g.repo !== null && /^(?:create|edit)$/.test(act)) return deny('cross-repository PR publishing cannot use local evidence. Run gh pr create from the verified repository without --repo.');
 
   if (sub === 'pr' && act === 'merge') return deny('`gh pr merge` — CLAUDE.md: never merge a PR; promotion is the human\'s call, per action.');
   if (sub === 'pr' && act === 'ready') return ask('marking a PR ready — only after the full gate is green (CLAUDE.md "Draft until proven")');
-  if (sub === 'alias' && /^(?:set|import)$/.test(act)) return ask('`gh alias ' + act + '` can hide a merge/release command behind a new name');
   if (sub === 'pr' && (act === 'create' || act === 'edit')) {
     let base = null, draft = false, head = null;
     for (let i = 0; i < t.length; i++) {
@@ -727,7 +768,7 @@ function checkGh(g, raw) {
       else if (/^-H.+/.test(x)) head = x.slice(2);
       else if (x === '--draft' || x === '-d') draft = true;
     }
-    if (act === 'create' && base === null) deny('`gh pr create` without an explicit `--base` — CLAUDE.md: never rely on the default base; pass `--base <integration branch>` (' + INTEGRATION_HINT + ').');
+    if (act === 'create' && base === null) missing('an explicit `--base` on `gh pr create` (never rely on the default base; the base is ' + INTEGRATION_HINT + ')', 'gh pr create --draft --base <integration branch> --title "<title>" --body "<body>"');
     if (base !== null) {
       if (isProd(base)) deny('PR base `' + base + '` — CLAUDE.md: PRs target the integration branch only, never main/master/prod/release/*.');
       else if (!isIntegration(base)) ask('PR base `' + base + '` is not the integration branch (' + INTEGRATION_HINT + ')');
@@ -742,18 +783,18 @@ function checkGh(g, raw) {
         if (!branch || branch === 'HEAD' || (head !== null && head !== branch)) deny('PR head must be the verified checked-out branch.');
         const commit = gitRaw(['rev-parse', '--verify', 'HEAD^{commit}']).trim();
         const upstream = git(['rev-parse', '--verify', '@{u}^{commit}']);
-        if (!upstream || upstream !== commit) deny('push the verified branch first; the PR upstream must match the checked-out HEAD.');
-        if (base && isIntegration(base)) gateCheck(base);
-        else deny('PR creation requires an explicit integration base (' + INTEGRATION_HINT + ') for evidence validation.');
+        if (!upstream || upstream !== commit) missing('the verified branch on the remote: the PR upstream must be the checked-out HEAD', 'git push -u origin ' + (branch && branch !== 'HEAD' ? branch : '<branch>'));
+        if (base && isIntegration(base)) gateCheck(base, { draft });
+        else missing('an integration base for the PR, so its evidence can be checked (' + INTEGRATION_HINT + ')', 'gh pr create --draft --base <integration branch> --title "<title>" --body "<body>"');
       } catch { deny('PR verification could not be completed. Resolve missing repository or evidence before publishing.'); }
     }
     return;
   }
   if (sub === 'release' && /^(create|delete|upload|edit|delete-asset)$/.test(act)) return deny('`gh release ' + act + '` — CLAUDE.md: never tag/cut a release.');
-  if (sub === 'repo' && /^(delete|archive|rename)$/.test(act)) return deny('`gh repo ' + act + '` is destructive and out of scope.');
-  if ((sub === 'workflow' && act === 'run') || (sub === 'run' && /^(rerun|cancel)$/.test(act))) return ask('triggering/cancelling a workflow run can deploy');
   if (sub === 'api') return checkGhApi(t, raw);
 }
+// An ask that stays off while Sanad is off, even inside a kept check (item 2: only merge, release and delete stay).
+function looseAsk(reason) { const was = keep; keep = false; try { ask(reason); } finally { keep = was; } }
 
 function checkGhApi(t, raw) {
   let method = 'GET', endpoint = '';
@@ -776,7 +817,7 @@ function checkGhApi(t, raw) {
       const field = /^(?:-f|-F|--field|--raw-field)$/.test(t[i]) ? t[i + 1] : (/^--(?:field|raw-field)=/.test(t[i]) ? t[i].slice(t[i].indexOf('=') + 1) : null);
       if (field && /^query=/i.test(field) && /[$@`%]/.test(field.slice(6))) return deny('`gh api graphql` with a query taken from a variable or file cannot be checked — pass the literal query text.');
     }
-    if (/\bmutation\b/i.test(raw)) return ask('GraphQL mutation via `gh api graphql`');
+    if (/\bmutation\b/i.test(raw)) return looseAsk('GraphQL mutation via `gh api graphql`');
     return;
   }
   if (method === 'GET') return;
@@ -785,8 +826,8 @@ function checkGhApi(t, raw) {
   if (/\/releases\b/i.test(endpoint)) return deny('`gh api` on a releases endpoint — CLAUDE.md: never cut a release.');
   if (/\/git\/refs\b/i.test(endpoint)) return deny('`gh api ' + method + '` on git refs can move or delete a branch — never from Claude.');
   if (method === 'DELETE') return ask('`gh api DELETE ' + endpoint + '`');
-  if (/\/(dispatches|deployments)\b/.test(endpoint)) return ask('`gh api ' + method + ' ' + endpoint + '` can trigger a deploy');
-  ask('mutating `gh api ' + method + ' ' + endpoint + '`');
+  if (/\/(dispatches|deployments)\b/.test(endpoint)) return looseAsk('`gh api ' + method + ' ' + endpoint + '` can trigger a deploy');
+  looseAsk('mutating `gh api ' + method + ' ' + endpoint + '`');
 }
 
 // ---------------------------------------------------------------------------
@@ -850,8 +891,9 @@ function checkDelete(rec) {
     if (/^\/[a-z]$/i.test(x) && /^(?:rd|rmdir|del|erase)$/.test(p)) continue;   // cmd switches (/s /q); in Git Bash /c is drive C
     targets.push(x);
   }
+  // The catastrophic delete stays refused while Sanad is off (item 2).
   const boom = targets.find((x) => CATASTROPHIC.test(x));
-  if (boom) return deny('recursive delete of `' + boom + '` — catastrophic target.');
+  if (boom) return kept(() => deny('recursive delete of `' + boom + '` — catastrophic target.'));
   if (rec.remote) {
     // 2026-11-12: a delete on another machine: this machine's folders say nothing about
     // it, so only a plain relative build-output folder (bin, obj, node_modules…) is exempt.
@@ -862,7 +904,7 @@ function checkDelete(rec) {
   }
   const resolved = targets.map((x) => shell.shellPath(x, rec.cwd, SHELL_OPTS));
   const root = resolved.find((r) => r && catastrophicPath(r));
-  if (root) return deny('recursive delete of `' + root + '` — catastrophic target.');
+  if (root) return kept(() => deny('recursive delete of `' + root + '` — catastrophic target.'));
   if (pattern || !targets.length) return ask('recursive delete of ' + (targets.join(' ') || '(unparsed target)') + ' with a pattern or unparsed target — mass file delete');
   // 2026-11-12: a folder holding a `.git` entry (a clone, or a worktree's .git file) has
   // its own commits and uncommitted work: deleting it asks, also in the temp folder.
@@ -986,6 +1028,77 @@ function checkTypeScriptProject(tokens, directory) {
   if (reason) deny(reason);
 }
 
+// 2026-12-11 (owner, PR 1 item 4): CLAUDE.md "edit files with the Edit tool only, never through scripts" is enforced.
+// A shell command that writes a file tracked by git that is code (lib/code-paths.cjs) is refused: a redirection, tee,
+// sed -i, cp / Copy-Item, Set-Content / Out-File / Add-Content, WriteAllText, and an interpreter (node -e, python -c or
+// fed a heredoc, perl -i, ruby) whose text writes a file named in it. Allowed as before: git and gh, deletes (they keep
+// their own ask), renames (mv, Move-Item, git mv), touch / New-Item, package managers, formatters and build tools
+// (dotnet, npx …), Sanad's own node scripts, a file git ignores or does not track (a new file), and every place that is
+// never the project (the temp folder outside a work tree, ~/.claude, /dev/null). Git is asked only for a file that
+// exists and is code. Not caught: a path held in a variable, a script run by its file name, a redirection of a whole
+// `bash -c` / `pwsh -Command` wrapper (the commands inside it are judged).
+const KEEP_WRITERS = /^(?:rm|rmdir|rd|del|erase|ri|remove-item|rimraf|unlink|mv|move|move-item|mi|ren|rename|rename-item|rni|touch|new-item|ni)$/;
+const TOOL_RUNNERS = /^(?:npm|pnpm|yarn|bun|npx|pnpx|bunx|dotnet|pip3?|uv|poetry|prettier|eslint|csharpier|black|ruff|isort|gofmt|go|cargo|rustfmt|clang-format|terraform|make)$/;
+const WRAPPERS = /^(?:bash|sh|zsh|dash|ksh|fish|cmd|pwsh|powershell|wsl|xargs|ssh|scp)$/;   // their inner commands are records of their own
+const INTERPRETERS = /^(?:node|nodejs|python\d*(?:\.\d+)?|py|perl|ruby)$/;
+function sanadScript(rec) {
+  if (!/^(?:node|nodejs)$/.test(rec.program)) return false;
+  const first = rec.args.find((a) => !String(a).startsWith('-'));
+  const file = first === undefined ? null : shell.shellPath(first, rec.cwd, SHELL_OPTS);
+  return !!file && inside(file, path.resolve(__dirname, '..'));
+}
+function trackedFile(file) {
+  try { if (!fs.statSync(file).isFile()) return false; } catch (e) { return false; }
+  const left = timeLeft();
+  if (left <= 0) return false;
+  try {
+    execFileSync('git', ['ls-files', '--error-unmatch', '--', path.basename(file)], { cwd: path.dirname(file), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: Math.min(5000, left), windowsHide: true });
+    return true;
+  } catch (e) { return false; }                                       // untracked, ignored, no work tree, or git failed
+}
+function checkShellSourceWrites(records) {
+  if (!scan || typeof scan.shellWriteTargets !== 'function' || !codePaths || (verdict && verdict.d === 'deny')) return;
+  if (sanadOff()) return;                                             // a dropped deny needs no git call
+  const found = new Map();                                            // resolved path -> the name as written
+  for (const rec of records) {
+    if (rec.remote || rec.git || rec.gh || !rec.tokens.length) continue;
+    const p = rec.program;
+    if (KEEP_WRITERS.test(p) || TOOL_RUNNERS.test(p) || WRAPPERS.test(p) || sanadScript(rec)) continue;
+    for (const t of scan.shellWriteTargets(rec.text, { ...SHELL_OPTS, cwd: rec.cwd || undefined })) if (!found.has(t.path)) found.set(t.path, t.shown);
+    if (INTERPRETERS.test(p) && typeof scan.shellEditPaths === 'function') {
+      const text = rec.text + (rec.stdin ? '\n' + rec.stdin : '');
+      const named = scan.shellEditPaths(text);
+      const names = named.filter((x) => !/^<[^>]*>$/.test(x));
+      // The scanner knows that the interpreter writes, not always where. The file a write call names comes first
+      // (writeFileSync('a.js', …), open('a.py', 'w'), Path('a.py').write_text, copyFileSync(from, 'a.js')); only when no
+      // such call is seen is each file the text names a candidate, so a file the script only reads is not refused.
+      if (named.includes('<generated>')) {
+        const Q = `(['"\`])([^'"\`\\s$]+)\\1`;
+        const writes = [
+          new RegExp(`\\b(?:writeFileSync|writeFile|appendFileSync|appendFile|createWriteStream|WriteAllText|WriteAllLines|WriteAllBytes|AppendAllText)\\s*\\(\\s*${Q}`, 'g'),
+          new RegExp(`\\b(?:copyFileSync|copyFile|cpSync|renameSync|rename|copy|copyfile|copy2|move)\\s*\\(\\s*[^,()]+,\\s*${Q}`, 'g'),
+          new RegExp(`\\bopen\\s*\\(\\s*${Q}\\s*,\\s*(['"])[^'"]*[wax+][^'"]*\\3`, 'g'),
+          new RegExp(`\\bPath\\s*\\(\\s*${Q}\\s*\\)\\s*\\.\\s*(?:write_text|write_bytes|open)\\b`, 'g'),
+        ];
+        const hits = [];
+        for (const re of writes) for (const m of text.matchAll(re)) hits.push(m[2]);
+        if (!hits.length) for (const m of text.matchAll(new RegExp(Q, 'g'))) hits.push(m[2]);
+        names.push(...hits);
+      }
+      for (const n of names) {
+        const file = shell.shellPath(n, rec.cwd, SHELL_OPTS);
+        if (file && !found.has(file)) found.set(file, n);
+      }
+    }
+  }
+  let asked = 0;
+  for (const [file, shown] of found) {
+    if (!codePaths.isCodePath(file.replace(/\\/g, '/'))) continue;
+    if (++asked > 8) break;
+    if (trackedFile(file)) { deny('Edit ' + shown + ' with the Edit tool, not a shell command (CLAUDE.md: edit files with the Edit tool only).'); return; }
+  }
+}
+
 try {
   const records = shell.parseCommand(cmd, { ...SHELL_OPTS, cwd, resolveAlias });
   let prevRec = null;
@@ -1004,7 +1117,7 @@ try {
       gitCwd = g.cwd || cwd; _branch = undefined;
       if (rec.remote) { checkRemoteGit(g); continue; }
       // A push whose repository cannot be resolved cannot be verified: deny.
-      if (g.sub === 'push' && !g.certain) { deny('this push cannot be checked (' + g.why + '). Run plain `git push` from the repository directory, as its own command.'); continue; }
+      if (g.sub === 'push' && !g.certain) { kept(() => deny('this push cannot be checked (' + g.why + '). Run plain `git push` from the repository directory, as its own command.')); continue; }
       checkGit(g);
       continue;
     }
@@ -1019,6 +1132,9 @@ try {
     checkPackageManager(rec);
   }
   remoteContext = false;
+  // Item 4: only for a command that publishes nothing, so a push or PR answer stays exactly as before.
+  const publishPart = records.some((r) => (r.git && r.git.sub === 'push') || (r.gh && /^(?:pr|release|api)$/.test(String(r.gh.command || ''))));
+  if (!publishing && !publishPart) { try { checkShellSourceWrites(records); } catch (e) { /* a write that cannot be judged keeps today's answer */ } }
 } catch (e) {
   // A parser/check failure on a guarded action must not fall through to allow.
   if (publishing && outOfTime) emit('deny', TIME_UP);

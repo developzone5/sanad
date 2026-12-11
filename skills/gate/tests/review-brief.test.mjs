@@ -7,6 +7,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
 import { gitBash, bashEnv } from '../scripts/git-bash.mjs';
+import { askedRepo } from './second-pc-fixture.mjs';
 import { buildBrief, buildFreshBrief, buildLaunch, codexRoleModel, outsideItems, splitOutside, checkLines, decidedItems, checkSources, coverageProblems, chooseSize, sizeFacts, riskFiles, signalFiles, designerReport } from '../scripts/review-brief.mjs';
 
 // 2026-11-19: no test reads the machine's real ~/.codex. Every plan reads its role models from a codex home: this file
@@ -853,7 +854,11 @@ test('orca-launch.sh: --engine codex is refused in one line before ssh; claude i
   assert.equal(bad.status, 2);
   assert.match(bad.stdout, /^REFUSED: unknown engine/);
   // Claude passes the argument check and reaches ssh (the fake one).
-  const ok = run('--engine', 'claude', 'env', 'C:/w', 'C:/b.md');
+  // 2026-12-11 (owner, PR 1 item 3): past the arguments, the launch goes on only when the owner asked for the second PC
+  // in this task, so this run is in a repository where he did.
+  const asked = askedRepo();
+  const ok = spawnSync(sh, [launcher, '--engine', 'claude', 'env', 'C:/w', 'C:/b.md'], { cwd: asked.repo, encoding: 'utf8', windowsHide: true, env: { ...shEnv, ...asked.env, [pathKey]: bin + path.delimiter + (shEnv[pathKey] || '') } });
+  fs.rmSync(asked.root, { recursive: true, force: true });
   assert.match(ok.stdout + ok.stderr, /CALLED-ssh|REFUSED: brief not found/);
   assert.doesNotMatch(ok.stdout, /remote launches support Claude tasks only/);
 });
