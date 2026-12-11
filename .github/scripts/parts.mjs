@@ -1,0 +1,141 @@
+#!/usr/bin/env node
+// parts.mjs — CI: the parts of the test run, each a job of its own that runs at the same time as the others.
+// 2026-12-11 (owner): "Split it into jobs that run at the same time … the gate suite cut into several parts of about equal
+// time … Every test still runs, each exactly once. Add a check that fails the run when a test file is in no part or in two
+// parts." One job ran both suites one after the other: 50 min 49 s (PR #105, run 48630319786: hooks 7 min, gate 43 min).
+//
+// A part names a tests folder and, for the gate parts, its files. A part with no file list runs its whole folder, so a new
+// hook test file is in the hooks part by itself. A new gate test file goes into one gate part by hand: the check fails until
+// it does. The gate parts were balanced by the time of each file in run 48630319786 (about 1000 s of test time each); the
+// walks take 12 of those minutes alone, so they are a part of their own.
+//
+//   node parts.mjs check [<repo>]    exit 0: every test file is in exactly one part · 1: it is not (each problem named)
+//   node parts.mjs matrix [<repo>]   the check, then the GitHub matrix line: matrix={"part":[…]}
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const GATE = 'skills/gate/tests';
+export const PARTS = [
+  { name: 'hooks', folder: 'hooks/tests' },
+  { name: 'gate-1', folder: GATE, files: [
+    'breaks-put-from.test.mjs', 'browser-check.test.mjs', 'gate-round-runs.test.mjs', 'light-d-worker.test.mjs',
+    'note-check-red.test.mjs', 'notes.test.mjs', 'places-data.test.mjs', 'places-type.test.mjs',
+    'pre-review-lock-start.test.mjs', 'proof-select.test.mjs', 'ready-trusted.test.mjs', 'red-proof-check-plan.test.mjs',
+    'red-proof-named-tests.test.mjs', 'red-proof-one-run.test.mjs', 'red-proof-stuck-db.test.mjs', 'red-proof-v1.test.mjs',
+    'review-brief-code.test.mjs', 'right-first-time.test.mjs', 'stack.test.mjs', 'test-machine-lock.test.mjs',
+  ] },
+  { name: 'gate-2', folder: GATE, files: [
+    'evidence-line-guards-round3.test.mjs', 'evidence-remote.test.mjs', 'last2-plan-places.test.mjs',
+    'last2-pr-findings.test.mjs', 'last2-start-round.test.mjs', 'note-cap-tools.test.mjs', 'note-check-siblings.test.mjs',
+    'orca-launch-effort.test.mjs', 'owner-questions.test.mjs', 'pr-watch.test.mjs', 'pre-review-stream.test.mjs',
+    'pre-review.test.mjs', 'proof-record-same-command.test.mjs', 'red-proof-ambiguous.test.mjs',
+    'review-brief-recheck.test.mjs', 'round-plan.test.mjs', 'run-steps.test.mjs', 'sanad-old-entries.test.mjs',
+    'sanad-size.test.mjs',
+  ] },
+  { name: 'gate-3', folder: GATE, files: [
+    'browser-start.test.mjs', 'check-test-asserts.test.mjs', 'check-ticket-lines.test.mjs', 'guard-score.test.mjs',
+    'last2-places-wide.test.mjs', 'last2-receipt-pipe.test.mjs', 'note-check-red-names.test.mjs',
+    'notes-end-list-once.test.mjs', 'notes-owner-words.test.mjs', 'places.test.mjs', 'pr3-recheck-fixes.test.mjs',
+    'pre-review-full-record.test.mjs', 'project.test.mjs', 'proof-attack-fixes.test.mjs', 'red-proof-added-file.test.mjs',
+    'red-proof-scripts.test.mjs', 'red-proof-z3.test.mjs', 'red-proof.test.mjs', 'size-check-callers.test.mjs',
+    'speed-part3-places.test.mjs',
+  ] },
+  { name: 'gate-4', folder: GATE, files: [
+    'check-commits.test.mjs', 'design-before-code.test.mjs', 'evidence-remote-dirty.test.mjs', 'git-bash.test.mjs',
+    'is-main.test.mjs', 'kept-results.test.mjs', 'last2-caller-places.test.mjs', 'last2-timer-stages.test.mjs',
+    'note-check.test.mjs', 'notes-refusals.test.mjs', 'places-moved-lines.test.mjs', 'proof-record-old-entries.test.mjs',
+    'red-proof-run-record.test.mjs', 'red-proof-warm-join.test.mjs', 'review-brief.test.mjs', 'sanad-timer.test.mjs',
+    'sanad.test.mjs', 'small-faults.test.mjs', 'worktree-clean.test.mjs',
+  ] },
+  { name: 'gate-5', folder: GATE, files: [
+    'change-set.test.mjs', 'check-pr-body.test.mjs', 'evidence-line-guards.test.mjs', 'evidence.test.mjs',
+    'honest-runs.test.mjs', 'last2-notes.test.mjs', 'last2-suite-ci.test.mjs', 'notes-dir.test.mjs', 'one-job.test.mjs',
+    'pr-release-questions.test.mjs', 'pre-review-cache.test.mjs', 'project-checks-other-pc.test.mjs',
+    'proof-record-breaks.test.mjs', 'proof-record-identity.test.mjs', 'red-proof-nothing.test.mjs',
+    'review-score.test.mjs', 'scope-rules.test.mjs', 'size-check.test.mjs', 'wait-job.test.mjs',
+  ] },
+  { name: 'gate-6', folder: GATE, files: [
+    'breaks-small-refused.test.mjs', 'breaks.test.mjs', 'check-specs.test.mjs', 'ci-windows-paths.test.mjs',
+    'last2-steps-text.test.mjs', 'last3-recheck-notes.test.mjs', 'last4-bench12.test.mjs', 'light-d-folders.test.mjs',
+    'lines.test.mjs', 'mechanical-checks.test.mjs', 'medium-seats.test.mjs', 'no-time-targets.test.mjs',
+    'note-check-numbers.test.mjs', 'pre-review-wait.test.mjs', 'proof-record-newest-wins.test.mjs',
+    'red-proof-changed-since.test.mjs', 'red-proof-old-red-facts.test.mjs', 'red-proof-resume.test.mjs',
+    'red-proof-u2.test.mjs', 'review-brief-proof.test.mjs', 'review-copy-links.test.mjs', 'reviewer-test.test.mjs',
+    'round-limit.test.mjs', 'run-summary.test.mjs', 'sanad-contract.test.mjs', 'siblings.test.mjs',
+    'small-both-engines.test.mjs', 'start-side-by-side.test.mjs', 'steps.test.mjs', 'test-brief-shapes.test.mjs',
+    'ts-parser.test.mjs',
+  ] },
+  { name: 'walk', folder: GATE, files: ['real-walk.test.mjs', 'light-path-walk.test.mjs'] },
+];
+
+/** The suite of a part, as run-suite.mjs and time-limits.mjs name it. */
+export const suiteOf = (part) => (part.folder === 'hooks/tests' ? 'hooks' : 'gate');
+
+// The files `node --test` runs in a folder when it is given no file: the same glob pattern its runner uses (Node.js 22,
+// lib/internal/test_runner/utils.js: test, test/**/*, test-*, *[._-]test; .js .mjs .cjs, and .ts .mts .cts while type
+// stripping is on), through the same glob code, with node_modules left out as the runner does. Review 2026-12-11 (Codex
+// note 1): a hand-made copy of the pattern missed "test-.mjs", which node runs.
+export const NODE_TEST_PATTERN = '**/{test,test/**/*,test-*,*[._-]test}.{js,mjs,cjs,ts,mts,cts}';
+export function testFiles(folder) {
+  const skip = (e) => path.basename(typeof e === 'string' ? e : e.name) === 'node_modules';
+  return fs.globSync(NODE_TEST_PATTERN, { cwd: folder, exclude: skip }).map((f) => f.replace(/\\/g, '/')).sort();
+}
+
+// The folders of both suites are always searched, so a suite left out of every part is a file in no part (Codex note 4).
+export const SUITES = ['hooks/tests', 'skills/gate/tests'];
+// `node --test` reads each file it is given as a glob pattern: "case[12].test.mjs" runs case1.test.mjs (Codex note 3). A
+// test file name with a glob character is refused, so a name given to node is always the one file of that name.
+export const GLOB_CHAR = /[*?[\]{}()!+@\\]/;
+
+/** The problems of the parts against the test files in the repository: [] when every file is in exactly one part. */
+export function problems(repo, parts = PARTS, suites = SUITES) {
+  const out = [];
+  const names = parts.map((p) => p.name);
+  for (const n of new Set(names)) if (names.filter((x) => x === n).length > 1) out.push(`part ${n} is named twice`);
+  const where = new Map();   // "folder/file" → the parts that run it
+  const add = (key, name) => { if (!where.has(key)) where.set(key, []); where.get(key).push(name); };
+  const folders = [...new Set([...suites, ...parts.map((p) => p.folder)])];
+  const found = new Map();
+  for (const f of folders) {
+    const abs = path.join(repo, f);
+    if (!fs.existsSync(abs)) { out.push(`${f}: the folder does not exist`); found.set(f, []); continue; }
+    found.set(f, testFiles(abs));
+    for (const file of found.get(f)) if (GLOB_CHAR.test(file)) out.push(`${f}/${file}: a glob character in the name — node --test reads it as a pattern; rename the file`);
+  }
+  for (const p of parts) {
+    if (!p.files) { for (const f of found.get(p.folder)) add(`${p.folder}/${f}`, p.name); continue; }
+    if (!p.files.length) out.push(`part ${p.name} has no file`);
+    for (const f of p.files) {
+      if (!found.get(p.folder).includes(f)) out.push(`${p.folder}/${f}: in part ${p.name}, but no such test file`);
+      add(`${p.folder}/${f}`, p.name);
+    }
+  }
+  for (const f of folders) {
+    for (const file of found.get(f)) {
+      const in_ = where.get(`${f}/${file}`) || [];
+      if (!in_.length) out.push(`${f}/${file}: in no part — add it to one part in .github/scripts/parts.mjs`);
+    }
+  }
+  for (const [key, in_] of where) if (in_.length > 1) out.push(`${key}: in ${in_.length} parts (${in_.join(', ')})`);
+  return out;
+}
+
+const main = path.resolve(process.argv[1] || '') === fileURLToPath(import.meta.url);
+if (main) {
+  const [cmd, repoArg] = process.argv.slice(2);
+  if (cmd !== 'check' && cmd !== 'matrix') {
+    process.stderr.write('usage: node parts.mjs <check|matrix> [<repo>]\n');
+    process.exit(2);
+  }
+  const repo = path.resolve(repoArg || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..'));
+  const bad = problems(repo);
+  if (bad.length) {
+    for (const b of bad) console.log(`PARTS: ${b}`);
+    console.log(`PARTS: FAILED — ${bad.length} problem(s)`);
+    process.exit(1);
+  }
+  const files = PARTS.reduce((n, p) => n + (p.files ? p.files.length : testFiles(path.join(repo, p.folder)).length), 0);
+  console.log(`PARTS: every test file is in exactly one part (${files} files, ${PARTS.length} parts)`);
+  if (cmd === 'matrix') console.log(`matrix=${JSON.stringify({ part: PARTS.map((p) => p.name) })}`);
+}

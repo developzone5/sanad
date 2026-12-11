@@ -1,0 +1,125 @@
+// parts.test.mjs — the parts of the test run (parts.mjs): every test file of the repository is in exactly one part, a file
+// in no part or in two parts fails the check, and the files a part's folder holds are the ones `node --test` would run.
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { PARTS, problems, testFiles, suiteOf, SUITES } from './parts.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const REPO = path.resolve(here, '..', '..');
+const TOOL = path.join(here, 'parts.mjs');
+
+const made = [];
+after(() => { for (const d of made) fs.rmSync(d, { recursive: true, force: true }); });
+/** A made-up repository with the given files (path → text). */
+function repo(files) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'parts-'));
+  made.push(dir);
+  for (const [name, body] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+    fs.writeFileSync(path.join(dir, name), body);
+  }
+  return dir;
+}
+const tool = (...args) => {
+  const r = spawnSync(process.execPath, [TOOL, ...args], { encoding: 'utf8' });
+  return { code: r.status, out: (r.stdout || '') + (r.stderr || '') };
+};
+
+test('this repository: every test file of both suites is in exactly one part, and the matrix names every part', () => {
+  assert.deepEqual(problems(REPO), []);
+  const r = tool('matrix', REPO);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /^PARTS: every test file is in exactly one part \(\d+ files, \d+ parts\)$/m);
+  const line = r.out.split('\n').find((l) => l.startsWith('matrix='));
+  assert.deepEqual(JSON.parse(line.slice('matrix='.length)), { part: PARTS.map((p) => p.name) });
+  const count = PARTS.reduce((n, p) => n + (p.files ? p.files.length : testFiles(path.join(REPO, p.folder)).length), 0);
+  const all = testFiles(path.join(REPO, 'hooks/tests')).length + testFiles(path.join(REPO, 'skills/gate/tests')).length;
+  assert.equal(count, all, 'each test file once: the parts hold as many files as the two suites');
+});
+
+test('the parts: the hook suite whole, the gate suite in parts, the walks in a part of their own', () => {
+  assert.deepEqual(PARTS.filter((p) => !p.files).map((p) => p.name), ['hooks']);
+  assert.deepEqual(PARTS.find((p) => p.name === 'walk').files.sort(), ['light-path-walk.test.mjs', 'real-walk.test.mjs']);
+  assert.ok(PARTS.filter((p) => /^gate-\d+$/.test(p.name)).length >= 4, 'the gate suite is cut in several parts');
+  assert.deepEqual([...new Set(PARTS.map(suiteOf))].sort(), ['gate', 'hooks']);
+});
+
+const two = (files) => [
+  { name: 'all-a', folder: 'a' },
+  { name: 'b-1', folder: 'b', files: files[0] },
+  { name: 'b-2', folder: 'b', files: files[1] },
+];
+
+test('a test file in no part fails the check and is named', () => {
+  const dir = repo({ 'a/one.test.mjs': '', 'b/x.test.mjs': '', 'b/y.test.mjs': '', 'b/new.test.mjs': '', 'b/helper.mjs': '' });
+  assert.deepEqual(problems(dir, two([['x.test.mjs'], ['y.test.mjs']]), []),
+    ['b/new.test.mjs: in no part — add it to one part in .github/scripts/parts.mjs']);
+});
+
+test('a suite folder left out of every part: each of its test files is in no part', () => {
+  const dir = repo({ 'a/one.test.mjs': '', 'b/x.test.mjs': '', 'b/y.test.mjs': '', 'h/hook.test.mjs': '' });
+  assert.deepEqual(problems(dir, two([['x.test.mjs'], ['y.test.mjs']]), ['a', 'b', 'h']),
+    ['h/hook.test.mjs: in no part — add it to one part in .github/scripts/parts.mjs']);
+  assert.deepEqual(SUITES, ['hooks/tests', 'skills/gate/tests']);
+  const noHooks = PARTS.filter((p) => p.name !== 'hooks');
+  const bad = problems(REPO, noHooks);
+  assert.equal(bad.length, testFiles(path.join(REPO, 'hooks/tests')).length, bad.join('\n'));
+  assert.ok(bad.every((b) => /^hooks\/tests\/\S+: in no part/.test(b)), bad.join('\n'));
+});
+
+test('a test file in two parts fails the check and names both parts', () => {
+  const dir = repo({ 'a/one.test.mjs': '', 'b/x.test.mjs': '', 'b/y.test.mjs': '' });
+  assert.deepEqual(problems(dir, two([['x.test.mjs', 'y.test.mjs'], ['y.test.mjs']]), []), ['b/y.test.mjs: in 2 parts (b-1, b-2)']);
+  const whole = [{ name: 'all-b', folder: 'b' }, { name: 'b-1', folder: 'b', files: ['x.test.mjs'] }];
+  assert.deepEqual(problems(dir, [{ name: 'all-a', folder: 'a' }, ...whole], []), ['b/x.test.mjs: in 2 parts (all-b, b-1)']);
+});
+
+test('a test file name with a glob character fails the check: node would read it as a pattern', () => {
+  const dir = repo({ 'b/case1.test.mjs': '', 'b/case[12].test.mjs': '' });
+  assert.deepEqual(problems(dir, [{ name: 'b-1', folder: 'b', files: ['case1.test.mjs'] }, { name: 'b-2', folder: 'b', files: ['case[12].test.mjs'] }], []),
+    ['b/case[12].test.mjs: a glob character in the name — node --test reads it as a pattern; rename the file']);
+});
+
+test('a listed file that is no test file, an empty part, a missing folder and a name used twice fail the check', () => {
+  const dir = repo({ 'a/one.test.mjs': '', 'b/x.test.mjs': '', 'b/helper.mjs': '' });
+  assert.deepEqual(problems(dir, two([['x.test.mjs', 'gone.test.mjs', 'helper.mjs'], []]), []), [
+    'b/gone.test.mjs: in part b-1, but no such test file',
+    'b/helper.mjs: in part b-1, but no such test file',
+    'part b-2 has no file',
+  ]);
+  assert.deepEqual(problems(dir, [{ name: 'p', folder: 'a' }, { name: 'p', folder: 'c' }], []),
+    ['part p is named twice', 'c: the folder does not exist']);
+});
+
+test('the check fails the run: exit 1 with each problem, and no matrix line', () => {
+  const dir = repo({ 'hooks/tests/h.test.mjs': '', 'skills/gate/tests/stray.test.mjs': '' });
+  const r = tool('matrix', dir);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /^PARTS: skills\/gate\/tests\/stray\.test\.mjs: in no part — add it to one part in \.github\/scripts\/parts\.mjs$/m);
+  assert.match(r.out, /^PARTS: FAILED — \d+ problem\(s\)$/m);
+  assert.doesNotMatch(r.out, /^matrix=/m);
+  assert.equal(tool('list').code, 2);
+});
+
+test('the files a folder holds are exactly the ones `node --test` runs there with no file named', () => {
+  const cjs = (n) => `require('node:fs').appendFileSync(process.env.PARTS_LOG, ${JSON.stringify(n)} + '\\n');\n`;
+  const esm = (n) => `import fs from 'node:fs';\nfs.appendFileSync(process.env.PARTS_LOG, ${JSON.stringify(n)} + '\\n');\n`;
+  // "test-.mjs" and "_test.cjs": a star of the pattern that matches nothing (Codex note 1); ".test.mjs" starts with a dot.
+  const names = ['a.test.mjs', 'b-test.js', 'c_test.cjs', 'test-d.mjs', 'test.js', 'test/e.mjs', 'sub/f.test.js', 'g.test.ts',
+    'test-.mjs', '_test.cjs', '.test.mjs', 'helper.mjs', 'h.spec.js', 'testing.mjs', 'node_modules/x.test.mjs'];
+  const dir = repo(Object.fromEntries(names.map((n) => [n, /\.m[jt]s$/.test(n) ? esm(n) : cjs(n)])));
+  const log = path.join(dir, '..', path.basename(dir) + '.log');
+  made.push(log);
+  const env = { ...process.env, PARTS_LOG: log };
+  delete env.NODE_TEST_CONTEXT;
+  const r = spawnSync(process.execPath, ['--test'], { cwd: dir, env, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const ran = fs.readFileSync(log, 'utf8').trim().split('\n').sort();
+  assert.deepEqual(testFiles(dir).sort(), ran);
+  assert.deepEqual(ran, ['_test.cjs', 'a.test.mjs', 'b-test.js', 'c_test.cjs', 'g.test.ts', 'sub/f.test.js', 'test-.mjs', 'test-d.mjs', 'test.js', 'test/e.mjs']);
+});

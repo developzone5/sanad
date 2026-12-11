@@ -8,13 +8,46 @@
 // neither tool.
 // 2026-12-10 (owner, plugin PR): the lists came from the installer's install-lists.mjs; they are CI's own now.
 //
+// 2026-12-11 (owner): the suites run in parts, one job each, at the same time (parts.mjs). A part runs only its files, or
+// its whole folder when it lists none, and is judged the same way.
+//
 //   node run-suite.mjs <hooks|gate> <tests folder>
+//   node run-suite.mjs part <name> <plugin folder>      one part of parts.mjs, from the plugin folder given
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const [suite, folder] = process.argv.slice(2);
+const USAGE = 'usage: node run-suite.mjs <hooks|gate> <tests folder>\n       node run-suite.mjs part <name> <plugin folder>\n';
+const args = process.argv.slice(2);
+let [suite, folder] = args;
+let files = [];
+let label = suite;
+if (args[0] === 'part') {
+  const { PARTS, suiteOf, testFiles, GLOB_CHAR } = await import('./parts.mjs');
+  const part = PARTS.find((p) => p.name === args[1]);
+  if (!part || !args[2] || !fs.existsSync(args[2])) { process.stderr.write(USAGE); process.exit(2); }
+  suite = suiteOf(part);
+  folder = path.join(args[2], part.folder);
+  files = part.files || [];
+  label = part.name;
+  // Review 2026-12-11 (Codex notes 2 and 3): node runs the files it finds and says nothing of a name that matches none,
+  // so a test file the install left out would pass unseen. Every file of the part in this checkout must be in the
+  // installed folder, and no name may hold a glob character (node reads a name as a pattern).
+  const checkout = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+  const want = part.files || testFiles(path.join(checkout, part.folder));
+  const have = fs.existsSync(folder) ? testFiles(folder) : [];
+  const missing = want.filter((f) => !have.includes(f));
+  const globbed = want.filter((f) => GLOB_CHAR.test(f));
+  if (missing.length || globbed.length || !want.length) {
+    if (missing.length) console.log(`SUITE ${label}: FAILED — not in the installed plugin: ${missing.join(' ')}`);
+    if (globbed.length) console.log(`SUITE ${label}: FAILED — a glob character in a test file name: ${globbed.join(' ')}`);
+    if (!want.length) console.log(`SUITE ${label}: FAILED — the part has no test file`);
+    process.exit(1);
+  }
+}
 if ((suite !== 'hooks' && suite !== 'gate') || !folder || !fs.existsSync(folder)) {
-  process.stderr.write('usage: node run-suite.mjs <hooks|gate> <tests folder>\n');
+  process.stderr.write(USAGE);
   process.exit(2);
 }
 const { retryFiles, passedAlone } = await import('./time-limits.mjs');
@@ -36,19 +69,19 @@ function run(files) {
 }
 const ok = (r) => r.code === 0 && /^ℹ fail 0\s*$/m.test(r.out) && /^ℹ pass [1-9]\d*\s*$/m.test(r.out) && !/^ℹ fail [1-9]/m.test(r.out);
 
-const whole = await run([]);
+const whole = await run(files);
 if (ok(whole)) process.exit(0);
-const files = retryFiles(whole.out, suite);
-if (!files) {
-  console.log(`\nSUITE ${suite}: FAILED (exit ${whole.code}) — a failing test has no wall-clock limit, or the failures could not be read`);
+const again = retryFiles(whole.out, suite);
+if (!again) {
+  console.log(`\nSUITE ${label}: FAILED (exit ${whole.code}) — a failing test has no wall-clock limit, or the failures could not be read`);
   process.exit(1);
 }
-for (const file of files) {
+for (const file of again) {
   console.log(`\n== ${file}, run again alone`);
-  const again = await run([file]);
-  if (!ok(again) || !passedAlone(whole.out, again.out, file)) {
-    console.log(`\nSUITE ${suite}: FAILED — ${file} did not pass alone`);
+  const alone = await run([file]);
+  if (!ok(alone) || !passedAlone(whole.out, alone.out, file)) {
+    console.log(`\nSUITE ${label}: FAILED — ${file} did not pass alone`);
     process.exit(1);
   }
 }
-console.log(`\nSUITE ${suite}: only test files with a wall-clock limit failed under load, and they passed alone: ${files.join(' ')}`);
+console.log(`\nSUITE ${label}: only test files with a wall-clock limit failed under load, and they passed alone: ${again.join(' ')}`);

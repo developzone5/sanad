@@ -75,6 +75,87 @@ test('the same test in the other suite is not the listed one: the step fails', (
   assert.deepEqual(alone(r.out), []);
 });
 
+// A plugin folder with the given files (path → text), for the `part` form.
+function plugin(files) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'run-suite-part-'));
+  made.push(dir);
+  for (const [name, body] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+    fs.writeFileSync(path.join(dir, name), body);
+  }
+  return dir;
+}
+const named = (title, pass = true) => head + `test(${JSON.stringify(title)}, () => { assert.equal(${pass ? 1 : 2}, 1); });\n`;
+const runPart = (name, dir) => {
+  const r = spawnSync(process.execPath, [RUNNER, 'part', name, dir], { encoding: 'utf8', env: env0 });
+  return { code: r.status, out: (r.stdout || '') + (r.stderr || '') };
+};
+
+test('part: a gate part runs only its own files from the plugin folder given', () => {
+  const dir = plugin({
+    'skills/gate/tests/real-walk.test.mjs': named('the walk ran'),
+    'skills/gate/tests/light-path-walk.test.mjs': named('the light walk ran'),
+    'skills/gate/tests/sanad.test.mjs': named('a file of another part ran', false),
+    'hooks/tests/h.test.mjs': named('a hook test ran', false),
+  });
+  const r = runPart('walk', dir);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /^✔ the walk ran \(/m);
+  assert.match(r.out, /^✔ the light walk ran \(/m);
+  assert.doesNotMatch(r.out, /a file of another part ran|a hook test ran/);
+});
+
+// Every hook test file of this checkout, each a passing test named after it: the hooks part wants them all installed.
+const { testFiles } = await import('./parts.mjs');
+const HOOK_FILES = testFiles(path.join(here, '..', '..', 'hooks', 'tests'));
+const allHooks = (over = {}) => ({ ...Object.fromEntries(HOOK_FILES.map((f) => [`hooks/tests/${f}`, named(`hook ${f} ran`)])), ...over });
+
+test('part: the hooks part runs its whole folder, and only it', () => {
+  const dir = plugin(allHooks({ 'skills/gate/tests/real-walk.test.mjs': named('a gate test ran', false) }));
+  const r = runPart('hooks', dir);
+  assert.equal(r.code, 0, r.out);
+  for (const f of HOOK_FILES) assert.ok(r.out.includes(`✔ hook ${f} ran (`), f);
+  assert.doesNotMatch(r.out, /a gate test ran/);
+});
+
+test('part: a test file of the part missing from the installed plugin fails the step before any test runs', () => {
+  const walk = plugin({ 'skills/gate/tests/real-walk.test.mjs': named('the walk ran') });
+  const r = runPart('walk', walk);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /^SUITE walk: FAILED — not in the installed plugin: light-path-walk\.test\.mjs$/m);
+  assert.doesNotMatch(r.out, /the walk ran/);
+  const files = allHooks();
+  delete files['hooks/tests/plugin.test.mjs'];
+  const h = runPart('hooks', plugin(files));
+  assert.equal(h.code, 1, h.out);
+  assert.match(h.out, /^SUITE hooks: FAILED — not in the installed plugin: plugin\.test\.mjs$/m);
+});
+
+test('part: a failing test of the part fails the step and names the part', () => {
+  const dir = plugin({
+    'skills/gate/tests/real-walk.test.mjs': named('the walk ran', false),
+    'skills/gate/tests/light-path-walk.test.mjs': named('the light walk ran'),
+  });
+  const r = runPart('walk', dir);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /^SUITE walk: FAILED \(exit 1\) — a failing test has no wall-clock limit, or the failures could not be read$/m);
+});
+
+test('part: a listed wall-clock test of a part that fails only under load runs again alone, and the step passes', () => {
+  const dir = plugin(allHooks({ [`hooks/tests/${TIMED_FILE}`]: timed('first') }));
+  const r = runPart('hooks', dir);
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(alone(r.out), [`== ${TIMED_FILE}, run again alone`]);
+});
+
+test('part: an unknown part, a missing plugin folder or no folder is exit 2 with the usage', () => {
+  for (const args of [['part', 'gate-99', os.tmpdir()], ['part', 'walk', path.join(os.tmpdir(), 'no-such-folder-run-suite')], ['part', 'walk']]) {
+    const r = spawnSync(process.execPath, [RUNNER, ...args], { encoding: 'utf8' });
+    assert.equal(r.status, 2, args.join(' '));
+    assert.match(r.stderr, /^ {7}node run-suite\.mjs part <name> <plugin folder>$/m);
+  }
+});
+
 test('a wrong call is exit 2 with the usage', () => {
   for (const args of [['both', '.'], ['hooks'], ['hooks', path.join(os.tmpdir(), 'no-such-folder-run-suite')]]) {
     const r = spawnSync(process.execPath, [RUNNER, ...args], { encoding: 'utf8' });

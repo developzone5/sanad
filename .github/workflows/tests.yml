@@ -5,9 +5,32 @@ on:
     branches: [main]
   pull_request:
 
+# 2026-12-11 (owner): the jobs run at the same time. One job ran both suites one after the other in 50 min 49 s (PR #105);
+# now the hook suite, each gate part (.github/scripts/parts.mjs) and the walks are jobs of their own, each from the plugin
+# installed the way a developer installs it.
 jobs:
-  windows:
-    name: plugin install + hook and gate suites (windows)
+  # Every test file in exactly one part; its matrix starts one job per part, so a part cannot be left out of the run.
+  parts:
+    name: test parts (each test file in exactly one part)
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.parts.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Every test file is in exactly one part
+        id: parts
+        run: |
+          if ! node .github/scripts/parts.mjs matrix > "$RUNNER_TEMP/parts.out"; then cat "$RUNNER_TEMP/parts.out"; exit 1; fi
+          cat "$RUNNER_TEMP/parts.out"
+          grep '^matrix=' "$RUNNER_TEMP/parts.out" >> "$GITHUB_OUTPUT"
+
+  validate:
+    name: validate, install and setup (windows)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -24,55 +47,49 @@ jobs:
         shell: pwsh
         run: node .github/scripts/version-check.mjs "origin/${{ github.base_ref }}"
 
-      - name: Install TypeScript for the native-runner test
-        shell: pwsh
-        run: npm install --no-save --prefix "$env:RUNNER_TEMP/tsfixture" typescript@5
-
-      # A clean machine installs Sanad the way a developer does: Claude Code, then the plugin from this repository's
-      # marketplace. No login is needed to add a marketplace or install a plugin.
-      - name: Install Claude Code
-        shell: pwsh
-        run: npm install -g @anthropic-ai/claude-code
+      - uses: ./.github/actions/install-plugin
 
       - name: Validate the plugin
         shell: pwsh
         run: claude plugin validate .
 
-      - name: Install the plugin (fresh machine)
-        shell: pwsh
-        run: |
-          claude plugin marketplace add ./
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          claude plugin install sanad@sanad
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $installed = Get-Content (Join-Path $env:USERPROFILE '.claude\plugins\installed_plugins.json') -Raw | ConvertFrom-Json
-          $root = $installed.plugins.'sanad@sanad'[0].installPath
-          if (-not $root -or -not (Test-Path (Join-Path $root 'hooks\hooks.json'))) { Write-Error "the plugin is not installed: $root"; exit 1 }
-          "SANAD_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          Write-Host "installed at $root"
-
-      # The settings and Codex files a plugin cannot carry; no Windows tasks on a runner.
-      - name: Setup step (runs again, to show it changes nothing the second time)
+      - name: Setup step again changes nothing
         shell: pwsh
         env:
           SANAD_SETUP_NO_TASKS: '1'
-        run: |
-          node (Join-Path $env:SANAD_ROOT 'scripts\setup.mjs')
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node (Join-Path $env:SANAD_ROOT 'scripts\setup.mjs') --check
+        run: node (Join-Path $env:SANAD_ROOT 'scripts\setup.mjs') --check
 
+      # The whole folder, so a new CI runner test is never left out.
       - name: CI runner tests
         shell: pwsh
-        run: node --test .github/scripts/run-suite.test.mjs .github/scripts/version-check.test.mjs
+        working-directory: .github/scripts
+        run: node --test
 
-      # Tests with a wall-clock limit are skipped off GitHub (GITHUB_ACTIONS); here they run.
-      - name: Hook suite (from the installed plugin)
+  tests:
+    name: ${{ matrix.part }} (windows)
+    needs: parts
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.parts.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install TypeScript for the native-runner test
+        if: matrix.part == 'hooks'
+        shell: pwsh
+        run: npm install --no-save --prefix "$env:RUNNER_TEMP/tsfixture" typescript@5
+
+      - uses: ./.github/actions/install-plugin
+
+      # Tests with a wall-clock limit are skipped off GitHub (GITHUB_ACTIONS); here they run. A failure only in such tests
+      # runs their files again alone (run-suite.mjs).
+      - name: Tests of this part (from the installed plugin)
         shell: pwsh
         env:
-          WORKFLOW_TYPESCRIPT_RUNNER: ${{ runner.temp }}/tsfixture/node_modules/typescript/bin/tsc
-        # A failure only in tests with a wall-clock limit runs their files again alone (run-suite.mjs).
-        run: node .github/scripts/run-suite.mjs hooks (Join-Path $env:SANAD_ROOT 'hooks\tests')
-
-      - name: Gate suite (from the installed plugin)
-        shell: pwsh
-        run: node .github/scripts/run-suite.mjs gate (Join-Path $env:SANAD_ROOT 'skills\gate\tests')
+          WORKFLOW_TYPESCRIPT_RUNNER: ${{ matrix.part == 'hooks' && format('{0}/tsfixture/node_modules/typescript/bin/tsc', runner.temp) || '' }}
+        run: node .github/scripts/run-suite.mjs part '${{ matrix.part }}' $env:SANAD_ROOT
