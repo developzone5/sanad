@@ -26,7 +26,7 @@ Loop order: **braintrust → gate → ship**. **`/sanad`** (card 0) runs the who
 Arguments:
 
 - `/demo` → intro + menu, then wait.
-- `/demo all` → the full deck in one response: cards 0→3, then the Outro. The one exception to one card per message: for a handout, not a live tour.
+- `/demo all` → the full deck in one response: cards 0→3, then the Outro. The one exception to one card per message: for a handout or scroll-through, not a live tour.
 - `/demo <n>` or `/demo <name>` → jump to that card. Partial names count: `brain` → card 1.
 - Anything else → one line ("Didn't catch that — pick a number.") and the menu again.
 

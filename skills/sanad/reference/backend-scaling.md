@@ -1,5 +1,5 @@
 <!-- Author: Eng. Mohammed Almutairi - Developzone.net -->
-<!-- Loaded before DB writes, migrations, transactions, workers or exports: by /sanad Step 3, /gate (DB proofs) and the braintrust's Database optimizer. -->
+<!-- Loaded before DB writes, migrations, transactions, workers or exports: by /sanad Step 3 and /gate (DB proofs); handed to the braintrust's Database optimizer in its evidence pack. -->
 
 # Backend scaling — concurrency, queries, transactions, migrations, workers
 
@@ -13,7 +13,7 @@ With N replicas, in-process locks and app-side checks do not work across instanc
 - A state-changing handler that can be retried (payment, webhook, message consumer, POST-redirect) MUST be idempotent: a caller-supplied idempotency/event key, stored under a UNIQUE constraint, duplicates stopped inside the same write transaction. Outbound third-party calls pass an idempotency key; a timeout is UNKNOWN (verify, never blindly resend).
 - **A retrying execution strategy replays the whole unit, also after an AMBIGUOUS commit** (the server committed, the acknowledgement was lost). A non-idempotent unit (an INSERT with a generated key, a `count = count + 1`) then runs twice. Every unit under a retrying strategy is naturally idempotent or verifies before replay (EF: `ExecuteInTransactionAsync(..., verifySucceeded)` checking a row only that attempt could write, or a stored idempotency key). Prove it on the real provider: an interceptor that throws once AFTER the commit, and one that throws BEFORE it (2 tests).
 - **A unit that writes a parent row and inserts an FK child updates the parent FIRST.** The child's FK check takes a shared lock on the parent; insert-then-update lets two concurrent units deadlock (1213). Prove it with N parallel calls on the real provider.
-- **Relational-only branches get a real-provider test.** InMemory skips transactions, retries, locks and FK checks. Add it to the repo's opt-in real-DB tests (grep `*MySql*Tests`, an env-var-gated Fact); never accept "no real-DB harness exists" without that grep.
+- **Relational-only branches get a real-provider test.** InMemory skips transactions, retries, locks and FK checks. If the repo has opt-in real-DB tests (grep `*MySql*Tests`, an env-var-gated Fact), add it there; never accept "no real-DB harness exists" without that grep.
 
 ## Query & transaction scaling
 

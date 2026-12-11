@@ -25,7 +25,7 @@ use the verified `node.exe` path as `executable`, with the installed
 `node_modules/npm/bin/npm-cli.js` followed by `run`, `build` (or the real check)
 in `args`; for TypeScript use `node_modules/typescript/bin/tsc` followed by
 `--noEmit`, `--project`, and the real app config. Resolve these paths locally.
-Only these package entrypoints are recognized; other Node scripts are not checks.
+Recognized package entrypoints (such as these) count; arbitrary Node scripts are not checks.
 No credentials in the spec or the arguments. Known secret environment values and
 common credential fields are masked. Logs have an 8 MB default per-stream limit;
 going over it fails the check instead of certifying cut evidence. Summarize the

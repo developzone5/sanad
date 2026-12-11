@@ -22,7 +22,7 @@ before it reads the author's test list.
   parameters and owned-resource denial. A test sees the business result, not just
   a 200. Use duplicate/concurrent requests where relevant.
 - **List, aggregate, overlay or export:** test more rows than the page-size clamp,
-  plus an empty result. Compare the shown count with its true source. Record the
+  plus an empty result. Compare the shown or returned count with its true source. Record the
   data size; small fixtures prove nothing beyond their range.
 - **Metric, ranking or threshold:** write `one unit = …` before and after the
   change. Test one actor doing the action N times beside N actors doing it once;
@@ -84,8 +84,8 @@ project and does not replace the user's own check.
 
 For a browser-only navigation/layout/wiring fix, this manual before/after
 evidence can satisfy UI reproduction and acceptance without a new executable
-browser test; say that no automated browser regression was added. Existing tests
-stay. Changed non-UI logic, API/auth/tenant boundaries, data writes and provider
+browser test; say that no automated browser regression was added. Existing applicable
+tests stay. Changed non-UI logic, API/auth/tenant boundaries, data writes and provider
 behavior keep their required automated/runtime proof; manual UI acceptance
 exempts neither them nor defects in retained code.
 
@@ -112,6 +112,8 @@ why they do not apply instead of adding unrelated tests.
 Shared model/concurrency changes, every writer of the entity, failed-write side
 effects and new API error codes in EN and AR: [execution.md](../../sanad/reference/execution.md),
 "Review once, follow up on the fix". Relational behavior needs the real-provider
-proof above. Review scope on follow-ups: Sanad Step 3.5 and execution.md.
+proof above. Review scope on follow-ups: Sanad Step 3.5 and execution.md. Every follow-up
+verifies changed paths, affected consumers and interactions. Incomplete prior
+evidence never certifies omitted scope.
 CI on the PR head and when a PR may be marked ready: `/ship` step 5. Green checks
 prove the tested criteria, not the absence of all bugs.

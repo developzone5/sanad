@@ -35,7 +35,7 @@ A build or fix round with more than one item is split by files into one part per
 - Containers start from images already there (`compose up -d --no-build --pull never`); SSH often cannot reach the credential store.
 - Start the app stack yourself, without asking, only for real-database tests or the user's browser check: it uses the most memory. The "Sanad Docker Idle Stop" task stops it after `idleMinutes` with no test run and no watched request (`scripts/docker/idle-stop.ps1`, settings `docker-idle.json`, log `docker-idle.log`). A closed desktop container app opens with `schtasks /run /tn "Sanad Docker Desktop"`, also from SSH; do not ask the user. Stop a running stack before a build that needs memory.
 - Helper count: measure CPU and free memory after each wave; keep free memory above about 2 GB.
-- The guard closes a helper's terminal once its report exists; a finished session left open keeps about 200 MB. Before a new wave, close idle remote terminals.
+- The guard closes a helper's terminal once its report exists; a finished session left open keeps about 200 MB. Before a new wave, list the remote terminals and close the idle ones.
 - After a remote reboot, the container engine and Orca may be off and every remote agent is gone. A desktop app cannot start from SSH: ask the user for that click. Check `git status`, `git log` and the handoff reports before relaunching; resume from commits.
 - Copied environment files keep the other machine's paths; fix them per machine before the first start.
 

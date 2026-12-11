@@ -19,7 +19,7 @@ Everything after `/braintrust` (or the topic of "ask the braintrust about…") i
 
 **Boss-only decision:** when the routing assessment names exactly one open question and no sensitive boundary (auth/tenant, DB/migration/concurrency, money, file/URL trust, dependency or data loss), the same boss answers it alone from the evidence pack: `PANEL: boss-only`, no seats, the same "What the user reads" block and decision record. Seat an expert only for a named open question its lens answers better than the boss; a sensitive boundary always seats its auditor.
 
-**No directive → you pick the effort from risk and state it in one line** (`effort: high — live-table migration, hard to reverse`):
+**No directive → you pick the effort from risk and state the pick + reason in one line** (`effort: high — live-table migration, hard to reverse`):
 - `medium` (baseline) — an ordinary reversible fix or feature (settled approach included), or non-sensitive design uncertainty: check the approach and its failure cases in one round.
 - `high` — material risk, or ANY one-way-door or wide-impact signal: migration on a live table, auth/session/role change, money path, mass delete or data-loss risk, new dependency or infra piece, cross-cutting refactor.
 - `xhigh`/`max` — explicit user request only. System-level one-way doors use `high`, keeping the DB/security auditors, concrete evidence and rollback analysis. Xhigh model effort alone adds no seats or rounds.
@@ -76,7 +76,7 @@ Optional domain swaps: pure UX → a **Designer**; infra/ops → an **SRE**; dat
 
 ### One owner per concern
 
-Each seated expert owns the scope its roster line names and gets the shared evidence pack. A cross-domain concern is flagged and routed to its owner, not re-analysed. The executor gathers common facts once; specialists read the pack plus only the source their concern needs, never rescanning the whole repository. The boss checks reports for support, coverage and contradictions, opening cited source only to settle a specific doubt; it does not redo each audit. One concern has one finding record, one owner and one disposition; other experts' observations attach to it.
+Each seated expert owns the scope its roster line names and gets the shared evidence pack. A cross-domain concern is flagged and routed to its owner, not re-analysed. The executor gathers common facts once; specialists read the pack plus only the source their concern needs, never rescanning the whole repository or recreating the same setup. The boss checks reports for support, coverage and contradictions, opening cited source only to settle a specific doubt; it does not redo each audit. One concern has one finding record, one owner and one disposition; other experts' observations attach to it.
 
 Focused follow-ups keep the same experts and boss. Keep reports and their source/evidence identity across continuations; changed facts invalidate only affected conclusions, unchanged reports are reused. This design decision does not replace the later independent review of the code or its required tests.
 
@@ -131,7 +131,7 @@ Collect each completed report with its evidence and pass the full reports to the
 
 **The user picks the design** only with `git config sanad.designChoice true` (Sanad [loop.md](../sanad/reference/loop.md) Step 2; the case: [loop-rare-cases.md](../sanad/reference/loop-rare-cases.md), "Two competing designs"). Then the boss does not pick alone: it returns both designs with its recommendation, and the executor shows them to the user in six lines before code.
 
-Resume the existing separate Sanad routing **Boss** (engine-mapped, xhigh, verified in run metadata); when it cannot resume, follow boss-routing.md ("Reuse the boss and evidence"): one replacement, no new routing, never two bosses active. Standalone: spawn ONE separate boss, even when the main session already uses the boss model. Give it the original request verbatim, the evidence pack, the seated-role list, every full report, the guidance each expert received and any follow-up answers. The boss is read-only: it may inspect cited source to check claims, never edit, implement or publish.
+Resume the existing separate Sanad routing **Boss** (engine-mapped, xhigh, verified in run metadata); when it cannot resume, follow boss-routing.md ("Reuse the boss and evidence"): one replacement, no new routing, never two bosses active. Standalone braintrust with no routing boss: spawn ONE separate boss, even when the main session already uses the boss model. Give it the original request verbatim, the evidence pack, the seated-role list, every full report, the guidance each expert received and any follow-up answers. The boss is read-only: it may inspect cited source to check claims, never edit, implement or publish.
 
 The boss reviews each seated expert, auditors included:
 - One `EXPERT REVIEW: <role> — accepted | correction needed | unresolved — <evidence and reason>` line per role. Check factual support, scope, missed failure cases, contradictions and the role's required deliverable. Name missing reports; agreement is not evidence.
@@ -151,7 +151,7 @@ The boss delivers **one** answer:
 - **Traps** — options that look good but are wrong here, one line each with the reason (from the `TRAPS:` lines and your own review). `none` is valid.
 - **Production plan** (required): rollout order (e.g. expand-migrate → deploy → contract), rollback path, the signal that it broke in prod (log line / alert / metric), and the blast radius + data-loss risk if it dies mid-rollout. An unknown here is an open risk, never silence.
 - **Open risks / what to verify next.**
-- **Done means** — 3–8 checkable lines that define *finished* for THIS task, each proven by a named test, a request + expected status, or a rendered screen. Written from the user's side (what they see, in every locale served) and the operator's (the log line / metric proving it ran). Include the negative cases the change touches (anon→401, wrong role→403, not-owner→404) and its unhappy states (empty, error, slow). It is the build contract: `/sanad` Step 3.5's requirements auditor checks each line, `/gate` ticks each with evidence. Vague lines ("works correctly", "handles errors") are off-template.
+- **Done means** — 3–8 checkable lines that define *finished* for THIS task, each verifiable by a named test, a request + expected status, or a rendered screen. Written from the user's side (what they see, in every locale served) and the operator's (the log line / metric proving it ran). Include the negative cases the change touches (anon→401, wrong role→403, not-owner→404) and its unhappy states (empty, error, slow). It is the build contract: `/sanad` Step 3.5's requirements auditor checks each line, `/gate` ticks each with evidence. Vague lines ("works correctly", "handles errors") are off-template.
 
 Every panel size ends with the same boss decision; larger panels add no critique rounds. More deliberation needs an explicit user request or new evidence affecting the decision, with its scope stated.
 
