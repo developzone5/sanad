@@ -7,10 +7,17 @@
 // place). One run per repository saves them; `sanad.mjs start` reads the record and prints it.
 //
 // The record lives in the state folder, keyed by the repository's git common folder, so every work tree of the same
-// clone shares it. It prints and prepares only; no guard reads it to say pass.
+// clone shares it. The state folder is per machine, so the record is too: another machine learns its own. It prints
+// and prepares only; no guard reads it to say pass.
+//
+// 2026-12-11 (owner: "On the first task in a repo say whether its stack is proven or not. Not proven: ask once for the
+// test command and the build command, save them per machine, go on."): the lines always say whether stack.mjs calls
+// the stack proven, even before the first record; a stack that is not gets one ASK line until the owner's commands
+// are saved (--set test=…, --set build=…).
 //
 // Usage: node project.mjs learn --repo <repo> [--accounts "<where the test accounts are, the owner's words>"]
 //                           [--set base=<branch>] [--set node.local=<node path>]
+//                           [--set test=<the owner's test command>] [--set build=<the owner's build command>]
 //        node project.mjs show --repo <repo>
 import fs from 'node:fs';
 import os from 'node:os';
@@ -19,6 +26,7 @@ import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { isMain } from './is-main.mjs';
+import { readStack } from './stack.mjs';
 
 export const VERSION = 1;
 const stateDir = () => process.env.SANAD_STATE_DIR || path.join(os.homedir(), '.claude', 'state');
@@ -230,7 +238,11 @@ function sharedValues(top, files, sides) {
   return out.sort((a, b) => b.shownIn.length - a.shownIn.length || (a.name < b.name ? -1 : 1));
 }
 
-/** Learn the record of a repository and save it. `accounts` and `set` are the owner's words and corrections. */
+/**
+ * Learn the record of a repository and save it. `accounts` and `set` are the owner's words and corrections.
+ * `set.test` and `set.build` are the owner's commands for a stack Sanad has no playbook for; a later learn without them
+ * keeps the saved ones, as it keeps `accounts`. They are this machine's: the record is in this machine's state folder.
+ */
 export function learn({ repo, accounts = '', set = {} }) {
   const { top, common, key } = repoKey(repo);
   const file = recordFile(key);
@@ -249,6 +261,7 @@ export function learn({ repo, accounts = '', set = {} }) {
     base, baseFrom, sanadBase: integration || '', sides, installs: installsOf(files), node,
     knownTimeouts: knownTimeouts(common),
     accounts: String(accounts || old.accounts || '').trim(),
+    commands: { test: String(set.test || (old.commands && old.commands.test) || ''), build: String(set.build || (old.commands && old.commands.build) || '') },
     sharedValues: sharedValues(top, files, sides),
     sources: sourceIds(top, sources),
   };
@@ -276,9 +289,10 @@ export function readProject(repo) {
 export function projectLines(p, gate = path.dirname(fileURLToPath(import.meta.url)), { notes = '' } = {}) {
   const learnCmd = (top) => `node ${q(fwd(path.join(gate, 'project.mjs')))} learn --repo ${q(fwd(top))}`;
   if (!p) return [];
-  if (!p.record) return [`PROJECT: no record for this repository yet — run it once: ${learnCmd(p.top)}`];
+  if (!p.record) return [`PROJECT: no record for this repository yet — run it once: ${learnCmd(p.top)}`, stackLine(p, learnCmd)];
   const r = p.record;
   const out = [`PROJECT: record of ${r.learnedAt.slice(0, 10)} (${fwd(p.file)})${p.old.length ? ` — OLD, these changed since: ${p.old.slice(0, 5).join(', ')}${p.old.length > 5 ? ', …' : ''}; learn again: ${learnCmd(p.top)}` : ''}`];
+  out.push(stackLine(p, learnCmd));
   out.push(`PROJECT base: ${r.base}${r.baseFrom === 'origin HEAD' && !r.sanadBase ? ` (from origin HEAD; Sanad's checks read git config sanad.integration, which is not set: git -C ${q(fwd(p.top))} config sanad.integration ${r.base})` : ''}`);
   // Review (2026-11-30): each side is a ready start line for the side the change touches, never a side of every task
   // (a page-only fix needs no server proof); its command runs the changed test files, named at its end.
@@ -294,15 +308,30 @@ export function projectLines(p, gate = path.dirname(fileURLToPath(import.meta.ur
 }
 const q = (s) => (/^[A-Za-z0-9_\/.:=,@%+~-]+$/.test(s) ? s : `'${String(s).replace(/'/g, `'\\''`)}'`);
 
+/**
+ * The stack line of every task start, with or without a record (stack.mjs readStack). Proven: said. Not proven: the
+ * owner is asked once for the test and build commands; once one is saved, they are printed as the owner gave them.
+ * A stack that cannot be read is said, and the task goes on.
+ */
+function stackLine(p, learnCmd) {
+  let s;
+  try { s = readStack(p.top); } catch (e) { return `PROJECT stack: not read here (${String(e && e.message).split('\n')[0]})`; }
+  if (s.proven) return `PROJECT stack: proven (${s.line})`;
+  const c = (p.record && p.record.commands) || {};
+  if (c.test || c.build) return `PROJECT stack: not proven (${s.line}) — the owner's commands: test: ${c.test || 'not given'} · build: ${c.build || 'not given'}`;
+  return `ASK the owner once: this stack is not proven in Sanad (${s.line}; ${(s.unproven || []).join('; ')}). What is the test command and the build command? Then: ${learnCmd(p.top)} --set test="<test command>" --set build="<build command>" — then go on with the task.`;
+}
+
 function parse(argv) {
   const o = { cmd: argv[0] || '', repo: '.', accounts: '', set: {} };
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i], v = argv[i + 1];
     if (v === undefined || !['--repo', '--accounts', '--set'].includes(a)) throw new Error('Unknown or empty option: ' + a);
     if (a === '--set') {
-      const m = /^(base|node\.local)=(.+)$/.exec(v);
-      if (!m) throw new Error('--set takes base=<branch> or node.local=<path>');
-      o.set[m[1]] = m[2];
+      // test= and build= keep the owner's command as given (one line; an `=` inside it stays).
+      const m = /^(base|node\.local|test|build)=(.+)$/.exec(v);
+      if (!m || ((m[1] === 'test' || m[1] === 'build') && !m[2].trim())) throw new Error('--set takes base=<branch>, node.local=<path>, test=<command> or build=<command>');
+      o.set[m[1]] = m[1] === 'test' || m[1] === 'build' ? m[2].trim() : m[2];
     } else o[a.slice(2)] = v;
     i++;
   }
@@ -311,7 +340,7 @@ function parse(argv) {
 
 export function main(argv, print = (l) => process.stdout.write(l + '\n')) {
   let o;
-  try { o = parse(argv); } catch (e) { process.stderr.write(`PROJECT: ${e.message}\nUsage: project.mjs learn|show --repo <repo> [--accounts "<words>"] [--set base=<branch>|node.local=<path>]\n`); return 2; }
+  try { o = parse(argv); } catch (e) { process.stderr.write(`PROJECT: ${e.message}\nUsage: project.mjs learn|show --repo <repo> [--accounts "<words>"] [--set base=<branch>|node.local=<path>|test=<command>|build=<command>]\n`); return 2; }
   if (!['learn', 'show'].includes(o.cmd)) { process.stderr.write('Usage: project.mjs learn|show --repo <repo>\n'); return 2; }
   try {
     if (o.cmd === 'learn') learn({ repo: o.repo, accounts: o.accounts, set: o.set });

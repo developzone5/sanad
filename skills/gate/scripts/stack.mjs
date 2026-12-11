@@ -8,6 +8,11 @@
 // React 19 + Vite 7 · tests: xUnit, Vitest". The result is saved per repository and read again
 // only when one of those files changes (their git blob ids or their uncommitted edits).
 //
+// 2026-12-11 (owner: "On the first task in a repo say whether its stack is proven or not"): a stack is proven when
+// Sanad has playbooks for it (skills/braintrust/playbooks): the repository has .NET, React or Next.js, and every
+// database found is MySQL, SQL Server, PostgreSQL or SQLite. `unproven` says what is not covered; the line stays as it
+// was, and the plain output ends with " · proven" or " · not proven — …".
+//
 // Usage: node stack.mjs --repo <path> [--json] [--fresh]
 // Exit 0 with the line (or JSON); 2 when the path is not a git repository.
 import fs from 'node:fs';
@@ -41,10 +46,18 @@ const DB_IMAGES = [
   [/^(?:postgres|postgis\/postgis|bitnami\/postgresql)(?::|$)/i, 'PostgreSQL'],
 ];
 const PRISMA = { mysql: 'MySQL', sqlserver: 'SQL Server', postgresql: 'PostgreSQL', sqlite: 'SQLite', cockroachdb: 'PostgreSQL' };
+// Databases with no playbook: found only to say the stack is not proven; the line does not name them (it stays as it was).
+const OTHER_DB_PACKAGES = [
+  [/^MongoDB\.Driver$|^MongoDB\.EntityFrameworkCore$|^mongodb$|^mongoose$/i, 'MongoDB'],
+  [/^Oracle\.EntityFrameworkCore$|^Oracle\.ManagedDataAccess(?:\.Core)?$|^oracledb$/i, 'Oracle'],
+  [/^Microsoft\.EntityFrameworkCore\.Cosmos$|^Microsoft\.Azure\.Cosmos$|^@azure\/cosmos$/i, 'Cosmos DB'],
+];
+const OTHER_DB_IMAGES = [[/^(?:mongo|bitnami\/mongodb)(?::|$)/i, 'MongoDB'], [/oracle\.com\/database\/|^gvenzl\/oracle-/i, 'Oracle']];
+const OTHER_PRISMA = { mongodb: 'MongoDB' };
 const TEST_PACKAGES = [[/^xunit$/i, 'xUnit'], [/^NUnit$/i, 'NUnit'], [/^MSTest\.TestFramework$|^MSTest$/i, 'MSTest'], [/^vitest$/, 'Vitest'], [/^jest$/, 'Jest'], [/^@playwright\/test$/, 'Playwright'], [/^cypress$/, 'Cypress']];
 
 export function parse(files) {
-  const out = { dotnet: [], ef: '', databases: new Map(), frontends: [], orms: new Set(), tests: new Set() };
+  const out = { dotnet: [], ef: '', databases: new Map(), otherDbs: new Set(), frontends: [], orms: new Set(), tests: new Set() };
   const central = new Map();
   for (const [name, text] of files) if (/Directory\.Packages\.props$/i.test(name)) {
     for (const m of text.matchAll(/<PackageVersion\s+Include="([^"]+)"\s+Version="([^"]+)"/gi)) central.set(m[1].toLowerCase(), m[2]);
@@ -61,6 +74,7 @@ export function parse(files) {
         if (/(?:^|\.)EntityFrameworkCore(?:\.|$)/i.test(pkg) && !out.ef && major(version)) out.ef = major(version);
         if (/^Dapper$/i.test(pkg)) out.orms.add('Dapper');
         for (const [re, db] of DB_PACKAGES) if (re.test(pkg)) dbAdd(db, '');
+        for (const [re, db] of OTHER_DB_PACKAGES) if (re.test(pkg)) out.otherDbs.add(db);
         for (const [re, t] of TEST_PACKAGES) if (re.test(pkg)) out.tests.add(t);
       }
     } else if (/package\.json$/i.test(name)) {
@@ -73,11 +87,13 @@ export function parse(files) {
       if (deps.typeorm) out.orms.add('TypeORM');
       for (const dep of Object.keys(deps)) {
         for (const [re, db] of DB_PACKAGES) if (re.test(dep)) dbAdd(db, '');
+        for (const [re, db] of OTHER_DB_PACKAGES) if (re.test(dep)) out.otherDbs.add(db);
         for (const [re, t] of TEST_PACKAGES) if (re.test(dep)) out.tests.add(t);
       }
     } else if (/schema\.prisma$/i.test(name)) {
       const p = /provider\s*=\s*"(\w+)"/.exec(text.slice(text.search(/datasource\s+\w+\s*\{/) >= 0 ? text.search(/datasource\s+\w+\s*\{/) : 0));
       if (p && PRISMA[p[1]]) dbAdd(PRISMA[p[1]], '');
+      else if (p && OTHER_PRISMA[p[1]]) out.otherDbs.add(OTHER_PRISMA[p[1]]);
     } else {
       for (const m of text.matchAll(/^\s*image:\s*["']?([^\s"'#]+)/gim)) {
         const image = m[1].replace(/^docker\.io\/(?:library\/)?/i, '');
@@ -85,6 +101,7 @@ export function parse(files) {
           const tag = image.split(':')[1] || '';
           dbAdd(db, /^\d/.test(tag) ? (db === 'SQL Server' ? major(tag) : majorMinor(tag)) : '');
         }
+        for (const [re, db] of OTHER_DB_IMAGES) if (re.test(image)) out.otherDbs.add(db);
       }
     }
   }
@@ -99,13 +116,24 @@ export function parse(files) {
     if (!seen.has(label)) { seen.add(label); parts.push(label); }
   }
   if (out.tests.size) parts.push('tests: ' + [...out.tests].join(', '));
+  // Proven: an app part with a playbook (.NET, React, Next.js), and no database without one. The known databases above
+  // (MySQL, SQL Server, PostgreSQL, SQLite) are the only ones `databases` holds.
+  const unproven = [];
+  if (!out.dotnet.length && !out.frontends.length) unproven.push('no .NET, React or Next.js project found');
+  for (const db of out.otherDbs) unproven.push('database: ' + db);
   return {
     line: parts.join(' · ') || 'no known stack files',
     backend: out.dotnet.length ? { name: '.NET', version: String(Math.max(...out.dotnet)), ef: out.ef } : null,
     databases: [...out.databases.keys()],
     frontends: [...new Set(out.frontends.map(f => f.name))],
     orms: [...out.orms], tests: [...out.tests],
+    proven: unproven.length === 0, unproven,
   };
+}
+
+/** The plain CLI line: the stack line and whether Sanad has playbooks for it. */
+export function stackText(stack) {
+  return 'Stack: ' + stack.line + (stack.proven ? ' · proven' : ' · not proven — the first task asks for the test and build commands');
 }
 
 function inputs(repo) {
@@ -118,17 +146,23 @@ function inputs(repo) {
   })])).digest('hex') };
 }
 
+// The saved result's shape. 2 (2026-12-11): `proven` and `unproven`; a result saved before them is read again, never reused.
+const CACHE_VERSION = 2;
+
 // The stack of a repository; reuses the saved result while its stack files are unchanged.
 export function readStack(repoPath, { fresh = false } = {}) {
   const repo = path.resolve(git(path.resolve(repoPath), ['rev-parse', '--show-toplevel']).trim());
   const { names, key } = inputs(repo);
   const file = path.join(cacheDir(), crypto.createHash('sha1').update(repo.toLowerCase()).digest('hex').slice(0, 16) + '.json');
   if (!fresh) {
-    try { const saved = JSON.parse(fs.readFileSync(file, 'utf8')); if (saved.key === key && saved.stack) return { ...saved.stack, cached: true }; } catch { /* first read or changed */ }
+    try {
+      const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (saved.version === CACHE_VERSION && saved.key === key && saved.stack && typeof saved.stack.proven === 'boolean') return { ...saved.stack, cached: true };
+    } catch { /* first read or changed */ }
   }
   const files = names.map(n => { try { return [n, fs.readFileSync(path.join(repo, n), 'utf8')]; } catch { return null; } }).filter(Boolean);
   const stack = parse(files);
-  try { fs.mkdirSync(cacheDir(), { recursive: true }); fs.writeFileSync(file, JSON.stringify({ repo, key, stack })); } catch { /* the line still prints */ }
+  try { fs.mkdirSync(cacheDir(), { recursive: true }); fs.writeFileSync(file, JSON.stringify({ version: CACHE_VERSION, repo, key, stack })); } catch { /* the line still prints */ }
   return { ...stack, cached: false };
 }
 
@@ -138,7 +172,7 @@ if (isMain(import.meta.url)) {
   try {
     if (at < 0 || !argv[at + 1]) throw new Error('--repo is required.');
     const stack = readStack(argv[at + 1], { fresh: argv.includes('--fresh') });
-    process.stdout.write((argv.includes('--json') ? JSON.stringify(stack) : 'Stack: ' + stack.line) + '\n');
+    process.stdout.write((argv.includes('--json') ? JSON.stringify(stack) : stackText(stack)) + '\n');
   } catch (error) {
     process.stderr.write('STACK: ' + String(error.message).split('\n')[0] + '\nUsage: node stack.mjs --repo <path> [--json] [--fresh]\n');
     process.exitCode = 2;

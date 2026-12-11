@@ -33,7 +33,8 @@ function fixture() {
     'web/src/Settings.tsx': "const labels = { Admin: 'a', Teacher: 't' }; if (r === 'Admin' || r === 'Student') {}\nconst s = ['title', 'code'];\n",
     'api/Api.sln': '',
     'api/Api.Tests/Api.Tests.csproj': '<Project><ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" /><PackageReference Include="xunit" /></ItemGroup></Project>\n',
-    'api/Api/Api.csproj': '<Project></Project>\n',
+    // A .NET project names its framework: the fixture's stack is proven (stack.mjs), so it asks for no commands.
+    'api/Api/Api.csproj': '<Project><PropertyGroup><TargetFramework>net9.0</TargetFramework></PropertyGroup></Project>\n',
   };
   for (const [n, t] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(repo, n)), { recursive: true }); fs.writeFileSync(path.join(repo, n), t); }
   git('init', '-q'); git('config', 'user.name', 'Fixture'); git('config', 'user.email', 'fixture@example.invalid'); git('config', 'core.autocrlf', 'false');
@@ -122,6 +123,7 @@ test('sanad.mjs start prints the record, with a ready start line per side, and a
   const task = JSON.parse(fs.readFileSync(path.join(notes, 'task.json'), 'utf8'));
   assert.deepEqual(task.sides, [], 'no side the change may not touch');
   assert.ok(out.some((l) => /^PROJECT: record of /.test(l)), out.join('\n'));
+  assert.ok(out.includes('PROJECT stack: proven (.NET 9 · tests: xUnit, Vitest)'), 'every task start says whether the stack is proven');
   const fw = (p) => p.replace(/\\/g, '/');
   const page = out.find((l) => l.startsWith('PROJECT side page '));
   assert.ok(page.includes(`start --repo ${fw(repo)} --notes ${fw(notes)} --side page --cwd ${fw(path.join(repo, 'web'))} -- node node_modules/vitest/vitest.mjs run <the changed test files>`), page);
@@ -147,4 +149,62 @@ test('a pinned Node with no copy here is said, never silent; a base from origin 
   const lines = projectLines(readProject(repo));
   assert.ok(lines.some((l) => /^PROJECT WARNING: Node 20\.20\.2 is pinned but no copy of it was found here: the side commands run the PATH's node/.test(l)), lines.join('\n'));
   assert.ok(lines.some((l) => /^PROJECT base: develop \(from origin HEAD; Sanad's checks read git config sanad\.integration, which is not set: git -C \S+ config sanad\.integration develop\)$/.test(l)), lines.join('\n'));
+});
+
+// 2026-12-11 (owner: "On the first task in a repo say whether its stack is proven or not. Not proven: ask once for the
+// test command and the build command, save them per machine, go on.").
+function goRepo() {
+  const repo = fs.mkdtempSync(path.join(root, 'go-'));
+  const git = (...a) => execFileSync('git', a, { cwd: repo, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  fs.writeFileSync(path.join(repo, 'go.mod'), 'module example.com/app\n\ngo 1.23\n');
+  fs.writeFileSync(path.join(repo, 'main.go'), 'package main\n\nfunc main() {}\n');
+  git('init', '-q'); git('config', 'user.name', 'Fixture'); git('config', 'user.email', 'fixture@example.invalid');
+  git('add', '-A'); git('commit', '-qm', 'base');
+  return repo;
+}
+const STACK_ASK = /^ASK the owner once: this stack is not proven in Sanad/;
+
+test('a proven stack is said at every start, before the first record too', () => {
+  const { repo } = fixture();
+  const first = projectLines(readProject(repo));
+  assert.match(first[0], /^PROJECT: no record for this repository yet/);
+  assert.equal(first[1], 'PROJECT stack: proven (.NET 9 · tests: xUnit, Vitest)');
+  learn({ repo });
+  const later = projectLines(readProject(repo));
+  assert.equal(later[1], 'PROJECT stack: proven (.NET 9 · tests: xUnit, Vitest)', later.join('\n'));
+  assert.ok(!later.some((l) => STACK_ASK.test(l)));
+});
+
+test('a stack that is not proven, with no record and no commands: one ASK line with the learn command, next to the no-record line', () => {
+  const repo = goRepo();
+  const lines = projectLines(readProject(repo));
+  assert.equal(lines.length, 2, lines.join('\n'));
+  assert.match(lines[0], /^PROJECT: no record for this repository yet — run it once: node .*project\.mjs learn --repo /);
+  assert.match(lines[1], /^ASK the owner once: this stack is not proven in Sanad \(no known stack files; no \.NET, React or Next\.js project found\)\. What is the test command and the build command\? Then: node .*project\.mjs learn --repo \S+ --set test="<test command>" --set build="<build command>" — then go on with the task\.$/);
+  learn({ repo });
+  assert.ok(projectLines(readProject(repo)).some((l) => STACK_ASK.test(l)), 'a record with no commands still asks');
+});
+
+test('--set test= and --set build= save the owner\'s commands as given; a later learn keeps them; the ASK line goes', () => {
+  const repo = goRepo();
+  const testCmd = 'go test ./... -run "Unit|Api" -count=1';
+  assert.equal(main(['learn', '--repo', repo, '--set', `test=${testCmd}`], () => {}), 0);
+  assert.deepEqual(readProject(repo).record.commands, { test: testCmd, build: '' });
+  const one = projectLines(readProject(repo));
+  assert.ok(one.includes(`PROJECT stack: not proven (no known stack files) — the owner's commands: test: ${testCmd} · build: not given`), one.join('\n'));
+  assert.equal(main(['learn', '--repo', repo, '--set', 'build=go build -o bin/app ./cmd/app'], () => {}), 0);
+  learn({ repo });
+  assert.deepEqual(readProject(repo).record.commands, { test: testCmd, build: 'go build -o bin/app ./cmd/app' }, 'each command is kept by a learn that does not name it');
+  const out = [];
+  assert.equal(main(['show', '--repo', repo], (l) => out.push(l)), 0);
+  assert.ok(out.includes(`PROJECT stack: not proven (no known stack files) — the owner's commands: test: ${testCmd} · build: go build -o bin/app ./cmd/app`), out.join('\n'));
+  assert.ok(!out.some((l) => STACK_ASK.test(l)), 'asked once: no ASK line once the commands are saved');
+  assert.equal(main(['learn', '--repo', repo, '--set', 'test='], () => {}), 2, 'an empty command is refused');
+  assert.equal(main(['learn', '--repo', repo, '--set', 'build=   '], () => {}), 2, 'a blank command is refused');
+});
+
+test('a stack that cannot be read is said in one line, and the lines go on', () => {
+  const lines = projectLines({ record: null, file: '', old: [], top: path.join(root, 'no-such-folder') });
+  assert.equal(lines.length, 2);
+  assert.match(lines[1], /^PROJECT stack: not read here \(/);
 });
