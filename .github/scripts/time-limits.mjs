@@ -114,6 +114,9 @@ export const TIME_LIMIT_TESTS = [
   // 2026-12-11 (owner, any machine): detect stops a command at --timeout-min; a slow runner can cross it first.
   ...inTool('skills/gate/tests/project.test.mjs',
     'detect: a command that runs past the time limit is stopped with what it started, and the next one is tried'),
+  // 2026-12-11 (owner, any machine): the edit must land in the second of the commit; a slow runner can miss that second.
+  ...inTool('skills/gate/tests/proof-record-breaks.test.mjs',
+    'a same-size edit in the second of the commit is seen after that second has passed, by every tree builder'),
 ];
 // The test files that stop a helper process (git, a hook, a script) after a limit. Any test of them can fail on that stop, so
 // these failures are the clock there: the stop itself, or an exit code that is null because the process was stopped.

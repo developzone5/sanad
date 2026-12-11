@@ -59,12 +59,19 @@ function isProsePath(p) {
 // Never the project, whatever the file is: tool config of the other engine, vendored and VCS-internal
 // trees, device files, the temp folder named literally or by its variable, and the state folders of ~/.claude
 // (session state, memory of projects, scan caches, file backups).
-const NEVER_PROJECT = /(?:(?:^|[/\\])\.codex(?:[/\\]|$)|(?:^|[/\\])node_modules[/\\]|(?:^|[/\\])\.git[/\\]|^\/tmp\/|^\/private\/tmp\/|^\/(?:private\/)?var\/folders\/|^\$\{?(?:TEMP|TMP|TMPDIR)\}?[/\\]|^\$env:(?:TEMP|TMP)[/\\]|^%(?:TEMP|TMP)%[/\\]|^\/dev\/|^\/proc\/|(?:^|[/\\])\.claude[/\\](?:state|projects|file-history|todos|shell-snapshots|plans|tasks|sessions|logs|backups|cache|ide|statsig)(?:[/\\]|$))/i;
+const NEVER_PROJECT = /(?:(?:^|[/\\])\.codex(?:[/\\]|$)|(?:^|[/\\])node_modules[/\\]|(?:^|[/\\])\.git[/\\]|^\$\{?(?:TEMP|TMP|TMPDIR)\}?[/\\]|^\$env:(?:TEMP|TMP)[/\\]|^%(?:TEMP|TMP)%[/\\]|^\/dev\/|^\/proc\/|(?:^|[/\\])\.claude[/\\](?:state|projects|file-history|todos|shell-snapshots|plans|tasks|sessions|logs|backups|cache|ide|statsig)(?:[/\\]|$))/i;
+// The Linux and macOS temp folders by name: /tmp, /var/folders (macOS) and their /private spellings.
+const POSIX_TEMP = /^\/(?:private\/)?(?:tmp|var\/folders)\//i;
+// No process object (a test loads this file in a bare sandbox): the Windows rule, as before.
+const IS_WINDOWS = typeof process === 'object' && process ? process.platform === 'win32' : true;
+// On Windows these names are Git Bash spellings and never the project, as before. On Linux and macOS they are the
+// temp folder itself, judged like the Windows one below (2026-12-11: a work tree under /tmp was never seen as code).
+function neverProject(p) { return NEVER_PROJECT.test(p) || (IS_WINDOWS && POSIX_TEMP.test(p)); }
 // specs, memory and .claude are not listed above on purpose: a prose file in them is prose (isProsePath),
 // any other file in them is code.
 // The Windows temp folder is exempt only outside a git work tree: real worktrees live there too, and
-// edits in them never counted (2026-11-12, audit H3: no check asked, no timer).
-const TEMP_DIR = /AppData\/Local\/Temp/i;
+// edits in them never counted (2026-11-12, audit H3: no check asked, no timer). The same on Linux and macOS.
+const TEMP_DIR = IS_WINDOWS ? /AppData\/Local\/Temp/i : /AppData\/Local\/Temp|^\/(?:private\/)?(?:tmp|var\/folders)\//i;
 const workTreeDirs = new Map(); // folder -> inside a work tree rooted below the temp folder (for this process)
 function inTempWorkTree(p) {
   const local = p.replace(/^\/([A-Za-z])\//, '$1:/');   // Git Bash spells C:/ as /c/
@@ -138,11 +145,11 @@ function isCodePath(p) {
   // Claude-managed worktrees contain application code, even though their
   // absolute path starts inside .claude. Apply exemptions within that checkout.
   p = collapseDots(p.replace(/\\/g, '/')).replace(/^.*(?:^|\/)\.claude\/worktrees\/[^/]+\//i, '');
-  if (NEVER_PROJECT.test(p) || HOME_CLAUDE.test(p)) return false;
+  if (neverProject(p) || HOME_CLAUDE.test(p)) return false;
   if (isProsePath(p)) return false;
   if (TEMP_DIR.test(p) && !inTempWorkTree(p)) return false;
   if (!TEMP_DIR.test(p) && outsideEveryRepository(p) && !knownCode(p)) return false;
   return true;
 }
 
-module.exports = { isProsePath, isCodePath, collapseDots, inTempWorkTree, TEMP_DIR, stripQuotes };
+module.exports = { isProsePath, isCodePath, collapseDots, inTempWorkTree, TEMP_DIR, POSIX_TEMP, stripQuotes };

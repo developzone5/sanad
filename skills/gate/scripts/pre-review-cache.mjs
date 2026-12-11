@@ -45,7 +45,9 @@ export function workTree(repo) {
   const real = git(repo, ['rev-parse', '--path-format=absolute', '--git-path', 'index']);
   const tmp = path.join(os.tmpdir(), `sanad-pre-review-index-${process.pid}-${Date.now()}`);
   try {
-    if (real && fs.existsSync(real)) fs.copyFileSync(real, tmp);
+    // 2026-12-11: the copy keeps the index's own time. Git re-reads a file changed in the same second as the index was
+    // written only when the index file shows that time; Linux gives a copy a new time, so a same-size edit went unseen.
+    if (real && fs.existsSync(real)) { fs.copyFileSync(real, tmp); const t = fs.statSync(real); fs.utimesSync(tmp, t.atime, t.mtime); }
     const env = { GIT_INDEX_FILE: tmp };
     if (!real || !fs.existsSync(real)) git(repo, ['read-tree', 'HEAD'], env);
     git(repo, ['add', '-A'], env);

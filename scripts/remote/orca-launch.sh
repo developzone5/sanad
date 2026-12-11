@@ -61,17 +61,26 @@ for v in "$ENV" "$WT" "$BRIEF" "$NOTE"; do
   case "$v" in *'$'* | *'`'*) echo "REFUSED: an argument contains \$ or a backtick; pass literal text only"; exit 2 ;; esac
 done
 
+# A time limit on any machine: `timeout` (Linux, Git Bash), `gtimeout` (macOS with coreutils), else perl's alarm (plain
+# macOS has no `timeout`; 2026-12-11, the first macOS CI run: "timeout: command not found").
+limit() {
+  local s=$1; shift
+  if command -v timeout >/dev/null 2>&1; then timeout "$s" "$@"
+  elif command -v gtimeout >/dev/null 2>&1; then gtimeout "$s" "$@"
+  else perl -e 'alarm shift; exec @ARGV or exit 127' "$s" "$@"; fi
+}
+
 # The brief must exist on the remote. SSH first; when SSH cannot connect (exit 255), ask through Orca.
 set +e
 ssh -o BatchMode=yes -o ConnectTimeout=15 "$SSH_HOST" "if exist \"$BRIEF\" (exit 0) else (exit 1)" >/dev/null 2>&1
 rc=$?
 set -e
 if [ "$rc" = 255 ]; then
-  T="$(timeout 60 orca terminal create --environment "$ENV" --worktree "path:$WT" --shell cmd.exe --title "brief check" \
+  T="$(limit 60 orca terminal create --environment "$ENV" --worktree "path:$WT" --shell cmd.exe --title "brief check" \
     --command "if exist \"$BRIEF\" (echo BRIEF_FOUND) else (echo BRIEF_MISSING)" 2>/dev/null | grep -o 'term_[a-z0-9-]*' | head -1 || true)"
   sleep 4
-  CHECK="$( [ -n "$T" ] && timeout 30 orca terminal read --environment "$ENV" --terminal "$T" 2>/dev/null || true)"
-  [ -n "$T" ] && timeout 20 orca terminal close --environment "$ENV" --terminal "$T" >/dev/null 2>&1 || true
+  CHECK="$( [ -n "$T" ] && limit 30 orca terminal read --environment "$ENV" --terminal "$T" 2>/dev/null || true)"
+  [ -n "$T" ] && limit 20 orca terminal close --environment "$ENV" --terminal "$T" >/dev/null 2>&1 || true
   if echo "$CHECK" | grep -qx 'BRIEF_FOUND'; then rc=0; else rc=1; fi
 fi
 [ "$rc" = 0 ] || { echo "REFUSED: brief not found on $SSH_HOST: $BRIEF (copy it there first)"; exit 2; }
@@ -80,7 +89,7 @@ PART=""
 [ "$ROLE" = code ] && PART=" You build one part of a larger task: write the code and its tests, run the checks, commit and report. Do not start reviewer agents and skip Sanad's review step; the main session reviews every part together, with the other engine."
 [ "$ROLE" = tests ] && PART=" You add tests for code that already works. Change no product code. A new test that fails may be a real bug: do not fix it and do not commit it; write it and its failure in your report."
 PROMPT="Engine: Claude (already chosen; do not ask). Read the brief at $BRIEF and follow it exactly.${NOTE:+ $NOTE}${PART} Nobody can answer a permission prompt here, so never run a command that asks for one: no package or tool installs, no rm -rf (use a new folder name instead), no git checkout -- / restore / reset / clean / stash on changed files (commit or copy instead), no low-level git commands or git environment settings (update-index, read-tree, commit-tree, GIT_INDEX_FILE). To prove a test against broken code, use red-proof.mjs --break. Do not push."
-OUT="$(timeout 120 orca agent launch --environment "$ENV" --agent claude --worktree "path:$WT" \
+OUT="$(limit 120 orca agent launch --environment "$ENV" --agent claude --worktree "path:$WT" \
   --model "$MODEL_ID" --effort "$EFFORT" --prompt "$PROMPT" 2>&1)" || {
   echo "LAUNCH FAILED:"; echo "$OUT" | tail -5; exit 1
 }
@@ -91,7 +100,7 @@ HANDLE="$(echo "$OUT" | sed -n 's/^handle: *//p' | head -1 | tr -d '\r')"
 NAME="${BRIEF##*[\\/]}"
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
   sleep 5
-  SCREEN="$(timeout 60 orca terminal read --environment "$ENV" --terminal "$HANDLE" 2>/dev/null || true)"
+  SCREEN="$(limit 60 orca terminal read --environment "$ENV" --terminal "$HANDLE" 2>/dev/null || true)"
   if echo "$SCREEN" | grep -q "Enter to select"; then echo "STUCK $HANDLE (the agent is asking a question)"; exit 3; fi
   if echo "$SCREEN" | grep -qF "$NAME"; then
     BANNER="$(echo "$SCREEN" | grep -o -m1 '[A-Z][a-z]* [0-9.]* with [a-z]* effort' || true)"

@@ -18,7 +18,8 @@ const EVIDENCE = 'node ' + (/\s/.test(EVIDENCE_JS) ? '"' + EVIDENCE_JS + '"' : E
 // (CI sets it). The recognition test needs only the path shape.
 const tsc = process.env.WORKFLOW_TYPESCRIPT_RUNNER || '';
 const tscShape = tsc || 'C:/work/app/node_modules/typescript/bin/tsc';
-const npm = path.join(path.dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js');
+// npm sits beside node.exe on Windows, and in <prefix>/lib/node_modules beside <prefix>/bin/node on Linux and macOS.
+const npm = path.join(path.dirname(process.execPath), process.platform === 'win32' ? '' : '../lib', 'node_modules/npm/bin/npm-cli.js');
 const quote = words => words.map(word => '"' + word + '"').join(' ');
 const message = (role, content) => ({ type: role, message: { role, content } });
 

@@ -661,7 +661,10 @@ const BRAINTRUST = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '.
 const PLUGIN_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..').replace(/\\/g, '/');
 // As the launch line writes it inside double quotes (review-brief.mjs shq: \ " $ ` escaped; re-check note 17).
 const CLAUDE_CHILD = `claude -p --plugin-dir "${PLUGIN_DIR.replace(/[\\"$`]/g, '\\$&')}" --agent sanad:independent-reviewer --permission-mode plan `.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const asBefore = t => t.replace(/\bsanad:(?=[a-z])/g, '').split(BRAINTRUST + '/').join('~/.claude/skills/braintrust/');
+// The gold hashes were taken on Windows, where path.join writes the Codex output files as C:\n\…; on Linux and macOS
+// path.join keeps the slashes, so those two paths are read back in the Windows form.
+const winJoin = t => process.platform === 'win32' ? t : t.split('"C:/n/codex-review.md"').join('"C:\\n\\codex-review.md"').split('"C:/n/codex.log"').join('"C:\\n\\codex.log"');
+const asBefore = t => winJoin(t.replace(/\bsanad:(?=[a-z])/g, '').split(BRAINTRUST + '/').join('~/.claude/skills/braintrust/'));
 
 // MUST NOT CHANGE (fails only on the engine line on the old code): the Claude plan is byte for byte today's.
 test('the Claude plan is unchanged except its engine line', () => {

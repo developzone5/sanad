@@ -354,6 +354,9 @@ function otherCheckout(args, cwd, toplevel) {
     // 2026-11-18: a script is split at & | ; ( ) too (`cd nested&&node x` holds the word `nested`).
     if (/[\s&|;()]/.test(a)) for (const w of a.match(/"[^"]*"|[^\s&|;()]+/g) || []) words.add(w);
   }
+  // 2026-12-11: off Windows a backslash is no path sign for the system, but test tools and scripts read "nested\x.js"
+  // as a path; the word is judged in its slash form too, so it cannot point into another work tree unseen.
+  if (process.platform !== 'win32') for (const w of [...words]) if (w.includes('\\')) words.add(w.replace(/\\/g, '/'));
   // 2026-11-18: a word with a glob sign is expanded from the command's folder and every match is judged like a path.
   if (typeof fs.globSync === 'function') {
     for (const raw of [...words]) {

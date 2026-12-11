@@ -210,7 +210,8 @@ test('5. must not change: a stray evidence.mjs, a second command beside it, or n
   assert.ok(scanOf([...edit('src/App.ts'), ...shell(EVIDENCE + ' --spec fixture.json', 'no receipt here')]).lastFailedVerify > -1);
 });
 test('5. plugin PR: only this plugin\'s own evidence.mjs by its absolute path counts; an old home copy, a variable or a relative path does not', () => {
-  const ownWindows = EVIDENCE_JS.replace(/\//g, '\\');
+  // A backslash separates folders only on Windows; outside it names another file (the test below), so there the own path is the slash form.
+  const ownWindows = process.platform === 'win32' ? EVIDENCE_JS.replace(/\//g, '\\') : EVIDENCE_JS;
   const msys = /^([A-Za-z]):\/(.*)$/.exec(EVIDENCE_JS);
   const own = ['node "' + ownWindows + '" --spec fixture.json', ...(msys && process.platform === 'win32' ? ['node /' + msys[1].toLowerCase() + '/' + msys[2] + ' --spec fixture.json'] : [])];
   for (const command of own) assert.equal(scanOf([...edit('src/App.ts'), ...shell(command, record() + '\n' + PASS)]).passingReceipts.length, 1, command);

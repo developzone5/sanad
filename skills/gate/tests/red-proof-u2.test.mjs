@@ -129,5 +129,11 @@ test('U2-5: the run line of a caught break carries the tail; a proof killed afte
   const wanted = breaks.slice(0, 2).map(b => breakId(b) + ' ' + tree).sort();
   assert.deepEqual(caughtTails(out).sort(), wanted, out);
   assert.match(out, /^ {2}ran break rule (one|two) off: caught \[break=[0-9a-f]{16} tree=[0-9a-f]{40,64}\]$/m, 'the tail sits at the end of the run line');
-  assert.doesNotMatch(out, /RED-PROOF: (PROVED|NOT PROVED)/, 'the end report was never printed');
+  if (process.platform === 'win32') assert.doesNotMatch(out, /RED-PROOF: (PROVED|NOT PROVED)/, 'the end report was never printed');
+  else {
+    // Linux and macOS: kill() sends SIGTERM, which the proof catches: it puts the files back and says it was stopped.
+    // Its only end line is that stop line; the end report of a finished proof was never printed.
+    assert.deepEqual(out.match(/^RED-PROOF: (?:PROVED|NOT PROVED).*$/gm), ['RED-PROOF: NOT PROVED ✗ — stopped by SIGTERM; files restored.'], out);
+    assert.equal(fs.readFileSync(path.join(repo, 'r3.cjs'), 'utf8'), 'module.exports = { on: true };' + NL, 'the third break is put back');
+  }
 });

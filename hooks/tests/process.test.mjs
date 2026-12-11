@@ -47,7 +47,8 @@ test('zero-line code changes require proof in a fresh session', async t => {
     fs.writeFileSync(transcript, '');
     const cases = [
       ['rename', 'deny', () => git(['mv', 'App.cs', 'App.txt'])],
-      ['mode', 'deny', () => git(['update-index', '--chmod=+x', 'App.cs'])],
+      // Linux and macOS track the file mode (core.filemode): the work file gets +x too, or the next switch refuses.
+      ['mode', 'deny', () => { git(['update-index', '--chmod=+x', 'App.cs']); if (process.platform !== 'win32') fs.chmodSync(path.join(repo, 'App.cs'), 0o755); }],
       ['empty', 'deny', () => { fs.writeFileSync(path.join(repo, 'Empty.cs'), ''); git(['add', '--', 'Empty.cs']); }],
       ['binary', 'deny', () => { fs.writeFileSync(path.join(repo, 'Binary.cs'), Buffer.from([0, 1, 2])); git(['add', '--', 'Binary.cs']); }],
       ['docs', 'allow', () => { fs.writeFileSync(path.join(repo, 'README.md'), 'Documentation.\n'); git(['add', '--', 'README.md']); }],

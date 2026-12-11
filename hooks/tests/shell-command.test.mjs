@@ -8,8 +8,9 @@ import { test } from 'node:test';
 // "which program, which repository, which directory" reads these records.
 const hooks = process.env.WORKFLOW_HOOKS_ROOT || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const { parseCommand, shellPath, tripwire } = createRequire(import.meta.url)(path.join(hooks, 'lib', 'shell-command.cjs'));
+// This corpus is a Windows machine's (drive paths, Git Bash); it runs with Windows path rules on every system.
 const base = 'C:\\work\\repo';
-const opts = tool => ({ cwd: base, tool, home: 'C:\\Users\\dev', tmp: 'C:\\Users\\dev\\AppData\\Local\\Temp' });
+const opts = tool => ({ cwd: base, tool, home: 'C:\\Users\\dev', tmp: 'C:\\Users\\dev\\AppData\\Local\\Temp', platform: 'win32' });
 const gits = (cmd, tool = 'PowerShell') => parseCommand(cmd, opts(tool)).filter(s => s.git).map(s => s.git);
 const ghs = (cmd, tool = 'PowerShell') => parseCommand(cmd, opts(tool)).filter(s => s.gh).map(s => s.gh);
 
@@ -21,6 +22,25 @@ test('Git Bash drive, home and tmp paths resolve the way the shell resolves them
   assert.equal(shellPath('/usr/bin', base, opts('Bash')), null);
   assert.equal(shellPath('/c/Users', base, opts('PowerShell')), null);
   assert.equal(shellPath('..\\other', base, opts('PowerShell')), 'C:\\work\\other');
+});
+
+// 2026-12-11: on Linux and macOS a rooted path is real in both shells; /c and /tmp are plain folders; no drives.
+test('Linux and macOS paths resolve the way their shells resolve them', () => {
+  const posix = tool => ({ cwd: '/work/repo', tool, home: '/home/dev', tmp: '/var/folders/x/T', platform: 'linux' });
+  assert.equal(shellPath('/c/Users/x', '/work/repo', posix('Bash')), '/c/Users/x');
+  assert.equal(shellPath('/tmp/x', '/work/repo', posix('Bash')), '/tmp/x');
+  assert.equal(shellPath('/usr/bin', '/work/repo', posix('Bash')), '/usr/bin');
+  assert.equal(shellPath('~/proj', '/work/repo', posix('Bash')), '/home/dev/proj');
+  assert.equal(shellPath('../other', '/work/repo', posix('Bash')), '/work/other');
+  assert.equal(shellPath('/srv/app\\', '/work/repo', posix('PowerShell')), '/srv/app', 'PowerShell reads \\ as a separator');
+  assert.equal(shellPath('..\\other', '/work/repo', posix('PowerShell')), '/work/other');
+  for (const p of ['C:\\x', 'C:/x', '~other/x', '$HOME/x', '//server/share']) {
+    assert.equal(shellPath(p, '/work/repo', posix('Bash')), null, p);
+    assert.equal(shellPath(p, '/work/repo', posix('PowerShell')), null, p);
+  }
+  const g = parseCommand('cd /srv/app && git push origin HEAD:main', posix('Bash')).find(s => s.git).git;
+  assert.equal(g.cwd, '/srv/app'); assert.equal(g.certain, true);
+  assert.equal(parseCommand('git -C /srv/app commit -m y', posix('PowerShell')).find(s => s.git).git.cwd, '/srv/app');
 });
 
 test('non-literal and exotic paths are unresolved, never guessed', () => {

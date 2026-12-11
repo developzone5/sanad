@@ -27,12 +27,14 @@ const SHELL_TOOLS = new Set(['Bash', 'PowerShell']);
 // 2026-11-18: WHAT is code is one rule shared with the push guard (lib/code-paths.cjs): every file but plain
 // prose. The old list of extensions, and the exemption of any folder named specs, memory or .claude, let an
 // edit of index.html, nginx.conf or data/seed.json pass unseen after the review.
-const { isProsePath, isCodePath: isCodeFile, collapseDots, inTempWorkTree, TEMP_DIR, stripQuotes } = require('./code-paths.cjs');
+const { isProsePath, isCodePath: isCodeFile, collapseDots, inTempWorkTree, TEMP_DIR, POSIX_TEMP, stripQuotes } = require('./code-paths.cjs');
 // Paths that never oblige a verify, for isContentPath (the note check's wider rule): Claude's and Codex's own
 // config, memory, scratch, specs, vendored/VCS-internal trees, device files. The temp folder
 // (the session scratchpad lives in it) is named literally or by its variable.
-const EXEMPT =/((^|[/\\])\.claude([/\\]|$)|(^|[/\\])\.codex([/\\]|$)|[/\\]memory[/\\]|[/\\]specs[/\\]|[/\\]node_modules[/\\]|[/\\]\.git[/\\]|^\/tmp\/|^\/private\/tmp\/|^\/(?:private\/)?var\/folders\/|^\$\{?(?:TEMP|TMP|TMPDIR)\}?[/\\]|^\$env:(?:TEMP|TMP)[/\\]|^%(?:TEMP|TMP)%[/\\]|^\/dev\/|^\/proc\/)/i;
-// The Windows temp folder is exempt only outside a git work tree (see code-paths.cjs).
+const EXEMPT =/((^|[/\\])\.claude([/\\]|$)|(^|[/\\])\.codex([/\\]|$)|[/\\]memory[/\\]|[/\\]specs[/\\]|[/\\]node_modules[/\\]|[/\\]\.git[/\\]|^\$\{?(?:TEMP|TMP|TMPDIR)\}?[/\\]|^\$env:(?:TEMP|TMP)[/\\]|^%(?:TEMP|TMP)%[/\\]|^\/dev\/|^\/proc\/)/i;
+// The temp folder is exempt only outside a git work tree (see code-paths.cjs). On Windows /tmp and /var/folders are
+// Git Bash spellings and stay exempt, as before; on Linux and macOS they are the temp folder (TEMP_DIR).
+const exempt = (p) => EXEMPT.test(p) || ((!proc || proc.platform === 'win32') && POSIX_TEMP.test(p));
 
 // A relative name written by a shell command lands in the folder that command is
 // in (its `cd`, else the tool's folder). Judge it there: `cd <scratchpad> && sed -i
@@ -746,7 +748,7 @@ function isContentPath(p) {
   // of another file still cancels nothing.
   if (!p) return false;
   p = collapseDots(p.replace(/\\/g, '/')).replace(/^.*(?:^|\/)\.claude\/worktrees\/[^/]+\//i, '');
-  if (EXEMPT.test(p)) return false;
+  if (exempt(p)) return false;
   return !TEMP_DIR.test(p) || inTempWorkTree(p);
 }
 const WIDE_WRITE = /(^|[\s(])(?:sed\s+(?:-[a-zA-Z]*i|--in-place)|Set-Content|WriteAllText|WriteAllLines|cp\s|mv\s|copy\s|move\s|Copy-Item|Move-Item)/i;

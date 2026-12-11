@@ -79,7 +79,10 @@ test('a build in the task folder that runs npm ci, deletes in node_modules or wr
   fs.mkdirSync(path.join(mods, '.vite'), { recursive: true });
   fs.writeFileSync(path.join(mods, '.vite', 'deps.json'), '{}\n');
   fs.rmSync(path.join(mods, 'INSTALLED'), { force: true });
-  const cli = path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+  // npm sits beside node.exe on Windows, and in ../lib beside bin/node on Linux and macOS (task-folder.mjs looks in both).
+  const cli = [path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+    path.join(path.dirname(process.execPath), '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js')].find((f) => fs.existsSync(f));
+  assert.ok(cli, 'npm-cli.js is found beside this node');
   const ci = spawnSync(process.execPath, [cli, 'ci', '--prefer-offline', '--no-audit', '--no-fund', '--loglevel=error'], { cwd: path.join(folder, 'web'), encoding: 'utf8', windowsHide: true, timeout: 300000 });
   assert.equal(ci.status, 0, ci.stderr || ci.stdout);
   const shared = path.join(p, 'web', 'node_modules');

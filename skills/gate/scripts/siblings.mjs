@@ -477,10 +477,15 @@ export function jobOpenReason(row) {
 // 2026-11-18 (audit): a line that does not start with its file ("DatePicker (src/components/DatePicker.tsx:1) — …")
 // had no file and any place closed it. The first `<path>:<line>` anywhere in the line is its file now; a line with
 // none is open when it has a P<n> outcome.
-const SPOT = /(?:^|[\s`'"(\[])\/*([^\s`'"()\[\]]*[./][^\s`'"()\[\]]*?):(\d+)(?!\w)/;
+const SPOT = /(?:^|[\s`'"(\[])(\/*)([^\s`'"()\[\]]*[./][^\s`'"()\[\]]*?):(\d+)(?!\w)/;
 export const siblingSpot = (body) => {
   const m = SPOT.exec(String(body).trim());
-  return m ? { file: m[1].trim(), line: Number(m[2]) } : null;
+  if (!m) return null;
+  // 2026-12-11: on Linux and macOS a whole path starts with "/"; it is kept when that file is there, so the line names
+  // the repository's file. A leading "/" before a repository-relative name is dropped, as before (and always on Windows).
+  const file = m[2].trim();
+  const whole = m[1] && process.platform !== 'win32' && fs.existsSync('/' + file) ? '/' : '';
+  return { file: whole + file, line: Number(m[3]) };
 };
 export const siblingFile = (body) => { const s = siblingSpot(body); return s ? s.file : ''; };
 

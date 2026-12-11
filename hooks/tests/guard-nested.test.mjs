@@ -38,7 +38,8 @@ function spawnHook(script, input, { env = process.env, timeout = 60000 } = {}) {
 async function decide(hook, command, { cwd, tool = 'PowerShell' } = {}) {
   const input = JSON.stringify({ cwd, tool_name: tool, hook_event_name: 'PreToolUse', tool_input: { command } });
   const started = Date.now();
-  const run = await spawnHook(path.join(hooks, hook), input, { env: { ...process.env, TEMP: fakeTemp, TMP: fakeTemp } });
+  // os.tmpdir() reads TEMP/TMP on Windows and TMPDIR first on Linux and macOS.
+  const run = await spawnHook(path.join(hooks, hook), input, { env: { ...process.env, TEMP: fakeTemp, TMP: fakeTemp, TMPDIR: fakeTemp } });
   assert.equal(run.killed, false, hook + ' gave no decision before the test stopped it: ' + command);
   const out = run.stdout.trim() ? JSON.parse(run.stdout) : {};
   const h = out.hookSpecificOutput || {};
@@ -70,8 +71,9 @@ function leakyPush(name) {
   return src;
 }
 const msys = p => p.replace(/^([A-Za-z]):\\/, (_, d) => '/' + d.toLowerCase() + '/').replace(/\\/g, '/');
+// The grammar corpus is a Windows machine's (drive paths, wsl); it runs with Windows path rules on every system.
 const base = 'C:\\work\\repo';
-const parse = (cmd, tool = 'Bash', extra = {}) => shell.parseCommand(cmd, { cwd: base, tool, home: 'C:\\Users\\dev', tmp: 'C:\\Users\\dev\\AppData\\Local\\Temp', ...extra });
+const parse = (cmd, tool = 'Bash', extra = {}) => shell.parseCommand(cmd, { cwd: base, tool, home: 'C:\\Users\\dev', tmp: 'C:\\Users\\dev\\AppData\\Local\\Temp', platform: 'win32', ...extra });
 const gits = (cmd, tool, extra) => parse(cmd, tool, extra).filter(r => r.git);
 
 // ---------------------------------------------------------------------------
@@ -94,7 +96,7 @@ test('H1 grammar: the remote command of ssh is parsed and marked as another mach
 test('H1 grammar: here-document bodies fed to a shell, ssh or a database client are seen', () => {
   const nested = (cmd, program) => parse(cmd).filter(r => r.nested && r.program === program);
   assert.equal(nested("bash <<'EOF'\ncd x\ngit push origin HEAD:main\nEOF", 'git')[0].git.sub, 'push');
-  assert.equal(nested("bash <<'EOF'\ncd x\ngit push origin HEAD:main\nEOF", 'git')[0].cwd, path.join(base, 'x'), 'a local shell keeps the directory');
+  assert.equal(nested("bash <<'EOF'\ncd x\ngit push origin HEAD:main\nEOF", 'git')[0].cwd, path.win32.join(base, 'x'), 'a local shell keeps the directory');
   assert.equal(nested("sh -s <<EOF\nrm -rf src\nEOF", 'rm').length, 1);
   assert.equal(nested("cat <<'EOF' | bash\ngit push\nEOF", 'git')[0].git.sub, 'push');
   assert.equal(nested('echo "git push origin HEAD:main" | bash', 'git')[0].git.sub, 'push');
