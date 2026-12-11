@@ -6,12 +6,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
-const hooks = process.env.WORKFLOW_HOOKS_ROOT || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const libFile = path.join(hooks, 'lib', 'heartbeat.cjs');
-const { BEAT_MS, DEAD_MS, beat, alive } = createRequire(import.meta.url)(libFile);
+const require = createRequire(import.meta.url);
+// A plain relative require, so the red-proof tool sees which names each test takes from the new file.
+const { BEAT_MS, DEAD_MS, beat, alive } = require('../lib/heartbeat.cjs');
+const libFile = require.resolve('../lib/heartbeat.cjs');
 // A process id no system hands out (above Linux's pid_max limit, macOS's 99999 and any Windows id in use).
 const NO_PROCESS = 2147483644;
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'heartbeat-'));
@@ -94,6 +94,7 @@ test('a holder process that exits never keeps the lock alive', () => {
     const r = spawnSync(process.execPath, ['-e', code], { encoding: 'utf8', timeout: 10000 });
     assert.equal(r.status, 0, r.stderr);
     // The beat's worker is unref'd: the process ended when its own work ended, and its id is now free or another's.
+    assert.equal(alive(file, r.pid), false, 'the ended holder keeps nothing alive');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 

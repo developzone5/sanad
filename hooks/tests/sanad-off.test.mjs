@@ -6,11 +6,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
-const hooks = process.env.WORKFLOW_HOOKS_ROOT || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const { matchOff, isOff, record, stateFile } = createRequire(import.meta.url)(path.join(hooks, 'lib', 'sanad-off.cjs'));
+const require = createRequire(import.meta.url);
+// A plain relative require, so the red-proof tool sees which names each test takes from the new file.
+const { matchOff, isOff, record, stateFile } = require('../lib/sanad-off.cjs');
 const tmp = () => fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'sanad-off-')));
 const git = (cwd, ...a) => execFileSync('git', a, { cwd, stdio: 'ignore' });
 

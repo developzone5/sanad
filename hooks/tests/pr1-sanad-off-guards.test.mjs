@@ -14,7 +14,8 @@ import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
 const hooks = process.env.WORKFLOW_HOOKS_ROOT || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const sanadOff = require(path.join(hooks, 'lib', 'sanad-off.cjs'));
+// Loaded only where a test needs the record's file name, so this file loads on a tree without the switch.
+const sanadOff = { stateFile: (env) => require(path.join(hooks, 'lib', 'sanad-off.cjs')).stateFile(env) };
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pr1-sanad-off-'));
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
 const fakeTemp = path.join(root, 'faketemp');
@@ -43,18 +44,23 @@ function repo() {
   gitIn(dir, 'commit', '-q', '-m', 'init');
   return dir;
 }
+/** The owner types `prompt` in session `session`: the real switch hook (sanad-switch.js) gets it, as the host gives it. */
+function typed(prompt, session, cwd, dir) {
+  const r = spawnSync(process.execPath, [path.join(hooks, 'sanad-switch.js')], {
+    input: JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: session, cwd, prompt }),
+    encoding: 'utf8', windowsHide: true, env: { ...process.env, SANAD_STATE_DIR: dir },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /Sanad is (off|on again)/, `the switch hook answered "${prompt}"`);
+}
 /** A state folder with the given switch: 'session' or 'project' off, 'none', 'broken' (unreadable), or 'session-on'
- *  in an off project. */
+ *  in an off project. Each is set the way the owner sets it: by typed words. */
 function stateWith(kind, cwd) {
   const dir = fs.mkdtempSync(path.join(root, 'state-'));
-  const env = { SANAD_STATE_DIR: dir };
-  if (kind === 'session') assert.ok(sanadOff.record({ session_id: SESSION, cwd, kind: 'session', env }));
-  if (kind === 'project') assert.ok(sanadOff.record({ session_id: 'another-session', cwd, kind: 'project', env }));
-  if (kind === 'session-on') {
-    assert.ok(sanadOff.record({ session_id: 'another-session', cwd, kind: 'project', env }));
-    assert.ok(sanadOff.record({ session_id: SESSION, cwd, kind: 'on-session', env }));
-  }
-  if (kind === 'broken') fs.writeFileSync(sanadOff.stateFile(env), '{ not json');
+  if (kind === 'session' || kind === 'broken') typed('do not use Sanad', SESSION, cwd, dir);
+  if (kind === 'project' || kind === 'session-on') typed('do not use Sanad in this project', 'another-session', cwd, dir);
+  if (kind === 'session-on') typed('use Sanad again', SESSION, cwd, dir);
+  if (kind === 'broken') fs.writeFileSync(sanadOff.stateFile({ SANAD_STATE_DIR: dir }), '{ not json');
   return dir;
 }
 function decide(hook, command, cwd, state, extra = {}) {
@@ -98,7 +104,7 @@ test('[item 2] only this session\'s or this project\'s switch counts: an unreada
   const dir = repo();
   assert.equal(policy(DROPPED[0], dir, stateWith('session', dir)).decision, 'allow', 'this session off: dropped');
   const other = fs.mkdtempSync(path.join(root, 'state-'));
-  assert.ok(sanadOff.record({ session_id: 'another-session', cwd: dir, kind: 'session', env: { SANAD_STATE_DIR: other } }));
+  typed('do not use Sanad', 'another-session', dir, other);
   for (const state of [stateWith('broken', dir), stateWith('session-on', dir), other]) {
     for (const c of DROPPED) assert.notEqual(policy(c, dir, state).decision, 'allow', c);
   }

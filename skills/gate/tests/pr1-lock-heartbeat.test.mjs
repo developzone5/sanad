@@ -32,7 +32,7 @@ const holdIn = (host, side) => `const { holdTestMachine, lockDir } = await impor
   console.log('HELD ' + JSON.stringify(fs.readdirSync(lockDir(${JSON.stringify(host)})).sort()));
   release();`;
 
-test('test machine: the file of a live process id that nobody touched for 20 s is taken over', () => {
+test('test machine: the file of a live process id that nobody touched for 20 s is taken over; one touched just now is waited for', async () => {
   const dir = lockDir('pc-stale');
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `proof-${LIVE}.json`);
@@ -43,9 +43,11 @@ test('test machine: the file of a live process id that nobody touched for 20 s i
   assert.match(r.stdout, /^HELD \["check-\d+\.json"\]$/m, 'the stale proof file was removed and the check went on: ' + r.stdout);
   assert.doesNotMatch(r.stdout, /waiting for/);
   assert.equal(fs.existsSync(file), false);
+  // The same live process id with a file touched just now: waited for, and the run goes on once it is gone.
+  await waitedFor();
 });
 
-test('test machine: the file of a live process id touched just now is waited for, and the run goes on once it is gone', async () => {
+async function waitedFor() {
   const dir = lockDir('pc-fresh');
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `proof-${LIVE}.json`);
@@ -64,7 +66,7 @@ test('test machine: the file of a live process id touched just now is waited for
     assert.equal(await ended, 0, out);
     assert.match(out, /^HELD \["check-\d+\.json"\]$/m);
   } finally { child.kill(); }
-});
+}
 
 test('test machine: the run that holds touches its own file every few seconds, while it holds', async () => {
   const release = await holdTestMachine('pc-own', 'proof', 'red-proof', { stepMs: 100, say: () => {} });

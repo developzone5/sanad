@@ -60,7 +60,7 @@ function setup() {
   return { root, repo, state, env, run, calls, ask, done };
 }
 
-test('not asked for in this task: sync, preflight, the web start and an agent launch say NO-REMOTE (exit 3) and call nothing there', () => {
+test('not asked for in this task: sync, preflight, the web start and an agent launch say NO-REMOTE (exit 3) and call nothing there; once asked, the sync and the launch go on there', () => {
   const s = setup();
   try {
     for (const [script, ...args] of [['remote-sync.sh'], ['remote-sync.sh', '--project'], ['remote-preflight.sh'], ['remote-preflight.sh', '--db'], ['remote-web.sh', 'start'], ['orca-launch.sh', '--role', 'review', 'env', 'C:/w', 'C:/b.md']]) {
@@ -70,12 +70,7 @@ test('not asked for in this task: sync, preflight, the web start and an agent la
       assert.equal(r.out.trim().split(/\r?\n/).pop(), NOT_ASKED, name);
       assert.deepEqual(s.calls(), [], name + ': no ssh, scp, orca or curl call');
     }
-  } finally { s.done(); }
-});
-
-test('asked for in this task: the sync and the agent launch go on to the second PC', () => {
-  const s = setup();
-  try {
+    // Asked for in this task (same folder, same saved host): the sync and the agent launch go on to the second PC.
     s.ask();
     const launch = s.run('orca-launch.sh', '--role', 'review', 'env', 'C:/w', 'C:/b.md');
     assert.doesNotMatch(launch.out, /NO-REMOTE/, launch.out);

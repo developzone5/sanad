@@ -14,6 +14,8 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { askSecondPc, OWNER_WORDS } from './second-pc-fixture.mjs';
+// A static import (second-pc.mjs reads the environment only when called), so the red-proof tool sees which tests use it.
+import * as pc from '../../../scripts/remote/second-pc.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const scripts = path.join(here, '..', 'scripts');
@@ -33,7 +35,6 @@ process.env.GIT_CONFIG_GLOBAL = emptyConfig;
 process.env.GIT_CONFIG_NOSYSTEM = '1';
 process.env.CLAUDE_CODE_SESSION_ID = '';
 const env = () => ({ ...process.env });
-const pc = await import(pathToFileURL(secondPcFile).href);
 
 let n = 0;
 /** A work folder with a commit, the second PC saved in its settings, and a task (not asked for yet). */
@@ -180,6 +181,7 @@ test('no setting or no task: the ask is not saved (exit 3) and says why', () => 
   const r = sanad('remote', '--repo', none.repo, '--words', OWNER_WORDS);
   assert.equal(r.status, 3, r.stdout + r.stderr);
   assert.match(r.stdout, /^REMOTE: not saved — no second PC is set/);
+  assert.deepEqual([pc.secondPc(none.repo).on, fs.existsSync(path.join(none.notes, 'second-pc.json'))], [false, false], 'nothing turned on, nothing saved');
   const bare = path.join(root, 'bare-task');
   fs.mkdirSync(bare);
   execFileSync('git', ['init', '-q'], { cwd: bare, windowsHide: true });
@@ -187,6 +189,7 @@ test('no setting or no task: the ask is not saved (exit 3) and says why', () => 
   const r2 = sanad('remote', '--repo', bare, '--words', OWNER_WORDS);
   assert.equal(r2.status, 3, r2.stdout + r2.stderr);
   assert.match(r2.stdout, /^REMOTE: not saved — no task for this work folder; run sanad\.mjs start first$/m);
+  assert.equal(pc.secondPc(bare).why, 'no-task');
 });
 
 test('the start of a task with a saved host says the work runs on this PC because the owner did not ask', () => {
@@ -199,6 +202,7 @@ test('the start of a task with a saved host says the work runs on this PC becaus
   const r = sanad('start', '--repo', repo, '--notes', notes, '--engine', 'claude');
   assert.match(r.stdout, /^MODE: one PC — pc-other is saved; the owner did not ask for it in this task$/m, r.stdout + r.stderr);
   assert.doesNotMatch(r.stdout, /MODE: two PCs/);
+  assert.deepEqual(pc.secondPc(repo, { notes }), { on: false, host: 'pc-other', why: 'not-asked' }, 'the start line and the rule agree');
 });
 
 test('evidence and the proof: a saved host without the ask binds nothing there and runs the proof here', async () => {
@@ -208,8 +212,10 @@ test('evidence and the proof: a saved host without the ask binds nothing there a
   const there = taskOf(w.repo).folder.replace(/\//g, '\\');
   const ssh = process.platform === 'win32' ? 'ssh.exe' : 'ssh';
   const line = ['-o', 'BatchMode=yes', 'pc2', `cd /d ${there}\\Server && dotnet test`];
+  assert.equal(pc.taskThere(w.repo), null);
   assert.equal(remoteTarget(ssh, line, w.repo), null, 'saved, not asked: no test machine to bind to');
   askSecondPc(w.repo, { state, notes: w.notes });
+  assert.equal(pc.taskThere(w.repo).folder.replace(/\//g, '\\'), there, 'asked: the task folder there is the one the line names');
   assert.equal(remoteTarget(ssh, line, w.repo).host, 'pc2', 'asked: the run is bound there');
 
   // The proof: a saved host, not asked: one line, and it runs here (here: --show-remote has nothing to show).
@@ -241,4 +247,9 @@ test('the files copied to the second PC never import second-pc.mjs or notes.mjs 
   const files = [...names.map((s) => path.join(scripts, s)), path.join(remoteDir, 'task-folder.mjs')];
   const staticImport = /^\s*(?:import|export)\b[^;]*?\bfrom\s+['"][^'"]*\b(?:second-pc|notes)\.mjs['"]/m;
   for (const file of files) assert.doesNotMatch(fs.readFileSync(file, 'utf8'), staticImport, path.basename(file));
+  // The copy that needs the rule (red-proof.mjs) reaches second-pc.mjs by a dynamic import, and uses its secondPc.
+  const lazy = /\{ secondPc \} = await import\(new URL\('\.\.\/\.\.\/\.\.\/scripts\/remote\/second-pc\.mjs', import\.meta\.url\)\)/;
+  assert.ok(names.includes('red-proof.mjs'), 'red-proof.mjs is copied');
+  assert.match(fs.readFileSync(path.join(scripts, 'red-proof.mjs'), 'utf8'), lazy);
+  assert.equal(typeof pc.secondPc, 'function', 'red-proof.mjs calls second-pc.mjs\'s secondPc');
 });

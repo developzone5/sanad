@@ -12,7 +12,17 @@ import test from 'node:test';
 
 const hooks = process.env.WORKFLOW_HOOKS_ROOT || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const hook = path.join(hooks, 'check-lock-guard.js');
-const off = createRequire(import.meta.url)(path.join(hooks, 'lib', 'sanad-off.cjs'));
+// Loaded only where a test needs the record's file name, so this file loads on a tree without the switch.
+const off = { stateFile: (env) => createRequire(import.meta.url)(path.join(hooks, 'lib', 'sanad-off.cjs')).stateFile(env) };
+/** The owner types `prompt` in session `session`: the real switch hook (sanad-switch.js) gets it, as the host gives it. */
+function typed(prompt, session, cwd, env) {
+  const r = spawnSync(process.execPath, [path.join(hooks, 'sanad-switch.js')], {
+    input: JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: session, cwd, prompt }),
+    encoding: 'utf8', windowsHide: true, timeout: 30000, env,
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /Sanad is (off|on again)/, `the switch hook answered "${prompt}"`);
+}
 
 function setup() {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'pr1-lock-guard-off-')));
@@ -40,10 +50,10 @@ test('Sanad off for this session: a live lock refuses nothing; another session i
   const t = setup();
   try {
     assert.equal(t.decide('s-1'), 'deny', 'the lock refuses while Sanad is on');
-    assert.equal(off.record({ session_id: 's-1', kind: 'session', env: t.env }), true);
+    typed('do not use Sanad', 's-1', t.repo, t.env);
     assert.equal(t.decide('s-1'), 'allow');
     assert.equal(t.decide('s-2'), 'deny', 'only the session the owner switched off');
-    assert.equal(off.record({ session_id: 's-1', kind: 'on-session', env: t.env }), true);
+    typed('use Sanad again', 's-1', t.repo, t.env);
     assert.equal(t.decide('s-1'), 'deny', '"use Sanad again" brings the guard back');
   } finally { t.done(); }
 });
@@ -51,7 +61,7 @@ test('Sanad off for this session: a live lock refuses nothing; another session i
 test('Sanad off for this project: every session in it is let through', () => {
   const t = setup();
   try {
-    assert.equal(off.record({ session_id: 's-1', cwd: t.repo, kind: 'project', env: t.env }), true);
+    typed('do not use Sanad in this project', 's-1', t.repo, t.env);
     assert.equal(t.decide('s-1'), 'allow');
     assert.equal(t.decide('s-9'), 'allow');
   } finally { t.done(); }
@@ -60,6 +70,8 @@ test('Sanad off for this project: every session in it is let through', () => {
 test('a switch record that cannot be read leaves the guard on', () => {
   const t = setup();
   try {
+    typed('do not use Sanad', 's-1', t.repo, t.env);
+    assert.equal(t.decide('s-1'), 'allow', 'the switch is read while its record is whole');
     fs.writeFileSync(off.stateFile(t.env), '{ not json');
     assert.equal(t.decide('s-1'), 'deny');
   } finally { t.done(); }
