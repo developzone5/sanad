@@ -82,23 +82,24 @@ const DROPPED = ['git reset --hard HEAD~1', 'git branch -D topic', 'rm -r src/ol
 // Push and PR checks, the catastrophic delete and a sanad.* config write: kept, answer for answer.
 const KEPT = ['git push origin HEAD', 'git push --force origin HEAD', 'gh pr create --draft --base staging --title t --body b', 'gh pr merge 1', 'gh release create v1', 'rm -rf /', 'git config sanad.lane workflow', 'git config --global sanad.attribution allow'];
 
-for (const scope of ['session', 'project']) {
-  test(`[item 2] Sanad off for the ${scope}: asks and denies outside push and PR checks are dropped; push and PR checks, the catastrophic delete and sanad.* config answer as with Sanad on`, () => {
-    const dir = repo();
-    const on = stateWith('none', dir);
-    const off = stateWith(scope, dir);
-    for (const c of DROPPED) {
-      assert.notEqual(policy(c, dir, on).decision, 'allow', 'with Sanad on: ' + c);
-      const d = policy(c, dir, off);
-      assert.equal(d.decision, 'allow', c + ' -> ' + d.reason);
-    }
-    for (const c of KEPT) {
-      const a = policy(c, dir, on), b = policy(c, dir, off);
-      assert.notEqual(a.decision, 'allow', 'with Sanad on: ' + c);
-      assert.deepEqual(b, a, c);
-    }
-  });
+function offFor(scope) {
+  const dir = repo();
+  const on = stateWith('none', dir);
+  const off = stateWith(scope, dir);
+  for (const c of DROPPED) {
+    assert.notEqual(policy(c, dir, on).decision, 'allow', 'with Sanad on: ' + c);
+    const d = policy(c, dir, off);
+    assert.equal(d.decision, 'allow', c + ' -> ' + d.reason);
+  }
+  for (const c of KEPT) {
+    const a = policy(c, dir, on), b = policy(c, dir, off);
+    assert.notEqual(a.decision, 'allow', 'with Sanad on: ' + c);
+    assert.deepEqual(b, a, c);
+  }
 }
+// One test per scope, each with its own plain title (the proof tool reads titles from the source).
+test('[item 2] Sanad off for the session: asks and denies outside push and PR checks are dropped; push and PR checks, the catastrophic delete and sanad.* config answer as with Sanad on', () => offFor('session'));
+test('[item 2] Sanad off for the project: asks and denies outside push and PR checks are dropped; push and PR checks, the catastrophic delete and sanad.* config answer as with Sanad on', () => offFor('project'));
 
 test('[item 2] only this session\'s or this project\'s switch counts: an unreadable file, "use Sanad again" for this session, or another session\'s switch keep the guards', () => {
   const dir = repo();
