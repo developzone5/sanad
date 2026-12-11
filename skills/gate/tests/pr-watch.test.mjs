@@ -517,7 +517,10 @@ test('head changed while watching, a red check on the old commit: not a FAIL for
   const r = run(sc, '--pr', '12', '--timeout-min', '0.001');
   assert.equal(r.status, 4, r.all);
   assert.doesNotMatch(r.stdout, /PR CHECKS: FAIL/);
-  assert.match(r.last, /head changed from aaaaaaaaaa to bbbbbbbbbb/);
+  // A slow runner is out of time first: the last line says the head changed. A fast one says so as it moves to the new
+  // commit, and ends PENDING on it (2026-12-11, ubuntu). Either way the change is said and the end is PENDING.
+  assert.match(r.last, /^PR CHECKS: PENDING/);
+  assert.match(r.all, /head changed from aaaaaaaaaa to bbbbbbbbbb/);
 });
 
 test('head changed while watching, time remains: the old result is forgotten and the new commit is watched to PASS', () => {

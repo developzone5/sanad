@@ -42,16 +42,17 @@ test('this repository: every test file of both suites is in exactly one part, an
   assert.equal(count, all, 'each test file once: the parts hold as many files as the two suites');
 });
 
-// 2026-12-11 (owner): GitHub runs at most 5 macOS jobs at once; validate is one, so the parts run in at most 4.
-test('macOS: every part in exactly one of at most 4 groups, the matrix line names them, and the workflow uses it', () => {
-  assert.equal(MACOS_JOBS, 4);
+// 2026-12-11 (owner): macOS runs 3 jobs in all, validate inside the first; a job waiting for a Mac is not cancelled at 15 min.
+test('macOS: every part in exactly one of at most 3 groups, the matrix line names them, and the workflow uses it', () => {
+  assert.equal(MACOS_JOBS, 3);
   assert.deepEqual(macosProblems(), []);
   assert.ok(MACOS_GROUPS.length <= MACOS_JOBS);
   assert.deepEqual(MACOS_GROUPS.flat().sort(), PARTS.map((p) => p.name).sort(), 'each part once');
   const r = tool('matrix', REPO);
   const line = r.out.split('\n').find((l) => l.startsWith('macos='));
   assert.deepEqual(JSON.parse(line.slice('macos='.length)), { group: MACOS_GROUPS.map((g) => g.join('+')) });
-  // The workflow: no part job on macOS; one macOS job per group; with validate, at most 5 macOS jobs.
+  // The workflow: no part or validate job on macOS; one macOS job per group, the first also validating; macOS waits up
+  // to 30 minutes, Windows and Linux keep 15.
   const yml = fs.readFileSync(path.join(REPO, '.github', 'workflows', 'tests.yml'), 'utf8').replace(/\r\n/g, '\n');
   const jobs = yml.split(/\n(?=  [\w-]+:\n)/);
   const job = (name) => jobs.find((j) => j.startsWith(`  ${name}:\n`) || j.includes(`\n  ${name}:\n`)) || '';
@@ -59,8 +60,16 @@ test('macOS: every part in exactly one of at most 4 groups, the matrix line name
   assert.match(job('tests-macos'), /runs-on: macos-latest/);
   assert.match(job('tests-macos'), /group: \$\{\{ fromJSON\(needs\.parts\.outputs\.macos\)\.group \}\}/);
   assert.match(job('parts'), /macos: \$\{\{ steps\.parts\.outputs\.macos \}\}/);
-  assert.match(job('validate'), /os: \[windows-latest, ubuntu-latest, macos-latest\]/);
-  assert.equal(1 + MACOS_GROUPS.length <= 5, true);
+  assert.match(job('validate'), /os: \[windows-latest, ubuntu-latest\]/);
+  assert.match(job('validate'), /timeout-minutes: 15\n/);
+  assert.match(job('tests'), /timeout-minutes: 15\n/);
+  assert.match(job('tests-macos'), /timeout-minutes: 30\n/);
+  for (const step of ['claude plugin validate .', "scripts/setup.mjs') --check", 'node --test']) {
+    assert.ok(job('validate').includes(step), 'validate: ' + step);
+    const block = job('tests-macos').split(/\n {6}- /).find((s) => s.includes(step)) || '';
+    assert.ok(block, 'tests-macos: ' + step);
+    assert.match(block, /\n {8}if: strategy\.job-index == 0\n/, 'only in the first group: ' + step);
+  }
 });
 
 test('macOS groups: a part in no group, in two, an unknown name, an empty group and too many groups fail', () => {

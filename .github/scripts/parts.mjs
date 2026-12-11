@@ -13,10 +13,10 @@
 //   node parts.mjs matrix [<repo>]   the check, then the GitHub matrix lines: matrix={"part":[…]} (Windows and Linux,
 //                                    one job a part) and macos={"group":["a+b",…]} (macOS, the parts in MACOS_GROUPS)
 //
-// 2026-12-11 (owner, any machine): GitHub runs at most 5 macOS jobs at once; more wait in a queue. The macOS validate
-// job is one of them, so the parts run in at most MACOS_JOBS macOS jobs, each running its group's parts one after the
-// other. Every part is in exactly one group (macosProblems), so every test still runs once on macOS. The groups pair a
-// longer part with a shorter one, by the times of the first three-system run (48815638893).
+// 2026-12-11 (owner, any machine): macOS jobs wait in GitHub's queue for a free Mac. Run 3 (48829389367) got 1 to 3 at
+// once, and a job that waited 15 minutes was cancelled. So macOS runs MACOS_JOBS jobs in all: each runs its group's
+// parts one after the other, and the first group's job also validates (tests.yml). Every part is in exactly one group
+// (macosProblems), so every test still runs once on macOS. The groups balance the macOS times of runs 2 and 3.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -36,7 +36,7 @@ export const PARTS = [
     'last2-pr-findings.test.mjs', 'last2-start-round.test.mjs', 'note-cap-tools.test.mjs', 'note-check-siblings.test.mjs',
     'orca-launch-effort.test.mjs', 'owner-questions.test.mjs', 'pr-watch.test.mjs', 'pre-review-stream.test.mjs',
     'pre-review.test.mjs', 'pr-link.test.mjs', 'proof-record-same-command.test.mjs', 'red-proof-ambiguous.test.mjs',
-    'review-brief-recheck.test.mjs', 'round-plan.test.mjs', 'run-steps.test.mjs', 'sanad-old-entries.test.mjs',
+    'remote-no-timeout.test.mjs', 'review-brief-recheck.test.mjs', 'round-plan.test.mjs', 'run-steps.test.mjs', 'sanad-old-entries.test.mjs',
     'sanad-size.test.mjs',
   ] },
   { name: 'gate-3', folder: GATE, files: [
@@ -75,8 +75,8 @@ export const PARTS = [
   { name: 'walk', folder: GATE, files: ['real-walk.test.mjs', 'light-path-walk.test.mjs'] },
 ];
 
-export const MACOS_JOBS = 4;
-export const MACOS_GROUPS = [['hooks', 'gate-5'], ['gate-1', 'gate-2'], ['gate-3', 'gate-4'], ['gate-6', 'walk']];
+export const MACOS_JOBS = 3;
+export const MACOS_GROUPS = [['gate-1', 'gate-2', 'gate-3'], ['hooks', 'gate-5'], ['gate-4', 'gate-6', 'walk']];
 
 /** The problems of the macOS groups: [] when there are at most MACOS_JOBS groups and every part is in exactly one. */
 export function macosProblems(parts = PARTS, groups = MACOS_GROUPS, max = MACOS_JOBS) {

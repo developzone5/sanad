@@ -34,6 +34,7 @@ jobs:
   # 2026-12-11 (owner, any machine): Windows, macOS and Linux run the same jobs: install as a developer does, setup, every
   # test part, the walks. PowerShell (pwsh) is on every GitHub runner, so each step has one text for all three.
   # The whole run has a 15-minute budget: a job still running at 15 minutes is stopped (GitHub's own limit is 6 hours).
+  # macOS validates inside its first test job (tests-macos), so it needs one Mac fewer.
   validate:
     name: validate, install and setup (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -41,7 +42,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        os: [windows-latest, ubuntu-latest]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -123,13 +124,15 @@ jobs:
       - name: Conflict check tests on git 2.39
         run: node --test hooks/tests/session-start-behind.test.mjs
 
-  # macOS: GitHub runs at most 5 macOS jobs at once. With validate, the parts run in 4 jobs (parts.mjs MACOS_GROUPS), each
-  # running its group's parts one after the other; every part is in exactly one group, so every test runs once here too.
+  # macOS: jobs wait in GitHub's queue for a free Mac (run 3 got 1 to 3 at once). So 3 jobs in all (parts.mjs
+  # MACOS_GROUPS), each running its group's parts one after the other, the first also validating; every part is in exactly
+  # one group, so every test runs once here too. The queue wait counts toward timeout-minutes: 30 here (owner,
+  # 2026-12-11), so a job waiting for a Mac is not cancelled; Windows and Linux keep 15.
   tests-macos:
-    name: ${{ matrix.group }} (macos-latest)
+    name: ${{ strategy.job-index == 0 && 'validate+' || '' }}${{ matrix.group }} (macos-latest)
     needs: parts
     runs-on: macos-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -147,6 +150,25 @@ jobs:
         run: npm install --no-save --prefix "$env:RUNNER_TEMP/tsfixture" typescript@5
 
       - uses: ./.github/actions/install-plugin
+
+      # The validate job's steps, on macOS (first group only).
+      - name: Validate the plugin
+        if: strategy.job-index == 0
+        shell: pwsh
+        run: claude plugin validate .
+
+      - name: Setup step again changes nothing
+        if: strategy.job-index == 0
+        shell: pwsh
+        env:
+          SANAD_SETUP_NO_TASKS: '1'
+        run: node (Join-Path $env:SANAD_ROOT 'scripts/setup.mjs') --check
+
+      - name: CI runner tests
+        if: strategy.job-index == 0
+        shell: pwsh
+        working-directory: .github/scripts
+        run: node --test
 
       # Each part of the group runs, even after one fails; the job fails when any part failed.
       - name: Tests of this group's parts (from the installed plugin)
