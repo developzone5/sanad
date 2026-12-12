@@ -135,6 +135,9 @@ export const TIME_LIMIT_TESTS = [
   // 2026-12-11 (owner, any machine): the edit must land in the second of the commit; a slow runner can miss that second.
   ...inTool('skills/gate/tests/proof-record-breaks.test.mjs',
     'a same-size edit in the second of the commit is seen after that second has passed, by every tree builder'),
+  // 2026-12-12 (Codex re-check PR 110 N16): add and close try the backlog lock once (waitMs 0) while the test holds it.
+  ...inTool('skills/gate/tests/pr2-r2-backlog.test.mjs',
+    '[r2 110 N16] add and close wait for the same lock: while another run holds it, neither writes'),
 ];
 // The test files that stop a helper process (git, a hook, a script) after a limit. Any test of them can fail on that stop, so
 // these failures are the clock there: the stop itself, or an exit code that is null because the process was stopped.
@@ -158,7 +161,7 @@ export const HELPER_LIMIT_FILES = [
     'red-proof-nothing.test.mjs', 'red-proof-old-red-facts.test.mjs', 'remote-no-timeout.test.mjs', 'red-proof-one-run.test.mjs', 'red-proof-resume.test.mjs',
     'red-proof-run-record.test.mjs', 'red-proof-scripts.test.mjs', 'red-proof-stuck-db.test.mjs', 'red-proof-u2.test.mjs', 'red-proof-v1.test.mjs',
     'red-proof-warm-join.test.mjs', 'red-proof-z3.test.mjs', 'red-proof.test.mjs', 'review-brief.test.mjs', 'run-steps.test.mjs',
-    'pr1-codex-redproof-project.test.mjs', 'pr1-codex-second-pc.test.mjs',
+    'pr1-codex-redproof-project.test.mjs', 'pr1-codex-second-pc.test.mjs', 'pr2-r2-win-command.test.mjs',
   ].map((n) => 'skills/gate/tests/' + n),
 ];
 export const HELPER_STOPPED = /\bspawn(?:Sync)? [^\n]* ETIMEDOUT\b|test timed out after \d+ms|Script execution timed out after \d+ms|Native probe must complete, not time out\.|gave no decision before the test stopped it|^\s*null !== \d+\s*$/m;

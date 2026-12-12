@@ -118,6 +118,9 @@ test('C6: Small with no CI job for the page side: the suite is due here, and the
 
 test('C6: Small with a CI job for the page side: the suite is left to CI, as before', async () => {
   const fx = fixture({ 'web.yml': FRONTEND_JOB });
+  // 2026-12-12 (Codex re-check PR 110 N1): CI covers the suite only in the folder the suite runs in here; web's package.json
+  // makes web that folder.
+  fs.writeFileSync(path.join(fx.repo, 'web', 'package.json'), '{}\n'); gitIn(fx.repo, 'add', 'web/package.json'); gitIn(fx.repo, 'commit', '-q', '-m', 'web package');
   await start(fx);
   const f = readFacts({ repo: fx.repo, notes: fx.notes });
   assert.match(f.suite.ci, /the PR's CI checks/);

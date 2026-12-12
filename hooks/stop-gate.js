@@ -349,8 +349,9 @@ function lastLines(text) {
 function questionParts(text) {
   const parts = [];
   for (const line of lastLines(text)) {
-    const asks = line.split(/(?<=[.!?？؟。…][*_)"'`»]*)\s+/).map((s) => s.trim()).filter((s) => ASK_END.test(s));
-    if (asks.length) parts.push({ line, asks });
+    const sentences = line.split(/(?<=[.!?？؟。…][*_)"'`»]*)\s+/).map((s) => s.trim()).filter(Boolean);
+    const asks = sentences.filter((s) => ASK_END.test(s));
+    if (asks.length) parts.push({ line, sentences, asks });
   }
   return parts;
 }
@@ -394,14 +395,18 @@ const ASK_WORDS = [
   // A push or PR approval: a push, a PR to open or publish.
   // 2026-12-12 (Codex review PR 110 F11): "opening the PR" and the Arabic push words (رفع / دفع a branch or changes, or
   // to GitHub; فتح PR) are a push or PR approval too. A bare دفع (also "payment") or رفع ("raise") is not.
+  // 2026-12-12 (Codex re-check, PR 110 N12): "هل أفتح Preview تلقائياً؟" matched the PR of Preview. In the Arabic form
+  // only a whole PR or PRs counts: no letter, digit or _ right after it.
   /\bpush(?:es|ed|ing)?\b|\b(?:open(?:s|ed|ing)?|creat(?:e|es|ed|ing)|draft(?:s|ed|ing)?|ready|rais(?:e|es|ed|ing))\b[^\n?]{0,40}\b(?:PRs?|pull requests?)\b|\bpublish/i,
-  /(?:رفع|دفع|نشر)\s+(?:ال)?(?:فرع|فروع|تغيير|تعديل|كود|التزام)|(?:رفع|دفع|نشر)[^\n؟?]{0,30}(?:GitHub|جيت\s?هاب|غيت\s?هاب|origin|الريموت|المستودع\s+البعيد)|طلب\s+(?:ال)?(?:دمج|سحب)|(?:فتح|إنشاء|انشاء|[أا]نشئ|رفع|نشر)\s+(?:الـ?\s?)?PRs?/i,
+  /(?:رفع|دفع|نشر)\s+(?:ال)?(?:فرع|فروع|تغيير|تعديل|كود|التزام)|(?:رفع|دفع|نشر)[^\n؟?]{0,30}(?:GitHub|جيت\s?هاب|غيت\s?هاب|origin|الريموت|المستودع\s+البعيد)|طلب\s+(?:ال)?(?:دمج|سحب)|(?:فتح|إنشاء|انشاء|[أا]نشئ|رفع|نشر)\s+(?:الـ?\s?)?PRs?(?![A-Za-z0-9_])/i,
   // The browser check.
   /\bbrowser\b|\bacceptance\b/i,
   /متصفح/,
   // A one-way door, or an override of a rule (CLAUDE.md "Conflicts and one-way doors").
   // 2026-12-12 (Codex review PR 110 F12): plural forms count ("delete both branches", "the shared databases").
-  /\b(?:drop|truncate|rotat(?:e|ion|ing)|revok(?:e|ing)|prod(?:uction)?|irreversible|one-way|volume prune|mass delete|override)\b|\bcannot be undone|\bcan['’]t be undone|\bnot recoverable|\bunrecoverable|\bdelet(?:e|es|ed|ing|ion)\b[^\n?]{0,40}\b(?:branch(?:es)?|rows?|data|tables?|databases?|dbs?|volumes?|records?)\b/i,
+  // 2026-12-12 (Codex re-check, PR 110 N13): "Should the list show deleted records?" read as a one-way door. The past
+  // form "deleted" describes rows already gone, so it is no approval: only delete, deletes, deleting and deletion count.
+  /\b(?:drop|truncate|rotat(?:e|ion|ing)|revok(?:e|ing)|prod(?:uction)?|irreversible|one-way|volume prune|mass delete|override)\b|\bcannot be undone|\bcan['’]t be undone|\bnot recoverable|\bunrecoverable|\bdelet(?:e|es|ing|ion)\b[^\n?]{0,40}\b(?:branch(?:es)?|rows?|data|tables?|databases?|dbs?|volumes?|records?)\b/i,
   // A new dependency or package (CLAUDE.md: "No new dependencies … without asking").
   /\b(?:add|adding|install|installing|introduce|introducing|bump|upgrade)\b[^\n?]{0,40}\b(?:dependenc(?:y|ies)|packages?|librar(?:y|ies)|nuget|npm|pip|crates?|gems?)\b|\bnew (?:dependenc(?:y|ies)|packages?|librar(?:y|ies))\b/i,
   // A migration down or remove.
@@ -484,13 +489,29 @@ function ownerSpokeLast() {
     return false;
   } catch (e) { return false; }
 }
+// 2026-12-12 (Codex re-check, PR 110 F10): a workflow mark covers one question only: the first question sentence at or
+// after the sentence that holds the mark (the ship brief's bare "Approve?", the question after a blocker's lead or the
+// browser check's address). Every other question sentence on that line needs its own exception word, so
+// "Pushing fix → PR base dev. Approve? Rename the helper?" is refused once.
+function partAllowed(p) {
+  // The mark is found on the whole line, as before; the sentence that holds it is the last one starting at or before it.
+  const hits = ASK_LINE_MARKS.map((re) => re.exec(p.line)).filter(Boolean).map((m) => m.index);
+  let marked = -1;
+  if (hits.length) {
+    const at = Math.min(...hits);
+    let from = 0;
+    p.sentences.forEach((s, i) => { const start = p.line.indexOf(s, from); if (start >= 0) { from = start + s.length; if (start <= at) marked = i; } });
+  }
+  const covered = marked < 0 ? -1 : p.sentences.findIndex((s, i) => i >= marked && ASK_END.test(s));
+  return p.sentences.every((s, i) => i === covered || !ASK_END.test(s) || ASK_WORDS.some((re) => re.test(s)));
+}
 function askAllowed(text) {
   const t = String(text || '');
   if (planMessage(t)) return true;
   const parts = questionParts(t);
   // 2026-12-12 (Codex review PR 110 F10): each question sentence is judged on its own, so "Shall I push the branch?
   // Should I rename the helper too?" is refused: every question needs its own exception word, or a workflow mark on its line.
-  if (parts.length && parts.every((p) => ASK_LINE_MARKS.some((re) => re.test(p.line)) || p.asks.every((s) => ASK_WORDS.some((re) => re.test(s))))) return true;
+  if (parts.length && parts.every(partAllowed)) return true;
   if (lastLines(t).some((l) => ASK_LIST_MARKS.some((re) => re.test(l)))) return true;
   return beforeCode() || ownerSpokeLast();
 }

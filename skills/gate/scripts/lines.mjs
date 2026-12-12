@@ -153,7 +153,15 @@ export function seedCheck(linesText, { date = new Date() } = {}) {
 
 // A negative word in an owner's go (F5): English no, not, n't, never, wait, stop, cancel, reject, disagree, decline; Arabic
 // لا, غير, لم, لن, ليس, لست, مش, مو, ما, بلاش, رفض/أرفض, each also with a joined و (and).
-export const NEGATIVE = /(?<![\p{L}])(?:no|not|nope|never|dont|wait|stop|cancel(?:led)?|reject(?:ed)?|disagree[ds]?|decline[ds]?|hold|و?(?:لا|غير|لم|لن|ليس|ليست|لست|مش|مو|ما|بلاش|رفض|أرفض|ارفض))(?![\p{L}])|n['’]t(?![\p{L}])/iu;
+// 2026-12-12 (Codex re-check, PR 110 F5): "ماني موافق" (Gulf: I do not agree) and "I cannot approve" still dropped a line.
+// The Gulf and Najdi negatives (ماني, مانيب, منيب, مانا, مب, مهب, موب), cannot, refuse and an objection count as no too.
+export const NEGATIVE = /(?<![\p{L}])(?:no|not|nope|nah|never|dont|cannot|wait|stop|cancel(?:led)?|reject(?:ed)?|refuse[ds]?|disagree[ds]?|decline[ds]?|objections?|hold|و?(?:لا|غير|لم|لن|ليس|ليست|لست|مش|مو|ما|ماني|مانيب|منيب|مانا|مب|مهب|موب|بلاش|رفض|أرفض|ارفض|أعترض|اعترض|معترض|اعتراض))(?![\p{L}])|n['’]t(?![\p{L}])/iu;
+// 2026-12-12 (Codex re-check, PR 110 N11): "موافق على ما سبق" (I agree with the above) and "No objections, go ahead" were
+// refused for their ما and No. These whole affirmative phrases are taken out of the go before the negative test; any
+// other negative word in the go still wins ("No objections, but wait" is no go).
+export const AFFIRMATIVE_PHRASES = /(?<![\p{L}])(?:no\s+(?:objections?|problems?|issues?|worries|concerns?)|not\s+a\s+problem|why\s+not|و?لا\s+(?:مانع|بأس|اعتراض)|و?لا\s+(?:يوجد|توجد)\s+(?:مانع|مشكل[ةه]|اعتراض)|و?ما\s+(?:عندي\s+|عندنا\s+|فيه\s+|في\s+|فيش\s+)?(?:مانع|بأس|اعتراض|مشكل[ةه])|و?مافي(?:ه|ش)?\s+(?:مانع|بأس|اعتراض|مشكل[ةه])|(?:على|مع|كل|بكل|حسب|بحسب|جميع)\s+ما|ما\s+(?:سبق|تقدم|ذكرت(?:ه)?|قلت(?:ه)?|اقترحت(?:ه)?|كتبت(?:ه)?))(?![\p{L}])/giu;
+/** True when the owner's quoted go says no: a negative word left after the whole affirmative phrases are taken out. */
+export function goSaysNo(go) { return NEGATIVE.test(String(go || '').replace(AFFIRMATIVE_PHRASES, ' ')); }
 
 async function main(argv) {
   const opt = (name) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
@@ -186,7 +194,7 @@ async function main(argv) {
     if (go !== null && !/(?<![\p{L}])(?:go|yes|ok|okay|approved?|تم|تمام|نعم|موافق)(?![\p{L}])/iu.test(go)) throw new Error(`--go "${go}" holds no go (go, yes, ok, approved, تم or نعم): only the owner's go on the plan closes a background sentence`);
     // 2026-12-12 (Codex review PR 110 F5): "غير موافق" (I disagree) matched موافق and "not ok" matched ok, so a no
     // dropped a ticket line. A negative word anywhere in the go wins: it is no go.
-    if (go !== null && NEGATIVE.test(go)) throw new Error(`--go "${go}" says no (a negative word: no, not, don't, wait, لا, غير, لم, ليس, مش …): only the owner's go on the plan closes a background sentence`);
+    if (go !== null && goSaysNo(go)) throw new Error(`--go "${go}" says no (a negative word: no, not, don't, wait, لا, غير, لم, ليس, مش …): only the owner's go on the plan closes a background sentence`);
     // Review F8 (2026-12-12): short --words (under 8 characters) count only as the owner's whole newest message in this
     // session (notes.mjs shortWordsRefusal); the session is found from --transcript, --repo or the notes folder's task.
     if (go === null && typeof opt('--words') === 'string' && !opt('--words').startsWith('--')) {

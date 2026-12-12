@@ -1025,7 +1025,20 @@ export function wholeSentences(message, words) {
 }
 // The needle of a note: the longest run of its text that a session log row holds as written (the scanner joins the
 // report's columns with " — "; a quote or a backslash is escaped in the row), 12 characters or more.
-const needleOf = (text) => { const runs = String(text || '').split(' — ').flatMap((c) => c.match(/[^"\\\u0000-\u001f]{12,}/g) || []).map((x) => x.trim()).filter((x) => x.length >= 12); const best = runs.sort((x, y) => y.length - x.length)[0]; return best ? best.slice(0, 80) : ''; };
+// 2026-12-12 (Codex re-check, PR 110 F9): a note of short columns only ("Gap — a.js:6 — null input — crashes") had no
+// run of 12 characters, so it was "not in this log" and an earlier "yes" still answered it. Such a note's needle is now
+// its parts (each run of 3 characters or more, 12 or more in all), and a row holds the note when it holds every part.
+// A needle is a list of parts; '' (no needle) only when the parts are too short to find the note.
+const NEEDLE_PART = /[^"\\\u0000-\u001f]+/g;
+const needleOf = (text) => {
+  const cols = String(text || '').split(' — ');
+  const runs = cols.flatMap((c) => c.match(/[^"\\\u0000-\u001f]{12,}/g) || []).map((x) => x.trim()).filter((x) => x.length >= 12);
+  const best = runs.sort((x, y) => y.length - x.length)[0];
+  if (best) return [best.slice(0, 80)];
+  const parts = [...new Set(cols.flatMap((c) => c.match(NEEDLE_PART) || []).map((x) => x.trim()).filter((x) => x.length >= 3))];
+  return parts.join('').length >= 12 ? parts : '';
+};
+const rowHolds = (row, needle) => needle.every((p) => row.includes(p));
 function claudeOwnerSaid(words, o, exact, repo, after = []) {
   let scan;
   try { scan = loadScan(); } catch { return null; }
@@ -1038,8 +1051,8 @@ function claudeOwnerSaid(words, o, exact, repo, after = []) {
   if (!file || !isFile(file)) return null;
   const want = flat(words);
   const rows = fs.readFileSync(file, 'utf8').split('\n');
-  let pending = [...new Set(after.map(needleOf).filter(Boolean))];
-  const seen = pending.filter((w) => rows.some((row) => row.includes(w)));
+  let pending = [...new Map(after.map(needleOf).filter(Boolean).map((n) => [n.join('\u0000'), n])).values()];
+  const seen = pending.filter((w) => rows.some((row) => rowHolds(row, w)));
   if (seen.length < pending.length) pending = [];   // a note not in this log: the whole log, as before
   // 2026-12-12 (Codex review PR 110 F6): a short word counts only as the owner's newest reply. A question-dialog answer is a
   // reply too, in its place in the log (found by the dialog call's id, as the scanner keeps it): an older dialog "yes"
@@ -1056,7 +1069,7 @@ function claudeOwnerSaid(words, o, exact, repo, after = []) {
   let any = false, newest = null;
   for (const row of rows) {
     if (!row.trim()) continue;
-    if (pending.length) pending = pending.filter((w) => !row.includes(w));
+    if (pending.length) pending = pending.filter((w) => !rowHolds(row, w));
     let entry; try { entry = JSON.parse(row); } catch { continue; }
     let said = null; try { said = scan.humanWords(entry); } catch { said = null; }
     // 2026-12-12 (Codex review PR 110 F9): the newest reply keeps whether it came after every note it answers.
@@ -1199,18 +1212,36 @@ async function taskReportLines(notesDir, transcript, repo = '') {
 // that starts with "TASK REPORT:" (end reads that line and prints no report of its own). A report that could not be
 // made is printed and not recorded, so the next passing run tries again.
 export const TASK_REPORT_RECORD = 'task-report.json';
+// 2026-12-12 (Codex re-check, PR 110 N18): a run stopped after 'wx' made the record and before it wrote it left an empty
+// file, and every later run said the report was printed. Only a saved record (JSON with a valid printedAt) suppresses the
+// report now; an empty or broken one is removed and claimed again. The record is claimed whole: written to a temp file
+// first, then linked to its name (a link fails when the name exists), so a run at the same time never reads it half
+// written. Where a link cannot be made, the 'wx' write as before.
+const savedAt = (file) => {
+  try { const at = JSON.parse(fs.readFileSync(file, 'utf8')).printedAt; return typeof at === 'string' && !Number.isNaN(Date.parse(at)) ? at : ''; } catch { return ''; }
+};
+function claimRecord(file, record) {
+  const temp = `${file}.${process.pid}.tmp`;
+  try {
+    fs.writeFileSync(temp, record);
+    try { fs.linkSync(temp, file); return true; }
+    catch (error) { if (error && error.code === 'EEXIST') return false; }
+    try { fs.writeFileSync(file, record, { flag: 'wx' }); return true; }
+    catch (error) { if (error && error.code === 'EEXIST') return false; throw error; }
+  } finally { try { fs.rmSync(temp, { force: true }); } catch { /* gone */ } }
+}
 function reportOnce(notesDir, report) {
   if (!report || !notesDir || /^TASK REPORT: not made\b/.test(report)) return report;
   const file = path.join(notesDir, TASK_REPORT_RECORD);
   try {
-    fs.writeFileSync(file, JSON.stringify({ printedAt: new Date().toISOString() }, null, 2) + '\n', { flag: 'wx' });
+    for (let tries = 0; tries < 2; tries++) {
+      if (claimRecord(file, JSON.stringify({ printedAt: new Date().toISOString() }, null, 2) + '\n')) return report;
+      const at = savedAt(file);
+      if (at) return `TASK REPORT: printed once already for this task (${at}): not printed again`;
+      fs.rmSync(file, { force: true });   // empty or broken: no report was saved as printed
+    }
     return report;
-  } catch (error) {
-    if (!error || error.code !== 'EEXIST') return report;
-    let at = '';
-    try { at = String(JSON.parse(fs.readFileSync(file, 'utf8')).printedAt || ''); } catch { at = ''; }
-    return `TASK REPORT: printed once already for this task${at ? ` (${at})` : ''}: not printed again`;
-  }
+  } catch { return report; }
 }
 // The outside-the-ticket items of the notes folder (siblings.md OUTSIDE PR lines). Review F14 (2026-12-12): the gate
 // wrote them into the repository's backlog with no owner step, and the next brief read them as known. The gate now only
@@ -1226,10 +1257,12 @@ async function backlogLines(repo, notesDir) {
   try {
     const items = await outsideOf(notesDir);
     if (!items.length) return [];
-    const { itemText } = await import('./backlog.mjs');
+    // 2026-12-12 (Codex re-check, PR 110 N17): an item's own words, as backlog.mjs adds them (describe keeps a last
+    // " · status: closed" of the item's text; itemText reads a stored line).
+    const { describe } = await import('./backlog.mjs');
     return [`BACKLOG: ${items.length} outside-the-ticket item(s) on the end list, not written: the owner's end-list answer decides. When he keeps them out of this PR, save his words; that adds them to the repository backlog:`,
       `NEXT: node ${quote(slash(path.join(here, 'notes.mjs')))} decide --kind outside --words "<his words>" --repo ${quote(slash(repo))} --notes ${quote(slash(notesDir))}`,
-      ...items.map((it) => `BACKLOG ITEM: ${itemText(it)}`)];
+      ...items.map((it) => `BACKLOG ITEM: ${describe(it)}`)];
   } catch (error) { return [`BACKLOG: not read (${String(error && error.message || error).split(/\r?\n/)[0]})`]; }
 }
 // decide --kind outside: the owner's end-list answer keeps the outside-the-ticket items out of this PR; they go to the

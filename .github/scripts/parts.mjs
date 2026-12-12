@@ -32,6 +32,7 @@ export const PARTS = [
     'review-brief-code.test.mjs', 'right-first-time.test.mjs', 'stack.test.mjs', 'test-machine-lock.test.mjs',
     'pr2-proof-machine-lock.test.mjs', 'pr2-proof-heavy-jobs.test.mjs', 'pr2-proof-helper-tests.test.mjs',
     'pr2-review-lock.test.mjs', 'pr2-codex-lock-round-timer.test.mjs',
+    'pr2-r2-ci-coverage.test.mjs',
   ] },
   { name: 'gate-2', folder: GATE, files: [
     'evidence-line-guards-round3.test.mjs', 'evidence-remote.test.mjs', 'last2-plan-places.test.mjs',
@@ -40,6 +41,7 @@ export const PARTS = [
     'pre-review.test.mjs', 'pr-link.test.mjs', 'proof-record-same-command.test.mjs', 'red-proof-ambiguous.test.mjs',
     'remote-no-timeout.test.mjs', 'review-brief-recheck.test.mjs', 'round-plan.test.mjs', 'run-steps.test.mjs', 'sanad-old-entries.test.mjs',
     'sanad-size.test.mjs', 'pr2-steps-together.test.mjs', 'pr2-steps-plan.test.mjs', 'pr2-steps-rounds.test.mjs',
+    'pr2-r2-go-words.test.mjs', 'pr2-r2-learnings.test.mjs',
   ] },
   { name: 'gate-3', folder: GATE, files: [
     'browser-start.test.mjs', 'check-test-asserts.test.mjs', 'check-ticket-lines.test.mjs', 'guard-score.test.mjs',
@@ -50,6 +52,7 @@ export const PARTS = [
     'speed-part3-places.test.mjs', 'pr1-second-pc.test.mjs', 'pr1-red-proof-node-test.test.mjs',
     'pr2-notes-ci-every-size.test.mjs', 'pr2-notes-round-count.test.mjs', 'pr2-notes-short-reply.test.mjs',
     'pr1-codex-second-pc.test.mjs', 'pr1-codex-redproof-project.test.mjs',
+    'pr2-r2-win-command.test.mjs',
   ] },
   { name: 'gate-4', folder: GATE, files: [
     'check-commits.test.mjs', 'design-before-code.test.mjs', 'evidence-remote-dirty.test.mjs', 'git-bash.test.mjs',
@@ -79,6 +82,7 @@ export const PARTS = [
     'round-limit.test.mjs', 'run-summary.test.mjs', 'sanad-contract.test.mjs', 'siblings.test.mjs',
     'small-both-engines.test.mjs', 'start-side-by-side.test.mjs', 'steps.test.mjs', 'test-brief-shapes.test.mjs',
     'ts-parser.test.mjs', 'pr1-ticket-steps.test.mjs', 'pr2-join.test.mjs',
+    'pr2-r2-backlog.test.mjs', 'pr2-r2-notes.test.mjs',
   ] },
   { name: 'walk', folder: GATE, files: ['real-walk.test.mjs', 'light-path-walk.test.mjs', 'pr2-walk.test.mjs'] },
 ];

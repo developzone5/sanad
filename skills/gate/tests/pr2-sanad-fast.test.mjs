@@ -33,6 +33,8 @@ async function taskFixture(workflows = {}, size = 'small') {
   fs.mkdirSync(path.join(repo, 'web'), { recursive: true });
   fs.mkdirSync(path.join(repo, 'Api'), { recursive: true });
   fs.writeFileSync(path.join(repo, 'web', 'a.ts'), 'export const a = 1;\n');
+  // 2026-12-12 (Codex re-check PR 110 N1): the suite runs in web here, the folder the repo CI runs it in.
+  fs.writeFileSync(path.join(repo, 'web', 'package.json'), '{}\n');
   fs.writeFileSync(path.join(repo, 'Api', 'b.cs'), 'class B {}\n');
   if (Object.keys(workflows).length) fs.mkdirSync(path.join(repo, '.github', 'workflows'), { recursive: true });
   for (const [n, t] of Object.entries(workflows)) fs.writeFileSync(path.join(repo, '.github', 'workflows', n), t);
