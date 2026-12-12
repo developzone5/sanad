@@ -239,9 +239,14 @@ export async function runHeld(words, { waitMs, stepMs, say = (l) => process.stde
       try { const gb = await import('./git-bash.mjs'); bash = gb.gitBash(); env = gb.bashEnv(process.env); } catch { /* plain bash */ }
       exe = bash.exe; args = ['-c', list[0]];
     }
+    // 2026-12-12 (owner, PR 110: the npm spawn bug on Windows): a program and its arguments (`run -- npm run build`) start
+    // a .cmd or .bat through cmd.exe there (win-command.mjs, loaded only here as git-bash.mjs above); an .exe, the bash
+    // line and every other platform start as before.
+    let start = (file, words, options) => spawn(file, words, options);
+    if (list.length > 1) { try { const wc = await import('./win-command.mjs'); start = (file, words, options) => wc.spawnCommand([file, ...words], options); } catch { /* plain spawn */ } }
     return await new Promise((resolve) => {
       let child;
-      try { child = spawn(exe, args, { stdio, env, windowsHide: true }); } catch (e) { say(`TEST MACHINE: the command could not start (${e.code || e.message})`); resolve(127); return; }
+      try { child = start(exe, args, { stdio, env, windowsHide: true }); } catch (e) { say(`TEST MACHINE: the command could not start (${e.code || e.message})`); resolve(127); return; }
       const stop = (signal) => () => { try { child.kill(signal); } catch { /* ended */ } };
       const onInt = stop('SIGINT'), onTerm = stop('SIGTERM');
       process.on('SIGINT', onInt); process.on('SIGTERM', onTerm);

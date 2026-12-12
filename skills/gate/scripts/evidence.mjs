@@ -7,6 +7,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { isMain } from './is-main.mjs';
 import { holdTestMachine, THIS_PC } from './test-machine-lock.mjs';
+import { spawnCommand } from './win-command.mjs';
 // The task's own folder on the test machine (2026-12-06, task-folder.mjs). A copy of this file without the remote tools
 // beside it binds no ssh run, so such a run is refused (lineProblem), never bound to the wrong folder.
 // 2026-12-11 (owner, PR 1 item 3): "Sanad uses the second PC only when I type in plain English that I want it, and only
@@ -547,7 +548,9 @@ async function runChecked({ executable, args = [], cwd, outputRoot, timeoutMs = 
     const tell = (line) => { if (typeof note === 'function') { try { note(redactCommand(line, secrets)); } catch { /* a note never fails the check */ } } };
     const runArgs = remote ? withPinnedNode(args, remote, configValue(source.toplevel, 'sanad.remoteNode'), tell) : args;
     if (runArgs !== args) receipt.remote.pinnedNodeFirst = true;
-    const child = spawn(executable, runArgs, { cwd, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    // 2026-12-12 (owner, PR 110: the npm spawn bug on Windows): a .cmd or .bat (npm, npx, pnpm, yarn) starts through
+    // cmd.exe there (win-command.mjs); an .exe and every other platform start as before.
+    const child = spawnCommand([executable, ...runArgs], { cwd, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     let failure = null, fallback;
     let finish;
     const abort = reason => {

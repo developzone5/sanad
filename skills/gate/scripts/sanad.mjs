@@ -144,10 +144,15 @@ function testCommand(run) {
  * branch filter or its filter names `base` (the PR's base branch); a push counts only with no branch filter (it runs on
  * the feature branch's own push). A filter with no known base, or a form it cannot read, does not count.
  */
-export function ciRunsOnPr(head, base = '') {
+// 2026-12-12 (Codex re-check, PR 110 N3): a path filter (`paths:`, `paths-ignore:`) can keep the workflow from starting at
+// all. A pull_request trigger with one counts only when the PR's changed files (`changed`: { committed, all } or a function
+// that gives it; both the committed files and those with the uncommitted ones must start it) start it, read as GitHub reads
+// them (at most 300 files); a push with one never counts (it compares with the previous push, not the PR). A `types:` list
+// without `synchronize` does not run on the PR's newer commits, and an inline `on:` mapping cannot be read: neither counts.
+export function ciRunsOnPr(head, base = '', changed = null) {
   const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const inline = /^(?:on|"on"|'on'|true):[ \t]*(\S.*)$/m.exec(head);
-  if (inline) return inline[1].replace(/[[\]"']/g, ' ').split(/[\s,]+/).some((w) => /^(?:pull_request(?:_target)?|push)$/.test(w));
+  const inline = /^(?:on|"on"|'on'|true):[ \t]*([^\s#].*)$/m.exec(head);
+  if (inline) return !/[{:]/.test(inline[1]) && inline[1].replace(/\s+#.*$/, '').replace(/[[\]"']/g, ' ').split(/[\s,]+/).some((w) => /^(?:pull_request(?:_target)?|push)$/.test(w));
   const ls = head.split(/\r?\n/);
   const at = ls.findIndex((l) => /^(?:on|"on"|'on'|true):\s*$/.test(l));
   if (at < 0) return false;
@@ -188,85 +193,270 @@ export function ciRunsOnPr(head, base = '') {
   };
   const glob = (p) => new RegExp('^' + p.split(/(\*\*|\*|\?)/).map((s) => (s === '**' ? '.*' : s === '*' ? '[^/]*' : s === '?' ? '.' : esc(s))).join('') + '$');
   const hits = (list, b) => { let r = false; for (const p of list) { if (p.startsWith('!')) { if (glob(p.slice(1)).test(b)) r = false; } else if (glob(p).test(b)) r = true; } return r; };
+  // A path pattern as GitHub reads it (`**/` also at the top); a form it cannot be sure of (a class, a brace, +, a
+  // backslash, a leading slash) is null. `wide` (paths-ignore): a folder name also takes in what is under it.
+  const pathRe = (p) => new RegExp('^' + p.split(/(\*\*\/|\*\*|\*|\?)/).map((s) => (s === '**/' ? '(?:.*/)?' : s === '**' ? '.*' : s === '*' ? '[^/]*' : s === '?' ? '[^/]' : esc(s))).join('') + '$');
+  const pathHits = (list, f, wide) => { let r = false; for (const p of list) { const neg = p.startsWith('!'), x = neg ? p.slice(1) : p; if (pathRe(x).test(f) || (wide && pathRe(x.replace(/\/+$/, '') + '/**').test(f))) r = !neg; } return r; };
+  const pathsStart = (t) => {
+    const inc = key('paths').test(t.text), exc = key('paths-ignore').test(t.text);
+    if (!inc && !exc) return true;
+    if (inc && exc) return false;
+    const list = values(t.text, inc ? 'paths' : 'paths-ignore');
+    if (!list.length || list.some((p) => !p.replace(/^!/, '') || /[[\]{}+\\]/.test(p) || /^!?\//.test(p)) || (exc && list.some((p) => p.startsWith('!')))) return false;
+    const files = typeof changed === 'function' ? changed() : changed;
+    if (!files || !Array.isArray(files.committed) || !Array.isArray(files.all)) return false;
+    const starts = (fl) => fl.length > 0 && fl.length <= 300 && (inc ? fl.some((f) => pathHits(list, f, false)) : fl.some((f) => !pathHits(list, f, true)));
+    return starts(files.committed) && starts(files.all);
+  };
   return trig.some((t) => {
     const only = key('branches').test(t.text), ignore = key('branches-ignore').test(t.text);
     if (/^pull_request(?:_target)?$/.test(t.name)) {
-      if (!only && !ignore) return true;
-      const list = values(t.text, only ? 'branches' : 'branches-ignore');
-      if (!base || !list.length) return false;
-      return only ? hits(list, base) : !hits(list, base);
+      if (key('types').test(t.text) && !values(t.text, 'types').includes('synchronize')) return false;
+      if (only || ignore) {
+        const list = values(t.text, only ? 'branches' : 'branches-ignore');
+        if (!base || !list.length) return false;
+        if (only ? !hits(list, base) : hits(list, base)) return false;
+      }
+      return pathsStart(t);
     }
     // 2026-12-09 (review by Codex, note 7): a push with a tags filter and no branch filter runs on tags only.
-    return t.name === 'push' && !only && !ignore && !key('tags(?:-ignore)?').test(t.text);
+    return t.name === 'push' && !only && !ignore && !key('tags(?:-ignore)?').test(t.text) && !key('paths(?:-ignore)?').test(t.text);
   });
 }
 /**
- * The test steps of one workflow file: [{ dir, run }] (dir: '' for the top, null when it cannot be told). `base`: the PR's
- * base branch, for the triggers' branch filters (ciRunsOnPr).
+ * 2026-12-12 (Codex re-check, PR 110 N3): the files of the task's PR, for the path filters: { committed, all } — the
+ * files changed since the merge base with the PR's base branch, and the same with the uncommitted and new files added.
+ * null when the base or the files cannot be read.
  */
-export function ciTestSteps(text, base = '', { all = false } = {}) {
-  const lines = String(text || '').split(/\r?\n/);
-  const out = [];
+function prFiles(top, into) {
+  if (!into) return null;
+  const ref = [`origin/${into}`, into].find((r) => git(top, ['rev-parse', '--verify', '--quiet', `${r}^{commit}`]));
+  const mb = ref ? git(top, ['merge-base', ref, 'HEAD']) : null;
+  if (!mb) return null;
+  const names = (args) => { const o = git(top, args); return o === null ? null : o.split('\0').filter(Boolean); };
+  const committed = names(['diff', '--name-only', '-z', '--no-renames', mb, 'HEAD']);
+  const work = names(['diff', '--name-only', '-z', '--no-renames', 'HEAD']);
+  const loose = names(['ls-files', '-z', '--others', '--exclude-standard']);
+  if (!committed || !work || !loose) return null;
+  return { committed, all: [...new Set([...committed, ...work, ...loose])] };
+}
+const once = (fn) => { let done = false, v; return () => { if (!done) { v = fn(); done = true; } return v; }; };
+// 2026-12-12 (Codex re-check, PR 110 F1, N4, N9, N10): the workflow is read key by key, each key with its place (the
+// path of the keys above it, '-' for a list item), so a key counts only where GitHub reads it: a quoted key ("if": false)
+// is that key; an environment variable or an action input named `run` or `working-directory` is not the step's own; a job
+// may be indented by any width and carry a comment (`test: # suite`); a quoted value ("npm test") is its YAML text. A key
+// that cannot be read for sure (an escape in a quoted key, a merge key `<<`, a line that is no key) turns its job or step
+// off: no suite is counted from it.
+/** A YAML key line: { key, raw } (key null: a quoted key with an escape, not read), or null when the line has no key. */
+function yamlKey(text) {
+  const m = /^(?:"((?:[^"\\]|\\.)*)"|'((?:[^']|'')*)'|([^\s"'#{}[\],&*!|>%@`?][^#]*?))[ \t]*:(?:[ \t]+(.*)|[ \t]*)$/.exec(text);
+  if (!m) return null;
+  const key = m[1] !== undefined ? (/\\/.test(m[1]) ? null : m[1]) : m[2] !== undefined ? m[2].replace(/''/g, "'") : m[3].trim();
+  return { key, raw: String(m[4] || '').trim() };
+}
+/** A YAML value as written: { text, sure } — quotes taken off and escapes decoded, a plain value's comment cut. */
+function yamlValue(raw) {
+  const v = String(raw || '').trim();
+  if (!v || v.startsWith('#')) return { text: '', sure: true };
+  if (v.startsWith("'")) { const m = /^'((?:[^']|'')*)'[ \t]*(?:#.*)?$/.exec(v); return m ? { text: m[1].replace(/''/g, "'"), sure: true } : { text: '', sure: false }; }
+  if (v.startsWith('"')) {
+    const m = /^"((?:[^"\\]|\\.)*)"[ \t]*(?:#.*)?$/.exec(v);
+    if (!m) return { text: '', sure: false };
+    const esc = { '\\': '\\', '"': '"', '/': '/', n: '\n', t: '\t', ' ': ' ' };
+    let text = '';
+    for (let i = 0; i < m[1].length; i++) {
+      const c = m[1][i];
+      if (c !== '\\') { text += c; continue; }
+      const e = m[1][++i];
+      if (!Object.hasOwn(esc, e)) return { text: '', sure: false };
+      text += esc[e];
+    }
+    return { text, sure: true };
+  }
+  // An anchor, alias, tag, flow collection or block scalar: not a plain value read here.
+  if (/^[&*!%@`{[|>]/.test(v)) return { text: v, sure: false };
+  return { text: v.replace(/[ \t]+#.*$/, '').trim(), sure: true };
+}
+/**
+ * The key lines of lines[from, to): [{ path, key, raw, more, item, scalar }]. `path`: the keys from the block's top to this
+ * one ('-' for a list item; a line with no key has its parent's path and key undefined); `item`: the path index of the list
+ * item this line opens (-1: none); `scalar`: a list item with no key; `more`: the next lines of a value that goes on (a
+ * block scalar, or a plain or quoted value on more lines).
+ */
+function yamlEntries(lines, from, to) {
+  const out = [], stack = [];
   const indent = (l) => l.length - l.trimStart().length;
-  const jobsAt = lines.findIndex((l) => /^jobs:\s*$/.test(l));
-  if (jobsAt < 0) return out;
-  if (!ciRunsOnPr(lines.slice(0, jobsAt).join('\n'), base)) return out;
-  // The workflow's own `defaults: run: working-directory:` holds for every job that sets none.
-  const fileDir = (lines.slice(0, jobsAt).map((l) => /^\s+working-directory:\s*(.+)$/.exec(l)).find(Boolean) || [])[1] || '';
-  let jobDir = fileDir, stepsIndent = -1, step = null, job = null;
-  // 2026-12-12 (Codex review PR 110 F1): a job or step that may not run, or whose failure is ignored, runs no suite for
-  // sure: an `if:` other than an always-true one (`if: false`, or a condition that cannot be told on this PR), or
-  // `continue-on-error:` other than false. A job's steps are kept until the job ends, as its `if:` may follow its steps.
-  const sure = (key, value) => {
-    const v = String(value || '').trim().replace(/\s+#.*$/, '').replace(/^(['"])(.*)\1$/, '$2').trim();
-    const bare = (/^\$\{\{\s*([\s\S]*?)\s*\}\}$/.exec(v) || [null, v])[1].trim();
-    return key === 'if' ? /^(?:true|always\(\)|success\(\)|!\s*cancelled\(\))$/.test(bare) : /^false$/.test(bare);
-  };
-  const flush = () => {
-    // all (review F11): every run step, its `cd` left in the run for the reader (ciRunsCommand).
-    if (!step || step.off || (!all && !TEST_RUN.test(step.run))) { step = null; return; }
-    const wd = step.wd !== undefined ? step.wd : jobDir;
-    const dir = /\$\{\{/.test(wd) ? null : cleanDir(wd);
-    if (all) { job.steps.push({ dir, run: step.run }); step = null; return; }
-    // A `cd <folder>` before the test command moves it there (a cd with a variable cannot be told).
-    const cdm = /(?:^|[;&|\n]\s*)cd\s+([^\s;&|]+)/.exec(step.run.slice(0, step.run.search(TEST_RUN)));
-    const cd = cdm ? (/[$`]/.test(cdm[1]) ? null : cleanDir(cdm[1])) : '';
-    job.steps.push({ dir: dir === null || cd === null ? null : [dir, cd].filter(Boolean).join('/'), run: step.run });
-    step = null;
-  };
-  const endJob = () => { flush(); if (job && !job.off) out.push(...job.steps); job = null; };
-  for (let i = jobsAt + 1; i < lines.length; i++) {
+  const top = () => stack[stack.length - 1];
+  for (let i = from; i < to; i++) {
     const l = lines[i];
     if (!l.trim() || /^\s*#/.test(l)) continue;
-    const at = indent(l);
-    if (at === 0) break;
-    if (at === 2 && /^\s*[\w.-]+:\s*$/.test(l)) { endJob(); job = { steps: [], off: false, keys: -1 }; jobDir = fileDir; stepsIndent = -1; continue; }   // a new job
-    if (!job) continue;
-    if (job.keys < 0) job.keys = at;
-    // A key of the job itself (at the job's own key indent), wherever it stands among its parts.
-    const own = /^\s*(if|continue-on-error):\s*(.*)$/.exec(l);
-    if (own && at === job.keys) { flush(); if (!sure(own[1], own[2])) job.off = true; continue; }
-    if (/^\s*steps:\s*$/.test(l)) { flush(); stepsIndent = at; continue; }
-    const item = /^(\s*)-\s+(.*)$/.exec(l);
-    if (stepsIndent >= 0 && item && item[1].length >= stepsIndent && item[1].length <= stepsIndent + 2) { flush(); step = { run: '', wd: undefined, keys: item[1].length + 2 }; }
-    const body = item && step && item[1].length <= stepsIndent + 2 ? item[2] : l.trim();
-    const cond = /^(if|continue-on-error):\s*(.*)$/.exec(body);
-    if (cond && step && (body !== l.trim() || at === step.keys)) { if (!sure(cond[1], cond[2])) step.off = true; continue; }
-    const wd = /^working-directory:\s*(.+)$/.exec(body);
-    if (wd) { if (step) step.wd = wd[1]; else jobDir = wd[1]; continue; }
-    const run = /^run:\s*(.*)$/.exec(body);
-    if (run && step) {
-      // 2026-12-09 (review by Codex, note 9): every line of the run is read. The lines that belong to it are deeper than
-      // its `run:` key (two past the dash of `- run:`); a folded `>` block and a plain value on more lines join with spaces.
-      const col = item && item[1].length <= stepsIndent + 2 ? item[1].length + 2 : at;
-      const block = [];
-      while (i + 1 < lines.length && (!lines[i + 1].trim() || indent(lines[i + 1]) > col)) block.push(lines[++i].trim());
-      if (/^\|[-+]?\s*$/.test(run[1])) step.run = block.join('\n');
-      else if (/^>[-+]?\s*$/.test(run[1])) step.run = block.join('\n').replace(/([^\n])\n(?=[^\n])/g, '$1 ');
-      else step.run = [run[1], ...block].filter((x) => x.trim()).join(' ');
+    let at = indent(l), text = l.trim(), item = -1, d;
+    while ((d = /^-(?:[ \t]+|$)/.exec(text))) {
+      while (stack.length && (top().ind > at || (top().ind === at && top().key === '-'))) stack.pop();
+      item = stack.length;
+      stack.push({ ind: at, key: '-' });
+      at += d[0].length;
+      text = text.slice(d[0].length);
+      if (!text) break;
+    }
+    const kv = text ? yamlKey(text) : null;
+    if (item < 0) while (stack.length && top().ind >= at) stack.pop();
+    if (kv) stack.push({ ind: at, key: kv.key });
+    const e = { path: stack.map((s) => s.key), key: kv ? kv.key : undefined, raw: kv ? kv.raw : text, more: [], item, scalar: !kv && item >= 0 };
+    if (e.raw && !e.raw.startsWith('#') && !/^&\S+(?:[ \t]+#.*)?$/.test(e.raw)) {
+      while (i + 1 < to && (!lines[i + 1].trim() || indent(lines[i + 1]) > at)) e.more.push(lines[++i].trim());
+    }
+    out.push(e);
+  }
+  return out;
+}
+// A value that cannot be told (an expression, or a form not read here): its folder and shell are unknown.
+const UNSURE = '${{ unsure }}';
+const valueOf = (e) => { const v = yamlValue(e.raw); return v.sure && !e.more.some(Boolean) ? v.text : UNSURE; };
+/**
+ * 2026-12-12 (Codex re-check, PR 110 N6, N8): the shell a step's run goes to, as GitHub picks it: `bash-e` (bash or sh,
+ * which stop at a failed command: the default on Linux and macOS runners, `shell: bash`, a custom bash with -e), `bash`
+ * (a custom bash without -e), `pwsh` (the default on Windows runners), `cmd`, `other` (a shell not read here: nothing in it
+ * counts), or null (the runner, so the default shell, cannot be told: bash-e or pwsh).
+ */
+function shellKind(shell, runsOn) {
+  if (shell !== undefined) {
+    const s = String(shell).trim();
+    if (/^(?:bash|sh)$/.test(s)) return 'bash-e';
+    if (/^(?:pwsh|powershell)$/.test(s)) return 'pwsh';
+    if (s === 'cmd') return 'cmd';
+    const m = /^(?:bash|sh)((?:[ \t]+--?[a-z]+|[ \t]+-o[ \t]+[a-z]+)*)[ \t]+\{0\}$/.exec(s);
+    if (m) return /[ \t]-[a-z]*e/.test(m[1]) || /-o[ \t]+errexit/.test(m[1]) ? 'bash-e' : 'bash';
+    return 'other';
+  }
+  const r = String(runsOn || '');
+  if (/^(?:ubuntu|macos)-[\w.-]+$/.test(r)) return 'bash-e';
+  if (/^windows-[\w.-]+$/.test(r)) return 'pwsh';
+  return null;
+}
+/**
+ * The test steps of one workflow file: [{ dir, run, shell }] (dir: '' for the top, null when it cannot be told; shell:
+ * shellKind). `base`: the PR's base branch, for the triggers' branch filters (ciRunsOnPr); `changed`: the PR's files, for
+ * their path filters.
+ */
+export function ciTestSteps(text, base = '', { all = false, changed = null } = {}) {
+  const lines = String(text || '').split(/\r?\n/);
+  const out = [];
+  const jobsAt = lines.findIndex((l) => /^(?:jobs|"jobs"|'jobs')[ \t]*:[ \t]*(?:#.*)?$/.test(l));
+  if (jobsAt < 0) return out;
+  if (!ciRunsOnPr(lines.slice(0, jobsAt).join('\n'), base, changed)) return out;
+  let end = lines.findIndex((l, i) => i > jobsAt && l.trim() && !/^\s*#/.test(l) && !/^\s/.test(l));
+  if (end < 0) end = lines.length;
+  const is = (p, ...ks) => p.length === ks.length && ks.every((k, j) => p[j] === k);
+  // The workflow's own `defaults: run:` (working-directory, shell) holds for every job that sets none.
+  const file = { wd: '', shell: undefined };
+  for (const e of [...yamlEntries(lines, 0, jobsAt), ...yamlEntries(lines, end, lines.length)]) {
+    if (e.path[0] !== 'defaults') continue;
+    if (e.key === undefined || e.key === null || e.key === '<<') { file.wd = UNSURE; file.shell = UNSURE; }
+    else if (is(e.path, 'defaults', 'run', 'working-directory')) file.wd = valueOf(e);
+    else if (is(e.path, 'defaults', 'run', 'shell')) file.shell = valueOf(e);
+  }
+  // 2026-12-12 (Codex review PR 110 F1): a job or step that may not run, or whose failure is ignored, runs no suite for
+  // sure: an `if:` other than an always-true one (`if: false`, or a condition that cannot be told on this PR), or
+  // `continue-on-error:` other than false. A job's keys may stand anywhere among its parts, its `if:` after its steps.
+  const sure = (key, e) => {
+    const v = yamlValue(e.raw);
+    if (!v.sure || e.more.some(Boolean)) return false;
+    const bare = (/^\$\{\{\s*([\s\S]*?)\s*\}\}$/.exec(v.text) || [null, v.text])[1].trim();
+    return key === 'if' ? /^(?:true|always\(\)|success\(\)|!\s*cancelled\(\))$/.test(bare) : /^false$/.test(bare);
+  };
+  // 2026-12-12 (Codex re-check, PR 110 N2): the jobs a job needs (`needs: a`, `[a, b]` or a list); null when not read.
+  const needsOf = (e) => {
+    const flow = /^\[([^\]]*)\][ \t]*(?:#.*)?$/.exec(e.raw);
+    const words = flow ? flow[1].split(',').map((x) => x.trim()).filter(Boolean) : [e.raw];
+    if (e.more.some(Boolean)) return null;
+    const got = words.map(yamlValue);
+    return got.every((v) => v.sure && v.text && !/\$\{\{/.test(v.text)) ? got.map((v) => v.text) : null;
+  };
+  // 2026-12-09 (review by Codex, note 9): every line of the run is read: a literal `|` block keeps its lines, a folded `>`
+  // block and a plain value on more lines join with spaces. N10: a quoted value is its YAML text (its lines folded).
+  const runOf = (e) => {
+    if (/^\|[-+0-9]*[ \t]*(?:#.*)?$/.test(e.raw)) return e.more.join('\n');
+    if (/^>[-+0-9]*[ \t]*(?:#.*)?$/.test(e.raw)) return e.more.join('\n').replace(/([^\n])\n(?=[^\n])/g, '$1 ');
+    if (/^["']/.test(e.raw)) {
+      const v = yamlValue([e.raw, ...e.more].reduce((a, x) => (!x ? a + '\n' : a && !a.endsWith('\n') ? `${a} ${x}` : a + x), ''));
+      return v.sure ? v.text : '';
+    }
+    const v = yamlValue(e.raw);
+    if (!v.sure) return '';
+    return /[ \t]#/.test(e.raw) ? v.text : [v.text, ...e.more].filter((x) => x.trim()).join(' ');
+  };
+  const jobs = new Map();
+  let job = null, step = null;
+  const flush = () => { if (job && step) job.steps.push(step); step = null; };
+  for (const e of yamlEntries(lines, jobsAt + 1, end)) {
+    const p = e.path, k = p[p.length - 1];
+    if (e.key === undefined && !e.scalar) {
+      // A line that is no key: its job (or its step) cannot be read for sure.
+      if (job && p[0] === job.id && (p.length === 1 || p[1] === 'defaults')) job.off = true;
+      else if (job && step && is(p, job.id, 'steps', '-')) step.off = true;
+      continue;
+    }
+    if (p.length === 1) {
+      // A job: its key alone (a comment after it is fine, an anchor too); a value on its line is not read.
+      flush();
+      if (e.item >= 0) { job = null; continue; }
+      const v = e.raw;
+      job = { id: e.key, steps: [], needs: [], off: e.key === null || jobs.has(e.key) || !(!v || v.startsWith('#') || /^&\S+(?:[ \t]+#.*)?$/.test(v)), wd: undefined, shell: undefined, runsOn: undefined };
+      if (jobs.has(e.key)) jobs.get(e.key).off = true;
+      jobs.set(e.key, job);
+      continue;
+    }
+    if (!job || p[0] !== job.id) continue;
+    if (p.length === 2 && e.item < 0) {
+      if (e.key === null || e.key === '<<') { job.off = true; continue; }
+      if (k === 'if' || k === 'continue-on-error') { if (!sure(k, e)) job.off = true; }
+      else if (k === 'needs') job.needs = e.raw && !e.raw.startsWith('#') ? needsOf(e) : [];
+      else if (k === 'runs-on') job.runsOn = valueOf(e);
+      continue;
+    }
+    if (is(p, job.id, 'needs', '-')) {
+      if (job.needs === null) continue;
+      const v = yamlValue(e.raw);
+      if (e.scalar && v.sure && v.text && !e.more.some(Boolean) && !/\$\{\{/.test(v.text)) job.needs.push(v.text); else job.needs = null;
+      continue;
+    }
+    if (p[1] === 'defaults') {
+      if (e.key === null || e.key === '<<') { job.wd = UNSURE; job.shell = UNSURE; }
+      else if (is(p, job.id, 'defaults', 'run', 'working-directory')) job.wd = valueOf(e);
+      else if (is(p, job.id, 'defaults', 'run', 'shell')) job.shell = valueOf(e);
+      continue;
+    }
+    if (p[1] === 'steps' && p[2] === '-') {
+      if (e.item === 2) { flush(); step = { run: '', wd: undefined, shell: undefined, off: e.scalar && Boolean(e.raw) }; }
+      // Only the step's own keys (N4): an `env:` variable or a `with:` input named `run` is deeper.
+      if (!step || p.length !== 4) continue;
+      if (e.key === null || e.key === '<<') { step.off = true; continue; }
+      if (k === 'if' || k === 'continue-on-error') { if (!sure(k, e)) step.off = true; }
+      else if (k === 'working-directory') step.wd = valueOf(e);
+      else if (k === 'shell') step.shell = valueOf(e);
+      else if (k === 'run') step.run = runOf(e);
     }
   }
-  endJob();
+  flush();
+  // N2: a job runs only when every job it needs runs (a skipped or unknown job it needs skips it).
+  const runs = (id, seen) => { const j = jobs.get(id); return Boolean(j && !j.off && j.needs && !seen.includes(id) && j.needs.every((n) => runs(n, [...seen, id]))); };
+  for (const [id, j] of jobs) {
+    if (!runs(id, [])) continue;
+    const jobWd = j.wd !== undefined ? j.wd : file.wd, jobShell = j.shell !== undefined ? j.shell : file.shell;
+    for (const s of j.steps) {
+      // all (review F11): every run step, its `cd` left in the run for the reader (ciRunsCommand).
+      if (s.off || (!all && !TEST_RUN.test(s.run))) continue;
+      const wd = s.wd !== undefined ? s.wd : jobWd;
+      const dir = /\$\{\{/.test(wd) ? null : cleanDir(wd);
+      const shell = shellKind(s.shell !== undefined ? s.shell : jobShell, j.runsOn);
+      if (all) { out.push({ dir, run: s.run, shell }); continue; }
+      // A `cd <folder>` before the test command moves it there (a cd with a variable cannot be told).
+      const cdm = /(?:^|[;&|\n]\s*)cd\s+([^\s;&|]+)/.exec(s.run.slice(0, s.run.search(TEST_RUN)));
+      const cd = cdm ? (/[$`]/.test(cdm[1]) ? null : cleanDir(cdm[1])) : '';
+      out.push({ dir: dir === null || cd === null ? null : [dir, cd].filter(Boolean).join('/'), run: s.run, shell });
+    }
+  }
   return out;
 }
 /**
@@ -305,8 +495,10 @@ export function ciRunsSuite(repo, side, base = '') {
   const dir = path.join(top, '.github', 'workflows');
   let names = [];
   try { names = fs.readdirSync(dir).filter((n) => /\.ya?ml$/i.test(n)).sort(); } catch { return { runs: false, why: `the repo has no CI files (.github/workflows), so no CI job is known to run the tests in ${where}` }; }
+  // 2026-12-12 (Codex re-check, PR 110 N3): the PR's files, read once and only for a workflow with a path filter.
+  const changed = once(() => prFiles(top, into));
   for (const n of names) {
-    for (const s of ciTestSteps(readText(path.join(dir, n)), into)) {
+    for (const s of ciTestSteps(readText(path.join(dir, n)), into, { changed })) {
       if (s.dir === null) continue;
       // The test command's own line: one naming a test file or a filter runs part of the suite only.
       if (PART_RUN.test(testCommand(s.run))) continue;
@@ -319,27 +511,44 @@ export function ciRunsSuite(repo, side, base = '') {
 /**
  * One command written the same way (F11): its words (markWords), the program by its file name in lower case (no folder,
  * no .exe/.cmd/.bat), each path with forward slashes and no leading ./, joined by one space.
+ * 2026-12-12 (Codex re-check, PR 110 N5): a program named by a path inside the repository (`./tools/check`,
+ * `tools\check.cmd`) keeps that path (`tools/check`): `./docs/check` is another program. A bare name and an absolute path
+ * are still compared by their file name.
  */
 export const normalCommand = (text) => normalWords(markWords(text)).join(' ');
 // 2026-12-12 (Codex review PR 110 F4): commands are compared word by word, never as one joined line, so
 // `node --test "integration tests"` (two arguments) is not `node --test integration tests` (three).
-const normalWords = (words) => words.map((w, i) => (i === 0 ? program(w) : String(w).replace(/\\/g, '/').replace(/^\.\//, '')));
+const programWord = (w) => {
+  const s = String(w).replace(/\\/g, '/');
+  if (!s.includes('/') || /^(?:\/|[A-Za-z]:\/)/.test(s)) return program(w);
+  return path.posix.normalize(s).replace(/^(?:\.\/)+/, '').replace(/\.(?:exe|cmd|bat)$/i, '');
+};
+const normalWords = (words) => words.map((w, i) => (i === 0 ? programWord(w) : String(w).replace(/\\/g, '/').replace(/^\.\//, '')));
 const sameWords = (a, b) => a.length > 0 && a.length === b.length && a.every((w, i) => w === b[i]);
 // Shell words that make what follows conditional, repeated, skipped or no longer stop on a failure: the read stops there.
-const SHELL_FLOW = /^(?:if|then|else|elif|fi|for|while|until|do|done|case|esac|select|function|!|exit|return|trap|eval|exec|source|\.|pushd|popd)$/;
+// 2026-12-12 (Codex re-check, PR 110 N6, N8): PowerShell's and cmd's too (foreach, switch, try, throw, goto…), in any case.
+const SHELL_FLOW = /^(?:if|then|else|elif|fi|for|while|until|do|done|case|esac|select|function|!|exit|return|trap|eval|exec|source|\.|pushd|popd|foreach|switch|try|catch|finally|throw|break|continue|goto|filter|workflow|parallel)$/i;
 /**
  * 2026-12-12 (Codex review PR 110 F2): a step's run script read as the shell reads it, for the commands it surely runs:
  * [{ words, prev, op }] — the words with quotes taken off (a quoted part is one word, never a command), and the
  * operators before and after (`&&`, `||`, `;`, `|`, `&`, a new line, '' at the ends). A backslash at a line end joins the
  * lines. The read stops (the rest is not counted) at what it cannot follow for sure: a `$(`, a backtick or `(` outside
  * single quotes, a here-document (`<<`), a quote never closed, a flow word (SHELL_FLOW), or `set +e` / `set +o`.
+ * 2026-12-12 (Codex re-check, PR 110 N6, N7, N8): the list has `complete` true only when the whole script was read. A new
+ * line after `&&`, `||` or `|` goes on with that operator (`true ||` then the suite on the next line is still after `||`).
+ * The read also stops at a group or block (`{ suite; } || true`, a PowerShell `{ }`) and at a `${{ }}` expression (its
+ * text is not known). `shell` (shellKind): a script for PowerShell, cmd or a shell not told (null) is not read at all when it
+ * holds what bash does not read the same way: a `<# … #>` block comment or a here-string (`@'`, `@"`), and in cmd a `^`.
  */
-export function shellCommands(script) {
+export function shellCommands(script, shell = 'bash-e') {
   const s = String(script || '').replace(/\r\n?/g, '\n');
   const out = [];
+  out.complete = false;
+  if (shell === 'other' || (!/^bash/.test(String(shell)) && /<#|@'|@"/.test(s)) || (shell === 'cmd' && /\^/.test(s))) return out;
   let words = [], cur = '', has = false, prev = '';
   const word = () => { if (has) words.push(cur); cur = ''; has = false; };
-  const stops = (w) => SHELL_FLOW.test(w[0]) || (w[0] === 'set' && w.slice(1).some((x) => /^\+[a-z]*[eo]/.test(x)));
+  // (N6: PowerShell's error setting changes what a failed command does: the read stops there too.)
+  const stops = (w) => SHELL_FLOW.test(w[0]) || (w[0] === 'set' && w.slice(1).some((x) => /^\+[a-z]*[eo]/.test(x))) || w.some((x) => /ErrorActionPreference|PSNativeCommandUseErrorActionPreference/i.test(x));
   // false: the read stops here.
   const end = (op) => {
     word();
@@ -363,15 +572,18 @@ export function shellCommands(script) {
     if (c === '\\') { if (s[i + 1] === '\n') { i++; continue; } if (i + 1 < s.length && !/[A-Za-z0-9_.]/.test(s[i + 1])) { cur += s[++i]; has = true; continue; } cur += c; has = true; continue; }
     if (c === '`' || c === '(' || c === ')' || (c === '$' && s[i + 1] === '(')) return out;
     if (c === '<' && s[i + 1] === '<') return out;
+    // A `${name}` is one word's part; any other brace opens or closes a group or block, and `${{` is an expression.
+    if (c === '$' && s[i + 1] === '{') { const j = s.indexOf('}', i); if (s[i + 2] === '{' || j < 0 || /[\s{]/.test(s.slice(i + 2, j))) return out; cur += s.slice(i, j + 1); has = true; i = j; continue; }
+    if (c === '{' || c === '}') return out;
     if (c === '#' && !has) { const j = s.indexOf('\n', i); i = j < 0 ? s.length : j - 1; continue; }
-    if (c === '\n') { if (!end('\n')) return out; continue; }
+    if (c === '\n') { if (!has && !words.length && (prev === '&&' || prev === '||' || prev === '|')) continue; if (!end('\n')) return out; continue; }
     if (c === ' ' || c === '\t') { word(); continue; }
     const two = s.slice(i, i + 2);
     if (two === '&&' || two === '||') { if (!end(two)) return out; i++; continue; }
     if (c === ';' || c === '|' || c === '&') { if (!end(c)) return out; continue; }
     cur += c; has = true;
   }
-  end('');
+  if (end('')) out.complete = true;
   return out;
 }
 /**
@@ -379,6 +591,11 @@ export function shellCommands(script) {
  * (repository-relative, '' for the top; a list: any of those; null for any folder): { runs, why }. A step's run is read by
  * shellCommands; a `cd <folder>` among its commands moves the commands after it. A command counts only when its failure
  * fails the step: not after `||`, not before `||` or `|`, not sent to the background with `&`.
+ * 2026-12-12 (Codex re-check, PR 110 N6): and only when it surely runs and its failure surely fails the step. Its chain
+ * (commands joined by `&&`, `||`, `|`) holds no `||`, `|` or `&` at all (`false && suite && echo ok || true` ends well
+ * whatever the suite does), and either the chain is the script's last (the step ends with its result, in every shell) or,
+ * in a shell that stops at a failed command (bash-e), it stands alone. A `cd` moves the folder only under the same rule
+ * (in pwsh too when it stands alone: a failed cd stops the script there); a cd not sure to have run ends the read.
  */
 export function ciRunsCommand(repo, mark, folder = '', base = '') {
   const top = git(repo, ['rev-parse', '--show-toplevel']) || path.resolve(repo);
@@ -389,20 +606,29 @@ export function ciRunsCommand(repo, mark, folder = '', base = '') {
   const dir = path.join(top, '.github', 'workflows');
   let names = [];
   try { names = fs.readdirSync(dir).filter((n) => /\.ya?ml$/i.test(n)).sort(); } catch { return { runs: false, why: `the repo has no CI files (.github/workflows), so no CI job is known to run the suite \`${shown}\`` }; }
+  // 2026-12-12 (Codex re-check, PR 110 N3): the PR's files, read once and only for a workflow with a path filter.
+  const changed = once(() => prFiles(top, into));
+  const joins = (o) => o === '&&' || o === '||' || o === '|';
   for (const n of names) {
-    for (const s of ciTestSteps(readText(path.join(dir, n)), into, { all: true })) {
-      if (s.dir === null) continue;
+    for (const s of ciTestSteps(readText(path.join(dir, n)), into, { all: true, changed })) {
+      if (s.dir === null || s.shell === 'other') continue;
+      const cmds = shellCommands(s.run, s.shell);
+      // N6: each command's chain, the chains that hold a `||`, `|` or `&`, and the last chain of a script read to its end.
+      const chain = [], bad = new Set();
+      cmds.forEach((c, i) => { chain.push(i && joins(c.prev) ? chain[i - 1] : i ? chain[i - 1] + 1 : 0); if (c.prev === '||' || c.prev === '|' || c.op === '||' || c.op === '|' || c.op === '&') bad.add(chain[i]); });
+      const last = cmds.complete && cmds.length ? chain[cmds.length - 1] : -1;
+      const sure = (i, stops) => !bad.has(chain[i]) && (chain[i] === last || (stops && !joins(cmds[i].prev) && !joins(cmds[i].op)));
       let at = s.dir;
-      for (const { words, prev, op } of shellCommands(s.run)) {
+      for (const [i, { words }] of cmds.entries()) {
         if (words[0] === 'cd') {
           // A cd that may not have run, or to a folder that cannot be told: what follows runs in a folder not known.
-          const to = words.length === 2 && prev !== '||' && prev !== '|' && op !== '|' && op !== '&' && !/[$~`*?]/.test(words[1]) && words[1] !== '-' ? words[1].replace(/\\/g, '/') : null;
+          const to = words.length === 2 && sure(i, s.shell === 'bash-e' || s.shell === 'pwsh' || s.shell === null) && !/[$~`*?]/.test(words[1]) && words[1] !== '-' ? words[1].replace(/\\/g, '/') : null;
           const next = to === null || to.startsWith('/') ? null : path.posix.normalize([at, to].filter(Boolean).join('/'));
           at = next === null || next === '..' || next.startsWith('../') ? null : cleanDir(next === '.' ? '' : next);
           if (at === null) break;
           continue;
         }
-        if (prev === '||' || prev === '|' || op === '||' || op === '|' || op === '&') continue;
+        if (!sure(i, s.shell === 'bash-e')) continue;
         if ((rels === null || rels.includes(at)) && sameWords(normalWords(words), want)) return { runs: true, why: `.github/workflows/${n} runs the suite \`${shown}\`${at ? ` in ${at}` : ''}` };
       }
     }
@@ -711,13 +937,15 @@ function suiteDirs(top, task, words) {
 function suiteFolder(f, words) { return suiteDirs(f.top, f.task, words).known || f.top; }
 /**
  * 2026-12-12 (Codex review PR 110 F3): the repository-relative folders the suite `mark` may run in, for ciRunsCommand:
- * the one folder the suite runs in here (suiteFolder) when its files tell it; else, as it cannot be told, the top or a
- * side's folder. Never a folder of the repository no part of the task names (`npm test` under docs/ is another suite).
+ * the one folder the suite runs in here (suiteFolder). Never a folder of the repository no part of the task names
+ * (`npm test` under docs/ is another suite).
+ * 2026-12-12 (Codex re-check, PR 110 N1): when its files do not tell that folder, the suite runs here at the top
+ * (suiteFolder), so CI must run it there too: a side's folder (`pytest` under web/ only) runs part of it, never all of it.
  */
 export function suiteFolders(repo, task, mark) {
   const top = git(repo, ['rev-parse', '--show-toplevel']) || path.resolve(repo);
-  const { known, dirs } = suiteDirs(top, task, markWords(mark));
-  return (known ? [known] : dirs).map((d) => cleanDir(path.relative(top, d)));
+  const { known } = suiteDirs(top, task, markWords(mark));
+  return [cleanDir(path.relative(top, known || top))];
 }
 /**
  * The evidence specs of the task's own commands, written by the tool (2026-12-02, test 7 problem 4), so the printed run is

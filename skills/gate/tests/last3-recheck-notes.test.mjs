@@ -158,7 +158,7 @@ test('note 7: a push that runs on tags only does not run on the task\'s branch',
   assert.equal(runs(job("on:\n  push:\n    tags: ['v*']")), false, 'tags, the block form');
   assert.equal(runs(job('on:\n  push: {tags: [v1]}')), false, 'tags, the flow form');
   assert.equal(runs(job("on:\n  push:\n    tags-ignore: ['v*']")), false, 'tags-ignore');
-  assert.equal(runs(job('on:\n  push:\n    paths: [web/**]')), true, 'a paths filter alone still runs on a branch push');
+  assert.equal(runs(job('on:\n  push:\n    paths: [web/**]')), false, 'a push with a paths filter compares with the last push only (PR 110 N3)');
 });
 
 test('note 8: a test file or filter of another language runs part of the suite; a project or solution is whole', () => {

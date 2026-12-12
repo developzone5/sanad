@@ -75,13 +75,20 @@ function realUp(p) {
 }
 
 /** The repository's top folder and its store file. Throws when the store would lie inside any checkout of the repository. */
+// 2026-12-12 (Codex re-check, PR 110 N14): only the store file's real place was checked, so a repository's
+// `.state/learnings/<key>.json` linked to a store outside passed, and the save made its lock and temp files inside the
+// repository and replaced the link there. The state folder, the folder that holds the store (where the lock and temp
+// files are made) and the store file are each checked on their own, by real path, before anything is made.
 export function storeOf(repo) {
   const k = repoKey(repo);
   const file = storeFile(k.key);
-  // The real path, so a link in the state path cannot hide the repository.
-  const shown = realUp(file);
-  const hit = checkouts(k.top, k.common).find((dir) => inside(dir, shown));
-  if (hit) throw new Error(`the learnings store ${fwd(shown)} would be inside the repository ${fwd(hit)}: Sanad never adds its files to a repository; set SANAD_STATE_DIR to a folder outside it`);
+  const dirs = checkouts(k.top, k.common);
+  for (const [what, at] of [['state folder', path.resolve(stateDir())], ['learnings folder', path.dirname(file)], ['learnings store', file]]) {
+    // The real path, so a link in the state path cannot hide the repository.
+    const shown = realUp(at);
+    const hit = dirs.find((dir) => inside(dir, shown));
+    if (hit) throw new Error(`the ${what} ${fwd(shown)} would be inside the repository ${fwd(hit)}: Sanad never adds its files to a repository; set SANAD_STATE_DIR to a folder outside it`);
+  }
   return { top: k.top, file };
 }
 

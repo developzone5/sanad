@@ -183,9 +183,12 @@ function runsCommand(cmd, tool, depth = 0) {
 /** The command's segments: newlines, `;`, `&&`, `||`, `|` and `&` each end one (2026-12-12, Codex review PR 109 F6: one
  *  read on the first line made the whole command a read, a copy over the record on the next line included). */
 const segments = (cmd) => cmd.replace(QUIET_ERRORS, ' ').split(/\r?\n|\r|;|&&|\|\||\||&/).filter((s) => s.trim());
-/** Whether `file` is the real record: the switch's record in Sanad's state folder, or a second-pc.json in a task's notes
- *  folder (it holds task.json; a folder that does not exist yet may become one). 2026-12-12 (Codex review PR 109 F12):
- *  the file name alone refused an unrelated fixture of the same name. */
+/** Whether `file` is the real record: the switch's record in Sanad's state folder, or any other second-pc.json but a
+ *  fixture of a repository. 2026-12-12 (Codex review PR 109 F12): the file name alone refused an unrelated fixture of the
+ *  same name. 2026-12-12 (CI of PR 109, the test "no guard reads these records"): the F12 fix trusted a task
+ *  record the author can write (a second-pc.json written before that record counted as a fixture). A fixture is now told
+ *  by git alone: the file lies in a repository's work tree and git does not ignore it. A notes folder is outside every
+ *  work tree or ignored there, so its record stays protected; when git cannot answer, the file counts as the record. */
 function ownerRecordFile(file) {
   const base = path.basename(file).toLowerCase();
   // The folder's real path (links resolved) and the file name; case-blind where the file system is by default.
@@ -203,8 +206,12 @@ function ownerRecordFile(file) {
     return homes.some((h) => key(h) === key(file));
   }
   if (base === 'second-pc.json') {
-    const dir = path.dirname(file);
-    return !fs.existsSync(dir) || fs.existsSync(path.join(dir, 'task.json'));
+    // The nearest folder that exists (the record's folder may not be made yet).
+    let dir = path.dirname(path.resolve(file));
+    while (!fs.existsSync(dir)) { const up = path.dirname(dir); if (up === dir) return true; dir = up; }
+    const gitIn = (args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 });
+    try { if (gitIn(['rev-parse', '--is-inside-work-tree']).trim() !== 'true') return true; } catch (e) { return true; }
+    try { gitIn(['check-ignore', '-q', '--', path.resolve(file)]); return true; } catch (e) { return !(e && e.status === 1); }
   }
   return false;
 }
