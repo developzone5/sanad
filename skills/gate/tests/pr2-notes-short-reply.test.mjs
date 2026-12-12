@@ -9,7 +9,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { judgeAnswers, ownerTyped } from '../scripts/notes.mjs';
+// A namespace import: on code without ownerTyped the test that needs it fails by its first assertion, not a load error.
+import * as notesLib from '../scripts/notes.mjs';
+const { judgeAnswers } = notesLib;
+function ownerTyped(...args) {
+  assert.equal(typeof notesLib.ownerTyped, 'function', 'notes.mjs exports ownerTyped');
+  return notesLib.ownerTyped(...args);
+}
 import { keep, keptWords, verdict } from '../scripts/one-job.mjs';
 // A namespace import: on code without oneJobView the test that needs it fails by its first assertion, not a load error.
 import * as preReview from '../scripts/pre-review.mjs';
