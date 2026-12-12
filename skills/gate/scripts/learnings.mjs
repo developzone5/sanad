@@ -18,6 +18,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { execFileSync } from 'node:child_process';
 import { isMain } from './is-main.mjs';
 import { repoKey, sourceIds } from './project.mjs';
 
@@ -44,15 +45,43 @@ function inside(parent, child, platform = process.platform) {
   return rel === '' || (!rel.startsWith('../') && rel !== '..' && !path.posix.isAbsolute(rel) && !/^[A-Za-z]:/.test(rel));
 }
 
-/** The repository's top folder and its store file. Throws when the store would lie inside the repository. */
+// 2026-12-12 (Codex review PR 110 F18): only the work tree the command ran in was checked, so a state folder inside the
+// main checkout (or another linked work tree) took the store from a linked work tree. Every checkout of the repository
+// (`git worktree list --porcelain`) and its common git folder are checked now, each by its real path.
+function checkouts(top, common) {
+  let list = '';
+  try { list = execFileSync('git', ['-C', top, 'worktree', 'list', '--porcelain'], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { /* the top folder alone */ }
+  const dirs = list.split(/\r?\n/).filter((l) => l.startsWith('worktree ')).map((l) => l.slice('worktree '.length).trim());
+  return [...new Set([top, common, ...dirs].filter(Boolean).map(real))];
+}
+
+// The real path of a file that may not exist yet: the nearest part that exists (a link included, even one that points
+// nowhere) resolved, then the rest as written. A link that points nowhere is refused: its target cannot be checked.
+function realUp(p) {
+  let at = path.resolve(p);
+  const rest = [];
+  for (;;) {
+    let exists = false;
+    try { fs.lstatSync(at); exists = true; } catch { /* not there */ }
+    if (exists) {
+      try { return path.join(fs.realpathSync.native(at), ...rest); }
+      catch { throw new Error(`${fwd(at)} is a link that points nowhere: the learnings store cannot be checked; set SANAD_STATE_DIR to a plain folder`); }
+    }
+    const up = path.dirname(at);
+    if (up === at) return path.join(at, ...rest);
+    rest.unshift(path.basename(at));
+    at = up;
+  }
+}
+
+/** The repository's top folder and its store file. Throws when the store would lie inside any checkout of the repository. */
 export function storeOf(repo) {
   const k = repoKey(repo);
   const file = storeFile(k.key);
-  // The real path of the nearest folder that exists, so a link in the state path cannot hide the repository.
-  let at = path.dirname(file);
-  while (!fs.existsSync(at) && path.dirname(at) !== at) at = path.dirname(at);
-  const shown = path.join(real(at), path.relative(at, file));
-  if (inside(real(k.top), shown)) throw new Error(`the learnings store ${fwd(shown)} would be inside the repository ${fwd(k.top)}: Sanad never adds its files to a repository; set SANAD_STATE_DIR to a folder outside it`);
+  // The real path, so a link in the state path cannot hide the repository.
+  const shown = realUp(file);
+  const hit = checkouts(k.top, k.common).find((dir) => inside(dir, shown));
+  if (hit) throw new Error(`the learnings store ${fwd(shown)} would be inside the repository ${fwd(hit)}: Sanad never adds its files to a repository; set SANAD_STATE_DIR to a folder outside it`);
   return { top: k.top, file };
 }
 

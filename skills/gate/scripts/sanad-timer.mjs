@@ -466,8 +466,17 @@ export function taskReport(dir, { transcript = '', transcripts = null, now = new
   const t = dir ? timeline(dir, now) : null;
   const lines = [];
   let from = null, to = null;
-  if (!t) lines.push('TASK REPORT: time — no timer marks for this task');
-  else {
+  if (!t) {
+    lines.push('TASK REPORT: time — no timer marks for this task');
+    // 2026-12-12 (Codex review PR 110 F23): with no marks the usage had no time bounds and summed every older log of the
+    // repository. The task's saved start (task.json startedAt) bounds it now; with none, the usage is not counted.
+    const started = dir ? taskStarted(dir) : NaN;
+    if (Number.isFinite(started)) { from = started; to = now.getTime(); }
+    else if ((Array.isArray(transcripts) && [...transcripts, transcript].some(Boolean)) || (!Array.isArray(transcripts) && transcript)) {
+      lines.push('TASK REPORT: usage — unavailable: no timer marks and no saved task start time, so the session logs are not summed');
+      return lines.join('\n');
+    }
+  } else {
     from = t.marks[0].at.getTime();
     const last = t.marks[t.marks.length - 1];
     to = t.isEnd(last) ? last.at.getTime() : now.getTime();
@@ -492,6 +501,10 @@ export function taskReport(dir, { transcript = '', transcripts = null, now = new
     lines.push(`TASK REPORT: usage — input ${count(u.input)} · output ${count(u.output)} · cache write ${count(u.cacheWrite)} · cache read ${count(u.cacheRead)} tokens (${u.replies} repl${u.replies === 1 ? 'y' : 'ies'}, from the session log${helpers ? ` and ${helpers} helper log${helpers === 1 ? '' : 's'}` : ''})`);
   }
   return lines.join('\n');
+}
+// The time (ms) a notes folder's task.json saved as the task's start (sanad.mjs startedAt); NaN when none.
+function taskStarted(notes) {
+  try { return Date.parse(String(JSON.parse(fs.readFileSync(path.join(notes, 'task.json'), 'utf8')).startedAt || '')); } catch { return NaN; }
 }
 // The repository a notes folder's task.json names ('' for a timer folder or no task).
 export function taskRepo(notes) {

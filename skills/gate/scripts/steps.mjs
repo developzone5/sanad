@@ -724,7 +724,10 @@ export function roundPlan(c, f) {
     const due = (f.suite.focusedRuns || []).filter((r, i) => (each ? !each[i] : !f.suite.focused));
     if (!due.length) return;
     if (f.suite.sync) add('tests', f.suite.sync);
-    for (const r of due) add('tests', r, chain);
+    // 2026-12-12 (Codex review PR 110 F14): the due test commands shared one chain, so a failing first command dropped
+    // the second though ROUND TOGETHER named it started. Each independent command gets its own chain; the lock of this PC
+    // (evidence.mjs) still runs them one at a time.
+    due.forEach((r, i) => add('tests', r, chain && i ? `${chain} ${i + 1}` : chain));
   };
   // The builder's own read of this commit, and every note of the round fixed: before the review and the proof. On a fix
   // commit whose notes are still open, the tests run: a `fixed` answer needs a passing test after the fix. The checks

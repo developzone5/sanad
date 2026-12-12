@@ -51,10 +51,11 @@ const STALE_MS = 60 * 1000;
 export const THIS_PC = '.this-pc';
 // The holder a process inherits from the run that started it: `<host key>/<pid>`.
 export const HELD_ENV = 'SANAD_MACHINE_HELD';
-// Runs of this process that hold (or wait for) a host alone, by host key: { count, free, ready }. A second hold in the
-// same process (two checks started together by one caller) waits for the first, shares it and frees it with the last
-// release.
-const ownHolds = new Map();
+// 2026-12-12 (Codex review PR 110 F13): two builds of different folders started together by one process (pre-review)
+// shared one hold and ran at the same time. One heavy job at a time holds inside a process too: an `alone` hold of a
+// host waits in this queue (by host key: the promise that ends with the last hold before it) until the hold before it is
+// freed, then takes the host itself.
+const ownQueue = new Map();
 const stateDir = () => process.env.SANAD_STATE_DIR || path.join(os.homedir(), '.claude', 'state');
 const hostKey = (host) => String(host || 'default').replace(/^.*@/, '').toLowerCase().replace(/[^a-z0-9_.-]/g, '_');
 export const lockDir = (host) => path.join(stateDir(), 'test-machine', hostKey(host));
@@ -125,30 +126,38 @@ export async function holdTestMachine(host, side, tool, { waitMs = 90 * 60 * 100
   const options = { waitMs, stepMs, say, alone };
   if (!alone) return take(host, side, tool, options);
   const key = hostKey(host);
-  // Held, or being waited for, by this process already: shared once it is held, freed with its last release. A hold
-  // that stopped (it waited too long, its file could not be written) stops this one too.
-  const own = ownHolds.get(key);
-  if (own) {
-    const held = await own.ready;
-    if (!held) return null;
-    if (ownHolds.get(key) !== own) return holdTestMachine(host, side, tool, options);   // freed meanwhile
-    own.count++;
-    return releaseOnce(() => { if (--own.count === 0) own.free(); });
-  }
   // Held by the run that started this process: its child goes on; the parent frees the host.
   if (parentHolds(lockDir(host), key)) return releaseOnce(() => {});
-  let settle;
-  const entry = { count: 0, free: null, ready: new Promise((resolve) => { settle = resolve; }) };
-  ownHolds.set(key, entry);
-  const free = await take(host, side, tool, options);
-  if (!free) { ownHolds.delete(key); settle(false); return null; }
+  // F13: wait for every earlier hold of this process on this host to be freed (one heavy job at a time, here too).
+  const started = Date.now();
+  const prev = ownQueue.get(key) || Promise.resolve();
+  let done;
+  const turn = new Promise((resolve) => { done = resolve; });
+  const tail = prev.then(() => turn);
+  ownQueue.set(key, tail);
+  // The queue is emptied only once every hold in it has ended (a hold that stopped waiting leaves its place at once,
+  // but the holds before it still count).
+  tail.then(() => { if (ownQueue.get(key) === tail) ownQueue.delete(key); });
+  const leave = () => done();
+  // The wait in the queue counts in waitMs too: a hold before it that is never freed stops this one in time.
+  let timer = null;
+  const first = await Promise.race([
+    prev.then(() => true),
+    new Promise((resolve) => { timer = setTimeout(() => resolve(false), Math.max(0, waitMs)); }),
+  ]);
+  clearTimeout(timer);
+  const left = waitMs - (Date.now() - started);
+  if (!first || left < 0) {
+    leave();
+    say(`TEST MACHINE: still busy with another heavy job of this run after ${Math.round(waitMs / 60000)} min; this run stops and does not run beside it. Run it again when that job ends.`);
+    return null;
+  }
+  const free = await take(host, side, tool, { ...options, waitMs: left });
+  if (!free) { leave(); return null; }
   // Every process this run starts from now on inherits the holder (spawn copies process.env).
   const mark = `${key}/${process.pid}`;
   process.env[HELD_ENV] = mark;
-  entry.free = () => { ownHolds.delete(key); if (process.env[HELD_ENV] === mark) delete process.env[HELD_ENV]; free(); };
-  entry.count = 1;
-  settle(true);
-  return releaseOnce(() => { if (--entry.count === 0) entry.free(); });
+  return releaseOnce(() => { if (process.env[HELD_ENV] === mark) delete process.env[HELD_ENV]; free(); leave(); });
 }
 
 // The wait and the lock file of one hold: a release function, or null.

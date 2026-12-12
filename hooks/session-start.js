@@ -200,33 +200,79 @@ function realFolder(dir) {
     head = up;
   }
 }
+// 2026-12-12 (Codex review PR 110 F21): an empty answer of `git rev-parse --show-toplevel` (out of time, skipped, an
+// error) read as "no repository", so the record was written inside the repository. Only git's own "not a git repository"
+// answer counts as outside; any other failure is unknown, and unknown saves nothing (the line is still said).
+// true: inside · false: outside · null: not known.
 function insideRepository(dir) {
-  const top = run('git', ['rev-parse', '--show-toplevel']);
-  if (!top) return false;
+  const args = ['rev-parse', '--show-toplevel'];
+  const forced = SKIP_SEAM.some((s) => ['git', ...args].join(' ').startsWith(s));
+  const limit = forced ? 0 : stepLimit(8000, false);
+  if (!limit) { skipped.push('git rev-parse'); return null; }
+  const r = spawnSync('git', args, { cwd, env: { ...process.env, LC_ALL: 'C', LANGUAGE: 'C' }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: limit, windowsHide: true });
+  if (r.error) { if (r.error.code === 'ETIMEDOUT') skipped.push('git rev-parse'); return null; }
+  const top = String(r.stdout || '').trim();
+  if (r.status !== 0 || !top) return r.status === 128 && /not a git repository/i.test(String(r.stderr || '')) ? false : null;
   const rel = path.relative(realFolder(path.resolve(top)), realFolder(dir));
   return rel === '' || (rel.split(/[\\/]/)[0] !== '..' && !path.isAbsolute(rel));
+}
+// 2026-12-12 (Codex review PR 110 F22): two sessions that started together read the same record and the later write
+// erased the earlier one's entry. One session at a time updates it: it takes <record>.lock (created only when absent;
+// one older than SAID_LOCK_STALE_MS is left by an ended start and is removed), reads the record again, merges its entry,
+// writes the whole record under a temporary name and renames it into place, then frees the lock. A lock not taken in
+// time saves nothing (the next start of this session says the line again).
+const SAID_LOCK_STALE_MS = 10000;
+const pause = (ms) => { try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch (e) { /* no wait */ } };
+function readSaid(file) {
+  let said = {};
+  try { said = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { said = {}; }
+  return said && typeof said === 'object' && !Array.isArray(said) ? said : {};
+}
+function saveSaid(file, id, keys) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const lock = file + '.lock';
+  for (let i = 0; i < 200; i++) {
+    let fd;
+    try { fd = fs.openSync(lock, 'wx'); } catch (e) {
+      if (!e || e.code !== 'EEXIST') return false;
+      try { if (Date.now() - fs.statSync(lock).mtimeMs > SAID_LOCK_STALE_MS) fs.unlinkSync(lock); } catch (e2) { /* freed meanwhile */ }
+      pause(10 + Math.floor(Math.random() * 20));
+      continue;
+    }
+    const temp = file + '.' + process.pid + '.tmp';
+    try {
+      const said = readSaid(file), now = Date.now();
+      for (const k of Object.keys(said)) if (!(said[k] && now - said[k].at < SAID_KEEP_MS)) delete said[k];
+      const had = said[id] && Array.isArray(said[id].keys) ? said[id].keys : [];
+      said[id] = { at: now, keys: [...new Set([...had, ...keys])] };
+      fs.writeFileSync(temp, JSON.stringify(said));
+      // A rename a reader holds up for a moment (Windows: EPERM, EBUSY) is tried again.
+      for (let r = 0; ; r++) {
+        try { fs.renameSync(temp, file); break; } catch (e) { if (r >= 20) throw e; pause(20); }
+      }
+      return true;
+    } catch (e) {
+      try { fs.unlinkSync(temp); } catch (e2) { /* gone */ }
+      return false;
+    } finally {
+      try { fs.closeSync(fd); } catch (e) { /* closed */ }
+      try { fs.unlinkSync(lock); } catch (e) { /* gone */ }
+    }
+  }
+  return false;
 }
 function retiredLines() {
   const set = new Set(switchRecords(RETIRED_PATTERN).map((r) => r.key));
   const found = RETIRED_KEYS.filter((k) => set.has(k.key.toLowerCase()));
   if (!found.length) return [];
   const id = String(input.session_id || '').trim().toLowerCase();
-  let said = {};
   const file = path.join(stateDir(), SAID_FILE);
-  if (id) {
-    try { said = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { said = {}; }
-    if (!said || typeof said !== 'object' || Array.isArray(said)) said = {};
-  }
+  const said = id ? readSaid(file) : {};
   const before = id && said[id] && Array.isArray(said[id].keys) ? said[id].keys : [];
   const fresh = found.filter((k) => !before.includes(k.key));
-  if (id && fresh.length && !insideRepository(stateDir())) {
-    try {
-      const now = Date.now();
-      for (const k of Object.keys(said)) if (!(said[k] && now - said[k].at < SAID_KEEP_MS)) delete said[k];
-      said[id] = { at: now, keys: [...before, ...fresh.map((k) => k.key)] };
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, JSON.stringify(said));
-    } catch (e) { /* not kept: the next start of this session says it again */ }
+  // F21: saved only when the state folder is known to be outside the session's repository (false, never null).
+  if (id && fresh.length && insideRepository(stateDir()) === false) {
+    try { saveSaid(file, id, [...before, ...fresh.map((k) => k.key)]); } catch (e) { /* not kept: the next start of this session says it again */ }
   }
   return fresh.map((k) => 'Sanad setting ' + k.key + ' is no longer used: ' + k.instead + '.');
 }

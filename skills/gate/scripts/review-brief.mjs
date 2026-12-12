@@ -77,7 +77,7 @@ import { paths as notePaths, readPins, addPin, readDecisions } from './notes-dir
 import { makeCopy, dropCopies } from './review-copy.mjs';
 import { lateCheckLines, parseSiblings } from './siblings.mjs';
 import { ONE_ROUND } from './steps.mjs';
-import { backlogFile } from './backlog.mjs';
+import { backlogFile, backlogStatus, itemText as backlogItemText } from './backlog.mjs';
 // Read as a whole, so an export a later release adds (droppedLines) is used when it is there.
 import * as ticketLinesTool from './check-ticket-lines.mjs';
 
@@ -143,15 +143,23 @@ const bullets = text => String(text).split(/\r?\n/).filter(l => /^\s*[-*]\s+/.te
 const DECIDED = /\bCLOSED\b/;
 const isDone = l => /\b(?:CLOSED|FIXED|MERGED)\b/.test(l) || /\b(?:fixed|merged) in (?:PR\b|#\d)/i.test(l);
 
-// The open items of a project's outside list.
-export function outsideItems(text) {
-  return bullets(text).filter(l => !isDone(l)).map(l => ({ what: bulletText(l), where: '' })).filter(i => i.what);
+// 2026-12-12 (Codex review PR 110 F25): in the repository's backlog file (backlog.mjs) a word of the item's text ("Wrong
+// total for CLOSED orders") made an open item decided. With `backlog`, only the status part backlog.mjs writes
+// (" · status: closed|fixed|merged", backlogStatus) marks a line done, and only "closed" decided. An owner's own --outside
+// list keeps the status words above.
+const doneOf = (backlog) => (backlog ? l => Boolean(backlogStatus(l)) : isDone);
+const decidedOf = (backlog) => (backlog ? l => backlogStatus(l) === 'closed' : l => DECIDED.test(l));
+const textOf = (backlog) => (backlog ? backlogItemText : bulletText);
+
+// The open items of a project's outside list (`backlog`: the repository's backlog file).
+export function outsideItems(text, { backlog = false } = {}) {
+  return bullets(text).filter(l => !doneOf(backlog)(l)).map(l => ({ what: textOf(backlog)(l), where: '' })).filter(i => i.what);
 }
 
 // The questions the user already decided (CLOSED lines), so no reviewer asks them again (2026-11-07:
 // a reviewer re-asked a QA question the user had closed the day before; the brief had dropped it).
-export function decidedItems(text) {
-  return bullets(text).filter(l => DECIDED.test(l)).map(bulletText).filter(Boolean);
+export function decidedItems(text, { backlog = false } = {}) {
+  return bullets(text).filter(decidedOf(backlog)).map(textOf(backlog)).filter(Boolean);
 }
 
 // Items that name a file this change touches, anywhere in their text: its path, its base name, or, for a
@@ -1131,7 +1139,7 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
     // This task's own decisions (decisions.json). A broken file stops the brief by name; it is never read as "none".
     const decisions = decisionLines(readDecisions(notesDir));
     // F14: the default list is the backlog: its items are open and not decided in this task (BACKLOG_HEAD).
-    const outside = { ...splitOutside(outsideItems(outsideText), changed), decided: decidedItems(outsideText), decisions, backlog: !o.outside };
+    const outside = { ...splitOutside(outsideItems(outsideText, { backlog: !o.outside }), changed), decided: decidedItems(outsideText, { backlog: !o.outside }), decisions, backlog: !o.outside };
     // 2026-11-18 (audit finding 4): a proof log that was asked for and is not there is a usage error, never skipped.
     const missingLog = (o['proof-log'] || []).find(f => !fs.existsSync(f));
     if (missingLog) throw new Error('--proof-log file not found: ' + missingLog);
