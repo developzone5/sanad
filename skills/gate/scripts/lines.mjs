@@ -151,6 +151,10 @@ export function seedCheck(linesText, { date = new Date() } = {}) {
   return { count: lines.length, numbers: live.map((x) => x.n), text: [`# Check lines (seeded from the ticket lines, ${date.toISOString().slice(0, 10)}): rewrite each as the result the change must prove`, '', ...lines, ''].join('\n') };
 }
 
+// A negative word in an owner's go (F5): English no, not, n't, never, wait, stop, cancel, reject, disagree, decline; Arabic
+// لا, غير, لم, لن, ليس, لست, مش, مو, ما, بلاش, رفض/أرفض, each also with a joined و (and).
+export const NEGATIVE = /(?<![\p{L}])(?:no|not|nope|never|dont|wait|stop|cancel(?:led)?|reject(?:ed)?|disagree[ds]?|decline[ds]?|hold|و?(?:لا|غير|لم|لن|ليس|ليست|لست|مش|مو|ما|بلاش|رفض|أرفض|ارفض))(?![\p{L}])|n['’]t(?![\p{L}])/iu;
+
 async function main(argv) {
   const opt = (name) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
   const from = opt('--from'), out = opt('--out'), noTicket = argv.includes('--no-ticket'), repo = opt('--repo');
@@ -180,6 +184,9 @@ async function main(argv) {
     // Review (2026-11-25): `--go "No."` closed a ticket line. The quoted go must say yes: go, yes, ok, okay or approved.
     // 2026-12-12 (owner, PR 2 item 5): a short Arabic yes counts too (تم, تمام, نعم, موافق).
     if (go !== null && !/(?<![\p{L}])(?:go|yes|ok|okay|approved?|تم|تمام|نعم|موافق)(?![\p{L}])/iu.test(go)) throw new Error(`--go "${go}" holds no go (go, yes, ok, approved, تم or نعم): only the owner's go on the plan closes a background sentence`);
+    // 2026-12-12 (Codex review PR 110 F5): "غير موافق" (I disagree) matched موافق and "not ok" matched ok, so a no
+    // dropped a ticket line. A negative word anywhere in the go wins: it is no go.
+    if (go !== null && NEGATIVE.test(go)) throw new Error(`--go "${go}" says no (a negative word: no, not, don't, wait, لا, غير, لم, ليس, مش …): only the owner's go on the plan closes a background sentence`);
     // Review F8 (2026-12-12): short --words (under 8 characters) count only as the owner's whole newest message in this
     // session (notes.mjs shortWordsRefusal); the session is found from --transcript, --repo or the notes folder's task.
     if (go === null && typeof opt('--words') === 'string' && !opt('--words').startsWith('--')) {

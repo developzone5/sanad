@@ -213,29 +213,45 @@ export function ciTestSteps(text, base = '', { all = false } = {}) {
   if (!ciRunsOnPr(lines.slice(0, jobsAt).join('\n'), base)) return out;
   // The workflow's own `defaults: run: working-directory:` holds for every job that sets none.
   const fileDir = (lines.slice(0, jobsAt).map((l) => /^\s+working-directory:\s*(.+)$/.exec(l)).find(Boolean) || [])[1] || '';
-  let jobDir = fileDir, stepsIndent = -1, step = null;
+  let jobDir = fileDir, stepsIndent = -1, step = null, job = null;
+  // 2026-12-12 (Codex review PR 110 F1): a job or step that may not run, or whose failure is ignored, runs no suite for
+  // sure: an `if:` other than an always-true one (`if: false`, or a condition that cannot be told on this PR), or
+  // `continue-on-error:` other than false. A job's steps are kept until the job ends, as its `if:` may follow its steps.
+  const sure = (key, value) => {
+    const v = String(value || '').trim().replace(/\s+#.*$/, '').replace(/^(['"])(.*)\1$/, '$2').trim();
+    const bare = (/^\$\{\{\s*([\s\S]*?)\s*\}\}$/.exec(v) || [null, v])[1].trim();
+    return key === 'if' ? /^(?:true|always\(\)|success\(\)|!\s*cancelled\(\))$/.test(bare) : /^false$/.test(bare);
+  };
   const flush = () => {
     // all (review F11): every run step, its `cd` left in the run for the reader (ciRunsCommand).
-    if (!step || (!all && !TEST_RUN.test(step.run))) { step = null; return; }
+    if (!step || step.off || (!all && !TEST_RUN.test(step.run))) { step = null; return; }
     const wd = step.wd !== undefined ? step.wd : jobDir;
     const dir = /\$\{\{/.test(wd) ? null : cleanDir(wd);
-    if (all) { out.push({ dir, run: step.run }); step = null; return; }
+    if (all) { job.steps.push({ dir, run: step.run }); step = null; return; }
     // A `cd <folder>` before the test command moves it there (a cd with a variable cannot be told).
     const cdm = /(?:^|[;&|\n]\s*)cd\s+([^\s;&|]+)/.exec(step.run.slice(0, step.run.search(TEST_RUN)));
     const cd = cdm ? (/[$`]/.test(cdm[1]) ? null : cleanDir(cdm[1])) : '';
-    out.push({ dir: dir === null || cd === null ? null : [dir, cd].filter(Boolean).join('/'), run: step.run });
+    job.steps.push({ dir: dir === null || cd === null ? null : [dir, cd].filter(Boolean).join('/'), run: step.run });
     step = null;
   };
+  const endJob = () => { flush(); if (job && !job.off) out.push(...job.steps); job = null; };
   for (let i = jobsAt + 1; i < lines.length; i++) {
     const l = lines[i];
     if (!l.trim() || /^\s*#/.test(l)) continue;
     const at = indent(l);
     if (at === 0) break;
-    if (at === 2 && /^\s*[\w.-]+:\s*$/.test(l)) { flush(); jobDir = fileDir; stepsIndent = -1; continue; }   // a new job
+    if (at === 2 && /^\s*[\w.-]+:\s*$/.test(l)) { endJob(); job = { steps: [], off: false, keys: -1 }; jobDir = fileDir; stepsIndent = -1; continue; }   // a new job
+    if (!job) continue;
+    if (job.keys < 0) job.keys = at;
+    // A key of the job itself (at the job's own key indent), wherever it stands among its parts.
+    const own = /^\s*(if|continue-on-error):\s*(.*)$/.exec(l);
+    if (own && at === job.keys) { flush(); if (!sure(own[1], own[2])) job.off = true; continue; }
     if (/^\s*steps:\s*$/.test(l)) { flush(); stepsIndent = at; continue; }
     const item = /^(\s*)-\s+(.*)$/.exec(l);
-    if (stepsIndent >= 0 && item && item[1].length >= stepsIndent && item[1].length <= stepsIndent + 2) { flush(); step = { run: '', wd: undefined }; }
+    if (stepsIndent >= 0 && item && item[1].length >= stepsIndent && item[1].length <= stepsIndent + 2) { flush(); step = { run: '', wd: undefined, keys: item[1].length + 2 }; }
     const body = item && step && item[1].length <= stepsIndent + 2 ? item[2] : l.trim();
+    const cond = /^(if|continue-on-error):\s*(.*)$/.exec(body);
+    if (cond && step && (body !== l.trim() || at === step.keys)) { if (!sure(cond[1], cond[2])) step.off = true; continue; }
     const wd = /^working-directory:\s*(.+)$/.exec(body);
     if (wd) { if (step) step.wd = wd[1]; else jobDir = wd[1]; continue; }
     const run = /^run:\s*(.*)$/.exec(body);
@@ -250,7 +266,7 @@ export function ciTestSteps(text, base = '', { all = false } = {}) {
       else step.run = [run[1], ...block].filter((x) => x.trim()).join(' ');
     }
   }
-  flush();
+  endJob();
   return out;
 }
 /**
@@ -261,14 +277,16 @@ export function ciCoverage(top, task, base = '', suite = null) {
   // Review F11 (2026-12-12): with a suite command set (sanad.suite or start --suite), "left to CI" needs the CI to run that
   // same command (normalCommand). Any other test command in the CI (a lint job's `node --test`, one side's tests) is not
   // that suite: the suite then runs here once. `suite.folder`: repository-relative folder it must run in (null: any).
-  // The sides are read first, as before; with every side covered, the suite command itself is read too.
+  // 2026-12-12 (Codex review PR 110 F16, F3; owner D2): with a suite command set, that command decides alone: CI runs it
+  // exactly, in the folder the suite runs in here (suiteFolders; `suite.folder` given: that one, null: any), or the suite
+  // runs here. A configured suite no usual test command pattern knows (`node tools/all.mjs`) is still recognised. The
+  // sides are still read for the words of what is missing.
   const sides = sidesOfTask(task);
   const missing = [];
-  for (const s of sides.length ? sides : [{ name: 'tests', cwd: '' }]) { const r = ciRunsSuite(top, s, base); if (!r.runs) missing.push({ name: s.name, why: r.why }); }
-  if (!missing.length && suite && suite.mark) {
-    const r = ciRunsCommand(top, suite.mark, suite.folder === undefined ? null : suite.folder, base);
-    if (!r.runs) missing.push({ name: 'the suite command', what: `the suite command \`${Array.isArray(suite.mark) ? suite.mark.join(' ') : suite.mark}\` (no pull-request job in .github/workflows runs it as written; another test command in the CI is not that suite)` });
-  }
+  const r = suite && suite.mark ? ciRunsCommand(top, suite.mark, suite.folder === undefined ? suiteFolders(top, task, suite.mark) : suite.folder, base) : null;
+  if (r && r.runs) return { all: true, missing };
+  for (const s of sides.length ? sides : [{ name: 'tests', cwd: '' }]) { const c = ciRunsSuite(top, s, base); if (!c.runs) missing.push({ name: s.name, why: c.why }); }
+  if (!missing.length && r) missing.push({ name: 'the suite command', what: `the suite command \`${Array.isArray(suite.mark) ? suite.mark.join(' ') : suite.mark}\` (no pull-request job in .github/workflows runs it as written; another test command in the CI is not that suite)` });
   return { all: !missing.length, missing };
 }
 /** The PR text's words for a suite CI does not run: which side, and why (or which suite command, F11). */
@@ -302,17 +320,72 @@ export function ciRunsSuite(repo, side, base = '') {
  * One command written the same way (F11): its words (markWords), the program by its file name in lower case (no folder,
  * no .exe/.cmd/.bat), each path with forward slashes and no leading ./, joined by one space.
  */
-export const normalCommand = (text) => markWords(text).map((w, i) => (i === 0 ? program(w) : String(w).replace(/\\/g, '/').replace(/^\.\//, ''))).join(' ');
+export const normalCommand = (text) => normalWords(markWords(text)).join(' ');
+// 2026-12-12 (Codex review PR 110 F4): commands are compared word by word, never as one joined line, so
+// `node --test "integration tests"` (two arguments) is not `node --test integration tests` (three).
+const normalWords = (words) => words.map((w, i) => (i === 0 ? program(w) : String(w).replace(/\\/g, '/').replace(/^\.\//, '')));
+const sameWords = (a, b) => a.length > 0 && a.length === b.length && a.every((w, i) => w === b[i]);
+// Shell words that make what follows conditional, repeated, skipped or no longer stop on a failure: the read stops there.
+const SHELL_FLOW = /^(?:if|then|else|elif|fi|for|while|until|do|done|case|esac|select|function|!|exit|return|trap|eval|exec|source|\.|pushd|popd)$/;
 /**
- * Whether a pull-request workflow of the repository runs this very command (normalCommand) in `folder` (repository-relative,
- * '' for the top, null for any folder): { runs, why }. A step's run is read as commands split at new lines, `&&` and `;`; a
- * `cd <folder>` among them moves the commands after it.
+ * 2026-12-12 (Codex review PR 110 F2): a step's run script read as the shell reads it, for the commands it surely runs:
+ * [{ words, prev, op }] — the words with quotes taken off (a quoted part is one word, never a command), and the
+ * operators before and after (`&&`, `||`, `;`, `|`, `&`, a new line, '' at the ends). A backslash at a line end joins the
+ * lines. The read stops (the rest is not counted) at what it cannot follow for sure: a `$(`, a backtick or `(` outside
+ * single quotes, a here-document (`<<`), a quote never closed, a flow word (SHELL_FLOW), or `set +e` / `set +o`.
+ */
+export function shellCommands(script) {
+  const s = String(script || '').replace(/\r\n?/g, '\n');
+  const out = [];
+  let words = [], cur = '', has = false, prev = '';
+  const word = () => { if (has) words.push(cur); cur = ''; has = false; };
+  const stops = (w) => SHELL_FLOW.test(w[0]) || (w[0] === 'set' && w.slice(1).some((x) => /^\+[a-z]*[eo]/.test(x)));
+  // false: the read stops here.
+  const end = (op) => {
+    word();
+    if (words.length) { if (stops(words)) return false; out.push({ words, prev, op }); }
+    words = []; prev = op;
+    return true;
+  };
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === "'") { const j = s.indexOf("'", i + 1); if (j < 0) return out; cur += s.slice(i + 1, j); has = true; i = j; continue; }
+    if (c === '"') {
+      let j = i + 1;
+      for (; j < s.length && s[j] !== '"'; j++) {
+        if (s[j] === '`' || (s[j] === '$' && s[j + 1] === '(')) return out;
+        if (s[j] === '\\' && /["\\$`\n]/.test(s[j + 1] || '')) { if (s[j + 1] !== '\n') cur += s[j + 1]; j++; continue; }
+        cur += s[j];
+      }
+      if (j >= s.length) return out;
+      has = true; i = j; continue;
+    }
+    if (c === '\\') { if (s[i + 1] === '\n') { i++; continue; } if (i + 1 < s.length && !/[A-Za-z0-9_.]/.test(s[i + 1])) { cur += s[++i]; has = true; continue; } cur += c; has = true; continue; }
+    if (c === '`' || c === '(' || c === ')' || (c === '$' && s[i + 1] === '(')) return out;
+    if (c === '<' && s[i + 1] === '<') return out;
+    if (c === '#' && !has) { const j = s.indexOf('\n', i); i = j < 0 ? s.length : j - 1; continue; }
+    if (c === '\n') { if (!end('\n')) return out; continue; }
+    if (c === ' ' || c === '\t') { word(); continue; }
+    const two = s.slice(i, i + 2);
+    if (two === '&&' || two === '||') { if (!end(two)) return out; i++; continue; }
+    if (c === ';' || c === '|' || c === '&') { if (!end(c)) return out; continue; }
+    cur += c; has = true;
+  }
+  end('');
+  return out;
+}
+/**
+ * Whether a pull-request workflow of the repository runs this very command (word by word, normalWords) in `folder`
+ * (repository-relative, '' for the top; a list: any of those; null for any folder): { runs, why }. A step's run is read by
+ * shellCommands; a `cd <folder>` among its commands moves the commands after it. A command counts only when its failure
+ * fails the step: not after `||`, not before `||` or `|`, not sent to the background with `&`.
  */
 export function ciRunsCommand(repo, mark, folder = '', base = '') {
   const top = git(repo, ['rev-parse', '--show-toplevel']) || path.resolve(repo);
   const into = String(base || git(top, ['config', '--get', 'sanad.integration']) || '').trim().replace(/^(?:refs\/remotes\/)?origin\//, '');
-  const want = normalCommand(mark), rel = folder === null ? null : cleanDir(folder), shown = Array.isArray(mark) ? mark.join(' ') : String(mark);
-  const where = rel === null ? 'any folder' : rel || 'the repository top';
+  const want = normalWords(markWords(mark)), shown = Array.isArray(mark) ? mark.join(' ') : String(mark);
+  const rels = folder === null ? null : (Array.isArray(folder) ? folder : [folder]).map(cleanDir);
+  const where = rels === null ? 'any folder' : rels.map((r) => r || 'the repository top').join(' or ');
   const dir = path.join(top, '.github', 'workflows');
   let names = [];
   try { names = fs.readdirSync(dir).filter((n) => /\.ya?ml$/i.test(n)).sort(); } catch { return { runs: false, why: `the repo has no CI files (.github/workflows), so no CI job is known to run the suite \`${shown}\`` }; }
@@ -320,10 +393,17 @@ export function ciRunsCommand(repo, mark, folder = '', base = '') {
     for (const s of ciTestSteps(readText(path.join(dir, n)), into, { all: true })) {
       if (s.dir === null) continue;
       let at = s.dir;
-      for (const part of s.run.replace(/\\\r?\n/g, ' ').split(/\r?\n|&&|;/).map((x) => x.trim()).filter(Boolean)) {
-        const cd = /^cd\s+(\S+)$/.exec(part);
-        if (cd) { at = /[$`]/.test(cd[1]) ? null : [at, cleanDir(cd[1])].filter(Boolean).join('/'); if (at === null) break; continue; }
-        if ((rel === null || at === rel) && normalCommand(part) === want) return { runs: true, why: `.github/workflows/${n} runs the suite \`${shown}\`${at ? ` in ${at}` : ''}` };
+      for (const { words, prev, op } of shellCommands(s.run)) {
+        if (words[0] === 'cd') {
+          // A cd that may not have run, or to a folder that cannot be told: what follows runs in a folder not known.
+          const to = words.length === 2 && prev !== '||' && prev !== '|' && op !== '|' && op !== '&' && !/[$~`*?]/.test(words[1]) && words[1] !== '-' ? words[1].replace(/\\/g, '/') : null;
+          const next = to === null || to.startsWith('/') ? null : path.posix.normalize([at, to].filter(Boolean).join('/'));
+          at = next === null || next === '..' || next.startsWith('../') ? null : cleanDir(next === '.' ? '' : next);
+          if (at === null) break;
+          continue;
+        }
+        if (prev === '||' || prev === '|' || op === '||' || op === '|' || op === '&') continue;
+        if ((rels === null || rels.includes(at)) && sameWords(normalWords(words), want)) return { runs: true, why: `.github/workflows/${n} runs the suite \`${shown}\`${at ? ` in ${at}` : ''}` };
       }
     }
   }
@@ -620,11 +700,24 @@ export function suiteRunCommand(dirs, mark) {
 }
 
 // The folder the suite runs in: the one that holds a file the command names, else the one with its package.json.
-function suiteFolder(f, words) {
-  const dirs = [f.top, ...sidesOfTask(f.task).map((x) => path.resolve(f.top, String(x.cwd || '.')))];
+// { known, dirs }: `known` that folder (null when neither tells it), `dirs` the folders it may run in (the top first).
+function suiteDirs(top, task, words) {
+  const dirs = [...new Set([top, ...sidesOfTask(task).map((x) => path.resolve(top, String(x.cwd || '.')))])];
   const named = words.slice(1).filter((w) => /[\\/.]/.test(w) && !w.startsWith('-') && w !== '.');
-  return dirs.find((d) => named.some((w) => fs.existsSync(path.join(d, w))))
-    || (/^(?:npm|npx|pnpm|yarn)(?:\.cmd)?$/i.test(words[0] || '') && dirs.find((d) => fs.existsSync(path.join(d, 'package.json')))) || f.top;
+  const known = dirs.find((d) => named.some((w) => fs.existsSync(path.join(d, w))))
+    || (/^(?:npm|npx|pnpm|yarn)(?:\.cmd)?$/i.test(words[0] || '') && dirs.find((d) => fs.existsSync(path.join(d, 'package.json')))) || null;
+  return { known, dirs };
+}
+function suiteFolder(f, words) { return suiteDirs(f.top, f.task, words).known || f.top; }
+/**
+ * 2026-12-12 (Codex review PR 110 F3): the repository-relative folders the suite `mark` may run in, for ciRunsCommand:
+ * the one folder the suite runs in here (suiteFolder) when its files tell it; else, as it cannot be told, the top or a
+ * side's folder. Never a folder of the repository no part of the task names (`npm test` under docs/ is another suite).
+ */
+export function suiteFolders(repo, task, mark) {
+  const top = git(repo, ['rev-parse', '--show-toplevel']) || path.resolve(repo);
+  const { known, dirs } = suiteDirs(top, task, markWords(mark));
+  return (known ? [known] : dirs).map((d) => cleanDir(path.relative(top, d)));
 }
 /**
  * The evidence specs of the task's own commands, written by the tool (2026-12-02, test 7 problem 4), so the printed run is
@@ -670,12 +763,17 @@ function fastRuns(f, make) {
   if (!changed.length) return [];
   const picked = testsReading({ top: f.top, changed });
   const out = [];
+  let narrowed = false;
   f.suite.focusSides.forEach((s, i) => {
     const r = narrowRun(markWords(s.test), picked.tests, { cwd: s.cwd, top: f.top, whole: picked.whole });
-    if (!r.narrowed) return;
-    r.runs.forEach((words, k) => out.push(make(`fast-${sidesOfTask(f.task)[i]?.name || i + 1}-${k + 1}`, words, s.cwd)));
+    const name = sidesOfTask(f.task)[i]?.name || i + 1;
+    // 2026-12-12 (Codex review PR 110 F15): a side that cannot be narrowed for sure keeps its whole command in the fast
+    // check, beside the sides that are narrowed; it never drops out of it.
+    if (!r.narrowed) { out.push(make(`fast-${name}-whole`, s.test, s.cwd)); return; }
+    narrowed = true;
+    r.runs.forEach((words, k) => out.push(make(`fast-${name}-${k + 1}`, words, s.cwd)));
   });
-  return out;
+  return narrowed ? out : [];
 }
 
 // The receipts evidence.mjs wrote that `ran` accepts (the suite, or a side's tests): passed, the same tree before and after.
@@ -868,8 +966,8 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
   // suite run at all (loop.md "Text only": lint, a look at the screen, the two reviews), CI or not.
   // 2026-12-12 (owner, PR 2 item 2): every size, not only small (leftToCi). The CI files are read for every task, since
   // the size sized now at the gate may differ from the lane.
-  // Review F11: with a suite command set, the CI must run that same command (written the same way; in any folder, as the
-  // suite's own folder is a guess when the command names no file).
+  // Review F11: with a suite command set, the CI must run that same command (written the same way), in the folder the
+  // suite runs in here (Codex review PR 110 F3: ciCoverage reads suiteFolders).
   const ciCover = ciCoverage(top, task, base, suiteMark ? { mark: suiteMark } : null);
   const ci = leftToCi(lane, ciCover) ? ciJob || SMALL_CI : '';
   // Review (2026-12-01, hole 2): with the suite left to CI the gate reads a passing receipt of a side's own test command

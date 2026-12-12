@@ -405,13 +405,16 @@ const PAST_PLAN = new Set(['code', 'first code edit', 'checks before review', 'r
 // Words, looked for only inside a question sentence.
 const ASK_WORDS = [
   // A push or PR approval: a push, a PR to open or publish.
-  /\bpush(?:es|ed|ing)?\b|\b(?:open|create|draft|ready|raise)\b[^\n?]{0,40}\b(?:PR|pull request)\b|\bpublish/i,
-  /دفع\s+(?:ال)?(?:فرع|تغيير|تعديل|كود)|طلب\s+(?:ال)?(?:دمج|سحب)/,
+  // 2026-12-12 (Codex review PR 110 F11): "opening the PR" and the Arabic push words (رفع / دفع a branch or changes, or
+  // to GitHub; فتح PR) are a push or PR approval too. A bare دفع (also "payment") or رفع ("raise") is not.
+  /\bpush(?:es|ed|ing)?\b|\b(?:open(?:s|ed|ing)?|creat(?:e|es|ed|ing)|draft(?:s|ed|ing)?|ready|rais(?:e|es|ed|ing))\b[^\n?]{0,40}\b(?:PRs?|pull requests?)\b|\bpublish/i,
+  /(?:رفع|دفع|نشر)\s+(?:ال)?(?:فرع|فروع|تغيير|تعديل|كود|التزام)|(?:رفع|دفع|نشر)[^\n؟?]{0,30}(?:GitHub|جيت\s?هاب|غيت\s?هاب|origin|الريموت|المستودع\s+البعيد)|طلب\s+(?:ال)?(?:دمج|سحب)|(?:فتح|إنشاء|انشاء|[أا]نشئ|رفع|نشر)\s+(?:الـ?\s?)?PRs?/i,
   // The browser check.
   /\bbrowser\b|\bacceptance\b/i,
   /متصفح/,
   // A one-way door, or an override of a rule (CLAUDE.md "Conflicts and one-way doors").
-  /\b(?:drop|truncate|rotat(?:e|ion|ing)|revok(?:e|ing)|prod(?:uction)?|irreversible|one-way|volume prune|mass delete|override)\b|\bcannot be undone|\bcan['’]t be undone|\bnot recoverable|\bunrecoverable|\bdelet(?:e|ing)\b[^\n?]{0,40}\b(?:branch|rows?|data|tables?|database|db|volumes?|records?)\b/i,
+  // 2026-12-12 (Codex review PR 110 F12): plural forms count ("delete both branches", "the shared databases").
+  /\b(?:drop|truncate|rotat(?:e|ion|ing)|revok(?:e|ing)|prod(?:uction)?|irreversible|one-way|volume prune|mass delete|override)\b|\bcannot be undone|\bcan['’]t be undone|\bnot recoverable|\bunrecoverable|\bdelet(?:e|es|ed|ing|ion)\b[^\n?]{0,40}\b(?:branch(?:es)?|rows?|data|tables?|databases?|dbs?|volumes?|records?)\b/i,
   // A new dependency or package (CLAUDE.md: "No new dependencies … without asking").
   /\b(?:add|adding|install|installing|introduce|introducing|bump|upgrade)\b[^\n?]{0,40}\b(?:dependenc(?:y|ies)|packages?|librar(?:y|ies)|nuget|npm|pip|crates?|gems?)\b|\bnew (?:dependenc(?:y|ies)|packages?|librar(?:y|ies))\b/i,
   // A migration down or remove.
@@ -421,9 +424,9 @@ const ASK_WORDS = [
   // A git identity that is not set (CLAUDE.md "Commit identity").
   /\b(?:git|commit) identity\b|\buser\.(?:name|email)\b/i,
   // A production or shared database.
-  /\bshared (?:db|database|branch)\b|\blive (?:db|database|data)\b/i,
-  // The same, in Arabic.
-  /حذف|إسقاط|اسقاط|مسح|(?:بيئة|خادم|قاعدة\s+بيانات)\s+(?:ال)?إنتاج|الإنتاج(?!ية)|قاعدة\s+(?:ال)?بيانات\s+(?:ال)?مشتركة|تدوير|دفع\s+قسري|إعادة\s+كتابة\s+(?:ال)?(?:سجل|تاريخ)|إعادة\s+تعيين|(?:اعتمادي(?:ة|ات)|حزم(?:ة)?|مكتب(?:ة|ات))\s+جديدة|تثبيت\s+(?:حزمة|مكتبة)|ترحيل|التراجع\s+عن|هوية\s+(?:git|جت|الالتزام)|لا\s+يمكن\s+التراجع|لا\s+رجعة/,
+  /\bshared (?:dbs?|databases?|branch(?:es)?)\b|\blive (?:dbs?|databases?|data)\b/i,
+  // The same, in Arabic (F12: the plural قواعد البيانات too).
+  /حذف|إسقاط|اسقاط|مسح|(?:بيئة|خادم|(?:قاعدة|قواعد)\s+بيانات)\s+(?:ال)?إنتاج|الإنتاج(?!ية)|(?:قاعدة|قواعد)\s+(?:ال)?بيانات\s+(?:ال)?مشتركة|تدوير|دفع\s+قسري|إعادة\s+كتابة\s+(?:ال)?(?:سجل|تاريخ)|إعادة\s+تعيين|(?:اعتمادي(?:ة|ات)|حزم(?:ة)?|مكتب(?:ة|ات))\s+جديدة|تثبيت\s+(?:حزمة|مكتبة)|ترحيل|التراجع\s+عن|هوية\s+(?:git|جت|الالتزام)|لا\s+يمكن\s+التراجع|لا\s+رجعة/,
   // A blocker with no safe default.
   /\bblock(?:er|ed|ing)\b|\bno safe default\b|\bcan(?:not|['’]t) (?:go on|continue|proceed|reproduce)\b/i,
   /عائق|لا\s+(?:يوجد|يوجد\s+لها)\s+(?:خيار|افتراض)\s+آمن|لا\s+أستطيع\s+(?:المتابعة|الاستمرار)/,
@@ -498,7 +501,9 @@ function askAllowed(text) {
   const t = String(text || '');
   if (planMessage(t)) return true;
   const parts = questionParts(t);
-  if (parts.some((p) => ASK_LINE_MARKS.some((re) => re.test(p.line)) || p.asks.some((s) => ASK_WORDS.some((re) => re.test(s))))) return true;
+  // 2026-12-12 (Codex review PR 110 F10): each question sentence is judged on its own, so "Shall I push the branch?
+  // Should I rename the helper too?" is refused: every question needs its own exception word, or a workflow mark on its line.
+  if (parts.length && parts.every((p) => ASK_LINE_MARKS.some((re) => re.test(p.line)) || p.asks.every((s) => ASK_WORDS.some((re) => re.test(s))))) return true;
   if (lastLines(t).some((l) => ASK_LIST_MARKS.some((re) => re.test(l)))) return true;
   return beforeCode() || ownerSpokeLast();
 }
@@ -881,6 +886,8 @@ if (!failedAfterEdit && !pendingAfterEdit && r.lastProbeFailure > lastEdit && !g
 // 2026-12-11 (owner, PR 1 item 5): "No SG-FAILED, SG-CLAIM or SG-UNVERIFIED message while a helper is still editing." The
 // stop passes quietly while such a helper runs, also after a failed or uncollected run and with a pass claim: its finish
 // brings the gate back with the whole rule. The wait rule (SG-WAIT, above) still comes first.
+// 2026-12-12 (Codex review PR 109 F25): lastRunningHelper is a running helper's newest code edit when later than its
+// launch, so a helper launched before the pass that edits after it keeps the stop waiting too.
 if ((r.lastRunningHelper ?? -1) > r.lastVerify) {
   stopBusy = true;
   out({ systemMessage: 'A helper for this work is still running; the build/test check follows when its result is in.' });

@@ -501,6 +501,9 @@ const CI_RUNNER = /^(?:npm|pnpm|yarn|npx|bun|deno|make|just|task|go|cargo|dotnet
 // the command, not a pipe. Quotes protect what this machine's shell lets them protect: POSIX single quotes everything,
 // POSIX double quotes all but a backtick or `$(`; cmd.exe (win32) double quotes only. A quote left open is refused.
 export function ciRunnable(command, platform = process.platform) {
+  // 2026-12-12 (Codex review PR 109 F22): a quoted YAML value decodes "\n" to a line break, and the shell runs each line
+  // as its own command (`pytest` then `true`: the last one's pass hides the failure). A line break is never one command.
+  if (/[\r\n]/.test(String(command))) return false;
   const cd = /^cd\s+("[^"]*"|'[^']*'|[^\s"'&|;<>`$]+)\s*&&\s*([\s\S]*)$/.exec(command);
   const rest = cd ? cd[2] : command;
   if (!plainShellLine(rest, platform)) return false;

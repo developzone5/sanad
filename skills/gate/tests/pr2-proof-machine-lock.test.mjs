@@ -92,23 +92,22 @@ test('a process the holder started goes on at once; a named holder without a liv
   } finally { await busy.stop(); }
 });
 
-test('two holds in one process share this PC: the lock file stays until the last release', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async () => {
+// 2026-12-12 (Codex review PR 2 F13): two holds of one process no longer share this PC: the second waits in the process's
+// queue until the first is freed (pre-review started two local builds together and they ran side by side). No caller
+// nests a hold inside its own hold: red-proof, evidence and builds hand the lock to child processes (HELD_ENV).
+test('two holds in one process take this PC in turn: the second waits for the first release', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async () => {
   exported();
-  const file = path.join(lockDir(THIS_PC), `check-${process.pid}.json`);
-  const [a, b] = await Promise.all([
-    holdTestMachine(THIS_PC, 'check', 'first', { alone: true, waitMs: 400, stepMs: 50, say: () => {} }),
-    holdTestMachine(THIS_PC, 'check', 'second', { alone: true, waitMs: 400, stepMs: 50, say: () => {} }),
-  ]);
+  const opts = { alone: true, waitMs: 5000, stepMs: 50, say: () => {} };
+  const a = await holdTestMachine(THIS_PC, 'check', 'first', opts);
   assert.equal(typeof a, 'function');
-  assert.equal(typeof b, 'function');
-  const c = await holdTestMachine(THIS_PC, 'proof', 'third', { alone: true, waitMs: 400, stepMs: 50, say: () => {} });
-  assert.equal(typeof c, 'function', 'a later hold of the same process waited for itself');
+  let bGot = false;
+  const bPromise = holdTestMachine(THIS_PC, 'check', 'second', opts).then((f) => { bGot = true; return f; });
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(bGot, false, 'the second hold of the same process went on beside the first');
   a(); a();   // a release acts once
-  assert.ok(fs.existsSync(file), 'the first release freed this PC while two holds remained');
+  const b = await bPromise;
+  assert.equal(typeof b, 'function', 'the second hold never got this PC after the first release');
   b();
-  assert.ok(fs.existsSync(file), 'the second release freed this PC while one hold remained');
-  c();
-  assert.ok(!fs.existsSync(file), 'the last release left the lock file');
   // Freed: another process now gets it at once.
   const next = holder('proof', { once: true });
   assert.equal(await next.first, 'GOT');

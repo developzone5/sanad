@@ -32,7 +32,7 @@ export const PARTS = [
     'review-brief-code.test.mjs', 'right-first-time.test.mjs', 'stack.test.mjs', 'test-machine-lock.test.mjs',
     'pr2-proof-machine-lock.test.mjs', 'pr2-proof-heavy-jobs.test.mjs', 'pr2-proof-helper-tests.test.mjs',
     'pr2-review-lock.test.mjs', 'pr3-browser-accounts.test.mjs', 'pr3-browser-handoff.test.mjs',
-    'pr3-browser-install.test.mjs', 'pr3-codex-browser-check.test.mjs',
+    'pr3-browser-install.test.mjs', 'pr3-codex-browser-check.test.mjs', 'pr2-codex-lock-round-timer.test.mjs',
   ] },
   { name: 'gate-2', folder: GATE, files: [
     'evidence-line-guards-round3.test.mjs', 'evidence-remote.test.mjs', 'last2-plan-places.test.mjs',
@@ -52,7 +52,7 @@ export const PARTS = [
     'speed-part3-places.test.mjs', 'pr1-second-pc.test.mjs', 'pr1-red-proof-node-test.test.mjs',
     'pr2-notes-ci-every-size.test.mjs', 'pr2-notes-round-count.test.mjs', 'pr2-notes-short-reply.test.mjs',
     'pr3-first-task.test.mjs', 'pr3-models.test.mjs', 'pr3-orca-fallback.test.mjs', 'pr3-codex-models.test.mjs',
-    'pr3-newest-model.test.mjs',
+    'pr3-newest-model.test.mjs', 'pr1-codex-second-pc.test.mjs', 'pr1-codex-redproof-project.test.mjs',
   ] },
   { name: 'gate-4', folder: GATE, files: [
     'check-commits.test.mjs', 'design-before-code.test.mjs', 'evidence-remote-dirty.test.mjs', 'git-bash.test.mjs',
@@ -62,6 +62,8 @@ export const PARTS = [
     'sanad.test.mjs', 'small-faults.test.mjs', 'worktree-clean.test.mjs', 'pr1-ticket-from-task.test.mjs',
     'pr1-integration-branch.test.mjs', 'pr2-notes-task-report.test.mjs', 'pr2-notes-backlog.test.mjs', 'pr2-sanad-fast.test.mjs',
     'pr3-proof-sums.test.mjs', 'pr3-ready-records.test.mjs', 'pr3-ready-second.test.mjs',
+    'pr2-codex-suite-ci.test.mjs', 'pr2-codex-tickets-store.test.mjs', 'pr2-codex-notes.test.mjs', 'pr1-codex-integration.test.mjs',
+    'pr1-codex-prereview.test.mjs',
   ] },
   { name: 'gate-5', folder: GATE, files: [
     'change-set.test.mjs', 'check-pr-body.test.mjs', 'evidence-line-guards.test.mjs', 'evidence.test.mjs',

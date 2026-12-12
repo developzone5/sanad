@@ -300,9 +300,10 @@ export function judgeAnswers(list, sel) {
     if (state !== 'open') { refused.push({ n, reason: 'already closed (' + note.state + ')' }); return; }
     // Review F7 (2026-12-12): the guards read a user line on an OPEN note only with 8 characters or more of the owner's
     // words, in a session (transcript-scan.js applyOutcome; the push guard is not changed). A one-word reply ("go", "ok", "تم") is
-    // accepted everywhere else, but it cannot close an open reviewer note: the refusal says so and names the way. Report
-    // files only (no session log, no push guard reads the line): the short reply stays accepted (D5).
-    if (kind === 'user' && list.source === 'session' && quotable(sel.words || '') && quotable(sel.words || '').length < MIN_WORDS) { refused.push({ n, reason: SHORT_OPEN_NOTE }); return; }
+    // accepted everywhere else, but it cannot close an open reviewer note: the refusal says so and names the way.
+    // 2026-12-12 (Codex review PR 110 F7): the report-files path (a Codex host, no session log) took "ok" and closed the
+    // note; the same 8-character floor holds there too, so both engines close an open note by the same rule.
+    if (kind === 'user' && quotable(sel.words || '') && quotable(sel.words || '').length < MIN_WORDS) { refused.push({ n, reason: SHORT_OPEN_NOTE }); return; }
     lines.push({ n, line });
   };
   for (const n of sel.fixed || []) add(n, `NOTE ${n}: fixed${sel.noBehavior ? ', no behavior change' : ''} — ${oneLine(sel.what || '')}`, 'fixed');
@@ -1041,21 +1042,35 @@ function claudeOwnerSaid(words, o, exact, repo, after = []) {
   let pending = [...new Set(after.map(needleOf).filter(Boolean))];
   const seen = pending.filter((w) => rows.some((row) => row.includes(w)));
   if (seen.length < pending.length) pending = [];   // a note not in this log: the whole log, as before
+  // 2026-12-12 (Codex review PR 110 F6): a short word counts only as the owner's newest reply. A question-dialog answer is a
+  // reply too, in its place in the log (found by the dialog call's id, as the scanner keeps it): an older dialog "yes"
+  // never outweighs a newer typed "wait, not yet".
+  const dialogs = new Map();
+  if (exact === WHOLE_MESSAGE && typeof scan.scanTranscript === 'function') {
+    try { for (const d of (scan.scanTranscript(file) || {}).reviewDecisions || []) if (d && d.id) dialogs.set(String(d.id), [...(dialogs.get(String(d.id)) || []), String(d.text || '')]); } catch { dialogs.clear(); }
+  }
+  const dialogOf = (entry) => {
+    const c = entry && entry.type === 'user' && entry.message && Array.isArray(entry.message.content) ? entry.message.content : [];
+    const ids = c.filter((b) => b && b.type === 'tool_result' && dialogs.has(String(b.tool_use_id))).map((b) => String(b.tool_use_id));
+    return ids.length ? ids.flatMap((id) => dialogs.get(id)) : null;
+  };
   let any = false, newest = null;
   for (const row of rows) {
     if (!row.trim()) continue;
     if (pending.length) pending = pending.filter((w) => !row.includes(w));
     let entry; try { entry = JSON.parse(row); } catch { continue; }
     let said = null; try { said = scan.humanWords(entry); } catch { said = null; }
-    if (said) newest = said;
+    // 2026-12-12 (Codex review PR 110 F9): the newest reply keeps whether it came after every note it answers.
+    if (said) newest = { texts: [said], dialog: false, afterNotes: !pending.length };
+    else if (exact === WHOLE_MESSAGE) { const answers = dialogOf(entry); if (answers) newest = { texts: answers, dialog: true, afterNotes: !pending.length }; }
     if (exact === WHOLE_MESSAGE) continue;
     if (said && saidAs(said, words, exact)) { if (!pending.length) return true; any = true; }
   }
-  // Review by Codex (2026-12-09, note 8): a short word counts only as the owner's newest typed message, never a "go" given
-  // for an earlier plan in the same session. A question-dialog answer equal to the words still counts, as before.
+  // Review by Codex (2026-12-09, note 8): a short word counts only as the owner's newest reply, never a "go" given for an
+  // earlier plan in the same session; and only when that reply came after the notes it answers (F9).
   if (exact === WHOLE_MESSAGE) {
-    if (newest !== null && saidAs(newest, words, exact)) return true;
-    return dialogAnswers(file, scan).some((opt) => flat(opt) === want);
+    if (!newest || !newest.afterNotes) return false;
+    return newest.texts.some((t) => (newest.dialog ? flat(t) === want : saidAs(t, words, exact)));
   }
   if (any) return false;   // typed only before the note was given
   if (exact && dialogAnswers(file, scan).some((opt) => flat(opt) === want)) return true;
@@ -1110,8 +1125,10 @@ NOTES: no decision written
     return 1;
   }
   // A design choice was already checked above, with the exact rule: its words are validated once.
-  if (o.kind !== 'note' && o.kind !== 'design' && ownerTyped(words, o) === false) {
-    err(`REFUSED: these words are not in any message the owner typed in this session: ${words}
+  // 2026-12-12 (Codex review PR 110 F8): an unreadable session log gave null (not checked) and the decision was saved (and
+  // an outside decision wrote the backlog). Only words found in an owner message count, as for a design choice.
+  if (o.kind !== 'note' && o.kind !== 'design' && ownerTyped(words, o) !== true) {
+    err(`REFUSED: these words are not in any message the owner typed in this session (or the session log cannot be read): ${words}
 NOTES: no decision written
 `);
     return 1;
@@ -1176,6 +1193,25 @@ async function taskReportLines(notesDir, transcript, repo = '') {
     if (top && typeof timer.projectLogs === 'function') return timer.taskReport(notesDir, { transcript, transcripts: await timer.projectLogs(top) });
     return timer.taskReport(notesDir, { transcript });
   } catch (error) { return `TASK REPORT: not made (${String(error && error.message || error).split(/\r?\n/)[0]})`; }
+}
+// 2026-12-12 (Codex review PR 110 F24): the report was printed by every gate run, a failed one too, so `sanad.mjs end` run
+// again after a fix printed it twice. It is printed once per task, after a gate that passed with READY: yes; the notes
+// folder keeps the record (claimed with 'wx', so two runs at once print it once). A later passing run prints one line
+// that starts with "TASK REPORT:" (end reads that line and prints no report of its own). A report that could not be
+// made is printed and not recorded, so the next passing run tries again.
+export const TASK_REPORT_RECORD = 'task-report.json';
+function reportOnce(notesDir, report) {
+  if (!report || !notesDir || /^TASK REPORT: not made\b/.test(report)) return report;
+  const file = path.join(notesDir, TASK_REPORT_RECORD);
+  try {
+    fs.writeFileSync(file, JSON.stringify({ printedAt: new Date().toISOString() }, null, 2) + '\n', { flag: 'wx' });
+    return report;
+  } catch (error) {
+    if (!error || error.code !== 'EEXIST') return report;
+    let at = '';
+    try { at = String(JSON.parse(fs.readFileSync(file, 'utf8')).printedAt || ''); } catch { at = ''; }
+    return `TASK REPORT: printed once already for this task${at ? ` (${at})` : ''}: not printed again`;
+  }
 }
 // The outside-the-ticket items of the notes folder (siblings.md OUTSIDE PR lines). Review F14 (2026-12-12): the gate
 // wrote them into the repository's backlog with no owner step, and the next brief read them as known. The gate now only
@@ -1243,9 +1279,7 @@ export async function runVerdict(o, out) {
   // the push question. A note of this review not yet on the record is written there first (endListAdded).
   const endListRows = o.notes ? await endListAdded(path.resolve(o.notes), list) : [];
   out(v.line + '\n' + v.open.map((n) => `OPEN: NOTE ${n.n} (${n.kind}): ${n.text.slice(0, 140)}`).join('\n') + (v.open.length ? '\n' : '') + (list.checked ? '' : `NOT CHECKED: ${NOT_CHECKED}\n`));
-  // 2026-12-12 (owner, PR 2 FAST PATH item 13): the gate prints the task's one report of time and account usage.
-  const report = o.gate ? await taskReportLines(o.notes ? path.resolve(o.notes) : '', list.transcript || '', repo) : '';
-  if (!both) { if (endListRows.length) out(endListRows.map((l) => l + '\n').join('')); if (report) out(report + '\n'); return v.pass ? 0 : 1; }
+  if (!both) { if (endListRows.length) out(endListRows.map((l) => l + '\n').join('')); return v.pass ? 0 : 1; }
   // 2026-12-07 (owner, speed part 3 tasks 1 and 3): the gate and "ready" are one command, and it prints the last two
   // steps itself, so a task loads neither the gate nor the ship skill file. The ready list is sanad.mjs ready's own.
   out(readyLines.map((l) => l + '\n').join(''));
@@ -1254,9 +1288,14 @@ export async function runVerdict(o, out) {
   // look's OUTSIDE PR lines) go to the repository's one backlog file, once each — review F14: only on the owner's
   // end-list answer (decide --kind outside); the gate prints them and that command, and writes nothing.
   if (repo) for (const l of await backlogLines(repo, path.resolve(o.notes))) out(l + '\n');
-  if (report) out(report + '\n');
-  out('OPEN (yours): the browser check — only the owner can say it; the ship brief names it as not done until the owner gives the result\n');
   const ready = readyCode === 0;
+  // 2026-12-12 (owner, PR 2 FAST PATH item 13): the gate prints the task's one report of time and account usage — Codex
+  // review PR 110 F24: once per task, and only after the gate passed with READY: yes (reportOnce).
+  if (v.pass && ready) {
+    const report = reportOnce(path.resolve(o.notes), await taskReportLines(path.resolve(o.notes), list.transcript || '', repo));
+    if (report) out(report + '\n');
+  }
+  out('OPEN (yours): the browser check — only the owner can say it; the ship brief names it as not done until the owner gives the result\n');
   if (!v.pass || !ready) {
     out(`NEXT: fix what the GATE and READY lines above name, then run this command again: node ${quote(slash(path.join(here, 'notes.mjs')))} verdict --gate --notes ${quote(slash(path.resolve(o.notes)))}\n`);
     return 1;

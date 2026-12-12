@@ -60,7 +60,8 @@ test('beat() keeps an old file fresh while the main thread is blocked, and stop(
     fs.utimesSync(file, old, old);
     // Block this thread (as a long execFileSync would); the worker thread still beats.
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 600);
-    await sleep(50);
+    // 2026-12-12 (Codex review PR 109 F30): checked at once, before this thread yields. A wait here first let an overdue
+    // timer of the main thread touch the file, so a beat that runs on the blocked thread passed too.
     assert.equal(alive(file, process.pid), true, 'beaten while the main thread was blocked');
     h.stop();
     await sleep(150);

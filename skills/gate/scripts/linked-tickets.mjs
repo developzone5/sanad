@@ -26,14 +26,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ticketIdsIn, ticketTextOf } from './check-commits.mjs';
 import { parsePlaces } from './places.mjs';
+import { droppedOf } from './check-ticket-lines.mjs';
 import { isMain } from './is-main.mjs';
 
 // A link line: one that starts with an explicit link prefix. Review F6 (2026-12-12): before, any everyday word on a line
 // ("see", "split", "parent", "caused", "blocked", "links" …) made it a link line, so a title such as
 // "ABC-825 see the date split by parent ABC-900" lost the task's own ID. Only these prefixes, at the line start, count now.
 const LINK = /^\s*(?:[-*]\s*)?(?:related|relates to|blocks|blocked by|duplicates|parent|linked|depends on|مرتبط)\s*[:：]/i;
-// A ticket line of the lines file: "- [T1] text" (lines.mjs), or "T1: text".
-const TICKET_LINE = /^\s*(?:-\s*)?(?:\[T(\d+)\]|T(\d+):)\s*(.*)$/;
+// A ticket line of the lines file: "T1. text" (lines.mjs renderLines), "T1: text", or "- [T1] text" (a check line).
+// 2026-12-12 (Codex review PR 110 F17): lines.mjs writes "T1. text", which this did not read, so a clash with a
+// ticket line was never found. A line the owner dropped is no requirement of this task and is left out.
+const TICKET_LINE = /^\s*(?:-\s*)?(?:\[T(\d+)\]|T(\d+)[.:])\s*(.*)$/;
 // A quoted text of 3 characters or more: "…", '…', “…”, `…`.
 const QUOTED = /"([^"\n]{3,})"|“([^”\n]{3,})”|`([^`\n]{3,})`|(?:^|[\s(])'([^'\n]{3,})'(?=[\s).,;:!?]|$)/g;
 // A code name: camelCase, snake_case, a dotted name (user.roles) or a call (save()).
@@ -72,7 +75,7 @@ export function ownIds(ticketText) {
 export function linkedTickets({ ticketText = '', linesText = '', places = null, saved = new Map() } = {}) {
   const own = ownIds(ticketText);
   const all = ticketIdsIn(`${ticketText}\n${linesText}`).filter((id) => !own.includes(id));
-  const ticketLines = words(linesText).map((l) => TICKET_LINE.exec(l)).filter(Boolean).map((m) => ({ n: Number(m[1] || m[2]), text: m[3] }));
+  const ticketLines = words(linesText).map((l) => TICKET_LINE.exec(l)).filter(Boolean).map((m) => ({ n: Number(m[1] || m[2]), text: m[3] })).filter((t) => !droppedOf(t.text));
   const placeRows = places && Array.isArray(places.places) ? places.places : [];
   const searched = places && Array.isArray(places.names) ? places.names : [];
   const linked = all.map((id) => {
