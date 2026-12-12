@@ -1,7 +1,7 @@
 ---
 name: sanad
 effort: xhigh
-description: Entry point for every user request. Take the engine from the owner's setting sanad.engine; only when none is set, ask once per new task for Claude or Codex, recommending the current chat engine. Route bounded work directly and uncertain or sensitive work through the selected engine. All Codex roles use xhigh; preserve verification and publishing approval.
+description: Entry point for every user request. Take the engine from the owner's setting sanad.engine; only when none is set and Codex is installed, ask once per new task for Claude or Codex (no Codex: Claude, not asked), recommending the current chat engine. Route bounded work directly and uncertain or sensitive work through the selected engine. All Codex roles use xhigh; preserve verification and publishing approval.
 argument-hint: "<task> [engine=claude|codex] [effort=low|medium|high|xhigh|max]"
 ---
 
