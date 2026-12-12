@@ -19,7 +19,7 @@ const { roundPlan } = await import('../scripts/steps.mjs');
 const timer = await import('../scripts/sanad-timer.mjs');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-test('[codex 110 F13] two local builds started together by one process run one at a time on this PC', async () => {
+test('[codex 110 F13] two local builds started together by one process run one at a time on this PC', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async () => {
   const quiet = { alone: true, waitMs: 5000, stepMs: 50, say: () => {} };
   const first = await holdTestMachine(THIS_PC, 'check', 'pre-review build web', quiet);
   assert.equal(typeof first, 'function', 'the first build holds this PC');
