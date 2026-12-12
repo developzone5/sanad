@@ -545,7 +545,12 @@ function nodeSpec(lines) {
     if (whole) return nodeFileFailure(leaf.title, leaf.before);
     const header = (entry ? entry.below : leaf.below)[0] || '';
     // 2026-12-12 (Codex review PR 109 F21): node's words for a timed-out or cancelled test, as in nodeTap.
-    const unfinished = /\btest timed out after\b|did not finish before its parent and was cancelled/i.test(header);
+    // 2026-12-12 (Codex re-check PR 109 N18): only the runner's own report counts, never the same words in a test's
+    // message: `assert.fail('test timed out after retries')` printed "AssertionError [ERR_ASSERTION]: test timed out
+    // after retries" and was taken for a timeout. node's spec reporter prints a runner stop (ERR_TEST_FAILURE) as its
+    // cause alone, a quoted string on its own line: 'test timed out after 50ms', 'test did not finish before its parent
+    // and was cancelled' (TAP says it by failureType, read in nodeTap).
+    const unfinished = /^'test (?:timed out after \d+(?:\.\d+)?ms|did not finish before its parent and was cancelled)'$/.test(header.trim());
     return { name: nodeName(entry ? entry.file : '', leaf.suites, leaf.title), kind: nodeKind(header), why: header.slice(0, 140), runner: 'node', ...(unfinished ? { unfinished: true } : {}) };
   });
 }

@@ -1061,20 +1061,128 @@ function sanadScript(rec) {
 // into a file (`npx openapi-typescript api.yaml > src/api.ts`, `node scripts/gen.mjs > x`, `protoc … | Out-File x`) is a
 // build writing generated files, not a hand rewrite: its redirection or pipe sink is not refused. Text typed by hand
 // stays refused: echo/printf/cat and other text tools, sed/awk/perl, an interpreter given its code inline (-e, -c, a
-// heredoc), git and gh (`git show x > a.js` restores by hand), and a PowerShell value or literal at the pipeline's start.
-const HAND_SOURCES = /^(?:echo|printf|cat|type|tac|rev|head|tail|cut|tr|sort|uniq|paste|fold|sed|awk|gawk|mawk|nawk|perl|ruby|xxd|base64|jq|yq|envsubst|write-output|write|write-host|get-content|gc|select-string|sls|git|gh)$/;
-const INLINE_CODE = /^(?:-[a-zA-Z]*[ecp]|--eval|--print|-)$/;   // node -e/-p, python -c, perl -e/-pi, ruby -e, `-` (stdin)
-function handSource(r) {
-  if (!r || !r.program) return true;
-  if (/^['"$@(\[{0-9]/.test(String(r.raw || '').trim())) return true;   // a PowerShell value or expression, not a program
-  if (HAND_SOURCES.test(r.program)) return true;
-  if (INTERPRETERS.test(r.program)) {
-    const args = (r.args || []).map(String);
-    if (r.stdin === true || (typeof r.stdin === 'string' && r.stdin)) return true;   // code fed on stdin or a heredoc
-    if (args.some((a) => INLINE_CODE.test(a))) return true;
-    if (!args.some((a) => !a.startsWith('-'))) return true;                         // no script file: reads its code
+// heredoc), git (`git show x > a.js` restores by hand), and a PowerShell value or literal at the pipeline's start.
+// 2026-12-12 (re-check of PR 109, N4): a GitHub read sent into a file (`gh pr view 109 --json title > settings.json`) is
+// GitHub's output, as on main; only a gh template or jq string typed into the command is hand text (ghTypedText).
+const HAND_SOURCES = /^(?:echo|printf|cat|type|tac|rev|head|tail|cut|tr|sort|uniq|paste|fold|sed|awk|gawk|mawk|nawk|perl|ruby|xxd|base64|jq|yq|envsubst|write-output|write|write-host|get-content|gc|select-string|sls|git)$/;
+// 2026-12-12 (re-check of PR 109, N10): a bare redirection (`> a.js`) or a program that prints nothing (`: > a.js`,
+// `true > a.js`) empties the file: no tool produced its content.
+const NO_OUTPUT = /^(?::|true|false)$/;
+const BARE_REDIRECT = /^(?:\d*[<>]|&>)/;   // read on the part's text: the parser takes the redirection as the program
+// 2026-12-12 (re-check of PR 109, N7): whether an interpreter runs code given in the command (or on stdin) rather than
+// a script file. Read up to the script's name only: the words after it are the script's own arguments
+// (`node gen.mjs -e` passes -e to gen.mjs). Attached forms count: `--eval=…`, `-e"…"`, `-p1`, `python -c"…"`.
+// Returns the code's place: { at: index of the arg, from: where the code starts in it } (from -1: the next arg), or
+// { stdin: true } when no script file is named, or null for a script (or `python -m <module>`).
+const NODE_VALUE = /^(?:-r|--require|--import|--loader|--experimental-loader|-C|--conditions|--input-type|--env-file|--title|--stack-size)$/;
+function interpreterCode(program, args) {
+  const node = /^(?:node|nodejs)$/.test(program), py = /^(?:python\d*(?:\.\d+)?|py)$/.test(program);
+  for (let i = 0; i < args.length; i++) {
+    const a = String(args[i]);
+    if (a === '-') return { stdin: true };
+    if (/^(?:\d*>>?|&>>?|\d*<)$/.test(a)) { i++; continue; }                    // a redirection and its file
+    if (/^(?:\d*>>?|&>>?|\d*<)\S|^\d*>&\d+$/.test(a)) continue;
+    if (a === '--') return i + 1 < args.length ? null : { stdin: true };
+    if (!a.startsWith('-')) return null;                                         // the script file
+    if (node) {
+      const long = /^--(?:eval|print)(=?)/.exec(a);
+      if (long) return long[1] ? { at: i, from: long[0].length } : { at: i, from: -1 };
+      if (/^-(?:pe|ep|[ep])$/.test(a) || /^-[a-zA-Z]*c$/.test(a)) return { at: i, from: -1 };
+      if (/^-[ep]./.test(a)) return { at: i, from: 2 };
+      if (NODE_VALUE.test(a)) i++;
+      continue;
+    }
+    if (py) {
+      const c = /^-[bBdEiIOqRsSuvx3]*c/.exec(a);
+      if (c) return c[0].length < a.length ? { at: i, from: c[0].length } : { at: i, from: -1 };
+      if (/^-[bBdEiIOqRsSuvx3]*m/.test(a)) return null;                          // a module, run like a script
+      if (/^-[bBdEiIOqRsSuvx3]*[WXQ]$/.test(a)) i++;
+      continue;
+    }
+    if (/^(?:-[a-zA-Z]*[ecp]|--eval|--print)$/.test(a)) return { at: i, from: -1 };   // perl -e/-pi, ruby -e
+  }
+  return { stdin: true };                                                        // no script file: reads its code
+}
+// 2026-12-12 (re-check of PR 109, N4): a gh template, or a jq filter holding a string, writes text typed in the command.
+// `-t` is a template only for `gh api` and the read sub-commands (elsewhere it is a title, as in `gh issue create -t`).
+// A jq string used as a key (`.["a b"]`) is no typed text.
+function ghTypedText(args) {
+  const a = (args || []).map(String);
+  const words = a.filter((x, i) => !x.startsWith('-') && !/^(?:-R|--repo)$/.test(a[i - 1] || ''));
+  const templateT = words[0] === 'api' || /^(?:view|list|ls|status|checks)$/.test(words[1] || '');
+  for (let i = 0; i < a.length; i++) {
+    const m = /^(--template|-t|--jq|-q)(?:=([\s\S]*))?$/.exec(a[i]);
+    if (!m || (m[1] === '-t' && !templateT)) continue;
+    const v = m[2] !== undefined ? m[2] : String(a[i + 1] || '');
+    if (/^(?:--template|-t)$/.test(m[1]) || /"/.test(v.replace(/\[\s*"(?:[^"\\]|\\.)*"\s*\]/g, ''))) return true;
   }
   return false;
+}
+function handSource(r) {
+  if (!r || !r.program) return true;
+  // 2026-12-12 (re-check of PR 109, N10): redirections written before the program (`> a.js`, `< in.txt npx gen`) are
+  // set aside and the program after them is judged; with none after them the part only empties the file.
+  const raw = String(r.raw || '').trim();
+  if (BARE_REDIRECT.test(raw)) {
+    const words = shell.tokenize(raw, SHELL_OPTS.tool);
+    let k = 0;
+    while (k < words.length && /^(?:\d*[<>]|&>)/.test(words[k])) k += /^(?:\d*>>?|&>>?|\d*<)$/.test(words[k]) ? 2 : 1;
+    if (k >= words.length) return true;
+    const rest = shell.programName(words[k], words.slice(k + 1));
+    return handSource({ ...r, raw: words.slice(k).join(' '), program: String(rest.program).toLowerCase(), args: rest.args });
+  }
+  // 2026-12-12 (re-check of PR 109, N8): a signed number (`-1`, `+2`, `-1.5`) is a PowerShell value too.
+  if (/^(?:['"$@(\[{0-9]|[-+]\.?\d)/.test(raw)) return true;   // a PowerShell value or expression, not a program
+  // 2026-12-12 (re-check of PR 109, N9): a producer fed by a heredoc or a here-string writes the text typed there.
+  if (r.here) return true;
+  if (NO_OUTPUT.test(r.program)) return true;
+  if (HAND_SOURCES.test(r.program)) return true;
+  if (r.program === 'gh') return ghTypedText(r.args);
+  if (INTERPRETERS.test(r.program)) {
+    if (r.stdin === true || (typeof r.stdin === 'string' && r.stdin)) return true;   // code fed on stdin or a heredoc
+    if (interpreterCode(r.program, r.args || [])) return true;
+  }
+  return false;
+}
+// 2026-12-12 (re-check of PR 109, N12): a comment in inline code is no write call. JavaScript (node) `/* … */` and
+// `// …` to the line end, Python `# …` to the line end, each outside strings; a `//` or `/*` counts as a comment only at
+// the start or after a space or one of ; { } ( ) , = (so a regular expression such as /a\/\// is never cut). Python `//`
+// is a division and stays.
+function stripComments(code, lang) {
+  let out = '', q = null;
+  for (let i = 0; i < code.length; i++) {
+    const ch = code[i];
+    if (q) { out += ch; if (ch === '\\' && i + 1 < code.length) out += code[++i]; else if (ch === q) q = null; continue; }
+    if (ch === '"' || ch === "'" || (lang === 'js' && ch === '`')) { q = ch; out += ch; continue; }
+    const opens = lang === 'js' && (i === 0 || /[\s;{}(),=]/.test(code[i - 1]));
+    if (opens && code.startsWith('/*', i)) { const e = code.indexOf('*/', i + 2); out += ' '; i = e === -1 ? code.length : e + 1; continue; }
+    if ((opens && code.startsWith('//', i)) || (lang === 'py' && ch === '#')) { const e = code.indexOf('\n', i); if (e === -1) break; i = e - 1; continue; }
+    out += ch;
+  }
+  return out;
+}
+// The interpreter part with the comments of its inline code (or of the code it reads from a heredoc) removed:
+// { shell: the command text for the scanner, plain: the words as the interpreter receives them }, or null when
+// nothing was removed (then the part is read as before).
+function withoutComments(rec) {
+  const lang = /^(?:node|nodejs)$/.test(rec.program) ? 'js' : /^(?:python\d*(?:\.\d+)?|py)$/.test(rec.program) ? 'py' : '';
+  const args = (rec.args || []).map(String);
+  if (!lang || rec.tokens.length !== args.length + 1) return null;
+  const place = interpreterCode(rec.program, args);
+  if (!place) return null;
+  let stdin = typeof rec.stdin === 'string' ? rec.stdin : '';
+  if (place.stdin) stdin = stripComments(stdin, lang);
+  else {
+    const i = place.from === -1 ? place.at + 1 : place.at, from = place.from === -1 ? 0 : place.from;
+    if (i < args.length) args[i] = args[i].slice(0, from) + stripComments(args[i].slice(from), lang);
+  }
+  const before = rec.text + (rec.stdin ? '\n' + rec.stdin : '');
+  const words = [rec.tokens[0], ...args];
+  const quote = (w) => /^(?:\d*>>?|&>>?|\d*<|\d*>&\d+|<<<|<<-?\\?[A-Za-z_]\w*)$/.test(w) || !/[\s'"`$\\;&|()<>]/.test(w) ? w
+    : !w.includes("'") ? "'" + w + "'" : '"' + w.replace(/["\\$`]/g, '\\$&') + '"';
+  const shellText = words.map(quote).join(' ') + (stdin ? '\n' + stdin : '');
+  const unchanged = args.every((a, k) => a === String(rec.args[k])) && stdin === (typeof rec.stdin === 'string' ? rec.stdin : '');
+  return unchanged || shellText === before ? null : { shell: shellText, plain: words.join(' ') + (stdin ? '\n' + stdin : '') };
 }
 // Whether the output this part writes comes from tools only (every part feeding it, and the part itself when it
 // redirects its own output).
@@ -1082,7 +1190,10 @@ const generatedOutput = (rec, self) => [...(rec.pipeFrom || []), ...(self ? [rec
 const PIPE_SINK = /^(?:tee|tee-object|out-file|set-content|sc|add-content|ac)$/;
 // The files of `files` that git tracks: one `git ls-files` per folder. 2026-12-12 (Codex review PR 1 F14, F15): every
 // target is asked (no cap of eight), and a tracked file missing from the working tree counts too (git's index lists it).
-// A folder that does not exist, git failing or the time running out leaves its files out, as before.
+// A folder that does not exist, a folder in no git work tree or the time running out leaves its files out, as before.
+// 2026-12-12 (re-check of PR 109, N15): names are literal (GIT_LITERAL_PATHSPECS: `:(bad)x.js` or `*.js` is a file
+// name, never pathspec magic or a pattern), and any other git failure counts the folder's files as tracked (fail
+// closed), so one odd name never drops the other targets.
 function trackedFiles(files) {
   const byDir = new Map();
   for (const f of files) { const d = path.dirname(f); if (!byDir.has(d)) byDir.set(d, []); byDir.get(d).push(f); }
@@ -1093,8 +1204,11 @@ function trackedFiles(files) {
     if (left <= 0) break;
     let listed = '';
     try {
-      listed = execFileSync('git', ['ls-files', '-z', '--', ...list.map((f) => path.basename(f))], { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: Math.min(5000, left), windowsHide: true });
-    } catch (e) { continue; }                                         // no work tree, or git failed
+      listed = execFileSync('git', ['ls-files', '-z', '--', ...list.map((f) => path.basename(f))], { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: Math.min(5000, left), windowsHide: true, env: { ...process.env, GIT_LITERAL_PATHSPECS: '1' } });
+    } catch (e) {
+      if (!/not a git repository/i.test(String(e && e.stderr || ''))) for (const f of list) out.add(f);
+      continue;
+    }
     const names = new Set(listed.split('\0').filter(Boolean));
     for (const f of list) if (names.has(path.basename(f))) out.add(f);   // exact names only: a folder's files never count for it
   }
@@ -1138,8 +1252,10 @@ function checkShellSourceWrites(records) {
     }
     if (own) continue;
     if (INTERPRETERS.test(p) && typeof scan.shellEditPaths === 'function') {
-      const text = rec.text + (rec.stdin ? '\n' + rec.stdin : '');
-      const named = scan.shellEditPaths(text);
+      // N12 (2026-12-12): the code is read without its comments; a part without comments is read exactly as before.
+      const bare = withoutComments(rec);
+      const text = bare ? bare.plain : rec.text + (rec.stdin ? '\n' + rec.stdin : '');
+      const named = scan.shellEditPaths(bare ? bare.shell : text);
       const names = named.filter((x) => !/^<[^>]*>$/.test(x));
       // The scanner knows that the interpreter writes, not always where. The file a write call names comes first
       // (writeFileSync('a.js', …), open('a.py', 'w'), Path('a.py').write_text, copyFileSync(from, 'a.js')); only when no

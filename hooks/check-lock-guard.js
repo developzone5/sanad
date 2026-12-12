@@ -58,8 +58,128 @@ const QUIET_ERRORS = /\s2>\s*(?:&1|\/dev\/null|\$null|nul)(?=\s|$)/gi;
 // typed prompt. A tool call that runs it (`node hooks/sanad-switch.js < prompt.json`) or calls its writer
 // (`require('./hooks/lib/sanad-off.cjs').record(...)`) would hand it words the owner never typed. Such a run is refused;
 // naming the files to read, diff or commit them is fine.
-const SWITCH_WRITER = /sanad-switch(?:\.js)?(?![\w.-])|sanad-off(?:\.cjs)?(?![\w.-])/i;
-const RUNS_CODE = /(?:^|[\s&(])(?:node|nodejs|bun|deno|npx)(?:\.exe)?(?![\w.-])|\b(?:require|import)\s*\(\s*['"`]|^\s*['"]?\S*sanad-switch(?:\.js)?['"]?(?:\s|$)/i;
+// 2026-12-12 (Codex re-check PR 109 N6, F5): judged by the program a segment runs and the file it runs, not by an
+// interpreter word anywhere in it. An absolute or quoted interpreter path (`/usr/bin/node`, `& "C:\…\node.exe"`) runs the
+// switch too; a syntax or format check (`node --check`, `npx prettier --check`, `npx eslint`) never runs it.
+const SWITCH_TEXT = /sanad-switch(?:\.js)?(?![\w.-])|sanad-off(?:\.cjs)?(?![\w.-])/i;
+const SWITCH_FILE = /^(?:sanad-switch(?:\.js)?|sanad-off(?:\.cjs)?)$/i;
+const namesSwitch = (w) => SWITCH_FILE.test(String(w).replace(/^-[-\w]*=/, '').split(/[\\/]/).pop());
+const progName = (w) => String(w).split(/[\\/]/).pop().replace(/\.(?:exe|cmd|bat)$/i, '').toLowerCase();
+const JS_RUNNERS = /^(?:node|nodejs|bun|deno|tsx|ts-node)$/;
+const CODE_RUNNERS = /^(?:python[\d.]*|py|ruby|perl|php)$/;
+const SHELLS = /^(?:bash|sh|zsh|dash|ksh|pwsh|powershell|cmd)$/;
+const PKG_RUNNERS = /^(?:npx|bunx|pnpx)$/;
+const LAUNCHERS = /^(?:xargs|start-process|saps|start|invoke-expression|iex|invoke-command|icm|parallel)$/;
+const PREFIXES = /^(?:sudo|env|time|nohup|command|exec|nice)$/;
+// node options whose value is the next word.
+const NODE_VALUE = /^(?:-r|--require|--import|--loader|--experimental-loader|--input-type|--env-file|-C|--conditions|--test-name-pattern|--test-skip-pattern|--test-reporter|--test-reporter-destination|--test-concurrency|--test-shard|--watch-path|--title|--inspect-port|--redirect-warnings|--stack-size)$/;
+// Inline code that loads the switch or its writer by name, or loads a computed name or starts a program while the
+// command names one of them.
+const LOADS_NAMED = /\b(?:require|import)\b\s*\(?\s*['"`][^'"`]*sanad-(?:switch|off)|\bfrom\s*['"`][^'"`]*sanad-(?:switch|off)/i;
+const LOADS_COMPUTED = /\b(?:require|import)\s*\(\s*(?!['"`])/;
+const LAUNCHES = /\b(?:child_process|spawn|spawnSync|exec|execSync|execFile|execFileSync|fork|subprocess|system|Popen|Start-Process|Command)\b/;
+const inlineRuns = (code, seg) => LOADS_NAMED.test(code) || (SWITCH_TEXT.test(seg) && (LOADS_COMPUTED.test(code) || LAUNCHES.test(code)));
+/** Whether one segment (its words) runs the switch hook or its writer. rec: the segment's record (shell-command.cjs
+ *  parseCommand: text, stdin, pipeFrom); tool: Bash or PowerShell. */
+function runsSwitch(words, rec, tool, depth = 0) {
+  if (depth > 4) return false;
+  const seg = String(rec.text || '') + (rec.stdin ? '\n' + rec.stdin : '');
+  let i = 0;
+  while (i < words.length) {
+    const n = progName(words[i]);
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]) || PREFIXES.test(n)) i++;
+    else if (n === 'timeout') i += 2;
+    else if (/^[{(@$]+$/.test(words[i])) i++;
+    else break;
+  }
+  const prog = String(words[i] === undefined ? '' : words[i]).replace(/^[{(@$]+/, '');
+  if (!prog) return false;
+  const name = progName(prog), args = words.slice(i + 1).map(String);
+  if (namesSwitch(prog)) return true;                                   // ./hooks/sanad-switch.js run directly
+  // A launcher (xargs, Start-Process) that starts an interpreter while the command names the switch.
+  const runner = (a) => { const n = progName(a); return JS_RUNNERS.test(n) || CODE_RUNNERS.test(n) || SHELLS.test(n) || namesSwitch(a); };
+  if (LAUNCHERS.test(name)) return SWITCH_TEXT.test(seg) && args.some(runner) && !args.some((a) => /^--check$/.test(a));
+  if (SHELLS.test(name)) {
+    // bash -c "…", pwsh -Command "…", cmd /c "…": the inner command is judged like a typed one (the parser walks it too).
+    const k = args.findIndex((a) => /^-[a-z]*c$/.test(a) || /^-c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?$/i.test(a) || /^\/[ck]$/i.test(a));
+    return k !== -1 && runsCommand(args.slice(k + 1).join(' '), tool, depth + 1);
+  }
+  const pkg = PKG_RUNNERS.test(name) ? 0 : (/^(?:npm|pnpm|yarn)$/.test(name) && /^(?:exec|x|dlx)$/.test(args[0] || '')) ? 1 : -1;
+  if (pkg !== -1) {
+    // npx and the like run the program named next: `npx node <file>` runs the file, `npx prettier --check <file>` does not.
+    let j = pkg;
+    for (; j < args.length && args[j].startsWith('-'); j++) {
+      if (args[j] === '--') { j++; break; }
+      if (/^(?:-c|--call)$/.test(args[j])) return runsCommand(args[j + 1] || '', tool, depth + 1);
+      if (/^(?:-p|--package)$/.test(args[j])) j++;
+    }
+    return runsSwitch(args.slice(j), rec, tool, depth + 1);
+  }
+  if (name === 'yarn' && args[0] === 'node') return runsSwitch(args, rec, tool, depth + 1);
+  // Code read from a pipe: the text piped in (a heredoc, echo), or a file a program before the pipe prints
+  // (`cat hooks/sanad-switch.js | node`).
+  const piped = () => inlineRuns(String(rec.stdin || ''), seg) || (rec.pipeFrom || []).some((p) => SWITCH_TEXT.test(String(p.raw || '')));
+  if (CODE_RUNNERS.test(name)) {
+    const k = args.findIndex((a) => /^-[ceEr]$/.test(a));
+    if (k !== -1) return inlineRuns(args[k + 1] || '', seg);
+    return !args.some((a) => !/^(?:-|<|\d?>)/.test(a)) && inlineRuns(String(rec.stdin || ''), seg);
+  }
+  if (!JS_RUNNERS.test(name)) return false;
+  // node: `--check`/`-c` only parses the file. bun and deno: `run <file>` runs it; another subcommand (deno check, fmt,
+  // lint; bun build) does not, `test` runs every file it names, `x` is bunx.
+  const checkOnly = name === 'node' && args.some((a) => /^(?:--check|-c)$/.test(a));
+  let every = false, code = false, first = true, script = false;
+  for (let j = 0; j < args.length; j++) {
+    const a = args[j];
+    if (a === '--test' && !script) { every = true; continue; }          // node --test runs every file it names
+    // A redirection and its target; the file sent to its input (`node < hooks/sanad-switch.js`) is the code it runs.
+    if (/^(?:\d?>>?|&>)$/.test(a)) { j++; continue; }
+    if (/^(?:\d?>|&>)/.test(a)) continue;
+    if (a === '<') { if (namesSwitch(args[++j] || '') && !checkOnly) return true; continue; }
+    if (/^<(?!<)/.test(a)) { if (namesSwitch(a.slice(1)) && !checkOnly) return true; continue; }
+    if (a.startsWith('<<')) continue;
+    if (/^(?:-e|--eval|-p|--print)$/.test(a) || /^(?:--eval|--print)=/.test(a)) {
+      if (inlineRuns(a.includes('=') ? a.slice(a.indexOf('=') + 1) : (args[++j] || ''), seg)) return true;
+      code = true;
+      continue;
+    }
+    if (/^(?:-r|--require|--import|--loader|--experimental-loader)$/.test(a)) { if (namesSwitch(args[++j] || '')) return true; continue; }
+    if (/^(?:--require|--import|--loader|--experimental-loader)=/.test(a)) { if (namesSwitch(a)) return true; continue; }
+    if (NODE_VALUE.test(a)) { j++; continue; }
+    if (a.startsWith('-')) continue;
+    if (code) return false;                                             // with inline code, the words after it are its arguments
+    if (first && (name === 'bun' || name === 'deno')) {
+      first = false;
+      if (a === 'run') continue;
+      if (a === 'test') { every = true; continue; }
+      if (a === 'x') return runsSwitch(args.slice(j + 1), rec, tool, depth + 1);
+      if (/^[a-z]+$/.test(a)) return false;
+    }
+    first = false;
+    script = true;
+    if (namesSwitch(a)) return !checkOnly;
+    // The script itself: the words after it are its own arguments (red-proof.mjs --files hooks/sanad-switch.js …).
+    if (!every && /[\\/]|\.(?:[cm]?[jt]s|[jt]sx)$/i.test(a)) return false;
+  }
+  // No script and no inline code: the interpreter runs what it reads on its input.
+  return !script && !code && !checkOnly && piped();
+}
+/** Whether a command (or the inner command of `bash -c`, `$(…)`) runs the switch hook or its writer. The shared parser
+ *  splits it outside quotes, walks nested shells and keeps each part's input (a heredoc, a pipe). */
+function runsCommand(cmd, tool, depth = 0) {
+  if (depth > 4) return false;
+  let recs = null;
+  try { recs = require('./lib/shell-command.cjs').parseCommand(cmd, { tool, home: os.homedir(), tmp: os.tmpdir() }); } catch (e) { /* the plain split below */ }
+  if (!Array.isArray(recs)) recs = segments(cmd).map((s) => ({ text: s, tokens: (s.match(/"[^"]*"|'[^']*'|\S+/g) || []).map((w) => w.replace(/^["']|["']$/g, '')) }));
+  for (const rec of recs) {
+    const text = String(rec.raw || rec.text || '');
+    // A command substitution runs its inside (`cat $(node hooks/sanad-switch.js)`; the parser may cut its last bracket).
+    const subs = [...text.matchAll(/\$\(([^()]*)(?:\)|$)|`([^`]*)`/g)].map((m) => m[1] !== undefined ? m[1] : m[2]);
+    if (subs.some((s) => runsCommand(s, tool, depth + 1))) return true;
+    if (runsSwitch((rec.tokens || []).map(String), rec, tool, depth)) return true;
+  }
+  return false;
+}
 /** The command's segments: newlines, `;`, `&&`, `||`, `|` and `&` each end one (2026-12-12, Codex review PR 109 F6: one
  *  read on the first line made the whole command a read, a copy over the record on the next line included). */
 const segments = (cmd) => cmd.replace(QUIET_ERRORS, ' ').split(/\r?\n|\r|;|&&|\|\||\||&/).filter((s) => s.trim());
@@ -68,12 +188,14 @@ const segments = (cmd) => cmd.replace(QUIET_ERRORS, ' ').split(/\r?\n|\r|;|&&|\|
  *  the file name alone refused an unrelated fixture of the same name. */
 function ownerRecordFile(file) {
   const base = path.basename(file).toLowerCase();
-  // The folder's real path (links resolved, case-blind on Windows) and the file name.
+  // The folder's real path (links resolved) and the file name; case-blind where the file system is by default.
+  // 2026-12-12 (Codex re-check PR 109 N2): macOS volumes are case-insensitive by default, so SANAD-OFF.json there is the
+  // record itself; only Linux keeps exact case.
   const key = (p) => {
     let r = path.resolve(p);
     try { r = path.join(fs.realpathSync.native(path.dirname(r)), path.basename(r)); } catch (e) { /* the path as given */ }
     r = r.replace(/\\/g, '/');
-    return process.platform === 'win32' ? r.toLowerCase() : r;
+    return process.platform === 'win32' || process.platform === 'darwin' ? r.toLowerCase() : r;
   };
   if (base === 'sanad-off.json') {
     const homes = [path.join(os.homedir(), '.claude', 'state', 'sanad-off.json')];
@@ -98,9 +220,11 @@ function ownerRecordFile(file) {
     for (const seg of segments(cmd)) {
       const hit = OWNER_RECORD.exec(seg);
       if (hit && (!PLAIN_READ.test(seg) || RUNS_PROGRAM.test(seg))) deny(said(hit[1] + '.json'));
-      if (SWITCH_WRITER.test(seg) && RUNS_CODE.test(seg))
-        deny('The switch "do not use Sanad" is saved only from the prompt the owner types; a tool never runs sanad-switch.js or sanad-off.cjs to save it. Reading or diffing those files is fine.');
     }
+    let runs = false;
+    try { runs = runsCommand(cmd, String(input.tool_name)); } catch (e) { runs = SWITCH_TEXT.test(cmd); }   // unsure: refused, as before
+    if (runs)
+      deny('The switch "do not use Sanad" is saved only from the prompt the owner types; a tool never runs sanad-switch.js or sanad-off.cjs to save it. Reading or diffing those files is fine.');
   }
 }
 

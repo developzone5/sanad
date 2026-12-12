@@ -86,38 +86,56 @@ busy=$(node "$here/remote-busy.mjs" "$top" "$host" "$target" ${tdir:+--checks-on
 lock="${SANAD_STATE_DIR:-$HOME/.claude/state}/remote-sync.lock"
 mkdir -p "$(dirname "$lock")"
 # 2026-12-11 (owner, PR 1 item 10): "the process that holds a lock touches the lock file every few seconds; a lock not
-# touched for 15 seconds is dead. One way on all three systems." The holder touches $lock/pid every 3 s (below); a waiter
+# touched for 15 seconds is dead. One way on all three systems." The holder touches its lock file every 3 s (below); a waiter
 # judges it with hooks/lib/heartbeat.cjs (`fresh`, by the file's age only: bash's own process id is not the one Node sees on
 # Windows, so the id is asked here with kill -0). Without Node or the helper (a copy without the hooks), the id alone
 # decides, as before.
 beat_tool="$here/../../hooks/lib/heartbeat.cjs"
+# 2026-12-12 (Codex review PR 109 F28; re-check: the owner check and the removal were still two steps, so a pause between
+# them removed a new holder's lock). Each step that acts on the lock as one owner's is now one atomic step:
+#   - the beat touches $lock/beat.<its id> with touch -c (never makes a file): in another holder's lock that file does
+#     not exist, so nothing there is touched. A waiter judges a holder by its beat file, or by $lock/pid when it has none;
+#   - drop_lock renames the whole lock to a name of this process first (one rename), reads the owner in that copy, and
+#     removes the copy only when it names the owner expected; another holder's lock is put back under its name.
+# Plain bash, mv and touch: the same on Git Bash, macOS and Linux.
 stale_owner() { # <owner pid>: 0 when the lock's holder is gone or has not touched it for 15 s
   kill -0 "$1" 2>/dev/null || return 0
   if [ -f "$beat_tool" ] && command -v node >/dev/null 2>&1; then
-    node "$beat_tool" fresh "$lock/pid" >/dev/null 2>&1; [ $? -eq 1 ] && return 0
+    local file="$lock/pid"
+    [ -e "$lock/beat.$1" ] && file="$lock/beat.$1"
+    node "$beat_tool" fresh "$file" >/dev/null 2>&1; [ $? -eq 1 ] && return 0
   fi
   return 1
 }
-# 2026-12-12 (Codex review PR 109 F28): a sync paused past the dead limit had its lock taken over; when it went on, its
-# beat touched the new holder's lock and its exit removed it, so a third sync could start beside the second. The lock
-# is refreshed and removed only by the process whose id is in $lock/pid (owns_lock); a waiter removes a dead lock only
-# while it still names the holder it judged. Plain bash and cat: the same on Git Bash, macOS and Linux.
-owns_lock() { [ "$(cat "$lock/pid" 2>/dev/null)" = "$1" ]; }
+drop_lock() { # <expected owner, '' = none written>: 0 when the lock was that owner's and is gone
+  local grave="$lock.gone.$$.${RANDOM:-0}" tries=0
+  # A rename fails while another process has a file of the lock open (Windows): a few more tries.
+  until mv "$lock" "$grave" 2>/dev/null; do
+    [ -e "$lock" ] || return 1
+    tries=$((tries + 1)); [ "$tries" -lt 5 ] || return 1
+    sleep 1
+  done
+  if [ "$(cat "$grave/pid" 2>/dev/null)" = "$1" ]; then rm -rf "$grave"; return 0; fi
+  # Another holder's lock: back under its name. A lock made in that instant wins; the moved copy then goes.
+  if [ -e "$lock" ] || ! mv "$grave" "$lock" 2>/dev/null; then rm -rf "$grave"; fi
+  return 1
+}
 waited=0
 until mkdir "$lock" 2>/dev/null; do
   owner=$(cat "$lock/pid" 2>/dev/null || true)
-  if [ -n "$owner" ] && stale_owner "$owner"; then owns_lock "$owner" && rm -rf "$lock"; continue; fi
+  if [ -n "$owner" ] && stale_owner "$owner"; then drop_lock "$owner"; continue; fi
   # No owner written yet: its sync is starting. One left that way for a minute was killed there.
-  if [ -z "$owner" ] && [ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then rm -rf "$lock"; continue; fi
+  if [ -z "$owner" ] && [ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then drop_lock ''; continue; fi
   [ "$waited" -lt 600 ] || { echo "FAILED: another sync from this machine has run for 10 minutes ($lock)"; exit 1; }
   sleep 2; waited=$((waited + 2))
 done
+: > "$lock/beat.$$"
 echo $$ > "$lock/pid"
 beat=""
-tmp=$(mktemp -d); trap '[ -z "$beat" ] || kill "$beat" 2>/dev/null; rm -rf "$tmp"; if owns_lock $$; then rm -rf "$lock"; fi' EXIT
-# The beat: touch the lock every 3 s while this sync runs and holds it ($$ is this script's id in the subshell too). Its
+tmp=$(mktemp -d); trap '[ -z "$beat" ] || kill "$beat" 2>/dev/null; rm -rf "$tmp"; drop_lock $$ || true' EXIT
+# The beat: touch this sync's own beat file every 3 s while it runs ($$ is this script's id in the subshell too). Its
 # output goes nowhere, so a caller that reads this script's output never waits for it.
-( while kill -0 $$ 2>/dev/null && owns_lock $$; do touch "$lock/pid" 2>/dev/null; sleep 3; done ) </dev/null >/dev/null 2>&1 &
+( while kill -0 $$ 2>/dev/null; do touch -c "$lock/beat.$$" 2>/dev/null; sleep 3; done ) </dev/null >/dev/null 2>&1 &
 beat=$!
 # The working tree as a commit, through a temporary index (the real index is never touched).
 export GIT_INDEX_FILE="$tmp/index"

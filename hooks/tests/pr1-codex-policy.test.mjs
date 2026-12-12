@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 
 const hooks = process.env.WORKFLOW_HOOKS_ROOT || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pr1-codex-policy-'));
@@ -117,4 +118,79 @@ test('[codex 109 F19] a redirection of touch, rm or mv onto a tracked code file 
   const dir = repo();
   for (const c of ['touch temp.txt > src/app.js', 'rm -f nothing.txt > src/app.js']) refused(c, dir);
   assert.notEqual(decide('touch src/app.js', dir).decision, 'deny');
+});
+
+// 2026-12-12 (re-check of PR 109, new findings 4, 7-12 and 15): typed text written into a tracked code file is refused,
+// a tool's output is not.
+function passes(command, dir, opts) {
+  const d = decide(command, dir, opts);
+  assert.equal(d.decision, 'allow', command + ' -> ' + d.reason);
+}
+
+test('[recheck 109 N4] a GitHub read sent into a tracked file is a tool\'s output and passes, as on main', () => {
+  const dir = repo();
+  fs.writeFileSync(path.join(dir, 'settings.json'), '{}\n');
+  gitIn(dir, 'add', 'settings.json');
+  gitIn(dir, 'commit', '-q', '-m', 'settings');
+  for (const c of ['gh pr view 109 --json title > settings.json', 'gh release view v1 --json tagName > settings.json',
+    'gh pr view 109 --json title --jq .title > settings.json', 'gh api repos/o/r/contents/x > src/app.js']) passes(c, dir);
+  // A template or a jq string is text typed into the command: still a hand rewrite.
+  for (const c of [`gh pr view 109 --template 'module.exports = 2;' > src/app.js`, `gh api repos/o/r --jq '"module.exports = 2;"' > src/app.js`]) refused(c, dir);
+});
+
+test('[recheck 109 N7] inline interpreter code in an attached form is typed text; a script\'s own arguments are not', () => {
+  const dir = repo();
+  for (const c of ['node --eval="console.log(1)" > src/app.js', 'python -c"print(1)" > src/app.js', 'node -e"console.log(1)" > src/app.js',
+    'node -p1 > src/app.js', 'node --print=1 > src/app.js', 'node -r dotenv/config -e "console.log(1)" > src/app.js']) refused(c, dir);
+  for (const c of ['node scripts/gen.mjs -e > src/app.js', 'node scripts/gen.mjs -p x > src/app.js', 'python -m black - > src/app.js']) passes(c, dir);
+});
+
+test('[recheck 109 N8] a signed number at the start of a PowerShell pipeline is a typed value', () => {
+  const dir = repo();
+  for (const c of ['-1 | Out-File src/app.js', '+2 | Set-Content src/app.js', '-1.5 | Out-File src/app.js']) refused(c, dir, { tool: 'PowerShell' });
+});
+
+test('[recheck 109 N9] any producer fed by a here-string or a heredoc writes typed text', () => {
+  const dir = repo();
+  for (const c of ['tee <<< "text" > src/app.js', 'tee > src/app.js <<EOF\ntext\nEOF', 'npx gen <<< "x" > src/app.js',
+    'tee <<< "x" | npx prettier --parser babel > src/app.js']) refused(c, dir);
+  passes('npx gen > src/app.js', dir);
+});
+
+test('[recheck 109 N10] a bare redirection or a no-op program truncating a tracked code file is refused', () => {
+  const dir = repo();
+  for (const c of ['> src/app.js', ': > src/app.js', 'true > src/app.js', 'false > src/app.js', '>src/app.js', '< api.yaml > src/app.js',
+    '< in.txt node -e "console.log(1)" > src/app.js']) refused(c, dir);
+  passes(': > new-file.js', dir);
+  passes('< api.yaml npx openapi-typescript > src/app.js', dir);
+});
+
+test('[recheck 109 N11] a pipe at the end of a line continues the pipeline on the next line', () => {
+  const dir = repo();
+  refused('echo x |\nnpx prettier --parser babel > src/app.js', dir);
+  refused('echo x |\n\nnpx prettier --parser babel > src/app.js', dir);
+  passes('npx gen |\nnpx prettier --parser babel > src/app.js', dir);
+  const require = createRequire(import.meta.url);
+  const { parseCommand } = require(path.join(hooks, 'lib', 'shell-command.cjs'));
+  const recs = parseCommand('echo x |\nnpx prettier', { tool: 'Bash', cwd: dir });
+  assert.deepEqual(recs[1].pipeFrom.map((r) => r.program), ['echo']);
+  assert.equal(recs[1].stdin, 'x');
+  // A line that ends without a pipe still ends the pipeline.
+  assert.equal(parseCommand('echo x\nnpx prettier', { tool: 'Bash', cwd: dir })[1].pipeFrom, undefined);
+});
+
+test('[recheck 109 N12] a comment inside inline code is no write call', () => {
+  const dir = repo();
+  for (const c of [`node -e "/* createWriteStream('src/app.js') */ console.log(1)"`, `node -e "// writeFileSync('src/app.js', 'x')\nconsole.log(1)"`,
+    `python -c "print(1)  # open('src/app.js','w')"`, `python - <<'EOF'\n# open('src/app.js','w').write('x')\nprint(1)\nEOF`]) passes(c, dir);
+  refused(`python - <<'EOF'\n# a comment\nopen('src/app.js','w').write('x')\nEOF`, dir);
+  for (const c of [`node -e "console.log('// x'); require('fs').writeFileSync('src/app.js', 'x')"`,
+    `node -e "/* c */ require('fs').writeFileSync('src/app.js','x')"`, `python -c "x = 5 // 2; open('src/app.js','w').write('x')"`]) refused(c, dir);
+});
+
+test('[recheck 109 N15] file names are literal: a name git reads as pathspec magic never drops the other targets', () => {
+  const dir = repo();
+  refused(`echo x > src/app.js; echo x > 'src/:(bad)x.js'`, dir);
+  refused(`echo x > 'src/:(bad)x.js'; echo x > src/app.js`, dir);
+  passes(`echo x > 'src/:(bad)x.js'`, dir);
 });

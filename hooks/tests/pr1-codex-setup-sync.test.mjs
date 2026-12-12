@@ -46,6 +46,30 @@ test('[codex 109 F10] a task that runs another script, whose description only na
   assert.deepEqual(setup.staleTasks({ names: [IDLE], app: false, config: false, lookup: () => own }), [IDLE.name]);
 });
 
+// ---- N1 (re-check): a task is stale only when PowerShell itself runs Sanad's idle-stop.ps1 -----------------------------
+// Pure decision only: staleTasks() gets scripted task definitions; no real task is read, registered, changed or deleted.
+
+test('[recheck 109 N1] a task whose program is not PowerShell is never removed, even with -File naming idle-stop.ps1', () => {
+  const stale = (actions) => setup.staleTasks({ names: [IDLE], app: false, config: false, lookup: (n) => (n === IDLE.name ? task({ actions }) : null) });
+  // The re-check's input: another program given Sanad's script as its -File argument.
+  assert.deepEqual(stale([['C:\\Tools\\backup.exe', '-File &quot;C:/old/scripts/docker/idle-stop.ps1&quot;']]), [], 'backup.exe: the user\'s task stays');
+  assert.deepEqual(stale([['&quot;C:\\Tools\\backup.exe&quot;', `-File ${OLD_IDLE}`]]), [], 'a quoted other program stays');
+  // conhost.exe starting another program, a .ps1 given as the program itself, PowerShell running a command: kept.
+  assert.deepEqual(stale([['conhost.exe', `--headless C:\\Tools\\backup.exe -File &quot;${OLD_IDLE}&quot;`]]), [], 'conhost starting backup.exe stays');
+  assert.deepEqual(stale([[OLD_IDLE]]), [], 'a .ps1 as the program (no PowerShell named) stays');
+  assert.deepEqual(stale([['powershell.exe', `-Command &quot;Copy-Item x y&quot; -File &quot;${OLD_IDLE}&quot;`]]), [], 'a -Command before -File runs no script file');
+  // PowerShell (Windows PowerShell or pwsh, by name or full path, directly or under conhost) running Sanad's script: stale.
+  for (const action of [
+    sanadAction(OLD_IDLE),
+    ['powershell.exe', `-NoProfile -ExecutionPolicy Bypass -File &quot;${OLD_IDLE}&quot;`],
+    ['C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', `-File &quot;${OLD_IDLE}&quot;`],
+    ['&quot;C:\\Program Files\\PowerShell\\7\\pwsh.exe&quot;', `-NoProfile -File ${OLD_IDLE}`],
+    ['conhost.exe', `--headless pwsh.exe -File &quot;${OLD_IDLE}&quot;`],
+  ]) assert.deepEqual(stale([action]), [IDLE.name], `${action.join(' ')}: Sanad's own task is removed`);
+  // PowerShell running another script stays.
+  assert.deepEqual(stale([['powershell.exe', '-File &quot;C:\\Tools\\idle-stop.ps1.bak&quot;']]), []);
+});
+
 // ---- F29: a removal that failed is tried again, also when the registration succeeded in the same run -------------------
 
 test('[codex 109 F29] after a run whose registration succeeded and whose stale-task removal failed, the stale check comes again', () => {
@@ -125,5 +149,65 @@ test('[codex 109 F28] a sync whose lock was taken over while it paused neither t
     assert.ok(fs.existsSync(pid), 'the new holder\'s lock is still there after the old holder exits\n' + r.out);
     assert.equal(fs.readFileSync(pid, 'utf8').trim(), OTHER_HOLDER, 'it still names the new holder');
     assert.ok(fs.statSync(pid).mtime.getFullYear() < 2001, `the old holder never touched it (touched ${fs.statSync(pid).mtime.toISOString()})`);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+// ---- F28 re-check: the owner check and the removal are one step ---------------------------------------------------------
+// Two fake owners, A (the real remote-sync.sh) and B (made by the fake rm below), in this test's temp folders only.
+// The exact pause the re-check names (after A has checked that the lock is its own, before the removal runs) is made
+// certain: A's exit removes its lock with `rm`, and a fake `rm` asked to remove the lock (or a renamed copy of it) first
+// lets sync B take the lock (once): B finds the lock dead, removes it, makes its own with B's id and B's mark file. Then
+// the asked removal runs. A must leave B's lock.
+const FAKE_RM = `#!/usr/bin/env bash
+d="$(dirname "$0")"
+lock="$SANAD_STATE_DIR/remote-sync.lock"
+rm=$(command -p -v rm)
+for f in "$@"; do
+  case "\${f##*/}" in remote-sync.lock|remote-sync.lock.*) ;; *) continue ;; esac
+  echo "$*" >> "$d/rm.log"
+  if [ -e "$d/armed" ]; then
+    "$rm" -f "$d/armed"
+    "$rm" -rf "$lock"; mkdir "$lock"; echo ${OTHER_HOLDER} > "$lock/pid"; : > "$lock/owner-b"; touch -t 200001010000 "$lock/pid"
+  fi
+done
+exec "$rm" "$@"
+`;
+const PLAIN_SSH = FAKE_SSH.replace(/ {2}\*"fetch -q origin"\*\)\n[\s\S]*?;;\n/, '  *"fetch -q origin"*) : ;;\n');
+
+test('[recheck 109 F28] a sync whose lock is taken over right after its owner check leaves the new holder\'s lock in place', async () => {
+  assert.notEqual(PLAIN_SSH, FAKE_SSH, 'the plain fake ssh has no takeover');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-sync-n-'));
+  try {
+    const bin = path.join(root, 'bin'), repo = path.join(root, 'repo'), state = path.join(root, 'state');
+    for (const d of [bin, repo, state]) fs.mkdirSync(d);
+    fs.writeFileSync(path.join(bin, 'ssh'), PLAIN_SSH, { mode: 0o755 });
+    fs.writeFileSync(path.join(bin, 'scp'), FAKE_SCP, { mode: 0o755 });
+    fs.writeFileSync(path.join(bin, 'rm'), FAKE_RM, { mode: 0o755 });
+    fs.writeFileSync(path.join(bin, 'armed'), '');
+    const env = { ...process.env, GIT_CONFIG_GLOBAL: path.join(root, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1', SANAD_STATE_DIR: state, SANAD_SYNC_RETRY_SECONDS: '0' };
+    fs.writeFileSync(env.GIT_CONFIG_GLOBAL, '');
+    const git = (...a) => execFileSync('git', a, { cwd: repo, env, encoding: 'utf8', windowsHide: true }).trim();
+    git('init', '-q'); git('config', 'user.name', 'Fixture'); git('config', 'user.email', 'fixture@example.invalid');
+    git('config', 'sanad.remoteHost', 'pc2'); git('config', 'sanad.remoteRepo', 'C:/repos/App');
+    fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n');
+    git('add', 'a.txt'); git('commit', '-qm', 'one');
+    askSecondPc(repo, { state });
+    fs.writeFileSync(path.join(bin, 'tree'), git('rev-parse', 'HEAD^{tree}') + '\n');
+    for (const key of Object.keys(env)) if (key.toUpperCase() === 'PATH') delete env[key];
+    env.PATH = [bin, BASH.tools, process.env.PATH].filter(Boolean).join(path.delimiter);
+    const r = await new Promise((resolve) => {
+      const child = spawn(BASH.exe, [SYNC], { cwd: repo, env, windowsHide: true });
+      let out = '';
+      child.stdout.on('data', (b) => { out += b; }); child.stderr.on('data', (b) => { out += b; });
+      child.on('close', (code) => resolve({ code, out }));
+    });
+    assert.match(r.out, /^SYNCED /m, r.out);
+    const removals = fs.existsSync(path.join(bin, 'rm.log')) ? fs.readFileSync(path.join(bin, 'rm.log'), 'utf8') : '(none)';
+    assert.equal(fs.existsSync(path.join(bin, 'armed')), false, `B took the lock between A's owner check and its removal\n${r.out}\nlock removals:\n${removals}`);
+    const lock = path.join(state, 'remote-sync.lock');
+    assert.ok(fs.existsSync(path.join(lock, 'owner-b')), 'B\'s lock is still there after A exits\n' + r.out);
+    assert.equal(fs.readFileSync(path.join(lock, 'pid'), 'utf8').trim(), OTHER_HOLDER, 'it still names B');
+    assert.ok(fs.statSync(path.join(lock, 'pid')).mtime.getFullYear() < 2001, 'A never touched it');
+    assert.deepEqual(fs.readdirSync(state).filter((n) => n.startsWith('remote-sync.lock.')), [], 'no renamed copy is left behind');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });

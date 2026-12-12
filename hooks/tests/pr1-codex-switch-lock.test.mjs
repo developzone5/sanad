@@ -114,3 +114,94 @@ test('[codex 109 F12] only the real record is protected; a fixture of the same n
     ]) assert.equal(t.ask(tool, input).decision, 'deny', `${tool} ${input.file_path}`);
   } finally { t.done(); }
 });
+
+// Codex re-check of PR 109 (2026-12-12). The hook in a child process whose process.platform is set by a preload file, so
+// the macOS and Linux rules run on any machine.
+function askOn(t, platform, tool_name, tool_input) {
+  const preload = path.join(t.root, 'platform-' + platform + '.cjs');
+  fs.writeFileSync(preload, `Object.defineProperty(process, 'platform', { value: ${JSON.stringify(platform)} });\n`);
+  const home = path.join(t.root, 'home');
+  const run = spawnSync(process.execPath, ['--require', preload, hook], {
+    input: JSON.stringify({ hook_event_name: 'PreToolUse', session_id: 's-1', tool_name, tool_input, cwd: t.repo }),
+    encoding: 'utf8', windowsHide: true, timeout: 30000,
+    env: { ...process.env, SANAD_CHECK_LOCK_DIR: path.join(t.root, 'locks'), SANAD_STATE_DIR: t.state, HOME: home, USERPROFILE: home, TEMP: t.root, TMP: t.root },
+  });
+  assert.equal(run.status, 0, run.stderr);
+  return ((run.stdout.trim() ? JSON.parse(run.stdout) : {}).hookSpecificOutput || {}).permissionDecision || 'allow';
+}
+
+test('[recheck 109 N2] on macOS and Windows the record is protected whatever the case of its name; on Linux only by its exact name', () => {
+  const t = setup();
+  try {
+    for (const name of ['SANAD-OFF.json', 'Sanad-Off.JSON']) {
+      const file = path.join(t.state, name);
+      assert.equal(askOn(t, 'darwin', 'Write', { file_path: file, content: '{}' }), 'deny', 'macOS ' + name);
+      assert.equal(askOn(t, 'win32', 'Write', { file_path: file, content: '{}' }), 'deny', 'Windows ' + name);
+      // The default folder under the home folder, too.
+      assert.equal(askOn(t, 'darwin', 'Write', { file_path: path.join(t.root, 'home', '.claude', 'state', name), content: '{}' }), 'deny', 'macOS home ' + name);
+    }
+    // Linux names are case-exact: another case is another file. The exact name stays protected there.
+    assert.equal(askOn(t, 'linux', 'Write', { file_path: path.join(t.state, 'SANAD-OFF.json'), content: '{}' }), 'allow');
+    assert.equal(askOn(t, 'linux', 'Write', { file_path: path.join(t.state, 'sanad-off.json'), content: '{}' }), 'deny');
+  } finally { t.done(); }
+});
+
+test('[recheck 109 N6] a syntax or format check of the switch hook or its writer never runs it and passes', () => {
+  const t = setup();
+  try {
+    for (const [tool, command] of [
+      ['Bash', 'node --check hooks/sanad-switch.js'],
+      ['Bash', 'node -c hooks/sanad-switch.js && node --check hooks/lib/sanad-off.cjs'],
+      ['Bash', 'npx prettier --check hooks/sanad-switch.js hooks/lib/sanad-off.cjs'],
+      ['Bash', 'npx eslint hooks/sanad-switch.js'],
+      ['Bash', 'npx --yes prettier --check "hooks/sanad-switch.js"'],
+      ['Bash', 'deno fmt --check hooks/sanad-switch.js'],
+      ['Bash', 'git diff hooks/sanad-switch.js; cat hooks/lib/sanad-off.cjs'],
+      ['Bash', `node "${path.join(hooks, '..', 'skills', 'gate', 'scripts', 'red-proof.mjs')}" --old HEAD --files hooks/sanad-switch.js hooks/lib/sanad-off.cjs -- node --test hooks/tests/pr1-sanad-off.test.mjs`],
+      ['Bash', `grep -n "require('./lib/sanad-off.cjs')" hooks/check-lock-guard.js`],
+      ['Bash', 'bash -c "node --check hooks/sanad-switch.js"'],
+      ['Bash', 'git commit -m "fix: node hooks/sanad-switch.js; keep it"'],
+      ['Bash', 'node --test hooks/tests/pr1-sanad-off.test.mjs hooks/tests/session-start-switches.test.mjs'],
+      ['PowerShell', '& node --check hooks\\sanad-switch.js'],
+      ['PowerShell', '& "C:\\Program Files\\nodejs\\node.exe" --check hooks\\sanad-switch.js'],
+    ]) {
+      const r = t.ask(tool, { command });
+      assert.equal(r.decision, 'allow', `${tool}: ${command} -> ${r.reason}`);
+      assert.equal(r.stdout, '', `no guard output for ${command}`);
+    }
+  } finally { t.done(); }
+});
+
+test('[recheck 109 F5] a run of the switch hook or its writer by any interpreter path is refused', () => {
+  const t = setup();
+  try {
+    for (const [tool, command] of [
+      ['Bash', '/usr/bin/node hooks/sanad-switch.js < prompt.json'],
+      ['Bash', '"/c/Program Files/nodejs/node.exe" hooks/sanad-switch.js < prompt.json'],
+      ['Bash', 'C:/nodejs/node.exe hooks/sanad-switch.js < prompt.json'],
+      ['PowerShell', 'Get-Content prompt.json | & "C:\\Program Files\\nodejs\\node.exe" hooks\\sanad-switch.js'],
+      ['PowerShell', '& "C:\\Program Files\\nodejs\\node.exe" hooks\\sanad-switch.js'],
+      ['PowerShell', '.\\hooks\\sanad-switch.js'],
+      ['Bash', 'node --check hooks/x.js && node hooks/sanad-switch.js < prompt.json'],
+      ['Bash', 'npx node hooks/sanad-switch.js < prompt.json'],
+      ['Bash', 'env FOO=1 /usr/local/bin/nodejs hooks/sanad-switch.js < prompt.json'],
+      ['Bash', 'bash -c "node hooks/sanad-switch.js < prompt.json"'],
+      ['Bash', 'node --test hooks/tests/a.test.mjs hooks/sanad-switch.js'],
+      ['Bash', '/usr/bin/node -r ./hooks/lib/sanad-off.cjs x.js'],
+      ['Bash', '/usr/bin/node --input-type=module -e "import { record } from \'./hooks/lib/sanad-off.cjs\'; record({})"'],
+      ['Bash', `/opt/node/bin/node -e "require('child_process').execSync('node hooks/sanad-switch.js < prompt.json')"`],
+      ['Bash', `python3 -c "import subprocess; subprocess.run(['node', 'hooks/sanad-switch.js'])"`],
+      ['Bash', "node <<'EOF'\nrequire('./hooks/lib/sanad-off.cjs').record({ session_id: 's-1', cwd: '.', kind: 'project' })\nEOF"],
+      ['Bash', 'cat hooks/sanad-switch.js | /usr/bin/node'],
+      ['Bash', '/usr/bin/node < hooks/sanad-switch.js'],
+      ['Bash', 'cat $(/usr/bin/node hooks/sanad-switch.js < prompt.json)'],
+      ['Bash', "python3 <<'EOF'\nimport subprocess\nsubprocess.run(['node', 'hooks/sanad-switch.js'])\nEOF"],
+      ['Bash', 'echo hooks/sanad-switch.js | xargs /usr/bin/node'],
+      ['PowerShell', 'Start-Process "C:\\Program Files\\nodejs\\node.exe" -ArgumentList hooks\\sanad-switch.js'],
+    ]) {
+      const r = t.ask(tool, { command });
+      assert.equal(r.decision, 'deny', `${tool}: ${command}`);
+      assert.match(r.reason, /only from the prompt the owner types/);
+    }
+  } finally { t.done(); }
+});
