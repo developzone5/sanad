@@ -112,7 +112,9 @@ test('[F13] the backlog state folder is made absolute and is never inside the re
   const cwd = fresh('cwd');
   const out = add('state', cwd);
   assert.equal(out.status, 0, out.stdout + out.stderr);
-  assert.ok(out.stdout.includes(`BACKLOG: ${path.join(cwd, 'state', 'backlog')}`), out.stdout);
+  // Forward slashes on every system: the backlog line prints its path that way on Windows too.
+  const slash = (s) => s.replace(/\\/g, '/');
+  assert.ok(slash(out.stdout).includes(`BACKLOG: ${slash(path.join(cwd, 'state', 'backlog'))}`), out.stdout);
 });
 
 test('[F14] the review brief lists the backlog\'s items as open and not decided in this task, so a reviewer still raises one', () => {
