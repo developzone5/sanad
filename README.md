@@ -71,7 +71,7 @@ irm https://claude.ai/install.ps1 | iex
 
 **Git.**
 
-**Codex CLI.** Every task's review includes a second AI from the other engine; on a Claude task that is Codex. Without it, the review step cannot finish. Using Codex as the main engine is an option: see [Options](#options).
+**Codex CLI (optional).** Every task's review includes a second AI that did not write the code. On a Claude task that is Codex when it is installed. Without Codex, it is Claude's second reviewer: a fresh session on Fable (or Sonnet when the account has no Fable), never on Opus, which writes the code. Using Codex as the main engine is an option: see [Options](#options).
 
 Optional:
 
@@ -104,6 +104,10 @@ Sanad works on all three. GitHub tests all three on every pull request. It insta
 ## Your first session
 
 **A welcome, once per machine.** It comes with your first message, in the language of that message. It tells you what Sanad does, how to start, who reviews on this machine, and how to run a second task at the same time (`claude -w <name>`).
+
+**Your language, and your first task explained.** Sanad replies in the language of your latest message; in Arabic, the sentences hold no English words, and names of files or commands sit on their own line. On your first task, Sanad explains each step as it goes. Every task ends with three plain lines: what was asked, what changed, how it was checked.
+
+**The browser check.** For a change to a page, Sanad asks once for the app's address and one test account per role, saved outside the repository (a password is never shown or kept in the repository). It installs its browser tool when missing, then gives you the link, the account and a short checklist. When it cannot run, it says why.
 
 **What the setup step adds to your Claude settings.** The setup step runs at session start. It adds these keys to `~/.claude/settings.json`, and tells you once what it added:
 
@@ -142,14 +146,14 @@ Step 2: restart Claude Code, type `/mcp`, choose `atlassian`, choose **Authentic
 
 ## Stacks
 
-A stack is "proven" when Sanad has playbooks for it ([skills/braintrust/playbooks](skills/braintrust/playbooks)): .NET, React and Next.js; MySQL, SQL Server and PostgreSQL.
+A stack is "proven" when Sanad has playbooks for it ([skills/braintrust/playbooks](skills/braintrust/playbooks)): .NET, React and Next.js; MySQL, SQL Server and PostgreSQL. The experts read only the playbooks of the stack the repository has. The database expert joins only when the stack has a database or an ORM, and the client-state expert only with React or Next.js.
 
 On the first task in a repository, Sanad says whether its stack is proven. If it is not, Sanad finds the test command and the build command by itself, in this order: the project's own files (package.json scripts, Makefile, pyproject.toml, composer.json and the like), then the project's CI file (for example a GitHub workflow), then the usual commands of the language (Maven, Gradle, Cargo, Go, .NET, pytest). It runs what it found once to see that it works, saves it for this machine, and says in one line which commands it uses and where it found them. It asks you only when nothing works, and then once.
 
 ## Who reviews
 
 - **Claude reviewers.** Opus reviewers check the risky files: access, data, money and files. Sonnet reviewers re-check each fix. A Fable "boss" routes unclear or sensitive work and makes the final design call; it never writes code. Every role is in [engines.md](skills/sanad/reference/engines.md).
-- **Codex**, as the second engine on every task (the `codex` command and the `~/.codex` folder).
+- **Codex**, optional, as the second engine on every task (the `codex` command and the `~/.codex` folder). Without it, Claude's second reviewer takes that seat.
 - **A second PC**, as an option. See [Options](#options).
 
 The welcome tells you which of these this machine has.
@@ -347,7 +351,7 @@ irm https://claude.ai/install.ps1 | iex
 
 **Git.**
 
-**Codex CLI.** في مراجعة كل مهمة ذكاء ثانٍ من المحرّك الآخر؛ وفي مهمة Claude يكون هو Codex. بدونه لا تكتمل خطوة المراجعة. أما استخدام Codex محرّكًا رئيسيًا فهو خيار: انظر قسم «خيارات» أدناه.
+**Codex CLI (اختياري).** في مراجعة كل مهمة ذكاء ثانٍ لم يكتب الكود. وفي مهمة Claude يكون هو Codex إن كان مثبّتًا. وبدونه يكون المراجع الثاني من Claude: جلسة جديدة على Fable (أو Sonnet إن لم يكن Fable في الحساب)، ولا يكون أبدًا على Opus الذي يكتب الكود. أما استخدام Codex محرّكًا رئيسيًا فهو خيار: انظر قسم «خيارات» أدناه.
 
 اختياري:
 
@@ -388,6 +392,10 @@ xcode-select --install
 ## جلستك الأولى
 
 **ترحيب مرة واحدة لكل جهاز.** يظهر مع رسالتك الأولى، وبلغة تلك الرسالة. يخبرك بما يفعله سند، وكيف تبدأ، ومن يراجع على هذا الجهاز، وكيف تعمل على مهمة ثانية في الوقت نفسه (`claude -w <name>`).
+
+**لغتك، وشرح مهمتك الأولى.** يردّ سند بلغة آخر رسالة منك؛ وبالعربية تكون الجمل خالية من الكلمات الإنجليزية، وتأتي أسماء الملفات والأوامر في سطر مستقل. في مهمتك الأولى يشرح سند كل خطوة وهو يعملها. وتنتهي كل مهمة بثلاثة أسطر بسيطة: ما المطلوب، وما الذي تغيّر، وكيف تم التحقق.
+
+**فحص المتصفح.** عند تغيير صفحة، يسألك سند مرة واحدة عن عنوان التطبيق وحساب تجربة لكل دور، ويحفظها خارج المستودع (لا تُعرض كلمة المرور ولا تُحفظ داخل المستودع). يثبّت أداة المتصفح إن لم تكن موجودة، ثم يعطيك الرابط والحساب وقائمة فحص قصيرة. وإن لم يستطع التشغيل، يخبرك بالسبب.
 
 **ما تضيفه خطوة الإعداد إلى إعدادات Claude.** تعمل خطوة الإعداد عند بدء الجلسة. تضيف هذه المفاتيح إلى `~/.claude/settings.json`، وتخبرك مرة واحدة بما أضافت:
 
@@ -434,14 +442,14 @@ claude mcp add --transport http atlassian https://mcp.atlassian.com/v2/mcp
 
 ## التقنيات
 
-تكون التقنية «مثبتة» إذا كان لدى سند أدلة عمل لها ([skills/braintrust/playbooks](skills/braintrust/playbooks)): ‏.NET وReact وNext.js، وMySQL وSQL Server وPostgreSQL.
+تكون التقنية «مثبتة» إذا كان لدى سند أدلة عمل لها ([skills/braintrust/playbooks](skills/braintrust/playbooks)): ‏.NET وReact وNext.js، وMySQL وSQL Server وPostgreSQL. ولا يقرأ الخبراء إلا أدلة التقنية الموجودة في المستودع، ولا ينضم خبير قاعدة البيانات إلا إذا كان فيها قاعدة بيانات أو أداة ربط بها (ORM)، ولا خبير حالة الواجهة إلا مع React أو Next.js.
 
 في أول مهمة داخل أي مستودع، يخبرك سند هل تقنيته مثبتة أم لا. إن لم تكن، يجد سند أمر الاختبار وأمر البناء بنفسه، بهذا الترتيب: ملفات المشروع نفسه (سكربتات package.json وMakefile وpyproject.toml وcomposer.json وما يشبهها)، ثم ملف CI الخاص بالمشروع (مثل GitHub workflow)، ثم الأوامر المعتادة للغة (Maven وGradle وCargo وGo و.NET وpytest). يشغّل ما وجده مرة واحدة ليتأكد أنه يعمل، ويحفظه لهذا الجهاز، ويخبرك في سطر واحد بالأوامر التي سيستخدمها ومن أين وجدها. لا يسألك إلا إذا لم ينجح شيء، وعندها مرة واحدة فقط.
 
 ## من يراجع
 
 - **مراجعو Claude.** يفحص مراجعو Opus الملفات الحساسة: الصلاحيات والبيانات والمال والملفات. ويعيد مراجعو Sonnet الفحص بعد كل إصلاح. و«رئيس» من Fable يوجّه العمل غير الواضح أو الحساس، ويتخذ قرار التصميم الأخير، ولا يكتب كودًا أبدًا. الأدوار كلها في [engines.md](skills/sanad/reference/engines.md).
-- **Codex** محرّكًا ثانيًا في كل مهمة (الأمر `codex` والمجلد `~/.codex`).
+- **Codex** اختياريًا، محرّكًا ثانيًا في كل مهمة (الأمر `codex` والمجلد `~/.codex`). وبدونه يأخذ المراجع الثاني من Claude مكانه.
 - **جهاز ثانٍ**، خيارًا إضافيًا. انظر قسم «خيارات» أدناه.
 
 يخبرك الترحيب أيّ هؤلاء متاح على جهازك.

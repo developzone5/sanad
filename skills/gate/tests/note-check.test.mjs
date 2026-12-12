@@ -242,7 +242,8 @@ test('an install without the hooks: --brief is refused and names the parser it n
   // The script alone, in the same folder layout, with no hooks folder beside the skills folder.
   const copy = path.join(fs.mkdtempSync(path.join(root, 'no-hooks-')), 'skills', 'gate', 'scripts');
   fs.mkdirSync(copy, { recursive: true });
-  for (const name of ['note-check.mjs', 'is-main.mjs']) fs.copyFileSync(path.join(scripts, name), path.join(copy, name));
+  // models.mjs (PR 3): note-check.mjs names the note checker's model from it.
+  for (const name of ['note-check.mjs', 'is-main.mjs', 'models.mjs']) fs.copyFileSync(path.join(scripts, name), path.join(copy, name));
   const f = fixture();
   const r = run(['--brief', '--notes', f.notes, '--reports', f.reports], path.join(copy, 'note-check.mjs'));
   assert.equal(r.status, 2, r.stdout + r.stderr);

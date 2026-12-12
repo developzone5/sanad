@@ -3,7 +3,7 @@
 //   sanad.mjs start ... --names <a,b> [--data <owner.field>]   the lines file, the places search, the check lines, the
 //                                                             second-look brief (its LAUNCH line is printed)
 //   sanad.mjs round [--repo <repo>] [--notes <dir>]            the round's routine commands (steps.mjs roundPlan)
-//   sanad.mjs end   [--repo <repo>] [--notes <dir>]            the PR text, its check, and the gate with ready
+//   sanad.mjs end   [--repo <repo>] [--notes <dir>]            the PR text and the gate with ready (its PR text item checks it)
 //
 // 2026-12-07 (owner, speed part 1; test 9: a small task took 190 tool calls, 9 pre-review runs and 12 worker launches that
 // each cost 15 to 30 s to start for a command of a few seconds): the printed path becomes a few commands that each run
@@ -28,8 +28,11 @@ import { recordLine } from './trusted.mjs';
 import { readFullRun } from './pre-review-cache.mjs';
 import { roundPlan, STEPS } from './steps.mjs';
 import { commitsSince, squashCommand } from './check-commits.mjs';
+import { markFirstTaskDone } from './first-task.mjs';
 
 export const STEP_HEAD = 'RUN STEP';
+// 2026-12-12 (owner, PR 3 item 5, D7): printed by `end` after END DONE, on every task.
+export const EXPLAIN_TASK = 'EXPLAIN THE TASK: three plain lines — what was asked or wrong, what changed, how it was checked';
 const MAX_BATCHES = 8;
 
 /** Runs one printed command line through bash in `cwd`: { code, stdout: [lines], all: [lines in arrival order] }. */
@@ -240,20 +243,27 @@ async function begin(o, print) {
 async function end(o, print) {
   const { f, c } = await facts(o.repo, o.notes, o.sanad);
   if (!c) { print('END: no task for this work tree'); return 3; }
-  const lines = STEPS.find((s) => s.id === 'ready').lines(c, f).filter((l) => !l.plain && /sanad\.mjs'? (?:pr-body|ready)\b|check-pr-body\.mjs|notes\.mjs'? verdict --gate\b/.test(l.text));
+  // 2026-12-12 (owner, PR 3 item 7, D9 R1): no PR text check step: the gate's ready item "PR text" checks it and names
+  // every problem, so the check ran twice before.
+  const lines = STEPS.find((s) => s.id === 'ready').lines(c, f).filter((l) => !l.plain && /sanad\.mjs'? (?:pr-body|ready)\b|notes\.mjs'? verdict --gate\b/.test(l.text));
   let n = 0, gateRan = false;
   // Review (2026-12-07, Codex note 10): every step reads the same task: the PR text and ready get this notes folder too.
   const withNotes = (text) => (/--notes /.test(text) ? text : `${text} --notes ${sh(String(c.notes).replace(/\\/g, '/'))}`);
   for (const l of lines) {
     // 2026-12-07 (rebase on speed part 3): the ready step ends with notes.mjs verdict --gate, the gate and ready in one.
-    const name = /check-pr-body/.test(l.text) ? 'PR text check' : /pr-body/.test(l.text) ? 'PR text' : /verdict --gate/.test(l.text) ? 'gate and ready' : 'ready';
+    const name = /pr-body/.test(l.text) ? 'PR text' : /verdict --gate/.test(l.text) ? 'gate and ready' : 'ready';
     const code = await runStep(++n, name, withNotes(l.text), f.top, (line) => { if (/^\s*\|?\s*TASK REPORT:/.test(line)) gateRan = true; print(line); });
     if (code !== 0) {
-      print(`END STOPPED at step ${n} (${name}): exit ${code}. ${name === 'PR text check' ? `Fill the lines it names in ${c.notes.replace(/\\/g, '/')}/pr-body.md with your words` : 'Do what it names'}, then run end again.`);
+      print(`END STOPPED at step ${n} (${name}): exit ${code}. Do what it names (a PR text line it names: fill it in ${c.notes.replace(/\\/g, '/')}/pr-body.md with your words), then run end again.`);
       return 1;
     }
   }
-  print('END DONE: follow the NEXT lines above: the GATE line alone, then the ship brief, and wait for the yes');
+  // 2026-12-12 (owner, PR 3 item 5, D7): every task ends with three plain lines, and the ship brief opens with them.
+  print('END DONE: follow the NEXT lines above: the GATE line alone, then the ship brief (it opens with the three EXPLAIN THE TASK lines), and wait for the yes');
+  print(EXPLAIN_TASK);
+  // The first task is over: from now on `next` prints no EXPLAIN lines (first-task.mjs). Written only here, after END DONE.
+  try { markFirstTaskDone(process.env); }
+  catch (error) { print(`FIRST TASK: the marker could not be written (${String(error && error.message || error).split(/\r?\n/)[0]}); the EXPLAIN lines show again next task`); }
   // 2026-12-12 (owner, PR 2 item 13, D13): after every task one report of wall time per stage and account usage, read from
   // the task's timer (through its notes folder) and the session logs. A report that cannot be made is one line, never a stop.
   // Review F10 (2026-12-12): printed once. The gate step (notes.mjs verdict --gate) prints it already; only when no step

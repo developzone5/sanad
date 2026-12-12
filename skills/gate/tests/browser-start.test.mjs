@@ -137,9 +137,12 @@ const ctx = { gate: '/g', repo: '/r', notes: '/n', base: 'b', size: 'small', sid
 test('the ready step prints no app start: without a record one line and no command, with one the run alone', () => {
   const ready = STEPS.find((s) => s.id === 'ready');
   const text = (f) => ready.lines(ctx, f).map((l) => l.text).join('\n');
-  const none = text({ browser: { record: false, line: 'browser check: not done — no accounts record for Shop' } });
+  // 2026-12-12 (PR 3 item 6, D8): the one line and no command only after the owner declined (asked, no record). Never
+  // asked, the run line is printed: `run` says itself what it lacks.
+  const none = text({ browser: { record: false, asked: true, line: 'browser check: not done — no accounts record for Shop' } });
   assert.match(none, /^browser check: not done — no accounts record for Shop/);
   assert.doesNotMatch(none, /browser-check\.mjs|browser-plan|remote-web|start the app/);
+  assert.match(text({ browser: { record: false, line: 'browser check: not done — no accounts record for Shop' } }), /browser-check\.mjs run --notes \/n/);
   const some = text({ browser: { record: true, line: 'x' }, switches: { remoteHost: 'pc2' } });
   assert.match(some, /browser-check\.mjs run --notes \/n/);
   assert.doesNotMatch(some, /and start the app|remote-web\.sh start/);

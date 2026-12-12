@@ -364,7 +364,9 @@ function walk(t, { bug, helper: newHelper = false, limit = true, outside = false
   const endLine = /^END: .*?in order: (node \S+\/sanad\.mjs end --repo \S+ --notes \S+);/m.exec(out);
   assert.ok(endLine, 'the end is printed\n' + out);
   const first = run(endLine[1]);
-  assert.match(first.out, /^END STOPPED at step \d+ \(PR text check\)/m, first.out);
+  // 2026-12-12 (PR 3 item 7, R1): no PR text check step; ready's "PR text" item names the line to fill.
+  assert.match(first.out, /^END STOPPED at step \d+ \(gate and ready\)/m, first.out);
+  assert.match(first.out, /^ {2}\| READY NOT DONE — PR text: .*placeholder on line \d+/m, first.out);
   write(notes + '/pr-body.md', fs.readFileSync(notes + '/pr-body.md', 'utf8').replace(/<what changed[^>]*>/, 'An order with no due date shows No date (src/due.mjs).'));
   const ready = run(endLine[1]).out;
   t.diagnostic(trace.join('\n'));

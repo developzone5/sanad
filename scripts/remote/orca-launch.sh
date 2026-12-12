@@ -14,6 +14,7 @@
 #                        chore        tests, logs, data, design compare sonnet
 #                        tests        adds tests, changes no product code sonnet
 #                        judge       final judgement over reports      fable
+#                      A family not in the account gives the role's fallback family (skills/gate/scripts/models.mjs).
 #   <environment>      saved Orca environment name (also the SSH alias unless ORCA_SSH_HOST is set)
 #   <remote-worktree>  workspace path on the remote, e.g. C:/Users/me/source/repos/App
 #   <remote-brief>     brief file path on the remote; it must already exist there
@@ -72,6 +73,16 @@ rc=0; asked=$(node "$here/second-pc.mjs" host "$top" 2>/dev/null) || rc=$?
 asked=$(printf '%s' "$asked" | tr -d '\r' | tail -1)
 if [ "$rc" -eq 3 ]; then echo "$asked"; exit 3; fi
 [ "$rc" -eq 0 ] && [ -n "$asked" ] || { echo "NO-REMOTE: whether the owner asked for the second PC in this task could not be read (node $here/second-pc.mjs host); run on this PC."; exit 3; }
+
+# 2026-12-12 (owner, PR 3 item 2, D4): a role whose family is not in the account runs on its fallback family (models.mjs:
+# fable → opus → sonnet, opus → fable → sonnet, sonnet → opus → fable; no Haiku). No answer, or none of the families,
+# keeps the role's own id above. The banner check expects the family that is launched.
+picked=$(node "$here/../../skills/gate/scripts/models.mjs" role "$ROLE" 2>/dev/null | tr -d '\r' | head -1) || picked=""
+case "$picked" in
+  fable) MODEL_ID=fable; MODEL_NAME='Fable' ;;
+  opus) MODEL_ID=opus; MODEL_NAME='Opus' ;;
+  sonnet) MODEL_ID=sonnet; MODEL_NAME='Sonnet' ;;
+esac
 
 # A time limit on any machine: `timeout` (Linux, Git Bash), `gtimeout` (macOS with coreutils), else perl's alarm (plain
 # macOS has no `timeout`; 2026-12-11, the first macOS CI run: "timeout: command not found").

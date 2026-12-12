@@ -264,7 +264,8 @@ test('hole 1: the plain shapes of a tool call, and the shapes that are not plain
     assert.equal(plain(c), false, 'not plain: ' + c);
 });
 
-test('hole 1: a record line from a call that ran other commands too still counts, and ready says how many and their shapes', async () => {
+// 2026-12-12 (PR 3 item 7, R3): the count of such calls ("READY note — records") is gone; the record still counts.
+test('hole 1: a record line from a call that ran other commands too still counts, and ready prints no count of shapes', async () => {
   const fx = fixture();
   await task(fx);
   allTrusted(fx);
@@ -272,7 +273,7 @@ test('hole 1: a record line from a call that ran other commands too still counts
   fx.trust.runs = [startRun(fx), evidenceRun(fx), { ...real, command: `cd ${fx.repo.replace(/\\/g, '/')} && git add a.js && node ${GATE}/pre-review.mjs --notes x` }];
   const out = (await cmd(fx, 'ready')).out;
   assert.match(item(out, 'ticket lines'), /^READY done/, 'nothing is refused for its shape');
-  assert.match(out, /^READY note — records: 1 record line\(s\) came from a call that ran other commands too \(1 × other commands in the same call\); counted only, nothing refused$/m);
+  assert.doesNotMatch(out, /READY note — records/);
   fx.trust.runs = [startRun(fx), evidenceRun(fx), fullRun(fx)];
   assert.doesNotMatch((await cmd(fx, 'ready')).out, /READY note — records/, 'plain calls give no line');
 });

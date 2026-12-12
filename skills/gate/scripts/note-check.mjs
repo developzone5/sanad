@@ -71,6 +71,7 @@ import { createRequire } from 'node:module';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { isMain } from './is-main.mjs';
+import { roleModel } from './models.mjs';
 
 // 2026-11-18 (audit 3): the brief id binds the code state, with the same code-tree fingerprint the proof record uses
 // (proof-record.mjs: the working tree as git sees it, prose left out). Loaded once and not copied. An install that
@@ -811,8 +812,11 @@ export function briefIds(text) {
   return { generation: Number(find(/^Generation: (\d{1,9})$/)) || 0, written: find(/^Brief id: ([0-9a-f]{8})$/), made: notes < 0 ? '' : briefId(find(/^Repo: (.+)$/), rows.slice(notes + 1), code), code, root: find(/^Code root: (.+)$/), unbound: !code && find(/^(CODE: NOT BOUND) /) !== '' };
 }
 
-export function launchLine(brief, guard = true) {
-  return `LAUNCH: Agent sanad:note-checker · prompt: ${guard ? PROMPT_START : PROMPT_START_K} Read and follow only the brief at ${slash(brief)}. ` +
+// 2026-12-12 (owner, PR 3 item 2, D4): when Opus is not in the account the note check runs on its fallback family, and the
+// line names it for the Agent tool's model (`, model <alias>`); the agent type keeps its effort. No hook reads this line.
+export function launchLine(brief, guard = true, { env = process.env } = {}) {
+  const m = roleModel('noteCheck', { env });
+  return `LAUNCH: Agent sanad:note-checker${m.fallback && m.model ? `, model ${m.model}` : ''} · prompt: ${guard ? PROMPT_START : PROMPT_START_K} Read and follow only the brief at ${slash(brief)}. ` +
     'Do not open any other file in that folder. Read-only: no builds, no tests, no edits. Your final message is only the BRIEF line the brief gives, then the CONFIRMED, REFUTED and UNSURE lines, one per note.';
 }
 

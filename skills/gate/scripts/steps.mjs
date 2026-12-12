@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { ticketIdsIn } from './check-commits.mjs';
 import { readLinked, linkedLines } from './linked-tickets.mjs';
 import { repoKey, recordFile } from './project.mjs';
+import { roleModel } from './models.mjs';
 
 export const LANES = ['text', 'small', 'medium', 'big'];
 // 2026-12-12 (owner, PR 2 item 6): "Budgets are shown, never enforced." The stop round (sanad.stopRound, DEFAULT_STOP_ROUND,
@@ -34,7 +35,15 @@ const p = (value) => q(String(value).replace(/\\/g, '/'));
 const tool = (c, name) => `node ${p(`${c.gate || GATE_DIR}/${name}`)}`;
 const note = (c, name) => p(`${c.notes}/${name}`);
 // The helper that edits and runs chores for the task engine (engines.md, "Mechanical worker").
-const worker = (c) => (c.engine === 'codex' ? 'sanad-worker' : 'sanad:sonnet-worker');
+// 2026-12-12 (owner, PR 3 item 2, D4): on a Claude task whose account lacks Sonnet, the worker runs on the next family of
+// its fallback order (models.mjs roleModel): the line gains ", model <alias>," (the Agent tool's model; the agent type keeps
+// its effort). An unknown account keeps the pinned family, as before; no family of the order in the account keeps the line
+// as it was (the launch then names what is missing).
+const worker = (c) => {
+  if (c.engine === 'codex') return 'sanad-worker';
+  const pick = roleModel('worker', { engine: 'claude', env: process.env });
+  return pick.fallback && pick.model ? `sanad:sonnet-worker, model ${pick.model},` : 'sanad:sonnet-worker';
+};
 const ALL = LANES;
 const CODE = ['small', 'medium', 'big'];
 
@@ -252,6 +261,16 @@ const planBackground = (c, f) => {
     { text: `write the test brief now, for the ${worker(c)} that writes the tests at the go: from ${note(c, 'lines.md')} and ${note(c, 'check.md')}, with the rules of the tests-fix step; save it as ${note(c, 'test-brief.md')}`, plain: true },
   ];
 };
+// 2026-12-12 (owner, PR 3 item 6, D8): a page change with no browser accounts record, never asked (browser-check.mjs
+// browserState: record false, asked not true), asks once, at the plan stop: the app's address and one test account per
+// role. A decline is saved too (`accounts --none`), so it is asked once only. A password is never asked in the chat: the
+// record names an environment variable that holds it, or a local test password.
+const browserDeclined = (f) => Boolean(f && f.browser && f.browser.record === false && f.browser.asked === true);
+const browserAsk = (c, f) => (pageSide(c) && f && f.browser && f.browser.record === false && f.browser.asked !== true ? [
+  { text: 'BROWSER ACCOUNTS: the change touches a page and no browser accounts are saved for this repository. Ask once, in the plan: the app\'s address, and one test account per role (its user name, and the name of an environment variable that holds its password, or a local test password); never a real password in the chat', plain: true },
+  ...withNote({ text: `${tool(c, 'browser-check.mjs')} accounts --repo ${p(c.repo)} --url <address> --role "<Role>=<user name>" --password-env <VARIABLE>` }, 'save the answer with it: one --role per role; --password <test password> in place of --password-env for a local test password; it saves under the state folder, never in the repository'),
+  ...withNote({ text: `${tool(c, 'browser-check.mjs')} accounts --repo ${p(c.repo)} --none --words "<the owner's words>"` }, 'the owner declines: save the owner\'s words with it, so the plan does not ask again; the browser check is then "not done" and the work goes on'),
+] : []);
 // 2026-12-12 (owner, PR 2 item 7, D7: "A clash with a linked ticket is raised at the plan stop"): the plan step names every
 // ticket the task's ticket links to, and a clash when one names a place or a behaviour of this task (linked-tickets.mjs).
 const linkedPlanLines = (c) => linkedLines(readLinked(c.notes), c.notes).map((t) => ({ text: t, plain: true }));
@@ -372,6 +391,8 @@ export const STEPS = [
       ...planLines(c, f),
       // 2026-12-12 (owner, PR 2 item 7): the linked tickets, and a clash with one, in the plan.
       ...linkedPlanLines(c),
+      // 2026-12-12 (owner, PR 3 item 6, D8): the browser accounts, asked once at the plan stop.
+      ...browserAsk(c, f),
       // 2026-12-12 (owner, PR 2 item 9): what starts in the background while the owner reads.
       ...planBackground(c, f),
     ] },
@@ -534,13 +555,17 @@ export const STEPS = [
       // app itself, so no app start is printed here.
       // 2026-12-11 (owner, PR 1 item 3): the second PC starts the app only when the owner asked for it in this task
       // (f.switches.remoteHost, from second-pc.mjs), not when sanad.remoteHost is only saved.
-      ...(!pageSide(c) ? [] : f && f.browser && f.browser.record === false ? [{ text: `${f.browser.line}: it goes in the final report; start no app for it and go on`, plain: true }] : [
+      // 2026-12-12 (owner, PR 3 item 6, D8): the run line is printed for every page change; `run` installs its tool, finds the
+      // login form and says itself what it lacks. Only after the owner declined (an accounts record of none, `asked`) the
+      // "not done … go on" line stands in its place.
+      ...(!pageSide(c) ? [] : browserDeclined(f) ? [{ text: `${f.browser.line}: it goes in the final report; start no app for it and go on`, plain: true }] : [
         { text: `the change touches a page: write ${note(c, 'browser-plan.json')} from the ticket (pages, roles, languages, the lines that name something visible); ${f && f.config && (!(f.switches && f.switches.remoteHost) || !f.config.remotewebup) ? 'start the app first at the address of the accounts record (no test machine starts it here)' : 'the run below starts the app itself'}`, plain: true },
         ...withNote({ text: `${tool(c, 'browser-check.mjs')} run --notes ${p(c.notes)} --repo ${p(c.repo)}` }, 'its table and screenshot paths go in the final report; a failed row is fixed or noted with its reason; a "not done" line goes there too, and you go on'),
       ]),
       // 2026-11-30 (light path C, test 6 problem 13): pr-body writes <notes>/pr-body.md, so it comes before ready, which reads it.
       { text: `${tool(c, 'sanad.mjs')} pr-body --repo ${p(c.repo)}` },
-      { text: `${tool(c, 'check-pr-body.mjs')} ${note(c, 'pr-body.md')} --notes ${p(c.notes)} --repo ${p(c.repo)}` },
+      // 2026-12-12 (owner, PR 3 item 7, D9 R1): the PR text check ran twice: as its own step here and inside the gate's ready
+      // item "PR text". The step is gone; the ready item names every problem of the PR text.
       ...withNote({ text: `${tool(c, 'notes.mjs')} verdict --gate --repo ${p(c.repo)} --notes ${p(c.notes)}` }, 'the gate and ready in one: the GATE line, the ready list, the browser check as yours, then the last steps (the ship brief and the push commands)'),
       // 2026-12-12 (owner, PR 2 item 11, D11): what this task learned is saved per repository, anchored to the file it was
       // learned from; the next task's start shows it, and marks it OLD when that file changed since.
@@ -790,11 +815,41 @@ export function roundPlan(c, f) {
   return { lines, pause: '', waits };
 }
 
+// 2026-12-12 (owner, PR 3 item 5, D7): on the developer's first task (no <state>/first-task.json, first-task.mjs), `next`
+// adds one EXPLAIN line per due step: what the step does and why, in plain words. The model says it in the developer's
+// language. A fixed table: one line per step id, no rule sentence (the rules stay in loop.md).
+export const EXPLAIN = {
+  'start': 'Sanad turns the ticket into a short list of lines to meet, so nothing in it is forgotten.',
+  'places': 'Sanad searches the code for every place that does the same job, so the fix reaches all of them.',
+  'check-lines': 'Each ticket line gets a check line: the test that will prove it.',
+  'second-look': 'A second AI reads the plan and the places list, to catch a place or a design risk that was missed.',
+  'places-closed': 'Every place found is given an outcome (fixed, or why not), so none is left open.',
+  'size': 'Sanad sizes the change and shows the plan; this is the one stop for your questions before any code.',
+  'design-choice': 'Two designs are shown side by side; you pick one before any code is written.',
+  'tests-fix': 'The fix is written, and tests are written beside it from the ticket, not from the fix.',
+  'new-tests-once': 'The new tests run once on the fixed code before the commit.',
+  'commit': 'The change becomes one commit, so every later check reads the same code.',
+  'self-read': 'The author reads the whole diff once as a hostile reviewer and fixes what it finds.',
+  'checks-before-proof': 'The checks that need no proof run on the commit: the places list, the ticket quotes and the shape of the tests.',
+  'breaks': 'Small planned breaks of the code are written, to show the tests catch real faults.',
+  'proof': 'The new tests run on the old code (they must fail) and on the new code (they must pass).',
+  'review': 'A second AI reviews the change on its own; its notes must be fixed or answered.',
+  'notes': 'Each review note is fixed with a test, or answered with a reason.',
+  'fix-round': 'After a fix, the changed part is proved again and the reviewer checks the fix.',
+  'last-round': 'The last round: the whole proof, the test suite once, and the full checks.',
+  'verdict': 'The review verdict is read from the records: pass only when every note is closed.',
+  'gate': 'The gate reads every result from the records; nothing is typed by hand.',
+  'ready': 'The PR text is written and the ready list is checked; then you approve the push.',
+  'after-push': 'After the push: the PR is watched, the task\'s numbers are saved and the work tree is cleaned when merged.',
+};
+const explainLine = (id) => `EXPLAIN: ${EXPLAIN[id] || 'this step moves the task on.'} (first task: say it in one plain sentence, in the developer's language)`;
+
 /** The printed form of the due steps. */
 export function render(steps, c, f) {
   const out = [];
   for (const s of steps) {
     out.push(`STEP ${s.id} — loop.md ${s.loop}`);
+    if (f && f.firstTask === true) out.push(`  ${explainLine(s.id)}`);
     for (const l of s.lines(c, f)) {
       out.push(l.plain ? `  ${l.text}` : `  ${l.background ? 'BACKGROUND ' : ''}$ ${l.text}`);
     }
@@ -810,9 +865,10 @@ export function render(steps, c, f) {
   if (c && c.notes && steps.some((s) => startIds.has(s.id)) && !(f.has && f.has.siblings)) {
     out.push(`START: one command runs the lines, the places search, the check lines and the second look's brief, in order: ${tool(c, 'sanad.mjs')} start --repo ${p(c.repo)} --notes ${p(c.notes)} --names NAMES --data DATA (leave --data out only when the change touches no data). Save the ticket's words in ${note(c, 'ticket-text.md')} first${['small', 'medium'].includes(f.lane) ? `, and write ${note(c, 'design.md')} while it runs` : ''}; it says what it waits for, and a second run skips what is done`);
   }
-  // The end's three commands (the PR text, its check, ready) are one command: it stops at the first failure.
+  // The end's commands (the PR text, then the gate with ready) are one command: it stops at the first failure.
+  // 2026-12-12 (PR 3 item 7, R1): the PR text is checked once, by ready's "PR text" item, which names every problem.
   if (c && c.notes && steps.some((s) => s.id === 'ready') && !round.lines.length) {
-    out.push(`END: one command writes the PR text, checks it and runs the gate with ready, in order: ${tool(c, 'sanad.mjs')} end --repo ${p(c.repo)} --notes ${p(c.notes)}; when it stops at the PR text check, fill the lines it names with your words and run it again`);
+    out.push(`END: one command writes the PR text and runs the gate with ready, in order: ${tool(c, 'sanad.mjs')} end --repo ${p(c.repo)} --notes ${p(c.notes)}; when ready's PR text item names lines to fill, fill them in ${note(c, 'pr-body.md')} with your words and run it again`);
   }
   if (round.lines.length) out.push(`ROUND: ${round.lines.length} routine command(s) are due; never type them one by one and never hand them to a worker: start ${tool(c, 'sanad.mjs')} round --repo ${p(c.repo)} --notes ${p(c.notes)} ${c.engine === 'codex' ? 'once' : 'once, as a background shell job (run_in_background)'}; it runs the first ones in order, pauses once for the reviews, then starts the checks, the proof and the tests together, and stops when a step fails. Start it exactly as written here, with nothing before or after it (no cd, no "> file", no filter: the push guard reads its receipts only in its own output, and the round refuses any other form)`);
   return out;

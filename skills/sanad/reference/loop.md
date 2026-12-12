@@ -47,7 +47,7 @@ Before code, `sanad.mjs size --files <planned files> --names <names>` saves the 
 5. **Check lines.** `<notes>/check.md`: one line per result to prove, led by its source: `[T2]` (ticket line), `[change]` (a touched place or thing), `[rule: <project rule>]` or `[design]` (my choice; reviewers attack it). The tool numbers them C1, C2, .... They are the task's whole `Done means`.
 6. **Second look (rule 1).** Launch the `LAUNCH` line of `siblings.mjs --brief`: a second AI names places with the same rule or defect the list misses. `siblings.mjs --record` its saved report. Each `S<n>` gets `→ P<n>` (searched, closed too) or `→ none: <reason>`; `J<n>` lines are hints: `→ reuse` or `→ not: <why>`.
 7. **Close every place.** Each place in `places.md` ends `→ C<n>`, `→ none: <why no change, no test>` or `→ keep: <what fixing it breaks>`. The ticket's fault in a place is fixed here with its test, never in a separate PR; only `keep:` (with a `KEEP` line in the plan) leaves it. A touched place with a `[P<n>]` test closes itself; one with two rules gets two check lines (`→ C2, C3`). Many at once: `places.mjs --close` (rare cases).
-8. **Size line.** `▸ size: small | medium | big — <reason> · places: <n>`. Then the plan (PR plan, design choices, each visible change not asked for, the `LINKED TICKETS:` lines `next` prints): the one stop before code, and the only place for a question. A clash with a linked ticket is said here; a linked ticket's own text, read from a connector, is saved as `<notes>/linked/<ID>.md`. While the user reads, start the background lines `next` prints with the plan: warm the proof copies, build, write `<notes>/test-brief.md`. Nothing waits on them. The build line is an incremental build that holds this PC's heavy-job lock (`test-machine-lock.mjs run -- <build>`). Wait for the user's go.
+8. **Size line.** `▸ size: small | medium | big — <reason> · places: <n>`. Then the plan (PR plan, design choices, each visible change not asked for, the `LINKED TICKETS:` and `BROWSER ACCOUNTS:` lines `next` prints): the one stop before code, and the only place for a question. A clash with a linked ticket is said here; a linked ticket's own text, read from a connector, is saved as `<notes>/linked/<ID>.md`. While the user reads, start the background lines `next` prints with the plan: warm the proof copies, build, write `<notes>/test-brief.md`. Nothing waits on them. The build line is an incremental build that holds this PC's heavy-job lock (`test-machine-lock.mjs run -- <build>`). Wait for the user's go.
 
 ## Step 1.5 — Check the facts
 
@@ -74,7 +74,7 @@ After the go, nothing is asked. A choice takes my pick, or the safe default when
 5. **Proof (rule 3).** `red-proof.mjs --old <base> --files <fix files> --breaks <notes>/breaks.json --then-green -- <test command>`.
    No break plan: no `--breaks`, add `--strict-tests` (one run). Server and page proofs may run together. Never show a red run by hand.
 6. **Suite (rule 4)** as CLAUDE.md "Verify fast" says; no edit while it runs, never straight over ssh (an ssh run goes through the evidence helper: remote-host.md).
-7. **Browser check (rule 6).** `browser-check.mjs run` starts the app; on `not done`, quote it, go on. The rest: rare cases, Browser check.
+7. **Browser check (rule 6).** Every page change: `browser-check.mjs run` (installs its tool, starts the app, prints `FOR YOUR CHECK:`); quote a `not done` and its reason, go on. The rest: rare cases, Browser check.
 
 Exit: `▸ built: <n> files changed, <n> tests pass, checks clean`.
 
@@ -82,7 +82,7 @@ Exit: `▸ built: <n> files changed, <n> tests pass, checks clean`.
 
 1. **Checks before review**, all green: `pre-review.mjs --was <size>`.
 2. **The brief**, always from the tool, never typed or copied: `review-brief.mjs --pin --engine <claude|codex> --size <size>`.
-3. **Launch** every line of `<notes>/launch.md` in one message, beside the checks, the proof and the tests: fresh eyes and the other engine; Big adds the risk files with their trace list (Codex: the whole diff too). No source edit while they read.
+3. **Launch** every line of `<notes>/launch.md` in one message, beside the checks, the proof and the tests: fresh eyes and the other engine (Codex, else the second reviewer: engines.md); Big adds the risk files with their trace list (Codex: the whole diff too). No source edit while they read.
 4. **Notes (rule 5).** Each line of a report's `NOTES:` block is a note (Small, Medium: five; the rest on its `also:` line, for the end list); a report without the block goes back once. The guards number them (`notes.mjs list --open`). Answer each once via `notes.mjs answer` (`--user` only after `notes.mjs decide` saved the user's words); it prints only lines the guards accept, to send one per line in a message with no tool call:
    `NOTE <n>: fixed — <what changed and the test that proves it>`
    `NOTE <n>: user — "<the user's exact words>"`
@@ -100,4 +100,4 @@ Step 5 runs it; type no result. A code change at the gate takes a re-check (Step
 
 ## Step 5 — Ask to ship
 
-Run `sanad.mjs pr-body`, `check-pr-body.mjs` on it, then `notes.mjs verdict --gate`; follow its output; load neither `/gate` nor `/ship`. After the push: the lines `sanad.mjs next` prints, and the task's line in `memory/task-metrics.md`.
+Run `sanad.mjs pr-body`, then `notes.mjs verdict --gate`; follow its output (the brief opens with three `EXPLAIN THE TASK:` lines); load neither `/gate` nor `/ship`. After the push: the lines `sanad.mjs next` prints, and the task's line in `memory/task-metrics.md`.

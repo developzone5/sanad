@@ -578,7 +578,6 @@ export async function gateRecords(o, list) {
   let suite = git(top, ['config', '--local', '--get', 'sanad.suite']) || '', from = suite ? 'git config sanad.suite' : '';
   if (!suite && o.notes && store) { try { suite = String(store.readTask(path.resolve(o.notes))?.suite || ''); from = suite ? 'task.json' : ''; } catch { suite = ''; } }
   const { ranCommand, ranTests } = await import('./test-runs.mjs');
-  const found = [];
   // 2026-12-07 (owner, bench 10 problem 9): a round call the session shows whose output went to a file counts by the round
   // job's own record (run-record.mjs), and its receipt only beside the scanner's own pass of this tree in that folder (the
   // push guard's condition), as "ready" reads them.
@@ -590,7 +589,7 @@ export async function gateRecords(o, list) {
   // Review (2026-12-07, Codex finding 3): as "ready" reads it, a round receipt counts only beside the scanner's pass of the
   // same command, and the latest result of that command on this tree wins, a direct run's too (run-record.mjs roundReceiptWhy).
   const roundWhyOf = (r, same) => runRec.roundReceiptWhy(r, { passing, runs, same });
-  let seen = suite ? t.seenReceipts(runs, passing, { found }).filter((r) => r.source.treeAfter === tree && ranCommand(r, suite)) : [];
+  let seen = suite ? t.seenReceipts(runs, passing).filter((r) => r.source.treeAfter === tree && ranCommand(r, suite)) : [];
   const roundSuite = suite && !seen.length ? fromRounds.filter((r) => ranCommand(r, suite)) : [];
   const suiteWhy = roundSuite.length ? roundWhyOf(roundSuite[0], (x) => ranCommand(x, suite)) : '';
   if (roundSuite.length && !suiteWhy) seen = [roundSuite[0]];
@@ -623,7 +622,7 @@ export async function gateRecords(o, list) {
   const sidesNow = ciSize ? sanadTool.sidesOfTask(facts.task).map((x) => ({ test: x.test, cwd: path.resolve(top, String(x.cwd || '.')) })) : [];
   const focus = sidesNow.map((x) => x.test);
   const textOnly = ciSize && !sidesNow.length && ['tiny', 'text'].includes(sizedNow);
-  const onTree = ciSize && !seen.length ? t.seenReceipts(runs, passing, { found }).filter((r) => r.source.treeAfter === tree) : [];
+  const onTree = ciSize && !seen.length ? t.seenReceipts(runs, passing).filter((r) => r.source.treeAfter === tree) : [];
   let seenFocus = sidesNow.length ? onTree.filter((r) => sidesNow.some((x) => ranTests(r, x, top))) : textOnly ? onTree : [];
   const roundFocus = ciSize && !seen.length && !seenFocus.length ? fromRounds.filter((r) => (sidesNow.length ? sidesNow.some((x) => ranTests(r, x, top)) : textOnly)) : [];
   const focusWhy = roundFocus.length ? roundWhyOf(roundFocus[0], (x) => (sidesNow.length ? sidesNow.some((s) => ranTests(x, s, top)) : textOnly)) : '';
@@ -644,8 +643,9 @@ export async function gateRecords(o, list) {
   const builds = cache.buildSetting(top), sameBuilds = Boolean(record) && String(record.builds ?? '') === builds;
   // 2026-12-07 (bench 10 problem 9): the run that wrote the record is its line in a call's output, or in a round record the
   // session shows a call for, or a whole pre-review call (its output filtered) that ran when pre-review wrote the record.
-  const runSeen = () => t.seenRecord(runs, { toolFile: 'pre-review.mjs', kind: 'pre-review', tree, record, found })
-    || runRec.roundHolds(rounds, t.recordLine('pre-review', tree, record), { runs, top })
+  // 2026-12-12 (PR 3 item 7, R3): a record line counts by its kind and tree, as in "ready" (no id is compared).
+  const runSeen = () => t.seenRecord(runs, { toolFile: 'pre-review.mjs', kind: 'pre-review', tree, record })
+    || t.recordLinesOf(rounds.flatMap((x) => (Array.isArray(x?.record?.lines) ? x.record.lines : [])), 'pre-review', tree).some((line) => runRec.roundHolds(rounds, line, { runs, top }))
     || runRec.filteredRunSeen(runs, { top, at: runRec.fullRunTime(record, cache.cacheFile()), launches });
   const lines = checkLines && fits && sameBuilds && runSeen()
     ? { ok: true, what: `the whole pre-review run of this tree: lint, types${builds ? ', the build' : ''}, ticket lines, places` } : { ok: false, why: !o.notes ? 'give --notes <dir>' : !facts ? 'the task cannot be read' : !checkLines ? 'no check lines (check.md is missing or blank), so the whole pre-review run checked none' : !record ? 'no whole pre-review run has passed here' : !fits ? 'the last whole pre-review pass was on other code, another base or other list files' : !sameBuilds ? 'the build setting (git config sanad.build) is not the one the last whole pre-review run ran with: run pre-review again' : 'the session does not show the pre-review run that wrote it' };
@@ -658,9 +658,7 @@ export async function gateRecords(o, list) {
   // Review (task 1 PR): the gate reads the proof record too (the lanes that ask for no proof, as "ready" reads them).
   const noProofLane = Boolean(facts) && ((facts.lane === 'text' && !facts.textProof) || (facts.testsOnly && facts.switches.testsOnlyLane));
   const proof = facts && (noProofLane || facts.proof.done) ? { ok: true } : { ok: false, why: !facts ? 'the task cannot be read' : 'the proof record holds no PROVED entry of this tree (sanad.mjs ready names what is missing)' };
-  // Fix 1 (owner: count only): the record lines that came from a call that ran other commands too.
-  const used = found.filter((x) => x.toolFile !== 'evidence.mjs' || ((seen[0] || seenFocus[0]) && x.runId === (seen[0] || seenFocus[0]).runId));
-  return { tests, lines, review, proof, shapes: t.shapeLine(used), top, base };
+  return { tests, lines, review, proof, top, base };
 }
 
 const VALUE = ['--repo', '--transcript', '--reports', '--notes', '--fixed', '--what', '--user', '--decision', '--words', '--refuted', '--kind', '--for', '--question', '--why', '--untested', '--goals', '--tests', '--build', '--attack', '--security', '--ran'];
@@ -1241,8 +1239,7 @@ export async function runVerdict(o, out) {
   // its own number answer: printed by the verdict (review or gate), so the ship brief names it and the owner sees it at
   // the push question. A note of this review not yet on the record is written there first (endListAdded).
   const endListRows = o.notes ? await endListAdded(path.resolve(o.notes), list) : [];
-  out(v.line + '\n' + v.open.map((n) => `OPEN: NOTE ${n.n} (${n.kind}): ${n.text.slice(0, 140)}`).join('\n') + (v.open.length ? '\n' : '') + (list.checked ? '' : `NOT CHECKED: ${NOT_CHECKED}\n`)
-    + (trusted && trusted.shapes ? `RECORDS: ${trusted.shapes}\n` : ''));
+  out(v.line + '\n' + v.open.map((n) => `OPEN: NOTE ${n.n} (${n.kind}): ${n.text.slice(0, 140)}`).join('\n') + (v.open.length ? '\n' : '') + (list.checked ? '' : `NOT CHECKED: ${NOT_CHECKED}\n`));
   // 2026-12-12 (owner, PR 2 FAST PATH item 13): the gate prints the task's one report of time and account usage.
   const report = o.gate ? await taskReportLines(o.notes ? path.resolve(o.notes) : '', list.transcript || '', repo) : '';
   if (!both) { if (endListRows.length) out(endListRows.map((l) => l + '\n').join('')); if (report) out(report + '\n'); return v.pass ? 0 : 1; }
@@ -1286,7 +1283,8 @@ export function shipSteps({ repo, base, notes }) {
     '  1. One plain sentence, then the GATE line above, alone, in a message with no tool call.',
     `  2. Before the brief: git fetch origin. If this branch's PR is merged, or \`git merge-tree --write-tree origin/${into} HEAD\` exits 1 (a conflict), read ${slash(path.resolve(here, '..', '..', 'ship', 'SKILL.md'))} "Pre-flight" and follow it.`,
     '  3. Read your own diff once as a hostile reviewer (debug left, secrets, scope creep, dead code, the missing test).',
-    `  4. The ship brief, under 12 lines, plain words, one line each: What I changed and why · How I checked it (the GATE and READY lines) · Risk · Not done (the browser check is yours; every DECIDED line of the PR text; every END LIST ADDED line above, with its recommended answer) · Where it goes: Pushing ${branch} → PR base ${into}. Approve?`,
+    // 2026-12-12 (owner, PR 3 item 5, D7): the brief opens with the three EXPLAIN THE TASK lines `end` printed.
+    `  4. The ship brief, under 14 lines, plain words, in the developer's language. First the three EXPLAIN THE TASK lines: what was asked or wrong · what changed and why · how it was checked (the GATE and READY lines). Then one line each: Risk · Not done (the browser check is yours; every DECIDED line of the PR text; every END LIST ADDED line above, with its recommended answer) · Where it goes: Pushing ${branch} → PR base ${into}. Approve?`,
     '  5. Wait for the explicit yes; a yes to the task is not a yes to the push. Then give the owner these commands, in one block:',
     `     git push -u origin ${branch}`,
     // 2026-12-09 (speed part 3 owner list, item 6): a notes folder with a space broke the printed --body-file path.

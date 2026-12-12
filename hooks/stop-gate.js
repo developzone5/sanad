@@ -97,8 +97,7 @@ if (input.hook_event_name && input.hook_event_name !== 'Stop') allow();
 
 // A session a bot started stays quiet (2026-12-10, owner, sanad-last-6 item 2). The gate's messages reached Orca bot chats
 // and Slack review sessions, and SG-WAIT could keep such a session from replying. In a session an Orca bot started (a bot
-// chat, a Slack reply, a PR review worker a bot started; lib/bot-session.cjs names the launch fact and why a normal
-// session cannot fake it) this hook refuses no stop and prints nothing: no output, no timer, no record. Which wins: this
+// chat, a Slack reply, a PR review worker a bot started; lib/bot-session.cjs names the launch fact) this hook refuses no stop and prints nothing: no output, no timer, no record. Which wins: this
 // rule comes before every rule of this file (SG-UNVERIFIED, SG-FAILED, SG-PENDING, SG-CLAIM, SG-NOTES, SG-GO-ON, SG-WAIT
 // and every note), also inside a Sanad task. Every other session keeps all of them, Sanad task or not. The push guard
 // (policy-guard.js) is another hook and still holds everywhere, and a PR review worker still follows full-pr-review.md.

@@ -22,7 +22,7 @@ This file is the one home of the shipping flow: the teach-back brief, the integr
    - every note answered (notes the note check closed as wrong are listed in the brief with their evidence, so the user can reopen one);
    - the full suite on the final tree. A suite left to CI (any size, when the repo's CI runs that side's suite) is listed as `left to CI: <job name>`, not `not done`, and does not hold the push line (the push starts CI). The PR is not called ready, and no merge is advised, until `pr-watch.mjs --require "<job name>"` prints PASS for the final commit; a PASS that does not name that job proves nothing about it;
    - every push line's branch;
-   - the PR body check (`node ${CLAUDE_PLUGIN_ROOT}/skills/gate/scripts/check-pr-body.mjs <body file>` printed `PR BODY: clean`; only the user parks a finding);
+   - the PR text (the verdict's `PR text` item checks `pr-body.md` and names every problem; only the user parks a finding);
    - the ticket-lines check when the task has a ticket (`check-ticket-lines.mjs` printed every line `✓`);
    - one commit per PR.
 
@@ -47,7 +47,7 @@ This file is the one home of the shipping flow: the teach-back brief, the integr
 
 ### Teach before you push
 
-Before a push, stop and tell the human **what you fixed and why**: that is the point of the brief. Lead with it, then add only what approval needs:
+Before a push, stop and tell the human **what you fixed and why**: that is the point of the brief. It opens with the three plain lines that `sanad.mjs end` prints under `EXPLAIN THE TASK:` (what was asked or wrong, what changed, how it was checked), in the developer's language; they carry the first two items below. Then add only what approval needs:
 
 - **What I changed and why** — the heart of the brief: each change and its reason, one clear line each. Not a diff dump, not an essay. Name a rejected tradeoff if it was not obvious.
 - **How I checked it** — what you ran → what you saw (build, tests, the real run).

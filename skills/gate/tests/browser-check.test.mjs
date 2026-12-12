@@ -67,7 +67,8 @@ test('the site file: sign-in steps and one account per role; a password from the
   assert.equal(s.user('Teacher'), 't@x.test');
   assert.throws(() => readSite(JSON.stringify(SITE), ['Teacher', 'Admin'], {}), /the role Admin has no password \(the variable BC_TEST_ADMIN_PW is empty\)/);
   assert.throws(() => readSite(JSON.stringify(SITE), ['Parent'], env), /no account for the role Parent/);
-  assert.throws(() => readSite(JSON.stringify({ ...SITE, login: { path: '/login' } }), ['Teacher'], env), /login holds path, user, password and submit/);
+  // PR 3 (D8): the selectors are all three or none (none: the run finds the form); a partial set is named.
+  assert.throws(() => readSite(JSON.stringify({ ...SITE, login: { path: '/login', user: '#u' } }), ['Teacher'], env), /login holds path \(the sign-in page, starts with \/\) and either all of user, password and submit/);
 });
 
 test('the site file lives outside the repository: --site, else git config sanad.browserSite, else the state folder by repository name', () => {
@@ -98,7 +99,10 @@ test('without Sanad\'s browser tool the run says so in one line, exits 3, and is
   fs.writeFileSync(path.join(notes, 'browser-plan.json'), JSON.stringify(PLAN));
   const site = path.join(tmp('bc-site-'), 'site.json');
   fs.writeFileSync(site, JSON.stringify(SITE));
-  const r = spawnSync(process.execPath, [script, 'run', '--notes', notes, '--site', site], { encoding: 'utf8', windowsHide: true, env: { ...process.env, SANAD_BROWSER_TOOL_DIR: tmp('bc-empty-'), BC_TEST_ADMIN_PW: 'x' } });
+  // PR 3 (D8): the run installs its tool when it is missing; here the install fails (a stand-in npm, no download).
+  const npm = path.join(tmp('bc-npm-'), 'npm.mjs');
+  fs.writeFileSync(npm, 'console.error("npm ERR! network unreachable"); process.exit(1);\n');
+  const r = spawnSync(process.execPath, [script, 'run', '--notes', notes, '--site', site], { encoding: 'utf8', windowsHide: true, env: { ...process.env, SANAD_BROWSER_TOOL_DIR: tmp('bc-empty-'), SANAD_NPM: npm, BC_TEST_ADMIN_PW: 'x' } });
   assert.equal(r.status, 3, r.stdout + r.stderr);
   assert.equal(r.stdout.trim().split('\n').length, 1);
   assert.match(r.stdout, /^browser check: not done — no browser tool in Sanad's folder .* — run: node .*browser-check\.mjs setup/);

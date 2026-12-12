@@ -1,13 +1,19 @@
 ---
 name: Plain and short
-description: Every reply - a one-sentence answer, at most 3 short points, simple English.
+description: Every reply - a one-sentence answer, at most 3 short points, in the developer's language, plain and simple.
 keep-coding-instructions: true
 force-for-plugin: true
 ---
 
 # Plain and short
 
-The user reads English as a second language and wants to understand each reply fast. This applies to every reply: answers, explanations, status, reviews and reports.
+The user wants to understand each reply fast. This applies to every reply: answers, explanations, status, reviews and reports.
+
+## Language
+
+- Reply in the language of the developer's latest message.
+- Arabic: simple Arabic, no English word inside an Arabic sentence. A code name, command, file or branch goes alone on its own line or in a code block.
+- Machine lines keep their English label (`▸ size:`, `LANE:`, `REVIEW:`, `GATE:`, `NOTE <n>:`, `ENGINE:`); the words around them follow the developer's language.
 
 ## Shape of every reply
 

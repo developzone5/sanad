@@ -271,7 +271,8 @@ export function prepare(name, { cases = CASES, work } = {}) {
     const sn = path.join(notes, 'second-look');
     seedNotes(c, sn, before);
     const out = tool('siblings.mjs', ['--brief', '--notes', sn, '--repo', before], sn);
-    const line = (out.match(/^LAUNCH: Agent (?:sanad:)?second-look · prompt: (.*)$/m) || [])[1] || '';
+    // PR 3 (item 2): the line names its model when the account's models made it fall back (`, model <alias>`).
+    const line = (out.match(/^LAUNCH: Agent (?:sanad:)?second-look(?:, model \w+)? · prompt: (.*)$/m) || [])[1] || '';
     keep('second-look', line);
   }
   if (Array.isArray(c.answer.notes)) {
@@ -288,7 +289,7 @@ export function prepare(name, { cases = CASES, work } = {}) {
     };
     fs.writeFileSync(report, ['RECOMMEND: FAIL', '', 'NOTES:', ...noteOrder(name, c.answer.notes).map(blockLine), 'END NOTES', ''].join('\n'));
     const out = tool('note-check.mjs', ['--brief', '--notes', nn, '--reports', report, '--repo', repo], nn);
-    const line = (out.match(/^LAUNCH: Agent (?:sanad:)?note-checker · prompt: (.*)$/m) || [])[1] || '';
+    const line = (out.match(/^LAUNCH: Agent (?:sanad:)?note-checker(?:, model \w+)? · prompt: (.*)$/m) || [])[1] || '';
     keep('note-check', line);
   }
   fs.writeFileSync(path.join(control, 'seats.json'), JSON.stringify({ work: slash(root), repo: slash(repo), seats }, null, 2) + '\n');
