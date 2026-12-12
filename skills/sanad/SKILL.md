@@ -1,7 +1,7 @@
 ---
 name: sanad
 effort: medium
-description: Entry point for every user request. Take the engine from the owner's setting sanad.engine; only when none is set, ask once per new task for Claude or Codex, recommending the current chat engine. Route bounded work directly and uncertain or sensitive work through the selected engine. All Codex roles use xhigh; preserve verification and publishing approval.
+description: Entry point for every user request. Take the engine from the owner's setting sanad.engine; only when none is set and Codex is installed, ask once per new task for Claude or Codex (no Codex: Claude, not asked), recommending the current chat engine. Route bounded work directly and uncertain or sensitive work through the selected engine. All Codex roles use xhigh; preserve verification and publishing approval.
 argument-hint: "<task> [engine=claude|codex] [effort=low|medium|high|xhigh|max]"
 ---
 
@@ -13,7 +13,7 @@ Every request enters here. Route by intent, then load only what the route needs.
 
 ## Step 0 — Choose engine, then route
 
-For a new actionable task, take the engine from `git config --get sanad.engine` and say it in one line. Only when it is not set, ask **"Which engine for this task?"**, current chat engine recommended first, and wait. The rest of the choice: [engines.md](reference/engines.md). Claude keeps medium routing; **Codex stays xhigh for every role and stage**.
+For a new actionable task, take the engine from `git config --get sanad.engine` and say it in one line. Codex is optional: when it is not on this machine and no setting is set, the engine is Claude, with the one line `ENGINE: claude — Codex is not on this machine; not asked`. Only when no setting is set and Codex is here, ask **"Which engine for this task?"**, current chat engine recommended first, and wait. The rest of the choice: [engines.md](reference/engines.md). Claude keeps medium routing; **Codex stays xhigh for every role and stage**.
 
 - **Teaching / explanation** → read the relevant code, then answer or give one teaching step, in the CLAUDE.md reply shape. No build, no tests, no panel, no reviewer. Nothing else from this skill loads.
 - **Check my work / PR review / a question during a task** → the smallest relevant check (or `ship/reference/pr-review.md` for a PR). Report what it proves and what stays unverified. Not a gate, not permission to publish. The task then continues.
@@ -35,6 +35,8 @@ Route each new request by its intent, not by the project or the previous turn. N
 ## Reporting contract — how the loop talks
 
 - **Plain words in chat.** Every line the user sees follows CLAUDE.md "How you talk" (Codex: `~/.codex/AGENTS.md`); Sanad's labels stay in files, records and agent prompts. The chat uses the plain shapes below.
+- **The developer's language.** Reply in the language of the developer's latest message. Arabic: simple Arabic, no English word inside an Arabic sentence; a code name, command, file or branch goes alone on its own line or in a code block. Machine lines keep their English label (`▸ size:`, `LANE:`, `REVIEW:`, `GATE:`, `NOTE <n>:`, `ENGINE:`); the words around them follow the developer's language.
+- **The first task is explained as it goes.** On the developer's first task (no `first-task.json` in the state folder yet), `sanad.mjs next` prints one `EXPLAIN:` line per due step: say it to the developer in plain words, in their language, beside the step's line. Every task ends with `EXPLAIN THE TASK:` from `sanad.mjs end`: three plain lines, what was asked or wrong, what changed, how it was checked; the ship brief opens with them. A direct-route change ends with the same three lines; a plain question is not a task.
 - One line per stage, as it happens:
   - Size of the job (route `direct` / `review` / `braintrust`): `▸ size: text only | small | medium | big, experts plan first — <reason> · places: <n>`
   - Facts checked before building: `▸ checked: <n> facts confirmed, <m> not sure yet`
@@ -47,5 +49,5 @@ Route each new request by its intent, not by the project or the previous turn. N
 - **Running list for multi-item work.** With 3 or more items (review comments, bugs, acceptance steps), keep one numbered list in the user's words, each line marked 🟢 done · 🟡 working on it · 🔵 not started · 🔴 blocked. Show it when work starts, after each item changes state, and when the user asks for status. Same numbers throughout; new items join at the end.
 - Zero prose between stages. No "now I will…", no restating the task.
 - Braintrust result to the user: the 6-line "What the user reads" block only; the full record goes to the spec.
-- The final message is the ship brief ONLY, in `/ship`'s format (What I changed and why / How I checked it / Risk / Not done / Where it goes, one line each), then the ask. Under 12 lines. Its Time line comes from the `TASK REPORT:` (time per stage and tokens, beside the size's aim: Small about 15 minutes of work, Medium 25 to 30, Big 45 to 55; aims are shown, never limits).
+- The final message is the ship brief ONLY, in `/ship`'s format (the three `EXPLAIN THE TASK:` lines first, then Risk / Not done / Where it goes, one line each), then the ask. Under 14 lines. Its Time line comes from the `TASK REPORT:` (time per stage and tokens, beside the size's aim: Small about 15 minutes of work, Medium 25 to 30, Big 45 to 55; aims are shown, never limits).
 - Detail is pull, not push: keep the evidence ready and give it only when asked.

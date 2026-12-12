@@ -85,7 +85,7 @@ Focused follow-ups keep the same experts and boss. Keep reports and their source
 Advisors argue well only about facts. Before spawning anyone, collect the ground truth and distill a compact **evidence pack** (≤ ~40 lines), given verbatim to every advisor:
 
 - **The actual code** the decision touches: read the real files/methods, never from memory; quote the load-bearing lines.
-- **Stack and playbooks:** the stack line from `node ${CLAUDE_PLUGIN_ROOT}/skills/gate/scripts/stack.mjs --repo <repo>` (versions from the repo, never from memory), and for each seated expert the lines tagged for its seat in the matching [playbooks](playbooks/) (`dotnet.md`, `react.md`, `nextjs.md`, `mysql.md`, `sqlserver.md`, `postgresql.md`): [DB] → Database, [SEC] → Security, [PERF] → Performance, [STATE] → Client state, [TEST] → Test designer, [PRODUCT] → Product, [ALL] → everyone. The Skeptic and the boss get every tagged line. A line marked *(version)* is checked against the stack line before it is cited.
+- **Stack and playbooks:** the stack line and the guides line from `node ${CLAUDE_PLUGIN_ROOT}/skills/gate/scripts/stack.mjs --repo <repo> --guides` (versions from the repo, never from memory). The guides line names the exact [playbooks](playbooks/) of the stack found (`dotnet.md`, `react.md`, `nextjs.md`, `mysql.md`, `sqlserver.md`, `postgresql.md`) and the seats it calls for (Database only with a database or an ORM, Client state only with React or Next.js); every seat prompt names those paths, and an unproven stack gets no playbook. Each seated expert gets the lines tagged for its seat in them: [DB] → Database, [SEC] → Security, [PERF] → Performance, [STATE] → Client state, [TEST] → Test designer, [PRODUCT] → Product, [ALL] → everyone. The Skeptic and the boss get every tagged line. A line marked *(version)* is checked against the stack line before it is cited.
 - **Hard constraints:** stack and versions, scale, existing repo patterns, deadlines stated in chat. When data is touched, scale means real NUMBERS (row counts of the touched tables, expected traffic/growth) for the Performance and DB seats. A number you cannot get is a known unknown; advisors never invent one.
 - **Deploy reality:** instance count, deploy mechanism (containers, startup AutoMigrate, health checks), what keeps serving during a rollout, backup/restore posture. Unknown → a known unknown, never a guess.
 - **Prior art:** decisions recorded in `specs/*.md` or memory. A recorded decision is reopened only by naming it and saying why.
@@ -161,7 +161,7 @@ Never paste raw advisor transcripts; quote at most a line per advisor.
 
 ### What the user reads
 
-The chat shows only this block, in CLAUDE.md's simple English: at most 6 short lines, everyday words, sentences ≤ 15 words, no jargon (a needed technical word gets a 2–4 word plain meaning). Expert reviews, production plan details and Done means stay in the decision record and spec, shown on request.
+The chat shows only this block, in CLAUDE.md's plain words and the developer's language: at most 6 short lines, everyday words, sentences ≤ 15 words, no jargon (a needed technical word gets a 2–4 word plain meaning). Expert reviews, production plan details and Done means stay in the decision record and spec, shown on request.
 
 ```
 Decision: <what we will do, in one plain sentence>

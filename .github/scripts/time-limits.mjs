@@ -108,6 +108,9 @@ export const TIME_LIMIT_TESTS = [
     'F2: test-machine-lock.mjs run waits while another heavy job holds this PC'),
   ...inTool('skills/gate/tests/pr2-steps-together.test.mjs',
     '[D1] the round starts the checks, the proof and the tests at once, and prints each step whole'),
+  // PR 3 (owner, item 6): the sign-in check of a page that holds no form waits its own short limit.
+  ...inTool('skills/gate/tests/pr3-browser-login.test.mjs',
+    'a wrong password with a found form: the row says "sign-in failed"'),
   ...inTool('skills/gate/tests/red-proof-resume.test.mjs',
     'one run past the time limit: that break is saved as timeout, never caught; the finished breaks are kept; NOT PROVED, exit 5'),
   ...inTool('skills/gate/tests/red-proof-stuck-db.test.mjs',
@@ -141,7 +144,7 @@ export const HELPER_LIMIT_FILES = [
   ...[
     'ask-decision.test.mjs', 'check-lock-guard.test.mjs', 'guard-gaps.test.mjs', 'guard-nested.test.mjs', 'heartbeat.test.mjs',
     'machine-check.test.mjs', 'native-runners.test.mjs', 'notes-go-on-hygiene.test.mjs', 'pr1-draft-pr-evidence.test.mjs', 'pr1-lock-guard-off.test.mjs',
-    'pr1-meant-to-fail.test.mjs', 'pr1-sanad-off.test.mjs', 'pr1-second-pc-scripts.test.mjs', 'pr1-session-start-lines.test.mjs', 'pr2-retired-settings.test.mjs', 'process.test.mjs',
+    'pr1-meant-to-fail.test.mjs', 'pr1-sanad-off.test.mjs', 'pr1-second-pc-scripts.test.mjs', 'pr1-session-start-lines.test.mjs', 'pr2-retired-settings.test.mjs', 'pr3-welcome-codex-optional.test.mjs', 'process.test.mjs',
     'publishing.test.mjs', 'push-guard-promise.test.mjs', 'push-lock.test.mjs', 'remote-busy-start.test.mjs', 'remote-preflight.test.mjs',
     'remote-web.test.mjs', 'review-notes.test.mjs', 'review-reuse-equivalence.test.mjs', 'review-reuse-record.test.mjs',
     'review-reuse-repair.test.mjs', 'session-start-behind.test.mjs', 'session-start-switches.test.mjs', 'stop-gate-environment.test.mjs',
