@@ -37,12 +37,31 @@
 // `see` is a list of texts (any language) or one list per language. `pages` and `roles` on a line limit where it is
 // looked for (default: every page and role of the plan).
 //
+// 2026-12-12 (owner, PR 3 item 6, D8): the accounts record was a file the owner wrote by hand, and a PC without the
+// browser tool stopped at "run setup". Now:
+//   - `accounts` saves the record, asked once at the plan stop: the app's address and one test account per role (the
+//     user name, and an environment variable that holds the password, or a local test password). It writes only to
+//     the site file outside the repository (a path inside it is refused). A local password is saved only there, in a
+//     file only the user can read where the system allows it, and is never printed. `--none --words "<his words>"`
+//     saves the owner's decline (his own typed words only), so it is not asked again.
+//   - the site file needs no `login` selectors: `run` finds the sign-in form (one password box, the user box before it,
+//     its submit button) on the sign-in page (`login.path`, else the page itself).
+//   - `run` installs its own tool when it is missing (`setup`); SANAD_NPM names a script run with Node in place of npm
+//     (tests).
+//   - a finished run ends with `FOR YOUR CHECK:`: the link, each role and its user name (never a password), and up to
+//     3 lines to check by hand. Any stop prints one line, `browser check: not done — <why>`. No guard reads it, and it
+//     never blocks "ready".
+//
 // Usage: node browser-check.mjs setup
+//        node browser-check.mjs accounts --repo <path> --url <app address> --role "<Role>=<user>" (--password-env <VAR> | --password <value>)
+//               [--role "<Role>=<user>" (--password-env <VAR> | --password <value>) ...] [--login-path </login>] [--site <file>]
+//        node browser-check.mjs accounts --repo <path> --none --words "<the owner's words>" [--site <file>] [--transcript <session log>]
 //        node browser-check.mjs run --notes <dir> [--plan <file>] [--site <file>] [--repo <path>] [--url <base url>]
 //        node browser-check.mjs status
-// Exit 0: every row passed. 1: a row failed (fix it, or write it as a note with the reason; never leave it out of the
-// report). 2: a usage error (a bad plan or site file). 3: not done (no accounts record, no browser tool or browser on this
-// PC, or the app did not start).
+// Each --password-env or --password belongs to the --role right before it.
+// Exit 0: every row passed (accounts: saved). 1: a row failed (fix it, or write it as a note with the reason; never leave
+// it out of the report). 2: a usage error (a bad plan or site file; accounts: refused). 3: not done (no accounts record or
+// the owner declined, no browser tool or browser on this PC, or the app did not start).
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -52,6 +71,7 @@ import { fileURLToPath } from 'node:url';
 import { isMain } from './is-main.mjs';
 import { bashEnv, gitBash } from './git-bash.mjs';
 import { workTreeId } from './kept.mjs';
+import { mainCheckout } from './backlog.mjs';
 
 export const PLAYWRIGHT_VERSION = '1.65.0';
 export const toolDir = (env = process.env) => env.SANAD_BROWSER_TOOL_DIR || path.join(os.homedir(), '.claude', 'tools', 'browser-check');
@@ -99,8 +119,13 @@ export function readSite(text, roles, env = process.env) {
   let s;
   try { s = JSON.parse(text); } catch { throw usage('the site file is not valid JSON'); }
   const out = [];
-  const l = s && s.login;
-  if (!l || typeof l.path !== 'string' || !l.path.startsWith('/') || !['user', 'password', 'submit'].every((k) => typeof l[k] === 'string' && l[k])) out.push('login holds path, user, password and submit (CSS selectors)');
+  if (s && s.declined) throw usage('the site file holds the owner\'s decline: no accounts to sign in with');
+  // 2026-12-12 (PR 3, D8): `login` may be left out; then the run finds the sign-in form itself. When it is given, its
+  // path is the sign-in page, and its selectors are all three or none (none: the form is found on that page).
+  const l = s && s.login !== undefined && s.login !== null ? s.login : null;
+  const SELECTORS = ['user', 'password', 'submit'];
+  const given = l && typeof l === 'object' ? SELECTORS.filter((k) => l[k] !== undefined) : [];
+  if (l && (typeof l !== 'object' || typeof l.path !== 'string' || !l.path.startsWith('/') || !(given.length === 0 || (given.length === 3 && SELECTORS.every((k) => typeof l[k] === 'string' && l[k]))))) out.push('login holds path (the sign-in page, starts with /) and either all of user, password and submit (CSS selectors) or none of them (the run finds the form); or leave login out');
   const accounts = (s && s.accounts) || {};
   for (const r of roles) {
     const a = accounts[r];
@@ -113,7 +138,9 @@ export function readSite(text, roles, env = process.env) {
   if (!s || !/^https?:\/\/[^\s/]+/.test(String(s.url || ''))) out.push('url is the address the accounts belong to (http://localhost:3000): no password is typed anywhere else');
   if (out.length) throw usage(`the site file: ${out.join('; ')}`);
   const secret = (r) => (accounts[r].passwordEnv !== undefined ? env[accounts[r].passwordEnv] : accounts[r].password);
-  return { login: l, language: s.language || null, user: (r) => accounts[r].user, secret, url: s.url ? String(s.url).replace(/\/+$/, '') : '' };
+  // Where a role's password comes from, in words: the variable's name or "the saved test password", never the value.
+  const from = (r) => (accounts[r].passwordEnv !== undefined ? `the variable ${accounts[r].passwordEnv}` : 'the saved test password');
+  return { login: l, language: s.language || null, user: (r) => accounts[r].user, secret, from, url: s.url ? String(s.url).replace(/\/+$/, '') : '' };
 }
 // The main checkout's folder name: every worktree of a repository shares one accounts record.
 export function repoName(repo) {
@@ -127,19 +154,138 @@ export function siteFile(repo, given, env = process.env) {
   const state = env.SANAD_STATE_DIR || path.join(os.homedir(), '.claude', 'state');
   return path.join(state, 'browser-sites', `${repoName(repo)}.json`);
 }
-/** What `ready` shows of the browser check: { record, line }. Only a finished run of this very code counts as a run; the
- *  line is information, never one of the counted items. */
+const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
+const declinedIn = (rec) => Boolean(rec && typeof rec === 'object' && rec.declined);
+export const declineLine = (repo) => `${NOT_DONE}the owner declined the browser check for ${repoName(repo)}`;
+/** What `ready` and the plan show of the browser check: { record, asked, line }. `record`: an accounts record to sign in
+ *  with; `asked`: the owner was asked already (a record, or his saved decline: asked and no record). Only a finished run
+ *  of this very code counts as a run; the line is information, never one of the counted items. */
 export function browserState(repo, notes, tree) {
-  const record = fs.existsSync(siteFile(repo));
+  const sf = siteFile(repo);
+  const asked = fs.existsSync(sf);
+  const declined = asked && declinedIn(readJson(sf));
+  const record = asked && !declined;
   let saved = null, said = '';
   try { saved = JSON.parse(fs.readFileSync(path.join(notes, 'browser.json'), 'utf8')); } catch { /* no finished run */ }
   try { said = fs.readFileSync(path.join(notes, 'browser.md'), 'utf8').split('\n')[0].trim(); } catch { /* no run */ }
   const rows = saved && Array.isArray(saved.rows) && saved.rows.length ? saved.rows : null;
   const line = rows && tree && saved.tree === tree ? `browser check: ${rows.length} row(s), ${rows.filter((r) => !r || r.passed !== true).length} failed`
+    : declined ? declineLine(repo)
     : !record ? `${NOT_DONE}no accounts record for ${repoName(repo)}`
     : rows ? `${NOT_DONE}the last run read other code: run it again`
     : said.startsWith(NOT_DONE) ? said : `${NOT_DONE}not run yet`;
-  return { record, line };
+  return { record, asked, line };
+}
+
+// ---- the accounts record (`accounts`) ---------------------------------------------------------------------------
+
+const realUp = (p) => { let at = path.resolve(p); const rest = []; while (!fs.existsSync(at)) { const up = path.dirname(at); if (up === at) return path.resolve(p); rest.unshift(path.basename(at)); at = up; } try { return path.join(fs.realpathSync.native(at), ...rest); } catch { return path.resolve(p); } };
+const within = (outer, inner) => { const rel = path.relative(outer, inner); return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel)); };
+const fold = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+/** The repository folder (work tree or main checkout) a file would lie in, or '' when it lies outside both. */
+export function insideRepo(file, repo) {
+  const at = fold(realUp(file));
+  let tree = '';
+  try { tree = execFileSync('git', ['-C', repo, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).trim(); } catch { tree = ''; }
+  for (const dir of [tree || path.resolve(repo), mainCheckout(repo)].filter(Boolean)) if (within(fold(realUp(dir)), at)) return realUp(dir);
+  return '';
+}
+// The file is written whole through a new temporary file made readable by the user only (0600, where the system allows
+// it), then moved into place: a saved password is never readable by others, not even for a moment.
+function writePrivate(file, text) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const temp = `${file}.${process.pid}.tmp`;
+  fs.rmSync(temp, { force: true });
+  const fd = fs.openSync(temp, 'wx', 0o600);
+  try { fs.writeFileSync(fd, text); } finally { fs.closeSync(fd); }
+  try { fs.chmodSync(temp, 0o600); } catch { /* the system has no such modes */ }
+  fs.renameSync(temp, file);
+}
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+/** The record `accounts` saves: { record, notes }. The url decides: another url starts a new record (its accounts are
+ *  typed only at their own address); the same url keeps the saved sign-in page and the other roles. */
+export function accountsRecord(old, { url, roles, loginPath }, env = process.env) {
+  if (!/^https?:\/\/[^\s/]+/.test(String(url || ''))) throw usage('accounts needs --url <the app\'s address> (http://localhost:3000): its passwords are typed only there');
+  if (!roles.length) throw usage('accounts needs one --role "<Role>=<user>" per role, each with --password-env <VAR> (preferred) or --password <value> right after it');
+  const base = String(url).replace(/\/+$/, '');
+  const keep = old && !declinedIn(old) && typeof old.url === 'string' && old.url.replace(/\/+$/, '') === base ? old : null;
+  const notes = [];
+  if (old && !declinedIn(old) && !keep) notes.push(`the old record named ${String(old.url || 'no address')}: its accounts are dropped (they belong to that address)`);
+  if (old && declinedIn(old)) notes.push('the owner\'s earlier decline is replaced by these accounts');
+  const record = { url: base };
+  if (loginPath !== undefined) {
+    if (!String(loginPath).startsWith('/')) throw usage('--login-path is the sign-in page\'s path, starting with /');
+    record.login = { path: String(loginPath) };
+  } else if (keep && keep.login) record.login = keep.login;
+  if (keep && keep.language) record.language = keep.language;
+  record.accounts = { ...(keep && keep.accounts && typeof keep.accounts === 'object' ? keep.accounts : {}) };
+  const seen = new Set();
+  for (const r of roles) {
+    const eq = String(r.spec).indexOf('=');
+    const role = eq > 0 ? String(r.spec).slice(0, eq).trim() : '';
+    const user = eq > 0 ? String(r.spec).slice(eq + 1).trim() : '';
+    if (!role || !user) throw usage('--role is "<Role>=<user name>", the role as the ticket names it (Teacher=teacher@example.test)');
+    if (seen.has(role)) throw usage(`the role ${role} is given twice`);
+    seen.add(role);
+    if (r.passwordEnv === undefined && r.password === undefined) throw usage(`the role ${role} has no password: give --password-env <VAR> (preferred) or --password <value> right after its --role`);
+    if (r.passwordEnv !== undefined) {
+      if (!ENV_NAME.test(r.passwordEnv)) throw usage(`--password-env for the role ${role} is the name of an environment variable (letters, digits and _), not the password`);
+      record.accounts[role] = { user, passwordEnv: r.passwordEnv };
+      if (!env[r.passwordEnv]) notes.push(`the variable ${r.passwordEnv} is empty in this shell: set it before the browser check runs`);
+    } else {
+      if (!r.password) throw usage(`the role ${role} has an empty --password`);
+      record.accounts[role] = { user, password: r.password };
+    }
+  }
+  return { record, notes };
+}
+// One account in words for the owner: the role, the user name and where its password comes from, never the password.
+const accountWords = (role, a) => `${role}: ${a.user} (${a.passwordEnv !== undefined ? `password from the variable ${a.passwordEnv}` : `a saved test password${process.platform === 'win32' ? '' : ', readable by you only'}`})`;
+function parseAccounts(argv) {
+  const o = { roles: [], none: false };
+  const VALUE = new Set(['--repo', '--url', '--site', '--words', '--transcript', '--login-path']);
+  for (let i = 0; i < argv.length; i++) {
+    const k = argv[i];
+    if (k === '--none') { o.none = true; continue; }
+    if (!k.startsWith('--')) throw usage(`accounts takes no ${k}: give each value after its option`);
+    if (!VALUE.has(k) && !['--role', '--password-env', '--password'].includes(k)) throw usage(`accounts has no option ${k}`);
+    if (argv[i + 1] === undefined || argv[i + 1].startsWith('--')) throw usage(`${k} needs a value`);
+    const v = argv[++i];
+    if (VALUE.has(k)) { o[k.slice(2)] = v; continue; }
+    if (k === '--role') { o.roles.push({ spec: v }); continue; }
+    const last = o.roles[o.roles.length - 1];
+    if (!last || last.password !== undefined || last.passwordEnv !== undefined) throw usage(`${k} goes right after the --role it belongs to, once per role`);
+    if (k === '--password-env') last.passwordEnv = v; else last.password = v;
+  }
+  return o;
+}
+async function accounts(argv, env = process.env) {
+  const o = parseAccounts(argv);
+  const repo = o.repo ? path.resolve(o.repo) : process.cwd();
+  const sf = siteFile(repo, o.site, env);
+  const inside = insideRepo(sf, repo);
+  if (inside) throw usage(`the accounts record ${slash(sf)} would be inside the repository ${slash(inside)}: Sanad never adds its files there. Save it under the state folder (the default), or name a --site file outside the repository`);
+  const old = readJson(sf);
+  if (o.none) {
+    if (o.roles.length || o.url !== undefined || o['login-path'] !== undefined) throw usage('--none takes no --url, --role or --login-path: it saves the owner\'s decline only');
+    const words = String(o.words || '').replace(/\s+/g, ' ').trim();
+    if (!words) throw usage('--none needs --words "<the owner\'s words>": only the owner declines the browser check');
+    // Only the owner's own typed words count (a file, a page or a tool result never does): notes.mjs reads the session log.
+    let said = null;
+    try {
+      const { ownerTyped } = await import('./notes.mjs');
+      said = ownerTyped(words, o.transcript ? { transcript: path.resolve(o.transcript) } : { repo });
+    } catch { said = null; }
+    if (said !== true) throw usage(`not saved — ${said === false ? 'these words are not the owner\'s own typed words' : 'no session log of the owner\'s messages could be read'}; only his own typed words decline the browser check`);
+    writePrivate(sf, JSON.stringify({ declined: { words, at: new Date().toISOString() } }, null, 2) + '\n');
+    return [`BROWSER ACCOUNTS: none — the owner declined the browser check for ${repoName(repo)}; saved, not asked again${old && !declinedIn(old) ? ' (the saved accounts were removed)' : ''}`,
+      `  file: ${slash(sf)} (outside the repository)`];
+  }
+  if (o.words !== undefined || o.transcript !== undefined) throw usage('--words goes with --none only');
+  const { record, notes } = accountsRecord(old, { url: o.url, roles: o.roles, loginPath: o['login-path'] }, env);
+  writePrivate(sf, JSON.stringify(record, null, 2) + '\n');
+  return [`BROWSER ACCOUNTS: saved for ${repoName(repo)} — ${record.url}; ${Object.entries(record.accounts).map(([r, a]) => accountWords(r, a)).join('; ')}`,
+    `  file: ${slash(sf)} (outside the repository)`, ...notes.map((n) => `  NOTE: ${n}`)];
 }
 
 // ---- the rows ------------------------------------------------------------------------------------------------
@@ -190,6 +336,32 @@ export function tableText(results) {
   return out.join('\n') + '\n';
 }
 
+// 2026-12-12 (PR 3, D8): the owner's own check in the browser, after a finished run. The link, each role with its user
+// name and where its password comes from (never the password), and up to 3 lines to check: the failed rows first, then
+// the ticket lines that name something visible, each at the first row where it is looked for.
+export const HANDOFF = 'FOR YOUR CHECK:';
+export function handoffText({ base, plan, site, results = [] }) {
+  const lang = (r) => (r.lang ? ` (${r.lang})` : '');
+  const where = (r) => `${r.page} as ${r.role}${lang(r)}`;
+  const cut = (s) => String(s).replace(/\s+/g, ' ').trim().slice(0, 100);
+  const pages = plan.pages.slice(1, 4);
+  const out = [HANDOFF, `  open: ${base}${plan.pages[0]}${pages.length ? ` (then ${pages.join(', ')}${plan.pages.length > 4 ? `, and ${plan.pages.length - 4} more` : ''})` : ''}`];
+  for (const role of plan.roles) out.push(`  sign in as ${role}: ${site.user(role)} — password: ${site.from(role)}`);
+  const checks = [];
+  for (const r of results.filter((x) => !rowPassed(x))) {
+    const why = r.why || r.consoleErrors[0] || r.failedRequests[0] || (r.lines.find((l) => !l.seen) || { missing: [] }).missing.map((t) => `"${t}" not seen`).join(', ') || 'no screenshot';
+    checks.push(`${where(r)}: the browser run failed here (${cut(why)}); look at it yourself`);
+  }
+  for (const l of plan.lines) {
+    const row = rowsOf(plan).find((r) => textsFor(plan, r).some((t) => t.id === l.id));
+    if (row) checks.push(`${where(row)}: you see ${textsFor(plan, row).find((t) => t.id === l.id).texts.map((t) => `"${t}"`).join(' and ')} (${l.id})`);
+  }
+  if (!checks.length) checks.push(`${plan.pages[0]} as ${plan.roles[0]}: the page opens with no error message`);
+  checks.slice(0, 3).forEach((c, i) => out.push(`  ${i + 1}. ${c}`));
+  const secrets = plan.roles.map((r) => { try { return site.secret(r); } catch { return ''; } });
+  return redact(out.join('\n'), secrets) + '\n';
+}
+
 // ---- the browser ---------------------------------------------------------------------------------------------
 
 // playwright-core from Sanad's own folder, or null with the reason.
@@ -209,6 +381,56 @@ export async function launch(pw, channels = ['msedge', 'chrome']) {
 }
 
 const SAME = (base, u) => { try { return new URL(u).origin === new URL(base).origin; } catch { return false; } };
+
+// ---- the sign-in form, found when no selectors are saved (PR 3, D8) --------------------------------------------
+
+// Run in the page: marks each input and button with data-sanad-login="<n>" and describes it. The marks stay on the
+// page, so the chosen boxes are named by them.
+const MARK_FIELDS = () => {
+  const forms = Array.from(document.forms);
+  return Array.from(document.querySelectorAll('input, button')).map((el, n) => {
+    el.setAttribute('data-sanad-login', String(n));
+    const box = el.getBoundingClientRect();
+    const st = window.getComputedStyle(el);
+    return { n, tag: el.tagName.toLowerCase(), type: (el.getAttribute('type') || '').toLowerCase(), name: el.getAttribute('name') || '', id: el.id || '',
+      autocomplete: (el.getAttribute('autocomplete') || '').toLowerCase(), form: el.form ? forms.indexOf(el.form) : -1,
+      visible: box.width > 0 && box.height > 0 && st.visibility !== 'hidden' && st.display !== 'none' && !el.disabled,
+      text: String(el.textContent || el.getAttribute('value') || '').trim().slice(0, 40) };
+  });
+};
+const USER_TYPES = new Set(['', 'text', 'email', 'tel']);
+const USERISH = /user|email|e-mail|login|mail|account|name/i;
+const SIGN_IN_WORDS = /sign\s*in|log\s*in|login|continue|submit|دخول|تسجيل/i;
+export const markOf = (n) => `[data-sanad-login="${n}"]`;
+/** From the page's described inputs and buttons: { user, password, submit } (their marks' numbers), or null. A sign-in
+ *  form holds exactly one shown password box (two are a new password and its repeat: a sign-up or change form); the
+ *  user box is a shown text, email or tel box before it in the same form; the submit is that form's button. */
+export function findLogin(fields) {
+  const shown = (Array.isArray(fields) ? fields : []).filter((f) => f && f.visible && Number.isInteger(f.n));
+  const isPw = (f) => f.tag === 'input' && f.type === 'password';
+  const isSubmit = (f) => (f.tag === 'input' && (f.type === 'submit' || f.type === 'image'))
+    || (f.tag === 'button' && (f.type === 'submit' || (f.type === '' && f.form >= 0) || (f.type === 'button' && SIGN_IN_WORDS.test(f.text))));
+  for (const pw of shown.filter(isPw)) {
+    if (pw.autocomplete === 'new-password') continue;
+    const same = shown.filter((f) => f.form === pw.form);
+    if (same.filter(isPw).length !== 1) continue;
+    const before = same.filter((f) => f.n < pw.n && f.tag === 'input' && USER_TYPES.has(f.type));
+    const user = before.find((f) => /\b(username|email)\b/.test(f.autocomplete)) || before.find((f) => f.type === 'email')
+      || before.filter((f) => USERISH.test(`${f.name} ${f.id}`)).pop() || before[before.length - 1];
+    const submit = same.find((f) => f.n > pw.n && isSubmit(f)) || same.find(isSubmit);
+    if (user && submit) return { user: user.n, password: pw.n, submit: submit.n };
+  }
+  return null;
+}
+// The selectors to sign in with: the saved ones, else the form found on the page; { why } when none is found.
+async function loginForm(page, login, timeoutMs) {
+  if (login && login.user && login.password && login.submit) return { user: login.user, password: login.password, submit: login.submit };
+  await page.waitForSelector('input[type="password"]', { state: 'visible', timeout: Math.min(timeoutMs, 10000) }).catch(() => null);
+  const found = findLogin(await page.evaluate(MARK_FIELDS).catch(() => []));
+  if (!found) return { why: `no sign-in form found at ${pathOf(page.url()) || 'the page'} (one password box, a user box before it and its button): save login.path, or the login selectors, in the site file` };
+  return { user: markOf(found.user), password: markOf(found.password), submit: markOf(found.submit) };
+}
+
 // One row in a fresh context: sign in as the role, set the language, open the page, record.
 async function checkRow(browser, base, site, plan, row, shotDir, timeoutMs) {
   const r = { ...row, loaded: false, why: '', consoleErrors: [], failedRequests: [], lines: [], screenshot: '' };
@@ -231,19 +453,30 @@ async function checkRow(browser, base, site, plan, row, shotDir, timeoutMs) {
     page.on('pageerror', (e) => { if (signedIn) r.consoleErrors.push(String(e.message || e)); });
     page.on('requestfailed', (q) => { if (signedIn) r.failedRequests.push(`${q.method()} ${q.url()} — ${(q.failure() && q.failure().errorText) || 'failed'}`); });
     page.on('response', (s) => { if (signedIn && s.status() >= 400 && SAME(base, s.url())) r.failedRequests.push(`${s.request().method()} ${s.url()} — ${s.status()}`); });
-    await page.goto(base + site.login.path, { waitUntil: 'domcontentloaded' });
+    // The sign-in page: the saved one, else the page itself (an app sends a stranger to its sign-in page).
+    const saved = site.login && site.login.path ? site.login.path : '';
+    await page.goto(base + (saved || row.page), { waitUntil: 'domcontentloaded' });
     // The password is typed only on the site file's own address (a redirect elsewhere gets none).
     if (!SAME(site.url, page.url())) { r.why = `the sign-in page is not on ${site.url}: no password typed`; return r; }
-    await page.fill(site.login.user, site.user(row.role));
-    await page.fill(site.login.password, site.secret(row.role));
-    await Promise.all([page.waitForURL((u) => !String(u).includes(site.login.path), { timeout: timeoutMs }).catch(() => null), page.click(site.login.submit)]);
-    if (page.url().includes(site.login.path)) { r.why = 'sign-in failed'; return r; }
+    const form = await loginForm(page, site.login, timeoutMs);
+    if (form.why) { r.why = form.why; return r; }
+    // Still on the sign-in page: with a saved path, that path in the address (as before); with a found form, the same
+    // path and a password box still shown (an app may sign in without leaving the page).
+    const at = pathOf(page.url());
+    const left = (u) => (saved ? !String(u).includes(saved) : pathOf(String(u)) !== at);
+    await page.fill(form.user, site.user(row.role));
+    await page.fill(form.password, site.secret(row.role));
+    await Promise.all([page.waitForURL(left, { timeout: saved ? timeoutMs : Math.min(timeoutMs, 5000) }).catch(() => null), page.click(form.submit)]);
+    const failed = saved ? !left(page.url())
+      : !left(page.url()) && await page.locator('input[type="password"]').first().isVisible().catch(() => false);
+    if (failed) { r.why = 'sign-in failed'; return r; }
     signedIn = true;
     const res = await page.goto(base + row.page, { waitUntil: 'load' });
     await page.waitForLoadState('networkidle', { timeout: timeoutMs }).catch(() => null);
     if (!res) r.why = 'no answer';
     else if (res.status() >= 400) r.why = `status ${res.status()}`;
-    else if (page.url().includes(site.login.path)) r.why = 'sent back to sign-in';
+    // With a found form, a move back to the sign-in page reads as "opened <path>, not the page" below.
+    else if (saved && page.url().includes(saved)) r.why = 'sent back to sign-in';
     // A redirect to another page (a dashboard with status 200) is not the page (review round).
     else if (pathOf(page.url()) !== pathOf(base + row.page)) r.why = `opened ${pathOf(page.url())}, not the page`;
     else r.loaded = true;
@@ -326,8 +559,12 @@ export function setup(env = process.env) {
   fs.mkdirSync(dir, { recursive: true });
   const pkg = path.join(dir, 'package.json');
   if (!fs.existsSync(pkg)) fs.writeFileSync(pkg, JSON.stringify({ name: 'sanad-browser-check', private: true, description: "Sanad's own browser tool (browser-check.mjs); never part of a project", dependencies: { 'playwright-core': PLAYWRIGHT_VERSION } }, null, 2) + '\n');
-  // One fixed command line (no value from outside): the shell finds npm on every system.
-  const r = spawnSync(`npm install --no-fund --ignore-scripts --save-exact playwright-core@${PLAYWRIGHT_VERSION}`, { cwd: dir, encoding: 'utf8', shell: true, windowsHide: true, timeout: 600000 });
+  // One fixed command line (no value from outside): the shell finds npm on every system. Tests name a script in
+  // SANAD_NPM: it is run with Node in place of npm, with the same arguments (as SANAD_GH in pr-watch.mjs).
+  const args = ['install', '--no-fund', '--ignore-scripts', '--save-exact', `playwright-core@${PLAYWRIGHT_VERSION}`];
+  const r = env.SANAD_NPM
+    ? spawnSync(process.execPath, [path.resolve(env.SANAD_NPM), ...args], { cwd: dir, env, encoding: 'utf8', windowsHide: true, timeout: 600000 })
+    : spawnSync(`npm ${args.join(' ')}`, { cwd: dir, encoding: 'utf8', shell: true, windowsHide: true, timeout: 600000 });
   if (r.status !== 0) throw new Error(`npm install failed in ${slash(dir)}:\n${(r.stdout || '') + (r.stderr || '')}`.slice(0, 2000));
   return dir;
 }
@@ -346,6 +583,7 @@ function parse(argv) {
 }
 async function main(argv) {
   const [cmd, ...rest] = argv;
+  if (cmd === 'accounts') { process.stdout.write((await accounts(rest)).join('\n') + '\n'); return 0; }
   const o = parse(rest);
   if (cmd === 'setup') { const dir = setup(); process.stdout.write(`BROWSER TOOL: playwright-core ${PLAYWRIGHT_VERSION} in ${slash(dir)} (drives the installed Edge or Chrome; no browser downloaded)\n`); return 0; }
   if (cmd === 'status') {
@@ -357,7 +595,7 @@ async function main(argv) {
     process.stdout.write(`BROWSER TOOL: ready — ${slash(dir)}, browser ${channel}\n`);
     return 0;
   }
-  if (cmd !== 'run') throw usage('give one of setup, status, run');
+  if (cmd !== 'run') throw usage('give one of setup, accounts, status, run');
   if (!o.notes) throw usage('run needs --notes <dir>');
   const notes = path.resolve(o.notes);
   // Review round (2026-11-25): a run that ended NOT DONE, with a usage error or a crash left an older passing result in
@@ -373,6 +611,8 @@ async function main(argv) {
   const sf = siteFile(repo, o.site);
   // The accounts record first: without it nothing else is asked, read or started.
   if (!fs.existsSync(sf)) { process.stdout.write(notDone(`no accounts record for ${repoName(repo)}`) + '\n'); return 3; }
+  // The owner's saved decline: nothing else is read or started either (PR 3, D8).
+  if (declinedIn(readJson(sf))) { process.stdout.write(notDone(declineLine(repo).slice(NOT_DONE.length)) + '\n'); return 3; }
   let plan, site, base;
   try {
     const planFile = o.plan ? path.resolve(o.plan) : path.join(notes, 'browser-plan.json');
@@ -381,7 +621,18 @@ async function main(argv) {
     site = readSite(fs.readFileSync(sf, 'utf8'), plan.roles);
     base = baseOf({ plan, site, url: o.url });
   } catch (e) { notDone(e.message); throw e; }
-  const { pw, why } = loadPlaywright();
+  // The tool, installed here when it is missing (PR 3, D8): the same install as `setup`.
+  let { pw, dir: tools, why } = loadPlaywright();
+  if (!pw) {
+    try {
+      setup();
+      process.stdout.write(`BROWSER TOOL: installed playwright-core ${PLAYWRIGHT_VERSION} in ${slash(tools)} (drives the installed Edge or Chrome; no browser downloaded)\n`);
+      ({ pw, why } = loadPlaywright());
+    } catch (e) {
+      const said = String(e.message || e).split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+      why = `no browser tool in Sanad's folder ${slash(tools)}: its install failed (${(said[said.length - 1] || 'no reason given').slice(0, 200)}) — run: node ${word(fileURLToPath(import.meta.url))} setup`;
+    }
+  }
   if (!pw) { process.stdout.write(notDone(why) + '\n'); return 3; }
   const { browser, channel, why: noBrowser } = await launch(pw);
   if (!browser) { process.stdout.write(notDone(noBrowser) + '\n'); return 3; }
@@ -395,9 +646,10 @@ async function main(argv) {
     results = await runCheck({ plan, site, notes, url: o.url, browser });
   } catch (e) { notDone(e.message); throw e; } finally { await browser.close().catch(() => null); }
   const table = tableText(results);
-  fs.writeFileSync(path.join(notes, 'browser.md'), `Browser check (${channel}), accounts from ${slash(sf)}\n\n` + table);
+  const handoff = handoffText({ base, plan, site, results });
+  fs.writeFileSync(path.join(notes, 'browser.md'), `Browser check (${channel}), accounts from ${slash(sf)}\n\n` + table + '\n' + handoff);
   fs.writeFileSync(path.join(notes, 'browser.json'), JSON.stringify({ at: new Date().toISOString(), tree, channel, rows: results.map((r) => ({ ...r, passed: rowPassed(r) })) }, null, 2) + '\n');
-  process.stdout.write(`Browser: ${channel} · accounts: the site file ${slash(sf)} (no password is shown)\n` + table);
+  process.stdout.write(`Browser: ${channel} · accounts: the site file ${slash(sf)} (no password is shown)\n` + table + '\n' + handoff);
   return results.every(rowPassed) ? 0 : 1;
 }
 

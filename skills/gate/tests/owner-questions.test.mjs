@@ -62,7 +62,17 @@ test('[T1.2] the engine comes from the owner setting sanad.engine and is not ask
   assert.equal(fs.readFileSync(path.join(fx.notes, 'engine.txt'), 'utf8').trim(), 'codex');
 });
 
-test('[T1.2] with no setting the engine is asked; a value that is not claude or codex counts as not set', () => {
+test('[T1.2] with no setting the engine is asked; a value that is not claude or codex counts as not set', (t) => {
+  // 2026-12-12 (PR 3 item 1, D3): the engine is asked only where Codex is on the machine (`codex` on PATH and its home);
+  // without it the engine is Claude, not asked (pr3-engine-no-codex.test.mjs). A fake Codex makes this machine one with it.
+  const fake = path.join(root, 'codex-bin');
+  fs.mkdirSync(path.join(fake, 'home'), { recursive: true });
+  fs.writeFileSync(path.join(fake, process.platform === 'win32' ? 'codex.cmd' : 'codex'), process.platform === 'win32' ? '@exit /b 0\r\n' : '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const key = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') || 'PATH';
+  const was = [env[key], env.SANAD_CODEX_HOME];
+  env[key] = [fake, env[key] || ''].join(path.delimiter);
+  env.SANAD_CODEX_HOME = path.join(fake, 'home');
+  t.after(() => { env[key] = was[0]; if (was[1] === undefined) delete env.SANAD_CODEX_HOME; else env.SANAD_CODEX_HOME = was[1]; });
   const none = repo();
   const a = start(none);
   assert.equal(a.status, 0, a.out + a.err);

@@ -196,7 +196,9 @@ test('every Claude role keeps the model and effort of the engines.md table: the 
 });
 
 test('every Codex role runs at xhigh, and the setup step merges xhigh as the Codex default', () => {
-  for (const r of roleTable()) assert.equal(r.codexEffort, 'xhigh', r.agent);
+  // 2026-12-12 (PR 3 item 1): the second reviewer is the Claude seat a machine without Codex uses, so it has no Codex row.
+  for (const r of roleTable()) if (!/^second-reviewer(?:-sonnet)?$/.test(r.agent)) assert.equal(r.codexEffort, 'xhigh', r.agent);
+  assert.deepEqual(roleTable().filter((r) => !r.codex).map((r) => r.agent).sort(), ['second-reviewer', 'second-reviewer-sonnet']);
   for (const f of fs.readdirSync(path.join(ROOT, 'codex', 'agents')).filter((f) => f.endsWith('.toml'))) {
     assert.match(fs.readFileSync(path.join(ROOT, 'codex', 'agents', f), 'utf8'), /^model_reasoning_effort = "xhigh"$/m, f);
   }

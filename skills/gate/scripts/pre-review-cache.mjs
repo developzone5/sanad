@@ -224,7 +224,7 @@ export function rememberRunTime(top, startedAt, ok, now = new Date()) {
 }
 /** The repository's build commands (git config sanad.build, every entry), as one string; '' when none is named. */
 export function buildSetting(repo) { return git(repo, ['config', '--get-all', 'sanad.build']).replace(/\r/g, ''); }
-/** The saved whole run as written (its `at` left out, as recordId hashes it), or null. */
+/** The saved whole run as written, or null. */
 export function readFullRun(repo) {
   try {
     const r = JSON.parse(fs.readFileSync(fullRunFile(repo), 'utf8'));

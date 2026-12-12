@@ -7,7 +7,8 @@
 //  - a second message gets nothing; two first messages at the same moment get one welcome;
 //  - nothing, and no marker, for a non-interactive run (sdk-cli), a run without the plugin variables, a plugin root that
 //    is another folder, another event;
-//  - the reviewer line names Codex only with a codex executable on PATH and a ~/.codex folder, and the second PC from
+//  - the reviewer line names Codex only with a codex executable on PATH and a ~/.codex folder (else the Claude second
+//    reviewer, Codex optional: PR 3 item 1), and the second PC from
 //    git's global sanad.remoteHost;
 //  - sanad-context.js names the data folder right after the plugin folder when the host gives CLAUDE_PLUGIN_DATA, and the
 //    parts stay under the cap with a hook entry each.
@@ -250,14 +251,14 @@ test('who reviews: Claude only without Codex; Codex only with a codex on PATH an
   if (codexBesideGit()) return t.skip('a codex sits in the same folder as git on this machine');
   const only = (m) => welcome(m).additionalContext.split('\n').find((l) => l.startsWith('4. '));
   const none = machine();
-  // Review 2026-12-11 (Codex): every task's review launches the other engine, so a missing Codex is no option.
-  assert.equal(only(none), '4. Who reviews on this machine: Claude reviewers (Opus and Sonnet). Codex was not found: each task\'s review needs it as the second engine, so install the Codex CLI before the first task.');
+  // 2026-12-12 (owner, PR 3 item 1): Codex is optional; without it the second reviewer is a fresh Claude.
+  assert.equal(only(none), '4. Who reviews on this machine: Claude reviewers (Opus and Sonnet), a second Claude reviewer as the second engine (Fable, or Sonnet when your account has no Fable). Codex is optional: when the Codex CLI is installed, it becomes the second engine instead.');
   const exeOnly = machine();
   fakeCodex(exeOnly);
-  assert.match(only(exeOnly), /Codex was not found/, 'a codex on PATH without ~/.codex is not counted');
+  assert.match(only(exeOnly), /Codex is optional/, 'a codex on PATH without ~/.codex is not counted');
   const dirOnly = machine();
   fs.mkdirSync(path.join(dirOnly.home, '.codex'));
-  assert.match(only(dirOnly), /Codex was not found/, 'a ~/.codex without codex on PATH is not counted');
+  assert.match(only(dirOnly), /Codex is optional/, 'a ~/.codex without codex on PATH is not counted');
   const both = machine();
   fakeCodex(both);
   fs.mkdirSync(path.join(both.home, '.codex'));
@@ -277,7 +278,7 @@ test('who reviews: the second PC from the global git setting sanad.remoteHost', 
   const noCodex = machine();
   fs.writeFileSync(noCodex.gitConfig, '[sanad]\n\tremoteHost = build-pc-2\n');
   assert.equal(welcome(noCodex).additionalContext.split('\n').find((l) => l.startsWith('4. ')),
-    '4. Who reviews on this machine: Claude reviewers (Opus and Sonnet), a second PC (build-pc-2, used only when you ask for it for a task). Codex was not found: each task\'s review needs it as the second engine, so install the Codex CLI before the first task.');
+    '4. Who reviews on this machine: Claude reviewers (Opus and Sonnet), a second Claude reviewer as the second engine (Fable, or Sonnet when your account has no Fable), a second PC (build-pc-2, used only when you ask for it for a task). Codex is optional: when the Codex CLI is installed, it becomes the second engine instead.');
 });
 
 test('the Jira hint follows ~/.claude.json: an atlassian MCP entry, none, or no readable file', () => {

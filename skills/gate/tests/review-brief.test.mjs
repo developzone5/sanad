@@ -14,7 +14,16 @@ import { buildBrief, buildFreshBrief, buildLaunch, codexRoleModel, outsideItems,
 // points the default (and the command's child processes) at an EMPTY temp home, and the model tests pass their own.
 const EMPTY_HOME = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'codex-home-empty-')));
 process.env.SANAD_CODEX_HOME = EMPTY_HOME;
-const ROLES = ['sanad-boss', 'sanad-expert', 'sanad-risk-reviewer', 'sanad-reviewer', 'sanad-practical-expert', 'sanad-worker'];
+// 2026-12-12 (PR 3, D1): Codex is the other engine only when `codex` is on PATH and its home exists; else the plan holds
+// the second reviewer (pr3-second-reviewer.test.mjs). These plans keep Codex, so a stub codex (never run) stands on PATH.
+{
+  const bin = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'codex-bin-')));
+  fs.writeFileSync(path.join(bin, 'codex'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'codex.cmd'), '@exit /b 0\r\n');
+  const key = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') || 'PATH';
+  process.env[key] = bin + path.delimiter + (process.env[key] || '');
+}
+const ROLES =['sanad-boss', 'sanad-expert', 'sanad-risk-reviewer', 'sanad-reviewer', 'sanad-practical-expert', 'sanad-worker'];
 function codexHomeWith(models, eol = '\n', bom = '') {
   const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'codex-home-')));
   fs.mkdirSync(path.join(home, 'agents'));
@@ -673,7 +682,10 @@ test('the Claude plan is unchanged except its engine line', () => {
   // 2026-11-28 (owner, batch c task 2): the small hash and the big hash were updated on purpose: a small plan now holds the
   // Codex fresh eyes, and a big plan has no Claude whole-diff seat. The medium hash is untouched.
   // 2026-11-28 (owner, note 23): all three updated on purpose: the Codex fresh-eyes line names its reviewer role.
-  const gold = { small: '6244c793b537e15b260c20fb539e4a064f38e6170fbe1c1b84e4af7e3bb2ae94', medium: 'b89e630aa488ea0d197352f31e03047e3f46238b43e0d09364233293c09ca9ad', big: '726389b05dffbcaec590622452906cbbc84ed3cba23fb471efd74a59075e4e98' };
+  // 2026-12-12 (owner, PR 3 item 3, D5): the big hash was updated on purpose: the Test designer line names the exact
+  // playbooks (here none: no stack is given), never "the stack's playbooks". With that one sentence put back, the plan
+  // hashes to the old value 726389b05dffbcaec590622452906cbbc84ed3cba23fb471efd74a59075e4e98.
+  const gold = { small: '6244c793b537e15b260c20fb539e4a064f38e6170fbe1c1b84e4af7e3bb2ae94', medium: 'b89e630aa488ea0d197352f31e03047e3f46238b43e0d09364233293c09ca9ad', big: '9587823ab1b6a2ae7761bc5de1e1ccfe259e01f225e0ecd9724d61d988b6361e' };
   // 2026-11-19 (the pinned-review release): the big hash was updated on purpose. The Big plan's risk and whole-diff
   // seats each got their own question, and the trace list with no signal named holds the after-save question.
   // 2026-11-19: small and medium hashes are untouched (those plans hold no Codex line). The big hash was updated once: it is

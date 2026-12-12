@@ -10,19 +10,22 @@
 // - seenReceipts: the CHECK_COMPLETED lines evidence.mjs printed in those calls; a passing one counts only when the
 //   scanner's own reading (scan.passingReceipts) holds a passing receipt of the same tree and folder.
 // - seenRecord: a record a tool keeps in the state folder counts only when the session shows the run that wrote it, on
-//   this exact tree: a call that ran the tool and printed `SANAD-RECORD <kind> tree=<tree> id=<id>`, where id is the
-//   record's own hash. A call whose command text holds the words SANAD-RECORD (an echo) is no such run.
+//   this exact tree: a call that ran the tool and printed `SANAD-RECORD <kind> tree=<tree>`. A call whose command text
+//   holds the words SANAD-RECORD (an echo) is no such run.
+//   2026-12-12 (owner, PR 3 item 7, R3): the line's id (the record's own hash) only stood against a forged line, and no
+//   guard reads it; it is gone. A record of this tree still counts only for this tree. An older line that still carries
+//   an id is read the same way, its id ignored.
 // - reviewRecord: the hooks' review record (hooks/lib/review-store.cjs), written when an accepted REVIEW: PASS ended a
 //   turn: a record of this repository whose HEAD and tree are HEAD's.
 // - firstRound: for each seat of the size, a finished run of that seat in the scanner's runs. A re-check has the seat
 //   're-check' and never fills a first-round seat. The other engine's seat has no run the scanner can see (owner,
 //   2026-11-28: "Claude seats only"): it keeps today's rule, a report file of the other engine, newer than the first
-//   first-round run of this task.
+//   first-round run of this task. 2026-12-12 (owner, PR 3 item 1, D2): on a Claude task with no Codex on the machine
+//   that file is the second reviewer's (second-review.md); sanad.mjs otherReports hands in its time.
 //
 // Every reader fails closed: a missing or unreadable record is "not seen", with the reason.
 import fs from 'node:fs';
 import path from 'node:path';
-import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
@@ -32,9 +35,19 @@ const SCANNER = '../../../hooks/lib/transcript-scan.js';
 const REVIEW_STORE = '../../../hooks/lib/review-store.cjs';
 
 export const RECORD_WORD = 'SANAD-RECORD';
-const RECORD_LINE = /^SANAD-RECORD ([a-z][a-z-]*) tree=([0-9a-f]{40,64}) id=([0-9a-f]{64})\s*$/gm;
-export const recordId = (record) => crypto.createHash('sha256').update(JSON.stringify(record)).digest('hex');
-export const recordLine = (kind, tree, record) => `${RECORD_WORD} ${kind} tree=${tree} id=${recordId(record)}`;
+// R3 (2026-12-12): an older line's ` id=<anything>` is allowed and ignored.
+const RECORD_LINE = /^SANAD-RECORD ([a-z][a-z-]*) tree=([0-9a-f]{40,64})(?: id=\S*)?\s*$/gm;
+/** The record line a tool prints for its record of `tree`. */
+export const recordLine = (kind, tree) => `${RECORD_WORD} ${kind} tree=${tree}`;
+/** Whether one line is a record line of `kind` on `tree` (with or without an older id). */
+export function isRecordLine(line, kind, tree) {
+  if (!tree) return false;
+  return [...String(line || '').trim().matchAll(RECORD_LINE)].some((m) => m[1] === kind && m[2] === tree);
+}
+/** The distinct record lines of `kind` on `tree` that the given lines hold, each trimmed: [line]. */
+export function recordLinesOf(lines, kind, tree) {
+  return [...new Set((Array.isArray(lines) ? lines : []).map((l) => String(l || '').trim()).filter((l) => isRecordLine(l, kind, tree)))];
+}
 
 function loadScanner() {
   try { const s = require(path.resolve(here, SCANNER)); return s && typeof s.resultText === 'function' ? s : null; } catch { return null; }
@@ -122,23 +135,22 @@ function logRuns(file, scan) {
 
 // ---- Which shell call is a plain run of one of our tools (2026-11-28, owner, batch b task 1, hole 1) ----
 //
-// A call that only NAMED the tool (`cat x /h/pre-review.mjs`, `node -e "…" # evidence.mjs`) could print a forged record
-// or receipt line, and it counted. Owner, 2026-11-28: COUNT ONLY in this PR. Nothing is refused for its shape: the gate
-// and "ready" print one line, "N record lines came from a call that ran other commands too", with the shapes (test 4:
-// 47 of 54 real runs were in such calls). The later design checks each record line against the tool's own saved receipt,
-// so the shape of the call stops mattering. The plain shapes, which the count leaves out:
+// 2026-12-12 (owner, PR 3 item 7, R3): the count of record lines from calls that ran other commands too (callShape,
+// shapeLine: "counted only, nothing refused") stood only against a forged line, and nothing read it but a printed note:
+// it is gone. The shape rule below stays for one job: isRoundRun, the one form of `sanad.mjs round` the push guard credits.
+// The plain shapes:
 //   [cd <one folder> &&] [NAME=<one word> && ...] node <the installed tool> <arguments> [2>&1] [| <display> ...]
 // - `cd <one folder> &&` (also `cd /d`, Set-Location, pushd) and `NAME=<one word> &&` (a shell variable for the
 //   arguments; never a name that moves a program, as HOME or PATH) may come first, any number of times. `NAME=value
 //   node …` (a variable handed to the tool) is refused.
 // - 2026-11-29 (owner, task 3 fix d): one shape rule with the scanner, today's widest rule plus NAME=<word>. After the
 //   tool, the display tails the scanner credits. A record line a display tail cut off is not in the output, so its run
-//   is not seen, as the scanner does; the refusal names the plain command to run. This only counts shapes.
+//   is not seen, as the scanner does; the refusal names the plain command to run.
 // - The program is node; the tool's path, after `~` and the cd folder are applied, must be the installed tool itself
 //   (this folder's file, by its real path). A copy of the tool in another folder never counts. A path made of a variable
 //   is refused.
 // - After it only `2>&1` and the display tails. `;`, `||`, a lone `&`, `>`, `<`, `$(…)`, a backtick, a comment or a
-//   second line is not plain. Inside double quotes `$(…)` and backticks run: not plain. Not plain is counted, never refused.
+//   second line is not plain. Inside double quotes `$(…)` and backticks run: not plain.
 const OP_BAD = 'bad';
 function shellTokens(text) {
   const out = [];
@@ -258,54 +270,18 @@ export function roundFormWhy(command, { installedDir = here } = {}) {
 const ROUND_TOOLS = new Set(['evidence.mjs', 'pre-review.mjs']);
 const toolOrRound = (command, toolFile, installedDir = here, msys = true) => runsTool(command, toolFile) || (ROUND_TOOLS.has(toolFile) && isRoundRun(command, { installedDir, msys }));
 
-/** The shape of a call that ran `toolFile`, in words: 'plain' when isToolRun accepts it. */
-export function callShape(command, toolFile, { installedDir = here, msys = true } = {}) {
-  if (isToolRun(command, toolFile, { installedDir, msys })) return 'plain';
-  if (ROUND_TOOLS.has(toolFile) && isRoundRun(command, { installedDir, msys })) return 'plain';
-  const c = String(command || '');
-  const bare = c.replace(/"[^"]*"|'[^']*'/g, 'Q');
-  if (/\n/.test(c)) return 'more than one line';
-  if (/\$\(|`/.test(c)) return 'a $(...) or backtick';
-  if (/(?:^|\s)#/.test(bare)) return 'a comment';
-  const segs = bare.split(/\s*(?:&&|\|\||;)\s*/).filter(Boolean);
-  const own = segs.filter((s) => s.includes(toolFile));
-  const others = segs.filter((s) => !s.includes(toolFile) && !/^cd\s+\S+$/.test(s) && !/^[A-Za-z_]\w*=\S*$/.test(s));
-  if (others.length) return 'other commands in the same call';
-  if (own.some((s) => /\|\s*(\w+)/.test(s) && !/\|\s*tail\s+-\d+\s*$/.test(s))) return 'piped into ' + own.map((s) => (/\|\s*(\w+)/.exec(s) || [])[1]).filter(Boolean)[0];
-  if (/;/.test(bare)) return '";" in place of "&&"';
-  if (own.some((s) => /^[A-Za-z_]\w*=\S+\s/.test(s))) return 'a variable handed to the tool';
-  if (!own.some((s) => new RegExp(`(?:^|\\s)\\S*node(?:\\.exe)?\\s+\\S*${toolFile.replace(/[.]/g, '\\.')}`).test(s))) return 'the tool named, not run by node';
-  return 'another copy of the tool or another shape';
-}
-
-/** Whether the session shows the run of `toolFile` that wrote the record `record` of `kind`, on `tree`. `found` (optional
- *  array) gets each call that showed it: { command, toolFile, shape }. */
-export function seenRecord(runs, { toolFile, kind, tree, record, installedDir = here, found = null }) {
+/** Whether the session shows the run of `toolFile` that wrote the saved record `record` of `kind`, on `tree`: a call that
+ *  ran the tool and printed that record's line for this tree (R3: no id is compared). */
+export function seenRecord(runs, { toolFile, kind, tree, record, installedDir = here }) {
   if (!tree || !record) return false;
-  const id = recordId(record);
-  let seen = false;
-  for (const r of runs) {
-    if (!toolOrRound(r.command, toolFile, installedDir, msysOf(r)) || ![...r.output.matchAll(RECORD_LINE)].some((m) => m[1] === kind && m[2] === tree && m[3] === id)) continue;
-    seen = true;
-    if (Array.isArray(found)) found.push({ command: r.command, toolFile, shape: callShape(r.command, toolFile, { installedDir, msys: msysOf(r) }) });
-  }
-  return seen;
+  return runs.some((r) => toolOrRound(r.command, toolFile, installedDir, msysOf(r)) && [...String(r.output || '').matchAll(RECORD_LINE)].some((m) => m[1] === kind && m[2] === tree));
 }
 
-/** The lines of `found` calls that ran other commands too, as one line: '' when every call was plain. */
-export function shapeLine(found) {
-  const loose = (Array.isArray(found) ? found : []).filter((x) => x && x.shape && x.shape !== 'plain');
-  if (!loose.length) return '';
-  const by = new Map();
-  for (const x of loose) by.set(x.shape, (by.get(x.shape) || 0) + 1);
-  return `${loose.length} record line(s) came from a call that ran other commands too (${[...by].map(([s, n]) => `${n} × ${s}`).join('; ')}); counted only, nothing refused`;
-}
-
-/** The passing evidence.mjs receipts the session shows and the scanner also read as passing: [record]. `found` as above.
+/** The passing evidence.mjs receipts the session shows and the scanner also read as passing: [record].
  *  Review (task 1 PR): each passing receipt needs its own scanner pass: when the session shows more passing receipts of
  *  one tree and folder than the scanner read as passing there, none of them counts (one pass never stands for two). And a
  *  receipt of the same command, folder and tree that FAILED later in the session takes the pass back. */
-export function seenReceipts(runs, passing, { installedDir = here, found = null } = {}) {
+export function seenReceipts(runs, passing, { installedDir = here } = {}) {
   const ok = Array.isArray(passing) ? passing : [];
   const slash = (v) => String(v || '').replace(/\\/g, '/').toLowerCase();
   const all = [];
@@ -318,7 +294,7 @@ export function seenReceipts(runs, passing, { installedDir = here, found = null 
       if (!rec || typeof rec !== 'object') continue;
       const src = rec.source || {};
       const passed = rec.status === 'passed' && rec.nativeExitCode === 0 && !rec.reason && !rec.signal;
-      all.push({ rec, run: r, order, passed, place: `${slash(rec.cwd)}\0${String(src.treeAfter || '')}`, what: JSON.stringify([rec.executable, ...(Array.isArray(rec.args) ? rec.args : []), slash(rec.cwd), String(src.treeAfter || '')]) });
+      all.push({ rec, order, passed, place: `${slash(rec.cwd)}\0${String(src.treeAfter || '')}`, what: JSON.stringify([rec.executable, ...(Array.isArray(rec.args) ? rec.args : []), slash(rec.cwd), String(src.treeAfter || '')]) });
     }
   });
   const scannerPasses = (place) => ok.filter((p) => p && p.treeAfter && p.treeAfter === p.treeBefore && `${slash(p.cwd)}\0${p.treeAfter}` === place).length;
@@ -331,7 +307,6 @@ export function seenReceipts(runs, passing, { installedDir = here, found = null 
     if (sameKind.size > scannerPasses(x.place)) continue;
     if (all.some((y) => !y.passed && y.what === x.what && y.order >= x.order && y !== x)) continue;
     out.push(x.rec);
-    if (Array.isArray(found)) found.push({ command: x.run.command, toolFile: 'evidence.mjs', shape: callShape(x.run.command, 'evidence.mjs', { installedDir, msys: msysOf(x.run) }), runId: x.rec.runId });
   }
   return out;
 }

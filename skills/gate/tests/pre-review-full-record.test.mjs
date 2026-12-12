@@ -45,7 +45,8 @@ test('a whole run keeps its record when the places list stays as its check left 
   const r = await run(fx);
   assert.equal(r.ok, true, r.text);
   assert.ok(readFullRun(fx.repo), 'the record is kept');
-  assert.match(r.text, /^SANAD-RECORD pre-review tree=[0-9a-f]{40} id=[0-9a-f]{64}$/m);
+  // 2026-12-12 (PR 3 item 7, R3): the record line carries no id (the record's hash) any more.
+  assert.match(r.text, /^SANAD-RECORD pre-review tree=[0-9a-f]{40}$/m);
 });
 
 test('places.md edited after its check, while a slower check ran: no record is kept', async () => {

@@ -17,6 +17,8 @@
 //     another session older than PENDING_MS is taken over (that session ended before its reply); a younger one means
 //     another session is showing the welcome now. When welcome.json exists, nothing is printed.
 //   - Fail open: any error prints nothing and exits 0.
+//   - 2026-12-12 (owner, PR 3 items 1 and 4): Codex is optional (the second reviewer is a fresh Claude without it), and
+//     the welcome carries the reply language rule.
 // Test seams: SANAD_SETUP_HOME (the user's home, as scripts/setup.mjs), PATH (the Codex lookup), GIT_CONFIG_GLOBAL (git's
 // own: the second PC setting).
 'use strict';
@@ -152,7 +154,10 @@ function welcomeText(env, home) {
   const codex = !!onPath('codex', env) && isDir(path.join(home, '.codex'));
   const pc2 = remoteHost();
   const reviewers = ['Claude reviewers (Opus and Sonnet)'];
+  // 2026-12-12 (owner, PR 3 item 1): Codex is optional. Where it is installed it stays the second engine; without it the
+  // second reviewer is a fresh Claude on Fable, or on Sonnet when the account has no Fable (never Opus, the writer).
   if (codex) reviewers.push('Codex as the second engine on every task');
+  else reviewers.push('a second Claude reviewer as the second engine (Fable, or Sonnet when your account has no Fable)');
   // 2026-12-11 (owner, PR 1 item 3): the saved second PC is only where it is; Sanad uses it only when the owner asks for
   // it in plain words for a task (scripts/remote/second-pc.mjs), so the welcome says so.
   if (pc2) reviewers.push(`a second PC (${pc2}, used only when you ask for it for a task)`);
@@ -163,6 +168,8 @@ function welcomeText(env, home) {
   return [
     'Sanad welcome: this is the developer\'s first message on this machine since Sanad was installed. It comes once only.',
     'Before you answer this message, show the developer the Sanad welcome below. Write it in the language of the developer\'s message. Keep it short: plain short lines, no table. Then answer the message as usual.',
+    // 2026-12-12 (owner, PR 3 item 4): the reply language rule, as the rulebook states it.
+    'Language: every reply uses the language of the developer\'s latest message. In Arabic, write simple Arabic with no English word inside an Arabic sentence; put a code name, command, file or branch alone on its own line or in a code block.',
     '',
     'The welcome:',
     `1. Sanad is on${version ? ` (version ${version})` : ''}.`,
@@ -174,7 +181,7 @@ function welcomeText(env, home) {
     '- tries the changed page in a browser;',
     '- never pushes without your yes.',
     '3. How to start: write the task, or give a Jira ticket.',
-    `4. Who reviews on this machine: ${reviewers.join(', ')}.${codex ? '' : ' Codex was not found: each task\'s review needs it as the second engine, so install the Codex CLI before the first task.'}`,
+    `4. Who reviews on this machine: ${reviewers.join(', ')}.${codex ? '' : ' Codex is optional: when the Codex CLI is installed, it becomes the second engine instead.'}`,
     '5. A second task at the same time: claude -w <name> (it opens a separate work folder, a git worktree).',
     '6. Jira. This hook cannot see claude.ai connectors, so decide from your own tool list:',
     '- if you have Atlassian or Jira tools (names like mcp__atlassian__*), say: give the Jira ticket key;',

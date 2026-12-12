@@ -68,6 +68,7 @@ import { readLines, droppedOf, checkLines } from './check-ticket-lines.mjs';
 import crypto from 'node:crypto';
 import { parsePlaces, placeLine, declarations, readLabel } from './places.mjs';
 import { isMain } from './is-main.mjs';
+import { roleModel } from './models.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const MIN_REASON = 12;
@@ -147,8 +148,11 @@ export function buildBrief({ repo, ticket, checks, list, dropped = [], design = 
   ].join('\n');
 }
 
-export function launchLine(brief) {
-  return `LAUNCH: Agent sanad:second-look · prompt: ${PROMPT_START} Read and follow only the brief at ${slash(brief)}. ` +
+// 2026-12-12 (owner, PR 3 item 2, D4): when Opus is not in the account the second look runs on its fallback family, and the
+// line names it for the Agent tool's model (`, model <alias>`); the agent type keeps its effort. No hook reads this line.
+export function launchLine(brief, { env = process.env } = {}) {
+  const m = roleModel('secondLook', { env });
+  return `LAUNCH: Agent sanad:second-look${m.fallback && m.model ? `, model ${m.model}` : ''} · prompt: ${PROMPT_START} Read and follow only the brief at ${slash(brief)}. ` +
     'Do not open any other file in that folder. Read-only: no builds, no tests, no edits. Your final message is only the SIBLING, OUTSIDE PR and SAME JOB lines (or SIBLINGS: none and SAME JOB: none), and the DESIGN line when the brief holds the author\'s design.';
 }
 

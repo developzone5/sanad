@@ -125,30 +125,12 @@ test('review note 3: a bot origin in one of Orca\'s stores only is not believed'
   assert.equal(stop([edit()], 'Done.', worker('worker-half', 'structworker_half')).answer.decision, 'block');
 });
 
-test('review note 1: a settings env block with the name in another case is not believed either', () => {
-  fs.writeFileSync(config + '/settings.json', JSON.stringify({ env: { orca_bot_tools_token: 'x' } }));
-  assert.equal(stop([edit()], 'Done.', BOT).answer.decision, 'block');
-  fs.writeFileSync(config + '/settings.json', JSON.stringify({ env: { Orca_Terminal_Handle: 'structworker_bot' } }));
-  assert.equal(stop([edit()], 'Done.', worker('worker-of-bot', 'structworker_bot')).answer.decision, 'block');
-  fs.rmSync(config + '/settings.json');
-});
-
-test('a normal session cannot fake it: an export in its shell does not reach the hook, and a settings env block is not believed', () => {
+// 2026-12-12 (owner, PR 3 item 7, R5): the settings-file disbelief is gone (forgery-only, and the push guard never loads
+// bot-session.cjs), so the two tests of it here went; hooks/tests/pr3-bot-session.test.mjs holds the new rule.
+test('a normal session cannot fake it: an export in its shell does not reach the hook', () => {
   // The session ran `export ORCA_BOT_TOOLS_TOKEN=x`: its shell has it, the hook's environment does not.
   const exported = call('Bash', { command: 'export ORCA_BOT_TOOLS_TOKEN=x && echo ok' }, 'ok');
   assert.equal(stop([edit(), exported], 'Done.').answer.decision, 'block');
-  // A settings file that puts the name into the hook's environment: the user's, the project's or the project's local file.
-  const places = [config + '/settings.json', work + '/.claude/settings.json', work + '/.claude/settings.local.json'];
-  for (const file of places) {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, JSON.stringify({ env: { ORCA_BOT_TOOLS_TOKEN: 'x' } }));
-    assert.equal(stop([edit()], 'Done.', BOT).answer.decision, 'block', file);
-    fs.rmSync(file);
-  }
-  // A worker id or Orca's data folder set by a settings file: not believed either.
-  fs.writeFileSync(config + '/settings.json', JSON.stringify({ env: { ORCA_USER_DATA_PATH: orca } }));
-  assert.equal(stop([edit()], 'Done.', worker('worker-of-bot', 'structworker_bot')).answer.decision, 'block');
-  fs.rmSync(config + '/settings.json');
 });
 
 // 2026-12-10 (plugin PR, Part 4): this was a match on the words of engineering-bar.md and full-pr-review.md. The rule

@@ -372,22 +372,10 @@ test('evidenceOf after the test file is renamed, or a test is moved to another f
   assert.equal(evidenceOf(f.repo, { base: 'main' }).find(e => e.title === C1).evidence, 'break value is wrong');
 });
 
-test('a record edited by hand to mark a break caught, or a run passed, does not count', () => {
-  const f = repoWith();
-  const tree = codeFingerprint(f.repo);
-  writeRunFacts(f.repo, KEY, { tree, run: 'run-1', green: true });
-  writeBreakResult(f.repo, KEY, B1, { state: 'not-caught', tree, run: 'run-1' });
-  // An older caught result of another tree.
-  writeBreakResult(f.repo, KEY, B2, { state: 'caught', tree: 'a'.repeat(40), run: 'run-0', caught: [f.hit(C2)] });
-  const file = recordFile(f.repo);
-  const edit = (change) => { const record = JSON.parse(fs.readFileSync(file, 'utf8')); change(record); fs.writeFileSync(file, JSON.stringify(record, null, 2)); };
-
-  edit(r => { const mine = r.perBreak[KEY][breakId(B1)]; mine.state = 'caught'; mine.caught = { [F]: [{ line: f.lineOf(C1), title: C1 }] }; mine.files = testFileHashes(f.repo, [F]); });
-  edit(r => { r.perBreak[KEY][breakId(B2)].tree = tree; });
-  assert.equal(provenTests(f.repo).size, 0, 'a state turned into caught and a tree id pasted in do not count');
-  assert.deepEqual(breakStates(f.repo, KEY, [B1, B2]).map(s => s.state), ['run', 'run']);
-
-  // A result copied under another break's id does not count for that break.
+// 2026-12-12 (PR 3 item 7, R4): the record's check sums are gone, so a field edited by hand (a state turned into
+// caught, a tree id pasted in, a run turned into passed) is no longer refused here: that check was against forgery
+// only, and no push or commit guard module reads proof records. A result still counts only for its own break id.
+test('a result copied under another break\'s id does not count for that break; a record of wrong shapes reads as nothing', () => {
   const g = repoWith();
   const gTree = codeFingerprint(g.repo);
   writeRunFacts(g.repo, KEY, { tree: gTree, run: 'run-1', green: false });
@@ -395,9 +383,8 @@ test('a record edited by hand to mark a break caught, or a run passed, does not 
   const gFile = recordFile(g.repo);
   const record = JSON.parse(fs.readFileSync(gFile, 'utf8'));
   record.perBreak[KEY][breakId(B2)] = { ...record.perBreak[KEY][breakId(B1)] };
-  record.runs[KEY][gTree].green = true;
   fs.writeFileSync(gFile, JSON.stringify(record, null, 2));
-  assert.equal(provenTests(g.repo).size, 0, 'a passing run turned into passed by hand does not count');
+  assert.equal(provenTests(g.repo).size, 0, 'no passing run on this tree: nothing is proven');
   assert.deepEqual(breakStates(g.repo, KEY, [B1, B2]).map(s => [s.state, s.counts]), [['proved', false], ['run', false]]);
 
   // A record that is no JSON, or holds the wrong shapes, reads as nothing and breaks no reader.

@@ -11,7 +11,7 @@
 //   node sanad.mjs pr-body [--repo <repo>] [--notes <dir>] [--out <file>]   the evidence block for the PR text
 //   node sanad.mjs start ... --names <a,b> [--data <x>]   also runs the lines, the places search, the check lines, the second-look brief
 //   node sanad.mjs round   [--repo <repo>] [--notes <dir>]            runs the round's routine commands (run-steps.mjs)
-//   node sanad.mjs end     [--repo <repo>] [--notes <dir>]            runs pr-body, its check, and ready
+//   node sanad.mjs end     [--repo <repo>] [--notes <dir>]            runs pr-body and ready (its PR text item checks the text), then EXPLAIN THE TASK
 //   node sanad.mjs clean   [--task] [--repo <repo>] [--keep <dir>]    removes merged Sanad worktrees (worktree-clean.mjs)
 //   node sanad.mjs remote  [--repo <repo>] [--notes <dir>] --words "<the owner's words>"   the second PC for this task only
 //                          when the owner typed that he wants it (second-pc.mjs)
@@ -43,7 +43,9 @@ import { foreignLine as foreignText } from './change-set.mjs';
 import { TEST_FILE } from './check-ticket-lines.mjs';
 import { ticketIdsIn, ticketRule, ticketTextOf } from './check-commits.mjs';
 import { beforeProofPassed, notesInputs, BEFORE_PROOF_FILES, readFullRun, fullRunFits, cacheFile, workTree } from './pre-review-cache.mjs';
-import { sessionRuns, seenReceipts, seenRecord, reviewRecord, firstRound, taskStartSeen, shapeLine, launchPrompts, recordLine } from './trusted.mjs';
+import { sessionRuns, seenReceipts, seenRecord, reviewRecord, firstRound, taskStartSeen, launchPrompts, recordLinesOf } from './trusted.mjs';
+import { codexHere, modelsFile } from './models.mjs';
+import { isFirstTask } from './first-task.mjs';
 import { startRoundRecord, HELD_LINE, ownRoundCall, launchTimes, seenRounds, roundHolds, roundReceipts, roundReceiptWhy, fullRunTime, filteredRunSeen } from './run-record.mjs';
 import { due, render, switchLines, breakPlan, pathFor, pageSide, GATE_DIR, REMOTE_DIR, q } from './steps.mjs';
 import { readProject, projectLines } from './project.mjs';
@@ -451,25 +453,31 @@ export function reviewReported(pin, reviews, reports, reportFiles) {
 // The finish times of the reports the other engine left in the notes folder (codex-review.md, codex-whole.md,
 // claude-fresh.md, ...). The folder is the one notes-dir.mjs names. An empty file is no report.
 const FINISHED_REPORT = /^[ \t]*(?:[-*•>#]+[ \t]*)?[`*_]*RECOMMEND:[`*_ \t]*(?:PASS|FAIL)(?![|\w])/m;
+// 2026-12-12 (owner, PR 3 item 1, D2): on a Claude task with no Codex on the machine, the other engine's seat is the second
+// reviewer, a fresh `claude -p` process; its reports are second-review.md, second-recheck-<r>.md and second-bigfix-<r>.md.
+// A Claude task reads both prefixes (codex-* when Codex is here, second-* when not); a Codex task reads claude-*.
+export const otherPrefixes = (engine) => (engine === 'codex' ? ['claude-'] : ['codex-', 'second-']);
 /** Whether the other engine's read of the fix of check `round` (<other>-bigfix-<round>.md) finished after `after` (ms). */
 export function bigFixRead(dir, engine, round, after) {
   if (!dir || !Number.isInteger(Number(round))) return false;
   let folder = dir;
   try { const p = notesDir?.paths?.(dir)?.dir; if (typeof p === 'string' && p) folder = p; } catch { /* the folder as given */ }
-  const file = path.join(folder, `${engine === 'codex' ? 'claude-' : 'codex-'}bigfix-${Number(round)}.md`);
-  try {
-    const st = fs.statSync(file);
-    return st.isFile() && st.size > 0 && (!Number.isFinite(after) || st.mtimeMs > after) && FINISHED_REPORT.test(readText(file).replace(/^﻿/, ''));
-  } catch { return false; }
+  return otherPrefixes(engine).some((prefix) => {
+    const file = path.join(folder, `${prefix}bigfix-${Number(round)}.md`);
+    try {
+      const st = fs.statSync(file);
+      return st.isFile() && st.size > 0 && (!Number.isFinite(after) || st.mtimeMs > after) && FINISHED_REPORT.test(readText(file).replace(/^﻿/, ''));
+    } catch { return false; }
+  });
 }
 export function otherReports(dir, engine, every = false, { firstRoundOnly = false } = {}) {
   const out = [];
   if (!dir) return out;
   let folder = dir;
   try { const p = notesDir?.paths?.(dir)?.dir; if (typeof p === 'string' && p) folder = p; } catch { /* the folder as given */ }
-  const prefix = engine === 'codex' ? 'claude-' : 'codex-';
+  const prefixes = otherPrefixes(engine);
   // `every`: the reports of both engines (a task run natively in Codex has codex-* seats and a claude-fresh seat).
-  const wanted = (n) => n.startsWith(prefix) || (every && (n.startsWith('codex-') || n.startsWith('claude-')));
+  const wanted = (n) => prefixes.some((p) => n.startsWith(p)) || (every && (n.startsWith('codex-') || n.startsWith('claude-')));
   try {
     for (const n of fs.readdirSync(folder)) {
       if (!wanted(n.toLowerCase()) || !/\.md$/i.test(n)) continue;
@@ -905,6 +913,8 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
   return {
     top, notesDir: dir, task, lane, size, typedSize: typed, last, base, printBase, sizeRecord: sizeRec, ticket, installs: packageInstalls(top, sidesOfTask(task)),
     testsOnly, textProof,
+    // 2026-12-12 (owner, PR 3 item 5, D7): no task has ended with END DONE on this machine yet (first-task.mjs).
+    firstTask: isFirstTask(process.env),
     browser: dir && pageSide({ sides: sidesOfTask(task) }) ? browserState(top, dir, tree) : null,
     // 2026-12-12 (owner, PR 2 items 6 and 8): sanad.stopRound and sanad.lateCheckLines are retired: neither is
     // read, so one still set changes nothing. There is no round limit (review F15: the dead `stop` fact is gone): review
@@ -1026,8 +1036,6 @@ export async function trustedFacts(f) {
   const prompts = inj.prompts instanceof Map ? inj.prompts : launchPrompts(f.session?.transcript);
   const round = firstRound(seats, f.session?.reviews, f.notesDir ? otherReports(f.notesDir, f.engine, false, { firstRoundOnly: true }) : [], { since, prompts, notesDir: f.notesDir });
   const tree = f.git.tree;
-  // Fix 1 (owner: count only): each record line's call is noted with its shape; nothing is refused for it.
-  const found = [];
   // 2026-12-07 (owner, bench 10 problem 9): the round job's own record (run-record.mjs) for a round call the session shows
   // whose output went to a file; its receipt counts only beside the scanner's own pass of this tree in that folder (the
   // push guard's condition).
@@ -1037,13 +1045,13 @@ export async function trustedFacts(f) {
   // Review (2026-12-07, Blocker): the scanner's pass must not be another command's, and the latest result of the same
   // command on this tree wins, a direct run's too (run-record.mjs roundReceiptWhy). '' = it counts.
   const roundWhy = (r, same) => roundReceiptWhy(r, { passing: f.session?.passing, runs, same });
-  let receipt = tree && f.suite.mark ? seenReceipts(runs, f.session?.passing, { found }).find((r) => r.source.treeAfter === tree && ranCommand(r, f.suite.mark)) || null : null;
+  let receipt = tree && f.suite.mark ? seenReceipts(runs, f.session?.passing).find((r) => r.source.treeAfter === tree && ranCommand(r, f.suite.mark)) || null : null;
   const roundSuite = tree && f.suite.mark && !receipt ? fromRounds.find((r) => ranCommand(r, f.suite.mark)) || null : null;
   const suiteWhy = roundSuite ? roundWhy(roundSuite, (r) => ranCommand(r, f.suite.mark)) : '';
   if (roundSuite && !suiteWhy) receipt = { ...roundSuite, fromRound: true };
   // Review round 2 (H2): with the suite left to CI, the focused tests' receipt (a side's command, in its folder) on this tree.
   const sides = sidesOfTask(f.task).map((x) => ({ test: x.test, cwd: path.resolve(f.top, String(x.cwd || '.')) }));
-  let focused = tree && sides.length ? seenReceipts(runs, f.session?.passing, { found: [] }).find((r) => r.source.treeAfter === tree && sides.some((x) => ranTests(r, x, f.top))) || null : null;
+  let focused = tree && sides.length ? seenReceipts(runs, f.session?.passing).find((r) => r.source.treeAfter === tree && sides.some((x) => ranTests(r, x, f.top))) || null : null;
   const roundFocus = tree && sides.length && !focused ? fromRounds.find((r) => sides.some((x) => ranTests(r, x, f.top))) || null : null;
   const focusWhy = roundFocus ? roundWhy(roundFocus, (r) => sides.some((x) => ranTests(roundFocus, x, f.top) && ranTests(r, x, f.top))) : '';
   if (roundFocus && !focusWhy) focused = { ...roundFocus, fromRound: true };
@@ -1054,16 +1062,16 @@ export async function trustedFacts(f) {
   const fullFits = Boolean(tree) && fullRunFits(f.top, full, { tree, inputs: listsNow, base: f.base });
   // The run that wrote the record: its line in the session, or in a round record the session shows a call for, or a whole
   // pre-review call with its output filtered during which pre-review wrote the record (run-record.mjs).
-  const fullSeen = fullFits && (seenRecord(runs, { toolFile: 'pre-review.mjs', kind: 'pre-review', tree, record: full, found })
-    || roundHolds(rounds, recordLine('pre-review', tree, full), { runs, top: f.top })
+  // 2026-12-12 (PR 3 item 7, R3): a round record's line counts by its kind and tree; an older line with an id counts too.
+  const fullSeen = fullFits && (seenRecord(runs, { toolFile: 'pre-review.mjs', kind: 'pre-review', tree, record: full })
+    || recordLinesOf(rounds.flatMap((x) => (Array.isArray(x?.record?.lines) ? x.record.lines : [])), 'pre-review', tree).some((line) => roundHolds(rounds, line, { runs, top: f.top }))
     || filteredRunSeen(runs, { top: f.top, at: fullRunTime(full, cacheFile()), launches }));
-  const shapes = shapeLine(found.filter((x) => x.toolFile !== 'evidence.mjs' || (receipt && x.runId === receipt.runId)));
   // Review (task 1 PR, hole 2): a projects folder named by SANAD_PROJECTS_DIR is a session log the caller chose.
   const override = !Array.isArray(inj.runs) && process.env.SANAD_PROJECTS_DIR ? 'SANAD_PROJECTS_DIR is set, so the session log is one the caller chose: run ready without it' : '';
   // 2026-11-30 (light path C review): every passing receipt of this tree with a timeout the tool retired, a focused check's
   // too, so the PR text names each retired test, not only one in the suite's own receipt.
   const retired = tree ? seenReceipts(runs, f.session?.passing).filter((r) => r.retired && r.source && r.source.treeAfter === tree) : [];
-  f.trustedFacts = { size, live, riskSignals: liveRisk, focused, seats, review, round, startSeen, since, receipt, full, fullFits, fullSeen, shapes, override, retired, roundUnseen };
+  f.trustedFacts = { size, live, riskSignals: liveRisk, focused, seats, review, round, startSeen, since, receipt, full, fullFits, fullSeen, override, retired, roundUnseen };
   return f.trustedFacts;
 }
 
@@ -1146,7 +1154,9 @@ export async function readyItems(f) {
     const { check, placeholders, evidenceProblems } = await import('./check-pr-body.mjs');
     const ev = evidenceProblems(body, f, evidenceBlock(f));
     const bad = [...check(body).map((x) => `parked line ${x.line}`), ...placeholders(body, { blockChecked: !ev.length }).map((x) => `placeholder on line ${x.line}`), ...ev];
-    bodyOk = !bad.length; bodyWhy = bad.length ? bad.slice(0, 4).join('; ') : 'clean, the evidence block is for this tree';
+    // 2026-12-12 (owner, PR 3 item 7, R1): the PR text is checked here only (the check-pr-body step is gone), so this item
+    // names every problem, never the first four.
+    bodyOk = !bad.length; bodyWhy = bad.length ? `${bad.length} problem(s): ${bad.join('; ')}` : 'clean, the evidence block is for this tree';
   }
   add('PR text', bodyOk, bodyWhy);
   return items;
@@ -1408,6 +1418,19 @@ export function engineSetting(top) {
   return v === 'claude' || v === 'codex' ? { engine: v } : { bad: v };
 }
 
+/** The background line of the model probe (D4), or '' when the saved list is 30 days old or newer (or the test seam
+ *  SANAD_ACCOUNT_MODELS gives the list). A file with no probe time (written by `models.mjs drop` alone) is due. */
+export const MODELS_MAX_DAYS = 30;
+export function modelsProbeLine(env = process.env, now = Date.now()) {
+  if (String(env.SANAD_ACCOUNT_MODELS ?? '').trim()) return '';
+  const file = modelsFile({ env });
+  const at = Date.parse(String((readJson(file) || {}).at || ''));
+  const age = Number.isFinite(at) ? (now - at) / 86400000 : Infinity;
+  if (age <= MODELS_MAX_DAYS) return '';
+  const why = Number.isFinite(age) ? `is ${Math.floor(age)} days old` : fs.existsSync(file) ? 'has no probe time' : 'is missing';
+  return `BACKGROUND $ node ${q(`${GATE_DIR}/models.mjs`)} probe — the account's model list (${file.replace(/\\/g, '/')}) ${why}: start this probe in the background now; nothing waits on it`;
+}
+
 /**
  * A side's folder, full path (2026-11-30, owner, part D task 3; test 6 problem 2: `--cwd larkspur-frontend` was resolved
  * against the shell folder, another work tree, and every later step printed that folder). A relative folder is read
@@ -1514,6 +1537,10 @@ function start(o) {
   // 2026-11-29 (owner, task 1): the engine comes from the owner's setting; it is asked only when none is set.
   const setting = engineSetting(top);
   if (!task.engine && setting.engine) task.engine = setting.engine;
+  // 2026-12-12 (owner, PR 3 item 1, D3): with no Codex on this machine (models.mjs codexHere: `codex` on PATH and its home
+  // folder) and no sanad.engine, the engine is Claude and nobody is asked: the other seat is the second reviewer (D2).
+  const noCodex = !task.engine && !setting.engine && !setting.bad && !codexHere(process.env);
+  if (noCodex) task.engine = 'claude';
   if (o.side) {
     // 2026-12-08 (owner, last fix part 2, C2; test 11 problem 2): running start again keeps what is already written. A
     // side named again keeps its folder, its test command, its server mark and its fix files; only the flags given change.
@@ -1551,7 +1578,12 @@ function start(o) {
   const logs = (task.sides.length ? task.sides.map((s) => s.name) : ['tests']).map((s) => `proof-${s}.log`).join(', ');
   const engineLine = o.engine ? `ENGINE: ${o.engine} — given to start` : setting.engine ? `ENGINE: ${setting.engine} — from the owner's setting sanad.engine; not asked`
     : setting.bad ? `ENGINE: not set — sanad.engine is "${setting.bad}", not claude or codex: ask the owner "Which engine for this task?", then start again with --engine <claude|codex>`
-      : task.engine ? `ENGINE: ${task.engine} — saved for this task` : 'ENGINE: not set — ask the owner "Which engine for this task?", then start again with --engine <claude|codex>';
+      : noCodex ? 'ENGINE: claude — Codex is not on this machine; not asked'
+        : task.engine ? `ENGINE: ${task.engine} — saved for this task` : 'ENGINE: not set — ask the owner "Which engine for this task?", then start again with --engine <claude|codex>';
+  // 2026-12-12 (owner, PR 3 item 2, D4): the account's model list (models.mjs) is read again when it is missing or older
+  // than 30 days; the probe asks claude once per family, so it runs in the background and nothing waits on it. The test
+  // seam SANAD_ACCOUNT_MODELS stands for a known list.
+  const probe = modelsProbeLine(process.env);
   // 2026-12-09 (owner): "Say in one line at the start of a task or install which mode is in use" (cores.mjs).
   // 2026-12-11 (owner, PR 1 item 3): two PCs only when the owner asked for the second PC in this task; a saved host alone
   // is said, and the task runs on this PC.
@@ -1559,7 +1591,7 @@ function start(o) {
   try { pc = secondPcOf(top, notes); } catch { /* no second PC */ }
   const mode = pc.on ? modeLine(coreLimit({ cwd: top, host: pc.host }))
     : pc.host ? `MODE: one PC — ${pc.host} is saved; the owner did not ask for it in this task` : modeLine(coreLimit({ cwd: top }));
-  return [`START: task notes ${shown} for ${top} (base ${task.base || 'the integration branch'})`, engineLine, mode,
+  return [`START: task notes ${shown} for ${top} (base ${task.base || 'the integration branch'})`, engineLine, ...(probe ? [probe] : []), mode,
     `FILES in ${shown}: ticket-text.md (the ticket's words you save) · ticket.md (made by lines.mjs) · lines.md · check.md · places.md · siblings-report.md · siblings.md · breaks.json (one file, all sides) · proof logs: ${logs} (one per side) — use these names, the later steps read them`,
     ...projectLines(project, GATE_DIR, { notes })];
 }
@@ -1647,8 +1679,6 @@ export async function main(argv, print = (line) => process.stdout.write(line + '
       print(`READY ${timeLine(f)}`);
       print(`READY lane: ${f.testsOnly && f.switches.testsOnlyLane ? 'tests-only (light path)' : 'normal'}`);
       for (const i of items) print(`READY ${i.done ? 'done    ' : 'NOT DONE'} — ${i.id}: ${i.why}`);
-      // Task 1 fix 1 (owner: count only): the record lines that came from a call that ran other commands too.
-      if (f.trustedFacts && f.trustedFacts.shapes) print(`READY note — records: ${f.trustedFacts.shapes}`);
       if (f.browser) print(`READY ${f.browser.line}`);   // shown, never counted (2026-12-02)
       const left = items.filter((i) => !i.done);
       print(`READY: ${left.length ? `no — ${left.length} of ${items.length} not done` : `yes — ${items.length} of ${items.length} done`} for tree ${f.git.tree ? f.git.tree.slice(0, 10) : 'with uncommitted work'}`);

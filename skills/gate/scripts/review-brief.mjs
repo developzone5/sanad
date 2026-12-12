@@ -59,7 +59,6 @@
 // Run it before the Test designer starts, and again after the proof run, before the reviewers:
 // the second run adds the callers and the proof. Exit 0: written. 2: usage error.
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -80,6 +79,10 @@ import { ONE_ROUND } from './steps.mjs';
 import { backlogFile } from './backlog.mjs';
 // Read as a whole, so an export a later release adds (droppedLines) is used when it is there.
 import * as ticketLinesTool from './check-ticket-lines.mjs';
+// 2026-12-12 (owner, PR 3 items 1 and 2): each role's model in the account's models, and the second reviewer.
+import { roleModel, secondReviewer, codexHere, codexRoleId, codexModelFor } from './models.mjs';
+// Read as a whole (PR 3 item 3): guidesFor names the expert guides of the stack; a stack.mjs without it gives none.
+import * as stackTool from './stack.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 // The braintrust pages of this plugin (role guides, playbooks), from this file's own place (2026-12-10, plugin PR).
@@ -87,7 +90,16 @@ const BRAINTRUST = path.resolve(here, '..', '..', 'braintrust').replace(/\\/g, '
 // A child `claude -p` reviewer loads this same plugin folder (review 2026-12-10, Codex note 14): from a --plugin-dir
 // branch folder, or on a machine without the installed plugin, sanad:independent-reviewer is not known otherwise.
 const PLUGIN = path.resolve(here, '..', '..', '..').replace(/\\/g, '/');
-const CLAUDE_REVIEWER = () => `claude -p --plugin-dir "${shq(PLUGIN)}" --agent sanad:independent-reviewer --permission-mode plan`;
+// 2026-12-12 (PR 3 item 2, D4): a role whose family is not in the account runs on its fallback family. An Agent line
+// gains `, model <alias>` (the Agent tool's model; the agent type keeps its effort), a `claude -p` line `--model <alias>`
+// (the CLI reference: "--model  Sets the model for the current session with a model alias such as sonnet, opus, haiku, or
+// fable"). The pinned family adds nothing, so a plan on an account with every family reads as before.
+const fallbackOf = (role, env) => { const m = roleModel(role, { env }); return m.fallback && m.model ? m.model : ''; };
+const agentModel = (role, env) => { const m = fallbackOf(role, env); return m ? `, model ${m}` : ''; };
+const cliModel = (role, env) => { const m = fallbackOf(role, env); return m ? ` --model ${m}` : ''; };
+const CLAUDE_REVIEWER = (env = process.env) => `claude -p --plugin-dir "${shq(PLUGIN)}" --agent sanad:independent-reviewer${cliModel('risk', env)} --permission-mode plan`;
+// D2: the second reviewer, a fresh `claude -p` process of its own agent (Fable, or Sonnet without Fable; never Opus).
+const SECOND_REVIEWER = (agent) => `claude -p --plugin-dir "${shq(PLUGIN)}" --agent ${agent} --permission-mode plan`;
 // One shell word for Git Bash, as steps.mjs q (2026-12-09, owner: "every path in a printed command is quoted").
 const word = (p) => { const v = String(p).replace(/\\/g, '/'); return /^[A-Za-z0-9_\/.:=,@%+~-]+$/.test(v) ? v : `'${v.replace(/'/g, `'\\''`)}'`; };
 
@@ -535,6 +547,32 @@ export function buildFreshBrief({ repo, branch, base, mergeBase, ticket, outside
     ...code,
   ]);
 }
+// 2026-12-12 (owner, PR 3 item 1, D2): the second reviewer's brief (<out>-second.md) holds only the ticket, the full diff
+// (the pinned commit against the base) and the report shape. No places, Check lines, design, hints, known items or notes
+// folder path: the second reviewer judges the change from the ticket and the code alone. `from`/`to`: the two commits of
+// the diff; with no `to`, the working tree (uncommitted work and new files not in git yet included).
+export const SECOND_ROLE = 'You are the second reviewer. Read-only: no builds, no tests, no edits. Find the bug, then try to break the work. Report: `RECOMMEND: PASS|FAIL` first, then the NOTES block, most severe first. ' + NOTE_BLOCK + '. ' + TEST_IN_NOTE;
+export function secondDiff({ repo, from, to = '' }) {
+  let failed = '';
+  const run = (args) => { try { return execFileSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true, maxBuffer: 512 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }); } catch (e) { failed = failed || String(e.code || e.message || e).split(/\r?\n/)[0]; return ''; } };
+  const diff = run(['diff', ...(to ? [from, to] : [from])]);
+  const untracked = to ? [] : run(['ls-files', '--others', '--exclude-standard']).split(/\r?\n/).filter(Boolean)
+    .map((name) => ({ name, text: fileAt(repo, '', name) })).filter((f) => f.text != null);
+  return { diff, failed, untracked, range: to ? `${from} ${to}` : from };
+}
+export function buildSecondBrief({ repo, branch, ticket, diff, size = '' }) {
+  const d = diff || { diff: '', failed: '', untracked: [], range: '' };
+  return tidy([
+    SECOND_ROLE + noteCap(size), '',
+    `Repo: ${repo}, branch ${branch}. The change is \`git diff ${d.range}\`, shown whole below. Read any file of the repository you need to follow it.`, '',
+    '## Ticket (verbatim)', '', String(ticket || '').trim(), '',
+    '## Diff', '',
+    ...(d.diff.trim() ? [fence(d.diff) + 'diff', d.diff.replace(/\s+$/, ''), fence(d.diff), '']
+      : d.failed ? [`The diff could not be read here (${d.failed}): read it yourself with \`git diff ${d.range}\`.`, ''] : ['- no change in git yet', '']),
+    ...d.untracked.flatMap((f) => [`### ${f.name} (new, not in git yet: the whole file)`, '', fence(f.text), f.text.replace(/\s+$/, ''), fence(f.text), '']),
+  ]);
+}
+
 // 2026-11-19: the known items of the fresh brief. An item in a touched file is an earlier diagnosis of the same
 // code: read first, it steered the reviewer, so it comes last, to be checked after the findings are written. The
 // other items are a count and the list's path (29 lines once), when the path is known. The framed brief keeps both lists.
@@ -644,9 +682,9 @@ function riskBody({ facts, changed = [] }) {
     ...[...(named.length ? named : Object.keys(TRACE)).map(k => TRACE[k]), CLOSING].map((q, i) => `${i + 1}. ${q}`),
   ];
 }
-function riskLaunch({ brief, facts, changed = [] }) {
+function riskLaunch({ brief, facts, changed = [], env = process.env }) {
   return [
-    '## Risk files (Claude) — Agent sanad:independent-reviewer, run_in_background', '',
+    `## Risk files (Claude) — Agent sanad:independent-reviewer${agentModel('risk', env)}, run_in_background`, '',
     `You are the independent reviewer — risk files pass (Pass A). Read and follow the brief at ${brief}, including its Rules section. Do not open any other file in that folder. Review the risk files below with their callers and writers: answer each trace question for each file by following real inputs through the changed code. ${SEAT_QUESTION.risk} Read-only: no builds, no tests, no edits.`,
     ...riskBody({ facts, changed }), '',
   ];
@@ -697,47 +735,56 @@ const roleSentence = role => `Your Codex role is ${role}: read ~/.codex/agents/$
 // 2026-11-19: every Codex launch runs on the model its role is set to. The model is read from the role's own settings
 // file when the plan is written (<codex home>/agents/<role>.toml, its first `model = "..."` line); no model name stands
 // in this script. A missing file or line gives '' and never throws.
+// 2026-12-12 (PR 3): the reading itself lives in models.mjs (codexRoleId), one place for every caller.
 export function codexRoleModel(role, { codexHome } = {}) {
-  try {
-    const home = codexHome || process.env.SANAD_CODEX_HOME || path.join(os.homedir(), '.codex');
-    const text = fs.readFileSync(path.join(home, 'agents', `${role}.toml`), 'utf8').replace(/^﻿/, '');
-    // Only the role's own top-level setting counts: a `model = "..."` line inside the multi-line instructions
-    // (a text example) or under a [table] is not the role's model (the independent check, 2026-11-19).
-    const top = text.replace(/("""|''')[\s\S]*?\1/g, '""').split(/^[ \t]*\[/m)[0];
-    const m = /^[ \t]*model[ \t]*=[ \t]*(?:"([^"\r\n]*)"|'([^'\r\n]*)')/m.exec(top);
-    return m ? (m[1] ?? m[2]).trim() : '';
-  } catch { return ''; }
+  return codexRoleId(role, { codexHome });
 }
 // The launch flag for a role, and the one plain line a plan carries under the seat when the role has no model setting.
-function codexModel(role, codexHome) {
-  const model = codexRoleModel(role, { codexHome });
-  return model
-    ? { flag: ` -m "${shq(model)}"`, note: [] }
-    : { flag: '', note: [`(no model setting found for ${role}: this launch runs on the Codex default model)`, ''] };
+// 2026-12-12 (PR 3 item 2, D4): a role's model that is not in the account's Codex models gives no -m either (Codex's own
+// default model), with one line that says so.
+function codexModel(role, codexHome, env = process.env) {
+  const got = codexModelFor(role, { codexHome, env });
+  if (got.model) return { flag: ` -m "${shq(got.model)}"`, note: [] };
+  return { flag: '', note: [got.fallback ? `(${got.why}: this launch runs on the Codex default model)` : `(no model setting found for ${role}: this launch runs on the Codex default model)`, ''] };
 }
-function codexRun({ repo, out, log, prompt, role, codexHome }) {
-  const { flag, note } = codexModel(role, codexHome);
+function codexRun({ repo, out, log, prompt, role, codexHome, env = process.env }) {
+  const { flag, note } = codexModel(role, codexHome, env);
   return ['```bash', `cd "${shq(repo)}" && codex exec -s read-only -c model_reasoning_effort="xhigh" -C "${shq(repo)}" -o "${shq(out)}"${flag} "${shq(prompt)}" < /dev/null > "${shq(log)}" 2>&1`, '```', '', ...note];
 }
-function buildCodexLaunch({ brief, fresh, repo, branch, size, sizeNote, facts, changed, designerDone, codexHome }) {
+// 2026-12-12 (owner, PR 3 item 3, D5): the Test designer is told the exact playbooks of the stack (stack.mjs guidesFor),
+// never "the stack's playbooks". `guides`: { playbooks, line } from guidesFor, or null when it could not be read. A
+// playbook given by name is a file of this plugin's playbooks folder.
+export function playbookSentence(guides) {
+  if (!guides) return 'No playbook was chosen: the stack could not be read here. Design the tests from the brief and the code.';
+  const books = (Array.isArray(guides.playbooks) ? guides.playbooks : []).map((p) => String(p).replace(/\\/g, '/'))
+    .map((p) => (path.isAbsolute(p) || /^[A-Za-z]:\//.test(p) || p.includes('/') ? p : `${BRAINTRUST}/playbooks/${p}`));
+  if (!books.length) return `No playbook fits this stack${guides.line ? ` (${String(guides.line).replace(/\s+/g, ' ').trim()})` : ''}: design the tests from the brief and the code.`;
+  return `Use the [TEST] lines of these playbooks: ${books.join(', ')}.`;
+}
+// The guides of the repository's stack, or null (stack.mjs has no guidesFor yet, or the stack cannot be read).
+export function stackGuides(repo) {
+  try { return typeof stackTool.guidesFor === 'function' ? stackTool.guidesFor(stackTool.readStack(repo)) : null; } catch { return null; }
+}
+
+function buildCodexLaunch({ brief, fresh, repo, branch, size, sizeNote, facts, changed, designerDone, codexHome, env = process.env, guides = null }) {
   const two = TWO_REVIEWS[size];
   const dir = path.posix.dirname(String(brief).replace(/\\/g, '/'));
   // The designer's report is saved under the name designerReport() accepts, so its line leaves after it ran (finding 5).
-  const run = (name, prompt) => codexRun({ repo, out: `${dir}/${name === 'designer' ? DESIGNER_REPORTS[0] : `codex-${name}.md`}`, log: `${dir}/codex-${name}.log`, prompt, role: CODEX_ROLE[name], codexHome });
+  const run = (name, prompt) => codexRun({ repo, out: `${dir}/${name === 'designer' ? DESIGNER_REPORTS[0] : `codex-${name}.md`}`, log: `${dir}/codex-${name}.log`, prompt, role: CODEX_ROLE[name], codexHome, env });
   const tail = 'Read-only: no builds, no tests, no edits. Your final message is the report in the shape the brief gives.';
   // The other engine: the Claude fresh eyes. The Agent tool is Claude Code's; a Codex host runs a shell line (finding 4).
   // `claude -p` prints the report on stdout; plan mode keeps it read-only, and the independent-reviewer agent file bars
   // Write and Edit.
   const claudeFresh = [
     '## Fresh eyes (Claude) — Bash, run_in_background (claude -p)', '',
-    '```bash', `cd "${shq(repo)}" && ${CLAUDE_REVIEWER()} "${shq(`You are the independent reviewer — FRESH EYES whole-PR review. Read and follow only the brief at ${fresh}, including its Rules section. Do not open any other file in that folder. Read-only: no builds, no tests, no edits. Your final message is the report in the shape the brief gives.`)}" < /dev/null > "${shq(`${dir}/claude-fresh.md`)}" 2> "${shq(`${dir}/claude-fresh.log`)}"`, '```', '',
+    '```bash', `cd "${shq(repo)}" && ${CLAUDE_REVIEWER(env)} "${shq(`You are the independent reviewer — FRESH EYES whole-PR review. Read and follow only the brief at ${fresh}, including its Rules section. Do not open any other file in that folder. Read-only: no builds, no tests, no edits. Your final message is the report in the shape the brief gives.`)}" < /dev/null > "${shq(`${dir}/claude-fresh.md`)}" 2> "${shq(`${dir}/claude-fresh.log`)}"`, '```', '',
   ];
   return [
     '# Launch lines (copy as they are)', '',
     'Engine: Codex — the reviewers below are Codex launches (codex exec, read-only, xhigh); Claude is the one other engine.', '',
     ...(sizeNote ? [sizeNote, ''] : []),
     ...(two ? [] : designerDone ? [`Test designer: already ran before code (${designerDone})`, ''] : ['## Test designer — Bash, run_in_background (Codex sanad-practical-expert)', '',
-      ...run('designer', `Seat: Test designer. ${roleSentence(CODEX_ROLE.designer)} Read your role guide too: ${BRAINTRUST}/experts/test-designer.md. Use the [TEST] lines of the stack's playbooks in ${BRAINTRUST}/playbooks/. Read-only. The task's brief: ${brief} — read its Ticket, Check and Rules sections. Code: ${repo}, branch ${branch}. ${areaLine(changed)} Deliver per your guide.`),
+      ...run('designer', `Seat: Test designer. ${roleSentence(CODEX_ROLE.designer)} Read your role guide too: ${BRAINTRUST}/experts/test-designer.md. ${playbookSentence(guides)} Read-only. The task's brief: ${brief} — read its Ticket, Check and Rules sections. Code: ${repo}, branch ${branch}. ${areaLine(changed)} Deliver per your guide.`),
       DESIGNER_AGAIN, '']),
     '## Fresh eyes (Codex) — Bash, run_in_background', '',
     ...run('fresh', `You are the independent reviewer — FRESH EYES whole-PR review. Read and follow only the brief at ${fresh}, including its Rules section. Do not open any other file in that folder. ${roleSentence(CODEX_ROLE.fresh)} ${size === 'medium' ? WHOLE_DIFF_FULL + ' ' : ''}${tail}`),
@@ -751,35 +798,54 @@ function buildCodexLaunch({ brief, fresh, repo, branch, size, sizeNote, facts, c
   ].join('\n');
 }
 
-export function buildLaunch({ brief, fresh, repo, branch, size = '', sizeNote = '', facts = null, changed = [], designerDone = '', engine = 'claude', codexHome = '' }) {
+// 2026-12-12 (owner, PR 3 item 1, D1/D2): the other engine of a Claude task. Codex when it is on this machine (`codex` on
+// PATH and the Codex home there), as today; else the second reviewer (secondReviewer of models.mjs: { agent, model } or
+// { blocker }). The plan's seat name stays `other engine`, so the review store and the push guard see nothing new.
+export const otherSeat = (env = process.env) => (codexHere(env) ? 'codex' : secondReviewer({ env }));
+// The second reviewer's own brief, beside the framed brief: <out>-second.md.
+export const secondBriefPath = (brief) => String(brief).replace(/(\.md)?$/, '-second.md');
+const SECOND_PROMPT = (brief, extra = '') => `You are the independent reviewer — SECOND REVIEWER, a fresh process. Read and follow only the brief at ${brief}. Do not open any other file in that folder; read the repository's code as you need. Find the bug first, then try to break the work.${extra} Read-only: no builds, no tests, no edits. Your final message is the report in the shape the brief gives.`;
+// The second reviewer's launch block, writing <dir>/<name>.md; a blocker line when neither Fable nor Sonnet is in the account.
+function secondBlock({ title, other, repo, brief, dir, name, extra = '' }) {
+  if (other.blocker) return [`## ${title} — blocked`, '', other.blocker, ''];
+  return [`## ${title} — Bash, run_in_background (claude -p)`, '',
+    '```bash', `cd "${shq(repo)}" && ${SECOND_REVIEWER(other.agent)} "${shq(SECOND_PROMPT(brief, extra))}" < /dev/null > "${shq(`${dir}/${name}.md`)}" 2> "${shq(`${dir}/${name}.log`)}"`, '```', '',
+    `(The second reviewer: ${other.why}. Codex is not on this machine.)`, ''];
+}
+
+export function buildLaunch({ brief, fresh, repo, branch, size = '', sizeNote = '', facts = null, changed = [], designerDone = '', engine = 'claude', codexHome = '', env = process.env, other = 'codex', guides = null }) {
   if (!ENGINES.includes(engine)) throw new Error('--engine must be one of ' + ENGINES.join(', '));
-  if (engine === 'codex') return buildCodexLaunch({ brief, fresh, repo, branch, size, sizeNote, facts, changed, designerDone, codexHome });
-  const freshModel = codexModel(CODEX_ROLE.fresh, codexHome);
+  if (engine === 'codex') return buildCodexLaunch({ brief, fresh, repo, branch, size, sizeNote, facts, changed, designerDone, codexHome, env, guides });
   const two = TWO_REVIEWS[size];
+  const dir = path.posix.dirname(String(brief).replace(/\\/g, '/'));
   // -m comes from the fresh-eyes role's settings file (codexRoleModel), read when the plan is written.
   // 2026-11-18 (audit finding 5): every value goes through shq, as in the Codex plan. The folder is escaped first and
   // joined after, so an ordinary path keeps the separators it had.
   // 2026-11-28 (owner, batch c note 23): the Codex fresh eyes names its role on every size, so the role's rules (a file
   // outside the change and behavior the ticket asks for are not notes; a missing test is an EXTRA TEST line, or a Gap for
   // a correctness or security rule the change adds, widens or newly exposes: review-checklist.md) reach it.
-  const codexFresh = [
-    '## Fresh eyes (Codex) — Bash, run_in_background', '',
-    '```bash', `cd "${shq(repo)}" && codex exec -s read-only -c model_reasoning_effort="xhigh" -C "${shq(repo)}" -o "${shqPath(path.join(path.dirname(brief), 'codex-review.md'))}"${freshModel.flag} "${shq(`You are the independent reviewer — FRESH EYES. Read and follow only the brief at ${fresh}, including its Rules section. Do not open any other file in that folder. ${roleSentence(CODEX_ROLE.fresh)} Read-only: no builds, no tests, no edits. Your final message is the report in the shape the brief gives.`)}" < /dev/null > "${shqPath(path.join(path.dirname(brief), 'codex.log'))}" 2>&1`, '```', '', ...freshModel.note,
-  ];
+  const otherBlock = () => {
+    if (other !== 'codex') return secondBlock({ title: 'Second reviewer (Claude, the other engine)', other, repo, brief: secondBriefPath(brief), dir, name: 'second-review' });
+    const freshModel = codexModel(CODEX_ROLE.fresh, codexHome, env);
+    return ['## Fresh eyes (Codex) — Bash, run_in_background', '',
+      '```bash', `cd "${shq(repo)}" && codex exec -s read-only -c model_reasoning_effort="xhigh" -C "${shq(repo)}" -o "${shqPath(path.join(path.dirname(brief), 'codex-review.md'))}"${freshModel.flag} "${shq(`You are the independent reviewer — FRESH EYES. Read and follow only the brief at ${fresh}, including its Rules section. Do not open any other file in that folder. ${roleSentence(CODEX_ROLE.fresh)} Read-only: no builds, no tests, no edits. Your final message is the report in the shape the brief gives.`)}" < /dev/null > "${shqPath(path.join(path.dirname(brief), 'codex.log'))}" 2>&1`, '```', '', ...freshModel.note];
+  };
+  const engineLine = other === 'codex' ? 'Engine: Claude — the reviewers below are Claude agents; Codex is the one other engine.'
+    : 'Engine: Claude — the reviewers below are Claude agents; Codex is not on this machine, so the second reviewer (a fresh claude -p process, never on Opus) is the one other engine.';
   return [
     '# Launch lines (copy as they are)', '',
-    'Engine: Claude — the reviewers below are Claude agents; Codex is the one other engine.', '',
+    engineLine, '',
     ...(sizeNote ? [sizeNote, ''] : []),
     // The Test designer is a Big-task seat (loop-rare-cases.md, the expert panel); a tiny, small or medium change
     // listed it too, and the line looked like a step to run (2026-11-13).
-    ...(two ? [] : designerDone ? [`Test designer: already ran before code (${designerDone})`, ''] : ['## Test designer — Agent sanad:braintrust-expert-sonnet, run_in_background', '',
-    `Seat: Test designer. Read your role guide first: ${BRAINTRUST}/experts/test-designer.md. Use the [TEST] lines of the stack's playbooks in ${BRAINTRUST}/playbooks/. Read-only. The task's brief: ${brief} — read its Ticket, Check and Rules sections. Code: ${repo}, branch ${branch}. ${areaLine(changed)} Deliver per your guide.`, '', DESIGNER_AGAIN, '']),
-    '## Fresh eyes (Claude) — Agent sanad:independent-reviewer, run_in_background', '',
+    ...(two ? [] : designerDone ? [`Test designer: already ran before code (${designerDone})`, ''] : [`## Test designer — Agent sanad:braintrust-expert-sonnet${agentModel('practical', env)}, run_in_background`, '',
+    `Seat: Test designer. Read your role guide first: ${BRAINTRUST}/experts/test-designer.md. ${playbookSentence(guides)} Read-only. The task's brief: ${brief} — read its Ticket, Check and Rules sections. Code: ${repo}, branch ${branch}. ${areaLine(changed)} Deliver per your guide.`, '', DESIGNER_AGAIN, '']),
+    `## Fresh eyes (Claude) — Agent sanad:independent-reviewer${agentModel('risk', env)}, run_in_background`, '',
     `You are the independent reviewer — FRESH EYES whole-PR review. Read and follow only the brief at ${fresh}, including its Rules section. Do not open any other file in that folder. ${size === 'medium' ? WHOLE_DIFF_FULL + ' ' : ''}Read-only: no builds, no tests, no edits.`, '',
     // 2026-11-28 (owner, batch c task 2): no Claude whole-diff seat; the risk files, fresh eyes and the other engine.
-    ...(two ? [...codexFresh, two, ''] : [
-      ...riskLaunch({ brief, facts, changed }),
-      ...codexFresh,
+    ...(two ? [...otherBlock(), two, ''] : [
+      ...riskLaunch({ brief, facts, changed, env }),
+      ...otherBlock(),
     ]),
   ].join('\n');
 }
@@ -943,16 +1009,19 @@ export function buildRecheckBrief({ repo, branch, from, to, round, fromRound = '
 // `risk`: the fix's risk signals with their files (fixSignals); with one, the risk reviewer re-checks too.
 // `bigFix` (2026-11-29, owner, task 2): a fix over RECHECK_LIMIT is no new review of the whole change. Its own diff is read
 // in full, once, by the other engine's fresh-eyes seat, launched beside the task engine's re-check.
-function bigFixSeat({ brief, repo, round, engine, codexHome }) {
+// 2026-12-12 (PR 3, D2): on a Claude task without Codex the other engine is the second reviewer: it reads the fix's own
+// second brief (<brief>-second.md: the ticket and the fix's diff) and writes second-bigfix-<round>.md.
+function bigFixSeat({ brief, repo, round, engine, codexHome, env = process.env, other = 'codex' }) {
   const dir = path.posix.dirname(String(brief).replace(/\\/g, '/'));
   const prompt = `You are the independent reviewer — re-check, FRESH EYES of the other engine on this large fix as its own diff (never the whole change). Read and follow only the brief at ${brief}. Do not open any other file in that folder. Read every file the fix changed, whole. Read-only: no builds, no tests, no edits. Your final message is the report in the shape the brief gives.`;
   if (engine === 'codex') return ['## Large fix, fresh eyes of the other engine (Claude) — Bash, run_in_background (claude -p), once', '',
-    '```bash', `cd "${shq(repo)}" && ${CLAUDE_REVIEWER()} "${shq(prompt)}" < /dev/null > "${shq(`${dir}/claude-bigfix-${round}.md`)}" 2> "${shq(`${dir}/claude-bigfix-${round}.log`)}"`, '```', ''];
+    '```bash', `cd "${shq(repo)}" && ${CLAUDE_REVIEWER(env)} "${shq(prompt)}" < /dev/null > "${shq(`${dir}/claude-bigfix-${round}.md`)}" 2> "${shq(`${dir}/claude-bigfix-${round}.log`)}"`, '```', ''];
+  if (other !== 'codex') return secondBlock({ title: 'Large fix, the second reviewer (Claude, the other engine), once', other, repo, brief: secondBriefPath(brief), dir, name: `second-bigfix-${round}`, extra: ' This is a large fix, read as its own diff (never the whole change): read every file it changed, whole.' });
   return ['## Large fix, fresh eyes of the other engine (Codex) — Bash, run_in_background, once', '',
-    ...codexRun({ repo, out: `${dir}/codex-bigfix-${round}.md`, log: `${dir}/codex-bigfix-${round}.log`, prompt: `${prompt} ${roleSentence(CODEX_ROLE.fresh)}`, role: CODEX_ROLE.fresh, codexHome })];
+    ...codexRun({ repo, out: `${dir}/codex-bigfix-${round}.md`, log: `${dir}/codex-bigfix-${round}.log`, prompt: `${prompt} ${roleSentence(CODEX_ROLE.fresh)}`, role: CODEX_ROLE.fresh, codexHome, env })];
 }
 
-export function buildRecheckLaunch({ brief, repo, round, engine = 'claude', risk = {}, files = [], codexHome = '', short = false, bigFix = false }) {
+export function buildRecheckLaunch({ brief, repo, round, engine = 'claude', risk = {}, files = [], codexHome = '', short = false, bigFix = false, env = process.env, other = 'codex' }) {
   if (!ENGINES.includes(engine)) throw new Error('--engine must be one of ' + ENGINES.join(', '));
   // `risk` null: the size check gave no signals, so the risk reviewer gets every changed file and every question.
   const withRisk = risk === null || Object.keys(risk).length > 0;
@@ -961,16 +1030,16 @@ export function buildRecheckLaunch({ brief, repo, round, engine = 'claude', risk
     ...riskBody({ facts: { signals: risk }, changed: files })];
   const dir = path.posix.dirname(String(brief).replace(/\\/g, '/'));
   const tail = ' Your final message is the report in the shape the brief gives.';
-  const codex = (name, prompt, role) => codexRun({ repo, out: `${dir}/codex-recheck-${round}${name}.md`, log: `${dir}/codex-recheck-${round}${name}.log`, prompt, role, codexHome });
+  const codex = (name, prompt, role) => codexRun({ repo, out: `${dir}/codex-recheck-${round}${name}.md`, log: `${dir}/codex-recheck-${round}${name}.log`, prompt, role, codexHome, env });
   return [
     '# Launch lines (copy as they are)', '',
     `Engine: ${engine === 'codex' ? 'Codex' : 'Claude'} — ${short ? 'the short check after the last round (no new round)' : `re-check, round ${round}`}: ${withRisk ? 'the whole-diff reviewer and the risk reviewer (a changed file carries a risk signal)' : 'the whole-diff reviewer'}.`, '',
     ...(engine === 'codex'
       ? ['## Re-check, whole diff (Codex) — Bash, run_in_background', '', ...codex('', `${whole} ${roleSentence(CODEX_ROLE.whole)}${tail}`, CODEX_ROLE.whole),
         ...(withRisk ? ['## Re-check, risk files (Codex) — Bash, run_in_background', '', ...codex('-risk', [`${riskPrompt[0]} ${roleSentence(CODEX_ROLE.risk)}${tail}`, ...riskPrompt.slice(1)].join('\n'), CODEX_ROLE.risk)] : [])]
-      : ['## Re-check, whole diff (Claude) — Agent sanad:recheck-reviewer, run_in_background', '', whole, '',
-        ...(withRisk ? ['## Re-check, risk files (Claude) — Agent sanad:independent-reviewer, run_in_background', '', ...riskPrompt, ''] : [])]),
-    ...(bigFix ? bigFixSeat({ brief, repo, round, engine, codexHome }) : []),
+      : [`## Re-check, whole diff (Claude) — Agent sanad:recheck-reviewer${agentModel('recheck', env)}, run_in_background`, '', whole, '',
+        ...(withRisk ? [`## Re-check, risk files (Claude) — Agent sanad:independent-reviewer${agentModel('risk', env)}, run_in_background`, '', ...riskPrompt, ''] : [])]),
+    ...(bigFix ? bigFixSeat({ brief, repo, round, engine, codexHome, env, other }) : []),
   ].join('\n');
 }
 
@@ -1145,6 +1214,17 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
       try { execFileSync('git', ['update-ref', ref, head], { cwd: repo, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'], encoding: 'utf8' }); return ''; }
       catch (e) { return `NOTE: the ref ${ref} could not be written (${String(e.stderr || e.message).trim().split(/\r?\n/)[0]}): commit ${head.slice(0, 12)} is not kept alive after an amend.\n`; }
     };
+    // 2026-12-12 (PR 3, D2): a large fix on a Claude task without Codex is read by the second reviewer, from its own brief
+    // (the ticket and the fix's diff, <brief>-second.md). { other, line }: the seat for the launch and the line to print.
+    const bigFixSecond = ({ engine: eng, bigFix, briefFile, branch: br, from }) => {
+      if (eng !== 'claude' || !bigFix) return { other: 'codex', line: '' };
+      const seat = otherSeat(process.env);
+      if (seat === 'codex') return { other: seat, line: '' };
+      if (seat.blocker) return { other: seat, line: seat.blocker + '\n' };
+      const file = secondBriefPath(briefFile);
+      fs.writeFileSync(file, buildSecondBrief({ repo, branch: br, ticket: fs.readFileSync(o.ticket, 'utf8'), diff: secondDiff({ repo, from, to: head }), size: savedSize(notesDir) }));
+      return { other: seat, line: `SECOND: ${file} · ${seat.agent} (${seat.why})\n` };
+    };
     if (o.recheck) {
       const pins = readPins(notesDir);
       if (!pins.some(p => p.kind === 'full')) throw new Error(`--recheck needs a full review round first, and ${notePaths(notesDir).pins} holds none: run the review with --pin, make the fix, commit it, then --recheck`);
@@ -1179,9 +1259,10 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
         const briefFile = path.join(notesDir, `brief-short-${saved.round}.md`), launchFile = path.join(notesDir, 'launch.md');
         const engineNow = resolveEngine(notesDir, o.engine);
         fs.writeFileSync(briefFile, buildRecheckBrief({ repo, branch: branchNow, from: last.commit, to: head, code: codeBlock({ repo, mergeBase: last.commit, pin: head, rows: range.rows || [] }), round: saved.round, fromRound: last.round, files, callers: testsOnly ? { tests: true } : range.failed ? { failed: range.failed } : { text: range.callers }, notes, decided: outside.decided, decisions, notesDir: notesDir.replace(/\\/g, '/'), short: { afterRound, testsOnly, tooLarge } }));
-        fs.writeFileSync(launchFile, buildRecheckLaunch({ brief: briefFile.replace(/\\/g, '/'), repo, round: saved.round, engine: engineNow, risk, files, short: true, bigFix: tooLarge.length > 0 }));
+        const second = bigFixSecond({ engine: engineNow, bigFix: tooLarge.length > 0, briefFile, branch: branchNow, from: last.commit });
+        fs.writeFileSync(launchFile, buildRecheckLaunch({ brief: briefFile.replace(/\\/g, '/'), repo, round: saved.round, engine: engineNow, risk, files, short: true, bigFix: tooLarge.length > 0, other: second.other }));
         const code = files.filter(f => isCodeFile(f.name) && !TEST_FILE.test(f.name));
-        process.stdout.write(refNote + `ENGINE: ${engineNow}\n` +
+        process.stdout.write(refNote + `ENGINE: ${engineNow}\n` + second.line +
           `SHORT CHECK: after round ${afterRound}, the last round (no new round) · ${testsOnly ? 'test files only' : 'product code'} · git diff ${last.commit.slice(0, 12)} ${head.slice(0, 12)} · ${files.length} file(s), ${code.reduce((s, f) => s + f.lines, 0)} code line(s) · seats: ${saved.seats.join(', ')}\n` +
           `BRIEF: ${briefFile}\nLAUNCH: ${launchFile}\n`);
         return;
@@ -1202,9 +1283,10 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
         const briefFile = path.join(notesDir, `brief-recheck-${saved.round}.md`), launchFile = path.join(notesDir, 'launch.md');
         const engineNow = resolveEngine(notesDir, o.engine);
         fs.writeFileSync(briefFile, buildRecheckBrief({ repo, branch: branchNow, from: last.commit, to: head, code: codeBlock({ repo, mergeBase: last.commit, pin: head, rows: range.rows }), round: saved.round, fromRound: last.round, files, callers: range.failed ? { failed: range.failed } : { text: range.callers }, notes, decided: outside.decided, decisions, notesDir: notesDir.replace(/\\/g, '/'), bigFix: tooLarge }));
-        fs.writeFileSync(launchFile, buildRecheckLaunch({ brief: briefFile.replace(/\\/g, '/'), repo, round: saved.round, engine: engineNow, risk, files, bigFix: tooLarge.length > 0 }));
+        const second = bigFixSecond({ engine: engineNow, bigFix: tooLarge.length > 0, briefFile, branch: branchNow, from: last.commit });
+        fs.writeFileSync(launchFile, buildRecheckLaunch({ brief: briefFile.replace(/\\/g, '/'), repo, round: saved.round, engine: engineNow, risk, files, bigFix: tooLarge.length > 0, other: second.other }));
         const code = files.filter(f => isCodeFile(f.name) && !TEST_FILE.test(f.name));
-        process.stdout.write(refNote + (facts.failed ? `SIZE CHECK FAILED: ${facts.failed}\n` : '') + `ENGINE: ${engineNow}\n` +
+        process.stdout.write(refNote + (facts.failed ? `SIZE CHECK FAILED: ${facts.failed}\n` : '') + `ENGINE: ${engineNow}\n` + second.line +
           `RECHECK: round ${saved.round} · git diff ${last.commit.slice(0, 12)} ${head.slice(0, 12)} · ${files.length} file(s), ${code.reduce((s, f) => s + f.lines, 0)} code line(s) in ${code.length} code file(s) · seats: ${saved.seats.join(', ')} · notes: ${notes.failed ? 'not read (' + notes.failed + ')' : notes.list.length} · callers: ${range.failed ? 'not given' : range.callers ? 'yes' : 'none found'}\n` +
           `BRIEF: ${briefFile}\nLAUNCH: ${launchFile}\n`);
         return;
@@ -1260,9 +1342,17 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
     // 2026-11-17: the notes folder is the folder of --out; a saved report names itself, the flag only says so.
     const reqTime = Math.max(fs.statSync(o.lines).mtimeMs, fs.statSync(o.check).mtimeMs);
     const designerDone = designerReport(path.dirname(out), reqTime) || (o['designer-done'] ? '--designer-done' : '');
+    // 2026-12-12 (PR 3, D1/D2): a Claude task without Codex gets the second reviewer and its own brief; with Codex, today's plan.
+    const other = engine === 'claude' ? otherSeat(process.env) : 'codex';
+    let secondLine = '';
+    if (other !== 'codex' && !other.blocker) {
+      const second = secondBriefPath(out);
+      fs.writeFileSync(second, buildSecondBrief({ repo: copy || repo, branch, ticket, diff: secondDiff({ repo, from: mergeBase, to: head }), size: chosen.size }));
+      secondLine = `SECOND: ${second} · ${other.agent} (${other.why})\n`;
+    } else if (other !== 'codex') secondLine = other.blocker + '\n';
     // With a copy, the launch lines name it: the reviewers (and the Codex -C path) read the pinned commit there.
-    fs.writeFileSync(launch, buildLaunch({ brief: out.replace(/\\/g, '/'), fresh: fresh.replace(/\\/g, '/'), repo: copy || repo, branch, size: chosen.size, sizeNote: chosen.note, facts, changed: changedFiles, designerDone, engine }));
-    process.stdout.write((chosen.note ? chosen.note + '\n' : '') + (facts.failed ? `SIZE CHECK FAILED: ${facts.failed}\n` : '') + `ENGINE: ${engine}\n` + pinLines +
+    fs.writeFileSync(launch, buildLaunch({ brief: out.replace(/\\/g, '/'), fresh: fresh.replace(/\\/g, '/'), repo: copy || repo, branch, size: chosen.size, sizeNote: chosen.note, facts, changed: changedFiles, designerDone, engine, other, guides: stackGuides(repo) }));
+    process.stdout.write((chosen.note ? chosen.note + '\n' : '') + (facts.failed ? `SIZE CHECK FAILED: ${facts.failed}\n` : '') + `ENGINE: ${engine}\n` + pinLines + secondLine +
       `BRIEF: ${out} · ${checks.length} check line(s) C1..C${checks.length} · ${outside.other.length + outside.touched.length} known item(s), ${outside.touched.length} in touched files, ${outside.decided.length + decisions.length} decided · callers: ${facts.failed ? 'SIZE CHECK FAILED' : facts.callers ? 'yes' : 'none yet'} · proof: ${proof.length ? 'yes' : lightLane ? 'none (light path)' : 'none yet'} · ${changedFiles.length} changed file(s), ${changedFiles.length - tracked.length} new untracked · places: ${placesState ? `${placesState.count}, ${placesState.open.length} open` : 'none (text-only change)'}\n` +
       `FRESH: ${fresh}\nLAUNCH: ${launch}\n`);
   })(); } catch (error) {

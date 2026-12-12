@@ -16,6 +16,16 @@ const scripts = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..',
 const script = path.join(scripts, 'review-brief.mjs');
 const roots = [];
 test.after(() => { for (const r of roots) { try { dropCopy(r); } catch { /* a temp folder */ } } });
+// 2026-12-12 (PR 3, D1): Codex is the other engine only when `codex` is on PATH and its home exists; else the plan holds
+// the second reviewer (pr3-second-reviewer.test.mjs). These plans keep Codex: a stub codex (never run) and an empty home.
+{
+  const bin = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'codex-bin-')));
+  fs.writeFileSync(path.join(bin, 'codex'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'codex.cmd'), '@exit /b 0\r\n');
+  const key = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') || 'PATH';
+  process.env[key] = bin + path.delimiter + (process.env[key] || '');
+  process.env.SANAD_CODEX_HOME = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'codex-home-empty-')));
+}
 
 // A repository with one task commit (A) on a branch off main, and a notes folder outside it with every input.
 function fixture() {

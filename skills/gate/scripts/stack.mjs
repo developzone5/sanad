@@ -13,13 +13,18 @@
 // database found is MySQL, SQL Server, PostgreSQL or SQLite. `unproven` says what is not covered; the line stays as it
 // was, and the plain output ends with " · proven" or " · not proven — …".
 //
-// Usage: node stack.mjs --repo <path> [--json] [--fresh]
+// 2026-12-12 (owner, PR 3 item 3: "expert guides by stack"): guidesFor(stack) names the exact playbook files of the
+// stack and the seats it calls for, so a seat prompt names those files and never "the stack's playbooks". `--guides`
+// prints them. An unproven stack gets no playbook, and the line says why.
+//
+// Usage: node stack.mjs --repo <path> [--json] [--fresh] [--guides]
 // Exit 0 with the line (or JSON); 2 when the path is not a git repository.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { isMain } from './is-main.mjs';
 
 // The marker files of a language with no playbook are read too (review 2026-12-11, N8): a React page with a Python API
@@ -154,6 +159,44 @@ export function stackText(stack) {
   return 'Stack: ' + stack.line + (stack.proven ? ' · proven' : ' · not proven — the first task finds and tries the test and build commands');
 }
 
+// The braintrust playbooks of this plugin, from this file's own place (as review-brief.mjs finds its BRAINTRUST folder).
+export const PLAYBOOK_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'braintrust', 'playbooks').replace(/\\/g, '/');
+// The playbook of each database that has one. SQLite is proven but has no playbook of its own.
+const DB_PLAYBOOKS = { 'MySQL': 'mysql.md', 'SQL Server': 'sqlserver.md', 'PostgreSQL': 'postgresql.md' };
+
+/**
+ * The expert guides of a stack (readStack's or parse's result): `playbooks` (absolute paths, forward slashes),
+ * `seats` ({ database, clientState }: the stack-driven seats) and one plain `line`.
+ * dotnet.md for .NET; react.md for React or Next.js; nextjs.md for Next.js; one playbook per database found.
+ * The database seat sits when the stack has a database or an ORM (EF Core counts); client state with React or Next.js.
+ * An unproven stack gets no playbook at all: its rules would only cover a part of the code.
+ */
+export function guidesFor(stack, { dir = PLAYBOOK_DIR } = {}) {
+  const s = stack && typeof stack === 'object' ? stack : null;
+  const list = (v) => (Array.isArray(v) ? v : []);
+  const frontends = list(s && s.frontends), databases = list(s && s.databases), orms = list(s && s.orms);
+  const otherDb = list(s && s.unproven).some(u => /^database: /.test(String(u)));
+  const seats = {
+    database: databases.length > 0 || orms.length > 0 || Boolean(s && s.backend && s.backend.ef) || otherDb,
+    clientState: frontends.includes('React') || frontends.includes('Next.js'),
+  };
+  const seatWords = [seats.database && 'database', seats.clientState && 'client state'].filter(Boolean);
+  const seatPart = ' · seats: ' + (seatWords.length ? seatWords.join(', ') : 'no database or client-state seat');
+  if (!s) return { playbooks: [], seats, line: 'Playbooks: none — the stack was not read' + seatPart };
+  if (!s.proven) {
+    const why = list(s.unproven).join('; ') || 'not proven';
+    return { playbooks: [], seats, line: `Playbooks: none — the stack is not proven (${why}); the seats review from the code alone` + seatPart };
+  }
+  const names = [];
+  if (s.backend && s.backend.name === '.NET') names.push('dotnet.md');
+  if (seats.clientState) names.push('react.md');
+  if (frontends.includes('Next.js')) names.push('nextjs.md');
+  for (const db of databases) if (DB_PLAYBOOKS[db]) names.push(DB_PLAYBOOKS[db]);
+  const base = String(dir).replace(/\\/g, '/').replace(/\/+$/, '');
+  const playbooks = [...new Set(names)].map(n => base + '/' + n);
+  return { playbooks, seats, line: 'Playbooks: ' + (playbooks.length ? playbooks.join(', ') : 'none') + seatPart };
+}
+
 function inputs(repo) {
   const tracked = git(repo, ['ls-files', '-s', '-z']).split('\0').filter(Boolean)
     .map(l => ({ id: l.split(/\s+/)[1], name: l.slice(l.indexOf('\t') + 1) })).filter(f => STACK_FILE.test(f.name) && !SKIP.test(f.name));
@@ -192,9 +235,11 @@ if (isMain(import.meta.url)) {
   try {
     if (at < 0 || !argv[at + 1]) throw new Error('--repo is required.');
     const stack = readStack(argv[at + 1], { fresh: argv.includes('--fresh') });
-    process.stdout.write((argv.includes('--json') ? JSON.stringify(stack) : stackText(stack)) + '\n');
+    const json = argv.includes('--json');
+    if (argv.includes('--guides')) { const g = guidesFor(stack); process.stdout.write((json ? JSON.stringify(g) : g.line) + '\n'); }
+    else process.stdout.write((json ? JSON.stringify(stack) : stackText(stack)) + '\n');
   } catch (error) {
-    process.stderr.write('STACK: ' + String(error.message).split('\n')[0] + '\nUsage: node stack.mjs --repo <path> [--json] [--fresh]\n');
+    process.stderr.write('STACK: ' + String(error.message).split('\n')[0] + '\nUsage: node stack.mjs --repo <path> [--json] [--fresh] [--guides]\n');
     process.exitCode = 2;
   }
 }
