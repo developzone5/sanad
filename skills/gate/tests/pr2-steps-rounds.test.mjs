@@ -50,6 +50,13 @@ test('[D4][F9] the last round always runs the whole proof: a leftover partialCou
     assert.doesNotMatch(p[0], /--changed-since/, JSON.stringify(proof));
     assert.doesNotMatch(text(last(proof)), /red-proof\.mjs [^\n]*--changed-since/, JSON.stringify(proof));
   }
+  // Always: also while the checks before the proof have not passed yet. They no longer hold the proof (D1), so the last
+  // round runs the whole proof beside them; before PR 2 it waited for them.
+  const early = facts({ pins: [full, fix, again], lastPin: again, pinAtHead: true, reviewReported: true, checks: { beforeProof: false } });
+  const p = proofLines(early);
+  assert.equal(p.length, 1, 'the whole proof starts beside the checks before the proof');
+  assert.doesNotMatch(p[0], /--changed-since/);
+  assert.doesNotMatch(text(early), /the proof waits: the checks before the proof/);
 });
 
 test('[D4][F9] a fix round runs the partial proof since the review before; a leftover wholeNeeded fact changes nothing', () => {
@@ -58,6 +65,11 @@ test('[D4][F9] a fix round runs the partial proof since the review before; a lef
     assert.match(out, /red-proof\.mjs [^\n]*--changed-since refs\/sanad\/review\/t\/1 /, JSON.stringify(proof));
     assert.doesNotMatch(out, /shared helper whose callers cannot be found/);
   }
+  // Right after the fix commit the checks before the proof have not passed yet: they no longer hold the partial proof
+  // (D1); before PR 2 the fix round printed "the proof and the re-check wait" instead.
+  const early = text(facts({ pins: [full], lastPin: full, checks: { beforeProof: false } }));
+  assert.match(early, /red-proof\.mjs [^\n]*--changed-since refs\/sanad\/review\/t\/1 /);
+  assert.doesNotMatch(early, /the proof and the re-check wait/);
   // The break proof runs whole until a break run of this task passed, with its reason.
   const out = text(facts({ pins: [full], lastPin: full, proof: { breaksEver: false } }));
   assert.match(out, /red-proof\.mjs (?:(?!--changed-since)[^\n])*\n {2}the break proof, whole: no break run of this task has passed yet/);

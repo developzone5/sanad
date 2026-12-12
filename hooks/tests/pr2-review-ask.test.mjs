@@ -58,7 +58,7 @@ test('F4: a question on the line before the last is a question too', () => {
   assert.deepEqual(stop('Shall I also sort the rows?\nNo: the ticket asks for none.\nThe export writes CSV.\nThe tests pass.'), {});
 });
 
-test('F4: an exception word outside the question sentence does not let the question through', () => {
+test('F4: an exception word outside the question sentence does not let the question through; inside it, or a mark the workflow prints on its line, it still stops for the owner', () => {
   for (const text of [
     'I pushed nothing yet; the fix is local. Shall I rename the helper too?',
     'The browser shows the new list.\n\nShould the file name carry the date?',
@@ -68,9 +68,7 @@ test('F4: an exception word outside the question sentence does not let the quest
     'The check is not blocked. Shall I also add the header row?',
     'حذفت السطر القديم.\n\nهل أضيف التاريخ إلى اسم الملف؟',
   ]) assert.ok(blocked(stop(text)), text);
-});
-
-test('F4: the exception inside the question sentence, or a mark the workflow prints on its line, still stops for the owner', () => {
+  // The exception inside the question sentence, or a mark the workflow prints on its line: the question stops for the owner.
   for (const text of [
     'The fix is committed. Shall I push the branch now?',
     'Where it goes: Pushing feat/export → PR base staging. Approve?',

@@ -11,7 +11,9 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { STEPS } from '../scripts/steps.mjs';
 import { repoKey, recordFile } from '../scripts/project.mjs';
-import { linkedTickets, linkedLines, readLinked, ownIds, termsOf } from '../scripts/linked-tickets.mjs';
+// linked-tickets.mjs is new in PR 2. It is loaded here so this file still loads on the code before PR 2, where the plan's
+// tests then fail by their own assertions; the parts test asserts the exports first.
+const { linkedTickets, linkedLines, readLinked, ownIds, termsOf } = await import('../scripts/linked-tickets.mjs').catch(() => ({}));
 
 const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'pr2-steps-plan-'))).replace(/\\/g, '/');
 process.env.SANAD_STATE_DIR = root + '/state';
@@ -110,6 +112,7 @@ test('[D7] a linked ticket that names a place or a ticket line\'s text of this t
 });
 
 test('[D7] the parts: the task\'s own ID, the terms of a text, and no clash from a line that only names the linked ticket', () => {
+  for (const [name, fn] of Object.entries({ linkedTickets, linkedLines, readLinked, ownIds, termsOf })) assert.equal(typeof fn, 'function', `${name} is exported`);
   assert.deepEqual(ownIds('Related: ABC-1\nABC-825 show the date\n'), ['ABC-825']);
   assert.deepEqual(ownIds('no id here'), []);
   assert.deepEqual(termsOf('save() user.roles and "No date", e.g this').sort(), ['"No date"', 'save()', 'user.roles'].sort());

@@ -96,6 +96,11 @@ test('[D11] a state folder inside the repository is refused: Sanad never adds it
   assert.equal(r.status, 2);
   assert.match(r.stderr, /would be inside the repository/);
   assert.equal(fs.existsSync(path.join(dir, '.sanad-state')), false);
+  // The store's own reader refuses it too, so no caller of the helper writes there.
+  process.env.SANAD_STATE_DIR = path.join(dir, '.sanad-state');
+  try { assert.throws(() => storeOf(dir), /would be inside the repository/); }
+  finally { process.env.SANAD_STATE_DIR = state; }
+  assert.equal(fs.existsSync(path.join(dir, '.sanad-state')), false);
 });
 
 test('[D11] the task start shows the lessons with the project lines, OLD ones marked; none saved prints nothing; work trees of one clone share them', () => {

@@ -10,9 +10,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import * as linked from '../scripts/linked-tickets.mjs';
-import { addToBacklog } from '../scripts/backlog.mjs';
 import { dropCopy } from '../scripts/review-copy.mjs';
+
+// linked-tickets.mjs and backlog.mjs are new in PR 2. They are loaded here so this file still loads on the code before
+// PR 2, where F7, F8 and F13 then fail by their own assertions; each test that calls one asserts its export first.
+const linked = await import('../scripts/linked-tickets.mjs').catch(() => ({}));
+const { addToBacklog } = await import('../scripts/backlog.mjs').catch(() => ({}));
 
 const scripts = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts');
 const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'pr2-review-gate-')));
@@ -120,6 +123,7 @@ test('[F14] the review brief lists the backlog\'s items as open and not decided 
   git('checkout', '-q', '-b', 'task');
   fs.writeFileSync(path.join(repo, 'a.js'), 'export const valueOfA = 2;\n');
   git('add', '-A'); git('commit', '-qm', 'task');
+  assert.equal(typeof addToBacklog, 'function', 'addToBacklog is exported');
   addToBacklog(repo, ['c.js:1 — a slow export'], env);
   for (const [name, text] of [['ticket.md', 'The value is 2.\n'], ['lines.md', '- The value is 2.\n'], ['check.md', '- [T1] the value is 2\n']]) fs.writeFileSync(path.join(notes, name), text);
   const places = path.join(notes, 'places.md');

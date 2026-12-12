@@ -94,7 +94,7 @@ function siblingsFolder() {
 }
 const siblings = (args) => spawnSync(process.execPath, [path.join(scripts, 'siblings.mjs'), ...args], { encoding: 'utf8', windowsHide: true });
 
-test('[I5] sanad.lateCheckLines false is read by nothing: the second look starts with no check.md, and a later check line is a NOTE', () => {
+test('[I5][I12] sanad.lateCheckLines false is read by nothing: the second look starts with no check.md, and a later check line is a NOTE; the tests\' neutral git config no longer sets the retired switches', () => {
   const { repo, notes } = siblingsFolder();
   gitIn(repo, 'config', 'sanad.lateCheckLines', 'false');
   const brief = siblings(['--brief', '--notes', notes, '--repo', repo]);
@@ -107,6 +107,13 @@ test('[I5] sanad.lateCheckLines false is read by nothing: the second look starts
   const check = siblings(['--check', path.join(notes, 'siblings.md'), '--places', path.join(notes, 'places.md'), '--lines', path.join(notes, 'lines.md'), '--repo', repo]);
   assert.equal(check.status, 0, check.stdout + check.stderr);
   assert.match(check.stdout, /^NOTE: C1 added after the second look$/m);
+  // Review I12: the tests' neutral git config no longer sets the retired switches (sanad.lateCheckLines, sanad.stopRound).
+  const url = pathToFileURL(path.join(here, 'neutral-git-config.mjs')).href;
+  const neutral = spawnSync(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(url)}); process.stdout.write((await import('node:fs')).readFileSync(process.env.GIT_CONFIG_GLOBAL, 'utf8'));`],
+    { encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: emptyConfig }, windowsHide: true });
+  assert.equal(neutral.status, 0, neutral.stderr);
+  assert.match(neutral.stdout, /^\[sanad\]$/m);
+  assert.doesNotMatch(neutral.stdout, /stopRound|lateCheckLines/i);
 });
 
 test('[I6] ready holds "notes" on a place added after the go until the builder\'s default is recorded, and never says "ask"', async () => {
@@ -154,7 +161,7 @@ test('[I8] the end list prints the backlog command for a reviewer\'s OUTSIDE PR 
   assert.match(ready[ready.length - 2], /learnings\.mjs add /);
 });
 
-test('[I9] sanad.mjs end prints the TASK REPORT after END DONE, with the tokens of the session log', async () => {
+test('[I9][F10] sanad.mjs end prints the TASK REPORT after END DONE, with the tokens of the session log; once, as end adds none when the gate step printed it', async () => {
   const fx = await task();
   // Each step `end` runs is `node <tool> …` through bash: a `node` first on PATH that passes stands in for them.
   const shim = path.join(fx.dir, 'shim');
@@ -176,25 +183,24 @@ test('[I9] sanad.mjs end prints the TASK REPORT after END DONE, with the tokens 
   assert.ok(out.indexOf('TASK REPORT:') > out.indexOf('END DONE'), out);
   // Review F10: every session log of the repository is read; the line names how many were read and counted.
   assert.match(out, /^TASK REPORT: usage — input 1,200 · output 34 · cache write 5 · cache read 7 tokens \(1 reply · 1 of 1 session log read had replies inside the task's time\)$/m);
-});
 
-test('[F10] sanad.mjs end prints the TASK REPORT once: the gate step printed it, so end adds none', async () => {
-  const fx = await task();
+  // Review F10: once. When the gate step printed the report, end adds none.
+  const gx = await task();
   // The stand-in `node` prints the report for the gate step (notes.mjs verdict --gate), as the real gate does.
-  const shim = path.join(fx.dir, 'shim');
-  fs.mkdirSync(shim);
-  fs.writeFileSync(path.join(shim, 'node'), '#!/bin/sh\ncase "$*" in *"verdict --gate"*) echo "TASK REPORT: time — 1 min wall"; echo "TASK REPORT: usage — input 1";; esac\nexit 0\n', { mode: 0o755 });
-  const keep = { PATH: process.env.PATH, SANAD_PROJECTS_DIR: process.env.SANAD_PROJECTS_DIR };
-  process.env.PATH = shim + path.delimiter + process.env.PATH;
-  process.env.SANAD_PROJECTS_DIR = path.join(fx.dir, 'projects');
-  process.env.SANAD_STATE_DIR = fx.state;
-  const lines = [];
-  try { await sanad.main(['end', '--repo', fx.repo, '--notes', fx.notes], (l) => lines.push(l), {}); }
-  finally { process.env.PATH = keep.PATH; if (keep.SANAD_PROJECTS_DIR === undefined) delete process.env.SANAD_PROJECTS_DIR; else process.env.SANAD_PROJECTS_DIR = keep.SANAD_PROJECTS_DIR; }
-  const out = lines.join('\n');
-  assert.match(out, /^END DONE/m, out);
-  assert.equal(lines.filter((l) => /TASK REPORT: time/.test(l)).length, 1, out);
-  assert.equal(lines.filter((l) => /TASK REPORT: usage/.test(l)).length, 1, out);
+  const gateShim = path.join(gx.dir, 'shim');
+  fs.mkdirSync(gateShim);
+  fs.writeFileSync(path.join(gateShim, 'node'), '#!/bin/sh\ncase "$*" in *"verdict --gate"*) echo "TASK REPORT: time — 1 min wall"; echo "TASK REPORT: usage — input 1";; esac\nexit 0\n', { mode: 0o755 });
+  const gateKeep = { PATH: process.env.PATH, SANAD_PROJECTS_DIR: process.env.SANAD_PROJECTS_DIR };
+  process.env.PATH = gateShim + path.delimiter + process.env.PATH;
+  process.env.SANAD_PROJECTS_DIR = path.join(gx.dir, 'projects');
+  process.env.SANAD_STATE_DIR = gx.state;
+  const gateLines = [];
+  try { await sanad.main(['end', '--repo', gx.repo, '--notes', gx.notes], (l) => gateLines.push(l), {}); }
+  finally { process.env.PATH = gateKeep.PATH; if (gateKeep.SANAD_PROJECTS_DIR === undefined) delete process.env.SANAD_PROJECTS_DIR; else process.env.SANAD_PROJECTS_DIR = gateKeep.SANAD_PROJECTS_DIR; }
+  const gateOut = gateLines.join('\n');
+  assert.match(gateOut, /^END DONE/m, gateOut);
+  assert.equal(gateLines.filter((l) => /TASK REPORT: time/.test(l)).length, 1, gateOut);
+  assert.equal(gateLines.filter((l) => /TASK REPORT: usage/.test(l)).length, 1, gateOut);
 });
 
 test('[I10] on a fix after a review the fast check runs only the test files that read the changed file; the gate\'s run stays whole', () => {
@@ -226,13 +232,4 @@ test('[I10] on a fix after a review the fast check runs only the test files that
   assert.deepEqual(argsOf(f.suite.focusedRun).filter((w) => /\.test\.mjs$/.test(w)), ['a.test.mjs', 'b.test.mjs']);
   // Before any fix after the review (the pin is HEAD), there is no fast run.
   assert.deepEqual(sanad.fillSpecs(facts(true)).suite.fastRuns, []);
-});
-
-test('[I12] the tests\' neutral git config no longer sets the retired switches', () => {
-  const url = pathToFileURL(path.join(here, 'neutral-git-config.mjs')).href;
-  const r = spawnSync(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(url)}); process.stdout.write((await import('node:fs')).readFileSync(process.env.GIT_CONFIG_GLOBAL, 'utf8'));`],
-    { encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: emptyConfig }, windowsHide: true });
-  assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /^\[sanad\]$/m);
-  assert.doesNotMatch(r.stdout, /stopRound|lateCheckLines/i);
 });
