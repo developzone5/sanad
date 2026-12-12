@@ -58,19 +58,20 @@ test('note 1: on Big, a re-check that ended with one owner Question gets the who
 });
 
 // Note 4 (Bug): with a Bug and an undoable Question open, the notes step said "ask at once" and "after the re-check".
-test('note 4: the notes step and the end-list line both say that ask at once (loop.md:64) wins for such a Question', () => {
+// 2026-12-12 (owner, PR 2 item 5, D5): no question in the middle of a task. Both places now say the Question is not
+// asked now: the safe default is recorded (notes.mjs decide --kind mine) and the Question waits for the end list.
+test('note 4: the notes step and the end-list line both say such a Question is not asked now and its default is recorded', () => {
   const q = { n: 2, kind: 'Question', text: 'drop the old export button? it cannot be undone after the release' };
   const bug = { n: 3, kind: 'Bug', text: 'the date is a day off' };
   const f = facts({ notes: { known: true, all: [q, bug], open: [q, bug] } });
-  // 2026-12-10 (plugin PR, Part 4): the whole sentences became the parts a builder acts on: the rule it points to
-  // (loop.md:64) at both places, and the command that asks at once (notes.mjs ask --now) on the end-list line.
-  const wins = /ask at once \(loop\.md:64\) wins/;
   const step = stepText('notes', f).split('\n');
-  assert.match(step.find((l) => l.startsWith('the note check on the open notes')), wins);
+  const note = step.find((l) => l.startsWith('the note check on the open notes'));
   const end = step.find((l) => l.startsWith('FOR THE END LIST'));
-  assert.match(end, /\(notes\.mjs ask --now\)/);
-  assert.match(end, wins);
-  assert.equal(render(due(f), ctx, f).filter((l) => wins.test(l)).length, 2, 'both places, in what next prints');
+  for (const l of [note, end]) {
+    assert.match(l, /notes\.mjs decide --kind mine/);
+    assert.doesNotMatch(l, /ask --now|ask at once/);
+  }
+  assert.equal(render(due(f), ctx, f).filter((l) => /ask --now/.test(l)).length, 0, 'nothing next prints asks at once');
 });
 
 // Note 11 (Bug): a sibling field named $state was printed unquoted, and bash expanded it.

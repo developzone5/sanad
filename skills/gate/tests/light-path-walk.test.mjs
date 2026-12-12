@@ -135,12 +135,14 @@ test('[W.4] a "go quick" task reaches ready: places, code, tests and their proof
 });
 
 // Hole 6: loop.md's fix round told a Small task to run a partial break proof and the full suite.
-test('[H1.10] loop.md: the fix round of a path without breaks runs the one-run proof again; Small leaves the suite to CI; one round for Small and Medium', () => {
+// 2026-12-12 (owner, PR 2, D2 + D8): the suite is left to CI whenever the repo's CI runs it, and there is no stop round.
+test('[H1.10] loop.md: the fix round of a path without breaks runs the one-run proof again; the suite is left to CI when CI runs it; no round limit', () => {
   const loop = fs.readFileSync(path.join(scripts, '..', '..', 'sanad', 'reference', 'loop.md'), 'utf8');
   const fix = (/\*\*Fix round\.\*\*[^\n]*/.exec(loop) || [''])[0];
   assert.match(fix, /With breaks, the fix's proof is partial \(`--changed-since <the last reviewed commit>`\) once a break run passed, full after the last check; without, the one-run proof again\./);
-  assert.match(fix, /The suite runs once, at the end \(Small: CI\)\./);
-  assert.match(fix, /past the stop round \(Small, Medium: 1; Big: 3 or `sanad\.stopRound`\)/);
+  assert.match(fix, /The suite runs once, at the end \(left to CI when the repo's CI runs it\)\./);
+  assert.match(fix, /\*\*Rounds:\*\* the round count is shown, never a limit; review goes on until every note is closed\./);
+  assert.doesNotMatch(fix, /stop round|sanad\.stopRound/);
   assert.match(loop, /\*\*Breaks\*\* \(Big; Medium with a risk signal\)/);
   assert.match(loop, /No break plan: no `--breaks`, add `--strict-tests` \(one run\)\./);
   assert.ok(Buffer.byteLength(loop) < 14000, `loop.md is ${Buffer.byteLength(loop)} bytes`);

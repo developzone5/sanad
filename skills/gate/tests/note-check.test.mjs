@@ -53,7 +53,8 @@ function refused(r, reason) {
 const INSTRUCTIONS = "Before any fix. Each K line below is one note from a code review. Try to DISPROVE each note from the code: open the file and line the note names, and what calls it, and look for what makes the claim false (a guard, a caller that never sends that input, a test that already covers it). Answer with the BRIEF line given below first, then one line per note, and nothing else: 'CONFIRMED K<n> — <file:line and the input that shows it>', 'REFUTED K<n> — <file:line that makes the claim false>' or 'UNSURE K<n> — <what could not be checked>'. A note you cannot disprove with a file and line is CONFIRMED or UNSURE, never REFUTED. Read-only; do not edit.";
 const K_RULE = 'K numbers belong to this brief, not to NOTE numbers: close each note under its own NOTE <n>, found by its text.';
 // 2026-11-19: the K text no longer says "ask the user about them together": the user is asked when the answer arrives.
-const REFUTED_RULE = 'Refuted notes are not fixed now: ask the user now, with this evidence and a recommended answer; their words close each one (rule 5).';
+// 2026-12-12 (PR 2 item 5, D5): not asked now either: recorded as the builder's decision, for the end list.
+const REFUTED_RULE = 'Refuted notes are not fixed and not asked now: record each one with this evidence as your decision (notes.mjs decide --kind mine --words "K<n> refuted: no fix" --why "<the evidence>") and go on; it goes on the end list, where the user\'s words close it (rule 5).';
 
 // 2026-11-19 (groups): notes that name the same file and line are one group in the brief. Every text stays a K line
 // of its own, and the checker may give two notes of a group different verdicts.
@@ -277,17 +278,17 @@ test('--record writes one line per note: the three verdicts with their evidence,
   assert.ok(text.includes('Report: ' + slash(f.report)), text);
   // Rule 5, in the list the author reads: nothing is closed here, and a refuted note gets no fix and goes to the user.
   for (const rule of [
-    'No note is closed here (rule 5). CONFIRMED: fix it with a test. UNSURE: not proven either way; check the missing fact first (a reproducer, or the file the checker could not read), fix it only when the fact holds, and a product choice goes to the user.',
-    'REFUTED: build no fix now; ask the user with this evidence and a recommended answer, and their words close it.',
+    'No note is closed here (rule 5). CONFIRMED: fix it with a test. UNSURE: not proven either way; check the missing fact first (a reproducer, or the file the checker could not read), fix it only when the fact holds; a product choice is not asked now: take the safe default and record it as your decision (notes.mjs decide --kind mine) for the end list.',
+    'REFUTED: build no fix and do not ask now; record it with this evidence as your decision (notes.mjs decide --kind mine) for the end list, where the user\'s words close it.',
   ]) assert.ok(text.split(/\r?\n/).includes(rule), 'the list holds: ' + rule + '\n' + text);
   const out = r.stdout.split(/\r?\n/).filter(Boolean);
   assert.equal(out[0], 'NOTE CHECK: 5 note(s) — 1 confirmed, 2 refuted, 2 unsure');
   // A refuted note is not closed and not fixed: the user is asked, with the evidence (rule 5).
   // 2026-11-18: a Question is asked of the user too, with the checker's view (it is never refuted).
   assert.deepEqual(out.slice(1, 5), [
-    `ASK THE USER: K2 · ${GAP_TEXT} — refuted: tests/roles.test.ts:88 already saves a user with two roles in one school`,
-    `ASK THE USER: K3 · ${Q_TEXT} — Question, the checker's view (UNSURE): the export code is not in this repo`,
-    `ASK THE USER: K4 · ${BLOCKER_TEXT} — refuted: \`src/queue.ts:44\` takes the row with a guarded UPDATE, so one worker wins`,
+    `FOR THE END LIST: K2 · ${GAP_TEXT} — refuted: tests/roles.test.ts:88 already saves a user with two roles in one school`,
+    `FOR THE END LIST: K3 · ${Q_TEXT} — Question, the checker's view (UNSURE): the export code is not in this repo`,
+    `FOR THE END LIST: K4 · ${BLOCKER_TEXT} — refuted: \`src/queue.ts:44\` takes the row with a guarded UPDATE, so one worker wins`,
     REFUTED_RULE,
   ]);
 });
@@ -329,9 +330,9 @@ test('--record: REFUTED with fewer than 12 characters of evidence counts as UNSU
     `K5 · CONFIRMED · ${EXTRA}`,
   ]);
   assert.match(r.stdout, /^NOTE CHECK: 5 note\(s\) — 1 confirmed, 1 refuted, 3 unsure$/m);
-  assert.deepEqual(starting(r.stdout, 'ASK THE USER: '), [
-    `ASK THE USER: K3 · ${Q_TEXT} — Question, the checker's view (UNSURE (no verdict)): no view given`,
-    `ASK THE USER: K4 · ${BLOCKER_TEXT} — refuted: src/a.ts:120`]);
+  assert.deepEqual(starting(r.stdout, 'FOR THE END LIST: '), [
+    `FOR THE END LIST: K3 · ${Q_TEXT} — Question, the checker's view (UNSURE (no verdict)): no view given`,
+    `FOR THE END LIST: K4 · ${BLOCKER_TEXT} — refuted: src/a.ts:120`]);
 });
 
 test('--record: the last verdict line for a note wins; with no refuted note nobody is asked; recorded again, the list follows the newest report', () => {
@@ -348,7 +349,7 @@ test('--record: the last verdict line for a note wins; with no refuted note nobo
     `K2 · UNSURE · ${GAP} — could not find the test file`,
   ]);
   assert.match(r.stdout, /^NOTE CHECK: 5 note\(s\) — 1 confirmed, 0 refuted, 4 unsure$/m);
-  assert.deepEqual(starting(r.stdout, 'ASK THE USER').filter((l) => !l.startsWith('ASK THE USER: K3 ')), [], 'only the Question (K3) is asked of the user');
+  assert.deepEqual(starting(r.stdout, 'FOR THE END LIST').filter((l) => !l.startsWith('FOR THE END LIST: K3 ')), [], 'only the Question (K3) is asked of the user');
   assert.ok(!r.stdout.includes('Refuted notes'), r.stdout);
 
   fs.writeFileSync(f.report, `BRIEF ${f.id}\nREFUTED K1 — src/save.ts:9 returns early on every path, create included\n`);
@@ -423,7 +424,7 @@ test('--record: an answer written for an older brief is refused by its id, and a
   fs.writeFileSync(report, late);
   r = run(['--record', report, '--notes', notes]);
   assert.equal(r.status, 2, 'an answer for another brief is not recorded:\n' + r.stdout + r.stderr);
-  assert.equal(r.stdout, '', 'no totals and no ASK THE USER line');
+  assert.equal(r.stdout, '', 'no totals and no FOR THE END LIST line');
   assert.equal(fs.existsSync(list), false, 'nothing recorded');
   assert.match(first, /^[0-9a-f]{8}$/, 'the brief carries its id:\n' + firstRows.join('\n'));
   assert.ok(firstRows.some((l) => l.startsWith('First line of your answer: BRIEF ' + first)), 'the agent is asked to repeat the id:\n' + firstRows.join('\n'));
@@ -628,7 +629,7 @@ test('--record: REFUTED counts only with a file and line in its evidence; dots o
   ]);
   assert.match(r.stdout, /^NOTE CHECK: 5 note\(s\) — 0 confirmed, 2 refuted, 3 unsure$/m);
   // Only a note refuted with a file and line goes to the user as refuted.
-  assert.deepEqual(starting(r.stdout, 'ASK THE USER: ').map((l) => l.slice(0, 'ASK THE USER: K4'.length)), ['ASK THE USER: K3', 'ASK THE USER: K4', 'ASK THE USER: K5']);
+  assert.deepEqual(starting(r.stdout, 'FOR THE END LIST: ').map((l) => l.slice(0, 'FOR THE END LIST: K4'.length)), ['FOR THE END LIST: K3', 'FOR THE END LIST: K4', 'FOR THE END LIST: K5']);
 });
 
 test('the THEN command runs as printed when the notes path has a space', () => {
@@ -660,7 +661,7 @@ test('--record says that K numbers are not NOTE numbers, in its output and in th
   assert.ok(fs.readFileSync(f.list, 'utf8').split(/\r?\n/).includes(K_RULE), 'the list says it too');
   fs.writeFileSync(f.report, `BRIEF ${f.id}\nCONFIRMED K1 — src/save.ts:12 sends with an empty list\n`);
   r = run(['--record', f.report, '--notes', f.notes]);
-  assert.deepEqual(r.stdout.split(/\r?\n/).filter(Boolean).filter((l) => !l.startsWith('ASK THE USER: K3 ')).slice(1), [K_RULE, 'WRITTEN: ' + slash(f.list)], 'with no refuted note too (the Question K3 is asked of the user)');
+  assert.deepEqual(r.stdout.split(/\r?\n/).filter(Boolean).filter((l) => !l.startsWith('FOR THE END LIST: K3 ')).slice(1), [K_RULE, 'WRITTEN: ' + slash(f.list)], 'with no refuted note too (the Question K3 is asked of the user)');
 });
 
 test('a report that cannot be read is refused by name, never taken as a clean report: empty, or UTF-16 without its byte order mark', () => {
@@ -750,7 +751,7 @@ test('C1: the brief id binds the code: the same notes over other code give anoth
   assert.equal(changed.status, 0, changed.stdout + changed.stderr);
   assert.match(fs.readFileSync(f.list, 'utf8'), /K1 · UNSURE \(the code it cites changed: check again\)/);
   assert.match(changed.stdout, /^CHANGED SINCE THE BRIEF: K1 /m);
-  assert.doesNotMatch(changed.stdout, /ASK THE USER: K1/);
+  assert.doesNotMatch(changed.stdout, /FOR THE END LIST: K1/);
   const next = brief();
   assert.notEqual(next, id, 'other code, another id');
   // the old answer names the old brief: refused too, and the new brief takes its own answer
@@ -783,7 +784,7 @@ test('C5: a Question is asked of the user with the checker\'s view, never offere
   assert.match(text, /For a Question line.*what the code shows \(file:line\).*recommended answer/);
   const r = run(['--record', f.report, '--notes', f.notes]);
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  const ask = starting(r.stdout, 'ASK THE USER: K3');
+  const ask = starting(r.stdout, 'FOR THE END LIST: K3');
   assert.equal(ask.length, 1, r.stdout);
   assert.ok(ask[0].includes('src/export.ts:20 already filters archived rows; recommend: keep it as it is'), ask[0]);
   assert.match(ask[0], /Question/);
@@ -936,9 +937,9 @@ test('8: a Gap or Bug that asks the user to decide is asked of the user with the
   fs.writeFileSync(answer, `BRIEF ${idOf(brief)}\nREFUTED K1 — src/limit.ts:9 holds 50, recommend 50\nREFUTED K2 — src/save.ts:12 holds the empty check\n`);
   const r = run(['--record', answer, '--notes', notes]);
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.match(starting(r.stdout, 'ASK THE USER: K1')[0], /asks the user to decide|Question|decide/);
-  assert.ok(starting(r.stdout, 'ASK THE USER: K1')[0].includes('src/limit.ts:9 holds 50, recommend 50'));
-  assert.match(starting(r.stdout, 'ASK THE USER: K2')[0], /refuted: src\/save\.ts:12/);
+  assert.match(starting(r.stdout, 'FOR THE END LIST: K1')[0], /asks the user to decide|Question|decide/);
+  assert.ok(starting(r.stdout, 'FOR THE END LIST: K1')[0].includes('src/limit.ts:9 holds 50, recommend 50'));
+  assert.match(starting(r.stdout, 'FOR THE END LIST: K2')[0], /refuted: src\/save\.ts:12/);
   assert.doesNotMatch(r.stdout, /THE AUTHOR MAY NOW WRITE: NOTE 1/);
 });
 
@@ -1010,7 +1011,7 @@ test('R1: a brief in a folder with no git repository: a REFUTED answer is UNSURE
   assert.ok(rows.some((l) => l.startsWith('K1 · ' + NOT_SHOWN + ' · ')), rows.join('\n'));
   assert.ok(rows.some((l) => l.startsWith('K2 · CONFIRMED · ')) && rows.some((l) => l.startsWith('K4 · UNSURE · ')), 'CONFIRMED and UNSURE are recorded as before');
   assert.match(r.stdout, /^NOTE CHECK: 5 note\(s\) — 1 confirmed, 0 refuted, \d unsure$/m);
-  assert.doesNotMatch(r.stdout, /ASK THE USER: K1|THE AUTHOR MAY NOW WRITE|^Refuted notes are not fixed now/m);
+  assert.doesNotMatch(r.stdout, /FOR THE END LIST: K1|THE AUTHOR MAY NOW WRITE|^Refuted notes are not fixed/m);
   assert.match(r.stdout, /^NOT SHOWN UNCHANGED: K1 — /m, 'listed beside the changed notes');
   assert.match(r.stderr, /^CODE: NOT BOUND /m, 'the NOT BOUND line stays');
 });
@@ -1046,7 +1047,7 @@ test('R3: must not change: a bound brief whose cited file is untouched stays REF
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(fs.readFileSync(f.list, 'utf8'), /K1 · REFUTED/);
   assert.match(r.stdout, /1 refuted/);
-  assert.match(r.stdout, /^ASK THE USER: K1 /m);
+  assert.match(r.stdout, /^FOR THE END LIST: K1 /m);
   assert.doesNotMatch(r.stdout, /NOT SHOWN UNCHANGED/);
 });
 
@@ -1089,7 +1090,7 @@ test('R4 (1): a bare file name after ( [ or @ is read: its change turns the answ
     assert.match(changed, /unsure/);
     const same = scenario({ files, report: NOTE, answer });
     assert.equal(refutedCount(same), 1, cite + '\n' + same);
-    assert.match(same, /^ASK THE USER: K1 /m);
+    assert.match(same, /^FOR THE END LIST: K1 /m);
   }
 });
 test('R4 (2): an honest refutation of an untouched bare-name file in ( ) is REFUTED', () => {

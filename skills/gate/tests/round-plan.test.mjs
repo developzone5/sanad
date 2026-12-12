@@ -40,8 +40,10 @@ const plan = (f, c = ctx) => steps.roundPlan(c, f);
 const tools = (f, c = ctx) => plan(f, c).lines.map((l) => (/(\w[\w-]*)\.(?:mjs|sh)/.exec(l.text) || [, l.text.replace(/^cd \S+ && /, '')])[1] + (/--before-proof/.test(l.text) ? ' before' : ''));
 const pinned = { round: 1, kind: 'full', commit: 'h2', ref: 'refs/sanad/review/t/1' };
 
-test('an open place does not empty the round: the checks of the round come first', () => {
-  assert.deepEqual(tools(facts({ open: { places: 30 }, installs: [{ dir: '/r/web', command: 'npm ci' }] })), ['npm ci', 'places', 'pre-review before']);
+// 2026-12-12 (owner, PR 2 item 1, D1): the checks before the proof no longer come before the review brief; they start
+// together with the proof and the tests once the reviews are launched. The places check still comes first.
+test('an open place does not empty the round: the places check comes first, then the review brief', () => {
+  assert.deepEqual(tools(facts({ open: { places: 30 }, installs: [{ dir: '/r/web', command: 'npm ci' }] })), ['npm ci', 'places', 'review-brief']);
 });
 
 test('the round is there while the builder reads its own diff, and next names it in one ROUND line with no worker', () => {
@@ -60,8 +62,11 @@ test('after the checks: the review brief and a pause, so the reviews start besid
 
 test('once the review reads this commit: the proof, the new tests through the evidence helper and the full checks', () => {
   const f = facts({ checks: { beforeProof: true }, pins: [pinned], lastPin: pinned, pinAtHead: true });
-  assert.deepEqual(tools(f), ['red-proof', 'remote-sync', 'evidence', 'pre-review']);
+  // 2026-12-12 (owner, PR 2 item 1, D1): the proof and the tests start together; the full checks read the proof's result,
+  // so they come in the next batch, once the proof is done.
+  assert.deepEqual(tools(f), ['red-proof', 'remote-sync', 'evidence']);
   assert.equal(plan(f).pause, '');
+  assert.deepEqual(tools({ ...f, proof: { ...f.proof, done: true } }), ['remote-sync', 'evidence', 'pre-review']);
 });
 
 test('task 3: a whole run that passed on this tree is not run again', () => {

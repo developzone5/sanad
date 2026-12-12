@@ -27,11 +27,14 @@ const lines = (n, word) => Array.from({ length: n }, (_, i) => `export const ${w
 const run = (dir, ...args) => spawnSync(process.execPath, [path.join(scripts, 'one-job.mjs'), '--repo', dir, ...args], { encoding: 'utf8', windowsHide: true });
 
 // User rule 2026-11-15: "small prs all the time and each prs one thing"; "some pr can not be 400 and its one job".
-test('under about 400 logic lines and 30 files passes; over either asks the user; a keep passes with their words', () => {
+// 2026-12-12 (owner, PR 2 FAST PATH item 5): over the line is no stop in the middle of a task: the question goes to the
+// end list, and the work goes on as one job meanwhile (pr2-notes-short-reply.test.mjs proves the new rule). Exit 1 stays
+// the signal pre-review.mjs reads to save that safe default.
+test('under about 400 logic lines and 30 files passes; over either puts the question on the end list; a keep passes with their words', () => {
   assert.equal(verdict({ lines: 400, codeFiles: 30 }, '').code, 0);
   const many = verdict({ lines: 401, codeFiles: 3 }, '');
   assert.equal(many.code, 1);
-  assert.match(many.text, /Ask the user: "Split it, or keep it as one job\?"/);
+  assert.match(many.text, /END LIST: ask the user "Split it, or keep it as one job\?"/);
   assert.match(many.text, /one-job\.mjs --keep "<the user's exact words>"/);
   assert.equal(verdict({ lines: 10, codeFiles: 31 }, '').code, 1);
   const kept = verdict({ lines: 900, codeFiles: 4 }, 'it is one job, the export');
@@ -39,9 +42,9 @@ test('under about 400 logic lines and 30 files passes; over either asks the user
   assert.match(kept.text, /kept as one job — the user: "it is one job, the export"/);
 });
 
-test('a keep is saved on the branch with the user\'s words; short words or no branch are refused', () => {
+test('a keep is saved on the branch with the user\'s words; no words or no branch are refused', () => {
   const dir = repo();
-  assert.throws(() => keep(dir, 'ok'), /own words/);
+  assert.throws(() => keep(dir, '  '), /own words/);
   assert.equal(keep(dir, 'keep it, one feature'), 'feat/x');
   assert.equal(keptWords(dir), 'keep it, one feature');
   assert.equal(git(dir, 'config', '--get', 'branch.feat/x.sanadOneJob'), 'keep it, one feature');
@@ -74,7 +77,7 @@ test('the command counts logic code only: tests and texts do not count; over the
   assert.equal(after.status, 0, after.stdout + after.stderr);
   assert.match(after.stdout, /kept as one job — the user: "one job: the whole export screen"/);
 
-  const bad = run(dir, '--keep', 'x', '--base', 'main');
+  const bad = run(dir, '--keep', 'one job', '--base', 'main');
   assert.equal(bad.status, 2);
 });
 

@@ -85,13 +85,20 @@ test("--drop T2 with the user's words keeps T3 as T3 and changes no other byte o
   assert.deepEqual(droppedLines(after), [2]);
 });
 
-test('--drop is refused with no words, with words under 8 characters, twice, for a number that is not there, and for the last line left', () => {
+test('--drop is refused with no words, with blank words, twice, for a number that is not there, and for the last line left', () => {
+  // 2026-12-12 (owner, PR 2 item 5, D5): a short reply counts; the old 8-character floor is gone.
+  for (const short of ['skip it', '   a   b  ', 'ok']) {
+    const one = path.join(fs.mkdtempSync(path.join(root, 'drop-')), 'lines.md');
+    fs.writeFileSync(one, THREE);
+    const r = run(['--drop', 'T2', '--words', short, '--out', one]);
+    assert.equal(r.status, 0, short + '\n' + r.stdout + r.stderr);
+    assert.deepEqual(droppedLines(fs.readFileSync(one, 'utf8')), [2]);
+  }
   const file = path.join(fs.mkdtempSync(path.join(root, 'drop-')), 'lines.md');
   fs.writeFileSync(file, THREE);
   for (const [args, why] of [
-    [['--drop', 'T2', '--out', file], /--words "<the user's words>" \(at least 8 characters\)/],
-    [['--drop', 'T2', '--words', 'skip it', '--out', file], /at least 8 characters/],
-    [['--drop', 'T2', '--words', '   a   b  ', '--out', file], /at least 8 characters/],
+    [['--drop', 'T2', '--out', file], /--drop needs --words "<the user's words>"/],
+    [['--drop', 'T2', '--words', '   ', '--out', file], /--drop needs --words "<the user's words>"/],
     [['--drop', 'T9', '--words', 'leave it for later', '--out', file], /T9 is not in the lines file \(it has T1\.\.T3\)/],
     [['--drop', '2', '--words', 'leave it for later', '--out', file], /--drop needs one line number/],
   ]) {

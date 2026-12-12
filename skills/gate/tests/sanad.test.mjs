@@ -139,7 +139,8 @@ test('each state of a small task prints its due step, with every path filled', a
   assert.equal(read.status, 0, read.out);
   assert.match(read.out, /^SELF-READ: recorded for commit [0-9a-f]{10} — none$/m);
   r = run(fx, 'next');
-  assert.deepEqual(stepsOf(r.out), ['checks-before-proof']);
+  // 2026-12-12 (owner, PR 2 item 1, D1): the checks before the proof, the proof and the review are due together.
+  assert.deepEqual(stepsOf(r.out), ['checks-before-proof', 'proof', 'review']);
   // A later commit makes the step due again: the record is for the commit read. (2026-12-08, C5: a commit with the same
   // tree, such as a squash, carries the read over; this one changes a file.)
   fs.writeFileSync(path.join(fx.repo, 'a.js'), 'export const a = 22;\n');
@@ -147,13 +148,14 @@ test('each state of a small task prints its due step, with every path filled', a
   assert.deepEqual(stepsOf(run(fx, 'next').out), ['self-read']);
   assert.equal(selfRead(fx, 'fixed the empty-list case; test a.test.mjs').status, 0);
   r = run(fx, 'next');
-  assert.deepEqual(stepsOf(r.out), ['checks-before-proof']);
-  // 2026-11-23 (owner, one proof per round): every part, in the foreground; the proof waits for its pass on this code.
+  assert.deepEqual(stepsOf(r.out), ['checks-before-proof', 'proof', 'review']);
+  // 2026-11-23 (owner, one proof per round): every part, in the foreground. 2026-12-12 (PR 2 item 1, D1): the proof no
+  // longer waits for its pass.
   assert.match(r.out, /^ {2}\$ node \S*pre-review\.mjs --before-proof --repo '[^']*my repo' --base \S+ --was small/m);
   assert.doesNotMatch(r.out, /--part code/);
   note(fx, 'breaks.json', JSON.stringify([{ name: 'b1', file: 'a.js', find: 'a = 2', put: 'a = 1', mustFail: ['x'] }]));
   r = run(fx, 'next');
-  assert.deepEqual(stepsOf(r.out), ['checks-before-proof'], 'the proof is not printed beside checks that have not passed');
+  assert.deepEqual(stepsOf(r.out), ['checks-before-proof', 'proof', 'review'], 'D1: the proof is printed beside checks that have not passed');
   // The checks passed on this code (what a passing `pre-review --before-proof` keeps): the proof is due, and
   // (2026-11-30, owner, part D task 1) the first review starts beside it.
   await beforeProofPassedHere(fx);
@@ -177,9 +179,10 @@ test('each state of a small task prints its due step, with every path filled', a
   r = run(fx, 'next');
   assert.deepEqual(stepsOf(r.out), ['fix-round']);
   assert.match(r.out, /pre-review\.mjs --before-proof /);
-  // 2026-11-23 (owner, one proof per round): the proof and the re-check wait for the checks to pass on the fix's code,
-  // and for every note the builder can fix to be answered.
-  assert.match(r.out, /the proof and the re-check wait: the checks before the proof have not passed on this code/);
+  // 2026-11-23 (owner, one proof per round): the proof and the re-check wait for every note the builder can fix to be
+  // answered. 2026-12-12 (PR 2 item 1, D1): no longer for the checks before the proof.
+  assert.doesNotMatch(r.out, /the checks before the proof have not passed on this code/);
+  assert.match(r.out, /the proof and the re-check wait: /);
   assert.doesNotMatch(r.out, /--changed-since/);
   await beforeProofPassedHere(fx);
   assert.match((await runIn(fx, 'next')).out, /the proof and the re-check wait: 1 note\(s\) still to fix and answer \(notes\.mjs answer\): NOTE 1/);
@@ -252,13 +255,14 @@ test('status prints real numbers: the proof progress file, the rounds and the op
   assert.match(run(fx, 'status').out, /open notes: not read/);
   const out = (await runIn(fx, 'status')).out;
   assert.match(out, /proof: 7 of 48, about 28 min left/);
-  assert.match(out, /rounds: 1 of 3 before the stop rule/);
+  // 2026-12-12 (owner, PR 2 item 6, D6): the round count is shown, never a limit.
+  assert.match(out, /^rounds: 1 \(no round limit: review goes on until every note is closed\)/m);
   assert.match(out, /open notes: Bug 2, Gap 1/);
+  // The retired stop-round switch changes nothing (D8), and a small task shows the same line.
   gitIn(fx.repo, 'config', 'sanad.stopRound', '2');
-  assert.match((await runIn(fx, 'status')).out, /rounds: 1 of 2 before the stop rule/);
-  // 2026-11-30 (owner, light path A): a small task has one round, whatever the owner's stop round.
+  assert.match((await runIn(fx, 'status')).out, /^rounds: 1 \(no round limit: review goes on until every note is closed\)/m);
   note(fx, 'size.txt', 'small\n');
-  assert.match((await runIn(fx, 'status')).out, /rounds: 1 of 1 before the stop rule/);
+  assert.match((await runIn(fx, 'status')).out, /^rounds: 1 \(no round limit: review goes on until every note is closed\)/m);
 });
 
 test('two work trees of one repository hold two tasks, and next in one never reads the other', () => {
@@ -352,7 +356,7 @@ test('pr-body prints the evidence between two lines that name the tree; open lis
   const fx = fixture();
   start(fx);
   upToSize(fx);
-  note(fx, 'size.txt', 'big\n');   // a small change's suite is left to CI (2026-11-30)
+  note(fx, 'size.txt', 'big\n');
   const head = commit(fx, 'export const a = 2;\n');
   const tree = gitIn(fx.repo, 'rev-parse', 'HEAD^{tree}');
   proved(fx);
@@ -363,14 +367,20 @@ test('pr-body prints the evidence between two lines that name the tree; open lis
   const out = (await runIn(fx, 'pr-body')).out.split(/\r?\n/).filter(Boolean);
   assert.equal(out[0], `<!-- sanad-evidence tree=${tree} -->`);
   assert.ok(out.includes('- Breaks caught: 2, on this tree'));
-  // (Review, task 1 PR: a receipt file in the notes folder alone is no suite; the session shows none here.)
-  assert.ok(out.includes('- Suite: NOT RUN on this tree'), out.join('\n'));
+  // 2026-12-12 (owner, PR 2 item 2): a big change whose repo CI runs the suite leaves it to CI too. (Review, task 1 PR: a
+  // receipt file in the notes folder alone is still no suite; the line never says "passed" from it.)
+  assert.ok(out.includes("- Suite: left to CI: the PR's CI checks (the full suite runs on the repo's CI, not on the test machine)"), out.join('\n'));
   assert.ok(out.includes('- Review rounds: 1 (full)'));
   assert.ok(out.includes('- Notes: 1 fixed, 1 decided by the user, 0 refuted, 0 open'));
   assert.ok(out.includes('- Decided by the user: a rare case on a slow network — the user said "leave it for now"'), out.join('\n'));
   assert.ok(out.includes('<!-- /sanad-evidence -->'));
   process.env.SANAD_STATE_DIR = fx.state;
-  assert.deepEqual(evidenceBlock(readFacts({ repo: fx.repo, notes: fx.notes, deep: true, sessionNotes: () => fx.notesList })), out.slice(0, out.indexOf('<!-- /sanad-evidence -->') + 1));
+  // The block from the plain facts is the same, but for the suite line: with no trusted reading it says NOT RUN, never
+  // "left to CI" or "passed" (2026-12-12, PR 2 item 2: the trusted reading above leaves a big change to CI).
+  const plain = evidenceBlock(readFacts({ repo: fx.repo, notes: fx.notes, deep: true, sessionNotes: () => fx.notesList }));
+  assert.ok(plain.includes('- Suite: NOT RUN on this tree'), plain.join('\n'));
+  const noSuite = (lines) => lines.filter((l) => !l.startsWith('- Suite: '));
+  assert.deepEqual(noSuite(plain), noSuite(out.slice(0, out.indexOf('<!-- /sanad-evidence -->') + 1)));
   // With no session log the block says the notes were not read; it never prints a count it did not read.
   assert.match(run(fx, 'pr-body').out, /- Notes: not read/);
   assert.equal(openCount('P1 · a → C1\nP2 · b → \n- P3 · c →\nnot a place → \n', 'P'), 2);
@@ -382,7 +392,8 @@ test('P20: next, ready and the PR block show an owner switch with its origin, an
   gitIn(fx.repo, 'config', 'sanad.stopRound', '1');
   gitIn(fx.repo, 'config', 'sanad.designChoice', 'true');
   const next = run(fx, 'next').out;
-  assert.match(next, /Owner switch invalid: sanad\.stopRound = 1 \(local; origin: [^)]*config/);
+  // 2026-12-12 (owner, PR 2 item 8, D8): the stop-round switch is retired: next no longer reads or shows it.
+  assert.doesNotMatch(next, /sanad\.stopRound/);
   assert.match(next, /Owner switch on: sanad\.designChoice = true \(local;/);
   assert.match(run(fx, 'ready').out, /READY lane: normal/);
   assert.match((await runIn(fx, 'pr-body')).out, /- Lane: normal/);
