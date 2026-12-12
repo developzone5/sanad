@@ -29,6 +29,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import { ticketTextOf } from './check-commits.mjs';
 
 export const NEVER = new Set(['test asserts', 'one job', 'places', 'siblings']);
 const KEEP = 200;
@@ -168,12 +169,26 @@ function beforeProofFile(repo) {
 // that is not there counts as empty.
 export const BEFORE_PROOF_FILES = ['lines.md', 'check.md', 'places.md', 'siblings.md', 'breaks.json', 'task.json'];
 // Each file's name and hash, read once (re-check 2: two reads at the end let an edit between them get the pass).
+// 2026-12-12 (Codex review PR 109 F27, re-check): the saved whole run (rememberFullRun) still counted after the task's
+// ticket text gained an ID, so "ready" took a commits check that never asked for it. The ticket text is not one of these
+// files (ticket-text.md, ticket.md or the file task.json names, read by check-commits.mjs ticketTextOf), so with task.json
+// in the list its ticket text joins as one more part, '(ticket text)'. Every writer and reader of a record builds its
+// inputs here, so a changed ticket text matches no record made before it, as the commits check's own kept pass already does.
+export const TICKET_PART = '(ticket text)';
 export function notesParts(paths) {
-  return (paths || []).filter(Boolean).map((p) => {
+  const list = (paths || []).filter(Boolean);
+  const parts = list.map((p) => {
     let text = '';
     try { text = fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n'); } catch { /* not there: empty */ }
     return [path.basename(p), sha(text)];
   });
+  const task = list.find((p) => path.basename(p) === 'task.json');
+  if (task) {
+    let text = '';
+    try { text = ticketTextOf(path.dirname(task)).text.replace(/\r\n/g, '\n'); } catch { /* unreadable: empty */ }
+    parts.push([TICKET_PART, sha(text)]);
+  }
+  return parts;
 }
 export function inputsOf(parts) { return sha(JSON.stringify([...parts].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)))); }
 export function notesInputs(paths) { return inputsOf(notesParts(paths)); }

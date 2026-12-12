@@ -882,9 +882,13 @@ function redirectTargets(seg) {
     let j = i + 1;
     while (j < b.length && /\s/.test(b[j])) j++;
     let k = j;
-    if (b[j] === '"' || b[j] === "'") { k = b.indexOf(b[j], j + 1); k = k === -1 ? b.length : k + 1; }
-    else while (k < b.length && !/[\s;&|<>()]/.test(b[k])) k++;
-    const target = stripQuotes(s.slice(j, k));
+    let target;
+    if (b[j] === '"' || b[j] === "'") { k = b.indexOf(b[j], j + 1); k = k === -1 ? b.length : k + 1; target = stripQuotes(s.slice(j, k)); }
+    else {
+      while (k < b.length && !/[\s;&|<>()]/.test(b[k])) k++;
+      // 2026-12-12 (Codex re-check PR 109 N14): a quoted part inside the word (`hooks/'a b'.js`) loses its quotes.
+      target = stripQuotes(s.slice(j, k).replace(/'([^']*)'|"([^"]*)"/g, (m, a, d) => (a === undefined ? d : a)));
+    }
     if (target && !NULL_TARGET.test(target)) out.push(target);
     i = Math.max(i, k - 1);
   }
@@ -958,20 +962,48 @@ function shellRedirectTargets(cmd, opts = {}) {
 }
 function writeTargets(cmd, opts, pathsOf) {
   const records = parseCommand(cmd, opts);
-  const texts = expandVariables(records.map((r) => r.text));
+  // 2026-12-12 (Codex re-check PR 109 N14): in Bash a glob character inside quotes or after a backslash is itself
+  // (`'hooks/welcom[e].js'` names that file only); it is masked here so no step below reads it as a pattern.
+  const texts = expandVariables(records.map((r) => opts.tool === 'Bash' ? maskQuotedGlobs(r.text) : r.text));
   const out = [];
   records.forEach((rec, i) => {
     for (const p of pathsOf(texts[i])) {
-      const cwd = rec.cwd == null ? opts.cwd : rec.cwd;
-      const resolved = shellPath(p, cwd, opts);
-      if (resolved) out.push({ path: resolved, shown: p });
-      // 2026-12-12 (Codex review PR 109 F20): a glob (`sed -i … src/*.js`) was dropped, so the files the shell
-      // rewrote through it were never checked. It names the files it matches on disk now.
-      else out.push(...globTargets(p, cwd, opts));
+      // 2026-12-12 (Codex re-check PR 109 N13): one name that cannot be judged never drops the others.
+      try {
+        const cwd = rec.cwd == null ? opts.cwd : rec.cwd;
+        const resolved = shellPath(p, cwd, opts);
+        if (resolved) out.push({ path: unmaskGlobs(resolved), shown: unmaskGlobs(p) });
+        // 2026-12-12 (Codex review PR 109 F20): a glob (`sed -i … src/*.js`) was dropped, so the files the shell
+        // rewrote through it were never checked. It names the files it matches on disk now.
+        else out.push(...globTargets(p, cwd, opts));
+      } catch (e) { /* this name alone is left out */ }
     }
   });
   return out;
 }
+
+// A quoted or backslash-escaped glob character, as a private-use character that no pattern step reads (unmaskGlobs
+// turns it back). Bash rules: single and double quotes both keep * ? [ ] literal.
+const GLOB_MASK = { '*': String.fromCharCode(0xE000), '?': String.fromCharCode(0xE001), '[': String.fromCharCode(0xE002), ']': String.fromCharCode(0xE003) };
+const GLOB_MASKED = new RegExp('[' + String.fromCharCode(0xE000) + '-' + String.fromCharCode(0xE003) + ']', 'g');
+function maskQuotedGlobs(s) {
+  s = String(s == null ? '' : s);
+  let out = '', q = null;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (q) {
+      if (ch === q) { q = null; out += ch; }
+      else if (q === '"' && ch === '\\' && i + 1 < s.length) { out += ch + (GLOB_MASK[s[i + 1]] || s[i + 1]); i++; }
+      else out += GLOB_MASK[ch] || ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { q = ch; out += ch; continue; }
+    if (ch === '\\' && GLOB_MASK[s[i + 1]]) { out += GLOB_MASK[s[i + 1]]; i++; continue; }
+    out += ch;
+  }
+  return out;
+}
+function unmaskGlobs(s) { return String(s).replace(GLOB_MASKED, (c) => '*?[]'[c.charCodeAt(0) - 0xE000]); }
 
 // The existing files a shell glob (*, ?, [..]) matches, as { path, shown }, read from the disk (no shell runs); at most
 // GLOB_CAP. A pattern with anything else shellPath cannot resolve (a variable, braces, a remote path) names nothing.
@@ -984,8 +1016,9 @@ function globTargets(p, cwd, opts = {}) {
   const parts = p.split(win || opts.tool !== 'Bash' ? /[\\/]/ : /\//);
   const first = parts.findIndex((s) => /[*?[]/.test(s));
   const lead = first === 0 ? '.' : parts.slice(0, first).join('/') || '/';
-  const base = shellPath(lead, cwd, opts);
+  let base = shellPath(lead, cwd, opts);
   if (!base) return [];
+  base = unmaskGlobs(base);                         // a quoted glob character (maskQuotedGlobs) is itself
   const glob = (s) => {
     let re = '';
     for (let i = 0; i < s.length; i++) {
@@ -994,24 +1027,27 @@ function globTargets(p, cwd, opts = {}) {
       if (ch === '*') re += '[^/\\\\]*';
       else if (ch === '?') re += '[^/\\\\]';
       else if (close !== -1) {
-        const body = s.slice(i + 1, close);
+        const body = unmaskGlobs(s.slice(i + 1, close));
         re += '[' + (/^[!^]/.test(body) ? '^' + body.slice(1) : body).replace(/[\\\]]/g, '\\$&') + ']';
         i = close;
-      } else re += ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      } else re += unmaskGlobs(ch).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     }
-    return new RegExp('^' + re + '$', win ? 'i' : '');
+    // 2026-12-12 (Codex re-check PR 109 N13): a range out of order (`[z-a]`) threw and dropped every target of the
+    // command. As in Bash, such a pattern matches no name.
+    try { return new RegExp('^' + re + '$', win ? 'i' : ''); } catch (e) { return null; }
   };
   const under = (a, b) => !a ? b : a.endsWith('/') ? a + b : a + '/' + b;
-  let found = [{ abs: base, shown: first === 0 ? '' : lead }];
+  let found = [{ abs: base, shown: first === 0 ? '' : unmaskGlobs(lead) }];
   for (let k = first; k < parts.length && found.length; k++) {
     const seg = parts[k];
     if (seg === '') continue;
     const next = [];
     for (const f of found) {
-      if (!/[*?[]/.test(seg)) { next.push({ abs: path.join(f.abs, seg), shown: under(f.shown, seg) }); continue; }
+      if (!/[*?[]/.test(seg)) { next.push({ abs: path.join(f.abs, unmaskGlobs(seg)), shown: under(f.shown, unmaskGlobs(seg)) }); continue; }
       let names;
       try { names = fs.readdirSync(f.abs); } catch (e) { continue; }
       const re = glob(seg);
+      if (!re) continue;
       for (const n of names.sort()) {
         if (n.startsWith('.') && !seg.startsWith('.')) continue;
         if (re.test(n)) next.push({ abs: path.join(f.abs, n), shown: under(f.shown, n) });
@@ -1025,8 +1061,8 @@ function globTargets(p, cwd, opts = {}) {
   const hits = found.filter((f) => exists(f.abs)).slice(0, GLOB_CAP).map((f) => ({ path: f.abs, shown: f.shown }));
   if (hits.length) return hits;
   // Bash passes a pattern that matches nothing on as written: a real name with brackets (`app/[id]/page.tsx`).
-  const literal = path.join(base, ...parts.slice(first).filter(Boolean));
-  return exists(literal) ? [{ path: literal, shown: p }] : [];
+  const literal = path.join(base, ...parts.slice(first).filter(Boolean).map(unmaskGlobs));
+  return exists(literal) ? [{ path: literal, shown: unmaskGlobs(p) }] : [];
 }
 
 // ---------------------------------------------------------------------------
@@ -1437,14 +1473,17 @@ function runStopped(t) { return !!t && (t.interrupted === true || /^(?:killed|ca
 // no line says the setup or the restore failed (a SETUP_/CLEANUP_EXIT other than 0, a conflict), and the run was not
 // stopped and ended with exit 0 (the bundle's exit is the pop's). Anything else may have left the code set aside: the
 // failure stays a failed check for the stop gate too.
-function stashRestored(blk, entry) {
+// 2026-12-12 (Codex re-check PR 109 N19): pops, the number of stash groups in the command; each needs its own restore
+// line, so a second pop that said nothing leaves the code set aside.
+function stashRestored(blk, entry, pops = 1) {
   const t = (entry && entry.toolUseResult) || {};
   if (blk.is_error === true || t.interrupted === true || /^(?:failed|killed|cancelled|canceled)$/.test(t.task?.status || '')) return false;
   const text = resultText(blk, entry).replace(ANSI, '');
   const exit = t.task?.exitCode ?? t.exitCode ?? t.exit_code ?? (/^Exit code (-?\d+)/m.exec(text) || [])[1];
   if (exit !== undefined && exit !== null && Number(exit) !== 0) return false;
   if (/^\s*(?:SETUP|CLEANUP)_EXIT=(?!0\s*$)/m.test(text) || /\bCONFLICT\b|\bneeds merge\b|could not restore|conflicts in index/i.test(text)) return false;
-  return /^\s*CLEANUP_EXIT=0\s*$/m.test(text) || /\bDropped (?:refs\/)?stash@\{\d+\}/.test(text);
+  const restores = Math.max((text.match(/^\s*CLEANUP_EXIT=0\s*$/gm) || []).length, (text.match(/\bDropped (?:refs\/)?stash@\{\d+\}/g) || []).length);
+  return restores >= Math.max(1, Number(pops) || 1);
 }
 
 // The plugin folder this file runs from (hooks/lib → the plugin root). 2026-12-10 (owner, plugin PR): Sanad's own
@@ -2651,11 +2690,14 @@ function fillToolRecord(rec, blk, entry, seq, editsOnly = false) {
   // still counts it.
   // 2026-12-12 (Codex review PR 109 F23): only when every check of the command ran between a stash and the pop after it
   // (`git stash push; git stash pop; dotnet test` tests the code as it is: its failure is real).
+  // 2026-12-12 (Codex re-check PR 109 N19): each stash is matched with the first pop after it (the last open stash first),
+  // and each check must run inside one such group: two `push; test; pop` groups in one command are two bundles, not a
+  // bundle and a stray check. The restore count (stashPops) must be met by the output (stashRestored).
   if (!editsOnly && stashBundle) {
-    const saved = segs.findIndex(stashSave);
-    const back = segs.findIndex((s, i) => i > saved && stashBack(s));
+    const groups = [], open = [];
+    segs.forEach((s, i) => { if (stashSave(s)) open.push(i); else if (stashBack(s) && open.length) groups.push([open.pop(), i]); });
     const checks = segs.map((s, i) => (segmentIsVerify(s) ? i : -1)).filter((i) => i !== -1);
-    if (saved !== -1 && back !== -1 && checks.length && checks.every((i) => i > saved && i < back)) rec.stashBundle = true;
+    if (groups.length && checks.length && checks.every((i) => groups.some(([a, b]) => i > a && i < b))) { rec.stashBundle = true; rec.stashPops = groups.length; }
   }
   // The folder a git change lands in: its `-C <dir>`, else the last `cd <dir>`
   // before it in the same command, else the tool's own working directory.
@@ -3344,7 +3386,7 @@ function settle(st, rec, blk, entry) {
   // run failed or the proof stopped (see proofResult).
   else if (rec.noteRed && rec.verifySeq !== -1) { const said = resultText(blk, entry).replace(ANSI, ''); realFailure = GREEN_FAILED.test(said) || PROOF_STOPPED.test(said) || runStopped(entry.toolUseResult); /* F24 above */ }
   // A stash bundle's red run is meant to fail only when the code was surely put back (see stashRestored).
-  const restored = !!rec.stashBundle && rec.verifySeq !== -1 && stashRestored(blk, entry);
+  const restored = !!rec.stashBundle && rec.verifySeq !== -1 && stashRestored(blk, entry, rec.stashPops);
   // The host names the task in the result's fields or only in its text ("…running in background with ID: b1a2…");
   // without the id, the finish notice can never be matched and the run stays "running" (2026-11-06).
   const taskId = entry.toolUseResult?.backgroundTaskId || entry.toolUseResult?.background_task_id || rec.taskId ||

@@ -64,3 +64,29 @@ test('[codex 109 F27] a kept commit-check pass is not read after the task\'s tic
   assert.equal(await once(), 1, 'a new ticket ID runs the commit check again');
   assert.equal(await once(), 0, 'and its new pass is kept');
 });
+
+test('[recheck 109 F27] the saved whole pre-review run does not count after the task\'s ticket text changed', async () => {
+  const cache = await import('../scripts/pre-review-cache.mjs');
+  const repo = repoWith('fix: clear the filter');
+  // The ticket text in the notes folder, and a second task whose task.json names a ticket file outside it.
+  const external = path.join(fs.mkdtempSync(path.join(root, 'ticket-')), 'ticket.md');
+  fs.writeFileSync(external, 'The export drops the last row.\n');
+  const cases = [
+    { notes: notesWith({ 'ticket-text.md': 'The filter forgets the second click.\n', 'task.json': '{}\n' }), file: (n) => path.join(n, 'ticket-text.md') },
+    { notes: notesWith({ 'task.json': JSON.stringify({ ticket: external }) + '\n' }), file: () => external },
+  ];
+  const run = (c) => Promise.resolve({ ...c, code: 0, out: '', ms: 1 });
+  const hold = () => ({ limit: { mode: 'one' }, held: 'none' });
+  // As sanad.mjs and notes.mjs read it: the record, this tree and base, the list files of the notes folder.
+  const fits = (notes) => cache.fullRunFits(repo, cache.readFullRun(repo), { tree: cache.workTree(repo), base: 'main',
+    inputs: cache.notesInputs(cache.BEFORE_PROOF_FILES.map((n) => path.join(notes, n))) });
+  for (const { notes, file } of cases) {
+    const r = await preReview({ repo, base: 'main', node: process.execPath, remote: null, notes, run, hold, noCache: true,
+      places: path.join(notes, 'places.md'), siblings: path.join(notes, 'siblings.md') });
+    assert.equal(r.ok, true, r.text);
+    assert.equal(fits(notes), true, 'the whole run just saved counts');
+    // The ticket text, outside the repository, now names ABC-123 (the commit subject must then name it).
+    fs.writeFileSync(file(notes), 'ABC-123: ' + fs.readFileSync(file(notes), 'utf8'));
+    assert.equal(fits(notes), false, `a changed ticket text (${path.basename(file(notes))}) matches no saved run`);
+  }
+});

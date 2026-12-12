@@ -527,6 +527,9 @@ function walk(text, state, opts, out, depth, stdin = '') {
     const before = producers;
     piped = '';
     producers = [];
+    // 2026-12-12 (re-check of PR 109, N11): a pipe at the end of a line continues the pipeline on the next line
+    // (`echo x |` newline `npx prettier > a.js`): the empty part between them keeps what the pipe carries.
+    if (!raw && part.sep === '\n') { piped = fromPipe; producers = before; continue; }
     if (!raw) continue;
     const u = unwrapSegment(raw);
     for (let n = 0; n < u.opened; n++) state.blocks.push(state.cwd);
@@ -544,6 +547,9 @@ function walk(text, state, opts, out, depth, stdin = '') {
         opaque: u.opaque || (OPAQUE_TEXT.test(u.text) ? 'unparsed substitution or wrapper' : ''),
       };
       if (input) rec.stdin = input;
+      // 2026-12-12 (re-check of PR 109, N9): input typed into the command itself (a heredoc or a here-string), as
+      // opposed to a pipe from another program.
+      if (here) rec.here = true;
       // 2026-12-12 (owner, PR 1 live try): what feeds this part through a pipe, so policy-guard can tell a tool's
       // output (`npx gen | Out-File x`) from text typed by hand (`'x' | Set-Content x`).
       if (before.length) rec.pipeFrom = before;
@@ -551,7 +557,7 @@ function walk(text, state, opts, out, depth, stdin = '') {
       else if (rec.program === 'gh') rec.gh = ghInvocation(tokens);
       out.push(rec);
       if (DIR_CHANGE.test(rec.program)) changeDirectory(rec.program, tokens, state, opts);
-      if (part.sep === '|') { piped = pipedText(rec, here, input); producers = [...before, { program: rec.program, args: rec.args, raw: rec.raw, stdin: !!rec.stdin }]; }
+      if (part.sep === '|') { piped = pipedText(rec, here, input); producers = [...before, { program: rec.program, args: rec.args, raw: rec.raw, stdin: !!rec.stdin, here: !!here }]; }
       let nested = null;
       if (depth < 4) {
         nested = nestedCommand(rec.program, words.rest, u.text, input);
@@ -578,7 +584,7 @@ function walk(text, state, opts, out, depth, stdin = '') {
 }
 
 // parseCommand(cmd, { cwd, tool: 'Bash'|'PowerShell', home, tmp, platform?, resolveAlias? }) → segment records:
-// { raw, text, tokens, env, program, args, cwd|null, certain, nested, remote, stdin?, opaque,
+// { raw, text, tokens, env, program, args, cwd|null, certain, nested, remote, stdin?, here?, pipeFrom?, opaque,
 //   git?: { sub, args, cwd|null, certain, why, config, shell }, gh?: { command, sub, args, repo } }
 // platform: whose path rules apply, 'win32' or another process.platform value (default: this machine's).
 // resolveAlias(word, dir) → the saved `alias.<word>` text or '' (the caller may run git).

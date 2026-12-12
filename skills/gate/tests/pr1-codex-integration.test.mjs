@@ -79,6 +79,28 @@ test('[codex 109 F3] a sentence that turns the branch down saves nothing, in Eng
   assert.equal(integration.judge({ branch: 'trunk', origin: ['trunk'], message: 'استخدم trunk' }).ok, true);
 });
 
+test('[recheck 109 N16] "instead" alone is a yes for the branch it names; only "instead of <branch>" turns that branch down', () => {
+  // The re-check's input: only trunk on origin, the owner types "Use trunk instead." It is saved.
+  const { repo, git } = repoWith(['trunk']);
+  const log = logOf(repo, [typed('Use trunk instead.')], `s${++count}`);
+  const r = run(['save', '--repo', repo, '--branch', 'trunk', '--transcript', log]);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(saved(git), 'trunk', 'the positive answer is saved');
+  for (const words of ['Use trunk instead.', 'Instead, use trunk.', 'Use trunk instead of main.', 'Instead of main, open the PRs against trunk.']) {
+    assert.equal(integration.judge({ branch: 'trunk', origin: ['main', 'trunk'], message: words }).ok, true, words);
+  }
+  // The branch after "instead of" is still turned down, and every other negative word still counts, English and Arabic.
+  for (const [branch, words] of [
+    ['main', 'Use trunk instead of main.'],
+    ['main', 'Instead of main, open the PRs against trunk.'],
+    ['main', 'Use trunk instead of the main branch.'],
+    ['main', 'Use dev instead of trunk or main.'],
+    ['trunk', 'Do not use trunk instead.'],
+    ['trunk', 'Avoid trunk.'], ['trunk', 'Skip trunk.'], ['trunk', 'Never trunk.'], ['trunk', 'Use main rather than trunk.'],
+    ['trunk', 'لا تستخدم trunk'], ['trunk', 'بدون trunk'],
+  ]) assert.equal(integration.judge({ branch, origin: ['main', 'trunk', 'dev'], message: words }).ok, false, words);
+});
+
 test('[codex 109 F4] a session log of another repository, or an older session of this one, is not the owner\'s answer', () => {
   // Another repository's log says "Use main"; it does not save main here.
   const other = repoWith(['main']);
