@@ -106,8 +106,9 @@
 // failure (exit 6) takes back what its run saved (takeBackRun). On the test machine nothing is stored: a caught
 // break's RED-PROOF-CAUGHT line goes out when its run ends. THE LIMITS that stay: the machine that asked still
 // writes its record only when the whole proof there ends, and a second start still runs every break again.
-// The test command runs without a shell and without typed input; pass the real
-// executable (node <entrypoint>, dotnet, ...), not a .cmd shim. cmd.exe without /c is refused
+// The test command runs without a shell and without typed input. On Windows a .cmd or .bat (npm, npx, pnpm, yarn)
+// runs through cmd.exe /d /s /c with each argument escaped (win-command.mjs, 2026-12-12); a command that cannot start
+// is a setup stop that leaves no proof entry. cmd.exe without /c is refused
 // (2026-11-09: Git Bash turns /c into C:/, and cmd.exe then waited for typed input for 25 minutes):
 // write //c in Git Bash, or better, put test settings in --test-env instead of a .cmd wrapper.
 //
@@ -178,6 +179,7 @@ import { holdTestMachine, THIS_PC, touchHeld } from './test-machine-lock.mjs';
 import { syntaxProblem } from './ts-parser.mjs';
 import { titleMatches } from './test-names.mjs';
 import { holdToLimit, heldLine } from './cores.mjs';
+import { spawnCommand } from './win-command.mjs';
 
 // runRemote's answer when the test machine did not answer at the sync: the proof runs here (2026-12-06).
 const RUN_HERE = Symbol('run here');
@@ -1891,7 +1893,9 @@ async function main() {
       // 2026-11-30 (owner, light path A task 2): a run that stopped in setup before any test ran (the build, the compile
       // check, a test file that did not load) says nothing about the tests: it leaves no entry that blocks "ready", and
       // an older entry is left as it was. A setup stop after a test ran still marks the entry not ok.
-      if (code === 3 && !partial && before !== null && said.some((l) => NO_TEST_SETUP.test(l))) {
+      // 2026-12-12 (owner, PR 110: the npm spawn bug on Windows): a command that could not start says the same line and
+      // ends with exit 2 (couldNotStart); it leaves no entry either.
+      if ((code === 3 || code === 2) && !partial && before !== null && said.some((l) => NO_TEST_SETUP.test(l))) {
         try { restoreEntry(repo, proof.entry, before); } catch { /* not put back: the not-ok mark stays, as before */ }
         return;
       }
@@ -2411,7 +2415,9 @@ async function main() {
       const end = (r) => { if (settled) return; settled = true; clearTimeout(timer); clearTimeout(grace); resolve({ stdout, stderr, timedOut, ...r }); };
       let child;
       try {
-        child = spawn(argv[0], argv.slice(1), { cwd, env, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
+        // 2026-12-12 (owner, PR 110: the npm spawn bug on Windows): npm, npx, pnpm and yarn are .cmd files there, which
+        // start only through cmd.exe (win-command.mjs); an .exe and every other platform start as before.
+        child = spawnCommand(argv, { cwd, env, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
       } catch (error) { end({ status: null, error }); return; }
       if (child.pid) { running.add(child.pid); child.on('close', () => running.delete(child.pid)); }
       timer = setTimeout(() => { timedOut = true; stopTree(child.pid); }, limitMs);
@@ -2434,13 +2440,24 @@ async function main() {
   function read(result, label) {
     const output = (result.stdout || '') + (result.stderr || '');
     logs.push(`===== ${label} =====\n${hide(output)}`);
-    if (result.error) { say(`RED-PROOF: the test command could not run — ${result.error.message}`); finish(2); }
+    // 2026-12-12 (owner, PR 110: the npm spawn bug on Windows): a command that could not start (ENOENT, EACCES, EINVAL,
+    // any spawn error) ran no test, so it is a setup stop, not a test result: before any test ran it leaves no proof entry
+    // (NO_TEST_SETUP_LINE; proofStarts puts an older entry back). It once left a not-ok entry that kept the
+    // task not ready, and only a passing proof of a command that could never start would have cleared it.
+    if (result.error) { couldNotStart('the test command', result.error); }
     const got = { output, code: result.status, why: result.status !== 0 ? failureReasons(output) : [] };
     // A passing run, or one whose output shows a test that ran, means a test ran in this proof (setupStop reads it).
     if (got.code === 0 || !noTestRan(got)) testsSeen = true;
     return got;
   }
   let testsSeen = false;
+  function couldNotStart(what, error) {
+    say(`RED-PROOF: ${what} could not run — ${error.message}`);
+    say(`RED-PROOF: SETUP ✗ — ${what} could not start (${error.code || 'spawn error'}): a setup failure, not a test result. Check the command and PATH, then run again; files restored.`);
+    if (!testsSeen) say(NO_TEST_SETUP_LINE);
+    // Exit 2, as every stop where nothing ran (no caller reads it as a test result); proofStarts reads the line above.
+    finish(2);
+  }
   // The log opens with its tree line and this run's own lines (review-brief.mjs --proof-log reads them),
   // then each run's output; the exit handler writes it, on this exit and on every other.
   function finish(code) { process.exit(code); }
@@ -2690,7 +2707,8 @@ async function main() {
     const output = (r.stdout || '') + (r.stderr || '');
     logs.push(`===== compile check =====\n${hide(output)}`);
     if (r.timedOut) { say(`RED-PROOF: TIMEOUT ✗ — the compile check ran past ${timeoutMin} min; it and every process it started were stopped. No run started.`); finish(5); }
-    if (r.error) { say(`RED-PROOF: the compile check could not run — ${r.error.message}`); finish(2); }
+    // 2026-12-12 (owner, PR 110): a compile check that could not start is a setup stop before any test ran (couldNotStart).
+    if (r.error) couldNotStart('the compile check', r.error);
     if (r.status !== 0) {
       const lines = output.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
       const errors = [...new Set(lines.filter(l => /\berror [A-Z]+\d+\s*:/.test(l)))];

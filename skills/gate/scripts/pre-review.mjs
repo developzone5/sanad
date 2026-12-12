@@ -88,6 +88,7 @@ import { noBreakPlan, SMALL_ADVICE } from './siblings.mjs';
 import { holdToLimit, heldLine } from './cores.mjs';
 import { MAX_LINES as ONE_JOB_LINES, MAX_FILES as ONE_JOB_FILES } from './one-job.mjs';
 import { holdTestMachine, THIS_PC } from './test-machine-lock.mjs';
+import { spawnCommand } from './win-command.mjs';
 import { ticketRule, ticketTextOf } from './check-commits.mjs';
 import { taskDirOf } from './notes-dir.mjs';
 // The task's own folder on the test machine (2026-12-06). A copy of this file without the remote tools beside it has no
@@ -572,7 +573,10 @@ function runOne(check) {
     // A check that could not run is a failed check with its reason, never a missing line.
     if (check.notRun) { resolve({ ...check, code: 1, out: check.notRun, ms: 0 }); return; }
     // `shell`: a build command named in the setting (npm, dotnet) runs as the project's own shell runs it.
-    try { child = spawn(check.cmd, check.args, { cwd: check.cwd, windowsHide: true, shell: Boolean(check.shell), ...(check.remote ? { timeout: 10 * 60 * 1000 } : {}) }); }
+    // 2026-12-12 (owner, PR 110: the npm spawn bug on Windows): a check with no shell starts a .cmd or .bat through cmd.exe
+    // there (win-command.mjs); an .exe, a shell line and every other platform start as before.
+    const options = { cwd: check.cwd, windowsHide: true, shell: Boolean(check.shell), ...(check.remote ? { timeout: 10 * 60 * 1000 } : {}) };
+    try { child = check.shell ? spawn(check.cmd, check.args, options) : spawnCommand([check.cmd, ...(check.args || [])], options); }
     catch (e) { resolve({ ...check, code: -1, out: String(e.message), ms: 0 }); return; }
     child.stdout.on('data', d => { out += d; });
     child.stderr.on('data', d => { out += d; });
