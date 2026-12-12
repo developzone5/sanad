@@ -135,17 +135,28 @@ export function roleModel(role, { engine = 'claude', ...opts } = {}) {
   if (!r) throw new Error(`unknown role '${role}' (${Object.keys(ROLES).join(', ')})`);
   if (!ENGINES.includes(engine)) throw new Error('engine must be one of ' + ENGINES.join(', '));
   if (engine === 'codex') return r.codex ? codexModelFor(r.codex, opts) : { model: '', fallback: false, why: `${role}: a Codex session runs on its own default model` };
+  // Review note 3: the second reviewer's model is secondReviewer's answer, never the plain fallback order (which can
+  // reach Opus, or the writer's own family).
+  if (role === 'second') {
+    const s = secondReviewer(opts);
+    return s.blocker ? { model: null, fallback: true, why: s.blocker } : { model: s.model, fallback: s.model !== r.claude, why: s.why };
+  }
   return pickFamily(r.claude, opts);
 }
 
-/** The second reviewer (D2): { agent, model, why } on Fable, else Sonnet; { blocker } when neither is in the account. */
+/** The second reviewer (D2): { agent, model, why } on Fable, else Sonnet; { blocker } when neither can be used. It never
+ *  runs on Opus, nor on the family the code writer (the main role, Opus or its fallback) runs on (review note 2). */
 export function secondReviewer(opts = {}) {
   const have = accountModels('claude', opts);
   const gone = knownGone('claude', opts);
-  const can = (f) => !gone.has(f) && (!have || have.has(f));
+  const writer = pickFamily(ROLES.main.claude, opts).model;
+  const can = (f) => f !== writer && !gone.has(f) && (!have || have.has(f));
+  const writes = writer && writer !== 'opus' ? ` (${writer} writes the code on this account)` : '';
   if (can('fable')) return { agent: SECOND_AGENTS.fable, model: 'fable', why: have ? 'Fable is in the account' : 'the account\'s models are not known: Fable, the pinned family' };
-  if (can('sonnet')) return { agent: SECOND_AGENTS.sonnet, model: 'sonnet', why: 'Fable is not in the account: the second reviewer runs on Sonnet' };
-  return { blocker: 'SECOND REVIEWER BLOCKED: neither Fable nor Sonnet is in this account, and the second reviewer never runs on Opus (the model that wrote the code). Install Codex, or run on an account with Fable or Sonnet; then write the plan again.' };
+  if (can('sonnet')) return { agent: SECOND_AGENTS.sonnet, model: 'sonnet', why: `${writer === 'fable' ? 'Fable writes the code on this account' : 'Fable is not in the account'}: the second reviewer runs on Sonnet` };
+  const inAccount = (f) => !gone.has(f) && (!have || have.has(f));
+  if (!inAccount('fable') && !inAccount('sonnet')) return { blocker: 'SECOND REVIEWER BLOCKED: neither Fable nor Sonnet is in this account, and the second reviewer never runs on Opus (the model that wrote the code). Install Codex, or run on an account with Fable or Sonnet; then write the plan again.' };
+  return { blocker: `SECOND REVIEWER BLOCKED: the only model left for the second reviewer is the one that writes the code${writes}, and the second reviewer never runs on the code writer's model or on Opus. Install Codex, or run on an account with Fable or Sonnet beside the writer; then write the plan again.` };
 }
 
 /** An executable named `name` on PATH (with PATHEXT on Windows). The file is found, never run (welcome.js onPath). */
@@ -206,7 +217,8 @@ export function probe(opts = {}) {
   const bin = env.SANAD_CLAUDE_BIN || 'claude';
   const have = [];
   for (const family of FAMILIES) {
-    const r = spawnSync(bin, ['-p', '--model', family, 'Reply with the one word ok.'], { env, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000, shell: process.platform === 'win32' && !/\.exe$/i.test(bin) });
+    // One plain word: a Windows .cmd shim runs through the shell, which would split a sentence into many arguments.
+    const r = spawnSync(bin, ['-p', '--model', family, 'ok'], { env, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000, shell: process.platform === 'win32' && !/\.exe$/i.test(bin) });
     if (r.status === 0) have.push(family);
   }
   if (!have.length) return { have, file: '', saved: false };

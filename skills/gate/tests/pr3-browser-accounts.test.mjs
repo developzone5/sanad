@@ -129,3 +129,23 @@ test('--none saves the owner\'s typed decline: asked, no record, and the run sto
   assert.match(later.stdout, /the owner's earlier decline is replaced by these accounts/);
   assert.deepEqual([fx.browser().record, fx.browser().asked], [true, true]);
 });
+
+// Review notes 4 and 5: a site file inside another work tree of the same repository is refused, and a stray word (the
+// tail of a password typed with a space) is never printed.
+test('accounts refuses a site file inside another work tree of the repository, and never prints a stray word', () => {
+  const fx = fixture();
+  execFileSync('git', ['-C', fx.repo, 'commit', '-q', '--allow-empty', '-m', 'one'], { env: fx.env, windowsHide: true });
+  const other = path.join(fx.dir, 'Shop-other');
+  execFileSync('git', ['-C', fx.repo, 'worktree', 'add', '-q', '-b', 'other', other], { env: fx.env, windowsHide: true });
+  const site = path.join(other, 'site.json');
+  const r = fx.run(['accounts', '--repo', fx.repo, '--url', 'http://localhost:3000', '--role', 'Teacher=t@x.test', '--password', PW, '--site', site]);
+  assert.equal(r.status, 2, r.stdout + r.stderr);
+  assert.match(r.stderr, /would be inside the repository/);
+  assert.equal(fs.existsSync(site), false, 'nothing is written in the other work tree');
+  assert.doesNotMatch(r.stdout + r.stderr, new RegExp(PW));
+  const tail = 'Tail-Of-Secret-55';
+  const s = fx.run(['accounts', '--repo', fx.repo, '--url', 'http://localhost:3000', '--role', 'Teacher=t@x.test', '--password', 'Head', tail]);
+  assert.equal(s.status, 2);
+  assert.doesNotMatch(s.stdout + s.stderr, new RegExp(tail), 'the stray word is never printed');
+  assert.match(s.stderr, /quote a value that holds a space/);
+});

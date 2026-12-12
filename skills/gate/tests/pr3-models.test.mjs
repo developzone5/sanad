@@ -48,6 +48,30 @@ test('an account with Opus only: the second reviewer is a blocker, never an Opus
   assert.deepEqual(secondReviewer({ env: fresh({ SANAD_ACCOUNT_MODELS: 'opus,fable,sonnet' }) }).agent, 'sanad:second-reviewer');
 });
 
+// Review notes 2 and 3: the second reviewer never runs on the family that writes the code, and `role second` answers what
+// secondReviewer answers, never the plain fallback order.
+test('an account without Opus: Fable writes the code, so the second reviewer runs on Sonnet; Fable alone is a blocker', () => {
+  assert.equal(roleModel('main', { env: fresh({ SANAD_ACCOUNT_MODELS: 'fable,sonnet' }) }).model, 'fable');
+  const got = secondReviewer({ env: fresh({ SANAD_ACCOUNT_MODELS: 'fable,sonnet' }) });
+  assert.deepEqual([got.agent, got.model], ['sanad:second-reviewer-sonnet', 'sonnet']);
+  assert.match(got.why, /^Fable writes the code on this account: the second reviewer runs on Sonnet$/);
+  const alone = secondReviewer({ env: fresh({ SANAD_ACCOUNT_MODELS: 'fable' }) });
+  assert.equal(alone.agent, undefined);
+  assert.match(alone.blocker, /^SECOND REVIEWER BLOCKED: the only model left for the second reviewer is the one that writes the code \(fable writes the code on this account\)/);
+  // Sonnet alone writes the code too: no second reviewer.
+  assert.ok(secondReviewer({ env: fresh({ SANAD_ACCOUNT_MODELS: 'sonnet' }) }).blocker);
+  // roleModel('second') follows secondReviewer.
+  assert.equal(roleModel('second', { env: fresh({ SANAD_ACCOUNT_MODELS: 'opus,sonnet' }) }).model, 'sonnet');
+  assert.equal(roleModel('second', { env: fresh({ SANAD_ACCOUNT_MODELS: 'fable,sonnet' }) }).model, 'sonnet');
+  assert.equal(roleModel('second', { env: fresh({ SANAD_ACCOUNT_MODELS: 'opus' }) }).model, null);
+  const run = (extra, ...args) => spawnSync(process.execPath, [path.join(scripts, 'models.mjs'), ...args], { encoding: 'utf8', env: fresh(extra), windowsHide: true });
+  const cli = run({ SANAD_ACCOUNT_MODELS: 'opus,sonnet' }, 'role', 'second');
+  assert.deepEqual([cli.status, cli.stdout], [0, 'sonnet\n'], cli.stderr);
+  const blocked = run({ SANAD_ACCOUNT_MODELS: 'opus' }, 'role', 'second');
+  assert.equal(blocked.status, 3);
+  assert.match(blocked.stderr, /SECOND REVIEWER BLOCKED/);
+});
+
 test('an unknown account keeps the pinned family of every role, and the second reviewer on Fable', () => {
   const env = fresh();
   assert.equal(accountModels('claude', { env }), null);
@@ -101,7 +125,7 @@ test('the probe asks claude once per family and saves the families that answered
   const log = path.join(dir, 'calls.txt');
   const js = path.join(dir, 'fake-claude.mjs');
   // Opus is refused; Fable and Sonnet answer.
-  fs.writeFileSync(js, `import fs from 'node:fs';\nconst a = process.argv.slice(2);\nfs.appendFileSync(${JSON.stringify(log)}, a.join(' ') + '\\n');\nprocess.exit(a[a.indexOf('--model') + 1] === 'opus' ? 1 : 0);\n`);
+  fs.writeFileSync(js, `import fs from 'node:fs';\nconst a = process.argv.slice(2);\nfs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(a) + '\\n');\nprocess.exit(a[a.indexOf('--model') + 1] === 'opus' ? 1 : 0);\n`);
   const bin = process.platform === 'win32' ? path.join(dir, 'claude.cmd') : path.join(dir, 'claude');
   fs.writeFileSync(bin, process.platform === 'win32' ? `@"${process.execPath}" "${js}" %*\r\n` : `#!/bin/sh\nexec "${process.execPath}" "${js}" "$@"\n`, { mode: 0o755 });
   const env = fresh({ SANAD_CLAUDE_BIN: bin });
@@ -110,7 +134,8 @@ test('the probe asks claude once per family and saves the families that answered
   const saved = JSON.parse(fs.readFileSync(modelsFile({ env }), 'utf8'));
   assert.deepEqual(saved.claude.have, ['fable', 'sonnet']);
   assert.ok(!Number.isNaN(Date.parse(saved.at)), saved.at);
-  assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => l.split(' ').slice(0, 3).join(' ')), ['-p --model fable', '-p --model opus', '-p --model sonnet']);
+  // Review note 9: the prompt is one plain word, so a Windows .cmd shim (shell: true) passes it as one argument.
+  assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)), [['-p', '--model', 'fable', 'ok'], ['-p', '--model', 'opus', 'ok'], ['-p', '--model', 'sonnet', 'ok']]);
   assert.equal(roleModel('risk', { env }).model, 'fable', 'Opus refused: the risk reviewer runs on Fable');
   // A claude that never answers (not signed in, offline) leaves no list: every role keeps its pinned family.
   const none = fresh({ SANAD_CLAUDE_BIN: path.join(dir, 'no-such-claude') });

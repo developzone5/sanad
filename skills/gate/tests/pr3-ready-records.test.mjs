@@ -153,3 +153,16 @@ test('[R1] ready names every problem of the PR text, not the first four', async 
   assert.equal(named.length, 6, row);
   assert.deepEqual(named, [3, 4, 5, 6, 7, 8].map((n) => `placeholder on line ${n}`));
 });
+
+test('[R1] a change the user kept as one job needs a "One job:" line in the PR text: ready names it', async () => {
+  const fx = fixture();
+  await task(fx);
+  trust(fx, [preReview(fx, `SANAD-RECORD pre-review tree=${fx.tree}`)]);
+  gitIn(fx.repo, 'config', 'branch.feat.sanadOneJob', 'keep it as one');
+  note(fx, 'pr-body.md', ['## What changed', '', '- the a value', ''].join('\n'));
+  const row = item((await cmd(fx, 'ready')).out, 'PR text');
+  assert.match(row, /^READY NOT DONE — PR text: .*no "One job: <why this is one PR>" line, and the user kept this change as one PR \("keep it as one"\)/, row);
+  // With the line, that problem is gone.
+  note(fx, 'pr-body.md', ['## What changed', '', '- the a value', '', 'One job: one value, one test.', ''].join('\n'));
+  assert.doesNotMatch(item((await cmd(fx, 'ready')).out, 'PR text'), /One job/);
+});

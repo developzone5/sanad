@@ -454,7 +454,7 @@ export function reviewReported(pin, reviews, reports, reportFiles) {
 // claude-fresh.md, ...). The folder is the one notes-dir.mjs names. An empty file is no report.
 const FINISHED_REPORT = /^[ \t]*(?:[-*•>#]+[ \t]*)?[`*_]*RECOMMEND:[`*_ \t]*(?:PASS|FAIL)(?![|\w])/m;
 // 2026-12-12 (owner, PR 3 item 1, D2): on a Claude task with no Codex on the machine, the other engine's seat is the second
-// reviewer, a fresh `claude -p` process; its reports are second-review.md, second-recheck-<r>.md and second-bigfix-<r>.md.
+// reviewer, a fresh `claude -p` process; its reports are second-review.md and second-bigfix-<r>.md.
 // A Claude task reads both prefixes (codex-* when Codex is here, second-* when not); a Codex task reads claude-*.
 export const otherPrefixes = (engine) => (engine === 'codex' ? ['claude-'] : ['codex-', 'second-']);
 /** Whether the other engine's read of the fix of check `round` (<other>-bigfix-<round>.md) finished after `after` (ms). */
@@ -1151,9 +1151,13 @@ export async function readyItems(f) {
   const body = readText(path.join(f.notesDir || '.', 'pr-body.md'));
   let bodyWhy = 'no pr-body.md in the notes folder', bodyOk = false;
   if (body) {
-    const { check, placeholders, evidenceProblems } = await import('./check-pr-body.mjs');
+    const { check, placeholders, evidenceProblems, missingOneJob } = await import('./check-pr-body.mjs');
+    const { keptWords } = await import('./one-job.mjs');
     const ev = evidenceProblems(body, f, evidenceBlock(f));
-    const bad = [...check(body).map((x) => `parked line ${x.line}`), ...placeholders(body, { blockChecked: !ev.length }).map((x) => `placeholder on line ${x.line}`), ...ev];
+    // The kept-as-one-job line was checked only by the removed step: it is checked here now (review note 1).
+    const kept = f.top ? keptWords(f.top) : '';
+    const bad = [...(missingOneJob(body, kept) ? [`no "One job: <why this is one PR>" line, and the user kept this change as one PR ("${kept}")`] : []),
+      ...check(body).map((x) => `parked line ${x.line}`), ...placeholders(body, { blockChecked: !ev.length }).map((x) => `placeholder on line ${x.line}`), ...ev];
     // 2026-12-12 (owner, PR 3 item 7, R1): the PR text is checked here only (the check-pr-body step is gone), so this item
     // names every problem, never the first four.
     bodyOk = !bad.length; bodyWhy = bad.length ? `${bad.length} problem(s): ${bad.join('; ')}` : 'clean, the evidence block is for this tree';

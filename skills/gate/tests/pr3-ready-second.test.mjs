@@ -1,7 +1,7 @@
 // 2026-12-12 (owner, PR 3 item 1, D2): on a Claude task with no Codex on the machine, the other engine's seat is the second
-// reviewer, a fresh `claude -p` process. Its reports are second-review.md, second-recheck-<r>.md and second-bigfix-<r>.md.
+// reviewer, a fresh `claude -p` process. Its reports are second-review.md and second-bigfix-<r>.md.
 // "ready" fills the other seat from a finished second-review.md newer than the task's first round, as it does from
-// codex-review.md; a re-check report never fills a first-round seat; the read of a large fix is second-bigfix-<r>.md.
+// codex-review.md; a report under any other name never fills a first-round seat; the read of a large fix is second-bigfix-<r>.md.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -95,7 +95,7 @@ test('[D2] a finished second-review.md newer than the first round fills the othe
   await task(fx);
   trustedBut(fx);
   assert.match(item((await cmd(fx, 'ready')).out, 'review'), /^READY NOT DONE — review: .*missing other engine/, 'no report yet');
-  // A re-check report of the second reviewer never fills the first round.
+  // A report under any other name never fills the first round.
   report(fx, 'second-recheck-1.md', '2026-11-28T09:20:00Z');
   assert.match(item((await cmd(fx, 'ready')).out, 'review'), /missing other engine/, 'a re-check is not the first round');
   // A half-written report (no verdict line) is no report.

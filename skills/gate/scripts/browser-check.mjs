@@ -187,7 +187,13 @@ export function insideRepo(file, repo) {
   const at = fold(realUp(file));
   let tree = '';
   try { tree = execFileSync('git', ['-C', repo, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).trim(); } catch { tree = ''; }
-  for (const dir of [tree || path.resolve(repo), mainCheckout(repo)].filter(Boolean)) if (within(fold(realUp(dir)), at)) return realUp(dir);
+  // Review note 4: every work tree of this repository counts, not only --repo's own and the main checkout.
+  let trees = [];
+  try {
+    trees = execFileSync('git', ['-C', repo, 'worktree', 'list', '--porcelain'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true })
+      .split(/\r?\n/).filter((l) => l.startsWith('worktree ')).map((l) => l.slice(9).trim()).filter(Boolean);
+  } catch { trees = []; }
+  for (const dir of [tree || path.resolve(repo), mainCheckout(repo), ...trees].filter(Boolean)) if (within(fold(realUp(dir)), at)) return realUp(dir);
   return '';
 }
 // The file is written whole through a new temporary file made readable by the user only (0600, where the system allows
@@ -247,7 +253,8 @@ function parseAccounts(argv) {
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
     if (k === '--none') { o.none = true; continue; }
-    if (!k.startsWith('--')) throw usage(`accounts takes no ${k}: give each value after its option`);
+    // Review note 5: the stray word is never echoed (it can be the tail of a password typed with a space).
+    if (!k.startsWith('--')) throw usage(`accounts takes a value only right after its option (word ${i + 1} is not); quote a value that holds a space`);
     if (!VALUE.has(k) && !['--role', '--password-env', '--password'].includes(k)) throw usage(`accounts has no option ${k}`);
     if (argv[i + 1] === undefined || argv[i + 1].startsWith('--')) throw usage(`${k} needs a value`);
     const v = argv[++i];
