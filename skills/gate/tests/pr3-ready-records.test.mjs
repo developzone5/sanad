@@ -127,15 +127,18 @@ test('[R3, F21] the record line a tool prints carries the saved record\'s id; a 
   const fx = fixture();
   await task(fx);
   assert.equal(trusted.recordLine('pre-review', fx.tree, fx.record), `SANAD-RECORD pre-review tree=${fx.tree} id=${trusted.recordId(fx.record)}`);
-  const roundCall = { id: 'r9', launchAt: iso(Date.now() - 2000), at: iso(Date.now() + 2000), output: 'round exit 0\n',
-    command: `node ${GATE}/sanad.mjs round --repo ${fwd(fx.repo)} --notes ${fwd(fx.notes)} > ${fwd(fx.notes)}/round.log 2>&1; echo "round exit $?"` };
+  // Each round record gets its own round call around it, made at the time it is written: a slow machine (Windows on
+  // GitHub) can take longer than one call's window to run "ready" a few times.
+  let roundCall = null;
   const round = (lines, tree = fx.tree) => {
     fs.rmSync(runRecord.roundRecordDir(), { recursive: true, force: true });
     process.env.SANAD_STATE_DIR = fx.state;
+    roundCall = { id: 'r9', launchAt: iso(Date.now() - 2000), at: iso(Date.now() + 2000), output: 'round exit 0\n',
+      command: `node ${GATE}/sanad.mjs round --repo ${fwd(fx.repo)} --notes ${fwd(fx.notes)} > ${fwd(fx.notes)}/round.log 2>&1; echo "round exit $?"` };
     runRecord.startRoundRecord({ argv: ['round', '--repo', fx.repo, '--notes', fx.notes], top: fx.repo, tree: () => tree })(0, lines);
+    trust(fx, [roundCall]);
   };
   // A round record whose line carries an id that is not this record's hash, or no id: no run of this record.
-  trust(fx, [roundCall]);
   for (const line of [`SANAD-RECORD pre-review tree=${fx.tree} id=${HEX64}`, `SANAD-RECORD pre-review tree=${fx.tree}`]) {
     round([line]);
     assert.match(item((await cmd(fx, 'ready')).out, 'ticket lines'), /^READY NOT DONE/, line);

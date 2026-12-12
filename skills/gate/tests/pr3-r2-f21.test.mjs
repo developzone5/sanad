@@ -113,22 +113,24 @@ test('[r2 111 F21] a pre-review line of the same tree from a run with other list
 test('[r2 111 F21] a round record\'s line counts only with the id of the record saved now', async () => {
   const fx = fixture();
   await task(fx);
-  const roundCall = { id: 'r9', launchAt: iso(Date.now() - 2000), at: iso(Date.now() + 2000), output: 'round exit 0\n',
-    command: `node ${GATE}/sanad.mjs round --repo ${fwd(fx.repo)} --notes ${fwd(fx.notes)} > ${fwd(fx.notes)}/round.log 2>&1; echo "round exit $?"` };
+  // Each round record gets its own round call around it, made when it is written (a slow machine takes longer than one
+  // call's window to run "ready" and the gate a few times).
+  let launches = new Map();
   const round = (lines) => {
     fs.rmSync(runRecord.roundRecordDir(), { recursive: true, force: true });
     process.env.SANAD_STATE_DIR = fx.state;
+    const roundCall = { id: 'r9', launchAt: iso(Date.now() - 2000), at: iso(Date.now() + 2000), output: 'round exit 0\n',
+      command: `node ${GATE}/sanad.mjs round --repo ${fwd(fx.repo)} --notes ${fwd(fx.notes)} > ${fwd(fx.notes)}/round.log 2>&1; echo "round exit $?"` };
     runRecord.startRoundRecord({ argv: ['round', '--repo', fx.repo, '--notes', fx.notes], top: fx.repo, tree: () => fx.tree })(0, lines);
+    trust(fx, [roundCall]);
+    launches = new Map([['r9', roundCall.launchAt]]);
   };
-  const launches = new Map([['r9', roundCall.launchAt]]);
   for (const line of [lineOf(otherRun(fx)), `SANAD-RECORD pre-review tree=${fx.tree}`]) {
     round([line]);
-    trust(fx, [roundCall]);
     assert.match(item((await cmd(fx, 'ready')).out, 'ticket lines'), /^READY NOT DONE/, line);
     assert.equal((await gateOf(fx, launches)).lines.ok, false, `the gate: ${line}`);
   }
   round([lineOf(fx.record)]);
-  trust(fx, [roundCall]);
   assert.match(item((await cmd(fx, 'ready')).out, 'ticket lines'), /^READY done/);
   assert.equal((await gateOf(fx, launches)).lines.ok, true);
 });
