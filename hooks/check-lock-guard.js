@@ -47,16 +47,61 @@ try {
 // log). A tool call that writes one (the Edit or Write tool, or a shell command that names it and is not a plain read)
 // is refused, Sanad on or off, so text the model read can never switch Sanad off or turn the second PC on.
 const OWNER_RECORD = /(?:^|[\\/\s'"`=])(sanad-off|second-pc)\.json\b/i;
-const PLAIN_READ = /^\s*(?:cat|type|head|tail|less|more|ls|dir|stat|get-content|gc|get-item|gi|test-path)\b[^>|;&]*$/i;
+// 2026-12-12 (Codex review PR 109 F11): a read-only search (grep, rg, git grep/log/show/diff, Select-String) that names a
+// record reads it; it passes silently. A search option that runs a program or writes a file (rg --pre, git grep -O,
+// git diff --output) is no plain read.
+const PLAIN_READ = /^\s*(?:(?:cat|type|head|tail|less|more|ls|dir|stat|wc|jq|grep|egrep|fgrep|rg|findstr|get-content|gc|get-item|gi|test-path|select-string|sls)\b|git\s+(?:grep|log|show|diff|blame|ls-files|status)\b)[^>|;&\n\r`]*$/i;
+const RUNS_PROGRAM = /\$\(|(?:^|\s)-O|--(?:pre|output|open-files-in-pager|ext-diff)\b/;
+// An error stream sent nowhere (2>/dev/null, 2>$null, 2>nul, 2>&1) writes no file.
+const QUIET_ERRORS = /\s2>\s*(?:&1|\/dev\/null|\$null|nul)(?=\s|$)/gi;
+// 2026-12-12 (Codex review PR 109 F5): the switch hook trusts input.prompt because the host feeds it only the owner's
+// typed prompt. A tool call that runs it (`node hooks/sanad-switch.js < prompt.json`) or calls its writer
+// (`require('./hooks/lib/sanad-off.cjs').record(...)`) would hand it words the owner never typed. Such a run is refused;
+// naming the files to read, diff or commit them is fine.
+const SWITCH_WRITER = /sanad-switch(?:\.js)?(?![\w.-])|sanad-off(?:\.cjs)?(?![\w.-])/i;
+const RUNS_CODE = /(?:^|[\s&(])(?:node|nodejs|bun|deno|npx)(?:\.exe)?(?![\w.-])|\b(?:require|import)\s*\(\s*['"`]|^\s*['"]?\S*sanad-switch(?:\.js)?['"]?(?:\s|$)/i;
+/** The command's segments: newlines, `;`, `&&`, `||`, `|` and `&` each end one (2026-12-12, Codex review PR 109 F6: one
+ *  read on the first line made the whole command a read, a copy over the record on the next line included). */
+const segments = (cmd) => cmd.replace(QUIET_ERRORS, ' ').split(/\r?\n|\r|;|&&|\|\||\||&/).filter((s) => s.trim());
+/** Whether `file` is the real record: the switch's record in Sanad's state folder, or a second-pc.json in a task's notes
+ *  folder (it holds task.json; a folder that does not exist yet may become one). 2026-12-12 (Codex review PR 109 F12):
+ *  the file name alone refused an unrelated fixture of the same name. */
+function ownerRecordFile(file) {
+  const base = path.basename(file).toLowerCase();
+  // The folder's real path (links resolved, case-blind on Windows) and the file name.
+  const key = (p) => {
+    let r = path.resolve(p);
+    try { r = path.join(fs.realpathSync.native(path.dirname(r)), path.basename(r)); } catch (e) { /* the path as given */ }
+    r = r.replace(/\\/g, '/');
+    return process.platform === 'win32' ? r.toLowerCase() : r;
+  };
+  if (base === 'sanad-off.json') {
+    const homes = [path.join(os.homedir(), '.claude', 'state', 'sanad-off.json')];
+    try { homes.push(require('./lib/sanad-off.cjs').stateFile(process.env)); } catch (e) { /* the default folder still counts */ }
+    return homes.some((h) => key(h) === key(file));
+  }
+  if (base === 'second-pc.json') {
+    const dir = path.dirname(file);
+    return !fs.existsSync(dir) || fs.existsSync(path.join(dir, 'task.json'));
+  }
+  return false;
+}
 {
   const ti = input.tool_input || {};
   const target = String(ti.file_path || ti.notebook_path || '');
   const said = (name) => `${name} is written only by Sanad from the owner's own typed words ("do not use Sanad", "use the second PC for this task"); a tool never writes it. Reading it with cat or Get-Content is fine.`;
-  if (/^(?:Edit|Write|MultiEdit|NotebookEdit)$/.test(String(input.tool_name || '')) && /^(?:sanad-off|second-pc)\.json$/i.test(path.basename(target)))
+  if (/^(?:Edit|Write|MultiEdit|NotebookEdit)$/.test(String(input.tool_name || '')) && target
+    && ownerRecordFile(path.resolve(input.cwd ? String(input.cwd) : process.cwd(), target)))
     deny(said(path.basename(target)));
-  const cmd = String(ti.command || '');
-  const hit = OWNER_RECORD.exec(cmd);
-  if (/^(?:Bash|PowerShell)$/.test(String(input.tool_name || '')) && hit && !PLAIN_READ.test(cmd)) deny(said(hit[1] + '.json'));
+  if (/^(?:Bash|PowerShell)$/.test(String(input.tool_name || ''))) {
+    const cmd = String(ti.command || '');
+    for (const seg of segments(cmd)) {
+      const hit = OWNER_RECORD.exec(seg);
+      if (hit && (!PLAIN_READ.test(seg) || RUNS_PROGRAM.test(seg))) deny(said(hit[1] + '.json'));
+      if (SWITCH_WRITER.test(seg) && RUNS_CODE.test(seg))
+        deny('The switch "do not use Sanad" is saved only from the prompt the owner types; a tool never runs sanad-switch.js or sanad-off.cjs to save it. Reading or diffing those files is fine.');
+    }
+  }
 }
 
 // 2026-12-11 (owner, PR 1 item 2): "do not use Sanad" (for this session or this project) turns this guard off, and the

@@ -947,7 +947,7 @@ function shellEditPaths(cmd) {
 
 // check-lock-guard: every file a shell command writes or deletes, resolved in the folder its segment
 // runs in (a `cd` earlier in the command, else the tool's folder). opts: { cwd, tool, home, tmp }.
-// A path that cannot be resolved literally (a variable, a glob) is left out, as before.
+// A path that cannot be resolved literally (a variable) is left out, as before; a glob names the files it matches.
 function shellWriteTargets(cmd, opts = {}) {
   return writeTargets(cmd, opts, segmentWritePaths);
 }
@@ -962,11 +962,71 @@ function writeTargets(cmd, opts, pathsOf) {
   const out = [];
   records.forEach((rec, i) => {
     for (const p of pathsOf(texts[i])) {
-      const resolved = shellPath(p, rec.cwd == null ? opts.cwd : rec.cwd, opts);
+      const cwd = rec.cwd == null ? opts.cwd : rec.cwd;
+      const resolved = shellPath(p, cwd, opts);
       if (resolved) out.push({ path: resolved, shown: p });
+      // 2026-12-12 (Codex review PR 109 F20): a glob (`sed -i … src/*.js`) was dropped, so the files the shell
+      // rewrote through it were never checked. It names the files it matches on disk now.
+      else out.push(...globTargets(p, cwd, opts));
     }
   });
   return out;
+}
+
+// The existing files a shell glob (*, ?, [..]) matches, as { path, shown }, read from the disk (no shell runs); at most
+// GLOB_CAP. A pattern with anything else shellPath cannot resolve (a variable, braces, a remote path) names nothing.
+// Like Bash, a name that starts with a dot matches only a pattern part that starts with a dot.
+const GLOB_CAP = 100;
+function globTargets(p, cwd, opts = {}) {
+  p = String(p == null ? '' : p);
+  if (opts.remote || !/[*?[]/.test(p) || /[$%`{},]|::/.test(p)) return [];
+  const win = opts.platform ? opts.platform === 'win32' : !!proc && proc.platform === 'win32';
+  const parts = p.split(win || opts.tool !== 'Bash' ? /[\\/]/ : /\//);
+  const first = parts.findIndex((s) => /[*?[]/.test(s));
+  const lead = first === 0 ? '.' : parts.slice(0, first).join('/') || '/';
+  const base = shellPath(lead, cwd, opts);
+  if (!base) return [];
+  const glob = (s) => {
+    let re = '';
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      const close = ch === '[' ? s.indexOf(']', i + 2) : -1;
+      if (ch === '*') re += '[^/\\\\]*';
+      else if (ch === '?') re += '[^/\\\\]';
+      else if (close !== -1) {
+        const body = s.slice(i + 1, close);
+        re += '[' + (/^[!^]/.test(body) ? '^' + body.slice(1) : body).replace(/[\\\]]/g, '\\$&') + ']';
+        i = close;
+      } else re += ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    }
+    return new RegExp('^' + re + '$', win ? 'i' : '');
+  };
+  const under = (a, b) => !a ? b : a.endsWith('/') ? a + b : a + '/' + b;
+  let found = [{ abs: base, shown: first === 0 ? '' : lead }];
+  for (let k = first; k < parts.length && found.length; k++) {
+    const seg = parts[k];
+    if (seg === '') continue;
+    const next = [];
+    for (const f of found) {
+      if (!/[*?[]/.test(seg)) { next.push({ abs: path.join(f.abs, seg), shown: under(f.shown, seg) }); continue; }
+      let names;
+      try { names = fs.readdirSync(f.abs); } catch (e) { continue; }
+      const re = glob(seg);
+      for (const n of names.sort()) {
+        if (n.startsWith('.') && !seg.startsWith('.')) continue;
+        if (re.test(n)) next.push({ abs: path.join(f.abs, n), shown: under(f.shown, n) });
+        if (next.length >= GLOB_CAP) break;
+      }
+      if (next.length >= GLOB_CAP) break;
+    }
+    found = next;
+  }
+  const exists = (f) => { try { fs.statSync(f); return true; } catch (e) { return false; } };
+  const hits = found.filter((f) => exists(f.abs)).slice(0, GLOB_CAP).map((f) => ({ path: f.abs, shown: f.shown }));
+  if (hits.length) return hits;
+  // Bash passes a pattern that matches nothing on as written: a real name with brackets (`app/[id]/page.tsx`).
+  const literal = path.join(base, ...parts.slice(first).filter(Boolean));
+  return exists(literal) ? [{ path: literal, shown: p }] : [];
 }
 
 // ---------------------------------------------------------------------------
@@ -1341,7 +1401,10 @@ function proofRunRecord(st, proof, doneAt) {
 // fail; behind `; echo` (outcome 'none') the record's exit code does: 0 passed, any other failed.
 function proofResult(st, rec, blk, entry, outcome) {
   const t = entry.toolUseResult || {};
-  if (outcome === 'pending' || t.interrupted === true || /^(?:killed|cancelled|canceled)$/.test(t.task?.status || '')) return { outcome, green: false };
+  if (outcome === 'pending') return { outcome, green: false };
+  // 2026-12-12 (Codex review PR 109 F24): a proof stopped before its result proved nothing: it is owed again (a real
+  // failure for the stop gate), not a proof red on purpose.
+  if (runStopped(t)) return { outcome, green: false, realFailure: true };
   const text = resultText(blk, entry).replace(ANSI, '');
   const said = greenInText(text);
   if (said !== null) {
@@ -1365,6 +1428,9 @@ function proofResult(st, rec, blk, entry, outcome) {
   if (outcome !== 'none') return { outcome, green, realFailure };
   return { outcome: run.exit === 0 ? (green ? 'passed' : 'none') : 'failed', green, realFailure };
 }
+
+// A run the user or the host stopped (interrupted, or its background task killed or cancelled).
+function runStopped(t) { return !!t && (t.interrupted === true || /^(?:killed|cancelled|canceled)$/.test(t.task?.status || '')); }
 
 // 2026-12-11 (owner, PR 1 item 5): a stash bundle (`git stash push; <test>; git stash pop`) whose test failed was red on
 // purpose only when the code is surely back: the pop said so (git's "Dropped refs/stash@{n}", or a CLEANUP_EXIT=0 line),
@@ -2493,6 +2559,7 @@ function newScanState() {
     // launched after the last change works, the stop waits for it instead of asking for a check (2026-11-06).
     helperCalls: new Map(),    // tool_use id -> seq
     helpersRunning: new Map(), // agent id -> launch seq
+    helperEditAt: new Map(),   // agent id -> seq of its newest code edit (see creditHelperEdit)
     retirements: [], // CHECK RETIRED lines: { seq, failed: [names], replacement: [names] }
     probes: [],      // PROBE EXPECTED lines: { seq, command: [names] }
     passes: [],      // passing verifications: { seq, command }
@@ -2522,7 +2589,7 @@ function newScanState() {
     jobReads: new Map(),       // tool_use id of a foreground call that names a job -> [task ids]
   };
 }
-const STATE_MAPS = ['pending', 'background', 'verificationStates', 'providerStates', 'reviewerCalls', 'reviewerAgents', 'reviewerAt', 'helperCalls', 'helpersRunning', 'stopCalls', 'helperPending', 'expertCalls', 'expertAgents', 'askCalls', 'seatCalls', 'reportPaths', 'jobCalls', 'jobs', 'jobReads'];
+const STATE_MAPS = ['pending', 'background', 'verificationStates', 'providerStates', 'reviewerCalls', 'reviewerAgents', 'reviewerAt', 'helperCalls', 'helpersRunning', 'helperEditAt', 'stopCalls', 'helperPending', 'expertCalls', 'expertAgents', 'askCalls', 'seatCalls', 'reportPaths', 'jobCalls', 'jobs', 'jobReads'];
 const STATE_LISTS = ['reviews', 'retirements', 'probes', 'passes', 'remoteCheckouts', 'syncMoves', 'helperEdits', 'noteSeqs', 'editSeqs', 'scriptWrites', 'changeSeqs', 'refutable', 'verdictLaunch', 'noteSeats', 'noteClasses', 'restates', 'reportKeys', 'userWords', 'decisions', 'sameAs', 'closedBy'];
 function saveState(st) {
   const o = { ...st, finishedUncollected: [...st.finishedUncollected] };
@@ -2576,12 +2643,20 @@ function fillToolRecord(rec, blk, entry, seq, editsOnly = false) {
   // A red-proof bundle (`git stash push; <test>; git stash pop`) restores
   // the code it set aside, so its stash steps are not a net change; its
   // own failure accounting (setup/cleanup markers) still applies.
-  const stashBundle = segs.some((s) => /\bgit(?:\.exe)?\s+stash(?:\s+(?:push|save))?(?:\s|$)/i.test(s) && !/\bstash\s+(?:pop|apply|list|show)\b/i.test(s)) &&
-    segs.some((s) => /\bgit(?:\.exe)?\s+stash\s+(?:pop|apply)\b/i.test(s));
+  const stashSave = (s) => /\bgit(?:\.exe)?\s+stash(?:\s+(?:push|save))?(?:\s|$)/i.test(s) && !/\bstash\s+(?:pop|apply|list|show)\b/i.test(s);
+  const stashBack = (s) => /\bgit(?:\.exe)?\s+stash\s+(?:pop|apply)\b/i.test(s);
+  const stashBundle = segs.some(stashSave) && segs.some(stashBack);
   // 2026-12-11 (owner, PR 1 item 5): a check inside such a bundle runs on the code set aside, so it is meant to fail:
   // its failure is no failed check for the stop gate when the code was surely put back (stashRestored); the push guard
   // still counts it.
-  if (!editsOnly && stashBundle) rec.stashBundle = true;
+  // 2026-12-12 (Codex review PR 109 F23): only when every check of the command ran between a stash and the pop after it
+  // (`git stash push; git stash pop; dotnet test` tests the code as it is: its failure is real).
+  if (!editsOnly && stashBundle) {
+    const saved = segs.findIndex(stashSave);
+    const back = segs.findIndex((s, i) => i > saved && stashBack(s));
+    const checks = segs.map((s, i) => (segmentIsVerify(s) ? i : -1)).filter((i) => i !== -1);
+    if (saved !== -1 && back !== -1 && checks.length && checks.every((i) => i > saved && i < back)) rec.stashBundle = true;
+  }
   // The folder a git change lands in: its `-C <dir>`, else the last `cd <dir>`
   // before it in the same command, else the tool's own working directory.
   let cdDir = String(blk.input.cwd || blk.input.workdir || entry.cwd || '');
@@ -3267,7 +3342,7 @@ function settle(st, rec, blk, entry) {
   if (rec.proof && rec.verifySeq !== -1) ({ outcome, green, realFailure } = proofResult(st, rec, blk, entry, outcome));
   // A note's red run prints the proof's own lines (2026-12-11, owner, PR 1 item 5): it failed for real only when its green
   // run failed or the proof stopped (see proofResult).
-  else if (rec.noteRed && rec.verifySeq !== -1) { const said = resultText(blk, entry).replace(ANSI, ''); realFailure = GREEN_FAILED.test(said) || PROOF_STOPPED.test(said); }
+  else if (rec.noteRed && rec.verifySeq !== -1) { const said = resultText(blk, entry).replace(ANSI, ''); realFailure = GREEN_FAILED.test(said) || PROOF_STOPPED.test(said) || runStopped(entry.toolUseResult); /* F24 above */ }
   // A stash bundle's red run is meant to fail only when the code was surely put back (see stashRestored).
   const restored = !!rec.stashBundle && rec.verifySeq !== -1 && stashRestored(blk, entry);
   // The host names the task in the result's fields or only in its text ("…running in background with ID: b1a2…");
@@ -3484,8 +3559,12 @@ function placeHelperEdits(st, timestamp) {
   if (!Number.isFinite(t)) return;
   while (st.helperEdits.length && st.helperEdits[0].t < t) creditHelperEdit(st, st.helperEdits.shift());
 }
-function creditHelperEdit(st, { edit }) {
+function creditHelperEdit(st, { edit, file }) {
   creditHelperWrites(st, edit);
+  // 2026-12-12 (Codex review PR 109 F25): the helper's newest code edit, by its agent id (its file is agent-<id>.jsonl):
+  // a helper still running that edited after the last pass keeps the stop waiting (finishScan, lastRunningHelper).
+  const id = /^agent-(.+)\.jsonl$/i.exec(String(file || ''));
+  if (id && edit.editPath) st.helperEditAt.set(id[1], st.seq);
   if (edit.check && edit.check.result) creditHelperCheck(st, edit.check, edit.at);
 }
 // A worker's evidence run, settled as the session's own run at its place in time (2026-11-30). A run still going in
@@ -3751,7 +3830,9 @@ function finishScan(st) {
   // finished and its result was lost (the host sometimes drops one). Only a
   // background command can still be running (2026-11-05: lost results held the
   // stop at "still running" for hours). The push guard keeps the strict count.
-  res.lastRunningHelper = helpersRunning.size ? Math.max(...helpersRunning.values()) : -1;
+  // 2026-12-12 (Codex review PR 109 F25): a running helper counts from its newest code edit when that is later than its
+  // launch: launched before a pass, it may still edit after it.
+  res.lastRunningHelper = helpersRunning.size ? Math.max(...[...helpersRunning].map(([id, launch]) => Math.max(launch, st.helperEditAt.get(id) ?? -1))) : -1;
   // 2026-11-18: the newest reviewer launch that has not reported (a launch with no result yet counts too);
   // the review record is written only when none runs after the last change.
   res.lastRunningReviewer = Math.max(-1, ...[...st.reviewerAgents.values()].filter((a) => a && a.done !== true).map((a) => a.launch), ...st.reviewerCalls.values());

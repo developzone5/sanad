@@ -360,16 +360,39 @@ export function taskScripts(xml) {
 // action runs scripts\docker\idle-stop.ps1 (of this folder or an older copy). Only that script: a task of the same name
 // that runs anything else is the user's own and stays. lookup(name) as in tasksDue (null = not registered).
 const IDLE_STOP = /[\\/]scripts[\\/]docker[\\/]idle-stop\.ps1$/i;
+// 2026-12-12 (Codex review PR 109 F10): a stale task is judged by what it runs, never by any path in its definition. A
+// user's task whose description (or any other field) only names idle-stop.ps1 was deleted. Now each <Exec> action of
+// the definition is read: the script it runs is its <Command> when that is a .ps1 file, else the -File argument of its
+// <Arguments> (register-tasks.ps1: conhost.exe --headless powershell.exe ... -File "<folder>\scripts\docker\idle-stop.ps1").
+/** The script each <Exec> action of a task definition (schtasks /XML) runs, in order; null for an action that runs none. */
+export function actionScripts(xml) {
+  const decode = (s) => String(s || '').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').trim();
+  const field = (body, tag) => { const m = new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)</${tag}>`, 'i').exec(body); return m ? decode(m[1]) : ''; };
+  return [...String(xml || '').matchAll(/<Exec\b[^>]*>([\s\S]*?)<\/Exec>/gi)].map(([, body]) => {
+    const command = field(body, 'Command').replace(/^"(.*)"$/, '$1');
+    if (/\.ps1$/i.test(command)) return command;
+    const file = /(?:^|\s)-File\s+(?:"([^"]+)"|(\S+))/i.exec(field(body, 'Arguments'));
+    return file ? (file[1] ?? file[2]) : null;
+  });
+}
 export function staleTasks({ names, app, config, lookup }) {
   const out = [];
   for (const t of names || []) {
     if (!((t.ifApp && !app) || (t.ifConfig && !config))) continue;
     const xml = lookup(t.name);
     if (xml === null || xml === undefined) continue;
-    if (taskScripts(xml).some((f) => IDLE_STOP.test(f))) out.push(t.name);
+    // F10: every action of the task runs Sanad's idle-stop.ps1; a task with any other action is the user's and stays.
+    const runs = actionScripts(xml);
+    if (runs.length && runs.every((f) => f && IDLE_STOP.test(f))) out.push(t.name);
   }
   return out;
 }
+// 2026-12-12 (Codex review PR 109 F29): whether the stale-task check runs, from the setup record alone. It was also
+// skipped once the registration had pointed the tasks at this folder (tasksRoot), so a removal that failed in the same
+// run as a successful registration was never tried again. staleRoot is written only when every removal succeeded (run()),
+// so the check comes again until it does, independently of the registration.
+/** True until a stale-task check for `root` has removed every stale task (manifest.staleRoot === root). */
+export const staleCheckDue = (manifest, root) => (manifest || {}).staleRoot !== root;
 function tasksStep(p, plan, manifest, env) {
   if (process.platform !== 'win32' || env.SANAD_SETUP_NO_TASKS === '1') return;
   // An unreadable script makes the registration due; running it again is safe and reports its own failure.
@@ -382,7 +405,7 @@ function tasksStep(p, plan, manifest, env) {
   const app = fs.existsSync(DOCKER_APP()), config = isFile(idleConfigFile(p));
   plan.tasks = tasksDue({ names, app, config, tasksRoot: manifest.tasksRoot, root: slashRoot(), lookup });
   // Item 9: looked for once per plugin update (a new plugin folder), never at every start.
-  if (manifest.tasksRoot !== slashRoot() && manifest.staleRoot !== slashRoot()) {
+  if (staleCheckDue(manifest, slashRoot())) {
     plan.staleChecked = true;
     plan.stale = staleTasks({ names, app, config, lookup });
   }

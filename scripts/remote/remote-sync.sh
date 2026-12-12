@@ -98,10 +98,15 @@ stale_owner() { # <owner pid>: 0 when the lock's holder is gone or has not touch
   fi
   return 1
 }
+# 2026-12-12 (Codex review PR 109 F28): a sync paused past the dead limit had its lock taken over; when it went on, its
+# beat touched the new holder's lock and its exit removed it, so a third sync could start beside the second. The lock
+# is refreshed and removed only by the process whose id is in $lock/pid (owns_lock); a waiter removes a dead lock only
+# while it still names the holder it judged. Plain bash and cat: the same on Git Bash, macOS and Linux.
+owns_lock() { [ "$(cat "$lock/pid" 2>/dev/null)" = "$1" ]; }
 waited=0
 until mkdir "$lock" 2>/dev/null; do
   owner=$(cat "$lock/pid" 2>/dev/null || true)
-  if [ -n "$owner" ] && stale_owner "$owner"; then rm -rf "$lock"; continue; fi
+  if [ -n "$owner" ] && stale_owner "$owner"; then owns_lock "$owner" && rm -rf "$lock"; continue; fi
   # No owner written yet: its sync is starting. One left that way for a minute was killed there.
   if [ -z "$owner" ] && [ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then rm -rf "$lock"; continue; fi
   [ "$waited" -lt 600 ] || { echo "FAILED: another sync from this machine has run for 10 minutes ($lock)"; exit 1; }
@@ -109,10 +114,10 @@ until mkdir "$lock" 2>/dev/null; do
 done
 echo $$ > "$lock/pid"
 beat=""
-tmp=$(mktemp -d); trap '[ -z "$beat" ] || kill "$beat" 2>/dev/null; rm -rf "$tmp" "$lock"' EXIT
-# The beat: touch the lock every 3 s while this sync runs and holds it. Its output goes nowhere, so a caller that reads
-# this script's output never waits for it.
-( while kill -0 $$ 2>/dev/null && [ -d "$lock" ]; do touch "$lock/pid" 2>/dev/null; sleep 3; done ) </dev/null >/dev/null 2>&1 &
+tmp=$(mktemp -d); trap '[ -z "$beat" ] || kill "$beat" 2>/dev/null; rm -rf "$tmp"; if owns_lock $$; then rm -rf "$lock"; fi' EXIT
+# The beat: touch the lock every 3 s while this sync runs and holds it ($$ is this script's id in the subshell too). Its
+# output goes nowhere, so a caller that reads this script's output never waits for it.
+( while kill -0 $$ 2>/dev/null && owns_lock $$; do touch "$lock/pid" 2>/dev/null; sleep 3; done ) </dev/null >/dev/null 2>&1 &
 beat=$!
 # The working tree as a commit, through a temporary index (the real index is never touched).
 export GIT_INDEX_FILE="$tmp/index"
