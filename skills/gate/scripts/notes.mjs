@@ -651,9 +651,10 @@ export async function gateRecords(o, list) {
   const builds = cache.buildSetting(top), sameBuilds = Boolean(record) && String(record.builds ?? '') === builds;
   // 2026-12-07 (bench 10 problem 9): the run that wrote the record is its line in a call's output, or in a round record the
   // session shows a call for, or a whole pre-review call (its output filtered) that ran when pre-review wrote the record.
-  // 2026-12-12 (PR 3 item 7, R3): a record line counts by its kind and tree, as in "ready" (no id is compared).
+  // 2026-12-12 (Codex re-check of PR 111, F21): a record line counts by its kind, tree and the saved record's id, as in
+  // "ready" (trusted.mjs recordId).
   const runSeen = () => t.seenRecord(runs, { toolFile: 'pre-review.mjs', kind: 'pre-review', tree, record })
-    || t.recordLinesOf(rounds.flatMap((x) => (Array.isArray(x?.record?.lines) ? x.record.lines : [])), 'pre-review', tree).some((line) => runRec.roundHolds(rounds, line, { runs, top }))
+    || t.recordLinesOf(rounds.flatMap((x) => (Array.isArray(x?.record?.lines) ? x.record.lines : [])), 'pre-review', tree, record).some((line) => runRec.roundHolds(rounds, line, { runs, top }))
     || runRec.filteredRunSeen(runs, { top, at: runRec.fullRunTime(record, cache.cacheFile()), launches });
   const lines = checkLines && fits && sameBuilds && runSeen()
     ? { ok: true, what: `the whole pre-review run of this tree: lint, types${builds ? ', the build' : ''}, ticket lines, places` } : { ok: false, why: !o.notes ? 'give --notes <dir>' : !facts ? 'the task cannot be read' : !checkLines ? 'no check lines (check.md is missing or blank), so the whole pre-review run checked none' : !record ? 'no whole pre-review run has passed here' : !fits ? 'the last whole pre-review pass was on other code, another base or other list files' : !sameBuilds ? 'the build setting (git config sanad.build) is not the one the last whole pre-review run ran with: run pre-review again' : 'the session does not show the pre-review run that wrote it' };

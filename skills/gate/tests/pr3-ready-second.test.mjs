@@ -11,6 +11,7 @@ import path from 'node:path';
 import { main, otherReports, bigFixRead, reviewReported } from '../scripts/sanad.mjs';
 import { writeEntry, codeFingerprint } from '../scripts/proof-record.mjs';
 import { rememberFullRun, notesInputs, BEFORE_PROOF_FILES } from '../scripts/pre-review-cache.mjs';
+import { recordLine } from '../scripts/trusted.mjs';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sanad-pr3-ready-second-'));
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -68,8 +69,9 @@ const evidenceRun = (fx) => ({ id: 'e1', at: '2026-11-28T10:00:00Z', command: `n
 const passingFor = (fx) => [{ toplevel: fwd(fx.repo), treeBefore: fx.tree, treeAfter: fx.tree, cwd: fwd(fx.repo) }];
 const fullRun = (fx) => {
   process.env.SANAD_STATE_DIR = fx.state;
-  rememberFullRun(fx.repo, { tree: fx.tree, head: fx.head, base: 'base', inputs: notesInputs(BEFORE_PROOF_FILES.map((n) => path.join(fx.notes, n))) });
-  return { id: 'p1', at: '2026-11-28T10:01:00Z', command: `node ${GATE}/pre-review.mjs --notes ${fwd(fx.notes)}`, output: `PRE-REVIEW: 9 of 9 checks passed\nSANAD-RECORD pre-review tree=${fx.tree}` };
+  const record = rememberFullRun(fx.repo, { tree: fx.tree, head: fx.head, base: 'base', inputs: notesInputs(BEFORE_PROOF_FILES.map((n) => path.join(fx.notes, n))) });
+  // F21 (2026-12-12): the line carries the saved record's id, as pre-review prints it.
+  return { id: 'p1', at: '2026-11-28T10:01:00Z', command: `node ${GATE}/pre-review.mjs --notes ${fwd(fx.notes)}`, output: `PRE-REVIEW: 9 of 9 checks passed\n${recordLine('pre-review', fx.tree, record)}` };
 };
 const startRun = (fx) => ({ id: 's0', at: '2026-11-28T08:00:00Z', command: `node ${GATE}/sanad.mjs start --repo ${fwd(fx.repo)} --notes ${fwd(fx.notes)}`, output: `START: task notes ${fwd(fx.notes)} for ${fx.repo}` });
 const store = (fx) => ({ identity: () => 'dir:x', load: () => [{ repo: 'dir:x', commits: [fx.head], head: fx.head, tree: fx.tree, base: 'b' }] });

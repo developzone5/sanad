@@ -2,6 +2,8 @@
 //   R3: the record line's id (the record's own hash) and the count of record lines from calls that ran other commands too
 //       stood only against a forged line, and no guard reads them: both are gone. A record line with no id, or with an id
 //       that is not the record's hash, counts for this tree, and never for another tree.
+//       F21 (2026-12-12, Codex re-check of PR 111, decided without the owner): the id is back and compared, so a line with
+//       no id or a wrong id now counts for nothing. The count of call shapes stays gone.
 //   R1: the PR text is checked only by "ready" now (the check-pr-body step is gone), so its item names every problem, not
 //       the first four.
 import test from 'node:test';
@@ -91,34 +93,40 @@ function trust(fx, runs) {
 }
 const item = (out, id) => (new RegExp(`^READY (done    |NOT DONE) — ${id}: (.*)$`, 'm').exec(out) || [])[0] || '';
 
-test('[R3] a pre-review record line with no id, or a wrong id, counts for this tree and never for another', async () => {
+// 2026-12-12 (Codex re-check of PR 111, F21; decided without the owner): the id is back and compared (trusted.mjs
+// recordId), so the two R3 tests below now hold the F21 rule: a line with no id, or a wrong id, counts for nothing; the
+// line of the record saved now counts, and never for another tree. The count of call shapes stays gone (R3).
+const ownLine = (fx) => trusted.recordLine('pre-review', fx.tree, fx.record);
+test('[R3, F21] a pre-review record line counts only with the saved record\'s id, and never for another tree', async () => {
   const fx = fixture();
   await task(fx);
+  trust(fx, [preReview(fx, ownLine(fx))]);
+  const done = (await cmd(fx, 'ready')).out;
+  assert.match(item(done, 'ticket lines'), /^READY done/, done);
+  assert.doesNotMatch(done, /READY note — records/, 'no count of call shapes');
   for (const line of [`SANAD-RECORD pre-review tree=${fx.tree}`, `SANAD-RECORD pre-review tree=${fx.tree} id=${HEX64}`, `SANAD-RECORD pre-review tree=${fx.tree} id=x`]) {
     trust(fx, [preReview(fx, line)]);
-    const out = (await cmd(fx, 'ready')).out;
-    assert.match(item(out, 'ticket lines'), /^READY done/, `${line}\n${out}`);
-    assert.doesNotMatch(out, /READY note — records/, 'no count of call shapes');
+    assert.match(item((await cmd(fx, 'ready')).out, 'ticket lines'), /^READY NOT DONE — ticket lines: the session does not show the pre-review run/, line);
   }
   // A line of another tree, or of another kind, is no record of this tree.
-  for (const line of [`SANAD-RECORD pre-review tree=${'b'.repeat(40)}`, `SANAD-RECORD pre-review tree=${'b'.repeat(40)} id=${HEX64}`, `SANAD-RECORD red-proof tree=${fx.tree}`]) {
+  for (const line of [`SANAD-RECORD pre-review tree=${'b'.repeat(40)}`, ownLine(fx).replace(fx.tree, 'b'.repeat(40)), ownLine(fx).replace('pre-review', 'red-proof')]) {
     trust(fx, [preReview(fx, line)]);
     assert.match(item((await cmd(fx, 'ready')).out, 'ticket lines'), /^READY NOT DONE — ticket lines: the session does not show the pre-review run/, line);
   }
   // A call that ran other commands too still counts, and nothing is said about its shape.
-  trust(fx, [preReview(fx, `SANAD-RECORD pre-review tree=${fx.tree}`, 'echo go && ')]);
+  trust(fx, [preReview(fx, ownLine(fx), 'echo go && ')]);
   const out = (await cmd(fx, 'ready')).out;
   assert.match(item(out, 'ticket lines'), /^READY done/);
   assert.doesNotMatch(out, /came from a call that ran other commands too/);
   // An echo of the record words is still no run of the tool.
-  trust(fx, [{ ...preReview(fx, `SANAD-RECORD pre-review tree=${fx.tree}`), command: `echo "SANAD-RECORD pre-review tree=${fx.tree}" # pre-review.mjs` }]);
+  trust(fx, [{ ...preReview(fx, ownLine(fx)), command: `echo "${ownLine(fx)}" # pre-review.mjs` }]);
   assert.match(item((await cmd(fx, 'ready')).out, 'ticket lines'), /^READY NOT DONE/);
 });
 
-test('[R3] the record line a tool prints has no id; a round record\'s line counts by its kind and tree', async () => {
+test('[R3, F21] the record line a tool prints carries the saved record\'s id; a round record\'s line counts only with it', async () => {
   const fx = fixture();
   await task(fx);
-  assert.equal(trusted.recordLine('pre-review', fx.tree, fx.record), `SANAD-RECORD pre-review tree=${fx.tree}`);
+  assert.equal(trusted.recordLine('pre-review', fx.tree, fx.record), `SANAD-RECORD pre-review tree=${fx.tree} id=${trusted.recordId(fx.record)}`);
   const roundCall = { id: 'r9', launchAt: iso(Date.now() - 2000), at: iso(Date.now() + 2000), output: 'round exit 0\n',
     command: `node ${GATE}/sanad.mjs round --repo ${fwd(fx.repo)} --notes ${fwd(fx.notes)} > ${fwd(fx.notes)}/round.log 2>&1; echo "round exit $?"` };
   const round = (lines, tree = fx.tree) => {
@@ -126,11 +134,13 @@ test('[R3] the record line a tool prints has no id; a round record\'s line count
     process.env.SANAD_STATE_DIR = fx.state;
     runRecord.startRoundRecord({ argv: ['round', '--repo', fx.repo, '--notes', fx.notes], top: fx.repo, tree: () => tree })(0, lines);
   };
-  // An older round record whose line carries an id that is not this record's hash.
-  round([`SANAD-RECORD pre-review tree=${fx.tree} id=${HEX64}`]);
+  // A round record whose line carries an id that is not this record's hash, or no id: no run of this record.
   trust(fx, [roundCall]);
-  assert.match(item((await cmd(fx, 'ready')).out, 'ticket lines'), /^READY done/);
-  round([`SANAD-RECORD pre-review tree=${fx.tree}`]);
+  for (const line of [`SANAD-RECORD pre-review tree=${fx.tree} id=${HEX64}`, `SANAD-RECORD pre-review tree=${fx.tree}`]) {
+    round([line]);
+    assert.match(item((await cmd(fx, 'ready')).out, 'ticket lines'), /^READY NOT DONE/, line);
+  }
+  round([ownLine(fx)]);
   assert.match(item((await cmd(fx, 'ready')).out, 'ticket lines'), /^READY done/);
   // The same verdict in the gate (notes.mjs gateRecords reads it as ready does).
   const gate = await gateRecords({ repo: fx.repo, notes: fx.notes, runs: fx.trust.runs, launches: new Map([['r9', roundCall.launchAt]]), reviewStore: store(fx) }, { transcript: '', scan: { passingReceipts: passingFor(fx) } });
@@ -144,7 +154,7 @@ test('[R3] the record line a tool prints has no id; a round record\'s line count
 test('[R1] ready names every problem of the PR text, not the first four', async () => {
   const fx = fixture();
   await task(fx);
-  trust(fx, [preReview(fx, `SANAD-RECORD pre-review tree=${fx.tree}`)]);
+  trust(fx, [preReview(fx, ownLine(fx))]);
   // Six placeholders, on six lines: every one is named.
   note(fx, 'pr-body.md', ['## What changed', '', ...[1, 2, 3, 4, 5, 6].map((n) => `- item ${n}: <fill this in>`), ''].join('\n'));
   const row = item((await cmd(fx, 'ready')).out, 'PR text');
@@ -157,7 +167,7 @@ test('[R1] ready names every problem of the PR text, not the first four', async 
 test('[R1] a change the user kept as one job needs a "One job:" line in the PR text: ready names it', async () => {
   const fx = fixture();
   await task(fx);
-  trust(fx, [preReview(fx, `SANAD-RECORD pre-review tree=${fx.tree}`)]);
+  trust(fx, [preReview(fx, ownLine(fx))]);
   gitIn(fx.repo, 'config', 'branch.feat.sanadOneJob', 'keep it as one');
   note(fx, 'pr-body.md', ['## What changed', '', '- the a value', ''].join('\n'));
   const row = item((await cmd(fx, 'ready')).out, 'PR text');

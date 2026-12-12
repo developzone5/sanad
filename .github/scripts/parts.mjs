@@ -77,7 +77,7 @@ export const PARTS = [
     'review-score.test.mjs', 'scope-rules.test.mjs', 'size-check.test.mjs', 'wait-job.test.mjs',
     'pr1-lock-heartbeat.test.mjs', 'pr1-pr108-open-items.test.mjs', 'pr2-learn-store.test.mjs', 'pr2-questions-mid-task.test.mjs',
     'pr2-review-gate.test.mjs', 'pr3-second-reviewer.test.mjs', 'pr3-stack-guides.test.mjs',
-    'pr3-r2-models.test.mjs',
+    'pr3-r2-models.test.mjs', 'pr3-r2-f21.test.mjs',
   ] },
   { name: 'gate-6', folder: GATE, files: [
     'breaks-small-refused.test.mjs', 'breaks.test.mjs', 'check-specs.test.mjs', 'ci-windows-paths.test.mjs',

@@ -15,6 +15,11 @@
 //   2026-12-12 (owner, PR 3 item 7, R3): the line's id (the record's own hash) only stood against a forged line, and no
 //   guard reads it; it is gone. A record of this tree still counts only for this tree. An older line that still carries
 //   an id is read the same way, its id ignored.
+//   2026-12-12 (Codex re-check of PR 111, F21; decided without the owner, who asked for the open item to be fixed): with
+//   the id gone, a line printed by a run on the same tree with other list files (another session, or an older run of
+//   this one) counted for the record saved now. The id is back, and it is compared again: it is the hash of the saved
+//   record's own fields (kind, tree, HEAD, base, list files, result, build setting), so a line counts only for the record
+//   whose checked inputs it names. A line with no id, or with another id, counts for nothing: that run is run again.
 // - reviewRecord: the hooks' review record (hooks/lib/review-store.cjs), written when an accepted REVIEW: PASS ended a
 //   turn: a record of this repository whose HEAD and tree are HEAD's.
 // - firstRound: for each seat of the size, a finished run of that seat in the scanner's runs. A re-check has the seat
@@ -26,6 +31,7 @@
 // Every reader fails closed: a missing or unreadable record is "not seen", with the reason.
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
@@ -35,18 +41,25 @@ const SCANNER = '../../../hooks/lib/transcript-scan.js';
 const REVIEW_STORE = '../../../hooks/lib/review-store.cjs';
 
 export const RECORD_WORD = 'SANAD-RECORD';
-// R3 (2026-12-12): an older line's ` id=<anything>` is allowed and ignored.
-const RECORD_LINE = /^SANAD-RECORD ([a-z][a-z-]*) tree=([0-9a-f]{40,64})(?: id=\S*)?\s*$/gm;
-/** The record line a tool prints for its record of `tree`. */
-export const recordLine = (kind, tree) => `${RECORD_WORD} ${kind} tree=${tree}`;
-/** Whether one line is a record line of `kind` on `tree` (with or without an older id). */
-export function isRecordLine(line, kind, tree) {
-  if (!tree) return false;
-  return [...String(line || '').trim().matchAll(RECORD_LINE)].some((m) => m[1] === kind && m[2] === tree);
+// F21 (2026-12-12): the id is required again; a line without one matches nothing.
+const RECORD_LINE = /^SANAD-RECORD ([a-z][a-z-]*) tree=([0-9a-f]{40,64}) id=([0-9a-f]{64})\s*$/gm;
+/** The saved record's own hash: its fields in a fixed order, so the writer's object and the reader's give the same id. */
+export function recordId(record) {
+  const r = record && typeof record === 'object' ? record : {};
+  const fields = [r.kind, r.tree, r.head, r.base, r.inputs, r.ok, r.builds].map((v) => (v === undefined ? null : v));
+  return crypto.createHash('sha256').update(JSON.stringify(fields)).digest('hex');
 }
-/** The distinct record lines of `kind` on `tree` that the given lines hold, each trimmed: [line]. */
-export function recordLinesOf(lines, kind, tree) {
-  return [...new Set((Array.isArray(lines) ? lines : []).map((l) => String(l || '').trim()).filter((l) => isRecordLine(l, kind, tree)))];
+/** The record line a tool prints for its record `record` of `tree`. */
+export const recordLine = (kind, tree, record) => `${RECORD_WORD} ${kind} tree=${tree} id=${recordId(record)}`;
+/** Whether one line is the record line of `kind` on `tree` for the saved record `record` (its id compared). */
+export function isRecordLine(line, kind, tree, record) {
+  if (!tree || !record) return false;
+  const id = recordId(record);
+  return [...String(line || '').trim().matchAll(RECORD_LINE)].some((m) => m[1] === kind && m[2] === tree && m[3] === id);
+}
+/** The distinct record lines of `kind` on `tree` for the saved record `record` that the given lines hold, trimmed: [line]. */
+export function recordLinesOf(lines, kind, tree, record) {
+  return [...new Set((Array.isArray(lines) ? lines : []).map((l) => String(l || '').trim()).filter((l) => isRecordLine(l, kind, tree, record)))];
 }
 
 function loadScanner() {
@@ -271,10 +284,11 @@ const ROUND_TOOLS = new Set(['evidence.mjs', 'pre-review.mjs']);
 const toolOrRound = (command, toolFile, installedDir = here, msys = true) => runsTool(command, toolFile) || (ROUND_TOOLS.has(toolFile) && isRoundRun(command, { installedDir, msys }));
 
 /** Whether the session shows the run of `toolFile` that wrote the saved record `record` of `kind`, on `tree`: a call that
- *  ran the tool and printed that record's line for this tree (R3: no id is compared). */
+ *  ran the tool and printed that record's line for this tree, with that record's id (F21). */
 export function seenRecord(runs, { toolFile, kind, tree, record, installedDir = here }) {
   if (!tree || !record) return false;
-  return runs.some((r) => toolOrRound(r.command, toolFile, installedDir, msysOf(r)) && [...String(r.output || '').matchAll(RECORD_LINE)].some((m) => m[1] === kind && m[2] === tree));
+  const id = recordId(record);
+  return runs.some((r) => toolOrRound(r.command, toolFile, installedDir, msysOf(r)) && [...String(r.output || '').matchAll(RECORD_LINE)].some((m) => m[1] === kind && m[2] === tree && m[3] === id));
 }
 
 /** The passing evidence.mjs receipts the session shows and the scanner also read as passing: [record].

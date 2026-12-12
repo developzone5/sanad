@@ -1391,9 +1391,10 @@ export async function trustedFacts(f) {
   const fullFits = Boolean(tree) && fullRunFits(f.top, full, { tree, inputs: listsNow, base: f.base });
   // The run that wrote the record: its line in the session, or in a round record the session shows a call for, or a whole
   // pre-review call with its output filtered during which pre-review wrote the record (run-record.mjs).
-  // 2026-12-12 (PR 3 item 7, R3): a round record's line counts by its kind and tree; an older line with an id counts too.
+  // 2026-12-12 (Codex re-check of PR 111, F21): a round record's line counts by its kind, tree and the saved record's id
+  // (trusted.mjs recordId); a line with no id, or another record's id, counts for nothing.
   const fullSeen = fullFits && (seenRecord(runs, { toolFile: 'pre-review.mjs', kind: 'pre-review', tree, record: full })
-    || recordLinesOf(rounds.flatMap((x) => (Array.isArray(x?.record?.lines) ? x.record.lines : [])), 'pre-review', tree).some((line) => roundHolds(rounds, line, { runs, top: f.top }))
+    || recordLinesOf(rounds.flatMap((x) => (Array.isArray(x?.record?.lines) ? x.record.lines : [])), 'pre-review', tree, full).some((line) => roundHolds(rounds, line, { runs, top: f.top }))
     || filteredRunSeen(runs, { top: f.top, at: fullRunTime(full, cacheFile()), launches }));
   // Review (task 1 PR, hole 2): a projects folder named by SANAD_PROJECTS_DIR is a session log the caller chose.
   const override = !Array.isArray(inj.runs) && process.env.SANAD_PROJECTS_DIR ? 'SANAD_PROJECTS_DIR is set, so the session log is one the caller chose: run ready without it' : '';
