@@ -52,10 +52,10 @@
 // 2026-11-19 (one added check line forced a second full run, 3.5 minutes; 13 outcomes were typed through a hand-made
 // script): each ticket line keeps its own short hash (`Lines:`), so the list is stale only when a ticket line that is
 // not dropped today is not among the recorded ones. A dropped line, a removed line and a new order are no change.
-// The check lines keep the rule of 2026-11-18 (any change makes the list stale) only when the owner turns off
-// `git config sanad.lateCheckLines false`. By default (2026-11-20) a check line added or edited after the second look
-// prints `NOTE: C<n> added after the second look` and is given to the review brief (lateCheckLines), --brief
-// needs no check.md, and --check reads the ticket lines alone.
+// A check line added or edited after the second look (2026-11-20) prints `NOTE: C<n> added after the second look` and
+// is given to the review brief (lateCheckLines), --brief needs no check.md, and --check reads the ticket lines alone.
+// 2026-12-12 (owner, PR 2 item 8, D8): the switch that turned this off (`sanad.lateCheckLines false`) is retired and no
+// longer read: the second look never waits for the check lines.
 //   node siblings.mjs --close <siblings.md> --set "S1,S3=none: <reason>" --set "J2,J4=reuse" [--places <places.md>]
 //       Writes many outcomes at once, by the rules of --check. One refused outcome and nothing is written (exit 1).
 //       places.md beside the list is read when --places is not given.
@@ -105,14 +105,6 @@ function source(notes, name, makes) {
   const file = path.join(notes, name);
   if (!fs.existsSync(file)) throw usage(`no ${name} in ${notes}: ${makes}`);
   return readText(file);
-}
-
-// The owner's switch for check lines written after the second look (2026-11-20: on unless he sets it to false):
-// `git config sanad.lateCheckLines false`, read in `dir`. An unset key or any error reads as on.
-export function lateChecksOn(dir) {
-  try {
-    return execFileSync('git', ['config', '--get', '--bool', 'sanad.lateCheckLines'], { cwd: dir || process.cwd(), encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim() !== 'false';
-  } catch { return true; }
 }
 
 // The ticket lines by position: { n, text, dropped }. `text` is the line without its number and without the
@@ -197,9 +189,9 @@ export function writeBrief({ notes, repo, size = '' }) {
   if (!ticket.length) throw usage(`lines.md in ${notes} has no ticket line`);
   const live = ticket.filter((t) => !t.dropped);
   if (!live.length) throw usage(`every ticket line of lines.md in ${notes} is dropped: there is no rule to search for`);
-  // By default (the switch is not false) the second look starts right after the places list, before the check lines exist.
-  const early = lateChecksOn(top) && !fs.existsSync(path.join(notes, 'check.md'));
-  const checks = early ? [] : checkLines(source(notes, 'check.md', 'write the check lines first, one per result the change must prove (lines.mjs --seed-check starts the file). The owner has set git config sanad.lateCheckLines false, so the second look waits for the check lines'));
+  // The second look starts right after the places list, before the check lines exist (PR 2 item 8: no switch waits).
+  const early = !fs.existsSync(path.join(notes, 'check.md'));
+  const checks = early ? [] : checkLines(source(notes, 'check.md', 'write the check lines with lines.mjs --seed-check'));
   if (!checks.length && !early) throw usage(`check.md in ${notes} has no check line`);
   const list = parsePlaces(source(notes, 'places.md', 'make it with places.mjs --repo <repo> --names <names> --out <notes>/places.md'));
   if (!list) throw usage(`places.md in ${notes} is not a places list (no Repo: and Names: header): make it with places.mjs`);
@@ -407,18 +399,16 @@ export function recordSiblings({ report, notes, now = new Date() }) {
   try { const pl = parsePlaces(readText(path.join(notes, 'places.md'))); repoOf = pl ? pl.repo : ''; placesList = pl || null; } catch { /* no places list: no stored function */ }
   // 2026-11-19: a ticket line counts by its own words. The report is refused when a ticket line that is not dropped
   // today was not in the brief (new, or a word changed); a dropped or removed line and a new order are no change.
-  // The check lines must be the brief's, as before, unless the owner's switch is on (lateChecksOn).
+  // A check line written after the brief is no reason to refuse (2026-11-20; PR 2 item 8: no switch turns this off).
   let sources = '', lineHashes = null, checkHashes = null;
   const linesFile = path.join(notes, 'lines.md'), checkFile = path.join(notes, 'check.md');
-  const late = lateChecksOn(repoOf);
-  if (fs.existsSync(linesFile) && (late || fs.existsSync(checkFile))) {
+  if (fs.existsSync(linesFile)) {
     const now = sourcesOf(readText(linesFile), fs.existsSync(checkFile) ? readText(checkFile) : '');
     if (now) {
       const briefText = readText(brief);
       const inBrief = (letter) => String(briefText).split(/\r?\n/).map((l) => new RegExp(`^- ${letter}\\d+\\. (.*)$`).exec(l)).filter(Boolean).map((m) => m[1]);
-      const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
       const seenT = inBrief('T'), seenC = inBrief('C');
-      if (now.live.some((l) => !seenT.includes(l.text)) || (!late && !same(seenC, now.checks))) {
+      if (now.live.some((l) => !seenT.includes(l.text))) {
         throw usage(`the ticket lines or check lines changed after the brief was written: run --brief again, launch its line, save the new answer as ${slash(path.join(notes, REPORT))} and record that.`);
       }
       // What is stored is what the brief carried: the lines the agent read, not the files of a later minute.
@@ -582,7 +572,7 @@ export function openReason(row, places, { ignoreCase } = {}) {
 // `jobs` undefined: a caller that only checks S lines (siblings --record); a list read from a file always has it.
 // 2026-11-19: `now` is sourcesOf of the lines file and the check file of today (`now.checksRead`: a check file was
 // read). The list is stale when a ticket line that is not dropped today is not among the recorded ones. The check
-// lines: any change makes it stale, as since 2026-11-18; with `late` (the owner's switch) a check line the second
+// lines: any change makes it stale, as since 2026-11-18; with `late` (what --check always passes since PR 2) a check line the second
 // look never read is a NOTE line and no reason to run again. A list of the release before has one hash for all.
 export function checkSiblings({ rows, jobs, jobNone, sources, lineHashes, checkHashes, outside = [], outsideHolds = {} }, { places, sources: current, now, late = false } = {}) {
   const open = rows.map((r) => ({ r, why: openReason(r, places) })).filter((x) => x.why);
@@ -808,9 +798,9 @@ function main() {
         now = sourcesOf(readText(o.lines), checkFile ? readText(checkFile) : '');
         if (now) now.checksRead = Boolean(checkFile);
       }
-      const late = lateChecksOn(o.repo ? path.resolve(o.repo) : places ? places.repo : process.cwd());
+      // A check line added after the second look is a NOTE line, never stale (PR 2 item 8: the switch is retired).
       const list = readSiblings(path.resolve(o.check));
-      const r = checkSiblings(list, { places, now, late });
+      const r = checkSiblings(list, { places, now, late: true });
       process.stdout.write(r.text + '\n');
       process.exitCode = r.ok ? 0 : 1;
     }

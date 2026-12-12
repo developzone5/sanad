@@ -31,8 +31,12 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { isMain } from './is-main.mjs';
 import { readStack, PYTHON_MARKERS } from './stack.mjs';
+import { learningLines } from './learnings.mjs';
 
 export const VERSION = 1;
+// 2026-12-12 (PR 2 item 5, D5): "Questions are asked at the plan stop only": a question this record needs from the owner
+// (the test accounts, a test or build command that none of the found ones runs) goes into the plan message, once.
+export const PLAN_ASK = 'ASK the owner once, at the plan stop, in the plan message (never in the middle of the task): ';
 const stateDir = () => process.env.SANAD_STATE_DIR || path.join(os.homedir(), '.claude', 'state');
 const fwd = (p) => String(p).replace(/\\/g, '/');
 
@@ -92,8 +96,8 @@ const SOURCE = /(?:^|\/)(?:package\.json|package-lock\.json|pnpm-lock\.yaml|yarn
 const SKIP = /(?:^|\/)(?:node_modules|\.claude|\.agents|\.codex|vendor|dist|build|bin|obj)\//i;
 
 function tracked(top) { return git(top, ['ls-files', '-z']).split('\0').filter(Boolean); }
-/** Blob ids of the source files, from the index of this work tree, with uncommitted edits hashed. */
-function sourceIds(top, files) {
+/** Blob ids of the source files, from the index of this work tree, with uncommitted edits hashed. '' for a file gone. */
+export function sourceIds(top, files) {
   const out = {};
   for (const f of files) {
     try { out[f] = git(top, ['hash-object', '--', f]) || ''; } catch { out[f] = ''; }
@@ -329,7 +333,10 @@ export function readProject(repo) {
 export function projectLines(p, gate = path.dirname(fileURLToPath(import.meta.url)), { notes = '' } = {}) {
   const learnCmd = (top) => `node ${q(fwd(path.join(gate, 'project.mjs')))} learn --repo ${q(fwd(top))}`;
   if (!p) return [];
-  if (!p.record) return [`PROJECT: no record for this repository yet — run it once: ${learnCmd(p.top)}`, stackLine(p, learnCmd)];
+  // 2026-12-12 (PR 2 item 11, D11): the learnings of earlier tasks in this repository, printed at every task start with the
+  // record; one whose file changed since is marked OLD, to check against the code before it is used. None: no line.
+  const learned = learningLines(p.top, gate);
+  if (!p.record) return [`PROJECT: no record for this repository yet — run it once: ${learnCmd(p.top)}`, stackLine(p, learnCmd), ...learned];
   const r = p.record;
   const out = [`PROJECT: record of ${r.learnedAt.slice(0, 10)} (${fwd(p.file)})${p.old.length ? ` — OLD, these changed since: ${p.old.slice(0, 5).join(', ')}${p.old.length > 5 ? ', …' : ''}; learn again: ${learnCmd(p.top)}` : ''}`];
   out.push(stackLine(p, learnCmd));
@@ -342,8 +349,10 @@ export function projectLines(p, gate = path.dirname(fileURLToPath(import.meta.ur
   // Review (2026-11-30): a pinned version with no copy here runs on whatever `node` the PATH holds; said, never silent.
   if (r.node.version && !r.node.local && r.sides.some((s) => Array.isArray(s.command) && s.command[0] === 'node')) out.push(`PROJECT WARNING: Node ${r.node.version} is pinned but no copy of it was found here: the side commands run the PATH's node, which may be another version. Point at it: ${learnCmd(p.top)} --set node.local=<path to node ${r.node.version}>`);
   if (r.knownTimeouts.length) out.push(`PROJECT known timeouts (failed only by time in past suites, not by a change): ${r.knownTimeouts.map((t) => `${t.file} ×${t.times}`).join(', ')}`);
-  out.push(r.accounts ? `PROJECT test accounts: ${r.accounts}` : `ASK the owner once: where are the browser check's test accounts? Then: ${learnCmd(p.top)} --accounts "<the owner's words>"`);
+  // 2026-12-12 (PR 2 item 5, D5: questions come at the plan stop only): the one question goes with the plan, never mid-task.
+  out.push(r.accounts ? `PROJECT test accounts: ${r.accounts}` : `${PLAN_ASK}where are the browser check's test accounts? (only when the change touches a page) Then: ${learnCmd(p.top)} --accounts "<the owner's words>"`);
   for (const v of r.sharedValues.slice(0, 8)) out.push(`PROJECT shown in ${v.shownIn.length} places: ${v.name} (${v.members.slice(0, 6).join(', ')}${v.members.length > 6 ? ', …' : ''}) — ${v.shownIn.slice(0, 6).join(', ')}${v.shownIn.length > 6 ? ', …' : ''}`);
+  out.push(...learned);
   return out;
 }
 const q = (s) => (/^[A-Za-z0-9_\/.:=,@%+~-]+$/.test(s) ? s : `'${String(s).replace(/'/g, `'\\''`)}'`);
@@ -780,7 +789,7 @@ export async function detect({ repo, timeoutMin = 15, platform = process.platfor
   if (ask.length) {
     const triedText = ask.flatMap((k) => tried[k]).map((c) => `${c.command} from ${c.from}`);
     const learnCmd = `node ${q(fwd(path.join(path.dirname(fileURLToPath(import.meta.url)), 'project.mjs')))} learn --repo ${q(fwd(top))}`;
-    lines.push(`ASK the owner once: no working ${ask.join(' or ')} command was found (tried: ${triedText.length ? triedText.slice(0, 8).join('; ') + (triedText.length > 8 ? '; …' : '') : 'nothing found to try'}; log: ${shown}). Then: ${learnCmd}${ask.map((k) => ` --set ${k}="<${k} command>"`).join('')}`);
+    lines.push(`${PLAN_ASK}no working ${ask.join(' or ')} command was found (tried: ${triedText.length ? triedText.slice(0, 8).join('; ') + (triedText.length > 8 ? '; …' : '') : 'nothing found to try'}; log: ${shown}). Then: ${learnCmd}${ask.map((k) => ` --set ${k}="<${k} command>"`).join('')}`);
   }
   return { lines, commands, log };
 }

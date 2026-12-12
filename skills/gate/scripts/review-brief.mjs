@@ -45,7 +45,8 @@
 //   --lines      every requirement line of the ticket, one per line (the check-ticket-lines file)
 //   --check      what must hold, one line each, each starting with its source tag; numbered C1..Cn
 //                here, and each needs a test tagged [Cn]
-//   --outside    the project's outside list (default: `git config sanad.outsideList`)
+//   --outside    the project's outside list (default: the repository's backlog file, backlog.mjs; 2026-12-12:
+//                `git config sanad.outsideList` is no longer read)
 //   --places     the places list from places.mjs; required unless the measured size is tiny
 //   --missed     accepted and ignored (2026-11-12)
 //   --size       the routed size (tiny, small, medium or big); the larger of it and the size check's
@@ -75,7 +76,8 @@ import { changeSet, foreignLine } from './change-set.mjs';
 import { paths as notePaths, readPins, addPin, readDecisions } from './notes-dir.mjs';
 import { makeCopy, dropCopies } from './review-copy.mjs';
 import { lateCheckLines, parseSiblings } from './siblings.mjs';
-import { stopFor, reopensRound, ONE_ROUND } from './steps.mjs';
+import { ONE_ROUND } from './steps.mjs';
+import { backlogFile } from './backlog.mjs';
 // Read as a whole, so an export a later release adds (droppedLines) is used when it is there.
 import * as ticketLinesTool from './check-ticket-lines.mjs';
 
@@ -802,8 +804,8 @@ export function pinTask(notesDir) {
 export const pinRef = (task, round) => `refs/sanad/review/${task}/${round}`;
 
 // This task's review notes from the session log, as notes.mjs reads them: { list } or { failed: <why> }. `taskOnly`
-// (the round limit, attack 2026-11-22): only a session log written since this task started (task.json), so another
-// task's notes in the same repository never count.
+// (attack 2026-11-22): only a session log written since this task started (task.json), so another task's notes in the
+// same repository never count (each pin's note count).
 async function readSessionNotes(repo, notesDir, { taskOnly = false } = {}) {
   try {
     const tool = await import('./notes.mjs');
@@ -815,43 +817,14 @@ async function readSessionNotes(repo, notesDir, { taskOnly = false } = {}) {
   } catch (e) { return { failed: e.code === 'ERR_MODULE_NOT_FOUND' ? 'the notes tool notes.mjs is not installed' : String(e.message || e).split(/\r?\n/)[0] }; }
 }
 
-// 2026-11-22 (owner): the round limit is a refusal, not printed text. A re-run ran 4 review rounds with
-// sanad.stopRound 2, because only the step printer knew the limit. Past the owner's stop round (git config
-// sanad.stopRound, 3 when it is not set) this tool writes no brief unless:
-//   - an OPEN note is a Blocker or a Bug, or says a ticket line is not met (steps.mjs reopensRound); or
-//   - a note of the last round (numbered after the last pin's `notes` count) is answered `fixed`: its fix needs the
-//     re-check the push guard asks for; or
-//   - a note of the last round was answered with the owner's own words (`user`).
-// Only the owner raises the limit; the author never sets a switch. Notes that cannot be read show no exception, so the
-// check is refused. `since`: the last pin's note count (none for an older pin: only the open rule). '' when it may run.
-// 2026-11-29 (owner, task 2): past the stop round only a Blocker or a Bug opens a fix; every other note waits for the
-// end list, and every check past the limit is the short check of the fix's own lines (nextCheck), never a round.
-export function roundLimitRefusal({ round, stop, notes, since }) {
-  if (!(Number(round) > Number(stop))) return '';
-  const head = `ROUND LIMIT: round ${round} is past the owner's stop round ${stop} (git config sanad.stopRound; 3 when it is not set). No brief was written.`;
-  const tail = ' The other open notes wait for the end list (notes.mjs ask, once, at the end). Only an open Blocker or Bug (a ticket line not met counts as a Bug), the fix of a note found in the last round, or the owner\'s words on a note of the last round, opens the short check of the fix (--recheck); never a new round. Only the owner raises the limit.';
-  if (!notes || notes.failed || !Array.isArray(notes.list)) return `${head} The notes could not be read (${(notes && notes.failed) || 'no list'}), so no open Blocker or Bug can be shown.${tail}`;
-  const lastRound = (n) => Number.isInteger(since) && Number(n.n) > since;
-  // 2026-11-29 (owner, task 1): a note of the last check that can be fixed inside the ticket is fixed, never asked; its
-  // fix needs the re-check the push guard asks for, so any `fixed` note of the last check opens the short check.
-  const opens = (n) => {
-    const state = n.state || 'open';
-    if (state === 'open') return reopensRound(n);
-    if (!lastRound(n)) return false;
-    return state === 'user' || state === 'fixed';
-  };
-  return notes.list.some((n) => n && opens(n)) ? '' : head + tail;
-}
-
-// 2026-11-25 (owner, "the check fits the change"): past the stop round a fix gets a check of its own size. What the
-// next --recheck is: 'round' (a re-check round, within the limit), 'short' (past the limit: the short check of the fix's
-// own lines, no round) or the refusal text. The tool decides, never the author. 2026-11-29 (owner, task 2): past the
-// stop round a fix of a Blocker or a Bug gets the short check too; it never opens a round again (test 5: rounds 2 to 4
-// took 18.5 minutes, each opened by one deeper case).
-export function nextCheck({ round, stop, notes, since }) {
-  if (!(Number(round) > Number(stop))) return 'round';
-  const refusal = roundLimitRefusal({ round, stop, notes, since });
-  return refusal || 'short';
+// 2026-12-12 (owner, PR 2 FAST PATH item 6: "Budgets are shown, never enforced"): the review round count is shown, never
+// a stop. The old round limit (git config sanad.stopRound, a refusal past it, and "the other notes wait for the end
+// list") is gone: review rounds go on until every note is closed. What stays is the check that fits the change
+// (2026-11-25, owner): on a tiny, text, small or medium task (one review round) every re-check after the first round is
+// the short check of the fix's own lines; a Big task gets a re-check round each time. What the next check is: 'round' or
+// 'short'. `kind`: 'full' (a --pin round) or 'recheck'; `round`: the number this check would have; `size`: the task's size.
+export function nextCheck({ kind, round, size }) {
+  return kind === 'recheck' && Number(round) > 1 && ONE_ROUND.includes(String(size || '')) ? 'short' : 'round';
 }
 // The rounds a task has had: its pins, but for the short checks (they are no round).
 export const countedRounds = (pins) => (pins || []).filter((p) => p && !p.short).length;
@@ -1107,14 +1080,13 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
     const set = pinning ? changeSet(repo, base, { at: head }) : null;
     const pinStop = set ? pinRefusal(set) : '';
     if (pinStop) throw new Error(pinStop.startsWith('FOREIGN?') ? '--pin: no brief was written\n' + pinStop : pinStop);
-    // 2026-11-22 (owner): the round limit is this tool's refusal (see roundLimitRefusal). It is asked right before a
-    // round is saved, with the kind that save uses, so a repeat at one commit and a new round are told apart the way
-    // addPin tells them (attack: a --pin after a re-check at one commit). Each pin keeps the count of notes known then
-    // (`notes`), so the next check can tell the last round's notes.
+    // Each pin keeps the count of notes known then (`notes`), so the next check can tell the last round's notes.
     let taskList = null;
     const taskNotes = async () => (taskList ||= await readSessionNotes(repo, notesDir, { taskOnly: true }));
-    // 2026-11-25: it answers what the save is: 'round', or 'short' (the short check past the limit, no round; nextCheck).
-    // Rounds are counted without the short checks (countedRounds). A short check made twice at one commit stays one.
+    // 2026-11-25: it answers what the save is: 'round', or 'short' (the short check of the fix, no round; nextCheck). A
+    // repeat at one commit and a new round are told apart the way addPin tells them. Rounds are counted without the
+    // short checks (countedRounds). A short check made twice at one commit stays one. 2026-12-12 (item 6): no round
+    // limit: it never refuses.
     const guardRound = async (kind) => {
       const pins = readPins(notesDir);
       if (!pins.length) return 'round';
@@ -1122,17 +1094,9 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
       const again = last.kind === kind && last.commit === head && last.tree === git(repo, ['rev-parse', head + '^{tree}']);
       if (again && last.short) return 'short';
       const counted = countedRounds(pins);
-      const round = again ? counted : counted + 1;
-      // 2026-11-30 (owner, light path A task 1): a text, small or medium task has one round; Big keeps the owner's stop round.
-      const sized = savedSize(notesDir);
-      const stop = stopFor(sized, git(repo, ['config', '--get', 'sanad.stopRound']));
       // Review of light path A (2026-12-01): on a one-round size every fix after the review gets the short check, with or
       // without a note (a fix found in the final checks has none); the push guard needs a reviewer run after it.
-      if (kind === 'recheck' && round > stop && ONE_ROUND.includes(sized)) return 'short';
-      const next = nextCheck({ round, stop, notes: round > stop ? await taskNotes() : null, since: Number.isInteger(last.noteCount) ? last.noteCount : undefined });
-      if (next !== 'round' && next !== 'short') throw new Error(next);
-      if (next === 'short' && kind === 'full') throw new Error(`ROUND LIMIT: round ${round} is past the owner's stop round ${stop}. Past it, the owner's words on a note of the last round open the short check, not a new full round: commit the fix and run --recheck. No brief was written.`);
-      return next;
+      return nextCheck({ kind, round: again ? counted : counted + 1, size: savedSize(notesDir) });
     };
     const noteCount = async () => { const got = await taskNotes(); return got.failed ? undefined : got.list.reduce((max, n) => Math.max(max, Number(n.n) || 0), 0); };
     const checks = checkLines(fs.readFileSync(o.check, 'utf8'));
@@ -1146,15 +1110,18 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
       .map(n => ({ n, text: ticketLines[n - 1] }));
     const gaps = coverageProblems(ticketLines, checks, dropped.map(d => d.n));
     if (gaps.length) throw new Error('the Check lines do not cover the ticket:\n  ' + gaps.join('\n  '));
-    // 2026-11-18: a requested --outside file that is missing is refused; the git-config default stays lenient.
+    // 2026-11-18: a requested --outside file that is missing is refused; the default stays lenient.
     if (o.outside && !fs.existsSync(o.outside)) throw new Error('--outside file not found: ' + o.outside);
-    const listFile = (flag, key) => { const f = flag || git(repo, ['config', '--get', key]); return f && fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : ''; };
+    // 2026-12-12 (owner, PR 2 FAST PATH item 14: "One backlog file"): the default is the repository's backlog file
+    // (backlog.mjs), at its fixed place under the Sanad state folder; `git config sanad.outsideList` is no longer read.
+    const outsideFile = path.resolve(o.outside || backlogFile(repo)).replace(/\\/g, '/');
+    const listFile = (f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '');
     // With a pin the changed files are the pinned commit's own (changeSet); nothing untracked is under review.
     const tracked = set ? set.files : git(repo, ['diff', '--name-only', '-z', mergeBase]).split('\0').filter(Boolean);
     const untracked = set ? [] : git(repo, ['ls-files', '-z', '--others', '--exclude-standard']).split('\0').filter(Boolean);
     const changedFiles = [...tracked.map(name => ({ name })), ...untracked.filter(n => !tracked.includes(n)).map(name => ({ name, untracked: true }))];
     const changed = changedFiles.map(f => f.name);
-    const outsideText = listFile(o.outside, 'sanad.outsideList');
+    const outsideText = listFile(outsideFile);
     // This task's own decisions (decisions.json). A broken file stops the brief by name; it is never read as "none".
     const decisions = decisionLines(readDecisions(notesDir));
     const outside = { ...splitOutside(outsideItems(outsideText), changed), decided: decidedItems(outsideText), decisions };
@@ -1182,7 +1149,7 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
       const files = rangeFiles(repo, last.commit, head);
       const before = Array.isArray(last.signals) ? last.signals : null;
       const tooLarge = recheckTooLarge({ files, newSignals: before ? signalKeys.filter(k => !before.includes(k)) : [] });
-      // 2026-11-25 (owner): past the stop round, the tool picks the check from what changed (nextCheck). A short check
+      // 2026-11-25 (owner): after a one-round size's review, the tool picks the check from what changed (nextCheck). A short check
       // is no round: one whole-diff reviewer on the fix (and the risk reviewer when a changed file carries a risk
       // signal); a fix of test files only gets its changed test lines read. Every finding is still written.
       const kindOfCheck = await guardRound('recheck');
@@ -1282,7 +1249,6 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
         lateChecks = lateCheckLines(fs.readFileSync(siblingsFile, 'utf8'), fs.readFileSync(o.check, 'utf8')) || [];
       }
     } catch { /* a list that cannot be read is the second look's own check to report */ }
-    const outsideFile = (o.outside || git(repo, ['config', '--get', 'sanad.outsideList']) || '').replace(/\\/g, '/');
     fs.writeFileSync(fresh, buildFreshBrief({ repo, branch, base, mergeBase, ticket, outside: { ...outside, file: outsideFile }, facts, size: routed, changed: changedFiles, places, checks, pin: head, copy, dropped, lateChecks, code, hints }));
     // 2026-11-17: the notes folder is the folder of --out; a saved report names itself, the flag only says so.
     const reqTime = Math.max(fs.statSync(o.lines).mtimeMs, fs.statSync(o.check).mtimeMs);

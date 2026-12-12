@@ -144,16 +144,40 @@ async function round(o, print) {
       print(n ? `ROUND DONE: ${n} step(s) ran; nothing more is due now. Next: node ${sh(slash(`${c.gate}/sanad.mjs`))} next --repo ${sh(slash(c.repo))}` : 'ROUND DONE: nothing is due now');
       return 0;
     }
-    for (const l of todo) {
+    // 2026-12-09 (owner, sanad-last-4 item 6): the places check stops the round before pre-review starts; it prints
+    // pre-review's own FIX line for it, so the builder closes the places as before.
+    const stopped = (k, l, code) => {
+      if (l.step === 'places' && code === 1) print(`FIX places: open each OPEN place above, then close it: node ${sh(slash(`${c.gate}/places.mjs`))} --close ${sh(slash(path.join(c.notes, 'places.md')))} --set "P<n>=C<k>" (or "P<n>=none: <why>"); then start the round again`);
+      print(`ROUND STOPPED at step ${k} (${l.step}): exit ${code}. Fix what it names (commit the fix), then start the round again; the steps before it are not run again while their records hold.`);
+    };
+    // The lines with no chain first, one after another.
+    for (const l of todo.filter((x) => !x.chain)) {
       seen.add(l.text);
       const code = await runStep(++n, l.step, l.text, f.top, print);
-      if (code !== 0) {
-        // 2026-12-09 (owner, sanad-last-4 item 6): the places check now stops the round before pre-review starts; it
-        // prints pre-review's own FIX line for it, so the builder closes the places as before.
-        if (l.step === 'places' && code === 1) print(`FIX places: open each OPEN place above, then close it: node ${sh(slash(`${c.gate}/places.mjs`))} --close ${sh(slash(path.join(c.notes, 'places.md')))} --set "P<n>=C<k>" (or "P<n>=none: <why>"); then start the round again`);
-        print(`ROUND STOPPED at step ${n} (${l.step}): exit ${code}. Fix what it names (commit the fix), then start the round again; the steps before it are not run again while their records hold.`);
-        return 1;
-      }
+      if (code !== 0) { stopped(n, l, code); return 1; }
+    }
+    // 2026-12-12 (owner, PR 2 item 1, D1: "All checks start together right after the first commit"): then every chain
+    // starts at once (the checks before the proof, each side's proof, the tests, later the suite and the full checks),
+    // each running its own lines in order. A heavy job waits for this PC's lock inside its own tool, so the heavy ones
+    // still run one at a time. Each step's lines are kept and printed whole when it ends, so its RUN STEP line, its own
+    // lines and its checked receipt stay together, as the guards read them.
+    const chains = new Map();
+    for (const l of todo.filter((x) => x.chain)) { if (!chains.has(l.chain)) chains.set(l.chain, []); chains.get(l.chain).push(l); }
+    if (chains.size) {
+      const groups = [...chains.values()].map((ls) => ls.map((l) => ({ l, k: ++n })));
+      for (const g of groups) for (const { l } of g) seen.add(l.text);
+      const all = groups.flat();
+      if (all.length > 1) print(`ROUND TOGETHER: ${all.length} steps start at once: ${all.map(({ l, k }) => `${k} (${l.step})`).join(', ')}; each step's lines are printed whole when it ends`);
+      const failed = (await Promise.all(groups.map(async (g) => {
+        for (const { l, k } of g) {
+          const kept = [];
+          const code = await runStep(k, l.step, l.text, f.top, (line) => kept.push(line));
+          for (const line of kept) print(line);
+          if (code !== 0) return { l, k, code };
+        }
+        return null;
+      }))).filter(Boolean);
+      if (failed.length) { for (const x of failed.sort((a, b) => a.k - b.k)) stopped(x.k, x.l, x.code); return 1; }
     }
     if (plan.pause) { print(`ROUND PAUSE: ${plan.pause}`); return 0; }
   }
@@ -230,7 +254,21 @@ async function end(o, print) {
     }
   }
   print('END DONE: follow the NEXT lines above: the GATE line alone, then the ship brief, and wait for the yes');
+  // 2026-12-12 (owner, PR 2 item 13, D13): after every task one report of wall time per stage and account usage, read from
+  // the task's timer (through its notes folder) and the session log. A report that cannot be made is one line, never a stop.
+  print(await taskReportText(c.notes, f.top));
   return 0;
+}
+
+/** The TASK REPORT lines (sanad-timer.mjs taskReport) of a task: its notes folder and the newest session log of its repo. */
+async function taskReportText(notes, top) {
+  try {
+    const { transcriptCandidates } = await import('./note-check.mjs');
+    const { taskReport } = await import('./sanad-timer.mjs');
+    let transcript = '';
+    try { transcript = transcriptCandidates(top)[0] || ''; } catch { transcript = ''; }
+    return taskReport(notes, { transcript });
+  } catch (error) { return `TASK REPORT: not made (${String(error && error.message || error).split(/\r?\n/)[0]})`; }
 }
 
 /** sanad.mjs start --names, round and end. */

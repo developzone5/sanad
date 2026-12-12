@@ -174,7 +174,7 @@ import { keepRunRecord } from './run-record.mjs';
 import { bashEnv, gitBash } from './git-bash.mjs';
 import { selectCommand } from './proof-select.mjs';
 import { changeSet, foreignLine } from './change-set.mjs';
-import { holdTestMachine } from './test-machine-lock.mjs';
+import { holdTestMachine, THIS_PC } from './test-machine-lock.mjs';
 import { syntaxProblem } from './ts-parser.mjs';
 import { titleMatches } from './test-names.mjs';
 import { holdToLimit, heldLine } from './cores.mjs';
@@ -1914,6 +1914,15 @@ async function main() {
   if (!plan) {
     const line = heldLine(holdToLimit({ cwd: repo, host: remoteHost, here: Boolean(remoteHost) && (fellBack || opts.includes('--local')) }), 'the proof');
     if (line) say(`RED-PROOF: ${line}`);
+  }
+  // 2026-12-12 (owner, PR 2 items 1 and 10, D1: "one heavy job at a time"): a proof that runs on this PC, --warm and one
+  // --break included, holds this PC alone (test-machine-lock.mjs THIS_PC) before its first copy, build or run, and until it
+  // ends: it waits while the suite or another proof runs here, and they wait for it. A --warm started at the plan stop thus
+  // ends before the proof takes its copies, so the proof finds them built. Held before the env file is read, so every
+  // process the proof starts inherits the holder and never waits for it. A plan sent by the other PC runs as before.
+  if (!plan) {
+    const heldHere = await holdTestMachine(THIS_PC, 'proof', 'red-proof', { say, alone: true });
+    if (!heldHere) { say('RED-PROOF: this PC stayed busy with another heavy job (a proof or a test run); nothing ran. Run it again when that job ends.'); process.exit(2); }
   }
 
   // The env file's variables for every run, read where the tests run. Only the names are shown.

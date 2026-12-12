@@ -4,8 +4,8 @@
 // 2026-11-17: a reviewer note that is wrong costs a full fix round: the code, its proof, a second review. Nobody
 // tried to disprove a note before the author built its fix. Here one read-only agent opens the code each note
 // names and answers CONFIRMED, REFUTED or UNSURE, with the file and line. Rule 5 still holds: the author never
-// closes a note alone. A refuted note is not closed here: it goes to the user with the evidence, and no fix is
-// built for it meanwhile.
+// closes a note alone. A refuted note is not closed here: it goes to the user with the evidence, on the end list
+// (2026-12-12, D5: never asked in the middle of the task), and no fix is built for it meanwhile.
 //
 // 2026-11-17 (an independent check of this script, each case run on a real input): an answer written for an
 // older brief was recorded against the brief on disk, by K number alone, so a note the agent never opened came
@@ -39,7 +39,8 @@
 //       <kind> · <note text> — <evidence>` per note of the brief. A note with no answer is `UNSURE (no verdict)`.
 //       REFUTED counts only with a file and line in its evidence (`src/a.ts:12`) and 12 characters of it or
 //       more; otherwise the note is `UNSURE (refuted without evidence)`: no note is set aside on a bare word.
-//       Prints the totals, then `ASK THE USER: K<n> · <note text> — refuted: <evidence>` per refuted note, then
+//       Prints the totals, then `FOR THE END LIST: K<n> · <note text> — refuted: <evidence>` per
+//       refuted note (2026-12-12, D5: nothing is asked in the middle of the task), then
 //       one line that says K numbers are not the hooks' NOTE numbers. A report with no verdict line for a note
 //       of the brief is refused: the check did not run.
 //       2026-11-18 (scoped staleness): --brief also writes <notes>/note-check-files.json (path -> short hash of every
@@ -124,8 +125,13 @@ export const PROMPT_START_K = 'Check each K note, before any fix.';
 // the user (a refuted Blocker too until 2026-12-07). With K numbers the guards do not take the check as a refutation, so the user is still
 // asked: now, when the answer arrives, not later with other questions.
 export const REFUTED_RULE = "Refuted notes are not fixed: a note the note check refuted is closed by its own line `NOTE <n>: refuted — <this evidence>`, a Blocker too (never a Question or a note that asks the user: the user's words close those, rule 5). The ship brief lists every refuted note.";
-export const REFUTED_RULE_K = 'Refuted notes are not fixed now: ask the user now, with this evidence and a recommended answer; their words close each one (rule 5).';
+// 2026-12-12 (PR 2 item 5, D5: "no question in the middle of a task"): with K numbers a refuted note is no longer asked
+// now. The safe default is no fix; the author records it with this evidence as the builder's decision and goes on, and
+// the end list carries it, where the user's words close it (rule 5).
+export const REFUTED_RULE_K = 'Refuted notes are not fixed and not asked now: record each one with this evidence as your decision (notes.mjs decide --kind mine --words "K<n> refuted: no fix" --why "<the evidence>") and go on; it goes on the end list, where the user\'s words close it (rule 5).';
 const refutedRule = (rows) => (rows.length && rows.every((r) => r.guard) ? REFUTED_RULE : REFUTED_RULE_K);
+// The mark of a --record line for the user (a Question, a refuted note): it waits for the end list, never asked mid-task (D5).
+export const END_LIST_MARK = 'FOR THE END LIST: ';
 // The hooks number notes their own way (see collectNotes): an author who writes "NOTE 2: …" for K2 names another note.
 export const K_RULE = 'K numbers belong to this brief, not to NOTE numbers: close each note under its own NOTE <n>, found by its text.';
 
@@ -1008,10 +1014,10 @@ export function renderCheck({ brief, report, recorded, rows }) {
     `Brief: ${slash(brief)}`,
     `Report: ${slash(report)}`,
     `Recorded: ${recorded}`, '',
-    'No note is closed here (rule 5). CONFIRMED: fix it with a test. UNSURE: not proven either way; check the missing fact first (a reproducer, or the file the checker could not read), fix it only when the fact holds, and a product choice goes to the user.',
+    'No note is closed here (rule 5). CONFIRMED: fix it with a test. UNSURE: not proven either way; check the missing fact first (a reproducer, or the file the checker could not read), fix it only when the fact holds; a product choice is not asked now: take the safe default and record it as your decision (notes.mjs decide --kind mine) for the end list.',
     rows.length && rows.every((r) => r.guard)
       ? 'REFUTED: build no fix; the note is closed by its own refuted line with this evidence, a Blocker too (never a Question: the user decides those).'
-      : 'REFUTED: build no fix now; ask the user with this evidence and a recommended answer, and their words close it.',
+      : 'REFUTED: build no fix and do not ask now; record it with this evidence as your decision (notes.mjs decide --kind mine) for the end list, where the user\'s words close it.',
     ...(rows.some(isQuestion) ? [QUESTION_LIST_RULE] : []),
     rows.length && rows.every((r) => r.guard) ? GUARD_RULE : K_RULE, '',
     ...rows.map(checkLine), '',
@@ -1204,9 +1210,10 @@ async function main() {
       const refuted = rows.filter((r) => r.verdict === 'REFUTED');
       // 2026-11-18 (user decision): a Question is never refuted: the user sees it with the checker's view and its
       // recommended answer, and the user's words close it. No line for the author to write.
+      // 2026-12-12 (PR 2 item 5, D5): the user sees it on the end list, never in the middle of the task (END_LIST_MARK).
       const ask = (r) => (isQuestion(r)
-        ? `ASK THE USER: ${tag(r)} · ${r.text} — Question, the checker's view (${r.label}): ${r.evidence || 'no view given'}\n`
-        : r.verdict === 'REFUTED' ? `ASK THE USER: ${tag(r)} · ${r.text} — refuted: ${r.evidence}\n` + authorLine(r, answer) : '');
+        ? `${END_LIST_MARK}${tag(r)} · ${r.text} — Question, the checker's view (${r.label}): ${r.evidence || 'no view given'}\n`
+        : r.verdict === 'REFUTED' ? `${END_LIST_MARK}${tag(r)} · ${r.text} — refuted: ${r.evidence}\n` + authorLine(r, answer) : '');
       // On stderr, so the result lines stay as they were (2026-11-18, audit 3 repair): the answer is not tied to any code.
       if (unbound) process.stderr.write(NOT_BOUND + '\n');
       process.stdout.write(`NOTE CHECK: ${rows.length} note(s) — ${count('CONFIRMED')} confirmed, ${refuted.length} refuted, ${count('UNSURE')} unsure\n` +
