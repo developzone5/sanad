@@ -15,9 +15,9 @@ The user sets each one with `git config` (in the repository, or `--global` where
 ## Checks and proof
 
 - `sanad.suite` — the full suite command (`--local`) · not set: `task.json`, or `start --suite` · the one full suite run, through the evidence helper.
-- `sanad.suiteCi` — the CI job name (`--local`) · not set: `task.json` · the job named on `left to CI: <job name>`. The suite is left to CI on any size only when the repo's CI runs that side's suite.
+- `sanad.suiteCi` — the CI job name (`--local`) · not set: `task.json` · the job named on `left to CI: <job name>`. The suite is left to CI on any size only when the repo's CI runs that side's suite, and, with `sanad.suite` set, that same command.
 - `sanad.requiredChecks` — job names, split by commas (`--add` for more) · none: `pr-watch.mjs` needs `--require` · the PR checks that must pass on the final commit.
-- `sanad.build` — `"<folder>|<command>"`, one per side (`--add`) · none: `pre-review` lists the build as skipped · each side's build, run by `pre-review` when a changed code file is under that folder (on the second PC first, when the owner asked for it). The plan stop's background build uses the command the project record saved (`project.mjs`).
+- `sanad.build` — `"<folder>|<command>"`, one per side (`--add`) · none: `pre-review` lists the build as skipped · each side's build, run by `pre-review` when a changed code file is under that folder (on the second PC first, when the owner asked for it). The plan stop's background build uses the command the project record saved (`project.mjs`). Both builds hold this PC's heavy-job lock alone (the plan's through `test-machine-lock.mjs run -- <build>`), and both are the build tool's own incremental build.
 - `sanad.mechanical` — the path of the project's own check script · none · run by `pre-review` as its mechanical check.
 - `sanad.strictEvidence` — `false` · on · `false` turns the missing-evidence rows of the test asserts check into warnings; a tag on no test, or on a skipped test, still fails.
 - `sanad.node` — the path of a Node program · the Node that runs Sanad · the Node that runs the package tools in `pre-review`.
