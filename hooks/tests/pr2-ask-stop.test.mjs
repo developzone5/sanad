@@ -67,7 +67,9 @@ test('the plan stop: a question before the first code edit passes, and the plan 
   assert.deepEqual(stop('Which engine for this task?', { stages: [] }), {});
   assert.deepEqual(stop('Two places read the same rule.\n\nShall I fix both in one PR?', { stages: ['places', 'second look', 'proof', 'tests'] }), {},
     'a warm proof copy or a build while the owner reads the plan is no code edit');
-  assert.deepEqual(stop('LANE: I recommend "go"\n▸ size: medium — two sides · places: 4\n\nGo?'), {});
+  assert.deepEqual(stop('LANE: I recommend "go"\n▸ size: medium — two sides · places: 4\n\nGo?', { stages: ['places'] }), {});
+  // Review of PR 2 (F4): after the first code edit the plan counts again only when its size line shows a size change.
+  assert.deepEqual(stop('▸ size: small → medium — the change grew to two sides · places: 5\n\nGo?'), {});
   // The same question once the code has started (a stage that resumed counts too) is no plan stop.
   assert.equal(stop('Two places read the same rule.\n\nShall I fix both in one PR?', { stages: ['places', 'code', 'resumed: code'] }).decision, 'block');
 });
@@ -105,5 +107,5 @@ test('a running job: a question in the middle of the task no longer passes the w
   assert.equal(mid.decision, 'block', JSON.stringify(mid));
   assert.match(mid.reason, /\(SG-WAIT\)$/);
   // The plan's own message, while the warm copies and the build run in the background (item 9), with no question mark.
-  assert.deepEqual(stop('LANE: I recommend "go quick"\n▸ size: small — one place\n\nAnswer go or go quick.', { stages: ['places', 'code'], entries: [typed('Add it.'), job] }), {});
+  assert.deepEqual(stop('LANE: I recommend "go quick"\n▸ size: small — one place\n\nAnswer go or go quick.', { stages: ['places', 'proof'], entries: [typed('Add it.'), job] }), {});
 });

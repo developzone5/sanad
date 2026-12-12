@@ -184,7 +184,28 @@ const RETIRED_KEYS = [
 ];
 const RETIRED_PATTERN = '^sanad\\.(' + RETIRED_KEYS.map((k) => k.key.split('.')[1].toLowerCase()).join('|') + ')$';
 const SAID_FILE = 'sanad-retired-said.json', SAID_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
-const stateDir = () => process.env.SANAD_STATE_DIR || path.join(os.homedir(), '.claude', 'state');
+// 2026-12-12 (review of PR 2, F13): a relative SANAD_STATE_DIR was written where the hook ran, inside the project. The
+// state folder is made absolute (from the folder this process runs in, where a write would land), and the record is not
+// written when that folder is inside the session's repository: Sanad never adds its own files to a project. The line is
+// still said (no record: the next start of this session says it again).
+const stateDir = () => path.resolve(process.env.SANAD_STATE_DIR || path.join(os.homedir(), '.claude', 'state'));
+// The real path of a folder that may not exist yet: its nearest existing parent's real path, with the rest added.
+function realFolder(dir) {
+  let head = dir, rest = '';
+  for (;;) {
+    try { return path.join(fs.realpathSync.native(head), rest); } catch (e) { /* go up one folder */ }
+    const up = path.dirname(head);
+    if (up === head) return dir;
+    rest = path.join(path.basename(head), rest);
+    head = up;
+  }
+}
+function insideRepository(dir) {
+  const top = run('git', ['rev-parse', '--show-toplevel']);
+  if (!top) return false;
+  const rel = path.relative(realFolder(path.resolve(top)), realFolder(dir));
+  return rel === '' || (rel.split(/[\\/]/)[0] !== '..' && !path.isAbsolute(rel));
+}
 function retiredLines() {
   const set = new Set(switchRecords(RETIRED_PATTERN).map((r) => r.key));
   const found = RETIRED_KEYS.filter((k) => set.has(k.key.toLowerCase()));
@@ -198,7 +219,7 @@ function retiredLines() {
   }
   const before = id && said[id] && Array.isArray(said[id].keys) ? said[id].keys : [];
   const fresh = found.filter((k) => !before.includes(k.key));
-  if (id && fresh.length) {
+  if (id && fresh.length && !insideRepository(stateDir())) {
     try {
       const now = Date.now();
       for (const k of Object.keys(said)) if (!(said[k] && now - said[k].at < SAID_KEEP_MS)) delete said[k];

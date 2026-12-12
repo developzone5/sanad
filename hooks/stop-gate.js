@@ -338,14 +338,27 @@ try {
 // plan stop, or for one of its exceptions. The plan's own message passes with or without a question mark: the warm copies
 // and the build run in the background while the owner reads the plan (PR 2 item 9), and nothing waits on them.
 // A question ends with ?, the Arabic ؟ or the full-width ？ (Sanad replies in the developer's language).
+// 2026-12-12 (review of PR 2, F4): a question on the line before the last was missed, and the exception words were looked
+// for in the whole message. The question is now each sentence that ends with a question mark in the last 3 non-empty
+// lines (code blocks left out); a sentence ends at . ! ? ؟ ？ 。 … followed by a space, so a URL or a file name stays whole.
 const ASK_END = /[?？؟][\s*_)"'`»]*$/;
-function asksUser(text) {
-  const lines = String(text || '').replace(/```[\s\S]*?```|~~~[\s\S]*?~~~/g, '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  return lines.length > 0 && ASK_END.test(lines[lines.length - 1]);
+function lastLines(text) {
+  return String(text || '').replace(/```[\s\S]*?```|~~~[\s\S]*?~~~/g, '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(-3);
 }
+// The question parts of a final text: each of its last 3 lines that holds a question sentence, with those sentences.
+function questionParts(text) {
+  const parts = [];
+  for (const line of lastLines(text)) {
+    const asks = line.split(/(?<=[.!?？؟。…][*_)"'`»]*)\s+/).map((s) => s.trim()).filter((s) => ASK_END.test(s));
+    if (asks.length) parts.push({ line, asks });
+  }
+  return parts;
+}
+function asksUser(text) { return questionParts(text).length > 0; }
 // The ask rule (2026-12-12, owner, PR 2 item 5: "Never end a turn with a step left to do. Accept the owner's short reply.
 // No question in the middle of a task: questions come at the plan stop only."). Inside a Sanad task (taskOpen), a final
-// text whose last line asks the user a question is refused, unless it is one of these (decision D5):
+// text that asks the user a question (a question sentence in its last 3 lines, F4) is refused, unless it is one of these
+// (decision D5):
 //  - the plan stop: the plan's own message (its size line `▸ size:` or its `LANE:` line), or any stop while the task's
 //    timer shows no code edit yet (lib/timer-idle.cjs autoStage marks `code` at the first edit of a code file; a warm proof
 //    copy or a build run while the owner reads the plan marks `proof` or `tests`, which stay before the go);
@@ -358,30 +371,124 @@ function asksUser(text) {
 // rule, before every exit below (a verified stop included: the turn must not end mid-task). One hold per text (key '#ask'
 // in the count file of the notes lock: the same text again passes, the author judged it an exception) and the same
 // 5-in-a-row count as the rules above (key '#askrun'), so it never locks a session. Any error: no block.
+// 2026-12-12 (review of PR 2, F4): an exception word counts only inside the question sentence itself (asksUser above), so
+// "I pushed the fix. Shall I rename the helper too?" is no push approval. A few marks are forms the workflow prints, not
+// words, and count on the question's own line: the ship brief's `→ PR base` (its question is a bare "Approve?"), a local
+// address of the browser check, a 🔴 or `Blocker:` lead; and an end list row (`[N<n>] … · Recommended:`) or an
+// `END LIST` line counts anywhere in the last 3 lines (its question sits on a line of its own). The plan's own message
+// counts only while it is a plan: its size or LANE line while the timer shows no code edit yet, or a size line that shows
+// a size change (the plan is asked again); a size line quoted later in a report is no plan.
+// 2026-12-12 (review of PR 2, F5): the one-way doors of CLAUDE.md ("Conflicts and one-way doors" and the ground rules) are
+// all named: a new dependency or package, a migration down or remove, a git reset, a force-push or a history rewrite, a
+// git identity that is not set, a secret rotation, a production or shared database, each in English and Arabic. And a
+// question is not refused when the owner's newest typed message came after the task's last step (the timer's last step
+// mark) and no code was written and no check run since it: the owner interrupted with his own question, and the author
+// answers him (ownerSpokeLast).
 const PLAN_TEXT = /^[\s>*_]*(?:▸\s*size:|LANE:)/im;
+const SIZE_NAME = '(?:tiny|text only|small|medium|big)';
+const SIZE_CHANGE = new RegExp('^[\\s>*_]*▸\\s*size:[^\\n]*(?:' + SIZE_NAME + '\\s*(?:→|->|⇒)\\s*' + SIZE_NAME +
+  '|\\bgrew\\b|\\bsized? up\\b|\\bwas ' + SIZE_NAME + '\\b)|^[\\s>*_]*SIZE GREW\\b', 'im');
 const PAST_PLAN = new Set(['code', 'first code edit', 'checks before review', 'review']);
-const ASK_ALLOWED = [
-  // A push or PR approval: the ship brief (`Pushing <branch> → PR base <base>`), a push, a PR to open or publish.
-  /\bpush(?:es|ed|ing)?\b|→\s*PR base\b|\b(?:open|create|draft|ready)\b[^\n?]{0,40}\b(?:PR|pull request)\b|\bpublish/i,
+// Words, looked for only inside a question sentence.
+const ASK_WORDS = [
+  // A push or PR approval: a push, a PR to open or publish.
+  /\bpush(?:es|ed|ing)?\b|\b(?:open|create|draft|ready|raise)\b[^\n?]{0,40}\b(?:PR|pull request)\b|\bpublish/i,
+  /دفع\s+(?:ال)?(?:فرع|تغيير|تعديل|كود)|طلب\s+(?:ال)?(?:دمج|سحب)/,
   // The browser check.
-  /\bbrowser\b|https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?![\w.-])|\bacceptance\b|المتصفح/i,
+  /\bbrowser\b|\bacceptance\b/i,
+  /متصفح/,
   // A one-way door, or an override of a rule (CLAUDE.md "Conflicts and one-way doors").
-  /\b(?:drop|truncate|force[- ]push|rotat(?:e|ion)|prod(?:uction)?|irreversible|one-way|migration down|volume prune|mass delete|override)\b|\bhistory rewrite|\brewrite (?:the )?history|\bcannot be undone|\bcan['’]t be undone|\bnot recoverable|\bunrecoverable|\bdelet(?:e|ing)\b[^\n?]{0,40}\b(?:branch|rows?|data|tables?|database|db|volumes?|records?)\b|حذف/i,
+  /\b(?:drop|truncate|rotat(?:e|ion|ing)|revok(?:e|ing)|prod(?:uction)?|irreversible|one-way|volume prune|mass delete|override)\b|\bcannot be undone|\bcan['’]t be undone|\bnot recoverable|\bunrecoverable|\bdelet(?:e|ing)\b[^\n?]{0,40}\b(?:branch|rows?|data|tables?|database|db|volumes?|records?)\b/i,
+  // A new dependency or package (CLAUDE.md: "No new dependencies … without asking").
+  /\b(?:add|adding|install|installing|introduce|introducing|bump|upgrade)\b[^\n?]{0,40}\b(?:dependenc(?:y|ies)|packages?|librar(?:y|ies)|nuget|npm|pip|crates?|gems?)\b|\bnew (?:dependenc(?:y|ies)|packages?|librar(?:y|ies))\b/i,
+  // A migration down or remove.
+  /\bmigrations?\b[^\n?]{0,30}\b(?:down|remove|removed|rollback|roll back|revert)\b|\b(?:remove|revert|roll(?:ing)? back|undo)\b[^\n?]{0,30}\bmigrations?\b/i,
+  // A git reset, a force-push, a history rewrite.
+  /\bgit reset\b|\breset --(?:hard|soft|mixed)\b|\bforce[- ]?push(?:es|ed|ing)?\b|--force(?:-with-lease)?\b|\brebase\b|\bamend\b|\bsquash\b|\bhistory rewrite|\brewrit(?:e|ing) (?:the )?(?:git )?history/i,
+  // A git identity that is not set (CLAUDE.md "Commit identity").
+  /\b(?:git|commit) identity\b|\buser\.(?:name|email)\b/i,
+  // A production or shared database.
+  /\bshared (?:db|database|branch)\b|\blive (?:db|database|data)\b/i,
+  // The same, in Arabic.
+  /حذف|إسقاط|اسقاط|مسح|(?:بيئة|خادم|قاعدة\s+بيانات)\s+(?:ال)?إنتاج|الإنتاج(?!ية)|قاعدة\s+(?:ال)?بيانات\s+(?:ال)?مشتركة|تدوير|دفع\s+قسري|إعادة\s+كتابة\s+(?:ال)?(?:سجل|تاريخ)|إعادة\s+تعيين|(?:اعتمادي(?:ة|ات)|حزم(?:ة)?|مكتب(?:ة|ات))\s+جديدة|تثبيت\s+(?:حزمة|مكتبة)|ترحيل|التراجع\s+عن|هوية\s+(?:git|جت|الالتزام)|لا\s+يمكن\s+التراجع|لا\s+رجعة/,
   // A blocker with no safe default.
-  /🔴|\bblock(?:er|ed)\b|\bno safe default\b|\bcan(?:not|['’]t) (?:go on|continue|proceed|reproduce)\b/i,
-  // The end list, asked once at the end (notes.mjs ask: `[N<n>] … · Recommended: …`).
-  /\bend list\b|\bRecommended:/i,
+  /\bblock(?:er|ed|ing)\b|\bno safe default\b|\bcan(?:not|['’]t) (?:go on|continue|proceed|reproduce)\b/i,
+  /عائق|لا\s+(?:يوجد|يوجد\s+لها)\s+(?:خيار|افتراض)\s+آمن|لا\s+أستطيع\s+(?:المتابعة|الاستمرار)/,
 ];
-// True while the task's timer shows no code edit yet; any doubt reads as before the code (no block).
-function beforeCode() {
+// Marks the workflow prints, looked for on the question's own line.
+const ASK_LINE_MARKS = [
+  /→\s*PR base\b/,                                                  // the ship brief: `Pushing <branch> → PR base <base>. Approve?`
+  /https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?![\w.-])/i,      // the browser check's local address
+  /🔴|^[\s>*_-]*(?:blocker|عائق)\s*:/i,                             // a blocker's lead
+];
+// The end list, asked once at the end (notes.mjs ask), looked for in the last 3 lines.
+const ASK_LIST_MARKS = [/\[N\d+\][^\n]*·\s*Recommended:/, /^[\s>*_]*END LIST\b/];
+// The task timer's marks (this session's pointer: lib/timer-idle.cjs pointerName); null when none can be read.
+function timerMarks() {
   try {
     const state = process.env.SANAD_STATE_DIR || path.join(require('os').homedir(), '.claude', 'state');
     const dir = fs.readFileSync(path.join(state, require('./lib/timer-idle.cjs').pointerName(input)), 'utf8').trim();
-    const marks = fs.readFileSync(path.join(dir, 'timer.tsv'), 'utf8').split(/\r?\n/);
-    return !marks.some((l) => { const [, kind, ...rest] = l.split('\t'); return kind === 'step' && PAST_PLAN.has(rest.join(' ').replace(/^resumed: /, '').trim()); });
-  } catch (e) { return true; }
+    return fs.readFileSync(path.join(dir, 'timer.tsv'), 'utf8').split(/\r?\n/).filter(Boolean).map((l) => {
+      const [at, kind, ...rest] = l.split('\t');
+      return { at: new Date(at), kind, text: rest.join(' ') };
+    });
+  } catch (e) { return null; }
 }
-function askAllowed(text) { const t = String(text || ''); return PLAN_TEXT.test(t) || ASK_ALLOWED.some((re) => re.test(t)) || beforeCode(); }
+// True while the task's timer shows no code edit yet; any doubt reads as before the code (no block).
+function beforeCode() {
+  const marks = timerMarks();
+  if (!marks) return true;
+  return !marks.some((m) => m.kind === 'step' && PAST_PLAN.has(m.text.replace(/^resumed: /, '').trim()));
+}
+// The plan's own message: its size or LANE line, while no code edit is marked yet or when the size line shows a change.
+function planMessage(text) { const t = String(text || ''); return PLAN_TEXT.test(t) && (SIZE_CHANGE.test(t) || beforeCode()); }
+// The owner interrupted (F5): his newest typed message came after the timer's last step mark, and since that message no
+// code was written and no check was run. Read from the end of the transcript (16 MB at most); any doubt: false.
+const OWNER_READ_MAX = 16 * 1024 * 1024;
+function ownerSpokeLast() {
+  try {
+    const marks = timerMarks();
+    const steps = marks ? marks.filter((m) => m.kind === 'step' && !Number.isNaN(m.at.getTime())) : [];
+    if (!steps.length) return false;
+    const stepAt = steps[steps.length - 1].at.getTime();
+    const size = fs.statSync(transcriptPath).size;
+    const from = Math.max(0, size - OWNER_READ_MAX);
+    const buf = Buffer.alloc(size - from);
+    const fd = fs.openSync(transcriptPath, 'r');
+    try { fs.readSync(fd, buf, 0, buf.length, from); } finally { fs.closeSync(fd); }
+    const lines = buf.toString('utf8').split(/\r?\n/);
+    let work = false;
+    for (let i = lines.length - 1; i >= (from > 0 ? 1 : 0); i--) {
+      const l = lines[i];
+      if (!l || !(l.includes('"tool_use"') || l.includes('"type":"user"') || l.includes('"commandMode":"prompt"'))) continue;
+      let e; try { e = JSON.parse(l); } catch (err) { continue; }
+      if (e && e.type === 'assistant') {
+        const content = e.message && Array.isArray(e.message.content) ? e.message.content : [];
+        for (const b of content) {
+          if (!b || b.type !== 'tool_use') continue;
+          if (scan.EDIT_TOOLS.has(b.name)) work = true;
+          else if (scan.SHELL_TOOLS.has(b.name)) {
+            const cmd = String((b.input && b.input.command) || '');
+            if (scan.hasVerify(cmd) || scan.shellEditPaths(cmd).length) work = true;
+          }
+        }
+        continue;
+      }
+      if (!scan.humanWords(e)) continue;
+      const at = new Date(e.timestamp).getTime();
+      return !work && !Number.isNaN(at) && at > stepAt;
+    }
+    return false;
+  } catch (e) { return false; }
+}
+function askAllowed(text) {
+  const t = String(text || '');
+  if (planMessage(t)) return true;
+  const parts = questionParts(t);
+  if (parts.some((p) => ASK_LINE_MARKS.some((re) => re.test(p.line)) || p.asks.some((s) => ASK_WORDS.some((re) => re.test(s))))) return true;
+  if (lastLines(t).some((l) => ASK_LIST_MARKS.some((re) => re.test(l)))) return true;
+  return beforeCode() || ownerSpokeLast();
+}
 function jobWaitCommand(job) {
   const waiter = path.join(__dirname, '..', 'skills', 'gate', 'scripts', 'wait-job.mjs').replace(/\\/g, '/');
   if (job.file) return 'node ' + waiter + ' "' + String(job.file).replace(/\\/g, '/') + '"';
@@ -390,7 +497,7 @@ function jobWaitCommand(job) {
 try {
   const jobs = Array.isArray(r.openJobs) ? r.openJobs.filter((j) => j && j.id) : [];
   const said = typeof input.last_assistant_message === 'string' ? input.last_assistant_message : '';
-  const ask = jobs.length > 0 && (PLAN_TEXT.test(said) || (asksUser(said) && askAllowed(said)));
+  const ask = jobs.length > 0 && (planMessage(said) || (asksUser(said) && askAllowed(said)));
   if (jobs.length && !ask && require('./lib/timer-idle.cjs').taskOpen(input)) {
     let hold = !input.stop_hook_active;
     const count = notesBlockCount((n) => (n >= NOTES_BLOCKS_MAX ? 0 : n + 1), '#job');
@@ -433,7 +540,7 @@ try {
         reason: 'Your last message ends with a question to the user in the middle of the task, and the task is not done: do not stop to ask it. ' +
           'Take the safe default, record it for the end list (`node ' + notes + ' decide --kind mine --words "<the choice>" --why "<the reason>" --notes <the notes folder>`), ' +
           'and go on with the next step (`node ' + next + ' next' + (repo ? ' --repo "' + repo + '"' : '') + '` prints it). ' +
-          'Stop for the user only at the plan stop, or for a one-way door, a push or PR approval, the browser check or a blocker with no safe default: then say which in that message. (SG-ASK)',
+          'Stop for the user only at the plan stop, or for a one-way door, a push or PR approval, the browser check or a blocker with no safe default: then name it in the question sentence itself. (SG-ASK)',
       });
     }
   } else notesBlockCount(() => 0, '#askrun');
