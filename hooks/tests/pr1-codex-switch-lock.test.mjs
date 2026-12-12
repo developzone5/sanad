@@ -91,6 +91,8 @@ test('[codex 109 F11] a read-only search that names a record passes silently', (
 test('[codex 109 F12] only the real record is protected; a fixture of the same name is edited freely', () => {
   const t = setup();
   try {
+    // 2026-12-12 (CI of PR 109): a fixture is a file of a repository, told by git (check-lock-guard.js ownerRecordFile).
+    assert.equal(spawnSync('git', ['init', '-q'], { cwd: t.repo, windowsHide: true }).status, 0);
     const fixture = path.join(t.repo, 'tests', 'fixtures', 'second-pc.json');
     fs.writeFileSync(fixture, '{}\n');
     const offFixture = path.join(t.repo, 'tests', 'fixtures', 'sanad-off.json');
