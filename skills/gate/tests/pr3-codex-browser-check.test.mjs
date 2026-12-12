@@ -152,14 +152,14 @@ const site1 = (more = {}) => bc.readSite(JSON.stringify({ url: URL0, accounts: {
 test('[codex 111 F10] a page that moves to another site while the form loads gets no password and no submit', async () => {
   // The redirect comes while the run waits for the password box.
   const a = fakeBrowser({ accounts: { 't@x.test': SECRET }, onWait: (st) => { st.url = 'http://evil.test/login'; } });
-  const [row] = await bc.runCheck({ plan: plan1(), site: site1(), notes: notesDir(), browser: a.browser, timeoutMs: 1000 });
+  const [row] = await bc.runCheck({ plan: plan1(), site: site1(), notes: notesDir(), browser: a.browser });
   assert.deepEqual(a.log.fills, [], 'nothing typed on the other site');
   assert.deepEqual(a.log.clicks, [], 'nothing sent');
   assert.equal(row.loaded, false);
   assert.match(row.why, /not on http:\/\/localhost:3000/);
   // The redirect comes right after the user name is typed: no password, no submit.
   const b = fakeBrowser({ accounts: { 't@x.test': SECRET }, onFill: (st) => { st.url = 'http://evil.test/login'; } });
-  const [row2] = await bc.runCheck({ plan: plan1(), site: site1(), notes: notesDir(), browser: b.browser, timeoutMs: 1000 });
+  const [row2] = await bc.runCheck({ plan: plan1(), site: site1(), notes: notesDir(), browser: b.browser });
   assert.deepEqual(b.log.fills.filter((f) => f.v === SECRET), [], 'the password is never typed');
   assert.deepEqual(b.log.clicks, [], 'nothing sent');
   assert.equal(row2.loaded, false);
@@ -171,7 +171,7 @@ test('[codex 111 F11] every account\'s password is hidden in every row, the tabl
   const site = bc.readSite(JSON.stringify({ url: URL0, accounts: { Teacher: { user: 't@x.test', password: TEACHER }, Admin: { user: 'a@x.test', password: ADMIN }, Parent: { user: 'p@x.test', password: PARENT } } }), ['Teacher', 'Admin'], {});
   // The Admin's page logs the Teacher's and the Parent's passwords.
   const { browser } = fakeBrowser({ accounts: { 't@x.test': TEACHER, 'a@x.test': ADMIN }, console: (st) => (st.user === 'a@x.test' ? [`leak ${TEACHER} and ${PARENT}`] : []) });
-  const rows = await bc.runCheck({ plan, site, notes: notesDir(), browser, timeoutMs: 1000 });
+  const rows = await bc.runCheck({ plan, site, notes: notesDir(), browser });
   assert.equal(rows.length, 2);
   assert.match(rows[1].consoleErrors.join('\n'), /leak \[hidden\] and \[hidden\]/);
   const all = JSON.stringify(rows) + bc.tableText(rows) + bc.handoffText({ base: URL0, plan, site, results: rows });
@@ -206,14 +206,14 @@ test('[codex 111 F14] two sign-in forms, or a sign-up button, are refused: nothi
   ];
   assert.equal(bc.findLogin(signUpFirst), null, 'two candidate forms: no choice');
   const a = fakeBrowser({ fields: signUpFirst, accounts: { 't@x.test': SECRET } });
-  const [row] = await bc.runCheck({ plan: plan1(), site: site1(), notes: notesDir(), browser: a.browser, timeoutMs: 1000 });
+  const [row] = await bc.runCheck({ plan: plan1(), site: site1(), notes: notesDir(), browser: a.browser });
   assert.deepEqual([a.log.fills, a.log.clicks], [[], []]);
   assert.match(row.why, /not clear/);
   // One form whose only button reads "Register": a sign-up form, never submitted.
   const register = [F(0, 'input', 'email'), F(1, 'input', 'password'), F(2, 'button', 'submit', { text: 'Register' })];
   assert.equal(bc.findLogin(register), null);
   const b = fakeBrowser({ fields: register, accounts: { 't@x.test': SECRET } });
-  const [row2] = await bc.runCheck({ plan: plan1(), site: site1(), notes: notesDir(), browser: b.browser, timeoutMs: 1000 });
+  const [row2] = await bc.runCheck({ plan: plan1(), site: site1(), notes: notesDir(), browser: b.browser });
   assert.deepEqual([b.log.fills, b.log.clicks], [[], []]);
   assert.equal(row2.loaded, false);
 });
@@ -222,16 +222,16 @@ test('[codex 111 F15] a row passes only when the sign-in worked: a shown passwor
   // Wrong password; the page stays, with a hidden password box before the shown one.
   const hiddenFirst = fakeBrowser({ publicPages: true, accounts: { 't@x.test': 'the-right-one' },
     pwVisible: (st, sel, signed) => !signed && /:visible/.test(sel) });
-  const [row] = await bc.runCheck({ plan: plan1(), site: site1(), notes: notesDir(), browser: hiddenFirst.browser, timeoutMs: 1000 });
+  const [row] = await bc.runCheck({ plan: plan1(), site: site1(), notes: notesDir(), browser: hiddenFirst.browser });
   assert.equal(bc.rowPassed(row), false, JSON.stringify(row));
   assert.equal(row.why, 'sign-in failed');
   // A configured signed-in marker decides: absent, the row fails; shown, it passes.
   const marked = site1({ login: { path: '/login', signedIn: '#signed-in' } });
   const absent = fakeBrowser({ accounts: { 't@x.test': SECRET }, marker: '#signed-in', markerShown: false });
-  const [row2] = await bc.runCheck({ plan: plan1(), site: marked, notes: notesDir(), browser: absent.browser, timeoutMs: 1000 });
+  const [row2] = await bc.runCheck({ plan: plan1(), site: marked, notes: notesDir(), browser: absent.browser });
   assert.deepEqual([row2.loaded, row2.why], [false, 'sign-in failed']);
   const shown = fakeBrowser({ accounts: { 't@x.test': SECRET }, marker: '#signed-in', markerShown: true });
-  const [row3] = await bc.runCheck({ plan: plan1(), site: marked, notes: notesDir(), browser: shown.browser, timeoutMs: 1000 });
+  const [row3] = await bc.runCheck({ plan: plan1(), site: marked, notes: notesDir(), browser: shown.browser });
   assert.ok(bc.rowPassed(row3), JSON.stringify(row3));
   assert.throws(() => site1({ login: { path: '/login', signedIn: '' } }), /signedIn/);
 });
