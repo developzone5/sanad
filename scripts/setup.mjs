@@ -364,15 +364,31 @@ const IDLE_STOP = /[\\/]scripts[\\/]docker[\\/]idle-stop\.ps1$/i;
 // user's task whose description (or any other field) only names idle-stop.ps1 was deleted. Now each <Exec> action of
 // the definition is read: the script it runs is its <Command> when that is a .ps1 file, else the -File argument of its
 // <Arguments> (register-tasks.ps1: conhost.exe --headless powershell.exe ... -File "<folder>\scripts\docker\idle-stop.ps1").
+// 2026-12-12 (Codex re-check PR 109 N1): an action was read by its -File argument alone, whatever program ran it, so a
+// user's `C:\Tools\backup.exe -File "…\scripts\docker\idle-stop.ps1"` task was deleted. An action runs a script only when
+// its program is PowerShell (powershell.exe or pwsh.exe), directly or as register-tasks.ps1 starts it (conhost.exe
+// --headless powershell.exe …), and the script is PowerShell's own -File argument. Any other program runs none (null).
+const POWERSHELL_EXE = /^(?:powershell|pwsh)(?:\.exe)?$/i;
+const programName = (p) => String(p || '').replace(/^"(.*)"$/, '$1').split(/[\\/]/).pop();
+/** The words of a command line: runs of non-space characters, a "…" group kept whole (its quotes taken off). */
+const argWords = (s) => [...String(s || '').matchAll(/"([^"]*)"|(\S+)/g)].map((m) => m[1] ?? m[2]);
 /** The script each <Exec> action of a task definition (schtasks /XML) runs, in order; null for an action that runs none. */
 export function actionScripts(xml) {
   const decode = (s) => String(s || '').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').trim();
   const field = (body, tag) => { const m = new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)</${tag}>`, 'i').exec(body); return m ? decode(m[1]) : ''; };
   return [...String(xml || '').matchAll(/<Exec\b[^>]*>([\s\S]*?)<\/Exec>/gi)].map(([, body]) => {
-    const command = field(body, 'Command').replace(/^"(.*)"$/, '$1');
-    if (/\.ps1$/i.test(command)) return command;
-    const file = /(?:^|\s)-File\s+(?:"([^"]+)"|(\S+))/i.exec(field(body, 'Arguments'));
-    return file ? (file[1] ?? file[2]) : null;
+    let args = argWords(field(body, 'Arguments'));
+    if (/^conhost(?:\.exe)?$/i.test(programName(field(body, 'Command')))) {
+      while (args.length && /^--/.test(args[0])) args = args.slice(1);
+      if (!args.length || !POWERSHELL_EXE.test(programName(args[0]))) return null;
+      args = args.slice(1);
+    } else if (!POWERSHELL_EXE.test(programName(field(body, 'Command')))) return null;
+    // PowerShell's own options up to -File; a -Command (or an encoded one) before it runs no script file.
+    for (let i = 0; i < args.length; i++) {
+      if (/^-(?:c|command|e|ec|encodedcommand)$/i.test(args[i])) return null;
+      if (/^-file$/i.test(args[i])) return args[i + 1] || null;
+    }
+    return null;
   });
 }
 export function staleTasks({ names, app, config, lookup }) {

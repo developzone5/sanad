@@ -96,6 +96,26 @@ test('[codex 109 F7] words that turn the second PC down never turn it on, even w
   assert.equal(pc.asksForSecondPc('استخدم pc2 لهذه المهمة.', 'pc2'), '');
 });
 
+test('[recheck 109 N17] "Use the second PC instead." typed in this task turns the second PC on; "instead of the second PC" still does not', () => {
+  // The re-check's input: the owner types it in this task; the session log confirms it.
+  const words = 'Use the second PC instead.';
+  assert.equal(pc.asksForSecondPc(words, 'pc2'), '', words);
+  const w = work();
+  sessionLog(w.repo, [typed(words, after(w, 1000))]);
+  const r = sanad('remote', '--repo', w.repo, '--words', words);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(pc.secondPc(w.repo).on, true, 'the second PC is on for this task');
+  // "instead" alone, or "instead of" something that is not the second PC, asks for it.
+  for (const yes of ['Instead, use the second PC.', 'Use pc2 instead.', 'Use the second PC instead of this PC.', 'Run the tests on the test machine instead of here.']) {
+    assert.equal(pc.asksForSecondPc(yes, 'pc2'), '', yes);
+  }
+  // "instead of" the second PC (by any of its names) and every other negative word still turn it down.
+  for (const no of ['Run it here instead of the second PC.', 'Instead of pc2, run here.', 'Use this PC instead of using the remote machine.',
+    'Do not use the second PC instead.', 'Skip the second PC.', 'Use this PC rather than the second PC.', 'لا تستخدم pc2.']) {
+    assert.notEqual(pc.asksForSecondPc(no, 'pc2'), '', no);
+  }
+});
+
 test('[codex 109 F8] on a Codex host an ask that cannot be shown to belong to this task is refused', () => {
   // Task one asked for the second PC; task two (this one) said to run here. The old ask does not count.
   const w = work();

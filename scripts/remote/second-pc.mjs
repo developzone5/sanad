@@ -84,14 +84,24 @@ const NAMES = /\b(?:second|other|another|2nd)\s+(?:pc|computer|machine)\b|\bpc\s
 // 2026-12-12 (Codex review PR 109 F7): "Avoid the second PC." turned it on. Every word that turns the ask down counts:
 // avoid, skip, instead of, no, rather than, except, and Arabic negation (whole words, a leading و or ف and the short
 // vowel marks taken off). skills/gate/scripts/integration.mjs keeps the same lists for the PR base branch.
-const NEGATION = /\b(?:not|no|nor|never|without|dont|cannot|avoid(?:ing)?|skip(?:ping)?|instead|except|rather\s+than|do\s+not|does\s+not)\b|n't\b/;
+// 2026-12-12 (Codex re-check PR 109 N17): "Use the second PC instead." was refused: "instead" alone counted as a no. Alone
+// it is a yes; only "instead of <the second PC>" turns it down ("Run it here instead of the second PC."), and "Use the
+// second PC instead of this PC." still asks for it.
+const NEGATION = /\b(?:not|no|nor|never|without|dont|cannot|avoid(?:ing)?|skip(?:ping)?|except|rather\s+than|do\s+not|does\s+not)\b|n't\b/;
 const NEGATION_AR = /^[وف]?(?:لا|لن|لم|ليس|ليست|مش|مو|ما|بدون|دون|غير|تجنب|بلاش|إلا|الا|عدا|سوى|ممنوع)$/;
-const turnsDown = (w) => NEGATION.test(w) || w.replace(/[ً-ْ]/g, '').split(/[^ء-ي]+/).some((x) => NEGATION_AR.test(x));
 const plain = (s) => String(s || '').replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/\s+/g, ' ').trim().toLowerCase();
 const hostWord = (host) => {
   const h = plain(host).replace(/^.*@/, '');
   return h ? new RegExp(`(?<![a-z0-9_.-])${h.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-z0-9_-])`) : null;
 };
+// What follows each "instead of" (past a leading "using", "running on", "the", "my", …) names the second PC.
+const INSTEAD_OF = /\binstead\s+of\s+((?:(?:using|running|working|on|in|the|my|our|your|a|that)\s+)*)/g;
+const insteadOfSecondPc = (w, host) => [...w.matchAll(INSTEAD_OF)].some((m) => {
+  const rest = w.slice(m.index + m[0].length);
+  const at = (re) => Boolean(re) && new RegExp(re.source, re.flags.replace(/[gy]/g, '') + 'y').test(rest);
+  return at(NAMES) || at(hostWord(host));
+});
+const turnsDown = (w, host) => NEGATION.test(w) || insteadOfSecondPc(w, host) || w.replace(/[ً-ْ]/g, '').split(/[^ء-ي]+/).some((x) => NEGATION_AR.test(x));
 
 /** '' when the words ask for the second PC; else why they do not. */
 export function asksForSecondPc(words, host = '') {
@@ -100,7 +110,7 @@ export function asksForSecondPc(words, host = '') {
   if (/\?\s*$/.test(w)) return 'the words ask a question; they do not ask for the second PC';
   const named = NAMES.test(w) || Boolean(hostWord(host)?.test(w));
   if (!named) return `the words do not name the second PC (second PC, other PC, PC 2${host ? `, ${host}` : ''}, remote machine or test machine)`;
-  if (turnsDown(w)) return 'the words hold "not", "don\'t", "without" or "never" (or "no", "avoid", "skip", "instead of", an Arabic "no"); they do not ask for the second PC';
+  if (turnsDown(w, host)) return 'the words hold "not", "don\'t", "without" or "never" (or "no", "avoid", "skip", "instead of", an Arabic "no"); they do not ask for the second PC';
   return '';
 }
 

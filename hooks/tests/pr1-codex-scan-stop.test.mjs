@@ -117,3 +117,54 @@ test('[codex 109 F25] a helper launched before the pass that edits code after it
   assert.equal(finished.decision, 'block', finished.text);
   assert.match(finished.text, /\(SG-UNVERIFIED\)$/);
 });
+
+// Codex re-check of PR 109 (2026-12-12): N13, N14 (glob patterns), N19 (stash bundles).
+const bashOpts = () => ({ cwd: globs, tool: 'Bash', home: os.homedir(), tmp: os.tmpdir() });
+const rel = (list) => list.map((t) => path.relative(globs, t.path).replace(/\\/g, '/')).sort();
+
+test('[recheck 109 N13] an invalid glob range names nothing itself and never throws away the other targets', () => {
+  fs.mkdirSync(globs + '/hooks', { recursive: true });
+  fs.writeFileSync(globs + '/hooks/welcome.js', 'x');
+  for (const cmd of ["echo x > hooks/welcome.js; echo y > 'hooks/[z-a].js'", 'echo x > hooks/welcome.js; echo y > hooks/[z-a].js', "sed -i 's/a/b/' hooks/[z-a].js hooks/welcome.js"]) {
+    let got;
+    assert.doesNotThrow(() => { got = scan.shellWriteTargets(cmd, bashOpts()); }, cmd);
+    assert.ok(rel(got).includes('hooks/welcome.js'), cmd + ' -> ' + JSON.stringify(rel(got)));
+  }
+  // An unquoted reversed range matches no file (as in Bash); a valid range still matches.
+  assert.deepEqual(rel(scan.shellWriteTargets('echo y > hooks/[z-a].js', bashOpts())), []);
+  assert.deepEqual(rel(scan.shellWriteTargets('echo y > hooks/welcom[a-z].js', bashOpts())), ['hooks/welcome.js']);
+  assert.doesNotThrow(() => scan.shellWriteTargets("Set-Content -Path 'hooks/[z-a].js' x; Set-Content -Path hooks/welcome.js y", { ...bashOpts(), tool: 'PowerShell' }));
+});
+
+test('[recheck 109 N14] a quoted glob character is a literal character of the name (Bash quoting)', () => {
+  fs.mkdirSync(globs + '/hooks', { recursive: true });
+  fs.writeFileSync(globs + '/hooks/welcome.js', 'x');
+  // Quoted (single, double, part of the word) or escaped with a backslash: the literal file, not hooks/welcome.js.
+  for (const cmd of ["echo x > 'hooks/welcom[e].js'", 'echo x > "hooks/welcom[e].js"', "echo x > hooks/'welcom[e]'.js", 'echo x > hooks/welcom\\[e\\].js', "sed -i 's/a/b/' 'hooks/welcom[e].js'"]) {
+    const got = scan.shellWriteTargets(cmd, bashOpts());
+    assert.deepEqual(rel(got), ['hooks/welcom[e].js'], cmd);
+    assert.deepEqual(got.map((t) => t.shown), ['hooks/welcom[e].js'], cmd);
+  }
+  assert.deepEqual(rel(scan.shellWriteTargets("echo x > 'hooks/*.js'", bashOpts())), ['hooks/*.js']);
+  // A quoted folder and an unquoted star: the star still matches.
+  assert.deepEqual(rel(scan.shellWriteTargets('sed -i s/a/b/ "hooks"/*.js', bashOpts())), ['hooks/welcome.js']);
+  // Controls: unquoted brackets still match on disk; PowerShell's -Path reads wildcards inside quotes too.
+  assert.deepEqual(rel(scan.shellWriteTargets('echo x > hooks/welcom[e].js', bashOpts())), ['hooks/welcome.js']);
+  assert.deepEqual(rel(scan.shellWriteTargets("Set-Content -Path 'hooks/welcom[e].js' -Value x", { ...bashOpts(), tool: 'PowerShell' })), ['hooks/welcome.js']);
+});
+
+test('[recheck 109 N19] each stash, check and pop group is matched with its own restore', () => {
+  const drop = 'Dropped refs/stash@{0} (0123456789abcdef0123456789abcdef01234567)';
+  const saved = 'Saved working directory and index state WIP on main';
+  const red = 'Failed! - Failed: 1, Passed: 0';
+  const two = 'git stash push; dotnet test Backend.Tests.csproj; git stash pop; git stash push; dotnet test Backend.Tests.csproj; git stash pop';
+  const both = stop([...edit(), ...shell(two, [saved, red, drop, saved, red, drop].join('\n'))]);
+  assert.doesNotMatch(both.raw, /SG-FAILED/, both.text);
+  // Controls: a second pop that did not say it restored the code, and a check after a stash with no pop, stay failed checks.
+  const oneBack = stop([...edit(), ...shell(two, [saved, red, drop, saved, red].join('\n'))]);
+  assert.equal(oneBack.decision, 'block', oneBack.text);
+  assert.match(oneBack.text, /\(SG-FAILED\)$/);
+  const open = stop([...edit(), ...shell('git stash push; dotnet test Backend.Tests.csproj; git stash pop; git stash push; dotnet test Backend.Tests.csproj', [saved, red, drop, saved, red].join('\n'))]);
+  assert.equal(open.decision, 'block', open.text);
+  assert.match(open.text, /\(SG-FAILED\)$/);
+});

@@ -62,11 +62,20 @@ export function branchWords(message) {
 const sentencesOf = (message) => String(message || '').split(/(?<=[.!?;؟؛])\s+|\r?\n+/).filter((s) => s.trim());
 // Words that turn a sentence around. English by word; Arabic by whole word, with a leading و or ف and the short vowel
 // marks taken off. scripts/remote/second-pc.mjs keeps the same lists for the second PC's ask.
-const NEGATIVE_EN = /\b(?:not|no|never|nor|without|avoid(?:ing)?|skip(?:ping)?|instead|except|rather\s+than|dont|cannot)\b|n't\b/i;
+// 2026-12-12 (Codex re-check PR 109 N16): "Use trunk instead." was refused: "instead" alone counted as a no. Alone it is a
+// yes for the branch the sentence names; only "instead of <branch>" turns down that branch (insteadOf below).
+const NEGATIVE_EN = /\b(?:not|no|never|nor|without|avoid(?:ing)?|skip(?:ping)?|except|rather\s+than|dont|cannot)\b|n't\b/i;
 const NEGATIVE_AR = /^[وف]?(?:لا|لن|لم|ليس|ليست|مش|مو|ما|بدون|دون|غير|تجنب|بلاش|إلا|الا|عدا|سوى|ممنوع)$/;
-export function turnsDown(sentence) {
+// The names right after "instead of" (an optional "using", "the", "branch"), joined by a comma, "or" or "and":
+// "Use trunk instead of main and dev." turns down main and dev, not trunk.
+const BRANCH_WORD = '[A-Za-z0-9_./-]+';
+const INSTEAD_OF = new RegExp(`\\binstead\\s+of\\s+(?:using\\s+)?(?:the\\s+)?(?:branch\\s+)?(${BRANCH_WORD}(?:\\s*(?:,|\\bor\\b|\\band\\b)\\s*(?:the\\s+)?${BRANCH_WORD})*)`, 'gi');
+/** The branch names a sentence turns down with "instead of". */
+export const insteadOf = (sentence) => new Set([...String(sentence || '').matchAll(INSTEAD_OF)].flatMap((m) => [...branchWords(m[1])]));
+/** Whether the sentence turns `branch` down: a negative word, or "instead of <branch>". */
+export function turnsDown(sentence, branch) {
   const s = String(sentence || '').replace(/[‘’]/g, "'");
-  if (NEGATIVE_EN.test(s)) return true;
+  if (NEGATIVE_EN.test(s) || insteadOf(s).has(branch)) return true;
   return s.replace(/[ً-ْ]/g, '').split(/[^ء-ي]+/).some((w) => NEGATIVE_AR.test(w));
 }
 
@@ -88,8 +97,10 @@ export function judge({ branch, origin, message }) {
   // 2026-12-12 (Codex review PR 109 F3): "Do not open PRs against main." named main as the base and saved it. A sentence
   // that names the branch and holds a word that turns it down (not, no, never, avoid, skip, instead of, Arabic negation)
   // is no answer for that branch. Only the sentences that name it are read: "There is no staging here. Use main." saves.
-  if (sentencesOf(message).some((s) => branchWords(s).has(branch) && turnsDown(s))) return { ok: false, why: `the owner's newest message turns ${branch} down (a "not", "no", "never", "avoid", "skip" or "instead of" in the sentence that names it): ask the developer which branch receives PRs, and save their answer` };
-  const others = origin.filter((b) => b !== branch && words.has(b));
+  if (sentencesOf(message).some((s) => branchWords(s).has(branch) && turnsDown(s, branch))) return { ok: false, why: `the owner's newest message turns ${branch} down (a "not", "no", "never", "avoid", "skip" or "instead of" in the sentence that names it): ask the developer which branch receives PRs, and save their answer` };
+  // N16: a branch every naming sentence turns down ("Use trunk instead of main.") is no second answer.
+  const turnedDown = (b) => sentencesOf(message).every((s) => !branchWords(s).has(b) || turnsDown(s, b));
+  const others = origin.filter((b) => b !== branch && words.has(b) && !turnedDown(b));
   if (others.length) return { ok: false, why: `the owner's newest message also names ${others.join(', ')}, which origin has too: ask again for one branch` };
   return { ok: true, why: '' };
 }
