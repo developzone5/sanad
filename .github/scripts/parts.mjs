@@ -30,6 +30,8 @@ export const PARTS = [
     'pre-review-lock-start.test.mjs', 'proof-select.test.mjs', 'ready-trusted.test.mjs', 'red-proof-check-plan.test.mjs',
     'red-proof-named-tests.test.mjs', 'red-proof-one-run.test.mjs', 'red-proof-stuck-db.test.mjs', 'red-proof-v1.test.mjs',
     'review-brief-code.test.mjs', 'right-first-time.test.mjs', 'stack.test.mjs', 'test-machine-lock.test.mjs',
+    'pr2-proof-machine-lock.test.mjs', 'pr2-proof-heavy-jobs.test.mjs', 'pr2-proof-helper-tests.test.mjs',
+    'pr2-review-lock.test.mjs',
   ] },
   { name: 'gate-2', folder: GATE, files: [
     'evidence-line-guards-round3.test.mjs', 'evidence-remote.test.mjs', 'last2-plan-places.test.mjs',
@@ -37,7 +39,7 @@ export const PARTS = [
     'orca-launch-effort.test.mjs', 'owner-questions.test.mjs', 'pr-watch.test.mjs', 'pre-review-stream.test.mjs',
     'pre-review.test.mjs', 'pr-link.test.mjs', 'proof-record-same-command.test.mjs', 'red-proof-ambiguous.test.mjs',
     'remote-no-timeout.test.mjs', 'review-brief-recheck.test.mjs', 'round-plan.test.mjs', 'run-steps.test.mjs', 'sanad-old-entries.test.mjs',
-    'sanad-size.test.mjs',
+    'sanad-size.test.mjs', 'pr2-steps-together.test.mjs', 'pr2-steps-plan.test.mjs', 'pr2-steps-rounds.test.mjs',
   ] },
   { name: 'gate-3', folder: GATE, files: [
     'browser-start.test.mjs', 'check-test-asserts.test.mjs', 'check-ticket-lines.test.mjs', 'guard-score.test.mjs',
@@ -46,6 +48,7 @@ export const PARTS = [
     'pre-review-full-record.test.mjs', 'project.test.mjs', 'proof-attack-fixes.test.mjs', 'red-proof-added-file.test.mjs',
     'red-proof-scripts.test.mjs', 'red-proof-z3.test.mjs', 'red-proof.test.mjs', 'size-check-callers.test.mjs',
     'speed-part3-places.test.mjs', 'pr1-second-pc.test.mjs', 'pr1-red-proof-node-test.test.mjs',
+    'pr2-notes-ci-every-size.test.mjs', 'pr2-notes-round-count.test.mjs', 'pr2-notes-short-reply.test.mjs',
   ] },
   { name: 'gate-4', folder: GATE, files: [
     'check-commits.test.mjs', 'design-before-code.test.mjs', 'evidence-remote-dirty.test.mjs', 'git-bash.test.mjs',
@@ -53,7 +56,7 @@ export const PARTS = [
     'note-check.test.mjs', 'notes-refusals.test.mjs', 'places-moved-lines.test.mjs', 'proof-record-old-entries.test.mjs',
     'red-proof-run-record.test.mjs', 'red-proof-warm-join.test.mjs', 'review-brief.test.mjs', 'sanad-timer.test.mjs',
     'sanad.test.mjs', 'small-faults.test.mjs', 'worktree-clean.test.mjs', 'pr1-ticket-from-task.test.mjs',
-    'pr1-integration-branch.test.mjs',
+    'pr1-integration-branch.test.mjs', 'pr2-notes-task-report.test.mjs', 'pr2-notes-backlog.test.mjs', 'pr2-sanad-fast.test.mjs',
   ] },
   { name: 'gate-5', folder: GATE, files: [
     'change-set.test.mjs', 'check-pr-body.test.mjs', 'evidence-line-guards.test.mjs', 'evidence.test.mjs',
@@ -61,7 +64,8 @@ export const PARTS = [
     'pr-release-questions.test.mjs', 'pre-review-cache.test.mjs', 'project-checks-other-pc.test.mjs',
     'proof-record-breaks.test.mjs', 'proof-record-identity.test.mjs', 'red-proof-nothing.test.mjs',
     'review-score.test.mjs', 'scope-rules.test.mjs', 'size-check.test.mjs', 'wait-job.test.mjs',
-    'pr1-lock-heartbeat.test.mjs', 'pr1-pr108-open-items.test.mjs',
+    'pr1-lock-heartbeat.test.mjs', 'pr1-pr108-open-items.test.mjs', 'pr2-learn-store.test.mjs', 'pr2-questions-mid-task.test.mjs',
+    'pr2-review-gate.test.mjs',
   ] },
   { name: 'gate-6', folder: GATE, files: [
     'breaks-small-refused.test.mjs', 'breaks.test.mjs', 'check-specs.test.mjs', 'ci-windows-paths.test.mjs',
@@ -72,9 +76,9 @@ export const PARTS = [
     'red-proof-u2.test.mjs', 'review-brief-proof.test.mjs', 'review-copy-links.test.mjs', 'reviewer-test.test.mjs',
     'round-limit.test.mjs', 'run-summary.test.mjs', 'sanad-contract.test.mjs', 'siblings.test.mjs',
     'small-both-engines.test.mjs', 'start-side-by-side.test.mjs', 'steps.test.mjs', 'test-brief-shapes.test.mjs',
-    'ts-parser.test.mjs', 'pr1-ticket-steps.test.mjs',
+    'ts-parser.test.mjs', 'pr1-ticket-steps.test.mjs', 'pr2-join.test.mjs',
   ] },
-  { name: 'walk', folder: GATE, files: ['real-walk.test.mjs', 'light-path-walk.test.mjs'] },
+  { name: 'walk', folder: GATE, files: ['real-walk.test.mjs', 'light-path-walk.test.mjs', 'pr2-walk.test.mjs'] },
 ];
 
 export const MACOS_JOBS = 3;

@@ -52,9 +52,15 @@ export const MINE = 'mine';
 export const MINE_SOURCE = 'the builder (not the owner)';
 // The printed steps name the design decision `design-choice` (as the git config key sanad.designChoice): the same kind.
 const KIND_ALIAS = { 'design-choice': 'design' };
-// The same floor as the guards' user line (transcript-scan.js applyOutcome): the owner's words, 8 characters or more.
+// 2026-12-12 (owner, PR 2 FAST PATH item 5: "Accept the owner's short reply"): an owner reply of any length counts (one
+// word such as "go", "yes", "ok" or "تم"); it needs one character that is not a space. Words under this length count only
+// as the owner's whole newest message (WHOLE_MESSAGE: "yes" alone, never "yes" inside "yes, but not now"); words of this
+// length or more are found inside an owner message, as before. The guards' own user line (transcript-scan.js
+// applyOutcome) keeps its 8-character floor: the push guard is not changed here.
 const MIN_WORDS = 8;
 const MAX_SESSIONS = 20;
+// The sizes whose full suite is left to the repo's CI when the CI runs every side's suite (item 2, gateRecords).
+export const CI_EVERY_SIZE = ['small', 'medium', 'big'];
 const RARE = /\(RARE\)/i;
 // A rare note is a known limit only when its text shows no effect on access, security, saved data or a ticket line.
 const RARE_EFFECT = /\b[TC]\d+\b|\b(?:tickets?|security|access|permissions?|data loss|saved data|delete[sd]?|deleting)\b/i;
@@ -248,7 +254,7 @@ export function resolveTargets(spec, list) {
 
 // 2026-12-07 (task 4): the way to answer a note past the reviewer's five, and why the words were refused for one.
 export const PAST_FIVE_WAY = 'a note past the reviewer\'s five waits for the owner\'s end list: after the owner answers, write it with --user N<n> --words "<the owner\'s exact words>" (or --decision D<n>)';
-export const PAST_FIVE_WORDS = 'a note past the reviewer\'s five is answered with the owner\'s words: these are not in any message the owner typed in this session (8 characters or more)';
+export const PAST_FIVE_WORDS = 'a note past the reviewer\'s five is answered with the owner\'s words: these are not in any message the owner typed in this session (words under 8 characters count only as the owner\'s whole newest message)';
 const isQuestion = (n) => /^Question$/i.test(n.kind) || n.asks === true;
 // The owner's words as they go between the quotes of a user line: one line, and no quote mark inside (the guards
 // read up to the first closing quote). With a quote mark inside, the longest part without one is used.
@@ -265,6 +271,7 @@ export function quotable(words) {
 // check did not refute still needs a fix or the owner's words. With a session log the scanner's own rule decides
 // (hooks/lib/transcript-scan.js applyOutcome and giveVerdict): this tool adds no rule of its own there.
 export const REFUTE_OWNER = 'a Question (or a note that asks the owner) is never closed as refuted: the owner decides it';
+export const SHORT_OPEN_NOTE = `a one-word reply cannot close an open reviewer note: the push guard reads a user line only with ${MIN_WORDS} characters or more of the owner's words. Record the owner's whole message, his words as he typed them, with --words "<his whole message>"; when his whole message is shorter, the note stays open until it is fixed or he answers it in a sentence`;
 export function judgeAnswers(list, sel) {
   const scan = loadScan();
   const byN = new Map(list.map((n) => [n.n, n]));
@@ -282,12 +289,17 @@ export function judgeAnswers(list, sel) {
       if (kind !== 'user') { refused.push({ n, reason: PAST_FIVE_WAY }); return; }
       const said = quotable(sel.words || '');
       // Review round 1: typed after the note was given (its text in the session log), not words of an earlier answer.
-      const typed = said.length < MIN_WORDS ? false : sel.ownerSaid ? sel.ownerSaid(said, note.text) : null;
+      const typed = !said ? false : sel.ownerSaid ? sel.ownerSaid(said, note.text) : null;
       if (typed === true || (typed === null && !list.checked)) { lines.push({ n, line }); later.push(n); return; }
       refused.push({ n, reason: PAST_FIVE_WORDS });
       return;
     }
     if (state !== 'open') { refused.push({ n, reason: 'already closed (' + note.state + ')' }); return; }
+    // Review F7 (2026-12-12): the guards read a user line on an OPEN note only with 8 characters or more of the owner's
+    // words, in a session (transcript-scan.js applyOutcome; the push guard is not changed). A one-word reply ("go", "ok", "تم") is
+    // accepted everywhere else, but it cannot close an open reviewer note: the refusal says so and names the way. Report
+    // files only (no session log, no push guard reads the line): the short reply stays accepted (D5).
+    if (kind === 'user' && list.source === 'session' && quotable(sel.words || '') && quotable(sel.words || '').length < MIN_WORDS) { refused.push({ n, reason: SHORT_OPEN_NOTE }); return; }
     lines.push({ n, line });
   };
   for (const n of sel.fixed || []) add(n, `NOTE ${n}: fixed${sel.noBehavior ? ', no behavior change' : ''} — ${oneLine(sel.what || '')}`, 'fixed');
@@ -308,7 +320,7 @@ export function judgeAnswers(list, sel) {
       // the check refuted; a Question (or a note that asks the owner) still needs the owner's words.
       if ((sel.refuted || []).includes(l.n)) refused.push({ n: l.n, reason: isQuestion(note) ? REFUTE_OWNER : 'only a note the note check refuted can be closed as refuted, and this host has no session log that shows the note check' });
       else if ((sel.fixed || []).includes(l.n) && oneLine(sel.what || '').length < 12) refused.push({ n: l.n, reason: 'a fixed line must say what changed and its test (12 characters or more)' });
-      else if ((sel.user || []).includes(l.n) && quotable(sel.words || '').length < MIN_WORDS) refused.push({ n: l.n, reason: "a user line needs the user's exact words in quotes (8 characters or more)" });
+      else if ((sel.user || []).includes(l.n) && !quotable(sel.words || '')) refused.push({ n: l.n, reason: "a user line needs the user's exact words in quotes" });
     }
   }
   return { lines, refused: refused.sort((a, b) => a.n - b.n) };
@@ -361,6 +373,11 @@ export function askList(list, decisions = [], views = new Map(), asked = [], rec
   }
   return { ask, decided, added, closed };
 }
+
+// The safe default of an item that waits for the end list (item 5, 2026-12-12): its recommended answer, or, with none
+// written yet, no change for that point until the owner answers (nothing is done that the answer could undo).
+export const NO_CHANGE_DEFAULT = 'no change for this point until the owner answers at the end';
+export const safeDefault = (a) => (a && a.recommended && !/^<.*>$/.test(String(a.recommended).trim()) ? a.recommended : NO_CHANGE_DEFAULT);
 
 // 2026-12-09 (owner, sanad-last-4 item 5; test 12 end list, item 3): the end list asked the owner about N8 (a Settings test
 // that unmounts before the switch), though the fix round had already changed that test. A note set aside for the end list
@@ -597,7 +614,12 @@ export async function gateRecords(o, list) {
   // 2026-12-08 (owner, last fix part 2, C6; test 11 problem 12): "left to CI" only when the repo's CI runs every side's
   // suite (sanad.mjs ciCoverage, read for a small change); otherwise the full suite's own receipt is asked for, as on a
   // medium change. A text change still needs no suite.
-  const ciSize = Boolean(facts) && ['small', 'tiny', 'text'].includes(sizedNow) && (sizedNow !== 'small' || sanadTool.ciCoverage(top, facts.task, facts.base).all);
+  // 2026-12-12 (owner, PR 2 FAST PATH item 2: "The full suite runs on the project's own GitHub CI for every task size; it
+  // runs locally once only when the project's CI lacks it"): small, medium and big alike leave the suite to CI when the
+  // repo's CI runs every side's suite; otherwise the full suite's own receipt is asked for, as before. The one rule is
+  // sanad.mjs leftToCi, which ready, pr-body and the steps read too (a text size always, an unknown size never).
+  // Review F11 (2026-12-12): with a suite command set, only a CI that runs that same command counts (as ready reads it).
+  const ciSize = Boolean(facts) && sanadTool.leftToCi(sizedNow, CI_EVERY_SIZE.includes(sizedNow) ? sanadTool.ciCoverage(top, facts.task, facts.base, suite ? { mark: suite } : null) : null);
   const sidesNow = ciSize ? sanadTool.sidesOfTask(facts.task).map((x) => ({ test: x.test, cwd: path.resolve(top, String(x.cwd || '.')) })) : [];
   const focus = sidesNow.map((x) => x.test);
   const textOnly = ciSize && !sidesNow.length && ['tiny', 'text'].includes(sizedNow);
@@ -660,7 +682,7 @@ function parse(argv) {
 const USAGE = 'Usage: node notes.mjs list [--open] [--json] <source>\n' +
   '       node notes.mjs answer [--fixed N1,G2 --what "<what changed and its test>"] [--user N3 (--decision D1 --notes <dir> | --words "<the owner\'s exact words>")] [--refuted N4] <source>\n' +
   '       node notes.mjs answer --fixed N1 --no-behavior --what "<what changed>" --notes <dir> <source>   (a refactor the re-check confirmed)\n' +
-  '       node notes.mjs ask [--notes <dir>] [--now] <source>   (--now: a choice that cannot be undone, asked before the proof)\n' +
+  '       node notes.mjs ask [--notes <dir>] [--now] <source>   (--now: only a one-way door, asked at once; any other question waits for the end list with its safe default)\n' +
   '       node notes.mjs decide --kind ' + KINDS.join('|') + ' --words "<the owner\'s exact words>" [--for N1,N2] [--question "<text>"] --notes <dir> [<source>]\n' +
   '       node notes.mjs decide --kind mine --words "<the choice>" --why "<the reason>" --notes <dir>\n' +
   '       node notes.mjs verdict --review [--notes <dir>] [--goals <k>] [--untested <n>] <source>\n' +
@@ -799,7 +821,7 @@ async function runAnswer(o, out, err) {
     words = d.words;
   }
   const list = readNotes(o);
-  const sel = { fixed: o.fixed ? resolveTargets(o.fixed, list) : [], what: o.what, user: o.user ? resolveTargets(o.user, list) : [], words, refuted: o.refuted ? resolveTargets(o.refuted, list) : [], ownerSaid: (said, text) => ownerSaid(said, o, false, text ? [text] : []) };
+  const sel = { fixed: o.fixed ? resolveTargets(o.fixed, list) : [], what: o.what, user: o.user ? resolveTargets(o.user, list) : [], words, refuted: o.refuted ? resolveTargets(o.refuted, list) : [], ownerSaid: (said, text) => ownerTyped(said, o, text ? [text] : []) };
   const twice = [...sel.fixed, ...sel.user, ...sel.refuted].filter((n, i, all) => all.indexOf(n) !== i);
   if (twice.length) throw usage(`NOTE ${twice[0]} has two answers in one run: give each note one answer`);
   sel.noBehavior = Boolean(o['no-behavior']);
@@ -901,10 +923,13 @@ async function runAsk(o, out) {
   // 2026-12-08 (owner, last fix part 2, B4; test 11 problem 11): a Question never holds the proof or the re-check. Before
   // both are done the end list is not asked: its items are printed "for later" and nothing is saved. --now asks at once
   // (a choice that cannot be undone, as the notes step says).
+  // 2026-12-12 (owner, PR 2 FAST PATH item 5: "No question in the middle of a task: questions come at the plan stop
+  // only"): --now is only for a one-way door (CLAUDE.md "Conflicts and one-way doors"). Every other question waits for
+  // the end list; until then the work goes on with each item's safe default, printed beside it.
   const owed = ask.length && notesDir && !o.now ? await owedBeforeAsk({ notesDir, list, repo: o.repo }) : [];
   if (owed.length) {
-    const rows = [`END LIST LATER: the end list is asked once, after ${owed.join(' and ')}. Do those first; ask nothing now.`];
-    ask.forEach((a) => rows.push(`for later: ${a.mark} ${a.text}`));
+    const rows = [`END LIST LATER: the end list is asked once, after ${owed.join(' and ')}. Do those first; ask nothing now: go on with each item's safe default below, and the owner answers at the end.`];
+    ask.forEach((a) => rows.push(`for later: ${a.mark} ${a.text} · Safe default until then: ${safeDefault(a)}`));
     rows.push(`NEXT: after ${owed.join(' and ')}, run: node ${quote(slash(path.join(here, 'notes.mjs')))} ask --notes ${quote(slash(notesDir))}`);
     out(rows.join('\n') + '\n');
     return 0;
@@ -948,6 +973,18 @@ const dialogAnswers = (file, scan) => {
 // messages of the newest Codex session of the repository are read (note-check.mjs, codexUserMessages). The exact rule stays.
 // after (review round 1): note texts; the words count only in an owner message typed after every one of them appears in the
 // log. A note whose text is not found there (no plain run of 12 characters, another log) leaves the whole log, as before.
+// An owner reply of any length (item 5, see MIN_WORDS): short words only as the owner's whole newest message.
+export const ownerTyped = (words, o = {}, after = []) => ownerSaid(words, o, oneLine(words).length < MIN_WORDS ? WHOLE_MESSAGE : false, after);
+// Review F8 (2026-12-12): lines.mjs --drop, one-job.mjs --keep and sanad.mjs size --down took a short reply ("go", "ok")
+// with no check that the owner typed it. Words under MIN_WORDS characters now count there only as the owner's whole
+// newest message (ownerTyped); no session log to read is a refusal too, as the words cannot be checked. Longer words stay
+// as each tool had them. Returns '' when the words count, else the reason. o: { repo, notes, transcript }.
+export function shortWordsRefusal(words, o = {}) {
+  const said = oneLine(words);
+  if (!said || said.length >= MIN_WORDS) return '';
+  if (ownerTyped(said, o) === true) return '';
+  return `"${said}" is under ${MIN_WORDS} characters: short words count only when they are the owner's whole newest message in this session, and they are not (or the session log cannot be read). Give his whole message, as he typed it`;
+}
 export function ownerSaid(words, o = {}, exact = false, after = []) {
   let repo = o.repo;
   if (!o.transcript && repo === undefined && o.notes && store) { try { const task = store.readTask(path.resolve(o.notes)); repo = task && task.repo; } catch { /* no task */ } }
@@ -1042,7 +1079,7 @@ async function runDecide(o, out, err) {
     // A note set aside for the end list (2026-11-30, task 2) is closed already for the guards: the owner's answer to it is
     // a record only, and its words must still be in a message the owner typed.
     endListOnly = o.kind === 'note' && targets.length > 0 && targets.every((n) => (list.find((x) => x.n === n) || {}).state === 'end-list');
-    if (endListOnly && (words.length < MIN_WORDS || ownerSaid(words, o, false, targets.map((n) => (list.find((x) => x.n === n) || {}).text || '')) !== true)) {
+    if (endListOnly && ownerTyped(words, o, targets.map((n) => (list.find((x) => x.n === n) || {}).text || '')) !== true) {
       err(`REFUSED: these words are not in any message the owner typed in this session (or the session log cannot be read): ${words}\nNOTES: no decision written\n`);
       return 1;
     }
@@ -1050,19 +1087,19 @@ async function runDecide(o, out, err) {
     if (o.kind === 'note' && !endListOnly) {
       // The guards' own rule for a user line, asked of the scanner: the words must be in a message the owner typed after the report.
       // Review round 1: a past-five note among the targets is judged with the owner's words, as answer --user does.
-      const { refused } = judgeAnswers(list, { user: targets, words, ownerSaid: (said, text) => ownerSaid(said, o, false, text ? [text] : []) });
+      const { refused } = judgeAnswers(list, { user: targets, words, ownerSaid: (said, text) => ownerTyped(said, o, text ? [text] : []) });
       if (refused.length) {
         err(refused.map((r) => `REFUSED: NOTE ${r.n} — ${r.reason}`).join('\n') + '\nNOTES: no decision written\n');
         return 1;
       }
       checked = list.checked;
     }
-  } else if (words.length < MIN_WORDS && o.kind === 'one-job') throw usage("--kind one-job needs the owner's own words (8 characters or more), as one-job.mjs --keep does");
+  }
   // 2026-12-09 (owner, sanad-last-4 item 7; test 12 problem 6): the plan stop asks for one word ("go"), and the printed
   // design step saves it, yet words under 8 characters were a usage error twice. Short words count now only as one whole
   // owner message (WHOLE_MESSAGE: "go", "go." or "Go!" alone, never "go" inside "do not go"); 8 characters or more are
-  // whole sentences of one owner message, as before. Which wins: this rule wins over the 8-character floor for --kind
-  // design only; every other kind keeps its floor.
+  // whole sentences of one owner message, as before. 2026-12-12 (item 5): every kind takes a short reply now, by the
+  // same whole-message rule (ownerTyped); the old 8-character usage error of --kind one-job is gone.
   const short = o.kind === 'design' && words.length < MIN_WORDS;
   // A design choice needs proof: no readable session log, or no owner words in it, is a refusal. Never an author-entered choice.
   if (o.kind === 'design' && ownerSaid(words, o, short ? WHOLE_MESSAGE : true) !== true) {
@@ -1072,7 +1109,7 @@ NOTES: no decision written
     return 1;
   }
   // A design choice was already checked above, with the exact rule: its words are validated once.
-  if (o.kind !== 'note' && o.kind !== 'design' && words.length >= MIN_WORDS && ownerSaid(words, o) === false) {
+  if (o.kind !== 'note' && o.kind !== 'design' && ownerTyped(words, o) === false) {
     err(`REFUSED: these words are not in any message the owner typed in this session: ${words}
 NOTES: no decision written
 `);
@@ -1097,6 +1134,12 @@ NOTES: no decision written
   if (o.kind === 'one-job') out(`NEXT: node ${script('one-job.mjs')}${o.repo ? ' --repo ' + quote(slash(path.resolve(o.repo))) : ''} --keep "${shell}"\n`);
   if (o.kind === 'drop-line') out(`NEXT: node ${script('lines.mjs')} --drop <T number> --words "${shell}"\n`);
   if (o.kind !== 'note') out(`PR TEXT: Decided by the owner (${id}, ${o.kind}): "${words}"\n`);
+  // Review F14: the owner's end-list answer on the outside list is the one step that adds its items to the backlog.
+  if (o.kind === 'outside') {
+    let repo = o.repo ? path.resolve(o.repo) : '';
+    if (!repo) { try { repo = (await import('./sanad-timer.mjs')).taskRepo(notesDir); } catch { repo = ''; } }
+    for (const l of await outsideToBacklog(repo, notesDir)) out(l + '\n');
+  }
   return 0;
 }
 
@@ -1119,6 +1162,50 @@ async function decideMine(o, notesDir, words, out) {
   out(`DECIDED: ${words} — ${why}\n`);
   out(`SAVED: ${id} · the builder's choice; the PR text and the final report list it, so the owner can overturn it\n`);
   return 0;
+}
+
+// The TASK REPORT lines of the task (sanad-timer.mjs taskReport): its timer through the notes folder, its tokens from the
+// session log the notes were read from. A timer tool that cannot be loaded gives one line that says so, never a stop.
+// Review F10 (2026-12-12): every session log of the task's repository with a reply inside the task's time is summed (a
+// task that spans a resume is no longer counted from one log); with no repository known, the one log the notes came from.
+async function taskReportLines(notesDir, transcript, repo = '') {
+  try {
+    const timer = await import('./sanad-timer.mjs');
+    const top = repo || (notesDir && typeof timer.taskRepo === 'function' ? timer.taskRepo(notesDir) : '');
+    if (top && typeof timer.projectLogs === 'function') return timer.taskReport(notesDir, { transcript, transcripts: await timer.projectLogs(top) });
+    return timer.taskReport(notesDir, { transcript });
+  } catch (error) { return `TASK REPORT: not made (${String(error && error.message || error).split(/\r?\n/)[0]})`; }
+}
+// The outside-the-ticket items of the notes folder (siblings.md OUTSIDE PR lines). Review F14 (2026-12-12): the gate
+// wrote them into the repository's backlog with no owner step, and the next brief read them as known. The gate now only
+// prints them and the command that adds them; they are added when the owner's end-list answer keeps them out of this PR
+// (decide --kind outside, outsideToBacklog). Returns the lines to print: none when there is no such item.
+async function outsideOf(notesDir) {
+  const { parseOutside, LIST } = await import('./siblings.mjs');
+  let text = '';
+  try { text = fs.readFileSync(path.join(notesDir, LIST), 'utf8'); } catch { return []; }
+  return parseOutside(text);
+}
+async function backlogLines(repo, notesDir) {
+  try {
+    const items = await outsideOf(notesDir);
+    if (!items.length) return [];
+    const { itemText } = await import('./backlog.mjs');
+    return [`BACKLOG: ${items.length} outside-the-ticket item(s) on the end list, not written: the owner's end-list answer decides. When he keeps them out of this PR, save his words; that adds them to the repository backlog:`,
+      `NEXT: node ${quote(slash(path.join(here, 'notes.mjs')))} decide --kind outside --words "<his words>" --repo ${quote(slash(repo))} --notes ${quote(slash(notesDir))}`,
+      ...items.map((it) => `BACKLOG ITEM: ${itemText(it)}`)];
+  } catch (error) { return [`BACKLOG: not read (${String(error && error.message || error).split(/\r?\n/)[0]})`]; }
+}
+// decide --kind outside: the owner's end-list answer keeps the outside-the-ticket items out of this PR; they go to the
+// repository's one backlog file (backlog.mjs), once each.
+async function outsideToBacklog(repo, notesDir) {
+  try {
+    const items = await outsideOf(notesDir);
+    if (!items.length) return ['BACKLOG: no outside-the-ticket item on the end list: nothing added'];
+    if (!repo) return ['BACKLOG: not written — the repository is not known: give --repo <repo>'];
+    const r = (await import('./backlog.mjs')).addToBacklog(repo, items);
+    return [`BACKLOG: ${slash(r.file)} · ${r.added.length} outside-the-ticket item(s) added, ${r.skipped.length} already there`];
+  } catch (error) { return [`BACKLOG: not written (${String(error && error.message || error).split(/\r?\n/)[0]})`]; }
 }
 
 export async function runVerdict(o, out) {
@@ -1156,11 +1243,18 @@ export async function runVerdict(o, out) {
   const endListRows = o.notes ? await endListAdded(path.resolve(o.notes), list) : [];
   out(v.line + '\n' + v.open.map((n) => `OPEN: NOTE ${n.n} (${n.kind}): ${n.text.slice(0, 140)}`).join('\n') + (v.open.length ? '\n' : '') + (list.checked ? '' : `NOT CHECKED: ${NOT_CHECKED}\n`)
     + (trusted && trusted.shapes ? `RECORDS: ${trusted.shapes}\n` : ''));
-  if (!both) { if (endListRows.length) out(endListRows.map((l) => l + '\n').join('')); return v.pass ? 0 : 1; }
+  // 2026-12-12 (owner, PR 2 FAST PATH item 13): the gate prints the task's one report of time and account usage.
+  const report = o.gate ? await taskReportLines(o.notes ? path.resolve(o.notes) : '', list.transcript || '', repo) : '';
+  if (!both) { if (endListRows.length) out(endListRows.map((l) => l + '\n').join('')); if (report) out(report + '\n'); return v.pass ? 0 : 1; }
   // 2026-12-07 (owner, speed part 3 tasks 1 and 3): the gate and "ready" are one command, and it prints the last two
   // steps itself, so a task loads neither the gate nor the ship skill file. The ready list is sanad.mjs ready's own.
   out(readyLines.map((l) => l + '\n').join(''));
   for (const l of endListRows) out(l + '\n');
+  // 2026-12-12 (owner, PR 2 FAST PATH item 14: "One backlog file"): the end list's outside-the-ticket items (the second
+  // look's OUTSIDE PR lines) go to the repository's one backlog file, once each — review F14: only on the owner's
+  // end-list answer (decide --kind outside); the gate prints them and that command, and writes nothing.
+  if (repo) for (const l of await backlogLines(repo, path.resolve(o.notes))) out(l + '\n');
+  if (report) out(report + '\n');
   out('OPEN (yours): the browser check — only the owner can say it; the ship brief names it as not done until the owner gives the result\n');
   const ready = readyCode === 0;
   if (!v.pass || !ready) {

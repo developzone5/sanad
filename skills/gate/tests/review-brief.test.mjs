@@ -181,9 +181,10 @@ test('the command writes all three files from git and the files, and refuses mis
   fs.writeFileSync(outsideFile, '- 2026-11-06 · Twin · F.tsx:1 · open\n- 2026-11-06 · Other · G.tsx:2 · open\n');
   fs.writeFileSync(missedFile, '- d · CLASS: lost line · WHY MISSED: z · CATCH: quote it\n');
   fs.writeFileSync(proof, 'RED-PROOF: RED ✓ — x\n  BREAK ✓ rule: all 1 named test(s) fail\nnoise line\n');
-  git('config', 'sanad.outsideList', outsideFile); git('config', 'sanad.missedBugs', missedFile);
+  // 2026-12-12 (PR 2 item 14): git config sanad.outsideList is no longer read; the list is given with --outside.
+  git('config', 'sanad.missedBugs', missedFile);
   const places = placesFor(repo, 'n', 'C1');
-  const r = spawnSync(process.execPath, [script, '--out', out, '--ticket', ticket, '--lines', lines, '--check', check, '--repo', repo, '--base', 'main', '--proof-log', proof, '--places', places], { encoding: 'utf8', env, windowsHide: true });
+  const r = spawnSync(process.execPath, [script, '--out', out, '--ticket', ticket, '--lines', lines, '--check', check, '--repo', repo, '--base', 'main', '--outside', outsideFile, '--proof-log', proof, '--places', places], { encoding: 'utf8', env, windowsHide: true });
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /BRIEF: .* · 2 check line\(s\) C1\.\.C2 · 2 known item\(s\), 1 in touched files, 0 decided · callers: .* · proof: yes · .* · places: 1, 0 open/);
   // 2026-11-12: the missed-bugs file is no longer read, and its count left the output line.

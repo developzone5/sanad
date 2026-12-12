@@ -332,7 +332,7 @@ test('a Question with a guard number: asked of the user with the checker view, n
   fs.writeFileSync(path.join(notes, 'note-check-report.md'), answer);
   const rec = run(['--record', path.join(notes, 'note-check-report.md'), '--notes', notes]);
   assert.equal(rec.status, 0, rec.stdout + rec.stderr);
-  assert.ok(rec.stdout.split(/\r?\n/).some((l) => l.startsWith('ASK THE USER: NOTE 1 · ') && l.includes('src/limits.ts:5 holds the limit at 50; recommend: keep 50')), rec.stdout);
+  assert.ok(rec.stdout.split(/\r?\n/).some((l) => l.startsWith('FOR THE END LIST: NOTE 1 · ') && l.includes('src/limits.ts:5 holds the limit at 50; recommend: keep 50')), rec.stdout);
   assert.doesNotMatch(rec.stdout, /THE AUTHOR MAY NOW WRITE|the guards cannot read/);
   const r = scan.scanTranscript(write([...before, ...checkerRun('chk', answer, 20), say('NOTE 1: refuted — src/limits.ts:5 holds the limit at 50', 30)]));
   assert.deepEqual(r.reviewRefutable, []);
@@ -366,7 +366,7 @@ test('a Gap that asks the user to decide, with a guard number: asked of the user
   fs.writeFileSync(answer, `BRIEF ${idOf(brief)}\nREFUTED 1 — src/limit.ts:9 holds 50, recommend 50\n`);
   const rec = run(['--record', answer, '--notes', notes]);
   assert.equal(rec.status, 0, rec.stdout + rec.stderr);
-  assert.match(rec.stdout, /^ASK THE USER: NOTE 1 · .*src\/limit\.ts:9 holds 50, recommend 50/m);
+  assert.match(rec.stdout, /^FOR THE END LIST: NOTE 1 · .*src\/limit\.ts:9 holds 50, recommend 50/m);
   assert.doesNotMatch(rec.stdout, /THE AUTHOR MAY NOW WRITE|the guards cannot read/);
 });
 
@@ -377,7 +377,7 @@ test('R1: an unbound brief with the guards\' numbers: a REFUTED answer prints no
   fs.writeFileSync(f.answer, `BRIEF ${idOf(f.brief)}\nREFUTED 2 — tests/roles.test.ts:88 already saves a user with two roles\n`);
   const r = run(['--record', f.answer, '--notes', f.notes]);
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.doesNotMatch(r.stdout, /THE AUTHOR MAY NOW WRITE|ASK THE USER: NOTE 2/);
+  assert.doesNotMatch(r.stdout, /THE AUTHOR MAY NOW WRITE|FOR THE END LIST: NOTE 2/);
   assert.match(r.stdout, /^NOT SHOWN UNCHANGED: NOTE 2 — /m);
   assert.match(fs.readFileSync(f.list, 'utf8'), /NOTE 2 · UNSURE \(the code is not bound to a repository/);
 });

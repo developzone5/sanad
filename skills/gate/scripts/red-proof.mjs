@@ -174,7 +174,7 @@ import { keepRunRecord } from './run-record.mjs';
 import { bashEnv, gitBash } from './git-bash.mjs';
 import { selectCommand } from './proof-select.mjs';
 import { changeSet, foreignLine } from './change-set.mjs';
-import { holdTestMachine } from './test-machine-lock.mjs';
+import { holdTestMachine, THIS_PC, touchHeld } from './test-machine-lock.mjs';
 import { syntaxProblem } from './ts-parser.mjs';
 import { titleMatches } from './test-names.mjs';
 import { holdToLimit, heldLine } from './cores.mjs';
@@ -1915,6 +1915,15 @@ async function main() {
     const line = heldLine(holdToLimit({ cwd: repo, host: remoteHost, here: Boolean(remoteHost) && (fellBack || opts.includes('--local')) }), 'the proof');
     if (line) say(`RED-PROOF: ${line}`);
   }
+  // 2026-12-12 (owner, PR 2 items 1 and 10, D1: "one heavy job at a time"): a proof that runs on this PC, --warm and one
+  // --break included, holds this PC alone (test-machine-lock.mjs THIS_PC) before its first copy, build or run, and until it
+  // ends: it waits while the suite or another proof runs here, and they wait for it. A --warm started at the plan stop thus
+  // ends before the proof takes its copies, so the proof finds them built. Held before the env file is read, so every
+  // process the proof starts inherits the holder and never waits for it. A plan sent by the other PC runs as before.
+  if (!plan) {
+    const heldHere = await holdTestMachine(THIS_PC, 'proof', 'red-proof', { say, alone: true });
+    if (!heldHere) { say('RED-PROOF: this PC stayed busy with another heavy job (a proof or a test run); nothing ran. Run it again when that job ends.'); process.exit(2); }
+  }
 
   // The env file's variables for every run, read where the tests run. Only the names are shown.
   let runEnv = process.env;
@@ -2862,8 +2871,14 @@ async function main() {
   }
   // Brings a kept copy to the tree under test (HEAD plus the folder's uncommitted files). Only files
   // that differ are written, so an unchanged file keeps its time and MSBuild skips its project.
+  // 2026-12-12 (PR 2 review, F1): each git step here blocks this thread; the lock files this run holds are touched before
+  // each one and after the copy (test-machine-lock.mjs touchHeld), beside the heartbeat's worker thread, so a lost worker
+  // never lets a waiter take this PC while the copy is brought up to date.
   function syncCopy(copy, head, dirty, commonDir) {
-    const g = (args, input) => execFileSync('git', args, { cwd: copy, encoding: 'utf8', windowsHide: true, input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
+    try { return syncCopySteps(copy, head, dirty, commonDir); } finally { touchHeld(); }
+  }
+  function syncCopySteps(copy, head, dirty, commonDir) {
+    const g = (args, input) => { touchHeld(); return execFileSync('git', args, { cwd: copy, encoding: 'utf8', windowsHide: true, input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 }); };
     const norm = (p) => { const r = path.resolve(p).replace(/\\/g, '/'); return process.platform === 'win32' ? r.toLowerCase() : r; };
     let fresh = false;
     let alternates = [];
@@ -2871,6 +2886,7 @@ async function main() {
     if (!alternates.includes(norm(path.join(commonDir, 'objects')))) {
       // A clone that reads this repository's objects: not a worktree, so `git worktree list` stays clean.
       dropCopy(copy);
+      touchHeld();
       execFileSync('git', ['clone', '-q', '--shared', '--no-checkout', commonDir, copy], { stdio: 'ignore', windowsHide: true });
       for (const key of ['core.autocrlf', 'core.eol', 'core.longpaths']) { const value = gitText(['config', '--get', key]); if (value) g(['config', key, value]); }
       fresh = true;

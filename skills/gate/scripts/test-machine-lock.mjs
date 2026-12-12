@@ -19,13 +19,42 @@
 // touched in the last 15 s, so an id handed to a later process no longer keeps a dead run's file. This file is copied to
 // the test machine with the proof, where the hooks are not beside it: the helper is loaded inside the functions, and
 // without it the id check alone decides, as before.
+//
+// 2026-12-12 (owner, PR 2 items 1 and 10: "All checks start together"; "One heavy job at a time"; decision D1): on this
+// PC too, with or without a second PC, a heavy job (the suite and other test runs through evidence.mjs, every red-proof
+// run and its builds, --warm included) holds THIS_PC `alone`: it waits while ANY other run holds it, of either side, so
+// two proofs no longer share it either. The reviewers are not heavy here and never take it. A process started by a run
+// that holds THIS_PC (a test that runs red-proof, a suite run through evidence) goes on at once: the holder's own child
+// never waits for its parent (SANAD_MACHINE_HELD names the holder; its file must still be alive). The remote test
+// machine (any other host) keeps its two sides exactly as before.
+//
+// 2026-12-12 (PR 2 review, F1: "synchronous copy work blocks the heartbeat"): the heartbeat runs in a worker thread, so a
+// main thread blocked by git or copy work still touches the file (checked: a holder whose main thread was blocked 21 s
+// kept its lock). The owner's rule of PR 1 item 10 stays: a file not touched for 15 s is dead. As a second touch beside the
+// worker, a run touches its own files between long synchronous steps (touchHeld: red-proof.mjs before each git step of a
+// copy), so a lost worker does not end a live hold either.
+//
+// 2026-12-12 (PR 2 review, F2): `node test-machine-lock.mjs run -- <command>` holds this PC alone, runs the command, frees
+// it and exits with the command's code: the build the plan stop starts in the background goes through the lock (the
+// build tool builds incrementally; nothing here cleans).
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 
 const SIDES = ['proof', 'check'];
 const STALE_MS = 60 * 1000;
+// This PC's own lock, in the same folder as the remote hosts'. A host name never starts with a dot, so no remote host
+// can share it.
+export const THIS_PC = '.this-pc';
+// The holder a process inherits from the run that started it: `<host key>/<pid>`.
+export const HELD_ENV = 'SANAD_MACHINE_HELD';
+// Runs of this process that hold (or wait for) a host alone, by host key: { count, free, ready }. A second hold in the
+// same process (two checks started together by one caller) waits for the first, shares it and frees it with the last
+// release.
+const ownHolds = new Map();
 const stateDir = () => process.env.SANAD_STATE_DIR || path.join(os.homedir(), '.claude', 'state');
 const hostKey = (host) => String(host || 'default').replace(/^.*@/, '').toLowerCase().replace(/[^a-z0-9_.-]/g, '_');
 export const lockDir = (host) => path.join(stateDir(), 'test-machine', hostKey(host));
@@ -36,6 +65,13 @@ const beatTool = () => {
   return heartbeat;
 };
 const alive = (file, pid) => { const hb = beatTool(); return pidAlive(pid) && (!hb || hb.alive(file, pid)); };
+// The lock files this process holds or waits with now (touchHeld).
+const ownFiles = new Set();
+/** Touches every lock file this process holds now. Call it between long synchronous steps. Never throws. */
+export function touchHeld() {
+  const now = new Date();
+  for (const file of ownFiles) { try { fs.utimesSync(file, now, now); } catch { /* gone: released */ } }
+}
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const before = (a, b) => a.at < b.at || (a.at === b.at && a.pid < b.pid);
 
@@ -82,26 +118,60 @@ async function writeWhole(file, value) {
  * Waits until no run of the other side holds the test machine `host`, then holds it for `side` ('proof' or 'check').
  * Returns a release function (it also runs when the process exits), or null when the wait passed `waitMs`: the caller
  * then stops and says so, and never runs beside the other side.
+ * `alone` (THIS_PC, PR 2): it also waits for every other run of its own side, so one run holds the host at a time.
  */
-export async function holdTestMachine(host, side, tool, { waitMs = 90 * 60 * 1000, stepMs = 2000, say = (l) => process.stderr.write(l + '\n') } = {}) {
+export async function holdTestMachine(host, side, tool, { waitMs = 90 * 60 * 1000, stepMs = 2000, say = (l) => process.stderr.write(l + '\n'), alone = false } = {}) {
   if (!SIDES.includes(side)) throw new Error(`test-machine-lock: unknown side ${side}`);
+  const options = { waitMs, stepMs, say, alone };
+  if (!alone) return take(host, side, tool, options);
+  const key = hostKey(host);
+  // Held, or being waited for, by this process already: shared once it is held, freed with its last release. A hold
+  // that stopped (it waited too long, its file could not be written) stops this one too.
+  const own = ownHolds.get(key);
+  if (own) {
+    const held = await own.ready;
+    if (!held) return null;
+    if (ownHolds.get(key) !== own) return holdTestMachine(host, side, tool, options);   // freed meanwhile
+    own.count++;
+    return releaseOnce(() => { if (--own.count === 0) own.free(); });
+  }
+  // Held by the run that started this process: its child goes on; the parent frees the host.
+  if (parentHolds(lockDir(host), key)) return releaseOnce(() => {});
+  let settle;
+  const entry = { count: 0, free: null, ready: new Promise((resolve) => { settle = resolve; }) };
+  ownHolds.set(key, entry);
+  const free = await take(host, side, tool, options);
+  if (!free) { ownHolds.delete(key); settle(false); return null; }
+  // Every process this run starts from now on inherits the holder (spawn copies process.env).
+  const mark = `${key}/${process.pid}`;
+  process.env[HELD_ENV] = mark;
+  entry.free = () => { ownHolds.delete(key); if (process.env[HELD_ENV] === mark) delete process.env[HELD_ENV]; free(); };
+  entry.count = 1;
+  settle(true);
+  return releaseOnce(() => { if (--entry.count === 0) entry.free(); });
+}
+
+// The wait and the lock file of one hold: a release function, or null.
+async function take(host, side, tool, { waitMs, stepMs, say, alone }) {
   const other = SIDES.find((s) => s !== side);
   const dir = lockDir(host);
+  const where = host === THIS_PC ? 'this PC' : host;
   const file = path.join(dir, `${side}-${process.pid}.json`);
   const cannot = (e) => { say(`TEST MACHINE: the lock file ${file} cannot be written (${String(e && (e.code || e.message) || e)}); this run stops and does not run unlocked.`); return null; };
   try { fs.mkdirSync(dir, { recursive: true }); } catch (e) { return cannot(e); }
   const started = Date.now();
   let mine = null, told = false, beat = null;
-  const drop = () => { if (beat) { beat.stop(); beat = null; } try { fs.unlinkSync(file); } catch { /* gone */ } mine = null; };
+  const drop = () => { if (beat) { beat.stop(); beat = null; } ownFiles.delete(file); try { fs.unlinkSync(file); } catch { /* gone */ } mine = null; };
   for (;;) {
     if (!mine) {
       mine = { pid: process.pid, side, tool, at: Date.now() };
       try { await writeWhole(file, mine); } catch (e) { mine = null; return cannot(e); }
+      ownFiles.add(file);
       // The file is touched every 3 s from now on, while this run waits and while it holds the machine.
       const hb = beatTool();
       if (hb) beat = hb.beat(file);
     }
-    const busy = holders(dir, other);
+    const busy = alone ? [...holders(dir, other), ...holders(dir, side)] : holders(dir, other);
     if (!busy.length) break;
     if (busy.some((h) => before(h, mine))) drop();
     const first = busy.reduce((a, b) => (before(a, b) ? a : b));
@@ -110,11 +180,80 @@ export async function holdTestMachine(host, side, tool, { waitMs = 90 * 60 * 100
       say(`TEST MACHINE: still busy with ${first.tool}${first.pid ? ` (pid ${first.pid})` : ''} after ${Math.round(waitMs / 60000)} min; this run stops and does not run beside it. Run it again when that run ends.`);
       return null;
     }
-    if (!told) { say(`TEST MACHINE: waiting for the ${first.tool} run${first.pid ? ` (pid ${first.pid})` : ''} on ${host} to end: a proof and a test run never share it`); told = true; }
+    if (!told) {
+      say(`TEST MACHINE: waiting for the ${first.tool} run${first.pid ? ` (pid ${first.pid})` : ''} on ${where} to end: ${alone ? 'one heavy job at a time' : 'a proof and a test run never share it'}`);
+      told = true;
+    }
     await sleep(stepMs);
   }
   let released = false;
   const release = () => { if (released) return; released = true; drop(); process.removeListener('exit', release); };
   process.on('exit', release);
   return release;
+}
+
+// A release that acts once, however often it is called.
+function releaseOnce(act) {
+  let done = false;
+  return () => { if (done) return; done = true; act(); };
+}
+
+// The run that started this process holds the host (HELD_ENV), and its file there is still alive.
+function parentHolds(dir, key) {
+  const m = /^(.*)\/(\d+)$/.exec(String(process.env[HELD_ENV] || ''));
+  if (!m || m[1] !== key) return false;
+  const pid = Number(m[2]);
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
+  return SIDES.some((s) => {
+    const file = path.join(dir, `${s}-${pid}.json`);
+    let held = null;
+    try { held = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return false; }
+    return held && held.pid === pid && alive(file, pid);
+  });
+}
+
+/**
+ * The command line's `run`: holds this PC alone (one heavy job at a time), runs `words`, frees this PC, and gives back the
+ * command's exit code. One word runs through bash, as a shell runs a typed line (`cd x && npm run build`); several run as a
+ * program and its arguments. 2: no command, or this PC stayed busy past `waitMs` (nothing ran).
+ */
+export async function runHeld(words, { waitMs, stepMs, say = (l) => process.stderr.write(l + '\n'), stdio = 'inherit', tool = 'build' } = {}) {
+  const list = (Array.isArray(words) ? words : []).map(String);
+  if (!list.length || !list[0].trim()) { say('usage: node test-machine-lock.mjs run -- <command>'); return 2; }
+  const free = await holdTestMachine(THIS_PC, 'check', tool, { alone: true, say, ...(waitMs === undefined ? {} : { waitMs }), ...(stepMs === undefined ? {} : { stepMs }) });
+  if (!free) { say('TEST MACHINE: this PC stayed busy with another heavy job; the command did not run. Run it again when that job ends.'); return 2; }
+  try {
+    let exe = list[0], args = list.slice(1), env = process.env;
+    if (list.length === 1) {
+      // Loaded only here: this file is copied to the test machine without its neighbours.
+      let bash = { exe: 'bash' };
+      try { const gb = await import('./git-bash.mjs'); bash = gb.gitBash(); env = gb.bashEnv(process.env); } catch { /* plain bash */ }
+      exe = bash.exe; args = ['-c', list[0]];
+    }
+    return await new Promise((resolve) => {
+      let child;
+      try { child = spawn(exe, args, { stdio, env, windowsHide: true }); } catch (e) { say(`TEST MACHINE: the command could not start (${e.code || e.message})`); resolve(127); return; }
+      const stop = (signal) => () => { try { child.kill(signal); } catch { /* ended */ } };
+      const onInt = stop('SIGINT'), onTerm = stop('SIGTERM');
+      process.on('SIGINT', onInt); process.on('SIGTERM', onTerm);
+      const done = (code) => { process.removeListener('SIGINT', onInt); process.removeListener('SIGTERM', onTerm); resolve(code); };
+      child.on('error', (e) => { say(`TEST MACHINE: the command could not start (${e.code || e.message})`); done(127); });
+      child.on('close', (code) => done(code === null ? 1 : code));
+    });
+  } finally { free(); }
+}
+
+// This file is the script Node was asked to run (real paths, as is-main.mjs; that file is not copied beside this one).
+function runAsScript() {
+  if (!process.argv[1]) return false;
+  const real = (p) => { try { return fs.realpathSync.native(path.resolve(p)); } catch { return path.resolve(p); } };
+  const a = real(process.argv[1]), b = real(fileURLToPath(import.meta.url));
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+// node test-machine-lock.mjs run -- <command>
+if (runAsScript()) {
+  const [cmd, dash, ...rest] = process.argv.slice(2);
+  if (cmd !== 'run' || dash !== '--' || !rest.length) { process.stderr.write('usage: node test-machine-lock.mjs run -- <command>\n'); process.exit(2); }
+  process.exitCode = await runHeld(rest);
 }

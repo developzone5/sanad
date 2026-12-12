@@ -8,7 +8,7 @@ When not set, before a new actionable task (implementation, review, workflow edi
 
 An explicit `engine=codex`, `engine=claude` or clear natural-language choice answers it. A bare "yes" accepts the offered default. Never infer the engine from a model named for comparison, a quoted prompt, the repo name or an unrelated task. If the host is unknown, offer both with no default. Questions, status requests and corrections in an active task reuse its choice; a new task gets a new choice. Delegated children inherit their task's engine and never ask or reroute.
 
-Save `engine`, `host`, model/effort and the answered choice in the task record, and carry them through `/braintrust`, `/gate`, `/ship`, compaction, resumptions and handoffs. A requested mid-task switch keeps completed evidence and decisions; stop or collect owned work first, then resume only unfinished work. Never fall back to the other provider because of quota, timeout or missing tools: report it and ask.
+Save `engine`, `host`, model/effort and the answered choice in the task record, and carry them through `/braintrust`, `/gate`, `/ship`, compaction, resumptions and handoffs. A requested mid-task switch keeps completed evidence and decisions; stop or collect owned work first, then resume only unfinished work. Never fall back to the other provider because of quota, timeout or missing tools: report it as a blocker with no safe default and ask (one of the few stops allowed in the middle of a task).
 
 ## Role assignments
 

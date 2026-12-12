@@ -25,8 +25,10 @@
 //               happens" check no break run proved, and (with --check) a check line with no [Cn] test
 //   commits     check-commits.mjs: one commit, a Conventional subject that ends with the ticket ID
 //   size        size-check.mjs on the real change (--was <size> fails when it grew)
-//   one job     one-job.mjs: over about 400 logic lines or 30 code files, it fails until the user answers
-//               "split it, or keep it as one job?" (a keep is saved with their words; user rule 2026-11-15)
+//   one job     one-job.mjs: over about 400 logic lines or 30 code files (user rule 2026-11-15). 2026-12-12 (PR 2
+//               item 5, D5: no question in the middle of a task): over the line it is not asked here; the change is
+//               kept as one job, the safe default, saved as the builder's decision for the end list (oneJobView), and
+//               the check passes. The owner can still say "split it" at the push approval.
 //   places     places.mjs: the list of every place that uses what the change touches (--places), searched
 //               again first, then every place needs `C<n>` or `none: <reason>` (with --check, n is one of
 //               its lines). With no --places: skipped for a text-only change (size tiny), else NOT RUN, a
@@ -84,6 +86,8 @@ import { recordLine } from './trusted.mjs';
 import { changeSet, foreignLine } from './change-set.mjs';
 import { noBreakPlan, SMALL_ADVICE } from './siblings.mjs';
 import { holdToLimit, heldLine } from './cores.mjs';
+import { MAX_LINES as ONE_JOB_LINES, MAX_FILES as ONE_JOB_FILES } from './one-job.mjs';
+import { holdTestMachine, THIS_PC } from './test-machine-lock.mjs';
 // The task's own folder on the test machine (2026-12-06). A copy of this file without the remote tools beside it has no
 // test machine: every check runs here.
 // 2026-12-11 (owner, PR 1 item 3): "Sanad uses the second PC only when I type in plain English that I want it, and only
@@ -616,8 +620,15 @@ export function fixLines(results, { repo = '<repo>', base = '<base>', notes = '<
           ? `rewrite each break named above in place, on the code as it is now (add would keep the old one): ${stale.map(([, title, file]) => `node ${q(gate + '/breaks.mjs')} replace --breaks ${q(n('breaks.json'))} --repo ${q(repo)} --file ${q(file)} --line <n> --put-file <file> --must-fail ${q(title)}`).join(' ; ')}`
           : `make each break named above again on the code as it is now: node ${q(gate + '/breaks.mjs')} add --breaks ${q(n('breaks.json'))} --repo ${q(repo)} --file <f> --line <n> --put-file <file> --must-fail <words of a test title>`;
     }
-    else if (name === 'size') fix = 'add what the larger size needs (SIZE GREW), or bring the owner\'s words';
-    else if (name === 'one job') fix = `ask the owner: split it, or keep it as one job (node ${q(gate + '/one-job.mjs')} --keep "<their words>")`;
+    // 2026-12-12 (PR 2 item 5, D5): no question in the middle of a task. A size that grew is sized up, the safe default
+    // (sanad.mjs size --up needs no owner's words), and the choice goes on the end list; the owner is not asked here.
+    else if (name === 'size') {
+      const grew = /SIZE GREW: (\w+) → (\w+)/.exec(text);
+      const to = grew ? grew[2] : '<the new size>', from = grew ? grew[1] : '<the saved size>';
+      fix = `do not stop to ask: size up, the safe default: node ${q(gate + '/sanad.mjs')} size --repo ${q(repo)} --notes ${q(notes)} --files <the planned files> --up ${to} --fact "<the fact the size check missed>"; add before review what the larger size needs (the SIZE GREW line); record it for the end list: node ${q(gate + '/notes.mjs')} decide --kind mine --words "sized up ${from} → ${to}" --why "<what grew>" --notes ${q(notes)}`;
+    }
+    // One job over the line is kept as one job and saved in preReview (oneJobView); a failure left here is no question either.
+    else if (name === 'one job') fix = 'fix what the lines above name; over the line is never asked in the middle of the task: it is kept as one job and saved for the end list';
     else fix = 'fix what the lines above name';
     out.push(`FIX ${name}: ${fix}`);
   }
@@ -636,6 +647,19 @@ export function runChecks(checks, run = runOne) {
   }));
 }
 
+// 2026-12-12 (PR 2 review, F2: "pre-review's build ran without this PC's lock"): a build that runs on this PC is a heavy
+// job (D1). It holds this PC alone (test-machine-lock.mjs THIS_PC) while it runs: it waits while a proof or a test run
+// holds this PC, and they wait for it; what it starts inherits the hold. Lint, the type check and the formatter stay free
+// (each reads a few changed files; none builds or runs tests). pre-review runs no tests: the break plan check runs no copy
+// and no test. A check on the test machine (ssh) builds there, not here, and takes no lock here.
+export const holdsThisPc = (c) => Boolean(c && !c.remote && !c.notRun && c.cmd !== 'ssh' && /^build\b/.test(String(c.name)));
+export async function runOnThisPc(c, run, { say = () => {}, waitMs, stepMs, hold = holdTestMachine } = {}) {
+  if (!holdsThisPc(c)) return run(c);
+  const free = await hold(THIS_PC, 'check', `pre-review ${c.name}`, { alone: true, say, ...(waitMs === undefined ? {} : { waitMs }), ...(stepMs === undefined ? {} : { stepMs }) });
+  if (!free) return { ...c, code: 1, out: `NOT RUN: this PC stayed busy with another heavy job (a proof or a test run), so the ${c.name} did not run; run pre-review again when that job ends.`, ms: 0 };
+  try { return await run(c); } finally { free(); }
+}
+
 // One result as its printed lines: the ✓ or ✗ line, then what it shows.
 function resultLines(r) {
   const when = r.cached ? new Date(r.cached.at).toTimeString().slice(0, 5) : '';
@@ -643,7 +667,7 @@ function resultLines(r) {
   const text = String(r.out || '').replace(/\x1b\[[0-9;]*m/g, '').split(/\r?\n/).filter(l => l.trim());
   if (r.code !== 0) lines.push(...failureLines(text).map(l => '      ' + l));
   // The project check's GAP and NOTE lines are leads for the review: shown also when it passes (2026-11-12).
-  else if (r.show) lines.push(...text.filter(l => /^(?:SIZE|SIZE GREW|MECHANICAL|GAP|NOTE|PLACES|WIDE|SIBLINGS|  callers|  roles|EVIDENCE SKIPPED|NOT PROVEN TEST|NO EVIDENCE|  → the missing-run-evidence)/.test(l)).map(l => '      ' + l.trim()));
+  else if (r.show) lines.push(...text.filter(l => /^(?:SIZE|SIZE GREW|ONE JOB DECIDED|MECHANICAL|GAP|NOTE|PLACES|WIDE|SIBLINGS|  callers|  roles|EVIDENCE SKIPPED|NOT PROVEN TEST|NO EVIDENCE|  → the missing-run-evidence)/.test(l)).map(l => '      ' + l.trim()));
   return lines;
 }
 
@@ -665,6 +689,34 @@ function sizeView(r, was) {
     const all = Array.isArray(j.allCallers) ? j.allCallers : null;
     return { ...r, out: formatSize(j, was), callersText: formatSize({ ...j, callers: all || j.callers, moreSymbols: all ? 0 : j.moreSymbols }, ''), json: j };
   } catch { return r; }
+}
+
+// 2026-12-12 (PR 2 item 5, D5: "no question in the middle of a task; questions come at the plan stop only"): a change over
+// the one-job line is not asked here. It is kept as one job, the safe default (a split can still be asked for at the push
+// approval, which stops for the owner anyway), and that choice is saved once as the builder's decision (kind mine) in the
+// notes folder, so the PR text and the end list show it. The check then passes with one ONE JOB DECIDED line. Any other
+// failure of one-job.mjs (a usage error, no branch) is kept as it is. `notes`: the task's notes folder, or ''.
+export const ONE_JOB_WORDS = `kept as one job: over the one-job line (about ${ONE_JOB_LINES} logic lines or ${ONE_JOB_FILES} code files)`;
+const MINE_SOURCE = 'the builder (not the owner)';   // notes.mjs MINE_SOURCE: the same words, not loaded here
+export async function oneJobView(r, notes = '') {
+  const out = String((r && r.out) || '');
+  const over = r && r.code === 1 && !r.notRun ? /^ONE JOB: (.+?), over about \d+ lines or \d+ files\./m.exec(out) : null;
+  if (!over) return r;
+  const why = `${over[1]}, found after the plan stop: not asked in the middle of the task; the owner can still say "split it" at the push approval`;
+  let saved = '';
+  if (notes) {
+    try {
+      const store = await import('./notes-dir.mjs');
+      const had = store.readDecisions(notes).find((d) => d && d.kind === 'mine' && d.words === ONE_JOB_WORDS);
+      saved = had ? had.id : String(store.addDecision(notes, { kind: 'mine', question: why, why, words: ONE_JOB_WORDS, source: MINE_SOURCE, notes: [] }).id || '');
+    } catch { saved = ''; }
+  }
+  const gate = here.replace(/\\/g, '/');
+  const quote = (s) => { const v = String(s).replace(/\\/g, '/'); return /^[A-Za-z0-9_\/.:=,@%+~-]+$/.test(v) ? v : `'${v.replace(/'/g, `'\\''`)}'`; };
+  const tail = saved
+    ? `saved as decision ${saved} (the builder's, not the owner's) for the end list and the PR text`
+    : `record it for the end list: node ${quote(gate + '/notes.mjs')} decide --kind mine --words "${ONE_JOB_WORDS}" --why "${over[1]}" --notes ${notes ? quote(notes) : '<notes>'}`;
+  return { ...r, code: 0, out: `ONE JOB DECIDED: ${over[1]} — over the one-job line, not asked in the middle of the task: kept as one job (the safe default); ${tail}` };
 }
 
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
@@ -749,7 +801,8 @@ export async function preReview(opts) {
     // Not kept: the kept answer would be read later under the test machine's name (review, 2026-12-06).
     return { ...r, key: c.key, name: c.local.name, ranHere: true };
   };
-  const exec = opts.run || runOne;
+  // A build here holds this PC alone while it runs (runOnThisPc, F2); every other check runs as it is.
+  const exec = (c) => runOnThisPc(c, opts.run || runOne, { say: (l) => say('  ' + l) });
   // A check with `serial` waits for its turn: one at a time per name, across runs (at most 10 minutes, then it
   // runs: a waiting check is never a lost check).
   const inTurn = async (c, work) => {
@@ -833,7 +886,7 @@ export async function preReview(opts) {
   const emit = (r) => say(resultLines(r).join('\n'));
   const run = async (c) => {
     let r = null;
-    try { r = await one(c); if (c.name === 'size') r = sizeView(r, opts.was); }
+    try { r = await one(c); if (c.name === 'size') r = sizeView(r, opts.was); if (c.name === 'one job') r = await oneJobView(r, opts.notes || ''); }
     finally { if (c.name === 'size') sizeEnded(r); }
     if (c.name === 'size') {
       // With no --places or --siblings the size decides: skipped for a text-only change, else NOT RUN, at once.

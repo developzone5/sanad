@@ -115,16 +115,17 @@ test('[A2.2][A2.3] after the go a place closed with a NEW check line, or a keep:
     'P5 (new) · roleLabel · src/a.ts · (file) · lines 25 → C1', 'P6 (new) · roleLabel · src/b.ts · (file) · lines 9 → none: a caller that passes the id only']);
   const check = spawnSync(process.execPath, [`${gate}/plan-places.mjs`, '--check', '--notes', notes], { encoding: 'utf8' });
   assert.equal(check.status, 1, check.stderr);
-  const asks = check.stdout.split('\n').filter((l) => l.startsWith('ASK THE OWNER:'));
+  // 2026-12-12 (PR 2 item 5, D5): no longer asked mid-task; the safe default and its record command are printed.
+  const asks = check.stdout.split('\n').filter((l) => l.startsWith('DECIDE, DO NOT ASK:'));
   assert.deepEqual(asks, [
-    'ASK THE OWNER: P3 roleLabel was not in the plan you said go to (src/c.ts:7; the plan left it with keep:, and it is fixed now)',
-    'ASK THE OWNER: P4 roleLabel was not in the plan you said go to (src/d.ts:3; closed with C3, a check line the plan did not hold)',
+    'DECIDE, DO NOT ASK: P3 roleLabel was not in the plan you said go to (src/c.ts:7; the plan left it with keep:, and it is fixed now)',
+    'DECIDE, DO NOT ASK: P4 roleLabel was not in the plan you said go to (src/d.ts:3; closed with C3, a check line the plan did not hold)',
   ]);
-  assert.ok(check.stdout.includes(`then record the owner's words: node ${gate}/notes.mjs decide --kind outside --question "P4 roleLabel was not in the plan" --words "<owner words>" --notes ${slash(notes)}`), check.stdout);
+  assert.ok(check.stdout.includes(`then record it for the end list: node ${gate}/notes.mjs decide --kind mine --words "P4 roleLabel added after the go: fixed, it has the ticket's own fault" --why "<why>" --notes ${slash(notes)}`), check.stdout);
   // `next` prints them once the size is saved (the go was given).
   const f = planFacts(notes, { gate });
   const out = render([], { gate, repo: '/r', notes: slash(notes) }, { plan: f, has: { size: true } }).join('\n');
-  assert.match(out, /^ASK THE OWNER: P4 roleLabel was not in the plan you said go to/m);
+  assert.match(out, /^DECIDE, DO NOT ASK: P4 roleLabel was not in the plan you said go to/m);
   // The owner's words naming P3 and P4 answer them.
   fs.writeFileSync(path.join(notes, 'decisions.json'), JSON.stringify({ version: 1, decisions: [{ id: 'D1', kind: 'outside', question: 'P3 roleLabel was not in the plan', words: 'yes fix it too', notes: [] }, { id: 'D2', kind: 'outside', question: 'P4 roleLabel was not in the plan', words: 'fine, add the badge', notes: [] }] }));
   const after = spawnSync(process.execPath, [`${gate}/plan-places.mjs`, '--check', '--notes', notes], { encoding: 'utf8' });

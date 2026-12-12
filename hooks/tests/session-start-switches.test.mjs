@@ -6,7 +6,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
-// 2026-11-19: the owner's rule decisions are git config switches (sanad.stopRound, sanad.testsOnlyLane, …).
+// 2026-11-19: the owner's rule decisions are git config switches (sanad.ticketRequired, sanad.testsOnlyLane, …).
 // A switch changes a rule of the loop, so one that is on must never be invisible: session start prints one
 // line for each switch that is on, and no such line when none is on. Real git repositories, the real
 // session-start.js in a child process, a private global config per case.
@@ -32,7 +32,9 @@ function setup() {
   git('init', '-q', '--initial-branch=main');
   const start = (extraEnv = {}) => {
     const r = spawnSync(process.execPath, [path.join(hooks, 'session-start.js')], { input: JSON.stringify({ cwd: repo }), env: { ...env, ...extraEnv }, encoding: 'utf8', windowsHide: true, timeout: 60000 });
-    const lines = String(r.stdout || '').split(/\r?\n/);
+    // A line for the screen (a retired setting, PR 2 item 8) makes the output JSON: its context holds the same lines.
+    const raw = String(r.stdout || '');
+    const lines = (raw.startsWith('{') ? JSON.parse(raw).hookSpecificOutput.additionalContext : raw).split(/\r?\n/);
     const switchLines = lines.filter((l) => l.startsWith(LABEL));
     const switches = switchLines.map((l) => l.replace(/ \[origin: .*\]$/, ''));
     // The switch, its value and its source; the words after ' — ' only explain it.
@@ -50,10 +52,10 @@ test('no switch on: no switch line; two switches on: two lines', () => {
   assert.deepEqual(none.switches, []);
   assert.ok(!none.out.includes('sanad.'), 'with no switch on, no switch is named at all');
 
-  git('config', 'sanad.stopRound', '2');
+  git('config', 'sanad.ticketRequired', 'false');
   git('config', 'sanad.testsOnlyLane', 'true');
   assert.deepEqual(start().heads, [
-    LABEL + 'sanad.stopRound = 2 (this repository)',
+    LABEL + 'sanad.ticketRequired = false (this repository)',
     LABEL + 'sanad.testsOnlyLane = true (this repository)',
   ]);
 });
@@ -76,17 +78,15 @@ test('a switch set in the global config and unset in the repository is shown as 
   assert.deepEqual(start().switches, []);
 });
 
-test('round 3 is silent, round 2 is active and invalid rounds show a warning', () => {
+// 2026-12-12 (owner, PR 2 item 8): sanad.stopRound is retired (review rounds go on until every note is closed). It is no
+// owner switch for any value; its one retired line is pr2-retired-settings.test.mjs's.
+test('sanad.stopRound is no switch any more: no switch line and no invalid line, whatever its value', () => {
   const { git, start } = setup();
-  git('config', 'sanad.stopRound', '3');
-  assert.deepEqual(start().switches, []);
-  git('config', 'sanad.stopRound', '2');
-  assert.deepEqual(start().heads, [LABEL + 'sanad.stopRound = 2 (this repository)']);
-  for (const bad of ['two', '0', '1', '-1', '2.5']) {
-    git('config', 'sanad.stopRound', bad);
+  for (const value of ['3', '2', 'two', '0', '1', '-1', '2.5']) {
+    git('config', 'sanad.stopRound', value);
     const result = start();
-    assert.deepEqual(result.switches, []);
-    assert.ok(result.lines.some((l) => l.startsWith(`Owner switch invalid: sanad.stopRound = ${bad} (this repository)`) && l.includes(' [origin: file:')), result.out);
+    assert.deepEqual(result.switches, [], value);
+    assert.ok(!result.out.includes('Owner switch invalid'), result.out);
   }
 });
 
@@ -124,7 +124,6 @@ test('every owner switch has its own line, in one fixed order; values that mean 
   const { git, start } = setup();
   git('config', 'sanad.lane', 'workflow');
   git('config', 'sanad.ticketRequired', 'false');
-  git('config', 'sanad.stopRound', '2');
   git('config', 'sanad.testsOnlyLane', 'true');
   git('config', 'sanad.designChoice', 'yes');
   git('config', 'sanad.carryDecision', 'TRUE');
@@ -134,7 +133,6 @@ test('every owner switch has its own line, in one fixed order; values that mean 
   assert.deepEqual(start().switches.map((l) => l.slice(LABEL.length).split(' — ')[0]), [
     'sanad.lane = workflow (this repository)',
     'sanad.ticketRequired = false (this repository)',
-    'sanad.stopRound = 2 (this repository)',
     'sanad.testsOnlyLane = true (this repository)',
     'sanad.designChoice = yes (this repository)',
     'sanad.carryDecision = TRUE (this repository)',
@@ -142,7 +140,6 @@ test('every owner switch has its own line, in one fixed order; values that mean 
 
   git('config', '--unset', 'sanad.lane');
   git('config', 'sanad.ticketRequired', 'true');
-  git('config', 'sanad.stopRound', '3');
   git('config', 'sanad.testsOnlyLane', 'false');
   git('config', 'sanad.designChoice', 'no');
   git('config', 'sanad.carryDecision', '');
@@ -171,11 +168,11 @@ test('a value with a newline or a very long text is one short line and forges no
 test('a switch names its actual source and the winning value', () => {
   const { dir, git, start } = setup();
   const included = path.join(dir, 'owner.gitconfig');
-  fs.writeFileSync(included, '[sanad]\n\tstopRound = 2\n');
+  fs.writeFileSync(included, '[sanad]\n\ttestsOnlyLane = true\n');
   git('config', 'include.path', included.replace(/\\/g, '/'));
-  assert.match(start().switchLines[0], /sanad\.stopRound = 2 \(this repository\).* \[origin: file:.*owner\.gitconfig\]$/);
-  const command = start({ GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'sanad.stopRound', GIT_CONFIG_VALUE_0: '4' });
-  assert.deepEqual(command.heads, [LABEL + 'sanad.stopRound = 4 (command line)']);
+  assert.match(start().switchLines[0], /sanad\.testsOnlyLane = true \(this repository\).* \[origin: file:.*owner\.gitconfig\]$/);
+  const command = start({ GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'sanad.testsOnlyLane', GIT_CONFIG_VALUE_0: 'yes' });
+  assert.deepEqual(command.heads, [LABEL + 'sanad.testsOnlyLane = yes (command line)']);
   assert.match(command.switchLines[0], / \[origin: command line:\]$/);
 });
 
@@ -189,9 +186,9 @@ test('inactive values do not look like live switches', () => {
 
 test('a switch written by hand into .git/config still shows', () => {
   const { repo, start } = setup();
-  fs.appendFileSync(path.join(repo, '.git', 'config'), '[sanad]\n\tstopRound = 2\n[Sanad]\n\tTestsOnlyLane = True\n');
+  fs.appendFileSync(path.join(repo, '.git', 'config'), '[sanad]\n\tticketRequired = false\n[Sanad]\n\tTestsOnlyLane = True\n');
   assert.deepEqual(start().switches.map((l) => l.slice(LABEL.length).split(' — ')[0]), [
-    'sanad.stopRound = 2 (this repository)',
+    'sanad.ticketRequired = false (this repository)',
     'sanad.testsOnlyLane = True (this repository)',
   ]);
 });

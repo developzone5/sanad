@@ -2,15 +2,19 @@
 // one-job.mjs — one job per PR (user rule 2026-11-15: "small prs all the time and each prs one thing";
 // "some pr can not be 400 and its one job").
 //
-// A change over about 400 logic lines or 30 code files stops here once: the author asks the user "Split
-// it, or keep it as one job?". Tests, texts, styles and generated files do not count (size-check.mjs
-// counts the rest). A keep is saved on the branch with the user's exact words, and the PR text then needs
-// a `One job:` line (check-pr-body.mjs). It is a question, never a size: the risk size does not change.
+// A change over about 400 logic lines or 30 code files is named here: the user answers "Split it, or keep it as
+// one job?" on the end list (2026-12-12: no stop in the middle of a task; the work goes on as one job meanwhile, and
+// pre-review.mjs oneJobView saves that safe default as the builder's decision).
+// Tests, texts, styles and generated files do not count (size-check.mjs counts the rest). A keep is saved on the
+// branch with the user's exact words, and the PR text then needs a `One job:` line (check-pr-body.mjs). It is a
+// question, never a size: the risk size does not change.
 //
 // Usage: node one-job.mjs [--repo <path>] [--base <ref>]                         check the change
 //        node one-job.mjs [--repo <path>] --keep "<the user's exact words>"      save a keep for this branch
-//   --base defaults to origin/<sanad.integration | staging>.
-// Exit 0: under the line, or kept. 1: over the line and not kept yet. 2: usage error.
+//   --base defaults to origin/<sanad.integration | staging>. --transcript <log>: the session log that holds the owner's
+//   words (default: the repository's newest session). Words under 8 characters count only as his whole newest message.
+// Exit 0: under the line, or kept. 1: over the line and not kept (pre-review.mjs turns it into a pass with the safe
+// default saved; it is no question now). 2: usage error.
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { isMain } from './is-main.mjs';
@@ -35,21 +39,28 @@ export function keptWords(repo) {
 
 export function keep(repo, words) {
   const said = String(words || '').trim();
-  if (said.length < 8) throw new Error('--keep needs the user\'s own words (8 characters or more)');
+  // 2026-12-12 (owner, PR 2 FAST PATH item 5: "Accept the owner's short reply"): one word ("keep", "ok") is enough.
+  if (!said) throw new Error('--keep needs the user\'s own words');
   const branch = gitOr(repo, ['branch', '--show-current']);
   if (!branch) throw new Error('not on a branch: a keep is saved per branch');
   git(repo, ['config', `branch.${branch}.${KEY}`, said]);
   return branch;
 }
 
+// 2026-12-12 (owner, PR 2 FAST PATH item 5: "No question in the middle of a task: questions come at the plan stop
+// only"): the size is known only after the code, so the question is no stop any more. The safe default is to keep the
+// work as one job (nothing is lost; the PR is a draft, and a split can still be made before it is merged). pre-review.mjs
+// (oneJobView) records it as the builder's choice, and the owner answers "Split it, or keep it as one job?" on the end
+// list. Exit 1 stays the signal "over the line, not kept" that pre-review reads.
 export function verdict({ lines, codeFiles }, kept) {
   const measure = `${lines} logic lines in ${codeFiles} code files`;
   if (lines <= MAX_LINES && codeFiles <= MAX_FILES) return { code: 0, text: `ONE JOB: ${measure}` };
   if (kept) return { code: 0, text: `ONE JOB: ${measure}, kept as one job — the user: "${kept}". The PR text needs a "One job:" line.` };
   return {
     code: 1,
-    text: `ONE JOB: ${measure}, over about ${MAX_LINES} lines or ${MAX_FILES} files. Ask the user: "Split it, or keep it as one job?" ` +
-      `Keep → node one-job.mjs --keep "<the user's exact words>"; split → show the PR plan.`,
+    text: `ONE JOB: ${measure}, over about ${MAX_LINES} lines or ${MAX_FILES} files. Not asked now (no question in the middle of a task): ` +
+      `the work goes on as one job by default. ` +
+      `END LIST: ask the user "Split it, or keep it as one job?" with the other end-list questions. Keep → node one-job.mjs --keep "<the user's exact words>"; split → show the PR plan.`,
   };
 }
 
@@ -57,17 +68,22 @@ function args(argv) {
   const o = {};
   for (let i = 0; i < argv.length; i += 2) {
     const k = argv[i];
-    if (!['--repo', '--base', '--keep'].includes(k) || argv[i + 1] === undefined) throw new Error('Unknown or empty option: ' + k);
+    if (!['--repo', '--base', '--keep', '--transcript'].includes(k) || argv[i + 1] === undefined) throw new Error('Unknown or empty option: ' + k);
     o[k.slice(2)] = argv[i + 1];
   }
   if (o.keep !== undefined && o.base) throw new Error('--keep and --base do not go together');
   return o;
 }
 
-function main(argv) {
+async function main(argv) {
   const o = args(argv);
   const repo = path.resolve(git(path.resolve(o.repo || '.'), ['rev-parse', '--show-toplevel']));
   if (o.keep !== undefined) {
+    // Review F8 (2026-12-12): short words (under 8 characters, "ok", "keep") count only as the owner's whole newest
+    // message in this repository's session (notes.mjs shortWordsRefusal); longer words as before.
+    const { shortWordsRefusal } = await import('./notes.mjs');
+    const why = shortWordsRefusal(o.keep, { repo, transcript: o.transcript });
+    if (why) throw new Error(`--keep not saved: ${why}`);
     const branch = keep(repo, o.keep);
     process.stdout.write(`ONE JOB: kept as one job on ${branch} — the user: "${o.keep.trim()}"\n`);
     return 0;
@@ -79,7 +95,7 @@ function main(argv) {
 }
 
 if (isMain(import.meta.url)) {
-  try { process.exitCode = main(process.argv.slice(2)); }
+  try { process.exitCode = await main(process.argv.slice(2)); }
   catch (error) {
     process.stderr.write('ONE JOB: ' + error.message + '\nUsage: node one-job.mjs [--repo <path>] [--base <ref>] | [--repo <path>] --keep "<the user\'s exact words>"\n');
     process.exitCode = 2;

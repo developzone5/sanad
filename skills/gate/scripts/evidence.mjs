@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { isMain } from './is-main.mjs';
-import { holdTestMachine } from './test-machine-lock.mjs';
+import { holdTestMachine, THIS_PC } from './test-machine-lock.mjs';
 // The task's own folder on the test machine (2026-12-06, task-folder.mjs). A copy of this file without the remote tools
 // beside it binds no ssh run, so such a run is refused (lineProblem), never bound to the wrong folder.
 // 2026-12-11 (owner, PR 1 item 3): "Sanad uses the second PC only when I type in plain English that I want it, and only
@@ -443,9 +443,24 @@ export function hereFallback(spec, result) {
 }
 
 // `remoteProbe` (a function, so never from a JSON spec) stands in for the test machine in tests.
-export async function runCommand({ executable, args = [], cwd, outputRoot, timeoutMs = 300000, maxBytes, secrets = [], remoteProbe, note }) {
+// 2026-12-12 (owner, PR 2 items 1 and 10, D1: "All checks start together", "one heavy job at a time"): a check that runs on
+// this PC (any command but ssh) holds this PC alone (test-machine-lock.mjs THIS_PC) from before it reads the code until it
+// ends: it waits while a proof or another test run holds it here, with or without a second PC. Its code is read after the
+// wait, so an edit made while it waited is in the run. Every process the command starts inherits the holder. A run on the
+// test machine (ssh) holds that machine instead, as before.
+export async function runCommand(spec) {
+  const { executable, args = [], cwd, outputRoot, timeoutMs = 300000 } = spec || {};
   if (typeof executable !== 'string' || !executable || !Array.isArray(args) || args.some(a => typeof a !== 'string') || !path.isAbsolute(cwd) || !path.isAbsolute(outputRoot)) throw new Error('Use an executable, argv array and absolute cwd/outputRoot.');
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 3600000) throw new Error('Timeout must be 1..3600000 ms.');
+  if (executableWord(executable) === 'ssh') return runChecked(spec, null);
+  const freeHere = await holdTestMachine(THIS_PC, 'check', 'evidence', { alone: true });
+  try {
+    return await runChecked(spec, freeHere ? null : 'This PC stayed busy with another heavy job (a proof or a test run), so this check did not start beside it. Run it again when that job ends.');
+  } finally { if (freeHere) freeHere(); }
+}
+
+// One check, once this PC is held (or the run goes to the test machine). `busy`: the reason this PC could not be held.
+async function runChecked({ executable, args = [], cwd, outputRoot, timeoutMs = 300000, maxBytes, secrets = [], remoteProbe, note }, busy) {
   fs.mkdirSync(outputRoot, { recursive: true });
   let source = null, sourceFailure = null, toplevel;
   try { toplevel = fs.realpathSync.native(sourceGit(cwd, ['rev-parse', '--show-toplevel'])); }
@@ -498,6 +513,7 @@ export async function runCommand({ executable, args = [], cwd, outputRoot, timeo
     // A source that could not be bound already fails the receipt: only a bound run is read for these lines.
     const problem = source && !sourceFailure ? lineProblem(executable, args, cwd, source, remote) : null;
     if (problem) return refuse(redactCommand(problem, secrets));
+    if (busy) return refuse(busy);
     // 2026-11-22 (owner): never beside a proof on the test machine (its sync and its copies); held to the last look.
     if (remote) {
       const held = await holdTestMachine(remote.host, 'check', 'evidence');

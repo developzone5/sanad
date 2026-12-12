@@ -47,7 +47,7 @@ export const TIME_LIMIT_TESTS = [
   { file: 'skills/gate/tests/notes-dir.test.mjs', title: 'two processes add pins at once and every pin is kept, each with its own round', timing: /ERR locked / },
   { file: 'skills/gate/tests/proof-record-breaks.test.mjs', title: 'two processes write their breaks at the same time: every result is kept', timing: /RECORD_BUSY|record busy: another writer/ },
   { file: 'skills/gate/tests/proof-record-breaks.test.mjs', title: 'a lock held by a live writer: the second writer waits for it and writes after', timing: /RECORD_BUSY|record busy: another writer/ },
-  { file: 'skills/gate/tests/ready-trusted.test.mjs', title: '[A3.1] the budget of the size and the time used: ready, next and the PR report show them; the setting wins', timing: /used 3[1-9] min|BUDGET REACHED: 3[1-9] of/ },
+  { file: 'skills/gate/tests/ready-trusted.test.mjs', title: '[A3.1] the budget of the size and the time used: ready, next and the PR report show them; the setting wins', timing: /used 3[1-9] min/ },
   { file: 'skills/gate/tests/ready-trusted.test.mjs', title: '[A3.1] review: start keeps the task timer folder, so a later session still reads the time used', timing: /used 2[6-9] min/ },
   // The other process holds the lock for 1.2 to 1.5 s: on a busy machine that is over before the test starts to wait.
   { file: 'skills/gate/tests/test-machine-lock.test.mjs', title: 'a test run waits while a proof holds the machine, and goes on when the proof ends', timing: /AssertionError[^\n]*: the check did not wait/ },
@@ -95,6 +95,19 @@ export const TIME_LIMIT_TESTS = [
   // A test of the fixture's own 20 ms limit (a 400 ms wait that must time out): red-proof must read it as a timeout.
   ...inTool('skills/gate/tests/pr1-red-proof-node-test.test.mjs',
     '[N9] node\'s reports are read: suites, escaped titles, kinds; a failing suite or parent test is no test'),
+  // PR 2 (owner, one heavy job at a time; checks start together): waits on this PC's lock and steps that run at once.
+  ...inTool('skills/gate/tests/pr2-proof-machine-lock.test.mjs',
+    'a hold of this PC alone waits for a run of its own side; a two-sided hold does not',
+    'a proof waits for a check on this PC, and goes on once the check ends',
+    'a process the holder started goes on at once; a named holder without a live lock file does not count',
+    'two holds in one process share this PC: the lock file stays until the last release'),
+  ...inTool('skills/gate/tests/pr2-proof-heavy-jobs.test.mjs',
+    'red-proof --warm waits while a test run holds this PC (one PC, no second PC), then warms'),
+  ...inTool('skills/gate/tests/pr2-review-lock.test.mjs',
+    'F2: a build in pre-review waits while a proof holds this PC, and runs once it ends',
+    'F2: test-machine-lock.mjs run waits while another heavy job holds this PC'),
+  ...inTool('skills/gate/tests/pr2-steps-together.test.mjs',
+    '[D1] the round starts the checks, the proof and the tests at once, and prints each step whole'),
   ...inTool('skills/gate/tests/red-proof-resume.test.mjs',
     'one run past the time limit: that break is saved as timeout, never caught; the finished breaks are kept; NOT PROVED, exit 5'),
   ...inTool('skills/gate/tests/red-proof-stuck-db.test.mjs',
@@ -128,7 +141,7 @@ export const HELPER_LIMIT_FILES = [
   ...[
     'ask-decision.test.mjs', 'check-lock-guard.test.mjs', 'guard-gaps.test.mjs', 'guard-nested.test.mjs', 'heartbeat.test.mjs',
     'machine-check.test.mjs', 'native-runners.test.mjs', 'notes-go-on-hygiene.test.mjs', 'pr1-draft-pr-evidence.test.mjs', 'pr1-lock-guard-off.test.mjs',
-    'pr1-meant-to-fail.test.mjs', 'pr1-sanad-off.test.mjs', 'pr1-second-pc-scripts.test.mjs', 'pr1-session-start-lines.test.mjs', 'process.test.mjs',
+    'pr1-meant-to-fail.test.mjs', 'pr1-sanad-off.test.mjs', 'pr1-second-pc-scripts.test.mjs', 'pr1-session-start-lines.test.mjs', 'pr2-retired-settings.test.mjs', 'process.test.mjs',
     'publishing.test.mjs', 'push-guard-promise.test.mjs', 'push-lock.test.mjs', 'remote-busy-start.test.mjs', 'remote-preflight.test.mjs',
     'remote-web.test.mjs', 'review-notes.test.mjs', 'review-reuse-equivalence.test.mjs', 'review-reuse-record.test.mjs',
     'review-reuse-repair.test.mjs', 'session-start-behind.test.mjs', 'session-start-switches.test.mjs', 'stop-gate-environment.test.mjs',
@@ -137,7 +150,7 @@ export const HELPER_LIMIT_FILES = [
     'welcome.test.mjs', 'workflow.test.js',
   ].map((n) => 'hooks/tests/' + n),
   ...[
-    'evidence.test.mjs', 'last3-recheck-notes.test.mjs', 'pr-watch.test.mjs', 'pr1-lock-heartbeat.test.mjs', 'pr1-red-proof-node-test.test.mjs', 'pr1-second-pc.test.mjs', 'project-checks-other-pc.test.mjs', 'proof-record-identity.test.mjs', 'proof-select.test.mjs', 'real-walk.test.mjs',
+    'evidence.test.mjs', 'last3-recheck-notes.test.mjs', 'pr-watch.test.mjs', 'pr1-lock-heartbeat.test.mjs', 'pr1-red-proof-node-test.test.mjs', 'pr1-second-pc.test.mjs', 'project-checks-other-pc.test.mjs', 'proof-record-identity.test.mjs', 'proof-select.test.mjs', 'pr2-walk.test.mjs', 'real-walk.test.mjs',
     'red-proof-ambiguous.test.mjs', 'red-proof-changed-since.test.mjs', 'red-proof-check-plan.test.mjs', 'red-proof-named-tests.test.mjs',
     'red-proof-nothing.test.mjs', 'red-proof-old-red-facts.test.mjs', 'remote-no-timeout.test.mjs', 'red-proof-one-run.test.mjs', 'red-proof-resume.test.mjs',
     'red-proof-run-record.test.mjs', 'red-proof-scripts.test.mjs', 'red-proof-stuck-db.test.mjs', 'red-proof-u2.test.mjs', 'red-proof-v1.test.mjs',

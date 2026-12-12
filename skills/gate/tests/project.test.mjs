@@ -77,7 +77,8 @@ test('every work tree of the clone reads the same record; a changed source file 
 test('the test accounts are asked once: no words, an ASK line; the owner\'s words are kept by a later learn', () => {
   const { repo } = fixture();
   learn({ repo });
-  assert.ok(projectLines(readProject(repo)).some((l) => /^ASK the owner once: where are the browser check's test accounts\?/.test(l)));
+  // 2026-12-12 (PR 2 item 5, D5): the question goes with the plan, at the plan stop.
+  assert.ok(projectLines(readProject(repo)).some((l) => /^ASK the owner once, at the plan stop, in the plan message \(never in the middle of the task\): where are the browser check's test accounts\?/.test(l)));
   learn({ repo, accounts: 'docs/test-accounts.md, admin and student' });
   learn({ repo });
   const lines = projectLines(readProject(repo));
@@ -195,7 +196,7 @@ test('a stack that is not proven, with nothing saved: a RUN line for detect, not
   assert.match(lines[1], RUN_LINE);
   learn({ repo });
   assert.ok(projectLines(readProject(repo)).some((l) => RUN_LINE.test(l)));
-  assert.ok(!projectLines(readProject(repo)).some((l) => /^ASK the owner once: no working/.test(l)));
+  assert.ok(!projectLines(readProject(repo)).some((l) => /^ASK the owner once\b.*no working/.test(l)));
 });
 
 test('candidates: the project\'s own files first, then its CI file, then the usual command; no command twice', () => {
@@ -350,7 +351,7 @@ test('detect: when every candidate fails it asks once, never again; the owner\'s
   assert.equal(await main(['detect', '--repo', repo], (l) => first.push(l)), 0);
   assert.equal(first.length, 2, first.join('\n'));
   assert.match(first[0], /^PROJECT commands: test: none works \(log: .*-detect\.log\) · build: none works \(log: .*-detect\.log\)$/);
-  assert.match(first[1], /^ASK the owner once: no working test or build command was found \(tried: npm run test:fail from \.github\/workflows\/ci\.yml job check step "Unit"; npm test from usual command for Node\.js \(package\.json\); npm run build:fail from \.github\/workflows\/ci\.yml job check step "Build"; log: .*\)\. Then: node .*project\.mjs learn --repo \S+ --set test="<test command>" --set build="<build command>"$/);
+  assert.match(first[1], /^ASK the owner once, at the plan stop, in the plan message \(never in the middle of the task\): no working test or build command was found \(tried: npm run test:fail from \.github\/workflows\/ci\.yml job check step "Unit"; npm test from usual command for Node\.js \(package\.json\); npm run build:fail from \.github\/workflows\/ci\.yml job check step "Build"; log: .*\)\. Then: node .*project\.mjs learn --repo \S+ --set test="<test command>" --set build="<build command>"$/);
   const log = /log: (.*?-detect\.log)/.exec(first[0])[1];
   assert.match(fs.readFileSync(log, 'utf8'), /\$ npm run test:fail[\s\S]*exit 1/);
   assert.deepEqual(readProject(repo).record.commands.asked, ['build', 'test']);

@@ -62,12 +62,14 @@ test('[B4] the end list is asked only once the proof and the re-check are done, 
   assert.match(done, /notes\.mjs ask --repo \/r --notes \/n/);
 });
 
-// loop.md:64 still asks at once a choice that cannot be undone (rules-A.md, B4 vs loop.md:64): it is asked with
-// `ask --now` and holds nothing; every other owner question waits for the end list.
-test('[B4] the notes step asks an undoable or pick-less Question at once but lets it hold neither the proof nor the re-check', () => {
+// 2026-12-12 (owner, PR 2 item 5, D5): no Question is asked mid-task any more, not even an undoable or pick-less one:
+// the safe default is built (nothing, for a choice that cannot be undone) and recorded; it holds neither the proof nor
+// the re-check. (Was: loop.md:64 asked it at once with `ask --now`.)
+test('[B4] the notes step asks no Question now: it takes the safe default and holds neither the proof nor the re-check', () => {
   const g = { n: 5, kind: 'Gap', text: 'no test for the odd name' };
   const out = stepText('notes', facts({ notes: { known: true, all: [g], open: [g] } }));
-  assert.match(out, /or you have no pick: then build nothing for it and ask the owner at once \(notes\.mjs ask --now\), as loop\.md says; it holds neither the proof nor the re-check: go on with them\. Every other question for the owner waits for the end list, asked once after the proof and the re-check/);
+  assert.doesNotMatch(out, /ask --now|ask the owner at once/);
+  assert.match(out, /A Question is never asked now: take your pick, or the safe default when you have none or the choice cannot be undone[^\n]*notes\.mjs decide --kind mine[^\n]*holds neither of them/);
 });
 
 // Review by Codex (2026-12-08): the reviewers return only a Question before the proof ends. The round must go on: the

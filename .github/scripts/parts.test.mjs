@@ -85,7 +85,7 @@ test('macOS groups: a part in no group, in two, an unknown name, an empty group 
 
 test('the parts: the hook suite whole, the gate suite in parts, the walks in a part of their own', () => {
   assert.deepEqual(PARTS.filter((p) => !p.files).map((p) => p.name), ['hooks']);
-  assert.deepEqual(PARTS.find((p) => p.name === 'walk').files.sort(), ['light-path-walk.test.mjs', 'real-walk.test.mjs']);
+  assert.deepEqual(PARTS.find((p) => p.name === 'walk').files.sort(), ['light-path-walk.test.mjs', 'pr2-walk.test.mjs', 'real-walk.test.mjs']);
   assert.ok(PARTS.filter((p) => /^gate-\d+$/.test(p.name)).length >= 4, 'the gate suite is cut in several parts');
   assert.deepEqual([...new Set(PARTS.map(suiteOf))].sort(), ['gate', 'hooks']);
 });
