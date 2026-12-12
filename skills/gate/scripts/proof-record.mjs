@@ -269,11 +269,16 @@ function hashesNow(top, files) {
 // them proves nothing: a result names the run that made it, and a caught one names at least one test it made fail with
 // the hash of that test's file as the run saw it (the writers always save both); a run's facts name their run and say
 // green with true or false. A result of only { id, tree, state } or facts of only { tree, green } are incomplete.
-const testsOk = (byFile) => Object.values(objOf(byFile)).some((list) => Array.isArray(list) && list.some((t) => t && Number.isInteger(t.line) && typeof t.title === 'string'));
+// 2026-12-12 (Codex re-check, PR 111 F22): an empty run id, an empty test title or a line below 1 is no evidence either
+// (the re-check reproduced `counts: true` with run '', title '' and line 0). A run id is a non-empty string, and a test
+// names a real line (1 or more) and a title with words; the readers of an entry's tests use the same rule.
+const runOk = (run) => typeof run === 'string' && run.trim() !== '';
+const testOk = (t) => Boolean(t) && Number.isInteger(t.line) && t.line >= 1 && typeof t.title === 'string' && t.title.trim() !== '';
+const testsOk = (byFile) => Object.values(objOf(byFile)).some((list) => Array.isArray(list) && list.some(testOk));
 const caughtOk = (r) => r.state !== 'caught' || (testsOk(r.caught) && Object.keys(objOf(r.caught)).every((f) => typeof objOf(r.files)[f] === 'string' && objOf(r.files)[f] !== ''));
 const soundBreak = (key, id, r) => Boolean(r) && typeof r === 'object' && r.id === id && BREAK_STATES.includes(r.state) && typeof r.tree === 'string'
-  && typeof r.run === 'string' && caughtOk(r);
-const soundFacts = (key, tree, f) => Boolean(f) && typeof f === 'object' && f.tree === tree && typeof f.run === 'string' && typeof f.green === 'boolean';
+  && runOk(r.run) && caughtOk(r);
+const soundFacts = (key, tree, f) => Boolean(f) && typeof f === 'object' && f.tree === tree && runOk(f.run) && typeof f.green === 'boolean';
 
 // Saves the result of one break's run; every other break's result stays as it is. `key` is the proof's recordKey.
 // result: { state (one of BREAK_STATES), tree (the codeFingerprint the run was on), run (the run's id), caught (the
@@ -441,7 +446,7 @@ function provenOn(top, record, treeOf) {
     if (!today || entry.code !== today) continue;
     for (const [f, h] of Object.entries(entry.files)) {
       if (hashOrNull(top, f) !== h) continue;
-      const tests = (Array.isArray(entry.caught[f]) ? entry.caught[f] : []).filter(t => t && Number.isInteger(t.line) && typeof t.title === 'string');
+      const tests = (Array.isArray(entry.caught[f]) ? entry.caught[f] : []).filter(testOk);
       if (tests.length) proven.set(f, [...(proven.get(f) || []), ...tests]);
     }
   }
@@ -453,7 +458,7 @@ function provenOn(top, record, treeOf) {
       for (const [f, list] of Object.entries(objOf(r.caught))) {
         const h = objOf(r.files)[f];
         if (!h || hashOrNull(top, f) !== h) continue;
-        const tests = (Array.isArray(list) ? list : []).filter(t => t && Number.isInteger(t.line) && typeof t.title === 'string').map(t => ({ ...t, by: r.name }));
+        const tests = (Array.isArray(list) ? list : []).filter(testOk).map(t => ({ ...t, by: r.name }));
         if (tests.length) proven.set(f, [...(proven.get(f) || []), ...tests]);
       }
     }

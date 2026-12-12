@@ -126,7 +126,11 @@ export function reportFilesOf(folder) {
   // 2026-12-12 (Codex review PR 111 F3): the second reviewer's reports (second-review.md, second-bigfix-<r>.md) are the
   // other engine's reports of a Claude task with no Codex here; "ready" counts them (sanad.mjs otherPrefixes), so their
   // notes are read too.
-  return names.filter((n) => /\.md$/i.test(n) && (/^(?:codex|claude|second)-/i.test(n) || n === RECHECK_REPORT))
+  // 2026-12-12 (Codex re-check, PR 111 N7): of the second-*.md files only the second reviewer's own reports are read:
+  // second-review.md and second-bigfix-<r>.md, as sanad.mjs reads them (otherReports, bigFixRead). Any other one (an old
+  // copy such as second-review-old.md, a hand-made file) is no report of this task, and its notes never read as open.
+  const secondOwn = (n) => !/^second-/i.test(n) || /^second-(?:review|bigfix-\d+)\.md$/i.test(n);
+  return names.filter((n) => /\.md$/i.test(n) && (/^(?:codex|claude|second)-/i.test(n) || n === RECHECK_REPORT) && secondOwn(n))
     .map((n) => path.join(folder, n))
     .filter((f) => { try { return isFile(f) && FINISHED.test(readReport(f)); } catch { return false; } })
     .sort((a, b) => fs.statSync(a).mtimeMs - fs.statSync(b).mtimeMs || a.localeCompare(b));

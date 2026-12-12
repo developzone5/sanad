@@ -38,7 +38,8 @@ test('[D4] Sonnet in the account, or the account not known: the worker line as b
   withModels('sonnet,opus', () => assert.match(text('tests-fix', 'claude'), /side by side: a sanad:sonnet-worker writes the tests/));
   withModels(undefined, () => assert.match(text('tests-fix', 'claude'), /side by side: a sanad:sonnet-worker writes the tests/));
   withModels('opus', () => {
-    assert.match(text('tests-fix', 'codex'), /side by side: a sanad-worker writes the tests/);
+    // 2026-12-12 (Codex re-check PR 111 N2): the Codex worker runs on the daily model that models.mjs prints.
+    assert.match(text('tests-fix', 'codex'), /side by side: a sanad-worker, on the model that node \S+models\.mjs role worker --engine codex prints, writes the tests/);
     assert.doesNotMatch(text('tests-fix', 'codex'), /, model /);
     // The new case still fails on the old code: no fallback there.
     assert.match(text('tests-fix', 'claude'), /, model opus,/);

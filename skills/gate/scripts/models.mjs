@@ -25,6 +25,7 @@
 //        node models.mjs probe                                  asks claude once per family and saves the list
 //        node models.mjs drop <claude|codex> <model>            takes one model out of the saved list
 //        node models.mjs writer <notes dir> [--model <family>]  the family that writes this task's code, kept for the task
+//                                                               (--model: the session's own family, confirmed)
 //        node models.mjs list                                   prints what is known
 import fs from 'node:fs';
 import os from 'node:os';
@@ -163,15 +164,48 @@ export function newestOfTier(list, tier, skip = new Set(), have = null) {
   }
   return best;
 }
-const codexHomeOf = ({ codexHome, env = process.env } = {}) => codexHome || env.SANAD_CODEX_HOME || path.join(os.homedir(), '.codex');
 const today = () => new Date().toISOString().slice(0, 10);
 export const codexListFile = (opts = {}) => path.join(stateDir(opts), 'codex-models.json');
 const failedToday = new Map();
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+// 2026-12-12 (Codex re-check, PR 111 N6): a saved list of `[null]` crashed the pick (m.slug of null). Each saved entry is
+// { slug, visibility, xhigh } with a non-empty string slug, a string visibility and a boolean xhigh (parseCodexList's
+// shape); one entry of another shape makes today's copy unreadable, and the role keeps its pinned model.
+const savedEntry = (m) => !!m && typeof m === 'object' && typeof m.slug === 'string' && m.slug !== '' && typeof m.visibility === 'string' && typeof m.xhigh === 'boolean';
+// 2026-12-12 (Codex re-check, PR 111 N5): today's attempt of `source`, shared by every process through <state>: { models }
+// (a good list), { failed } (codex was asked today and gave no list), or null (no attempt of that source today).
+function attemptToday(file, source) {
+  let saved;
+  try { saved = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, '')); } catch { return null; }
+  if (!saved || typeof saved !== 'object' || saved.date !== today() || saved.source !== source) return null;
+  if (saved.failed) return { failed: String(saved.why || 'codex debug models gave no list') };
+  if (Array.isArray(saved.models) && saved.models.every(savedEntry)) return { models: saved.models };
+  return { failed: 'today\'s saved Codex list is not valid' };
+}
+// The lock of one daily attempt: another process asks codex now. It is old (its owner is gone, or it is older than any
+// attempt runs) when its process id is not alive or it is older than LOCK_OLD_MS.
+const LOCK_OLD_MS = 60000;
+const LOCK_WAIT_MS = 35000;
+function takeLock(lock) {
+  try { fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: Date.now() }), { flag: 'wx' }); return true; } catch (e) { return e.code === 'EEXIST' ? false : null; }
+}
+function lockIsOld(lock) {
+  try {
+    const st = fs.statSync(lock);
+    if (Date.now() - st.mtimeMs > LOCK_OLD_MS) return true;
+    const pid = Number(JSON.parse(fs.readFileSync(lock, 'utf8')).pid);
+    if (!(pid > 0)) return false;
+    try { process.kill(pid, 0); return false; } catch (e) { return e.code === 'ESRCH'; }
+  } catch { return !fs.existsSync(lock); }
+}
 /** The account's Codex list: { models, from } or { models: null, why }. Sources, in order: SANAD_CODEX_MODELS_FILE (a
- *  JSON file, the test seam) → `codex debug models` (SANAD_CODEX_BIN, else codex on PATH), read at most once per day:
- *  the answer is kept in <state>/codex-models.json with its date and source, and a later call that day reads that copy
- *  → Codex's own copy, <codex home>/models_cache.json. A Codex home given by the caller or SANAD_CODEX_HOME (tests) is
- *  not the real one, so codex is not run for it unless SANAD_CODEX_BIN names one. */
+ *  JSON file, the test seam) → `codex debug models` (SANAD_CODEX_BIN, else codex on PATH), asked at most once per day:
+ *  the attempt and its answer (the list, or that it failed) are kept in <state>/codex-models.json with its date and
+ *  source, and every later call that day, in any process, reads that copy. A Codex home given by the caller or
+ *  SANAD_CODEX_HOME (tests) is not the real one, so codex is not run for it unless SANAD_CODEX_BIN names one.
+ *  2026-12-12 (Codex re-check, PR 111 N4): Codex's own cache (<codex home>/models_cache.json) is no source any more: a
+ *  failed account command with an old cache picked an old model (Astra 6.0 over the pinned 6.2). A list that cannot be
+ *  read is the owner's fallback: the pinned model. */
 export function codexList(opts = {}) {
   const env = opts.env || process.env;
   if (env.SANAD_CODEX_MODELS_FILE) {
@@ -181,38 +215,46 @@ export function codexList(opts = {}) {
     const models = text === null ? null : parseCodexList(text);
     return models ? { models, from: file } : { models: null, why: `${file} cannot be read` };
   }
-  const home = codexHomeOf({ ...opts, env });
   const ownHome = !opts.codexHome && !env.SANAD_CODEX_HOME;
-  if (env.SANAD_CODEX_BIN || ownHome) {
-    const bin = env.SANAD_CODEX_BIN || 'codex';
-    const source = `codex debug models (${bin})`;
-    const cacheFile = codexListFile({ env });
-    try {
-      const saved = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
-      if (saved && saved.date === today() && saved.source === source && Array.isArray(saved.models)) return { models: saved.models, from: `${source}, read ${saved.date}` };
-    } catch { /* no copy of today */ }
-    const key = `${cacheFile}|${source}|${today()}`;
-    if (!failedToday.has(key)) {
-      const r = runTool(bin, ['debug', 'models'], { env, timeout: 30000 });
-      const models = r.status === 0 ? parseCodexList(r.stdout) : null;
-      if (models) {
-        try { writeJson(cacheFile, { date: today(), source, models }); } catch { /* the copy is a saving only */ }
-        return { models, from: source };
-      }
-      failedToday.set(key, true);
-    }
+  const unreadable = (why) => ({ models: null, why: `the account's Codex list cannot be read${why ? ` (${why})` : ''}` });
+  if (!env.SANAD_CODEX_BIN && !ownHome) return unreadable('');
+  const bin = env.SANAD_CODEX_BIN || 'codex';
+  const source = `codex debug models (${bin})`;
+  const cacheFile = codexListFile({ env });
+  const answer = (got) => (got.models ? { models: got.models, from: `${source}, read ${today()}` } : unreadable(got.failed));
+  let got = attemptToday(cacheFile, source);
+  if (got) return answer(got);
+  const key = `${cacheFile}|${source}|${today()}`;
+  if (failedToday.has(key)) return unreadable(failedToday.get(key));
+  // One process asks codex; another one that comes meanwhile waits for its answer, never asks again (N5). A state folder
+  // that cannot hold the lock (null) asks without it.
+  const lock = `${cacheFile}.lock`;
+  try { fs.mkdirSync(path.dirname(cacheFile), { recursive: true }); } catch { /* takeLock says so */ }
+  let mine = takeLock(lock);
+  for (const end = Date.now() + LOCK_WAIT_MS; mine === false && Date.now() < end;) {
+    pause(100);
+    got = attemptToday(cacheFile, source);
+    if (got) return answer(got);
+    if (lockIsOld(lock)) { try { fs.unlinkSync(lock); } catch { /* another process took it away */ } mine = takeLock(lock); }
   }
-  const own = path.join(home, 'models_cache.json');
+  if (mine === false) return unreadable('another process is still asking codex for it');
   try {
-    const models = parseCodexList(fs.readFileSync(own, 'utf8'));
-    if (models) return { models, from: own };
-  } catch { /* none */ }
-  return { models: null, why: 'the account\'s Codex list cannot be read' };
+    got = attemptToday(cacheFile, source);
+    if (got) return answer(got);
+    const r = runTool(bin, ['debug', 'models'], { env, timeout: 30000 });
+    const models = r.status === 0 ? parseCodexList(r.stdout) : null;
+    const why = models ? '' : r.error ? `codex did not run: ${r.error.code || r.error.message}` : `codex debug models ended with ${r.status === 0 ? 'no list' : `status ${r.status ?? r.signal}`}`;
+    try { writeJson(cacheFile, models ? { date: today(), source, models } : { date: today(), source, failed: true, why }); } catch { /* the copy is a saving only */ }
+    if (models) return { models, from: source };
+    failedToday.set(key, why);
+    return unreadable(why);
+  } finally { if (mine) try { fs.unlinkSync(lock); } catch { /* gone */ } }
 }
 
 /** The model of a Codex role file name (sanad-*), with its one plain line: { model ('' = Codex's default), fallback, why,
- *  line }. The newest model of the role's tier in the account's list; the list cannot be read (or has none of the
- *  tier): the pinned model of the role file; none pinned: Codex's default. Every launch of a Codex role reads it here. */
+ *  line }. The newest model of the role's tier in the account's list; a list that was read with none of the tier
+ *  (listed, with xhigh): Codex's default; the list cannot be read: the pinned model of the role file; none pinned:
+ *  Codex's default. Every launch of a Codex role reads it here. */
 export function codexPick(codexRole, opts = {}) {
   const id = codexRoleId(codexRole, opts);
   const tier = codexTier(codexRole, id);
@@ -222,8 +264,11 @@ export function codexPick(codexRole, opts = {}) {
   if (list.models) {
     const newest = newestOfTier(list.models, tier, gone, have);
     if (newest) return { model: newest, fallback: false, why: `${codexRole}: ${newest}`, line: `CODEX MODEL: ${codexRole} -> ${newest} (newest ${tier} in the account list, xhigh)` };
+    // 2026-12-12 (Codex re-check, PR 111 N3): a list that was read and holds no listed model of the tier with xhigh confirms
+    // that none can be used: Codex's default, never the pinned model (missing there, hidden, or without xhigh).
+    return { model: '', fallback: true, why: `no listed ${tier} model with xhigh is in this account's Codex list`, line: `CODEX MODEL: ${codexRole} -> default (Codex default: no listed ${tier} model with xhigh in the account list)` };
   }
-  const reason = list.models ? `no listed ${tier} model with xhigh` : 'list unreadable';
+  const reason = 'list unreadable';
   if (!id) return { model: '', fallback: false, why: `no model setting found for ${codexRole}`, line: `CODEX MODEL: ${codexRole} -> default (Codex default: no pinned model)` };
   if ((have && !have.has(id.toLowerCase())) || gone.has(id.toLowerCase())) return { model: '', fallback: true, why: `${id}, the model of ${codexRole}, is not in this account's Codex models`, line: `CODEX MODEL: ${codexRole} -> default (Codex default: the pinned ${id} is not in the account)` };
   return { model: id, fallback: false, why: `${codexRole}: ${id}`, line: `CODEX MODEL: ${codexRole} -> ${id} (pinned: ${reason})` };
@@ -256,11 +301,17 @@ export function secondReviewer(opts = {}) {
   const gone = knownGone('claude', opts);
   // 2026-12-12 (Codex review PR 111 F2): the writer is the one this task saved (opts.notes, taskWriter), not today's list:
   // a probe that finds Opus after Fable wrote the code must not make Fable the reviewer.
-  const writer = opts.writer || (opts.notes ? taskWriter(opts.notes, opts) : pickFamily(ROLES.main.claude, opts).model);
-  const can = (f) => f !== writer && !gone.has(f) && (!have || have.has(f));
-  const writes = writer && writer !== 'opus' ? ` (${writer} writes the code on this account)` : '';
+  // 2026-12-12 (Codex re-check, PR 111 N1): the start saves only an estimate (an unknown account estimates Opus); when a
+  // probe then finds no Opus, Fable writes the code and became its own second reviewer. Now the task keeps every writer:
+  // a confirmed one (models.mjs writer <notes> --model <family>, when implementation starts) replaces the estimate; while
+  // the writer is only an estimate, the family the main role runs on with today's list is a writer too. The second
+  // reviewer never runs on any of them.
+  const writers = opts.writer ? [opts.writer] : opts.notes ? taskWriters(opts.notes, opts) : [pickFamily(ROLES.main.claude, opts).model];
+  const writer = writers.find((f) => f && f !== 'opus') || writers.find(Boolean) || null;
+  const can = (f) => !writers.includes(f) && !gone.has(f) && (!have || have.has(f));
+  const writes = writer && writer !== 'opus' ? ` (${writers.filter(Boolean).join(', ')} write${writers.filter(Boolean).length > 1 ? '' : 's'} the code on this account)` : '';
   if (can('fable')) return { agent: SECOND_AGENTS.fable, model: 'fable', why: have ? 'Fable is in the account' : 'the account\'s models are not known: Fable, the pinned family' };
-  if (can('sonnet')) return { agent: SECOND_AGENTS.sonnet, model: 'sonnet', why: `${writer === 'fable' ? 'Fable writes the code on this account' : 'Fable is not in the account'}: the second reviewer runs on Sonnet` };
+  if (can('sonnet')) return { agent: SECOND_AGENTS.sonnet, model: 'sonnet', why: `${writers.includes('fable') ? 'Fable writes the code on this account' : 'Fable is not in the account'}: the second reviewer runs on Sonnet` };
   const inAccount = (f) => !gone.has(f) && (!have || have.has(f));
   if (!inAccount('fable') && !inAccount('sonnet')) return { blocker: 'SECOND REVIEWER BLOCKED: neither Fable nor Sonnet is in this account, and the second reviewer never runs on Opus (the model that wrote the code). Install Codex, or run on an account with Fable or Sonnet; then write the plan again.' };
   return { blocker: `SECOND REVIEWER BLOCKED: the only model left for the second reviewer is the one that writes the code${writes}, and the second reviewer never runs on the code writer's model or on Opus. Install Codex, or run on an account with Fable or Sonnet beside the writer; then write the plan again.` };
@@ -270,20 +321,47 @@ export function secondReviewer(opts = {}) {
 // (writer.json) and kept for the whole task. `opts.model` names it (the session knows its own model); else the main
 // role's family on the account's list of now. The first save wins: a second process reads the saved one.
 export const writerFile = (notes) => path.join(path.resolve(String(notes)), 'writer.json');
+// 2026-12-12 (Codex re-check, PR 111 N1): writer.json is { model, at, confirmed, writers }. A save with no family named is
+// an estimate (confirmed false: the main role's family on today's list); `opts.model` is the family the session itself
+// runs on, confirmed when implementation starts. A confirmed writer replaces an estimate; a second confirmed family is
+// added to `writers` (both wrote code). A file from before (no `confirmed`) counts as an estimate.
+function readWriter(file) {
+  try {
+    const got = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, ''));
+    if (!got || !FAMILIES.includes(got.model)) return null;
+    const writers = (Array.isArray(got.writers) ? got.writers : []).filter((f) => FAMILIES.includes(f));
+    return { model: got.model, confirmed: got.confirmed === true, writers: writers.includes(got.model) ? writers : [...writers, got.model] };
+  } catch { return null; }
+}
 export function taskWriter(notes, opts = {}) {
   const file = writerFile(notes);
-  const read = () => { try { const m = JSON.parse(fs.readFileSync(file, 'utf8')).model; return FAMILIES.includes(m) ? m : null; } catch { return null; } };
-  const saved = read();
-  if (saved) return saved;
+  const saved = readWriter(file);
   const asked = String(opts.model || '').trim().toLowerCase();
   if (asked && !FAMILIES.includes(asked)) throw new Error(`a Claude model is a family: ${FAMILIES.join(', ')}`);
-  const model = asked || pickFamily(ROLES.main.claude, opts).model;
+  if (saved && (!asked || (saved.confirmed && saved.writers.includes(asked)))) return asked || saved.model;
+  if (asked) {
+    // The confirmed writer: it replaces an estimate, and joins an earlier confirmed writer.
+    const writers = saved && saved.confirmed ? [...saved.writers, asked] : [asked];
+    writeJson(file, { model: asked, at: new Date().toISOString(), confirmed: true, writers });
+    return asked;
+  }
+  const model = pickFamily(ROLES.main.claude, opts).model;
   if (!model) return null;
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, JSON.stringify({ model, at: new Date().toISOString() }) + '\n', { flag: 'wx' });
-  } catch (e) { if (e.code === 'EEXIST') return read() || model; throw e; }
+    fs.writeFileSync(file, JSON.stringify({ model, at: new Date().toISOString(), confirmed: false, writers: [model] }) + '\n', { flag: 'wx' });
+  } catch (e) { if (e.code === 'EEXIST') return (readWriter(file) || { model }).model; throw e; }
   return model;
+}
+/** Every family that writes (or, while only an estimate is saved, may write) this task's code: the confirmed writers;
+ *  else the saved estimate and the main role's family on today's list. Saves the estimate when none is saved. */
+export function taskWriters(notes, opts = {}) {
+  const file = writerFile(notes);
+  let saved = readWriter(file);
+  if (!saved) { try { taskWriter(notes, { ...opts, model: undefined }); } catch { /* not saved: today's family below */ } saved = readWriter(file); }
+  const now = pickFamily(ROLES.main.claude, opts).model;
+  if (!saved) return [now];
+  return saved.confirmed ? saved.writers : [...new Set([...saved.writers, now].filter(Boolean))];
 }
 
 /** An executable named `name` on PATH (with PATHEXT on Windows). The file is found, never run (welcome.js onPath). */
@@ -356,7 +434,9 @@ export function dropModel(engine, model, opts = {}) {
 // error (overloaded, rate limit, network, a server error) is not known to be missing. One such family and nothing is
 // saved: the list before stays (or none: every role keeps its pinned family), and the next start probes again. Only an
 // answer, or a refusal, counts.
-const PASSING = /overloaded|rate.?limit|too many requests|timed? ?out|timeout|network|ECONN|ENOTFOUND|EAI_AGAIN|socket hang up|fetch failed|\b(?:429|500|502|503|504|529)\b|temporarily|try again/i;
+// 2026-12-12 (Codex re-check, PR 111 F19): `Connection error.` and `DNS lookup failed.` were read as refusals, so a network
+// failure took a family out of the list. A failed connection, a DNS failure and an unreachable host are passing too.
+const PASSING = /overloaded|rate.?limit|too many requests|timed? ?out|timeout|network|ECONN|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|socket hang up|fetch failed|connection (?:error|refused|reset|closed|lost|failed)|(?:unable|failed) to connect|could not connect|\bDNS\b|getaddrinfo|unreachable|offline|\b(?:429|500|502|503|504|529)\b|temporarily|try again/i;
 export function probe(opts = {}) {
   const env = opts.env || process.env;
   const bin = env.SANAD_CLAUDE_BIN || 'claude';
@@ -400,9 +480,11 @@ if (isMain(import.meta.url)) {
       const r = ROLES[role];
       const pick = engine === 'codex' && r && r.codex ? codexPick(r.codex) : null;
       const got = pick || roleModel(role, { engine, ...(notes ? { notes } : {}) });
+      // 2026-12-12 (Codex re-check, PR 111 N12): a Codex role's one CODEX MODEL line says the model and why; the MODELS
+      // line of a fallback said it a second time.
       if (pick) process.stderr.write(pick.line + '\n');
       if (engine === 'claude' && !got.model) { process.stderr.write(`MODELS: ${got.why}\n`); process.exitCode = 3; }
-      else { process.stdout.write(got.model + '\n'); if (got.fallback) process.stderr.write(`MODELS: ${got.why}\n`); }
+      else { process.stdout.write(got.model + '\n'); if (got.fallback && !pick) process.stderr.write(`MODELS: ${got.why}\n`); }
     } else if (cmd === 'writer') {
       const notes = plain()[0];
       if (!notes) throw new Error('writer needs the task\'s notes folder');

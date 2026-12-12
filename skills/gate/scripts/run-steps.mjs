@@ -36,12 +36,53 @@ export const EXPLAIN_TASK = 'EXPLAIN THE TASK: three plain lines — what was as
 // 2026-12-12 (Codex review PR 111 F24): `end` promised three lines and printed one that only described them. It now prints
 // the three lines too, one per item, each naming where its words come from; the builder says each in the developer's
 // language. `notes`: the task's notes folder.
-export const explainTaskLines = (notes) => {
+// 2026-12-12 (Codex re-check, PR 111 F24): the three lines still only said where to look and read no result. Each is now
+// filled from the task's own results: line 1 from the ticket's text, line 2 from the PR text's "What changed and why"
+// part, line 3 from the GATE and READY lines the gate step printed (`said`: the lines the end steps printed). A result
+// that is not there, or a PR text line still in <…>, is named as missing on its line, never guessed. Each line keeps
+// one line: its words are cut at 200 characters and no line break of a file is printed. options: { ticket (the ticket
+// file; default <notes>/ticket-text.md), said (the printed lines) }.
+const EXPLAIN_MAX = 200;
+const oneLine = (s) => { const t = String(s).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim(); return t.length > EXPLAIN_MAX ? `${t.slice(0, EXPLAIN_MAX - 1)}…` : t; };
+const readOr = (file) => { try { return fs.readFileSync(file, 'utf8'); } catch { return ''; } };
+const isPlaceholder = (l) => /^<[^>]*>$/.test(l.trim());
+// The first line with words of a text: a heading's or a list item's mark is left out; a line in <…> is a placeholder.
+function firstWords(text) {
+  let fence = false;
+  for (const raw of String(text).split(/\r?\n/)) {
+    if (/^\s*(?:```|~~~)/.test(raw)) { fence = !fence; continue; }
+    if (fence || /^\s*<!--/.test(raw)) continue;
+    const l = raw.replace(/^\s*(?:#{1,6}\s+|[-*+]\s+(?:\[[ xX]\]\s+)?|>\s*|\d+[.)]\s+)/, '').trim();
+    if (l) return l;
+  }
+  return '';
+}
+// The first line of the PR text's "What changed and why" part (any heading level, any case), or of the whole text when it
+// has no such heading; '' when there are no words, and the placeholder itself when that line is still the one to fill.
+function changedWords(body) {
+  const rows = String(body).split(/\r?\n/);
+  const head = rows.findIndex((l) => /^\s*#{1,6}\s+what changed\b/i.test(l));
+  if (head < 0) return firstWords(rows.filter((l) => !/^\s*#{1,6}\s/.test(l)).join('\n'));
+  const next = rows.findIndex((l, i) => i > head && /^\s*#{1,6}\s/.test(l));
+  return firstWords(rows.slice(head + 1, next < 0 ? rows.length : next).join('\n'));
+}
+export const explainTaskLines = (notes, options = {}) => {
   const at = (name) => `${String(notes || '<notes>').replace(/\\/g, '/')}/${name}`;
+  const ticketFile = options.ticket ? String(options.ticket).replace(/\\/g, '/') : at('ticket-text.md');
+  const bodyFile = at('pr-body.md');
+  const ticket = notes || options.ticket ? firstWords(readOr(ticketFile)) : '';
+  const changed = notes ? changedWords(readOr(bodyFile)) : '';
+  const said = (Array.isArray(options.said) ? options.said : []).map((l) => String(l).replace(/^\s*\|\s?/, '').trim());
+  const last = (re) => [...said].reverse().find((l) => re.test(l)) || '';
+  const gate = last(/^GATE: /), ready = last(/^READY: /);
+  const asked = ticket ? `from the ticket (${ticketFile}): ${oneLine(ticket)}` : `missing — the ticket (${ticketFile}) has no words: ask the developer what was asked`;
+  const what = changed && !isPlaceholder(changed) ? `from the PR text (${bodyFile}): ${oneLine(changed)}`
+    : `missing — the PR text (${bodyFile}) ${changed ? 'still holds the line in <…> to fill' : 'has no words'}: write what changed and why there first`;
+  const how = [gate ? oneLine(gate) : 'missing — no GATE line was printed', ready ? oneLine(ready) : 'missing — no READY line was printed'].join(' · ');
   return [
-    `EXPLAIN THE TASK 1/3: what was asked or wrong — one plain line from the ticket (${at('ticket-text.md')})`,
-    `EXPLAIN THE TASK 2/3: what changed — one plain line from the PR text (${at('pr-body.md')})`,
-    'EXPLAIN THE TASK 3/3: how it was checked — one plain line from the GATE and READY lines above',
+    `EXPLAIN THE TASK 1/3: what was asked or wrong — ${asked}`,
+    `EXPLAIN THE TASK 2/3: what changed — ${what}`,
+    `EXPLAIN THE TASK 3/3: how it was checked — from the GATE and READY lines above: ${how}`,
   ];
 };
 const MAX_BATCHES = 8;
@@ -258,12 +299,14 @@ async function end(o, print) {
   // every problem, so the check ran twice before.
   const lines = STEPS.find((s) => s.id === 'ready').lines(c, f).filter((l) => !l.plain && /sanad\.mjs'? (?:pr-body|ready)\b|notes\.mjs'? verdict --gate\b/.test(l.text));
   let n = 0, gateRan = false;
+  // 2026-12-12 (Codex re-check, PR 111 F24): the steps' printed lines, so EXPLAIN THE TASK 3/3 reads the real GATE and READY lines.
+  const said = [];
   // Review (2026-12-07, Codex note 10): every step reads the same task: the PR text and ready get this notes folder too.
   const withNotes = (text) => (/--notes /.test(text) ? text : `${text} --notes ${sh(String(c.notes).replace(/\\/g, '/'))}`);
   for (const l of lines) {
     // 2026-12-07 (rebase on speed part 3): the ready step ends with notes.mjs verdict --gate, the gate and ready in one.
     const name = /pr-body/.test(l.text) ? 'PR text' : /verdict --gate/.test(l.text) ? 'gate and ready' : 'ready';
-    const code = await runStep(++n, name, withNotes(l.text), f.top, (line) => { if (/^\s*\|?\s*TASK REPORT:/.test(line)) gateRan = true; print(line); });
+    const code = await runStep(++n, name, withNotes(l.text), f.top, (line) => { if (/^\s*\|?\s*TASK REPORT:/.test(line)) gateRan = true; said.push(line); print(line); });
     if (code !== 0) {
       print(`END STOPPED at step ${n} (${name}): exit ${code}. Do what it names (a PR text line it names: fill it in ${c.notes.replace(/\\/g, '/')}/pr-body.md with your words), then run end again.`);
       return 1;
@@ -272,7 +315,7 @@ async function end(o, print) {
   // 2026-12-12 (owner, PR 3 item 5, D7): every task ends with three plain lines, and the ship brief opens with them.
   print('END DONE: follow the NEXT lines above: the GATE line alone, then the ship brief (it opens with the three EXPLAIN THE TASK lines), and wait for the yes');
   print(EXPLAIN_TASK);
-  for (const line of explainTaskLines(c.notes)) print(line);
+  for (const line of explainTaskLines(c.notes, { ticket: c.ticket, said })) print(line);
   // The first task is over: from now on `next` prints no EXPLAIN lines (first-task.mjs). Written only here, after END DONE.
   try { markFirstTaskDone(process.env); }
   catch (error) { print(`FIRST TASK: the marker could not be written (${String(error && error.message || error).split(/\r?\n/)[0]}); the EXPLAIN lines show again next task`); }

@@ -125,7 +125,9 @@ test('a Codex role whose model id is not in the account gets no -m: Codex\'s own
   const plan = buildLaunch({ brief: 'C:/n/brief.md', fresh: 'C:/n/brief-fresh.md', repo: 'C:/r', branch: 'b', size: 'big', engine: 'codex', codexHome: home, env, designerDone: '--designer-done' });
   const freshLine = plan.split('\n').find((l) => l.includes('codex-fresh.md'));
   assert.doesNotMatch(freshLine, / -m "/);
-  assert.match(plan, /^\(m-sanad-risk-reviewer, the model of sanad-risk-reviewer, is not in this account's Codex models: this launch runs on the Codex default model\)$/m);
+  // 2026-12-12 (Codex re-check PR 111 N12): one model line per launch, the CODEX MODEL line.
+  assert.match(plan, /^CODEX MODEL: sanad-risk-reviewer -> default \(Codex default: the pinned m-sanad-risk-reviewer is not in the account\)$/m);
+  assert.doesNotMatch(plan, /this launch runs on the Codex default model/);
   assert.match(plan.split('\n').find((l) => l.includes('codex-whole.md')), / -m "m-sanad-reviewer" /);
 });
 

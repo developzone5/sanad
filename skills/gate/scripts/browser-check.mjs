@@ -89,8 +89,12 @@ export const NOT_DONE = 'browser check: not done — ';
 const LANG = /^[a-z]{2}(?:-[A-Za-z]{2,4})?$/;
 // 2026-12-12 (Codex review PR 111 F9): an address with user:password@ passed and was printed whole. Such an address is
 // refused everywhere, and the refusal never shows it.
-const loginInUrl = (u) => { try { const x = new URL(String(u)); return Boolean(x.username || x.password); } catch { return false; } };
+// 2026-12-12 (Codex re-check, PR 111 F9): an address the URL reader cannot read ("http://u:pw@host:99999") passed as one
+// without a login and was saved and printed whole. Such an address with an "@" anywhere now counts as holding one.
+const loginInUrl = (u) => { try { const x = new URL(String(u)); return Boolean(x.username || x.password); } catch { return String(u).includes('@'); } };
 const LOGIN_IN_URL = 'holds a user name or password (user:password@): give the bare address; the accounts go in the site file';
+// An address as it may be printed: one that holds a login is named, never shown (an older record can hold one).
+const shownUrl = (u) => (loginInUrl(u) ? 'an address with a user name or password (not shown)' : String(u));
 export function readPlan(text) {
   let p;
   try { p = JSON.parse(text); } catch { throw usage('the plan is not valid JSON'); }
@@ -257,6 +261,50 @@ function writePrivate(file, text) {
 }
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const NEGATED = /\b(?:not|never|dont)\b|n't\b/i;
+// 2026-12-12 (Codex re-check, PR 111 N8): "Do not run the browser check for this project." was refused as negated. A "not"
+// that stands right before running the check, with the browser check named, no skip word (no double "not ... skip") and
+// no word that makes it for a while only, is a clear decline. Any other "not" stays unclear: nothing is saved.
+const NOT_RUN = /\b(?:do\s+not|don't|dont|never|not)\s+(?:need\s+to\s+)?(?:run|do|use|open|start|perform)\b/i;
+const SKIP_WORD = /\b(?:skip|skipping|drop|omit|avoid|ignore|without)\b|leave\s+out/i;
+const FOR_A_WHILE = /\b(?:yet|until|unless|but|except|instead|before|after|now|today|later)\b|\?/i;
+/** Whether the owner's words decline the browser check: plain words with no "not", or a clear "do not run it". */
+export function declines(words) {
+  const said = String(words || '').replace(/[‘’]/g, '\'');
+  if (!NEGATED.test(said)) return true;
+  if (!/\bbrowser\b/i.test(said) || SKIP_WORD.test(said) || FOR_A_WHILE.test(said)) return false;
+  // Every "not" is one that stands right before running the check.
+  return NOT_RUN.test(said) && !NEGATED.test(said.replace(new RegExp(NOT_RUN.source, 'gi'), ' '));
+}
+// 2026-12-12 (Codex re-check, PR 111 F16): an earlier decline counted after the owner took it back ("Actually, run the
+// browser check."). The decline is read in the owner's typed messages, in order: when a later message of his speaks of
+// the browser again, his newer words decide and the older decline is not saved. true: a later message does; false: none
+// does; null: the words are not found among his typed messages (as a question-dialog answer), so nothing more is known.
+async function laterBrowserWords(words, { transcript, repo }) {
+  let nc, wholeSentences;
+  try { nc = await import('./note-check.mjs'); ({ wholeSentences } = await import('./notes.mjs')); } catch { return null; }
+  const flat = (s) => String(s).toLowerCase().replace(/[\s"'`‘’“”]+/g, ' ').replace(/[\s.!]+$/, '').trim();
+  const judge = (list) => {
+    let at = -1;
+    list.forEach((m, i) => { if (wholeSentences(m, words) || flat(m) === flat(words)) at = i; });
+    return at < 0 ? null : list.slice(at + 1).some((m) => /\bbrowser\b|المتصفح/i.test(String(m)));
+  };
+  let typed = [];
+  try {
+    const scan = nc.loadScan();
+    const file = transcript ? nc.findTranscript({ transcript }) : (nc.transcriptCandidates(repo)[0] || '');
+    if (file && typeof scan.humanWords === 'function') {
+      for (const row of fs.readFileSync(file, 'utf8').split('\n')) {
+        if (!row.trim()) continue;
+        let entry; try { entry = JSON.parse(row); } catch { continue; }
+        let said = null; try { said = scan.humanWords(entry); } catch { said = null; }
+        if (said) typed.push(String(said));
+      }
+    }
+  } catch { typed = []; }
+  const claude = judge(typed);
+  if (claude !== null || transcript) return claude;
+  try { return judge(nc.codexUserMessages(repo)); } catch { return null; }
+}
 /** The record `accounts` saves: { record, notes }. The url decides: another url starts a new record (its accounts are
  *  typed only at their own address); the same url keeps the saved sign-in page and the other roles. */
 export function accountsRecord(old, { url, roles, loginPath }, env = process.env) {
@@ -266,7 +314,8 @@ export function accountsRecord(old, { url, roles, loginPath }, env = process.env
   const base = String(url).replace(/\/+$/, '');
   const keep = old && !declinedIn(old) && typeof old.url === 'string' && old.url.replace(/\/+$/, '') === base ? old : null;
   const notes = [];
-  if (old && !declinedIn(old) && !keep) notes.push(`the old record named ${String(old.url || 'no address')}: its accounts are dropped (they belong to that address)`);
+  // 2026-12-12 (Codex re-check, PR 111 F9): the old record's address is printed only when it holds no login.
+  if (old && !declinedIn(old) && !keep) notes.push(`the old record named ${old.url ? shownUrl(old.url) : 'no address'}: its accounts are dropped (they belong to that address)`);
   if (old && declinedIn(old)) notes.push('the owner\'s earlier decline is replaced by these accounts');
   const record = { url: base };
   if (loginPath !== undefined) {
@@ -330,9 +379,10 @@ async function accounts(argv, env = process.env) {
     const words = String(o.words || '').replace(/\s+/g, ' ').trim();
     if (!words) throw usage('--none needs --words "<the owner\'s words>": only the owner declines the browser check');
     // 2026-12-12 (Codex review PR 111 F16): "skip the browser check", part of "Do not skip the browser check.", saved a
-    // decline and removed the accounts. Now the words hold no negation, and they are whole sentences of one message the
+    // decline and removed the accounts. Now the words hold no negation (but a clear "do not run it": `declines`, N8), and
+    // no later message of the owner speaks of the browser again (F16, round 2), and they are whole sentences of one message the
     // owner typed (notes.mjs ownerSaid, exact; short words only as his whole newest message), as second-pc.mjs reads them.
-    if (NEGATED.test(words.replace(/[‘’]/g, '\''))) throw usage('not saved — the words hold "not", "never" or "don\'t": they do not decline the browser check; give the owner\'s decline as he typed it');
+    if (!declines(words)) throw usage('not saved — the words hold "not", "never" or "don\'t" and do not clearly decline the browser check; give the owner\'s decline as he typed it');
     // Only the owner's own typed words count (a file, a page or a tool result never does): notes.mjs reads the session log.
     let said = null;
     try {
@@ -340,6 +390,7 @@ async function accounts(argv, env = process.env) {
       said = ownerSaid(words, o.transcript ? { transcript: path.resolve(o.transcript) } : { repo }, words.length < 8 ? WHOLE_MESSAGE : true);
     } catch { said = null; }
     if (said !== true) throw usage(`not saved — ${said === false ? 'these words are not the owner\'s own typed words (whole sentences of one of his messages)' : 'no session log of the owner\'s messages could be read'}; only his own typed words decline the browser check`);
+    if (await laterBrowserWords(words, o.transcript ? { transcript: path.resolve(o.transcript) } : { repo }) === true) throw usage('not saved — a later message of the owner speaks of the browser check again: his newer words decide; give them as he typed them');
     writePrivate(sf, JSON.stringify({ declined: { words, at: new Date().toISOString() } }, null, 2) + '\n');
     return [`BROWSER ACCOUNTS: none — the owner declined the browser check for ${repoName(repo)}; saved, not asked again${old && !declinedIn(old) ? ' (the saved accounts were removed)' : ''}`,
       `  file: ${slash(sf)} (outside the repository)`];
@@ -414,7 +465,11 @@ export const HANDOFF = 'FOR YOUR CHECK:';
 export function handoffText({ base, plan, site, results = [] }) {
   const lang = (r) => (r.lang ? ` (${r.lang})` : '');
   const where = (r) => `${r.page} as ${r.role}${lang(r)}`;
-  const cut = (s) => String(s).replace(/\s+/g, ' ').trim().slice(0, 100);
+  // 2026-12-12 (Codex re-check, PR 111 N11): the whole block was hidden, so a password "0" broke the link
+  // (http://localhost:3[hidden][hidden][hidden]/home). The link and the account lines are Sanad's own and stay whole;
+  // only what the run captured and the texts looked for are hidden, every account's password (F11), before any cut.
+  const hide = (s) => redact(s, secretsOf(site, plan.roles));
+  const cut = (s) => hide(String(s)).replace(/\s+/g, ' ').trim().slice(0, 100);
   const pages = plan.pages.slice(1, 4);
   const out = [HANDOFF, `  open: ${base}${plan.pages[0]}${pages.length ? ` (then ${pages.join(', ')}${plan.pages.length > 4 ? `, and ${plan.pages.length - 4} more` : ''})` : ''}`];
   for (const role of plan.roles) out.push(`  sign in as ${role}: ${site.user(role)} — password: ${site.from(role)}`);
@@ -425,12 +480,11 @@ export function handoffText({ base, plan, site, results = [] }) {
   }
   for (const l of plan.lines) {
     const row = rowsOf(plan).find((r) => textsFor(plan, r).some((t) => t.id === l.id));
-    if (row) checks.push(`${where(row)}: you see ${textsFor(plan, row).find((t) => t.id === l.id).texts.map((t) => `"${t}"`).join(' and ')} (${l.id})`);
+    if (row) checks.push(`${where(row)}: you see ${textsFor(plan, row).find((t) => t.id === l.id).texts.map((t) => `"${hide(t)}"`).join(' and ')} (${l.id})`);
   }
   if (!checks.length) checks.push(`${plan.pages[0]} as ${plan.roles[0]}: the page opens with no error message`);
   checks.slice(0, 3).forEach((c, i) => out.push(`  ${i + 1}. ${c}`));
-  // 2026-12-12 (Codex review PR 111 F11): every account's password, not only the plan's roles'.
-  return redact(out.join('\n'), secretsOf(site, plan.roles)) + '\n';
+  return out.join('\n') + '\n';
 }
 
 // ---- the browser ---------------------------------------------------------------------------------------------
@@ -483,7 +537,12 @@ export function findLogin(fields) {
 // 2026-12-12 (Codex review PR 111 F14): a sign-up form before the sign-in form was chosen, and its "Create account"
 // clicked. Now every candidate form is found: more than one, or a button that reads like sign-up, is not clear, and
 // nothing is typed or sent.
-const SIGN_UP_WORDS = /sign\s*up|register|registration|create|new\s+account|إنشاء|حساب\s+جديد/i;
+// 2026-12-12 (Codex re-check, PR 111 N10): "Sign in as a registered user" read as a sign-up through "register". Whole
+// words now: "registered" is a user who has an account, not a sign-up.
+const SIGN_UP_WORDS = /sign\s*up|\bregister\b|\bregistration\b|\bcreate\b|new\s+account|إنشاء|حساب\s+جديد/i;
+// 2026-12-12 (Codex re-check, PR 111 F14): "Reset password" before "Sign in" in one form was the button clicked. A button
+// that reads like another action is never the one sent, and a button that reads like signing in comes first.
+const OTHER_ACTION = /\breset\b|\bforgot|\brecover|\bcancel\b|\bback\b|\bshow\b|\bhide\b|\bclear\b|نسيت|استعادة|إلغاء/i;
 /** { found: { user, password, submit } } for one clear sign-in form, { unclear: <why> }, or {} for no form. */
 export function loginChoice(fields) {
   const shown = (Array.isArray(fields) ? fields : []).filter((f) => f && f.visible && Number.isInteger(f.n));
@@ -498,7 +557,9 @@ export function loginChoice(fields) {
     const before = same.filter((f) => f.n < pw.n && f.tag === 'input' && USER_TYPES.has(f.type));
     const user = before.find((f) => /\b(username|email)\b/.test(f.autocomplete)) || before.find((f) => f.type === 'email')
       || before.filter((f) => USERISH.test(`${f.name} ${f.id}`)).pop() || before[before.length - 1];
-    const submit = same.find((f) => f.n > pw.n && isSubmit(f)) || same.find(isSubmit);
+    const buttons = same.filter((f) => isSubmit(f) && !OTHER_ACTION.test(f.text));
+    const pick = (list) => list.find((f) => f.n > pw.n) || list[0];
+    const submit = pick(buttons.filter((f) => SIGN_IN_WORDS.test(f.text))) || pick(buttons);
     if (user && submit) found.push({ user: user.n, password: pw.n, submit: submit.n, label: String(submit.text || '') });
   }
   if (!found.length) return {};
@@ -508,18 +569,26 @@ export function loginChoice(fields) {
   return { found: { user, password, submit } };
 }
 // The selectors to sign in with: the saved ones, else the form found on the page; { why } when none is found.
-async function loginForm(page, login, timeoutMs) {
+// `hide`: hides the passwords in what the page gave (its path, a button's words); the rest of the reason is Sanad's own.
+async function loginForm(page, login, timeoutMs, hide = (s) => s) {
   if (login && login.user && login.password && login.submit) return { user: login.user, password: login.password, submit: login.submit };
   await page.waitForSelector('input[type="password"]', { state: 'visible', timeout: Math.min(timeoutMs, 10000) }).catch(() => null);
   const { found, unclear } = loginChoice(await page.evaluate(MARK_FIELDS).catch(() => []));
-  if (unclear) return { why: `the sign-in form at ${pathOf(page.url()) || 'the page'} is not clear (${unclear}): nothing typed or sent; save the login selectors in the site file` };
-  if (!found) return { why: `no sign-in form found at ${pathOf(page.url()) || 'the page'} (one password box, a user box before it and its button): save login.path, or the login selectors, in the site file` };
+  const at = hide(pathOf(page.url())) || 'the page';
+  if (unclear) return { why: `the sign-in form at ${at} is not clear (${hide(unclear)}): nothing typed or sent; save the login selectors in the site file` };
+  if (!found) return { why: `no sign-in form found at ${at} (one password box, a user box before it and its button): save login.path, or the login selectors, in the site file` };
   return { user: markOf(found.user), password: markOf(found.password), submit: markOf(found.submit) };
 }
 
 // One row in a fresh context: sign in as the role, set the language, open the page, record.
 async function checkRow(browser, base, site, plan, row, shotDir, timeoutMs) {
   const r = { ...row, loaded: false, why: '', consoleErrors: [], failedRequests: [], lines: [], screenshot: '' };
+  // 2026-12-12 (Codex re-check, PR 111 N11): the whole reason was hidden, so a password "0" turned the site's own address
+  // into "localhost:3[hidden][hidden][hidden]". Only what the page or the browser gave is hidden now (its path, a button's
+  // words, an error's text, the console, the requests, the texts looked for); Sanad's own words and the site's address
+  // stay whole. Every account's password, not only this row's role's (F11).
+  const secrets = secretsOf(site, [row.role]);
+  const hide = (s) => redact(s, secrets);
   const context = await browser.newContext({ locale: row.lang || undefined });
   try {
     if (row.lang && site.language) {
@@ -544,7 +613,7 @@ async function checkRow(browser, base, site, plan, row, shotDir, timeoutMs) {
     await page.goto(base + (saved || row.page), { waitUntil: 'domcontentloaded' });
     // The password is typed only on the site file's own address (a redirect elsewhere gets none).
     if (!SAME(site.url, page.url())) { r.why = `the sign-in page is not on ${site.url}: no password typed`; return r; }
-    const form = await loginForm(page, site.login, timeoutMs);
+    const form = await loginForm(page, site.login, timeoutMs, hide);
     if (form.why) { r.why = form.why; return r; }
     // 2026-12-12 (Codex review PR 111 F10): the address was checked once, before the form loaded; a redirect while it
     // loaded got both the user name and the password. The address is checked again right before each box is filled
@@ -559,14 +628,25 @@ async function checkRow(browser, base, site, plan, row, shotDir, timeoutMs) {
     if (away()) { r.why = away(); return r; }
     await page.fill(form.password, site.secret(row.role));
     if (away()) { r.why = `the sign-in page left ${site.url} before it was sent: nothing sent`; return r; }
+    // The site's cookie names before the form is sent: a new one after it is a sign of a session.
+    const cookieNames = async () => { try { return typeof context.cookies === 'function' ? (await context.cookies(site.url)).map((c) => c.name) : []; } catch { return []; } };
+    const before = new Set(await cookieNames());
     await Promise.all([page.waitForURL(left, { timeout: saved ? timeoutMs : Math.min(timeoutMs, 5000) }).catch(() => null), page.click(form.submit)]);
     // 2026-12-12 (Codex review PR 111 F15): the first password box was checked, and a hidden one before the shown box
     // passed a failed sign-in. Signed in now means: the configured signed-in marker is shown, when the site file names
-    // one; else no password box is shown at all (and, with a saved sign-in path, the browser left it).
+    // one; else the rule below.
+    // 2026-12-12 (Codex re-check, PR 111 F15, N9): "no password box shown anywhere" passed a failed sign-in whose form
+    // disappeared on the same page (a public page then passed), and failed a good one that opened a profile page with a
+    // change-password box. Signed in now needs both: the chosen password box itself is no longer shown, and a sign that
+    // the sign-in worked: the browser left the sign-in page, or the site set a new cookie. An app that signs in on the
+    // same page with neither names its signed-in marker (login.signedIn) in the site file.
     const marker = site.login && typeof site.login.signedIn === 'string' ? site.login.signedIn : '';
-    const ok = marker
-      ? await page.waitForSelector(marker, { state: 'visible', timeout: Math.min(timeoutMs, 5000) }).then(() => true, () => false)
-      : !(await page.locator('input[type="password"]:visible').first().isVisible().catch(() => false)) && (!saved || left(page.url()));
+    let ok;
+    if (marker) ok = await page.waitForSelector(marker, { state: 'visible', timeout: Math.min(timeoutMs, 5000) }).then(() => true, () => false);
+    else {
+      const formGone = !(await page.locator(form.password).first().isVisible().catch(() => false));
+      ok = formGone && (left(page.url()) || (await cookieNames()).some((name) => !before.has(name)));
+    }
     if (!ok) { r.why = 'sign-in failed'; return r; }
     signedIn = true;
     const res = await page.goto(base + row.page, { waitUntil: 'load' });
@@ -576,7 +656,7 @@ async function checkRow(browser, base, site, plan, row, shotDir, timeoutMs) {
     // With a found form, a move back to the sign-in page reads as "opened <path>, not the page" below.
     else if (saved && page.url().includes(saved)) r.why = 'sent back to sign-in';
     // A redirect to another page (a dashboard with status 200) is not the page (review round).
-    else if (pathOf(page.url()) !== pathOf(base + row.page)) r.why = `opened ${pathOf(page.url())}, not the page`;
+    else if (pathOf(page.url()) !== pathOf(base + row.page)) r.why = `opened ${hide(pathOf(page.url()))}, not the page`;
     else r.loaded = true;
     for (const want of textsFor(plan, row)) {
       const missing = [];
@@ -592,15 +672,16 @@ async function checkRow(browser, base, site, plan, row, shotDir, timeoutMs) {
     r.screenshot = shot;   // only once it is saved
     return r;
   } catch (e) {
-    r.why = r.why || String(e.message || e).split('\n')[0].slice(0, 160);
+    // The error's text is hidden before it is cut, so a cut never leaves part of a password.
+    r.why = r.why || hide(String(e.message || e).split('\n')[0]).slice(0, 160);
     return r;
   } finally {
     await context.close().catch(() => null);
     // 2026-12-12 (Codex review PR 111 F11): every account's password, not only this row's role's.
-    const secrets = secretsOf(site, [row.role]);
-    r.why = redact(r.why, secrets);
-    r.consoleErrors = r.consoleErrors.map((t) => redact(t, secrets));
-    r.failedRequests = r.failedRequests.map((t) => redact(t, secrets));
+    r.consoleErrors = r.consoleErrors.map(hide);
+    r.failedRequests = r.failedRequests.map(hide);
+    // 2026-12-12 (Codex re-check, PR 111 F11): a text looked for and not seen went whole to the table and the saved rows.
+    r.lines = r.lines.map((l) => ({ ...l, missing: l.missing.map(hide) }));
   }
 }
 

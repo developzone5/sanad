@@ -39,8 +39,11 @@ const note = (c, name) => p(`${c.notes}/${name}`);
 // its fallback order (models.mjs roleModel): the line gains ", model <alias>," (the Agent tool's model; the agent type keeps
 // its effort). An unknown account keeps the pinned family, as before; no family of the order in the account keeps the line
 // as it was (the launch then names what is missing).
+// 2026-12-12 (Codex re-check, PR 111 N2): a Codex task's worker took its role file's pinned model, past the daily model
+// choice. Its line now names the command that picks it (models.mjs role worker --engine codex: the newest Sol in the
+// account list, and one CODEX MODEL line); the step text stays plain data, so no Codex list is read here.
 const worker = (c) => {
-  if (c.engine === 'codex') return 'sanad-worker';
+  if (c.engine === 'codex') return `sanad-worker, on the model that ${tool(c, 'models.mjs')} role worker --engine codex prints,`;
   const pick = roleModel('worker', { engine: 'claude', env: process.env });
   return pick.fallback && pick.model ? `sanad:sonnet-worker, model ${pick.model},` : 'sanad:sonnet-worker';
 };

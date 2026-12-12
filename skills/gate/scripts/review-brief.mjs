@@ -753,10 +753,11 @@ export function codexRoleModel(role, { codexHome } = {}) {
 // 2026-12-12 (owner): "Codex roles must use the newest model the account has, not a pinned one." -m is the newest model
 // of the role's tier in the account's list (models.mjs codexPick), else the pinned one, else none; every seat carries the
 // one CODEX MODEL line that names the model used and why.
+// 2026-12-12 (Codex re-check, PR 111 N12): a launch on Codex's default model carried a second explanation line under the
+// CODEX MODEL line. Each launch now has exactly one model line: the CODEX MODEL line names the model (or default) and why.
 function codexModel(role, codexHome, env = process.env) {
   const got = codexPick(role, { codexHome, env });
-  if (got.model) return { flag: ` -m "${shq(got.model)}"`, note: [got.line, ''] };
-  return { flag: '', note: [got.line, got.fallback ? `(${got.why}: this launch runs on the Codex default model)` : `(no model setting found for ${role}: this launch runs on the Codex default model)`, ''] };
+  return { flag: got.model ? ` -m "${shq(got.model)}"` : '', note: [got.line, ''] };
 }
 function codexRun({ repo, out, log, prompt, role, codexHome, env = process.env }) {
   const { flag, note } = codexModel(role, codexHome, env);

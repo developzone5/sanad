@@ -136,7 +136,8 @@ test('[item 4] the test writer\'s brief names the worker of the task\'s engine a
   const step = STEPS.find((s) => s.id === 'tests-fix');
   const brief = (engine) => step.lines({ gate: 'G', repo: 'R', notes: 'N', base: 'origin/x', engine, ticket: '', sides: [] }, { lane: 'small', size: 'small', switches: {} }).map((l) => l.text).join('\n');
   assert.match(brief('claude'), /a sanad:sonnet-worker writes the tests/);
-  assert.match(brief('codex'), /a sanad-worker writes the tests/);
+  // 2026-12-12 (Codex re-check PR 111 N2): the Codex worker runs on the daily model that models.mjs prints.
+  assert.match(brief('codex'), /a sanad-worker, on the model that node \S+models\.mjs role worker --engine codex prints, writes the tests/);
   assert.doesNotMatch(brief('codex'), /sonnet-worker/);
   for (const engine of ['claude', 'codex']) assert.match(brief(engine), /\(6\) every new test must fail on the old code/, engine);
   // The agent the Claude line names is one this plugin ships.

@@ -688,7 +688,10 @@ test('the Claude plan is unchanged except its engine line', () => {
   // 2026-12-12 (owner, PR 3 newest Codex model): all three updated on purpose: each Codex launch block holds one
   // `CODEX MODEL: <role> -> <model> (<why>)` line. With that line taken out, each plan hashes to the gold value before it
   // (small 6244c793…, medium b89e630a…, big 9587823a…).
-  const gold = { small: 'a4cc8515fd983a9764a665262186d46cf66b798a4e6c15c0cd22d3abefd704b2', medium: 'fdec7ccce24a6b6a42055305540ed3196179ed534e79c0c63a13e8fa56dba058', big: '647cd1a45d75a069538449662ef168e868160cf785932232a332c96460aff06f' };
+  // 2026-12-12 (Codex re-check PR 111 N12): all three updated on purpose: a Codex launch on the default model drops its
+  // second "(…: this launch runs on the Codex default model)" line; the CODEX MODEL line stays. With that line put back,
+  // each plan hashes to the gold value before it (small a4cc8515…, medium fdec7ccc…, big 647cd1a4…).
+  const gold = { small: 'a6245066704a0c2d4bf2147a18a8602dd390d093c6eaefad72f38931619075bb', medium: '21996d35ffdad479ad36dc149060aff41beb9e8f4af3c472dcea9d7ba21f6048', big: 'e15ffeb9f8059cb9f4897f187ed654dd4deaa14f37726b165faf1705e68e620d' };
   // 2026-11-19 (the pinned-review release): the big hash was updated on purpose. The Big plan's risk and whole-diff
   // seats each got their own question, and the trace list with no signal named holds the after-save question.
   // 2026-11-19: small and medium hashes are untouched (those plans hold no Codex line). The big hash was updated once: it is
@@ -1017,7 +1020,8 @@ test('a --outside file that does not exist is a usage error naming the path; an 
 const modelsA = Object.fromEntries(ROLES.map(r => [r, `m-${r}-a`]));
 const codexLines = t => t.split('\n').filter(l => l.includes('codex exec'));
 const lineOf = (t, file) => codexLines(t).find(l => l.includes(`/${file}"`));
-const MODEL_NOTE = role => `(no model setting found for ${role}: this launch runs on the Codex default model)`;
+// 2026-12-12 (Codex re-check PR 111 N12): one model line per launch; the old "(no model setting found …)" note is gone.
+const MODEL_NOTE = role => `CODEX MODEL: ${role} -> default (Codex default: no pinned model)`;
 
 test('codexRoleModel reads the first model line: spaces, quotes, CRLF, a BOM; missing file or line gives empty and never throws', () => {
   const home = codexHomeWith({ 'sanad-reviewer': 'a-1' }, '\r\n', '\uFEFF');
@@ -1089,7 +1093,7 @@ test('with an empty codex home no Codex line has -m, and each seat carries the o
   const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'codex-home-none-')));
   const big = buildLaunch({ ...engArgs, size: 'big', engine: 'codex', facts: riskFacts, changed: riskChanged, codexHome: home });
   for (const l of codexLines(big)) assert.doesNotMatch(l, / -m "/);
-  assert.equal((big.match(/\(no model setting found for /g) || []).length, 4);
+  assert.equal((big.match(/^CODEX MODEL: \S+ -> default \(Codex default: no pinned model\)$/gm) || []).length, 4);
   for (const [seat, role] of [['Test designer', 'sanad-practical-expert'], ['Fresh eyes (Codex)', 'sanad-risk-reviewer'], ['Risk files (Codex)', 'sanad-risk-reviewer'], ['Whole diff (Codex)', 'sanad-reviewer']]) {
     const section = big.split(/^## /m).find(s => s.startsWith(seat));
     assert.ok(section.includes('\n' + MODEL_NOTE(role) + '\n'), seat);
@@ -1100,7 +1104,7 @@ test('with an empty codex home no Codex line has -m, and each seat carries the o
   // Only one role missing: only its seat carries the note.
   const part = codexHomeWith({ 'sanad-reviewer': 'only-this' });
   const small = buildLaunch({ ...engArgs, size: 'small', engine: 'codex', codexHome: part });
-  assert.match(small, /no model setting found for sanad-risk-reviewer/);
+  assert.match(small, /^CODEX MODEL: sanad-risk-reviewer -> default/m);
   assert.doesNotMatch(small, / -m "/);
 });
 
