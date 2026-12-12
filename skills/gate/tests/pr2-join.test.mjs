@@ -168,7 +168,9 @@ test('[I9][F10] sanad.mjs end prints the TASK REPORT after END DONE, with the to
   fs.mkdirSync(shim);
   fs.writeFileSync(path.join(shim, 'node'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   const projects = path.join(fx.dir, 'projects');
-  const folder = path.join(projects, path.resolve(fx.repo).replace(/[^A-Za-z0-9]/g, '-'));
+  // The repository's real path, as `end` reads it from git: a temp folder is a link on macOS (/var → /private/var) and a
+  // short name on Windows (RUNNER~1), and the project folder is named after the real path.
+  const folder = path.join(projects, fs.realpathSync.native(fx.repo).replace(/[^A-Za-z0-9]/g, '-'));
   fs.mkdirSync(folder, { recursive: true });
   fs.writeFileSync(path.join(folder, 's1.jsonl'), JSON.stringify({ type: 'assistant', timestamp: new Date().toISOString(), requestId: 'q1', message: { id: 'm1', usage: { input_tokens: 1200, output_tokens: 34, cache_creation_input_tokens: 5, cache_read_input_tokens: 7 } } }) + '\n');
   const keep = { PATH: process.env.PATH, SANAD_PROJECTS_DIR: process.env.SANAD_PROJECTS_DIR };
