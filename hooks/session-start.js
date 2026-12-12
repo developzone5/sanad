@@ -5,6 +5,7 @@
  * longer depends on Claude remembering a memory rule:
  *   - current branch + the integration branch (staging → develop → dev)
  *   - one line per owner rule switch that is on (git config sanad.*), none when none is on
+ *   - one line per retired setting still set (sanad.stopRound, sanad.lateCheckLines, sanad.outsideList), once a session
  *   - ahead/behind upstream and vs origin/<integration> (fresh `git fetch`)
  *   - uncommitted file count
  *   - the branch's PR (number, state, draft, base) — and a loud warning when
@@ -124,12 +125,11 @@ const YES = (v) => /^(?:true|yes|on|1)$/i.test(v);
 const TRUE = (v) => v.trim().toLowerCase() === 'true';
 // The task tool reads these values from the first line of Git's output.
 const taskValue = (v) => v.split(/\r?\n/, 1)[0].trimStart();
-const roundOf = (v) => Number(taskValue(v));
-const validRound = (n) => Number.isInteger(n) && n >= 2;
+// 2026-12-12 (owner, PR 2 item 8): sanad.stopRound is retired (review rounds go on until every note is closed); it is
+// no switch any more, and RETIRED_KEYS below names it once per session when it is still set.
 const OWNER_SWITCHES = [
   { key: 'sanad.lane', on: (v) => v.trim().toLowerCase() === 'workflow', means: () => 'a push from this clone skips the independent reviewer' },
   { key: 'sanad.ticketRequired', on: (v) => v.trim() === 'false', means: () => 'a commit subject needs no ticket ID' },
-  { key: 'sanad.stopRound', on: (v) => validRound(roundOf(v)) && roundOf(v) !== 3, means: (v) => 'review rounds stop after round ' + roundOf(v) + ', not round 3' },
   { key: 'sanad.testsOnlyLane', on: (v) => YES(taskValue(v)), means: () => 'a change that touches only tests takes the light path' },
   { key: 'sanad.designChoice', on: (v) => YES(taskValue(v)), means: () => 'the owner chooses between the two designs before a big design is built' },
   { key: 'sanad.carryDecision', on: TRUE, means: () => 'an answer the owner gave in this task can close a later note about the same thing' },
@@ -166,13 +166,48 @@ function ownerSwitchLines() {
     const scope = SCOPE_NAME[hit.scope] || 'unknown scope';
     const setting = sw.key + ' = ' + shown(hit.value, 40) + ' (' + scope + ')';
     const origin = ' [origin: ' + shown(hit.origin, 160) + ']';
-    if (sw.key === 'sanad.stopRound' && hit.value.trim() && !validRound(roundOf(hit.value))) {
-      lines.push('Owner switch invalid: ' + setting + ' — use a whole number of 2 or more' + origin);
-    } else if (sw.on(hit.value)) {
-      lines.push('Owner switch on: ' + setting + ' — ' + sw.means(hit.value) + origin);
-    }
+    if (sw.on(hit.value)) lines.push('Owner switch on: ' + setting + ' — ' + sw.means(hit.value) + origin);
   }
   return lines;
+}
+
+// 2026-12-12 (owner, PR 2 item 8: "An old setting that was deleted gets one clear line naming its replacement, shown once,
+// and it never blocks the work."): the old slow path's switches are gone. A retired key still set in any scope (this
+// repository, global, system, the command line) gets one plain line, on screen and in the context, once per session: the
+// session ids already told are kept in <state>/sanad-retired-said.json (the Sanad state folder, never a session folder),
+// so a resume or a compact of the same session says nothing again. With no session id, or a record that cannot be read
+// or written, the line is said (saying it twice is better than never). It never blocks and changes no setting.
+const RETIRED_KEYS = [
+  { key: 'sanad.stopRound', instead: 'review rounds now go on until every note is closed' },
+  { key: 'sanad.lateCheckLines', instead: 'the second look no longer waits for check lines' },
+  { key: 'sanad.outsideList', instead: 'items outside the ticket go to the one backlog file' },
+];
+const RETIRED_PATTERN = '^sanad\\.(' + RETIRED_KEYS.map((k) => k.key.split('.')[1].toLowerCase()).join('|') + ')$';
+const SAID_FILE = 'sanad-retired-said.json', SAID_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
+const stateDir = () => process.env.SANAD_STATE_DIR || path.join(os.homedir(), '.claude', 'state');
+function retiredLines() {
+  const set = new Set(switchRecords(RETIRED_PATTERN).map((r) => r.key));
+  const found = RETIRED_KEYS.filter((k) => set.has(k.key.toLowerCase()));
+  if (!found.length) return [];
+  const id = String(input.session_id || '').trim().toLowerCase();
+  let said = {};
+  const file = path.join(stateDir(), SAID_FILE);
+  if (id) {
+    try { said = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { said = {}; }
+    if (!said || typeof said !== 'object' || Array.isArray(said)) said = {};
+  }
+  const before = id && said[id] && Array.isArray(said[id].keys) ? said[id].keys : [];
+  const fresh = found.filter((k) => !before.includes(k.key));
+  if (id && fresh.length) {
+    try {
+      const now = Date.now();
+      for (const k of Object.keys(said)) if (!(said[k] && now - said[k].at < SAID_KEEP_MS)) delete said[k];
+      said[id] = { at: now, keys: [...before, ...fresh.map((k) => k.key)] };
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify(said));
+    } catch (e) { /* not kept: the next start of this session says it again */ }
+  }
+  return fresh.map((k) => 'Sanad setting ' + k.key + ' is no longer used: ' + k.instead + '.');
 }
 
 // 2026-12-10 (owner, plugin PR): what Sanad needs outside its plugin folder (settings, Codex files, the push-lock pointer)
@@ -300,6 +335,8 @@ try {
   if (oldNode) head.push(oldNode);
   const oldGit = gitOldLine();
   if (oldGit) head.push(oldGit);
+  // A retired setting (PR 2 item 8), also outside a git repository: a global one is read there too.
+  try { for (const l of retiredLines()) { head.push(l); notices.push(l); } } catch (e) { /* never blocks the start */ }
   if (run('git', ['rev-parse', '--is-inside-work-tree']) !== 'true') {
     if (!gitRuns()) head.push(GIT_MISSING);
     emitted = true;

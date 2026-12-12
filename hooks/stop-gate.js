@@ -32,7 +32,7 @@
  *    the same unverified change only warns (the claim lock still holds a pass claim or a push command). A new
  *    edit or a new failure blocks once again. No memory (it cannot be read or written): block as before.
  *  - a block reason of this file ends with its rule id in round brackets: (SG-UNVERIFIED), (SG-FAILED),
- *    (SG-PENDING), (SG-CLAIM), (SG-GO-ON). The guard report counts blocks by these ids. The open-notes list ends with its id
+ *    (SG-PENDING), (SG-CLAIM), (SG-GO-ON), (SG-WAIT), (SG-ASK). The guard report counts blocks by these ids. The open-notes list ends with its id
  *    (SG-NOTES); review-notes.test.mjs pins the end of that text. It is known by its first words, and when it
  *    joins another block it comes after that block's id.
  *
@@ -154,7 +154,8 @@ lastScan = r;
 //  - The host sends the final text (last_assistant_message). Its own `NOTE n: …` lines count at once:
 //    the transcript may not hold it yet (follow-up C). The lock then holds on every such stop, also a
 //    repeated one, so the author cannot get past it by saying PASS twice (follow-up B); the way out is to
-//    answer the notes, or to stop with a question to the user and no verdict or push command.
+//    answer the notes, or to stop with no verdict or push command (a question to the user only where the ask rule,
+//    SG-ASK below, allows one).
 //  - Runaway guard: after 5 such blocks in a row in one session the 6th only warns and the count starts
 //    again; any stop that passes this check clears the count. A count that cannot be kept (no state
 //    folder for this transcript) falls back to the older rule below.
@@ -333,11 +334,54 @@ try {
 // to this block (out()); a final text of lines sent alone gets this block, not SG-GO-ON. The same 5-in-a-row count as
 // the locks above (key '#job'): the 6th stop in a row passes, so a job the scanner cannot see close never locks a session.
 // Any error: no block.
-const ASK_END = /\?[\s*_)"'`»]*$/;
+// 2026-12-12 (owner, PR 2 item 5): a question passes this rule only when the ask rule (SG-ASK, below) allows it: at the
+// plan stop, or for one of its exceptions. The plan's own message passes with or without a question mark: the warm copies
+// and the build run in the background while the owner reads the plan (PR 2 item 9), and nothing waits on them.
+// A question ends with ?, the Arabic ؟ or the full-width ？ (Sanad replies in the developer's language).
+const ASK_END = /[?？؟][\s*_)"'`»]*$/;
 function asksUser(text) {
   const lines = String(text || '').replace(/```[\s\S]*?```|~~~[\s\S]*?~~~/g, '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   return lines.length > 0 && ASK_END.test(lines[lines.length - 1]);
 }
+// The ask rule (2026-12-12, owner, PR 2 item 5: "Never end a turn with a step left to do. Accept the owner's short reply.
+// No question in the middle of a task: questions come at the plan stop only."). Inside a Sanad task (taskOpen), a final
+// text whose last line asks the user a question is refused, unless it is one of these (decision D5):
+//  - the plan stop: the plan's own message (its size line `▸ size:` or its `LANE:` line), or any stop while the task's
+//    timer shows no code edit yet (lib/timer-idle.cjs autoStage marks `code` at the first edit of a code file; a warm proof
+//    copy or a build run while the owner reads the plan marks `proof` or `tests`, which stay before the go);
+//  - a push or PR approval (the ship brief, a push command, a PR to open), the browser check, a one-way door (CLAUDE.md
+//    "Conflicts and one-way doors", an override of a rule), a blocker with no safe default, and the end list (asked once,
+//    at the end; notes.mjs ask), each known by its words (ASK_ALLOWED).
+// Otherwise the author takes the safe default, records it for the end list (notes.mjs decide --kind mine) and goes on.
+// The timer is the one task state a hook already reads (taskOpen); the task's notes folder is never read by a guard.
+// Which wins: SG-WAIT (above) comes first; a final text of lines sent alone keeps SG-GO-ON; then this
+// rule, before every exit below (a verified stop included: the turn must not end mid-task). One hold per text (key '#ask'
+// in the count file of the notes lock: the same text again passes, the author judged it an exception) and the same
+// 5-in-a-row count as the rules above (key '#askrun'), so it never locks a session. Any error: no block.
+const PLAN_TEXT = /^[\s>*_]*(?:▸\s*size:|LANE:)/im;
+const PAST_PLAN = new Set(['code', 'first code edit', 'checks before review', 'review']);
+const ASK_ALLOWED = [
+  // A push or PR approval: the ship brief (`Pushing <branch> → PR base <base>`), a push, a PR to open or publish.
+  /\bpush(?:es|ed|ing)?\b|→\s*PR base\b|\b(?:open|create|draft|ready)\b[^\n?]{0,40}\b(?:PR|pull request)\b|\bpublish/i,
+  // The browser check.
+  /\bbrowser\b|https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?![\w.-])|\bacceptance\b|المتصفح/i,
+  // A one-way door, or an override of a rule (CLAUDE.md "Conflicts and one-way doors").
+  /\b(?:drop|truncate|force[- ]push|rotat(?:e|ion)|prod(?:uction)?|irreversible|one-way|migration down|volume prune|mass delete|override)\b|\bhistory rewrite|\brewrite (?:the )?history|\bcannot be undone|\bcan['’]t be undone|\bnot recoverable|\bunrecoverable|\bdelet(?:e|ing)\b[^\n?]{0,40}\b(?:branch|rows?|data|tables?|database|db|volumes?|records?)\b|حذف/i,
+  // A blocker with no safe default.
+  /🔴|\bblock(?:er|ed)\b|\bno safe default\b|\bcan(?:not|['’]t) (?:go on|continue|proceed|reproduce)\b/i,
+  // The end list, asked once at the end (notes.mjs ask: `[N<n>] … · Recommended: …`).
+  /\bend list\b|\bRecommended:/i,
+];
+// True while the task's timer shows no code edit yet; any doubt reads as before the code (no block).
+function beforeCode() {
+  try {
+    const state = process.env.SANAD_STATE_DIR || path.join(require('os').homedir(), '.claude', 'state');
+    const dir = fs.readFileSync(path.join(state, require('./lib/timer-idle.cjs').pointerName(input)), 'utf8').trim();
+    const marks = fs.readFileSync(path.join(dir, 'timer.tsv'), 'utf8').split(/\r?\n/);
+    return !marks.some((l) => { const [, kind, ...rest] = l.split('\t'); return kind === 'step' && PAST_PLAN.has(rest.join(' ').replace(/^resumed: /, '').trim()); });
+  } catch (e) { return true; }
+}
+function askAllowed(text) { const t = String(text || ''); return PLAN_TEXT.test(t) || ASK_ALLOWED.some((re) => re.test(t)) || beforeCode(); }
 function jobWaitCommand(job) {
   const waiter = path.join(__dirname, '..', 'skills', 'gate', 'scripts', 'wait-job.mjs').replace(/\\/g, '/');
   if (job.file) return 'node ' + waiter + ' "' + String(job.file).replace(/\\/g, '/') + '"';
@@ -345,7 +389,8 @@ function jobWaitCommand(job) {
 }
 try {
   const jobs = Array.isArray(r.openJobs) ? r.openJobs.filter((j) => j && j.id) : [];
-  const ask = asksUser(typeof input.last_assistant_message === 'string' ? input.last_assistant_message : '');
+  const said = typeof input.last_assistant_message === 'string' ? input.last_assistant_message : '';
+  const ask = jobs.length > 0 && (PLAN_TEXT.test(said) || (asksUser(said) && askAllowed(said)));
   if (jobs.length && !ask && require('./lib/timer-idle.cjs').taskOpen(input)) {
     let hold = !input.stop_hook_active;
     const count = notesBlockCount((n) => (n >= NOTES_BLOCKS_MAX ? 0 : n + 1), '#job');
@@ -361,11 +406,38 @@ try {
         reason: (job.ended
           ? 'A background job of this task ended and its result is unread: ' + name + more + '. The task is not done, so do not end the turn: run `' + wait + '` now, read its result, then go on.'
           : 'A background job of this task still runs: ' + name + more + '. The task is not done, so do not end the turn to wait for it: run `' + wait + '` in the foreground now (Bash timeout 600000; run it again while it says the job still runs), read its result, then go on.') +
-          ' Stop only to ask the user a real question. (SG-WAIT)',
+          ' Stop only for a question the rules allow: at the plan stop, or for a one-way door, a push or PR approval, the browser check or a blocker with no safe default. (SG-WAIT)',
       });
     }
   } else notesBlockCount(() => 0, '#job');
 } catch (e) { /* the wait rule is an extra; the stop goes on */ }
+
+// The ask rule (SG-ASK; see ASK_ALLOWED above).
+try {
+  const last = typeof input.last_assistant_message === 'string' ? input.last_assistant_message : '';
+  if (!goOnBlock && asksUser(last) && require('./lib/timer-idle.cjs').taskOpen(input) && !askAllowed(last)) {
+    const hash = require('crypto').createHash('sha1').update(last.replace(/\r/g, '').trim()).digest('hex');
+    let first = !input.stop_hook_active;
+    notesBlockCount((n) => { first = n !== goOnMark(hash); return goOnMark(hash); }, '#ask');
+    let hold = first;
+    if (hold) {
+      const count = notesBlockCount((n) => (n >= NOTES_BLOCKS_MAX ? 0 : n + 1), '#askrun');
+      if (count !== null) hold = count < NOTES_BLOCKS_MAX;
+    }
+    if (hold) {
+      const next = path.join(__dirname, '..', 'skills', 'gate', 'scripts', 'sanad.mjs').replace(/\\/g, '/');
+      const notes = path.join(__dirname, '..', 'skills', 'gate', 'scripts', 'notes.mjs').replace(/\\/g, '/');
+      const repo = taskFolder();
+      out({
+        decision: 'block',
+        reason: 'Your last message ends with a question to the user in the middle of the task, and the task is not done: do not stop to ask it. ' +
+          'Take the safe default, record it for the end list (`node ' + notes + ' decide --kind mine --words "<the choice>" --why "<the reason>" --notes <the notes folder>`), ' +
+          'and go on with the next step (`node ' + next + ' next' + (repo ? ' --repo "' + repo + '"' : '') + '` prints it). ' +
+          'Stop for the user only at the plan stop, or for a one-way door, a push or PR approval, the browser check or a blocker with no safe default: then say which in that message. (SG-ASK)',
+      });
+    }
+  } else notesBlockCount(() => 0, '#askrun');
+} catch (e) { /* the ask rule is an extra; the stop goes on */ }
 function shownJob(command) { const c = String(command || '').replace(/\s+/g, ' ').trim(); return c.length > 120 ? c.slice(0, 117) + '…' : c; }
 
 // Review (2026-12-08, Codex): a session with a passing run and no edit of its own goes on to the git judge (direction 2,
