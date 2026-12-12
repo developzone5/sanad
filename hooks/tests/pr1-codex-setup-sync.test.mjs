@@ -158,10 +158,20 @@ test('[codex 109 F28] a sync whose lock was taken over while it paused neither t
 // certain: A's exit removes its lock with `rm`, and a fake `rm` asked to remove the lock (or a renamed copy of it) first
 // lets sync B take the lock (once): B finds the lock dead, removes it, makes its own with B's id and B's mark file. Then
 // the asked removal runs. A must leave B's lock.
+// 2026-12-12: the fake names the real rm by its full path, found before the fake is first on PATH. It used
+// `command -p -v rm`, but Bash 3.2 (macOS) ignores -p beside -v: the fake found itself and ran itself forever, and the
+// macOS job ran out of time.
+function realRm() {
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) if (key.toUpperCase() === 'PATH') delete env[key];
+  env.PATH = [BASH.tools, process.env.PATH].filter(Boolean).join(path.delimiter);
+  return execFileSync(BASH.exe, ['-c', 'command -v rm'], { env, encoding: 'utf8', windowsHide: true }).trim();
+}
+const REAL_RM = realRm();
 const FAKE_RM = `#!/usr/bin/env bash
 d="$(dirname "$0")"
 lock="$SANAD_STATE_DIR/remote-sync.lock"
-rm=$(command -p -v rm)
+rm='${REAL_RM}'
 for f in "$@"; do
   case "\${f##*/}" in remote-sync.lock|remote-sync.lock.*) ;; *) continue ;; esac
   echo "$*" >> "$d/rm.log"
@@ -176,6 +186,7 @@ const PLAIN_SSH = FAKE_SSH.replace(/ {2}\*"fetch -q origin"\*\)\n[\s\S]*?;;\n/, 
 
 test('[recheck 109 F28] a sync whose lock is taken over right after its owner check leaves the new holder\'s lock in place', async () => {
   assert.notEqual(PLAIN_SSH, FAKE_SSH, 'the plain fake ssh has no takeover');
+  assert.match(REAL_RM, /^\/\S*rm(\.exe)?$/, `the fake rm runs the real rm by its full path, not itself: ${REAL_RM}`);
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-sync-n-'));
   try {
     const bin = path.join(root, 'bin'), repo = path.join(root, 'repo'), state = path.join(root, 'state');
