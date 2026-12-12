@@ -417,10 +417,13 @@ test('ESLint errors and a warning-limit nonzero exit still block', () => {
     assert.equal(invoke('stop-gate.js', [...edit(), ...command('lint', 'npx eslint src', output)]).decision, 'block');
   }
 });
-test('legacy compound failures stay unresolved when step provenance is unavailable', () => {
-  assert.equal(invoke('stop-gate.js', [...edit(),
-    ...command('red', 'git stash push; dotnet test Backend.Tests.csproj; git stash pop', 'SETUP_EXIT=0\nFailed! - Failed: 1, Passed: 0\nTEST_EXIT=1\nCLEANUP_EXIT=0'),
-    ...command('green', 'dotnet test Backend.Tests.csproj', 'Passed: 1\nTEST_EXIT=0')]).decision, 'block');
+// 2026-12-11 (owner, PR 1 item 5): changed on purpose. A stash bundle that ran the test on the code set aside, and surely
+// put the code back, was red on purpose: the stop gate no longer counts it as a failed check, so the green run after the
+// edit stands. The push guard still counts the bundle's failure (whole-command identity).
+test('legacy compound failures stay unresolved for the push guard; a restored red bundle is no failed check at the stop', () => {
+  const red = command('red', 'git stash push; dotnet test Backend.Tests.csproj; git stash pop', 'SETUP_EXIT=0\nFailed! - Failed: 1, Passed: 0\nTEST_EXIT=1\nCLEANUP_EXIT=0');
+  assert.equal(invoke('stop-gate.js', [...edit(), ...red, ...command('green', 'dotnet test Backend.Tests.csproj', 'Passed: 1\nTEST_EXIT=0')]).decision, 'allow');
+  assert.equal(invoke('policy-guard.js', [...red, ...fullProof()]).decision, 'deny', 'the push guard still counts the red bundle');
 });
 test('a red test never excuses failed or unproven restoration', () => {
   for (const [text, isError, extra] of [
@@ -438,10 +441,15 @@ test('an identical complete retry clears an attributed compound failure', () => 
   assert.equal(invoke('stop-gate.js', [...edit(), ...command('red', cmd, 'SETUP_EXIT=0\nFailed! - Failed: 1, Passed: 0\nCLEANUP_EXIT=0'), ...command('green', cmd, 'Passed!  - Failed:     0, Passed:     1')]).decision, 'allow');
   assert.equal(invoke('stop-gate.js', [...edit(), ...command('red', cmd, 'SETUP_EXIT=0\nFailed! - Failed: 1, Passed: 0\nCLEANUP_EXIT=0'), ...command('green', cmd, 'Passed: 1')]).decision, 'block', 'no summary: the hidden run proves nothing');
 });
+// 2026-12-11 (owner, PR 1 item 5): changed on purpose. The red run was a restored stash bundle, which the stop gate no
+// longer counts (red on purpose); the identity rule is now shown with a plain red run. The push guard keeps the bundle.
 test('environment overrides are part of the verification identity', () => {
   assert.equal(invoke('stop-gate.js', [...edit(),
-    ...command('red', 'git stash push; ASPNETCORE_ENVIRONMENT=Integration dotnet test Backend.Tests.csproj; git stash pop', 'SETUP_EXIT=0\nFailed! - Failed: 1, Passed: 0\nCLEANUP_EXIT=0'),
+    ...command('red', 'ASPNETCORE_ENVIRONMENT=Integration dotnet test Backend.Tests.csproj', 'Failed! - Failed: 1, Passed: 0', true),
     ...command('green', 'dotnet test Backend.Tests.csproj', 'Passed: 1')]).decision, 'block');
+  assert.equal(invoke('policy-guard.js', [
+    ...command('red', 'git stash push; ASPNETCORE_ENVIRONMENT=Integration dotnet test Backend.Tests.csproj; git stash pop', 'SETUP_EXIT=0\nFailed! - Failed: 1, Passed: 0\nCLEANUP_EXIT=0'),
+    ...command('green', 'dotnet test Backend.Tests.csproj', 'Passed: 1'), ...fullProof()]).decision, 'deny');
 });
 test('native setup and cleanup failures cannot be hidden by the final display', () => {
   for (const marker of ['SETUP_EXIT=1', 'CLEANUP_EXIT=1']) assert.equal(invoke('stop-gate.js', [...edit(),

@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { askSecondPc } from './second-pc-fixture.mjs';
 
 // 2026-11-15 (role-sync task), two proof time losses:
 // 1. One break kept a lock held, so its run waited the full 15 minutes while its peers had each finished in about
@@ -102,6 +103,8 @@ function fakeHome(preflight, sync = 'echo "FAILED: stand-in sync, the test stops
 function remoteFixture() {
   const f = fixture();
   for (const [k, v] of [['sanad.remoteHost', 'pc-test'], ['sanad.remoteRepo', 'C:/r/repo'], ['sanad.remoteDbContainer', 'eq-mysql']]) f.git('config', k, v);
+  // 2026-12-11 (owner, PR 1 item 3): the proof goes to the test machine only when the owner asked for it in the task.
+  askSecondPc(f.repo, { state });
   return f;
 }
 const dotnet = ['--', 'dotnet', 'test', 'A.Tests/A.Tests.csproj'];

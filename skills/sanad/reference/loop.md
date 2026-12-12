@@ -35,8 +35,8 @@ Before code, `sanad.mjs size --files <planned files> --names <names>` saves the 
 
 ## Step 1 — Understand
 
-1. **Test machine.** With `git config sanad.remoteHost` set, start `remote-preflight.sh --connect` in the background ([remote-host.md](remote-host.md)). Server proof: rare cases, Warm copies.
-2. **Lines file.** Save the ticket text as is; `lines.mjs --from <ticket text file>` numbers its lines T1..Tn (`<notes>/lines.md`; text kept as `<notes>/ticket.md`). No ticket: the user's words, plus `--no-ticket`. Chat and ticket differ: quote both, ask which holds.
+1. **Test machine.** One PC is the default. A saved `git config sanad.remoteHost` only says where the second PC is; it is never a reason to use it. Sanad uses it only when the owner asks for it in plain words for this task. After `sanad.mjs start`, record that ask with `node ${CLAUDE_PLUGIN_ROOT}/skills/gate/scripts/sanad.mjs remote --repo <repo> --notes <notes> --words "<the owner's exact words>"`, then start `remote-preflight.sh --connect` in the background ([remote-host.md](remote-host.md)). No ask, or a refused one: the whole task runs on this PC. Server proof: rare cases, Warm copies.
+2. **Lines file.** Save the ticket text as is; `lines.mjs --from <ticket text file>` numbers its lines T1..Tn (`<notes>/lines.md`; text kept as `<notes>/ticket.md`). No ticket: the user's words. A commit subject needs a ticket ID only when the ticket text holds one; `--no-ticket` is needed only under `git config sanad.ticketRequired true`. Chat and ticket differ: quote both, ask which holds.
 3. **Read the code** (CLAUDE.md, Read before you touch). `sanad.mjs start --names` runs item 4 and item 6's brief at once; the plan waits for both.
 4. **Places list (rule 1).** Name each touched function, rule, helper, constant, error code, text key and field:
    `places.mjs --names <name1,name2,...>`
@@ -71,7 +71,7 @@ After the go, a choice with my pick that can be undone is no question: `DECIDED:
 4. **Breaks** (Big; Medium with a risk signal). `<notes>/breaks.json` comes from `breaks.mjs` (`seed`, then `add (--put <text> | --put-file <file>) --must-fail <words>`), never typed. One break per rule; `mustFail` names only its tests.
 5. **Proof (rule 3).** `red-proof.mjs --old <base> --files <fix files> --breaks <notes>/breaks.json --then-green -- <test command>`.
    No break plan: no `--breaks`, add `--strict-tests` (one run). Server and page proofs may run together. Never show a red run by hand.
-6. **Suite (rule 4)** as CLAUDE.md "Verify fast" says; no edit while it runs, never straight over ssh.
+6. **Suite (rule 4)** as CLAUDE.md "Verify fast" says; no edit while it runs, never straight over ssh (an ssh run goes through the evidence helper: remote-host.md).
 7. **Browser check (rule 6).** `browser-check.mjs run` starts the app; on `not done`, quote it, go on. The rest: rare cases, Browser check.
 
 Exit: `▸ built: <n> files changed, <n> tests pass, checks clean`.

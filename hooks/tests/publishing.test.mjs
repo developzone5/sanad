@@ -69,7 +69,8 @@ test('publishing regressions use real Git and hook processes, never a real push'
    assert.equal(git(['rev-parse','@{u}^{commit}']).trim(),head);
    const observed=inspect('gh pr create --draft --base staging --head fix/probe');
    assert.equal(observed.permissionDecision,'deny');
-   assert.match(observed.permissionDecisionReason,/requires a completed evidence\.mjs check/);
+   // 2026-12-11 (owner, PR 1 item 6): the refusal is one line, "Missing: <what>. Run: <command>".
+   assert.match(observed.permissionDecisionReason,/Missing: a completed evidence\.mjs check/);
   });
   await t.test('an explicit empty solution project is rejected',()=>{
    fs.writeFileSync(path.join(repo,'tsconfig.json'),JSON.stringify({files:[],references:[{path:'./tsconfig.app.json'}]}));

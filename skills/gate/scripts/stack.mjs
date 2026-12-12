@@ -24,12 +24,20 @@ import { isMain } from './is-main.mjs';
 
 // The marker files of a language with no playbook are read too (review 2026-12-11, N8): a React page with a Python API
 // is not a proven stack.
+// 2026-12-11 (owner, PR 1 item 11, open item 6 of PR #108): one list of Python's marker files, read by this file and by
+// project.mjs (its usual Python command): `api/setup.cfg` beside React was proven, because setup.cfg was in one list only.
+export const PYTHON_MARKERS = ['pyproject.toml', 'setup.py', 'setup.cfg', 'requirements.txt', 'Pipfile'];
+const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const PYTHON_NAMES = PYTHON_MARKERS.map(escape).join('|');
 const LANGUAGE_FILES = [
-  [/(?:^|\/)(?:pyproject\.toml|setup\.py|requirements\.txt)$/i, 'Python'], [/(?:^|\/)go\.mod$/i, 'Go'], [/(?:^|\/)Cargo\.toml$/i, 'Rust'],
+  [new RegExp(`(?:^|/)(?:${PYTHON_NAMES})$`, 'i'), 'Python'], [/(?:^|\/)go\.mod$/i, 'Go'], [/(?:^|\/)Cargo\.toml$/i, 'Rust'],
   [/(?:^|\/)(?:pom\.xml|build\.gradle(?:\.kts)?)$/i, 'Java'], [/(?:^|\/)composer\.json$/i, 'PHP'], [/(?:^|\/)Gemfile$/i, 'Ruby'],
   [/(?:^|\/)mix\.exs$/i, 'Elixir'], [/(?:^|\/)Package\.swift$/i, 'Swift'],
 ];
-export const STACK_FILE = /(?:^|\/)(?:[^/]+\.csproj|Directory\.Packages\.props|package\.json|(?:docker-)?compose(?:\.[^/]+)?\.ya?ml|schema\.prisma|pyproject\.toml|setup\.py|requirements\.txt|go\.mod|Cargo\.toml|pom\.xml|build\.gradle(?:\.kts)?|composer\.json|Gemfile|mix\.exs|Package\.swift)$/i;
+// 2026-12-11 (owner, PR 1 item 11, open item 13 of PR #108): a marker file in a folder of docs, examples or CI set-up is
+// not the project's own code (a docs site's requirements.txt): it does not make the stack unproven.
+const NOT_CODE = /(?:^|\/)(?:docs|doc|examples|samples|\.github|website)\//i;
+export const STACK_FILE = new RegExp(`(?:^|/)(?:[^/]+\\.csproj|Directory\\.Packages\\.props|package\\.json|(?:docker-)?compose(?:\\.[^/]+)?\\.ya?ml|schema\\.prisma|${PYTHON_NAMES}|go\\.mod|Cargo\\.toml|pom\\.xml|build\\.gradle(?:\\.kts)?|composer\\.json|Gemfile|mix\\.exs|Package\\.swift)$`, 'i');
 const SKIP = /(?:^|\/)(?:node_modules|\.claude|\.agents|\.codex|vendor|dist|build|bin|obj)\//i;
 
 export function cacheDir() { return process.env.SANAD_STATE_DIR ? path.join(process.env.SANAD_STATE_DIR, 'stack') : path.join(os.homedir(), '.claude', 'state', 'stack'); }
@@ -72,7 +80,7 @@ export function parse(files) {
   const dbAdd = (db, version) => { if (!out.databases.has(db) || (!out.databases.get(db) && version)) out.databases.set(db, version || ''); };
   for (const [name, text] of files) {
     const language = LANGUAGE_FILES.find(([re]) => re.test(name));
-    if (language) { if (!out.languages.has(language[1])) out.languages.set(language[1], name); continue; }
+    if (language) { if (!NOT_CODE.test(name) && !out.languages.has(language[1])) out.languages.set(language[1], name); continue; }
     if (/\.csproj$/i.test(name)) {
       for (const m of text.matchAll(/<TargetFrameworks?>([^<]+)<\/TargetFrameworks?>/gi)) {
         for (const tfm of m[1].split(';')) { const v = /^net(\d+)\.\d+/i.exec(tfm.trim()); if (v && Number(v[1]) >= 5) out.dotnet.push(Number(v[1])); }
@@ -158,7 +166,8 @@ function inputs(repo) {
 
 // The saved result's shape. 2 (2026-12-11): `proven` and `unproven`; a result saved before them is read again, never reused.
 // 3 (2026-12-11, N8): the marker files of other languages count; a result saved without them is read again.
-const CACHE_VERSION = 3;
+// 4 (2026-12-11, PR 1 item 11): setup.cfg and Pipfile are Python markers, and markers under docs or examples do not count.
+const CACHE_VERSION = 4;
 
 // The stack of a repository; reuses the saved result while its stack files are unchanged.
 export function readStack(repoPath, { fresh = false } = {}) {

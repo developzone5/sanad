@@ -291,13 +291,21 @@ test('one proof per round: the proof is not offered before the checks pass on th
   assert.deepEqual(ids(facts({ round: 1, pins: [pin], lastPin: pin, selfRead: 'h1' })), ['self-read']);
 });
 
-test('the start step adds --no-ticket when the ticket text file holds no ticket ID', async () => {
+// 2026-12-11 (owner, PR 1 item 8): only where the commit check would ask for an ID (f.ticket.required, ticketRule).
+test('the start step adds --no-ticket when the ticket text file holds no ticket ID and an ID is asked for', async () => {
   const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ticket-'));
-  const f = facts({ has: { lines: false } });
-  const cmd = (body) => { fs.writeFileSync(path.join(dir, 'ticket-text.md'), body); return render(due(f), { ...ctx, notes: dir.split(path.sep).join('/') }, f).join('\n'); };
-  assert.doesNotMatch(cmd('LRK-843 show the date'), /--no-ticket/);
-  assert.match(cmd('show the date in the list'), /lines\.mjs --from .* --out .* --no-ticket --repo '\/r\/my repo'/);
+  const cmd = (body, ticket) => {
+    const f = facts({ has: { lines: false }, ticket });
+    fs.writeFileSync(path.join(dir, 'ticket-text.md'), body);
+    return render(due(f), { ...ctx, notes: dir.split(path.sep).join('/') }, f).join('\n');
+  };
+  const asked = { hasId: false, marked: false, required: true };
+  assert.doesNotMatch(cmd('LRK-843 show the date', { ...asked, hasId: true }), /--no-ticket/);
+  assert.match(cmd('show the date in the list', asked), /lines\.mjs --from .* --out .* --no-ticket --repo '\/r\/my repo'/);
+  assert.doesNotMatch(cmd('show the date in the list', { ...asked, required: false }), /--no-ticket/, 'no ID asked: no mark');
+  assert.doesNotMatch(cmd('show the date in the list', { ...asked, marked: true }), /--no-ticket/, 'marked already');
+  assert.doesNotMatch(cmd('show the date in the list', undefined), /--no-ticket/, 'no ticket facts: no mark');
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -322,12 +330,14 @@ test('the ready step prints the browser check for a page side, and nothing for a
   assert.match(page, /the change touches a page: write \/n\/browser-plan\.json from the ticket \(pages, roles, languages/);
   assert.match(page, /the run below starts the app itself/);
   // Review (2026-12-02): without a test machine, or without its start command, nothing starts the app, and the line says so.
-  const told = (config) => ready.lines(ctx, facts({ config })).map((l) => l.text).join(' ');
-  for (const config of [{}, { remotehost: 'pc2' }, { remotewebup: 'up' }]) {
-    assert.match(told(config), /start the app first at the address of the accounts record/);
-    assert.doesNotMatch(told(config), /the run below starts the app itself/);
+  // 2026-12-11 (owner, PR 1 item 3): the test machine is switches.remoteHost, set only when the owner asked for it in this
+  // task; a saved config.remotehost alone starts nothing there.
+  const told = (config, remoteHost = '') => ready.lines(ctx, facts({ config, switches: { ...facts().switches, remoteHost } })).map((l) => l.text).join(' ');
+  for (const [config, host] of [[{}, ''], [{}, 'pc2'], [{ remotewebup: 'up' }, ''], [{ remotehost: 'pc2', remotewebup: 'up' }, '']]) {
+    assert.match(told(config, host), /start the app first at the address of the accounts record/);
+    assert.doesNotMatch(told(config, host), /the run below starts the app itself/);
   }
-  assert.match(told({ remotehost: 'pc2', remotewebup: 'up' }), /the run below starts the app itself/);
+  assert.match(told({ remotehost: 'pc2', remotewebup: 'up' }, 'pc2'), /the run below starts the app itself/);
   assert.doesNotMatch(page, /remote-web\.sh/);
   assert.match(page, /node \/g\/browser-check\.mjs run --notes \/n --repo '\/r\/my repo'\nits table and screenshot paths go in the final report/);
   assert.ok(page.search(/browser-check\.mjs run/) < page.search(/notes\.mjs verdict --gate/), 'before the gate and ready list');

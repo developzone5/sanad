@@ -9,6 +9,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { gitBash, bashEnv } from '../scripts/git-bash.mjs';
+import { askedRepo } from './second-pc-fixture.mjs';
 
 const launcher = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'scripts', 'remote', 'orca-launch.sh');
 
@@ -26,7 +27,10 @@ function launch(role) {
     'exit 0', ''].join('\n'), { mode: 0o755 });
   const env = bashEnv();
   const key = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') || 'PATH';
-  const r = spawnSync(gitBash().exe, [launcher, '--role', role, 'env', 'C:/w', 'C:/b.md'], { encoding: 'utf8', windowsHide: true, env: { ...env, [key]: bin + path.delimiter + (env[key] || '') } });
+  // 2026-12-11 (PR 1 item 3): an agent starts on the remote host only when the owner asked for the second PC in the task.
+  const asked = askedRepo();
+  const r = spawnSync(gitBash().exe, [launcher, '--role', role, 'env', 'C:/w', 'C:/b.md'], { cwd: asked.repo, encoding: 'utf8', windowsHide: true, env: { ...env, ...asked.env, [key]: bin + path.delimiter + (env[key] || '') } });
+  fs.rmSync(asked.root, { recursive: true, force: true });
   const sent = fs.existsSync(args) ? fs.readFileSync(args, 'utf8').split(/\r?\n/) : [];
   return { r, effort: sent[sent.indexOf('--effort') + 1] };
 }

@@ -36,7 +36,8 @@
 //     passes and every compiler error is a test using a new name absent from the old code. A build
 //     failure proves a test only with a caught break that names it (2026-11-20).
 //   - A break is caught only when every test a mustFail part names fails, matched by the test's own
-//     title (vitest: the last part of "file > describe > test"; dotnet: the method or DisplayName),
+//     title (vitest, and node --test in its TAP or spec report: the last part of "file > describe > test"; dotnet: the
+//     method or DisplayName),
 //     and every test in the changed test files whose title holds that part fails. A break that does
 //     not compile or run (ReferenceError, SyntaxError, "is not defined", a compiler error) or changes
 //     nothing is BREAK INVALID.
@@ -186,11 +187,15 @@ const REMOTE_SCRIPTS = fileURLToPath(new URL('../../../scripts/remote/', import.
 const remoteScript = (name) => path.join(process.env.SANAD_REMOTE_DIR || REMOTE_SCRIPTS, name);
 // This work folder's own folder on the test machine (task-folder.mjs, read only on this PC: the copy sent to the test
 // machine never runs runRemote, so it needs no remote tools beside it). '' when the tools are missing.
-async function taskFolderThere(repo) {
+// 2026-12-11 (owner, PR 1 item 3): "Sanad uses the second PC only when I type in plain English that I want it, and only
+// for that task. Without that sentence all work runs on this PC, even when the settings name a second PC." Whether this
+// proof goes there is second-pc.mjs secondPc: { on, host, folder, why }, loaded lazily (that file is never copied to the
+// test machine). No tools: { on: false } and the proof runs here.
+async function secondPcOf(repo) {
   try {
-    const { taskOf } = await import(new URL('../../../scripts/remote/task-folder.mjs', import.meta.url));
-    return taskOf(repo)?.folder || '';
-  } catch { return ''; }
+    const { secondPc } = await import(new URL('../../../scripts/remote/second-pc.mjs', import.meta.url));
+    return secondPc(repo);
+  } catch { return { on: false, host: '', why: 'no-tools' }; }
 }
 
 // Why each test failed (2026-11-06). An assertion about behavior proves the code is wrong. A
@@ -360,7 +365,11 @@ export function buildFinished(result) {
 export function failureReasons(text) {
   const lines = String(text).replace(/\x1b\[[0-9;]*m/g, '').split(/\r?\n/);
   const found = new Map();
+  // 2026-12-11 (owner, PR 1, node:test proofs): the details node prints for a failing test (nodeDetails) can quote another runner's lines, as
+  // Sanad's own tests of this tool do: they are that test's reason, never a vitest or dotnet failure.
+  const quoted = nodeDetails(lines);
   for (let i = 0; i < lines.length; i++) {
+    if (quoted.has(i)) continue;
     const vitest = /^\s*FAIL\s+(.+?)\s*$/.exec(lines[i]);
     const dotnet = /^\s*Failed\s+(\S.*?)\s*\[[^\]]*\]\s*$/.exec(lines[i]);
     const name = vitest ? vitest[1] : dotnet ? dotnet[1] : null;
@@ -382,7 +391,158 @@ export function failureReasons(text) {
     }
     found.set(name, { name, kind, why: why.slice(0, 140), runner: vitest ? 'vitest' : 'dotnet' });
   }
+  for (const w of nodeFailures(lines)) if (!found.has(w.name)) found.set(w.name, w);
   return [...found.values()];
+}
+
+// 2026-12-11 (owner, PR 1, node:test proofs): "Every change gets tests. Prove each new test with the red-proof tool." Sanad's own tests
+// are node:test files, and this tool named no failure of `node --test`: its TAP report (the default) read as NOT RED or SETUP,
+// its spec report (--test-reporter=spec) as NOT RED. A failing node:test test is named here as vitest names one: "<file> >
+// <suite> > <title>" (the file when the report gives it; TAP gives the full path), runner 'node'. A whole test file that
+// failed (it did not load: a missing module, a SyntaxError, a crash) is named "<file> [ <file> ]" (fileLoadFailure) and is
+// a setup failure, never a test red on the old code. A failing suite or parent test (one of its subtests failed) is no test.
+// Only a report that is node's is read: TAP with node's "# Subtest:" lines, or spec with node's "ℹ tests N" totals.
+// A timed-out, cancelled or hook-stopped test is a setup failure (node's own words for it).
+const NODE_SETUP = /\btest timed out after\b|did not finish before its parent and was cancelled|^'?test failed'?$/i;
+function nodeKind(header) {
+  const h = String(header).trim();
+  if (/^AssertionError\b|\[ERR_ASSERTION\]/.test(h)) return 'assert';
+  if (ENV_ERR.test(h) && !ASSERT_ERR.test(h)) return 'env';
+  if (SETUP_ERR.test(h) || NODE_SETUP.test(h)) return 'setup';
+  if (ASSERT_ERR.test(h)) return 'assert';
+  return 'other';
+}
+// A test file that failed as a whole: the reason is in the lines node printed for it just before its result (its stderr).
+function nodeFileFailure(title, before) {
+  const text = before.map((l) => l.replace(/^#\s?/, '').trim()).filter(Boolean);
+  const env = text.find((l) => ENV_ERR.test(l) && !ASSERT_ERR.test(l));
+  const why = env || text.find((l) => SETUP_ERR.test(l)) || text.find((l) => /^\w*Error\b.*:/.test(l)) || 'test failed';
+  // A missing module keeps its whole path (an ESM error names it in full, long under a Windows or macOS temp folder), so
+  // absentImports can read which file the old tree lacks.
+  const keep = /Cannot find module|Failed to resolve import/.test(why) ? 600 : 140;
+  return { name: `${title} [ ${title} ]`, kind: env ? 'env' : 'setup', why: why.slice(0, keep), runner: 'node' };
+}
+const nodeName = (file, suites, title) => [file, ...suites, title].filter(Boolean).join(' > ');
+const slashed = (p) => String(p).replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
+const nodeReport = (lines) => (lines.some((l) => /^TAP version \d+\s*$/.test(l)) && lines.some((l) => /^\s*# Subtest: /.test(l)) ? 'tap'
+  : lines.some((l) => /^\s*ℹ tests \d+\s*$/.test(l)) ? 'spec' : '');
+export function nodeFailures(lines) {
+  const kind = nodeReport(lines);
+  return kind === 'tap' ? nodeTap(lines) : kind === 'spec' ? nodeSpec(lines) : [];
+}
+// The line numbers of node's failure details: in TAP each result's YAML block (`---` right after an ok/not ok line, to the
+// `...` at its indent), in spec every line after "✖ failing tests:". Empty for any other output.
+function nodeDetails(lines) {
+  const kind = nodeReport(lines), out = new Set();
+  if (kind === 'spec') { const end = lines.findIndex((l) => /^✖ failing tests:\s*$/.test(l)); if (end >= 0) for (let i = end + 1; i < lines.length; i++) out.add(i); }
+  if (kind === 'tap') {
+    for (let i = 1; i < lines.length; i++) {
+      if (!/^\s*---\s*$/.test(lines[i]) || !/^\s*(?:not )?ok \d+\b/.test(lines[i - 1])) continue;
+      const close = lines[i].replace(/-+\s*$/, '...');
+      let j = i;
+      for (; j < lines.length && (j === i || lines[j].trimEnd() !== close); j++) out.add(j);
+      out.add(j);
+      i = j;
+    }
+  }
+  return out;
+}
+// TAP: "# Subtest: <title>" opens a test (4 spaces per level), "not ok N - <title>" ends a failing one, and its YAML block
+// (between --- and ...) holds location, failureType, error, code, name and, for a whole file, exitCode.
+function nodeTap(lines) {
+  const out = [], open = [];
+  let after = 0; // the line after the last result's block: a file's own stderr lines start there
+  const scalar = (v) => {
+    const s = String(v).trim();
+    if (/^'.*'$/.test(s)) return s.slice(1, -1).replace(/''/g, "'");
+    if (/^".*"$/.test(s)) { try { return JSON.parse(s); } catch { return s.slice(1, -1); } }
+    return s === '~' ? '' : s;
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const sub = /^( *)# Subtest: (.*)$/.exec(lines[i]);
+    if (sub) { const d = Math.floor(sub[1].length / 4); open.length = d; open[d] = { title: sub[2].replace(/\\([\\#])/g, '$1'), at: i }; continue; }
+    const res = /^( *)(not ok|ok) \d+(?: - (.*))?$/.exec(lines[i]);
+    if (!res) continue;
+    const depth = Math.floor(res[1].length / 4);
+    const raw = res[3] || '';
+    const directive = /(?<!\\)\s#\s*(?:SKIP|TODO)\b/i.test(' ' + raw);
+    const title = raw.replace(/(?<!\\)\s#\s*(?:SKIP|TODO)\b.*$/i, '').replace(/\\([\\#])/g, '$1').trim();
+    const yaml = {};
+    let j = i; // the result line, or the last line of its YAML block
+    const keyIndent = res[1].length + 2, close = ' '.repeat(keyIndent) + '...';
+    if ((lines[i + 1] || '').trimEnd() === ' '.repeat(keyIndent) + '---') {
+      for (j = i + 2; j < lines.length && lines[j].trimEnd() !== close; j++) {
+        const kv = new RegExp(`^ {${keyIndent}}(\\w+):(?: (.*))?$`).exec(lines[j]);
+        if (!kv) continue;
+        let value = kv[2] ?? '';
+        if (/^[|>][-+]?\s*$/.test(value)) {
+          value = '';
+          for (let k = j + 1; k < lines.length && (lines[k].length - lines[k].trimStart().length > keyIndent || !lines[k].trim()); k++) {
+            if (lines[k].trim()) { value = lines[k].trim(); break; }
+          }
+        }
+        yaml[kv[1]] = scalar(value);
+      }
+    }
+    const fileStart = (open[depth] && open[depth].at) || i;
+    if (res[2] === 'not ok' && !directive && yaml.failureType !== 'subtestsFailed') {
+      if (depth === 0 && 'exitCode' in yaml) out.push(nodeFileFailure(title, lines.slice(after, fileStart)));
+      else {
+        const file = /^(.*?):\d+:\d+$/.exec(yaml.location || '')?.[1] || '';
+        const header = `${yaml.name || 'Error'}${yaml.code && yaml.code !== 'ERR_TEST_FAILURE' ? ` [${yaml.code}]` : ''}: ${yaml.error || ''}`;
+        const stopped = /^(?:testTimeoutFailure|cancelledByParent|hookFailed)$/.test(yaml.failureType || '');
+        const kind = yaml.code === 'ERR_ASSERTION' || yaml.name === 'AssertionError' ? 'assert' : stopped ? 'setup' : nodeKind(header);
+        out.push({ name: nodeName(slashed(file), open.slice(0, depth).map((o) => o.title), title), kind, why: header.slice(0, 140), runner: 'node' });
+      }
+    }
+    open.length = depth;
+    after = j + 1;
+    i = j;
+  }
+  return out;
+}
+// spec: the tree ("▶ <suite>" opens a suite or a parent test, closed by "✔|✖ <suite>" at its own indent; "✖ <title> (1.2ms)"
+// is a failing test), then "✖ failing tests:" with each failure's "test at <file>:<line>:<col>" and reason. A Node with no
+// such list prints the reason under the test in the tree.
+function nodeSpec(lines) {
+  const mark = /^( *)([▶✔✖﹣])\s(.*)$/;
+  const bare = (t) => t.replace(/(?<!\S)#\s*(?:SKIP|TODO)\b.*$/i, '').replace(/\s\(\d+(?:\.\d+)?m?s\)\s*$/, '').trim();
+  const end = lines.findIndex((l) => /^✖ failing tests:\s*$/.test(l));
+  const tree = end < 0 ? lines : lines.slice(0, end);
+  const leaves = [], open = [];
+  let last = -1; // the last tree line with a mark: a file's own stderr lines come after it
+  for (let i = 0; i < tree.length; i++) {
+    const m = mark.exec(tree[i]);
+    if (!m) continue;
+    const indent = m[1].length, title = bare(m[3]);
+    const todo = /(?<!\S)#\s*(?:SKIP|TODO)\b/i.test(m[3]);
+    if (m[2] === '▶') { while (open.length && open[open.length - 1].indent >= indent) open.pop(); open.push({ indent, title }); last = i; continue; }
+    while (open.length && open[open.length - 1].indent > indent) open.pop();
+    if (open.length && open[open.length - 1].indent === indent && open[open.length - 1].title === title) { open.pop(); last = i; continue; }
+    if (m[2] === '✖' && !todo) {
+      const below = [];
+      for (let k = i + 1; k < tree.length && !mark.test(tree[k]); k++) if (tree[k].trim()) below.push(tree[k].trim());
+      leaves.push({ title, suites: open.map((o) => o.title), at: i, before: tree.slice(last + 1, i), below });
+    }
+    last = i;
+  }
+  const listed = [];
+  for (let i = end + 1; end >= 0 && i < lines.length; i++) {
+    const at = /^test at (.+):(\d+):(\d+)\s*$/.exec(lines[i]);
+    if (at) { listed.push({ file: slashed(at[1]), first: at[2] === '1' && at[3] === '1', title: null, below: [] }); continue; }
+    const x = /^✖ (.*)$/.exec(lines[i]);
+    if (x) { if (!listed.length || listed[listed.length - 1].title !== null) listed.push({ file: '', first: false, title: null, below: [] }); listed[listed.length - 1].title = bare(x[1]); continue; }
+    if (listed.length && lines[i].trim()) listed[listed.length - 1].below.push(lines[i].trim());
+  }
+  const used = new Set();
+  return leaves.map((leaf) => {
+    const k = listed.findIndex((e, n) => !used.has(n) && e.title === leaf.title);
+    const entry = k >= 0 ? (used.add(k), listed[k]) : null;
+    const whole = !leaf.suites.length && (entry ? entry.first && sameFile(entry.file, leaf.title) : !/\s/.test(leaf.title) && TEST_FILE_PART.test(leaf.title));
+    if (whole) return nodeFileFailure(leaf.title, leaf.before);
+    const header = (entry ? entry.below : leaf.below)[0] || '';
+    return { name: nodeName(entry ? entry.file : '', leaf.suites, leaf.title), kind: nodeKind(header), why: header.slice(0, 140), runner: 'node' };
+  });
 }
 
 // A failing test's own names, lower case (2026-11-12, S22: a mustFail part matched the full name, so a
@@ -401,7 +561,8 @@ function dotnetBare(name) {
 export function ownNames(reason, pairs = []) {
   const name = String(reason.name).toLowerCase();
   const names = new Set();
-  const vitest = reason.runner ? reason.runner === 'vitest' : name.includes(' > ');
+  // A node:test name has vitest's shape (nodeFailures, 2026-12-11).
+  const vitest = reason.runner ? reason.runner === 'vitest' || reason.runner === 'node' : name.includes(' > ');
   if (vitest) { if (!/\s\[\s.*\s\]$/.test(name)) names.add(name.split(' > ').pop()); }
   else {
     const bare = dotnetBare(name);
@@ -422,11 +583,13 @@ export function ownNames(reason, pairs = []) {
 // The failing tests a runner printed, each with its own names, its full printed name and the test file it printed
 // (a vitest "file > ... > test" head), for failingFor.
 function printedIn(r) {
-  const head = String(r.name).split(' > ')[0].trim().split(/\s+/).pop().replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').toLowerCase();
+  // 2026-12-11 (owner, PR 1, node:test proofs): node's TAP names the file by its full path, which may hold a space: the whole head is the file.
+  const node = r.runner === 'node';
+  const head = (node ? String(r.name).split(' > ')[0].trim() : String(r.name).split(' > ')[0].trim().split(/\s+/).pop()).replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').toLowerCase();
   return String(r.name).includes(' > ') && /\.\w+$/.test(head) ? head : '';
 }
 function failingTests(reasons, pairs = []) {
-  return reasons.filter(r => r.kind !== 'env').map(r => ({ name: String(r.name), own: ownNames(r, pairs), file: printedIn(r) }));
+  return reasons.filter(r => r.kind !== 'env').map(r => ({ name: String(r.name), own: ownNames(r, pairs), file: printedIn(r), full: r.runner === 'node' && /^(?:[a-z]:)?\//.test(printedIn(r)) }));
 }
 // A dotnet name printed as Namespace.Class.Method (nested: Outer+Inner): its class must be the class of the test.
 // A test the class has by inheritance is printed with the derived class. It is credited only by a failing test whose
@@ -474,7 +637,9 @@ function derivedOf(items, extra = []) {
 // failure printed with the test's own file is taken first. `d` comes from declaredTests or testSpans (file, klass).
 function failingFor(failing, used, d, derivedFor = () => new Set()) {
   const is = (f, i) => !used.has(i) && d.titles.some(t => titleMatches(t, f.own));
-  let k = failing.findIndex((f, i) => is(f, i) && f.file && (!d.file || ('/' + String(d.file).toLowerCase()).endsWith('/' + f.file)));
+  // A full path (node's TAP, f.full) is that test file when it ends with the file's repository path.
+  const here = (f) => ('/' + String(d.file).toLowerCase()).endsWith('/' + f.file) || (f.full && f.file.endsWith('/' + String(d.file).toLowerCase().replace(/\\/g, '/')));
+  let k = failing.findIndex((f, i) => is(f, i) && f.file && (!d.file || here(f)));
   if (k < 0) { const derived = derivedFor(d.klass); k = failing.findIndex((f, i) => is(f, i) && !f.file && classFits(f.name, d, derived)); }
   return k;
 }
@@ -657,7 +822,7 @@ export function readCaughtLine(line) {
     const sent = JSON.parse(Buffer.from(m[1], 'base64url').toString('utf8'));
     if (!sent || !Number.isInteger(sent.i) || !Array.isArray(sent.failed)) return null;
     return { i: sent.i, failed: sent.failed.filter(f => f && typeof f.name === 'string')
-      .map(f => ({ name: f.name, runner: f.runner === 'vitest' || f.runner === 'dotnet' ? f.runner : undefined, kind: 'other' })) };
+      .map(f => ({ name: f.name, runner: f.runner === 'vitest' || f.runner === 'dotnet' || f.runner === 'node' ? f.runner : undefined, kind: 'other' })) };
   } catch { return null; }
 }
 
@@ -977,10 +1142,19 @@ function codeNames(text) {
   return new Set(text.match(/[$_\p{ID_Start}][$\p{ID_Continue}]*/gu) || []);
 }
 
-function compilerErrors(output) {
-  return output.replace(/\x1b\[[0-9;]*m/g, '').split(/\r?\n/)
-    .filter(l => /(?:^|:\s*|\s+-\s+)\s*(?:fatal\s+)?error\s+[A-Z]+\d+\s*:/i.test(l) ||
-      /(?:^|:\s*|\s+-\s+)\s*(?:fatal\s+)?error\s*:/.test(l));
+// 2026-12-11 (owner, PR 1, node:test proofs): a TAP report (node --test) writes each failure's details as YAML after its result line,
+// `  error: |-` and `  error: 'test failed'` among them; those are a test's failure, not a compiler's, so a TAP report's
+// YAML blocks (from a `---` right after an `ok`/`not ok` line to its `...`) are not read here.
+export function compilerErrors(output) {
+  const lines = output.replace(/\x1b\[[0-9;]*m/g, '').split(/\r?\n/);
+  const tap = lines.some(l => /^TAP version \d+\s*$/.test(l));
+  let yamlEnd = null; // the `...` line that ends the YAML block being skipped (at the `---` line's indent)
+  return lines.filter((l, i) => {
+    if (tap && yamlEnd === null && /^\s*---\s*$/.test(l) && /^\s*(?:not )?ok \d+\b/.test(lines[i - 1] || '')) { yamlEnd = l.replace(/-+\s*$/, '...'); return false; }
+    if (yamlEnd !== null) { if (l.trimEnd() === yamlEnd) yamlEnd = null; return false; }
+    return /(?:^|:\s*|\s+-\s+)\s*(?:fatal\s+)?error\s+[A-Z]+\d+\s*:/i.test(l) ||
+      /(?:^|:\s*|\s+-\s+)\s*(?:fatal\s+)?error\s*:/.test(l);
+  });
 }
 
 // 2026-11-20: a missing name hid a second compiler error. Account for each error at its own location.
@@ -1719,20 +1893,26 @@ async function main() {
   // PC does not answer, the work runs here as today, with one line that says so"): a machine that does not answer at the
   // sync, before anything is sent, runs the proof here too.
   const gitText = (args) => { try { return execFileSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; } };
-  const remoteHost = gitText(['config', '--get', 'sanad.remoteHost']);
+  // The second PC only when the owner asked for it in this task (second-pc.mjs). A plan sent by the other PC (this is the
+  // test machine) never asks.
+  const pc = plan ? { on: false, host: '', why: 'plan' } : await secondPcOf(repo);
+  const remoteHost = pc.on ? pc.host : '';
+  if (!pc.on && pc.host && pc.why !== 'no-setting' && !opts.includes('--local') && !breaks.some(b => b.single)) {
+    say(`RED-PROOF: this proof runs on this PC — ${pc.host} is saved; the owner did not ask for it in this task`);
+  }
   let fellBack = false;
   if (remoteHost && !opts.includes('--local') && !plan && !breaks.some(b => b.single)) {
     const went = await runRemote();
     if (went !== RUN_HERE) return went;
     fellBack = true;
   }
-  if (opts.includes('--show-remote')) { say('RED-PROOF: this proof runs here (no git config sanad.remoteHost, --local, or one --break); there is no remote command to show.'); process.exit(2); }
+  if (opts.includes('--show-remote')) { say('RED-PROOF: this proof runs here (no git config sanad.remoteHost, the owner did not ask for the second PC in this task, --local, or one --break); there is no remote command to show.'); process.exit(2); }
   // 2026-12-09 (owner: "One PC is the default and must stay usable"): the old and new copies run under the core limit
   // (cores.mjs), set once here before the first copy; every copy inherits it. A proof that runs here because the other
   // PC did not answer, or by --local, is held too. With another PC set, nothing else changes; a plan sent by the other PC
   // (this is the test machine) runs as before.
   if (!plan) {
-    const line = heldLine(holdToLimit({ cwd: repo, here: Boolean(remoteHost) && (fellBack || opts.includes('--local')) }), 'the proof');
+    const line = heldLine(holdToLimit({ cwd: repo, host: remoteHost, here: Boolean(remoteHost) && (fellBack || opts.includes('--local')) }), 'the proof');
     if (line) say(`RED-PROOF: ${line}`);
   }
 
@@ -1755,14 +1935,14 @@ async function main() {
   }
 
   async function runRemote() {
-    const remoteRepo = gitText(['config', '--get', 'sanad.remoteRepo']).replace(/\\/g, '/').replace(/\/$/, '');
+    const remoteRepo = String(pc.project || '').replace(/\\/g, '/').replace(/\/$/, '');
     if (!remoteRepo) { say('RED-PROOF: git config sanad.remoteHost is set but sanad.remoteRepo is not; set it, or run with --local.'); process.exit(2); }
-    const remoteNode = gitText(['config', '--get', 'sanad.remoteNode']) || 'node';
+    const remoteNode = pc.node || 'node';
     const windows = /^[A-Za-z]:\//.test(remoteRepo);
     // The proof's own files stay in the clone's .git (a task folder's .git is a file); the proof runs in this work
     // folder's own folder there (2026-12-06, task-folder.mjs), where remote-sync.sh puts the code.
     const dir = remoteRepo + '/.git/sanad-proof';
-    const taskDir = await taskFolderThere(repo);
+    const taskDir = pc.folder || '';
     if (!taskDir) { say('RED-PROOF: the task folder on the test machine cannot be named (' + path.join(REMOTE_SCRIPTS, 'task-folder.mjs').replace(/\\/g, '/') + ' is missing); nothing ran.'); process.exit(2); }
     // Each proof has its own plan and log there (2026-11-11: two proofs started together, the server's and
     // the page's, shared one plan.json and one proof.log). Both are removed when the proof ends.
@@ -2117,6 +2297,9 @@ async function main() {
     const pick = nameFilterOf(command);
     const fresh = (Array.isArray(newTests) ? newTests : []).filter((t) => scope.has(t.file) && (!pick || pick(t)));
     const titleOf = (t) => String(t.titles[t.titles.length - 1]);
+    // 2026-12-11 (owner, PR 1, node:test proofs): a new test file counts whether it is committed or not (changedTestFiles reads the
+    // untracked files too). With no merge base (the base ref is not in this clone) no file reads as changed at all: say so.
+    if (!fresh.length && !testFiles) { say(`  TEST NOT PROVEN ✗ no merge base of ${base} and HEAD here, so no test file reads as changed and no test as new: pass --base <the branch or commit this change starts from>`); return null; }
     if (!fresh.length) { say('  TEST NOT PROVEN ✗ the changed test files this command runs hold no new test, so this one-run proof proves nothing: add the test that fails on the old code'); return null; }
     const skipped = (t) => skippedOnFix(t, greenOutput);
     // The file the change added that the test's file imports ('' for none), read here, as the test machine sends no reason.
@@ -2799,7 +2982,7 @@ async function main() {
       if (asserts || others || missing) say(`RED-PROOF: RED ✓ — the tests fail on ${oldLabel} for ${(oldPlan ? oldNames : oldRun).join(', ')} (exit ${r.code}; ${asserts} of ${failedOld} failing test(s) by an assertion${extra ? `, ${extra}: check above that it is the bug` : ''}${failedOld < r.why.length ? `; ${r.why.length - failedOld} never ran there, as their file imports a file the change added` : ''}); files restored.`);
       else if (r.why.length && !failedOld) say(`RED-PROOF: NOT RED ✗ — no test ran on ${oldLabel} (exit ${r.code}): their file imports a file the change added, and none of its tests uses a name it imports from that file; files restored.`);
       else if (none) say(`RED-PROOF: NOT RED ✗ — no test ran on ${oldLabel} (exit ${r.code}: "${none[0]}"); check the test command and its file filter; files restored.`);
-      else if (!r.why.length) say(`RED-PROOF: NOT RED ✗ — the run fails on ${oldLabel} (exit ${r.code}), but no failing test was named (failure reasons not read from this runner); a crash or a run with no test proves nothing. Run the tests with a runner that names its failures (vitest, dotnet test); files restored.`);
+      else if (!r.why.length) say(`RED-PROOF: NOT RED ✗ — the run fails on ${oldLabel} (exit ${r.code}), but no failing test was named (failure reasons not read from this runner); a crash or a run with no test proves nothing. Run the tests with a runner that names its failures (vitest, dotnet test, node --test with its TAP or spec report); files restored.`);
       else say(`RED-PROOF: NOT RED ✗ — ${failedOld} test(s) fail on ${oldLabel} (exit ${r.code}), but none by an assertion (${[...new Set(r.why.filter(w => w.kind !== 'unrun').map(w => w.kind))].join(', ')}); a crash proves nothing. Make the test assert the behavior; files restored.`);
       if (!asserts && !others && !missing) ok = false;
     } else {

@@ -39,20 +39,31 @@ test('the command writes lines.md and ticket.md beside it; a missing or empty fi
   assert.equal(run(['--from', from, '--out', out, '--no-ticket']).status, 2, '--no-ticket needs --repo');
 });
 
-test('a ticket text with no ticket ID prints the --no-ticket command; with an ID or with --no-ticket it does not', () => {
+// 2026-12-11 (owner, PR 1 item 8): a ticket ID only when the task started from a ticket. A text with no ID asks for no
+// ID, so the --no-ticket mark is printed only under `git config sanad.ticketRequired true`.
+test('a ticket text with no ticket ID prints the --no-ticket command only under sanad.ticketRequired true; with an ID or with --no-ticket it does not', () => {
   const dir = fs.mkdtempSync(path.join(root, 'noid-'));
   const out = path.join(dir, 'lines.md');
   const from = path.join(dir, 't.txt');
+  const config = (value) => {
+    const file = path.join(dir, `gitconfig-${value || 'none'}`);
+    fs.writeFileSync(file, value ? `[sanad]\n\tticketRequired = ${value}\n` : '');
+    return { ...process.env, GIT_CONFIG_GLOBAL: file, GIT_CONFIG_NOSYSTEM: '1', GIT_CEILING_DIRECTORIES: path.dirname(dir) };
+  };
+  const runIn = (args, env) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', windowsHide: true, cwd: dir, env });
   fs.writeFileSync(from, 'Show the due date in the list\n');
-  let r = run(['--from', from, '--out', out]);
+  let r = runIn(['--from', from, '--out', out], config(''));
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.doesNotMatch(r.stdout, /NO TICKET ID/, 'no setting: a text with no ID asks for no ID, so no mark is needed');
+  r = runIn(['--from', from, '--out', out], config('true'));
   assert.equal(r.status, 0, r.stdout + r.stderr);
   // 2026-11-29 (owner, task 4 item 2): the mark alone, now, before the first commit.
-  assert.match(r.stdout, /^NO TICKET ID: the text holds no ticket ID — if this task has no ticket, mark it now, before the first commit \(the commit check asks for an ID otherwise\): node .*lines\.mjs --no-ticket --repo <the repository>$/m);
+  assert.match(r.stdout, /^NO TICKET ID: the text holds no ticket ID — if this task has no ticket, mark it now, before the first commit \(git config sanad\.ticketRequired is true, so the commit check asks for an ID otherwise\): node .*lines\.mjs --no-ticket --repo <the repository>$/m);
   assert.ok(fs.existsSync(out));
-  r = run(['--from', from, '--out', out, '--repo', '/some/repo']);
+  r = runIn(['--from', from, '--out', out, '--repo', '/some/repo'], config('true'));
   assert.match(r.stdout, /--no-ticket --repo \/some\/repo$/m);
   fs.writeFileSync(from, 'LRK-843 show the due date\n');
-  assert.doesNotMatch(run(['--from', from, '--out', out]).stdout, /no ticket ID/);
+  assert.doesNotMatch(runIn(['--from', from, '--out', out], config('true')).stdout, /no ticket ID/);
 });
 
 // 2026-11-19: a line the user dropped was cut out by hand and every later line got a new number.

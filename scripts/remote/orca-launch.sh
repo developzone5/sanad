@@ -19,7 +19,8 @@
 #   <remote-brief>     brief file path on the remote; it must already exist there
 # Options go before the positional arguments; one after them is refused (2026-11-18).
 # Prints LAUNCHED <handle> (engine <engine>, <role>: <model banner>), STUCK <handle> (the agent shows a question),
-# MODEL MISMATCH <handle> or NOT SEEN <handle>.
+# MODEL MISMATCH <handle> or NOT SEEN <handle>; NO-REMOTE (exit 3) when the owner did not ask for the second PC in this
+# task (run it in the folder of the task).
 # The remote shell is assumed to be Windows cmd (the existence check uses `if exist`).
 set -euo pipefail
 
@@ -60,6 +61,17 @@ SSH_HOST="${ORCA_SSH_HOST:-$ENV}"
 for v in "$ENV" "$WT" "$BRIEF" "$NOTE"; do
   case "$v" in *'$'* | *'`'*) echo "REFUSED: an argument contains \$ or a backtick; pass literal text only"; exit 2 ;; esac
 done
+
+# 2026-12-11 (owner, PR 1 item 3): "Sanad uses the second PC only when I type in plain English that I want it, and only
+# for that task. Without that sentence all work runs on this PC, even when the settings name a second PC." An agent starts
+# on the remote host only when second-pc.mjs says the owner asked for the second PC in this task (the task of the folder
+# this runs in); otherwise NO-REMOTE (3: the work runs on this PC), before any ssh or orca call.
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+top=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+rc=0; asked=$(node "$here/second-pc.mjs" host "$top" 2>/dev/null) || rc=$?
+asked=$(printf '%s' "$asked" | tr -d '\r' | tail -1)
+if [ "$rc" -eq 3 ]; then echo "$asked"; exit 3; fi
+[ "$rc" -eq 0 ] && [ -n "$asked" ] || { echo "NO-REMOTE: whether the owner asked for the second PC in this task could not be read (node $here/second-pc.mjs host); run on this PC."; exit 3; }
 
 # A time limit on any machine: `timeout` (Linux, Git Bash), `gtimeout` (macOS with coreutils), else perl's alarm (plain
 # macOS has no `timeout`; 2026-12-11, the first macOS CI run: "timeout: command not found").

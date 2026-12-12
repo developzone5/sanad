@@ -22,8 +22,11 @@
  *    With the host's final text this holds on repeated stops too (5 in a row at most).
  *
  *  - a claim lock (2026-11-18): a final text that claims a pass or hands over a push command is blocked while the
- *    code is unverified, failed or pending, also on a second stop, while a helper or a background check runs, and
- *    after a declared probe (5 in a row at most; see claimBlock). A text that claims nothing keeps the old exits.
+ *    code is unverified, failed or pending, also on a second stop and while a background check runs (5 in a row at
+ *    most; see claimBlock). A text that claims nothing keeps the old exits. 2026-12-11 (owner, PR 1 item 5): not while
+ *    a helper still runs, and not after a declared probe: a run meant to fail is no failed check.
+ *  - quiet (2026-12-11, owner, PR 1 items 1 and 2): a session that is no code task, and a session where the owner
+ *    typed "do not use Sanad", get no output at all (see noCodeTask and switchedOff).
  *
  *  - one block per unverified change (2026-11-19): the gate remembers the change it blocked. A later stop with
  *    the same unverified change only warns (the claim lock still holds a pass claim or a push command). A new
@@ -111,6 +114,37 @@ try { scan = require(path.join(__dirname, 'lib', 'transcript-scan.js')); } catch
 let r;
 try { r = scan.scanTranscript(transcriptPath); } catch (e) { allow(); }
 if (!r) allow();
+
+// 2026-12-11 (owner, PR 1 item 2): "do not use Sanad" (this session) and "do not use Sanad in this project", typed by the
+// owner. Sanad steps aside: this hook refuses no stop and prints nothing, like the bot rule above (no output, no timer, no
+// record), before every rule of this file. The push guard (policy-guard.js) is another hook and stays on. The owner's
+// newest typed words in this session decide first (the scan reads them only from a message the owner typed, a backup of
+// the prompt hook sanad-switch.js); with none, the record that hook wrote (lib/sanad-off.cjs). Any doubt: the gate runs.
+// Review (PR 1): a project's switch is shared by every session of the project, so for the project words the record
+// decides (another session may have turned the project back on since); this session's own words decide for itself.
+function switchedOff() {
+  const kind = r.sanadOff && r.sanadOff.kind;
+  if (kind === 'session') return true;
+  if (kind === 'on-session') return false;
+  return require('./lib/sanad-off.cjs').isOff({ session_id: input.session_id, cwd: input.cwd || process.cwd() }).off === true;
+}
+try { if (switchedOff()) process.exit(0); } catch (e) { /* the gate runs in full */ }
+
+// 2026-12-11 (owner, PR 1 item 1): "In a session that changes no code (a question, reading, writing a text) the guards and
+// gates say nothing and block nothing." Such a session ends here with no output, no timer mark and no record, as above:
+// no code write of its own or of a helper (a git move or a generated write counts as a change, so a git-only session keeps
+// every rule below), no check run (passed, failed or still running), no reviewer, no reviewer note, no workflow line
+// (GATE:, REVIEW:, NOTE n:, CHECK RETIRED:, PROBE EXPECTED:) in the transcript or the final text, and no Sanad task open.
+// A prose file (.md and the like) is no code (lib/code-paths.cjs). Any doubt: the gate runs in full.
+function noCodeTask() {
+  if (r.lastEdit !== -1 || (r.ownCodeWrite ?? -1) !== -1) return false;
+  if (r.lastVerify !== -1 || r.lastFailedVerify !== -1 || r.lastPendingVerify !== -1) return false;
+  if (r.reviewerLaunched || r.lastReviewerRun !== -1 || (r.lastRunningReviewer ?? -1) !== -1 || (Array.isArray(r.reviewNotes) && r.reviewNotes.length)) return false;
+  if ((r.lastWorkflowLine ?? -1) !== -1) return false;
+  if (typeof input.last_assistant_message === 'string' && scan.workflowLines(input.last_assistant_message)) return false;
+  return !require('./lib/timer-idle.cjs').taskOpen(input);
+}
+try { if (noCodeTask()) process.exit(0); } catch (e) { /* the gate runs in full */ }
 lastScan = r;
 
 // Rule 5 as a lock (2026-11-12): the author dropped three reviewer notes without showing them to the
@@ -644,16 +678,18 @@ if (!failedAfterEdit && !pendingAfterEdit && r.lastVerify > lastEdit && !gitChan
 if (!failedAfterEdit && !pendingAfterEdit && (r.lastGreenProof ?? -1) > lastEdit && !gitChange) {
   out({ systemMessage: 'The tests ran green after the last code edit (a red-proof green run), but the proof itself did not hold (NOT RED, or a break not caught or invalid: see its RED-PROOF line).' + memo + ' Fix the tests and prove again: the push guard still counts the failed proof.' });
 }
+// 2026-12-11 (owner, PR 1 item 5): a declared probe was meant to fail, so its stop is no claim lock (SG-CLAIM) either.
 if (!failedAfterEdit && !pendingAfterEdit && r.lastProbeFailure > lastEdit && !gitChange) {
-  claimBlock('the last build/test after your code edit failed (a declared probe), so nothing here passed');
   out({ systemMessage: 'Declared review probe(s) failed as expected. That is evidence about the code under review, not verification of your own change; the push guard still refuses while they fail.' });
 }
 // A helper agent of the current work is still working (launched after the last passing check, even
 // before the change, as a Test designer is): the task goes on when it reports, so the stop waits for
 // it instead of asking for a check that cannot run yet (2026-11-06). Its finish brings the next stop
 // back to this gate. A helper launched before a later passing check belongs to older work.
-if (!failedAfterEdit && !pendingAfterEdit && (r.lastRunningHelper ?? -1) > r.lastVerify) {
-  claimBlock('a helper for this work is still running and the code is not verified yet');
+// 2026-12-11 (owner, PR 1 item 5): "No SG-FAILED, SG-CLAIM or SG-UNVERIFIED message while a helper is still editing." The
+// stop passes quietly while such a helper runs, also after a failed or uncollected run and with a pass claim: its finish
+// brings the gate back with the whole rule. The wait rule (SG-WAIT, above) still comes first.
+if ((r.lastRunningHelper ?? -1) > r.lastVerify) {
   stopBusy = true;
   out({ systemMessage: 'A helper for this work is still running; the build/test check follows when its result is in.' });
 }

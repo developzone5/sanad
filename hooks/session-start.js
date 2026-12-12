@@ -39,6 +39,16 @@ let input = {};
 try { input = JSON.parse(readStdin().trim() || '{}'); } catch (e) { input = {}; }
 const cwd = input.cwd || process.cwd();
 
+// 2026-12-11 (owner, PR 1 item 2): the owner typed "do not use Sanad in this project": this hook prints only that one
+// line (no setup, no git state). The push guard stays on. Any error reads as on: the hook runs as before.
+try {
+  const off = require('./lib/sanad-off.cjs').isOff({ session_id: input.session_id, cwd });
+  if (off.off === true && off.scope === 'project') {
+    process.stdout.write("Sanad is off for this project; type 'use Sanad again in this project' to turn it on.\n");
+    process.exit(0);
+  }
+} catch (e) { /* the hook runs as before */ }
+
 // Review 2026-12-11 (Codex, note 9): the host stops this hook at 45 s (hooks.json), and a stopped hook says nothing, so
 // the setup and update notices of that session would be lost for good (both are saved as said). Every step gets a limit
 // cut to the time left of a 35 s budget; a step with too little time left is not run, and one line names it. A slow step
@@ -123,6 +133,9 @@ const OWNER_SWITCHES = [
   { key: 'sanad.testsOnlyLane', on: (v) => YES(taskValue(v)), means: () => 'a change that touches only tests takes the light path' },
   { key: 'sanad.designChoice', on: (v) => YES(taskValue(v)), means: () => 'the owner chooses between the two designs before a big design is built' },
   { key: 'sanad.carryDecision', on: TRUE, means: () => 'an answer the owner gave in this task can close a later note about the same thing' },
+  // 2026-12-11 (owner, PR 1 item 7): `allow` lets AI attribution lines through the commit and push guards; any other
+  // value keeps today's rule (they are refused).
+  { key: 'sanad.attribution', on: (v) => taskValue(v).trim().toLowerCase() === 'allow', means: () => 'AI attribution lines are allowed in commits and PRs' },
 ];
 const SCOPE_NAME = { local: 'this repository', worktree: 'this repository', global: 'global', system: 'system', command: 'command line' };
 const SWITCH_KEYS = '^sanad\\.(' + OWNER_SWITCHES.map((sw) => sw.key.split('.')[1].toLowerCase()).join('|') + ')$';
@@ -305,9 +318,13 @@ try {
 
   const lines = [];
   if (!fetched) lines.push('⚠ git fetch origin failed or timed out — remote comparisons below may be stale; fetch successfully before shipping.');
+  // 2026-12-11 (owner, PR 1): with no integration branch, Claude asks the developer once and saves the typed answer, so
+  // the next session knows it (skills/gate/scripts/integration.mjs save).
+  const saveBase = () => 'node ' + slash(path.join(ROOT, 'skills', 'gate', 'scripts', 'integration.mjs')) + ' save --repo "' +
+    slash(run('git', ['rev-parse', '--show-toplevel']) || cwd) + '" --branch <the branch the developer typed>';
   lines.push('Branch: ' + branch + (integ
     ? ' · integration branch: ' + integ
-    : ' · ⚠ no staging/develop/dev on origin — ask which branch is the PR base before shipping'));
+    : ' · ⚠ no staging/develop/dev on origin — before shipping, ask the developer once which branch is the PR base, then save the typed answer: ' + saveBase()));
   for (const l of ownerSwitchLines()) lines.push(l);
   // The stack, read from the repository's own project files (saved; re-read only when one changes). 2026-12-11 (owner,
   // plugin PR): an unknown stack is said too, so the first task asks for the test and build commands.

@@ -42,6 +42,16 @@ MAX="${PREFLIGHT_WAIT_SECONDS:-240}"; STEP="${PREFLIGHT_STEP_SECONDS:-10}"
 
 host=$(git config --get sanad.remoteHost || true)
 [ -n "$host" ] || { echo "NO-REMOTE: no sanad.remoteHost is set; run locally."; exit 3; }
+# 2026-12-11 (owner, PR 1 item 3): "Sanad uses the second PC only when I type in plain English that I want it, and only
+# for that task. Without that sentence all work runs on this PC, even when the settings name a second PC." The saved host
+# counts only when second-pc.mjs says the owner asked for it in this task; otherwise NO-REMOTE (3: run on this PC).
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+top=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+asked=$(node "$here/second-pc.mjs" host "$top" 2>/dev/null); rc=$?
+asked=$(printf '%s' "$asked" | tr -d '\r' | tail -1)
+if [ "$rc" -eq 3 ]; then echo "$asked"; exit 3; fi
+[ "$rc" -eq 0 ] && [ -n "$asked" ] || { echo "NO-REMOTE: whether the owner asked for the second PC in this task could not be read (node $here/second-pc.mjs host); run on this PC."; exit 3; }
+host=$asked
 
 via=()
 reach() { ssh -o BatchMode=yes -o ConnectTimeout=12 "$@" "$host" "echo ok" >/dev/null 2>&1; }

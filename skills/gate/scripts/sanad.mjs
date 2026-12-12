@@ -13,6 +13,8 @@
 //   node sanad.mjs round   [--repo <repo>] [--notes <dir>]            runs the round's routine commands (run-steps.mjs)
 //   node sanad.mjs end     [--repo <repo>] [--notes <dir>]            runs pr-body, its check, and ready
 //   node sanad.mjs clean   [--task] [--repo <repo>] [--keep <dir>]    removes merged Sanad worktrees (worktree-clean.mjs)
+//   node sanad.mjs remote  [--repo <repo>] [--notes <dir>] --words "<the owner's words>"   the second PC for this task only
+//                          when the owner typed that he wants it (second-pc.mjs)
 //
 // 2026-11-19: the notes folder was picked by hand, the path lists were typed three times a round, three
 // files gave three step orders, the owner heard "10 minutes" when 28 were left, a suite ran four times,
@@ -39,6 +41,7 @@ import { requestStart, report as timerReport, workMinutes, sessionTimer } from '
 import { readRecord, codeFingerprint, recordKey, oldEntries } from './proof-record.mjs';
 import { foreignLine as foreignText } from './change-set.mjs';
 import { TEST_FILE } from './check-ticket-lines.mjs';
+import { ticketIdsIn, ticketRule, ticketTextOf } from './check-commits.mjs';
 import { beforeProofPassed, notesInputs, BEFORE_PROOF_FILES, readFullRun, fullRunFits, cacheFile, workTree } from './pre-review-cache.mjs';
 import { sessionRuns, seenReceipts, seenRecord, reviewRecord, firstRound, taskStartSeen, shapeLine, launchPrompts, recordLine } from './trusted.mjs';
 import { startRoundRecord, HELD_LINE, ownRoundCall, launchTimes, seenRounds, roundHolds, roundReceipts, roundReceiptWhy, fullRunTime, filteredRunSeen } from './run-record.mjs';
@@ -50,8 +53,13 @@ import { specFor, writeSpec } from './specs.mjs';
 import { ranCommand, ranTests, remoteWords } from './test-runs.mjs';
 import { holdToLimit, heldLine, coreLimit, modeLine } from './cores.mjs';
 // The task's own folder on the test machine (2026-12-06, task-folder.mjs); a copy without the remote tools writes local specs.
-let folderThere = () => '';
-try { const t = await import(new URL('../../../scripts/remote/task-folder.mjs', import.meta.url)); folderThere = (top, project) => t.taskFolder(project, t.nameOf(top)); } catch { /* no remote tools here */ }
+// 2026-12-11 (owner, PR 1 item 3): "Sanad uses the second PC only when I type in plain English that I want it, and only
+// for that task. Its name and address stay saved in the settings. Without that sentence all work runs on this PC, even when
+// the settings name a second PC." Every remote decision here reads second-pc.mjs: secondPc (is it on for this task, and
+// its folder there) and recordAsk (`sanad.mjs remote --words`). A copy without the remote tools has no second PC.
+let secondPcOf = (top) => ({ on: false, host: '', why: 'no-tools' });
+let remoteTools = null;
+try { remoteTools = await import(new URL('../../../scripts/remote/second-pc.mjs', import.meta.url)); secondPcOf = (top, notes) => remoteTools.secondPc(top, { notes }); } catch { /* no remote tools here */ }
 
 export const EVIDENCE_OPEN = (tree) => `<!-- sanad-evidence tree=${tree} -->`;
 export const EVIDENCE_CLOSE = '<!-- /sanad-evidence -->';
@@ -555,9 +563,9 @@ export function fillSpecs(f) {
   if (!f.notesDir || !f.suite) return f;
   const dir = typeof f.task?.receipts === 'string' && f.task.receipts ? f.task.receipts : path.join(f.notesDir, 'evidence');
   const get = (key) => (f.config || {})[key.toLowerCase().replace(/^sanad\./, '')] || '';
-  const host = get('sanad.remoteHost'), project = host ? get('sanad.remoteRepo') : '';
-  const repo = project ? folderThere(f.top, project) : '';
-  const machine = host && repo ? { host, repo } : null;
+  // The second PC only when the owner asked for it in this task (readFacts: f.secondPc, second-pc.mjs).
+  const pc = f.secondPc || {};
+  const machine = pc.on && pc.host && pc.folder ? { host: pc.host, repo: pc.folder } : null;
   const run = (file) => `node ${q(`${GATE_DIR}/evidence.mjs`)} --spec ${q(file)}`;
   const make = (name, mark, cwd) => {
     const words = markWords(mark);
@@ -631,11 +639,19 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
   const task = readJson(at('task.json')) || {};
   const sw = {};
   for (const l of (git(top, ['config', '--get-regexp', '^sanad\\.']) || '').split(/\r?\n/)) { const m = /^sanad\.(\S+)\s*(.*)$/i.exec(l); if (m) sw[m[1].toLowerCase()] = m[2]; }
+  // The second PC counts only when the owner asked for it in this task (2026-12-11, PR 1 item 3); sw.remotehost alone is a
+  // saved name, never a reason to use it.
+  let secondPc = { on: false, host: sw.remotehost || '', why: 'no-tools' };
+  try { secondPc = secondPcOf(top, dir || undefined); } catch { /* no second PC */ }
   // 2026-11-29 (owner, task 4 item 2): whether the ticket text holds a ticket ID (null: no text yet), and whether the
   // branch is marked as a task with no ticket, so the steps name the mark before the commit check asks for an ID.
-  const ticketText = [typeof task.ticket === 'string' ? task.ticket : '', at('ticket-text.md'), at('ticket.md')].filter(Boolean).map(readText).find((t) => t.trim()) || '';
+  // 2026-12-11 (owner, PR 1 item 8): the text is read and `required` is decided by the commit check's own rule
+  // (check-commits.mjs ticketTextOf / ticketRule): an ID is asked for only when the task's ticket text holds one, or
+  // with `git config sanad.ticketRequired true`. So the steps never ask for --no-ticket when no ID would be asked anyway.
+  const ticketText = dir ? ticketTextOf(dir).text : '';
   const branchNow = git(top, ['symbolic-ref', '--short', '-q', 'HEAD']) || '';
-  const ticket = { hasId: ticketText ? /\b[A-Z][A-Z0-9]+-\d+\b/.test(ticketText) : null, marked: Boolean(branchNow) && /^true$/i.test(git(top, ['config', '--get', `branch.${branchNow}.sanadNoTicket`]) || ''), required: !/^false$/i.test(String(sw.ticketrequired || '').trim()) };
+  const marked = Boolean(branchNow) && /^true$/i.test(git(top, ['config', '--get', `branch.${branchNow}.sanadNoTicket`]) || '');
+  const ticket = { hasId: ticketText ? ticketIdsIn(ticketText).length > 0 : null, marked, required: ticketRule({ ticketRequired: sw.ticketrequired || '', noTicket: marked, notes: dir || '' }).required };
   // Where each owner switch came from: the last line git prints for a key wins.
   const hits = new Map();
   for (const l of (git(top, ['config', '--show-origin', '--show-scope', '--get-regexp', '^sanad\.(ticketrequired|stopround|testsonlylane|designchoice|carrydecision)$']) || '').split(/\r?\n/)) {
@@ -798,7 +814,8 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
     top, notesDir: dir, task, lane, size, typedSize: typed, last, base, printBase, sizeRecord: sizeRec, ticket, installs: packageInstalls(top, sidesOfTask(task)),
     testsOnly, textProof,
     browser: dir && pageSide({ sides: sidesOfTask(task) }) ? browserState(top, dir, tree) : null,
-    switches: { stopRound: sw.stopround, testsOnlyLane: on(sw.testsonlylane), designChoice: on(sw.designchoice), lateCheckLines: String(sw.latechecklines || '').trim().toLowerCase() !== 'false', remoteHost: sw.remotehost || '' },
+    switches: { stopRound: sw.stopround, testsOnlyLane: on(sw.testsonlylane), designChoice: on(sw.designchoice), lateCheckLines: String(sw.latechecklines || '').trim().toLowerCase() !== 'false', remoteHost: secondPc.on ? secondPc.host : '' },
+    secondPc,
     stop: stopFor(lane, sw.stopround), switchHits, riskSignals, quick, budget,
     has: {
       lines: fs.existsSync(at('lines.md')), places: fs.existsSync(at('places.md')), siblings: fs.existsSync(at('siblings.md')),
@@ -1156,7 +1173,7 @@ function parse(argv) {
   return o;
 }
 
-export const USAGE = 'Usage: sanad.mjs start --repo <repo> --notes <dir> [--base <ref>] [--engine claude|codex] [--ticket <file>] [--suite <words>] [--suite-ci <job>] [--receipts <dir>] [--names <a,b> [--data <owner.field>]] [--side <name> [--cwd <dir>] [--server] [--fix-files <a,b>] -- <test command>]\n       sanad.mjs round|end [--repo <repo>] [--notes <dir>]\n       sanad.mjs next|status|ready|owed|pr-body [--repo <repo>] [--notes <dir>] [--last] [--out <file>]\n       sanad.mjs self-read [--repo <repo>] [--notes <dir>] --found <what you found and fixed, or none>\n       sanad.mjs size [--repo <repo>] [--notes <dir>] --files <planned files> [--names <names>] [--up <size> --fact "<the fact the size check missed>" | --down <size> --words "<the owner\'s words>"]\n       sanad.mjs quick [--repo <repo>] [--notes <dir>] --words "<the owner\'s words at the plan stop>"\n       sanad.mjs clean [--task] [--repo <repo>] [--keep <worktree>]';
+export const USAGE = 'Usage: sanad.mjs start --repo <repo> --notes <dir> [--base <ref>] [--engine claude|codex] [--ticket <file>] [--suite <words>] [--suite-ci <job>] [--receipts <dir>] [--names <a,b> [--data <owner.field>]] [--side <name> [--cwd <dir>] [--server] [--fix-files <a,b>] -- <test command>]\n       sanad.mjs round|end [--repo <repo>] [--notes <dir>]\n       sanad.mjs next|status|ready|owed|pr-body [--repo <repo>] [--notes <dir>] [--last] [--out <file>]\n       sanad.mjs self-read [--repo <repo>] [--notes <dir>] --found <what you found and fixed, or none>\n       sanad.mjs size [--repo <repo>] [--notes <dir>] --files <planned files> [--names <names>] [--up <size> --fact "<the fact the size check missed>" | --down <size> --words "<the owner\'s words>"]\n       sanad.mjs quick [--repo <repo>] [--notes <dir>] --words "<the owner\'s words at the plan stop>"\n       sanad.mjs remote [--repo <repo>] [--notes <dir>] --words "<the owner\'s words that ask for the second PC>"\n       sanad.mjs clean [--task] [--repo <repo>] [--keep <worktree>]';
 // The functions run-steps.mjs reads the task with, handed to it (an import of this entry module from inside its own
 // top-level await never settles).
 const SELF = { readFacts, loadNotesTools, fillSpecs, context, followFixFiles };
@@ -1253,6 +1270,17 @@ export function isGoQuick(words) {
   const rest = w.replace(/\b(?:no need (?:for|of)|no|without|skip(?:ping)?)\s+(?:the\s+|any\s+|a\s+)?reviews?\b/gi, ' ');
   if (/\breview/i.test(rest)) return false;
   return !/\b(?:no|not|never|don'?t|doesn'?t|won'?t|isn'?t|without|nor|cancel|stop)\b|n't\b/i.test(rest);
+}
+// 2026-12-11 (owner, PR 1 item 3): "Sanad uses the second PC only when I type in plain English that I want it, and only
+// for that task." `remote --words` saves that ask for this task, after two checks (second-pc.mjs recordAsk): the words ask
+// for the second PC with no negation, and they are whole sentences of a message the owner typed (notes.mjs ownerSaid),
+// from the message that started this task on. Exit 0 saved; 2 the words do not count; 3 no task or no second PC set.
+async function saveRemote(o, print) {
+  if (!remoteTools) { print('REMOTE: not saved — the remote tools (scripts/remote/second-pc.mjs) are missing; the work runs on this PC'); return 3; }
+  const top = git(o.repo, ['rev-parse', '--show-toplevel']) || path.resolve(o.repo);
+  const r = await remoteTools.recordAsk(top, { notes: o.notes ? path.resolve(o.notes) : undefined, words: o.words });
+  print(r.line);
+  return r.ok ? 0 : r.code;
 }
 function saveQuick(f, o, print) {
   if (!f.notesDir) { print('SANAD: no task for this work tree — run start first'); return 3; }
@@ -1417,7 +1445,13 @@ function start(o) {
     : setting.bad ? `ENGINE: not set — sanad.engine is "${setting.bad}", not claude or codex: ask the owner "Which engine for this task?", then start again with --engine <claude|codex>`
       : task.engine ? `ENGINE: ${task.engine} — saved for this task` : 'ENGINE: not set — ask the owner "Which engine for this task?", then start again with --engine <claude|codex>';
   // 2026-12-09 (owner): "Say in one line at the start of a task or install which mode is in use" (cores.mjs).
-  return [`START: task notes ${shown} for ${top} (base ${task.base || 'the integration branch'})`, engineLine, modeLine(coreLimit({ cwd: top })),
+  // 2026-12-11 (owner, PR 1 item 3): two PCs only when the owner asked for the second PC in this task; a saved host alone
+  // is said, and the task runs on this PC.
+  let pc = { on: false, host: '' };
+  try { pc = secondPcOf(top, notes); } catch { /* no second PC */ }
+  const mode = pc.on ? modeLine(coreLimit({ cwd: top, host: pc.host }))
+    : pc.host ? `MODE: one PC — ${pc.host} is saved; the owner did not ask for it in this task` : modeLine(coreLimit({ cwd: top }));
+  return [`START: task notes ${shown} for ${top} (base ${task.base || 'the integration branch'})`, engineLine, mode,
     `FILES in ${shown}: ticket-text.md (the ticket's words you save) · ticket.md (made by lines.mjs) · lines.md · check.md · places.md · siblings-report.md · siblings.md · breaks.json (one file, all sides) · proof logs: ${logs} (one per side) — use these names, the later steps read them`,
     ...projectLines(project, GATE_DIR, { notes })];
 }
@@ -1438,7 +1472,10 @@ export async function roundWithRecord(o, print, run = null) {
   // 2026-12-09 (owner: "One PC is the default and must stay usable"): the round's checks and tests run under the core
   // limit (cores.mjs), set once on the round itself; every step inherits it. With another PC set, nothing changes here
   // (a step that falls back to this PC holds itself: pre-review, red-proof).
-  const cores = heldLine((o.hold || holdToLimit)({ cwd: top }), 'the round');
+  // 2026-12-11 (PR 1 item 3): "another PC set" means the owner asked for it in this task (second-pc.mjs).
+  let pc = { on: false, host: '' };
+  try { pc = secondPcOf(top, o.notes ? path.resolve(o.notes) : undefined); } catch { /* no second PC */ }
+  const cores = heldLine((o.hold || holdToLimit)({ cwd: top, host: pc.on ? pc.host : '' }), 'the round');
   if (cores) print(cores);
   let code = 3;
   try { code = run ? await run(say) :await (await import('./run-steps.mjs')).runCommand('round', { repo: o.repo, notes: o.notes, sanad: SELF }, say); }
@@ -1473,7 +1510,8 @@ export async function main(argv, print = (line) => process.stdout.write(line + '
   if (argv[0] === 'clean') return (await import('./worktree-clean.mjs')).main(argv.slice(1), print);
   let o;
   try { o = parse(argv); } catch (error) { process.stderr.write(`SANAD: ${error.message}\n${USAGE}\n`); return 2; }
-  if (!['start', 'next', 'status', 'ready', 'owed', 'pr-body', 'self-read', 'size', 'quick', 'round', 'end'].includes(o.cmd)) { process.stderr.write(USAGE + '\n'); return 2; }
+  if (!['start', 'next', 'status', 'ready', 'owed', 'pr-body', 'self-read', 'size', 'quick', 'remote', 'round', 'end'].includes(o.cmd)) { process.stderr.write(USAGE + '\n'); return 2; }
+  if (o.cmd === 'remote') return saveRemote(o, print);
   // 2026-12-07 (owner, speed part 1): the three commands that run the printed steps themselves (run-steps.mjs).
   if (o.cmd === 'round') return roundWithRecord(o, print);
   if (o.cmd === 'end') return (await import('./run-steps.mjs')).runCommand(o.cmd, { repo: o.repo, notes: o.notes, sanad: SELF }, print);

@@ -34,6 +34,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { isMain } from './is-main.mjs';
 import { readLines, droppedOf } from './check-ticket-lines.mjs';
+import { ticketIdsIn } from './check-commits.mjs';
 
 const MIN_WORDS = 8;
 // One shell word for Git Bash, as steps.mjs q (2026-12-09, owner: "every path in a printed command is quoted").
@@ -203,12 +204,24 @@ function main(argv) {
   process.stdout.write(`LINES: ${lines.length} line(s) T1..T${lines.length} — ${path.resolve(out)}; ticket text in ${ticket}\n`);
   process.stdout.write(`BACKGROUND: a sentence with nothing to prove goes in the plan as "T<n>: background, no check"; after the owner's go on that plan: node ${word(path.resolve(process.argv[1] || 'lines.mjs'))} --drop T<n> --go "<the owner's go, quoted>" --out ${word(out)}\n`);
   // No ticket ID in the text and no --no-ticket: tell the author how to mark a task that has no ticket.
-  if (!noTicket && !/\b[A-Z][A-Z0-9]+-\d+\b/.test(text)) {
+  // 2026-12-11 (owner, PR 1 item 8): "a ticket ID in the commit subject only when the task started from a ticket". A text
+  // with no ID asks for no ID (check-commits.mjs ticketRule), so the mark is needed only when the repository says
+  // `git config sanad.ticketRequired true`.
+  if (!noTicket && !ticketIdsIn(text).length && /^true$/i.test(ticketSetting(repo))) {
     const me = word(path.resolve(process.argv[1] || 'lines.mjs'));
-    process.stdout.write(`NO TICKET ID: the text holds no ticket ID — if this task has no ticket, mark it now, before the first commit (the commit check asks for an ID otherwise): node ${me} --no-ticket --repo ${repo ? word(repo) : '<the repository>'}
+    process.stdout.write(`NO TICKET ID: the text holds no ticket ID — if this task has no ticket, mark it now, before the first commit (git config sanad.ticketRequired is true, so the commit check asks for an ID otherwise): node ${me} --no-ticket --repo ${repo ? word(repo) : '<the repository>'}
 `);
   }
   if (branch) process.stdout.write(`NO TICKET: branch ${branch} — the commit check asks for no ticket ID\n`);
+}
+
+/** `git config sanad.ticketRequired` in the repository (or the user's global setting when no repository is named); '' when unset. */
+function ticketSetting(repo) {
+  try {
+    return execFileSync('git', ['config', '--get', 'sanad.ticketRequired'], {
+      cwd: repo && fs.existsSync(repo) ? repo : process.cwd(), encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+  } catch { return ''; }
 }
 
 if (isMain(import.meta.url)) {

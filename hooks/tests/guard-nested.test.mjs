@@ -374,12 +374,13 @@ test('H8 gate: each top-level folder with changed code needs a passing check tha
   const codePaths = ['Larkspur/Larkspur.Api/Program.cs', 'larkspur-frontend/src/App.tsx', 'docs/notes.md'];
   const backendOnly = gate({ codePaths, scan: passing({ passingReceipts: [receipt(REPO + '/Larkspur/Larkspur.Tests')] }) });
   assert.equal(backendOnly.decision, 'deny');
-  assert.match(backendOnly.reason, /no passing check ran in larkspur-frontend\/ for this code/);
+  // 2026-12-11 (owner, PR 1 item 6): the refusal is one line, "Missing: <what>. Run: <command>".
+  assert.match(backendOnly.reason, /Missing: a passing check in larkspur-frontend\/ for this code/);
   assert.equal(gate({ codePaths, scan: passing({ passingReceipts: [receipt(REPO + '/Larkspur'), receipt(REPO + '/larkspur-frontend')] }) }).decision, 'allow');
   assert.equal(gate({ codePaths, scan: passing({ passingReceipts: [receipt(REPO)] }) }).decision, 'allow', 'a check from the repository root covers every folder');
   assert.equal(gate({ codePaths: ['build.ps1', 'Directory.Build.props'], scan: passing({ passingReceipts: [receipt(REPO + '/tools')] }) }).decision, 'allow', 'root-level code needs any matching receipt');
   const wrongTree = gate({ codePaths, scan: passing({ passingReceipts: [receipt(REPO + '/Larkspur'), receipt(REPO + '/larkspur-frontend', '9'.repeat(40))] }) });
-  assert.match(wrongTree.reason, /no passing check ran in larkspur-frontend\//, 'a receipt of another tree covers no folder');
+  assert.match(wrongTree.reason, /Missing: a passing check in larkspur-frontend\//, 'a receipt of another tree covers no folder');
   assert.equal(gate({ codePaths: ['docs/a.md'], scan: passing({ passingReceipts: [] }) }).decision, 'allow', 'prose-only pushes need no check');
 });
 

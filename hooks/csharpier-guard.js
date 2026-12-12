@@ -79,6 +79,11 @@ const records = shell.parseCommand(cmd, { cwd: (input && input.cwd) || process.c
 // A commit or push sent to another machine (ssh) says nothing about the files here: skip it (2026-11-12).
 const action = records.find((r) => !r.remote && r.git && (r.git.sub === 'commit' || r.git.sub === 'push'));
 if (!action) allow('not a git commit/push');
+// 2026-12-11 (owner, PR 1 item 2): the owner typed "do not use Sanad" (this session) or "do not use Sanad in this
+// project": this formatting check steps aside. The push guard (policy-guard.js) stays on. Any error: the check runs.
+try {
+  if (require(path.join(__dirname, 'lib', 'sanad-off.cjs')).isOff({ session_id: input && input.session_id, cwd: (input && input.cwd) || process.cwd() }).off === true) allow('Sanad is off (the owner\'s switch)');
+} catch (e) { /* the check runs */ }
 // Formatting is not a security boundary: an unresolvable target stays fail-open
 // (precommit-guard owns the fail-closed side of the same command).
 if (!action.git.certain) allow('target repository unresolved: ' + action.git.why);

@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { main } from '../scripts/sanad.mjs';
 import { STEPS } from '../scripts/steps.mjs';
 import { bashEnv, gitBash } from '../scripts/git-bash.mjs';
+import { askSecondPc } from './second-pc-fixture.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const script = path.join(here, '..', 'scripts', 'browser-check.mjs');
@@ -20,7 +21,9 @@ test.after(() => fs.rmSync(root, { recursive: true, force: true }));
 let cases = 0;
 
 // A repository with a remote app start that is a stand-in: it writes down that it ran.
-function fixture({ record = true, web = 'echo "READY http://localhost:1"', url = 'http://localhost:1', remote = true } = {}) {
+// 2026-12-11 (owner, PR 1 item 3): `asked` records that the owner asked for the second PC in the task; without it the
+// saved host starts nothing there.
+function fixture({ record = true, web = 'echo "READY http://localhost:1"', url = 'http://localhost:1', remote = true, asked = false } = {}) {
   const dir = path.join(root, 'case-' + (++cases));
   const repo = path.join(dir, 'Shop'), notes = path.join(dir, 'notes'), state = path.join(dir, 'state'), tool = path.join(dir, 'tool');
   for (const d of [repo, notes, path.join(state, 'browser-sites')]) fs.mkdirSync(d, { recursive: true });
@@ -33,6 +36,7 @@ function fixture({ record = true, web = 'echo "READY http://localhost:1"', url =
   fs.writeFileSync(path.join(repo, 'a.js'), 'export const a = 1;\n');
   git('add', 'a.js'); git('commit', '-q', '-m', 'base'); git('checkout', '-q', '-b', 'feat');
   if (remote) { git('config', 'sanad.remoteHost', 'pc2'); git('config', 'sanad.remoteWebUp', 'START'); git('config', 'sanad.remoteWebPorts', '1'); }
+  if (remote && asked) askSecondPc(repo, { state, notes });
   fs.writeFileSync(env.SANAD_REMOTE_WEB, `#!/usr/bin/env bash\necho "$*" >> "$(dirname "$0")/web-ran"\n${web}\n`);
   if (record) fs.writeFileSync(path.join(state, 'browser-sites', 'Shop.json'), JSON.stringify({ url, login: { path: '/login', user: '#u', password: '#p', submit: '#go' }, accounts: { Teacher: { user: 't', password: 'secret-word' } } }));
   // A browser tool that starts no browser: the run goes as far as the app's start.
@@ -64,7 +68,7 @@ test('no accounts record: one line, exit 3, no plan asked, and the app is not st
 });
 
 test('a record and an app that does not start: one line with the reason, exit 3', async () => {
-  const fx = fixture({ web: 'echo "NOTE: the container engine on pc2 is not running; opening it"; echo "DOCKER-DOWN: the container engine on pc2 did not start within 60s. Ask the user to open it there."; exit 6' });
+  const fx = fixture({ asked: true, web: 'echo "NOTE: the container engine on pc2 is not running; opening it"; echo "DOCKER-DOWN: the container engine on pc2 did not start within 60s. Ask the user to open it there."; exit 6' });
   fx.plan();
   const r = await fx.run([], BROWSER);
   assert.equal(r.status, 3, r.out + r.err);
@@ -81,7 +85,7 @@ test('no browser on this PC: the app is not started either; a running app given 
   assert.match(r.out, /^browser check: not done — no Edge or Chrome could start/);
   assert.equal(fx.started(), false);
   // A started app: its READY line is printed, then the rows run (the stand-in browser fails the row, never the start).
-  const up = fixture();
+  const up = fixture({ asked: true });
   up.plan();
   assert.match((await up.run([], BROWSER)).out, /^READY http:\/\/localhost:1$/m);
   assert.equal(up.started(), true);
@@ -115,6 +119,7 @@ test('the browser check gives the test machine 60 s to open its container engine
     fs.writeFileSync(path.join(bin, 'preflight.sh'), 'echo "DOCKER-DOWN: waited ${PREFLIGHT_WAIT_SECONDS:-240}s"; exit 6\n');
     fs.writeFileSync(path.join(dir, 'gitconfig'), '[sanad]\n\tremoteHost = pc2\n\tremoteWebUp = START\n\tremoteWebPorts = 39433\n\tremoteAppUp = up\n');
     execFileSync('git', ['init', '-q', repo], { windowsHide: true });
+    askSecondPc(repo, { state: dir });   // 2026-12-11 (PR 1 item 3): the owner asked for the second PC in this task
     const env = { ...bashEnv(), GIT_CONFIG_GLOBAL: path.join(dir, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1', SANAD_STATE_DIR: dir.replaceAll('\\', '/'), REMOTE_WEB_SYNC: path.join(bin, 'sync.sh'), REMOTE_WEB_PREFLIGHT: path.join(bin, 'preflight.sh') };
     const key = Object.keys(env).find((k) => k.toUpperCase() === 'PATH');
     env[key] = bin + path.delimiter + env[key];
@@ -179,10 +184,10 @@ test('ready shows the browser line and its count does not change with it', async
 
 // Review (2026-12-02).
 test('review: a start that hangs ends at its limit; another address than the record, or a server error, is named at once', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async () => {
-  const slow = fixture({ web: 'echo "SYNCED code"; sleep 8; echo "READY http://localhost:1"' });
+  const slow = fixture({ asked: true, web: 'echo "SYNCED code"; sleep 8; echo "READY http://localhost:1"' });
   slow.plan();
   assert.match((await slow.run([], { ...BROWSER, SANAD_APP_START_LIMIT_MS: '2500' })).out, /^browser check: not done — the app did not start: no answer after/);
-  const moved = fixture({ web: 'echo "READY http://localhost:4300 · ports"', url: 'http://localhost:4200' });
+  const moved = fixture({ asked: true, web: 'echo "READY http://localhost:4300 · ports"', url: 'http://localhost:4200' });
   moved.plan();
   assert.match((await moved.run([], BROWSER)).out, /not done — the app started at http:\/\/localhost:4300, and the accounts record names http:\/\/localhost:4200/);
   const server = http.createServer((q, s) => { s.statusCode = 503; s.end('no'); });

@@ -138,11 +138,16 @@ test('3. a pass claim or a push command is held on a second stop while code is u
   assert.match(second.text, /claims a pass/);
   blocks(entries, { last: 'REVIEW: PASS', active: true });
 });
-test('3. a pass claim is held while a helper or a background check still runs, and after a declared probe', () => {
-  blocks([...edit('src/App.ts'), ...helper()], { last: PUSH });
+// 2026-12-11 (owner, PR 1 item 5): changed on purpose. "No SG-FAILED, SG-CLAIM or SG-UNVERIFIED message while a helper is
+// still editing", and a declared probe was meant to fail: both stops now pass with no claim lock. A background check still
+// holds a pass claim.
+test('3. a pass claim is held while a background check still runs; not while a helper runs, nor after a declared probe', () => {
+  const helping = allows([...edit('src/App.ts'), ...helper()], { last: PUSH });
+  assert.doesNotMatch(helping.text, /claims a pass/);
   blocks([...edit('src/App.ts'), ...shell('npx vitest run', 'Command running in background with ID: bg1', { background: true, result: { backgroundTaskId: 'bg1' } })], { last: PUSH });
   const failed = [...edit('src/App.ts'), ...shell('npx vitest run', ' FAIL  a.test.ts > one\nTests  1 failed (1)', { error: true }), say('PROBE EXPECTED: {"command":"npx vitest run","reason":"proves a bug of the PR under review"}')];
-  blocks(failed, { last: PUSH });
+  const probed = allows(failed, { last: PUSH });
+  assert.match(probed.text, /probe/i);
 });
 test('3. must not change: a final text that claims nothing keeps the old exits', () => {
   const entries = [...edit('src/App.ts')];
@@ -154,7 +159,8 @@ test('3. must not change: a final text that claims nothing keeps the old exits',
   assert.equal(stop([...edit('src/App.ts'), ...passingTest()], { last: PUSH }).decision, 'allow');
 });
 test('3. the hold is a 5-in-a-row count: the sixth claim only warns, then it starts again', () => {
-  const entries = [...edit('src/App.ts'), ...helper()];
+  // 2026-12-11 (owner, PR 1 item 5): a running helper no longer holds a claim; an unverified edit on a repeated stop does.
+  const entries = [...edit('src/App.ts')];
   const session = 'claim-count';
   const got = [];
   for (let i = 0; i < 7; i++) got.push(stop(entries, { last: PUSH, active: true, session }).decision);

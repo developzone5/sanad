@@ -9,6 +9,7 @@ import { spawnSync, execFile, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { deflateSync } from 'node:zlib';
+import { askSecondPc } from '../../skills/gate/tests/second-pc-fixture.mjs';
 
 const script = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'scripts', 'remote', 'remote-web.sh');
 
@@ -82,6 +83,8 @@ function setup({ config = {}, sync = 'echo "SYNCED pc2:C:/repos/App 111111111111
   const entries = Object.entries(all).filter(([, value]) => value !== null)
     .map(([key, value]) => `\t${key.slice('sanad.'.length)} = ${JSON.stringify(value)}\n`);
   fs.writeFileSync(path.join(gitDir, 'config'), '[sanad]\n' + entries.join(''));
+  // 2026-12-11 (PR 1 item 3): the second PC is used only when the owner asked for it in this task.
+  askSecondPc(repo, { state });
   for (const key of Object.keys(env)) if (key.toUpperCase() === 'PATH') delete env[key];
   env.PATH = [bin, BASH.tools, process.env.PATH].filter(Boolean).join(path.delimiter);
   const options = { cwd: repo, encoding: 'utf8', env, windowsHide: true, timeout: 60000 };

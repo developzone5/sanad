@@ -292,9 +292,16 @@ export async function runCheck({ plan, site, notes, url, browser, timeoutMs = 15
 const START_LIMIT_MS = Number(process.env.SANAD_APP_START_LIMIT_MS) || 180000;   // the whole start, the app's restart included
 // Starts the app for this run: { ready } (what it printed) or { why }. With a test machine set up for it, remote-web.sh
 // puts this folder's code there and starts it; without one the app must answer at the address already.
-export async function startApp({ repo, base, running = false, env = process.env }) {
+// 2026-12-11 (owner, PR 1 item 3): "Sanad uses the second PC only when I type in plain English that I want it, and only
+// for that task." The second PC starts the app only when the owner asked for it in this task (second-pc.mjs, loaded
+// lazily); a saved sanad.remoteHost alone leaves the app to this PC. `notes`: the task's notes folder (default: the
+// task pointer's).
+export async function startApp({ repo, base, running = false, env = process.env, notes }) {
   const conf = (k) => { try { return execFileSync('git', ['-C', repo, 'config', '--get', k], { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).trim(); } catch { return ''; } };
-  if (!running && conf('sanad.remoteHost') && conf('sanad.remoteWebUp')) {
+  const asked = async () => {
+    try { return (await import(new URL('../../../scripts/remote/second-pc.mjs', import.meta.url))).secondPc(repo, { notes, env }).on; } catch { return false; }
+  };
+  if (!running && conf('sanad.remoteWebUp') && await asked()) {
     const web = env.SANAD_REMOTE_WEB || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../scripts/remote/remote-web.sh');
     const r = spawnSync(gitBash().exe, [web, 'start'], { cwd: repo, env: bashEnv(env), encoding: 'utf8', windowsHide: true, timeout: START_LIMIT_MS });
     if (r.error && r.error.code === 'ETIMEDOUT') return { why: `the app did not start: no answer after ${START_LIMIT_MS / 60000} minutes (${(String(r.stdout || '').trim().split(/\r?\n/).pop() || 'it printed nothing').slice(0, 200)})` };
@@ -382,7 +389,7 @@ async function main(argv) {
   // The code the app serves: read before its start, so an edit during the run makes the result one of other code.
   const tree = workTreeId(repo);
   try {
-    const app = await startApp({ repo, base, running: Boolean(o.url) });
+    const app = await startApp({ repo, base, running: Boolean(o.url), notes });
     if (app.why) { process.stdout.write(notDone(app.why) + '\n'); return 3; }
     if (app.ready) process.stdout.write(app.ready + '\n');
     results = await runCheck({ plan, site, notes, url: o.url, browser });

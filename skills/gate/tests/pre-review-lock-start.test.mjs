@@ -9,11 +9,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { askSecondPc } from './second-pc-fixture.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const script = path.join(here, '..', 'scripts', 'pre-review.mjs');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pre-review-copy-'));
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
+// 2026-12-11 (owner, PR 1 item 3): the test machine counts only when the owner asked for it in the task; that ask is
+// recorded under this test's own state folder.
+process.env.SANAD_STATE_DIR = path.join(root, 'state');
 
 // Every gate script a script loads: its './x.mjs' imports, and theirs, the way proofScripts (red-proof.mjs) follows
 // them (`import … from`, `export … from` and `import('./x.mjs')`). 2026-11-19: this test copied a fixed list of six
@@ -39,6 +43,7 @@ test('a copy without the remote tools beside it loads, and names no test machine
   execFileSync('git', ['init', '-q'], { cwd: repo, windowsHide: true });
   execFileSync('git', ['config', 'sanad.remoteHost', 'pc2'], { cwd: repo, windowsHide: true });
   execFileSync('git', ['config', 'sanad.remoteRepo', 'C:/r/App'], { cwd: repo, windowsHide: true });
+  askSecondPc(repo, { state: process.env.SANAD_STATE_DIR });
   const copied = await import(pathToFileURL(copy).href);
   assert.equal(copied.remoteOf(repo), null, 'no task folder tool: no test machine');
   const real = await import(pathToFileURL(script).href);

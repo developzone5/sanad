@@ -9,10 +9,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { taskOf } from '../../../scripts/remote/task-folder.mjs';
+import { askSecondPc } from './second-pc-fixture.mjs';
 import { runCommand, remoteTarget, redact, rerunSuggestion } from '../scripts/evidence.mjs';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workflow-evidence-guards-'));
 process.env.SANAD_CHECK_LOCK_DIR = path.join(root, 'locks');
+// 2026-12-11 (owner, PR 1 item 3): the test machine counts only when the owner asked for it in the task; each fixture
+// with a host records that ask in its own task, under this test's own state folder.
+process.env.SANAD_STATE_DIR = path.join(root, 'state');
 test.after(() => { try { fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* left to the temp cleaner */ } });
 const emptyIgnore = path.join(root, 'empty-ignore');
 fs.writeFileSync(emptyIgnore, '');
@@ -39,6 +43,7 @@ function fixture({ host = 'pc2', remoteRepo = PROJECT } = {}) {
   if (remoteRepo) git('config', 'sanad.remoteRepo', remoteRepo);
   fs.writeFileSync(path.join(repo, 'app.js'), 'export const value = 1;\n');
   git('add', 'app.js'); git('commit', '-qm', 'fixture');
+  if (host) askSecondPc(repo, { state: process.env.SANAD_STATE_DIR });
   const task = taskOf(repo);
   if (task) { THERE = task.folder; WIN_THERE = THERE.replace(/\//g, '\\'); }
   return { repo, git };
