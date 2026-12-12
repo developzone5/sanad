@@ -120,10 +120,12 @@ if (!r) allow();
 // record), before every rule of this file. The push guard (policy-guard.js) is another hook and stays on. The owner's
 // newest typed words in this session decide first (the scan reads them only from a message the owner typed, a backup of
 // the prompt hook sanad-switch.js); with none, the record that hook wrote (lib/sanad-off.cjs). Any doubt: the gate runs.
+// Review (PR 1): a project's switch is shared by every session of the project, so for the project words the record
+// decides (another session may have turned the project back on since); this session's own words decide for itself.
 function switchedOff() {
   const kind = r.sanadOff && r.sanadOff.kind;
-  if (kind === 'session' || kind === 'project') return true;
-  if (kind === 'on-session' || kind === 'on-project') return false;
+  if (kind === 'session') return true;
+  if (kind === 'on-session') return false;
   return require('./lib/sanad-off.cjs').isOff({ session_id: input.session_id, cwd: input.cwd || process.cwd() }).off === true;
 }
 try { if (switchedOff()) process.exit(0); } catch (e) { /* the gate runs in full */ }

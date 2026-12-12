@@ -101,6 +101,10 @@ test('[item 6] the H8 case: a draft PR passes with a check from one folder; git 
   const ready = gate({ command: READY, codePaths, scan });
   assert.equal(ready.decision, 'deny', 'a non-draft PR keeps the per-folder rule');
   assert.match(ready.reason, /Missing: a passing check in larkspur-frontend\//);
+  // `--draft=false` opens a PR that is not a draft, so it keeps the per-folder rule too.
+  const off = gate({ command: 'gh pr create --draft --draft=false --base staging --title t --body b', codePaths, scan });
+  assert.equal(off.decision, 'deny', '--draft=false is no draft');
+  assert.match(off.reason, /Missing: a passing check in larkspur-frontend\//);
 });
 
 test('[item 6] a draft PR takes a receipt of this exact tree from another work tree of the same repository; a push does not', () => {

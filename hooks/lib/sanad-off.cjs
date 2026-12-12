@@ -7,7 +7,7 @@
 // reach this file only from the UserPromptSubmit hook (the prompt the owner typed) or from the transcript scan's
 // humanWords (a message the owner typed); nothing else calls record().
 //
-// The words must be the whole message, or a line alone in it, so a sentence that only mentions them ("why did you say
+// The words must be the whole message, or its first or last line alone, so a sentence that only mentions them ("why did you say
 // do not use Sanad?") turns nothing off. Case does not matter; a closing full stop or exclamation mark is allowed.
 // Arabic forms count the same (the owner writes in Arabic).
 //
@@ -54,14 +54,14 @@ function matchLine(raw) {
   if (ON_AR.test(line)) return AR_PROJECT_END.test(line) ? 'on-project' : 'on-session';
   return null;
 }
-/** 'session' | 'project' | 'on-session' | 'on-project' | null — the whole text, or one line alone; the last match wins. */
+/** 'session' | 'project' | 'on-session' | 'on-project' | null — the whole text, or its first or last line alone (the
+ *  last line wins). Review (PR 1): a line in the middle of a pasted file or log switches nothing. */
 function matchOff(text) {
   if (typeof text !== 'string' || !text.trim()) return null;
   const whole = matchLine(text);
   if (whole) return whole;
-  let found = null;
-  for (const line of text.split(/\r?\n/)) { const m = matchLine(line); if (m) found = m; }
-  return found;
+  const lines = text.split(/\r?\n/).filter((l) => l.trim());
+  return matchLine(lines[lines.length - 1]) || matchLine(lines[0]);
 }
 
 // --- the project key ---
@@ -99,7 +99,48 @@ function isOff({ session_id, cwd, env } = {}) {
 }
 
 /** Write what the owner's words asked. kind: the value of matchOff. Returns true when the record was written. */
-function record({ session_id, cwd, kind, env, now } = {}) {
+function record(args = {}) {
+  // Review (PR 1): two sessions that switch at the same moment each read, change and rename the file; the later rename
+  // would drop the other's change. The read-change-rename runs under a lock file next to the record; a lock older than
+  // LOCK_STALE_MS is left by a process that died and is removed. When no lock can be had in time, the write goes on
+  // without it, as before. Each write is read back and done again (up to 3 times) until this change is there.
+  for (let i = 0; i < 3; i++) {
+    if (!withLock(args.env, () => writeOnce(args))) return false;
+    if (holds(args)) return true;
+  }
+  return false;
+}
+const LOCK_WAIT_MS = 2000, LOCK_STALE_MS = 5000;
+function withLock(env, fn) {
+  const lock = stateFile(env) + '.lock';
+  let fd = null;
+  try {
+    fs.mkdirSync(path.dirname(lock), { recursive: true });
+    const stop = Date.now() + LOCK_WAIT_MS;
+    for (let wait = 5; Date.now() < stop; wait = Math.min(wait * 2, 80)) {
+      try { fd = fs.openSync(lock, 'wx'); break; } catch (e) {
+        // EPERM/EACCES/EBUSY: on Windows the lock file is being removed while another process still holds it: busy
+        if (!e || !['EEXIST', 'EPERM', 'EACCES', 'EBUSY'].includes(e.code)) break;
+      }
+      try { if (Date.now() - fs.statSync(lock).mtimeMs > LOCK_STALE_MS) { fs.rmSync(lock, { force: true }); continue; } } catch (e) { continue; }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wait);
+    }
+  } catch (e) { /* no lock: the write goes on without it */ }
+  try { return fn(); } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch (e) { /* closed */ }
+      try { fs.rmSync(lock, { force: true }); } catch (e) { /* the stale rule covers it */ }
+    }
+  }
+}
+function holds({ session_id, cwd, kind, env }) {
+  let rec;
+  try { rec = readRecord(env); } catch (e) { return false; }
+  if (kind === 'session' || kind === 'on-session') return !!rec.sessions[session_id] && rec.sessions[session_id].state === (kind === 'session' ? 'off' : 'on');
+  const key = projectKey(cwd);
+  return kind === 'project' ? !!rec.projects[key] : !rec.projects[key];
+}
+function writeOnce({ session_id, cwd, kind, env, now } = {}) {
   if (!['session', 'project', 'on-session', 'on-project'].includes(kind)) return false;
   const at = new Date(now || Date.now()).toISOString();
   let rec;

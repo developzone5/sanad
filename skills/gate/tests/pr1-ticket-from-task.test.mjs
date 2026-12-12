@@ -55,6 +55,15 @@ test('pr1 item 8: the rule in order: false off, the mark off, true on, else only
   assert.match(commits.ticketRule({}).why, /no task record/);
 });
 
+test('pr1 item 8: a standard name with a number (UTF-8, ISO-8601, RFC-9110, SHA-256) is no ticket ID', () => {
+  assert.equal(typeof commits.ticketRule, 'function', 'check-commits.mjs exports ticketRule');
+  const only = notesWith({ 'ticket-text.md': 'Save names as UTF-8 and dates as ISO-8601 (RFC-3339); hash with SHA-256.\n' });
+  assert.deepEqual(commits.ticketRule({ notes: only }).ids, []);
+  assert.equal(commits.ticketRule({ notes: only }).required, false);
+  const mixed = notesWith({ 'ticket-text.md': 'LRK-77: store the title as UTF-8.\n' });
+  assert.deepEqual(commits.ticketRule({ notes: mixed }).ids, ['LRK-77']);
+});
+
 test('pr1 item 8: the ticket text is read as sanad.mjs reads it: task.json ticket file, then ticket-text.md, then ticket.md', () => {
   assert.equal(typeof commits.ticketRule, 'function', 'check-commits.mjs exports ticketRule');
   const outside = path.join(root, 'ticket-from-task.txt');

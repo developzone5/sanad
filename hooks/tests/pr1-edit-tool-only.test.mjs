@@ -145,6 +145,18 @@ test('[item 4] a tracked code file is refused; a tracked non-code file (a .md do
   assert.equal(decide('echo more >> README.md', dir).decision, 'allow');
 });
 
+test('[item 4] a move, dd, truncate or patch onto a tracked code file is refused; a rename away from it is not', () => {
+  const dir = repo();
+  for (const c of ['mv build/out.js src/app.js', 'mv -f src/fresh.js src/app.js', 'dd if=build/out.js of=src/app.js', 'truncate -s 0 src/app.js', 'patch src/app.js fix.diff']) refused(c, dir);
+  const d = decide('mv src/app.js src/main.js', dir);
+  assert.doesNotMatch(d.reason, EDIT_TOOL);
+});
+
+test('[item 4] a redirection of git, a package manager or a dry-run push onto a tracked code file is refused', () => {
+  const dir = repo();
+  for (const c of ['git show HEAD:src/app.js > src/app.js', 'npm --version > src/app.js', 'echo x > src/app.js; git push --dry-run origin HEAD', 'echo x > src/app.js; gh api repos/o/r/pulls']) refused(c, dir);
+});
+
 test('[item 4] the same write is refused alone, and a command that also pushes keeps the push guard\'s own answer', () => {
   const dir = repo();
   refused('echo x > src/app.js', dir);

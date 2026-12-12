@@ -26,6 +26,12 @@ const SUBJECT = new RegExp(`^(?:${TYPES})(?:\\([a-z0-9._/-]+\\))?!?: \\S.*$`);
 const TICKET = /[A-Z][A-Z0-9]+-\d+/g;
 // A ticket ID in the task's ticket text: the same test as sanad.mjs readFacts (ticket.hasId).
 const TICKET_WORD = /\b[A-Z][A-Z0-9]+-\d+\b/g;
+// Review (PR 1): names of standards and hashes that look like an ID are no ticket (UTF-8, SHA-256, ISO-8601, RFC-9110).
+const NOT_TICKET = /^(?:UTF|UCS|SHA|MD|ISO|RFC|CVE|CWE|ECMA|ES|HTTP|TLS|SSL|IPV|AES|RSA|PEP|GPL|LGPL|ASCII|ANSI|IEEE|BASE|CRC|ARM|X|W3C)-\d+$/;
+/** The ticket IDs a ticket text holds, each once, in order. */
+export function ticketIdsIn(text) {
+  return [...new Set(String(text || '').match(TICKET_WORD) || [])].filter((id) => !NOT_TICKET.test(id));
+}
 
 // The problems with one commit subject. `ticketIds`: the IDs of the task's ticket; when given, the subject's ID must be
 // one of them (a typo or another task's ID is named).
@@ -71,7 +77,7 @@ export function ticketRule({ ticketRequired = '', noTicket = false, notes = '' }
   if (/^false$/i.test(setting)) return { required: false, ids: [], why: 'git config sanad.ticketRequired is false' };
   if (noTicket) return { required: false, ids: [], why: 'this branch is marked as a task with no ticket' };
   const ticket = ticketTextOf(notes);
-  const ids = [...new Set(ticket.text.match(TICKET_WORD) || [])];
+  const ids = ticketIdsIn(ticket.text);
   if (/^true$/i.test(setting)) return { required: true, ids, why: 'git config sanad.ticketRequired is true' };
   if (!notes) return { required: false, ids: [], why: 'no task record for this work tree, so no ticket to name' };
   if (!ticket.text) return { required: false, ids: [], why: `the task has no ticket text in ${notes}` };

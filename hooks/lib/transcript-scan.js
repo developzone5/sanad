@@ -949,11 +949,19 @@ function shellEditPaths(cmd) {
 // runs in (a `cd` earlier in the command, else the tool's folder). opts: { cwd, tool, home, tmp }.
 // A path that cannot be resolved literally (a variable, a glob) is left out, as before.
 function shellWriteTargets(cmd, opts = {}) {
+  return writeTargets(cmd, opts, segmentWritePaths);
+}
+// 2026-12-12 (PR 1 review): the files a command's redirections (`>`, `>>`) write, and nothing its program does itself.
+// policy-guard reads this for git, gh and tool runners, whose own writes (git mv, a formatter) keep their old answers.
+function shellRedirectTargets(cmd, opts = {}) {
+  return writeTargets(cmd, opts, (seg) => [...new Set(redirectTargets(seg).map(stripQuotes).filter(Boolean))]);
+}
+function writeTargets(cmd, opts, pathsOf) {
   const records = parseCommand(cmd, opts);
   const texts = expandVariables(records.map((r) => r.text));
   const out = [];
   records.forEach((rec, i) => {
-    for (const p of segmentWritePaths(texts[i])) {
+    for (const p of pathsOf(texts[i])) {
       const resolved = shellPath(p, rec.cwd == null ? opts.cwd : rec.cwd, opts);
       if (resolved) out.push({ path: resolved, shown: p });
     }
@@ -3789,7 +3797,7 @@ function finishScan(st) {
 module.exports = {
   EDIT_TOOLS, SHELL_TOOLS,
   isCodePath, isProsePath, splitSegments, tokenize, segmentIsVerify, hasVerify, segmentIsProvider,
-  segmentEditPaths, shellEditPaths, shellWriteTargets, verifyFailed, resultText,
+  segmentEditPaths, shellEditPaths, shellWriteTargets, shellRedirectTargets, verifyFailed, resultText,
   scanTranscript, workerHelperFiles,
   verificationCommand,
   humanWords, reportNotes, noteBlock, wholeNotes, reportProblem, claimsReview, openNotesMessage, openNotesAfter, stateFolder, stateAllowed,

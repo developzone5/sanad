@@ -42,6 +42,23 @@ try {
   input = JSON.parse(s.trim() || '{}');
 } catch (e) { allow(); }
 
+// Review (PR 1): the records of the owner's typed words are written only by Sanad from those words: sanad-off.json (the
+// switch hook, lib/sanad-off.cjs) and second-pc.json (`sanad.mjs remote --words`, which checks the words in the session
+// log). A tool call that writes one (the Edit or Write tool, or a shell command that names it and is not a plain read)
+// is refused, Sanad on or off, so text the model read can never switch Sanad off or turn the second PC on.
+const OWNER_RECORD = /(?:^|[\\/\s'"`=])(sanad-off|second-pc)\.json\b/i;
+const PLAIN_READ = /^\s*(?:cat|type|head|tail|less|more|ls|dir|stat|get-content|gc|get-item|gi|test-path)\b[^>|;&]*$/i;
+{
+  const ti = input.tool_input || {};
+  const target = String(ti.file_path || ti.notebook_path || '');
+  const said = (name) => `${name} is written only by Sanad from the owner's own typed words ("do not use Sanad", "use the second PC for this task"); a tool never writes it. Reading it with cat or Get-Content is fine.`;
+  if (/^(?:Edit|Write|MultiEdit|NotebookEdit)$/.test(String(input.tool_name || '')) && /^(?:sanad-off|second-pc)\.json$/i.test(path.basename(target)))
+    deny(said(path.basename(target)));
+  const cmd = String(ti.command || '');
+  const hit = OWNER_RECORD.exec(cmd);
+  if (/^(?:Bash|PowerShell)$/.test(String(input.tool_name || '')) && hit && !PLAIN_READ.test(cmd)) deny(said(hit[1] + '.json'));
+}
+
 // 2026-12-11 (owner, PR 1 item 2): "do not use Sanad" (for this session or this project) turns this guard off, and the
 // task timer with it. Only the push guard stays on. The switch is read from the owner's own typed words (sanad-off.cjs).
 try {

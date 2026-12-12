@@ -12,6 +12,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ticketIdsIn } from './check-commits.mjs';
 
 export const LANES = ['text', 'small', 'medium', 'big'];
 // Today's loop.md stop rule. `git config sanad.stopRound <n>` changes it; task.json never does.
@@ -268,7 +269,7 @@ const planAsks = (f) => (f && f.plan && f.has && f.has.size && Array.isArray(f.p
 
 // True when the ticket text file exists and holds no ticket ID (a word like ABC-123): the task has no ticket.
 const noTicketText = (file) => {
-  try { return !/\b[A-Z][A-Z0-9]+-\d+\b/.test(fs.readFileSync(file, 'utf8')); } catch { return false; }
+  try { return ticketIdsIn(fs.readFileSync(file, 'utf8')).length === 0; } catch { return false; }
 };
 
 // `unknown` marks a step that no saved record can show as done (a chat line, a list that could not be read).

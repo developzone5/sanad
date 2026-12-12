@@ -62,6 +62,15 @@ export function branchWords(message) {
 export function judge({ branch, origin, message }) {
   if (!origin.includes(branch)) return { ok: false, why: `origin has no branch ${branch} (fetch first, or check the name)` };
   if (message === null || message === undefined) return { ok: false, why: 'the session log holds no message the owner typed' };
+  // Review (PR 1): a main or release name is saved only from words that make it the PR base ("against main", "PRs go
+  // to main") or from a short answer that is little more than the name, never from a sentence that only holds the word
+  // ("fix the main page").
+  if (/^(?:main|master|prod|production)$|^release\//i.test(branch)) {
+    const esc = branch.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
+    const short = String(message).trim().split(/\s+/).length <= 3;
+    const asBase = new RegExp(`\\b(?:against|into|onto|to|base(?:\\s+branch)?(?:\\s+is)?)\\s+(?:the\\s+)?(?:origin/)?${esc}\\b`, 'i').test(String(message));
+    if (!short && !asBase) return { ok: false, why: `the owner's newest message names ${branch} but not as the branch that receives PRs: ask the developer which branch receives PRs, and save their answer` };
+  }
   const words = branchWords(message);
   if (!words.has(branch)) return { ok: false, why: `the owner's newest message does not name ${branch} as a whole word: ask the developer which branch receives PRs, and save their answer` };
   const others = origin.filter((b) => b !== branch && words.has(b));

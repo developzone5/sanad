@@ -6,7 +6,7 @@
 // again" turns it back on for this session. The push guard (policy-guard.js) stays on either way.
 //   - Only the prompt the owner typed counts: the host gives it to this hook as input.prompt. A tool result, a file or a
 //     page never reaches this hook, so words there switch nothing.
-//   - The words are lib/sanad-off.cjs's (matchOff: the whole message, or a line alone in it; Arabic too). This hook writes
+//   - The words are lib/sanad-off.cjs's (matchOff: the whole message, or its first or last line alone; Arabic too). This hook writes
 //     the record (record) and tells the model in one plain line what to do now; the owner sees one line on screen.
 //   - The other hooks read the record (isOff); the stop gate also reads the owner's typed words in the transcript, in case
 //     this hook missed them. Hooks of one event run side by side, so welcome.js reads this prompt's words itself.

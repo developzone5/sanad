@@ -80,7 +80,9 @@ const commit = (command, cwd, state) => decide(path.join(copy, 'precommit-guard.
 // Asks and denies that are no push or PR check: dropped while Sanad is off.
 const DROPPED = ['git reset --hard HEAD~1', 'git branch -D topic', 'rm -r src/old', 'sed -i s/1/2/ src/app.js', 'git clean -fdx'];
 // Push and PR checks, the catastrophic delete and a sanad.* config write: kept, answer for answer.
-const KEPT = ['git push origin HEAD', 'git push --force origin HEAD', 'gh pr create --draft --base staging --title t --body b', 'gh pr merge 1', 'gh release create v1', 'rm -rf /', 'git config sanad.lane workflow', 'git config --global sanad.attribution allow'];
+// The review's cases: an alias that can hide a PR command, a GraphQL mutation and a write to a pull request by the API.
+const KEPT = ['git push origin HEAD', 'git push --force origin HEAD', 'gh pr create --draft --base staging --title t --body b', 'gh pr merge 1', 'gh release create v1', 'rm -rf /', 'git config sanad.lane workflow', 'git config --global sanad.attribution allow',
+  "gh alias set ship 'pr merge 1'", "gh api graphql -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'", 'gh api -X PATCH repos/o/r/pulls/1 -f state=closed'];
 
 function offFor(scope) {
   const dir = repo();

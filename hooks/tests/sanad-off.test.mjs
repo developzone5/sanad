@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import test from 'node:test';
 
@@ -20,7 +20,8 @@ test('the words that switch, as a whole message or a line alone', () => {
     "Don't use sanad.": 'session',
     'please do not use sanad for this repo': 'project',
     'do not use Sanad in this project!': 'project',
-    'ok\ndo not use sanad\nthanks': 'session',
+    'ok, that is enough.\ndo not use sanad': 'session',
+    'do not use Sanad in this project\n(the tests can wait)': 'project',
     'use Sanad again': 'on-session',
     'use sanad again in this project': 'on-project',
     'لا تستخدم سند': 'session',
@@ -37,6 +38,8 @@ test('words inside a longer sentence or a question switch nothing', () => {
     'do not use sanad?',
     'the README says: do not use Sanad on CI',
     'I will not use Sanad tomorrow',
+    'here is the log:\nstep 1 ok\ndo not use Sanad\nstep 2 ok',   // a line in the middle of a pasted log
+    'some fixes are coming.\ndo not use Sanad\nwhat else changed?',
     'هل قلت لا تستخدم سند؟',
     '', '   ', null, undefined, 42,
   ]) assert.equal(matchOff(text), null, JSON.stringify(text));
@@ -89,6 +92,21 @@ test('a record that cannot be read means on; a bad kind writes nothing', () => {
     assert.equal(record({ session_id: 's1', kind: 'everything', env }), false);
     assert.equal(record({ kind: 'session', env }), false, 'no session id');
     assert.equal(fs.readFileSync(stateFile(env), 'utf8'), '{ not json');
+  } finally { fs.rmSync(state, { recursive: true, force: true }); }
+});
+
+test('sessions that switch at the same moment all keep their switch', async () => {
+  const state = tmp();
+  try {
+    const env = { SANAD_STATE_DIR: state };
+    const lib = require.resolve('../lib/sanad-off.cjs');
+    const ids = Array.from({ length: 8 }, (_, i) => 'race-' + i);
+    const codes = await Promise.all(ids.map((id) => new Promise((resolve) => {
+      const code = `process.exit(require(${JSON.stringify(lib)}).record({ session_id: ${JSON.stringify(id)}, kind: 'session' }) ? 0 : 1)`;
+      spawn(process.execPath, ['-e', code], { env: { ...process.env, ...env }, stdio: 'ignore', windowsHide: true }).on('exit', resolve);
+    })));
+    assert.deepEqual(codes, ids.map(() => 0), 'each switch says it was kept');
+    for (const id of ids) assert.equal(isOff({ session_id: id, cwd: state, env }).off, true, id);
   } finally { fs.rmSync(state, { recursive: true, force: true }); }
 });
 

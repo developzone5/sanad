@@ -41,7 +41,7 @@ import { requestStart, report as timerReport, workMinutes, sessionTimer } from '
 import { readRecord, codeFingerprint, recordKey, oldEntries } from './proof-record.mjs';
 import { foreignLine as foreignText } from './change-set.mjs';
 import { TEST_FILE } from './check-ticket-lines.mjs';
-import { ticketRule, ticketTextOf } from './check-commits.mjs';
+import { ticketIdsIn, ticketRule, ticketTextOf } from './check-commits.mjs';
 import { beforeProofPassed, notesInputs, BEFORE_PROOF_FILES, readFullRun, fullRunFits, cacheFile, workTree } from './pre-review-cache.mjs';
 import { sessionRuns, seenReceipts, seenRecord, reviewRecord, firstRound, taskStartSeen, shapeLine, launchPrompts, recordLine } from './trusted.mjs';
 import { startRoundRecord, HELD_LINE, ownRoundCall, launchTimes, seenRounds, roundHolds, roundReceipts, roundReceiptWhy, fullRunTime, filteredRunSeen } from './run-record.mjs';
@@ -651,7 +651,7 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
   const ticketText = dir ? ticketTextOf(dir).text : '';
   const branchNow = git(top, ['symbolic-ref', '--short', '-q', 'HEAD']) || '';
   const marked = Boolean(branchNow) && /^true$/i.test(git(top, ['config', '--get', `branch.${branchNow}.sanadNoTicket`]) || '');
-  const ticket = { hasId: ticketText ? /\b[A-Z][A-Z0-9]+-\d+\b/.test(ticketText) : null, marked, required: ticketRule({ ticketRequired: sw.ticketrequired || '', noTicket: marked, notes: dir || '' }).required };
+  const ticket = { hasId: ticketText ? ticketIdsIn(ticketText).length > 0 : null, marked, required: ticketRule({ ticketRequired: sw.ticketrequired || '', noTicket: marked, notes: dir || '' }).required };
   // Where each owner switch came from: the last line git prints for a key wins.
   const hits = new Map();
   for (const l of (git(top, ['config', '--show-origin', '--show-scope', '--get-regexp', '^sanad\.(ticketrequired|stopround|testsonlylane|designchoice|carrydecision)$']) || '').split(/\r?\n/)) {

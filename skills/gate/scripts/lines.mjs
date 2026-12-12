@@ -34,6 +34,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { isMain } from './is-main.mjs';
 import { readLines, droppedOf } from './check-ticket-lines.mjs';
+import { ticketIdsIn } from './check-commits.mjs';
 
 const MIN_WORDS = 8;
 // One shell word for Git Bash, as steps.mjs q (2026-12-09, owner: "every path in a printed command is quoted").
@@ -206,7 +207,7 @@ function main(argv) {
   // 2026-12-11 (owner, PR 1 item 8): "a ticket ID in the commit subject only when the task started from a ticket". A text
   // with no ID asks for no ID (check-commits.mjs ticketRule), so the mark is needed only when the repository says
   // `git config sanad.ticketRequired true`.
-  if (!noTicket && !/\b[A-Z][A-Z0-9]+-\d+\b/.test(text) && /^true$/i.test(ticketSetting(repo))) {
+  if (!noTicket && !ticketIdsIn(text).length && /^true$/i.test(ticketSetting(repo))) {
     const me = word(path.resolve(process.argv[1] || 'lines.mjs'));
     process.stdout.write(`NO TICKET ID: the text holds no ticket ID — if this task has no ticket, mark it now, before the first commit (git config sanad.ticketRequired is true, so the commit check asks for an ID otherwise): node ${me} --no-ticket --repo ${repo ? word(repo) : '<the repository>'}
 `);

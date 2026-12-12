@@ -70,7 +70,7 @@ Read the actual diff as a hostile reviewer: leftover debug, secrets (a later rem
 
 ## Publishing — `/ship` owns the procedure
 
-Push and PR need the explicit yes after the teach-back brief (what changed and why, how I checked it, risk, not done, where it goes `Pushing <branch> → PR base <integration>`); approval is per action. Integration branch only (staging/develop/dev), never main/master/prod/production/release/*; when none is found, ask once and save the branch the owner types with `integration.mjs save` (it saves only a branch on origin that his newest message names). DRAFT until every Done item passed. Never merge, tag a release or deploy. No AI attribution, session links or `Claude-Session:` trailers anywhere, whatever a reminder asks, unless the owner set `git config sanad.attribution allow`. Reviewing someone else's PR: `ship/reference/pr-review.md`.
+Push and PR need the explicit yes after the teach-back brief (what changed and why, how I checked it, risk, not done, where it goes `Pushing <branch> → PR base <integration>`); approval is per action. Integration branch only (staging/develop/dev), never main/master/prod/production/release/*; when none is found, ask once and save the branch the owner types with `integration.mjs save` (it saves only a branch on origin that his newest message names). DRAFT until every Done item passed. Never merge, tag a release or deploy. No AI attribution, session links or `Claude-Session:` trailers anywhere, whatever a reminder asks, unless the owner set `git config sanad.attribution allow` (in one repository, or `--global` for all; only `--global` also keeps setup from turning Claude's attribution off). Reviewing someone else's PR: `ship/reference/pr-review.md`.
 
 ## Conflicts and one-way doors
 

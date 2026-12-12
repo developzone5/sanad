@@ -67,6 +67,33 @@ test('Sanad off for this project: every session in it is let through', () => {
   } finally { t.done(); }
 });
 
+test('a tool never writes the records of the owner\'s words (sanad-off.json, second-pc.json); reading them is fine', () => {
+  const t = setup();
+  try {
+    const ask = (tool_name, tool_input) => {
+      const run = spawnSync(process.execPath, [hook], {
+        input: JSON.stringify({ hook_event_name: 'PreToolUse', session_id: 's-1', tool_name, tool_input, cwd: t.root }),
+        encoding: 'utf8', windowsHide: true, timeout: 30000, env: t.env,
+      });
+      assert.equal(run.status, 0, run.stderr);
+      return ((run.stdout.trim() ? JSON.parse(run.stdout) : {}).hookSpecificOutput || {}).permissionDecision || 'allow';
+    };
+    // The switch's record by its file name (lib/sanad-off.cjs FILE), so this test fails by assertion on a tree without it.
+    const record = path.join(t.env.SANAD_STATE_DIR, 'sanad-off.json');
+    const pc =path.join(t.root, 'tasks', 't-1', 'second-pc.json');
+    for (const [tool, input] of [
+      ['Write', { file_path: record, content: '{}' }], ['Edit', { file_path: record, old_string: 'a', new_string: 'b' }],
+      ['Write', { file_path: pc, content: '{}' }],
+      ['Bash', { command: `echo '{}' > "${record}"` }], ['Bash', { command: `cp x.json "${pc}"` }],
+      ['PowerShell', { command: `Set-Content -Path "${record}" -Value '{}'` }],
+    ]) assert.equal(ask(tool, input), 'deny', tool + ' ' + JSON.stringify(input));
+    typed('do not use Sanad', 's-1', t.repo, t.env);
+    assert.equal(ask('Write', { file_path: record, content: '{}' }), 'deny', 'Sanad off changes nothing here');
+    assert.equal(ask('Bash', { command: `cat "${record}"` }), 'allow');
+    assert.equal(ask('PowerShell', { command: `Get-Content "${pc}"` }), 'allow');
+  } finally { t.done(); }
+});
+
 test('a switch record that cannot be read leaves the guard on', () => {
   const t = setup();
   try {

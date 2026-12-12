@@ -133,6 +133,15 @@ test('the stop gate reads the owner\'s typed words too; the same words in a tool
   assert.equal(back.out.decision, 'block');
 });
 
+test('the project words in this session\'s log follow the project\'s record: another session turning the project back on wins', () => {
+  const dir = repo();
+  say('pj-a', dir, 'do not use Sanad in this project');
+  assertQuiet(stop('sg6', dir, [typed(dir, 'do not use Sanad in this project'), typed(dir, 'Change App.ts.'), codeEdit(dir)]).stdout, 'the project is off');
+  say('pj-b', dir, 'use Sanad again in this project');
+  assert.equal(stop('sg7', dir, [typed(dir, 'do not use Sanad in this project'), typed(dir, 'Change App.ts.'), codeEdit(dir)]).out.decision, 'block',
+    'the project was turned back on after these words');
+});
+
 // --- the task timer ---
 test('the task timer marks no wait and no resume while Sanad is off', () => {
   const timer = require(path.join(hooks, 'lib', 'timer-idle.cjs'));

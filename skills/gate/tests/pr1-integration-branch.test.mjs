@@ -165,3 +165,14 @@ test('pr1 item 9: branchWords and judge read whole words only', () => {
   assert.deepEqual(integration.judge({ branch: 'dev', origin: ['dev', 'main'], message: 'استخدم dev' }), { ok: true, why: '' });
   assert.equal(integration.judge({ branch: 'dev', origin: ['dev'], message: null }).ok, false);
 });
+
+test('pr1 item 9: main is saved when the owner named it as the PR base, never from a sentence that only mentions it', () => {
+  for (const message of ['main', 'Open the PRs against main.', 'the PR base is origin/main', 'use main']) {
+    assert.equal(integration.judge({ branch: 'main', origin: ['main'], message }).ok, true, message);
+  }
+  for (const message of ['fix the main page title and the footer', 'the main problem is the login, staging is fine']) {
+    const j = integration.judge({ branch: 'main', origin: ['main'], message });
+    assert.equal(j.ok, false, message);
+    assert.match(j.why, /names main but not as the branch that receives PRs/);
+  }
+});

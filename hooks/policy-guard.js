@@ -738,10 +738,11 @@ function pushCodePaths() {
 function checkGh(g, raw) {
   const sub = g.command;
   const act = g.sub === 'new' ? 'create' : g.sub;
-  // 2026-12-11 (owner, PR 1 item 2): the PR, release and API checks stay on while Sanad is off (kept); the alias, repo
+  // 2026-12-11 (owner, PR 1 item 2): the PR, release and API checks stay on while Sanad is off (kept), and so does the
+  // alias ask, as a gh alias can hide a merge behind a new name (review, PR 1: the git alias ask is kept too); the repo
   // and workflow asks do not. The order of the checks is unchanged: each sub-command reaches one branch only.
   if (sub === 'pr' || sub === 'release' || sub === 'api' || (g.repo !== null && /^(?:create|edit)$/.test(act))) return kept(() => checkGhPublish(g, raw));
-  if (sub === 'alias' && /^(?:set|import)$/.test(act)) return ask('`gh alias ' + act + '` can hide a merge/release command behind a new name');
+  if (sub === 'alias' && /^(?:set|import)$/.test(act)) return kept(() => ask('`gh alias ' + act + '` can hide a merge/release command behind a new name'));
   if (sub === 'repo' && /^(delete|archive|rename)$/.test(act)) return deny('`gh repo ' + act + '` is destructive and out of scope.');
   if ((sub === 'workflow' && act === 'run') || (sub === 'run' && /^(rerun|cancel)$/.test(act))) return ask('triggering/cancelling a workflow run can deploy');
 }
@@ -754,7 +755,7 @@ function checkGhPublish(g, raw) {
   if (sub === 'pr' && act === 'merge') return deny('`gh pr merge` — CLAUDE.md: never merge a PR; promotion is the human\'s call, per action.');
   if (sub === 'pr' && act === 'ready') return ask('marking a PR ready — only after the full gate is green (CLAUDE.md "Draft until proven")');
   if (sub === 'pr' && (act === 'create' || act === 'edit')) {
-    let base = null, draft = false, head = null;
+    let base = null, draft = false, head = null, draftOff = false;
     for (let i = 0; i < t.length; i++) {
       const x = t[i];
       // Option values are data even when they look like another option. In
@@ -767,6 +768,9 @@ function checkGhPublish(g, raw) {
       else if (x.startsWith('--head=')) head = x.slice(7);
       else if (/^-H.+/.test(x)) head = x.slice(2);
       else if (x === '--draft' || x === '-d') draft = true;
+      // Review (PR 1): `--draft=false` opens a ready PR. The ask below reads the flag as before (the guard's answers
+      // stay as they were); only the draft-only evidence rule (item 6) is withheld.
+      else if (/^--draft=(?:false|0|no|off)$/i.test(x)) draftOff = true;
     }
     if (act === 'create' && base === null) missing('an explicit `--base` on `gh pr create` (never rely on the default base; the base is ' + INTEGRATION_HINT + ')', 'gh pr create --draft --base <integration branch> --title "<title>" --body "<body>"');
     if (base !== null) {
@@ -784,7 +788,7 @@ function checkGhPublish(g, raw) {
         const commit = gitRaw(['rev-parse', '--verify', 'HEAD^{commit}']).trim();
         const upstream = git(['rev-parse', '--verify', '@{u}^{commit}']);
         if (!upstream || upstream !== commit) missing('the verified branch on the remote: the PR upstream must be the checked-out HEAD', 'git push -u origin ' + (branch && branch !== 'HEAD' ? branch : '<branch>'));
-        if (base && isIntegration(base)) gateCheck(base, { draft });
+        if (base && isIntegration(base)) gateCheck(base, { draft: draft && !draftOff });
         else missing('an integration base for the PR, so its evidence can be checked (' + INTEGRATION_HINT + ')', 'gh pr create --draft --base <integration branch> --title "<title>" --body "<body>"');
       } catch { deny('PR verification could not be completed. Resolve missing repository or evidence before publishing.'); }
     }
@@ -817,7 +821,8 @@ function checkGhApi(t, raw) {
       const field = /^(?:-f|-F|--field|--raw-field)$/.test(t[i]) ? t[i + 1] : (/^--(?:field|raw-field)=/.test(t[i]) ? t[i].slice(t[i].indexOf('=') + 1) : null);
       if (field && /^query=/i.test(field) && /[$@`%]/.test(field.slice(6))) return deny('`gh api graphql` with a query taken from a variable or file cannot be checked — pass the literal query text.');
     }
-    if (/\bmutation\b/i.test(raw)) return looseAsk('GraphQL mutation via `gh api graphql`');
+    // Review (PR 1): a mutation can write a PR (ready, base, merge settings), so its ask stays on while Sanad is off.
+    if (/\bmutation\b/i.test(raw)) return ask('GraphQL mutation via `gh api graphql`');
     return;
   }
   if (method === 'GET') return;
@@ -827,6 +832,8 @@ function checkGhApi(t, raw) {
   if (/\/git\/refs\b/i.test(endpoint)) return deny('`gh api ' + method + '` on git refs can move or delete a branch — never from Claude.');
   if (method === 'DELETE') return ask('`gh api DELETE ' + endpoint + '`');
   if (/\/(dispatches|deployments)\b/.test(endpoint)) return looseAsk('`gh api ' + method + ' ' + endpoint + '` can trigger a deploy');
+  // Review (PR 1): a write to a pull request (its base, state or reviewers) is a PR check: kept while Sanad is off.
+  if (/\/pulls\//i.test(endpoint)) return ask('mutating `gh api ' + method + ' ' + endpoint + '`');
   looseAsk('mutating `gh api ' + method + ' ' + endpoint + '`');
 }
 
@@ -1061,10 +1068,23 @@ function checkShellSourceWrites(records) {
   if (sanadOff()) return;                                             // a dropped deny needs no git call
   const found = new Map();                                            // resolved path -> the name as written
   for (const rec of records) {
-    if (rec.remote || rec.git || rec.gh || !rec.tokens.length) continue;
+    if (rec.remote || !rec.tokens.length) continue;
     const p = rec.program;
-    if (KEEP_WRITERS.test(p) || TOOL_RUNNERS.test(p) || WRAPPERS.test(p) || sanadScript(rec)) continue;
-    for (const t of scan.shellWriteTargets(rec.text, { ...SHELL_OPTS, cwd: rec.cwd || undefined })) if (!found.has(t.path)) found.set(t.path, t.shown);
+    const aim = (n) => { const file = n ? shell.shellPath(n, rec.cwd, SHELL_OPTS) : null; if (file && !found.has(file)) found.set(file, n); };
+    // Review (PR 1): a move, dd, truncate or patch onto a file is a write to it (a rename of a tracked file goes through
+    // `git mv`, which is git's own). The destination is the last word that is not an option.
+    const plainArgs = (rec.args || []).map(String).filter((a) => !a.startsWith('-'));
+    if (/^(?:mv|move|move-item|mi)$/.test(p) && plainArgs.length >= 2) aim(plainArgs[plainArgs.length - 1]);
+    if (p === 'dd') for (const a of rec.args || []) if (/^of=/.test(String(a))) aim(String(a).slice(3));
+    if (p === 'truncate') for (const a of plainArgs) aim(a);
+    if (p === 'patch' && plainArgs.length) aim(plainArgs[0]);
+    if (KEEP_WRITERS.test(p) || WRAPPERS.test(p) || sanadScript(rec)) continue;
+    // Review (PR 1): git, gh and tool runners keep their own writes, but a redirection of theirs (`git show x > a.js`,
+    // `npm --version > a.js`) writes like any other, so only their redirections are read.
+    const own = rec.git || rec.gh || TOOL_RUNNERS.test(p);
+    const targets = own ? (typeof scan.shellRedirectTargets === 'function' ? scan.shellRedirectTargets : () => []) : scan.shellWriteTargets;
+    for (const t of targets(rec.text, { ...SHELL_OPTS, cwd: rec.cwd || undefined })) if (!found.has(t.path)) found.set(t.path, t.shown);
+    if (own) continue;
     if (INTERPRETERS.test(p) && typeof scan.shellEditPaths === 'function') {
       const text = rec.text + (rec.stdin ? '\n' + rec.stdin : '');
       const named = scan.shellEditPaths(text);
@@ -1133,7 +1153,11 @@ try {
   }
   remoteContext = false;
   // Item 4: only for a command that publishes nothing, so a push or PR answer stays exactly as before.
-  const publishPart = records.some((r) => (r.git && r.git.sub === 'push') || (r.gh && /^(?:pr|release|api)$/.test(String(r.gh.command || ''))));
+  // Review (PR 1): only a part that can publish counts: a push that is no dry run, any `gh pr` or `gh release`, and a
+  // `gh api` call that sends data or names a method (a plain GET read publishes nothing).
+  const publishPart = records.some((r) => (r.git && r.git.sub === 'push' && !(r.git.args || []).some((a) => /^(?:--dry-run|-n)$/.test(String(a))))
+    || (r.gh && /^(?:pr|release)$/.test(String(r.gh.command || '')))
+    || (r.gh && r.gh.command === 'api' && (r.gh.args || []).some((a) => /^(?:-X|--method|-f|-F|--field|--raw-field|--input)(?:=|$)|^-[XfF].+/.test(String(a)))));
   if (!publishing && !publishPart) { try { checkShellSourceWrites(records); } catch (e) { /* a write that cannot be judged keeps today's answer */ } }
 } catch (e) {
   // A parser/check failure on a guarded action must not fall through to allow.
