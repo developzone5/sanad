@@ -211,6 +211,14 @@ test('[N10] a whole test file that fails to load is a file failure (setup), name
       assert.equal(fileLoadFailure(why[0]), true);
     }
   }
+  // A long temp folder (as on Windows and macOS runners): the missing module's whole path is kept, its name included.
+  const deep = path.join(dir, 'x'.repeat(90), 'y'.repeat(90));
+  fs.mkdirSync(deep, { recursive: true });
+  for (const reporter of [[], [SPEC]]) {
+    const why = failureReasons(nodeReport(deep, 'esm.test.mjs', "import test from 'node:test';\nimport { x } from './nope.mjs';\ntest('x', () => x);\n", reporter));
+    assert.equal(why.length, 1, JSON.stringify(why));
+    assert.match(why[0].why, /Cannot find module .*nope\.mjs'/);
+  }
 });
 
 test('[N13] a node:test failure whose details quote vitest or dotnet lines names only the node test', () => {

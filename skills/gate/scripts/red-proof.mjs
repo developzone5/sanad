@@ -417,7 +417,10 @@ function nodeFileFailure(title, before) {
   const text = before.map((l) => l.replace(/^#\s?/, '').trim()).filter(Boolean);
   const env = text.find((l) => ENV_ERR.test(l) && !ASSERT_ERR.test(l));
   const why = env || text.find((l) => SETUP_ERR.test(l)) || text.find((l) => /^\w*Error\b.*:/.test(l)) || 'test failed';
-  return { name: `${title} [ ${title} ]`, kind: env ? 'env' : 'setup', why: why.slice(0, 140), runner: 'node' };
+  // A missing module keeps its whole path (an ESM error names it in full, long under a Windows or macOS temp folder), so
+  // absentImports can read which file the old tree lacks.
+  const keep = /Cannot find module|Failed to resolve import/.test(why) ? 600 : 140;
+  return { name: `${title} [ ${title} ]`, kind: env ? 'env' : 'setup', why: why.slice(0, keep), runner: 'node' };
 }
 const nodeName = (file, suites, title) => [file, ...suites, title].filter(Boolean).join(' > ');
 const slashed = (p) => String(p).replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
