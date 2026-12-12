@@ -58,7 +58,7 @@ export const PARTS = [
     'red-proof-run-record.test.mjs', 'red-proof-warm-join.test.mjs', 'review-brief.test.mjs', 'sanad-timer.test.mjs',
     'sanad.test.mjs', 'small-faults.test.mjs', 'worktree-clean.test.mjs', 'pr1-ticket-from-task.test.mjs',
     'pr1-integration-branch.test.mjs', 'pr2-notes-task-report.test.mjs', 'pr2-notes-backlog.test.mjs', 'pr2-sanad-fast.test.mjs',
-    'pr2-codex-suite-ci.test.mjs', 'pr2-codex-tickets-store.test.mjs', 'pr1-codex-integration.test.mjs', 'pr1-codex-prereview.test.mjs',
+    'pr2-codex-suite-ci.test.mjs', 'pr2-codex-tickets-store.test.mjs', 'pr2-codex-notes.test.mjs','pr1-codex-integration.test.mjs', 'pr1-codex-prereview.test.mjs',
   ] },
   { name: 'gate-5', folder: GATE, files: [
     'change-set.test.mjs', 'check-pr-body.test.mjs', 'evidence-line-guards.test.mjs', 'evidence.test.mjs',

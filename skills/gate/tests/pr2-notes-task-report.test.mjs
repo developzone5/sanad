@@ -93,14 +93,18 @@ test('D13: notes.mjs verdict --gate prints the task report', async () => {
   process.chdir(cwd);
   process.env.SANAD_PROJECTS_DIR = fresh('none');
   try {
+    // 2026-12-12 (Codex review PR 110 F24): the report follows a gate that passed only, so every record the gate reads
+    // passes here (a quick-lane review), as in pr2-codex-notes.test.mjs.
+    const passing = async () => ({ top: cwd, base: 'origin/staging', tests: { ok: true, command: 'npm test' }, lines: { ok: true }, review: { ok: true, quick: 'go quick', quickBy: 'setting' }, proof: { ok: true } });
     let text = '';
-    await runVerdict({ command: 'verdict', gate: true, notes, goals: '1', reports: report, gateRecords: async () => ({ top: cwd }), ready: async () => 0 }, (s) => { text += s; });
+    await runVerdict({ command: 'verdict', gate: true, notes, goals: '1', reports: report, gateRecords: passing, ready: async () => 0 }, (s) => { text += s; });
     assert.match(text, /^TASK REPORT: time — 60 min wall \(work 50, waiting 10\) .*aim for a small task: about 15 min of work \(shown, never a limit\)$/m);
     assert.match(text, /^TASK REPORT: usage — /m);
-    // Without --notes (the gate line alone) it is printed too.
+    // Without --notes (the gate line alone) there is no ready check and no task to keep the once-record in: no report
+    // (Codex review PR 110 F24; `sanad.mjs end` always passes --notes).
     text = '';
-    await runVerdict({ command: 'verdict', gate: true, goals: '1', reports: report, gateRecords: async () => ({}) }, (s) => { text += s; });
-    assert.match(text, /^TASK REPORT: time — no timer marks for this task$/m);
+    await runVerdict({ command: 'verdict', gate: true, goals: '1', reports: report, gateRecords: passing, ready: async () => 0 }, (s) => { text += s; });
+    assert.doesNotMatch(text, /^TASK REPORT:/m);
   } finally {
     process.chdir(before.dir);
     if (before.projects === undefined) delete process.env.SANAD_PROJECTS_DIR; else process.env.SANAD_PROJECTS_DIR = before.projects;

@@ -40,13 +40,15 @@ function sessionLog(messages) {
 }
 const run = (cwd, args) => spawnSync(process.execPath, [notesScript, ...args], { cwd, encoding: 'utf8', windowsHide: true, env });
 
-test('D5: a one-word owner reply closes an open note (report files): no 8-character floor', () => {
+// 2026-12-12 (Codex review PR 110 F7, PR text D5): "an open reviewer note still needs 8 characters" on every path; the
+// report-files path closed it with "ok". Short words still answer an end-list note (the next test).
+test('D5: a one-word owner reply does not close an open note (report files): the 8-character floor holds', () => {
   const list = [{ n: 1, kind: 'Gap', text: 'Gap — a.js:2 — no test for 0', state: 'open' }];
   Object.assign(list, { source: 'reports', checked: false, scan: null });
   for (const words of ['go', 'yes', 'ok']) {
     const r = judgeAnswers(list, { user: [1], words });
-    assert.deepEqual(r.refused, [], words);
-    assert.deepEqual(r.lines.map((l) => l.line), [`NOTE 1: user — "${words}"`], words);
+    assert.equal(r.refused.length, 1, words);
+    assert.deepEqual(r.lines, [], words);
   }
   // Still no empty answer.
   assert.equal(judgeAnswers(list, { user: [1], words: '   ' }).refused.length, 1);
