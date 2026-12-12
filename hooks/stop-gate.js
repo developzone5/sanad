@@ -689,6 +689,8 @@ if (!failedAfterEdit && !pendingAfterEdit && r.lastProbeFailure > lastEdit && !g
 // 2026-12-11 (owner, PR 1 item 5): "No SG-FAILED, SG-CLAIM or SG-UNVERIFIED message while a helper is still editing." The
 // stop passes quietly while such a helper runs, also after a failed or uncollected run and with a pass claim: its finish
 // brings the gate back with the whole rule. The wait rule (SG-WAIT, above) still comes first.
+// 2026-12-12 (Codex review PR 109 F25): lastRunningHelper is a running helper's newest code edit when later than its
+// launch, so a helper launched before the pass that edits after it keeps the stop waiting too.
 if ((r.lastRunningHelper ?? -1) > r.lastVerify) {
   stopBusy = true;
   out({ systemMessage: 'A helper for this work is still running; the build/test check follows when its result is in.' });

@@ -58,6 +58,18 @@ export function branchWords(message) {
   return out;
 }
 
+// The sentences of a message: cut after . ! ? ; ؟ ؛ followed by a space, and at each new line.
+const sentencesOf = (message) => String(message || '').split(/(?<=[.!?;؟؛])\s+|\r?\n+/).filter((s) => s.trim());
+// Words that turn a sentence around. English by word; Arabic by whole word, with a leading و or ف and the short vowel
+// marks taken off. scripts/remote/second-pc.mjs keeps the same lists for the second PC's ask.
+const NEGATIVE_EN = /\b(?:not|no|never|nor|without|avoid(?:ing)?|skip(?:ping)?|instead|except|rather\s+than|dont|cannot)\b|n't\b/i;
+const NEGATIVE_AR = /^[وف]?(?:لا|لن|لم|ليس|ليست|مش|مو|ما|بدون|دون|غير|تجنب|بلاش|إلا|الا|عدا|سوى|ممنوع)$/;
+export function turnsDown(sentence) {
+  const s = String(sentence || '').replace(/[‘’]/g, "'");
+  if (NEGATIVE_EN.test(s)) return true;
+  return s.replace(/[ً-ْ]/g, '').split(/[^ء-ي]+/).some((w) => NEGATIVE_AR.test(w));
+}
+
 /** Whether `branch` may be saved from `message`: { ok, why }. `origin`: the branch names origin has. */
 export function judge({ branch, origin, message }) {
   if (!origin.includes(branch)) return { ok: false, why: `origin has no branch ${branch} (fetch first, or check the name)` };
@@ -73,6 +85,10 @@ export function judge({ branch, origin, message }) {
   }
   const words = branchWords(message);
   if (!words.has(branch)) return { ok: false, why: `the owner's newest message does not name ${branch} as a whole word: ask the developer which branch receives PRs, and save their answer` };
+  // 2026-12-12 (Codex review PR 109 F3): "Do not open PRs against main." named main as the base and saved it. A sentence
+  // that names the branch and holds a word that turns it down (not, no, never, avoid, skip, instead of, Arabic negation)
+  // is no answer for that branch. Only the sentences that name it are read: "There is no staging here. Use main." saves.
+  if (sentencesOf(message).some((s) => branchWords(s).has(branch) && turnsDown(s))) return { ok: false, why: `the owner's newest message turns ${branch} down (a "not", "no", "never", "avoid", "skip" or "instead of" in the sentence that names it): ask the developer which branch receives PRs, and save their answer` };
   const others = origin.filter((b) => b !== branch && words.has(b));
   if (others.length) return { ok: false, why: `the owner's newest message also names ${others.join(', ')}, which origin has too: ask again for one branch` };
   return { ok: true, why: '' };
@@ -98,6 +114,11 @@ export function ownerNewest({ top, transcript }) {
   if (transcript !== undefined) {
     if (!fs.existsSync(transcript) || !fs.statSync(transcript).isFile()) return { why: `no such session log: ${transcript}` };
     if (!insideProjects(transcript)) return { why: `${transcript} is not a session log of this host (not under ${projectsRoot()})` };
+    // 2026-12-12 (Codex review PR 109 F4): any log under the projects folder (another project's, an older session's)
+    // could save the branch. The log must be this repository's current one: the session the host names
+    // (CLAUDE_CODE_SESSION_ID), else the newest log of this repository, as note-check.mjs transcriptCandidates finds it.
+    const current = transcriptCandidates(top)[0] || '';
+    if (!current || fold(real(current)) !== fold(real(transcript))) return { why: `${transcript} is not this session's log of ${top}${current ? ` (that is ${current})` : ''}: give this session's own log, or leave --transcript out` };
     file = transcript;
   } else {
     file = transcriptCandidates(top)[0] || '';

@@ -84,6 +84,8 @@ import { recordLine } from './trusted.mjs';
 import { changeSet, foreignLine } from './change-set.mjs';
 import { noBreakPlan, SMALL_ADVICE } from './siblings.mjs';
 import { holdToLimit, heldLine } from './cores.mjs';
+import { ticketRule, ticketTextOf } from './check-commits.mjs';
+import { taskDirOf } from './notes-dir.mjs';
 // The task's own folder on the test machine (2026-12-06). A copy of this file without the remote tools beside it has no
 // test machine: every check runs here.
 // 2026-12-11 (owner, PR 1 item 3): "Sanad uses the second PC only when I type in plain English that I want it, and only
@@ -100,6 +102,25 @@ const SCRIPT = /\.(?:[cm]?[jt]sx?)$/i;
 function git(cwd, args) {
   try { return execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim(); }
   catch { return ''; }
+}
+
+// 2026-12-12 (Codex review PR 109 F27): the commits check also reads the task's ticket (its notes folder, the ticket text,
+// git config sanad.ticketRequired and the branch's no-ticket mark), none of which is in the tree. Its kept pass is keyed
+// with that ticket rule too, read as check-commits.mjs reads it, so a new ticket ID runs the check again.
+function commitsInputs(repo, notes) {
+  const top = git(repo, ['rev-parse', '--show-toplevel']) || repo;
+  let dir = notes ? path.resolve(notes) : '', problem = '';
+  if (!dir) { try { dir = taskDirOf(top); } catch (e) { problem = String(e && e.message).split('\n')[0]; } }
+  const branch = git(top, ['symbolic-ref', '--short', '-q', 'HEAD']);
+  const noTicket = !!branch && git(top, ['config', '--get', `branch.${branch}.sanadNoTicket`]) === 'true';
+  const rule = ticketRule({ ticketRequired: git(top, ['config', '--get', 'sanad.ticketRequired']), noTicket, notes: dir });
+  return JSON.stringify({ rule, problem, ticket: crypto.createHash('sha256').update(ticketTextOf(dir).text).digest('hex') });
+}
+// The cache key of one check (pre-review-cache.mjs checkKey), with the ticket inputs for the commits check.
+function keyOf(c, ident, notes) {
+  const key = checkKey(c, ident);
+  if (!key || c.name !== 'commits') return key;
+  return crypto.createHash('sha256').update(key + '\n' + commitsInputs(c.cwd || '.', notes)).digest('hex');
 }
 
 // 2026-11-19: both lists come from the one change set (change-set.mjs), so every tool counts the same files.
@@ -268,7 +289,7 @@ const sshArgs = (remote, line) => ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=
 // `part`: 'lists' or 'code' (--part). `set`: the change set of this run, when it is already read. `breaks`: the
 // break list of the notes folder, `proofs`: each test folder's proof command [{ name, cmd, cwd }] (from --notes; `proof`
 // and `proofCwd`: one command and its folder, as before).
-export function planChecks({ repo, base, was, lines, check, places, siblings, node, remote, beforeProof, part, set, breaks, proof, proofCwd, proofs }) {
+export function planChecks({ repo, base, was, lines, check, places, siblings, node, remote, beforeProof, part, set, breaks, proof, proofCwd, proofs, notes }) {
   if (!set) set = changeSet(repo, base);
   // 2026-12-07 (bench 10, problem 1): a break list in the folder of a task whose saved size is Small (or text) is no
   // break plan: no break plan check, and the test asserts check is not told there is one (`smallBreaks`: say the advice).
@@ -368,7 +389,9 @@ export function planChecks({ repo, base, was, lines, check, places, siblings, no
   // calls tests only skips the new-test evidence part (one line says why). Switch off: the check runs as before.
   const lightLane = testsOnlyLane(repo, base);
   checks.push({ name: 'test asserts', cmd: process.execPath, args: [path.join(here, 'check-test-asserts.mjs'), '--repo', repo, '--base', base, ...(check && !textOnly ? ['--check', check] : []), ...(beforeProof ? ['--before-proof', ...(breaks ? ['--break-plan'] : [])] : []), ...(lightLane ? ['--tests-only-lane'] : [])], cwd: repo, show: true });
-  checks.push({ name: 'commits', cmd: process.execPath, args: [path.join(here, 'check-commits.mjs'), '--repo', repo, '--base', base], cwd: repo });
+  // 2026-12-12 (Codex review PR 109 F26): the notes folder this run was given decides whether the subject needs the
+  // task's ticket ID; without it the commit check read this work tree's task pointer, which may name another folder.
+  checks.push({ name: 'commits', cmd: process.execPath, args: [path.join(here, 'check-commits.mjs'), '--repo', repo, '--base', base, ...(notes ? ['--notes', notes] : [])], cwd: repo });
   // 2026-11-19: asked as data (--json). The text shown is made from it (sizeView), and every caller row is kept
   // for the places check: the printed rows are capped.
   checks.push({ name: 'size', cmd: process.execPath, args: [path.join(here, 'size-check.mjs'), '--repo', repo, '--base', base, ...(was ? ['--was', was] : []), '--json'], cwd: repo, show: true });
@@ -706,7 +729,7 @@ export async function preReview(opts) {
   const ident = opts.noCache ? null : runIdentity(opts.repo, opts.base);
   const startTree = ident ? ident.tree : (opts.beforeProof && !opts.part ? workTree(opts.repo) : '');
   for (const c of checks) {
-    c.key = checkKey(c, ident);
+    c.key = keyOf(c, ident, opts.notes);
     const hit = lookup(c.key);
     if (hit) c.cached = hit;
   }
@@ -925,7 +948,7 @@ export function checkStatus(opts) {
   return {
     foreign: '',
     checks: checks.map(c => {
-      const key = checkKey(c, ident);
+      const key = keyOf(c, ident, opts.notes);
       const hit = lookup(key);
       return { name: c.name, kept: Boolean(hit), at: hit ? hit.at : '', running: Boolean(runningNow(key)), keyed: Boolean(key) };
     }),

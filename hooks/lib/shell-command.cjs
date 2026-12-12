@@ -520,10 +520,13 @@ function pipedText(rec, here, input) {
 // and `stdin` (heredoc, here-string or piped text the program reads, when known).
 function walk(text, state, opts, out, depth, stdin = '') {
   let piped = '';
+  let producers = [];   // the parts before this one in the same pipeline, as { program, args, raw }
   for (const part of splitParts(text, opts.tool)) {
     const raw = part.text.trim();
     const fromPipe = piped;
+    const before = producers;
     piped = '';
+    producers = [];
     if (!raw) continue;
     const u = unwrapSegment(raw);
     for (let n = 0; n < u.opened; n++) state.blocks.push(state.cwd);
@@ -541,11 +544,14 @@ function walk(text, state, opts, out, depth, stdin = '') {
         opaque: u.opaque || (OPAQUE_TEXT.test(u.text) ? 'unparsed substitution or wrapper' : ''),
       };
       if (input) rec.stdin = input;
+      // 2026-12-12 (owner, PR 1 live try): what feeds this part through a pipe, so policy-guard can tell a tool's
+      // output (`npx gen | Out-File x`) from text typed by hand (`'x' | Set-Content x`).
+      if (before.length) rec.pipeFrom = before;
       if (rec.program === 'git') rec.git = gitInvocation(tokens, rec, state, opts);
       else if (rec.program === 'gh') rec.gh = ghInvocation(tokens);
       out.push(rec);
       if (DIR_CHANGE.test(rec.program)) changeDirectory(rec.program, tokens, state, opts);
-      if (part.sep === '|') piped = pipedText(rec, here, input);
+      if (part.sep === '|') { piped = pipedText(rec, here, input); producers = [...before, { program: rec.program, args: rec.args, raw: rec.raw, stdin: !!rec.stdin }]; }
       let nested = null;
       if (depth < 4) {
         nested = nestedCommand(rec.program, words.rest, u.text, input);

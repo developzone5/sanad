@@ -154,7 +154,34 @@ test('[item 4] a move, dd, truncate or patch onto a tracked code file is refused
 
 test('[item 4] a redirection of git, a package manager or a dry-run push onto a tracked code file is refused', () => {
   const dir = repo();
-  for (const c of ['git show HEAD:src/app.js > src/app.js', 'npm --version > src/app.js', 'echo x > src/app.js; git push --dry-run origin HEAD', 'echo x > src/app.js; gh api repos/o/r/pulls']) refused(c, dir);
+  for (const c of ['git show HEAD:src/app.js > src/app.js', 'echo x > src/app.js; git push --dry-run origin HEAD', 'echo x > src/app.js; gh api repos/o/r/pulls']) refused(c, dir);
+});
+
+// 2026-12-12 (owner, PR 1 live try): "It refuses only a hand rewrite of a code file from the shell"; a build that
+// writes generated files is a real tool. A tool's output sent into a tracked file passes; typed text stays refused.
+test('[item 4] a generator or build writing its output into a tracked code file passes; text typed by hand does not', () => {
+  const dir = repo();
+  fs.mkdirSync(path.join(dir, 'scripts'));
+  fs.writeFileSync(path.join(dir, 'scripts', 'gen.mjs'), 'console.log(1);\n');
+  for (const [c, tool] of [
+    ['npx openapi-typescript api.yaml > src/app.js'],
+    ['npm run --silent gen > src/app.js'],
+    ['node scripts/gen.mjs > src/app.js'],
+    ['protoc api.proto --js_out=. > src/app.js'],
+    ['npx gen api.yaml | tee src/app.js'],
+    ['npx openapi-typescript api.yaml | Out-File src/app.js', 'PowerShell'],
+  ]) {
+    const d = decide(c, dir, tool ? { tool } : undefined);
+    assert.equal(d.decision, 'allow', c + ' -> ' + d.reason);
+  }
+  for (const [c, tool] of [
+    ["'x' | Set-Content src/app.js", 'PowerShell'],
+    ['$t | Out-File src/app.js', 'PowerShell'],
+    ['node -e "console.log(1)" > src/app.js'],
+    ['node scripts/gen.mjs | sed s/a/b/ > src/app.js'],
+    ['echo x | npx prettier --stdin-filepath a.js > src/app.js'],
+    ['python3 - > src/util.py <<EOF\nprint(1)\nEOF'],
+  ]) refused(c, dir, tool ? { tool } : undefined);
 });
 
 test('[item 4] the same write is refused alone, and a command that also pushes keeps the push guard\'s own answer', () => {

@@ -492,7 +492,10 @@ function nodeTap(lines) {
         const header = `${yaml.name || 'Error'}${yaml.code && yaml.code !== 'ERR_TEST_FAILURE' ? ` [${yaml.code}]` : ''}: ${yaml.error || ''}`;
         const stopped = /^(?:testTimeoutFailure|cancelledByParent|hookFailed)$/.test(yaml.failureType || '');
         const kind = yaml.code === 'ERR_ASSERTION' || yaml.name === 'AssertionError' ? 'assert' : stopped ? 'setup' : nodeKind(header);
-        out.push({ name: nodeName(slashed(file), open.slice(0, depth).map((o) => o.title), title), kind, why: header.slice(0, 140), runner: 'node' });
+        // 2026-12-12 (Codex review PR 109 F21): a test that timed out or was cancelled ran no check to its end, so it
+        // never catches a break (failingTests drops it).
+        const unfinished = /^(?:testTimeoutFailure|cancelledByParent)$/.test(yaml.failureType || '');
+        out.push({ name: nodeName(slashed(file), open.slice(0, depth).map((o) => o.title), title), kind, why: header.slice(0, 140), runner: 'node', ...(unfinished ? { unfinished: true } : {}) });
       }
     }
     open.length = depth;
@@ -541,7 +544,9 @@ function nodeSpec(lines) {
     const whole = !leaf.suites.length && (entry ? entry.first && sameFile(entry.file, leaf.title) : !/\s/.test(leaf.title) && TEST_FILE_PART.test(leaf.title));
     if (whole) return nodeFileFailure(leaf.title, leaf.before);
     const header = (entry ? entry.below : leaf.below)[0] || '';
-    return { name: nodeName(entry ? entry.file : '', leaf.suites, leaf.title), kind: nodeKind(header), why: header.slice(0, 140), runner: 'node' };
+    // 2026-12-12 (Codex review PR 109 F21): node's words for a timed-out or cancelled test, as in nodeTap.
+    const unfinished = /\btest timed out after\b|did not finish before its parent and was cancelled/i.test(header);
+    return { name: nodeName(entry ? entry.file : '', leaf.suites, leaf.title), kind: nodeKind(header), why: header.slice(0, 140), runner: 'node', ...(unfinished ? { unfinished: true } : {}) };
   });
 }
 
@@ -588,8 +593,10 @@ function printedIn(r) {
   const head = (node ? String(r.name).split(' > ')[0].trim() : String(r.name).split(' > ')[0].trim().split(/\s+/).pop()).replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').toLowerCase();
   return String(r.name).includes(' > ') && /\.\w+$/.test(head) ? head : '';
 }
+// 2026-12-12 (Codex review PR 109 F21): a node test that timed out or was cancelled under a break is a setup failure: it
+// does not show the broken behavior, so it never counts as a failing test that caught the break.
 function failingTests(reasons, pairs = []) {
-  return reasons.filter(r => r.kind !== 'env').map(r => ({ name: String(r.name), own: ownNames(r, pairs), file: printedIn(r), full: r.runner === 'node' && /^(?:[a-z]:)?\//.test(printedIn(r)) }));
+  return reasons.filter(r => r.kind !== 'env' && !r.unfinished).map(r => ({ name: String(r.name), own: ownNames(r, pairs), file: printedIn(r), full: r.runner === 'node' && /^(?:[a-z]:)?\//.test(printedIn(r)) }));
 }
 // A dotnet name printed as Namespace.Class.Method (nested: Outer+Inner): its class must be the class of the test.
 // A test the class has by inheritance is printed with the derived class. It is credited only by a failing test whose
@@ -2538,7 +2545,8 @@ async function main() {
     try { judged = breakState(job.b, res); } catch { return ''; }
     if (judged.state === 'machine') return '';
     if (plan) {
-      if (judged.state === 'caught' && !partial) { process.stdout.write(caughtLine(i, judged.why.filter(w => w.kind !== 'env').map(w => ({ name: w.name, runner: w.runner }))) + '\n'); sentNow.add(i); }
+      // 2026-12-12 (Codex review PR 109 F21): a timed-out or cancelled test is not sent as a test that caught the break.
+      if (judged.state === 'caught' && !partial) { process.stdout.write(caughtLine(i, judged.why.filter(w => w.kind !== 'env' && !w.unfinished).map(w => ({ name: w.name, runner: w.runner }))) + '\n'); sentNow.add(i); }
       return '';
     }
     saveBreak(i, judged.state, judged.why, ms);
@@ -3049,7 +3057,7 @@ async function main() {
       // The names go unhidden (2026-11-17, audit: a test named with an env value came back as *** and matched no
       // test) and straight to stdout, not through say(): the line is base64, read by the machine that asked and
       // never shown or logged here.
-      else if (!partial && !sentNow.has(i)) process.stdout.write(caughtLine(i, r.why.filter(w => w.kind !== 'env').map(w => ({ name: w.name, runner: w.runner }))) + '\n');
+      else if (!partial && !sentNow.has(i)) process.stdout.write(caughtLine(i, r.why.filter(w => w.kind !== 'env' && !w.unfinished).map(w => ({ name: w.name, runner: w.runner }))) + '\n');
       settle(i, 'caught');
     }
     else {

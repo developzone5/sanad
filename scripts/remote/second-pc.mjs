@@ -7,9 +7,10 @@
 // sanad.remoteAddress, sanad.remoteNode). What changed is when they count: only while this task's notes folder holds
 // second-pc.json, written by `sanad.mjs remote --words "<the owner's words>"` after two checks:
 //   - the words ask for the second PC (second PC, other PC, PC 2, the saved host's name, remote machine, test machine)
-//     and hold no "not", "don't", "without" or "never", and are no question;
+//     and hold no "not", "don't", "without", "never", "no", "avoid", "skip", "instead of" or Arabic "no", and are no question;
 //   - the words are whole sentences of one message the owner typed (notes.mjs ownerSaid, the session log's typed messages,
-//     never a tool result, a file or a page), typed in the message that started this task or later, when the log says when.
+//     never a tool result, a file or a page), typed in the message that started this task or later; a log (Claude or
+//     Codex) that cannot show when they were typed saves nothing.
 // The record holds the task's start time (task.json startedAt): a record of an earlier task in the same folder counts for
 // nothing. Every remote decision reads secondPc() (evidence.mjs, pre-review.mjs, red-proof.mjs, sanad.mjs, browser-check.mjs,
 // the shell scripts through `node second-pc.mjs host <top>`).
@@ -80,7 +81,12 @@ export const noRemoteLine = (pc) => (pc && pc.why === 'no-setting' ? NO_SETTING 
 
 // The words that name the second PC, and the words that turn a sentence around.
 const NAMES = /\b(?:second|other|another|2nd)\s+(?:pc|computer|machine)\b|\bpc\s*-?\s*(?:2|two)\b|\bremote\s+(?:machine|pc|computer)\b|\btest\s+machine\b/;
-const NEGATION = /\b(?:not|never|without|dont|do\s+not|does\s+not)\b|n't\b/;
+// 2026-12-12 (Codex review PR 109 F7): "Avoid the second PC." turned it on. Every word that turns the ask down counts:
+// avoid, skip, instead of, no, rather than, except, and Arabic negation (whole words, a leading و or ف and the short
+// vowel marks taken off). skills/gate/scripts/integration.mjs keeps the same lists for the PR base branch.
+const NEGATION = /\b(?:not|no|nor|never|without|dont|cannot|avoid(?:ing)?|skip(?:ping)?|instead|except|rather\s+than|do\s+not|does\s+not)\b|n't\b/;
+const NEGATION_AR = /^[وف]?(?:لا|لن|لم|ليس|ليست|مش|مو|ما|بدون|دون|غير|تجنب|بلاش|إلا|الا|عدا|سوى|ممنوع)$/;
+const turnsDown = (w) => NEGATION.test(w) || w.replace(/[ً-ْ]/g, '').split(/[^ء-ي]+/).some((x) => NEGATION_AR.test(x));
 const plain = (s) => String(s || '').replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/\s+/g, ' ').trim().toLowerCase();
 const hostWord = (host) => {
   const h = plain(host).replace(/^.*@/, '');
@@ -94,7 +100,7 @@ export function asksForSecondPc(words, host = '') {
   if (/\?\s*$/.test(w)) return 'the words ask a question; they do not ask for the second PC';
   const named = NAMES.test(w) || Boolean(hostWord(host)?.test(w));
   if (!named) return `the words do not name the second PC (second PC, other PC, PC 2${host ? `, ${host}` : ''}, remote machine or test machine)`;
-  if (NEGATION.test(w)) return 'the words hold "not", "don\'t", "without" or "never"; they do not ask for the second PC';
+  if (turnsDown(w)) return 'the words hold "not", "don\'t", "without" or "never" (or "no", "avoid", "skip", "instead of", an Arabic "no"); they do not ask for the second PC';
   return '';
 }
 
@@ -102,34 +108,56 @@ export function asksForSecondPc(words, host = '') {
 // bound is that message: the newest one the owner typed before startedAt. An ask in it or in a later message counts; an
 // ask only in an earlier message (an earlier task of the same session) does not.
 // true: such a message holds the words as whole sentences; false: only earlier messages do; null: no session log, no time
-// on the rows, or no reader (ownerSaid alone decides then).
+// on the rows, or no reader (recordAsk then refuses: nothing shows the ask belongs to this task).
 // `file`: tests hand in their own session log.
+// 2026-12-12 (Codex review PR 109 F8): on a Codex host no Claude log exists, the check read nothing, and an earlier task's
+// ask passed. With no answer from the Claude log, the newest Codex session of the repository is read (note-check.mjs
+// codexSession; its typed messages are the two line kinds codexUserMessages reads, each with its own timestamp).
+const codexSaid = (o) => {
+  const p = o && o.type === 'event_msg' && o.payload;
+  if (!p) return null;
+  if (p.type === 'user_message' && typeof p.message === 'string') return p.message;
+  if (p.type === 'item_completed' && p.item && p.item.type === 'UserMessage' && Array.isArray(p.item.content)) {
+    return p.item.content.filter((c) => c && c.type === 'text' && typeof c.text === 'string').map((c) => c.text).join('\n') || null;
+  }
+  return null;
+};
 export async function typedSince(words, repo, startedAt, file = '') {
-  let scan, candidates, wholeSentences;
+  let scan, candidates, codexSession, wholeSentences;
   try {
     const nc = await import('../../skills/gate/scripts/note-check.mjs');
     ({ wholeSentences } = await import('../../skills/gate/scripts/notes.mjs'));
-    scan = nc.loadScan(); candidates = nc.transcriptCandidates;
+    scan = nc.loadScan(); candidates = nc.transcriptCandidates; codexSession = nc.codexSession;
   } catch { return null; }
   if (typeof scan.humanWords !== 'function' || typeof wholeSentences !== 'function') return null;
-  if (!file) { try { file = candidates(repo)[0] || ''; } catch { file = ''; } }
-  let rows;
-  try { rows = fs.readFileSync(file, 'utf8').split('\n'); } catch { return null; }
   const start = Date.parse(startedAt);
   if (!Number.isFinite(start)) return null;
-  const typed = [];   // { at, hit } for each message the owner typed, in order
-  for (const row of rows) {
-    if (!row.trim()) continue;
-    let entry; try { entry = JSON.parse(row); } catch { continue; }
-    let said = null; try { said = scan.humanWords(entry); } catch { said = null; }
-    if (!said) continue;
-    typed.push({ at: Date.parse(entry.timestamp), hit: wholeSentences(said, words) });
+  const given = Boolean(file);
+  if (!file) { try { file = candidates(repo)[0] || ''; } catch { file = ''; } }
+  const judgeLog = (log, saidOf) => {
+    let rows;
+    try { rows = fs.readFileSync(log, 'utf8').split('\n'); } catch { return null; }
+    const typed = [];   // { at, hit } for each message the owner typed, in order
+    for (const row of rows) {
+      if (!row.trim()) continue;
+      let entry; try { entry = JSON.parse(row); } catch { continue; }
+      let said = null; try { said = saidOf(entry); } catch { said = null; }
+      if (!said) continue;
+      typed.push({ at: Date.parse(entry.timestamp), hit: wholeSentences(said, words) });
+    }
+    const hits = typed.filter((m) => m.hit);
+    if (!hits.length || hits.some((m) => !Number.isFinite(m.at))) return null;
+    let first = 0;   // the message that started the task: the newest typed before startedAt
+    typed.forEach((m, i) => { if (Number.isFinite(m.at) && m.at < start) first = i; });
+    return typed.some((m, i) => m.hit && i >= first);
+  };
+  let answer = file ? judgeLog(file, (e) => scan.humanWords(e)) : null;
+  if (answer === null && !given && typeof codexSession === 'function') {
+    let codex = '';
+    try { codex = codexSession(repo); } catch { codex = ''; }
+    if (codex) answer = judgeLog(codex, codexSaid);
   }
-  const hits = typed.filter((m) => m.hit);
-  if (!hits.length || hits.some((m) => !Number.isFinite(m.at))) return null;
-  let first = 0;   // the message that started the task: the newest typed before startedAt
-  typed.forEach((m, i) => { if (Number.isFinite(m.at) && m.at < start) first = i; });
-  return typed.some((m, i) => m.hit && i >= first);
+  return answer;
 }
 
 /**
@@ -158,6 +186,8 @@ export async function recordAsk(top, { notes, words, env = process.env, transcri
   try { task = readTask(dir); } catch { task = null; }
   const since = await typedSince(text, task && task.repo ? task.repo : top, startedAt, transcript);
   if (since === false) return { ok: false, code: 2, line: 'REMOTE: not saved — the owner typed these words before the message that started this task; an ask counts only for its own task. The work runs on this PC.' };
+  // 2026-12-12 (Codex review PR 109 F8): a check that cannot show the words belong to this task refuses, not passes.
+  if (since !== true) return { ok: false, code: 2, line: 'REMOTE: not saved — no session log with times shows the owner typed these words in this task; an ask counts only for its own task. The work runs on this PC.' };
   const file = path.join(dir, RECORD);
   const temp = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(temp, JSON.stringify({ version: VERSION, words: text, at: new Date(now).toISOString(), startedAt }, null, 2) + '\n');

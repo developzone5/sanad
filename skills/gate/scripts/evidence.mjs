@@ -498,6 +498,15 @@ export async function runCommand({ executable, args = [], cwd, outputRoot, timeo
     // A source that could not be bound already fails the receipt: only a bound run is read for these lines.
     const problem = source && !sourceFailure ? lineProblem(executable, args, cwd, source, remote) : null;
     if (problem) return refuse(redactCommand(problem, secrets));
+    // 2026-12-12 (Codex review PR 109 F9): with a source that could not be bound (a tracked submodule, no repository) the
+    // lines above were skipped, so the owner's ask for the second PC was never checked, and ssh still started. An ssh run,
+    // or ssh inside a shell line, is refused before it starts; any other command runs and its receipt fails as before.
+    if (!source || sourceFailure) {
+      const line = shellLine(executable, args, null);
+      if (executableWord(executable) === 'ssh' || (line && /(?:^|[\s&|;("'])ssh(?:\.exe)?(?=[\s"'])/i.test(line.script))) {
+        return refuse(redactCommand(`${sourceFailure || 'Cannot bind source.'} An ssh run is not started when the source cannot be bound: the owner's ask for the second PC and the folder there cannot be checked.`, secrets));
+      }
+    }
     // 2026-11-22 (owner): never beside a proof on the test machine (its sync and its copies); held to the last look.
     if (remote) {
       const held = await holdTestMachine(remote.host, 'check', 'evidence');
