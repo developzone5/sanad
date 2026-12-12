@@ -75,7 +75,11 @@ test('the site file lives outside the repository: --site, else git config sanad.
   const repo = tmp('bc-repo-');
   execFileSync('git', ['init', '-q', repo]);
   const state = tmp('bc-state-');
-  assert.equal(siteFile(repo, '', { SANAD_STATE_DIR: state }), path.join(state, 'browser-sites', `${path.basename(repo)}.json`));
+  // 2026-12-12 (Codex review PR 3 F12): the name holds a hash of the repository's common git dir, so two repositories
+  // with the same folder name never share accounts, while the work trees of one repository do.
+  const named = siteFile(repo, '', { SANAD_STATE_DIR: state });
+  assert.equal(path.dirname(named), path.join(state, 'browser-sites'));
+  assert.match(path.basename(named), new RegExp(`^${path.basename(repo).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-[0-9a-f]{12}\\.json$`));
   assert.equal(siteFile(repo, 'x.json', {}), path.resolve('x.json'));
   execFileSync('git', ['-C', repo, 'config', 'sanad.browserSite', path.join(state, 'mine.json')]);
   assert.equal(siteFile(repo, '', { SANAD_STATE_DIR: state }), path.join(state, 'mine.json'));

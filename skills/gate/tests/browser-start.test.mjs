@@ -12,6 +12,7 @@ import { main } from '../scripts/sanad.mjs';
 import { STEPS } from '../scripts/steps.mjs';
 import { bashEnv, gitBash } from '../scripts/git-bash.mjs';
 import { askSecondPc } from './second-pc-fixture.mjs';
+import { siteFile } from '../scripts/browser-check.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const script = path.join(here, '..', 'scripts', 'browser-check.mjs');
@@ -38,7 +39,7 @@ function fixture({ record = true, web = 'echo "READY http://localhost:1"', url =
   if (remote) { git('config', 'sanad.remoteHost', 'pc2'); git('config', 'sanad.remoteWebUp', 'START'); git('config', 'sanad.remoteWebPorts', '1'); }
   if (remote && asked) askSecondPc(repo, { state, notes });
   fs.writeFileSync(env.SANAD_REMOTE_WEB, `#!/usr/bin/env bash\necho "$*" >> "$(dirname "$0")/web-ran"\n${web}\n`);
-  if (record) fs.writeFileSync(path.join(state, 'browser-sites', 'Shop.json'), JSON.stringify({ url, login: { path: '/login', user: '#u', password: '#p', submit: '#go' }, accounts: { Teacher: { user: 't', password: 'secret-word' } } }));
+  if (record) fs.writeFileSync(siteFile(repo, '', { SANAD_STATE_DIR: state }),JSON.stringify({ url, login: { path: '/login', user: '#u', password: '#p', submit: '#go' }, accounts: { Teacher: { user: 't', password: 'secret-word' } } }));
   // A browser tool that starts no browser: the run goes as far as the app's start.
   fs.mkdirSync(path.join(tool, 'node_modules', 'playwright-core'), { recursive: true });
   fs.writeFileSync(path.join(tool, 'package.json'), '{}');

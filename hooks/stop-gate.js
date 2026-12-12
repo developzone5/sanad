@@ -97,12 +97,26 @@ if (input.hook_event_name && input.hook_event_name !== 'Stop') allow();
 
 // A session a bot started stays quiet (2026-12-10, owner, sanad-last-6 item 2). The gate's messages reached Orca bot chats
 // and Slack review sessions, and SG-WAIT could keep such a session from replying. In a session an Orca bot started (a bot
-// chat, a Slack reply, a PR review worker a bot started; lib/bot-session.cjs names the launch fact) this hook refuses no stop and prints nothing: no output, no timer, no record. Which wins: this
+// chat, a Slack reply, a PR review worker a bot started; lib/bot-session.cjs names the launch fact) this hook refuses no stop and prints nothing: no output, no timer, no record but the review record (F4 below). Which wins: this
 // rule comes before every rule of this file (SG-UNVERIFIED, SG-FAILED, SG-PENDING, SG-CLAIM, SG-NOTES, SG-GO-ON, SG-WAIT
 // and every note), also inside a Sanad task. Every other session keeps all of them, Sanad task or not. The push guard
 // (policy-guard.js) is another hook and still holds everywhere, and a PR review worker still follows full-pr-review.md.
 // Any doubt: no bot session, and the gate runs in full.
-try { if (require('./lib/bot-session.cjs').botSessionBounded(input.cwd || process.cwd()).bot) process.exit(0); } catch (e) { /* the gate runs in full */ }
+// 2026-12-12 (Codex review PR 111 F4): quiet is about messages only. The review record the push guard reads is still kept
+// first: a FAIL or an open note withdraws an earlier approval, and an accepted REVIEW: PASS is recorded, by the same rule
+// as below (review-store.cjs atStop). Since R5 a launch variable a settings file sets makes any session a bot session, so
+// an approval left standing here would reach the push guard. Any error writes nothing and the stop stays quiet.
+function keepReviewRecordQuietly() {
+  try {
+    const t = input.transcript_path || '';
+    if (!t || !fs.existsSync(t)) return;
+    const scanned = require(path.join(__dirname, 'lib', 'transcript-scan.js')).scanTranscript(t);
+    if (!scanned) return;
+    const last = typeof input.last_assistant_message === 'string' ? input.last_assistant_message : null;
+    require(path.join(__dirname, 'lib', 'review-store.cjs')).atStop(t, scanned, last, input.cwd || process.cwd(), input.session_id);
+  } catch (e) { /* the record is an extra */ }
+}
+try { if (require('./lib/bot-session.cjs').botSessionBounded(input.cwd || process.cwd()).bot) { keepReviewRecordQuietly(); process.exit(0); } } catch (e) { /* the gate runs in full */ }
 
 const transcriptPath = input.transcript_path || '';
 if (!transcriptPath || !fs.existsSync(transcriptPath)) allow();

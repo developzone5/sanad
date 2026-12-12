@@ -44,7 +44,7 @@ import { TEST_FILE } from './check-ticket-lines.mjs';
 import { ticketIdsIn, ticketRule, ticketTextOf } from './check-commits.mjs';
 import { beforeProofPassed, notesInputs, BEFORE_PROOF_FILES, readFullRun, fullRunFits, cacheFile, workTree } from './pre-review-cache.mjs';
 import { sessionRuns, seenReceipts, seenRecord, reviewRecord, firstRound, taskStartSeen, launchPrompts, recordLinesOf } from './trusted.mjs';
-import { codexHere, modelsFile } from './models.mjs';
+import { codexHere, modelsFile, taskWriter } from './models.mjs';
 import { isFirstTask } from './first-task.mjs';
 import { startRoundRecord, HELD_LINE, ownRoundCall, launchTimes, seenRounds, roundHolds, roundReceipts, roundReceiptWhy, fullRunTime, filteredRunSeen } from './run-record.mjs';
 import { due, render, switchLines, breakPlan, pathFor, pageSide, GATE_DIR, REMOTE_DIR, q } from './steps.mjs';
@@ -484,6 +484,9 @@ export function otherReports(dir, engine, every = false, { firstRoundOnly = fals
       // Review (task 1 PR): a re-check's report (codex-recheck-<round>….md) never fills a first-round seat.
       // Review (2026-11-29, Codex note 3): nor does the other engine's read of a large fix (codex-bigfix-<round>.md).
       if (firstRoundOnly && /re-?check|bigfix/i.test(n)) continue;
+      // 2026-12-12 (Codex review PR 111 F20): the second reviewer writes its first-round report under one name only
+      // (review-brief.mjs: second-review.md); any other second-*.md (an old copy, a hand-made file) fills no seat.
+      if (firstRoundOnly && n.toLowerCase().startsWith('second-') && n.toLowerCase() !== 'second-review.md') continue;
       const st = fs.statSync(path.join(folder, n));
       // 2026-11-28 (owner, batch c note 7): a stopped run can leave an error text or half a report; a report counts as
       // finished only when it holds its verdict line (RECOMMEND: PASS or FAIL, the first line the brief asks for).
@@ -1571,6 +1574,11 @@ function start(o) {
   }
   if (task.engine && !fs.existsSync(path.join(notes, 'engine.txt'))) fs.writeFileSync(path.join(notes, 'engine.txt'), task.engine + '\n');
   setTaskDir(top, notes);
+  // 2026-12-12 (Codex review PR 111 F2): the family that writes this task's code is saved now (models.mjs taskWriter,
+  // <notes>/writer.json), before the background probe printed below can change the account's list: the second reviewer
+  // is then chosen against the real writer for the whole task. The first save wins; one that cannot be written is tried
+  // again when the plan names the second reviewer (review-brief.mjs otherSeat).
+  try { taskWriter(notes); } catch { /* secondReviewer saves it at the plan */ }
   if (!old.startedAt) {
     const timer = requestStart(new Date(), { repo: top, unlessFresh: true });
     // 2026-11-30 (light path A task 3, review): the timer folder is kept with the task, so a later session still finds it.

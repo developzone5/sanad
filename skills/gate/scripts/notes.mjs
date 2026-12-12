@@ -123,7 +123,10 @@ const FINISHED = /^[ \t]*(?:(?:[-*•]|\d{1,3}[.)]|#{1,6}|>)[ \t]+)?[`*_]*RECOMM
 export function reportFilesOf(folder) {
   let names = [];
   try { names = fs.readdirSync(folder); } catch { return []; }
-  return names.filter((n) => /\.md$/i.test(n) && (/^(?:codex|claude)-/i.test(n) || n === RECHECK_REPORT))
+  // 2026-12-12 (Codex review PR 111 F3): the second reviewer's reports (second-review.md, second-bigfix-<r>.md) are the
+  // other engine's reports of a Claude task with no Codex here; "ready" counts them (sanad.mjs otherPrefixes), so their
+  // notes are read too.
+  return names.filter((n) => /\.md$/i.test(n) && (/^(?:codex|claude|second)-/i.test(n) || n === RECHECK_REPORT))
     .map((n) => path.join(folder, n))
     .filter((f) => { try { return isFile(f) && FINISHED.test(readReport(f)); } catch { return false; } })
     .sort((a, b) => fs.statSync(a).mtimeMs - fs.statSync(b).mtimeMs || a.localeCompare(b));

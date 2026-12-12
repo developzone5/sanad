@@ -80,7 +80,7 @@ import { backlogFile } from './backlog.mjs';
 // Read as a whole, so an export a later release adds (droppedLines) is used when it is there.
 import * as ticketLinesTool from './check-ticket-lines.mjs';
 // 2026-12-12 (owner, PR 3 items 1 and 2): each role's model in the account's models, and the second reviewer.
-import { roleModel, secondReviewer, codexHere, codexRoleId, codexModelFor } from './models.mjs';
+import { roleModel, secondReviewer, codexHere, codexRoleId, codexPick } from './models.mjs';
 // Read as a whole (PR 3 item 3): guidesFor names the expert guides of the stack; a stack.mjs without it gives none.
 import * as stackTool from './stack.mjs';
 
@@ -742,10 +742,13 @@ export function codexRoleModel(role, { codexHome } = {}) {
 // The launch flag for a role, and the one plain line a plan carries under the seat when the role has no model setting.
 // 2026-12-12 (PR 3 item 2, D4): a role's model that is not in the account's Codex models gives no -m either (Codex's own
 // default model), with one line that says so.
+// 2026-12-12 (owner): "Codex roles must use the newest model the account has, not a pinned one." -m is the newest model
+// of the role's tier in the account's list (models.mjs codexPick), else the pinned one, else none; every seat carries the
+// one CODEX MODEL line that names the model used and why.
 function codexModel(role, codexHome, env = process.env) {
-  const got = codexModelFor(role, { codexHome, env });
-  if (got.model) return { flag: ` -m "${shq(got.model)}"`, note: [] };
-  return { flag: '', note: [got.fallback ? `(${got.why}: this launch runs on the Codex default model)` : `(no model setting found for ${role}: this launch runs on the Codex default model)`, ''] };
+  const got = codexPick(role, { codexHome, env });
+  if (got.model) return { flag: ` -m "${shq(got.model)}"`, note: [got.line, ''] };
+  return { flag: '', note: [got.line, got.fallback ? `(${got.why}: this launch runs on the Codex default model)` : `(no model setting found for ${role}: this launch runs on the Codex default model)`, ''] };
 }
 function codexRun({ repo, out, log, prompt, role, codexHome, env = process.env }) {
   const { flag, note } = codexModel(role, codexHome, env);
@@ -801,7 +804,9 @@ function buildCodexLaunch({ brief, fresh, repo, branch, size, sizeNote, facts, c
 // 2026-12-12 (owner, PR 3 item 1, D1/D2): the other engine of a Claude task. Codex when it is on this machine (`codex` on
 // PATH and the Codex home there), as today; else the second reviewer (secondReviewer of models.mjs: { agent, model } or
 // { blocker }). The plan's seat name stays `other engine`, so the review store and the push guard see nothing new.
-export const otherSeat = (env = process.env) => (codexHere(env) ? 'codex' : secondReviewer({ env }));
+// 2026-12-12 (Codex review PR 111 F2): `notes`, the task's notes folder, keeps the family that writes this task's code
+// (models.mjs taskWriter), so a later probe cannot hand the review to that writer.
+export const otherSeat = (env = process.env, notes = '') => (codexHere(env) ? 'codex' : secondReviewer({ env, ...(notes ? { notes } : {}) }));
 // The second reviewer's own brief, beside the framed brief: <out>-second.md.
 export const secondBriefPath = (brief) => String(brief).replace(/(\.md)?$/, '-second.md');
 const SECOND_PROMPT = (brief, extra = '') => `You are the independent reviewer — SECOND REVIEWER, a fresh process. Read and follow only the brief at ${brief}. Do not open any other file in that folder; read the repository's code as you need. Find the bug first, then try to break the work.${extra} Read-only: no builds, no tests, no edits. Your final message is the report in the shape the brief gives.`;
@@ -1218,7 +1223,7 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
     // (the ticket and the fix's diff, <brief>-second.md). { other, line }: the seat for the launch and the line to print.
     const bigFixSecond = ({ engine: eng, bigFix, briefFile, branch: br, from }) => {
       if (eng !== 'claude' || !bigFix) return { other: 'codex', line: '' };
-      const seat = otherSeat(process.env);
+      const seat = otherSeat(process.env, notesDir);
       if (seat === 'codex') return { other: seat, line: '' };
       if (seat.blocker) return { other: seat, line: seat.blocker + '\n' };
       const file = secondBriefPath(briefFile);
@@ -1343,7 +1348,7 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
     const reqTime = Math.max(fs.statSync(o.lines).mtimeMs, fs.statSync(o.check).mtimeMs);
     const designerDone = designerReport(path.dirname(out), reqTime) || (o['designer-done'] ? '--designer-done' : '');
     // 2026-12-12 (PR 3, D1/D2): a Claude task without Codex gets the second reviewer and its own brief; with Codex, today's plan.
-    const other = engine === 'claude' ? otherSeat(process.env) : 'codex';
+    const other = engine === 'claude' ? otherSeat(process.env, notesDir) : 'codex';
     let secondLine = '';
     if (other !== 'codex' && !other.blocker) {
       const second = secondBriefPath(out);

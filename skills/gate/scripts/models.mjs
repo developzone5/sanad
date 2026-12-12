@@ -13,11 +13,18 @@
 //   - Codex: a role's model id not in the account's list gives no `-m` (Codex's own default model), with one line.
 //   - The second reviewer (D2, a Claude task on a machine without Codex) runs on Fable, else Sonnet, never on Opus (the
 //     writer of the code). Neither in the account: a blocker, never an Opus seat.
+// 2026-12-12 (owner): "Codex roles must use the newest model the account has, not a pinned one." A Codex role runs on the
+// newest model of its tier (astra: boss, expert, risk reviewer; sol: reviewer, practical expert, worker) in the account's
+// Codex list (`codex debug models`, read once per day and kept in <state>/codex-models.json), at xhigh. The list cannot be
+// read: the pinned model of the role file; no pinned model: Codex's default. codexPick gives the one line that says which.
+// Claude roles name a family alias (fable, opus, sonnet), which is always the newest model of that family.
 // <state> is SANAD_STATE_DIR (made absolute), else ~/.claude/state. No git setting is read or written.
 //
-// Usage: node models.mjs role <role> [--engine claude|codex]   prints the model (alias or Codex id); exit 3 when none
+// Usage: node models.mjs role <role> [--engine claude|codex] [--notes <dir>]   prints the model (alias or Codex id);
+//                                                                               exit 3 when none
 //        node models.mjs probe                                  asks claude once per family and saves the list
 //        node models.mjs drop <claude|codex> <model>            takes one model out of the saved list
+//        node models.mjs writer <notes dir> [--model <family>]  the family that writes this task's code, kept for the task
 //        node models.mjs list                                   prints what is known
 import fs from 'node:fs';
 import os from 'node:os';
@@ -119,14 +126,112 @@ export function codexRoleId(role, { codexHome, env = process.env } = {}) {
   } catch { return ''; }
 }
 
-/** The model of a Codex role file name (sanad-*): { model ('' = Codex's default), fallback, why }. */
-export function codexModelFor(codexRole, opts = {}) {
+// ---- The account's Codex model list (2026-12-12, owner: the newest model of the role's tier) ----
+// The tier each Codex role names today (the owner's words); a role not listed takes the tier of its pinned model id.
+export const CODEX_TIERS = { 'sanad-boss': 'astra', 'sanad-expert': 'astra', 'sanad-risk-reviewer': 'astra', 'sanad-reviewer': 'sol', 'sanad-practical-expert': 'sol', 'sanad-worker': 'sol' };
+const VERSION_ID = /^gpt-(\d+(?:\.\d+)*)-([a-z][a-z0-9]*)$/i;
+export const codexTier = (role, pinned = '') => CODEX_TIERS[role] || ((VERSION_ID.exec(String(pinned)) || [])[2] || '').toLowerCase();
+const versionOf = (slug, tier) => {
+  const m = VERSION_ID.exec(String(slug));
+  return m && m[2].toLowerCase() === tier ? m[1].split('.').map(Number) : null;
+};
+// 6.3 > 6.2 > 6.1 > 6 > 5.6; 6.10 > 6.9 (each part a number; a missing part is 0).
+const newer = (a, b) => {
+  for (let i = 0; i < Math.max(a.length, b.length); i++) if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0);
+  return false;
+};
+/** The models of a Codex list text ({"models":[{slug, visibility, supported_reasoning_levels}]}): [{ slug, visibility,
+ *  xhigh }], or null when it is not that shape. */
+export function parseCodexList(text) {
+  try {
+    const got = JSON.parse(String(text).replace(/^﻿/, ''));
+    if (!got || !Array.isArray(got.models)) return null;
+    return got.models.filter((m) => m && typeof m.slug === 'string').map((m) => ({
+      slug: m.slug, visibility: String(m.visibility || ''),
+      xhigh: (Array.isArray(m.supported_reasoning_levels) ? m.supported_reasoning_levels : []).some((l) => (l && typeof l === 'object' ? l.effort : l) === 'xhigh'),
+    }));
+  } catch { return null; }
+}
+/** The newest listed model of `tier` that supports xhigh, never one in `skip`; '' when there is none. */
+export function newestOfTier(list, tier, skip = new Set(), have = null) {
+  let best = '', bestV = null;
+  for (const m of list || []) {
+    const v = versionOf(m.slug, tier);
+    const id = m.slug.toLowerCase();
+    if (!v || m.visibility !== 'list' || !m.xhigh || skip.has(id) || (have && !have.has(id))) continue;
+    if (!bestV || newer(v, bestV)) { best = m.slug; bestV = v; }
+  }
+  return best;
+}
+const codexHomeOf = ({ codexHome, env = process.env } = {}) => codexHome || env.SANAD_CODEX_HOME || path.join(os.homedir(), '.codex');
+const today = () => new Date().toISOString().slice(0, 10);
+export const codexListFile = (opts = {}) => path.join(stateDir(opts), 'codex-models.json');
+const failedToday = new Map();
+/** The account's Codex list: { models, from } or { models: null, why }. Sources, in order: SANAD_CODEX_MODELS_FILE (a
+ *  JSON file, the test seam) → `codex debug models` (SANAD_CODEX_BIN, else codex on PATH), read at most once per day:
+ *  the answer is kept in <state>/codex-models.json with its date and source, and a later call that day reads that copy
+ *  → Codex's own copy, <codex home>/models_cache.json. A Codex home given by the caller or SANAD_CODEX_HOME (tests) is
+ *  not the real one, so codex is not run for it unless SANAD_CODEX_BIN names one. */
+export function codexList(opts = {}) {
+  const env = opts.env || process.env;
+  if (env.SANAD_CODEX_MODELS_FILE) {
+    const file = path.resolve(env.SANAD_CODEX_MODELS_FILE);
+    let text = null;
+    try { text = fs.readFileSync(file, 'utf8'); } catch { /* unreadable */ }
+    const models = text === null ? null : parseCodexList(text);
+    return models ? { models, from: file } : { models: null, why: `${file} cannot be read` };
+  }
+  const home = codexHomeOf({ ...opts, env });
+  const ownHome = !opts.codexHome && !env.SANAD_CODEX_HOME;
+  if (env.SANAD_CODEX_BIN || ownHome) {
+    const bin = env.SANAD_CODEX_BIN || 'codex';
+    const source = `codex debug models (${bin})`;
+    const cacheFile = codexListFile({ env });
+    try {
+      const saved = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+      if (saved && saved.date === today() && saved.source === source && Array.isArray(saved.models)) return { models: saved.models, from: `${source}, read ${saved.date}` };
+    } catch { /* no copy of today */ }
+    const key = `${cacheFile}|${source}|${today()}`;
+    if (!failedToday.has(key)) {
+      const r = runTool(bin, ['debug', 'models'], { env, timeout: 30000 });
+      const models = r.status === 0 ? parseCodexList(r.stdout) : null;
+      if (models) {
+        try { writeJson(cacheFile, { date: today(), source, models }); } catch { /* the copy is a saving only */ }
+        return { models, from: source };
+      }
+      failedToday.set(key, true);
+    }
+  }
+  const own = path.join(home, 'models_cache.json');
+  try {
+    const models = parseCodexList(fs.readFileSync(own, 'utf8'));
+    if (models) return { models, from: own };
+  } catch { /* none */ }
+  return { models: null, why: 'the account\'s Codex list cannot be read' };
+}
+
+/** The model of a Codex role file name (sanad-*), with its one plain line: { model ('' = Codex's default), fallback, why,
+ *  line }. The newest model of the role's tier in the account's list; the list cannot be read (or has none of the
+ *  tier): the pinned model of the role file; none pinned: Codex's default. Every launch of a Codex role reads it here. */
+export function codexPick(codexRole, opts = {}) {
   const id = codexRoleId(codexRole, opts);
-  if (!id) return { model: '', fallback: false, why: `no model setting found for ${codexRole}` };
+  const tier = codexTier(codexRole, id);
   const have = accountModels('codex', opts);
   const gone = knownGone('codex', opts);
-  if ((have && !have.has(id.toLowerCase())) || gone.has(id.toLowerCase())) return { model: '', fallback: true, why: `${id}, the model of ${codexRole}, is not in this account's Codex models` };
-  return { model: id, fallback: false, why: `${codexRole}: ${id}` };
+  const list = tier ? codexList(opts) : { models: null };
+  if (list.models) {
+    const newest = newestOfTier(list.models, tier, gone, have);
+    if (newest) return { model: newest, fallback: false, why: `${codexRole}: ${newest}`, line: `CODEX MODEL: ${codexRole} -> ${newest} (newest ${tier} in the account list, xhigh)` };
+  }
+  const reason = list.models ? `no listed ${tier} model with xhigh` : 'list unreadable';
+  if (!id) return { model: '', fallback: false, why: `no model setting found for ${codexRole}`, line: `CODEX MODEL: ${codexRole} -> default (Codex default: no pinned model)` };
+  if ((have && !have.has(id.toLowerCase())) || gone.has(id.toLowerCase())) return { model: '', fallback: true, why: `${id}, the model of ${codexRole}, is not in this account's Codex models`, line: `CODEX MODEL: ${codexRole} -> default (Codex default: the pinned ${id} is not in the account)` };
+  return { model: id, fallback: false, why: `${codexRole}: ${id}`, line: `CODEX MODEL: ${codexRole} -> ${id} (pinned: ${reason})` };
+}
+/** The model of a Codex role file name (sanad-*): { model ('' = Codex's default), fallback, why }. */
+export function codexModelFor(codexRole, opts = {}) {
+  const { model, fallback, why } = codexPick(codexRole, opts);
+  return { model, fallback, why };
 }
 
 /** The model of a Sanad role: { model, fallback, why }. Codex: '' means no -m (Codex's own default model). */
@@ -149,7 +254,9 @@ export function roleModel(role, { engine = 'claude', ...opts } = {}) {
 export function secondReviewer(opts = {}) {
   const have = accountModels('claude', opts);
   const gone = knownGone('claude', opts);
-  const writer = pickFamily(ROLES.main.claude, opts).model;
+  // 2026-12-12 (Codex review PR 111 F2): the writer is the one this task saved (opts.notes, taskWriter), not today's list:
+  // a probe that finds Opus after Fable wrote the code must not make Fable the reviewer.
+  const writer = opts.writer || (opts.notes ? taskWriter(opts.notes, opts) : pickFamily(ROLES.main.claude, opts).model);
   const can = (f) => f !== writer && !gone.has(f) && (!have || have.has(f));
   const writes = writer && writer !== 'opus' ? ` (${writer} writes the code on this account)` : '';
   if (can('fable')) return { agent: SECOND_AGENTS.fable, model: 'fable', why: have ? 'Fable is in the account' : 'the account\'s models are not known: Fable, the pinned family' };
@@ -157,6 +264,26 @@ export function secondReviewer(opts = {}) {
   const inAccount = (f) => !gone.has(f) && (!have || have.has(f));
   if (!inAccount('fable') && !inAccount('sonnet')) return { blocker: 'SECOND REVIEWER BLOCKED: neither Fable nor Sonnet is in this account, and the second reviewer never runs on Opus (the model that wrote the code). Install Codex, or run on an account with Fable or Sonnet; then write the plan again.' };
   return { blocker: `SECOND REVIEWER BLOCKED: the only model left for the second reviewer is the one that writes the code${writes}, and the second reviewer never runs on the code writer's model or on Opus. Install Codex, or run on an account with Fable or Sonnet beside the writer; then write the plan again.` };
+}
+
+// 2026-12-12 (Codex review PR 111 F2): the family that writes a task's code, saved once in the task's notes folder
+// (writer.json) and kept for the whole task. `opts.model` names it (the session knows its own model); else the main
+// role's family on the account's list of now. The first save wins: a second process reads the saved one.
+export const writerFile = (notes) => path.join(path.resolve(String(notes)), 'writer.json');
+export function taskWriter(notes, opts = {}) {
+  const file = writerFile(notes);
+  const read = () => { try { const m = JSON.parse(fs.readFileSync(file, 'utf8')).model; return FAMILIES.includes(m) ? m : null; } catch { return null; } };
+  const saved = read();
+  if (saved) return saved;
+  const asked = String(opts.model || '').trim().toLowerCase();
+  if (asked && !FAMILIES.includes(asked)) throw new Error(`a Claude model is a family: ${FAMILIES.join(', ')}`);
+  const model = asked || pickFamily(ROLES.main.claude, opts).model;
+  if (!model) return null;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ model, at: new Date().toISOString() }) + '\n', { flag: 'wx' });
+  } catch (e) { if (e.code === 'EEXIST') return read() || model; throw e; }
+  return model;
 }
 
 /** An executable named `name` on PATH (with PATHEXT on Windows). The file is found, never run (welcome.js onPath). */
@@ -186,13 +313,26 @@ export function codexHere(env = process.env) {
   try { return fs.statSync(home).isDirectory(); } catch { return false; }
 }
 
-function writeSaved(saved, opts) {
-  const file = modelsFile(opts);
+function writeJson(file, data) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(saved, null, 2) + '\n');
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n');
   fs.renameSync(tmp, file);
   return file;
+}
+const writeSaved = (saved, opts) => writeJson(modelsFile(opts), saved);
+
+// 2026-12-12 (Codex review PR 111 F18): a Windows .cmd or .bat shim runs through cmd.exe, which split an unquoted path
+// such as C:\Program Files\Claude\claude.cmd at its first space. The whole line is now quoted for cmd (/s /c "..."), each
+// word in its own quotes, so the path and every argument stay whole. An .exe, or any program off Windows, runs directly.
+const cmdWord = (w) => (/^[A-Za-z0-9_\-.:\\/=]+$/.test(w) ? w : `"${String(w).replace(/"/g, '""')}"`);
+export function runTool(bin, args, { env = process.env, timeout = 120000 } = {}) {
+  const base = { env, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], timeout };
+  if (process.platform !== 'win32') return spawnSync(bin, args, base);
+  const file = /[\\/]/.test(bin) ? bin : onPath(bin, env) || bin;
+  if (!/\.(cmd|bat)$/i.test(file)) return spawnSync(file, args, base);
+  const line = [file, ...args].map(cmdWord).join(' ');
+  return spawnSync(env.ComSpec || process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${line}"`], { ...base, windowsVerbatimArguments: true });
 }
 
 /** Takes `model` out of the saved list of `engine` (a launch was refused for it). Returns the saved file. */
@@ -212,19 +352,26 @@ export function dropModel(engine, model, opts = {}) {
 
 /** Asks claude once per family (`claude -p --model <alias>`) and saves the families that answered. The binary seam is
  * SANAD_CLAUDE_BIN. When no family answers (claude missing, not signed in, offline) nothing is saved. */
+// 2026-12-12 (Codex review PR 111 F19): a family whose call timed out, was killed, did not start, or failed with a passing
+// error (overloaded, rate limit, network, a server error) is not known to be missing. One such family and nothing is
+// saved: the list before stays (or none: every role keeps its pinned family), and the next start probes again. Only an
+// answer, or a refusal, counts.
+const PASSING = /overloaded|rate.?limit|too many requests|timed? ?out|timeout|network|ECONN|ENOTFOUND|EAI_AGAIN|socket hang up|fetch failed|\b(?:429|500|502|503|504|529)\b|temporarily|try again/i;
 export function probe(opts = {}) {
   const env = opts.env || process.env;
   const bin = env.SANAD_CLAUDE_BIN || 'claude';
-  const have = [];
+  const timeout = Number(env.SANAD_PROBE_TIMEOUT_MS) > 0 ? Number(env.SANAD_PROBE_TIMEOUT_MS) : 120000;
+  const have = [], temporary = [];
   for (const family of FAMILIES) {
-    // One plain word: a Windows .cmd shim runs through the shell, which would split a sentence into many arguments.
-    const r = spawnSync(bin, ['-p', '--model', family, 'ok'], { env, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000, shell: process.platform === 'win32' && !/\.exe$/i.test(bin) });
+    // One plain word: a Windows .cmd shim runs through cmd.exe (runTool), and a plain word needs no quoting there.
+    const r = runTool(bin, ['-p', '--model', family, 'ok'], { env, timeout });
     if (r.status === 0) have.push(family);
+    else if (r.error || r.signal || r.status === null || PASSING.test(`${r.stdout || ''}\n${r.stderr || ''}`)) temporary.push(family);
   }
-  if (!have.length) return { have, file: '', saved: false };
+  if (!have.length || temporary.length) return { have, temporary, file: '', saved: false };
   const saved = readSaved(opts);
   const file = writeSaved({ ...saved, claude: { have }, codex: saved.codex && typeof saved.codex === 'object' ? saved.codex : { have: null }, at: new Date().toISOString() }, opts);
-  return { have, file, saved: true };
+  return { have, temporary, file, saved: true };
 }
 
 function listText(opts = {}) {
@@ -239,20 +386,34 @@ function listText(opts = {}) {
 
 if (isMain(import.meta.url)) {
   const argv = process.argv.slice(2);
-  const usage = 'Usage: node models.mjs role <role> [--engine claude|codex] | probe | drop <claude|codex> <model> | list\n';
+  const usage = 'Usage: node models.mjs role <role> [--engine claude|codex] [--notes <dir>] | probe | drop <claude|codex> <model> | writer <notes dir> [--model <family>] | list\n';
   try {
     const [cmd, ...rest] = argv;
+    const flag = (name) => { const at = rest.indexOf(name); return at >= 0 ? rest[at + 1] : undefined; };
+    const plain = () => rest.filter((a, i) => !a.startsWith('--') && !(i > 0 && rest[i - 1].startsWith('--')));
     if (cmd === 'role') {
-      const at = rest.indexOf('--engine');
-      const engine = at >= 0 ? rest[at + 1] : 'claude';
-      const role = rest.find((a, i) => !a.startsWith('--') && !(at >= 0 && i === at + 1));
+      const engine = flag('--engine') || 'claude';
+      const role = plain()[0];
       if (!role) throw new Error('role needs a role name');
-      const got = roleModel(role, { engine });
+      const notes = flag('--notes');
+      // 2026-12-12 (owner): a Codex role's launch names the model it runs on, in one line.
+      const r = ROLES[role];
+      const pick = engine === 'codex' && r && r.codex ? codexPick(r.codex) : null;
+      const got = pick || roleModel(role, { engine, ...(notes ? { notes } : {}) });
+      if (pick) process.stderr.write(pick.line + '\n');
       if (engine === 'claude' && !got.model) { process.stderr.write(`MODELS: ${got.why}\n`); process.exitCode = 3; }
       else { process.stdout.write(got.model + '\n'); if (got.fallback) process.stderr.write(`MODELS: ${got.why}\n`); }
+    } else if (cmd === 'writer') {
+      const notes = plain()[0];
+      if (!notes) throw new Error('writer needs the task\'s notes folder');
+      const got = taskWriter(notes, { model: flag('--model') });
+      if (!got) { process.stderr.write('MODELS: no family can write the code on this account\n'); process.exitCode = 3; }
+      else process.stdout.write(got + '\n');
     } else if (cmd === 'probe') {
       const got = probe();
-      process.stdout.write(got.saved ? `MODELS: claude has ${got.have.join(', ')} · saved in ${got.file.replace(/\\/g, '/')}\n` : 'MODELS: no family answered (claude missing, not signed in or offline): nothing saved; each role keeps its pinned model\n');
+      process.stdout.write(got.saved ? `MODELS: claude has ${got.have.join(', ')} · saved in ${got.file.replace(/\\/g, '/')}\n`
+        : got.temporary.length && got.temporary.length < FAMILIES.length ? `MODELS: ${got.temporary.join(', ')} did not answer in time or hit a passing error: nothing saved; the list before stays, and the next start asks again\n`
+          : 'MODELS: no family answered (claude missing, not signed in or offline): nothing saved; each role keeps its pinned model\n');
     } else if (cmd === 'drop') {
       const file = dropModel(rest[0], rest[1]);
       process.stdout.write(`MODELS: ${rest[1]} taken out of the ${rest[0]} list · ${file.replace(/\\/g, '/')}\n`);

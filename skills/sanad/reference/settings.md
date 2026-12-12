@@ -23,7 +23,7 @@ The user sets each one with `git config` (in the repository, or `--global` where
 - `sanad.node` — the path of a Node program · the Node that runs Sanad · the Node that runs the package tools in `pre-review`.
 - `sanad.localNode` — the path of a Node program · found from the repo's Node version under `~/tools` · the project's Node on this PC.
 - `sanad.cores` — a whole number (`--global`) · half of this PC's cores · how many cores a heavy run may use on one PC. Heavy jobs still run one at a time on this PC.
-- `sanad.browserSite` — the path of the browser check's site file · `<state>/browser-sites/<repository>.json` · where the browser check reads its accounts and pages.
+- `sanad.browserSite` — the path of the browser check's site file · `<state>/browser-sites/<repository>-<hash of its git folder>.json` · where the browser check reads its accounts and pages.
 
 ## Publishing
 

@@ -182,7 +182,12 @@ const WHOLE_WHY = 'the break proof, whole: no break run of this task has passed 
 const lightLane = (f) => Boolean(f.testsOnly && f.switches && f.switches.testsOnlyLane);
 const sidesOf =(c) => (c.sides && c.sides.length ? c.sides : [{ name: 'tests', cwd: '', test: 'TEST-COMMAND', fixFiles: [] }]);
 // A side that holds pages (2026-11-25, the browser check): named like a page side, or tested by a page test runner.
-export const pageSide = (c) => (c.sides || []).some((s) => s && (/\b(?:page|pages|web|front(?:end)?|ui|client)\b/i.test(String(s.name || '')) || /\b(?:vitest|jest|playwright|cypress)\b/i.test(String(s.test || ''))));
+// 2026-12-12 (Codex review PR 111 F17): or a side whose fix files hold a page file (a Razor view, a component, a page's
+// markup or style), whatever its name and test runner: `--side server --fix-files Views/Home/Index.cshtml -- dotnet test`
+// changes a page too. The fast page suite (fastSuiteLines) still follows the side's name and runner only (pageTestSide).
+const PAGE_FILE = /\.(?:cshtml|razor|aspx|ascx|master|html?|vue|svelte|[jt]sx|css|scss|sass|less)$/i;
+const pageTestSide = (c) => (c.sides || []).some((s) => s && (/\b(?:page|pages|web|front(?:end)?|ui|client)\b/i.test(String(s.name || '')) || /\b(?:vitest|jest|playwright|cypress)\b/i.test(String(s.test || ''))));
+export const pageSide = (c) => pageTestSide(c) || (c.sides || []).some((s) => s && Array.isArray(s.fixFiles) && s.fixFiles.some((f) => PAGE_FILE.test(String(f || ''))));
 const listFlags = (c) => `--lines ${note(c, 'lines.md')} --check ${note(c, 'check.md')} --places ${note(c, 'places.md')} --siblings ${note(c, 'siblings.md')}`;
 // --notes too (attack, 2026-11-23): only with it does --before-proof read the folder's break list and the task's test
 // command, so the break plan check runs (or fails when no command is named).
@@ -287,7 +292,7 @@ const sideLines = (c) => (c.sides && c.sides.length ? [] : [
   { text: 'name the proof\'s test command first: the break plan check of the first pre-review needs it', plain: true }]);
 // Item 23: a fast suite (a page suite) runs once right after the first build, before the review. Not on Small (2026-11-30, owner,
 // light path A): a small change runs no full suite on the test machine; it is left to CI.
-const fastSuiteLines = (c, f) => (pageSide(c) && f.lane !== 'small' && !(f.pins && f.pins.length) && !(f.suite && (f.suite.done || f.suite.ci))
+const fastSuiteLines = (c, f) => (pageTestSide(c) && f.lane !== 'small' && !(f.pins && f.pins.length) && !(f.suite && (f.suite.done || f.suite.ci))
   ? [{ text: `the page suite is fast: run it once now, right after the first build, before the review: ${f.suite && f.suite.run ? f.suite.run : `first name it: ${tool(c, 'sanad.mjs')} start --repo ${p(c.repo)} --notes ${p(c.notes)} --suite "<the full suite command>"`}`, plain: true },
     // 2026-11-30 (part D review): the exact evidence command as a command line, so the worker's brief carries it.
     ...(f.suite && f.suite.run ? [{ text: f.suite.run }] : [])] : []);
@@ -380,7 +385,9 @@ export const STEPS = [
       { text: `${tool(c, 'sanad.mjs')} size --repo ${p(c.repo)} --notes ${p(c.notes)} --files PLANNED-FILES --names NAMES` },
       { text: 'it runs the size check on the plan and saves its size; the builder types no size. To size up, add --up <size> --fact "<the fact the size check missed>" (the owner sees that line); sizing down needs the owner\'s words: --down <size> --words "<the owner\'s words>"', plain: true },
       // 2026-12-09 (owner, sanad.quickUpTo): the plan's first line is the lane, as the size command prints it.
-      { text: 'the plan\'s first line is the LANE line the size command printed, as it is (Small and Medium: the lane it recommends and why, or the quick lane the owner\'s sanad.quickUpTo took); the owner still answers with one word: "go", or "go quick" (also "quick" alone)', plain: true },
+      // 2026-12-12 (Codex review PR 111 F25): the reply follows the developer's language (PR 3 item 4: Arabic is simple
+      // Arabic, no English inside a sentence). Only the machine label `LANE:` and the answer words stay as printed.
+      { text: 'the plan\'s first line is the LANE line the size command printed (Small and Medium: the lane it recommends and why, or the quick lane the owner\'s sanad.quickUpTo took): keep its `LANE:` label as it is, and say the recommendation and its reason in the developer\'s language (Arabic: simple Arabic, no English inside a sentence); the owner still answers with one word: "go", or "go quick" (also "quick" alone)', plain: true },
       // 2026-11-29 (owner, task 1): one stop before code. 2026-12-08 (owner, install-scope part 2, rule 2): every change
       // beyond the ticket is named in the plan, in one list.
       // 2026-12-12 (owner, PR 2 item 5, D5: "No question in the middle of a task: questions come at the plan stop only"):

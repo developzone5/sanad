@@ -33,6 +33,17 @@ import { markFirstTaskDone } from './first-task.mjs';
 export const STEP_HEAD = 'RUN STEP';
 // 2026-12-12 (owner, PR 3 item 5, D7): printed by `end` after END DONE, on every task.
 export const EXPLAIN_TASK = 'EXPLAIN THE TASK: three plain lines — what was asked or wrong, what changed, how it was checked';
+// 2026-12-12 (Codex review PR 111 F24): `end` promised three lines and printed one that only described them. It now prints
+// the three lines too, one per item, each naming where its words come from; the builder says each in the developer's
+// language. `notes`: the task's notes folder.
+export const explainTaskLines = (notes) => {
+  const at = (name) => `${String(notes || '<notes>').replace(/\\/g, '/')}/${name}`;
+  return [
+    `EXPLAIN THE TASK 1/3: what was asked or wrong — one plain line from the ticket (${at('ticket-text.md')})`,
+    `EXPLAIN THE TASK 2/3: what changed — one plain line from the PR text (${at('pr-body.md')})`,
+    'EXPLAIN THE TASK 3/3: how it was checked — one plain line from the GATE and READY lines above',
+  ];
+};
 const MAX_BATCHES = 8;
 
 /** Runs one printed command line through bash in `cwd`: { code, stdout: [lines], all: [lines in arrival order] }. */
@@ -261,6 +272,7 @@ async function end(o, print) {
   // 2026-12-12 (owner, PR 3 item 5, D7): every task ends with three plain lines, and the ship brief opens with them.
   print('END DONE: follow the NEXT lines above: the GATE line alone, then the ship brief (it opens with the three EXPLAIN THE TASK lines), and wait for the yes');
   print(EXPLAIN_TASK);
+  for (const line of explainTaskLines(c.notes)) print(line);
   // The first task is over: from now on `next` prints no EXPLAIN lines (first-task.mjs). Written only here, after END DONE.
   try { markFirstTaskDone(process.env); }
   catch (error) { print(`FIRST TASK: the marker could not be written (${String(error && error.message || error).split(/\r?\n/)[0]}); the EXPLAIN lines show again next task`); }

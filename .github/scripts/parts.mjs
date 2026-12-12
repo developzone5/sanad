@@ -32,7 +32,7 @@ export const PARTS = [
     'review-brief-code.test.mjs', 'right-first-time.test.mjs', 'stack.test.mjs', 'test-machine-lock.test.mjs',
     'pr2-proof-machine-lock.test.mjs', 'pr2-proof-heavy-jobs.test.mjs', 'pr2-proof-helper-tests.test.mjs',
     'pr2-review-lock.test.mjs', 'pr3-browser-accounts.test.mjs', 'pr3-browser-handoff.test.mjs',
-    'pr3-browser-install.test.mjs',
+    'pr3-browser-install.test.mjs', 'pr3-codex-browser-check.test.mjs',
   ] },
   { name: 'gate-2', folder: GATE, files: [
     'evidence-line-guards-round3.test.mjs', 'evidence-remote.test.mjs', 'last2-plan-places.test.mjs',
@@ -51,7 +51,8 @@ export const PARTS = [
     'red-proof-scripts.test.mjs', 'red-proof-z3.test.mjs', 'red-proof.test.mjs', 'size-check-callers.test.mjs',
     'speed-part3-places.test.mjs', 'pr1-second-pc.test.mjs', 'pr1-red-proof-node-test.test.mjs',
     'pr2-notes-ci-every-size.test.mjs', 'pr2-notes-round-count.test.mjs', 'pr2-notes-short-reply.test.mjs',
-    'pr3-first-task.test.mjs', 'pr3-models.test.mjs', 'pr3-orca-fallback.test.mjs',
+    'pr3-first-task.test.mjs', 'pr3-models.test.mjs', 'pr3-orca-fallback.test.mjs', 'pr3-codex-models.test.mjs',
+    'pr3-newest-model.test.mjs',
   ] },
   { name: 'gate-4', folder: GATE, files: [
     'check-commits.test.mjs', 'design-before-code.test.mjs', 'evidence-remote-dirty.test.mjs', 'git-bash.test.mjs',
@@ -81,7 +82,7 @@ export const PARTS = [
     'round-limit.test.mjs', 'run-summary.test.mjs', 'sanad-contract.test.mjs', 'siblings.test.mjs',
     'small-both-engines.test.mjs', 'start-side-by-side.test.mjs', 'steps.test.mjs', 'test-brief-shapes.test.mjs',
     'ts-parser.test.mjs', 'pr1-ticket-steps.test.mjs', 'pr2-join.test.mjs', 'pr3-steps-browser.test.mjs',
-    'pr3-steps-worker.test.mjs',
+    'pr3-steps-worker.test.mjs', 'pr3-codex-rest.test.mjs',
   ] },
   { name: 'walk', folder: GATE, files: ['real-walk.test.mjs', 'light-path-walk.test.mjs', 'pr2-walk.test.mjs'] },
 ];

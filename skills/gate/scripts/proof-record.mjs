@@ -265,8 +265,15 @@ function hashesNow(top, files) {
 // field of a plain file the author can write, never a whole forged result, and no push or commit guard module reads
 // proof records (they read only the run records under proof/runs). A sum left in an older record is ignored. What
 // stays is correctness: a result counts only for its own break id and only on the exact tree its run was on.
-const soundBreak = (key, id, r) => Boolean(r) && typeof r === 'object' && r.id === id && BREAK_STATES.includes(r.state) && typeof r.tree === 'string';
-const soundFacts = (key, tree, f) => Boolean(f) && typeof f === 'object' && f.tree === tree;
+// 2026-12-12 (Codex review PR 111 F22): with no sum, the record's own fields are its only evidence, so a record that lacks
+// them proves nothing: a result names the run that made it, and a caught one names at least one test it made fail with
+// the hash of that test's file as the run saw it (the writers always save both); a run's facts name their run and say
+// green with true or false. A result of only { id, tree, state } or facts of only { tree, green } are incomplete.
+const testsOk = (byFile) => Object.values(objOf(byFile)).some((list) => Array.isArray(list) && list.some((t) => t && Number.isInteger(t.line) && typeof t.title === 'string'));
+const caughtOk = (r) => r.state !== 'caught' || (testsOk(r.caught) && Object.keys(objOf(r.caught)).every((f) => typeof objOf(r.files)[f] === 'string' && objOf(r.files)[f] !== ''));
+const soundBreak = (key, id, r) => Boolean(r) && typeof r === 'object' && r.id === id && BREAK_STATES.includes(r.state) && typeof r.tree === 'string'
+  && typeof r.run === 'string' && caughtOk(r);
+const soundFacts = (key, tree, f) => Boolean(f) && typeof f === 'object' && f.tree === tree && typeof f.run === 'string' && typeof f.green === 'boolean';
 
 // Saves the result of one break's run; every other break's result stays as it is. `key` is the proof's recordKey.
 // result: { state (one of BREAK_STATES), tree (the codeFingerprint the run was on), run (the run's id), caught (the

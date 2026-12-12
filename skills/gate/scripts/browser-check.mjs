@@ -23,7 +23,8 @@
 //
 // Where the test accounts come from: the site file, outside every repository and outside the notes folder. The site
 // file is `--site <file>`, else `git config sanad.browserSite`, else ~/.claude/state/browser-sites/<repository folder
-// name>.json. It holds the sign-in steps, how a language is chosen, and one account per role:
+// name>-<12 hex of its common git folder>.json (one per repository, shared by its work trees). It holds the sign-in
+// steps, how a language is chosen, and one account per role:
 //   { "url": "http://localhost:3000",   (the one address the accounts belong to: no password is typed anywhere else)
 //     "login": { "path": "/login", "user": "#login-email", "password": "#login-password", "submit": "button[type=submit]" },
 //     "language": { "localStorage": { "ui-storage": "{\"state\":{\"language\":\"{lang}\"},\"version\":0}" } },
@@ -64,6 +65,7 @@
 // the owner declined, no browser tool or browser on this PC, or the app did not start).
 import fs from 'node:fs';
 import os from 'node:os';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -85,6 +87,10 @@ export const NOT_DONE = 'browser check: not done — ';
 // ---- the plan and the site file ------------------------------------------------------------------------------
 
 const LANG = /^[a-z]{2}(?:-[A-Za-z]{2,4})?$/;
+// 2026-12-12 (Codex review PR 111 F9): an address with user:password@ passed and was printed whole. Such an address is
+// refused everywhere, and the refusal never shows it.
+const loginInUrl = (u) => { try { const x = new URL(String(u)); return Boolean(x.username || x.password); } catch { return false; } };
+const LOGIN_IN_URL = 'holds a user name or password (user:password@): give the bare address; the accounts go in the site file';
 export function readPlan(text) {
   let p;
   try { p = JSON.parse(text); } catch { throw usage('the plan is not valid JSON'); }
@@ -126,6 +132,8 @@ export function readSite(text, roles, env = process.env) {
   const SELECTORS = ['user', 'password', 'submit'];
   const given = l && typeof l === 'object' ? SELECTORS.filter((k) => l[k] !== undefined) : [];
   if (l && (typeof l !== 'object' || typeof l.path !== 'string' || !l.path.startsWith('/') || !(given.length === 0 || (given.length === 3 && SELECTORS.every((k) => typeof l[k] === 'string' && l[k]))))) out.push('login holds path (the sign-in page, starts with /) and either all of user, password and submit (CSS selectors) or none of them (the run finds the form); or leave login out');
+  // 2026-12-12 (Codex review PR 111 F15): an optional marker shown only once signed in; when given, it alone decides.
+  if (l && typeof l === 'object' && l.signedIn !== undefined && (typeof l.signedIn !== 'string' || !l.signedIn.trim())) out.push('login.signedIn is a CSS selector of something shown only when signed in');
   const accounts = (s && s.accounts) || {};
   for (const r of roles) {
     const a = accounts[r];
@@ -136,15 +144,29 @@ export function readSite(text, roles, env = process.env) {
   // Review round (2026-11-25): the plan's address decided where the saved passwords were typed. The site file names
   // the one address its accounts belong to; a run on any other address types no password.
   if (!s || !/^https?:\/\/[^\s/]+/.test(String(s.url || ''))) out.push('url is the address the accounts belong to (http://localhost:3000): no password is typed anywhere else');
+  else if (loginInUrl(s.url)) out.push(`url ${LOGIN_IN_URL}`);
   if (out.length) throw usage(`the site file: ${out.join('; ')}`);
   const secret = (r) => (accounts[r].passwordEnv !== undefined ? env[accounts[r].passwordEnv] : accounts[r].password);
   // Where a role's password comes from, in words: the variable's name or "the saved test password", never the value.
   const from = (r) => (accounts[r].passwordEnv !== undefined ? `the variable ${accounts[r].passwordEnv}` : 'the saved test password');
-  return { login: l, language: s.language || null, user: (r) => accounts[r].user, secret, from, url: s.url ? String(s.url).replace(/\/+$/, '') : '' };
+  // 2026-12-12 (Codex review PR 111 F11): every account's password, not only the row's role, is hidden in every result.
+  const secrets = () => Object.values(accounts).map((a) => (a && typeof a === 'object' ? (a.passwordEnv !== undefined ? env[a.passwordEnv] : a.password) : ''))
+    .filter((x) => typeof x === 'string' && x);
+  return { login: l, language: s.language || null, user: (r) => accounts[r].user, secret, secrets, from, url: s.url ? String(s.url).replace(/\/+$/, '') : '' };
 }
 // The main checkout's folder name: every worktree of a repository shares one accounts record.
 export function repoName(repo) {
   try { return path.basename(execFileSync('git', ['-C', repo, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).trim().replace(/[\\/]\.git$/, '')); } catch { return path.basename(repo); }
+}
+// 2026-12-12 (Codex review PR 111 F12): two repositories with one folder name shared <name>.json, so one app got the
+// other's accounts. The name now holds a hash of the repository's common git folder: the same for all its work trees,
+// different for every repository. Outside git, the folder itself is the key.
+export function siteKey(repo) {
+  let common = '';
+  try { common = execFileSync('git', ['-C', repo, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).trim(); } catch { common = ''; }
+  const key = fold(slash(realUp(common || path.resolve(repo))));
+  const name = repoName(repo).replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[-.]+|-+$/g, '').slice(0, 60) || 'repo';
+  return `${name}-${createHash('sha256').update(key).digest('hex').slice(0, 12)}`;
 }
 export function siteFile(repo, given, env = process.env) {
   if (given) return path.resolve(given);
@@ -152,7 +174,7 @@ export function siteFile(repo, given, env = process.env) {
   try { configured = execFileSync('git', ['-C', repo, 'config', '--get', 'sanad.browserSite'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).trim(); } catch { configured = ''; }
   if (configured) return path.resolve(configured);
   const state = env.SANAD_STATE_DIR || path.join(os.homedir(), '.claude', 'state');
-  return path.join(state, 'browser-sites', `${repoName(repo)}.json`);
+  return path.join(state, 'browser-sites', `${siteKey(repo)}.json`);
 }
 const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
 const declinedIn = (rec) => Boolean(rec && typeof rec === 'object' && rec.declined);
@@ -180,7 +202,9 @@ export function browserState(repo, notes, tree) {
 // ---- the accounts record (`accounts`) ---------------------------------------------------------------------------
 
 const realUp = (p) => { let at = path.resolve(p); const rest = []; while (!fs.existsSync(at)) { const up = path.dirname(at); if (up === at) return path.resolve(p); rest.unshift(path.basename(at)); at = up; } try { return path.join(fs.realpathSync.native(at), ...rest); } catch { return path.resolve(p); } };
-const within = (outer, inner) => { const rel = path.relative(outer, inner); return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel)); };
+// 2026-12-12 (Codex review PR 111 F5): a folder named "..private" read as a parent step. Only a first component that
+// is exactly ".." leaves the folder.
+const within = (outer, inner) => { const rel = path.relative(outer, inner); return rel === '' || (rel.split(/[\\/]/)[0] !== '..' && !path.isAbsolute(rel)); };
 const fold = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
 /** The repository folder (work tree or main checkout) a file would lie in, or '' when it lies outside both. */
 export function insideRepo(file, repo) {
@@ -196,6 +220,30 @@ export function insideRepo(file, repo) {
   for (const dir of [tree || path.resolve(repo), mainCheckout(repo), ...trees].filter(Boolean)) if (within(fold(realUp(dir)), at)) return realUp(dir);
   return '';
 }
+/** The folder of the git work tree a folder lies in (a .git entry in it or in a folder above it), or ''. */
+export function gitTreeAbove(dir) {
+  for (let at = path.resolve(dir); ; at = path.dirname(at)) {
+    if (fs.existsSync(path.join(at, '.git'))) return at;
+    if (path.dirname(at) === at) return '';
+  }
+}
+/** Where the accounts record is really written: { file } (the real folder, links followed, and the file's own name),
+ *  or { why } when it may not be written there.
+ *  2026-12-12 (Codex review PR 111 F6, F7): a link at the destination was followed when checked and then replaced by
+ *  the password file inside the repository; and only this repository's work trees were refused. Now the real folder is
+ *  checked, a link (or anything but a plain file) at the destination is refused, and so is a folder inside any git work
+ *  tree, this repository's or another's. */
+export function accountsDestination(file, repo) {
+  const given = path.resolve(file);
+  const dest = path.join(realUp(path.dirname(given)), path.basename(given));
+  let st = null;
+  try { st = fs.lstatSync(dest); } catch { st = null; }
+  if (st && st.isSymbolicLink()) return { why: `the accounts record ${slash(given)} is a link: Sanad writes its passwords only to a plain file. Remove the link, or name another --site file` };
+  if (st && !st.isFile()) return { why: `the accounts record ${slash(given)} is not a file: name a file for --site` };
+  const inside = insideRepo(dest, repo) || gitTreeAbove(path.dirname(dest));
+  if (inside) return { why: `the accounts record ${slash(given)} would be inside the repository ${slash(inside)}: Sanad never adds its files there. Save it under the state folder (the default), or name a --site file outside every repository` };
+  return { file: dest };
+}
 // The file is written whole through a new temporary file made readable by the user only (0600, where the system allows
 // it), then moved into place: a saved password is never readable by others, not even for a moment.
 function writePrivate(file, text) {
@@ -208,10 +256,12 @@ function writePrivate(file, text) {
   fs.renameSync(temp, file);
 }
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const NEGATED = /\b(?:not|never|dont)\b|n't\b/i;
 /** The record `accounts` saves: { record, notes }. The url decides: another url starts a new record (its accounts are
  *  typed only at their own address); the same url keeps the saved sign-in page and the other roles. */
 export function accountsRecord(old, { url, roles, loginPath }, env = process.env) {
   if (!/^https?:\/\/[^\s/]+/.test(String(url || ''))) throw usage('accounts needs --url <the app\'s address> (http://localhost:3000): its passwords are typed only there');
+  if (loginInUrl(url)) throw usage(`--url ${LOGIN_IN_URL}`);
   if (!roles.length) throw usage('accounts needs one --role "<Role>=<user>" per role, each with --password-env <VAR> (preferred) or --password <value> right after it');
   const base = String(url).replace(/\/+$/, '');
   const keep = old && !declinedIn(old) && typeof old.url === 'string' && old.url.replace(/\/+$/, '') === base ? old : null;
@@ -255,7 +305,9 @@ function parseAccounts(argv) {
     if (k === '--none') { o.none = true; continue; }
     // Review note 5: the stray word is never echoed (it can be the tail of a password typed with a space).
     if (!k.startsWith('--')) throw usage(`accounts takes a value only right after its option (word ${i + 1} is not); quote a value that holds a space`);
-    if (!VALUE.has(k) && !['--role', '--password-env', '--password'].includes(k)) throw usage(`accounts has no option ${k}`);
+    // 2026-12-12 (Codex review PR 111 F8): `--password=<value>` was echoed whole. An unknown word is named by its place
+    // only: it can hold a password.
+    if (!VALUE.has(k) && !['--role', '--password-env', '--password'].includes(k)) throw usage(`accounts has no option at word ${i + 1} (not shown: it can hold a password)${k.includes('=') ? '; give each value as the next word, never after "="' : ''}. Its options: --repo, --url, --role, --password-env, --password, --login-path, --site, --none, --words, --transcript`);
     if (argv[i + 1] === undefined || argv[i + 1].startsWith('--')) throw usage(`${k} needs a value`);
     const v = argv[++i];
     if (VALUE.has(k)) { o[k.slice(2)] = v; continue; }
@@ -269,21 +321,25 @@ function parseAccounts(argv) {
 async function accounts(argv, env = process.env) {
   const o = parseAccounts(argv);
   const repo = o.repo ? path.resolve(o.repo) : process.cwd();
-  const sf = siteFile(repo, o.site, env);
-  const inside = insideRepo(sf, repo);
-  if (inside) throw usage(`the accounts record ${slash(sf)} would be inside the repository ${slash(inside)}: Sanad never adds its files there. Save it under the state folder (the default), or name a --site file outside the repository`);
+  const dest = accountsDestination(siteFile(repo, o.site, env), repo);
+  if (dest.why) throw usage(dest.why);
+  const sf = dest.file;
   const old = readJson(sf);
   if (o.none) {
     if (o.roles.length || o.url !== undefined || o['login-path'] !== undefined) throw usage('--none takes no --url, --role or --login-path: it saves the owner\'s decline only');
     const words = String(o.words || '').replace(/\s+/g, ' ').trim();
     if (!words) throw usage('--none needs --words "<the owner\'s words>": only the owner declines the browser check');
+    // 2026-12-12 (Codex review PR 111 F16): "skip the browser check", part of "Do not skip the browser check.", saved a
+    // decline and removed the accounts. Now the words hold no negation, and they are whole sentences of one message the
+    // owner typed (notes.mjs ownerSaid, exact; short words only as his whole newest message), as second-pc.mjs reads them.
+    if (NEGATED.test(words.replace(/[‘’]/g, '\''))) throw usage('not saved — the words hold "not", "never" or "don\'t": they do not decline the browser check; give the owner\'s decline as he typed it');
     // Only the owner's own typed words count (a file, a page or a tool result never does): notes.mjs reads the session log.
     let said = null;
     try {
-      const { ownerTyped } = await import('./notes.mjs');
-      said = ownerTyped(words, o.transcript ? { transcript: path.resolve(o.transcript) } : { repo });
+      const { ownerSaid, WHOLE_MESSAGE } = await import('./notes.mjs');
+      said = ownerSaid(words, o.transcript ? { transcript: path.resolve(o.transcript) } : { repo }, words.length < 8 ? WHOLE_MESSAGE : true);
     } catch { said = null; }
-    if (said !== true) throw usage(`not saved — ${said === false ? 'these words are not the owner\'s own typed words' : 'no session log of the owner\'s messages could be read'}; only his own typed words decline the browser check`);
+    if (said !== true) throw usage(`not saved — ${said === false ? 'these words are not the owner\'s own typed words (whole sentences of one of his messages)' : 'no session log of the owner\'s messages could be read'}; only his own typed words decline the browser check`);
     writePrivate(sf, JSON.stringify({ declined: { words, at: new Date().toISOString() } }, null, 2) + '\n');
     return [`BROWSER ACCOUNTS: none — the owner declined the browser check for ${repoName(repo)}; saved, not asked again${old && !declinedIn(old) ? ' (the saved accounts were removed)' : ''}`,
       `  file: ${slash(sf)} (outside the repository)`];
@@ -322,11 +378,19 @@ export const shotName = (row) => `${safe(row.page)}-${tag(row.page)}-${safe(row.
 // screenshot was saved (review round: a failed capture left a passing row with a path to nothing).
 export const rowPassed = (r) => r.loaded && !r.consoleErrors.length && !r.failedRequests.length && r.lines.every((l) => l.seen) && Boolean(r.screenshot);
 // Every saved password, hidden in a text the run records (a page that logs or sends it, review round).
+// 2026-12-12 (Codex review PR 111 F13): a password under 3 characters stayed in the text. Every password of any length is
+// hidden now, in one pass, longest first, so a short one never cuts into a longer one or into the [hidden] mark.
 export function redact(text, secrets) {
-  let s = String(text);
-  for (const x of secrets) if (x && String(x).length >= 3) s = s.split(String(x)).join('[hidden]');
-  return s;
+  const all = [...new Set((secrets || []).filter((x) => x !== undefined && x !== null).map(String).filter(Boolean))].sort((a, b) => b.length - a.length);
+  if (!all.length) return String(text);
+  return String(text).replace(new RegExp(all.map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g'), '[hidden]');
 }
+// Every saved password of the site file, and the role's own (a site object without `secrets` gives the role's only).
+const secretsOf = (site, roles = []) => {
+  const out = typeof site.secrets === 'function' ? [...site.secrets()] : [];
+  for (const r of roles) { try { out.push(site.secret(r)); } catch { /* no such account */ } }
+  return out;
+};
 // The path of an address, without a trailing slash, its query or its fragment.
 const pathOf = (u) => { try { return new URL(u).pathname.replace(/\/+$/, '') || '/'; } catch { return ''; } };
 
@@ -365,8 +429,8 @@ export function handoffText({ base, plan, site, results = [] }) {
   }
   if (!checks.length) checks.push(`${plan.pages[0]} as ${plan.roles[0]}: the page opens with no error message`);
   checks.slice(0, 3).forEach((c, i) => out.push(`  ${i + 1}. ${c}`));
-  const secrets = plan.roles.map((r) => { try { return site.secret(r); } catch { return ''; } });
-  return redact(out.join('\n'), secrets) + '\n';
+  // 2026-12-12 (Codex review PR 111 F11): every account's password, not only the plan's roles'.
+  return redact(out.join('\n'), secretsOf(site, plan.roles)) + '\n';
 }
 
 // ---- the browser ---------------------------------------------------------------------------------------------
@@ -413,10 +477,20 @@ export const markOf = (n) => `[data-sanad-login="${n}"]`;
  *  form holds exactly one shown password box (two are a new password and its repeat: a sign-up or change form); the
  *  user box is a shown text, email or tel box before it in the same form; the submit is that form's button. */
 export function findLogin(fields) {
+  const c = loginChoice(fields);
+  return c.found || null;
+}
+// 2026-12-12 (Codex review PR 111 F14): a sign-up form before the sign-in form was chosen, and its "Create account"
+// clicked. Now every candidate form is found: more than one, or a button that reads like sign-up, is not clear, and
+// nothing is typed or sent.
+const SIGN_UP_WORDS = /sign\s*up|register|registration|create|new\s+account|إنشاء|حساب\s+جديد/i;
+/** { found: { user, password, submit } } for one clear sign-in form, { unclear: <why> }, or {} for no form. */
+export function loginChoice(fields) {
   const shown = (Array.isArray(fields) ? fields : []).filter((f) => f && f.visible && Number.isInteger(f.n));
   const isPw = (f) => f.tag === 'input' && f.type === 'password';
   const isSubmit = (f) => (f.tag === 'input' && (f.type === 'submit' || f.type === 'image'))
     || (f.tag === 'button' && (f.type === 'submit' || (f.type === '' && f.form >= 0) || (f.type === 'button' && SIGN_IN_WORDS.test(f.text))));
+  const found = [];
   for (const pw of shown.filter(isPw)) {
     if (pw.autocomplete === 'new-password') continue;
     const same = shown.filter((f) => f.form === pw.form);
@@ -425,15 +499,20 @@ export function findLogin(fields) {
     const user = before.find((f) => /\b(username|email)\b/.test(f.autocomplete)) || before.find((f) => f.type === 'email')
       || before.filter((f) => USERISH.test(`${f.name} ${f.id}`)).pop() || before[before.length - 1];
     const submit = same.find((f) => f.n > pw.n && isSubmit(f)) || same.find(isSubmit);
-    if (user && submit) return { user: user.n, password: pw.n, submit: submit.n };
+    if (user && submit) found.push({ user: user.n, password: pw.n, submit: submit.n, label: String(submit.text || '') });
   }
-  return null;
+  if (!found.length) return {};
+  if (found.length > 1) return { unclear: `${found.length} forms each look like a sign-in form` };
+  if (SIGN_UP_WORDS.test(found[0].label)) return { unclear: `its button reads "${found[0].label.slice(0, 40)}", a sign-up` };
+  const { user, password, submit } = found[0];
+  return { found: { user, password, submit } };
 }
 // The selectors to sign in with: the saved ones, else the form found on the page; { why } when none is found.
 async function loginForm(page, login, timeoutMs) {
   if (login && login.user && login.password && login.submit) return { user: login.user, password: login.password, submit: login.submit };
   await page.waitForSelector('input[type="password"]', { state: 'visible', timeout: Math.min(timeoutMs, 10000) }).catch(() => null);
-  const found = findLogin(await page.evaluate(MARK_FIELDS).catch(() => []));
+  const { found, unclear } = loginChoice(await page.evaluate(MARK_FIELDS).catch(() => []));
+  if (unclear) return { why: `the sign-in form at ${pathOf(page.url()) || 'the page'} is not clear (${unclear}): nothing typed or sent; save the login selectors in the site file` };
   if (!found) return { why: `no sign-in form found at ${pathOf(page.url()) || 'the page'} (one password box, a user box before it and its button): save login.path, or the login selectors, in the site file` };
   return { user: markOf(found.user), password: markOf(found.password), submit: markOf(found.submit) };
 }
@@ -467,16 +546,28 @@ async function checkRow(browser, base, site, plan, row, shotDir, timeoutMs) {
     if (!SAME(site.url, page.url())) { r.why = `the sign-in page is not on ${site.url}: no password typed`; return r; }
     const form = await loginForm(page, site.login, timeoutMs);
     if (form.why) { r.why = form.why; return r; }
+    // 2026-12-12 (Codex review PR 111 F10): the address was checked once, before the form loaded; a redirect while it
+    // loaded got both the user name and the password. The address is checked again right before each box is filled
+    // and right before the form is sent.
+    const away = () => (SAME(site.url, page.url()) ? '' : `the sign-in page is not on ${site.url}: no password typed`);
+    if (away()) { r.why = away(); return r; }
     // Still on the sign-in page: with a saved path, that path in the address (as before); with a found form, the same
     // path and a password box still shown (an app may sign in without leaving the page).
     const at = pathOf(page.url());
     const left = (u) => (saved ? !String(u).includes(saved) : pathOf(String(u)) !== at);
     await page.fill(form.user, site.user(row.role));
+    if (away()) { r.why = away(); return r; }
     await page.fill(form.password, site.secret(row.role));
+    if (away()) { r.why = `the sign-in page left ${site.url} before it was sent: nothing sent`; return r; }
     await Promise.all([page.waitForURL(left, { timeout: saved ? timeoutMs : Math.min(timeoutMs, 5000) }).catch(() => null), page.click(form.submit)]);
-    const failed = saved ? !left(page.url())
-      : !left(page.url()) && await page.locator('input[type="password"]').first().isVisible().catch(() => false);
-    if (failed) { r.why = 'sign-in failed'; return r; }
+    // 2026-12-12 (Codex review PR 111 F15): the first password box was checked, and a hidden one before the shown box
+    // passed a failed sign-in. Signed in now means: the configured signed-in marker is shown, when the site file names
+    // one; else no password box is shown at all (and, with a saved sign-in path, the browser left it).
+    const marker = site.login && typeof site.login.signedIn === 'string' ? site.login.signedIn : '';
+    const ok = marker
+      ? await page.waitForSelector(marker, { state: 'visible', timeout: Math.min(timeoutMs, 5000) }).then(() => true, () => false)
+      : !(await page.locator('input[type="password"]:visible').first().isVisible().catch(() => false)) && (!saved || left(page.url()));
+    if (!ok) { r.why = 'sign-in failed'; return r; }
     signedIn = true;
     const res = await page.goto(base + row.page, { waitUntil: 'load' });
     await page.waitForLoadState('networkidle', { timeout: timeoutMs }).catch(() => null);
@@ -505,7 +596,8 @@ async function checkRow(browser, base, site, plan, row, shotDir, timeoutMs) {
     return r;
   } finally {
     await context.close().catch(() => null);
-    const secrets = [site.secret(row.role)];
+    // 2026-12-12 (Codex review PR 111 F11): every account's password, not only this row's role's.
+    const secrets = secretsOf(site, [row.role]);
     r.why = redact(r.why, secrets);
     r.consoleErrors = r.consoleErrors.map((t) => redact(t, secrets));
     r.failedRequests = r.failedRequests.map((t) => redact(t, secrets));
@@ -516,6 +608,7 @@ async function checkRow(browser, base, site, plan, row, shotDir, timeoutMs) {
 function baseOf({ plan, site, url }) {
   const base = (url || plan.url || site.url || '').replace(/\/+$/, '');
   if (!/^https?:\/\//.test(base)) throw usage('no address: give --url, or url in the plan or the site file');
+  if (loginInUrl(base)) throw usage(`the run's address ${LOGIN_IN_URL}`);
   if (!SAME(site.url, base)) throw usage(`the address ${base} is not the site file's address ${site.url}: its accounts are typed only there`);
   return base;
 }
@@ -583,7 +676,8 @@ function parse(argv) {
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
     if (!k.startsWith('--')) { o._.push(k); continue; }
-    if (argv[i + 1] === undefined || argv[i + 1].startsWith('--')) throw usage(`${k} needs a value`);
+    // 2026-12-12 (Codex review PR 111 F8): `--name=<value>` was echoed whole; such a word is named by its place only.
+    if (argv[i + 1] === undefined || argv[i + 1].startsWith('--')) throw usage(`${/^--[A-Za-z][A-Za-z-]*$/.test(k) ? k : `the option at word ${i + 1} (not shown: it can hold a password; give each value as the next word, never after "=")`} needs a value`);
     o[k.slice(2)] = argv[++i];
   }
   return o;

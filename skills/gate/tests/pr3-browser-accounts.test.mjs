@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { browserState, readSite } from '../scripts/browser-check.mjs';
+import { browserState, readSite, siteFile } from '../scripts/browser-check.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const script = path.join(here, '..', 'scripts', 'browser-check.mjs');
@@ -30,7 +30,7 @@ function fixture() {
   delete env.PR3_ADMIN_PW;
   execFileSync('git', ['init', '-q', repo], { env, windowsHide: true });
   const run = (args, extra = {}) => spawnSync(process.execPath, [script, ...args], { cwd: repo, encoding: 'utf8', windowsHide: true, env: { ...env, ...extra } });
-  const site = path.join(state, 'browser-sites', 'Shop.json');
+  const site = siteFile(repo, '', { SANAD_STATE_DIR: state });
   // browserState reads the state folder from process.env.
   const state_ = (fn) => { const keep = { ...process.env }; Object.assign(process.env, { SANAD_STATE_DIR: state, GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_NOSYSTEM: '1' }); try { return fn(); } finally { for (const k of ['SANAD_STATE_DIR', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM']) { if (keep[k] === undefined) delete process.env[k]; else process.env[k] = keep[k]; } } };
   return { dir, repo, state, notes, env, run, site, browser: () => state_(() => browserState(repo, notes, '')) };

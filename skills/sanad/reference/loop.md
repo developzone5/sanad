@@ -100,4 +100,4 @@ Step 5 runs it; type no result. A code change at the gate takes a re-check (Step
 
 ## Step 5 — Ask to ship
 
-Run `sanad.mjs pr-body`, then `notes.mjs verdict --gate`; follow its output (the brief opens with three `EXPLAIN THE TASK:` lines); load neither `/gate` nor `/ship`. After the push: the lines `sanad.mjs next` prints, and the task's line in `memory/task-metrics.md`.
+Run `sanad.mjs end` (the PR text, then the gate); follow its output (the brief opens with three `EXPLAIN THE TASK:` lines); load neither `/gate` nor `/ship`. After the push: the lines `sanad.mjs next` prints, and the task's line in `memory/task-metrics.md`.

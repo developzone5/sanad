@@ -94,6 +94,9 @@ export function parse(files) {
         const pkg = m[1]; const version = m[2] || (/<Version>([^<]+)<\/Version>/i.exec(m[3] || '') || [])[1] || central.get(pkg.toLowerCase()) || '';
         // EF Core itself, or a provider package that brings it (Pomelo, Npgsql, SqlServer, Sqlite).
         if (/(?:^|\.)EntityFrameworkCore(?:\.|$)/i.test(pkg) && !out.ef && major(version)) out.ef = major(version);
+        // 2026-12-12 (Codex review PR 111 F26): EF Core is database access whether or not its version can be read here
+        // (Version="$(EfVersion)", a property of another file): it is kept, and named with no version when none is read.
+        if (/(?:^|\.)EntityFrameworkCore(?:\.|$)/i.test(pkg)) out.efSeen = true;
         if (/^Dapper$/i.test(pkg)) out.orms.add('Dapper');
         for (const [re, db] of DB_PACKAGES) if (re.test(pkg)) dbAdd(db, '');
         for (const [re, db] of OTHER_DB_PACKAGES) if (re.test(pkg)) out.otherDbs.add(db);
@@ -127,6 +130,7 @@ export function parse(files) {
       }
     }
   }
+  if (out.efSeen && !out.ef) out.orms.add('EF Core');
   const parts = [];
   if (out.dotnet.length) parts.push('.NET ' + Math.max(...out.dotnet));
   if (out.ef) parts.push('EF Core ' + out.ef);
@@ -210,7 +214,8 @@ function inputs(repo) {
 // The saved result's shape. 2 (2026-12-11): `proven` and `unproven`; a result saved before them is read again, never reused.
 // 3 (2026-12-11, N8): the marker files of other languages count; a result saved without them is read again.
 // 4 (2026-12-11, PR 1 item 11): setup.cfg and Pipfile are Python markers, and markers under docs or examples do not count.
-const CACHE_VERSION = 4;
+// 5 (2026-12-12, Codex review PR 111 F26): EF Core with no readable version counts; a result saved before is read again.
+const CACHE_VERSION = 5;
 
 // The stack of a repository; reuses the saved result while its stack files are unchanged.
 export function readStack(repoPath, { fresh = false } = {}) {
