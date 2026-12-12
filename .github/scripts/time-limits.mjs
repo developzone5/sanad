@@ -100,7 +100,9 @@ export const TIME_LIMIT_TESTS = [
     'a hold of this PC alone waits for a run of its own side; a two-sided hold does not',
     'a proof waits for a check on this PC, and goes on once the check ends',
     'a process the holder started goes on at once; a named holder without a live lock file does not count',
-    'two holds in one process share this PC: the lock file stays until the last release'),
+    'two holds in one process take this PC in turn: the second waits for the first release'),
+  ...inTool('skills/gate/tests/pr2-codex-lock-round-timer.test.mjs',
+    '[codex 110 F13] two local builds started together by one process run one at a time on this PC'),
   ...inTool('skills/gate/tests/pr2-proof-heavy-jobs.test.mjs',
     'red-proof --warm waits while a test run holds this PC (one PC, no second PC), then warms'),
   ...inTool('skills/gate/tests/pr2-review-lock.test.mjs',
@@ -148,6 +150,7 @@ export const HELPER_LIMIT_FILES = [
     'stop-gate-lines-alone.test.mjs', 'stop-gate-once.test.mjs', 'stop-gate-promise.test.mjs', 'stop-gate-red-proof.test.mjs',
     'stop-gate-remote-tip.test.mjs', 'stop-gate-switch-other-folder.test.mjs', 'task-folder.test.mjs', 'timer-first-request.test.mjs',
     'welcome.test.mjs', 'workflow.test.js',
+    'pr2-codex-retired-notice.test.mjs',
   ].map((n) => 'hooks/tests/' + n),
   ...[
     'evidence.test.mjs', 'last3-recheck-notes.test.mjs', 'pr-watch.test.mjs', 'pr1-lock-heartbeat.test.mjs', 'pr1-red-proof-node-test.test.mjs', 'pr1-second-pc.test.mjs', 'project-checks-other-pc.test.mjs', 'proof-record-identity.test.mjs', 'proof-select.test.mjs', 'pr2-walk.test.mjs', 'real-walk.test.mjs',
