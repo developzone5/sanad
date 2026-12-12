@@ -8,7 +8,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { STEPS, due, render, roundPlan, waitsForOwner, askOwner } from '../scripts/steps.mjs';
+// Review F15 (2026-12-12): askOwner (a stub) is gone from steps.mjs; [D6] asserts it is not exported.
+import { STEPS, due, render, roundPlan, waitsForOwner } from '../scripts/steps.mjs';
+import * as stepsTool from '../scripts/steps.mjs';
 
 const state = fs.mkdtempSync(path.join(os.tmpdir(), 'pr2-steps-rounds-'));
 process.env.SANAD_STATE_DIR = state;
@@ -39,21 +41,26 @@ const again = { round: 3, kind: 'recheck', commit: 'h3', ref: 'refs/sanad/review
 // After a re-check of this commit that reported with no open note: the last round.
 const last = (proof = {}) => facts({ pins: [full, fix, again], lastPin: again, pinAtHead: true, reviewReported: true, proof });
 
-test('[D4] the last round runs the partial proof, since the review before this one, when the facts count it', () => {
-  const p = proofLines(last({ partialCounts: true }));
-  assert.equal(p.length, 1);
-  assert.match(p[0], /--changed-since refs\/sanad\/review\/t\/2 /);
-  assert.match(text(last({ partialCounts: true })), /red-proof\.mjs [^\n]*--changed-since refs\/sanad\/review\/t\/2 /);
+// Review F9 (2026-12-12): f.proof.partialCounts and f.proof.wholeNeeded were never set by any reader; they are gone. The
+// last round keeps the whole proof (the push guard reads it, decision I11); a fix round reruns only what the fix affects.
+test('[D4][F9] the last round always runs the whole proof: a leftover partialCounts fact changes nothing', () => {
+  for (const proof of [{}, { partialCounts: true }]) {
+    const p = proofLines(last(proof));
+    assert.equal(p.length, 1);
+    assert.doesNotMatch(p[0], /--changed-since/, JSON.stringify(proof));
+    assert.doesNotMatch(text(last(proof)), /red-proof\.mjs [^\n]*--changed-since/, JSON.stringify(proof));
+  }
 });
 
-test('[D4] the whole proof in the last round when the fix touched a helper whose callers cannot be found', () => {
-  const p = proofLines(last({ partialCounts: true, wholeNeeded: true }));
-  assert.equal(p.length, 1);
-  assert.doesNotMatch(p[0], /--changed-since/);
-  // A fix round too: the whole proof, with its reason.
-  const f = facts({ pins: [full], lastPin: full, proof: { wholeNeeded: true } });
-  const out = text(f);
-  assert.match(out, /red-proof\.mjs (?:(?!--changed-since)[^\n])*\n {2}the whole proof: the fix touched a shared helper whose callers cannot be found/);
+test('[D4][F9] a fix round runs the partial proof since the review before; a leftover wholeNeeded fact changes nothing', () => {
+  for (const proof of [{}, { wholeNeeded: true }]) {
+    const out = text(facts({ pins: [full], lastPin: full, proof }));
+    assert.match(out, /red-proof\.mjs [^\n]*--changed-since refs\/sanad\/review\/t\/1 /, JSON.stringify(proof));
+    assert.doesNotMatch(out, /shared helper whose callers cannot be found/);
+  }
+  // The break proof runs whole until a break run of this task passed, with its reason.
+  const out = text(facts({ pins: [full], lastPin: full, proof: { breaksEver: false } }));
+  assert.match(out, /red-proof\.mjs (?:(?!--changed-since)[^\n])*\n {2}the break proof, whole: no break run of this task has passed yet/);
 });
 
 test('[D5] a Question is never asked mid-task: the notes step takes the safe default and records it', () => {
@@ -74,7 +81,7 @@ test('[D6] a used-up budget and a round past the old stop round send no note to 
   const f = facts({ round: 5, stop: 1, pins: [full, fix, short], lastPin: short, notes: { known: true, all: [gap], open: [gap] },
     budget: { size: 'big', minutes: 75, used: 200, over: true, reached: true, from: 'default' } });
   assert.deepEqual(waitsForOwner(f), []);
-  assert.deepEqual(askOwner([{ ...gap, round: 9 }], 9, 1), []);
+  assert.equal(typeof stepsTool.askOwner, 'undefined', 'no round-count end list exists');
   const out = text(f);
   assert.doesNotMatch(out, /FOR THE END LIST|BUDGET REACHED|time budget/);
   assert.match(out, /1 note\(s\) still to fix and answer \(notes\.mjs answer\): NOTE 4/);

@@ -241,13 +241,13 @@ async function end(o, print) {
   const { f, c } = await facts(o.repo, o.notes, o.sanad);
   if (!c) { print('END: no task for this work tree'); return 3; }
   const lines = STEPS.find((s) => s.id === 'ready').lines(c, f).filter((l) => !l.plain && /sanad\.mjs'? (?:pr-body|ready)\b|check-pr-body\.mjs|notes\.mjs'? verdict --gate\b/.test(l.text));
-  let n = 0;
+  let n = 0, gateRan = false;
   // Review (2026-12-07, Codex note 10): every step reads the same task: the PR text and ready get this notes folder too.
   const withNotes = (text) => (/--notes /.test(text) ? text : `${text} --notes ${sh(String(c.notes).replace(/\\/g, '/'))}`);
   for (const l of lines) {
     // 2026-12-07 (rebase on speed part 3): the ready step ends with notes.mjs verdict --gate, the gate and ready in one.
     const name = /check-pr-body/.test(l.text) ? 'PR text check' : /pr-body/.test(l.text) ? 'PR text' : /verdict --gate/.test(l.text) ? 'gate and ready' : 'ready';
-    const code = await runStep(++n, name, withNotes(l.text), f.top, print);
+    const code = await runStep(++n, name, withNotes(l.text), f.top, (line) => { if (/^\s*\|?\s*TASK REPORT:/.test(line)) gateRan = true; print(line); });
     if (code !== 0) {
       print(`END STOPPED at step ${n} (${name}): exit ${code}. ${name === 'PR text check' ? `Fill the lines it names in ${c.notes.replace(/\\/g, '/')}/pr-body.md with your words` : 'Do what it names'}, then run end again.`);
       return 1;
@@ -255,19 +255,18 @@ async function end(o, print) {
   }
   print('END DONE: follow the NEXT lines above: the GATE line alone, then the ship brief, and wait for the yes');
   // 2026-12-12 (owner, PR 2 item 13, D13): after every task one report of wall time per stage and account usage, read from
-  // the task's timer (through its notes folder) and the session log. A report that cannot be made is one line, never a stop.
-  print(await taskReportText(c.notes, f.top));
+  // the task's timer (through its notes folder) and the session logs. A report that cannot be made is one line, never a stop.
+  // Review F10 (2026-12-12): printed once. The gate step (notes.mjs verdict --gate) prints it already; only when no step
+  // here printed a TASK REPORT line does end print it itself.
+  if (!gateRan) print(await taskReportText(c.notes, f.top));
   return 0;
 }
 
-/** The TASK REPORT lines (sanad-timer.mjs taskReport) of a task: its notes folder and the newest session log of its repo. */
-async function taskReportText(notes, top) {
+/** The TASK REPORT lines (sanad-timer.mjs taskReport) of a task: its notes folder and every session log of its repo. */
+export async function taskReportText(notes, top) {
   try {
-    const { transcriptCandidates } = await import('./note-check.mjs');
-    const { taskReport } = await import('./sanad-timer.mjs');
-    let transcript = '';
-    try { transcript = transcriptCandidates(top)[0] || ''; } catch { transcript = ''; }
-    return taskReport(notes, { transcript });
+    const { taskReport, projectLogs } = await import('./sanad-timer.mjs');
+    return taskReport(notes, { transcripts: await projectLogs(top) });
   } catch (error) { return `TASK REPORT: not made (${String(error && error.message || error).split(/\r?\n/)[0]})`; }
 }
 

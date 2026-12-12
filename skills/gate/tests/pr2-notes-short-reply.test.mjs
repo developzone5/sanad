@@ -11,7 +11,8 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { judgeAnswers, ownerTyped } from '../scripts/notes.mjs';
 import { keep, keptWords, verdict } from '../scripts/one-job.mjs';
-import { oneJobView } from '../scripts/pre-review.mjs';
+// A namespace import: on code without oneJobView the test that needs it fails by its first assertion, not a load error.
+import * as preReview from '../scripts/pre-review.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const notesScript = path.join(here, '..', 'scripts', 'notes.mjs');
@@ -72,12 +73,13 @@ test('D5: decide takes a one-word reply for the one-job question; words the owne
 });
 
 test('D5: the one-job check asks nothing mid-task: over the line it goes on as one job and the question waits for the end list', async () => {
+  assert.equal(typeof preReview.oneJobView, 'function', 'oneJobView is exported');
   const r = verdict({ lines: 450, codeFiles: 12 }, '');
   assert.doesNotMatch(r.text, /Ask the user/);
   assert.match(r.text, /Not asked now \(no question in the middle of a task\): the work goes on as one job by default\./);
   assert.match(r.text, /END LIST: ask the user "Split it, or keep it as one job\?"/);
   // The checks before review read it as a pass with the safe default saved (pre-review.mjs oneJobView).
-  const v = await oneJobView({ code: r.code, out: r.text }, fresh('notes'));
+  const v = await preReview.oneJobView({ code: r.code, out: r.text }, fresh('notes'));
   assert.equal(v.code, 0);
   assert.match(v.out, /^ONE JOB DECIDED: 450 logic lines in 12 code files — /);
 });

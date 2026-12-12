@@ -31,7 +31,8 @@ function fixture() {
   fs.writeFileSync(path.join(repo, 'a.js'), 'export const a = 1;\n');
   // 2026-12-08 (last fix part 2, C6): "left to CI" now needs a CI job that runs the side's suite; these cases keep one.
   fs.mkdirSync(path.join(repo, '.github', 'workflows'), { recursive: true });
-  fs.writeFileSync(path.join(repo, '.github', 'workflows', 'ci.yml'), 'on: pull_request\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node --test\n');
+  // Review F11 (2026-12-12): the CI must run the task's suite command itself (`node run full-suite`), not only some test command.
+  fs.writeFileSync(path.join(repo, '.github', 'workflows', 'ci.yml'), 'on: pull_request\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node --test\n      - run: node run full-suite\n');
   gitIn(repo, 'add', 'a.js', '.github');
   gitIn(repo, 'commit', '-q', '-m', 'base');
   gitIn(repo, 'checkout', '-q', '-b', 'feat');

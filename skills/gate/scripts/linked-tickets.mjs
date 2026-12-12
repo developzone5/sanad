@@ -12,8 +12,9 @@
 //     ABC-901: no clash in what is known of it; save its own text as <notes>/linked/ABC-901.md to check it
 //
 // A linked ticket is every ticket ID (check-commits.mjs ticketIdsIn) in the task's ticket text or its lines file that is
-// not the task's own. The task's own ID: the IDs of the ticket text's first line that is no link line, else the first ID
-// on a line that is no link line. A link line names a link ("related", "blocks", "depends on", "see" …).
+// not the task's own. The task's own ID: the first ticket ID of the ticket text's first line that is no link line, else the
+// first ID on a later line that is no link line. A link line starts with an explicit prefix: Related:, Relates to:,
+// Blocks:, Blocked by:, Duplicates:, Parent:, Linked:, Depends on: or مرتبط:. Everyday words in a title never make one.
 // What is known of a linked ticket: the lines of the ticket text and the lines file that name it, and its own text when
 // the builder saved it as <notes>/linked/<ID>.md (read from a connector, never typed from memory).
 // A clash: that text names a place of this task (a name or a file of places.md, or a searched name) — the same place —
@@ -27,8 +28,10 @@ import { ticketIdsIn, ticketTextOf } from './check-commits.mjs';
 import { parsePlaces } from './places.mjs';
 import { isMain } from './is-main.mjs';
 
-// A line that names a link to another ticket.
-const LINK = /\b(?:related|relates?|relation|linked|links?|see|blocks|blocked|blocking|depends|dependency|duplicates?|duplicated|follow[- ]?ups?|parent|sub-?tasks?|clones?|cloned|caused|causes|split|epic)\b/i;
+// A link line: one that starts with an explicit link prefix. Review F6 (2026-12-12): before, any everyday word on a line
+// ("see", "split", "parent", "caused", "blocked", "links" …) made it a link line, so a title such as
+// "ABC-825 see the date split by parent ABC-900" lost the task's own ID. Only these prefixes, at the line start, count now.
+const LINK = /^\s*(?:[-*]\s*)?(?:related|relates to|blocks|blocked by|duplicates|parent|linked|depends on|مرتبط)\s*[:：]/i;
 // A ticket line of the lines file: "- [T1] text" (lines.mjs), or "T1: text".
 const TICKET_LINE = /^\s*(?:-\s*)?(?:\[T(\d+)\]|T(\d+):)\s*(.*)$/;
 // A quoted text of 3 characters or more: "…", '…', “…”, `…`.
@@ -50,12 +53,15 @@ export function termsOf(text) {
   return [...out];
 }
 
-/** The task's own ticket IDs: those of the first line that is no link line, else the first ID on such a line. */
+/** Whether a line is a link line: it starts with an explicit link prefix (Related:, Blocks:, Depends on:, مرتبط: …). */
+export const isLinkLine = (line) => LINK.test(String(line || ''));
+
+/**
+ * The task's own ticket ID, as a list of one: the first ticket ID of the first line that is no link line, else the first
+ * ID on any later line that is no link line. Every other ID is a linked ticket.
+ */
 export function ownIds(ticketText) {
-  const plain = words(ticketText).filter((l) => l.trim() && !LINK.test(l));
-  const first = plain[0] ? ticketIdsIn(plain[0]) : [];
-  if (first.length) return first;
-  for (const l of plain) { const ids = ticketIdsIn(l); if (ids.length) return [ids[0]]; }
+  for (const l of words(ticketText).filter((x) => x.trim() && !isLinkLine(x))) { const ids = ticketIdsIn(l); if (ids.length) return [ids[0]]; }
   return [];
 }
 

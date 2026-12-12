@@ -7,8 +7,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { THIS_PC, HELD_ENV } from '../scripts/test-machine-lock.mjs';
 import { runCommand } from '../scripts/evidence.mjs';
+// A namespace import: on code without these exports each test fails by its first assertion, never by a load error.
+import * as lock from '../scripts/test-machine-lock.mjs';
+const { THIS_PC, HELD_ENV } = lock;
+const exported = () => {
+  assert.equal(typeof lock.THIS_PC, 'string', 'THIS_PC is exported');
+  assert.equal(typeof lock.HELD_ENV, 'string', 'HELD_ENV is exported');
+};
 
 const scripts = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts');
 const LOCK = pathToFileURL(path.join(scripts, 'test-machine-lock.mjs')).href;
@@ -52,6 +58,7 @@ console.log(free ? 'HELD' : 'NONE'); setInterval(() => {}, 1000);
 const until = async (cond, ms = 20000) => { const end = Date.now() + ms; while (!cond()) { if (Date.now() > end) return false; await new Promise((r) => setTimeout(r, 50)); } return true; };
 
 test('red-proof --warm waits while a test run holds this PC (one PC, no second PC), then warms', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async () => {
+  exported();
   const repo = fixture();
   const stop = await holder('check');
   let out = '', code = null;
@@ -72,6 +79,7 @@ test('red-proof --warm waits while a test run holds this PC (one PC, no second P
 });
 
 test('an evidence check waits while a proof holds this PC; the command it runs inherits the hold', async () => {
+  exported();
   const repo = fixture();
   const stop = await holder('proof');
   let settled = false;

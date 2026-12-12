@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { STEPS, LANES, pathFor, due, render, askOwner, reopensRound, q, switchLines } from '../scripts/steps.mjs';
+// Review F15 (2026-12-12): steps.mjs askOwner (a stub that returned no note) is gone; the tests below that called it now
+// assert it is not exported.
+import { STEPS, LANES, pathFor, due, render, reopensRound, q, switchLines } from '../scripts/steps.mjs';
 import * as stepsTool from '../scripts/steps.mjs';
 
 // The facts of a small task after its first commit; a test changes only what it is about.
@@ -107,7 +109,8 @@ test('Y5: no note goes to the owner list by round count, past any round (PR 2 it
     { n: 5, kind: 'Bug', text: 'T2: the header shows the filter count', round: 3 },
     { n: 6, kind: 'Bug', text: 'the add panel shows "no match" when its first page fails', round: 3 },
   ];
-  assert.deepEqual(askOwner(notes, 3, 2), []);
+  assert.equal(notes.length, 6);
+  assert.equal(typeof stepsTool.askOwner, 'undefined', 'no round-count end list exists');
 });
 
 test('a Big task asks the owner for the design only with the switch on', () => {
@@ -130,12 +133,9 @@ test('a Blocker is never on the owner list, and no round count puts a note there
     { n: 6, kind: 'Bug', text: 'the crash the ticket names', round: 2, confirmedBug: true },
     { n: 7, kind: 'Gap', text: 'an old rare case from round 1', round: 1 },
   ];
-  assert.deepEqual(askOwner(notes, 2, 3), []);
-  // 2026-11-29 (owner, task 2): the stop round's own notes are fixed in the ticket; only past it does the end list take
-  // them, and a Bug (note 6) opens a fix there; it is no longer an end-list item.
-  assert.deepEqual(askOwner(notes, 2, 2), [], 'the stop round itself');
-  assert.deepEqual(askOwner(notes.map((n) => ({ ...n, round: 3 })), 3, 2), []);
-  assert.deepEqual(askOwner(notes.map((n) => ({ ...n, round: 4 })), 4), []);
+  assert.equal(notes.length, 7);
+  assert.equal(typeof stepsTool.askOwner, 'undefined', 'no round count puts a note on the owner list');
+  assert.equal(reopensRound(notes[1]), true, 'a Blocker is fixed, never on the owner list');
 });
 
 test('[T2.1] past the stop round only a Blocker or a Bug opens a fix; a ticket line not met counts as a Bug; a security word in a Gap does not', () => {
@@ -305,8 +305,10 @@ test('the start step adds --no-ticket when the ticket text file holds no ticket 
 
 // 2026-12-12 (owner, PR 2 item 8): sanad.stopRound is retired; steps.mjs prints no switch line for it (sanad.mjs says it
 // is retired).
+// Review F15 (2026-12-12): switchLines no longer filters retired keys, since sanad.mjs never reads one into switchHits
+// (pr2-sanad-fast item 8 checks that); the hits here are the ones readFacts can give.
 test('P20: switch lines show scope and origin, none for the retired stop round; the steps print the new tool flags', () => {
-  const lines = switchLines({ switchHits: [{ key: 'stopRound', value: '1', scope: 'local', origin: '.git/config' }, { key: 'testsOnlyLane', value: 'true', scope: 'global', origin: '~/.gitconfig' }] });
+  const lines = switchLines({ switchHits: [{ key: 'testsOnlyLane', value: 'true', scope: 'global', origin: '~/.gitconfig' }] });
   assert.equal(lines.length, 1);
   assert.match(lines[0], /^Owner switch on: sanad\.testsOnlyLane = true \(global; origin: ~\/\.gitconfig\)/);
   const c = { gate: '/g', repo: '/r', notes: '/n', base: 'origin/staging', sides: [{ name: 'api', test: 't', server: true }] };

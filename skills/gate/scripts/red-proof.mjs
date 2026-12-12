@@ -174,7 +174,7 @@ import { keepRunRecord } from './run-record.mjs';
 import { bashEnv, gitBash } from './git-bash.mjs';
 import { selectCommand } from './proof-select.mjs';
 import { changeSet, foreignLine } from './change-set.mjs';
-import { holdTestMachine, THIS_PC } from './test-machine-lock.mjs';
+import { holdTestMachine, THIS_PC, touchHeld } from './test-machine-lock.mjs';
 import { syntaxProblem } from './ts-parser.mjs';
 import { titleMatches } from './test-names.mjs';
 import { holdToLimit, heldLine } from './cores.mjs';
@@ -2871,8 +2871,14 @@ async function main() {
   }
   // Brings a kept copy to the tree under test (HEAD plus the folder's uncommitted files). Only files
   // that differ are written, so an unchanged file keeps its time and MSBuild skips its project.
+  // 2026-12-12 (PR 2 review, F1): each git step here blocks this thread; the lock files this run holds are touched before
+  // each one and after the copy (test-machine-lock.mjs touchHeld), beside the heartbeat's worker thread, so a lost worker
+  // never lets a waiter take this PC while the copy is brought up to date.
   function syncCopy(copy, head, dirty, commonDir) {
-    const g = (args, input) => execFileSync('git', args, { cwd: copy, encoding: 'utf8', windowsHide: true, input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
+    try { return syncCopySteps(copy, head, dirty, commonDir); } finally { touchHeld(); }
+  }
+  function syncCopySteps(copy, head, dirty, commonDir) {
+    const g = (args, input) => { touchHeld(); return execFileSync('git', args, { cwd: copy, encoding: 'utf8', windowsHide: true, input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 }); };
     const norm = (p) => { const r = path.resolve(p).replace(/\\/g, '/'); return process.platform === 'win32' ? r.toLowerCase() : r; };
     let fresh = false;
     let alternates = [];
@@ -2880,6 +2886,7 @@ async function main() {
     if (!alternates.includes(norm(path.join(commonDir, 'objects')))) {
       // A clone that reads this repository's objects: not a worktree, so `git worktree list` stays clean.
       dropCopy(copy);
+      touchHeld();
       execFileSync('git', ['clone', '-q', '--shared', '--no-checkout', commonDir, copy], { stdio: 'ignore', windowsHide: true });
       for (const key of ['core.autocrlf', 'core.eol', 'core.longpaths']) { const value = gitText(['config', '--get', key]); if (value) g(['config', key, value]); }
       fresh = true;

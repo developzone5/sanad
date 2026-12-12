@@ -153,11 +153,9 @@ test('item 8: a retired key still set changes nothing: the printed steps are the
   const f = sanad.readFacts({ repo: fx.repo, notes: fx.notes });
   assert.deepEqual(f.switches, { testsOnlyLane: false, designChoice: false, remoteHost: '' });
   assert.ok(!f.switchHits.some((h) => /stopround/i.test(h.key)), 'no switch line names sanad.stopRound');
-  assert.deepEqual(sanad.RETIRED, {
-    stopround: 'review rounds now go on until every note is closed',
-    latechecklines: 'the second look no longer waits for check lines',
-    outsidelist: 'items outside the ticket go to the one backlog file',
-  });
+  // Review F15 (2026-12-12): the unused RETIRED copy in sanad.mjs is gone; hooks/session-start.js RETIRED_KEYS is the one source.
+  assert.equal(sanad.RETIRED, undefined, 'one list of retired keys: session start\'s');
+  assert.ok(!f.switchHits.some((h) => /^(?:stopround|latechecklines|outsidelist)$/i.test(h.key)), 'no retired key is read as a switch');
 });
 
 test('item 5: the owner\'s short reply is accepted: a one-word size-down and a one-word dropped ticket line', async () => {
@@ -168,7 +166,12 @@ test('item 5: the owner\'s short reply is accepted: a one-word size-down and a o
   const tool = JSON.parse(fs.readFileSync(path.join(fx.notes, 'size.json'), 'utf8')).tool;
   const below = ['tiny', 'small', 'medium', 'big'].slice(0, ['tiny', 'small', 'medium', 'big'].indexOf(tool));
   assert.ok(below.length, `the size check gave ${tool}: a size below it exists`);
-  const down = await say('--files', 'web/a.ts,Api/b.cs', '--names', 'a', '--down', below[0], '--words', 'go');
+  // Review F8: a short reply counts when it is the owner's whole newest message in the session; else it is refused.
+  const log = (...said) => { const file = path.join(fx.dir, `log-${++cases}.jsonl`); fs.writeFileSync(file, said.map((t, i) => JSON.stringify({ type: 'user', message: { role: 'user', content: t }, timestamp: new Date(Date.UTC(2026, 11, 12, 9, 0, i)).toISOString(), origin: { kind: 'human' }, userType: 'external', promptId: 'p' + i }) + '\n').join('')); return file; };
+  const notTyped = await say('--files', 'web/a.ts,Api/b.cs', '--names', 'a', '--down', below[0], '--words', 'go', '--transcript', log('size it down?', 'wait, do not go yet'));
+  assert.equal(notTyped.code, 2, notTyped.out);
+  assert.match(notTyped.out, /SIZE: not saved — "go" is under 8 characters: short words count only when they are the owner's whole newest message/);
+  const down = await say('--files', 'web/a.ts,Api/b.cs', '--names', 'a', '--down', below[0], '--words', 'go', '--transcript', log('size it down?', 'go'));
   assert.equal(down.code, 0, down.out);
   assert.match(down.out, new RegExp(`SIZE DOWN: ${tool} → ${below[0]} — the owner's words: "go"`));
   // Still refused with no words at all.

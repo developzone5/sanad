@@ -61,12 +61,8 @@ export const QUICK_SKIP = ['second-look', 'review', 'notes', 'fix-round', 'last-
 
 // A note on a ticket line: its [Tn] tag, or the words that name one.
 const TICKET_LINE = /\[T\d+\]|\bticket line\b|\bT\d+\b(?=[\s:,.)])/i;
-/**
- * Retired (2026-12-12, owner, PR 2 item 6): the notes a stop round sent to the end list. Review rounds now go on until
- * every note is closed, so no note goes to the end list because of a round count: it returns none. Kept as an export
- * only because sanad.mjs still imports it.
- */
-export function askOwner() { return []; }
+// askOwner, the notes a stop round sent to the end list, is gone (2026-12-12, owner, PR 2 item 6; review F15): review
+// rounds go on until every note is closed, so no note goes to the end list because of a round count.
 
 /**
  * The open notes that wait for the owner's words, asked once at the end in one list (2026-11-29, owner, task 1): a
@@ -165,17 +161,14 @@ const lateBreaks = (f) => breakPlan(f) && !(f.has && f.has.breaks) && !lightLane
 // filled in since, has no break run that a partial one could build on).
 const wholeBreaks = (f) => breakPlan(f) && !lightLane(f) && Boolean(f.proof) && f.proof.breaksEver === false;
 // 2026-12-12 (owner, PR 2 item 4, D4: "After a fix, rerun only what the fix affects"): every proof after a review is the
-// partial one (--changed-since the commit the review before read). The whole proof runs again when no break run of this
-// task passed yet (wholeBreaks), or when f.proof.wholeNeeded is set (a fix to a shared helper whose callers cannot be
-// found). Decision (PR 2 integration, I11): the LAST round keeps the whole proof. The proof record the push guard and
-// "ready" read must stay what it is today, and a partial run is no proof there; the fix rounds already rerun only what
-// the fix affects. sanad.mjs readFacts sets neither f.proof.partialCounts nor f.proof.wholeNeeded today, so partialLast
-// is false and the last round's proof is whole; both stay as switches for a reader that sets them later.
-const wholeNeeded = (f) => Boolean(f.proof && f.proof.wholeNeeded) || wholeBreaks(f);
-const partialLast = (f) => Boolean(f.proof && f.proof.partialCounts) && !wholeNeeded(f);
+// partial one (--changed-since the commit the review before read) in every FIX round. The whole proof runs again when no
+// break run of this task passed yet (wholeBreaks). Decision (PR 2 integration, I11): the LAST round keeps the whole proof:
+// the proof record the push guard and "ready" read stays what it is today, and a partial run is no proof there.
+// Review F9 (2026-12-12): the two switches f.proof.partialCounts and f.proof.wholeNeeded were never set by any reader, so
+// they are gone; the last round's proof is always whole, and a fix round's is partial unless wholeBreaks.
 // The commit the review before this one read: where the partial proof starts.
 const sinceReview = (f) => { const prev = f.pinAtHead ? (f.pins || [])[(f.pins || []).length - 2] : f.lastPin; return prev ? prev.ref || prev.commit || '' : ''; };
-const wholeWhy = (f) => (f.proof && f.proof.wholeNeeded ? 'the whole proof: the fix touched a shared helper whose callers cannot be found' : 'the break proof, whole: no break run of this task has passed yet');
+const WHOLE_WHY = 'the break proof, whole: no break run of this task has passed yet';
 // The owner's tests-only path: the switch is on and the change is tests only. It has no breaks and no proof step.
 const lightLane = (f) => Boolean(f.testsOnly && f.switches && f.switches.testsOnlyLane);
 const sidesOf =(c) => (c.sides && c.sides.length ? c.sides : [{ name: 'tests', cwd: '', test: 'TEST-COMMAND', fixFiles: [] }]);
@@ -250,8 +243,12 @@ const planBackground = (c, f) => {
   const warm = warmSides(c, f);
   return [
     { text: 'while the owner reads the plan, start these in the background, in the message that shows it; nothing waits on them:', plain: true },
-    ...(warm.length ? warm.map((s) => warmLine(c, s)) : [{ text: `the proof's copies are warmed once a side's test command is named (${tool(c, 'sanad.mjs')} start --side <name> -- <test command>), then: ${tool(c, 'red-proof.mjs')} --repo ${p(c.repo)} --warm -- <test command>`, plain: true }]),
-    build ? { text: `cd ${p(c.repo)} && ${build}`, background: true } : { text: 'no build command is saved for this repository (project.mjs detect finds one); the proof\'s copies build themselves', plain: true },
+    // Review F15: the start step already warmed the second PC's sides; the plan names them once, on one PC.
+    ...(warm.length && f.switches && f.switches.remoteHost ? [{ text: 'the proof\'s copies on the second PC: warmed by the start step\'s background line', plain: true }]
+      : warm.length ? warm.map((s) => warmLine(c, s)) : [{ text: `the proof's copies are warmed once a side's test command is named (${tool(c, 'sanad.mjs')} start --side <name> -- <test command>), then: ${tool(c, 'red-proof.mjs')} --repo ${p(c.repo)} --warm -- <test command>`, plain: true }]),
+    // Review F2 (2026-12-12): the build is a heavy job: it holds this PC alone through the lock's own command (one quoted
+    // word, run by bash), so it never runs beside a proof or a test run. The build tool's own incremental build, no clean.
+    build ? { text: `cd ${p(c.repo)} && ${tool(c, 'test-machine-lock.mjs')} run -- ${q(build)}`, background: true } : { text: 'no build command is saved for this repository (project.mjs detect finds one); the proof\'s copies build themselves', plain: true },
     { text: `write the test brief now, for the ${worker(c)} that writes the tests at the go: from ${note(c, 'lines.md')} and ${note(c, 'check.md')}, with the rules of the tests-fix step; save it as ${note(c, 'test-brief.md')}`, plain: true },
   ];
 };
@@ -309,8 +306,9 @@ export const STEPS = [
       // starts in the task repository, so another project's host or database is never used.
       ...(f.switches.remoteHost ? [{ text: `cd ${p(c.repo)} && bash ${p(`${REMOTE_DIR}/remote-preflight.sh`)} --connect`, background: true }] : []),
       ...(f.switches.remoteHost && sidesOf(c).some((s) => s.server) ? [{ text: `cd ${p(c.repo)} && bash ${p(`${REMOTE_DIR}/remote-preflight.sh`)} --db`, background: true }] : []),
-      // 2026-12-12 (owner, PR 2 item 3): the warm copies on one PC too (warmSides).
-      ...warmSides(c, f).map((s) => warmLine(c, s)),
+      // 2026-12-12 (owner, PR 2 item 3): the warm copies on one PC too (warmSides). Review F15: printed once — with a
+      // second PC here, as before PR 2 (its server sides); on one PC by the plan step only (planBackground).
+      ...(f.switches && f.switches.remoteHost ? warmSides(c, f).map((s) => warmLine(c, s)) : []),
       // 2026-11-28 (owner, batch b task 3; test 4: 6 minutes reading and planning, then 2.5 on places and the second look,
       // one after another): the places search and the second look run while the builder reads.
       // 2026-12-12 (owner, PR 2 item 8): sanad.lateCheckLines is retired: the second look never waits for check.md.
@@ -494,21 +492,21 @@ export const STEPS = [
           // now; it is made first, and the break proof runs whole (a partial run needs the breaks of the round before).
           ...(lateBreaks(f) ? [{ text: 'a risk signal came after the review: the break plan is due now (Medium with a risk signal); make it first', plain: true }, ...breakLines(c)] : []),
           // Review round 2 (H1): a text change with no proof step gets no proof in its fix round either.
-          ...(noProofStep(f) ? [] : sidesOf(c).flatMap((s) => withNote({ text: proofLine(c, s, wholeNeeded(f) ? '' : sinceReview(f), breakPlan(f)) }, wholeNeeded(f) && breakPlan(f) ? wholeWhy(f) : breakPlan(f) ? 'PARTIAL: the proof of what changed since the last review' : 'the one-run proof again, on the fixed code'))),
+          ...(noProofStep(f) ? [] : sidesOf(c).flatMap((s) => withNote({ text: proofLine(c, s, wholeBreaks(f) ? '' : sinceReview(f), breakPlan(f)) }, wholeBreaks(f) ? WHOLE_WHY : breakPlan(f) ? 'PARTIAL: the proof of what changed since the last review' : 'the one-run proof again, on the fixed code'))),
           { text: brief(c, f, '--recheck') },
         ]),
         ...ownerList(f),
       ];
     } },
   { id: 'last-round', loop: 'Step 3.5, item 6', lanes: ALL,
-    // After a re-check with no open note: the proof (whole: partialLast is false today, see I11 above wholeNeeded), the
+    // After a re-check with no open note: the proof (always whole: decision I11, above sinceReview), the
     // suite once, the full checks.
     when: (f) => f.pinAtHead && f.lastPin.kind === 'recheck',
     done: (f) => (noProofStep(f) || proofDone(f)) && f.suite.done && f.checks.full === true,
     lines: (c, f) => {
       const hold = noProofStep(f) || proofDone(f) ? '' : proofHold(f, { notes: true });
       return [
-        ...(noProofStep(f) || proofDone(f) ? [] : hold ? [{ text: `the proof waits: ${hold}`, plain: true }, ...(f.checks && f.checks.beforeProof === false ? [{ text: preReview(c, ' --before-proof') }] : [])] : [...(f.checks && f.checks.beforeProof === false ? [{ text: preReview(c, ' --before-proof') }] : []), ...(lateBreaks(f) ? breakLines(c) : []), ...(oldStuck(f) ? oldBlockLines(c, f) : sidesOf(c).map((s) => ({ text: proofLine(c, s, partialLast(f) ? sinceReview(f) : '', breakPlan(f)) })))]),
+        ...(noProofStep(f) || proofDone(f) ? [] : hold ? [{ text: `the proof waits: ${hold}`, plain: true }, ...(f.checks && f.checks.beforeProof === false ? [{ text: preReview(c, ' --before-proof') }] : [])] : [...(f.checks && f.checks.beforeProof === false ? [{ text: preReview(c, ' --before-proof') }] : []), ...(lateBreaks(f) ? breakLines(c) : []), ...(oldStuck(f) ? oldBlockLines(c, f) : sidesOf(c).map((s) => ({ text: proofLine(c, s, '', breakPlan(f)) })))]),
         ...(f.suite.done ? [] : suiteLines(c, f)),
         ...(noProofStep(f) || proofDone(f) ? (f.checks.full ? [] : [{ text: preReview(c) }]) : [{ text: 'the full checks run after the proof', plain: true }]),
       ];
@@ -604,9 +602,11 @@ function endListLines(c, f) {
     ...(wait.length || later.length ? [{ text: `${tool(c, 'notes.mjs')} ask --repo ${p(c.repo)} --notes ${p(c.notes)}` }] : []),
     ...(later.length ? [{ text: `${later.length} note(s) past the reviewers' five wait for this list too (notes.mjs ask names them)`, plain: true }] : []),
     { text: `ASK THE END LIST, once, in one message: ${wait.length ? `the ${wait.length} note(s) above, ` : ''}each OUTSIDE PR line, each known limit and each separate PR, one line each with your recommended answer; then answer each note with the owner's words (notes.mjs decide, notes.mjs answer --user)`, plain: true },
-    // 2026-12-12 (owner, PR 2 item 14, D14): a reviewer's OUTSIDE PR line goes to the repository's one backlog file (the
-    // second look's own OUTSIDE PR lines are added by notes.mjs verdict --gate).
-    ...withNote({ text: `${tool(c, 'backlog.mjs')} add --repo ${p(c.repo)} --item "<line>"` }, "each reviewer's OUTSIDE PR line the owner does not take into this task: one --item each, into the repository's backlog file"),
+    // 2026-12-12 (owner, PR 2 item 14, D14): a reviewer's OUTSIDE PR line goes to the repository's one backlog file. Review
+    // F14: only after the owner's end-list answer keeps it out of this task; the second look's own OUTSIDE PR lines are
+    // added by his answer saved with notes.mjs decide --kind outside (verdict --gate only prints them).
+    { text: `${tool(c, 'notes.mjs')} decide --kind outside --words "<his words>" --repo ${p(c.repo)} --notes ${p(c.notes)}` },
+    ...withNote({ text: `${tool(c, 'backlog.mjs')} add --repo ${p(c.repo)} --item "<line>"` }, "after the owner's answer, each reviewer's OUTSIDE PR line he keeps out of this task: one --item each, into the repository's backlog file"),
   ];
 }
 
@@ -616,8 +616,8 @@ export function switchLines(f) {
   for (const h of f.switchHits || []) {
     const v = String(h.value || '').trim();
     const where = `${h.scope || 'unknown scope'}; origin: ${h.origin || 'unknown'}`;
-    // 2026-12-12 (owner, PR 2 item 8): a retired key is no switch; session start names it once, with what took its place.
-    if (/^(?:stopRound|lateCheckLines|outsideList)$/i.test(String(h.key || ''))) continue;
+    // 2026-12-12 (owner, PR 2 item 8): a retired key is no switch; session start names it once. sanad.mjs reads only the
+    // live switches into f.switchHits, so none reaches here (review F15: the filter that could never match is gone).
     if (h.key === 'ticketRequired') { if (/^false$/i.test(v)) out.push(`Owner switch on: sanad.ticketRequired = ${v} (${where}) — a commit subject needs no ticket ID`); }
     else if (/^(?:true|yes|on|1)$/i.test(v)) out.push(`Owner switch on: sanad.${h.key} = ${v} (${where})`);
   }
@@ -767,13 +767,13 @@ export function roundPlan(c, f) {
     else if (oldStuck(f)) waits.push('the round waits: the proof passed on this code, but an older proof entry still blocks it; next names the test that needs a break of its own');
     else {
       // A fix round's proof is partial (what changed since the review before) while its re-check reads. Once that re-check
-      // reported with no open note (the last round), the whole proof, as before (partialLast is false today: the push
-      // guard's proof record stays the same, decision I11). The whole proof also when wholeNeeded is set.
+      // reported with no open note (the last round), the whole proof, as before (the push guard's proof record stays the
+      // same, decision I11). The whole proof also when no break run of this task passed yet (wholeBreaks).
       // 2026-12-09 (review by Codex, note 1): a note that waits for the owner's end list is not open here either (`open`
       // above): on Big a re-check that ended with one Question printed the partial proof for ever, and the end list waits
       // for the whole proof.
       const last = f.pinAtHead && f.lastPin && f.lastPin.kind === 'recheck' && f.reviewReported && f.notes.known && !open;
-      const since = !wholeNeeded(f) && (!last || partialLast(f)) ? sinceReview(f) : '';
+      const since = !wholeBreaks(f) && !last ? sinceReview(f) : '';
       for (const s of sidesOf(c)) add('proof', proofLine(c, s, since, breakPlan(f)), `proof ${s.name || 'tests'}`);
     }
   }

@@ -363,9 +363,10 @@ export function week(timersDir, now = new Date()) {
 // `TASK REPORT:` block, printed by `sanad.mjs end` and by `notes.mjs verdict --gate`. Its time line is this timer's own
 // minutes (total, work, waiting and each stage, as `report` counts them); its usage line sums the account's tokens
 // from the session log: each reply's message.usage (input, output, cache write, cache read), once per reply (the host
-// writes one log line per part of a reply, each with the same usage), from the log and its helpers' logs
-// (<log without .jsonl>/subagents/*.jsonl, as hooks/lib/transcript-scan.js reads them), between the task's first mark
-// and its end. A line with no time is counted (it cannot be placed outside the task). The aims per size are the
+// writes one log line per part of a reply, each with the same usage), from every session log of the repository that has
+// a reply inside the task's time, and their helpers' logs (<log without .jsonl>/subagents/*.jsonl, as
+// hooks/lib/transcript-scan.js reads them), between the task's first mark and its end (review F10: a task that spans two
+// sessions counted one; the line now names how many logs were read and counted). A line with no time is counted (it cannot be placed outside the task). The aims per size are the
 // owner's (a small task about 15 minutes, a medium one 25 to 30, a big one 45 to 55): shown, never a limit.
 export const USAGE_FIELDS = ['input_tokens', 'output_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens'];
 export const AIMS = { tiny: 'about 15', text: 'about 15', small: 'about 15', medium: '25 to 30', big: '45 to 55' };
@@ -375,20 +376,18 @@ const logFiles = (transcript) => {
   try { for (const n of fs.readdirSync(helpers).filter((x) => x.toLowerCase().endsWith('.jsonl')).sort()) files.push(path.join(helpers, n)); } catch { /* no helpers */ }
   return files;
 };
-/**
- * The tokens a session log holds: { input, output, cacheWrite, cacheRead, replies, logs } or null when the log cannot be
- * read. `from` and `to` (Date or ms) keep only the lines whose time is inside them.
- */
-export function sessionUsage(transcript, { from = null, to = null } = {}) {
-  if (!transcript) return null;
+const num = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : 0);
+// One session log and its helpers' logs: { replies: Map(key → usage), files, timed } (timed: replies whose time is inside
+// the window), or null when the log cannot be read. A reply is keyed by its message id and request id, so a reply a
+// resumed session copied into a second log counts once.
+function readUsage(transcript, lo, hi, unnamed) {
   try { if (!fs.statSync(transcript).isFile()) return null; } catch { return null; }
-  const lo = from === null ? -Infinity : Number(from), hi = to === null ? Infinity : Number(to);
-  const byReply = new Map();
-  let logs = 0, unnamed = 0;
+  const replies = new Map();
+  let files = 0, timed = 0;
   for (const file of logFiles(transcript)) {
     let text;
     try { text = fs.readFileSync(file, 'utf8'); } catch { continue; }
-    logs++;
+    files++;
     for (const row of text.split(/\r?\n/)) {
       if (!row.includes('"usage"')) continue;
       let entry; try { entry = JSON.parse(row); } catch { continue; }
@@ -396,18 +395,66 @@ export function sessionUsage(transcript, { from = null, to = null } = {}) {
       if (!usage || typeof usage !== 'object') continue;
       const at = Date.parse(entry.timestamp || '');
       if (Number.isFinite(at) && (at < lo || at > hi)) continue;
+      if (Number.isFinite(at)) timed++;
       const id = String(entry.message.id || '') + '|' + String(entry.requestId || '');
-      byReply.set(id === '|' ? `#${unnamed++}` : `${file}|${id}`, usage);
+      replies.set(id === '|' ? `#${unnamed.n++}` : id, usage);
     }
   }
-  if (!logs) return null;
-  const sum = { input: 0, output: 0, cacheWrite: 0, cacheRead: 0, replies: byReply.size, logs };
-  const num = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : 0);
+  return files ? { replies, files, timed } : null;
+}
+const sumOf = (byReply) => {
+  const sum = { input: 0, output: 0, cacheWrite: 0, cacheRead: 0, replies: byReply.size };
   for (const u of byReply.values()) {
     sum.input += num(u.input_tokens); sum.output += num(u.output_tokens);
     sum.cacheWrite += num(u.cache_creation_input_tokens); sum.cacheRead += num(u.cache_read_input_tokens);
   }
   return sum;
+};
+/**
+ * The tokens a session log holds: { input, output, cacheWrite, cacheRead, replies, logs } or null when the log cannot be
+ * read. `from` and `to` (Date or ms) keep only the lines whose time is inside them.
+ */
+export function sessionUsage(transcript, { from = null, to = null } = {}) {
+  if (!transcript) return null;
+  const lo = from === null ? -Infinity : Number(from), hi = to === null ? Infinity : Number(to);
+  const r = readUsage(transcript, lo, hi, { n: 0 });
+  return r ? { ...sumOf(r.replies), logs: r.files } : null;
+}
+/**
+ * Review F10 (2026-12-12): a task often spans more than one session (a resume, a second window), and the report read one
+ * log. The tokens of every given session log (with its helpers' logs) whose rows fall inside the task's time:
+ * { input, output, cacheWrite, cacheRead, replies, sessions, helpers, read } — `read`: the session logs that could be read,
+ * `sessions`: those with a reply inside the task's time (only they are counted), `helpers`: their helper logs. A reply in
+ * two logs counts once. null when no log could be read.
+ */
+export function logsUsage(transcripts, { from = null, to = null } = {}) {
+  const lo = from === null ? -Infinity : Number(from), hi = to === null ? Infinity : Number(to);
+  const byReply = new Map(), unnamed = { n: 0 };
+  let read = 0, sessions = 0, helpers = 0;
+  for (const transcript of [...new Set((transcripts || []).filter(Boolean).map((t) => path.resolve(t)))]) {
+    const r = readUsage(transcript, lo, hi, unnamed);
+    if (!r) continue;
+    read++;
+    if (!r.timed) continue;   // no reply inside the task's time: another task's session
+    sessions++; helpers += r.files - 1;
+    for (const [k, u] of r.replies) byReply.set(k, u);
+  }
+  return read ? { ...sumOf(byReply), sessions, helpers, read } : null;
+}
+/**
+ * Every session log of a repository (F10): the .jsonl files of its project folder (SANAD_PROJECTS_DIR, else
+ * ~/.claude/projects, the folder named after the repository path) and the logs note-check.mjs finds for it (its sibling
+ * work trees' folders). [] when there are none.
+ */
+export async function projectLogs(repo) {
+  if (!repo) return [];
+  const root = process.env.SANAD_PROJECTS_DIR || path.join(os.homedir(), '.claude', 'projects');
+  const folder = path.join(root, path.resolve(repo).replace(/[^A-Za-z0-9]/g, '-'));
+  let own = [];
+  try { own = fs.readdirSync(folder).filter((n) => /\.jsonl$/i.test(n)).map((n) => path.join(folder, n)); } catch { own = []; }
+  let more = [];
+  try { more = (await import('./note-check.mjs')).transcriptCandidates(repo); } catch { more = []; }
+  return [...new Set([...own, ...more].map((f) => path.resolve(f)))];
 }
 const count = (n) => Math.round(n).toLocaleString('en-US');
 /**
@@ -415,7 +462,7 @@ const count = (n) => Math.round(n).toLocaleString('en-US');
  * `size` (tiny, text, small, medium, big): the aim shown beside the time; read from the notes folder's size.txt when
  * not given. Returns the lines joined by a newline.
  */
-export function taskReport(dir, { transcript = '', now = new Date(), size = '' } = {}) {
+export function taskReport(dir, { transcript = '', transcripts = null, now = new Date(), size = '' } = {}) {
   const t = dir ? timeline(dir, now) : null;
   const lines = [];
   let from = null, to = null;
@@ -429,6 +476,15 @@ export function taskReport(dir, { transcript = '', now = new Date(), size = '' }
     const aim = AIMS[size] ? ` · aim for a ${size} task: ${AIMS[size]} min of work (shown, never a limit)` : '';
     lines.push(`TASK REPORT: time — ${fmt(t.total).trim()} min wall (work ${fmt(t.total - t.waited).trim()}, waiting ${fmt(t.waited).trim()})${stages.length ? ` · by stage (min): ${stages.join(' · ')}` : ''}${aim}`);
   }
+  // F10: with the repository's session logs (`transcripts`), every log with a reply inside the task's time is summed, and
+  // the line names how many logs were read and counted.
+  if (Array.isArray(transcripts)) {
+    const all = [...new Set([...transcripts, transcript].filter(Boolean))];
+    const m = logsUsage(all, { from, to });
+    if (!m) lines.push('TASK REPORT: usage — no session log found, so the tokens are not counted');
+    else lines.push(`TASK REPORT: usage — input ${count(m.input)} · output ${count(m.output)} · cache write ${count(m.cacheWrite)} · cache read ${count(m.cacheRead)} tokens (${m.replies} repl${m.replies === 1 ? 'y' : 'ies'} · ${m.sessions} of ${m.read} session log${m.read === 1 ? '' : 's'} read had replies inside the task's time${m.helpers ? ` · ${m.helpers} helper log${m.helpers === 1 ? '' : 's'}` : ''})`);
+    return lines.join('\n');
+  }
   const u = sessionUsage(transcript, { from, to });
   if (!u) lines.push(`TASK REPORT: usage — ${transcript ? `the session log cannot be read (${String(transcript).replace(/\\/g, '/')})` : 'no session log found'}, so the tokens are not counted`);
   else {
@@ -437,13 +493,9 @@ export function taskReport(dir, { transcript = '', now = new Date(), size = '' }
   }
   return lines.join('\n');
 }
-// The session log of a task when none is named: the newest log of the repository its notes folder's task.json names,
-// as note-check.mjs finds it ('' for a timer folder or no task).
-async function taskTranscript(notes) {
-  let repo = '';
-  try { repo = String(JSON.parse(fs.readFileSync(path.join(notes, 'task.json'), 'utf8')).repo || ''); } catch { /* none */ }
-  if (!repo) return '';
-  try { return (await import('./note-check.mjs')).transcriptCandidates(repo)[0] || ''; } catch { return ''; }
+// The repository a notes folder's task.json names ('' for a timer folder or no task).
+export function taskRepo(notes) {
+  try { return String(JSON.parse(fs.readFileSync(path.join(notes, 'task.json'), 'utf8')).repo || ''); } catch { return ''; }
 }
 
 if (isMain(import.meta.url)) {
@@ -467,7 +519,8 @@ if (isMain(import.meta.url)) {
   }
   if (cmd === 'task-report' && dir) {
     const at = process.argv.indexOf('--transcript');
-    console.log(taskReport(dir, { transcript: at > 2 ? process.argv[at + 1] || '' : await taskTranscript(dir) }));
+    // F10: with no log named, every session log of the task's repository is read.
+    console.log(at > 2 ? taskReport(dir, { transcript: process.argv[at + 1] || '' }) : taskReport(dir, { transcripts: await projectLogs(taskRepo(dir)) }));
     process.exit(0);
   }
   if (!cmd || !dir) {

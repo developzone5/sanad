@@ -271,6 +271,7 @@ export function quotable(words) {
 // check did not refute still needs a fix or the owner's words. With a session log the scanner's own rule decides
 // (hooks/lib/transcript-scan.js applyOutcome and giveVerdict): this tool adds no rule of its own there.
 export const REFUTE_OWNER = 'a Question (or a note that asks the owner) is never closed as refuted: the owner decides it';
+export const SHORT_OPEN_NOTE = `a one-word reply cannot close an open reviewer note: the push guard reads a user line only with ${MIN_WORDS} characters or more of the owner's words. Record the owner's whole message, his words as he typed them, with --words "<his whole message>"; when his whole message is shorter, the note stays open until it is fixed or he answers it in a sentence`;
 export function judgeAnswers(list, sel) {
   const scan = loadScan();
   const byN = new Map(list.map((n) => [n.n, n]));
@@ -294,6 +295,11 @@ export function judgeAnswers(list, sel) {
       return;
     }
     if (state !== 'open') { refused.push({ n, reason: 'already closed (' + note.state + ')' }); return; }
+    // Review F7 (2026-12-12): the guards read a user line on an OPEN note only with 8 characters or more of the owner's
+    // words, in a session (transcript-scan.js applyOutcome; the push guard is not changed). A one-word reply ("go", "ok", "تم") is
+    // accepted everywhere else, but it cannot close an open reviewer note: the refusal says so and names the way. Report
+    // files only (no session log, no push guard reads the line): the short reply stays accepted (D5).
+    if (kind === 'user' && list.source === 'session' && quotable(sel.words || '') && quotable(sel.words || '').length < MIN_WORDS) { refused.push({ n, reason: SHORT_OPEN_NOTE }); return; }
     lines.push({ n, line });
   };
   for (const n of sel.fixed || []) add(n, `NOTE ${n}: fixed${sel.noBehavior ? ', no behavior change' : ''} — ${oneLine(sel.what || '')}`, 'fixed');
@@ -612,7 +618,8 @@ export async function gateRecords(o, list) {
   // runs locally once only when the project's CI lacks it"): small, medium and big alike leave the suite to CI when the
   // repo's CI runs every side's suite; otherwise the full suite's own receipt is asked for, as before. The one rule is
   // sanad.mjs leftToCi, which ready, pr-body and the steps read too (a text size always, an unknown size never).
-  const ciSize = Boolean(facts) && sanadTool.leftToCi(sizedNow, CI_EVERY_SIZE.includes(sizedNow) ? sanadTool.ciCoverage(top, facts.task, facts.base) : null);
+  // Review F11 (2026-12-12): with a suite command set, only a CI that runs that same command counts (as ready reads it).
+  const ciSize = Boolean(facts) && sanadTool.leftToCi(sizedNow, CI_EVERY_SIZE.includes(sizedNow) ? sanadTool.ciCoverage(top, facts.task, facts.base, suite ? { mark: suite } : null) : null);
   const sidesNow = ciSize ? sanadTool.sidesOfTask(facts.task).map((x) => ({ test: x.test, cwd: path.resolve(top, String(x.cwd || '.')) })) : [];
   const focus = sidesNow.map((x) => x.test);
   const textOnly = ciSize && !sidesNow.length && ['tiny', 'text'].includes(sizedNow);
@@ -968,6 +975,16 @@ const dialogAnswers = (file, scan) => {
 // log. A note whose text is not found there (no plain run of 12 characters, another log) leaves the whole log, as before.
 // An owner reply of any length (item 5, see MIN_WORDS): short words only as the owner's whole newest message.
 export const ownerTyped = (words, o = {}, after = []) => ownerSaid(words, o, oneLine(words).length < MIN_WORDS ? WHOLE_MESSAGE : false, after);
+// Review F8 (2026-12-12): lines.mjs --drop, one-job.mjs --keep and sanad.mjs size --down took a short reply ("go", "ok")
+// with no check that the owner typed it. Words under MIN_WORDS characters now count there only as the owner's whole
+// newest message (ownerTyped); no session log to read is a refusal too, as the words cannot be checked. Longer words stay
+// as each tool had them. Returns '' when the words count, else the reason. o: { repo, notes, transcript }.
+export function shortWordsRefusal(words, o = {}) {
+  const said = oneLine(words);
+  if (!said || said.length >= MIN_WORDS) return '';
+  if (ownerTyped(said, o) === true) return '';
+  return `"${said}" is under ${MIN_WORDS} characters: short words count only when they are the owner's whole newest message in this session, and they are not (or the session log cannot be read). Give his whole message, as he typed it`;
+}
 export function ownerSaid(words, o = {}, exact = false, after = []) {
   let repo = o.repo;
   if (!o.transcript && repo === undefined && o.notes && store) { try { const task = store.readTask(path.resolve(o.notes)); repo = task && task.repo; } catch { /* no task */ } }
@@ -1117,6 +1134,12 @@ NOTES: no decision written
   if (o.kind === 'one-job') out(`NEXT: node ${script('one-job.mjs')}${o.repo ? ' --repo ' + quote(slash(path.resolve(o.repo))) : ''} --keep "${shell}"\n`);
   if (o.kind === 'drop-line') out(`NEXT: node ${script('lines.mjs')} --drop <T number> --words "${shell}"\n`);
   if (o.kind !== 'note') out(`PR TEXT: Decided by the owner (${id}, ${o.kind}): "${words}"\n`);
+  // Review F14: the owner's end-list answer on the outside list is the one step that adds its items to the backlog.
+  if (o.kind === 'outside') {
+    let repo = o.repo ? path.resolve(o.repo) : '';
+    if (!repo) { try { repo = (await import('./sanad-timer.mjs')).taskRepo(notesDir); } catch { repo = ''; } }
+    for (const l of await outsideToBacklog(repo, notesDir)) out(l + '\n');
+  }
   return 0;
 }
 
@@ -1143,19 +1166,43 @@ async function decideMine(o, notesDir, words, out) {
 
 // The TASK REPORT lines of the task (sanad-timer.mjs taskReport): its timer through the notes folder, its tokens from the
 // session log the notes were read from. A timer tool that cannot be loaded gives one line that says so, never a stop.
-async function taskReportLines(notesDir, transcript) {
-  try { return (await import('./sanad-timer.mjs')).taskReport(notesDir, { transcript }); }
-  catch (error) { return `TASK REPORT: not made (${String(error && error.message || error).split(/\r?\n/)[0]})`; }
+// Review F10 (2026-12-12): every session log of the task's repository with a reply inside the task's time is summed (a
+// task that spans a resume is no longer counted from one log); with no repository known, the one log the notes came from.
+async function taskReportLines(notesDir, transcript, repo = '') {
+  try {
+    const timer = await import('./sanad-timer.mjs');
+    const top = repo || (notesDir && typeof timer.taskRepo === 'function' ? timer.taskRepo(notesDir) : '');
+    if (top && typeof timer.projectLogs === 'function') return timer.taskReport(notesDir, { transcript, transcripts: await timer.projectLogs(top) });
+    return timer.taskReport(notesDir, { transcript });
+  } catch (error) { return `TASK REPORT: not made (${String(error && error.message || error).split(/\r?\n/)[0]})`; }
 }
-// The outside-the-ticket items of the notes folder (siblings.md OUTSIDE PR lines) added to the repository's backlog
-// file (backlog.mjs). Returns the lines to print: none when there is no such item.
+// The outside-the-ticket items of the notes folder (siblings.md OUTSIDE PR lines). Review F14 (2026-12-12): the gate
+// wrote them into the repository's backlog with no owner step, and the next brief read them as known. The gate now only
+// prints them and the command that adds them; they are added when the owner's end-list answer keeps them out of this PR
+// (decide --kind outside, outsideToBacklog). Returns the lines to print: none when there is no such item.
+async function outsideOf(notesDir) {
+  const { parseOutside, LIST } = await import('./siblings.mjs');
+  let text = '';
+  try { text = fs.readFileSync(path.join(notesDir, LIST), 'utf8'); } catch { return []; }
+  return parseOutside(text);
+}
 async function backlogLines(repo, notesDir) {
   try {
-    const { parseOutside, LIST } = await import('./siblings.mjs');
-    let text = '';
-    try { text = fs.readFileSync(path.join(notesDir, LIST), 'utf8'); } catch { return []; }
-    const items = parseOutside(text);
+    const items = await outsideOf(notesDir);
     if (!items.length) return [];
+    const { itemText } = await import('./backlog.mjs');
+    return [`BACKLOG: ${items.length} outside-the-ticket item(s) on the end list, not written: the owner's end-list answer decides. When he keeps them out of this PR, save his words; that adds them to the repository backlog:`,
+      `NEXT: node ${quote(slash(path.join(here, 'notes.mjs')))} decide --kind outside --words "<his words>" --repo ${quote(slash(repo))} --notes ${quote(slash(notesDir))}`,
+      ...items.map((it) => `BACKLOG ITEM: ${itemText(it)}`)];
+  } catch (error) { return [`BACKLOG: not read (${String(error && error.message || error).split(/\r?\n/)[0]})`]; }
+}
+// decide --kind outside: the owner's end-list answer keeps the outside-the-ticket items out of this PR; they go to the
+// repository's one backlog file (backlog.mjs), once each.
+async function outsideToBacklog(repo, notesDir) {
+  try {
+    const items = await outsideOf(notesDir);
+    if (!items.length) return ['BACKLOG: no outside-the-ticket item on the end list: nothing added'];
+    if (!repo) return ['BACKLOG: not written — the repository is not known: give --repo <repo>'];
     const r = (await import('./backlog.mjs')).addToBacklog(repo, items);
     return [`BACKLOG: ${slash(r.file)} · ${r.added.length} outside-the-ticket item(s) added, ${r.skipped.length} already there`];
   } catch (error) { return [`BACKLOG: not written (${String(error && error.message || error).split(/\r?\n/)[0]})`]; }
@@ -1197,14 +1244,15 @@ export async function runVerdict(o, out) {
   out(v.line + '\n' + v.open.map((n) => `OPEN: NOTE ${n.n} (${n.kind}): ${n.text.slice(0, 140)}`).join('\n') + (v.open.length ? '\n' : '') + (list.checked ? '' : `NOT CHECKED: ${NOT_CHECKED}\n`)
     + (trusted && trusted.shapes ? `RECORDS: ${trusted.shapes}\n` : ''));
   // 2026-12-12 (owner, PR 2 FAST PATH item 13): the gate prints the task's one report of time and account usage.
-  const report = o.gate ? await taskReportLines(o.notes ? path.resolve(o.notes) : '', list.transcript || '') : '';
+  const report = o.gate ? await taskReportLines(o.notes ? path.resolve(o.notes) : '', list.transcript || '', repo) : '';
   if (!both) { if (endListRows.length) out(endListRows.map((l) => l + '\n').join('')); if (report) out(report + '\n'); return v.pass ? 0 : 1; }
   // 2026-12-07 (owner, speed part 3 tasks 1 and 3): the gate and "ready" are one command, and it prints the last two
   // steps itself, so a task loads neither the gate nor the ship skill file. The ready list is sanad.mjs ready's own.
   out(readyLines.map((l) => l + '\n').join(''));
   for (const l of endListRows) out(l + '\n');
   // 2026-12-12 (owner, PR 2 FAST PATH item 14: "One backlog file"): the end list's outside-the-ticket items (the second
-  // look's OUTSIDE PR lines) go to the repository's one backlog file, once each.
+  // look's OUTSIDE PR lines) go to the repository's one backlog file, once each — review F14: only on the owner's
+  // end-list answer (decide --kind outside); the gate prints them and that command, and writes nothing.
   if (repo) for (const l of await backlogLines(repo, path.resolve(o.notes))) out(l + '\n');
   if (report) out(report + '\n');
   out('OPEN (yours): the browser check — only the owner can say it; the ship brief names it as not done until the owner gives the result\n');

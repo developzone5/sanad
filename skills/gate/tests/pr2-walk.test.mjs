@@ -9,6 +9,9 @@
 //                round limit stops the review;
 //   items 7, 9   the plan stop prints LINKED TICKETS and the background jobs to start while the owner reads the plan;
 //   item 13      the end prints the TASK REPORT, with the tokens summed from the session log's message.usage.
+// Review F12 (2026-12-12): the resume walk goes on in a NEW session (its own id, and a log that starts with a copy of the
+// old one, as the host's resume writes it); a fix-round walk takes a reviewer note through a fix commit, the fix round's
+// fast check (only the test file that reads the fix) and the note's answer, to ready.
 // SANAD_WALK_TREE=<a tree> walks another copy of the plugin (the code before PR 2: commit 988add8, unpacked); every walk
 // here fails there and passes on the PR 2 code. SANAD_WALK_KEEP=1 keeps the homes and prints each turn.
 import test from 'node:test';
@@ -22,7 +25,9 @@ import { fileURLToPath } from 'node:url';
 const from = process.env.SANAD_WALK_TREE || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const slash = (p) => p.replace(/\\/g, '/');
 const bash = process.platform === 'win32' ? 'C:/Program Files/Git/bin/bash.exe' : 'bash';
-const sid = '21111111-2222-4333-8444-555555555555';
+const SID = '21111111-2222-4333-8444-555555555555';
+// Review F12 (2026-12-12): a resumed task goes on in a NEW session (its own id and log), as a real resume does.
+const SID_RESUMED = '31111111-2222-4333-8444-666666666666';
 const homes = [];
 test.after(() => { if (!process.env.SANAD_WALK_KEEP) for (const h of homes) fs.rmSync(h, { recursive: true, force: true }); });
 
@@ -81,8 +86,11 @@ test('[C1] a badge with no due date shows No date', () => {
  * itself. `interrupt`: the walk stops after the commit; a new process finds the task through its notes folder (no
  * --notes) and goes on. `linked`: the ticket text links another ticket that names the same function.
  */
-function walk(t, { size = 'small', web = false, quick = false, interrupt = false, linked = false } = {}) {
+// `fixRound` (review F12): the first fresh-eyes report has a Bug note; the walk fixes it in a commit of its own, the fix
+// round's fast check runs only the tests that read the fixed file, the note is answered, a fresh re-check passes.
+function walk(t, { size = 'small', web = false, quick = false, interrupt = false, linked = false, fixRound = false } = {}) {
   const big = size === 'big';
+  let sid = SID;
   const home = slash(fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'pr2-walk-'))));
   homes.push(home);
   const plugin = home + '/plugin/sanad', gate = plugin + '/skills/gate/scripts', repo = home + '/work/shop', notes = home + '/notes/due';
@@ -96,7 +104,8 @@ function walk(t, { size = 'small', web = false, quick = false, interrupt = false
   };
 
   // The session log, as the host writes it; each reply carries its token usage, as the host's log does.
-  const logDir = `${home}/.claude/projects/${path.resolve(repo).replace(/[^A-Za-z0-9]/g, '-')}`, log = `${logDir}/${sid}.jsonl`;
+  const logDir = `${home}/.claude/projects/${path.resolve(repo).replace(/[^A-Za-z0-9]/g, '-')}`;
+  let log = `${logDir}/${sid}.jsonl`;
   let n = 0, replies = 0;
   const trace = [], rounds = [], calls = [], said = [];
   const usage = { input_tokens: 100, output_tokens: 10, cache_creation_input_tokens: 0, cache_read_input_tokens: 1000 };
@@ -141,12 +150,14 @@ function walk(t, { size = 'small', web = false, quick = false, interrupt = false
     trace.push(`stop: ${(/"decision"\s*:\s*"(\w+)"/.exec(r.stdout) || [, 'allow'])[1]}`);
     return r.stdout.trim();
   }
-  function helper(name, prompt, act) {
+  // `meanwhile` (review F12): work done while the helper still runs, before its report comes back.
+  function helper(name, prompt, act, meanwhile = null) {
     const type = 'sanad:' + name;
     const id = 'agent' + ++n, dir = `${logDir}/${sid}/subagents`;
     fs.mkdirSync(dir, { recursive: true });
     row(log, reply([{ type: 'tool_use', id: 'l' + id, name: 'Agent', input: { subagent_type: type, description: type, prompt } }]));
     fs.writeFileSync(`${dir}/agent-${id}.meta.json`, JSON.stringify({ agentType: type }));
+    if (meanwhile) meanwhile();
     const report = act();
     row(log, { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'l' + id, content: report }] }, toolUseResult: { status: 'completed', agentId: id, agentType: type } });
     return report;
@@ -166,6 +177,12 @@ function walk(t, { size = 'small', web = false, quick = false, interrupt = false
   fs.writeFileSync(repo + '/package.json', '{ "name": "shop", "type": "module" }\n');
   fs.writeFileSync(repo + '/src/due.mjs', 'export function dueLabel(date) {\n  return date ? `Due ${date}` : "";\n}\n');
   fs.writeFileSync(repo + '/src/list.mjs', "import { dueLabel } from './due.mjs';\nexport const row = (o) => `${o.name} ${dueLabel(o.due)}`;\n");
+  // F12: the fix walk's side runs the whole test command, and one more test file that reads no changed file, so the fix
+  // round's fast check shows that it runs only the test file that reads the fix.
+  if (fixRound) {
+    fs.writeFileSync(repo + '/src/name.mjs', 'export const nameOf = (o) => String(o.name || "").trim();\n');
+    fs.writeFileSync(repo + '/src/name.test.mjs', "import assert from 'node:assert/strict';\nimport { nameOf } from './name.mjs';\ntest('a name is trimmed', () => { assert.equal(nameOf({ name: ' A ' }), 'A'); });\n");
+  }
   fs.mkdirSync(repo + '/node_modules/vitest', { recursive: true });
   fs.writeFileSync(repo + '/node_modules/vitest/vitest.mjs', RUNNER);
   fs.writeFileSync(repo + '/.gitignore', 'node_modules/\n');
@@ -185,9 +202,12 @@ function walk(t, { size = 'small', web = false, quick = false, interrupt = false
   const NEXT = () => ok(run(resumed ? `node ${gate}/sanad.mjs next --repo ${repo}` : `node ${gate}/sanad.mjs next --repo ${repo} --notes ${notes}`));
   const commands = (out) => out.split('\n').filter((l) => /^\s*(?:BACKGROUND )?\$ /.test(l)).map((l) => l.replace(/^\s*(?:BACKGROUND )?\$ /, ''));
   let reviews = 0;
-  function launchReviews() {
+  const NOTE_BUG = 'Bug | src/due.mjs:2 | dueLabel("  ") (a blank date) | it shows "Due   " instead of "No date"';
+  // `meanwhile`: the round restarted in the launch message, while the fresh-eyes reviewer still reads (F12's first round).
+  function launchReviews(meanwhile = null) {
     reviews++;
-    helper('independent-reviewer', `You are the independent reviewer — FRESH EYES (read-only). Read ${notes}/brief-fresh.md and review the diff.`, () => 'RECOMMEND: PASS\n\nNOTES:\nnone\nEND NOTES\n\nNOT VERIFIED: none');
+    const first = fixRound && reviews === 1;
+    helper('independent-reviewer', `You are the independent reviewer — FRESH EYES (read-only). Read ${notes}/brief-fresh.md and review the diff.`, () => (first ? `RECOMMEND: FAIL\n\nNOTES:\n${NOTE_BUG}\nEND NOTES\n\nNOT VERIFIED: none` : 'RECOMMEND: PASS\n\nNOTES:\nnone\nEND NOTES\n\nNOT VERIFIED: none'), meanwhile);
     // Big: the launch file also names the risk-files reviewer; its prompt is launched as printed.
     if (big) {
       const launch = fs.readFileSync(notes + '/launch.md', 'utf8');
@@ -202,10 +222,23 @@ function walk(t, { size = 'small', web = false, quick = false, interrupt = false
   function round(out) {
     const m = /^ROUND: .*?: start (node \S+\/sanad\.mjs round --repo \S+ --notes \S+) once/m.exec(out);
     assert.ok(m, 'the round is printed\n' + out);
-    let said = ok(background(m[1]));
+    let first = background(m[1]);
+    // A fix commit is squashed into the task's one commit, as the round asks, then the round starts again.
+    const squash = /^SQUASH FIRST: .*\n\s+\$ (git -C \S+ reset --soft [0-9a-f]+ && git -C \S+ commit -m MESSAGE)$/m.exec(first.out);
+    if (fixRound && squash) { ok(run(squash[1].replace('MESSAGE', '"fix: show No date for an order with no due date"'))); first = background(m[1]); }
+    let said = ok(first);
+    // Review F12: the fix round's fast check, the first test run after the fix commit: the command it ran, read from its spec.
+    const tests = /^RUN STEP \d+ \(tests\): \$ (.*)$/m.exec(said);
+    if (fixRound && fixedAt && !fastCheck && tests) {
+      const spec = /--spec (\S+)/.exec(tests[1]);
+      fastCheck = `${tests[1]}\n${spec && fs.existsSync(spec[1]) ? fs.readFileSync(spec[1], 'utf8') : ''}`;
+    }
     if (/^ROUND PAUSE: /m.test(said)) {
       if (big && reviews === 0) said = ok(background(m[1]));
-      launchReviews(); said = ok(background(m[1]));
+      // F12: the first round of the fix walk restarts while its reviewer still reads, so the proof and the tests start
+      // together beside it (D1); the reviewer's note comes back after, and the round after that waits for its fix.
+      if (fixRound && reviews === 0) { launchReviews(() => { said = ok(background(m[1])); }); said = ok(background(m[1])); }
+      else { launchReviews(); said = ok(background(m[1])); }
     }
     return said;
   }
@@ -214,6 +247,7 @@ function walk(t, { size = 'small', web = false, quick = false, interrupt = false
   ok(run(`node ${gate}/sanad.mjs start --repo ${repo} --notes ${notes}`));
   if (web) ok(run(`node ${gate}/sanad.mjs start --repo ${repo} --notes ${notes} --side web --cwd ${repo}/web --fix-files web/src/badge.mjs -- node ../node_modules/vitest/vitest.mjs run src/badge.test.mjs`));
   let out = '', last = '', planOut = '', sizeOut = '', interruptedAt = '', resumeOut = '', resumeNext = '', suiteAsked = false;
+  let fixedAt = '', fixed = '', fastCheck = '', resumeStart = '';
   for (let turn = 0; turn < 40; turn++) {
     out = NEXT();
     if (resumed && !resumeNext) resumeNext = out;
@@ -226,7 +260,7 @@ function walk(t, { size = 'small', web = false, quick = false, interrupt = false
       write(notes + '/ticket-text.md', linked ? `SHOP-12 ${TICKET}\nRelated: SHOP-9 changes dueLabel for the order list.\n` : TICKET + '\n');
       write(notes + '/design.md', `Change dueLabel, the one place that words the due date${web ? ', and badge, the web side\'s word for it' : ''}.\nIts callers stay as they are.\nNo new helper.\nNOT: a check in the list row — the label would differ elsewhere\n`);
       const startLine = /^START: .*?in order: (node \S+\/sanad\.mjs start --repo \S+ --notes \S+ --names NAMES --data DATA)/m.exec(out)[1].replace('NAMES', web ? 'dueLabel,badge' : 'dueLabel').replace(' --data DATA', '');
-      const said = ok(run(startLine.replace(' --names ', ` --side app --cwd ${repo} --fix-files src/due.mjs --names `) + ' -- node node_modules/vitest/vitest.mjs run src/due.test.mjs'));
+      const said = ok(run(startLine.replace(' --names ', ` --side app --cwd ${repo} --fix-files src/due.mjs --names `) + ` -- node node_modules/vitest/vitest.mjs run${fixRound ? '' : ' src/due.test.mjs'}`));
       assert.match(said, /^START DONE: launch the LAUNCH line above/m, said);
       const answer = helper('second-look', `Seat: Sibling check. Read ${notes}/siblings-brief.md and answer.`, () => 'SIBLINGS: none\nSAME JOB: none\nDESIGN: agree — one place words the date');
       write(notes + '/siblings-report.md', answer + '\n');
@@ -266,7 +300,18 @@ function walk(t, { size = 'small', web = false, quick = false, interrupt = false
         // finds the task through the notes folder start saved, and prints the step the walk stopped at.
         interruptedAt = id;
         resumed = true;
+        // Review F12: the resume is a new session, with its own id and its own log in the repository's project folder. As
+        // the host's resume does, the new log starts with a copy of the old one (the same replies, the same ids).
+        sid = SID_RESUMED;
+        const before = log;
+        log = `${logDir}/${sid}.jsonl`;
+        fs.copyFileSync(before, log);
+        env.CLAUDE_CODE_SESSION_ID = sid;
+        row(log, { type: 'user', message: { role: 'user', content: 'Go on with the due date task.' } });
         resumeOut = ok(run(`node ${gate}/sanad.mjs status --repo ${repo}`, repo));
+        // The timer pointer is per session: the new session starts the task again on its notes folder, as
+        // loop-rare-cases.md says ("A task resumed in a new session"); the task and its timer folder are kept.
+        resumeStart = ok(run(`node ${gate}/sanad.mjs start --repo ${repo} --notes ${notes}`, repo));
       }
     } else if (id === 'self-read') {
       if (/^ROUND: /m.test(out)) round(out);
@@ -278,6 +323,21 @@ function walk(t, { size = 'small', web = false, quick = false, interrupt = false
       const add = commands(out).find((c) => /breaks\.mjs add /.test(c));
       assert.ok(add, 'the break plan step prints the add command\n' + out);
       ok(run(add.replace('--file FILE', '--file src/due.mjs').replace('--line N', '--line 2').replace('--put-file REPLACEMENT-FILE', `--put-file ${home}/break-old-line.txt`).replace('--must-fail WORDS', '--must-fail "an order with no due date shows No date"')));
+    } else if (fixRound && /^STEP notes /m.test(out) && !fixedAt) {
+      // Review F12: the reviewer's note, fixed test first, in a commit of its own.
+      fixedAt = id;
+      const listed = ok(run(commands(out).find((c) => /notes\.mjs list --open/.test(c))));
+      assert.match(listed, /^N1 · Bug · open · /m, listed);
+      write(repo + '/src/due.test.mjs', appTest(TICKET).replace("  assert.equal(row({ name: 'A', due: null }), 'A No date');", "  assert.equal(row({ name: 'A', due: null }), 'A No date');\n  assert.equal(dueLabel('  '), 'No date');"));
+      write(repo + '/src/due.mjs', 'export function dueLabel(date) {\n  return date && String(date).trim() ? `Due ${date}` : "No date";\n}\n');
+      ok(run(`git -C ${repo} add src && git -C ${repo} commit -m "fix: show No date for a blank due date"`));
+    } else if (fixRound && id === 'fix-round' && !fixed && /still to fix and answer[^\n]*NOTE 1/.test(out)) {
+      // The round runs the fix's fast check; once it passed, the note is answered as fixed, its line sent alone, as the
+      // notes step says.
+      if (/^ROUND: /m.test(out)) round(out);
+      assert.ok(fastCheck, 'the fix round runs its fast check before the note is answered\n' + trace.join('\n'));
+      fixed = ok(run(`node ${gate}/notes.mjs answer --repo ${repo} --fixed N1 --what "dueLabel trims a blank date; src/due.test.mjs asserts dueLabel('  ') is No date"`));
+      stop(fixed.split('\n').filter((l) => /^NOTE \d+:/.test(l)).join('\n'));
     } else if (id === 'last-round' && /first name the suite command: /.test(out)) {
       // The code before PR 2 ran the full suite of a Big task here; it is asked for, so it is named as printed.
       suiteAsked = true;
@@ -298,7 +358,7 @@ function walk(t, { size = 'small', web = false, quick = false, interrupt = false
   // The quick lane has no review and no notes item on its list: 5 of 5.
   const all = quick ? 5 : 7;
   assert.match(ready, new RegExp(`^ {2}\\| READY: yes — ${all} of ${all} done`, 'm'), `${ready}\n--- the stop after the verdict: ${verdict}\n--- the walk:\n${trace.join('\n')}\n--- next:\n${out}`);
-  return { trace, rounds, ready, planOut, sizeOut, all: said.join('\n'), interruptedAt, resumeOut, resumeNext, notes, suiteAsked, replies, calls };
+  return { trace, rounds, ready, planOut, sizeOut, all: said.join('\n'), interruptedAt, resumeOut, resumeNext, notes, suiteAsked, replies, calls, fixed, fastCheck, resumeStart, sessions: [...new Set([SID, sid])] };
 }
 
 // What every walk shows of PR 2, whatever its size.
@@ -320,8 +380,10 @@ function pr2Everywhere(w, { sides = 1 } = {}) {
   assert.equal(warm.length, sides, `one warm line for each side\n${w.planOut}`);
   assert.match(w.planOut, /^ {2}write the test brief now, for the .* save it as \S+\/test-brief\.md$/m, w.planOut);
   // Item 13: the end prints the TASK REPORT, the tokens summed from the session log's message.usage.
-  assert.match(w.ready, /^TASK REPORT: time — [\d.]+ min wall/m, w.ready);
-  const used = /^TASK REPORT: usage — input ([\d,]+) · output ([\d,]+) · cache write [\d,]+ · cache read ([\d,]+) tokens \((\d+) repl/m.exec(w.ready);
+  // Review F10 (2026-12-12): printed once — the gate step's own lines (`  | TASK REPORT:`), and `end` adds none after it.
+  assert.equal((w.ready.match(/^(?: {2}\| )?TASK REPORT: time — /gm) || []).length, 1, 'the TASK REPORT is printed once\n' + w.ready);
+  assert.match(w.ready, /^(?: {2}\| )?TASK REPORT: time — [\d.]+ min wall/m, w.ready);
+  const used = /^(?: {2}\| )?TASK REPORT: usage — input ([\d,]+) · output ([\d,]+) · cache write [\d,]+ · cache read ([\d,]+) tokens \((\d+) repl/m.exec(w.ready);
   assert.ok(used, 'the usage line\n' + w.ready);
   const [input, output, read, count] = used.slice(1).map((x) => Number(x.replace(/,/g, '')));
   assert.ok(count > 0 && count <= w.replies, `${count} replies of ${w.replies}`);
@@ -376,4 +438,24 @@ test('[D12.5] an interrupted task resumes: a new process finds it through the no
   assert.match(w.resumeOut, /^rounds: 0 \(no round limit: review goes on until every note is closed\)$/m, w.resumeOut);
   assert.match(w.resumeNext, /^STEP self-read /m, w.resumeNext);
   assert.ok(w.resumeNext.includes(`--notes ${w.notes} --found FOUND`), 'the resumed steps name the same notes folder\n' + w.resumeNext);
+  // Review F12 + F10: the resume ran in a new session with its own log; the task report sums both sessions' logs.
+  assert.match(w.ready, /^(?: {2}\| )?TASK REPORT: usage — .* · 2 of 2 session logs read had replies inside the task's time\)$/m, w.ready);
+  assert.deepEqual(w.sessions, ['21111111-2222-4333-8444-555555555555', '31111111-2222-4333-8444-666666666666'], 'the resume ran in a new session');
+  assert.match(w.resumeStart, /^START: task notes \S+\/notes\/due for /m, 'start again in the new session keeps the task\n' + w.resumeStart);
+});
+
+test('[D12.6][F12] a fix round: a reviewer note, a fix commit, the fast check runs only the tests that read the fixed file, the note is answered and closed, to ready 7 of 7', (t) => {
+  const w = walk(t, { size: 'small', fixRound: true });
+  pr2Everywhere(w);
+  const why = '\n--- the walk:\n' + w.trace.join('\n');
+  assert.ok(w.fixed, 'the note was answered as fixed' + why);
+  assert.match(w.fixed, /^NOTE 1: fixed — /m, w.fixed);
+  assert.ok(w.trace.includes('STEP fix-round'), 'the fix round step ran' + why);
+  // The fix round's fast check: only the test file that reads the fixed file, never the whole suite.
+  assert.ok(w.fastCheck, 'the fix round ran its fast check' + why);
+  const spec = JSON.parse(w.fastCheck.slice(w.fastCheck.indexOf('\n') + 1));
+  assert.deepEqual(spec.args, ['node_modules/vitest/vitest.mjs', 'run', 'src/due.test.mjs'], 'the side runs every test file; the fast check runs only the one that reads src/due.mjs\n' + w.fastCheck);
+  assert.ok(w.trace.some((l) => /^STEP fix-round$/.test(l)) && w.trace.filter((l) => /^stop: /.test(l)).length >= 2, 'the note answer was sent alone, then the verdict' + why);
+  assert.match(w.ready, /^ {2}\| READY done +— notes: every note answered/m, w.ready);
+  assert.match(w.ready, /^ {2}\| - Notes: 1 fixed, 0 decided by the user, 0 refuted, 0 open$/m, w.ready);
 });

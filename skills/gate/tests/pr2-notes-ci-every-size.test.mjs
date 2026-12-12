@@ -35,7 +35,8 @@ async function task({ ci }) {
   const files = ['a.js'];
   if (ci) {
     fs.mkdirSync(path.join(repo, '.github', 'workflows'), { recursive: true });
-    fs.writeFileSync(path.join(repo, '.github', 'workflows', 'ci.yml'), 'on: pull_request\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node --test\n');
+    // Review F11 (2026-12-12): the CI runs the task's suite command itself; `node --test` alone is not that suite.
+    fs.writeFileSync(path.join(repo, '.github', 'workflows', 'ci.yml'), `on: pull_request\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node --test\n${ci === 'other' ? '' : '      - run: node run full-suite\n'}`);
     files.push('.github');
   }
   gitIn(repo, 'add', ...files);
@@ -75,4 +76,18 @@ test('D2: a Medium or Big change whose repository CI runs the suite: the focused
   const r = await gateRecords({ repo: fx.repo, notes: fx.notes, sizedNow: 'medium' }, focusedLog(fx));
   assert.equal(r.tests.ok, false);
   assert.doesNotMatch(String(r.tests.command || ''), /left to CI/);
+});
+
+// Review F11 (2026-12-12): the CI ran some test command (`node --test`), and that was counted as the suite. With a suite
+// command set (`node run full-suite`), only a CI that runs that same command leaves the suite to CI; the gate and ready agree.
+test('[F11] a CI that runs another test command than the set suite does not take the suite: it runs here once', async () => {
+  const fx = await task({ ci: 'other' });
+  process.env.SANAD_STATE_DIR = path.join(fx.dir, 'state');
+  const r = await gateRecords({ repo: fx.repo, notes: fx.notes, sizedNow: 'medium' }, focusedLog(fx));
+  assert.equal(r.tests.ok, false, r.tests.command);
+  assert.match(r.tests.why, /no passing receipt of `node run full-suite`/);
+  const lines = [];
+  await main(['ready', '--repo', fx.repo, '--notes', fx.notes], (l) => lines.push(l), { sessionNotes: () => ({ known: true, all: [] }) });
+  const suite = lines.find((l) => /— suite:/.test(l)) || '';
+  assert.match(suite, /not left to CI: the repo's CI does not run the suite command `node run full-suite`/, lines.join('\n'));
 });

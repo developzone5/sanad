@@ -87,6 +87,7 @@ import { changeSet, foreignLine } from './change-set.mjs';
 import { noBreakPlan, SMALL_ADVICE } from './siblings.mjs';
 import { holdToLimit, heldLine } from './cores.mjs';
 import { MAX_LINES as ONE_JOB_LINES, MAX_FILES as ONE_JOB_FILES } from './one-job.mjs';
+import { holdTestMachine, THIS_PC } from './test-machine-lock.mjs';
 // The task's own folder on the test machine (2026-12-06). A copy of this file without the remote tools beside it has no
 // test machine: every check runs here.
 // 2026-12-11 (owner, PR 1 item 3): "Sanad uses the second PC only when I type in plain English that I want it, and only
@@ -646,6 +647,19 @@ export function runChecks(checks, run = runOne) {
   }));
 }
 
+// 2026-12-12 (PR 2 review, F2: "pre-review's build ran without this PC's lock"): a build that runs on this PC is a heavy
+// job (D1). It holds this PC alone (test-machine-lock.mjs THIS_PC) while it runs: it waits while a proof or a test run
+// holds this PC, and they wait for it; what it starts inherits the hold. Lint, the type check and the formatter stay free
+// (each reads a few changed files; none builds or runs tests). pre-review runs no tests: the break plan check runs no copy
+// and no test. A check on the test machine (ssh) builds there, not here, and takes no lock here.
+export const holdsThisPc = (c) => Boolean(c && !c.remote && !c.notRun && c.cmd !== 'ssh' && /^build\b/.test(String(c.name)));
+export async function runOnThisPc(c, run, { say = () => {}, waitMs, stepMs, hold = holdTestMachine } = {}) {
+  if (!holdsThisPc(c)) return run(c);
+  const free = await hold(THIS_PC, 'check', `pre-review ${c.name}`, { alone: true, say, ...(waitMs === undefined ? {} : { waitMs }), ...(stepMs === undefined ? {} : { stepMs }) });
+  if (!free) return { ...c, code: 1, out: `NOT RUN: this PC stayed busy with another heavy job (a proof or a test run), so the ${c.name} did not run; run pre-review again when that job ends.`, ms: 0 };
+  try { return await run(c); } finally { free(); }
+}
+
 // One result as its printed lines: the ✓ or ✗ line, then what it shows.
 function resultLines(r) {
   const when = r.cached ? new Date(r.cached.at).toTimeString().slice(0, 5) : '';
@@ -787,7 +801,8 @@ export async function preReview(opts) {
     // Not kept: the kept answer would be read later under the test machine's name (review, 2026-12-06).
     return { ...r, key: c.key, name: c.local.name, ranHere: true };
   };
-  const exec = opts.run || runOne;
+  // A build here holds this PC alone while it runs (runOnThisPc, F2); every other check runs as it is.
+  const exec = (c) => runOnThisPc(c, opts.run || runOne, { say: (l) => say('  ' + l) });
   // A check with `serial` waits for its turn: one at a time per name, across runs (at most 10 minutes, then it
   // runs: a waiting check is never a lost check).
   const inTurn = async (c, work) => {

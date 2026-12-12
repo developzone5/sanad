@@ -21,6 +21,10 @@
 //   - Inside a file, a use of the change outside a test (a hook, a describe body, a helper no test calls, a statement over
 //     several lines) runs the whole file; so does a test whose title is not plain text (a placeholder, a table row).
 //   - No test found at all: the whole command (a change that no test reads is not proof that nothing must run).
+//   - 2026-12-12 (PR 2 review, F3: a changed file no test reads was dropped when another changed file had readers, and a
+//     deleted file lost the edges to its readers): ANY changed file that reaches no test, a deleted file, and a package,
+//     lock or test runner settings file (package.json, a lock file, tsconfig, a jest/vitest/babel config, .npmrc, ...)
+//     each give the whole command. Each changed file is followed on its own, so its own readers are counted.
 // A pure reader: it runs nothing and writes nothing. sanad.mjs (focusedRuns) calls narrowRun for each side's command.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -39,6 +43,8 @@ const EXTS = ['', '.mjs', '.js', '.cjs', '.ts', '.tsx', '.jsx', '.mts', '.cts', 
 // Caller levels followed: the tests of the changed file and of its direct callers. A deeper caller's tests reach the
 // change only through code that already has its own tests here; the whole suite on CI (D2) still runs them all.
 const DEPTH = 1;
+// A package, lock or test runner settings file: it changes how every test loads or runs, and no import names it (F3).
+const RUNNER_FILE = /(?:^|\/)(?:package\.json|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|\.yarnrc(?:\.ya?ml)?|pnpm-lock\.yaml|pnpm-workspace\.yaml|bun\.lockb?|\.npmrc|\.nvmrc|\.node-version|\.tool-versions|[jt]sconfig(?:\.[\w.-]+)?\.json|(?:jest|vitest|vite|babel|playwright|ava|c8|nyc|mocha|karma)\.(?:config|workspace)(?:\.[\w-]+)?\.[cm]?[jt]s(?:on)?|vitest\.workspace\.[\w]+|\.babelrc(?:\.[cm]?js(?:on)?)?|\.mocharc(?:\.[\w]+)?|\.c8rc(?:\.json)?|\.nycrc(?:\.[\w]+)?|\.swcrc|\.env(?:\.[\w-]+)?)$/i;
 const PLACEHOLDER = /\$\{|%[sdifjoc#p$%]|\$[$\p{ID_Continue}]/u;
 // A product line that loads or runs a file, or builds the path of one.
 const LOADS = /(?<![\w$])(?:spawn|spawnSync|exec|execSync|execFile|execFileSync|fork|Worker|require|import|createRequire|join|resolve|URL|fileURLToPath|pathToFileURL|readFileSync|readFile|copyFileSync|cpSync)\b/;
@@ -146,26 +152,39 @@ export function testsReading({ top, changed, slow = () => true, depth = DEPTH, f
   const whole = [];
   // Each reached file with the caller levels it took: a changed file 0, a product file that reads it 1, and so on. A
   // test folder's helper file (not a test file itself) takes no level: it is the tests' own code.
-  const reached = new Map(), queue = [];
+  // Each changed file is followed on its own (F3): one that reaches no test gives the whole command.
+  const reached = new Map();
   const tests = new Map();   // test file → { via: Set, changedItself }
+  const gone = (c) => !known.has(c) || (!given && !fs.existsSync(path.join(top, c)));
   for (const c of [...new Set((changed || []).map(slash))]) {
+    if (RUNNER_FILE.test(c)) { whole.push({ file: c, why: 'a package, lock or test runner settings file changes how every test runs' }); continue; }
     if (!TRACED.test(c)) { whole.push({ file: c, why: 'the readers of this kind of file are not traced here' }); continue; }
-    if (runnable(c)) tests.set(c, { via: new Set([c]), changedItself: true });
-    if (!reached.has(c)) { reached.set(c, 0); queue.push(c); }
-  }
-  while (queue.length) {
-    const f = queue.shift();
-    for (const r of readers.get(f) || []) {
-      if (runnable(r)) {
-        if (!tests.has(r)) tests.set(r, { via: new Set(), changedItself: false });
-        tests.get(r).via.add(f);
-        continue;
-      }
-      const level = reached.get(f) + (TEST_FILE.test(r) ? 0 : 1);
-      if (level > depth || (reached.has(r) && reached.get(r) <= level)) continue;
-      reached.set(r, level);
-      queue.push(r);
+    if (gone(c)) { whole.push({ file: c, why: 'the file is deleted, so the files that read it can no longer be traced' }); continue; }
+    const mine = new Map([[c, 0]]), queue = [c];
+    let hits = 0;
+    if (runnable(c)) {
+      if (!tests.has(c)) tests.set(c, { via: new Set(), changedItself: true });
+      tests.get(c).changedItself = true;
+      tests.get(c).via.add(c);
+      hits++;
     }
+    while (queue.length) {
+      const f = queue.shift();
+      for (const r of readers.get(f) || []) {
+        if (runnable(r)) {
+          if (!tests.has(r)) tests.set(r, { via: new Set(), changedItself: false });
+          tests.get(r).via.add(f);
+          hits++;
+          continue;
+        }
+        const level = mine.get(f) + (TEST_FILE.test(r) ? 0 : 1);
+        if (level > depth || (mine.has(r) && mine.get(r) <= level)) continue;
+        mine.set(r, level);
+        queue.push(r);
+      }
+    }
+    for (const [f, level] of mine) if (!reached.has(f) || reached.get(f) > level) reached.set(f, level);
+    if (!hits) whole.push({ file: c, why: 'no test reads it, straight or through a caller, so the tests it needs cannot be named' });
   }
   const out = [];
   for (const [file, t] of [...tests].sort(([a], [b]) => a.localeCompare(b))) {

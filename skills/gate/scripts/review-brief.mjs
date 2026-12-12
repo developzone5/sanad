@@ -399,11 +399,17 @@ function decidedBlock({ decided = [], decisions = [] }) {
   const all = [...decided, ...decisions];
   return all.length ? ['## Decided by the user — do not ask again', '', ...all.map(d => '- ' + d), ...(decisions.length ? ['', DECISION_UNSAFE] : []), ''] : [];
 }
-function known({ touched, other, decided = [], decisions = [] }) {
+// Review F14 (2026-12-12): an item of the repository's backlog file was written there by the tools, and some with no owner
+// step, then read here as "known, do not report again": a reviewer was told to stay silent on it. The backlog's items are
+// now listed as open and not decided in this task, so a reviewer still raises one it finds. An owner's own --outside list
+// keeps its old heading.
+export const BACKLOG_HEAD = '## Problems outside the ticket — in the repository backlog: open, not decided in this task. Report one you find again, and say it is in the backlog';
+const KNOWN_HEAD = '## Problems outside the ticket — known, do not report again';
+function known({ touched, other, decided = [], decisions = [], backlog = false }) {
   const fmt = o => `- ${o.what}${o.where ? ` (${o.where})` : ''}`;
   return [
     ...(touched.length ? ['## Problems outside the ticket in the files this change touches — CHECK each one against the change: report it if this change alters or worsens it', '', ...touched.map(fmt), ''] : []),
-    '## Problems outside the ticket — known, do not report again', '', ...(other.length ? other.map(fmt) : ['- none']), '',
+    backlog ? BACKLOG_HEAD : KNOWN_HEAD, '', ...(other.length ? other.map(fmt) : ['- none']), '',
     ...decidedBlock({ decided, decisions }),
   ];
 }
@@ -532,10 +538,10 @@ export function buildFreshBrief({ repo, branch, base, mergeBase, ticket, outside
 // 2026-11-19: the known items of the fresh brief. An item in a touched file is an earlier diagnosis of the same
 // code: read first, it steered the reviewer, so it comes last, to be checked after the findings are written. The
 // other items are a count and the list's path (29 lines once), when the path is known. The framed brief keeps both lists.
-function knownFresh({ touched = [], other = [], decided = [], decisions = [], file = '' }) {
+function knownFresh({ touched = [], other = [], decided = [], decisions = [], file = '', backlog = false }) {
   const fmt = o => `- ${o.what}${o.where ? ` (${o.where})` : ''}`;
   return {
-    before: ['## Problems outside the ticket — known, do not report again', '',
+    before: [backlog ? BACKLOG_HEAD : KNOWN_HEAD, '',
       ...(!other.length ? ['- none'] : file ? [`- ${other.length} item(s), listed in ${file}. Open it only to see whether a finding of yours is already there.`] : other.map(fmt)), '',
       ...decidedBlock({ decided, decisions })],
     after: touched.length ? ['## After you wrote your findings, check these — known problems outside the ticket in the files this change touches: report one if this change alters or worsens it', '', ...touched.map(fmt), ''] : [],
@@ -1124,7 +1130,8 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
     const outsideText = listFile(outsideFile);
     // This task's own decisions (decisions.json). A broken file stops the brief by name; it is never read as "none".
     const decisions = decisionLines(readDecisions(notesDir));
-    const outside = { ...splitOutside(outsideItems(outsideText), changed), decided: decidedItems(outsideText), decisions };
+    // F14: the default list is the backlog: its items are open and not decided in this task (BACKLOG_HEAD).
+    const outside = { ...splitOutside(outsideItems(outsideText), changed), decided: decidedItems(outsideText), decisions, backlog: !o.outside };
     // 2026-11-18 (audit finding 4): a proof log that was asked for and is not there is a usage error, never skipped.
     const missingLog = (o['proof-log'] || []).find(f => !fs.existsSync(f));
     if (missingLog) throw new Error('--proof-log file not found: ' + missingLog);

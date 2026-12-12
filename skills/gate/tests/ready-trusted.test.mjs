@@ -32,7 +32,8 @@ function fixture({ ci = true } = {}) {
   // 2026-12-12 (PR 2 item 2): every size leaves the suite to that CI; `ci: false` makes a repo whose CI runs no suite,
   // so its suite runs here once, whatever the size.
   fs.mkdirSync(path.join(repo, '.github', 'workflows'), { recursive: true });
-  fs.writeFileSync(path.join(repo, '.github', 'workflows', 'ci.yml'), `on: pull_request\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ${ci ? 'node --test' : 'echo lint only'}\n`);
+  // Review F11 (2026-12-12): the CI must run the task's suite command itself (`node run full-suite`), not only some test command.
+  fs.writeFileSync(path.join(repo, '.github', 'workflows', 'ci.yml'), `on: pull_request\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ${ci ? 'node --test\n      - run: node run full-suite' : 'echo lint only'}\n`);
   gitIn(repo, 'add', 'a.js', '.github');
   gitIn(repo, 'commit', '-q', '-m', 'base');
   gitIn(repo, 'checkout', '-q', '-b', 'feat');
@@ -544,13 +545,16 @@ test('[A3.1] the budget of the size and the time used: ready, next and the PR re
   const ago = (min) => new Date(Date.now() - min * 60000).toISOString();
   note(fx, 'timer.tsv', [`${ago(40)}\tstep\tstart: the user's request`, `${ago(30)}\twait\tthe owner reads the plan`, `${ago(20)}\tstep\tcode`, ''].join('\n'));
   let out = (await cmd(fx, 'ready')).out;
-  assert.match(out, /^READY time: budget 20 min \(small, default\), used 30 min — budget reached: open items but a Blocker or a Bug went to the end list$/m, out);
-  assert.match((await cmd(fx, 'next', '--notes', fx.notes)).out, /^BUDGET REACHED: 30 of 20 min \(small, default\)/m);
+  // 2026-12-12 (owner, PR 2 item 6): past the budget is shown only; nothing stops and nothing moves to the end list.
+  assert.match(out, /^READY time: budget 20 min \(small, default\), used 30 min — past the budget; shown only, the work goes on$/m, out);
+  const nextOut = (await cmd(fx, 'next', '--notes', fx.notes)).out;
+  assert.match(nextOut, /^TIME: 30 of 20 min \(small, default\) — past the budget; shown only, the work goes on$/m, nextOut);
+  assert.doesNotMatch(nextOut, /BUDGET REACHED/);
   assert.match((await cmd(fx, 'pr-body')).out, /^\(time: budget 20 min \(small, default\), used 30 min/m);
   gitIn(fx.repo, 'config', 'sanad.budgetSmall', '45');
   out = (await cmd(fx, 'ready')).out;
   assert.match(out, /^READY time: budget 45 min \(small, git config sanad\.budgetSmall\), used 30 min$/m, out);
-  assert.doesNotMatch((await cmd(fx, 'next', '--notes', fx.notes)).out, /BUDGET REACHED/);
+  assert.doesNotMatch((await cmd(fx, 'next', '--notes', fx.notes)).out, /past the budget/);
   // Medium and Big have their own defaults.
   note(fx, 'size.txt', 'big\n');
   assert.match((await cmd(fx, 'ready')).out, /^READY time: budget 75 min \(big, default\), used 30 min$/m);
@@ -569,7 +573,7 @@ test('[A3.1] review: start keeps the task timer folder, so a later session still
   fs.writeFileSync(path.join(saved, 'timer.tsv'), [`${ago(25)}\tstep\tstart: the user's request`, ''].join('\n'));
   const keep = process.env.CLAUDE_CODE_SESSION_ID;
   process.env.CLAUDE_CODE_SESSION_ID = 'another-session';
-  try { assert.match((await cmd(fx, 'ready')).out, /^READY time: budget 20 min \(small, default\), used 25 min — budget reached/m); }
+  try { assert.match((await cmd(fx, 'ready')).out, /^READY time: budget 20 min \(small, default\), used 25 min — past the budget; shown only, the work goes on$/m); }
   finally { if (keep === undefined) delete process.env.CLAUDE_CODE_SESSION_ID; else process.env.CLAUDE_CODE_SESSION_ID = keep; }
 });
 

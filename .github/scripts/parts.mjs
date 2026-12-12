@@ -31,6 +31,7 @@ export const PARTS = [
     'red-proof-named-tests.test.mjs', 'red-proof-one-run.test.mjs', 'red-proof-stuck-db.test.mjs', 'red-proof-v1.test.mjs',
     'review-brief-code.test.mjs', 'right-first-time.test.mjs', 'stack.test.mjs', 'test-machine-lock.test.mjs',
     'pr2-proof-machine-lock.test.mjs', 'pr2-proof-heavy-jobs.test.mjs', 'pr2-proof-helper-tests.test.mjs',
+    'pr2-review-lock.test.mjs',
   ] },
   { name: 'gate-2', folder: GATE, files: [
     'evidence-line-guards-round3.test.mjs', 'evidence-remote.test.mjs', 'last2-plan-places.test.mjs',
@@ -64,6 +65,7 @@ export const PARTS = [
     'proof-record-breaks.test.mjs', 'proof-record-identity.test.mjs', 'red-proof-nothing.test.mjs',
     'review-score.test.mjs', 'scope-rules.test.mjs', 'size-check.test.mjs', 'wait-job.test.mjs',
     'pr1-lock-heartbeat.test.mjs', 'pr1-pr108-open-items.test.mjs', 'pr2-learn-store.test.mjs', 'pr2-questions-mid-task.test.mjs',
+    'pr2-review-gate.test.mjs',
   ] },
   { name: 'gate-6', folder: GATE, files: [
     'breaks-small-refused.test.mjs', 'breaks.test.mjs', 'check-specs.test.mjs', 'ci-windows-paths.test.mjs',

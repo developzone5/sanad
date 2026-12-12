@@ -8,7 +8,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { holdTestMachine, lockDir, THIS_PC, HELD_ENV } from '../scripts/test-machine-lock.mjs';
+// A namespace import: on code without these exports each test fails by its first assertion, never by a load error.
+import * as lock from '../scripts/test-machine-lock.mjs';
+const { holdTestMachine, lockDir, THIS_PC, HELD_ENV } = lock;
+const exported = () => {
+  assert.equal(typeof lock.THIS_PC, 'string', 'THIS_PC is exported');
+  assert.equal(typeof lock.HELD_ENV, 'string', 'HELD_ENV is exported');
+};
 
 const LOCK = pathToFileURL(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'test-machine-lock.mjs')).href;
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pr2-proof-lock-'));
@@ -34,6 +40,7 @@ ${once ? "console.log(free ? 'GOT' : 'NONE'); if (free) free(); process.exit(0);
 }
 
 test('a hold of this PC alone waits for a run of its own side; a two-sided hold does not', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async () => {
+  exported();
   const other = holder('check');
   try {
     assert.equal(await other.first, 'HELD');
@@ -50,6 +57,7 @@ test('a hold of this PC alone waits for a run of its own side; a two-sided hold 
 });
 
 test('a proof waits for a check on this PC, and goes on once the check ends', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async () => {
+  exported();
   const check = holder('check');
   assert.equal(await check.first, 'HELD');
   let settled = false;
@@ -64,6 +72,7 @@ test('a proof waits for a check on this PC, and goes on once the check ends', { 
 });
 
 test('a process the holder started goes on at once; a named holder without a live lock file does not count', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async () => {
+  exported();
   const free = await holdTestMachine(THIS_PC, 'proof', 'parent proof', { alone: true, waitMs: 400, stepMs: 50, say: () => {} });
   assert.equal(typeof free, 'function');
   try {
@@ -84,6 +93,7 @@ test('a process the holder started goes on at once; a named holder without a liv
 });
 
 test('two holds in one process share this PC: the lock file stays until the last release', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async () => {
+  exported();
   const file = path.join(lockDir(THIS_PC), `check-${process.pid}.json`);
   const [a, b] = await Promise.all([
     holdTestMachine(THIS_PC, 'check', 'first', { alone: true, waitMs: 400, stepMs: 50, say: () => {} }),

@@ -95,7 +95,9 @@ test('D14: the review brief reads the repository\'s backlog file, not a still-se
   assert.doesNotMatch(brief, /old item/);
 });
 
-test('D14: verdict --gate appends the end list\'s outside-the-ticket items to the backlog, once each', async () => {
+// Review F14 (2026-12-12): the gate wrote the end list's outside items into the backlog with no owner step. Edited: the gate
+// now only prints them and the decide command; the owner's end-list answer (decide --kind outside) adds them, once each.
+test('D14 [F14]: verdict --gate prints the outside items and writes nothing; decide --kind outside adds them, once each', async () => {
   const state = fresh('state');
   const env = { ...baseEnv, SANAD_STATE_DIR: state };
   const { repo } = repoWith(env);
@@ -111,11 +113,24 @@ test('D14: verdict --gate appends the end list\'s outside-the-ticket items to th
     const gate = async () => { let text = ''; await runVerdict({ command: 'verdict', gate: true, notes, goals: '1', reports: report, gateRecords: async () => ({ top: repo }), ready: async () => 0 }, (s) => { text += s; }); return text; };
     const file = backlogFile(repo, env).replace(/\\/g, '/');
     assert.ok(file.startsWith(state.replace(/\\/g, '/')));
-    let text = await gate();
-    assert.ok(text.includes(`BACKLOG: ${file} · 2 outside-the-ticket item(s) added, 0 already there\n`), text);
+    const text = await gate();
+    assert.match(text, /^BACKLOG: 2 outside-the-ticket item\(s\) on the end list, not written: the owner's end-list answer decides/m);
+    assert.match(text, /^NEXT: node .*notes\.mjs"? decide --kind outside --words "<his words>" --repo /m);
+    assert.match(text, /^BACKLOG ITEM: e\.js:4 — the import skips blank rows$/m);
+    assert.deepEqual(readBacklog(repo, env), [], 'the gate writes nothing to the backlog');
+    assert.equal(fs.existsSync(file), false);
+    // The owner's end-list answer, in his session log.
+    const said = 'Keep both of those out of this PR, put them in the backlog';
+    const log = path.join(fresh('log'), 's.jsonl');
+    fs.writeFileSync(log, JSON.stringify({ type: 'user', message: { role: 'user', content: said }, timestamp: new Date().toISOString(), origin: { kind: 'human' }, userType: 'external', promptId: 'p1' }) + '\n');
+    const decide = () => spawnSync(process.execPath, [path.join(scripts, 'notes.mjs'), 'decide', '--kind', 'outside', '--words', said, '--repo', repo, '--notes', notes, '--transcript', log], { encoding: 'utf8', windowsHide: true, env });
+    let r = decide();
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.ok(r.stdout.includes(`BACKLOG: ${file} · 2 outside-the-ticket item(s) added, 0 already there\n`), r.stdout);
     assert.deepEqual(readBacklog(repo, env), ['e.js:4 — the import skips blank rows', 'f.js:8 — the label is not translated']);
-    text = await gate();
-    assert.ok(text.includes(`BACKLOG: ${file} · 0 outside-the-ticket item(s) added, 2 already there\n`), text);
+    r = decide();
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.ok(r.stdout.includes(`BACKLOG: ${file} · 0 outside-the-ticket item(s) added, 2 already there\n`), r.stdout);
     assert.equal(readBacklog(repo, env).length, 2);
   } finally {
     process.chdir(before.dir);

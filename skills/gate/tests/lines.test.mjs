@@ -86,11 +86,16 @@ test("--drop T2 with the user's words keeps T3 as T3 and changes no other byte o
 });
 
 test('--drop is refused with no words, with blank words, twice, for a number that is not there, and for the last line left', () => {
-  // 2026-12-12 (owner, PR 2 item 5, D5): a short reply counts; the old 8-character floor is gone.
+  // 2026-12-12 (owner, PR 2 item 5, D5): a short reply counts; the old 8-character floor is gone. Review F8: a reply under
+  // 8 characters counts only when it is the owner's whole newest message in the session (--transcript names the log here).
+  const log = (said) => { const file = path.join(fs.mkdtempSync(path.join(root, 'log-')), 's.jsonl'); fs.writeFileSync(file, ['drop T2?', said].map((t, i) => JSON.stringify({ type: 'user', message: { role: 'user', content: t }, timestamp: new Date(Date.UTC(2026, 11, 12, 9, 0, i)).toISOString(), origin: { kind: 'human' }, userType: 'external', promptId: 'p' + i }) + '\n').join('')); return file; };
   for (const short of ['skip it', '   a   b  ', 'ok']) {
     const one = path.join(fs.mkdtempSync(path.join(root, 'drop-')), 'lines.md');
     fs.writeFileSync(one, THREE);
-    const r = run(['--drop', 'T2', '--words', short, '--out', one]);
+    const no = run(['--drop', 'T2', '--words', short, '--out', one, '--transcript', log('no, keep it')]);
+    assert.equal(no.status, 2, short + '\n' + no.stdout + no.stderr);
+    assert.match(no.stderr, /short words count only when they are the owner's whole newest message/);
+    const r = run(['--drop', 'T2', '--words', short, '--out', one, '--transcript', log(short)]);
     assert.equal(r.status, 0, short + '\n' + r.stdout + r.stderr);
     assert.deepEqual(droppedLines(fs.readFileSync(one, 'utf8')), [2]);
   }

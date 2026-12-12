@@ -127,3 +127,39 @@ test('vitest and jest get the files and a -t pattern of the named tests', () => 
   const j = narrowRun(['jest'], r.tests, { cwd: repo, top: repo });
   assert.deepEqual(j.runs[1], ['jest', 'test/util\\.test\\.mjs', '-t', '(?:adds two numbers|doubles through a helper)']);
 });
+
+// PR 2 review, F3: a changed file with no traced reader was dropped when another changed file had readers, and a deleted
+// file lost the edges to its readers, so the narrowed run left out tests the fix needed.
+test('F3: a changed file no test reads, a deleted file, or a package or runner file beside a read one gives the whole command', () => {
+  const repo = fixture();
+  const command = [process.execPath, '--test', 'test/*.test.mjs'];
+  const git = (...a) => execFileSync('git', a, { cwd: repo, encoding: 'utf8', windowsHide: true, env: gitEnv });
+  const wholeFor = (changed) => {
+    const r = testsReading({ top: repo, changed });
+    const n = narrowRun(command, r.tests, { cwd: repo, top: repo, whole: r.whole });
+    return { files: r.whole.map((w) => w.file), narrowed: n.narrowed, runs: n.runs };
+  };
+  // The helper alone still narrows.
+  assert.equal(wholeFor(['src/util.mjs']).narrowed, true);
+  // Beside it, a file no test reads.
+  const lonely = wholeFor(['src/util.mjs', 'src/lonely.mjs']);
+  assert.deepEqual(lonely.files, ['src/lonely.mjs']);
+  assert.equal(lonely.narrowed, false);
+  assert.deepEqual(lonely.runs, [command]);
+  // Beside it, a package, lock or test runner settings file (no import names one).
+  for (const file of ['package.json', 'package-lock.json', 'tsconfig.json', 'vitest.config.ts', 'web/jest.config.js', 'pnpm-lock.yaml']) {
+    const r = wholeFor(['src/util.mjs', file]);
+    assert.deepEqual(r.files, [file], file);
+    assert.equal(r.narrowed, false, file);
+  }
+  // Beside it, a deleted file whose test still imports it: committed, or only gone from the work folder.
+  fs.rmSync(path.join(repo, 'src/calc.mjs'));
+  git('add', '-A'); git('commit', '-qm', 'drop calc');
+  const deleted = wholeFor(['src/util.mjs', 'src/calc.mjs']);
+  assert.deepEqual(deleted.files, ['src/calc.mjs']);
+  assert.equal(deleted.narrowed, false);
+  fs.rmSync(path.join(repo, 'src/far.mjs'));
+  const gone = wholeFor(['src/util.mjs', 'src/far.mjs']);
+  assert.deepEqual(gone.files, ['src/far.mjs']);
+  assert.equal(gone.narrowed, false);
+});

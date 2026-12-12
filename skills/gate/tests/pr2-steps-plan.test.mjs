@@ -43,15 +43,26 @@ function notesWith(name, files) {
 }
 const SIDES = [{ name: 'api', cwd: '/r/api', test: 'dotnet test Api.Tests', server: true }, { name: 'page', cwd: '/r/web', test: 'npx vitest run a.test.ts' }];
 
-test('[D3] the start warms the proof\'s copies on one PC too, one background line for each side', () => {
+// Review F15 (2026-12-12): the warm lines were printed twice, by the start step and by the plan step. Edited: on one PC the
+// plan step warms each side (once); with a second PC the start step warms its server sides, as before PR 2, and the plan
+// names that instead of a second line.
+test('[D3][F15] the proof\'s copies are warmed once, one background line for each side: the plan on one PC, the start with a second PC', () => {
   const c = { gate: '/g', repo: '/r', notes: '/n', base: 'b', engine: 'claude', size: 'small', sides: SIDES };
-  const one = shown(lines('start', c, facts({ has: { lines: false } })));
-  assert.match(one, /BACKGROUND \$ node \/g\/red-proof\.mjs --repo \/r --warm --cwd \/r\/api -- dotnet test Api\.Tests/);
-  assert.match(one, /BACKGROUND \$ node \/g\/red-proof\.mjs --repo \/r --warm --cwd \/r\/web -- npx vitest run a\.test\.ts/);
-  // With a second PC: its server sides only, as before.
-  const two = shown(lines('start', c, facts({ has: { lines: false }, switches: { remoteHost: 'pc2' } })));
-  assert.match(two, /--warm --cwd \/r\/api -- dotnet test/);
-  assert.doesNotMatch(two, /--warm --cwd \/r\/web/);
+  const warmCount = (text) => text.split('\n').filter((l) => /BACKGROUND \$ node \/g\/red-proof\.mjs --repo \S+ --warm /.test(l)).length;
+  const startOne = shown(lines('start', c, facts({ has: { lines: false } })));
+  const planOne = shown(lines('size', c, facts()));
+  assert.equal(warmCount(startOne), 0, 'one PC: the start step prints no warm line\n' + startOne);
+  assert.match(planOne, /BACKGROUND \$ node \/g\/red-proof\.mjs --repo \S+ --warm --cwd \/r\/api -- dotnet test Api\.Tests/);
+  assert.match(planOne, /BACKGROUND \$ node \/g\/red-proof\.mjs --repo \S+ --warm --cwd \/r\/web -- npx vitest run a\.test\.ts/);
+  assert.equal(warmCount(startOne + '\n' + planOne), 2, 'one line per side, in all');
+  // With a second PC: its server sides only, at the start, as before; the plan prints no second warm line.
+  const two = facts({ has: { lines: false }, switches: { remoteHost: 'pc2' } });
+  const startTwo = shown(lines('start', c, two));
+  const planTwo = shown(lines('size', c, facts({ switches: { remoteHost: 'pc2' } })));
+  assert.match(startTwo, /--warm --cwd \/r\/api -- dotnet test/);
+  assert.doesNotMatch(startTwo, /--warm --cwd \/r\/web/);
+  assert.equal(warmCount(planTwo), 0, planTwo);
+  assert.match(planTwo, /the proof's copies on the second PC: warmed by the start step's background line/);
 });
 
 test('[D5][D9] the plan stop is the only place for a question, and names the background jobs: warm, build, test brief', () => {
@@ -65,7 +76,8 @@ test('[D5][D9] the plan stop is the only place for a question, and names the bac
   assert.match(out, /After the go no question is asked: for every choice take your pick, or the safe default/);
   assert.match(out, /DECIDED: <choice> — <reason> \(notes\.mjs decide --kind mine\)/);
   assert.match(out, /BACKGROUND \$ node \/g\/red-proof\.mjs --repo \S+ --warm --cwd \/r\/web -- npx vitest run a\.test\.ts/);
-  assert.match(out, new RegExp(`BACKGROUND \\$ cd ${repo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} && dotnet build App\\.sln`));
+  // Review F2 (2026-12-12): edited — the build holds this PC's lock through test-machine-lock.mjs run.
+  assert.match(out, new RegExp(`BACKGROUND \\$ cd ${repo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} && node /g/test-machine-lock\\.mjs run -- 'dotnet build App\\.sln'`));
   assert.match(out, new RegExp(`write the test brief now[^\\n]*save it as ${notes.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/test-brief\\.md`));
   // A repository with no saved build command: the plan says so, and prints no build line.
   const bare = repoWith('plan-bare');

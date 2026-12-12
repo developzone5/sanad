@@ -8,7 +8,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { sessionUsage, taskReport } from '../scripts/sanad-timer.mjs';
+// A namespace import (red-proof setup fix): on the code before PR 2 the module loads, and each test that needs a new
+// export fails on its first assertion that the export exists, never on a load error.
+import * as timer from '../scripts/sanad-timer.mjs';
+const has = (name) => assert.equal(typeof timer[name], 'function', `${name} is exported`);
+const sessionUsage = (...a) => { has('sessionUsage'); return timer.sessionUsage(...a); };
+const taskReport = (...a) => { has('taskReport'); return timer.taskReport(...a); };
 
 const scripts = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts');
 const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'pr2-task-report-')));
@@ -99,5 +104,38 @@ test('D13: notes.mjs verdict --gate prints the task report', async () => {
   } finally {
     process.chdir(before.dir);
     if (before.projects === undefined) delete process.env.SANAD_PROJECTS_DIR; else process.env.SANAD_PROJECTS_DIR = before.projects;
+  }
+});
+
+// Review F10 (2026-12-12): a task that spans two sessions (a resume) was counted from one log. Every session log of the
+// repository's project folder with a reply inside the task's time is summed now, a reply copied into both counts once,
+// a log of another time counts nothing, and the line names how many logs were read and counted.
+test('[F10] the report sums every session log of the repository with replies inside the task\'s time, and names the count', async () => {
+  has('logsUsage');
+  has('projectLogs');
+  const projects = fresh('projects');
+  const repo = fresh('repo');
+  const folder = path.join(projects, path.resolve(repo).replace(/[^A-Za-z0-9]/g, '-'));
+  fs.mkdirSync(folder, { recursive: true });
+  // The first session: two replies in the task's time. The resumed session: the copied m1, and one new reply. A third
+  // session of another day: not counted.
+  fs.writeFileSync(path.join(folder, 'first.jsonl'), [reply('10:05', 'm1', 'q1', { input_tokens: 10, output_tokens: 1 }), reply('10:20', 'm2', 'q2', { input_tokens: 20, output_tokens: 2 })].join('\n') + '\n');
+  fs.writeFileSync(path.join(folder, 'resumed.jsonl'), [reply('10:05', 'm1', 'q1', { input_tokens: 10, output_tokens: 1 }), reply('10:45', 'm9', 'q9', { input_tokens: 300, output_tokens: 3 })].join('\n') + '\n');
+  fs.writeFileSync(path.join(folder, 'other.jsonl'), JSON.stringify({ type: 'assistant', timestamp: '2026-12-01T10:00:00.000Z', requestId: 'x', message: { id: 'mx', usage: { input_tokens: 5000, output_tokens: 5000 } } }) + '\n');
+  const notes = task('small');
+  fs.writeFileSync(path.join(notes, 'task.json'), JSON.stringify({ repo }) + '\n');
+  const keep = process.env.SANAD_PROJECTS_DIR;
+  process.env.SANAD_PROJECTS_DIR = projects;
+  try {
+    const logs = await timer.projectLogs(repo);
+    assert.equal(logs.length, 3, logs.join('\n'));
+    const text = timer.taskReport(notes, { transcripts: logs });
+    assert.match(text, /^TASK REPORT: usage — input 330 · output 6 · cache write 0 · cache read 0 tokens \(3 replies · 2 of 3 session logs read had replies inside the task's time\)$/m, text);
+    // The timer command reads them too, from the notes folder's task.json.
+    const r = spawnSync(process.execPath, [path.join(scripts, 'sanad-timer.mjs'), 'task-report', notes], { encoding: 'utf8', windowsHide: true, env: { ...process.env } });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /^TASK REPORT: usage — input 330 · .*2 of 3 session logs read/m);
+  } finally {
+    if (keep === undefined) delete process.env.SANAD_PROJECTS_DIR; else process.env.SANAD_PROJECTS_DIR = keep;
   }
 });

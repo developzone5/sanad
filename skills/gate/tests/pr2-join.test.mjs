@@ -38,7 +38,7 @@ async function task({ ci = true } = {}) {
   gitIn(repo, 'init', '-q', '-b', 'base');
   fs.writeFileSync(path.join(repo, 'a.js'), 'export const a = 1;\n');
   fs.mkdirSync(path.join(repo, '.github', 'workflows'), { recursive: true });
-  fs.writeFileSync(path.join(repo, '.github', 'workflows', 'ci.yml'), `on: pull_request\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ${ci ? 'node --test' : 'echo lint'}\n`);
+  fs.writeFileSync(path.join(repo, '.github', 'workflows', 'ci.yml'), `on: pull_request\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ${ci ? 'node --test\n      - run: node run full-suite' : 'echo lint'}\n`);
   gitIn(repo, 'add', 'a.js', '.github');
   gitIn(repo, 'commit', '-q', '-m', 'base');
   gitIn(repo, 'checkout', '-q', '-b', 'feat');
@@ -174,7 +174,27 @@ test('[I9] sanad.mjs end prints the TASK REPORT after END DONE, with the tokens 
   const out = lines.join('\n');
   assert.match(out, /^END DONE/m, out);
   assert.ok(out.indexOf('TASK REPORT:') > out.indexOf('END DONE'), out);
-  assert.match(out, /^TASK REPORT: usage — input 1,200 · output 34 · cache write 5 · cache read 7 tokens \(1 reply, from the session log\)$/m);
+  // Review F10: every session log of the repository is read; the line names how many were read and counted.
+  assert.match(out, /^TASK REPORT: usage — input 1,200 · output 34 · cache write 5 · cache read 7 tokens \(1 reply · 1 of 1 session log read had replies inside the task's time\)$/m);
+});
+
+test('[F10] sanad.mjs end prints the TASK REPORT once: the gate step printed it, so end adds none', async () => {
+  const fx = await task();
+  // The stand-in `node` prints the report for the gate step (notes.mjs verdict --gate), as the real gate does.
+  const shim = path.join(fx.dir, 'shim');
+  fs.mkdirSync(shim);
+  fs.writeFileSync(path.join(shim, 'node'), '#!/bin/sh\ncase "$*" in *"verdict --gate"*) echo "TASK REPORT: time — 1 min wall"; echo "TASK REPORT: usage — input 1";; esac\nexit 0\n', { mode: 0o755 });
+  const keep = { PATH: process.env.PATH, SANAD_PROJECTS_DIR: process.env.SANAD_PROJECTS_DIR };
+  process.env.PATH = shim + path.delimiter + process.env.PATH;
+  process.env.SANAD_PROJECTS_DIR = path.join(fx.dir, 'projects');
+  process.env.SANAD_STATE_DIR = fx.state;
+  const lines = [];
+  try { await sanad.main(['end', '--repo', fx.repo, '--notes', fx.notes], (l) => lines.push(l), {}); }
+  finally { process.env.PATH = keep.PATH; if (keep.SANAD_PROJECTS_DIR === undefined) delete process.env.SANAD_PROJECTS_DIR; else process.env.SANAD_PROJECTS_DIR = keep.SANAD_PROJECTS_DIR; }
+  const out = lines.join('\n');
+  assert.match(out, /^END DONE/m, out);
+  assert.equal(lines.filter((l) => /TASK REPORT: time/.test(l)).length, 1, out);
+  assert.equal(lines.filter((l) => /TASK REPORT: usage/.test(l)).length, 1, out);
 });
 
 test('[I10] on a fix after a review the fast check runs only the test files that read the changed file; the gate\'s run stays whole', () => {

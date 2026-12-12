@@ -7,7 +7,9 @@
 //
 //   <state>/backlog/<repository folder name>-<hash of the main checkout>.md
 //
-// <state> is SANAD_STATE_DIR, else ~/.claude/state. Every worktree of a repository shares the main checkout's file.
+// <state> is SANAD_STATE_DIR (made absolute), else ~/.claude/state. A state folder inside the repository is refused (review
+// F13): nothing is written, and the command says to set SANAD_STATE_DIR outside it. Every worktree of a repository shares
+// the main checkout's file.
 // Each item is one bullet line, "- <date> · <what>", the shape review-brief.mjs reads as known problems (a CLOSED,
 // FIXED or MERGED word in a line marks it done). An item already in the file (same words, any case, any date, done
 // or not) is never added twice. `sanad.outsideList` is no longer read (a retired setting).
@@ -23,11 +25,31 @@ import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { isMain } from './is-main.mjs';
 
-const stateOf = (env) => (env && env.SANAD_STATE_DIR) || path.join(os.homedir(), '.claude', 'state');
+// Review F13 (2026-12-12): a relative SANAD_STATE_DIR ("state") was read from the folder the command ran in, so the backlog
+// was written inside the project. The state folder is made absolute here, and a state folder inside the repository is
+// refused (stateInside, addToBacklog, main): Sanad never adds its own files inside a project repository.
+const stateOf = (env) => path.resolve((env && env.SANAD_STATE_DIR) || path.join(os.homedir(), '.claude', 'state'));
 const gitOr = (dir, args) => {
   try { return execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).trim(); } catch { return ''; }
 };
 const real = (p) => { try { return fs.realpathSync.native(p); } catch { return path.resolve(p); } };
+// The real path of a folder that may not exist yet: its nearest real parent, then the rest as written.
+const realUp = (p) => { let at = path.resolve(p); const rest = []; while (!fs.existsSync(at)) { const up = path.dirname(at); if (up === at) return path.resolve(p); rest.unshift(path.basename(at)); at = up; } return path.join(real(at), ...rest); };
+const within = (outer, inner) => { const rel = path.relative(outer, inner); return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel)); };
+const same = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+
+/** The repository folder (work tree or main checkout) the Sanad state folder lies in, or '' when it lies outside both. */
+export function stateInside(top, env = process.env) {
+  const state = same(realUp(stateOf(env)));
+  const abs = path.resolve(String(top || '.'));
+  const tree = gitOr(abs, ['rev-parse', '--show-toplevel']);
+  for (const dir of [tree ? real(tree) : '', tree ? mainCheckout(top) : ''].filter(Boolean)) if (within(same(dir), state)) return dir;
+  return '';
+}
+const refuseInside = (top, env) => {
+  const dir = stateInside(top, env);
+  if (dir) throw new Error(`the Sanad state folder ${stateOf(env).replace(/\\/g, '/')} is inside the repository ${dir.replace(/\\/g, '/')}: Sanad never writes its own files there. Set SANAD_STATE_DIR to an absolute folder outside the repository`);
+};
 
 /** The main checkout of the repository a folder is in (a worktree gives its main checkout); outside git, the folder. */
 export function mainCheckout(top) {
@@ -66,6 +88,7 @@ export function readBacklog(top, env = process.env) {
  * out. The file and its folder are made when missing; nothing is written when nothing is new.
  */
 export function addToBacklog(top, items, env = process.env, now = new Date()) {
+  refuseInside(top, env);
   const file = backlogFile(top, env);
   const known = new Set(readBacklog(top, env).map(keyOf));
   const added = [], skipped = [];
@@ -101,6 +124,7 @@ function parse(argv) {
 export function main(argv = process.argv.slice(2), out = (s) => process.stdout.write(s), env = process.env) {
   const o = parse(argv);
   const top = path.resolve(o.repo || process.cwd());
+  refuseInside(top, env);
   const file = backlogFile(top, env).replace(/\\/g, '/');
   if (o.command === 'path') { out(file + '\n'); return 0; }
   if (o.command === 'show') {

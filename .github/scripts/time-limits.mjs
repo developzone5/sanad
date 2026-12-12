@@ -47,7 +47,7 @@ export const TIME_LIMIT_TESTS = [
   { file: 'skills/gate/tests/notes-dir.test.mjs', title: 'two processes add pins at once and every pin is kept, each with its own round', timing: /ERR locked / },
   { file: 'skills/gate/tests/proof-record-breaks.test.mjs', title: 'two processes write their breaks at the same time: every result is kept', timing: /RECORD_BUSY|record busy: another writer/ },
   { file: 'skills/gate/tests/proof-record-breaks.test.mjs', title: 'a lock held by a live writer: the second writer waits for it and writes after', timing: /RECORD_BUSY|record busy: another writer/ },
-  { file: 'skills/gate/tests/ready-trusted.test.mjs', title: '[A3.1] the budget of the size and the time used: ready, next and the PR report show them; the setting wins', timing: /used 3[1-9] min|BUDGET REACHED: 3[1-9] of/ },
+  { file: 'skills/gate/tests/ready-trusted.test.mjs', title: '[A3.1] the budget of the size and the time used: ready, next and the PR report show them; the setting wins', timing: /used 3[1-9] min/ },
   { file: 'skills/gate/tests/ready-trusted.test.mjs', title: '[A3.1] review: start keeps the task timer folder, so a later session still reads the time used', timing: /used 2[6-9] min/ },
   // The other process holds the lock for 1.2 to 1.5 s: on a busy machine that is over before the test starts to wait.
   { file: 'skills/gate/tests/test-machine-lock.test.mjs', title: 'a test run waits while a proof holds the machine, and goes on when the proof ends', timing: /AssertionError[^\n]*: the check did not wait/ },
@@ -103,6 +103,9 @@ export const TIME_LIMIT_TESTS = [
     'two holds in one process share this PC: the lock file stays until the last release'),
   ...inTool('skills/gate/tests/pr2-proof-heavy-jobs.test.mjs',
     'red-proof --warm waits while a test run holds this PC (one PC, no second PC), then warms'),
+  ...inTool('skills/gate/tests/pr2-review-lock.test.mjs',
+    'F2: a build in pre-review waits while a proof holds this PC, and runs once it ends',
+    'F2: test-machine-lock.mjs run waits while another heavy job holds this PC'),
   ...inTool('skills/gate/tests/pr2-steps-together.test.mjs',
     '[D1] the round starts the checks, the proof and the tests at once, and prints each step whole'),
   ...inTool('skills/gate/tests/red-proof-resume.test.mjs',

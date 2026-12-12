@@ -16,7 +16,8 @@
 //   --drop T3 --words "<the user's words>" --out <notes>/lines.md (or --notes <dir>)
 //       Rewrites that one line in place as `T3. [dropped by the user: "<words>"] <the line>`. No line gets a new
 //       number. Refused: no words, a line that is dropped already, the last line that is left.
-//       2026-12-12 (owner, PR 2 item 5): "Accept the owner's short reply": one word ("go", "ok", "تم") is enough.
+//       2026-12-12 (owner, PR 2 item 5): "Accept the owner's short reply": one word ("go", "ok", "تم") is enough, when it
+//       is the owner's whole newest message in the session (review F8; --transcript <log>, else --repo or the task's repo).
 //   --drop T2 --go "<the owner's go, quoted>" --out <notes>/lines.md
 //       2026-11-25 (owner, test 4: a line of background had no check line and failed two checks): a sentence that is only
 //       background is shown in the plan as `T2: background, no check`, and the owner's go on that plan is the words that
@@ -150,7 +151,7 @@ export function seedCheck(linesText, { date = new Date() } = {}) {
   return { count: lines.length, numbers: live.map((x) => x.n), text: [`# Check lines (seeded from the ticket lines, ${date.toISOString().slice(0, 10)}): rewrite each as the result the change must prove`, '', ...lines, ''].join('\n') };
 }
 
-function main(argv) {
+async function main(argv) {
   const opt = (name) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
   const from = opt('--from'), out = opt('--out'), noTicket = argv.includes('--no-ticket'), repo = opt('--repo');
   const notes = opt('--notes');
@@ -179,6 +180,13 @@ function main(argv) {
     // Review (2026-11-25): `--go "No."` closed a ticket line. The quoted go must say yes: go, yes, ok, okay or approved.
     // 2026-12-12 (owner, PR 2 item 5): a short Arabic yes counts too (تم, تمام, نعم, موافق).
     if (go !== null && !/(?<![\p{L}])(?:go|yes|ok|okay|approved?|تم|تمام|نعم|موافق)(?![\p{L}])/iu.test(go)) throw new Error(`--go "${go}" holds no go (go, yes, ok, approved, تم or نعم): only the owner's go on the plan closes a background sentence`);
+    // Review F8 (2026-12-12): short --words (under 8 characters) count only as the owner's whole newest message in this
+    // session (notes.mjs shortWordsRefusal); the session is found from --transcript, --repo or the notes folder's task.
+    if (go === null && typeof opt('--words') === 'string' && !opt('--words').startsWith('--')) {
+      const { shortWordsRefusal } = await import('./notes.mjs');
+      const why = shortWordsRefusal(opt('--words'), { transcript: opt('--transcript'), repo: repo ? path.resolve(repo) : undefined, notes: notes ? path.resolve(notes) : path.dirname(path.resolve(file)) });
+      if (why) throw new Error(`--drop not written: ${why}`);
+    }
     const dropped = dropLine(text, opt('--drop'), go !== null ? `background, no check; the owner's go on the plan: ${go}` : opt('--words'));
     fs.writeFileSync(file, dropped.text);
     process.stdout.write(`LINES: T${dropped.n} dropped by the user: "${dropped.words}" — ${path.resolve(file)}; no line has a new number\n`);
@@ -227,7 +235,7 @@ function ticketSetting(repo) {
 }
 
 if (isMain(import.meta.url)) {
-  try { main(process.argv.slice(2)); }
+  try { await main(process.argv.slice(2)); }
   catch (error) {
     process.stderr.write('LINES: ' + error.message + '\nUsage: node lines.mjs --from <ticket text file> --out <notes>/lines.md [--no-ticket --repo <path>]\n' +
       '       node lines.mjs --drop T<n> --words "<the user\'s words>" --out <notes>/lines.md\n' +

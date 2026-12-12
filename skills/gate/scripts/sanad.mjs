@@ -45,7 +45,7 @@ import { ticketIdsIn, ticketRule, ticketTextOf } from './check-commits.mjs';
 import { beforeProofPassed, notesInputs, BEFORE_PROOF_FILES, readFullRun, fullRunFits, cacheFile, workTree } from './pre-review-cache.mjs';
 import { sessionRuns, seenReceipts, seenRecord, reviewRecord, firstRound, taskStartSeen, shapeLine, launchPrompts, recordLine } from './trusted.mjs';
 import { startRoundRecord, HELD_LINE, ownRoundCall, launchTimes, seenRounds, roundHolds, roundReceipts, roundReceiptWhy, fullRunTime, filteredRunSeen } from './run-record.mjs';
-import { due, render, switchLines, breakPlan, askOwner, pathFor, pageSide, GATE_DIR, REMOTE_DIR, q } from './steps.mjs';
+import { due, render, switchLines, breakPlan, pathFor, pageSide, GATE_DIR, REMOTE_DIR, q } from './steps.mjs';
 import { readProject, projectLines } from './project.mjs';
 import { planFacts, ADDED_MARK } from './plan-places.mjs';
 import { testsReading, narrowRun } from './helper-tests.mjs';
@@ -106,14 +106,10 @@ export function leftToCi(size, cover) {
   if (!CI_SIZES.includes(String(size || ''))) return false;
   return TEXT_SIZES.includes(size) || Boolean(cover && cover.all);
 }
-// 2026-12-12 (owner, PR 2 item 8): "Delete the old slow path and the old sanad.* switches it used." These keys are read by
-// nothing any more: one still set changes nothing and blocks nothing. Session start names each one once, with what took
-// its place. Keys in lower case, as `git config --get-regexp` prints them.
-export const RETIRED = {
-  stopround: 'review rounds now go on until every note is closed',
-  latechecklines: 'the second look no longer waits for check lines',
-  outsidelist: 'items outside the ticket go to the one backlog file',
-};
+// 2026-12-12 (owner, PR 2 item 8): "Delete the old slow path and the old sanad.* switches it used." sanad.stopRound,
+// sanad.lateCheckLines and sanad.outsideList are read by nothing any more: one still set changes nothing and blocks
+// nothing. Session start names each one once, with what took its place; its RETIRED_KEYS list (hooks/session-start.js) is
+// the one source (review F15: the unused copy here is gone).
 // 2026-12-08 (owner, last fix part 2, C6; test 11 problem 12): "The PR text says 'left to CI' for a side only when the
 // repo's CI really runs that side's suite. Where it does not, a Small task runs that side's suite once and the text says
 // so." The repo's CI files are read, simply: a workflow that runs on a push or a pull request, with a step whose `run:`
@@ -206,7 +202,7 @@ export function ciRunsOnPr(head, base = '') {
  * The test steps of one workflow file: [{ dir, run }] (dir: '' for the top, null when it cannot be told). `base`: the PR's
  * base branch, for the triggers' branch filters (ciRunsOnPr).
  */
-export function ciTestSteps(text, base = '') {
+export function ciTestSteps(text, base = '', { all = false } = {}) {
   const lines = String(text || '').split(/\r?\n/);
   const out = [];
   const indent = (l) => l.length - l.trimStart().length;
@@ -217,9 +213,11 @@ export function ciTestSteps(text, base = '') {
   const fileDir = (lines.slice(0, jobsAt).map((l) => /^\s+working-directory:\s*(.+)$/.exec(l)).find(Boolean) || [])[1] || '';
   let jobDir = fileDir, stepsIndent = -1, step = null;
   const flush = () => {
-    if (!step || !TEST_RUN.test(step.run)) { step = null; return; }
+    // all (review F11): every run step, its `cd` left in the run for the reader (ciRunsCommand).
+    if (!step || (!all && !TEST_RUN.test(step.run))) { step = null; return; }
     const wd = step.wd !== undefined ? step.wd : jobDir;
     const dir = /\$\{\{/.test(wd) ? null : cleanDir(wd);
+    if (all) { out.push({ dir, run: step.run }); step = null; return; }
     // A `cd <folder>` before the test command moves it there (a cd with a variable cannot be told).
     const cdm = /(?:^|[;&|\n]\s*)cd\s+([^\s;&|]+)/.exec(step.run.slice(0, step.run.search(TEST_RUN)));
     const cd = cdm ? (/[$`]/.test(cdm[1]) ? null : cleanDir(cdm[1])) : '';
@@ -257,14 +255,22 @@ export function ciTestSteps(text, base = '') {
  * Whether the repo's CI runs the suite of every side of the task (the top when it has none): { all, missing: [{ name, why }] }.
  * One side CI does not run is enough to run the full suite here once.
  */
-export function ciCoverage(top, task, base = '') {
+export function ciCoverage(top, task, base = '', suite = null) {
+  // Review F11 (2026-12-12): with a suite command set (sanad.suite or start --suite), "left to CI" needs the CI to run that
+  // same command (normalCommand). Any other test command in the CI (a lint job's `node --test`, one side's tests) is not
+  // that suite: the suite then runs here once. `suite.folder`: repository-relative folder it must run in (null: any).
+  // The sides are read first, as before; with every side covered, the suite command itself is read too.
   const sides = sidesOfTask(task);
   const missing = [];
   for (const s of sides.length ? sides : [{ name: 'tests', cwd: '' }]) { const r = ciRunsSuite(top, s, base); if (!r.runs) missing.push({ name: s.name, why: r.why }); }
+  if (!missing.length && suite && suite.mark) {
+    const r = ciRunsCommand(top, suite.mark, suite.folder === undefined ? null : suite.folder, base);
+    if (!r.runs) missing.push({ name: 'the suite command', what: `the suite command \`${Array.isArray(suite.mark) ? suite.mark.join(' ') : suite.mark}\` (no pull-request job in .github/workflows runs it as written; another test command in the CI is not that suite)` });
+  }
   return { all: !missing.length, missing };
 }
-/** The PR text's words for a suite CI does not run: which side, and why. */
-const notByCi = (cover) => `the repo's CI does not run the suite of ${cover.missing.map((m) => `${m.name} (${m.why})`).join('; ')}`;
+/** The PR text's words for a suite CI does not run: which side, and why (or which suite command, F11). */
+const notByCi = (cover) => `the repo's CI does not run ${cover.missing.map((m) => m.what || `the suite of ${m.name} (${m.why})`).join('; ')}`;
 /**
  * Whether the repo's CI runs the suite of a side: { runs, why }. `side`: a side ({ cwd }) or a folder; '' is the top.
  * The check reads `.github/workflows/*.yml|yaml` of the repository at its top. `base`: the PR's base branch (a remote
@@ -289,6 +295,37 @@ export function ciRunsSuite(repo, side, base = '') {
     }
   }
   return { runs: false, why: `no CI job in .github/workflows runs a test command in ${where}` };
+}
+/**
+ * One command written the same way (F11): its words (markWords), the program by its file name in lower case (no folder,
+ * no .exe/.cmd/.bat), each path with forward slashes and no leading ./, joined by one space.
+ */
+export const normalCommand = (text) => markWords(text).map((w, i) => (i === 0 ? program(w) : String(w).replace(/\\/g, '/').replace(/^\.\//, ''))).join(' ');
+/**
+ * Whether a pull-request workflow of the repository runs this very command (normalCommand) in `folder` (repository-relative,
+ * '' for the top, null for any folder): { runs, why }. A step's run is read as commands split at new lines, `&&` and `;`; a
+ * `cd <folder>` among them moves the commands after it.
+ */
+export function ciRunsCommand(repo, mark, folder = '', base = '') {
+  const top = git(repo, ['rev-parse', '--show-toplevel']) || path.resolve(repo);
+  const into = String(base || git(top, ['config', '--get', 'sanad.integration']) || '').trim().replace(/^(?:refs\/remotes\/)?origin\//, '');
+  const want = normalCommand(mark), rel = folder === null ? null : cleanDir(folder), shown = Array.isArray(mark) ? mark.join(' ') : String(mark);
+  const where = rel === null ? 'any folder' : rel || 'the repository top';
+  const dir = path.join(top, '.github', 'workflows');
+  let names = [];
+  try { names = fs.readdirSync(dir).filter((n) => /\.ya?ml$/i.test(n)).sort(); } catch { return { runs: false, why: `the repo has no CI files (.github/workflows), so no CI job is known to run the suite \`${shown}\`` }; }
+  for (const n of names) {
+    for (const s of ciTestSteps(readText(path.join(dir, n)), into, { all: true })) {
+      if (s.dir === null) continue;
+      let at = s.dir;
+      for (const part of s.run.replace(/\\\r?\n/g, ' ').split(/\r?\n|&&|;/).map((x) => x.trim()).filter(Boolean)) {
+        const cd = /^cd\s+(\S+)$/.exec(part);
+        if (cd) { at = /[$`]/.test(cd[1]) ? null : [at, cleanDir(cd[1])].filter(Boolean).join('/'); if (at === null) break; continue; }
+        if ((rel === null || at === rel) && normalCommand(part) === want) return { runs: true, why: `.github/workflows/${n} runs the suite \`${shown}\`${at ? ` in ${at}` : ''}` };
+      }
+    }
+  }
+  return { runs: false, why: `no CI job in .github/workflows runs the suite command \`${shown}\` in ${where}` };
 }
 /** One folder, written either way (slashes, a trailing slash, and on Windows the letter case). */
 // 2026-12-01 (CI on main, the Windows runner): a receipt keeps the folder's real path (C:/Users/runneradmin/...) and a
@@ -700,7 +737,8 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
   const marked = Boolean(branchNow) && /^true$/i.test(git(top, ['config', '--get', `branch.${branchNow}.sanadNoTicket`]) || '');
   const ticket = { hasId: ticketText ? ticketIdsIn(ticketText).length > 0 : null, marked, required: ticketRule({ ticketRequired: sw.ticketrequired || '', noTicket: marked, notes: dir || '' }).required };
   // Where each owner switch came from: the last line git prints for a key wins.
-  // 2026-12-12 (owner, PR 2 item 8): sanad.stopRound retired (RETIRED): it is no switch, so no switch line names it.
+  // 2026-12-12 (owner, PR 2 item 8): sanad.stopRound is retired: it is no switch, so no switch line names it (the
+  // pattern below reads only the four live switches).
   const hits = new Map();
   for (const l of (git(top, ['config', '--show-origin', '--show-scope', '--get-regexp', '^sanad\.(ticketrequired|testsonlylane|designchoice|carrydecision)$']) || '').split(/\r?\n/)) {
     const m = /^(\S+)\t(\S+)\tsanad\.(\S+)\s*(.*)$/i.exec(l);
@@ -819,7 +857,9 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
   // suite run at all (loop.md "Text only": lint, a look at the screen, the two reviews), CI or not.
   // 2026-12-12 (owner, PR 2 item 2): every size, not only small (leftToCi). The CI files are read for every task, since
   // the size sized now at the gate may differ from the lane.
-  const ciCover = ciCoverage(top, task, base);
+  // Review F11: with a suite command set, the CI must run that same command (written the same way; in any folder, as the
+  // suite's own folder is a guess when the command names no file).
+  const ciCover = ciCoverage(top, task, base, suiteMark ? { mark: suiteMark } : null);
   const ci = leftToCi(lane, ciCover) ? ciJob || SMALL_CI : '';
   // Review (2026-12-01, hole 2): with the suite left to CI the gate reads a passing receipt of a side's own test command
   // (the focused tests) on this tree, which also is the evidence check the push guard asks for.
@@ -866,12 +906,12 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
     top, notesDir: dir, task, lane, size, typedSize: typed, last, base, printBase, sizeRecord: sizeRec, ticket, installs: packageInstalls(top, sidesOfTask(task)),
     testsOnly, textProof,
     browser: dir && pageSide({ sides: sidesOfTask(task) }) ? browserState(top, dir, tree) : null,
-    // 2026-12-12 (owner, PR 2 items 6 and 8): sanad.stopRound and sanad.lateCheckLines are retired (RETIRED): neither is
-    // read, so one still set changes nothing. `stop` is no round limit: review rounds go on until every note is closed, so
-    // no note goes to the end list because a round count was passed (steps.mjs askOwner never fires).
+    // 2026-12-12 (owner, PR 2 items 6 and 8): sanad.stopRound and sanad.lateCheckLines are retired: neither is
+    // read, so one still set changes nothing. There is no round limit (review F15: the dead `stop` fact is gone): review
+    // rounds go on until every note is closed, so no note goes to the end list because a round count was passed.
     switches: { testsOnlyLane: on(sw.testsonlylane), designChoice: on(sw.designchoice), remoteHost: secondPc.on ? secondPc.host : '' },
     secondPc,
-    stop: Infinity, switchHits, riskSignals, quick, budget,
+    switchHits, riskSignals, quick, budget,
     has: {
       lines: fs.existsSync(at('lines.md')), places: fs.existsSync(at('places.md')), siblings: fs.existsSync(at('siblings.md')),
       check: /\S/.test(readText(at('check.md'))), size: Boolean(size),
@@ -1224,7 +1264,7 @@ export async function statusLines(f) {
 function parse(argv) {
   const o = { cmd: argv[0] || '', repo: '.', notes: '', sideCommand: [] };
   const flags = new Set(['--last', '--server']);
-  const known = new Set(['--repo', '--notes', '--base', '--engine', '--ticket', '--suite', '--suite-ci', '--side', '--cwd', '--fix-files', '--out', '--receipts', '--found', '--files', '--names', '--up', '--fact', '--down', '--words', '--data']);
+  const known = new Set(['--repo', '--notes', '--base', '--engine', '--ticket', '--suite', '--suite-ci', '--side', '--cwd', '--fix-files', '--out', '--receipts', '--found', '--files', '--names', '--up', '--fact', '--down', '--words', '--data', '--transcript']);
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--') { o.sideCommand = argv.slice(i + 1); break; }
@@ -1235,7 +1275,7 @@ function parse(argv) {
   return o;
 }
 
-export const USAGE = 'Usage: sanad.mjs start --repo <repo> --notes <dir> [--base <ref>] [--engine claude|codex] [--ticket <file>] [--suite <words>] [--suite-ci <job>] [--receipts <dir>] [--names <a,b> [--data <owner.field>]] [--side <name> [--cwd <dir>] [--server] [--fix-files <a,b>] -- <test command>]\n       sanad.mjs round|end [--repo <repo>] [--notes <dir>]\n       sanad.mjs next|status|ready|owed|pr-body [--repo <repo>] [--notes <dir>] [--last] [--out <file>]\n       sanad.mjs self-read [--repo <repo>] [--notes <dir>] --found <what you found and fixed, or none>\n       sanad.mjs size [--repo <repo>] [--notes <dir>] --files <planned files> [--names <names>] [--up <size> --fact "<the fact the size check missed>" | --down <size> --words "<the owner\'s words>"]\n       sanad.mjs quick [--repo <repo>] [--notes <dir>] --words "<the owner\'s words at the plan stop>"\n       sanad.mjs remote [--repo <repo>] [--notes <dir>] --words "<the owner\'s words that ask for the second PC>"\n       sanad.mjs clean [--task] [--repo <repo>] [--keep <worktree>]';
+export const USAGE = 'Usage: sanad.mjs start --repo <repo> --notes <dir> [--base <ref>] [--engine claude|codex] [--ticket <file>] [--suite <words>] [--suite-ci <job>] [--receipts <dir>] [--names <a,b> [--data <owner.field>]] [--side <name> [--cwd <dir>] [--server] [--fix-files <a,b>] -- <test command>]\n       sanad.mjs round|end [--repo <repo>] [--notes <dir>]\n       sanad.mjs next|status|ready|owed|pr-body [--repo <repo>] [--notes <dir>] [--last] [--out <file>]\n       sanad.mjs self-read [--repo <repo>] [--notes <dir>] --found <what you found and fixed, or none>\n       sanad.mjs size [--repo <repo>] [--notes <dir>] --files <planned files> [--names <names>] [--up <size> --fact "<the fact the size check missed>" | --down <size> --words "<the owner\'s words>" [--transcript <session log>]]\n       sanad.mjs quick [--repo <repo>] [--notes <dir>] --words "<the owner\'s words at the plan stop>"\n       sanad.mjs remote [--repo <repo>] [--notes <dir>] --words "<the owner\'s words that ask for the second PC>"\n       sanad.mjs clean [--task] [--repo <repo>] [--keep <worktree>]';
 // The functions run-steps.mjs reads the task with, handed to it (an import of this entry module from inside its own
 // top-level await never settles).
 const SELF = { readFacts, loadNotesTools, fillSpecs, context, followFixFiles };
@@ -1294,6 +1334,10 @@ function saveSize(f, o, print) {
     const words = String(o.words || '').replace(/\s+/g, ' ').trim();
     if (SIZE_ORDER.indexOf(o.down) < 0 || SIZE_ORDER.indexOf(o.down) >= at) { print(`SIZE: not saved — --down needs a size below the size check's ${tool} (${SIZE_ORDER.slice(0, Math.max(0, at)).join(', ') || 'none'})`); return 2; }
     if (!words) { print('SIZE: not saved — sizing down needs the owner\'s words: --words "<the owner\'s words>"'); return 2; }
+    // Review F8 (2026-12-12): short words count only as the owner's whole newest message in this repository's session.
+    const why = notesTool && typeof notesTool.shortWordsRefusal === 'function' ? notesTool.shortWordsRefusal(words, { repo: f.top, notes: f.notesDir, transcript: o.transcript })
+      : words.length < 8 ? 'short words cannot be checked: notes.mjs could not be loaded' : '';
+    if (why) { print(`SIZE: not saved — ${why}`); return 2; }
     saved = o.down; down = { to: o.down, words };
   }
   fs.writeFileSync(path.join(f.notesDir, 'size.txt'), saved + '\n');
@@ -1592,7 +1636,7 @@ export async function main(argv, print = (line) => process.stdout.write(line + '
     if (!ask.deep && !sessionNotes && f.pins.length) { await loadNotesTools(); f = readFacts(ask); }
     if (o.cmd === 'next') { fillSpecs(f); for (const l of nextLines(f)) print(l); return 0; }
     if (o.cmd === 'self-read') return selfRead(f, o.found, print);
-    if (o.cmd === 'size') return saveSize(f, o, print);
+    if (o.cmd === 'size') { if (o.down) await loadNotesTools(); return saveSize(f, o, print); }
     if (o.cmd === 'quick') return saveQuick(f, o, print);
     if (!f.notesDir) { print('SANAD: no task for this work tree — run start first'); return 3; }
     if (o.cmd === 'status') { for (const l of await statusLines(f)) print(l); return 0; }
@@ -1634,6 +1678,6 @@ export async function main(argv, print = (line) => process.stdout.write(line + '
   }
 }
 
-export { askOwner, pathFor };
+export { pathFor };
 
 if (isMain(import.meta.url)) process.exitCode = await main(process.argv.slice(2));
