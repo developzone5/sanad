@@ -8,8 +8,17 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { FALLBACK, ROLES, accountModels, pickFamily, roleModel, secondReviewer, codexHere, codexModelFor, dropModel, probe, modelsFile } from '../scripts/models.mjs';
-import { buildLaunch, buildRecheckLaunch, playbookSentence } from '../scripts/review-brief.mjs';
+import * as reviewBrief from '../scripts/review-brief.mjs';
+
+// models.mjs is new: loaded so that on the old tree (no such file) each test fails on its own assertion, not on the load.
+const models = await import('../scripts/models.mjs').catch(() => ({}));
+const fn = (mod, file, name) => (...a) => { assert.equal(typeof mod[name], 'function', `${file} has no ${name}`); return mod[name](...a); };
+const FALLBACK = models.FALLBACK || {};
+const ROLES = models.ROLES || {};
+const [accountModels, pickFamily, roleModel, secondReviewer, codexHere, codexModelFor, dropModel, probe, modelsFile] =
+  ['accountModels', 'pickFamily', 'roleModel', 'secondReviewer', 'codexHere', 'codexModelFor', 'dropModel', 'probe', 'modelsFile'].map((n) => fn(models, 'models.mjs', n));
+const { buildLaunch, buildRecheckLaunch } = reviewBrief;
+const playbookSentence = fn(reviewBrief, 'review-brief.mjs', 'playbookSentence');
 import { launchLine as siblingsLaunch } from '../scripts/siblings.mjs';
 import { launchLine as noteCheckLaunch } from '../scripts/note-check.mjs';
 

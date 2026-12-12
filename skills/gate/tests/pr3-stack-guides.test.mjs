@@ -7,7 +7,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { parse, guidesFor, PLAYBOOK_DIR } from '../scripts/stack.mjs';
+import * as stackModule from '../scripts/stack.mjs';
+
+// A namespace import, so the old stack.mjs (no guidesFor, no PLAYBOOK_DIR) loads and each test fails on its assertion.
+const { parse, PLAYBOOK_DIR } = stackModule;
+const guidesFor = (...a) => { assert.equal(typeof stackModule.guidesFor, 'function', 'stack.mjs has no guidesFor'); return stackModule.guidesFor(...a); };
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const script = path.join(here, '..', 'scripts', 'stack.mjs');

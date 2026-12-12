@@ -11,7 +11,12 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dropCopy } from '../scripts/review-copy.mjs';
 import { readPins } from '../scripts/notes-dir.mjs';
-import { buildSecondBrief, secondBriefPath } from '../scripts/review-brief.mjs';
+import * as reviewBrief from '../scripts/review-brief.mjs';
+
+// A namespace import, so the old review-brief.mjs (no second brief) loads and each test fails on its assertion.
+const needs = (name) => (...a) => { assert.equal(typeof reviewBrief[name], 'function', `review-brief.mjs has no ${name}`); return reviewBrief[name](...a); };
+const buildSecondBrief = needs('buildSecondBrief');
+const secondBriefPath = needs('secondBriefPath');
 
 const scripts = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts');
 const script = path.join(scripts, 'review-brief.mjs');
