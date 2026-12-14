@@ -95,6 +95,7 @@ test('part: a gate part runs only its own files from the plugin folder given', (
   const dir = plugin({
     'skills/gate/tests/real-walk.test.mjs': named('the walk ran'),
     'skills/gate/tests/light-path-walk.test.mjs': named('the light walk ran'),
+    'skills/gate/tests/pr2-walk.test.mjs': named('the fast-path walk ran'),
     'skills/gate/tests/sanad.test.mjs': named('a file of another part ran', false),
     'hooks/tests/h.test.mjs': named('a hook test ran', false),
   });
@@ -102,6 +103,7 @@ test('part: a gate part runs only its own files from the plugin folder given', (
   assert.equal(r.code, 0, r.out);
   assert.match(r.out, /^✔ the walk ran \(/m);
   assert.match(r.out, /^✔ the light walk ran \(/m);
+  assert.match(r.out, /^✔ the fast-path walk ran \(/m);
   assert.doesNotMatch(r.out, /a file of another part ran|a hook test ran/);
 });
 
@@ -119,7 +121,7 @@ test('part: the hooks part runs its whole folder, and only it', () => {
 });
 
 test('part: a test file of the part missing from the installed plugin fails the step before any test runs', () => {
-  const walk = plugin({ 'skills/gate/tests/real-walk.test.mjs': named('the walk ran') });
+  const walk = plugin({ 'skills/gate/tests/real-walk.test.mjs': named('the walk ran'), 'skills/gate/tests/pr2-walk.test.mjs': named('the fast-path walk ran') });
   const r = runPart('walk', walk);
   assert.equal(r.code, 1, r.out);
   assert.match(r.out, /^SUITE walk: FAILED — not in the installed plugin: light-path-walk\.test\.mjs$/m);
@@ -135,6 +137,7 @@ test('part: a failing test of the part fails the step and names the part', () =>
   const dir = plugin({
     'skills/gate/tests/real-walk.test.mjs': named('the walk ran', false),
     'skills/gate/tests/light-path-walk.test.mjs': named('the light walk ran'),
+    'skills/gate/tests/pr2-walk.test.mjs': named('the fast-path walk ran'),
   });
   const r = runPart('walk', dir);
   assert.equal(r.code, 1, r.out);

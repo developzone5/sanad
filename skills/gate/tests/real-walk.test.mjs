@@ -179,9 +179,10 @@ function walk(t, { bug, helper: newHelper = false, limit = true, outside = false
   fs.writeFileSync(repo + '/node_modules/vitest/vitest.mjs', RUNNER);
   fs.writeFileSync(repo + '/.gitignore', 'node_modules/\n');
   // 2026-12-08 (owner, C6): a Small task leaves the suite to CI only when the repo's CI runs it on the PR; this repo's does.
-  fs.mkdirSync(repo + '/.github/workflows', { recursive: true });
-  fs.writeFileSync(repo + '/.github/workflows/ci.yml', 'name: CI\non:\n  pull_request:\n    branches: [staging]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: node node_modules/vitest/vitest.mjs run\n');
-  git('add', 'package.json', 'src', '.gitignore', '.github'); git('commit', '-qm', 'base');
+  git('add', 'package.json', 'src', '.gitignore'); git('commit', '-qm', 'base');
+  git('config', '--local', 'sanad.suite', 'node node_modules/vitest/vitest.mjs run');
+  // 2026-12-13 (owner, CI answer): the owner said yes to the CI question (git config sanad.suiteInCi); no CI file is read.
+  git('config', '--local', 'sanad.suiteInCi', 'yes');
   git('update-ref', 'refs/remotes/origin/staging', 'HEAD'); git('switch', '-qc', 'fix/due');
 
   const NEXT = () => ok(run(`node ${gate}/sanad.mjs next --repo ${repo} --notes ${notes}`));
@@ -364,7 +365,9 @@ function walk(t, { bug, helper: newHelper = false, limit = true, outside = false
   const endLine = /^END: .*?in order: (node \S+\/sanad\.mjs end --repo \S+ --notes \S+);/m.exec(out);
   assert.ok(endLine, 'the end is printed\n' + out);
   const first = run(endLine[1]);
-  assert.match(first.out, /^END STOPPED at step \d+ \(PR text check\)/m, first.out);
+  // 2026-12-12 (PR 3 item 7, R1): no PR text check step; ready's "PR text" item names the line to fill.
+  assert.match(first.out, /^END STOPPED at step \d+ \(gate and ready\)/m, first.out);
+  assert.match(first.out, /^ {2}\| READY NOT DONE — PR text: .*placeholder on line \d+/m, first.out);
   write(notes + '/pr-body.md', fs.readFileSync(notes + '/pr-body.md', 'utf8').replace(/<what changed[^>]*>/, 'An order with no due date shows No date (src/due.mjs).'));
   const ready = run(endLine[1]).out;
   t.diagnostic(trace.join('\n'));

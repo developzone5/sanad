@@ -39,10 +39,11 @@ test('the tests step names the helper of the task engine', () => {
   assert.doesNotMatch(codex, /sonnet-worker/);
 });
 
-// With sanad.lateCheckLines false the second look waits for check.md; the start command is printed either way.
-test('with late check lines off, the second look is due only once check.md exists', () => {
+// 2026-12-12 (owner, PR 2 item 8): sanad.lateCheckLines is retired: the second look starts beside the check lines even
+// with the old switch set false; the start command is printed either way.
+test('the retired late-check-lines switch no longer holds the second look', () => {
   const late = (has) => { const f = facts(has); f.switches = { ...f.switches, lateCheckLines: false }; return f; };
-  assert.deepEqual(due(late({ lines: true, places: true })).map((s) => s.id), ['check-lines']);
+  assert.deepEqual(due(late({ lines: true, places: true })).map((s) => s.id), ['check-lines', 'second-look']);
   assert.deepEqual(due(late({ lines: true, places: true, check: true })).map((s) => s.id), ['second-look']);
   const codex = render(due(facts()), { ...ctx, engine: 'codex' }, facts()).join('\n');
   assert.match(codex, /^START: /m);

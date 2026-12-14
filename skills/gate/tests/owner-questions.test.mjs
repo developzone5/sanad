@@ -62,7 +62,17 @@ test('[T1.2] the engine comes from the owner setting sanad.engine and is not ask
   assert.equal(fs.readFileSync(path.join(fx.notes, 'engine.txt'), 'utf8').trim(), 'codex');
 });
 
-test('[T1.2] with no setting the engine is asked; a value that is not claude or codex counts as not set', () => {
+test('[T1.2] with no setting the engine is asked; a value that is not claude or codex counts as not set', (t) => {
+  // 2026-12-12 (PR 3 item 1, D3): the engine is asked only where Codex is on the machine (`codex` on PATH and its home);
+  // without it the engine is Claude, not asked (pr3-engine-no-codex.test.mjs). A fake Codex makes this machine one with it.
+  const fake = path.join(root, 'codex-bin');
+  fs.mkdirSync(path.join(fake, 'home'), { recursive: true });
+  fs.writeFileSync(path.join(fake, process.platform === 'win32' ? 'codex.cmd' : 'codex'), process.platform === 'win32' ? '@exit /b 0\r\n' : '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const key = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') || 'PATH';
+  const was = [env[key], env.SANAD_CODEX_HOME];
+  env[key] = [fake, env[key] || ''].join(path.delimiter);
+  env.SANAD_CODEX_HOME = path.join(fake, 'home');
+  t.after(() => { env[key] = was[0]; if (was[1] === undefined) delete env.SANAD_CODEX_HOME; else env.SANAD_CODEX_HOME = was[1]; });
   const none = repo();
   const a = start(none);
   assert.equal(a.status, 0, a.out + a.err);
@@ -189,25 +199,29 @@ test('[T1.4] a fixable note holds the notes step and is never put to the owner',
   const out = text(f);
   assert.match(out, /STEP notes/);
   assert.match(out, /every note that can be fixed inside the ticket is fixed, never asked/);
-  // Review (Codex, task 1 item 6): the step keeps the cases that go to the owner at once. 2026-12-08 (owner, B4): asked
-  // with ask --now, holding neither the proof nor the re-check.
-  assert.match(out, /unless the choice cannot be undone, adds or removes something a user sees that the ticket did not ask for, or you have no pick: then build nothing for it and ask the owner at once \(notes\.mjs ask --now\)/);
+  // 2026-12-12 (owner, PR 2 item 5, D5): no case goes to the owner at once any more; the safe default is recorded.
+  // (Was 2026-12-08, B4: an undoable or pick-less choice was asked with ask --now.)
+  assert.doesNotMatch(out, /ask --now|ask the owner at once/);
+  assert.match(out, /A Question is never asked now/);
   assert.doesNotMatch(out, /END LIST|ASK THE OWNER/);
 });
 
-test('[T1.5] past the stop round the owner notes are named for the end list while the fix goes on', () => {
+// 2026-12-12 (owner, PR 2 item 6): the stop round is retired: a Gap past any round is still fixed, not sent to the end list.
+test('[T1.5] past any round a Gap is still fixed; no end list comes from a round count', () => {
   const open = [{ n: 15, kind: 'Gap', text: 'an empty first entry before Teacher shows the generic word (RARE)' }];
   const short = { ...pin(3), kind: 'recheck', short: true };
   const f = facts({ round: 2, pins: [pin(1), pin(2), short], lastPin: short, pinAtHead: false, git: { head: 'h2', headTree: 't2', tree: 't2', clean: true, changed: false, ahead: 1, untracked: 0, foreign: false }, selfRead: 'h2', notes: { known: true, all: open, open } });
   const out = text(f);
-  assert.match(out, /FOR THE END LIST \(asked once, at the end; go on with the rest\)/);
+  assert.doesNotMatch(out, /FOR THE END LIST/);
+  assert.match(out, /still to fix and answer \(notes\.mjs answer\): NOTE 15/);
   assert.doesNotMatch(out, /ASK THE OWNER/);
 });
 
 test('[T1.1] the size step keeps the one stop before code and names the DECIDED line for later choices', () => {
   const f = facts({ has: { lines: true, places: true, siblings: true, check: true, size: false, breaks: true }, pins: [], lastPin: null, pinAtHead: false });
   const out = text(f);
-  assert.match(out, /the plan with the PR plan and any design choice in it: the one stop before code; wait for the go/);
+  // 2026-12-12 (owner, PR 2 item 5, D5): the plan is the one stop and the only place for a question.
+  assert.match(out, /the plan with the PR plan and any design choice in it: the one stop before code, and the only place for a question to the owner; wait for the go/);
   assert.match(out, /DECIDED: <choice> — <reason> \(notes\.mjs decide --kind mine\)/);
 });
 

@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { askSecondPc } from './second-pc-fixture.mjs';
 
 const script = process.env.RED_PROOF_TEST_SCRIPT || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'red-proof.mjs');
 
@@ -323,7 +324,8 @@ test('a test machine in git config sends the run there; --local keeps it here', 
   const { repo, breaks } = breakFixture();
   writeBreaks(breaks, ['saves nothing']);
   execFileSync('git', ['config', 'sanad.remoteHost', 'no-such-host'], { cwd: repo });
-  const away = run(['--repo', repo, '--base', 'HEAD', '--breaks', breaks, '--', process.execPath, 'check.cjs']);
+  askSecondPc(repo, { state: process.env.SANAD_STATE_DIR });   // 2026-12-11 (owner, PR 1 item 3): asked for in this task
+  const away =run(['--repo', repo, '--base', 'HEAD', '--breaks', breaks, '--', process.execPath, 'check.cjs']);
   assert.equal(away.status, 2, away.stdout);
   assert.match(away.stdout, /sanad\.remoteRepo is not; set it, or run with --local/);
   const here = run(['--repo', repo, '--base', 'HEAD', '--breaks', breaks, '--local', '--', process.execPath, 'check.cjs']);
@@ -625,6 +627,7 @@ test('--show-remote: the env file (flag, or git config sanad.remoteTestEnv) and 
   writeBreaks(breaks, ['saves nothing']);
   const config = (k, v) => execFileSync('git', ['config', k, v], { cwd: repo });
   config('sanad.remoteHost', 'pc-test'); config('sanad.remoteRepo', 'C:/r/repo'); config('sanad.remoteTestEnv', 'C:\\Users\\x\\eq.env');
+  askSecondPc(repo, { state: process.env.SANAD_STATE_DIR });   // 2026-12-11 (owner, PR 1 item 3): asked for in this task
   const command = ['--', 'dotnet', 'test', 'A.Tests/A.Tests.csproj', '--filter', 'FullyQualifiedName~Late'];
   const fromConfig = run(['--repo', repo, '--base', 'HEAD', '--breaks', breaks, '--show-remote', ...command]);
   assert.equal(fromConfig.status, 0, fromConfig.stdout);
@@ -649,7 +652,8 @@ test('--show-remote: the pinned Node comes first on the path of the test machine
   writeBreaks(breaks, ['saves nothing']);
   const config = (k, v) => execFileSync('git', ['config', k, v], { cwd: repo });
   config('sanad.remoteHost', 'pc-test'); config('sanad.remoteRepo', 'C:/r/repo');
-  const show = (...command) => run(['--repo', repo, '--base', 'HEAD', '--breaks', breaks, '--show-remote', '--', ...command]);
+  askSecondPc(repo, { state: process.env.SANAD_STATE_DIR });   // 2026-12-11 (owner, PR 1 item 3): asked for in this task
+  const show =(...command) => run(['--repo', repo, '--base', 'HEAD', '--breaks', breaks, '--show-remote', '--', ...command]);
   // No pinned Node: the command is as before.
   let r = show('npm', 'test');
   assert.equal(r.status, 0, r.stdout);
@@ -1403,7 +1407,8 @@ test('--show-remote: --strict-tests reaches the test machine command', () => {
   writeBreaks(breaks, ['saves nothing']);
   const config = (k, v) => execFileSync('git', ['config', k, v], { cwd: repo });
   config('sanad.remoteHost', 'pc-test'); config('sanad.remoteRepo', 'C:/r/repo');
-  const strict = run(['--repo', repo, '--base', 'HEAD', '--breaks', breaks, '--strict-tests', '--show-remote', '--', 'node', 'node_modules/vitest/vitest.mjs', 'run', 'a.test.ts']);
+  askSecondPc(repo, { state: process.env.SANAD_STATE_DIR });   // 2026-12-11 (owner, PR 1 item 3): asked for in this task
+  const strict =run(['--repo', repo, '--base', 'HEAD', '--breaks', breaks, '--strict-tests', '--show-remote', '--', 'node', 'node_modules/vitest/vitest.mjs', 'run', 'a.test.ts']);
   assert.equal(strict.status, 0, strict.stdout);
   assert.match(strict.stdout, / --strict-tests .* -- node node_modules\/vitest\/vitest\.mjs run a\.test\.ts$/m);
   const plain = run(['--repo', repo, '--base', 'HEAD', '--breaks', breaks, '--show-remote', '--', 'node', 'node_modules/vitest/vitest.mjs', 'run', 'a.test.ts']);

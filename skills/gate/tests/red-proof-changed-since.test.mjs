@@ -6,6 +6,7 @@ import path from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { readRecord, writeRunFacts, codeFingerprint, recordKey } from '../scripts/proof-record.mjs';
+import { askSecondPc } from './second-pc-fixture.mjs';
 
 // 2026-11-16: in a fix round of a big task every re-proof ran all 48 breaks (about 15 minutes), though each fix
 // touched one or two files; four rounds lost about an hour. --changed-since <ref> runs only the breaks the change
@@ -175,6 +176,8 @@ test('keptSince: a break path matches in any case on Windows only, with backslas
 // The test machine: stand-in scripts in a home folder, and ssh/scp that cannot start, so the plan stays on disk.
 function remoteSetup(f) {
   for (const [k, v] of [['sanad.remoteHost', 'pc-test'], ['sanad.remoteRepo', 'C:/r/repo']]) f.git('config', k, v);
+  // 2026-12-11 (owner, PR 1 item 3): the proof goes to the test machine only when the owner asked for it in the task.
+  askSecondPc(f.repo, { state });
   const home = fs.mkdtempSync(path.join(root, 'home-'));
   // 2026-12-10 (plugin PR): red-proof.mjs runs the plugin's own scripts; SANAD_REMOTE_DIR names these stand-ins.
   const dir = path.join(home, 'remote');

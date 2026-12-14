@@ -61,14 +61,15 @@ test('a break invalid on the test machine is saved only when its name is one bre
   assert.match(src, /named\.filter\(\(x\) => String\(x\.name\) === String\(named\[0\]\.name\)\)\.length === 1/);
 });
 
-test('the proof is not offered at a pinned commit whose checks before the proof have not passed', () => {
+// 2026-12-12 (owner, PR 2 item 1, D1): the checks before the proof no longer hold the proof; it is printed beside them.
+test('at a pinned commit whose checks before the proof have not passed, the proof is printed beside those checks', () => {
   const pin = { round: 1, kind: 'full', commit: 'h2', ref: 'refs/sanad/review/t/1' };
   const f = { lane: 'small', size: 'small', testsOnly: false, last: false, round: 1, stop: 3, base: 'b', switches: {}, has: { lines: true, places: true, siblings: true, check: true, size: true, breaks: true },
     open: { places: 0, siblings: 0 }, git: { head: 'h2', headTree: 't', tree: 't', clean: true, changed: false, ahead: 1, untracked: 0, foreign: false }, pins: [pin], lastPin: pin, pinAtHead: true,
     proof: { done: false, early: false, breaks: 0, entries: 0, progress: [], logs: [] }, checks: { beforeProof: false }, suite: { done: false, receipt: null, ci: '', mark: 'full' },
     notes: { known: true, all: [], open: [] }, decisions: [], pushed: false, selfRead: 'h2' };
   const text = render(due(f), { gate: '/g', repo: '/r', notes: '/n', base: 'b', engine: 'claude', size: 'small', lane: 'small', sides: [{ name: 'page', cwd: '', test: 'npx vitest run', fixFiles: ['a.ts'] }] }, f).join('\n');
-  assert.doesNotMatch(text, /red-proof\.mjs/);
+  assert.match(text, /pre-review\.mjs --before-proof[^\n]*\n {2}\$ node \/g\/red-proof\.mjs/);
   assert.ok(STEPS.some((s) => s.id === 'proof'));
 });
 

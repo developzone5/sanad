@@ -18,7 +18,8 @@ test.after(() => { for (const r of roots) fs.rmSync(r, { recursive: true, force:
 
 const PLAN = { url: 'http://localhost:1', pages: ['/settings', '/users'], roles: ['Teacher', 'Admin'], languages: ['ar', 'en'],
   lines: [{ id: 'T1', see: { ar: ['معلم'], en: ['Teacher'] }, roles: ['Teacher'] }, { id: 'T2', see: ['Larkspur'], pages: ['/users'] }] };
-const SITE = { url: 'http://localhost:1', login: { path: '/login', user: '#u', password: '#p', submit: '#go' }, language: { localStorage: { 'ui-storage': '{"state":{"language":"{lang}"}}' } },
+// 2026-12-13 (owner, rule 4): the signed-in marker (#signed-in, on the page a good sign-in opens) proves the sign-in.
+const SITE = { url: 'http://localhost:1', login: { path: '/login', user: '#u', password: '#p', submit: '#go', signedIn: '#signed-in' }, language: { localStorage: { 'ui-storage': '{"state":{"language":"{lang}"}}' } },
   accounts: { Teacher: { user: 't@x.test', password: 'Secret-T-123' }, Admin: { user: 'a@x.test', passwordEnv: 'BC_TEST_ADMIN_PW' } } };
 
 test('the plan: pages, roles from the ticket, languages, and each visible line with its texts', () => {
@@ -67,14 +68,19 @@ test('the site file: sign-in steps and one account per role; a password from the
   assert.equal(s.user('Teacher'), 't@x.test');
   assert.throws(() => readSite(JSON.stringify(SITE), ['Teacher', 'Admin'], {}), /the role Admin has no password \(the variable BC_TEST_ADMIN_PW is empty\)/);
   assert.throws(() => readSite(JSON.stringify(SITE), ['Parent'], env), /no account for the role Parent/);
-  assert.throws(() => readSite(JSON.stringify({ ...SITE, login: { path: '/login' } }), ['Teacher'], env), /login holds path, user, password and submit/);
+  // PR 3 (D8): the selectors are all three or none (none: the run finds the form); a partial set is named.
+  assert.throws(() => readSite(JSON.stringify({ ...SITE, login: { path: '/login', user: '#u' } }), ['Teacher'], env), /login holds path \(the sign-in page, starts with \/\) and either all of user, password and submit/);
 });
 
 test('the site file lives outside the repository: --site, else git config sanad.browserSite, else the state folder by repository name', () => {
   const repo = tmp('bc-repo-');
   execFileSync('git', ['init', '-q', repo]);
   const state = tmp('bc-state-');
-  assert.equal(siteFile(repo, '', { SANAD_STATE_DIR: state }), path.join(state, 'browser-sites', `${path.basename(repo)}.json`));
+  // 2026-12-12 (Codex review PR 3 F12): the name holds a hash of the repository's common git dir, so two repositories
+  // with the same folder name never share accounts, while the work trees of one repository do.
+  const named = siteFile(repo, '', { SANAD_STATE_DIR: state });
+  assert.equal(path.dirname(named), path.join(state, 'browser-sites'));
+  assert.match(path.basename(named), new RegExp(`^${path.basename(repo).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-[0-9a-f]{12}\\.json$`));
   assert.equal(siteFile(repo, 'x.json', {}), path.resolve('x.json'));
   execFileSync('git', ['-C', repo, 'config', 'sanad.browserSite', path.join(state, 'mine.json')]);
   assert.equal(siteFile(repo, '', { SANAD_STATE_DIR: state }), path.join(state, 'mine.json'));
@@ -98,7 +104,10 @@ test('without Sanad\'s browser tool the run says so in one line, exits 3, and is
   fs.writeFileSync(path.join(notes, 'browser-plan.json'), JSON.stringify(PLAN));
   const site = path.join(tmp('bc-site-'), 'site.json');
   fs.writeFileSync(site, JSON.stringify(SITE));
-  const r = spawnSync(process.execPath, [script, 'run', '--notes', notes, '--site', site], { encoding: 'utf8', windowsHide: true, env: { ...process.env, SANAD_BROWSER_TOOL_DIR: tmp('bc-empty-'), BC_TEST_ADMIN_PW: 'x' } });
+  // PR 3 (D8): the run installs its tool when it is missing; here the install fails (a stand-in npm, no download).
+  const npm = path.join(tmp('bc-npm-'), 'npm.mjs');
+  fs.writeFileSync(npm, 'console.error("npm ERR! network unreachable"); process.exit(1);\n');
+  const r = spawnSync(process.execPath, [script, 'run', '--notes', notes, '--site', site], { encoding: 'utf8', windowsHide: true, env: { ...process.env, SANAD_BROWSER_TOOL_DIR: tmp('bc-empty-'), SANAD_NPM: npm, BC_TEST_ADMIN_PW: 'x' } });
   assert.equal(r.status, 3, r.stdout + r.stderr);
   assert.equal(r.stdout.trim().split('\n').length, 1);
   assert.match(r.stdout, /^browser check: not done — no browser tool in Sanad's folder .* — run: node .*browser-check\.mjs setup/);
@@ -147,7 +156,7 @@ function site() {
     }
     if (u.pathname === '/login') return send(200, page('<form method="post" action="/login"><input id="u" name="u"><input id="p" name="p" type="password"><button id="go" type="submit">Go</button></form>'));
     if (!signed) return send(302, '', { location: '/login' });
-    if (u.pathname === '/home') return send(200, page('home'));
+    if (u.pathname === '/home') return send(200, page('<p id="signed-in">home</p>'));
     if (u.pathname === '/moved') return send(302, '', { location: '/home' });
     if (u.pathname === '/leak') return send(200, page('<p>Larkspur</p><script>console.error("token Secret-T-123 in a log");</script>'));
     if (u.pathname === '/settings') return send(200, page('<p id="r"></p><script>const s=JSON.parse(localStorage.getItem("ui-storage")||"{}");document.getElementById("r").textContent=(s.state&&s.state.language)==="ar"?"معلم":"Teacher";</script>'));
@@ -185,7 +194,7 @@ test('a real run in the installed Edge or Chrome: loaded, console errors, failed
     assert.doesNotMatch(JSON.stringify(rows) + tableText(rows), /Secret-T-123/);
     const wrong = readSite(JSON.stringify({ ...SITE, url, accounts: { Teacher: { user: 't@x.test', password: 'wrong' } } }), plan.roles, {});
     const refused = await runCheck({ plan: { ...plan, pages: ['/settings'], languages: ['en'] }, site: wrong, notes, browser, timeoutMs: 4000 });
-    assert.deepEqual([refused[0].loaded, refused[0].why], [false, 'sign-in failed']);
+    assert.deepEqual([refused[0].loaded, refused[0].why], [false, 'sign-in not proven — marker not seen']);
     // Review round: a page that sends the browser elsewhere with status 200 is not loaded, and a password a page logs is hidden.
     const extra = await runCheck({ plan: { ...plan, pages: ['/moved', '/leak'], languages: ['en'], lines: [] }, site: s, notes, browser, timeoutMs: 6000 });
     assert.deepEqual([extra[0].loaded, extra[0].why], [false, 'opened /home, not the page']);

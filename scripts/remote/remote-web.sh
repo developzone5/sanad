@@ -108,6 +108,18 @@ if [ "$action" = status ]; then
   exit 0
 fi
 
+# 2026-12-11 (owner, PR 1 item 3): "Sanad uses the second PC only when I type in plain English that I want it, and only
+# for that task. Without that sentence all work runs on this PC, even when the settings name a second PC." A start uses the
+# saved host only when second-pc.mjs says the owner asked for it in this task; otherwise NO-REMOTE (3: run the app here).
+# stop and status keep the saved host, so what an earlier start left is always cleaned up.
+if [ "$action" = start ]; then
+  top=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+  asked=$(node "$here/second-pc.mjs" host "$top" 2>/dev/null); rc=$?
+  asked=$(printf '%s' "$asked" | tr -d '\r' | tail -1)
+  if [ "$rc" -eq 3 ]; then echo "$asked"; exit 3; fi
+  [ "$rc" -eq 0 ] && [ "$asked" = "$host" ] || { echo "NO-REMOTE: whether the owner asked for the second PC in this task could not be read (node $here/second-pc.mjs host); run the app here."; exit 3; }
+fi
+
 connect || { echo "REMOTE-DOWN: $host does not answer by name or by any sanad.remoteAddress. Ask the user before running the app on this machine."; exit 4; }
 
 if [ "$action" = stop ]; then

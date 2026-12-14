@@ -13,23 +13,36 @@
 // database found is MySQL, SQL Server, PostgreSQL or SQLite. `unproven` says what is not covered; the line stays as it
 // was, and the plain output ends with " · proven" or " · not proven — …".
 //
-// Usage: node stack.mjs --repo <path> [--json] [--fresh]
+// 2026-12-12 (owner, PR 3 item 3: "expert guides by stack"): guidesFor(stack) names the exact playbook files of the
+// stack and the seats it calls for, so a seat prompt names those files and never "the stack's playbooks". `--guides`
+// prints them. An unproven stack gets no playbook, and the line says why.
+//
+// Usage: node stack.mjs --repo <path> [--json] [--fresh] [--guides]
 // Exit 0 with the line (or JSON); 2 when the path is not a git repository.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { isMain } from './is-main.mjs';
 
 // The marker files of a language with no playbook are read too (review 2026-12-11, N8): a React page with a Python API
 // is not a proven stack.
+// 2026-12-11 (owner, PR 1 item 11, open item 6 of PR #108): one list of Python's marker files, read by this file and by
+// project.mjs (its usual Python command): `api/setup.cfg` beside React was proven, because setup.cfg was in one list only.
+export const PYTHON_MARKERS = ['pyproject.toml', 'setup.py', 'setup.cfg', 'requirements.txt', 'Pipfile'];
+const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const PYTHON_NAMES = PYTHON_MARKERS.map(escape).join('|');
 const LANGUAGE_FILES = [
-  [/(?:^|\/)(?:pyproject\.toml|setup\.py|requirements\.txt)$/i, 'Python'], [/(?:^|\/)go\.mod$/i, 'Go'], [/(?:^|\/)Cargo\.toml$/i, 'Rust'],
+  [new RegExp(`(?:^|/)(?:${PYTHON_NAMES})$`, 'i'), 'Python'], [/(?:^|\/)go\.mod$/i, 'Go'], [/(?:^|\/)Cargo\.toml$/i, 'Rust'],
   [/(?:^|\/)(?:pom\.xml|build\.gradle(?:\.kts)?)$/i, 'Java'], [/(?:^|\/)composer\.json$/i, 'PHP'], [/(?:^|\/)Gemfile$/i, 'Ruby'],
   [/(?:^|\/)mix\.exs$/i, 'Elixir'], [/(?:^|\/)Package\.swift$/i, 'Swift'],
 ];
-export const STACK_FILE = /(?:^|\/)(?:[^/]+\.csproj|Directory\.Packages\.props|package\.json|(?:docker-)?compose(?:\.[^/]+)?\.ya?ml|schema\.prisma|pyproject\.toml|setup\.py|requirements\.txt|go\.mod|Cargo\.toml|pom\.xml|build\.gradle(?:\.kts)?|composer\.json|Gemfile|mix\.exs|Package\.swift)$/i;
+// 2026-12-11 (owner, PR 1 item 11, open item 13 of PR #108): a marker file in a folder of docs, examples or CI set-up is
+// not the project's own code (a docs site's requirements.txt): it does not make the stack unproven.
+const NOT_CODE = /(?:^|\/)(?:docs|doc|examples|samples|\.github|website)\//i;
+export const STACK_FILE = new RegExp(`(?:^|/)(?:[^/]+\\.csproj|Directory\\.Packages\\.props|package\\.json|(?:docker-)?compose(?:\\.[^/]+)?\\.ya?ml|schema\\.prisma|${PYTHON_NAMES}|go\\.mod|Cargo\\.toml|pom\\.xml|build\\.gradle(?:\\.kts)?|composer\\.json|Gemfile|mix\\.exs|Package\\.swift)$`, 'i');
 const SKIP = /(?:^|\/)(?:node_modules|\.claude|\.agents|\.codex|vendor|dist|build|bin|obj)\//i;
 
 export function cacheDir() { return process.env.SANAD_STATE_DIR ? path.join(process.env.SANAD_STATE_DIR, 'stack') : path.join(os.homedir(), '.claude', 'state', 'stack'); }
@@ -72,7 +85,7 @@ export function parse(files) {
   const dbAdd = (db, version) => { if (!out.databases.has(db) || (!out.databases.get(db) && version)) out.databases.set(db, version || ''); };
   for (const [name, text] of files) {
     const language = LANGUAGE_FILES.find(([re]) => re.test(name));
-    if (language) { if (!out.languages.has(language[1])) out.languages.set(language[1], name); continue; }
+    if (language) { if (!NOT_CODE.test(name) && !out.languages.has(language[1])) out.languages.set(language[1], name); continue; }
     if (/\.csproj$/i.test(name)) {
       for (const m of text.matchAll(/<TargetFrameworks?>([^<]+)<\/TargetFrameworks?>/gi)) {
         for (const tfm of m[1].split(';')) { const v = /^net(\d+)\.\d+/i.exec(tfm.trim()); if (v && Number(v[1]) >= 5) out.dotnet.push(Number(v[1])); }
@@ -81,6 +94,9 @@ export function parse(files) {
         const pkg = m[1]; const version = m[2] || (/<Version>([^<]+)<\/Version>/i.exec(m[3] || '') || [])[1] || central.get(pkg.toLowerCase()) || '';
         // EF Core itself, or a provider package that brings it (Pomelo, Npgsql, SqlServer, Sqlite).
         if (/(?:^|\.)EntityFrameworkCore(?:\.|$)/i.test(pkg) && !out.ef && major(version)) out.ef = major(version);
+        // 2026-12-12 (Codex review PR 111 F26): EF Core is database access whether or not its version can be read here
+        // (Version="$(EfVersion)", a property of another file): it is kept, and named with no version when none is read.
+        if (/(?:^|\.)EntityFrameworkCore(?:\.|$)/i.test(pkg)) out.efSeen = true;
         if (/^Dapper$/i.test(pkg)) out.orms.add('Dapper');
         for (const [re, db] of DB_PACKAGES) if (re.test(pkg)) dbAdd(db, '');
         for (const [re, db] of OTHER_DB_PACKAGES) if (re.test(pkg)) out.otherDbs.add(db);
@@ -114,6 +130,7 @@ export function parse(files) {
       }
     }
   }
+  if (out.efSeen && !out.ef) out.orms.add('EF Core');
   const parts = [];
   if (out.dotnet.length) parts.push('.NET ' + Math.max(...out.dotnet));
   if (out.ef) parts.push('EF Core ' + out.ef);
@@ -146,6 +163,44 @@ export function stackText(stack) {
   return 'Stack: ' + stack.line + (stack.proven ? ' · proven' : ' · not proven — the first task finds and tries the test and build commands');
 }
 
+// The braintrust playbooks of this plugin, from this file's own place (as review-brief.mjs finds its BRAINTRUST folder).
+export const PLAYBOOK_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'braintrust', 'playbooks').replace(/\\/g, '/');
+// The playbook of each database that has one. SQLite is proven but has no playbook of its own.
+const DB_PLAYBOOKS = { 'MySQL': 'mysql.md', 'SQL Server': 'sqlserver.md', 'PostgreSQL': 'postgresql.md' };
+
+/**
+ * The expert guides of a stack (readStack's or parse's result): `playbooks` (absolute paths, forward slashes),
+ * `seats` ({ database, clientState }: the stack-driven seats) and one plain `line`.
+ * dotnet.md for .NET; react.md for React or Next.js; nextjs.md for Next.js; one playbook per database found.
+ * The database seat sits when the stack has a database or an ORM (EF Core counts); client state with React or Next.js.
+ * An unproven stack gets no playbook at all: its rules would only cover a part of the code.
+ */
+export function guidesFor(stack, { dir = PLAYBOOK_DIR } = {}) {
+  const s = stack && typeof stack === 'object' ? stack : null;
+  const list = (v) => (Array.isArray(v) ? v : []);
+  const frontends = list(s && s.frontends), databases = list(s && s.databases), orms = list(s && s.orms);
+  const otherDb = list(s && s.unproven).some(u => /^database: /.test(String(u)));
+  const seats = {
+    database: databases.length > 0 || orms.length > 0 || Boolean(s && s.backend && s.backend.ef) || otherDb,
+    clientState: frontends.includes('React') || frontends.includes('Next.js'),
+  };
+  const seatWords = [seats.database && 'database', seats.clientState && 'client state'].filter(Boolean);
+  const seatPart = ' · seats: ' + (seatWords.length ? seatWords.join(', ') : 'no database or client-state seat');
+  if (!s) return { playbooks: [], seats, line: 'Playbooks: none — the stack was not read' + seatPart };
+  if (!s.proven) {
+    const why = list(s.unproven).join('; ') || 'not proven';
+    return { playbooks: [], seats, line: `Playbooks: none — the stack is not proven (${why}); the seats review from the code alone` + seatPart };
+  }
+  const names = [];
+  if (s.backend && s.backend.name === '.NET') names.push('dotnet.md');
+  if (seats.clientState) names.push('react.md');
+  if (frontends.includes('Next.js')) names.push('nextjs.md');
+  for (const db of databases) if (DB_PLAYBOOKS[db]) names.push(DB_PLAYBOOKS[db]);
+  const base = String(dir).replace(/\\/g, '/').replace(/\/+$/, '');
+  const playbooks = [...new Set(names)].map(n => base + '/' + n);
+  return { playbooks, seats, line: 'Playbooks: ' + (playbooks.length ? playbooks.join(', ') : 'none') + seatPart };
+}
+
 function inputs(repo) {
   const tracked = git(repo, ['ls-files', '-s', '-z']).split('\0').filter(Boolean)
     .map(l => ({ id: l.split(/\s+/)[1], name: l.slice(l.indexOf('\t') + 1) })).filter(f => STACK_FILE.test(f.name) && !SKIP.test(f.name));
@@ -158,7 +213,9 @@ function inputs(repo) {
 
 // The saved result's shape. 2 (2026-12-11): `proven` and `unproven`; a result saved before them is read again, never reused.
 // 3 (2026-12-11, N8): the marker files of other languages count; a result saved without them is read again.
-const CACHE_VERSION = 3;
+// 4 (2026-12-11, PR 1 item 11): setup.cfg and Pipfile are Python markers, and markers under docs or examples do not count.
+// 5 (2026-12-12, Codex review PR 111 F26): EF Core with no readable version counts; a result saved before is read again.
+const CACHE_VERSION = 5;
 
 // The stack of a repository; reuses the saved result while its stack files are unchanged.
 export function readStack(repoPath, { fresh = false } = {}) {
@@ -183,9 +240,11 @@ if (isMain(import.meta.url)) {
   try {
     if (at < 0 || !argv[at + 1]) throw new Error('--repo is required.');
     const stack = readStack(argv[at + 1], { fresh: argv.includes('--fresh') });
-    process.stdout.write((argv.includes('--json') ? JSON.stringify(stack) : stackText(stack)) + '\n');
+    const json = argv.includes('--json');
+    if (argv.includes('--guides')) { const g = guidesFor(stack); process.stdout.write((json ? JSON.stringify(g) : g.line) + '\n'); }
+    else process.stdout.write((json ? JSON.stringify(stack) : stackText(stack)) + '\n');
   } catch (error) {
-    process.stderr.write('STACK: ' + String(error.message).split('\n')[0] + '\nUsage: node stack.mjs --repo <path> [--json] [--fresh]\n');
+    process.stderr.write('STACK: ' + String(error.message).split('\n')[0] + '\nUsage: node stack.mjs --repo <path> [--json] [--fresh] [--guides]\n');
     process.exitCode = 2;
   }
 }

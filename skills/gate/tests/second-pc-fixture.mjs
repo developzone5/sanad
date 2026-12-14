@@ -1,0 +1,59 @@
+// second-pc-fixture.mjs — for tests of the remote path (not a test file itself).
+//
+// 2026-12-11 (owner, PR 1 item 3): "Sanad uses the second PC only when I type in plain English that I want it, and only
+// for that task." A saved sanad.remoteHost alone now runs everything on this PC (scripts/remote/second-pc.mjs). A test of
+// the remote path writes what `sanad.mjs remote --words` writes after the owner's words were checked: a task for the work
+// folder (task.json and the task pointer in the state folder) and that task's second-pc.json. Everything goes into the
+// test's own temp folders: `state` is the SANAD_STATE_DIR the code under test reads (pass the returned `env` to a child
+// process). There is no environment switch that turns the second PC on: only this record does.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const scripts = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts');
+const notesDir = await import(pathToFileURL(path.join(scripts, 'notes-dir.mjs')).href);
+
+export const OWNER_WORDS = 'Use the second PC for this task.';
+
+/**
+ * Marks the second PC as asked for in a task of the work folder `repo`.
+ * `state`: the state folder (default: a new temp folder); `notes`: the task's notes folder (default: a new temp folder);
+ * `asked`: false writes the task alone (the owner did not ask); `startedAt`: the record's task start (default: the task's).
+ * Returns { state, notes, env } — env holds SANAD_STATE_DIR for a child process.
+ */
+export function askSecondPc(repo, { state, notes, asked = true, words = OWNER_WORDS, startedAt } = {}) {
+  state = state || fs.mkdtempSync(path.join(os.tmpdir(), 'second-pc-state-'));
+  fs.mkdirSync(state, { recursive: true });
+  // Beside the state folder, so a test that removes its own temp root removes the notes too.
+  notes = notes || fs.mkdtempSync(path.join(path.dirname(path.resolve(state)), 'second-pc-notes-'));
+  fs.mkdirSync(notes, { recursive: true });
+  const keep = process.env.SANAD_STATE_DIR;
+  process.env.SANAD_STATE_DIR = state;
+  try {
+    const task = notesDir.readTask(notes) || notesDir.writeTask(notes, { repo, sides: [], startedAt: new Date(Date.now() - 60000).toISOString() });
+    notesDir.setTaskDir(repo, notes);
+    if (asked) {
+      fs.writeFileSync(path.join(notes, 'second-pc.json'), JSON.stringify({ version: 1, words, at: new Date().toISOString(), startedAt: startedAt || task.startedAt }, null, 2) + '\n');
+    }
+  } finally {
+    if (keep === undefined) delete process.env.SANAD_STATE_DIR; else process.env.SANAD_STATE_DIR = keep;
+  }
+  return { state, notes, env: { SANAD_STATE_DIR: state } };
+}
+
+/**
+ * A new temp git repository whose second PC (`host`) the owner asked for in its task: for a script that only checks the
+ * ask (orca-launch.sh). Run the script with cwd `repo` and `env` added. `asked`: false leaves the ask out.
+ */
+export function askedRepo({ host = 'pc2', asked = true } = {}) {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'second-pc-repo-')));
+  const repo = path.join(root, 'repo');
+  fs.mkdirSync(repo);
+  const git = (...a) => execFileSync('git', a, { cwd: repo, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  git('init', '-q');
+  git('config', 'sanad.remoteHost', host);
+  const { env } = askSecondPc(repo, { state: path.join(root, 'state'), notes: path.join(root, 'notes'), asked });
+  return { root, repo, env };
+}

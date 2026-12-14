@@ -30,9 +30,14 @@ import crypto from 'node:crypto';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { isMain } from './is-main.mjs';
-import { readStack } from './stack.mjs';
+import { lineCommand, lineStop, spawnCommand } from './win-command.mjs';
+import { readStack, PYTHON_MARKERS } from './stack.mjs';
+import { learningLines } from './learnings.mjs';
 
 export const VERSION = 1;
+// 2026-12-12 (PR 2 item 5, D5): "Questions are asked at the plan stop only": a question this record needs from the owner
+// (the test accounts, a test or build command that none of the found ones runs) goes into the plan message, once.
+export const PLAN_ASK = 'ASK the owner once, at the plan stop, in the plan message (never in the middle of the task): ';
 const stateDir = () => process.env.SANAD_STATE_DIR || path.join(os.homedir(), '.claude', 'state');
 const fwd = (p) => String(p).replace(/\\/g, '/');
 
@@ -51,22 +56,49 @@ export const canonicalPath = (dir, platform = process.platform) => {
 const canonical = (dir) => canonicalPath(dir);
 const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
 
+const keyOf = (common) => crypto.createHash('sha1').update(common).digest('hex').slice(0, 16);
+const commonOf = (dir) => git(dir, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+
 /** The repository's top folder and its git common folder (one per clone, shared by its work trees). */
-export function repoKey(repo) {
+export function repoKey(repo, platform = process.platform) {
   const top = git(path.resolve(repo), ['rev-parse', '--show-toplevel']);
   if (!top) throw new Error('not a git repository: ' + repo);
-  const common = git(top, ['rev-parse', '--path-format=absolute', '--git-common-dir']) || path.join(top, '.git');
-  return { top: path.resolve(top), common: canonical(common), key: crypto.createHash('sha1').update(canonical(common)).digest('hex').slice(0, 16) };
+  const common = canonicalPath(commonOf(top) || path.join(top, '.git'), platform);
+  const key = keyOf(common);
+  if (platform !== 'win32') adoptLegacy(common, key, platform);
+  return { top: path.resolve(top), common, key };
 }
 export const recordFile = (key) => path.join(stateDir(), 'project', `${key}.json`);
+
+/**
+ * 2026-12-11 (owner, PR 1 item 11, open item 5 of PR #108): before N7 every key was made from the lower-case path, so on
+ * Linux and macOS a clone at /work/App lost its saved record after the update. Its old record (under the lower-case key)
+ * is taken over, renamed to the new key, only when the folder it was learned in is this same clone (same git common
+ * folder). A second clone at a path that differs only by case does not take it.
+ */
+function adoptLegacy(common, key, platform) {
+  const legacy = keyOf(common.toLowerCase());
+  const file = recordFile(key), old = recordFile(legacy);
+  if (legacy === key || fs.existsSync(file) || !fs.existsSync(old)) return;
+  const record = readJson(old);
+  const learnedIn = record && typeof record.learnedIn === 'string' ? record.learnedIn : '';
+  if (!learnedIn || !fs.existsSync(learnedIn)) return;
+  const theirs = commonOf(learnedIn);
+  if (!theirs || canonicalPath(theirs, platform) !== common) return;
+  try {
+    fs.renameSync(old, file);
+    const log = path.join(path.dirname(old), `${legacy}-detect.log`);
+    if (fs.existsSync(log)) fs.renameSync(log, path.join(path.dirname(old), `${key}-detect.log`));
+  } catch { /* another run took it first: the record is read from where it is now */ }
+}
 
 // The files a record is learned from; a change in one of them makes the record old.
 const SOURCE = /(?:^|\/)(?:package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|\.nvmrc|\.node-version|[^/]+\.csproj|[^/]+\.sln)$/i;
 const SKIP = /(?:^|\/)(?:node_modules|\.claude|\.agents|\.codex|vendor|dist|build|bin|obj)\//i;
 
 function tracked(top) { return git(top, ['ls-files', '-z']).split('\0').filter(Boolean); }
-/** Blob ids of the source files, from the index of this work tree, with uncommitted edits hashed. */
-function sourceIds(top, files) {
+/** Blob ids of the source files, from the index of this work tree, with uncommitted edits hashed. '' for a file gone. */
+export function sourceIds(top, files) {
   const out = {};
   for (const f of files) {
     try { out[f] = git(top, ['hash-object', '--', f]) || ''; } catch { out[f] = ''; }
@@ -302,7 +334,10 @@ export function readProject(repo) {
 export function projectLines(p, gate = path.dirname(fileURLToPath(import.meta.url)), { notes = '' } = {}) {
   const learnCmd = (top) => `node ${q(fwd(path.join(gate, 'project.mjs')))} learn --repo ${q(fwd(top))}`;
   if (!p) return [];
-  if (!p.record) return [`PROJECT: no record for this repository yet — run it once: ${learnCmd(p.top)}`, stackLine(p, learnCmd)];
+  // 2026-12-12 (PR 2 item 11, D11): the learnings of earlier tasks in this repository, printed at every task start with the
+  // record; one whose file changed since is marked OLD, to check against the code before it is used. None: no line.
+  const learned = learningLines(p.top, gate);
+  if (!p.record) return [`PROJECT: no record for this repository yet — run it once: ${learnCmd(p.top)}`, stackLine(p, learnCmd), ...learned];
   const r = p.record;
   const out = [`PROJECT: record of ${r.learnedAt.slice(0, 10)} (${fwd(p.file)})${p.old.length ? ` — OLD, these changed since: ${p.old.slice(0, 5).join(', ')}${p.old.length > 5 ? ', …' : ''}; learn again: ${learnCmd(p.top)}` : ''}`];
   out.push(stackLine(p, learnCmd));
@@ -315,8 +350,10 @@ export function projectLines(p, gate = path.dirname(fileURLToPath(import.meta.ur
   // Review (2026-11-30): a pinned version with no copy here runs on whatever `node` the PATH holds; said, never silent.
   if (r.node.version && !r.node.local && r.sides.some((s) => Array.isArray(s.command) && s.command[0] === 'node')) out.push(`PROJECT WARNING: Node ${r.node.version} is pinned but no copy of it was found here: the side commands run the PATH's node, which may be another version. Point at it: ${learnCmd(p.top)} --set node.local=<path to node ${r.node.version}>`);
   if (r.knownTimeouts.length) out.push(`PROJECT known timeouts (failed only by time in past suites, not by a change): ${r.knownTimeouts.map((t) => `${t.file} ×${t.times}`).join(', ')}`);
-  out.push(r.accounts ? `PROJECT test accounts: ${r.accounts}` : `ASK the owner once: where are the browser check's test accounts? Then: ${learnCmd(p.top)} --accounts "<the owner's words>"`);
+  // 2026-12-12 (PR 2 item 5, D5: questions come at the plan stop only): the one question goes with the plan, never mid-task.
+  out.push(r.accounts ? `PROJECT test accounts: ${r.accounts}` : `${PLAN_ASK}where are the browser check's test accounts? (only when the change touches a page) Then: ${learnCmd(p.top)} --accounts "<the owner's words>"`);
   for (const v of r.sharedValues.slice(0, 8)) out.push(`PROJECT shown in ${v.shownIn.length} places: ${v.name} (${v.members.slice(0, 6).join(', ')}${v.members.length > 6 ? ', …' : ''}) — ${v.shownIn.slice(0, 6).join(', ')}${v.shownIn.length > 6 ? ', …' : ''}`);
+  out.push(...learned);
   return out;
 }
 const q = (s) => (/^[A-Za-z0-9_\/.:=,@%+~-]+$/.test(s) ? s : `'${String(s).replace(/'/g, `'\\''`)}'`);
@@ -420,14 +457,17 @@ export function commandCandidates(files, read, platform = process.platform) {
   const depth = (f) => f.split('/').length;
   const dotnet = kept.filter((f) => /\.sln$/i.test(f)).sort((a, b) => depth(a) - depth(b) || (a < b ? -1 : 1))[0]
     || kept.filter((f) => /\.csproj$/i.test(f)).sort((a, b) => depth(a) - depth(b) || (a < b ? -1 : 1))[0];
-  // A name this shell cannot quote safely (Windows: " or %) gives no candidate.
-  const dotnetArg = dotnet ? shellQuote(dotnet, platform) : null;
+  // A root .csproj needs no argument, so its name is never quoted (2026-12-11, owner, PR 1 item 11, open item 3 of PR
+  // #108: on Windows a root `100%.csproj` lost the plain commands). Any other name this shell cannot quote safely
+  // (Windows: " or %) gives no candidate.
+  const bare = dotnet && depth(dotnet) === 1 && /\.csproj$/i.test(dotnet);
+  const dotnetArg = !dotnet ? null : bare ? '' : shellQuote(dotnet, platform);
   if (dotnetArg !== null) {
-    const target = depth(dotnet) === 1 && /\.csproj$/i.test(dotnet) ? '' : ` ${dotnetArg}`;
+    const target = dotnetArg ? ` ${dotnetArg}` : '';
     add('test', `dotnet test${target}`, usual('.NET', dotnet));
     add('build', `dotnet build${target}`, usual('.NET', dotnet));
   }
-  const pyMarker = ['pyproject.toml', 'setup.py', 'setup.cfg', 'requirements.txt'].find(has);
+  const pyMarker = PYTHON_MARKERS.find(has);
   if (pyMarker) add('test', `${py} -m pytest`, usual('Python', pyMarker));
   if (has('Gemfile')) add('test', 'bundle exec rake test', usual('Ruby', 'Gemfile'));
   return out;
@@ -458,11 +498,82 @@ const CI_BUILD = /(?<![-.\w])(?:build|compile|package)(?![\w])/i;
 // pipe or redirect (`|`, `;`, `&&`, `||`, `&`, `<`, `>`, backticks, `$(`).
 // The test runners CI_TEST names are runners too (re-check 2026-12-11, Codex: `run: vitest run` was dropped).
 const CI_RUNNER = /^(?:npm|pnpm|yarn|npx|bun|deno|make|just|task|go|cargo|dotnet|mvn|\.\/mvnw|mvnw|mvnw\.cmd|gradle|\.\/gradlew|gradlew|gradlew\.bat|python|python3|py|pytest|tox|nox|poetry|pdm|hatch|uv|bundle|rake|rspec|composer|php|phpunit|vendor\/bin\/phpunit|\.\/vendor\/bin\/phpunit|vitest|jest|mocha|swift|mix|ctest|cmake)$/;
-function ciRunnable(command) {
+// 2026-12-11 (owner, PR 1 item 11, open item 14 of PR #108): a pipe inside quotes (`go test -run "A|B"`) is one word of
+// the command, not a pipe. Quotes protect what this machine's shell lets them protect: POSIX single quotes everything,
+// POSIX double quotes all but a backtick or `$(`; cmd.exe (win32) double quotes only. A quote left open is refused.
+export function ciRunnable(command, platform = process.platform) {
+  // 2026-12-12 (Codex review PR 109 F22): a quoted YAML value decodes "\n" to a line break, and the shell runs each line
+  // as its own command (`pytest` then `true`: the last one's pass hides the failure). A line break is never one command.
+  if (/[\r\n]/.test(String(command))) return false;
   const cd = /^cd\s+("[^"]*"|'[^']*'|[^\s"'&|;<>`$]+)\s*&&\s*([\s\S]*)$/.exec(command);
   const rest = cd ? cd[2] : command;
-  if (/[|;&<>`]|\$\(/.test(rest)) return false;
+  if (!plainShellLine(rest, platform)) return false;
   return CI_RUNNER.test(rest.trim().split(/\s+/)[0]);
+}
+// True when the line has no chain, pipe, redirect or command substitution outside the quotes this shell honours.
+function plainShellLine(line, platform) {
+  const posix = platform !== 'win32';
+  let quote = '';
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i], two = line.slice(i, i + 2);
+    if (quote === "'") { if (ch === "'") quote = ''; continue; }
+    if (quote === '"') {
+      if (ch === '"') quote = '';
+      else if (posix && (ch === '`' || two === '$(')) return false;
+      else if (posix && ch === '\\') i++;
+      continue;
+    }
+    if (ch === '"' || (posix && ch === "'")) { quote = ch; continue; }
+    if (/[|;&<>`]/.test(ch) || two === '$(') return false;
+    if (posix && ch === '\\') i++;
+  }
+  return quote === '';
+}
+
+/**
+ * A YAML scalar written after a key or a list dash, on one line: a quoted value is what is between its quotes ("…" with
+ * \" and \\, '…' with '' for one '), and what follows the closing quote (a comment) is dropped; a bare value loses a
+ * ` #comment`. 2026-12-11 (owner, PR 1 item 11, open item 2 of PR #108): `working-directory: "web #1"` was read as `"web`.
+ */
+export function yamlScalar(raw) {
+  const s = String(raw || '').trim();
+  if (s.startsWith('"')) {
+    let out = '';
+    for (let i = 1; i < s.length; i++) {
+      if (s[i] === '\\' && i + 1 < s.length) { const n = s[++i]; out += n === 'n' ? '\n' : n === 't' ? '\t' : n; continue; }
+      if (s[i] === '"') return out;
+      out += s[i];
+    }
+  } else if (s.startsWith("'")) {
+    let out = '';
+    for (let i = 1; i < s.length; i++) {
+      if (s[i] === "'") { if (s[i + 1] === "'") { out += "'"; i++; continue; } return out; }
+      out += s[i];
+    }
+  }
+  // A bare value, or a quote that does not close on this line: read as written, without its comment.
+  return s.replace(/(?:^|\s+)#.*$/, '').trim();
+}
+
+/**
+ * The command lines of a folded block (`run: >`), folded the YAML way: lines at the block's first indent join with one
+ * space; a blank line ends a paragraph; a line indented deeper stays a line of its own. 2026-12-11 (owner, PR 1 item 11,
+ * open item 1 of PR #108): `npm test` / `&& npm run build` was offered as `npm test` alone.
+ */
+export function foldedLines(lines) {
+  const first = lines.find((l) => l.trim());
+  if (first === undefined) return [];
+  const base = /^\s*/.exec(first)[0].length;
+  const out = [];
+  let para = '';
+  const end = () => { if (para) out.push(para); para = ''; };
+  for (const l of lines) {
+    if (!l.trim()) { end(); continue; }
+    if (/^\s*/.exec(l)[0].length > base) { end(); out.push(l.trim()); continue; }
+    para = para ? `${para} ${l.trim()}` : l.trim();
+  }
+  end();
+  return out;
 }
 
 /**
@@ -487,9 +598,10 @@ export function ciCommands(files, read, platform = process.platform) {
     let inJobs = false, job = '', step = '', stepNo = 0, defaults = -1, fileDir = '';
     const found = [], stepDir = new Map(), jobDir = new Map();
     const from = () => `${file}${job ? ` job ${job}` : ''}${step ? ` step "${step}"` : ''}`;
+    // `raw`: the command as the shell gets it (a scalar already read by yamlScalar, or a line of a block).
     const take = (raw) => {
-      const command = raw.trim().replace(/^(["'])(.*)\1$/, '$2').trim();
-      if (!command || command.startsWith('#') || CI_SKIP.test(command) || !ciRunnable(command)) return;
+      const command = String(raw).trim();
+      if (!command || command.startsWith('#') || CI_SKIP.test(command) || !ciRunnable(command, platform)) return;
       const kind = CI_TEST.test(command) ? 'test' : CI_BUILD.test(command) ? 'build' : '';
       if (kind) found.push({ kind, command, from: from(), stepNo, job });
     };
@@ -509,11 +621,11 @@ export function ciCommands(files, read, platform = process.platform) {
       }
       if (inJobs && indent === 2 && /^\s{2}([\w.-]+):\s*$/.test(line)) { job = /^\s{2}([\w.-]+):/.exec(line)[1]; step = ''; continue; }
       const item = /^\s*-\s+(?:(?:name|displayName):\s*(.+))?/.exec(line);
-      if (item) { stepNo++; step = item[1] ? item[1].trim().replace(/^(["'])(.*)\1$/, '$2') : ''; }
-      else { const named = /^\s*(?:name|displayName):\s*(.+)$/.exec(line); if (named) step = named[1].trim().replace(/^(["'])(.*)\1$/, '$2'); }
+      if (item) { stepNo++; step = item[1] ? yamlScalar(item[1]) : ''; }
+      else { const named = /^\s*(?:name|displayName):\s*(.+)$/.exec(line); if (named) step = yamlScalar(named[1]); }
       const wd = /^\s*(?:-\s+)?working-directory:\s*(.*?)\s*$/.exec(line);
       if (wd) {
-        const dir = wd[1].replace(/\s+#.*$/, '').replace(/^(["'])(.*)\1$/, '$2');
+        const dir = yamlScalar(wd[1]);
         if (defaults === 0) fileDir = dir; else if (defaults > 0) jobDir.set(job, dir); else stepDir.set(stepNo, dir);
         continue;
       }
@@ -522,19 +634,28 @@ export function ciCommands(files, read, platform = process.platform) {
       const m = CI_KEY.exec(line);
       if (!m) continue;
       const column = m[1].length + (m[2] || '').length;
-      const value = m[4].replace(/\s+#.*$/, '').trim();
-      if (/^[|>][-+]?\d*$/.test(value)) {
-        // A block: every line indented under the key, lines ending in \ joined to the next.
-        let joined = '';
+      const quoted = /^["']/.test(m[4].trim());
+      const value = yamlScalar(m[4]);
+      if (!quoted && /^[|>][-+]?\d*$/.test(value)) {
+        // A block: every line indented under the key.
+        const block = [];
         for (; i + 1 < lines.length; i++) {
           const next = lines[i + 1];
           if (next.trim() && (/^\s*/.exec(next)[0].length <= column)) break;
-          const t = next.trim();
-          if (!t) continue;
-          if (t.endsWith('\\')) { joined += t.slice(0, -1).trim() + ' '; continue; }
-          take(joined + t); joined = '';
+          block.push(next);
         }
-        if (joined) take(joined);
+        if (value.startsWith('>')) { for (const l of foldedLines(block)) take(l); }
+        else {
+          // A literal block (`|`): each line is a line of the script; a line ending in \ goes on in the next.
+          let joined = '';
+          for (const next of block) {
+            const t = next.trim();
+            if (!t) continue;
+            if (t.endsWith('\\')) { joined += t.slice(0, -1).trim() + ' '; continue; }
+            take(joined + t); joined = '';
+          }
+          if (joined) take(joined);
+        }
       } else if (value) take(value);
       else {
         // A list of command lines (GitLab `script:`).
@@ -543,7 +664,7 @@ export function ciCommands(files, read, platform = process.platform) {
           if (!next.trim() || /^\s*#/.test(next)) continue;
           const li = /^(\s*)-\s+(.*)$/.exec(next);
           if (!li || li[1].length < m[1].length) break;
-          take(li[2]);
+          take(yamlScalar(li[2]));
         }
       }
     }
@@ -561,27 +682,72 @@ export function ciCommands(files, read, platform = process.platform) {
 /**
  * Stops a command: its process group (POSIX) or its process tree (Windows). A process that left the group (one that
  * started its own session) is not reached; the log says only what was stopped (review 2026-12-11, N6).
+ * 2026-12-11 (owner, PR 1 item 11, open item 4 of PR #108): the log said the tree was stopped when taskkill had failed.
+ * It now says what really happened: when the tree or group cannot be stopped, only the command itself is asked to stop.
+ * Returns the words for the log. `run`: spawnSync's shape (a test gives its own); `kill`: process.kill's.
  */
-const STOPPED_WHAT = process.platform === 'win32' ? 'the command and its process tree were stopped' : 'the command and its process group were stopped';
-function stopTree(child) {
-  // By its full path: a bare name is looked up in the current folder first, and a project could hold its own taskkill.exe.
-  if (process.platform === 'win32') spawnSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'), ['/T', '/F', '/PID', String(child.pid)], { stdio: 'ignore', windowsHide: true });
-  else { try { process.kill(-child.pid, 'SIGKILL'); } catch { try { child.kill('SIGKILL'); } catch { /* gone */ } } }
+const ONLY_COMMAND = 'only the command was asked to stop; its child processes may still run';
+export function stopTree(child, { platform = process.platform, run = spawnSync, kill = process.kill.bind(process) } = {}) {
+  const alone = (why) => { try { child.kill('SIGKILL'); } catch { /* gone */ } return `${why}: ${ONLY_COMMAND}`; };
+  if (platform === 'win32') {
+    // By its full path: a bare name is looked up in the current folder first, and a project could hold its own taskkill.exe.
+    const r = run(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'), ['/T', '/F', '/PID', String(child.pid)], { stdio: 'ignore', windowsHide: true }) || {};
+    if (r.status === 0) return 'the command and its process tree were stopped';
+    return alone(`taskkill failed (exit ${r.status ?? (r.error && r.error.code) ?? 'unknown'})`);
+  }
+  try { kill(-child.pid, 'SIGKILL'); return 'the command and its process group were stopped'; }
+  catch (e) { return alone(`its process group could not be stopped (${(e && e.code) || 'error'})`); }
 }
 
-/** Runs one command line through the system shell in `cwd`, its output into the open log `fd`: { code, timedOut, ms }. */
+/**
+ * Runs one command line through the system shell in `cwd`, its output into the open log `fd`: { code, timedOut, stopped,
+ * ms }; `stopped`: what the timeout stopped, in words for the log.
+ */
 function runOnce(command, cwd, timeoutMs, fd) {
   return new Promise((resolve) => {
     const started = Date.now();
-    let done = false, timedOut = false, child;
-    const finish = (code, error = '') => { if (done) return; done = true; clearTimeout(timer); resolve({ code, timedOut, error, ms: Date.now() - started }); };
+    let done = false, timedOut = false, stopped = '', child;
+    const finish = (code, error = '') => { if (done) return; done = true; clearTimeout(timer); resolve({ code, timedOut, stopped, error, ms: Date.now() - started }); };
     // CI=true: a test runner that would watch for changes runs once.
-    try { child = spawn(command, { cwd, shell: true, stdio: ['ignore', fd, fd], windowsHide: true, detached: process.platform !== 'win32', env: { ...process.env, CI: 'true' } }); }
-    catch (e) { resolve({ code: null, timedOut, error: e.message, ms: 0 }); return; }
-    const timer = setTimeout(() => { timedOut = true; stopTree(child); }, timeoutMs);
+    // 2026-12-13 (Codex re-check r2, PR 110 F10): on Windows cmd.exe dropped the ^ of `--testNamePattern=^orders` and
+    // expanded "%OS%". A line with no shell operator starts with no shell, its words literal (win-command.mjs
+    // lineCommand; a .cmd or .bat through the Windows helper); a line with an operator, and every other platform, as before.
+    // 2026-12-13 (Codex re-check r2, PR 110 F8): a line cmd.exe must read as written, with a ^ or % it would change, does
+    // not start: its error names the word (win-command.mjs lineStop), and detection goes on to the next candidate.
+    const stop = lineStop(command);
+    if (stop) { resolve({ code: null, timedOut, stopped, error: stop, ms: 0 }); return; }
+    const plain = lineCommand(command, { cwd });
+    const options = { stdio: ['ignore', fd, fd], windowsHide: true, detached: process.platform !== 'win32', env: { ...process.env, CI: 'true' } };
+    try { child = plain ? spawnCommand(plain.argv, { ...options, cwd: plain.cwd }) : spawn(command, { ...options, cwd, shell: true }); }
+    catch (e) { resolve({ code: null, timedOut, stopped, error: e.message, ms: 0 }); return; }
+    const timer = setTimeout(() => { timedOut = true; stopped = stopTree(child); }, timeoutMs);
     child.on('error', (e) => finish(null, e.message));
     child.on('exit', (code) => finish(code));
   });
+}
+
+/**
+ * The work tree's changed files: name → its status and a hash of its bytes (an edit to a file that was already changed
+ * counts too). From `git status --porcelain=v1 -z --untracked-files=all`; ignored files are not seen. null when git
+ * cannot say.
+ */
+function workTreeStatus(top) {
+  let text;
+  try { text = execFileSync('git', ['status', '--porcelain=v1', '-z', '--untracked-files=all'], { cwd: top, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024, timeout: 60000 }); }
+  catch { return null; }
+  const out = new Map();
+  const parts = text.split('\0');
+  for (let i = 0; i < parts.length; i++) {
+    const entry = parts[i];
+    if (entry.length < 4) continue;
+    const state = entry.slice(0, 2), name = entry.slice(3);
+    // A rename or a copy is followed by its old name.
+    if (/[RC]/.test(state)) i++;
+    let bytes = '';
+    try { bytes = crypto.createHash('sha1').update(fs.readFileSync(path.join(top, name))).digest('hex'); } catch { bytes = 'none'; }
+    out.set(name, `${state} ${bytes}`);
+  }
+  return out;
 }
 
 /**
@@ -602,6 +768,9 @@ export async function detect({ repo, timeoutMin = 15, platform = process.platfor
   const fd = fs.openSync(log, 'w');
   const commands = { ...old, checkedAt: new Date().toISOString(), asked: Array.isArray(old.asked) ? [...old.asked] : [] };
   const tried = { test: [], build: [] };
+  // 2026-12-11 (owner, PR 1 item 11, open item 12 of PR #108): a build can leave files in the work tree. What changed is
+  // named once; nothing is cleaned up (a file the run left may be the developer's to keep or delete).
+  const before = workTreeStatus(top);
   try {
     for (const kind of ['build', 'test']) {
       if (old[kind] && old[`${kind}From`] === 'the owner') continue;
@@ -609,7 +778,7 @@ export async function detect({ repo, timeoutMin = 15, platform = process.platfor
       for (const c of cands[kind]) {
         fs.writeSync(fd, `\n$ ${c.command}    (${kind}, from ${c.from})\n`);
         const r = await runOnce(c.command, top, timeoutMin * 60000, fd);
-        fs.writeSync(fd, r.timedOut ? `STOPPED after ${timeoutMin} min (timeout): ${STOPPED_WHAT}\n` : `exit ${r.code}${r.error ? ` (${r.error})` : ''} in ${r.ms} ms\n`);
+        fs.writeSync(fd, r.timedOut ? `STOPPED after ${timeoutMin} min (timeout): ${r.stopped}\n` : `exit ${r.code}${r.error ? ` (${r.error})` : ''} in ${r.ms} ms\n`);
         tried[kind].push(c);
         if (r.code === 0 && !r.timedOut) { commands[kind] = c.command; commands[`${kind}From`] = c.from; break; }
       }
@@ -625,10 +794,15 @@ export async function detect({ repo, timeoutMin = 15, platform = process.platfor
   fs.renameSync(temp, file);
   const shown = fwd(log);
   const lines = [`PROJECT commands: ${KINDS.map((k) => commandPart(commands, k, `none works (log: ${shown})`)).join(' · ')}`];
+  const after = workTreeStatus(top);
+  if (before !== null && after !== null) {
+    const left = [...new Set([...after.keys(), ...before.keys()])].filter((name) => before.get(name) !== after.get(name)).sort();
+    if (left.length) lines.push(`PROJECT WARNING: detect left these files changed: ${left.slice(0, 10).join(', ')}${left.length > 10 ? `, … (${left.length} in all)` : ''}`);
+  }
   if (ask.length) {
     const triedText = ask.flatMap((k) => tried[k]).map((c) => `${c.command} from ${c.from}`);
     const learnCmd = `node ${q(fwd(path.join(path.dirname(fileURLToPath(import.meta.url)), 'project.mjs')))} learn --repo ${q(fwd(top))}`;
-    lines.push(`ASK the owner once: no working ${ask.join(' or ')} command was found (tried: ${triedText.length ? triedText.slice(0, 8).join('; ') + (triedText.length > 8 ? '; …' : '') : 'nothing found to try'}; log: ${shown}). Then: ${learnCmd}${ask.map((k) => ` --set ${k}="<${k} command>"`).join('')}`);
+    lines.push(`${PLAN_ASK}no working ${ask.join(' or ')} command was found (tried: ${triedText.length ? triedText.slice(0, 8).join('; ') + (triedText.length > 8 ? '; …' : '') : 'nothing found to try'}; log: ${shown}). Then: ${learnCmd}${ask.map((k) => ` --set ${k}="<${k} command>"`).join('')}`);
   }
   return { lines, commands, log };
 }

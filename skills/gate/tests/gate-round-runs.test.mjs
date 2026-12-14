@@ -76,7 +76,7 @@ const filteredCall = (fx, launchAt, at, extra = '') => ({ id: 'p9', launchAt: is
   command: `node ${GATE}/pre-review.mjs --repo ${fwd(fx.repo)} --base base --notes ${fwd(fx.notes)}${extra} 2>&1 | grep -E "✓|✗|PRE-REVIEW" | cut -c1-140` });
 const fullRecord = (fx, tree = fx.tree) => {
   process.env.SANAD_STATE_DIR = fx.state;
-  return rememberFullRun(fx.repo, { tree, head: fx.head, base: 'base', inputs: notesInputs(BEFORE_PROOF_FILES.map((n) => path.join(fx.notes, n))) });
+  return rememberFullRun(fx.repo, { tree, head: fx.head, base: 'base', inputs: notesInputs(BEFORE_PROOF_FILES.map((n) => path.join(fx.notes, n))), notes: fx.notes });
 };
 // A round record as `sanad.mjs round` writes it, with the lines it printed as they are.
 function roundRecord(fx, lines, tree = fx.tree) {

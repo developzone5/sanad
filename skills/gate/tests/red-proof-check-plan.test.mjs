@@ -11,6 +11,7 @@ import path from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { canonicalTop } from '../scripts/proof-record.mjs';
+import { askSecondPc } from './second-pc-fixture.mjs';
 
 const scripts = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts');
 const script = path.join(scripts, 'red-proof.mjs');
@@ -71,7 +72,9 @@ test('--check-plan on a good plan prints PLAN OK as its last line, runs nothing,
   const f = fixture();
   // A test machine is set: a real proof would sync to it first. The plan check must not.
   f.git('config', 'sanad.remoteHost', 'no-such-host.invalid');
-  const log = path.join(f.root, 'proof.log');
+  // 2026-12-11 (owner, PR 1 item 3): a proof goes there only when the owner asked for it in the task; he did here.
+  askSecondPc(f.repo, { state: f.env.SANAD_STATE_DIR });
+  const log =path.join(f.root, 'proof.log');
   fs.writeFileSync(log, 'an earlier proof\n');
   const r = f.proof([cleans], ['--check-plan', '--then-green', '--log', log]);
   assert.equal(r.status, 0, r.stdout + r.stderr);

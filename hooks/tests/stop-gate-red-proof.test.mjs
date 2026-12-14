@@ -270,7 +270,8 @@ test('(4) the push guard still demands its evidence receipt after a proof; with 
   assert.equal(stop(proved, repo).decision, 'allow', 'the proof counts for the stop');
   const denied = push([...proved, ...reviewed()]);
   assert.equal(denied.permissionDecision, 'deny');
-  assert.match(denied.permissionDecisionReason, /requires a completed evidence\.mjs check/);
+  // 2026-12-11 (owner, PR 1 item 6): the refusal is one line, "Missing: <what>. Run: <command>".
+  assert.match(denied.permissionDecisionReason, /Missing: a completed evidence\.mjs check/);
   // Control: the same session with an evidence.mjs receipt of this tree is allowed, so the receipt was what was missing.
   const check = await runCommand({ executable: process.execPath, args: ['--check', 'app.cjs'], cwd: repo, outputRoot: root + '/checks' });
   assert.equal(check.status, 'passed', check.reason);
@@ -303,11 +304,13 @@ test('(5) a refused proof that ran nothing is no failed check for the stop, and 
   const passing = foreground('node --test check.test.cjs', 'ℹ tests 1\nℹ pass 1\nℹ fail 0', at(Date.now() - 30000));
   const after = stop([...edit(repo + '/app.cjs'), ...passing, ...refused(at(Date.now() - 10000))], repo);
   assert.equal(after.decision, 'allow', after.text);
-  // Control: the same exit code without the refusal line (the proof judged the break plan) is a failed check.
+  // 2026-12-11 (owner, PR 1 item 5): changed on purpose. The same exit code without the refusal line (the proof judged the
+  // break plan) is still a failed check for the push guard, but not for the stop: a proof is meant to fail, and only its
+  // green run failing is a failed check there. The passing test run after the edit stands.
   const judgedPlan = foreground(proofLine(args), 'Exit code 2\nRED-PROOF: --find matches 2 time(s) in app.cjs; it must match exactly once. Nothing changed.', at(Date.now() - 10000), true);
   const failed = stop([...edit(repo + '/app.cjs'), ...passing, ...judgedPlan], repo);
-  assert.equal(failed.decision, 'block');
-  assert.match(failed.text, /The failed check: `node .*red-proof\.mjs/);
+  assert.equal(failed.decision, 'allow', failed.text);
+  assert.doesNotMatch(failed.text, /The failed check/);
 });
 
 test('(5) the real red-proof: its usage refusal, as it prints it, is no failed check', (t) => {

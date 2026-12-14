@@ -34,10 +34,14 @@ const inCommand = (command, folder) => {
 const real = (p) => { try { return fs.realpathSync.native(String(p)); } catch { return path.resolve(String(p)); } };
 const same = (a, b) => flat(real(a)) === flat(real(b));
 const alive = (pid) => { if (!Number.isInteger(pid) || pid <= 0) return false; try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
-// 2026-11-14: an id handed to a later process kept a stale lock "alive" here (a false REMOTE-BUSY). The lock
-// counts only while the process that wrote it holds the id (hooks/lib/process-start.cjs, as in
-// check-lock-guard.js), asked last, for a lock that would count. No helper: the id check alone, as before.
-const sameProcess = (lock) => { try { return createRequire(import.meta.url)('../../hooks/lib/process-start.cjs').sameProcess(lock); } catch { return true; } };
+// 2026-11-14: an id handed to a later process kept a stale lock "alive" here (a false REMOTE-BUSY).
+// 2026-12-11 (owner, PR 1 item 10): "the process that holds a lock touches the lock file every few seconds; a lock not
+// touched for 15 seconds is dead. One way on all three systems." A check lock counts only while its id is taken and its
+// file was touched in the last 15 s (hooks/lib/heartbeat.cjs, as in check-lock-guard.js); no lookup of when a process
+// started (PowerShell, /proc, ps) any more. No helper: the id check alone, as before.
+const lockAlive = (() => {
+  try { const { alive: fresh } = createRequire(import.meta.url)('../../hooks/lib/heartbeat.cjs'); return (file, pid) => alive(pid) && fresh(file, pid); } catch { return (file, pid) => alive(pid); }
+})();
 const state = process.env.SANAD_STATE_DIR || path.join(os.homedir(), '.claude', 'state');
 const lockDir = process.env.SANAD_CHECK_LOCK_DIR || path.join(state, 'check-locks');
 
@@ -45,9 +49,10 @@ let names = [];
 try { names = fs.readdirSync(lockDir).filter((n) => n.endsWith('.json')); } catch { /* no check has run yet */ }
 for (const name of names) {
   try {
-    const lock = JSON.parse(fs.readFileSync(path.join(lockDir, name), 'utf8'));
-    if (!(Date.parse(lock.expiresAt) > Date.now()) || !lock.toplevel || same(lock.toplevel, top) || !alive(lock.pid)) continue;
-    if (!inCommand(lock.command, remoteRepo) || !sameProcess(lock)) continue;
+    const file = path.join(lockDir, name);
+    const lock = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!(Date.parse(lock.expiresAt) > Date.now()) || !lock.toplevel || same(lock.toplevel, top) || !lockAlive(file, lock.pid)) continue;
+    if (!inCommand(lock.command, remoteRepo)) continue;
     console.log(`a check of ${flat(lock.toplevel) === flat(path.resolve(lock.toplevel)) ? lock.toplevel : String(lock.toplevel).replace(/\\/g, '/')} is running in ${host}:${remoteRepo} (since ${lock.startedAt}), and a sync would change the code under it. Wait for it to end, then run this again.`);
     process.exit(0);
   } catch { /* a lock being written: not a running check yet */ }

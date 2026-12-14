@@ -110,17 +110,19 @@ test('--brief asks one direct question: where else is this value read or shown (
 test('--brief refuses a notes folder that lacks one of its three sources, a file that is not a places list, and a missing --repo', () => {
   const f = fixture();
   const { repo, notes, places } = f;
-  f.git('config', 'sanad.lateCheckLines', 'false'); // the owner's switch off: the second look waits for the check lines
+  // 2026-12-12 (owner, PR 2 item 8, D8): the retired switch sanad.lateCheckLines is read by nothing: set to false, the
+  // second look still starts with no check.md.
+  f.git('config', 'sanad.lateCheckLines', 'false');
   fs.rmSync(path.join(notes, 'check.md'));
   let r = run(['--brief', '--notes', notes, '--repo', repo]);
-  assert.equal(r.status, 2, r.stdout + r.stderr);
-  assert.match(r.stderr, /check\.md/);
-  assert.equal(fs.existsSync(path.join(notes, 'siblings-brief.md')), false, 'nothing written on an error');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  fs.rmSync(path.join(notes, 'siblings-brief.md'));
   fs.writeFileSync(path.join(notes, 'check.md'), '- [T1] one\n');
   fs.writeFileSync(places, '# notes\n');
   r = run(['--brief', '--notes', notes, '--repo', repo]);
   assert.equal(r.status, 2, r.stdout + r.stderr);
   assert.match(r.stderr, /not a places list/);
+  assert.equal(fs.existsSync(path.join(notes, 'siblings-brief.md')), false, 'nothing written on an error');
   assert.equal(run(['--brief', '--notes', notes]).status, 2, '--brief needs --repo');
   assert.equal(run(['--brief', '--notes', notes, '--repo', root]).status, 2, '--repo must be a git repository');
 });
@@ -769,10 +771,12 @@ test('each ticket line has its own hash: one changed word or one added line is s
   fs.writeFileSync(linesOf(f), original);
   assert.equal(run(['--check', f.list, '--lines', linesOf(f)]).status, 0);
   fs.appendFileSync(checkOf(f), '- [T2] the date picker gets the focus too\n');
+  // 2026-12-12 (owner, PR 2 item 8, D8): the retired switch set to false changes nothing: a check line added later is a
+  // NOTE line, never a new second look.
   switchOff(f);
   r = run(['--check', f.list, '--places', f.places, '--lines', linesOf(f)]);
-  assert.equal(r.status, 1, 'with the switch off, a check line added later still asks for the second look\n' + r.stdout);
-  assert.match(r.stdout, / — the check lines changed: C2$/m);
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /^NOTE: C2 added after the second look$/m);
 });
 
 test('a line dropped before the brief is not in the brief; brought back by hand later, it makes the list stale', () => {
@@ -801,12 +805,12 @@ test('a line dropped before the brief is not in the brief; brought back by hand 
   assert.match(none.stderr, /every ticket line .* is dropped/);
 });
 
-test("with the owner's switch: a check line added after the second look is not stale, and the NOTE line names it", async () => {
+test("a check line added after the second look is not stale, and the NOTE line names it", async () => {
   const f = recorded();
   fs.appendFileSync(checkOf(f), '- [T2] the date picker gets the focus too\n');
-  // Switched off (false): the rule of 2026-11-18 stands.
+  // 2026-12-12 (owner, PR 2 item 8, D8): the retired switch set to false no longer brings back the rule of 2026-11-18.
   switchOff(f);
-  assert.equal(run(checkArgs(f)).status, 1);
+  assert.equal(run(checkArgs(f)).status, 0);
   f.git('config', '--unset-all', 'sanad.lateCheckLines');
   let r = run(checkArgs(f));
   assert.equal(r.status, 0, r.stdout + r.stderr);
@@ -831,13 +835,14 @@ test("with the owner's switch: a check line added after the second look is not s
   assert.match(r.stdout, / — T3 is new or changed$/m);
 });
 
-test("with the owner's switch, --brief with no check.md writes the brief; without the switch it is refused as before", () => {
+test("--brief with no check.md writes the brief, with the retired switch set to false too", () => {
   const f = fixture();
   fs.rmSync(checkOf(f));
+  // 2026-12-12 (owner, PR 2 item 8, D8): sanad.lateCheckLines false is read by nothing; the brief is written.
   switchOff(f);
   const off = run(['--brief', '--notes', f.notes, '--repo', f.repo]);
-  assert.equal(off.status, 2, off.stdout);
-  assert.match(off.stderr, /no check\.md in .*write the check lines first/);
+  assert.equal(off.status, 0, off.stdout + off.stderr);
+  fs.rmSync(path.join(f.notes, 'siblings-brief.md'));
   f.git('config', '--unset-all', 'sanad.lateCheckLines');
   const on = run(['--brief', '--notes', f.notes, '--repo', f.repo]);
   assert.equal(on.status, 0, on.stdout + on.stderr);
@@ -934,7 +939,8 @@ test('the instructions ask for at most three SAME JOB lines, the nearest first; 
   const mod = await import(pathToFileURL(script).href);
   assert.match(mod.INSTRUCTIONS, /'SAME JOB: <file>:<line> · <what> — <how it does the job>', at most three, the nearest to this job first, or write the single line 'SAME JOB: none'/);
   assert.doesNotMatch(mod.INSTRUCTIONS, /SIBLING: [^']*', at most/);
-  assert.equal(mod.lateChecksOn(root), true, 'the rule is on unless the owner sets it to false');
+  // 2026-12-12 (owner, PR 2 item 8, D8): the switch reader is gone with the retired switch.
+  assert.equal('lateChecksOn' in mod, false, 'nothing reads sanad.lateCheckLines any more');
 });
 
 test('a report saved as UTF-16 or with CRLF is recorded with its per-line hashes', () => {

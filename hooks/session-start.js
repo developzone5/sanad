@@ -5,6 +5,7 @@
  * longer depends on Claude remembering a memory rule:
  *   - current branch + the integration branch (staging → develop → dev)
  *   - one line per owner rule switch that is on (git config sanad.*), none when none is on
+ *   - one line per retired setting still set (sanad.stopRound, sanad.lateCheckLines, sanad.outsideList), once a session
  *   - ahead/behind upstream and vs origin/<integration> (fresh `git fetch`)
  *   - uncommitted file count
  *   - the branch's PR (number, state, draft, base) — and a loud warning when
@@ -38,6 +39,16 @@ function readStdin() {
 let input = {};
 try { input = JSON.parse(readStdin().trim() || '{}'); } catch (e) { input = {}; }
 const cwd = input.cwd || process.cwd();
+
+// 2026-12-11 (owner, PR 1 item 2): the owner typed "do not use Sanad in this project": this hook prints only that one
+// line (no setup, no git state). The push guard stays on. Any error reads as on: the hook runs as before.
+try {
+  const off = require('./lib/sanad-off.cjs').isOff({ session_id: input.session_id, cwd });
+  if (off.off === true && off.scope === 'project') {
+    process.stdout.write("Sanad is off for this project; type 'use Sanad again in this project' to turn it on.\n");
+    process.exit(0);
+  }
+} catch (e) { /* the hook runs as before */ }
 
 // Review 2026-12-11 (Codex, note 9): the host stops this hook at 45 s (hooks.json), and a stopped hook says nothing, so
 // the setup and update notices of that session would be lost for good (both are saved as said). Every step gets a limit
@@ -114,15 +125,17 @@ const YES = (v) => /^(?:true|yes|on|1)$/i.test(v);
 const TRUE = (v) => v.trim().toLowerCase() === 'true';
 // The task tool reads these values from the first line of Git's output.
 const taskValue = (v) => v.split(/\r?\n/, 1)[0].trimStart();
-const roundOf = (v) => Number(taskValue(v));
-const validRound = (n) => Number.isInteger(n) && n >= 2;
+// 2026-12-12 (owner, PR 2 item 8): sanad.stopRound is retired (review rounds go on until every note is closed); it is
+// no switch any more, and RETIRED_KEYS below names it once per session when it is still set.
 const OWNER_SWITCHES = [
   { key: 'sanad.lane', on: (v) => v.trim().toLowerCase() === 'workflow', means: () => 'a push from this clone skips the independent reviewer' },
   { key: 'sanad.ticketRequired', on: (v) => v.trim() === 'false', means: () => 'a commit subject needs no ticket ID' },
-  { key: 'sanad.stopRound', on: (v) => validRound(roundOf(v)) && roundOf(v) !== 3, means: (v) => 'review rounds stop after round ' + roundOf(v) + ', not round 3' },
   { key: 'sanad.testsOnlyLane', on: (v) => YES(taskValue(v)), means: () => 'a change that touches only tests takes the light path' },
   { key: 'sanad.designChoice', on: (v) => YES(taskValue(v)), means: () => 'the owner chooses between the two designs before a big design is built' },
   { key: 'sanad.carryDecision', on: TRUE, means: () => 'an answer the owner gave in this task can close a later note about the same thing' },
+  // 2026-12-11 (owner, PR 1 item 7): `allow` lets AI attribution lines through the commit and push guards; any other
+  // value keeps today's rule (they are refused).
+  { key: 'sanad.attribution', on: (v) => taskValue(v).trim().toLowerCase() === 'allow', means: () => 'AI attribution lines are allowed in commits and PRs' },
 ];
 const SCOPE_NAME = { local: 'this repository', worktree: 'this repository', global: 'global', system: 'system', command: 'command line' };
 const SWITCH_KEYS = '^sanad\\.(' + OWNER_SWITCHES.map((sw) => sw.key.split('.')[1].toLowerCase()).join('|') + ')$';
@@ -153,13 +166,115 @@ function ownerSwitchLines() {
     const scope = SCOPE_NAME[hit.scope] || 'unknown scope';
     const setting = sw.key + ' = ' + shown(hit.value, 40) + ' (' + scope + ')';
     const origin = ' [origin: ' + shown(hit.origin, 160) + ']';
-    if (sw.key === 'sanad.stopRound' && hit.value.trim() && !validRound(roundOf(hit.value))) {
-      lines.push('Owner switch invalid: ' + setting + ' — use a whole number of 2 or more' + origin);
-    } else if (sw.on(hit.value)) {
-      lines.push('Owner switch on: ' + setting + ' — ' + sw.means(hit.value) + origin);
-    }
+    if (sw.on(hit.value)) lines.push('Owner switch on: ' + setting + ' — ' + sw.means(hit.value) + origin);
   }
   return lines;
+}
+
+// 2026-12-12 (owner, PR 2 item 8: "An old setting that was deleted gets one clear line naming its replacement, shown once,
+// and it never blocks the work."): the old slow path's switches are gone. A retired key still set in any scope (this
+// repository, global, system, the command line) gets one plain line, on screen and in the context, once per session: the
+// session ids already told are kept in <state>/sanad-retired-said.json (the Sanad state folder, never a session folder),
+// so a resume or a compact of the same session says nothing again. With no session id, or a record that cannot be read
+// or written, the line is said (saying it twice is better than never). It never blocks and changes no setting.
+const RETIRED_KEYS = [
+  { key: 'sanad.stopRound', instead: 'review rounds now go on until every note is closed' },
+  { key: 'sanad.lateCheckLines', instead: 'the second look no longer waits for check lines' },
+  { key: 'sanad.outsideList', instead: 'items outside the ticket go to the one backlog file' },
+];
+const RETIRED_PATTERN = '^sanad\\.(' + RETIRED_KEYS.map((k) => k.key.split('.')[1].toLowerCase()).join('|') + ')$';
+const SAID_FILE = 'sanad-retired-said.json', SAID_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
+// 2026-12-12 (review of PR 2, F13): a relative SANAD_STATE_DIR was written where the hook ran, inside the project. The
+// state folder is made absolute (from the folder this process runs in, where a write would land), and the record is not
+// written when that folder is inside the session's repository: Sanad never adds its own files to a project. The line is
+// still said (no record: the next start of this session says it again).
+const stateDir = () => path.resolve(process.env.SANAD_STATE_DIR || path.join(os.homedir(), '.claude', 'state'));
+// The real path of a folder that may not exist yet: its nearest existing parent's real path, with the rest added.
+function realFolder(dir) {
+  let head = dir, rest = '';
+  for (;;) {
+    try { return path.join(fs.realpathSync.native(head), rest); } catch (e) { /* go up one folder */ }
+    const up = path.dirname(head);
+    if (up === head) return dir;
+    rest = path.join(path.basename(head), rest);
+    head = up;
+  }
+}
+// 2026-12-12 (Codex review PR 110 F21): an empty answer of `git rev-parse --show-toplevel` (out of time, skipped, an
+// error) read as "no repository", so the record was written inside the repository. Only git's own "not a git repository"
+// answer counts as outside; any other failure is unknown, and unknown saves nothing (the line is still said).
+// true: inside · false: outside · null: not known.
+function insideRepository(dir) {
+  const args = ['rev-parse', '--show-toplevel'];
+  const forced = SKIP_SEAM.some((s) => ['git', ...args].join(' ').startsWith(s));
+  const limit = forced ? 0 : stepLimit(8000, false);
+  if (!limit) { skipped.push('git rev-parse'); return null; }
+  const r = spawnSync('git', args, { cwd, env: { ...process.env, LC_ALL: 'C', LANGUAGE: 'C' }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: limit, windowsHide: true });
+  if (r.error) { if (r.error.code === 'ETIMEDOUT') skipped.push('git rev-parse'); return null; }
+  const top = String(r.stdout || '').trim();
+  if (r.status !== 0 || !top) return r.status === 128 && /not a git repository/i.test(String(r.stderr || '')) ? false : null;
+  const rel = path.relative(realFolder(path.resolve(top)), realFolder(dir));
+  return rel === '' || (rel.split(/[\\/]/)[0] !== '..' && !path.isAbsolute(rel));
+}
+// 2026-12-12 (Codex review PR 110 F22): two sessions that started together read the same record and the later write
+// erased the earlier one's entry. One session at a time updates it: it takes <record>.lock (created only when absent;
+// one older than SAID_LOCK_STALE_MS is left by an ended start and is removed), reads the record again, merges its entry,
+// writes the whole record under a temporary name and renames it into place, then frees the lock. A lock not taken in
+// time saves nothing (the next start of this session says the line again).
+const SAID_LOCK_STALE_MS = 10000;
+const pause = (ms) => { try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch (e) { /* no wait */ } };
+function readSaid(file) {
+  let said = {};
+  try { said = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { said = {}; }
+  return said && typeof said === 'object' && !Array.isArray(said) ? said : {};
+}
+function saveSaid(file, id, keys) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const lock = file + '.lock';
+  for (let i = 0; i < 200; i++) {
+    let fd;
+    try { fd = fs.openSync(lock, 'wx'); } catch (e) {
+      if (!e || e.code !== 'EEXIST') return false;
+      try { if (Date.now() - fs.statSync(lock).mtimeMs > SAID_LOCK_STALE_MS) fs.unlinkSync(lock); } catch (e2) { /* freed meanwhile */ }
+      pause(10 + Math.floor(Math.random() * 20));
+      continue;
+    }
+    const temp = file + '.' + process.pid + '.tmp';
+    try {
+      const said = readSaid(file), now = Date.now();
+      for (const k of Object.keys(said)) if (!(said[k] && now - said[k].at < SAID_KEEP_MS)) delete said[k];
+      const had = said[id] && Array.isArray(said[id].keys) ? said[id].keys : [];
+      said[id] = { at: now, keys: [...new Set([...had, ...keys])] };
+      fs.writeFileSync(temp, JSON.stringify(said));
+      // A rename a reader holds up for a moment (Windows: EPERM, EBUSY) is tried again.
+      for (let r = 0; ; r++) {
+        try { fs.renameSync(temp, file); break; } catch (e) { if (r >= 20) throw e; pause(20); }
+      }
+      return true;
+    } catch (e) {
+      try { fs.unlinkSync(temp); } catch (e2) { /* gone */ }
+      return false;
+    } finally {
+      try { fs.closeSync(fd); } catch (e) { /* closed */ }
+      try { fs.unlinkSync(lock); } catch (e) { /* gone */ }
+    }
+  }
+  return false;
+}
+function retiredLines() {
+  const set = new Set(switchRecords(RETIRED_PATTERN).map((r) => r.key));
+  const found = RETIRED_KEYS.filter((k) => set.has(k.key.toLowerCase()));
+  if (!found.length) return [];
+  const id = String(input.session_id || '').trim().toLowerCase();
+  const file = path.join(stateDir(), SAID_FILE);
+  const said = id ? readSaid(file) : {};
+  const before = id && said[id] && Array.isArray(said[id].keys) ? said[id].keys : [];
+  const fresh = found.filter((k) => !before.includes(k.key));
+  // F21: saved only when the state folder is known to be outside the session's repository (false, never null).
+  if (id && fresh.length && insideRepository(stateDir()) === false) {
+    try { saveSaid(file, id, [...before, ...fresh.map((k) => k.key)]); } catch (e) { /* not kept: the next start of this session says it again */ }
+  }
+  return fresh.map((k) => 'Sanad setting ' + k.key + ' is no longer used: ' + k.instead + '.');
 }
 
 // 2026-12-10 (owner, plugin PR): what Sanad needs outside its plugin folder (settings, Codex files, the push-lock pointer)
@@ -287,6 +402,8 @@ try {
   if (oldNode) head.push(oldNode);
   const oldGit = gitOldLine();
   if (oldGit) head.push(oldGit);
+  // A retired setting (PR 2 item 8), also outside a git repository: a global one is read there too.
+  try { for (const l of retiredLines()) { head.push(l); notices.push(l); } } catch (e) { /* never blocks the start */ }
   if (run('git', ['rev-parse', '--is-inside-work-tree']) !== 'true') {
     if (!gitRuns()) head.push(GIT_MISSING);
     emitted = true;
@@ -305,9 +422,13 @@ try {
 
   const lines = [];
   if (!fetched) lines.push('⚠ git fetch origin failed or timed out — remote comparisons below may be stale; fetch successfully before shipping.');
+  // 2026-12-11 (owner, PR 1): with no integration branch, Claude asks the developer once and saves the typed answer, so
+  // the next session knows it (skills/gate/scripts/integration.mjs save).
+  const saveBase = () => 'node ' + slash(path.join(ROOT, 'skills', 'gate', 'scripts', 'integration.mjs')) + ' save --repo "' +
+    slash(run('git', ['rev-parse', '--show-toplevel']) || cwd) + '" --branch <the branch the developer typed>';
   lines.push('Branch: ' + branch + (integ
     ? ' · integration branch: ' + integ
-    : ' · ⚠ no staging/develop/dev on origin — ask which branch is the PR base before shipping'));
+    : ' · ⚠ no staging/develop/dev on origin — before shipping, ask the developer once which branch is the PR base, then save the typed answer: ' + saveBase()));
   for (const l of ownerSwitchLines()) lines.push(l);
   // The stack, read from the repository's own project files (saved; re-read only when one changes). 2026-12-11 (owner,
   // plugin PR): an unknown stack is said too, so the first task asks for the test and build commands.

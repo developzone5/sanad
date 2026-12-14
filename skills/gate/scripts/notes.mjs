@@ -35,7 +35,7 @@ import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { isMain } from './is-main.mjs';
-import { loadScan, codexUserMessages, findTranscript, transcriptCandidates, sessionHolds, readReport, placeOf, placeGroups, LIST as CHECK_LIST, newestPin, redNotes, redCommand, RED_HINT } from './note-check.mjs';
+import { loadScan, codexSession, findTranscript, transcriptCandidates, sessionHolds, readReport, placeOf, PLACE as NOTE_PLACE, placeGroups, LIST as CHECK_LIST, newestPin, redNotes, redCommand, RED_HINT } from './note-check.mjs';
 
 // The notes folder map (task.json, decisions.json) of the same release. An install that lacks it still lists and
 // answers notes; a command that needs it then says what is missing.
@@ -52,9 +52,15 @@ export const MINE = 'mine';
 export const MINE_SOURCE = 'the builder (not the owner)';
 // The printed steps name the design decision `design-choice` (as the git config key sanad.designChoice): the same kind.
 const KIND_ALIAS = { 'design-choice': 'design' };
-// The same floor as the guards' user line (transcript-scan.js applyOutcome): the owner's words, 8 characters or more.
+// 2026-12-12 (owner, PR 2 FAST PATH item 5: "Accept the owner's short reply"): an owner reply of any length counts (one
+// word such as "go", "yes", "ok" or "تم"); it needs one character that is not a space. Words under this length count only
+// as the owner's whole newest message (WHOLE_MESSAGE: "yes" alone, never "yes" inside "yes, but not now"); words of this
+// length or more are found inside an owner message, as before. The guards' own user line (transcript-scan.js
+// applyOutcome) keeps its 8-character floor: the push guard is not changed here.
 const MIN_WORDS = 8;
 const MAX_SESSIONS = 20;
+// The sizes whose full suite is left to the repo's CI when the CI runs every side's suite (item 2, gateRecords).
+export const CI_EVERY_SIZE = ['small', 'medium', 'big'];
 const RARE = /\(RARE\)/i;
 // A rare note is a known limit only when its text shows no effect on access, security, saved data or a ticket line.
 const RARE_EFFECT = /\b[TC]\d+\b|\b(?:tickets?|security|access|permissions?|data loss|saved data|delete[sd]?|deleting)\b/i;
@@ -117,7 +123,14 @@ const FINISHED = /^[ \t]*(?:(?:[-*•]|\d{1,3}[.)]|#{1,6}|>)[ \t]+)?[`*_]*RECOMM
 export function reportFilesOf(folder) {
   let names = [];
   try { names = fs.readdirSync(folder); } catch { return []; }
-  return names.filter((n) => /\.md$/i.test(n) && (/^(?:codex|claude)-/i.test(n) || n === RECHECK_REPORT))
+  // 2026-12-12 (Codex review PR 111 F3): the second reviewer's reports (second-review.md, second-bigfix-<r>.md) are the
+  // other engine's reports of a Claude task with no Codex here; "ready" counts them (sanad.mjs otherPrefixes), so their
+  // notes are read too.
+  // 2026-12-12 (Codex re-check, PR 111 N7): of the second-*.md files only the second reviewer's own reports are read:
+  // second-review.md and second-bigfix-<r>.md, as sanad.mjs reads them (otherReports, bigFixRead). Any other one (an old
+  // copy such as second-review-old.md, a hand-made file) is no report of this task, and its notes never read as open.
+  const secondOwn = (n) => !/^second-/i.test(n) || /^second-(?:review|bigfix-\d+)\.md$/i.test(n);
+  return names.filter((n) => /\.md$/i.test(n) && (/^(?:codex|claude|second)-/i.test(n) || n === RECHECK_REPORT) && secondOwn(n))
     .map((n) => path.join(folder, n))
     .filter((f) => { try { return isFile(f) && FINISHED.test(readReport(f)); } catch { return false; } })
     .sort((a, b) => fs.statSync(a).mtimeMs - fs.statSync(b).mtimeMs || a.localeCompare(b));
@@ -248,7 +261,7 @@ export function resolveTargets(spec, list) {
 
 // 2026-12-07 (task 4): the way to answer a note past the reviewer's five, and why the words were refused for one.
 export const PAST_FIVE_WAY = 'a note past the reviewer\'s five waits for the owner\'s end list: after the owner answers, write it with --user N<n> --words "<the owner\'s exact words>" (or --decision D<n>)';
-export const PAST_FIVE_WORDS = 'a note past the reviewer\'s five is answered with the owner\'s words: these are not in any message the owner typed in this session (8 characters or more)';
+export const PAST_FIVE_WORDS = 'a note past the reviewer\'s five is answered with the owner\'s words: these are not in any message the owner typed in this session (words under 8 characters count only as the owner\'s whole newest message)';
 const isQuestion = (n) => /^Question$/i.test(n.kind) || n.asks === true;
 // The owner's words as they go between the quotes of a user line: one line, and no quote mark inside (the guards
 // read up to the first closing quote). With a quote mark inside, the longest part without one is used.
@@ -265,6 +278,7 @@ export function quotable(words) {
 // check did not refute still needs a fix or the owner's words. With a session log the scanner's own rule decides
 // (hooks/lib/transcript-scan.js applyOutcome and giveVerdict): this tool adds no rule of its own there.
 export const REFUTE_OWNER = 'a Question (or a note that asks the owner) is never closed as refuted: the owner decides it';
+export const SHORT_OPEN_NOTE = `a one-word reply cannot close an open reviewer note: the push guard reads a user line only with ${MIN_WORDS} characters or more of the owner's words. Record the owner's whole message, his words as he typed them, with --words "<his whole message>"; when his whole message is shorter, the note stays open until it is fixed or he answers it in a sentence`;
 export function judgeAnswers(list, sel) {
   const scan = loadScan();
   const byN = new Map(list.map((n) => [n.n, n]));
@@ -282,12 +296,18 @@ export function judgeAnswers(list, sel) {
       if (kind !== 'user') { refused.push({ n, reason: PAST_FIVE_WAY }); return; }
       const said = quotable(sel.words || '');
       // Review round 1: typed after the note was given (its text in the session log), not words of an earlier answer.
-      const typed = said.length < MIN_WORDS ? false : sel.ownerSaid ? sel.ownerSaid(said, note.text) : null;
+      const typed = !said ? false : sel.ownerSaid ? sel.ownerSaid(said, note.text) : null;
       if (typed === true || (typed === null && !list.checked)) { lines.push({ n, line }); later.push(n); return; }
       refused.push({ n, reason: PAST_FIVE_WORDS });
       return;
     }
     if (state !== 'open') { refused.push({ n, reason: 'already closed (' + note.state + ')' }); return; }
+    // Review F7 (2026-12-12): the guards read a user line on an OPEN note only with 8 characters or more of the owner's
+    // words, in a session (transcript-scan.js applyOutcome; the push guard is not changed). A one-word reply ("go", "ok", "تم") is
+    // accepted everywhere else, but it cannot close an open reviewer note: the refusal says so and names the way.
+    // 2026-12-12 (Codex review PR 110 F7): the report-files path (a Codex host, no session log) took "ok" and closed the
+    // note; the same 8-character floor holds there too, so both engines close an open note by the same rule.
+    if (kind === 'user' && quotable(sel.words || '') && quotable(sel.words || '').length < MIN_WORDS) { refused.push({ n, reason: SHORT_OPEN_NOTE }); return; }
     lines.push({ n, line });
   };
   for (const n of sel.fixed || []) add(n, `NOTE ${n}: fixed${sel.noBehavior ? ', no behavior change' : ''} — ${oneLine(sel.what || '')}`, 'fixed');
@@ -308,7 +328,7 @@ export function judgeAnswers(list, sel) {
       // the check refuted; a Question (or a note that asks the owner) still needs the owner's words.
       if ((sel.refuted || []).includes(l.n)) refused.push({ n: l.n, reason: isQuestion(note) ? REFUTE_OWNER : 'only a note the note check refuted can be closed as refuted, and this host has no session log that shows the note check' });
       else if ((sel.fixed || []).includes(l.n) && oneLine(sel.what || '').length < 12) refused.push({ n: l.n, reason: 'a fixed line must say what changed and its test (12 characters or more)' });
-      else if ((sel.user || []).includes(l.n) && quotable(sel.words || '').length < MIN_WORDS) refused.push({ n: l.n, reason: "a user line needs the user's exact words in quotes (8 characters or more)" });
+      else if ((sel.user || []).includes(l.n) && !quotable(sel.words || '')) refused.push({ n: l.n, reason: "a user line needs the user's exact words in quotes" });
     }
   }
   return { lines, refused: refused.sort((a, b) => a.n - b.n) };
@@ -361,6 +381,11 @@ export function askList(list, decisions = [], views = new Map(), asked = [], rec
   }
   return { ask, decided, added, closed };
 }
+
+// The safe default of an item that waits for the end list (item 5, 2026-12-12): its recommended answer, or, with none
+// written yet, no change for that point until the owner answers (nothing is done that the answer could undo).
+export const NO_CHANGE_DEFAULT = 'no change for this point until the owner answers at the end';
+export const safeDefault = (a) => (a && a.recommended && !/^<.*>$/.test(String(a.recommended).trim()) ? a.recommended : NO_CHANGE_DEFAULT);
 
 // 2026-12-09 (owner, sanad-last-4 item 5; test 12 end list, item 3): the end list asked the owner about N8 (a Settings test
 // that unmounts before the switch), though the fix round had already changed that test. A note set aside for the end list
@@ -560,8 +585,7 @@ export async function gateRecords(o, list) {
   // git config sanad.suite, else the task's suite (task.json).
   let suite = git(top, ['config', '--local', '--get', 'sanad.suite']) || '', from = suite ? 'git config sanad.suite' : '';
   if (!suite && o.notes && store) { try { suite = String(store.readTask(path.resolve(o.notes))?.suite || ''); from = suite ? 'task.json' : ''; } catch { suite = ''; } }
-  const { ranCommand, ranTests } = await import('./test-runs.mjs');
-  const found = [];
+  const { ranTests } = await import('./test-runs.mjs');
   // 2026-12-07 (owner, bench 10 problem 9): a round call the session shows whose output went to a file counts by the round
   // job's own record (run-record.mjs), and its receipt only beside the scanner's own pass of this tree in that folder (the
   // push guard's condition), as "ready" reads them.
@@ -573,9 +597,16 @@ export async function gateRecords(o, list) {
   // Review (2026-12-07, Codex finding 3): as "ready" reads it, a round receipt counts only beside the scanner's pass of the
   // same command, and the latest result of that command on this tree wins, a direct run's too (run-record.mjs roundReceiptWhy).
   const roundWhyOf = (r, same) => runRec.roundReceiptWhy(r, { passing, runs, same });
-  let seen = suite ? t.seenReceipts(runs, passing, { found }).filter((r) => r.source.treeAfter === tree && ranCommand(r, suite)) : [];
-  const roundSuite = suite && !seen.length ? fromRounds.filter((r) => ranCommand(r, suite)) : [];
-  const suiteWhy = roundSuite.length ? roundWhyOf(roundSuite[0], (x) => ranCommand(x, suite)) : '';
+  // Review (task 1 PR): the task's facts as "ready" reads them (the lane, the check lines, the proof record).
+  let facts = null;
+  try { facts = (await import('./sanad.mjs')).readFacts({ repo: top, notes: o.notes ? path.resolve(o.notes) : '' }); } catch { facts = null; }
+  // 2026-12-13 (Codex re-check r2, PR 110 F1): the suite's receipt, run directly or by a round, is the one "ready" counts
+  // (sanad.mjs ranSuite: the suite's own folder and program), never only the same words (a root suite run under web/).
+  const { ranSuite } = await import('./sanad.mjs');
+  const isSuite = (r) => ranSuite(r, suite, top, facts ? facts.task : null);
+  let seen = suite ? t.seenReceipts(runs, passing).filter((r) => r.source.treeAfter === tree && isSuite(r)) : [];
+  const roundSuite = suite && !seen.length ? fromRounds.filter(isSuite) : [];
+  const suiteWhy = roundSuite.length ? roundWhyOf(roundSuite[0], isSuite) : '';
   if (roundSuite.length && !suiteWhy) seen = [roundSuite[0]];
   const integration = git(top, ['config', '--get', 'sanad.integration']);
   let base = integration ? 'origin/' + integration : '';
@@ -583,10 +614,8 @@ export async function gateRecords(o, list) {
   base ||= 'origin/staging';
   const record = cache.readFullRun(top);
   const inputs = o.notes ? cache.notesInputs(cache.BEFORE_PROOF_FILES.map((n) => path.join(path.resolve(o.notes), n))) : '';
-  const fits = Boolean(o.notes) && cache.fullRunFits(top, record, { tree, inputs, base });
-  // Review (task 1 PR): the task's facts as "ready" reads them (the lane, the check lines, the proof record).
-  let facts = null;
-  try { facts = (await import('./sanad.mjs')).readFacts({ repo: top, notes: o.notes ? path.resolve(o.notes) : '' }); } catch { facts = null; }
+  // 2026-12-13 (Codex re-check r2, PR 111 F1): and the record names this task's notes folder by full path.
+  const fits = Boolean(o.notes) && cache.fullRunFits(top, record, { tree, inputs, base, notes: path.resolve(o.notes) });
   // Review of light path A (2026-12-01, hole 2): a change that, sized now, is small or text leaves the full suite to CI;
   // its test receipt is then a passing receipt of a side's own test command (the focused tests) on this tree.
   let sizedNow = typeof o.sizedNow === 'string' ? o.sizedNow : '';
@@ -594,14 +623,16 @@ export async function gateRecords(o, list) {
   // Review round 2 (H2, H5): each side's command in its own folder; a text change with no test command takes any passing
   // check of this tree (lint, a build): it has no test to run, and the push guard asks for one evidence check of the tree.
   const sanadTool = await import('./sanad.mjs');
-  // 2026-12-08 (owner, last fix part 2, C6; test 11 problem 12): "left to CI" only when the repo's CI runs every side's
-  // suite (sanad.mjs ciCoverage, read for a small change); otherwise the full suite's own receipt is asked for, as on a
-  // medium change. A text change still needs no suite.
-  const ciSize = Boolean(facts) && ['small', 'tiny', 'text'].includes(sizedNow) && (sizedNow !== 'small' || sanadTool.ciCoverage(top, facts.task, facts.base).all);
+  // 2026-12-12 (owner, PR 2 FAST PATH item 2: "The full suite runs on the project's own GitHub CI for every task size; it
+  // runs locally once only when the project's CI lacks it"): small, medium and big alike leave the suite to CI when the
+  // repo's CI runs it; otherwise the full suite's own receipt is asked for, as before. A text change still needs no suite.
+  // The one rule is sanad.mjs leftToCi, which ready, pr-body and the steps read too (a text size always, an unknown size never).
+  // 2026-12-13 (owner, CI answer): "the repo's CI runs it" is the owner's saved yes (sanad.mjs suiteInCi); no CI file is read.
+  const ciSize = Boolean(facts) && sanadTool.leftToCi(sizedNow, CI_EVERY_SIZE.includes(sizedNow) ? sanadTool.suiteInCi(top) : null);
   const sidesNow = ciSize ? sanadTool.sidesOfTask(facts.task).map((x) => ({ test: x.test, cwd: path.resolve(top, String(x.cwd || '.')) })) : [];
   const focus = sidesNow.map((x) => x.test);
   const textOnly = ciSize && !sidesNow.length && ['tiny', 'text'].includes(sizedNow);
-  const onTree = ciSize && !seen.length ? t.seenReceipts(runs, passing, { found }).filter((r) => r.source.treeAfter === tree) : [];
+  const onTree = ciSize && !seen.length ? t.seenReceipts(runs, passing).filter((r) => r.source.treeAfter === tree) : [];
   let seenFocus = sidesNow.length ? onTree.filter((r) => sidesNow.some((x) => ranTests(r, x, top))) : textOnly ? onTree : [];
   const roundFocus = ciSize && !seen.length && !seenFocus.length ? fromRounds.filter((r) => (sidesNow.length ? sidesNow.some((x) => ranTests(r, x, top)) : textOnly)) : [];
   const focusWhy = roundFocus.length ? roundWhyOf(roundFocus[0], (x) => (sidesNow.length ? sidesNow.some((s) => ranTests(x, s, top)) : textOnly)) : '';
@@ -622,11 +653,16 @@ export async function gateRecords(o, list) {
   const builds = cache.buildSetting(top), sameBuilds = Boolean(record) && String(record.builds ?? '') === builds;
   // 2026-12-07 (bench 10 problem 9): the run that wrote the record is its line in a call's output, or in a round record the
   // session shows a call for, or a whole pre-review call (its output filtered) that ran when pre-review wrote the record.
-  const runSeen = () => t.seenRecord(runs, { toolFile: 'pre-review.mjs', kind: 'pre-review', tree, record, found })
-    || runRec.roundHolds(rounds, t.recordLine('pre-review', tree, record), { runs, top })
-    || runRec.filteredRunSeen(runs, { top, at: runRec.fullRunTime(record, cache.cacheFile()), launches });
+  // 2026-12-12 (Codex re-check of PR 111, F21): a record line counts by its kind, tree and the saved record's id, as in
+  // "ready" (trusted.mjs recordId).
+  const runSeen = () => t.seenRecord(runs, { toolFile: 'pre-review.mjs', kind: 'pre-review', tree, record })
+    || t.recordLinesOf(rounds.flatMap((x) => (Array.isArray(x?.record?.lines) ? x.record.lines : [])), 'pre-review', tree, record).some((line) => runRec.roundHolds(rounds, line, { runs, top }))
+    // 2026-12-13 (Codex re-check r2, PR 111 F1): a filtered call counts only with no other record's line in its output and
+    // with its own --notes folder holding the list files of the record (sanad.mjs filteredRunsFor), as in "ready".
+    // 2026-12-13 (owner, Codex re-check r3, PR 111 F1): and only when that --notes is the full path of this task's folder.
+    || runRec.filteredRunSeen(sanadTool.filteredRunsFor(runs, record, o.notes ? path.resolve(o.notes) : ''), { top, at: runRec.fullRunTime(record, cache.cacheFile()), launches });
   const lines = checkLines && fits && sameBuilds && runSeen()
-    ? { ok: true, what: `the whole pre-review run of this tree: lint, types${builds ? ', the build' : ''}, ticket lines, places` } : { ok: false, why: !o.notes ? 'give --notes <dir>' : !facts ? 'the task cannot be read' : !checkLines ? 'no check lines (check.md is missing or blank), so the whole pre-review run checked none' : !record ? 'no whole pre-review run has passed here' : !fits ? 'the last whole pre-review pass was on other code, another base or other list files' : !sameBuilds ? 'the build setting (git config sanad.build) is not the one the last whole pre-review run ran with: run pre-review again' : 'the session does not show the pre-review run that wrote it' };
+    ? { ok: true, what: `the whole pre-review run of this tree: lint, types${builds ? ', the build' : ''}, ticket lines, places` } : { ok: false, why: !o.notes ? 'give --notes <dir>' : !facts ? 'the task cannot be read' : !checkLines ? 'no check lines (check.md is missing or blank), so the whole pre-review run checked none' : !record ? 'no whole pre-review run has passed here' : !cache.fullRunNotesFit(record, path.resolve(o.notes)) ? 'the last whole pre-review run that passed does not name this task\'s notes folder by full path: run pre-review again with --notes <its full path>' : !fits ? 'the last whole pre-review pass was on other code, another base or other list files' : !sameBuilds ? 'the build setting (git config sanad.build) is not the one the last whole pre-review run ran with: run pre-review again' : 'the session does not show the pre-review run that wrote it' };
   // Review (task 1 PR): the gate's review is the hooks' review record for HEAD, as for "ready", not any finished run.
   const head = git(top, ['rev-parse', 'HEAD']);
   const rr = t.reviewRecord(top, head, tree, o.reviewStore || null);
@@ -636,9 +672,7 @@ export async function gateRecords(o, list) {
   // Review (task 1 PR): the gate reads the proof record too (the lanes that ask for no proof, as "ready" reads them).
   const noProofLane = Boolean(facts) && ((facts.lane === 'text' && !facts.textProof) || (facts.testsOnly && facts.switches.testsOnlyLane));
   const proof = facts && (noProofLane || facts.proof.done) ? { ok: true } : { ok: false, why: !facts ? 'the task cannot be read' : 'the proof record holds no PROVED entry of this tree (sanad.mjs ready names what is missing)' };
-  // Fix 1 (owner: count only): the record lines that came from a call that ran other commands too.
-  const used = found.filter((x) => x.toolFile !== 'evidence.mjs' || ((seen[0] || seenFocus[0]) && x.runId === (seen[0] || seenFocus[0]).runId));
-  return { tests, lines, review, proof, shapes: t.shapeLine(used), top, base };
+  return { tests, lines, review, proof, top, base };
 }
 
 const VALUE = ['--repo', '--transcript', '--reports', '--notes', '--fixed', '--what', '--user', '--decision', '--words', '--refuted', '--kind', '--for', '--question', '--why', '--untested', '--goals', '--tests', '--build', '--attack', '--security', '--ran'];
@@ -660,7 +694,7 @@ function parse(argv) {
 const USAGE = 'Usage: node notes.mjs list [--open] [--json] <source>\n' +
   '       node notes.mjs answer [--fixed N1,G2 --what "<what changed and its test>"] [--user N3 (--decision D1 --notes <dir> | --words "<the owner\'s exact words>")] [--refuted N4] <source>\n' +
   '       node notes.mjs answer --fixed N1 --no-behavior --what "<what changed>" --notes <dir> <source>   (a refactor the re-check confirmed)\n' +
-  '       node notes.mjs ask [--notes <dir>] [--now] <source>   (--now: a choice that cannot be undone, asked before the proof)\n' +
+  '       node notes.mjs ask [--notes <dir>] [--now] <source>   (--now: only a one-way door, asked at once; any other question waits for the end list with its safe default)\n' +
   '       node notes.mjs decide --kind ' + KINDS.join('|') + ' --words "<the owner\'s exact words>" [--for N1,N2] [--question "<text>"] --notes <dir> [<source>]\n' +
   '       node notes.mjs decide --kind mine --words "<the choice>" --why "<the reason>" --notes <dir>\n' +
   '       node notes.mjs verdict --review [--notes <dir>] [--goals <k>] [--untested <n>] <source>\n' +
@@ -744,6 +778,45 @@ function writeRecheckWait(notesDir, waiting) {
   fs.writeFileSync(file, JSON.stringify({ notes: all }, null, 2) + '\n');
 }
 const MARGIN = 3;
+// 2026-12-13 (Codex re-check r3, PR 111 F5): a place's file as one key: slashes, no leading ./, a full path inside the
+// repository made relative to it, no case on Windows and macOS. Two files are the same when their keys are equal, or when
+// either is a bare file name (no folder) and the other's name is that name: a bare name is ambiguous, so it still blocks.
+// 2026-12-13 (Codex re-check r2, PR 111 F5, F6): each place now has a kind, so nothing is guessed. 'name': a bare file name
+// (no folder, no ./): ambiguous, it matches any file of that name. 'path': a path from the repository root (`./x`, `x/y`)
+// or a full path inside it: it matches only the same path, so `./models.mjs` no longer blocks skills/gate/scripts/models.mjs.
+// 'end': the end of a path whose start is not known for certain (a full path outside the repository, or one the place
+// pattern cut at a space, as `C:/Users/Jane Doe/repo/x.mjs:1`, read as `Doe/repo/x.mjs`): the safe way, it matches any
+// path it ends or that ends it, so it keeps the note open. A full path cut at a space is first read whole (CUT_START, the
+// text before the cut on its line); inside the repository it becomes a 'path'.
+const CUT_START = /(?:^|[\s`'"(<[*|])((?:[A-Za-z]:)?[\/\\][^\s`'"()<>[\]*|:]*(?:[ \t]+[^\s`'"()<>[\]*|:]+)*[ \t]+)$/;
+function placeKey(file, repo, before = '') {
+  const raw = slash(file);
+  let f = raw.replace(/^(?:\.\/)+/, '');
+  let kind = raw !== f || f.includes('/') ? 'path' : 'name';
+  const cut = CUT_START.exec(before);
+  const full = cut ? slash(cut[1]) + f : f;
+  // 2026-12-13 (Codex re-check r5, PR 111 F1): a place right after a character that is not a space or an opening mark
+  // (`C:/Users/John O'Connor/repo/x.mjs:1`, read as `Connor/repo/x.mjs`) may be the end of a longer path: its start is not
+  // certain, so it is an 'end' place, the safe way that keeps the note open.
+  const midWord = !cut && /[^\s`"(<[*|]$/.test(before);
+  if (cut || midWord || path.isAbsolute(f)) {
+    kind = 'end';
+    const rel = repo && path.isAbsolute(full) ? slash(path.relative(path.resolve(repo), path.resolve(full))) : '';
+    if (rel && !rel.startsWith('../') && rel !== '..' && !path.isAbsolute(rel)) { f = rel; kind = 'path'; }
+  }
+  return { kind, key: process.platform === 'win32' || process.platform === 'darwin' ? f.toLowerCase() : f };
+}
+// The places a text names: [{ kind, key, line }].
+const placesIn = (text, repo) => {
+  const s = String(text || '');
+  return [...s.matchAll(new RegExp(NOTE_PLACE.source, 'g'))].map((p) => ({ ...placeKey(p[1], repo, s.slice(s.lastIndexOf('\n', p.index - 1) + 1, p.index)), line: Number(p[2]) }));
+};
+function samePlace(a, b) {
+  if (a.key === b.key) return true;
+  if (a.kind === 'name' || b.kind === 'name') return a.key.split('/').pop() === b.key.split('/').pop();
+  if (a.kind === 'end' || b.kind === 'end') return a.key.endsWith('/' + b.key) || b.key.endsWith('/' + a.key);
+  return false;
+}
 export function noBehaviorWhy(notesDir, note, repo) {
   let data = null;
   try { data = JSON.parse(fs.readFileSync(path.join(notesDir, 'review-pin.json'), 'utf8')); } catch { data = null; }
@@ -768,18 +841,35 @@ export function noBehaviorWhy(notesDir, note, repo) {
   const m = /^(.*):(\d+)$/.exec(place);
   if (!m) return 'the note names no file:line, so git cannot show that its lines changed: answer it with the note check or the owner';
   const block = (/^\s*NOTES:([\s\S]*?)^\s*END NOTES\b/m.exec(text) || [, ''])[1];
-  const fileName = path.basename(m[1]).toLowerCase();
-  if (new RegExp(`\\b(?:N|NOTE\\s*)${note.n}\\b`, 'i').test(block) || block.toLowerCase().includes(fileName + ':' + m[2])) return stale() || `the re-check report raises NOTE ${note.n} (or its place) again`;
+  // 2026-12-13 (live try, PR 111): a note may name more than one place ("[C2] at a.test.js:17 repeats the assertion at
+  // a.test.js:11 in [C1]"); a fix at any place the note names counts, not only at its first place.
+  const places = [[m[1], Number(m[2])]];
+  for (const p of String(note.text || '').matchAll(new RegExp(NOTE_PLACE.source, 'g'))) {
+    const f = slash(p[1]).replace(/^(?:\.\/)+/, ''), n = Number(p[2]);
+    if (!places.some(([pf, pn]) => pf === f && pn === n)) places.push([f, n]);
+  }
+  // 2026-12-13 (Codex re-check r2, PR 111 F5): only the first place was looked for in the re-check's notes, so a re-check
+  // that raised the concern again at the note's second place still let a change there close the note. The report must
+  // raise none of the places the note names.
+  // 2026-12-13 (Codex re-check r3, PR 111 F5): the report was searched for "<file name>:<line>" as text, so line 110 blocked
+  // line 11 and a same-named file in another folder blocked too. Both sides are now read with the one place pattern
+  // (note-check.mjs PLACE, which reads `a.js:11`, **a.js:11** and [a.js:11](…) alike) and compared by path and whole line.
+  const raised = placesIn(block, repo);
+  const again = placesIn(note.text, repo).some((a) => raised.some((b) => b.line === a.line && samePlace(a, b)));
+  if (new RegExp(`\\b(?:N|NOTE\\s*)${note.n}\\b`, 'i').test(block) || again) return stale() || `the re-check report raises NOTE ${note.n} (or its place) again`;
   const reviewed = pins[reviewedAt].commit;
-  let diff = '';
-  try { diff = execFileSync('git', ['diff', '-U0', reviewed, recheck.commit, '--', m[1]], { cwd: repo, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }); }
-  catch { return `git cannot compare ${reviewed.slice(0, 12)} and ${recheck.commit.slice(0, 12)} in ${slash(repo || '?')}`; }
-  const line = Number(m[2]);
-  const touched = [...diff.matchAll(/^@@ -(\d+)(?:,(\d+))? \+\d+(?:,\d+)? @@/gm)].some((h) => {
-    const start = Number(h[1]), count = h[2] === undefined ? 1 : Number(h[2]);
-    const lo = start, hi = count === 0 ? start + 1 : start + count - 1;
-    return lo <= line + MARGIN && hi >= line - MARGIN;
-  });
+  let touched = false;
+  for (const [f, line] of places) {
+    let diff = '';
+    try { diff = execFileSync('git', ['diff', '-U0', reviewed, recheck.commit, '--', f], { cwd: repo, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }); }
+    catch { return `git cannot compare ${reviewed.slice(0, 12)} and ${recheck.commit.slice(0, 12)} in ${slash(repo || '?')}`; }
+    touched = [...diff.matchAll(/^@@ -(\d+)(?:,(\d+))? \+\d+(?:,\d+)? @@/gm)].some((h) => {
+      const start = Number(h[1]), count = h[2] === undefined ? 1 : Number(h[2]);
+      const lo = start, hi = count === 0 ? start + 1 : start + count - 1;
+      return lo <= line + MARGIN && hi >= line - MARGIN;
+    });
+    if (touched) break;
+  }
   // Review by Codex (2026-12-09, note 5): the fix came after the re-checked commit (HEAD moved past its pin): the next
   // re-check reads it, so the note waits for it, as a failed re-check of an older commit does.
   return touched ? '' : stale() || `git shows no change at ${place} (${MARGIN} lines either way) between the reviewed and the re-checked commit`;
@@ -799,7 +889,7 @@ async function runAnswer(o, out, err) {
     words = d.words;
   }
   const list = readNotes(o);
-  const sel = { fixed: o.fixed ? resolveTargets(o.fixed, list) : [], what: o.what, user: o.user ? resolveTargets(o.user, list) : [], words, refuted: o.refuted ? resolveTargets(o.refuted, list) : [], ownerSaid: (said, text) => ownerSaid(said, o, false, text ? [text] : []) };
+  const sel = { fixed: o.fixed ? resolveTargets(o.fixed, list) : [], what: o.what, user: o.user ? resolveTargets(o.user, list) : [], words, refuted: o.refuted ? resolveTargets(o.refuted, list) : [], ownerSaid: (said, text) => ownerTyped(said, o, text ? [text] : []) };
   const twice = [...sel.fixed, ...sel.user, ...sel.refuted].filter((n, i, all) => all.indexOf(n) !== i);
   if (twice.length) throw usage(`NOTE ${twice[0]} has two answers in one run: give each note one answer`);
   sel.noBehavior = Boolean(o['no-behavior']);
@@ -901,10 +991,13 @@ async function runAsk(o, out) {
   // 2026-12-08 (owner, last fix part 2, B4; test 11 problem 11): a Question never holds the proof or the re-check. Before
   // both are done the end list is not asked: its items are printed "for later" and nothing is saved. --now asks at once
   // (a choice that cannot be undone, as the notes step says).
+  // 2026-12-12 (owner, PR 2 FAST PATH item 5: "No question in the middle of a task: questions come at the plan stop
+  // only"): --now is only for a one-way door (CLAUDE.md "Conflicts and one-way doors"). Every other question waits for
+  // the end list; until then the work goes on with each item's safe default, printed beside it.
   const owed = ask.length && notesDir && !o.now ? await owedBeforeAsk({ notesDir, list, repo: o.repo }) : [];
   if (owed.length) {
-    const rows = [`END LIST LATER: the end list is asked once, after ${owed.join(' and ')}. Do those first; ask nothing now.`];
-    ask.forEach((a) => rows.push(`for later: ${a.mark} ${a.text}`));
+    const rows = [`END LIST LATER: the end list is asked once, after ${owed.join(' and ')}. Do those first; ask nothing now: go on with each item's safe default below, and the owner answers at the end.`];
+    ask.forEach((a) => rows.push(`for later: ${a.mark} ${a.text} · Safe default until then: ${safeDefault(a)}`));
     rows.push(`NEXT: after ${owed.join(' and ')}, run: node ${quote(slash(path.join(here, 'notes.mjs')))} ask --notes ${quote(slash(notesDir))}`);
     out(rows.join('\n') + '\n');
     return 0;
@@ -948,17 +1041,59 @@ const dialogAnswers = (file, scan) => {
 // messages of the newest Codex session of the repository are read (note-check.mjs, codexUserMessages). The exact rule stays.
 // after (review round 1): note texts; the words count only in an owner message typed after every one of them appears in the
 // log. A note whose text is not found there (no plain run of 12 characters, another log) leaves the whole log, as before.
+// An owner reply of any length (item 5, see MIN_WORDS): short words only as the owner's whole newest message.
+export const ownerTyped = (words, o = {}, after = []) => ownerSaid(words, o, oneLine(words).length < MIN_WORDS ? WHOLE_MESSAGE : false, after);
+// Review F8 (2026-12-12): lines.mjs --drop, one-job.mjs --keep and sanad.mjs size --down took a short reply ("go", "ok")
+// with no check that the owner typed it. Words under MIN_WORDS characters now count there only as the owner's whole
+// newest message (ownerTyped); no session log to read is a refusal too, as the words cannot be checked. Longer words stay
+// as each tool had them. Returns '' when the words count, else the reason. o: { repo, notes, transcript }.
+export function shortWordsRefusal(words, o = {}) {
+  const said = oneLine(words);
+  if (!said || said.length >= MIN_WORDS) return '';
+  if (ownerTyped(said, o) === true) return '';
+  return `"${said}" is under ${MIN_WORDS} characters: short words count only when they are the owner's whole newest message in this session, and they are not (or the session log cannot be read). Give his whole message, as he typed it`;
+}
 export function ownerSaid(words, o = {}, exact = false, after = []) {
   let repo = o.repo;
   if (!o.transcript && repo === undefined && o.notes && store) { try { const task = store.readTask(path.resolve(o.notes)); repo = task && task.repo; } catch { /* no task */ } }
   const claude = claudeOwnerSaid(words, o, exact, repo, after);
   if (claude === true || o.transcript || repo === undefined) return claude;
   let said;
-  try { said = codexUserMessages(repo); } catch { return claude; }
+  try { said = codexTypedInOrder(repo, after); } catch { return claude; }
   if (!said.length) return claude;
   // A short word (WHOLE_MESSAGE) counts only as the newest typed message (review by Codex, 2026-12-09, note 8).
-  const hit = exact === WHOLE_MESSAGE ? saidAs(said[said.length - 1], words, exact) : said.some((m) => saidAs(m, words, exact));
+  // 2026-12-13 (Codex re-check r2, PR 110 F13): and, as in a Claude log, only a message typed after every note it answers.
+  const hit = (exact === WHOLE_MESSAGE ? said.slice(-1) : said).some((m) => m.afterNotes && saidAs(m.text, words, exact));
   return hit ? true : (claude === null ? false : claude);
+}
+// 2026-12-13 (Codex re-check r2, PR 110 F13): the Codex fallback read the owner's messages with no place in the log, so a
+// "yes" typed before a later note ("Gap | a.js:6 | null input | crashes") answered it. The owner's typed messages of the
+// newest Codex session of the repository (the two line kinds note-check.mjs codexUserMessages reads), in order, each with
+// afterNotes: it came after a row holding every note of `after` (needleOf: every part of the note). When the order
+// cannot be told (a note with no needle, or a note no row of the log holds), no message is after the notes: refused.
+function codexTypedInOrder(repo, after = []) {
+  const file = codexSession(repo);
+  if (!file) return [];
+  const rows = fs.readFileSync(file, 'utf8').split('\n');
+  const texts = after.map((t) => String(t || '').trim()).filter(Boolean);
+  const needles = [...new Map(texts.map(needleOf).filter(Boolean).map((n) => [n.join('\u0000'), n])).values()];
+  // 2026-12-13 (Codex re-check r2, PR 110 F3): compared as decoded text (rowText), so a finding with a tab is found.
+  const one = needles.length ? rows.map(rowText) : [];
+  const unknown = texts.some((t) => !needleOf(t)) || needles.some((w) => !one.some((row) => rowHolds(row, w)));
+  let pending = needles;
+  const out = [];
+  for (const [i, row] of rows.entries()) {
+    if (!row.trim()) continue;
+    if (pending.length) pending = pending.filter((w) => !rowHolds(one[i], w));
+    let o; try { o = JSON.parse(row); } catch { continue; }
+    const p = o && o.type === 'event_msg' && o.payload;
+    if (!p) continue;
+    let text = '';
+    if (p.type === 'user_message' && typeof p.message === 'string') text = p.message;
+    else if (p.type === 'item_completed' && p.item && p.item.type === 'UserMessage' && Array.isArray(p.item.content)) text = p.item.content.filter((c) => c && c.type === 'text' && typeof c.text === 'string').map((c) => c.text).join('\n');
+    if (text) out.push({ text, afterNotes: !unknown && !pending.length });
+  }
+  return out;
 }
 // 2026-12-08 (owner, last fix part 2, B3; test 11 problem 3): the exact rule refused the owner's plan-stop words and a
 // mid-turn message 4 times: each was one sentence of a longer message. The exact rule now reads whole sentences: the words
@@ -987,7 +1122,40 @@ export function wholeSentences(message, words) {
 }
 // The needle of a note: the longest run of its text that a session log row holds as written (the scanner joins the
 // report's columns with " — "; a quote or a backslash is escaped in the row), 12 characters or more.
-const needleOf = (text) => { const runs = String(text || '').split(' — ').flatMap((c) => c.match(/[^"\\\u0000-\u001f]{12,}/g) || []).map((x) => x.trim()).filter((x) => x.length >= 12); const best = runs.sort((x, y) => y.length - x.length)[0]; return best ? best.slice(0, 80) : ''; };
+// 2026-12-12 (Codex re-check, PR 110 F9): a note of short columns only ("Gap — a.js:6 — null input — crashes") had no
+// run of 12 characters, so it was "not in this log" and an earlier "yes" still answered it. Such a note's needle is now
+// its parts (each run of 3 characters or more, 12 or more in all), and a row holds the note when it holds every part.
+// A needle is a list of parts; '' (no needle) only when the parts are too short to find the note.
+// 2026-12-13 (Codex re-check r2, PR 110 F6, on the Codex and the Claude log alike): the needle was the note's longest
+// run, often its place alone ("src/components/orders/OrderDetails.tsx:42"), so a search output row that named the file
+// placed the note there and an earlier "yes" answered it. Every note's needle is now all its parts: its place, its input
+// and its result (each run of 3 characters or more), and each grade bracket ("(CLIENT STATE)") on its own, as the block
+// line writes it before the place (`Bug (CLIENT STATE) | src/a.js:6 | …`). A row holds the note only with every part;
+// spaces are compared as one space (oneSpace), as the scanner keeps the note's text.
+const NEEDLE_PART = /[^"\\\u0000-\u001f]+/g;
+const needleOf = (text) => {
+  const cols = String(text || '').split(' — ').flatMap((c) => {
+    const brackets = [];
+    const rest = c.trim().replace(/^(?:\([^()]{1,80}\)\s*)+/, (m) => { brackets.push(...m.match(/\([^()]*\)/g)); return ''; });
+    return [...brackets, rest];
+  });
+  const parts = [...new Set(cols.flatMap((c) => c.match(NEEDLE_PART) || []).map((x) => x.replace(/\s+/g, ' ').trim().slice(0, 80)).filter((x) => x.length >= 3))];
+  return parts.join('').length >= 12 ? parts : '';
+};
+const oneSpace = (row) => row.replace(/[ \t]+/g, ' ');
+// 2026-12-13 (Codex re-check r2, PR 110 F3): a finding with a tab ("null<TAB>input") is kept by the scanner with one space,
+// but its saved JSON row holds `null\tinput`: no row held the note, the order check was cleared, and an earlier "yes"
+// answered it. A row is now compared as decoded text: its JSON strings, each run of spaces as one space (a row that is no
+// JSON stays as written). The needle's parts never hold a quote, a backslash or a control character.
+const rowText = (row) => {
+  let entry;
+  try { entry = JSON.parse(row); } catch { return oneSpace(row); }
+  const out = [];
+  const walk = (v) => { if (typeof v === 'string') out.push(v); else if (v && typeof v === 'object') for (const x of Object.values(v)) walk(x); };
+  walk(entry);
+  return out.join('\u0000').replace(/\s+/g, ' ');
+};
+const rowHolds = (row, needle) => needle.every((p) => row.includes(p));
 function claudeOwnerSaid(words, o, exact, repo, after = []) {
   let scan;
   try { scan = loadScan(); } catch { return null; }
@@ -1000,28 +1168,105 @@ function claudeOwnerSaid(words, o, exact, repo, after = []) {
   if (!file || !isFile(file)) return null;
   const want = flat(words);
   const rows = fs.readFileSync(file, 'utf8').split('\n');
-  let pending = [...new Set(after.map(needleOf).filter(Boolean))];
-  const seen = pending.filter((w) => rows.some((row) => row.includes(w)));
-  if (seen.length < pending.length) pending = [];   // a note not in this log: the whole log, as before
+  const texts = after.map((t) => String(t || '').trim()).filter(Boolean);
+  let pending = [...new Map(texts.map(needleOf).filter(Boolean).map((n) => [n.join('\u0000'), n])).values()];
+  // 2026-12-13 (Codex re-check r2, PR 110 F3): rows compared as decoded text (rowText). A note whose place in this log
+  // cannot be told for certain (no needle, or no row holds it) refuses the owner's answer, as the Codex log does; it
+  // was read against the whole log, so a "yes" typed before the note answered it. The owner is asked once more.
+  const one = pending.length ? rows.map(rowText) : [];
+  if (texts.some((t) => !needleOf(t)) || pending.some((w) => !one.some((row) => rowHolds(row, w)))) return false;
+  // 2026-12-12 (Codex review PR 110 F6): a short word counts only as the owner's newest reply. A question-dialog answer is a
+  // reply too, in its place in the log (found by the dialog call's id, as the scanner keeps it): an older dialog "yes"
+  // never outweighs a newer typed "wait, not yet".
+  const dialogs = new Map();
+  if (exact === WHOLE_MESSAGE && typeof scan.scanTranscript === 'function') {
+    try { for (const d of (scan.scanTranscript(file) || {}).reviewDecisions || []) if (d && d.id) dialogs.set(String(d.id), [...(dialogs.get(String(d.id)) || []), String(d.text || '')]); } catch { dialogs.clear(); }
+  }
+  const dialogOf = (entry) => {
+    const c = entry && entry.type === 'user' && entry.message && Array.isArray(entry.message.content) ? entry.message.content : [];
+    const ids = c.filter((b) => b && b.type === 'tool_result' && dialogs.has(String(b.tool_use_id))).map((b) => String(b.tool_use_id));
+    return ids.length ? ids.flatMap((id) => dialogs.get(id)) : null;
+  };
   let any = false, newest = null;
-  for (const row of rows) {
+  for (const [i, row] of rows.entries()) {
     if (!row.trim()) continue;
-    if (pending.length) pending = pending.filter((w) => !row.includes(w));
+    if (pending.length) pending = pending.filter((w) => !rowHolds(one[i], w));
     let entry; try { entry = JSON.parse(row); } catch { continue; }
     let said = null; try { said = scan.humanWords(entry); } catch { said = null; }
-    if (said) newest = said;
+    // 2026-12-12 (Codex review PR 110 F9): the newest reply keeps whether it came after every note it answers.
+    if (said) newest = { texts: [said], dialog: false, afterNotes: !pending.length };
+    else if (exact === WHOLE_MESSAGE) { const answers = dialogOf(entry); if (answers) newest = { texts: answers, dialog: true, afterNotes: !pending.length }; }
     if (exact === WHOLE_MESSAGE) continue;
     if (said && saidAs(said, words, exact)) { if (!pending.length) return true; any = true; }
   }
-  // Review by Codex (2026-12-09, note 8): a short word counts only as the owner's newest typed message, never a "go" given
-  // for an earlier plan in the same session. A question-dialog answer equal to the words still counts, as before.
+  // Review by Codex (2026-12-09, note 8): a short word counts only as the owner's newest reply, never a "go" given for an
+  // earlier plan in the same session; and only when that reply came after the notes it answers (F9).
   if (exact === WHOLE_MESSAGE) {
-    if (newest !== null && saidAs(newest, words, exact)) return true;
-    return dialogAnswers(file, scan).some((opt) => flat(opt) === want);
+    if (!newest || !newest.afterNotes) return false;
+    return newest.texts.some((t) => (newest.dialog ? flat(t) === want : saidAs(t, words, exact)));
   }
   if (any) return false;   // typed only before the note was given
   if (exact && dialogAnswers(file, scan).some((opt) => flat(opt) === want)) return true;
   return false;
+}
+
+// 2026-12-13 (Codex re-check r4, PR 110 F1 and F2): the CI answer (sanad.mjs ci-answer) took a "yes" the owner gave to
+// another question in the same dialog, and a "yes" of an older Codex session when the current Claude session said "no".
+// One simple rule, used only by ci-answer: the owner's newest typed message is the words, whole (its end mark aside), and
+// the last assistant text before that message is the question alone, word for word (case, spaces and a final full stop
+// aside). One session decides: of the Claude log and the newest Codex session of this repository, the one written last
+// (Codex re-check r5); never the other one when the first does not
+// match. A dialog answer is no typed message. true = saved may go on; false = not that reply; null = no log to read.
+export function ownerAnswered(words, question, repo) {
+  if (repo === undefined || !bare(words) || !String(question || '')) return null;
+  let file = '';
+  try { file = transcriptCandidates(repo).slice(0, MAX_SESSIONS)[0] || ''; } catch { file = ''; }
+  if (file && !isFile(file)) file = '';
+  // 2026-12-13 (Codex re-check r5, PR 110 F1): the active session is the one written last: an older Claude log of the
+  // repository does not hide the Codex session the owner answers in now (or the other way round). Still one session only.
+  let codex = '';
+  try { codex = codexSession(repo); } catch { codex = ''; }
+  const mtime = (f) => { try { return fs.statSync(f).mtimeMs; } catch { return -1; } };
+  if (file && codex && mtime(codex) > mtime(file)) file = '';
+  let turns = null;
+  if (file) {
+    let scan;
+    try { scan = loadScan(); } catch { return null; }
+    if (typeof scan.humanWords !== 'function') return null;
+    turns = (entry) => {
+      const c = entry && entry.type === 'assistant' && entry.message && Array.isArray(entry.message.content) ? entry.message.content : null;
+      if (c) return { asked: c.filter((b) => b && b.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n') };
+      let said = null; try { said = scan.humanWords(entry); } catch { said = null; }
+      return { said };
+    };
+  } else {
+    file = codex;
+    if (!file) return null;
+    // The two kinds of owner message codexTypedInOrder reads, and the assistant's own text of the same event lines.
+    const texts = (c) => (Array.isArray(c) ? c.filter((x) => x && typeof x.text === 'string').map((x) => x.text).join('\n') : '');
+    turns = (o) => {
+      const p = o && o.type === 'event_msg' && o.payload;
+      if (!p) return {};
+      if (p.type === 'agent_message' && typeof p.message === 'string') return { asked: p.message };
+      if (p.type === 'item_completed' && p.item && p.item.type === 'AgentMessage') return { asked: texts(p.item.content) };
+      if (p.type === 'user_message' && typeof p.message === 'string') return { said: p.message };
+      if (p.type === 'item_completed' && p.item && p.item.type === 'UserMessage') return { said: texts(p.item.content) };
+      return {};
+    };
+  }
+  let rows;
+  try { rows = fs.readFileSync(file, 'utf8').split('\n'); } catch { return null; }
+  let asked = '', newest = null;
+  for (const row of rows) {
+    if (!row.trim()) continue;
+    let entry; try { entry = JSON.parse(row); } catch { continue; }
+    const t = turns(entry);
+    if (t.asked) asked = t.asked;
+    if (t.said) newest = { text: t.said, asked };
+  }
+  // The assistant message just before the reply is the question alone: a "yes" to a message that also asks for the go
+  // is not certain to answer this question, so it is not saved (the owner is asked once more).
+  return Boolean(newest) && bare(newest.text) === bare(words) && bare(newest.asked) === bare(question);
 }
 
 async function runDecide(o, out, err) {
@@ -1042,7 +1287,7 @@ async function runDecide(o, out, err) {
     // A note set aside for the end list (2026-11-30, task 2) is closed already for the guards: the owner's answer to it is
     // a record only, and its words must still be in a message the owner typed.
     endListOnly = o.kind === 'note' && targets.length > 0 && targets.every((n) => (list.find((x) => x.n === n) || {}).state === 'end-list');
-    if (endListOnly && (words.length < MIN_WORDS || ownerSaid(words, o, false, targets.map((n) => (list.find((x) => x.n === n) || {}).text || '')) !== true)) {
+    if (endListOnly && ownerTyped(words, o, targets.map((n) => (list.find((x) => x.n === n) || {}).text || '')) !== true) {
       err(`REFUSED: these words are not in any message the owner typed in this session (or the session log cannot be read): ${words}\nNOTES: no decision written\n`);
       return 1;
     }
@@ -1050,19 +1295,19 @@ async function runDecide(o, out, err) {
     if (o.kind === 'note' && !endListOnly) {
       // The guards' own rule for a user line, asked of the scanner: the words must be in a message the owner typed after the report.
       // Review round 1: a past-five note among the targets is judged with the owner's words, as answer --user does.
-      const { refused } = judgeAnswers(list, { user: targets, words, ownerSaid: (said, text) => ownerSaid(said, o, false, text ? [text] : []) });
+      const { refused } = judgeAnswers(list, { user: targets, words, ownerSaid: (said, text) => ownerTyped(said, o, text ? [text] : []) });
       if (refused.length) {
         err(refused.map((r) => `REFUSED: NOTE ${r.n} — ${r.reason}`).join('\n') + '\nNOTES: no decision written\n');
         return 1;
       }
       checked = list.checked;
     }
-  } else if (words.length < MIN_WORDS && o.kind === 'one-job') throw usage("--kind one-job needs the owner's own words (8 characters or more), as one-job.mjs --keep does");
+  }
   // 2026-12-09 (owner, sanad-last-4 item 7; test 12 problem 6): the plan stop asks for one word ("go"), and the printed
   // design step saves it, yet words under 8 characters were a usage error twice. Short words count now only as one whole
   // owner message (WHOLE_MESSAGE: "go", "go." or "Go!" alone, never "go" inside "do not go"); 8 characters or more are
-  // whole sentences of one owner message, as before. Which wins: this rule wins over the 8-character floor for --kind
-  // design only; every other kind keeps its floor.
+  // whole sentences of one owner message, as before. 2026-12-12 (item 5): every kind takes a short reply now, by the
+  // same whole-message rule (ownerTyped); the old 8-character usage error of --kind one-job is gone.
   const short = o.kind === 'design' && words.length < MIN_WORDS;
   // A design choice needs proof: no readable session log, or no owner words in it, is a refusal. Never an author-entered choice.
   if (o.kind === 'design' && ownerSaid(words, o, short ? WHOLE_MESSAGE : true) !== true) {
@@ -1072,8 +1317,10 @@ NOTES: no decision written
     return 1;
   }
   // A design choice was already checked above, with the exact rule: its words are validated once.
-  if (o.kind !== 'note' && o.kind !== 'design' && words.length >= MIN_WORDS && ownerSaid(words, o) === false) {
-    err(`REFUSED: these words are not in any message the owner typed in this session: ${words}
+  // 2026-12-12 (Codex review PR 110 F8): an unreadable session log gave null (not checked) and the decision was saved (and
+  // an outside decision wrote the backlog). Only words found in an owner message count, as for a design choice.
+  if (o.kind !== 'note' && o.kind !== 'design' && ownerTyped(words, o) !== true) {
+    err(`REFUSED: these words are not in any message the owner typed in this session (or the session log cannot be read): ${words}
 NOTES: no decision written
 `);
     return 1;
@@ -1097,6 +1344,12 @@ NOTES: no decision written
   if (o.kind === 'one-job') out(`NEXT: node ${script('one-job.mjs')}${o.repo ? ' --repo ' + quote(slash(path.resolve(o.repo))) : ''} --keep "${shell}"\n`);
   if (o.kind === 'drop-line') out(`NEXT: node ${script('lines.mjs')} --drop <T number> --words "${shell}"\n`);
   if (o.kind !== 'note') out(`PR TEXT: Decided by the owner (${id}, ${o.kind}): "${words}"\n`);
+  // Review F14: the owner's end-list answer on the outside list is the one step that adds its items to the backlog.
+  if (o.kind === 'outside') {
+    let repo = o.repo ? path.resolve(o.repo) : '';
+    if (!repo) { try { repo = (await import('./sanad-timer.mjs')).taskRepo(notesDir); } catch { repo = ''; } }
+    for (const l of await outsideToBacklog(repo, notesDir)) out(l + '\n');
+  }
   return 0;
 }
 
@@ -1119,6 +1372,89 @@ async function decideMine(o, notesDir, words, out) {
   out(`DECIDED: ${words} — ${why}\n`);
   out(`SAVED: ${id} · the builder's choice; the PR text and the final report list it, so the owner can overturn it\n`);
   return 0;
+}
+
+// The TASK REPORT lines of the task (sanad-timer.mjs taskReport): its timer through the notes folder, its tokens from the
+// session log the notes were read from. A timer tool that cannot be loaded gives one line that says so, never a stop.
+// Review F10 (2026-12-12): every session log of the task's repository with a reply inside the task's time is summed (a
+// task that spans a resume is no longer counted from one log); with no repository known, the one log the notes came from.
+async function taskReportLines(notesDir, transcript, repo = '') {
+  try {
+    const timer = await import('./sanad-timer.mjs');
+    const top = repo || (notesDir && typeof timer.taskRepo === 'function' ? timer.taskRepo(notesDir) : '');
+    if (top && typeof timer.projectLogs === 'function') return timer.taskReport(notesDir, { transcript, transcripts: await timer.projectLogs(top) });
+    return timer.taskReport(notesDir, { transcript });
+  } catch (error) { return `TASK REPORT: not made (${String(error && error.message || error).split(/\r?\n/)[0]})`; }
+}
+// 2026-12-12 (Codex review PR 110 F24): the report was printed by every gate run, a failed one too, so `sanad.mjs end` run
+// again after a fix printed it twice. It is printed once per task, after a gate that passed with READY: yes; the notes
+// folder keeps the record (claimed with 'wx', so two runs at once print it once). A later passing run prints one line
+// that starts with "TASK REPORT:" (end reads that line and prints no report of its own). A report that could not be
+// made is printed and not recorded, so the next passing run tries again.
+export const TASK_REPORT_RECORD = 'task-report.json';
+// 2026-12-12 (Codex re-check, PR 110 N18): a run stopped after 'wx' made the record and before it wrote it left an empty
+// file, and every later run said the report was printed. Only a saved record (JSON with a valid printedAt) suppresses the
+// report now; an empty or broken one is removed and claimed again. The record is claimed whole: written to a temp file
+// first, then linked to its name (a link fails when the name exists), so a run at the same time never reads it half
+// written. Where a link cannot be made, the 'wx' write as before.
+const savedAt = (file) => {
+  try { const at = JSON.parse(fs.readFileSync(file, 'utf8')).printedAt; return typeof at === 'string' && !Number.isNaN(Date.parse(at)) ? at : ''; } catch { return ''; }
+};
+function claimRecord(file, record) {
+  const temp = `${file}.${process.pid}.tmp`;
+  try {
+    fs.writeFileSync(temp, record);
+    try { fs.linkSync(temp, file); return true; }
+    catch (error) { if (error && error.code === 'EEXIST') return false; }
+    try { fs.writeFileSync(file, record, { flag: 'wx' }); return true; }
+    catch (error) { if (error && error.code === 'EEXIST') return false; throw error; }
+  } finally { try { fs.rmSync(temp, { force: true }); } catch { /* gone */ } }
+}
+function reportOnce(notesDir, report) {
+  if (!report || !notesDir || /^TASK REPORT: not made\b/.test(report)) return report;
+  const file = path.join(notesDir, TASK_REPORT_RECORD);
+  try {
+    for (let tries = 0; tries < 2; tries++) {
+      if (claimRecord(file, JSON.stringify({ printedAt: new Date().toISOString() }, null, 2) + '\n')) return report;
+      const at = savedAt(file);
+      if (at) return `TASK REPORT: printed once already for this task (${at}): not printed again`;
+      fs.rmSync(file, { force: true });   // empty or broken: no report was saved as printed
+    }
+    return report;
+  } catch { return report; }
+}
+// The outside-the-ticket items of the notes folder (siblings.md OUTSIDE PR lines). Review F14 (2026-12-12): the gate
+// wrote them into the repository's backlog with no owner step, and the next brief read them as known. The gate now only
+// prints them and the command that adds them; they are added when the owner's end-list answer keeps them out of this PR
+// (decide --kind outside, outsideToBacklog). Returns the lines to print: none when there is no such item.
+async function outsideOf(notesDir) {
+  const { parseOutside, LIST } = await import('./siblings.mjs');
+  let text = '';
+  try { text = fs.readFileSync(path.join(notesDir, LIST), 'utf8'); } catch { return []; }
+  return parseOutside(text);
+}
+async function backlogLines(repo, notesDir) {
+  try {
+    const items = await outsideOf(notesDir);
+    if (!items.length) return [];
+    // 2026-12-12 (Codex re-check, PR 110 N17): an item's own words, as backlog.mjs adds them (describe keeps a last
+    // " · status: closed" of the item's text; itemText reads a stored line).
+    const { describe } = await import('./backlog.mjs');
+    return [`BACKLOG: ${items.length} outside-the-ticket item(s) on the end list, not written: the owner's end-list answer decides. When he keeps them out of this PR, save his words; that adds them to the repository backlog:`,
+      `NEXT: node ${quote(slash(path.join(here, 'notes.mjs')))} decide --kind outside --words "<his words>" --repo ${quote(slash(repo))} --notes ${quote(slash(notesDir))}`,
+      ...items.map((it) => `BACKLOG ITEM: ${describe(it)}`)];
+  } catch (error) { return [`BACKLOG: not read (${String(error && error.message || error).split(/\r?\n/)[0]})`]; }
+}
+// decide --kind outside: the owner's end-list answer keeps the outside-the-ticket items out of this PR; they go to the
+// repository's one backlog file (backlog.mjs), once each.
+async function outsideToBacklog(repo, notesDir) {
+  try {
+    const items = await outsideOf(notesDir);
+    if (!items.length) return ['BACKLOG: no outside-the-ticket item on the end list: nothing added'];
+    if (!repo) return ['BACKLOG: not written — the repository is not known: give --repo <repo>'];
+    const r = (await import('./backlog.mjs')).addToBacklog(repo, items);
+    return [`BACKLOG: ${slash(r.file)} · ${r.added.length} outside-the-ticket item(s) added, ${r.skipped.length} already there`];
+  } catch (error) { return [`BACKLOG: not written (${String(error && error.message || error).split(/\r?\n/)[0]})`]; }
 }
 
 export async function runVerdict(o, out) {
@@ -1154,15 +1490,24 @@ export async function runVerdict(o, out) {
   // its own number answer: printed by the verdict (review or gate), so the ship brief names it and the owner sees it at
   // the push question. A note of this review not yet on the record is written there first (endListAdded).
   const endListRows = o.notes ? await endListAdded(path.resolve(o.notes), list) : [];
-  out(v.line + '\n' + v.open.map((n) => `OPEN: NOTE ${n.n} (${n.kind}): ${n.text.slice(0, 140)}`).join('\n') + (v.open.length ? '\n' : '') + (list.checked ? '' : `NOT CHECKED: ${NOT_CHECKED}\n`)
-    + (trusted && trusted.shapes ? `RECORDS: ${trusted.shapes}\n` : ''));
+  out(v.line + '\n' + v.open.map((n) => `OPEN: NOTE ${n.n} (${n.kind}): ${n.text.slice(0, 140)}`).join('\n') + (v.open.length ? '\n' : '') + (list.checked ? '' : `NOT CHECKED: ${NOT_CHECKED}\n`));
   if (!both) { if (endListRows.length) out(endListRows.map((l) => l + '\n').join('')); return v.pass ? 0 : 1; }
   // 2026-12-07 (owner, speed part 3 tasks 1 and 3): the gate and "ready" are one command, and it prints the last two
   // steps itself, so a task loads neither the gate nor the ship skill file. The ready list is sanad.mjs ready's own.
   out(readyLines.map((l) => l + '\n').join(''));
   for (const l of endListRows) out(l + '\n');
-  out('OPEN (yours): the browser check — only the owner can say it; the ship brief names it as not done until the owner gives the result\n');
+  // 2026-12-12 (owner, PR 2 FAST PATH item 14: "One backlog file"): the end list's outside-the-ticket items (the second
+  // look's OUTSIDE PR lines) go to the repository's one backlog file, once each — review F14: only on the owner's
+  // end-list answer (decide --kind outside); the gate prints them and that command, and writes nothing.
+  if (repo) for (const l of await backlogLines(repo, path.resolve(o.notes))) out(l + '\n');
   const ready = readyCode === 0;
+  // 2026-12-12 (owner, PR 2 FAST PATH item 13): the gate prints the task's one report of time and account usage — Codex
+  // review PR 110 F24: once per task, and only after the gate passed with READY: yes (reportOnce).
+  if (v.pass && ready) {
+    const report = reportOnce(path.resolve(o.notes), await taskReportLines(path.resolve(o.notes), list.transcript || '', repo));
+    if (report) out(report + '\n');
+  }
+  out('OPEN (yours): the browser check — only the owner can say it; the ship brief names it as not done until the owner gives the result\n');
   if (!v.pass || !ready) {
     out(`NEXT: fix what the GATE and READY lines above name, then run this command again: node ${quote(slash(path.join(here, 'notes.mjs')))} verdict --gate --notes ${quote(slash(path.resolve(o.notes)))}\n`);
     return 1;
@@ -1192,7 +1537,8 @@ export function shipSteps({ repo, base, notes }) {
     '  1. One plain sentence, then the GATE line above, alone, in a message with no tool call.',
     `  2. Before the brief: git fetch origin. If this branch's PR is merged, or \`git merge-tree --write-tree origin/${into} HEAD\` exits 1 (a conflict), read ${slash(path.resolve(here, '..', '..', 'ship', 'SKILL.md'))} "Pre-flight" and follow it.`,
     '  3. Read your own diff once as a hostile reviewer (debug left, secrets, scope creep, dead code, the missing test).',
-    `  4. The ship brief, under 12 lines, plain words, one line each: What I changed and why · How I checked it (the GATE and READY lines) · Risk · Not done (the browser check is yours; every DECIDED line of the PR text; every END LIST ADDED line above, with its recommended answer) · Where it goes: Pushing ${branch} → PR base ${into}. Approve?`,
+    // 2026-12-12 (owner, PR 3 item 5, D7): the brief opens with the three EXPLAIN THE TASK lines `end` printed.
+    `  4. The ship brief, under 14 lines, plain words, in the developer's language. First the three EXPLAIN THE TASK lines: what was asked or wrong · what changed and why · how it was checked (the GATE and READY lines). Then one line each: Risk · Not done (the browser check is yours; every DECIDED line of the PR text; every END LIST ADDED line above, with its recommended answer) · Where it goes: Pushing ${branch} → PR base ${into}. Approve?`,
     '  5. Wait for the explicit yes; a yes to the task is not a yes to the push. Then give the owner these commands, in one block:',
     `     git push -u origin ${branch}`,
     // 2026-12-09 (speed part 3 owner list, item 6): a notes folder with a space broke the printed --body-file path.

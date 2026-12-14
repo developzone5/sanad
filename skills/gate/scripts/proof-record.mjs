@@ -140,8 +140,9 @@ export function entryKey(command, cwd = '', breaks = []) {
 // that did not end PROVED { ok: false, reason, ... } (2026-11-17). A file in the format
 // before 2026-11-12 (one proof, no entries) reads as no entry: it may credit the other stack's tests.
 // 2026-11-19: beside `entries` the record may hold
-//   perBreak: { <key>: { <break id>: { id, name, file, state, tree, caught, files, ms, at, run, sum } } }
-//   runs:     { <key>: { <tree>: { tree, run, green, redOld, files, at, sum } } }
+//   perBreak: { <key>: { <break id>: { id, name, file, state, tree, caught, files, ms, at, run } } }
+//   runs:     { <key>: { <tree>: { tree, run, green, redOld, files, at } } }
+// (2026-12-12, R4: no `sum` is written any more; one in an older record is ignored.)
 // (see writeBreakResult and writeRunFacts). A reader of the format before ignores both, and a writer of the format
 // before keeps them as they are, so a rollback loses nothing.
 function readRecordFile(file) {
@@ -259,17 +260,25 @@ function hashesNow(top, files) {
   return out;
 }
 
-// A check sum over the fields a reader trusts. A result or a run's facts whose fields were changed by hand (a state
-// turned into 'caught', a tree id pasted in) no longer fits its sum and never counts. THE LIMIT that stays: the
-// record is a plain file the author can write, so this stops an edit of one field, not a whole forged result.
-const sumOf = (parts) => crypto.createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 32);
-const flatTests = (byFile) => Object.keys(objOf(byFile)).sort().map(f => [f, (Array.isArray(byFile[f]) ? byFile[f] : []).map(t => [t?.line ?? null, String(t?.title ?? ''), String(t?.ran ?? '')])]);
-const flatFiles = (files) => Object.keys(objOf(files)).sort().map(f => [f, String(files[f])]);
-const breakSum = (key, r) => sumOf(['break', key, r.id, r.name, r.file, r.state, r.tree, flatTests(r.caught), flatFiles(r.files), r.run]);
-// `old` (the commit the old-code run used) is part of the sum only when it is set, so a record without it stays sound.
-const factsSum = (key, f) => sumOf(['run', key, f.tree, f.run, f.green === true, flatTests(f.redOld), flatFiles(f.files), ...(typeof f.old === 'string' && f.old ? [f.old] : [])]);
-const soundBreak = (key, id, r) => Boolean(r) && typeof r === 'object' && r.id === id && BREAK_STATES.includes(r.state) && typeof r.tree === 'string' && r.sum === breakSum(key, r);
-const soundFacts = (key, tree, f) => Boolean(f) && typeof f === 'object' && f.tree === tree && f.sum === factsSum(key, f);
+// A result or a run's facts counts when its shape is right: the break's own id, a known state, and the tree it names.
+// 2026-12-12 (owner, PR 3 item 7, R4): the check sum over these fields is gone. It stopped only a hand edit of one
+// field of a plain file the author can write, never a whole forged result, and no push or commit guard module reads
+// proof records (they read only the run records under proof/runs). A sum left in an older record is ignored. What
+// stays is correctness: a result counts only for its own break id and only on the exact tree its run was on.
+// 2026-12-12 (Codex review PR 111 F22): with no sum, the record's own fields are its only evidence, so a record that lacks
+// them proves nothing: a result names the run that made it, and a caught one names at least one test it made fail with
+// the hash of that test's file as the run saw it (the writers always save both); a run's facts name their run and say
+// green with true or false. A result of only { id, tree, state } or facts of only { tree, green } are incomplete.
+// 2026-12-12 (Codex re-check, PR 111 F22): an empty run id, an empty test title or a line below 1 is no evidence either
+// (the re-check reproduced `counts: true` with run '', title '' and line 0). A run id is a non-empty string, and a test
+// names a real line (1 or more) and a title with words; the readers of an entry's tests use the same rule.
+const runOk = (run) => typeof run === 'string' && run.trim() !== '';
+const testOk = (t) => Boolean(t) && Number.isInteger(t.line) && t.line >= 1 && typeof t.title === 'string' && t.title.trim() !== '';
+const testsOk = (byFile) => Object.values(objOf(byFile)).some((list) => Array.isArray(list) && list.some(testOk));
+const caughtOk = (r) => r.state !== 'caught' || (testsOk(r.caught) && Object.keys(objOf(r.caught)).every((f) => typeof objOf(r.files)[f] === 'string' && objOf(r.files)[f] !== ''));
+const soundBreak = (key, id, r) => Boolean(r) && typeof r === 'object' && r.id === id && BREAK_STATES.includes(r.state) && typeof r.tree === 'string'
+  && runOk(r.run) && caughtOk(r);
+const soundFacts = (key, tree, f) => Boolean(f) && typeof f === 'object' && f.tree === tree && runOk(f.run) && typeof f.green === 'boolean';
 
 // Saves the result of one break's run; every other break's result stays as it is. `key` is the proof's recordKey.
 // result: { state (one of BREAK_STATES), tree (the codeFingerprint the run was on), run (the run's id), caught (the
@@ -285,7 +294,6 @@ export function writeBreakResult(top, key, brk, result) {
   const files = Object.keys(given).length ? Object.fromEntries(Object.keys(caught).filter(f => given[f]).map(f => [f, String(given[f])])) : hashesNow(top, Object.keys(caught));
   const kept = { id, name: String(objOf(brk).name ?? ''), file: String(objOf(brk).file ?? '').replace(/\\/g, '/'), state: res.state, tree: String(res.tree || ''),
     caught, files, ms: Number.isFinite(res.ms) ? res.ms : null, run: String(res.run ?? '') };
-  kept.sum = breakSum(key, kept);
   changeRecordFile(recordPath(top), (record) => {
     record.top = path.resolve(top);
     const all = record.perBreak = objOf(record.perBreak);
@@ -331,7 +339,6 @@ export function writeRunFacts(top, key, facts) {
     const carried = f.redOld === undefined && sound && sound.run !== run && sound.old && Object.keys(redOld).length ? String(sound.old) : '';
     const oldKept = newOld || (priorRed.old ? String(priorRed.old) : '') || (had.old ? String(had.old) : '') || carried;
     if (oldKept) kept.old = oldKept;
-    kept.sum = factsSum(key, kept);
     mine[tree] = { ...kept, at: new Date().toISOString() };
   });
   return true;
@@ -355,7 +362,6 @@ export function withdrawRunFacts(top, key, tree) {
     if (entry.green !== true) return false;
     const kept = { tree: t, run: entry.run, green: false, redOld: entry.redOld, files: entry.files };
     if (typeof entry.old === 'string' && entry.old) kept.old = entry.old;
-    kept.sum = factsSum(key, kept);
     trees[t] = { ...kept, at: new Date().toISOString() };
     removed = true;
     return true;
@@ -440,7 +446,7 @@ function provenOn(top, record, treeOf) {
     if (!today || entry.code !== today) continue;
     for (const [f, h] of Object.entries(entry.files)) {
       if (hashOrNull(top, f) !== h) continue;
-      const tests = (Array.isArray(entry.caught[f]) ? entry.caught[f] : []).filter(t => t && Number.isInteger(t.line) && typeof t.title === 'string');
+      const tests = (Array.isArray(entry.caught[f]) ? entry.caught[f] : []).filter(testOk);
       if (tests.length) proven.set(f, [...(proven.get(f) || []), ...tests]);
     }
   }
@@ -452,7 +458,7 @@ function provenOn(top, record, treeOf) {
       for (const [f, list] of Object.entries(objOf(r.caught))) {
         const h = objOf(r.files)[f];
         if (!h || hashOrNull(top, f) !== h) continue;
-        const tests = (Array.isArray(list) ? list : []).filter(t => t && Number.isInteger(t.line) && typeof t.title === 'string').map(t => ({ ...t, by: r.name }));
+        const tests = (Array.isArray(list) ? list : []).filter(testOk).map(t => ({ ...t, by: r.name }));
         if (tests.length) proven.set(f, [...(proven.get(f) || []), ...tests]);
       }
     }
