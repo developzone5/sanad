@@ -41,7 +41,9 @@ function flagsByTool() {
 test('the table prints a command for every tool of the loop', () => {
   const tools = [...flagsByTool().keys()];
   // 2026-11-25 (owner, run 3): the size step runs the size check through `sanad.mjs size`, which saves its size.
-  for (const name of ['lines.mjs', 'places.mjs', 'siblings.mjs', 'pre-review.mjs', 'breaks.mjs', 'red-proof.mjs', 'review-brief.mjs', 'notes.mjs', 'pr-watch.mjs', 'review-score.mjs', 'check-pr-body.mjs', 'sanad.mjs']) assert.ok(tools.includes(name), name);
+  for (const name of ['lines.mjs', 'places.mjs', 'siblings.mjs', 'pre-review.mjs', 'breaks.mjs', 'red-proof.mjs', 'review-brief.mjs', 'notes.mjs', 'pr-watch.mjs', 'review-score.mjs', 'sanad.mjs']) assert.ok(tools.includes(name), name);
+  // 2026-12-12 (PR 3 item 7, R1): the PR text check is no step of its own; ready's "PR text" item checks the PR text.
+  assert.ok(!tools.includes('check-pr-body.mjs'), 'no check-pr-body step');
   assert.equal(new Set(STEPS.map((s) => s.id)).size, STEPS.length);
 });
 

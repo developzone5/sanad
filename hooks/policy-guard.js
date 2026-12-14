@@ -12,6 +12,7 @@
  *     - gh pr create without --base, or with a prod base
  *     - gh api / graphql calls that merge, release, or delete
  *     - rm -r on a catastrophic target (/, ~, ., ..)
+ *     - a shell command that writes a tracked code file (edit with the Edit tool only)
  *   ASK (forces the permission prompt even when an allow rule matches):
  *     - force-push, remote-branch delete, --all/--mirror/--tags
  *     - direct push to the integration branch (bypasses the PR flow)
@@ -28,6 +29,8 @@
  * Self-gating: anything else → allow instantly (no git call, no transcript
  * read). Publishing evidence fails closed; other inspection errors preserve an
  * existing denial or leave unrelated commands alone. Deterministic, no LLM.
+ * While the owner has turned Sanad off (lib/sanad-off.cjs), only the push and PR
+ * checks, a sanad.* or alias config write and the catastrophic delete stay on.
  *
  * Author: Eng. Mohammed Almutairi - Developzone.net
  */
@@ -61,8 +64,22 @@ function emit(decision, reason) {
 
 // deny outranks ask; the first reason of the winning kind is reported.
 let verdict = null;
-function deny(reason) { if (!verdict || verdict.d !== 'deny') verdict = { d: 'deny', r: 'Blocked by policy-guard: ' + reason }; }
-function ask(reason) { if (!verdict) verdict = { d: 'ask', r: 'policy-guard: ' + reason + ' — needs explicit confirmation (CLAUDE.md one-way door).' }; }
+// 2026-12-11 (owner, PR 1 item 2): "do not use Sanad" (this session) or "… in this project" turns off every rule here
+// but the push and PR checks and the catastrophic delete. Those run inside kept(); every other deny or ask is dropped
+// while Sanad is off. The switch is read only when a rule would drop (lib/sanad-off.cjs); a switch that cannot be read
+// is "on", so nothing is ever dropped by an error.
+let keep = false, _off;
+function kept(fn) { const was = keep; keep = true; try { return fn(); } finally { keep = was; } }
+function sanadOff() {
+  if (_off === undefined) {
+    try { _off = !!require(path.join(__dirname, 'lib', 'sanad-off.cjs')).isOff({ session_id: input.session_id, cwd, env: process.env }).off; }
+    catch (e) { _off = false; }
+  }
+  return _off;
+}
+function dropped() { return !keep && sanadOff(); }
+function deny(reason) { if (dropped()) return; if (!verdict || verdict.d !== 'deny') verdict = { d: 'deny', r: 'Blocked by policy-guard: ' + reason }; }
+function ask(reason) { if (dropped()) return; if (!verdict) verdict = { d: 'ask', r: 'policy-guard: ' + reason + ' — needs explicit confirmation (CLAUDE.md one-way door).' }; }
 
 function readStdin() {
   try {
@@ -165,7 +182,7 @@ function checkGit(g) {
   const shortHas = (letter) => a.some((t) => new RegExp('^-[a-zA-Z]*' + letter + '[a-zA-Z]*$').test(t));
 
   switch (g.sub) {
-    case 'push': return checkPush(a, g.config || {});
+    case 'push': return kept(() => checkPush(a, g.config || {}));
 
     case 'add': {
       const bad = a.find((t) => /^(\.|\.\/|\*|-A|--all|:\/|:\/\.|--no-ignore-removal)$/.test(t));
@@ -220,14 +237,16 @@ function checkGit(g) {
       return;
     }
     case 'config': {
-      // `sanad.integration` / `sanad.lane` relax this guard for the clone: the human sets them.
+      // `sanad.integration` / `sanad.lane` / `sanad.attribution` relax Sanad's guards for the clone: the human sets them.
+      // 2026-12-11 (owner, PR 1 items 2 and 7): the ask names any sanad.* key, not only the branch and the lane; it stays
+      // on while Sanad is off, since such a key or an alias could loosen the push check itself.
       const reads = has(/^(?:--get|--get-all|--get-regexp|--list|-l|--show-origin|--show-scope)$/);
       const key = a.find((t) => /^sanad\./i.test(t));
-      if (key && !reads) ask('`git config ' + key + '` changes how this guard treats the clone (integration branch / lane) — the human sets it, not Claude');
+      if (key && !reads) kept(() => ask('`git config ' + key + '` changes how Sanad\'s guards treat this clone (a Sanad setting such as the integration branch, the lane or AI attribution) — the human sets it, not Claude'));
       // 2026-11-12: a saved alias puts a push/reset/clean behind a new word.
       const alias = a.findIndex((t) => /^alias\./i.test(t));
       if (alias >= 0 && !reads && /\b(?:push|reset|clean)\b/i.test(a.slice(alias + 1).join(' ')))
-        ask('`git config ' + a[alias] + '` saves an alias that runs push/reset/clean under a new name');
+        kept(() => ask('`git config ' + a[alias] + '` saves an alias that runs push/reset/clean under a new name'));
       return;
     }
     case 'worktree':
@@ -256,6 +275,9 @@ function fileExists(t) {
 const REMOTE_PUSH = 'this runs a push on another machine; the local checks cannot cover it';
 function checkRemoteGit(g) {
   if (g.sub !== 'push') { checkGit(g); return; }
+  kept(() => checkRemotePush(g));
+}
+function checkRemotePush(g) {
   const a = g.args;
   if (a.some((t) => /^(--dry-run|-n)$/.test(t)) && !a.includes('--no-dry-run')) return;
   const words = [];
@@ -398,8 +420,22 @@ function checkPush(a, cliConfig) {
   if (wide) ask('`--all` / `--mirror` / `--tags` pushes more than this branch');
 }
 
+// 2026-12-11 (owner, PR 1 item 6): a refusal for something missing is one line, "Missing: <what>. Run: <one command>",
+// with the command that fixes it, written with this plugin's own folder.
+const PLUGIN = path.resolve(__dirname, '..').replace(/\\/g, '/');
+const RUN_CHECK = 'node ' + PLUGIN + '/skills/gate/scripts/evidence.mjs --spec <gate-check.json>';
+const RUN_GATE = 'node ' + PLUGIN + '/skills/gate/scripts/notes.mjs verdict --gate --notes <notes dir>';
+const RUN_REVIEW_VERDICT = 'node ' + PLUGIN + '/skills/gate/scripts/notes.mjs verdict --review --notes <notes dir>';
+const RUN_REVIEWER = 'node ' + PLUGIN + '/skills/gate/scripts/review-brief.mjs --pin --notes <notes dir>';
+const RUN_RANGE_DIFF = 'git range-diff <old-base>..<old-head> <new-base>..<new-head>';
+function missing(what, command) { deny('Missing: ' + what + '. Run: ' + command); }
+
 // Outgoing code requires current verification and passing review/gate verdicts.
-function gateCheck(base) {
+// opts.draft (2026-12-11, owner, PR 1 item 6): a DRAFT `gh pr create` accepts a passing receipt of this exact tree
+// recorded in any folder of this repository, also in another work tree of it; the rule "each top-level folder with
+// changed code needs a check that ran there" is skipped for it. `git push` keeps every rule.
+function gateCheck(base, opts = {}) {
+  const draft = !!opts.draft;
   if (!scan) { deny('verification scanner is unavailable; restore it before publishing.'); return; }
   publishBase = base || null;
   cachedBase = undefined; cachedPaths = undefined;
@@ -414,7 +450,7 @@ function gateCheck(base) {
     return;
   }
   if (!tp || !fs.existsSync(tp)) {
-    deny('outgoing code has no session verification evidence. Run the review and /gate in this session before pushing.');
+    missing('session verification evidence for the outgoing code (this session has no log to read)', RUN_CHECK);
     return;
   }
   let r;
@@ -429,8 +465,11 @@ function gateCheck(base) {
   // own receipt), and each top-level folder with changed code needs a receipt that ran
   // there or at the root (a lint in one folder does not prove another folder's code).
   const slash = (p) => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  // A draft PR also takes a receipt of this exact tree from another work tree of this repository (item 6). The
+  // repository is asked only for such a receipt, so a push makes no extra git call.
+  const thisRepository = (c) => slash(c.toplevel) === root || (draft && !!c.toplevel && sameRepository(c.toplevel));
   const receipts = Array.isArray(r.passingReceipts)
-    ? r.passingReceipts.filter((c) => c && slash(c.toplevel) === root && c.treeBefore === tree && c.treeAfter === tree)
+    ? r.passingReceipts.filter((c) => c && c.treeBefore === tree && c.treeAfter === tree && thisRepository(c))
     : null;
   const treeMatches = receipts ? receipts.length > 0 : !!checked && String(checked.source?.toplevel || '').replace(/\\/g, '/').toLowerCase() === root &&
     checked.source?.treeBefore === tree && checked.source?.treeAfter === tree;
@@ -482,30 +521,28 @@ function gateCheck(base) {
     }
   }
   if (!treeMatches || r.lastBoundCheck <= lastEdit) {
-    deny('publishing requires a completed evidence.mjs check of this repository and the exact outgoing tree. Run the final check through skills/gate/scripts/evidence.mjs; bare output or a written PASS cannot replace it. Commit or ignore unrelated untracked files before checking.');
-  } else if (receipts) {
+    missing('a completed evidence.mjs check of this repository and the exact outgoing tree, after the last change (bare output or a written PASS does not count; commit or ignore unrelated untracked files first)', RUN_CHECK);
+  } else if (receipts && !draft) {
     const folder = uncheckedFolder(files, receipts, root, slash);
-    if (folder) deny('no passing check ran in ' + folder + '/ for this code. Run its evidence.mjs check on this exact tree, from that folder or the repository root, then /gate again.');
+    if (folder) missing('a passing check in ' + folder + '/ for this code (a check from another folder does not prove it)', RUN_CHECK + ', from ' + folder + '/ or the repository root');
   }
   const file = /^<git(?:-remote)?>$/.test(r.lastEditPath) ? ' (last change: a git merge/reset/switch/stash)' : r.lastEditPath && r.lastEditPath !== '<generated>' ? ' (last edit: ' + path.basename(r.lastEditPath) + ')' : '';
   // A check stopped with TaskStop is neither a pass nor running: it is cleared by a later pass of
   // the same command (in the scanner) or a passing evidence receipt of this exact tree after it.
   const stopped = (r.lastCancelledVerify ?? -1) !== -1 && !(treeMatches && r.lastBoundCheck > r.lastCancelledVerify);
   if (r.lastVerify <= lastEdit || r.lastFailedVerify !== -1 || r.lastPendingVerify !== -1 || stopped) {
-    deny('code has missing, failing, or pending verification' + file + '. ' +
-      (stopped ? 'A check was stopped before it finished (`' + String(r.lastCancelledVerifyCommand || '').slice(0, 160) + '`): rerun that command to a pass, or run a final evidence.mjs check of this tree after it. ' : '') +
-      'Complete the checks, collect their results, then run review and /gate. For a malformed command or lost result that cannot be retried, use the recovery procedure in skills/gate/reference/command-evidence.md; never rerun destructive setup just to clear evidence.');
+    missing('a finished, passing check after the last change' + file + ' (a check is missing, failed or still running' +
+      (stopped ? '; a check was stopped before it finished: `' + String(r.lastCancelledVerifyCommand || '').slice(0, 160) + '`' : '') +
+      '; a malformed check or lost result that cannot be retried takes the recovery procedure in skills/gate/reference/command-evidence.md, never a rerun of destructive setup)', RUN_CHECK);
   }
   if (r.lastGate <= Math.max(lastEdit, lateVerifyOk ? -1 : r.lastVerifyResult) || r.lastGateVerdict !== 'PASS') {
-    deny('code requires `GATE: PASS` after the last edit and completed verification' + file + '. ' +
-         'Run /gate (Definition of Done + security checklist, real quoted output), present the ship brief, get the explicit yes — then push.');
+    missing('`GATE: PASS` after the last change and the passing check' + file, RUN_GATE);
   }
   // Workflow lane (`git config sanad.lane workflow`, set by the human): Sanad's own
   // hooks/skills skip the independent reviewer per CLAUDE.md; evidence and gate stay.
   if (sanadConfig('lane') !== 'workflow') {
     if (r.lastReview <= lastEdit || r.lastReviewVerdict !== 'PASS' || r.lastGate <= r.lastReview) {
-      deny('code requires `REVIEW: PASS` after the last edit and before the passing gate' + file + '. ' +
-           'Run the independent Claude reviewer (/sanad Step 3.5) on the final source, fix its findings, then re-gate.');
+      missing('`REVIEW: PASS` after the last change and before the passing gate' + file, RUN_REVIEW_VERDICT);
     }
     // The verdict must rest on a real reviewer run: an agent whose prompt starts
     // "You are the independent reviewer", launched (or continued) after the last
@@ -521,18 +558,13 @@ function gateCheck(base) {
       if (!found.ok) { reused = false; unrecorded = found.last || 'the old commits'; }
     }
     if (!reused && /reused/i.test(r.lastReviewText || '') && r.lastReviewerRun <= lastEdit) {
-      deny(unrecorded
-        ? 'no completed review is on record for ' + unrecorded + ' (the old side of the range-diff)' + file + ': equal patches show the code is the same, not that anyone reviewed it. Run the independent reviewer on these commits and write `REVIEW: PASS` without "reused".'
-        : (r.lastRangeDiff ?? -1) > lastEdit && (r.lastRangeDiffChanged ?? -1) > lastEdit
-        ? 'the range-diff shows a changed or new commit: this is a new patch and needs its own review' + file + '.'
-        : (r.lastRangeDiff ?? -1) > lastEdit
-          ? 'the range-diff output proves no equal series of the commits being pushed' + file + ': run git range-diff <old-base>..<old-head> <new-base>..<new-head> by itself so its output can be read.'
-          : 'a "reused" review needs a range-diff after the last change' + file + ': run git range-diff <old-base>..<old-head> <new-base>..<new-head> by itself so its output can be read.');
+      if (unrecorded) deny('no completed review is on record for ' + unrecorded + ' (the old side of the range-diff)' + file + ': equal patches show the code is the same, not that anyone reviewed it. Run the independent reviewer on these commits and write `REVIEW: PASS` without "reused".');
+      else if ((r.lastRangeDiff ?? -1) > lastEdit && (r.lastRangeDiffChanged ?? -1) > lastEdit) deny('the range-diff shows a changed or new commit: this is a new patch and needs its own review' + file + '.');
+      else if ((r.lastRangeDiff ?? -1) > lastEdit) missing('a range-diff whose output proves an equal series of the commits being pushed' + file + ' (a "reused" review needs a range-diff that shows equal patches)', RUN_RANGE_DIFF + ', by itself so its output can be read');
+      else missing('a range-diff after the last change' + file + ' (a "reused" review needs a range-diff that shows equal patches)', RUN_RANGE_DIFF + ', by itself so its output can be read');
     }
     if (!reused && (r.lastReviewerRun <= lastEdit || r.lastReviewerResult === -1 || r.lastReview <= r.lastReviewerResult)) {
-      deny('`REVIEW: PASS` needs a completed independent reviewer run after the last change' + file + '. ' +
-           'Launch (or continue) the Sanad Step 3.5 reviewer — its prompt starts "You are the independent reviewer" — collect its finished report, then write the verdict. ' +
-           'A promotion that reuses a review labels the verdict "reused" and runs `git range-diff` after the last change.');
+      missing('a completed independent reviewer run after the last change' + file + ', for `REVIEW: PASS`', RUN_REVIEWER);
     }
     // A normal verdict accepted here is written down when the push goes through (see writeAcceptedReview).
     // lastEdit: the change the guard really judged by (a verified tree relaxes it), so a squash is a normal review here too.
@@ -706,14 +738,27 @@ function pushCodePaths() {
 function checkGh(g, raw) {
   const sub = g.command;
   const act = g.sub === 'new' ? 'create' : g.sub;
+  // 2026-12-11 (owner, PR 1 item 2): the PR, release and API checks stay on while Sanad is off (kept), and so does the
+  // alias ask, as a gh alias can hide a merge behind a new name (review, PR 1: the git alias ask is kept too); so do the
+  // repo delete and the workflow run (Codex review F1, below). The order of the checks is unchanged: each sub-command
+  // reaches one branch only.
+  if (sub === 'pr' || sub === 'release' || sub === 'api' || (g.repo !== null && /^(?:create|edit)$/.test(act))) return kept(() => checkGhPublish(g, raw));
+  if (sub === 'alias' && /^(?:set|import)$/.test(act)) return kept(() => ask('`gh alias ' + act + '` can hide a merge/release command behind a new name'));
+  // 2026-12-12 (Codex review PR 1 F1): a repo delete and a workflow run (a deploy) act on GitHub and cannot be undone
+  // from here; they keep main's answers while Sanad is off, like the push and PR checks.
+  if (sub === 'repo' && /^(delete|archive|rename)$/.test(act)) return kept(() => deny('`gh repo ' + act + '` is destructive and out of scope.'));
+  if ((sub === 'workflow' && act === 'run') || (sub === 'run' && /^(rerun|cancel)$/.test(act))) return kept(() => ask('triggering/cancelling a workflow run can deploy'));
+}
+function checkGhPublish(g, raw) {
+  const sub = g.command;
+  const act = g.sub === 'new' ? 'create' : g.sub;
   const t = g.args;
   if (g.repo !== null && /^(?:create|edit)$/.test(act)) return deny('cross-repository PR publishing cannot use local evidence. Run gh pr create from the verified repository without --repo.');
 
   if (sub === 'pr' && act === 'merge') return deny('`gh pr merge` — CLAUDE.md: never merge a PR; promotion is the human\'s call, per action.');
   if (sub === 'pr' && act === 'ready') return ask('marking a PR ready — only after the full gate is green (CLAUDE.md "Draft until proven")');
-  if (sub === 'alias' && /^(?:set|import)$/.test(act)) return ask('`gh alias ' + act + '` can hide a merge/release command behind a new name');
   if (sub === 'pr' && (act === 'create' || act === 'edit')) {
-    let base = null, draft = false, head = null;
+    let base = null, draft = false, head = null, draftOff = false;
     for (let i = 0; i < t.length; i++) {
       const x = t[i];
       // Option values are data even when they look like another option. In
@@ -726,8 +771,11 @@ function checkGh(g, raw) {
       else if (x.startsWith('--head=')) head = x.slice(7);
       else if (/^-H.+/.test(x)) head = x.slice(2);
       else if (x === '--draft' || x === '-d') draft = true;
+      // Review (PR 1): `--draft=false` opens a ready PR. The ask below reads the flag as before (the guard's answers
+      // stay as they were); only the draft-only evidence rule (item 6) is withheld.
+      else if (/^--draft=(?:false|0|no|off)$/i.test(x)) draftOff = true;
     }
-    if (act === 'create' && base === null) deny('`gh pr create` without an explicit `--base` — CLAUDE.md: never rely on the default base; pass `--base <integration branch>` (' + INTEGRATION_HINT + ').');
+    if (act === 'create' && base === null) missing('an explicit `--base` on `gh pr create` (never rely on the default base; the base is ' + INTEGRATION_HINT + ')', 'gh pr create --draft --base <integration branch> --title "<title>" --body "<body>"');
     if (base !== null) {
       if (isProd(base)) deny('PR base `' + base + '` — CLAUDE.md: PRs target the integration branch only, never main/master/prod/release/*.');
       else if (!isIntegration(base)) ask('PR base `' + base + '` is not the integration branch (' + INTEGRATION_HINT + ')');
@@ -742,16 +790,14 @@ function checkGh(g, raw) {
         if (!branch || branch === 'HEAD' || (head !== null && head !== branch)) deny('PR head must be the verified checked-out branch.');
         const commit = gitRaw(['rev-parse', '--verify', 'HEAD^{commit}']).trim();
         const upstream = git(['rev-parse', '--verify', '@{u}^{commit}']);
-        if (!upstream || upstream !== commit) deny('push the verified branch first; the PR upstream must match the checked-out HEAD.');
-        if (base && isIntegration(base)) gateCheck(base);
-        else deny('PR creation requires an explicit integration base (' + INTEGRATION_HINT + ') for evidence validation.');
+        if (!upstream || upstream !== commit) missing('the verified branch on the remote: the PR upstream must be the checked-out HEAD', 'git push -u origin ' + (branch && branch !== 'HEAD' ? branch : '<branch>'));
+        if (base && isIntegration(base)) gateCheck(base, { draft: draft && !draftOff });
+        else missing('an integration base for the PR, so its evidence can be checked (' + INTEGRATION_HINT + ')', 'gh pr create --draft --base <integration branch> --title "<title>" --body "<body>"');
       } catch { deny('PR verification could not be completed. Resolve missing repository or evidence before publishing.'); }
     }
     return;
   }
   if (sub === 'release' && /^(create|delete|upload|edit|delete-asset)$/.test(act)) return deny('`gh release ' + act + '` — CLAUDE.md: never tag/cut a release.');
-  if (sub === 'repo' && /^(delete|archive|rename)$/.test(act)) return deny('`gh repo ' + act + '` is destructive and out of scope.');
-  if ((sub === 'workflow' && act === 'run') || (sub === 'run' && /^(rerun|cancel)$/.test(act))) return ask('triggering/cancelling a workflow run can deploy');
   if (sub === 'api') return checkGhApi(t, raw);
 }
 
@@ -776,6 +822,7 @@ function checkGhApi(t, raw) {
       const field = /^(?:-f|-F|--field|--raw-field)$/.test(t[i]) ? t[i + 1] : (/^--(?:field|raw-field)=/.test(t[i]) ? t[i].slice(t[i].indexOf('=') + 1) : null);
       if (field && /^query=/i.test(field) && /[$@`%]/.test(field.slice(6))) return deny('`gh api graphql` with a query taken from a variable or file cannot be checked — pass the literal query text.');
     }
+    // Review (PR 1): a mutation can write a PR (ready, base, merge settings), so its ask stays on while Sanad is off.
     if (/\bmutation\b/i.test(raw)) return ask('GraphQL mutation via `gh api graphql`');
     return;
   }
@@ -785,7 +832,11 @@ function checkGhApi(t, raw) {
   if (/\/releases\b/i.test(endpoint)) return deny('`gh api` on a releases endpoint — CLAUDE.md: never cut a release.');
   if (/\/git\/refs\b/i.test(endpoint)) return deny('`gh api ' + method + '` on git refs can move or delete a branch — never from Claude.');
   if (method === 'DELETE') return ask('`gh api DELETE ' + endpoint + '`');
+  // 2026-12-12 (Codex review PR 1 F1): every `gh api` write keeps main's ask while Sanad is off, as the PR text promises
+  // ("kept always: every push, PR, release and gh api write check"); a deploy trigger is a one-way door.
   if (/\/(dispatches|deployments)\b/.test(endpoint)) return ask('`gh api ' + method + ' ' + endpoint + '` can trigger a deploy');
+  // Review (PR 1): a write to a pull request (its base, state or reviewers) is a PR check: kept while Sanad is off.
+  if (/\/pulls\//i.test(endpoint)) return ask('mutating `gh api ' + method + ' ' + endpoint + '`');
   ask('mutating `gh api ' + method + ' ' + endpoint + '`');
 }
 
@@ -850,8 +901,9 @@ function checkDelete(rec) {
     if (/^\/[a-z]$/i.test(x) && /^(?:rd|rmdir|del|erase)$/.test(p)) continue;   // cmd switches (/s /q); in Git Bash /c is drive C
     targets.push(x);
   }
+  // The catastrophic delete stays refused while Sanad is off (item 2).
   const boom = targets.find((x) => CATASTROPHIC.test(x));
-  if (boom) return deny('recursive delete of `' + boom + '` — catastrophic target.');
+  if (boom) return kept(() => deny('recursive delete of `' + boom + '` — catastrophic target.'));
   if (rec.remote) {
     // 2026-11-12: a delete on another machine: this machine's folders say nothing about
     // it, so only a plain relative build-output folder (bin, obj, node_modules…) is exempt.
@@ -862,7 +914,7 @@ function checkDelete(rec) {
   }
   const resolved = targets.map((x) => shell.shellPath(x, rec.cwd, SHELL_OPTS));
   const root = resolved.find((r) => r && catastrophicPath(r));
-  if (root) return deny('recursive delete of `' + root + '` — catastrophic target.');
+  if (root) return kept(() => deny('recursive delete of `' + root + '` — catastrophic target.'));
   if (pattern || !targets.length) return ask('recursive delete of ' + (targets.join(' ') || '(unparsed target)') + ' with a pattern or unparsed target — mass file delete');
   // 2026-11-12: a folder holding a `.git` entry (a clone, or a worktree's .git file) has
   // its own commits and uncommitted work: deleting it asks, also in the temp folder.
@@ -986,6 +1038,255 @@ function checkTypeScriptProject(tokens, directory) {
   if (reason) deny(reason);
 }
 
+// 2026-12-11 (owner, PR 1 item 4): CLAUDE.md "edit files with the Edit tool only, never through scripts" is enforced.
+// A shell command that writes a file tracked by git that is code (lib/code-paths.cjs) is refused: a redirection, tee,
+// sed -i, cp / Copy-Item, Set-Content / Out-File / Add-Content, WriteAllText, and an interpreter (node -e, python -c or
+// fed a heredoc, perl -i, ruby) whose text writes a file named in it. Allowed as before: git and gh, deletes (they keep
+// their own ask), renames (mv, Move-Item, git mv), touch / New-Item, package managers, formatters and build tools
+// (dotnet, npx …), Sanad's own node scripts, a file git ignores or does not track (a new file), and every place that is
+// never the project (the temp folder outside a work tree, ~/.claude, /dev/null). Git is asked only for a file that
+// exists and is code. Not caught: a path held in a variable, a script run by its file name, a redirection of a whole
+// `bash -c` / `pwsh -Command` wrapper (the commands inside it are judged).
+const KEEP_WRITERS = /^(?:rm|rmdir|rd|del|erase|ri|remove-item|rimraf|unlink|mv|move|move-item|mi|ren|rename|rename-item|rni|touch|new-item|ni)$/;
+const TOOL_RUNNERS = /^(?:npm|pnpm|yarn|bun|npx|pnpx|bunx|dotnet|pip3?|uv|poetry|prettier|eslint|csharpier|black|ruff|isort|gofmt|go|cargo|rustfmt|clang-format|terraform|make)$/;
+const WRAPPERS = /^(?:bash|sh|zsh|dash|ksh|fish|cmd|pwsh|powershell|wsl|xargs|ssh|scp)$/;   // their inner commands are records of their own
+const INTERPRETERS = /^(?:node|nodejs|python\d*(?:\.\d+)?|py|perl|ruby)$/;
+function sanadScript(rec) {
+  if (!/^(?:node|nodejs)$/.test(rec.program)) return false;
+  const first = rec.args.find((a) => !String(a).startsWith('-'));
+  const file = first === undefined ? null : shell.shellPath(first, rec.cwd, SHELL_OPTS);
+  return !!file && inside(file, path.resolve(__dirname, '..'));
+}
+// 2026-12-12 (owner, PR 1 live try): "It refuses only a hand rewrite of a code file from the shell." A tool's output sent
+// into a file (`npx openapi-typescript api.yaml > src/api.ts`, `node scripts/gen.mjs > x`, `protoc … | Out-File x`) is a
+// build writing generated files, not a hand rewrite: its redirection or pipe sink is not refused. Text typed by hand
+// stays refused: echo/printf/cat and other text tools, sed/awk/perl, an interpreter given its code inline (-e, -c, a
+// heredoc), git (`git show x > a.js` restores by hand), and a PowerShell value or literal at the pipeline's start.
+// 2026-12-12 (re-check of PR 109, N4): a GitHub read sent into a file (`gh pr view 109 --json title > settings.json`) is
+// GitHub's output, as on main; only a gh template or jq string typed into the command is hand text (ghTypedText).
+const HAND_SOURCES = /^(?:echo|printf|cat|type|tac|rev|head|tail|cut|tr|sort|uniq|paste|fold|sed|awk|gawk|mawk|nawk|perl|ruby|xxd|base64|jq|yq|envsubst|write-output|write|write-host|get-content|gc|select-string|sls|git)$/;
+// 2026-12-12 (re-check of PR 109, N10): a bare redirection (`> a.js`) or a program that prints nothing (`: > a.js`,
+// `true > a.js`) empties the file: no tool produced its content.
+const NO_OUTPUT = /^(?::|true|false)$/;
+const BARE_REDIRECT = /^(?:\d*[<>]|&>)/;   // read on the part's text: the parser takes the redirection as the program
+// 2026-12-12 (re-check of PR 109, N7): whether an interpreter runs code given in the command (or on stdin) rather than
+// a script file. Read up to the script's name only: the words after it are the script's own arguments
+// (`node gen.mjs -e` passes -e to gen.mjs). Attached forms count: `--eval=…`, `-e"…"`, `-p1`, `python -c"…"`.
+// Returns the code's place: { at: index of the arg, from: where the code starts in it } (from -1: the next arg), or
+// { stdin: true } when no script file is named, or null for a script (or `python -m <module>`).
+const NODE_VALUE = /^(?:-r|--require|--import|--loader|--experimental-loader|-C|--conditions|--input-type|--env-file|--title|--stack-size)$/;
+function interpreterCode(program, args) {
+  const node = /^(?:node|nodejs)$/.test(program), py = /^(?:python\d*(?:\.\d+)?|py)$/.test(program);
+  for (let i = 0; i < args.length; i++) {
+    const a = String(args[i]);
+    if (a === '-') return { stdin: true };
+    if (/^(?:\d*>>?|&>>?|\d*<)$/.test(a)) { i++; continue; }                    // a redirection and its file
+    if (/^(?:\d*>>?|&>>?|\d*<)\S|^\d*>&\d+$/.test(a)) continue;
+    if (a === '--') return i + 1 < args.length ? null : { stdin: true };
+    if (!a.startsWith('-')) return null;                                         // the script file
+    if (node) {
+      const long = /^--(?:eval|print)(=?)/.exec(a);
+      if (long) return long[1] ? { at: i, from: long[0].length } : { at: i, from: -1 };
+      if (/^-(?:pe|ep|[ep])$/.test(a) || /^-[a-zA-Z]*c$/.test(a)) return { at: i, from: -1 };
+      if (/^-[ep]./.test(a)) return { at: i, from: 2 };
+      if (NODE_VALUE.test(a)) i++;
+      continue;
+    }
+    if (py) {
+      const c = /^-[bBdEiIOqRsSuvx3]*c/.exec(a);
+      if (c) return c[0].length < a.length ? { at: i, from: c[0].length } : { at: i, from: -1 };
+      if (/^-[bBdEiIOqRsSuvx3]*m/.test(a)) return null;                          // a module, run like a script
+      if (/^-[bBdEiIOqRsSuvx3]*[WXQ]$/.test(a)) i++;
+      continue;
+    }
+    if (/^(?:-[a-zA-Z]*[ecp]|--eval|--print)$/.test(a)) return { at: i, from: -1 };   // perl -e/-pi, ruby -e
+  }
+  return { stdin: true };                                                        // no script file: reads its code
+}
+// 2026-12-12 (re-check of PR 109, N4): a gh template, or a jq filter holding a string, writes text typed in the command.
+// `-t` is a template only for `gh api` and the read sub-commands (elsewhere it is a title, as in `gh issue create -t`).
+// A jq string used as a key (`.["a b"]`) is no typed text.
+function ghTypedText(args) {
+  const a = (args || []).map(String);
+  const words = a.filter((x, i) => !x.startsWith('-') && !/^(?:-R|--repo)$/.test(a[i - 1] || ''));
+  const templateT = words[0] === 'api' || /^(?:view|list|ls|status|checks)$/.test(words[1] || '');
+  for (let i = 0; i < a.length; i++) {
+    const m = /^(--template|-t|--jq|-q)(?:=([\s\S]*))?$/.exec(a[i]);
+    if (!m || (m[1] === '-t' && !templateT)) continue;
+    const v = m[2] !== undefined ? m[2] : String(a[i + 1] || '');
+    if (/^(?:--template|-t)$/.test(m[1]) || /"/.test(v.replace(/\[\s*"(?:[^"\\]|\\.)*"\s*\]/g, ''))) return true;
+  }
+  return false;
+}
+function handSource(r) {
+  if (!r || !r.program) return true;
+  // 2026-12-12 (re-check of PR 109, N10): redirections written before the program (`> a.js`, `< in.txt npx gen`) are
+  // set aside and the program after them is judged; with none after them the part only empties the file.
+  const raw = String(r.raw || '').trim();
+  if (BARE_REDIRECT.test(raw)) {
+    const words = shell.tokenize(raw, SHELL_OPTS.tool);
+    let k = 0;
+    while (k < words.length && /^(?:\d*[<>]|&>)/.test(words[k])) k += /^(?:\d*>>?|&>>?|\d*<)$/.test(words[k]) ? 2 : 1;
+    if (k >= words.length) return true;
+    const rest = shell.programName(words[k], words.slice(k + 1));
+    return handSource({ ...r, raw: words.slice(k).join(' '), program: String(rest.program).toLowerCase(), args: rest.args });
+  }
+  // 2026-12-12 (re-check of PR 109, N8): a signed number (`-1`, `+2`, `-1.5`) is a PowerShell value too.
+  if (/^(?:['"$@(\[{0-9]|[-+]\.?\d)/.test(raw)) return true;   // a PowerShell value or expression, not a program
+  // 2026-12-12 (re-check of PR 109, N9): a producer fed by a heredoc or a here-string writes the text typed there.
+  if (r.here) return true;
+  if (NO_OUTPUT.test(r.program)) return true;
+  if (HAND_SOURCES.test(r.program)) return true;
+  if (r.program === 'gh') return ghTypedText(r.args);
+  if (INTERPRETERS.test(r.program)) {
+    if (r.stdin === true || (typeof r.stdin === 'string' && r.stdin)) return true;   // code fed on stdin or a heredoc
+    if (interpreterCode(r.program, r.args || [])) return true;
+  }
+  return false;
+}
+// 2026-12-12 (re-check of PR 109, N12): a comment in inline code is no write call. JavaScript (node) `/* … */` and
+// `// …` to the line end, Python `# …` to the line end, each outside strings; a `//` or `/*` counts as a comment only at
+// the start or after a space or one of ; { } ( ) , = (so a regular expression such as /a\/\// is never cut). Python `//`
+// is a division and stays.
+function stripComments(code, lang) {
+  let out = '', q = null;
+  for (let i = 0; i < code.length; i++) {
+    const ch = code[i];
+    if (q) { out += ch; if (ch === '\\' && i + 1 < code.length) out += code[++i]; else if (ch === q) q = null; continue; }
+    if (ch === '"' || ch === "'" || (lang === 'js' && ch === '`')) { q = ch; out += ch; continue; }
+    const opens = lang === 'js' && (i === 0 || /[\s;{}(),=]/.test(code[i - 1]));
+    if (opens && code.startsWith('/*', i)) { const e = code.indexOf('*/', i + 2); out += ' '; i = e === -1 ? code.length : e + 1; continue; }
+    if ((opens && code.startsWith('//', i)) || (lang === 'py' && ch === '#')) { const e = code.indexOf('\n', i); if (e === -1) break; i = e - 1; continue; }
+    out += ch;
+  }
+  return out;
+}
+// The interpreter part with the comments of its inline code (or of the code it reads from a heredoc) removed:
+// { shell: the command text for the scanner, plain: the words as the interpreter receives them }, or null when
+// nothing was removed (then the part is read as before).
+function withoutComments(rec) {
+  const lang = /^(?:node|nodejs)$/.test(rec.program) ? 'js' : /^(?:python\d*(?:\.\d+)?|py)$/.test(rec.program) ? 'py' : '';
+  const args = (rec.args || []).map(String);
+  if (!lang || rec.tokens.length !== args.length + 1) return null;
+  const place = interpreterCode(rec.program, args);
+  if (!place) return null;
+  let stdin = typeof rec.stdin === 'string' ? rec.stdin : '';
+  if (place.stdin) stdin = stripComments(stdin, lang);
+  else {
+    const i = place.from === -1 ? place.at + 1 : place.at, from = place.from === -1 ? 0 : place.from;
+    if (i < args.length) args[i] = args[i].slice(0, from) + stripComments(args[i].slice(from), lang);
+  }
+  const before = rec.text + (rec.stdin ? '\n' + rec.stdin : '');
+  const words = [rec.tokens[0], ...args];
+  const quote = (w) => /^(?:\d*>>?|&>>?|\d*<|\d*>&\d+|<<<|<<-?\\?[A-Za-z_]\w*)$/.test(w) || !/[\s'"`$\\;&|()<>]/.test(w) ? w
+    : !w.includes("'") ? "'" + w + "'" : '"' + w.replace(/["\\$`]/g, '\\$&') + '"';
+  const shellText = words.map(quote).join(' ') + (stdin ? '\n' + stdin : '');
+  const unchanged = args.every((a, k) => a === String(rec.args[k])) && stdin === (typeof rec.stdin === 'string' ? rec.stdin : '');
+  return unchanged || shellText === before ? null : { shell: shellText, plain: words.join(' ') + (stdin ? '\n' + stdin : '') };
+}
+// Whether the output this part writes comes from tools only (every part feeding it, and the part itself when it
+// redirects its own output).
+const generatedOutput = (rec, self) => [...(rec.pipeFrom || []), ...(self ? [rec] : [])].every((r) => !handSource(r)) && (self || (rec.pipeFrom || []).length > 0);
+const PIPE_SINK = /^(?:tee|tee-object|out-file|set-content|sc|add-content|ac)$/;
+// The files of `files` that git tracks: one `git ls-files` per folder. 2026-12-12 (Codex review PR 1 F14, F15): every
+// target is asked (no cap of eight), and a tracked file missing from the working tree counts too (git's index lists it).
+// A folder that does not exist, a folder in no git work tree or the time running out leaves its files out, as before.
+// 2026-12-12 (re-check of PR 109, N15): names are literal (GIT_LITERAL_PATHSPECS: `:(bad)x.js` or `*.js` is a file
+// name, never pathspec magic or a pattern), and any other git failure counts the folder's files as tracked (fail
+// closed), so one odd name never drops the other targets.
+function trackedFiles(files) {
+  const byDir = new Map();
+  for (const f of files) { const d = path.dirname(f); if (!byDir.has(d)) byDir.set(d, []); byDir.get(d).push(f); }
+  const out = new Set();
+  for (const [dir, list] of byDir) {
+    try { if (!fs.statSync(dir).isDirectory()) continue; } catch (e) { continue; }
+    const left = timeLeft();
+    if (left <= 0) break;
+    let listed = '';
+    try {
+      listed = execFileSync('git', ['ls-files', '-z', '--', ...list.map((f) => path.basename(f))], { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: Math.min(5000, left), windowsHide: true, env: { ...process.env, GIT_LITERAL_PATHSPECS: '1' } });
+    } catch (e) {
+      if (!/not a git repository/i.test(String(e && e.stderr || ''))) for (const f of list) out.add(f);
+      continue;
+    }
+    const names = new Set(listed.split('\0').filter(Boolean));
+    for (const f of list) if (names.has(path.basename(f))) out.add(f);   // exact names only: a folder's files never count for it
+  }
+  return out;
+}
+function checkShellSourceWrites(records) {
+  if (!scan || typeof scan.shellWriteTargets !== 'function' || !codePaths || (verdict && verdict.d === 'deny')) return;
+  if (sanadOff()) return;                                             // a dropped deny needs no git call
+  const found = new Map();                                            // resolved path -> the name as written
+  for (const rec of records) {
+    if (rec.remote || !rec.tokens.length) continue;
+    const p = rec.program;
+    const aim = (n) => { const file = n ? shell.shellPath(n, rec.cwd, SHELL_OPTS) : null; if (file && !found.has(file)) found.set(file, n); };
+    // Review (PR 1): a move, dd, truncate or patch onto a file is a write to it (a rename of a tracked file goes through
+    // `git mv`, which is git's own). The destination is the last word that is not an option.
+    const plainArgs = (rec.args || []).map(String).filter((a) => !a.startsWith('-'));
+    if (/^(?:mv|move|move-item|mi)$/.test(p) && plainArgs.length >= 2) aim(plainArgs[plainArgs.length - 1]);
+    if (p === 'dd') for (const a of rec.args || []) if (/^of=/.test(String(a))) aim(String(a).slice(3));
+    if (p === 'truncate') for (const a of plainArgs) aim(a);
+    if (p === 'patch' && plainArgs.length) aim(plainArgs[0]);
+    // 2026-12-12 (Codex review PR 1 F19): a delete, rename or touch keeps its own answer, but its redirection
+    // (`touch x > src/app.js` empties the file) is a write like any other.
+    if (KEEP_WRITERS.test(p) && typeof scan.shellRedirectTargets === 'function') {
+      for (const t of scan.shellRedirectTargets(rec.text, { ...SHELL_OPTS, cwd: rec.cwd || undefined })) if (!found.has(t.path)) found.set(t.path, t.shown);
+    }
+    if (KEEP_WRITERS.test(p) || WRAPPERS.test(p) || sanadScript(rec)) continue;
+    // Review (PR 1): git, gh and tool runners keep their own writes, but a redirection of theirs (`git show x > a.js`,
+    // `npm --version > a.js`) writes like any other, so only their redirections are read.
+    const own = rec.git || rec.gh || TOOL_RUNNERS.test(p);
+    const redirects = typeof scan.shellRedirectTargets === 'function' ? scan.shellRedirectTargets : () => [];
+    const targets = own ? redirects : scan.shellWriteTargets;
+    const topts = { ...SHELL_OPTS, cwd: rec.cwd || undefined };
+    // A tool's output is no hand rewrite (owner, 2026-12-12): its redirections, and a pipe sink fed only by tools, pass.
+    const generated = new Set();
+    if (generatedOutput(rec, true)) for (const t of redirects(rec.text, topts)) generated.add(t.path);
+    const sinkFedByTools = PIPE_SINK.test(p) && generatedOutput(rec, false) && !(rec.args || []).some((a) => /^-(?:value|inputobject)$/i.test(String(a)));
+    for (const t of targets(rec.text, topts)) {
+      if (generated.has(t.path)) continue;
+      if (sinkFedByTools && !redirects(rec.text, topts).some((r) => r.path === t.path)) continue;
+      if (!found.has(t.path)) found.set(t.path, t.shown);
+    }
+    if (own) continue;
+    if (INTERPRETERS.test(p) && typeof scan.shellEditPaths === 'function') {
+      // N12 (2026-12-12): the code is read without its comments; a part without comments is read exactly as before.
+      const bare = withoutComments(rec);
+      const text = bare ? bare.plain : rec.text + (rec.stdin ? '\n' + rec.stdin : '');
+      const named = scan.shellEditPaths(bare ? bare.shell : text);
+      const names = named.filter((x) => !/^<[^>]*>$/.test(x));
+      // The scanner knows that the interpreter writes, not always where. The file a write call names comes first
+      // (writeFileSync('a.js', …), open('a.py', 'w'), Path('a.py').write_text, copyFileSync(from, 'a.js')); only when no
+      // such call is seen is each file the text names a candidate, so a file the script only reads is not refused.
+      // 2026-12-12 (Codex review PR 1 F16, F17, F18): a write call is read even when the scanner did not flag the text
+      // (createWriteStream), a quoted name may hold spaces, and Path(x).open() writes only with a w/a/x/+ mode.
+      const Q = `(['"\`])([^'"\`$\\r\\n]+)\\1`;
+      const writes = [
+        new RegExp(`\\b(?:writeFileSync|writeFile|appendFileSync|appendFile|createWriteStream|WriteAllText|WriteAllLines|WriteAllBytes|AppendAllText)\\s*\\(\\s*${Q}`, 'g'),
+        new RegExp(`\\b(?:copyFileSync|copyFile|cpSync|renameSync|rename|copy|copyfile|copy2|move)\\s*\\(\\s*[^,()]+,\\s*${Q}`, 'g'),
+        new RegExp(`\\bopen\\s*\\(\\s*${Q}\\s*,\\s*(['"])[^'"]*[wax+][^'"]*\\3`, 'g'),
+        new RegExp(`\\bPath\\s*\\(\\s*${Q}\\s*\\)\\s*\\.\\s*(?:write_text\\b|write_bytes\\b|open\\s*\\(\\s*(?:mode\\s*=\\s*)?(['"])[^'"]*[wax+][^'"]*\\3)`, 'g'),
+      ];
+      const hits = [];
+      for (const re of writes) for (const m of text.matchAll(re)) hits.push(m[2]);
+      if (!hits.length && named.includes('<generated>')) for (const m of text.matchAll(new RegExp(Q, 'g'))) hits.push(m[2]);
+      names.push(...hits);
+      for (const n of names) {
+        const file = shell.shellPath(n, rec.cwd, SHELL_OPTS);
+        if (file && !generated.has(file) && !found.has(file)) found.set(file, n);
+      }
+    }
+  }
+  const code = [...found.keys()].filter((file) => codePaths.isCodePath(file.replace(/\\/g, '/')));
+  if (!code.length) return;
+  const tracked = trackedFiles(code);
+  for (const file of code) {
+    if (tracked.has(file)) { deny('Edit ' + found.get(file) + ' with the Edit tool, not a shell command (CLAUDE.md: edit files with the Edit tool only).'); return; }
+  }
+}
+
 try {
   const records = shell.parseCommand(cmd, { ...SHELL_OPTS, cwd, resolveAlias });
   let prevRec = null;
@@ -1004,7 +1305,7 @@ try {
       gitCwd = g.cwd || cwd; _branch = undefined;
       if (rec.remote) { checkRemoteGit(g); continue; }
       // A push whose repository cannot be resolved cannot be verified: deny.
-      if (g.sub === 'push' && !g.certain) { deny('this push cannot be checked (' + g.why + '). Run plain `git push` from the repository directory, as its own command.'); continue; }
+      if (g.sub === 'push' && !g.certain) { kept(() => deny('this push cannot be checked (' + g.why + '). Run plain `git push` from the repository directory, as its own command.')); continue; }
       checkGit(g);
       continue;
     }
@@ -1019,6 +1320,15 @@ try {
     checkPackageManager(rec);
   }
   remoteContext = false;
+  // Item 4: only for a command that publishes nothing, so a push or PR answer stays exactly as before.
+  // Review (PR 1): only a part that can publish counts: a push that is no dry run, any `gh pr` or `gh release`, and a
+  // `gh api` call that sends data or names a method (a plain GET read publishes nothing).
+  const publishPart = records.some((r) => (r.git && r.git.sub === 'push' && !(r.git.args || []).some((a) => /^(?:--dry-run|-n)$/.test(String(a))))
+    // 2026-12-12 (Codex review PR 1 F13): a `gh pr` / `gh release` read (view, list, status, diff, checks, download)
+    // publishes nothing, so it no longer lifts the write check from the rest of the command.
+    || (r.gh && /^(?:pr|release)$/.test(String(r.gh.command || '')) && !/^(?:view|list|ls|status|diff|checks|download)$/.test(String(r.gh.sub || '')))
+    || (r.gh && r.gh.command === 'api' && (r.gh.args || []).some((a) => /^(?:-X|--method|-f|-F|--field|--raw-field|--input)(?:=|$)|^-[XfF].+/.test(String(a)))));
+  if (!publishing && !publishPart) { try { checkShellSourceWrites(records); } catch (e) { /* a write that cannot be judged keeps today's answer */ } }
 } catch (e) {
   // A parser/check failure on a guarded action must not fall through to allow.
   if (publishing && outOfTime) emit('deny', TIME_UP);

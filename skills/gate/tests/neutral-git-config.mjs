@@ -18,12 +18,11 @@ if (!real) {
 const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'sanad-git-global-')), 'gitconfig');
 const include = real ? `[include]\n\tpath = ${real.replace(/\\/g, '/')}\n` : '';
 fs.writeFileSync(file, include + [
+  // 2026-12-12 (PR 2 item 8, D8): stopRound and lateCheckLines are retired and read by nothing: not set here.
   '[sanad]',
-  '\tstopRound = 3',
   '\ttestsOnlyLane = false',
   '\tdesignChoice = false',
   '\tcarryDecision = false',
-  '\tlateCheckLines = true',
   '\tstrictEvidence = true',
   '',
 ].join('\n'));

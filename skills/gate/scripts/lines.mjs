@@ -15,7 +15,9 @@
 // check line and test quote that named a number was typed again.
 //   --drop T3 --words "<the user's words>" --out <notes>/lines.md (or --notes <dir>)
 //       Rewrites that one line in place as `T3. [dropped by the user: "<words>"] <the line>`. No line gets a new
-//       number. Refused: words under 8 characters, a line that is dropped already, the last line that is left.
+//       number. Refused: no words, a line that is dropped already, the last line that is left.
+//       2026-12-12 (owner, PR 2 item 5): "Accept the owner's short reply": one word ("go", "ok", "تم") is enough, when it
+//       is the owner's whole newest message in the session (review F8; --transcript <log>, else --repo or the task's repo).
 //   --drop T2 --go "<the owner's go, quoted>" --out <notes>/lines.md
 //       2026-11-25 (owner, test 4: a line of background had no check line and failed two checks): a sentence that is only
 //       background is shown in the plan as `T2: background, no check`, and the owner's go on that plan is the words that
@@ -34,8 +36,8 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { isMain } from './is-main.mjs';
 import { readLines, droppedOf } from './check-ticket-lines.mjs';
+import { ticketIdsIn } from './check-commits.mjs';
 
-const MIN_WORDS = 8;
 // One shell word for Git Bash, as steps.mjs q (2026-12-09, owner: "every path in a printed command is quoted").
 const word = (p) => { const v = String(p).replace(/\\/g, '/'); return /^[A-Za-z0-9_\/.:=,@%+~-]+$/.test(v) ? v : `'${v.replace(/'/g, `'\\''`)}'`; };
 
@@ -125,7 +127,8 @@ export function dropLine(text, which, words) {
   const n = Number(m[1]);
   // The user's words on one line; `"]` would end the mark early, so it gets a space.
   const said = String(words === undefined || words === true ? '' : words).replace(/\s+/g, ' ').replace(/"\]/g, '" ]').trim();
-  if (said.length < MIN_WORDS) throw new Error(`--drop needs --words "<the user's words>" (at least ${MIN_WORDS} characters): only the user drops a ticket line`);
+  // A next option read as the words (`--words --out x`) is no words.
+  if (!said || said.startsWith('--')) throw new Error(`--drop needs --words "<the user's words>": only the user drops a ticket line`);
   const rows = String(text).split('\n');
   // The file's lines that count, in the order readLines numbers them.
   const at = rows.map((row, i) => ({ row: row.replace(/\r$/, ''), i })).filter(({ row }) => row.trim() && !row.trim().startsWith('#'));
@@ -148,7 +151,32 @@ export function seedCheck(linesText, { date = new Date() } = {}) {
   return { count: lines.length, numbers: live.map((x) => x.n), text: [`# Check lines (seeded from the ticket lines, ${date.toISOString().slice(0, 10)}): rewrite each as the result the change must prove`, '', ...lines, ''].join('\n') };
 }
 
-function main(argv) {
+// The owner's go on the plan (--go). 2026-12-13 (owner, PR 110 go words): "accept only a short fixed list of clear
+// approvals as the owner's whole message, in English and Arabic. Any other wording is 'not sure': ask once more." The
+// free-sentence reader (no words, unsure words, objections, questions; Codex re-checks F5, N11, F8, F2, F11) is gone:
+// each round found a sentence it read the wrong way. The whole quoted go, trimmed, with case and end marks (. ! ،)
+// ignored, must equal one entry. The dropped line's number plays no part. Anything else is "not sure", never a no.
+export const GO_APPROVALS = Object.freeze(['yes', 'go', 'go ahead', 'approve', 'approved', 'ok', 'okay', 'نعم', 'موافق', 'تم', 'تمام', 'اعتمد']);
+/** True only when the owner's whole quoted go is one entry of GO_APPROVALS (case, spaces and end marks . ! ، aside). */
+export function goApproves(go) {
+  const said = String(go ?? '').replace(/\s+/g, ' ').trim().replace(/[\s.!،]+$/u, '').toLowerCase();
+  return GO_APPROVALS.includes(said);
+}
+// 2026-12-13 (Codex re-check r2, PR 110 F2): an unquoted `--go اعتمد مع إبقاء T2` handed the check its first word only, and
+// T2 was dropped. With --drop, every argument is an option or the one value after it; any other word is part of the
+// owner's message. The value options of --drop, and the words of no option (the strays) in argv.
+const DROP_VALUES = ['--drop', '--go', '--words', '--out', '--lines', '--notes', '--repo', '--transcript'];
+function straysOf(argv) {
+  const out = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = String(argv[i]);
+    if (DROP_VALUES.includes(a)) { if (argv[i + 1] !== undefined && !String(argv[i + 1]).startsWith('--')) i++; continue; }
+    if (!a.startsWith('--')) out.push(a);
+  }
+  return out;
+}
+
+async function main(argv) {
   const opt = (name) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
   const from = opt('--from'), out = opt('--out'), noTicket = argv.includes('--no-ticket'), repo = opt('--repo');
   const notes = opt('--notes');
@@ -174,8 +202,21 @@ function main(argv) {
     const go = argv.includes('--go') ? String(opt('--go') ?? '').replace(/\s+/g, ' ').trim() : null;
     if (go !== null && argv.includes('--words')) throw new Error('give --words or --go, not both');
     if (go !== null && (!go || go.startsWith('--'))) throw new Error("--go needs the owner's go on the plan, quoted");
-    // Review (2026-11-25): `--go "No."` closed a ticket line. The quoted go must say yes: go, yes, ok, okay or approved.
-    if (go !== null && !/(?<![\p{L}])(?:go|yes|ok|okay|approved?)(?![\p{L}])/iu.test(go)) throw new Error(`--go "${go}" holds no go (go, yes, ok or approved): only the owner's go on the plan closes a background sentence`);
+    // 2026-12-13 (Codex re-check r2, PR 110 F2): a word outside the quotes is part of the owner's message. With --go it
+    // makes the go "not sure" (ask once more); with --words the owner's words are one quoted argument. Nothing is dropped.
+    const strays = straysOf(argv);
+    if (strays.length && go !== null) throw new Error(`--go "${go}" with the words ${strays.map((s) => `"${s}"`).join(' ')} outside the quotes: not sure — ask the owner once more, with a plain yes (${GO_APPROVALS.join(', ')}). Only one of these as the owner's whole message, quoted as one --go, closes a background sentence; nothing was dropped`);
+    if (strays.length) throw new Error(`the words ${strays.map((s) => `"${s}"`).join(' ')} belong to no option: give the owner's words as one quoted --words "<the owner's words>"; nothing was dropped`);
+    // Review (2026-11-25): `--go "No."` closed a ticket line. 2026-12-13 (owner, PR 110 go words): only a plain approval
+    // from GO_APPROVALS, as the whole go, closes it; any other wording is "not sure" (not a no): nothing is written.
+    if (go !== null && !goApproves(go)) throw new Error(`--go "${go}": not sure — ask the owner once more, with a plain yes (${GO_APPROVALS.join(', ')}). Only one of these as his whole message closes a background sentence; nothing was dropped`);
+    // Review F8 (2026-12-12): short --words (under 8 characters) count only as the owner's whole newest message in this
+    // session (notes.mjs shortWordsRefusal); the session is found from --transcript, --repo or the notes folder's task.
+    if (go === null && typeof opt('--words') === 'string' && !opt('--words').startsWith('--')) {
+      const { shortWordsRefusal } = await import('./notes.mjs');
+      const why = shortWordsRefusal(opt('--words'), { transcript: opt('--transcript'), repo: repo ? path.resolve(repo) : undefined, notes: notes ? path.resolve(notes) : path.dirname(path.resolve(file)) });
+      if (why) throw new Error(`--drop not written: ${why}`);
+    }
     const dropped = dropLine(text, opt('--drop'), go !== null ? `background, no check; the owner's go on the plan: ${go}` : opt('--words'));
     fs.writeFileSync(file, dropped.text);
     process.stdout.write(`LINES: T${dropped.n} dropped by the user: "${dropped.words}" — ${path.resolve(file)}; no line has a new number\n`);
@@ -203,16 +244,28 @@ function main(argv) {
   process.stdout.write(`LINES: ${lines.length} line(s) T1..T${lines.length} — ${path.resolve(out)}; ticket text in ${ticket}\n`);
   process.stdout.write(`BACKGROUND: a sentence with nothing to prove goes in the plan as "T<n>: background, no check"; after the owner's go on that plan: node ${word(path.resolve(process.argv[1] || 'lines.mjs'))} --drop T<n> --go "<the owner's go, quoted>" --out ${word(out)}\n`);
   // No ticket ID in the text and no --no-ticket: tell the author how to mark a task that has no ticket.
-  if (!noTicket && !/\b[A-Z][A-Z0-9]+-\d+\b/.test(text)) {
+  // 2026-12-11 (owner, PR 1 item 8): "a ticket ID in the commit subject only when the task started from a ticket". A text
+  // with no ID asks for no ID (check-commits.mjs ticketRule), so the mark is needed only when the repository says
+  // `git config sanad.ticketRequired true`.
+  if (!noTicket && !ticketIdsIn(text).length && /^true$/i.test(ticketSetting(repo))) {
     const me = word(path.resolve(process.argv[1] || 'lines.mjs'));
-    process.stdout.write(`NO TICKET ID: the text holds no ticket ID — if this task has no ticket, mark it now, before the first commit (the commit check asks for an ID otherwise): node ${me} --no-ticket --repo ${repo ? word(repo) : '<the repository>'}
+    process.stdout.write(`NO TICKET ID: the text holds no ticket ID — if this task has no ticket, mark it now, before the first commit (git config sanad.ticketRequired is true, so the commit check asks for an ID otherwise): node ${me} --no-ticket --repo ${repo ? word(repo) : '<the repository>'}
 `);
   }
   if (branch) process.stdout.write(`NO TICKET: branch ${branch} — the commit check asks for no ticket ID\n`);
 }
 
+/** `git config sanad.ticketRequired` in the repository (or the user's global setting when no repository is named); '' when unset. */
+function ticketSetting(repo) {
+  try {
+    return execFileSync('git', ['config', '--get', 'sanad.ticketRequired'], {
+      cwd: repo && fs.existsSync(repo) ? repo : process.cwd(), encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+  } catch { return ''; }
+}
+
 if (isMain(import.meta.url)) {
-  try { main(process.argv.slice(2)); }
+  try { await main(process.argv.slice(2)); }
   catch (error) {
     process.stderr.write('LINES: ' + error.message + '\nUsage: node lines.mjs --from <ticket text file> --out <notes>/lines.md [--no-ticket --repo <path>]\n' +
       '       node lines.mjs --drop T<n> --words "<the user\'s words>" --out <notes>/lines.md\n' +

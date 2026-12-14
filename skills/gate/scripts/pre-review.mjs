@@ -25,8 +25,10 @@
 //               happens" check no break run proved, and (with --check) a check line with no [Cn] test
 //   commits     check-commits.mjs: one commit, a Conventional subject that ends with the ticket ID
 //   size        size-check.mjs on the real change (--was <size> fails when it grew)
-//   one job     one-job.mjs: over about 400 logic lines or 30 code files, it fails until the user answers
-//               "split it, or keep it as one job?" (a keep is saved with their words; user rule 2026-11-15)
+//   one job     one-job.mjs: over about 400 logic lines or 30 code files (user rule 2026-11-15). 2026-12-12 (PR 2
+//               item 5, D5: no question in the middle of a task): over the line it is not asked here; the change is
+//               kept as one job, the safe default, saved as the builder's decision for the end list (oneJobView), and
+//               the check passes. The owner can still say "split it" at the push approval.
 //   places     places.mjs: the list of every place that uses what the change touches (--places), searched
 //               again first, then every place needs `C<n>` or `none: <reason>` (with --check, n is one of
 //               its lines). With no --places: skipped for a text-only change (size tiny), else NOT RUN, a
@@ -84,10 +86,18 @@ import { recordLine } from './trusted.mjs';
 import { changeSet, foreignLine } from './change-set.mjs';
 import { noBreakPlan, SMALL_ADVICE } from './siblings.mjs';
 import { holdToLimit, heldLine } from './cores.mjs';
+import { MAX_LINES as ONE_JOB_LINES, MAX_FILES as ONE_JOB_FILES } from './one-job.mjs';
+import { holdTestMachine, THIS_PC } from './test-machine-lock.mjs';
+import { cmdShellLine, lineCommand, lineStop, spawnCommand } from './win-command.mjs';
+import { ticketRule, ticketTextOf } from './check-commits.mjs';
+import { taskDirOf } from './notes-dir.mjs';
 // The task's own folder on the test machine (2026-12-06). A copy of this file without the remote tools beside it has no
 // test machine: every check runs here.
+// 2026-12-11 (owner, PR 1 item 3): "Sanad uses the second PC only when I type in plain English that I want it, and only
+// for that task. Without that sentence all work runs on this PC, even when the settings name a second PC." The folder
+// there comes from second-pc.mjs taskThere: null unless the owner asked for the second PC in this task.
 let taskOf = () => null;
-try { ({ taskOf } = await import(new URL('../../../scripts/remote/task-folder.mjs', import.meta.url))); } catch { /* no remote tools here */ }
+try { ({ taskThere: taskOf } = await import(new URL('../../../scripts/remote/second-pc.mjs', import.meta.url))); } catch { /* no remote tools here */ }
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 // One shell word for Git Bash, as steps.mjs q (2026-12-09, owner: "every path in a printed command is quoted").
@@ -97,6 +107,25 @@ const SCRIPT = /\.(?:[cm]?[jt]sx?)$/i;
 function git(cwd, args) {
   try { return execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim(); }
   catch { return ''; }
+}
+
+// 2026-12-12 (Codex review PR 109 F27): the commits check also reads the task's ticket (its notes folder, the ticket text,
+// git config sanad.ticketRequired and the branch's no-ticket mark), none of which is in the tree. Its kept pass is keyed
+// with that ticket rule too, read as check-commits.mjs reads it, so a new ticket ID runs the check again.
+function commitsInputs(repo, notes) {
+  const top = git(repo, ['rev-parse', '--show-toplevel']) || repo;
+  let dir = notes ? path.resolve(notes) : '', problem = '';
+  if (!dir) { try { dir = taskDirOf(top); } catch (e) { problem = String(e && e.message).split('\n')[0]; } }
+  const branch = git(top, ['symbolic-ref', '--short', '-q', 'HEAD']);
+  const noTicket = !!branch && git(top, ['config', '--get', `branch.${branch}.sanadNoTicket`]) === 'true';
+  const rule = ticketRule({ ticketRequired: git(top, ['config', '--get', 'sanad.ticketRequired']), noTicket, notes: dir });
+  return JSON.stringify({ rule, problem, ticket: crypto.createHash('sha256').update(ticketTextOf(dir).text).digest('hex') });
+}
+// The cache key of one check (pre-review-cache.mjs checkKey), with the ticket inputs for the commits check.
+function keyOf(c, ident, notes) {
+  const key = checkKey(c, ident);
+  if (!key || c.name !== 'commits') return key;
+  return crypto.createHash('sha256').update(key + '\n' + commitsInputs(c.cwd || '.', notes)).digest('hex');
 }
 
 // 2026-11-19: both lists come from the one change set (change-set.mjs), so every tool counts the same files.
@@ -209,7 +238,8 @@ function lists(pkg, tool) {
 }
 
 // The test machine and this work folder's own folder there (git config sanad.remoteHost, sanad.remoteRepo,
-// sanad.remoteNode; 2026-12-06: the task folder beside the clone, task-folder.mjs), or null when one of the two is not set.
+// sanad.remoteNode; 2026-12-06: the task folder beside the clone, task-folder.mjs), or null when one of the two is not set
+// or the owner did not ask for the second PC in this task (2026-12-11, second-pc.mjs).
 export function remoteOf(repo) {
   const t = taskOf(repo);
   return t ? { host: t.host, repo: t.folder, node: t.node } : null;
@@ -226,7 +256,9 @@ function remoteLine(remote, rel, words, ...more) {
   const nodeDir = /[\\/]/.test(remote.node || '') ? path.posix.dirname(String(remote.node).replace(/\\/g, '/')) : '';
   const first = !nodeDir || /["'%&|<>^`$!;\r\n]/.test(nodeDir) ? '' : windows ? `set "PATH=${nodeDir.replace(/\//g, '\\')};%PATH%" && ` : `PATH='${nodeDir}':"$PATH"; `;
   // A command given as one string (a build named in sanad.build) goes to the shell as written: its `&&` must stay `&&`.
-  const cmds = [words, ...more].map((w) => (typeof w === 'string' ? w : w.map(q).join(' '))).join(' && ');
+  // 2026-12-13 (Codex re-check r2, PR 110 F5): on a Windows clone cmd.exe dropped its ^ and expanded "%OS%"; a line with
+  // no operator now keeps its words literal there (win-command.mjs cmdShellLine), as the same build does here.
+  const cmds = [words, ...more].map((w) => (typeof w === 'string' ? (windows ? cmdShellLine(w) : w) : w.map(q).join(' '))).join(' && ');
   return windows ? `${first}cd /d ${q(dir.replace(/\//g, '\\'))} && ${cmds}` : `${first}cd '${dir}' && ${cmds}`;
 }
 
@@ -264,7 +296,7 @@ const sshArgs = (remote, line) => ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=
 // `part`: 'lists' or 'code' (--part). `set`: the change set of this run, when it is already read. `breaks`: the
 // break list of the notes folder, `proofs`: each test folder's proof command [{ name, cmd, cwd }] (from --notes; `proof`
 // and `proofCwd`: one command and its folder, as before).
-export function planChecks({ repo, base, was, lines, check, places, siblings, node, remote, beforeProof, part, set, breaks, proof, proofCwd, proofs }) {
+export function planChecks({ repo, base, was, lines, check, places, siblings, node, remote, beforeProof, part, set, breaks, proof, proofCwd, proofs, notes }) {
   if (!set) set = changeSet(repo, base);
   // 2026-12-07 (bench 10, problem 1): a break list in the folder of a task whose saved size is Small (or text) is no
   // break plan: no break plan check, and the test asserts check is not told there is one (`smallBreaks`: say the advice).
@@ -352,6 +384,10 @@ export function planChecks({ repo, base, was, lines, check, places, siblings, no
   for (const b of builds) {
     if (b.bad) { checks.push({ name: `build ${b.folder}`, notRun: b.bad }); continue; }
     if (![...everyPath, ...movedFrom].some((f) => underFolder(f, b.folder) && fileKind(f) !== 'doc')) continue;
+    // 2026-12-13 (Codex re-check r2, PR 110 F7, F8, F9): a build a Windows test machine's cmd.exe could not get word for
+    // word (win-command.mjs lineStop) is a setup stop that names the word, not a run with a changed word.
+    const stop = remote && /^[A-Za-z]:\//.test(remote.repo) ? lineStop(b.command, { platform: 'win32', remote: true }) : '';
+    if (stop) { checks.push({ name: `build ${b.folder}`, notRun: stop }); continue; }
     const key = 'build-' + crypto.createHash('sha1').update(b.folder.toLowerCase()).digest('hex').slice(0, 12);
     place({ kind: 'build', name: b.folder, detail: '', rel: b.folder, words: b.command, serial: { here: key + '-here', there: key + '-there' },
       local: { cmd: b.command, args: [], cwd: path.join(repo, b.folder), shell: true } });
@@ -364,7 +400,9 @@ export function planChecks({ repo, base, was, lines, check, places, siblings, no
   // calls tests only skips the new-test evidence part (one line says why). Switch off: the check runs as before.
   const lightLane = testsOnlyLane(repo, base);
   checks.push({ name: 'test asserts', cmd: process.execPath, args: [path.join(here, 'check-test-asserts.mjs'), '--repo', repo, '--base', base, ...(check && !textOnly ? ['--check', check] : []), ...(beforeProof ? ['--before-proof', ...(breaks ? ['--break-plan'] : [])] : []), ...(lightLane ? ['--tests-only-lane'] : [])], cwd: repo, show: true });
-  checks.push({ name: 'commits', cmd: process.execPath, args: [path.join(here, 'check-commits.mjs'), '--repo', repo, '--base', base], cwd: repo });
+  // 2026-12-12 (Codex review PR 109 F26): the notes folder this run was given decides whether the subject needs the
+  // task's ticket ID; without it the commit check read this work tree's task pointer, which may name another folder.
+  checks.push({ name: 'commits', cmd: process.execPath, args: [path.join(here, 'check-commits.mjs'), '--repo', repo, '--base', base, ...(notes ? ['--notes', notes] : [])], cwd: repo });
   // 2026-11-19: asked as data (--json). The text shown is made from it (sizeView), and every caller row is kept
   // for the places check: the printed rows are capped.
   checks.push({ name: 'size', cmd: process.execPath, args: [path.join(here, 'size-check.mjs'), '--repo', repo, '--base', base, ...(was ? ['--was', was] : []), '--json'], cwd: repo, show: true });
@@ -541,7 +579,18 @@ function runOne(check) {
     // A check that could not run is a failed check with its reason, never a missing line.
     if (check.notRun) { resolve({ ...check, code: 1, out: check.notRun, ms: 0 }); return; }
     // `shell`: a build command named in the setting (npm, dotnet) runs as the project's own shell runs it.
-    try { child = spawn(check.cmd, check.args, { cwd: check.cwd, windowsHide: true, shell: Boolean(check.shell), ...(check.remote ? { timeout: 10 * 60 * 1000 } : {}) }); }
+    // 2026-12-12 (owner, PR 110: the npm spawn bug on Windows): a check with no shell starts a .cmd or .bat through cmd.exe
+    // there (win-command.mjs); an .exe, a shell line and every other platform start as before.
+    // 2026-12-13 (Codex re-check r2, PR 110 F10): on Windows cmd.exe dropped a ^ and expanded %VAR% of a named build. A
+    // build line with no shell operator starts with no shell, its words literal (win-command.mjs lineCommand); a line with
+    // an operator (`a && b`), and every other platform, still goes to the shell as written.
+    // 2026-12-13 (Codex re-check r2, PR 110 F8): a line cmd.exe must read as written, with a ^ or % it would change, is a
+    // setup stop that names the word (win-command.mjs lineStop); it never starts.
+    const stop = check.shell && !(check.args && check.args.length) ? lineStop(check.cmd) : '';
+    if (stop) { resolve({ ...check, code: 1, out: stop, ms: 0 }); return; }
+    const plain = check.shell && !(check.args && check.args.length) ? lineCommand(check.cmd, { cwd: check.cwd }) : null;
+    const options = { cwd: plain ? plain.cwd : check.cwd, windowsHide: true, shell: Boolean(check.shell) && !plain, ...(check.remote ? { timeout: 10 * 60 * 1000 } : {}) };
+    try { child = check.shell && !plain ? spawn(check.cmd, check.args, options) : spawnCommand(plain ? plain.argv : [check.cmd, ...(check.args || [])], options); }
     catch (e) { resolve({ ...check, code: -1, out: String(e.message), ms: 0 }); return; }
     child.stdout.on('data', d => { out += d; });
     child.stderr.on('data', d => { out += d; });
@@ -612,8 +661,15 @@ export function fixLines(results, { repo = '<repo>', base = '<base>', notes = '<
           ? `rewrite each break named above in place, on the code as it is now (add would keep the old one): ${stale.map(([, title, file]) => `node ${q(gate + '/breaks.mjs')} replace --breaks ${q(n('breaks.json'))} --repo ${q(repo)} --file ${q(file)} --line <n> --put-file <file> --must-fail ${q(title)}`).join(' ; ')}`
           : `make each break named above again on the code as it is now: node ${q(gate + '/breaks.mjs')} add --breaks ${q(n('breaks.json'))} --repo ${q(repo)} --file <f> --line <n> --put-file <file> --must-fail <words of a test title>`;
     }
-    else if (name === 'size') fix = 'add what the larger size needs (SIZE GREW), or bring the owner\'s words';
-    else if (name === 'one job') fix = `ask the owner: split it, or keep it as one job (node ${q(gate + '/one-job.mjs')} --keep "<their words>")`;
+    // 2026-12-12 (PR 2 item 5, D5): no question in the middle of a task. A size that grew is sized up, the safe default
+    // (sanad.mjs size --up needs no owner's words), and the choice goes on the end list; the owner is not asked here.
+    else if (name === 'size') {
+      const grew = /SIZE GREW: (\w+) → (\w+)/.exec(text);
+      const to = grew ? grew[2] : '<the new size>', from = grew ? grew[1] : '<the saved size>';
+      fix = `do not stop to ask: size up, the safe default: node ${q(gate + '/sanad.mjs')} size --repo ${q(repo)} --notes ${q(notes)} --files <the planned files> --up ${to} --fact "<the fact the size check missed>"; add before review what the larger size needs (the SIZE GREW line); record it for the end list: node ${q(gate + '/notes.mjs')} decide --kind mine --words "sized up ${from} → ${to}" --why "<what grew>" --notes ${q(notes)}`;
+    }
+    // One job over the line is kept as one job and saved in preReview (oneJobView); a failure left here is no question either.
+    else if (name === 'one job') fix = 'fix what the lines above name; over the line is never asked in the middle of the task: it is kept as one job and saved for the end list';
     else fix = 'fix what the lines above name';
     out.push(`FIX ${name}: ${fix}`);
   }
@@ -632,6 +688,19 @@ export function runChecks(checks, run = runOne) {
   }));
 }
 
+// 2026-12-12 (PR 2 review, F2: "pre-review's build ran without this PC's lock"): a build that runs on this PC is a heavy
+// job (D1). It holds this PC alone (test-machine-lock.mjs THIS_PC) while it runs: it waits while a proof or a test run
+// holds this PC, and they wait for it; what it starts inherits the hold. Lint, the type check and the formatter stay free
+// (each reads a few changed files; none builds or runs tests). pre-review runs no tests: the break plan check runs no copy
+// and no test. A check on the test machine (ssh) builds there, not here, and takes no lock here.
+export const holdsThisPc = (c) => Boolean(c && !c.remote && !c.notRun && c.cmd !== 'ssh' && /^build\b/.test(String(c.name)));
+export async function runOnThisPc(c, run, { say = () => {}, waitMs, stepMs, hold = holdTestMachine } = {}) {
+  if (!holdsThisPc(c)) return run(c);
+  const free = await hold(THIS_PC, 'check', `pre-review ${c.name}`, { alone: true, say, ...(waitMs === undefined ? {} : { waitMs }), ...(stepMs === undefined ? {} : { stepMs }) });
+  if (!free) return { ...c, code: 1, out: `NOT RUN: this PC stayed busy with another heavy job (a proof or a test run), so the ${c.name} did not run; run pre-review again when that job ends.`, ms: 0 };
+  try { return await run(c); } finally { free(); }
+}
+
 // One result as its printed lines: the ✓ or ✗ line, then what it shows.
 function resultLines(r) {
   const when = r.cached ? new Date(r.cached.at).toTimeString().slice(0, 5) : '';
@@ -639,7 +708,7 @@ function resultLines(r) {
   const text = String(r.out || '').replace(/\x1b\[[0-9;]*m/g, '').split(/\r?\n/).filter(l => l.trim());
   if (r.code !== 0) lines.push(...failureLines(text).map(l => '      ' + l));
   // The project check's GAP and NOTE lines are leads for the review: shown also when it passes (2026-11-12).
-  else if (r.show) lines.push(...text.filter(l => /^(?:SIZE|SIZE GREW|MECHANICAL|GAP|NOTE|PLACES|WIDE|SIBLINGS|  callers|  roles|EVIDENCE SKIPPED|NOT PROVEN TEST|NO EVIDENCE|  → the missing-run-evidence)/.test(l)).map(l => '      ' + l.trim()));
+  else if (r.show) lines.push(...text.filter(l => /^(?:SIZE|SIZE GREW|ONE JOB DECIDED|MECHANICAL|GAP|NOTE|PLACES|WIDE|SIBLINGS|  callers|  roles|EVIDENCE SKIPPED|NOT PROVEN TEST|NO EVIDENCE|  → the missing-run-evidence)/.test(l)).map(l => '      ' + l.trim()));
   return lines;
 }
 
@@ -661,6 +730,34 @@ function sizeView(r, was) {
     const all = Array.isArray(j.allCallers) ? j.allCallers : null;
     return { ...r, out: formatSize(j, was), callersText: formatSize({ ...j, callers: all || j.callers, moreSymbols: all ? 0 : j.moreSymbols }, ''), json: j };
   } catch { return r; }
+}
+
+// 2026-12-12 (PR 2 item 5, D5: "no question in the middle of a task; questions come at the plan stop only"): a change over
+// the one-job line is not asked here. It is kept as one job, the safe default (a split can still be asked for at the push
+// approval, which stops for the owner anyway), and that choice is saved once as the builder's decision (kind mine) in the
+// notes folder, so the PR text and the end list show it. The check then passes with one ONE JOB DECIDED line. Any other
+// failure of one-job.mjs (a usage error, no branch) is kept as it is. `notes`: the task's notes folder, or ''.
+export const ONE_JOB_WORDS = `kept as one job: over the one-job line (about ${ONE_JOB_LINES} logic lines or ${ONE_JOB_FILES} code files)`;
+const MINE_SOURCE = 'the builder (not the owner)';   // notes.mjs MINE_SOURCE: the same words, not loaded here
+export async function oneJobView(r, notes = '') {
+  const out = String((r && r.out) || '');
+  const over = r && r.code === 1 && !r.notRun ? /^ONE JOB: (.+?), over about \d+ lines or \d+ files\./m.exec(out) : null;
+  if (!over) return r;
+  const why = `${over[1]}, found after the plan stop: not asked in the middle of the task; the owner can still say "split it" at the push approval`;
+  let saved = '';
+  if (notes) {
+    try {
+      const store = await import('./notes-dir.mjs');
+      const had = store.readDecisions(notes).find((d) => d && d.kind === 'mine' && d.words === ONE_JOB_WORDS);
+      saved = had ? had.id : String(store.addDecision(notes, { kind: 'mine', question: why, why, words: ONE_JOB_WORDS, source: MINE_SOURCE, notes: [] }).id || '');
+    } catch { saved = ''; }
+  }
+  const gate = here.replace(/\\/g, '/');
+  const quote = (s) => { const v = String(s).replace(/\\/g, '/'); return /^[A-Za-z0-9_\/.:=,@%+~-]+$/.test(v) ? v : `'${v.replace(/'/g, `'\\''`)}'`; };
+  const tail = saved
+    ? `saved as decision ${saved} (the builder's, not the owner's) for the end list and the PR text`
+    : `record it for the end list: node ${quote(gate + '/notes.mjs')} decide --kind mine --words "${ONE_JOB_WORDS}" --why "${over[1]}" --notes ${notes ? quote(notes) : '<notes>'}`;
+  return { ...r, code: 0, out: `ONE JOB DECIDED: ${over[1]} — over the one-job line, not asked in the middle of the task: kept as one job (the safe default); ${tail}` };
 }
 
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
@@ -702,7 +799,7 @@ export async function preReview(opts) {
   const ident = opts.noCache ? null : runIdentity(opts.repo, opts.base);
   const startTree = ident ? ident.tree : (opts.beforeProof && !opts.part ? workTree(opts.repo) : '');
   for (const c of checks) {
-    c.key = checkKey(c, ident);
+    c.key = keyOf(c, ident, opts.notes);
     const hit = lookup(c.key);
     if (hit) c.cached = hit;
   }
@@ -733,7 +830,7 @@ export async function preReview(opts) {
   let held = null;
   const hold = (here) => {
     if (held && (held.held !== 'none' || !here)) return;
-    held = (opts.hold || holdToLimit)({ cwd: opts.repo, here });
+    held = (opts.hold || holdToLimit)({ cwd: opts.repo, here, host: remote ? remote.host : '' });
     const line = heldLine(held, 'pre-review');
     if (line) say('  ' + line);
   };
@@ -745,7 +842,8 @@ export async function preReview(opts) {
     // Not kept: the kept answer would be read later under the test machine's name (review, 2026-12-06).
     return { ...r, key: c.key, name: c.local.name, ranHere: true };
   };
-  const exec = opts.run || runOne;
+  // A build here holds this PC alone while it runs (runOnThisPc, F2); every other check runs as it is.
+  const exec = (c) => runOnThisPc(c, opts.run || runOne, { say: (l) => say('  ' + l) });
   // A check with `serial` waits for its turn: one at a time per name, across runs (at most 10 minutes, then it
   // runs: a waiting check is never a lost check).
   const inTurn = async (c, work) => {
@@ -829,7 +927,7 @@ export async function preReview(opts) {
   const emit = (r) => say(resultLines(r).join('\n'));
   const run = async (c) => {
     let r = null;
-    try { r = await one(c); if (c.name === 'size') r = sizeView(r, opts.was); }
+    try { r = await one(c); if (c.name === 'size') r = sizeView(r, opts.was); if (c.name === 'one job') r = await oneJobView(r, opts.notes || ''); }
     finally { if (c.name === 'size') sizeEnded(r); }
     if (c.name === 'size') {
       // With no --places or --siblings the size decides: skipped for a text-only change, else NOT RUN, at once.
@@ -901,7 +999,14 @@ export async function preReview(opts) {
     const placesSteady = !checks.some((c) => c.name === 'places') || placesChecked === JSON.stringify(parts.filter(([name]) => name === 'places.md'));
     const steady = fullStart.tree === workTree(opts.repo) && fullStart.head === git(opts.repo, ['rev-parse', 'HEAD']) && fullStart.base === baseAt()
       && inputsOf(parts.filter(([name]) => name !== 'places.md')) === fullStart.inputs && placesSteady;
-    const record = steady ? rememberFullRun(opts.repo, { tree: fullStart.tree, head: fullStart.head, base: opts.base, inputs: inputsOf(parts) }) : null;
+    // 2026-12-13 (Codex re-check r2, PR 111 F1): the record names the notes folder only when the run was given its full path
+    // (`notesArg`: the --notes word as typed; an in-process caller passes a full path in `notes`). A relative one is kept as
+    // '' and counts for no task: the owner's rule, "a result counts only when its record names this task's own notes folder
+    // by full path".
+    const given = opts.notesArg === undefined ? opts.notes : opts.notesArg;
+    const notesFull = typeof given === 'string' && path.isAbsolute(given) ? opts.notes : '';
+    const record = steady ? rememberFullRun(opts.repo, { tree: fullStart.tree, head: fullStart.head, base: opts.base, inputs: inputsOf(parts), notes: notesFull }) : null;
+    if (record && !record.notes) { const l = 'NOT COUNTED: --notes is not a full path, so this run counts for no task: run it again with the notes folder\'s full path'; lines.push(l); say(l); }
     if (record) { const l = recordLine('pre-review', record.tree, record); lines.push(l); say(l); }
   }
   // 2026-12-08 (C9): the run's start and end, for the timer's "checks before review" stage.
@@ -921,7 +1026,7 @@ export function checkStatus(opts) {
   return {
     foreign: '',
     checks: checks.map(c => {
-      const key = checkKey(c, ident);
+      const key = keyOf(c, ident, opts.notes);
       const hit = lookup(key);
       return { name: c.name, kept: Boolean(hit), at: hit ? hit.at : '', running: Boolean(runningNow(key)), keyed: Boolean(key) };
     }),
@@ -969,7 +1074,7 @@ if (isMain(import.meta.url)) {
     const node = o.node || git(repo, ['config', '--get', 'sanad.node']) || process.execPath;
     const notes = await fromNotes(o);
     // Each check's lines are printed when it ends; the summary comes last.
-    const { ok } = await preReview({ repo: path.resolve(repo), base: o.base || 'origin/' + integration, was: o.was, lines: o.lines && path.resolve(o.lines), check: o.check && path.resolve(o.check), places: o.places && path.resolve(o.places), siblings: o.siblings && path.resolve(o.siblings), node, beforeProof: !!o.beforeProof, noCache: !!o.noCache, part: o.part, notes: o.notes ? path.resolve(o.notes) : '', ...notes, print: (text) => process.stdout.write(text + '\n') });
+    const { ok } = await preReview({ repo: path.resolve(repo), base: o.base || 'origin/' + integration, was: o.was, lines: o.lines && path.resolve(o.lines), check: o.check && path.resolve(o.check), places: o.places && path.resolve(o.places), siblings: o.siblings && path.resolve(o.siblings), node, beforeProof: !!o.beforeProof, noCache: !!o.noCache, part: o.part, notes: o.notes ? path.resolve(o.notes) : '', notesArg: o.notes || '', ...notes, print: (text) => process.stdout.write(text + '\n') });
     process.exitCode = ok ? 0 : 1;
   } catch (error) {
     process.stderr.write('PRE-REVIEW: ' + error.message + '\nUsage: node pre-review.mjs [--repo <path>] [--base <ref>] [--was <size>] [--notes <dir>] [--lines <file>] [--check <file>] [--places <file>] [--siblings <file>] [--node <path>] [--part lists|code] [--before-proof] [--no-cache]\n');

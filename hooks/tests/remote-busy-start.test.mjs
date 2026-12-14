@@ -1,7 +1,8 @@
-// remote-busy.mjs: a check lock counts only while the process that wrote it still holds its id.
+// remote-busy.mjs: a check lock counts only while its holder still beats it.
 // 2026-11-14: the id alone was asked here, so an id handed to a later process kept a stale lock "alive"
-// and a sync was refused with a false REMOTE-BUSY. The start-time check of check-lock-guard.js
-// (hooks/lib/process-start.cjs) now decides here too.
+// and a sync was refused with a false REMOTE-BUSY.
+// 2026-12-11 (owner, PR 1 item 10): the holder touches its lock every 3 s (hooks/lib/heartbeat.cjs); a lock
+// not touched for 15 s is dead, on every system. No lookup of when a process started any more.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -12,8 +13,6 @@ import { test } from 'node:test';
 
 const script = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'scripts', 'remote', 'remote-busy.mjs');
 const REMOTE = 'C:/repos/App';
-// When this process started, as evidence.mjs records its own start in a lock.
-const ownStart = () => Date.now() - process.uptime() * 1000;
 const iso = (ms) => new Date(ms).toISOString();
 // A process id no system hands out (above Linux's pid_max limit, macOS's 99999 and any Windows id in use).
 const NO_PROCESS = 2147483644;
@@ -23,41 +22,51 @@ function setup(scriptPath = script) {
   const state = path.join(root, 'state'), mine = path.join(root, 'mine'), other = path.join(root, 'other');
   for (const d of [state, mine, other]) fs.mkdirSync(d);
   const ask = () => { const r = spawnSync(process.execPath, [scriptPath, mine, 'pc2', REMOTE], { encoding: 'utf8', windowsHide: true, timeout: 30000, env: { ...process.env, SANAD_STATE_DIR: state, SANAD_CHECK_LOCK_DIR: '' } }); if (r.error) throw r.error; return r.stdout.trim(); };
-  // `pidStartedAt` left out writes the old lock format (no start time).
-  const lock = (over = {}) => {
+  // `ageMs`: how long ago the holder last touched the lock (0: just now).
+  const lock = ({ ageMs = 0, ...over } = {}) => {
     const dir = path.join(state, 'check-locks');
     fs.rmSync(dir, { recursive: true, force: true });
     fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, 'run-1.json'), JSON.stringify({ toplevel: other, pid: process.pid, startedAt: iso(Date.now()),
+    const file = path.join(dir, 'run-1.json');
+    fs.writeFileSync(file, JSON.stringify({ toplevel: other, pid: process.pid, startedAt: iso(Date.now()),
       expiresAt: iso(Date.now() + 600000), command: 'ssh.exe -o BatchMode=yes pc2 cd /d C:\\repos\\App\\Server && dotnet test', ...over }));
+    if (ageMs) { const then = new Date(Date.now() - ageMs); fs.utimesSync(file, then, then); }
   };
   return { root, ask, lock };
 }
 const BUSY = /^a check of .*other is running in pc2:C:\/repos\/App/;
 
-test('same id, later start: the lock is stale and the clone is free', () => {
+test('a live id, but the lock was not touched for 20 s: the holder is dead and the clone is free', () => {
   const { root, ask, lock } = setup();
   try {
-    lock({ pidStartedAt: iso(ownStart() - 3600000) });
+    lock({ ageMs: 20000 });
     assert.equal(ask(), '');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
-test('same id, same start: the check is still running and is named', () => {
-  const { root, ask, lock } = setup();
-  try {
-    lock({ pidStartedAt: iso(ownStart()) });
-    assert.match(ask(), BUSY);
-  } finally { fs.rmSync(root, { recursive: true, force: true }); }
-});
-
-test('a lock in the old format (no start time) keeps the id check alone', () => {
+test('a live id and a lock touched just now: the check is still running and is named', () => {
   const { root, ask, lock } = setup();
   try {
     lock();
-    assert.match(ask(), BUSY, 'a live id holds the clone, as before');
+    assert.match(ask(), BUSY);
+    lock({ ageMs: 5000 });
+    assert.match(ask(), BUSY, 'one or two missed beats still count as alive');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a fresh lock whose id is gone holds nothing', () => {
+  const { root, ask, lock } = setup();
+  try {
     lock({ pid: NO_PROCESS });
-    assert.equal(ask(), '', 'a gone id holds nothing, as before');
+    assert.equal(ask(), '');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('an old lock that still names a start time is judged by its beat alone', () => {
+  const { root, ask, lock } = setup();
+  try {
+    lock({ pidStartedAt: iso(Date.now() - 3600000) });
+    assert.match(ask(), BUSY, 'a fresh file holds the clone; the start time no longer decides');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -70,7 +79,7 @@ test('without the helper: the id check alone, never a crash', () => {
   fs.copyFileSync(script, copy);
   const { root, ask, lock } = setup(copy);
   try {
-    lock({ pidStartedAt: iso(ownStart() - 3600000) });
+    lock({ ageMs: 20000 });
     assert.match(ask(), BUSY);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

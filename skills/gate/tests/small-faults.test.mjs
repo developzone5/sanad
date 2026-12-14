@@ -76,7 +76,8 @@ test('[T4.2] readFacts reads the ticket text and the branch mark', () => {
   const notes = path.join(root, 'notes-' + n);
   fs.mkdirSync(notes);
   fs.writeFileSync(path.join(notes, 'ticket-text.md'), 'Show the role in Arabic\n');
-  assert.deepEqual(sanad.readFacts({ repo: top, notes }).ticket, { hasId: false, marked: false, required: true });
+  // 2026-12-11 (owner, PR 1 item 8): ticket text with no ID asks for no ID (check-commits.mjs ticketRule).
+  assert.deepEqual(sanad.readFacts({ repo: top, notes }).ticket, { hasId: false, marked: false, required: false });
   git(top, 'config', 'branch.task.sanadNoTicket', 'true');
   assert.equal(sanad.readFacts({ repo: top, notes }).ticket.marked, true);
   fs.writeFileSync(path.join(notes, 'ticket-text.md'), 'LRK-851 Show the role in Arabic\n');

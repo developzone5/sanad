@@ -10,6 +10,8 @@ import { subjectProblems } from '../scripts/check-commits.mjs';
 const script = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'check-commits.mjs');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'check-commits-'));
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
+// No task pointer of this machine is read: the state folder is the test's own.
+const env = { ...process.env, SANAD_STATE_DIR: path.join(root, 'state') };
 
 // 2026-11-08 team rule: one task, one commit, a Conventional subject that ends with the ticket ID.
 test('a clean subject passes; each broken rule is named', () => {
@@ -29,7 +31,7 @@ test('the command: no commit yet passes, one clean commit passes, two commits or
   const commit = (file, subject) => { fs.writeFileSync(path.join(repo, file), file); git('add', '-A'); git('commit', '-qm', subject); };
   commit('base.txt', 'chore: base');
   git('switch', '-q', '-c', 'fix/x');
-  const run = () => spawnSync(process.execPath, [script, '--repo', repo, '--base', 'main'], { encoding: 'utf8', windowsHide: true });
+  const run = () => spawnSync(process.execPath, [script, '--repo', repo, '--base', 'main'], { encoding: 'utf8', windowsHide: true, env });
   let r = run();
   assert.equal(r.status, 0, r.stdout);
   assert.match(r.stdout, /COMMITS: no commit yet/);
@@ -56,7 +58,10 @@ test('the command: a branch marked no-ticket by lines.mjs needs no ticket ID; an
   commit('base.txt', 'chore: base');
   git('switch', '-q', '-c', 'fix/no-ticket');
   commit('a.txt', 'fix(exams): name the right section in the notice');
-  const run = () => spawnSync(process.execPath, [script, '--repo', repo, '--base', 'main'], { encoding: 'utf8', windowsHide: true });
+  // 2026-12-11 (owner, PR 1 item 8): with no task record the ID is asked for only when the repository asks for it on
+  // every task; the mark still wins over that setting.
+  git('config', 'sanad.ticketRequired', 'true');
+  const run = () => spawnSync(process.execPath, [script, '--repo', repo, '--base', 'main'], { encoding: 'utf8', windowsHide: true, env });
   assert.equal(run().status, 1, 'before the mark the ID is asked for');
   const words = path.join(repo, '..', 'noticket-words.txt');
   fs.writeFileSync(words, 'The notice can name the wrong section.\n');

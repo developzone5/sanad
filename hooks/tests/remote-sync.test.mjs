@@ -5,6 +5,7 @@ import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
+import { askSecondPc } from '../../skills/gate/tests/second-pc-fixture.mjs';
 
 const script = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'scripts', 'remote', 'remote-sync.sh');
 
@@ -69,6 +70,8 @@ function setup() {
   git('config', 'sanad.remoteHost', 'pc2'); git('config', 'sanad.remoteRepo', 'C:/repos/App');
   fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n');
   git('add', 'a.txt'); git('commit', '-qm', 'one');
+  // 2026-12-11 (PR 1 item 3): the second PC is used only when the owner asked for it in this task.
+  askSecondPc(repo, { state });
   fs.writeFileSync(path.join(bin, 'tree'), git('rev-parse', 'HEAD^{tree}') + '\n');
   for (const key of Object.keys(env)) if (key.toUpperCase() === 'PATH') delete env[key];
   env.PATH = [bin, BASH.tools, process.env.PATH].filter(Boolean).join(path.delimiter);

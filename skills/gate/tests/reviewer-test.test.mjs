@@ -220,6 +220,21 @@ test('prepare builds the throwaway repository and one launch per seat job from t
   assert.ok(fs.readFileSync(codex.launch, 'utf8').includes(`-o "${codex.reply}"`), 'a Codex reply is where its launch writes it');
 });
 
+// 2026-12-12 (owner, PR 3 item 2): an account without Opus runs the note check on its fallback model, and the launch line
+// names it (`, model fable`). prepare still finds the line.
+test('[D4] prepare finds the note-check launch line when the account has no Opus and the line names its fallback model', () => {
+  const keep = process.env.SANAD_ACCOUNT_MODELS;
+  process.env.SANAD_ACCOUNT_MODELS = 'fable,sonnet';
+  try {
+    const work = tmp('rt-fallback-');
+    roots.push(work + '-control');
+    const r = prepare('planted-swallowed-error-grade', { work });
+    const seat = r.seats.find((s) => s.job === 'note-check');
+    assert.ok(seat, 'the note-check seat is prepared');
+    assert.ok(fs.readFileSync(seat.launch, 'utf8').trim().length > 40);
+  } finally { if (keep === undefined) delete process.env.SANAD_ACCOUNT_MODELS; else process.env.SANAD_ACCOUNT_MODELS = keep; }
+});
+
 test('add makes a case from a real change: the files at the base, the --also files, the patch, an empty answer the check refuses', () => {
   const repo = tmp('rt-src-');
   const git = (...a) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t.t', '-c', 'core.autocrlf=false', ...a], { encoding: 'utf8' }).trim();

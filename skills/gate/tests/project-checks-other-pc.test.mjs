@@ -9,8 +9,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { askSecondPc } from './second-pc-fixture.mjs';
 
-const here = path.dirname(fileURLToPath(import.meta.url));
+const here =path.dirname(fileURLToPath(import.meta.url));
 const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'checks-other-pc-')));
 process.env.SANAD_STATE_DIR = path.join(root, 'state');
 process.env.SANAD_CHECK_LOCK_DIR = path.join(root, 'locks');
@@ -239,6 +240,9 @@ test('remoteOf names this work folder\'s own folder beside the clone, from its b
   assert.equal(remoteOf(repo), null);
   git('checkout', '-qb', 'feat/build-there');
   git('config', 'sanad.remoteHost', 'pc2'); git('config', 'sanad.remoteRepo', 'C:\\r\\App'); git('config', 'sanad.remoteNode', 'C:/n/node.exe');
+  // 2026-12-11 (owner, PR 1 item 3): the saved settings alone name no test machine; the owner's ask in the task does.
+  assert.equal(remoteOf(repo), null, 'saved, not asked for in this task');
+  askSecondPc(repo, { state: process.env.SANAD_STATE_DIR });
   const r = remoteOf(repo);
   assert.equal(r.host, 'pc2');
   assert.match(r.repo, /^C:\/r\/App-sanad-feat-build-there-[0-9a-f]{6}$/);
@@ -267,6 +271,7 @@ test('evidence: a spec for the test machine runs here with one HERE line when th
 
   const { repo, git } = fixture();
   git('config', 'sanad.remoteHost', 'sanad-no-such-host.invalid'); git('config', 'sanad.remoteRepo', 'C:/r/App');
+  askSecondPc(repo, { state: process.env.SANAD_STATE_DIR });   // 2026-12-11 (PR 1 item 3): asked for in this task
   const { taskOf } = await import('../../../scripts/remote/task-folder.mjs');
   const folder = taskOf(repo).folder.replace(/\//g, '\\');
   const SSH = ['C:/Program Files/Git/usr/bin/ssh.exe', 'C:/Windows/System32/OpenSSH/ssh.exe'].find((f) => fs.existsSync(f)) || 'ssh';

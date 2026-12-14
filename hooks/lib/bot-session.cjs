@@ -16,19 +16,16 @@
 //    started is followed up through creator_dispatch_id. An owner session (a terminal or a chat Orca did not dispatch) has
 //    no worker handle, so no record can make it a worker.
 //
-// Why a normal session cannot fake it: a hook is a child of the Claude Code process and gets that process's environment,
-// fixed when the launcher started it. `export X=...` in the session's shell changes only that shell, never its parent. The
-// one way a session can add a variable to the hook's environment is the `env` block of a settings file, so a name that a
-// settings file holds, in any case (Windows ignores case in variable names; review note 1), is not believed: user, user
-// local, project and project local at every folder up from the session's folder, and the managed file. What stays open: a
-// session that writes Orca's own databases by hand, in both stores, for a worker handle Orca launched it with. That is no
-// setting a session has; the push guard, which is the barrier for what leaves the machine, still holds there.
+// A hook is a child of the Claude Code process and gets that process's environment, fixed when the launcher started it.
+// `export X=...` in the session's shell changes only that shell, never its parent.
+// 2026-12-12 (owner, PR 3 item 7, R5): the settings-file disbelief is gone. It only guarded against a session that forges
+// a launch variable through a settings file's `env` block, and it decided only the stop hook's quiet mode. The push guard
+// (policy-guard.js and every module it loads) never loads this file; it stays the barrier for what leaves the machine.
 //
 // Time (review notes 4 and 5): the check runs in a child process with a 3 s limit (botSessionBounded), only when one of the
 // launch variables exists; past the limit, or on any doubt (no variable, an empty one, a database or table missing, Node
 // without node:sqlite, any error), it is no bot session and the stop hook runs in full, as before.
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 
 const BOT_RUN = 'ORCA_BOT_TOOLS_TOKEN', SESSION = 'ORCA_AGENT_SESSION_ID', HANDLE = 'ORCA_TERMINAL_HANDLE', DATA = 'ORCA_USER_DATA_PATH';
@@ -37,10 +34,13 @@ const WORKER = /^structworker_[A-Za-z0-9-]+$/;
 const MAX_DEPTH = 8;        // Orca nests workers 4 deep by default; a loop in the records ends here
 const LIMIT_MS = 3000;      // the stop hook has 20 s in all
 
-// The settings files whose `env` block reaches a hook, from the session's folder.
+// The settings files whose `env` block reaches a hook or a script, from the session's folder. botSession no longer reads
+// them (R5 above). 2026-12-13 (merge of PR 109's bot setting into PR 3): scripts/remote/second-pc.mjs still reads them,
+// for one thing only: a settings file that moves the global git config (GIT_CONFIG_GLOBAL, HOME, …) makes the owner's
+// setting sanad.botRemote not count, since that would let a file the session writes set it.
 function settingsFiles(cwd, env) {
   const files = [];
-  const home = env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+  const home = env.CLAUDE_CONFIG_DIR || path.join(require('os').homedir(), '.claude');
   files.push(path.join(home, 'settings.json'), path.join(home, 'settings.local.json'));
   try {
     for (let d = path.resolve(cwd || process.cwd()), i = 0; i < 64; i++) {
@@ -54,17 +54,6 @@ function settingsFiles(cwd, env) {
   else if (process.platform === 'darwin') files.push('/Library/Application Support/ClaudeCode/managed-settings.json');
   else files.push('/etc/claude-code/managed-settings.json');
   return files;
-}
-
-// True when a settings file names one of the variables, in any case (a raw text match: a file that does not parse counts).
-function namedInSettings(names, cwd, env) {
-  const lower = names.map((n) => n.toLowerCase());
-  for (const f of settingsFiles(cwd, env)) {
-    let text;
-    try { text = fs.readFileSync(f, 'utf8').toLowerCase(); } catch (e) { continue; }
-    if (lower.some((n) => text.includes(n))) return true;
-  }
-  return false;
 }
 
 function openDb(file) {
@@ -100,19 +89,29 @@ function botWorker(sessionId, handle, dataDir) {
   }
 }
 
-/** { bot: true, why } when a bot started this session, else { bot: false }. Never throws. No time limit of its own. */
+/** { bot: true, why } when a bot started this session, else { bot: false }. Never throws. No time limit of its own.
+ *  `cwd` is no longer read (R5 removed the settings-file walk); the parameter stays for the callers. */
 function botSession(cwd, env = process.env) {
   try {
     const token = String(env[BOT_RUN] || '').trim();
     const session = String(env[SESSION] || '').trim();
     const handle = String(env[HANDLE] || '').trim();
     if (!token && !session) return { bot: false };
-    if (namedInSettings(NAMES, cwd, env)) return { bot: false };
     if (token) return { bot: true, why: 'bot run' };
     const data = String(env[DATA] || '').trim();
     if (WORKER.test(handle) && data && path.isAbsolute(data) && botWorker(session, handle, data)) return { bot: true, why: 'worker a bot started' };
     return { bot: false };
   } catch (e) { return { bot: false }; }
+}
+
+/** Whether the launch variables could make a bot session at all (botSession's own first tests, with no file or database
+ *  read): a bot run's key, or a worker's session id, worker handle and data folder. False → surely no bot session. */
+function mayBeBot(env = process.env) {
+  try {
+    if (String(env[BOT_RUN] || '').trim()) return true;
+    const data = String(env[DATA] || '').trim();
+    return Boolean(String(env[SESSION] || '').trim() && WORKER.test(String(env[HANDLE] || '').trim()) && data && path.isAbsolute(data));
+  } catch (e) { return false; }
 }
 
 /** botSession in a child process with a 3 s limit; only spawned when a launch variable exists. Never throws. */
@@ -127,6 +126,6 @@ function botSessionBounded(cwd, env = process.env) {
   } catch (e) { return { bot: false }; }
 }
 
-module.exports = { botSession, botSessionBounded, NAMES };
+module.exports = { botSession, botSessionBounded, mayBeBot, settingsFiles, NAMES };
 
 if (require.main === module) process.stdout.write(JSON.stringify(botSession(process.argv[2])));

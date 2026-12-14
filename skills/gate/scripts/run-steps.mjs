@@ -3,7 +3,7 @@
 //   sanad.mjs start ... --names <a,b> [--data <owner.field>]   the lines file, the places search, the check lines, the
 //                                                             second-look brief (its LAUNCH line is printed)
 //   sanad.mjs round [--repo <repo>] [--notes <dir>]            the round's routine commands (steps.mjs roundPlan)
-//   sanad.mjs end   [--repo <repo>] [--notes <dir>]            the PR text, its check, and the gate with ready
+//   sanad.mjs end   [--repo <repo>] [--notes <dir>]            the PR text and the gate with ready (its PR text item checks it)
 //
 // 2026-12-07 (owner, speed part 1; test 9: a small task took 190 tool calls, 9 pre-review runs and 12 worker launches that
 // each cost 15 to 30 s to start for a command of a few seconds): the printed path becomes a few commands that each run
@@ -28,8 +28,69 @@ import { recordLine } from './trusted.mjs';
 import { readFullRun } from './pre-review-cache.mjs';
 import { roundPlan, STEPS } from './steps.mjs';
 import { commitsSince, squashCommand } from './check-commits.mjs';
+import { markFirstTaskDone } from './first-task.mjs';
 
 export const STEP_HEAD = 'RUN STEP';
+// 2026-12-12 (owner, PR 3 item 5, D7): printed by `end` after END DONE, on every task.
+export const EXPLAIN_TASK = 'EXPLAIN THE TASK: three plain lines — what was asked or wrong, what changed, how it was checked';
+// 2026-12-12 (Codex review PR 111 F24): `end` promised three lines and printed one that only described them. It now prints
+// the three lines too, one per item, each naming where its words come from; the builder says each in the developer's
+// language. `notes`: the task's notes folder.
+// 2026-12-12 (Codex re-check, PR 111 F24): the three lines still only said where to look and read no result. Each is now
+// filled from the task's own results: line 1 from the ticket's text, line 2 from the PR text's "What changed and why"
+// part, line 3 from the GATE and READY lines the gate step printed (`said`: the lines the end steps printed). A result
+// that is not there, or a PR text line still in <…>, is named as missing on its line, never guessed. Each line keeps
+// one line: its words are cut at 200 characters and no line break of a file is printed. options: { ticket (the ticket
+// file; default <notes>/ticket-text.md), said (the printed lines) }.
+const EXPLAIN_MAX = 200;
+const oneLine = (s) => { const t = String(s).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim(); return t.length > EXPLAIN_MAX ? `${t.slice(0, EXPLAIN_MAX - 1)}…` : t; };
+const readOr = (file) => { try { return fs.readFileSync(file, 'utf8'); } catch { return ''; } };
+const isPlaceholder = (l) => /^<[^>]*>$/.test(l.trim());
+// 2026-12-13 (Codex re-check r2, PR 111 F9): a ticket that starts with a template's heading ("# Bug report") explained the
+// task as "Bug report" only. A line that is only such a label (a heading or a plain line, with or without bold marks or a
+// colon) says nothing of this task: the first line after it with words is used. A label with more words ("Bug 412",
+// "Bug report: the due date is wrong") is kept as it is.
+const TEMPLATE_LABEL = /^(?:bug(?:\s+report)?|bug\s*fix|defect|incident|issue|ticket|task|story|user\s+story|feature(?:\s+request)?|request|report|description|summary|overview|context|background|details?|problem(?:\s+statement)?|title|what\s+happened)\s*:?$/i;
+const isLabel = (l) => TEMPLATE_LABEL.test(l.replace(/^(?:\*\*|__)(.*)(?:\*\*|__)$/, '$1').replace(/(?:\*\*|__)/g, '').trim());
+// The first line with words of a text: a heading's or a list item's mark is left out; a line in <…> is a placeholder.
+function firstWords(text) {
+  let fence = false;
+  for (const raw of String(text).split(/\r?\n/)) {
+    if (/^\s*(?:```|~~~)/.test(raw)) { fence = !fence; continue; }
+    if (fence || /^\s*<!--/.test(raw)) continue;
+    const l = raw.replace(/^\s*(?:#{1,6}\s+|[-*+]\s+(?:\[[ xX]\]\s+)?|>\s*|\d+[.)]\s+)/, '').trim();
+    if (l && !isLabel(l)) return l;
+  }
+  return '';
+}
+// The first line of the PR text's "What changed and why" part (any heading level, any case), or of the whole text when it
+// has no such heading; '' when there are no words, and the placeholder itself when that line is still the one to fill.
+function changedWords(body) {
+  const rows = String(body).split(/\r?\n/);
+  const head = rows.findIndex((l) => /^\s*#{1,6}\s+what changed\b/i.test(l));
+  if (head < 0) return firstWords(rows.filter((l) => !/^\s*#{1,6}\s/.test(l)).join('\n'));
+  const next = rows.findIndex((l, i) => i > head && /^\s*#{1,6}\s/.test(l));
+  return firstWords(rows.slice(head + 1, next < 0 ? rows.length : next).join('\n'));
+}
+export const explainTaskLines = (notes, options = {}) => {
+  const at = (name) => `${String(notes || '<notes>').replace(/\\/g, '/')}/${name}`;
+  const ticketFile = options.ticket ? String(options.ticket).replace(/\\/g, '/') : at('ticket-text.md');
+  const bodyFile = at('pr-body.md');
+  const ticket = notes || options.ticket ? firstWords(readOr(ticketFile)) : '';
+  const changed = notes ? changedWords(readOr(bodyFile)) : '';
+  const said = (Array.isArray(options.said) ? options.said : []).map((l) => String(l).replace(/^\s*\|\s?/, '').trim());
+  const last = (re) => [...said].reverse().find((l) => re.test(l)) || '';
+  const gate = last(/^GATE: /), ready = last(/^READY: /);
+  const asked = ticket ? `from the ticket (${ticketFile}): ${oneLine(ticket)}` : `missing — the ticket (${ticketFile}) has no words: ask the developer what was asked`;
+  const what = changed && !isPlaceholder(changed) ? `from the PR text (${bodyFile}): ${oneLine(changed)}`
+    : `missing — the PR text (${bodyFile}) ${changed ? 'still holds the line in <…> to fill' : 'has no words'}: write what changed and why there first`;
+  const how = [gate ? oneLine(gate) : 'missing — no GATE line was printed', ready ? oneLine(ready) : 'missing — no READY line was printed'].join(' · ');
+  return [
+    `EXPLAIN THE TASK 1/3: what was asked or wrong — ${asked}`,
+    `EXPLAIN THE TASK 2/3: what changed — ${what}`,
+    `EXPLAIN THE TASK 3/3: how it was checked — from the GATE and READY lines above: ${how}`,
+  ];
+};
 const MAX_BATCHES = 8;
 
 /** Runs one printed command line through bash in `cwd`: { code, stdout: [lines], all: [lines in arrival order] }. */
@@ -144,16 +205,40 @@ async function round(o, print) {
       print(n ? `ROUND DONE: ${n} step(s) ran; nothing more is due now. Next: node ${sh(slash(`${c.gate}/sanad.mjs`))} next --repo ${sh(slash(c.repo))}` : 'ROUND DONE: nothing is due now');
       return 0;
     }
-    for (const l of todo) {
+    // 2026-12-09 (owner, sanad-last-4 item 6): the places check stops the round before pre-review starts; it prints
+    // pre-review's own FIX line for it, so the builder closes the places as before.
+    const stopped = (k, l, code) => {
+      if (l.step === 'places' && code === 1) print(`FIX places: open each OPEN place above, then close it: node ${sh(slash(`${c.gate}/places.mjs`))} --close ${sh(slash(path.join(c.notes, 'places.md')))} --set "P<n>=C<k>" (or "P<n>=none: <why>"); then start the round again`);
+      print(`ROUND STOPPED at step ${k} (${l.step}): exit ${code}. Fix what it names (commit the fix), then start the round again; the steps before it are not run again while their records hold.`);
+    };
+    // The lines with no chain first, one after another.
+    for (const l of todo.filter((x) => !x.chain)) {
       seen.add(l.text);
       const code = await runStep(++n, l.step, l.text, f.top, print);
-      if (code !== 0) {
-        // 2026-12-09 (owner, sanad-last-4 item 6): the places check now stops the round before pre-review starts; it
-        // prints pre-review's own FIX line for it, so the builder closes the places as before.
-        if (l.step === 'places' && code === 1) print(`FIX places: open each OPEN place above, then close it: node ${sh(slash(`${c.gate}/places.mjs`))} --close ${sh(slash(path.join(c.notes, 'places.md')))} --set "P<n>=C<k>" (or "P<n>=none: <why>"); then start the round again`);
-        print(`ROUND STOPPED at step ${n} (${l.step}): exit ${code}. Fix what it names (commit the fix), then start the round again; the steps before it are not run again while their records hold.`);
-        return 1;
-      }
+      if (code !== 0) { stopped(n, l, code); return 1; }
+    }
+    // 2026-12-12 (owner, PR 2 item 1, D1: "All checks start together right after the first commit"): then every chain
+    // starts at once (the checks before the proof, each side's proof, the tests, later the suite and the full checks),
+    // each running its own lines in order. A heavy job waits for this PC's lock inside its own tool, so the heavy ones
+    // still run one at a time. Each step's lines are kept and printed whole when it ends, so its RUN STEP line, its own
+    // lines and its checked receipt stay together, as the guards read them.
+    const chains = new Map();
+    for (const l of todo.filter((x) => x.chain)) { if (!chains.has(l.chain)) chains.set(l.chain, []); chains.get(l.chain).push(l); }
+    if (chains.size) {
+      const groups = [...chains.values()].map((ls) => ls.map((l) => ({ l, k: ++n })));
+      for (const g of groups) for (const { l } of g) seen.add(l.text);
+      const all = groups.flat();
+      if (all.length > 1) print(`ROUND TOGETHER: ${all.length} steps start at once: ${all.map(({ l, k }) => `${k} (${l.step})`).join(', ')}; each step's lines are printed whole when it ends`);
+      const failed = (await Promise.all(groups.map(async (g) => {
+        for (const { l, k } of g) {
+          const kept = [];
+          const code = await runStep(k, l.step, l.text, f.top, (line) => kept.push(line));
+          for (const line of kept) print(line);
+          if (code !== 0) return { l, k, code };
+        }
+        return null;
+      }))).filter(Boolean);
+      if (failed.length) { for (const x of failed.sort((a, b) => a.k - b.k)) stopped(x.k, x.l, x.code); return 1; }
     }
     if (plan.pause) { print(`ROUND PAUSE: ${plan.pause}`); return 0; }
   }
@@ -216,21 +301,44 @@ async function begin(o, print) {
 async function end(o, print) {
   const { f, c } = await facts(o.repo, o.notes, o.sanad);
   if (!c) { print('END: no task for this work tree'); return 3; }
-  const lines = STEPS.find((s) => s.id === 'ready').lines(c, f).filter((l) => !l.plain && /sanad\.mjs'? (?:pr-body|ready)\b|check-pr-body\.mjs|notes\.mjs'? verdict --gate\b/.test(l.text));
-  let n = 0;
+  // 2026-12-12 (owner, PR 3 item 7, D9 R1): no PR text check step: the gate's ready item "PR text" checks it and names
+  // every problem, so the check ran twice before.
+  const lines = STEPS.find((s) => s.id === 'ready').lines(c, f).filter((l) => !l.plain && /sanad\.mjs'? (?:pr-body|ready)\b|notes\.mjs'? verdict --gate\b/.test(l.text));
+  let n = 0, gateRan = false;
+  // 2026-12-12 (Codex re-check, PR 111 F24): the steps' printed lines, so EXPLAIN THE TASK 3/3 reads the real GATE and READY lines.
+  const said = [];
   // Review (2026-12-07, Codex note 10): every step reads the same task: the PR text and ready get this notes folder too.
   const withNotes = (text) => (/--notes /.test(text) ? text : `${text} --notes ${sh(String(c.notes).replace(/\\/g, '/'))}`);
   for (const l of lines) {
     // 2026-12-07 (rebase on speed part 3): the ready step ends with notes.mjs verdict --gate, the gate and ready in one.
-    const name = /check-pr-body/.test(l.text) ? 'PR text check' : /pr-body/.test(l.text) ? 'PR text' : /verdict --gate/.test(l.text) ? 'gate and ready' : 'ready';
-    const code = await runStep(++n, name, withNotes(l.text), f.top, print);
+    const name = /pr-body/.test(l.text) ? 'PR text' : /verdict --gate/.test(l.text) ? 'gate and ready' : 'ready';
+    const code = await runStep(++n, name, withNotes(l.text), f.top, (line) => { if (/^\s*\|?\s*TASK REPORT:/.test(line)) gateRan = true; said.push(line); print(line); });
     if (code !== 0) {
-      print(`END STOPPED at step ${n} (${name}): exit ${code}. ${name === 'PR text check' ? `Fill the lines it names in ${c.notes.replace(/\\/g, '/')}/pr-body.md with your words` : 'Do what it names'}, then run end again.`);
+      print(`END STOPPED at step ${n} (${name}): exit ${code}. Do what it names (a PR text line it names: fill it in ${c.notes.replace(/\\/g, '/')}/pr-body.md with your words), then run end again.`);
       return 1;
     }
   }
-  print('END DONE: follow the NEXT lines above: the GATE line alone, then the ship brief, and wait for the yes');
+  // 2026-12-12 (owner, PR 3 item 5, D7): every task ends with three plain lines, and the ship brief opens with them.
+  print('END DONE: follow the NEXT lines above: the GATE line alone, then the ship brief (it opens with the three EXPLAIN THE TASK lines), and wait for the yes');
+  print(EXPLAIN_TASK);
+  for (const line of explainTaskLines(c.notes, { ticket: c.ticket, said })) print(line);
+  // The first task is over: from now on `next` prints no EXPLAIN lines (first-task.mjs). Written only here, after END DONE.
+  try { markFirstTaskDone(process.env); }
+  catch (error) { print(`FIRST TASK: the marker could not be written (${String(error && error.message || error).split(/\r?\n/)[0]}); the EXPLAIN lines show again next task`); }
+  // 2026-12-12 (owner, PR 2 item 13, D13): after every task one report of wall time per stage and account usage, read from
+  // the task's timer (through its notes folder) and the session logs. A report that cannot be made is one line, never a stop.
+  // Review F10 (2026-12-12): printed once. The gate step (notes.mjs verdict --gate) prints it already; only when no step
+  // here printed a TASK REPORT line does end print it itself.
+  if (!gateRan) print(await taskReportText(c.notes, f.top));
   return 0;
+}
+
+/** The TASK REPORT lines (sanad-timer.mjs taskReport) of a task: its notes folder and every session log of its repo. */
+export async function taskReportText(notes, top) {
+  try {
+    const { taskReport, projectLogs } = await import('./sanad-timer.mjs');
+    return taskReport(notes, { transcripts: await projectLogs(top) });
+  } catch (error) { return `TASK REPORT: not made (${String(error && error.message || error).split(/\r?\n/)[0]})`; }
 }
 
 /** sanad.mjs start --names, round and end. */

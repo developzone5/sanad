@@ -7,13 +7,23 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
 import { gitBash, bashEnv } from '../scripts/git-bash.mjs';
+import { askedRepo } from './second-pc-fixture.mjs';
 import { buildBrief, buildFreshBrief, buildLaunch, codexRoleModel, outsideItems, splitOutside, checkLines, decidedItems, checkSources, coverageProblems, chooseSize, sizeFacts, riskFiles, signalFiles, designerReport } from '../scripts/review-brief.mjs';
 
 // 2026-11-19: no test reads the machine's real ~/.codex. Every plan reads its role models from a codex home: this file
 // points the default (and the command's child processes) at an EMPTY temp home, and the model tests pass their own.
 const EMPTY_HOME = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'codex-home-empty-')));
 process.env.SANAD_CODEX_HOME = EMPTY_HOME;
-const ROLES = ['sanad-boss', 'sanad-expert', 'sanad-risk-reviewer', 'sanad-reviewer', 'sanad-practical-expert', 'sanad-worker'];
+// 2026-12-12 (PR 3, D1): Codex is the other engine only when `codex` is on PATH and its home exists; else the plan holds
+// the second reviewer (pr3-second-reviewer.test.mjs). These plans keep Codex, so a stub codex (never run) stands on PATH.
+{
+  const bin = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'codex-bin-')));
+  fs.writeFileSync(path.join(bin, 'codex'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'codex.cmd'), '@exit /b 0\r\n');
+  const key = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') || 'PATH';
+  process.env[key] = bin + path.delimiter + (process.env[key] || '');
+}
+const ROLES =['sanad-boss', 'sanad-expert', 'sanad-risk-reviewer', 'sanad-reviewer', 'sanad-practical-expert', 'sanad-worker'];
 function codexHomeWith(models, eol = '\n', bom = '') {
   const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'codex-home-')));
   fs.mkdirSync(path.join(home, 'agents'));
@@ -180,9 +190,10 @@ test('the command writes all three files from git and the files, and refuses mis
   fs.writeFileSync(outsideFile, '- 2026-11-06 · Twin · F.tsx:1 · open\n- 2026-11-06 · Other · G.tsx:2 · open\n');
   fs.writeFileSync(missedFile, '- d · CLASS: lost line · WHY MISSED: z · CATCH: quote it\n');
   fs.writeFileSync(proof, 'RED-PROOF: RED ✓ — x\n  BREAK ✓ rule: all 1 named test(s) fail\nnoise line\n');
-  git('config', 'sanad.outsideList', outsideFile); git('config', 'sanad.missedBugs', missedFile);
+  // 2026-12-12 (PR 2 item 14): git config sanad.outsideList is no longer read; the list is given with --outside.
+  git('config', 'sanad.missedBugs', missedFile);
   const places = placesFor(repo, 'n', 'C1');
-  const r = spawnSync(process.execPath, [script, '--out', out, '--ticket', ticket, '--lines', lines, '--check', check, '--repo', repo, '--base', 'main', '--proof-log', proof, '--places', places], { encoding: 'utf8', env, windowsHide: true });
+  const r = spawnSync(process.execPath, [script, '--out', out, '--ticket', ticket, '--lines', lines, '--check', check, '--repo', repo, '--base', 'main', '--outside', outsideFile, '--proof-log', proof, '--places', places], { encoding: 'utf8', env, windowsHide: true });
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /BRIEF: .* · 2 check line\(s\) C1\.\.C2 · 2 known item\(s\), 1 in touched files, 0 decided · callers: .* · proof: yes · .* · places: 1, 0 open/);
   // 2026-11-12: the missed-bugs file is no longer read, and its count left the output line.
@@ -671,7 +682,16 @@ test('the Claude plan is unchanged except its engine line', () => {
   // 2026-11-28 (owner, batch c task 2): the small hash and the big hash were updated on purpose: a small plan now holds the
   // Codex fresh eyes, and a big plan has no Claude whole-diff seat. The medium hash is untouched.
   // 2026-11-28 (owner, note 23): all three updated on purpose: the Codex fresh-eyes line names its reviewer role.
-  const gold = { small: '6244c793b537e15b260c20fb539e4a064f38e6170fbe1c1b84e4af7e3bb2ae94', medium: 'b89e630aa488ea0d197352f31e03047e3f46238b43e0d09364233293c09ca9ad', big: '726389b05dffbcaec590622452906cbbc84ed3cba23fb471efd74a59075e4e98' };
+  // 2026-12-12 (owner, PR 3 item 3, D5): the big hash was updated on purpose: the Test designer line names the exact
+  // playbooks (here none: no stack is given), never "the stack's playbooks". With that one sentence put back, the plan
+  // hashes to the old value 726389b05dffbcaec590622452906cbbc84ed3cba23fb471efd74a59075e4e98.
+  // 2026-12-12 (owner, PR 3 newest Codex model): all three updated on purpose: each Codex launch block holds one
+  // `CODEX MODEL: <role> -> <model> (<why>)` line. With that line taken out, each plan hashes to the gold value before it
+  // (small 6244c793…, medium b89e630a…, big 9587823a…).
+  // 2026-12-12 (Codex re-check PR 111 N12): all three updated on purpose: a Codex launch on the default model drops its
+  // second "(…: this launch runs on the Codex default model)" line; the CODEX MODEL line stays. With that line put back,
+  // each plan hashes to the gold value before it (small a4cc8515…, medium fdec7ccc…, big 647cd1a4…).
+  const gold = { small: 'a6245066704a0c2d4bf2147a18a8602dd390d093c6eaefad72f38931619075bb', medium: '21996d35ffdad479ad36dc149060aff41beb9e8f4af3c472dcea9d7ba21f6048', big: 'e15ffeb9f8059cb9f4897f187ed654dd4deaa14f37726b165faf1705e68e620d' };
   // 2026-11-19 (the pinned-review release): the big hash was updated on purpose. The Big plan's risk and whole-diff
   // seats each got their own question, and the trace list with no signal named holds the after-save question.
   // 2026-11-19: small and medium hashes are untouched (those plans hold no Codex line). The big hash was updated once: it is
@@ -853,7 +873,11 @@ test('orca-launch.sh: --engine codex is refused in one line before ssh; claude i
   assert.equal(bad.status, 2);
   assert.match(bad.stdout, /^REFUSED: unknown engine/);
   // Claude passes the argument check and reaches ssh (the fake one).
-  const ok = run('--engine', 'claude', 'env', 'C:/w', 'C:/b.md');
+  // 2026-12-11 (owner, PR 1 item 3): past the arguments, the launch goes on only when the owner asked for the second PC
+  // in this task, so this run is in a repository where he did.
+  const asked = askedRepo();
+  const ok = spawnSync(sh, [launcher, '--engine', 'claude', 'env', 'C:/w', 'C:/b.md'], { cwd: asked.repo, encoding: 'utf8', windowsHide: true, env: { ...shEnv, ...asked.env, [pathKey]: bin + path.delimiter + (shEnv[pathKey] || '') } });
+  fs.rmSync(asked.root, { recursive: true, force: true });
   assert.match(ok.stdout + ok.stderr, /CALLED-ssh|REFUSED: brief not found/);
   assert.doesNotMatch(ok.stdout, /remote launches support Claude tasks only/);
 });
@@ -996,7 +1020,8 @@ test('a --outside file that does not exist is a usage error naming the path; an 
 const modelsA = Object.fromEntries(ROLES.map(r => [r, `m-${r}-a`]));
 const codexLines = t => t.split('\n').filter(l => l.includes('codex exec'));
 const lineOf = (t, file) => codexLines(t).find(l => l.includes(`/${file}"`));
-const MODEL_NOTE = role => `(no model setting found for ${role}: this launch runs on the Codex default model)`;
+// 2026-12-12 (Codex re-check PR 111 N12): one model line per launch; the old "(no model setting found …)" note is gone.
+const MODEL_NOTE = role => `CODEX MODEL: ${role} -> default (Codex default: no pinned model)`;
 
 test('codexRoleModel reads the first model line: spaces, quotes, CRLF, a BOM; missing file or line gives empty and never throws', () => {
   const home = codexHomeWith({ 'sanad-reviewer': 'a-1' }, '\r\n', '\uFEFF');
@@ -1068,7 +1093,7 @@ test('with an empty codex home no Codex line has -m, and each seat carries the o
   const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'codex-home-none-')));
   const big = buildLaunch({ ...engArgs, size: 'big', engine: 'codex', facts: riskFacts, changed: riskChanged, codexHome: home });
   for (const l of codexLines(big)) assert.doesNotMatch(l, / -m "/);
-  assert.equal((big.match(/\(no model setting found for /g) || []).length, 4);
+  assert.equal((big.match(/^CODEX MODEL: \S+ -> default \(Codex default: no pinned model\)$/gm) || []).length, 4);
   for (const [seat, role] of [['Test designer', 'sanad-practical-expert'], ['Fresh eyes (Codex)', 'sanad-risk-reviewer'], ['Risk files (Codex)', 'sanad-risk-reviewer'], ['Whole diff (Codex)', 'sanad-reviewer']]) {
     const section = big.split(/^## /m).find(s => s.startsWith(seat));
     assert.ok(section.includes('\n' + MODEL_NOTE(role) + '\n'), seat);
@@ -1079,7 +1104,7 @@ test('with an empty codex home no Codex line has -m, and each seat carries the o
   // Only one role missing: only its seat carries the note.
   const part = codexHomeWith({ 'sanad-reviewer': 'only-this' });
   const small = buildLaunch({ ...engArgs, size: 'small', engine: 'codex', codexHome: part });
-  assert.match(small, /no model setting found for sanad-risk-reviewer/);
+  assert.match(small, /^CODEX MODEL: sanad-risk-reviewer -> default/m);
   assert.doesNotMatch(small, / -m "/);
 });
 

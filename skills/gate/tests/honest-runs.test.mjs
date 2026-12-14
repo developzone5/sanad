@@ -183,10 +183,10 @@ test('[T3d] "ready" and the gate count the scanner\'s shapes as plain, and refus
     `cd /d C:/repos/example && node ${tool} --repo . --notes C:/n`,
   ]) assert.equal(plain(command), true, command);
   for (const command of [`node ${tool} --repo . ; echo x`, `node ${tool} --repo . | node -e "1"`, `node ${tool} --repo . > out.txt`, `HOME=C:/tmp/x && node ${tool} --repo .`, `PATH=C:/tmp && node ${tool}`]) assert.equal(plain(command), false, command);
-  // A call that also ran other commands stays count-only: its record still counts, and the shape line names it.
+  // A call that also ran other commands: its record still counts. 2026-12-12 (PR 3 item 7, R3): the count of such calls
+  // (shapeLine) is gone, so nothing names its shape.
   const record = { kind: 'pre-review' };
   const runs = [{ id: 'a', command: `echo start && node ${tool} --repo .`, output: trusted.recordLine('pre-review', tree, record), at: at(1) }];
-  const found = [];
-  assert.equal(trusted.seenRecord(runs, { toolFile: 'pre-review.mjs', kind: 'pre-review', tree, record, installedDir: scripts, found }), true);
-  assert.match(trusted.shapeLine(found), /1 record line\(s\) came from a call that ran other commands too .*counted only, nothing refused/);
+  assert.equal(trusted.seenRecord(runs, { toolFile: 'pre-review.mjs', kind: 'pre-review', tree, record, installedDir: scripts }), true);
+  assert.equal(trusted.shapeLine, undefined);
 });

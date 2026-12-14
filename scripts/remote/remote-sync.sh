@@ -26,11 +26,19 @@ case "${1:-}" in --project) mode=project ;; '') ;; *) echo "FAILED: usage: remot
 host=$(git config --get sanad.remoteHost || true)
 [ -n "$host" ] || { echo "NO-REMOTE: no sanad.remoteHost is set; run locally."; exit 3; }
 top=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "FAILED: not inside a git repository"; exit 1; }
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# 2026-12-11 (owner, PR 1 item 3): "Sanad uses the second PC only when I type in plain English that I want it, and only
+# for that task. Without that sentence all work runs on this PC, even when the settings name a second PC." The saved host
+# counts only when second-pc.mjs says the owner asked for it in this task; otherwise NO-REMOTE (3: run on this PC).
+asked=$(node "$here/second-pc.mjs" host "$top" 2>/dev/null); rc=$?
+asked=$(printf '%s' "$asked" | tr -d '\r' | tail -1)
+if [ "$rc" -eq 3 ]; then echo "$asked"; exit 3; fi
+[ "$rc" -eq 0 ] && [ -n "$asked" ] || { echo "NO-REMOTE: whether the owner asked for the second PC in this task could not be read (node $here/second-pc.mjs host); run on this PC."; exit 3; }
+host=$asked
 rrepo=$(git -C "$top" config --get sanad.remoteRepo || true)
 [ -n "$rrepo" ] || { echo "NO-REMOTE: sanad.remoteHost is $host, but this repository has no sanad.remoteRepo; run locally or set it."; exit 3; }
 case "$rrepo" in *[\"\&\|\<\>\^%]*) echo "FAILED: sanad.remoteRepo holds a shell character"; exit 1;; esac
 integ=$(git -C "$top" config --get sanad.integration || echo staging)
-here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 target=$rrepo
 if [ "$mode" = task ]; then
   where=$(node "$here/task-folder.mjs" where "$top" 2>/dev/null | tr -d '\r')
@@ -77,17 +85,58 @@ busy=$(node "$here/remote-busy.mjs" "$top" "$host" "$target" ${tdir:+--checks-on
 # the bundle"). The second waits for the first. A lock whose process is gone is taken over.
 lock="${SANAD_STATE_DIR:-$HOME/.claude/state}/remote-sync.lock"
 mkdir -p "$(dirname "$lock")"
+# 2026-12-11 (owner, PR 1 item 10): "the process that holds a lock touches the lock file every few seconds; a lock not
+# touched for 15 seconds is dead. One way on all three systems." The holder touches its lock file every 3 s (below); a waiter
+# judges it with hooks/lib/heartbeat.cjs (`fresh`, by the file's age only: bash's own process id is not the one Node sees on
+# Windows, so the id is asked here with kill -0). Without Node or the helper (a copy without the hooks), the id alone
+# decides, as before.
+beat_tool="$here/../../hooks/lib/heartbeat.cjs"
+# 2026-12-12 (Codex review PR 109 F28; re-check: the owner check and the removal were still two steps, so a pause between
+# them removed a new holder's lock). Each step that acts on the lock as one owner's is now one atomic step:
+#   - the beat touches $lock/beat.<its id> with touch -c (never makes a file): in another holder's lock that file does
+#     not exist, so nothing there is touched. A waiter judges a holder by its beat file, or by $lock/pid when it has none;
+#   - drop_lock renames the whole lock to a name of this process first (one rename), reads the owner in that copy, and
+#     removes the copy only when it names the owner expected; another holder's lock is put back under its name.
+# Plain bash, mv and touch: the same on Git Bash, macOS and Linux.
+stale_owner() { # <owner pid>: 0 when the lock's holder is gone or has not touched it for 15 s
+  kill -0 "$1" 2>/dev/null || return 0
+  if [ -f "$beat_tool" ] && command -v node >/dev/null 2>&1; then
+    local file="$lock/pid"
+    [ -e "$lock/beat.$1" ] && file="$lock/beat.$1"
+    node "$beat_tool" fresh "$file" >/dev/null 2>&1; [ $? -eq 1 ] && return 0
+  fi
+  return 1
+}
+drop_lock() { # <expected owner, '' = none written>: 0 when the lock was that owner's and is gone
+  local grave="$lock.gone.$$.${RANDOM:-0}" tries=0
+  # A rename fails while another process has a file of the lock open (Windows): a few more tries.
+  until mv "$lock" "$grave" 2>/dev/null; do
+    [ -e "$lock" ] || return 1
+    tries=$((tries + 1)); [ "$tries" -lt 5 ] || return 1
+    sleep 1
+  done
+  if [ "$(cat "$grave/pid" 2>/dev/null)" = "$1" ]; then rm -rf "$grave"; return 0; fi
+  # Another holder's lock: back under its name. A lock made in that instant wins; the moved copy then goes.
+  if [ -e "$lock" ] || ! mv "$grave" "$lock" 2>/dev/null; then rm -rf "$grave"; fi
+  return 1
+}
 waited=0
 until mkdir "$lock" 2>/dev/null; do
   owner=$(cat "$lock/pid" 2>/dev/null || true)
-  if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; then rm -rf "$lock"; continue; fi
+  if [ -n "$owner" ] && stale_owner "$owner"; then drop_lock "$owner"; continue; fi
   # No owner written yet: its sync is starting. One left that way for a minute was killed there.
-  if [ -z "$owner" ] && [ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then rm -rf "$lock"; continue; fi
+  if [ -z "$owner" ] && [ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then drop_lock ''; continue; fi
   [ "$waited" -lt 600 ] || { echo "FAILED: another sync from this machine has run for 10 minutes ($lock)"; exit 1; }
   sleep 2; waited=$((waited + 2))
 done
+: > "$lock/beat.$$"
 echo $$ > "$lock/pid"
-tmp=$(mktemp -d); trap 'rm -rf "$tmp" "$lock"' EXIT
+beat=""
+tmp=$(mktemp -d); trap '[ -z "$beat" ] || kill "$beat" 2>/dev/null; rm -rf "$tmp"; drop_lock $$ || true' EXIT
+# The beat: touch this sync's own beat file every 3 s while it runs ($$ is this script's id in the subshell too). Its
+# output goes nowhere, so a caller that reads this script's output never waits for it.
+( while kill -0 $$ 2>/dev/null; do touch -c "$lock/beat.$$" 2>/dev/null; sleep 3; done ) </dev/null >/dev/null 2>&1 &
+beat=$!
 # The working tree as a commit, through a temporary index (the real index is never touched).
 export GIT_INDEX_FILE="$tmp/index"
 git -C "$top" read-tree HEAD || { echo "FAILED: read-tree"; exit 1; }

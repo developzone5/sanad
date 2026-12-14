@@ -85,7 +85,7 @@ test('macOS groups: a part in no group, in two, an unknown name, an empty group 
 
 test('the parts: the hook suite whole, the gate suite in parts, the walks in a part of their own', () => {
   assert.deepEqual(PARTS.filter((p) => !p.files).map((p) => p.name), ['hooks']);
-  assert.deepEqual(PARTS.find((p) => p.name === 'walk').files.sort(), ['light-path-walk.test.mjs', 'real-walk.test.mjs']);
+  assert.deepEqual(PARTS.find((p) => p.name === 'walk').files.sort(), ['light-path-walk.test.mjs', 'pr2-walk.test.mjs', 'real-walk.test.mjs']);
   assert.ok(PARTS.filter((p) => /^gate-\d+$/.test(p.name)).length >= 4, 'the gate suite is cut in several parts');
   assert.deepEqual([...new Set(PARTS.map(suiteOf))].sort(), ['gate', 'hooks']);
 });
@@ -145,6 +145,31 @@ test('the check fails the run: exit 1 with each problem, and no matrix line', ()
   assert.match(r.out, /^PARTS: FAILED — \d+ problem\(s\)$/m);
   assert.doesNotMatch(r.out, /^matrix=/m);
   assert.equal(tool('list').code, 2);
+});
+
+// 2026-12-14 (PR #112, Linux CI): on Linux and macOS a write to a pipe finishes later, and process.exit() dropped the end of
+// a long problem list, so the test above failed there. Here stdout writes later on every system, as a pipe does on Linux.
+test('[r17 109] a long failed check prints every line when stdout writes later, as a pipe on Linux does', () => {
+  const late = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'parts-late-')), 'late-stdout.cjs');
+  made.push(path.dirname(late));
+  fs.writeFileSync(late, 'const w = process.stdout.write.bind(process.stdout);\n'
+    + 'process.stdout.write = (chunk, enc, cb) => { setImmediate(() => w(chunk, enc, cb)); return true; };\n');
+  const later = (...args) => spawnSync(process.execPath, ['--require', late, TOOL, ...args], { encoding: 'utf8' });
+  // Positive control: a passing check prints its lines and exits 0.
+  let r = later('check', REPO);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /^PARTS: every test file is in exactly one part \(\d+ files, \d+ parts\)$/m);
+  // The finding: a failed check with a problem for every listed file still prints them all, the last line too.
+  const dir = repo({ 'hooks/tests/h.test.mjs': '', 'skills/gate/tests/stray.test.mjs': '' });
+  r = later('matrix', dir);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  const lines = r.stdout.trim().split('\n');
+  assert.equal(lines.at(-1), `PARTS: FAILED — ${lines.length - 1} problem(s)`);
+  assert.equal(lines.length - 1, problems(dir).length + macosProblems().length);
+  assert.ok(lines.includes('PARTS: skills/gate/tests/stray.test.mjs: in no part — add it to one part in .github/scripts/parts.mjs'));
+  assert.doesNotMatch(r.stdout, /^matrix=/m);
+  // A wrong command still exits 2.
+  assert.equal(later('list').status, 2);
 });
 
 test('the files a folder holds are exactly the ones `node --test` runs there with no file named', () => {

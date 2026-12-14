@@ -13,12 +13,19 @@
 //   node plan-places.mjs --save --notes <dir>
 //       Saves that block as <notes>/plan-places.json, with a hash of each check line: the plan the owner says go to.
 //   node plan-places.mjs --check --notes <dir>
-//       After the go: one `ASK THE OWNER: P<n> <name> was not in the plan you said go to` line per place added since the
-//       save, with the command that records the owner's words. Exit 1 when one is asked, 0 when none.
+//       After the go: one `DECIDE, DO NOT ASK: P<n> <name> was not in the plan you said go to` line per place added since
+//       the save, with the safe default and the command that records it as the builder's decision. Exit 1 while one is
+//       not recorded, 0 when none.
+// 2026-12-12 (PR 2 item 5, D5: "no question in the middle of a task; questions come at the plan stop only"): a place added
+// after the go is no longer asked. The safe default is taken and recorded (notes.mjs decide --kind mine) for the end list
+// and the PR text: a place the plan left with keep: goes back to keep:, as the plan the owner said go to; a new place with
+// the ticket's own fault keeps its fix (left unfixed it would be a Blocker of the ticket). Owner's words that name the
+// place (an older record, kind outside) still answer it.
 // An addition is a place newly closed with a NEW check line (one the saved plan did not hold), or a place the plan left
 // with keep: that is fixed now (C<n> or auto:). A caller place that a commit of the planned fix opens (places.mjs
 // --add-changed) and that is closed none:, auto: or with a check line the plan already held is no addition (C4).
-// An addition is answered once the owner's words name it: a decision whose question holds `P<n>`.
+// An addition is answered once a decision names it: the builder's recorded default or the owner's words, whose question
+// or words hold `P<n>`.
 // Exit 2: usage error.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -34,6 +41,10 @@ const here = path.dirname(fileURLToPath(import.meta.url)).replace(/\\/g, '/');
 // The decide kind that records the owner's words on a scope addition. notes.mjs has no `scope` kind today
 // (KINDS: note, design, drop-line, one-job, outside, push-now, mine); `outside` is the kind for words on work beyond the plan.
 export const SCOPE_KIND = 'outside';
+// The kind the builder records its own safe default with (D5): notes.mjs MINE.
+export const DEFAULT_KIND = 'mine';
+// The mark of a line for a place added after the go (sanad.mjs reads it to hold "every note answered" until it is recorded).
+export const ADDED_MARK = 'DECIDE, DO NOT ASK: ';
 const slash = (p) => String(p).replace(/\\/g, '/');
 // One shell word for Git Bash, as steps.mjs q (2026-12-09, owner: "every path in a printed command is quoted").
 const word = (p) => { const v = slash(p); return /^[A-Za-z0-9_\/.:=,@%+~-]+$/.test(v) ? v : `'${v.replace(/'/g, `'\\''`)}'`; };
@@ -133,7 +144,7 @@ export function additions(saved, list, checks) {
     const o = String(p.outcome || '').trim(), cs = checksOf(p);
     const fixed = cs.length > 0 || AUTO.test(o);
     if (!fixed) continue;
-    if (saved.notFixed.some((x) => samePlace(x, p))) { out.push({ p, why: 'the plan left it with keep:, and it is fixed now' }); continue; }
+    if (saved.notFixed.some((x) => samePlace(x, p))) { out.push({ p, why: 'the plan left it with keep:, and it is fixed now', kept: true }); continue; }
     if (saved.willFix.some((x) => samePlace(x, p))) continue;
     const fresh = cs.filter(isNew);
     if (fresh.length) out.push({ p, why: `closed with ${fresh.map((k) => 'C' + k).join(', ')}, a check line the plan did not hold` });
@@ -151,7 +162,8 @@ const answered = (decisions, p) => decisions.some((d) => new RegExp(`\\bP${p.n}\
 
 /**
  * The facts `sanad.mjs next` passes to the steps (facts.plan): { closed, block, saved, asks }. `block` is the plan's
- * place block once places.md is closed ([] before); `asks` the ASK THE OWNER lines after the save. Never throws.
+ * place block once places.md is closed ([] before); `asks` the DECIDE, DO NOT ASK lines after the save (the
+ * safe default and the record command; nothing is asked mid-task, D5). Never throws.
  */
 export function planFacts(notes, { gate = here } = {}) {
   const none = { closed: false, block: [], saved: false, asks: [] };
@@ -162,10 +174,17 @@ export function planFacts(notes, { gate = here } = {}) {
   const closed = got.open === 0;
   const saved = readSaved(notes);
   const decisions = saved ? decided(notes) : [];
-  const asks = saved ? additions(saved, got.list, got.checks).filter((a) => !answered(decisions, a.p)).flatMap(({ p, why }) => [
-    `ASK THE OWNER: P${p.n} ${p.name} was not in the plan you said go to (${spot(p)}; ${why})`,
-    `  then record the owner's words: node ${word(`${slash(gate)}/notes.mjs`)} decide --kind ${SCOPE_KIND} --question "P${p.n} ${p.name} was not in the plan" --words "<owner words>" --notes ${word(notes)}`,
-  ]) : [];
+  // D5 (2026-12-12): the safe default and the command that records it; the owner is not asked in the middle of the task.
+  const asks = saved ? additions(saved, got.list, got.checks).filter((a) => !answered(decisions, a.p)).flatMap(({ p, why, kept }) => {
+    const choice = kept ? `P${p.n} ${p.name} added after the go: put back to keep:, as the plan said` : `P${p.n} ${p.name} added after the go: fixed, it has the ticket's own fault`;
+    return [
+      `${ADDED_MARK}P${p.n} ${p.name} was not in the plan you said go to (${spot(p)}; ${why})`,
+      kept
+        ? `  safe default: follow the plan the owner said go to: undo this fix and close P${p.n} with its keep: reason again`
+        : `  safe default: keep the fix (the place has the ticket's own fault; left unfixed it would be a Blocker)`,
+      `  then record it for the end list: node ${word(`${slash(gate)}/notes.mjs`)} decide --kind ${DEFAULT_KIND} --words "${choice}" --why "<why>" --notes ${word(notes)}`,
+    ];
+  }) : [];
   return { closed, block: closed ? planBlock(got.list, got.rows) : [], saved: Boolean(saved), asks };
 }
 

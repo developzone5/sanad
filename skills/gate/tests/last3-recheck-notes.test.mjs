@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { STEPS, due, render, roundPlan } from '../scripts/steps.mjs';
-import { main, ciRunsSuite, fixFilesOf } from '../scripts/sanad.mjs';
+import { main, fixFilesOf } from '../scripts/sanad.mjs';
 import * as notes from '../scripts/notes.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -58,19 +58,20 @@ test('note 1: on Big, a re-check that ended with one owner Question gets the who
 });
 
 // Note 4 (Bug): with a Bug and an undoable Question open, the notes step said "ask at once" and "after the re-check".
-test('note 4: the notes step and the end-list line both say that ask at once (loop.md:64) wins for such a Question', () => {
+// 2026-12-12 (owner, PR 2 item 5, D5): no question in the middle of a task. Both places now say the Question is not
+// asked now: the safe default is recorded (notes.mjs decide --kind mine) and the Question waits for the end list.
+test('note 4: the notes step and the end-list line both say such a Question is not asked now and its default is recorded', () => {
   const q = { n: 2, kind: 'Question', text: 'drop the old export button? it cannot be undone after the release' };
   const bug = { n: 3, kind: 'Bug', text: 'the date is a day off' };
   const f = facts({ notes: { known: true, all: [q, bug], open: [q, bug] } });
-  // 2026-12-10 (plugin PR, Part 4): the whole sentences became the parts a builder acts on: the rule it points to
-  // (loop.md:64) at both places, and the command that asks at once (notes.mjs ask --now) on the end-list line.
-  const wins = /ask at once \(loop\.md:64\) wins/;
   const step = stepText('notes', f).split('\n');
-  assert.match(step.find((l) => l.startsWith('the note check on the open notes')), wins);
+  const note = step.find((l) => l.startsWith('the note check on the open notes'));
   const end = step.find((l) => l.startsWith('FOR THE END LIST'));
-  assert.match(end, /\(notes\.mjs ask --now\)/);
-  assert.match(end, wins);
-  assert.equal(render(due(f), ctx, f).filter((l) => wins.test(l)).length, 2, 'both places, in what next prints');
+  for (const l of [note, end]) {
+    assert.match(l, /notes\.mjs decide --kind mine/);
+    assert.doesNotMatch(l, /ask --now|ask at once/);
+  }
+  assert.equal(render(due(f), ctx, f).filter((l) => /ask --now/.test(l)).length, 0, 'nothing next prints asks at once');
 });
 
 // Note 11 (Bug): a sibling field named $state was printed unquoted, and bash expanded it.
@@ -134,50 +135,7 @@ test('note 2: a failed re-check of an older commit records the note as waiting f
   assert.match(notes.noBehaviorWhy(dir, note, repo), /^the re-check report is of an older commit/);
 });
 
-// ---- the CI files (notes 6, 7, 8, 9) ----
-function ciRepo(yml) {
-  const repo = tmp('last3-ci-');
-  fs.mkdirSync(path.join(repo, 'web'), { recursive: true });
-  fs.mkdirSync(path.join(repo, '.github', 'workflows'), { recursive: true });
-  fs.writeFileSync(path.join(repo, '.github', 'workflows', 'w.yml'), yml);
-  return repo;
-}
-const job = (on, run = 'npx vitest run') => `${on}\njobs:\n  web:\n    steps:\n      - run: ${run}\n        working-directory: web\n`;
-const runs = (yml, base = 'origin/staging') => ciRunsSuite(ciRepo(yml), 'web', base).runs;
-
-test('note 6: a trigger in the flow form keeps its branch filter', () => {
-  assert.equal(runs(job('on:\n  push: {branches: [main]}')), false, 'a push only to main');
-  assert.equal(runs(job('on:\n  pull_request: {branches: [main]}')), false, 'a PR into main only');
-  assert.equal(runs(job('on:\n  pull_request: {branches: [main, staging]}')), true, 'a PR into staging');
-  assert.equal(runs(job('on:\n  pull_request: {branches-ignore: [staging]}')), false, 'the base ignored');
-  assert.equal(runs(job('on:\n  push: {}')), true, 'a push with no filter');
-});
-
-test('note 7: a push that runs on tags only does not run on the task\'s branch', () => {
-  assert.equal(runs(job("on:\n  push:\n    tags: ['v*']")), false, 'tags, the block form');
-  assert.equal(runs(job('on:\n  push: {tags: [v1]}')), false, 'tags, the flow form');
-  assert.equal(runs(job("on:\n  push:\n    tags-ignore: ['v*']")), false, 'tags-ignore');
-  assert.equal(runs(job('on:\n  push:\n    paths: [web/**]')), true, 'a paths filter alone still runs on a branch push');
-});
-
-test('note 8: a test file or filter of another language runs part of the suite; a project or solution is whole', () => {
-  for (const run of ['pytest tests/test_smoke.py', 'pytest tests/smoke_test.py', 'python -m pytest tests/test_a.py::test_x', 'go test ./pkg/foo_test.go',
-    'go test -run TestX ./...', 'mvn test -Dtest=FooTest', 'gradle test --tests FooTest', 'dotnet test Api.Tests/FooTests.cs', 'bundle exec rspec spec/a_spec.rb && npm test -- x_spec.rb']) {
-    assert.equal(runs(job('on: pull_request', run)), false, run);
-  }
-  for (const run of ['pytest', 'go test ./...', 'dotnet test Api/Api.Tests.csproj', 'dotnet test Api/Api.sln -c Release', 'npx vitest run']) {
-    assert.equal(runs(job('on: pull_request', run)), true, run);
-  }
-});
-
-test('note 9: every line of the run is read, and a step key after a run block still counts', () => {
-  const step = (lines) => `on: pull_request\njobs:\n  web:\n    steps:\n${lines}`;
-  assert.equal(runs(step('      - run: |\n          npm ci\n          npx vitest run \\\n            smoke.test.ts\n        working-directory: web\n')), false, 'a test file on the backslash line');
-  assert.equal(runs(step('      - run: >\n          npx vitest run\n          smoke.test.ts\n        working-directory: web\n')), false, 'a folded block');
-  assert.equal(runs(step('      - run: npx vitest run\n          smoke.test.ts\n        working-directory: web\n')), false, 'a plain value on two lines');
-  assert.equal(runs(step('      - run: |\n          npm ci\n          npx vitest run\n        working-directory: web\n')), true, 'the whole suite, then the step\'s folder');
-  assert.equal(runs(step('      - name: t\n        run: |\n          npx vitest run\n        working-directory: web\n')), true, 'the run key below the name');
-});
+// 2026-12-13 (owner, CI answer): notes 6, 7, 8 and 9 read the CI files; the reader is gone, and their tests with it.
 
 // ---- the fix files (note 10) ----
 test('note 10: a new fix file whose folder is a file at the top is stored from the side\'s folder', () => {
@@ -351,7 +309,8 @@ const settings = (over = {}) => (key) => ({ 'sanad.remoteHost': '', 'sanad.cores
 function ownerEnv(lines = []) {
   const dir = tmp('last3-cores-cfg-');
   fs.writeFileSync(path.join(dir, 'gitconfig'), lines.length ? `[sanad]\n${lines.map((l) => `\t${l}\n`).join('')}` : '');
-  const env = { ...process.env, GIT_CONFIG_GLOBAL: path.join(dir, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' };
+  // 2026-12-11 (PR 1 item 3): its own state folder too, so a started task never reaches the live one.
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: path.join(dir, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1', SANAD_STATE_DIR: path.join(dir, 'state') };
   for (const k of Object.keys(env)) if (k === 'NODE_TEST_CONTEXT' || k.startsWith('SANAD_SUITES')) delete env[k];
   return env;
 }
@@ -364,10 +323,13 @@ test('one PC: the limit is half of all the cores; sanad.cores sets it; another P
   assert.equal(cores.coreLimit({ get: settings({ 'sanad.cores': '99' }), total: 16, env: {} }).cores, 16, 'never more than the PC has');
   assert.equal(cores.coreLimit({ get: settings({ 'sanad.cores': 'many' }), total: 16, env: {} }).cores, 8, 'a value that is no number: half');
   assert.equal(cores.coreLimit({ get: settings(), total: 1, env: {} }).cores, 1);
-  const two = cores.coreLimit({ get: settings({ 'sanad.remoteHost': 'pc2' }), total: 16, env: {} });
+  // 2026-12-11 (owner, PR 1 item 3): the other PC counts only when the owner asked for it in the task, so the caller
+  // passes its host (second-pc.mjs); a saved sanad.remoteHost alone changes nothing here.
+  assert.equal(cores.coreLimit({ get: settings({ 'sanad.remoteHost': 'pc2' }), total: 16, env: {} }).mode, 'one', 'saved, not asked for');
+  const two = cores.coreLimit({ get: settings(), host: 'pc2', total: 16, env: {} });
   assert.deepEqual([two.mode, two.cores], ['two', 0]);
-  assert.equal(cores.coreLimit({ get: settings({ 'sanad.remoteHost': 'pc2' }), total: 16, env: {}, here: true }).cores, 8, 'it did not answer: the run here is held');
-  assert.equal(cores.coreLimit({ get: settings({ 'sanad.remoteHost': 'pc2' }), total: 16, env: { SANAD_SUITES: 'here' } }).cores, 8, 'the owner chose "run on this PC"');
+  assert.equal(cores.coreLimit({ get: settings(), host: 'pc2', total: 16, env: {}, here: true }).cores, 8, 'it did not answer: the run here is held');
+  assert.equal(cores.coreLimit({ get: settings(), host: 'pc2', total: 16, env: { SANAD_SUITES: 'here' } }).cores, 8, 'the owner chose "run on this PC"');
   // The one line at the start of a task or an install.
   assert.equal(cores.modeLine(cores.coreLimit({ get: settings(), total: 16, env: {} })), 'MODE: one PC — heavy runs use at most 8 of 16 cores (half of them; git config --global sanad.cores <n> sets another number)');
   assert.equal(cores.modeLine(cores.coreLimit({ get: settings({ 'sanad.cores': '6' }), total: 16, env: {} })), 'MODE: one PC — heavy runs use at most 6 of 16 cores (sanad.cores)');
@@ -389,9 +351,10 @@ test('one PC: a heavy run is held to its first N cores (Windows: processor affin
   assert.equal(env.SANAD_CORES, '3');
   ({ h } = hold({}, { platform: 'linux' }));
   assert.equal(calls.pop(), 'taskset -a -p -c 0-7 4242');
-  ({ h, env } = hold({ 'sanad.remoteHost': 'pc2' }));
+  // 2026-12-11 (owner, PR 1 item 3): the host is passed by a caller that knows the owner asked for it in this task.
+  ({ h, env } = hold({}, { host: 'pc2' }));
   assert.deepEqual([h.held, calls.length, env.SANAD_CORES, cores.heldLine(h, 'the round')], ['none', 0, undefined, '']);
-  ({ h } = hold({ 'sanad.remoteHost': 'pc2' }, { here: true }));
+  ({ h } = hold({}, { host: 'pc2', here: true }));
   assert.equal(h.held, 'set', 'the other PC did not answer: held here');
   calls.length = 0;
   // A run already held (a step of a held round) costs nothing; a system with no way to hold it says so.
@@ -411,13 +374,14 @@ test('one PC: the round and the start of a task, run as the owner runs them, say
   assert.match(r.stdout, new RegExp(`^CORES: the round uses at most ${HALF} of ${ALL} cores \\(one PC\\)$`, 'm'), r.stdout + r.stderr);
   r = round(['cores = 1']);
   assert.match(r.stdout, new RegExp(`^CORES: the round uses at most 1 of ${ALL} cores \\(one PC\\)$`, 'm'), r.stdout + r.stderr);
+  // 2026-12-11 (owner, PR 1 item 3): another PC saved but not asked for in this task: the round runs here, held.
   r = round(['remoteHost = pc-other']);
-  assert.doesNotMatch(r.stdout, /^CORES:/m, 'another PC set: nothing changes');
+  assert.match(r.stdout, new RegExp(`^CORES: the round uses at most ${HALF} of ${ALL} cores \\(one PC\\)$`, 'm'), r.stdout + r.stderr);
   assert.match(r.stdout, /^ROUND: no task for this work tree/m);
   const start = (lines) => spawnSync(process.execPath, [sanad, 'start', '--repo', repo, '--notes', tmp('last3-cores-notes-'), '--engine', 'claude'], { encoding: 'utf8', windowsHide: true, env: ownerEnv(lines), timeout: 60000 });
   assert.match(start([]).stdout, new RegExp(`^MODE: one PC — heavy runs use at most ${HALF} of ${ALL} cores`, 'm'));
   assert.match(start(['cores = 1']).stdout, new RegExp(`^MODE: one PC — heavy runs use at most 1 of ${ALL} cores \\(sanad\\.cores\\)$`, 'm'));
-  assert.match(start(['remoteHost = pc-other']).stdout, /^MODE: two PCs — heavy runs go to pc-other; this PC runs as before$/m);
+  assert.match(start(['remoteHost = pc-other']).stdout, /^MODE: one PC — pc-other is saved; the owner did not ask for it in this task$/m);
 });
 
 test('one PC: pre-review holds its checks here (here: false), and a check that falls back from the other PC (here: true)', async () => {
@@ -448,7 +412,8 @@ test('one PC: the proof holds its copies once it knows it runs here, before its 
   const proof = fs.readFileSync(path.join(here, '..', '..', '..', 'skills/gate/scripts/red-proof.mjs'), 'utf8').replace(/\r\n/g, '\n');
   const at = (text, s) => { const i = text.indexOf(s); assert.ok(i >= 0, `missing: ${s}`); return i; };
   // The proof: held after it knows it runs here, before its first copy; a plan from the other PC is not held.
-  assert.ok(at(proof, "heldLine(holdToLimit({ cwd: repo, here: Boolean(remoteHost) && (fellBack || opts.includes('--local')) }), 'the proof')") < at(proof, 'async function runParallel('));
+  // 2026-12-11 (PR 1 item 3): the host is passed in; remoteHost is set only when the owner asked for the other PC.
+  assert.ok(at(proof, "heldLine(holdToLimit({ cwd: repo, host: remoteHost, here: Boolean(remoteHost) && (fellBack || opts.includes('--local')) }), 'the proof')") < at(proof, 'async function runParallel('));
   assert.ok(at(proof, 'if (!plan) {\n    const line = heldLine(') > at(proof, 'fellBack = true;'));
 });
 
@@ -572,22 +537,6 @@ test('review note 5: a fix made after a PASS re-check of an older commit waits f
   assert.match(notes.noBehaviorWhy(dir, note, repo), /^the re-check report is of an older commit \([0-9a-f]{12}\), not HEAD \([0-9a-f]{12}\)/);
 });
 
-test('review notes 7 to 10: only a branches list names branches; a quoted key is read; a selecting flag or a continued line runs part of the suite', () => {
-  assert.equal(runs(job('on:\n  pull_request: {branches: [main], paths: [staging]}')), false, 'staging is a path here, not a branch');
-  assert.equal(runs(job('on:\n  pull_request:\n    branches: [main]\n    paths: [staging]')), false, 'the block form');
-  assert.equal(runs(job("on:\n  push: {'tags': ['v*']}")), false, 'a quoted tags key');
-  assert.equal(runs(job("on:\n  push:\n    'tags': ['v*']")), false, 'a quoted tags key, the block form');
-  assert.equal(runs(job('on:\n  pull_request:\n    branches:\n      - main\n      - staging')), true, 'a list under the key');
-  assert.equal(runs(job("on:\n  pull_request:\n    branches: ['stag*']")), true, 'a pattern');
-  assert.equal(runs(job("on:\n  pull_request:\n    branches: ['release/**', '!staging']")), false, 'no pattern names the base');
-  assert.equal(runs(job('on:\n  pull_request:\n    branches-ignore:\n      - staging')), false, 'the base ignored, the list form');
-  for (const run of ['pytest -m smoke', 'pytest --lf', 'npx jest --onlyChanged', 'npx vitest run --changed', 'npx jest --shard=1/3']) assert.equal(runs(job('on: pull_request', run)), false, run);
-  assert.equal(runs(job('on: pull_request', 'python -m pytest')), true, 'python -m before the test command is no filter');
-  const step = (lines) => `on: pull_request\njobs:\n  web:\n    steps:\n${lines}`;
-  assert.equal(runs(step('      - run: |\n          dotnet test `\n            --filter Smoke\n        working-directory: web\n')), false, 'a PowerShell backtick');
-  assert.equal(runs(step('      - run: |\n          dotnet test ^\n            --filter Smoke\n        working-directory: web\n')), false, 'a cmd caret');
-  assert.equal(runs(step('      - run: |\n          dotnet test\n        working-directory: web\n')), true, 'the whole suite');
-});
 
 test('review notes 11 and 12: a printed FIX line names a break file with a space, and quotes a path with parentheses', async () => {
   const { fixLines } = await import('../scripts/pre-review.mjs');

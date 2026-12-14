@@ -93,11 +93,13 @@ test('paths(notes) gives the names lines.mjs, siblings.mjs and review-brief.mjs 
   // siblings.mjs: its three names, and the three files it reads from the folder, in its own order.
   assert.deepEqual([p.siblingsBrief, p.siblings, p.siblingsReport].map(f => path.basename(f)), [SIBLINGS_BRIEF, SIBLINGS_LIST, SIBLINGS_REPORT]);
   const { repo, git } = repoDir();
-  // With the late-check-lines rule off, the brief asks for check.md first: the order this test reads the files in.
+  // 2026-12-12 (owner, PR 2 item 8, D8): the second look never waits for check.md (sanad.lateCheckLines is retired and
+  // read by nothing); with lines.md found where paths() names it, the brief asks for places.md next.
   spawnSync('git', ['config', 'sanad.lateCheckLines', 'false'], { cwd: repo, windowsHide: true });
-  assert.throws(() => writeBrief({ notes, repo }), /no check\.md in /, 'lines.md was found where paths() names it');
+  assert.throws(() => writeBrief({ notes, repo }), /no places\.md in /, 'lines.md was found where paths() names it');
+  fs.writeFileSync(p.check, '');
+  assert.throws(() => writeBrief({ notes, repo }), /check\.md in .* has no check line/, 'check.md was found where paths() names it');
   fs.writeFileSync(p.check, '- [T1] the title is fixed\n- [T2] shown once\n');
-  assert.throws(() => writeBrief({ notes, repo }), /no places\.md in /, 'check.md was found where paths() names it');
   fs.writeFileSync(p.places, 'not a places list\n');
   assert.throws(() => writeBrief({ notes, repo }), /places\.md in .* is not a places list/, 'places.md was read from where paths() names it');
   fs.rmSync(p.places);

@@ -65,11 +65,20 @@ function activeTimer(input, now) {
 
 const append = (file, kind, text, now) => fs.appendFileSync(file, `${now.toISOString()}\t${kind}\t${text}\n`);
 
+// 2026-12-11 (owner, PR 1 item 2): the owner typed "do not use Sanad" (this session) or "do not use Sanad in this
+// project": the timer marks nothing (no wait, no resume, no start, no stage). The record is lib/sanad-off.cjs's; any
+// error reads as on, so the timer works as before.
+function switchedOff(input) {
+  try {
+    return require('./sanad-off.cjs').isOff({ session_id: input && input.session_id, cwd: (input && input.cwd) || process.cwd() }).off === true;
+  } catch (e) { return false; }
+}
+
 /** At an allowed stop: a wait starts, unless one is already open. */
 // busy: a check or helper of this work still runs (2026-11-11: a proof running on the test machine counted as
 // waiting, so LRK-842 showed 11 work minutes of 18). The machine is working, so the task is too.
 function idle(input, now = new Date(), { busy = false } = {}) {
-  if (!realSession(input) || busy) return false;
+  if (!realSession(input) || busy || switchedOff(input)) return false;
   const t = activeTimer(input, now);
   if (!t || t.last.kind === 'wait') return false;
   append(t.file, 'wait', IDLE, now);
@@ -78,7 +87,7 @@ function idle(input, now = new Date(), { busy = false } = {}) {
 
 /** At the first tool call after a stop: the automatic wait ends. A wait someone marked by hand stays open. */
 function resume(input, now = new Date()) {
-  if (!realSession(input)) return false;
+  if (!realSession(input) || switchedOff(input)) return false;
   const t = activeTimer(input, now);
   if (!t || t.last.kind !== 'wait' || t.last.text !== IDLE) return false;
   // The step that goes on is named, so the report can add a stage's parts together.
@@ -312,7 +321,7 @@ function repoTop(file) {
 /** At a tool call (check-lock-guard): a code edit with no active timer starts one. Returns its folder, or null. */
 // isCode: tests only (their files live in the temp folder, which never counts as code).
 function autoStart(input, now = new Date(), { isCode } = {}) {
-  if (!realSession(input) || activeTimer(input, now)) return null;
+  if (!realSession(input) || switchedOff(input) || activeTimer(input, now)) return null;
   const file = editedCodeFiles(input, isCode)[0];
   const top = file && repoTop(file);
   if (!top) return null;
@@ -394,7 +403,7 @@ function treeId(cwd) {
 
 /** At a tool call (check-lock-guard): a new stage of the task marks itself. Returns the stage marked, or ''. */
 function autoStage(input, now = new Date(), { isCode } = {}) {
-  if (!realSession(input)) return '';
+  if (!realSession(input) || switchedOff(input)) return '';
   const t = activeTimer(input, now);
   if (!t) return '';
   const stage = stageOf(input, isCode);

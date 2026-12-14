@@ -30,6 +30,11 @@ export const PARTS = [
     'pre-review-lock-start.test.mjs', 'proof-select.test.mjs', 'ready-trusted.test.mjs', 'red-proof-check-plan.test.mjs',
     'red-proof-named-tests.test.mjs', 'red-proof-one-run.test.mjs', 'red-proof-stuck-db.test.mjs', 'red-proof-v1.test.mjs',
     'review-brief-code.test.mjs', 'right-first-time.test.mjs', 'stack.test.mjs', 'test-machine-lock.test.mjs',
+    'pr2-proof-machine-lock.test.mjs', 'pr2-proof-heavy-jobs.test.mjs', 'pr2-proof-helper-tests.test.mjs',
+    'pr2-review-lock.test.mjs', 'pr3-browser-accounts.test.mjs', 'pr3-browser-handoff.test.mjs',
+    'pr3-browser-install.test.mjs', 'pr3-codex-browser-check.test.mjs', 'pr2-codex-lock-round-timer.test.mjs',
+    'pr2-r3-ci-coverage.test.mjs', 'pr2-r4-ci-receipts.test.mjs',
+    'pr2-r6-ci-answer.test.mjs', 'pr2-r7-ci-answer-fixes.test.mjs',
   ] },
   { name: 'gate-2', folder: GATE, files: [
     'evidence-line-guards-round3.test.mjs', 'evidence-remote.test.mjs', 'last2-plan-places.test.mjs',
@@ -37,7 +42,9 @@ export const PARTS = [
     'orca-launch-effort.test.mjs', 'owner-questions.test.mjs', 'pr-watch.test.mjs', 'pre-review-stream.test.mjs',
     'pre-review.test.mjs', 'pr-link.test.mjs', 'proof-record-same-command.test.mjs', 'red-proof-ambiguous.test.mjs',
     'remote-no-timeout.test.mjs', 'review-brief-recheck.test.mjs', 'round-plan.test.mjs', 'run-steps.test.mjs', 'sanad-old-entries.test.mjs',
-    'sanad-size.test.mjs',
+    'sanad-size.test.mjs', 'pr2-steps-together.test.mjs', 'pr2-steps-plan.test.mjs', 'pr2-steps-rounds.test.mjs',
+    'pr3-browser-login.test.mjs', 'pr3-end-explain.test.mjs', 'pr3-engine-no-codex.test.mjs',
+    'pr2-r2-go-words.test.mjs', 'pr2-r2-learnings.test.mjs',
   ] },
   { name: 'gate-3', folder: GATE, files: [
     'browser-start.test.mjs', 'check-test-asserts.test.mjs', 'check-ticket-lines.test.mjs', 'guard-score.test.mjs',
@@ -45,14 +52,25 @@ export const PARTS = [
     'notes-end-list-once.test.mjs', 'notes-owner-words.test.mjs', 'places.test.mjs', 'pr3-recheck-fixes.test.mjs',
     'pre-review-full-record.test.mjs', 'project.test.mjs', 'proof-attack-fixes.test.mjs', 'red-proof-added-file.test.mjs',
     'red-proof-scripts.test.mjs', 'red-proof-z3.test.mjs', 'red-proof.test.mjs', 'size-check-callers.test.mjs',
-    'speed-part3-places.test.mjs',
+    'speed-part3-places.test.mjs', 'pr1-second-pc.test.mjs', 'pr1-red-proof-node-test.test.mjs',
+    'pr2-notes-ci-every-size.test.mjs', 'pr2-notes-round-count.test.mjs', 'pr2-notes-short-reply.test.mjs',
+    'pr3-first-task.test.mjs', 'pr3-models.test.mjs', 'pr3-orca-fallback.test.mjs', 'pr3-codex-models.test.mjs',
+    'pr3-newest-model.test.mjs', 'pr1-codex-second-pc.test.mjs', 'pr1-codex-redproof-project.test.mjs',
+    'pr1-r4-bot-remote.test.mjs',
+    'pr2-r2-win-command.test.mjs', 'pr2-r3-win-wrappers.test.mjs', 'pr2-r3-proof-launch.test.mjs', 'pr2-r4-win-launch.test.mjs',
+    'pr2-r6-win-literal.test.mjs',
   ] },
   { name: 'gate-4', folder: GATE, files: [
     'check-commits.test.mjs', 'design-before-code.test.mjs', 'evidence-remote-dirty.test.mjs', 'git-bash.test.mjs',
     'is-main.test.mjs', 'kept-results.test.mjs', 'last2-caller-places.test.mjs', 'last2-timer-stages.test.mjs',
     'note-check.test.mjs', 'notes-refusals.test.mjs', 'places-moved-lines.test.mjs', 'proof-record-old-entries.test.mjs',
     'red-proof-run-record.test.mjs', 'red-proof-warm-join.test.mjs', 'review-brief.test.mjs', 'sanad-timer.test.mjs',
-    'sanad.test.mjs', 'small-faults.test.mjs', 'worktree-clean.test.mjs',
+    'sanad.test.mjs', 'small-faults.test.mjs', 'worktree-clean.test.mjs', 'pr1-ticket-from-task.test.mjs',
+    'pr1-integration-branch.test.mjs', 'pr2-notes-task-report.test.mjs', 'pr2-notes-backlog.test.mjs', 'pr2-sanad-fast.test.mjs',
+    'pr3-proof-sums.test.mjs', 'pr3-ready-records.test.mjs', 'pr3-ready-second.test.mjs',
+    'pr2-codex-suite-ci.test.mjs', 'pr2-codex-tickets-store.test.mjs', 'pr2-codex-notes.test.mjs', 'pr1-codex-integration.test.mjs',
+    'pr1-codex-prereview.test.mjs',
+    'pr3-r2-browser.test.mjs', 'pr3-r2-records.test.mjs', 'pr3-r5-browser.test.mjs', 'pr3-r6-browser-marker.test.mjs',
   ] },
   { name: 'gate-5', folder: GATE, files: [
     'change-set.test.mjs', 'check-pr-body.test.mjs', 'evidence-line-guards.test.mjs', 'evidence.test.mjs',
@@ -60,19 +78,26 @@ export const PARTS = [
     'pr-release-questions.test.mjs', 'pre-review-cache.test.mjs', 'project-checks-other-pc.test.mjs',
     'proof-record-breaks.test.mjs', 'proof-record-identity.test.mjs', 'red-proof-nothing.test.mjs',
     'review-score.test.mjs', 'scope-rules.test.mjs', 'size-check.test.mjs', 'wait-job.test.mjs',
+    'pr1-lock-heartbeat.test.mjs', 'pr1-pr108-open-items.test.mjs', 'pr2-learn-store.test.mjs', 'pr2-questions-mid-task.test.mjs',
+    'pr2-review-gate.test.mjs', 'pr3-second-reviewer.test.mjs', 'pr3-stack-guides.test.mjs',
+    'pr3-r2-models.test.mjs', 'pr3-r2-f21.test.mjs', 'pr3-r3-models-evidence.test.mjs', 'pr3-r4-evidence-launch.test.mjs',
+    'pr3-r5-evidence-places.test.mjs', 'pr3-r6-evidence-path.test.mjs',
   ] },
   { name: 'gate-6', folder: GATE, files: [
     'breaks-small-refused.test.mjs', 'breaks.test.mjs', 'check-specs.test.mjs', 'ci-windows-paths.test.mjs',
-    'last2-steps-text.test.mjs', 'last3-recheck-notes.test.mjs', 'last4-bench12.test.mjs', 'light-d-folders.test.mjs',
+    'last2-steps-text.test.mjs', 'last3-recheck-notes.test.mjs', 'pr3-r3-note-places.test.mjs', 'pr3-r6-note-places.test.mjs', 'last4-bench12.test.mjs', 'light-d-folders.test.mjs',
     'lines.test.mjs', 'mechanical-checks.test.mjs', 'medium-seats.test.mjs', 'no-time-targets.test.mjs',
     'note-check-numbers.test.mjs', 'pre-review-wait.test.mjs', 'proof-record-newest-wins.test.mjs',
     'red-proof-changed-since.test.mjs', 'red-proof-old-red-facts.test.mjs', 'red-proof-resume.test.mjs',
     'red-proof-u2.test.mjs', 'review-brief-proof.test.mjs', 'review-copy-links.test.mjs', 'reviewer-test.test.mjs',
     'round-limit.test.mjs', 'run-summary.test.mjs', 'sanad-contract.test.mjs', 'siblings.test.mjs',
     'small-both-engines.test.mjs', 'start-side-by-side.test.mjs', 'steps.test.mjs', 'test-brief-shapes.test.mjs',
-    'ts-parser.test.mjs',
+    'ts-parser.test.mjs', 'pr1-ticket-steps.test.mjs', 'pr2-join.test.mjs', 'pr3-steps-browser.test.mjs',
+    'pr3-steps-worker.test.mjs', 'pr3-codex-rest.test.mjs',
+    'pr2-r2-backlog.test.mjs', 'pr2-r2-notes.test.mjs', 'pr2-r3-words-notes-backlog.test.mjs',
+    'pr2-r4-words-order.test.mjs', 'pr2-r5-go-list.test.mjs', 'pr2-r6-go-words.test.mjs',
   ] },
-  { name: 'walk', folder: GATE, files: ['real-walk.test.mjs', 'light-path-walk.test.mjs'] },
+  { name: 'walk', folder: GATE, files: ['real-walk.test.mjs', 'light-path-walk.test.mjs', 'pr2-walk.test.mjs'] },
 ];
 
 export const MACOS_JOBS = 3;
@@ -147,19 +172,18 @@ export function problems(repo, parts = PARTS, suites = SUITES) {
   return out;
 }
 
-const main = path.resolve(process.argv[1] || '') === fileURLToPath(import.meta.url);
-if (main) {
-  const [cmd, repoArg] = process.argv.slice(2);
+/** The command: prints its lines and returns the exit code. */
+function cli([cmd, repoArg]) {
   if (cmd !== 'check' && cmd !== 'matrix') {
     process.stderr.write('usage: node parts.mjs <check|matrix> [<repo>]\n');
-    process.exit(2);
+    return 2;
   }
   const repo = path.resolve(repoArg || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..'));
   const bad = [...problems(repo), ...macosProblems()];
   if (bad.length) {
     for (const b of bad) console.log(`PARTS: ${b}`);
     console.log(`PARTS: FAILED — ${bad.length} problem(s)`);
-    process.exit(1);
+    return 1;
   }
   const files = PARTS.reduce((n, p) => n + (p.files ? p.files.length : testFiles(path.join(repo, p.folder)).length), 0);
   console.log(`PARTS: every test file is in exactly one part (${files} files, ${PARTS.length} parts)`);
@@ -167,4 +191,11 @@ if (main) {
     console.log(`matrix=${JSON.stringify({ part: PARTS.map((p) => p.name) })}`);
     console.log(`macos=${JSON.stringify({ group: MACOS_GROUPS.map((g) => g.join('+')) })}`);
   }
+  return 0;
 }
+
+// 2026-12-14 (PR #112, Linux CI): process.exit() dropped the end of a long problem list. On Linux and macOS a write to
+// a pipe finishes later (Node.js docs, "A note on process I/O"), and process.exit() does not wait for it. The exit code
+// is set instead, so the process ends once every line is written.
+const main = path.resolve(process.argv[1] || '') === fileURLToPath(import.meta.url);
+if (main) process.exitCode = cli(process.argv.slice(2));

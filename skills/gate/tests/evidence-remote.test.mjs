@@ -9,9 +9,13 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { runCommand, remoteTarget } from '../scripts/evidence.mjs';
 import { taskOf } from '../../../scripts/remote/task-folder.mjs';
+import { askSecondPc } from './second-pc-fixture.mjs';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workflow-evidence-remote-'));
 process.env.SANAD_CHECK_LOCK_DIR = path.join(root, 'locks');
+// 2026-12-11 (owner, PR 1 item 3): the test machine counts only when the owner asked for it in the task; each fixture
+// with a host records that ask in its own task, under this test's own state folder.
+process.env.SANAD_STATE_DIR = path.join(root, 'state');
 // Best effort: Windows may hold the copied program for a moment after its last run.
 test.after(() => { try { fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* left to the temp cleaner */ } });
 const emptyIgnore = path.join(root, 'empty-ignore');
@@ -32,6 +36,7 @@ function fixture({ host = 'pc2', remoteRepo = REMOTE } = {}) {
   if (remoteRepo) git('config', 'sanad.remoteRepo', remoteRepo);
   fs.writeFileSync(path.join(repo, 'app.js'), 'export const value = 1;\n');
   git('add', 'app.js'); git('commit', '-qm', 'fixture');
+  if (host) askSecondPc(repo, { state: process.env.SANAD_STATE_DIR });
   // 2026-12-06 (part 2): a run is bound to this work folder's own folder beside the clone (task-folder.mjs).
   const there = (host && remoteRepo && taskOf(repo)?.folder) || '';
   return { repo, git, there, win: there.replace(/\//g, '\\') };

@@ -11,7 +11,7 @@
 // copies under it share them, whatever number of workers each one picks. A process already held to N cores or fewer
 // (a step of a limited round) is left as it is, at no cost.
 //
-// Which wins (remote-host.md "One PC is the default"): with sanad.remoteHost set and answering, the other-PC rules win
+// Which wins (remote-host.md "One PC is the default"): with the second PC asked for in this task and answering, the other-PC rules win
 // and nothing changes here. When it does not answer, the address question of the install (ASK, exit 6) comes first; the
 // limit applies once the owner chose to run here (SANAD_SUITES=here), or when a task's run falls back to this PC
 // (REMOTE-DOWN: "the work runs here, and one line says so"). sanad.suitesNode names Node on the other PC only: it never
@@ -36,10 +36,15 @@ function gitGet(key, cwd) {
 
 /**
  * The limit of a heavy run on this PC: { mode: 'one'|'two', cores, total, set, host }.
+ * `host`: the second PC this task uses, '' when none (the caller asks scripts/remote/second-pc.mjs).
  * `here`: this run is on this PC because the other PC did not answer (the owner's choice to run here).
  */
-export function coreLimit({ cwd = process.cwd(), env = process.env, here = false, get = gitGet, total = machineCores() } = {}) {
-  const host = get('sanad.remoteHost', cwd);
+// 2026-12-11 (owner, PR 1 item 3): "Sanad uses the second PC only when I type in plain English that I want it, and only for
+// that task ... Without that sentence all work runs on this PC, even when the settings name a second PC." The host is no
+// longer read here from git config sanad.remoteHost: the caller hands in the host the owner asked for in this task
+// (second-pc.mjs), or '' and this PC's limit. This file is copied to the second PC, so it never imports second-pc.mjs.
+export function coreLimit({ cwd = process.cwd(), env = process.env, here = false, host = '', get = gitGet, total = machineCores() } = {}) {
+  host = String(host || '');
   const raw = get('sanad.cores', cwd);
   const set = /^\d+$/.test(raw) && Number(raw) > 0 ? Math.min(Number(raw), total) : 0;
   if (host && !here && env.SANAD_SUITES !== 'here') return { mode: 'two', cores: 0, total, set, host };
@@ -71,8 +76,8 @@ export function holdCommand(pid, cores, platform = process.platform) {
  * set and answers: nothing changes), 'cannot' (this system has no way to hold it; `why` says so).
  * Sets SANAD_CORES in `env` to the number, so the runs under it can read it.
  */
-export function holdToLimit({ cwd = process.cwd(), env = process.env, here = false, pid = process.pid, get, total, run = spawnSync, platform = process.platform, usable = usableCores } = {}) {
-  const limit = coreLimit({ cwd, env, here, ...(get ? { get } : {}), ...(total ? { total } : {}) });
+export function holdToLimit({ cwd = process.cwd(), env = process.env, here = false, host = '', pid = process.pid, get, total, run = spawnSync, platform = process.platform, usable = usableCores } = {}) {
+  const limit = coreLimit({ cwd, env, here, host, ...(get ? { get } : {}), ...(total ? { total } : {}) });
   if (limit.mode !== 'one') return { limit, held: 'none', why: '' };
   // A tool that another test started (node --test marks its runs and their children): the suite itself is held by the
   // install's background check as a whole, and CI and the other PC keep their own speed. The tests of this rule clear it.

@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { breakId, codeFingerprint, readRecord, recordKey } from '../scripts/proof-record.mjs';
 import { gitBash } from '../scripts/git-bash.mjs';
 import { isGreenLine, greenLine } from '../scripts/red-proof.mjs';
+import { askSecondPc } from './second-pc-fixture.mjs';
 
 const redProof = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'red-proof.mjs');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'red-proof-v1-'));
@@ -66,7 +67,9 @@ function fixture() {
   // `tree`: the tree the stand-in sync names (default: the working tree, as the real sync sends it).
   const home = (tree = '$tree') => {
     for (const [k, v] of [['sanad.remoteHost', 'pc-test'], ['sanad.remoteRepo', 'C:/r/repo']]) git('config', k, v);
-    const h = fs.mkdtempSync(path.join(root, 'home-'));
+    // 2026-12-11 (owner, PR 1 item 3): the proof goes to the test machine only when the owner asked for it in the task.
+    askSecondPc(repo, { state });
+    const h =fs.mkdtempSync(path.join(root, 'home-'));
     // 2026-12-10 (plugin PR): red-proof.mjs runs the plugin's own scripts; SANAD_REMOTE_DIR names this stand-in.
     const dir = path.join(h, 'remote');
     fs.mkdirSync(dir, { recursive: true });

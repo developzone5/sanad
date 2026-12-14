@@ -36,7 +36,8 @@
 //     passes and every compiler error is a test using a new name absent from the old code. A build
 //     failure proves a test only with a caught break that names it (2026-11-20).
 //   - A break is caught only when every test a mustFail part names fails, matched by the test's own
-//     title (vitest: the last part of "file > describe > test"; dotnet: the method or DisplayName),
+//     title (vitest, and node --test in its TAP or spec report: the last part of "file > describe > test"; dotnet: the
+//     method or DisplayName),
 //     and every test in the changed test files whose title holds that part fails. A break that does
 //     not compile or run (ReferenceError, SyntaxError, "is not defined", a compiler error) or changes
 //     nothing is BREAK INVALID.
@@ -105,8 +106,9 @@
 // failure (exit 6) takes back what its run saved (takeBackRun). On the test machine nothing is stored: a caught
 // break's RED-PROOF-CAUGHT line goes out when its run ends. THE LIMITS that stay: the machine that asked still
 // writes its record only when the whole proof there ends, and a second start still runs every break again.
-// The test command runs without a shell and without typed input; pass the real
-// executable (node <entrypoint>, dotnet, ...), not a .cmd shim. cmd.exe without /c is refused
+// The test command runs without a shell and without typed input. On Windows a .cmd or .bat (npm, npx, pnpm, yarn)
+// runs through cmd.exe /d /s /c with each argument escaped (win-command.mjs, 2026-12-12); a command that cannot start
+// is a setup stop that leaves no proof entry. cmd.exe without /c is refused
 // (2026-11-09: Git Bash turns /c into C:/, and cmd.exe then waited for typed input for 25 minutes):
 // write //c in Git Bash, or better, put test settings in --test-env instead of a .cmd wrapper.
 //
@@ -173,10 +175,11 @@ import { keepRunRecord } from './run-record.mjs';
 import { bashEnv, gitBash } from './git-bash.mjs';
 import { selectCommand } from './proof-select.mjs';
 import { changeSet, foreignLine } from './change-set.mjs';
-import { holdTestMachine } from './test-machine-lock.mjs';
+import { holdTestMachine, THIS_PC, touchHeld } from './test-machine-lock.mjs';
 import { syntaxProblem } from './ts-parser.mjs';
 import { titleMatches } from './test-names.mjs';
 import { holdToLimit, heldLine } from './cores.mjs';
+import { cmdLineWord, cmdWordUnsure, unsureText, spawnCommand, commandFor } from './win-command.mjs';
 
 // runRemote's answer when the test machine did not answer at the sync: the proof runs here (2026-12-06).
 const RUN_HERE = Symbol('run here');
@@ -186,11 +189,15 @@ const REMOTE_SCRIPTS = fileURLToPath(new URL('../../../scripts/remote/', import.
 const remoteScript = (name) => path.join(process.env.SANAD_REMOTE_DIR || REMOTE_SCRIPTS, name);
 // This work folder's own folder on the test machine (task-folder.mjs, read only on this PC: the copy sent to the test
 // machine never runs runRemote, so it needs no remote tools beside it). '' when the tools are missing.
-async function taskFolderThere(repo) {
+// 2026-12-11 (owner, PR 1 item 3): "Sanad uses the second PC only when I type in plain English that I want it, and only
+// for that task. Without that sentence all work runs on this PC, even when the settings name a second PC." Whether this
+// proof goes there is second-pc.mjs secondPc: { on, host, folder, why }, loaded lazily (that file is never copied to the
+// test machine). No tools: { on: false } and the proof runs here.
+async function secondPcOf(repo) {
   try {
-    const { taskOf } = await import(new URL('../../../scripts/remote/task-folder.mjs', import.meta.url));
-    return taskOf(repo)?.folder || '';
-  } catch { return ''; }
+    const { secondPc } = await import(new URL('../../../scripts/remote/second-pc.mjs', import.meta.url));
+    return secondPc(repo);
+  } catch { return { on: false, host: '', why: 'no-tools' }; }
 }
 
 // Why each test failed (2026-11-06). An assertion about behavior proves the code is wrong. A
@@ -318,6 +325,48 @@ export function absentImports(why, added, testFiles, textOf) {
 }
 // The lines of a setup stop before any test ran (the proof's exit reads them, here or from the test machine).
 export const NO_TEST_SETUP_LINE = 'RED-PROOF: SETUP — no test ran before this stop, so it leaves no proof entry behind';
+// 2026-12-13 (Codex re-check r2, PR 110 F1): on Windows a .cmd (npm, npx) runs through cmd.exe, which reads at most 8191
+// characters of its command line. A longer one (155 test paths with spaces, each escaped) made cmd.exe print
+// "The command line is too long." and exit 1 with no spawn error: no test ran, yet the proof left a failed entry that
+// blocked the finish. Such a line is now refused before it starts, and that cmd.exe answer is read the same way: both
+// are a command that could not start (couldNotStart: a setup stop that leaves no proof entry). A real test failure
+// still reads as before.
+export const CMD_LINE_LIMIT = 8191;
+const CMD_TOO_LONG = /^\s*The command line is too long\.\s*$/;
+const tooLongError = (why) => Object.assign(new Error(`${why}: run fewer test files at once (a folder or a name pattern instead of each file)`), { code: 'E2BIG' });
+/**
+ * How `argv` starts here: { viaCmd, error }. viaCmd: through cmd.exe (a .cmd or .bat on Windows, win-command.mjs);
+ * error: an E2BIG error when that cmd.exe line is longer than cmd.exe reads, else null. Node writes the verbatim line as
+ * the program and its arguments joined by spaces.
+ */
+export function cmdLaunch(argv, options = {}) {
+  let plan;
+  try { plan = commandFor(argv, options); } catch { return { viaCmd: false, error: null }; }
+  if (!plan.verbatim) return { viaCmd: false, error: null };
+  const length = [plan.file, ...plan.args].join(' ').length;
+  return { viaCmd: true, error: length > CMD_LINE_LIMIT ? tooLongError(`the command line through cmd.exe is ${length} characters, over its limit of ${CMD_LINE_LIMIT}`) : null };
+}
+// 2026-12-13 (Codex re-check r2, PR 110 F10): cmd.exe counts its whole own command line, its start included (measured
+// here: `cmd.exe /d /c ` + 8177 characters runs, one more is "The command line is too long."). The test machine's ssh
+// server starts it as `"C:\Windows\System32\cmd.exe" /c "<command>"`, so an 8,190-character command passed the check
+// and failed there. That start is now counted (assumed from Win32-OpenSSH's build of the line; not run against an sshd).
+export const SSH_CMD_START = '"C:\\Windows\\System32\\cmd.exe" /c ""';
+/**
+ * 2026-12-13 (Codex re-check r2, PR 110 F3): the proof's ssh command for a Windows test machine runs through cmd.exe
+ * there, which reads at most CMD_LINE_LIMIT characters. 155 test paths made it longer: "The command line is too long."
+ * and a failed proof before any test ran. An E2BIG error for such a line, else null; another test machine has no limit.
+ */
+export function remoteLineError(line, { windows = false } = {}) {
+  const length = String(line ?? '').length;
+  if (!windows || length + SSH_CMD_START.length <= CMD_LINE_LIMIT) return null;
+  return tooLongError(length > CMD_LINE_LIMIT ? `the command for the test machine is ${length} characters, over the ${CMD_LINE_LIMIT} its cmd.exe reads`
+    : `the command for the test machine is ${length} characters, and with the ${SSH_CMD_START.length} of cmd.exe's own start there it is over the ${CMD_LINE_LIMIT} its cmd.exe reads`);
+}
+/** A run through cmd.exe that ended with cmd.exe's own "The command line is too long." and nothing else: no test ran. */
+export function cmdSaidTooLong(result) {
+  return Boolean(result && !result.error && !result.timedOut && result.status !== 0 && result.status != null
+    && CMD_TOO_LONG.test(`${result.stdout || ''}${result.stderr || ''}`));
+}
 // The one-run proof's PROVED line (2026-11-30, light path A task 2). Review (2026-12-01, task 2 hole 1): at module level, as
 // the test machine's path (runRemote) says it before main's own lines would have set it.
 export const ONE_RUN_PROVED = 'RED-PROOF: PROVED ✓ — one run (no break plan): every new test failed on the old code, and the fix is green; files restored.';
@@ -360,7 +409,11 @@ export function buildFinished(result) {
 export function failureReasons(text) {
   const lines = String(text).replace(/\x1b\[[0-9;]*m/g, '').split(/\r?\n/);
   const found = new Map();
+  // 2026-12-11 (owner, PR 1, node:test proofs): the details node prints for a failing test (nodeDetails) can quote another runner's lines, as
+  // Sanad's own tests of this tool do: they are that test's reason, never a vitest or dotnet failure.
+  const quoted = nodeDetails(lines);
   for (let i = 0; i < lines.length; i++) {
+    if (quoted.has(i)) continue;
     const vitest = /^\s*FAIL\s+(.+?)\s*$/.exec(lines[i]);
     const dotnet = /^\s*Failed\s+(\S.*?)\s*\[[^\]]*\]\s*$/.exec(lines[i]);
     const name = vitest ? vitest[1] : dotnet ? dotnet[1] : null;
@@ -382,7 +435,168 @@ export function failureReasons(text) {
     }
     found.set(name, { name, kind, why: why.slice(0, 140), runner: vitest ? 'vitest' : 'dotnet' });
   }
+  for (const w of nodeFailures(lines)) if (!found.has(w.name)) found.set(w.name, w);
   return [...found.values()];
+}
+
+// 2026-12-11 (owner, PR 1, node:test proofs): "Every change gets tests. Prove each new test with the red-proof tool." Sanad's own tests
+// are node:test files, and this tool named no failure of `node --test`: its TAP report (the default) read as NOT RED or SETUP,
+// its spec report (--test-reporter=spec) as NOT RED. A failing node:test test is named here as vitest names one: "<file> >
+// <suite> > <title>" (the file when the report gives it; TAP gives the full path), runner 'node'. A whole test file that
+// failed (it did not load: a missing module, a SyntaxError, a crash) is named "<file> [ <file> ]" (fileLoadFailure) and is
+// a setup failure, never a test red on the old code. A failing suite or parent test (one of its subtests failed) is no test.
+// Only a report that is node's is read: TAP with node's "# Subtest:" lines, or spec with node's "ℹ tests N" totals.
+// A timed-out, cancelled or hook-stopped test is a setup failure (node's own words for it).
+const NODE_SETUP = /\btest timed out after\b|did not finish before its parent and was cancelled|^'?test failed'?$/i;
+function nodeKind(header) {
+  const h = String(header).trim();
+  if (/^AssertionError\b|\[ERR_ASSERTION\]/.test(h)) return 'assert';
+  if (ENV_ERR.test(h) && !ASSERT_ERR.test(h)) return 'env';
+  if (SETUP_ERR.test(h) || NODE_SETUP.test(h)) return 'setup';
+  if (ASSERT_ERR.test(h)) return 'assert';
+  return 'other';
+}
+// A test file that failed as a whole: the reason is in the lines node printed for it just before its result (its stderr).
+function nodeFileFailure(title, before) {
+  const text = before.map((l) => l.replace(/^#\s?/, '').trim()).filter(Boolean);
+  const env = text.find((l) => ENV_ERR.test(l) && !ASSERT_ERR.test(l));
+  const why = env || text.find((l) => SETUP_ERR.test(l)) || text.find((l) => /^\w*Error\b.*:/.test(l)) || 'test failed';
+  // A missing module keeps its whole path (an ESM error names it in full, long under a Windows or macOS temp folder), so
+  // absentImports can read which file the old tree lacks.
+  const keep = /Cannot find module|Failed to resolve import/.test(why) ? 600 : 140;
+  return { name: `${title} [ ${title} ]`, kind: env ? 'env' : 'setup', why: why.slice(0, keep), runner: 'node' };
+}
+const nodeName = (file, suites, title) => [file, ...suites, title].filter(Boolean).join(' > ');
+const slashed = (p) => String(p).replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
+const nodeReport = (lines) => (lines.some((l) => /^TAP version \d+\s*$/.test(l)) && lines.some((l) => /^\s*# Subtest: /.test(l)) ? 'tap'
+  : lines.some((l) => /^\s*ℹ tests \d+\s*$/.test(l)) ? 'spec' : '');
+export function nodeFailures(lines) {
+  const kind = nodeReport(lines);
+  return kind === 'tap' ? nodeTap(lines) : kind === 'spec' ? nodeSpec(lines) : [];
+}
+// The line numbers of node's failure details: in TAP each result's YAML block (`---` right after an ok/not ok line, to the
+// `...` at its indent), in spec every line after "✖ failing tests:". Empty for any other output.
+function nodeDetails(lines) {
+  const kind = nodeReport(lines), out = new Set();
+  if (kind === 'spec') { const end = lines.findIndex((l) => /^✖ failing tests:\s*$/.test(l)); if (end >= 0) for (let i = end + 1; i < lines.length; i++) out.add(i); }
+  if (kind === 'tap') {
+    for (let i = 1; i < lines.length; i++) {
+      if (!/^\s*---\s*$/.test(lines[i]) || !/^\s*(?:not )?ok \d+\b/.test(lines[i - 1])) continue;
+      const close = lines[i].replace(/-+\s*$/, '...');
+      let j = i;
+      for (; j < lines.length && (j === i || lines[j].trimEnd() !== close); j++) out.add(j);
+      out.add(j);
+      i = j;
+    }
+  }
+  return out;
+}
+// TAP: "# Subtest: <title>" opens a test (4 spaces per level), "not ok N - <title>" ends a failing one, and its YAML block
+// (between --- and ...) holds location, failureType, error, code, name and, for a whole file, exitCode.
+function nodeTap(lines) {
+  const out = [], open = [];
+  let after = 0; // the line after the last result's block: a file's own stderr lines start there
+  const scalar = (v) => {
+    const s = String(v).trim();
+    if (/^'.*'$/.test(s)) return s.slice(1, -1).replace(/''/g, "'");
+    if (/^".*"$/.test(s)) { try { return JSON.parse(s); } catch { return s.slice(1, -1); } }
+    return s === '~' ? '' : s;
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const sub = /^( *)# Subtest: (.*)$/.exec(lines[i]);
+    if (sub) { const d = Math.floor(sub[1].length / 4); open.length = d; open[d] = { title: sub[2].replace(/\\([\\#])/g, '$1'), at: i }; continue; }
+    const res = /^( *)(not ok|ok) \d+(?: - (.*))?$/.exec(lines[i]);
+    if (!res) continue;
+    const depth = Math.floor(res[1].length / 4);
+    const raw = res[3] || '';
+    const directive = /(?<!\\)\s#\s*(?:SKIP|TODO)\b/i.test(' ' + raw);
+    const title = raw.replace(/(?<!\\)\s#\s*(?:SKIP|TODO)\b.*$/i, '').replace(/\\([\\#])/g, '$1').trim();
+    const yaml = {};
+    let j = i; // the result line, or the last line of its YAML block
+    const keyIndent = res[1].length + 2, close = ' '.repeat(keyIndent) + '...';
+    if ((lines[i + 1] || '').trimEnd() === ' '.repeat(keyIndent) + '---') {
+      for (j = i + 2; j < lines.length && lines[j].trimEnd() !== close; j++) {
+        const kv = new RegExp(`^ {${keyIndent}}(\\w+):(?: (.*))?$`).exec(lines[j]);
+        if (!kv) continue;
+        let value = kv[2] ?? '';
+        if (/^[|>][-+]?\s*$/.test(value)) {
+          value = '';
+          for (let k = j + 1; k < lines.length && (lines[k].length - lines[k].trimStart().length > keyIndent || !lines[k].trim()); k++) {
+            if (lines[k].trim()) { value = lines[k].trim(); break; }
+          }
+        }
+        yaml[kv[1]] = scalar(value);
+      }
+    }
+    const fileStart = (open[depth] && open[depth].at) || i;
+    if (res[2] === 'not ok' && !directive && yaml.failureType !== 'subtestsFailed') {
+      if (depth === 0 && 'exitCode' in yaml) out.push(nodeFileFailure(title, lines.slice(after, fileStart)));
+      else {
+        const file = /^(.*?):\d+:\d+$/.exec(yaml.location || '')?.[1] || '';
+        const header = `${yaml.name || 'Error'}${yaml.code && yaml.code !== 'ERR_TEST_FAILURE' ? ` [${yaml.code}]` : ''}: ${yaml.error || ''}`;
+        const stopped = /^(?:testTimeoutFailure|cancelledByParent|hookFailed)$/.test(yaml.failureType || '');
+        const kind = yaml.code === 'ERR_ASSERTION' || yaml.name === 'AssertionError' ? 'assert' : stopped ? 'setup' : nodeKind(header);
+        // 2026-12-12 (Codex review PR 109 F21): a test that timed out or was cancelled ran no check to its end, so it
+        // never catches a break (failingTests drops it).
+        const unfinished = /^(?:testTimeoutFailure|cancelledByParent)$/.test(yaml.failureType || '');
+        out.push({ name: nodeName(slashed(file), open.slice(0, depth).map((o) => o.title), title), kind, why: header.slice(0, 140), runner: 'node', ...(unfinished ? { unfinished: true } : {}) });
+      }
+    }
+    open.length = depth;
+    after = j + 1;
+    i = j;
+  }
+  return out;
+}
+// spec: the tree ("▶ <suite>" opens a suite or a parent test, closed by "✔|✖ <suite>" at its own indent; "✖ <title> (1.2ms)"
+// is a failing test), then "✖ failing tests:" with each failure's "test at <file>:<line>:<col>" and reason. A Node with no
+// such list prints the reason under the test in the tree.
+function nodeSpec(lines) {
+  const mark = /^( *)([▶✔✖﹣])\s(.*)$/;
+  const bare = (t) => t.replace(/(?<!\S)#\s*(?:SKIP|TODO)\b.*$/i, '').replace(/\s\(\d+(?:\.\d+)?m?s\)\s*$/, '').trim();
+  const end = lines.findIndex((l) => /^✖ failing tests:\s*$/.test(l));
+  const tree = end < 0 ? lines : lines.slice(0, end);
+  const leaves = [], open = [];
+  let last = -1; // the last tree line with a mark: a file's own stderr lines come after it
+  for (let i = 0; i < tree.length; i++) {
+    const m = mark.exec(tree[i]);
+    if (!m) continue;
+    const indent = m[1].length, title = bare(m[3]);
+    const todo = /(?<!\S)#\s*(?:SKIP|TODO)\b/i.test(m[3]);
+    if (m[2] === '▶') { while (open.length && open[open.length - 1].indent >= indent) open.pop(); open.push({ indent, title }); last = i; continue; }
+    while (open.length && open[open.length - 1].indent > indent) open.pop();
+    if (open.length && open[open.length - 1].indent === indent && open[open.length - 1].title === title) { open.pop(); last = i; continue; }
+    if (m[2] === '✖' && !todo) {
+      const below = [];
+      for (let k = i + 1; k < tree.length && !mark.test(tree[k]); k++) if (tree[k].trim()) below.push(tree[k].trim());
+      leaves.push({ title, suites: open.map((o) => o.title), at: i, before: tree.slice(last + 1, i), below });
+    }
+    last = i;
+  }
+  const listed = [];
+  for (let i = end + 1; end >= 0 && i < lines.length; i++) {
+    const at = /^test at (.+):(\d+):(\d+)\s*$/.exec(lines[i]);
+    if (at) { listed.push({ file: slashed(at[1]), first: at[2] === '1' && at[3] === '1', title: null, below: [] }); continue; }
+    const x = /^✖ (.*)$/.exec(lines[i]);
+    if (x) { if (!listed.length || listed[listed.length - 1].title !== null) listed.push({ file: '', first: false, title: null, below: [] }); listed[listed.length - 1].title = bare(x[1]); continue; }
+    if (listed.length && lines[i].trim()) listed[listed.length - 1].below.push(lines[i].trim());
+  }
+  const used = new Set();
+  return leaves.map((leaf) => {
+    const k = listed.findIndex((e, n) => !used.has(n) && e.title === leaf.title);
+    const entry = k >= 0 ? (used.add(k), listed[k]) : null;
+    const whole = !leaf.suites.length && (entry ? entry.first && sameFile(entry.file, leaf.title) : !/\s/.test(leaf.title) && TEST_FILE_PART.test(leaf.title));
+    if (whole) return nodeFileFailure(leaf.title, leaf.before);
+    const header = (entry ? entry.below : leaf.below)[0] || '';
+    // 2026-12-12 (Codex review PR 109 F21): node's words for a timed-out or cancelled test, as in nodeTap.
+    // 2026-12-12 (Codex re-check PR 109 N18): only the runner's own report counts, never the same words in a test's
+    // message: `assert.fail('test timed out after retries')` printed "AssertionError [ERR_ASSERTION]: test timed out
+    // after retries" and was taken for a timeout. node's spec reporter prints a runner stop (ERR_TEST_FAILURE) as its
+    // cause alone, a quoted string on its own line: 'test timed out after 50ms', 'test did not finish before its parent
+    // and was cancelled' (TAP says it by failureType, read in nodeTap).
+    const unfinished = /^'test (?:timed out after \d+(?:\.\d+)?ms|did not finish before its parent and was cancelled)'$/.test(header.trim());
+    return { name: nodeName(entry ? entry.file : '', leaf.suites, leaf.title), kind: nodeKind(header), why: header.slice(0, 140), runner: 'node', ...(unfinished ? { unfinished: true } : {}) };
+  });
 }
 
 // A failing test's own names, lower case (2026-11-12, S22: a mustFail part matched the full name, so a
@@ -401,7 +615,8 @@ function dotnetBare(name) {
 export function ownNames(reason, pairs = []) {
   const name = String(reason.name).toLowerCase();
   const names = new Set();
-  const vitest = reason.runner ? reason.runner === 'vitest' : name.includes(' > ');
+  // A node:test name has vitest's shape (nodeFailures, 2026-12-11).
+  const vitest = reason.runner ? reason.runner === 'vitest' || reason.runner === 'node' : name.includes(' > ');
   if (vitest) { if (!/\s\[\s.*\s\]$/.test(name)) names.add(name.split(' > ').pop()); }
   else {
     const bare = dotnetBare(name);
@@ -422,11 +637,15 @@ export function ownNames(reason, pairs = []) {
 // The failing tests a runner printed, each with its own names, its full printed name and the test file it printed
 // (a vitest "file > ... > test" head), for failingFor.
 function printedIn(r) {
-  const head = String(r.name).split(' > ')[0].trim().split(/\s+/).pop().replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').toLowerCase();
+  // 2026-12-11 (owner, PR 1, node:test proofs): node's TAP names the file by its full path, which may hold a space: the whole head is the file.
+  const node = r.runner === 'node';
+  const head = (node ? String(r.name).split(' > ')[0].trim() : String(r.name).split(' > ')[0].trim().split(/\s+/).pop()).replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').toLowerCase();
   return String(r.name).includes(' > ') && /\.\w+$/.test(head) ? head : '';
 }
+// 2026-12-12 (Codex review PR 109 F21): a node test that timed out or was cancelled under a break is a setup failure: it
+// does not show the broken behavior, so it never counts as a failing test that caught the break.
 function failingTests(reasons, pairs = []) {
-  return reasons.filter(r => r.kind !== 'env').map(r => ({ name: String(r.name), own: ownNames(r, pairs), file: printedIn(r) }));
+  return reasons.filter(r => r.kind !== 'env' && !r.unfinished).map(r => ({ name: String(r.name), own: ownNames(r, pairs), file: printedIn(r), full: r.runner === 'node' && /^(?:[a-z]:)?\//.test(printedIn(r)) }));
 }
 // A dotnet name printed as Namespace.Class.Method (nested: Outer+Inner): its class must be the class of the test.
 // A test the class has by inheritance is printed with the derived class. It is credited only by a failing test whose
@@ -474,7 +693,9 @@ function derivedOf(items, extra = []) {
 // failure printed with the test's own file is taken first. `d` comes from declaredTests or testSpans (file, klass).
 function failingFor(failing, used, d, derivedFor = () => new Set()) {
   const is = (f, i) => !used.has(i) && d.titles.some(t => titleMatches(t, f.own));
-  let k = failing.findIndex((f, i) => is(f, i) && f.file && (!d.file || ('/' + String(d.file).toLowerCase()).endsWith('/' + f.file)));
+  // A full path (node's TAP, f.full) is that test file when it ends with the file's repository path.
+  const here = (f) => ('/' + String(d.file).toLowerCase()).endsWith('/' + f.file) || (f.full && f.file.endsWith('/' + String(d.file).toLowerCase().replace(/\\/g, '/')));
+  let k = failing.findIndex((f, i) => is(f, i) && f.file && (!d.file || here(f)));
   if (k < 0) { const derived = derivedFor(d.klass); k = failing.findIndex((f, i) => is(f, i) && !f.file && classFits(f.name, d, derived)); }
   return k;
 }
@@ -657,7 +878,7 @@ export function readCaughtLine(line) {
     const sent = JSON.parse(Buffer.from(m[1], 'base64url').toString('utf8'));
     if (!sent || !Number.isInteger(sent.i) || !Array.isArray(sent.failed)) return null;
     return { i: sent.i, failed: sent.failed.filter(f => f && typeof f.name === 'string')
-      .map(f => ({ name: f.name, runner: f.runner === 'vitest' || f.runner === 'dotnet' ? f.runner : undefined, kind: 'other' })) };
+      .map(f => ({ name: f.name, runner: f.runner === 'vitest' || f.runner === 'dotnet' || f.runner === 'node' ? f.runner : undefined, kind: 'other' })) };
   } catch { return null; }
 }
 
@@ -977,10 +1198,19 @@ function codeNames(text) {
   return new Set(text.match(/[$_\p{ID_Start}][$\p{ID_Continue}]*/gu) || []);
 }
 
-function compilerErrors(output) {
-  return output.replace(/\x1b\[[0-9;]*m/g, '').split(/\r?\n/)
-    .filter(l => /(?:^|:\s*|\s+-\s+)\s*(?:fatal\s+)?error\s+[A-Z]+\d+\s*:/i.test(l) ||
-      /(?:^|:\s*|\s+-\s+)\s*(?:fatal\s+)?error\s*:/.test(l));
+// 2026-12-11 (owner, PR 1, node:test proofs): a TAP report (node --test) writes each failure's details as YAML after its result line,
+// `  error: |-` and `  error: 'test failed'` among them; those are a test's failure, not a compiler's, so a TAP report's
+// YAML blocks (from a `---` right after an `ok`/`not ok` line to its `...`) are not read here.
+export function compilerErrors(output) {
+  const lines = output.replace(/\x1b\[[0-9;]*m/g, '').split(/\r?\n/);
+  const tap = lines.some(l => /^TAP version \d+\s*$/.test(l));
+  let yamlEnd = null; // the `...` line that ends the YAML block being skipped (at the `---` line's indent)
+  return lines.filter((l, i) => {
+    if (tap && yamlEnd === null && /^\s*---\s*$/.test(l) && /^\s*(?:not )?ok \d+\b/.test(lines[i - 1] || '')) { yamlEnd = l.replace(/-+\s*$/, '...'); return false; }
+    if (yamlEnd !== null) { if (l.trimEnd() === yamlEnd) yamlEnd = null; return false; }
+    return /(?:^|:\s*|\s+-\s+)\s*(?:fatal\s+)?error\s+[A-Z]+\d+\s*:/i.test(l) ||
+      /(?:^|:\s*|\s+-\s+)\s*(?:fatal\s+)?error\s*:/.test(l);
+  });
 }
 
 // 2026-11-20: a missing name hid a second compiler error. Account for each error at its own location.
@@ -1705,7 +1935,9 @@ async function main() {
       // 2026-11-30 (owner, light path A task 2): a run that stopped in setup before any test ran (the build, the compile
       // check, a test file that did not load) says nothing about the tests: it leaves no entry that blocks "ready", and
       // an older entry is left as it was. A setup stop after a test ran still marks the entry not ok.
-      if (code === 3 && !partial && before !== null && said.some((l) => NO_TEST_SETUP.test(l))) {
+      // 2026-12-12 (owner, PR 110: the npm spawn bug on Windows): a command that could not start says the same line and
+      // ends with exit 2 (couldNotStart); it leaves no entry either.
+      if ((code === 3 || code === 2) && !partial && before !== null && said.some((l) => NO_TEST_SETUP.test(l))) {
         try { restoreEntry(repo, proof.entry, before); } catch { /* not put back: the not-ok mark stays, as before */ }
         return;
       }
@@ -1719,21 +1951,36 @@ async function main() {
   // PC does not answer, the work runs here as today, with one line that says so"): a machine that does not answer at the
   // sync, before anything is sent, runs the proof here too.
   const gitText = (args) => { try { return execFileSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; } };
-  const remoteHost = gitText(['config', '--get', 'sanad.remoteHost']);
+  // The second PC only when the owner asked for it in this task (second-pc.mjs). A plan sent by the other PC (this is the
+  // test machine) never asks.
+  const pc = plan ? { on: false, host: '', why: 'plan' } : await secondPcOf(repo);
+  const remoteHost = pc.on ? pc.host : '';
+  if (!pc.on && pc.host && pc.why !== 'no-setting' && !opts.includes('--local') && !breaks.some(b => b.single)) {
+    say(`RED-PROOF: this proof runs on this PC — ${pc.host} is saved; the owner did not ask for it in this task`);
+  }
   let fellBack = false;
   if (remoteHost && !opts.includes('--local') && !plan && !breaks.some(b => b.single)) {
     const went = await runRemote();
     if (went !== RUN_HERE) return went;
     fellBack = true;
   }
-  if (opts.includes('--show-remote')) { say('RED-PROOF: this proof runs here (no git config sanad.remoteHost, --local, or one --break); there is no remote command to show.'); process.exit(2); }
+  if (opts.includes('--show-remote')) { say('RED-PROOF: this proof runs here (no git config sanad.remoteHost, the owner did not ask for the second PC in this task, --local, or one --break); there is no remote command to show.'); process.exit(2); }
   // 2026-12-09 (owner: "One PC is the default and must stay usable"): the old and new copies run under the core limit
   // (cores.mjs), set once here before the first copy; every copy inherits it. A proof that runs here because the other
   // PC did not answer, or by --local, is held too. With another PC set, nothing else changes; a plan sent by the other PC
   // (this is the test machine) runs as before.
   if (!plan) {
-    const line = heldLine(holdToLimit({ cwd: repo, here: Boolean(remoteHost) && (fellBack || opts.includes('--local')) }), 'the proof');
+    const line = heldLine(holdToLimit({ cwd: repo, host: remoteHost, here: Boolean(remoteHost) && (fellBack || opts.includes('--local')) }), 'the proof');
     if (line) say(`RED-PROOF: ${line}`);
+  }
+  // 2026-12-12 (owner, PR 2 items 1 and 10, D1: "one heavy job at a time"): a proof that runs on this PC, --warm and one
+  // --break included, holds this PC alone (test-machine-lock.mjs THIS_PC) before its first copy, build or run, and until it
+  // ends: it waits while the suite or another proof runs here, and they wait for it. A --warm started at the plan stop thus
+  // ends before the proof takes its copies, so the proof finds them built. Held before the env file is read, so every
+  // process the proof starts inherits the holder and never waits for it. A plan sent by the other PC runs as before.
+  if (!plan) {
+    const heldHere = await holdTestMachine(THIS_PC, 'proof', 'red-proof', { say, alone: true });
+    if (!heldHere) { say('RED-PROOF: this PC stayed busy with another heavy job (a proof or a test run); nothing ran. Run it again when that job ends.'); process.exit(2); }
   }
 
   // The env file's variables for every run, read where the tests run. Only the names are shown.
@@ -1755,20 +2002,21 @@ async function main() {
   }
 
   async function runRemote() {
-    const remoteRepo = gitText(['config', '--get', 'sanad.remoteRepo']).replace(/\\/g, '/').replace(/\/$/, '');
+    const remoteRepo = String(pc.project || '').replace(/\\/g, '/').replace(/\/$/, '');
     if (!remoteRepo) { say('RED-PROOF: git config sanad.remoteHost is set but sanad.remoteRepo is not; set it, or run with --local.'); process.exit(2); }
-    const remoteNode = gitText(['config', '--get', 'sanad.remoteNode']) || 'node';
+    const remoteNode = pc.node || 'node';
     const windows = /^[A-Za-z]:\//.test(remoteRepo);
     // The proof's own files stay in the clone's .git (a task folder's .git is a file); the proof runs in this work
     // folder's own folder there (2026-12-06, task-folder.mjs), where remote-sync.sh puts the code.
     const dir = remoteRepo + '/.git/sanad-proof';
-    const taskDir = await taskFolderThere(repo);
+    const taskDir = pc.folder || '';
     if (!taskDir) { say('RED-PROOF: the task folder on the test machine cannot be named (' + path.join(REMOTE_SCRIPTS, 'task-folder.mjs').replace(/\\/g, '/') + ' is missing); nothing ran.'); process.exit(2); }
     // Each proof has its own plan and log there (2026-11-11: two proofs started together, the server's and
     // the page's, shared one plan.json and one proof.log). Both are removed when the proof ends.
     const runId = `${process.pid}-${Date.now().toString(36)}`;
     const planName = `plan-${runId}.json`, logName = `proof-${runId}.log`;
-    const q = (a) => (/[\s"&|<>^()]/.test(a) ? '"' + a.replace(/"/g, '\\"') + '"' : a);
+    // 2026-12-13 (Codex re-check r2, PR 110 F10): on a Windows clone cmd.exe expanded a %VAR% of the test command (win-command.mjs cmdLineWord).
+    const q = (a) => (windows ? cmdLineWord(a) : /[\s"&|<>^()]/.test(a) ? '"' + a.replace(/"/g, '\\"') + '"' : a);
     const exe = /^node(?:\.exe)?$/i.test(path.basename(command[0])) ? remoteNode : command[0];
     const rel = recordCwd;
     // The env file is read on the test machine: only its path crosses over, never a value. The repository's default
@@ -1792,6 +2040,25 @@ async function main() {
       '--', q(exe), ...command.slice(1).map(q)].join(' ');
     let remoteCmd = remoteIn(taskDir);
     if (opts.includes('--show-remote')) { say(`RED-PROOF: on ${remoteHost} this runs: ${remoteCmd}`); process.exit(0); }
+    // 2026-12-13 (Codex re-check r2, PR 110 F3): a command too long for cmd.exe on a Windows test machine is a setup stop
+    // before the machine is held, the code synced or the proof's runs start (remoteLineError): it leaves no proof entry.
+    const refuseLong = (cmd) => {
+      const e = remoteLineError(cmd, { windows });
+      if (!e) return;
+      say(`RED-PROOF: SETUP ✗ — ${e.message}, or run it on this PC with --local. Nothing ran; files untouched.`);
+      say(NO_TEST_SETUP_LINE);
+      process.exit(2);
+    };
+    // 2026-12-13 (Codex re-check r2, PR 110 F7, F9): a test command word cmd.exe there cannot get literally for certain (a
+    // word with " and a % or a sign it reads, or an odd count of ": win-command.mjs cmdWordUnsure) is a setup stop that
+    // names the word, before the machine is held or synced, as the over-long line is.
+    const unsure = windows ? command.find(cmdWordUnsure) : undefined;
+    if (unsure !== undefined) {
+      say(`RED-PROOF: SETUP ✗ — ${unsureText(unsure)}, or run it on this PC with --local. Nothing ran; files untouched.`);
+      say(NO_TEST_SETUP_LINE);
+      process.exit(2);
+    }
+    refuseLong(remoteCmd);
     // 2026-11-22 (owner): never beside a test run on the test machine; held until this process ends. A wait that runs
     // out stops the proof (exit 2); it never runs beside the other run.
     const heldMachine = await holdTestMachine(remoteHost, 'proof', 'red-proof', { say });
@@ -1852,7 +2119,7 @@ async function main() {
     // The proof runs where the sync put the code: a sync of before (2026-12-06: the installer's own end-to-end run of a
     // new proof uses the live sync) puts it in the clone, not in the task folder.
     const syncedDir = SYNCED_FOLDER.exec(syncOut)?.[1];
-    if (synced && syncedDir) remoteCmd = remoteIn(syncedDir);
+    if (synced && syncedDir) { remoteCmd = remoteIn(syncedDir); refuseLong(remoteCmd); }
     if (!synced) { say('RED-PROOF: the test machine was not synced — ' + (syncOut.split(/\r?\n/).find(l => /NO-REMOTE|REMOTE-DIRTY|FAILED|fatal|error/i.test(l)) || 'no SYNCED line')); process.exit(2); }
     // The address remote-sync reached when the machine's name did not answer (its VIA line).
     const via = /^VIA (\S+)/m.exec(syncOut);
@@ -2117,6 +2384,9 @@ async function main() {
     const pick = nameFilterOf(command);
     const fresh = (Array.isArray(newTests) ? newTests : []).filter((t) => scope.has(t.file) && (!pick || pick(t)));
     const titleOf = (t) => String(t.titles[t.titles.length - 1]);
+    // 2026-12-11 (owner, PR 1, node:test proofs): a new test file counts whether it is committed or not (changedTestFiles reads the
+    // untracked files too). With no merge base (the base ref is not in this clone) no file reads as changed at all: say so.
+    if (!fresh.length && !testFiles) { say(`  TEST NOT PROVEN ✗ no merge base of ${base} and HEAD here, so no test file reads as changed and no test as new: pass --base <the branch or commit this change starts from>`); return null; }
     if (!fresh.length) { say('  TEST NOT PROVEN ✗ the changed test files this command runs hold no new test, so this one-run proof proves nothing: add the test that fails on the old code'); return null; }
     const skipped = (t) => skippedOnFix(t, greenOutput);
     // The file the change added that the test's file imports ('' for none), read here, as the test machine sends no reason.
@@ -2150,7 +2420,8 @@ async function main() {
     }
     let r = await runProcess(cmd, cwd, env, control);
     // 2026-11-19: a narrowed run that missed a failure the break names is judged only after the full command ran once.
-    if (cmd !== command && (ranNoTest(r) || (!r.timedOut && !r.error && breakState(job.b, r).state === 'not-caught'))) r = await runProcess(command, cwd, env, control);
+    // 2026-12-13 (Codex re-check r2, PR 110 F1): a narrowed command too long for cmd.exe runs the full command instead.
+    if (cmd !== command && (ranNoTest(r) || r.error?.code === 'E2BIG' || (!r.timedOut && !r.error && breakState(job.b, r).state === 'not-caught'))) r = await runProcess(command, cwd, env, control);
     return r;
   }
   async function swapRun(changes, job = null) {
@@ -2204,10 +2475,22 @@ async function main() {
   function runProcess(argv, cwd, env = runEnv, control = null) {
     return new Promise((resolve) => {
       let stdout = '', stderr = '', settled = false, timedOut = false, grace = null, timer = null;
-      const end = (r) => { if (settled) return; settled = true; clearTimeout(timer); clearTimeout(grace); resolve({ stdout, stderr, timedOut, ...r }); };
+      // 2026-12-13 (Codex re-check r2, PR 110 F1): a cmd.exe line over its limit does not start, and cmd.exe's own
+      // "The command line is too long." is a start that failed (cmdLaunch, cmdSaidTooLong): both end as a spawn error.
+      const launch = cmdLaunch(argv, { env, cwd });
+      const end = (r) => {
+        if (settled) return;
+        settled = true; clearTimeout(timer); clearTimeout(grace);
+        const got = { stdout, stderr, timedOut, ...r };
+        if (launch.viaCmd && cmdSaidTooLong(got)) got.error = tooLongError('cmd.exe said "The command line is too long."');
+        resolve(got);
+      };
+      if (launch.error) { end({ status: null, error: launch.error }); return; }
       let child;
       try {
-        child = spawn(argv[0], argv.slice(1), { cwd, env, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
+        // 2026-12-12 (owner, PR 110: the npm spawn bug on Windows): npm, npx, pnpm and yarn are .cmd files there, which
+        // start only through cmd.exe (win-command.mjs); an .exe and every other platform start as before.
+        child = spawnCommand(argv, { cwd, env, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
       } catch (error) { end({ status: null, error }); return; }
       if (child.pid) { running.add(child.pid); child.on('close', () => running.delete(child.pid)); }
       timer = setTimeout(() => { timedOut = true; stopTree(child.pid); }, limitMs);
@@ -2230,13 +2513,24 @@ async function main() {
   function read(result, label) {
     const output = (result.stdout || '') + (result.stderr || '');
     logs.push(`===== ${label} =====\n${hide(output)}`);
-    if (result.error) { say(`RED-PROOF: the test command could not run — ${result.error.message}`); finish(2); }
+    // 2026-12-12 (owner, PR 110: the npm spawn bug on Windows): a command that could not start (ENOENT, EACCES, EINVAL,
+    // any spawn error) ran no test, so it is a setup stop, not a test result: before any test ran it leaves no proof entry
+    // (NO_TEST_SETUP_LINE; proofStarts puts an older entry back). It once left a not-ok entry that kept the
+    // task not ready, and only a passing proof of a command that could never start would have cleared it.
+    if (result.error) { couldNotStart('the test command', result.error); }
     const got = { output, code: result.status, why: result.status !== 0 ? failureReasons(output) : [] };
     // A passing run, or one whose output shows a test that ran, means a test ran in this proof (setupStop reads it).
     if (got.code === 0 || !noTestRan(got)) testsSeen = true;
     return got;
   }
   let testsSeen = false;
+  function couldNotStart(what, error) {
+    say(`RED-PROOF: ${what} could not run — ${error.message}`);
+    say(`RED-PROOF: SETUP ✗ — ${what} could not start (${error.code || 'spawn error'}): a setup failure, not a test result. Check the command and PATH, then run again; files restored.`);
+    if (!testsSeen) say(NO_TEST_SETUP_LINE);
+    // Exit 2, as every stop where nothing ran (no caller reads it as a test result); proofStarts reads the line above.
+    finish(2);
+  }
   // The log opens with its tree line and this run's own lines (review-brief.mjs --proof-log reads them),
   // then each run's output; the exit handler writes it, on this exit and on every other.
   function finish(code) { process.exit(code); }
@@ -2355,7 +2649,8 @@ async function main() {
     try { judged = breakState(job.b, res); } catch { return ''; }
     if (judged.state === 'machine') return '';
     if (plan) {
-      if (judged.state === 'caught' && !partial) { process.stdout.write(caughtLine(i, judged.why.filter(w => w.kind !== 'env').map(w => ({ name: w.name, runner: w.runner }))) + '\n'); sentNow.add(i); }
+      // 2026-12-12 (Codex review PR 109 F21): a timed-out or cancelled test is not sent as a test that caught the break.
+      if (judged.state === 'caught' && !partial) { process.stdout.write(caughtLine(i, judged.why.filter(w => w.kind !== 'env' && !w.unfinished).map(w => ({ name: w.name, runner: w.runner }))) + '\n'); sentNow.add(i); }
       return '';
     }
     saveBreak(i, judged.state, judged.why, ms);
@@ -2485,7 +2780,8 @@ async function main() {
     const output = (r.stdout || '') + (r.stderr || '');
     logs.push(`===== compile check =====\n${hide(output)}`);
     if (r.timedOut) { say(`RED-PROOF: TIMEOUT ✗ — the compile check ran past ${timeoutMin} min; it and every process it started were stopped. No run started.`); finish(5); }
-    if (r.error) { say(`RED-PROOF: the compile check could not run — ${r.error.message}`); finish(2); }
+    // 2026-12-12 (owner, PR 110): a compile check that could not start is a setup stop before any test ran (couldNotStart).
+    if (r.error) couldNotStart('the compile check', r.error);
     if (r.status !== 0) {
       const lines = output.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
       const errors = [...new Set(lines.filter(l => /\berror [A-Z]+\d+\s*:/.test(l)))];
@@ -2679,8 +2975,14 @@ async function main() {
   }
   // Brings a kept copy to the tree under test (HEAD plus the folder's uncommitted files). Only files
   // that differ are written, so an unchanged file keeps its time and MSBuild skips its project.
+  // 2026-12-12 (PR 2 review, F1): each git step here blocks this thread; the lock files this run holds are touched before
+  // each one and after the copy (test-machine-lock.mjs touchHeld), beside the heartbeat's worker thread, so a lost worker
+  // never lets a waiter take this PC while the copy is brought up to date.
   function syncCopy(copy, head, dirty, commonDir) {
-    const g = (args, input) => execFileSync('git', args, { cwd: copy, encoding: 'utf8', windowsHide: true, input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
+    try { return syncCopySteps(copy, head, dirty, commonDir); } finally { touchHeld(); }
+  }
+  function syncCopySteps(copy, head, dirty, commonDir) {
+    const g = (args, input) => { touchHeld(); return execFileSync('git', args, { cwd: copy, encoding: 'utf8', windowsHide: true, input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 }); };
     const norm = (p) => { const r = path.resolve(p).replace(/\\/g, '/'); return process.platform === 'win32' ? r.toLowerCase() : r; };
     let fresh = false;
     let alternates = [];
@@ -2688,6 +2990,7 @@ async function main() {
     if (!alternates.includes(norm(path.join(commonDir, 'objects')))) {
       // A clone that reads this repository's objects: not a worktree, so `git worktree list` stays clean.
       dropCopy(copy);
+      touchHeld();
       execFileSync('git', ['clone', '-q', '--shared', '--no-checkout', commonDir, copy], { stdio: 'ignore', windowsHide: true });
       for (const key of ['core.autocrlf', 'core.eol', 'core.longpaths']) { const value = gitText(['config', '--get', key]); if (value) g(['config', key, value]); }
       fresh = true;
@@ -2799,7 +3102,7 @@ async function main() {
       if (asserts || others || missing) say(`RED-PROOF: RED ✓ — the tests fail on ${oldLabel} for ${(oldPlan ? oldNames : oldRun).join(', ')} (exit ${r.code}; ${asserts} of ${failedOld} failing test(s) by an assertion${extra ? `, ${extra}: check above that it is the bug` : ''}${failedOld < r.why.length ? `; ${r.why.length - failedOld} never ran there, as their file imports a file the change added` : ''}); files restored.`);
       else if (r.why.length && !failedOld) say(`RED-PROOF: NOT RED ✗ — no test ran on ${oldLabel} (exit ${r.code}): their file imports a file the change added, and none of its tests uses a name it imports from that file; files restored.`);
       else if (none) say(`RED-PROOF: NOT RED ✗ — no test ran on ${oldLabel} (exit ${r.code}: "${none[0]}"); check the test command and its file filter; files restored.`);
-      else if (!r.why.length) say(`RED-PROOF: NOT RED ✗ — the run fails on ${oldLabel} (exit ${r.code}), but no failing test was named (failure reasons not read from this runner); a crash or a run with no test proves nothing. Run the tests with a runner that names its failures (vitest, dotnet test); files restored.`);
+      else if (!r.why.length) say(`RED-PROOF: NOT RED ✗ — the run fails on ${oldLabel} (exit ${r.code}), but no failing test was named (failure reasons not read from this runner); a crash or a run with no test proves nothing. Run the tests with a runner that names its failures (vitest, dotnet test, node --test with its TAP or spec report); files restored.`);
       else say(`RED-PROOF: NOT RED ✗ — ${failedOld} test(s) fail on ${oldLabel} (exit ${r.code}), but none by an assertion (${[...new Set(r.why.filter(w => w.kind !== 'unrun').map(w => w.kind))].join(', ')}); a crash proves nothing. Make the test assert the behavior; files restored.`);
       if (!asserts && !others && !missing) ok = false;
     } else {
@@ -2866,7 +3169,7 @@ async function main() {
       // The names go unhidden (2026-11-17, audit: a test named with an env value came back as *** and matched no
       // test) and straight to stdout, not through say(): the line is base64, read by the machine that asked and
       // never shown or logged here.
-      else if (!partial && !sentNow.has(i)) process.stdout.write(caughtLine(i, r.why.filter(w => w.kind !== 'env').map(w => ({ name: w.name, runner: w.runner }))) + '\n');
+      else if (!partial && !sentNow.has(i)) process.stdout.write(caughtLine(i, r.why.filter(w => w.kind !== 'env' && !w.unfinished).map(w => ({ name: w.name, runner: w.runner }))) + '\n');
       settle(i, 'caught');
     }
     else {

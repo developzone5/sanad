@@ -5,6 +5,7 @@ import path from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
+import { askSecondPc } from '../../skills/gate/tests/second-pc-fixture.mjs';
 
 const script = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'scripts', 'remote', 'remote-preflight.sh');
 
@@ -100,8 +101,10 @@ function setup({ files = [], config = {}, settings = {}, noTimeout = false } = {
   fs.writeFileSync(path.join(gitDir, 'HEAD'), 'ref: refs/heads/main\n');
   const entries = Object.entries(config).map(([key, value]) => `\t${key.slice('sanad.'.length)} = ${JSON.stringify(value)}\n`);
   fs.writeFileSync(path.join(gitDir, 'config'), '[sanad]\n' + entries.join(''));
+  // 2026-12-11 (PR 1 item 3): the second PC is used only when the owner asked for it in this task (a temp state folder).
+  const { env: asked } = askSecondPc(repo, { state: path.join(root, 'state') });
   // The fake ssh first, then Git's tools (date, grep, tr), then the rest; one PATH key only.
-  const env = { ...gitEnv, PREFLIGHT_WAIT_SECONDS: '5', PREFLIGHT_STEP_SECONDS: '0', ...settings };
+  const env = { ...gitEnv, ...asked, PREFLIGHT_WAIT_SECONDS: '5', PREFLIGHT_STEP_SECONDS: '0', ...settings };
   for (const key of Object.keys(env)) if (key.toUpperCase() === 'PATH') delete env[key];
   env.PATH = noTimeout
     ? [bin, path.dirname(process.execPath), withoutTimeout(root)].join(path.delimiter)

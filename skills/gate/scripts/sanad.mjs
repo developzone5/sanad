@@ -11,8 +11,12 @@
 //   node sanad.mjs pr-body [--repo <repo>] [--notes <dir>] [--out <file>]   the evidence block for the PR text
 //   node sanad.mjs start ... --names <a,b> [--data <x>]   also runs the lines, the places search, the check lines, the second-look brief
 //   node sanad.mjs round   [--repo <repo>] [--notes <dir>]            runs the round's routine commands (run-steps.mjs)
-//   node sanad.mjs end     [--repo <repo>] [--notes <dir>]            runs pr-body, its check, and ready
+//   node sanad.mjs end     [--repo <repo>] [--notes <dir>]            runs pr-body and ready (its PR text item checks the text), then EXPLAIN THE TASK
 //   node sanad.mjs clean   [--task] [--repo <repo>] [--keep <dir>]    removes merged Sanad worktrees (worktree-clean.mjs)
+//   node sanad.mjs remote  [--repo <repo>] [--notes <dir>] --words "<the owner's words>"   the second PC for this task only
+//                          when the owner typed that he wants it (second-pc.mjs)
+//   node sanad.mjs ci-answer --repo <repo> [--notes <dir>] --words "<the owner's whole reply>"   saves the owner's yes or no to
+//                          "Does this repository's CI run the full test suite on every pull request?" (sanad.suiteInCi)
 //
 // 2026-11-19: the notes folder was picked by hand, the path lists were typed three times a round, three
 // files gave three step orders, the owner heard "10 minutes" when 28 were left, a suite ran four times,
@@ -26,8 +30,8 @@
 //   `start --names`, `round` and `end` run the printed steps in order through run-steps.mjs, which prints only the
 //   record lines it checked on disk; the guards credit a plain run of `sanad.mjs round` as the evidence runs it holds.
 // - A missing or broken record file reads as "not done". No command here stops on one.
-// - `next` reads no file of the repository but its CI files (.github/workflows, C6 2026-12-08); with more than 200 untracked files it says so and reads no
-//   proof record for that tree.
+// - `next` reads no file of the repository (2026-12-13, owner: no CI file is read either); with more than 200 untracked
+//   files it says so and reads no proof record for that tree.
 import cp from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -39,19 +43,29 @@ import { requestStart, report as timerReport, workMinutes, sessionTimer } from '
 import { readRecord, codeFingerprint, recordKey, oldEntries } from './proof-record.mjs';
 import { foreignLine as foreignText } from './change-set.mjs';
 import { TEST_FILE } from './check-ticket-lines.mjs';
-import { beforeProofPassed, notesInputs, BEFORE_PROOF_FILES, readFullRun, fullRunFits, cacheFile, workTree } from './pre-review-cache.mjs';
-import { sessionRuns, seenReceipts, seenRecord, reviewRecord, firstRound, taskStartSeen, shapeLine, launchPrompts, recordLine } from './trusted.mjs';
+import { ticketIdsIn, ticketRule, ticketTextOf } from './check-commits.mjs';
+import { beforeProofPassed, notesInputs, BEFORE_PROOF_FILES, readFullRun, fullRunFits, fullRunNotesFit, notesKey, cacheFile, workTree } from './pre-review-cache.mjs';
+import { sessionRuns, seenReceipts, seenRecord, reviewRecord, firstRound, taskStartSeen, launchPrompts, recordLinesOf, recordLine, RECORD_WORD } from './trusted.mjs';
+import { codexHere, modelsFile, taskWriter } from './models.mjs';
+import { isFirstTask } from './first-task.mjs';
 import { startRoundRecord, HELD_LINE, ownRoundCall, launchTimes, seenRounds, roundHolds, roundReceipts, roundReceiptWhy, fullRunTime, filteredRunSeen } from './run-record.mjs';
-import { due, render, switchLines, stopFor, breakPlan, budgetLine, askOwner, pathFor, pageSide, GATE_DIR, REMOTE_DIR, q } from './steps.mjs';
+import { due, render, switchLines, breakPlan, pathFor, pageSide, GATE_DIR, REMOTE_DIR, q, TEXT_NO_SUITE } from './steps.mjs';
 import { readProject, projectLines } from './project.mjs';
-import { planFacts } from './plan-places.mjs';
+import { planFacts, ADDED_MARK } from './plan-places.mjs';
+import { testsReading, narrowRun } from './helper-tests.mjs';
 import { browserState } from './browser-check.mjs';
 import { specFor, writeSpec } from './specs.mjs';
 import { ranCommand, ranTests, remoteWords } from './test-runs.mjs';
+import { remoteCommand } from './evidence.mjs';
 import { holdToLimit, heldLine, coreLimit, modeLine } from './cores.mjs';
 // The task's own folder on the test machine (2026-12-06, task-folder.mjs); a copy without the remote tools writes local specs.
-let folderThere = () => '';
-try { const t = await import(new URL('../../../scripts/remote/task-folder.mjs', import.meta.url)); folderThere = (top, project) => t.taskFolder(project, t.nameOf(top)); } catch { /* no remote tools here */ }
+// 2026-12-11 (owner, PR 1 item 3): "Sanad uses the second PC only when I type in plain English that I want it, and only
+// for that task. Its name and address stay saved in the settings. Without that sentence all work runs on this PC, even when
+// the settings name a second PC." Every remote decision here reads second-pc.mjs: secondPc (is it on for this task, and
+// its folder there) and recordAsk (`sanad.mjs remote --words`). A copy without the remote tools has no second PC.
+let secondPcOf = (top) => ({ on: false, host: '', why: 'no-tools' });
+let remoteTools = null;
+try { remoteTools = await import(new URL('../../../scripts/remote/second-pc.mjs', import.meta.url)); secondPcOf = (top, notes) => remoteTools.secondPc(top, { notes }); } catch { /* no remote tools here */ }
 
 export const EVIDENCE_OPEN = (tree) => `<!-- sanad-evidence tree=${tree} -->`;
 export const EVIDENCE_CLOSE = '<!-- /sanad-evidence -->';
@@ -59,6 +73,8 @@ export const EVIDENCE_MARK = /<!-- sanad-evidence tree=([0-9a-f]*) -->/;
 const FOREIGN_LIMIT = 200;
 // The time budget of each size, in work minutes (2026-11-30, owner, light path A task 3): the targets on the timed
 // small ticket. `git config sanad.budgetSmall|budgetMedium|budgetBig <minutes>` sets one; a text change uses Small's.
+// 2026-12-12 (owner, PR 2 item 6): "Budgets are shown, never enforced." The budget and the minutes used are printed
+// (ready, pr-body, and next once past it); nothing stops at it, and no note goes to the end list because of it.
 export const BUDGET_DEFAULTS = { small: 20, medium: 40, big: 75 };
 /** The budget of a lane: { size, minutes, from }. `sw` holds the sanad.* settings, keys in lower case. */
 export function budgetOf(lane, sw = {}) {
@@ -78,185 +94,51 @@ export function taskTimer(notes, top) {
   const name = path.basename(String(top || '')).replace(/[^A-Za-z0-9_.-]/g, '_');
   return active && name && path.basename(active).endsWith('-' + name) ? active : '';
 }
-// The suite of a small change with no CI job named (2026-11-30, owner, light path A task 1).
-export const SMALL_CI = "the PR's CI checks (a small change runs no full suite on the test machine)";
-// The sizes whose full suite is left to CI (lane names and the size check's names): small, and text (tiny).
-export const CI_SIZES = ['small', 'text', 'tiny'];
-// 2026-12-08 (owner, last fix part 2, C6; test 11 problem 12): "The PR text says 'left to CI' for a side only when the
-// repo's CI really runs that side's suite. Where it does not, a Small task runs that side's suite once and the text says
-// so." The repo's CI files are read, simply: a workflow that runs on a push or a pull request, with a step whose `run:`
-// holds a test command, in the side's folder (`working-directory:` of the step or the job, or `cd <folder>` before it),
-// or at the top naming a path in the folder (`dotnet test Larkspur/Larkspur.sln`). What it cannot tell is not left to CI.
-const TEST_RUN = /\b(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test(?::\S+)?|npx\s+vitest|vitest|jest|mocha|node\s+--test|dotnet\s+test|pytest|go\s+test|cargo\s+test|mvn\b[^\n]*\btest|gradlew?\b[^\n]*\btest)\b/;
-const cleanDir = (d) => String(d || '').trim().replace(/^['"]|['"]$/g, '').replace(/\\/g, '/').replace(/^\.\/?/, '').replace(/\/+$/, '');
-// Review by Codex (2026-12-08): a test command that names one test file or a test filter runs part of the suite, never
-// the suite (`npx vitest run smoke.test.ts`, `dotnet test --filter Smoke`).
-// 2026-12-09 (review by Codex, note 8): a test file of another language too (test_x.py, x_test.py, x_test.go, x_spec.rb,
-// FooTest.java, FooTests.cs), a pytest node id (file.py::name), and the filters of go, maven and gradle (-run, -Dtest=,
-// --tests). A project or a solution (`dotnet test Api/Api.Tests.csproj`) is still the whole suite.
-const PART_RUN = /(?:^|[\s/'"=])(?:test_[\w.-]*\.py|[\w.-]+_test\.(?:py|go)|[\w.-]+_spec\.rb|[\w.-]*(?:Tests?|Spec)\.(?:java|kt|cs|scala|php))\b|\S+\.(?:test|spec)\.[cm]?[jt]sx?\b|\S+\.py::\S+|\s(?:-t|--grep|--filter|--testNamePattern|--test-name-pattern|-k|-run|--tests|-Dtest|-m|--lf|--last-failed|--deselect|--changed|--onlyChanged|--findRelatedTests|--shard|--testPathPattern|--testPathPatterns)(?:[\s=]|$)/;
-// Review by Codex (2026-12-09, note 9): the rule is "a flag that selects tests", so the selecting flags of pytest (-m, --lf,
-// --deselect), jest and vitest (--changed, --onlyChanged, --findRelatedTests, --shard, --testPathPattern) count too.
+// The suite left to CI with no CI job named (2026-11-30, owner, light path A task 1).
+// 2026-12-12 (owner, PR 2 item 2): "The full suite runs on the project's own GitHub CI for every task size; it runs locally
+// once only when the project's CI lacks it." So every size leaves it to CI when the owner said the repo's CI runs it
+// (suiteInCi); a text change keeps no suite run at all, CI or not, as before.
+export const SMALL_CI = "the PR's CI checks (the full suite runs on the repo's CI, not on the test machine)";
+// The sizes whose full suite may be left to CI (lane names and the size check's names).
+export const CI_SIZES = ['tiny', 'text', 'small', 'medium', 'big'];
+const TEXT_SIZES = ['tiny', 'text'];
+// 2026-12-13 (Codex re-check r4, PR 110 F5): what ready, the PR text and the steps say of a text-only change's suite
+// (steps.mjs TEXT_NO_SUITE, one text for all three).
+export { TEXT_NO_SUITE };
 /**
- * The test command of a step's run, from its first word: its own line, and each next line a trailing backslash joins to it
- * (2026-12-09, review by Codex, note 9: a test file on the continuation line was not read).
+ * Whether the full suite of a change of this size is left to CI: a text change always (it runs no suite), a code change
+ * when the owner said yes (`cover`: suiteInCi). An unknown size is never left to CI. ready, pr-body and the steps read
+ * this one rule.
  */
-function testCommand(run) {
-  const ls = run.slice(run.search(TEST_RUN)).split('\n');
-  let cmd = ls[0];
-  // Review by Codex (2026-12-09, note 10): a PowerShell backtick and a cmd caret end a line that goes on too.
-  for (let i = 1; /[\\`^]\s*$/.test(cmd) && i < ls.length; i++) cmd = cmd.replace(/[\\`^]\s*$/, ' ') + ls[i];
-  return cmd;
+export function leftToCi(size, cover) {
+  if (!CI_SIZES.includes(String(size || ''))) return false;
+  return TEXT_SIZES.includes(size) || Boolean(cover && cover.all);
 }
+// 2026-12-12 (owner, PR 2 item 8): "Delete the old slow path and the old sanad.* switches it used." sanad.stopRound,
+// sanad.lateCheckLines and sanad.outsideList are read by nothing any more: one still set changes nothing and blocks
+// nothing. Session start names each one once, with what took its place; its RETIRED_KEYS list (hooks/session-start.js) is
+// the one source (review F15: the unused copy here is gone).
+// 2026-12-13 (owner, CI answer, PR 110): "PR 110, the CI reader: delete it completely. No workflow file is read or parsed.
+// Instead one saved answer per repository: at the first plan stop Sanad asks the owner once, "Does this repository's CI
+// run the full test suite on every pull request? yes or no", and saves it per repository and machine (git config
+// sanad.suiteInCi). yes: the full suite is left to CI. no, or no answer yet: the suite runs here once. One line in the task
+// says which and why." The workflow reader of earlier rounds (C6 2026-12-08 to CI rule r5) is gone with its tests.
+export const SUITE_IN_CI = 'sanad.suiteInCi';
+export const CI_QUESTION = "Does this repository's CI run the full test suite on every pull request? yes or no";
 /**
- * The workflow's triggers that run on a pull request of the task: { pr: boolean } read from its `on:` part. Review by
- * Codex (2026-12-08): a push only to main runs nothing on a feature PR. A pull_request trigger counts when it has no
- * branch filter or its filter names `base` (the PR's base branch); a push counts only with no branch filter (it runs on
- * the feature branch's own push). A filter with no known base, or a form it cannot read, does not count.
+ * The owner's answer for this repository: { all, answer, line, ask }. `all`: the suite is left to CI (exactly "yes");
+ * `answer`: 'yes', 'no', '' (not asked yet) or 'other'; `line`: the one CI line of the task; `ask`: the question, only
+ * when no answer is saved. Read only from the repository's own config file with no include followed (--local
+ * --no-includes): no file of the repository, no include and no global setting can set it.
  */
-export function ciRunsOnPr(head, base = '') {
-  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const inline = /^(?:on|"on"|'on'|true):[ \t]*(\S.*)$/m.exec(head);
-  if (inline) return inline[1].replace(/[[\]"']/g, ' ').split(/[\s,]+/).some((w) => /^(?:pull_request(?:_target)?|push)$/.test(w));
-  const ls = head.split(/\r?\n/);
-  const at = ls.findIndex((l) => /^(?:on|"on"|'on'|true):\s*$/.test(l));
-  if (at < 0) return false;
-  const trig = [];
-  let cur = null;
-  for (const l of ls.slice(at + 1)) {
-    if (!l.trim() || /^\s*#/.test(l)) continue;
-    const ind = l.length - l.trimStart().length;
-    if (ind === 0) break;
-    // 2026-12-09 (review by Codex, note 6): the rest of the trigger's own line is its text too, so the flow form
-    // `push: {branches: [main]}` keeps its filter.
-    const t = /^\s*['"]?([\w-]+)['"]?\s*:(.*)$/.exec(l);
-    if (!cur || ind <= cur.ind) { if (t) { cur = { name: t[1], ind, text: t[2].trim() ? t[2] + '\n' : '' }; trig.push(cur); } continue; }
-    cur.text += l + '\n';
-  }
-  // Review by Codex (2026-12-09, notes 7 and 8): a key may be quoted ('tags':), and only the values of `branches` or
-  // `branches-ignore` name branches: a `paths: [staging]` beside them is no branch. Their values are read in each YAML form
-  // (`[a, b]`, one value, or a `- a` list under the key) and matched as GitHub matches them: * within a name, ** across
-  // slashes, ? one sign, and a later !pattern takes a name out. A list that cannot be read counts for nothing.
-  const key = (k) => new RegExp(`(?:^|[\\s{,])['"]?${k}['"]?\\s*:`, 'm');
-  const unq = (s) => s.trim().replace(/^['"]|['"]$/g, '').trim();
-  const values = (text, k) => {
-    const flow = new RegExp(`(?:^|[\\s{,])['"]?${k}['"]?\\s*:\\s*\\[([^\\]]*)\\]`, 'm').exec(text);
-    if (flow) return flow[1].split(',').map(unq).filter(Boolean);
-    const one = new RegExp(`(?:^|[\\s{,])['"]?${k}['"]?\\s*:[ \\t]*([^\\s,{}\\[\\]#][^,{}\\n#]*)`, 'm').exec(text);
-    if (one) return [unq(one[1])].filter(Boolean);
-    const ls = text.split('\n');
-    const i = ls.findIndex((l) => new RegExp(`^\\s*['"]?${k}['"]?\\s*:\\s*(?:#.*)?$`).test(l));
-    if (i < 0) return [];
-    const ind = ls[i].length - ls[i].trimStart().length, out = [];
-    for (const l of ls.slice(i + 1)) {
-      if (!l.trim() || /^\s*#/.test(l)) continue;
-      const m = /^(\s*)-\s+(.+?)\s*(?:#.*)?$/.exec(l);
-      if (!m || m[1].length < ind) break;
-      out.push(unq(m[2]));
-    }
-    return out.filter(Boolean);
-  };
-  const glob = (p) => new RegExp('^' + p.split(/(\*\*|\*|\?)/).map((s) => (s === '**' ? '.*' : s === '*' ? '[^/]*' : s === '?' ? '.' : esc(s))).join('') + '$');
-  const hits = (list, b) => { let r = false; for (const p of list) { if (p.startsWith('!')) { if (glob(p.slice(1)).test(b)) r = false; } else if (glob(p).test(b)) r = true; } return r; };
-  return trig.some((t) => {
-    const only = key('branches').test(t.text), ignore = key('branches-ignore').test(t.text);
-    if (/^pull_request(?:_target)?$/.test(t.name)) {
-      if (!only && !ignore) return true;
-      const list = values(t.text, only ? 'branches' : 'branches-ignore');
-      if (!base || !list.length) return false;
-      return only ? hits(list, base) : !hits(list, base);
-    }
-    // 2026-12-09 (review by Codex, note 7): a push with a tags filter and no branch filter runs on tags only.
-    return t.name === 'push' && !only && !ignore && !key('tags(?:-ignore)?').test(t.text);
-  });
-}
-/**
- * The test steps of one workflow file: [{ dir, run }] (dir: '' for the top, null when it cannot be told). `base`: the PR's
- * base branch, for the triggers' branch filters (ciRunsOnPr).
- */
-export function ciTestSteps(text, base = '') {
-  const lines = String(text || '').split(/\r?\n/);
-  const out = [];
-  const indent = (l) => l.length - l.trimStart().length;
-  const jobsAt = lines.findIndex((l) => /^jobs:\s*$/.test(l));
-  if (jobsAt < 0) return out;
-  if (!ciRunsOnPr(lines.slice(0, jobsAt).join('\n'), base)) return out;
-  // The workflow's own `defaults: run: working-directory:` holds for every job that sets none.
-  const fileDir = (lines.slice(0, jobsAt).map((l) => /^\s+working-directory:\s*(.+)$/.exec(l)).find(Boolean) || [])[1] || '';
-  let jobDir = fileDir, stepsIndent = -1, step = null;
-  const flush = () => {
-    if (!step || !TEST_RUN.test(step.run)) { step = null; return; }
-    const wd = step.wd !== undefined ? step.wd : jobDir;
-    const dir = /\$\{\{/.test(wd) ? null : cleanDir(wd);
-    // A `cd <folder>` before the test command moves it there (a cd with a variable cannot be told).
-    const cdm = /(?:^|[;&|\n]\s*)cd\s+([^\s;&|]+)/.exec(step.run.slice(0, step.run.search(TEST_RUN)));
-    const cd = cdm ? (/[$`]/.test(cdm[1]) ? null : cleanDir(cdm[1])) : '';
-    out.push({ dir: dir === null || cd === null ? null : [dir, cd].filter(Boolean).join('/'), run: step.run });
-    step = null;
-  };
-  for (let i = jobsAt + 1; i < lines.length; i++) {
-    const l = lines[i];
-    if (!l.trim() || /^\s*#/.test(l)) continue;
-    const at = indent(l);
-    if (at === 0) break;
-    if (at === 2 && /^\s*[\w.-]+:\s*$/.test(l)) { flush(); jobDir = fileDir; stepsIndent = -1; continue; }   // a new job
-    if (/^\s*steps:\s*$/.test(l)) { flush(); stepsIndent = at; continue; }
-    const item = /^(\s*)-\s+(.*)$/.exec(l);
-    if (stepsIndent >= 0 && item && item[1].length >= stepsIndent && item[1].length <= stepsIndent + 2) { flush(); step = { run: '', wd: undefined }; }
-    const body = item && step && item[1].length <= stepsIndent + 2 ? item[2] : l.trim();
-    const wd = /^working-directory:\s*(.+)$/.exec(body);
-    if (wd) { if (step) step.wd = wd[1]; else jobDir = wd[1]; continue; }
-    const run = /^run:\s*(.*)$/.exec(body);
-    if (run && step) {
-      // 2026-12-09 (review by Codex, note 9): every line of the run is read. The lines that belong to it are deeper than
-      // its `run:` key (two past the dash of `- run:`); a folded `>` block and a plain value on more lines join with spaces.
-      const col = item && item[1].length <= stepsIndent + 2 ? item[1].length + 2 : at;
-      const block = [];
-      while (i + 1 < lines.length && (!lines[i + 1].trim() || indent(lines[i + 1]) > col)) block.push(lines[++i].trim());
-      if (/^\|[-+]?\s*$/.test(run[1])) step.run = block.join('\n');
-      else if (/^>[-+]?\s*$/.test(run[1])) step.run = block.join('\n').replace(/([^\n])\n(?=[^\n])/g, '$1 ');
-      else step.run = [run[1], ...block].filter((x) => x.trim()).join(' ');
-    }
-  }
-  flush();
-  return out;
-}
-/**
- * Whether the repo's CI runs the suite of every side of the task (the top when it has none): { all, missing: [{ name, why }] }.
- * One side CI does not run is enough to run the full suite here once.
- */
-export function ciCoverage(top, task, base = '') {
-  const sides = sidesOfTask(task);
-  const missing = [];
-  for (const s of sides.length ? sides : [{ name: 'tests', cwd: '' }]) { const r = ciRunsSuite(top, s, base); if (!r.runs) missing.push({ name: s.name, why: r.why }); }
-  return { all: !missing.length, missing };
-}
-/** The PR text's words for a suite CI does not run: which side, and why. */
-const notByCi = (cover) => `the repo's CI does not run the suite of ${cover.missing.map((m) => `${m.name} (${m.why})`).join('; ')}`;
-/**
- * Whether the repo's CI runs the suite of a side: { runs, why }. `side`: a side ({ cwd }) or a folder; '' is the top.
- * The check reads `.github/workflows/*.yml|yaml` of the repository at its top. `base`: the PR's base branch (a remote
- * ref such as origin/staging is read as staging); with none, `git config sanad.integration`.
- */
-export function ciRunsSuite(repo, side, base = '') {
-  const top = git(repo, ['rev-parse', '--show-toplevel']) || path.resolve(repo);
-  const into = String(base || git(top, ['config', '--get', 'sanad.integration']) || '').trim().replace(/^(?:refs\/remotes\/)?origin\//, '');
-  const folder = typeof side === 'string' ? side : side && side.cwd ? side.cwd : '';
-  const rel = cleanDir(folder ? path.relative(top, path.resolve(top, folder)) : '');
-  const where = rel || 'the repository top';
-  const dir = path.join(top, '.github', 'workflows');
-  let names = [];
-  try { names = fs.readdirSync(dir).filter((n) => /\.ya?ml$/i.test(n)).sort(); } catch { return { runs: false, why: `the repo has no CI files (.github/workflows), so no CI job is known to run the tests in ${where}` }; }
-  for (const n of names) {
-    for (const s of ciTestSteps(readText(path.join(dir, n)), into)) {
-      if (s.dir === null) continue;
-      // The test command's own line: one naming a test file or a filter runs part of the suite only.
-      if (PART_RUN.test(testCommand(s.run))) continue;
-      const named = !s.dir && rel && new RegExp(`(?:^|[\\s'"=])(?:\\./)?${rel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:/|\\s|$)`).test(s.run.slice(s.run.search(TEST_RUN)));
-      if (s.dir === rel || named) return { runs: true, why: `.github/workflows/${n} runs \`${s.run.split('\n').find((x) => TEST_RUN.test(x)).trim().slice(0, 100)}\` in ${where}` };
-    }
-  }
-  return { runs: false, why: `no CI job in .github/workflows runs a test command in ${where}` };
+export function suiteInCi(top) {
+  const v = git(top, ['config', '--local', '--no-includes', '--get', SUITE_IN_CI]);
+  const said = v === null ? '' : v;
+  const key = `git config ${SUITE_IN_CI}`;
+  if (said === 'yes') return { all: true, answer: 'yes', line: `CI: the full suite is left to CI — the owner said yes (${key})` };
+  if (said === 'no') return { all: false, answer: 'no', line: `CI: the full suite runs here once — the owner said no (${key})` };
+  if (!said) return { all: false, answer: '', ask: CI_QUESTION, line: `CI: the full suite runs here once — not asked yet (${key} is not set)` };
+  return { all: false, answer: 'other', line: `CI: the full suite runs here once — ${key} holds "${said.replace(/\s+/g, ' ').slice(0, 40)}", not yes or no` };
 }
 /** One folder, written either way (slashes, a trailing slash, and on Windows the letter case). */
 // 2026-12-01 (CI on main, the Windows runner): a receipt keeps the folder's real path (C:/Users/runneradmin/...) and a
@@ -382,31 +264,40 @@ export function reviewReported(pin, reviews, reports, reportFiles) {
 // The finish times of the reports the other engine left in the notes folder (codex-review.md, codex-whole.md,
 // claude-fresh.md, ...). The folder is the one notes-dir.mjs names. An empty file is no report.
 const FINISHED_REPORT = /^[ \t]*(?:[-*•>#]+[ \t]*)?[`*_]*RECOMMEND:[`*_ \t]*(?:PASS|FAIL)(?![|\w])/m;
+// 2026-12-12 (owner, PR 3 item 1, D2): on a Claude task with no Codex on the machine, the other engine's seat is the second
+// reviewer, a fresh `claude -p` process; its reports are second-review.md and second-bigfix-<r>.md.
+// A Claude task reads both prefixes (codex-* when Codex is here, second-* when not); a Codex task reads claude-*.
+export const otherPrefixes = (engine) => (engine === 'codex' ? ['claude-'] : ['codex-', 'second-']);
 /** Whether the other engine's read of the fix of check `round` (<other>-bigfix-<round>.md) finished after `after` (ms). */
 export function bigFixRead(dir, engine, round, after) {
   if (!dir || !Number.isInteger(Number(round))) return false;
   let folder = dir;
   try { const p = notesDir?.paths?.(dir)?.dir; if (typeof p === 'string' && p) folder = p; } catch { /* the folder as given */ }
-  const file = path.join(folder, `${engine === 'codex' ? 'claude-' : 'codex-'}bigfix-${Number(round)}.md`);
-  try {
-    const st = fs.statSync(file);
-    return st.isFile() && st.size > 0 && (!Number.isFinite(after) || st.mtimeMs > after) && FINISHED_REPORT.test(readText(file).replace(/^﻿/, ''));
-  } catch { return false; }
+  return otherPrefixes(engine).some((prefix) => {
+    const file = path.join(folder, `${prefix}bigfix-${Number(round)}.md`);
+    try {
+      const st = fs.statSync(file);
+      return st.isFile() && st.size > 0 && (!Number.isFinite(after) || st.mtimeMs > after) && FINISHED_REPORT.test(readText(file).replace(/^﻿/, ''));
+    } catch { return false; }
+  });
 }
 export function otherReports(dir, engine, every = false, { firstRoundOnly = false } = {}) {
   const out = [];
   if (!dir) return out;
   let folder = dir;
   try { const p = notesDir?.paths?.(dir)?.dir; if (typeof p === 'string' && p) folder = p; } catch { /* the folder as given */ }
-  const prefix = engine === 'codex' ? 'claude-' : 'codex-';
+  const prefixes = otherPrefixes(engine);
   // `every`: the reports of both engines (a task run natively in Codex has codex-* seats and a claude-fresh seat).
-  const wanted = (n) => n.startsWith(prefix) || (every && (n.startsWith('codex-') || n.startsWith('claude-')));
+  const wanted = (n) => prefixes.some((p) => n.startsWith(p)) || (every && (n.startsWith('codex-') || n.startsWith('claude-')));
   try {
     for (const n of fs.readdirSync(folder)) {
       if (!wanted(n.toLowerCase()) || !/\.md$/i.test(n)) continue;
       // Review (task 1 PR): a re-check's report (codex-recheck-<round>….md) never fills a first-round seat.
       // Review (2026-11-29, Codex note 3): nor does the other engine's read of a large fix (codex-bigfix-<round>.md).
       if (firstRoundOnly && /re-?check|bigfix/i.test(n)) continue;
+      // 2026-12-12 (Codex review PR 111 F20): the second reviewer writes its first-round report under one name only
+      // (review-brief.mjs: second-review.md); any other second-*.md (an old copy, a hand-made file) fills no seat.
+      if (firstRoundOnly && n.toLowerCase().startsWith('second-') && n.toLowerCase() !== 'second-review.md') continue;
       const st = fs.statSync(path.join(folder, n));
       // 2026-11-28 (owner, batch c note 7): a stopped run can leave an error text or half a report; a report counts as
       // finished only when it holds its verdict line (RECOMMEND: PASS or FAIL, the first line the brief asks for).
@@ -501,6 +392,19 @@ export function markWords(mark) {
   let cur = '', has = false, quote = '';
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
+    // 2026-12-13 (Codex re-check r2, PR 110 F12): inside double quotes \" is a quote mark of the word, as in a shell, so
+    // --grep "say \"hi\"" stays `say "hi"` (it became `say \hi"`). Single quotes and other backslashes stay as written.
+    // 2026-12-13 (Codex re-check r2, PR 110 F13): backslashes before a quote mark are counted, so "C:\My Tests\\" closes
+    // its quote: an even count is half as many backslashes and the closing quote, an odd count adds a quote mark to the
+    // word. Backslashes before any other sign stay as written.
+    if (quote === '"' && c === '\\') {
+      let k = 1;
+      while (text[i + k] === '\\') k++;
+      if (text[i + k] !== '"') { cur += text.slice(i, i + k); i += k - 1; continue; }
+      cur += '\\'.repeat(Math.floor(k / 2)) + (k % 2 ? '"' : '');
+      i += k % 2 ? k : k - 1;
+      continue;
+    }
     if (quote) { if (c === quote) quote = ''; else cur += c; continue; }
     if (c === "'" || c === '"') { quote = c; has = true; continue; }
     if (c === '\\' && (text[i + 1] === "'" || text[i + 1] === '"')) { cur += text[++i]; has = true; continue; }
@@ -520,31 +424,99 @@ export function sameCommand(words, mark) {
   return want.length > 0 && want.length === got.length && program(want[0]) === program(got[0]) && want.slice(1).every((w, i) => w === got[i + 1]);
 }
 
+/** A program `word` run in folder `at` is the program `want` of a command run in `wantAt`: a `want` with no folder in it is
+ * compared by its name alone (sameCommand); one named by a path (`./tools/check`) is that very file. Each program's path is
+ * made whole first, as written, and then its folder is read by its real name, as sameFolder does (PR #112, macOS and
+ * Windows CI: a repository reached through a link, as /var is /private/var on macOS, or a Windows short name such as
+ * RUNNER~1, made the suite's own program not count). A path through a link counts as the file it reaches; a `..` taken
+ * from a linked folder is not the same file as one taken from the real folder (Codex re-check r11). */
+function samePath(word, at, want, wantAt) {
+  const s = (w) => String(w || '').replace(/\\/g, '/');
+  if (!s(want).includes('/')) return true;
+  const key = (w) => { const x = s(w).replace(/\.(?:exe|cmd|bat)$/i, ''); return process.platform === 'win32' ? x.toLowerCase() : x; };
+  const real = (folder, w) => { const f = path.resolve(String(folder), String(w)); return path.join(realFolder(path.dirname(f)), path.basename(f)); };
+  return s(word).includes('/') && key(real(at, word)) === key(real(wantAt, want));
+}
 /**
  * The exact evidence command of the suite `mark`, for the printed steps (2026-11-29, owner, task 4 item 23): the spec
  * file in `dirs` (the task's evidence folders, one level) whose command is the suite word for word; with none, the line
  * says to write one there. It only prints; no record or check reads it.
+ * 2026-12-13 (Codex re-check r2, PR 110 F7): `cwd` (the folder the command runs in, null: any): a spec counts only when
+ * it runs there and, when the command names its program by a path (`./tools/check`), that very file (samePath).
+ * 2026-12-13 (Codex re-check r2, PR 110 F6): a saved test-machine command (ssh) counts only when its own `cd <folder> &&`
+ * is that folder on the task's clone there (`remote`: the clone's folder, second-pc.mjs; `top`: the repository here). A
+ * root `cd /d C:\work\web && pytest` is the web/ part, never the root suite. Not certain (no clone known, no plain cd):
+ * not reused.
  */
-export function suiteRunCommand(dirs, mark) {
+export function suiteRunCommand(dirs, mark, cwd = null, { top = '', remote = '' } = {}) {
   const tool = `node ${q(`${GATE_DIR}/evidence.mjs`)} --spec`;
+  const want = markWords(mark);
+  const here = (spec, words) => cwd === null || (typeof spec.cwd === 'string' && sameFolder(spec.cwd, cwd) && samePath(words[0], spec.cwd, want[0], cwd));
+  const there = (spec) => cwd === null || (Boolean(top) && Boolean(remote) && remoteAt(spec.executable, spec.args) === remoteFolder(remote, top, cwd));
   for (const dir of (Array.isArray(dirs) ? dirs : []).filter(Boolean)) {
     let names = [];
     try { names = fs.readdirSync(dir).filter((n) => n.toLowerCase().endsWith('.json') && n !== 'metadata.json').sort(); } catch { continue; }
     for (const n of names) {
       const spec = readJson(path.join(dir, n));
-      if (spec && typeof spec.executable === 'string' && Array.isArray(spec.args) && (sameCommand([spec.executable, ...spec.args], mark) || sameCommand(remoteWords(spec), mark))) return `${tool} ${q(path.join(dir, n).replace(/\\/g, '/'))}`;
+      if (!spec || typeof spec.executable !== 'string' || !Array.isArray(spec.args)) continue;
+      const local = [spec.executable, ...spec.args], remoteRun = remoteWords(spec);
+      if ((sameCommand(local, mark) && here(spec, local)) || (sameCommand(remoteRun, mark) && here(spec, remoteRun) && there(spec))) return `${tool} ${q(path.join(dir, n).replace(/\\/g, '/'))}`;
     }
   }
   const where = (Array.isArray(dirs) && dirs.find(Boolean)) || '<notes>/evidence';
   return `${tool} ${q(`${String(where).replace(/\\/g, '/')}/suite.json`)} (write that spec first: {"executable","args","cwd","outputRoot"} for \`${Array.isArray(mark) ? mark.join(' ') : mark}\`)`;
 }
+// The folder of a test-machine line: its one `cd <folder> &&` before the command (slashes forward, lower case), or null.
+const slashLow = (p) => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+function remoteAt(executable, args) {
+  const run = remoteCommand(executable, Array.isArray(args) ? args : []);
+  const cd = run && /^\s*cd\s+(?:\/d\s+)?("[^"]+"|\S+)\s*&&\s*$/i.exec(run.before);
+  return cd ? slashLow(cd[1].replace(/"/g, '')) : null;
+}
+// The folder `dir` (here, inside `top`) on the clone `root` there; undefined when `dir` is not inside `top`.
+function remoteFolder(root, top, dir) {
+  const inside = path.relative(path.resolve(top), path.resolve(dir)).replace(/\\/g, '/');
+  if (inside.startsWith('..') || path.isAbsolute(inside)) return undefined;
+  return slashLow(inside ? `${slashLow(root)}/${inside}` : root);
+}
 
 // The folder the suite runs in: the one that holds a file the command names, else the one with its package.json.
-function suiteFolder(f, words) {
-  const dirs = [f.top, ...sidesOfTask(f.task).map((x) => path.resolve(f.top, String(x.cwd || '.')))];
+// { known, dirs }: `known` that folder (null when neither tells it), `dirs` the folders it may run in (the top first).
+function suiteDirs(top, task, words) {
+  const dirs = [...new Set([top, ...sidesOfTask(task).map((x) => path.resolve(top, String(x.cwd || '.')))])];
   const named = words.slice(1).filter((w) => /[\\/.]/.test(w) && !w.startsWith('-') && w !== '.');
-  return dirs.find((d) => named.some((w) => fs.existsSync(path.join(d, w))))
-    || (/^(?:npm|npx|pnpm|yarn)(?:\.cmd)?$/i.test(words[0] || '') && dirs.find((d) => fs.existsSync(path.join(d, 'package.json')))) || f.top;
+  const known = dirs.find((d) => named.some((w) => fs.existsSync(path.join(d, w))))
+    || (/^(?:npm|npx|pnpm|yarn)(?:\.cmd)?$/i.test(words[0] || '') && dirs.find((d) => fs.existsSync(path.join(d, 'package.json')))) || null;
+  return { known, dirs };
+}
+function suiteFolder(f, words) { return suiteDirs(f.top, f.task, words).known || f.top; }
+/**
+ * 2026-12-13 (Codex re-check r2, PR 110 F4): a passing receipt of the suite `mark` (ranCommand: the same words) counts
+ * only when it ran in the folder the suite runs in here (suiteFolder: a root `pytest` run under web/ is part of the suite),
+ * and, when the suite names its program by a path (`./tools/check`), ran that very file (`./docs/check` is another
+ * program). On the test machine the folder is the line's own `cd <folder> &&`, told by its place in the repository there,
+ * and the program's path is compared as written. `top`, `task`: the repository top and the task (for suiteFolder).
+ */
+export function ranSuite(r, mark, top, task) {
+  if (!r || !ranCommand(r, mark)) return false;
+  const want = markWords(mark), dir = suiteDirs(top, task, want).known || top;
+  const args = Array.isArray(r.args) ? r.args : [];
+  const slashed = (w) => String(w || '').replace(/\\/g, '/');
+  const hasPath = (w) => slashed(w).includes('/');
+  const abs = (w) => /^(?:\/|[A-Za-z]:\/)/.test(slashed(w));
+  const key = (w) => { const s = slashed(w).replace(/\.(?:exe|cmd|bat)$/i, ''); return process.platform === 'win32' ? s.toLowerCase() : s; };
+  if (sameCommand([r.executable, ...args], mark)) {
+    if (!r.cwd || !sameFolder(r.cwd, dir)) return false;
+    return samePath(r.executable, r.cwd, want[0], dir);
+  }
+  const there = remoteCommand(r.executable, args);
+  const root = slashed(r.remote && r.remote.repo).replace(/\/+$/, '').toLowerCase();
+  const cd = there && /^\s*cd\s+(?:\/d\s+)?("[^"]+"|\S+)\s*&&\s*$/i.exec(there.before);
+  if (!cd || !root) return false;
+  const inside = slashed(path.relative(top, dir)).toLowerCase();
+  if (slashed(cd[1].replace(/"/g, '')).replace(/\/+$/, '').toLowerCase() !== (inside ? `${root}/${inside}` : root)) return false;
+  const rel = (w) => key(path.posix.normalize(slashed(w)).replace(/^(?:\.\/)+/, ''));
+  return !hasPath(want[0]) || (hasPath(there.words[0]) && !abs(there.words[0]) && !abs(want[0]) && rel(there.words[0]) === rel(want[0]));
 }
 /**
  * The evidence specs of the task's own commands, written by the tool (2026-12-02, test 7 problem 4), so the printed run is
@@ -555,24 +527,61 @@ export function fillSpecs(f) {
   if (!f.notesDir || !f.suite) return f;
   const dir = typeof f.task?.receipts === 'string' && f.task.receipts ? f.task.receipts : path.join(f.notesDir, 'evidence');
   const get = (key) => (f.config || {})[key.toLowerCase().replace(/^sanad\./, '')] || '';
-  const host = get('sanad.remoteHost'), project = host ? get('sanad.remoteRepo') : '';
-  const repo = project ? folderThere(f.top, project) : '';
-  const machine = host && repo ? { host, repo } : null;
+  // The second PC only when the owner asked for it in this task (readFacts: f.secondPc, second-pc.mjs).
+  const pc = f.secondPc || {};
+  const machine = pc.on && pc.host && pc.folder ? { host: pc.host, repo: pc.folder } : null;
   const run = (file) => `node ${q(`${GATE_DIR}/evidence.mjs`)} --spec ${q(file)}`;
+  // 2026-12-13 (Codex re-check r2, PR 110 F4): the same words in the same folder are one run: a side's tests that are the
+  // root suite word for word (`npm test` both) got two spec files, and the round ran the same command twice. The first
+  // spec made for a command stands for every later one, so the round adds it once and its receipt counts for both.
+  const made = new Map();
   const make = (name, mark, cwd) => {
     const words = markWords(mark);
-    const kept = suiteRunCommand([dir], words);
-    if (!kept.includes('(write that spec first') && !/\/auto-[\w-]+\.json/.test(kept)) return kept;
-    return run(writeSpec(dir, name, specFor({ words, cwd, top: f.top, outputRoot: dir, machine, node: get('sanad.node'), base: f.base })));
+    const at = path.resolve(String(cwd || f.top));
+    const key = JSON.stringify([words, process.platform === 'win32' ? at.toLowerCase() : at]);
+    if (made.has(key)) return made.get(key);
+    const kept = suiteRunCommand([dir], words, cwd, { top: f.top, remote: machine ? machine.repo : '' });
+    const line = !kept.includes('(write that spec first') && !/\/auto-[\w-]+\.json/.test(kept) ? kept
+      : run(writeSpec(dir, name, specFor({ words, cwd, top: f.top, outputRoot: dir, machine, node: get('sanad.node'), base: f.base })));
+    made.set(key, line);
+    return line;
   };
   try {
     f.suite.focusedRuns = (f.suite.focusSides || []).map((s, i) => make(`tests-${sidesOfTask(f.task)[i]?.name || i + 1}`, s.test, s.cwd));
     if (f.suite.focusedRuns.length) f.suite.focusedRun = f.suite.focusedRuns[0];
+    f.suite.fastRuns = fastRuns(f, make);
     if (f.suite.mark) f.suite.run = make('suite', f.suite.mark, suiteFolder(f, markWords(f.suite.mark)));
     // The test machine runs the code that was last sent there: it is sent first.
     f.suite.sync = machine && (f.suite.focusedRuns.length || f.suite.run) ? `cd ${q(f.top.replace(/\\/g, '/'))} && bash ${q(`${REMOTE_DIR}/remote-sync.sh`)}` : '';
   } catch { /* the printed line says how to write the spec */ }
   return f;
+}
+
+/**
+ * 2026-12-12 (owner, PR 2 item 15, D15: "A change to one helper runs only the tests that read it, not a whole slow test
+ * file"): on a fix after a review (a pin that is not HEAD), each side's test command narrowed to the tests that read the
+ * files the fix changed (helper-tests.mjs testsReading + narrowRun). [] when no side's command can be narrowed for sure.
+ * These are the fix's fast check only: the focused tests' receipt the gate and ready count stays the side's whole
+ * command (test-runs.mjs ranTests is unchanged), so a narrowed run never stands in for it, and what the push guard and
+ * the gate accept stays the same.
+ */
+function fastRuns(f, make) {
+  if (!f.lastPin || f.pinAtHead || !f.lastPin.commit || !(f.suite.focusSides || []).length) return [];
+  const changed = (git(f.top, ['diff', '--name-only', '-z', f.lastPin.commit, '--']) || '').split('\0').filter(Boolean);
+  if (!changed.length) return [];
+  const picked = testsReading({ top: f.top, changed });
+  const out = [];
+  let narrowed = false;
+  f.suite.focusSides.forEach((s, i) => {
+    const r = narrowRun(markWords(s.test), picked.tests, { cwd: s.cwd, top: f.top, whole: picked.whole });
+    const name = sidesOfTask(f.task)[i]?.name || i + 1;
+    // 2026-12-12 (Codex review PR 110 F15): a side that cannot be narrowed for sure keeps its whole command in the fast
+    // check, beside the sides that are narrowed; it never drops out of it.
+    if (!r.narrowed) { out.push(make(`fast-${name}-whole`, s.test, s.cwd)); return; }
+    narrowed = true;
+    r.runs.forEach((words, k) => out.push(make(`fast-${name}-${k + 1}`, words, s.cwd)));
+  });
+  return narrowed ? out : [];
 }
 
 // The receipts evidence.mjs wrote that `ran` accepts (the suite, or a side's tests): passed, the same tree before and after.
@@ -626,23 +635,36 @@ export function packageInstalls(top, sides = []) {
 export function readFacts({ repo, notes, last = false, deep = false, sessionNotes = sessionNotesOf, trust = null }) {
   const head = (git(repo, ['rev-parse', '--show-toplevel', 'HEAD', 'HEAD^{tree}']) || '').split(/\r?\n/);
   const top = head[0] || path.resolve(repo);
-  const dir = notes || taskDir(top);
+  // 2026-12-13 (owner, Codex re-check r3, PR 111 F1): the folder as a full path, so the printed pre-review line names it so
+  // (a filtered call counts only with --notes the full path of this folder: filteredRunsFor).
+  const given = notes || taskDir(top);
+  const dir = given ? path.resolve(given) : '';
   const at = (name) => path.join(dir || path.join(os.tmpdir(), 'sanad-no-notes'), name);
   const task = readJson(at('task.json')) || {};
   const sw = {};
   for (const l of (git(top, ['config', '--get-regexp', '^sanad\\.']) || '').split(/\r?\n/)) { const m = /^sanad\.(\S+)\s*(.*)$/i.exec(l); if (m) sw[m[1].toLowerCase()] = m[2]; }
+  // The second PC counts only when the owner asked for it in this task (2026-12-11, PR 1 item 3); sw.remotehost alone is a
+  // saved name, never a reason to use it.
+  let secondPc = { on: false, host: sw.remotehost || '', why: 'no-tools' };
+  try { secondPc = secondPcOf(top, dir || undefined); } catch { /* no second PC */ }
   // 2026-11-29 (owner, task 4 item 2): whether the ticket text holds a ticket ID (null: no text yet), and whether the
   // branch is marked as a task with no ticket, so the steps name the mark before the commit check asks for an ID.
-  const ticketText = [typeof task.ticket === 'string' ? task.ticket : '', at('ticket-text.md'), at('ticket.md')].filter(Boolean).map(readText).find((t) => t.trim()) || '';
+  // 2026-12-11 (owner, PR 1 item 8): the text is read and `required` is decided by the commit check's own rule
+  // (check-commits.mjs ticketTextOf / ticketRule): an ID is asked for only when the task's ticket text holds one, or
+  // with `git config sanad.ticketRequired true`. So the steps never ask for --no-ticket when no ID would be asked anyway.
+  const ticketText = dir ? ticketTextOf(dir).text : '';
   const branchNow = git(top, ['symbolic-ref', '--short', '-q', 'HEAD']) || '';
-  const ticket = { hasId: ticketText ? /\b[A-Z][A-Z0-9]+-\d+\b/.test(ticketText) : null, marked: Boolean(branchNow) && /^true$/i.test(git(top, ['config', '--get', `branch.${branchNow}.sanadNoTicket`]) || ''), required: !/^false$/i.test(String(sw.ticketrequired || '').trim()) };
+  const marked = Boolean(branchNow) && /^true$/i.test(git(top, ['config', '--get', `branch.${branchNow}.sanadNoTicket`]) || '');
+  const ticket = { hasId: ticketText ? ticketIdsIn(ticketText).length > 0 : null, marked, required: ticketRule({ ticketRequired: sw.ticketrequired || '', noTicket: marked, notes: dir || '' }).required };
   // Where each owner switch came from: the last line git prints for a key wins.
+  // 2026-12-12 (owner, PR 2 item 8): sanad.stopRound is retired: it is no switch, so no switch line names it (the
+  // pattern below reads only the four live switches).
   const hits = new Map();
-  for (const l of (git(top, ['config', '--show-origin', '--show-scope', '--get-regexp', '^sanad\.(ticketrequired|stopround|testsonlylane|designchoice|carrydecision)$']) || '').split(/\r?\n/)) {
+  for (const l of (git(top, ['config', '--show-origin', '--show-scope', '--get-regexp', '^sanad\.(ticketrequired|testsonlylane|designchoice|carrydecision)$']) || '').split(/\r?\n/)) {
     const m = /^(\S+)\t(\S+)\tsanad\.(\S+)\s*(.*)$/i.exec(l);
     if (m) hits.set(m[3].toLowerCase(), { key: m[3], scope: m[1], origin: m[2].replace(/^file:/, ''), value: m[4] });
   }
-  const KEYS = { ticketrequired: 'ticketRequired', stopround: 'stopRound', testsonlylane: 'testsOnlyLane', designchoice: 'designChoice', carrydecision: 'carryDecision' };
+  const KEYS = { ticketrequired: 'ticketRequired', testsonlylane: 'testsOnlyLane', designchoice: 'designChoice', carrydecision: 'carryDecision' };
   const switchHits = [...hits].map(([k, h]) => ({ ...h, key: KEYS[k] || h.key }));
   const on = (v) => /^(?:true|yes|on|1)$/i.test(String(v || ''));
   // 2026-11-28 (owner, batch b task 1): the base is the repository's integration branch (git config sanad.integration);
@@ -741,18 +763,22 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
     textProof = names.some((n) => sizeTool.fileKind(n.replace(/\\/g, '/')) === 'test');
   }
   const receiptDirs = [typeof task.receipts === 'string' && task.receipts ? task.receipts : at('evidence')];
-  const receipt = suiteReceipt(receiptDirs, suiteMark && ((r) => ranCommand(r, suiteMark)), tree);
+  // 2026-12-13 (Codex re-check r2, PR 110 F4): the suite's receipt ran in the suite's folder, its program by its path (ranSuite).
+  const receipt = suiteReceipt(receiptDirs, suiteMark && ((r) => ranSuite(r, suiteMark, top, task)), tree);
   // The time budget of the size (2026-11-30, owner, light path A task 3) and the work minutes the task's timer counted.
-  const budget = { ...budgetOf(lane, sw), used: null, reached: false };
+  // 2026-12-12 (owner, PR 2 item 6): shown, never enforced: `over` only says the minutes used passed it, for the shown lines;
+  // no step, note or stop reads it.
+  const budget = { ...budgetOf(lane, sw), used: null, over: false };
   budget.used = workMinutes(taskTimer(dir, top) || path.join(os.tmpdir(), 'sanad-no-timer'));
-  budget.reached = Number.isFinite(budget.used) && budget.used >= budget.minutes;
+  budget.over = Number.isFinite(budget.used) && budget.used >= budget.minutes;
   // 2026-11-30 (owner, light path A task 1): a small change runs no full suite on the test machine: it is left to CI,
   // the CI job the task names or else the PR's own checks. Review (2026-12-01, hole 5): a text change too.
-  // 2026-12-08 (owner, last fix part 2, C6): and only when the repo's CI runs the suite of every side (ciCoverage).
-  // Where it does not, the suite step is due as on Medium: once, through the evidence helper, on the final tree. A text
-  // change keeps no suite run at all (loop.md "Text only": lint, a look at the screen, the two reviews), CI or not.
-  const ciCover = lane === 'small' ? ciCoverage(top, task, base) : { all: true, missing: [] };
-  const ci = CI_SIZES.includes(lane) && ciCover.all ? ciJob || SMALL_CI : '';
+  // Where it is not, the suite step is due: once, through the evidence helper, on the final tree. A text change keeps no
+  // suite run at all (loop.md "Text only": lint, a look at the screen, the two reviews), CI or not.
+  // 2026-12-12 (owner, PR 2 item 2): every size, not only small (leftToCi).
+  // 2026-12-13 (owner, CI answer): left to CI only when the owner said yes for this repository (suiteInCi); no CI file is read.
+  const ciAnswer = suiteInCi(top);
+  const ci = leftToCi(lane, ciAnswer) ? ciJob || SMALL_CI : '';
   // Review (2026-12-01, hole 2): with the suite left to CI the gate reads a passing receipt of a side's own test command
   // (the focused tests) on this tree, which also is the evidence check the push guard asks for.
   // Each side's command and the folder it runs in (review round 2, H2: the same command in another folder is another run).
@@ -761,7 +787,8 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
   // Review (2026-12-07, Codex note 5): each side's own receipt, so the round reruns only the sides with none on this tree.
   const focusedEach = focusSides.map((s) => suiteReceipt(receiptDirs, (r) => ranTests(r, s, top), tree) || null);
   const focused = focusedEach.find(Boolean) || null;
-  const focusedRun = focusTests.length ? suiteRunCommand(receiptDirs, focusTests[0]) : '';
+  const clone = { top, remote: secondPc.on && secondPc.folder ? secondPc.folder : '' };
+  const focusedRun = focusTests.length ? suiteRunCommand(receiptDirs, focusTests[0], focusSides[0].cwd, clone) : '';
   // Medium has the break plan only when the change carries a risk signal (steps.mjs breakPlan). Read from the size check
   // on the change as it is now; a check that cannot be read counts as a risk (null).
   let riskSignals = [];
@@ -797,9 +824,15 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
   return {
     top, notesDir: dir, task, lane, size, typedSize: typed, last, base, printBase, sizeRecord: sizeRec, ticket, installs: packageInstalls(top, sidesOfTask(task)),
     testsOnly, textProof,
+    // 2026-12-12 (owner, PR 3 item 5, D7): no task has ended with END DONE on this machine yet (first-task.mjs).
+    firstTask: isFirstTask(process.env),
     browser: dir && pageSide({ sides: sidesOfTask(task) }) ? browserState(top, dir, tree) : null,
-    switches: { stopRound: sw.stopround, testsOnlyLane: on(sw.testsonlylane), designChoice: on(sw.designchoice), lateCheckLines: String(sw.latechecklines || '').trim().toLowerCase() !== 'false', remoteHost: sw.remotehost || '' },
-    stop: stopFor(lane, sw.stopround), switchHits, riskSignals, quick, budget,
+    // 2026-12-12 (owner, PR 2 items 6 and 8): sanad.stopRound and sanad.lateCheckLines are retired: neither is
+    // read, so one still set changes nothing. There is no round limit (review F15: the dead `stop` fact is gone): review
+    // rounds go on until every note is closed, so no note goes to the end list because a round count was passed.
+    switches: { testsOnlyLane: on(sw.testsonlylane), designChoice: on(sw.designchoice), remoteHost: secondPc.on ? secondPc.host : '' },
+    secondPc,
+    switchHits, riskSignals, quick, budget,
     has: {
       lines: fs.existsSync(at('lines.md')), places: fs.existsSync(at('places.md')), siblings: fs.existsSync(at('siblings.md')),
       check: /\S/.test(readText(at('check.md'))), size: Boolean(size),
@@ -823,10 +856,10 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
     checks: { code: undefined, all: undefined, beforeProof: !foreign && ahead > 0 && dir ? beforeProofPassed(top, undefined, notesInputs(BEFORE_PROOF_FILES.map((n) => at(n))), base) : false,
       // full (2026-12-07, owner, speed part 1, task 3): a whole pre-review run passed on this very tree, base and list files,
       // so no step prints it again. "ready" still asks the session to show that run (trustedFacts).
-      full: Boolean(tree) && !foreign && Boolean(dir) && fullRunFits(top, readFullRun(top), { tree, inputs: notesInputs(BEFORE_PROOF_FILES.map((n) => at(n))), base }) },
+      full: Boolean(tree) && !foreign && Boolean(dir) && fullRunFits(top, readFullRun(top), { tree, inputs: notesInputs(BEFORE_PROOF_FILES.map((n) => at(n))), base, notes: dir }) },
     // run: the exact evidence command of the suite, for the printed steps (2026-11-29, task 4 item 23).
     config: sw,
-    suite: { done: Boolean(receipt || ci), receipt, ci, ciCover, ciJob, mark: suiteMark, from: suiteFrom, ciFrom, run: suiteMark ? suiteRunCommand(receiptDirs, suiteMark) : '', focused, focusedEach: focusedEach.map(Boolean), focusTests, focusSides, focusedRun },
+    suite: { done: Boolean(receipt || ci), receipt, ci, ciAnswer, ciJob, mark: suiteMark, from: suiteFrom, ciFrom, run: suiteMark ? suiteRunCommand(receiptDirs, suiteMark, suiteDirs(top, task, markWords(suiteMark)).known || top, clone) : '', focused, focusedEach: focusedEach.map(Boolean), focusTests, focusSides, focusedRun },
     // recheckWait (2026-12-08, review by Codex): the notes a no-behavior answer left waiting for the re-check (notes.mjs
     // RECHECK_WAIT); they hold neither the proof nor the re-check (steps.mjs proofHold).
     notes: { known: read.known, all, open: read.known ? all.filter(isOpen) : [], recheckWait: dir ? ((readJson(at('recheck-wait.json')) || {}).notes || []).filter((w) => w && typeof w === 'object') : [] },
@@ -866,18 +899,97 @@ export function nextLines(f) {
   const out = [`NEXT — size ${f.size || 'not set (the small path until size.txt exists)'} · round ${f.round} · tree ${f.git.tree ? f.git.tree.slice(0, 10) : 'uncommitted work'}`];
   if (f.git.foreign) out.push(foreignLine(f));
   out.push(...switchLines(f));
-  if (budgetLine(f.budget)) out.push(budgetLine(f.budget));
+  // 2026-12-12 (owner, PR 2 item 6): past the budget is shown, never a stop.
+  const b = f.budget || {};
+  if (b.over) out.push(`TIME: ${Math.round(b.used)} of ${b.minutes} min (${b.size}, ${b.from}) — past the budget; shown only, the work goes on`);
   // 2026-11-25 (owner, run 3): a size the size check did not save is said, with the way to save it.
   const rec = f.sizeRecord && typeof f.sizeRecord === 'object' ? f.sizeRecord : null;
   if (f.typedSize && (!rec || rec.saved !== f.typedSize)) out.push(`SIZE NOT FROM THE SIZE CHECK: size.txt says ${f.typedSize}${rec ? `, the size check saved ${rec.saved}` : ', and the size check saved none'}; save it with the size step (${q(`${GATE_DIR}/sanad.mjs`)} size --files PLANNED-FILES --names NAMES, and --up <size> --fact "<the fact it missed>" to size up)`);
+  const shown = render(steps, context(f), f);
+  // 2026-12-13 (Codex re-check r4, PR 110 F4): the task's one CI line (suiteInCi) is shown once in `next`: here, when no
+  // due step prints it (after the focused tests passed, no suite step is due). A text-only lane runs no suite: no CI line.
+  const ciSays = !TEXT_SIZES.includes(f.lane) && f.suite && f.suite.ciAnswer ? f.suite.ciAnswer.line : '';
+  if (ciSays && !shown.some((l) => l.includes(ciSays))) out.push(ciSays);
   if (!steps.length) out.push('NEXT: nothing is due.');
-  return [...out, ...render(steps, context(f), f)];
+  return [...out, ...shown];
 }
 
 // 2026-11-28 (owner, batch b task 1): what "ready" says yes on, read only from records the guards trust (trusted.mjs).
 // `f.trust` (tests): { runs, reviewStore, size } stand for the session's shell calls, the hooks' review record and the
 // size of the change. A notes-folder value may only make an item stricter (a larger size, one more side).
 const SIZE_RANK = ['tiny', 'small', 'medium', 'big'];
+// 2026-12-13 (Codex re-check r2, PR 111 F1): a whole pre-review call with its output filtered counted by time alone: two
+// overlapping runs on the same code with other ticket lists, and the call of one stood for the record the other wrote
+// ("ready" and the gate took another run's evidence). A filtered call now counts for the saved record `record` only when:
+// - its output shows no pre-review record line other than this record's own (another id, another tree, or a line with no
+//   id is another run's record: that call is refused);
+// - its own --notes folder (the full path of this task's notes folder, F1 below) holds now the list files the record was
+//   saved under. A call whose --notes is relative, a variable, or missing gives no such evidence.
+// The calls that may stand for `record` in run-record.mjs filteredRunSeen (which then checks the time): [run].
+// 2026-12-13 (owner, Codex re-check r3, PR 111 F1): "test results counted for a ticket: a result counts only when its
+// record names this task's own notes folder by full path. Delete the matching by folder changes inside a command." The
+// folder a call ran in was read from its leading cd's, and `cd A || cd B && … --notes <relative>` was read as if both ran:
+// another ticket's lists counted. A filtered call now counts only when its --notes is a full (absolute) path to this task's
+// own notes folder, `notesDir` (the same folder: resolved, case per platform). A relative --notes, a variable or none
+// never counts, whatever folder the call ran in. The saved record (pre-review-cache.mjs rememberFullRun) holds no notes
+// folder, so the folder is the call's own --notes value.
+// 2026-12-13 (Codex re-check r2, PR 111 F8): every call that named a notes folder read its list files, a status call too
+// (twenty status calls, 180 file reads). Only whole pre-review calls are read now, and this task's folder once per check.
+// 2026-12-13 (Codex re-check r2, PR 111 F2): the --notes read was the first of the whole shell line, so `sanad.mjs status
+// --notes A && pre-review.mjs … --notes B | tail` was read as task A's run. Now only the pre-review call's own words count:
+// the line names pre-review.mjs once, and its --notes is the one between that name and the next shell separator. Two
+// pre-review calls in one line, or two --notes in its own words, are not certain: not counted. And the saved record must
+// name this task's folder too (pre-review-cache.mjs fullRunNotesFit).
+const PRE_REVIEW_WORD = /(?:^|[\s"'/\\])pre-review\.mjs(?=["'\s]|$)/g;
+const filteredPreReview = (c) => /(?:^|[\s"'/\\])pre-review\.mjs(?=["'\s]|$)/.test(c) && !c.includes(RECORD_WORD) && !c.includes('CHECK_COMPLETED') && /\s--notes[ =]/.test(c) && !/\s--(?:before-proof|part)\b/.test(c);
+const shellPath = (v) => (process.platform === 'win32' ? v.replace(/\\/g, '/').replace(/^\/([a-zA-Z])\//, '$1:/') : v);
+const literalPath = (v) => Boolean(v) && !/[$%`]/.test(v) && !v.startsWith('~') && v !== '-';
+/** The words of the one pre-review call in `command`: from its name to the next unquoted ; & | < > ( ) or line end. '' when
+ *  the line names pre-review.mjs more than once, or not at all. */
+function preReviewWords(command) {
+  const c = String(command || '');
+  const hits = [...c.matchAll(PRE_REVIEW_WORD)];
+  if (hits.length !== 1) return '';
+  // 2026-12-13 (Codex re-check r5, PR 111 F2): the script's own path may be quoted ("C:/Users/Jane Doe/…/pre-review.mjs"):
+  // the quote state is read from the line's start, so its closing quote does not open one.
+  const start = hits[0].index + hits[0][0].length;
+  let quote = '', out = '';
+  for (const ch of c.slice(0, start)) { if (quote) { if (ch === quote) quote = ''; } else if (ch === '"' || ch === "'") quote = ch; }
+  for (const ch of c.slice(start)) {
+    if (quote) { if (ch === quote) quote = ''; out += ch; continue; }
+    if (ch === '"' || ch === "'") { quote = ch; out += ch; continue; }
+    if (/[;&|<>()\r\n]/.test(ch)) break;
+    out += ch;
+  }
+  return out;
+}
+/** The full path the one pre-review call of `command` gives as --notes, or '' (none, two, relative, or a variable). */
+function ownNotesOf(command) {
+  const all = [...preReviewWords(command).matchAll(/(?:^|\s)--notes[ =](?:"([^"]+)"|'([^']+)'|([^\s"']+))/g)];
+  if (all.length !== 1) return '';
+  const v = all[0][1] ?? all[0][2] ?? all[0][3] ?? '';
+  if (!literalPath(v)) return '';
+  const p = shellPath(v);
+  return path.isAbsolute(p) ? path.resolve(p) : '';
+}
+/** The whole pre-review calls with their output filtered that may stand for `record`: no other record's line in their
+ *  output, the record and the call's own --notes both the full path of this task's notes folder `notesDir`, which holds
+ *  the record's list files now. */
+export function filteredRunsFor(runs, record, notesDir) {
+  if (!record || !record.tree || !fullRunNotesFit(record, notesDir)) return [];
+  const want = recordLine('pre-review', record.tree, record);
+  const own = notesKey(notesDir);
+  let inputs = null;   // this task's list files' inputs, read once
+  return (Array.isArray(runs) ? runs : []).filter((r) => {
+    if (!filteredPreReview(String(r?.command || ''))) return false;
+    const shown = String(r?.output || '').split(/\r?\n/).map((l) => l.trim()).filter((l) => l.startsWith(`${RECORD_WORD} pre-review`));
+    if (shown.some((l) => l !== want)) return false;
+    const dir = ownNotesOf(r?.command);
+    if (!dir || notesKey(dir) !== own) return false;
+    if (inputs === null) inputs = notesInputs(BEFORE_PROOF_FILES.map((n) => path.join(notesDir, n)));
+    return inputs === String(record.inputs || '');
+  });
+}
 export async function trustedFacts(f) {
   // One reading per command: ready, owed and status share it, so the change is sized at most once here (fix 4).
   if (f.trustedFacts) return f.trustedFacts;
@@ -912,8 +1024,6 @@ export async function trustedFacts(f) {
   const prompts = inj.prompts instanceof Map ? inj.prompts : launchPrompts(f.session?.transcript);
   const round = firstRound(seats, f.session?.reviews, f.notesDir ? otherReports(f.notesDir, f.engine, false, { firstRoundOnly: true }) : [], { since, prompts, notesDir: f.notesDir });
   const tree = f.git.tree;
-  // Fix 1 (owner: count only): each record line's call is noted with its shape; nothing is refused for it.
-  const found = [];
   // 2026-12-07 (owner, bench 10 problem 9): the round job's own record (run-record.mjs) for a round call the session shows
   // whose output went to a file; its receipt counts only beside the scanner's own pass of this tree in that folder (the
   // push guard's condition).
@@ -923,13 +1033,15 @@ export async function trustedFacts(f) {
   // Review (2026-12-07, Blocker): the scanner's pass must not be another command's, and the latest result of the same
   // command on this tree wins, a direct run's too (run-record.mjs roundReceiptWhy). '' = it counts.
   const roundWhy = (r, same) => roundReceiptWhy(r, { passing: f.session?.passing, runs, same });
-  let receipt = tree && f.suite.mark ? seenReceipts(runs, f.session?.passing, { found }).find((r) => r.source.treeAfter === tree && ranCommand(r, f.suite.mark)) || null : null;
-  const roundSuite = tree && f.suite.mark && !receipt ? fromRounds.find((r) => ranCommand(r, f.suite.mark)) || null : null;
-  const suiteWhy = roundSuite ? roundWhy(roundSuite, (r) => ranCommand(r, f.suite.mark)) : '';
+  // 2026-12-13 (Codex re-check r2, PR 110 F4): the suite's receipt ran in the suite's folder, its program by its path (ranSuite).
+  const ranTheSuite = (r) => ranSuite(r, f.suite.mark, f.top, f.task);
+  let receipt = tree && f.suite.mark ? seenReceipts(runs, f.session?.passing).find((r) => r.source.treeAfter === tree && ranTheSuite(r)) || null : null;
+  const roundSuite = tree && f.suite.mark && !receipt ? fromRounds.find(ranTheSuite) || null : null;
+  const suiteWhy = roundSuite ? roundWhy(roundSuite, ranTheSuite) : '';
   if (roundSuite && !suiteWhy) receipt = { ...roundSuite, fromRound: true };
   // Review round 2 (H2): with the suite left to CI, the focused tests' receipt (a side's command, in its folder) on this tree.
   const sides = sidesOfTask(f.task).map((x) => ({ test: x.test, cwd: path.resolve(f.top, String(x.cwd || '.')) }));
-  let focused = tree && sides.length ? seenReceipts(runs, f.session?.passing, { found: [] }).find((r) => r.source.treeAfter === tree && sides.some((x) => ranTests(r, x, f.top))) || null : null;
+  let focused = tree && sides.length ? seenReceipts(runs, f.session?.passing).find((r) => r.source.treeAfter === tree && sides.some((x) => ranTests(r, x, f.top))) || null : null;
   const roundFocus = tree && sides.length && !focused ? fromRounds.find((r) => sides.some((x) => ranTests(r, x, f.top))) || null : null;
   const focusWhy = roundFocus ? roundWhy(roundFocus, (r) => sides.some((x) => ranTests(roundFocus, x, f.top) && ranTests(r, x, f.top))) : '';
   if (roundFocus && !focusWhy) focused = { ...roundFocus, fromRound: true };
@@ -937,19 +1049,20 @@ export async function trustedFacts(f) {
   const roundUnseen = (!receipt && roundSuite && suiteWhy) || (!focused && roundFocus && focusWhy) || '';
   const full = readFullRun(f.top);
   const listsNow = notesInputs(BEFORE_PROOF_FILES.map((n) => path.join(f.notesDir || '.', n)));
-  const fullFits = Boolean(tree) && fullRunFits(f.top, full, { tree, inputs: listsNow, base: f.base });
+  const fullFits = Boolean(tree) && fullRunFits(f.top, full, { tree, inputs: listsNow, base: f.base, notes: f.notesDir });
   // The run that wrote the record: its line in the session, or in a round record the session shows a call for, or a whole
   // pre-review call with its output filtered during which pre-review wrote the record (run-record.mjs).
-  const fullSeen = fullFits && (seenRecord(runs, { toolFile: 'pre-review.mjs', kind: 'pre-review', tree, record: full, found })
-    || roundHolds(rounds, recordLine('pre-review', tree, full), { runs, top: f.top })
-    || filteredRunSeen(runs, { top: f.top, at: fullRunTime(full, cacheFile()), launches }));
-  const shapes = shapeLine(found.filter((x) => x.toolFile !== 'evidence.mjs' || (receipt && x.runId === receipt.runId)));
+  // 2026-12-12 (Codex re-check of PR 111, F21): a round record's line counts by its kind, tree and the saved record's id
+  // (trusted.mjs recordId); a line with no id, or another record's id, counts for nothing.
+  const fullSeen = fullFits && (seenRecord(runs, { toolFile: 'pre-review.mjs', kind: 'pre-review', tree, record: full })
+    || recordLinesOf(rounds.flatMap((x) => (Array.isArray(x?.record?.lines) ? x.record.lines : [])), 'pre-review', tree, full).some((line) => roundHolds(rounds, line, { runs, top: f.top }))
+    || filteredRunSeen(filteredRunsFor(runs, full, f.notesDir), { top: f.top, at: fullRunTime(full, cacheFile()), launches }));
   // Review (task 1 PR, hole 2): a projects folder named by SANAD_PROJECTS_DIR is a session log the caller chose.
   const override = !Array.isArray(inj.runs) && process.env.SANAD_PROJECTS_DIR ? 'SANAD_PROJECTS_DIR is set, so the session log is one the caller chose: run ready without it' : '';
   // 2026-11-30 (light path C review): every passing receipt of this tree with a timeout the tool retired, a focused check's
   // too, so the PR text names each retired test, not only one in the suite's own receipt.
   const retired = tree ? seenReceipts(runs, f.session?.passing).filter((r) => r.retired && r.source && r.source.treeAfter === tree) : [];
-  f.trustedFacts = { size, live, riskSignals: liveRisk, focused, seats, review, round, startSeen, since, receipt, full, fullFits, fullSeen, shapes, override, retired, roundUnseen };
+  f.trustedFacts = { size, live, riskSignals: liveRisk, focused, seats, review, round, startSeen, since, receipt, full, fullFits, fullSeen, override, retired, roundUnseen };
   return f.trustedFacts;
 }
 
@@ -979,9 +1092,11 @@ export async function readyItems(f) {
     : [!f.git.clean ? 'uncommitted or untracked work: no review record can be for this tree' : !t.review.ok ? t.review.why : '', seatsWhy, otherWhy].filter(Boolean).join('; '));
   // 2026-12-08 (owner, last fix part 2, A2): "Nothing is added after my go without asking me": a place added since the saved
   // plan (plan-places.mjs) with no owner's words naming it holds this item; it is not a new item, so the count stays.
-  const planAsk = f.plan && Array.isArray(f.plan.asks) ? f.plan.asks.filter((l) => /^ASK THE OWNER: /.test(l)) : [];
+  // 2026-12-12 (owner, PR 2 item 5, D5): such a place is no longer asked; it holds the item until the builder's safe
+  // default is recorded for the end list (plan-places.mjs ADDED_MARK lines).
+  const planAsk = f.plan && Array.isArray(f.plan.asks) ? f.plan.asks.filter((l) => l.startsWith(ADDED_MARK)) : [];
   if (!f.quick) add('notes', f.notes.known && !f.notes.open.length && !planAsk.length, !f.notes.known ? 'the notes list could not be read' : f.notes.open.length ? `${f.notes.open.length} note(s) open: ${f.notes.open.map((n) => n.n).join(', ')}`
-    : planAsk.length ? `${planAsk.length} place(s) added after the go were not asked: ${planAsk.map((l) => l.replace(/^ASK THE OWNER: /, '')).join('; ')} (plan-places.mjs --check prints the command for the owner's words)` : 'every note answered');
+    : planAsk.length ? `${planAsk.length} place(s) added after the go have no recorded decision: ${planAsk.map((l) => l.slice(ADDED_MARK.length)).join('; ')} (plan-places.mjs --check prints the safe default and the command that records it)` : 'every note answered');
   // On the tests-only lane (switch on and tests only) no PROVED proof entry is asked for.
   // 2026-11-30 (owner, light path A task 2): the proof fits the risk. The size sized now decides whether the break proof is
   // needed (Big; Medium with a risk signal); every other path needs the one-run proof (old code red, fix green).
@@ -993,30 +1108,39 @@ export async function readyItems(f) {
     : f.git.foreign ? 'not read: too many untracked files' : f.proof.missingSides.length ? `no proof of the side(s): ${f.proof.missingSides.join(', ')}` : f.proof.oldBlocking?.length ? `an older proof entry still blocks: ${f.proof.oldBlocking.slice(0, 2).map((o) => `\`${o.command.slice(0, 100)}\` (${o.why.slice(0, 200)})`).join('; ')}${f.proof.oldBlocking.length > 2 ? ` and ${f.proof.oldBlocking.length - 2} more` : ''}: run that proof again on this tree` : f.proof.entries ? 'the proof record is not for this tree, or a run did not end PROVED (a partial run is no proof)' : 'no proof record');
   // The suite: a passing evidence receipt of the suite command on this tree that the session shows and the scanner read as
   // passing. The output names the command it accepted and where that command came from.
-  // 2026-11-28 (owner, task 1 hole 4): "left to CI" only when the change, sized now at the gate, is small; the typed
-  // size and the lane never decide it.
+  // 2026-11-28 (owner, task 1 hole 4): "left to CI" is decided by the change sized now at the gate; the typed size and
+  // the lane never decide it.
   // 2026-12-08 (owner, last fix part 2, C6): and only when the repo's CI runs the suite of every side.
-  const cover = f.suite.ciCover || { all: true, missing: [] };
-  const ci = CI_SIZES.includes(t.size) && cover.all ? f.suite.ciJob || SMALL_CI : '';
-  const ciRefused = CI_SIZES.includes(t.size) && !cover.all ? ` (not left to CI: ${notByCi(cover)}; run the full suite here once)`
-    : !ci && f.suite.ciJob ? ` (left to CI is only for a small change; sized now it is ${t.size || 'not known'})` : '';
+  // 2026-12-12 (owner, PR 2 item 2): every size (leftToCi), not only small; a size that cannot be judged is never left to CI.
+  // No answer read: the safe way, the suite runs here (a missing field never leaves it to CI).
+  const cover = f.suite.ciAnswer || { all: false, line: '' };
+  const ci = leftToCi(t.size, cover) ? f.suite.ciJob || SMALL_CI : '';
+  // 2026-12-13 (owner, CI answer): the one CI line of the task (suiteInCi: which, and why), shown once, here, on every
+  // outcome of the item, also after the suite passed here (Codex re-check r2, PR 110 F5).
+  // 2026-12-13 (Codex re-check r4, PR 110 F5): a text-only change runs no suite at all, so it says that, in one line,
+  // with no CI line and no "left to CI" (with "no" saved it said both "left to CI" and "the full suite runs here once").
+  const textOnly = TEXT_SIZES.includes(t.size);
+  const ciLine = textOnly ? '' : `${cover.line ? ` — ${cover.line}` : ''}${!ci && !CI_SIZES.includes(t.size) && (cover.all || f.suite.ciJob) ? ' (not left to CI: the size of the change cannot be judged now)' : ''}`;
+  const leftTo = textOnly ? TEXT_NO_SUITE : `left to CI: ${ci}`;
   // Review round 2 (H2): left to CI, "ready" asks for what the path ran instead: the focused tests' receipt on this tree,
   // as the gate does (a change with no test command, a text change, has none to ask for).
   const focusNeeded = Boolean(ci) && !t.receipt && sidesOfTask(f.task).length > 0;
   // 2026-12-07 (bench 10 problem 9): a receipt only a round record holds is named, with why it does not count yet.
   const roundWhy = t.roundUnseen ? ` (a round job's record holds a passing receipt of it on this tree, but ${t.roundUnseen})` : '';
-  add('suite', t.receipt || (ci && (!focusNeeded || t.focused)), t.receipt ? `passed on this tree: \`${f.suite.mark}\` (from ${f.suite.from}; receipt ${t.receipt.runId}, ${t.receipt.fromRound ? 'run by a round job the session shows (its record)' : 'seen passing in the session'})`
-    : ci && focusNeeded && !t.focused ? `left to CI: ${ci}, but the focused tests have no passing receipt on this tree seen in the session${roundWhy}: run a side's test command once through the evidence helper (${f.suite.focusedRun || `node ${q(`${GATE_DIR}/evidence.mjs`)} --spec <its spec>`})`
-    : ci ? `left to CI: ${ci}${f.suite.ciJob ? ` (named in ${f.suite.ciFrom}; the change sized now is ${t.size})` : ` (the change sized now is ${t.size})`}${t.focused ? `; the focused tests passed on this tree (receipt ${t.focused.runId})` : ''}`
+  add('suite', t.receipt || (ci && (!focusNeeded || t.focused)), (t.receipt ? `passed on this tree: \`${f.suite.mark}\` (from ${f.suite.from}; receipt ${t.receipt.runId}, ${t.receipt.fromRound ? 'run by a round job the session shows (its record)' : 'seen passing in the session'})`
+    : ci && focusNeeded && !t.focused ? `${leftTo}, but the focused tests have no passing receipt on this tree seen in the session${roundWhy}: run a side's test command once through the evidence helper (${f.suite.focusedRun || `node ${q(`${GATE_DIR}/evidence.mjs`)} --spec <its spec>`})`
+    : ci ? `${leftTo}${f.suite.ciJob && !textOnly ? ` (named in ${f.suite.ciFrom}; the change sized now is ${t.size})` : ` (the change sized now is ${t.size})`}${t.focused ? `; the focused tests passed on this tree (receipt ${t.focused.runId})` : ''}`
       : !f.git.tree ? 'uncommitted or untracked work: no receipt can be for this tree'
         : !f.suite.mark ? 'no suite command named: set it with git config sanad.suite "<the full suite command>" (or start --suite)'
-          : `no passing receipt of \`${f.suite.mark}\` (from ${f.suite.from}) on this tree is seen in the session${roundWhy}: run it once on this tree, alone: node ${q(`${GATE_DIR}/evidence.mjs`)} --spec <its spec>${ciRefused}`);
+          : `no passing receipt of \`${f.suite.mark}\` (from ${f.suite.from}) on this tree is seen in the session${roundWhy}: run it once on this tree, alone: node ${q(`${GATE_DIR}/evidence.mjs`)} --spec <its spec>`) + ciLine);
   // The ticket lines and the places: a whole pre-review run that passed on this tree, with these list files, whose run the
   // session shows (it prints the record's line). The lines file must be there too (a notes file only ever adds a "no").
   // Review (task 1 PR): with no check lines the whole run checked none, so a code change also needs check.md.
   add('ticket lines', f.has.lines && (text || f.has.check) && t.fullSeen, !f.has.lines ? 'no lines file'
     : !text && !f.has.check ? 'no check lines (check.md is missing or blank), so the whole pre-review run checked none'
     : !t.full ? `no whole pre-review run has passed for this work tree: run ${preReviewCmd}`
+      // 2026-12-13 (Codex re-check r2, PR 111 F1): one plain reason when the record names no folder, or another one.
+      : !fullRunNotesFit(t.full, f.notesDir) ? `the last whole pre-review run that passed does not name this task's notes folder by full path: run ${preReviewCmd}`
       : !t.fullFits ? `the last whole pre-review run that passed was on other code, another base or other list files: run ${preReviewCmd}`
         : !t.fullSeen ? `the session does not show the pre-review run that wrote its record for this tree: run ${preReviewCmd} in this session (no record line in a call's output, no round job of this tree the session shows holds it, and no whole pre-review call ran when it was written)`
           : `a whole pre-review run passed on this tree with these lists (${text ? 'lines file kept' : light ? 'tests-only lane' : `${f.open.places} place(s) and ${f.open.siblings} second-look line(s) open`})`);
@@ -1026,10 +1150,16 @@ export async function readyItems(f) {
   const body = readText(path.join(f.notesDir || '.', 'pr-body.md'));
   let bodyWhy = 'no pr-body.md in the notes folder', bodyOk = false;
   if (body) {
-    const { check, placeholders, evidenceProblems } = await import('./check-pr-body.mjs');
+    const { check, placeholders, evidenceProblems, missingOneJob } = await import('./check-pr-body.mjs');
+    const { keptWords } = await import('./one-job.mjs');
     const ev = evidenceProblems(body, f, evidenceBlock(f));
-    const bad = [...check(body).map((x) => `parked line ${x.line}`), ...placeholders(body, { blockChecked: !ev.length }).map((x) => `placeholder on line ${x.line}`), ...ev];
-    bodyOk = !bad.length; bodyWhy = bad.length ? bad.slice(0, 4).join('; ') : 'clean, the evidence block is for this tree';
+    // The kept-as-one-job line was checked only by the removed step: it is checked here now (review note 1).
+    const kept = f.top ? keptWords(f.top) : '';
+    const bad = [...(missingOneJob(body, kept) ? [`no "One job: <why this is one PR>" line, and the user kept this change as one PR ("${kept}")`] : []),
+      ...check(body).map((x) => `parked line ${x.line}`), ...placeholders(body, { blockChecked: !ev.length }).map((x) => `placeholder on line ${x.line}`), ...ev];
+    // 2026-12-12 (owner, PR 3 item 7, R1): the PR text is checked here only (the check-pr-body step is gone), so this item
+    // names every problem, never the first four.
+    bodyOk = !bad.length; bodyWhy = bad.length ? `${bad.length} problem(s): ${bad.join('; ')}` : 'clean, the evidence block is for this tree';
   }
   add('PR text', bodyOk, bodyWhy);
   return items;
@@ -1069,19 +1199,25 @@ export function writePrBody(file, block) {
 // ready and pr-body read first); a receipt file in the notes folder alone never makes it "passed".
 function suiteText(f) {
   const t = f.trustedFacts;
+  const cover = f.suite.ciAnswer || { all: false, line: '' };   // as readyItems reads it, so the two always agree
+  // 2026-12-13 (Codex re-check r4, PR 110 F4 and F5): the CI line goes on every code-size outcome (left to CI and a pass
+  // included), once; a text-only change says it runs no suite, with no CI line.
+  const textOnly = Boolean(t) && !t.override && TEXT_SIZES.includes(t.size);
+  const why = cover.line && !textOnly ? ` — ${cover.line}` : '';
   if (t && !t.override && t.receipt) {
     // 2026-11-30 (light path C, task 2): a timeout the tool retired (evidence.mjs retireTimeouts) is named in the report.
     // Review (2026-11-30): a focused check's retired timeout on this tree is named too (t.retired: every such receipt seen).
     const all = [t.receipt, ...(Array.isArray(t.retired) ? t.retired : [])].map((x) => x && x.retired).filter(Boolean);
     const files = [...new Set(all.flatMap((r) => (Array.isArray(r.files) ? r.files : [])).filter((x) => typeof x === 'string' && x))].join(', ');
     const retiredText = files ? ` (retired by the tool: ${files} timed out in the full run and passed when run again alone)` : '';
-    // 2026-12-08 (owner, last fix part 2, C6): a small change whose suite CI does not run says so, never "left to CI".
-    const cover = f.suite.ciCover;
-    if (CI_SIZES.includes(t.size) && cover && !cover.all) return `full suite: run once here (receipt ${t.receipt.runId})${retiredText} — ${notByCi(cover)}`;
-    return `passed on this tree${retiredText}`;
+    // 2026-12-08 (owner, last fix part 2, C6): a change whose suite CI does not run says so, never "left to CI".
+    // 2026-12-12 (owner, PR 2 item 2): the same rule as ready (leftToCi), for every size.
+    if (CI_SIZES.includes(t.size) && !leftToCi(t.size, cover)) return `full suite: run once here (receipt ${t.receipt.runId})${retiredText}${why}`;
+    return `passed on this tree${retiredText}${why}`;
   }
-  if (t && !t.override && CI_SIZES.includes(t.size) && f.suite.ciCover && !f.suite.ciCover.all) return `NOT RUN on this tree — ${notByCi(f.suite.ciCover)}, so the full suite runs here once`;
-  if (t && !t.override && CI_SIZES.includes(t.size)) return `left to CI: ${f.suite.ciJob || SMALL_CI}`;
+  if (textOnly) return TEXT_NO_SUITE;
+  if (t && !t.override && CI_SIZES.includes(t.size) && !leftToCi(t.size, cover)) return `NOT RUN on this tree${why}`;
+  if (t && !t.override && leftToCi(t.size, cover)) return `left to CI: ${f.suite.ciJob || SMALL_CI}${why}`;
   return 'NOT RUN on this tree';
 }
 /** The builder's own choices (notes.mjs decide --kind mine), one `DECIDED: <choice> — <reason>` line each. */
@@ -1090,8 +1226,8 @@ export function mineLines(decisions) {
   return (Array.isArray(decisions) ? decisions : []).filter((d) => d && d.kind === 'mine' && one(d.words))
     .map((d) => `DECIDED: ${one(d.words).slice(0, 200)} — ${one(d.why || d.question).slice(0, 200)} (my choice; yours to overturn)`);
 }
-/** The budget and the time used (2026-11-30, owner, light path A task 3), for ready and the report. */
-export const timeLine = (f) => { const b = f.budget || {}; return `time: budget ${b.minutes} min (${b.size}, ${b.from}), used ${Number.isFinite(b.used) ? `${Math.round(b.used)} min` : 'not known (no timer for this task)'}${b.reached ? ' — budget reached: open items but a Blocker or a Bug went to the end list' : ''}`; };
+/** The budget and the time used (2026-11-30, owner, light path A task 3), for ready and the report: shown, never enforced. */
+export const timeLine = (f) => { const b = f.budget || {}; return `time: budget ${b.minutes} min (${b.size}, ${b.from}), used ${Number.isFinite(b.used) ? `${Math.round(b.used)} min` : 'not known (no timer for this task)'}${b.over ? ' — past the budget; shown only, the work goes on' : ''}`; };
 /** The line a "go quick" task's reports start with. */
 export const quickLine = (f) => `NOT REVIEWED — ${quickWho(f.quick)} at the plan: no reviewer read this change`;
 export function evidenceBlock(f) {
@@ -1129,7 +1265,8 @@ export async function statusLines(f) {
     if (Number.isFinite(k) && Number.isFinite(n)) out.push(`proof: ${k} of ${n}${Number.isFinite(m) ? `, about ${m} min left` : ''}`);
   }
   out.push(`proof: ${f.proof.done ? `PROVED on this tree, ${f.proof.breaks} break(s) caught` : f.proof.entries ? 'not proved on this tree' : 'no record'}`);
-  out.push(`rounds: ${f.round} of ${f.stop} before the stop rule${f.lastPin ? ` · last pin ${String(f.lastPin.commit || '').slice(0, 10)} (${f.lastPin.kind || 'full'})${f.pinAtHead ? '' : ', not HEAD'}` : ''}`);
+  // 2026-12-12 (owner, PR 2 item 6): the round count is shown, never a limit.
+  out.push(`rounds: ${f.round} (no round limit: review goes on until every note is closed)${f.lastPin ? ` · last pin ${String(f.lastPin.commit || '').slice(0, 10)} (${f.lastPin.kind || 'full'})${f.pinAtHead ? '' : ', not HEAD'}` : ''}`);
   const groups = new Map();
   for (const n of f.notes.open) groups.set(n.kind || 'note', (groups.get(n.kind || 'note') || 0) + 1);
   out.push(`open notes: ${f.notes.known ? (f.notes.open.length ? [...groups].map(([k, n]) => `${k} ${n}`).join(', ') : 'none') : 'not read (no notes list in the notes folder)'}`);
@@ -1145,7 +1282,7 @@ export async function statusLines(f) {
 function parse(argv) {
   const o = { cmd: argv[0] || '', repo: '.', notes: '', sideCommand: [] };
   const flags = new Set(['--last', '--server']);
-  const known = new Set(['--repo', '--notes', '--base', '--engine', '--ticket', '--suite', '--suite-ci', '--side', '--cwd', '--fix-files', '--out', '--receipts', '--found', '--files', '--names', '--up', '--fact', '--down', '--words', '--data']);
+  const known = new Set(['--repo', '--notes', '--base', '--engine', '--ticket', '--suite', '--suite-ci', '--side', '--cwd', '--fix-files', '--out', '--receipts', '--found', '--files', '--names', '--up', '--fact', '--down', '--words', '--data', '--transcript']);
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--') { o.sideCommand = argv.slice(i + 1); break; }
@@ -1156,7 +1293,7 @@ function parse(argv) {
   return o;
 }
 
-export const USAGE = 'Usage: sanad.mjs start --repo <repo> --notes <dir> [--base <ref>] [--engine claude|codex] [--ticket <file>] [--suite <words>] [--suite-ci <job>] [--receipts <dir>] [--names <a,b> [--data <owner.field>]] [--side <name> [--cwd <dir>] [--server] [--fix-files <a,b>] -- <test command>]\n       sanad.mjs round|end [--repo <repo>] [--notes <dir>]\n       sanad.mjs next|status|ready|owed|pr-body [--repo <repo>] [--notes <dir>] [--last] [--out <file>]\n       sanad.mjs self-read [--repo <repo>] [--notes <dir>] --found <what you found and fixed, or none>\n       sanad.mjs size [--repo <repo>] [--notes <dir>] --files <planned files> [--names <names>] [--up <size> --fact "<the fact the size check missed>" | --down <size> --words "<the owner\'s words>"]\n       sanad.mjs quick [--repo <repo>] [--notes <dir>] --words "<the owner\'s words at the plan stop>"\n       sanad.mjs clean [--task] [--repo <repo>] [--keep <worktree>]';
+export const USAGE = 'Usage: sanad.mjs start --repo <repo> --notes <dir> [--base <ref>] [--engine claude|codex] [--ticket <file>] [--suite <words>] [--suite-ci <job>] [--receipts <dir>] [--names <a,b> [--data <owner.field>]] [--side <name> [--cwd <dir>] [--server] [--fix-files <a,b>] -- <test command>]\n       sanad.mjs round|end [--repo <repo>] [--notes <dir>]\n       sanad.mjs next|status|ready|owed|pr-body [--repo <repo>] [--notes <dir>] [--last] [--out <file>]\n       sanad.mjs self-read [--repo <repo>] [--notes <dir>] --found <what you found and fixed, or none>\n       sanad.mjs size [--repo <repo>] [--notes <dir>] --files <planned files> [--names <names>] [--up <size> --fact "<the fact the size check missed>" | --down <size> --words "<the owner\'s words>" [--transcript <session log>]]\n       sanad.mjs quick [--repo <repo>] [--notes <dir>] --words "<the owner\'s words at the plan stop>"\n       sanad.mjs remote [--repo <repo>] [--notes <dir>] --words "<the owner\'s words that ask for the second PC>"\n       sanad.mjs ci-answer --repo <repo> [--notes <dir>] --words "<the owner\'s whole reply: yes or no>"\n       sanad.mjs clean [--task] [--repo <repo>] [--keep <worktree>]';
 // The functions run-steps.mjs reads the task with, handed to it (an import of this entry module from inside its own
 // top-level await never settles).
 const SELF = { readFacts, loadNotesTools, fillSpecs, context, followFixFiles };
@@ -1192,7 +1329,9 @@ function selfRead(f, found, print) {
 // missed in one line the owner sees; sizing down needs the owner's words. It is the step printer's record: no guard reads it.
 export const SIZE_RECORD = 'size.json';
 const SIZE_ORDER = ['tiny', 'small', 'medium', 'big'];
-const MIN_FACT = 12, MIN_WORDS = 8;
+// 2026-12-12 (owner, PR 2 item 5): "Accept the owner's short reply." The owner's words need one non-space character ("go",
+// "ok", "تم"); the fact the author writes to size up keeps its own minimum.
+const MIN_FACT = 12;
 function saveSize(f, o, print) {
   if (!f.notesDir) { print('SANAD: no task for this work tree — run start first'); return 3; }
   if (typeof sizeTool?.sizeTask !== 'function') { print('SIZE: not saved — size-check.mjs could not be loaded'); return 3; }
@@ -1212,7 +1351,11 @@ function saveSize(f, o, print) {
   if (o.down) {
     const words = String(o.words || '').replace(/\s+/g, ' ').trim();
     if (SIZE_ORDER.indexOf(o.down) < 0 || SIZE_ORDER.indexOf(o.down) >= at) { print(`SIZE: not saved — --down needs a size below the size check's ${tool} (${SIZE_ORDER.slice(0, Math.max(0, at)).join(', ') || 'none'})`); return 2; }
-    if (words.length < MIN_WORDS) { print(`SIZE: not saved — sizing down needs the owner's words: --words "<the owner's words>" (at least ${MIN_WORDS} characters)`); return 2; }
+    if (!words) { print('SIZE: not saved — sizing down needs the owner\'s words: --words "<the owner\'s words>"'); return 2; }
+    // Review F8 (2026-12-12): short words count only as the owner's whole newest message in this repository's session.
+    const why = notesTool && typeof notesTool.shortWordsRefusal === 'function' ? notesTool.shortWordsRefusal(words, { repo: f.top, notes: f.notesDir, transcript: o.transcript })
+      : words.length < 8 ? 'short words cannot be checked: notes.mjs could not be loaded' : '';
+    if (why) { print(`SIZE: not saved — ${why}`); return 2; }
     saved = o.down; down = { to: o.down, words };
   }
   fs.writeFileSync(path.join(f.notesDir, 'size.txt'), saved + '\n');
@@ -1254,6 +1397,41 @@ export function isGoQuick(words) {
   if (/\breview/i.test(rest)) return false;
   return !/\b(?:no|not|never|don'?t|doesn'?t|won'?t|isn'?t|without|nor|cancel|stop)\b|n't\b/i.test(rest);
 }
+// 2026-12-11 (owner, PR 1 item 3): "Sanad uses the second PC only when I type in plain English that I want it, and only
+// for that task." `remote --words` saves that ask for this task, after two checks (second-pc.mjs recordAsk): the words ask
+// for the second PC with no negation, and they are whole sentences of a message the owner typed (notes.mjs ownerSaid),
+// from the message that started this task on. Exit 0 saved; 2 the words do not count; 3 no task or no second PC set.
+async function saveRemote(o, print) {
+  if (!remoteTools) { print('REMOTE: not saved — the remote tools (scripts/remote/second-pc.mjs) are missing; the work runs on this PC'); return 3; }
+  const top = git(o.repo, ['rev-parse', '--show-toplevel']) || path.resolve(o.repo);
+  const r = await remoteTools.recordAsk(top, { notes: o.notes ? path.resolve(o.notes) : undefined, words: o.words });
+  print(r.line);
+  return r.ok ? 0 : r.code;
+}
+// 2026-12-13 (owner, CI answer): the owner's yes or no to CI_QUESTION, saved per repository and machine. It counts only
+// as the owner's own typed whole message (notes.mjs ownerAnswered: the owner's newest typed message in this repository's session log,
+// found by the repository, never a log a tool names), and only when that message is exactly yes, no, نعم or لا (case,
+// the space around it and a final period aside). Then this command itself runs `git config --local sanad.suiteInCi`.
+// Exit 0 saved; 2 the words do not count (ask once more); 3 not a repository, or the setting could not be written.
+const CI_WORDS = { yes: 'yes', no: 'no', 'نعم': 'yes', 'لا': 'no' };
+async function saveCiAnswer(o, print) {
+  const top = git(o.repo, ['rev-parse', '--show-toplevel']);
+  if (!top) { print(`CI ANSWER: not saved — ${o.repo} is not a git repository`); return 3; }
+  const ask = `ask the owner once more: ${CI_QUESTION}`;
+  const words = String(o.words || '');
+  const value = CI_WORDS[words.trim().replace(/\.$/, '').trim().toLowerCase()];
+  if (!value) { print(`CI ANSWER: not saved — "${words.replace(/\s+/g, ' ').trim().slice(0, 80)}" is not yes, no, نعم or لا as a whole message; ${ask}`); return 2; }
+  await loadNotesTools();
+  // 2026-12-13 (Codex re-check r4, PR 110 F1 and F2): only the owner's newest typed message, right after the assistant text
+  // that asked CI_QUESTION, and only in one session (notes.mjs ownerAnswered). A dialog answer, a reply to another
+  // question, or another session's reply is not saved: the suite then runs here, the safe side.
+  let said = null;
+  try { said = notesTool && typeof notesTool.ownerAnswered === 'function' ? notesTool.ownerAnswered(words.trim(), CI_QUESTION, top) : null; } catch { said = null; }
+  if (said !== true) { print(`CI ANSWER: not saved — ${said === false ? `"${words.trim()}" is not the owner's whole newest typed message right after the CI question` : 'no session log of the owner\'s messages could be read'}; only the owner's own typed reply is saved; ${ask}`); return 2; }
+  if (git(top, ['config', '--local', SUITE_IN_CI, value]) === null || suiteInCi(top).answer !== value) { print(`CI ANSWER: not saved — git config --local ${SUITE_IN_CI} ${value} failed`); return 3; }
+  print(`CI ANSWER: saved — ${suiteInCi(top).line}`);
+  return 0;
+}
 function saveQuick(f, o, print) {
   if (!f.notesDir) { print('SANAD: no task for this work tree — run start first'); return 3; }
   const words = String(o.words || '').replace(/\s+/g, ' ').trim();
@@ -1270,6 +1448,19 @@ export function engineSetting(top) {
   const v = String(git(top, ['config', '--get', 'sanad.engine']) || '').trim().toLowerCase();
   if (!v) return {};
   return v === 'claude' || v === 'codex' ? { engine: v } : { bad: v };
+}
+
+/** The background line of the model probe (D4), or '' when the saved list is 30 days old or newer (or the test seam
+ *  SANAD_ACCOUNT_MODELS gives the list). A file with no probe time (written by `models.mjs drop` alone) is due. */
+export const MODELS_MAX_DAYS = 30;
+export function modelsProbeLine(env = process.env, now = Date.now()) {
+  if (String(env.SANAD_ACCOUNT_MODELS ?? '').trim()) return '';
+  const file = modelsFile({ env });
+  const at = Date.parse(String((readJson(file) || {}).at || ''));
+  const age = Number.isFinite(at) ? (now - at) / 86400000 : Infinity;
+  if (age <= MODELS_MAX_DAYS) return '';
+  const why = Number.isFinite(age) ? `is ${Math.floor(age)} days old` : fs.existsSync(file) ? 'has no probe time' : 'is missing';
+  return `BACKGROUND $ node ${q(`${GATE_DIR}/models.mjs`)} probe — the account's model list (${file.replace(/\\/g, '/')}) ${why}: start this probe in the background now; nothing waits on it`;
 }
 
 /**
@@ -1365,11 +1556,38 @@ export function followFixFiles(top, notesDir, base) {
   return out;
 }
 
+/**
+ * Where the notes folder lies in a work tree that does not ignore it: { top, folder } (folder: its path from that top, ''
+ * for the top itself), or null (outside every work tree, ignored there, or git cannot answer). 2026-12-13 (Codex re-check
+ * r2, PR 109 F1): the check-lock guard (ownerRecordFile) protects every second-pc.json but a repository's own file that git
+ * does not ignore, its fixture. A notes folder in such a place left the owner's ask for the second PC writable by any
+ * tool, so start refuses it: the guard's rule and the notes folder agree. The same question as the guard's, asked from
+ * the nearest folder that exists (the notes folder may not be made yet).
+ */
+export function unignoredNotes(notes) {
+  const want = path.resolve(notes);
+  let dir = want;
+  while (!fs.existsSync(dir)) { const up = path.dirname(dir); if (up === dir) return null; dir = up; }
+  if (git(dir, ['rev-parse', '--is-inside-work-tree']) !== 'true') return null;
+  const below = path.relative(dir, want);
+  try { cp.execFileSync('git', ['check-ignore', '-q', '--', path.join(below, 'second-pc.json')], { cwd: dir, windowsHide: true, stdio: 'ignore', timeout: 10000 }); return null; }
+  catch (e) { if (!e || e.status !== 1) return null; }
+  const folder = ((git(dir, ['rev-parse', '--show-prefix']) || '') + below.replace(/\\/g, '/')).replace(/\/+$/, '');
+  const top = git(dir, ['rev-parse', '--show-toplevel']) || dir;
+  // A linked work tree's .git is a file: its exclude file lives in the shared git folder.
+  const exclude = git(top, ['rev-parse', '--path-format=absolute', '--git-path', 'info/exclude']) || path.join(top, '.git', 'info', 'exclude');
+  return { top, folder, exclude };
+}
+
 function start(o) {
   if (!o.notes) throw new Error('start needs --notes <dir>');
   const top = git(o.repo, ['rev-parse', '--show-toplevel']);
   if (!top) throw new Error('--repo is not a git repository: ' + o.repo);
   const notes = path.resolve(o.notes);
+  const open = unignoredNotes(notes);
+  if (open) {
+    throw new Error(`start refused — the notes folder ${notes.replace(/\\/g, '/')} is inside the work tree ${String(open.top).replace(/\\/g, '/')} and git does not ignore it there, so a tool could write the owner's records in it (second-pc.json). Use a notes folder outside the repository${open.folder ? `, or have git ignore it first (add "/${open.folder}/" to ${String(open.exclude).replace(/\\/g, '/')} or .gitignore)` : ''}`);
+  }
   fs.mkdirSync(notes, { recursive: true });
   const file = path.join(notes, 'task.json');
   const old = readJson(file) || {};
@@ -1378,6 +1596,10 @@ function start(o) {
   // 2026-11-29 (owner, task 1): the engine comes from the owner's setting; it is asked only when none is set.
   const setting = engineSetting(top);
   if (!task.engine && setting.engine) task.engine = setting.engine;
+  // 2026-12-12 (owner, PR 3 item 1, D3): with no Codex on this machine (models.mjs codexHere: `codex` on PATH and its home
+  // folder) and no sanad.engine, the engine is Claude and nobody is asked: the other seat is the second reviewer (D2).
+  const noCodex = !task.engine && !setting.engine && !setting.bad && !codexHere(process.env);
+  if (noCodex) task.engine = 'claude';
   if (o.side) {
     // 2026-12-08 (owner, last fix part 2, C2; test 11 problem 2): running start again keeps what is already written. A
     // side named again keeps its folder, its test command, its server mark and its fix files; only the flags given change.
@@ -1404,6 +1626,11 @@ function start(o) {
   }
   if (task.engine && !fs.existsSync(path.join(notes, 'engine.txt'))) fs.writeFileSync(path.join(notes, 'engine.txt'), task.engine + '\n');
   setTaskDir(top, notes);
+  // 2026-12-12 (Codex review PR 111 F2): the family that writes this task's code is saved now (models.mjs taskWriter,
+  // <notes>/writer.json), before the background probe printed below can change the account's list: the second reviewer
+  // is then chosen against the real writer for the whole task. The first save wins; one that cannot be written is tried
+  // again when the plan names the second reviewer (review-brief.mjs otherSeat).
+  try { taskWriter(notes); } catch { /* secondReviewer saves it at the plan */ }
   if (!old.startedAt) {
     const timer = requestStart(new Date(), { repo: top, unlessFresh: true });
     // 2026-11-30 (light path A task 3, review): the timer folder is kept with the task, so a later session still finds it.
@@ -1415,9 +1642,20 @@ function start(o) {
   const logs = (task.sides.length ? task.sides.map((s) => s.name) : ['tests']).map((s) => `proof-${s}.log`).join(', ');
   const engineLine = o.engine ? `ENGINE: ${o.engine} — given to start` : setting.engine ? `ENGINE: ${setting.engine} — from the owner's setting sanad.engine; not asked`
     : setting.bad ? `ENGINE: not set — sanad.engine is "${setting.bad}", not claude or codex: ask the owner "Which engine for this task?", then start again with --engine <claude|codex>`
-      : task.engine ? `ENGINE: ${task.engine} — saved for this task` : 'ENGINE: not set — ask the owner "Which engine for this task?", then start again with --engine <claude|codex>';
+      : noCodex ? 'ENGINE: claude — Codex is not on this machine; not asked'
+        : task.engine ? `ENGINE: ${task.engine} — saved for this task` : 'ENGINE: not set — ask the owner "Which engine for this task?", then start again with --engine <claude|codex>';
+  // 2026-12-12 (owner, PR 3 item 2, D4): the account's model list (models.mjs) is read again when it is missing or older
+  // than 30 days; the probe asks claude once per family, so it runs in the background and nothing waits on it. The test
+  // seam SANAD_ACCOUNT_MODELS stands for a known list.
+  const probe = modelsProbeLine(process.env);
   // 2026-12-09 (owner): "Say in one line at the start of a task or install which mode is in use" (cores.mjs).
-  return [`START: task notes ${shown} for ${top} (base ${task.base || 'the integration branch'})`, engineLine, modeLine(coreLimit({ cwd: top })),
+  // 2026-12-11 (owner, PR 1 item 3): two PCs only when the owner asked for the second PC in this task; a saved host alone
+  // is said, and the task runs on this PC.
+  let pc = { on: false, host: '' };
+  try { pc = secondPcOf(top, notes); } catch { /* no second PC */ }
+  const mode = pc.on ? modeLine(coreLimit({ cwd: top, host: pc.host }))
+    : pc.host ? `MODE: one PC — ${pc.host} is saved; the owner did not ask for it in this task` : modeLine(coreLimit({ cwd: top }));
+  return [`START: task notes ${shown} for ${top} (base ${task.base || 'the integration branch'})`, engineLine, ...(probe ? [probe] : []), mode,
     `FILES in ${shown}: ticket-text.md (the ticket's words you save) · ticket.md (made by lines.mjs) · lines.md · check.md · places.md · siblings-report.md · siblings.md · breaks.json (one file, all sides) · proof logs: ${logs} (one per side) — use these names, the later steps read them`,
     ...projectLines(project, GATE_DIR, { notes })];
 }
@@ -1438,7 +1676,10 @@ export async function roundWithRecord(o, print, run = null) {
   // 2026-12-09 (owner: "One PC is the default and must stay usable"): the round's checks and tests run under the core
   // limit (cores.mjs), set once on the round itself; every step inherits it. With another PC set, nothing changes here
   // (a step that falls back to this PC holds itself: pre-review, red-proof).
-  const cores = heldLine((o.hold || holdToLimit)({ cwd: top }), 'the round');
+  // 2026-12-11 (PR 1 item 3): "another PC set" means the owner asked for it in this task (second-pc.mjs).
+  let pc = { on: false, host: '' };
+  try { pc = secondPcOf(top, o.notes ? path.resolve(o.notes) : undefined); } catch { /* no second PC */ }
+  const cores = heldLine((o.hold || holdToLimit)({ cwd: top, host: pc.on ? pc.host : '' }), 'the round');
   if (cores) print(cores);
   let code = 3;
   try { code = run ? await run(say) :await (await import('./run-steps.mjs')).runCommand('round', { repo: o.repo, notes: o.notes, sanad: SELF }, say); }
@@ -1473,7 +1714,9 @@ export async function main(argv, print = (line) => process.stdout.write(line + '
   if (argv[0] === 'clean') return (await import('./worktree-clean.mjs')).main(argv.slice(1), print);
   let o;
   try { o = parse(argv); } catch (error) { process.stderr.write(`SANAD: ${error.message}\n${USAGE}\n`); return 2; }
-  if (!['start', 'next', 'status', 'ready', 'owed', 'pr-body', 'self-read', 'size', 'quick', 'round', 'end'].includes(o.cmd)) { process.stderr.write(USAGE + '\n'); return 2; }
+  if (!['start', 'next', 'status', 'ready', 'owed', 'pr-body', 'self-read', 'size', 'quick', 'remote', 'ci-answer', 'round', 'end'].includes(o.cmd)) { process.stderr.write(USAGE + '\n'); return 2; }
+  if (o.cmd === 'remote') return saveRemote(o, print);
+  if (o.cmd === 'ci-answer') return saveCiAnswer(o, print);
   // 2026-12-07 (owner, speed part 1): the three commands that run the printed steps themselves (run-steps.mjs).
   if (o.cmd === 'round') return roundWithRecord(o, print);
   if (o.cmd === 'end') return (await import('./run-steps.mjs')).runCommand(o.cmd, { repo: o.repo, notes: o.notes, sanad: SELF }, print);
@@ -1490,7 +1733,7 @@ export async function main(argv, print = (line) => process.stdout.write(line + '
     if (!ask.deep && !sessionNotes && f.pins.length) { await loadNotesTools(); f = readFacts(ask); }
     if (o.cmd === 'next') { fillSpecs(f); for (const l of nextLines(f)) print(l); return 0; }
     if (o.cmd === 'self-read') return selfRead(f, o.found, print);
-    if (o.cmd === 'size') return saveSize(f, o, print);
+    if (o.cmd === 'size') { if (o.down) await loadNotesTools(); return saveSize(f, o, print); }
     if (o.cmd === 'quick') return saveQuick(f, o, print);
     if (!f.notesDir) { print('SANAD: no task for this work tree — run start first'); return 3; }
     if (o.cmd === 'status') { for (const l of await statusLines(f)) print(l); return 0; }
@@ -1501,8 +1744,6 @@ export async function main(argv, print = (line) => process.stdout.write(line + '
       print(`READY ${timeLine(f)}`);
       print(`READY lane: ${f.testsOnly && f.switches.testsOnlyLane ? 'tests-only (light path)' : 'normal'}`);
       for (const i of items) print(`READY ${i.done ? 'done    ' : 'NOT DONE'} — ${i.id}: ${i.why}`);
-      // Task 1 fix 1 (owner: count only): the record lines that came from a call that ran other commands too.
-      if (f.trustedFacts && f.trustedFacts.shapes) print(`READY note — records: ${f.trustedFacts.shapes}`);
       if (f.browser) print(`READY ${f.browser.line}`);   // shown, never counted (2026-12-02)
       const left = items.filter((i) => !i.done);
       print(`READY: ${left.length ? `no — ${left.length} of ${items.length} not done` : `yes — ${items.length} of ${items.length} done`} for tree ${f.git.tree ? f.git.tree.slice(0, 10) : 'with uncommitted work'}`);
@@ -1532,6 +1773,6 @@ export async function main(argv, print = (line) => process.stdout.write(line + '
   }
 }
 
-export { askOwner, pathFor };
+export { pathFor };
 
 if (isMain(import.meta.url)) process.exitCode = await main(process.argv.slice(2));

@@ -297,7 +297,7 @@ export function roundReceiptWhy(rec, { passing, runs, same = null }) {
 export function fullRunTime(record, cacheFile) {
   if (!record || !cacheFile) return NaN;
   const dir = path.join(path.dirname(cacheFile), 'pre-review-full');
-  const fields = (r) => JSON.stringify([r.kind, r.tree, r.head, r.base, r.inputs, r.ok, r.builds]);
+  const fields = (r) => JSON.stringify([r.kind, r.tree, r.head, r.base, r.inputs, r.ok, r.builds, typeof r.notes === 'string' ? r.notes : '']);
   let names = [];
   try { names = fs.readdirSync(dir).filter((n) => n.endsWith('.json')); } catch { return NaN; }
   for (const n of names) {

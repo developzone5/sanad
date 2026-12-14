@@ -99,6 +99,9 @@ test('[rule 2] the printed plan step names every change beyond the ticket in one
   const plan = step.split(/\r?\n/).find((l) => l.includes('BEYOND THE TICKET:')) || '';
   assert.match(plan, /\(BEYOND THE TICKET: <each change, or none>\)/);
   assert.match(plan, /\bwait for the go\b/);
-  assert.match(plan, /\bwithout asking the owner\b/);
+  // 2026-12-12 (owner, PR 2 item 5, D5): after the go nothing is asked; a choice takes the safe default, recorded, and
+  // only the exceptions stop for the owner.
+  assert.match(plan, /\bAfter the go no question is asked\b/);
+  assert.match(plan, /Only these stop for the owner after the go: a one-way door .*, the push and PR approval, the browser check, and a blocker with no safe default/);
   assert.match(plan, /DECIDED: <choice> — <reason> \(notes\.mjs decide --kind mine\)/);
 });

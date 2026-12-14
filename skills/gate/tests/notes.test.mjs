@@ -462,7 +462,10 @@ test('a Question is in ASK NOW once, with its mark; after decide it is under the
   assert.deepEqual(scan.openNotesAfter(scan.scanTranscript(file), ans.stdout).map((n) => n.n), [2, 3]);
 
   // Another kind prints the later command with the words filled in.
-  const keep = run(['decide', '--kind', 'one-job', '--words', 'keep it as one job', '--notes', notes]);
+  // 2026-12-12 (Codex review PR 110 F8): with no readable session log the words are refused, so the owner's words are
+  // in a log the owner typed them in.
+  const kept = session([userSays('keep it as one job', 9)]);
+  const keep = run(['decide', '--kind', 'one-job', '--words', 'keep it as one job', '--notes', notes, '--transcript', kept]);
   assert.equal(keep.status, 0, keep.stdout + keep.stderr);
   assert.match(keep.stdout, /^NEXT: node .*one-job\.mjs --keep "keep it as one job"$/m);
   assert.match(keep.stdout, /^PR TEXT: Decided by the owner \(D2, one-job\): "keep it as one job"$/m);

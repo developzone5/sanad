@@ -39,20 +39,31 @@ test('the command writes lines.md and ticket.md beside it; a missing or empty fi
   assert.equal(run(['--from', from, '--out', out, '--no-ticket']).status, 2, '--no-ticket needs --repo');
 });
 
-test('a ticket text with no ticket ID prints the --no-ticket command; with an ID or with --no-ticket it does not', () => {
+// 2026-12-11 (owner, PR 1 item 8): a ticket ID only when the task started from a ticket. A text with no ID asks for no
+// ID, so the --no-ticket mark is printed only under `git config sanad.ticketRequired true`.
+test('a ticket text with no ticket ID prints the --no-ticket command only under sanad.ticketRequired true; with an ID or with --no-ticket it does not', () => {
   const dir = fs.mkdtempSync(path.join(root, 'noid-'));
   const out = path.join(dir, 'lines.md');
   const from = path.join(dir, 't.txt');
+  const config = (value) => {
+    const file = path.join(dir, `gitconfig-${value || 'none'}`);
+    fs.writeFileSync(file, value ? `[sanad]\n\tticketRequired = ${value}\n` : '');
+    return { ...process.env, GIT_CONFIG_GLOBAL: file, GIT_CONFIG_NOSYSTEM: '1', GIT_CEILING_DIRECTORIES: path.dirname(dir) };
+  };
+  const runIn = (args, env) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', windowsHide: true, cwd: dir, env });
   fs.writeFileSync(from, 'Show the due date in the list\n');
-  let r = run(['--from', from, '--out', out]);
+  let r = runIn(['--from', from, '--out', out], config(''));
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.doesNotMatch(r.stdout, /NO TICKET ID/, 'no setting: a text with no ID asks for no ID, so no mark is needed');
+  r = runIn(['--from', from, '--out', out], config('true'));
   assert.equal(r.status, 0, r.stdout + r.stderr);
   // 2026-11-29 (owner, task 4 item 2): the mark alone, now, before the first commit.
-  assert.match(r.stdout, /^NO TICKET ID: the text holds no ticket ID — if this task has no ticket, mark it now, before the first commit \(the commit check asks for an ID otherwise\): node .*lines\.mjs --no-ticket --repo <the repository>$/m);
+  assert.match(r.stdout, /^NO TICKET ID: the text holds no ticket ID — if this task has no ticket, mark it now, before the first commit \(git config sanad\.ticketRequired is true, so the commit check asks for an ID otherwise\): node .*lines\.mjs --no-ticket --repo <the repository>$/m);
   assert.ok(fs.existsSync(out));
-  r = run(['--from', from, '--out', out, '--repo', '/some/repo']);
+  r = runIn(['--from', from, '--out', out, '--repo', '/some/repo'], config('true'));
   assert.match(r.stdout, /--no-ticket --repo \/some\/repo$/m);
   fs.writeFileSync(from, 'LRK-843 show the due date\n');
-  assert.doesNotMatch(run(['--from', from, '--out', out]).stdout, /no ticket ID/);
+  assert.doesNotMatch(runIn(['--from', from, '--out', out], config('true')).stdout, /no ticket ID/);
 });
 
 // 2026-11-19: a line the user dropped was cut out by hand and every later line got a new number.
@@ -74,13 +85,25 @@ test("--drop T2 with the user's words keeps T3 as T3 and changes no other byte o
   assert.deepEqual(droppedLines(after), [2]);
 });
 
-test('--drop is refused with no words, with words under 8 characters, twice, for a number that is not there, and for the last line left', () => {
+test('--drop is refused with no words, with blank words, twice, for a number that is not there, and for the last line left', () => {
+  // 2026-12-12 (owner, PR 2 item 5, D5): a short reply counts; the old 8-character floor is gone. Review F8: a reply under
+  // 8 characters counts only when it is the owner's whole newest message in the session (--transcript names the log here).
+  const log = (said) => { const file = path.join(fs.mkdtempSync(path.join(root, 'log-')), 's.jsonl'); fs.writeFileSync(file, ['drop T2?', said].map((t, i) => JSON.stringify({ type: 'user', message: { role: 'user', content: t }, timestamp: new Date(Date.UTC(2026, 11, 12, 9, 0, i)).toISOString(), origin: { kind: 'human' }, userType: 'external', promptId: 'p' + i }) + '\n').join('')); return file; };
+  for (const short of ['skip it', '   a   b  ', 'ok']) {
+    const one = path.join(fs.mkdtempSync(path.join(root, 'drop-')), 'lines.md');
+    fs.writeFileSync(one, THREE);
+    const no = run(['--drop', 'T2', '--words', short, '--out', one, '--transcript', log('no, keep it')]);
+    assert.equal(no.status, 2, short + '\n' + no.stdout + no.stderr);
+    assert.match(no.stderr, /short words count only when they are the owner's whole newest message/);
+    const r = run(['--drop', 'T2', '--words', short, '--out', one, '--transcript', log(short)]);
+    assert.equal(r.status, 0, short + '\n' + r.stdout + r.stderr);
+    assert.deepEqual(droppedLines(fs.readFileSync(one, 'utf8')), [2]);
+  }
   const file = path.join(fs.mkdtempSync(path.join(root, 'drop-')), 'lines.md');
   fs.writeFileSync(file, THREE);
   for (const [args, why] of [
-    [['--drop', 'T2', '--out', file], /--words "<the user's words>" \(at least 8 characters\)/],
-    [['--drop', 'T2', '--words', 'skip it', '--out', file], /at least 8 characters/],
-    [['--drop', 'T2', '--words', '   a   b  ', '--out', file], /at least 8 characters/],
+    [['--drop', 'T2', '--out', file], /--drop needs --words "<the user's words>"/],
+    [['--drop', 'T2', '--words', '   ', '--out', file], /--drop needs --words "<the user's words>"/],
     [['--drop', 'T9', '--words', 'leave it for later', '--out', file], /T9 is not in the lines file \(it has T1\.\.T3\)/],
     [['--drop', '2', '--words', 'leave it for later', '--out', file], /--drop needs one line number/],
   ]) {
@@ -186,9 +209,10 @@ test('--drop T<n> --go "<the owner\'s go>" drops a background sentence with the 
   assert.equal(both.status, 2);
   assert.match(both.stderr, /give --words or --go, not both/);
   // Review (2026-11-25): `--go "No."` closed a ticket line. A go must say yes.
+  // 2026-12-13 (owner, PR 110 go words): any wording outside the fixed approvals is "not sure": ask once more.
   const no = run(['--drop', 'T1', '--go', 'No.', '--out', out]);
   assert.equal(no.status, 2);
-  assert.match(no.stderr, /holds no go/);
+  assert.match(no.stderr, /not sure — ask the owner once more/);
   assert.doesNotMatch(fs.readFileSync(out, 'utf8'), /^T1\. \[dropped/m);
 });
 

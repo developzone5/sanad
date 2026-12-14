@@ -53,7 +53,8 @@ test('the review starts beside the proof once the checks before the proof passed
   const ready = facts({ checks: { beforeProof: true } });
   const ids = due(ready).map((s) => s.id);
   assert.ok(ids.includes('proof') && ids.includes('review'), ids.join(','));
-  assert.ok(!due(facts({ checks: { beforeProof: false } })).map((s) => s.id).includes('review'), 'not before the checks pass');
+  // 2026-12-12 (owner, PR 2 item 1, D1): the review no longer waits for the checks before the proof; it starts with them.
+  assert.ok(due(facts({ checks: { beforeProof: false } })).map((s) => s.id).includes('review'), 'beside the checks before the proof');
   assert.ok(!due(facts({ checks: { beforeProof: true }, selfRead: 'h1' })).map((s) => s.id).includes('review'), 'not while the proof is held');
 });
 
@@ -144,7 +145,8 @@ test('the scanner counts a worker\'s plain red-proof run that proved the fix', (
 test('on a Codex host the round runs once in the foreground: no background line there', () => {
   const f = facts({ checks: { beforeProof: false } });
   const shown = render(due(f), { ...ctx, engine: 'codex' }, f).join('\n');
-  assert.match(shown, /^ROUND: .* --notes \/n once; it runs them in order/m);
+  // 2026-12-12 (owner, PR 2 item 1, D1): the round runs its first steps in order, then starts the rest together.
+  assert.match(shown, /^ROUND: .* --notes \/n once; it runs the first ones in order/m);
   assert.doesNotMatch(shown, /run_in_background|^WORKER:/m);
 });
 

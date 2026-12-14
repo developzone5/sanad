@@ -29,6 +29,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import { ticketTextOf } from './check-commits.mjs';
 
 export const NEVER = new Set(['test asserts', 'one job', 'places', 'siblings']);
 const KEEP = 200;
@@ -168,12 +169,26 @@ function beforeProofFile(repo) {
 // that is not there counts as empty.
 export const BEFORE_PROOF_FILES = ['lines.md', 'check.md', 'places.md', 'siblings.md', 'breaks.json', 'task.json'];
 // Each file's name and hash, read once (re-check 2: two reads at the end let an edit between them get the pass).
+// 2026-12-12 (Codex review PR 109 F27, re-check): the saved whole run (rememberFullRun) still counted after the task's
+// ticket text gained an ID, so "ready" took a commits check that never asked for it. The ticket text is not one of these
+// files (ticket-text.md, ticket.md or the file task.json names, read by check-commits.mjs ticketTextOf), so with task.json
+// in the list its ticket text joins as one more part, '(ticket text)'. Every writer and reader of a record builds its
+// inputs here, so a changed ticket text matches no record made before it, as the commits check's own kept pass already does.
+export const TICKET_PART = '(ticket text)';
 export function notesParts(paths) {
-  return (paths || []).filter(Boolean).map((p) => {
+  const list = (paths || []).filter(Boolean);
+  const parts = list.map((p) => {
     let text = '';
     try { text = fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n'); } catch { /* not there: empty */ }
     return [path.basename(p), sha(text)];
   });
+  const task = list.find((p) => path.basename(p) === 'task.json');
+  if (task) {
+    let text = '';
+    try { text = ticketTextOf(path.dirname(task)).text.replace(/\r\n/g, '\n'); } catch { /* unreadable: empty */ }
+    parts.push([TICKET_PART, sha(text)]);
+  }
+  return parts;
 }
 export function inputsOf(parts) { return sha(JSON.stringify([...parts].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)))); }
 export function notesInputs(paths) { return inputsOf(notesParts(paths)); }
@@ -199,11 +214,27 @@ export function beforeProofPassed(repo, tree = workTree(repo), inputs = '', base
 // by the tree, HEAD, base and list files it ran on. "ready" counts the ticket lines and places as checked only on this
 // record, and only when the session shows the run that wrote it (trusted.mjs seenRecord: the run prints its line).
 function fullRunFile(repo) { const f = beforeProofFile(repo); return path.join(path.dirname(path.dirname(f)), 'pre-review-full', path.basename(f)); }
-/** Saves a passed whole run and returns the record (null when nothing was saved). */
-export function rememberFullRun(repo, { tree, head, base, inputs }) {
+// 2026-12-13 (Codex re-check r2, PR 111 F1): a run given a relative --notes, or a run for another folder with the same list
+// files, counted for this task. The owner's rule: "a result counts only when its record names this task's own notes folder
+// by full path". The record now holds the full path the run was given (`notes`, '' when the run had no full path), its id
+// covers it (trusted.mjs recordId), and fullRunFits counts it only for that same folder.
+/** A notes folder as compared: its full path, forward slashes, case folded where the OS folds it; '' when not a full path. */
+export function notesKey(p) {
+  if (typeof p !== 'string' || !p || !path.isAbsolute(p)) return '';
+  const r = path.resolve(p).replace(/\\/g, '/').replace(/(?<=.)\/+$/, '');
+  return process.platform === 'win32' || process.platform === 'darwin' ? r.toLowerCase() : r;
+}
+/** Whether the saved record names the notes folder `notes` by its full path. */
+export function fullRunNotesFit(record, notes) {
+  const own = notesKey(notes);
+  return Boolean(own) && Boolean(record) && notesKey(record.notes) === own;
+}
+/** Saves a passed whole run and returns the record (null when nothing was saved). `notes`: the full path of the notes
+ *  folder the run was given; anything else is kept as '' (the record then counts for no task). */
+export function rememberFullRun(repo, { tree, head, base, inputs, notes = '' }) {
   if (!tree || !head) return null;
   // 2026-12-07 (speed part 3, Codex review): the build setting the run ran with, so the gate can tell a run before it.
-  const record = { kind: 'pre-review', tree, head: String(head), base: baseRev(repo, base), inputs: String(inputs || ''), ok: true, builds: buildSetting(repo) };
+  const record = { kind: 'pre-review', tree, head: String(head), base: baseRev(repo, base), inputs: String(inputs || ''), ok: true, builds: buildSetting(repo), notes: notesKey(notes) ? path.resolve(notes).replace(/\\/g, '/') : '' };
   const file = fullRunFile(repo);
   try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify({ ...record, at: new Date().toISOString() })); return record; } catch { return null; }
 }
@@ -224,18 +255,19 @@ export function rememberRunTime(top, startedAt, ok, now = new Date()) {
 }
 /** The repository's build commands (git config sanad.build, every entry), as one string; '' when none is named. */
 export function buildSetting(repo) { return git(repo, ['config', '--get-all', 'sanad.build']).replace(/\r/g, ''); }
-/** The saved whole run as written (its `at` left out, as recordId hashes it), or null. */
+/** The saved whole run as written, or null. */
 export function readFullRun(repo) {
   try {
     const r = JSON.parse(fs.readFileSync(fullRunFile(repo), 'utf8'));
     if (!r || typeof r !== 'object') return null;
-    return { kind: r.kind, tree: r.tree, head: r.head, base: r.base, inputs: r.inputs, ok: r.ok, builds: r.builds };
+    return { kind: r.kind, tree: r.tree, head: r.head, base: r.base, inputs: r.inputs, ok: r.ok, builds: r.builds, notes: typeof r.notes === 'string' ? r.notes : '' };
   } catch { return null; }
 }
-/** Whether the saved whole run is for this tree, HEAD, base and these list files. */
-export function fullRunFits(repo, record, { tree, inputs, base }) {
+/** Whether the saved whole run is for this tree, HEAD, base, these list files and this notes folder (`notes`, a full path). */
+export function fullRunFits(repo, record, { tree, inputs, base, notes }) {
   const head = git(repo, ['rev-parse', 'HEAD']);
-  return Boolean(record && tree && head) && record.ok === true && record.tree === tree && record.head === head && String(record.base || '') === baseRev(repo, base) && String(record.inputs || '') === String(inputs || '');
+  return Boolean(record && tree && head) && record.ok === true && record.tree === tree && record.head === head && String(record.base || '') === baseRev(repo, base) && String(record.inputs || '') === String(inputs || '')
+    && fullRunNotesFit(record, notes);
 }
 function readAll() {
   try { const j = JSON.parse(fs.readFileSync(cacheFile(), 'utf8')); return j && typeof j.entries === 'object' ? j : { entries: {} }; }

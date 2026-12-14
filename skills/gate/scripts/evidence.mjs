@@ -4,12 +4,17 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { isMain } from './is-main.mjs';
-import { holdTestMachine } from './test-machine-lock.mjs';
+import { holdTestMachine, THIS_PC } from './test-machine-lock.mjs';
+import { spawnCommand } from './win-command.mjs';
 // The task's own folder on the test machine (2026-12-06, task-folder.mjs). A copy of this file without the remote tools
 // beside it binds no ssh run, so such a run is refused (lineProblem), never bound to the wrong folder.
+// 2026-12-11 (owner, PR 1 item 3): "Sanad uses the second PC only when I type in plain English that I want it, and only
+// for that task." The folder there counts only when the owner asked for the second PC in this task (second-pc.mjs
+// taskThere); with the setting alone an ssh run is bound to nothing and refused, and the check runs on this PC.
 let taskOf = () => null;
-try { ({ taskOf } = await import(new URL('../../../scripts/remote/task-folder.mjs', import.meta.url))); } catch { /* no remote tools here */ }
+try { ({ taskThere: taskOf } = await import(new URL('../../../scripts/remote/second-pc.mjs', import.meta.url))); } catch { /* no remote tools here */ }
 
 // Credential key names are matched as whole words after splitting camelCase,
 // PascalCase, snake_case and kebab-case (accessToken, ClientSecret, x-api-key
@@ -141,18 +146,23 @@ function sourceTree(toplevel) {
 // and voids the whole run (2026-11-05: a full suite was lost twice that way). The
 // run holds a lock file for that time; hooks/check-lock-guard.js reads the same
 // folder and refuses such an edit. A lock is a guard rail, never a reason to
-// refuse the check, so any lock error is ignored. `pidStartedAt` is when this process started (2026-11-13:
-// on a CI runner a finished check's process id went to the next process at once, and its lock looked
-// alive): the guard reads when the process now holding that id started, and a later start is another process.
+// refuse the check, so any lock error is ignored.
+// 2026-12-11 (owner, PR 1 item 10): "the process that holds a lock touches the lock file every few seconds; a lock not
+// touched for 15 seconds is dead. One way on all three systems." This run touches its lock every 3 s from a worker thread
+// (hooks/lib/heartbeat.cjs), so a reader needs no system lookup of when the process started (the old pidStartedAt, read
+// through PowerShell, /proc or ps). A copy of this file without the hooks beside it beats nothing: its lock then counts
+// for 15 s only, the safe side for a guard rail.
+const heartbeat = (() => { try { return createRequire(import.meta.url)('../../../hooks/lib/heartbeat.cjs'); } catch { return null; } })();
 export function checkLockDir() { return process.env.SANAD_CHECK_LOCK_DIR || path.join(os.homedir(), '.claude', 'state', 'check-locks'); }
 function takeLock(receipt, timeoutMs) {
   try {
     const dir = checkLockDir();
     fs.mkdirSync(dir, { recursive: true });
     const file = path.join(dir, receipt.runId + '.json');
-    fs.writeFileSync(file, JSON.stringify({ toplevel: receipt.source.toplevel, pid: process.pid, pidStartedAt: new Date(Date.now() - process.uptime() * 1000).toISOString(), runId: receipt.runId, startedAt: receipt.startedAt,
+    fs.writeFileSync(file, JSON.stringify({ toplevel: receipt.source.toplevel, pid: process.pid, runId: receipt.runId, startedAt: receipt.startedAt,
       expiresAt: new Date(Date.now() + timeoutMs + 60000).toISOString(), command: [receipt.executable, ...receipt.args].join(' ').slice(0, 300) }), { flag: 'wx' });
-    return file;
+    const beat = heartbeat ? heartbeat.beat(file) : { stop() {} };
+    return { file, stop: () => beat.stop() };
   } catch { return null; }
 }
 
@@ -404,7 +414,7 @@ export function lineProblem(executable, args, cwd, source, remote) {
   }
   if (executableWord(executable) === 'ssh' && source && !remote) {
     const task = taskOf(source.toplevel);
-    return 'An ssh run is not bound to the test machine: sanad.remoteHost and sanad.remoteRepo must be set, the host must be that machine, and the remote line must "cd /d" into this work folder\'s own folder there' +
+    return 'An ssh run is not bound to the test machine: sanad.remoteHost and sanad.remoteRepo must be set, the owner must have asked for the second PC in this task (sanad.mjs remote --words "<his words>"), the host must be that machine, and the remote line must "cd /d" into this work folder\'s own folder there' +
       (task ? ` (${task.folder}, or a folder inside it)` : ' (the folder remote-sync.sh names, or a folder inside it)') + ' as its last cd. Otherwise the receipt would only describe this folder.';
   }
   // 2026-11-18: on the test machine a path that leaves the clone runs other code, and the receipt would be bound to the clone.
@@ -434,9 +444,24 @@ export function hereFallback(spec, result) {
 }
 
 // `remoteProbe` (a function, so never from a JSON spec) stands in for the test machine in tests.
-export async function runCommand({ executable, args = [], cwd, outputRoot, timeoutMs = 300000, maxBytes, secrets = [], remoteProbe, note }) {
+// 2026-12-12 (owner, PR 2 items 1 and 10, D1: "All checks start together", "one heavy job at a time"): a check that runs on
+// this PC (any command but ssh) holds this PC alone (test-machine-lock.mjs THIS_PC) from before it reads the code until it
+// ends: it waits while a proof or another test run holds it here, with or without a second PC. Its code is read after the
+// wait, so an edit made while it waited is in the run. Every process the command starts inherits the holder. A run on the
+// test machine (ssh) holds that machine instead, as before.
+export async function runCommand(spec) {
+  const { executable, args = [], cwd, outputRoot, timeoutMs = 300000 } = spec || {};
   if (typeof executable !== 'string' || !executable || !Array.isArray(args) || args.some(a => typeof a !== 'string') || !path.isAbsolute(cwd) || !path.isAbsolute(outputRoot)) throw new Error('Use an executable, argv array and absolute cwd/outputRoot.');
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 3600000) throw new Error('Timeout must be 1..3600000 ms.');
+  if (executableWord(executable) === 'ssh') return runChecked(spec, null);
+  const freeHere = await holdTestMachine(THIS_PC, 'check', 'evidence', { alone: true });
+  try {
+    return await runChecked(spec, freeHere ? null : 'This PC stayed busy with another heavy job (a proof or a test run), so this check did not start beside it. Run it again when that job ends.');
+  } finally { if (freeHere) freeHere(); }
+}
+
+// One check, once this PC is held (or the run goes to the test machine). `busy`: the reason this PC could not be held.
+async function runChecked({ executable, args = [], cwd, outputRoot, timeoutMs = 300000, maxBytes, secrets = [], remoteProbe, note }, busy) {
   fs.mkdirSync(outputRoot, { recursive: true });
   let source = null, sourceFailure = null, toplevel;
   try { toplevel = fs.realpathSync.native(sourceGit(cwd, ['rev-parse', '--show-toplevel'])); }
@@ -489,6 +514,16 @@ export async function runCommand({ executable, args = [], cwd, outputRoot, timeo
     // A source that could not be bound already fails the receipt: only a bound run is read for these lines.
     const problem = source && !sourceFailure ? lineProblem(executable, args, cwd, source, remote) : null;
     if (problem) return refuse(redactCommand(problem, secrets));
+    // 2026-12-12 (Codex review PR 109 F9): with a source that could not be bound (a tracked submodule, no repository) the
+    // lines above were skipped, so the owner's ask for the second PC was never checked, and ssh still started. An ssh run,
+    // or ssh inside a shell line, is refused before it starts; any other command runs and its receipt fails as before.
+    if (!source || sourceFailure) {
+      const line = shellLine(executable, args, null);
+      if (executableWord(executable) === 'ssh' || (line && /(?:^|[\s&|;("'])ssh(?:\.exe)?(?=[\s"'])/i.test(line.script))) {
+        return refuse(redactCommand(`${sourceFailure || 'Cannot bind source.'} An ssh run is not started when the source cannot be bound: the owner's ask for the second PC and the folder there cannot be checked.`, secrets));
+      }
+    }
+    if (busy) return refuse(busy);
     // 2026-11-22 (owner): never beside a proof on the test machine (its sync and its copies); held to the last look.
     if (remote) {
       const held = await holdTestMachine(remote.host, 'check', 'evidence');
@@ -513,7 +548,9 @@ export async function runCommand({ executable, args = [], cwd, outputRoot, timeo
     const tell = (line) => { if (typeof note === 'function') { try { note(redactCommand(line, secrets)); } catch { /* a note never fails the check */ } } };
     const runArgs = remote ? withPinnedNode(args, remote, configValue(source.toplevel, 'sanad.remoteNode'), tell) : args;
     if (runArgs !== args) receipt.remote.pinnedNodeFirst = true;
-    const child = spawn(executable, runArgs, { cwd, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    // 2026-12-12 (owner, PR 110: the npm spawn bug on Windows): a .cmd or .bat (npm, npx, pnpm, yarn) starts through
+    // cmd.exe there (win-command.mjs); an .exe and every other platform start as before.
+    const child = spawnCommand([executable, ...runArgs], { cwd, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     let failure = null, fallback;
     let finish;
     const abort = reason => {
@@ -566,7 +603,7 @@ export async function runCommand({ executable, args = [], cwd, outputRoot, timeo
     return { ...receipt, runDir };
   } finally {
     freeMachine();
-    if (lock) { try { fs.rmSync(lock, { force: true }); } catch { /* a stale lock expires on its own */ } }
+    if (lock) { lock.stop(); try { fs.rmSync(lock.file, { force: true }); } catch { /* a stale lock expires on its own */ } }
   }
 }
 
