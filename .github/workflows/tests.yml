@@ -31,6 +31,28 @@ jobs:
           cat "$RUNNER_TEMP/parts.out"
           grep -E '^(matrix|macos)=' "$RUNNER_TEMP/parts.out" >> "$GITHUB_OUTPUT"
 
+  # 2026-12-14 (owner): a PR fails when any of its own commits (base..head, not GitHub's merge commit) names Claude,
+  # Anthropic, Codex, OpenAI or another AI as author or committer, or in a trailer or a "Generated with" line.
+  ai-authors:
+    name: no commit names an AI
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # base..head needs both commits
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: No commit of this PR names an AI
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node .github/scripts/ai-authors.mjs "$BASE_SHA" "$HEAD_SHA"
+
   # 2026-12-11 (owner, any machine): Windows, macOS and Linux run the same jobs: install as a developer does, setup, every
   # test part, the walks. PowerShell (pwsh) is on every GitHub runner, so each step has one text for all three.
   # The whole run has a 15-minute budget: a job still running at 15 minutes is stopped (GitHub's own limit is 6 hours).
