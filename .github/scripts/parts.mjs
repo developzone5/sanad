@@ -120,6 +120,7 @@ export const PARTS = [
     'v15-yes-no-answer.test.mjs',
     'v15-fix-aside-helpers.test.mjs', 'v15-fix-brief-aside.test.mjs', 'v15-fix-check-asserts-aside.test.mjs', 'v15-fix-check-numbers.test.mjs', 'v15-fix-mark-parse.test.mjs',
     'v15-fix-try-it-proof.test.mjs', 'v15-fix-worker-counts.test.mjs',
+    'v16-findings-reply.test.mjs', 'v16-review-level.test.mjs', 'v16-review-services-place.test.mjs', 'v16-review-walk.test.mjs',
   ] },
   { name: 'walk', folder: GATE, files: ['real-walk.test.mjs', 'light-path-walk.test.mjs', 'pr2-walk.test.mjs', 'v15-walk-medium.test.mjs', 'v15-walk-split.test.mjs'] },
 ];
