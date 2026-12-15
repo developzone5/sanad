@@ -1284,10 +1284,25 @@ function checkFolder(dir) {
   s = path.posix.normalize(s).replace(/(?<=.)\/+$/, '');
   return proc && proc.platform === 'win32' ? s.toLowerCase() : s;
 }
+// 2026-12-15 (owner, 1.5.0 item 36: "A command that is not a check of this task (a docker pull, a setup step) is never
+// recorded as a check"): a fixed list of setup steps. None of them is a check by itself (VERIFY_BODY names none of them),
+// and a setup step that comes before the check, among the leading `cd`s, is no part of the check's identity:
+// `docker pull python:3.12 && pytest -q` is the check `pytest -q` in that folder, so a later pass of `pytest -q` on the
+// final code answers its failure (see finishScan). The plain words only, at the start of the segment, after `VAR=`
+// prefixes and the benign wrappers verificationWords drops: anything else is read as today.
+const SETUP_STEP = new RegExp('^(?:' + [
+  '(?:docker|podman)\\s+(?:image\\s+)?pull', 'docker\\s+compose\\s+pull', 'docker-compose\\s+pull',
+  'pip3?\\s+install', 'python3?\\s+-m\\s+pip\\s+install', 'uv\\s+sync', 'uv\\s+pip\\s+(?:install|sync)', 'poetry\\s+install', 'pipenv\\s+(?:install|sync)',
+  'npm\\s+(?:ci|install|i)', 'pnpm\\s+(?:install|i)', 'yarn\\s+install', 'bun\\s+install',
+  'dotnet\\s+(?:tool\\s+)?restore', 'bundle\\s+install', 'composer\\s+install', 'go\\s+mod\\s+download', 'cargo\\s+fetch',
+].join('|') + ')' + END, 'i');
+function isSetupStep(seg) { return SETUP_STEP.test(verificationWords(seg).join(' ')); }
 function checkIdOf(cwd, segs, gitBash) {
   const kept = identitySegments(segs);
   let dir = String(cwd || ''), at = 0;
   for (; at < kept.length; at++) {
+    // 2026-12-15 (owner, 1.5.0 item 36): a setup step before the check is left out of its identity (SETUP_STEP above).
+    if (isSetupStep(kept[at])) continue;
     const cd = /^\s*(?:cd|Set-Location|pushd)\s+(?:\/d\s+)?("[^"]+"|'[^']+'|[^\s;&|]+)\s*$/i.exec(String(kept[at]));
     if (!cd) break;
     dir = joinFolder(cd[1], dir, gitBash);
@@ -2602,6 +2617,7 @@ function newScanState() {
     retirements: [], // CHECK RETIRED lines: { seq, failed: [names], replacement: [names] }
     probes: [],      // PROBE EXPECTED lines: { seq, command: [names] }
     passes: [],      // passing verifications: { seq, command }
+    roundEnds: [],   // 2026-12-15 (owner, 1.5.0 item 36): round runs that ended "ROUND DONE" with no stop: { seq, checkId }
     stopCalls: new Map(),      // TaskStop tool_use id -> background task id
     remoteCheckouts: [],       // moves to a fetched remote ref: { seq, repo }
     syncMoves: [],             // those moves and the git syncs (see gitSync): { seq, repo, remote } (2026-11-14)
@@ -2629,7 +2645,7 @@ function newScanState() {
   };
 }
 const STATE_MAPS = ['pending', 'background', 'verificationStates', 'providerStates', 'reviewerCalls', 'reviewerAgents', 'reviewerAt', 'helperCalls', 'helpersRunning', 'helperEditAt', 'stopCalls', 'helperPending', 'expertCalls', 'expertAgents', 'askCalls', 'seatCalls', 'reportPaths', 'jobCalls', 'jobs', 'jobReads'];
-const STATE_LISTS = ['reviews', 'retirements', 'probes', 'passes', 'remoteCheckouts', 'syncMoves', 'helperEdits', 'noteSeqs', 'editSeqs', 'scriptWrites', 'changeSeqs', 'refutable', 'verdictLaunch', 'noteSeats', 'noteClasses', 'restates', 'reportKeys', 'userWords', 'decisions', 'sameAs', 'closedBy'];
+const STATE_LISTS = ['reviews', 'retirements', 'probes', 'passes', 'roundEnds', 'remoteCheckouts', 'syncMoves', 'helperEdits', 'noteSeqs', 'editSeqs', 'scriptWrites', 'changeSeqs', 'refutable', 'verdictLaunch', 'noteSeats', 'noteClasses', 'restates', 'reportKeys', 'userWords', 'decisions', 'sameAs', 'closedBy'];
 function saveState(st) {
   const o = { ...st, finishedUncollected: [...st.finishedUncollected] };
   for (const k of STATE_MAPS) o[k] = [...st[k]];
@@ -3426,6 +3442,10 @@ function settle(st, rec, blk, entry) {
       const previous = st.verificationStates.get(rec.verifyKey);
       if (/^ROUND STOPPED\b/m.test(said)) settleCheck(st, { ...rec, verifySeq: rec.verifySeq + 0.0009 }, null, 'failed', false);
       else if (previous && previous.outcome === 'failed' && previous.seq < rec.verifySeq) st.verificationStates.delete(rec.verifyKey);
+      // 2026-12-15 (owner, 1.5.0 item 36): a round that ran to its end ("ROUND DONE", a line no step can print: a step's
+      // lines are indented) with no stop and no error is that round check's pass; finishScan lets it answer an older
+      // failed round of the same check (the same folder and words, written another way) when it came after every change.
+      if (!/^ROUND STOPPED\b/m.test(said) && /^ROUND DONE\b/m.test(said) && blk.is_error !== true && rec.checkId) st.roundEnds.push({ seq: rec.verifySeq, checkId: String(rec.checkId) });
     }
   } else if (rec.verifySeq !== -1) {
     // Review by Codex (2026-12-08): a display tail can keep the whole receipt line and drop every test line, so the shown
@@ -3433,7 +3453,14 @@ function settle(st, rec, blk, entry) {
     // reads a whole line too); the shown text only when the record cannot be read.
     const receipt = !rec.evidence ? null : rec.evidenceDecorated ? cutReceipt(blk, entry, rec.evidenceSpec, rec.evidenceDir) || checkReceipt(blk, entry) : checkReceipt(blk, entry);
     // A decorated run (output sent to a file, cut by a tail) may show no receipt line: no credit, not a failure.
-    const checkOutcome = rec.evidence && outcome !== 'pending' ? receipt?.outcome || (rec.evidenceDecorated ? 'none' : 'failed') : outcome;
+    // 2026-12-15 (owner, 1.5.0 item 37): a run on the second PC that evidence.mjs never started because a service of the
+    // task could not start (its one line "REMOTE SERVICES: … the run was not started", and no receipt: nothing ran) is no
+    // failed run: no credit, no failure. A run that did start always has its receipt, which decides as before.
+    // 2026-12-15 (owner, 1.5.0 item 46): "a result from an older commit is never waited for and never counted". A suite run
+    // whose code kept changing under it (evidence.mjs, stale-run.mjs) ends with "STALE RUN: …; no result is counted" and no
+    // receipt: no credit and no failed run, the same way. A run with a receipt is judged by it, as before.
+    const notStarted = rec.evidence && !receipt && /^(?:REMOTE SERVICES: .*; the run was not started|STALE RUN: .*; no result is counted)$/m.test(resultText(blk, entry));
+    const checkOutcome = rec.evidence && outcome !== 'pending' ? receipt?.outcome || (rec.evidenceDecorated || notStarted ? 'none' : 'failed') : outcome;
     if (receipt && checkOutcome !== 'pending') {
       const launch = st.verificationStates.get(rec.verifyKey);
       if (launch?.outcome === 'pending' && launch.seq === rec.verifySeq) st.verificationStates.delete(rec.verifyKey);
@@ -3836,10 +3863,19 @@ function finishScan(st) {
   // still counts each of them (lastFailedVerify, by the whole command).
   const meantToFail = (state) => (state.proof === true && state.realFailure !== true) || state.bundle === true;
   const passedLater = (state) => !!state.checkId && passes.some((p) => p.checkId === state.checkId && p.seq > state.seq);
+  // 2026-12-15 (owner, 1.5.0 item 36: "A failed run that is older than a later passing run of the same check on the current
+  // final commit does not count against the push"). The plain certain case only: the same check (checkId: the same folder
+  // and command words, a leading `cd` or setup step left out), a pass of it that came after the failure AND after every
+  // change of the session (res.lastEdit: any edit, git move or helper edit), so it ran on the code that goes out. For a
+  // round run (sanad.mjs round), its own pass is a later round of the same check that ended "ROUND DONE" with no stop
+  // (roundEnds). Anything else keeps counting: a check with no known folder (no checkId), a pass before the last change,
+  // a pass in another folder or of other words. Only the push guard's field changes; the stop gate's are as before.
+  const onFinal = (list, state) => !!state.checkId && list.some((p) => p.checkId === state.checkId && p.seq > state.seq && p.seq > res.lastEdit);
+  const supersededOnFinal = (state) => onFinal(passes, state) || onFinal(st.roundEnds, state);
   for (const state of verificationStates.values()) {
     const { seq, outcome } = state;
     if (outcome === 'failed' && !retired(state)) {
-      res.lastFailedVerify = Math.max(res.lastFailedVerify, seq);   // push guard: every failure counts
+      if (!supersededOnFinal(state)) res.lastFailedVerify = Math.max(res.lastFailedVerify, seq);   // push guard: every failure counts, but one answered on the final code (item 36)
       if (probed(state)) res.lastProbeFailure = Math.max(res.lastProbeFailure, seq);
       // A proof that failed after its green run passed (NOT RED, a break not caught): the tests ran green, so
       // the stop gate counts a test run; the push guard still counts the failure (2026-11-15).

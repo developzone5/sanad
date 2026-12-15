@@ -48,7 +48,8 @@
 //     file since 2026-11-17: one caught test certified another rule's check in the same file). Pre-review counts
 //     such a check only from a break run that caught a break naming its own test; the old code never counts.
 //     --old with no --breaks is refused the same way; one --break is not checked (see the refusal in main).
-//   - --files may not name a test file; product files left out of it are named in a WARNING.
+//   - --files: test code named there stays at the new state (2026-12-15, item 21, above); product files left out of it
+//     are named in a WARNING.
 //   - --log is emptied when the run starts and written however it ends; its first line names the tree.
 //
 // Usage:
@@ -60,6 +61,16 @@
 //   node ${CLAUDE_PLUGIN_ROOT}/skills/gate/scripts/red-proof.mjs --repo <path> --warm [--parallel <n>] [--cwd <dir>] -- <test command>
 //   node ${CLAUDE_PLUGIN_ROOT}/skills/gate/scripts/red-proof.mjs --restore <backup-dir>
 //   node ${CLAUDE_PLUGIN_ROOT}/skills/gate/scripts/red-proof.mjs --repo <path> --drop-copies
+//   node ${CLAUDE_PLUGIN_ROOT}/skills/gate/scripts/red-proof.mjs --repo <path> [the proof's options] --round <json file>
+// 2026-12-15 (owner, 1.5.0 item 21: "The proof tool on Python projects: read pytest results; put only product code back
+//   and keep every test file and test helper at the new state; run the proofs of one round together"):
+//   - pytest: its failures are read as the other runners' are (pytestFailures: the short summary's FAILED/ERROR lines and
+//     -v's progress lines; its totals show a test ran), and a Python test file's tests are read (pythonTests) to name the
+//     new tests and match them to those failures.
+//   - --files: a file that is test code (isTestCode: a test file, any file in a tests/ or test/ folder, a conftest.py)
+//     stays at the new state in the old-code run, and one line names it; only product code goes back. Test code alone
+//     in --files is refused (nothing would go back).
+//   - --round <json file>: the proofs of one round, one per test command, in this one command (see runRound in main).
 // --check-plan (2026-11-19, with the proof's own options and command): only the checks that come before any run
 //   (each break filled in, each find matches once, no AMBIGUOUS part, no UNPROVEN check, every mustFail part names a
 //   test). It ends with the line `PLAN OK` (exit 0) or the refusal (exit 2); no test machine, no copy, no log, no record.
@@ -180,6 +191,7 @@ import { syntaxProblem } from './ts-parser.mjs';
 import { titleMatches } from './test-names.mjs';
 import { holdToLimit, heldLine } from './cores.mjs';
 import { cmdLineWord, cmdWordUnsure, unsureText, spawnCommand, commandFor } from './win-command.mjs';
+import { aliasesIn, report as scopeReport, scopeItems } from './rerun-scope.mjs';
 
 // runRemote's answer when the test machine did not answer at the sync: the proof runs here (2026-12-06).
 const RUN_HERE = Symbol('run here');
@@ -217,19 +229,31 @@ const ELEMENT_ERR = /TestingLibraryElementError|Unable to find (?:an? |a label )
 // red run, and the proof read PROVED. ENV_ERR reads a failing test's reason; ENV_OUTPUT the whole output
 // of a failed run (a host crash names no test). A MySqlException counts only with a connection reason:
 // a duplicate key under a break is a real catch.
-const ENV_ERR = /Unable to connect|MySqlException\b.*\b(?:Connect Timeout|Too many connections|Access denied for user)|\bECONNREFUSED\b|\bETIMEDOUT\b|Connection refused|No connection could be made|A connection attempt failed|Test host process crashed|testhost(?:\.exe)? process (?:exited|crashed)|The active test run was aborted|OutOfMemoryException|JavaScript heap out of memory|\bout of memory\b/i;
+// 2026-12-15 (owner, 1.5.0 item 40): exported, so old-failures.mjs reads a machine failure the same way.
+export const ENV_ERR = /Unable to connect|MySqlException\b.*\b(?:Connect Timeout|Too many connections|Access denied for user)|\bECONNREFUSED\b|\bETIMEDOUT\b|Connection refused|No connection could be made|A connection attempt failed|Test host process crashed|testhost(?:\.exe)? process (?:exited|crashed)|The active test run was aborted|OutOfMemoryException|JavaScript heap out of memory|\bout of memory\b/i;
 const ENV_OUTPUT = /The active test run was aborted|Test host process crashed|testhost(?:\.exe)? process (?:exited|crashed)|JavaScript heap out of memory|OutOfMemoryException|Unable to connect to any of the specified MySQL hosts|Worker exited unexpectedly/i;
 // A break that does not compile or run (2026-11-12, S6): it fails every test, so it isolates no rule.
 // Read from a failing test's reason (not an assertion's text), and from the output for a build that failed.
 const INVALID_REASON = /\bReferenceError\b|\bSyntaxError\b|\bis not defined\b|Cannot find name\b|\berror CS\d{3,5}\b/;
 const INVALID_OUTPUT = /\berror CS\d{3,5}\b|\berror TS\d{3,5}\b|Build FAILED|Transform failed with \d+ errors?/;
 // A run in which no test ran (2026-11-12, S7: a test file in --files made "No test files found" read red).
-const NO_TESTS = /No test files found|No tests found|No test matches the given testcase filter|No test is available in/;
+// 2026-12-15 (owner, 1.5.0 item 21): pytest's own words for a run that collected no test ("no tests ran in 0.01s").
+const NO_TESTS = /No test files found|No tests found|No test matches the given testcase filter|No test is available in|\bno tests ran in \d+(?:\.\d+)?s\b/;
 // Signs that a runner ran at least one test: the dotnet totals of a project, the vitest totals.
 const TESTS_RAN = /^\s*(?:Passed!|Failed!)\s|^\s*Total tests:\s*[1-9]|^\s*Test Run (?:Successful|Failed)|^\s*Tests\s+\d+ (?:passed|failed)/m;
 // 2026-11-30 (owner, light path A task 2): the node runner's totals ("# tests 3", "ℹ tests 3") count too. A file that
 // fails to load counts as a test there, so such a run reads as one where a test ran: the safe side.
 const NODE_TESTS_RAN = /^\s*(?:#|ℹ)\s*tests\s+[1-9]/m;
+// 2026-12-15 (owner, 1.5.0 item 21: "the proof tool on Python projects: read pytest results"): pytest's closing totals,
+// with its = rule ("==== 2 failed, 3 passed in 0.12s ====") or without it (-q: "2 failed, 3 passed in 0.12s"). PYTEST_RAN:
+// such a line that counts a test that passed or failed (errors alone are a file that did not load: no test ran).
+const PYTEST_SUMMARY = /^=*\s*(?:\d+ (?:failed|passed|errors?|skipped|deselected|xfailed|xpassed|warnings?|rerun)|no tests ran)\b[^=\n]*\bin \d+(?:\.\d+)?s\b[^=\n]*?=*\s*$/;
+const PYTEST_RAN = /^=*\s*(?:[^=\n]*?\b)?[1-9]\d* (?:passed|failed)\b[^=\n]*\bin \d+(?:\.\d+)?s\b/m;
+// pytest's section rules, which no other runner prints.
+const PYTEST_RULE = /^=+ (?:test session starts|short test summary info|FAILURES|ERRORS) =+\s*$/;
+// Python's own setup errors (as SETUP_ERR is for the other runners): a module or a name the code does not have, a fixture
+// pytest cannot find, a test stopped at its time limit (pytest-timeout).
+const PY_SETUP = /^(?:ModuleNotFoundError|ImportError|NameError|AttributeError|IndentationError|TabError|UnboundLocalError)\b|^fixture '[^']*' not found|^Failed: Timeout\b/;
 // remote-sync.sh's line `SYNCED <host>:<folder> <commit> tree <tree>`: the commit, then the tree. The folder may hold a
 // space (review, 2026-12-06).
 // The longest a sync may take: longer than one package install there (task-folder.mjs INSTALL_LIMIT_MS, 15 minutes), so
@@ -247,13 +271,23 @@ export function moduleFolders(repo) {
     .filter(m => { try { const st = fs.lstatSync(path.join(repo, m)); return st.isDirectory() || (st.isSymbolicLink() && fs.statSync(path.join(repo, m)).isDirectory()); } catch { return false; } });
 }
 
+// 2026-12-15 (owner, 1.5.0 item 21: "put only product code back and keep every test file and test helper at the new
+// state"). Test code: a test file (TEST_FILE of check-ticket-lines.mjs: *.test.js, *Tests.cs, tests/…, test_*.py,
+// *_test.py, …), any file in a folder named tests or test (a helper, a fixture, test data), or pytest's conftest.py in
+// any folder. The old-code run never puts such a file back.
+export function isTestCode(file) {
+  const f = String(file).replace(/\\/g, '/');
+  return TEST_FILE.test(f) || /(?:^|\/)tests?\//i.test(f) || /(?:^|\/)conftest\.py$/i.test(f);
+}
+
 /** True when the run's output shows no test that ran: no totals and no failing test but setup ones. */
 export function noTestRan(r) {
   const output = String(r && r.output || '');
   // Review of light path A (2026-12-01, task 2 hole 5): a test file that failed to load (vitest names it "file [ file ]",
   // a setup failure) ran no test; any other failure read from the output is a test that ran.
   // A test that never ran because its file imports an added file (absentImports, kind 'unrun') is no test that ran either.
-  return !TESTS_RAN.test(output) && !NODE_TESTS_RAN.test(output) && !(r && Array.isArray(r.why) && r.why.some((w) => !fileLoadFailure(w) && w.kind !== 'unrun'));
+  // 2026-12-15 (owner, 1.5.0 item 21): pytest's totals ("1 failed, 2 passed in 0.1s") show a test that ran too.
+  return !TESTS_RAN.test(output) && !NODE_TESTS_RAN.test(output) && !PYTEST_RAN.test(output) && !(r && Array.isArray(r.why) && r.why.some((w) => !fileLoadFailure(w) && w.kind !== 'unrun'));
 }
 /** True for a runner's failure of a whole test file before any of its tests ran (vitest: "FAIL  a.test.ts [ a.test.ts ]"). */
 export function fileLoadFailure(w) {
@@ -436,6 +470,56 @@ export function failureReasons(text) {
     found.set(name, { name, kind, why: why.slice(0, 140), runner: vitest ? 'vitest' : 'dotnet' });
   }
   for (const w of nodeFailures(lines)) if (!found.has(w.name)) found.set(w.name, w);
+  // 2026-12-15 (owner, 1.5.0 item 21): pytest's failures, read only from lines that are not a node test's quoted details.
+  for (const w of pytestFailures(lines, quoted)) if (!found.has(w.name)) found.set(w.name, w);
+  return [...found.values()];
+}
+
+// 2026-12-15 (owner, 1.5.0 item 21: "the proof tool on Python projects: read pytest results"). A failing pytest test is
+// named as vitest names one: "<file> > <class> > <test>", runner 'pytest', from its node id "<file>::<class>::<test>". A
+// parametrized test's case ("test_a[1-2]") is named by its test ("test_a"): one failing case makes the test fail; the
+// first case that gives a reason gives it. Read only when the output is pytest's (one of its section rules, or its
+// closing totals), and only these plain lines:
+//   - the short test summary (-r, on by default for failures and errors): "FAILED <id> - <reason>", "ERROR <id> - <reason>";
+//   - the -v progress lines: "<id> FAILED", "<id> ERROR" (no reason there; the summary's reason replaces it).
+// A test that failed by `assert` or an AssertionError is 'assert'; a Python setup error (an import, a name or an
+// attribute the code lacks, a missing fixture, a timeout) is 'setup'; the machine's errors (ENV_ERR) are 'env'; any other
+// error is 'other'. An ERROR of a test (its fixture failed) is 'setup' (or 'env'). An ERROR of a whole file (an id with no
+// "::": it did not load) is named "<file> [ <file> ]" (fileLoadFailure), a setup failure. Passing tests (PASSED lines) are
+// counted by the totals (PYTEST_RAN), not named. Anything else is not read.
+export function pytestFailures(lines, skip = new Set()) {
+  const mine = (i) => !skip.has(i);
+  if (!lines.some((l, i) => mine(i) && (PYTEST_RULE.test(l) || PYTEST_SUMMARY.test(l)))) return [];
+  const kindOf = (reason, word) => {
+    const h = String(reason || '').trim();
+    if (ENV_ERR.test(h) && !ASSERT_ERR.test(h) && !/^assert\b/.test(h)) return 'env';
+    if (word === 'ERROR') return 'setup';
+    if (!h) return 'other';
+    if (/^(?:AssertionError\b|assert\b)/.test(h)) return 'assert';
+    if (SETUP_ERR.test(h) || PY_SETUP.test(h)) return 'setup';
+    if (ASSERT_ERR.test(h)) return 'assert';
+    return 'other';
+  };
+  const found = new Map();
+  const put = (id, word, reason) => {
+    const parts = String(id).trim().split('::');
+    const file = parts[0];
+    if (!file) return;
+    const rest = parts.slice(1).filter(Boolean);
+    const name = rest.length ? [file, ...rest.slice(0, -1), rest[rest.length - 1].replace(/\[.*\]$/, '')].join(' > ') : `${file} [ ${file} ]`;
+    const why = String(reason || '').trim();
+    const had = found.get(name);
+    if (had && (had.why || !why)) return;
+    found.set(name, { name, kind: rest.length ? kindOf(why, word) : (ENV_ERR.test(why) && !ASSERT_ERR.test(why) ? 'env' : 'setup'), why: why.slice(0, 140), runner: 'pytest' });
+  };
+  for (let i = 0; i < lines.length; i++) {
+    if (!mine(i)) continue;
+    const l = lines[i].trimEnd();
+    const summary = /^(FAILED|ERROR) (\S.*?)(?: - (.*))?$/.exec(l);
+    if (summary) { put(summary[2], summary[1], summary[3]); continue; }
+    const progress = /^(\S+::\S+) (FAILED|ERROR)\b/.exec(l);
+    if (progress) put(progress[1], progress[2], '');
+  }
   return [...found.values()];
 }
 
@@ -616,7 +700,8 @@ export function ownNames(reason, pairs = []) {
   const name = String(reason.name).toLowerCase();
   const names = new Set();
   // A node:test name has vitest's shape (nodeFailures, 2026-12-11).
-  const vitest = reason.runner ? reason.runner === 'vitest' || reason.runner === 'node' : name.includes(' > ');
+  // 2026-12-15 (owner, 1.5.0 item 21): a pytest name has it too (pytestFailures).
+  const vitest = reason.runner ? reason.runner === 'vitest' || reason.runner === 'node' || reason.runner === 'pytest' : name.includes(' > ');
   if (vitest) { if (!/\s\[\s.*\s\]$/.test(name)) names.add(name.split(' > ').pop()); }
   else {
     const bare = dotnetBare(name);
@@ -734,24 +819,78 @@ export function survivors(mustFail, reasons, pairs = [], declared = [], classes 
 // the base did not have.
 export function markNewTests(text, baseText, file = '') {
   const before = new Map();
+  // 2026-12-15 (owner, 1.5.0 item 21): a Python test file's tests come from pythonTests, its class as the suite.
+  const py = PY_FILE.test(String(file));
+  const testsIn = (src) => (py ? pythonTests(src, file) : declaredTests(src, file));
+  const suitesAt = (src, d) => (py ? d.suites || [] : suitesOf(src, file, d.line));
   // A test is known by its suites and titles (light path A review, 2026-12-01): a new "adds" in suite A is new even
   // when suite B already had an "adds".
-  const key = (src, d) => JSON.stringify([...suitesOf(src, file, d.line), ...d.titles]);
-  for (const d of baseText == null ? [] : declaredTests(baseText, file)) {
+  const key = (src, d) => JSON.stringify([...suitesAt(src, d), ...d.titles]);
+  for (const d of baseText == null ? [] : testsIn(baseText)) {
     const k = key(baseText, d);
     before.set(k, (before.get(k) || 0) + 1);
   }
-  return declaredTests(text, file).map(d => {
+  return testsIn(text).map(d => {
     const k = key(text, d), n = before.get(k) || 0;
     if (n) before.set(k, n - 1);
     const item = { file, line: d.line, titles: d.titles, isNew: !n };
     // The class of a C# test rides on the item without showing in its fields (2026-11-20: two classes with one method name).
     if (d.klass) Object.defineProperty(item, 'klass', { value: d.klass, enumerable: false });
     // Its suites ride the same way: redOldMatches tells same-title tests of two suites apart.
-    const suites = suitesOf(text, file, d.line);
+    const suites = suitesAt(text, d);
     if (suites.length) Object.defineProperty(item, 'suites', { value: suites, enumerable: false });
     return item;
   });
+}
+
+// 2026-12-15 (owner, 1.5.0 item 21: "the proof tool on Python projects"). The tests a Python test file declares, as pytest
+// collects them in the plain case, so the proof can name the new tests and match them to pytest's failures:
+//   - a `def test…(` (or `async def test…(`) at the start of a line: { titles: [name], suites: [] };
+//   - a `def test…(` at the body's own indent inside a class at the start of a line whose name starts with Test or whose
+//     bases name TestCase: { titles: [name], suites: [class] } (pytest names it "<file>::<class>::<name>").
+// A test (or a class) with a skip or xfail decorator right above it is left out (it never fails), as declaredTests leaves
+// out a skipped test. Lines inside a triple-quoted string are not read. Anything else (a nested function, a test made at
+// run time, a class inside a function) is not read: no test, the old path.
+const PY_FILE = /\.py$/i;
+export function pythonTests(text, file = '') {
+  const lines = String(text).split(/\r?\n/);
+  const tests = [];
+  const SKIP = /^@\s*(?:pytest\.mark\.)?(?:skip|skipif|xfail)\b|^@\s*unittest\.(?:skip|skipIf|skipUnless|expectedFailure)\b/;
+  let inString = '';
+  let klass = null;            // { name, skipped, body } of the class being read, body = its body's indent (-1: not yet)
+  let pending = [];            // the decorator lines above the next def or class: { indent, skip }
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    const line = raw.replace(/\s+$/, '');
+    // A line inside a triple-quoted string (a docstring) is text, not code.
+    const quotes = (s, q) => s.split(q).length - 1;
+    if (inString) { if (quotes(line, inString) % 2 === 1) inString = ''; continue; }
+    const t3 = quotes(line, '"""') % 2 === 1 ? '"""' : quotes(line, "'''") % 2 === 1 ? "'''" : '';
+    if (!line.trim() || /^\s*#/.test(line)) { if (t3) inString = t3; continue; }
+    const indent = line.length - line.trimStart().length;
+    const code = line.trimStart();
+    if (indent === 0 && !code.startsWith('@')) klass = null;
+    if (klass && klass.body < 0 && indent > 0) klass.body = indent;
+    if (code.startsWith('@')) {
+      pending.push({ indent, skip: SKIP.test(code) });
+    } else {
+      const def = /^(?:async\s+)?def\s+(test\w*)\s*\(/.exec(code);
+      const cls = indent === 0 ? /^class\s+(\w+)\s*(?:\(([^)]*)\))?\s*:/.exec(code) : null;
+      const skipped = pending.some((p) => p.indent === indent && p.skip);
+      if (cls) {
+        klass = /^Test/.test(cls[1]) || /\bTestCase\b/.test(cls[2] || '') ? { name: cls[1], skipped, body: -1 } : { name: '', skipped: true, body: -1 };
+      } else if (def && indent === 0 && !skipped) {
+        tests.push({ file, line: i + 1, titles: [def[1]], suites: [] });
+      } else if (def && klass && klass.name && !klass.skipped && indent === klass.body && !skipped) {
+        tests.push({ file, line: i + 1, titles: [def[1]], suites: [klass.name] });
+      }
+      // A decorator waits for the def or class at its own indent; a line there that is neither ends it. A line deeper in
+      // (a decorator's own next lines) or a closing bracket leaves it waiting.
+      if (cls || def || (!/^[)\]}]/.test(code) && pending.some((p) => p.indent >= indent))) pending = pending.filter((p) => p.indent < indent);
+    }
+    if (t3) inString = t3;
+  }
+  return tests;
 }
 
 // The mustFail parts that hold a new test's title and an older test's title at once (2026-11-14: "[C1]" held
@@ -878,7 +1017,8 @@ export function readCaughtLine(line) {
     const sent = JSON.parse(Buffer.from(m[1], 'base64url').toString('utf8'));
     if (!sent || !Number.isInteger(sent.i) || !Array.isArray(sent.failed)) return null;
     return { i: sent.i, failed: sent.failed.filter(f => f && typeof f.name === 'string')
-      .map(f => ({ name: f.name, runner: f.runner === 'vitest' || f.runner === 'dotnet' || f.runner === 'node' ? f.runner : undefined, kind: 'other' })) };
+      // 2026-12-15 (owner, 1.5.0 item 21): a pytest failure crosses with its runner too.
+      .map(f => ({ name: f.name, runner: f.runner === 'vitest' || f.runner === 'dotnet' || f.runner === 'node' || f.runner === 'pytest' ? f.runner : undefined, kind: 'other' })) };
   } catch { return null; }
 }
 
@@ -900,7 +1040,8 @@ export function oldRedLine(names) {
 // The skipped-test lines of a passing run (light path A review, round 2): a runner's own skip mark, never a word in a test
 // title (a passing "shows skipped rows" is no skip). vitest/jest: "↓ name" or "name [skipped]"; dotnet: "Skipped name";
 // node --test: "# SKIP". The test machine sends them after its passing run, as it sends the old-red names.
-export const SKIP_MARK = /^\s*↓\s|\s\[skipped\]\s*$|\s\(skipped\)\s*$|#\s*SKIP\b|^\s*Skipped\s/i;
+// 2026-12-15 (owner, 1.5.0 item 21): pytest -v: "<file>::<test> SKIPPED".
+export const SKIP_MARK = /^\s*↓\s|\s\[skipped\]\s*$|\s\(skipped\)\s*$|#\s*SKIP\b|^\s*Skipped\s|::\S+ SKIPPED\b/i;
 export const skipLinesOf = (output) => String(output || '').split(/\r?\n/).filter((l) => SKIP_MARK.test(l));
 export function greenSkipLine(lines) {
   return 'RED-PROOF-GREENSKIP: ' + Buffer.from(JSON.stringify({ lines: lines.map(String) }), 'utf8').toString('base64url');
@@ -1080,7 +1221,8 @@ export function redOldMatches(newTests, names) {
     let n = String(raw).trim().toLowerCase();
     let file = null;
     const parts = n.split(' > ');
-    if (parts.length > 1 && TEST_FILE_PART.test(parts[0].trim())) file = parts[0].trim();
+    // 2026-12-15 (owner, 1.5.0 item 21): a pytest name starts with its .py test file (pytestFailures).
+    if (parts.length > 1 && (TEST_FILE_PART.test(parts[0].trim()) || PY_FILE.test(parts[0].trim()))) file = parts[0].trim();
     // 2026-11-20: the exact name first; a trailing `(...)` is cut as an argument list only when the exact name fits no test.
     let top = fitting(n, file);
     if (!top.length && !n.includes(' > ')) { const bare = dotnetBare(n).trim(); if (bare !== n) { n = bare; top = fitting(n, file); } }
@@ -1102,11 +1244,19 @@ export function redOldTests(newTests, names) {
 // The breaks a --changed-since run keeps (2026-11-16): a break whose file is among `changed` (repository paths, as
 // git prints them), or whose mustFail names a test in a changed test file (caughtTestFiles: a declared title holds
 // the part, or, when no title does, the file's text). On Windows a path matches in any case.
-export function keptSince(breaks, changed, textOf, platform = process.platform) {
-  const fold = (f) => { const p = String(f).replace(/\\/g, '/').replace(/^(?:\.\/)+/, ''); return platform === 'win32' ? p.toLowerCase() : p; };
-  const files = new Set(changed.map(fold));
+// 2026-12-15 (owner, 1.5.0 item 39: "rerun only what the change can affect … same file or a direct importer; anything it
+// is not sure about is rerun"): also a break whose file imports a changed file by a plain static line, or names it; and
+// every break when the change is not sure (a settings or lock file, a test helper, a deleted file, a kind of file whose
+// readers are not traced) or the break's own file is not (rerun-scope.mjs affects). sinceScope gives each break with its
+// reason, for the RERUN and SKIPPED lines. `known(file)` whether a repository file is there (relative imports resolve to
+// it), `aliases` why a bare import may be a file here, `exists(file)` whether a changed file is still there.
+export function sinceScope(breaks, changed, textOf, platform = process.platform, { known = null, aliases = '', exists } = {}) {
   const tests = changed.filter(f => TEST_FILE.test(String(f).replace(/\\/g, '/')));
-  return breaks.filter(b => files.has(fold(b.file)) || (tests.length > 0 && caughtTestFiles(tests, (b.mustFail || []).map(String), textOf).length > 0));
+  const extra = (b) => (tests.length > 0 && caughtTestFiles(tests, (b.mustFail || []).map(String), textOf).length > 0 ? 'a changed test file holds a test its mustFail names' : '');
+  return scopeItems(breaks, changed, { textOf, known, aliases, platform, extra, exists: exists || (() => true) });
+}
+export function keptSince(breaks, changed, textOf, platform = process.platform, opts = {}) {
+  return sinceScope(breaks, changed, textOf, platform, opts).filter(a => a.rerun).map(a => a.item);
 }
 
 // The id of the tree a proof runs on: the working tree as git would commit it (the same temporary-index
@@ -1427,6 +1577,78 @@ async function main() {
     try { say(`RED-PROOF: restored ${restore(opt('--restore'))} file(s)`); process.exit(0); }
     catch (e) { say('RED-PROOF: RESTORE FAILED — ' + e.message); process.exit(2); }
   }
+  // 2026-12-15 (owner, 1.5.0 item 21: "run the proofs of one round together"): --round <file> runs every proof of a round
+  // in this one command (runRound below), before this process reads anything else, keeps a log or a run record.
+  if (opts.includes('--round')) return runRound();
+
+  // --round <file> (2026-12-15, owner, 1.5.0 item 21). Until now a round ran its proofs (one per test command: the page
+  // side and the server side, each with the same --old) as separate commands, one after another, each waiting for this PC
+  // in turn. One proof sharing a single old-code run among several commands is not simple and safe here: everything a
+  // proof reads after its runs (the failing names, the new tests of its command, its record entry, its log, its run record)
+  // is for one command. So the round is the smallest version that holds: the file is a JSON list of test commands, each a
+  // list of words, or { "command": [words], "cwd": "<folder>" }; every other option of this command (--old, --files,
+  // --then-green, --strict-tests, --breaks, …) goes to each of them. This process holds this PC once for the whole round
+  // (each proof inherits the hold, so nothing else runs between them), then runs each proof as its own red-proof process,
+  // one after another, in the file's order: each is exactly the proof that command would be alone (its own checks, lines,
+  // record entry and run record). --log <file> gives proof k the log <file name>-k<ext> beside it; an entry's cwd replaces
+  // --cwd for that proof. Every proof runs, also after one that failed. The last line: `RED-PROOF: ROUND ✓ — …` (exit 0)
+  // or `RED-PROOF: ROUND ✗ — …` with the exit code of the first proof that did not pass. A stop (Ctrl-C, SIGTERM) stops
+  // the running proof (it puts its files back) and runs no later one (exit 2).
+  async function runRound() {
+    const no = (line) => { say(line); say('RED-PROOF: REFUSED — nothing ran'); process.exit(2); };
+    const file = opt('--round');
+    if (!file || file.startsWith('--')) no('RED-PROOF: --round needs a file: a JSON list of test commands, each a list of words or { "command": [words], "cwd": "<folder>" }. Nothing ran.');
+    if (command.length) no('RED-PROOF: --round takes its test commands from its file, so no command may follow --. Nothing ran.');
+    if (opts.includes('--plan')) no('RED-PROOF: --round is not for a plan the test machine runs. Nothing ran.');
+    let list;
+    try { list = JSON.parse(fs.readFileSync(path.resolve(file), 'utf8')); } catch (e) { no(`RED-PROOF: cannot read --round ${file} — ${e.message}. Nothing ran.`); }
+    const words = (a) => Array.isArray(a) && a.length > 0 && a.every((w) => typeof w === 'string') && a[0] !== '';
+    const entries = Array.isArray(list) ? list.map((x) => (words(x) ? { command: x, cwd: '' }
+      : x && typeof x === 'object' && !Array.isArray(x) && words(x.command) && (x.cwd === undefined || (typeof x.cwd === 'string' && x.cwd !== '')) ? { command: x.command, cwd: x.cwd || '' } : null)) : null;
+    if (!entries || !entries.length || entries.some((x) => !x)) no(`RED-PROOF: --round ${file} must be a JSON list of one or more test commands, each a list of words or { "command": [words], "cwd": "<folder>" }. Nothing ran.`);
+    // The options every proof shares: all but --round and --log, and --cwd, which each proof gets for itself.
+    const shared = [];
+    for (let i = 0; i < opts.length; i++) {
+      if (opts[i] === '--round' || opts[i] === '--log' || opts[i] === '--cwd') { i++; continue; }
+      shared.push(opts[i]);
+    }
+    const logOf = (k) => { const p = path.parse(path.resolve(opt('--log'))); return path.join(p.dir, `${p.name}-${k}${p.ext}`); };
+    const held = await holdTestMachine(THIS_PC, 'proof', 'red-proof round', { say, alone: true });
+    if (!held) { say('RED-PROOF: this PC stayed busy with another heavy job (a proof or a test run); nothing ran. Run it again when that job ends.'); process.exit(2); }
+    const script = fileURLToPath(import.meta.url);
+    let child = null, stopped = '';
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGBREAK']) {
+      process.on(signal, () => {
+        stopped = signal;
+        // On Windows the console sends Ctrl-C to the running proof too, and a kill there would not let it put its files back.
+        if (child && process.platform !== 'win32') { try { child.kill(signal); } catch { /* gone */ } }
+      });
+    }
+    const ended = [];
+    for (const [k, e] of entries.entries()) {
+      if (stopped) break;
+      const cwd = e.cwd || opt('--cwd') || '';
+      const log = opt('--log') ? logOf(k + 1) : '';
+      const args = [...shared, ...(cwd ? ['--cwd', cwd] : []), ...(log ? ['--log', log] : []), '--', ...e.command];
+      say(`RED-PROOF: ROUND ${k + 1} of ${entries.length} — ${e.command.join(' ')}${cwd ? ` (in ${cwd})` : ''}${log ? `; its log: ${log}` : ''}`);
+      const code = await new Promise((resolve) => {
+        child = spawn(process.execPath, [script, ...args], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+        child.stdout.on('data', (d) => process.stdout.write(d));
+        child.stderr.on('data', (d) => process.stderr.write(d));
+        child.on('error', (error) => { say(`RED-PROOF: proof ${k + 1} could not start — ${error.message}`); resolve(2); });
+        child.on('close', (status) => resolve(status ?? 2));
+      });
+      child = null;
+      ended.push({ k: k + 1, code });
+    }
+    held();
+    if (stopped) { say(`RED-PROOF: ROUND ✗ — stopped by ${stopped} during proof ${ended.length} of ${entries.length}; no later proof ran.`); process.exit(2); }
+    const bad = ended.filter((x) => x.code !== 0);
+    say(bad.length
+      ? `RED-PROOF: ROUND ✗ — ${bad.length} of ${entries.length} proof(s) did not pass: ${bad.map((x) => `proof ${x.k} (exit ${x.code})`).join(', ')}; each proof's own lines are above.`
+      : `RED-PROOF: ROUND ✓ — all ${entries.length} proof(s) passed (exit 0), one after another in this one command; each proof's own lines are above.`);
+    process.exit(bad.length ? bad[0].code : 0);
+  }
 
   const repo = opt('--repo') && path.resolve(opt('--repo'));
   const cwdHere = opt('--cwd') ? path.resolve(opt('--cwd')) : repo;
@@ -1473,12 +1695,18 @@ async function main() {
   // The refusals that judge the break plan (a find that matches twice, AMBIGUOUS, UNPROVEN) keep their own text.
   const refuse = (line) => { say(line); say('RED-PROOF: REFUSED — nothing ran'); process.exit(2); };
   const oldRef = opt('--old');
-  const oldFiles = (opt('--files') || '').split(',').map((f) => f.trim().replace(/\\/g, '/')).filter(Boolean);
+  // 2026-12-15 (owner, 1.5.0 item 21): the old-code run puts back only product code. A file of --files that is test code
+  // (isTestCode: a test file or a test helper) stays at the new state; one line below names it.
+  const namedFiles = (opt('--files') || '').split(',').map((f) => f.trim().replace(/\\/g, '/')).filter(Boolean);
+  const oldFiles = namedFiles.filter((f) => !isTestCode(f));
+  const keptTestCode = namedFiles.filter((f) => isTestCode(f));
   const usage = () => {
     say('usage: red-proof.mjs --repo <path> [--old <git-ref> --files <a,b>] [--breaks <json> [--changed-since <git ref>]] [--then-green] [--base <ref>] [--cwd <dir>] [--log <file>] -- <executable> [args...]');
     say('   or: red-proof.mjs --repo <path> --break <file> --find <text> --put <text> [--cwd <dir>] [--log <file>] -- <executable> [args...]');
     say('   options: [--parallel <n>] [--timeout-min <n>] [--test-env <path>] [--local] [--show-remote]; or --repo <path> --drop-copies');
     say('   or: red-proof.mjs --repo <path> --warm [--parallel <n>] [--cwd <dir>] -- <executable> [args...]');
+    // 2026-12-15 (owner, 1.5.0 item 21): the round of several test commands.
+    say('   or: red-proof.mjs --repo <path> [the proof options above] --round <json file: a list of test commands>');
     say('RED-PROOF: REFUSED — nothing ran');
     process.exit(2);
   };
@@ -1581,7 +1809,7 @@ async function main() {
   const oldNames = oldPlan ? oldPlan.map(o => o.file) : oldFiles;
   const hasOld = Boolean(oldPlan || oldRef);
   // A --changed-since plan with no kept break and no old code still runs green on the test machine (2026-11-16).
-  if (!repo || !command.length || (oldRef ? !oldFiles.length : false) || (!hasOld && !breaks.length && !warm && !scopeFiltered && !(plan?.partial && green))) usage();
+  if (!repo || !command.length || (oldRef ? !namedFiles.length : false) || (!hasOld && !breaks.length && !warm && !scopeFiltered && !(plan?.partial && green))) usage();
   if (warm && (hasOld || breaks.length)) { say('RED-PROOF: --warm only prepares the kept copies; run it alone, before the proof.'); process.exit(2); }
   // The time each run (and the compile check) may take (2026-11-09: a run hung 25 minutes, unseen).
   const timeoutMin = opt('--timeout-min') === undefined ? 15 : Number(opt('--timeout-min'));
@@ -1592,10 +1820,18 @@ async function main() {
     refuse('RED-PROOF: cmd.exe without /c runs nothing and waits for typed input. Git Bash turns /c into C:/; write //c there. Better: pass test settings with --test-env, not a .cmd wrapper. Nothing ran.');
   }
   // The old-code run swaps product files only; a test file there would run the old tests (2026-11-12, S7:
-  // "No test files found" then read as red).
+  // "No test files found" then read as red). A plan the test machine gets names product files only.
   const testsNamed = oldNames.filter(f => TEST_FILE.test(f));
   if (testsNamed.length) {
     refuse(`RED-PROOF: --files names test file(s): ${testsNamed.join(', ')}. The old-code run puts back the fix's product files, and the new tests must stay; list only the product files of the fix. Nothing ran.`);
+  }
+  // 2026-12-15 (owner, 1.5.0 item 21: "put only product code back and keep every test file and test helper at the new
+  // state"): test code named in --files is no longer refused; it stays at the new state, and one line says so. Only when
+  // --files names test code alone is nothing left to put back: that is refused, as before.
+  if (oldRef && keptTestCode.length) {
+    const list = keptTestCode.join(', ');
+    if (!oldFiles.length) refuse(`RED-PROOF: --files names only test code (a test file or a test helper): ${list}. The old-code run puts back only product code, and test code stays at the new state, so nothing would go back; list the product files of the fix. Nothing ran.`);
+    say(`RED-PROOF: ${list} ${keptTestCode.length === 1 ? 'is' : 'are'} test code (a test file or a test helper), so the old-code run keeps ${keptTestCode.length === 1 ? 'it' : 'them'} at the new state; only product code goes back.`);
   }
   const git = (...a) => execFileSync('git', a, { cwd: repo, encoding: 'buffer', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
   // The --changed-since ref: a commit or a tree git knows (2026-11-16).
@@ -1851,7 +2087,8 @@ async function main() {
   if (oldRef && !plan) {
     const list = (...a) => { try { return git(...a).toString('utf8').split(/\r?\n/); } catch { return []; } };
     const differ = [...new Set([...list('diff', '--name-only', oldRef), ...list('ls-files', '--others', '--exclude-standard')])]
-      .filter(f => f && !TEST_FILE.test(f) && !/\.md$/i.test(f) && !oldFiles.includes(f)).sort();
+      // 2026-12-15 (owner, 1.5.0 item 21): test code (isTestCode, a test helper too) is no product file.
+      .filter(f => f && !isTestCode(f) && !/\.md$/i.test(f) && !oldFiles.includes(f)).sort();
     if (differ.length) say(`RED-PROOF: WARNING — product file(s) differ from ${oldRef} but are not in --files, so the old-code run keeps them at the fix: ${differ.slice(0, 8).join(', ')}${differ.length > 8 ? ` (+${differ.length - 8} more)` : ''}. If the fix is in one of them, add it to --files.`);
   }
   // --changed-since (2026-11-16): only the breaks the change since <ref> can reach run (keptSince), here or on the
@@ -1869,7 +2106,20 @@ async function main() {
       say(`RED-PROOF: could not list the files changed since ${since} — ${(String(e.stderr || '').trim().split(/\r?\n/).pop() || e.message)}; nothing ran.`);
       process.exit(2);
     }
-    const kept = keptSince(breaks, changed, textAt);
+    // 2026-12-15 (owner, 1.5.0 item 39): the breaks the change can affect (sinceScope: same file or a direct importer,
+    // and every break the tool is not sure about), and one RERUN line and one SKIPPED line per reason, so the report shows
+    // what runs again and what is skipped, and why.
+    let files = [];
+    try { files = git('ls-files', '-z', '--cached', '--others', '--exclude-standard').toString('utf8').split('\0').filter(Boolean).map(f => f.replace(/\\/g, '/')); } catch { /* no list: a relative import is compared by its names */ }
+    const fold = (f) => (process.platform === 'win32' ? String(f).toLowerCase() : String(f));
+    const knownSet = new Set(files.map(fold));
+    const scoped = sinceScope(breaks, changed, textAt, process.platform, {
+      known: files.length ? (f) => knownSet.has(fold(f)) : null,
+      aliases: aliasesIn(files, (f) => fs.readFileSync(path.join(repo, f), 'utf8')),
+      exists: (f) => fs.existsSync(path.join(repo, f)),
+    });
+    const kept = scoped.filter(a => a.rerun).map(a => a.item);
+    for (const l of scopeReport('proofs', scoped, (a) => a.item.name)) say(l);
     const also = [hasOld && 'the old code', green && 'green'].filter(Boolean).join(' and ');
     say(kept.length
       ? `RED-PROOF: PARTIAL — ${kept.length} of ${breaks.length} break(s) changed since ${since}: ${kept.map(b => b.name).join(', ')}; ${kept.length === breaks.length ? 'that is every break' : 'the others are not run'}.`
@@ -2120,7 +2370,7 @@ async function main() {
     // new proof uses the live sync) puts it in the clone, not in the task folder.
     const syncedDir = SYNCED_FOLDER.exec(syncOut)?.[1];
     if (synced && syncedDir) { remoteCmd = remoteIn(syncedDir); refuseLong(remoteCmd); }
-    if (!synced) { say('RED-PROOF: the test machine was not synced — ' + (syncOut.split(/\r?\n/).find(l => /NO-REMOTE|REMOTE-DIRTY|FAILED|fatal|error/i.test(l)) || 'no SYNCED line')); process.exit(2); }
+    if (!synced) { say('RED-PROOF: the test machine was not synced — ' + (syncOut.split(/\r?\n/).find(l => /REMOTE SERVICES|NO-REMOTE|REMOTE-DIRTY|FAILED|fatal|error/i.test(l)) || 'no SYNCED line')); process.exit(2); }
     // The address remote-sync reached when the machine's name did not answer (its VIA line).
     const via = /^VIA (\S+)/m.exec(syncOut);
     const viaOpt = via ? ['-o', 'HostName=' + via[1]] : [];
@@ -2597,7 +2847,8 @@ async function main() {
   // is matched against the tests the changed test files declare (survivors).
   const pairs = namePairs();
   const titleFiles = (Array.isArray(plan?.testFiles) ? plan.testFiles : testFiles) || [];
-  const declared = titleFiles.flatMap(f => { try { return declaredTests(textAt(f), f); } catch { return []; } });
+  // 2026-12-15 (owner, 1.5.0 item 21): a Python test file's tests too (pythonTests), so a break's mustFail part names each of them.
+  const declared = titleFiles.flatMap(f => { try { return PY_FILE.test(f) ? pythonTests(textAt(f), f) : declaredTests(textAt(f), f); } catch { return []; } });
   // The tests each caught break made fail (2026-11-17, see caughtTests): here they go into the proof record. On the
   // test machine each caught break says the failing tests as its runner named them (caughtLine; an env value in a
   // name is hidden first), and the machine that asked matches them to its own test files.
@@ -3102,7 +3353,8 @@ async function main() {
       if (asserts || others || missing) say(`RED-PROOF: RED ✓ — the tests fail on ${oldLabel} for ${(oldPlan ? oldNames : oldRun).join(', ')} (exit ${r.code}; ${asserts} of ${failedOld} failing test(s) by an assertion${extra ? `, ${extra}: check above that it is the bug` : ''}${failedOld < r.why.length ? `; ${r.why.length - failedOld} never ran there, as their file imports a file the change added` : ''}); files restored.`);
       else if (r.why.length && !failedOld) say(`RED-PROOF: NOT RED ✗ — no test ran on ${oldLabel} (exit ${r.code}): their file imports a file the change added, and none of its tests uses a name it imports from that file; files restored.`);
       else if (none) say(`RED-PROOF: NOT RED ✗ — no test ran on ${oldLabel} (exit ${r.code}: "${none[0]}"); check the test command and its file filter; files restored.`);
-      else if (!r.why.length) say(`RED-PROOF: NOT RED ✗ — the run fails on ${oldLabel} (exit ${r.code}), but no failing test was named (failure reasons not read from this runner); a crash or a run with no test proves nothing. Run the tests with a runner that names its failures (vitest, dotnet test, node --test with its TAP or spec report); files restored.`);
+      else if (!r.why.length) say(`RED-PROOF: NOT RED ✗ — the run fails on ${oldLabel} (exit ${r.code}), but no failing test was named (failure reasons not read from this runner); a crash or a run with no test proves nothing. Run the tests with a runner that names its failures (vitest, dotnet test, node --test with its TAP or spec report, pytest); files restored.`);
+      // 2026-12-15 (owner, 1.5.0 item 21): pytest is named in the line above, as its failures are read now.
       else say(`RED-PROOF: NOT RED ✗ — ${failedOld} test(s) fail on ${oldLabel} (exit ${r.code}), but none by an assertion (${[...new Set(r.why.filter(w => w.kind !== 'unrun').map(w => w.kind))].join(', ')}); a crash proves nothing. Make the test assert the behavior; files restored.`);
       if (!asserts && !others && !missing) ok = false;
     } else {

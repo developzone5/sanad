@@ -40,8 +40,8 @@ function setup() {
     const r = spawnSync(process.execPath, [path.join(hooks, 'session-start.js')], { input: input(sid), env: { ...env, ...extraEnv }, encoding: 'utf8', windowsHide: true, timeout: 60000 });
     return { status: r.status, out: String(r.stdout || ''), retired: retired(r.stdout) };
   };
-  const startAsync = (sid) => new Promise((resolve) => {
-    const child = spawn(process.execPath, [path.join(hooks, 'session-start.js')], { env, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+  const startAsync = (sid, extraEnv = {}) => new Promise((resolve) => {
+    const child = spawn(process.execPath, [path.join(hooks, 'session-start.js')], { env: { ...env, ...extraEnv }, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
     let out = '';
     child.stdout.on('data', (d) => { out += d; });
     child.on('close', (status) => resolve({ status, out, retired: retired(out) }));
@@ -63,16 +63,23 @@ test('[codex 110 F21] the repository root cannot be read: the line is said and n
   assert.equal(fs.existsSync(inside), false, 'a folder was made inside the repository');
 });
 
-test('[codex 110 F22] sessions that start together keep every entry, so a resume of each says nothing again', async () => {
+// 2026-12-15 (owner, 1.5.0 item 32: "Print it once per plugin version"): the record is kept per plugin version, not per
+// session. Sessions that start together under one version keep that version's one entry whole, so every later start of
+// any of them says nothing again, and no temporary or lock file is left. (Starts that run at the very same moment may
+// each say the line before the first one is saved: twice is better than never.)
+test('[codex 110 F22] sessions that start together keep the version entry, so a later start of each says nothing again', async () => {
   const { state, start, startAsync } = setup();
   const ids = Array.from({ length: 10 }, (_, i) => 'together-' + i);
+  const v = { SANAD_PLUGIN_VERSION: '7.7.7' };
+  let said = 0;
   for (let round = 0; round < 2; round++) {
     const batch = ids.slice(round * 5, round * 5 + 5);
-    const results = await Promise.all(batch.map((id) => startAsync(id)));
-    for (const r of results) { assert.equal(r.status, 0, r.out); assert.deepEqual(r.retired, [LINE], r.out); }
+    const results = await Promise.all(batch.map((id) => startAsync(id, v)));
+    for (const r of results) { assert.equal(r.status, 0, r.out); if (r.retired.length) { assert.deepEqual(r.retired, [LINE], r.out); said++; } }
   }
-  const said = JSON.parse(fs.readFileSync(path.join(state, 'sanad-retired-said.json'), 'utf8'));
-  assert.deepEqual(ids.filter((id) => !(said[id] && Array.isArray(said[id].keys) && said[id].keys.includes('sanad.stopRound'))), [], 'entries lost: ' + JSON.stringify(said));
-  for (const id of ids) assert.deepEqual(start(id).retired, [], 'a resume of ' + id + ' said the line again');
+  assert.ok(said >= 1, 'the line was said at least once');
+  const record = JSON.parse(fs.readFileSync(path.join(state, 'sanad-retired-said.json'), 'utf8'));
+  assert.ok(record['version:7.7.7'] && record['version:7.7.7'].keys.includes('sanad.stopRound'), 'the version entry was lost: ' + JSON.stringify(record));
+  for (const id of ids) assert.deepEqual(start(id, v).retired, [], 'a later start of ' + id + ' said the line again');
   assert.deepEqual(fs.readdirSync(state).filter((n) => n.endsWith('.tmp') || n.endsWith('.lock')), [], 'a temporary or lock file was left');
 });

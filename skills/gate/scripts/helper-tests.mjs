@@ -31,6 +31,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { TEST_FILE } from './check-ticket-lines.mjs';
 import { enclosingTest, executableText, helperCallers, testSpans } from './proof-record.mjs';
+import { importsOf } from './rerun-scope.mjs';
 
 const JS = /\.[cm]?[jt]sx?$/i;
 // Files whose readers are found here: code by its imports, any of these by its name.
@@ -156,6 +157,9 @@ export function testsReading({ top, changed, slow = () => true, depth = DEPTH, f
   const reached = new Map();
   const tests = new Map();   // test file → { via: Set, changedItself }
   const gone = (c) => !known.has(c) || (!given && !fs.existsSync(path.join(top, c)));
+  // 2026-12-15 (owner, 1.5.0 item 39: "anything it is not sure about is rerun"): a test file that loads a path that is not
+  // written out (a dynamic import or require of a variable) may read any file, so it reads every change: it always runs.
+  const loose = files.filter((f) => TEST_FILE.test(f) && JS.test(f) && importsOf(text(f)).unsure && runnable(f));
   for (const c of [...new Set((changed || []).map(slash))]) {
     if (RUNNER_FILE.test(c)) { whole.push({ file: c, why: 'a package, lock or test runner settings file changes how every test runs' }); continue; }
     if (!TRACED.test(c)) { whole.push({ file: c, why: 'the readers of this kind of file are not traced here' }); continue; }
@@ -182,6 +186,11 @@ export function testsReading({ top, changed, slow = () => true, depth = DEPTH, f
         mine.set(r, level);
         queue.push(r);
       }
+    }
+    // Not a reader found for sure, so it never stands in for one: a change no other test reads still runs the whole command.
+    for (const t of loose) {
+      if (!tests.has(t)) tests.set(t, { via: new Set(), changedItself: false });
+      tests.get(t).via.add(c);
     }
     for (const [f, level] of mine) if (!reached.has(f) || reached.get(f) > level) reached.set(f, level);
     if (!hits) whole.push({ file: c, why: 'no test reads it, straight or through a caller, so the tests it needs cannot be named' });

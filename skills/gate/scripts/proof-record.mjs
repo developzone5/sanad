@@ -626,6 +626,58 @@ export function closeOf(text, open) {
 const lineAt = (text, index) => text.slice(0, index).split('\n').length;
 const isCs = (file) => /\.cs$/i.test(file);
 
+// 2026-12-15 (owner, 1.5.0 item 36: "With item 21 done, the proof record is made for pytest like for the other runners").
+// A Python test file's tests, read as red-proof's pythonTests reads them (item 21), so the record's readers (evidenceOf,
+// the test check's spans) find the same tests, by the same line (the `def` line) and title, as the facts the proof saved:
+//   - a `def test…(` (or `async def test…(`) at the start of a line: { titles: [name], suites: [] };
+//   - a `def test…(` at the body's own indent inside a class at the start of a line whose name starts with Test or whose
+//     bases name TestCase: { titles: [name], suites: [class] }.
+// A test (or its class) with a skip or xfail decorator right above it is skipped: in testSpans only, marked, as a skipped
+// JavaScript test is. Lines inside a triple-quoted string are not read. A test ends at its last line before the next line
+// of code at its own indent or less (a closing bracket alone on its line does not end it). Anything else (a nested
+// function, a test made at run time, a class inside a function) is not read: no test, as before.
+const isPy = (file) => /\.py$/i.test(file);
+function pythonSpans(text, file = '') {
+  const lines = String(text).split(/\r?\n/);
+  const spans = [];
+  const SKIP = /^@\s*(?:pytest\.mark\.)?(?:skip|skipif|xfail)\b|^@\s*unittest\.(?:skip|skipIf|skipUnless|expectedFailure)\b/;
+  const quotes = (s, q) => s.split(q).length - 1;
+  let inString = '';
+  let klass = null;   // { name, skipped, body } of the class being read, body = its body's indent (-1: not yet)
+  let pending = [];   // the decorator lines above the next def or class: { indent, skip }
+  let open = [];      // the tests whose end is not known yet: { span, indent }
+  let last = 0;       // the newest line (1-based) of code or of a string's text
+  const closeAt = (indent) => { open = open.filter((o) => { if (o.indent < indent) return true; o.span.end = Math.max(o.span.line, last); return false; }); };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].replace(/\s+$/, '');
+    if (inString) { if (line.trim()) last = i + 1; if (quotes(line, inString) % 2 === 1) inString = ''; continue; }
+    const t3 = quotes(line, '"""') % 2 === 1 ? '"""' : quotes(line, "'''") % 2 === 1 ? "'''" : '';
+    if (!line.trim() || /^\s*#/.test(line)) { if (t3) inString = t3; continue; }
+    const indent = line.length - line.trimStart().length;
+    const code = line.trimStart();
+    if (!/^[)\]}]/.test(code)) closeAt(indent);
+    if (indent === 0 && !code.startsWith('@')) klass = null;
+    if (klass && klass.body < 0 && indent > 0) klass.body = indent;
+    if (code.startsWith('@')) {
+      pending.push({ indent, skip: SKIP.test(code) });
+    } else {
+      const def = /^(?:async\s+)?def\s+(test\w*)\s*\(/.exec(code);
+      const cls = indent === 0 ? /^class\s+(\w+)\s*(?:\(([^)]*)\))?\s*:/.exec(code) : null;
+      const skipped = pending.some((p) => p.indent === indent && p.skip);
+      let span = null;
+      if (cls) klass = /^Test/.test(cls[1]) || /\bTestCase\b/.test(cls[2] || '') ? { name: cls[1], skipped, body: -1 } : { name: '', skipped: true, body: -1 };
+      else if (def && indent === 0) span = { file, line: i + 1, end: i + 1, titles: [def[1]], suites: [], skipped };
+      else if (def && klass && klass.name && indent === klass.body) span = { file, line: i + 1, end: i + 1, titles: [def[1]], suites: [klass.name], skipped: skipped || klass.skipped };
+      if (span) { spans.push(span); open.push({ span, indent }); }
+      if (cls || def || (!/^[)\]}]/.test(code) && pending.some((p) => p.indent >= indent))) pending = pending.filter((p) => p.indent < indent);
+    }
+    last = i + 1;
+    if (t3) inString = t3;
+  }
+  closeAt(-1);
+  return spans;
+}
+
 // The text with comments and the text of string, template and regex literals replaced by spaces (2026-11-18, audit
 // finding 4: a helper call written in a comment or a string counted as a call, so a helper check that no test ran
 // read as proven). Same length and same line breaks, so every index and line still fits the original. Code inside a
@@ -783,6 +835,8 @@ const CS_TEST_ATTR = /\[\s*[\w.]*(?:Fact|Theory)\b/g;
 // it.skip, it.todo, describe.skip, xit or [Fact(Skip = ...)] counted as a tested check line, though the
 // test never runs): the skipped call or method, and the comment lines right above it.
 export function skippedLines(text, file = '') {
+  // 2026-12-15 (owner, 1.5.0 item 36): a Python test file's skipped tests, each from its line to its end (pythonSpans).
+  if (isPy(file)) { const out = new Set(); for (const s of pythonSpans(text, file)) if (s.skipped) for (let l = s.line; l <= s.end; l++) out.add(l); return out; }
   const src = String(text);
   const lines = src.split('\n');
   const skipped = new Set();
@@ -830,6 +884,8 @@ export function skippedLines(text, file = '') {
 // [Fact]/[Theory] method name and its DisplayName. Skipped tests are left out (they never fail), and so
 // are .each tables (their titles are filled in at run time).
 export function declaredTests(text, file = '') {
+  // 2026-12-15 (owner, 1.5.0 item 36): a Python test file's tests (pythonSpans), skipped ones left out as here.
+  if (isPy(file)) return pythonSpans(text, file).filter((s) => !s.skipped).map(({ file: f, line, titles, suites }) => ({ file: f, line, titles, suites }));
   const src = String(text);
   const skip = skippedLines(src, file);
   const tests = [];
@@ -869,6 +925,8 @@ export function declaredTests(text, file = '') {
 // placeholders, which a row's printed name fills in), and so is a skipped test, marked: a check line needs its
 // test even when no break can make that test fail. A test with no title written as text has no titles.
 export function testSpans(text, file = '') {
+  // 2026-12-15 (owner, 1.5.0 item 36): a Python test file's tests with their lines, skipped ones marked (pythonSpans).
+  if (isPy(file)) return pythonSpans(text, file);
   const src = String(text);
   const skip = skippedLines(src, file);
   const spans = [];

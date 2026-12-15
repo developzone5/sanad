@@ -62,8 +62,9 @@ const kindOf = (ts, file) => {
 /**
  * '' when `text` parses as the file `file` would; the first syntax error ("line N: message") when it does not; null
  * when no parser fits (the caller names the file as not parsed). Syntax only.
+ * options.strip: Node's stripTypeScriptTypes in its place (tests give the forms of each Node version).
  */
-export function syntaxProblem(top, file, text) {
+export function syntaxProblem(top, file, text, options = {}) {
   if (!SCRIPT_FILE.test(file)) return null;
   // Plain JavaScript is parsed by Node itself, as the run reads it (re-check, 2026-11-23: `const x;` parsed for
   // TypeScript and failed in Node).
@@ -86,12 +87,17 @@ export function syntaxProblem(top, file, text) {
   // No TypeScript: Node's own stripper parses .ts (no JSX); JSX files are left unparsed.
   if (/\.[cm]?tsx$|\.jsx$/i.test(file)) return null;
   try {
-    const strip = createRequire(import.meta.url)('node:module').stripTypeScriptTypes;
+    const strip = options.strip || createRequire(import.meta.url)('node:module').stripTypeScriptTypes;
     if (typeof strip !== 'function') return null;
     const quiet = process.emitWarning;
     // An enum or a namespace is not plain type syntax: the strip mode refuses it, the transform mode reads it (re-check 3).
     const read = (mode) => { process.emitWarning = () => {}; try { strip(text, { mode }); } finally { process.emitWarning = quiet; } };
-    try { read('strip'); } catch (e) { if (e && e.code === 'ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX') read('transform'); else throw e; }
+    try { read('strip'); } catch (e) {
+      if (!e || e.code !== 'ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX') throw e;
+      // 2026-12-15 (owner, 1.5.0 item 26): Node 26 removed the transform mode, so Node cannot read an enum there. Only a
+      // syntax error the transform mode itself found is an answer; any other refusal is "not sure" (null), never ''.
+      try { read('transform'); } catch (t) { if (t && t.code === 'ERR_INVALID_TYPESCRIPT_SYNTAX') throw t; return null; }
+    }
     return '';
   } catch (e) {
     return e && e.code === 'ERR_INVALID_TYPESCRIPT_SYNTAX' ? String(e.message || 'invalid syntax').split(/\r?\n/)[0] : null;

@@ -116,7 +116,8 @@ test('Y5: no note goes to the owner list by round count, past any round (PR 2 it
 test('a Big task asks the owner for the design only with the switch on', () => {
   assert.equal(pathFor('big').some((s) => s.id === 'design-choice'), false);
   const f = facts({ lane: 'big', git: { ahead: 0 }, switches: { designChoice: true } });
-  assert.deepEqual(ids(f), ['design-choice']);
+  // 2026-12-15 (owner, 1.5.0 item 38): the plan's "What this change rests on" section is printed beside the design choice.
+  assert.deepEqual(ids(f), ['design-choice', 'rests-on']);
   // 2026-11-29 (owner, task 1): the design choice is asked inside the plan, before the go: one stop.
   assert.match(text(f), /ASK, inside the plan before the go \(one stop\): the two designs/);
   assert.notDeepEqual(ids(facts({ lane: 'big', git: { ahead: 0 }, switches: { designChoice: true }, decisions: [{ kind: 'design', words: 'the simple one' }] })), ['design-choice']);

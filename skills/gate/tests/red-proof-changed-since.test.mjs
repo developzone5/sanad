@@ -71,7 +71,9 @@ test('only the breaks whose file changed since the ref run (a tracked change and
   assert.match(r.stdout, /RED-PROOF: 3 run\(s\), 2 at a time/, 'two breaks and green');
   assert.match(r.stdout, /ran break rule one off/);
   assert.match(r.stdout, /ran break rule four off/);
-  assert.doesNotMatch(r.stdout, /rule two off|rule three off/, 'the unchanged breaks are not run');
+  // 2026-12-15 (owner, 1.5.0 item 39): the skipped breaks are named on one SKIPPED line with the reason; they are not run.
+  assert.doesNotMatch(r.stdout, /(?:ran break|BREAK \S) rule (?:two|three) off/, 'the unchanged breaks are not run');
+  assert.match(r.stdout, /^SKIPPED: proofs rule two off, rule three off — no changed file and no direct importer of one$/m);
   assert.match(r.stdout, /BREAK ✓ rule one off/);
   assert.match(r.stdout, /BREAK ✓ rule four off/);
   assert.match(r.stdout, /GREEN ✓/);
@@ -87,7 +89,9 @@ test('a break is kept when a test its mustFail names is in a test file that chan
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /^RED-PROOF: PARTIAL — 1 of 3 break\(s\) changed since HEAD: rule two off; the others are not run\.$/m);
   assert.match(r.stdout, /ran break rule two off/);
-  assert.doesNotMatch(r.stdout, /rule one off|rule three off/);
+  // 2026-12-15 (owner, 1.5.0 item 39): the skipped breaks are named on the SKIPPED line only; they are not run.
+  assert.doesNotMatch(r.stdout, /(?:ran break|BREAK \S) rule (?:one|three) off/);
+  assert.match(r.stdout, /^RERUN: proofs rule two off \(a changed test file holds a test its mustFail names\)$/m);
   assert.match(r.stdout, /BREAK ✓ rule two off/);
   assert.match(r.stdout, /^RED-PROOF: PARTIAL ✓ — 1 of 3 break\(s\) caught, green on the fix; files restored; run the full proof/m);
 });

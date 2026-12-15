@@ -97,8 +97,14 @@ test('a later pass of the same check in the same folder answers a failure writte
   const s = stop(entries);
   assert.equal(s.decision, 'allow', s.text);
   const r = scanOf(entries);
-  assert.ok(r.lastFailedVerify !== -1, 'the push guard keeps its whole-command identity');
+  // 2026-12-15 (owner, 1.5.0 item 36: "A failed run that is older than a later passing run of the same check on the
+  // current final commit does not count against the push"): the pass came after every change, so the record the push
+  // guard reads no longer counts the failure. The guard's own code is unchanged.
+  assert.equal(r.lastFailedVerify, -1, 'a failure answered on the final code is not counted for the push');
   assert.equal(r.lastFailedVerifyStop, -1);
+  // Control: a change after the pass leaves the failure counted for the push, as before.
+  const changedAfter = scanOf([...entries, ...edit()]);
+  assert.ok(changedAfter.lastFailedVerify !== -1, 'a pass before the last change answers nothing for the push');
   // Control: the failure was in another folder; the pass here does not answer it.
   const elsewhere = stop([...edit(), ...shell(`cd ${other} && npm test`, NPM_FAIL, { error: true }), ...shell('npm test', NPM_PASS)]);
   assert.equal(elsewhere.decision, 'block', elsewhere.text);

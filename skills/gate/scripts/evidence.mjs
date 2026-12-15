@@ -3,11 +3,16 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import assert from 'node:assert/strict';
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn, execFileSync, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';   // 2026-12-15 (owner, 1.5.0 item 37): remote-services.sh's path
 import { isMain } from './is-main.mjs';
 import { holdTestMachine, THIS_PC } from './test-machine-lock.mjs';
+import { holdToLimit, heldLine, workerArgs } from './cores.mjs';
+import { suiteWaitFile, writeWaitRecord, updateWaitRecord, SUITE_WAIT_KIND } from './wait-job.mjs';
 import { spawnCommand } from './win-command.mjs';
+// 2026-12-15 (owner, 1.5.0 item 46): a suite run on code that changed is stopped and run again on the new code.
+import { runFresh, STALE_KIND, STALE_REASON, SOURCE_CHANGED as STALE_SOURCE_CHANGED, POLL_MS as STALE_POLL_MS, stopUnder } from './stale-run.mjs';
 // The task's own folder on the test machine (2026-12-06, task-folder.mjs). A copy of this file without the remote tools
 // beside it binds no ssh run, so such a run is refused (lineProblem), never bound to the wrong folder.
 // 2026-12-11 (owner, PR 1 item 3): "Sanad uses the second PC only when I type in plain English that I want it, and only
@@ -15,6 +20,10 @@ import { spawnCommand } from './win-command.mjs';
 // taskThere); with the setting alone an ssh run is bound to nothing and refused, and the check runs on this PC.
 let taskOf = () => null;
 try { ({ taskThere: taskOf } = await import(new URL('../../../scripts/remote/second-pc.mjs', import.meta.url))); } catch { /* no remote tools here */ }
+// 2026-12-15 (owner, 1.5.0 item 37): the services this task started on the second PC (remote-services.mjs), checked, started
+// when stopped and held before a run there (remoteServicesStop below). A copy without the remote tools checks none.
+let servicesOf = () => [];
+try { ({ servicesOf } = await import(new URL('../../../scripts/remote/remote-services.mjs', import.meta.url))); } catch { /* no remote tools here */ }
 
 // Credential key names are matched as whole words after splitting camelCase,
 // PascalCase, snake_case and kebab-case (accessToken, ClientSecret, x-api-key
@@ -116,7 +125,8 @@ function untrackedInfo(toplevel) {
   return { nested: all.filter(p => p.endsWith('/')), files: all.filter(p => !p.endsWith('/')) };
 }
 
-function sourceTree(toplevel) {
+// 2026-12-15 (owner, 1.5.0 item 46): exported, so the waiter (wait-job.mjs, stale-run.mjs) reads the code the same way.
+export function sourceTree(toplevel) {
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'workflow-check-index-'));
   try {
     const env = { GIT_INDEX_FILE: path.join(scratch, 'index') };
@@ -455,13 +465,67 @@ export async function runCommand(spec) {
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 3600000) throw new Error('Timeout must be 1..3600000 ms.');
   if (executableWord(executable) === 'ssh') return runChecked(spec, null);
   const freeHere = await holdTestMachine(THIS_PC, 'check', 'evidence', { alone: true });
+  // 2026-12-15 (owner, 1.5.0 item 31): when this PC is held, the check says so (`onHeld`: the full suite's wait record).
+  if (freeHere && typeof spec.onHeld === 'function') { try { spec.onHeld(); } catch { /* a record never fails the check */ } }
   try {
-    return await runChecked(spec, freeHere ? null : 'This PC stayed busy with another heavy job (a proof or a test run), so this check did not start beside it. Run it again when that job ends.');
+    return await runChecked(spec, freeHere ? null : 'This PC stayed busy with another heavy job (a proof or a test run), so this check did not start beside it. Run it again when that job ends.', freeHere ? holdHere(spec) : null);
   } finally { if (freeHere) freeHere(); }
 }
 
+// 2026-12-15 (owner, 1.5.0 items 31, 33 and 34): "Item 31 on one PC: the full suite runs in the background on this PC, under
+// the same limit and lock ... It never runs beside another heavy job." A check that runs on this PC is held to this PC's
+// core limit (cores.mjs holdToLimit), as the round and the proof are, once it holds the lock: a suite started on its own
+// (in the background, not inside a held round) no longer takes every core. Inside a held round it costs nothing ('already',
+// and no line: the round said it). macOS: background priority; under the memory floor, one worker (items 33, 34). With the
+// second PC asked for in this task, nothing changes here, unless this run fell back to this PC (`fellBack`, the CLI).
+// The hold's lines go to `note`. Returns the hold, or null.
+function holdHere({ cwd, note, fellBack }) {
+  try {
+    let top = cwd;
+    try { top = fs.realpathSync.native(sourceGit(cwd, ['rev-parse', '--show-toplevel'])); } catch { /* not a repository: this PC */ }
+    let host = '';
+    try { const task = taskOf(top); host = task ? task.host : ''; } catch { host = ''; }
+    const h = holdToLimit({ cwd, host, here: Boolean(fellBack) && Boolean(host) });
+    const line = h.held === 'already' && h.nice === undefined && !(h.memory && h.memory.low) ? '' : heldLine(h, 'this check');
+    if (line && typeof note === 'function') for (const l of line.split('\n')) { try { note(l); } catch { /* a note never fails the check */ } }
+    return h;
+  } catch { return null; }
+}
+
+// 2026-12-15 (owner, 1.5.0 item 37): "before every run on the second PC, the tool checks that the services this task started
+// are up, starts the stopped ones, and holds them for the length of the run, by itself. A run never starts against a
+// stopped service; if a service cannot be started, the run is not started and one line says which service and why."
+// Before a run bound to the test machine (remoteTarget), scripts/remote/remote-services.sh runs in this work folder with
+// the run's time limit plus 10 minutes as its hold. Returns '' (go on; its lines go to `note`), or the one
+// "REMOTE SERVICES: … the run was not started" line: the caller then starts nothing and writes no receipt. A task that
+// started no service there costs no process at all. `script`: tests hand in their own stand-in.
+const SERVICES_SCRIPT = fileURLToPath(new URL('../../../scripts/remote/remote-services.sh', import.meta.url));
+export async function remoteServicesStop(top, { timeoutMs = 300000, note, script = SERVICES_SCRIPT } = {}) {
+  let labels = [];
+  try { labels = servicesOf(top); } catch { labels = []; }
+  if (!labels.length) return '';
+  const { gitBash } = await import('./git-bash.mjs');
+  // Git's tools (git-bash.mjs) go first on PATH only when PATH lacks them, so a PATH that already names them keeps its order.
+  const { exe, tools } = gitBash();
+  const env = { ...process.env };
+  const key = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') || 'PATH';
+  const same = (p) => path.resolve(p).toLowerCase() === path.resolve(tools).toLowerCase();
+  if (tools && !String(env[key] || '').split(path.delimiter).some((p) => p && same(p))) env[key] = tools + path.delimiter + (env[key] || '');
+  const minutes = Math.ceil(timeoutMs / 60000) + 10;
+  const r = spawnSync(exe, [script, '--hold', String(minutes)], { cwd: top, env, encoding: 'utf8', windowsHide: true, timeout: 20 * 60 * 1000 });
+  const lines = String(r.stdout || '').split(/\r?\n/).filter((l) => /^REMOTE SERVICES: /.test(l));
+  if (r.status === 0) { for (const l of lines) { try { if (typeof note === 'function') note(l); } catch { /* a note never fails the check */ } } return ''; }
+  return lines.find((l) => /; the run was not started$/.test(l))
+    || `REMOTE SERVICES: ${labels.join(', ')} could not be checked — ${r.error ? r.error.code || r.error.message : `remote-services.sh ended with exit ${r.status}`}; the run was not started`;
+}
+
 // One check, once this PC is held (or the run goes to the test machine). `busy`: the reason this PC could not be held.
-async function runChecked({ executable, args = [], cwd, outputRoot, timeoutMs = 300000, maxBytes, secrets = [], remoteProbe, note }, busy) {
+// `cores`: this PC's core hold (holdHere), whose `workers` the runner gets as its worker count (item 33/34), or null.
+// 2026-12-15 (owner, 1.5.0 item 46): `onRun` and `stopWhen` (functions, so never from a JSON spec; stale-run.mjs gives them
+// to the task's full suite only): onRun({ runId, toplevel, tree, child }) once the command started on bound code; stopWhen
+// (runId), read every second while it runs, answers why it must stop (the code changed) or ''. Such a stop, or a last look
+// that finds other code, writes the receipt as "stale" (no reader takes it as passed or failed). Other runs: as before.
+async function runChecked({ executable, args = [], cwd, outputRoot, timeoutMs = 300000, maxBytes, secrets = [], remoteProbe, note, onRun, stopWhen, onStop, runTemp }, busy, cores = null) {
   fs.mkdirSync(outputRoot, { recursive: true });
   let source = null, sourceFailure = null, toplevel;
   try { toplevel = fs.realpathSync.native(sourceGit(cwd, ['rev-parse', '--show-toplevel'])); }
@@ -493,6 +557,16 @@ async function runChecked({ executable, args = [], cwd, outputRoot, timeoutMs = 
       } catch { /* no note */ }
     }
   }
+  // 2026-12-15 (owner, 1.5.0 item 37): a run bound to the test machine (and not refused for its line) first has the services
+  // this task started there up and held (remoteServicesStop). One that cannot start stops the run here, before its
+  // folder, its receipt or its lock exist: no failed-run record, only the one line (the CLI prints it, with no receipt).
+  if (source && !sourceFailure) {
+    const bound = remoteTarget(executable, args, source.toplevel);
+    if (bound && !lineProblem(executable, args, cwd, source, bound)) {
+      const stop = await remoteServicesStop(source.toplevel, { timeoutMs, note });
+      if (stop) return { status: 'stopped', servicesStop: stop, reason: stop, nativeExitCode: null, remote: { host: bound.host, repo: bound.repo } };
+    }
+  }
   const runDir = fs.mkdtempSync(path.join(outputRoot, 'check-'));
   const stdout = evidenceLog(path.join(runDir, 'stdout.log'), { maxBytes, secrets });
   const stderr = evidenceLog(path.join(runDir, 'stderr.log'), { maxBytes, secrets });
@@ -501,6 +575,9 @@ async function runChecked({ executable, args = [], cwd, outputRoot, timeoutMs = 
   const lock = source ? takeLock(receipt, timeoutMs) : null;
   // The test machine, once held (below): freed after the last look there, and in `finally` on any other way out.
   let freeMachine = () => {};
+  // 2026-12-15 (owner, 1.5.0 item 46, the addition): a run stopped for changed code: its command's process id and the ones
+  // under it, handed to `onStop` once this run's own lock is let go (stale-run.mjs then removes what is left).
+  let stopped = null;
   try {
     const remote = source && !sourceFailure ? remoteTarget(executable, args, source.toplevel) : null;
     const askRemote = async () => (typeof remoteProbe === 'function' ? remoteProbe : probeRemote)(remote, executable);
@@ -546,11 +623,24 @@ async function runChecked({ executable, args = [], cwd, outputRoot, timeoutMs = 
     // suite starts find it first. No new refusal: a folder with a sign the shell reads is left off, and said. The receipt
     // keeps the command as the spec wrote it.
     const tell = (line) => { if (typeof note === 'function') { try { note(redactCommand(line, secrets)); } catch { /* a note never fails the check */ } } };
-    const runArgs = remote ? withPinnedNode(args, remote, configValue(source.toplevel, 'sanad.remoteNode'), tell) : args;
+    let runArgs = remote ? withPinnedNode(args, remote, configValue(source.toplevel, 'sanad.remoteNode'), tell) : args;
     if (runArgs !== args) receipt.remote.pinnedNodeFirst = true;
+    // 2026-12-15 (owner, 1.5.0 items 33 and 34): on macOS, and on any system under the memory floor, the runner gets the
+    // worker count (cores.mjs workerArgs; one line says what was applied). The receipt keeps the command as the spec wrote
+    // it, and names the words added. Windows and Linux above the floor: no count is handed, as before.
+    if (!remote && cores && cores.workers) {
+      const plan = workerArgs([executable, ...runArgs], cores.workers);
+      tell(plan.line);
+      if (plan.flag) { runArgs = plan.argv.slice(1); receipt.workerCount = { workers: cores.workers, runner: plan.runner, flag: plan.flag }; }
+    }
     // 2026-12-12 (owner, PR 110: the npm spawn bug on Windows): a .cmd or .bat (npm, npx, pnpm, yarn) starts through
     // cmd.exe there (win-command.mjs); an .exe and every other platform start as before.
-    const child = spawnCommand([executable, ...runArgs], { cwd, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    // 2026-12-15 (owner, 1.5.0 item 46, the addition): the task's full suite gets a temp folder of its own for each run
+    // (`runTemp`, from stale-run.mjs runFresh only: TMPDIR, TEMP and TMP name it), so what a stopped run wrote there is
+    // removed with that folder before the next run starts. Every other run keeps this process's own temp folder, as before.
+    const ownTemp = !remote && typeof stopWhen === 'function' && typeof runTemp === 'string' && path.isAbsolute(runTemp) && fs.existsSync(runTemp);
+    const childEnv = ownTemp ? { ...process.env, TMPDIR: runTemp, TEMP: runTemp, TMP: runTemp } : undefined;
+    const child = spawnCommand([executable, ...runArgs], { cwd, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], ...(childEnv ? { env: childEnv } : {}) });
     let failure = null, fallback;
     let finish;
     const abort = reason => {
@@ -563,12 +653,28 @@ async function runChecked({ executable, args = [], cwd, outputRoot, timeoutMs = 
     child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
     for (const [stream, log] of [[child.stdout, stdout], [child.stderr, stderr]]) stream.on('data', data => { try { log.write(data); } catch (error) { abort(error.message); } });
     const timer = setTimeout(() => abort('Timed out'), timeoutMs);
+    // 2026-12-15 (owner, 1.5.0 item 46): the task's full suite on this PC records the run it started (its commit and tree,
+    // stale-run.mjs) and, every second, asks whether the code it covers has changed; then it stops its own command by the
+    // process id it holds (stopTree: the child it spawned, never another process) and its receipt is written as stale.
+    const watching = Boolean(!remote && source && !sourceFailure && typeof stopWhen === 'function');
+    let staleStop = false, poll = null;
+    if (watching) {
+      if (typeof onRun === 'function') { try { onRun({ runId: receipt.runId, toplevel: source.toplevel, tree: source.treeBefore, child: child.pid }); } catch { /* a record never fails the check */ } }
+      poll = setInterval(() => {
+        if (failure) return;
+        let why = '';
+        try { why = stopWhen(receipt.runId); } catch { why = ''; }
+        // Its own command's whole tree: on Windows abort's taskkill /T; elsewhere the processes under it go first (a test
+        // runner leaves its workers running when only it is stopped), then abort stops the command itself.
+        if (why) { staleStop = true; stopped = { runId: receipt.runId, child: child.pid, under: stopUnder(child.pid) }; abort(STALE_REASON); }
+      }, STALE_POLL_MS);
+    }
     const terminal = await new Promise(resolve => {
       finish = resolve;
       child.once('error', error => { failure = 'Could not start process: ' + error.code; resolve({ code: null, signal: null }); });
       child.once('close', (code, signal) => resolve({ code, signal }));
     });
-    clearTimeout(timer); clearTimeout(fallback);
+    clearTimeout(timer); clearTimeout(fallback); clearInterval(poll);
     process.removeListener('SIGINT', cancel); process.removeListener('SIGTERM', cancel);
     stdout.close(); stderr.close();
     if (source) {
@@ -596,14 +702,18 @@ async function runChecked({ executable, args = [], cwd, outputRoot, timeoutMs = 
     }
     freeMachine();
     failure ||= sourceFailure;
+    // 2026-12-15 (owner, 1.5.0 item 46): a watched run stopped for changed code, or whose last look found other code, is
+    // stale: neither passed nor failed, never a check (stale-run.mjs runs it again on the new code).
+    const stale = watching && (staleStop || sourceFailure === STALE_SOURCE_CHANGED);
     Object.assign(receipt, { completedAt: new Date().toISOString(), nativeExitCode: terminal.code, signal: terminal.signal, reason: failure,
-      status: !failure && terminal.code === 0 ? 'passed' : 'failed', stdoutBytes: stdout.bytes, stderrBytes: stderr.bytes,
+      status: stale ? STALE_KIND : !failure && terminal.code === 0 ? 'passed' : 'failed', stdoutBytes: stdout.bytes, stderrBytes: stderr.bytes,
       stdout: path.join(runDir, 'stdout.log'), stderr: path.join(runDir, 'stderr.log') });
     fs.writeFileSync(path.join(runDir, 'metadata.json'), JSON.stringify(receipt, null, 2));
     return { ...receipt, runDir };
   } finally {
     freeMachine();
     if (lock) { lock.stop(); try { fs.rmSync(lock.file, { force: true }); } catch { /* a stale lock expires on its own */ } }
+    if (stopped && typeof onStop === 'function') { try { onStop({ ...stopped, lockFile: lock ? lock.file : null }); } catch { /* a record never fails the check */ } }
   }
 }
 
@@ -654,12 +764,13 @@ const RERUN_UNSAFE = /^(?:--(?:passWithNoTests|changed|related|findRelatedTests|
 // This task's files: those that differ between the merge base of HEAD with origin/<git config
 // sanad.integration, default staging> and the working tree, untracked ones included; and every tracked
 // file. null when git or that base is missing.
-function taskFiles(toplevel, named = '') {
+// 2026-12-15 (owner, 1.5.0 item 40): exported, with the base commit it read (old-failures.mjs reruns a test there).
+export function taskFiles(toplevel, named = '') {
   try {
     const base = sourceGit(toplevel, ['merge-base', 'HEAD', named || 'origin/' + (configValue(toplevel, 'sanad.integration') || 'staging')]);
     if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(base)) return null;
     const list = args => sourceGit(toplevel, args).split('\0').filter(Boolean);
-    return { changed: [...list(['diff', '--name-only', '--no-renames', '-z', base, '--']), ...list(['ls-files', '--others', '--exclude-standard', '-z'])],
+    return { base, changed: [...list(['diff', '--name-only', '--no-renames', '-z', base, '--']), ...list(['ls-files', '--others', '--exclude-standard', '-z'])],
       tracked: list(['ls-files', '-z']) };
   } catch { return null; }
 }
@@ -758,7 +869,8 @@ function shellWord(file) {
 // The spec's args with the failing files in place of the files and folders it named, and the longer timeout; for ssh, at
 // the end of its remote line. 2026-12-02: the files were added to the folders, so all of them ran again and the rerun
 // never showed "this one file passed" (test 7: a known slow test was never excused).
-function rerunArgs(executable, args, files, runner, timeout = RERUN_TIMEOUT) {
+// 2026-12-15 (owner, 1.5.0 item 40): exported: the base run of an old failure runs only its files the same way.
+export function rerunArgs(executable, args, files, runner, timeout = RERUN_TIMEOUT) {
   const limit = timeout ? [timeout] : [];
   if (typeof executable !== 'string' || !Array.isArray(args) || args.some(a => typeof a !== 'string') || !files.length) return null;
   // Jest reads each file as a pattern: a pattern sign in a name could match no file, and an empty run proves nothing.
@@ -889,13 +1001,34 @@ if (isMain(import.meta.url)) {
   const piped = outputIsPiped(1) && process.env.SANAD_RUN_STEP !== '1' && process.argv.length === 4
     ? pipedLine(path.resolve(process.argv[1]), process.argv[3]) : '';
   if (piped) process.stderr.write(piped + '\n');
+  let wait = '', doneWait = false;   // the full suite's wait record (item 31), and whether its end is written
   try {
     if (process.argv.length !== 4 || process.argv[2] !== '--spec') throw new Error('Use --spec ABSOLUTE_JSON_FILE.');
     const spec = path.resolve(process.argv[3]);
     if (fs.statSync(spec).size > 64000) throw new Error('Verification specification exceeds 64 KB.');
     const input = JSON.parse(fs.readFileSync(spec, 'utf8'));
     const say = line => process.stdout.write(line + '\n');
-    let result = await runCommand({ ...input, note: say });
+    // 2026-12-15 (owner, 1.5.0 item 31): "The task report shows how long the session waited on it." The task's full suite
+    // (the spec Sanad writes, auto-suite.json, or the suite.json it asks for, in <notes>/evidence) keeps
+    // <notes>/suite-wait.json: when it started, when it held this PC, when it ended and whether it passed; wait-job.mjs adds
+    // each time the session waited on it in the foreground (suiteWaitedMs reads them). Any other spec writes nothing.
+    wait = suiteWaitFile(process.argv[3], input);
+    if (wait) {
+      writeWaitRecord(wait, { kind: SUITE_WAIT_KIND, spec: path.resolve(process.argv[3]).replace(/\\/g, '/'), startedAt: new Date().toISOString(), heldAt: null, doneAt: null, ok: null, exit: null, waitedFrom: null, waits: [] });
+      say(`SUITE WAIT: ${wait.replace(/\\/g, '/')}`);
+    }
+    const onHeld = wait ? () => updateWaitRecord(wait, (r) => ({ ...r, heldAt: r.heldAt || new Date().toISOString() })) : undefined;
+    // 2026-12-15 (owner, 1.5.0 item 46): the task's full suite (a wait record) runs through runFresh: a run whose code changed
+    // under it is stopped, its receipt is stale and never printed, and it runs again on the new code in this same job.
+    const fresh = (spec) => runFresh(runCommand, spec, { waitFile: wait, treeOf: sourceTree, say });
+    let result = await fresh({ ...input, note: say, ...(onHeld ? { onHeld } : {}) });
+    // 2026-12-15 (owner, 1.5.0 item 37): a service this task started on the second PC could not start, so the run was not
+    // started. Its one line, and no receipt (no CHECK_COMPLETED, nothing in the output folder): no failed-run record. Exit 2.
+    if (result && result.servicesStop) {
+      say(result.servicesStop);
+      if (wait) { updateWaitRecord(wait, (r) => ({ ...r, doneAt: new Date().toISOString(), ok: null, exit: null, stopped: 'remote services' })); doneWait = true; }
+      process.exitCode = 2;
+    } else {
     // 2026-12-06 (owner: "if the other PC does not answer, the work runs here as today, with one line that says so"): a
     // spec for the test machine carries the same command for this PC (`here`, specs.mjs). When the machine gave no answer
     // before the command started, that command runs here, bound to this folder's code as every local run is.
@@ -904,8 +1037,15 @@ if (isMain(import.meta.url)) {
       say(`HERE: the test machine (${result.remote.host}) did not answer before the check (or has no folder for this task yet), so this check runs on this PC`);
       ranSpec = { ...input, ...input.here };
       delete ranSpec.here;
-      result = await runCommand({ ...ranSpec, note: say });
+      // 2026-12-15 (owner, 1.5.0 item 31): this run fell back to this PC, so it is held to this PC's limit (holdHere).
+      result = await fresh({ ...ranSpec, note: say, fellBack: true, ...(onHeld ? { onHeld } : {}) });
     }
+    // 2026-12-15 (owner, 1.5.0 item 46): the code kept changing under every run (stale-run.mjs MAX_RESTARTS): its STALE RUN
+    // line ("…; no result is counted") is out, and no receipt follows: no pass and no failed run. Exit 3.
+    if (result.status === STALE_KIND) {
+      if (wait) { updateWaitRecord(wait, (r) => ({ ...r, doneAt: new Date().toISOString(), ok: null, exit: null, stopped: 'stale' })); doneWait = true; }
+      process.exitCode = 3;
+    } else {
     // A failed check names its totals and failing tests here, read from its saved logs (run-summary.mjs,
     // 2026-11-13); the receipt line stays last.
     const { summaryLines } = await import('./run-summary.mjs');
@@ -914,9 +1054,31 @@ if (isMain(import.meta.url)) {
     let retire = null;
     try { retire = await retireTimeouts({ receipt: result, spec: ranSpec, specArg: process.argv[3], script: path.resolve(process.argv[1]).replace(/\\/g, '/'), note: say }); } catch { retire = null; }
     if (retire && retire.receipt.status === 'passed') result = retire.receipt;
-    else for (const line of summaryLines(result)) say(redact(line));
-    for (const line of retire ? retire.lines : []) say(line);
+    // 2026-12-15 (owner, 1.5.0 item 40): "A failure in a test the change does not touch is rerun once on the base commit by
+    // the tool, in the background: if it fails there too it goes to the end list ... and never blocks. If it passes on the
+    // base, it is ours and blocks." Only the task's full suite (its wait record names the notes folder). Every failing test
+    // old: the receipt is written as passed with `oldFailures`, and the failure lines are not printed (they are no longer
+    // this change's). Anything else, or any error: the receipt stays failed, as before (old-failures.mjs).
+    let old = null;
+    if (wait && result.status !== 'passed') {
+      try { old = await (await import('./old-failures.mjs')).checkOldFailures({ receipt: result, spec: ranSpec, notesDir: path.dirname(wait), tools: { runCommand, taskFiles, rerunArgs }, note: say }); } catch { old = null; }
+    } else if (wait) {
+      try { (await import('./old-failures.mjs')).forgetLastRun(path.dirname(wait)); } catch { /* a record never fails the check */ }
+    }
+    const oldPassed = Boolean(old && old.receipt.status === 'passed');
+    if (oldPassed) result = old.receipt;
+    else if (!(retire && retire.receipt.status === 'passed')) for (const line of summaryLines(result)) say(redact(line));
+    for (const line of retire && !oldPassed ? retire.lines : []) say(line);
+    for (const line of old ? old.lines : []) say(redact(line));
+    // 2026-12-15 (owner, 1.5.0 item 45): a saved project fact whose command could not run here (not found, not runnable)
+    // is marked stale, so the next task start learns it again (project-facts.mjs noteUse). The receipt is not changed.
+    try { const stale = (await import('./project-facts.mjs')).noteUse({ cwd: ranSpec.cwd, executable: ranSpec.executable, args: ranSpec.args, receipt: result }); if (stale) say(stale); } catch { /* a fact never fails the check */ }
+    // 2026-12-15 (owner, 1.5.0 item 31): the suite's end, before its receipt line (a failed suite still blocks, as before).
+    if (wait) { updateWaitRecord(wait, (r) => ({ ...r, doneAt: new Date().toISOString(), ok: result.status === 'passed', exit: result.status === 'passed' ? 0 : result.nativeExitCode ?? null })); doneWait = true; }
     process.stdout.write('CHECK_COMPLETED ' + JSON.stringify(result) + '\n');
     process.exitCode = result.status === 'passed' ? 0 : result.nativeExitCode || 1;
+    }   // 2026-12-15 (owner, 1.5.0 item 46): the end of a run that ended on its own code
+    }   // 2026-12-15 (owner, 1.5.0 item 37): the end of the run that was started
   } catch (error) { process.stderr.write('CHECK_FAILED ' + redact(error.message) + '\n'); process.exitCode = 1; }
+  finally { if (wait && !doneWait) updateWaitRecord(wait, (r) => ({ ...r, doneAt: new Date().toISOString(), ok: false, exit: null })); }
 }

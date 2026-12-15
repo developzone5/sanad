@@ -590,6 +590,23 @@ function shownJob(command) { const c = String(command || '').replace(/\s+/g, ' '
 // below): a script it ran may have changed tracked code after that run. With no passing run, nothing to compare.
 if (r.lastEdit === -1 && !(r.lastVerify > -1)) allow();
 
+// 2026-12-15 (owner, 1.5.0 item 20): "The stop gate stays silent until the task has a code change." In a Sanad task, at
+// the plan stop and before any code, a branch switch at the task's start rewrote files, git saw them changed, and the stop
+// printed "code changed after the last passing build/test". While a Sanad task is open and every change this session made
+// is a git move ('<git>', '<git-remote>': a switch, a pull, a merge), with no code file written by the session or a helper,
+// no generated write, no failed or uncollected run after it and no pass claim in the final text, the stop passes silently.
+// The first code write brings back every rule below. The rules above (SG-WAIT, SG-ASK, the notes lock, SG-GO-ON) still
+// run, and the push guard still asks for passing evidence. Any doubt: the gate runs in full.
+function noTaskCodeYet() {
+  if (r.lastEdit === -1 || !/^<git(?:-remote)?>$/.test(String(r.lastEditPath || ''))) return false;
+  if ((r.ownCodeWrite ?? -1) !== -1 || (r.lastNonGitEdit ?? -1) !== -1) return false;
+  if ((r.lastFailedVerifyStop ?? r.lastFailedVerify) > r.lastEdit || (r.lastPendingVerifyStop ?? r.lastPendingVerify) > r.lastEdit) return false;
+  if ((r.lastRunningHelper ?? -1) !== -1 && (r.lastRunningHelper ?? -1) > r.lastEdit) return false;
+  if (claimsNow()) return false;
+  return require('./lib/timer-idle.cjs').taskOpen(input) === true;
+}
+try { if (noTaskCodeYet()) allow(); } catch (e) { /* the gate runs in full */ }
+
 // Same-tree memo. A git switch/pull/merge counts as a change, but when the
 // folder it changed is clean and its tree is byte-identical to a tree a passing
 // source-bound evidence check verified, nothing new exists to verify. A tree id

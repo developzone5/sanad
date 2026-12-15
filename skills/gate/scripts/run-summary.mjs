@@ -179,6 +179,11 @@ export function testCount(receipt) {
   // the rerun's passed tests take the place of the first run's failed ones.
   const again = receipt && receipt.retired && receipt.retired.rerunStdout ? countLog(read(receipt.retired.rerunStdout)) : null;
   if (sum && again && again.failed === 0) { const fixed = Math.min(sum.failed, again.passed); sum.failed -= fixed; sum.passed += fixed; }
+  // 2026-12-15 (owner, 1.5.0 item 40): old failures (they fail on the base commit too, evidence.mjs with old-failures.mjs)
+  // never block: when the log's failed count is exactly the one the tool found old, they are counted apart (`old`), not as
+  // failed. Any other count stays as the log says.
+  const old = receipt && receipt.status === 'passed' && receipt.oldFailures;
+  if (sum && old && Number.isInteger(old.counted) && old.counted > 0 && sum.failed === old.counted) { sum.old = sum.failed; sum.failed = 0; }
   return sum;
 }
 

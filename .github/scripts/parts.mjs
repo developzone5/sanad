@@ -35,6 +35,8 @@ export const PARTS = [
     'pr3-browser-install.test.mjs', 'pr3-codex-browser-check.test.mjs', 'pr2-codex-lock-round-timer.test.mjs',
     'pr2-r3-ci-coverage.test.mjs', 'pr2-r4-ci-receipts.test.mjs',
     'pr2-r6-ci-answer.test.mjs', 'pr2-r7-ci-answer-fixes.test.mjs',
+    'v15-before-now-walk.test.mjs', 'v15-before-now.test.mjs', 'v15-early-review.test.mjs', 'v15-handover.test.mjs',
+    'v15-identity-check.test.mjs',
   ] },
   { name: 'gate-2', folder: GATE, files: [
     'evidence-line-guards-round3.test.mjs', 'evidence-remote.test.mjs', 'last2-plan-places.test.mjs',
@@ -45,6 +47,8 @@ export const PARTS = [
     'sanad-size.test.mjs', 'pr2-steps-together.test.mjs', 'pr2-steps-plan.test.mjs', 'pr2-steps-rounds.test.mjs',
     'pr3-browser-login.test.mjs', 'pr3-end-explain.test.mjs', 'pr3-engine-no-codex.test.mjs',
     'pr2-r2-go-words.test.mjs', 'pr2-r2-learnings.test.mjs',
+    'v15-notes-findings.test.mjs', 'v15-old-failure.test.mjs', 'v15-one-pc-limits.test.mjs', 'v15-one-push-question.test.mjs',
+    'v15-plan-and-pages.test.mjs',
   ] },
   { name: 'gate-3', folder: GATE, files: [
     'browser-start.test.mjs', 'check-test-asserts.test.mjs', 'check-ticket-lines.test.mjs', 'guard-score.test.mjs',
@@ -59,6 +63,8 @@ export const PARTS = [
     'pr1-r4-bot-remote.test.mjs',
     'pr2-r2-win-command.test.mjs', 'pr2-r3-win-wrappers.test.mjs', 'pr2-r3-proof-launch.test.mjs', 'pr2-r4-win-launch.test.mjs',
     'pr2-r6-win-literal.test.mjs',
+    'v15-project-facts-walk.test.mjs', 'v15-project-facts.test.mjs', 'v15-recheck-diff.test.mjs',
+    'v15-red-proof-python.test.mjs', 'v15-remote-services.test.mjs',
   ] },
   { name: 'gate-4', folder: GATE, files: [
     'check-commits.test.mjs', 'design-before-code.test.mjs', 'evidence-remote-dirty.test.mjs', 'git-bash.test.mjs',
@@ -71,6 +77,8 @@ export const PARTS = [
     'pr2-codex-suite-ci.test.mjs', 'pr2-codex-tickets-store.test.mjs', 'pr2-codex-notes.test.mjs', 'pr1-codex-integration.test.mjs',
     'pr1-codex-prereview.test.mjs',
     'pr3-r2-browser.test.mjs', 'pr3-r2-records.test.mjs', 'pr3-r5-browser.test.mjs', 'pr3-r6-browser-marker.test.mjs',
+    'v15-plan-stop.test.mjs', 'v15-rerun-scope.test.mjs', 'v15-rests-on.test.mjs', 'v15-review-scope.test.mjs', 'v15-run-steps-bookkeeping.test.mjs',
+    'v15-shell-paths.test.mjs',
   ] },
   { name: 'gate-5', folder: GATE, files: [
     'change-set.test.mjs', 'check-pr-body.test.mjs', 'evidence-line-guards.test.mjs', 'evidence.test.mjs',
@@ -82,6 +90,8 @@ export const PARTS = [
     'pr2-review-gate.test.mjs', 'pr3-second-reviewer.test.mjs', 'pr3-stack-guides.test.mjs',
     'pr3-r2-models.test.mjs', 'pr3-r2-f21.test.mjs', 'pr3-r3-models-evidence.test.mjs', 'pr3-r4-evidence-launch.test.mjs',
     'pr3-r5-evidence-places.test.mjs', 'pr3-r6-evidence-path.test.mjs',
+    'v15-split-task.test.mjs', 'v15-stage-workers.test.mjs', 'v15-stale-run.test.mjs', 'v15-task-report.test.mjs',
+    'v15-team-burden-pages.test.mjs',
   ] },
   { name: 'gate-6', folder: GATE, files: [
     'breaks-small-refused.test.mjs', 'breaks.test.mjs', 'check-specs.test.mjs', 'ci-windows-paths.test.mjs',
@@ -96,8 +106,10 @@ export const PARTS = [
     'pr3-steps-worker.test.mjs', 'pr3-codex-rest.test.mjs',
     'pr2-r2-backlog.test.mjs', 'pr2-r2-notes.test.mjs', 'pr2-r3-words-notes-backlog.test.mjs',
     'pr2-r4-words-order.test.mjs', 'pr2-r5-go-list.test.mjs', 'pr2-r6-go-words.test.mjs',
+    'v15-team-burden-walk.test.mjs', 'v15-try-it.test.mjs', 'v15-two-workers.test.mjs', 'v15-wait-status.test.mjs',
+    'v15-yes-no-answer.test.mjs',
   ] },
-  { name: 'walk', folder: GATE, files: ['real-walk.test.mjs', 'light-path-walk.test.mjs', 'pr2-walk.test.mjs'] },
+  { name: 'walk', folder: GATE, files: ['real-walk.test.mjs', 'light-path-walk.test.mjs', 'pr2-walk.test.mjs', 'v15-walk-medium.test.mjs', 'v15-walk-split.test.mjs'] },
 ];
 
 export const MACOS_JOBS = 3;

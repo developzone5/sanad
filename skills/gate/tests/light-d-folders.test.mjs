@@ -61,6 +61,11 @@ const NO_REPO = {
   'sanad-timer.mjs': 'reads the notes folder it is given',
   'review-score.mjs': 'reads the state folder only',
   'guard-score.mjs': 'reads the state folder only',
+  // 1.5.0: tools of the plan stop and the plan's records read only the notes folder they are given.
+  'plan-stop.mjs': 'reads and writes only the notes folder it is given (the short and the full plan)',
+  'rests-on.mjs': 'reads and writes only the notes folder it is given (the section and the design changes)',
+  'behaviours.mjs': 'reads only the notes folder it is given (the behaviour list)',
+  'split.mjs': 'the plan-stop save reads and writes only the notes folder (its handover form, which reads a repository, takes --repo)',
 };
 
 function commandLines() {
@@ -80,6 +85,8 @@ test('every printed command names the task repository or a full folder, so a she
     // siblings.mjs --record reads only the notes folder it is given (it refuses --repo).
     if (/^node \S*\/siblings\.mjs --record \S+ --notes \S+$/.test(text)) continue;
     if (/^git -C '\/r\/my repo' /.test(text)) continue;
+    // 1.5.0 item 29: notes.mjs ask-yn saves Sanad's own question in the notes folder only.
+    if (/^node \S*\/notes\.mjs ask-yn --question "[^"]*" --notes \S+$/.test(text)) continue;
     const tool = /^node \S*\/(\w[\w-]*\.mjs)\b/.exec(text);
     if (!tool) { bad.push(`${step}: not a command bound to the repo: ${text}`); continue; }
     if (text.includes(`--repo '${REPO}'`)) continue;

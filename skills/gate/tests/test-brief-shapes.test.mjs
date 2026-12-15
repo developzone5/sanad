@@ -23,6 +23,8 @@ const facts = () => ({
   notes: { known: true, all: [], open: [] }, decisions: [], pushed: false, selfRead: '',
   riskSignals: [], quick: null,
   budget: { size: 'small', minutes: 20, from: 'default', used: 1, reached: false },
+  // 2026-12-15 (owner, 1.5.0 item 38): after the go, the plan's "What this change rests on" section was checked.
+  restsOn: { ok: true },
 });
 
 function brief() {

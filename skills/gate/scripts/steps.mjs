@@ -182,6 +182,19 @@ const wholeBreaks = (f) => breakPlan(f) && !lightLane(f) && Boolean(f.proof) && 
 // The commit the review before this one read: where the partial proof starts.
 const sinceReview = (f) => { const prev = f.pinAtHead ? (f.pins || [])[(f.pins || []).length - 2] : f.lastPin; return prev ? prev.ref || prev.commit || '' : ''; };
 const WHOLE_WHY = 'the break proof, whole: no break run of this task has passed yet';
+// 2026-12-15 (owner, 1.5.0 item 39: "after a change, rerun only what the change can affect: the proofs whose rule or code
+// it touches, the tests of the touched files, the type check … The report shows what was rerun and what was skipped, with
+// the reason"): the report of a round after a review, before its last round. rerun-scope.mjs decides "can affect" (same
+// file or a direct importer; anything it is not sure about runs again) and prints one RERUN line and one SKIPPED line per
+// reason for the proof's breaks and the test files, the type check (always) and the FINAL line: the whole proof and the
+// full suite run once more on the final commit, in the last round, before ready. '' when no review read an earlier commit.
+const scopeLine = (c, f) => {
+  const since = sinceReview(f);
+  if (!since) return '';
+  const proof = noProofStep(f) ? 'none' : wholeBreaks(f) ? 'whole' : breakPlan(f) ? 'breaks' : 'one-run';
+  return `${tool(c, 'rerun-scope.mjs')} --repo ${p(c.repo)} --since ${q(since)} --proof ${proof}${proof === 'breaks' ? ` --breaks ${note(c, 'breaks.json')}` : ''}`;
+};
+const SCOPE_WHY = 'what this change can affect runs again, and nothing else: one RERUN line and one SKIPPED line per reason, for the proof\'s breaks and the test files; the type check always runs again; the whole proof and the full suite run once more in the last round, on the final commit, before ready';
 // The owner's tests-only path: the switch is on and the change is tests only. It has no breaks and no proof step.
 const lightLane = (f) => Boolean(f.testsOnly && f.switches && f.switches.testsOnlyLane);
 const sidesOf =(c) => (c.sides && c.sides.length ? c.sides : [{ name: 'tests', cwd: '', test: 'TEST-COMMAND', fixFiles: [] }]);
@@ -215,13 +228,34 @@ const brief = (c, f, extra) => `${tool(c, 'review-brief.mjs')} ${extra} --repo $
 // "left to CI" (with "no" saved it said both). sanad.mjs ready and the PR text use the same words.
 export const TEXT_NO_SUITE = 'none needed (text only): a text-only change runs no suite';
 const textLane = (f) => f.lane === 'text' || f.lane === 'tiny';
+// 2026-12-15 (owner, 1.5.0 item 41): "whenever the session waits on a background job for more than one minute, one status
+// line says what it waits for, since when, and how long that job took last time. It updates in place, not as new lines. A
+// job that passes twice its last time is named as "slow" with the one command to look at it. Nothing is stopped by this
+// rule." The step that starts a job the session will wait on names the wait command and the line it prints.
+export const waitStatusText = (c, job, mark) => {
+  const wait = `${tool(c, 'wait-job.mjs')} "<its output file>" --job ${job} --repo ${p(c.repo)}`;
+  return `waiting on it: ${mark ? `right after you start it, note its start once: ${wait} --started; then ` : ''}each time you wait, run ${wait} (Bash timeout 600000; run it again while it says the job still runs). Past one minute of waiting each call prints one WAITING line (what it waits for, since when, how long it took last time), and a SLOW line with the one command to look at it once it has run twice its last time: show the WAITING line as your one progress line and update it in place each minute, never as a new line. Nothing is stopped by it`;
+};
 const ciLine = (f) => (!textLane(f) && f.suite.ciAnswer && f.suite.ciAnswer.line ? [{ text: f.suite.ciAnswer.line, plain: true }] : []);
-const suiteLines = (c, f) => (f.suite.ci
+// 2026-12-15 (owner, 1.5.0 item 40): "A failure in a test the change does not touch is rerun once on the base commit by the
+// tool, in the background: if it fails there too it goes to the end list as "old failure, not from this change" with one
+// line, and never blocks. If it passes on the base, it is ours and blocks." evidence.mjs does it inside the suite's own run
+// (old-failures.mjs); the step says what its lines mean, so the builder never proves an old failure by hand.
+export const OLD_FAILURE_STEP = (c) => `if the suite fails: the tool itself runs each failing test whose test file this change does not touch once on the base commit, in the same background run, and keeps the base results in ${note(c, 'baseline.json')} for the task. OLD FAILURE: it fails there too — old failure, not from this change: it goes on the end list and does not block (the receipt counts as passed when every failure is old). FROM THIS CHANGE: its test file is changed, or it passes on the base — it is ours and blocks: fix it. NOT CHECKED: it could not be named or run there for certain — it blocks. Never prove an old failure by hand`;
+const suiteLines =(c, f) => (f.suite.ci
   ? [...ciLine(f), { text: textLane(f) ? TEXT_NO_SUITE : `left to CI: ${f.suite.ci}`, plain: true },
     ...(f.suite.focused ? [] : [{ text: `the focused tests, once, through the evidence helper, on this tree: ${f.suite.focusedRun || `first name the test command: ${tool(c, 'sanad.mjs')} start --repo ${p(c.repo)} --notes ${p(c.notes)} --side <name> -- <test command>`}`, plain: true },
       { text: `its receipt goes in ${note(c, 'evidence')} (the spec's outputRoot)`, plain: true }])]
   : [...ciLine(f),
-    { text: `the full suite, once, through the evidence helper, on this tree: ${f.git.tree ? f.git.tree.slice(0, 10) : 'commit first'}`, plain: true },
+    // 2026-12-15 (owner, 1.5.0 item 31): the suite runs in the background while the session goes on with work that is not
+    // heavy; on one PC it takes this PC's heavy-job lock and core limit (evidence.mjs), so it never runs beside another
+    // heavy job. It still runs before ready, and a failed run still blocks.
+    { text: `the full suite, once, through the evidence helper, on this tree: ${f.git.tree ? f.git.tree.slice(0, 10) : 'commit first'} — start it in the background (run_in_background) and go on with work that is not heavy; it holds this PC's heavy-job lock and core limit, so no proof or test run starts beside it; wait for it (wait-job.mjs) only when the next step needs its result`, plain: true },
+    // 2026-12-15 (owner, 1.5.0 item 46): a run on code that changed is stopped and started again by the tool (stale-run.mjs).
+    { text: 'if the code it covers changes while it runs, the tool stops that run and starts it again on the new code in the same job (STALE RUN); keep waiting on the same job: the old result is never counted', plain: true },
+    { text: waitStatusText(c, 'suite', false), plain: true },
+    // 2026-12-15 (owner, 1.5.0 item 40): an old failing test never stops the work; the tool, not the builder, checks it.
+    { text: OLD_FAILURE_STEP(c), plain: true },
     f.suite.mark
       ? { text: `its receipt goes in ${note(c, 'evidence')} (the spec's outputRoot), with the command the task names: ${f.suite.mark}`, plain: true }
       : { text: `first name the suite command: ${tool(c, 'sanad.mjs')} start --repo ${p(c.repo)} --notes ${p(c.notes)} --suite "<the full suite command>"; its receipt goes in ${note(c, 'evidence')}`, plain: true },
@@ -346,6 +380,86 @@ const noTicketText = (file) => {
   try { return ticketIdsIn(fs.readFileSync(file, 'utf8')).length === 0; } catch { return false; }
 };
 
+// 2026-12-15 (owner, 1.5.0 items 1, 5, 7, 38): the plan's fixed shape, in this order. Item 1: what the owner did not ask
+// for is listed apart, each line with what breaks without it, built only on his yes, and shown before the experts start.
+// Item 5: his task in his words, per PR what it does and which part of the task it serves, then one question. Item 7: a
+// design choice is asked here, with no estimate in human hours. Item 38: what the change needs outside the repository.
+export const PLAN_SHAPE = Object.freeze([
+  'PLAN SHAPE (fixed, in this order; plain words, every term explained in a few words; in the owner\'s language):',
+  '1. TASK: the owner\'s task in his own words, quoted as he wrote it, never retold',
+  '2. per PR, two lines: "PR k — does: <one line>" and "PR k — serves: <which part of the task, in his words>"; a task of one PR has one pair',
+  // 2026-12-15 (owner, 1.5.0 item 47): "A test that puts work on the team is an addition." Tests and checks are on this
+  // list too; one that makes later changes by others fail unless they update a list, a snapshot or a count carries one
+  // ASKS OF THE TEAM line. Nothing reads or guesses which tests are pinned: the builder names it, the owner says yes.
+  '3. ADDED BY ME: each change the owner did not ask for, one line each with what breaks if it is left out (or: none). A line is built only after his yes to it. The owner sees this list before any expert starts: on a Big task, put it to him before /braintrust runs; an expert\'s or reviewer\'s own idea beyond the task never joins it, it goes to the end list. Tests and checks count too: a test or check that makes a future change by other people fail unless they update a list, a snapshot or a count (a pinned list of every route, say) is always on this list, with one line "ASKS OF THE TEAM: <what every later change by others must update, or the suite fails>"; a test that covers new code by reading the code itself needs no such line',
+  '4. WHAT THIS CHANGE RESTS ON: one line for each thing the change depends on and does not itself create: what a real outside system sends, stores or accepts (another service, an identity provider, a database, a queue, a file format, a browser); what the existing code or data really does today, where the design relies on it; what must happen outside the repository for the change to work (a setting or secret, a server or database step, another team\'s change), with who does it; what the owner said or implied about how the team works (how they deploy, who reviews, what they will not do). Each line is "checked", with the real sample or file it was checked on, or "not checked", with what breaks if it is wrong. Before proposing anything new outside the repository, say what already exists that could serve. No code is written on a "not checked" line that the whole change rests on: check it first, or ask in this plan',
+  '5. a design choice, when there is one, is asked here, never later: each design in lines of code, new tables, new settings and what it risks; no estimate in human hours in any question',
+  // 2026-12-15 (owner, items 5 and 6, addition): the plan stop asks through MY RECOMMENDATIONS, each with its answer.
+  '6. QUESTIONS: each one with the answer I recommend, saying what happens on yes and what happens on no, so the owner can reply "yes to all"',
+]);
+
+// 2026-12-15 (owner, 1.5.0 items 5 and 6, an addition after a real plan stop of about 45 lines that he could not read):
+// the chat shows only the short plan in fixed sections; the shape above is the full plan file. plan-stop.mjs checks the
+// short plan's form and prints it; it never reads what a line means.
+const planChatLines = (c) => [
+  { text: `the shape above is the FULL plan: write it in ${note(c, 'plan.md')}. The chat shows only the SHORT plan: write ${note(c, 'plan-short.md')} with these six headings, each as "## <HEADING>", in this order: WHAT I WILL DO, WHAT CAN STOP IT, WHAT BREAKS ON DEPLOY, NOT CHECKED, ADDED BY ME (NEEDS YOUR YES), MY RECOMMENDATIONS; under each one or two short "- " lines in the owner's language (none when there is nothing), each recommendation a question with the answer I recommend; no file names, line numbers, short codes or tool names in them`, plain: true },
+  ...withNote({ text: `${tool(c, 'plan-stop.mjs')} show --notes ${p(c.notes)}` }, 'send exactly the lines it prints and nothing else: each section with at most two lines, "nothing" for an empty one, the reply line, then the full plan file\'s path; it writes that file with the rest'),
+];
+
+// 2026-12-15 (owner, 1.5.0 item 38): the section "What this change rests on" is the planner's own plain lines in
+// <notes>/rests-on.md; rests-on.mjs checks only that it is there, that every line has one of the two marks, and that no
+// line the whole change rests on is "not checked" when coding starts. It never reads the lines' meaning.
+const restsOnPlanLines = (c) => [
+  { text: `write the section in ${note(c, 'rests-on.md')}: first line "# What this change rests on", then one line per thing: "- [rests on it] <what> | checked: <the real sample or file>" or "- <what> | not checked: <what breaks if it is wrong>" ("[rests on it]" only on a line the whole change rests on); the full plan file carries these lines, the short plan only what is not checked`, plain: true },
+  ...withNote({ text: `${tool(c, 'rests-on.mjs')} check --notes ${p(c.notes)} --plan` }, 'it checks only that the section is there and that every line has one of the two marks; a line the whole change rests on that is not checked is named for the owner, and code waits for it'),
+];
+const restsOnCodeLines = (c, f) => {
+  const r = f.restsOn || { errors: [], blocking: [] };
+  return [
+    { text: r.errors && r.errors.length
+      ? 'STOP before any code: the section "What this change rests on" is missing or does not read plainly; write it as the plan step says'
+      : `STOP before any code: ${r.blocking.map((l) => `L${l.n}`).join(', ')} — the whole change rests on ${r.blocking.length === 1 ? 'it' : 'them'} and ${r.blocking.length === 1 ? 'it is' : 'they are'} not checked. Check each on a real sample or file and mark it "checked: <that sample or file>", or ask the owner in the plan; then run the check again`, plain: true },
+    { text: `${tool(c, 'rests-on.mjs')} check --notes ${p(c.notes)}` },
+  ];
+};
+const designChangeLines = (c) => withNote({ text: `${tool(c, 'rests-on.mjs')} design-change --notes ${p(c.notes)} --what "<the change of design>" --line <n|none>` }, 'only when the design changes after coding began: it records the change with the line of "What this change rests on" that would have caught it (none: the section missed it), and the task report names it');
+
+// 2026-12-15 (owner, 1.5.0 item 43): "when the approved plan lists the behaviours as plain lines (each line: given, when,
+// then), two workers start together from that same list … When the plan has no such list, or a behaviour line is unclear,
+// the task takes today's path with one worker." The planner writes <notes>/behaviours.md; behaviours.mjs (read by sanad.mjs
+// as f.behaviours) checks only that the file is there and that every line has the three literal parts, none empty. It never
+// judges whether a line is clear enough.
+const behaviourPlanLines = (c) => [
+  { text: `write the behaviours in ${note(c, 'behaviours.md')}, one plain line each: "B1. given <the state before> when <the act> then <what must be true after>" (the three words in lower case, in that order, each with words after it); show them in the plan. With every line in that form, the code and the tests are written by two workers together; without the file, or with one line that lacks a part, by one worker`, plain: true },
+  ...withNote({ text: `${tool(c, 'behaviours.mjs')} check --notes ${p(c.notes)}` }, 'it checks only the form of each line; it never judges whether a line is clear enough'),
+];
+const twoWorkers = (f) => Boolean(f && f.behaviours && f.behaviours.ok && Array.isArray(f.behaviours.lines) && f.behaviours.lines.length);
+// The two-worker start: the code worker and the test worker start together in one message, from the same list.
+const twoWorkerLines = (c, f) => [
+  { text: `TWO WORKERS: the plan lists ${f.behaviours.lines.length} behaviour line(s) in ${note(c, 'behaviours.md')}, each with given, when and then: start both workers together, in one message, from that same list. The code worker (you: behaviour code is Opus's) writes only the product code; the test worker, a ${worker(c)}, writes only the tests; in separate files: no file is written by both. The test worker's brief carries the list (B1..B${f.behaviours.lines.length}), the ticket lines and the check lines, never the code. They meet at the first test run (the new tests on the new code): a test that fails there is settled against its plan line Bn, never against either worker's reading: the side that differs from the line's given, when or then changes`, plain: true },
+];
+const oneWorkerLine = (f) => ({ text: `ONE WORKER: ${f && f.behaviours ? f.behaviours.why || 'the behaviour list was not read' : 'the behaviour list was not read'}; today's path below`, plain: true });
+
+// 2026-12-15 (owner, 1.5.0 item 44): "the reviewers start on the product code as soon as it compiles and its first tests pass,
+// while the remaining tests and the proofs are still being written. Their findings are fixed as they arrive. Whatever changes
+// after a reviewer read it goes back to that reviewer as a diff only (item 3). The final reviewer still reads the final
+// commit." The first round's review is early when, on this commit, the builder's own read is recorded and a passing test
+// run is recorded on this very tree (the focused tests through the evidence helper), and the proof is not done yet. The
+// same review step pins it (review-brief.mjs --pin --early: the same seats, a read-only copy on every size, so the remaining
+// tests are written while the reviewers read); the fix round sends what changed after their read as the re-check's diff
+// only, once they reported; the last round and the push guard stay as they are.
+export const earlyStart = (f) => Boolean(f && !f.quick && !(f.pins && f.pins.length) && f.git && f.git.clean && f.git.ahead > 0
+  && f.git.head && f.selfRead === f.git.head && f.suite && f.suite.focused && !proofDone(f));
+// An early round whose reviewers have not all reported yet, while HEAD moved on: its re-check waits for them.
+export const earlyReading = (f) => Boolean(f && f.lastPin && f.lastPin.early === true && !f.pinAtHead && f.reviewSeats
+  && Number(f.reviewSeats.have) < Number(f.reviewSeats.need));
+const pinFlag = (f) => (earlyStart(f) ? '--pin --early' : '--pin');
+// The tests-fix step's line: how the review starts before the last test ("go quick" has no review).
+const earlyReviewLines = (c, f) => (f && f.quick ? [] : [
+  { text: `EARLY REVIEW: as soon as the product code compiles and its first tests pass, commit them (the product code and those tests), record your own read (sanad.mjs self-read), and run those tests once through the evidence helper, so a passing run is recorded on that tree: ${f && f.suite && f.suite.focusedRun ? f.suite.focusedRun : `first name the side's test command: ${tool(c, 'sanad.mjs')} start --repo ${p(c.repo)} --notes ${p(c.notes)} --side <name> -- <test command>`}. The review then starts on that commit (the review step prints review-brief.mjs --pin --early: the same seats, a read-only copy), while you write the remaining tests and the proofs; fix each finding as it arrives, test first; whatever changes after the reviewers read goes back to them as a diff only (the fix round's re-check); the final reviewer still reads the final commit`, plain: true },
+]);
+const EARLY_WAIT = (f) => `the re-check waits: the early review of round ${f.lastPin.round} has not reported yet (${f.reviewSeats.have} of ${f.reviewSeats.need}); once it has, whatever changed after its read goes back to it as a diff only, with the command this step then prints; fix each finding as it arrives, test first`;
+
 // `unknown` marks a step that no saved record can show as done (a chat line, a list that could not be read).
 // A line is { text, background?, plain? }. `background` is for the host's own background run; `plain`
 // is a line to read or to do, not a command. The driver starts none of them.
@@ -426,7 +540,16 @@ export const STEPS = [
       // beyond the ticket is named in the plan, in one list.
       // 2026-12-12 (owner, PR 2 item 5, D5: "No question in the middle of a task: questions come at the plan stop only"):
       // every question goes into the plan; after the go a choice is never asked: the safe default is taken and recorded.
-      { text: 'the size line, then the plan with the PR plan and any design choice in it: the one stop before code, and the only place for a question to the owner; wait for the go. The plan names every change beyond the ticket in one list (BEYOND THE TICKET: <each change, or none>); after the go, nothing joins that list: a change found later is not built, it goes on the end list as an item outside the ticket. After the go no question is asked: for every choice take your pick, or the safe default when you have none (it can be undone and adds nothing a user sees beyond the ticket), record it as DECIDED: <choice> — <reason> (notes.mjs decide --kind mine), and go on; it is on the end list. The one question after the go: the CI question, when this step names it, asked right after the go. Only these stop for the owner after the go: a one-way door (CLAUDE.md "Conflicts and one-way doors"), the push and PR approval, the browser check, and a blocker with no safe default', plain: true },
+      // 2026-12-15 (owner, 1.5.0 items 1, 5, 38): the plan has one fixed shape, PLAN_SHAPE, printed line by line below.
+      { text: 'the size line, then the plan with the PR plan and any design choice in it: the one stop before code, and the only place for a question to the owner; wait for the go. The plan has the fixed shape below; its ADDED BY ME list is every change the owner did not ask for; after the go, nothing joins that list: a change found later is not built, it goes on the end list as an item outside the ticket. After the go no question is asked: for every choice take your pick, or the safe default when you have none (it can be undone and adds nothing a user sees beyond the ticket), record it as DECIDED: <choice> — <reason> (notes.mjs decide --kind mine), and go on; it is on the end list. The one question after the go: the CI question, when this step names it, asked right after the go. Only these stop for the owner after the go: a one-way door (CLAUDE.md "Conflicts and one-way doors"), the push and PR approval, the browser check, and a blocker with no safe default', plain: true },
+      ...PLAN_SHAPE.map((text) => ({ text, plain: true })),
+      ...planChatLines(c),
+      // 2026-12-15 (owner, 1.5.0 item 38): the section is written as plain lines in rests-on.md; the tool checks only its marks.
+      ...restsOnPlanLines(c),
+      // 2026-12-15 (owner, 1.5.0 item 43): the behaviour list, plain lines the tool reads for their form only.
+      ...behaviourPlanLines(c),
+      // 2026-12-15 (owner, 1.5.0 item 8): a task of more than one PR saves that fact at the plan stop.
+      ...withNote({ text: `${tool(c, 'split.mjs')} --notes ${p(c.notes)} --prs <N> --current 1 --lines "1=T1,T2;2=T3"` }, 'only when the plan has more than one PR: it saves "this task has N PRs, PR k is the current one" and sets aside the lines of the other PRs; checks, places and reviews then work on the current PR only'),
       // 2026-12-08 (owner, last fix part 2, A2; test 11 problem 1): the plan names each place it fixes and each place with
       // the same fault it leaves, from places.md (plan-places.mjs planFacts, passed by sanad.mjs as f.plan), and saves them.
       ...planLines(c, f),
@@ -441,25 +564,40 @@ export const STEPS = [
   { id: 'design-choice', loop: 'Step 2', lanes: ['big'], when: (f) => f.switches.designChoice,
     done: (f) => f.decisions.some((d) => d.kind === 'design' && String(d.words || '').trim()),
     lines: (c) => [
-      { text: 'ASK, inside the plan before the go (one stop): the two designs in six lines (lines of code, new tables, rough hours); the owner picks one', plain: true },
+      // 2026-12-15 (owner, 1.5.0 item 7): asked at the plan stop; no estimate in human hours in any question.
+      { text: 'ASK, inside the plan before the go (one stop): the two designs in six lines (lines of code, new tables, new settings); no estimate in human hours; the owner picks one', plain: true },
       { text: `${tool(c, 'notes.mjs')} decide --kind design --words OWNER-WORDS --notes ${p(c.notes)} --repo ${p(c.repo)}` },
     ] },
+  // 2026-12-15 (owner, 1.5.0 item 38): "No code is written on a 'not checked' line that the whole change rests on: check it
+  // first or ask." The stop before the first code: the section is there, every line has a mark, and no line the whole change
+  // rests on is not checked. Once code exists the stop is past (it cannot take code back); the reviewers still get the
+  // section and treat a dependence missing from it as a finding.
+  // Both are plan-stop steps: printed together, not ordered against each other.
+  { id: 'rests-on', loop: 'Step 1, item 8', lanes: ALL, beside: 'design-choice',
+    done: (f) => Boolean(f.restsOn && f.restsOn.ok) || f.git.ahead > 0 || f.git.changed,
+    lines: (c, f) => restsOnCodeLines(c, f) },
   { id: 'tests-fix', loop: 'Step 3, items 1-2', lanes: ALL,
     done: (f) => f.git.ahead > 0 || f.git.changed,
-    lines: (c) => [{ text: 'write the fix of the rule in every place that shares it: each place on the list and any other with that rule or data', plain: true },
+    lines: (c, f) => [...designChangeLines(c), { text: 'write the fix of the rule in every place that shares it: each place on the list and any other with that rule or data', plain: true },
+      // 2026-12-15 (owner, 1.5.0 item 43): a full behaviour list starts two workers together; else one line says why not.
+      ...(twoWorkers(f) ? twoWorkerLines(c, f) : [oneWorkerLine(f)]),
+      // 2026-12-15 (owner, 1.5.0 item 44): the review starts on the first passing commit, not on the last test.
+      ...earlyReviewLines(c, f),
       // 2026-11-28 (owner, batch b task 3; test 4: 5 minutes on tests before the fix): the tests are written beside the fix,
       // by the worker of the task engine.
       // 2026-12-07 (owner, test 10 problems 1, 2, 3, 5): range asserts, "nothing happens" asserts and tests of a new
       // helper file alone each made the proof refuse a sound test. The brief names the assert shapes the checks accept
       // (check-test-asserts.mjs rangeAsserts, new-lines.mjs nothingChecks) before any test is written.
-      { text: `side by side: a ${worker(c)} writes the tests` + ' from the ticket lines and the check lines (with the planned breaks in words), never from the fix\'s code, while you write the fix; its brief says each test quotes its ticket line word for word in a comment above it, with the [Cn] tag in its title, and is a plain it(…) that loops over its rows, never an it.each table (the proof cannot count one). Its brief also gives the assert shapes the proof accepts, before any test is written: (1) assert the exact text or value: toBe or toEqual, and for a screen\'s text expect(el.textContent).toBe(\'<the full text>\') (toHaveTextContent(\'Save\') also matches \'Save draft\'); (2) no "nothing happens" assert (not called, null, empty, zero, never: toBeNull, not.toBeInTheDocument, not.toHaveBeenCalled, toHaveLength(0)), not even beside other asserts: the proof wants a break run for each one. Assert the exact full text that IS shown instead; extra text then fails it; (3) no range assert (toBeLessThan, toBeGreaterThan, Assert.InRange): assert the exact value; (4) test a new helper file through a real screen or public entry point that uses it, never the helper alone: a test of the helper alone proves no screen; ' +
+      { text: (twoWorkers(f) ? 'the test worker of TWO WORKERS above writes the tests from the behaviour list and' : `side by side: a ${worker(c)} writes the tests`) + ' from the ticket lines and the check lines (with the planned breaks in words), never from the fix\'s code, while you write the fix; its brief says each test quotes its ticket line word for word in a comment above it, with the [Cn] tag in its title, and is a plain it(…) that loops over its rows, never an it.each table (the proof cannot count one). Its brief also gives the assert shapes the proof accepts, before any test is written: (1) assert the exact text or value: toBe or toEqual, and for a screen\'s text expect(el.textContent).toBe(\'<the full text>\') (toHaveTextContent(\'Save\') also matches \'Save draft\'); (2) no "nothing happens" assert (not called, null, empty, zero, never: toBeNull, not.toBeInTheDocument, not.toHaveBeenCalled, toHaveLength(0)), not even beside other asserts: the proof wants a break run for each one. Assert the exact full text that IS shown instead; extra text then fails it; (3) no range assert (toBeLessThan, toBeGreaterThan, Assert.InRange): assert the exact value; (4) test a new helper file through a real screen or public entry point that uses it, never the helper alone: a test of the helper alone proves no screen; ' +
         // 2026-12-08 (owner, last fix part 2, C10; test 11 problem 5): the switch test passed here and timed out on the slower test machine.
         '(5) a test never depends on a short wait for a first lazy import (a lazy-loaded module, language bundle or chunk): load it before the test acts (await the import in beforeAll), then assert; read and own its diff before the commit; ' +
         // 2026-12-09 (owner, sanad-last-4 item 4; test 12 problem 7): the workers wrote English-only tests and a switch test
         // that pass on the old code, and the strict proof needs every new test red there; they were merged by hand.
         // Which wins: this line wins over "a test for every ticket line and every place" in how a test is shaped; it asks
         // no fewer tests, it only puts a check of unchanged behavior inside a test that fails on the old code.
-        '(6) every new test must fail on the old code (the proof runs each one there and refuses a test that passes): a check that behavior which does not change still works (the English words, a screen that stays as it was) is never a test of its own; it goes inside a test that fails on the old code, as one more assert after the assert that fails there', plain: true }] },
+        '(6) every new test must fail on the old code (the proof runs each one there and refuses a test that passes): a check that behavior which does not change still works (the English words, a screen that stays as it was) is never a test of its own; it goes inside a test that fails on the old code, as one more assert after the assert that fails there; ' +
+        // 2026-12-15 (owner, 1.5.0 item 47): a test that puts work on the team is built only on the owner's yes to its plan line.
+        '(7) no test or check that makes a future change by other people fail unless they update a list, a snapshot or a count (a pinned list of every route, say), unless the plan\'s ADDED BY ME list named it with its ASKS OF THE TEAM line and the owner said yes to it; a test that covers new code by reading the code itself is fine', plain: true }] },
   { id: 'new-tests-once', loop: 'Step 3, item 2', lanes: CODE, beside: 'commit',
     done: (f) => f.git.ahead > 0 && f.git.clean,
     lines: (c) => [
@@ -518,10 +656,14 @@ export const STEPS = [
       // before the proof failed on new tests with no proof yet, three times).
       // 2026-12-07 (owner, speed part 1, task 3): a check that already passed on this tree is not printed again.
       ...(noProofStep(f) || proofDone(f) ? (f.checks.full ? [] : [{ text: preReview(c) }]) : [...(f.checks.beforeProof ? [] : [{ text: preReview(c, ' --before-proof') }]), { text: 'the full checks run after the proof', plain: true }]),
-      { text: brief(c, f, '--pin') },
+      // 2026-12-15 (owner, 1.5.0 item 44): an early start pins with --early (pinFlag): the same round, a read-only copy.
+      { text: brief(c, f, pinFlag(f)) },
       { text: `launch every line of ${note(c, 'launch.md')} in one message`, plain: true },
       // 2026-12-08 (owner, last fix part 2, C10; test 11 problem 6): a test-only edit while the Codex reviewer read.
-      { text: 'no edit while the reviewers read, test files included: a test-only fix waits until both reviewers return, then goes in the fix round', plain: true },
+      // 2026-12-15 (owner, 1.5.0 item 44): an early review reads its read-only copy, so the remaining tests go on meanwhile.
+      earlyStart(f)
+        ? { text: 'EARLY REVIEW: the reviewers read the read-only copy of this commit, so write the remaining tests and the proofs now, in the work folder, and commit them; fix each finding as it arrives, test first; once the reviewers reported, the fix round sends them what changed after their read as a diff only (the re-check); the final reviewer still reads the final commit. If the pin printed a NOTE that no copy could be made: no edit while they read, as on any round', plain: true }
+        : { text: 'no edit while the reviewers read, test files included: a test-only fix waits until both reviewers return, then goes in the fix round', plain: true },
       ...(f.lane === 'small' ? [{ text: "suggestion, not measured: start the gate's focused evidence runs while the two reviewers read", plain: true }] : []),
     ] },
   { id: 'notes', loop: 'Step 3.5, item 4', lanes: ALL, unknown: (f) => !f.notes.known,
@@ -530,6 +672,9 @@ export const STEPS = [
     done: (f) => f.notes.known && f.notes.open.filter((n) => !waitsForRecheck(f, n)).length === waitsForOwner(f).filter((n) => !waitsForRecheck(f, n)).length,
     lines: (c, f) => [
       { text: `${tool(c, 'notes.mjs')} list --open --repo ${p(c.repo)}` },
+      // 2026-12-15 (owner, 1.5.0 item 15): after a review the chat shows, unasked, how many findings, how many distinct
+      // problems, and which are fixed now and which moved: the REVIEW SUMMARY lines at the end of list, one plain line each.
+      { text: 'show the owner the REVIEW SUMMARY lines that list printed, unasked, in plain words, one line each: the findings, the distinct problems, what is fixed now and what moved to the end list', plain: true },
       // 2026-12-12 (owner, PR 2 item 5, D5): no question in the middle of a task. A Question gets the safe default, recorded
       // for the end list; only a one-way door, the push and PR approval, the browser check or a blocker with no safe
       // default stops for the owner.
@@ -543,8 +688,11 @@ export const STEPS = [
     lines: (c, f) => {
       // 2026-11-23 (owner, one proof per round): every code change of the round comes first (each note's fix, the own
       // read, the checks before the proof); then the proof and the re-check, once.
-      const hold = proofHold(f, { notes: true });
+      // 2026-12-15 (owner, 1.5.0 item 44): while the early review still reads there are no notes to wait for: the proof of
+      // the remaining tests goes on (the notes hold it again once the review reported), and the re-check waits (EARLY_WAIT).
+      const hold = proofHold(f, { notes: !earlyReading(f) });
       return [
+        ...designChangeLines(c),
         ...(f.git.clean ? [] : [{ text: `git -C ${p(c.repo)} status --short   (commit the fix batch first)`, plain: true }]),
         ...(f.checks.beforeProof ? [] : [{ text: preReview(c, ' --before-proof') }]),
         ...(hold ? [{ text: `the proof and the re-check wait: ${hold}`, plain: true }] : [
@@ -554,9 +702,13 @@ export const STEPS = [
           // Review of light path A (2026-12-01, hole 4): a risk signal that came after the review makes the break plan due
           // now; it is made first, and the break proof runs whole (a partial run needs the breaks of the round before).
           ...(lateBreaks(f) ? [{ text: 'a risk signal came after the review: the break plan is due now (Medium with a risk signal); make it first', plain: true }, ...breakLines(c)] : []),
+          // 2026-12-15 (owner, 1.5.0 item 39): the report of what this fix can affect, before its proof (scopeLine).
+          ...(scopeLine(c, f) ? withNote({ text: scopeLine(c, f) }, SCOPE_WHY) : []),
           // Review round 2 (H1): a text change with no proof step gets no proof in its fix round either.
           ...(noProofStep(f) ? [] : sidesOf(c).flatMap((s) => withNote({ text: proofLine(c, s, wholeBreaks(f) ? '' : sinceReview(f), breakPlan(f)) }, wholeBreaks(f) ? WHOLE_WHY : breakPlan(f) ? 'PARTIAL: the proof of what changed since the last review' : 'the one-run proof again, on the fixed code'))),
-          { text: brief(c, f, '--recheck') },
+          // 2026-12-15 (owner, 1.5.0 item 44): while the early review still reads, its re-check waits for its report; then
+          // the change since its pin goes back to it as the re-check's diff only.
+          earlyReading(f) ? { text: EARLY_WAIT(f), plain: true } : { text: brief(c, f, '--recheck') },
         ]),
         ...ownerList(f),
       ];
@@ -604,11 +756,24 @@ export const STEPS = [
         { text: `the change touches a page: write ${note(c, 'browser-plan.json')} from the ticket (pages, roles, languages, the lines that name something visible); ${f && f.config && (!(f.switches && f.switches.remoteHost) || !f.config.remotewebup) ? 'start the app first at the address of the accounts record (no test machine starts it here)' : 'the run below starts the app itself'}`, plain: true },
         ...withNote({ text: `${tool(c, 'browser-check.mjs')} run --notes ${p(c.notes)} --repo ${p(c.repo)}` }, 'its table and screenshot paths go in the final report; a failed row is fixed or noted with its reason; a "not done" line goes there too, and you go on'),
       ]),
+      // 2026-12-15 (owner, 1.5.0 item 42): at "ready for your try" the chat shows by itself what the change achieved, in the
+      // owner's language: the before / now table, the one or two files worth reading, what the deploy needs outside the repo.
+      // The builder writes it; before-now.mjs checks only its shape and, on a split task, keeps it per PR.
+      ...withNote({ text: `${tool(c, 'before-now.mjs')} show --repo ${p(c.repo)} --notes ${p(c.notes)}` }, `write ${note(c, 'before-now.md')} first, in the owner's language: the table "| before | now |" with one row per behaviour that changed (plain words, no code), "Files worth reading:" with one or two "- <file> — <why>" lines, "Outside the repo for deploy:" with its lines or one line that says nothing; the chat shows the printed summary by itself, as it is, before the way to try it`),
+      // 2026-12-15 (owner, 1.5.0 items 11-13): before the push question, a way for the owner to try the change: the way in
+      // found once per repository (the API's docs page, else the frontend, else ready requests), a plan whose last step is
+      // the action a real user takes, given only after Sanad's own passing browser run of that very plan.
+      ...withNote({ text: `${tool(c, 'try-it.mjs')} find --repo ${p(c.repo)}` }, 'the way in for the owner, found once per repository and saved outside it (--refresh finds again)'),
+      ...withNote({ text: `${tool(c, 'try-it.mjs')} plan --repo ${p(c.repo)} --notes ${p(c.notes)} --account "<the test account: user name, never a password>" --steps-file ${note(c, 'try-it-steps.json')}` }, `write ${note(c, 'try-it-steps.json')} first: {"steps": [...], "userStep": "<the action a real user takes, printed last>", "see": "<what the owner should see>"}; "TRY IT FIRST" means: run that very path in a browser yourself, as its line says, then run plan again; its message goes to the owner before the push question; a change with nothing to try: plan --nothing "<reason>" instead`),
       // 2026-11-30 (light path C, test 6 problem 13): pr-body writes <notes>/pr-body.md, so it comes before ready, which reads it.
       { text: `${tool(c, 'sanad.mjs')} pr-body --repo ${p(c.repo)}` },
       // 2026-12-12 (owner, PR 3 item 7, D9 R1): the PR text check ran twice: as its own step here and inside the gate's ready
       // item "PR text". The step is gone; the ready item names every problem of the PR text.
       ...withNote({ text: `${tool(c, 'notes.mjs')} verdict --gate --repo ${p(c.repo)} --notes ${p(c.notes)}` }, 'the gate and ready in one: the GATE line, the ready list, the browser check as yours, then the last steps (the ship brief and the push commands)'),
+      // 2026-12-15 (owner, 1.5.0 item 28): every check the push needs runs before the owner is asked; the owner is asked once.
+      ...withNote({ text: `${tool(c, 'sanad.mjs')} push-check --repo ${p(c.repo)}` }, 'it asks the push guard itself, on the very push it prints; run every command it names yourself, then run it again, until it prints "PUSH CHECK: ready — ask the owner once"; only then the ship brief and the one question, saved first with the line below'),
+      // 2026-12-15 (owner, 1.5.0 item 29): Sanad's own yes/no question is saved; his plain yes or no is a full answer.
+      ...withNote({ text: `${tool(c, 'notes.mjs')} ask-yn --question "<the push question, ending with ?>" --notes ${p(c.notes)}` }, 'then ask it, and after his reply: notes.mjs yes-no --words "<his whole reply>" --notes <notes>; it records the question with his plain yes or no'),
       // 2026-12-12 (owner, PR 2 item 11, D11): what this task learned is saved per repository, anchored to the file it was
       // learned from; the next task's start shows it, and marks it OLD when that file changed since.
       ...withNote({ text: `${tool(c, 'learnings.mjs')} add --repo ${p(c.repo)} --file <path> --text "<lesson>"` }, 'save what this task learned about this repository: one lesson per line, with the file it was learned from; nothing learned: skip it'),
@@ -668,12 +833,15 @@ function endListLines(c, f) {
   return [
     ...(wait.length || later.length ? [{ text: `${tool(c, 'notes.mjs')} ask --repo ${p(c.repo)} --notes ${p(c.notes)}` }] : []),
     ...(later.length ? [{ text: `${later.length} note(s) past the reviewers' five wait for this list too (notes.mjs ask names them)`, plain: true }] : []),
-    { text: `ASK THE END LIST, once, in one message: ${wait.length ? `the ${wait.length} note(s) above, ` : ''}each OUTSIDE PR line, each known limit and each separate PR, one line each with your recommended answer; then answer each note with the owner's words (notes.mjs decide, notes.mjs answer --user)`, plain: true },
+    // 2026-12-15 (owner, 1.5.0 items 2, 14): a reviewer's OUTSIDE PR line is never asked: it goes on the end list as one
+    // line of information; each note the owner decides is shown in four plain lines (notes.mjs ask prints them).
+    { text: `ASK THE END LIST, once, in one message: ${wait.length ? `the ${wait.length} note(s) above, each in the four plain lines notes.mjs ask prints, ` : ''}each known limit and each separate PR, one line each with your recommended answer; then answer each note with the owner's words (notes.mjs decide, notes.mjs answer --user; one rule of his own that covers several notes: notes.mjs scope --for N1,N2 --words "<his words>")`, plain: true },
+    { text: "each reviewer's OUTSIDE PR line: one line on the end list as information, never asked: add it with backlog.mjs add at once", plain: true },
     // 2026-12-12 (owner, PR 2 item 14, D14): a reviewer's OUTSIDE PR line goes to the repository's one backlog file. Review
     // F14: only after the owner's end-list answer keeps it out of this task; the second look's own OUTSIDE PR lines are
     // added by his answer saved with notes.mjs decide --kind outside (verdict --gate only prints them).
     { text: `${tool(c, 'notes.mjs')} decide --kind outside --words "<his words>" --repo ${p(c.repo)} --notes ${p(c.notes)}` },
-    ...withNote({ text: `${tool(c, 'backlog.mjs')} add --repo ${p(c.repo)} --item "<line>"` }, "after the owner's answer, each reviewer's OUTSIDE PR line he keeps out of this task: one --item each, into the repository's backlog file"),
+    ...withNote({ text: `${tool(c, 'backlog.mjs')} add --repo ${p(c.repo)} --item "<line>"` }, "at once, without asking: each reviewer's OUTSIDE PR line, one --item each, into the repository's backlog file"),
   ];
 }
 
@@ -742,7 +910,9 @@ export function due(f) {
     const proof = open.find((s) => s.id === 'proof');
     if (proof && !out.includes(proof) && !(breakPlan(f) && !(f.has && f.has.breaks))) out.push(proof);
   }
-  if ((startsTogether || (out.some((s) => s.id === 'proof') && f.proof.early)) && f.git.clean) {
+  // 2026-12-15 (owner, 1.5.0 item 44): an early start (earlyStart: the first passing test run on this commit, the own read
+  // recorded) makes the review due too, before the remaining tests and the proofs exist.
+  if ((startsTogether || earlyStart(f) || (out.some((s) => s.id === 'proof') && f.proof.early)) && f.git.clean) {
     const review = steps.find((s) => s.id === 'review');
     if (review && !review.done(f) && !out.includes(review)) out.push(review);
   }
@@ -799,7 +969,8 @@ export function roundPlan(c, f) {
   // The builder's own read of this commit, and every note of the round fixed: before the review and the proof. On a fix
   // commit whose notes are still open, the tests run: a `fixed` answer needs a passing test after the fix. The checks
   // before the proof run meanwhile.
-  const hold = proof ? '' : proofHold(f, { notes: true });
+  // 2026-12-15 (owner, 1.5.0 item 44): while an early review still reads, no note holds the proof (fix-round, above).
+  const hold = proof ? '' : proofHold(f, { notes: !earlyReading(f) });
   if (hold) {
     if (beforeLine) add('checks before the proof', beforeLine);
     // 2026-12-12 (owner, PR 2 item 15, D15): the fix's own check runs only the tests that read the files it changed
@@ -810,7 +981,8 @@ export function roundPlan(c, f) {
       const each = Array.isArray(f.suite.focusedEach) ? f.suite.focusedEach : null;
       const anyDue = (f.suite.focusedRuns || []).some((r, i) => (each ? !each[i] : !f.suite.focused));
       if (!fast.length || !anyDue) tests();
-      else { if (f.suite.sync) add('tests', f.suite.sync); for (const r of fast) add('tests', r); }
+      // 2026-12-15 (owner, 1.5.0 item 39): the report of what the fix can affect comes first (scopeLine).
+      else { add('rerun scope', scopeLine(c, f)); if (f.suite.sync) add('tests', f.suite.sync); for (const r of fast) add('tests', r); }
     }
     return { lines, pause: '', waits: [`the round waits: ${hold}`] };
   }
@@ -825,10 +997,23 @@ export function roundPlan(c, f) {
   // The review of this commit: the first round's brief, or after a fix the re-check's. It pins the commit; the round
   // stops so the main session launches the reviewers, and in the same message starts the round again, which then starts
   // the checks, the proof and the tests together, beside the reviews. "go quick" has no review.
-  if (!f.quick && !f.pinAtHead && f.git.head) {
-    add('review', brief(c, f, f.pins.length ? '--recheck' : '--pin'));
+  // 2026-12-15 (owner, 1.5.0 item 44): while an early review still reads, its re-check waits for its report; the round goes
+  // on with the proof and the tests of the remaining work meanwhile.
+  if (!f.quick && !f.pinAtHead && f.git.head && earlyReading(f)) waits.push(`the round waits: ${EARLY_WAIT(f)}`);
+  else if (!f.quick && !f.pinAtHead && f.git.head) {
+    add('review', brief(c, f, f.pins.length ? '--recheck' : pinFlag(f)));
     return { lines, pause: `launch every line of ${note(c, 'launch.md')} in one message, and in that same message start this round again in the background: ${tool(c, 'sanad.mjs')} round --repo ${p(c.repo)} --notes ${p(c.notes)}`, waits };
   }
+  // The last round: the re-check of the fix reported with no open note (2026-12-09, review by Codex, note 1: a note that
+  // waits for the owner's end list is not open here either).
+  const last = f.pinAtHead && f.lastPin && f.lastPin.kind === 'recheck' && f.reviewReported && f.notes.known && !open;
+  // 2026-12-15 (owner, 1.5.0 item 39: "after a change, rerun only what the change can affect … The full suite and the
+  // full proof run once more at the end, on the final commit, before ready"): while the re-check of a fix reads it (a
+  // round after a review that is not the last), the round prints what the fix can affect (scopeLine), runs the partial
+  // proof and only the tests of the touched files (sanad.mjs fastRuns, when they can be named for sure); the last round
+  // runs the whole proof, every side's whole test command and the suite, once, on the final commit.
+  const scoped = f.pins.length > 0 && !last;
+  if (scoped) add('rerun scope', scopeLine(c, f));
   // From here every line starts together, each in its own chain (D1).
   if (beforeLine) add('checks before the proof', beforeLine, 'checks');
   if (!proof) {
@@ -841,14 +1026,21 @@ export function roundPlan(c, f) {
       // same, decision I11). The whole proof also when no break run of this task passed yet (wholeBreaks).
       // 2026-12-09 (review by Codex, note 1): a note that waits for the owner's end list is not open here either (`open`
       // above): on Big a re-check that ended with one Question printed the partial proof for ever, and the end list waits
-      // for the whole proof.
-      const last = f.pinAtHead && f.lastPin && f.lastPin.kind === 'recheck' && f.reviewReported && f.notes.known && !open;
+      // for the whole proof (`last`, above).
       const since = !wholeBreaks(f) && !last ? sinceReview(f) : '';
       for (const s of sidesOf(c)) add('proof', proofLine(c, s, since, breakPlan(f)), `proof ${s.name || 'tests'}`);
     }
   }
-  // The new tests through the evidence helper, on this tree: the stop gate's check, and the gate's on Small.
-  tests('tests');
+  // The new tests through the evidence helper, on this tree: the stop gate's check, and the gate's on Small. In a scoped
+  // round (item 39, above) only the tests of the touched files, when they can be named for sure; the last round runs
+  // every side's whole command.
+  const fast = Array.isArray(f.suite.fastRuns) ? f.suite.fastRuns : [];
+  const each = Array.isArray(f.suite.focusedEach) ? f.suite.focusedEach : null;
+  const testsDue = (f.suite.focusedRuns || []).some((r, i) => (each ? !each[i] : !f.suite.focused));
+  if (scoped && fast.length && testsDue) {
+    if (f.suite.sync) add('tests', f.suite.sync);
+    fast.forEach((r, i) => add('tests', r, i ? `tests ${i + 1}` : 'tests'));
+  } else tests('tests');
   // The suite, once, on the final tree (left to the repo's CI where it runs it): after the review reported with no open note.
   if (!f.suite.done && !f.suite.ci && f.suite.run && proof && f.pinAtHead && f.reviewReported && f.notes.known && !open && !/\(write that spec first/.test(f.suite.run)) {
     if (f.suite.sync) add('suite', f.suite.sync);
@@ -871,6 +1063,7 @@ export const EXPLAIN = {
   'places-closed': 'Every place found is given an outcome (fixed, or why not), so none is left open.',
   'size': 'Sanad sizes the change and shows the plan; this is the one stop for your questions before any code.',
   'design-choice': 'Two designs are shown side by side; you pick one before any code is written.',
+  'rests-on': 'Sanad lists what the change counts on outside itself, and checks each one before any code is written.',
   'tests-fix': 'The fix is written, and tests are written beside it from the ticket, not from the fix.',
   'new-tests-once': 'The new tests run once on the fixed code before the commit.',
   'commit': 'The change becomes one commit, so every later check reads the same code.',
@@ -915,6 +1108,6 @@ export function render(steps, c, f) {
   if (c && c.notes && steps.some((s) => s.id === 'ready') && !round.lines.length) {
     out.push(`END: one command writes the PR text and runs the gate with ready, in order: ${tool(c, 'sanad.mjs')} end --repo ${p(c.repo)} --notes ${p(c.notes)}; when ready's PR text item names lines to fill, fill them in ${note(c, 'pr-body.md')} with your words and run it again`);
   }
-  if (round.lines.length) out.push(`ROUND: ${round.lines.length} routine command(s) are due; never type them one by one and never hand them to a worker: start ${tool(c, 'sanad.mjs')} round --repo ${p(c.repo)} --notes ${p(c.notes)} ${c.engine === 'codex' ? 'once' : 'once, as a background shell job (run_in_background)'}; it runs the first ones in order, pauses once for the reviews, then starts the checks, the proof and the tests together, and stops when a step fails. Start it exactly as written here, with nothing before or after it (no cd, no "> file", no filter: the push guard reads its receipts only in its own output, and the round refuses any other form)`);
+  if (round.lines.length) out.push(`ROUND: ${round.lines.length} routine command(s) are due; never type them one by one and never hand them to a worker: start ${tool(c, 'sanad.mjs')} round --repo ${p(c.repo)} --notes ${p(c.notes)} ${c.engine === 'codex' ? 'once' : 'once, as a background shell job (run_in_background)'}; it runs the first ones in order, pauses once for the reviews, then starts the checks, the proof and the tests together, and stops when a step fails. Start it exactly as written here, with nothing before or after it (no cd, no "> file", no filter: the push guard reads its receipts only in its own output, and the round refuses any other form)${c.engine === 'codex' ? '' : `; ${waitStatusText(c, 'round', true)}`}`);
   return out;
 }

@@ -89,6 +89,31 @@ test('the command: a plugin file moved, unchanged, out of the plugin needs a new
   assert.match(moved.out, /hooks\/a\.js/);
 });
 
+// 2026-12-15 (owner, 1.5.0 item 27): on Linux and macOS a write to a pipe finishes later, and process.exit() right after
+// the line dropped it. Here stdout and stderr write later on every system, as a pipe does on Linux.
+test('[1.5.0 27] the command prints its line when stdout and stderr write later, as a pipe on Linux does', () => {
+  const late = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'version-late-')), 'late-out.cjs');
+  dirs.push(path.dirname(late));
+  fs.writeFileSync(late, 'for (const s of [process.stdout, process.stderr]) { const w = s.write.bind(s);\n'
+    + '  s.write = (chunk, enc, cb) => { setImmediate(() => w(chunk, enc, cb)); return true; }; }\n');
+  const later = (dir, ...a) => {
+    const r = spawnSync(process.execPath, ['--require', late, SCRIPT, ...a], { cwd: dir, encoding: 'utf8' });
+    return { code: r.status, out: (r.stdout || '') + (r.stderr || '') };
+  };
+  const r = repo();
+  r.write('hooks/a.js', 'b\n'); r.g('commit', '-qam', 'hook');
+  const bad = later(r.dir, 'main');
+  assert.equal(bad.code, 1, bad.out);
+  assert.match(bad.out, /^VERSION: FAILED — plugin files changed \(hooks\/a\.js\)/m);
+  r.version('1.0.1'); r.g('commit', '-qam', 'version');
+  const ok = later(r.dir, 'main');
+  assert.equal(ok.code, 0, ok.out);
+  assert.match(ok.out, /^VERSION: 1\.0\.0 → 1\.0\.1, 2 plugin file\(s\) changed$/m);
+  const none = later(r.dir);
+  assert.equal(none.code, 2);
+  assert.match(none.out, /^usage: node version-check\.mjs <base ref> \[<head ref>\]$/m);
+});
+
 test('the command: an unknown base ref or no base at all is exit 2', () => {
   const r = repo();
   const unknown = spawnSync(process.execPath, [SCRIPT, 'no-such-ref'], { cwd: r.dir, encoding: 'utf8' });

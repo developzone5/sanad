@@ -211,13 +211,22 @@ function rawEntry(line) {
 // output. A combined (merge) diff line counts as added only when it is new
 // against EVERY parent ('+' in all N parent columns).
 function parsePatch(text) {
-  const added = [], entries = [], messages = [];
+  const added = [], entries = [], messages = [], idents = [];
   let commits = 0;
   for (const chunk of String(text).split('\0C')) {
     if (!chunk) continue;
     let body = chunk;
     const end = chunk.indexOf('\0E');
-    if (end >= 0) { commits++; messages.push(chunk.slice(chunk.indexOf('\n') + 1, end)); body = chunk.slice(end + 2); }
+    if (end >= 0) {
+      commits++;
+      // 2026-12-15 (owner, 1.5.0 item 24): a push's log ends each message with the commit's author and committer, each
+      // field after its own NUL + 'I' (IDENT_FORMAT), so no name can start a '\0C' or '\0E' marker. They are taken off the
+      // message, which stays exactly the %B text the checks read before.
+      let head = chunk.slice(chunk.indexOf('\n') + 1, end);
+      const parts = head.split('\0I');
+      if (parts.length >= 5) { const [an, ae, cn, ce] = parts.slice(-4); idents.push({ an, ae, cn, ce }); head = parts.slice(0, -4).join('\0I'); }
+      messages.push(head); body = chunk.slice(end + 2);
+    }
     let parents = 1, inHunk = false;
     for (const line of body.split('\n')) {
       if (line.startsWith(':')) { const e = rawEntry(line); if (e) entries.push(e); inHunk = false; continue; }
@@ -227,7 +236,7 @@ function parsePatch(text) {
       if (inHunk && line.length >= parents && line.slice(0, parents) === '+'.repeat(parents)) added.push(line.slice(parents));
     }
   }
-  return { added: added.join('\n'), entries, messages: messages.join('\n'), commits };
+  return { added: added.join('\n'), entries, messages: messages.join('\n'), commits, idents };
 }
 
 const DIFF_ARGS = ['--no-ext-diff', '--no-textconv', '--no-color', '--unified=0', '--raw', '-M'];
@@ -374,7 +383,8 @@ function pushContent(action) {
   // `--all`/`--branches`/`--tags` go on the command line and each boundary is `^<sha>` (the same as `--not <sha>`).
   const pseudo = plan.tips.filter((t) => t.startsWith('--'));
   const revs = [...plan.tips.filter((t) => !t.startsWith('--')), ...boundaries.map((s) => '^' + s)].join('\n') + '\n';
-  const log = git(['-c', 'core.quotePath=false', 'log', ...pseudo, '--stdin', '-p', '--cc', ...DIFF_ARGS, '--format=%x00C%H%n%B%x00E'],
+  // 2026-12-15 (owner, 1.5.0 item 24): the format adds each commit's author and committer (IDENT_FORMAT) before its end mark.
+  const log = git(['-c', 'core.quotePath=false', 'log', ...pseudo, '--stdin', '-p', '--cc', ...DIFF_ARGS, '--format=%x00C%H%n%B' + IDENT_FORMAT + '%x00E'],
     g.cwd, { input: revs, maxBytes: MAX_SCAN_BYTES });
   if (!log.ok) {
     const done = (String(log.partial || '').match(/\0E/g) || []).length;
@@ -426,6 +436,60 @@ function attributionAllowed(dir) {
   return r.ok && r.out.trim().toLowerCase() === 'allow';
 }
 
+// 2026-12-15 (owner, 1.5.0 item 24): "The snapshot sent to the second PC uses a throwaway identity. Add a test that this
+// identity can never appear in a commit of the owner's branch." scripts/remote/remote-sync.sh makes the snapshot commit
+// with this identity (scripts/remote/second-pc.mjs SNAPSHOT_IDENTITY holds the same literal; a test checks the three
+// agree). A commit that would be authored or committed by it, and a push that would publish a commit that carries it, are
+// refused here. Only this identity is refused: every other commit and push is judged exactly as before. The commit check
+// follows the off switch as the other commit checks do; the push check always runs, as every push scan does.
+const SNAPSHOT_IDENTITY = { name: 'sanad-snapshot', email: 'sanad-snapshot@invalid' };
+const IDENT_FORMAT = '%x00I%an%x00I%ae%x00I%cn%x00I%ce';
+const IDENT_KEYS = /^(?:user|author|committer)\.(?:name|email)$/;
+const IDENT_ENV = /^GIT_(?:AUTHOR|COMMITTER)_(?:NAME|EMAIL)$/;
+function snapshotValue(value) {
+  const v = String(value == null ? '' : value).trim().replace(/^["']|["']$/g, '').trim().toLowerCase();
+  if (!v) return false;
+  if (v === SNAPSHOT_IDENTITY.name || v === SNAPSHOT_IDENTITY.email) return true;
+  const m = /^(.*?)\s*<([^>]*)>$/.exec(v);   // "Name <email>"
+  return Boolean(m && (m[1].trim() === SNAPSHOT_IDENTITY.name || m[2].trim() === SNAPSHOT_IDENTITY.email));
+}
+// Where a commit of this command would take the snapshot identity from, or ''. Read: --author, git -c user/author/
+// committer keys, a GIT_AUTHOR_*/GIT_COMMITTER_* variable set for the command, an `export`, `$env:` or `git config`
+// earlier in the same command, this hook's own environment, and the repository's git config.
+function snapshotCommitSource(action, index) {
+  const g = action.git;
+  for (let i = 0; i < g.args.length; i++) {
+    const a = String(g.args[i]);
+    if (a === '--author' && snapshotValue(g.args[i + 1])) return '--author';
+    if (a.startsWith('--author=') && snapshotValue(a.slice(9))) return '--author';
+  }
+  for (const [k, v] of Object.entries(g.config || {})) if (IDENT_KEYS.test(k) && snapshotValue(v)) return 'git -c ' + k;
+  for (const [k, v] of Object.entries(action.env || {})) if (IDENT_ENV.test(k) && snapshotValue(v)) return k;
+  for (const r of records.slice(0, index)) {
+    const t = (r.tokens || []).map(String);
+    if (r.program === 'export') {
+      for (const w of t.slice(1)) { const eq = w.indexOf('='); if (eq > 0 && IDENT_ENV.test(w.slice(0, eq).toUpperCase()) && snapshotValue(w.slice(eq + 1))) return 'export ' + w.slice(0, eq); }
+    }
+    const env = /^\$env:(GIT_\w+)(?:=(.*))?$/i.exec(t[0] || '');
+    if (env && IDENT_ENV.test(env[1].toUpperCase()) && snapshotValue(env[2] !== undefined && env[2] !== '' ? env[2] : t[1] === '=' ? t[2] : (t[1] || '').replace(/^=/, ''))) return '$env:' + env[1];
+    if (r.git && r.git.sub === 'config') {
+      const words = r.git.args.map(String).filter((w) => !w.startsWith('-'));
+      if (words.length >= 2 && IDENT_KEYS.test(words[0].toLowerCase()) && snapshotValue(words[1])) return 'git config ' + words[0];
+    }
+  }
+  for (const k of Object.keys(process.env)) if (IDENT_ENV.test(k.toUpperCase()) && snapshotValue(process.env[k])) return k;
+  if (g.cwd) {
+    const r = git(['config', '--get-regexp', '^(user|author|committer)\\.(name|email)$'], g.cwd, { okStatus: [0, 1] });
+    if (r.ok) for (const line of r.out.split(/\r?\n/)) { const sp = line.indexOf(' '); if (sp > 0 && snapshotValue(line.slice(sp + 1))) return 'git config ' + line.slice(0, sp); }
+  }
+  return '';
+}
+function snapshotDeny(where) {
+  deny('Blocked: ' + where + ' carries the throwaway identity of the second-PC snapshot (' + SNAPSHOT_IDENTITY.name + ' <' + SNAPSHOT_IDENTITY.email +
+    '>). That identity is only for the copy remote-sync.sh sends to the second PC and must never land on your branch. Commit with your own git identity' +
+    ' (git config user.name / user.email), and rewrite any commit that carries it before pushing.');
+}
+
 function check(verb, content, allowAttribution = false) {
   const scope = verb === 'commit' ? 'the staged changes' : 'the commits this push would publish';
   if (!allowAttribution && (attribution.test(cmd) || attribution.test(content.added))) {
@@ -468,6 +532,11 @@ for (const action of actions) {
   // there can be scanned from here. Ask instead of letting it through unseen.
   // Item 2: while Sanad is off, a commit is not scanned; a push always is.
   if (verb === 'commit' && sanadOff()) continue;
+  // 2026-12-15 (owner, 1.5.0 item 24): a commit made here as the second-PC snapshot's throwaway identity is refused.
+  if (verb === 'commit' && !action.remote) {
+    const where = snapshotCommitSource(action, records.indexOf(action));
+    if (where) snapshotDeny('this commit (identity from ' + where + ')');
+  }
   if (action.remote) {
     check(verb, { added: '', entries: [], messages: '' });   // the command text itself is still scanned
     pendingAsk = pendingAsk || (verb === 'push'
@@ -492,6 +561,10 @@ for (const action of actions) {
     continue;
   }
   check(verb, content, attributionAllowed(g.cwd));
+  // 2026-12-15 (owner, 1.5.0 item 24): a push that would publish a commit authored or committed as the snapshot identity.
+  if (verb === 'push' && (content.idents || []).some((i) => snapshotValue(i.an) || snapshotValue(i.ae) || snapshotValue(i.cn) || snapshotValue(i.ce))) {
+    snapshotDeny('a commit this push would publish');
+  }
 }
 if (pendingAsk) emit('ask', pendingAsk);
 allow();

@@ -105,6 +105,12 @@ done
 # GNU date (Linux, Git Bash) takes -d; macOS date takes -v instead (2026-12-11, the macOS run: an empty hold).
 until=$(date -u -d "+${hold} minutes" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -v+"${hold}"M +%Y-%m-%dT%H:%M:%SZ)
 case "$until" in [0-9][0-9][0-9][0-9]-*) ;; *) echo "FAILED: could not work out the hold time with this system's date command"; exit 1 ;; esac
+# 2026-12-15 (owner, 1.5.0 item 37): "before every run on the second PC, the tool ... holds them for the length of the run".
+# remote-services.sh now writes this hold before each run, for that run's length. The file is one per machine, so a hold
+# is only ever made longer: a later end time already there (another task's, or a longer run's) is kept. Both are UTC in
+# the same form (YYYY-MM-DDTHH:MM:SSZ), so the later one is the larger string.
+held=$(on "type %USERPROFILE%\.claude\docker-hold.txt" | tr -d ' ' | head -1)
+case "$held" in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) [[ "$held" > "$until" ]] && until=$held ;; esac
 on "echo ${until}> %USERPROFILE%\.claude\docker-hold.txt" >/dev/null
 
 inspect_service() {
@@ -185,4 +191,9 @@ for s in "${services[@]}"; do
   fi
   line="$line $label $name $st"
 done
+# 2026-12-15 (owner, 1.5.0 item 37): the services that came up for this task are recorded in its notes folder
+# (remote-services.mjs), so remote-services.sh checks them, and starts a stopped one, before every later run there.
+labels=()
+for s in "${services[@]}"; do labels+=("${s%%:*}"); done
+node "$here/remote-services.mjs" record "$top" "${labels[@]}" >/dev/null 2>&1 || true
 echo "$line (held until $until)"

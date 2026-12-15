@@ -13,6 +13,9 @@
 //
 //   node run-suite.mjs <hooks|gate> <tests folder>
 //   node run-suite.mjs part <name> <plugin folder>      one part of parts.mjs, from the plugin folder given
+//
+// 2026-12-15 (owner, 1.5.0 item 27): the tool sets process.exitCode and returns; it never calls process.exit(). On Linux
+// and macOS a write to a pipe finishes later, and process.exit() right after the last line could drop it (PR #112).
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -23,10 +26,13 @@ const args = process.argv.slice(2);
 let [suite, folder] = args;
 let files = [];
 let label = suite;
+
+/** The whole run; returns the exit code. */
+async function main() {
 if (args[0] === 'part') {
   const { PARTS, suiteOf, testFiles, GLOB_CHAR } = await import('./parts.mjs');
   const part = PARTS.find((p) => p.name === args[1]);
-  if (!part || !args[2] || !fs.existsSync(args[2])) { process.stderr.write(USAGE); process.exit(2); }
+  if (!part || !args[2] || !fs.existsSync(args[2])) { process.stderr.write(USAGE); return 2; }
   suite = suiteOf(part);
   folder = path.join(args[2], part.folder);
   files = part.files || [];
@@ -43,14 +49,33 @@ if (args[0] === 'part') {
     if (missing.length) console.log(`SUITE ${label}: FAILED — not in the installed plugin: ${missing.join(' ')}`);
     if (globbed.length) console.log(`SUITE ${label}: FAILED — a glob character in a test file name: ${globbed.join(' ')}`);
     if (!want.length) console.log(`SUITE ${label}: FAILED — the part has no test file`);
-    process.exit(1);
+    return 1;
   }
 }
 if ((suite !== 'hooks' && suite !== 'gate') || !folder || !fs.existsSync(folder)) {
   process.stderr.write(USAGE);
-  process.exit(2);
+  return 2;
 }
 const { retryFiles, passedAlone } = await import('./time-limits.mjs');
+
+const whole = await run(files);
+if (ok(whole)) return 0;
+const again = retryFiles(whole.out, suite);
+if (!again) {
+  console.log(`\nSUITE ${label}: FAILED (exit ${whole.code}) — a failing test has no wall-clock limit, or the failures could not be read`);
+  return 1;
+}
+for (const file of again) {
+  console.log(`\n== ${file}, run again alone`);
+  const alone = await run([file]);
+  if (!ok(alone) || !passedAlone(whole.out, alone.out, file)) {
+    console.log(`\nSUITE ${label}: FAILED — ${file} did not pass alone`);
+    return 1;
+  }
+}
+console.log(`\nSUITE ${label}: only test files with a wall-clock limit failed under load, and they passed alone: ${again.join(' ')}`);
+return 0;
+}
 
 const env = { ...process.env, NO_COLOR: '1' };
 delete env.FORCE_COLOR;   // a colour code before a summary line reads as "no summary"
@@ -69,19 +94,4 @@ function run(files) {
 }
 const ok = (r) => r.code === 0 && /^ℹ fail 0\s*$/m.test(r.out) && /^ℹ pass [1-9]\d*\s*$/m.test(r.out) && !/^ℹ fail [1-9]/m.test(r.out);
 
-const whole = await run(files);
-if (ok(whole)) process.exit(0);
-const again = retryFiles(whole.out, suite);
-if (!again) {
-  console.log(`\nSUITE ${label}: FAILED (exit ${whole.code}) — a failing test has no wall-clock limit, or the failures could not be read`);
-  process.exit(1);
-}
-for (const file of again) {
-  console.log(`\n== ${file}, run again alone`);
-  const alone = await run([file]);
-  if (!ok(alone) || !passedAlone(whole.out, alone.out, file)) {
-    console.log(`\nSUITE ${label}: FAILED — ${file} did not pass alone`);
-    process.exit(1);
-  }
-}
-console.log(`\nSUITE ${label}: only test files with a wall-clock limit failed under load, and they passed alone: ${again.join(' ')}`);
+process.exitCode = await main();

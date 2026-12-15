@@ -110,15 +110,18 @@ function source(notes, name, makes) {
 
 // The ticket lines by position: { n, text, dropped }. `text` is the line without its number and without the
 // dropped mark, so a drop changes no line's words.
+// 2026-12-15 (owner, 1.5.0 item 8): a line split.mjs set aside for another PR of a split task is no part of this PR's goal
+// either (`dropped` true), and `setAside` ({ pr, prs }) tells it from a drop by the user.
 export function ticketRows(linesText) {
   return readLines(linesText).map((l, i) => {
     const d = droppedOf(l);
-    return { n: i + 1, text: d ? d.text : l.replace(/^T\d+:\s*/i, ''), dropped: Boolean(d) };
+    return { n: i + 1, text: d ? d.text : l.replace(/^T\d+:\s*/i, ''), dropped: Boolean(d), setAside: d && d.setAside ? d.setAside : null };
   });
 }
 
 // `ticket`: the lines as strings (T1 first), or { n, text } rows that keep their own number.
-export function buildBrief({ repo, ticket, checks, list, dropped = [], design = '' }) {
+// `aside` (2026-12-15, owner, 1.5.0 item 8): [{ n, pr, prs }], the lines set aside for other PRs of a split task.
+export function buildBrief({ repo, ticket, checks, list, dropped = [], design = '', aside = [] }) {
   const order = (p) => list.names.indexOf(p.name) * 1e6 + p.n;
   const live = list.places.filter((p) => p.mark !== 'gone').sort((a, b) => order(a) - order(b));
   return [
@@ -134,7 +137,8 @@ export function buildBrief({ repo, ticket, checks, list, dropped = [], design = 
     '`<file>` is relative to the repo above.', '',
     '## Ticket lines', '',
     ...ticket.map((t, i) => (typeof t === 'string' ? `- T${i + 1}. ${t}` : `- T${t.n}. ${t.text}`)),
-    ...(dropped.length ? [`(${dropped.map((n) => 'T' + n).join(', ')} dropped by the user: no part of the goal)`] : []), '',
+    ...(dropped.length ? [`(${dropped.map((n) => 'T' + n).join(', ')} dropped by the user: no part of the goal)`] : []),
+    ...(aside.length ? [`(${aside.map((a) => `T${a.n} (PR ${a.pr} of ${a.prs})`).join(', ')} set aside for other PRs of this split task: no part of this PR's goal)`] : []), '',
     '## Check lines', '',
     ...(checks.length ? checks.map((c, i) => `- C${i + 1}. ${c}`) : ['- none yet: the check lines are written after this look']), '',
     '## Places already on the list (places.mjs)', '',
@@ -209,15 +213,17 @@ export function writeBrief({ notes, repo, size = '' }) {
   const list = parsePlaces(source(notes, 'places.md', 'make it with places.mjs --repo <repo> --names <names> --out <notes>/places.md'));
   if (!list) throw usage(`places.md in ${notes} is not a places list (no Repo: and Names: header): make it with places.mjs`);
   const brief = path.join(notes, BRIEF);
-  const dropped = ticket.filter((t) => t.dropped).map((t) => t.n);
+  // 2026-12-15 (owner, 1.5.0 item 8): the user's drops and the lines set aside for other PRs are named apart.
+  const dropped = ticket.filter((t) => t.dropped && !t.setAside).map((t) => t.n);
+  const aside = ticket.filter((t) => t.setAside).map((t) => ({ n: t.n, ...t.setAside }));
   const designFile = path.join(notes, 'design.md');
   const sized = taskSize(notes, size);
   const asked = designAsked(sized);
   const written = fs.existsSync(designFile) ? readText(designFile) : '';
   if (asked === true && !String(written).trim()) throw usage(`a ${sized} task's second look judges the design: write ${slash(designFile)} first (the design in three lines, then NOT: <one way you turned down> — <why>) and run --brief again`);
   const design = asked === false ? '' : written;
-  fs.writeFileSync(brief, buildBrief({ repo: top, ticket: live, checks, list, dropped, design }));
-  return { brief, ticket, checks, dropped, design: Boolean(String(design).trim()), size: sized, asked, places: list.places.filter((p) => p.mark !== 'gone').length };
+  fs.writeFileSync(brief, buildBrief({ repo: top, ticket: live, checks, list, dropped, design, aside }));
+  return { brief, ticket, checks, dropped, aside, design: Boolean(String(design).trim()), size: sized, asked, places: list.places.filter((p) => p.mark !== 'gone').length };
 }
 
 // A report line without list marks, quotes or bold: "- `SIBLING: …`" and "**SIBLINGS: none**" read plainly.
@@ -769,7 +775,7 @@ function main() {
     if (o.brief) {
       const notes = path.resolve(o.notes);
       const b = writeBrief({ notes, repo: path.resolve(o.repo), size: o.size || '' });
-      process.stdout.write(`SIBLINGS BRIEF: ${b.brief} · T1..T${b.ticket.length}${b.dropped.length ? ` (${b.dropped.map((n) => 'T' + n).join(', ')} dropped)` : ''} · ${b.checks.length ? `C1..C${b.checks.length}` : 'no check line yet'} · ${b.places} place(s)${b.design ? ' · your design (design.md)' : ''}\n` +
+      process.stdout.write(`SIBLINGS BRIEF: ${b.brief} · T1..T${b.ticket.length}${b.dropped.length ? ` (${b.dropped.map((n) => 'T' + n).join(', ')} dropped)` : ''}${b.aside && b.aside.length ? ` (${b.aside.map((a) => 'T' + a.n).join(', ')} set aside for other PRs)` : ''} · ${b.checks.length ? `C1..C${b.checks.length}` : 'no check line yet'} · ${b.places} place(s)${b.design ? ' · your design (design.md)' : ''}\n` +
         (b.design || b.asked === false ? '' : `NOTE: no design.md: on a small or medium task, write the design in three lines and one way you turned down (NOT: <way> — <why>) as ${slash(path.join(notes, 'design.md'))} and run --brief again, so the second look judges it before any code\n`) +
         launchLine(b.brief) + '\n' +
         `THEN: save the agent's final message as ${slash(path.join(notes, REPORT))}, then run: node ${word(path.join(here, 'siblings.mjs'))} --record ${word(path.join(notes, REPORT))} --notes ${word(notes)}\n`);

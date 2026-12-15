@@ -5,7 +5,8 @@
  * longer depends on Claude remembering a memory rule:
  *   - current branch + the integration branch (staging → develop → dev)
  *   - one line per owner rule switch that is on (git config sanad.*), none when none is on
- *   - one line per retired setting still set (sanad.stopRound, sanad.lateCheckLines, sanad.outsideList), once a session
+ *   - one line per retired setting still set (sanad.stopRound, sanad.lateCheckLines, sanad.outsideList), once per plugin version
+ *     (2026-12-15, owner, 1.5.0 item 32; it was once a session)
  *   - ahead/behind upstream and vs origin/<integration> (fresh `git fetch`)
  *   - uncommitted file count
  *   - the branch's PR (number, state, draft, base) — and a loud warning when
@@ -177,6 +178,7 @@ function ownerSwitchLines() {
 // session ids already told are kept in <state>/sanad-retired-said.json (the Sanad state folder, never a session folder),
 // so a resume or a compact of the same session says nothing again. With no session id, or a record that cannot be read
 // or written, the line is said (saying it twice is better than never). It never blocks and changes no setting.
+// 2026-12-15 (owner, 1.5.0 item 32): once per plugin version now, not once per session (pluginVersion below).
 const RETIRED_KEYS = [
   { key: 'sanad.stopRound', instead: 'review rounds now go on until every note is closed' },
   { key: 'sanad.lateCheckLines', instead: 'the second look no longer waits for check lines' },
@@ -228,6 +230,22 @@ function readSaid(file) {
   try { said = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { said = {}; }
   return said && typeof said === 'object' && !Array.isArray(said) ? said : {};
 }
+// 2026-12-15 (owner, 1.5.0 item 32): "The notice about retired settings lines (sanad.stopRound, sanad.lateCheckLines)
+// prints at the start of every session. Print it once per plugin version." The record's key is now the plugin version
+// ('version:<v>', from .claude-plugin/plugin.json), not the session id: the first start of a version says each retired key
+// still set, every later start of that version (any session) says nothing, and a new version says it again once. Only one
+// version entry is kept (an older version's is dropped when the new one is saved), and a version entry never expires by
+// age. Older session-id entries still expire after SAID_KEEP_MS. No version read: no record, the line is said (twice is
+// better than never). SANAD_PLUGIN_VERSION replaces the version read, for tests only.
+const VERSION_KEY = 'version:';
+function pluginVersion() {
+  const seam = String(process.env.SANAD_PLUGIN_VERSION || '').trim();
+  if (seam && /^\d+(?:\.\d+)*(?:[-+][0-9A-Za-z.-]+)?$/.test(seam)) return seam;
+  try {
+    const v = JSON.parse(fs.readFileSync(path.join(path.resolve(__dirname, '..'), '.claude-plugin', 'plugin.json'), 'utf8')).version;
+    return typeof v === 'string' && v.trim() ? v.trim() : '';
+  } catch (e) { return ''; }
+}
 function saveSaid(file, id, keys) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const lock = file + '.lock';
@@ -242,7 +260,11 @@ function saveSaid(file, id, keys) {
     const temp = file + '.' + process.pid + '.tmp';
     try {
       const said = readSaid(file), now = Date.now();
-      for (const k of Object.keys(said)) if (!(said[k] && now - said[k].at < SAID_KEEP_MS)) delete said[k];
+      // 2026-12-15 (1.5.0 item 32): the version entry being saved stays whatever its age; another version's goes.
+      for (const k of Object.keys(said)) {
+        if (k === id) continue;
+        if (k.startsWith(VERSION_KEY) ? id.startsWith(VERSION_KEY) : !(said[k] && now - said[k].at < SAID_KEEP_MS)) delete said[k];
+      }
       const had = said[id] && Array.isArray(said[id].keys) ? said[id].keys : [];
       said[id] = { at: now, keys: [...new Set([...had, ...keys])] };
       fs.writeFileSync(temp, JSON.stringify(said));
@@ -265,7 +287,9 @@ function retiredLines() {
   const set = new Set(switchRecords(RETIRED_PATTERN).map((r) => r.key));
   const found = RETIRED_KEYS.filter((k) => set.has(k.key.toLowerCase()));
   if (!found.length) return [];
-  const id = String(input.session_id || '').trim().toLowerCase();
+  // 2026-12-15 (1.5.0 item 32): keyed by the plugin version, not the session id (once per version, not once per session).
+  const version = pluginVersion();
+  const id = version ? VERSION_KEY + version : '';
   const file = path.join(stateDir(), SAID_FILE);
   const said = id ? readSaid(file) : {};
   const before = id && said[id] && Array.isArray(said[id].keys) ? said[id].keys : [];

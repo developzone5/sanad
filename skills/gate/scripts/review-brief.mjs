@@ -384,6 +384,49 @@ const RULES = [
   '- Attack the design, not only the code: is this the best way to do the job, and does the repo already do the same kind of job another way (a queue table and its worker, a shared helper, an existing screen)? A better way is a `Question` finding that names it, with file:line. A `[design]` Check line is the author\'s choice, never a goal: a change that only matches it has not passed.',
   '- "The old code does it too" or "the other calls do the same" is never a pass. When the change relies on, copies or widens a weak spot (a token never cleared, an error kept as text, a missing retry), it is a `Gap` or `Bug` finding that names the weak spot; the user decides it.',
 ];
+// ---- 2026-12-15 (owner, 1.5.0 item 2): the scope as text, in every reviewer brief ----
+// 2026-12-15 (owner, 1.5.0 item 2): "The experts, the final reviewer, every reviewer and the recheck reviewer get the scope as
+// text: the owner's own words for this task or this PR. An idea or finding outside it goes to the end list through the tool,
+// as one line. It is never built, never fixed now, and never asked to the owner as a question." The plain rule of where the
+// words come from (SCOPE_SOURCE): <notes>/scope.md when the builder saved the owner's own words for this PR there, else the
+// ticket text (ticket.md, the --ticket file). The line label stays `OUTSIDE PR:`, the one shape the end list, the second look
+// and the reviewer test already read.
+export const SCOPE_FILE = 'scope.md';
+export const SCOPE_HEAD = "SCOPE (the owner's own words for this task/PR):";
+export const SCOPE_SOURCE = "The scope is the owner's own words: `<notes>/scope.md` when the builder saved his words for this PR there, else the ticket text (`ticket.md`).";
+export const OUTSIDE_RULE = 'A finding or idea outside this scope: write one line `OUTSIDE PR: <line>` — it goes to the end list through the tool; it is not a finding to fix now and not a question to the owner.';
+// The short check after the last round raises nothing the fix did not cause (SHORT_SCOPE); it keeps that rule.
+export const OUTSIDE_SHORT = 'This short check raises nothing outside this scope, not even an `OUTSIDE PR:` line: its own rule above stands.';
+// 2026-12-15 (owner, 1.5.0 item 2): { words, from: 'scope' | 'ticket' }, or null when neither holds a word.
+export function readScope(notesDir, ticketText = '') {
+  let words = '';
+  try { words = notesDir ? fs.readFileSync(path.join(notesDir, SCOPE_FILE), 'utf8').trim() : ''; } catch { words = ''; }
+  // 2026-12-15 (owner, 1.5.0 item 38): the plan's section "What this change rests on" travels with the scope, so every
+  // brief that carries the scope (both first briefs, the second reviewer's, every re-check) carries the section too.
+  // null: no notes folder to read it from; '' : the section was never written.
+  let restsOn = null;
+  if (notesDir) { try { restsOn = fs.readFileSync(path.join(notesDir, 'rests-on.md'), 'utf8').trim(); } catch { restsOn = ''; } }
+  if (words) return { words, from: 'scope', restsOn };
+  const ticket = String(ticketText || '').trim();
+  return ticket ? { words: ticket, from: 'ticket', restsOn } : null;
+}
+// 2026-12-15 (owner, 1.5.0 item 38): "Reviewers and the final reviewer get the section and treat a dependence that is
+// missing from it as a finding." The section as the planner wrote it, never rewritten by the tool.
+export function restsOnBlock(restsOn) {
+  if (restsOn === null || restsOn === undefined) return [];
+  const rule = 'A dependence of this change that is missing from the section is a finding (`RESTS ON:` in the review checklist): a `Gap` naming it and what breaks if it is wrong. A line marked [rests on it] that is still "not checked" is a `Blocker`.';
+  if (!String(restsOn).trim()) return ['## What this change rests on', '', 'The plan has no section "What this change rests on" (no rests-on.md in the notes folder): name each thing the change depends on and does not itself create as a `Gap` note (`RESTS ON:`).', ''];
+  return ['## What this change rests on — the plan\'s section, as the planner wrote it', '', String(restsOn).trim(), '', rule, ''];
+}
+// 2026-12-15 (owner, 1.5.0 item 2): the block every brief carries; `short` gives the short check's own outside line.
+export function scopeBlock(scope, { short = false } = {}) {
+  if (!scope || !String(scope.words || '').trim()) return [];
+  return ["## Scope — the owner's own words", '', SCOPE_HEAD, '', String(scope.words).trim(), '',
+    scope.from === 'scope' ? "(saved in the notes folder as scope.md: the owner's own words for this PR)" : '(the ticket text: no scope.md was saved for this PR)', '',
+    short ? OUTSIDE_SHORT : OUTSIDE_RULE, '', ...restsOnBlock(scope.restsOn)];
+}
+// ---- end of item 2's block ----
+
 // The author's design choices (Check lines tagged [design]), for both briefs: claims to attack, not goals.
 function designBlock(checks = []) {
   const lines = checks.map((c, i) => ({ c, i })).filter(({ c }) => isDesignLine(c));
@@ -508,13 +551,15 @@ export function onLightLane(repo, base) {
   } catch { return false; }
 }
 
-export function buildBrief({ repo, branch, base, mergeBase, ticket, ticketLines = [], checks, outside, facts, size, proof = [], changed, places = null, pin = '', copy = '', dropped = [], lightLane = false, code = [], hints = [] }) {
+// 2026-12-15 (owner, 1.5.0 item 2): `scope` (readScope) adds the scope block after the ticket.
+export function buildBrief({ repo, branch, base, mergeBase, ticket, ticketLines = [], checks, outside, facts, size, proof = [], changed, places = null, pin = '', copy = '', dropped = [], lightLane = false, code = [], hints = [], scope = null }) {
   const gone = new Set(dropped.map(d => d.n));
   return tidy([
     ROLE + noteCap(chooseSize(facts, size).size), '', diffLine({ repo, branch, base, mergeBase, pin, copy }), '',
     facts.stack || 'Stack: unknown', facts.size || '', callersLine(facts), '',
     ...changedBlock(changed),
     '## Ticket (verbatim)', '', ticket.trim(), '',
+    ...scopeBlock(scope),
     ...(ticketLines.length ? ['## Ticket lines — every one has a Check line', '', ...ticketLines.map((t, i) => ({ t, i })).filter(({ i }) => !gone.has(i + 1)).map(({ t, i }) => `- T${i + 1}. ${t}`), ''] : []),
     ...droppedBlock(dropped),
     '## Check — each line names its source ([Tn] a ticket line, [change], [rule: ...], [design] the author\'s choice); its tests carry the tag [Cn]', '',
@@ -533,7 +578,8 @@ export function buildBrief({ repo, branch, base, mergeBase, ticket, ticketLines 
 // `checks`: only its [design] lines reach fresh eyes, under "attack these" (an author claim, never a goal).
 // `lateChecks` (2026-11-19): the check lines added after the second look (lateCheckLines of siblings.mjs). The fresh
 // brief shows only their rule text, with no source tag: no sibling search ever read them.
-export function buildFreshBrief({ repo, branch, base, mergeBase, ticket, outside, facts, size, changed, places = null, checks = [], pin = '', copy = '', dropped = [], lateChecks = [], code = [], hints = [] }) {
+// 2026-12-15 (owner, 1.5.0 item 2): `scope` (readScope) adds the scope block after the ticket.
+export function buildFreshBrief({ repo, branch, base, mergeBase, ticket, outside, facts, size, changed, places = null, checks = [], pin = '', copy = '', dropped = [], lateChecks = [], code = [], hints = [], scope = null }) {
   const freshKnown = knownFresh(outside);
   // 2026-11-19: on a change with one review (not big) the risk reviewer's after-save question is one more rule here.
   const oneReview = /^(?:tiny|small|medium)$/.test(chooseSize(facts, size).size);
@@ -543,6 +589,7 @@ export function buildFreshBrief({ repo, branch, base, mergeBase, ticket, outside
     diffLine({ repo, branch, base, mergeBase, pin, copy }), '', facts.stack || 'Stack: unknown', callersLine(facts), '',
     ...changedBlock(changed),
     '## Ticket (verbatim)', '', ticket.trim(), '',
+    ...scopeBlock(scope),
     ...droppedBlock(dropped),
     ...designBlock(checks),
     ...hints,
@@ -568,12 +615,14 @@ export function secondDiff({ repo, from, to = '' }) {
     .map((name) => ({ name, text: fileAt(repo, '', name) })).filter((f) => f.text != null);
   return { diff, failed, untracked, range: to ? `${from} ${to}` : from };
 }
-export function buildSecondBrief({ repo, branch, ticket, diff, size = '' }) {
+// 2026-12-15 (owner, 1.5.0 item 2): `scope` (readScope) adds the scope block after the ticket.
+export function buildSecondBrief({ repo, branch, ticket, diff, size = '', scope = null }) {
   const d = diff || { diff: '', failed: '', untracked: [], range: '' };
   return tidy([
     SECOND_ROLE + noteCap(size), '',
     `Repo: ${repo}, branch ${branch}. The change is \`git diff ${d.range}\`, shown whole below. Read any file of the repository you need to follow it.`, '',
     '## Ticket (verbatim)', '', String(ticket || '').trim(), '',
+    ...scopeBlock(scope),
     '## Diff', '',
     ...(d.diff.trim() ? [fence(d.diff) + 'diff', d.diff.replace(/\s+$/, ''), fence(d.diff), '']
       : d.failed ? [`The diff could not be read here (${d.failed}): read it yourself with \`git diff ${d.range}\`.`, ''] : ['- no change in git yet', '']),
@@ -981,7 +1030,26 @@ function noteRows(notes) {
 // What the short check reads and may raise (2026-11-29, owner, task 2).
 export const SHORT_SCOPE = 'Read the fix\'s own lines and what they call or feed. Raise only a Blocker or a Bug that this fix causes, also on a line the fix did not change; a ticket line the change does not meet is a Bug. Raise no Gap, Question, EXTRA TEST or OUTSIDE PR line here, and nothing the fix did not cause: the rest of the change was reviewed in the rounds before.';
 // `bigFix` (2026-11-29): the reasons a fix within the limit is large; its own diff is read whole, never the whole change.
-export function buildRecheckBrief({ repo, branch, from, to, round, fromRound = '', files = [], callers = {}, notes = {}, decided = [], decisions = [], notesDir = '', code = [], short = null, bigFix = [], size = '' }) {
+// 2026-12-15 (owner, 1.5.0 item 3): "A recheck reviews only what changed since the last review. Yesterday a recheck read the
+// whole PR and took 13 minutes." The brief names the files and the new-side line ranges of `git diff <from> <to>` (`ranges`:
+// changedRanges of that range's --unified=0 diff) and says plainly not to read the whole PR.
+export const RECHECK_ONLY = (from, to) => `Read only the change since the last review: \`git diff ${from} ${to}\`, the files and line ranges below, and the callers this brief names. Do not read the whole PR: the rest of the change was reviewed in the rounds before.`;
+function onlyBlock({ from, to, files = [], ranges = null }) {
+  const span = ([s, e]) => (s === e ? `${s}` : `${s}-${e}`);
+  return ['## Read only the change since the last review', '', RECHECK_ONLY(from, to), '',
+    ...(files.length ? files.map((f) => {
+      if (f.deleted) return `- ${f.name}: deleted by this fix`;
+      const got = ranges && typeof ranges.get === 'function' ? ranges.get(f.name) : null;
+      return `- ${f.name}: ${got && got.length ? `lines ${got.map(span).join(', ')}` : 'its changed lines in that diff'}`;
+    }) : ['- none']), ''];
+}
+// 2026-12-15 (owner, 1.5.0 items 2 and 3): `scope` (readScope) adds the scope block; `ranges` names the line ranges to read.
+// 2026-12-15 (owner, 1.5.0 item 8): the SPLIT block of a split task (split.mjs); none when the task is not split.
+async function splitLinesFor(notesDir) {
+  try { const { splitBriefLines } = await import('./split.mjs'); return splitBriefLines(notesDir); } catch { return []; }
+}
+
+export function buildRecheckBrief({ repo, branch, from, to, round, fromRound = '', files = [], callers = {}, notes = {}, decided = [], decisions = [], notesDir = '', code = [], short = null, bigFix = [], size = '', scope = null, ranges = null, split = [] }) {
   const list = Array.isArray(notes.list) ? notes.list : [];
   const why = notes.failed || (list.length ? '' : 'the notes reader gave no note for this task');
   // The task's size (task 2 cap): given, else the size saved in the notes folder; none known gives no cap.
@@ -1000,6 +1068,11 @@ export function buildRecheckBrief({ repo, branch, from, to, round, fromRound = '
     `Repo: ${repo}, branch ${branch}. The fix is the change from commit ${from}${fromRound ? ` (round ${fromRound}, already reviewed)` : ''} to commit ${to}: \`git diff ${from} ${to}\`. Only these two commits count. When a file in the folder differs from the new commit, the commit counts: \`git show ${to}:<path>\`.`, '',
     '## Files the fix changed', '',
     ...(files.length ? files.map(f => `- ${f.name}${f.added ? ' (new in this fix: read the whole file)' : f.deleted ? ' (deleted by this fix)' : ` — ${f.lines} changed line(s)`}`) : ['- none']), '',
+    // 2026-12-15 (owner, 1.5.0 items 3 and 2): only the change since the last review, then the owner's scope.
+    ...onlyBlock({ from, to, files, ranges }),
+    ...scopeBlock(scope, { short: Boolean(short) }),
+    // 2026-12-15 (owner, 1.5.0 item 8): a split task's re-check also reviews the current PR only.
+    ...(Array.isArray(split) && split.length ? [...split, ''] : []),
     '## Callers of the changed functions', '',
     callers.tests ? 'Only test files changed: no product function changed, so there is no caller to read.'
       : callers.failed ? `The size check gave no callers for this range (${callers.failed}). Find the callers of each changed function yourself, by search, before you pass a fix.`
@@ -1013,7 +1086,8 @@ export function buildRecheckBrief({ repo, branch, from, to, round, fromRound = '
     '- Each caller of a changed function: does the fix change a result that caller relies on? A hole the fix opens outside the changed lines is a finding.',
     '- Each new file and each new test: can the test fail? Name the product change it would let through.',
     '- A `refuted` or `user` answer is not a fix: check only that the code still matches what the answer says.',
-    ...(short ? [`- ${SHORT_SCOPE}`] : ['- A problem you see outside the fix is still reported, on its own line, with the words "outside the fix".']), '',
+    // 2026-12-15 (owner, 1.5.0 item 3): no search of the rest of the PR; a problem seen anyway is still reported.
+    ...(short ? [`- ${SHORT_SCOPE}`] : ['- Do not search the rest of the PR for problems: it was reviewed in the rounds before. A problem you see outside the fix is still reported, on its own line, with the words "outside the fix".']), '',
     ...code,
   ]);
 }
@@ -1039,8 +1113,10 @@ export function buildRecheckLaunch({ brief, repo, round, engine = 'claude', risk
   if (!ENGINES.includes(engine)) throw new Error('--engine must be one of ' + ENGINES.join(', '));
   // `risk` null: the size check gave no signals, so the risk reviewer gets every changed file and every question.
   const withRisk = risk === null || Object.keys(risk).length > 0;
-  const whole =`You are the independent reviewer — re-check (whole-diff pass on the fix only). Read and follow only the brief at ${brief}. Do not open any other file in that folder. Read-only: no builds, no tests, no edits.`;
-  const riskPrompt = [`You are the independent reviewer — re-check (risk files pass on the fix only). Read and follow only the brief at ${brief}. Do not open any other file in that folder. Review the risk files below with their callers and writers: answer each trace question for each file by following real inputs through the changed code. Read-only: no builds, no tests, no edits.`,
+  // 2026-12-15 (owner, 1.5.0 item 3): every re-check prompt says it reads only the change since the last review.
+  const only = 'Read only the change since the last review that the brief names; do not read the whole PR.';
+  const whole =`You are the independent reviewer — re-check (whole-diff pass on the fix only). Read and follow only the brief at ${brief}. Do not open any other file in that folder. ${only} Read-only: no builds, no tests, no edits.`;
+  const riskPrompt = [`You are the independent reviewer — re-check (risk files pass on the fix only). Read and follow only the brief at ${brief}. Do not open any other file in that folder. ${only} Review the risk files below with their callers and writers: answer each trace question for each file by following real inputs through the changed code. Read-only: no builds, no tests, no edits.`,
     ...riskBody({ facts: { signals: risk }, changed: files })];
   const dir = path.posix.dirname(String(brief).replace(/\\/g, '/'));
   const tail = ' Your final message is the report in the shape the brief gives.';
@@ -1100,7 +1176,8 @@ function parse(argv) {
     // The one option with no value (2026-11-17).
     if (k === '--designer-done') { o['designer-done'] = true; continue; }
     // 2026-11-19: the options of a pinned round, each with no value.
-    if (['--pin', '--recheck', '--drop-pins', '--no-frozen'].includes(k)) { o[k.slice(2)] = true; continue; }
+    // 2026-12-15 (owner, 1.5.0 item 44): --early marks a first round that starts before the remaining tests (with --pin only).
+    if (['--pin', '--recheck', '--drop-pins', '--no-frozen', '--early'].includes(k)) { o[k.slice(2)] = true; continue; }
     if (!['--out', '--ticket', '--lines', '--check', '--repo', '--base', '--outside', '--places', '--missed', '--size', '--proof-log', '--engine', '--notes'].includes(k) || argv[i + 1] === undefined) throw new Error('Unknown or empty option: ' + k);
     // --proof-log may come more than once: a server proof and a page proof give two logs.
     // 2026-11-20 (timed task: a page proof and a server proof made two logs, and the printed command took one): a comma list
@@ -1118,6 +1195,7 @@ function parse(argv) {
   if (o['drop-pins']) { if (!o.out) throw new Error('--drop-pins needs --notes <dir> (or --out <brief.md>) to name the task'); return o; }
   for (const need of ['out', 'ticket', 'lines', 'check']) if (!o[need]) throw new Error('--' + need + ' is required');
   if (o.size && !SIZES.includes(o.size)) throw new Error('--size must be one of ' + SIZES.join(', '));
+  if (o.early && !o.pin) throw new Error('--early goes with --pin only: it marks the first round, started before the remaining tests');
   // 2026-11-18: the task's engine; no saved file names it (engines.md keeps it in the task record), so absent means claude.
   if (o.engine !== undefined && !ENGINES.includes(o.engine)) throw new Error('--engine must be one of ' + ENGINES.join(', '));
   return o;
@@ -1215,6 +1293,16 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
     const decisions = decisionLines(readDecisions(notesDir));
     // F14: the default list is the backlog: its items are open and not decided in this task (BACKLOG_HEAD).
     const outside = { ...splitOutside(outsideItems(outsideText, { backlog: !o.outside }), changed), decided: decidedItems(outsideText, { backlog: !o.outside }), decisions, backlog: !o.outside };
+    // 2026-12-15 (owner, 1.5.0 item 2): the owner's scope for every brief: <notes>/scope.md, else the ticket text.
+    let ticketText = '';
+    try { ticketText = fs.readFileSync(o.ticket, 'utf8'); } catch { ticketText = ''; }
+    const scope = readScope(notesDir, ticketText);
+    // 2026-12-15 (owner, 1.5.0 item 3): the new-side line ranges of the change since the last review. Unreadable: none
+    // (the brief then names the files and the diff command only).
+    const fixRanges = (from, to) => {
+      try { return changedRanges(execFileSync('git', ['-c', 'core.quotePath=false', 'diff', '--unified=0', '--no-renames', from, to, '--'], { cwd: repo, encoding: 'utf8', windowsHide: true, maxBuffer: 512 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] })); }
+      catch { return null; }
+    };
     // 2026-11-18 (audit finding 4): a proof log that was asked for and is not there is a usage error, never skipped.
     const missingLog = (o['proof-log'] || []).find(f => !fs.existsSync(f));
     if (missingLog) throw new Error('--proof-log file not found: ' + missingLog);
@@ -1236,7 +1324,7 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
       if (seat === 'codex') return { other: seat, line: '' };
       if (seat.blocker) return { other: seat, line: seat.blocker + '\n' };
       const file = secondBriefPath(briefFile);
-      fs.writeFileSync(file, buildSecondBrief({ repo, branch: br, ticket: fs.readFileSync(o.ticket, 'utf8'), diff: secondDiff({ repo, from, to: head }), size: savedSize(notesDir) }));
+      fs.writeFileSync(file, buildSecondBrief({ repo, branch: br, ticket: fs.readFileSync(o.ticket, 'utf8'), diff: secondDiff({ repo, from, to: head }), size: savedSize(notesDir), scope }));
       return { other: seat, line: `SECOND: ${file} · ${seat.agent} (${seat.why})\n` };
     };
     if (o.recheck) {
@@ -1253,7 +1341,10 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
       // 2026-11-25 (owner): after a one-round size's review, the tool picks the check from what changed (nextCheck). A short check
       // is no round: one whole-diff reviewer on the fix (and the risk reviewer when a changed file carries a risk
       // signal); a fix of test files only gets its changed test lines read. Every finding is still written.
-      const kindOfCheck = await guardRound('recheck');
+      // 2026-12-15 (owner, 1.5.0 item 44): after an early round (--pin --early) the change since its pin holds the remaining
+      // tests, which no reviewer read yet: it goes back as the re-check round's diff only, never as the short check (which
+      // takes the rest as reviewed).
+      const kindOfCheck = last.kind === 'full' && last.early === true ? 'round' : await guardRound('recheck');
       if (kindOfCheck === 'short') {
         // Test files only, judged on the two commits themselves (`git diff <last checked commit> HEAD`, the files above),
         // never against a common ancestor (review: an amend that puts product code back to the base looked tests-only).
@@ -1272,7 +1363,7 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
         const branchNow = git(repo, ['branch', '--show-current']) || '(detached)';
         const briefFile = path.join(notesDir, `brief-short-${saved.round}.md`), launchFile = path.join(notesDir, 'launch.md');
         const engineNow = resolveEngine(notesDir, o.engine);
-        fs.writeFileSync(briefFile, buildRecheckBrief({ repo, branch: branchNow, from: last.commit, to: head, code: codeBlock({ repo, mergeBase: last.commit, pin: head, rows: range.rows || [] }), round: saved.round, fromRound: last.round, files, callers: testsOnly ? { tests: true } : range.failed ? { failed: range.failed } : { text: range.callers }, notes, decided: outside.decided, decisions, notesDir: notesDir.replace(/\\/g, '/'), short: { afterRound, testsOnly, tooLarge } }));
+        fs.writeFileSync(briefFile, buildRecheckBrief({ repo, branch: branchNow, from: last.commit, to: head, code: codeBlock({ repo, mergeBase: last.commit, pin: head, rows: range.rows || [] }), round: saved.round, fromRound: last.round, files, callers: testsOnly ? { tests: true } : range.failed ? { failed: range.failed } : { text: range.callers }, notes, decided: outside.decided, decisions, notesDir: notesDir.replace(/\\/g, '/'), short: { afterRound, testsOnly, tooLarge }, scope, ranges: fixRanges(last.commit, head), split: await splitLinesFor(notesDir) }));
         const second = bigFixSecond({ engine: engineNow, bigFix: tooLarge.length > 0, briefFile, branch: branchNow, from: last.commit });
         fs.writeFileSync(launchFile, buildRecheckLaunch({ brief: briefFile.replace(/\\/g, '/'), repo, round: saved.round, engine: engineNow, risk, files, short: true, bigFix: tooLarge.length > 0, other: second.other }));
         const code = files.filter(f => isCodeFile(f.name) && !TEST_FILE.test(f.name));
@@ -1296,7 +1387,7 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
         const branchNow = git(repo, ['branch', '--show-current']) || '(detached)';
         const briefFile = path.join(notesDir, `brief-recheck-${saved.round}.md`), launchFile = path.join(notesDir, 'launch.md');
         const engineNow = resolveEngine(notesDir, o.engine);
-        fs.writeFileSync(briefFile, buildRecheckBrief({ repo, branch: branchNow, from: last.commit, to: head, code: codeBlock({ repo, mergeBase: last.commit, pin: head, rows: range.rows }), round: saved.round, fromRound: last.round, files, callers: range.failed ? { failed: range.failed } : { text: range.callers }, notes, decided: outside.decided, decisions, notesDir: notesDir.replace(/\\/g, '/'), bigFix: tooLarge }));
+        fs.writeFileSync(briefFile, buildRecheckBrief({ repo, branch: branchNow, from: last.commit, to: head, code: codeBlock({ repo, mergeBase: last.commit, pin: head, rows: range.rows }), round: saved.round, fromRound: last.round, files, callers: range.failed ? { failed: range.failed } : { text: range.callers }, notes, decided: outside.decided, decisions, notesDir: notesDir.replace(/\\/g, '/'), bigFix: tooLarge, scope, ranges: fixRanges(last.commit, head), split: await splitLinesFor(notesDir) }));
         const second = bigFixSecond({ engine: engineNow, bigFix: tooLarge.length > 0, briefFile, branch: branchNow, from: last.commit });
         fs.writeFileSync(launchFile, buildRecheckLaunch({ brief: briefFile.replace(/\\/g, '/'), repo, round: saved.round, engine: engineNow, risk, files, bigFix: tooLarge.length > 0, other: second.other }));
         const code = files.filter(f => isCodeFile(f.name) && !TEST_FILE.test(f.name));
@@ -1328,21 +1419,30 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
       // seats and no copy.
       const one = Boolean(TWO_REVIEWS[chosen.size]);
       await guardRound('full');
-      const pin = { kind: 'full', commit: head, tree: git(repo, ['rev-parse', head + '^{tree}']), mergeBase, seats: reviewSeats(chosen.size, engine), frozen: '', signals: signalKeys, noteCount: await noteCount() };
+      // 2026-12-15 (owner, 1.5.0 item 44): an early round (--early) has the same seats and is marked on its pin (early), and
+      // gets the read-only copy on every size, so the remaining tests and proofs are written while the reviewers read.
+      const pin = { kind: 'full', commit: head, tree: git(repo, ['rev-parse', head + '^{tree}']), mergeBase, seats: reviewSeats(chosen.size, engine), frozen: '', signals: signalKeys, noteCount: await noteCount(), ...(o.early ? { early: true } : {}) };
       let saved = addPin(notesDir, pin);
       pinLines = keepPin(saved.round);
-      if (!one && !o['no-frozen']) {
+      if (o.early && o['no-frozen']) pinLines += `NOTE: no read-only copy (--no-frozen): the reviewers read the pinned commit in the work folder, so no source edit while they read.\n`;
+      if ((!one || o.early) && !o['no-frozen']) {
         try { copy = makeCopy({ repo, commit: head, task, round: saved.round }); saved = addPin(notesDir, { ...pin, frozen: copy }); }
         catch (e) { pinLines += `NOTE: the read-only copy of commit ${head.slice(0, 12)} could not be made (${String(e.message || e).split(/\r?\n/)[0]}): the reviewers read the pinned commit in the work folder, so no source edit while they read.\n`; }
       }
       pinLines += `PIN: round ${saved.round} · commit ${head} · ref ${pinRef(task, saved.round)}${copy ? ` · copy ${copy}` : ''}\n`;
+      if (o.early) pinLines += `EARLY: round ${saved.round} starts before the remaining tests and the proofs; ${copy ? 'they read the read-only copy, so write the remaining tests and the proofs now' : 'with no copy, no source edit while they read'}; fix each finding as it arrives; whatever changes after their read goes back to them as a diff only (--recheck, once they reported); the final reviewer still reads the final commit\n`;
     }
     // 2026-11-22: the code under review, read at the pinned commit, goes into both briefs.
     const code = codeBlock({ repo, mergeBase, pin: head, rows: facts.rows });
     // 2026-11-22: the second look's hints and how the author answered each one (a not: carries its reason).
     let hints = [];
     try { const sf = notePaths(notesDir).siblings; if (fs.existsSync(sf)) hints = hintsBlock(fs.readFileSync(sf, 'utf8')); } catch { /* no list: no hints */ }
-    fs.writeFileSync(out, buildBrief({ repo, branch, base, mergeBase, ticket, ticketLines, checks, outside, facts, size: routed, proof, changed: changedFiles, places, pin: head, copy, dropped, lightLane, code, hints }));
+    // 2026-12-15 (owner, 1.5.0 item 8) BEGIN split block: a task split into PRs (<notes>/split.json, split.mjs) reviews the
+    // current PR only. Both briefs carry one SPLIT block before the hints: the PR, the ticket lines it reviews, and that the
+    // lines of other PRs are set aside, not findings. No split.json (or its lines restored): nothing is added.
+    try { const { splitBriefLines } = await import('./split.mjs'); hints = [...splitBriefLines(notesDir), ...hints]; } catch { /* no split tool: no block */ }
+    // 2026-12-15 (owner, 1.5.0 item 8) END split block.
+    fs.writeFileSync(out, buildBrief({ repo, branch, base, mergeBase, ticket, ticketLines, checks, outside, facts, size: routed, proof, changed: changedFiles, places, pin: head, copy, dropped, lightLane, code, hints, scope }));
     // The check lines the second look never read (siblings.md in the notes folder). No list, or a list of an earlier
     // release, gives none.
     let lateChecks = [];
@@ -1352,7 +1452,7 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
         lateChecks = lateCheckLines(fs.readFileSync(siblingsFile, 'utf8'), fs.readFileSync(o.check, 'utf8')) || [];
       }
     } catch { /* a list that cannot be read is the second look's own check to report */ }
-    fs.writeFileSync(fresh, buildFreshBrief({ repo, branch, base, mergeBase, ticket, outside: { ...outside, file: outsideFile }, facts, size: routed, changed: changedFiles, places, checks, pin: head, copy, dropped, lateChecks, code, hints }));
+    fs.writeFileSync(fresh, buildFreshBrief({ repo, branch, base, mergeBase, ticket, outside: { ...outside, file: outsideFile }, facts, size: routed, changed: changedFiles, places, checks, pin: head, copy, dropped, lateChecks, code, hints, scope }));
     // 2026-11-17: the notes folder is the folder of --out; a saved report names itself, the flag only says so.
     const reqTime = Math.max(fs.statSync(o.lines).mtimeMs, fs.statSync(o.check).mtimeMs);
     const designerDone = designerReport(path.dirname(out), reqTime) || (o['designer-done'] ? '--designer-done' : '');
@@ -1361,7 +1461,7 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
     let secondLine = '';
     if (other !== 'codex' && !other.blocker) {
       const second = secondBriefPath(out);
-      fs.writeFileSync(second, buildSecondBrief({ repo: copy || repo, branch, ticket, diff: secondDiff({ repo, from: mergeBase, to: head }), size: chosen.size }));
+      fs.writeFileSync(second, buildSecondBrief({ repo: copy || repo, branch, ticket, diff: secondDiff({ repo, from: mergeBase, to: head }), size: chosen.size, scope }));
       secondLine = `SECOND: ${second} · ${other.agent} (${other.why})\n`;
     } else if (other !== 'codex') secondLine = other.blocker + '\n';
     // With a copy, the launch lines name it: the reviewers (and the Codex -C path) read the pinned commit there.
@@ -1370,7 +1470,7 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
       `BRIEF: ${out} · ${checks.length} check line(s) C1..C${checks.length} · ${outside.other.length + outside.touched.length} known item(s), ${outside.touched.length} in touched files, ${outside.decided.length + decisions.length} decided · callers: ${facts.failed ? 'SIZE CHECK FAILED' : facts.callers ? 'yes' : 'none yet'} · proof: ${proof.length ? 'yes' : lightLane ? 'none (light path)' : 'none yet'} · ${changedFiles.length} changed file(s), ${changedFiles.length - tracked.length} new untracked · places: ${placesState ? `${placesState.count}, ${placesState.open.length} open` : 'none (text-only change)'}\n` +
       `FRESH: ${fresh}\nLAUNCH: ${launch}\n`);
   })(); } catch (error) {
-    process.stderr.write('REVIEW-BRIEF: ' + error.message + '\nUsage: node review-brief.mjs (--notes <dir> | --out <brief.md> --ticket <file> --lines <file> --check <file>) [--repo <path>] [--base <ref>] [--outside <file>] [--places <file>] [--size <size>] [--proof-log <file>] [--designer-done] [--engine claude|codex] [--pin [--no-frozen] | --recheck | --drop-pins]\n');
+    process.stderr.write('REVIEW-BRIEF: ' + error.message + '\nUsage: node review-brief.mjs (--notes <dir> | --out <brief.md> --ticket <file> --lines <file> --check <file>) [--repo <path>] [--base <ref>] [--outside <file>] [--places <file>] [--size <size>] [--proof-log <file>] [--designer-done] [--engine claude|codex] [--pin [--early] [--no-frozen] | --recheck | --drop-pins]\n');
     process.exitCode = 2;
   }
 }

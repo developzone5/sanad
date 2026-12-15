@@ -285,6 +285,9 @@ function walk(t, { size = 'small', web = false, quick = false, interrupt = false
         ok(run(`node ${gate}/lines.mjs --drop T2 --go "${GO}" --out ${notes}/lines.md`));
         write(notes + '/check.md', fs.readFileSync(notes + '/check.md', 'utf8').split('\n').filter((l) => !/^- \[T2\]/.test(l)).join('\n'));
       }
+    } else if (id === 'rests-on') {
+      // 2026-12-15 (1.5.0 item 38): the plan's section "What this change rests on", every line checked, before any code.
+      write(notes + '/rests-on.md', '# What this change rests on\n- [rests on it] an order with no due date has a null date today | checked: src/due.mjs, the only reader of the date\n');
     } else if (id === 'tests-fix') {
       const line = linked ? `SHOP-12 ${TICKET}` : TICKET;
       write(repo + '/src/due.test.mjs', appTest(line));

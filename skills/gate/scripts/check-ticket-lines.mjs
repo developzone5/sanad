@@ -27,8 +27,11 @@ import { execFileSync } from 'node:child_process';
 import { isMain } from './is-main.mjs';
 
 // One check line per text line: blanks and # lines dropped, list marks and the C<n>. label removed.
+// 2026-12-15 (owner, 1.5.0 item 8): a check line split.mjs set aside for another PR of a split task
+// (`- [set aside: PR 2 of 2] [T3] …`) is no check line of this PR: it is left out, as a # line is.
 export function checkLines(text) {
-  return String(text).split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith('#')).map(l => l.replace(/^(?:[-*•]|\d+[.)])\s+/, '').replace(/^C\d+\.\s+/, ''));
+  return String(text).split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith('#')).map(l => l.replace(/^(?:[-*•]|\d+[.)])\s+/, '').replace(/^C\d+\.\s+/, ''))
+    .filter(l => !SET_ASIDE_CHECK.test(l));
 }
 
 export const TEST_FILE = /(?:[._](?:test|spec)\.[cm]?[jt]sx?$|Tests?\.cs$|(?:^|\/)[\w-]*\.Tests?\/.+\.cs$|(?:^|\/)tests?\/.+\.(?:[cm]?[jt]sx?|cs|py|go)$|_test\.(?:go|py)$|(?:^|\/)test_[^/]*\.py$)/i;
@@ -57,11 +60,21 @@ export function readLines(text) {
 // 2026-11-19 (a dropped line renumbered the rest, and every check line and test quote was typed again): a dropped
 // line keeps its place. `line` is one string of readLines; { words, text } when the user dropped it, else null.
 export const DROPPED = /^(?:T\d+\s*[:.]\s*)?\[dropped by the user: "(.*?)"\]\s*(.*)$/i;
+// 2026-12-15 (owner, 1.5.0 item 8): "This task has N PRs, PR k is the current one … The tool sets aside the lines of later
+// PRs and restores them." split.mjs marks a ticket line of another PR in place, keeping its number:
+// `T3. [set aside: PR 2 of 2] <the line>` (the PR it belongs to, of how many). It asks no test and no check line, like a
+// dropped line, but it is no drop by the user: droppedOf gives { words: '', text, setAside: { pr, prs } } for it, and the
+// report names it "set aside for PR k of N (split task)". A check line of another PR gets the same mark after its list mark.
+export const SET_ASIDE = /^(?:T\d+\s*[:.]\s*)?\[set aside: PR (\d+) of (\d+)\]\s*(.*)$/i;
+export const SET_ASIDE_CHECK = /^\[set aside: PR \d+ of \d+\]/i;
 export function droppedOf(line) {
   const m = DROPPED.exec(String(line).trim());
-  return m ? { words: m[1], text: m[2].trim() } : null;
+  if (m) return { words: m[1], text: m[2].trim() };
+  const s = SET_ASIDE.exec(String(line).trim());
+  return s ? { words: '', text: s[3].trim(), setAside: { pr: Number(s[1]), prs: Number(s[2]) } } : null;
 }
 // The numbers of the dropped lines of a lines file: positions as readLines counts them, T1 first.
+// 2026-12-15 (owner, 1.5.0 item 8): set-aside lines are among them (they ask no check line either).
 export function droppedLines(text) {
   return readLines(text).flatMap((l, i) => (droppedOf(l) ? [i + 1] : []));
 }
@@ -153,9 +166,12 @@ export function report(lines, files) {
   });
   const live = rows.filter(r => !r.dropped);
   const covered = live.filter(r => r.hits).length;
-  const gone = rows.length - live.length;
-  const out = [`TICKET LINES: ${covered} of ${live.length} covered${gone ? ` · ${gone} dropped by the user` : ''}`];
+  // 2026-12-15 (owner, 1.5.0 item 8): a set-aside line is counted and named apart, never as dropped by the user.
+  const aside = rows.filter(r => r.dropped && r.dropped.setAside);
+  const gone = rows.length - live.length - aside.length;
+  const out = [`TICKET LINES: ${covered} of ${live.length} covered${gone ? ` · ${gone} dropped by the user` : ''}${aside.length ? ` · ${aside.length} set aside for other PRs (split task)` : ''}`];
   for (const r of rows) {
+    if (r.dropped && r.dropped.setAside) { out.push(`  – T${r.n} set aside for PR ${r.dropped.setAside.pr} of ${r.dropped.setAside.prs} (split task)`); continue; }
     // A dropped line asks no test, and a test that still quotes it is no failure.
     if (r.dropped) { out.push(`  – T${r.n} dropped by the user: "${r.dropped.words}"`); continue; }
     const shown = r.line.length > 110 ? r.line.slice(0, 107) + '…' : r.line;
@@ -168,7 +184,9 @@ export function report(lines, files) {
     const where = r.hits.map(h => `${h.file}:${h.line}${h.changed ? ' (changed)' : ''}`).join(', ');
     out.push(`  ✓ L${r.n} "${shown}" → ${where}`);
   }
-  return { text: out.join('\n'), missing: live.length - covered, dropped: rows.filter(r => r.dropped).map(r => r.n) };
+  // 2026-12-15 (owner, 1.5.0 item 8): `dropped` keeps the user's drops only; `setAside` the lines of other PRs; `rows`
+  // every line with its hits (split.mjs --handover reads which lines of the current PR a test quotes).
+  return { text: out.join('\n'), missing: live.length - covered, dropped: rows.filter(r => r.dropped && !r.dropped.setAside).map(r => r.n), setAside: aside.map(r => r.n), rows };
 }
 
 function args(argv) {
@@ -187,6 +205,8 @@ if (isMain(import.meta.url)) {
     const o = args(process.argv.slice(2));
     const lines = readLines(fs.readFileSync(o.lines, 'utf8'));
     if (!lines.length) throw new Error('The lines file holds no ticket line.');
+    // 2026-12-15 (owner, 1.5.0 item 8): a PR of a split task whose every line is set aside is a mistake, not a done PR.
+    if (lines.every(l => droppedOf(l)) && lines.some(l => droppedOf(l).setAside)) throw new Error('Every ticket line is dropped or set aside for another PR: the current PR of this split task has no line to prove. Fix the map: node split.mjs --notes <dir> --current <k>, or --restore.');
     if (lines.every(l => droppedOf(l))) throw new Error('Every ticket line is dropped: the task has no line left to prove.');
     const { text, missing } = report(lines, testFiles(path.resolve(o.repo), o.base));
     process.stdout.write(text + '\n');

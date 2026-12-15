@@ -96,8 +96,10 @@ test('[rule 2] the printed plan step names every change beyond the ticket in one
   const step = (next.out.split(/^STEP size\b/m)[1] || '').split(/^STEP /m)[0];
   assert.ok(step, next.out);
   // The plan line: the one list form, the stop for the go, and the record of a choice made after it.
-  const plan = step.split(/\r?\n/).find((l) => l.includes('BEYOND THE TICKET:')) || '';
-  assert.match(plan, /\(BEYOND THE TICKET: <each change, or none>\)/);
+  // 2026-12-15 (owner, 1.5.0 item 1): the one list is ADDED BY ME, in the plan's fixed shape, each line with what breaks.
+  const plan = step.split(/\r?\n/).find((l) => l.includes('its ADDED BY ME list')) || '';
+  assert.match(plan, /its ADDED BY ME list is every change the owner did not ask for/);
+  assert.match(step, /3\. ADDED BY ME: each change the owner did not ask for, one line each with what breaks if it is left out/);
   assert.match(plan, /\bwait for the go\b/);
   // 2026-12-12 (owner, PR 2 item 5, D5): after the go nothing is asked; a choice takes the safe default, recorded, and
   // only the exceptions stop for the owner.

@@ -302,6 +302,9 @@ function walk(t, { bug, helper: newHelper = false, limit = true, outside = false
       ok(run(commands(out)[0] + (big ? ' --up big --fact "every order screen words its due date through dueLabel"' : ''))); if (!fs.existsSync(notes + '/size.txt')) write(notes + '/size.txt', 'small\n');
       // The plan stop: the plan shows the printed place block; saving it is the printed command after the block.
       if (sibling) { planOut = out; const save = commands(out).find((c) => /plan-places\.mjs --save/.test(c)); printed.push(save); ok(run(save)); }
+    } else if (id === 'rests-on') {
+      // 2026-12-15 (1.5.0 item 38): the plan's section "What this change rests on", every line checked, before any code.
+      write(notes + '/rests-on.md', '# What this change rests on\n- [rests on it] an order with no due date has a null date today | checked: src/due.mjs, the only reader of the date\n');
     }
     else if (id === 'tests-fix' && newHelper) {
       write(repo + '/src/due.test.mjs', helperTestText);

@@ -1,0 +1,144 @@
+#!/usr/bin/env node
+// rests-on.mjs — the plan's section "What this change rests on", checked before any code.
+//
+// 2026-12-15 (owner, 1.5.0 item 38): "Before any code, the plan has a section 'What this change rests on'. One line for
+// each thing the change depends on and does not itself create … Each line is marked 'checked', with the real sample or
+// file it was checked on, or 'not checked', with what breaks if it is wrong. … No code is written on a 'not checked' line
+// that the whole change rests on: check it first or ask. … Do not write code that guesses these lines from free text. The
+// section is written by the planner as plain lines; the tool only checks that the section exists, that every line has one
+// of the two marks, and that no 'rests on it' line is 'not checked' when coding starts."
+//
+// The planner writes <notes>/rests-on.md, plain lines only:
+//   # What this change rests on
+//   - [rests on it] <what the change depends on> | checked: <the real sample or file it was checked on>
+//   - <what the change depends on> | not checked: <what breaks if it is wrong>
+// One `- ` line per thing; `[rests on it]` marks a line the whole change rests on. The mark is the text after the one
+// ` | `: `checked: ` or `not checked: `, then at least MIN_WORDS characters. Nothing else is read from a line: the tool
+// never guesses what a line means (simple and safe: a line it cannot read plainly is refused, never taken as checked).
+//
+//   node rests-on.mjs check --notes <dir> [--plan]
+//       Exit 0 when the section is there and every line has one of the two marks; without --plan (when coding starts) also
+//       no `[rests on it]` line may be `not checked`. --plan (the plan stop): a `[rests on it]` line that is not checked is
+//       named, for the owner to see, and is no refusal yet. Exit 1: refused, each reason on its own line. 2: usage error.
+//   node rests-on.mjs design-change --notes <dir> --what "<the change of design>" --line <n|none>
+//       Records a change of design made after coding began, and the section's line that would have caught it (none: the
+//       section missed it). The task report prints each one (sanad-timer.mjs taskReport).
+import fs from 'node:fs';
+import path from 'node:path';
+import { isMain } from './is-main.mjs';
+
+export const RESTS_ON_FILE = 'rests-on.md';
+export const DESIGN_CHANGES_FILE = 'design-changes.json';
+export const HEADING = '# What this change rests on';
+export const LOAD = '[rests on it]';
+export const MIN_WORDS = 8;
+const MARK = /^(checked|not checked): (.+)$/;
+
+/**
+ * The section as the planner wrote it: { exists, lines: [{ n, what, load, mark, on }], errors: [text], blocking: [line] }.
+ * `blocking`: the `[rests on it]` lines that are `not checked`. Nothing is guessed: a line that is not plainly one of the
+ * two shapes is an error.
+ */
+export function readRestsOn(notesDir) {
+  const file = path.join(notesDir, RESTS_ON_FILE);
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); } catch { return { exists: false, lines: [], errors: [`the plan has no section "What this change rests on": write ${file.replace(/\\/g, '/')} (first line "${HEADING}", then one "- " line per thing the change depends on)`], blocking: [] }; }
+  const rows = text.replace(/^﻿/, '').split(/\r?\n/).map((l) => l.trimEnd());
+  const errors = [], lines = [];
+  const first = rows.findIndex((l) => l.trim() !== '');
+  if (first < 0 || rows[first] !== HEADING) errors.push(`its first line must be "${HEADING}"`);
+  let n = 0;
+  rows.forEach((raw, i) => {
+    if (i === first || raw.trim() === '') return;
+    if (!raw.startsWith('- ')) { errors.push(`line ${i + 1} is not a "- " line of the section: ${raw.slice(0, 80)}`); return; }
+    n += 1;
+    const body = raw.slice(2);
+    const parts = body.split(' | ');
+    if (parts.length !== 2) { errors.push(`L${n} needs one " | " before its mark ("checked: …" or "not checked: …"): ${body.slice(0, 80)}`); return; }
+    let what = parts[0].trim();
+    const load = what.startsWith(LOAD + ' ');
+    if (load) what = what.slice(LOAD.length).trim();
+    const m = MARK.exec(parts[1].trim());
+    if (!m) { errors.push(`L${n} has no mark: after " | " write "checked: <the real sample or file>" or "not checked: <what breaks if it is wrong>"`); return; }
+    if (what.length < MIN_WORDS) { errors.push(`L${n} does not say what the change depends on (at least ${MIN_WORDS} characters)`); return; }
+    if (m[2].trim().length < MIN_WORDS) { errors.push(`L${n} "${m[1]}" needs ${m[1] === 'checked' ? 'the real sample or file it was checked on' : 'what breaks if it is wrong'} (at least ${MIN_WORDS} characters)`); return; }
+    lines.push({ n, what, load, mark: m[1], on: m[2].trim() });
+  });
+  if (!errors.length && !lines.length) errors.push('the section has no line: write one "- " line for each thing the change depends on and does not itself create');
+  return { exists: true, lines, errors, blocking: lines.filter((l) => l.load && l.mark === 'not checked') };
+}
+
+/** The state `sanad.mjs next` reads: ok when coding may start (no error, no blocking line). */
+export function restsOnState(notesDir) {
+  const r = readRestsOn(notesDir);
+  return { ...r, ok: r.errors.length === 0 && r.blocking.length === 0 };
+}
+
+const lineText = (l) => `L${l.n}${l.load ? ' [rests on it]' : ''} ${l.what} | ${l.mark}: ${l.on}`;
+
+/** The printed lines of `check`, and whether it passes. */
+export function checkLines(notesDir, { plan = false } = {}) {
+  const r = readRestsOn(notesDir);
+  const out = [];
+  if (r.errors.length) {
+    out.push(`RESTS ON: refused — ${r.errors.length} problem${r.errors.length === 1 ? '' : 's'}; no code until the section reads plainly`);
+    for (const e of r.errors) out.push(`RESTS ON PROBLEM: ${e}`);
+    return { ok: false, out };
+  }
+  const checked = r.lines.filter((l) => l.mark === 'checked').length;
+  out.push(`RESTS ON: ${r.lines.length} line${r.lines.length === 1 ? '' : 's'}, ${checked} checked, ${r.lines.length - checked} not checked; ${r.lines.filter((l) => l.load).length} the whole change rests on`);
+  for (const l of r.lines) out.push(`  ${lineText(l)}`);
+  if (!r.blocking.length) return { ok: true, out };
+  for (const l of r.blocking) out.push(`RESTS ON NOT CHECKED: L${l.n} — the whole change rests on it and it is not checked: check it on a real sample or file first, or ask the owner, before any code`);
+  if (plan) { out.push('RESTS ON: the owner sees these lines at the plan stop; coding starts only once each is checked or the owner answered'); return { ok: true, out }; }
+  return { ok: false, out };
+}
+
+/** Records a change of design made after coding began, with the line that would have caught it (0: none). */
+export function recordDesignChange(notesDir, { what, line }) {
+  const words = String(what || '').trim();
+  if (words.length < MIN_WORDS) throw new Error(`--what needs the change of design in words (at least ${MIN_WORDS} characters)`);
+  const r = readRestsOn(notesDir);
+  let n = 0, text = '';
+  if (String(line) !== 'none') {
+    n = Number(line);
+    const hit = Number.isInteger(n) && n > 0 ? r.lines.find((l) => l.n === n) : null;
+    if (!hit) throw new Error(`--line must be the number of a line of the section (L1…L${r.lines.length}) or none`);
+    text = lineText(hit);
+  }
+  const file = path.join(notesDir, DESIGN_CHANGES_FILE);
+  let list = [];
+  try { const got = JSON.parse(fs.readFileSync(file, 'utf8')); if (Array.isArray(got)) list = got; } catch { /* first one */ }
+  list.push({ at: new Date().toISOString(), what: words, line: n, lineText: text });
+  fs.writeFileSync(file, JSON.stringify(list, null, 2) + '\n');
+  return list.length;
+}
+
+/** The TASK REPORT lines of the design changes made after coding began ([] when none was recorded). */
+export function designChangeLines(notesDir) {
+  let list = [];
+  try { const got = JSON.parse(fs.readFileSync(path.join(notesDir, DESIGN_CHANGES_FILE), 'utf8')); if (Array.isArray(got)) list = got; } catch { return []; }
+  return list.filter((d) => d && typeof d.what === 'string').map((d) => (d.line > 0
+    ? `TASK REPORT: design change after coding began — ${d.what}; the section's line that would have caught it: ${d.lineText || `L${d.line}`}`
+    : `TASK REPORT: design change after coding began — ${d.what}; no line of "What this change rests on" would have caught it: the section missed this dependence`));
+}
+
+const USAGE = 'usage: node rests-on.mjs check --notes <dir> [--plan]\n'
+  + '       node rests-on.mjs design-change --notes <dir> --what "<the change of design>" --line <n|none>\n';
+
+if (isMain(import.meta.url)) {
+  const [cmd, ...rest] = process.argv.slice(2);
+  const val = (k) => { const i = rest.indexOf(k); return i >= 0 && rest[i + 1] !== undefined && !rest[i + 1].startsWith('--') ? rest[i + 1] : undefined; };
+  const notes = val('--notes');
+  if (!notes || (cmd !== 'check' && cmd !== 'design-change')) { process.stderr.write(USAGE); process.exitCode = 2; }
+  else if (cmd === 'check') {
+    const r = checkLines(notes, { plan: rest.includes('--plan') });
+    process.stdout.write(r.out.join('\n') + '\n');
+    process.exitCode = r.ok ? 0 : 1;
+  } else {
+    try {
+      const count = recordDesignChange(notes, { what: val('--what'), line: val('--line') });
+      process.stdout.write(`DESIGN CHANGE: recorded (${count} in this task); the task report names the line that would have caught it\n`);
+    } catch (e) { process.stderr.write(`DESIGN CHANGE: refused — ${e.message}\n${USAGE}`); process.exitCode = 2; }
+  }
+}

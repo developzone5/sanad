@@ -1,0 +1,126 @@
+#!/usr/bin/env node
+// plan-stop.mjs — the short plan the owner reads in the chat at the plan stop, and the full plan in one file.
+//
+// 2026-12-15 (owner, 1.5.0 items 5 and 6, an addition from a real task): the plan stop was about 45 lines with file names,
+// line numbers and nine "rests on" lines; the owner said it was long, felt complex, and he could not tell what was asked of
+// him. His rule, as he changed it the same day: "show it as fixed sections with plain headings, in this order: WHAT I WILL
+// DO, WHAT CAN STOP IT, WHAT BREAKS ON DEPLOY, NOT CHECKED, ADDED BY ME (NEEDS YOUR YES), MY RECOMMENDATIONS. One or two
+// short lines under each; a section with nothing says 'nothing'. Then 'Reply yes to all, or name the section to change',
+// then the path of the full plan file. No file names or line numbers in the sections." The full detail goes to the plan
+// file. Test: a plan with many findings prints the short form in the chat and writes the rest to the file.
+//
+// The planner writes two plain files in the task's notes folder:
+//   plan.md        — the whole plan, in the fixed shape the size step prints (steps.mjs PLAN_SHAPE): the detail.
+//   plan-short.md  — the six headings above, each on its own line as "## <HEADING>", in that order, each followed by its
+//                    "- " lines (none for a section with nothing). WHAT I WILL DO needs at least one line.
+// `show` checks plan-short.md only for its form: the six headings in order, "- " lines under them, each line short and
+// plain (no file name, path, line number, short code like C3, command option or code mark). A line it cannot read plainly
+// is refused and named, never rewritten (simple and safe: the tool never guesses what a line means). It prints at most
+// two lines per section (a section with more says how many more are in the full plan), then the reply line, then the full
+// plan file's path, and writes that file: plan.md, then every line of plan-short.md, then rests-on.md and behaviours.md
+// when they are there.
+//
+//   node plan-stop.mjs show --notes <dir>
+//       Exit 0: the short plan is printed and <notes>/plan-full.md written. Exit 1: refused, each reason on its own line.
+//       2: usage error.
+import fs from 'node:fs';
+import path from 'node:path';
+import { isMain } from './is-main.mjs';
+
+export const SHORT_FILE = 'plan-short.md';
+export const PLAN_FILE = 'plan.md';
+export const FULL_FILE = 'plan-full.md';
+export const SECTIONS = Object.freeze(['WHAT I WILL DO', 'WHAT CAN STOP IT', 'WHAT BREAKS ON DEPLOY', 'NOT CHECKED', 'ADDED BY ME (NEEDS YOUR YES)', 'MY RECOMMENDATIONS']);
+export const PER_SECTION = 2;
+export const MAX_CHARS = 140;
+export const NOTHING = 'nothing';
+export const REPLY_LINE = 'Reply yes to all, or name the section to change';
+const EXTRA_FILES = ['rests-on.md', 'behaviours.md'];
+
+// What makes a chat line not plain. Each is a plain certain shape; a line that matches one is refused, never cleaned.
+const NOT_PLAIN = [
+  [/[\\/`]/, 'a path or a code mark'],
+  [/\b[\w-]+\.[A-Za-z][A-Za-z0-9]{0,7}\b/, 'a file name'],
+  [/:\d+/, 'a line number'],
+  [/\blines? \d+/i, 'a line number'],
+  [/\b[A-Z]\d+\b/, 'a short code like C3 or L2'],
+  [/(^|\s)--?[A-Za-z]/, 'a command option'],
+];
+
+/** Why one chat line is not short and plain, or '' when it is. */
+export function notPlain(line) {
+  if (line.length > MAX_CHARS) return `longer than ${MAX_CHARS} characters`;
+  for (const [re, why] of NOT_PLAIN) if (re.test(line)) return why;
+  return '';
+}
+
+/** plan-short.md as written: { sections: [{ heading, lines }], errors }. Nothing is guessed. */
+export function readShort(notesDir) {
+  const file = path.join(notesDir, SHORT_FILE);
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); } catch {
+    return { sections: [], errors: [`the short plan is missing: write ${file.replace(/\\/g, '/')} with the six headings, each as "## <HEADING>": ${SECTIONS.join(', ')}`] };
+  }
+  const errors = [];
+  const sections = [];
+  text.replace(/^﻿/, '').split(/\r?\n/).forEach((raw, i) => {
+    const row = raw.trim();
+    if (!row) return;
+    if (row.startsWith('## ')) { sections.push({ heading: row.slice(3).trim(), lines: [] }); return; }
+    if (!sections.length) { errors.push(`line ${i + 1} comes before the first heading: ${row.slice(0, 80)}`); return; }
+    if (!row.startsWith('- ') || !row.slice(2).trim()) { errors.push(`line ${i + 1} is not a "- " line under ${sections[sections.length - 1].heading}: ${row.slice(0, 80)}`); return; }
+    const line = row.slice(2).trim();
+    const why = notPlain(line);
+    if (why) errors.push(`${sections[sections.length - 1].heading}: "${line.slice(0, 80)}" is not short and plain (${why}); say it in plain words and keep the detail in ${PLAN_FILE}`);
+    sections[sections.length - 1].lines.push(line);
+  });
+  const got = sections.map((s) => s.heading);
+  if (got.join('\n') !== SECTIONS.join('\n')) errors.push(`the headings must be exactly these six, in this order, each as "## <HEADING>": ${SECTIONS.join(', ')} (found: ${got.join(', ') || 'none'})`);
+  else if (!sections[0].lines.length) errors.push(`${SECTIONS[0]} needs at least one line`);
+  return { sections, errors };
+}
+
+/** The chat lines and the full plan file's text, or the reasons it is refused. */
+export function planStop(notesDir) {
+  const short = readShort(notesDir);
+  const errors = [...short.errors];
+  let plan = '';
+  try { plan = fs.readFileSync(path.join(notesDir, PLAN_FILE), 'utf8'); } catch {
+    errors.push(`the full plan is missing: write ${path.join(notesDir, PLAN_FILE).replace(/\\/g, '/')} in the plan's fixed shape`);
+  }
+  if (errors.length) return { ok: false, errors, chat: [], full: '' };
+  const full = path.join(notesDir, FULL_FILE);
+  const chat = [];
+  for (const s of short.sections) {
+    chat.push(s.heading);
+    if (!s.lines.length) { chat.push(NOTHING); continue; }
+    const shown = s.lines.slice(0, PER_SECTION);
+    const more = s.lines.length - shown.length;
+    if (more > 0) shown[shown.length - 1] += ` (+${more} more in the full plan)`;
+    chat.push(...shown);
+  }
+  chat.push(REPLY_LINE, path.resolve(full));
+  const parts = [plan.trimEnd(), '', '# The short plan, every line', ''];
+  for (const s of short.sections) parts.push(`## ${s.heading}`, ...(s.lines.length ? s.lines.map((l) => `- ${l}`) : [`- ${NOTHING}`]), '');
+  for (const name of EXTRA_FILES) {
+    try { parts.push(fs.readFileSync(path.join(notesDir, name), 'utf8').trimEnd(), ''); } catch { /* not written for this task */ }
+  }
+  return { ok: true, errors: [], chat, full: parts.join('\n') };
+}
+
+const USAGE = 'usage: node plan-stop.mjs show --notes <dir>\n';
+
+if (isMain(import.meta.url)) {
+  const [cmd, ...rest] = process.argv.slice(2);
+  const i = rest.indexOf('--notes');
+  const notes = i >= 0 && rest[i + 1] && !rest[i + 1].startsWith('--') ? rest[i + 1] : '';
+  if (cmd !== 'show' || !notes) { process.stderr.write(USAGE); process.exitCode = 2; }
+  else {
+    const r = planStop(notes);
+    if (!r.ok) { process.stdout.write(r.errors.map((e) => `PLAN STOP: refused — ${e}`).join('\n') + '\n'); process.exitCode = 1; }
+    else {
+      fs.writeFileSync(path.join(notes, FULL_FILE), r.full);
+      process.stdout.write(r.chat.join('\n') + '\n');
+    }
+  }
+}

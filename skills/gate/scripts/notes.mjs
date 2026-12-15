@@ -24,6 +24,15 @@
 //       The builder's own choice after the owner's go: prints DECIDED: <choice> — <reason>. No owner words, no note.
 //   node notes.mjs verdict --review|--gate           the REVIEW or GATE line with its numbers counted from the
 //       scanner's notes and the lines file. With an open note it prints FAIL and names it.
+//   node notes.mjs scope --for N1,N2 --words "<the owner's exact words>" <source>
+//       2026-12-15 (owner, 1.5.0 item 4): one scope rule of the owner ("anything about X is not this PR") closes every
+//       note the builder names, checked exactly as answer --user --words; he is not asked again for each note.
+//   node notes.mjs summary <source>                  2026-12-15 (item 15): the review in plain lines (also under list).
+//   node notes.mjs ask-yn --question "<the yes/no question, ending with ?>" --notes <dir>
+//   node notes.mjs yes-no --words "<the owner's whole reply>" --notes <dir> [<source>]
+//       2026-12-15 (owner, 1.5.0 item 29): Sanad saves its own yes/no question just before it asks; the owner's whole newest
+//       typed reply, right after a message that ends with that question, that is a plain yes or no of the fixed lists, is a
+//       full answer: the question is recorded with the answer in <notes>/yes-no.json.
 // Where the notes come from, on every command: --transcript <file.jsonl>, or --repo <path> (the session of that
 // repository), or --notes <dir> alone (the repository its task.json names), or --reports <file1,file2,...> alone
 // on a host with no session log (the tool numbers the notes itself, and every answer is marked "not checked
@@ -72,6 +81,9 @@ const slash = (p) => String(p).replace(/\\/g, '/');
 // One shell word for Git Bash, as steps.mjs q (2026-12-09, owner: "every path in a printed command is quoted"): a space,
 // a dollar sign or a quote in a path stays as it is.
 const quote = (p) => (/^[A-Za-z0-9_\/.:=,@%+~-]+$/.test(String(p)) ? String(p) : `'${String(p).replace(/'/g, `'\\''`)}'`);
+// 2026-12-15 (owner, 1.5.0 item 22: "Write every command in the form of the shell it will run in"): text in double quotes for
+// Git Bash / bash: a backslash, a double quote, a $ and a backtick are escaped, so bash gives the text back as it is.
+export const dq = (s) => `"${String(s).replace(/[\\"$`]/g, '\\$&')}"`;
 const oneLine = (s) => String(s).replace(/\s+/g, ' ').trim();
 const isFile = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
 const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
@@ -677,7 +689,8 @@ export async function gateRecords(o, list) {
 
 const VALUE = ['--repo', '--transcript', '--reports', '--notes', '--fixed', '--what', '--user', '--decision', '--words', '--refuted', '--kind', '--for', '--question', '--why', '--untested', '--goals', '--tests', '--build', '--attack', '--security', '--ran'];
 const FLAG = ['--open', '--json', '--review', '--gate', '--no-behavior', '--now'];
-const COMMANDS = ['list', 'answer', 'ask', 'decide', 'verdict'];
+// 2026-12-15 (owner, 1.5.0 items 4, 15, 29): scope, summary, ask-yn, yes-no.
+const COMMANDS = ['list', 'answer', 'ask', 'decide', 'verdict', 'scope', 'summary', 'ask-yn', 'yes-no'];
 function parse(argv) {
   const o = { command: argv[0] };
   if (!COMMANDS.includes(o.command)) throw usage('give one of: ' + COMMANDS.join(', '));
@@ -699,6 +712,10 @@ const USAGE = 'Usage: node notes.mjs list [--open] [--json] <source>\n' +
   '       node notes.mjs decide --kind mine --words "<the choice>" --why "<the reason>" --notes <dir>\n' +
   '       node notes.mjs verdict --review [--notes <dir>] [--goals <k>] [--untested <n>] <source>\n' +
   '       node notes.mjs verdict --gate --notes <dir>     (the gate and ready in one: every result read from the records)\n' +
+  '       node notes.mjs scope --for N1,N2 --words "<the owner\'s exact words>" [--notes <dir>] <source>   (one scope rule of the owner closes the notes you name)\n' +
+  '       node notes.mjs summary <source>   (the review in plain lines: findings, distinct problems, fixed now, moved)\n' +
+  '       node notes.mjs ask-yn --question "<the yes/no question?>" --notes <dir>   (save your own yes/no question just before you ask it)\n' +
+  '       node notes.mjs yes-no --words "<the owner\'s whole reply>" --notes <dir> [<source>]   (his plain yes or no to it, recorded with the question)\n' +
   '       <source>: --transcript <file.jsonl> | --repo <path> [--reports <file1,file2,...>] | --reports <file1,file2,...> | --notes <dir> alone (the repository of its task.json)\n';
 
 const sourceOf = (o) => ({
@@ -715,7 +732,9 @@ function readNotes(o) {
   if (list.searched) warn(`SESSION: ${slash(list.transcript)} (found by search; --transcript <file.jsonl> names another)\n`);
   return list;
 }
-const sourceArgs = (o) => [o.transcript && `--transcript ${quote(slash(path.resolve(o.transcript)))}`, o.repo && `--repo ${quote(slash(path.resolve(o.repo)))}`, o.reports && `--reports ${quote(o.reports)}`].filter(Boolean).join(' ');
+// 2026-12-15 (owner, 1.5.0 item 22): the report files went into the printed command as typed, so a Windows path kept its
+// backslashes, which bash reads as escapes. Each path is written with forward slashes, as the other two.
+export const sourceArgs = (o) => [o.transcript && `--transcript ${quote(slash(path.resolve(o.transcript)))}`, o.repo && `--repo ${quote(slash(path.resolve(o.repo)))}`, o.reports && `--reports ${quote(String(o.reports).split(',').map((s) => slash(s.trim())).filter(Boolean).join(','))}`].filter(Boolean).join(' ');
 const headLine = (list, shown) => `NOTES: ${shown} · ` + (list.source === 'session' ? `the guards' NOTE numbers, from ${slash(list.transcript)}` : `numbered by this tool from the report files, ${NOT_CHECKED}`);
 const noteRow = (n) => `N${n.n} · ${n.kind}${n.asks && !/^Question$/i.test(n.kind) ? ' (asks the user)' : ''} · ${n.state}${n.answer && n.state === 'refuted' ? ' (' + n.answer + ')' : ''} · ${n.seat} · ${n.text}${n.problem ? ' — still open: ' + n.problem : ''}`;
 
@@ -750,7 +769,34 @@ function runList(o, out) {
     rows.push(`FOR THE OWNER'S END LIST — ${later.length} note(s) past the reviewer's five: they hold no stop and no push; the owner answers them once, at the end (notes.mjs ask)`);
     for (const n of later) rows.push(`  N${n.n} · ${n.kind} · ${n.text}`);
   }
+  // 2026-12-15 (owner, 1.5.0 item 15): the plain summary, under every list too.
+  rows.push(...reviewSummary(list));
   out(rows.join('\n') + '\n');
+  return 0;
+}
+
+// 2026-12-15 (owner, 1.5.0 item 15): "After a review, the chat shows without being asked: how many findings, how many
+// distinct problems, which are fixed now and which moved, one plain line each." Counted from the notes' own states only:
+// a finding is every note but a resend request closed by its restated report; notes that name the same file and line (no
+// case) are one problem, a note with no place is one problem; fixed now = closed as fixed; moved = set aside for the
+// owner's end list (past the reviewer's five) or as hygiene. The other states get their own line only when there are some.
+export const SUMMARY_HEAD = 'REVIEW SUMMARY (show these lines to the owner after the review, without being asked):';
+export function reviewSummary(list) {
+  const found = (list || []).filter((n) => n && n.state !== 'restated');
+  const problems = new Set(found.map((n) => (placeOf(n.text) ? 'place:' + placeOf(n.text).toLowerCase() : 'note:' + n.n)));
+  const count = (...states) => found.filter((n) => states.includes(n.state)).length;
+  const rows = [SUMMARY_HEAD,
+    `Findings: ${found.length}`,
+    `Distinct problems: ${problems.size}`,
+    `Fixed now: ${count('fixed')}`,
+    `Moved to the end list or later: ${count('end-list', 'hygiene')}`];
+  if (count('user')) rows.push(`Closed by your own words: ${count('user')}`);
+  if (count('refuted')) rows.push(`Shown not to be a problem by the independent check: ${count('refuted')}`);
+  rows.push(`Still open: ${count('open')}`);
+  return rows;
+}
+function runSummary(o, out) {
+  out(reviewSummary(readNotes(o)).join('\n') + '\n');
   return 0;
 }
 
@@ -950,6 +996,61 @@ async function runAnswer(o, out, err) {
   return refused.length ? 1 : 0;
 }
 
+// 2026-12-15 (owner, 1.5.0 item 4): "A scope rule the owner states in his own words ("anything about X is not this PR")
+// closes every matching note. Do not ask him again for each note." Which notes match is never guessed: the builder names
+// them (--for N1,N2,G3). The words are checked exactly as answer --user --words checks them (this is that run: the owner
+// typed them, after those notes appeared, with the guards' own floor), so each named note gets its own
+// `NOTE <n>: user — "<words>"` line from the one set of words. A note the check refuses stays open and is named. With a
+// notes folder the rule is saved once as a decision of those notes, so a later ask shows them as DECIDED, never asked.
+async function runScope(o, out, err) {
+  if (!o.for) throw usage('scope needs --for N1,N2[,G3]: the notes the owner\'s scope rule closes (you name them; nothing is guessed)');
+  if (!oneLine(o.words || '')) throw usage('scope needs --words "<the owner\'s exact words>": his scope rule, as he typed it');
+  if (o.user || o.fixed || o.refuted || o.decision !== undefined) throw usage('scope takes --for and --words only: one rule of the owner for the named notes');
+  let printed = '';
+  const code = await runAnswer({ ...o, user: o.for, words: o.words }, (s) => { printed += s; out(s); }, err);
+  const closed = [...printed.matchAll(/^NOTE (\d+): user — /gm)].map((m) => Number(m[1]));
+  if (!closed.length) return code;
+  const words = quotable(o.words);
+  out(`SCOPE: the owner's rule "${words}" closes ${closed.map((n) => 'NOTE ' + n).join(', ')} — he is not asked again for each note\n`);
+  if (o.notes && store && isDir(path.resolve(o.notes))) {
+    try {
+      const made = store.addDecision(path.resolve(o.notes), { kind: 'note', question: 'scope rule of the owner', words, source: /^NOT CHECKED:/m.test(printed) ? NOT_CHECKED : 'session', notes: closed.map((n) => 'N' + n) });
+      out(`SAVED: ${String((made && made.id) || 'the decision')} · the scope rule, for ${closed.map((n) => 'N' + n).join(', ')}\n`);
+    } catch (error) { err(`SCOPE: the rule is not saved as a decision (${String(error && error.message || error).split(/\r?\n/)[0]}); the NOTE lines above still close the notes\n`); }
+  }
+  return code;
+}
+
+// 2026-12-15 (owner, 1.5.0 item 29): ask-yn saves Sanad's own yes/no question just before it is asked; yes-no reads the
+// owner's reply to it (yesNoAnswer) and records the two together.
+function runAskYn(o, out) {
+  if (!o.notes) throw usage('ask-yn needs --notes <dir>: the question is saved in <notes>/' + YES_NO_FILE);
+  const notesDir = path.resolve(o.notes);
+  if (!isDir(notesDir)) throw usage('no such notes folder: ' + notesDir);
+  const problem = yesNoQuestionProblem(o.question);
+  if (problem) throw usage(problem);
+  const question = oneLine(o.question);
+  const record = readYesNo(notesDir);
+  record.asked.push({ question, at: new Date().toISOString() });
+  writeYesNo(notesDir, record);
+  out(`YES/NO QUESTION SAVED: ${question}\n`);
+  out('ASK: end your message to the owner with this question, exactly as saved, as its last line; then wait for his reply.\n');
+  out(`NEXT: after his reply, run: node ${quote(slash(path.join(here, 'notes.mjs')))} yes-no --words ${dq('<his whole reply>')} --notes ${quote(slash(notesDir))}\n`);
+  return 0;
+}
+function runYesNo(o, out, err) {
+  if (!o.notes) throw usage('yes-no needs --notes <dir>: the folder where ask-yn saved the question');
+  if (!oneLine(o.words || '')) throw usage('yes-no needs --words "<the owner\'s whole reply>"');
+  const yn = yesNoAnswer(o.words, o);
+  if (!yn.ok) {
+    err(`YES/NO: not recorded — ${yn.why}. Not sure: ask the owner once more, with the question as the last line of your message (ask-yn first)\n`);
+    return 1;
+  }
+  const file = recordYesNo(o, yn);
+  out(`YES/NO: ${yn.answer} — the owner's answer to "${yn.question}"${file ? ` (recorded in ${slash(file)})` : ' (not saved: the notes folder cannot be written)'}\n`);
+  return file ? 0 : 1;
+}
+
 // What the end list waits for: 'the proof' (the task's proof record has no PROVED entry of this tree, in a lane that asks
 // for one) and 'the re-check' (a note was fixed, and no re-check pin after the reviewed pin has a finished reviewer run).
 // A task that cannot be read waits for nothing: the end list is asked as before.
@@ -982,7 +1083,7 @@ export async function owedBeforeAsk({ notesDir, list, repo }) {
   return owed;
 }
 
-async function runAsk(o, out) {
+async function runAsk(o, out, err = (s) => process.stderr.write(s)) {
   const list = readNotes(o);
   const notesDir = o.notes ? path.resolve(o.notes) : '';
   const record = notesDir ? readEndList(notesDir) : { asked: [], added: [] };
@@ -1006,6 +1107,14 @@ async function runAsk(o, out) {
   ask.forEach((a, i) => rows.push(`${i + 1}. ${a.mark} ${a.rare ? '(rare case) ' : a.later ? '(past the five) ' : ''}${a.text} · Recommended: ${a.recommended}`));
   for (const d of decided) rows.push(`DECIDED (not asked again): N${d.n} · ${d.id} · "${d.words}"`);
   for (const d of closed) rows.push(doneRow(d));
+  // 2026-12-15 (owner, 1.5.0 item 40): each old failure the suite's run found (it fails on the base commit too) is one line of
+  // the end list, "old failure, not from this change: <test>", told and never asked (old-failures.mjs, <notes>/baseline.json).
+  if (notesDir) {
+    try {
+      const of = await import('./old-failures.mjs');
+      for (const id of of.oldFailuresOf(notesDir)) rows.push(`END LIST (told, not asked): ${of.endListLine(id)}`);
+    } catch { /* no record: no line */ }
+  }
   // The end list's record: the first ask that puts any question to the owner saves it, with its notes past the five (none
   // when it holds only a Question: review of owner task 8, finding 1); a later one adds each new note past the five.
   if (notesDir) {
@@ -1016,8 +1125,70 @@ async function runAsk(o, out) {
     if (changed) writeEndList(notesDir, record);
   }
   for (const a of added) rows.push(addedRow(a));
+  // 2026-12-15 (owner, 1.5.0 item 14): the owner is asked in four plain lines per finding, never in the reviewer's words.
+  // Ready: the owner lines follow the rows. Not ready: the lines that say what to write go to stderr, as this tool's other
+  // refusals do, and the rows above stay as they were (the machines and the records read them).
+  const owner = ask.length ? ownerLines(ask, notesDir) : [];
+  if (owner.length && /^OWNER LINES: not ready/.test(owner[0])) err(owner.join('\n') + '\n');
+  else rows.push(...owner);
   out(rows.join('\n') + '\n');
   return 0;
+}
+
+// 2026-12-15 (owner, 1.5.0 item 14): "Each finding the owner must decide is shown in four plain lines: what happens; who is
+// affected; Sanad's recommendation with its reason, saying plainly when it leaves a risk in place; and the answer wanted,
+// yes or no, with what follows from each. Do not use the reviewer's language." The note's text and its recommended answer
+// are the reviewer's words, so no tool turns them into plain words: the builder writes the plain lines of each question in
+// <notes>/PLAIN_FINDINGS, {"N3": {"happens","who","recommend","why","risk","yes","no"}} (risk: the risk the recommendation
+// leaves in place, or "none"). A question with no full plain entry, or one that holds a reviewer number (N15, G2, NOTE 4),
+// is never shown to the owner: one PLAIN MISSING line tells the builder what to write, and the owner lines wait for all.
+// The numbered rows above stay as they were, for the record and the machines; the note's mark goes on a MACHINE line.
+export const PLAIN_FINDINGS = 'plain-findings.json';
+export const PLAIN_FIELDS = Object.freeze(['happens', 'who', 'recommend', 'why', 'risk', 'yes', 'no']);
+const PLAIN_SHAPE = '{"N<n>": {"happens": "<what happens, in plain words>", "who": "<who is affected>", "recommend": "<what you recommend>", "why": "<why>", "risk": "<the risk it leaves in place, or none>", "yes": "<what follows a yes>", "no": "<what follows a no>"}}';
+const REVIEWER_NUMBER = /\b(?:N|G|NOTE\s*)\d+\b|\[N\d+\]/i;
+export function readPlainFindings(notesDir) {
+  try { const j = JSON.parse(fs.readFileSync(path.join(notesDir, PLAIN_FINDINGS), 'utf8')); return j && typeof j === 'object' && !Array.isArray(j) ? j : {}; } catch { return {}; }
+}
+/** The four owner lines of one question, or { missing: '<why>' } when its plain entry cannot be shown. */
+export function plainFinding(entry, noteText = '') {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return { missing: 'it has no plain entry' };
+  const v = {};
+  const empty = [], numbered = [], copied = [];
+  for (const k of PLAIN_FIELDS) {
+    v[k] = typeof entry[k] === 'string' ? oneLine(entry[k]) : '';
+    if (!v[k]) empty.push(k);
+    else if (REVIEWER_NUMBER.test(v[k])) numbered.push(k);
+    else if (noteText && oneLine(noteText).includes(v[k]) && v[k].length >= 20) copied.push(k);
+  }
+  const why = [empty.length && `no ${empty.join(', ')}`, numbered.length && `a reviewer number in ${numbered.join(', ')}`, copied.length && `the reviewer's own words in ${copied.join(', ')}`].filter(Boolean).join('; ');
+  if (why) return { missing: why };
+  const risk = /^(?:none|no risk|nothing)\.?$/i.test(v.risk) ? 'It leaves no risk in place.' : `It leaves this risk in place: ${v.risk.replace(/[.\s]+$/, '')}.`;
+  return {
+    lines: [
+      `What happens: ${v.happens}`,
+      `Who is affected: ${v.who}`,
+      `My recommendation: ${v.recommend.replace(/[.\s]+$/, '')} — because ${v.why.replace(/[.\s]+$/, '')}. ${risk}`,
+      `Answer: yes → ${v.yes.replace(/[.;\s]+$/, '')}; no → ${v.no.replace(/[.;\s]+$/, '')}`,
+    ],
+  };
+}
+export function ownerLines(ask, notesDir) {
+  if (!notesDir) return ['OWNER LINES: not ready — give --notes <dir>: the plain lines of each question are read from <notes>/' + PLAIN_FINDINGS + '; send the owner nothing until ask prints them'];
+  const plain = readPlainFindings(notesDir);
+  const file = quote(slash(path.join(notesDir, PLAIN_FINDINGS)));
+  const made = ask.map((a) => ({ a, p: plainFinding(plain['N' + a.n], a.text) }));
+  const missing = made.filter((x) => x.p.missing);
+  if (missing.length) {
+    return [`OWNER LINES: not ready — ${missing.length} of ${ask.length} question(s) have no plain lines yet; send the owner nothing until ask prints them all (never the reviewer's words above)`,
+      ...missing.map((x) => `PLAIN MISSING: ${x.a.mark} — ${x.p.missing}. Write it in ${file} as ${PLAIN_SHAPE.replace('N<n>', 'N' + x.a.n)}, then run ask again`)];
+  }
+  const rows = [`OWNER LINES: send the owner these lines, in one message, and not the numbered rows above (those are the reviewer's words, kept for the record):`];
+  made.forEach((x, i) => {
+    rows.push(`Question ${i + 1} of ${made.length}`, ...x.p.lines);
+  });
+  rows.push(`MACHINE: ${made.map((x, i) => `question ${i + 1} = ${x.a.mark}`).join(', ')}`);
+  return rows;
 }
 
 // The owner's words, for every kind of decision (not only a note): the words must be inside a message the owner typed
@@ -1050,6 +1221,10 @@ export const ownerTyped = (words, o = {}, after = []) => ownerSaid(words, o, one
 export function shortWordsRefusal(words, o = {}) {
   const said = oneLine(words);
   if (!said || said.length >= MIN_WORDS) return '';
+  // 2026-12-15 (owner, 1.5.0 item 29): the owner's plain yes or no to Sanad's own saved yes/no question is a full answer; it
+  // is recorded with the question. Anything else takes the older rule below, unchanged.
+  const yn = yesNoAnswer(said, o);
+  if (yn.ok) { recordYesNo(o, yn); return ''; }
   if (ownerTyped(said, o) === true) return '';
   return `"${said}" is under ${MIN_WORDS} characters: short words count only when they are the owner's whole newest message in this session, and they are not (or the session log cannot be read). Give his whole message, as he typed it`;
 }
@@ -1219,13 +1394,29 @@ function claudeOwnerSaid(words, o, exact, repo, after = []) {
 // match. A dialog answer is no typed message. true = saved may go on; false = not that reply; null = no log to read.
 export function ownerAnswered(words, question, repo) {
   if (repo === undefined || !bare(words) || !String(question || '')) return null;
+  const r = lastReply({ repo });
+  if (r === null) return null;
+  const newest = r.newest;
+  // The assistant message just before the reply is the question alone: a "yes" to a message that also asks for the go
+  // is not certain to answer this question, so it is not saved (the owner is asked once more).
+  return Boolean(newest) && bare(newest.text) === bare(words) && bare(newest.asked) === bare(question);
+}
+// 2026-12-15 (owner, 1.5.0 item 29): ownerAnswered's own reader, shared with the yes/no answer (yesNoAnswer), unchanged:
+// the owner's newest typed message in one session log and the assistant text just before it. { newest: { text, asked } |
+// null }, or null when no session log can be read. transcript: a named Claude log (the yes/no answer's --transcript);
+// else the session of repo, as ownerAnswered reads it.
+function lastReply({ transcript, repo }) {
   let file = '';
-  try { file = transcriptCandidates(repo).slice(0, MAX_SESSIONS)[0] || ''; } catch { file = ''; }
+  if (transcript !== undefined) { try { file = findTranscript({ transcript }); } catch { return null; } }
+  else {
+    if (repo === undefined) return null;
+    try { file = transcriptCandidates(repo).slice(0, MAX_SESSIONS)[0] || ''; } catch { file = ''; }
+  }
   if (file && !isFile(file)) file = '';
   // 2026-12-13 (Codex re-check r5, PR 110 F1): the active session is the one written last: an older Claude log of the
   // repository does not hide the Codex session the owner answers in now (or the other way round). Still one session only.
   let codex = '';
-  try { codex = codexSession(repo); } catch { codex = ''; }
+  if (transcript === undefined) { try { codex = codexSession(repo); } catch { codex = ''; } }
   const mtime = (f) => { try { return fs.statSync(f).mtimeMs; } catch { return -1; } };
   if (file && codex && mtime(codex) > mtime(file)) file = '';
   let turns = null;
@@ -1264,9 +1455,79 @@ export function ownerAnswered(words, question, repo) {
     if (t.asked) asked = t.asked;
     if (t.said) newest = { text: t.said, asked };
   }
-  // The assistant message just before the reply is the question alone: a "yes" to a message that also asks for the go
-  // is not certain to answer this question, so it is not saved (the owner is asked once more).
-  return Boolean(newest) && bare(newest.text) === bare(words) && bare(newest.asked) === bare(question);
+  return { newest };
+}
+
+// 2026-12-15 (owner, 1.5.0 item 29): "when Sanad's own latest question is a yes/no question, the owner's plain yes or no is a
+// full answer. The tool records the question text together with the answer. Only the owner's own typed reply counts."
+// The plain certain case only, read from the structure, never from free wording:
+//   1. Sanad saved its question with ask-yn just before it asked (YES_NO_FILE, the newest one counts), one line ending with ?;
+//   2. the owner's newest typed message in the session log (the scanner's humanWords: no dialog answer, no tool result, no
+//      file or prompt text) is, whole, one entry of YES_ANSWERS or NO_ANSWERS (case, spaces and a final . ! ، aside; a quote
+//      mark is no end mark, so a quoted "yes" is no plain yes);
+//   3. the assistant text right before that message ends with the saved question, as saved (spaces aside).
+// Anything else is "not sure": the caller takes its older path, which refuses exactly as before.
+// YES_ANSWERS is lines.mjs GO_APPROVALS (a test keeps the two equal): lines.mjs imports this file while it runs, so this file
+// does not import it back (an entry module that waits for itself never ends).
+export const YES_NO_FILE = 'yes-no.json';
+export const YES_ANSWERS = Object.freeze(['yes', 'go', 'go ahead', 'approve', 'approved', 'ok', 'okay', 'نعم', 'موافق', 'تم', 'تمام', 'اعتمد']);
+export const NO_ANSWERS = Object.freeze(['no', 'nope', 'not now', 'not yet', 'wait', 'stop', 'لا', 'ليس الآن', 'انتظر', 'توقف']);
+const plainReply = (s) => String(s ?? '').replace(/\s+/g, ' ').trim().replace(/[\s.!،]+$/u, '').toLowerCase();
+/** 'yes' or 'no' when the whole words are one entry of the fixed lists; '' otherwise. */
+export function yesNoOf(words) {
+  const said = plainReply(words);
+  return YES_ANSWERS.includes(said) ? 'yes' : NO_ANSWERS.includes(said) ? 'no' : '';
+}
+export function readYesNo(notesDir) {
+  try {
+    const j = JSON.parse(fs.readFileSync(path.join(notesDir, YES_NO_FILE), 'utf8'));
+    return { asked: Array.isArray(j && j.asked) ? j.asked.filter((a) => a && typeof a.question === 'string') : [], answers: Array.isArray(j && j.answers) ? j.answers : [] };
+  } catch { return { asked: [], answers: [] }; }
+}
+const writeYesNo = (notesDir, record) => fs.writeFileSync(path.join(notesDir, YES_NO_FILE), JSON.stringify({ version: 1, ...record }, null, 2) + '\n');
+// A yes/no question as ask-yn saves it: one line, ending with ? (or ؟), at most 400 characters. '' when it is fine.
+export function yesNoQuestionProblem(question) {
+  const q = oneLine(question || '');
+  if (!q) return 'ask-yn needs --question "<the yes/no question>"';
+  if (q !== String(question).trim()) return 'the question is one line, as it stands at the end of your message';
+  if (!/[?؟]$/u.test(q)) return 'a yes/no question ends with a question mark';
+  if (q.length > 400) return 'the question is at most 400 characters: put the brief above it, the question alone on the last line';
+  return '';
+}
+// The notes folder of a yes/no answer: --notes, else the work tree's task (notes-dir.mjs taskDirOf). '' when none.
+function yesNoFolder(o) {
+  if (o.notes) return path.resolve(o.notes);
+  if (o.repo === undefined || !store || typeof store.taskDirOf !== 'function') return '';
+  try { return store.taskDirOf(path.resolve(o.repo)) || ''; } catch { return ''; }
+}
+/**
+ * The owner's yes or no to Sanad's own saved question: { ok: true, question, answer, words } or { ok: false, why }.
+ * o: { notes, repo, transcript }. Reads only; recordYesNo saves an accepted answer.
+ */
+export function yesNoAnswer(words, o = {}) {
+  const answer = yesNoOf(words);
+  if (!answer) return { ok: false, why: `"${oneLine(words || '').slice(0, 80)}" is not, whole, a plain yes or no of the fixed lists (${YES_ANSWERS.join(', ')} / ${NO_ANSWERS.join(', ')})` };
+  const notesDir = yesNoFolder(o);
+  const asked = notesDir ? readYesNo(notesDir).asked.slice(-1)[0] : null;
+  if (!asked) return { ok: false, why: `no yes/no question of Sanad is saved${notesDir ? ` in ${slash(notesDir)}` : ' (no notes folder)'}: save it with ask-yn just before asking` };
+  let repo = o.repo === undefined ? undefined : path.resolve(o.repo);
+  if (!o.transcript && repo === undefined && notesDir && store) { try { const task = store.readTask(notesDir); repo = task && task.repo; } catch { repo = undefined; } }
+  const r = lastReply({ transcript: o.transcript, repo });
+  if (r === null) return { ok: false, why: 'no session log of the owner\'s messages can be read' };
+  if (!r.newest || plainReply(r.newest.text) !== plainReply(words) || yesNoOf(r.newest.text) !== answer) return { ok: false, why: `"${oneLine(words)}" is not the owner's whole newest typed message` };
+  if (!oneLine(r.newest.asked || '').endsWith(oneLine(asked.question))) return { ok: false, why: `Sanad's message right before his reply does not end with the saved question "${asked.question}"` };
+  return { ok: true, question: asked.question, answer, words: oneLine(words) };
+}
+/** Saves an accepted yes/no answer with its question: { question, answer, words, at }. Returns the file, '' when not saved. */
+export function recordYesNo(o, yn) {
+  const notesDir = yesNoFolder(o);
+  if (!yn || !yn.ok || !notesDir) return '';
+  try {
+    const record = readYesNo(notesDir);
+    record.answers.push({ question: yn.question, answer: yn.answer, words: yn.words, at: new Date().toISOString() });
+    writeYesNo(notesDir, record);
+    return path.join(notesDir, YES_NO_FILE);
+  } catch { return ''; }
 }
 
 async function runDecide(o, out, err) {
@@ -1309,8 +1570,13 @@ async function runDecide(o, out, err) {
   // whole sentences of one owner message, as before. 2026-12-12 (item 5): every kind takes a short reply now, by the
   // same whole-message rule (ownerTyped); the old 8-character usage error of --kind one-job is gone.
   const short = o.kind === 'design' && words.length < MIN_WORDS;
+  // 2026-12-15 (owner, 1.5.0 item 29): a decision that is the owner's plain yes or no to Sanad's own saved yes/no question is a
+  // full answer, and the question is saved with it (in the decision and in yes-no.json). A note keeps the guards' own rule
+  // (judgeAnswers above): the push guard reads a user line only with 8 characters of his words, and it does not change.
+  const yn = o.kind !== 'note' && words.length < MIN_WORDS && yesNoOf(words) ? yesNoAnswer(words, { ...o, notes: notesDir }) : { ok: false };
+  if (yn.ok) { recordYesNo({ ...o, notes: notesDir }, yn); if (!oneLine(o.question || '')) o.question = yn.question; }
   // A design choice needs proof: no readable session log, or no owner words in it, is a refusal. Never an author-entered choice.
-  if (o.kind === 'design' && ownerSaid(words, o, short ? WHOLE_MESSAGE : true) !== true) {
+  if (o.kind === 'design' && !yn.ok && ownerSaid(words, o, short ? WHOLE_MESSAGE : true) !== true) {
     err(`REFUSED: these words are not in any message the owner typed in this session (or the session log cannot be read): ${words}${short ? ` (words under ${MIN_WORDS} characters count only when they are the owner's whole message, as "go")` : ''}
 NOTES: no decision written
 `);
@@ -1319,7 +1585,7 @@ NOTES: no decision written
   // A design choice was already checked above, with the exact rule: its words are validated once.
   // 2026-12-12 (Codex review PR 110 F8): an unreadable session log gave null (not checked) and the decision was saved (and
   // an outside decision wrote the backlog). Only words found in an owner message count, as for a design choice.
-  if (o.kind !== 'note' && o.kind !== 'design' && ownerTyped(words, o) !== true) {
+  if (o.kind !== 'note' && o.kind !== 'design' && !yn.ok && ownerTyped(words, o) !== true) {
     err(`REFUSED: these words are not in any message the owner typed in this session (or the session log cannot be read): ${words}
 NOTES: no decision written
 `);
@@ -1337,12 +1603,14 @@ NOTES: no decision written
     id = String((made && made.id) || (typeof made === 'string' ? made : '') || ((await readDecisionList(notesDir)).pop() || {}).id || '');
     out(`DECIDED: ${id} · ${o.kind} · "${words}"${targets.length ? ' · for ' + targets.map((n) => 'N' + n).join(', ') : ''}${o.kind === 'note' && !checked ? ' · ' + NOT_CHECKED : ''}\n`);
   }
-  const shell = words.replace(/"/g, '\\"');
+  // 2026-12-15 (owner, 1.5.0 item 22): the owner's words inside double quotes in the form of bash (dq): a $, a backtick or a
+  // backslash in them is escaped, so bash runs the words as he typed them.
+  const shell = dq(words);
   const script = (name) => quote(slash(path.join(here, name)));
   if (o.kind === 'note' && endListOnly) out('END LIST: the owner\'s answer is saved; these notes hold no stop and no push, so no NOTE line is sent for them\n');
   if (o.kind === 'note' && !endListOnly) out(`NEXT: node ${script('notes.mjs')} answer --user ${targets.map((n) => 'N' + n).join(',')} --decision ${id} --notes ${quote(slash(notesDir))} ${sourceArgs(o)}\n`);
-  if (o.kind === 'one-job') out(`NEXT: node ${script('one-job.mjs')}${o.repo ? ' --repo ' + quote(slash(path.resolve(o.repo))) : ''} --keep "${shell}"\n`);
-  if (o.kind === 'drop-line') out(`NEXT: node ${script('lines.mjs')} --drop <T number> --words "${shell}"\n`);
+  if (o.kind === 'one-job') out(`NEXT: node ${script('one-job.mjs')}${o.repo ? ' --repo ' + quote(slash(path.resolve(o.repo))) : ''} --keep ${shell}\n`);
+  if (o.kind === 'drop-line') out(`NEXT: node ${script('lines.mjs')} --drop <T number> --words ${shell}\n`);
   if (o.kind !== 'note') out(`PR TEXT: Decided by the owner (${id}, ${o.kind}): "${words}"\n`);
   // Review F14: the owner's end-list answer on the outside list is the one step that adds its items to the backlog.
   if (o.kind === 'outside') {
@@ -1540,9 +1808,12 @@ export function shipSteps({ repo, base, notes }) {
     // 2026-12-12 (owner, PR 3 item 5, D7): the brief opens with the three EXPLAIN THE TASK lines `end` printed.
     `  4. The ship brief, under 14 lines, plain words, in the developer's language. First the three EXPLAIN THE TASK lines: what was asked or wrong · what changed and why · how it was checked (the GATE and READY lines). Then one line each: Risk · Not done (the browser check is yours; every DECIDED line of the PR text; every END LIST ADDED line above, with its recommended answer) · Where it goes: Pushing ${branch} → PR base ${into}. Approve?`,
     '  5. Wait for the explicit yes; a yes to the task is not a yes to the push. Then give the owner these commands, in one block:',
-    `     git push -u origin ${branch}`,
+    // 2026-12-15 (owner, 1.5.0 item 22): every word in the form of the bash shell the commands run in: the branch and the base
+    // as one shell word each (quote), the title in bash double quotes (dq: a $ or a backtick in a subject no longer runs),
+    // the PR text file with forward slashes. JSON.stringify wrote JSON, not bash.
+    `     git push -u origin ${quote(branch)}`,
     // 2026-12-09 (speed part 3 owner list, item 6): a notes folder with a space broke the printed --body-file path.
-    `     gh pr create --draft --base ${into} --title ${JSON.stringify(subject)} --body-file ${quote(slash(path.join(notes, 'pr-body.md')))}`,
+    `     gh pr create --draft --base ${quote(into)} --title ${dq(subject)} --body-file ${quote(slash(path.join(notes, 'pr-body.md')))}`,
   ];
 }
 
@@ -1552,8 +1823,12 @@ export async function main(argv = process.argv.slice(2), out = (s) => process.st
     warn = err;
     if (o.command === 'list') return runList(o, out);
     if (o.command === 'answer') return await runAnswer(o, out, err);
-    if (o.command === 'ask') return await runAsk(o, out);
+    if (o.command === 'ask') return await runAsk(o, out, err);
     if (o.command === 'decide') return await runDecide(o, out, err);
+    if (o.command === 'scope') return await runScope(o, out, err);
+    if (o.command === 'summary') return runSummary(o, out);
+    if (o.command === 'ask-yn') return runAskYn(o, out);
+    if (o.command === 'yes-no') return runYesNo(o, out, err);
     return await runVerdict(o, out);
   } catch (error) {
     // A refusal of this tool, of note-check.mjs or of the notes folder store is a usage error; anything else is a crash, with its stack.

@@ -58,7 +58,7 @@ Every seat is a **production-level expert** (framed in Step 4), not a debate per
 8. **[Authenticity reviewer](experts/authenticity.md)** — product-specific visual, code and copy quality.
 9. **[Client state](experts/client-state.md)** — URL, cache, storage, timers, tabs; sequences and every caller of a changed setter.
 10. **[Test designer](experts/test-designer.md)** — the ticket's lines as numbered test cases, sequences and edges included.
-11. **Boss / final reviewer** — the selected engine's boss; after the specialists (not another blind opinion) it reviews every report and decides (Step 6).
+11. **Boss / final reviewer** — the selected engine's boss; it starts reading with the specialists, and only its decision waits for their reports (not another blind opinion): it reviews every report and decides (Step 6).
 
 **Seat rules:**
 - The **Database optimizer** sits when the task touches the database (schema/migration, EF/LINQ or raw SQL, indexes, transactions, pagination, data volume, reused queries at a new scale). The **Security auditor** sits for auth, tenant data access, money, file/URL handling or user input. Inside `/sanad`, the Step 1 impact triage decides both; an unseated domain still gets its standing checks at the gate.
@@ -97,9 +97,20 @@ An abstract question (no repo) gets a pack of constraints plus chat context. Ski
 
 ## Step 4 — Convene (parallel, single round)
 
-Spawn the K advisors **concurrently**: one native subagent call each (per engines.md), all in **one message**. Round 1 is blind: no advisor sees another's position. Give each advisor:
+Spawn the K advisors **concurrently**: one native subagent call each (per engines.md), all in **one message**. Round 1 is blind: no advisor sees another's position.
+
+**Start all workers of a stage at once.** In every stage whose workers do not depend on each other — the experts here, the reviewers, the note checkers, the proofs — launch them all at the same time, never one after another. Experts, reviewers and note checkers are not heavy on this PC, so they always start together. Proofs start together only inside the core limit: on one PC through the existing workers and this PC's heavy-job lock (one heavy job at a time), on the second PC as it allows. The task report (`sanad-timer.mjs task-report`) shows each stage's worker count, whether they ran together (every worker started before the first one finished) and its wall time, and names a stage that ran one after another with its reason; for proofs on one PC that reason is the heavy-job lock, which is expected.
+
+<!-- 2026-12-15 (owner, 1.5.0 item 18) -->
+**The final reviewer starts with the experts.** Launch the boss in the same message as the experts: it reads the code and the ticket (the evidence pack and the source it cites) at the same time as they do. Only its verdict waits for their reports; they are sent to it as they come (Step 6).
+
+<!-- 2026-12-15 (owner, 1.5.0 item 19) -->
+**A late seat does not hold the panel.** A seat with no report 15 minutes after the panel started is late: name it in one line, `LATE: <seat> — no report after 15 minutes; its report is added when it comes`, and the boss decides from the reports in hand. When the late report comes, it is added to the record and the boss reviews it (one `EXPERT REVIEW:` line), changing only the decision it affects. Time aims are never enforced on the work: the late seat is not stopped, the panel only stops waiting for it.
+
+Give each advisor:
 
 - the full question and the **evidence pack** verbatim;
+- the **scope** as text, in one block: `SCOPE (the owner's own words for this task/PR): <words>`. The scope is the owner's own words: `<notes>/scope.md` when the builder saved his words for this PR there, else the ticket text (`ticket.md`). With it, the rule: A finding or idea outside this scope: write one line `OUTSIDE PR: <line>` — it goes to the end list through the tool; it is not a finding to fix now and not a question to the owner. <!-- 2026-12-15 (owner, 1.5.0 item 2) -->
 - its own current linked guide and distinct scope (not the other experts' guides), and the playbook lines tagged for its seat (Step 3);
 - a charge to **prove, not only argue**: quick read-only probes are expected. The Database expert runs `EXPLAIN` on the local database copy when one runs, the Security auditor writes the exact request that would break the rule, Client state and the Skeptic write the exact click or call sequence. A probe that cannot run is named under `CONFIDENCE`;
 - its lens by name, framed as a **production-level expert** ("you are a staff+ engineer who has run this domain in production at scale"), told to **argue hard and independently, not hedge toward consensus**, from operational reality (real data volume, live traffic, the hot-table migration). Advice assumes live users and irreplaceable data: it must survive deploy day (near-zero downtime, a crash mid-rollout), the 3am incident (detect, mitigate, roll back) and 10× growth; never textbook generalities;
@@ -131,7 +142,7 @@ Collect each completed report with its evidence and pass the full reports to the
 
 **The user picks the design** only with `git config sanad.designChoice true` (Sanad [loop.md](../sanad/reference/loop.md) Step 2; the case: [loop-rare-cases.md](../sanad/reference/loop-rare-cases.md), "Two competing designs"). Then the boss does not pick alone: it returns both designs with its recommendation, and the executor shows them to the user in six lines before code.
 
-Resume the existing separate Sanad routing **Boss** (engine-mapped, xhigh, verified in run metadata); when it cannot resume, follow boss-routing.md ("Reuse the boss and evidence"): one replacement, no new routing, never two bosses active. Standalone braintrust with no routing boss: spawn ONE separate boss, even when the main session already uses the boss model. Give it the original request verbatim, the evidence pack, the seated-role list, every full report, the guidance each expert received and any follow-up answers. The boss is read-only: it may inspect cited source to check claims, never edit, implement or publish.
+Resume the existing separate Sanad routing **Boss** (engine-mapped, xhigh, verified in run metadata); when it cannot resume, follow boss-routing.md ("Reuse the boss and evidence"): one replacement, no new routing, never two bosses active. Standalone braintrust with no routing boss: spawn ONE separate boss, even when the main session already uses the boss model. Give it the original request verbatim, the same SCOPE block and outside rule the experts got (Step 4), the evidence pack, the seated-role list, every full report, the guidance each expert received and any follow-up answers. It started reading the code and the ticket with the experts (Step 4); its verdict comes once their reports are in, a late seat named and not waited for. The boss is read-only: it may inspect cited source to check claims, never edit, implement or publish.
 
 The boss reviews each seated expert, auditors included:
 - One `EXPERT REVIEW: <role> — accepted | correction needed | unresolved — <evidence and reason>` line per role. Check factual support, scope, missed failure cases, contradictions and the role's required deliverable. Name missing reports; agreement is not evidence.

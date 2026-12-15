@@ -33,6 +33,8 @@ import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { isMain } from './is-main.mjs';
+import { factsReportLine } from './project-facts.mjs';
+import { designChangeLines } from './rests-on.mjs';
 
 const FILE = 'timer.tsv';
 /** The pointer file's name for a session id: sanad-timer-active-<id>, or sanad-timer-active with no id. */
@@ -233,17 +235,24 @@ export function loopStretches(dir, { notes = '' } = {}) {
   }
   return out;
 }
-/** The minutes of [from, to) (ms) by stage: each part under a loop record goes to its stage, the rest to 'code'. */
-function splitCode(from, to, stretches) {
+// 2026-12-15 (owner, 1.5.0 item 25): the parts of [from, to) (ms) with their stage, so the task report can place each
+// reply of the session log in its stage. splitCode adds them up as before (same parts, same order).
+function codeSegments(from, to, stretches) {
   const cuts = new Set([from, to]);
   for (const s of stretches) for (const t of [s.from, s.to]) if (t > from && t < to) cuts.add(t);
   const pts = [...cuts].sort((a, b) => a - b);
-  const out = new Map();
+  const out = [];
   for (let i = 0; i + 1 < pts.length; i++) {
     const mid = (pts[i] + pts[i + 1]) / 2;
     const stage = LOOP_STAGES.find((st) => stretches.some((s) => s.stage === st && s.from <= mid && s.to > mid)) || 'code';
-    out.set(stage, (out.get(stage) || 0) + (pts[i + 1] - pts[i]) / 60000);
+    out.push({ stage, from: pts[i], to: pts[i + 1] });
   }
+  return out;
+}
+/** The minutes of [from, to) (ms) by stage: each part under a loop record goes to its stage, the rest to 'code'. */
+function splitCode(from, to, stretches) {
+  const out = new Map();
+  for (const s of codeSegments(from, to, stretches)) out.set(s.stage, (out.get(s.stage) || 0) + (s.to - s.from) / 60000);
   return out;
 }
 
@@ -274,6 +283,8 @@ function timeline(dir, now) {
   let stage = '';
   const stretches = loopStretches(dir, { notes });
   let moved = 0;
+  // 2026-12-15 (owner, 1.5.0 item 25): each stage's own stretches of time ({ stage, from, to } in ms, waits left out).
+  const segments = [];
   for (const r of rows) {
     if (r.kind === 'wait') { byStage.set('waiting', (byStage.get('waiting') || 0) + r.minutes); continue; }
     // The automatic timer's first marks, by what happens in them: reading and planning, then code.
@@ -281,11 +292,14 @@ function timeline(dir, now) {
     if (name !== 'resumed') stage = name;
     if (isEnd(r)) continue;
     const at = stage || name;
+    const from = r.at.getTime(), to = from + r.minutes * 60000;
     // 2026-12-08 (C9): a code stretch gives the loop's records their own stages.
-    const parts = at === 'code' && stretches.length ? splitCode(r.at.getTime(), r.at.getTime() + r.minutes * 60000, stretches) : new Map([[at, r.minutes]]);
+    const parts = at === 'code' && stretches.length ? splitCode(from, to, stretches) : new Map([[at, r.minutes]]);
     for (const [s, n] of parts) { byStage.set(s, (byStage.get(s) || 0) + n); if (s !== at) moved += n; }
+    if (at === 'code' && stretches.length) segments.push(...codeSegments(from, to, stretches));
+    else if (to > from) segments.push({ stage: at, from, to });
   }
-  return { dir, notes, all, marks, rows, total, waited, byStage, moved, isEnd };
+  return { dir, notes, all, marks, rows, total, waited, byStage, moved, isEnd, segments };
 }
 const fmt = (n) => (n < 10 ? n.toFixed(1) : String(Math.round(n))).padStart(5);
 
@@ -369,7 +383,257 @@ export function week(timersDir, now = new Date()) {
 // sessions counted one; the line now names how many logs were read and counted). A line with no time is counted (it cannot be placed outside the task). The aims per size are the
 // owner's (a small task about 15 minutes, a medium one 25 to 30, a big one 45 to 55): shown, never a limit.
 export const USAGE_FIELDS = ['input_tokens', 'output_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens'];
-export const AIMS = { tiny: 'about 15', text: 'about 15', small: 'about 15', medium: '25 to 30', big: '45 to 55' };
+// 2026-12-15 (owner, 1.5.0 item 10): four aims — small about 15 minutes, medium 25 to 30, medium in a risky area 45 to 55,
+// big 45 to 55 per PR. Shown, never a limit: nothing stops or fails because of them. A medium task is "in a risky area" only
+// when its saved size record (<notes>/size.json) carries a non-empty `risk` list (the size check's risk signals, as
+// sanad.mjs riskOf gives them) and its `saved` size is medium; with no such field the plain medium aim is shown.
+export const AIMS = { tiny: 'about 15', text: 'about 15', small: 'about 15', medium: '25 to 30', 'medium-risky': '45 to 55', big: '45 to 55' };
+const AIM_NAMES = { 'medium-risky': 'medium task in a risky area' };
+const AIM_PER = { big: ' per PR' };
+/** True when the notes folder's size.json says the medium task is in a risky area (a non-empty `risk` list). */
+export function riskyArea(notes) {
+  if (!notes) return false;
+  try {
+    const rec = JSON.parse(fs.readFileSync(path.join(notes, 'size.json'), 'utf8'));
+    return Boolean(rec && Array.isArray(rec.risk) && rec.risk.some((k) => typeof k === 'string' && k.trim()) && (rec.saved === undefined || rec.saved === 'medium'));
+  } catch { return false; }
+}
+/** The aim words for a size ('' for no known size): "aim for a medium task: 25 to 30 min of work (shown, never a limit)". */
+export function aimText(size, { risky = false } = {}) {
+  const key = size === 'medium' && risky ? 'medium-risky' : size;
+  if (!AIMS[key]) return '';
+  return `aim for a ${AIM_NAMES[key] || `${size} task`}: ${AIMS[key]} min of work${AIM_PER[key] || ''} (shown, never a limit)`;
+}
+// 2026-12-15 (owner, 1.5.0 item 10): the owner's waiting kept apart from Sanad's working. A wait mark is the owner's when it
+// names the user or the owner (the hooks' idle mark "waiting for the user or helpers" — it is marked only when nothing of
+// the task still runs — and "waiting for the user"); a pause ("paused: …") is other work; any other wait (a machine, a
+// stuck run) is named apart. Nothing here changes workMinutes or `report`.
+const OWNER_WAIT = /\b(?:user|owner)\b/i;
+export function waitKind(text) {
+  const t = String(text || '');
+  if (t.startsWith(PAUSED)) return 'paused for other work';
+  if (OWNER_WAIT.test(t)) return 'waiting for the owner';
+  return 'other waits';
+}
+// The minutes of a timeline inside [from, to) (ms): { wall, work, waits: Map(kind → minutes) }.
+function timeIn(t, from = -Infinity, to = Infinity) {
+  const out = { wall: 0, work: 0, waits: new Map() };
+  for (const r of t.rows) {
+    const a = Math.max(r.at.getTime(), from), b = Math.min(r.at.getTime() + r.minutes * 60000, to);
+    if (!(b > a)) continue;
+    const n = (b - a) / 60000;
+    out.wall += n;
+    if (r.kind === 'wait') { const k = waitKind(r.text); out.waits.set(k, (out.waits.get(k) || 0) + n); } else out.work += n;
+  }
+  return out;
+}
+const timeWords = (x) => {
+  const parts = [`Sanad working ${fmt(x.work).trim()}`, `waiting for the owner ${fmt(x.waits.get('waiting for the owner') || 0).trim()}`];
+  for (const k of ['paused for other work', 'other waits']) if ((x.waits.get(k) || 0) >= 0.05) parts.push(`${k} ${fmt(x.waits.get(k)).trim()}`);
+  return `${fmt(x.wall).trim()} min wall (${parts.join(', ')})`;
+};
+// 2026-12-15 (owner, 1.5.0 item 10): a task split into PRs keeps <notes>/split.json (written by another tool):
+// { prs, current, lines, starts: { "1": ISO, "2": ISO } }. One line per PR with a readable start: its time from its start to
+// the next PR's start, the last one to the task's end. null when there is no split.json.
+function splitLines(folder, t, end) {
+  let rec;
+  try { rec = JSON.parse(fs.readFileSync(path.join(folder, 'split.json'), 'utf8')); } catch { return null; }
+  if (!rec || typeof rec !== 'object') return null;
+  const starts = rec.starts && typeof rec.starts === 'object' ? Object.entries(rec.starts)
+    .map(([k, v]) => ({ pr: Number(k), at: Date.parse(String(v || '')) }))
+    .filter((s) => Number.isInteger(s.pr) && s.pr > 0 && Number.isFinite(s.at))
+    .sort((a, b) => a.at - b.at || a.pr - b.pr) : [];
+  const prs = Number.isInteger(Number(rec.prs)) && Number(rec.prs) > 0 ? Number(rec.prs) : starts.length;
+  if (!starts.length) return [`TASK REPORT: PRs — the task is split into ${prs || 'several'} PRs; no PR start time is saved, so the time per PR is not shown`];
+  const ended = t.isEnd(t.marks[t.marks.length - 1]);
+  return starts.map((s, i) => {
+    const last = i + 1 >= starts.length;
+    const x = timeIn(t, s.at, last ? end : starts[i + 1].at);
+    return `TASK REPORT: PR ${s.pr} of ${prs} — ${timeWords(x)}${last && !ended ? ' so far' : ''}`;
+  });
+}
+// 2026-12-15 (owner, 1.5.0 item 25): the context each stage used. The session's context at a reply is that reply's input +
+// cache write + cache read tokens (its whole prompt). A stage's context is what it added: the rises of that number over
+// the stage's own stretches of time, each against the reply before it (a drop, a compaction, adds nothing). Only the main
+// session logs are read (a helper has a context of its own), and only those with a reply inside the task's time. A stage
+// with no reply in its time is "not read", never 0.
+function contextPoints(logs, lo, hi) {
+  const byKey = new Map();
+  let unnamed = 0;
+  for (const file of [...new Set(logs.filter(Boolean).map((f) => path.resolve(f)))]) {
+    let text;
+    try { if (!fs.statSync(file).isFile()) continue; text = fs.readFileSync(file, 'utf8'); } catch { continue; }
+    const mine = [];
+    for (const row of text.split(/\r?\n/)) {
+      if (!row.includes('"usage"')) continue;
+      let entry; try { entry = JSON.parse(row); } catch { continue; }
+      const usage = entry && entry.message && entry.message.usage;
+      const at = Date.parse((entry && entry.timestamp) || '');
+      if (!usage || typeof usage !== 'object' || !Number.isFinite(at)) continue;
+      const id = String(entry.message.id || '') + '|' + String(entry.requestId || '');
+      mine.push({ key: id === '|' ? `#${unnamed++}` : id, at, context: num(usage.input_tokens) + num(usage.cache_creation_input_tokens) + num(usage.cache_read_input_tokens) });
+    }
+    if (!mine.some((p) => p.at >= lo && p.at <= hi)) continue;   // another task's session
+    for (const p of mine) byKey.set(p.key, p);
+  }
+  return byKey.size ? [...byKey.values()].sort((a, b) => a.at - b.at) : null;
+}
+function contextLine(t, logs, lo, hi, order) {
+  const points = contextPoints(logs, lo, hi);
+  if (!points) return `TASK REPORT: context by stage — not read: ${logs.length ? 'no session log with a reply inside the task\'s time' : 'no session log found'}`;
+  const added = new Map();
+  for (const seg of t.segments) {
+    let before = null;
+    for (const p of points) if (p.at < seg.from) before = p.context; else break;
+    for (const p of points) {
+      if (p.at < seg.from) continue;
+      if (p.at >= seg.to) break;
+      added.set(seg.stage, (added.get(seg.stage) || 0) + Math.max(0, p.context - (before === null ? 0 : before)));
+      before = p.context;
+    }
+  }
+  const inTask = points.filter((p) => p.at >= lo && p.at <= hi);
+  const largest = inTask.length ? Math.max(...inTask.map((p) => p.context)) : 0;
+  const parts = order.map((name) => `${name} ${added.has(name) ? count(added.get(name)) : 'not read'}`);
+  return `TASK REPORT: context by stage (tokens the stage added to the session's context) — ${parts.join(' · ')}${inTask.length ? ` · largest context ${count(largest)}` : ''}`;
+}
+// 2026-12-15 (owner, 1.5.0 item 30): "in every stage whose workers do not depend on each other (experts, reviewers, note
+// checkers, proofs), all of them start at the same time. The task report shows, per stage, how many workers ran, whether
+// they ran together, and the stage's wall time. A stage that ran one after another is named in one line with its reason."
+// A worker counts only by a certain marker, the same ones the hooks read (hooks/lib/transcript-scan.js):
+//   note checkers  an Agent (or Task) launch whose prompt starts "Seat: Note check" (note-check.mjs's LAUNCH line)
+//   reviewers      an Agent (or Task) launch whose prompt starts "You are the independent reviewer" (review-brief.mjs)
+//   experts        an Agent (or Task) launch of type braintrust-expert or braintrust-expert-sonnet (sanad: prefix or none)
+//   proofs         a red-proof run record of this task's repository (<state>/proof/runs, run-record.mjs keepRunRecord)
+// Any other launch (a worker, the boss, the second look) is not counted. A launch starts at its log line's time and ends at
+// its result's time, or, for one started in the background, at the host's finish notice for its agent id. Only launches
+// and proofs that start inside the task's time count. A stage has rounds: an edit (Edit, Write, MultiEdit, NotebookEdit)
+// between two launches of one stage starts its next round (the re-check after a fix). Together: a round ran together when
+// every worker of it started before the first of them finished. Its wall time is its first start to its last finish.
+// Reviewers, experts and note checkers are not heavy on this PC, so they always start together. Proofs take this PC's
+// heavy-job lock one at a time (cores.mjs, test-machine-lock.mjs, unchanged), so on one PC proofs one after another are
+// named with that reason, not as a fault; with the second PC asked for in this task (<notes>/second-pc.json) they are not.
+const REVIEWER_LAUNCH = /^\s*You are the independent reviewer\b/i;
+const NOTE_CHECK_LAUNCH = /^\s*Seat:[ \t]*Note check\b/i;
+const EXPERT_TYPES = new Set(['braintrust-expert', 'braintrust-expert-sonnet']);
+const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
+export const LOCK_REASON = 'the heavy-job lock: one at a time on this PC';
+export const SEQUENCE_REASON = 'started one after another';
+/** The stage of an Agent or Task launch's input: 'note checkers', 'reviewers', 'experts', or '' (not counted). */
+export function workerStage(input) {
+  if (!input || typeof input !== 'object') return '';
+  const prompt = String(input.prompt || '');
+  if (NOTE_CHECK_LAUNCH.test(prompt)) return 'note checkers';
+  if (REVIEWER_LAUNCH.test(prompt)) return 'reviewers';
+  if (EXPERT_TYPES.has(String(input.subagent_type || '').replace(/^sanad:/, ''))) return 'experts';
+  return '';
+}
+// The host's finish notices in a log entry: [{ task, call }] (its <task-id> and <tool-use-id>).
+function finishNotices(entry) {
+  const a = entry && entry.attachment;
+  let text = '';
+  if (a && a.commandMode === 'task-notification' && typeof a.prompt === 'string') text = a.prompt;
+  else if (entry && entry.type === 'user' && entry.message) {
+    const c = entry.message.content;
+    text = typeof c === 'string' ? c : Array.isArray(c) ? c.filter((b) => b && b.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n') : '';
+  }
+  if (!text.includes('<task-notification>')) return [];
+  return [...text.matchAll(/<task-notification>([\s\S]*?)<\/task-notification>/g)].map((m) => ({
+    task: (/<task-id>([^<]*)<\/task-id>/.exec(m[1]) || [])[1] || '', call: (/<tool-use-id>([^<]*)<\/tool-use-id>/.exec(m[1]) || [])[1] || '' }));
+}
+const resultWords = (blk) => (typeof blk.content === 'string' ? blk.content : Array.isArray(blk.content) ? blk.content.map((b) => (b && typeof b.text === 'string' ? b.text : '')).join('\n') : '');
+/**
+ * The counted worker launches and the edit times of the main session logs: { launches: [{ id, stage, at, end }], edits }
+ * (ms; end NaN when no result was seen). A launch is counted once, however many logs hold it.
+ */
+export function workerLaunches(logs) {
+  const launches = new Map(), byAgent = new Map(), edits = [];
+  for (const file of [...new Set((logs || []).filter(Boolean).map((f) => path.resolve(f)))]) {
+    let text;
+    try { if (!fs.statSync(file).isFile()) continue; text = fs.readFileSync(file, 'utf8'); } catch { continue; }
+    for (const row of text.split(/\r?\n/)) {
+      if (!row.includes('"tool_use"') && !row.includes('"tool_result"') && !row.includes('task-notification')) continue;
+      let entry; try { entry = JSON.parse(row); } catch { continue; }
+      const at = Date.parse((entry && entry.timestamp) || '');
+      if (!Number.isFinite(at)) continue;
+      for (const n of finishNotices(entry)) {
+        const id = launches.has(n.call) ? n.call : byAgent.get(n.task);
+        const l = id && launches.get(id);
+        if (l && !Number.isFinite(l.end)) l.end = at;
+      }
+      const content = entry.message && Array.isArray(entry.message.content) ? entry.message.content : [];
+      for (const blk of content) {
+        if (!blk || typeof blk !== 'object') continue;
+        if (blk.type === 'tool_use') {
+          if (EDIT_TOOLS.has(blk.name)) edits.push(at);
+          const stage = (blk.name === 'Agent' || blk.name === 'Task') && blk.id && !launches.has(blk.id) ? workerStage(blk.input) : '';
+          if (stage) launches.set(blk.id, { id: blk.id, stage, at, end: NaN });
+        } else if (blk.type === 'tool_result' && launches.has(blk.tool_use_id)) {
+          const l = launches.get(blk.tool_use_id);
+          const t = entry.toolUseResult && typeof entry.toolUseResult === 'object' ? entry.toolUseResult : {};
+          const agent = String(t.agentId || (/agentId:\s*([A-Za-z0-9_-]+)/.exec(resultWords(blk)) || [])[1] || '');
+          // Started in the background: it finishes at the host's notice, not at this answer.
+          const running = blk.is_error !== true && agent && typeof t.status === 'string' && t.status !== 'completed';
+          if (agent) byAgent.set(agent, l.id);
+          if (!running && !Number.isFinite(l.end)) l.end = at;
+        }
+      }
+    }
+  }
+  return { launches: [...launches.values()], edits: edits.sort((a, b) => a - b) };
+}
+/** Splits one stage's workers ([{ at, end }], ms) into rounds at the edits between two starts. */
+export function stageRounds(workers, edits = []) {
+  const sorted = [...workers].sort((a, b) => a.at - b.at);
+  const rounds = [];
+  for (const w of sorted) {
+    const cur = rounds[rounds.length - 1];
+    const prev = cur && cur[cur.length - 1];
+    if (prev && !edits.some((e) => e > prev.at && e < w.at)) cur.push(w); else rounds.push([w]);
+  }
+  return rounds;
+}
+/** One round's facts: { count, together, from, to, open } — together: every worker started before the first finished. */
+export function roundFacts(round) {
+  const ends = round.map((w) => w.end).filter(Number.isFinite);
+  const firstEnd = ends.length ? Math.min(...ends) : Infinity;
+  const from = Math.min(...round.map((w) => w.at));
+  return { count: round.length, together: round.every((w) => w.at < firstEnd), from, to: ends.length ? Math.max(...ends) : NaN, open: round.length - ends.length };
+}
+// Whether the owner asked for the second PC in this task: the notes folder's second-pc.json (second-pc.mjs RECORD) holds
+// the owner's words. Read only to name the reason; a missing or broken record is one PC.
+function secondPcAsked(notes) {
+  if (!notes) return false;
+  try { const r = JSON.parse(fs.readFileSync(path.join(notes, 'second-pc.json'), 'utf8')); return Boolean(r && typeof r.words === 'string' && r.words.trim()); } catch { return false; }
+}
+/** The TASK REPORT lines of the workers' stages ([] when no counted worker started inside [lo, hi]). */
+export function workerLines(logs, { lo, hi, proofs = [], notes = '' } = {}) {
+  if (!Number.isFinite(lo) || !Number.isFinite(hi)) return [];
+  const { launches, edits } = workerLaunches(logs);
+  const inside = (x) => x.at >= lo && x.at <= hi;
+  const byStage = new Map();
+  for (const l of launches.filter(inside)) { if (!byStage.has(l.stage)) byStage.set(l.stage, []); byStage.get(l.stage).push(l); }
+  const ps = (proofs || []).map((p) => ({ at: p.from, end: p.to })).filter(inside);
+  if (ps.length) byStage.set('proofs', ps);
+  const rows = [];
+  for (const [stage, workers] of byStage) {
+    const rounds = stageRounds(workers, edits);
+    rounds.forEach((round, i) => rows.push({ name: rounds.length > 1 ? `${stage} round ${i + 1}` : stage, stage, ...roundFacts(round) }));
+  }
+  rows.sort((a, b) => a.from - b.from);
+  const lines = [];
+  for (const r of rows) {
+    const how = r.count < 2 ? 'alone' : r.together ? 'together' : 'one after another';
+    const wall = Number.isFinite(r.to) ? `${fmt(Math.max(0, (r.to - r.from) / 60000)).trim()} min wall` : 'wall time not read (no result seen)';
+    const open = r.open && Number.isFinite(r.to) ? ` (${r.open} without a result)` : '';
+    lines.push(`TASK REPORT: stage workers — ${r.name}: ${r.count} worker${r.count === 1 ? '' : 's'}, ${how}, ${wall}${open}`);
+  }
+  for (const r of rows) {
+    if (r.count < 2 || r.together) continue;
+    lines.push(`TASK REPORT: ran in sequence — ${r.name}: ${r.stage === 'proofs' && !secondPcAsked(notes) ? LOCK_REASON : SEQUENCE_REASON}`);
+  }
+  return lines;
+}
 const logFiles = (transcript) => {
   const files = [transcript];
   const helpers = String(transcript).replace(/\.jsonl$/i, '') + path.sep + 'subagents';
@@ -466,6 +730,26 @@ export function taskReport(dir, { transcript = '', transcripts = null, now = new
   const t = dir ? timeline(dir, now) : null;
   const lines = [];
   let from = null, to = null;
+  // 2026-12-15 (owner, 1.5.0 item 25): the stages of the time line, in its order, for the context line (null: no timer).
+  let stageOrder = null;
+  const withContext = (logs) => {
+    if (t && stageOrder && stageOrder.length) lines.push(contextLine(t, logs, from, to, stageOrder));
+    // 2026-12-15 (owner, 1.5.0 item 30): the workers of each stage, from the main session logs and the proof records; no
+    // line when no counted worker started inside the task's time.
+    if (t) {
+      try {
+        const proofs = loopStretches(t.dir, { notes: t.notes }).filter((s) => s.stage === 'proof');
+        lines.push(...workerLines(logs, { lo: from, hi: to, proofs, notes: t.notes || t.dir }));
+      } catch { /* the report stands without it */ }
+    }
+    // 2026-12-15 (owner, 1.5.0 item 45): the project facts this task reused and the ones it learned again, and why
+    // (<notes>/project-facts.json, written by `sanad.mjs start`); no line when the task saved none.
+    try { const facts = factsReportLine(t ? (t.notes || t.dir) : dir); if (facts) lines.push(facts); } catch { /* the report stands without it */ }
+    // 2026-12-15 (owner, 1.5.0 item 38): each change of design after coding began, with the line of "What this change
+    // rests on" that would have caught it (<notes>/design-changes.json); no line when none was recorded.
+    try { lines.push(...designChangeLines(t ? (t.notes || t.dir) : dir)); } catch { /* the report stands without it */ }
+    return lines.join('\n');
+  };
   if (!t) {
     lines.push('TASK REPORT: time — no timer marks for this task');
     // 2026-12-12 (Codex review PR 110 F23): with no marks the usage had no time bounds and summed every older log of the
@@ -481,9 +765,16 @@ export function taskReport(dir, { transcript = '', transcripts = null, now = new
     const last = t.marks[t.marks.length - 1];
     to = t.isEnd(last) ? last.at.getTime() : now.getTime();
     if (!size && t.notes) { try { size = fs.readFileSync(path.join(t.notes, 'size.txt'), 'utf8').trim().toLowerCase(); } catch { size = ''; } }
-    const stages = [...t.byStage].filter(([, n]) => n >= 0.05).sort((a, b) => b[1] - a[1]).map(([name, n]) => `${name} ${fmt(n).trim()}`);
-    const aim = AIMS[size] ? ` · aim for a ${size} task: ${AIMS[size]} min of work (shown, never a limit)` : '';
-    lines.push(`TASK REPORT: time — ${fmt(t.total).trim()} min wall (work ${fmt(t.total - t.waited).trim()}, waiting ${fmt(t.waited).trim()})${stages.length ? ` · by stage (min): ${stages.join(' · ')}` : ''}${aim}`);
+    // 2026-12-15 (owner, 1.5.0 item 10): the waits are named in the brackets (the owner's apart from the rest), so they are
+    // no longer a stage of the list; the aim has four rows (aimText). The whole-task line keeps the total.
+    const shown = [...t.byStage].filter(([name, n]) => name !== 'waiting' && n >= 0.05).sort((a, b) => b[1] - a[1]);
+    stageOrder = shown.map(([name]) => name);
+    const stages = shown.map(([name, n]) => `${name} ${fmt(n).trim()}`);
+    const aimWords = aimText(size, { risky: riskyArea(t.notes || t.dir) });
+    lines.push(`TASK REPORT: time — ${timeWords(timeIn(t))}${stages.length ? ` · by stage (min): ${stages.join(' · ')}` : ''}${aimWords ? ` · ${aimWords}` : ''}`);
+    // 2026-12-15 (owner, 1.5.0 item 10): a task split into PRs: one line per PR after the whole-task line.
+    const perPr = splitLines(t.notes || t.dir, t, to);
+    if (perPr) lines.push(...perPr);
   }
   // F10: with the repository's session logs (`transcripts`), every log with a reply inside the task's time is summed, and
   // the line names how many logs were read and counted.
@@ -492,7 +783,7 @@ export function taskReport(dir, { transcript = '', transcripts = null, now = new
     const m = logsUsage(all, { from, to });
     if (!m) lines.push('TASK REPORT: usage — no session log found, so the tokens are not counted');
     else lines.push(`TASK REPORT: usage — input ${count(m.input)} · output ${count(m.output)} · cache write ${count(m.cacheWrite)} · cache read ${count(m.cacheRead)} tokens (${m.replies} repl${m.replies === 1 ? 'y' : 'ies'} · ${m.sessions} of ${m.read} session log${m.read === 1 ? '' : 's'} read had replies inside the task's time${m.helpers ? ` · ${m.helpers} helper log${m.helpers === 1 ? '' : 's'}` : ''})`);
-    return lines.join('\n');
+    return withContext(all);
   }
   const u = sessionUsage(transcript, { from, to });
   if (!u) lines.push(`TASK REPORT: usage — ${transcript ? `the session log cannot be read (${String(transcript).replace(/\\/g, '/')})` : 'no session log found'}, so the tokens are not counted`);
@@ -500,7 +791,7 @@ export function taskReport(dir, { transcript = '', transcripts = null, now = new
     const helpers = u.logs - 1;
     lines.push(`TASK REPORT: usage — input ${count(u.input)} · output ${count(u.output)} · cache write ${count(u.cacheWrite)} · cache read ${count(u.cacheRead)} tokens (${u.replies} repl${u.replies === 1 ? 'y' : 'ies'}, from the session log${helpers ? ` and ${helpers} helper log${helpers === 1 ? '' : 's'}` : ''})`);
   }
-  return lines.join('\n');
+  return withContext(transcript ? [transcript] : []);
 }
 // The time (ms) a notes folder's task.json saved as the task's start (sanad.mjs startedAt); NaN when none.
 function taskStarted(notes) {

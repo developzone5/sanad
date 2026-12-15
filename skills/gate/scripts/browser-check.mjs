@@ -221,6 +221,18 @@ export function browserState(repo, notes, tree) {
     : said.startsWith(NOT_DONE) ? said : `${NOT_DONE}not run yet`;
   return { record, asked, line };
 }
+// 2026-12-15 (owner, 1.5.0 item 12): try-it.mjs reads the record of the last finished run here, so the format stays in
+// this file. { at, tree, channel, rows, passed } from <notes>/browser.json, or null when no finished run is recorded.
+// `passed`: a real browser (the installed Edge or Chrome that `launch` drives) ran at least one row, and every row passed.
+export const BROWSER_CHANNELS = Object.freeze(['msedge', 'chrome']);
+export function lastRun(notes) {
+  const saved = readJson(path.join(notes, 'browser.json'));
+  if (!saved || typeof saved !== 'object') return null;
+  const rows = Array.isArray(saved.rows) ? saved.rows : [];
+  const channel = typeof saved.channel === 'string' ? saved.channel : '';
+  const passed = BROWSER_CHANNELS.includes(channel) && rows.length > 0 && rows.every((r) => r && r.passed === true);
+  return { at: typeof saved.at === 'string' ? saved.at : '', tree: typeof saved.tree === 'string' ? saved.tree : '', channel, rows, passed };
+}
 
 // ---- the accounts record (`accounts`) ---------------------------------------------------------------------------
 

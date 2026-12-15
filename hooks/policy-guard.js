@@ -40,6 +40,13 @@ const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
 
+// 2026-12-15 (owner, 1.5.0 item 28): "every check the push needs runs before the owner is asked." The push check
+// (`sanad.mjs push-check`) runs THIS file, exactly as the host runs it, on the push it is going to make, so the dry run
+// and the guard can never disagree: there is one decision code, and it is this file. The only difference is a marker in
+// the input (DRY_RUN_KEY) that the host never sends: with it the guard writes no review record (a push that did not
+// happen is not recorded) and adds every check refusal of the command to its answer. Neither changes an answer.
+const DRY_RUN_KEY = 'sanad_push_check';
+
 // ---------------------------------------------------------------------------
 // Plumbing
 // ---------------------------------------------------------------------------
@@ -55,10 +62,14 @@ let outOfTime = false, publishing = false;
 function timeLeft() { const left = DEADLINE - Date.now(); if (left <= 0) outOfTime = true; return left; }
 
 function allow() { process.exit(0); }
+// 2026-12-15 (owner, 1.5.0 item 28): in a dry run (the push check) the answer also carries every check refusal, every
+// deny and every ask of the command, in order; the host's own call never has the marker, so its answer is as before.
+let dryRun = false;
+const pushChecks = [], allDenied = [], allAsked = [];
 function emit(decision, reason) {
-  process.stdout.write(JSON.stringify({
-    hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: decision, permissionDecisionReason: reason },
-  }));
+  const out = { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: decision, permissionDecisionReason: reason } };
+  if (dryRun) out[DRY_RUN_KEY] = { checks: pushChecks, denied: allDenied, asked: allAsked };
+  process.stdout.write(JSON.stringify(out));
   process.exit(0);
 }
 
@@ -78,8 +89,8 @@ function sanadOff() {
   return _off;
 }
 function dropped() { return !keep && sanadOff(); }
-function deny(reason) { if (dropped()) return; if (!verdict || verdict.d !== 'deny') verdict = { d: 'deny', r: 'Blocked by policy-guard: ' + reason }; }
-function ask(reason) { if (dropped()) return; if (!verdict) verdict = { d: 'ask', r: 'policy-guard: ' + reason + ' — needs explicit confirmation (CLAUDE.md one-way door).' }; }
+function deny(reason) { if (dropped()) return; allDenied.push(String(reason)); if (!verdict || verdict.d !== 'deny') verdict = { d: 'deny', r: 'Blocked by policy-guard: ' + reason }; }
+function ask(reason) { if (dropped()) return; allAsked.push(String(reason)); if (!verdict) verdict = { d: 'ask', r: 'policy-guard: ' + reason + ' — needs explicit confirmation (CLAUDE.md one-way door).' }; }
 
 function readStdin() {
   try {
@@ -91,6 +102,7 @@ function readStdin() {
 
 let input = {};
 try { input = JSON.parse(readStdin().trim() || '{}'); } catch (e) { allow(); }
+dryRun = !!(input && input[DRY_RUN_KEY] === true);   // 2026-12-15 (owner, 1.5.0 item 28): the push check's own run (see DRY_RUN_KEY)
 const cmd = input && input.tool_input && input.tool_input.command;
 if (typeof cmd !== 'string' || !cmd.trim()) allow();
 const cwd = input.cwd || process.cwd();
@@ -423,12 +435,62 @@ function checkPush(a, cliConfig) {
 // 2026-12-11 (owner, PR 1 item 6): a refusal for something missing is one line, "Missing: <what>. Run: <one command>",
 // with the command that fixes it, written with this plugin's own folder.
 const PLUGIN = path.resolve(__dirname, '..').replace(/\\/g, '/');
-const RUN_CHECK = 'node ' + PLUGIN + '/skills/gate/scripts/evidence.mjs --spec <gate-check.json>';
-const RUN_GATE = 'node ' + PLUGIN + '/skills/gate/scripts/notes.mjs verdict --gate --notes <notes dir>';
-const RUN_REVIEW_VERDICT = 'node ' + PLUGIN + '/skills/gate/scripts/notes.mjs verdict --review --notes <notes dir>';
-const RUN_REVIEWER = 'node ' + PLUGIN + '/skills/gate/scripts/review-brief.mjs --pin --notes <notes dir>';
+// 2026-12-15 (owner, 1.5.0 item 35): "when the guard refuses, its message names the exact check that is missing, failed
+// or still running, and the one command that produces it. Sanad runs that command by itself before it tries the push
+// again, and never reads or works around the guard's code. What the guard accepts and refuses does not change at all:
+// only the text of the refusal." Every refusal below is given exactly where and when it was before; only its words grow:
+//   Missing: <what, as before>. Check: <the exact check> — <missing | failed | still running | stopped | …>. Run: <command>. <RUN_IT>
+// A command is written with this plugin's own folder and, when this work tree has a Sanad task (the pointer that
+// sanad.mjs and notes-dir.mjs keep in the state folder), with the task's real repository and notes folder; each path is
+// one shell word for Git Bash (steps.mjs q). Without a task the placeholders stay as they were. Reading the task only
+// fills words: it makes no git call and any error leaves the placeholders, so no answer can change.
+const GATE_SCRIPTS = PLUGIN + '/skills/gate/scripts';
+function shellWord(s) { const v = String(s); return /^[A-Za-z0-9_\/.:=,@%+~-]+$/.test(v) ? v : "'" + v.replace(/'/g, "'\\''") + "'"; }
+const gateTool = (name) => 'node ' + shellWord(GATE_SCRIPTS + '/' + name);
+const RUN_CHECK = gateTool('evidence.mjs') + ' --spec <gate-check.json>';
+const RUN_REVIEWER = gateTool('review-brief.mjs') + ' --pin --notes <notes dir>';
 const RUN_RANGE_DIFF = 'git range-diff <old-base>..<old-head> <new-base>..<new-head>';
-function missing(what, command) { deny('Missing: ' + what + '. Run: ' + command); }
+const RUN_IT = 'Run that command yourself now (by itself, as its own command), then push again; never read or work around this guard\'s code.';
+let taskKnown;
+function taskOf() {
+  if (taskKnown !== undefined) return taskKnown;
+  taskKnown = { repo: '', notes: '', reviews: [] };
+  try {
+    let dir = path.resolve(gitCwd || cwd);
+    for (let i = 0; i < 64 && dir && !fs.existsSync(path.join(dir, '.git')); i++) { const up = path.dirname(dir); dir = up === dir ? '' : up; }
+    if (!dir) return taskKnown;
+    taskKnown.repo = dir.replace(/\\/g, '/');
+    let real = dir;
+    try { real = fs.realpathSync.native(dir); } catch (e) { real = dir; }
+    const key = path.resolve(real).replace(/\\/g, '/').toLowerCase();
+    const state = (process.env && process.env.SANAD_STATE_DIR) || path.join(require('os').homedir(), '.claude', 'state');
+    const file = path.join(state, 'sanad-task', require('crypto').createHash('sha1').update(key).digest('hex').slice(0, 16) + '.json');
+    const ptr = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (ptr && ptr.top === key && typeof ptr.notes === 'string' && ptr.notes && fs.statSync(ptr.notes).isDirectory()) {
+      taskKnown.notes = ptr.notes.replace(/\\/g, '/');
+      taskKnown.reviews = fs.readdirSync(ptr.notes).filter((n) => /^review-.+\.md$/i.test(n)).sort().map((n) => taskKnown.notes + '/' + n);
+    }
+  } catch (e) { /* the placeholders stay */ }
+  return taskKnown;
+}
+const notesWord = () => (taskOf().notes ? shellWord(taskOf().notes) : '<notes dir>');
+const repoWord = () => shellWord(taskOf().repo || String(gitCwd || cwd).replace(/\\/g, '/'));
+// The round runs the task's due checks itself, in order, through the evidence helper (sanad.mjs round): with a task it is
+// the one command that produces a missing check or reviewer run; without one, the helper's own form as before.
+const roundCmd = () => gateTool('sanad.mjs') + ' round --repo ' + repoWord() + ' --notes ' + notesWord();
+const checkCmd = () => (taskOf().notes ? roundCmd() : RUN_CHECK);
+const gateCmd = () => gateTool('notes.mjs') + ' verdict --gate --notes ' + notesWord();
+const reviewCmd = () => gateTool('notes.mjs') + ' verdict --review --notes ' + notesWord();
+const reviewerCmd = () => (taskOf().notes ? roundCmd() : RUN_REVIEWER);
+const VERDICT_LINE = 'then send the line it prints alone, in a message with no tool call';
+// One check refusal: the old "Missing: <what>" first, then the check, its state and the one command; also kept for the
+// push check's dry run (kind: a short id the push check reads).
+function missingCheck(kind, what, check, state, command, after) {
+  pushChecks.push({ kind, check, state, command, after: after || '' });
+  deny('Missing: ' + what + '. Check: ' + check + ' — ' + state + '. Run: ' + command + (after ? ' (' + after + ')' : '') + '. ' + RUN_IT);
+}
+// A check named in the session log, as one short piece of text.
+const named = (c) => '`' + String(c || '').replace(/\s+/g, ' ').trim().slice(0, 200) + '`';
 
 // Outgoing code requires current verification and passing review/gate verdicts.
 // opts.draft (2026-12-11, owner, PR 1 item 6): a DRAFT `gh pr create` accepts a passing receipt of this exact tree
@@ -450,12 +512,18 @@ function gateCheck(base, opts = {}) {
     return;
   }
   if (!tp || !fs.existsSync(tp)) {
-    missing('session verification evidence for the outgoing code (this session has no log to read)', RUN_CHECK);
+    // 2026-12-15 (owner, 1.5.0 item 35): the check and its state are named (words only).
+    missingCheck('no-log', 'session verification evidence for the outgoing code (this session has no log to read)', 'a passing evidence.mjs check of the outgoing tree, in this session\'s log', 'missing (the guard was given no session log)', checkCmd());
     return;
   }
   let r;
-  try { r = scan.scanTranscript(tp); } catch (e) { deny('verification transcript could not be read. Re-run review and /gate before pushing.'); return; }
-  if (!r) { deny('verification transcript could not be scanned. Re-run review and /gate before pushing.'); return; }
+  // 2026-12-15 (owner, 1.5.0 item 35): the check and the command are named (words only).
+  const unreadable = (how) => {
+    pushChecks.push({ kind: 'log', check: 'this session\'s log ' + named(tp), state: 'could not be ' + how, command: checkCmd(), after: 'then run this push again' });
+    return 'verification transcript could not be ' + how + '. Re-run review and /gate before pushing. Check: this session\'s log ' + named(tp) + ' — could not be ' + how + '. Run: ' + checkCmd() + ' (then this push again, as its own command). ' + RUN_IT;
+  };
+  try { r = scan.scanTranscript(tp); } catch (e) { deny(unreadable('read')); return; }
+  if (!r) { deny(unreadable('scanned')); return; }
   openNotesCheck(r);
   const checked = r.completedCheck;
   const root = gitRaw(['rev-parse', '--show-toplevel']).trim().replace(/\\/g, '/').toLowerCase();
@@ -511,8 +579,10 @@ function gateCheck(base, opts = {}) {
       const foreign = r.passingReceipts.some((c) => otherTree(c) && inWindow(c.seq) && (slash(c.toplevel) === root || sameRepository(c.toplevel)));
       const switched = switchedBetweenCheckAndGate(tp, tree, root);
       const editedInWindow = (Array.isArray(r.reviewChangeSeqs) && r.reviewChangeSeqs.some((c) => c && c.path && inWindow(c.seq))) || (Array.isArray(r.reviewEditSeqs) && r.reviewEditSeqs.some(inWindow));
-      if (foreign) deny('the review and the gate were given for a different tree: a check of another tree of this repository (this folder or another work tree of it) ran after the check of the outgoing tree and before the gate. Run the check, the reviewer and the gate on the tree that goes out (this branch), then push.');
-      else if (switched) deny('the review and the gate may belong to another branch: a `git switch` or `git checkout` ran after the check of the outgoing tree and before the gate. Check the tree that goes out again, run the reviewer and the gate on it, then push.');
+      // 2026-12-15 (owner, 1.5.0 item 35): the check and the command are named (words only); the conditions are unchanged.
+      const again = (why) => { pushChecks.push({ kind: 'other-tree', check: 'the evidence check, the reviewer run and the gate of tree ' + tree.slice(0, 10), state: why, command: checkCmd(), after: '' }); return ' Check: the evidence check, the reviewer run and the gate of the outgoing tree ' + tree.slice(0, 10) + ' — ' + why + '. Run: ' + checkCmd() + ' (then the reviewer, `REVIEW: PASS` and `GATE: PASS` again on this tree). ' + RUN_IT; };
+      if (foreign) deny('the review and the gate were given for a different tree: a check of another tree of this repository (this folder or another work tree of it) ran after the check of the outgoing tree and before the gate. Run the check, the reviewer and the gate on the tree that goes out (this branch), then push.' + again('given after a check of another tree'));
+      else if (switched) deny('the review and the gate may belong to another branch: a `git switch` or `git checkout` ran after the check of the outgoing tree and before the gate. Check the tree that goes out again, run the reviewer and the gate on it, then push.' + again('given after a branch switch'));
       else if (!editedInWindow && lastEdit >= anchor) {
         lastEdit = anchor - 0.001;
         // A check of another tree that came AFTER the gate is work elsewhere; it does not make this tree's gate stale (finding 6).
@@ -520,29 +590,62 @@ function gateCheck(base, opts = {}) {
       }
     }
   }
+  // 2026-12-15 (owner, 1.5.0 item 35): `file` is computed here, before its first use in a message (it was computed just below; same value).
+  const file = /^<git(?:-remote)?>$/.test(r.lastEditPath) ? ' (last change: a git merge/reset/switch/stash)' : r.lastEditPath && r.lastEditPath !== '<generated>' ? ' (last edit: ' + path.basename(r.lastEditPath) + ')' : '';
+  const treeCheck = 'a passing evidence.mjs check of tree ' + tree.slice(0, 10) + ' in this repository';
   if (!treeMatches || r.lastBoundCheck <= lastEdit) {
-    missing('a completed evidence.mjs check of this repository and the exact outgoing tree, after the last change (bare output or a written PASS does not count; commit or ignore unrelated untracked files first)', RUN_CHECK);
+    missingCheck('evidence', 'a completed evidence.mjs check of this repository and the exact outgoing tree, after the last change (bare output or a written PASS does not count; commit or ignore unrelated untracked files first)',
+      treeCheck, treeMatches ? 'older than the last change' + file : 'missing (no passing receipt of this tree in the session log)', checkCmd());
   } else if (receipts && !draft) {
     const folder = uncheckedFolder(files, receipts, root, slash);
-    if (folder) missing('a passing check in ' + folder + '/ for this code (a check from another folder does not prove it)', RUN_CHECK + ', from ' + folder + '/ or the repository root');
+    if (folder) missingCheck('folder', 'a passing check in ' + folder + '/ for this code (a check from another folder does not prove it)', 'a passing evidence.mjs check of tree ' + tree.slice(0, 10) + ' that ran in ' + folder + '/ or at the repository root', 'missing', RUN_CHECK + ', from ' + folder + '/ or the repository root');
   }
-  const file = /^<git(?:-remote)?>$/.test(r.lastEditPath) ? ' (last change: a git merge/reset/switch/stash)' : r.lastEditPath && r.lastEditPath !== '<generated>' ? ' (last edit: ' + path.basename(r.lastEditPath) + ')' : '';
   // A check stopped with TaskStop is neither a pass nor running: it is cleared by a later pass of
   // the same command (in the scanner) or a passing evidence receipt of this exact tree after it.
   const stopped = (r.lastCancelledVerify ?? -1) !== -1 && !(treeMatches && r.lastBoundCheck > r.lastCancelledVerify);
+  // 2026-12-15 (owner, 1.5.0 item 35): one refusal of this condition became up to four, one per state the session log shows, each with its check
+  // and command, in this order: failed, stopped, still running, missing. The condition is the same, so the answer is too.
+  // The command of a failed or a still-running check is the scanner's when it gives one (lastFailedVerifyCommand,
+  // lastPendingVerifyCommand), else the stop gate's (the same seq), else the task's round / the evidence helper.
   if (r.lastVerify <= lastEdit || r.lastFailedVerify !== -1 || r.lastPendingVerify !== -1 || stopped) {
-    missing('a finished, passing check after the last change' + file + ' (a check is missing, failed or still running' +
-      (stopped ? '; a check was stopped before it finished: `' + String(r.lastCancelledVerifyCommand || '').slice(0, 160) + '`' : '') +
-      '; a malformed check or lost result that cannot be retried takes the recovery procedure in skills/gate/reference/command-evidence.md, never a rerun of destructive setup)', RUN_CHECK);
+    const what = 'a finished, passing check after the last change' + file;
+    const recover = 'a malformed check or lost result that cannot be retried takes the recovery procedure in skills/gate/reference/command-evidence.md, never a rerun of destructive setup';
+    let shown = 0;
+    if (r.lastFailedVerify !== -1) {
+      const failed = r.lastFailedVerifyCommand || (r.lastFailedVerifyStop === r.lastFailedVerify ? r.lastFailedVerifyStopCommand : '') || '';
+      missingCheck('failed', what, failed ? 'the check ' + named(failed) : 'a check in the session log (its command is not on record)', 'failed',
+        failed ? String(failed).replace(/\s+/g, ' ').trim().slice(0, 400) : checkCmd(),
+        (failed ? 'fix the cause, then run it again on the final code; it must pass. If the guard still names this failure after it passed, send `CHECK RETIRED: {"failed":"<that command>","replacement":"<that command>","reason":"<the fix>"}` alone, then run it once more; ' : '') + recover);
+      shown++;
+    }
+    if (stopped) {
+      missingCheck('stopped', what, 'the check ' + named(r.lastCancelledVerifyCommand), 'stopped before it finished',
+        String(r.lastCancelledVerifyCommand || '').replace(/\s+/g, ' ').trim().slice(0, 400) || checkCmd(), 'in the foreground, to the end; it must pass; ' + recover);
+      shown++;
+    }
+    if (r.lastPendingVerify !== -1) {
+      const pending = r.lastPendingVerifyCommand || (r.lastPendingVerifyStop === r.lastPendingVerify ? r.lastPendingVerifyStopCommand : '') || '';
+      missingCheck('running', what, pending ? 'the check ' + named(pending) : 'a check in the session log (its command is not on record)', 'still running, or its result was never read',
+        pending ? String(pending).replace(/\s+/g, ' ').trim().slice(0, 400) : checkCmd(), 'read the running job\'s output first (TaskOutput); if it is gone, run it again in the foreground; ' + recover);
+      shown++;
+    }
+    if (r.lastVerify <= lastEdit || !shown) {
+      missingCheck('verify', what, 'a build or test run after the last change' + file, 'missing', checkCmd(), recover);
+    }
   }
   if (r.lastGate <= Math.max(lastEdit, lateVerifyOk ? -1 : r.lastVerifyResult) || r.lastGateVerdict !== 'PASS') {
-    missing('`GATE: PASS` after the last change and the passing check' + file, RUN_GATE);
+    // 2026-12-15 (owner, 1.5.0 item 35): the gate line's state is named (words only).
+    const state = r.lastGate === -1 ? 'missing' : r.lastGateVerdict !== 'PASS' ? 'failed (the last gate line says ' + (r.lastGateVerdict || 'no verdict') + ')' : 'older than the last change or the last check';
+    missingCheck('gate', '`GATE: PASS` after the last change and the passing check' + file, 'the gate line `GATE: PASS`', state, gateCmd(), VERDICT_LINE);
   }
   // Workflow lane (`git config sanad.lane workflow`, set by the human): Sanad's own
   // hooks/skills skip the independent reviewer per CLAUDE.md; evidence and gate stay.
   if (sanadConfig('lane') !== 'workflow') {
     if (r.lastReview <= lastEdit || r.lastReviewVerdict !== 'PASS' || r.lastGate <= r.lastReview) {
-      missing('`REVIEW: PASS` after the last change and before the passing gate' + file, RUN_REVIEW_VERDICT);
+      // 2026-12-15 (owner, 1.5.0 item 35): the review line's state is named; a review line written after the gate needs the gate again (words only).
+      const late = r.lastReview > lastEdit && r.lastReviewVerdict === 'PASS' && r.lastGate <= r.lastReview;
+      const state = r.lastReview === -1 ? 'missing' : r.lastReviewVerdict !== 'PASS' ? 'failed (the last review line says ' + (r.lastReviewVerdict || 'no verdict') + ')' : late ? (r.lastGate === -1 ? 'written, but no `GATE: PASS` follows it' : 'written after the last `GATE: PASS`, so the gate line must come again after it') : 'older than the last change' + file;
+      missingCheck(late ? 'gate' : 'review', '`REVIEW: PASS` after the last change and before the passing gate' + file, 'the review line `REVIEW: PASS`', state, late ? gateCmd() : reviewCmd(), VERDICT_LINE);
     }
     // The verdict must rest on a real reviewer run: an agent whose prompt starts
     // "You are the independent reviewer", launched (or continued) after the last
@@ -558,13 +661,19 @@ function gateCheck(base, opts = {}) {
       if (!found.ok) { reused = false; unrecorded = found.last || 'the old commits'; }
     }
     if (!reused && /reused/i.test(r.lastReviewText || '') && r.lastReviewerRun <= lastEdit) {
-      if (unrecorded) deny('no completed review is on record for ' + unrecorded + ' (the old side of the range-diff)' + file + ': equal patches show the code is the same, not that anyone reviewed it. Run the independent reviewer on these commits and write `REVIEW: PASS` without "reused".');
-      else if ((r.lastRangeDiff ?? -1) > lastEdit && (r.lastRangeDiffChanged ?? -1) > lastEdit) deny('the range-diff shows a changed or new commit: this is a new patch and needs its own review' + file + '.');
-      else if ((r.lastRangeDiff ?? -1) > lastEdit) missing('a range-diff whose output proves an equal series of the commits being pushed' + file + ' (a "reused" review needs a range-diff that shows equal patches)', RUN_RANGE_DIFF + ', by itself so its output can be read');
-      else missing('a range-diff after the last change' + file + ' (a "reused" review needs a range-diff that shows equal patches)', RUN_RANGE_DIFF + ', by itself so its output can be read');
+      // 2026-12-15 (owner, 1.5.0 item 35): the check and the command are named (words only); the conditions are unchanged.
+      const fresh = (why) => { pushChecks.push({ kind: 'reviewer', check: 'a completed independent reviewer run of the commits being pushed', state: why, command: reviewerCmd(), after: '' }); return ' Check: a completed independent reviewer run of the commits being pushed — ' + why + '. Run: ' + reviewerCmd() + ' (then `REVIEW: PASS` without "reused"). ' + RUN_IT; };
+      if (unrecorded) deny('no completed review is on record for ' + unrecorded + ' (the old side of the range-diff)' + file + ': equal patches show the code is the same, not that anyone reviewed it. Run the independent reviewer on these commits and write `REVIEW: PASS` without "reused".' + fresh('missing (no review record holds the old commits)'));
+      else if ((r.lastRangeDiff ?? -1) > lastEdit && (r.lastRangeDiffChanged ?? -1) > lastEdit) deny('the range-diff shows a changed or new commit: this is a new patch and needs its own review' + file + '.' + fresh('missing (the range-diff shows a changed or new commit)'));
+      else if ((r.lastRangeDiff ?? -1) > lastEdit) missingCheck('range-diff', 'a range-diff whose output proves an equal series of the commits being pushed' + file + ' (a "reused" review needs a range-diff that shows equal patches)', 'a `git range-diff` of the reviewed commits against the commits being pushed', 'its output proves no equal series', RUN_RANGE_DIFF + ', by itself so its output can be read');
+      else missingCheck('range-diff', 'a range-diff after the last change' + file + ' (a "reused" review needs a range-diff that shows equal patches)', 'a `git range-diff` of the reviewed commits against the commits being pushed', 'missing', RUN_RANGE_DIFF + ', by itself so its output can be read');
     }
     if (!reused && (r.lastReviewerRun <= lastEdit || r.lastReviewerResult === -1 || r.lastReview <= r.lastReviewerResult)) {
-      missing('a completed independent reviewer run after the last change' + file + ', for `REVIEW: PASS`', RUN_REVIEWER);
+      // 2026-12-15 (owner, 1.5.0 item 35): the reviewer run's state is named (words only).
+      const running = (r.lastRunningReviewer ?? -1) > lastEdit || (r.lastReviewerRun > lastEdit && r.lastReviewerResult === -1);
+      const state = running ? 'still running (its report has not come back)' : r.lastReviewerRun <= lastEdit ? (r.lastReviewerRun === -1 ? 'missing' : 'older than the last change' + file) : 'its report came after the last `REVIEW:` line';
+      missingCheck('reviewer', 'a completed independent reviewer run after the last change' + file + ', for `REVIEW: PASS`', 'a completed independent reviewer run after the last change', state,
+        running || !(r.lastReviewerRun <= lastEdit) ? reviewCmd() : reviewerCmd(), running ? 'once the running reviewer has reported; ' + VERDICT_LINE : r.lastReviewerRun <= lastEdit ? 'then launch the reviewers it names and wait for their reports' : VERDICT_LINE);
     }
     // A normal verdict accepted here is written down when the push goes through (see writeAcceptedReview).
     // lastEdit: the change the guard really judged by (a verified tree relaxes it), so a squash is a normal review here too.
@@ -588,7 +697,27 @@ function openNotesCheck(r) {
     const open = r && Array.isArray(r.openReviewNotes) ? r.openReviewNotes : [];
     if (open.length && typeof scan.openNotesMessage === 'function') list = scan.openNotesMessage(open);
   } catch (e) { list = ''; }
-  if (list) deny('a reviewer note has no outcome yet, so this cannot be published.\n' + list);
+  // 2026-12-15 (owner, 1.5.0 item 35): the first line also names the check, the notes and the one command (words only; the list stays as it was).
+  // A note the note check already refuted only needs its answer line (notes.mjs answer prints it); any other open note
+  // needs the independent note check first (note-check.mjs, with the task's saved reviewer reports), unless it is fixed
+  // in code with a passing test, or the owner decides it.
+  if (list) {
+    let line = '';
+    try {
+      const open = r.openReviewNotes;
+      const refuted = new Set((Array.isArray(r.reviewRefutable) ? r.reviewRefutable : []).map((x) => x && x.n));
+      const ids = (xs) => xs.map((n) => 'N' + n.n).join(', ');
+      const done = open.filter((n) => refuted.has(n.n)), left = open.filter((n) => !refuted.has(n.n));
+      const t = taskOf();
+      const answer = gateTool('notes.mjs') + ' answer --refuted ' + done.map((n) => 'N' + n.n).join(',') + ' --repo ' + repoWord();
+      const check = t.notes ? gateTool('note-check.mjs') + ' --brief --notes ' + notesWord() + ' --reports ' + (t.reviews.length ? shellWord(t.reviews.join(',')) : '<the saved reviewer reports, comma-separated>') + ' --repo ' + repoWord()
+        : gateTool('notes.mjs') + ' list --open --repo ' + repoWord();
+      if (left.length) pushChecks.push({ kind: 'notes', check: 'an outcome for reviewer note' + (left.length > 1 ? 's ' : ' ') + ids(left), state: 'open', command: check, after: t.notes ? 'launch its LAUNCH line; a note it refutes is answered with its `NOTE <n>: refuted — …` line, a real one is fixed with a test, a Question waits for the owner' : '' });
+      if (done.length) pushChecks.push({ kind: 'notes-answer', check: 'the answer line of refuted note' + (done.length > 1 ? 's ' : ' ') + ids(done), state: 'refuted by the note check, not answered yet', command: answer, after: 'then send the lines it prints alone, in a message with no tool call' });
+      line = ' Check: an outcome for reviewer note' + (open.length > 1 ? 's ' : ' ') + ids(open) + ' — open. Run: ' + (left.length ? check : answer) + '. ' + RUN_IT;
+    } catch (e) { line = ''; }
+    deny('a reviewer note has no outcome yet, so this cannot be published.' + line + '\n' + list);
+  }
 }
 
 // The first top-level folder that holds changed code but no matching receipt whose
@@ -775,7 +904,8 @@ function checkGhPublish(g, raw) {
       // stay as they were); only the draft-only evidence rule (item 6) is withheld.
       else if (/^--draft=(?:false|0|no|off)$/i.test(x)) draftOff = true;
     }
-    if (act === 'create' && base === null) missing('an explicit `--base` on `gh pr create` (never rely on the default base; the base is ' + INTEGRATION_HINT + ')', 'gh pr create --draft --base <integration branch> --title "<title>" --body "<body>"');
+    // 2026-12-15 (owner, 1.5.0 item 35): the three PR refusals below name their check and state too (words only).
+    if (act === 'create' && base === null) missingCheck('pr-base', 'an explicit `--base` on `gh pr create` (never rely on the default base; the base is ' + INTEGRATION_HINT + ')', 'the `--base` of this `gh pr create`', 'missing', 'gh pr create --draft --base <integration branch> --title "<title>" --body "<body>"');
     if (base !== null) {
       if (isProd(base)) deny('PR base `' + base + '` — CLAUDE.md: PRs target the integration branch only, never main/master/prod/release/*.');
       else if (!isIntegration(base)) ask('PR base `' + base + '` is not the integration branch (' + INTEGRATION_HINT + ')');
@@ -790,9 +920,9 @@ function checkGhPublish(g, raw) {
         if (!branch || branch === 'HEAD' || (head !== null && head !== branch)) deny('PR head must be the verified checked-out branch.');
         const commit = gitRaw(['rev-parse', '--verify', 'HEAD^{commit}']).trim();
         const upstream = git(['rev-parse', '--verify', '@{u}^{commit}']);
-        if (!upstream || upstream !== commit) missing('the verified branch on the remote: the PR upstream must be the checked-out HEAD', 'git push -u origin ' + (branch && branch !== 'HEAD' ? branch : '<branch>'));
+        if (!upstream || upstream !== commit) missingCheck('upstream', 'the verified branch on the remote: the PR upstream must be the checked-out HEAD', 'the remote branch of ' + (branch && branch !== 'HEAD' ? branch : 'this branch') + ' at the checked-out HEAD ' + commit.slice(0, 10), !upstream ? 'missing (the branch has no upstream)' : 'behind or apart (the upstream is ' + upstream.slice(0, 10) + ')', 'git push -u origin ' + (branch && branch !== 'HEAD' ? branch : '<branch>'));
         if (base && isIntegration(base)) gateCheck(base, { draft: draft && !draftOff });
-        else missing('an integration base for the PR, so its evidence can be checked (' + INTEGRATION_HINT + ')', 'gh pr create --draft --base <integration branch> --title "<title>" --body "<body>"');
+        else missingCheck('pr-base', 'an integration base for the PR, so its evidence can be checked (' + INTEGRATION_HINT + ')', 'the `--base` of this `gh pr create`', 'not an integration branch', 'gh pr create --draft --base <integration branch> --title "<title>" --body "<body>"');
       } catch { deny('PR verification could not be completed. Resolve missing repository or evidence before publishing.'); }
     }
     return;
@@ -1340,6 +1470,7 @@ try {
 }
 
 if (publishing && outOfTime) emit('deny', TIME_UP);
-if (!verdict || verdict.d !== 'deny') writeAcceptedReview();
+// 2026-12-15 (owner, 1.5.0 item 28): the push check's dry run writes no review record; the push that follows writes it, as before.
+if (!dryRun && (!verdict || verdict.d !== 'deny')) writeAcceptedReview();
 if (verdict) emit(verdict.d, verdict.r);
 allow();

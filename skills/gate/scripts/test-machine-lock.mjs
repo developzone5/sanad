@@ -260,7 +260,18 @@ export async function runHeld(words, { waitMs, stepMs, say = (l) => process.stde
   const free = await holdTestMachine(THIS_PC, 'check', tool, { alone: true, say, ...(waitMs === undefined ? {} : { waitMs }), ...(stepMs === undefined ? {} : { stepMs }) });
   if (!free) { say('TEST MACHINE: this PC stayed busy with another heavy job; the command did not run. Run it again when that job ends.'); return 2; }
   try {
+    // 2026-12-15 (owner, 1.5.0 items 33 and 34: "on one PC every heavy run (tests, builds, proofs, the full suite) uses at
+    // most half of the cores or sanad.cores"): once this PC is held, the command is held to the same core limit as the
+    // round and the proof (cores.mjs holdToLimit: Windows affinity, Linux taskset, macOS background priority), and on macOS
+    // or under the memory floor its runner gets the worker count (workerArgs). A process already held (a step of a held
+    // round) costs nothing. cores.mjs is copied beside this file to the test machine; without it the command runs as before.
+    const held = await holdCores(say);   // first: SANAD_CORES goes into the environment launchOf copies
     const how = await launchOf(list);
+    if (held && held.workers) {
+      const plan = held.workerArgs([how.file, ...how.args], held.workers);
+      say(plan.line);
+      if (plan.flag) how.args = plan.argv.slice(1);
+    }
     return await new Promise((resolve) => {
       let child;
       try { child = spawn(how.file, how.args, { stdio, env: how.env, cwd: how.cwd, windowsHide: true, ...(how.verbatim ? { windowsVerbatimArguments: true } : {}) }); } catch (e) { say(`TEST MACHINE: the command could not start (${e.code || e.message})`); resolve(127); return; }
@@ -272,6 +283,28 @@ export async function runHeld(words, { waitMs, stepMs, say = (l) => process.stde
       child.on('close', (code) => done(code === null ? 1 : code));
     });
   } finally { free(); }
+}
+
+// 2026-12-15 (owner, 1.5.0 items 33 and 34): this process held to the core limit of this PC (cores.mjs), its lines said:
+// { workers, workerArgs } or null (no cores.mjs here, or nothing to hand). The second PC counts only when the owner asked for
+// it in this task (second-pc.mjs taskThere, not copied to the test machine: without it, this PC's limit).
+async function holdCores(say) {
+  let cores;
+  try { cores = await import('./cores.mjs'); } catch { return null; }
+  let host = '';
+  try {
+    const { taskThere } = await import(new URL('../../../scripts/remote/second-pc.mjs', import.meta.url));
+    let top = process.cwd();
+    try { top = (await import('node:child_process')).execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: top, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], timeout: 15000 }).trim() || top; } catch { /* not a repository */ }
+    const task = taskThere(top);
+    host = task ? task.host : '';
+  } catch { host = ''; }
+  try {
+    const h = cores.holdToLimit({ cwd: process.cwd(), host });
+    const line = cores.heldLine(h, 'this command');
+    if (line) for (const l of line.split('\n')) say(l);
+    return { workers: h.workers || 0, workerArgs: cores.workerArgs };
+  } catch { return null; }
 }
 
 // This file is the script Node was asked to run (real paths, as is-main.mjs; that file is not copied beside this one).

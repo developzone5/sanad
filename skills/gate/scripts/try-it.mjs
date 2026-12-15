@@ -1,0 +1,448 @@
+#!/usr/bin/env node
+// try-it.mjs — before the push question, a way for the owner to try the change himself.
+//
+// 2026-12-15 (owner, 1.5.0 item 11): "Before asking for the push, for any change whose behaviour can be tried, Sanad stops
+// and gives the owner a way to try it. The way in, in order: first the API's own docs page such as Swagger, switched on by a
+// local-only setting when it is off; else the project's frontend; else ready requests. It also gives a test account, short
+// steps, and what the owner should see. No repository code is changed for this. What it finds is saved once per
+// repository, outside the repository."
+//   `find` looks for the way in, plain cases only (exact file names, exact package entries); anything else is "not sure"
+//   and falls to the next way in. No free wording is read. What it finds is saved in Sanad's state folder
+//   (<state>/try-it/<repository folder name>-<12 hex of its common git folder>.json, the key browser-check.mjs uses for its
+//   accounts record: one per repository, shared by its work trees), and reused next time; `--refresh` finds again.
+//   A docs page that is off outside Development is switched on by a setting for the local run only (an environment
+//   variable on the start command): no repository file is written or changed, by `find` or by `plan`.
+// 2026-12-15 (owner, 1.5.0 item 12): "Sanad tries the exact path itself, in a browser, before giving it. Trying by API does
+// not count." `plan` prints the owner's message only after a passing run in a real browser (browser-check.mjs run, the
+// installed Edge or Chrome) is recorded for this very plan by `tried`: the plan's hash (its way in, steps and user step)
+// is bound to that one run, of the code as it is now. A run that is not a browser run (curl, fetch) is never recorded. A
+// changed plan needs a new run: one run is bound to one plan only. Until then: "TRY IT FIRST: …", exit 1.
+//   A project with no page at all (no docs page, no frontend: the ready-requests way) has nothing to open in a browser;
+//   its plan says so in one line instead of claiming a browser run.
+// 2026-12-15 (owner, 1.5.0 item 13): "The steps end with the action a real user takes, for example signing in as the new
+// account, not with a look at an admin screen." The steps file holds that action in its own required field, `userStep`,
+// printed last; a plan without it is refused.
+//
+// The steps file, written by the builder (in the task's notes folder):
+//   { "way": "<optional: a path, or an address on the way in found>", "steps": ["<short step>", ...],
+//     "userStep": "<the action a real user takes, e.g. sign in as the new account>", "see": "<what the owner should see>",
+//     "requests": ["curl ...", ...] }   (requests: the ready-requests way only)
+//
+// Usage: node try-it.mjs find --repo <repo> [--refresh]
+//        node try-it.mjs plan --repo <repo> --notes <dir> --account "<test account: user name, never a password>" --steps-file <json>
+//        node try-it.mjs plan --nothing "<reason: a text-only change, no runnable surface>"
+//        node try-it.mjs tried --repo <repo> --notes <dir> --steps-file <json>     (after browser-check.mjs run passed)
+// Exit 0: found / printed / recorded. 1: held (TRY IT FIRST) or not recorded (the line says why). 2: usage error.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
+import { siteKey, insideRepo, lastRun, BROWSER_CHANNELS } from './browser-check.mjs';
+import { workTreeId } from './kept.mjs';
+
+export const VERSION = 1;
+class UsageError extends Error {}
+const usage = (m) => new UsageError(m);
+const slash = (p) => String(p).replace(/\\/g, '/');
+// One shell word for Git Bash, as browser-check.mjs word.
+const word = (p) => { const v = slash(p); return /^[A-Za-z0-9_\/.:=,@%+~-]+$/.test(v) ? v : `'${v.replace(/'/g, `'\\''`)}'`; };
+const SELF = fileURLToPath(import.meta.url);
+const BROWSER_CHECK = path.join(path.dirname(SELF), 'browser-check.mjs');
+export const TRIED = 'try-it-tried.json';
+export const HOLD = 'TRY IT FIRST: run the path in the browser yourself: ';
+
+const stateDir = (env) => env.SANAD_STATE_DIR || path.join(os.homedir(), '.claude', 'state');
+const git = (cwd, args) => { try { return execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024, timeout: 30000 }); } catch { return null; } };
+const topOf = (repo) => { const t = git(path.resolve(repo), ['rev-parse', '--show-toplevel']); return path.resolve(t ? t.trim() : repo); };
+/** The saved way in of a repository: one file per repository in the state folder, never inside the repository. */
+export const wayFile = (repo, env = process.env) => path.join(stateDir(env), 'try-it', `${siteKey(repo)}.json`);
+export const requestsFile = (repo, env = process.env) => path.join(stateDir(env), 'try-it', `${siteKey(repo)}.requests.sh`);
+const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
+function writeFile(file, text) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const temp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(temp, text);
+  fs.renameSync(temp, file);
+}
+// A file Sanad writes for this tool, refused when it would lie inside the repository (state folder or notes folder set
+// inside it): Sanad never adds its files to a project.
+function outside(file, repo, what) {
+  const inside = insideRepo(file, repo);
+  if (inside) throw usage(`${what} ${slash(file)} would be inside the repository ${slash(inside)}: Sanad never adds its files there`);
+  return file;
+}
+
+// ---- the files looked at ---------------------------------------------------------------------------------------
+
+const SKIP = new Set(['.git', 'node_modules', 'bin', 'obj', 'dist', 'build', 'target', '.venv', 'venv', '__pycache__', '.next', 'out', 'coverage', 'vendor', '.vs', '.idea']);
+const MAX_DEPTH = 5;   // path parts: the top folder's files and four folders below it
+const MAX_BYTES = 2 * 1024 * 1024;
+/** The repository's files, relative with "/": git's tracked and untracked files (its ignore rules kept), or a walk
+ *  outside git; deep folders and build or package folders are left out. */
+export function listFiles(top) {
+  const keep = (f) => { const parts = f.split('/'); return parts.length <= MAX_DEPTH && !parts.some((s) => SKIP.has(s)); };
+  const listed = git(top, ['ls-files', '-co', '--exclude-standard', '-z']);
+  if (listed !== null) return listed.split('\0').filter(Boolean).map(slash).filter(keep).sort();
+  const out = [];
+  const walk = (dir, rel, depth) => {
+    let entries = [];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      if (SKIP.has(e.name)) continue;
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory() && depth + 1 < MAX_DEPTH) walk(path.join(dir, e.name), r, depth + 1);
+      else if (e.isFile()) out.push(r);
+    }
+  };
+  walk(top, '', 0);
+  return out.sort();
+}
+const read = (top, rel) => { try { const f = path.join(top, rel); return fs.statSync(f).size > MAX_BYTES ? '' : fs.readFileSync(f, 'utf8'); } catch { return ''; } };
+const json = (text) => { try { return JSON.parse(text); } catch { return null; } };
+const base = (f) => f.split('/').pop();
+const dirOf = (f) => path.posix.dirname(f);
+const inDir = (dir, name) => (dir === '.' ? name : `${dir}/${name}`);
+const under = (dir, f) => dir === '.' || f.startsWith(`${dir}/`);
+const LOCAL = /^https?:\/\/(?:localhost|127\.0\.0\.1):\d{2,5}$/i;
+
+// ---- way 1: the API's own docs page ----------------------------------------------------------------------------
+
+// ASP.NET: a PackageReference of Swashbuckle or NSwag in a .csproj; the address from its own launch profile.
+const ASPNET_DOCS = /<PackageReference\s+Include\s*=\s*"(Swashbuckle\.AspNetCore(?:\.SwaggerUI)?|NSwag\.AspNetCore)"/i;
+function aspnetDocs(top, files) {
+  const hits = [];
+  for (const f of files.filter((x) => /\.csproj$/i.test(x))) { const m = ASPNET_DOCS.exec(read(top, f)); if (m) hits.push({ f, pkg: m[1] }); }
+  if (!hits.length) return null;
+  if (hits.length > 1) return { unsure: `ASP.NET: ${hits.length} projects reference an API docs package (${hits.map((h) => h.f).join(', ')}): not sure which one is the API` };
+  const { f, pkg } = hits[0];
+  const dir = dirOf(f);
+  const profiles = (json(read(top, inDir(dir, 'Properties/launchSettings.json'))) || {}).profiles;
+  let url = '', devInProfile = false;
+  for (const pr of profiles && typeof profiles === 'object' ? Object.values(profiles) : []) {
+    if (!pr || pr.commandName !== 'Project' || typeof pr.applicationUrl !== 'string') continue;
+    const urls = pr.applicationUrl.split(';').map((s) => s.trim().replace(/\/+$/, ''));
+    url = urls.find((u) => /^http:/i.test(u) && LOCAL.test(u)) || urls.find((u) => LOCAL.test(u)) || '';
+    if (!url) continue;
+    devInProfile = Boolean(pr.environmentVariables && pr.environmentVariables.ASPNETCORE_ENVIRONMENT === 'Development');
+    break;
+  }
+  // Switched off outside Development: the template's `if (app.Environment.IsDevelopment())` around the docs calls, in
+  // Program.cs or Startup.cs of that project. Not found: not sure, and the switch is named for the case it is off.
+  const code = ['Program.cs', 'Startup.cs'].map((n) => read(top, inDir(dir, n))).join('\n');
+  const usesDocs = /\bUse(?:Swagger(?:UI|Ui|Ui3)?|OpenApi)\s*\(/.test(code);
+  const devOnly = usesDocs && /\.IsDevelopment\s*\(\s*\)/.test(code);
+  const needSwitch = !devInProfile && (!usesDocs || devOnly);
+  const sw = 'ASPNETCORE_ENVIRONMENT=Development';
+  return { way: {
+    kind: 'docs', tech: `ASP.NET, ${pkg}`, url: `${url || 'http://localhost:5000'}/swagger`,
+    start: `${needSwitch ? `${sw} ` : ''}dotnet run --project ${word(f)}`,
+    switchOn: needSwitch ? `${sw} on the start command (for this local run only; no repository file changes)${devOnly ? ': the docs page is on in Development only' : ': if the docs page does not open'}` : '',
+    note: [url ? '' : 'no local address in Properties/launchSettings.json: the address is the one the app prints when it starts (default http://localhost:5000)',
+      devInProfile ? 'its launch profile already runs it in Development, so the docs page is on' : ''].filter(Boolean).join('; '),
+  } };
+}
+
+// FastAPI: an exact "fastapi" entry in requirements.txt or pyproject.toml; its docs page is /docs unless the code turns
+// it off (docs_url=None or openapi_url=None: no local-only switch, so not sure).
+const FASTAPI_REQ = /^\s*fastapi(?:\[[^\]]*\])?(?=\s*(?:[=<>~!;#]|$))/im;
+const FASTAPI_PYPROJECT = /^\s*(?:["']fastapi(?:\[[^\]]*\])?\s*(?:[=<>~!;][^"']*)?["']\s*,?|fastapi\s*=.*)\s*$/im;
+function fastapiDocs(top, files) {
+  const deps = files.filter((f) => (base(f) === 'requirements.txt' && FASTAPI_REQ.test(read(top, f))) || (base(f) === 'pyproject.toml' && FASTAPI_PYPROJECT.test(read(top, f))));
+  if (!deps.length) return null;
+  const off = files.filter((f) => /\.py$/.test(f) && /\b(?:docs_url|openapi_url)\s*=\s*None\b/.test(read(top, f)));
+  if (off.length) return { unsure: `FastAPI: ${off.join(', ')} sets docs_url or openapi_url to None: the docs page is off in the code, with no local-only switch` };
+  return { way: { kind: 'docs', tech: 'FastAPI', url: 'http://127.0.0.1:8000/docs', start: '', switchOn: '',
+    note: 'start the app as you do; the address is uvicorn\'s default (it prints its own when it starts)' } };
+}
+
+// Spring: a springdoc UI starter in pom.xml or build.gradle(.kts); switched off by an exact
+// springdoc.<swagger-ui|api-docs>.enabled=false line in application.properties, switched on for the local run by the
+// environment variables Spring reads before that file.
+const SPRINGDOC_UI = 'springdoc-openapi-(?:starter-webmvc-ui|starter-webflux-ui|ui|webflux-ui)';
+const SPRINGDOC_POM = new RegExp(`<artifactId>\\s*${SPRINGDOC_UI}\\s*</artifactId>`);
+const SPRINGDOC_GRADLE = new RegExp(`["']org\\.springdoc:${SPRINGDOC_UI}(?::[^"']*)?["']`);
+function springDocs(top, files) {
+  const hits = files.filter((f) => (base(f) === 'pom.xml' && SPRINGDOC_POM.test(read(top, f))) || (/^build\.gradle(?:\.kts)?$/.test(base(f)) && SPRINGDOC_GRADLE.test(read(top, f))));
+  const dirs = [...new Set(hits.map(dirOf))];
+  if (!dirs.length) return null;
+  if (dirs.length > 1) return { unsure: `Spring: ${dirs.length} modules use springdoc (${dirs.join(', ')}): not sure which one is the API` };
+  const dir = dirs[0];
+  const props = read(top, inDir(dir, 'src/main/resources/application.properties'));
+  const off = /^\s*springdoc\.(?:swagger-ui|api-docs)\.enabled\s*[=:]\s*false\s*$/m.test(props);
+  const port = (/^\s*server\.port\s*[=:]\s*(\d{2,5})\s*$/m.exec(props) || [])[1];
+  const maven = hits.some((f) => base(f) === 'pom.xml');
+  const runner = maven ? (files.includes(inDir(dir, 'mvnw')) ? './mvnw spring-boot:run' : 'mvn spring-boot:run') : (files.includes(inDir(dir, 'gradlew')) ? './gradlew bootRun' : 'gradle bootRun');
+  const sw = 'SPRINGDOC_APIDOCS_ENABLED=true SPRINGDOC_SWAGGERUI_ENABLED=true';
+  return { way: { kind: 'docs', tech: 'Spring, springdoc', url: `http://localhost:${port || 8080}/swagger-ui/index.html`,
+    start: `${dir === '.' ? '' : `cd ${word(dir)} && `}${off ? `${sw} ` : ''}${runner}`,
+    switchOn: off ? `${sw} on the start command (for this local run only; no repository file changes): application.properties turns the docs page off` : '',
+    note: port ? '' : 'no server.port in application.properties: the address is Spring\'s default port 8080 (the app prints its own when it starts)' } };
+}
+
+// Node: swagger-ui-express or @nestjs/swagger in package.json; the docs path and the port each from one exact literal in
+// the code (SwaggerModule.setup('<path>', …), .use('<path>', swaggerUi.serve, …), .listen(<port>)); more than one or none:
+// not sure.
+const deps = (pkg) => ({ ...(pkg && typeof pkg.dependencies === 'object' ? pkg.dependencies : {}), ...(pkg && typeof pkg.devDependencies === 'object' ? pkg.devDependencies : {}) });
+const SOURCE = /\.(?:[cm]?js|ts)$/;
+const NOT_SOURCE = /(?:^|\/)(?:tests?|__tests__|spec)\/|\.(?:test|spec)\.[cm]?[jt]s$/;
+const all = (re, text) => { const out = []; for (const m of text.matchAll(re)) out.push(m[1]); return out; };
+function nodeDocs(top, files) {
+  const hits = files.filter((f) => base(f) === 'package.json').map((f) => ({ f, pkg: json(read(top, f)) }))
+    .filter(({ pkg }) => { const d = deps(pkg); return 'swagger-ui-express' in d || '@nestjs/swagger' in d; });
+  if (!hits.length) return null;
+  if (hits.length > 1) return { unsure: `Node: ${hits.length} packages use a docs package (${hits.map((h) => h.f).join(', ')}): not sure which one is the API` };
+  const { f, pkg } = hits[0];
+  const dir = dirOf(f);
+  const nest = '@nestjs/swagger' in deps(pkg);
+  const code = files.filter((x) => under(dir, x) && SOURCE.test(x) && !NOT_SOURCE.test(x)).map((x) => read(top, x)).join('\n');
+  const paths = [...new Set(nest ? all(/SwaggerModule\.setup\(\s*['"`]\/?([^'"`]*)['"`]/g, code).map((p) => `/${p}`)
+    : all(/\.use\(\s*['"`](\/[^'"`]*)['"`]\s*,\s*swaggerUi\.serve\b/g, code))];
+  const ports = [...new Set(all(/\.listen\(\s*(?:process\.env\.PORT\s*(?:\|\||\?\?)\s*)?(\d{2,5})\s*[,)]/g, code))];
+  const tech = nest ? 'NestJS, @nestjs/swagger' : 'Express, swagger-ui-express';
+  if (paths.length !== 1) return { unsure: `${tech}: ${paths.length ? `${paths.length} docs paths` : 'no docs path'} found as one plain literal: not sure where the docs page is` };
+  if (ports.length !== 1) return { unsure: `${tech}: ${ports.length ? `${ports.length} ports` : 'no port'} found in a plain .listen(<port>): not sure of the address` };
+  const scripts = pkg && typeof pkg.scripts === 'object' ? pkg.scripts : {};
+  const script = ['start:dev', 'dev', 'start'].find((s) => typeof scripts[s] === 'string');
+  return { way: { kind: 'docs', tech, url: `http://localhost:${ports[0]}${paths[0].replace(/\/+$/, '') || '/'}`,
+    start: script ? `${dir === '.' ? '' : `cd ${word(dir)} && `}npm run ${script}` : '', switchOn: '', note: script ? '' : 'no start:dev, dev or start script: start the app as you do' } };
+}
+
+// ---- way 2: the project's frontend -----------------------------------------------------------------------------
+
+const FRONTENDS = [
+  { re: /^vite(?:\s+(?:dev|serve))?(?:\s|$)/, tech: 'Vite', port: 5173, config: /^vite\.config\.[cm]?[jt]s$/ },
+  { re: /^next\s+dev(?:\s|$)/, tech: 'Next.js', port: 3000, config: null },
+  { re: /^react-scripts\s+start(?:\s|$)/, tech: 'Create React App', port: 3000, config: /^\.env$/ },
+  { re: /^ng\s+serve(?:\s|$)/, tech: 'Angular', port: 4200, config: /^angular\.json$/ },
+];
+function frontend(top, files) {
+  const hits = [];
+  for (const f of files.filter((x) => base(x) === 'package.json')) {
+    const pkg = json(read(top, f));
+    const scripts = pkg && typeof pkg.scripts === 'object' && pkg.scripts ? pkg.scripts : {};
+    for (const name of ['dev', 'start']) {
+      const cmd = typeof scripts[name] === 'string' ? scripts[name].trim() : '';
+      const kind = FRONTENDS.find((k) => k.re.test(cmd));
+      if (kind) { hits.push({ f, name, cmd, kind }); break; }
+    }
+  }
+  if (!hits.length) return null;
+  if (hits.length > 1) return { unsure: `frontend: ${hits.length} packages have a dev server (${hits.map((h) => h.f).join(', ')}): not sure which one to open` };
+  const { f, name, cmd, kind } = hits[0];
+  const dir = dirOf(f);
+  const flag = (/(?:^|\s)(?:--port[=\s]|-p\s+)(\d{2,5})(?=\s|$)/.exec(cmd) || [])[1];
+  // A port set in the framework's own config file is not read: the address is the default, and said so.
+  const configPort = !flag && kind.config && files.some((x) => dirOf(x) === dir && kind.config.test(base(x)) && /\bPORT\b|\bport\b/.test(read(top, x)));
+  const runner = files.includes(inDir(dir, 'pnpm-lock.yaml')) ? 'pnpm' : files.includes(inDir(dir, 'yarn.lock')) ? 'yarn' : 'npm run';
+  return { way: { kind: 'frontend', tech: kind.tech, url: `http://localhost:${flag || kind.port}/`,
+    start: `${dir === '.' ? '' : `cd ${word(dir)} && `}${runner} ${name}`, switchOn: '',
+    note: configPort ? `a port may be set in ${kind.tech}'s own config: the dev server prints its address when it starts` : '' } };
+}
+
+// ---- find: the way in, in order --------------------------------------------------------------------------------
+
+export const LABEL = { docs: 'the API\'s own docs page', frontend: 'the project\'s frontend', requests: 'ready requests' };
+/** The way in of a repository, found now: { way, skipped } (skipped: why an earlier way was not used). */
+export function detect(top) {
+  const files = listFiles(top);
+  const skipped = [];
+  const take = (results) => {
+    const ways = [];
+    for (const r of results) { if (r && r.unsure) skipped.push(r.unsure); if (r && r.way) ways.push(r.way); }
+    if (ways.length > 1) { skipped.push(`${ways.length} kinds of docs page found (${ways.map((w) => w.tech).join('; ')}): not sure which one is the API`); return null; }
+    return ways[0] || null;
+  };
+  const docs = take([aspnetDocs, fastapiDocs, springDocs, nodeDocs].map((d) => d(top, files)));
+  if (docs) return { way: docs, skipped };
+  const front = take([frontend(top, files)]);
+  if (front) return { way: front, skipped };
+  return { way: { kind: 'requests', tech: '', url: '', start: '', switchOn: '', note: 'no API docs page and no frontend found for sure: the plan writes the ready requests to the state folder' }, skipped };
+}
+/** The saved way in of a repository, found and saved once outside the repository; `refresh` finds it again. */
+export function find(repo, { refresh = false, env = process.env } = {}) {
+  const top = topOf(repo);
+  const file = outside(wayFile(top, env), top, 'the saved way in');
+  const old = refresh ? null : readJson(file);
+  if (old && old.version === VERSION && old.way && typeof old.way.kind === 'string') return { record: old, file, reused: true };
+  const { way, skipped } = detect(top);
+  const record = { version: VERSION, repo: slash(top), at: new Date().toISOString(), way, skipped };
+  writeFile(file, JSON.stringify(record, null, 2) + '\n');
+  return { record, file, reused: false };
+}
+function wayLines(way) {
+  return [
+    `TRY-IT WAY: ${LABEL[way.kind] || way.kind}${way.tech ? ` (${way.tech})` : ''} — ${way.url || 'no address'}`,
+    ...(way.start ? [`  start: ${way.start}`] : []),
+    ...(way.switchOn ? [`  switch on: ${way.switchOn}`] : []),
+    ...(way.note ? [`  note: ${way.note}`] : []),
+  ];
+}
+
+// ---- the plan ----------------------------------------------------------------------------------------------------
+
+const norm = (s) => String(s).normalize('NFC').replace(/\s+/g, ' ').trim();
+const text = (v) => typeof v === 'string' && Boolean(v.trim());
+/** The builder's steps file: { way, steps, userStep, see, requests }. userStep is required and is its own last step. */
+export function readSteps(raw) {
+  let s;
+  try { s = JSON.parse(raw); } catch { throw usage('the steps file is not valid JSON'); }
+  if (!s || typeof s !== 'object' || Array.isArray(s)) throw usage('the steps file is an object: {"way", "steps", "userStep", "see"}');
+  const out = [];
+  if (s.way !== undefined && !text(s.way)) out.push('way is a path or an address on the way in found');
+  const steps = s.steps === undefined ? [] : s.steps;
+  const stepsOk = Array.isArray(steps) && steps.every(text);
+  if (!stepsOk) out.push('steps is a list of short steps (texts)');
+  // 2026-12-15 (owner, 1.5.0 item 13): the last step is the action a real user takes, in its own field, never left out.
+  if (s.userStep === undefined || s.userStep === null) out.push(stepsOk && steps.length ? 'userStep is missing: the last step is the action a real user takes (for example: sign in as the new account); give it as userStep, not as the last of steps' : 'userStep is missing: the action a real user takes (for example: sign in as the new account), printed last');
+  else if (!text(s.userStep)) out.push('userStep is empty: it is the action a real user takes (for example: sign in as the new account)');
+  else if (stepsOk && steps.some((x) => norm(x) === norm(s.userStep))) out.push('userStep repeats one of steps: it is the last step, given once, in userStep only');
+  if (!text(s.see)) out.push('see is what the owner should see once the user step is done');
+  if (s.requests !== undefined && !(Array.isArray(s.requests) && s.requests.length && s.requests.every((r) => text(r) && /^curl\s/.test(r.trim()) && !/[\r\n]/.test(r)))) out.push('requests is a list of one-line curl commands');
+  if (out.length) throw usage(`the steps file: ${out.join('; ')}`);
+  return { way: s.way === undefined ? '' : s.way.trim(), steps: steps.map((x) => x.trim()), userStep: s.userStep.trim(), see: s.see.trim(), requests: s.requests ? s.requests.map((r) => r.trim()) : [] };
+}
+/** The address the owner opens: the way in found, or a page on it the steps file names. Another address would skip the
+ *  order of the ways in, so it is refused. */
+export function wayUrl(way, given) {
+  if (!given) return way.url;
+  if (way.kind === 'requests') {
+    if (!/^https?:\/\/[^\s@]+$/.test(given)) throw usage('way, for ready requests, is the app\'s http(s) address');
+    return given;
+  }
+  const origin = new URL(way.url).origin;
+  if (given.startsWith('/')) return origin + given;
+  let at = null;
+  try { at = new URL(given); } catch { at = null; }
+  if (!at || at.origin !== origin || /@/.test(given)) throw usage(`way is a page on the way in found (${origin}): ${LABEL[way.kind]} comes first in the order, and no other address is given to the owner`);
+  return given;
+}
+/** The plan's hash: its way in, its steps and its user step. One browser run is bound to one hash. */
+export const planHash = (url, s) => createHash('sha256').update(JSON.stringify([norm(url), s.steps.map(norm), norm(s.userStep)])).digest('hex');
+
+// Why the plan is held, or '' when a passing browser run of this very plan, of the code as it is now, is recorded.
+function heldBecause(top, notes, hash) {
+  const rec = readJson(path.join(notes, TRIED));
+  const run = lastRun(notes);
+  if (!rec || typeof rec.hash !== 'string') return 'no browser run of this plan is recorded';
+  if (rec.hash !== hash) return 'the plan changed since its browser run: a changed plan needs a new run';
+  if (!run || run.at !== rec.runAt) return 'the browser run recorded for this plan is gone or was replaced: run it again';
+  if (!run.passed) return 'the recorded run did not pass in a browser';
+  const tree = workTreeId(top);
+  if (!tree || tree !== run.tree) return 'the code changed since the browser run: run it again';
+  return '';
+}
+const holdCommand = (top, notes, stepsFile) => `node ${word(BROWSER_CHECK)} run --notes ${word(notes)} --repo ${word(top)} && node ${word(SELF)} tried --repo ${word(top)} --notes ${word(notes)} --steps-file ${word(stepsFile)}`;
+const need = (o, keys, cmd) => { for (const k of keys) if (!text(o[k])) throw usage(`${cmd} needs --${k}`); };
+
+export function plan(o, env = process.env) {
+  if (o.nothing !== undefined) {
+    if (!text(o.nothing)) throw usage('--nothing needs the reason: "<a text-only change, no runnable surface>"');
+    if (o['steps-file'] !== undefined) throw usage('--nothing goes alone: a change with a way to try it gives --steps-file, not --nothing');
+    return { code: 0, lines: [`nothing to try: ${norm(o.nothing)}`] };
+  }
+  if (o['steps-file'] === undefined) throw usage('plan needs --steps-file <json> (the way, steps, userStep, see), or --nothing "<reason>" for a change with nothing to try');
+  need(o, ['repo', 'notes', 'steps-file', 'account'], 'plan');
+  const top = topOf(o.repo);
+  const notes = outside(path.resolve(o.notes), top, 'the notes folder');
+  const stepsFile = path.resolve(o['steps-file']);
+  let raw;
+  try { raw = fs.readFileSync(stepsFile, 'utf8'); } catch { throw usage(`no steps file at ${slash(stepsFile)}: write it ({"steps": [...], "userStep": "...", "see": "..."})`); }
+  const s = readSteps(raw);
+  const { record } = find(top, { env });
+  const way = record.way;
+  const url = wayUrl(way, s.way);
+  const lines = [];
+  if (way.kind === 'requests') {
+    if (!s.requests.length) throw usage('the way in is ready requests (no API docs page and no frontend found): the steps file needs "requests": ["curl ...", ...]');
+    const file = outside(requestsFile(top, env), top, 'the ready requests');
+    writeFile(file, ['#!/usr/bin/env bash', '# Ready requests to try the change (written by try-it.mjs; outside the repository).', ...s.requests, ''].join('\n'));
+    lines.push(`TRY IT: ${LABEL.requests}${url ? ` — ${url}` : ''}`, `  requests: ${slash(file)}`, ...s.requests.map((r) => `    ${r}`),
+      '  tried in a browser: no — this project has no page to open (no API docs page, no frontend)');
+  } else {
+    const hash = planHash(url, s);
+    const held = heldBecause(top, notes, hash);
+    if (held) return { code: 1, lines: [`${HOLD}${holdCommand(top, notes, stepsFile)}`, `  why: ${held}`] };
+    lines.push(`TRY IT: ${LABEL[way.kind]}${way.tech ? ` (${way.tech})` : ''} — ${url}`);
+  }
+  if (way.start) lines.push(`  start: ${way.start}`);
+  if (way.switchOn) lines.push(`  switch on: ${way.switchOn}`);
+  if (way.note) lines.push(`  note: ${way.note}`);
+  lines.push(`  account: ${norm(o.account)}`);
+  [...s.steps, s.userStep].forEach((x, i) => lines.push(`  ${i + 1}. ${norm(x)}`));
+  lines.push(`  you should see: ${norm(s.see)}`);
+  if (way.kind !== 'requests') { const run = lastRun(notes); lines.push(`  tried first by Sanad in the browser (${run.channel}, ${run.rows.length} row(s) passed, ${run.at})`); }
+  return { code: 0, lines };
+}
+
+// 2026-12-15 (owner, 1.5.0 item 12): the record of Sanad's own browser run of this plan. Only browser-check's record of a
+// finished run in a real browser, every row passed, of the code as it is now, is recorded; one run for one plan.
+export function tried(o, env = process.env) {
+  if (o.by !== undefined && norm(o.by).toLowerCase() !== 'browser') return { code: 1, lines: [`not recorded — a run by ${norm(o.by)} does not count: only a run in the browser does (browser-check.mjs run); an API run (curl, fetch) never counts`] };
+  need(o, ['repo', 'notes', 'steps-file'], 'tried');
+  const top = topOf(o.repo);
+  const notes = outside(path.resolve(o.notes), top, 'the notes folder');
+  let raw;
+  try { raw = fs.readFileSync(path.resolve(o['steps-file']), 'utf8'); } catch { throw usage(`no steps file at ${slash(path.resolve(o['steps-file']))}`); }
+  const s = readSteps(raw);
+  const { record } = find(top, { env });
+  if (record.way.kind === 'requests') return { code: 1, lines: ['not recorded — the way in is ready requests: there is no page to open in a browser'] };
+  const hash = planHash(wayUrl(record.way, s.way), s);
+  const run = lastRun(notes);
+  if (!run) return { code: 1, lines: [`not recorded — no finished browser run in ${slash(notes)}: run ${word(BROWSER_CHECK)} run first`] };
+  if (!BROWSER_CHANNELS.includes(run.channel)) return { code: 1, lines: [`not recorded — the recorded run was not in a browser (${run.channel || 'no browser named'}): an API run (curl, fetch) does not count`] };
+  if (!run.passed) return { code: 1, lines: ['not recorded — the browser run did not pass: fix it and run it again'] };
+  const tree = workTreeId(top);
+  if (!tree || tree !== run.tree) return { code: 1, lines: ['not recorded — the browser run read other code: run it again on the code as it is now'] };
+  const file = path.join(notes, TRIED);
+  const old = readJson(file);
+  const bound = old && old.bound && typeof old.bound === 'object' ? { ...old.bound } : {};
+  if (bound[run.at] && bound[run.at] !== hash) return { code: 1, lines: ['not recorded — this browser run was recorded for another plan: a changed plan needs a new browser run'] };
+  bound[run.at] = hash;
+  writeFile(file, JSON.stringify({ hash, runAt: run.at, channel: run.channel, tree: run.tree, at: new Date().toISOString(), bound }, null, 2) + '\n');
+  return { code: 0, lines: [`TRIED IN THE BROWSER: ${run.channel}, ${run.rows.length} row(s) passed — the plan can be given now (try-it.mjs plan)`] };
+}
+
+// ---- the command line ------------------------------------------------------------------------------------------
+
+function parse(argv) {
+  const o = {};
+  for (let i = 0; i < argv.length; i++) {
+    const k = argv[i];
+    if (k === '--refresh') { o.refresh = true; continue; }
+    if (!k.startsWith('--')) throw usage(`word ${i + 1} is not an option; quote a value that holds a space`);
+    if (argv[i + 1] === undefined || argv[i + 1].startsWith('--')) throw usage(`${k} needs a value`);
+    o[k.slice(2)] = argv[++i];
+  }
+  return o;
+}
+/** { code, out } for the command line. */
+export function main(argv, env = process.env) {
+  try {
+    const [cmd, ...rest] = argv;
+    const o = parse(rest);
+    if (cmd === 'find') {
+      if (!text(o.repo)) throw usage('find needs --repo');
+      const { record, file, reused } = find(o.repo, { refresh: Boolean(o.refresh), env });
+      const lines = [...wayLines(record.way), ...(record.skipped || []).map((x) => `  not used (not sure): ${x}`),
+        reused ? `  reused: ${slash(file)} (found ${record.at}; --refresh finds again)` : `  saved: ${slash(file)} (outside the repository; reused next time, --refresh finds again)`];
+      return { code: 0, out: lines.join('\n') + '\n' };
+    }
+    if (cmd === 'plan') { const r = plan(o, env); return { code: r.code, out: r.lines.join('\n') + '\n' }; }
+    if (cmd === 'tried') { const r = tried(o, env); return { code: r.code, out: r.lines.join('\n') + '\n' }; }
+    throw usage('give one of find, plan, tried');
+  } catch (e) {
+    if (e instanceof UsageError) return { code: 2, out: `TRY-IT: ${e.message}\n` };
+    throw e;
+  }
+}
+
+if (isMain(import.meta.url)) {
+  try {
+    const { code, out } = main(process.argv.slice(2));
+    (code === 2 ? process.stderr : process.stdout).write(out);
+    process.exitCode = code;
+  } catch (e) { process.stderr.write(`TRY-IT: ${e.message}\n`); process.exitCode = 1; }
+}

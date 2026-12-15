@@ -33,6 +33,12 @@ export const RECORD = 'second-pc.json';
 export const VERSION = 1;
 export const NOT_ASKED = 'NO-REMOTE: the owner did not ask for the second PC in this task; run on this PC.';
 export const NO_SETTING = 'NO-REMOTE: no sanad.remoteHost is set; run on this PC.';
+// 2026-12-15 (owner, 1.5.0 item 24): "The snapshot sent to the second PC uses a throwaway identity. Add a test that this
+// identity can never appear in a commit of the owner's branch." remote-sync.sh makes the snapshot commit (git commit-tree)
+// with this identity, set only for that one command (its snap_name / snap_email hold the same literal), and
+// hooks/precommit-guard.js refuses a commit or a push that carries it (its SNAPSHOT_IDENTITY holds the same literal).
+// hooks/tests/v15-snapshot-identity.test.mjs checks that the three agree.
+export const SNAPSHOT_IDENTITY = Object.freeze({ name: 'sanad-snapshot', email: 'sanad-snapshot@invalid' });
 
 const flat = (p) => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '');
 const gitGet = (top, key, env) => {

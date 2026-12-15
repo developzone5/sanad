@@ -141,6 +141,11 @@ export const TIME_LIMIT_TESTS = [
   // 2026-12-12 (Codex re-check PR 110 N16): add and close try the backlog lock once (waitMs 0) while the test holds it.
   ...inTool('skills/gate/tests/pr2-r2-backlog.test.mjs',
     '[r2 110 N16] add and close wait for the same lock: while another run holds it, neither writes'),
+  // 2026-12-15 (owner, 1.5.0 item 46): a suite run in the background is stopped when its code changes; the test waits up to
+  // 20 s for the run to start and up to 60 s for the job to end.
+  ...inTool('skills/gate/tests/v15-stale-run.test.mjs',
+    'a commit made during the suite run stops it, the run starts again on the new commit, and the old result is no check',
+    'a run started right after a stopped one passes with no manual cleanup: the stopped run\'s processes, temp files and lock are gone'),
 ];
 // The test files that stop a helper process (git, a hook, a script) after a limit. Any test of them can fail on that stop, so
 // these failures are the clock there: the stop itself, or an exit code that is null because the process was stopped.
@@ -157,7 +162,7 @@ export const HELPER_LIMIT_FILES = [
     'stop-gate-remote-tip.test.mjs', 'stop-gate-switch-other-folder.test.mjs', 'task-folder.test.mjs', 'timer-first-request.test.mjs',
     'welcome.test.mjs', 'workflow.test.js', 'pr1-codex-scan-stop.test.mjs', 'pr1-codex-switch-lock.test.mjs',
     'pr2-codex-retired-notice.test.mjs',
-    'pr3-codex-bot-session.test.mjs',
+    'pr3-codex-bot-session.test.mjs', 'v15-guard-messages.test.mjs', 'v15-retired-once.test.mjs',
   ].map((n) => 'hooks/tests/' + n),
   ...[
     'evidence.test.mjs', 'last3-recheck-notes.test.mjs', 'pr-watch.test.mjs', 'pr1-lock-heartbeat.test.mjs', 'pr1-red-proof-node-test.test.mjs', 'pr1-second-pc.test.mjs', 'project-checks-other-pc.test.mjs', 'proof-record-identity.test.mjs', 'proof-select.test.mjs', 'pr2-walk.test.mjs', 'real-walk.test.mjs',
@@ -167,7 +172,8 @@ export const HELPER_LIMIT_FILES = [
     'red-proof-warm-join.test.mjs', 'red-proof-z3.test.mjs', 'red-proof.test.mjs', 'review-brief.test.mjs', 'run-steps.test.mjs',
     'pr1-codex-redproof-project.test.mjs', 'pr1-codex-second-pc.test.mjs', 'pr2-r2-win-command.test.mjs',
     'pr2-r3-win-wrappers.test.mjs', 'pr2-r3-proof-launch.test.mjs', 'pr1-r4-bot-remote.test.mjs', 'pr2-r4-win-launch.test.mjs',
-    'pr2-r6-win-literal.test.mjs',
+    'pr2-r6-win-literal.test.mjs', 'v15-one-push-question.test.mjs', 'v15-red-proof-python.test.mjs',
+    'v15-rerun-scope.test.mjs', 'v15-try-it.test.mjs',
   ].map((n) => 'skills/gate/tests/' + n),
 ];
 export const HELPER_STOPPED = /\bspawn(?:Sync)? [^\n]* ETIMEDOUT\b|test timed out after \d+ms|Script execution timed out after \d+ms|Native probe must complete, not time out\.|gave no decision before the test stopped it|^\s*null !== \d+\s*$/m;
