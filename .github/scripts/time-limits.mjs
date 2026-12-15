@@ -172,7 +172,7 @@ export const HELPER_LIMIT_FILES = [
     'red-proof-warm-join.test.mjs', 'red-proof-z3.test.mjs', 'red-proof.test.mjs', 'review-brief.test.mjs', 'run-steps.test.mjs',
     'pr1-codex-redproof-project.test.mjs', 'pr1-codex-second-pc.test.mjs', 'pr2-r2-win-command.test.mjs',
     'pr2-r3-win-wrappers.test.mjs', 'pr2-r3-proof-launch.test.mjs', 'pr1-r4-bot-remote.test.mjs', 'pr2-r4-win-launch.test.mjs',
-    'pr2-r6-win-literal.test.mjs', 'v15-one-push-question.test.mjs', 'v15-red-proof-python.test.mjs',
+    'pr2-r6-win-literal.test.mjs', 'v15-one-push-commit.test.mjs', 'v15-one-push-question.test.mjs', 'v15-red-proof-python.test.mjs',
     'v15-rerun-scope.test.mjs', 'v15-try-it.test.mjs',
   ].map((n) => 'skills/gate/tests/' + n),
 ];
