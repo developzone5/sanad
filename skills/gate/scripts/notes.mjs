@@ -1814,7 +1814,17 @@ export function shipSteps({ repo, base, notes }) {
     `     git push -u origin ${quote(branch)}`,
     // 2026-12-09 (speed part 3 owner list, item 6): a notes folder with a space broke the printed --body-file path.
     `     gh pr create --draft --base ${quote(into)} --title ${dq(subject)} --body-file ${quote(slash(path.join(notes, 'pr-body.md')))}`,
+    // 2026-12-15 (owner, 1.5.0 item 49): a split task saves the address of each PR it opens; when an earlier PR of the
+    // series is open, series.mjs prints the one command that updates the block in its text, for the owner.
+    ...(splitCurrent(notes)
+      ? [`  6. Split task: once the PR is open, save its address (the line gh printed): node ${quote(slash(path.join(here, 'series.mjs')))} opened --notes ${quote(slash(notes))} --pr ${splitCurrent(notes)} --url <the PR's address>. When it prints a post command, give it to the owner.`]
+      : []),
   ];
+}
+
+// The current PR of a split task (split.json), or 0 when the task is not split or its file cannot be read.
+function splitCurrent(notes) {
+  try { const k = JSON.parse(fs.readFileSync(path.join(notes, 'split.json'), 'utf8')).current; return Number.isInteger(k) ? k : 0; } catch { return 0; }
 }
 
 export async function main(argv = process.argv.slice(2), out = (s) => process.stdout.write(s), err = (s) => process.stderr.write(s)) {

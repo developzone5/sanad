@@ -82,6 +82,7 @@ import * as ticketLinesTool from './check-ticket-lines.mjs';
 // 2026-12-12 (owner, PR 3 items 1 and 2): each role's model in the account's models, and the second reviewer.
 import { roleModel, secondReviewer, codexHere, codexRoleId, codexPick } from './models.mjs';
 import { launchBlock } from './promises.mjs';
+import { seriesBlock } from './series.mjs';
 // Read as a whole (PR 3 item 3): guidesFor names the expert guides of the stack; a stack.mjs without it gives none.
 import * as stackTool from './stack.mjs';
 
@@ -407,9 +408,21 @@ export function readScope(notesDir, ticketText = '') {
   // null: no notes folder to read it from; '' : the section was never written.
   let restsOn = null;
   if (notesDir) { try { restsOn = fs.readFileSync(path.join(notesDir, 'rests-on.md'), 'utf8').trim(); } catch { restsOn = ''; } }
-  if (words) return { words, from: 'scope', restsOn };
+  // 2026-12-15 (owner, 1.5.0 item 49): "The reviewer reads the block." A split task's series block travels with the scope.
+  // Only a split task's scope has the key, so every other scope keeps its shape.
+  let series = null;
+  if (notesDir) { try { series = seriesBlock(notesDir); } catch { series = null; } }
+  const more = series ? { series } : {};
+  if (words) return { words, from: 'scope', restsOn, ...more };
   const ticket = String(ticketText || '').trim();
-  return ticket ? { words: ticket, from: 'ticket', restsOn } : null;
+  return ticket ? { words: ticket, from: 'ticket', restsOn, ...more } : null;
+}
+// 2026-12-15 (owner, 1.5.0 item 49): "A finding that the block assigns to another PR of the series is checked against
+// that PR's real diff … The reviewer never takes the block's word without the diff."
+export const SERIES_RULE = 'A finding that this block assigns to another PR of the series is checked against that PR\'s real diff, never the block\'s word: run `node ' + path.join(here, 'series.mjs').replace(/\\/g, '/') + ' closes --repo <repo> --pr <this PR\'s address> --by <that PR\'s number> --where <file:line>`. Only its `CLOSED BY` answer lets you write `SERIES: <file:line> closed by PR #<n>; merge together or in order` in place of a note, with its `MERGE ORDER:` line; such a finding does not make the verdict "do not merge" by itself. A `BLOCKER STAYS` answer (that PR is not opened yet, or its diff does not remove or change the line) keeps the finding a note at its severity, with that line quoted.';
+export function seriesBriefBlock(series) {
+  if (!Array.isArray(series) || !series.length) return [];
+  return ['## This PR is one PR of a split task — the series block at the top of its PR text', '', ...series, '', SERIES_RULE, ''];
 }
 // 2026-12-15 (owner, 1.5.0 item 38): "Reviewers and the final reviewer get the section and treat a dependence that is
 // missing from it as a finding." The section as the planner wrote it, never rewritten by the tool.
@@ -424,7 +437,7 @@ export function scopeBlock(scope, { short = false } = {}) {
   if (!scope || !String(scope.words || '').trim()) return [];
   return ["## Scope — the owner's own words", '', SCOPE_HEAD, '', String(scope.words).trim(), '',
     scope.from === 'scope' ? "(saved in the notes folder as scope.md: the owner's own words for this PR)" : '(the ticket text: no scope.md was saved for this PR)', '',
-    short ? OUTSIDE_SHORT : OUTSIDE_RULE, '', ...restsOnBlock(scope.restsOn)];
+    short ? OUTSIDE_SHORT : OUTSIDE_RULE, '', ...restsOnBlock(scope.restsOn), ...seriesBriefBlock(scope.series)];
 }
 // ---- end of item 2's block ----
 

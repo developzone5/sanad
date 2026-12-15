@@ -191,6 +191,27 @@ test('[1.5.0 5, 8, 11, 14] a task split into two PRs walks from the plan stop to
   assert.ok(find < tryPlan && tryPlan < check, ready.join('\n'));
   assert.match(ok(runPrinted(commands([ready[find]])[0]), 'try-it find'), /^TRY-IT WAY: /m);
 
+  // 2026-12-15 (owner, 1.5.0 item 49): the PR text of PR 1 opens with the series block; the briefs carry it; "ready" holds
+  // while the PR text lacks the block of now.
+  const SERIES1 = ['<!-- sanad-series -->', '**This PR is PR 1 of 2 of one task.**', '- PR 1 of 2: this PR', '- PR 2 of 2: not opened yet',
+    'Left to another PR of this task:', `- T2 → PR 2 of 2 (not opened yet): ${T2}`, '<!-- /sanad-series -->'];
+  for (const f of ['brief.md', 'brief-fresh.md']) {
+    const text = fs.readFileSync(`${notes}/${f}`, 'utf8').split(/\r?\n/);
+    const at = text.indexOf(SERIES1[0]);
+    assert.ok(at > 0 && SERIES1.every((l, i) => text[at + i] === l), `${f} carries the series block:\n${text.join('\n')}`);
+    assert.ok(text.some((l) => /^A finding that this block assigns to another PR of the series is checked against that PR's real diff/.test(l)), f);
+  }
+  const body = ok(tool('sanad.mjs', ['pr-body', '--repo', repo, '--notes', notes]), 'pr-body');
+  assert.match(body, /^PR TEXT: the series block of now is at the top of \S+pr-body\.md \(PR text of a split task\)$/m, body);
+  const prText = fs.readFileSync(`${notes}/pr-body.md`, 'utf8').split(/\r?\n/);
+  assert.deepEqual(prText.slice(0, SERIES1.length), SERIES1, prText.join('\n'));
+  assert.doesNotMatch(tool('sanad.mjs', ['ready', '--repo', repo, '--notes', notes]).out, /series block/);
+  write(`${notes}/pr-body.md`, prText.slice(SERIES1.length).join('\n'));
+  const held = tool('sanad.mjs', ['ready', '--repo', repo, '--notes', notes]).out;
+  assert.match(held, /^READY NOT DONE — PR text: .*the series block at the top is missing or not the block of now \(run sanad\.mjs pr-body\)/m, held);
+  ok(tool('sanad.mjs', ['pr-body', '--repo', repo, '--notes', notes]), 'pr-body again');
+  assert.deepEqual(fs.readFileSync(`${notes}/pr-body.md`, 'utf8').split(/\r?\n/).slice(0, SERIES1.length), SERIES1);
+
   // PR 2: the saved split moves on. T1 is set aside for PR 1, T2 is live: the next round's check asks a test for T2 only.
   const moved = ok(tool('split.mjs', ['--notes', notes, '--current', '2']), 'split --current 2');
   assert.match(moved, /^SPLIT: this task has 2 PRs, PR 2 is the current one$/m, moved);

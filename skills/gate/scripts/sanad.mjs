@@ -1180,14 +1180,42 @@ export async function readyItems(f) {
     const ev = evidenceProblems(body, f, evidenceBlock(f));
     // The kept-as-one-job line was checked only by the removed step: it is checked here now (review note 1).
     const kept = f.top ? keptWords(f.top) : '';
+    // 2026-12-15 (owner, 1.5.0 item 49): a split task's PR text opens with the series block of now (series.mjs). Its
+    // tool-written lines are left out of the parked-words check only when the block is exactly the block of now.
+    const series = await seriesOf(f.notesDir);
+    const seriesBad = series && !series.opens(body) ? ['the series block at the top is missing or not the block of now (run sanad.mjs pr-body)'] : [];
+    // Blank lines in its place, so the line numbers the check names stay the file's own.
+    const checked = series && series.opens(body) ? body.replace(/\r\n/g, '\n').replace(series.block.join('\n'), '\n'.repeat(series.block.length - 1)) : body;
     const bad = [...(missingOneJob(body, kept) ? [`no "One job: <why this is one PR>" line, and the user kept this change as one PR ("${kept}")`] : []),
-      ...check(body).map((x) => `parked line ${x.line}`), ...placeholders(body, { blockChecked: !ev.length }).map((x) => `placeholder on line ${x.line}`), ...ev];
+      ...seriesBad, ...check(checked).map((x) => `parked line ${x.line}`), ...placeholders(body, { blockChecked: !ev.length }).map((x) => `placeholder on line ${x.line}`), ...ev];
     // 2026-12-12 (owner, PR 3 item 7, R1): the PR text is checked here only (the check-pr-body step is gone), so this item
     // names every problem, never the first four.
     bodyOk = !bad.length; bodyWhy = bad.length ? `${bad.length} problem(s): ${bad.join('; ')}` : 'clean, the evidence block is for this tree';
   }
   add('PR text', bodyOk, bodyWhy);
   return items;
+}
+
+// 2026-12-15 (owner, 1.5.0 item 49): the series block of a split task (series.mjs), or null when the task is not split.
+// Loaded only when the PR text is read or written.
+async function seriesOf(notesDir) {
+  if (!notesDir) return null;
+  const { seriesBlock, opensWith } = await import('./series.mjs');
+  // A split.json that cannot be read is named by split.mjs and the steps; here it gives no block.
+  let block = null;
+  try { block = seriesBlock(notesDir); } catch { return null; }
+  return block ? { block, opens: (text) => opensWith(text, block) } : null;
+}
+
+/** The PR text with the series block of now at its top (a split task only). Returns the line to print, or ''. */
+async function writeSeries(file, notesDir) {
+  const series = await seriesOf(notesDir);
+  const text = readText(file);
+  if (!series || !text) return '';
+  if (series.opens(text)) return `PR TEXT: the series block at the top of ${file.replace(/\\/g, '/')} is the block of now`;
+  const { withBlock } = await import('./series.mjs');
+  fs.writeFileSync(file, withBlock(text, series.block));
+  return `PR TEXT: the series block of now is at the top of ${file.replace(/\\/g, '/')} (PR text of a split task)`;
 }
 
 /** What a push the owner ordered left open. A green CI run clears nothing here: only the record does. */
@@ -1922,6 +1950,7 @@ export async function main(argv, print = (line) => process.stdout.write(line + '
     for (const l of block) print(l);
     if (o.cmd === 'pr-body') print(`(${timeLine(f)})`);
     if (o.cmd === 'pr-body' && !o.out && f.notesDir) print(writePrBody(path.join(f.notesDir, 'pr-body.md'), block));
+    if (o.cmd === 'pr-body' && !o.out && f.notesDir) { const s = await writeSeries(path.join(f.notesDir, 'pr-body.md'), f.notesDir); if (s) print(s); }
     if (o.cmd === 'pr-body' && f.notesDir) { const t = timerReport(f.notesDir).split('\n').pop(); if (t && !/no marks/.test(t)) print(`(timer, for the task-metrics line: ${t.trim()})`); }
     return 0;
   } catch (error) {

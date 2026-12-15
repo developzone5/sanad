@@ -30,9 +30,20 @@
 //                       --fact "<the fact that would make it P1>" --searched "<the files and folders searched for it>"
 //   pr-findings.mjs skip --file <findings.json> --step "<the step that did not run>" --why "<why>"
 //   pr-findings.mjs report --file <findings.json>
+//
+// 2026-12-15 (owner, 1.5.0 item 49): "A finding that the block assigns to another PR of the series is checked against that
+// PR's real diff: when the diff removes or fixes it, the finding is reported as "closed by PR #x; merge together or in
+// order" and does not make the verdict "do not merge" by itself. When that PR does not exist yet or its diff does not close
+// the finding, the finding stays a blocker, with one line saying so. The reviewer never takes the block's word without the
+// diff."
+//   pr-findings.mjs close --file <findings.json> --id F<n> --repo <repo> --pr <this PR's address> --by <m> [--head <ref>]
+//   runs series.mjs closes for the finding's own place. CLOSED BY: the finding is saved as closed by PR #m and the report
+//   prints "closed by PR #m; merge together or in order" and the merge-order line. Anything else: nothing is saved, the
+//   finding stays a blocker and the line says why (exit 1).
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { closes } from './series.mjs';
 
 export const SEVERITIES = ['P0', 'P1', 'P2'];
 // A question to answer before production: its own value, never P0, P1 or P2.
@@ -49,7 +60,7 @@ export const VERIFIED = {
 };
 // A finding of these severities needs a checking session of its own (D2).
 const OWN_SESSION = ['P0', 'P1'];
-export const USAGE = 'Usage: pr-findings.mjs add --file <findings.json> --severity P0|P1|P2 --where <file:line> --text "<the finding>" --verified session|test|repro|code-only [--session <its own checking session>] [--how "<test file or repro steps and result>"]\n       pr-findings.mjs add --file <findings.json> --severity release --where <file:line> --text "<the question>" --fact "<the fact that would make it P1>" --searched "<the files and folders searched>"\n       pr-findings.mjs skip --file <findings.json> --step "<the step that did not run>" --why "<why>"\n       pr-findings.mjs report --file <findings.json>';
+export const USAGE = 'Usage: pr-findings.mjs add --file <findings.json> --severity P0|P1|P2 --where <file:line> --text "<the finding>" --verified session|test|repro|code-only [--session <its own checking session>] [--how "<test file or repro steps and result>"]\n       pr-findings.mjs add --file <findings.json> --severity release --where <file:line> --text "<the question>" --fact "<the fact that would make it P1>" --searched "<the files and folders searched>"\n       pr-findings.mjs skip --file <findings.json> --step "<the step that did not run>" --why "<why>"\n       pr-findings.mjs close --file <findings.json> --id F<n> --repo <repo> --pr <this PR\'s address> --by <m> [--head <ref>]\n       pr-findings.mjs report --file <findings.json>';
 
 function read(file) {
   if (!fs.existsSync(file)) return { findings: [], skipped: [] };
@@ -91,6 +102,13 @@ export function report(data) {
   for (const f of judged) {
     lines.push(`${f.id} · severity ${f.severity} · ${f.where} · verified: ${VERIFIED[f.shown]}${f.shown === 'session' ? ` (${f.session})` : ''}${f.how ? ` — ${f.how}` : ''}`);
     lines.push(`   ${f.text}`);
+    if (f.closedBy) lines.push(`   closed by PR #${f.closedBy.pr}; merge together or in order — not "do not merge" by itself`);
+  }
+  // 2026-12-15 (owner, 1.5.0 item 49): the findings a later PR of the series closes, checked against its real diff.
+  const closed = judged.filter((f) => f.closedBy);
+  if (closed.length) {
+    lines.push(`CLOSED BY ANOTHER PR OF THE SERIES: ${closed.length} (${closed.map((f) => `${f.id} by PR #${f.closedBy.pr}`).join(', ')}); none makes the verdict "do not merge" by itself`);
+    for (const order of [...new Set(closed.map((f) => f.closedBy.order).filter(Boolean))]) lines.push(order);
   }
   const notRun = [
     ...judged.filter((f) => OWN_SESSION.includes(f.severity) && f.shown === 'code-only').map((f) => `the checking session of ${f.id} (severity ${f.severity}): ${f.why}`),
@@ -126,7 +144,7 @@ function args(argv) {
 export function main(argv) {
   const o = args(argv);
   const cmd = o._[0];
-  if (!['add', 'skip', 'report'].includes(cmd) || !o.file) throw new Error(USAGE);
+  if (!['add', 'skip', 'report', 'close'].includes(cmd) || !o.file) throw new Error(USAGE);
   if (o._.length > 1) throw new Error(`REFUSED: a bare word (${o._[1]}) is not read: give the severity as --severity P0|P1|P2\n${USAGE}`);
   const data = read(o.file);
   if (cmd === 'add') {
@@ -154,6 +172,20 @@ export function main(argv) {
     const me = judge(data.findings.filter((f) => f.severity !== RELEASE)).at(-1);
     return `RECORDED: ${me.id} · severity ${severity} · verified: ${VERIFIED[me.shown]}${me.why ? ` — ${me.why}` : ''}`;
   }
+  if (cmd === 'close') {
+    if (!o.id || !o.repo || !o.pr || !o.by) throw new Error('REFUSED: close needs --id F<n> --repo <repo> --pr <this PR\'s address> --by <the PR of the series that closes it>\nNothing recorded.');
+    const findings = data.findings.filter((f) => f.severity !== RELEASE);
+    const n = /^F(\d+)$/i.exec(String(o.id));
+    const me = n ? findings[Number(n[1]) - 1] : undefined;
+    if (!me) throw new Error(`REFUSED: no finding ${o.id} in ${o.file}\nNothing recorded.`);
+    let r;
+    try { r = closes({ repo: o.repo, pr: o.pr, by: o.by, where: me.where, head: o.head || 'HEAD' }); }
+    catch (e) { throw new Error(`REFUSED: ${e.message}\nNothing recorded.`); }
+    if (!r.closed) return `${r.line}\n${o.id.toUpperCase()} stays a blocker; nothing recorded.`;
+    me.closedBy = { pr: Number(String(o.by).replace(/^#/, '')), order: r.lines.find((l) => l.startsWith('MERGE ORDER:')) || '' };
+    save(o.file, data);
+    return [...r.lines, `RECORDED: ${o.id.toUpperCase()} closed by PR #${me.closedBy.pr}`].join('\n');
+  }
   if (cmd === 'skip') {
     if (!o.step || !o.why) throw new Error('REFUSED: --step "<the step that did not run>" and --why "<why>" are both needed\nNothing recorded.');
     data.skipped.push({ step: o.step, why: o.why });
@@ -164,5 +196,5 @@ export function main(argv) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  try { process.stdout.write(main(process.argv.slice(2)) + '\n'); } catch (e) { process.stderr.write(String(e.message) + '\n'); process.exitCode = 2; }
+  try { const out = main(process.argv.slice(2)); process.stdout.write(out + '\n'); if (out.startsWith('BLOCKER STAYS:')) process.exitCode = 1; } catch (e) { process.stderr.write(String(e.message) + '\n'); process.exitCode = 2; }
 }
