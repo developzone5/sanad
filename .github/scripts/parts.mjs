@@ -47,7 +47,7 @@ export const PARTS = [
     'sanad-size.test.mjs', 'pr2-steps-together.test.mjs', 'pr2-steps-plan.test.mjs', 'pr2-steps-rounds.test.mjs',
     'pr3-browser-login.test.mjs', 'pr3-end-explain.test.mjs', 'pr3-engine-no-codex.test.mjs',
     'pr2-r2-go-words.test.mjs', 'pr2-r2-learnings.test.mjs',
-    'v15-notes-findings.test.mjs', 'v15-old-failure.test.mjs', 'v15-one-pc-limits.test.mjs', 'v15-one-push-question.test.mjs',
+    'v15-notes-findings.test.mjs', 'v15-old-failure.test.mjs', 'v15-one-pc-limits.test.mjs', 'v15-one-push-commit.test.mjs', 'v15-one-push-question.test.mjs',
     'v15-plan-and-pages.test.mjs',
   ] },
   { name: 'gate-3', folder: GATE, files: [

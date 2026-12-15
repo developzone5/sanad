@@ -1835,6 +1835,66 @@ export function askPushGuard({ command, cwd, transcriptPath, guardFile = POLICY_
     return { decision: h.permissionDecision === 'ask' ? 'ask' : h.permissionDecision === 'deny' ? 'deny' : 'error', reason: String(h.permissionDecisionReason || ''), checks: list(d.checks), denied: list(d.denied).map(String), asked: list(d.asked).map(String) };
   } catch { return { decision: 'error', reason: 'the push guard gave an answer that cannot be read', ...none }; }
 }
+// ---- 2026-12-15 (owner, 1.5.0 item 50): the handed push pushes one commit ------------------------------------------
+// "When Sanad hands the owner a push command instead of pushing itself, it first makes the PR's commits one commit as
+// the "one commit per PR" rule says, so the command it hands over pushes a single commit."
+// push-check is where the push command is handed over, so it makes the one commit first, before it asks the guard.
+// Only the plain certain case is changed; every other case is left as it is and said in one line:
+//  - the work tree is clean (an uncommitted change is never folded in);
+//  - the commits that the push sends start at a point that is known for certain: the branch's own remote ref when the
+//    branch is already on the remote (its pushed commits are never rewritten: no force-push), else the merge base with
+//    the base branch on the remote (--base, else the guard's own order: sanad.integration, staging, develop, dev, then the remote's default branch);
+//  - on a branch already on the remote, a merge commit among the new commits leaves them as they are (one plain commit
+//    in its place would drop the merge and show the merged work as the PR's own);
+//  - the new commit has exactly the tree of the old tip (same files, so every tree-bound check still holds), the
+//    start as its only parent, the message of the oldest commit of the range that is no merge (the first commit
+//    of a task carries its subject and ticket ID), and the developer's own git identity and signing settings;
+//  - the branch moves only if it still points at the old tip (update-ref with the old value), and the old tip is kept
+//    under refs/sanad/before-one-commit/<branch>, with the one command that puts it back.
+// It never pushes and never runs a git hook of the project: the commits were made through them already.
+// Returns { made, lines }.
+export function makeOneCommit(top, { branch, remote = 'origin', base = '' } = {}) {
+  const said = (why) => ({ made: false, lines: [`PUSH CHECK: one commit — left as it is: ${why}`] });
+  const head = git(top, ['rev-parse', '--verify', '--quiet', 'HEAD']);
+  const tree = git(top, ['rev-parse', '--verify', '--quiet', 'HEAD^{tree}']);
+  if (!head || !tree || !branch) return said('no commit on a branch to read');
+  const status = git(top, ['status', '--porcelain']);
+  if (status === null) return said('the state of the work tree cannot be read');
+  const own = git(top, ['rev-parse', '--verify', '--quiet', `refs/remotes/${remote}/${branch}`]);
+  let start = '', from = '';
+  if (own) {
+    if (git(top, ['merge-base', '--is-ancestor', own, head]) === null) return said(`${remote}/${branch} is not part of this branch; its pushed commits are never rewritten`);
+    start = own; from = `${remote}/${branch}`;
+  } else {
+    // The remote's own default branch (its HEAD) last: a repository whose PRs go to main has no staging.
+    for (const b of [base, git(top, ['config', '--get', 'sanad.integration']), 'staging', 'develop', 'dev', 'HEAD'].filter(Boolean)) {
+      if (!git(top, ['rev-parse', '--verify', '--quiet', `refs/remotes/${remote}/${b}`])) continue;
+      start = git(top, ['merge-base', `${remote}/${b}`, head]) || '';
+      from = `the merge base with ${remote}/${b}`;
+      break;
+    }
+    if (!start) return said(`no base branch on ${remote} to count the commits from (give --base)`);
+  }
+  const commits = (git(top, ['rev-list', '--reverse', `${start}..${head}`]) || '').split(/\r?\n/).filter(Boolean);
+  if (commits.length < 2) return { made: false, lines: [] };
+  if (status !== '') return said(`${commits.length} commits since ${from}, and the work tree has uncommitted or untracked work: commit or put it aside first, then run push-check again`);
+  if (own && (git(top, ['rev-list', '--merges', `${start}..${head}`]) || '').trim()) return said(`${commits.length} new commits on ${from}, and one is a merge commit: one plain commit in their place would drop the merge`);
+  const first = (git(top, ['rev-list', '--reverse', '--no-merges', `${start}..${head}`]) || '').split(/\r?\n/).filter(Boolean)[0];
+  const message = first ? git(top, ['log', '-1', '--format=%B', first]) : null;
+  if (!message || !message.trim()) return said('the message of the first commit cannot be read');
+  const made = cp.spawnSync('git', ['commit-tree', tree, '-p', start, '-F', '-'], { cwd: top, input: message.replace(/\s+$/, '') + '\n', encoding: 'utf8', windowsHide: true });
+  const one = made.status === 0 ? String(made.stdout || '').trim() : '';
+  if (!/^[0-9a-f]{40,64}$/.test(one)) return said(`git could not make the one commit (${String(made.stderr || '').split(/\r?\n/)[0] || `exit ${made.status}`}); set your git identity or signing, then run push-check again`);
+  if (git(top, ['rev-parse', `${one}^{tree}`]) !== tree) return said('the one commit would not have the same files');
+  if (git(top, ['update-ref', `refs/sanad/before-one-commit/${branch}`, head]) === null) return said('the old tip could not be kept');
+  if (git(top, ['update-ref', '-m', 'sanad push-check: one commit per PR', `refs/heads/${branch}`, one, head]) === null) return said('the branch moved while push-check ran');
+  const slashTop = top.replace(/\\/g, '/');
+  return { made: true, lines: [
+    `PUSH CHECK: one commit — made: the ${commits.length} commits since ${from} are now one commit ${one.slice(0, 10)}, with the same tree ${tree.slice(0, 10)} and the message of ${first.slice(0, 10)} ("${message.split(/\r?\n/)[0]}"); the push sends this one commit`,
+    `PUSH CHECK: the old commits are kept; to put them back: git -C ${q(slashTop)} reset --soft ${head}`,
+  ] };
+}
+
 export async function pushCheck(argv, print = (line) => process.stdout.write(line + '\n'), { guard = askPushGuard } = {}) {
   const opt = (k) => { const i = argv.lastIndexOf(k); return i >= 0 && i + 1 < argv.length ? String(argv[i + 1]) : ''; };   // the last one counts
   const top = git(path.resolve(opt('--repo') || '.'), ['rev-parse', '--show-toplevel']);
@@ -1849,6 +1909,8 @@ export async function pushCheck(argv, print = (line) => process.stdout.write(lin
   // The task's base ref (origin/staging) names the same branch as the PR base (staging).
   const base = opt('--base').replace(new RegExp(`^(?:refs/remotes/)?${remote.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/`), '');
   const pr = base ? `cd ${q(slashTop)} && gh pr create --draft --base ${q(base)} --title "<the PR title>" --body-file <the PR text file>` : '';
+  // 2026-12-15 (owner, 1.5.0 item 50): the PR's commits become one commit before the guard is asked (makeOneCommit).
+  for (const l of makeOneCommit(top, { branch, remote, base }).lines) print(l);
   const head = (git(top, ['rev-parse', 'HEAD']) || '').slice(0, 10), tree = (git(top, ['rev-parse', 'HEAD^{tree}']) || '').slice(0, 10);
   print(`PUSH CHECK: ${branch} at ${head}, tree ${tree}; session log ${log ? log.replace(/\\/g, '/') : 'none found'}`);
   const answers = [{ what: 'push', a: guard({ command: push, cwd: top, transcriptPath: log }) }];
