@@ -208,6 +208,12 @@ function walk(t, { bug, helper: newHelper = false, limit = true, outside = false
     } else helper('recheck-reviewer', `You are the independent reviewer — RE-CHECK of the fix (read-only). Read ${notes}/brief.md.`, () => (big
       ? `RECOMMEND: PASS\n\nNOTES:\nQuestion | src/due.mjs:2 | ${QUESTION} | recommend: no, keep this change to the due date\nEND NOTES\n\nNOT VERIFIED: none`
       : 'RECOMMEND: PASS\n\nNOTES:\nnone\nEND NOTES\n\nNOT VERIFIED: none'));
+    // 1.5.0 item 48: the promise breaker, beside the reviewers of every round: its brief is the printed line of the launch
+    // file, first round and re-check alike; its report is for the tree it read and breaks nothing.
+    const brief = /^node .*promises\.mjs" brief .*$/m.exec(fs.readFileSync(notes + '/launch.md', 'utf8'));
+    assert.ok(brief, 'the launch file names the promise breaker');
+    ok(run(brief[0]));
+    fs.writeFileSync(notes + '/promise-breaker.md', `PROMISES TREE: ${git('rev-parse', 'HEAD^{tree}')}\nPROMISES: none broken\n`);
   }
   // The printed ROUND line, started once; when it pauses for the reviews, they launch and the round starts again.
   function round(out) {
@@ -306,6 +312,9 @@ function walk(t, { bug, helper: newHelper = false, limit = true, outside = false
     } else if (id === 'rests-on') {
       // 2026-12-15 (1.5.0 item 38): the plan's section "What this change rests on", every line checked, before any code.
       write(notes + '/rests-on.md', '# What this change rests on\n- [rests on it] an order with no due date has a null date today | checked: src/due.mjs, the only reader of the date\n');
+    } else if (id === 'promises') {
+      // 2026-12-15 (1.5.0 item 48): the plan's promises, each with its test.
+      write(notes + '/promises.md', '# What this change promises\n- an order with no date shows "No date" | test: src/due.test.mjs, the no date test\n');
     }
     else if (id === 'tests-fix' && newHelper) {
       write(repo + '/src/due.test.mjs', helperTestText);

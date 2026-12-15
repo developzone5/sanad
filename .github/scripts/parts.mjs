@@ -77,7 +77,7 @@ export const PARTS = [
     'pr2-codex-suite-ci.test.mjs', 'pr2-codex-tickets-store.test.mjs', 'pr2-codex-notes.test.mjs', 'pr1-codex-integration.test.mjs',
     'pr1-codex-prereview.test.mjs',
     'pr3-r2-browser.test.mjs', 'pr3-r2-records.test.mjs', 'pr3-r5-browser.test.mjs', 'pr3-r6-browser-marker.test.mjs',
-    'v15-plan-stop.test.mjs', 'v15-rerun-scope.test.mjs', 'v15-rests-on.test.mjs', 'v15-review-scope.test.mjs', 'v15-run-steps-bookkeeping.test.mjs',
+    'v15-plan-stop.test.mjs', 'v15-promises.test.mjs', 'v15-rerun-scope.test.mjs', 'v15-rests-on.test.mjs', 'v15-review-scope.test.mjs', 'v15-run-steps-bookkeeping.test.mjs',
     'v15-shell-paths.test.mjs',
   ] },
   { name: 'gate-5', folder: GATE, files: [

@@ -97,6 +97,7 @@ function walkToCode(name, behaviours) {
   assert.ok(check, size.join('\n'));
   ok(runPrinted(commands(size).find((c) => /sanad\.mjs size /.test(c)), { 'PLANNED-FILES': 'src/limit.mjs', NAMES: 'orderLimit' }), 'size');
   write(`${notes}/rests-on.md`, '# What this change rests on\n- [rests on it] the order limit is read from the env object the caller passes | checked: src/limit.mjs line 1\n');
+  write(`${notes}/promises.md`, '# What this change promises\n- an order over the limit is refused | test: src/limit.test.mjs, the over limit test\n');
   if (behaviours !== null) write(`${notes}/behaviours.md`, behaviours);
   const checked = runPrinted(check);
   return { checked, code: block(next(), 'tests-fix') };

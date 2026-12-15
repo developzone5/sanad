@@ -81,6 +81,7 @@ import { backlogFile, backlogStatus, itemText as backlogItemText } from './backl
 import * as ticketLinesTool from './check-ticket-lines.mjs';
 // 2026-12-12 (owner, PR 3 items 1 and 2): each role's model in the account's models, and the second reviewer.
 import { roleModel, secondReviewer, codexHere, codexRoleId, codexPick } from './models.mjs';
+import { launchBlock } from './promises.mjs';
 // Read as a whole (PR 3 item 3): guidesFor names the expert guides of the stack; a stack.mjs without it gives none.
 import * as stackTool from './stack.mjs';
 
@@ -827,7 +828,7 @@ export function stackGuides(repo) {
   try { return typeof stackTool.guidesFor === 'function' ? stackTool.guidesFor(stackTool.readStack(repo)) : null; } catch { return null; }
 }
 
-function buildCodexLaunch({ brief, fresh, repo, branch, size, sizeNote, facts, changed, designerDone, codexHome, env = process.env, guides = null }) {
+function buildCodexLaunch({ brief, fresh, repo, branch, size, sizeNote, facts, changed, designerDone, codexHome, env = process.env, guides = null, base = '', workRepo = '' }) {
   const two = TWO_REVIEWS[size];
   const dir = path.posix.dirname(String(brief).replace(/\\/g, '/'));
   // The designer's report is saved under the name designerReport() accepts, so its line leaves after it ran (finding 5).
@@ -856,6 +857,7 @@ function buildCodexLaunch({ brief, fresh, repo, branch, size, sizeNote, facts, c
       ...run('whole', `You are the independent reviewer — whole-diff pass. Read and follow the brief at ${brief}, including its Rules section. Do not open any other file in that folder. ${roleSentence(CODEX_ROLE.whole)} ${WHOLE_DIFF_FULL} ${SEAT_QUESTION.whole} ${tail}`),
       ...claudeFresh,
     ]),
+    ...promiseLaunch({ repo: workRepo || repo, notes: dir, base, engine: 'codex', env }),
   ].join('\n');
 }
 
@@ -876,9 +878,9 @@ function secondBlock({ title, other, repo, brief, dir, name, extra = '' }) {
     `(The second reviewer: ${other.why}. Codex is not on this machine.)`, ''];
 }
 
-export function buildLaunch({ brief, fresh, repo, branch, size = '', sizeNote = '', facts = null, changed = [], designerDone = '', engine = 'claude', codexHome = '', env = process.env, other = 'codex', guides = null }) {
+export function buildLaunch({ brief, fresh, repo, branch, size = '', sizeNote = '', facts = null, changed = [], designerDone = '', engine = 'claude', codexHome = '', env = process.env, other = 'codex', guides = null, base = '', workRepo = '' }) {
   if (!ENGINES.includes(engine)) throw new Error('--engine must be one of ' + ENGINES.join(', '));
-  if (engine === 'codex') return buildCodexLaunch({ brief, fresh, repo, branch, size, sizeNote, facts, changed, designerDone, codexHome, env, guides });
+  if (engine === 'codex') return buildCodexLaunch({ brief, fresh, repo, branch, size, sizeNote, facts, changed, designerDone, codexHome, env, guides, base, workRepo });
   const two = TWO_REVIEWS[size];
   const dir = path.posix.dirname(String(brief).replace(/\\/g, '/'));
   // -m comes from the fresh-eyes role's settings file (codexRoleModel), read when the plan is written.
@@ -910,7 +912,17 @@ export function buildLaunch({ brief, fresh, repo, branch, size = '', sizeNote = 
       ...riskLaunch({ brief, facts, changed, env }),
       ...otherBlock(),
     ]),
+    ...promiseLaunch({ repo: workRepo || repo, notes: dir, base, engine: 'claude', env }),
   ].join('\n');
+}
+
+// 2026-12-15 (owner, 1.5.0 item 48): "One reviewer gets only the final code and the list of promises … and has one job:
+// break a promise. It runs beside the other reviewers." With promises in the notes folder (promises.md), launch.md ends
+// with the promise breaker: its brief is written for the final commit (promises.mjs brief), then it is launched. It reads
+// the work folder (workRepo), never the read-only copy of a pinned commit: "ready" counts it only for the final tree. It is no
+// seat: the seats, the review store and the push guard are as before; "ready" reads its report (promises.mjs breakerWhy).
+function promiseLaunch({ repo, notes, base, engine, env }) {
+  try { return launchBlock({ repo, notes, base, engine, env }); } catch { return []; }
 }
 
 // ---- Pinned rounds and the re-check (2026-11-19) ----
@@ -1109,7 +1121,7 @@ function bigFixSeat({ brief, repo, round, engine, codexHome, env = process.env, 
     ...codexRun({ repo, out: `${dir}/codex-bigfix-${round}.md`, log: `${dir}/codex-bigfix-${round}.log`, prompt: `${prompt} ${roleSentence(CODEX_ROLE.fresh)}`, role: CODEX_ROLE.fresh, codexHome, env })];
 }
 
-export function buildRecheckLaunch({ brief, repo, round, engine = 'claude', risk = {}, files = [], codexHome = '', short = false, bigFix = false, env = process.env, other = 'codex' }) {
+export function buildRecheckLaunch({ brief, repo, round, engine = 'claude', risk = {}, files = [], codexHome = '', short = false, bigFix = false, env = process.env, other = 'codex', base = '' }) {
   if (!ENGINES.includes(engine)) throw new Error('--engine must be one of ' + ENGINES.join(', '));
   // `risk` null: the size check gave no signals, so the risk reviewer gets every changed file and every question.
   const withRisk = risk === null || Object.keys(risk).length > 0;
@@ -1130,6 +1142,8 @@ export function buildRecheckLaunch({ brief, repo, round, engine = 'claude', risk
       : [`## Re-check, whole diff (Claude) — Agent sanad:recheck-reviewer${agentModel('recheck', env)}, run_in_background`, '', whole, '',
         ...(withRisk ? [`## Re-check, risk files (Claude) — Agent sanad:independent-reviewer${agentModel('risk', env)}, run_in_background`, '', ...riskPrompt, ''] : [])]),
     ...(bigFix ? bigFixSeat({ brief, repo, round, engine, codexHome, env, other }) : []),
+    // 2026-12-15 (owner, 1.5.0 item 48): the promise breaker reads every new commit after a fix, beside the re-check.
+    ...promiseLaunch({ repo, notes: dir, base, engine, env }),
   ].join('\n');
 }
 
@@ -1365,7 +1379,7 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
         const engineNow = resolveEngine(notesDir, o.engine);
         fs.writeFileSync(briefFile, buildRecheckBrief({ repo, branch: branchNow, from: last.commit, to: head, code: codeBlock({ repo, mergeBase: last.commit, pin: head, rows: range.rows || [] }), round: saved.round, fromRound: last.round, files, callers: testsOnly ? { tests: true } : range.failed ? { failed: range.failed } : { text: range.callers }, notes, decided: outside.decided, decisions, notesDir: notesDir.replace(/\\/g, '/'), short: { afterRound, testsOnly, tooLarge }, scope, ranges: fixRanges(last.commit, head), split: await splitLinesFor(notesDir) }));
         const second = bigFixSecond({ engine: engineNow, bigFix: tooLarge.length > 0, briefFile, branch: branchNow, from: last.commit });
-        fs.writeFileSync(launchFile, buildRecheckLaunch({ brief: briefFile.replace(/\\/g, '/'), repo, round: saved.round, engine: engineNow, risk, files, short: true, bigFix: tooLarge.length > 0, other: second.other }));
+        fs.writeFileSync(launchFile, buildRecheckLaunch({ brief: briefFile.replace(/\\/g, '/'), repo, round: saved.round, engine: engineNow, risk, files, short: true, bigFix: tooLarge.length > 0, other: second.other, base }));
         const code = files.filter(f => isCodeFile(f.name) && !TEST_FILE.test(f.name));
         process.stdout.write(refNote + `ENGINE: ${engineNow}\n` + second.line +
           `SHORT CHECK: after round ${afterRound}, the last round (no new round) · ${testsOnly ? 'test files only' : 'product code'} · git diff ${last.commit.slice(0, 12)} ${head.slice(0, 12)} · ${files.length} file(s), ${code.reduce((s, f) => s + f.lines, 0)} code line(s) · seats: ${saved.seats.join(', ')}\n` +
@@ -1389,7 +1403,7 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
         const engineNow = resolveEngine(notesDir, o.engine);
         fs.writeFileSync(briefFile, buildRecheckBrief({ repo, branch: branchNow, from: last.commit, to: head, code: codeBlock({ repo, mergeBase: last.commit, pin: head, rows: range.rows }), round: saved.round, fromRound: last.round, files, callers: range.failed ? { failed: range.failed } : { text: range.callers }, notes, decided: outside.decided, decisions, notesDir: notesDir.replace(/\\/g, '/'), bigFix: tooLarge, scope, ranges: fixRanges(last.commit, head), split: await splitLinesFor(notesDir) }));
         const second = bigFixSecond({ engine: engineNow, bigFix: tooLarge.length > 0, briefFile, branch: branchNow, from: last.commit });
-        fs.writeFileSync(launchFile, buildRecheckLaunch({ brief: briefFile.replace(/\\/g, '/'), repo, round: saved.round, engine: engineNow, risk, files, bigFix: tooLarge.length > 0, other: second.other }));
+        fs.writeFileSync(launchFile, buildRecheckLaunch({ brief: briefFile.replace(/\\/g, '/'), repo, round: saved.round, engine: engineNow, risk, files, bigFix: tooLarge.length > 0, other: second.other, base }));
         const code = files.filter(f => isCodeFile(f.name) && !TEST_FILE.test(f.name));
         process.stdout.write(refNote + (facts.failed ? `SIZE CHECK FAILED: ${facts.failed}\n` : '') + `ENGINE: ${engineNow}\n` + second.line +
           `RECHECK: round ${saved.round} · git diff ${last.commit.slice(0, 12)} ${head.slice(0, 12)} · ${files.length} file(s), ${code.reduce((s, f) => s + f.lines, 0)} code line(s) in ${code.length} code file(s) · seats: ${saved.seats.join(', ')} · notes: ${notes.failed ? 'not read (' + notes.failed + ')' : notes.list.length} · callers: ${range.failed ? 'not given' : range.callers ? 'yes' : 'none found'}\n` +
@@ -1465,7 +1479,7 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
       secondLine = `SECOND: ${second} · ${other.agent} (${other.why})\n`;
     } else if (other !== 'codex') secondLine = other.blocker + '\n';
     // With a copy, the launch lines name it: the reviewers (and the Codex -C path) read the pinned commit there.
-    fs.writeFileSync(launch, buildLaunch({ brief: out.replace(/\\/g, '/'), fresh: fresh.replace(/\\/g, '/'), repo: copy || repo, branch, size: chosen.size, sizeNote: chosen.note, facts, changed: changedFiles, designerDone, engine, other, guides: stackGuides(repo) }));
+    fs.writeFileSync(launch, buildLaunch({ brief: out.replace(/\\/g, '/'), fresh: fresh.replace(/\\/g, '/'), repo: copy || repo, branch, size: chosen.size, sizeNote: chosen.note, facts, changed: changedFiles, designerDone, engine, other, guides: stackGuides(repo), base, workRepo: repo }));
     process.stdout.write((chosen.note ? chosen.note + '\n' : '') + (facts.failed ? `SIZE CHECK FAILED: ${facts.failed}\n` : '') + `ENGINE: ${engine}\n` + pinLines + secondLine +
       `BRIEF: ${out} · ${checks.length} check line(s) C1..C${checks.length} · ${outside.other.length + outside.touched.length} known item(s), ${outside.touched.length} in touched files, ${outside.decided.length + decisions.length} decided · callers: ${facts.failed ? 'SIZE CHECK FAILED' : facts.callers ? 'yes' : 'none yet'} · proof: ${proof.length ? 'yes' : lightLane ? 'none (light path)' : 'none yet'} · ${changedFiles.length} changed file(s), ${changedFiles.length - tracked.length} new untracked · places: ${placesState ? `${placesState.count}, ${placesState.open.length} open` : 'none (text-only change)'}\n` +
       `FRESH: ${fresh}\nLAUNCH: ${launch}\n`);

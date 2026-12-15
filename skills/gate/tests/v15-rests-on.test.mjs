@@ -152,6 +152,8 @@ test('[1.5.0 38] walk: with every line the change rests on checked, the task goe
   assert.match(out, /STOP before any code: the section "What this change rests on" is missing/, out);
   write(`${notes}/rests-on.md`, `${HEAD}${LOADED} | checked: a real token from the test tenant, its sub claim is the id\n${OUTSIDE} | not checked: sign-in fails on that server\n`);
   assert.equal(tool('rests-on.mjs', ['check', '--notes', notes]).code, 0);
+  // 2026-12-15 (owner, 1.5.0 item 48): the plan's promises are written too.
+  write(`${notes}/promises.md`, '# What this change promises\n- the user id is the sub claim the provider sends | test: src/user.test.mjs, the sub claim test\n');
   out = next();
   assert.match(out, /^STEP tests-fix /m, out);
   assert.doesNotMatch(out, /^STEP rests-on /m, out);

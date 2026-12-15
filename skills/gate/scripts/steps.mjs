@@ -393,9 +393,12 @@ export const PLAN_SHAPE = Object.freeze([
   // ASKS OF THE TEAM line. Nothing reads or guesses which tests are pinned: the builder names it, the owner says yes.
   '3. ADDED BY ME: each change the owner did not ask for, one line each with what breaks if it is left out (or: none). A line is built only after his yes to it. The owner sees this list before any expert starts: on a Big task, put it to him before /braintrust runs; an expert\'s or reviewer\'s own idea beyond the task never joins it, it goes to the end list. Tests and checks count too: a test or check that makes a future change by other people fail unless they update a list, a snapshot or a count (a pinned list of every route, say) is always on this list, with one line "ASKS OF THE TEAM: <what every later change by others must update, or the suite fails>"; a test that covers new code by reading the code itself needs no such line',
   '4. WHAT THIS CHANGE RESTS ON: one line for each thing the change depends on and does not itself create: what a real outside system sends, stores or accepts (another service, an identity provider, a database, a queue, a file format, a browser); what the existing code or data really does today, where the design relies on it; what must happen outside the repository for the change to work (a setting or secret, a server or database step, another team\'s change), with who does it; what the owner said or implied about how the team works (how they deploy, who reviews, what they will not do). Each line is "checked", with the real sample or file it was checked on, or "not checked", with what breaks if it is wrong. Before proposing anything new outside the repository, say what already exists that could serve. No code is written on a "not checked" line that the whole change rests on: check it first, or ask in this plan',
-  '5. a design choice, when there is one, is asked here, never later: each design in lines of code, new tables, new settings and what it risks; no estimate in human hours in any question',
+  // 2026-12-15 (owner, 1.5.0 item 48): an outside reviewer found a password in the final error text after the retries ran
+  // out; the last failure of the retried job was never tried, and the secret still travelled in the job's data.
+  '5. WHAT THIS CHANGE PROMISES: each promise as a plain line ("X never appears in Y", "only Z may do W"), each with at least one test. For a value that must stay hidden or a rule that must always hold, list every path the value or the request travels: memory, queue or job data, logs, error reports, responses, and each failure path to its end (first failure, each retry, retries run out, timeout, crash); a path with no test is named "not tested" at the plan stop. The preferred design is the one where the value does not travel at all. One reviewer, the promise breaker, gets only the final code and these promises, runs beside the other reviewers, and a broken promise blocks "ready"',
+  '6. a design choice, when there is one, is asked here, never later: each design in lines of code, new tables, new settings and what it risks; no estimate in human hours in any question',
   // 2026-12-15 (owner, items 5 and 6, addition): the plan stop asks through MY RECOMMENDATIONS, each with its answer.
-  '6. QUESTIONS: each one with the answer I recommend, saying what happens on yes and what happens on no, so the owner can reply "yes to all"',
+  '7. QUESTIONS: each one with the answer I recommend, saying what happens on yes and what happens on no, so the owner can reply "yes to all"',
 ]);
 
 // 2026-12-15 (owner, 1.5.0 items 5 and 6, an addition after a real plan stop of about 45 lines that he could not read):
@@ -422,6 +425,17 @@ const restsOnCodeLines = (c, f) => {
     { text: `${tool(c, 'rests-on.mjs')} check --notes ${p(c.notes)}` },
   ];
 };
+// 2026-12-15 (owner, 1.5.0 item 48): the promises are the planner's own plain lines in <notes>/promises.md; promises.mjs
+// checks only their marks (a test on each promise, every path of a hidden value or an always-rule, each path tested, not
+// tested, or not travelled). It never reads what a line means.
+const promisesPlanLines = (c) => [
+  { text: `write the promises in ${note(c, 'promises.md')}: first line "# What this change promises", then one line per promise: "- <promise> | test: <the test that proves it>"; for a value that must stay hidden write "- [hidden] …", for a rule that must always hold "- [always] …", each followed by one indented line per path: "  - path: <name> | test: <the test>", "| not tested" or "| does not travel: <why>", with every one of these names: memory, queue or job data, logs, error reports, responses, first failure, each retry, retries run out, timeout, crash. Prefer the design where the value does not travel at all`, plain: true },
+  ...withNote({ text: `${tool(c, 'promises.mjs')} check --notes ${p(c.notes)} --plan` }, 'it checks only the marks; it prints the path list for the plan, and each path with no test is named at the plan stop under NOT CHECKED'),
+];
+const promisesCodeLines = (c) => [
+  { text: 'STOP before any code: the promises are missing or do not read plainly; write them as the plan step says', plain: true },
+  { text: `${tool(c, 'promises.mjs')} check --notes ${p(c.notes)}` },
+];
 const designChangeLines = (c) => withNote({ text: `${tool(c, 'rests-on.mjs')} design-change --notes ${p(c.notes)} --what "<the change of design>" --line <n|none>` }, 'only when the design changes after coding began: it records the change with the line of "What this change rests on" that would have caught it (none: the section missed it), and the task report names it');
 
 // 2026-12-15 (owner, 1.5.0 item 43): "when the approved plan lists the behaviours as plain lines (each line: given, when,
@@ -546,6 +560,8 @@ export const STEPS = [
       ...planChatLines(c),
       // 2026-12-15 (owner, 1.5.0 item 38): the section is written as plain lines in rests-on.md; the tool checks only its marks.
       ...restsOnPlanLines(c),
+      // 2026-12-15 (owner, 1.5.0 item 48): the promises and their paths, plain lines the tool reads for their marks only.
+      ...promisesPlanLines(c),
       // 2026-12-15 (owner, 1.5.0 item 43): the behaviour list, plain lines the tool reads for their form only.
       ...behaviourPlanLines(c),
       // 2026-12-15 (owner, 1.5.0 item 8): a task of more than one PR saves that fact at the plan stop.
@@ -576,6 +592,12 @@ export const STEPS = [
   { id: 'rests-on', loop: 'Step 1, item 8', lanes: ALL, beside: 'design-choice',
     done: (f) => Boolean(f.restsOn && f.restsOn.ok) || f.git.ahead > 0 || f.git.changed,
     lines: (c, f) => restsOnCodeLines(c, f) },
+  // 2026-12-15 (owner, 1.5.0 item 48): "The plan states the change's promises as plain lines … Each promise gets at least
+  // one test." The stop before the first code: promises.md is there and reads plainly. A path with no test is no stop: the
+  // plan stop names it. Once code exists the stop is past; the promise breaker still reads the final code against them.
+  { id: 'promises', loop: 'Step 1, item 8', lanes: ALL, beside: 'design-choice',
+    done: (f) => Boolean(f.promises && f.promises.ok) || f.git.ahead > 0 || f.git.changed,
+    lines: (c) => promisesCodeLines(c) },
   { id: 'tests-fix', loop: 'Step 3, items 1-2', lanes: ALL,
     done: (f) => f.git.ahead > 0 || f.git.changed,
     lines: (c, f) => [...designChangeLines(c), { text: 'write the fix of the rule in every place that shares it: each place on the list and any other with that rule or data', plain: true },
@@ -1064,6 +1086,7 @@ export const EXPLAIN = {
   'size': 'Sanad sizes the change and shows the plan; this is the one stop for your questions before any code.',
   'design-choice': 'Two designs are shown side by side; you pick one before any code is written.',
   'rests-on': 'Sanad lists what the change counts on outside itself, and checks each one before any code is written.',
+  'promises': 'Sanad writes down what the change promises, with a test for each, and every path a hidden value travels.',
   'tests-fix': 'The fix is written, and tests are written beside it from the ticket, not from the fix.',
   'new-tests-once': 'The new tests run once on the fixed code before the commit.',
   'commit': 'The change becomes one commit, so every later check reads the same code.',

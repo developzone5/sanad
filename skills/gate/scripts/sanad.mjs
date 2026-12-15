@@ -60,6 +60,7 @@ import { ranCommand, ranTests, remoteWords } from './test-runs.mjs';
 import { remoteCommand } from './evidence.mjs';
 import { holdToLimit, heldLine, coreLimit, modeLine } from './cores.mjs';
 import { restsOnState } from './rests-on.mjs';
+import { promisesState, breakerWhy } from './promises.mjs';
 import { readBehaviours } from './behaviours.mjs';
 // The task's own folder on the test machine (2026-12-06, task-folder.mjs); a copy without the remote tools writes local specs.
 // 2026-12-11 (owner, PR 1 item 3): "Sanad uses the second PC only when I type in plain English that I want it, and only
@@ -878,6 +879,8 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
     plan: dir ? planFacts(dir) : null,
     // 2026-12-15 (owner, 1.5.0 item 38): the section "What this change rests on" (rests-on.mjs), for the stop before code.
     restsOn: dir ? restsOnState(dir) : null,
+    // 2026-12-15 (owner, 1.5.0 item 48): what the change promises (promises.mjs), plain lines read for their marks only.
+    promises: dir ? promisesState(dir) : null,
     // 2026-12-15 (owner, 1.5.0 item 43): the plan's behaviour list (behaviours.mjs), read for its form only: with every line
     // "B<n>. given … when … then …" the tests-fix step starts two workers; else today's one-worker path, with the reason.
     behaviours: dir ? readBehaviours(dir) : null,
@@ -1103,11 +1106,15 @@ export async function readyItems(f) {
           : t.round.missing.length ? `${t.round.have} of ${t.round.need} first-round seat(s) of a ${t.size} change have a finished run launched for this task's notes folder: missing ${t.round.missing.join(', ')} (a re-check never fills a first-round seat)` : '';
   // Review of light path A (2026-12-01, hole 8): a fix over the limit is read by the other engine too; "ready" waits for its report.
   const otherWhy = f.otherRead === false ? `the other engine's read of the fix over the limit (check ${f.lastPin.round}) has no finished report in the notes folder yet: wait for it` : '';
-  const reviewDone = f.git.clean && t.review.ok && t.size && t.seats.length > 0 && Array.isArray(f.session?.reviews) && Number.isFinite(t.since) && !t.round.missing.length && !otherWhy;
+  // 2026-12-15 (owner, 1.5.0 item 48): "A broken promise blocks 'ready'." With promises in the plan (promises.md), the
+  // promise breaker's report for this very tree must hold every promise. It is no seat: the seats, the review store and the
+  // push guard are as before; the review item waits, as it waits for the other engine's read of a large fix.
+  const promiseWhy = breakerWhy(f.notesDir, f.git.headTree, { repo: f.top, base: f.base });
+  const reviewDone = f.git.clean && t.review.ok && t.size && t.seats.length > 0 && Array.isArray(f.session?.reviews) && Number.isFinite(t.since) && !t.round.missing.length && !otherWhy && !promiseWhy;
   // "go quick" (owner, light path A task 1): no review ran, so the list has no review and no notes item; the first line of
   // the output says the change was not reviewed.
   if (!f.quick) add('review', reviewDone, reviewDone ? `the review record holds an accepted REVIEW: PASS for HEAD, and each of the ${t.round.need} first-round seat(s) of a ${t.size} change (${t.seats.join(', ')}) has a finished run`
-    : [!f.git.clean ? 'uncommitted or untracked work: no review record can be for this tree' : !t.review.ok ? t.review.why : '', seatsWhy, otherWhy].filter(Boolean).join('; '));
+    : [!f.git.clean ? 'uncommitted or untracked work: no review record can be for this tree' : !t.review.ok ? t.review.why : '', seatsWhy, otherWhy, promiseWhy].filter(Boolean).join('; '));
   // 2026-12-08 (owner, last fix part 2, A2): "Nothing is added after my go without asking me": a place added since the saved
   // plan (plan-places.mjs) with no owner's words naming it holds this item; it is not a new item, so the count stays.
   // 2026-12-12 (owner, PR 2 item 5, D5): such a place is no longer asked; it holds the item until the builder's safe

@@ -17,8 +17,8 @@
 // plain (no file name, path, line number, short code like C3, command option or code mark). A line it cannot read plainly
 // is refused and named, never rewritten (simple and safe: the tool never guesses what a line means). It prints at most
 // two lines per section (a section with more says how many more are in the full plan), then the reply line, then the full
-// plan file's path, and writes that file: plan.md, then every line of plan-short.md, then rests-on.md and behaviours.md
-// when they are there.
+// plan file's path, and writes that file: plan.md, then every line of plan-short.md, then rests-on.md, promises.md and
+// behaviours.md when they are there.
 //
 //   node plan-stop.mjs show --notes <dir>
 //       Exit 0: the short plan is printed and <notes>/plan-full.md written. Exit 1: refused, each reason on its own line.
@@ -26,6 +26,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { isMain } from './is-main.mjs';
+import { notCheckedLine } from './promises.mjs';
 
 export const SHORT_FILE = 'plan-short.md';
 export const PLAN_FILE = 'plan.md';
@@ -35,7 +36,10 @@ export const PER_SECTION = 2;
 export const MAX_CHARS = 140;
 export const NOTHING = 'nothing';
 export const REPLY_LINE = 'Reply yes to all, or name the section to change';
-const EXTRA_FILES = ['rests-on.md', 'behaviours.md'];
+const EXTRA_FILES = ['rests-on.md', 'promises.md', 'behaviours.md'];
+// 2026-12-15 (owner, 1.5.0 item 48): "A path with no test is named 'not tested' at the plan stop." The tool adds one line
+// of its own under NOT CHECKED, from promises.md's fixed path names only (promises.mjs notCheckedLine), before the
+// planner's lines and not counted in their two; the full plan file carries the whole path list.
 
 // What makes a chat line not plain. Each is a plain certain shape; a line that matches one is refused, never cleaned.
 const NOT_PLAIN = [
@@ -91,9 +95,12 @@ export function planStop(notesDir) {
   if (errors.length) return { ok: false, errors, chat: [], full: '' };
   const full = path.join(notesDir, FULL_FILE);
   const chat = [];
+  const untested = notCheckedLine(notesDir);
   for (const s of short.sections) {
     chat.push(s.heading);
-    if (!s.lines.length) { chat.push(NOTHING); continue; }
+    const own = s.heading === 'NOT CHECKED' && untested ? [untested] : [];
+    chat.push(...own);
+    if (!s.lines.length) { if (!own.length) chat.push(NOTHING); continue; }
     const shown = s.lines.slice(0, PER_SECTION);
     const more = s.lines.length - shown.length;
     if (more > 0) shown[shown.length - 1] += ` (+${more} more in the full plan)`;

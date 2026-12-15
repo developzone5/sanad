@@ -93,6 +93,6 @@ test('[1.5.0 47] a walk where the design adds a pinned list of every route shows
   // It is the same item 1 line: built only on his yes, shown before any expert starts.
   assert.match(added[0], /A line is built only after his yes to it\. The owner sees this list before any expert starts/);
   // 2026-12-15 (owner, addition to items 5 and 6): the last plan line holds the questions, each with its recommended answer.
-  const question = size.findIndex((l) => /^ {2}6\. QUESTIONS: /.test(l));
+  const question = size.findIndex((l) => /^ {2}7\. QUESTIONS: /.test(l));
   assert.ok(question > size.indexOf(added[0]), 'the ADDED BY ME line comes before the questions');
 });

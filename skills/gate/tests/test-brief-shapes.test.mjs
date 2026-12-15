@@ -25,6 +25,8 @@ const facts = () => ({
   budget: { size: 'small', minutes: 20, from: 'default', used: 1, reached: false },
   // 2026-12-15 (owner, 1.5.0 item 38): after the go, the plan's "What this change rests on" section was checked.
   restsOn: { ok: true },
+  // 2026-12-15 (owner, 1.5.0 item 48): and its promises.
+  promises: { ok: true },
 });
 
 function brief() {

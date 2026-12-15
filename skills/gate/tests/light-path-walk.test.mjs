@@ -46,6 +46,8 @@ const DO = {
   size: (f) => { f.has.size = true; },
   // 2026-12-15 (1.5.0 item 38): the plan's section "What this change rests on" is written, every line checked.
   'rests-on': (f) => { f.restsOn = { exists: true, lines: [{ n: 1, load: true, mark: 'checked' }], errors: [], blocking: [], ok: true }; },
+  // 2026-12-15 (1.5.0 item 48): the plan's promises are written, each with its test.
+  promises: (f) => { f.promises = { exists: true, promises: [{ n: 1, kind: 'plain', paths: [] }], errors: [], untested: [], ok: true }; },
   'tests-fix': (f) => { f.git.changed = true; f.git.clean = false; },
   'new-tests-once': (f) => commit(f),
   commit: (f) => commit(f),

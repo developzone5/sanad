@@ -72,7 +72,9 @@ test('[1.5.0 1, 5, 38] the plan step prints the fixed shape, in order: the task,
     at(/2\. per PR, two lines: "PR k — does: <one line>" and "PR k — serves: <which part of the task, in his words>"/),
     at(/3\. ADDED BY ME: each change the owner did not ask for, one line each with what breaks if it is left out/),
     at(/4\. WHAT THIS CHANGE RESTS ON: one line for each thing the change depends on and does not itself create: what a real outside system sends, stores or accepts .*; what the existing code or data really does today, where the design relies on it; what must happen outside the repository for the change to work .*, with who does it; what the owner said or implied about how the team works/),
-    at(/6\. QUESTIONS: each one with the answer I recommend, saying what happens on yes and what happens on no, so the owner can reply "yes to all"/),
+    // 2026-12-15 (owner, 1.5.0 item 48): WHAT THIS CHANGE PROMISES is item 5, so the questions are item 7.
+    at(/5\. WHAT THIS CHANGE PROMISES: each promise as a plain line/),
+    at(/7\. QUESTIONS: each one with the answer I recommend, saying what happens on yes and what happens on no, so the owner can reply "yes to all"/),
   ];
   assert.deepEqual([...order].sort((a, b) => a - b), order, 'the shape is printed in its order');
   // Item 1: built only on his yes, shown before any expert starts.

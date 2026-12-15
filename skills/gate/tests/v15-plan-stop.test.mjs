@@ -110,7 +110,7 @@ test('[1.5.0 5, 6] the plan step prints the short-plan headings and the command,
   assert.match(chat, /no file names, line numbers, short codes or tool names/);
   assert.ok(lines.some((t) => /plan-stop\.mjs"? show --notes C:\/work\/notes$/.test(t)), lines.join('\n'));
   assert.ok(lines.some((t) => /^send exactly the lines it prints and nothing else/.test(t)));
-  assert.ok(PLAN_SHAPE.some((l) => /^6\. QUESTIONS: each one with the answer I recommend, .*"yes to all"$/.test(l)));
+  assert.ok(PLAN_SHAPE.some((l) => /^7\. QUESTIONS: each one with the answer I recommend, .*"yes to all"$/.test(l)));
 });
 
 test('[1.5.0 5, 6] the loop\'s rare cases say the rule', () => {

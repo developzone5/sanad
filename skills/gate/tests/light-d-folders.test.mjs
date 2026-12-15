@@ -65,6 +65,7 @@ const NO_REPO = {
   'plan-stop.mjs': 'reads and writes only the notes folder it is given (the short and the full plan)',
   'rests-on.mjs': 'reads and writes only the notes folder it is given (the section and the design changes)',
   'behaviours.mjs': 'reads only the notes folder it is given (the behaviour list)',
+  'promises.mjs': 'check reads only the notes folder it is given (its brief form, which reads a repository, takes --repo)',
   'split.mjs': 'the plan-stop save reads and writes only the notes folder (its handover form, which reads a repository, takes --repo)',
 };
 

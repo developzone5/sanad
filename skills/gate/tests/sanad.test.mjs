@@ -119,6 +119,9 @@ test('each state of a small task prints its due step, with every path filled', a
   // 2026-12-15 (owner, 1.5.0 item 38): the plan's "What this change rests on" section comes before any code.
   assert.deepEqual(stepsOf(run(fx, 'next').out), ['rests-on']);
   note(fx, 'rests-on.md', '# What this change rests on\n- [rests on it] the list reads the due date from a.js today | checked: a.js, the only reader of the date\n');
+  // 2026-12-15 (owner, 1.5.0 item 48): then the plan's promises, each with its test.
+  assert.deepEqual(stepsOf(run(fx, 'next').out), ['promises']);
+  note(fx, 'promises.md', '# What this change promises\n- the due date is shown on every row of the list | test: a.test.mjs, the due date test\n');
   assert.deepEqual(stepsOf(run(fx, 'next').out), ['tests-fix']);
   fs.writeFileSync(path.join(fx.repo, 'a.js'), 'export const a = 2;\n');
   r = run(fx, 'next');

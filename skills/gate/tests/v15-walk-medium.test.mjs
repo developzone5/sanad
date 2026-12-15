@@ -125,11 +125,12 @@ test('[1.5.0 1, 5, 11, 14, 38] a medium task walks from the plan stop to "ready"
     /^ {2}2\. per PR, two lines: "PR k — does: <one line>" and "PR k — serves: <which part of the task, in his words>"; a task of one PR has one pair$/,
     /^ {2}3\. ADDED BY ME: each change the owner did not ask for, one line each with what breaks if it is left out \(or: none\)\. A line is built only after his yes to it\. The owner sees this list before any expert starts/,
     /^ {2}4\. WHAT THIS CHANGE RESTS ON: one line for each thing the change depends on and does not itself create: .*what must happen outside the repository for the change to work \(a setting or secret, a server or database step, another team's change\), with who does it; .*Each line is "checked", with the real sample or file it was checked on, or "not checked", with what breaks if it is wrong\. Before proposing anything new outside the repository, say what already exists that could serve\. No code is written on a "not checked" line that the whole change rests on: check it first, or ask in this plan$/,
-    /^ {2}5\. a design choice, when there is one, is asked here, never later/,
-    /^ {2}6\. QUESTIONS: each one with the answer I recommend, saying what happens on yes and what happens on no, so the owner can reply "yes to all"$/,
+    /^ {2}5\. WHAT THIS CHANGE PROMISES: each promise as a plain line .*a path with no test is named "not tested" at the plan stop\. .*a broken promise blocks "ready"$/,
+    /^ {2}6\. a design choice, when there is one, is asked here, never later/,
+    /^ {2}7\. QUESTIONS: each one with the answer I recommend, saying what happens on yes and what happens on no, so the owner can reply "yes to all"$/,
   ].map((re) => { const i = size.findIndex((l) => re.test(l)); assert.ok(i >= 0, `${re} at the plan stop:\n${size.join('\n')}`); return i; });
   assert.deepEqual([...shape].sort((a, b) => a - b), shape, 'the plan shape is printed in its order');
-  assert.equal(shape[6] - shape[0], 6, 'the six lines of the shape follow its heading, one after another');
+  assert.equal(shape[7] - shape[0], 7, 'the seven lines of the shape follow its heading, one after another');
   // The printed size command, then the plan's place block and its save command.
   const sizeLine = commands(size).find((c) => /sanad\.mjs size /.test(c));
   assert.ok(sizeLine && / --files PLANNED-FILES --names NAMES$/.test(sizeLine), size.join('\n'));
@@ -151,6 +152,11 @@ test('[1.5.0 1, 5, 11, 14, 38] a medium task walks from the plan stop to "ready"
   assert.ok(restsLine, size.join('\n'));
   const rested = ok(runPrinted(restsLine), 'rests-on check --plan');
   assert.match(rested, /^RESTS ON: 2 lines, 1 checked, 1 not checked; 1 the whole change rests on$/m, rested);
+  // Item 48: the change's promises, each with its test; the printed --plan check reads them.
+  write(`${notes}/promises.md`, '# What this change promises\n- an order over the setting\'s limit is refused | test: src/limit.test.mjs, the limit test\n');
+  const promLine = commands(size).find((c) => /promises\.mjs check --notes \S+ --plan$/.test(c));
+  assert.ok(promLine, size.join('\n'));
+  assert.match(ok(runPrinted(promLine), 'promises check --plan'), /^PROMISES: 1 promise/m);
   // Items 5 and 6 (addition): the full plan goes to plan.md; the chat shows the short plan the printed command prints,
   // with at most two lines per section, the reply line and the full plan file's path last.
   write(`${notes}/plan.md`, '1. TASK: "The order limit comes from the ORDER_LIMIT setting."\n');
@@ -202,6 +208,11 @@ test('[1.5.0 1, 5, 11, 14, 38] a medium task walks from the plan stop to "ready"
   write(`${notes}/claude-fresh.md`, 'RECOMMEND: PASS\n\nNOTES:\nnone\nEND NOTES\n\nNOT VERIFIED: none\n');
   write(`${notes}/second-review.md`, 'RECOMMEND: PASS\n\nNOTES:\nQuestion | src/limit.mjs:2 | should a missing ORDER_LIMIT stop the app at start instead of giving NaN? | recommend: yes, stop at start with a clear message\nEND NOTES\n\nNOT VERIFIED: none\n');
   for (const f of ['claude-fresh.md', 'second-review.md']) fs.utimesSync(`${notes}/${f}`, after, after);
+  // Item 48: the promise breaker, beside the reviewers: the printed brief line of the launch file, then its report for this tree.
+  const breakerBrief = /^node .*promises\.mjs" brief .*$/m.exec(fs.readFileSync(`${notes}/launch.md`, 'utf8'));
+  assert.ok(breakerBrief, 'the launch file names the promise breaker');
+  assert.match(ok(runPrinted(breakerBrief[0]), 'promise breaker brief'), /promise-breaker-brief\.md/);
+  write(`${notes}/promise-breaker.md`, `PROMISES TREE: ${git('rev-parse', 'HEAD^{tree}')}\nPROMISES: none broken\n`);
 
   // READY: the end list (the verdict step), the gate and the ready step are printed together.
   const end = next();
@@ -253,6 +264,6 @@ test('[1.5.0 1, 5, 11, 14, 38] a medium task walks from the plan stop to "ready"
   // The order of the whole walk: the plan's lists at the plan stop, the code, the review, the end list, then try-it.
   const all = said.join('\n');
   const first = (re) => { const i = all.search(re); assert.ok(i >= 0, String(re)); return i; };
-  const order = [/^ {2}3\. ADDED BY ME: /m, /^ {2}4\. WHAT THIS CHANGE RESTS ON: /m, /^ {2}6\. QUESTIONS: /m, /plan-stop\.mjs show /, /^STEP tests-fix /m, /^STEP review /m, /notes\.mjs ask --repo /, /try-it\.mjs find /, /sanad\.mjs push-check /].map(first);
+  const order = [/^ {2}3\. ADDED BY ME: /m, /^ {2}4\. WHAT THIS CHANGE RESTS ON: /m, /^ {2}5\. WHAT THIS CHANGE PROMISES: /m, /^ {2}7\. QUESTIONS: /m, /plan-stop\.mjs show /, /^STEP tests-fix /m, /^STEP review /m, /notes\.mjs ask --repo /, /try-it\.mjs find /, /sanad\.mjs push-check /].map(first);
   assert.deepEqual([...order].sort((a, b) => a - b), order, 'the printed steps come in the order of the walk');
 });

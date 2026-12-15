@@ -110,7 +110,7 @@ test('[1.5.0 5, 8, 11, 14] a task split into two PRs walks from the plan stop to
   const plan = next();
   const size = block(plan, 'size');
   assert.ok(size.some((l) => /^ {2}2\. per PR, two lines: "PR k — does: <one line>" and "PR k — serves: <which part of the task, in his words>"/.test(l)), size.join('\n'));
-  assert.ok(size.some((l) => /^ {2}6\. QUESTIONS: each one with the answer I recommend, saying what happens on yes and what happens on no, so the owner can reply "yes to all"$/.test(l)), size.join('\n'));
+  assert.ok(size.some((l) => /^ {2}7\. QUESTIONS: each one with the answer I recommend, saying what happens on yes and what happens on no, so the owner can reply "yes to all"$/.test(l)), size.join('\n'));
   const splitAt = size.findIndex((l) => /^ {2}\$ node \S*split\.mjs --notes \S+ --prs <N> --current 1 --lines "1=T1,T2;2=T3"$/.test(l));
   assert.ok(splitAt > 0, size.join('\n'));
   assert.match(size[splitAt + 1], /^ {2}only when the plan has more than one PR: it saves "this task has N PRs, PR k is the current one" and sets aside the lines of the other PRs; checks, places and reviews then work on the current PR only$/);
@@ -131,6 +131,7 @@ test('[1.5.0 5, 8, 11, 14] a task split into two PRs walks from the plan stop to
   ok(runPrinted(commands(size).find((c) => /plan-places\.mjs --save /.test(c))), 'plan places save');
   // Item 38: the plan's section "What this change rests on", every line checked.
   write(`${notes}/rests-on.md`, '# What this change rests on\n- [rests on it] the order limit is read in one place today, orderLimit | checked: src/limit.mjs line 2, the only reader\n');
+  write(`${notes}/promises.md`, '# What this change promises\n- an order over the limit is refused | test: src/limit.test.mjs, the over limit test\n');
 
   // PR 1, after the go: the fix and its test, one commit, the own read, the proof.
   assert.match(next(), /^STEP tests-fix /m);

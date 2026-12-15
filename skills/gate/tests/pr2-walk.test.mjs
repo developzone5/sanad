@@ -89,7 +89,8 @@ test('[C1] a badge with no due date shows No date', () => {
  */
 // `fixRound` (review F12): the first fresh-eyes report has a Bug note; the walk fixes it in a commit of its own, the fix
 // round's fast check runs only the tests that read the fixed file, the note is answered, a fresh re-check passes.
-function walk(t, { size = 'small', web = false, quick = false, interrupt = false, linked = false, fixRound = false } = {}) {
+// `promiseBreak` (1.5.0 item 48): the promise breaker's report names a broken promise; "ready" holds until it holds.
+function walk(t, { size = 'small', web = false, quick = false, interrupt = false, linked = false, fixRound = false, promiseBreak = false } = {}) {
   const big = size === 'big';
   let sid = SID;
   const home = slash(fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'pr2-walk-'))));
@@ -219,7 +220,14 @@ function walk(t, { size = 'small', web = false, quick = false, interrupt = false
     }
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);   // a report is never written in the millisecond of the launch
     fs.writeFileSync(notes + '/codex-review.md', 'RECOMMEND: PASS\n\nNOTES:\nnone\nEND NOTES\n\nNOT VERIFIED: none\n');
+    // 1.5.0 item 48: the promise breaker, beside the reviewers: its brief is the printed line of the launch file; its report
+    // is for the tree it read and breaks nothing.
+    const brief = /^node .*promises\.mjs" brief .*$/m.exec(fs.readFileSync(notes + '/launch.md', 'utf8'));
+    assert.ok(brief, 'the launch file names the promise breaker');
+    ok(run(brief[0]));
+    fs.writeFileSync(notes + '/promise-breaker.md', `PROMISES TREE: ${git('rev-parse', 'HEAD^{tree}')}\n${promiseBreak ? BROKEN : 'PROMISES: none broken'}\n`);
   }
+  const BROKEN = 'PROMISE BROKEN: P1 | src/due.mjs:2 | a date of two spaces shows "Due   " and not "No date"';
   // The printed ROUND line, started once; when it pauses for the reviews, they launch and the round starts again.
   function round(out) {
     const m = /^ROUND: .*?: start (node \S+\/sanad\.mjs round --repo \S+ --notes \S+) once/m.exec(out);
@@ -289,6 +297,9 @@ function walk(t, { size = 'small', web = false, quick = false, interrupt = false
     } else if (id === 'rests-on') {
       // 2026-12-15 (1.5.0 item 38): the plan's section "What this change rests on", every line checked, before any code.
       write(notes + '/rests-on.md', '# What this change rests on\n- [rests on it] an order with no due date has a null date today | checked: src/due.mjs, the only reader of the date\n');
+    } else if (id === 'promises') {
+      // 2026-12-15 (1.5.0 item 48): the plan's promises, each with its test.
+      write(notes + '/promises.md', '# What this change promises\n- an order with no date shows "No date" | test: src/due.test.mjs, the no date test\n');
     } else if (id === 'tests-fix') {
       const line = linked ? `SHOP-12 ${TICKET}` : TICKET;
       write(repo + '/src/due.test.mjs', appTest(line));
@@ -358,6 +369,15 @@ function walk(t, { size = 'small', web = false, quick = false, interrupt = false
   // 2026-12-12 (PR 3 item 7, R1): no PR text check step; ready's "PR text" item names the line to fill.
   assert.match(first.out, /^END STOPPED at step \d+ \(gate and ready\)/m, first.out);
   assert.match(first.out, /^ {2}\| READY NOT DONE — PR text: .*placeholder on line \d+/m, first.out);
+  let breakHeld = '';
+  if (promiseBreak) {
+    // Item 48: the broken promise holds "ready" on the review item, named with the place and how; the gate does not pass.
+    breakHeld = first.out;
+    assert.match(first.out, /^ {2}\| READY NOT DONE — review: the promise breaker broke 1 promise\(s\) on this tree: P1 \| src\/due\.mjs:2 \| a date of two spaces shows "Due {3}" and not "No date" — fix each with a test, commit, and run it again: node \S+promises\.mjs" brief /m, first.out);
+    assert.doesNotMatch(first.out, /^ {2}\| READY: yes/m, first.out);
+    // The breaker runs again on the final commit and holds every promise: "ready" counts it.
+    fs.writeFileSync(notes + '/promise-breaker.md', `PROMISES TREE: ${git('rev-parse', 'HEAD^{tree}')}\nPROMISES: none broken\n`);
+  }
   write(notes + '/pr-body.md', fs.readFileSync(notes + '/pr-body.md', 'utf8').replace(/<what changed[^>]*>/, 'An order with no due date shows No date (src/due.mjs).'));
   const ready = run(endLine[1]).out;
   t.diagnostic(trace.join('\n'));
@@ -365,7 +385,7 @@ function walk(t, { size = 'small', web = false, quick = false, interrupt = false
   // The quick lane has no review and no notes item on its list: 5 of 5.
   const all = quick ? 5 : 7;
   assert.match(ready, new RegExp(`^ {2}\\| READY: yes — ${all} of ${all} done`, 'm'), `${ready}\n--- the stop after the verdict: ${verdict}\n--- the walk:\n${trace.join('\n')}\n--- next:\n${out}`);
-  return { trace, rounds, ready, planOut, sizeOut, all: said.join('\n'), interruptedAt, resumeOut, resumeNext, notes, suiteAsked, replies, calls, fixed, fastCheck, resumeStart, sessions: [...new Set([SID, sid])] };
+  return { trace, rounds, ready, planOut, sizeOut, breakHeld, all: said.join('\n'), interruptedAt, resumeOut, resumeNext, notes, suiteAsked, replies, calls, fixed, fastCheck, resumeStart, sessions: [...new Set([SID, sid])] };
 }
 
 // What every walk shows of PR 2, whatever its size.
@@ -424,6 +444,13 @@ test('[D12.3] a Big task with a break plan walks to ready 7 of 7: the breaks pro
   pr2Everywhere(w);
   assert.ok(w.trace.includes('STEP breaks'), 'the break plan step\n' + w.trace.join('\n'));
   assert.match(w.rounds.join('\n'), /^RUN STEP \d+ \([^)]*\): \$ node \S+\/red-proof\.mjs [^\n]*--breaks \S+\/breaks\.json/m, 'the proof runs the break plan');
+});
+
+// 2026-12-15 (owner, 1.5.0 item 48): "a walk where the promise-breaker finds a break blocks 'ready'".
+test('[1.5.0 48] walk: the promise breaker finds a break, and "ready" holds until its report on the final commit holds every promise', (t) => {
+  const w = walk(t, { size: 'small', promiseBreak: true });
+  assert.match(w.breakHeld, /^ {2}\| READY NOT DONE — review: the promise breaker broke 1 promise\(s\)/m, w.breakHeld);
+  assert.match(w.ready, /^ {2}\| READY: yes — 7 of 7 done/m, w.ready);
 });
 
 test('[D12.4] the quick lane (sanad.quickUpTo = small) walks to ready 5 of 5 with no reviewer, and the end still prints the task report', (t) => {

@@ -1,0 +1,259 @@
+#!/usr/bin/env node
+// promises.mjs — what the change promises, the paths a hidden value travels, and the promise breaker's report.
+//
+// 2026-12-15 (owner, 1.5.0 item 48): "On a real task the change promised 'the password never appears in a log, a response
+// or an error report'. Sanad closed every leak it saw, tested one failed email send, and passed. An outside reviewer then
+// found the password in the final error text after the retries run out. Two causes: the last failure of a retried job was
+// never tried, and the secret still travelled in the job's data, so any new place that prints that data leaks it. Rule,
+// general for every task:
+//  - The plan states the change's promises as plain lines ('X never appears in Y', 'only Z may do W'). Each promise gets
+//    at least one test.
+//  - For a promise about a value that must stay hidden or a rule that must always hold, the plan lists every path the value
+//    or the request travels: memory, queue or job data, logs, error reports, responses, and each failure path to its end
+//    (first failure, each retry, retries run out, timeout, crash). A path with no test is named 'not tested' at the plan
+//    stop. The preferred design is the one where the value does not travel at all.
+//  - One reviewer gets only the final code and the list of promises, not the notes, not the list of fixes, not the other
+//    reviews, and has one job: break a promise. It runs beside the other reviewers. A broken promise blocks 'ready'."
+//
+// The planner writes <notes>/promises.md, plain lines only (simple and safe: the tool reads the marks, never the meaning):
+//   # What this change promises
+//   - <promise in plain words> | test: <the test that proves it>
+//   - [hidden] <a value that must stay hidden> | test: <the test>
+//   - [always] <a rule that must always hold> | test: <the test>
+//     - path: <where it travels> | test: <the test of that path>
+//     - path: <where it travels> | not tested
+//     - path: <where it travels> | does not travel: <why the value never reaches it>
+// Promises are numbered P1, P2… in order. Each promise has one ` | test: ` with at least MIN_WORDS characters. Under a
+// [hidden] or [always] promise, the indented `- path:` lines name where the value or the request travels; every name of
+// PATHS must be there once (more names may follow). A path line is marked `test: <…>`, `not tested`, or
+// `does not travel: <why>`. A `not tested` path is never a refusal: it is named, for the plan stop's NOT CHECKED section.
+//
+// The promise breaker reads <notes>/promise-breaker-brief.md (written by `brief`: the final commit's whole change and
+// promises.md, nothing else) and writes <notes>/promise-breaker.md:
+//   PROMISES TREE: <the tree id the brief names>
+//   PROMISE BROKEN: P<n> | <file:line> | <how, in one sentence>      (one line per break), or
+//   PROMISES: none broken
+// `ready` (sanad.mjs) holds the review item while promises.md holds a promise and that report is missing, is for another
+// tree, or names a break. The push guard is not touched.
+//
+//   node promises.mjs check --notes <dir> [--plan]
+//       Exit 0 when promises.md reads plainly (paths not tested are named, never refused); 1: refused, each reason on its
+//       own line. 2: usage error.
+//   node promises.mjs brief --notes <dir> --repo <repo> --base <ref> [--engine claude|codex]
+//       Writes the promise breaker's brief for the committed HEAD and prints the launch command. Exit 1: refused (no
+//       promise, a promises.md that does not read plainly, or uncommitted work). 2: usage error.
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { isMain } from './is-main.mjs';
+import { secondReviewer, codexHere } from './models.mjs';
+
+export const PROMISES_FILE = 'promises.md';
+export const BRIEF_FILE = 'promise-breaker-brief.md';
+export const REPORT_FILE = 'promise-breaker.md';
+export const HEADING = '# What this change promises';
+export const MIN_WORDS = 8;
+// Every path a [hidden] or [always] promise names, in the owner's words, in his order.
+export const PATHS = Object.freeze(['memory', 'queue or job data', 'logs', 'error reports', 'responses', 'first failure', 'each retry', 'retries run out', 'timeout', 'crash']);
+export const KINDS = Object.freeze({ '[hidden]': 'hidden', '[always]': 'always' });
+export const PREFERRED = 'the preferred design is the one where the hidden value does not travel at all';
+const PATH_MARK = /^(?:test: (.+)|(not tested)|does not travel: (.+))$/;
+const here = path.dirname(fileURLToPath(import.meta.url));
+const PLUGIN = path.resolve(here, '..', '..', '..').replace(/\\/g, '/');
+
+/**
+ * promises.md as written: { exists, promises: [{ n, kind, what, test, paths: [{ name, mark, on }] }], errors, untested }.
+ * `kind`: 'plain', 'hidden' or 'always'. `untested`: [{ n, name }] for each `not tested` path. Nothing is guessed.
+ */
+export function readPromises(notesDir) {
+  const file = path.join(notesDir, PROMISES_FILE);
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); } catch { return { exists: false, promises: [], errors: [`the plan states no promises: write ${file.replace(/\\/g, '/')} (first line "${HEADING}", then one "- <promise> | test: <the test>" line per promise)`], untested: [] }; }
+  const rows = text.replace(/^﻿/, '').split(/\r?\n/).map((l) => l.trimEnd());
+  const errors = [], promises = [];
+  const first = rows.findIndex((l) => l.trim() !== '');
+  if (first < 0 || rows[first] !== HEADING) errors.push(`its first line must be "${HEADING}"`);
+  rows.forEach((raw, i) => {
+    if (i === first || raw.trim() === '') return;
+    if (raw.startsWith('  - path: ')) {
+      const owner = promises[promises.length - 1];
+      if (!owner || owner.kind === 'plain') { errors.push(`line ${i + 1} is a path line with no [hidden] or [always] promise above it`); return; }
+      const parts = raw.slice('  - path: '.length).split(' | ');
+      const name = (parts[0] || '').trim();
+      const m = parts.length === 2 ? PATH_MARK.exec(parts[1].trim()) : null;
+      if (!name || !m) { errors.push(`P${owner.n}: line ${i + 1} must be "  - path: <where> | test: <the test>", "| not tested" or "| does not travel: <why>"`); return; }
+      const on = (m[1] || m[3] || '').trim();
+      const mark = m[1] ? 'test' : m[2] ? 'not tested' : 'does not travel';
+      if (mark !== 'not tested' && on.length < MIN_WORDS) { errors.push(`P${owner.n} path "${name}": "${mark}" needs ${mark === 'test' ? 'the test' : 'why the value never reaches it'} (at least ${MIN_WORDS} characters)`); return; }
+      if (owner.paths.some((x) => x.name === name)) { errors.push(`P${owner.n} names the path "${name}" twice`); return; }
+      owner.paths.push({ name, mark, on });
+      return;
+    }
+    if (!raw.startsWith('- ')) { errors.push(`line ${i + 1} is not a "- " promise line or an indented "  - path: " line: ${raw.slice(0, 80)}`); return; }
+    const n = promises.length + 1;
+    const parts = raw.slice(2).split(' | ');
+    if (parts.length !== 2 || !parts[1].trim().startsWith('test: ')) { errors.push(`P${n} needs one " | test: <the test that proves it>" after the promise: ${raw.slice(2, 82)}`); promises.push({ n, kind: 'plain', what: '', test: '', paths: [] }); return; }
+    let what = parts[0].trim(), kind = 'plain';
+    for (const [mark, k] of Object.entries(KINDS)) if (what.startsWith(mark + ' ')) { kind = k; what = what.slice(mark.length).trim(); }
+    const test = parts[1].trim().slice('test: '.length).trim();
+    if (what.length < MIN_WORDS) errors.push(`P${n} does not say what the change promises (at least ${MIN_WORDS} characters)`);
+    if (test.length < MIN_WORDS) errors.push(`P${n} needs the test that proves it (at least ${MIN_WORDS} characters)`);
+    promises.push({ n, kind, what, test, paths: [] });
+  });
+  for (const pr of promises) {
+    if (pr.kind === 'plain') continue;
+    const missing = PATHS.filter((name) => !pr.paths.some((x) => x.name === name));
+    if (missing.length) errors.push(`P${pr.n} [${pr.kind}] has no path line for: ${missing.join(', ')} (each one "  - path: <name> | test: …", "| not tested" or "| does not travel: …")`);
+  }
+  if (!errors.length && !promises.length) errors.push('the file has no promise: write one "- <promise> | test: <the test>" line for each thing the change promises');
+  const untested = promises.flatMap((pr) => pr.paths.filter((x) => x.mark === 'not tested').map((x) => ({ n: pr.n, name: x.name })));
+  return { exists: true, promises, errors, untested };
+}
+
+/** The state `sanad.mjs next` reads: ok when promises.md reads plainly. */
+export function promisesState(notesDir) {
+  const r = readPromises(notesDir);
+  return { ...r, ok: r.errors.length === 0 };
+}
+
+const promiseText = (pr) => `P${pr.n}${pr.kind === 'plain' ? '' : ` [${pr.kind}]`} ${pr.what} | test: ${pr.test}`;
+const pathText = (x) => `path: ${x.name} | ${x.mark === 'test' ? `test: ${x.on}` : x.mark === 'not tested' ? 'not tested' : `does not travel: ${x.on}`}`;
+
+/** The printed lines of `check`, and whether it passes. */
+export function checkLines(notesDir, { plan = false } = {}) {
+  const r = readPromises(notesDir);
+  const out = [];
+  if (r.errors.length) {
+    out.push(`PROMISES: refused — ${r.errors.length} problem${r.errors.length === 1 ? '' : 's'}; no code until the promises read plainly`);
+    for (const e of r.errors) out.push(`PROMISES PROBLEM: ${e}`);
+    return { ok: false, out };
+  }
+  const guarded = r.promises.filter((pr) => pr.kind !== 'plain');
+  const paths = guarded.flatMap((pr) => pr.paths);
+  out.push(`PROMISES: ${r.promises.length} promise${r.promises.length === 1 ? '' : 's'}, each with its test; ${guarded.length} must stay hidden or always hold${guarded.length ? `, with ${paths.length} path(s): ${paths.filter((x) => x.mark === 'test').length} tested, ${r.untested.length} not tested, ${paths.filter((x) => x.mark === 'does not travel').length} the value does not travel` : ''}`);
+  for (const pr of r.promises) { out.push(`  ${promiseText(pr)}`); for (const x of pr.paths) out.push(`    ${pathText(x)}`); }
+  for (const u of r.untested) out.push(`PROMISE PATH NOT TESTED: P${u.n} ${u.name}${plan ? ' — the plan stop names it under NOT CHECKED; add its test, or the owner accepts it' : ''}`);
+  if (guarded.length) out.push(`PROMISES: ${PREFERRED}`);
+  return { ok: true, out };
+}
+
+/** The one line the plan stop adds under NOT CHECKED, plain words only ('' when every path has a test or no path). */
+export function notCheckedLine(notesDir) {
+  const r = readPromises(notesDir);
+  if (r.errors.length || !r.untested.length) return '';
+  const known = [...new Set(r.untested.map((u) => u.name).filter((name) => PATHS.includes(name)))];
+  const other = r.untested.filter((u) => !PATHS.includes(u.name)).length;
+  return `promise paths with no test: ${[...known, ...(other ? [`${other} more in the full plan`] : [])].join(', ')}`;
+}
+
+// ---- The promise breaker ----
+
+export const BREAKER_ROLE = 'You are the PROMISE BREAKER, a fresh reviewer. You get only the final code and the change\'s promises: not the notes, not the list of fixes, not the other reviews. You have one job: break a promise. For each promise, follow every path the value or the request travels in this code: memory, queue or job data, logs, error reports, responses, and each failure path to its end (first failure, each retry, retries run out, timeout, crash), and find one place where the promise does not hold. A path the promises list marks "not tested" or "does not travel" is a claim to check, never a reason to skip it. Read-only: no builds, no tests, no edits.';
+export const REPORT_SHAPE = (tree) => ['Your final message is the report, these lines and nothing else:', '', '```', `PROMISES TREE: ${tree}`, 'PROMISE BROKEN: P<n> | <file:line> | <how it breaks, in one sentence>', '```', '', 'One "PROMISE BROKEN" line for each break you found. When you found none, write one line "PROMISES: none broken" after the tree line instead.'];
+const fence = (text) => (String(text).includes('```') ? '~~~~' : '```');
+
+/** The promise breaker's brief: the role, the tree, the promises as written, and the whole change. Nothing else. */
+export function buildBreakerBrief({ repo, tree, range, promisesText, diff, failed = '' }) {
+  return [BREAKER_ROLE, '', ...REPORT_SHAPE(tree), '', `Repo: ${repo}. The final code is the commit with tree ${tree}; the change is \`git diff ${range}\`, shown whole below. Read any file of the repository you need to follow a path.`, '',
+    '## The promises (verbatim, as the plan states them)', '', String(promisesText).trim(), '',
+    '## The change', '',
+    ...(String(diff).trim() ? [fence(diff) + 'diff', String(diff).replace(/\s+$/, ''), fence(diff)] : failed ? [`The diff could not be read here (${failed}): read it yourself with \`git diff ${range}\`.`] : ['- no change in git yet']), ''].join('\n');
+}
+
+const shq = (s) => String(s).replace(/[\\"$`]/g, '\\$&');
+const PROMPT = (brief) => `You are the PROMISE BREAKER. Read and follow only the brief at ${brief}. Do not open any other file in that folder; read the repository's code as you need. Break a promise. Read-only: no builds, no tests, no edits. Your final message is the report in the shape the brief gives.`;
+/**
+ * The one launch command, run in the background beside the other reviewers; it writes <notes>/promise-breaker.md. The seat
+ * is chosen as the other engine's seat is (review-brief.mjs otherSeat): Codex on a Codex task or when Codex is on this
+ * machine; else the second reviewer's own agent (Fable, else Sonnet; never Opus, never the family that wrote the code).
+ * Returns the command, or a line that says why none can run.
+ */
+export function breakerLaunch({ repo, notes, engine = 'claude', env = process.env }) {
+  const dir = String(notes).replace(/\\/g, '/');
+  const brief = `${dir}/${BRIEF_FILE}`, report = `${dir}/${REPORT_FILE}`, log = `${dir}/promise-breaker.log`;
+  if (engine === 'codex' || codexHere(env)) return `cd "${shq(repo)}" && codex exec -s read-only -c model_reasoning_effort="xhigh" -C "${shq(repo)}" -o "${shq(report)}" "${shq(PROMPT(brief))}" < /dev/null > "${shq(log)}" 2>&1`;
+  const seat = secondReviewer({ env, notes });
+  if (seat.blocker) return `PROMISE BREAKER BLOCKED: ${seat.blocker.replace(/^SECOND REVIEWER BLOCKED: /, '')}`;
+  return `cd "${shq(repo)}" && claude -p --plugin-dir "${shq(PLUGIN)}" --agent ${seat.agent} --permission-mode plan "${shq(PROMPT(brief))}" < /dev/null > "${shq(report)}" 2> "${shq(log)}"`;
+}
+
+/** The launch.md block: write the brief for the final commit, then launch the breaker ([] when there is no promise). */
+export function launchBlock({ repo, notes, base, engine = 'claude', env = process.env }) {
+  const r = readPromises(notes);
+  if (!r.promises.length) return [];
+  const dir = String(notes).replace(/\\/g, '/');
+  return [`## Promise breaker — Bash, run_in_background, beside the reviewers above`, '',
+    'It gets only the final commit and the promises, and has one job: break a promise. A broken promise holds "ready". Run it again on every new commit after a fix: "ready" counts its report only for the tree it read.', '',
+    '```bash', `node "${shq(`${here.replace(/\\/g, '/')}/promises.mjs`)}" brief --notes "${shq(dir)}" --repo "${shq(repo)}" --base "${shq(base || 'BASE')}" --engine ${engine === 'codex' ? 'codex' : 'claude'}`, breakerLaunch({ repo, notes, engine, env }), '```', ''];
+}
+
+const git = (repo, args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true, maxBuffer: 512 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
+
+/** Writes the brief for the committed HEAD. { file, tree } or throws with the reason. */
+export function writeBreakerBrief({ notes, repo, base }) {
+  const r = readPromises(notes);
+  if (r.errors.length) throw new Error(`promises.md does not read plainly: ${r.errors[0]}`);
+  if (git(repo, ['status', '--porcelain']).trim()) throw new Error('the work tree has uncommitted or untracked work: the promise breaker reads the final commit only, so commit first');
+  const tree = git(repo, ['rev-parse', 'HEAD^{tree}']).trim();
+  const from = git(repo, ['merge-base', base, 'HEAD']).trim();
+  let diff = '', failed = '';
+  try { diff = git(repo, ['diff', from, 'HEAD']); } catch (e) { failed = String(e.code || e.message || e).split(/\r?\n/)[0]; }
+  const file = path.join(notes, BRIEF_FILE);
+  fs.writeFileSync(file, buildBreakerBrief({ repo, tree, range: `${from} HEAD`, promisesText: fs.readFileSync(path.join(notes, PROMISES_FILE), 'utf8').replace(/^﻿/, ''), diff, failed }));
+  return { file, tree };
+}
+
+/**
+ * The breaker's report: { state, breaks, tree }. state: 'none' (no report), 'unfinished' (no tree line, or no verdict
+ * line), 'other tree', 'broken' or 'held'. Only the fixed lines are read; a code fence line is skipped.
+ */
+export function readReport(notesDir, tree) {
+  let text;
+  try { text = fs.readFileSync(path.join(notesDir, REPORT_FILE), 'utf8'); } catch { return { state: 'none', breaks: [], tree: '' }; }
+  const rows = text.replace(/^﻿/, '').split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !/^(?:```|~~~)/.test(l));
+  const head = /^PROMISES TREE: ([0-9a-f]{7,64})$/.exec(rows[0] || '');
+  if (!head) return { state: 'unfinished', breaks: [], tree: '' };
+  const breaks = rows.filter((l) => /^PROMISE BROKEN: P\d+ \| /.test(l));
+  if (tree && head[1] !== tree) return { state: 'other tree', breaks, tree: head[1] };
+  if (breaks.length) return { state: 'broken', breaks, tree: head[1] };
+  if (!rows.includes('PROMISES: none broken')) return { state: 'unfinished', breaks, tree: head[1] };
+  return { state: 'held', breaks, tree: head[1] };
+}
+
+/** Why "ready" waits for the promise breaker ('' when it does not: no promise, or the report holds every promise). */
+export function breakerWhy(notesDir, tree, { repo = '', base = '' } = {}) {
+  if (!notesDir) return '';
+  const r = readPromises(notesDir);
+  if (!r.promises.length) return '';
+  const rerun = `node "${here.replace(/\\/g, '/')}/promises.mjs" brief --notes "${String(notesDir).replace(/\\/g, '/')}"${repo ? ` --repo "${repo.replace(/\\/g, '/')}"` : ''}${base ? ` --base "${base}"` : ''}, then the launch line it prints`;
+  const rep = readReport(notesDir, tree);
+  if (rep.state === 'held') return '';
+  if (rep.state === 'broken') return `the promise breaker broke ${rep.breaks.length} promise(s) on this tree: ${rep.breaks.map((l) => l.slice('PROMISE BROKEN: '.length)).join('; ')} — fix each with a test, commit, and run it again: ${rerun}`;
+  if (rep.state === 'other tree') return `the promise breaker's report is for another tree (${rep.tree.slice(0, 10)}), not this one: run it again on the final commit: ${rerun}`;
+  return `${rep.state === 'none' ? 'the promise breaker has not reported' : 'the promise breaker\'s report is not finished (no "PROMISES TREE:" line, or no verdict)'}: run it beside the reviewers: ${rerun}`;
+}
+
+const USAGE = 'usage: node promises.mjs check --notes <dir> [--plan]\n'
+  + '       node promises.mjs brief --notes <dir> --repo <repo> --base <ref> [--engine claude|codex]\n';
+
+if (isMain(import.meta.url)) {
+  const [cmd, ...rest] = process.argv.slice(2);
+  const val = (k) => { const i = rest.indexOf(k); return i >= 0 && rest[i + 1] !== undefined && !rest[i + 1].startsWith('--') ? rest[i + 1] : undefined; };
+  const notes = val('--notes');
+  if (!notes || (cmd !== 'check' && cmd !== 'brief') || (cmd === 'brief' && (!val('--repo') || !val('--base')))) { process.stderr.write(USAGE); process.exitCode = 2; }
+  else if (cmd === 'check') {
+    const r = checkLines(notes, { plan: rest.includes('--plan') });
+    process.stdout.write(r.out.join('\n') + '\n');
+    process.exitCode = r.ok ? 0 : 1;
+  } else {
+    try {
+      const repo = path.resolve(val('--repo'));
+      const engine = val('--engine') === 'codex' ? 'codex' : 'claude';
+      const { file, tree } = writeBreakerBrief({ notes, repo, base: val('--base') });
+      const launch = breakerLaunch({ repo: repo.replace(/\\/g, '/'), notes, engine });
+      process.stdout.write(`PROMISE BREAKER BRIEF: ${file.replace(/\\/g, '/')} · tree ${tree}\n${launch.startsWith('PROMISE BREAKER BLOCKED') ? launch : `PROMISE BREAKER LAUNCH (Bash, run_in_background, beside the reviewers):\n${launch}`}\n`);
+      if (launch.startsWith('PROMISE BREAKER BLOCKED')) process.exitCode = 1;
+    } catch (e) { process.stdout.write(`PROMISE BREAKER: refused — ${String(e.message || e).split(/\r?\n/)[0]}\n`); process.exitCode = 1; }
+  }
+}

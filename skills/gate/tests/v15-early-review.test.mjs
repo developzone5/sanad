@@ -107,6 +107,7 @@ test('[1.5.0 44] a reviewer starts before the last test exists (an early pin aft
   const sizeLine = commands(block(plan, 'size')).find((c) => /sanad\.mjs size /.test(c));
   ok(runPrinted(sizeLine, { 'PLANNED-FILES': 'src/limit.mjs', NAMES: 'orderLimit' }), 'size');
   write(`${notes}/rests-on.md`, '# What this change rests on\n- [rests on it] the order limit is read from the env object the caller passes | checked: src/limit.mjs line 1\n');
+  write(`${notes}/promises.md`, '# What this change promises\n- an order over the limit is refused | test: src/limit.test.mjs, the over limit test\n');
 
   // The code step names the early review, with the evidence command of the first tests.
   let out = next();
