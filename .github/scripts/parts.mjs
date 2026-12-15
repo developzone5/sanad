@@ -108,6 +108,7 @@ export const PARTS = [
     'pr2-r4-words-order.test.mjs', 'pr2-r5-go-list.test.mjs', 'pr2-r6-go-words.test.mjs',
     'v15-team-burden-walk.test.mjs', 'v15-try-it.test.mjs', 'v15-two-workers.test.mjs', 'v15-wait-status.test.mjs',
     'v15-yes-no-answer.test.mjs',
+    'v16-findings-reply.test.mjs', 'v16-review-level.test.mjs', 'v16-review-services-place.test.mjs', 'v16-review-walk.test.mjs',
   ] },
   { name: 'walk', folder: GATE, files: ['real-walk.test.mjs', 'light-path-walk.test.mjs', 'pr2-walk.test.mjs', 'v15-walk-medium.test.mjs', 'v15-walk-split.test.mjs'] },
 ];

@@ -92,6 +92,22 @@ export function botRemote(top, env = process.env) {
 }
 
 /**
+ * 2026-12-15 (owner, 1.6.0 item 7): the answer to an ask in a bot session. null: this is no bot session (every rule for a
+ * normal session applies). { allowed: true }: the owner's standing setting allows it and the repository names its clone
+ * there. { allowed: false, why }: anything else; the session's words are never read. Never throws.
+ */
+export function botAsk(top, env = process.env) {
+  try {
+    const lib = botLib();
+    if (!lib.mayBeBot(env)) return null;
+    if (lib.botSessionBounded(top, env).bot !== true) return null;
+  } catch { return null; }
+  if (!botRemote(top, env)) return { allowed: false, why: 'that setting is off here' };
+  if (!flat(gitGet(top, 'sanad.remoteRepo', env))) return { allowed: false, why: 'no sanad.remoteRepo names the clone there' };
+  return { allowed: true, why: '' };
+}
+
+/**
  * Whether this task may use the second PC.
  * { on: true, host, project, name, folder, node, words, at } when the owner asked for it in this task; folder is '' when
  * no sanad.remoteRepo is set. In a bot session the owner allowed (botRemote above) the answer is
@@ -237,6 +253,24 @@ export async function recordAsk(top, { notes, words, env = process.env, transcri
   if (!host) return { ok: false, code: 3, line: 'REMOTE: not saved — no second PC is set (git config --global sanad.remoteHost <name>); the work runs on this PC' };
   const dir = notesOf(top, notes);
   const startedAt = dir ? startOf(dir) : '';
+  // 2026-12-15 (owner, 1.6.0 item 7): "Today the second-PC guard refused the owner's permission because the bot relayed his
+  // words, and the worker then ran on the second PC anyway. Both are wrong. Fix both: the owner's standing setting 'the bot
+  // may use the second PC' is the one accepted way for a bot session, recorded by the guard as such; words that a bot, a
+  // prompt file or a tool passes on stay refused, as today; and when the guard refuses, the worker does not use the second
+  // PC by any other route. Do not weaken the guard for any other case." In a bot session the words are never read: the
+  // owner's setting decides (botRemote), and the record says so (by 'bot-setting'). Every other session goes on below,
+  // exactly as before. hooks/second-pc-guard.js keeps a refused bot session off the second PC by any other route.
+  const bot = botAsk(top, env);
+  if (bot) {
+    if (!bot.allowed) return { ok: false, code: 2, line: `REMOTE: not saved — this is a bot session, and words that a bot, a prompt file or a tool passes on never count; only the owner's standing setting (he types "the bot may use the second PC") lets a bot session use it${bot.why ? `, and ${bot.why}` : ''}. The work runs on this PC, and no other route reaches the second PC.` };
+    if (startedAt) {
+      const file = path.join(dir, RECORD);
+      const temp = `${file}.${process.pid}.tmp`;
+      fs.writeFileSync(temp, JSON.stringify({ version: VERSION, words: '', by: 'bot-setting', at: new Date(now).toISOString(), startedAt }, null, 2) + '\n');
+      fs.renameSync(temp, file);
+    }
+    return { ok: true, host, line: `MODE: two PCs — ${host}, allowed by the owner's standing setting for bot sessions` };
+  }
   if (!startedAt) return { ok: false, code: 3, line: 'REMOTE: not saved — no task for this work folder; run sanad.mjs start first' };
   const content = asksForSecondPc(text, host);
   if (content) return { ok: false, code: 2, line: `REMOTE: not saved — ${content}. The work runs on this PC.` };

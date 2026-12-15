@@ -7,7 +7,8 @@
         "hooks": [
           { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/policy-guard.js"], "timeout": 25, "statusMessage": "policy-guard: checking the command against CLAUDE.md rules..." },
           { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/precommit-guard.js"], "timeout": 30, "statusMessage": "precommit-guard: scanning any commit/push for secrets + AI attribution..." },
-          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/csharpier-guard.js"], "if": "Bash(git*)", "timeout": 90, "statusMessage": "Checking CSharpier formatting on the .cs files in this commit/push..." }
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/csharpier-guard.js"], "if": "Bash(git*)", "timeout": 90, "statusMessage": "Checking CSharpier formatting on the .cs files in this commit/push..." },
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/second-pc-guard.js"], "timeout": 20 }
         ]
       },
       {
@@ -15,7 +16,8 @@
         "hooks": [
           { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/policy-guard.js"], "timeout": 25, "statusMessage": "policy-guard: checking the command against CLAUDE.md rules..." },
           { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/precommit-guard.js"], "timeout": 30, "statusMessage": "precommit-guard: scanning any commit/push for secrets + AI attribution..." },
-          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/csharpier-guard.js"], "if": "PowerShell(git*)", "timeout": 90, "statusMessage": "Checking CSharpier formatting on the .cs files in this commit/push..." }
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/csharpier-guard.js"], "if": "PowerShell(git*)", "timeout": 90, "statusMessage": "Checking CSharpier formatting on the .cs files in this commit/push..." },
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/second-pc-guard.js"], "timeout": 20 }
         ]
       },
       {

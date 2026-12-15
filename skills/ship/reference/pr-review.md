@@ -11,6 +11,7 @@ When handed a PR to review, the human approves and merges, so end in a decision 
 - **Tell this PR's faults from older ones** — do not block a merge on debt the PR did not create; mention it apart. A place with the same fault the PR fixes, left unfixed, is not debt: it is a finding of this PR.
 - **Say what you did NOT verify**, with the `TESTS:` and `Not checked:` lines ([full-pr-review.md](../../sanad/reference/full-pr-review.md), Tests the main session runs, items 2, 5 and 6).
 - Offer the next action (approve now, or open a follow-up); do not do it unasked, and never merge yourself (`ship/SKILL.md`, Push only to the integration branch).
+- **The review bot's Slack reply (1.6.0)** is exactly what `review-reply.mjs reply` prints ([full-pr-review.md](../../sanad/reference/full-pr-review.md), Levels): at most five lines — the verdict with the level and why, one line of why, the count of blockers, the first blocker in plain words, and "details" for the rest. No file path or line number in it; the full report stays in the review notes folder. When it exits 1 the review is not finished: post its lines as they are (they name the stage that did not finish), never a verdict. The review stays read-only on the reviewed repository: no commit, no push, no GitHub comment unless the owner asked for one.
 
 ## Walking the user through the findings
 
