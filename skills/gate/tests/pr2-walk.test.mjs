@@ -39,7 +39,8 @@ const all = [];
 globalThis.test = (name, fn) => all.push([name, fn]);
 {
   let bad = 0;
-  const words = process.argv.slice(3).filter((w, i, a) => w !== '-t' && a[i - 1] !== '-t');
+  // A --flag (such as --maxWorkers=1, handed on macOS) is an option, as vitest takes it, never a test file.
+  const words = process.argv.slice(3).filter((w, i, a) => w !== '-t' && a[i - 1] !== '-t' && !w.startsWith('--'));
   const files = words.length ? words : fs.readdirSync('src').filter((n) => n.endsWith('.test.mjs')).sort().map((n) => 'src/' + n);
   for (const file of files) {
     const from = all.length;

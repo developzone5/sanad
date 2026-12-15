@@ -340,7 +340,8 @@ test('one PC: a heavy run is held to its first N cores (Windows: processor affin
   needCores();
   const calls = [];
   const run = (cmd, args) => { calls.push([cmd, ...args].join(' ')); return { status: 0, stdout: '', stderr: '' }; };
-  const hold = (over, more = {}) => { const env = {}; const h = cores.holdToLimit({ get: settings(over), total: 16, pid: 4242, run, platform: 'win32', env, ...more }); return { h, env }; };
+  // Plenty of free memory is stated (item 34), so the test does not hang on how full this PC is.
+  const hold = (over, more = {}) => { const env = {}; const h = cores.holdToLimit({ get: settings(over), total: 16, pid: 4242, run, platform: 'win32', env, freeMb: 1e6, ...more }); return { h, env }; };
   let { h, env } = hold();
   assert.equal(h.held, 'set');
   assert.equal(calls.pop(), 'powershell.exe -NoProfile -NonInteractive -Command (Get-Process -Id 4242).ProcessorAffinity = [IntPtr][long]255');

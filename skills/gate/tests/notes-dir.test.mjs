@@ -361,7 +361,8 @@ test('no guard reads these records: the hooks name none of them', () => {
   // refusal"): the push guard reads the task pointer in one function, taskOf, only to write the task's folders into the
   // command its refusal names. That function is cut out before the check, and it may feed only the words of a command.
   for (const f of files) {
-    let text = fs.readFileSync(path.join(hooks, f), 'utf8');
+    // Line ends as LF: the Windows checkout writes the .js files with CRLF.
+    let text = fs.readFileSync(path.join(hooks, f), 'utf8').replace(/\r\n/g, '\n');
     if (f === 'policy-guard.js') {
       const from = text.indexOf('// 2026-12-15 (owner, 1.5.0 item 35)');
       const to = text.indexOf('\n  return taskKnown;\n}\n', from);

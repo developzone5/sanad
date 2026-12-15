@@ -211,7 +211,9 @@ test('[item 37] a sync before a run: a stopped database is started before anythi
   } finally { s.done(); }
 });
 
-test('[item 37] a proof on the second PC whose database cannot start leaves no proof entry', async () => {
+// On Windows the proof's sync puts Git's own tools (its real ssh.exe) first on PATH, so the fake second PC is never
+// reached there; the sync's stop is proved on Windows by the sync test above, and the proof's answer to it here.
+test('[item 37] a proof on the second PC whose database cannot start leaves no proof entry', { skip: process.platform === 'win32' && 'the proof\'s sync finds Git\'s real ssh.exe before the fake second PC' }, async () => {
   const s = setup();
   try {
     startedThenStopped(s);

@@ -276,7 +276,10 @@ test('a run started right after a stopped one passes with no manual cleanup: the
   const text = fs.readFileSync(job.out, 'utf8');
   assert.equal(exit, 0, text);
   assert.equal(waited.code, 0, waited.text);
-  assert.match(text, /^LEFTOVERS: run [0-9a-f]{8} — \d+ of its processes stopped for good; its temp folder removed; (?:its lock removed|no lock of it was left)$/m, text);
+  // On Windows the stop already ends the run's whole process tree (taskkill /T /F), helper included, so the cleanup finds
+  // none of its processes left; elsewhere the helper ignores the stop and the cleanup ends it for good.
+  const gone = process.platform === 'win32' ? 'no process of it was left' : '\\d+ of its processes stopped for good';
+  assert.match(text, new RegExp(`^LEFTOVERS: run [0-9a-f]{8} — ${gone}; its temp folder removed; (?:its lock removed|no lock of it was left)$`, 'm'), text);
   const printed = receipts(text);
   assert.equal(printed.length, 1, text);
   assert.equal(printed[0].status, 'passed', 'the run right after the stopped one passes');

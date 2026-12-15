@@ -36,7 +36,7 @@ export const PARTS = [
     'pr2-r3-ci-coverage.test.mjs', 'pr2-r4-ci-receipts.test.mjs',
     'pr2-r6-ci-answer.test.mjs', 'pr2-r7-ci-answer-fixes.test.mjs',
     'v15-before-now-walk.test.mjs', 'v15-before-now.test.mjs', 'v15-early-review.test.mjs', 'v15-handover.test.mjs',
-    'v15-identity-check.test.mjs',
+    'v15-identity-check.test.mjs', 'v15-node-tap-windows-path.test.mjs',
   ] },
   { name: 'gate-2', folder: GATE, files: [
     'evidence-line-guards-round3.test.mjs', 'evidence-remote.test.mjs', 'last2-plan-places.test.mjs',

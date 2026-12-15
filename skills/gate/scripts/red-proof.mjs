@@ -616,7 +616,10 @@ function nodeTap(lines) {
     if (res[2] === 'not ok' && !directive && yaml.failureType !== 'subtestsFailed') {
       if (depth === 0 && 'exitCode' in yaml) out.push(nodeFileFailure(title, lines.slice(after, fileStart)));
       else {
-        const file = /^(.*?):\d+:\d+$/.exec(yaml.location || '')?.[1] || '';
+        // 2026-12-15 (1.5.0, Windows CI): node writes the location as a quoted JS string, so a Windows path reaches here
+        // with each \ doubled ('C:\\Users\\...\\src\\a.test.mjs'); read as written, it never ended in src/a.test.mjs and a
+        // new test in a sub-folder failed on the old code without being credited. The doubled \ is read as one.
+        const file = /^(.*?):\d+:\d+$/.exec(String(yaml.location || '').replace(/\\\\/g, '\\'))?.[1] || '';
         const header = `${yaml.name || 'Error'}${yaml.code && yaml.code !== 'ERR_TEST_FAILURE' ? ` [${yaml.code}]` : ''}: ${yaml.error || ''}`;
         const stopped = /^(?:testTimeoutFailure|cancelledByParent|hookFailed)$/.test(yaml.failureType || '');
         const kind = yaml.code === 'ERR_ASSERTION' || yaml.name === 'AssertionError' ? 'assert' : stopped ? 'setup' : nodeKind(header);

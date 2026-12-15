@@ -175,7 +175,8 @@ test('[item 40] the failing tests are named only in the plain certain case, from
   assert.equal(typeof oldTool.readFailures, 'function', 'old-failures.mjs names the failing tests (readFailures)');
   const { readFailures } = oldTool;
   const top = `${root}/names`;
-  for (const f of ['src/a.test.ts', 'tests/test_a.py', 'src/b.test.js', 'Tests/CalcTests.cs']) write(`${top}/${f}`, '');
+  // The C# file has a folder of its own: on Windows and macOS "Tests" and "tests" are one folder, named as first made.
+  for (const f of ['src/a.test.ts', 'tests/test_a.py', 'src/b.test.js', 'Shop.Tests/CalcTests.cs']) write(`${top}/${f}`, '');
   const at = { cwd: top, top };
   // Vitest: the Failed Tests section, and its totals.
   const vitest = readFailures([' FAIL  src/a.test.ts > math > adds', 'AssertionError: expected 1 to be 2', ' Test Files  1 failed (1)', '      Tests  1 failed | 3 passed (4)'].join('\n'), at);
@@ -191,9 +192,9 @@ test('[item 40] the failing tests are named only in the plain certain case, from
   assert.equal(py.certain, true, py.why);
   assert.deepEqual(py.tests.map((t) => t.id), ['tests/test_a.py::TestA::test_x[1]']);
   // dotnet: the test's own stack frame names its file; the totals line says one failed.
-  const dn = readFailures(['  Failed Shop.Tests.CalcTests.Adds [12 ms]', '  Error Message:', '   Assert.Equal() Failure', '  Stack Trace:', `     at Shop.Tests.CalcTests.Adds() in ${top}/Tests/CalcTests.cs:line 12`, 'Failed!  - Failed:     1, Passed:     9, Skipped:     0, Total:    10, Duration: 1 s'].join('\n'), at);
+  const dn = readFailures(['  Failed Shop.Tests.CalcTests.Adds [12 ms]', '  Error Message:', '   Assert.Equal() Failure', '  Stack Trace:', `     at Shop.Tests.CalcTests.Adds() in ${top}/Shop.Tests/CalcTests.cs:line 12`, 'Failed!  - Failed:     1, Passed:     9, Skipped:     0, Total:    10, Duration: 1 s'].join('\n'), at);
   assert.equal(dn.certain, true, dn.why);
-  assert.deepEqual(dn.tests.map((t) => [t.id, t.file]), [['Shop.Tests.CalcTests.Adds', 'Tests/CalcTests.cs']]);
+  assert.deepEqual(dn.tests.map((t) => [t.id, t.file]), [['Shop.Tests.CalcTests.Adds', 'Shop.Tests/CalcTests.cs']]);
   // Not certain: totals that do not add up (a failure the tool did not name), a machine failure, a file outside the repository.
   assert.equal(readFailures([' FAIL  src/a.test.ts > math > adds', '      Tests  2 failed | 3 passed (5)'].join('\n'), at).certain, false);
   assert.equal(readFailures([' FAIL  src/a.test.ts > math > adds', 'Error: connect ECONNREFUSED 127.0.0.1:5432', '      Tests  1 failed (1)'].join('\n'), at).certain, false);

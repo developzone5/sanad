@@ -15,7 +15,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import cp from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'v15-one-push-')));
 process.env.SANAD_STATE_DIR = path.join(scratch, 'state');
@@ -24,12 +24,14 @@ test.after(() => fs.rmSync(scratch, { recursive: true, force: true }));
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPTS = path.resolve(here, '..', 'scripts');
-const sanad = await import(path.join(SCRIPTS, 'sanad.mjs'));
+// A file URL, so Windows (a path such as C:\...) loads the module too.
+const sanad = await import(pathToFileURL(path.join(SCRIPTS, 'sanad.mjs')).href);
 const PUSH_READY = 'PUSH CHECK: ready — ask the owner once';
 // Before item 28 these do not exist: each test then fails on its assertion, not on a TypeError.
 const pushCheck = (...a) => { assert.equal(typeof sanad.pushCheck, 'function', 'sanad.mjs has the push-check command'); return sanad.pushCheck(...a); };
-const askPushGuard = (...a) => { assert.equal(typeof sanad.askPushGuard, 'function', 'sanad.mjs asks the push guard for a dry run'); return sanad.askPushGuard(...a); };const { runCommand } = await import(path.join(SCRIPTS, 'evidence.mjs'));
-const { goApproves } = await import(path.join(SCRIPTS, 'lines.mjs'));
+const askPushGuard = (...a) => { assert.equal(typeof sanad.askPushGuard, 'function', 'sanad.mjs asks the push guard for a dry run'); return sanad.askPushGuard(...a); };
+const { runCommand } = await import(pathToFileURL(path.join(SCRIPTS, 'evidence.mjs')).href);
+const { goApproves } = await import(pathToFileURL(path.join(SCRIPTS, 'lines.mjs')).href);
 
 const EVIDENCE_JS = path.join(SCRIPTS, 'evidence.mjs').replace(/\\/g, '/');
 const EVIDENCE = 'node ' + (/\s/.test(EVIDENCE_JS) ? '"' + EVIDENCE_JS + '"' : EVIDENCE_JS);
