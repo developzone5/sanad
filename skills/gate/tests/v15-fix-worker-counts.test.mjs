@@ -298,7 +298,9 @@ test('[fcores] an empty split.json is never the id of no split', async () => {
 test('[fcores] a check whose file path is over 1,000 characters still keys that file and the split beside it', async () => {
   const { checkKey } = await import('../scripts/pre-review-cache.mjs');
   let dir = tmp('wc-long-');
-  while (dir.length < 1100) dir = path.join(dir, 'a-long-folder-name-'.repeat(5));
+  // Over 1,000 characters, under macOS's 1,024 (PATH_MAX): the folder is 994 long, so lines.md and split.json fit.
+  while (dir.length < 880) dir = path.join(dir, 'a-long-folder-name-'.repeat(5));
+  dir = path.join(dir, 'b'.repeat(994 - dir.length - 1));
   fs.mkdirSync(dir, { recursive: true });
   const lines = path.join(dir, 'lines.md');
   fs.writeFileSync(lines, 'T1. One line.\n');

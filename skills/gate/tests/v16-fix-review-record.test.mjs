@@ -84,7 +84,8 @@ test('family 46 (f114level): the plan waits for a stage writer\'s lock, so the w
   const lock = `${stages}.lock`;
   fs.writeFileSync(lock, '');
   const replan = plan(r, at, notes);
-  await Promise.race([replan, new Promise((done) => setTimeout(done, 1000))]);
+  // Long enough for a plan that does not wait for the lock to save; a plan that waits cannot finish while the lock stays.
+  await new Promise((done) => setTimeout(done, 1000));
   fs.writeFileSync(stages, pending);
   fs.rmSync(lock);
   await replan;

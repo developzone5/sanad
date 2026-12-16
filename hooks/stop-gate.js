@@ -615,8 +615,12 @@ function noTaskCodeYet() {
   if ((r.editPathsCut ?? 0) !== -1 || !Array.isArray(r.editPaths)) return false;
   const moved = r.editPaths.filter((e) => /^<git(?:-remote)?>$/.test(String(e && e.path)));
   const dirs = [...new Set([input.cwd, ...(Array.isArray(r.syncMoves) ? r.syncMoves : []).map((m) => m && m.repo), ...moved.map((e) => e.dir)])];
-  const full = (dir) => typeof dir === 'string' && (process.platform === 'win32' ? /^[A-Za-z]:[\\/]/.test(dir) : path.isAbsolute(dir));
-  return dirs.every((dir) => full(dir) && cleanOfCode(dir, read) && atRemoteTip(dir, read));
+  return dirs.every((dir) => fullFolder(dir) && cleanOfCode(dir, read) && atRemoteTip(dir, read));
+}
+// A folder named in full: absolute, and on Windows with its drive letter (`\work` or `/work` lands on whatever drive
+// the hook runs on). 2026-12-16 (Codex check f1c, family 18): the git-move memos below read a folder only when it is full.
+function fullFolder(dir) {
+  return typeof dir === 'string' && (process.platform === 'win32' ? /^[A-Za-z]:[\\/]/.test(dir) : path.isAbsolute(dir));
 }
 
 // Same-tree memo. A git switch/pull/merge counts as a change, but when the
@@ -652,7 +656,7 @@ function verifiedTreeCheckedOut() {
 function remoteRefsOnly() {
   const moves = Array.isArray(r.remoteCheckouts) ? r.remoteCheckouts : [];
   if (r.lastEditPath !== '<git-remote>' || !moves.length) return false;
-  return [...new Set(moves.map((m) => m.repo))].every((dir) => !!dir && gitRead(['status', '--porcelain'], dir) === '');
+  return [...new Set(moves.map((m) => m.repo))].every((dir) => fullFolder(dir) && gitRead(['status', '--porcelain'], dir) === '');
 }
 // Remote-tip memo (2026-11-14). Git syncs (switch, pull, merge, reset, checkout) after every other change,
 // each folder left clean (no staged, unstaged or untracked file) with HEAD's tree equal to a remote branch
@@ -694,7 +698,7 @@ function syncsAtRemoteTips() {
   const read = (args, dir, raw) => { const left = deadline - Date.now(); return left > 0 ? gitRead(args, dir, left, raw) : null; };
   const folders = new Map();   // folder -> a move there was not to a fetched ref, so it must be at a remote tip
   for (const m of moves) {
-    if (!m || typeof m.repo !== 'string' || !m.repo) return false;
+    if (!m || !fullFolder(m.repo)) return false;
     folders.set(m.repo, folders.get(m.repo) === true || m.remote !== true);
   }
   for (const [dir, needsTip] of folders) {

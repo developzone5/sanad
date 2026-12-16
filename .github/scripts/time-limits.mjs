@@ -203,6 +203,8 @@ export const HELPER_LIMIT_FILES = [
     'v15-fix-r2-one-commit.test.mjs', 'v15-fix-r2-put-back.test.mjs',
     // Round 4: each stops a helper process (a proof, a script) after a limit.
     'v15-fix-fred-red-proof.test.mjs', 'v15-fix-proof-placement.test.mjs',
+    // PR 114, round 2: each stops git or a fake ssh or docker helper after a limit.
+    'v16-fix-fixture-git.test.mjs', 'v16-fix-review-folder.test.mjs', 'v16-fix-services-folder.test.mjs',
   ].map((n) => 'skills/gate/tests/' + n),
 ];
 export const HELPER_STOPPED = STOPPED;

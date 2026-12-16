@@ -1957,12 +1957,20 @@ const INTEGRATION_BRANCH = /^(staging|develop|dev)$/i;                   // poli
 // 2026-12-16 (owner audit, item 28): the owner's block is only the push and the PR. A push of an id sets no upstream, so
 // Sanad sets it itself once it sees that push landed: origin's tracking ref of the branch (which a successful push
 // updates) is at HEAD, and no upstream is set yet. Run by push-check and by every step that reads the facts.
+// 2026-12-16 (CI round 2, Windows: `next` must answer in under a second): read with one git call, not three. The
+// branch HEAD names, its commit, its upstream (set only when that ref exists, as `@{u}` resolves it) and origin's
+// tracking ref of it, from one ref list.
 export function upstreamAfterPush(top) {
-  const now = headNow(top);
-  if (!now || !now.branch || git(top, ['rev-parse', '--verify', '--quiet', '@{u}'])) return '';
-  if (git(top, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${now.branch}`]) !== now.id) return '';
-  return git(top, ['branch', `--set-upstream-to=origin/${now.branch}`, now.branch]) === null ? ''
-    : `UPSTREAM: set — ${now.branch} now tracks origin/${now.branch}, where your push of ${now.id.slice(0, 10)} landed`;
+  const rows = (git(top, ['for-each-ref', '--format=%(HEAD)%00%(refname)%00%(objectname)%00%(upstream)', 'refs/heads', 'refs/remotes']) || '')
+    .split(/\r?\n/).map((l) => l.split('\0')).filter((f) => f.length === 4);
+  const refs = new Map(rows.map((f) => [f[1], f[2]]));
+  const head = rows.find((f) => f[0] === '*' && f[1].startsWith('refs/heads/'));
+  if (!head || !/^[0-9a-f]{40,64}$/.test(head[2])) return '';
+  const branch = head[1].slice(11), id = head[2];
+  if (head[3] && refs.has(head[3])) return '';
+  if (refs.get(`refs/remotes/origin/${branch}`) !== id) return '';
+  return git(top, ['branch', `--set-upstream-to=origin/${branch}`, branch]) === null ? ''
+    : `UPSTREAM: set — ${branch} now tracks origin/${branch}, where your push of ${id.slice(0, 10)} landed`;
 }
 /** HEAD's commit id and the branch HEAD names ('' when detached), from one git call; null when not read. */
 function headNow(top) {
