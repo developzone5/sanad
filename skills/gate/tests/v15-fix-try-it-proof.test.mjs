@@ -60,7 +60,9 @@ const TRIED = 'try-it-tried.json';
 // projects folder: { user: '<typed>' } is an owner message, { said: '<text>' } what Sanad printed. Returns the env to read it.
 function sessionLog(t, rows) {
   const projects = path.join(t.notes, 'projects');
-  const folder = path.join(projects, path.resolve(t.dir).replace(/[^A-Za-z0-9]/g, '-'));
+  // Named from the folder's long name, as the session's own folder is: on Windows the temp folder is a short name
+  // (RUNNER~1) that git, and so try-it.mjs, gives in full.
+  const folder = path.join(projects, fs.realpathSync.native(t.dir).replace(/[^A-Za-z0-9]/g, '-'));
   fs.mkdirSync(folder, { recursive: true });
   fs.writeFileSync(path.join(folder, 'session.jsonl'), rows.map((x, i) => JSON.stringify(x.user !== undefined
     ? { type: 'user', message: { role: 'user', content: x.user }, timestamp: new Date(Date.UTC(2026, 11, 16, 9, 0, i)).toISOString(), origin: { kind: 'human' }, userType: 'external', promptId: 'p' + i }
@@ -262,7 +264,7 @@ const asEntry = (x, i) => (x.user !== undefined ? { type: 'user', message: { rol
   : x.said !== undefined ? { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: x.said }] }, timestamp: at(i) } : x);
 function rawLog(t, rows) {
   const projects = path.join(t.notes, 'projects');
-  const folder = path.join(projects, path.resolve(t.dir).replace(/[^A-Za-z0-9]/g, '-'));
+  const folder = path.join(projects, fs.realpathSync.native(t.dir).replace(/[^A-Za-z0-9]/g, '-'));
   fs.mkdirSync(folder, { recursive: true });
   fs.writeFileSync(path.join(folder, 'session.jsonl'), rows.map((x, i) => (typeof x === 'string' ? x : JSON.stringify(asEntry(x, i))) + '\n').join(''));
   return { SANAD_PROJECTS_DIR: projects, file: path.join(folder, 'session.jsonl') };

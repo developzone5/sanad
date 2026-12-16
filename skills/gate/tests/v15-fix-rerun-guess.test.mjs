@@ -8,7 +8,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { affects, scopeItems, SKIP_WHY } from '../scripts/rerun-scope.mjs';
+import { affects, scopeItems, SKIP_WHY, readLoads } from '../scripts/rerun-scope.mjs';
+import { pathToFileURL } from 'node:url';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'v15-fix-rerun-guess-'));
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -28,6 +29,23 @@ test('R4: a break runs again when a recorded test loaded its file and a changed 
   const all = scopeItems([{ file: 'src/label.js' }], ['src/price.js', 'tsconfig.json'], { textOf, record });
   assert.equal(all[0].rerun, true, JSON.stringify(all));
   assert.match(all[0].why, /^not sure: tsconfig\.json changed/);
+});
+
+// CI on Windows, 2026-12-16: V8 recorded the file a test loaded through a junction (node_modules/shop → src) by the
+// junction's path, and the record dropped it as node_modules, so a test that loaded the changed file was skipped.
+test('R4: a file loaded through a link in node_modules counts as the repository file it points to', () => {
+  const repo = fs.mkdtempSync(path.join(root, 'link-'));
+  fs.mkdirSync(path.join(repo, 'src')); fs.mkdirSync(path.join(repo, 'test')); fs.mkdirSync(path.join(repo, 'node_modules'));
+  fs.mkdirSync(path.join(repo, 'node_modules', 'dep'));
+  fs.writeFileSync(path.join(repo, 'src', 'price.js'), 'exports.price = 1;\n');
+  fs.writeFileSync(path.join(repo, 'node_modules', 'dep', 'index.js'), 'exports.dep = 1;\n');
+  fs.writeFileSync(path.join(repo, 'test', 'shop.test.cjs'), '');
+  fs.symlinkSync(path.join(repo, 'src'), path.join(repo, 'node_modules', 'shop'), 'junction');
+  const cov = fs.mkdtempSync(path.join(root, 'cov-'));
+  const url = (f) => pathToFileURL(path.join(repo, f)).href;
+  fs.writeFileSync(path.join(cov, 'coverage-1.json'), JSON.stringify({ result: ['test/shop.test.cjs', 'node_modules/shop/price.js', 'node_modules/dep/index.js'].map((f) => ({ url: url(f) })) }));
+  const loads = readLoads(repo, cov);
+  assert.deepEqual(loads.tests['test/shop.test.cjs'], ['test/shop.test.cjs', 'src/price.js'], JSON.stringify(loads));
 });
 
 const PRICE = {

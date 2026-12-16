@@ -182,7 +182,9 @@ const planArgs = (t) => ['plan', '--repo', t.dir, '--notes', t.notes, '--account
 // test's own projects folder: { user } is a message the owner typed, { said } what Sanad printed. Returns the env to read it.
 function sessionLog(t, rows) {
   const projects = path.join(t.notes, 'projects');
-  const folder = path.join(projects, path.resolve(t.dir).replace(/[^A-Za-z0-9]/g, '-'));
+  // Named from the folder's long name, as the session's own folder is: on Windows the temp folder is a short name
+  // (RUNNER~1) that git, and so try-it.mjs, gives in full.
+  const folder = path.join(projects, fs.realpathSync.native(t.dir).replace(/[^A-Za-z0-9]/g, '-'));
   fs.mkdirSync(folder, { recursive: true });
   fs.writeFileSync(path.join(folder, 'session.jsonl'), rows.map((x, i) => JSON.stringify(x.user !== undefined
     ? { type: 'user', message: { role: 'user', content: x.user }, timestamp: new Date(Date.UTC(2026, 11, 16, 9, 0, i)).toISOString(), origin: { kind: 'human' }, userType: 'external', promptId: 'p' + i }

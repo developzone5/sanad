@@ -109,8 +109,14 @@ test('part: a gate part runs only its own files from the plugin folder given', (
   assert.equal(r.code, 0, r.out);
   assert.match(r.out, /^✔ the walk ran \(/m);
   assert.match(r.out, /^✔ the light walk ran \(/m);
-  assert.match(r.out, /^✔ the fast-path walk ran \(/m);
-  assert.doesNotMatch(r.out, /a file of another part ran|a hook test ran/);
+  assert.match(r.out, /^✔ the medium walk ran \(/m);
+  assert.doesNotMatch(r.out, /a file of another part ran|a hook test ran|the fast-path walk ran|the split walk ran/);
+  // 2026-12-16 (CI round 2): the walks are two parts; the second runs the fast-path walk and the split walk.
+  const r2 = runPart('walk-2', dir);
+  assert.equal(r2.code, 0, r2.out);
+  assert.match(r2.out, /^✔ the fast-path walk ran \(/m);
+  assert.match(r2.out, /^✔ the split walk ran \(/m);
+  assert.doesNotMatch(r2.out, /a file of another part ran|a hook test ran|the walk ran|the light walk ran|the medium walk ran/);
 });
 
 // Every hook test file of this checkout, each a passing test named after it: the hooks part wants them all installed.

@@ -165,8 +165,13 @@ export function readLoads(top, dir) {
   const rel = (url) => {
     let p;
     try { p = fileURLToPath(url.replace(/[?#].*$/, '')); } catch { return ''; }
-    for (const base of [real, top]) {
-      const r = slash(path.relative(base, p));
+    // A file loaded through a link (a file: package's node_modules entry, a Windows junction) counts as the repository
+    // file it points to: Windows keeps the link's path in the record (CI, 2026-12-16), and dropping it as node_modules
+    // skipped a test that loaded the changed file.
+    const seen = [p];
+    try { seen.unshift(fs.realpathSync.native(p)); } catch { /* gone: as recorded */ }
+    for (const q of seen) for (const base of [real, top]) {
+      const r = slash(path.relative(base, q));
       if (r && r !== '..' && !r.startsWith('../') && !path.isAbsolute(r) && !/(?:^|\/)node_modules\//.test(r)) return r;
     }
     return '';

@@ -129,11 +129,14 @@ export const PARTS = [
     'v15-fix-r2-split.test.mjs', 'v15-fix-safe-env.test.mjs', 'v15-fix-services-list-missing.test.mjs',
     'v15-fix-r2-recheck-ready.test.mjs', 'v15-fix-r3-short-ok.test.mjs', 'v15-fix-r3-split-records.test.mjs',
   ] },
-  { name: 'walk', folder: GATE, files: ['real-walk.test.mjs', 'light-path-walk.test.mjs', 'pr2-walk.test.mjs', 'v15-walk-medium.test.mjs', 'v15-walk-split.test.mjs'] },
+  // 2026-12-16 (1.5.0, CI round 2): the walks took 13.5 to 15 minutes on Windows, so a job hit the 15-minute budget and was
+  // stopped. They are two parts of about equal time (run 20186: about 880 s and 950 s of test time).
+  { name: 'walk', folder: GATE, files: ['real-walk.test.mjs', 'light-path-walk.test.mjs', 'v15-walk-medium.test.mjs'] },
+  { name: 'walk-2', folder: GATE, files: ['pr2-walk.test.mjs', 'v15-walk-split.test.mjs'] },
 ];
 
 export const MACOS_JOBS = 3;
-export const MACOS_GROUPS = [['gate-1', 'gate-2', 'gate-3'], ['hooks', 'gate-5'], ['gate-4', 'gate-6', 'walk']];
+export const MACOS_GROUPS = [['gate-1', 'gate-2', 'gate-3'], ['hooks', 'gate-5', 'walk-2'], ['gate-4', 'gate-6', 'walk']];
 
 /** The problems of the macOS groups: [] when there are at most MACOS_JOBS groups and every part is in exactly one. */
 export function macosProblems(parts = PARTS, groups = MACOS_GROUPS, max = MACOS_JOBS) {

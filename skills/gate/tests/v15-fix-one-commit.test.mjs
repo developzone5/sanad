@@ -82,6 +82,8 @@ test('[family 21, E5] the base is the recorded integration branch, with or witho
 test('[family 21, E4] a branch the remote already has is never rewritten, also with no tracking ref; an upstream setting alone (never pushed) folds', async () => {
   const { repo, bare, top } = fixture(3);
   git(repo, ['push', '-q', bare, 'HEAD:refs/heads/feature/three']);   // by URL: no tracking ref is written
+  // A newer git (2.56 on CI) writes the tracking ref when the URL is origin's own: take it away, so no git has one.
+  if (git(repo, ['for-each-ref', 'refs/remotes/origin/feature/three'])) git(repo, ['update-ref', '-d', 'refs/remotes/origin/feature/three']);
   assert.throws(() => git(repo, ['rev-parse', '--verify', '--quiet', 'refs/remotes/origin/feature/three']));
   const head = git(repo, ['rev-parse', 'HEAD']);
   let r = await pushCheck(top, ['--base', 'staging']);
