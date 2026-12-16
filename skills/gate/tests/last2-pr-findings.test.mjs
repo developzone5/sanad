@@ -2,6 +2,7 @@
 // four verification values. A P1 with no separate checking session of its own is recorded as 'code only'. The review
 // report prints the verification value next to each finding, and the steps that did not run." These tests run the real
 // command on a real findings file.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

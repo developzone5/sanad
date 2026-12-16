@@ -42,6 +42,7 @@
 //   node promises.mjs brief --notes <dir> --repo <repo> --base <ref> [--engine claude|codex]
 //       Writes the promise breaker's brief for the committed HEAD and prints the launch command. Exit 1: refused (no
 //       promise, a promises.md that does not read plainly, or uncommitted work). 2: usage error.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -95,7 +96,14 @@ export function readPromises(notesDir) {
     const parts = raw.slice(2).split(' | ');
     if (parts.length !== 2 || !parts[1].trim().startsWith('test: ')) { errors.push(`P${n} needs one " | test: <the test that proves it>" after the promise: ${raw.slice(2, 82)}`); promises.push({ n, kind: 'plain', what: '', test: '', paths: [] }); return; }
     let what = parts[0].trim(), kind = 'plain';
-    for (const [mark, k] of Object.entries(KINDS)) if (what.startsWith(mark + ' ')) { kind = k; what = what.slice(mark.length).trim(); }
+    // 2026-12-16 (Codex review PR 113, family 33): a text that starts with "[" is read only when it starts with one known
+    // mark exactly as written and one space, then words. Any other bracket start (a tab, another case, an unknown mark, no
+    // space, two marks) is refused as not plain, never read as a plain promise.
+    if (what.startsWith('[')) {
+      const mark = Object.keys(KINDS).find((m) => what.startsWith(m + ' ') && /^\S/.test(what.slice(m.length + 1)) && !what.slice(m.length + 1).startsWith('['));
+      if (!mark) { errors.push(`P${n} starts with "[" but not with one mark exactly as written and one space ("[hidden] " or "[always] "): ${what.slice(0, 80)}`); promises.push({ n, kind: 'plain', what: '', test: '', paths: [] }); return; }
+      kind = KINDS[mark]; what = what.slice(mark.length + 1);
+    }
     const test = parts[1].trim().slice('test: '.length).trim();
     if (what.length < MIN_WORDS) errors.push(`P${n} does not say what the change promises (at least ${MIN_WORDS} characters)`);
     if (test.length < MIN_WORDS) errors.push(`P${n} needs the test that proves it (at least ${MIN_WORDS} characters)`);
@@ -150,12 +158,18 @@ export function notCheckedLine(notesDir) {
 // ---- The promise breaker ----
 
 export const BREAKER_ROLE = 'You are the PROMISE BREAKER, a fresh reviewer. You get only the final code and the change\'s promises: not the notes, not the list of fixes, not the other reviews. You have one job: break a promise. For each promise, follow every path the value or the request travels in this code: memory, queue or job data, logs, error reports, responses, and each failure path to its end (first failure, each retry, retries run out, timeout, crash), and find one place where the promise does not hold. A path the promises list marks "not tested" or "does not travel" is a claim to check, never a reason to skip it. Read-only: no builds, no tests, no edits.';
-export const REPORT_SHAPE = (tree) => ['Your final message is the report, these lines and nothing else:', '', '```', `PROMISES TREE: ${tree}`, 'PROMISE BROKEN: P<n> | <file:line> | <how it breaks, in one sentence>', '```', '', 'One "PROMISE BROKEN" line for each break you found. When you found none, write one line "PROMISES: none broken" after the tree line instead.'];
+// 2026-12-16 (Codex review PR 113, family 5): the report is bound to the tree AND to the promises it was given: its first
+// line names both (the sha256 of promises.md as the brief read it), so a promise added later is never held by an old report.
+export const REPORT_SHAPE = (tree, sha = '<sha256 of promises.md>') => ['Your final message is the report, these lines and nothing else:', '', '```', `PROMISES TREE: ${tree} ${sha}`, 'PROMISE BROKEN: P<n> | <file:line> | <how it breaks, in one sentence>', '```', '', 'The first line is the tree line above, copied exactly, once. Then one "PROMISE BROKEN" line for each break you found. When you found none, write exactly one line "PROMISES: none broken" after the tree line instead. Write no other line that starts with "PROMISE".'];
+/** The sha256 of promises.md's bytes as they are now ('' when it cannot be read). */
+export function promisesHash(notesDir) {
+  try { return crypto.createHash('sha256').update(fs.readFileSync(path.join(notesDir, PROMISES_FILE))).digest('hex'); } catch { return ''; }
+}
 const fence = (text) => (String(text).includes('```') ? '~~~~' : '```');
 
 /** The promise breaker's brief: the role, the tree, the promises as written, and the whole change. Nothing else. */
-export function buildBreakerBrief({ repo, tree, range, promisesText, diff, failed = '' }) {
-  return [BREAKER_ROLE, '', ...REPORT_SHAPE(tree), '', `Repo: ${repo}. The final code is the commit with tree ${tree}; the change is \`git diff ${range}\`, shown whole below. Read any file of the repository you need to follow a path.`, '',
+export function buildBreakerBrief({ repo, tree, sha, range, promisesText, diff, failed = '' }) {
+  return [BREAKER_ROLE, '', ...REPORT_SHAPE(tree, sha), '', `Repo: ${repo}. The final code is the commit with tree ${tree}; the change is \`git diff ${range}\`, shown whole below. Read any file of the repository you need to follow a path.`, '',
     '## The promises (verbatim, as the plan states them)', '', String(promisesText).trim(), '',
     '## The change', '',
     ...(String(diff).trim() ? [fence(diff) + 'diff', String(diff).replace(/\s+$/, ''), fence(diff)] : failed ? [`The diff could not be read here (${failed}): read it yourself with \`git diff ${range}\`.`] : ['- no change in git yet']), ''].join('\n');
@@ -200,38 +214,55 @@ export function writeBreakerBrief({ notes, repo, base }) {
   let diff = '', failed = '';
   try { diff = git(repo, ['diff', from, 'HEAD']); } catch (e) { failed = String(e.code || e.message || e).split(/\r?\n/)[0]; }
   const file = path.join(notes, BRIEF_FILE);
-  fs.writeFileSync(file, buildBreakerBrief({ repo, tree, range: `${from} HEAD`, promisesText: fs.readFileSync(path.join(notes, PROMISES_FILE), 'utf8').replace(/^﻿/, ''), diff, failed }));
-  return { file, tree };
+  // 2026-12-16 (Codex review PR 113, family 5): the promises are read once, as bytes; their sha256 goes into the tree line
+  // the breaker must copy, so its report holds only these promises. A file that changed since it was checked is refused.
+  const raw = fs.readFileSync(path.join(notes, PROMISES_FILE));
+  const sha = crypto.createHash('sha256').update(raw).digest('hex');
+  if (readPromises(notes).errors.length || promisesHash(notes) !== sha) throw new Error('promises.md changed while the brief was written: run brief again');
+  fs.writeFileSync(file, buildBreakerBrief({ repo, tree, sha, range: `${from} HEAD`, promisesText: raw.toString('utf8').replace(/^﻿/, ''), diff, failed }));
+  return { file, tree, sha };
 }
 
 /**
- * The breaker's report: { state, breaks, tree }. state: 'none' (no report), 'unfinished' (no tree line, or no verdict
- * line), 'other tree', 'broken' or 'held'. Only the fixed lines are read; a code fence line is skipped.
+ * The breaker's report: { state, breaks, tree }. state: 'none' (no report), 'unfinished' (not the exact shape),
+ * 'other tree', 'other promises' (the report read another promises.md), 'broken' or 'held'. A code fence line is skipped.
+ * 2026-12-16 (Codex review PR 113, family 5): only the exact report counts: line 1 "PROMISES TREE: <tree> <sha256 of
+ * promises.md>", then PROMISE BROKEN lines or exactly one "PROMISES: none broken", and no other line that starts with
+ * "PROMISE" (a second tree line, two verdicts, a break beside a verdict, a malformed break line: unfinished).
  */
 export function readReport(notesDir, tree) {
   let text;
   try { text = fs.readFileSync(path.join(notesDir, REPORT_FILE), 'utf8'); } catch { return { state: 'none', breaks: [], tree: '' }; }
   const rows = text.replace(/^﻿/, '').split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !/^(?:```|~~~)/.test(l));
-  const head = /^PROMISES TREE: ([0-9a-f]{7,64})$/.exec(rows[0] || '');
+  const head = /^PROMISES TREE: ([0-9a-f]{40,64}) ([0-9a-f]{64})$/.exec(rows[0] || '');
   if (!head) return { state: 'unfinished', breaks: [], tree: '' };
-  const breaks = rows.filter((l) => /^PROMISE BROKEN: P\d+ \| /.test(l));
+  const shaped = rows.slice(1).filter((l) => /^PROMISE/i.test(l));
+  const breaks = shaped.filter((l) => /^PROMISE BROKEN: P\d+ \| \S.* \| \S.*$/.test(l));
+  const verdicts = shaped.filter((l) => l === 'PROMISES: none broken');
+  const exact = breaks.length + verdicts.length === shaped.length && (breaks.length ? verdicts.length === 0 : verdicts.length === 1);
+  if (!exact) return { state: 'unfinished', breaks: [], tree: head[1] };
   if (tree && head[1] !== tree) return { state: 'other tree', breaks, tree: head[1] };
+  if (head[2] !== promisesHash(notesDir)) return { state: 'other promises', breaks, tree: head[1] };
   if (breaks.length) return { state: 'broken', breaks, tree: head[1] };
-  if (!rows.includes('PROMISES: none broken')) return { state: 'unfinished', breaks, tree: head[1] };
   return { state: 'held', breaks, tree: head[1] };
 }
 
-/** Why "ready" waits for the promise breaker ('' when it does not: no promise, or the report holds every promise). */
-export function breakerWhy(notesDir, tree, { repo = '', base = '' } = {}) {
-  if (!notesDir) return '';
+/**
+ * Why "ready" waits for the promise breaker ('' when it does not: the report holds every promise, or no code yet and no
+ * promise). 2026-12-16 (Codex review PR 113, family 5): once code exists (`code`), a missing, empty or unreadable
+ * promises.md, or one that does not read plainly, holds "ready" too; it is never read as "no promise".
+ */
+export function breakerWhy(notesDir, tree, { repo = '', base = '', code = false } = {}) {
+  if (!notesDir) return code ? 'no notes folder, so the change\'s promises (promises.md) cannot be read' : '';
   const r = readPromises(notesDir);
-  if (!r.promises.length) return '';
+  if (r.errors.length || !r.promises.length) return code ? `${path.join(notesDir, PROMISES_FILE).replace(/\\/g, '/')} is missing, empty, unreadable or not plain (${r.errors[0] || 'no promise'}): write the change's promises as the plan step says, then run the promise breaker` : '';
   const rerun = `node "${here.replace(/\\/g, '/')}/promises.mjs" brief --notes "${String(notesDir).replace(/\\/g, '/')}"${repo ? ` --repo "${repo.replace(/\\/g, '/')}"` : ''}${base ? ` --base "${base}"` : ''}, then the launch line it prints`;
   const rep = readReport(notesDir, tree);
   if (rep.state === 'held') return '';
   if (rep.state === 'broken') return `the promise breaker broke ${rep.breaks.length} promise(s) on this tree: ${rep.breaks.map((l) => l.slice('PROMISE BROKEN: '.length)).join('; ')} — fix each with a test, commit, and run it again: ${rerun}`;
   if (rep.state === 'other tree') return `the promise breaker's report is for another tree (${rep.tree.slice(0, 10)}), not this one: run it again on the final commit: ${rerun}`;
-  return `${rep.state === 'none' ? 'the promise breaker has not reported' : 'the promise breaker\'s report is not finished (no "PROMISES TREE:" line, or no verdict)'}: run it beside the reviewers: ${rerun}`;
+  if (rep.state === 'other promises') return `the promise breaker's report read other promises than promises.md holds now: run it again: ${rerun}`;
+  return `${rep.state === 'none' ? 'the promise breaker has not reported' : 'the promise breaker\'s report is not the exact report (line 1 "PROMISES TREE: <tree> <promises hash>", then PROMISE BROKEN lines or exactly one "PROMISES: none broken")'}: run it beside the reviewers: ${rerun}`;
 }
 
 const USAGE = 'usage: node promises.mjs check --notes <dir> [--plan]\n'

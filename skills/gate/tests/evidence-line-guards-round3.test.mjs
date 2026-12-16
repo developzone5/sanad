@@ -1,6 +1,7 @@
 // 2026-11-18, round 3 of the audit of the receipt promise ("a failed, cut-short, piped or wrong-folder run never
 // yields a passing receipt"): findings 3 and 4 closed further. Each test starts with the input of the problem (it
 // passed before), then pins the nearest normal flow that must keep passing.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

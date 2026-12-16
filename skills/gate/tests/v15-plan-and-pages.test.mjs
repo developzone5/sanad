@@ -98,9 +98,11 @@ test('[1.5.0 7] a design choice is asked at the plan stop, with no estimate in h
 });
 
 test('[1.5.0 28, 29] the ready step runs every push check before the one question, and saves that yes/no question first', () => {
-  const ready = linesOf('ready');
+  // 2026-12-16 (Codex review PR 113, family 21): the push-check line passes the task's own base (--base): the one-commit
+  // step counts the commits from it and has no other base to fall back on.
+  const ready = steps.STEPS.find((s) => s.id === 'ready').lines({ ...C, base: 'origin/staging' }, DONE).map((l) => l.text);
   const gate = ready.findIndex((t) => /notes\.mjs"? verdict --gate/.test(t));
-  const check = ready.findIndex((t) => /sanad\.mjs"? push-check --repo C:\/work\/repo$/.test(t));
+  const check = ready.findIndex((t) => /sanad\.mjs"? push-check --repo C:\/work\/repo --base origin\/staging$/.test(t));
   const yn = ready.findIndex((t) => /notes\.mjs"? ask-yn --question "<the push question, ending with \?>" --notes \/notes$/.test(t));
   assert.ok(gate >= 0 && check > gate && yn > check, ready.join('\n'));
   assert.match(ready[check + 1], /until it prints "PUSH CHECK: ready — ask the owner once"; only then the ship brief and the one question/);

@@ -1,3 +1,4 @@
+import '../../skills/gate/tests/safe-env.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { createRequire } from 'node:module';

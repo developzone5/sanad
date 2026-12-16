@@ -5,6 +5,7 @@
 //  - Task 3: no hand-made red probe. The red run of a note's test goes through the proof tool, in its own copy of the
 //    old code (`note-check.mjs --red N<n> --notes <dir>`); the work folder is never touched. The printed step gives the
 //    exact command as one plain node call (no cd, no &&, no $( ), no git stash).
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync, execFileSync } from 'node:child_process';

@@ -2,6 +2,7 @@
 // refused at once with the command to use." Test 11 typed `evidence.mjs --spec <f> 2>&1 | tail -4 | cut -c1-300`: the cut
 // receipt line was not counted, and that was found only at the end. The real CLI runs here, through a real shell pipe, and
 // the real scanner reads its output as the gate does.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

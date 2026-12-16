@@ -4,6 +4,7 @@
 // 2026-12-15 (owner, 1.5.0 item 25): "Report the context used per stage in the task report."
 // Every timer, notes folder and session log here is a fake one in a fresh temp folder; the state folder is a temp one too,
 // so the real ~/.claude folder is never read. The minutes come from fixed timestamps (data), never from a measured wait.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

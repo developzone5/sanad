@@ -5,6 +5,7 @@
 // its before-now line comes before the way to try it and before the push question, and says the chat shows it by itself
 // in the owner's language. The printed command is then run as printed, on a throwaway repository, for a task that is one
 // PR and for a task split into two PRs. Temp folders only: a home, a state folder and an empty git config of its own.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

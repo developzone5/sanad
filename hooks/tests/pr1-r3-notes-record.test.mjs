@@ -3,6 +3,7 @@
 // a tool could write the owner's ask for the second PC. start now refuses such a notes folder; every notes folder it
 // accepts is one whose second-pc.json the guard refuses to write. A repository's own second-pc.json stays writable.
 // Everything runs in temp folders: no real state folder, session log or git setting is read or written.
+import '../../skills/gate/tests/safe-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';

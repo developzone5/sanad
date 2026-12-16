@@ -124,6 +124,23 @@ test('an entry of the list that names no test is named: a renamed test leaves no
   assert.deepEqual(dead, []);
 });
 
+// 2026-12-16 (Codex review PR 113, family 14, C12): an entry with no `timing` pattern makes any failure of its test the
+// clock, so a real failure passed once its file ran again alone. Every entry carries a pattern of the clock's own failure
+// words. The entries that came without one before this rule (main, 2026-12-15: 59 entries of these files, whose limit is
+// inside the tool they start) are kept as they were and frozen here: no entry without a pattern may be added, in these
+// files or any other.
+const UNTIMED_BEFORE = new Set(['hooks/tests/remote-preflight.test.mjs', ...['browser-check', 'browser-start', 'evidence', 'notes-dir', 'pr-watch',
+  'pre-review-wait', 'pr1-red-proof-node-test', 'pr2-proof-machine-lock', 'pr2-codex-lock-round-timer', 'pr2-proof-heavy-jobs', 'pr2-review-lock',
+  'pr2-steps-together', 'pr3-browser-login', 'red-proof-resume', 'red-proof-stuck-db', 'red-proof-u2', 'red-proof', 'review-brief', 'small-faults',
+  'test-machine-lock', 'project', 'proof-record-breaks', 'pr2-r2-backlog'].map((n) => `skills/gate/tests/${n}.test.mjs`)]);
+const UNTIMED_BEFORE_COUNT = 59;
+test('every entry of the list carries a timing pattern: the clock\'s own words, never any failure', () => {
+  const bare = lists.TIME_LIMIT_TESTS.filter((t) => !(t.timing instanceof RegExp));
+  const added = bare.filter((t) => !UNTIMED_BEFORE.has(t.file));
+  assert.deepEqual(added, [], 'give each a `timing` pattern that matches only the words of its time limit running out');
+  assert.ok(bare.length <= UNTIMED_BEFORE_COUNT, `${bare.length} entries without a timing pattern; at most the ${UNTIMED_BEFORE_COUNT} that came before this rule`);
+});
+
 test('the reader finds a new time limit, and takes no plain check for one', () => {
   const one = (body) => timedTests(`test('a new test', () => {\n${body}\n});\n`).length;
   for (const line of ["  assert.ok(Date.now() - started < 3000, 'fast');", '  assert.ok(took < 5000);', '  assert.ok(ms < 100, name);', "  const r = run('--timeout-min', '0.05');",

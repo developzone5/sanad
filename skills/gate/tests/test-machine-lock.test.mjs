@@ -2,6 +2,7 @@
 // A re-run of a small task ran the proof (8 copies) and the full suite on the test machine together: three suite
 // tests timed out and two breaks were not seen. The proof takes the 'proof' side before its sync; the evidence helper
 // takes the 'check' side before it reads the clone there.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

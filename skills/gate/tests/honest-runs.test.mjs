@@ -2,6 +2,7 @@
 // word (notes.test.mjs), (b) reviewer runs that finish by a hand-back, (c) a PC 2 suite run matched by its command,
 // (d) the one shape rule of a credited run. The promise that holds them all: nothing credits a run the scanner did not
 // see, or a review that did not finish.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

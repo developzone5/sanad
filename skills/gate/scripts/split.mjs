@@ -17,7 +17,8 @@
 //   lines.md:  `T3. [set aside: PR 2 of 2] <the line>`   (a line the user dropped is never touched)
 //   check.md:  `- [set aside: PR 2 of 2] [T3] <the line>` — a check line whose [T<n>] sources all belong to other PRs. A
 //              check line with no [T<n>] source ([change], [design], [rule: …]) stays: it holds for every PR. A set-aside
-//              check line is no check line of this PR (checkLines leaves it out), so the others are numbered again.
+//              check line is no check line of this PR, but it keeps its place and its C number (check-ticket-lines.mjs
+//              checkRows marks it aside), so every other line keeps its number too.
 //   places.md: not changed. A place names its check line (C<n>), never a ticket line, and places.mjs rewrites its own
 //              marks on every refresh, so the tool cannot tell a place of another PR plainly. One line says so.
 // Changing the current PR records starts[K] = now when PR K has no start yet.
@@ -27,10 +28,13 @@
 // is done, what is open and not proven, the design for the PRs still to come, the end list, the owner's rules for this
 // task, and every local test change with how to undo it."
 //   node split.mjs --handover --notes <dir> --repo <repo> [--design <file>]
-//       Writes <notes>/handover.md, six sections: Done (the lines of earlier PRs, and the current PR's lines a test quotes),
+//       2026-12-16 (Codex review PR 113, family 26): the first section no longer says "Done": the tool proves no line, so
+//       it says only what it knows ("PR k — earlier PR, not checked here", "a test quotes it — not proven here").
+//       Writes <notes>/handover.md, six sections: Earlier PRs and quoted lines (the lines of earlier PRs, not checked here,
+//       and the current PR's lines a test quotes, not proven here),
 //       Open and not proven (the current PR's lines no test quotes), Design for the PRs still to come (their lines, then
-//       --design, else <notes>/design.md, else "none saved"), End list (notes.mjs readEndList), Owner's rules for this
-//       task (notes.mjs readDecisionList: the decisions with the owner's words, not kind mine), Local test changes (git
+//       --design, else <notes>/design.md, else "none saved"), End list (notes-dir.mjs readEndList), Owner's rules for this
+//       task (notes-dir.mjs readDecisions: the decisions with the owner's words, not kind mine), Local test changes (git
 //       status of the test files, each with how to undo it). run-steps.mjs `end` writes it on a split task.
 //       2026-12-15 (owner, 1.5.0 item 42): a seventh section, Before and now, per PR (before-now.mjs prTableLines).
 // Exit 0: written or printed. 2: usage error or a refused map (nothing written).
@@ -38,7 +42,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { isMain } from './is-main.mjs';
-import { readLines, droppedOf, cover, testFiles, checkLines, TEST_FILE } from './check-ticket-lines.mjs';
+import { readLines, droppedOf, cover, testFiles, checkRows, TEST_FILE } from './check-ticket-lines.mjs';
 
 export const SPLIT_FILE = 'split.json';
 export const HANDOVER_FILE = 'handover.md';
@@ -49,16 +53,42 @@ const quote = (p) => `'${slash(p).replace(/'/g, `'\\''`)}'`;
 const usage = (message) => Object.assign(new Error(message), { usage: true });
 const readOr = (file) => { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } };
 
-/** The saved split of a notes folder, or null when there is none (or it cannot be read as one). */
-export function readSplit(notes) {
-  const text = readOr(path.join(notes, SPLIT_FILE));
-  if (text === null) return null;
-  let rec;
-  try { rec = JSON.parse(text); } catch { throw usage(`${slash(path.join(notes, SPLIT_FILE))} is not JSON: write the map again with --prs, --current and --lines`); }
-  if (!rec || typeof rec !== 'object' || !Number.isInteger(rec.prs) || !Number.isInteger(rec.current) || !rec.lines || typeof rec.lines !== 'object') {
-    throw usage(`${slash(path.join(notes, SPLIT_FILE))} holds no map (prs, current, lines): write the map again with --prs, --current and --lines`);
+/**
+ * The saved split record as written, restored or not; null only when there is no split.json.
+ * 2026-12-16 (Codex review PR 113, family 23): read strictly. A file that exists but cannot be read, is not JSON, or has the
+ * wrong shape throws an error naming the file: prs a whole number of 2 or more, current one of 1..prs, every value of
+ * `lines` a whole number in 1..prs under a key T<n>, and (unless restored) every line of lines.md the user did not drop in
+ * the map. It is never read as "no split".
+ */
+export function readSplitRecord(notes) {
+  const file = slash(path.join(notes, SPLIT_FILE));
+  const again = 'write the map again with --prs, --current and --lines';
+  let text;
+  try { text = fs.readFileSync(path.join(notes, SPLIT_FILE), 'utf8'); } catch (error) {
+    if (error && error.code === 'ENOENT') return null;
+    throw usage(`${file} cannot be read (${error && error.code || error}): fix or move it`);
   }
-  return { ...rec, starts: rec.starts && typeof rec.starts === 'object' ? rec.starts : {} };
+  let rec;
+  try { rec = JSON.parse(text); } catch { throw usage(`${file} is not JSON: ${again}`); }
+  const plain = (x) => Boolean(x) && typeof x === 'object' && !Array.isArray(x);
+  if (!plain(rec) || !Number.isInteger(rec.prs) || rec.prs < 2 || !Number.isInteger(rec.current) || rec.current < 1 || rec.current > rec.prs || !plain(rec.lines)) {
+    throw usage(`${file} holds no map (prs of 2 or more, current one of 1..prs, lines): ${again}`);
+  }
+  const bad = Object.entries(rec.lines).filter(([t, pr]) => !/^T[1-9]\d*$/.test(t) || !Number.isInteger(pr) || pr < 1 || pr > rec.prs).map(([t, pr]) => `${t}=${JSON.stringify(pr)}`);
+  if (bad.length) throw usage(`${file} maps a line to no PR of 1..${rec.prs}: ${bad.join(', ')}; ${again}`);
+  const split = { ...rec, starts: plain(rec.starts) ? rec.starts : {} };
+  if (rec.restored) return split;
+  const linesText = readOr(path.join(notes, 'lines.md'));
+  if (linesText === null) throw usage(`${file} cannot be checked: no lines.md beside it to check its map against`);
+  const missing = ticketOf(linesText).filter((r) => !r.dropped && rec.lines[`T${r.n}`] === undefined).map((r) => `T${r.n}`);
+  if (missing.length) throw usage(`${file} puts no PR on ${missing.join(', ')} (a line the user did not drop): ${again}`);
+  return split;
+}
+
+/** The live split of a notes folder: null when there is no split.json or its lines are restored; throws when it is bad. */
+export function readSplit(notes) {
+  const split = readSplitRecord(notes);
+  return split && !split.restored ? split : null;
 }
 
 /** "1=T1,T2;2=T3" → { T1: 1, T2: 1, T3: 2 } and the doubled lines. Anything else in the text is refused. */
@@ -146,6 +176,8 @@ export function markChecks(checkText, split) {
 }
 
 /** The lines split.mjs prints for a split: the fact and the set-aside lines. */
+// 2026-12-16 (Codex review PR 113, family 25 follow-up): check lines keep their C numbers (check-ticket-lines.mjs checkRows);
+// checkLive is the list of this PR's numbers, never a count from C1.
 export function statusLines(split, { checkAside = null, checkLive = null } = {}) {
   if (!split) return ['SPLIT: none — this task is one PR'];
   if (split.restored) return [`SPLIT: this task has ${split.prs} PRs; every set-aside line is restored (${split.restored})`];
@@ -154,7 +186,7 @@ export function statusLines(split, { checkAside = null, checkLive = null } = {})
   const mine = Object.entries(split.lines).filter(([, pr]) => pr === split.current).map(([t]) => t).sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
   out.push(`  THIS PR: ${mine.join(', ')}`);
   if (away.length) out.push(`  SET ASIDE: ${away.map(([t, pr]) => `${t} (PR ${pr})`).join(', ')}`);
-  if (checkAside !== null) out.push(`  CHECK LINES: ${checkAside} set aside in check.md; this PR's check lines are numbered C1..C${checkLive} as the tools read them now (tag its tests with these numbers)`);
+  if (checkAside !== null) out.push(`  CHECK LINES: ${checkAside} set aside in check.md, each keeping its number; this PR's check lines are ${(checkLive || []).length ? checkLive.map((n) => `C${n}`).join(', ') : 'none'} (every line keeps its C number; tag its tests with these numbers)`);
   out.push('  PLACES: places.md is not changed by the tool: close a place that only another PR changes as "none: set aside for a later part of this split task", and open it again when that part is current');
   return out;
 }
@@ -170,7 +202,9 @@ export function saveSplit({ notes, prs, current, map, restore = false, now = new
   const linesText = readOr(linesFile);
   if (linesText === null) throw usage(`no lines.md in ${slash(notes)}: make it with lines.mjs --from <ticket text> --out <notes>/lines.md`);
   const checkText = readOr(checkFile);
-  const saved = readSplit(notes);
+  // A bad split.json stops every use of it, except a new map given in full (--lines), which replaces it.
+  let saved;
+  try { saved = readSplitRecord(notes); } catch (error) { if (map === undefined || restore) throw error; saved = null; }
   const at = now.toISOString();
   if (restore) {
     if (!saved) throw usage(`no ${SPLIT_FILE} in ${slash(notes)}: nothing to restore`);
@@ -199,15 +233,15 @@ export function saveSplit({ notes, prs, current, map, restore = false, now = new
   fs.writeFileSync(linesFile, linesOut);
   if (checks) fs.writeFileSync(checkFile, checks.text);
   writeJson(splitFile, split);
-  // The check lines of this PR, counted as every tool counts them (checkLines leaves the set-aside ones out).
-  return { split, lines: statusLines(split, checks ? { checkAside: checks.aside, checkLive: checkLines(checks.text).length } : {}) };
+  // The check lines of this PR by their fixed numbers, as every tool reads them (checkRows keeps a set-aside line in place).
+  return { split, lines: statusLines(split, checks ? { checkAside: checks.aside, checkLive: checkRows(checks.text).filter((r) => !r.aside).map((r) => r.n) } : {}) };
 }
 
 /** The review brief's block (review-brief.mjs): [] when the task is not split or its lines are restored. */
 export function splitBriefLines(notes) {
-  let split = null;
-  try { split = readSplit(notes); } catch { return []; }
-  if (!split || split.restored) return [];
+  // 2026-12-16 (Codex review PR 113, family 23): a split.json that cannot be read throws here too, never "not split".
+  const split = readSplit(notes);
+  if (!split) return [];
   const mine = Object.entries(split.lines).filter(([, pr]) => pr === split.current).map(([t]) => t).sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
   return ['## Split task', '', `SPLIT: this task has ${split.prs} PRs; this is PR ${split.current}. Review only these ticket lines: ${mine.join(', ')}; lines of other PRs are set aside, not findings.`, ''];
 }
@@ -239,7 +273,7 @@ const byNumber = (a, b) => Number(a.slice(1)) - Number(b.slice(1));
 /** Writes <notes>/handover.md. { notes, repo, design (a file), now }. Returns { file, text, counts }. */
 export async function writeHandover({ notes, repo, design = '', now = new Date() }) {
   const split = readSplit(notes);
-  if (!split) throw usage(`no ${SPLIT_FILE} in ${slash(notes)}: the handover is for a split task`);
+  if (!split) throw usage(`no live split in ${slash(notes)} (no ${SPLIT_FILE}, or its lines are restored): the handover is for a split task`);
   const linesText = readOr(path.join(notes, 'lines.md'));
   if (linesText === null) throw usage(`no lines.md in ${slash(notes)}`);
   const all = readLines(linesText);
@@ -256,10 +290,12 @@ export async function writeHandover({ notes, repo, design = '', now = new Date()
     for (const t of mine) hits.set(t, cover(`${t}: ${textOf(t)}`, files));
   } catch (error) { testsRead = String(error && error.message || error).split(/\r?\n/)[0]; }
   const hitOf = (t) => hits.get(t) || null;
-  const proven = mine.filter((t) => hitOf(t)), open = mine.filter((t) => !hitOf(t));
-  const done = [
-    ...earlier.map((t) => `- ${t}. ${textOf(t)} — PR ${split.lines[t]} (an earlier PR)`),
-    ...proven.map((t) => `- ${t}. ${textOf(t)} — PR ${split.current}, test: ${hitOf(t).map((h) => `${slash(h.file)}:${h.line}`).join(', ')}`),
+  const quoted = mine.filter((t) => hitOf(t)), open = mine.filter((t) => !hitOf(t));
+  // 2026-12-16 (Codex review PR 113, family 26): the handover never writes "Done" from its own reading. A test that quotes
+  // a line may fail or never run, and an earlier PR may never have been built: each line says only what the tool knows.
+  const known = [
+    ...earlier.map((t) => `- ${t}. ${textOf(t)} — PR ${split.lines[t]} — earlier PR, not checked here`),
+    ...quoted.map((t) => `- ${t}. ${textOf(t)} — PR ${split.current} — a test quotes it — not proven here (${hitOf(t).map((h) => `${slash(h.file)}:${h.line}`).join(', ')})`),
   ];
   const openRows = testsRead ? mine.map((t) => `- ${t}. ${textOf(t)} — not checked: the tests could not be read (${testsRead})`)
     : open.map((t) => `- ${t}. ${textOf(t)} — PR ${split.current}, no test quotes it yet`);
@@ -270,16 +306,19 @@ export async function writeHandover({ notes, repo, design = '', now = new Date()
     : [`- no PR is left after PR ${split.current}`];
   const designRows = designText !== null && designText.trim() ? ['', `From ${slash(designFile)}:`, '', ...designText.trim().split(/\r?\n/).map((l) => '    ' + l)]
     : ['', `Design: none saved (${design ? `no such file or no words in ${slash(designFile)}` : `no ${slash(designFile)} and no --design file`})`];
-  // The end list and the owner's decisions, read as notes.mjs reads them.
+  // The end list and the owner's decisions, read from the leaf notes-dir.mjs (the same records notes.mjs reads).
+  // 2026-12-16 (Codex review PR 113, the red-proof cycle): no import of notes.mjs here. red-proof.mjs reaches this file
+  // (check-ticket-lines.mjs), and notes.mjs reaches sanad.mjs, review-brief.mjs and red-proof.mjs back.
   let endRows, ruleRows;
   try {
-    const { readEndList, readDecisionList } = await import('./notes.mjs');
+    const { readEndList, readDecisions } = await import('./notes-dir.mjs');
     const record = readEndList(notes);
     const items = [...record.asked.flatMap((a) => a.notes.map((x) => ({ n: x && x.n, text: String((x && x.text) || '') }))), ...record.added.map((a) => ({ n: a.n, text: a.text }))].filter((x) => x.text.trim());
     endRows = items.length ? items.map((x) => `- ${x.n !== undefined && x.n !== null ? `[N${x.n}] ` : ''}${x.text}`) : ['- none: no end list was asked in this task'];
     try {
-      const rules = (await readDecisionList(notes)).filter((d) => d.kind !== 'mine' && d.words.trim());
-      ruleRows = rules.length ? rules.map((d) => `- ${d.id ? d.id + ' ' : ''}(${d.kind}): "${d.words.replace(/\s+/g, ' ').trim()}"${d.raw && d.raw.question ? ` — asked: ${String(d.raw.question).replace(/\s+/g, ' ').trim()}` : ''}`) : ['- none recorded: no decision with the owner\'s words in this task'];
+      const rules = readDecisions(notes).map((d) => ({ id: String((d && d.id) || ''), kind: String((d && d.kind) || ''), words: String((d && d.words) || ''), question: String((d && d.question) || '') }))
+        .filter((d) => d.kind !== 'mine' && d.words.trim());
+      ruleRows = rules.length ? rules.map((d) => `- ${d.id ? d.id + ' ' : ''}(${d.kind}): "${d.words.replace(/\s+/g, ' ').trim()}"${d.question.trim() ? ` — asked: ${d.question.replace(/\s+/g, ' ').trim()}` : ''}`) : ['- none recorded: no decision with the owner\'s words in this task'];
     } catch (error) { ruleRows = [`- not read: ${String(error && error.message || error).split(/\r?\n/)[0]}`]; }
   } catch (error) {
     const why = String(error && error.message || error).split(/\r?\n/)[0];
@@ -298,7 +337,7 @@ export async function writeHandover({ notes, repo, design = '', now = new Date()
   const text = [
     `# Handover — split task, PR ${split.current} of ${split.prs} (${now.toISOString()})`, '',
     `Repo: ${slash(path.resolve(repo))}`, `Notes: ${slash(notes)}`, '',
-    '## Done', '', ...(done.length ? done : ['- nothing yet']), '',
+    '## Earlier PRs and quoted lines (nothing here is proven done)', '', ...(known.length ? known : ['- none: no earlier PR, and no test quotes a line of this PR']), '',
     '## Open and not proven', '', ...(openRows.length ? openRows : [`- none: every line of PR ${split.current} has a test that quotes it`]), '',
     '## Design for the PRs still to come', '', ...coming, ...designRows, '',
     '## End list', '', ...endRows, '',
@@ -308,7 +347,9 @@ export async function writeHandover({ notes, repo, design = '', now = new Date()
   ].join('\n');
   const file = path.join(notes, HANDOVER_FILE);
   fs.writeFileSync(file, text);
-  return { file, text, counts: { done: done.length, open: testsRead ? mine.length : open.length, coming: later.length } };
+  // `done` is no count: nothing is judged done here (run-steps.mjs prints counts.done as it is). `line`: the one line to print.
+  const counts = { done: 'not judged here', earlier: earlier.length, quoted: testsRead ? 0 : quoted.length, open: testsRead ? mine.length : open.length, coming: later.length };
+  return { file, text, counts, line: `HANDOVER: ${slash(file)} · earlier PRs' lines ${counts.earlier} (not checked here), quoted by a test ${counts.quoted} (not proven here), open and not proven ${counts.open}, lines of later PRs ${counts.coming}` };
 }
 
 function parse(argv) {
@@ -332,24 +373,26 @@ async function main(argv) {
   if (o.handover) {
     if (!o.repo) throw usage('--handover needs --repo <repo>');
     const h = await writeHandover({ notes, repo: o.repo, design: o.design || '' });
-    process.stdout.write(`HANDOVER: ${slash(h.file)} · done ${h.counts.done}, open and not proven ${h.counts.open}, lines of later PRs ${h.counts.coming}\n`);
+    process.stdout.write(h.line + '\n');
     return;
   }
   if (o.restore && (o.prs !== undefined || o.current !== undefined || o.lines !== undefined)) throw usage('--restore takes no --prs, --current or --lines');
   if (!o.restore && o.prs === undefined && o.current === undefined && o.lines === undefined) {
-    process.stdout.write(statusLines(readSplit(notes)).join('\n') + '\n');
+    process.stdout.write(statusLines(readSplitRecord(notes)).join('\n') + '\n');
     return;
   }
   const r = saveSplit({ notes, prs: o.prs, current: o.current, map: o.lines, restore: Boolean(o.restore) });
   process.stdout.write(r.lines.join('\n') + '\n');
 }
 
+// 2026-12-16 (Codex review PR 113, family 24): no top-level await here. sanad.mjs now reads the split (readSplit), and the
+// handover then loaded notes.mjs, which reaches sanad.mjs: with this entry module still in a top-level await, that import of
+// split.mjs waited for itself and the process ended with exit 13.
 if (isMain(import.meta.url)) {
-  try { await main(process.argv.slice(2)); }
-  catch (error) {
+  main(process.argv.slice(2)).catch((error) => {
     process.stderr.write('SPLIT: ' + error.message + '\nUsage: node split.mjs --notes <dir> --prs N --current K --lines "1=T1,T2;2=T3,T4"\n' +
       '       node split.mjs --notes <dir> --current K | --restore\n' +
       '       node split.mjs --handover --notes <dir> --repo <repo> [--design <file>]\n');
     process.exitCode = 2;
-  }
+  });
 }

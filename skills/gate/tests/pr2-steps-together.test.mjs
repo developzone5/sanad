@@ -27,6 +27,9 @@ function facts(over = {}) {
     checks: { beforeProof: false },
     suite: { done: true, receipt: null, ci: "the PR's own checks", mark: '', focused: null, focusedRuns: ['node /g/evidence.mjs --spec /n/evidence/auto-tests-page.json'] },
     notes: { known: true, all: [], open: [] }, decisions: [], pushed: false, selfRead: 'h2',
+    // 2026-12-16 (Codex review PR 113, family 22): the rests-on and promises stops are done only by their own ok record
+    // (read from the notes as they are now), never because a commit exists: a task past its plan stop has both.
+    restsOn: { ok: true }, promises: { ok: true },
   };
   for (const [k, v] of Object.entries(over)) base[k] = v && typeof v === 'object' && !Array.isArray(v) && base[k] && typeof base[k] === 'object' ? { ...base[k], ...v } : v;
   return base;

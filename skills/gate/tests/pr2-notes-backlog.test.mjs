@@ -2,6 +2,7 @@
 // place under the Sanad state folder (never inside the repository); every worktree shares it. The end list's
 // outside-the-ticket items are appended to it once each, and the review brief reads it as the known-problem list. A
 // still-set `git config sanad.outsideList` is no longer read.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

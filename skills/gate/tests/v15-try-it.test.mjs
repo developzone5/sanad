@@ -173,7 +173,8 @@ function task(steps) {
 }
 const STEPS = { steps: ['Open the sign-up page', 'Register a new account with a new email'], userStep: 'Sign in as the new account', see: 'The home page greets the new account by name' };
 const planArgs = (t) => ['plan', '--repo', t.dir, '--notes', t.notes, '--account', 'new user of your choice', '--steps-file', t.stepsFile];
-const triedArgs = (t, ...more) => ['tried', '--repo', t.dir, '--notes', t.notes, '--steps-file', t.stepsFile, ...more];
+// 2026-12-16 (Codex review PR 113, family 36): `tried` names the plan's account too; a run of another plan is not this one.
+const triedArgs = (t, ...more) => ['tried', '--repo', t.dir, '--notes', t.notes, '--account', 'new user of your choice', '--steps-file', t.stepsFile, ...more];
 // browser-check.mjs run's record of a finished run (its format: at, tree, channel, rows with passed).
 const browserRun = (t, { channel = 'msedge', passed = true, at = new Date().toISOString(), tree = workTreeId(t.dir) } = {}) =>
   fs.writeFileSync(path.join(t.notes, 'browser.json'), JSON.stringify({ at, tree, channel, rows: [{ page: '/', role: 'User', lang: '', passed }] }));
@@ -291,7 +292,8 @@ test('item 11: a change with nothing to try says so plainly; another address tha
   assert.match(r2.out, /way is a page on the way in found \(http:\/\/localhost:5173\)/);
   // A page on the way in found is the way in of the plan.
   fs.writeFileSync(t.stepsFile, JSON.stringify({ ...STEPS, way: '/register' }));
-  browserRun(t);
+  // 2026-12-16 (Codex review PR 113, family 36): the passing browser run must have tried the plan's own page (/register).
+  fs.writeFileSync(path.join(t.notes, 'browser.json'), JSON.stringify({ at: new Date().toISOString(), tree: workTreeId(t.dir), channel: 'msedge', rows: [{ page: '/register', role: 'User', lang: '', passed: true }] }));
   assert.equal((await run(triedArgs(t), t.state)).code, 0);
   assert.match((await run(planArgs(t), t.state)).out, /^TRY IT: the project's frontend \(Vite\) — http:\/\/localhost:5173\/register$/m);
 });

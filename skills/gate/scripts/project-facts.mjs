@@ -34,6 +34,7 @@ import { isMain } from './is-main.mjs';
 import { repoKey, commandCandidates } from './project.mjs';
 import { PYTHON_MARKERS } from './stack.mjs';
 import { lastRun } from './wait-status.mjs';
+import { within } from './browser-check.mjs';
 
 export const VERSION = 1;
 export const KIND = 'sanad-project-facts';
@@ -72,8 +73,9 @@ const realUp = (p) => {
 export function insideRepo(file, top) {
   let t = path.resolve(top);
   try { t = fs.realpathSync.native(t); } catch { /* keep */ }
-  const rel = path.relative(process.platform === 'win32' ? t.toLowerCase() : t, process.platform === 'win32' ? realUp(file).toLowerCase() : realUp(file));
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  // 2026-12-16 (Codex review PR 113, family 37, F34): !rel.startsWith('..') read a folder named "..cache" inside the
+  // repository as outside it. The one containment helper (browser-check.mjs within): only a first part exactly "..".
+  return within(process.platform === 'win32' ? t.toLowerCase() : t, process.platform === 'win32' ? realUp(file).toLowerCase() : realUp(file));
 }
 
 // ---- the facts: what can change each one, and how it is learned ------------------------------------------------------

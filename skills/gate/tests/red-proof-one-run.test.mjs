@@ -199,7 +199,9 @@ test('[H2.7] an older test of another suite with the same title never proves a n
   const fresh = { file: 'src/a.test.ts', line: 5, titles: ['suite A', 'adds'] };
   assert.equal(proofTool.redOldMatches([fresh], ['src/a.test.ts > suite B > adds']).length, 0);
   assert.equal(proofTool.redOldMatches([fresh], ['src/a.test.ts > suite A > adds']).length, 1);
-  assert.equal(proofTool.redOldMatches([fresh], ['adds']).length, 1, 'a bare title, as some runners print it, still fits');
+  // 2026-12-16 (Codex review PR 113, family 7, F6): a test inside a suite is credited only by a name with its exact suite
+  // path; a bare title is not sure (it may be another test with that title), so it gives no credit.
+  assert.equal(proofTool.redOldMatches([fresh], ['adds']).length, 0, 'a bare title does not credit a test inside a suite');
   const cs = { file: 'Api.Tests/T.cs', line: 3, titles: ['Adds'] };
   assert.equal(proofTool.redOldMatches([cs], ['Api.Tests.T.Adds']).length, 1, 'a C# name with its class still fits');
 });

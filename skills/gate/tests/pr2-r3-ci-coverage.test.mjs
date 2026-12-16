@@ -2,6 +2,7 @@
 // suite's own folder, with the suite's own program.
 // 2026-12-13 (owner, CI answer): the CI reader is gone, and with it this file's tests of it (findings 2, 3, 5, 6 and 7):
 // whether CI runs the suite is the owner's saved answer now (pr2-r6-ci-answer.test.mjs).
+import './safe-env.mjs';
 import './neutral-git-config.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';

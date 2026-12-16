@@ -2,6 +2,7 @@
 // No test here reads, registers, changes or deletes a real scheduled task: the setup cases give setup.mjs's pure
 // functions scripted task definitions and setup records only. The sync case runs the real remote-sync.sh through bash
 // with a fake ssh and scp, in its own temp folders (SANAD_STATE_DIR, GIT_CONFIG_GLOBAL), as remote-sync.test.mjs does.
+import '../../skills/gate/tests/safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

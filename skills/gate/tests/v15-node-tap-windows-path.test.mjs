@@ -3,6 +3,7 @@
 // written: the name ended in //src//limit.test.mjs, never in /src/limit.test.mjs, so a new test in a sub-folder that
 // failed on the old code was not credited and the one-run proof said TEST NOT PROVEN. A file at the top of the repository
 // still matched, which hid it. The doubled \ is now read as one; a path with no \ (macOS, Linux) reads as before.
+import './safe-env.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { nodeFailures, redOldMatches } from '../scripts/red-proof.mjs';

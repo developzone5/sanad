@@ -62,7 +62,9 @@ function setup() {
   fs.writeFileSync(path.join(bin, 'ssh'), FAKE_SSH, { mode: 0o755 });
   fs.writeFileSync(path.join(bin, 'scp'), FAKE_SCP, { mode: 0o755 });
   // Only this test's settings: the real global ones (this machine has a remote) must not leak in.
-  const env = { ...process.env, GIT_CONFIG_GLOBAL: path.join(root, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1', SANAD_STATE_DIR: state };
+  // 2026-12-16 (Codex review PR 113, wave 2): the check locks are this test's own folder (checkLock below writes there),
+  // named outright: a SANAD_CHECK_LOCK_DIR the runner set (pc2-test.sh, safe-env.mjs) sent the sync's reader elsewhere.
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: path.join(root, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1', SANAD_STATE_DIR: state, SANAD_CHECK_LOCK_DIR: path.join(state, 'check-locks') };
   delete env.SANAD_SYNC_RETRY_SECONDS; // the script's own pause unless a test sets one
   fs.writeFileSync(env.GIT_CONFIG_GLOBAL, '');
   const git = (...a) => execFileSync('git', a, { cwd: repo, env, encoding: 'utf8', windowsHide: true }).trim();

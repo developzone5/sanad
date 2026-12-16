@@ -5,6 +5,7 @@
 //    never as the owner's words, and it closes no note;
 //  - the PR text lists every DECIDED line, and a reviewer's brief does not show it as the owner's;
 //  - the notes that need the owner's words are named while the work goes on and asked once, at the end.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

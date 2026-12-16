@@ -2,6 +2,7 @@
 // in English and Arabic. Any other wording is 'not sure': ask once more." lines.mjs --drop T<n> --go "<go>" drops a
 // background line only for a whole-message entry of GO_APPROVALS; anything else is "not sure", never an approval and
 // never read as a refusal. Every lines file here is a fake one in a temp folder.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

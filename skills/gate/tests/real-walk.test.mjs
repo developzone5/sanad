@@ -9,6 +9,7 @@
 // once on the final code.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -213,7 +214,8 @@ function walk(t, { bug, helper: newHelper = false, limit = true, outside = false
     const brief = /^node .*promises\.mjs" brief .*$/m.exec(fs.readFileSync(notes + '/launch.md', 'utf8'));
     assert.ok(brief, 'the launch file names the promise breaker');
     ok(run(brief[0]));
-    fs.writeFileSync(notes + '/promise-breaker.md', `PROMISES TREE: ${git('rev-parse', 'HEAD^{tree}')}\nPROMISES: none broken\n`);
+    // 2026-12-16 (Codex review PR 113, family 5): the report's first line names the tree and the sha256 of promises.md.
+    fs.writeFileSync(notes + '/promise-breaker.md', `PROMISES TREE: ${git('rev-parse', 'HEAD^{tree}')} ${crypto.createHash('sha256').update(fs.readFileSync(notes + '/promises.md')).digest('hex')}\nPROMISES: none broken\n`);
   }
   // The printed ROUND line, started once; when it pauses for the reviews, they launch and the round starts again.
   function round(out) {

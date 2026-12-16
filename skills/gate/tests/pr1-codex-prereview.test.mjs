@@ -2,6 +2,7 @@
 // holds one). F26: pre-review --notes A did not give A to the commit check, so A's ticket was never asked for. F27: a kept
 // pass of the commit check stayed valid after the task's ticket (outside the repository) gained an ID. Every repository,
 // notes folder and state folder here is the test's own temp folder.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

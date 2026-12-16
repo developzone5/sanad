@@ -2,6 +2,7 @@
 // fresh `claude -p` process of its own agent, reading its own brief (<out>-second.md: the ticket, the full diff and the
 // report shape only). With Codex on PATH and its home there, the plan is today's. Nothing here calls a model: the plans
 // are written and read, never run.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

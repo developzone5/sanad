@@ -93,9 +93,11 @@ export function memoryCheck({ cwd = process.cwd(), get = gitGet, freeMb } = {}) 
   return { freeMb: free, floorMb, set, low: Number.isFinite(free) && free < floorMb };
 }
 
-/** The one line said when the free memory is under the floor: the run starts no second worker. */
+/** The one line said when the free memory is under the floor: one worker for each runner that takes a count. */
+// 2026-12-16 (Codex review PR 113, family 12, C2): the line promised "no second worker" for every command, also for one
+// whose count Sanad cannot hand (npm test, a shell line). It names now only what is handed (workerArgs' own lines).
 export function memoryLine(memory, what) {
-  return `MEMORY: ${memory.freeMb} MB free, under the floor of ${memory.floorMb} MB (${memory.set ? 'sanad.memoryFloor' : 'git config --global sanad.memoryFloor <MB> sets another floor'}): ${what} starts no second worker — Sanad hands its test runners and builds one worker`;
+  return `MEMORY: ${memory.freeMb} MB free, under the floor of ${memory.floorMb} MB (${memory.set ? 'sanad.memoryFloor' : 'git config --global sanad.memoryFloor <MB> sets another floor'}): ${what} hands one worker only to the test runners and builds whose own CORES line says so; any other command picks its own worker count`;
 }
 
 // 2026-12-15 (owner, 1.5.0 item 33): "macOS has no core hold today, so a heavy run can take every core and the Mac becomes
@@ -121,82 +123,117 @@ export function nodeTakesConcurrency(executable, version = process.versions.node
  * { argv, runner, flag, line }. `flag` is the words added or changed ('' when none); `argv` is unchanged when nothing
  * was added. node --test: --test-concurrency=N; jest and vitest: --maxWorkers=N; pytest: -n N only where the command
  * already runs pytest-xdist (-n); dotnet build|test|publish|pack|msbuild: -maxcpucount:N. A count the command already
- * names is kept when it is N or less.
+ * names is kept when it is N or less, and set to N when it is more or not a plain number. `held`: the hold's state
+ * (holdToLimit's `held`); 'cannot' makes the line say no core hold is there.
  */
-export function workerArgs(argv, workers, { platform = process.platform, nodeOk } = {}) {
+// 2026-12-16 (Codex review PR 113, family 12, C3, C5-C8, CS1): a count is handed only where it is certain. Only an argv
+// whose first word is the runner itself is edited (jest, vitest, pytest or python -m pytest, a dotnet verb, node with
+// --test as its first option); nothing after `--` is read; a count the command names is clamped to N, never kept above it
+// (a share such as 50% is not a certain count: N). Every other shape (a bash -c line, npm, npx, npx-cli.js, node
+// <script>, an option before the runner, a count word in a form not read here) is left as it is, with one line.
+export function workerArgs(argv, workers, { platform = process.platform, nodeOk, held } = {}) {
   const list = (Array.isArray(argv) ? argv : []).map(String);
   const n = Math.max(1, Math.floor(Number(workers) || 1));
-  const only = platform === 'darwin' ? 'background priority only' : 'the core hold only';
+  const only = held === 'cannot' ? 'no core hold either (it could not be set)' : platform === 'darwin' ? 'background priority only' : 'the core hold only';
   const program = programWord(list[0]);
   const none = (runner, why = '') => ({ argv: list, runner, flag: '', line: `CORES: ${runner} takes no worker count Sanad knows${why}; ${only}` });
   const kept = (runner, word) => ({ argv: list, runner, flag: '', line: `CORES: ${runner} keeps the worker count its command names (${word})` });
   const added = (runner, next, flag) => ({ argv: next, runner, flag, line: `CORES: ${runner} runs with ${flag} (the worker count)` });
-  const append = (runner, args, existing) => {
-    const found = args.find((a) => existing.test(a));
-    if (found) return kept(runner, found);
-    if (args.includes('--')) return none(runner, ' (its command has "--")');
-    return added(runner, [...list, `--maxWorkers=${n}`], `--maxWorkers=${n}`);
-  };
-  const JEST_OWN = /^(?:--maxWorkers(?:=.*)?|-w|--runInBand|-i)$/;
-  const VITEST_OWN = /^(?:--maxWorkers(?:=.*)?|--poolOptions\..*|--no-file-parallelism|--fileParallelism(?:=.*)?)$/;
-  const scriptRunner = (script) => {
-    const s = String(script).replace(/\\/g, '/');
-    if (/(?:^|\/)node_modules\/(?:jest|jest-cli)\/bin\/jest(?:\.js)?$/i.test(s)) return 'jest';
-    if (/(?:^|\/)node_modules\/vitest\/vitest\.mjs$/i.test(s)) return 'vitest';
-    return '';
-  };
-  if (program === 'node') {
-    const args = list.slice(1);
-    const at = args.findIndex((a) => !a.startsWith('-'));
-    const flags = at < 0 ? args : args.slice(0, at);
-    if (flags.includes('--test')) {
-      const own = flags.find((a) => /^--test-concurrency(?:=|$)/.test(a));
-      if (own) return kept('node --test', own);
-      if (!(nodeOk === undefined ? nodeTakesConcurrency(list[0]) : nodeOk)) return none('node --test', ' (this Node has no --test-concurrency)');
-      const i = list.indexOf('--test');
-      return added('node --test', [...list.slice(0, i + 1), `--test-concurrency=${n}`, ...list.slice(i + 1)], `--test-concurrency=${n}`);
+  const dash = list.indexOf('--');
+  const end = dash < 0 ? list.length : dash;
+  const put = (i, word) => { const next = [...list]; next[i] = word; return next; };
+  // The count words in list[from, end): { found: [...] } or { unsure: word }. `names` take their value after "=" or as the
+  // next word (`eq`: after "=" only); `compact` takes it glued on (-n4); `single` words mean one worker; any other word
+  // `near` matches is a count in a form not read here.
+  const countWords = (from, { names, compact = '', single = [], near, value, eq = false }) => {
+    const found = [];
+    for (let i = from; i < end; i++) {
+      const a = list[i];
+      if (single.includes(a)) { found.push({ word: a, single: true }); continue; }
+      const name = names.find((f) => a === f || a.startsWith(f + '='));
+      if (name && a === name && !eq) {
+        if (i + 1 >= end || !value.test(list[i + 1])) return { unsure: a };
+        const at = i + 1;
+        found.push({ word: `${a} ${list[at]}`, value: list[at], set: (v) => put(at, v) });
+        i++;
+        continue;
+      }
+      if (name && a !== name) {
+        const v = a.slice(name.length + 1), at = i;
+        if (!value.test(v)) return { unsure: a };
+        found.push({ word: a, value: v, set: (x) => put(at, `${name}=${x}`) });
+        continue;
+      }
+      if (compact && a.startsWith(compact) && a.length > compact.length && !a.startsWith('--')) {
+        const v = a.slice(compact.length), at = i;
+        if (!value.test(v)) return { unsure: a };
+        found.push({ word: a, value: v, set: (x) => put(at, `${compact}${x}`) });
+        continue;
+      }
+      if (near.test(a)) return { unsure: a };
     }
-    const runner = at < 0 || flags.length ? '' : scriptRunner(args[at]);
-    if (runner === 'jest') return append('jest', args.slice(at + 1), JEST_OWN);
-    if (runner === 'vitest') return append('vitest', args.slice(at + 1), VITEST_OWN);
-    return none(at < 0 ? 'node' : `node ${programWord(args[at])}`);
+    return found.length > 1 ? { unsure: found.map((f) => f.word).join(' ') } : { found };
+  };
+  // One runner's count: the word it names, clamped to N, or `add` (the argv with the count added) when it names none.
+  const clamp = (runner, seen, flagOf, add) => {
+    if (seen.unsure) return none(runner, ` (its command names a worker count in a form Sanad does not edit: ${seen.unsure})`);
+    const [f] = seen.found;
+    if (!f) return added(runner, add, flagOf(n));
+    if (f.single || (/^\d+$/.test(f.value) && Number(f.value) <= n)) return kept(runner, f.word);
+    return added(runner, f.set(String(n)), flagOf(n));
+  };
+  const atEnd = (word) => [...list.slice(0, end), word, ...list.slice(end)];
+  const MAX = { names: ['--maxWorkers', '--max-workers'], value: /^\d+%?$/ };
+  if (program === 'jest') {
+    return clamp('jest', countWords(1, { ...MAX, names: [...MAX.names, '-w'], single: ['--runInBand', '--run-in-band', '-i'], near: /^(?:--max-?workers|-w)/i }),
+      (k) => `--maxWorkers=${k}`, atEnd(`--maxWorkers=${n}`));
   }
-  if (program === 'jest') return append('jest', list.slice(1), JEST_OWN);
-  if (program === 'vitest') return append('vitest', list.slice(1), VITEST_OWN);
-  if (program === 'npx') {
-    const at = list.findIndex((a, i) => i > 0 && !a.startsWith('-'));
-    const word = at < 0 ? '' : programWord(list[at]);
-    if (word === 'jest') return append('jest', list.slice(at + 1), JEST_OWN);
-    if (word === 'vitest') return append('vitest', list.slice(at + 1), VITEST_OWN);
-    return none(word ? `npx ${word}` : 'npx');
+  if (program === 'vitest') {
+    return clamp('vitest', countWords(1, { ...MAX, single: ['--no-file-parallelism', '--fileParallelism=false'], near: /^--(?:max-?workers|min-?workers|pool-?options|file-?parallelism|no-file-?parallelism|max-?threads|min-?threads|max-?forks|min-?forks|threads|single-?thread|single-?fork)/i }),
+      (k) => `--maxWorkers=${k}`, atEnd(`--maxWorkers=${n}`));
+  }
+  if (program === 'node') {
+    // node --test, with --test its first option. A --test-concurrency is read among node's own options only (the words
+    // before the first file); one after them is not certain.
+    if (list[1] !== '--test') {
+      const at = list.findIndex((a, i) => i > 0 && !a.startsWith('-'));
+      return none(at === 1 ? `node ${programWord(list[1])}` : 'node', at === 1 ? '' : list.includes('--test') ? ' (--test is not its first option)' : '');
+    }
+    let lead = 2;
+    while (lead < end && list[lead].startsWith('-')) lead++;
+    if (list.slice(lead, end).some((a) => /^--test-concurrency/.test(a))) return none('node --test', ' (its --test-concurrency comes after a file name)');
+    const seen = countWords(2, { names: ['--test-concurrency'], value: /^\d+$/, eq: true, near: /^--test-concurrency/ });
+    if (!seen.unsure && !seen.found.length && !(nodeOk === undefined ? nodeTakesConcurrency(list[0]) : nodeOk)) return none('node --test', ' (this Node has no --test-concurrency)');
+    return clamp('node --test', seen, (k) => `--test-concurrency=${k}`, [...list.slice(0, 2), `--test-concurrency=${n}`, ...list.slice(2)]);
   }
   const pyAt = program === 'pytest' ? 1
     : /^(?:python[\d.]*|py)$/.test(program) && list[1] === '-m' && list[2] === 'pytest' ? 3 : -1;
   if (pyAt > 0) {
-    // pytest-xdist only where the command already runs it (-n / --numprocesses); a plain pytest runs one process.
-    for (let i = pyAt; i < list.length; i++) {
-      const a = list[i];
-      let value = null, set = null;
-      if (a === '-n' || a === '--numprocesses') { if (i + 1 >= list.length) break; value = list[i + 1]; set = (v) => { const next = [...list]; next[i + 1] = v; return next; }; }
-      else if (/^-n.+/.test(a)) { value = a.slice(2); set = (v) => { const next = [...list]; next[i] = `-n${v}`; return next; }; }
-      else if (/^--numprocesses=/.test(a)) { value = a.slice('--numprocesses='.length); set = (v) => { const next = [...list]; next[i] = `--numprocesses=${v}`; return next; }; }
-      else continue;
-      if (/^\d+$/.test(value) && Number(value) <= n) return kept('pytest', `-n ${value}`);
-      return added('pytest', set(String(n)), `-n ${n}`);
-    }
-    return { argv: list, runner: 'pytest', flag: '', line: 'CORES: pytest runs in one process (no -n): it starts no second worker' };
+    // pytest-xdist only where the command already runs it (-n / --numprocesses): with no -n, nothing is added (a -n
+    // needs pytest-xdist), and the line promises nothing (an addopts -n in its settings would still start workers).
+    const seen = countWords(pyAt, { names: ['-n', '--numprocesses'], compact: '-n', value: /^(?:\d+|auto|logical)$/, near: /^(?:-n|--num)/ });
+    if (!seen.unsure && !seen.found.length) return none('pytest', ' (its command names no -n)');
+    const f = seen.found ? seen.found[0] : null;
+    const flagOf = (k) => (f && f.word.startsWith('-n') && !f.word.startsWith('-n ') ? `-n${k}` : `-n ${k}`);
+    return clamp('pytest', seen, flagOf, list);
   }
   if (program === 'dotnet') {
     const verb = String(list[1] || '').toLowerCase();
     if (!['build', 'test', 'publish', 'pack', 'msbuild'].includes(verb)) return none(verb ? `dotnet ${verb}` : 'dotnet');
     const runner = `dotnet ${verb}`;
-    const at = list.findIndex((a, i) => i > 1 && /^[-/](?:m|maxcpucount)(?::.*)?$/i.test(a));
     const flag = `-maxcpucount:${n}`;
-    if (at >= 0) {
-      const v = /:(\d+)$/.exec(list[at]);
-      if (v && Number(v[1]) <= n) return kept(runner, list[at]);
-      const next = [...list]; next[at] = flag;
-      return added(runner, next, flag);
+    const plain = /^(?:--?|\/)(?:m|maxcpucount)(?::(\d+))?$/i;
+    const near = /^(?:--?|\/)(?:m|maxcpucount)(?![a-z])/i;
+    const words = [];
+    for (let i = 2; i < end; i++) {
+      if (plain.test(list[i])) words.push(i);
+      else if (near.test(list[i])) return none(runner, ` (its command names a worker count in a form Sanad does not edit: ${list[i]})`);
+    }
+    if (words.length > 1) return none(runner, ` (its command names a worker count in a form Sanad does not edit: ${words.map((i) => list[i]).join(' ')})`);
+    if (words.length) {
+      const v = plain.exec(list[words[0]])[1];
+      if (v && Number(v) <= n) return kept(runner, list[words[0]]);
+      return added(runner, put(words[0], flag), flag);
     }
     // After the verb, so words after a `--` (run settings) are never touched.
     return added(runner, [...list.slice(0, 2), flag, ...list.slice(2)], flag);
@@ -239,8 +276,10 @@ export function holdToLimit({ cwd = process.cwd(), env = process.env, here = fal
   let free = NaN;
   try { free = typeof freeMb === 'function' ? freeMb() : freeMb !== undefined ? freeMb : freeMemoryMb({ platform, run }); } catch { free = NaN; }
   const memory = memoryCheck({ cwd, get: get || gitGet, freeMb: free });
-  const workers = memory.low ? 1 : platform === 'darwin' ? limit.cores : 0;
-  const out = (h) => ({ ...h, memory, workers });
+  // 2026-12-16 (Codex review PR 113, family 12, C4): a hold that could not be set ('cannot': taskset refused a cpuset
+  // such as 4-7, no hold command on this system) takes the macOS path: the core number is the worker count, never 0
+  // with no limit at all. Its line still says the core hold failed.
+  const out = (h) => ({ ...h, memory, workers: memory.low ? 1 : platform === 'darwin' || h.held === 'cannot' ? limit.cores : 0 });
   if (limit.cores >= limit.total) return out({ limit, held: 'already', why: '' });
   if (platform === 'darwin') return out(background(pid, limit, priority));
   if (pid === process.pid && usable() <= limit.cores) return out({ limit, held: 'already', why: '' });
@@ -267,7 +306,8 @@ export function heldLine(h, what) {
   let line;
   if (h.held === 'cannot') line = `CORES: ${what} runs with no core limit — ${h.why}`;
   // 2026-12-15 (owner, 1.5.0 item 33): "The line "CORES: ..." must say truthfully what was applied on this system."
-  else if (h.nice !== undefined) line = `CORES: ${what} runs at background priority (nice ${h.nice}); macOS has no core hold, so SANAD_CORES=${h.limit.cores} (of ${h.limit.total} cores) is set, and each test runner or build Sanad starts gets it as its worker count where it takes one (its own CORES line says)`;
+  // 2026-12-16 (Codex review PR 113, family 12, C2): no count is promised; only a runner whose own line says so got it.
+  else if (h.nice !== undefined) line = `CORES: ${what} runs at background priority (nice ${h.nice}); macOS has no core hold, so SANAD_CORES=${h.limit.cores} (of ${h.limit.total} cores) is set; Sanad hands it as the worker count only to a test runner or build whose own CORES line says so`;
   else line = `CORES: ${what} uses at most ${h.limit.cores} of ${h.limit.total} cores (one PC)`;
   // 2026-12-15 (owner, 1.5.0 item 34): "say so in one line".
   return h.memory && h.memory.low ? `${line}\n${memoryLine(h.memory, what)}` : line;

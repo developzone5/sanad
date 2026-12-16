@@ -2,6 +2,7 @@
 // whole PR and took 13 minutes." The re-check brief names only the files and line ranges changed since the last review pin,
 // carries that diff range, and says plainly not to read the whole PR; a full review still covers the whole PR.
 // Nothing here calls a model. Every repository, notes folder and state folder is a fresh temp folder.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

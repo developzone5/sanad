@@ -182,13 +182,19 @@ export function testCount(receipt) {
   // 2026-12-15 (owner, 1.5.0 item 40): old failures (they fail on the base commit too, evidence.mjs with old-failures.mjs)
   // never block: when the log's failed count is exactly the one the tool found old, they are counted apart (`old`), not as
   // failed. Any other count stays as the log says.
+  // 2026-12-16 (Codex review PR 113, family 3, D4): only for the certain result of old-failures.mjs (`certain`), and only
+  // when its count is exactly the old tests it names (and node's failed parents of them): any other record keeps the
+  // log's failed count.
   const old = receipt && receipt.status === 'passed' && receipt.oldFailures;
-  if (sum && old && Number.isInteger(old.counted) && old.counted > 0 && sum.failed === old.counted) { sum.old = sum.failed; sum.failed = 0; }
+  const named = old && Array.isArray(old.tests) ? old.tests.length + (Number.isInteger(old.parents) && old.parents >= 0 ? old.parents : 0) : -1;
+  if (sum && old && old.certain === true && Number.isInteger(old.counted) && old.counted > 0 && old.counted === named && sum.failed === old.counted) { sum.old = sum.failed; sum.failed = 0; }
   return sum;
 }
 
 // The counts of one log: every summary line of every run in it, summed. null when no summary line is read.
-function countLog(text) {
+// 2026-12-16 (Codex review PR 113, family 3, D4): exported: old-failures.mjs compares a log's whole failed total with the
+// failures it names.
+export function countLog(text) {
   const lines = String(text).replace(ANSI, '').split(/\r?\n/);
   const sum = { passed: 0, failed: 0, total: 0 };
   let seen = false;

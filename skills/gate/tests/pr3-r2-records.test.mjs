@@ -3,6 +3,7 @@
 // results) and N7 (notes.mjs: with no session log, second-review-old.md was read as a report of the second reviewer).
 // Each test runs the real code on the finding's input in its own temp folders (SANAD_STATE_DIR, an empty global git
 // config, an empty projects folder for session logs). Namespace imports, so the old code fails by an assertion.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

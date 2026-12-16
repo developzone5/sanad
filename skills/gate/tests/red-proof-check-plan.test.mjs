@@ -2,6 +2,7 @@
 // were shown 3 lines per file and took two tries. --check-plan runs those checks alone, in seconds: no test machine,
 // no copy, no run. A usage refusal now ends with one fixed last line; the refusals that judge the break plan keep
 // their own text. --at pins the proof to a commit, and the FOREIGN? guard runs before any run.
+import './safe-env.mjs';
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';

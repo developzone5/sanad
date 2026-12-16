@@ -2,12 +2,14 @@
 // reviewer, a fresh `claude -p` process. Its reports are second-review.md and second-bigfix-<r>.md.
 // "ready" fills the other seat from a finished second-review.md newer than the task's first round, as it does from
 // codex-review.md; a report under any other name never fills a first-round seat; the read of a large fix is second-bigfix-<r>.md.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { main, otherReports, bigFixRead, reviewReported } from '../scripts/sanad.mjs';
 import { writeEntry, codeFingerprint } from '../scripts/proof-record.mjs';
 import { rememberFullRun, notesInputs, BEFORE_PROOF_FILES } from '../scripts/pre-review-cache.mjs';
@@ -58,6 +60,11 @@ async function task(fx, engine = 'claude') {
   gitIn(fx.repo, 'commit', '-q', '-am', 'fix');
   fx.head = gitIn(fx.repo, 'rev-parse', 'HEAD');
   fx.tree = gitIn(fx.repo, 'rev-parse', 'HEAD^{tree}');
+  // 2026-12-16 (Codex review PR 113, family 5, D12/D13): once code exists, "ready" holds the review until promises.md
+  // is there and the promise breaker's exact report holds it for this tree; the fixture gives both, as a finished task has.
+  const promises = '# What this change promises\n- the list shows the due date of every order | test: a.test.mjs shows the due date\n';
+  note(fx, 'promises.md', promises);
+  note(fx, 'promise-breaker.md', `PROMISES TREE: ${fx.tree} ${createHash('sha256').update(promises).digest('hex')}\nPROMISES: none broken\n`);
   const file = path.join(fx.notes, 'task.json');
   fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), startedAt: '2026-11-28T07:00:00.000Z' }));
 }

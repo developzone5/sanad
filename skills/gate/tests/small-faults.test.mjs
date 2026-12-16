@@ -1,6 +1,7 @@
 // 2026-11-29 (owner, task 4: "the small faults that made checks fail"). Test 5 had 15 pre-review runs with 7 failed and
 // 13 other failed checks. Each item of its problem list fixed here has its test (item 16 is in notes.test.mjs, item 3's
 // printed line in start-side-by-side.test.mjs). These tools only print or prepare; no guard reads what they print.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

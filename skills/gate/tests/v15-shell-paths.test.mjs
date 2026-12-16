@@ -54,9 +54,17 @@ test('[item 22] the push and draft PR commands: no backslash in a path, and the 
   const subject = 'fix: keep $HOME and `pwd` "as typed" in C:\\Users\\x';
   git('commit', '-q', '--allow-empty', '-m', subject);
   const lines = fn('shipSteps')({ repo, base: 'origin/staging', notes: WIN.notes });
-  const push = lines.find((l) => /^\s+git push /.test(l)).trim();
+  // 2026-12-16 (Codex review PR 113, family 21): the push pins the commit the gate passed by its id, from the repository's
+  // top folder (git -C), then a second line sets the upstream; both before gh pr create. `git push -u origin <branch>` is gone.
+  const id = git('rev-parse', 'HEAD').trim(), top = git('rev-parse', '--show-toplevel').trim().replace(/\\/g, '/');
+  const at = (re) => lines.findIndex((l) => re.test(l));
+  const push = lines[at(/^\s+git -C \S+ push /)].trim();
+  const upstream = lines[at(/^\s+git -C \S+ branch --set-upstream-to=/)].trim();
   const pr = lines.find((l) => /^\s+gh pr create /.test(l)).trim();
-  assert.equal(push, 'git push -u origin fix/paths');
+  assert.equal(push, `git -C ${top} push origin ${id}:refs/heads/fix/paths`);
+  assert.equal(upstream, `git -C ${top} branch --set-upstream-to=origin/fix/paths fix/paths`);
+  assert.ok(!push.includes('\\') && !upstream.includes('\\'), `${push}\n${upstream}`);
+  assert.ok(at(/^\s+git -C \S+ push /) < at(/^\s+git -C \S+ branch --set-upstream-to=/) && at(/^\s+git -C \S+ branch --set-upstream-to=/) < at(/^\s+gh pr create /), lines.join('\n'));
   const body = /--body-file ('[^']*'|\S+)$/.exec(pr)[1];
   assert.ok(!body.includes('\\'), body);
   assert.match(body, /Users\/x\/repo-notes\/task 1\/pr-body\.md'?$/);

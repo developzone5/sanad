@@ -1134,13 +1134,15 @@ test('a break run that fails on the database is ENVIRONMENT, not a caught break'
   }
 });
 
-test('the old code is red by a named failing test: an unread runner or no test run is NOT RED; a product error counts and is named', () => {
+test('the old code is red by a named failing test: an unread runner, no test run or a product error alone is NOT RED', () => {
   const { repo } = fixture();
-  // A named test that fails by an error the old code throws is the bug too (not an assertion, so the line says it).
+  // 2026-12-16 (Codex review PR 113, family 7: F1): a named test that fails only by another error (not an assertion) is not
+  // a sure red: it may be the environment or a missing file, so the run is NOT RED and says why.
   runnerOutput(repo, [' FAIL  src/a.test.tsx > list > shows it', 'Error: boom']);
   const other = run(['--repo', repo, '--old', 'HEAD', '--files', 'app.cjs', '--', process.execPath, 'check.cjs']);
-  assert.equal(other.status, 0, other.stdout);
-  assert.match(other.stdout, /RED ✓ — the tests fail on HEAD for app\.cjs \(exit 1; 0 of 1 failing test\(s\) by an assertion, 1 by another error: check above that it is the bug\)/);
+  assert.equal(other.status, 1, other.stdout);
+  assert.match(other.stdout, /NOT RED ✗ — 1 test\(s\) fail on HEAD .* none is a sure red/);
+  assert.doesNotMatch(other.stdout, /RED ✓/);
   runnerOutput(repo, ['', ' RUN  v3.2.4', 'No test files found, exiting with code 1']);
   const none = run(['--repo', repo, '--old', 'HEAD', '--files', 'app.cjs', '--', process.execPath, 'check.cjs']);
   assert.equal(none.status, 1, none.stdout);

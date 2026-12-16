@@ -2,6 +2,7 @@
 // the middle of a task: questions come at the plan stop only."; D5): each place that told the author to ask the owner in
 // the middle of a task now takes the safe default and records it as a decision for the end list. The questions that
 // belong to the plan stop say so.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

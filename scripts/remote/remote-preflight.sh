@@ -2,7 +2,13 @@
 # remote-preflight.sh — make the remote test machine ready before the task needs it, in one step.
 #
 # Usage: bash ${CLAUDE_PLUGIN_ROOT}/scripts/remote/remote-preflight.sh --connect | [--db] [--app] [--hold <minutes>]
+#        bash ${CLAUDE_PLUGIN_ROOT}/scripts/remote/remote-preflight.sh --started <label>:<container>... [--hold <minutes>]
 #   --connect checks SSH only.
+#   --started (remote-services.sh, before a run): only the containers this task recorded (remote-services.mjs names).
+#   2026-12-16 (Codex review PR 113, family 16, B1 B2): before a run it starts a recorded container only when it is plainly
+#   stopped (exited or created), by its recorded name (docker start <name>); it never runs an Up or Heal command and never
+#   opens the container engine. A container that is running but not ready (health starting or unhealthy), restarting,
+#   paused, dead or missing, or a git config name other than the recorded one, gives one REFUSED line (exit 9).
 #   Reaches sanad.remoteHost by name, then by each sanad.remoteAddress; opens the desktop container
 #   app through the "Sanad Docker Desktop" task when its engine does not answer; with --db, starts the
 #   database and waits until it is healthy. Per repository:
@@ -17,26 +23,41 @@
 # Prints READY <host> ssh, or READY <host> docker <version>[ db <container> <state>][ app <container> <state>]
 # (exit 0), or
 # NO-REMOTE (3), REMOTE-DOWN (4: ask the user before running here), DOCKER-DOWN (6), DB-DOWN (7),
-# APP-DOWN (8), FAILED (1).
+# APP-DOWN (8), REFUSED (9, --started only), FAILED (1).
+# 2026-12-16 (Codex review PR 113, family 16, B9-B12): --db/--app read this work folder's task once at the start
+# (remote-services.mjs task) and record each service the moment it is up (remote-services.mjs record), only while the task
+# pointer still names that task. No task at the start: nothing is started. A record that fails: FAILED ... not recorded
+# (exit 1), never READY.
 # 2026-11-09 (LRK-838): the task stopped four times for the remote: its name did not resolve, the
 # container app was closed, and the idle-stop stopped MySQL twice between two test runs.
-# Env: PREFLIGHT_WAIT_SECONDS (240), PREFLIGHT_STEP_SECONDS (10), PREFLIGHT_HEAL_SECONDS (30).
+# Env: PREFLIGHT_WAIT_SECONDS (240), PREFLIGHT_STEP_SECONDS (10), PREFLIGHT_HEAL_SECONDS (30),
+# PREFLIGHT_HOLD_WAIT_SECONDS (10: how long a hold waits for another hold being written there).
 set -uo pipefail
 
-connect_only=0; db=0; app=0; hold=120
+connect_only=0; db=0; app=0; hold=120; started=()
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --connect) connect_only=1 ;;
     --db) db=1 ;;
     --app) app=1 ;;
+    --started) shift; started+=("${1:-}") ;;
     --hold) shift; hold="${1:-}" ;;
-    *) echo "FAILED: unknown option $1 (usage: remote-preflight.sh --connect | [--db] [--app] [--hold <minutes>])"; exit 1 ;;
+    *) echo "FAILED: unknown option $1 (usage: remote-preflight.sh --connect | [--db] [--app] [--hold <minutes>] | --started <label>:<container>... [--hold <minutes>])"; exit 1 ;;
   esac
   shift
 done
 case "$hold" in ''|*[!0-9]*) echo "FAILED: --hold needs whole minutes"; exit 1 ;; esac
 if [ "$connect_only" = 1 ] && { [ "$db" = 1 ] || [ "$app" = 1 ]; }; then
   echo "FAILED: --connect cannot be used with --db or --app"; exit 1
+fi
+if [ "${#started[@]}" -gt 0 ]; then
+  { [ "$connect_only" = 1 ] || [ "$db" = 1 ] || [ "$app" = 1 ]; } && { echo "FAILED: --started cannot be used with --connect, --db or --app"; exit 1; }
+  for s in "${started[@]}"; do
+    case "$s" in
+      db:*|app:*) case "${s#*:}" in ''|*[!A-Za-z0-9_.-]*) echo "FAILED: --started $s: not a plain container name"; exit 1 ;; esac ;;
+      *) echo "FAILED: --started needs db:<container> or app:<container>, not $s"; exit 1 ;;
+    esac
+  done
 fi
 MAX="${PREFLIGHT_WAIT_SECONDS:-240}"; STEP="${PREFLIGHT_STEP_SECONDS:-10}"
 
@@ -52,6 +73,16 @@ asked=$(printf '%s' "$asked" | tr -d '\r' | tail -1)
 if [ "$rc" -eq 3 ]; then echo "$asked"; exit 3; fi
 [ "$rc" -eq 0 ] && [ -n "$asked" ] || { echo "NO-REMOTE: whether the owner asked for the second PC in this task could not be read (node $here/second-pc.mjs host); run on this PC."; exit 3; }
 host=$asked
+
+# 2026-12-16 (Codex review PR 113, family 16, B9 B12): the task is read once, here, before anything starts; each service is
+# later recorded for this task only. A task that cannot be read: nothing is started, since it could not be recorded.
+task_start=""; task_notes=""
+if [ "$db" = 1 ] || [ "$app" = 1 ]; then
+  task=$(node "$here/remote-services.mjs" task "$top" 2>&1); trc=$?
+  task=$(printf '%s' "$task" | tr -d '\r')
+  [ "$trc" -eq 0 ] && IFS=$'\t' read -r task_start task_notes <<<"$task"
+  [ "$trc" -eq 0 ] && [ -n "$task_start" ] && [ -n "$task_notes" ] || { echo "FAILED: not recorded — the task of this work folder could not be read (${task:-node $here/remote-services.mjs task}), so a service started now would not be recorded for it; nothing was started"; exit 1; }
+fi
 
 via=()
 reach() { ssh -o BatchMode=yes -o ConnectTimeout=12 "$@" "$host" "echo ok" >/dev/null 2>&1; }
@@ -82,21 +113,34 @@ wait_for() {
 
 engine() { on 'docker info --format "{{.ServerVersion}}"' | grep -E '^[0-9]+\.' | head -1; }
 version=$(engine)
+if [ -z "$version" ] && [ "${#started[@]}" -gt 0 ]; then
+  # 2026-12-16 (Codex review PR 113, family 16): before a run, nothing but a stopped recorded container is started.
+  echo "DOCKER-DOWN: the container engine on $host does not answer; a run does not open it. Ask the user to open it there."; exit 6
+fi
 if [ -z "$version" ]; then
   echo "NOTE: the container engine on $host is not running; opening it"
   on 'schtasks /run /tn "Sanad Docker Desktop"' >/dev/null
   version=$(wait_for engine) || { echo "DOCKER-DOWN: the container engine on $host did not start within ${MAX}s. Ask the user to open it there."; exit 6; }
 fi
 
-if [ "$db" = 0 ] && [ "$app" = 0 ]; then echo "READY $host docker $version"; exit 0; fi
+if [ "$db" = 0 ] && [ "$app" = 0 ] && [ "${#started[@]}" -eq 0 ]; then echo "READY $host docker $version"; exit 0; fi
 
-# Each service to bring up: label, its two git config keys, and the exit code when it does not come up.
+# Each service to bring up: label, its two git config keys, the exit code when it does not come up, and (--started) the
+# container name this task recorded.
 services=()
-[ "$db" = 1 ] && services+=("db:remoteDb:7:DB-DOWN")
-[ "$app" = 1 ] && services+=("app:remoteApp:8:APP-DOWN")
+[ "$db" = 1 ] && services+=("db:remoteDb:7:DB-DOWN:")
+[ "$app" = 1 ] && services+=("app:remoteApp:8:APP-DOWN:")
+for s in ${started[@]+"${started[@]}"}; do
+  case "$s" in db:*) services+=("db:remoteDb:7:DB-DOWN:${s#db:}") ;; app:*) services+=("app:remoteApp:8:APP-DOWN:${s#app:}") ;; esac
+done
 for s in "${services[@]}"; do
-  IFS=: read -r label key _ _ <<<"$s"
+  IFS=: read -r label key _ _ recorded <<<"$s"
   up=$(git config --get "sanad.${key}Up" || true); name=$(git config --get "sanad.${key}Container" || true)
+  if [ -n "$recorded" ]; then
+    # 2026-12-16 (Codex review PR 113, family 16, B2): only the container this task recorded, by that exact name.
+    [ "$name" = "$recorded" ] || { echo "REFUSED: $recorded is the $label this task started, but sanad.${key}Container now names ${name:-nothing}"; exit 9; }
+    continue
+  fi
   [ -n "$up" ] && [ -n "$name" ] || { echo "FAILED: --$label needs git config sanad.${key}Up and sanad.${key}Container in this repository"; exit 1; }
   case "$name" in *[!A-Za-z0-9_.-]*) echo "FAILED: sanad.${key}Container must be a plain container name"; exit 1 ;; esac
 done
@@ -109,9 +153,68 @@ case "$until" in [0-9][0-9][0-9][0-9]-*) ;; *) echo "FAILED: could not work out 
 # remote-services.sh now writes this hold before each run, for that run's length. The file is one per machine, so a hold
 # is only ever made longer: a later end time already there (another task's, or a longer run's) is kept. Both are UTC in
 # the same form (YYYY-MM-DDTHH:MM:SSZ), so the later one is the larger string.
-held=$(on "type %USERPROFILE%\.claude\docker-hold.txt" | tr -d ' ' | head -1)
-case "$held" in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) [[ "$held" > "$until" ]] && until=$held ;; esac
-on "echo ${until}> %USERPROFILE%\.claude\docker-hold.txt" >/dev/null
+# 2026-12-16 (Codex review PR 113, family 17, B3 B4 B5): the read and the write were two ssh calls with no lock, a failed
+# read looked like "no hold" (so a longer hold was cut short), and a failed write still said "held". The hold is now ONE
+# command on the second PC (Windows PowerShell there, sent encoded so no quoting is in the way), run under a lock folder
+# made with mkdir (%USERPROFILE%\.claude\docker-hold.lock): it reads the time, writes only when the file is missing or
+# holds an earlier valid time, reads the write back, and prints one word: HELD <time> (written), KEPT <time> (a later
+# valid hold is there; nothing written), BUSY (another hold is being written: tried again for PREFLIGHT_HOLD_WAIT_SECONDS),
+# UNREADABLE (the file holds no time; nothing written) or FAILED. Anything but HELD of this time or KEPT of a time not
+# earlier than it — an ssh failure included — stops here: nothing is started.
+HOLD_PS=$(cat <<'PS'
+$ErrorActionPreference = 'Stop'
+$u = '@UNTIL@'
+$w = 'FAILED'
+$mine = $false
+$d = $null
+try {
+  $d = Join-Path $env:USERPROFILE '.claude'
+  Set-Location -LiteralPath $d
+  cmd.exe /d /c "mkdir docker-hold.lock 2>nul" | Out-Null
+  if ($LASTEXITCODE -ne 0) {
+    if (Test-Path -LiteralPath (Join-Path $d 'docker-hold.lock')) { $w = 'BUSY' }
+  } else {
+    $mine = $true
+    $f = Join-Path $d 'docker-hold.txt'
+    $h = $null
+    if (Test-Path -LiteralPath $f) { $h = ([System.IO.File]::ReadAllText($f)).Trim() }
+    if ($null -ne $h -and $h -cnotmatch '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$') { $w = 'UNREADABLE' }
+    elseif ($null -ne $h -and [string]::CompareOrdinal($h, $u) -ge 0) { $w = 'KEPT ' + $h }
+    else {
+      [System.IO.File]::WriteAllText($f, $u + "`r`n")
+      if (([System.IO.File]::ReadAllText($f)).Trim() -ceq $u) { $w = 'HELD ' + $u }
+    }
+  }
+} catch { $w = 'FAILED' }
+if ($mine) { try { Remove-Item -LiteralPath (Join-Path $d 'docker-hold.lock') -Force } catch { $w = 'FAILED' } }
+$w
+PS
+)
+hold_failure=""
+write_hold() {
+  local enc res rc waited=0 wait="${PREFLIGHT_HOLD_WAIT_SECONDS:-10}" kept
+  case "$wait" in ''|*[!0-9]*) wait=10 ;; esac
+  enc=$(node -e "process.stdout.write(Buffer.from(process.argv[1], 'utf16le').toString('base64'))" "${HOLD_PS//@UNTIL@/$until}" 2>/dev/null)
+  case "$enc" in ''|*[!A-Za-z0-9+/=]*) hold_failure="its command could not be made (node)"; return 1 ;; esac
+  while :; do
+    res=$("${remote_ssh[@]}" "powershell -NoProfile -NonInteractive -EncodedCommand $enc" 2>/dev/null); rc=$?
+    res=$(printf '%s' "$res" | tr -d '\r')
+    [ "$rc" -eq 0 ] || { hold_failure="ssh ended with exit $rc"; return 1; }
+    case "$res" in
+      "HELD $until") return 0 ;;
+      KEPT\ [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z)
+        kept=${res#KEPT }
+        [[ "$kept" < "$until" ]] && { hold_failure="it answered $res, earlier than $until"; return 1; }
+        until=$kept; return 0 ;;
+      BUSY)
+        [ "$waited" -lt "$wait" ] || { hold_failure="another hold was being written there for ${wait}s (its lock: %USERPROFILE%\\.claude\\docker-hold.lock; if no run is starting there, remove that folder)"; return 1; }
+        sleep 1; waited=$((waited + 1)) ;;
+      UNREADABLE) hold_failure="%USERPROFILE%\\.claude\\docker-hold.txt there holds no time it can read"; return 1 ;;
+      *) hold_failure="it answered ${res:-nothing}"; return 1 ;;
+    esac
+  done
+}
+write_hold || { echo "FAILED: the hold on $host was not written — $hold_failure; nothing was started"; exit 1; }
 
 inspect_service() {
   local snapshot
@@ -178,7 +281,27 @@ heal_service() {
 
 line="READY $host docker $version"
 for s in "${services[@]}"; do
-  IFS=: read -r label key code word <<<"$s"
+  IFS=: read -r label key code word recorded <<<"$s"
+  if [ -n "$recorded" ]; then
+    # --started: the recorded container by its name. Up or ready: nothing to do. Plainly stopped (exited, created): docker
+    # start of that one container, no Heal after it. Any other state: refused, nothing done to it.
+    name=$recorded; up="docker start $name"
+    inspect_service
+    if [ -z "$st" ]; then
+      case "$status" in
+        exited|created)
+          echo "NOTE: $name is $(state_text); starting it"
+          if ! start_service; then
+            echo "$word: $name on $host is $failure. Its last lines:"
+            container_logs
+            exit "$code"
+          fi ;;
+        *) echo "REFUSED: $name on $host is $(state_text); before a run only a stopped container this task started is started"; exit 9 ;;
+      esac
+    fi
+    line="$line $label $name $st"
+    continue
+  fi
   up=$(git config --get "sanad.${key}Up"); name=$(git config --get "sanad.${key}Container")
   inspect_service
   if [ -z "$st" ]; then
@@ -189,11 +312,15 @@ for s in "${services[@]}"; do
       exit "$code"
     fi
   fi
+  # 2026-12-15 (owner, 1.5.0 item 37): the services that came up for this task are recorded in its notes folder
+  # (remote-services.mjs), so remote-services.sh checks them, and starts a stopped one, before every later run there.
+  # 2026-12-16 (Codex review PR 113, family 16, B9-B12): each one the moment it is up, with its container name, for the
+  # task read at the start only; a record that fails ends here without READY.
+  rec=$(node "$here/remote-services.mjs" record "$top" "$task_notes" "$task_start" "$label" "$name" 2>&1); rrc=$?
+  if [ "$rrc" -ne 0 ]; then
+    echo "FAILED: not recorded — $name on $host is up, but it could not be recorded for this task ($(printf '%s' "$rec" | tr -d '\r' | tail -1))"
+    exit 1
+  fi
   line="$line $label $name $st"
 done
-# 2026-12-15 (owner, 1.5.0 item 37): the services that came up for this task are recorded in its notes folder
-# (remote-services.mjs), so remote-services.sh checks them, and starts a stopped one, before every later run there.
-labels=()
-for s in "${services[@]}"; do labels+=("${s%%:*}"); done
-node "$here/remote-services.mjs" record "$top" "${labels[@]}" >/dev/null 2>&1 || true
 echo "$line (held until $until)"

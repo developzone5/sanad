@@ -4,6 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync, execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -59,6 +60,11 @@ async function task(fx) {
   gitIn(fx.repo, 'commit', '-q', '-am', 'fix');
   fx.head = gitIn(fx.repo, 'rev-parse', 'HEAD');
   fx.tree = gitIn(fx.repo, 'rev-parse', 'HEAD^{tree}');
+  // 2026-12-16 (Codex review PR 113, family 5, D13): once code exists, a missing promises.md holds the review item; the
+  // task states its promise, and the promise breaker held it on this tree (its exact report: the tree and the promises'
+  // sha256, then one verdict line).
+  note(fx, 'promises.md', '# What this change promises\n- the list shows the due date of every order | test: a.test.mjs, the due date test\n');
+  note(fx, 'promise-breaker.md', `PROMISES TREE: ${fx.tree} ${crypto.createHash('sha256').update(fs.readFileSync(path.join(fx.notes, 'promises.md'))).digest('hex')}\nPROMISES: none broken\n`);
   // The task started before the fixed reviewer times below (start wrote today's time).
   const file = path.join(fx.notes, 'task.json');
   fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), startedAt: '2026-11-28T07:00:00.000Z' }));
@@ -111,6 +117,9 @@ test('ready: every item is done on the trusted records alone', async () => {
   const out = (await cmd(fx, 'ready')).out;
   for (const id of ['review', 'notes', 'proof', 'suite', 'ticket lines', 'one commit']) assert.match(item(out, id), /^READY done/, `${id}\n${out}`);
   assert.match(item(out, 'suite'), /passed on this tree: `node run full-suite` \(from task\.json; receipt 0f8b5c9e/);
+  // 2026-12-16 (Codex review PR 113, family 5, D13): with code, a missing promises.md is never read as "no promise".
+  fs.rmSync(path.join(fx.notes, 'promises.md'));
+  assert.match(item((await cmd(fx, 'ready')).out, 'review'), /^READY NOT DONE — review: \S*promises\.md is missing, empty, unreadable or not plain/);
 });
 
 test('ready: a pin in the notes folder and a finished run are no review without the hooks\' review record', async () => {

@@ -1,6 +1,7 @@
 // 2026-11-25 (owner, effort by role): a remote re-check starts at high, as the recheck-reviewer agent file does;
 // every other remote role keeps xhigh. ssh and orca are fakes: the fake orca saves its launch arguments and shows a
 // screen with the brief's name and the banner of the effort it was asked for.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

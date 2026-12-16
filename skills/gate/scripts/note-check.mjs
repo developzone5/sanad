@@ -79,6 +79,10 @@ import { roleModel, taskEngine, codexLaunch, ROLES } from './models.mjs';
 // that needs the fingerprint then says what is missing.
 let proof = null, proofError = '';
 try { proof = await import('./proof-record.mjs'); } catch (error) { proofError = String(error && error.message).split('\n')[0]; }
+// 2026-12-16 (Codex review PR 113, family 24): the split's one reader (split.mjs readSplit), for newestPin. split.mjs has no
+// top-level await and loads nothing that loads this file, so this wait always ends. Missing: newestPin says so by name.
+let splitTool = null, splitError = '';
+try { splitTool = await import('./split.mjs'); } catch (error) { splitError = String(error && error.message).split('\n')[0]; }
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const MIN_EVIDENCE = 12;
@@ -647,10 +651,20 @@ export const RED = 'note-red.json';
 export const redCommand = (notes, n) => `node ${quote(slash(path.join(here, 'note-check.mjs')))} --red N${n} --test "<the title of its test>" --notes ${quote(slash(notes))}`;
 export const RED_HINT = 'after its test and fix are written, with the title of that test; the proof tool runs the reviewed code in its own copy, so never stash or revert the fix by hand';
 // The newest review pin of the notes folder (review-pin.json, notes-dir.mjs): the code the reviewer read. null: none saved.
+// 2026-12-16 (Codex review PR 113, family 24): on a split task only the current PR's pins count (pin field `pr`; a pin with
+// no `pr` is PR 1's), so PR K's red run never takes an earlier PR's reviewed code. The rule is review-brief.mjs pinsOf and
+// splitPrOf, kept here in the same words: review-brief.mjs loads red-proof.mjs, which loads this file, so loading it here
+// would make a cycle (red-proof-nothing.test.mjs). No split: every pin counts. A bad split.json throws (readSplit), never
+// read as "every pin".
 export function newestPin(notes) {
   const data = readJson(path.join(notes, 'review-pin.json'));
   const pins = data && Array.isArray(data.pins) ? data.pins.filter((x) => x && typeof x.commit === 'string' && /^[0-9a-f]{40,64}$/.test(x.commit)) : [];
-  return pins.length ? pins[pins.length - 1] : null;
+  if (!pins.length) return null;
+  if (!splitTool || typeof splitTool.readSplit !== 'function') throw usage(`the review pins of ${slash(notes)} cannot be read per PR (split.mjs: ${splitError || 'no readSplit'}): install the gate scripts of the same release`);
+  const split = splitTool.readSplit(notes);
+  const current = split && !split.restored && Number.isInteger(split.current) ? split.current : 0;
+  const mine = current ? pins.filter((p) => (Number.isInteger(p.pr) ? p.pr : 1) === current) : pins;
+  return mine.length ? mine[mine.length - 1] : null;
 }
 // The notes whose red run passed on the reviewed code of `pin` (a commit), from note-red.json.
 export function redNotes(notes, pin) {

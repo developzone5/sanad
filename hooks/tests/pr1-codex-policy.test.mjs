@@ -1,6 +1,7 @@
 // 2026-12-12 (Codex review of PR 1, findings F1 and F13-F19): policy-guard's answers while Sanad is off and its
 // "Edit tool only" rule. The real hook runs on synthetic PreToolUse input in temporary repositories; no command under
 // test is executed. SANAD_STATE_DIR and the temp folder are the test's own; the real ~/.claude/state is never touched.
+import '../../skills/gate/tests/safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

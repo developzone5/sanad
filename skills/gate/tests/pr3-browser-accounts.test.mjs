@@ -2,6 +2,7 @@
 // `browser-check.mjs accounts`: under the state folder, never inside the repository; a password is never printed; a
 // local test password is readable by the user only; the owner's decline (his own typed words) is saved too, so the plan
 // does not ask again.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

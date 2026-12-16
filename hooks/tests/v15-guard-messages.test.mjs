@@ -8,6 +8,11 @@
 // answer either, and its list must carry the same command.
 // The guard runs in a sandbox, as in pr1-draft-pr-evidence.test.mjs: scripted git answers and a scripted scan; no
 // process, file or network is touched, and no folder of a real session is read or written.
+// 2026-12-16 (Codex review PR 113, family 20): text only, the decisions are unchanged. " Run: <command>" and the run-it
+// line are given only for a Sanad tool command with every word filled; a command with a <placeholder> is a form to fill
+// in; another command (git push -u, gh pr create) is shown as " Command: "; the session's own check is named, with
+// " Next: " and no command (its stored words lost their quotes and joins). The dry run's entry says the same (`run`).
+import '../../skills/gate/tests/safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -131,6 +136,10 @@ const switchLog = [
   { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'GATE: PASS' }] } },
 ].map((e) => JSON.stringify(e)).join('\n');
 const reused = { lastReviewText: 'REVIEW: PASS — reused', lastReviewerRun: 0.5, lastReviewerResult: 0.6 };
+// How a refusal shows its command (family 20): 'run' (a Sanad tool, every word filled), 'form' (a <placeholder> left),
+// 'shown' (another command), 'named' (the session's own check: no command).
+const shownAs = (command) => (command === null ? 'named' : /<[^<>\s][^<>]*>/.test(command) ? 'form'
+  : command.startsWith('node ') && command.slice(5).replace(/^'/, '').startsWith(TOOLS + '/') ? 'run' : 'shown');
 
 // Each refusal reason whose text changed: the state, the expected decision (the same on origin/main), the words of the
 // check and the one command. `cmd(task)`: the command without and with a Sanad task of this repository.
@@ -147,11 +156,12 @@ const CASES = [
   { id: 'no evidence receipt of this tree', run: { scan: passing({ passingReceipts: [] }) }, check: /Check: a passing evidence\.mjs check of tree 1111111111 in this repository — missing/, cmd: CHECK },
   // A receipt with no place in the log (no seq) anchors nothing, so an edit after it is not forgiven.
   { id: 'evidence older than the last change', run: { scan: passing({ lastEdit: 2.5, passingReceipts: [{ ...receipt(REPO), seq: undefined }] }) }, check: /— older than the last change \(last edit: App\.cs\)/, cmd: CHECK },
-  { id: 'no check in a changed folder', run: { codePaths: ['Api/Program.cs', 'web/src/App.tsx'], scan: passing({ passingReceipts: [receipt(REPO + '/Api')] }) }, check: /that ran in web\/ or at the repository root — missing/, cmd: () => RUN_CHECK + ', from web/ or the repository root' },
-  { id: 'a failed check (its command known)', run: { scan: passing({ lastFailedVerify: 2.1, lastFailedVerifyStop: 2.1, lastFailedVerifyStopCommand: 'npm test -- --run' }) }, check: /Check: the check `npm test -- --run` — failed/, cmd: () => 'npm test -- --run' },
+  { id: 'no check in a changed folder', run: { codePaths: ['Api/Program.cs', 'web/src/App.tsx'], scan: passing({ passingReceipts: [receipt(REPO + '/Api')] }) }, check: /that ran in web\/ or at the repository root — missing/, cmd: CHECK },
+  // The session's own check: named only (cmd null), never handed back as a command.
+  { id: 'a failed check (its command known)', run: { scan: passing({ lastFailedVerify: 2.1, lastFailedVerifyStop: 2.1, lastFailedVerifyStopCommand: 'npm test -- --run' }) }, check: /Check: the check `npm test -- --run` — failed/, cmd: () => null },
   { id: 'a failed check (its command not on record)', run: { scan: passing({ lastFailedVerify: 2.1 }) }, check: /Check: a check in the session log \(its command is not on record\) — failed/, cmd: CHECK },
-  { id: 'a stopped check', run: { scan: passing({ lastCancelledVerify: 2.1, lastCancelledVerifyCommand: 'dotnet test' }) }, check: /Check: the check `dotnet test` — stopped before it finished/, cmd: () => 'dotnet test' },
-  { id: 'a check still running', run: { scan: passing({ lastPendingVerify: 2.1, lastPendingVerifyStop: 2.1, lastPendingVerifyStopCommand: 'npm run build' }) }, check: /Check: the check `npm run build` — still running/, cmd: () => 'npm run build' },
+  { id: 'a stopped check', run: { scan: passing({ lastCancelledVerify: 2.1, lastCancelledVerifyCommand: 'dotnet test' }) }, check: /Check: the check `dotnet test` — stopped before it finished/, cmd: () => null },
+  { id: 'a check still running', run: { scan: passing({ lastPendingVerify: 2.1, lastPendingVerifyStop: 2.1, lastPendingVerifyStopCommand: 'npm run build' }) }, check: /Check: the check `npm run build` — still running/, cmd: () => null },
   { id: 'no build or test run after the last change', run: { scan: passing({ lastVerify: 0.5 }) }, check: /Check: a build or test run after the last change \(last edit: App\.cs\) — missing/, cmd: CHECK },
   { id: 'gate line missing', run: { scan: passing({ lastGate: -1, lastGateVerdict: '' }) }, check: /Check: the gate line `GATE: PASS` — missing/, cmd: GATE },
   { id: 'gate line failed', run: { scan: passing({ lastGateVerdict: 'FAIL' }) }, check: /Check: the gate line `GATE: PASS` — failed \(the last gate line says FAIL\)/, cmd: GATE },
@@ -190,13 +200,21 @@ for (const c of CASES) {
       assert.ok(now.reason.startsWith('Blocked by policy-guard: '), now.reason);
       assert.match(now.reason, c.check);
       const command = c.cmd(task);
-      assert.ok(now.reason.includes('. Run: ' + command), 'Run: ' + command + '\nin: ' + now.reason);
-      assert.ok(now.reason.includes(RUN_IT), 'it says to run the command and never work around the guard: ' + now.reason);
-      // The push check's dry run: the same answer, and the same command in its list.
+      const kind = shownAs(command);
+      if (kind === 'run') {
+        assert.ok(now.reason.includes('. Run: ' + command), 'Run: ' + command + '\nin: ' + now.reason);
+        assert.ok(now.reason.includes(RUN_IT), 'it says to run the command and never work around the guard: ' + now.reason);
+      } else {
+        assert.ok(!now.reason.includes('. Run: ') && !now.reason.includes(RUN_IT), 'no command to run as it stands: ' + now.reason);
+        if (kind === 'form') assert.ok(now.reason.includes(' Command form (fill in each <…> first; this guard cannot fill it): ' + command), now.reason);
+        else if (kind === 'shown') assert.ok(now.reason.includes(' Command: ' + command), now.reason);
+        else assert.match(now.reason, / Next: .*run that check again yourself|read the running job's output first/);
+      }
+      // The push check's dry run: the same answer, and the same command in its list, marked runnable or not.
       const dry = guard(NEW, { ...opts, dry: true });
       assert.equal(dry.decision, now.decision);
       assert.equal(dry.reason, now.reason, 'the dry-run marker changes no text');
-      assert.ok(dry.dry && dry.dry.checks.some((k) => k.command === command), JSON.stringify(dry.dry));
+      assert.ok(dry.dry && dry.dry.checks.some((k) => k.command === (command ?? '') && k.run === (kind === 'run')), JSON.stringify(dry.dry));
       assert.equal(guard(NEW, opts).dry, null, 'without the marker the answer carries no list');
     });
   }

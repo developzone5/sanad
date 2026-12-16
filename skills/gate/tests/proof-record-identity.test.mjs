@@ -12,6 +12,7 @@
 //    under test, and a proof that starts and does not end PROVED leaves its entry not ok.
 // Real proofs (red-proof.mjs) and the real test check (check-test-asserts.mjs) in child processes; a small
 // harness stands in for the test runner: it runs real assertions and prints its failures the way vitest does.
+import './safe-env.mjs';
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

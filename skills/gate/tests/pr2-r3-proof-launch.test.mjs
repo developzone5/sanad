@@ -4,6 +4,7 @@
 // and blocked the finish. Now such a launch is a setup stop that leaves the earlier entry as it was; a real test failure
 // still records red.
 // F12: a configured suite `npm test -- --grep "say \"hi\""` was cut so its last word became `say \hi"`.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

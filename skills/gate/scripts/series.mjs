@@ -25,19 +25,24 @@
 //   node series.mjs post --notes <dir>
 //       for each opened PR of the series: reads its text from GitHub, puts the block of now in place of the old one (or
 //       at the top), and writes the text back when it changed. Run by the owner: it changes PR texts on GitHub.
-//   node series.mjs closes --repo <repo> --pr https://github.com/<owner>/<repo>/pull/<n> --by <m> --where <file:line> [--head <ref>]
-//       the check behind "closed by": reads PR #n's text from GitHub, takes its series block, and asks GitHub for PR #m's
-//       real diff. Closed only in the plain certain case: PR #m is an opened PR of the series in that block, and its diff
-//       deletes the finding's file or removes or changes the finding's own line (the line at <file:line> in <repo> at
-//       --head, default HEAD, matched by its text, so a line moved by earlier PRs still matches). Anything else keeps
-//       the finding a blocker, with one line saying why: no block, PR #m not opened or not in the block, or a diff that
-//       does not touch that line. A line too short to be told apart (under 12 letters or digits, such as "}" or
-//       "return null;") is never matched: name the longer line of the same fault.
+//   node series.mjs closes --repo <repo> --pr https://github.com/<owner>/<repo>/pull/<n> --by <m> --where <file:line>
+//                          [--combined <tree> --result gone|still [--how "<what the recheck read>"]]
+//       the check behind "closed by".
+//       2026-12-16 (Codex review PR 113, family 27; owner update): a sibling PR never closes a finding by itself, and diff
+//       text never closes one (a reindent, a moved line or a header inside a hunk closed findings it did not fix). Only a
+//       recheck of the finding on the combined code (this PR and PR #m applied together) can, run by the reviewer itself.
+//       The tool reads PR #n and PR #m from GitHub (`gh api repos/<o>/<r>/pulls/<n>`: text, state, head commit). Closed
+//       only in the plain certain case: PR #n's series block lists PR #m as opened; GitHub says PR #m is open; both head
+//       commits are in <repo>; `git merge-tree --write-tree` combines them with no conflict; and --combined names that
+//       very tree with --result gone (and --how). Without --combined/--result, the line names the combined tree for the
+//       reviewer to recheck itself (`git show <tree>:<path>`), then run this again with the result. Anything else (no
+//       block, not in it, PR #m closed, merged or unknown, a head missing here, a conflict, a recheck of other code, or
+//       the fault still there) keeps the finding a blocker, with one line saying why.
 //       Exit 0: CLOSED BY. 1: BLOCKER STAYS. 2: usage.
 // GitHub is asked through the GitHub CLI (`gh`); tests name a script in SANAD_GH (pr-watch.mjs gh).
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { isMain } from './is-main.mjs';
 import { readLines, droppedOf } from './check-ticket-lines.mjs';
@@ -48,8 +53,7 @@ export const SERIES_FILE = 'series.json';
 export const OPEN = '<!-- sanad-series -->';
 export const CLOSE = '<!-- /sanad-series -->';
 export const PR_URL = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/(\d+)$/;
-// A line with fewer letters or digits than this is never matched in another PR's diff ("}", "return null;").
-export const MIN_LINE = 12;
+const GIT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 const slash = (p) => String(p).replace(/\\/g, '/');
 const quote = (p) => `'${slash(p).replace(/'/g, `'\\''`)}'`;
 const usage = (message) => Object.assign(new Error(message), { usage: true });
@@ -67,9 +71,11 @@ export function readUrls(notes) {
 }
 
 /** The block of PR k of a split task, as lines, or null when the task is not split. */
+// 2026-12-16 (Codex review PR 113, family 23): the split counts only through readSplit: null (no split.json, or its lines
+// restored) is no split; a split.json that exists but is bad throws, and the throw reaches the caller, never "not split".
 export function seriesBlock(notes, k) {
   const split = readSplit(notes);
-  if (!split) return null;
+  if (!split || split.restored) return null;
   const pr = k === undefined ? split.current : Number(k);
   if (!Number.isInteger(pr) || pr < 1 || pr > split.prs) throw usage(`--pr: PR ${k} is not one of PR 1..${split.prs}`);
   const urls = readUrls(notes);
@@ -143,7 +149,7 @@ const postCommand = (notes) => `node ${quote(path.join(here, 'series.mjs'))} pos
 
 export function opened({ notes, pr, url }) {
   const split = readSplit(notes);
-  if (!split) throw usage(`no split task in ${slash(notes)} (no split.json): a series is a split task (split.mjs)`);
+  if (!split || split.restored) throw usage(`no split task in ${slash(notes)} (no split.json, or its lines restored): a series is a split task (split.mjs)`);
   const k = Number(pr);
   if (!Number.isInteger(k) || k < 1 || k > split.prs) throw usage(`--pr: PR ${pr} is not one of PR 1..${split.prs}`);
   if (!PR_URL.test(String(url || ''))) throw usage('--url: the PR\'s address, https://github.com/<owner>/<repo>/pull/<n>');
@@ -159,7 +165,7 @@ export function opened({ notes, pr, url }) {
 
 export function post({ notes }) {
   const split = readSplit(notes);
-  if (!split) throw usage(`no split task in ${slash(notes)} (no split.json)`);
+  if (!split || split.restored) throw usage(`no split task in ${slash(notes)} (no split.json, or its lines restored)`);
   const urls = readUrls(notes);
   const out = [];
   let failed = 0;
@@ -182,39 +188,33 @@ export function post({ notes }) {
   return { out, failed };
 }
 
-/** The lines a unified diff removes, per old path, and the paths it deletes. */
-export function removedLines(diff) {
-  const removed = new Map(), deleted = new Set();
-  let file = null, del = false;
-  for (const raw of String(diff || '').split(/\r?\n/)) {
-    if (raw.startsWith('diff --git ')) { file = null; del = false; continue; }
-    if (raw.startsWith('--- ')) { const p = raw.slice(4).trim(); file = p === '/dev/null' ? null : p.replace(/^a\//, ''); continue; }
-    if (raw.startsWith('+++ ')) { del = raw.slice(4).trim() === '/dev/null'; if (del && file) deleted.add(file); continue; }
-    if (file && raw.startsWith('-')) {
-      if (!removed.has(file)) removed.set(file, []);
-      removed.get(file).push(raw.slice(1));
-    }
-  }
-  return { removed, deleted };
+// 2026-12-16 (Codex review PR 113, family 27; owner update): the diff-text match (removedLines, judgeClose) is gone. A
+// trimmed text match against any removed line of the file closed findings a reindent, a moved line or a "--- " line
+// inside a hunk only seemed to fix, and it never asked whether the sibling PR was still open. What closes a finding now is
+// the reviewer's own recheck of it on the combined code of now, below.
+
+/** One PR as GitHub gives it: { ok, body, state: open|closed|merged|unknown, head } or { ok: false, err }. */
+function readPrJson(repo, owner, name, n) {
+  const got = gh(repo, ['api', `repos/${owner}/${name}/pulls/${n}`]);
+  if (!got.ok) return { ok: false, err: one(got.err || 'no answer').slice(0, 160) };
+  let pr;
+  try { pr = JSON.parse(got.out); } catch { return { ok: false, err: 'GitHub did not answer with the PR as JSON' }; }
+  if (!pr || typeof pr !== 'object' || Array.isArray(pr)) return { ok: false, err: 'GitHub did not answer with the PR' };
+  const head = pr.head && typeof pr.head.sha === 'string' ? pr.head.sha.trim().toLowerCase() : '';
+  const state = pr.merged === true || (typeof pr.merged_at === 'string' && pr.merged_at) ? 'merged' : pr.state === 'open' ? 'open' : pr.state === 'closed' ? 'closed' : 'unknown';
+  return { ok: true, body: typeof pr.body === 'string' ? pr.body : '', state, head: GIT_ID.test(head) ? head : '' };
 }
 
-const letters = (s) => (String(s).match(/[\p{L}\p{N}]/gu) || []).length;
+const git = (repo, args) => spawnSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
+const hasCommit = (repo, id) => git(repo, ['cat-file', '-e', `${id}^{commit}`]).status === 0;
 
-/** The verdict of a "closed by" claim, from the texts GitHub and git gave. Pure: the tests call it as well. */
-export function judgeClose({ thisPr, by, where, line, body, diff, diffErr }) {
-  const stays = (why) => ({ closed: false, line: `BLOCKER STAYS: ${where} — ${why}` });
-  const list = readBlock(body);
-  if (!list) return stays(`PR #${thisPr.number}'s text has no series block, so no other PR is known to close it`);
-  const sib = list.find((p) => p.number === by && p.owner === thisPr.owner && p.repo === thisPr.repo);
-  if (!sib) return stays(`PR #${by} is not an opened PR of this series in PR #${thisPr.number}'s block (not opened yet, or not of this task)`);
-  if (diffErr) return stays(`PR #${by}'s diff could not be read (${one(diffErr).slice(0, 160)}); the block's word alone closes nothing`);
-  const file = slash(where.file);
-  const { removed, deleted } = removedLines(diff);
-  if (deleted.has(file)) return { closed: true, lines: closedLines({ thisPr, by, where, sib, list, how: `PR #${by}'s diff deletes ${file}` }) };
-  if (letters(line) < MIN_LINE) return stays(`the line at ${where} ("${one(line)}") is too short to be told apart in another diff; name the longer line of the same fault`);
-  const hit = (removed.get(file) || []).some((r) => r.trim() === String(line).trim());
-  if (!hit) return stays(`PR #${by}'s diff does not remove or change this line ("${one(line).slice(0, 120)}"), so it does not close the finding`);
-  return { closed: true, lines: closedLines({ thisPr, by, where, sib, list, how: `PR #${by}'s diff removes or changes this line ("${one(line).slice(0, 120)}")` }) };
+/** The combined code of two commits, as git merges them (no work tree, no ref): { tree } | { conflict: true } | { err }. */
+export function combinedTree(repo, a, b) {
+  const r = git(repo, ['merge-tree', '--write-tree', '--no-messages', a, b]);
+  const first = String(r.stdout || '').split(/\r?\n/)[0].trim();
+  if (r.status === 0 && GIT_ID.test(first)) return { tree: first };
+  if (r.status === 1) return { conflict: true };
+  return { err: one(r.stderr || (r.error && r.error.message) || `git merge-tree ended with ${r.status}`).slice(0, 160) };
 }
 
 function closedLines({ thisPr, by, where, sib, list, how }) {
@@ -234,25 +234,46 @@ export function parseWhere(text) {
   return { file: slash(m[1]).replace(/^\.\//, ''), n: Number(m[2]) };
 }
 
-export function closes({ repo, pr, by, where, head = 'HEAD' }) {
+export const RESULTS = ['gone', 'still'];
+
+/**
+ * The check behind "closed by" (see the head of this file). { repo, pr (this PR's address), by (the sibling's number),
+ * where (file:line), combined (the tree the reviewer rechecked), result (gone|still), how }. Returns { closed: true,
+ * combined, lines } or { closed: false, line }. A usage error throws.
+ */
+export function closes({ repo, pr, by, where, combined = '', result = '', how = '' }) {
   const u = PR_URL.exec(String(pr || ''));
   if (!u) throw usage('--pr: this PR\'s address, https://github.com/<owner>/<repo>/pull/<n>');
   const m = Number(String(by || '').replace(/^#/, ''));
-  if (!Number.isInteger(m) || m < 1) throw usage('--by: the number of the PR of the series that closes the finding');
+  if (!Number.isInteger(m) || m < 1) throw usage('--by: the number of the PR of the series that may close the finding');
   const w = parseWhere(where);
+  const res = String(result || '').trim().toLowerCase(), tree = String(combined || '').trim().toLowerCase();
+  if (Boolean(res) !== Boolean(tree)) throw usage('--combined <tree> and --result gone|still go together: they record your recheck of the finding on the combined code');
+  if (res && !RESULTS.includes(res)) throw usage(`--result: gone or still (what your recheck on the combined code found), not "${result}"`);
+  if (tree && !GIT_ID.test(tree)) throw usage('--combined: the git tree of the combined code, as the BLOCKER STAYS line names it');
+  if (res === 'gone' && !String(how || '').trim()) throw usage('--result gone needs --how "<what you read in the combined code that shows the fault gone>"');
   const thisPr = { owner: u[1], repo: u[2], number: Number(u[3]) };
-  let text;
-  try { text = execFileSync('git', ['show', `${head}:${w.file}`], { cwd: repo, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }); }
-  catch { throw usage(`--where: ${w.file} is not in ${slash(repo)} at ${head}`); }
-  const line = text.split(/\r?\n/)[w.n - 1];
-  if (line === undefined) throw usage(`--where: ${w.file} has no line ${w.n} at ${head}`);
-  const where2 = { ...w, toString: () => `${w.file}:${w.n}` };
-  const got = gh(repo, ['api', `repos/${thisPr.owner}/${thisPr.repo}/pulls/${thisPr.number}`, '--jq', '.body']);
-  if (!got.ok) return { closed: false, line: `BLOCKER STAYS: ${where2} — PR #${thisPr.number}'s text could not be read (${one(got.err).slice(0, 160)})` };
-  const list = readBlock(got.out);
-  const sib = list && list.find((p) => p.number === m && p.owner === thisPr.owner && p.repo === thisPr.repo);
-  const diff = sib ? gh(repo, ['api', '-H', 'Accept: application/vnd.github.v3.diff', `repos/${thisPr.owner}/${thisPr.repo}/pulls/${m}`]) : { ok: true, out: '' };
-  return judgeClose({ thisPr, by: m, where: where2, line, body: got.out, diff: diff.out, diffErr: diff.ok ? '' : (diff.err || 'no answer') });
+  const n = thisPr.number, both = `PR #${n} and PR #${m}`;
+  const stays = (why) => ({ closed: false, line: `BLOCKER STAYS: ${w.file}:${w.n} — ${why}` });
+  const me = readPrJson(repo, thisPr.owner, thisPr.repo, n);
+  if (!me.ok) return stays(`PR #${n}'s text could not be read (${me.err})`);
+  const list = readBlock(me.body);
+  if (!list) return stays(`PR #${n}'s text has no series block, so no other PR is known to close it`);
+  const sib = list.find((p) => p.number === m && p.owner === thisPr.owner && p.repo === thisPr.repo);
+  if (!sib) return stays(`PR #${m} is not an opened PR of this series in PR #${n}'s block (not opened yet, or not of this task)`);
+  const other = readPrJson(repo, thisPr.owner, thisPr.repo, m);
+  if (!other.ok) return stays(`PR #${m}'s state could not be read (${other.err}); only an open sibling PR, with the finding rechecked on the combined code, can close it`);
+  if (other.state !== 'open') return stays(`PR #${m} is ${other.state}, not open: only a recheck with an open sibling PR can close a finding`);
+  if (!me.head || !other.head) return stays(`GitHub gave no head commit for PR #${me.head ? m : n}, so the combined code cannot be made`);
+  const missing = [[n, me.head], [m, other.head]].filter(([, id]) => !hasCommit(repo, id));
+  if (missing.length) return stays(`the head commit of ${missing.map(([k, id]) => `PR #${k} (${id.slice(0, 12)})`).join(' and ')} is not in ${slash(repo)}: fetch it yourself (git -C ${quote(repo)} fetch origin ${missing.map(([k]) => `pull/${k}/head`).join(' ')}), then run this again`);
+  const c = combinedTree(repo, me.head, other.head);
+  if (c.conflict) return stays(`${both} conflict, so there is no combined code to recheck: they cannot be merged together as they are`);
+  if (!c.tree) return stays(`the combined code of ${both} could not be made (${c.err})`);
+  if (!res) return stays(`PR #${m} is open and may fix it, but no recheck on the combined code is recorded: recheck the finding yourself on the combined code (${both} applied together), git tree ${c.tree} — read a file of it with git -C ${quote(repo)} show ${c.tree}:<path> — then run this again with --combined ${c.tree} --result gone|still --how "<what you read>"`);
+  if (tree !== c.tree) return stays(`the recheck was on ${tree}, but the combined code of ${both} now is git tree ${c.tree} (a PR moved): recheck it again there`);
+  if (res === 'still') return stays(`the recheck on the combined code (git tree ${c.tree}) found the fault still there`);
+  return { closed: true, combined: c.tree, lines: closedLines({ thisPr, by: m, where: w, sib, list, how: `the recheck on the combined code (git tree ${c.tree}: PR #${n} at ${me.head.slice(0, 12)} with PR #${m} at ${other.head.slice(0, 12)}) found the fault gone: ${one(how).slice(0, 200)}` }) };
 }
 
 function args(argv) {
@@ -268,7 +289,7 @@ function args(argv) {
   return o;
 }
 
-export const USAGE = 'Usage: series.mjs --notes <dir> [--pr K]\n       series.mjs opened --notes <dir> --pr K --url https://github.com/<owner>/<repo>/pull/<n>\n       series.mjs post --notes <dir>\n       series.mjs closes --repo <repo> --pr https://github.com/<owner>/<repo>/pull/<n> --by <m> --where <file:line> [--head <ref>]';
+export const USAGE = 'Usage: series.mjs --notes <dir> [--pr K]\n       series.mjs opened --notes <dir> --pr K --url https://github.com/<owner>/<repo>/pull/<n>\n       series.mjs post --notes <dir>\n       series.mjs closes --repo <repo> --pr https://github.com/<owner>/<repo>/pull/<n> --by <m> --where <file:line> [--combined <tree> --result gone|still --how "<what the recheck read>"]';
 
 export function main(argv, print = (s) => process.stdout.write(s + '\n')) {
   try {
@@ -276,7 +297,7 @@ export function main(argv, print = (s) => process.stdout.write(s + '\n')) {
     const cmd = o._[0] || 'show';
     if (cmd === 'closes') {
       if (!o.repo) throw usage('--repo <repo> is needed');
-      const r = closes({ repo: o.repo, pr: o.pr, by: o.by, where: o.where, head: o.head || 'HEAD' });
+      const r = closes({ repo: o.repo, pr: o.pr, by: o.by, where: o.where, combined: o.combined || '', result: o.result || '', how: o.how || '' });
       for (const l of r.closed ? r.lines : [r.line]) print(l);
       return r.closed ? 0 : 1;
     }

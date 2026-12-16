@@ -2,6 +2,7 @@
 // attempts used ..." and "[C2] shows the attempts used ...", but the same test file already held older "[C1]"
 // and "[C2]" tests of earlier tickets. Every test whose title holds a part must fail, so the proof read NOT
 // PROVED after a full run of every copy (~1.5 min). Such a part is now refused before any run.
+import './safe-env.mjs';
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';

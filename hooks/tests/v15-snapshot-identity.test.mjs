@@ -5,6 +5,7 @@
 // - a normal commit and push are judged as before.
 // Every case runs the real files on temporary repositories and a temporary home; no network, no real ssh (a stand-in
 // ssh and scp on PATH answer for the second PC), and the user's real git config is never read or written.
+import '../../skills/gate/tests/safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

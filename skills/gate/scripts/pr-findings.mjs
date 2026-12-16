@@ -36,10 +36,14 @@
 // order" and does not make the verdict "do not merge" by itself. When that PR does not exist yet or its diff does not close
 // the finding, the finding stays a blocker, with one line saying so. The reviewer never takes the block's word without the
 // diff."
-//   pr-findings.mjs close --file <findings.json> --id F<n> --repo <repo> --pr <this PR's address> --by <m> [--head <ref>]
+//   pr-findings.mjs close --file <findings.json> --id F<n> --repo <repo> --pr <this PR's address> --by <m>
+//                         [--combined <tree> --result gone|still --how "<what the recheck read>"]
 //   runs series.mjs closes for the finding's own place. CLOSED BY: the finding is saved as closed by PR #m and the report
 //   prints "closed by PR #m; merge together or in order" and the merge-order line. Anything else: nothing is saved, the
 //   finding stays a blocker and the line says why (exit 1).
+// 2026-12-16 (Codex review PR 113, family 27; owner update): CLOSED BY comes only from the reviewer's own recheck of the
+// finding on the combined code of this PR and the open sibling PR (--combined, --result gone, --how), never from the
+// sibling's diff text. Every close run first deletes the finding's old closed-by mark.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -60,7 +64,7 @@ export const VERIFIED = {
 };
 // A finding of these severities needs a checking session of its own (D2).
 const OWN_SESSION = ['P0', 'P1'];
-export const USAGE = 'Usage: pr-findings.mjs add --file <findings.json> --severity P0|P1|P2 --where <file:line> --text "<the finding>" --verified session|test|repro|code-only [--session <its own checking session>] [--how "<test file or repro steps and result>"]\n       pr-findings.mjs add --file <findings.json> --severity release --where <file:line> --text "<the question>" --fact "<the fact that would make it P1>" --searched "<the files and folders searched>"\n       pr-findings.mjs skip --file <findings.json> --step "<the step that did not run>" --why "<why>"\n       pr-findings.mjs close --file <findings.json> --id F<n> --repo <repo> --pr <this PR\'s address> --by <m> [--head <ref>]\n       pr-findings.mjs report --file <findings.json>';
+export const USAGE = 'Usage: pr-findings.mjs add --file <findings.json> --severity P0|P1|P2 --where <file:line> --text "<the finding>" --verified session|test|repro|code-only [--session <its own checking session>] [--how "<test file or repro steps and result>"]\n       pr-findings.mjs add --file <findings.json> --severity release --where <file:line> --text "<the question>" --fact "<the fact that would make it P1>" --searched "<the files and folders searched>"\n       pr-findings.mjs skip --file <findings.json> --step "<the step that did not run>" --why "<why>"\n       pr-findings.mjs close --file <findings.json> --id F<n> --repo <repo> --pr <this PR\'s address> --by <m> [--combined <tree> --result gone|still --how "<what the recheck read>"]\n       pr-findings.mjs report --file <findings.json>';
 
 function read(file) {
   if (!fs.existsSync(file)) return { findings: [], skipped: [] };
@@ -173,16 +177,22 @@ export function main(argv) {
     return `RECORDED: ${me.id} · severity ${severity} · verified: ${VERIFIED[me.shown]}${me.why ? ` — ${me.why}` : ''}`;
   }
   if (cmd === 'close') {
-    if (!o.id || !o.repo || !o.pr || !o.by) throw new Error('REFUSED: close needs --id F<n> --repo <repo> --pr <this PR\'s address> --by <the PR of the series that closes it>\nNothing recorded.');
+    if (!o.id || !o.repo || !o.pr || !o.by) throw new Error('REFUSED: close needs --id F<n> --repo <repo> --pr <this PR\'s address> --by <the PR of the series that may close it>\nNothing recorded.');
     const findings = data.findings.filter((f) => f.severity !== RELEASE);
     const n = /^F(\d+)$/i.exec(String(o.id));
     const me = n ? findings[Number(n[1]) - 1] : undefined;
     if (!me) throw new Error(`REFUSED: no finding ${o.id} in ${o.file}\nNothing recorded.`);
+    // 2026-12-16 (Codex review PR 113, family 27): every close run first deletes the old closed-by mark, so a run that does
+    // not close (or is refused) never leaves an earlier "closed by" standing. Only this run's own CLOSED BY saves a new one.
+    const had = Object.hasOwn(me, 'closedBy');
+    delete me.closedBy;
+    if (had) save(o.file, data);
+    const gone = had ? `${o.id.toUpperCase()}'s earlier closed-by mark is removed.` : 'Nothing recorded.';
     let r;
-    try { r = closes({ repo: o.repo, pr: o.pr, by: o.by, where: me.where, head: o.head || 'HEAD' }); }
-    catch (e) { throw new Error(`REFUSED: ${e.message}\nNothing recorded.`); }
-    if (!r.closed) return `${r.line}\n${o.id.toUpperCase()} stays a blocker; nothing recorded.`;
-    me.closedBy = { pr: Number(String(o.by).replace(/^#/, '')), order: r.lines.find((l) => l.startsWith('MERGE ORDER:')) || '' };
+    try { r = closes({ repo: o.repo, pr: o.pr, by: o.by, where: me.where, combined: o.combined || '', result: o.result || '', how: o.how || '' }); }
+    catch (e) { throw new Error(`REFUSED: ${e.message}\n${gone}`); }
+    if (!r.closed) return `${r.line}\n${o.id.toUpperCase()} stays a blocker; ${had ? 'its earlier closed-by mark is removed' : 'nothing recorded'}.`;
+    me.closedBy = { pr: Number(String(o.by).replace(/^#/, '')), order: r.lines.find((l) => l.startsWith('MERGE ORDER:')) || '', combined: r.combined, how: String(o.how || '').trim() };
     save(o.file, data);
     return [...r.lines, `RECORDED: ${o.id.toUpperCase()} closed by PR #${me.closedBy.pr}`].join('\n');
   }

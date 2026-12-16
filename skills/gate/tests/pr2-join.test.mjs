@@ -1,5 +1,6 @@
 // 2026-12-12 (PR 2 FAST PATH, integration I4-I12): the joins between the six helpers' changes. Each test fails on the
 // code before PR 2 (commit 988add8) and passes now.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

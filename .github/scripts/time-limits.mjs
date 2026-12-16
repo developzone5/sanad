@@ -12,6 +12,8 @@
 //   timing   the words of the check on measured time: only that check is the clock, another failure of the test is real.
 //   (none)   the limit is inside the tool or the wait the test starts (`--timeout-min 0.05`, a 5 s container wait, a 200 ms
 //            lock wait): when the time runs out first the tool gives another answer, so any check of the test can fail.
+//            2026-12-16 (Codex review PR 113, family 14, C12): closed to new entries. Each new entry carries `timing`;
+//            hooks/tests/time-limit-list.test.mjs refuses one without it (only the entries made before stay as they were).
 //   no title every test of the file runs under such a limit.
 const inTool = (file, ...titles) => titles.map((title) => ({ file, title }));
 export const TIME_LIMIT_TESTS = [
@@ -143,9 +145,22 @@ export const TIME_LIMIT_TESTS = [
     '[r2 110 N16] add and close wait for the same lock: while another run holds it, neither writes'),
   // 2026-12-15 (owner, 1.5.0 item 46): a suite run in the background is stopped when its code changes; the test waits up to
   // 20 s for the run to start and up to 60 s for the job to end.
-  ...inTool('skills/gate/tests/v15-stale-run.test.mjs',
-    'a commit made during the suite run stops it, the run starts again on the new commit, and the old result is no check',
-    'a run started right after a stopped one passes with no manual cleanup: the stopped run\'s processes, temp files and lock are gone'),
+  // 2026-12-16 (Codex review PR 113, family 14, C12): listed with no timing pattern, any failure of these two tests (a run
+  // that was never stopped, a lock or a process left behind) was read as the clock and passed when the file ran again
+  // alone. Only the clock's own words count now: a wait for the run to start that ran out, the measured "not waited for"
+  // check, and a wait-job call that returned at its one-minute limit with the job still running. A process, lock or temp
+  // file left behind, or a wrong result, is a real failure.
+  { file: 'skills/gate/tests/v15-stale-run.test.mjs', title: 'a commit made during the suite run stops it, the run starts again on the new commit, and the old result is no check',
+    timing: /^\s*AssertionError[^\n]*: (?:the running suite is recorded with its commit and tree|the old run started|the old 90 s run was not waited for \(\d+ ms\))$|^\s*JOB STILL RUNS: \S+ after \d+ s — run this command again$/m },
+  { file: 'skills/gate/tests/v15-stale-run.test.mjs', title: 'a run started right after a stopped one passes with no manual cleanup: the stopped run\'s processes, temp files and lock are gone',
+    timing: /^\s*AssertionError[^\n]*: (?:the running suite is recorded|the first run took its mark and started its helper)$|^\s*JOB STILL RUNS: \S+ after \d+ s — run this command again$/m },
+  // 2026-12-16 (Codex review PR 113, family 11): a hold under the parent's mark waits at most 2 s, and the check's command
+  // is stopped at 3 s. The clock's own words only: the child that did not go on at once, and a command stopped before it
+  // wrote its helper's number (the helper file is missing). A helper or a lock file left behind is a real failure.
+  { file: 'skills/gate/tests/v15-fix-process-stop.test.mjs', title: 'C9: a process that inherits this PC\'s hold writes its own live lock file while it holds, and hands its own mark on',
+    timing: /^\s*AssertionError[^\n]*: the child goes on at once under its parent's hold$/m },
+  { file: 'skills/gate/tests/v15-fix-process-stop.test.mjs', title: 'C11, C10: a timeout stops the whole tree of the command, and this PC is freed only once it is gone',
+    timing: /ENOENT: no such file or directory, open '[^'\n]*c11-helper\.pid'/ },
 ];
 // The test files that stop a helper process (git, a hook, a script) after a limit. Any test of them can fail on that stop, so
 // these failures are the clock there: the stop itself, or an exit code that is null because the process was stopped.
@@ -174,6 +189,10 @@ export const HELPER_LIMIT_FILES = [
     'pr2-r3-win-wrappers.test.mjs', 'pr2-r3-proof-launch.test.mjs', 'pr1-r4-bot-remote.test.mjs', 'pr2-r4-win-launch.test.mjs',
     'pr2-r6-win-literal.test.mjs', 'v15-one-push-commit.test.mjs', 'v15-one-push-question.test.mjs', 'v15-red-proof-python.test.mjs',
     'v15-rerun-scope.test.mjs', 'v15-try-it.test.mjs',
+    // 2026-12-16 (Codex review PR 113, wave 1 tests): each stops a helper process (git, a script) after a limit.
+    'v15-fix-check-asserts-aside.test.mjs', 'v15-fix-one-commit.test.mjs', 'v15-fix-proof-hold-minutes.test.mjs', 'v15-fix-proof-in-copy.test.mjs',
+    'v15-fix-proof-round.test.mjs', 'v15-fix-proof-workers-redproof.test.mjs', 'v15-fix-red-green-reading.test.mjs', 'v15-fix-suite-record.test.mjs',
+    'v15-fix-try-it-proof.test.mjs',
   ].map((n) => 'skills/gate/tests/' + n),
 ];
 export const HELPER_STOPPED = /\bspawn(?:Sync)? [^\n]* ETIMEDOUT\b|test timed out after \d+ms|Script execution timed out after \d+ms|Native probe must complete, not time out\.|gave no decision before the test stopped it|^\s*null !== \d+\s*$/m;

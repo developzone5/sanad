@@ -1,3 +1,4 @@
+import '../../skills/gate/tests/safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -243,17 +244,30 @@ const repoA = root + '/plain', other = root + '/other';
 for (const d of [repoA, other]) { fs.mkdirSync(d, { recursive: true }); execFileSync('git', ['init', '-q', d], { windowsHide: true, env }); }
 const RED = 'F.' + ' '.repeat(40) + '[100%]\n' + '='.repeat(20) + ' short test summary info ' + '='.repeat(20) + '\nFAILED tests/test_calc.py::test_adds - assert -1 == 5\n1 failed, 1 passed in 0.02s';
 const GREEN = '..' + ' '.repeat(40) + '[100%]\n2 passed in 0.02s';
+// 2026-12-16 (Codex review PR 113, family 1; coordinator: "keep only plain certain cases"): the push record is main's again.
+// A failure is answered for the push only by a later passing evidence receipt (or a round whose receipts all passed) of the
+// same folder and exact arguments, whose tree did not change during the run; the push guard takes that answer only on the
+// tree being pushed (answeredFailures). A bare pass, a ROUND DONE line with no receipt or a probe never answers the push.
+const TREE = 'a'.repeat(40), TREE2 = 'b'.repeat(40);
+const evidenceMjs = plugin.replace(/\\/g, '/') + '/skills/gate/scripts/evidence.mjs';
+const receiptLine = (cwd, executable, args, before = TREE, after = before) => 'CHECK_COMPLETED ' + JSON.stringify({ runId: crypto.randomUUID(), cwd, executable, args, status: 'passed', nativeExitCode: 0, source: { toplevel: cwd, treeBefore: before, treeAfter: after } });
+const receiptRun = (cwd, executable, args, before, after) => shell(cwd, 'node ' + evidenceMjs + ' --spec ' + root + '/gate-check.json', GREEN + '\n' + receiptLine(cwd, executable, args, before, after));
 
-test('[36] a failure answered by a later pass of the same check on the final code does not count; a pass before the last change, in another folder or of other words does', () => {
+test('[36] a failure answered by a later passing receipt of the same check does not count for the push; a bare pass, another folder or other words do not answer it', () => {
   const fail = shell(repoA, 'cd ' + repoA + ' && pytest -q tests/test_calc.py', RED, 1);
-  const pass = shell(repoA, 'pytest -q tests/test_calc.py', GREEN);
+  const bare = shell(repoA, 'pytest -q tests/test_calc.py', GREEN);
+  const pass = receiptRun(repoA, 'pytest', ['-q', 'tests/test_calc.py']);
+  const bareOnly = scanOf([...edit(repoA, repoA + '/calc.py'), ...fail, ...bare]);
+  assert.notEqual(bareOnly.lastFailedVerify, -1, 'a bare pass (no receipt) answers nothing for the push');
+  assert.equal(bareOnly.lastFailedVerifyStop, -1, 'the stop gate is quiet: the same check passed later');
   const r = scanOf([...edit(repoA, repoA + '/calc.py'), ...fail, ...pass]);
-  assert.equal(r.lastFailedVerify, -1, 'the same check passed after it, on the final code');
+  assert.equal(r.lastFailedVerify, -1, '`cd <the same folder> && pytest …`, then a passing receipt of the same arguments');
+  assert.deepEqual(r.answeredFailures.map((a) => a.trees), [[TREE]], 'answered only on the tree its receipt ran on');
   // Controls: each keeps the failure.
-  assert.notEqual(scanOf([...edit(repoA, repoA + '/calc.py'), ...fail, ...pass, ...edit(repoA, repoA + '/calc.py')]).lastFailedVerify, -1, 'a change after the pass: the pass was not on the final code');
   assert.notEqual(scanOf([...edit(repoA, repoA + '/calc.py'), ...shell(repoA, 'cd ' + other + ' && pytest -q tests/test_calc.py', RED, 1), ...pass]).lastFailedVerify, -1, 'the failure was in another folder');
-  assert.notEqual(scanOf([...edit(repoA, repoA + '/calc.py'), ...fail, ...shell(repoA, 'pytest -q tests', GREEN)]).lastFailedVerify, -1, 'another check passed');
+  assert.notEqual(scanOf([...edit(repoA, repoA + '/calc.py'), ...fail, ...receiptRun(repoA, 'pytest', ['-q', 'tests'])]).lastFailedVerify, -1, 'another check passed');
   assert.notEqual(scanOf([...edit(repoA, repoA + '/calc.py'), ...pass, ...fail]).lastFailedVerify, -1, 'the pass came before the failure');
+  assert.notEqual(scanOf([...edit(repoA, repoA + '/calc.py'), ...fail, ...receiptRun(repoA, 'pytest', ['-q', 'tests/test_calc.py'], TREE, TREE2)]).lastFailedVerify, -1, 'the tree changed during the passing run');
 });
 
 test('[36] a setup step is never a check, and is no part of the check it comes before; any other step still is', () => {
@@ -264,10 +278,11 @@ test('[36] a setup step is never a check, and is no part of the check it comes b
     const r = scanOf([...edit(repoA, repoA + '/calc.py'), ...shell(repoA, cmd, 'error: the setup step failed', 1)]);
     assert.equal(r.lastFailedVerify, -1, cmd + ' alone is no check');
   }
-  const pass = shell(repoA, 'pytest -q tests/test_calc.py', GREEN);
+  const pass = receiptRun(repoA, 'pytest', ['-q', 'tests/test_calc.py']);
   const setup = shell(repoA, 'docker pull python:3.12-slim && pytest -q tests/test_calc.py', 'Error response from daemon: pull access denied', 1);
-  assert.equal(scanOf([...edit(repoA, repoA + '/calc.py'), ...setup, ...pass]).lastFailedVerify, -1, 'the failed pull is answered by the check it came before');
-  assert.equal(scanOf([...edit(repoA, repoA + '/calc.py'), ...shell(repoA, 'cd ' + repoA + ' && uv sync && pytest -q tests/test_calc.py', 'error: no lock file', 1), ...pass]).lastFailedVerify, -1, 'a cd and a setup step');
+  assert.equal(scanOf([...edit(repoA, repoA + '/calc.py'), ...setup, ...pass]).lastFailedVerify, -1, 'the failed pull is answered by a passing receipt of the check it came before');
+  assert.notEqual(scanOf([...edit(repoA, repoA + '/calc.py'), ...setup, ...shell(repoA, 'pytest -q tests/test_calc.py', GREEN)]).lastFailedVerify, -1, 'a bare pass answers nothing for the push');
+  assert.notEqual(scanOf([...edit(repoA, repoA + '/calc.py'), ...shell(repoA, 'cd ' + repoA + ' && uv sync && pytest -q tests/test_calc.py', 'error: no lock file', 1), ...pass]).lastFailedVerify, -1, 'a cd and a setup step: a second && is not the narrow cd case');
   // Controls: a step not on the list stays part of the check; a setup step after the check is not left out.
   assert.notEqual(scanOf([...edit(repoA, repoA + '/calc.py'), ...shell(repoA, 'make deps && pytest -q tests/test_calc.py', 'make: *** [deps] Error 2', 1), ...pass]).lastFailedVerify, -1, 'make deps is not on the list');
   assert.notEqual(scanOf([...edit(repoA, repoA + '/calc.py'), ...shell(repoA, 'pytest -q tests/test_calc.py && pip install x', RED, 1), ...pass]).lastFailedVerify, -1, 'a setup step after the check');
@@ -275,15 +290,19 @@ test('[36] a setup step is never a check, and is no part of the check it comes b
   assert.equal(scan.segmentIsVerify('docker compose build'), true, 'a build is a check, not a setup step');
 });
 
-test('[36] an earlier failed round is answered by a later round of the same check that ran to ROUND DONE on the final code', () => {
+test('[36] an earlier failed round is answered by a later round of the same words in the same folder whose receipts passed on one tree; ROUND DONE alone answers nothing', () => {
   const roundCmd = 'node ' + sanadMjs + ' round --repo ' + repoA + ' --notes ' + root + '/n';
   const stopped = shell(repoA, 'cd ' + repoA + ' && ' + roundCmd, 'RUN STEP 1 (tests): $ pytest -q\n  | ' + RED.split('\n').join('\n  | ') + '\nROUND STOPPED at step 1 (tests): exit 1. Fix what it names.', 1);
-  const done = shell(repoA, roundCmd, 'ROUND DONE: nothing is due now');
-  assert.equal(scanOf([...edit(repoA, repoA + '/calc.py'), ...stopped, ...edit(repoA, repoA + '/calc.py'), ...done]).lastFailedVerify, -1);
-  // Controls: a change after the clean round; a round that paused, not done; a round of another notes folder.
-  assert.notEqual(scanOf([...stopped, ...done, ...edit(repoA, repoA + '/calc.py')]).lastFailedVerify, -1, 'changed after the clean round');
+  const ran = (cmd, before = TREE, after = before) => shell(repoA, cmd, 'RUN STEP 1 (tests): $ node ' + evidenceMjs + ' --spec ' + root + '/n/gate-check.json\n  | ' + GREEN.split('\n').join('\n  | ') + '\n' + receiptLine(repoA, 'pytest', ['-q'], before, after) + '\nROUND DONE: 1 step(s) ran; nothing more is due now.');
+  const r = scanOf([...edit(repoA, repoA + '/calc.py'), ...stopped, ...edit(repoA, repoA + '/calc.py'), ...ran(roundCmd)]);
+  assert.equal(r.lastFailedVerify, -1);
+  assert.deepEqual(r.answeredFailures.map((a) => a.trees), [[TREE]], 'answered only on the tree its receipts ran on');
+  // Controls: a round that ran nothing (ROUND DONE alone); one that paused; a round of another notes folder; a tree that
+  // changed during the run.
+  assert.notEqual(scanOf([...stopped, ...shell(repoA, roundCmd, 'ROUND DONE: nothing is due now')]).lastFailedVerify, -1, 'ROUND DONE with no receipt');
   assert.notEqual(scanOf([...stopped, ...shell(repoA, roundCmd, 'ROUND PAUSE: wait for the reviewer')]).lastFailedVerify, -1, 'paused is not done');
-  assert.notEqual(scanOf([...stopped, ...shell(repoA, roundCmd.replace(root + '/n', root + '/m'), 'ROUND DONE: nothing is due now')]).lastFailedVerify, -1, 'another round');
+  assert.notEqual(scanOf([...stopped, ...ran(roundCmd.replace(root + '/n', root + '/m'))]).lastFailedVerify, -1, 'another round');
+  assert.notEqual(scanOf([...stopped, ...ran(roundCmd, TREE, TREE2)]).lastFailedVerify, -1, 'the tree changed during the round');
 });
 
 test('[36] a proof that did not prove stays a failed check for the push; a declared probe too', () => {
@@ -292,6 +311,9 @@ test('[36] a proof that did not prove stays a failed check for the push; a decla
   assert.notEqual(scanOf([...edit(repoA, repoA + '/calc.py'), ...notProved]).lastFailedVerify, -1);
   const probe = say(repoA, 'PROBE EXPECTED: ' + JSON.stringify({ command: 'pytest -q tests/test_calc.py', reason: 'proves the bug of the PR under review' }));
   assert.notEqual(scanOf([...edit(repoA, repoA + '/calc.py'), ...shell(repoA, 'pytest -q tests/test_calc.py', RED, 1), ...probe]).lastFailedVerify, -1, 'nothing ships red');
-  // With the same check passing on the final code after it, the probe's red run is answered like any other.
-  assert.equal(scanOf([...edit(repoA, repoA + '/calc.py'), ...shell(repoA, 'cd ' + repoA + ' && pytest -q tests/test_calc.py', RED, 1), ...probe, ...shell(repoA, 'pytest -q tests/test_calc.py', GREEN)]).lastFailedVerify, -1);
+  // A probe and a bare pass answer nothing for the push; a passing receipt of the same check answers the probe's red run
+  // like any other.
+  const red = shell(repoA, 'cd ' + repoA + ' && pytest -q tests/test_calc.py', RED, 1);
+  assert.notEqual(scanOf([...edit(repoA, repoA + '/calc.py'), ...red, ...probe, ...shell(repoA, 'pytest -q tests/test_calc.py', GREEN)]).lastFailedVerify, -1, 'probe and a bare pass');
+  assert.equal(scanOf([...edit(repoA, repoA + '/calc.py'), ...red, ...probe, ...receiptRun(repoA, 'pytest', ['-q', 'tests/test_calc.py'])]).lastFailedVerify, -1, 'probe and a passing receipt');
 });

@@ -1,6 +1,7 @@
 // 2026-11-30 (owner, part D task 2): Sanad knows the project. One run per repository learns the sides and their test
 // commands, the package installs, the base branch, the pinned Node, the known timeouts, the test accounts (asked once)
 // and the values shown in more than one place; every work tree of the clone reads the same record; start prints it.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

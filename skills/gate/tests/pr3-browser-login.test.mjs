@@ -1,6 +1,7 @@
 // 2026-12-12 (owner, PR 3 item 6, D8): the accounts record needs no login selectors. The run finds the sign-in form
 // itself (one shown password box, the user box before it, its submit button), signs in, and ends with FOR YOUR CHECK.
 // The browser here is a stand-in playwright-core: no real browser starts and nothing is downloaded.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

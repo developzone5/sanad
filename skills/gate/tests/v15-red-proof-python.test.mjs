@@ -2,6 +2,7 @@
 // and keep every test file and test helper at the new state; run the proofs of one round together."
 // No Python is needed: the end-to-end proofs run a small node script that prints pytest-shaped output and fails or passes
 // by the files it reads, as pytest would on that code.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

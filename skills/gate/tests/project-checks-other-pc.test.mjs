@@ -1,6 +1,7 @@
 // 2026-12-06 (owner, part 2): "a task in a project: lint, types, format and build also run on the other PC"; "if the other
 // PC does not answer, the work runs here as today, with one line that says so"; "Sanad is also for people who have one PC
 // only, so a second PC is an option, never a need".
+import './safe-env.mjs';
 import './neutral-git-config.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';

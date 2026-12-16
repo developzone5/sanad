@@ -2,6 +2,7 @@
 // assertion at test/calc.test.js:11 in [C1]"). The fix changed line 11, the re-check passed, yet
 // `notes.mjs answer --fixed N --no-behavior` refused: it looked only near the note's first place (line 17), so the task
 // could not close a fixed note and asked the owner.
+import './safe-env.mjs';
 import './neutral-git-config.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';

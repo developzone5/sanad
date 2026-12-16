@@ -482,7 +482,85 @@ function snapshotCommitSource(action, index) {
     const r = git(['config', '--get-regexp', '^(user|author|committer)\\.(name|email)$'], g.cwd, { okStatus: [0, 1] });
     if (r.ok) for (const line of r.out.split(/\r?\n/)) { const sp = line.indexOf(' '); if (sp > 0 && snapshotValue(line.slice(sp + 1))) return 'git config ' + line.slice(0, sp); }
   }
+  // 2026-12-16 (Codex review PR 113, family 19: A9, A10). The forms above read only the places they name; a new git syntax
+  // (`git config set user.name …`) or an authorship taken from another commit slipped past. Three plain rules close them:
+  // (a) a word of the command that is the identity's name or email, wherever it stands (a message that only names it
+  //     inside a sentence is one longer word, so it is still allowed);
+  // (b) authorship reused from another commit (-C, -c, --reuse-message, --reedit-message, their joined and abbreviated
+  //     forms, --amend: HEAD) unless `git log -1 --format=%an%n%ae <that commit>` names another author;
+  // (c) the author and committer git itself would use, asked with the hook's full environment (`git var`).
+  // Anything that cannot be read is refused. (a) is here; (b) and (c) read the repository, so they are snapshotCommitRead,
+  // run once the commit's repository is known (a commit whose folder or shape cannot be read already asks, as before; one
+  // outside a repository is refused by git itself).
+  for (const r of records) {
+    for (const w of (r.tokens || []).map(String)) {
+      const v = w.trim().replace(/^["']|["']$/g, '').trim().toLowerCase();
+      if (v === SNAPSHOT_IDENTITY.name || v === SNAPSHOT_IDENTITY.email) return 'the command word `' + v + '`';
+    }
+  }
   return '';
+}
+// Family 19 (b) and (c) above, for a commit whose repository is known (g.certain, inside a repository).
+function snapshotCommitRead(action) {
+  const g = action.git;
+  const reused = reusedCommits(g.args.map(String));
+  if (reused.unsure) return 'an authorship reuse whose commit is not named';
+  for (const c of reused.commits) {
+    if (!c || c.startsWith('-') || !g.cwd) return 'the authorship of ' + (c || 'another commit') + ' (it could not be read)';
+    const log = git(['log', '-1', '--format=%an%n%ae', c, '--'], g.cwd);
+    const [an, ae] = log.ok ? log.out.split(/\r?\n/) : [];
+    if (!log.ok || !an || !ae) return 'the authorship of ' + c + ' (it could not be read)';
+    if (snapshotValue(an) || snapshotValue(ae)) return 'the authorship of ' + c;
+  }
+  if (!g.cwd) return 'git var (the commit\'s folder is not known)';
+  for (const name of ['GIT_AUTHOR_IDENT', 'GIT_COMMITTER_IDENT']) {
+    const left = DEADLINE - Date.now();
+    if (left <= 0) return 'git var ' + name + ' (it could not be read)';
+    const r = spawnSync('git', ['var', name], { cwd: g.cwd, env: { ...process.env, ...(action.env || {}), GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' },
+      encoding: 'utf8', windowsHide: true, timeout: left, stdio: ['ignore', 'pipe', 'pipe'] });
+    const m = !r.error && r.status === 0 ? /^(.*?)\s*<([^>]*)>/.exec(String(r.stdout || '').trim()) : null;
+    if (!m) return 'git var ' + name + ' (it could not be read)';
+    if (snapshotValue(m[1]) || snapshotValue(m[2])) return 'git var ' + name;
+  }
+  return '';
+}
+// The commits whose authorship a `git commit` takes over (family 19 (b)): { commits, unsure }. Short options cluster as git
+// reads them (`-aC <c>`, `-C<c>`); the value of a value option (-m, -F, -t, --message, --author, …) is skipped; an
+// abbreviated long option is read as the long one it starts (`--reuse=<c>`); `--` ends the options. The value options are
+// commitShape's (COMMIT_VALUE_SHORT, COMMIT_VALUE_LONG).
+function reusedCommits(args) {
+  const commits = [];
+  let unsure = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--') break;
+    if (a.startsWith('--')) {
+      const eq = a.indexOf('=');
+      const name = (eq === -1 ? a.slice(2) : a.slice(2, eq)).toLowerCase();
+      const value = eq === -1 ? undefined : a.slice(eq + 1);
+      if (name.length >= 1 && 'amend'.startsWith(name)) { commits.push('HEAD'); continue; }
+      if (name.length >= 3 && ('reuse-message'.startsWith(name) || 'reedit-message'.startsWith(name))) {
+        const v = value !== undefined ? value : args[++i];
+        if (v === undefined) unsure = true; else commits.push(v);
+        continue;
+      }
+      if (value === undefined && COMMIT_VALUE_LONG.test('--' + name)) i++;
+      continue;
+    }
+    if (a.startsWith('-') && a.length > 1) {
+      for (let j = 1; j < a.length; j++) {
+        const ch = a[j];
+        if (COMMIT_VALUE_SHORT.has(ch)) {
+          const rest = a.slice(j + 1);
+          const v = rest !== '' ? rest : args[++i];
+          if (ch === 'C' || ch === 'c') { if (v === undefined) unsure = true; else commits.push(v); }
+          break;
+        }
+        if (ch === 'S' || ch === 'u') break;   // an optional value, joined: the rest of the word
+      }
+    }
+  }
+  return { commits, unsure };
 }
 function snapshotDeny(where) {
   deny('Blocked: ' + where + ' carries the throwaway identity of the second-PC snapshot (' + SNAPSHOT_IDENTITY.name + ' <' + SNAPSHOT_IDENTITY.email +
@@ -560,6 +638,8 @@ for (const action of actions) {
     pendingAsk = pendingAsk || 'precommit-guard: the staged changes could not be scanned for secrets (' + content.why + '). Confirm only if you know they hold none.';
     continue;
   }
+  // 2026-12-16 (Codex review PR 113, family 19 (b), (c)): the commit's repository is known here.
+  if (verb === 'commit') { const where = snapshotCommitRead(action); if (where) snapshotDeny('this commit (identity from ' + where + ')'); }
   check(verb, content, attributionAllowed(g.cwd));
   // 2026-12-15 (owner, 1.5.0 item 24): a push that would publish a commit authored or committed as the snapshot identity.
   if (verb === 'push' && (content.idents || []).some((i) => snapshotValue(i.an) || snapshotValue(i.ae) || snapshotValue(i.cn) || snapshotValue(i.ce))) {

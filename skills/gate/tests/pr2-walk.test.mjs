@@ -16,6 +16,7 @@
 // here fails there and passes on the PR 2 code. SANAD_WALK_KEEP=1 keeps the homes and prints each turn.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -225,8 +226,10 @@ function walk(t, { size = 'small', web = false, quick = false, interrupt = false
     const brief = /^node .*promises\.mjs" brief .*$/m.exec(fs.readFileSync(notes + '/launch.md', 'utf8'));
     assert.ok(brief, 'the launch file names the promise breaker');
     ok(run(brief[0]));
-    fs.writeFileSync(notes + '/promise-breaker.md', `PROMISES TREE: ${git('rev-parse', 'HEAD^{tree}')}\n${promiseBreak ? BROKEN : 'PROMISES: none broken'}\n`);
+    // 2026-12-16 (Codex review PR 113, family 5): the report's first line names the tree and the sha256 of promises.md.
+    fs.writeFileSync(notes + '/promise-breaker.md', `${breakerHead()}\n${promiseBreak ? BROKEN : 'PROMISES: none broken'}\n`);
   }
+  const breakerHead = () => `PROMISES TREE: ${git('rev-parse', 'HEAD^{tree}')} ${crypto.createHash('sha256').update(fs.readFileSync(notes + '/promises.md')).digest('hex')}`;
   const BROKEN = 'PROMISE BROKEN: P1 | src/due.mjs:2 | a date of two spaces shows "Due   " and not "No date"';
   // The printed ROUND line, started once; when it pauses for the reviews, they launch and the round starts again.
   function round(out) {
@@ -376,7 +379,7 @@ function walk(t, { size = 'small', web = false, quick = false, interrupt = false
     assert.match(first.out, /^ {2}\| READY NOT DONE — review: the promise breaker broke 1 promise\(s\) on this tree: P1 \| src\/due\.mjs:2 \| a date of two spaces shows "Due {3}" and not "No date" — fix each with a test, commit, and run it again: node \S+promises\.mjs" brief /m, first.out);
     assert.doesNotMatch(first.out, /^ {2}\| READY: yes/m, first.out);
     // The breaker runs again on the final commit and holds every promise: "ready" counts it.
-    fs.writeFileSync(notes + '/promise-breaker.md', `PROMISES TREE: ${git('rev-parse', 'HEAD^{tree}')}\nPROMISES: none broken\n`);
+    fs.writeFileSync(notes + '/promise-breaker.md', `${breakerHead()}\nPROMISES: none broken\n`);
   }
   write(notes + '/pr-body.md', fs.readFileSync(notes + '/pr-body.md', 'utf8').replace(/<what changed[^>]*>/, 'An order with no due date shows No date (src/due.mjs).'));
   const ready = run(endLine[1]).out;

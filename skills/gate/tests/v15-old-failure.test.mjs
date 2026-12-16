@@ -37,6 +37,9 @@ const env = { ...process.env };
 for (const k of Object.keys(env)) if (/^SANAD_|^NODE_TEST_CONTEXT$|^GIT_/i.test(k)) delete env[k];
 Object.assign(env, { HOME: `${root}/home`, USERPROFILE: `${root}/home`, GIT_CONFIG_GLOBAL: `${root}/gitconfig`, GIT_CONFIG_NOSYSTEM: '1',
   SANAD_STATE_DIR: `${root}/state`, SANAD_CHECK_LOCK_DIR: `${root}/locks` });
+// 2026-12-16 (Codex review PR 113, family 13): the task pointer this process writes goes in the children's state folder.
+process.env.SANAD_STATE_DIR = `${root}/state`;
+const notesDir = await import('../scripts/notes-dir.mjs');
 
 const git = (repo, ...a) => execFileSync('git', a, { cwd: repo, env, encoding: 'utf8', windowsHide: true }).trim();
 const write = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
@@ -62,6 +65,10 @@ function repoWith(name, change) {
   const notes = `${root}/notes-${name}`;
   const spec = `${notes}/evidence/auto-suite.json`;
   write(spec, JSON.stringify({ executable: process.execPath, args: ['--test', 'lib.test.mjs', 'old.test.mjs'], cwd: repo, outputRoot: `${notes}/evidence`, timeoutMs: 120000, base: 'base' }, null, 1));
+  // 2026-12-16 (Codex review PR 113, families 3 and 13): the base is read only from the task (task.json), and a run is the
+  // task's full suite only when its command is the task's suite command; the task and its pointer go in this test's state.
+  notesDir.writeTask(notes, { repo, base: 'base', sides: [], suite: 'node --test lib.test.mjs old.test.mjs' });
+  notesDir.setTaskDir(repo, notes);
   return { repo, notes, spec };
 }
 // The printed evidence command, run as the step prints it.
@@ -72,6 +79,9 @@ function suite({ repo, spec }) {
   return { code: r.status, out, receipt: line ? JSON.parse(line.slice('CHECK_COMPLETED '.length)) : null };
 }
 const baseline = (notes) => JSON.parse(fs.readFileSync(`${notes}/baseline.json`, 'utf8'));
+// 2026-12-16 (Codex review PR 113, family 3): the kept base results are keyed by the failure line, not the test's name; a
+// test's one entry is found by its id.
+const keptTest = (kept, id) => { const all = Object.values(kept.tests).filter((t) => t.id === id); assert.equal(all.length, 1, JSON.stringify(kept.tests)); return all[0]; };
 
 function facts(over = {}) {
   const base = {
@@ -129,7 +139,7 @@ test('[item 40] an old failure does not block: it fails on the base commit too, 
     // The kept baseline: the base commit and the test's result there.
     const kept = baseline(task.notes);
     assert.equal(kept.base, first.receipt.oldFailures.base);
-    assert.equal(kept.tests[id].onBase, 'failed');
+    assert.equal(keptTest(kept, id).onBase, 'failed');
     // The end list names it in one line, told and not asked.
     // A session log of its own, with no review note in it: only the old failure is on the list.
     write(`${task.notes}/session.jsonl`, '');
@@ -158,7 +168,7 @@ test('[item 40] a new failure blocks: it passes on the base commit, so it is our
   const meta = JSON.parse(fs.readFileSync(path.join(path.dirname(r.receipt.stdout), 'metadata.json'), 'utf8'));
   assert.equal(meta.status, 'failed');
   const kept = baseline(task.notes);
-  assert.equal(kept.tests['lib.test.mjs > adds two numbers'].onBase, 'not-failed');
+  assert.equal(keptTest(kept, 'lib.test.mjs > adds two numbers').onBase, 'not-failed');
   assert.equal(kept.last.passed, false);
 });
 

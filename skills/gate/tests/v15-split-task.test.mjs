@@ -113,14 +113,29 @@ test('[1.5.0 8] check-ticket-lines asks no test for a set-aside line and names i
   const cli = spawnSync(process.execPath, [CHECK_LINES, '--lines', `${dir}/lines.md`, '--repo', repo], { encoding: 'utf8', env, windowsHide: true });
   assert.equal(cli.status, 0, cli.stdout + cli.stderr);
   // The check lines of other PRs are no check lines of this PR; a seeded check file and the second look leave them out.
-  assert.deepEqual(ctl.checkLines(fs.readFileSync(`${dir}/check.md`, 'utf8')), ['[T1] the row of an order with no due date reads No date', '[change] no other screen changes']);
+  // 2026-12-16 (Codex review PR 113, family 25): check line numbers never change: a set-aside line keeps its place and its C
+  // number, marked aside (checkRows), and every tool skips it by that mark.
+  const rows = ctl.checkRows(fs.readFileSync(`${dir}/check.md`, 'utf8'));
+  assert.deepEqual(rows.filter((r) => !r.aside).map((r) => r.text), ['[T1] the row of an order with no due date reads No date', '[change] no other screen changes']);
+  assert.deepEqual(rows.map((r) => [r.n, r.aside]), [[1, false], [2, true], [3, true], [4, false]], 'the set-aside lines keep their places; C4 stays C4');
   assert.deepEqual(linesTool.seedCheck(linesText).numbers, [1]);
   assert.deepEqual(siblings.ticketRows(linesText).filter((t) => t.setAside).map((t) => t.n), [3, 4]);
   // A lines file whose every line is set aside or dropped is a PR with nothing to prove: refused.
-  fs.writeFileSync(`${dir}/all-aside.md`, 'T1. [set aside: PR 2 of 2] one line here\nT2. [dropped by the user: "no"] two line here\n');
-  const none = spawnSync(process.execPath, [CHECK_LINES, '--lines', `${dir}/all-aside.md`, '--repo', repo], { encoding: 'utf8', env, windowsHide: true });
+  // 2026-12-16 (Codex review PR 113, family 23, F30): a set-aside mark counts only when the saved split beside the lines file
+  // maps that very line to that other PR; so this one sits in a notes folder whose split.json puts T1 on PR 2 of 2.
+  const aside = `${dir}/all-aside`;
+  fs.mkdirSync(aside, { recursive: true });
+  fs.writeFileSync(`${aside}/lines.md`, 'T1. [set aside: PR 2 of 2] one line here\nT2. [dropped by the user: "no"] two line here\n');
+  fs.writeFileSync(`${aside}/split.json`, JSON.stringify({ prs: 2, current: 1, lines: { T1: 2 }, starts: {}, at: '2026-12-16T10:00:00.000Z' }) + '\n');
+  const none = spawnSync(process.execPath, [CHECK_LINES, '--lines', `${aside}/lines.md`, '--repo', repo], { encoding: 'utf8', env, windowsHide: true });
   assert.equal(none.status, 2, none.stdout + none.stderr);
   assert.match(none.stderr, /set aside for another PR: the current PR of this split task has no line to prove/);
+  // The same mark where the saved split puts T1 on the current PR (this notes folder: T1 on PR 1): no set-aside, the line
+  // is live and asks its test.
+  fs.writeFileSync(`${dir}/all-aside.md`, 'T1. [set aside: PR 2 of 2] one line here\nT2. [dropped by the user: "no"] two line here\n');
+  const live = spawnSync(process.execPath, [CHECK_LINES, '--lines', `${dir}/all-aside.md`, '--repo', repo], { encoding: 'utf8', env, windowsHide: true });
+  assert.equal(live.status, 1, live.stdout + live.stderr);
+  assert.match(live.stdout, /^ {2}✗ L1 "T1: one line here" — no test quotes it/m, live.stdout);
 });
 
 test('[1.5.0 8] restore brings the set-aside lines back with the same numbers', () => {

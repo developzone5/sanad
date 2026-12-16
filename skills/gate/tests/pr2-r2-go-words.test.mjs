@@ -1,6 +1,7 @@
 // 2026-12-12 (Codex re-check, PR 110 F5, N11): the owner's quoted go on the plan. A Gulf or plain "cannot" refusal never
 // drops a ticket line. 2026-12-13 (owner, PR 110 go words): an affirmative phrase ("موافق على ما سبق", "No objections, go
 // ahead") is no longer read either: only the fixed approvals drop a line, and every other go is "not sure".
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

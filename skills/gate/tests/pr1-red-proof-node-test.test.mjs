@@ -3,6 +3,7 @@
 // report (the default) the YAML line `  error: |-` read as a compiler error (SETUP), and with --test-reporter=spec no failing
 // test was named (NOT RED). Here a failing node:test test is named by its title, its reason is read, a test file that fails
 // to load stays a setup failure, and the vitest and dotnet names are read as before.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

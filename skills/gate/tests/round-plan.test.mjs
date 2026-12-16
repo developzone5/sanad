@@ -31,6 +31,9 @@ function facts(over = {}) {
     checks: { beforeProof: false },
     suite: { done: true, receipt: null, ci: "the PR's own checks", mark: '', focused: null, focusedRun: 'node /g/evidence.mjs --spec /n/evidence/auto-tests-page.json', focusedRuns: ['node /g/evidence.mjs --spec /n/evidence/auto-tests-page.json'], sync: SYNC },
     notes: { known: true, all: [], open: [] }, decisions: [], pushed: false, selfRead: 'h2',
+    // 2026-12-16 (Codex review PR 113, family 22): the plan stop passed (rests-on.mjs and promises.mjs ok records); the
+    // two steps are done only by these records now, never by a commit.
+    restsOn: { ok: true }, promises: { ok: true },
   };
   for (const [k, v] of Object.entries(over)) base[k] = v && typeof v === 'object' && !Array.isArray(v) && base[k] && typeof base[k] === 'object' ? { ...base[k], ...v } : v;
   return base;

@@ -2,6 +2,7 @@
 // Test 6: every shell call started in another work tree; a printed pre-review with no --repo checked that tree's branch
 // (364 foreign places), and `start --cwd larkspur-frontend` saved a side folder of the other tree. The size check read
 // `typeof role === 'string'` in a text helper as role gating.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

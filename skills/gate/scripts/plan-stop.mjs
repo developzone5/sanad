@@ -20,13 +20,18 @@
 // plan file's path, and writes that file: plan.md, then every line of plan-short.md, then rests-on.md, promises.md and
 // behaviours.md when they are there.
 //
+// 2026-12-16 (Codex review PR 113, family 22): `show` prints only when, on the files as they are now, plan.md holds every
+// heading of the plan's shape (steps.mjs PLAN_HEADINGS) with text under it, and rests-on.mjs and promises.mjs check --plan
+// pass (run here, in this process); otherwise it refuses and names what is missing.
 //   node plan-stop.mjs show --notes <dir>
 //       Exit 0: the short plan is printed and <notes>/plan-full.md written. Exit 1: refused, each reason on its own line.
 //       2: usage error.
 import fs from 'node:fs';
 import path from 'node:path';
 import { isMain } from './is-main.mjs';
-import { notCheckedLine } from './promises.mjs';
+import { notCheckedLine, checkLines as promisesCheck } from './promises.mjs';
+import { checkLines as restsOnCheck } from './rests-on.mjs';
+import { PLAN_HEADINGS } from './steps.mjs';
 
 export const SHORT_FILE = 'plan-short.md';
 export const PLAN_FILE = 'plan.md';
@@ -84,14 +89,41 @@ export function readShort(notesDir) {
   return { sections, errors };
 }
 
+/**
+ * 2026-12-16 (Codex review PR 113, family 22): the problems of plan.md's form ([] when it holds): every heading of the
+ * plan's shape (steps.mjs PLAN_HEADINGS) once, as "## <HEADING>", with text under it. The text is never read.
+ */
+export function planProblems(text) {
+  const rows = String(text).replace(/^﻿/, '').split(/\r?\n/);
+  const heads = rows.map((l, i) => ({ i, h: /^## (.+)$/.exec(l.trim()) })).filter((x) => x.h).map((x) => ({ i: x.i, name: x.h[1].trim() }));
+  const out = [];
+  for (const name of PLAN_HEADINGS) {
+    const at = heads.filter((x) => x.name === name);
+    if (!at.length) { out.push(`"## ${name}" is missing`); continue; }
+    if (at.length > 1) { out.push(`"## ${name}" is there ${at.length} times`); continue; }
+    const next = heads.find((x) => x.i > at[0].i);
+    if (!rows.slice(at[0].i + 1, next ? next.i : rows.length).some((l) => l.trim())) out.push(`"## ${name}" has no text under it`);
+  }
+  return out;
+}
+
 /** The chat lines and the full plan file's text, or the reasons it is refused. */
 export function planStop(notesDir) {
   const short = readShort(notesDir);
   const errors = [...short.errors];
   let plan = '';
+  const planFile = path.join(notesDir, PLAN_FILE).replace(/\\/g, '/');
   try { plan = fs.readFileSync(path.join(notesDir, PLAN_FILE), 'utf8'); } catch {
-    errors.push(`the full plan is missing: write ${path.join(notesDir, PLAN_FILE).replace(/\\/g, '/')} in the plan's fixed shape`);
+    errors.push(`the full plan is missing: write ${planFile} in the plan's fixed shape`);
+    plan = null;
   }
+  // 2026-12-16 (Codex review PR 113, family 22): the full plan holds every heading with text under it, and the two plan
+  // checks pass on the files as they are now (rests-on.mjs and promises.mjs check --plan, run here); else nothing prints.
+  if (plan !== null) for (const why of planProblems(plan)) errors.push(`the full plan ${planFile} is not complete: ${why} (each of ${PLAN_HEADINGS.map((h) => `"## ${h}"`).join(', ')} with text under it)`);
+  const rests = restsOnCheck(notesDir, { plan: true });
+  if (!rests.ok) errors.push(`rests-on check --plan does not pass: ${rests.out.filter((l) => /PROBLEM|refused/.test(l)).map((l) => l.replace(/^RESTS ON (?:PROBLEM: |: )/, '')).join('; ')}`);
+  const promised = promisesCheck(notesDir, { plan: true });
+  if (!promised.ok) errors.push(`promises check --plan does not pass: ${promised.out.filter((l) => /PROBLEM|refused/.test(l)).map((l) => l.replace(/^PROMISES (?:PROBLEM: |: )/, '')).join('; ')}`);
   if (errors.length) return { ok: false, errors, chat: [], full: '' };
   const full = path.join(notesDir, FULL_FILE);
   const chat = [];

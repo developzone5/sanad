@@ -35,6 +35,7 @@ import path from 'node:path';
 import { isMain } from './is-main.mjs';
 import { factsReportLine } from './project-facts.mjs';
 import { designChangeLines } from './rests-on.mjs';
+import { readWaitRecord, suiteWaitedMs, SUITE_WAIT_NAME } from './wait-job.mjs';
 
 const FILE = 'timer.tsv';
 /** The pointer file's name for a session id: sanad-timer-active-<id>, or sanad-timer-active with no id. */
@@ -457,13 +458,18 @@ function splitLines(folder, t, end) {
 // the stage's own stretches of time, each against the reply before it (a drop, a compaction, adds nothing). Only the main
 // session logs are read (a helper has a context of its own), and only those with a reply inside the task's time. A stage
 // with no reply in its time is "not read", never 0.
+// 2026-12-16 (Codex review PR 113, family 15, C22): the points of all logs were merged and each rise was taken against the
+// reply before it in that merged list, so a reply of another session (a sibling work tree, a second window) was diffed
+// against this session's context. Each log is now read on its own: one sorted list of points per log, and a rise is
+// always against the reply before it in the same log. A reply a resumed session copied into a second log (same message
+// id and request id) adds its rise once; a reply with no id is never matched across logs.
 function contextPoints(logs, lo, hi) {
-  const byKey = new Map();
-  let unnamed = 0;
+  const out = [];
   for (const file of [...new Set(logs.filter(Boolean).map((f) => path.resolve(f)))]) {
     let text;
     try { if (!fs.statSync(file).isFile()) continue; text = fs.readFileSync(file, 'utf8'); } catch { continue; }
     const mine = [];
+    let unnamed = 0;
     for (const row of text.split(/\r?\n/)) {
       if (!row.includes('"usage"')) continue;
       let entry; try { entry = JSON.parse(row); } catch { continue; }
@@ -471,27 +477,36 @@ function contextPoints(logs, lo, hi) {
       const at = Date.parse((entry && entry.timestamp) || '');
       if (!usage || typeof usage !== 'object' || !Number.isFinite(at)) continue;
       const id = String(entry.message.id || '') + '|' + String(entry.requestId || '');
-      mine.push({ key: id === '|' ? `#${unnamed++}` : id, at, context: num(usage.input_tokens) + num(usage.cache_creation_input_tokens) + num(usage.cache_read_input_tokens) });
+      mine.push({ key: id === '|' ? `#${file}#${unnamed++}` : id, at, context: num(usage.input_tokens) + num(usage.cache_creation_input_tokens) + num(usage.cache_read_input_tokens) });
     }
     if (!mine.some((p) => p.at >= lo && p.at <= hi)) continue;   // another task's session
-    for (const p of mine) byKey.set(p.key, p);
+    const byKey = new Map();
+    for (const p of mine) byKey.set(p.key, p);   // a reply written twice as it streamed is one point
+    out.push([...byKey.values()].sort((a, b) => a.at - b.at));
   }
-  return byKey.size ? [...byKey.values()].sort((a, b) => a.at - b.at) : null;
+  return out.length ? out : null;
 }
 function contextLine(t, logs, lo, hi, order) {
-  const points = contextPoints(logs, lo, hi);
-  if (!points) return `TASK REPORT: context by stage — not read: ${logs.length ? 'no session log with a reply inside the task\'s time' : 'no session log found'}`;
+  const perLog = contextPoints(logs, lo, hi);
+  if (!perLog) return `TASK REPORT: context by stage — not read: ${logs.length ? 'no session log with a reply inside the task\'s time' : 'no session log found'}`;
   const added = new Map();
-  for (const seg of t.segments) {
-    let before = null;
-    for (const p of points) if (p.at < seg.from) before = p.context; else break;
-    for (const p of points) {
-      if (p.at < seg.from) continue;
-      if (p.at >= seg.to) break;
-      added.set(seg.stage, (added.get(seg.stage) || 0) + Math.max(0, p.context - (before === null ? 0 : before)));
-      before = p.context;
+  const counted = new Set();
+  for (const points of perLog) {
+    for (const seg of t.segments) {
+      let before = null;
+      for (const p of points) if (p.at < seg.from) before = p.context; else break;
+      for (const p of points) {
+        if (p.at < seg.from) continue;
+        if (p.at >= seg.to) break;
+        if (!counted.has(p.key)) {
+          counted.add(p.key);
+          added.set(seg.stage, (added.get(seg.stage) || 0) + Math.max(0, p.context - (before === null ? 0 : before)));
+        }
+        before = p.context;
+      }
     }
   }
+  const points = perLog.flat();
   const inTask = points.filter((p) => p.at >= lo && p.at <= hi);
   const largest = inTask.length ? Math.max(...inTask.map((p) => p.context)) : 0;
   const parts = order.map((name) => `${name} ${added.has(name) ? count(added.get(name)) : 'not read'}`);
@@ -502,7 +517,8 @@ function contextLine(t, logs, lo, hi, order) {
 // they ran together, and the stage's wall time. A stage that ran one after another is named in one line with its reason."
 // A worker counts only by a certain marker, the same ones the hooks read (hooks/lib/transcript-scan.js):
 //   note checkers  an Agent (or Task) launch whose prompt starts "Seat: Note check" (note-check.mjs's LAUNCH line)
-//   reviewers      an Agent (or Task) launch whose prompt starts "You are the independent reviewer" (review-brief.mjs)
+//   reviewers      an Agent (or Task) launch whose prompt starts "You are the independent reviewer" (review-brief.mjs), or
+//                  a Bash command that is one of review-brief.mjs's own codex exec / claude -p reviewer lines, whole
 //   experts        an Agent (or Task) launch of type braintrust-expert or braintrust-expert-sonnet (sanad: prefix or none)
 //   proofs         a red-proof run record of this task's repository (<state>/proof/runs, run-record.mjs keepRunRecord)
 // Any other launch (a worker, the boss, the second look) is not counted. A launch starts at its log line's time and ends at
@@ -527,6 +543,24 @@ export function workerStage(input) {
   if (REVIEWER_LAUNCH.test(prompt)) return 'reviewers';
   if (EXPERT_TYPES.has(String(input.subagent_type || '').replace(/^sanad:/, ''))) return 'experts';
   return '';
+}
+// 2026-12-16 (Codex review PR 113, family 15, C21): a Codex reviewer and a `claude -p` reviewer are launched by a Bash line,
+// not by the Agent tool, so the reviewers of a Codex task (and the other engine's seat of a Claude task) were never
+// counted. A Bash launch counts only when its whole command is one of the lines review-brief.mjs (codexRun,
+// CLAUDE_REVIEWER, SECOND_REVIEWER) writes, word for word, with a prompt that starts with the reviewer marker: nothing
+// before the `cd`, nothing after the output redirection. Any other command that names the marker (echo, grep, a here
+// document, an added `; cmd`) is free text and is not counted.
+const QUOTED = String.raw`"(?:[^"\\]|\\[\s\S])*"`;   // one "…" word as review-brief.mjs shq writes it
+const REVIEWER_WORD = String.raw`"You are the independent reviewer\b(?:[^"\\]|\\[\s\S])*"`;
+const BASH_REVIEWER_LAUNCH = [
+  new RegExp(String.raw`^cd ${QUOTED} && codex exec -s read-only -c model_reasoning_effort="xhigh" -C ${QUOTED} -o ${QUOTED}(?: -m ${QUOTED})? ${REVIEWER_WORD} < /dev/null > ${QUOTED} 2>&1$`),
+  new RegExp(String.raw`^cd ${QUOTED} && claude -p --plugin-dir ${QUOTED} --agent [\w:.-]+(?: --model [\w.-]+)? --permission-mode plan ${REVIEWER_WORD} < /dev/null > ${QUOTED} 2> ${QUOTED}$`),
+];
+/** True when a Bash command is one of Sanad's own reviewer launch lines (review-brief.mjs), whole. */
+export function reviewerBashLaunch(command) {
+  if (typeof command !== 'string') return false;
+  const c = command.trim();
+  return BASH_REVIEWER_LAUNCH.some((re) => re.test(c));
 }
 // The host's finish notices in a log entry: [{ task, call }] (its <task-id> and <tool-use-id>).
 function finishNotices(entry) {
@@ -566,15 +600,23 @@ export function workerLaunches(logs) {
         if (!blk || typeof blk !== 'object') continue;
         if (blk.type === 'tool_use') {
           if (EDIT_TOOLS.has(blk.name)) edits.push(at);
-          const stage = (blk.name === 'Agent' || blk.name === 'Task') && blk.id && !launches.has(blk.id) ? workerStage(blk.input) : '';
+          let stage = '';
+          if (blk.id && !launches.has(blk.id)) {
+            if (blk.name === 'Agent' || blk.name === 'Task') stage = workerStage(blk.input);
+            // C21: Sanad's own reviewer launch line, run by Bash.
+            else if (blk.name === 'Bash' && blk.input && reviewerBashLaunch(blk.input.command)) stage = 'reviewers';
+          }
           if (stage) launches.set(blk.id, { id: blk.id, stage, at, end: NaN });
         } else if (blk.type === 'tool_result' && launches.has(blk.tool_use_id)) {
           const l = launches.get(blk.tool_use_id);
           const t = entry.toolUseResult && typeof entry.toolUseResult === 'object' ? entry.toolUseResult : {};
           const agent = String(t.agentId || (/agentId:\s*([A-Za-z0-9_-]+)/.exec(resultWords(blk)) || [])[1] || '');
+          // C21: a Bash launch run in the background answers with the host's task id; it finishes at the host's notice.
+          const shell = typeof t.backgroundTaskId === 'string' ? t.backgroundTaskId : '';
           // Started in the background: it finishes at the host's notice, not at this answer.
-          const running = blk.is_error !== true && agent && typeof t.status === 'string' && t.status !== 'completed';
+          const running = blk.is_error !== true && ((agent && typeof t.status === 'string' && t.status !== 'completed') || Boolean(shell));
           if (agent) byAgent.set(agent, l.id);
+          if (shell) byAgent.set(shell, l.id);
           if (!running && !Number.isFinite(l.end)) l.end = at;
         }
       }
@@ -721,6 +763,24 @@ export async function projectLogs(repo) {
   return [...new Set([...own, ...more].map((f) => path.resolve(f)))];
 }
 const count = (n) => Math.round(n).toLocaleString('en-US');
+// 2026-12-16 (Codex review PR 113, family 15, C20): "The task report shows how long the session waited on [the background
+// suite]" (1.5.0 item 31), but nothing read the record. The figure comes only from this task's own record,
+// <notes>/suite-wait.json (wait-job.mjs readWaitRecord, suiteWaitedMs), and only when the record's run started inside the
+// task's time: a record that cannot be read, or one from before the task started, is "not read", never 0 or an older
+// figure. No record in the notes folder (no background suite ran, or the folder is a timer folder): no line.
+function suiteWaitLine(notes, from, to) {
+  if (!notes) return '';
+  const file = path.join(notes, SUITE_WAIT_NAME);
+  if (!fs.existsSync(file)) return '';
+  const rec = readWaitRecord(file);
+  const start = rec ? Date.parse(rec.startedAt) : NaN;
+  const done = rec && rec.doneAt ? Date.parse(rec.doneAt) : null;
+  if (!rec || !Number.isFinite(start) || Number.isNaN(done)) return 'TASK REPORT: suite wait — not read: the suite record in this task\'s notes folder cannot be read';
+  if (!Number.isFinite(from) || !Number.isFinite(to)) return 'TASK REPORT: suite wait — not read: no task start time to tie the suite record to';
+  if (start < from) return 'TASK REPORT: suite wait — not read: the suite record in this task\'s notes folder is from before the task started';
+  if (start > to) return 'TASK REPORT: suite wait — not read: the suite record in this task\'s notes folder is from after the task ended';
+  return `TASK REPORT: suite wait — the session waited ${fmt(suiteWaitedMs(rec) / 60000).trim()} min on the background suite${done === null ? ' so far (the suite has not ended)' : ''}`;
+}
 /**
  * The `TASK REPORT:` lines of a task: a timer folder or a notes folder (through its pointer), and the session log.
  * `size` (tiny, text, small, medium, big): the aim shown beside the time; read from the notes folder's size.txt when
@@ -742,6 +802,8 @@ export function taskReport(dir, { transcript = '', transcripts = null, now = new
         lines.push(...workerLines(logs, { lo: from, hi: to, proofs, notes: t.notes || t.dir }));
       } catch { /* the report stands without it */ }
     }
+    // C20: the wait on the background suite, from this task's own notes folder only (a timer folder names none).
+    try { const suite = suiteWaitLine(t ? t.notes : dir, from, to); if (suite) lines.push(suite); } catch { /* the report stands without it */ }
     // 2026-12-15 (owner, 1.5.0 item 45): the project facts this task reused and the ones it learned again, and why
     // (<notes>/project-facts.json, written by `sanad.mjs start`); no line when the task saved none.
     try { const facts = factsReportLine(t ? (t.notes || t.dir) : dir); if (facts) lines.push(facts); } catch { /* the report stands without it */ }

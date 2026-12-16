@@ -1,6 +1,7 @@
 // 2026-12-12 (Codex review PR 110, F15): a fix's fast check keeps every side it cannot narrow.
 // 2026-12-13 (owner, CI answer): the CI reader is gone, and with it this file's tests of it (F1 F2 F3 F4 F16): whether CI
 // runs the suite is the owner's saved answer now (pr2-r6-ci-answer.test.mjs).
+import './safe-env.mjs';
 import './neutral-git-config.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';

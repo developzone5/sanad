@@ -2,6 +2,7 @@
 // The size step now runs the size check and saves its size (sanad.mjs size); the printed steps carry it, and the builder
 // types none. To size up, the builder names the fact the size check missed, in one line the owner sees; sizing down needs
 // the owner's words.
+import './safe-env.mjs';
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

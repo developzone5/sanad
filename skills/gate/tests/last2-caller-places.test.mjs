@@ -1,5 +1,6 @@
 // 2026-12-08 (owner, last fix part 2, C4; test 11 problem 7): "New caller places opened by a commit are listed to close
 // before the remote checks start, not found by a failed remote run of 90 to 150 seconds."
+import './safe-env.mjs';
 import './neutral-git-config.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';

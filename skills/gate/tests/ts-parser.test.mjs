@@ -2,6 +2,7 @@
 // TypeScript comes from the repository; these tests find one through the installer's end-to-end setting (git config
 // sanad.e2eRun "<repo>|<folder>|<command>") or SANAD_TEST_TYPESCRIPT (a typescript package folder). With none, the
 // TypeScript cases are skipped and say so.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

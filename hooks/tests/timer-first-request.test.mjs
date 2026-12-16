@@ -3,6 +3,7 @@
 // before the first code edit, at most 60 minutes back. A request at 10:00 and a "go" at 10:20 started the
 // task at 10:20, and a plan longer than an hour started it at the first edit: the time before the approval
 // was never counted, so two tasks could not be compared.
+import '../../skills/gate/tests/safe-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';

@@ -25,13 +25,21 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { isMain } from './is-main.mjs';
+// Used inside functions only (split.mjs imports this module too).
+import { readSplit } from './split.mjs';
 
 // One check line per text line: blanks and # lines dropped, list marks and the C<n>. label removed.
 // 2026-12-15 (owner, 1.5.0 item 8): a check line split.mjs set aside for another PR of a split task
-// (`- [set aside: PR 2 of 2] [T3] …`) is no check line of this PR: it is left out, as a # line is.
+// (`- [set aside: PR 2 of 2] [T3] …`) is no check line of this PR.
+// 2026-12-16 (Codex review PR 113, family 25): check line numbers never change. A set-aside line keeps its place and its
+// C number (it stays in this list, with its mark); a tool skips it by that number (checkRows: aside), never renumbers
+// the rest. Left out, it moved every later line up one, so a test's [C3] and a place's C3 named another line in PR 2.
 export function checkLines(text) {
-  return String(text).split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith('#')).map(l => l.replace(/^(?:[-*•]|\d+[.)])\s+/, '').replace(/^C\d+\.\s+/, ''))
-    .filter(l => !SET_ASIDE_CHECK.test(l));
+  return String(text).split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith('#')).map(l => l.replace(/^(?:[-*•]|\d+[.)])\s+/, '').replace(/^C\d+\.\s+/, ''));
+}
+/** Every check line with its fixed number: [{ n (its C number), text (without the set-aside mark), aside }]. */
+export function checkRows(text) {
+  return checkLines(text).map((l, i) => ({ n: i + 1, text: l.replace(SET_ASIDE_CHECK_MARK, ''), aside: SET_ASIDE_CHECK.test(l) }));
 }
 
 export const TEST_FILE = /(?:[._](?:test|spec)\.[cm]?[jt]sx?$|Tests?\.cs$|(?:^|\/)[\w-]*\.Tests?\/.+\.cs$|(?:^|\/)tests?\/.+\.(?:[cm]?[jt]sx?|cs|py|go)$|_test\.(?:go|py)$|(?:^|\/)test_[^/]*\.py$)/i;
@@ -67,16 +75,36 @@ export const DROPPED = /^(?:T\d+\s*[:.]\s*)?\[dropped by the user: "(.*?)"\]\s*(
 // report names it "set aside for PR k of N (split task)". A check line of another PR gets the same mark after its list mark.
 export const SET_ASIDE = /^(?:T\d+\s*[:.]\s*)?\[set aside: PR (\d+) of (\d+)\]\s*(.*)$/i;
 export const SET_ASIDE_CHECK = /^\[set aside: PR \d+ of \d+\]/i;
+const SET_ASIDE_CHECK_MARK = /^\[set aside: PR \d+ of \d+\]\s*/i;
 export function droppedOf(line) {
   const m = DROPPED.exec(String(line).trim());
   if (m) return { words: m[1], text: m[2].trim() };
   const s = SET_ASIDE.exec(String(line).trim());
   return s ? { words: '', text: s[3].trim(), setAside: { pr: Number(s[1]), prs: Number(s[2]) } } : null;
 }
+// 2026-12-16 (Codex review PR 113, family 23, F30): a `[set aside: PR k of N]` mark is honoured only when the saved split
+// (readSplit, the one reader: null when absent or restored, a throw when bad) maps that very line to PR k, k is not the
+// current PR and N is the split's PR count. Any other mark (no split, restored, typed by hand, stale after a move) is no
+// set-aside: the line is live and asks its test. `lines`: readLines rows, T1 first. Returns the rows to judge.
+export function bindSetAside(lines, split) {
+  const live = split && !split.restored && split.lines && typeof split.lines === 'object' ? split : null;
+  return lines.map((l, i) => {
+    const s = SET_ASIDE.exec(String(l).trim());
+    if (!s) return l;
+    const n = i + 1, pr = Number(s[1]), prs = Number(s[2]);
+    const bound = Boolean(live) && live.lines[`T${n}`] === pr && pr !== live.current && prs === live.prs;
+    return bound ? l : `T${n}: ${s[3].trim()}`;
+  });
+}
+/** The saved split of the notes folder that holds a lines file (readSplit; its throw is not caught). */
+export const splitOfLines = (linesFile) => readSplit(path.dirname(path.resolve(String(linesFile))));
+
 // The numbers of the dropped lines of a lines file: positions as readLines counts them, T1 first.
 // 2026-12-15 (owner, 1.5.0 item 8): set-aside lines are among them (they ask no check line either).
-export function droppedLines(text) {
-  return readLines(text).flatMap((l, i) => (droppedOf(l) ? [i + 1] : []));
+// 2026-12-16 (Codex review PR 113, F30): with `notes` (the notes folder) only a set-aside mark the saved split holds counts.
+export function droppedLines(text, notes) {
+  const rows = readLines(text);
+  return (notes === undefined ? rows : bindSetAside(rows, readSplit(notes))).flatMap((l, i) => (droppedOf(l) ? [i + 1] : []));
 }
 
 // One file as a single normalized string, with each source line's start offset in it.
@@ -203,7 +231,8 @@ function args(argv) {
 if (isMain(import.meta.url)) {
   try {
     const o = args(process.argv.slice(2));
-    const lines = readLines(fs.readFileSync(o.lines, 'utf8'));
+    // 2026-12-16 (Codex review PR 113, F30): a set-aside mark counts only as the saved split of the lines file's folder holds it.
+    const lines = bindSetAside(readLines(fs.readFileSync(o.lines, 'utf8')), splitOfLines(o.lines));
     if (!lines.length) throw new Error('The lines file holds no ticket line.');
     // 2026-12-15 (owner, 1.5.0 item 8): a PR of a split task whose every line is set aside is a mistake, not a done PR.
     if (lines.every(l => droppedOf(l)) && lines.some(l => droppedOf(l).setAside)) throw new Error('Every ticket line is dropped or set aside for another PR: the current PR of this split task has no line to prove. Fix the map: node split.mjs --notes <dir> --current <k>, or --restore.');

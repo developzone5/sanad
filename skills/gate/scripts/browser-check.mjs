@@ -239,7 +239,8 @@ export function lastRun(notes) {
 const realUp = (p) => { let at = path.resolve(p); const rest = []; while (!fs.existsSync(at)) { const up = path.dirname(at); if (up === at) return path.resolve(p); rest.unshift(path.basename(at)); at = up; } try { return path.join(fs.realpathSync.native(at), ...rest); } catch { return path.resolve(p); } };
 // 2026-12-12 (Codex review PR 111 F5): a folder named "..private" read as a parent step. Only a first component that
 // is exactly ".." leaves the folder.
-const within = (outer, inner) => { const rel = path.relative(outer, inner); return rel === '' || (rel.split(/[\\/]/)[0] !== '..' && !path.isAbsolute(rel)); };
+// 2026-12-16 (Codex review PR 113, family 37): exported as the one containment helper (project-facts.mjs uses it).
+export const within = (outer, inner) => { const rel = path.relative(outer, inner); return rel === '' || (rel.split(/[\\/]/)[0] !== '..' && !path.isAbsolute(rel)); };
 const fold = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
 /** The repository folder (work tree or main checkout) a file would lie in, or '' when it lies outside both. */
 export function insideRepo(file, repo) {

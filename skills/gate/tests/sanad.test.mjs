@@ -83,6 +83,10 @@ function upToSize(fx) {
   note(fx, 'siblings.md', 'S1 · b.js:3 the same rule → none: not the same rule\n');
   note(fx, 'check.md', '[T1] the due date is shown\n');
   note(fx, 'size.txt', 'small\n');
+  // 2026-12-16 (Codex review PR 113, family 22): the plan stop's two checks pass; their steps are done only by these files
+  // now, never by a commit.
+  note(fx, 'rests-on.md', '# What this change rests on\n- [rests on it] the list reads the due date from a.js today | checked: a.js, the only reader of the date\n');
+  note(fx, 'promises.md', '# What this change promises\n- the due date is shown on every row of the list | test: a.test.mjs, the due date test\n');
 }
 
 // 2026-11-30 (owner, light path A): the small path has no break plan, the one-run proof, and its suite is left to CI.

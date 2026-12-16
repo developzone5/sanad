@@ -12,7 +12,8 @@
 // Usage: node one-job.mjs [--repo <path>] [--base <ref>]                         check the change
 //        node one-job.mjs [--repo <path>] --keep "<the user's exact words>"      save a keep for this branch
 //   --base defaults to origin/<sanad.integration | staging>. --transcript <log>: the session log that holds the owner's
-//   words (default: the repository's newest session). Words under 8 characters count only as his whole newest message.
+//   words (default: the repository's newest session). A reply (under 8 characters, or a plain yes/no word) counts only as
+//   his plain yes to Sanad's own saved yes/no question (notes.mjs ownerApproval, 2026-12-16 Codex review PR 113, family 28).
 // Exit 0: under the line, or kept. 1: over the line and not kept (pre-review.mjs turns it into a pass with the safe
 // default saved; it is no question now). 2: usage error.
 import path from 'node:path';
@@ -79,8 +80,10 @@ async function main(argv) {
   const o = args(argv);
   const repo = path.resolve(git(path.resolve(o.repo || '.'), ['rev-parse', '--show-toplevel']));
   if (o.keep !== undefined) {
-    // Review F8 (2026-12-12): short words (under 8 characters, "ok", "keep") count only as the owner's whole newest
-    // message in this repository's session (notes.mjs shortWordsRefusal); longer words as before.
+    // Review F8 (2026-12-12): short words (under 8 characters, "ok", "keep") are checked in this repository's session
+    // (notes.mjs shortWordsRefusal); longer words as before. 2026-12-16 (Codex review PR 113, family 28): a reply counts
+    // only as the owner's plain yes to Sanad's own saved yes/no question ("Keep it as one job?"); "no", "keep" or a yes to
+    // no saved question is not sure: nothing is saved.
     const { shortWordsRefusal } = await import('./notes.mjs');
     const why = shortWordsRefusal(o.keep, { repo, transcript: o.transcript });
     if (why) throw new Error(`--keep not saved: ${why}`);

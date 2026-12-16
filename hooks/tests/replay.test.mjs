@@ -1,6 +1,7 @@
 // Tests for scripts/replay/replay.mjs: two fake readers (main and branch plugin folders) over a small corpus.
 // 2026-12-10 (owner, plugin PR): the replay compares a main folder and a branch folder (hooks/lib/transcript-scan.js in
 // each), not the installer's base and candidate release trees.
+import '../../skills/gate/tests/safe-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';

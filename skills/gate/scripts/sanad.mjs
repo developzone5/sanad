@@ -62,6 +62,7 @@ import { holdToLimit, heldLine, coreLimit, modeLine } from './cores.mjs';
 import { restsOnState } from './rests-on.mjs';
 import { promisesState, breakerWhy } from './promises.mjs';
 import { readBehaviours } from './behaviours.mjs';
+import { readSplit } from './split.mjs';
 // The task's own folder on the test machine (2026-12-06, task-folder.mjs); a copy without the remote tools writes local specs.
 // 2026-12-11 (owner, PR 1 item 3): "Sanad uses the second PC only when I type in plain English that I want it, and only
 // for that task. Its name and address stay saved in the settings. Without that sentence all work runs on this PC, even when
@@ -698,7 +699,14 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
   const tree = clean ? head[2] || '' : '';
   const foreign = untracked > FOREIGN_LIMIT;
 
-  const pins = listOf(readJson(at('review-pin.json')), 'pins');
+  // 2026-12-16 (Codex review PR 113, family 24): on a split task (split.mjs readSplit) only the records made under the
+  // current PR count: a record carries the PR number it was made under (`pr`; a record with none is PR 1's, made before the
+  // split or before the field). A split.json that cannot be read counts no record (splitPr 0): the plan step is due again,
+  // and "ready" names the file. Not split (no split.json, or its lines restored): every record counts, as before.
+  let splitPr = null, splitWhy = '';
+  if (dir) { try { const s = readSplit(dir); splitPr = s ? s.current : null; } catch (error) { splitPr = 0; splitWhy = String(error && error.message || error).split(/\r?\n/)[0]; } }
+  const ofThisPr = (rec) => splitPr === null || Boolean(rec && typeof rec === 'object' && (Number.isInteger(rec.pr) ? rec.pr : 1) === splitPr);
+  const pins = listOf(readJson(at('review-pin.json')), 'pins').filter(ofThisPr);
   const lastPin = pins[pins.length - 1] || null;
   const pinAtHead = Boolean(lastPin && head[1] && lastPin.commit === head[1]);
   const decisions = listOf(readJson(at('decisions.json')), 'decisions');
@@ -829,6 +837,16 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
 
   let pushed = false;
   if (deep || (receipt || ci) && pinAtHead) { const up = git(top, ['rev-parse', '--verify', '-q', '@{u}']); pushed = Boolean(up && head[1] && up === head[1]); }
+  // 2026-12-16 (Codex review PR 113, family 24): PR K (K > 1) of a split task starts at the commit its own plan record was
+  // made on (size.json `head`, written by `sanad.mjs size`); only commits after it are PR K's, and only a push of them is
+  // PR K's push. PR 1 starts at the base, as before. No plan record of the current PR: nothing of it is done or pushed.
+  const prRec = splitPr !== null && sizeRec && ofThisPr(sizeRec) ? sizeRec : null;
+  const prHead = prRec && typeof prRec.head === 'string' && /^[0-9a-f]{40,64}$/.test(prRec.head) ? prRec.head : '';
+  let prAhead = ahead;
+  if (splitPr !== null) {
+    prAhead = !prRec ? 0 : splitPr === 1 ? ahead : prHead ? Number(git(top, ['rev-list', '--count', `${prHead}..HEAD`]) || 0) : 0;
+    pushed = pushed && Boolean(prRec) && (splitPr === 1 || (Boolean(prHead) && prHead !== head[1] && prAhead > 0));
+  }
 
   return {
     top, notesDir: dir, task, lane, size, typedSize: typed, last, base, printBase, sizeRecord: sizeRec, ticket, installs: packageInstalls(top, sidesOfTask(task)),
@@ -844,12 +862,14 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
     switchHits, riskSignals, quick, budget,
     has: {
       lines: fs.existsSync(at('lines.md')), places: fs.existsSync(at('places.md')), siblings: fs.existsSync(at('siblings.md')),
-      check: /\S/.test(readText(at('check.md'))), size: Boolean(size),
+      check: /\S/.test(readText(at('check.md'))), size: Boolean(size) && (splitPr === null || Boolean(prRec)),
       breaks: breakList.length > 0 && breakList.every((b) => b && String(b.find || '').length && b.put !== undefined && b.put !== ''),
     },
     open: { places: openCount(readText(at('places.md')), 'P'), siblings: openCount(readText(at('siblings.md')), 'SJ') + refusedJobs(readText(at('siblings.md')), dir) },
     siblingAdds: openSiblingNames(readText(at('siblings.md'))),
-    git: { head: head[1] || '', headTree: head[2] || '', tree, clean, changed: tracked > 0 || untracked > 0, ahead, untracked, foreign, foreignDirs: foreign ? foreignDirs(loose) : [] },
+    // prAhead (2026-12-16, family 24): the commits of the current PR of a split task (ahead when the task is not split).
+    git: { head: head[1] || '', headTree: head[2] || '', tree, clean, changed: tracked > 0 || untracked > 0, ahead, prAhead, untracked, foreign, foreignDirs: foreign ? foreignDirs(loose) : [] },
+    splitTask: { pr: splitPr, why: splitWhy },
     // A short check after the last round is no round (review-brief.mjs nextCheck, 2026-11-25).
     // Review of light path A (2026-12-01, hole 8): the last check had the other engine's seat (a fix over the limit) and its
     // finished report is newer than that check; null when the last check had no such seat. Review round 2: the report of that
@@ -1109,7 +1129,8 @@ export async function readyItems(f) {
   // 2026-12-15 (owner, 1.5.0 item 48): "A broken promise blocks 'ready'." With promises in the plan (promises.md), the
   // promise breaker's report for this very tree must hold every promise. It is no seat: the seats, the review store and the
   // push guard are as before; the review item waits, as it waits for the other engine's read of a large fix.
-  const promiseWhy = breakerWhy(f.notesDir, f.git.headTree, { repo: f.top, base: f.base });
+  // 2026-12-16 (Codex review PR 113, family 5): once code exists, a missing or unreadable promises.md holds it too.
+  const promiseWhy = breakerWhy(f.notesDir, f.git.headTree, { repo: f.top, base: f.base, code: f.git.ahead > 0 || f.git.changed });
   const reviewDone = f.git.clean && t.review.ok && t.size && t.seats.length > 0 && Array.isArray(f.session?.reviews) && Number.isFinite(t.since) && !t.round.missing.length && !otherWhy && !promiseWhy;
   // "go quick" (owner, light path A task 1): no review ran, so the list has no review and no notes item; the first line of
   // the output says the change was not reviewed.
@@ -1174,7 +1195,10 @@ export async function readyItems(f) {
   if (t.override) for (const i of items) if (['review', 'suite', 'ticket lines'].includes(i.id)) { i.done = false; i.why = `${t.override}; ${i.why}`; }
   const body = readText(path.join(f.notesDir || '.', 'pr-body.md'));
   let bodyWhy = 'no pr-body.md in the notes folder', bodyOk = false;
-  if (body) {
+  // 2026-12-16 (Codex review PR 113, family 23): a split record that cannot be read holds this item, with one line naming it.
+  const seriesNow = await seriesOf(f.notesDir);
+  if (seriesNow && seriesNow.error) bodyWhy = seriesNow.error;
+  else if (body) {
     const { check, placeholders, evidenceProblems, missingOneJob } = await import('./check-pr-body.mjs');
     const { keptWords } = await import('./one-job.mjs');
     const ev = evidenceProblems(body, f, evidenceBlock(f));
@@ -1182,7 +1206,7 @@ export async function readyItems(f) {
     const kept = f.top ? keptWords(f.top) : '';
     // 2026-12-15 (owner, 1.5.0 item 49): a split task's PR text opens with the series block of now (series.mjs). Its
     // tool-written lines are left out of the parked-words check only when the block is exactly the block of now.
-    const series = await seriesOf(f.notesDir);
+    const series = seriesNow;
     const seriesBad = series && !series.opens(body) ? ['the series block at the top is missing or not the block of now (run sanad.mjs pr-body)'] : [];
     // Blank lines in its place, so the line numbers the check names stay the file's own.
     const checked = series && series.opens(body) ? body.replace(/\r\n/g, '\n').replace(series.block.join('\n'), '\n'.repeat(series.block.length - 1)) : body;
@@ -1198,18 +1222,20 @@ export async function readyItems(f) {
 
 // 2026-12-15 (owner, 1.5.0 item 49): the series block of a split task (series.mjs), or null when the task is not split.
 // Loaded only when the PR text is read or written.
+// 2026-12-16 (Codex review PR 113, family 23): a split record that cannot be read (split.json, series.json: split.mjs
+// readSplit and series.mjs throw, naming the file) is never "not split": { error } holds the PR text item and pr-body.
 async function seriesOf(notesDir) {
   if (!notesDir) return null;
   const { seriesBlock, opensWith } = await import('./series.mjs');
-  // A split.json that cannot be read is named by split.mjs and the steps; here it gives no block.
   let block = null;
-  try { block = seriesBlock(notesDir); } catch { return null; }
+  try { block = seriesBlock(notesDir); } catch (error) { return { error: `the split task's record cannot be read: ${String(error && error.message || error).split(/\r?\n/)[0]}` }; }
   return block ? { block, opens: (text) => opensWith(text, block) } : null;
 }
 
 /** The PR text with the series block of now at its top (a split task only). Returns the line to print, or ''. */
 async function writeSeries(file, notesDir) {
   const series = await seriesOf(notesDir);
+  if (series && series.error) return `PR TEXT: no series block written — ${series.error}`;
   const text = readText(file);
   if (!series || !text) return '';
   if (series.opens(text)) return `PR TEXT: the series block at the top of ${file.replace(/\\/g, '/')} is the block of now`;
@@ -1391,6 +1417,9 @@ const MIN_FACT = 12;
 function saveSize(f, o, print) {
   if (!f.notesDir) { print('SANAD: no task for this work tree — run start first'); return 3; }
   if (typeof sizeTool?.sizeTask !== 'function') { print('SIZE: not saved — size-check.mjs could not be loaded'); return 3; }
+  // 2026-12-16 (Codex review PR 113, family 24): the record carries the split PR it is made under; with a split.json that
+  // cannot be read, no PR is known, so nothing is saved.
+  if (f.splitTask && f.splitTask.pr === 0) { print(`SIZE: not saved — ${f.splitTask.why}`); return 2; }
   const list = (s) => String(s || '').split(',').map((x) => x.trim()).filter(Boolean);
   const files = list(o.files), names = list(o.names);
   if (!files.length) { print('SIZE: not saved — give --files <the planned files, comma-separated>: the size check sizes the plan before code'); return 2; }
@@ -1418,7 +1447,9 @@ function saveSize(f, o, print) {
   // 2026-12-15 (owner, 1.5.0 item 10): the risk signals are kept, so the task report shows the aim of a medium task in a
   // risky area (sanad-timer.mjs riskyArea reads `risk`).
   const risk = riskOf(r);
-  fs.writeFileSync(path.join(f.notesDir, SIZE_RECORD), JSON.stringify({ tool, saved, mode: r.mode, ...(up ? { up } : {}), ...(down ? { down } : {}), ...(risk && risk.length ? { risk } : {}), files, names, at: new Date().toISOString() }, null, 2) + '\n');
+  // `pr` and `head` (2026-12-16, family 24): the split PR this plan is for and the commit it was made on (readFacts reads both).
+  const prOf = f.splitTask && Number.isInteger(f.splitTask.pr) && f.splitTask.pr > 0 ? { pr: f.splitTask.pr } : {};
+  fs.writeFileSync(path.join(f.notesDir, SIZE_RECORD), JSON.stringify({ tool, saved, mode: r.mode, ...(up ? { up } : {}), ...(down ? { down } : {}), ...(risk && risk.length ? { risk } : {}), files, names, ...prOf, ...(f.git && f.git.head ? { head: f.git.head } : {}), at: new Date().toISOString() }, null, 2) + '\n');
   if (typeof sizeTool.format === 'function') print(sizeTool.format(r));
   print(up ? `SIZE UP: ${tool} → ${saved} — the fact the size check missed: ${up.fact}`
     : down ? `SIZE DOWN: ${tool} → ${saved} — the owner's words: "${down.words}"`
@@ -1841,57 +1872,74 @@ export function askPushGuard({ command, cwd, transcriptPath, guardFile = POLICY_
 // push-check is where the push command is handed over, so it makes the one commit first, before it asks the guard.
 // Only the plain certain case is changed; every other case is left as it is and said in one line:
 //  - the work tree is clean (an uncommitted change is never folded in);
-//  - the commits that the push sends start at a point that is known for certain: the branch's own remote ref when the
-//    branch is already on the remote (its pushed commits are never rewritten: no force-push), else the merge base with
-//    the base branch on the remote (--base, else the guard's own order: sanad.integration, staging, develop, dev, then the remote's default branch);
-//  - on a branch already on the remote, a merge commit among the new commits leaves them as they are (one plain commit
-//    in its place would drop the merge and show the merged work as the PR's own);
+//  - the commits that the push sends start at the merge base with the task's base branch on the remote (--base);
+//  - a merge commit among them leaves them as they are (one plain commit in their place would drop the merge and show
+//    the merged work as the PR's own);
 //  - the new commit has exactly the tree of the old tip (same files, so every tree-bound check still holds), the
 //    start as its only parent, the message of the oldest commit of the range that is no merge (the first commit
 //    of a task carries its subject and ticket ID), and the developer's own git identity and signing settings;
 //  - the branch moves only if it still points at the old tip (update-ref with the old value), and the old tip is kept
 //    under refs/sanad/before-one-commit/<branch>, with the one command that puts it back.
 // It never pushes and never runs a git hook of the project: the commits were made through them already.
-// Returns { made, lines }.
-export function makeOneCommit(top, { branch, remote = 'origin', base = '' } = {}) {
-  const said = (why) => ({ made: false, lines: [`PUSH CHECK: one commit — left as it is: ${why}`] });
-  const head = git(top, ['rev-parse', '--verify', '--quiet', 'HEAD']);
-  const tree = git(top, ['rev-parse', '--verify', '--quiet', 'HEAD^{tree}']);
-  if (!head || !tree || !branch) return said('no commit on a branch to read');
+// 2026-12-16 (Codex review PR 113, family 21): it folds only when every fact is certain; otherwise the branch is left as it
+// is and one line says why (the bullets above are narrowed so):
+//  - the branch is no production or integration branch (the push guard's own rule, policy-guard.js isProd/isIntegration:
+//    main, master, prod, production, release/*, staging, develop, dev, and the branch git config sanad.integration names);
+//  - the base is the task's own base, passed by the printed step (--base); there is no fallback list;
+//  - the branch was never pushed: `git ls-remote --heads <remote> <branch>` answered and has no such branch, and there is
+//    no tracking ref of it on any remote and no branch.<branch>.merge or .remote setting (a pushed commit is never
+//    rewritten, also in a clone that tracks only one branch);
+//  - no merge commit in the range;
+//  - the push guard's dry run on the current HEAD already says ready (`ready`, asked by pushCheck): a change that is not
+//    ready is never rewritten first;
+//  - HEAD is read once, as a commit id, and the tree and the range come from that id; just before the branch moves, HEAD
+//    must still name refs/heads/<branch>, and the branch must still point at that id (update-ref with the old value).
+// `head`: the id pushCheck read (else read here). `ready`: a function of that id, true when the guard said ready on it.
+// Returns { made, id (the new commit when made), lines }.
+const PROD_BRANCH = /^(main|master|prod|production|release(\/.+)?)$/i;   // policy-guard.js PROD_BRANCH, as it is there
+const INTEGRATION_BRANCH = /^(staging|develop|dev)$/i;                   // policy-guard.js INTEGRATION_BRANCH
+export function makeOneCommit(top, { branch, remote = 'origin', base = '', head = '', ready = null } = {}) {
+  const said = (why) => ({ made: false, id: '', lines: [`PUSH CHECK: one commit — left as it is: ${why}`] });
+  const id = head || git(top, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']) || '';
+  if (!/^[0-9a-f]{40,64}$/.test(id) || !branch) return said('no commit on a branch to read');
+  if (git(top, ['symbolic-ref', '-q', 'HEAD']) !== `refs/heads/${branch}` || git(top, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]) !== id) return said(`HEAD is not ${branch} at ${id.slice(0, 10)}`);
+  const tree = git(top, ['rev-parse', '--verify', '--quiet', `${id}^{tree}`]);
+  if (!tree) return said('the tree of the commit cannot be read');
+  const named = git(top, ['config', '--get', 'sanad.integration']) || '';
+  if (PROD_BRANCH.test(branch) || INTEGRATION_BRANCH.test(branch) || (named && branch.toLowerCase() === named.toLowerCase())) return said(`${branch} is a production or integration branch: its commits are never rewritten`);
+  if (!base) return said('no base was given: the printed step passes the task\'s own base (--base); there is no other');
+  const baseRef = git(top, ['rev-parse', '--verify', '--quiet', `refs/remotes/${remote}/${base}^{commit}`]);
+  if (!baseRef) return said(`the task's base ${remote}/${base} is not here`);
+  const start = git(top, ['merge-base', baseRef, id]);
+  if (!start) return said(`no merge base with ${remote}/${base}`);
+  const from = `the merge base with ${remote}/${base}`;
+  const commits = (git(top, ['rev-list', '--reverse', `${start}..${id}`]) || '').split(/\r?\n/).filter(Boolean);
+  if (commits.length < 2) return { made: false, id: '', lines: [] };
   const status = git(top, ['status', '--porcelain']);
   if (status === null) return said('the state of the work tree cannot be read');
-  const own = git(top, ['rev-parse', '--verify', '--quiet', `refs/remotes/${remote}/${branch}`]);
-  let start = '', from = '';
-  if (own) {
-    if (git(top, ['merge-base', '--is-ancestor', own, head]) === null) return said(`${remote}/${branch} is not part of this branch; its pushed commits are never rewritten`);
-    start = own; from = `${remote}/${branch}`;
-  } else {
-    // The remote's own default branch (its HEAD) last: a repository whose PRs go to main has no staging.
-    for (const b of [base, git(top, ['config', '--get', 'sanad.integration']), 'staging', 'develop', 'dev', 'HEAD'].filter(Boolean)) {
-      if (!git(top, ['rev-parse', '--verify', '--quiet', `refs/remotes/${remote}/${b}`])) continue;
-      start = git(top, ['merge-base', `${remote}/${b}`, head]) || '';
-      from = `the merge base with ${remote}/${b}`;
-      break;
-    }
-    if (!start) return said(`no base branch on ${remote} to count the commits from (give --base)`);
-  }
-  const commits = (git(top, ['rev-list', '--reverse', `${start}..${head}`]) || '').split(/\r?\n/).filter(Boolean);
-  if (commits.length < 2) return { made: false, lines: [] };
   if (status !== '') return said(`${commits.length} commits since ${from}, and the work tree has uncommitted or untracked work: commit or put it aside first, then run push-check again`);
-  if (own && (git(top, ['rev-list', '--merges', `${start}..${head}`]) || '').trim()) return said(`${commits.length} new commits on ${from}, and one is a merge commit: one plain commit in their place would drop the merge`);
-  const first = (git(top, ['rev-list', '--reverse', '--no-merges', `${start}..${head}`]) || '').split(/\r?\n/).filter(Boolean)[0];
+  if ((git(top, ['rev-list', '--merges', `${start}..${id}`]) ?? 'x').trim()) return said(`${commits.length} commits since ${from}, and one is a merge commit (or the range cannot be read): one plain commit in their place would drop the merge`);
+  const tracking = (git(top, ['for-each-ref', '--format=%(refname)', 'refs/remotes']) ?? 'x').split(/\r?\n/).filter((r) => r === 'x' || r.endsWith(`/${branch}`));
+  if (tracking.length) return said(`${branch} has a tracking ref (${tracking[0]}), or the refs cannot be read: a branch that may be pushed is never rewritten`);
+  if (git(top, ['config', '--get', `branch.${branch}.merge`]) || git(top, ['config', '--get', `branch.${branch}.remote`])) return said(`${branch} has an upstream setting (branch.${branch}.merge or .remote): a branch that may be pushed is never rewritten`);
+  const asked = cp.spawnSync('git', ['ls-remote', '--heads', remote, branch], { cwd: top, encoding: 'utf8', windowsHide: true, timeout: 30000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+  if (asked.error || asked.status !== 0) return said(`${remote} did not answer whether it has ${branch} (git ls-remote)`);
+  if (String(asked.stdout || '').split(/\r?\n/).some((l) => l.split('\t')[1] === `refs/heads/${branch}`)) return said(`${remote} already has ${branch}: its pushed commits are never rewritten`);
+  if (typeof ready !== 'function' || ready(id) !== true) return said('the push guard does not say ready on this commit yet: run the checks below on it, then push-check again');
+  const first = (git(top, ['rev-list', '--reverse', '--no-merges', `${start}..${id}`]) || '').split(/\r?\n/).filter(Boolean)[0];
   const message = first ? git(top, ['log', '-1', '--format=%B', first]) : null;
   if (!message || !message.trim()) return said('the message of the first commit cannot be read');
   const made = cp.spawnSync('git', ['commit-tree', tree, '-p', start, '-F', '-'], { cwd: top, input: message.replace(/\s+$/, '') + '\n', encoding: 'utf8', windowsHide: true });
   const one = made.status === 0 ? String(made.stdout || '').trim() : '';
   if (!/^[0-9a-f]{40,64}$/.test(one)) return said(`git could not make the one commit (${String(made.stderr || '').split(/\r?\n/)[0] || `exit ${made.status}`}); set your git identity or signing, then run push-check again`);
   if (git(top, ['rev-parse', `${one}^{tree}`]) !== tree) return said('the one commit would not have the same files');
-  if (git(top, ['update-ref', `refs/sanad/before-one-commit/${branch}`, head]) === null) return said('the old tip could not be kept');
-  if (git(top, ['update-ref', '-m', 'sanad push-check: one commit per PR', `refs/heads/${branch}`, one, head]) === null) return said('the branch moved while push-check ran');
+  if (git(top, ['symbolic-ref', '-q', 'HEAD']) !== `refs/heads/${branch}`) return said(`HEAD no longer names ${branch}: nothing is moved`);
+  if (git(top, ['update-ref', `refs/sanad/before-one-commit/${branch}`, id]) === null) return said('the old tip could not be kept');
+  if (git(top, ['update-ref', '-m', 'sanad push-check: one commit per PR', `refs/heads/${branch}`, one, id]) === null) return said('the branch moved while push-check ran');
   const slashTop = top.replace(/\\/g, '/');
-  return { made: true, lines: [
+  return { made: true, id: one, lines: [
     `PUSH CHECK: one commit — made: the ${commits.length} commits since ${from} are now one commit ${one.slice(0, 10)}, with the same tree ${tree.slice(0, 10)} and the message of ${first.slice(0, 10)} ("${message.split(/\r?\n/)[0]}"); the push sends this one commit`,
-    `PUSH CHECK: the old commits are kept; to put them back: git -C ${q(slashTop)} reset --soft ${head}`,
+    `PUSH CHECK: the old commits are kept; to put them back: git -C ${q(slashTop)} reset --soft ${id}`,
   ] };
 }
 
@@ -1905,40 +1953,57 @@ export async function pushCheck(argv, print = (line) => process.stdout.write(lin
   if (!log) { try { log = (await import('./note-check.mjs')).transcriptCandidates(top)[0] || ''; } catch { log = ''; } }
   const slashTop = top.replace(/\\/g, '/');
   const remote = opt('--remote') || 'origin';
-  const push = `git -C ${q(slashTop)} push -u ${q(remote)} ${q(branch)}`;
+  // 2026-12-16 (Codex review PR 113, family 21): HEAD is read once, as a commit id; the guard judges a push of that id, and
+  // the handed command pushes that very id (`git push <remote> <id>:refs/heads/<branch>`), never whatever the branch holds
+  // when the owner runs it.
+  const headId = git(top, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']) || '';
+  if (!/^[0-9a-f]{40,64}$/.test(headId)) { print('PUSH CHECK: no commit on this branch to push'); return 2; }
+  const pushOf = (id) => `git -C ${q(slashTop)} push ${q(remote)} ${q(`${id}:refs/heads/${branch}`)}`;
   // The task's base ref (origin/staging) names the same branch as the PR base (staging).
   const base = opt('--base').replace(new RegExp(`^(?:refs/remotes/)?${remote.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/`), '');
   const pr = base ? `cd ${q(slashTop)} && gh pr create --draft --base ${q(base)} --title "<the PR title>" --body-file <the PR text file>` : '';
-  // 2026-12-15 (owner, 1.5.0 item 50): the PR's commits become one commit before the guard is asked (makeOneCommit).
-  for (const l of makeOneCommit(top, { branch, remote, base }).lines) print(l);
-  const head = (git(top, ['rev-parse', 'HEAD']) || '').slice(0, 10), tree = (git(top, ['rev-parse', 'HEAD^{tree}']) || '').slice(0, 10);
-  print(`PUSH CHECK: ${branch} at ${head}, tree ${tree}; session log ${log ? log.replace(/\\/g, '/') : 'none found'}`);
-  const answers = [{ what: 'push', a: guard({ command: push, cwd: top, transcriptPath: log }) }];
-  // The PR is judged with plain words for the title and the body: the guard reads only its flags.
-  if (pr) answers.push({ what: 'pr', a: guard({ command: `cd ${q(slashTop)} && gh pr create --draft --base ${q(base)} --title t --body b`, cwd: top, transcriptPath: log }) });
-  const lines = [], asks = [];
-  let broken = false;
-  for (const { what, a } of answers) {
-    if (a.decision === 'error') { broken = true; lines.push(`PUSH CHECK: the push guard could not answer — ${a.reason}. Run: this push-check again`); continue; }
-    if (a.decision === 'ask') { asks.push(...(a.asked.length ? a.asked : [a.reason])); continue; }
-    if (a.decision !== 'deny') continue;
-    // Before the push, the PR's only expected refusal is its missing remote branch: the push makes it.
-    const checks = a.checks.filter((c) => !(what === 'pr' && c && c.kind === 'upstream'));
-    // One line per command: two checks that one command produces (the gate line after a review line) are run once.
-    const seen = new Set(lines.map((l) => l.replace(/^.*?\. Run: /, '')));
-    for (const c of checks) {
-      const run = `${c.command}${c.after ? ` (${c.after})` : ''}`;
-      if (seen.has(run)) continue;
-      seen.add(run);
-      lines.push(`PUSH CHECK: ${c.state} — ${c.check}. Run: ${run}`);
+  // The guard's answer on a push of one commit id (and on the PR, with --base): the lines it leaves, and its prompts.
+  const judge = (id) => {
+    const answers = [{ what: 'push', a: guard({ command: pushOf(id), cwd: top, transcriptPath: log }) }];
+    // The PR is judged with plain words for the title and the body: the guard reads only its flags.
+    if (pr) answers.push({ what: 'pr', a: guard({ command: `cd ${q(slashTop)} && gh pr create --draft --base ${q(base)} --title t --body b`, cwd: top, transcriptPath: log }) });
+    const lines = [], asks = [];
+    let broken = false;
+    for (const { what, a } of answers) {
+      if (a.decision === 'error') { broken = true; lines.push(`PUSH CHECK: the push guard could not answer — ${a.reason}. Run: this push-check again`); continue; }
+      if (a.decision === 'ask') { asks.push(...(a.asked.length ? a.asked : [a.reason])); continue; }
+      if (a.decision !== 'deny') continue;
+      // Before the push, the PR's only expected refusal is its missing remote branch: the push makes it.
+      const checks = a.checks.filter((c) => !(what === 'pr' && c && c.kind === 'upstream'));
+      // One line per command: two checks that one command produces (the gate line after a review line) are run once.
+      // 2026-12-16 (Codex review PR 113, hooks builder): "Run:" only for a command the guard marks runnable as written
+      // (run: true); an empty command is a next step, a command with a <…> is a form to fill in, any other is shown only.
+      const seen = new Set(lines.map((l) => l.replace(/^.*?\. (?:Run|Next|Command form \(fill in each <…> first\)|Command): /, '')));
+      for (const c of checks) {
+        const command = String(c.command || '');
+        const run = command ? `${command}${c.after ? ` (${c.after})` : ''}` : String(c.after || '');
+        if (seen.has(run)) continue;
+        seen.add(run);
+        const label = c.run === true && command ? 'Run' : !command ? 'Next' : /<[^<>]*>/.test(command) ? 'Command form (fill in each <…> first)' : 'Command';
+        lines.push(`PUSH CHECK: ${c.state} — ${c.check}. ${label}: ${run}`);
+      }
+      // A refusal that is no check (a refused push form, a target) is printed as the guard wrote it, first line only.
+      const plain = a.denied.filter((t) => !/ Check: /.test(t) && !/^Missing: /.test(t));
+      const shown = a.reason.replace(/^Blocked by policy-guard: /, '');
+      if (!a.denied.includes(shown) && !/ Check: /.test(shown)) plain.push(shown);   // e.g. the guard ran out of time
+      for (const t of plain) lines.push(`PUSH CHECK: refused — ${String(t).split(/\r?\n/)[0]}`);
     }
-    // A refusal that is no check (a refused push form, a target) is printed as the guard wrote it, first line only.
-    const plain = a.denied.filter((t) => !/ Check: /.test(t) && !/^Missing: /.test(t));
-    const shown = a.reason.replace(/^Blocked by policy-guard: /, '');
-    if (!a.denied.includes(shown) && !/ Check: /.test(shown)) plain.push(shown);   // e.g. the guard ran out of time
-    for (const t of plain) lines.push(`PUSH CHECK: refused — ${String(t).split(/\r?\n/)[0]}`);
-  }
-  const uniq = [...new Set(lines)];
+    return { lines: [...new Set(lines)], asks, broken };
+  };
+  // 2026-12-15 (owner, 1.5.0 item 50): the PR's commits become one commit (makeOneCommit). 2026-12-16 (family 21): only
+  // after the guard already says ready on the current HEAD; after folding the guard is asked again, on the new id.
+  let id = headId, verdict = judge(headId);
+  const folded = makeOneCommit(top, { branch, remote, base, head: headId, ready: () => !verdict.lines.length && !verdict.broken });
+  for (const l of folded.lines) print(l);
+  if (folded.made) { id = folded.id; verdict = judge(id); }
+  const push = pushOf(id);
+  print(`PUSH CHECK: ${branch} at ${id.slice(0, 10)}, tree ${(git(top, ['rev-parse', `${id}^{tree}`]) || '').slice(0, 10)}; session log ${log ? log.replace(/\\/g, '/') : 'none found'}`);
+  const { lines: uniq, asks, broken } = verdict;
   if (uniq.length) {
     print(`PUSH CHECK: not ready — ${uniq.length} thing(s) left. Run each command below yourself, then run this push-check again; ask the owner nothing until it says ready.`);
     for (const l of uniq) print(l);
@@ -1946,6 +2011,8 @@ export async function pushCheck(argv, print = (line) => process.stdout.write(lin
   }
   print(PUSH_READY);
   print(`PUSH COMMAND: ${push}`);
+  // A push of an id sets no upstream; the PR guard reads @{u} (the remote branch at HEAD). Run after the push succeeded.
+  print(`UPSTREAM COMMAND: git -C ${q(slashTop)} branch ${q(`--set-upstream-to=${remote}/${branch}`)} ${q(branch)}`);
   if (pr) print(`PR COMMAND: ${pr}`);
   for (const t of [...new Set(asks)]) print(`PUSH CHECK: the host will also show its own permission prompt — ${t}; say so in the one question`);
   return 0;

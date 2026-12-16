@@ -126,8 +126,9 @@ export async function holdTestMachine(host, side, tool, { waitMs = 90 * 60 * 100
   const options = { waitMs, stepMs, say, alone };
   if (!alone) return take(host, side, tool, options);
   const key = hostKey(host);
-  // Held by the run that started this process: its child goes on; the parent frees the host.
-  if (parentHolds(lockDir(host), key)) return releaseOnce(() => {});
+  // Held by the run that started this process: its child goes on at once, but holds the host with its own live lock file
+  // (inherited below), so the hold lasts while the child runs, also when its parent ends first.
+  if (parentHolds(lockDir(host), key)) return inherited(host, side, tool, say);
   // F13: wait for every earlier hold of this process on this host to be freed (one heavy job at a time, here too).
   const started = Date.now();
   const prev = ownQueue.get(key) || Promise.resolve();
@@ -201,6 +202,38 @@ async function take(host, side, tool, { waitMs, stepMs, say, alone }) {
   return release;
 }
 
+// 2026-12-16 (Codex review PR 113, family 11, C9): a process that inherits a hold (HELD_ENV) went on with no lock file of
+// its own, so when its parent ended (a round killed or crashed) the lock was gone while this process still ran its heavy
+// job. It now skips only the wait: it writes its own live lock file (`<side>-<pid>.json`, touched by the heartbeat) and
+// keeps it until its last inherited hold is freed, and its own children inherit its mark, not its parent's. Several holds
+// of one process share the one file (counted). A file that cannot be written stops the run, as every other hold does.
+const inheritedHolds = new Map();   // lock file → { count, beat, before (the HELD_ENV value before this process's mark) }
+async function inherited(host, side, tool, say) {
+  const dir = lockDir(host), file = path.join(dir, `${side}-${process.pid}.json`);
+  let h = inheritedHolds.get(file);
+  if (!h) {
+    try { fs.mkdirSync(dir, { recursive: true }); await writeWhole(file, { pid: process.pid, side, tool, at: Date.now() }); }
+    catch (e) { say(`TEST MACHINE: the lock file ${file} cannot be written (${String(e && (e.code || e.message) || e)}); this run stops and does not run unlocked.`); return null; }
+    ownFiles.add(file);
+    const hb = beatTool();
+    h = { count: 0, beat: hb ? hb.beat(file) : null, before: process.env[HELD_ENV] };
+    inheritedHolds.set(file, h);
+    process.env[HELD_ENV] = `${hostKey(host)}/${process.pid}`;
+  }
+  h.count++;
+  const drop = () => {
+    if (--h.count > 0) return;
+    inheritedHolds.delete(file);
+    if (h.beat) h.beat.stop();
+    ownFiles.delete(file);
+    try { fs.unlinkSync(file); } catch { /* gone */ }
+    if (process.env[HELD_ENV] === `${hostKey(host)}/${process.pid}`) { if (h.before === undefined) delete process.env[HELD_ENV]; else process.env[HELD_ENV] = h.before; }
+  };
+  const release = releaseOnce(() => { process.removeListener('exit', release); drop(); });
+  process.on('exit', release);
+  return release;
+}
+
 // A release that acts once, however often it is called.
 function releaseOnce(act) {
   let done = false;
@@ -268,7 +301,7 @@ export async function runHeld(words, { waitMs, stepMs, say = (l) => process.stde
     const held = await holdCores(say);   // first: SANAD_CORES goes into the environment launchOf copies
     const how = await launchOf(list);
     if (held && held.workers) {
-      const plan = held.workerArgs([how.file, ...how.args], held.workers);
+      const plan = held.workerArgs([how.file, ...how.args], held.workers, { held: held.held });
       say(plan.line);
       if (plan.flag) how.args = plan.argv.slice(1);
     }
@@ -303,7 +336,7 @@ async function holdCores(say) {
     const h = cores.holdToLimit({ cwd: process.cwd(), host });
     const line = cores.heldLine(h, 'this command');
     if (line) for (const l of line.split('\n')) say(l);
-    return { workers: h.workers || 0, workerArgs: cores.workerArgs };
+    return { workers: h.workers || 0, held: h.held, workerArgs: cores.workerArgs };
   } catch { return null; }
 }
 

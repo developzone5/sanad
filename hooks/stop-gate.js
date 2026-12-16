@@ -597,15 +597,24 @@ if (r.lastEdit === -1 && !(r.lastVerify > -1)) allow();
 // no generated write, no failed or uncollected run after it and no pass claim in the final text, the stop passes silently.
 // The first code write brings back every rule below. The rules above (SG-WAIT, SG-ASK, the notes lock, SG-GO-ON) still
 // run, and the push guard still asks for passing evidence. Any doubt: the gate runs in full.
+// 2026-12-16 (Codex review PR 113, family 18, A8): only when every git move of the session is a plain branch switch (the
+// scanner's lastOtherGitMove is -1: no stash pop or apply, merge, reset, restore, cherry-pick, am, rebase, revert, pull or
+// move to a remote ref, and no helper's git move) and the folders are clean of code at the stop (cleanOfCode: the hook's
+// folder and the last git move's). Anything else, or a git error, is the whole gate as on main. Checked below, once
+// cleanOfCode's table is set.
 function noTaskCodeYet() {
   if (r.lastEdit === -1 || !/^<git(?:-remote)?>$/.test(String(r.lastEditPath || ''))) return false;
+  if ((r.lastOtherGitMove ?? 0) !== -1) return false;
   if ((r.ownCodeWrite ?? -1) !== -1 || (r.lastNonGitEdit ?? -1) !== -1) return false;
   if ((r.lastFailedVerifyStop ?? r.lastFailedVerify) > r.lastEdit || (r.lastPendingVerifyStop ?? r.lastPendingVerify) > r.lastEdit) return false;
   if ((r.lastRunningHelper ?? -1) !== -1 && (r.lastRunningHelper ?? -1) > r.lastEdit) return false;
   if (claimsNow()) return false;
-  return require('./lib/timer-idle.cjs').taskOpen(input) === true;
+  if (require('./lib/timer-idle.cjs').taskOpen(input) !== true) return false;
+  const here = input.cwd || process.cwd();
+  const dirs = [...new Set([here, r.lastGitRepo].filter(Boolean).map((d) => path.resolve(here, String(d))))];
+  const read = (args, dir, raw) => gitRead(args, dir, 8000, raw);
+  return dirs.every((dir) => cleanOfCode(dir, read));
 }
-try { if (noTaskCodeYet()) allow(); } catch (e) { /* the gate runs in full */ }
 
 // Same-tree memo. A git switch/pull/merge counts as a change, but when the
 // folder it changed is clean and its tree is byte-identical to a tree a passing
@@ -695,6 +704,8 @@ function syncsAtRemoteTips() {
   }
   return true;
 }
+// The "no task code yet" silence (1.5.0 item 20; family 18 above), run here: cleanOfCode's table is set from this line on.
+try { if (noTaskCodeYet()) allow(); } catch (e) { /* the gate runs in full */ }
 // The git judge (2026-12-08, owner, install scope part 3: "no false alerts on my screen"). The scanner counts a write of
 // any code path as an edit, wherever it lands: an install script or a notes rewrite in the handoff folder held three
 // stops, and a stop after the round job had run the tests on the same tree still said "code changed after the last

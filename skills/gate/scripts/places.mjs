@@ -76,7 +76,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync, execFileSync } from 'node:child_process';
-import { TEST_FILE } from './check-ticket-lines.mjs';
+import { TEST_FILE, checkRows } from './check-ticket-lines.mjs';
 import { enclosingFunction, codeOnly } from './size-check.mjs';
 // Read by name at call time: derivedTypeNames and the allCallers rows come with the same release (size-check as
 // data), and this file must still load beside an older size-check.mjs.
@@ -1017,7 +1017,10 @@ export function refreshPlaces(file, { repo, names = [], unfold = [], called = {}
 
 // Why a place is still open ('' = closed). `checkCount`: how many check lines there are, when known.
 // `auto`: Map(place number → why it closes itself now) from autoClosed; without it no place closes itself.
-export function openReason(p, checkCount, auto) {
+// `aside` (2026-12-16, Codex review PR 113, family 25): the C numbers of the check lines set aside for another PR of a
+// split task (check-ticket-lines.mjs checkRows: aside). Such a line keeps its number but is no check line of this PR, so
+// it closes no place here: the split's own advice (`none: set aside for a later part of this split task`) does.
+export function openReason(p, checkCount, auto, aside) {
   if (p.mark === 'gone') return '';
   const o = p.outcome.trim();
   // 2026-12-07 (speed part 3 task 2): a place with no outcome of the builder's that the change touched and that a test
@@ -1039,8 +1042,12 @@ export function openReason(p, checkCount, auto) {
   const bad = cs[1].split(',').map(s => Number(s.trim().slice(1))).filter(n => n < 1 || (checkCount !== undefined && n > checkCount));
   const known = checkCount === undefined ? 'check lines start at C1' : checkCount ? `C1..C${checkCount}` : 'the check file has none';
   if (bad.length) return `${bad.map(n => 'C' + n).join(', ')} ${bad.length === 1 ? 'is' : 'are'} not a check line (${known})`;
+  const away = aside ? cs[1].split(',').map(s => Number(s.trim().slice(1))).filter(n => aside.has(n)) : [];
+  if (away.length) return `${away.map(n => 'C' + n).join(', ')} ${away.length === 1 ? 'is' : 'are'} set aside for another PR of this split task, no check line of this PR: name a check line of this PR, or write "${SPLIT_ASIDE_REASON}"`;
   return '';
 }
+// The none: reason split.mjs advises for a place that only another PR of a split task changes (its statusLines).
+const SPLIT_ASIDE_REASON = 'none: set aside for a later part of this split task';
 
 // 2026-12-07 (owner, speed part 3 task 2): the places that close by themselves. A place closes when the change (the
 // diff against `base`, untracked files too) touches it — a changed line inside the function that holds its first use
@@ -1284,11 +1291,11 @@ function liveCode(repo, p) {
   return nums.some(n => n < 1 || n > lines.length || re.test(codeOnly(lines[n - 1])));
 }
 
-export function checkPlaces(list, { checkCount, auto } = {}) {
+export function checkPlaces(list, { checkCount, auto, aside } = {}) {
   // A caller that names no auto map gets the one of the list's own task base (readPlaces and refreshPlaces set it).
   if (auto === undefined) auto = autoClosed(list, { base: list.base });
   const live = list.places.filter(p => p.mark !== 'gone');
-  const open = live.map(p => ({ p, why: openReason(p, checkCount, auto) })).filter(x => x.why).map(x => {
+  const open = live.map(p => ({ p, why: openReason(p, checkCount, auto, aside) })).filter(x => x.why).map(x => {
     const split = x.why === 'no outcome' ? splitNote(x.p, list.places) : '';
     return split ? { ...x, why: split, split: true } : x;
   });
@@ -1455,14 +1462,17 @@ async function main() {
         const { count, open, folded } = checkPlaces(readNow(), { auto: autoNow });
         process.stdout.write(`${keptLine(refreshed)}${addNote}${autoNote}${widths(refreshed && refreshed.wide)}${folds(refreshed)}${splits(open)}PLACES: ${tally(count, open.length, folded)} — refreshed ${path.resolve(o.refresh)}\n`);
       } else {
-        let checkCount;
+        let checkCount, aside;
         if (o['check-lines']) {
           if (!fs.existsSync(o['check-lines'])) throw usage('no such check file: ' + o['check-lines']);
           // The brief's own numbering, so C<n> here is C<n> in the brief.
-          const { checkLines } = await import('./review-brief.mjs');
-          checkCount = checkLines(fs.readFileSync(o['check-lines'], 'utf8')).length;
+          // 2026-12-16 (Codex review PR 113, family 25): every line keeps its number (checkRows, the numbering the brief's
+          // checkLines gives); a line set aside for another PR closes no place.
+          const rows = checkRows(fs.readFileSync(o['check-lines'], 'utf8'));
+          checkCount = rows.length;
+          aside = new Set(rows.filter((r) => r.aside).map((r) => r.n));
         }
-        const r = checkPlaces(readNow(), { checkCount, auto: autoNow });
+        const r = checkPlaces(readNow(), { checkCount, auto: autoNow, aside });
         process.stdout.write(keptLine(refreshed) + addNote + autoNote + widths(refreshed && refreshed.wide) + folds(refreshed) + r.text + '\n');
         process.exitCode = r.ok ? 0 : 1;
       }

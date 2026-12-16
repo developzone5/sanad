@@ -4,10 +4,12 @@
 // `sanad.mjs push-check` hands the push command over, so it makes the one commit first (makeOneCommit). Here:
 //  1. three commits on a new branch: push-check makes one commit with the same tree, the handed command pushes that
 //     one commit, and the old tip is kept with the command that puts it back;
-//  2. a branch already on the remote: only its new commits become one; the pushed commit is never rewritten;
-//  3. the plain certain case only: uncommitted work, a merge among the new commits of a pushed branch, and one commit
-//     are left as they are;
-//  4. the push guard gives the same answer before and after (the tree is the same), and is asked on the one commit.
+//  2. a branch already on the remote (2026-12-16, Codex review PR 113, family 21: changed) is left as it is, by each fact
+//     that says it may be pushed: a tracking ref, the remote's own answer, an upstream setting, or no answer;
+//  3. the plain certain case only: no --base, uncommitted work, a merge among the new commits, and one commit are left
+//     as they are;
+//  4. the push guard is asked on the current HEAD first (nothing is folded while it does not say ready), gives the same
+//     answer before and after (the tree is the same), and is asked on the one commit.
 // Every folder is a fresh temp folder; SANAD_STATE_DIR points into it, so no real session or state folder is read or
 // written. The "remote" is a bare repository in the same temp folder: no network.
 import test from 'node:test';
@@ -61,11 +63,18 @@ async function pushCheck(top, extra = [], guard = () => ALLOW) {
   return { code, lines, text: lines.join('\n') };
 }
 const commandOf = (text) => (text.match(/^PUSH COMMAND: (.+)$/m) || [])[1];
-// The printed command, run the way the owner runs it (git -C <folder> push -u <remote> <branch>).
-function runHanded(command) {
-  const words = command.split(' ');
-  assert.deepEqual([words[0], words[1], words[3], words[4]], ['git', '-C', 'push', '-u'], command);
-  git(words[2], words.slice(3));
+const upstreamOf = (text) => (text.match(/^UPSTREAM COMMAND: (.+)$/m) || [])[1];
+const leftAsIs = (text) => text.split('\n').filter((l) => l.startsWith('PUSH CHECK: one commit — left as it is: '));
+// 2026-12-16 (Codex review PR 113, family 21): the handed push pushes the commit id the guard judged
+// (git -C <folder> push <remote> <id>:refs/heads/<branch>), then a second line sets the upstream the PR check reads
+// (git -C <folder> branch --set-upstream-to=<remote>/<branch> <branch>). `push -u <remote> <branch>` is gone.
+function runHanded(text) {
+  const push = commandOf(text).split(' '), up = upstreamOf(text).split(' ');
+  assert.deepEqual([push[0], push[1], push[3], push.length], ['git', '-C', 'push', 6], push.join(' '));
+  assert.match(push[5], /^[0-9a-f]{40,64}:refs\/heads\/\S+$/, push.join(' '));
+  assert.deepEqual([up[0], up[1], up[3], up.length], ['git', '-C', 'branch', 6], up.join(' '));
+  git(push[2], push.slice(3));
+  git(up[2], up.slice(3));
 }
 
 // ---- 1. the owner's test ----------------------------------------------------------------------------------------
@@ -83,13 +92,16 @@ test('[item 50] a hand-over push on a branch with three commits gives a command 
   assert.equal(git(repo, ['log', '-1', '--format=%B']).trim(), 'feat: show the teacher materials (T-42)\n\nWhy: the page was empty.', 'the first commit\'s whole message');
   assert.equal(git(repo, ['log', '-1', '--format=%an <%ae>']), 'developzone5 <65265330+developzone5@users.noreply.github.com>', 'the developer\'s own identity');
   assert.equal(git(repo, ['status', '--porcelain']), '', 'nothing left uncommitted');
-  // The command the owner gets pushes exactly that one commit.
+  // The command the owner gets pushes exactly that one commit, by its id (family 21), then sets the upstream.
   assert.match(r.text, /^PUSH CHECK: ready — ask the owner once$/m);
-  const command = commandOf(r.text);
-  assert.equal(command, `git -C ${top} push -u origin feature/three`);
-  runHanded(command);
+  const one = git(repo, ['rev-parse', 'HEAD']);
+  assert.equal(commandOf(r.text), `git -C ${top} push origin ${one}:refs/heads/feature/three`);
+  assert.equal(upstreamOf(r.text), `git -C ${top} branch --set-upstream-to=origin/feature/three feature/three`);
+  assert.ok(r.text.indexOf('UPSTREAM COMMAND: ') > r.text.indexOf('PUSH COMMAND: '), 'the upstream line comes after the push');
+  runHanded(r.text);
   assert.equal(git(repo, ['rev-list', '--count', 'origin/staging..origin/feature/three']), '1', 'the remote got one commit');
   assert.equal(git(repo, ['rev-parse', 'origin/feature/three^{tree}']), oldTree, 'with the same tree');
+  assert.equal(git(repo, ['rev-parse', '@{u}']), one, 'the upstream is set, on that one commit');
   // The old tip is kept, with the one command that puts it back.
   assert.equal(git(repo, ['rev-parse', 'refs/sanad/before-one-commit/feature/three']), oldHead);
   assert.ok(r.lines.includes(`PUSH CHECK: the old commits are kept; to put them back: git -C ${top} reset --soft ${oldHead}`), r.text);
@@ -97,34 +109,81 @@ test('[item 50] a hand-over push on a branch with three commits gives a command 
 
 test('[item 50] the guard is asked about the one commit, and push-check run again changes nothing', async () => {
   const { repo, top } = fixture(3);
+  const old = git(repo, ['rev-parse', 'HEAD']);
   const seen = [];
   const r = await pushCheck(top, ['--base', 'staging'], ({ command, cwd }) => { seen.push({ command, head: git(cwd, ['rev-parse', 'HEAD']) }); return ALLOW; });
   assert.equal(r.code, 0, r.text);
   const one = git(repo, ['rev-parse', 'HEAD']);
-  assert.ok(seen.length >= 1 && seen.every((s) => s.head === one), JSON.stringify(seen));
+  // 2026-12-16 (Codex review PR 113, family 21): the guard is asked first on the current HEAD (nothing is folded until it
+  // says ready there), then again on the one commit; the last answer, the one the handed command rests on, is on that id.
+  const pushes = seen.filter((s) => / push /.test(s.command));
+  assert.ok(pushes.length >= 2, JSON.stringify(seen));
+  assert.ok(pushes[0].command.includes(`${old}:refs/heads/feature/three`) && pushes[0].head === old, JSON.stringify(seen));
+  const last = pushes[pushes.length - 1];
+  assert.ok(last.command.includes(`${one}:refs/heads/feature/three`) && last.head === one, JSON.stringify(seen));
   const again = await pushCheck(top, ['--base', 'staging']);
   assert.doesNotMatch(again.text, /one commit —/, again.text);
   assert.equal(git(repo, ['rev-parse', 'HEAD']), one);
 });
 
-test('[item 50] without --base the commits are counted from the base the guard uses (staging here)', async () => {
+// 2026-12-16 (Codex review PR 113, family 21): there is no fallback base any more. Without --base nothing is folded, and
+// the line says the printed step passes the task's own base; the push of the current id is still handed over.
+test('[item 50] without --base nothing is folded: there is no fallback base', async () => {
   const { repo, top } = fixture(3);
+  const head = git(repo, ['rev-parse', 'HEAD']);
   const r = await pushCheck(top);
-  assert.match(r.text, /one commit — made: the 3 commits since the merge base with origin\/staging /, r.text);
-  assert.equal(git(repo, ['rev-list', '--count', 'origin/staging..HEAD']), '1');
+  assert.deepEqual(leftAsIs(r.text), ['PUSH CHECK: one commit — left as it is: no base was given: the printed step passes the task\'s own base (--base); there is no other'], r.text);
+  assert.doesNotMatch(r.text, /one commit — made/, r.text);
+  assert.equal(git(repo, ['rev-parse', 'HEAD']), head);
+  assert.equal(git(repo, ['rev-list', '--count', 'origin/staging..HEAD']), '3');
+  assert.equal(commandOf(r.text), `git -C ${top} push origin ${head}:refs/heads/feature/three`);
 });
 
 // ---- 2. a branch already on the remote ----------------------------------------------------------------------------
+// 2026-12-16 (Codex review PR 113, family 21): a branch that was, or may have been, pushed is never folded at all (the old
+// rule folded its new commits on top of the pushed one). Each fact that says "pushed" stops it alone.
 
-test('[item 50] a pushed branch: only the new commits become one, on top of the pushed one, which is never rewritten', async () => {
+test('[item 50] a pushed branch with a tracking ref is left as it is; the pushed commit is never rewritten', async () => {
   const { repo, top } = fixture(4, { pushed: 1 });
-  const pushed = git(repo, ['rev-parse', 'origin/feature/three']), oldTree = git(repo, ['rev-parse', 'HEAD^{tree}']);
+  const pushed = git(repo, ['rev-parse', 'origin/feature/three']), head = git(repo, ['rev-parse', 'HEAD']);
   const r = await pushCheck(top, ['--base', 'staging']);
-  assert.match(r.text, /one commit — made: the 3 commits since origin\/feature\/three are now one commit [0-9a-f]{10}, with the same tree [0-9a-f]{10} and the message of [0-9a-f]{10} \("fix: step 2"\)/, r.text);
-  assert.equal(git(repo, ['rev-parse', 'HEAD^']), pushed, 'the pushed commit is its parent');
-  assert.equal(git(repo, ['rev-parse', 'HEAD^{tree}']), oldTree);
-  runHanded(commandOf(r.text));   // a plain push, no force: the remote moves on by one commit
-  assert.equal(git(repo, ['rev-list', '--count', `${pushed}..origin/feature/three`]), '1');
+  assert.deepEqual(leftAsIs(r.text), ['PUSH CHECK: one commit — left as it is: feature/three has a tracking ref (refs/remotes/origin/feature/three), or the refs cannot be read: a branch that may be pushed is never rewritten'], r.text);
+  assert.equal(git(repo, ['rev-parse', 'HEAD']), head);
+  assert.equal(git(repo, ['rev-list', '--count', `${pushed}..HEAD`]), '3', 'its new commits stay as they are');
+  runHanded(r.text);   // a plain push, no force: the remote moves on to the same commits
+  assert.equal(git(repo, ['rev-parse', 'origin/feature/three']), head);
+});
+
+test('[item 50] a branch the remote has, with no tracking ref and no upstream setting, is left as it is (git ls-remote)', async () => {
+  const { repo, top } = fixture(3, { pushed: 1 });
+  git(repo, ['update-ref', '-d', 'refs/remotes/origin/feature/three']);
+  git(repo, ['branch', '--unset-upstream', 'feature/three']);
+  const head = git(repo, ['rev-parse', 'HEAD']);
+  const r = await pushCheck(top, ['--base', 'staging']);
+  assert.deepEqual(leftAsIs(r.text), ['PUSH CHECK: one commit — left as it is: origin already has feature/three: its pushed commits are never rewritten'], r.text);
+  assert.equal(git(repo, ['rev-parse', 'HEAD']), head);
+});
+
+test('[item 50] a branch with only an upstream setting (never pushed) is left as it is', async () => {
+  const { repo, top } = fixture(3);
+  git(repo, ['config', 'branch.feature/three.remote', 'origin']);
+  git(repo, ['config', 'branch.feature/three.merge', 'refs/heads/feature/three']);
+  const head = git(repo, ['rev-parse', 'HEAD']);
+  const r = await pushCheck(top, ['--base', 'staging']);
+  assert.deepEqual(leftAsIs(r.text), ['PUSH CHECK: one commit — left as it is: feature/three has an upstream setting (branch.feature/three.merge or .remote): a branch that may be pushed is never rewritten'], r.text);
+  assert.equal(git(repo, ['rev-parse', 'HEAD']), head);
+});
+
+test('[item 50] a remote that does not answer whether it has the branch: left as it is', async () => {
+  const { repo, top } = fixture(3);
+  const head = git(repo, ['rev-parse', 'HEAD']);
+  const r = await pushCheck(top, ['--base', 'staging', '--remote', 'nowhere']);
+  // The base is read on the named remote: with no refs/remotes/nowhere/staging the base itself is not here.
+  assert.deepEqual(leftAsIs(r.text), ['PUSH CHECK: one commit — left as it is: the task\'s base nowhere/staging is not here'], r.text);
+  git(repo, ['update-ref', 'refs/remotes/nowhere/staging', git(repo, ['rev-parse', 'origin/staging'])]);
+  const r2 = await pushCheck(top, ['--base', 'staging', '--remote', 'nowhere']);
+  assert.deepEqual(leftAsIs(r2.text), ['PUSH CHECK: one commit — left as it is: nowhere did not answer whether it has feature/three (git ls-remote)'], r2.text);
+  assert.equal(git(repo, ['rev-parse', 'HEAD']), head);
 });
 
 // ---- 3. everything else is left as it is ------------------------------------------------------------------------
@@ -138,8 +197,10 @@ test('[item 50] uncommitted work: nothing is folded in, and push-check says why'
   assert.equal(git(repo, ['rev-parse', 'HEAD']), head);
 });
 
-test('[item 50] a merge among the new commits of a pushed branch is left as it is', async () => {
-  const { repo, top } = fixture(2, { pushed: 1 });
+// 2026-12-16 (Codex review PR 113, family 21): a pushed branch is now left as it is for being pushed, so the merge is shown
+// on a branch never pushed, where the merge alone stops the fold; the range is counted from the task's base.
+test('[item 50] a merge among the new commits is left as it is', async () => {
+  const { repo, top } = fixture(2);
   git(repo, ['checkout', '-q', 'staging']);
   fs.writeFileSync(path.join(repo, 'NEWS.md'), 'News.\n');
   git(repo, ['add', '--', 'NEWS.md']); git(repo, ['commit', '-q', '-m', 'docs: news']); git(repo, ['push', '-q', 'origin', 'staging']);
@@ -147,7 +208,7 @@ test('[item 50] a merge among the new commits of a pushed branch is left as it i
   git(repo, ['merge', '-q', '--no-edit', 'staging']);
   const head = git(repo, ['rev-parse', 'HEAD']);
   const r = await pushCheck(top, ['--base', 'staging']);
-  assert.match(r.text, /^PUSH CHECK: one commit — left as it is: 3 new commits on origin\/feature\/three, and one is a merge commit: one plain commit in their place would drop the merge$/m, r.text);
+  assert.deepEqual(leftAsIs(r.text), ['PUSH CHECK: one commit — left as it is: 3 commits since the merge base with origin/staging, and one is a merge commit (or the range cannot be read): one plain commit in their place would drop the merge'], r.text);
   assert.equal(git(repo, ['rev-parse', 'HEAD']), head);
 });
 
@@ -176,16 +237,28 @@ test('[item 50] the real push guard answers the same for the three commits and f
     msg('assistant', [{ type: 'tool_use', id: 'bound', name: 'Bash', input: { command: `${evidence} --spec fixture.json` } }]),
     msg('user', [{ type: 'tool_result', tool_use_id: 'bound', content: 'CHECK_COMPLETED ' + JSON.stringify(check), is_error: false }]),
   ].map((e) => JSON.stringify(e)).join('\n') + '\n');
-  const ask = () => sanad.askPushGuard({ command: `git -C ${top} push -u origin feature/three`, cwd: top, transcriptPath: log });
-  const before = ask();
+  // 2026-12-16 (Codex review PR 113, family 21): the guard judges the push of one commit id (the handed command), and the
+  // branch is folded only after the guard already says ready on the current HEAD.
+  const ask = (id) => sanad.askPushGuard({ command: `git -C ${top} push origin ${id}:refs/heads/feature/three`, cwd: top, transcriptPath: log });
+  const old = git(repo, ['rev-parse', 'HEAD']);
+  const before = ask(old);
+  assert.equal(before.decision, 'deny', 'no review yet: the real guard refuses the three commits');
+  // The real guard does not say ready: nothing is folded (a change that is not ready is never rewritten first).
   const lines = [];
   assert.equal(typeof sanad.makeOneCommit, 'function', 'sanad.mjs makes the PR one commit before it hands the push over');
   await sanad.pushCheck(['--repo', top, '--base', 'staging', '--session-log', log], (l) => lines.push(l));
-  assert.match(lines.join('\n'), /one commit — made: the 3 commits/);
-  const after = ask();
+  assert.deepEqual(leftAsIs(lines.join('\n')), ['PUSH CHECK: one commit — left as it is: the push guard does not say ready on this commit yet: run the checks below on it, then push-check again'], lines.join('\n'));
+  assert.equal(git(repo, ['rev-parse', 'HEAD']), old);
+  // Folded where the guard says ready (a stand-in), the real guard answers the one commit as it answered the three.
+  const r = await pushCheck(top, ['--base', 'staging']);
+  assert.match(r.text, /one commit — made: the 3 commits/, r.text);
+  const one = git(repo, ['rev-parse', 'HEAD']);
+  assert.notEqual(one, old);
+  const after = ask(one);
   assert.equal(after.decision, before.decision, `${before.reason}\n---\n${after.reason}`);
-  assert.equal(after.reason, before.reason);
-  assert.equal(after.decision, 'deny', 'no review yet: the guard still refuses, as it did for the three commits');
+  // The same reason, but for the commit id each push names.
+  const plain = (text, id) => text.split(id).join('<id>').split(id.slice(0, 10)).join('<id>').split(id.slice(0, 7)).join('<id>');
+  assert.equal(plain(after.reason, one), plain(before.reason, old));
 });
 
 // ---- the page ---------------------------------------------------------------------------------------------------

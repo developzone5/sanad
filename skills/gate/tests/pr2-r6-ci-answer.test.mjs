@@ -6,6 +6,7 @@
 // can never set the answer." Also the two findings of the Codex re-check r2 that are not about the reader: F4 (the focused
 // tests and the suite are one command: one run) and F6 (a saved ssh command in another folder there is not the root suite).
 // Everything runs in temp folders: no real state folder, session log or git setting is read or written.
+import './safe-env.mjs';
 import './neutral-git-config.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';

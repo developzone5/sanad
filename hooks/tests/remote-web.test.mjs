@@ -1,3 +1,4 @@
+import '../../skills/gate/tests/safe-env.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';

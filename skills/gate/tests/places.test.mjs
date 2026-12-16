@@ -1,6 +1,7 @@
 // 2026-11-12: "before code, list every place that uses the rule or data you change, by search" was text
 // only, and was skipped: a date rule was fixed on the "schedule" path and missed on the "publish now"
 // path, and a teammate found it. places.mjs makes the list by search and checks every place has an outcome.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

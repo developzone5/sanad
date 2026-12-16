@@ -1,6 +1,7 @@
 // 2026-11-12: a check that runs over ssh inside the test machine's one shared clone must be bound to the
 // code that clone holds. Before, the receipt was bound to the local folder only: when another task put
 // its code on the test machine (before or during the run), the run still "passed" for this folder.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

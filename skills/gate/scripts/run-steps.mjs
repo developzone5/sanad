@@ -409,7 +409,9 @@ async function handover(c, f, print) {
   try {
     const { writeHandover } = await import('./split.mjs');
     const h = await writeHandover({ notes: c.notes, repo: f.top });
-    print(`HANDOVER: ${slash(h.file)} · done ${h.counts.done}, open and not proven ${h.counts.open}, lines of later PRs ${h.counts.coming}`);
+    // 2026-12-16 (Codex review PR 113, family 26): split.mjs's own line (h.line). The handover judges nothing done, so
+    // a "done" count here printed "done not judged here".
+    print(h.line);
   } catch (error) { print(`HANDOVER: not written (${String(error && error.message || error).split(/\r?\n/)[0]})`); }
 }
 

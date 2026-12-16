@@ -632,48 +632,104 @@ const isCs = (file) => /\.cs$/i.test(file);
 //   - a `def test…(` (or `async def test…(`) at the start of a line: { titles: [name], suites: [] };
 //   - a `def test…(` at the body's own indent inside a class at the start of a line whose name starts with Test or whose
 //     bases name TestCase: { titles: [name], suites: [class] }.
-// A test (or its class) with a skip or xfail decorator right above it is skipped: in testSpans only, marked, as a skipped
-// JavaScript test is. Lines inside a triple-quoted string are not read. A test ends at its last line before the next line
+// A test (or its class) with an unconditional skip decorator right above it is skipped: in testSpans only, marked, as a
+// skipped JavaScript test is. Lines inside a triple-quoted string are not read (see the family 6 note below). A test ends at its last line before the next line
 // of code at its own indent or less (a closing bracket alone on its line does not end it). Anything else (a nested
 // function, a test made at run time, a class inside a function) is not read: no test, as before.
 const isPy = (file) => /\.py$/i.test(file);
-function pythonSpans(text, file = '') {
+// 2026-12-16 (Codex review PR 113, family 6: D24, DS1, F7): one reader for red-proof.mjs (pythonTests) and this file.
+//   - A triple quote opens a string only at the start of a code statement (the first word of a line, after an optional
+//     r/b/u/f prefix), never on or after a `#` and never inside a one-line '…' or "…" string (pyScan). A comment with an odd
+//     """ hid every later test of the file, so the new tests there were never asked for evidence.
+//   - When the file's triple quotes cannot be paired for certain (a multi-line string opened after other code, a one-line
+//     string left open at the line's end, a string still open at the file's end), the file is read again with no string
+//     and no skip mark: every `def test…` line counts as a running test (more evidence asked, never less).
+//   - Only an unconditional @pytest.mark.skip or @unittest.skip marks a test (or a class) skipped. skipif, skipIf,
+//     skipUnless, xfail and expectedFailure may run the test, so it counts as running and a new one is asked for evidence.
+const PY_SKIP = /^@\s*(?:pytest\.mark\.skip|unittest\.skip)\b(?![\w.])/;
+// The index of the closing `q` (a triple quote) at or after `from`, a backslash escaping the next character; -1: none.
+function pyClose(line, from, q) {
+  for (let j = from; j < line.length; j++) {
+    if (line[j] === '\\') { j++; continue; }
+    if (line.startsWith(q, j)) return j;
+  }
+  return -1;
+}
+// One line's code from `from`: { open, unsure }. open: the triple quote a statement-start string leaves open at the line's
+// end ('' for none). unsure: a quote this reader cannot pair for certain on this line.
+function pyScan(line, from, startOk) {
+  const start = from + (line.slice(from).length - line.slice(from).trimStart().length);
+  for (let i = from; i < line.length; i++) {
+    const c = line[i];
+    if (c === '#') break;
+    if (c !== '"' && c !== "'") continue;
+    if (line.startsWith(c.repeat(3), i)) {
+      const q = c.repeat(3);
+      const close = pyClose(line, i + 3, q);
+      if (close >= 0) { i = close + 2; continue; }
+      return startOk && /^[rRbBuUfF]{0,2}$/.test(line.slice(start, i)) ? { open: q, unsure: false } : { open: '', unsure: true };
+    }
+    let j = i + 1;
+    for (; j < line.length && line[j] !== c; j++) if (line[j] === '\\') j++;
+    if (j >= line.length) return { open: '', unsure: true };
+    i = j;
+  }
+  return { open: '', unsure: false };
+}
+export function pythonSpans(text, file = '') {
+  return pythonRead(text, file, true) || pythonRead(text, file, false);
+}
+// `sure`: strings and skip marks are read, and null comes back when the quotes cannot be paired. Not sure: every line is
+// code, nothing is skipped, and a `def test…` at any indent is a test (in the last class written at the line's start, if any).
+function pythonRead(text, file, sure) {
   const lines = String(text).split(/\r?\n/);
   const spans = [];
-  const SKIP = /^@\s*(?:pytest\.mark\.)?(?:skip|skipif|xfail)\b|^@\s*unittest\.(?:skip|skipIf|skipUnless|expectedFailure)\b/;
-  const quotes = (s, q) => s.split(q).length - 1;
   let inString = '';
   let klass = null;   // { name, skipped, body } of the class being read, body = its body's indent (-1: not yet)
+  let anyClass = '';  // not sure: the last class written at the start of a line
   let pending = [];   // the decorator lines above the next def or class: { indent, skip }
   let open = [];      // the tests whose end is not known yet: { span, indent }
   let last = 0;       // the newest line (1-based) of code or of a string's text
   const closeAt = (indent) => { open = open.filter((o) => { if (o.indent < indent) return true; o.span.end = Math.max(o.span.line, last); return false; }); };
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i].replace(/\s+$/, '');
-    if (inString) { if (line.trim()) last = i + 1; if (quotes(line, inString) % 2 === 1) inString = ''; continue; }
-    const t3 = quotes(line, '"""') % 2 === 1 ? '"""' : quotes(line, "'''") % 2 === 1 ? "'''" : '';
-    if (!line.trim() || /^\s*#/.test(line)) { if (t3) inString = t3; continue; }
+    if (inString) {
+      if (line.trim()) last = i + 1;
+      const close = pyClose(line, 0, inString);
+      if (close < 0) continue;
+      inString = '';
+      if (pyScan(line, close + 3, false).unsure) return null;
+      continue;
+    }
+    if (!line.trim() || /^\s*#/.test(line)) continue;
+    const scan = sure ? pyScan(line, 0, true) : { open: '', unsure: false };
+    if (scan.unsure) return null;
     const indent = line.length - line.trimStart().length;
     const code = line.trimStart();
     if (!/^[)\]}]/.test(code)) closeAt(indent);
     if (indent === 0 && !code.startsWith('@')) klass = null;
     if (klass && klass.body < 0 && indent > 0) klass.body = indent;
     if (code.startsWith('@')) {
-      pending.push({ indent, skip: SKIP.test(code) });
+      pending.push({ indent, skip: sure && PY_SKIP.test(code) });
     } else {
       const def = /^(?:async\s+)?def\s+(test\w*)\s*\(/.exec(code);
       const cls = indent === 0 ? /^class\s+(\w+)\s*(?:\(([^)]*)\))?\s*:/.exec(code) : null;
       const skipped = pending.some((p) => p.indent === indent && p.skip);
       let span = null;
-      if (cls) klass = /^Test/.test(cls[1]) || /\bTestCase\b/.test(cls[2] || '') ? { name: cls[1], skipped, body: -1 } : { name: '', skipped: true, body: -1 };
+      if (cls) {
+        klass = /^Test/.test(cls[1]) || /\bTestCase\b/.test(cls[2] || '') ? { name: cls[1], skipped, body: -1 } : { name: '', skipped: true, body: -1 };
+        anyClass = cls[1];
+      } else if (!sure && /^(?:async\s+)?def\b/.test(code) && indent === 0) anyClass = '';
+      if (!sure) { if (def) span = { file, line: i + 1, end: i + 1, titles: [def[1]], suites: indent > 0 && anyClass ? [anyClass] : [], skipped: false }; }
       else if (def && indent === 0) span = { file, line: i + 1, end: i + 1, titles: [def[1]], suites: [], skipped };
       else if (def && klass && klass.name && indent === klass.body) span = { file, line: i + 1, end: i + 1, titles: [def[1]], suites: [klass.name], skipped: skipped || klass.skipped };
       if (span) { spans.push(span); open.push({ span, indent }); }
       if (cls || def || (!/^[)\]}]/.test(code) && pending.some((p) => p.indent >= indent))) pending = pending.filter((p) => p.indent < indent);
     }
     last = i + 1;
-    if (t3) inString = t3;
+    if (scan.open) inString = scan.open;
   }
+  if (inString) return null;
   closeAt(-1);
   return spans;
 }

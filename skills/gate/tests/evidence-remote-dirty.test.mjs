@@ -2,6 +2,7 @@
 // test machine's clone also read its changed files, and the caller threw them away: only the committed tree
 // was compared. A tracked file changed there DURING the run leaves that tree as it was, so the run still gave
 // a "passed" receipt for code nobody committed. Changed files there after the check now fail the receipt.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

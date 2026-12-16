@@ -174,11 +174,27 @@ test('item 5: the owner\'s short reply is accepted: a one-word size-down and a o
   const below = ['tiny', 'small', 'medium', 'big'].slice(0, ['tiny', 'small', 'medium', 'big'].indexOf(tool));
   assert.ok(below.length, `the size check gave ${tool}: a size below it exists`);
   // Review F8: a short reply counts when it is the owner's whole newest message in the session; else it is refused.
-  const log = (...said) => { const file = path.join(fx.dir, `log-${++cases}.jsonl`); fs.writeFileSync(file, said.map((t, i) => JSON.stringify({ type: 'user', message: { role: 'user', content: t }, timestamp: new Date(Date.UTC(2026, 11, 12, 9, 0, i)).toISOString(), origin: { kind: 'human' }, userType: 'external', promptId: 'p' + i }) + '\n').join('')); return file; };
-  const notTyped = await say('--files', 'web/a.ts,Api/b.cs', '--names', 'a', '--down', below[0], '--words', 'go', '--transcript', log('size it down?', 'wait, do not go yet'));
+  // 2026-12-16 (Codex review PR 113, family 28): and only as his plain yes to Sanad's own saved yes/no question, the last
+  // line of Sanad's message right before it, saved before he answers. So the task's folder holds the saved question,
+  // Sanad's message ends with it, and the log's times come after the save (the old log had the owner's messages alone).
+  const QUESTION = `Size it down to ${below[0]}?`;
+  const asked = spawnSync(process.execPath, [path.join(scripts, 'notes.mjs'), 'ask-yn', '--question', QUESTION, '--notes', fx.notes], { encoding: 'utf8', windowsHide: true });
+  assert.equal(asked.status, 0, asked.stdout + asked.stderr);
+  const base = Date.now() + 2000;
+  const log = (...said) => {
+    const file = path.join(fx.dir, `log-${++cases}.jsonl`);
+    const rows = [{ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: `The change is ${tool}.\n${QUESTION}` }] }, timestamp: new Date(base).toISOString() },
+      ...said.map((t, i) => ({ type: 'user', message: { role: 'user', content: t }, timestamp: new Date(base + (i + 1) * 1000).toISOString(), origin: { kind: 'human' }, userType: 'external', promptId: 'p' + i }))];
+    fs.writeFileSync(file, rows.map((r) => JSON.stringify(r) + '\n').join(''));
+    return file;
+  };
+  const notTyped = await say('--files', 'web/a.ts,Api/b.cs', '--names', 'a', '--down', below[0], '--words', 'go', '--transcript', log('wait, do not go yet'));
   assert.equal(notTyped.code, 2, notTyped.out);
   assert.match(notTyped.out, /SIZE: not saved — "go" is under 8 characters: short words count only when they are the owner's whole newest message/);
-  const down = await say('--files', 'web/a.ts,Api/b.cs', '--names', 'a', '--down', below[0], '--words', 'go', '--transcript', log('size it down?', 'go'));
+  // A "go" he then overtook with another message is refused too.
+  const overtaken = await say('--files', 'web/a.ts,Api/b.cs', '--names', 'a', '--down', below[0], '--words', 'go', '--transcript', log('go', 'and also the export page'));
+  assert.equal(overtaken.code, 2, overtaken.out);
+  const down = await say('--files', 'web/a.ts,Api/b.cs', '--names', 'a', '--down', below[0], '--words', 'go', '--transcript', log('go'));
   assert.equal(down.code, 0, down.out);
   assert.match(down.out, new RegExp(`SIZE DOWN: ${tool} → ${below[0]} — the owner's words: "go"`));
   // Still refused with no words at all.

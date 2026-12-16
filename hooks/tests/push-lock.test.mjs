@@ -1,6 +1,7 @@
 // push-lock.cjs (2026-11-25, owner batch x task 3): a git pre-push hook that asks the push guard about a push typed
 // outside Claude. Real git, a real bare remote, the real hook process and the real policy-guard.js; the state folder,
 // the home folder and the session roots are temp folders, so no real session or record is read or written.
+import '../../skills/gate/tests/safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

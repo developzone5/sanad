@@ -1,5 +1,6 @@
 // PR 3 item 3 (D5): expert guides by stack. guidesFor(stack) names the exact playbook files of the stack and the seats
 // it calls for; `stack.mjs --guides` prints the paths. An unproven stack gets no playbook, and the line says why.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

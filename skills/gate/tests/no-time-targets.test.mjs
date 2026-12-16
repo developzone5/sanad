@@ -6,6 +6,7 @@
 // read here still set no minutes.
 // 2026-12-10 (plugin PR, Part 4): the test of the pages' and prompts' words went (no tool acts on them); the budgets
 // file staying gone is what a tool would read.
+import './safe-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';

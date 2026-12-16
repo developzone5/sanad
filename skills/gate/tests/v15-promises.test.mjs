@@ -18,9 +18,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { PATHS, readPromises, checkLines, notCheckedLine, readReport, breakerWhy, buildBreakerBrief, BREAKER_ROLE, launchBlock } from '../scripts/promises.mjs';
+import { PATHS, readPromises, checkLines, notCheckedLine, readReport, breakerWhy, buildBreakerBrief, BREAKER_ROLE, launchBlock, promisesHash } from '../scripts/promises.mjs';
 import { buildLaunch, buildRecheckLaunch } from '../scripts/review-brief.mjs';
-import { PLAN_SHAPE } from '../scripts/steps.mjs';
+import { PLAN_SHAPE, PLAN_HEADINGS } from '../scripts/steps.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const scripts = path.join(here, '..', 'scripts');
@@ -72,14 +72,26 @@ test('[1.5.0 48] the promise breaker\'s report counts only for the final tree: n
   assert.match(breakerWhy(dir, tree, { repo: '/r', base: 'origin/main' }), /^the promise breaker has not reported: run it beside the reviewers: node "\S+promises\.mjs" brief --notes "\S+" --repo "\/r" --base "origin\/main", then the launch line it prints$/);
   write(`${dir}/promise-breaker.md`, 'I looked at the code.\n');
   assert.equal(readReport(dir, tree).state, 'unfinished');
-  write(`${dir}/promise-breaker.md`, `PROMISES TREE: ${tree}\n`);
+  // 2026-12-16 (Codex review PR 113, family 5): the tree line names the tree AND the sha256 of promises.md, and only the
+  // exact report counts: a break beside a verdict line is no longer "broken" but unfinished.
+  const sha = promisesHash(dir);
+  assert.match(sha, /^[0-9a-f]{64}$/);
+  write(`${dir}/promise-breaker.md`, `PROMISES TREE: ${tree} ${sha}\n`);
   assert.equal(readReport(dir, tree).state, 'unfinished', 'a tree line with no verdict is not finished');
-  write(`${dir}/promise-breaker.md`, `PROMISES TREE: ${'b'.repeat(40)}\nPROMISES: none broken\n`);
+  write(`${dir}/promise-breaker.md`, `PROMISES TREE: ${tree}\nPROMISES: none broken\n`);
+  assert.equal(readReport(dir, tree).state, 'unfinished', 'a tree line without the promises hash is not the exact report');
+  write(`${dir}/promise-breaker.md`, `PROMISES TREE: ${'b'.repeat(40)} ${sha}\nPROMISES: none broken\n`);
   assert.match(breakerWhy(dir, tree), /the promise breaker's report is for another tree \(bbbbbbbbbb\), not this one/);
-  write(`${dir}/promise-breaker.md`, `\`\`\`\nPROMISES TREE: ${tree}\nPROMISE BROKEN: P1 | src/mail.mjs:14 | after the last retry the error text holds the job's data with the password\nPROMISES: none broken\n\`\`\`\n`);
-  assert.equal(readReport(dir, tree).state, 'broken', 'a break wins over a verdict line');
+  write(`${dir}/promise-breaker.md`, `PROMISES TREE: ${tree} ${'c'.repeat(64)}\nPROMISES: none broken\n`);
+  assert.equal(readReport(dir, tree).state, 'other promises', 'a report on other promises holds none of these');
+  assert.notEqual(breakerWhy(dir, tree), '');
+  write(`${dir}/promise-breaker.md`, `\`\`\`\nPROMISES TREE: ${tree} ${sha}\nPROMISE BROKEN: P1 | src/mail.mjs:14 | after the last retry the error text holds the job's data with the password\nPROMISES: none broken\n\`\`\`\n`);
+  assert.equal(readReport(dir, tree).state, 'unfinished', 'a break beside a verdict line is not the exact report');
+  assert.notEqual(breakerWhy(dir, tree), '', 'and it holds "ready"');
+  write(`${dir}/promise-breaker.md`, `\`\`\`\nPROMISES TREE: ${tree} ${sha}\nPROMISE BROKEN: P1 | src/mail.mjs:14 | after the last retry the error text holds the job's data with the password\n\`\`\`\n`);
+  assert.equal(readReport(dir, tree).state, 'broken');
   assert.match(breakerWhy(dir, tree), /^the promise breaker broke 1 promise\(s\) on this tree: P1 \| src\/mail\.mjs:14 \| after the last retry the error text holds the job's data with the password — fix each with a test, commit, and run it again/);
-  write(`${dir}/promise-breaker.md`, `\`\`\`\nPROMISES TREE: ${tree}\nPROMISES: none broken\n\`\`\`\n`);
+  write(`${dir}/promise-breaker.md`, `\`\`\`\nPROMISES TREE: ${tree} ${sha}\nPROMISES: none broken\n\`\`\`\n`);
   assert.equal(readReport(dir, tree).state, 'held');
   assert.equal(breakerWhy(dir, tree), '');
 });
@@ -127,7 +139,8 @@ test('[1.5.0 48] the promise breaker\'s brief holds the role, the final tree, th
   assert.ok(brief.startsWith(BREAKER_ROLE), brief);
   assert.match(brief, /You have one job: break a promise\./);
   assert.match(brief, /retries run out/);
-  assert.ok(brief.includes(`PROMISES TREE: ${tree}`), brief);
+  // 2026-12-16 (Codex review PR 113, family 5): the tree line the breaker copies names the promises' sha256 too.
+  assert.ok(brief.includes(`PROMISES TREE: ${tree} ${promisesHash(notes)}`), brief);
   assert.ok(brief.includes(SECRET), 'the promises, as the plan states them');
   assert.ok(brief.includes('+export const send = (job) => { throw new Error(`gave up on ${job.to}`); };'), 'the change, whole');
   assert.doesNotMatch(brief, /OTHER-REVIEW-TEXT|FIX-LIST-TEXT/, 'not the other reviews, not the notes or the fixes');
@@ -198,7 +211,8 @@ test('[1.5.0 48] walk: a change that holds a secret and has a retried job shows 
   assert.match(listed, /^ {4}path: retries run out \| not tested$/m, listed);
   assert.match(listed, /^PROMISE PATH NOT TESTED: P1 retries run out — the plan stop names it under NOT CHECKED/m, listed);
   // The plan stop: NOT CHECKED names the path, in plain words; the full plan file holds the whole path list.
-  write(`${notes}/plan.md`, '1. TASK: "A failed mail send is retried three times."\n');
+  // 2026-12-16 (Codex review PR 113, family 22): plan.md holds each of the seven headings once, with text under it.
+  write(`${notes}/plan.md`, PLAN_HEADINGS.map((h) => `## ${h}\n${h === 'TASK' ? '"A failed mail send is retried three times."' : `${h.toLowerCase()} in plain words`}\n`).join('\n'));
   write(`${notes}/plan-short.md`, '## WHAT I WILL DO\n- retry a failed mail three times, without the password in the job\n## WHAT CAN STOP IT\n## WHAT BREAKS ON DEPLOY\n## NOT CHECKED\n- whether the vault answers within the timeout\n## ADDED BY ME (NEEDS YOUR YES)\n## MY RECOMMENDATIONS\n');
   const shown = ok(tool('plan-stop.mjs', ['show', '--notes', notes]), 'plan-stop show').trimEnd().split(/\r?\n/);
   const at = shown.indexOf('NOT CHECKED');

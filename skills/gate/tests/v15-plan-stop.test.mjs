@@ -13,7 +13,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { SECTIONS, REPLY_LINE, notPlain, planStop } from '../scripts/plan-stop.mjs';
-import { STEPS, PLAN_SHAPE } from '../scripts/steps.mjs';
+import { STEPS, PLAN_SHAPE, PLAN_HEADINGS } from '../scripts/steps.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const tool = path.join(here, '..', 'scripts', 'plan-stop.mjs');
@@ -22,12 +22,16 @@ test.after(() => fs.rmSync(root, { recursive: true, force: true }));
 const run = (notes) => spawnSync(process.execPath, [tool, 'show', '--notes', notes], { encoding: 'utf8', windowsHide: true });
 const dir = (name) => { const d = path.join(root, name); fs.mkdirSync(d, { recursive: true }); return d; };
 const many = (word, n) => Array.from({ length: n }, (_, i) => `- ${word} finding number ${i + 1} in plain words`).join('\n');
-const FULL_PLAN = '1. TASK: "the owner\'s words"\n2. PR 1 — does: adds the check; PR 1 — serves: the login part\n';
+// 2026-12-16 (Codex review PR 113, family 22): the full plan holds each of the seven headings (steps.mjs PLAN_HEADINGS)
+// once, with text under it, and the rests-on and promises checks (--plan) pass on the notes; else nothing prints.
+const FULL_PLAN = PLAN_HEADINGS.map((h) => `## ${h}\n${h === 'TASK' ? '"the owner\'s words"' : h === 'PR PLAN' ? 'PR 1 — does: adds the check; PR 1 — serves: the login part' : `${h.toLowerCase()}: nothing for this change`}\n`).join('\n');
+const PROMISES = '# What this change promises\n- a refused sign-in shows a plain message | test: src/login.test.mjs, the refused sign-in test\n';
 
 test('[1.5.0 5, 6] a plan with many findings prints at most two lines per section in the chat, in the fixed order, and writes the rest to the full plan file', () => {
   const notes = dir('many');
   fs.writeFileSync(path.join(notes, 'plan.md'), FULL_PLAN);
   fs.writeFileSync(path.join(notes, 'rests-on.md'), '# What this change rests on\n- [rests on it] the sign-in service sends the user id | checked: a real token from the test server\n');
+  fs.writeFileSync(path.join(notes, 'promises.md'), PROMISES);
   fs.writeFileSync(path.join(notes, 'plan-short.md'), [
     '## WHAT I WILL DO', '- add the account check to sign-in', '- show a plain message when it fails', '- also log the refusal',
     '## WHAT CAN STOP IT', many('stop', 9),
@@ -73,9 +77,13 @@ test('[1.5.0 5, 6] a line with a file name, a path, a line number, a short code 
   ]) {
     const notes = dir(`bad-${Math.random().toString(36).slice(2)}`);
     fs.writeFileSync(path.join(notes, 'plan.md'), FULL_PLAN);
+    // 2026-12-16 (Codex review PR 113, family 22): every other part of the plan passes, so the bad line alone refuses it.
+    fs.writeFileSync(path.join(notes, 'rests-on.md'), '# What this change rests on\n- [rests on it] the sign-in service sends the user id | checked: a real token from the test server\n');
+    fs.writeFileSync(path.join(notes, 'promises.md'), PROMISES);
     fs.writeFileSync(path.join(notes, 'plan-short.md'), SECTIONS.map((s, i) => `## ${s}\n${i === 1 ? `- ${bad}\n` : i === 0 ? '- add the check\n' : ''}`).join(''));
     const r = run(notes);
     assert.equal(r.status, 1, bad);
+    assert.equal(r.stdout.trim().split(/\r?\n/).length, 1, `only the bad line is refused\n${r.stdout}`);
     assert.match(r.stdout, /^PLAN STOP: refused — WHAT CAN STOP IT: ".*" is not short and plain/m, bad);
     assert.match(r.stdout, why, bad);
     assert.equal(fs.existsSync(path.join(notes, 'plan-full.md')), false, bad);

@@ -87,7 +87,13 @@ function logOf(entries) {
   fs.writeFileSync(file, entries.map((e) => JSON.stringify(e)).join('\n') + '\n');
   return file;
 }
-const PUSH = `git -C ${top} push -u origin feature/one`;
+// 2026-12-16 (Codex review PR 113, family 21): the handed push pushes the commit id the guard judged, then a second line
+// sets the upstream the PR check reads; `push -u origin <branch>` is gone. The branch has one commit: nothing is folded.
+const HEAD_ID = git(['rev-parse', 'HEAD']);
+const PUSH = `git -C ${top} push origin ${HEAD_ID}:refs/heads/feature/one`;
+const UPSTREAM = `git -C ${top} branch --set-upstream-to=origin/feature/one feature/one`;
+// The label before a check's command: "Run" only for a command the guard marks runnable as written (hooks builder).
+const LABELED = /^PUSH CHECK: .+ — .+\. (?:Run|Next|Command form \(fill in each <…> first\)|Command): .+/;
 /** The guard as the host runs it: no marker. */
 function hostGuard(command, transcriptPath) {
   const input = { hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd: top, transcript_path: transcriptPath, session_id: path.basename(transcriptPath, '.jsonl'), tool_input: { command } };
@@ -134,7 +140,8 @@ test('[item 28] not ready: one line per missing check, each with its command; th
   assert.match(lines[1], /^PUSH CHECK: not ready — \d+ thing\(s\) left\. Run each command below yourself, then run this push-check again; ask the owner nothing until it says ready\.$/);
   const left = lines.slice(2);
   assert.ok(left.length >= 2, text);
-  for (const l of left) assert.match(l, /^PUSH CHECK: .+ — .+\. Run: .+/);
+  // 2026-12-16 (Codex review PR 113, hooks builder): each line names its command; "Run:" only for one runnable as written.
+  for (const l of left) assert.match(l, LABELED);
   assert.ok(left.some((l) => /the review line `REVIEW: PASS`/.test(l) && /notes\.mjs verdict --review/.test(l)), text);
   assert.ok(left.some((l) => /the gate line `GATE: PASS`/.test(l) && /notes\.mjs verdict --gate/.test(l)), text);
   assert.ok(left.some((l) => /independent reviewer run/.test(l) && /review-brief\.mjs --pin/.test(l)), text);
@@ -146,7 +153,11 @@ test('[item 28] ready: the exact push and draft PR commands, and the one line th
   assert.equal(code, 0, text);
   assert.ok(lines.includes(PUSH_READY), text);
   assert.ok(lines.includes('PUSH COMMAND: ' + PUSH), text);
+  // 2026-12-16 (Codex review PR 113, family 21): the push, then the upstream, then the PR, in that order.
+  assert.ok(lines.includes('UPSTREAM COMMAND: ' + UPSTREAM), text);
+  assert.ok(lines.indexOf('PUSH COMMAND: ' + PUSH) < lines.indexOf('UPSTREAM COMMAND: ' + UPSTREAM), text);
   assert.ok(lines.includes(`PR COMMAND: cd ${top} && gh pr create --draft --base staging --title "<the PR title>" --body-file <the PR text file>`), text);
+  assert.ok(lines.indexOf('UPSTREAM COMMAND: ' + UPSTREAM) < lines.findIndex((l) => l.startsWith('PR COMMAND: ')), text);
   // The task's base ref (as the step line passes it) names the same PR base.
   const ref = await runPushCheck(logOf(STATES['every check done']), ['--base', 'origin/staging']);
   assert.equal(ref.code, 0, ref.text);
@@ -159,12 +170,13 @@ test('[item 28] leftover review notes are among what push-check names, with the 
   const noteCheck = 'node /p/skills/gate/scripts/note-check.mjs --brief --notes /n --reports /n/review-codex.md --repo /r';
   const answer = 'node /p/skills/gate/scripts/notes.mjs answer --refuted N4 --repo /r';
   const guard = () => ({ decision: 'deny', reason: 'Blocked by policy-guard: a reviewer note has no outcome yet, so this cannot be published. Check: …', denied: ['a reviewer note has no outcome yet, so this cannot be published. Check: …'], asked: [],
-    checks: [{ kind: 'notes', check: 'an outcome for reviewer notes N2, N3', state: 'open', command: noteCheck, after: 'launch its LAUNCH line' }, { kind: 'notes-answer', check: 'the answer line of refuted note N4', state: 'refuted by the note check, not answered yet', command: answer, after: '' }] });
+    // 2026-12-16 (Codex review PR 113, hooks builder): "Run:" only for a check the guard marks run: true; else "Command:".
+    checks: [{ kind: 'notes', check: 'an outcome for reviewer notes N2, N3', state: 'open', command: noteCheck, after: 'launch its LAUNCH line', run: true }, { kind: 'notes-answer', check: 'the answer line of refuted note N4', state: 'refuted by the note check, not answered yet', command: answer, after: '' }] });
   const lines = [];
   const code = await pushCheck(['--repo', top, '--session-log', logOf([])], (l) => lines.push(l), { guard });
   assert.equal(code, 1);
   assert.ok(lines.includes(`PUSH CHECK: open — an outcome for reviewer notes N2, N3. Run: ${noteCheck} (launch its LAUNCH line)`), lines.join('\n'));
-  assert.ok(lines.includes(`PUSH CHECK: refuted by the note check, not answered yet — the answer line of refuted note N4. Run: ${answer}`), lines.join('\n'));
+  assert.ok(lines.includes(`PUSH CHECK: refuted by the note check, not answered yet — the answer line of refuted note N4. Command: ${answer}`), lines.join('\n'));
   assert.ok(!lines.includes(PUSH_READY));
 });
 
@@ -200,7 +212,10 @@ const WALKS = [
       const asked = node(['ask-yn', '--question', question, '--notes', notes]);
       assert.equal(asked.status, 0, asked.stdout + asked.stderr);
       const before = transcriptPath ? fs.readFileSync(transcriptPath, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
-      const log = logOf([...before, say('What changed: one route.\nHow it was checked: GATE: PASS.\nRisk: low.\n' + question), msg('user', said)]);
+      // 2026-12-16 (Codex review PR 113, family 28): the reply counts only when the log places it after the question was
+      // saved (its timestamp), so the question and the reply carry the time they were written, as the host's log does.
+      const at = new Date().toISOString();
+      const log = logOf([...before, { ...say('What changed: one route.\nHow it was checked: GATE: PASS.\nRisk: low.\n' + question), timestamp: at }, { ...msg('user', said), timestamp: at }]);
       const got = node(['yes-no', '--words', said, '--notes', notes, '--transcript', log]);
       assert.equal(got.status, 0, 'the plain yes is a full answer: ' + got.stdout + got.stderr);
       assert.match(got.stdout, /^YES\/NO: yes — the owner's answer to "Pushing feature\/one → PR base staging\. Approve\?"/m);
@@ -218,7 +233,8 @@ async function walk(w) {
     const tp = logOf(entries);
     const pc = await runPushCheck(tp);
     if (pc.code === 1) {
-      for (const line of pc.lines.filter((l) => / Run: /.test(l) && !/^PUSH CHECK: not ready/.test(l))) {
+      // 2026-12-16 (Codex review PR 113, hooks builder): every check line, whatever label its command has.
+      for (const line of pc.lines.filter((l) => LABELED.test(l) && !/^PUSH CHECK: not ready/.test(l))) {
         const fake = w.fakes.find(([re]) => re.test(line));
         assert.ok(fake, 'the walk has no fake for: ' + line);
         entries.push(...fake[1]);
@@ -237,7 +253,14 @@ async function walk(w) {
     if (host.decision !== 'allow') guardRefusals++;
     assert.equal(host.decision, 'allow', 'the guard lets the push through on the first try: ' + host.reason);
     assert.equal(push, PUSH);
-    git(['push', '-q', '-u', 'origin', 'feature/one']);          // the printed command, run
+    // 2026-12-16 (Codex review PR 113, family 21): the printed commands, run in order: the push of the id, then the
+    // upstream line (before gh pr create, whose check reads @{u}).
+    const upstream = pc.lines.find((l) => l.startsWith('UPSTREAM COMMAND: ')).slice('UPSTREAM COMMAND: '.length);
+    assert.equal(upstream, UPSTREAM);
+    const run = (command) => { const w = command.split(' '); assert.deepEqual(w.slice(0, 3), ['git', '-C', top], command); git(w.slice(3)); };
+    run(push);
+    run(upstream);
+    assert.equal(git(['rev-parse', '@{u}']), HEAD_ID, 'the upstream the PR check reads is the pushed commit');
     return { questions, guardRefusals, rounds: round + 1 };
   }
   assert.fail('push-check never became ready');

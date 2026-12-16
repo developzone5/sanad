@@ -381,6 +381,13 @@ const PATHLESS_WRITE = /(^|[\s(])(git\s+apply|patch\s|git(?:\.exe)?\s+clean\s+(?
 // Git operations that replace working-tree content change the code as surely as
 // an edit: evidence collected before them no longer describes the source.
 const GIT_CONTENT_CHANGE = /(^|[\s(;&|"'])git(?:\.exe)?(?:\s+-[Cc]\s+(?:"[^"]*"|'[^']*'|(?:\\.|\S)+))*\s+(?:merge|pull|rebase|cherry-pick|revert|reset|switch|checkout|restore|am|stash(?!\s+(?:list|show)(?=\s|$)))(?=[\s"']|$)/i;
+// 2026-12-16 (Codex review PR 113, family 18): the one git move the stop gate's "no task code yet" rule may stay silent
+// for: a plain branch switch, `git switch <branch>` or `git checkout <branch>` (an optional -q), one plain name and
+// nothing else (no path list, no `--`, no other option). A name git refuses as a branch (a leading `.` or `-`, `..`) is
+// none. Every other git move (stash pop/apply, merge, reset, restore, cherry-pick, am, rebase, revert, pull, a move to a
+// remote ref) is not. A `git checkout <file>` reads the same; the stop gate's clean-folder check is its backstop.
+const PLAIN_SWITCH = /^\s*git\s+(?:switch|checkout)\s+(?:(?:-q|--quiet)\s+)?([A-Za-z0-9_][A-Za-z0-9_.\/-]*)\s*$/;
+function plainBranchSwitch(seg) { const m = PLAIN_SWITCH.exec(String(seg || '')); return !!m && !m[1].includes('..') && !/[./]$/.test(m[1]); }
 // A text tool only reads or prints its words: `sed -i 's/… then PC 2 git pull + install …/…/' notes.md` runs
 // no git (2026-11-17: three stops were blocked for it as "a git merge/reset/switch/stash", in the session's
 // own folder). Judged by the program that runs, as deletes are. Every other program keeps the wide rule
@@ -1290,6 +1297,8 @@ function checkFolder(dir) {
 // `docker pull python:3.12 && pytest -q` is the check `pytest -q` in that folder, so a later pass of `pytest -q` on the
 // final code answers its failure (see finishScan). The plain words only, at the start of the segment, after `VAR=`
 // prefixes and the benign wrappers verificationWords drops: anything else is read as today.
+// 2026-12-16 (Codex review PR 113, family 1): that answer (checkId) quiets the stop gate only. The push field keeps main's
+// rule; of item 36 it takes only exactRunKey below.
 const SETUP_STEP = new RegExp('^(?:' + [
   '(?:docker|podman)\\s+(?:image\\s+)?pull', 'docker\\s+compose\\s+pull', 'docker-compose\\s+pull',
   'pip3?\\s+install', 'python3?\\s+-m\\s+pip\\s+install', 'uv\\s+sync', 'uv\\s+pip\\s+(?:install|sync)', 'poetry\\s+install', 'pipenv\\s+(?:install|sync)',
@@ -1317,6 +1326,38 @@ function receiptCheckId(record) {
   const folder = checkFolder(record && record.cwd);
   const words = record && Array.isArray(record.args) ? [record.executable, ...record.args].map(String).join(' ').trim().replace(/\s+/g, ' ') : '';
   return folder && words ? folder + '\n' + words : '';
+}
+// 2026-12-16 (Codex review PR 113, family 1; owner, item 36 "the plain certain cases only"): the one check of a shell
+// command as an evidence receipt would name it, for the push field: its folder and its exact argument list. Only the plain
+// certain shape: setup steps (SETUP_STEP, never a check) joined to it by `&&` and nothing else before it, nothing after it,
+// one check segment of plain words (no quote, variable, redirect, glob or escape, so every shell reads the same words) and
+// no `VAR=` prefix. Anything else is '' (main's key alone decides). A receipt's own exact key: receiptExactKey.
+// 2026-12-16 (coordinator, family 1, the one narrow `cd` case): `cd <dir> && <check>`, exactly those two segments (no other
+// `cd`, no setup step, no second `&&`, no ||, ;, | or &), <dir> one plain word: the key is the folder <dir> names (joined to
+// the tool's folder when relative; checkFolder normalizes it, case-insensitive on Windows) and the check's own words, so
+// only a run of the same words whose own folder is that folder can answer it. isCheck: segmentIsVerify for a shell check,
+// isRoundCommand for a round run (its pass: a round that ended without a stop, every receipt of it passed on one tree).
+const PLAIN_WORD = /^[A-Za-z0-9_\/.:=,@%+~-]+$/;
+function exactRunKey(cwd, command, gitBash = false, isCheck = segmentIsVerify) {
+  const ops = segmentOps(command);
+  if (!ops || !ops.length) return '';
+  let at = 0, dir = String(cwd || '');
+  const cd = ops.length === 2 && ops[0].op === '&&' ? /^cd\s+(\S+)$/.exec(String(ops[0].text).trim()) : null;
+  if (cd) {
+    if (!PLAIN_WORD.test(cd[1])) return '';
+    dir = joinFolder(cd[1], dir, gitBash);
+    if (!dir) return '';
+    at = 1;
+  } else while (at < ops.length - 1 && ops[at].op === '&&' && isSetupStep(ops[at].text)) at++;
+  if (at !== ops.length - 1 || ops[at].op !== '' || !isCheck(ops[at].text)) return '';
+  const words = String(ops[at].text).trim().split(/\s+/);
+  if (!words.every((w) => PLAIN_WORD.test(w)) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0])) return '';
+  const folder = checkFolder(dir);
+  return folder ? folder + '\n' + JSON.stringify(words) : '';
+}
+function receiptExactKey(record) {
+  const folder = checkFolder(record && record.cwd);
+  return folder && Array.isArray(record.args) ? folder + '\n' + JSON.stringify([record.executable, ...record.args].map(String)) : '';
 }
 // A command named in a CHECK RETIRED / PROBE EXPECTED line: its identity, or the text
 // exactly as written. The stop message shows a check's identity without its quotes, so
@@ -2569,7 +2610,7 @@ function openNotesMessage(open) {
 // later call continues where the last one stopped (2026-11-12, audit H17).
 function newScanState() {
   return {
-    res: { lastEdit: -1, lastEditPath: '', lastNonGitEdit: -1, lastNonRemoteEdit: -1, remoteCheckouts: [], lastNonSyncEdit: -1, lastNonSyncEditPath: '', syncMoves: [], lastGitRepo: '', passedTrees: [], passingReceipts: [], lastVerify: -1, lastVerifyResult: -1, lastFailedVerify: -1, lastFailedVerifyStop: -1, lastProbeFailure: -1, lastGreenProof: -1, lastPendingVerify: -1, lastPendingVerifyStop: -1, lastCancelledVerify: -1, lastCancelledVerifyCommand: '', lastGate: -1, lastGateVerdict: '', lastGateAt: '', lastReview: -1, lastReviewVerdict: '', completedCheck: null, lastBoundCheck: -1, lastProviderRun: -1, lastProviderResult: -1, lastFailedProvider: -1, lastPendingProvider: -1, lastReviewerRun: -1, lastReviewerResult: -1, lastReviewText: '', lastRangeDiff: -1, lastRangeDiffProof: -1, lastRangeDiffNew: [], lastRangeDiffOld: [], lastRangeDiffChanged: -1, lastRunningReviewer: -1,
+    res: { lastEdit: -1, lastEditPath: '', lastNonGitEdit: -1, lastNonRemoteEdit: -1, remoteCheckouts: [], lastNonSyncEdit: -1, lastNonSyncEditPath: '', syncMoves: [], lastGitRepo: '', passedTrees: [], passingReceipts: [], lastVerify: -1, lastVerifyResult: -1, lastFailedVerify: -1, answeredFailures: [], lastOtherGitMove: -1, lastFailedVerifyStop: -1, lastProbeFailure: -1, lastGreenProof: -1, lastPendingVerify: -1, lastPendingVerifyStop: -1, lastCancelledVerify: -1, lastCancelledVerifyCommand: '', lastGate: -1, lastGateVerdict: '', lastGateAt: '', lastReview: -1, lastReviewVerdict: '', completedCheck: null, lastBoundCheck: -1, lastProviderRun: -1, lastProviderResult: -1, lastFailedProvider: -1, lastPendingProvider: -1, lastReviewerRun: -1, lastReviewerResult: -1, lastReviewText: '', lastRangeDiff: -1, lastRangeDiffProof: -1, lastRangeDiffNew: [], lastRangeDiffOld: [], lastRangeDiffChanged: -1, lastRunningReviewer: -1,
       // Reviewer notes: { n, kind, text, outcome: null | 'fixed' | 'user', problem? }; the open ones are set by
       // finishScan. turnClaim: an assistant text since the user's last message has a REVIEW/GATE: PASS line or a
       // handed-over push (the stop gate's answer when the host does not send the last message).
@@ -2591,6 +2632,10 @@ function newScanState() {
       // 2026-12-11 (owner, PR 1 item 2): the owner's newest typed "do not use Sanad" / "use Sanad again" words, as
       // { seq, kind, at } (kind: lib/sanad-off.cjs matchOff), or null. Only a message the owner typed (humanWords).
       sanadOff: null },
+    // 2026-12-16 (Codex review PR 113, families 1 and 18), in res above: answeredFailures, the plain failed checks a later
+    // passing receipt of the same folder and exact arguments answered ({ seq, command, trees }: the push guard takes the
+    // answer only when the outgoing tree is one of them; lastFailedVerify leaves them out); lastOtherGitMove, the newest git
+    // move that is not a plain branch switch (see plainBranchSwitch; -1 for none).
     seq: 0,
     pending: new Map(), // tool_use_id -> { editSeq, editPath, verifySeq }
     background: new Map(), // task id -> originating command (not its polling command)
@@ -2616,8 +2661,7 @@ function newScanState() {
     helperEditAt: new Map(),   // agent id -> seq of its newest code edit (see creditHelperEdit)
     retirements: [], // CHECK RETIRED lines: { seq, failed: [names], replacement: [names] }
     probes: [],      // PROBE EXPECTED lines: { seq, command: [names] }
-    passes: [],      // passing verifications: { seq, command }
-    roundEnds: [],   // 2026-12-15 (owner, 1.5.0 item 36): round runs that ended "ROUND DONE" with no stop: { seq, checkId }
+    passes: [],      // passing verifications: { seq, command, checkId?, exactKey?, tree? } (exactKey: see exactRunKey)
     stopCalls: new Map(),      // TaskStop tool_use id -> background task id
     remoteCheckouts: [],       // moves to a fetched remote ref: { seq, repo }
     syncMoves: [],             // those moves and the git syncs (see gitSync): { seq, repo, remote } (2026-11-14)
@@ -2645,7 +2689,7 @@ function newScanState() {
   };
 }
 const STATE_MAPS = ['pending', 'background', 'verificationStates', 'providerStates', 'reviewerCalls', 'reviewerAgents', 'reviewerAt', 'helperCalls', 'helpersRunning', 'helperEditAt', 'stopCalls', 'helperPending', 'expertCalls', 'expertAgents', 'askCalls', 'seatCalls', 'reportPaths', 'jobCalls', 'jobs', 'jobReads'];
-const STATE_LISTS = ['reviews', 'retirements', 'probes', 'passes', 'roundEnds', 'remoteCheckouts', 'syncMoves', 'helperEdits', 'noteSeqs', 'editSeqs', 'scriptWrites', 'changeSeqs', 'refutable', 'verdictLaunch', 'noteSeats', 'noteClasses', 'restates', 'reportKeys', 'userWords', 'decisions', 'sameAs', 'closedBy'];
+const STATE_LISTS = ['reviews', 'retirements', 'probes', 'passes', 'remoteCheckouts', 'syncMoves', 'helperEdits', 'noteSeqs', 'editSeqs', 'scriptWrites', 'changeSeqs', 'refutable', 'verdictLaunch', 'noteSeats', 'noteClasses', 'restates', 'reportKeys', 'userWords', 'decisions', 'sameAs', 'closedBy'];
 function saveState(st) {
   const o = { ...st, finishedUncollected: [...st.finishedUncollected] };
   for (const k of STATE_MAPS) o[k] = [...st[k]];
@@ -2693,6 +2737,13 @@ function fillToolRecord(rec, blk, entry, seq, editsOnly = false) {
     const evidenceCall = evidenceRun(segs, inGitBash);
     if (evidenceCall) { rec.evidence = true; rec.verifySeq = seq + 0.001; if (evidenceCall.decorated) { rec.evidenceDecorated = true; rec.evidenceSpec = evidenceCall.spec; rec.evidenceDir = evidenceCall.dir || String(blk.input.cwd || blk.input.workdir || entry.cwd || ''); } }
     else if (roundRun(segs, inGitBash)) { rec.evidence = true; rec.round = true; rec.verifySeq = seq + 0.001; }
+    // 2026-12-16 (Codex review PR 113, family 1): a plain check's exact key, which only a passing receipt can answer; a round
+    // run's, which only a later round of the same words in the same folder that passed on one tree can answer.
+    if (!rec.evidence || rec.round) {
+      const winBash = blk.name === 'Bash' && !!proc && proc.platform === 'win32';
+      const exact = exactRunKey(String(blk.input.cwd || blk.input.workdir || entry.cwd || ''), String(blk.input.command || ''), winBash, rec.round ? (s) => isRoundCommand(s, inGitBash) : segmentIsVerify);
+      if (exact) rec.exactKey = exact;
+    }
   }
   const expanded = expandVariables(segs);
   // A red-proof bundle (`git stash push; <test>; git stash pop`) restores
@@ -2753,6 +2804,8 @@ function fillToolRecord(rec, blk, entry, seq, editsOnly = false) {
       const gitC = /\bgit(?:\.exe)?\s+-C\s+("[^"]+"|'[^']+'|\S+)/i.exec(String(expanded[i]));
       for (const p of paths) rec.edits.push({ seq: frac, path: p, dir: GIT_CHANGE.test(p) && gitC ? joinFolder(gitC[1], syncDir, gitBash) : syncDir });
       rec.editSeq = frac; rec.editPath = paths[0];
+      // 2026-12-16 (Codex review PR 113, family 18): a git move that is a plain branch switch, by its seq (creditEdit).
+      if (paths.some((p) => GIT_CHANGE.test(p)) && plainBranchSwitch(expanded[i])) (rec.plainSwitches ||= []).push(frac);
       if (paths.some((p) => !GIT_CHANGE.test(p))) rec.nonGitEditSeq = frac; if (paths.some((p) => !GIT_CHANGE.test(p) && p !== '<generated>')) rec.noteEditSeq = frac; // a git move or a formatter run is no author edit
       if (paths.some((p) => p !== '<git-remote>')) rec.nonRemoteEditSeq = frac;
       if (paths.some((p) => GIT_CHANGE.test(p))) {
@@ -3175,6 +3228,13 @@ function creditEdit(st, rec) {
     res.lastEditDir = String((written.find((e) => e.path === rec.editPath) || {}).dir || '');
   }
   for (const e of written) keepEditPath(res, e);
+  // 2026-12-16 (Codex review PR 113, family 18): every git move that is not a plain branch switch of this session's own
+  // command (plainSwitches, set in fillToolRecord; a helper's record has none, so each of its git moves counts here).
+  const plainSwitches = Array.isArray(rec.plainSwitches) ? rec.plainSwitches : [];
+  for (const e of written) {
+    const seq = Number(e && e.seq);
+    if (GIT_CHANGE.test(String((e && e.path) || '')) && Number.isFinite(seq) && !plainSwitches.includes(seq) && seq > res.lastOtherGitMove) res.lastOtherGitMove = seq;
+  }
   // 2026-12-11 (owner, PR 1 item 1): a write of a real code file (a helper's too: creditHelperWrites comes here). A git
   // move ('<git>', '<git-remote>') or a generated write ('<generated>') names no file and is none.
   for (const e of written) {
@@ -3442,10 +3502,16 @@ function settle(st, rec, blk, entry) {
       const previous = st.verificationStates.get(rec.verifyKey);
       if (/^ROUND STOPPED\b/m.test(said)) settleCheck(st, { ...rec, verifySeq: rec.verifySeq + 0.0009 }, null, 'failed', false);
       else if (previous && previous.outcome === 'failed' && previous.seq < rec.verifySeq) st.verificationStates.delete(rec.verifyKey);
-      // 2026-12-15 (owner, 1.5.0 item 36): a round that ran to its end ("ROUND DONE", a line no step can print: a step's
-      // lines are indented) with no stop and no error is that round check's pass; finishScan lets it answer an older
-      // failed round of the same check (the same folder and words, written another way) when it came after every change.
-      if (!/^ROUND STOPPED\b/m.test(said) && /^ROUND DONE\b/m.test(said) && blk.is_error !== true && rec.checkId) st.roundEnds.push({ seq: rec.verifySeq, checkId: String(rec.checkId) });
+      // 2026-12-16 (coordinator, family 1): a round that ended without a stop or an error, whose receipts all passed on one
+      // tree that did not change during their runs, is a pass of the round's exact key (exactRunKey) on that tree; a round
+      // that printed no receipt (it ran nothing) answers nothing.
+      if (rec.exactKey && !/^ROUND STOPPED\b/m.test(said) && blk.is_error !== true) {
+        const trees = roundReceipts(said).map((r) => {
+          const s = (r.record && r.record.source) || {}, t = String(s.treeAfter || '');
+          return r.outcome === 'passed' && /^[0-9a-f]{40,64}$/i.test(t) && String(s.treeBefore || '') === t ? t : '';
+        });
+        if (trees.length && trees.every((t) => t && t === trees[0])) st.passes.push({ seq: rec.verifySeq + 0.00095, command: rec.command, exactKey: String(rec.exactKey), tree: trees[0] });
+      }
     }
   } else if (rec.verifySeq !== -1) {
     // Review by Codex (2026-12-08): a display tail can keep the whole receipt line and drop every test line, so the shown
@@ -3459,13 +3525,15 @@ function settle(st, rec, blk, entry) {
     // 2026-12-15 (owner, 1.5.0 item 46): "a result from an older commit is never waited for and never counted". A suite run
     // whose code kept changing under it (evidence.mjs, stale-run.mjs) ends with "STALE RUN: …; no result is counted" and no
     // receipt: no credit and no failed run, the same way. A run with a receipt is judged by it, as before.
-    const notStarted = rec.evidence && !receipt && /^(?:REMOTE SERVICES: .*; the run was not started|STALE RUN: .*; no result is counted)$/m.test(resultText(blk, entry));
-    const checkOutcome = rec.evidence && outcome !== 'pending' ? receipt?.outcome || (rec.evidenceDecorated || notStarted ? 'none' : 'failed') : outcome;
+    // 2026-12-16 (Codex review PR 113, family 1, A7): such a run is a failed run for the push, as on main (no receipt, so
+    // nothing proves it did not run); the line quiets only the stop gate (notStarted on the state, see finishScan).
+    const notStarted = rec.evidence && !rec.evidenceDecorated && !receipt && outcome !== 'pending' && /^(?:REMOTE SERVICES: .*; the run was not started|STALE RUN: .*; no result is counted)$/m.test(resultText(blk, entry));
+    const checkOutcome = rec.evidence && outcome !== 'pending' ? receipt?.outcome || (rec.evidenceDecorated ? 'none' : 'failed') : outcome;
     if (receipt && checkOutcome !== 'pending') {
       const launch = st.verificationStates.get(rec.verifyKey);
       if (launch?.outcome === 'pending' && launch.seq === rec.verifySeq) st.verificationStates.delete(rec.verifyKey);
     }
-    settleCheck(st, rec, receipt, checkOutcome, green, doneAt, { realFailure, restored });
+    settleCheck(st, rec, receipt, checkOutcome, green, doneAt, { realFailure, restored, notStarted });
   }
   if (rec.rangeDiffSeq !== -1 && outcome === 'passed') {
     res.lastRangeDiff = Math.max(res.lastRangeDiff, rec.rangeDiffSeq);
@@ -3508,9 +3576,19 @@ function settleCheck(st, rec, receipt, checkOutcome, green, doneAt = '', how = {
       if (launch?.outcome === 'pending' && launch.seq === rec.verifySeq) st.verificationStates.delete(key);
     } else {
       const previous = st.verificationStates.get(key);
+      // 2026-12-16 (Codex review PR 113, family 1): a plain check's failure keeps its exact key (exactRunKey), which a later
+      // passing receipt can answer (finishScan); a run that never started (notStarted, A7) is a failure for the push and,
+      // as the PR meant, none for the stop gate, so it never covers an earlier real failure of the same command.
+      const exact = checkOutcome === 'failed' && !receipt && rec.exactKey ? { exactKey: String(rec.exactKey) } : {};
+      const quiet = how && how.notStarted === true && checkOutcome === 'failed';
+      const keepEarlier = quiet && previous && previous.outcome === 'failed' && previous.notStarted !== true;
       // green: a failed proof whose green run passed (see finishScan).
-      if (!previous || rec.verifySeq >= previous.seq) st.verificationStates.set(key, { seq: rec.verifySeq, outcome: checkOutcome, command: rec.command, ...(green && checkOutcome === 'failed' ? { green: true } : {}), ...(checkId ? { checkId } : {}), ...meant });
-      if (checkOutcome === 'passed') st.passes.push({ seq: rec.verifySeq, command: rec.command, ...(checkId ? { checkId } : {}) });
+      if ((!previous || rec.verifySeq >= previous.seq) && !keepEarlier) st.verificationStates.set(key, { seq: rec.verifySeq, outcome: checkOutcome, command: rec.command, ...(green && checkOutcome === 'failed' ? { green: true } : {}), ...(checkId ? { checkId } : {}), ...exact, ...(quiet ? { notStarted: true } : {}), ...meant });
+      // A passing receipt whose tree did not change during the run: its exact key and that tree (family 1, see finishScan).
+      const source = receipt && receipt.record && receipt.record.source || {};
+      const ranOn = String(source.treeAfter || '');
+      const exactPass = receipt && /^[0-9a-f]{40,64}$/i.test(ranOn) && String(source.treeBefore || '') === ranOn ? receiptExactKey(receipt.record) : '';
+      if (checkOutcome === 'passed') st.passes.push({ seq: rec.verifySeq, command: rec.command, ...(checkId ? { checkId } : {}), ...(exactPass ? { exactKey: exactPass, tree: ranOn } : {}) });
       if (checkOutcome === 'passed') {
         if (receipt && rec.verifySeq > res.lastBoundCheck) { res.completedCheck = receipt.record; res.lastBoundCheck = rec.verifySeq; }
         // Every tree a passing receipt verified: the same tree is the same code wherever it is checked out.
@@ -3863,24 +3941,27 @@ function finishScan(st) {
   // still counts each of them (lastFailedVerify, by the whole command).
   const meantToFail = (state) => (state.proof === true && state.realFailure !== true) || state.bundle === true;
   const passedLater = (state) => !!state.checkId && passes.some((p) => p.checkId === state.checkId && p.seq > state.seq);
-  // 2026-12-15 (owner, 1.5.0 item 36: "A failed run that is older than a later passing run of the same check on the current
-  // final commit does not count against the push"). The plain certain case only: the same check (checkId: the same folder
-  // and command words, a leading `cd` or setup step left out), a pass of it that came after the failure AND after every
-  // change of the session (res.lastEdit: any edit, git move or helper edit), so it ran on the code that goes out. For a
-  // round run (sanad.mjs round), its own pass is a later round of the same check that ended "ROUND DONE" with no stop
-  // (roundEnds). Anything else keeps counting: a check with no known folder (no checkId), a pass before the last change,
-  // a pass in another folder or of other words. Only the push guard's field changes; the stop gate's are as before.
-  const onFinal = (list, state) => !!state.checkId && list.some((p) => p.checkId === state.checkId && p.seq > state.seq && p.seq > res.lastEdit);
-  const supersededOnFinal = (state) => onFinal(passes, state) || onFinal(st.roundEnds, state);
+  // 2026-12-16 (Codex review PR 113, family 1; owner, item 36 "the plain certain cases only"): the push field is main's
+  // rule (a failure counts until the same key runs again) with one answer more: a plain check's failure (exactKey, see
+  // exactRunKey: also the one narrow `cd <dir> && <check>` shape, and a round run) and a later passing receipt (or a round
+  // whose receipts all passed on one tree) of the same folder and exact argument list whose tree did not change during the
+  // run. Such a failure goes to answeredFailures with every tree that answered it, and the push guard counts it again
+  // unless the outgoing tree is one of them. Every other answer (checkId spellings, a bare pass, a ROUND DONE line, a run
+  // with no receipt excused by its text) quiets the stop gate only.
+  res.answeredFailures = [];
+  const answeredOn = (state) => !state.exactKey ? [] : [...new Set(passes.filter((p) => p.exactKey === state.exactKey && p.seq > state.seq && p.tree).map((p) => p.tree))];
   for (const state of verificationStates.values()) {
     const { seq, outcome } = state;
     if (outcome === 'failed' && !retired(state)) {
-      if (!supersededOnFinal(state)) res.lastFailedVerify = Math.max(res.lastFailedVerify, seq);   // push guard: every failure counts, but one answered on the final code (item 36)
+      const trees = answeredOn(state);
+      if (trees.length) res.answeredFailures.push({ seq, command: state.command, trees });
+      else res.lastFailedVerify = Math.max(res.lastFailedVerify, seq);   // push guard: every failure counts
       if (probed(state)) res.lastProbeFailure = Math.max(res.lastProbeFailure, seq);
       // A proof that failed after its green run passed (NOT RED, a break not caught): the tests ran green, so
       // the stop gate counts a test run; the push guard still counts the failure (2026-11-15).
       else if (state.green === true) res.lastGreenProof = Math.max(res.lastGreenProof, seq);
-      else if (meantToFail(state) || passedLater(state)) { /* no failed check for the stop gate (item 5 above) */ }
+      // A run that never started (family 1, A7): no failed check for the stop gate, as the PR meant (item 37/46).
+      else if (meantToFail(state) || passedLater(state) || state.notStarted === true) { /* no failed check for the stop gate (item 5 above) */ }
       else if (seq > res.lastFailedVerifyStop) { res.lastFailedVerifyStop = seq; res.lastFailedVerifyStopCommand = state.command; }
     }
     if (outcome === 'pending') res.lastPendingVerify = Math.max(res.lastPendingVerify, seq);

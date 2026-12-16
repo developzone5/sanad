@@ -17,11 +17,12 @@
 //     read: not sure is changed) writes `restart: { runId, tree, at }` into the record and prints one STALE RUN line. The
 //     waiter stops nothing itself and kills no process;
 //   - the run: evidence.mjs looks at its record every second while its command runs. A restart that names its own runId
-//     makes it read the code itself; a tree other than its own (or none) stops its command by the process id it holds
-//     (the child it spawned, so only a run Sanad started itself is ever stopped: evidence.mjs's own stopTree, `taskkill
-//     /PID <pid> /T /F` on Windows; on macOS and Linux the processes under that child first, stopUnder), and the same
-//     tree clears the request. A change that only its own last look finds
-//     (the code changed near the end) counts the same;
+//     stops its command's whole tree through the handle it holds (only a run Sanad started itself is ever stopped:
+//     evidence.mjs's own stopTree, `taskkill /PID <pid> /T /F` while the command runs on Windows, its own process group on
+//     macOS and Linux). A request is final: the code going back to the run's start tree never clears it (2026-12-16,
+//     Codex review PR 113, family 4). A change that only its own last look finds (the code changed near the end, or
+//     could not be read) counts the same, but only for a run that ended on its own: a run that timed out, was
+//     cancelled or lost its log is a plain failed run and never starts again;
 //   - such a run's receipt (check-*/metadata.json) is written with status "stale": no reader takes it as passed or
 //     failed, and no CHECK_COMPLETED line is printed for it. The run then starts again on the code as it is now, in the
 //     same job, so the waiter's next call already waits on the new run, and the job's one receipt is the new run's;
@@ -30,7 +31,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { readWaitRecord, updateWaitRecord } from './wait-job.mjs';
 
 export const STALE_KIND = 'stale';
@@ -57,14 +58,19 @@ export function commitOf(top) { try { return git(top, ['rev-parse', '--verify', 
  * started run in the wait record; stopWhen(runId) answers '' (go on) or why the run must stop. `treeOf(top)` reads the
  * code now (evidence.mjs sourceTree). `last` is the run last recorded.
  */
-export function staleWatch(waitFile, treeOf) {
+// 2026-12-16 (Codex review PR 113, family 4, D6): a request the waiter wrote for this run (it saw other code, or could not
+// read it) is final: the run no longer reads the code again and lets a tree back at its start clear the request (A → B → A
+// passed as a run on A). Once any look saw other code, the run is stale for good.
+// 2026-12-16 (Codex review PR 113, family 13): every write names this run: the record is changed only while its runId is
+// this run's (wait-job.mjs suiteRecorder wrote it once this run held this PC).
+export function staleWatch(waitFile) {
   const watch = {
     last: null,
     onRun({ runId, toplevel, tree, child }) {
       watch.last = { runId, toplevel, tree, child: Number.isInteger(child) ? child : null, commit: commitOf(toplevel) };
-      updateWaitRecord(waitFile, (r) => ({ ...r, run: { runId, pid: process.pid, child: watch.last.child, toplevel: fwd(toplevel), commit: watch.last.commit, tree, at: iso() }, restart: null }));
+      updateWaitRecord(waitFile, (r) => (r.runId === runId ? { ...r, run: { runId, pid: process.pid, child: watch.last.child, toplevel: fwd(toplevel), commit: watch.last.commit, tree, at: iso() } } : null));
     },
-    // The run stopped for changed code: its command's process id and the ones under it, and its lock file (evidence.mjs).
+    // The run stopped for changed code: { runId, gone } (evidence.mjs: whether every process of it is confirmed gone).
     stopped: null,
     onStop(info) { if (info && watch.last && info.runId === watch.last.runId) watch.stopped = info; },
     stopWhen(runId) {
@@ -72,42 +78,16 @@ export function staleWatch(waitFile, treeOf) {
       if (!mine || mine.runId !== runId) return '';
       const r = readWaitRecord(waitFile);
       if (!r || !r.restart || r.restart.runId !== runId) return '';
-      let now = null;
-      try { now = treeOf(mine.toplevel); } catch { now = null; }
-      if (now && now === mine.tree) { updateWaitRecord(waitFile, (x) => ({ ...x, restart: null })); return ''; }
-      return `tree ${short(mine.tree)} → ${short(now)}`;
+      return `tree ${short(mine.tree)} → ${short(r.restart.tree)}`;
     },
   };
   return watch;
 }
 
-/**
- * Stops the processes under `pid` (its children, their children, …), not `pid` itself, on macOS and Linux: `ps` lists
- * every process with its parent, read once, so only processes that descend from the command this run spawned are named.
- * Windows: nothing here (taskkill /T stops the whole tree). Never throws.
- */
-export function stopUnder(pid, { platform = process.platform, list } = {}) {
-  if (platform === 'win32' || !Number.isInteger(pid) || pid <= 0) return [];
-  let text = '';
-  try { text = list !== undefined ? String(list) : execFileSync('ps', ['-A', '-o', 'pid=', '-o', 'ppid='], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return []; }
-  const kids = new Map();
-  for (const line of text.split(/\r?\n/)) {
-    const m = /^\s*(\d+)\s+(\d+)\s*$/.exec(line);
-    if (!m) continue;
-    const [child, parent] = [Number(m[1]), Number(m[2])];
-    if (!kids.has(parent)) kids.set(parent, []);
-    kids.get(parent).push(child);
-  }
-  const under = [];
-  const seen = new Set([pid]);
-  for (let at = [pid]; at.length;) {
-    const next = [];
-    for (const p of at) for (const c of kids.get(p) || []) if (!seen.has(c)) { seen.add(c); under.push(c); next.push(c); }
-    at = next;
-  }
-  for (const p of under.slice().reverse()) { try { process.kill(p, 'SIGTERM'); } catch { /* gone already */ } }
-  return under;
-}
+// 2026-12-16 (Codex review PR 113, family 11, D10): stopUnder (the processes under the command, named from a `ps` list and
+// stopped by their numbers) is gone. A process is stopped only through a handle that still owns it: evidence.mjs stops
+// its command's whole tree itself (its own process group on macOS and Linux, taskkill /T /F while the command runs on
+// Windows) and says whether every process of it is gone.
 
 /** Is this result a run on code that changed under it (stopped by a request, or found by its own last look)? */
 export function isStale(result) {
@@ -118,16 +98,15 @@ export function isStale(result) {
 // (its working copy, its temp files, its locks) before the next run starts, so a new run never fails on a leftover of a
 // stopped one. Test: a run started right after a stopped one passes with no manual cleanup."
 // What a run of the task's full suite leaves behind, and only what this tool itself made for that run, is removed:
-//   - its processes: the command it started and every process under it (named when it was stopped) are stopped for good
-//     (SIGKILL on macOS and Linux, taskkill /T /F on Windows) and waited for, so no file or port is still held;
+//   - its processes: evidence.mjs stopped its command's whole tree through its own handle before it returned, and says
+//     whether every one is gone (`stopped.gone`); nothing here stops a process (2026-12-16, Codex review PR 113, family
+//     11, D10: a process number remembered after the command ended may name another program by now);
 //   - its temp files: each run gets a temp folder of its own (runTemp; TMPDIR, TEMP and TMP name it), removed whole;
-//   - its locks: its check lock (check-locks/<runId>.json) if it is still there; this PC's heavy-job lock is already let go
-//     when runCommand returns.
+//   - its locks: its check lock (check-locks/<runId>.json) if it is still there; this PC's heavy-job lock is let go by
+//     runCommand only once every process of the run is gone.
 // Its working copy: the suite runs in the task's own folder, never in a copy, so there is none to remove; files a stopped
 // run wrote inside the repository are left alone (simple and safe: they cannot be told from the owner's own edits).
 export const RUN_TEMP_PREFIX = 'sanad-run-';
-const LEFT_WAIT_MS = 5000;
-const aliveNow = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 
 /** A fresh temp folder for one run, in this process's temp folder; '' when none can be made (the run then uses that one). */
 export function runTempDir() {
@@ -135,21 +114,12 @@ export function runTempDir() {
 }
 
 /**
- * Removes what a run left behind: { stopped: { child, under, lockFile } | null, temp }. Never throws; returns what it did,
- * { killed: [pid], left: [pid still there], temp: 'removed' | 'kept' | '', lock: 'removed' | '' }.
+ * Removes what a run left behind: { stopped: { gone, lockFile } | null, temp }. Never throws and never stops a process;
+ * returns what it did, { gone: false when some process of the stopped run may still be alive, temp: 'removed' | 'kept' |
+ * '', lock: 'removed' | '' }.
  */
-export async function removeLeftovers({ stopped = null, temp = '', platform = process.platform, alive = aliveNow } = {}) {
-  const out = { killed: [], left: [], temp: '', lock: '' };
-  const pids = stopped ? [Number(stopped.child), ...(Array.isArray(stopped.under) ? stopped.under.map(Number) : [])].filter((p) => Number.isInteger(p) && p > 0 && p !== process.pid) : [];
-  for (const p of pids) {
-    if (!alive(p)) continue;
-    out.killed.push(p);
-    if (platform === 'win32') { try { spawnSync('taskkill.exe', ['/PID', String(p), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 5000 }); } catch { /* gone */ } }
-    else { try { process.kill(p, 'SIGKILL'); } catch { /* gone */ } }
-  }
-  const end = Date.now() + LEFT_WAIT_MS;
-  while (pids.some((p) => alive(p)) && Date.now() < end) await new Promise((r) => setTimeout(r, 100));
-  out.left = pids.filter((p) => alive(p));
+export async function removeLeftovers({ stopped = null, temp = '' } = {}) {
+  const out = { gone: !(stopped && stopped.gone === false), temp: '', lock: '' };
   if (stopped && stopped.lockFile) {
     try { if (fs.existsSync(stopped.lockFile)) { fs.rmSync(stopped.lockFile, { force: true }); out.lock = 'removed'; } } catch { /* it expires on its own */ }
   }
@@ -160,7 +130,7 @@ export async function removeLeftovers({ stopped = null, temp = '', platform = pr
   return out;
 }
 
-const leftLine = (id, left) => `LEFTOVERS: run ${id} — ${left.killed.length ? `${left.killed.length} of its processes stopped for good` : 'no process of it was left'}${left.left.length ? ` (${left.left.length} still there: ${left.left.join(', ')})` : ''}; its temp folder ${left.temp === 'kept' ? 'could not be removed whole (the next run gets a new one)' : 'removed'}; ${left.lock ? 'its lock removed' : 'no lock of it was left'}`;
+const leftLine = (id, left) => `LEFTOVERS: run ${id} — ${left.gone ? 'its command and every process under it were stopped and are gone' : 'some of its processes may still be alive'}; its temp folder ${left.temp === 'kept' ? 'could not be removed whole (the next run gets a new one)' : 'removed'}; ${left.lock ? 'its lock removed' : 'no lock of it was left'}`;
 
 /**
  * Runs the suite (`run`: runCommand) until a run ends on the code it started on. Each stale run is kept in the record
@@ -169,20 +139,26 @@ const leftLine = (id, left) => `LEFTOVERS: run ${id} — ${left.killed.length ? 
  */
 export async function runFresh(run, spec, { waitFile, treeOf, say = () => {} }) {
   if (!waitFile || typeof treeOf !== 'function') return run(spec);
-  const watch = staleWatch(waitFile, treeOf);
+  const watch = staleWatch(waitFile);
   for (let n = 0; ; n++) {
     watch.last = null; watch.stopped = null;
     const temp = runTempDir();
     const result = await run({ ...spec, onRun: watch.onRun, stopWhen: watch.stopWhen, onStop: watch.onStop, ...(temp ? { runTemp: temp } : {}) });
-    // Its own temp folder goes after every run; a stopped run's processes and lock go too, before the next run starts.
-    const left = await removeLeftovers({ stopped: isStale(result) ? watch.stopped : null, temp });
+    // Its own temp folder goes after every run; a stopped run's lock goes too, before the next run starts.
+    const left = await removeLeftovers({ stopped: isStale(result) ? { ...(watch.stopped || {}), ...(result.leftAlive ? { gone: false } : {}) } : null, temp });
     if (!isStale(result)) return result;
     say(leftLine(String(result.runId || '').slice(0, 8), left));
     const was = watch.last || {};
     const now = (result.source && result.source.treeAfter) || null;
-    updateWaitRecord(waitFile, (r) => ({ ...r, run: null, restart: null, restarts: (Number(r.restarts) || 0) + 1,
-      stale: [...(Array.isArray(r.stale) ? r.stale : []), { runId: result.runId, commit: was.commit || '', tree: was.tree || null, child: was.child ?? null, at: iso() }].slice(-20) }));
+    updateWaitRecord(waitFile, (r) => (r.runId === result.runId ? { ...r, run: null, restart: null, restarts: (Number(r.restarts) || 0) + 1,
+      stale: [...(Array.isArray(r.stale) ? r.stale : []), { runId: result.runId, commit: was.commit || '', tree: was.tree || null, child: was.child ?? null, at: iso() }].slice(-20) } : null));
     const id = String(result.runId || '').slice(0, 8);
+    // 2026-12-16 (Codex review PR 113, family 11, D11): a stopped run some of whose processes may still be alive gets no
+    // run beside them: the job ends here, with no result counted.
+    if (!left.gone) {
+      say(`STALE RUN: the code changed while run ${id} was going; it was stopped, but some of its processes may still be alive, so no new run starts beside them${NO_RESULT}`);
+      return result;
+    }
     if (n >= MAX_RESTARTS) {
       say(`STALE RUN: the code changed again while run ${id} was going (${n + 1} runs in a row on moving code); it was stopped${NO_RESULT}`);
       return result;
@@ -205,6 +181,6 @@ export function staleLook(file, treeOf) {
   let now = null;
   try { if (fs.existsSync(run.toplevel)) now = treeOf(path.resolve(run.toplevel)); } catch { now = null; }
   if (now && now === run.tree) return null;
-  updateWaitRecord(file, (x) => (x.run && x.run.runId === run.runId ? { ...x, restart: { runId: run.runId, tree: now, at: iso() } } : x));
+  updateWaitRecord(file, (x) => (x.run && x.run.runId === run.runId ? { ...x, restart: { runId: run.runId, tree: now, at: iso() } } : null));
   return `STALE RUN: suite run ${run.runId.slice(0, 8)} (process ${run.pid}) covers commit ${short(run.commit)}, tree ${short(run.tree)}; the code is now ${now ? `tree ${short(now)}` : 'unreadable, so taken as changed'}. It is stopped and started again on the new code by the tool; its old result is never counted. This wait goes on with the new run.`;
 }

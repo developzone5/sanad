@@ -414,8 +414,10 @@ test('one PC: the proof holds its copies once it knows it runs here, before its 
   const at = (text, s) => { const i = text.indexOf(s); assert.ok(i >= 0, `missing: ${s}`); return i; };
   // The proof: held after it knows it runs here, before its first copy; a plan from the other PC is not held.
   // 2026-12-11 (PR 1 item 3): the host is passed in; remoteHost is set only when the owner asked for the other PC.
-  assert.ok(at(proof, "heldLine(holdToLimit({ cwd: repo, host: remoteHost, here: Boolean(remoteHost) && (fellBack || opts.includes('--local')) }), 'the proof')") < at(proof, 'async function runParallel('));
-  assert.ok(at(proof, 'if (!plan) {\n    const line = heldLine(') > at(proof, 'fellBack = true;'));
+  // 2026-12-16 (Codex review PR 113, family 12): the hold is kept (coreHold), so its worker count reaches the runs.
+  assert.ok(at(proof, "coreHold = holdToLimit({ cwd: repo, host: remoteHost, here: Boolean(remoteHost) && (fellBack || opts.includes('--local')) });") < at(proof, 'async function runParallel('));
+  assert.ok(at(proof, "const line = heldLine(coreHold, 'the proof');") < at(proof, 'async function runParallel('));
+  assert.ok(at(proof, 'if (!plan) {\n    coreHold = holdToLimit(') > at(proof, 'fellBack = true;'));
 });
 
 // ---- the CI of PR #100 (the GitHub runner) ----
@@ -702,6 +704,8 @@ test('report files: a note closed by a saved answer may be answered again; a sav
   assert.deepEqual(again.lines.map((l) => l.n), [1]);
   const past = notes.judgeAnswers(list, { fixed: [2], what: 'b.ts reads the input now', user: [], refuted: [] });
   assert.deepEqual(past.refused.map((r) => [r.n, r.reason]), [[2, notes.PAST_FIVE_WAY]]);
+  // 2026-12-16 (Codex review PR 113, family 28, G1): with report files alone no session log shows the owner typed the
+  // words, so they close no note: NOT SURE, the note stays open until he answers in the session.
   const owner = notes.judgeAnswers(list, { fixed: [], user: [2], words: 'keep it as it is, the label is fine', refuted: [] });
-  assert.deepEqual(owner.refused, []);
+  assert.deepEqual(owner.refused.map((r) => [r.n, r.reason]), [[2, notes.NOT_SURE_NO_LOG]]);
 });

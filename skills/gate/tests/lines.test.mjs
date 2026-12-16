@@ -1,3 +1,4 @@
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -88,16 +89,32 @@ test("--drop T2 with the user's words keeps T3 as T3 and changes no other byte o
 test('--drop is refused with no words, with blank words, twice, for a number that is not there, and for the last line left', () => {
   // 2026-12-12 (owner, PR 2 item 5, D5): a short reply counts; the old 8-character floor is gone. Review F8: a reply under
   // 8 characters counts only when it is the owner's whole newest message in the session (--transcript names the log here).
-  const log = (said) => { const file = path.join(fs.mkdtempSync(path.join(root, 'log-')), 's.jsonl'); fs.writeFileSync(file, ['drop T2?', said].map((t, i) => JSON.stringify({ type: 'user', message: { role: 'user', content: t }, timestamp: new Date(Date.UTC(2026, 11, 12, 9, 0, i)).toISOString(), origin: { kind: 'human' }, userType: 'external', promptId: 'p' + i }) + '\n').join('')); return file; };
-  for (const short of ['skip it', '   a   b  ', 'ok']) {
+  // 2026-12-16 (Codex review PR 113, family 28, G5, G9): a short reply drops a line only as the owner's plain yes (one word
+  // of notes.mjs YES_ANSWERS, his whole newest message) to Sanad's saved ask-yn question, the exact last line of the
+  // message just before it, saved before his reply. Any other short words ("skip it", "a b"), a "no", or a yes with no
+  // saved question before it, are not sure: nothing is dropped.
+  const QUESTION = 'Drop T2, the background line?';
+  const log = (said, after) => {
+    const file = path.join(fs.mkdtempSync(path.join(root, 'log-')), 's.jsonl');
+    const at = (i) => new Date(after + i * 1000).toISOString();
+    fs.writeFileSync(file, [
+      JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'T2 is background only.\n' + QUESTION }] }, timestamp: at(1) }),
+      JSON.stringify({ type: 'user', message: { role: 'user', content: said }, timestamp: at(2), origin: { kind: 'human' }, userType: 'external', promptId: 'p2' }),
+    ].map((l) => l + '\n').join(''));
+    return file;
+  };
+  const notesScript = path.join(path.dirname(script), 'notes.mjs');
+  const asked = (folder) => { const r = spawnSync(process.execPath, [notesScript, 'ask-yn', '--question', QUESTION, '--notes', folder], { encoding: 'utf8', windowsHide: true }); assert.equal(r.status, 0, r.stdout + r.stderr); return Date.now() + 2000; };
+  for (const [short, counts] of [['skip it', false], ['   a   b  ', false], ['no', false], ['ok', true], ['yes', true]]) {
     const one = path.join(fs.mkdtempSync(path.join(root, 'drop-')), 'lines.md');
     fs.writeFileSync(one, THREE);
-    const no = run(['--drop', 'T2', '--words', short, '--out', one, '--transcript', log('no, keep it')]);
-    assert.equal(no.status, 2, short + '\n' + no.stdout + no.stderr);
-    assert.match(no.stderr, /short words count only when they are the owner's whole newest message/);
-    const r = run(['--drop', 'T2', '--words', short, '--out', one, '--transcript', log(short)]);
-    assert.equal(r.status, 0, short + '\n' + r.stdout + r.stderr);
-    assert.deepEqual(droppedLines(fs.readFileSync(one, 'utf8')), [2]);
+    const unsaved = run(['--drop', 'T2', '--words', short, '--out', one, '--transcript', log(short, Date.now())]);
+    assert.equal(unsaved.status, 2, short + ' with no saved question\n' + unsaved.stdout + unsaved.stderr);
+    assert.match(unsaved.stderr, /short words count only when they are the owner's whole newest message, his plain yes to Sanad's own saved yes\/no question/);
+    const after = asked(path.dirname(one));
+    const r = run(['--drop', 'T2', '--words', short, '--out', one, '--transcript', log(short, after)]);
+    assert.equal(r.status, counts ? 0 : 2, short + '\n' + r.stdout + r.stderr);
+    assert.deepEqual(droppedLines(fs.readFileSync(one, 'utf8')), counts ? [2] : []);
   }
   const file = path.join(fs.mkdtempSync(path.join(root, 'drop-')), 'lines.md');
   fs.writeFileSync(file, THREE);

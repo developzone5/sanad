@@ -3,6 +3,7 @@
 // at the fix for the old-code run (it "only adds lines" and the tests use its names), the test passed there, and the
 // proof said TEST NOT PROVEN; with the helper as the only fix file, the test file failed to load and the proof stopped
 // as SETUP. A load failure that names a module the change did not add still stops as SETUP.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

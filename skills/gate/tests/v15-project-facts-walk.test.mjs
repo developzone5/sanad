@@ -6,6 +6,7 @@
 // handed to refreshFacts that writes down every file it is asked for.
 // project-facts.mjs is new in 1.5.0: each test imports it itself, so each test (not the file) fails on the code before.
 // Every folder is a temp folder (state, HOME, global git config); no real session folder is written.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

@@ -6,6 +6,7 @@
 // nothing; every remote decision (second-pc.mjs, evidence.mjs, red-proof.mjs, the start line) reads that record; and the
 // files copied to the second PC never import second-pc.mjs or notes.mjs statically.
 // Everything runs in temp folders: no real session log, state folder or host is read or written, and no ssh runs.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

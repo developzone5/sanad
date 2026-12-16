@@ -1,6 +1,7 @@
 // 2026-12-13 (Codex re-check r2 of PR 110, F8, F13, F14): only clear consent drops a ticket line; in a Codex session an
 // owner reply counts only when typed after the note it answers; the backlog reads the checkout places with git once per
 // operation. Every log, repository and folder here is a fake one in a temp folder.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

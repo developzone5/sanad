@@ -2,6 +2,7 @@
 // account starts on its fallback family, and the banner check expects that family; an unknown account keeps today's id.
 // ssh and orca are fakes (as in orca-launch-effort.test.mjs): the fake orca saves its launch arguments and shows a screen
 // with the brief's name and the banner of the model and effort it was asked for.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

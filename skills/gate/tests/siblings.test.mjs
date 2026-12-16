@@ -2,6 +2,7 @@
 // groups. Three sibling fields with the same defect (date pickers, a student list, a rich-text description) were
 // found only at the final review, which cost a full fix round: the author alone chose the names to search.
 // siblings.mjs gives another agent a second look before any code, and every sibling it names needs an outcome.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

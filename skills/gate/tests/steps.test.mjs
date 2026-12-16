@@ -21,6 +21,9 @@ function facts(over = {}) {
     notes: { known: true, all: [], open: [] }, decisions: [], pushed: false,
     // The author read its own diff at this commit (the self-read step is done); a test of that step sets it.
     selfRead: 'h2',
+    // 2026-12-16 (Codex review PR 113, family 22): the plan stop passed (rests-on.mjs and promises.mjs ok records): the
+    // two steps are done only by these records now, never by a commit; a test of the plan stop sets them null.
+    restsOn: { ok: true }, promises: { ok: true },
   };
   for (const [k, v] of Object.entries(over)) base[k] = v && typeof v === 'object' && !Array.isArray(v) && base[k] && typeof base[k] === 'object' && !Array.isArray(base[k]) ? { ...base[k], ...v } : v;
   return base;
@@ -115,7 +118,7 @@ test('Y5: no note goes to the owner list by round count, past any round (PR 2 it
 
 test('a Big task asks the owner for the design only with the switch on', () => {
   assert.equal(pathFor('big').some((s) => s.id === 'design-choice'), false);
-  const f = facts({ lane: 'big', git: { ahead: 0 }, switches: { designChoice: true } });
+  const f = facts({ lane: 'big', git: { ahead: 0 }, switches: { designChoice: true }, restsOn: null, promises: null });
   // 2026-12-15 (owner, 1.5.0 item 38): the plan's "What this change rests on" section is printed beside the design choice.
   // 2026-12-15 (owner, 1.5.0 item 48): and the plan's promises beside them.
   assert.deepEqual(ids(f), ['design-choice', 'rests-on', 'promises']);

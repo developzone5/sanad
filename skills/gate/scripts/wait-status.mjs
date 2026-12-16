@@ -82,11 +82,20 @@ export function lastRun(key, job) {
   const e = r && r.jobs && typeof r.jobs === 'object' ? r.jobs[job] : null;
   return e && Number.isFinite(e.ms) && e.ms > 0 ? e : null;
 }
-/** Saves the run as the job's last run in the repository. */
+/**
+ * Saves the run as the job's last run in the repository.
+ * 2026-12-16 (Codex review PR 113, family 15, C23): a wait call that read an older job's end after a newer one had been
+ * saved overwrote the newer time. The saved run is the one with the later endedAt: a run whose end is not later than the
+ * saved one's, or whose end cannot be read, is not kept (false). A saved entry with no readable end is replaced.
+ */
 export function saveRun(key, job, run) {
   if (!key || !job || !(run && Number.isFinite(run.ms) && run.ms > 0)) return false;
+  const ended = Date.parse(run.endedAt);
+  if (!Number.isFinite(ended)) return false;
   const r = readJson(timesFile(key), TIMES_KIND) || { kind: TIMES_KIND, jobs: {} };
   const jobs = r.jobs && typeof r.jobs === 'object' && !Array.isArray(r.jobs) ? r.jobs : {};
+  const saved = jobs[job] && typeof jobs[job] === 'object' ? Date.parse(jobs[job].endedAt) : NaN;
+  if (Number.isFinite(saved) && saved >= ended) return false;
   return writeJson(timesFile(key), { ...r, kind: TIMES_KIND, jobs: { ...jobs, [job]: run } });
 }
 

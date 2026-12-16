@@ -1,5 +1,6 @@
 // hooks/lib/sanad-off.cjs: the owner's "do not use Sanad" for the session, "... in this project" for the project.
 // 2026-12-11 (owner, PR 1 item 2). Only typed words reach this file; this test checks the words and the record.
+import '../../skills/gate/tests/safe-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';

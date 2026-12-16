@@ -277,9 +277,12 @@ test('report files with no session log give the same list and groups, and each a
   assert.deepEqual(got.notes.map((n) => [n.n, n.kind, n.text]), fromSession.notes.map((n) => [n.n, n.kind, n.text]));
   assert.deepEqual(got.groups, fromSession.groups);
   assert.match(run(['list', '--reports', files.join(',')]).stdout, /^NOTES: 4 open of 4 · numbered by this tool from the report files, not checked against the session$/m);
+  // 2026-12-16 (Codex review PR 113, family 28, G1): with report files and no session log the owner's words cannot be
+  // checked, so they close no note: NOT SURE, no answer line, the note stays open (was: the line, marked not checked).
   const ans = run(['answer', '--user', 'N2', '--words', 'leave the two roles case', '--reports', files.join(',')]);
-  assert.equal(ans.status, 0, ans.stdout + ans.stderr);
-  assert.equal(ans.stdout, 'NOTE 2: user — "leave the two roles case"\nNOT CHECKED: NOTE 2 — not checked against the session\n');
+  assert.equal(ans.status, 1, ans.stdout + ans.stderr);
+  assert.doesNotMatch(ans.stdout, /^NOTE 2:/m);
+  assert.match(ans.stderr, /^STILL OPEN: NOTE 2 — NOT SURE — no session log shows that the owner typed these words/m);
   // The rules that need no session log still hold: a Blocker is never refuted.
   const no = run(['answer', '--refuted', 'N4', '--reports', files.join(',')]);
   assert.equal(no.status, 1);
@@ -386,9 +389,13 @@ test('--notes alone names the task: the repository of its task.json gives the se
   // Words the owner never typed in the session are refused for every kind, not only a note.
   // 2026-12-09 (owner, sanad-last-4 item 7): short words count for a design choice when they are the owner's whole
   // message; "ok" was never typed here, so it is still refused, now by the session log (it wins over the old floor).
+  // 2026-12-16 (Codex review PR 113, family 28): a short reply counts only as the owner's plain yes to Sanad's own saved
+  // yes/no question; none is saved in this task, so "ok" is NOT SURE and nothing is written.
   const shortWords = spawnSync(process.execPath, [script, 'decide', '--kind', 'design', '--words', 'ok', '--notes', notes], { encoding: 'utf8', windowsHide: true, env });
   assert.equal(shortWords.status, 1, shortWords.stdout + shortWords.stderr);
-  assert.match(shortWords.stderr, /not in any message the owner typed .*: ok \(words under \d+ characters count only when they are the owner's whole message, as "go"\)/);
+  assert.match(shortWords.stderr, /^REFUSED: these words are not in any message the owner typed in this session as his plain yes to Sanad's own saved yes\/no question \(no yes\/no question of Sanad is saved in .*\): ok$/m);
+  assert.match(shortWords.stderr, /^NOT SURE: ask the owner once more/m);
+  assert.match(shortWords.stderr, /^NOTES: no decision written$/m);
   const untyped = spawnSync(process.execPath, [script, 'decide', '--kind', 'design', '--words', 'words nobody typed here', '--notes', notes], { encoding: 'utf8', windowsHide: true, env });
   assert.equal(untyped.status, 1, untyped.stdout + untyped.stderr);
   assert.match(untyped.stderr, /not in any message the owner typed/);
@@ -633,7 +640,18 @@ test('verdict --gate --notes: the GATE line, the ready list, the browser check a
   const done = session([...reviewerRun('a', report(SAME), 1), ...change(4), say('NOTE 1: fixed — the empty list returns early; test SaveRoleTests.Empty_SendsNothing', 5)]);
   const notes = fs.mkdtempSync(path.join(root, 'notes-'));
   fs.writeFileSync(path.join(notes, 'lines.md'), '# Lines\n\nT1. one\n');
-  const records = { tests: { ok: true, command: 'npm test', count: { passed: 4, failed: 0, total: 4 } }, lines: { ok: true, what: 'the whole pre-review run of this tree' }, review: { ok: true }, proof: { ok: true }, top: process.cwd(), base: 'origin/main' };
+  // 2026-12-16 (Codex review PR 113, family 21, E7): the handed push pushes the commit the gate passed, by its id, and
+  // sets the upstream; with no branch checked out no push is printed. So the repository is a fixture with a known branch
+  // and commit (it was this test's own folder, whose branch and HEAD are whatever the run has).
+  const top = fs.realpathSync.native(fs.mkdtempSync(path.join(root, 'ship-repo-')));
+  const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: path.join(top, '..', 'no-such-gitconfig'), GIT_CONFIG_NOSYSTEM: '1' };
+  const git = (...a) => { const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...a], { cwd: top, encoding: 'utf8', windowsHide: true, env: gitEnv }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+  git('init', '-q', '-b', 'feature/ship');
+  fs.writeFileSync(path.join(top, 'a.txt'), 'a\n');
+  git('add', 'a.txt');
+  git('commit', '-qm', 'fix: one route');
+  const id = git('rev-parse', 'HEAD'), shown = git('rev-parse', '--show-toplevel');
+  const records = { tests: { ok: true, command: 'npm test', count: { passed: 4, failed: 0, total: 4 } }, lines: { ok: true, what: 'the whole pre-review run of this tree' }, review: { ok: true }, proof: { ok: true }, top, base: 'origin/main' };
   const go = async (readyCode, over = {}) => {
     let text = '';
     const code = await runVerdict({ command: 'verdict', gate: true, notes, transcript: done, gateRecords: async () => ({ ...records, ...over }), ready: async (_, print) => { print(readyCode ? 'READY: no — 1 of 7 not done for tree abc' : 'READY: yes — 7 of 7 done for tree abc'); return readyCode; } }, (s) => { text += s; });
@@ -646,12 +664,14 @@ test('verdict --gate --notes: the GATE line, the ready list, the browser check a
   assert.ok(lines.includes('READY: yes — 7 of 7 done for tree abc'), yes.text);
   assert.ok(lines.some((l) => l.startsWith('OPEN (yours): the browser check')), yes.text);
   assert.ok(lines.includes('NEXT — the last steps (no gate or ship skill file to read):'), yes.text);
-  assert.ok(lines.some((l) => /^ {5}git push -u origin \S+$/.test(l)), yes.text);
-  assert.ok(lines.some((l) => /^ {5}gh pr create --draft --base main --title ".+" --body-file .*pr-body\.md$/.test(l)), yes.text);
+  assert.ok(lines.includes(`     git -C ${shown} push origin ${id}:refs/heads/feature/ship`), yes.text);
+  assert.ok(lines.includes(`     git -C ${shown} branch --set-upstream-to=origin/feature/ship feature/ship`), yes.text);
+  assert.doesNotMatch(yes.text, /git push -u/, 'never the branch by name, whatever it points at when the owner runs it');
+  assert.ok(lines.some((l) => /^ {5}gh pr create --draft --base main --title "fix: one route" --body-file .*pr-body\.md$/.test(l)), yes.text);
   // Ready says no: no last steps, exit 1, and the one command to run again.
   const no = await go(1);
   assert.equal(no.code, 1);
-  assert.doesNotMatch(no.text, /git push|gh pr create/);
+  assert.doesNotMatch(no.text, /git push|\bpush \S+ [0-9a-f]{40}:refs\/heads\/|--set-upstream-to|gh pr create/);
   // Codex review: a GATE: PASS is never printed above a READY: no.
   assert.doesNotMatch(no.text, /GATE: PASS/);
   assert.match(no.text.split('\n')[0], /^GATE: INCOMPLETE — the records passed, but the ready list says no/);
@@ -660,7 +680,7 @@ test('verdict --gate --notes: the GATE line, the ready list, the browser check a
   const red = await go(0, { tests: { ok: true, command: 'npm test', count: { passed: 3, failed: 1, total: 4 } } });
   assert.equal(red.code, 1);
   assert.match(red.text, /^GATE: FAIL — tests 3\/4 ✗/m);
-  assert.doesNotMatch(red.text, /git push/);
+  assert.doesNotMatch(red.text, /git push|\bpush \S+ [0-9a-f]{40}:refs\/heads\//);
 });
 
 test('testCount reads the counts of a passing run from its own log: vitest, jest, dotnet, node --test', async () => {

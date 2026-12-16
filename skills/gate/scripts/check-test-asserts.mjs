@@ -44,7 +44,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { TEST_FILE } from './check-ticket-lines.mjs';
+import { TEST_FILE, checkRows } from './check-ticket-lines.mjs';
 import { changedTestFiles, declaredTests, enclosingTest, evidenceOf, helperCallers, proofHint, provenHas, provenTests, recordNotes, skippedLines, testSpans } from './proof-record.mjs';
 import { checkLines } from './review-brief.mjs';
 import { markNewTests } from './red-proof.mjs';
@@ -221,7 +221,11 @@ if (isMain(import.meta.url)) {
   // Evidence (2026-11-19): every new test was seen failing on the old code, or a caught break names it, on the
   // code as it is now. Part of the proof part: --before-proof leaves it to the run after the proof.
   const fresh = newTests(top, base);
-  const count = opt('--check') ? checkLines(fs.readFileSync(opt('--check'), 'utf8')).length : 0;
+  const checkText = opt('--check') ? fs.readFileSync(opt('--check'), 'utf8') : '';
+  const count = opt('--check') ? checkLines(checkText).length : 0;
+  // 2026-12-16 (Codex review PR 113, series builder: set-aside check lines keep their C number): a check line set aside
+  // for another PR of the series (checkRows: aside) is asked neither a tag nor evidence here.
+  const aside = new Set(opt('--check') ? checkRows(checkText).filter((r) => r.aside).map((r) => r.n) : []);
   const tagged = count ? taggedTests(lines, (file) => { const f = fileOf(file); return { rows: f.rows, spans: f.list }; }) : new Map();
   // One question to the proof record for every test asked about: the new tests and the tagged ones (a tag in a
   // new comment can sit on an older test, which then needs a caught break like any other).
@@ -253,7 +257,7 @@ if (isMain(import.meta.url)) {
       if (!skips.has(l.file)) skips.set(l.file, skippedLines(fileOf(l.file).text, l.file));
       return skips.get(l.file).has(l.line);
     };
-    missing = untagged(count, lines, skipped);
+    missing = untagged(count, lines, skipped).filter((n) => !aside.has(n));
     for (const n of missing) console.log(`UNTAGGED: check line C${n} has no new test tagged [C${n}]`);
     // Before the proof a running tagged test is taken as it is: only what no proof can change is said now (a tag
     // on no test, a tag on skipped tests only), so a whole proof is not spent to learn it.
@@ -261,7 +265,7 @@ if (isMain(import.meta.url)) {
     // only, newTests): a .each table or an older test. With no break plan to name it, the check after the proof refused it.
     const plain = (t) => fresh.some((x) => x.file === t.file && x.line === t.line);
     const early = skipEvidence || !strict || argv.includes('--break-plan') ? () => true : plain;
-    noEvidence = checkLinesWithoutEvidence(count, tagged, beforeProof || skipEvidence ? early : has);
+    noEvidence = checkLinesWithoutEvidence(count, tagged, beforeProof || skipEvidence ? early : has).filter((c) => !aside.has(c.n));
     if (beforeProof) for (const c of noEvidence.filter((x) => x.byProof)) {
       const t = tagged.get(c.n).tests.find((s) => !s.skipped);
       c.byProof = false;

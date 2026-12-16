@@ -1,6 +1,7 @@
 // 2026-11-19: a review is pinned to one commit, and the re-check brief is made by the tool from that commit to
 // the new one. Before, the brief said "the working tree" (a different change for each reviewer), and re-checks
 // were typed by hand or ran as full reviews.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

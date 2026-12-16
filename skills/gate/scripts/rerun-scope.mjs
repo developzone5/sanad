@@ -22,6 +22,9 @@
 //         written out (a dynamic import or require), an import that may be a file of this repository under another
 //         name (an alias such as @/x, ~/x or #x, a workspace package, a tsconfig paths name), or a relative import
 //         that names no file here.
+//       2026-12-16 (Codex review PR 113, family 32): also a relative import that may name several files (none of them
+//         changed; one changed is a direct import of it), and a require or import word that is not one plain load of a
+//         written-out path (importsOf).
 //   - otherwise                                                                  → skipped: no changed file and no
 //                                                                                   direct importer of one.
 // A changed text page (.md, .txt, …) is imported by no code: an item reaches it only by naming it.
@@ -44,6 +47,7 @@ import { builtinModules } from 'node:module';
 import { execFileSync } from 'node:child_process';
 import { isMain } from './is-main.mjs';
 import { TEST_FILE } from './check-ticket-lines.mjs';
+import { executableText } from './proof-record.mjs';
 
 const slash = (p) => String(p == null ? '' : p).replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
 const JS = /\.[cm]?[jt]sx?$/i;
@@ -82,28 +86,86 @@ export function wholeReason(changed, { exists = () => true } = {}) {
 }
 
 /**
- * The plain import lines of a JS or TS text: { specs, unsure }. `specs` the written-out paths; `unsure` the reason a load
- * of a path that is not written out was found ('' when none). Comments are read too: a commented import only makes a
- * rerun more likely, never less.
+ * The plain import lines of a JS or TS text: { specs, unsure, loads }. `specs` the written-out paths; `unsure` the reason a
+ * load that is not plain was found ('' when none). Comments are read too: a commented import only makes a rerun more
+ * likely, never less. `loads` the plain loads in the code itself (not in a comment or a string), each
+ * { spec, start, end, kind: 'import' | 'export' | 'call', clause } (start/end: indexes in the text; clause: the binding
+ * text of an import), which helper-tests.mjs reads as its own: one reading of a load for both files.
+ * 2026-12-16 (Codex review PR 113, family 32, D21): a require with a comment before its "(" was not seen as a load. Every
+ * require, import or createRequire word in the code must now be one plain form: a static import or export-from line, a
+ * require()/import() of a written-out path, `const require = createRequire(import.meta.url)`, createRequire taken from
+ * 'node:module' (`const { createRequire } = await import('node:module')`), a
+ * createRequire(import.meta.url)('<path>') call, or import.meta.url/dirname/filename/env/main. Any other (a comment inside
+ * the call, the word held in a variable, require.resolve, import.meta.glob) is not sure.
  */
 export function importsOf(text) {
   const t = String(text);
-  const specs = [];
+  let exec;
+  try { exec = executableText(t); } catch { exec = t; }
+  // A place in the code itself: not blanked as a comment or a string.
+  const live = (i) => exec[i] === t[i];
+  const specs = [], loads = [], plain = [];
   for (const m of t.matchAll(/(?<![\w$.])(?:import|export)\s*(?:type\s+)?(?:[^'"`;]*?[\s}*]from\s*)?(['"])([^'"\n]+)\1/g)) specs.push(m[2]);
+  // A static line read from each import or export word of the code itself, so a match that starts at the word in a
+  // comment above cannot take the real line into it.
+  const STATIC = /(import|export)(\s*(?:type\s+)?(?:[^'"`;]*?[\s}*]from\s*)?)(['"])([^'"\n]+)\3/y;
+  for (const w of exec.matchAll(/(?<![\w$.])(?:import|export)(?![\w$])/g)) {
+    STATIC.lastIndex = w.index;
+    const m = STATIC.exec(t);
+    if (!m) continue;
+    const end = m.index + m[0].length;
+    loads.push({ spec: m[4], start: m.index, end, kind: m[1], clause: m[2].replace(/\s*from\s*$/, '').trim() });
+    plain.push([m.index, end]);
+  }
   for (const m of t.matchAll(/new\s+URL\s*\(\s*(['"`])([^'"`\n$]+)\1\s*,\s*import\.meta\.url\s*\)/g)) specs.push(m[2]);
   let unsure = '';
   for (const m of t.matchAll(/(?<![\w$.])(require|import)\s*\(/g)) {
     const rest = t.slice(m.index + m[0].length);
     const lit = /^\s*(['"`])([^'"`\n]*)\1\s*[,)]/.exec(rest);
-    if (lit && !(lit[1] === '`' && lit[2].includes('${'))) { specs.push(lit[2]); continue; }
+    if (lit && !(lit[1] === '`' && lit[2].includes('${'))) {
+      specs.push(lit[2]);
+      const end = m.index + m[0].length + lit[0].length;
+      if (live(m.index)) { loads.push({ spec: lit[2], start: m.index, end, kind: 'call', clause: '' }); plain.push([m.index, end]); }
+      continue;
+    }
     if (!unsure) unsure = `it loads a path that is not written out (a dynamic ${m[1]})`;
   }
-  return { specs, unsure };
+  for (const m of t.matchAll(/(?<![\w$.])createRequire\s*\(\s*import\.meta\.url\s*\)\s*\(\s*(['"`])([^'"`\n$]+)\1\s*\)/g)) {
+    specs.push(m[2]);
+    if (live(m.index)) { loads.push({ spec: m[2], start: m.index, end: m.index + m[0].length, kind: 'call', clause: '' }); plain.push([m.index, m.index + m[0].length]); }
+  }
+  for (const m of t.matchAll(/(?<![\w$.])(?:const|let|var)\s+require\s*=\s*createRequire\s*\(\s*import\.meta\.url\s*\)|(?<![\w$.])(?:const|let|var)\s*\{\s*createRequire\s*\}\s*=\s*(?:await\s+)?(?:import|require)\s*\(\s*(['"])(?:node:)?module\1\s*\)|(?<![\w$.])import\s*\.\s*meta\s*\.\s*(?:url|dirname|filename|env|main)(?![\w$])/g)) plain.push([m.index, m.index + m[0].length]);
+  if (!unsure) {
+    for (const m of exec.matchAll(/(?<![\w$.])(require|import|createRequire)(?![\w$])/g)) {
+      if (!live(m.index) || plain.some(([a, b]) => a <= m.index && m.index < b)) continue;
+      unsure = `it has a ${m[1]} that is not a plain load of a written-out path (line ${t.slice(0, m.index).split('\n').length})`;
+      break;
+    }
+  }
+  return { specs, unsure, loads };
 }
 
 /**
- * The repository file a relative import names, or null (`known(path)` says whether a repository file is there). TS writes
- * the .js name of a .ts file. With no `known`, the written path and its usual extensions are all given back.
+ * Why a load that is not relative may be a file of this repository: '' for a built-in module, or a package when the
+ * repository has no alias source (`aliases`, aliasesIn's answer).
+ */
+export function bareDoubt(spec, aliases = '') {
+  const s = String(spec);
+  const bare = s.replace(/^node:/, '');
+  if (s.startsWith('node:') || BUILTIN.has(bare) || BUILTIN.has(bare.split('/')[0])) return '';
+  if (/^(?:[@~#]\/|#|\/|[A-Za-z][\w+.-]*:)/.test(s)) return `imports ${s}, which may be a file of this repository under another name`;
+  if (aliases) return `imports ${s}, and ${aliases}`;
+  return '';
+}
+
+/** A relative load (`./x`, `../x`, `.` or `..`): it names a file of this repository. */
+export const RELATIVE = /^\.{1,2}(?:\/|$)/;
+
+/**
+ * The repository files a relative import may name, or null when none (`known(path)` says whether a repository file is
+ * there). TS writes the .js name of a .ts file. With no `known`, the written path and its usual extensions are all given
+ * back. 2026-12-16 (Codex review PR 113, family 32, D20): every file that is there, not the first one in a fixed order:
+ * with price.mjs and price.js both there, require('./price') loads price.js, and only price.mjs was compared.
  */
 export function resolveSpec(spec, from, known) {
   const base = path.posix.normalize(path.posix.join(path.posix.dirname(slash(from)), String(spec).replace(/[?#].*$/, '')));
@@ -111,8 +173,8 @@ export function resolveSpec(spec, from, known) {
   const ts = base.replace(/\.([cm]?)js$/, '.$1ts');
   if (ts !== base) tries.push(ts, ts + 'x');
   if (!known) return tries;
-  const hit = tries.find((f) => known(f));
-  return hit ? [hit] : null;
+  const hits = [...new Set(tries.filter((f) => known(f)))];
+  return hits.length ? hits : null;
 }
 
 /**
@@ -137,17 +199,18 @@ export function affects(file, changed, { textOf, known = null, aliases = '', who
     if (unsure) return { rerun: true, why: `not sure: ${slash(file)} ${unsure}` };
     const has = known ? (f) => known(f) || known(fold(f)) : null;
     for (const spec of specs) {
-      if (/^\.{1,2}\//.test(spec)) {
+      if (RELATIVE.test(spec)) {
         const hits = resolveSpec(spec, slash(file), has);
         if (!hits) return { rerun: true, why: `not sure: ${slash(file)} imports ${spec}, which names no file here` };
         const hit = hits.find((h) => set.has(fold(h)));
         if (hit) return { rerun: true, why: `${slash(file)} imports ${set.get(fold(hit))}` };
+        // 2026-12-16 (Codex review PR 113, family 32, D20): a path that may name several files, none of them changed,
+        // is plain only when it names exactly one.
+        if (has && hits.length > 1) return { rerun: true, why: `not sure: ${slash(file)} imports ${spec}, which may be any of ${hits.join(', ')}` };
         continue;
       }
-      const bare = spec.replace(/^node:/, '');
-      if (spec.startsWith('node:') || BUILTIN.has(bare) || BUILTIN.has(bare.split('/')[0])) continue;
-      if (/^(?:[@~#]\/|#|\/|[A-Za-z][\w+.-]*:)/.test(spec)) return { rerun: true, why: `not sure: ${slash(file)} imports ${spec}, which may be a file of this repository under another name` };
-      if (aliases) return { rerun: true, why: `not sure: ${slash(file)} imports ${spec}, and ${aliases}` };
+      const doubt = bareDoubt(spec, aliases);
+      if (doubt) return { rerun: true, why: `not sure: ${slash(file)} ${doubt}` };
     }
   }
   // A file it names: it may read or run it by that name (a page, a script it starts).
@@ -162,13 +225,18 @@ export function affects(file, changed, { textOf, known = null, aliases = '', who
 /**
  * Why a bare import (`lodash`, `@acme/x`) may be a file of this repository: a workspace (package.json workspaces,
  * pnpm-workspace.yaml, lerna.json, nx.json, turbo.json) or a tsconfig/jsconfig with paths or baseUrl. '' when none.
+ * 2026-12-16 (Codex review PR 113, family 32, D23): also package.json imports, a jest moduleNameMapper (in package.json or
+ * a config file) and a bundler or babel alias (a vite, webpack, rollup, vitest, jest or babel config that names an alias).
  */
 export function aliasesIn(files, textOf) {
   for (const raw of files || []) {
     const f = slash(raw);
     if (/(?:^|\/)(?:pnpm-workspace\.yaml|lerna\.json|nx\.json|turbo\.json)$/i.test(f)) return `${f} makes workspace packages`;
     if (/(?:^|\/)package\.json$/i.test(f) && /"workspaces"\s*:/.test(safe(textOf, f))) return `${f} makes workspace packages`;
+    if (/(?:^|\/)package\.json$/i.test(f) && /"(?:imports|moduleNameMapper|_moduleAliases|modulePaths|moduleDirectories)"\s*:/.test(safe(textOf, f))) return `${f} maps import names to files`;
     if (/(?:^|\/)[jt]sconfig(?:\.[\w.-]+)?\.json$/i.test(f) && /"(?:paths|baseUrl)"\s*:/.test(safe(textOf, f))) return `${f} maps import names to files`;
+    if (/(?:^|\/)(?:[\w.-]+\.config\.[cm]?[jt]s|[\w.-]+\.config\.json|\.babelrc(?:\.[\w]+)?)$/i.test(f)
+      && /(?<![\w$])(?:alias|moduleNameMapper|module-resolver|modulePaths|moduleDirectories)(?![\w$])/.test(safe(textOf, f))) return `${f} maps import names to files`;
   }
   return '';
 }

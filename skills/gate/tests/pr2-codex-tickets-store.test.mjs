@@ -1,6 +1,7 @@
 // 2026-12-12 (Codex review PR 110 F5, F17, F18, F19, F20, F25): a negative go never drops a ticket line; the linked-ticket
 // check reads the lines file lines.mjs writes; the learnings store and the backlog never write inside any checkout of the
 // repository (real paths, only a path part exactly ".." is outside); a backlog item is done only by its status part.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

@@ -88,7 +88,11 @@ busy=$(node "$here/remote-busy.mjs" "$top" "$host" "$target" ${tdir:+--checks-on
 # SANAD_SERVICES_HOLD_MINUTES (the caller's run length), else 120 minutes. A service that cannot start stops the sync
 # before anything is sent (exit 12): no SYNCED line, so no run starts on it. A task that started no service there pays one
 # node call.
-svc=$(cd "$top" && bash "$here/remote-services.sh" --hold "${SANAD_SERVICES_HOLD_MINUTES:-120}" 2>&1); svc_rc=$?
+# 2026-12-16 (Codex review PR 113, family 17, B13): the length goes on only when the caller gave it; without it
+# remote-services.sh holds its default and its line says the run's length was not given (it never claims to cover the run).
+hold_args=()
+[ -z "${SANAD_SERVICES_HOLD_MINUTES:-}" ] || hold_args=(--hold "$SANAD_SERVICES_HOLD_MINUTES")
+svc=$(cd "$top" && bash "$here/remote-services.sh" ${hold_args[@]+"${hold_args[@]}"} 2>&1); svc_rc=$?
 svc=$(printf '%s' "$svc" | tr -d '\r')
 [ -z "$svc" ] || printf '%s\n' "$svc"
 [ "$svc_rc" -eq 0 ] || exit 12

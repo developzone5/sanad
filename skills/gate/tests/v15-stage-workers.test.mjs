@@ -7,6 +7,7 @@
 // reason, not as a fault.
 // Every timer, notes folder, session log and proof record here is a fake one in a fresh temp folder; the state folder is a
 // temp one too, so the real ~/.claude folder is never read. The minutes come from fixed timestamps (data).
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

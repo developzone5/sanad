@@ -1,5 +1,6 @@
 // reviewer-test.mjs (2026-11-25, owner batch x task 1): the reviewer cases, the scorer and the report. No model runs
 // here: every reply below is written by the test.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

@@ -14,7 +14,7 @@
 //   variable on the start command): no repository file is written or changed, by `find` or by `plan`.
 // 2026-12-15 (owner, 1.5.0 item 12): "Sanad tries the exact path itself, in a browser, before giving it. Trying by API does
 // not count." `plan` prints the owner's message only after a passing run in a real browser (browser-check.mjs run, the
-// installed Edge or Chrome) is recorded for this very plan by `tried`: the plan's hash (its way in, steps and user step)
+// installed Edge or Chrome) is recorded for this very plan by `tried`: the plan's hash (its way in, steps file and account)
 // is bound to that one run, of the code as it is now. A run that is not a browser run (curl, fetch) is never recorded. A
 // changed plan needs a new run: one run is bound to one plan only. Until then: "TRY IT FIRST: …", exit 1.
 //   A project with no page at all (no docs page, no frontend: the ready-requests way) has nothing to open in a browser;
@@ -31,7 +31,10 @@
 // Usage: node try-it.mjs find --repo <repo> [--refresh]
 //        node try-it.mjs plan --repo <repo> --notes <dir> --account "<test account: user name, never a password>" --steps-file <json>
 //        node try-it.mjs plan --nothing "<reason: a text-only change, no runnable surface>"
-//        node try-it.mjs tried --repo <repo> --notes <dir> --steps-file <json>     (after browser-check.mjs run passed)
+//        node try-it.mjs tried --repo <repo> --notes <dir> --account "<the plan's account>" --steps-file <json>     (after browser-check.mjs run passed)
+// 2026-12-16 (Codex review PR 113, family 36): the plan's hash covers the whole steps file and the account (F32); `tried`
+// records only a browser run whose rows include the plan's exact URL path (F31); a ready request holding an unquoted
+// shell control character (; & | ` $( < > or a new line) is refused (F33).
 // Exit 0: found / printed / recorded. 1: held (TRY IT FIRST) or not recorded (the line says why). 2: usage error.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -285,6 +288,24 @@ function wayLines(way) {
 
 const norm = (s) => String(s).normalize('NFC').replace(/\s+/g, ' ').trim();
 const text = (v) => typeof v === 'string' && Boolean(v.trim());
+/** The first shell control character of a request outside quotes (; & | < > ` $( or a new line), or '' when none.
+ *  Inside single quotes all is text; inside double quotes ` and $( still run, so they count. A backslash outside single
+ *  quotes takes the next character as text; one at the end, or a quote left open, is not sure and counts. */
+export function shellControl(line) {
+  let q = '';
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (c === '\n' || c === '\r') return 'a new line';
+    if (q === '\'') { if (c === '\'') q = ''; continue; }
+    if (c === '\\') { if (i + 1 >= line.length) return 'a backslash at the end'; i++; continue; }
+    if (c === '`') return 'a backquote';
+    if (c === '$' && line[i + 1] === '(') return '$(';
+    if (q === '"') { if (c === '"') q = ''; continue; }
+    if (c === '\'' || c === '"') { q = c; continue; }
+    if (';&|<>'.includes(c)) return c;
+  }
+  return q ? `an unclosed ${q} quote` : '';
+}
 /** The builder's steps file: { way, steps, userStep, see, requests }. userStep is required and is its own last step. */
 export function readSteps(raw) {
   let s;
@@ -301,6 +322,9 @@ export function readSteps(raw) {
   else if (stepsOk && steps.some((x) => norm(x) === norm(s.userStep))) out.push('userStep repeats one of steps: it is the last step, given once, in userStep only');
   if (!text(s.see)) out.push('see is what the owner should see once the user step is done');
   if (s.requests !== undefined && !(Array.isArray(s.requests) && s.requests.length && s.requests.every((r) => text(r) && /^curl\s/.test(r.trim()) && !/[\r\n]/.test(r)))) out.push('requests is a list of one-line curl commands');
+  // 2026-12-16 (Codex review PR 113, family 36, F33): "curl x; rm -rf ~" started with curl and passed into the requests
+  // file. A request is one curl command: a shell control character outside quotes is refused.
+  else if (s.requests !== undefined) s.requests.forEach((r, i) => { const bad = shellControl(r.trim()); if (bad) out.push(`request ${i + 1} holds ${bad} outside quotes: a ready request is one curl command (put ; & | < > inside single quotes; no $( or backquote)`); });
   if (out.length) throw usage(`the steps file: ${out.join('; ')}`);
   return { way: s.way === undefined ? '' : s.way.trim(), steps: steps.map((x) => x.trim()), userStep: s.userStep.trim(), see: s.see.trim(), requests: s.requests ? s.requests.map((r) => r.trim()) : [] };
 }
@@ -319,8 +343,12 @@ export function wayUrl(way, given) {
   if (!at || at.origin !== origin || /@/.test(given)) throw usage(`way is a page on the way in found (${origin}): ${LABEL[way.kind]} comes first in the order, and no other address is given to the owner`);
   return given;
 }
-/** The plan's hash: its way in, its steps and its user step. One browser run is bound to one hash. */
-export const planHash = (url, s) => createHash('sha256').update(JSON.stringify([norm(url), s.steps.map(norm), norm(s.userStep)])).digest('hex');
+/** The plan's hash: its way in, the whole steps file as written, and the account. One browser run is bound to one hash.
+ *  2026-12-16 (Codex review PR 113, family 36, F32): only the address, steps and user step were hashed, so a changed
+ *  "see", way or requests, or another account, kept the old run. */
+export const planHash = (url, raw, account) => createHash('sha256').update(JSON.stringify([norm(url), String(raw), norm(account)])).digest('hex');
+/** The plan's exact URL path (path, query and fragment), as browser-check.mjs rows name their page. */
+const pagePath = (url) => { try { const u = new URL(url); return u.pathname + u.search + u.hash; } catch { return ''; } };
 
 // Why the plan is held, or '' when a passing browser run of this very plan, of the code as it is now, is recorded.
 function heldBecause(top, notes, hash) {
@@ -334,7 +362,9 @@ function heldBecause(top, notes, hash) {
   if (!tree || tree !== run.tree) return 'the code changed since the browser run: run it again';
   return '';
 }
-const holdCommand = (top, notes, stepsFile) => `node ${word(BROWSER_CHECK)} run --notes ${word(notes)} --repo ${word(top)} && node ${word(SELF)} tried --repo ${word(top)} --notes ${word(notes)} --steps-file ${word(stepsFile)}`;
+// The account is quoted as it is (word turns "\" into "/", which would make it another account and another plan).
+const quoted = (v) => (/^[A-Za-z0-9_\/.:=,@%+~-]+$/.test(v) ? v : `'${v.replace(/'/g, `'\\''`)}'`);
+const holdCommand = (top, notes, stepsFile, account) => `node ${word(BROWSER_CHECK)} run --notes ${word(notes)} --repo ${word(top)} && node ${word(SELF)} tried --repo ${word(top)} --notes ${word(notes)} --account ${quoted(norm(account))} --steps-file ${word(stepsFile)}`;
 const need = (o, keys, cmd) => { for (const k of keys) if (!text(o[k])) throw usage(`${cmd} needs --${k}`); };
 
 export function plan(o, env = process.env) {
@@ -362,9 +392,9 @@ export function plan(o, env = process.env) {
     lines.push(`TRY IT: ${LABEL.requests}${url ? ` — ${url}` : ''}`, `  requests: ${slash(file)}`, ...s.requests.map((r) => `    ${r}`),
       '  tried in a browser: no — this project has no page to open (no API docs page, no frontend)');
   } else {
-    const hash = planHash(url, s);
+    const hash = planHash(url, raw, o.account);
     const held = heldBecause(top, notes, hash);
-    if (held) return { code: 1, lines: [`${HOLD}${holdCommand(top, notes, stepsFile)}`, `  why: ${held}`] };
+    if (held) return { code: 1, lines: [`${HOLD}${holdCommand(top, notes, stepsFile, o.account)}`, `  why: ${held}`] };
     lines.push(`TRY IT: ${LABEL[way.kind]}${way.tech ? ` (${way.tech})` : ''} — ${url}`);
   }
   if (way.start) lines.push(`  start: ${way.start}`);
@@ -381,7 +411,7 @@ export function plan(o, env = process.env) {
 // finished run in a real browser, every row passed, of the code as it is now, is recorded; one run for one plan.
 export function tried(o, env = process.env) {
   if (o.by !== undefined && norm(o.by).toLowerCase() !== 'browser') return { code: 1, lines: [`not recorded — a run by ${norm(o.by)} does not count: only a run in the browser does (browser-check.mjs run); an API run (curl, fetch) never counts`] };
-  need(o, ['repo', 'notes', 'steps-file'], 'tried');
+  need(o, ['repo', 'notes', 'account', 'steps-file'], 'tried');
   const top = topOf(o.repo);
   const notes = outside(path.resolve(o.notes), top, 'the notes folder');
   let raw;
@@ -389,13 +419,18 @@ export function tried(o, env = process.env) {
   const s = readSteps(raw);
   const { record } = find(top, { env });
   if (record.way.kind === 'requests') return { code: 1, lines: ['not recorded — the way in is ready requests: there is no page to open in a browser'] };
-  const hash = planHash(wayUrl(record.way, s.way), s);
+  const url = wayUrl(record.way, s.way);
+  const hash = planHash(url, raw, o.account);
   const run = lastRun(notes);
   if (!run) return { code: 1, lines: [`not recorded — no finished browser run in ${slash(notes)}: run ${word(BROWSER_CHECK)} run first`] };
   if (!BROWSER_CHANNELS.includes(run.channel)) return { code: 1, lines: [`not recorded — the recorded run was not in a browser (${run.channel || 'no browser named'}): an API run (curl, fetch) does not count`] };
   if (!run.passed) return { code: 1, lines: ['not recorded — the browser run did not pass: fix it and run it again'] };
   const tree = workTreeId(top);
   if (!tree || tree !== run.tree) return { code: 1, lines: ['not recorded — the browser run read other code: run it again on the code as it is now'] };
+  // 2026-12-16 (Codex review PR 113, family 36, F31): a passing run of other pages was recorded for this plan. Only a run
+  // with a passing row on the plan's exact URL path counts.
+  const at = pagePath(url);
+  if (!at || !run.rows.some((r) => r && r.passed === true && r.page === at)) return { code: 1, lines: [`not recorded — the browser run did not open the plan's page ${at || url}: add "${at || url}" to the pages of the browser plan and run it again`] };
   const file = path.join(notes, TRIED);
   const old = readJson(file);
   const bound = old && old.bound && typeof old.bound === 'object' ? { ...old.bound } : {};

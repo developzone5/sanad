@@ -4,6 +4,7 @@
 // longer in the tree, and a newer one ran every part of its command (proof-record.mjs oldEntries). The two cases the
 // last attempt got wrong are here as the ready check reads them: a rerun of one test file does not release a proof that
 // covered that file and a folder, and a failed proof is not cleared by another proof's pass.
+import './safe-env.mjs';
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

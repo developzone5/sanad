@@ -1,6 +1,7 @@
 // Codex re-check of PR 111, round 2 (models.mjs and the model lines): F19, N1 to N6 and N12. No real model, no network and
 // no real Codex: a fake claude (SANAD_CLAUDE_BIN), a fake codex (SANAD_CODEX_BIN), a list file (SANAD_CODEX_MODELS_FILE),
 // the account seams, and temp state, notes and Codex home folders. Nothing is written in a real session folder.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

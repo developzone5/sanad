@@ -4,6 +4,7 @@
 // make the go "not sure" (nothing is dropped). F3: a finding whose text holds a tab is escaped in the saved JSON row; the
 // order check compares decoded text, and when a finding's place in the log cannot be found for certain, an owner answer
 // is refused (Claude and Codex logs alike). Every log, lines file and folder here is a fake one in a temp folder.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

@@ -13,6 +13,7 @@
 //      with the reason; the re-check round runs the partial proof and only the touched tests; the break proof itself runs
 //      only those breaks; the last round still runs the whole proof, every test and the suite.
 // Temp folders only: a home, a state folder, a temp folder and an empty git config of this test's own.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
