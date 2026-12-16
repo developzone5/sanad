@@ -22,8 +22,13 @@ const PLUGIN = path.resolve(hooks, '..').replace(/\\/g, '/');
 const TOOLS = PLUGIN + '/skills/gate/scripts';
 const word = (s) => (/^[A-Za-z0-9_\/.:=,@%+~-]+$/.test(s) ? s : "'" + s.replace(/'/g, "'\\''") + "'");
 const tool = (name) => 'node ' + word(TOOLS + '/' + name);
+// 2026-12-16 (Codex review PR 113, family 10, rounds 2-3): origin/main's guard is read only where git cannot fetch it. Only
+// a partial clone (a promisor remote) fetches a missing object on demand, on any git version: a partial clone is not read
+// at all, and a missing object skips the comparison with a plain reason, never a download into the real repository.
+const gitHere = (args) => execFileSync('git', args, { cwd: path.resolve(hooks, '..'), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 16 * 1024 * 1024, windowsHide: true });
 let OLD = null;
-try { OLD = execFileSync('git', ['show', 'origin/main:hooks/policy-guard.js'], { cwd: path.resolve(hooks, '..'), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 16 * 1024 * 1024 }); } catch { OLD = null; }
+try { OLD = gitHere(['config', '--get-regexp', '^(extensions\\.partialclone|remote\\..*\\.promisor)$']).trim() ? null : 'unread'; } catch { OLD = 'unread'; }
+try { if (OLD) OLD = gitHere(['cat-file', 'blob', 'origin/main:hooks/policy-guard.js']); } catch { OLD = null; }
 const NEW = fs.readFileSync(path.join(hooks, 'policy-guard.js'), 'utf8');
 
 const REPO = 'C:/repos/example';
@@ -105,7 +110,7 @@ function guard(src, { scan = passing(), codePaths = ['src/App.cs'], task = false
 function same(t, opts, expected) {
   const now = guard(NEW, opts);
   assert.equal(now.decision, expected, now.reason);
-  if (OLD === null) t.diagnostic('origin/main is not in this checkout: the comparison with the old guard was skipped');
+  if (OLD === null) t.diagnostic('origin/main\'s policy-guard.js is not in this checkout, or this is a partial clone (nothing is fetched): the comparison with the old guard was skipped');
   else assert.equal(guard(OLD, opts).decision, now.decision, 'the decision is origin/main\'s');
   return now;
 }

@@ -3,6 +3,7 @@
 // at a time"; macOS gets background priority and the worker count (item 33); under a free-memory floor a run starts no
 // second worker (item 34). Every process here runs in its own temp folders: its own git config, state folder and check
 // locks; nothing reads or writes the real ~/.claude folder, and nothing reaches the network.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -183,7 +184,7 @@ test('(31) the task report can read how long the session waited on the suite: wa
   const record = path.join(dir, 'suite-wait.json');
   const t0 = Date.parse('2026-12-15T10:00:00.000Z');
   const iso = (ms) => new Date(t0 + ms).toISOString();
-  fs.writeFileSync(record, JSON.stringify({ kind: 'sanad-suite-wait', spec: 'x', startedAt: iso(0), heldAt: iso(1000), doneAt: null, ok: null, exit: null, waitedFrom: null, waits: [] }));
+  fs.writeFileSync(record, JSON.stringify({ kind: 'sanad-suite-wait', runId: 'r1', spec: 'x', startedAt: iso(0), heldAt: iso(1000), doneAt: null, ok: null, exit: null, waitedFrom: null, waits: [] }));
   // The suite's background job: its output names no record.
   const job = path.join(dir, 'bround1.output');
   fs.writeFileSync(job, `ROUND: started\n  | CORES: this check uses at most 1 of 4 cores (one PC)\n`);
@@ -240,16 +241,17 @@ test('(c, item 33) macOS: background priority, SANAD_CORES, and the worker count
   const w = (argv, n = 8, o = {}) => cores.workerArgs(argv, n, { platform: 'darwin', nodeOk: true, ...o });
   assert.deepEqual(w(['node', '--test', 'a.test.mjs']).argv, ['node', '--test', '--test-concurrency=8', 'a.test.mjs']);
   assert.equal(w(['node', '--test', 'a.test.mjs']).line, 'CORES: node --test runs with --test-concurrency=8 (the worker count)');
-  // 2026-12-16 (Codex review PR 113, family 12, C7, C8): only an argv whose first word is the runner is edited; npx and
-  // node <script> are left as they are, and the pytest line no longer promises one process.
+  // 2026-12-16 (owner audit of items 33 and 34): npx jest and node <the vitest script> get the count too; the pytest line
+  // promises no one process.
   assert.deepEqual(w(['jest', 'src']).argv, ['jest', 'src', '--maxWorkers=8']);
-  assert.deepEqual(w(['npx', 'jest', 'src']).argv, ['npx', 'jest', 'src']);
+  assert.deepEqual(w(['npx', 'jest', 'src']).argv, ['npx', 'jest', 'src', '--maxWorkers=8']);
   assert.deepEqual(w(['vitest', 'run']).argv, ['vitest', 'run', '--maxWorkers=8']);
-  assert.deepEqual(w(['node', 'node_modules/vitest/vitest.mjs', 'run']).argv, ['node', 'node_modules/vitest/vitest.mjs', 'run']);
+  assert.deepEqual(w(['node', 'node_modules/vitest/vitest.mjs', 'run']).argv, ['node', 'node_modules/vitest/vitest.mjs', 'run', '--maxWorkers=8']);
   assert.deepEqual(w(['dotnet', 'test', 'App.Tests.csproj', '--', 'x=1']).argv, ['dotnet', 'test', '-maxcpucount:8', 'App.Tests.csproj', '--', 'x=1']);
-  assert.deepEqual(w(['python', '-m', 'pytest', '-n', 'auto']).argv, ['python', '-m', 'pytest', '-n', '8']);
+  // 2026-12-16 (family 12, round 2): a count the command names is its own: never changed, and said not to be limited.
+  assert.deepEqual(w(['python', '-m', 'pytest', '-n', 'auto']).argv, ['python', '-m', 'pytest', '-n', 'auto']);
   assert.equal(w(['pytest', 'tests']).line, 'CORES: pytest takes no worker count Sanad knows (its command names no -n); background priority only');
-  assert.equal(w(['jest', '--maxWorkers=2']).line, 'CORES: jest keeps the worker count its command names (--maxWorkers=2)');
+  assert.equal(w(['jest', '--maxWorkers=2']).line, 'CORES: jest keeps its own worker count (--maxWorkers=2): not above 8');
   const unknown = w(['npm', 'test']);
   assert.deepEqual([unknown.argv, unknown.flag, unknown.line], [['npm', 'test'], '', 'CORES: npm takes no worker count Sanad knows; background priority only']);
   assert.equal(w(['node', '--test', 'a.test.mjs'], 8, { nodeOk: false }).line, 'CORES: node --test takes no worker count Sanad knows (this Node has no --test-concurrency); background priority only');

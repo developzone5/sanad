@@ -1,6 +1,7 @@
 // 2026-12-15 (owner, 1.5.0): the plan's fixed shape and the printed steps and pages of items 1, 2, 5, 6, 7, 10, 15, 16,
 // 23, 28, 29 and 38. The printed steps are read from the real scripts' output (sanad.mjs next, steps.mjs STEPS), never
 // from their source. A rule that lives only on a page gets a test that the page says it.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

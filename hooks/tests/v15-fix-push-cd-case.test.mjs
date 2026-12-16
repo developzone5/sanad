@@ -9,12 +9,11 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
-// 2026-12-16 (Codex review PR 113, family 1; coordinator: the one narrow `cd` case of item 36). A failure written exactly
-// `cd <dir> && <check>` is answered for the push by a later passing receipt of <check> (or a round of the same words whose
-// receipts all passed) only when <dir> names the receipt's own folder, the arguments are identical and the tree did not
-// change during the run; the push guard still counts the failure unless the outgoing tree is that run's tree. Any other
-// shape (another folder, `;`, a second `&&`, a second `cd`, `||`, a quoted folder, a bare pass) keeps main's rule. Every
-// session log and repository is in this test's own temp folder; nothing is pushed.
+// 2026-12-16 (Codex review PR 113, family 1). Round 1 kept one narrow `cd` case of item 36: a failure written
+// `cd <dir> && <check>` answered by a later passing receipt of <check> in <dir>. Round 2 (Codex recheck; owner: "trust only
+// receipts; no receipt means not sure"): that answer read the failed command's text, so it is gone. A `cd`-written failure
+// counts for the push until the very same command runs again and passes (main), whatever receipt follows. Every session log
+// and repository is in this test's own temp folder; nothing is pushed.
 const require = createRequire(import.meta.url);
 const hooks = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const plugin = path.resolve(hooks, '..');
@@ -57,18 +56,17 @@ const receiptRun = (cwd, executable, args, before, after) => shell(cwd, 'node ' 
 const start = () => edit(repoA, repoA + '/calc.py');
 const ARGS = ['-q', 'tests/test_calc.py'];
 
-test('[1 cd] `cd <the receipt\'s folder> && <check>` that failed is answered by a later passing receipt of the same arguments, on its tree', () => {
+test('[1 cd, round 2] a `cd`-written failure is answered by no receipt, in any spelling of the folder; only the same command passing answers it (main)', () => {
   const pass = receiptRun(repoA, 'pytest', ARGS);
-  const r = scanOf([...start(), ...shell(repoA, 'cd ' + repoA + ' && pytest -q tests/test_calc.py', RED, 1), ...pass]);
-  assert.equal(r.lastFailedVerify, -1, 'the same folder and arguments passed later');
-  assert.deepEqual(r.answeredFailures.map((a) => a.trees), [[TREE]], 'answered only on the tree the receipt ran on');
-  // A relative folder, joined to the tool's own folder, and the same folder written with `..`.
-  assert.equal(scanOf([...start(), ...shell(root, 'cd plain && pytest -q tests/test_calc.py', RED, 1), ...pass]).lastFailedVerify, -1, 'a relative cd');
-  assert.equal(scanOf([...start(), ...shell(other, 'cd ../plain && pytest -q tests/test_calc.py', RED, 1), ...pass]).lastFailedVerify, -1, 'a cd through ..');
-  if (process.platform === 'win32') {
-    // Windows folders are case-insensitive: the same folder in other letters is the same folder.
-    assert.equal(scanOf([...start(), ...shell(repoA, 'cd ' + repoA.toUpperCase() + ' && pytest -q tests/test_calc.py', RED, 1), ...pass]).lastFailedVerify, -1, 'other letters, Windows');
-  }
+  const keeps = {
+    'cd <the receipt\'s folder>': [...shell(repoA, 'cd ' + repoA + ' && pytest -q tests/test_calc.py', RED, 1), ...pass],
+    'a relative cd': [...shell(root, 'cd plain && pytest -q tests/test_calc.py', RED, 1), ...pass],
+    'a cd through ..': [...shell(other, 'cd ../plain && pytest -q tests/test_calc.py', RED, 1), ...pass],
+    'other letters': [...shell(repoA, 'cd ' + repoA.toUpperCase() + ' && pytest -q tests/test_calc.py', RED, 1), ...pass],
+  };
+  for (const [name, list] of Object.entries(keeps)) assert.notEqual(scanOf([...start(), ...list]).lastFailedVerify, -1, name);
+  const again = shell(repoA, 'cd ' + repoA + ' && pytest -q tests/test_calc.py', GREEN);
+  assert.equal(scanOf([...start(), ...shell(repoA, 'cd ' + repoA + ' && pytest -q tests/test_calc.py', RED, 1), ...again]).lastFailedVerify, -1, 'main: the same command passed');
 });
 
 test('[1 cd] every other shape keeps main\'s rule: another folder, `;`, a second `&&` or `cd`, `||`, a quoted folder, other arguments, a bare pass, another tree during the run', () => {
@@ -90,19 +88,18 @@ test('[1 cd] every other shape keeps main\'s rule: another folder, `;`, a second
   for (const [name, list] of Object.entries(keeps)) assert.notEqual(scanOf([...start(), ...list]).lastFailedVerify, -1, name);
 });
 
-test('[1 cd] a stopped round written `cd <dir> && <round>` is answered by a later round of the same words in that folder whose receipts passed on one tree', () => {
+test('[1 cd, round 2] a stopped round written `cd <dir> && <round>` is answered only by that same command run again to its end (main)', () => {
   const roundCmd = 'node ' + sanadMjs + ' round --repo ' + repoA + ' --notes ' + root + '/n';
   const stopped = (dir) => shell(repoA, 'cd ' + dir + ' && ' + roundCmd, 'RUN STEP 1 (tests): $ pytest -q\n  | ' + RED.split('\n').join('\n  | ') + '\nROUND STOPPED at step 1 (tests): exit 1. Fix what it names.', 1);
-  const ran = (before = TREE, after = before) => shell(repoA, roundCmd, 'RUN STEP 1 (tests): $ node ' + evidence + ' --spec ' + root + '/n/gate-check.json\n  | ' + GREEN.split('\n').join('\n  | ') + '\n' + receiptLine(repoA, 'pytest', ['-q'], before, after) + '\nROUND DONE: 1 step(s) ran; nothing more is due now.');
-  const r = scanOf([...start(), ...stopped(repoA), ...start(), ...ran()]);
-  assert.equal(r.lastFailedVerify, -1);
-  assert.deepEqual(r.answeredFailures.map((a) => a.trees), [[TREE]]);
+  const ran = (before = TREE, after = before, cmd = roundCmd) => shell(repoA, cmd, 'RUN STEP 1 (tests): $ node ' + evidence + ' --spec ' + root + '/n/gate-check.json\n  | ' + GREEN.split('\n').join('\n  | ') + '\n' + receiptLine(repoA, 'pytest', ['-q'], before, after) + '\nROUND DONE: 1 step(s) ran; nothing more is due now.');
+  assert.notEqual(scanOf([...start(), ...stopped(repoA), ...start(), ...ran()]).lastFailedVerify, -1, 'the round without the cd is another command');
+  assert.equal(scanOf([...start(), ...stopped(repoA), ...start(), ...ran(TREE, TREE, 'cd ' + repoA + ' && ' + roundCmd)]).lastFailedVerify, -1, 'main: the same command');
   assert.notEqual(scanOf([...start(), ...stopped(other), ...ran()]).lastFailedVerify, -1, 'the stopped round ran in another folder');
   assert.notEqual(scanOf([...start(), ...stopped(repoA), ...ran(TREE, TREE2)]).lastFailedVerify, -1, 'the tree changed during the round');
   assert.notEqual(scanOf([...start(), ...stopped(repoA), ...shell(repoA, roundCmd, 'ROUND DONE: nothing is due now')]).lastFailedVerify, -1, 'a round that ran nothing');
 });
 
-// ---- the push guard: the answer counts only on the tree being pushed ----
+// ---- the push guard ----
 
 const gitConfig = root + '/user.gitconfig';
 fs.writeFileSync(gitConfig, '[user]\n\tname = Fixture\n\temail = fixture@example.invalid\n[core]\n\tautocrlf = false\n');
@@ -140,12 +137,11 @@ const walk = (p, answerTree) => [
   ...say(p.repo, 'GATE: PASS'),
 ];
 
-test('[1 cd] the push guard takes the cd answer only when its receipt ran on the outgoing tree', () => {
-  const p = project();
-  const yes = push(p.repo, walk(p, p.tree));
-  assert.equal(yes.decision, 'allow', yes.reason);
-  const q = project();
-  const no = push(q.repo, walk(q, TREE2));
-  assert.equal(no.decision, 'deny', 'its pass ran on another tree');
-  assert.match(no.reason, /failed/);
+test('[1 cd, round 2] the push guard refuses a `cd`-written failure that only a receipt of its words followed, on any tree', () => {
+  for (const tree of [null, TREE2]) {
+    const p = project();
+    const no = push(p.repo, walk(p, tree || p.tree));
+    assert.equal(no.decision, 'deny', 'no receipt names the failure');
+    assert.match(no.reason, /failed/);
+  }
 });

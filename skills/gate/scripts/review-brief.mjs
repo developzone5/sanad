@@ -62,7 +62,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { readLines, TEST_FILE, checkLines, checkRows, SET_ASIDE_CHECK } from './check-ticket-lines.mjs';
+import { readLines, TEST_FILE, checkLines, checkRows, checkRowsOf } from './check-ticket-lines.mjs';
 import { treeId } from './red-proof.mjs';
 import { refreshPlaces, checkPlaces, placeLine } from './places.mjs';
 // The size check still runs as a child process (sizeFacts: a timeout ends it); its sizes, signal labels and
@@ -105,6 +105,8 @@ const CLAUDE_REVIEWER = (env = process.env) => `claude -p --plugin-dir "${shq(PL
 const SECOND_REVIEWER = (agent) => `claude -p --plugin-dir "${shq(PLUGIN)}" --agent ${agent} --permission-mode plan`;
 // One shell word for Git Bash, as steps.mjs q (2026-12-09, owner: "every path in a printed command is quoted").
 const word = (p) => { const v = String(p).replace(/\\/g, '/'); return /^[A-Za-z0-9_\/.:=,@%+~-]+$/.test(v) ? v : `'${v.replace(/'/g, `'\\''`)}'`; };
+// 2026-12-16 (Codex review PR 113, family 31): the sentence every recheck and every second reviewer carries.
+export const EVERY_CALLER = 'search once for every other caller of each changed function and read it';
 
 // Each Check line's sources: "[T1, T3]", "[change]", "[rule: both languages]", "[design]" or a mix, at its start —
 // in one bracket or several ("[T1] [T2] …", 2026-11-09: only the first bracket was read, so steps needed a line each).
@@ -123,13 +125,14 @@ export const isDesignLine = (line) => (checkSources(line) || []).some(p => /^des
 // source that names a ticket line that does not exist.
 // `dropped` (2026-11-19): the numbers of the ticket lines the owner dropped (droppedLines of check-ticket-lines.mjs).
 // A dropped line needs no Check line; the brief lists it under "Dropped by the owner".
-export function coverageProblems(ticketLines, checks, dropped = []) {
+// 2026-12-16 (Codex review PR 113, family 25, round 2): `checks` are checkRows texts (marks taken off); `aside` the C numbers
+// the saved split holds for another PR (checkRows with the split). Such a line keeps its number C<i+1> and is skipped here:
+// neither a problem of this PR nor a cover of a live ticket line. A mark the split does not hold counts for nothing.
+export function coverageProblems(ticketLines, checks, dropped = [], aside = new Set()) {
   const problems = [];
   const covered = new Set(dropped.map(d => Number(String(d).replace(/^T/i, ''))).filter(Number.isInteger));
   checks.forEach((c, i) => {
-    // 2026-12-16 (Codex review PR 113, family 25): a check line set aside for another PR keeps its number C<i+1> and is
-    // skipped here: it is neither a problem of this PR nor a cover of a live ticket line.
-    if (SET_ASIDE_CHECK.test(String(c).trim())) return;
+    if (aside.has(i + 1)) return;
     const sources = checkSources(c);
     if (!sources) { problems.push(`C${i + 1} names no source ([T1], [change], [rule: ...] or [design]): ${c}`); return; }
     for (const s of sources) {
@@ -573,8 +576,11 @@ export function onLightLane(repo, base) {
 }
 
 // 2026-12-15 (owner, 1.5.0 item 2): `scope` (readScope) adds the scope block after the ticket.
-export function buildBrief({ repo, branch, base, mergeBase, ticket, ticketLines = [], checks, outside, facts, size, proof = [], changed, places = null, pin = '', copy = '', dropped = [], lightLane = false, code = [], hints = [], scope = null }) {
+// 2026-12-16 (Codex review PR 113, family 25, round 2): `aside`, the C numbers the saved split holds for another PR: listed
+// apart, asked no test and no tag.
+export function buildBrief({ repo, branch, base, mergeBase, ticket, ticketLines = [], checks, aside = new Set(), outside, facts, size, proof = [], changed, places = null, pin = '', copy = '', dropped = [], lightLane = false, code = [], hints = [], scope = null }) {
   const gone = new Set(dropped.map(d => d.n));
+  const mine = checks.map((c, i) => ({ c, n: i + 1 })).filter(({ n }) => !aside.has(n));
   return tidy([
     ROLE + noteCap(chooseSize(facts, size).size), '', diffLine({ repo, branch, base, mergeBase, pin, copy }), '',
     facts.stack || 'Stack: unknown', facts.size || '', callersLine(facts), '',
@@ -584,8 +590,9 @@ export function buildBrief({ repo, branch, base, mergeBase, ticket, ticketLines 
     ...(ticketLines.length ? ['## Ticket lines — every one has a Check line', '', ...ticketLines.map((t, i) => ({ t, i })).filter(({ i }) => !gone.has(i + 1)).map(({ t, i }) => `- T${i + 1}. ${t}`), ''] : []),
     ...droppedBlock(dropped),
     '## Check — each line names its source ([Tn] a ticket line, [change], [rule: ...], [design] the author\'s choice); its tests carry the tag [Cn]', '',
-    ...checks.map((c, i) => `- C${i + 1}. ${c}`), '',
-    ...designBlock(checks),
+    ...mine.map(({ c, n }) => `- C${n}. ${c}`), '',
+    ...[...aside].sort((a, b) => a - b).map((n) => `- C${n} set aside for another PR (split task): no test and no [C${n}] tag in this PR`), ...(aside.size ? [''] : []),
+    ...designBlock(checks.map((c, i) => (aside.has(i + 1) ? '' : c))),
     ...hints,
     ...placesBlock(places),
     ...known(outside),
@@ -627,7 +634,8 @@ export function buildFreshBrief({ repo, branch, base, mergeBase, ticket, outside
 // (the pinned commit against the base) and the report shape. No places, Check lines, design, hints, known items or notes
 // folder path: the second reviewer judges the change from the ticket and the code alone. `from`/`to`: the two commits of
 // the diff; with no `to`, the working tree (uncommitted work and new files not in git yet included).
-export const SECOND_ROLE = 'You are the second reviewer. Read-only: no builds, no tests, no edits. Find the bug, then try to break the work. Report: `RECOMMEND: PASS|FAIL` first, then the NOTES block, most severe first. ' + NOTE_BLOCK + '. ' + TEST_IN_NOTE;
+// 2026-12-16 (Codex review PR 113, family 31, round 2): every second reviewer brief says to search every caller.
+export const SECOND_ROLE = 'You are the second reviewer. Read-only: no builds, no tests, no edits. Find the bug, then try to break the work. Report: `RECOMMEND: PASS|FAIL` first, then the NOTES block, most severe first. ' + NOTE_BLOCK + '. ' + TEST_IN_NOTE + ` Before you pass the change, ${EVERY_CALLER}.`;
 export function secondDiff({ repo, from, to = '' }) {
   let failed = '';
   const run = (args) => { try { return execFileSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true, maxBuffer: 512 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }); } catch (e) { failed = failed || String(e.code || e.message || e).split(/\r?\n/)[0]; return ''; } };
@@ -889,7 +897,7 @@ function buildCodexLaunch({ brief, fresh, repo, branch, size, sizeNote, facts, c
 export const otherSeat = (env = process.env, notes = '') => (codexHere(env) ? 'codex' : secondReviewer({ env, ...(notes ? { notes } : {}) }));
 // The second reviewer's own brief, beside the framed brief: <out>-second.md.
 export const secondBriefPath = (brief) => String(brief).replace(/(\.md)?$/, '-second.md');
-const SECOND_PROMPT = (brief, extra = '') => `You are the independent reviewer — SECOND REVIEWER, a fresh process. Read and follow only the brief at ${brief}. Do not open any other file in that folder; read the repository's code as you need. Find the bug first, then try to break the work.${extra} Read-only: no builds, no tests, no edits. Your final message is the report in the shape the brief gives.`;
+const SECOND_PROMPT = (brief, extra = '') => `You are the independent reviewer — SECOND REVIEWER, a fresh process. Read and follow only the brief at ${brief}. Do not open any other file in that folder; read the repository's code as you need. Find the bug first, then try to break the work; ${EVERY_CALLER}.${extra} Read-only: no builds, no tests, no edits. Your final message is the report in the shape the brief gives.`;
 // The second reviewer's launch block, writing <dir>/<name>.md; a blocker line when neither Fable nor Sonnet is in the account.
 function secondBlock({ title, other, repo, brief, dir, name, extra = '' }) {
   if (other.blocker) return [`## ${title} — blocked`, '', other.blocker, ''];
@@ -1077,8 +1085,8 @@ export const SHORT_SCOPE = 'Read the fix\'s own lines and what they call or feed
 // whole PR and took 13 minutes." The brief names the files and the new-side line ranges of `git diff <from> <to>` (`ranges`:
 // changedRanges of that range's --unified=0 diff) and says plainly not to read the whole PR.
 // 2026-12-16 (Codex review PR 113, family 31): a recheck never narrows below the first round. The callers the brief names
-// are what the size check found, a minimum; the reviewer always searches once for every other caller and reads it.
-export const EVERY_CALLER = 'search once for every other caller of each changed function and read it';
+// are what the size check found, a minimum; the reviewer always searches once for every other caller and reads it
+// (EVERY_CALLER, near the top of this file).
 export const RECHECK_ONLY = (from, to) => `Read only the change since the last review: \`git diff ${from} ${to}\`, the files and line ranges below, and the callers this brief names. Do not read the whole PR: the rest of the change was reviewed in the rounds before. The callers this brief names are a minimum: ${EVERY_CALLER}.`;
 function onlyBlock({ from, to, files = [], ranges = null }) {
   const span = ([s, e]) => (s === e ? `${s}` : `${s}-${e}`);
@@ -1171,6 +1179,8 @@ export function buildRecheckLaunch({ brief, repo, round, engine = 'claude', risk
   // `risk` null: the size check gave no signals, so the risk reviewer gets every changed file and every question.
   const withRisk = risk === null || Object.keys(risk).length > 0 || Boolean(earlySeats && earlySeats.includes('risk files'));
   const otherAfterEarly = Boolean(earlySeats && earlySeats.includes('other engine'));
+  // Round 2: an early round with both a fresh-eyes and a whole-diff seat of the task's engine (a Codex Big round) keeps both.
+  const freshAfterEarly = Boolean(earlySeats && earlySeats.includes('fresh eyes') && earlySeats.includes('whole diff'));
   // 2026-12-15 (owner, 1.5.0 item 3): every re-check prompt says it reads only the change since the last review.
   // 2026-12-16 (Codex review PR 113, family 31): every recheck prompt also says to find and read every other caller.
   const only = `Read only the change since the last review that the brief names; do not read the whole PR. The callers it names are a minimum: ${EVERY_CALLER}.`;
@@ -1180,6 +1190,9 @@ export function buildRecheckLaunch({ brief, repo, round, engine = 'claude', risk
   const dir = path.posix.dirname(String(brief).replace(/\\/g, '/'));
   const tail = ' Your final message is the report in the shape the brief gives.';
   const codex = (name, prompt, role) => codexRun({ repo, out: `${dir}/codex-recheck-${round}${name}.md`, log: `${dir}/codex-recheck-${round}${name}.log`, prompt, role, codexHome, env });
+  const fresh = `You are the independent reviewer — re-check, FRESH EYES on the change since the early round. Read and follow only the brief at ${brief}. Do not open any other file in that folder. ${only} Read-only: no builds, no tests, no edits.`;
+  const freshSeat = !freshAfterEarly ? [] : engine === 'codex' ? ['## Re-check, fresh eyes (Codex) — Bash, run_in_background', '', ...codex('-fresh', `${fresh} ${roleSentence(CODEX_ROLE.fresh)}${tail}`, CODEX_ROLE.fresh)]
+    : [`## Re-check, fresh eyes (Claude) — Agent sanad:independent-reviewer${agentModel('risk', env)}, run_in_background`, '', fresh, ''];
   return [
     '# Launch lines (copy as they are)', '',
     `Engine: ${engine === 'codex' ? 'Codex' : 'Claude'} — ${short ? 'the short check after the last round (no new round)' : `re-check, round ${round}`}: ${withRisk ? 'the whole-diff reviewer and the risk reviewer (a changed file carries a risk signal)' : 'the whole-diff reviewer'}.`, '',
@@ -1188,6 +1201,7 @@ export function buildRecheckLaunch({ brief, repo, round, engine = 'claude', risk
         ...(withRisk ? ['## Re-check, risk files (Codex) — Bash, run_in_background', '', ...codex('-risk', [`${riskPrompt[0]} ${roleSentence(CODEX_ROLE.risk)}${tail}`, ...riskPrompt.slice(1)].join('\n'), CODEX_ROLE.risk)] : [])]
       : [`## Re-check, whole diff (Claude) — Agent sanad:recheck-reviewer${agentModel('recheck', env)}, run_in_background`, '', whole, '',
         ...(withRisk ? [`## Re-check, risk files (Claude) — Agent sanad:independent-reviewer${agentModel('risk', env)}, run_in_background`, '', ...riskPrompt, ''] : [])]),
+    ...freshSeat,
     ...(bigFix || otherAfterEarly ? bigFixSeat({ brief, repo, round, engine, codexHome, env, other, early: !bigFix && otherAfterEarly }) : []),
     // 2026-12-15 (owner, 1.5.0 item 48): the promise breaker reads every new commit after a fix, beside the re-check.
     ...promiseLaunch({ repo, notes: dir, base, engine, env }),
@@ -1215,7 +1229,11 @@ export function resolveEngine(notesDir, given) {
 /** The size the task saved (the larger of size.txt and size.json's saved size), or '' when none is saved. It writes nothing. */
 export function savedSize(notesDir) {
   const read = (n) => { try { return fs.readFileSync(path.join(notesDir, n), 'utf8'); } catch { return ''; } };
-  let json = ''; try { json = JSON.parse(read('size.json') || '{}').saved || ''; } catch { json = ''; }
+  // 2026-12-16 (Codex recheck PR 113, family 24, round 2): on a split task only PR k's own record (size-pr<k>.json, pr k)
+  // counts; missing, unreadable or of another PR: '' (no size known: the full Big round, the safe side).
+  const pr = splitPrOf(notesDir);
+  let json = ''; try { const rec = JSON.parse(read(pr ? `size-pr${pr}.json` : 'size.json') || '{}'); json = !pr || rec.pr === pr ? rec.saved || '' : ''; } catch { json = ''; }
+  if (pr && !SIZES.includes(json)) return '';
   const got = [read('size.txt').trim(), json].filter((x) => SIZES.includes(x));
   return got.length ? got.reduce((a, b) => (SIZES.indexOf(b) > SIZES.indexOf(a) ? b : a)) : '';
 }
@@ -1267,7 +1285,7 @@ function parse(argv) {
 function coverageMain(argv) {
   const at = (k) => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : undefined; };
   if (!at('--lines') || !at('--check')) throw new Error('--coverage needs --lines <file> and --check <file>');
-  const checks = checkLines(fs.readFileSync(at('--check'), 'utf8'));
+  const rows = checkRowsOf(at('--check')), checks = rows.map((r) => r.text);
   const linesText = fs.readFileSync(at('--lines'), 'utf8');
   const ticketLines = readLines(linesText);
   // 2026-12-09 (owner, sanad-last-4 item 5; test 12 problem 1): `lines.mjs --drop T2` was honoured by the ticket-lines
@@ -1275,7 +1293,7 @@ function coverageMain(argv) {
   // as the brief reads it (droppedLines). Which wins: the owner's drop wins over "every ticket line has a Check line".
   // 2026-12-16 (Codex review PR 113, F30): a set-aside mark counts only as the saved split of the lines file's folder holds it.
   const dropped = typeof ticketLinesTool.droppedLines === 'function' ? ticketLinesTool.droppedLines(linesText, path.dirname(path.resolve(at('--lines')))) : [];
-  const gaps = !checks.length ? ['the check file has no lines'] : coverageProblems(ticketLines, checks, dropped);
+  const gaps = !checks.length ? ['the check file has no lines'] : coverageProblems(ticketLines, checks, dropped, new Set(rows.filter((r) => r.aside).map((r) => r.n)));
   process.stdout.write(gaps.length ? gaps.join('\n') + '\n' : `CHECK LINES: ${checks.length} line(s), each with its source; T1..T${ticketLines.length} covered\n`);
   process.exitCode = gaps.length ? 1 : 0;
 }
@@ -1307,7 +1325,7 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
     // --recheck with no full round of this PR (the step printed it from PR 1's pins) is this PR's first round.
     const splitPr = splitPrOf(notesDir);
     const myPins = () => pinsOf(readPins(notesDir), splitPr);
-    const stamp = splitPr ? { pr: splitPr } : {};
+    const stamp = splitPr ? { pr: splitPr, branch: git(repo, ['branch', '--show-current']) || '(detached)' } : {};
     let splitFirst = '';
     if (o.recheck && splitPr && !myPins().some((p) => p.kind === 'full')) {
       o.recheck = false; o.pin = true;
@@ -1339,12 +1357,12 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
       return nextCheck({ kind, round: again ? counted : counted + 1, size: savedSize(notesDir) });
     };
     const noteCount = async () => { const got = await taskNotes(); return got.failed ? undefined : got.list.reduce((max, n) => Math.max(max, Number(n.n) || 0), 0); };
-    const checkText = fs.readFileSync(o.check, 'utf8');
-    const checks = checkLines(checkText);
+    // 2026-12-16 (Codex review PR 113, family 25, round 2): the check lines with the saved split of the notes folder: a line
+    // it holds for another PR keeps its C number, closes no place and is asked no tag; any other mark counts for nothing.
+    const checkRowsNow = checkRows(fs.readFileSync(o.check, 'utf8'), readSplit(notesDir));
+    const checks = checkRowsNow.map((r) => r.text);
     if (!checks.length) throw new Error('the check file has no lines');
-    // 2026-12-16 (Codex review PR 113, family 25): a check line set aside for another PR keeps its C number but closes no
-    // place of this PR, as places.mjs --check says (checkPlaces aside).
-    const checkAside = new Set(checkRows(checkText).filter((r) => r.aside).map((r) => r.n));
+    const checkAside = new Set(checkRowsNow.filter((r) => r.aside).map((r) => r.n));
     const linesText = fs.readFileSync(o.lines, 'utf8');
     const ticketLines = readLines(linesText);
     if (!ticketLines.length) throw new Error('the ticket lines file has no lines');
@@ -1353,7 +1371,7 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
     const dropped = (typeof ticketLinesTool.droppedLines === 'function' ? ticketLinesTool.droppedLines(linesText, notesDir) : [])
       .map(d => Number(String(d && typeof d === 'object' ? d.n ?? d.number : d).replace(/^T/i, ''))).filter(n => Number.isInteger(n) && n >= 1 && n <= ticketLines.length)
       .map(n => ({ n, text: ticketLines[n - 1] }));
-    const gaps = coverageProblems(ticketLines, checks, dropped.map(d => d.n));
+    const gaps = coverageProblems(ticketLines, checks, dropped.map(d => d.n), checkAside);
     if (gaps.length) throw new Error('the Check lines do not cover the ticket:\n  ' + gaps.join('\n  '));
     // 2026-11-18: a requested --outside file that is missing is refused; the default stays lenient.
     if (o.outside && !fs.existsSync(o.outside)) throw new Error('--outside file not found: ' + o.outside);
@@ -1463,8 +1481,9 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
         // whole diff since its pin: the risk reviewer when it had one, and the other engine (or the second reviewer).
         const early = last.kind === 'full' && last.early === true ? (Array.isArray(last.seats) ? last.seats : reviewSeats(savedSize(notesDir), resolveEngine(notesDir, o.engine))) : null;
         const earlyRisk = Boolean(early && early.includes('risk files')), earlyOther = Boolean(early && early.includes('other engine'));
+        const earlyFresh = Boolean(early && early.includes('fresh eyes') && early.includes('whole diff'));
         const withRisk = risk === null || Object.keys(risk).length > 0 || earlyRisk;
-        const saved = addPin(notesDir, { kind: 'recheck', commit: head, tree: git(repo, ['rev-parse', head + '^{tree}']), mergeBase, seats: ['whole diff', ...(withRisk ? ['risk files'] : []), ...(tooLarge.length || earlyOther ? ['other engine'] : [])], frozen: '', signals: signalKeys, noteCount: await noteCount(), ...stamp });
+        const saved = addPin(notesDir, { kind: 'recheck', commit: head, tree: git(repo, ['rev-parse', head + '^{tree}']), mergeBase, seats: ['whole diff', ...(withRisk ? ['risk files'] : []), ...(earlyFresh ? ['fresh eyes'] : []), ...(tooLarge.length || earlyOther ? ['other engine'] : [])], frozen: '', signals: signalKeys, noteCount: await noteCount(), ...stamp });
         const refNote = keepPin(saved.round);
         const branchNow = git(repo, ['branch', '--show-current']) || '(detached)';
         const briefFile = path.join(notesDir, `brief-recheck-${saved.round}.md`), launchFile = path.join(notesDir, 'launch.md');
@@ -1524,14 +1543,14 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
     // lines of other PRs are set aside, not findings. No split.json (or its lines restored): nothing is added.
     try { const { splitBriefLines } = await import('./split.mjs'); hints = [...splitBriefLines(notesDir), ...hints]; } catch { /* no split tool: no block */ }
     // 2026-12-15 (owner, 1.5.0 item 8) END split block.
-    fs.writeFileSync(out, buildBrief({ repo, branch, base, mergeBase, ticket, ticketLines, checks, outside, facts, size: routed, proof, changed: changedFiles, places, pin: head, copy, dropped, lightLane, code, hints, scope }));
+    fs.writeFileSync(out, buildBrief({ repo, branch, base, mergeBase, ticket, ticketLines, checks, aside: checkAside, outside, facts, size: routed, proof, changed: changedFiles, places, pin: head, copy, dropped, lightLane, code, hints, scope }));
     // The check lines the second look never read (siblings.md in the notes folder). No list, or a list of an earlier
     // release, gives none.
     let lateChecks = [];
     try {
       const siblingsFile = notePaths(notesDir).siblings;
       if (fs.existsSync(siblingsFile)) {
-        lateChecks = lateCheckLines(fs.readFileSync(siblingsFile, 'utf8'), fs.readFileSync(o.check, 'utf8')) || [];
+        lateChecks = lateCheckLines(fs.readFileSync(siblingsFile, 'utf8'), fs.readFileSync(o.check, 'utf8'), readSplit(notesDir)) || [];
       }
     } catch { /* a list that cannot be read is the second look's own check to report */ }
     fs.writeFileSync(fresh, buildFreshBrief({ repo, branch, base, mergeBase, ticket, outside: { ...outside, file: outsideFile }, facts, size: routed, changed: changedFiles, places, checks, pin: head, copy, dropped, lateChecks, code, hints, scope }));

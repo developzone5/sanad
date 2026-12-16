@@ -3,6 +3,7 @@
 // F8 (short words are the owner's whole newest message, for --keep), F13 (the backlog state folder: absolute, never in
 // the repository) and F14 (the review brief lists the backlog as open, not decided in this task). Each test fails on the
 // code before the fix (c5217ba) by an assertion.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

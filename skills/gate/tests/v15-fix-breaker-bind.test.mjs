@@ -41,6 +41,8 @@ test('[family 5, D13] the report counts only for the promises it was given: a pr
   write(`${dir}/promises.md`, PROMISES);
   write(`${dir}/promise-breaker.md`, `PROMISES TREE: ${TREE} ${sha(PROMISES)}\nPROMISES: none broken\n`);
   assert.equal(readReport(dir, TREE).state, 'held', 'the exact report for this tree and these promises');
+  // Round 3: "ready" counts the receipt of a run (promises.mjs run), never the report text alone.
+  write(`${dir}/promise-breaker-receipt.json`, JSON.stringify({ tree: TREE, sha: sha(PROMISES), at: '2026-12-16T10:00:00.000Z', exit: 0, state: 'held', breaks: [] }));
   assert.equal(breakerWhy(dir, TREE, { code: true }), '');
   write(`${dir}/promise-breaker.md`, `PROMISES TREE: ${TREE}\nPROMISES: none broken\n`);
   assert.notEqual(readReport(dir, TREE).state, 'held', 'a tree line with no promises hash is no exact report');

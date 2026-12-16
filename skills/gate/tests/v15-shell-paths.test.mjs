@@ -4,6 +4,7 @@
 // (C:\Users\x\...) go in, and no backslash may reach a path of a printed command; text in double quotes (a PR title, the
 // owner's words) is written so bash gives it back as it is ($, a backtick, a quote and a backslash escaped).
 // Every folder is a fresh temp folder (realpath for macOS); no real session or repository of the owner is touched.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

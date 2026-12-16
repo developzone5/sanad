@@ -666,19 +666,24 @@ export function newestPin(notes) {
   const mine = current ? pins.filter((p) => (Number.isInteger(p.pr) ? p.pr : 1) === current) : pins;
   return mine.length ? mine[mine.length - 1] : null;
 }
+// 2026-12-16 (Codex review PR 113, family 24, round 2): a red run records the split PR it ran under (`pr`, an integer; none
+// when the task is not split), and only a run of the current PR counts: PR 2's N1 at the commit PR 1 proved its own N1 at
+// is another note. A run with no `pr` counts only when the task is not split. A bad split.json throws (readSplit).
+const runPr = (notes) => { const s = splitTool && splitTool.readSplit(notes); return s && Number.isInteger(s.current) ? s.current : 0; };
+const ranUnder = (r, pr) => (r.pr === undefined ? 0 : Number.isInteger(r.pr) ? r.pr : -1) === pr;
 // The notes whose red run passed on the reviewed code of `pin` (a commit), from note-red.json.
 export function redNotes(notes, pin) {
   const data = readJson(path.join(notes, RED));
   const runs = data && Array.isArray(data.runs) ? data.runs : [];
-  const out = new Map();
-  for (const r of runs) if (r && r.pin === pin && Array.isArray(r.notes)) for (const n of r.notes) if (Number.isInteger(n)) out.set(n, r);
+  const out = new Map(), pr = runPr(notes);
+  for (const r of runs) if (r && r.pin === pin && ranUnder(r, pr) && Array.isArray(r.notes)) for (const n of r.notes) if (Number.isInteger(n)) out.set(n, r);
   return out;
 }
 const gitOut = (top, args) => execFileSync('git', args, { cwd: top, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 });
-// The runs of note-red.json without the runs of note `n` on `pin`.
+// The runs of note-red.json without the runs of note `n` on `pin` of this PR (another PR's runs stay).
 function otherRuns(notes, n, pin) {
-  const data = readJson(path.join(notes, RED));
-  return (data && Array.isArray(data.runs) ? data.runs : []).filter((x) => !(x && x.pin === pin && Array.isArray(x.notes) && x.notes.includes(n)));
+  const data = readJson(path.join(notes, RED)), pr = runPr(notes);
+  return (data && Array.isArray(data.runs) ? data.runs : []).filter((x) => !(x && x.pin === pin && ranUnder(x, pr) && Array.isArray(x.notes) && x.notes.includes(n)));
 }
 // 2026-12-07 (test 10 problem 4): the proof tool prints a failing test as `  <mark>  <name> — <reason>`, and a name may
 // hold " — " itself (em dash, quotes, brackets, Arabic: any character). The name is read whole: everything before the
@@ -750,7 +755,7 @@ export async function redRun({ notes, numbers, tests: named = [], side: sideName
     const own = [...new Set(assertNames(out).map((t) => named.map((w) => titleIn(t, w)).find(Boolean)).filter(Boolean))];
     const cut = cutFailures(out);
     if (r.status === 0 && red && green && own.length) {
-      fs.writeFileSync(file, JSON.stringify({ version: 1, runs: [...otherRuns(notes, n, pin.commit), { notes: [n], pin: pin.commit, files, tests: own, log: slash(log), at: new Date().toISOString() }] }, null, 2) + '\n');
+      fs.writeFileSync(file, JSON.stringify({ version: 1, runs: [...otherRuns(notes, n, pin.commit), { notes: [n], pin: pin.commit, files, tests: own, log: slash(log), at: new Date().toISOString(), ...(runPr(notes) ? { pr: runPr(notes) } : {}) }] }, null, 2) + '\n');
       say(`CONFIRMED BY A TEST: NOTE ${n} — its test (${own.join('; ')}) failed on the reviewed code and the tests pass now; --brief leaves it out of the note check. Close it with its fixed line.\n`);
       return 0;
     }

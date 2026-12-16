@@ -1,5 +1,6 @@
 // 2026-11-20 (U2): red-on-old facts that survive a passing run are tested in proof-record-breaks.test.mjs. Here: two classes
 // with one method name, a test name that ends in parentheses, which tool call allows a resume, and the tail on the run line.
+import './safe-env.mjs';
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

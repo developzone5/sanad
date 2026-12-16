@@ -67,30 +67,28 @@ function fixture({ alsoApp = false, missing = './helper', plainSecond = false } 
   return { repo, proof, entries };
 }
 
-test('[P2.1] the fix adds only a new helper: its test fails to load on the old tree, each of its tests is red there, and the one-run proof is PROVED', () => {
+// 2026-12-16 (Codex review PR 113 round 2, family 7: F5): a test whose file did not load on the old tree, because it
+// imports a file the change added, never ran there: it is named, but it is never a sure red, so the one-run proof does not
+// pass on it alone (a break whose mustFail names it proves it). It used to count red and PROVED.
+test('[P2.1] the fix adds only a new helper: its test fails to load on the old tree, and that is not a sure red: NOT PROVED', () => {
   const f = fixture();
   const r = f.proof();
-  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.doesNotMatch(r.stdout, /SETUP/);
   assert.doesNotMatch(r.stdout, /stays at the fix for the old-code run/);
   assert.match(r.stdout, /imports helper\.cjs, which the old tree does not have/);
-  assert.match(r.stdout, /TEST ✓ adds one to a number: old code RED/);
-  assert.match(r.stdout, /TEST ✓ adds one to zero: old code RED/);
-  assert.match(r.stdout, /^RED-PROOF: PROVED ✓ — one run \(no break plan\)/m);
-  const [e] = f.entries();
-  assert.equal(e.ok, true);
-  assert.deepEqual(e.caught['helper.test.cjs'].map((t) => t.title), ['adds one to a number', 'adds one to zero']);
+  assert.doesNotMatch(r.stdout, /TEST ✓ adds one to a number: old code RED/);
+  assert.doesNotMatch(r.stdout, /RED-PROOF: PROVED ✓/);
+  assert.equal(f.entries().some((e) => e.ok === true), false, 'no passing proof entry');
 });
 
-test('[P2.2] a new helper is never kept at the fix, also beside an edited file: the old-code run removes it, and the proof is PROVED', () => {
+test('[P2.2] a new helper is never kept at the fix, also beside an edited file: the old-code run removes it; NOT PROVED', () => {
   const f = fixture({ alsoApp: true });
   const r = f.proof();
-  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.doesNotMatch(r.stdout, /helper\.cjs stays at the fix/);
-  assert.doesNotMatch(r.stdout, /TEST NOT PROVEN/);
-  assert.match(r.stdout, /TEST ✓ adds one to a number: old code RED/);
-  assert.match(r.stdout, /TEST ✓ adds one to zero: old code RED/);
-  assert.match(r.stdout, /^RED-PROOF: PROVED ✓ — one run \(no break plan\)/m);
+  assert.match(r.stdout, /imports helper\.cjs, which the old tree does not have/);
+  assert.doesNotMatch(r.stdout, /RED-PROOF: PROVED ✓/);
 });
 
 test('[P2.3] a load failure that names a module the change did not add still stops as SETUP', () => {
@@ -108,8 +106,7 @@ test('[P2.5] a test of unchanged behavior in a file that imports the new helper 
   const f = fixture({ plainSecond: true });
   const r = f.proof();
   assert.equal(r.status, 1, r.stdout + r.stderr);
-  assert.match(r.stdout, /TEST ✓ adds one to a number: old code RED/);
-  assert.match(r.stdout, /TEST NOT PROVEN ✗ keeps the app value: it never ran on the old code, because its file imports helper\.cjs, which the old tree does not have: move it to a test file that does not import helper\.cjs, or make it use the new helper/);
+  assert.match(r.stdout, /TEST NOT PROVEN ✗ keeps the app value: it never ran on the old code, because its file imports helper\.cjs, which the old tree does not have: move it to a test file that does not import helper\.cjs, or prove it with a break whose mustFail names it/);
   assert.doesNotMatch(r.stdout, /TEST ✓ keeps the app value/);
   assert.match(r.stdout, /^RED-PROOF: NOT PROVED ✗/m);
   assert.doesNotMatch(r.stdout, /RED-PROOF: PROVED ✓/);

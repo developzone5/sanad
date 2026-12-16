@@ -158,18 +158,16 @@ test('[1.5.0 24] the snapshot commit remote-sync.sh makes is authored and commit
 
 // ---- the commit guard refuses the identity on a commit ----------------------------------------------------------------
 
-test('[1.5.0 24] a commit as the throwaway identity is refused, from whatever place the identity comes', () => {
+// 2026-12-16 (Codex review PR 113, family 19, rounds 1-2): the commit guard no longer reads the command for the identity;
+// it asks git (`git var`, with the hook's environment). A commit that takes the identity from the command itself (--author,
+// git -c, a variable or export in the command, a git config earlier in the line) is refused at push instead:
+// hooks/tests/v15-fix-commit-identity.test.mjs, "refused at push".
+test('[1.5.0 24] a commit as the throwaway identity is refused, from whatever place git itself would take it', () => {
   const cases = [
     { name: 'the repository config', setup: (dir) => { gitIn(dir, ['config', 'user.email', ID.email]); }, command: 'git commit -q -m "fix: a thing"' },
     { name: 'the repository user.name', setup: (dir) => { gitIn(dir, ['config', 'user.name', ID.name]); }, command: 'git commit -q -m "fix: a thing"' },
-    { name: 'a variable set for the command', command: `GIT_AUTHOR_NAME=${ID.name} git commit -q -m "fix: a thing"` },
-    { name: 'env with a variable', command: `env GIT_COMMITTER_EMAIL=${ID.email} git commit -q -m "fix: a thing"` },
-    { name: '--author', command: `git commit -q --author="${ID.name} <${ID.email}>" -m "fix: a thing"` },
-    { name: '--author=', command: `git commit -q --author=${ID.email} -m "fix: a thing"` },
-    { name: 'git -c', command: `git -c user.email=${ID.email} commit -q -m "fix: a thing"` },
-    { name: 'an export before it', command: `export GIT_COMMITTER_NAME=${ID.name}; git commit -q -m "fix: a thing"` },
-    { name: 'a git config before it', command: `git config user.name ${ID.name} && git commit -q -m "fix: a thing"` },
     { name: 'the session environment', env: { GIT_AUTHOR_EMAIL: ID.email }, command: 'git commit -q -m "fix: a thing"' },
+    { name: 'the session committer', env: { GIT_COMMITTER_NAME: ID.name }, command: 'git commit -q -m "fix: a thing"' },
   ];
   for (const c of cases) {
     const dir = repo();
@@ -182,7 +180,9 @@ test('[1.5.0 24] a commit as the throwaway identity is refused, from whatever pl
 
 test('[1.5.0 24] beside the refused identity, a normal commit is unchanged: allowed, also when its message only names the identity; a secret is still refused as before', () => {
   const dir = repo();
-  assert.equal(commitGuard(`git commit -q --author="${ID.name} <${ID.email}>" -m "fix: a thing"`, dir).decision, 'deny', 'the same commit as the identity is refused');
+  gitIn(dir, ['config', 'user.email', ID.email]);
+  assert.equal(commitGuard('git commit -q -m "fix: a thing"', dir).decision, 'deny', 'the same commit as the identity is refused');
+  gitIn(dir, ['config', 'user.email', 'owner@example.com']);
   assert.equal(commitGuard('git commit -q -m "fix: a thing"', dir).decision, 'allow');
   assert.equal(commitGuard(`git commit -q -m "docs: explain the ${ID.name} identity (${ID.email})"`, dir).decision, 'allow',
     'the identity is read from who commits, never from the text of the message');

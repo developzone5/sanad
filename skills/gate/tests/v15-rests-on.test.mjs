@@ -7,6 +7,7 @@
 // The tool reads the section's form only (the two marks and the one load mark), never what a line means. The walks run
 // the real `sanad.mjs next` on a throwaway git repository with a home, a state folder, a temp folder and an empty git
 // config of this test's own; no session id, no network, no time limit.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

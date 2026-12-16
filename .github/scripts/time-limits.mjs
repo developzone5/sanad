@@ -9,25 +9,27 @@
 // The list and its rules came from scripts/install-lists.mjs, which went with the installer; paths are now the plugin's
 // own (hooks/tests/..., skills/gate/tests/...).
 //
-//   timing   the words of the check on measured time: only that check is the clock, another failure of the test is real.
-//   (none)   the limit is inside the tool or the wait the test starts (`--timeout-min 0.05`, a 5 s container wait, a 200 ms
-//            lock wait): when the time runs out first the tool gives another answer, so any check of the test can fail.
-//            2026-12-16 (Codex review PR 113, family 14, C12): closed to new entries. Each new entry carries `timing`;
-//            hooks/tests/time-limit-list.test.mjs refuses one without it (only the entries made before stay as they were).
+//   timing   the words of the time limit's own assertion (a measured time over its bound, or a tool's own timeout words):
+//            only that failure is the clock and runs the file again alone; any other failure of the test is real.
+//   (none)   the limit is inside the tool or the wait the test starts. 2026-12-16 (Codex review PR 113, family 14, round 2):
+//            only the clock's own words run it again (HELPER_STOPPED: the runner's or a child's timeout, or the
+//            `TIME LIMIT: <ms> ms > <bound> ms` line of a measured bound); a lock error, a crash or a signal never does.
 //   no title every test of the file runs under such a limit.
 const inTool = (file, ...titles) => titles.map((title) => ({ file, title }));
 export const TIME_LIMIT_TESTS = [
   { file: 'skills/gate/tests/sanad.test.mjs', title: 'next answers in under 1 second on a repository with 1,500 untracked files, and reads no proof for it', timing: /AssertionError[^\n]*: next took \d+ ms/ },
   { file: 'skills/gate/tests/change-set.test.mjs', title: 'a folder with 1,500 untracked files: a FOREIGN? answer in under 2 seconds that names the folder once', timing: /AssertionError[^\n]*: took \d+ ms/ },
-  { file: 'skills/gate/tests/pre-review-stream.test.mjs', title: 'three checks of 0.1 s, 1 s and 3 s print their lines at those times, and the summary comes last', timing: /AssertionError[^\n]*: the (?:0\.1 s check is printed when it ends, not with the slow ones|1 s check at about 1 s): \d+ ms/ },
-  { file: 'skills/gate/tests/pre-review-stream.test.mjs', title: 'an instant failure is printed at once, with its lines, while a slow check still runs', timing: /AssertionError[^\n]*: printed long before the slow check ends: / },
+  // 2026-12-16 (family 14, round 2): only an upper bound of measured time is the clock; "at about 1 s" fails low too, and
+  // "printed long before" fails with no line printed at all (undefined).
+  { file: 'skills/gate/tests/pre-review-stream.test.mjs', title: 'three checks of 0.1 s, 1 s and 3 s print their lines at those times, and the summary comes last', timing: /AssertionError[^\n]*: the 0\.1 s check is printed when it ends, not with the slow ones: \d+ ms/ },
+  { file: 'skills/gate/tests/pre-review-stream.test.mjs', title: 'an instant failure is printed at once, with its lines, while a slow check still runs', timing: /AssertionError[^\n]*: printed long before the slow check ends: \{/ },
   { file: 'skills/gate/tests/test-machine-lock.test.mjs', title: 'two proofs share the machine (the server\'s and the page\'s), and another host is never waited for', timing: /AssertionError[^\n]*: (?:a second proof waited|a check on another host waited)/ },
   { file: 'hooks/tests/scan-incremental.test.mjs', title: 'a large transcript is read in pieces and a later call reads only the new part fast', timing: /AssertionError[^\n]*: a later call took \d+(?:\.\d+)? ms/ },
   { file: 'hooks/tests/guard-gaps.test.mjs', title: 'F4: an unreadable remote or an oversized outgoing set denies within the deadline', timing: /AssertionError[^\n]*: decision arrives before the hook timeout/ },
   { file: 'hooks/tests/guard-nested.test.mjs', title: 'H1 guards: everyday remote and here-document commands stay allowed', timing: /AssertionError[^\n]*: does not hang: \d+ ms/ },
   { file: 'hooks/tests/note-block.test.mjs', title: 'the reader never hangs: a line of 10,000 spaces and other long lines are read in under 100 ms', timing: /AssertionError[^\n]*: [^\n]+: \d+\.\d ms/ },
   { file: 'hooks/tests/remote-sync.test.mjs', title: 'a lock left by a sync that is gone is taken over at once', timing: /AssertionError[^\n]*: no long wait for a process that is gone/ },
-  { file: 'hooks/tests/review-store-lock.test.mjs', title: 'eight processes write eight records at once: every acknowledged one is readable', timing: /AssertionError[^\n]*: all eight get the lock within the wait/ },
+  { file: 'hooks/tests/review-store-lock.test.mjs', title: 'eight processes write eight records at once: every acknowledged one is readable' },
   { file: 'skills/gate/tests/note-check.test.mjs', title: 'one very long line in the answer is read fast, and a verdict on a long line still counts', timing: /AssertionError[^\n]*: three long lines read in \d+ ms/ },
   { file: 'skills/gate/tests/pre-review.test.mjs', title: 'a folder with 1,500 untracked files: one failed check with the FOREIGN? line, in under 5 seconds, and no other check starts', timing: /AssertionError[^\n]*: it took \d+ ms/ },
   { file: 'skills/gate/tests/proof-record-breaks.test.mjs', title: 'a writer killed between the temp file and the rename: the record reads as before and the next writer goes on at once', timing: /AssertionError[^\n]*: the lock of a writer that is gone is taken over at once/ },
@@ -43,17 +45,17 @@ export const TIME_LIMIT_TESTS = [
     'only the empty 200 response makes the configured check path ready after 500 and 404',
     'a redirect on the default path is ready',
     'a persistent HTTP error prints the last code and logs, and stops the link and server',
-  ].map((title) => ({ file: 'hooks/tests/remote-web.test.mjs', title, timing: /WEB-ERROR: HTTP \d+|WEB-DOWN: \S+ did not answer within \d+s/ })),
-  { file: 'hooks/tests/review-store-lock-start-together.test.mjs', timing: /answers: false(?:,false){7}/ },
-  { file: 'skills/gate/tests/browser-start.test.mjs', title: 'no browser on this PC: the app is not started either; a running app given by --url is not started again', timing: /the app does not answer at/ },
-  { file: 'skills/gate/tests/notes-dir.test.mjs', title: 'two processes add pins at once and every pin is kept, each with its own round', timing: /ERR locked / },
-  { file: 'skills/gate/tests/proof-record-breaks.test.mjs', title: 'two processes write their breaks at the same time: every result is kept', timing: /RECORD_BUSY|record busy: another writer/ },
-  { file: 'skills/gate/tests/proof-record-breaks.test.mjs', title: 'a lock held by a live writer: the second writer waits for it and writes after', timing: /RECORD_BUSY|record busy: another writer/ },
+  ].map((title) => ({ file: 'hooks/tests/remote-web.test.mjs', title, timing: /WEB-DOWN: \S+ did not answer within \d+s/ })),
+  { file: 'hooks/tests/review-store-lock-start-together.test.mjs' },
+  { file: 'skills/gate/tests/browser-start.test.mjs', title: 'no browser on this PC: the app is not started either; a running app given by --url is not started again' },
+  { file: 'skills/gate/tests/notes-dir.test.mjs', title: 'two processes add pins at once and every pin is kept, each with its own round' },
+  { file: 'skills/gate/tests/proof-record-breaks.test.mjs', title: 'two processes write their breaks at the same time: every result is kept' },
+  { file: 'skills/gate/tests/proof-record-breaks.test.mjs', title: 'a lock held by a live writer: the second writer waits for it and writes after' },
   { file: 'skills/gate/tests/ready-trusted.test.mjs', title: '[A3.1] the budget of the size and the time used: ready, next and the PR report show them; the setting wins', timing: /used 3[1-9] min/ },
   { file: 'skills/gate/tests/ready-trusted.test.mjs', title: '[A3.1] review: start keeps the task timer folder, so a later session still reads the time used', timing: /used 2[6-9] min/ },
   // The other process holds the lock for 1.2 to 1.5 s: on a busy machine that is over before the test starts to wait.
-  { file: 'skills/gate/tests/test-machine-lock.test.mjs', title: 'a test run waits while a proof holds the machine, and goes on when the proof ends', timing: /AssertionError[^\n]*: the check did not wait/ },
-  { file: 'skills/gate/tests/test-machine-lock.test.mjs', title: 'a proof waits while a test run holds the machine', timing: /AssertionError[^\n]*: the proof did not wait/ },
+  { file: 'skills/gate/tests/test-machine-lock.test.mjs', title: 'a test run waits while a proof holds the machine, and goes on when the proof ends' },
+  { file: 'skills/gate/tests/test-machine-lock.test.mjs', title: 'a proof waits while a test run holds the machine' },
   // remote-preflight.sh runs with a 5 s wait there (2 s and 1 s in two tests), and the test stops it after 20 s.
   { file: 'hooks/tests/remote-preflight.test.mjs' },
   ...inTool('skills/gate/tests/browser-check.test.mjs',
@@ -145,25 +147,26 @@ export const TIME_LIMIT_TESTS = [
     '[r2 110 N16] add and close wait for the same lock: while another run holds it, neither writes'),
   // 2026-12-15 (owner, 1.5.0 item 46): a suite run in the background is stopped when its code changes; the test waits up to
   // 20 s for the run to start and up to 60 s for the job to end.
-  // 2026-12-16 (Codex review PR 113, family 14, C12): listed with no timing pattern, any failure of these two tests (a run
-  // that was never stopped, a lock or a process left behind) was read as the clock and passed when the file ran again
-  // alone. Only the clock's own words count now: a wait for the run to start that ran out, the measured "not waited for"
-  // check, and a wait-job call that returned at its one-minute limit with the job still running. A process, lock or temp
-  // file left behind, or a wrong result, is a real failure.
+  // 2026-12-16 (Codex review PR 113, family 14, C12, round 2): only the measured "not waited for" check is the clock; a
+  // stop that never came fails the waits for a record, a start or a job the same way a slow PC does.
   { file: 'skills/gate/tests/v15-stale-run.test.mjs', title: 'a commit made during the suite run stops it, the run starts again on the new commit, and the old result is no check',
-    timing: /^\s*AssertionError[^\n]*: (?:the running suite is recorded with its commit and tree|the old run started|the old 90 s run was not waited for \(\d+ ms\))$|^\s*JOB STILL RUNS: \S+ after \d+ s — run this command again$/m },
-  { file: 'skills/gate/tests/v15-stale-run.test.mjs', title: 'a run started right after a stopped one passes with no manual cleanup: the stopped run\'s processes, temp files and lock are gone',
-    timing: /^\s*AssertionError[^\n]*: (?:the running suite is recorded|the first run took its mark and started its helper)$|^\s*JOB STILL RUNS: \S+ after \d+ s — run this command again$/m },
+    timing: /^\s*AssertionError[^\n]*: the old 90 s run was not waited for \(\d+ ms\)$/m },
+  { file: 'skills/gate/tests/v15-stale-run.test.mjs', title: 'a run started right after a stopped one passes with no manual cleanup: the stopped run\'s processes, temp files and lock are gone' },
   // 2026-12-16 (Codex review PR 113, family 11): a hold under the parent's mark waits at most 2 s, and the check's command
-  // is stopped at 3 s. The clock's own words only: the child that did not go on at once, and a command stopped before it
-  // wrote its helper's number (the helper file is missing). A helper or a lock file left behind is a real failure.
-  { file: 'skills/gate/tests/v15-fix-process-stop.test.mjs', title: 'C9: a process that inherits this PC\'s hold writes its own live lock file while it holds, and hands its own mark on',
-    timing: /^\s*AssertionError[^\n]*: the child goes on at once under its parent's hold$/m },
-  { file: 'skills/gate/tests/v15-fix-process-stop.test.mjs', title: 'C11, C10: a timeout stops the whole tree of the command, and this PC is freed only once it is gone',
-    timing: /ENOENT: no such file or directory, open '[^'\n]*c11-helper\.pid'/ },
+  // is stopped at 3 s.
+  { file: 'skills/gate/tests/v15-fix-process-stop.test.mjs', title: 'C9: a process that inherits this PC\'s hold writes its own live lock file while it holds, and hands its own mark on' },
+  { file: 'skills/gate/tests/v15-fix-process-stop.test.mjs', title: 'C11, C10: a timeout stops the whole tree of the command, and this PC is freed only once it is gone' },
+  // 2026-12-16 (Codex review PR 113, family 19): about 70 s on a slow PC; the hook's scan limit is raised to 300 s there.
+  { file: 'hooks/tests/v15-fix-commit-identity.test.mjs', title: '[19] a commit made as the snapshot identity by any route is refused at push (the push reads the commit objects)',
+    timing: /the 300 s scan limit was reached/ },
+  // 2026-12-16 (Codex review PR 113, family 31): 55 s and 29 s on a slow PC, with no limit of their own.
+  ...inTool('skills/gate/tests/v15-fix-recheck-callers.test.mjs',
+    '[family 31] the recheck after an early round launches the same seats as that round, the other engine included, on the whole diff since the early pin',
+    '[family 31 r2] after an early Big round of four reviewers (a Codex task), the recheck keeps four: its own fresh eyes too'),
 ];
 // The test files that stop a helper process (git, a hook, a script) after a limit. Any test of them can fail on that stop, so
-// these failures are the clock there: the stop itself, or an exit code that is null because the process was stopped.
+// these failures are the clock there: the stop itself, named by the runner or the test as a timeout, or a measured bound's
+// `TIME LIMIT:` line. An exit code that is null is no clock (2026-12-16, family 14, round 2): a crash or a signal has it too.
 // These run everywhere (the limit only stops a hang); CI runs a file again alone when only such a stop failed it.
 export const HELPER_LIMIT_FILES = [
   ...[
@@ -192,10 +195,11 @@ export const HELPER_LIMIT_FILES = [
     // 2026-12-16 (Codex review PR 113, wave 1 tests): each stops a helper process (git, a script) after a limit.
     'v15-fix-check-asserts-aside.test.mjs', 'v15-fix-one-commit.test.mjs', 'v15-fix-proof-hold-minutes.test.mjs', 'v15-fix-proof-in-copy.test.mjs',
     'v15-fix-proof-round.test.mjs', 'v15-fix-proof-workers-redproof.test.mjs', 'v15-fix-red-green-reading.test.mjs', 'v15-fix-suite-record.test.mjs',
-    'v15-fix-try-it-proof.test.mjs',
+    'v15-fix-try-it-proof.test.mjs', 'v15-fix-owed-import.test.mjs', 'v15-fix-safe-env.test.mjs',
+    'v15-fix-r2-one-commit.test.mjs', 'v15-fix-r2-put-back.test.mjs',
   ].map((n) => 'skills/gate/tests/' + n),
 ];
-export const HELPER_STOPPED = /\bspawn(?:Sync)? [^\n]* ETIMEDOUT\b|test timed out after \d+ms|Script execution timed out after \d+ms|Native probe must complete, not time out\.|gave no decision before the test stopped it|^\s*null !== \d+\s*$/m;
+export const HELPER_STOPPED = /\bspawn(?:Sync)? [^\n]* ETIMEDOUT\b|test timed out after \d+ms|Script execution timed out after \d+ms|gave no decision before the test stopped it|^\s*AssertionError[^\n]*: [^\n]*\bTIME LIMIT: \d+ ms > \d+ ms$/m;
 
 // The failing tests of a spec-reporter log: [{ file, title, text }], one per block of the "failing tests:" part, each
 // from its `test at <file>:<line>:<col>` line and the `✖ <title> (<n>ms)` line under it. null when the part is missing,
@@ -237,7 +241,7 @@ export function retryFiles(log, suite) {
   const names = [];
   for (const f of failed) {
     const name = suiteFile(f.file);
-    const clock = TIME_LIMIT_TESTS.some((t) => t.file === folder + name && (t.title === undefined || t.title === f.title) && (!t.timing || t.timing.test(f.text)));
+    const clock = TIME_LIMIT_TESTS.some((t) => t.file === folder + name && (t.title === undefined || t.title === f.title) && (t.timing || HELPER_STOPPED).test(f.text));
     if (!clock && !(HELPER_LIMIT_FILES.includes(folder + name) && HELPER_STOPPED.test(f.text))) return null;
     if (!names.includes(name)) names.push(name);
   }

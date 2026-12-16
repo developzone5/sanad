@@ -1,6 +1,7 @@
 // 2026-12-12 (owner, PR 2 item 1, D1: "All checks start together right after the first commit"): the checks before the
 // proof, the proof and the tests start together beside the reviews, and the round runs them at once; the old rule "the
 // proof waits until the checks before the proof pass" is gone. Heavy jobs still take this PC's lock inside their own tool.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

@@ -31,7 +31,6 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { TEST_FILE } from './check-ticket-lines.mjs';
 import { enclosingTest, executableText, helperCallers, testSpans } from './proof-record.mjs';
-import { aliasesIn, bareDoubt, importsOf, RELATIVE } from './rerun-scope.mjs';
 
 const JS = /\.[cm]?[jt]sx?$/i;
 // Files whose readers are found here: code by its imports, any of these by its name.
@@ -64,20 +63,15 @@ function repoFiles(top) {
   return [...new Set(out.split('\0').filter(Boolean).map(slash))].filter((f) => !SKIP.test(f));
 }
 
-// The repository files a relative import path from `from` may name: [] when none, or when it is not relative.
-// 2026-12-16 (Codex review PR 113, family 32, D20): every file that is there, not the first in a fixed order: with
-// price.mjs and price.js both there, require('./price') loads price.js. A path with several files reads each of them,
-// and its test file is not sure (testsReading: loose).
+// A relative import path from `from` to a repository file, or null.
 function resolveSpec(spec, from, known) {
-  if (!RELATIVE.test(spec)) return [];
+  if (!/^\.{1,2}\//.test(spec)) return null;
   const base = path.posix.normalize(path.posix.join(path.posix.dirname(from), spec.replace(/[?#].*$/, '')));
-  const hits = [];
-  for (const ext of EXTS) if (known.has(base + ext)) hits.push(base + ext);
-  for (const ext of EXTS.slice(1)) if (known.has(base + '/index' + ext)) hits.push(base + '/index' + ext);
+  for (const ext of EXTS) if (known.has(base + ext)) return base + ext;
+  for (const ext of EXTS.slice(1)) if (known.has(base + '/index' + ext)) return base + '/index' + ext;
   // TypeScript writes the .js name of a .ts file.
   const ts = base.replace(/\.([cm]?)js$/, '.$1ts');
-  if (ts !== base) for (const t of [ts, ts + 'x']) if (known.has(t)) hits.push(t);
-  return [...new Set(hits)];
+  return ts !== base && known.has(ts) ? ts : null;
 }
 
 // Every place a reader reads another file: { target, start, end, kind, clause } (start/end: indexes in the text).
@@ -87,16 +81,16 @@ function readsOf(file, text, known, byName) {
   const live = (i) => exec[i] === text[i];
   const out = [];
   if (JS.test(file)) {
-    // 2026-12-16 (Codex review PR 113, family 32): the loads are rerun-scope.mjs importsOf's, so a load it reads as plain
-    // is a read here too (a literal import('x', { with }) was plain there and no read here).
-    for (const l of importsOf(text).loads) {
-      for (const target of resolveSpec(l.spec, file, known)) out.push({ target, start: l.start, end: l.end, kind: l.kind, clause: l.clause });
+    for (const m of text.matchAll(/(?<![\w$.])(import|export)(\s+(?:type\s+)?[^;'"`]*?\s*from\s*|\s*)(['"])([^'"\n]+)\3/g)) {
+      if (!live(m.index)) continue;
+      const target = resolveSpec(m[4], file, known);
+      if (target) out.push({ target, start: m.index, end: m.index + m[0].length, kind: m[1] === 'import' ? 'import' : 'export', clause: m[2].replace(/\s*from\s*$/, '').trim() });
     }
-    // new URL('x', import.meta.url), and a call of a loader made on the line: createRequire(import.meta.url)('x').
-    const taken = (i) => out.some((r) => r.start <= i && i < r.end);
-    for (const m of text.matchAll(/new\s+URL\s*\(\s*(['"`])([^'"`\n$]+)\1\s*,\s*import\.meta\.url\s*\)|\)\s*\(\s*(['"`])(\.{1,2}\/[^'"`\n$]+)\3\s*\)/g)) {
-      if (!live(m.index) || taken(m.index)) continue;
-      for (const target of resolveSpec(m[2] || m[4], file, known)) out.push({ target, start: m.index, end: m.index + m[0].length, kind: 'call' });
+    // require('x'), import('x'), new URL('x', import.meta.url), createRequire(import.meta.url)('x').
+    for (const m of text.matchAll(/(?<![\w$.])(?:require|import)\s*\(\s*(['"`])([^'"`\n$]+)\1\s*\)|new\s+URL\s*\(\s*(['"`])([^'"`\n$]+)\3\s*,\s*import\.meta\.url\s*\)|\)\s*\(\s*(['"`])(\.{1,2}\/[^'"`\n$]+)\5\s*\)/g)) {
+      if (!live(m.index)) continue;
+      const target = resolveSpec(m[2] || m[4] || m[6], file, known);
+      if (target) out.push({ target, start: m.index, end: m.index + m[0].length, kind: 'call' });
     }
   }
   // A file's own name: in a string or a template (or a comment: the safe side). The path of an import read above is
@@ -162,22 +156,6 @@ export function testsReading({ top, changed, slow = () => true, depth = DEPTH, f
   const reached = new Map();
   const tests = new Map();   // test file → { via: Set, changedItself }
   const gone = (c) => !known.has(c) || (!given && !fs.existsSync(path.join(top, c)));
-  // 2026-12-15 (owner, 1.5.0 item 39: "anything it is not sure about is rerun"): a test file that loads a path that is not
-  // written out (a dynamic import or require of a variable) may read any file, so it reads every change: it always runs.
-  // 2026-12-16 (Codex review PR 113, family 32, D20 D21 D23 F29): the same rule as rerun-scope.mjs affects. A test file
-  // is read for sure only when every require/import in it is a written-out relative path that names exactly one file
-  // here, or a built-in or a package while the repository has no alias source (aliasesIn). A require or import that is
-  // not plain (a comment inside the call, a variable), a path with no file or with several, and an alias (`@/x`, or any
-  // bare import beside a tsconfig paths, a workspace or a bundler alias) are not sure: the file reads every change and
-  // runs whole, never narrowed to the tests of its plain imports.
-  const aliases = aliasesIn(files, text);
-  const unsure = (f) => {
-    const { unsure: why, loads } = importsOf(text(f));
-    if (why) return true;
-    return loads.some((l) => (RELATIVE.test(l.spec) ? resolveSpec(l.spec, f, known).length !== 1 : !!bareDoubt(l.spec, aliases)));
-  };
-  const loose = files.filter((f) => TEST_FILE.test(f) && JS.test(f) && runnable(f) && unsure(f));
-  const looseSet = new Set(loose);
   for (const c of [...new Set((changed || []).map(slash))]) {
     if (RUNNER_FILE.test(c)) { whole.push({ file: c, why: 'a package, lock or test runner settings file changes how every test runs' }); continue; }
     if (!TRACED.test(c)) { whole.push({ file: c, why: 'the readers of this kind of file are not traced here' }); continue; }
@@ -205,17 +183,12 @@ export function testsReading({ top, changed, slow = () => true, depth = DEPTH, f
         queue.push(r);
       }
     }
-    // Not a reader found for sure, so it never stands in for one: a change no other test reads still runs the whole command.
-    for (const t of loose) {
-      if (!tests.has(t)) tests.set(t, { via: new Set(), changedItself: false });
-      tests.get(t).via.add(c);
-    }
     for (const [f, level] of mine) if (!reached.has(f) || reached.get(f) > level) reached.set(f, level);
     if (!hits) whole.push({ file: c, why: 'no test reads it, straight or through a caller, so the tests it needs cannot be named' });
   }
   const out = [];
   for (const [file, t] of [...tests].sort(([a], [b]) => a.localeCompare(b))) {
-    const names = t.changedItself || looseSet.has(file) || !slow(file) ? null : namedTests(file, text(file), spans(file), (reads.get(file) || []).filter((r) => reached.has(r.target)));
+    const names = t.changedItself || !slow(file) ? null : namedTests(file, text(file), spans(file), (reads.get(file) || []).filter((r) => reached.has(r.target)));
     out.push({ file, names, via: [...t.via].sort() });
   }
   return { tests: out, whole };

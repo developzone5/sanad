@@ -11,6 +11,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { setup, startedThenStopped, WINDOWS } from './v15-fix-remote-fixture.mjs';
 
 const onWindows = { skip: !WINDOWS && 'the hold command is Windows PowerShell, run on the second PC (Windows)' };
@@ -42,8 +43,10 @@ test('[B3] the hold is one command on the second PC: an earlier time is replaced
     const until = /\(held until (\S+)\)$/m.exec(r.out)?.[1];
     assert.ok(until && until > EARLIER, r.out);
     assert.equal(fs.readFileSync(s.holdFile, 'utf8').trim(), until, 'the earlier hold was replaced by this one');
+    // 2026-12-16 round 2 (family 17): each hold is one command (read, compare, write under the lock); a run writes it twice,
+    // before anything starts and again right before READY.
     const holds = s.calls().filter((c) => /docker-hold|^ssh powershell /.test(c));
-    assert.equal(holds.length, 1, 'one ssh command for the hold: ' + holds.join(' | '));
+    assert.ok(holds.length === 2 && holds.every((c) => /^ssh powershell -NoProfile -NonInteractive -EncodedCommand \S+$/.test(c)), 'each hold is one ssh command: ' + holds.join(' | '));
     assert.ok(!fs.existsSync(path.join(s.home, '.claude', 'docker-hold.lock')), 'the lock is removed');
 
     fs.writeFileSync(s.holdFile, `${LATER}\r\n`);
@@ -112,6 +115,102 @@ test('[B3 B5] any answer but one result word (fake answers, every system): refus
   }
 });
 
+// 2026-12-16 round 2 (Codex recheck of PR 113, family 17 made simpler). Rule: the hold time must be a real date (ParseExact
+// on the second PC), the file is replaced whole (temp file, then an atomic replace), only one trailing CR is taken off the
+// answer, and the hold is written again right before READY, from that moment.
+const askedTimes = (s) => s.calls().filter((c) => /^ssh powershell /.test(c)).map((c) => {
+  const script = Buffer.from(c.split(' ').pop(), 'base64').toString('utf16le');
+  return { script, until: /^\$u = '([^']*)'$/m.exec(script)?.[1] };
+});
+
+test('[r2 preflight:181] an impossible date in the hold file is no time: nothing is written over it and the run is refused', onWindows, () => {
+  const s = setup();
+  try {
+    s.container('db', 'exited 0 -');
+    fs.writeFileSync(s.holdFile, '2099-02-30T01:01:01Z\r\n');
+    const r = s.bash('remote-preflight.sh', ['--db']);
+    assert.notEqual(r.code, 0, r.out);
+    assert.match(r.out, /^FAILED: the hold on pc2 was not written — .*holds no time it can read; nothing was started$/m, r.out);
+    assert.equal(fs.readFileSync(s.holdFile, 'utf8'), '2099-02-30T01:01:01Z\r\n');
+    assert.deepEqual(started(s.calls()), []);
+  } finally { s.done(); }
+});
+
+test('[r2 preflight:184] the hold file is replaced whole: written to a temp file and moved over it, never rewritten in place', () => {
+  const s = setup();
+  try {
+    s.container('db', 'running 0 healthy');
+    fs.writeFileSync(path.join(s.bin, 'hold-answer'), `KEPT ${LATER}\n`);
+    assert.equal(s.bash('remote-preflight.sh', ['--db']).code, 0);
+    const [{ script }] = askedTimes(s);
+    assert.doesNotMatch(script, /WriteAllText\(\s*\$f\b|Set-Content|Out-File/, 'the hold file itself is never opened for writing: ' + script);
+    assert.match(script, /\[System\.IO\.File\]::Replace\(\$t, \$f/, script);
+    assert.match(script, /ParseExact\(/, script);
+  } finally { s.done(); }
+});
+
+test('[r2 preflight:201] only one trailing carriage return is taken off the answer: any other one refuses', () => {
+  for (const [answer, ok] of [[`KEPT ${LATER}\r\n`, true], [`K\rEPT ${LATER}`, false], [`KEPT ${LATER}\r\r\n`, false], [`\rKEPT ${LATER}`, false]]) {
+    const s = setup();
+    try {
+      s.container('db', 'running 0 healthy');
+      fs.writeFileSync(path.join(s.bin, 'hold-answer'), answer);
+      const r = s.bash('remote-preflight.sh', ['--db']);
+      if (ok) assert.equal(r.code, 0, `${JSON.stringify(answer)}: ${r.out}`);
+      else {
+        assert.notEqual(r.code, 0, `${JSON.stringify(answer)}: ${r.out}`);
+        assert.match(r.out, /^FAILED: the hold on pc2 was not written — /m, r.out);
+      }
+    } finally { s.done(); }
+  }
+});
+
+test('[r2 preflight:217] READY never comes after the hold ended: the hold is written again right before READY, from that moment', () => {
+  const s = setup();
+  try {
+    s.container('db', 'exited 0 -');
+    fs.writeFileSync(path.join(s.bin, 'on-up'), 'sleep 4\n');
+    const r = s.bash('remote-preflight.sh', ['--db', '--hold', '1']);
+    const end = Date.now();
+    assert.equal(r.code, 0, r.out);
+    const last = askedTimes(s).pop();
+    assert.ok(last && last.until, r.out);
+    assert.ok(Date.parse(last.until) >= end + 60000 - 2000, `the last hold asked for (${last.until}) runs a minute from READY (${new Date(end).toISOString()})`);
+  } finally { s.done(); }
+});
+
+// 2026-12-16 round 2 (owner: 1.5.0 needs less of the owner, never more): a hold lock whose time has passed and whose holder
+// is gone clears itself: the next hold takes it over in place (no folder is deleted by hand). A live one still waits.
+test('[r2 owner] a stale hold lock (its time passed, its holder gone, or no owner for over a minute) is taken over; a live one is not', onWindows, () => {
+  const gone = spawnSync(process.execPath, ['-e', '']).pid;
+  const cases = [
+    ['time passed, holder gone', `2000-01-01T00:00:00Z ${gone}`, false, true],
+    ['no owner written for two minutes', null, true, true],
+    ['time passed, holder alive', `2000-01-01T00:00:00Z ${process.pid}`, false, false],
+    ['time not passed', `2099-01-01T00:00:00Z ${gone}`, false, false],
+  ];
+  for (const [what, owner, old, taken] of cases) {
+    const s = setup();
+    try {
+      s.container('db', 'running 0 healthy');
+      const lock = path.join(s.home, '.claude', 'docker-hold.lock');
+      fs.mkdirSync(lock);
+      if (owner !== null) fs.writeFileSync(path.join(lock, 'owner'), owner);
+      if (old) { const t = new Date(Date.now() - 120000); fs.utimesSync(lock, t, t); }
+      const r = s.bash('remote-preflight.sh', ['--db']);
+      if (taken) {
+        assert.equal(r.code, 0, `${what}: ${r.out}`);
+        assert.ok(!fs.existsSync(lock), `${what}: the lock is free afterwards`);
+        assert.match(fs.readFileSync(s.holdFile, 'utf8'), /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\r\n$/, what);
+      } else {
+        assert.notEqual(r.code, 0, `${what}: ${r.out}`);
+        assert.match(r.out, /another hold was being written there/, `${what}: ${r.out}`);
+        assert.ok(fs.existsSync(lock), `${what}: a live lock is left alone`);
+      }
+    } finally { s.done(); }
+  }
+});
+
 test('[B13] a sync with no run length given: its hold line never claims to cover the run; with SANAD_SERVICES_HOLD_MINUTES it holds that long', () => {
   const s = setup();
   try {
@@ -119,7 +218,7 @@ test('[B13] a sync with no run length given: its hold line never claims to cover
     const plain = s.bash('remote-sync.sh');
     const up = plain.out.split('\n').find((l) => l.startsWith('REMOTE SERVICES: up'));
     assert.ok(up, plain.out);
-    assert.match(up, /the run's length was not given/, up);
+    assert.match(plain.out, /^REMOTE SERVICES: .*the run's length was not given/m, plain.out);
 
     if (WINDOWS) {
       s.container('db', 'exited 0 -');

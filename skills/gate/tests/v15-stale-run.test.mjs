@@ -285,8 +285,9 @@ test('a run started right after a stopped one passes with no manual cleanup: the
   assert.equal(waited.code, 0, waited.text);
   // 2026-12-16 (Codex review PR 113, family 11): the run stops its own command's whole tree, helper included, through its
   // own handle (taskkill /T /F on Windows, its process group elsewhere, where the helper that ignores the stop request is
-  // ended with SIGKILL), and says every process is gone before the next run starts.
-  assert.match(text, /^LEFTOVERS: run [0-9a-f]{8} — its command and every process under it were stopped and are gone; its temp folder removed; (?:its lock removed|no lock of it was left)$/m, text);
+  // ended with SIGKILL). 2026-12-16 (round 2): the line says what was reached and what cannot be seen, never "gone".
+  assert.match(text, /^LEFTOVERS: run [0-9a-f]{8} — its command was stopped \((?:taskkill reached its process tree; a process outside that tree cannot be seen on Windows|its process group is empty; a process moved out of that group cannot be seen)\); its temp folder removed; no lock of it was left$/m, text);
+  assert.doesNotMatch(text, /^LEFTOVERS: .*\bgone\b/m, text);
   const printed = receipts(text);
   assert.equal(printed.length, 1, text);
   assert.equal(printed[0].status, 'passed', 'the run right after the stopped one passes');

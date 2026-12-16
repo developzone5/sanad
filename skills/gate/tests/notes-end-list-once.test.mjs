@@ -2,6 +2,7 @@
 // (a) A Blocker the note check refuted is no longer refused for being a Blocker; a Question still needs the owner.
 // (b) A note past the five found after the end list was asked opens no new owner stop: it is written on the end list's
 //     record as an added line, and the owner's earlier answer ("all as recommended") does not cover it.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -56,7 +57,8 @@ test('(b) a note past the five found after the end list was asked is added to th
   assert.match(r.stdout, /^1\. \[N2\] \(past the five\) also: a padded role in the Excel export · Recommended: /m);
   assert.match(r.stdout, /^OWNER LINES: send the owner these lines/m);
   const record = JSON.parse(fs.readFileSync(path.join(notes, 'end-list.json'), 'utf8'));
-  assert.deepEqual(record.asked[0].notes, [{ n: 2, text: 'also: a padded role in the Excel export' }]);
+  // 2026-12-16 (Codex review PR 113, family 29, round 2): the asked note is saved with its identity (key).
+  assert.deepEqual(record.asked[0].notes, [{ n: 2, key: keyOf(run, first, 2), text: 'also: a padded role in the Excel export' }]);
   assert.deepEqual(record.added, []);
   // The owner answered the end list: "all as recommended" for N2.
   addDecision(notes, { kind: 'note', words: 'all as recommended', source: 'session', notes: ['N2'], keys: [keyOf(run, first, 2)] });

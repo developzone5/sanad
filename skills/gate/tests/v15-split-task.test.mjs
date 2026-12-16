@@ -4,6 +4,7 @@
 // split.mjs saves <notes>/split.json and marks the lines of other PRs in place (lines.md and check.md), each keeping its
 // number; check-ticket-lines.mjs asks no test for them and names them; review-brief.mjs carries one SPLIT block. Temp
 // folders only (a temp SANAD_STATE_DIR); split.mjs runs as a child process.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -115,7 +116,7 @@ test('[1.5.0 8] check-ticket-lines asks no test for a set-aside line and names i
   // The check lines of other PRs are no check lines of this PR; a seeded check file and the second look leave them out.
   // 2026-12-16 (Codex review PR 113, family 25): check line numbers never change: a set-aside line keeps its place and its C
   // number, marked aside (checkRows), and every tool skips it by that mark.
-  const rows = ctl.checkRows(fs.readFileSync(`${dir}/check.md`, 'utf8'));
+  const rows = ctl.checkRowsOf(`${dir}/check.md`);
   assert.deepEqual(rows.filter((r) => !r.aside).map((r) => r.text), ['[T1] the row of an order with no due date reads No date', '[change] no other screen changes']);
   assert.deepEqual(rows.map((r) => [r.n, r.aside]), [[1, false], [2, true], [3, true], [4, false]], 'the set-aside lines keep their places; C4 stays C4');
   assert.deepEqual(linesTool.seedCheck(linesText).numbers, [1]);
@@ -129,7 +130,8 @@ test('[1.5.0 8] check-ticket-lines asks no test for a set-aside line and names i
   fs.writeFileSync(`${aside}/split.json`, JSON.stringify({ prs: 2, current: 1, lines: { T1: 2 }, starts: {}, at: '2026-12-16T10:00:00.000Z' }) + '\n');
   const none = spawnSync(process.execPath, [CHECK_LINES, '--lines', `${aside}/lines.md`, '--repo', repo], { encoding: 'utf8', env, windowsHide: true });
   assert.equal(none.status, 2, none.stdout + none.stderr);
-  assert.match(none.stderr, /set aside for another PR: the current PR of this split task has no line to prove/);
+  // Round 2 (family 23): a split that gives PR 1 no line is refused by the split reader itself, naming split.json.
+  assert.match(none.stderr, /split\.json gives no ticket line to PR 1/);
   // The same mark where the saved split puts T1 on the current PR (this notes folder: T1 on PR 1): no set-aside, the line
   // is live and asks its test.
   fs.writeFileSync(`${dir}/all-aside.md`, 'T1. [set aside: PR 2 of 2] one line here\nT2. [dropped by the user: "no"] two line here\n');
@@ -147,7 +149,8 @@ test('[1.5.0 8] restore brings the set-aside lines back with the same numbers', 
   assert.equal(fs.readFileSync(`${dir}/lines.md`, 'utf8'), LINES, 'every line back, every number the same');
   assert.equal(fs.readFileSync(`${dir}/check.md`, 'utf8'), CHECK);
   const saved = json(dir);
-  assert.match(saved.restored, ISO);
+  assert.equal(saved.restored, true);   // round 2 (family 23): `restored` is a boolean; the time is restoredAt
+  assert.match(saved.restoredAt, ISO);
   assert.deepEqual(saved.lines, { T1: 1, T3: 2, T4: 2 }, 'the map stays');
   assert.match(saved.starts['1'], ISO, 'the starts stay for the timer');
   assert.deepEqual(ctl.readLines(LINES).map((l, i) => ctl.droppedOf(l) ? i + 1 : 0).filter(Boolean), [2], 'only the user\'s drop is left');

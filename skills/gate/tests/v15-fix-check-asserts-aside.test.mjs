@@ -17,7 +17,7 @@ const gitConfig = path.join(root, 'empty.gitconfig');
 fs.writeFileSync(gitConfig, ['[user]', '\tname = Fixture', '\temail = fixture@example.invalid', ''].join('\n'));
 const env = { ...process.env, SANAD_STATE_DIR: path.join(root, 'state'), GIT_CONFIG_GLOBAL: gitConfig, GIT_CONFIG_NOSYSTEM: '1' };
 
-test('a set-aside check line is asked no tag; a check line of this PR with no tagged test still is', () => {
+test('a typed set-aside mark with no split.json behind it takes no tag away; the check lines keep their numbers', () => {
   const repo = path.join(root, 'repo');
   fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
   const git = (...a) => execFileSync('git', a, { cwd: repo, encoding: 'utf8', windowsHide: true, env }).trim();
@@ -31,7 +31,8 @@ test('a set-aside check line is asked no tag; a check line of this PR with no ta
   fs.writeFileSync(check, ['C1. The total is saved.', 'C2. [set aside: PR 2 of 2] The label is shown.', 'C3. The list is cleared.', ''].join('\n'));
   const r = spawnSync(process.execPath, [script, '--repo', repo, '--base', 'main', '--check', check, '--before-proof'], { encoding: 'utf8', windowsHide: true, timeout: 120000, env });
   const out = r.stdout + r.stderr;
-  assert.doesNotMatch(out, /UNTAGGED: check line C2\b/, 'the set-aside line belongs to PR 2: ' + out);
+  // Round 2 (family 23): no split.json holds C2's line for PR 2, so the typed mark counts for nothing: C2 is asked its tag.
+  assert.match(out, /UNTAGGED: check line C2 has no new test tagged \[C2\]/, 'a typed mark takes no tag away: ' + out);
   assert.match(out, /UNTAGGED: check line C3 has no new test tagged \[C3\]/, out);
   assert.doesNotMatch(out, /UNTAGGED: check line C1\b/, out);
 });

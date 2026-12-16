@@ -29,8 +29,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { isMain } from './is-main.mjs';
-import { notCheckedLine, checkLines as promisesCheck } from './promises.mjs';
-import { checkLines as restsOnCheck } from './rests-on.mjs';
+import { notCheckedLine, checkLines as promisesCheck, PROMISES_FILE } from './promises.mjs';
+import { checkLines as restsOnCheck, readRestsOn, RESTS_ON_FILE as RESTS_FILE } from './rests-on.mjs';
 import { PLAN_HEADINGS } from './steps.mjs';
 
 export const SHORT_FILE = 'plan-short.md';
@@ -63,11 +63,13 @@ export function notPlain(line) {
   return '';
 }
 
-/** plan-short.md as written: { sections: [{ heading, lines }], errors }. Nothing is guessed. */
-export function readShort(notesDir) {
+const readFile = (file) => fs.readFileSync(file, 'utf8');
+
+/** plan-short.md as written: { sections: [{ heading, lines }], errors }. Nothing is guessed. `read`: the file reader. */
+export function readShort(notesDir, { read = readFile } = {}) {
   const file = path.join(notesDir, SHORT_FILE);
   let text;
-  try { text = fs.readFileSync(file, 'utf8'); } catch {
+  try { text = read(file); } catch {
     return { sections: [], errors: [`the short plan is missing: write ${file.replace(/\\/g, '/')} with the six headings, each as "## <HEADING>": ${SECTIONS.join(', ')}`] };
   }
   const errors = [];
@@ -79,6 +81,8 @@ export function readShort(notesDir) {
     if (!sections.length) { errors.push(`line ${i + 1} comes before the first heading: ${row.slice(0, 80)}`); return; }
     if (!row.startsWith('- ') || !row.slice(2).trim()) { errors.push(`line ${i + 1} is not a "- " line under ${sections[sections.length - 1].heading}: ${row.slice(0, 80)}`); return; }
     const line = row.slice(2).trim();
+    // Round 3 (family 22): a section with nothing has no lines; the tool writes "nothing" itself, so the word is refused.
+    if (line.toLowerCase().replace(/[.!]$/, '') === NOTHING) errors.push(`${sections[sections.length - 1].heading}: "- ${line}" is no line: leave a section with nothing empty, the tool says "${NOTHING}"`);
     const why = notPlain(line);
     if (why) errors.push(`${sections[sections.length - 1].heading}: "${line.slice(0, 80)}" is not short and plain (${why}); say it in plain words and keep the detail in ${PLAN_FILE}`);
     sections[sections.length - 1].lines.push(line);
@@ -107,43 +111,55 @@ export function planProblems(text) {
   return out;
 }
 
-/** The chat lines and the full plan file's text, or the reasons it is refused. */
-export function planStop(notesDir) {
-  const short = readShort(notesDir);
+/**
+ * The chat lines and the full plan file's text, or the reasons it is refused. `read`: the file reader (tests hand in their
+ * own). 2026-12-16 (Codex recheck PR 113, family 22, round 2): each file is read ONCE; the checks and the plan text use that
+ * same read, so a file that changes after the check never reaches the plan. Every "not checked" line of rests-on.md and
+ * every promise path with no test shows under NOT CHECKED, in a line the tool writes itself (never "nothing").
+ */
+export function planStop(notesDir, { read = readFile } = {}) {
+  const once = (name) => { try { return read(path.join(notesDir, name)); } catch { return null; } };
+  const short = readShort(notesDir, { read });
   const errors = [...short.errors];
-  let plan = '';
   const planFile = path.join(notesDir, PLAN_FILE).replace(/\\/g, '/');
-  try { plan = fs.readFileSync(path.join(notesDir, PLAN_FILE), 'utf8'); } catch {
-    errors.push(`the full plan is missing: write ${planFile} in the plan's fixed shape`);
-    plan = null;
-  }
+  const plan = once(PLAN_FILE);
+  if (plan === null) errors.push(`the full plan is missing: write ${planFile} in the plan's fixed shape`);
   // 2026-12-16 (Codex review PR 113, family 22): the full plan holds every heading with text under it, and the two plan
   // checks pass on the files as they are now (rests-on.mjs and promises.mjs check --plan, run here); else nothing prints.
   if (plan !== null) for (const why of planProblems(plan)) errors.push(`the full plan ${planFile} is not complete: ${why} (each of ${PLAN_HEADINGS.map((h) => `"## ${h}"`).join(', ')} with text under it)`);
-  const rests = restsOnCheck(notesDir, { plan: true });
+  const restsText = once(RESTS_FILE), promisesText = once(PROMISES_FILE);
+  const rests = restsOnCheck(notesDir, { plan: true, text: restsText });
   if (!rests.ok) errors.push(`rests-on check --plan does not pass: ${rests.out.filter((l) => /PROBLEM|refused/.test(l)).map((l) => l.replace(/^RESTS ON (?:PROBLEM: |: )/, '')).join('; ')}`);
-  const promised = promisesCheck(notesDir, { plan: true });
+  const promised = promisesCheck(notesDir, { plan: true, text: promisesText });
   if (!promised.ok) errors.push(`promises check --plan does not pass: ${promised.out.filter((l) => /PROBLEM|refused/.test(l)).map((l) => l.replace(/^PROMISES (?:PROBLEM: |: )/, '')).join('; ')}`);
   if (errors.length) return { ok: false, errors, chat: [], full: '' };
   const full = path.join(notesDir, FULL_FILE);
   const chat = [];
-  const untested = notCheckedLine(notesDir);
+  const untested = notCheckedLine(notesDir, { text: promisesText });
+  const unchecked = readRestsOn(notesDir, { text: restsText }).lines.filter((l) => l.mark === 'not checked');
+  const load = unchecked.filter((l) => l.load).length;
+  const restsLine = unchecked.length ? `${unchecked.length} thing${unchecked.length === 1 ? '' : 's'} the change depends on ${unchecked.length === 1 ? 'is' : 'are'} not checked${load ? ` (${load} of them the whole change rests on)` : ''}` : '';
+  // Round 3 (family 22): the tool's own lines come first under NOT CHECKED, from the two records; the planner's lines follow
+  // (a "- nothing" line is refused by readShort, so "nothing" is only ever the tool's word for an empty section).
+  const toolLines = [restsLine, untested].filter(Boolean);
+  const rowsOf = (s) => (s.heading === 'NOT CHECKED' ? [...toolLines, ...s.lines] : s.lines);
   for (const s of short.sections) {
     chat.push(s.heading);
-    const own = s.heading === 'NOT CHECKED' && untested ? [untested] : [];
-    chat.push(...own);
-    if (!s.lines.length) { if (!own.length) chat.push(NOTHING); continue; }
-    const shown = s.lines.slice(0, PER_SECTION);
-    const more = s.lines.length - shown.length;
+    const lines = rowsOf(s);
+    if (!lines.length) { chat.push(NOTHING); continue; }
+    const shown = lines.slice(0, PER_SECTION);
+    const more = lines.length - shown.length;
     if (more > 0) shown[shown.length - 1] += ` (+${more} more in the full plan)`;
     chat.push(...shown);
   }
   chat.push(REPLY_LINE, path.resolve(full));
   const parts = [plan.trimEnd(), '', '# The short plan, every line', ''];
-  for (const s of short.sections) parts.push(`## ${s.heading}`, ...(s.lines.length ? s.lines.map((l) => `- ${l}`) : [`- ${NOTHING}`]), '');
-  for (const name of EXTRA_FILES) {
-    try { parts.push(fs.readFileSync(path.join(notesDir, name), 'utf8').trimEnd(), ''); } catch { /* not written for this task */ }
+  for (const s of short.sections) {
+    const rows = rowsOf(s);
+    parts.push(`## ${s.heading}`, ...(rows.length ? rows.map((l) => `- ${l}`) : [`- ${NOTHING}`]), '');
   }
+  // rests-on.md and promises.md as the checks read them (the one read); behaviours.md is no check of this stop.
+  for (const text of [restsText, promisesText, once(EXTRA_FILES[2])]) if (text !== null) parts.push(text.trimEnd(), '');
   return { ok: true, errors: [], chat, full: parts.join('\n') };
 }
 

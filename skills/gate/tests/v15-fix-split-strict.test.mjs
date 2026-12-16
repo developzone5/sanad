@@ -40,8 +40,9 @@ test('[family 23, E14] readSplit is strict: a value that is not an integer in 1.
     assert.throws(() => splitBriefLines(d), /split\.json/, `${name}: the brief block is never read as "not split"`);
   }
   assert.equal(readSplit(notesWith(null)), null, 'no split.json: not split');
-  assert.equal(readSplit(notesWith({ ...GOOD, restored: '2026-12-15T12:00:00Z' })), null, 'restored: not split, for every reader');
-  assert.deepEqual(splitBriefLines(notesWith({ ...GOOD, restored: '2026-12-15T12:00:00Z' })), []);
+  // 2026-12-16 (round 2): restored counts only as the boolean true (v15-fix-r2-split.test.mjs).
+  assert.equal(readSplit(notesWith({ ...GOOD, restored: true })), null, 'restored: not split, for every reader');
+  assert.deepEqual(splitBriefLines(notesWith({ ...GOOD, restored: true })), []);
   assert.equal(readSplit(notesWith(GOOD)).current, 1);
   const dropped = notesWith({ ...GOOD, lines: { T1: 1, T2: 2 } }, 'T1. The admin can reset one account.\nT2. The reset is logged.\nT3. [dropped by the user: "not now"] The reset asks for a second admin.\n');
   assert.equal(readSplit(dropped).current, 1, 'a line the user dropped needs no PR');

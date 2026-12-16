@@ -2,6 +2,7 @@
 // task". A reply of any length counts (one word as "go", "yes", "ok", "keep"): short words count only as the owner's
 // whole newest message, so "go" inside "do not go" never counts. The one-job size check asks nothing mid-task: the work
 // goes on as one job by default and the question waits for the end list. An end-list item waits with its safe default.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -73,8 +74,9 @@ test('D5: short words count only as the owner\'s whole newest message; longer wo
 // 2026-12-16 (Codex review PR 113, family 28): a one-word reply is a decision only as the owner's plain yes to Sanad's own
 // saved yes/no question ("Keep it as one job?"), typed right after the message that ends with it; "keep" is no yes word,
 // so it is not sure now. The log's times come after the question is saved.
+// 2026-12-16 (Codex review PR 113, family 28, round 2): the question is saved for the decision it asks (--for one-job).
 function askedLog(notes, question, turns) {
-  const saved = run(fresh('cwd'), ['ask-yn', '--question', question, '--notes', notes]);
+  const saved = run(fresh('cwd'), ['ask-yn', '--question', question, '--for', 'one-job', '--notes', notes]);
   assert.equal(saved.status, 0, saved.stdout + saved.stderr);
   const base = Date.now() + 2000;
   const file = path.join(fresh('log'), 'session.jsonl');

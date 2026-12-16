@@ -28,7 +28,7 @@
 //       2026-12-15 (owner, 1.5.0 item 4): one scope rule of the owner ("anything about X is not this PR") closes every
 //       note the builder names, checked exactly as answer --user --words; he is not asked again for each note.
 //   node notes.mjs summary <source>                  2026-12-15 (item 15): the review in plain lines (also under list).
-//   node notes.mjs ask-yn --question "<the yes/no question, ending with ?>" --notes <dir>
+//   node notes.mjs ask-yn --question "<the yes/no question, ending with ?>" [--for "<action target>"] --notes <dir>
 //   node notes.mjs yes-no --words "<the owner's whole reply>" --notes <dir> [<source>]
 //       2026-12-15 (owner, 1.5.0 item 29): Sanad saves its own yes/no question just before it asks; the owner's whole newest
 //       typed reply, right after a message whose last line is that question, that is a plain yes or no of the fixed lists, is
@@ -67,17 +67,9 @@ function currentPins(notesDir, pins) {
   const current = split && !split.restored && Number.isInteger(split.current) ? split.current : 0;
   return current ? (pins || []).filter((p) => p && (Number.isInteger(p.pr) ? p.pr : 1) === current) : (pins || []);
 }
-// 2026-12-16 (Codex review PR 113, the red-proof cycle): the old failures of the task's last suite run, read here as
-// old-failures.mjs oldFailuresOf reads them (<notes>/baseline.json, kind sanad-baseline; the last run's `old` tests, only
-// when that run passed). old-failures.mjs loads red-proof.mjs, which reaches this file, so it is not loaded here.
-// No record, or a record that cannot be read: no line, as before.
+// 2026-12-16 (Codex review PR 113, family 3): no failure is credited as old (old-failures.mjs oldFailuresOf): none, ever.
 export const OLD_FAILURE_WORDS = 'old failure, not from this change';
-export function oldFailuresOf(notesDir) {
-  let r = null;
-  try { r = JSON.parse(fs.readFileSync(path.join(notesDir, 'baseline.json'), 'utf8')); } catch { return []; }
-  if (!r || typeof r !== 'object' || Array.isArray(r) || r.kind !== 'sanad-baseline' || !r.tests || typeof r.tests !== 'object') return [];
-  return r.last && Array.isArray(r.last.old) && r.last.passed === true ? r.last.old.filter((x) => typeof x === 'string' && x) : [];
-}
+export const oldFailuresOf = () => [];
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const NOT_CHECKED = 'not checked against the session';
@@ -145,7 +137,7 @@ function reportFileNotes(files, scan) {
     // A hygiene note is set aside (state 'hygiene'), by the scanner's own rule (hygieneNote).
     for (const [i, n] of read.entries()) {
       const hygiene = typeof scan.hygieneNote === 'function' && scan.hygieneNote(n.kind, classes[i], n.text, n.asks);
-      out.push({ kind: n.kind, text: n.text, seat, report, ...(n.asks ? { asks: true } : {}), ...(n.endList ? { endList: true } : hygiene ? { hygiene: true } : {}) });
+      out.push({ kind: n.kind, text: n.text, whole: scan.wholeNotes(text)[i], seat, report, ...(n.asks ? { asks: true } : {}), ...(n.endList ? { endList: true } : hygiene ? { hygiene: true } : {}) });
     }
   }
   return out;
@@ -175,7 +167,9 @@ export function reportFilesOf(folder) {
     .filter((f) => { try { return isFile(f) && FINISHED.test(readReport(f)); } catch { return false; } })
     .sort((a, b) => fs.statSync(a).mtimeMs - fs.statSync(b).mtimeMs || a.localeCompare(b));
 }
-const answerKey = (n) => `${n.seat}\0${n.report}\0${oneLine(n.text)}`;
+// 2026-12-16 (family 29): the uncut text and its report (file hash, or "<log>#<seq>"); a saved answer, its number too.
+const answerKey = (n) => `${n.seat}\0${n.report}\0${oneLine(n.whole || n.text)}`;
+const answerRowKey = (n) => `${answerKey(n)}\0#${n.n}`;
 // 2026-12-16 (Codex review PR 113, family 29: G2, G4): a note's number moves when the list is read again (another report,
 // a new round), so anything saved for a note (a decision's notes, a plain-findings entry, a scope rule) keeps the note's
 // identity beside its number: this short hash of answerKey (its seat, its report and its text). A reader uses a saved
@@ -252,7 +246,7 @@ export function sessionNotes({ repo, transcript, reports = [], notes } = {}) {
     const seats = r.reviewNoteSeats || [];
     const ofReports = onlyReports ? new Set(reportFileNotes(files, scan).map((n) => oneLine(n.text))) : null;
     list = (r.reviewNotes || []).map((n, i) => ({
-      n: n.n, seat: seats[i] || 'reviewer', kind: n.kind, state: n.outcome || 'open',
+      n: n.n, seat: seats[i] || 'reviewer', report: `${slash(found)}#${(r.reviewNoteSeqs || [])[i]}`, kind: n.kind, state: n.outcome || 'open',
       // The scanner keeps the note check's evidence of a refuted note; the words of a fixed or user line are not kept.
       answer: n.outcome === 'refuted' ? n.evidence || '' : '',
       place: placeOf(n.text), text: oneLine(n.text), ...(n.asks ? { asks: true } : {}), ...(n.problem ? { problem: n.problem } : {}),
@@ -274,10 +268,10 @@ export function sessionNotes({ repo, transcript, reports = [], notes } = {}) {
     if (!read.length) throw usage(repo !== undefined ? `no session log of ${slash(repo)} holds a review note: pass --transcript <file.jsonl>, or --reports <files> on a host with no session log` : 'the notes cannot be read: give --transcript <file.jsonl>, --repo <path> or --reports <file1,file2,...>');
     const saved = folder ? new Map(readReportAnswers(folder).map((a) => [a.key, a])) : new Map();
     list = reportFileNotes(read, scan).map((n, i) => {
-      const a = saved.get(answerKey(n)), was = n.endList ? 'end-list' : n.hygiene ? 'hygiene' : 'open';
+      const a = saved.get(answerRowKey({ ...n, n: i + 1 })), was = n.endList ? 'end-list' : n.hygiene ? 'hygiene' : 'open';
       // Install check (2026-12-09): a saved answer is no message the guards read, so the note may be answered again (the
       // new answer replaces it, as before answers were saved); `was` keeps the rules of the note's own state.
-      return { n: i + 1, seat: n.seat, report: n.report, kind: n.kind, state: a ? a.state : was, ...(a ? { saved: true, was } : {}), answer: a ? a.answer : '', place: placeOf(n.text), text: oneLine(n.text), ...(n.asks ? { asks: true } : {}) };
+      return { n: i + 1, seat: n.seat, report: n.report, ...(n.whole ? { whole: n.whole } : {}), kind: n.kind, state: a ? a.state : was, ...(a ? { saved: true, was } : {}), answer: a ? a.answer : '', place: placeOf(n.text), text: oneLine(n.text), ...(n.asks ? { asks: true } : {}) };
     });
     Object.assign(list, { source: 'reports', transcript: '', checked: false, scan: null, folder });
   }
@@ -344,7 +338,7 @@ export function judgeAnswers(list, sel) {
       if (kind !== 'user') { refused.push({ n, reason: PAST_FIVE_WAY }); return; }
       const said = quotable(sel.words || '');
       // Review round 1: typed after the note was given (its text in the session log), not words of an earlier answer.
-      const typed = !said ? false : sel.ownerSaid ? sel.ownerSaid(said, note.text) : null;
+      const typed = !said ? false : sel.ownerSaid ? sel.ownerSaid(said, note.text, n) : null;
       // 2026-12-16 (Codex review PR 113, family 28, G1): words no session log shows (no log to read) close no note.
       if (typed === true) { lines.push({ n, line }); later.push(n); return; }
       refused.push({ n, reason: typed === null ? NOT_SURE_NO_LOG : PAST_FIVE_WORDS });
@@ -353,9 +347,10 @@ export function judgeAnswers(list, sel) {
     if (state !== 'open') { refused.push({ n, reason: 'already closed (' + note.state + ')' }); return; }
     // 2026-12-16 (Codex review PR 113, family 28: G1, G9): the owner's words close an open note only when a session log
     // shows them (sel.ownerSaid: ownerWords). With report files alone (no session log) nothing is checked, so nothing
-    // closes: NOT SURE. A plain yes/no word ("approved") counts only as his plain yes to the saved yes/no question.
-    if (kind === 'user' && quotable(sel.words || '') && quotable(sel.words || '').length >= MIN_WORDS && (!list.checked || yesNoOf(sel.words))) {
-      const typed = sel.ownerSaid ? sel.ownerSaid(quotable(sel.words), note.text) : null;
+    // closes: NOT SURE. A plain yes/no word ("approved", quoted or not) counts only as his exact yes to the question saved
+    // for this note (ask-yn --for "note N<n>").
+    if (kind === 'user' && quotable(sel.words || '') && quotable(sel.words || '').length >= MIN_WORDS && (!list.checked || yesNoOf(unquoted(sel.words)))) {
+      const typed = sel.ownerSaid ? sel.ownerSaid(quotable(sel.words), note.text, n) : null;
       if (typed !== true) { refused.push({ n, reason: typed === null || !list.checked ? NOT_SURE_NO_LOG : NOT_SURE_REPLY }); return; }
     }
     // Review F7 (2026-12-12): the guards read a user line on an OPEN note only with 8 characters or more of the owner's
@@ -431,7 +426,7 @@ export function askList(list, decisions = [], views = new Map(), asked = [], rec
       // 2026-12-09 (owner, sanad-last-4 item 5): a note whose work is done (endListDone) is no question: it is named as done.
       if (done.has(n.n)) { closed.push({ n: n.n, text: n.text, why: done.get(n.n) }); continue; }
       const row = { n: n.n, key, mark: `[N${n.n}]`, kind: n.kind, text: n.text, rare: false, later: true, recommended: views.get(n.n) || 'leave it for a separate PR (fix now only on your word)' };
-      if (recorded && !asked.includes(n.text)) { added.push(row); continue; }
+      if (recorded && !asked.includes(key)) { added.push(row); continue; }
       ask.push(row);
       continue;
     }
@@ -524,17 +519,17 @@ export const END_LIST = 'end-list.json';
 export function readEndList(notesDir) {
   return store && typeof store.readEndList === 'function' ? store.readEndList(notesDir) : { asked: [], added: [] };
 }
-const askedTexts = (record) => record.asked.flatMap((a) => a.notes.map((x) => String((x && x.text) || '')));
+const askedTexts = (record) => record.asked.flatMap((a) => a.notes.map((x) => String((x && x.key) || '')).filter(Boolean));
 /** The added lines no decision covers by their own number: [{ n, text, kind, recommended, at }]. */
 // Family 29 (2026-12-16): by the added line's saved identity (key); an added line saved without one is still open.
 export function openAdded(record, decisions = []) {
   return record.added.filter((a) => !decisions.some((d) => decisionCovers(d, a.n, a.key)));
 }
 const addedRow = (a) => `END LIST ADDED: [N${a.n}] (past the five, found after the end list was asked) ${a.text} · Recommended: ${a.recommended} — no new stop: it is on the end list's record as an added line; the owner's earlier answer does not cover it: name it in the ship brief under Not done`;
-// Each row of `added` not yet on the record (by text) is written on it once. True when the record changed.
+// Each row of `added` not yet on the record (by key) is written on it once. True when the record changed.
 function addToEndList(record, added, at) {
-  const fresh = added.filter((a, i) => !record.added.some((x) => x.text === a.text) && added.findIndex((y) => y.text === a.text) === i);
-  record.added.push(...fresh.map((a) => ({ n: a.n, ...(a.key ? { key: a.key } : {}), kind: a.kind, text: a.text, recommended: a.recommended, at })));
+  const fresh = added.filter((a, i) => a.key && !record.added.some((x) => x.key === a.key) && added.findIndex((y) => y.key === a.key) === i);
+  record.added.push(...fresh.map((a) => ({ n: a.n, key: a.key, kind: a.kind, text: a.text, recommended: a.recommended, at })));
   return fresh.length > 0;
 }
 const writeEndList = (notesDir, record) => fs.writeFileSync(path.join(notesDir, END_LIST), JSON.stringify({ version: 1, ...record }, null, 2) + '\n');
@@ -770,7 +765,7 @@ const USAGE = 'Usage: node notes.mjs list [--open] [--json] <source>\n' +
   '       node notes.mjs verdict --gate --notes <dir>     (the gate and ready in one: every result read from the records)\n' +
   '       node notes.mjs scope --for N1,N2 --words "<the owner\'s exact words>" [--notes <dir>] <source>   (one scope rule of the owner closes the notes you name)\n' +
   '       node notes.mjs summary <source>   (the review in plain lines: findings, distinct problems, fixed now, moved)\n' +
-  '       node notes.mjs ask-yn --question "<the yes/no question?>" --notes <dir>   (save your own yes/no question just before you ask it)\n' +
+  '       node notes.mjs ask-yn --question "<the yes/no question?>" [--for "<action target>"] --notes <dir>   (save your own yes/no question just before you ask it; --for: what the yes is for, e.g. "drop-line T2")\n' +
   '       node notes.mjs yes-no --words "<the owner\'s whole reply>" --notes <dir> [<source>]   (his plain yes or no to it, recorded with the question)\n' +
   '       <source>: --transcript <file.jsonl> | --repo <path> [--reports <file1,file2,...>] | --reports <file1,file2,...> | --notes <dir> alone (the repository of its task.json)\n';
 
@@ -995,13 +990,13 @@ async function runAnswer(o, out, err) {
   const list = readNotes(o);
   if (typeof o.onList === 'function') o.onList(list);
   // 2026-12-16 (Codex review PR 113, family 29, G2): a decision saved for notes answers a note only when it was saved for
-  // that note's number with that note's identity; else it is missing for it (NOT SURE: the owner is asked again).
-  const notFor = decided && decided.notes.length ? resolveTargets(o.user, list).filter((n) => !decisionCovers(decided, n, noteKey(list.find((x) => x.n === n)))) : [];
+  // that note's number with that note's identity (a decision for no note covers none); else NOT SURE, he is asked again.
+  const notFor = decided ? resolveTargets(o.user, list).filter((n) => !decisionCovers(decided, n, noteKey(list.find((x) => x.n === n)))) : [];
   if (notFor.length) {
     err(notFor.map((n) => `STILL OPEN: NOTE ${n} — NOT SURE — ${decided.id} was not saved for this note (its number or its identity differs: the list may have changed); ask the owner again`).join('\n') + '\nNOTES: no answer written\n');
     return 1;
   }
-  const sel = { fixed: o.fixed ? resolveTargets(o.fixed, list) : [], what: o.what, user: o.user ? resolveTargets(o.user, list) : [], words, refuted: o.refuted ? resolveTargets(o.refuted, list) : [], ownerSaid: (said, text) => ownerWords(said, o, text ? [text] : []) };
+  const sel = { fixed: o.fixed ? resolveTargets(o.fixed, list) : [], what: o.what, user: o.user ? resolveTargets(o.user, list) : [], words, refuted: o.refuted ? resolveTargets(o.refuted, list) : [], ownerSaid: (said, text, n) => ownerWords(said, o, text ? [text] : [], `note N${n}`) };
   const twice = [...sel.fixed, ...sel.user, ...sel.refuted].filter((n, i, all) => all.indexOf(n) !== i);
   if (twice.length) throw usage(`NOTE ${twice[0]} has two answers in one run: give each note one answer`);
   sel.noBehavior = Boolean(o['no-behavior']);
@@ -1045,7 +1040,7 @@ async function runAnswer(o, out, err) {
   // not reviewed (runVerdict): saving changes no pass.
   if (list.source === 'reports' && list.folder) {
     const stateOf = (n) => (sel.fixed.includes(n) ? 'fixed' : sel.user.includes(n) ? 'user' : 'refuted');
-    saveReportAnswers(list.folder, lines.map((l) => { const note = list.find((x) => x.n === l.n); return note && note.report ? { key: answerKey(note), state: stateOf(l.n), answer: l.line, at: new Date().toISOString() } : null; }).filter(Boolean));
+    saveReportAnswers(list.folder, lines.map((l) => { const note = list.find((x) => x.n === l.n); return note && note.report ? { key: answerRowKey(note), state: stateOf(l.n), answer: l.line, at: new Date().toISOString() } : null; }).filter(Boolean));
     err(`SAVED: ${lines.length} answer(s) in ${slash(path.join(list.folder, REPORT_ANSWERS))} (no session log here: the notes and the round read them from it)\n`);
   }
   err('SEND: these NOTE lines as one message with no tool call, unless the guards of this release read them from this run.\n');
@@ -1096,10 +1091,11 @@ function runAskYn(o, out) {
   const problem = yesNoQuestionProblem(o.question);
   if (problem) throw usage(problem);
   const question = oneLine(o.question);
+  const forWhat = oneLine(o.for || '');
   const record = readYesNo(notesDir);
-  record.asked.push({ question, at: new Date().toISOString() });
+  record.asked.push({ question, ...(forWhat ? { for: forWhat } : {}), at: new Date().toISOString() });
   writeYesNo(notesDir, record);
-  out(`YES/NO QUESTION SAVED: ${question}\n`);
+  out(`YES/NO QUESTION SAVED: ${question}${forWhat ? ` (for: ${forWhat})` : ''}\n`);
   out('ASK: end your message to the owner with this question, exactly as saved, as its last line; then wait for his reply.\n');
   out(`NEXT: after his reply, run: node ${quote(slash(path.join(here, 'notes.mjs')))} yes-no --words ${dq('<his whole reply>')} --notes ${quote(slash(notesDir))}\n`);
   return 0;
@@ -1107,7 +1103,7 @@ function runAskYn(o, out) {
 function runYesNo(o, out, err) {
   if (!o.notes) throw usage('yes-no needs --notes <dir>: the folder where ask-yn saved the question');
   if (!oneLine(o.words || '')) throw usage('yes-no needs --words "<the owner\'s whole reply>"');
-  const yn = yesNoAnswer(o.words, o);
+  const yn = yesNoAnswer(o.words, o, ANY_FOR);
   if (!yn.ok) {
     err(`YES/NO: not recorded — ${yn.why}. Not sure: ask the owner once more, with the question as the last line of your message (ask-yn first)\n`);
     return 1;
@@ -1186,18 +1182,18 @@ async function runAsk(o, out, err = (s) => process.stderr.write(s)) {
   // The end list's record: the first ask that puts any question to the owner saves it, with its notes past the five (none
   // when it holds only a Question: review of owner task 8, finding 1); a later one adds each new note past the five.
   // 2026-12-16 (Codex review PR 113, family 30, G3): only a run that printed ready OWNER LINES put the questions to the
-  // owner; a not-ready run sent him nothing, so it records nothing.
-  if (notesDir && !notReady) {
-    const at = new Date().toISOString();
-    let changed = false;
-    if (!record.asked.length && ask.length) { record.asked.push({ at, notes: ask.filter((a) => a.later).map((a) => ({ n: a.n, text: a.text })) }); changed = true; }
-    if (addToEndList(record, added, at)) changed = true;
-    if (changed) writeEndList(notesDir, record);
-  }
+  // owner; a not-ready run sent him nothing, so it records nothing. Round 2: printed first; a failed print records nothing.
   for (const a of added) rows.push(addedRow(a));
   if (notReady) err(owner.join('\n') + '\n');
   else rows.push(...owner);
   out(rows.join('\n') + '\n');
+  if (notesDir && !notReady) {
+    const at = new Date().toISOString();
+    let changed = false;
+    if (!record.asked.length && ask.length) { record.asked.push({ at, notes: ask.filter((a) => a.later).map((a) => ({ n: a.n, key: a.key, text: a.text })) }); changed = true; }
+    if (addToEndList(record, added, at)) changed = true;
+    if (changed) writeEndList(notesDir, record);
+  }
   return 0;
 }
 
@@ -1293,15 +1289,14 @@ export const ownerTyped = (words, o = {}, after = []) => ownerSaid(words, o, one
 // as each tool had them. Returns '' when the words count, else the reason. o: { repo, notes, transcript }.
 export function shortWordsRefusal(words, o = {}) {
   const said = oneLine(words);
-  // 2026-12-16 (Codex review PR 113, family 28: G5, G9): a reply (short words, or a yes/no word of any length such as
-  // "approved") is an approval only as the owner's plain YES to Sanad's own saved yes/no question (ownerApproval). A "no",
-  // a reply to no saved question, or a yes a later message overtook is "not sure": refused, he is asked once more. The
-  // older rule (any short whole newest message) is gone. Longer words stay as each tool had them.
-  if (!said || !isReplyWords(said)) return '';
-  const yn = ownerApproval(said, o);
+  // 2026-12-16 (Codex review PR 113, family 28): a reply (short words, or a yes/no word such as "approved", quoted or not)
+  // is an approval only as the owner's exact plain YES to Sanad's own question saved for this action (ask-yn --for o.for,
+  // e.g. lines.mjs "drop-line T2"); else NOT SURE: refused, he is asked once more. Longer words stay as each tool had them.
+  if (!said || !isReplyWords(unquoted(said))) return '';
+  const yn = ownerApproval(words, o, o.for ?? '');
   if (yn.ok) { recordYesNo(o, yn); return ''; }
   const what = said.length < MIN_WORDS ? `is under ${MIN_WORDS} characters` : 'is a plain yes/no word';
-  return `"${said}" ${what}: short words count only when they are the owner's whole newest message, his plain yes to Sanad's own saved yes/no question (ask-yn) — NOT SURE: ${yn.why}. Ask him once more, with the question as the last line of your message`;
+  return `"${said}" ${what}: short words count only when they are the owner's whole newest message, his plain yes to Sanad's own saved yes/no question (ask-yn${o.for !== undefined ? ` --for "${o.for}"` : ''}) — NOT SURE: ${yn.why}. Ask him once more, with the question as the last line of your message`;
 }
 export function ownerSaid(words, o = {}, exact = false, after = []) {
   let repo = o.repo;
@@ -1525,15 +1520,16 @@ function lastReply({ transcript, repo }) {
   try { rows = fs.readFileSync(file, 'utf8').split('\n'); } catch { return null; }
   // 2026-12-16 (Codex review PR 113, family 28, G7): the newest reply also keeps its time (the log line's timestamp, NaN
   // when it has none) and `later`: an assistant message or a question dialog came after it. ownerAnswered reads only
-  // text and asked, as before.
-  let asked = '', newest = null;
+  // text and asked, as before. 2026-12-16 (family 28, wave 2 and round 2): an owner message or a dialog clears `asked`; the
+  // reply keeps the time of his message before (prevAt), the dialogs since it, and `unreadable`: a later line is no JSON.
+  let asked = '', newest = null, dialogs = 0;
   for (const row of rows) {
     if (!row.trim()) continue;
-    let entry; try { entry = JSON.parse(row); } catch { continue; }
-    const t = turns(entry);
+    let entry, t; try { entry = JSON.parse(row); t = turns(entry); } catch { if (newest) newest.unreadable = true; continue; }
     if (newest && (t.asked || t.dialog)) newest.later = true;
+    if (t.dialog) { asked = ''; dialogs++; }
     if (t.asked) asked = t.asked;
-    if (t.said) newest = { text: t.said, asked, at: Date.parse(String((entry && entry.timestamp) || '')), later: false };
+    if (t.said) { newest = { text: t.said, asked, at: Date.parse(String((entry && entry.timestamp) || '')), later: false, prevAt: newest ? newest.at : -Infinity, dialogs }; asked = ''; dialogs = 0; }
   }
   return { newest };
 }
@@ -1583,48 +1579,47 @@ function yesNoFolder(o) {
   try { return store.taskDirOf(path.resolve(o.repo)) || ''; } catch { return ''; }
 }
 /**
- * The owner's yes or no to Sanad's own saved question: { ok: true, question, answer, words } or { ok: false, why }.
- * o: { notes, repo, transcript }. Reads only; recordYesNo saves an accepted answer.
+ * The owner's yes or no to Sanad's own saved question: { ok: true, question, for, answer, words } or { ok: false, why }.
+ * 2026-12-16 (Codex review PR 113, family 28, round 2): only the newest saved question (the receipt), saved for forWhat
+ * (ask-yn --for; ANY_FOR: the plain record), alone between his message before and his reply, the last line before it; the
+ * reply his whole newest message, exactly one list entry (A-Z folded), the words given; nothing after it. Else not sure.
  */
-export function yesNoAnswer(words, o = {}) {
-  const answer = yesNoOf(words);
-  if (!answer) return { ok: false, why: `"${oneLine(words || '').slice(0, 80)}" is not, whole, a plain yes or no of the fixed lists (${YES_ANSWERS.join(', ')} / ${NO_ANSWERS.join(', ')})` };
+export const ANY_FOR = Symbol('any action');
+export function yesNoAnswer(words, o = {}, forWhat = '') {
+  const said = String(words ?? '').trim().replace(/[A-Z]/g, (c) => c.toLowerCase());
+  const answer = YES_ANSWERS.includes(said) ? 'yes' : NO_ANSWERS.includes(said) ? 'no' : '';
+  if (!answer) return { ok: false, why: `"${oneLine(words || '').slice(0, 80)}" is not exactly one plain yes or no of the fixed lists, alone (${YES_ANSWERS.join(', ')} / ${NO_ANSWERS.join(', ')})` };
   const notesDir = yesNoFolder(o);
-  const asked = notesDir ? readYesNo(notesDir).asked.slice(-1)[0] : null;
+  const all = notesDir ? readYesNo(notesDir).asked : [], asked = all[all.length - 1];
   if (!asked) return { ok: false, why: `no yes/no question of Sanad is saved${notesDir ? ` in ${slash(notesDir)}` : ' (no notes folder)'}: save it with ask-yn just before asking` };
   let repo = o.repo === undefined ? undefined : path.resolve(o.repo);
   if (!o.transcript && repo === undefined && notesDir && store) { try { const task = store.readTask(notesDir); repo = task && task.repo; } catch { repo = undefined; } }
   const r = lastReply({ transcript: o.transcript, repo });
   if (r === null) return { ok: false, why: 'no session log of the owner\'s messages can be read' };
-  if (!r.newest || plainReply(r.newest.text) !== plainReply(words) || yesNoOf(r.newest.text) !== answer) return { ok: false, why: `"${oneLine(words)}" is not the owner's whole newest typed message` };
-  // 2026-12-16 (Codex review PR 113, family 28, G8): the saved question is the message's exact last line (equality), never
-  // only its end ("…tell me now: <question>" asks something else).
+  const savedFor = String(asked.for || '');
+  if (forWhat !== ANY_FOR && savedFor !== forWhat) return { ok: false, why: `the saved question "${asked.question}" is for "${savedFor}", not for "${forWhat}" (ask-yn --for)` };
+  if (!r.newest || String(r.newest.text).trim() !== String(words).trim()) return { ok: false, why: `"${oneLine(words)}" is not, exactly, the owner's whole newest typed message` };
   const lastLine = oneLine(String(r.newest.asked || '').split(/\r?\n/).filter((l) => l.trim()).pop() || '');
   if (lastLine !== oneLine(asked.question)) return { ok: false, why: `the last line of Sanad's message right before his reply is not the saved question "${asked.question}"` };
-  // G7: the question was saved before his reply (the log line's time), and no assistant message or question dialog came
-  // after the reply. A reply with no time cannot be placed: not sure.
-  const savedAt = Date.parse(String(asked.at || ''));
-  if (!Number.isFinite(savedAt) || !Number.isFinite(r.newest.at) || savedAt > r.newest.at) return { ok: false, why: `the saved question "${asked.question}" was not saved before his reply` };
-  if (r.newest.later) return { ok: false, why: 'Sanad wrote to the owner or opened a question dialog after his reply' };
-  return { ok: true, question: asked.question, answer, words: oneLine(words) };
+  const savedAt = Date.parse(String(asked.at || '')), { prevAt, at } = r.newest;
+  if (!(prevAt < savedAt && savedAt < at) || all.some((a) => !(Date.parse(String(a.at || '')) <= prevAt) && (a.question !== asked.question || String(a.for || '') !== savedFor))) return { ok: false, why: `the saved question "${asked.question}" is not the one question saved after his message before and strictly before his reply` };
+  if (r.newest.dialogs || r.newest.later || r.newest.unreadable) return { ok: false, why: 'a question dialog came before his reply, or Sanad wrote after it, or a later log line cannot be read' };
+  return { ok: true, question: asked.question, for: savedFor, answer, words: String(words).trim() };
 }
-/**
- * 2026-12-16 (Codex review PR 113, family 28: G5, G9): an approval of the owner. Words that are a reply (under MIN_WORDS
- * characters, or one entry of the yes/no lists at any length, as "approved") count only as his plain YES to Sanad's own
- * saved yes/no question (yesNoAnswer: the whole newest typed message, the question as the exact last line before it,
- * saved before it, nothing after it). A "no" is never an approval. { ok, question, answer, words } or { ok: false, why }.
- */
+// 2026-12-16 (Codex review PR 113, family 28): a reply (under MIN_WORDS characters, or a yes/no list entry as "approved")
+// is an approval only as his plain YES to Sanad's own saved question (yesNoAnswer); a "no" never is.
 export const isReplyWords = (words) => oneLine(words || '').length < MIN_WORDS || yesNoOf(words) !== '';
-export function ownerApproval(words, o = {}) {
-  const yn = yesNoAnswer(words, o);
+export function ownerApproval(words, o = {}, forWhat = '') {
+  const yn = yesNoAnswer(words, o, forWhat);
   if (!yn.ok) return yn;
   if (yn.answer !== 'yes') return { ok: false, why: `"${yn.words}" is a no: a no is never an approval` };
   return yn;
 }
-// The owner's words for a note or a decision: a reply only as his plain yes to the saved question (ownerApproval), then
-// typed after the notes it answers (ownerTyped); longer words as ownerTyped reads them, as before.
-function ownerWords(words, o, after = []) {
-  if (isReplyWords(words) && !ownerApproval(words, o).ok) return false;
+// The owner's words for a note or a decision: a reply only as his plain yes to the saved question for this action
+// (ownerApproval), then typed after the notes it answers (ownerTyped). Round 2: a reply in quotes ("approved") is a reply.
+const unquoted = (words) => String(words || '').replace(/["“”]/g, '');
+function ownerWords(words, o, after = [], forWhat = '') {
+  if (isReplyWords(unquoted(words)) && !ownerApproval(words, o, forWhat).ok) return false;
   return ownerTyped(words, o, after);
 }
 /** Saves an accepted yes/no answer with its question: { question, answer, words, at }. Returns the file, '' when not saved. */
@@ -1633,7 +1628,7 @@ export function recordYesNo(o, yn) {
   if (!yn || !yn.ok || !notesDir) return '';
   try {
     const record = readYesNo(notesDir);
-    record.answers.push({ question: yn.question, answer: yn.answer, words: yn.words, at: new Date().toISOString() });
+    record.answers.push({ question: yn.question, ...(yn.for ? { for: yn.for } : {}), answer: yn.answer, words: yn.words, at: new Date().toISOString() });
     writeYesNo(notesDir, record);
     return path.join(notesDir, YES_NO_FILE);
   } catch { return ''; }
@@ -1650,23 +1645,22 @@ async function runDecide(o, out, err) {
   if (o.why !== undefined) throw usage('--why is for --kind mine only');
   if (!words) throw usage('decide needs --words "<the owner\'s exact words>"');
   if (o.kind === 'note' && !o.for) throw usage('--kind note needs --for N<n>[,N<n>]: the notes the words answer');
-  let targets = [], checked = false, endListOnly = false, list = null;
-  // 2026-12-16 (Codex review PR 113, family 28: G5, G9, G10): a reply (short words, or a yes/no word at any length) is a
-  // decision only as the owner's plain YES to Sanad's own saved yes/no question (ownerApproval), for every kind; anything
-  // else is "not sure" and nothing is written. Longer words keep each kind's own check below.
-  const reply = isReplyWords(words);
-  const yn = reply ? ownerApproval(words, { ...o, notes: notesDir }) : { ok: false };
+  let checked = false, endListOnly = false;
+  const list = o.for ? readNotes(o) : null, targets = list ? resolveTargets(o.for, list) : [];
+  // 2026-12-16 (Codex review PR 113, family 28): a reply is a decision only as the owner's exact plain YES to the question
+  // saved for it (ask-yn --for "<kind>[ N1,N2]"), quoted or not; longer words keep each kind's own check below.
+  const forWhat = `${o.kind}${targets.length ? ' ' + targets.map((n) => 'N' + n).join(',') : ''}`;
+  const reply = isReplyWords(unquoted(words));
+  const yn = reply ? ownerApproval(String(o.words), { ...o, notes: notesDir }, forWhat) : { ok: false };
   if (reply && !yn.ok) {
-    err(`REFUSED: these words are not in any message the owner typed in this session as his plain yes to Sanad's own saved yes/no question (${yn.why}): ${words}\nNOT SURE: ask the owner once more, with the question as the last line of your message (ask-yn first)\nNOTES: no decision written\n`);
+    err(`REFUSED: these words are not in any message the owner typed in this session as his plain yes to Sanad's own saved yes/no question (${yn.why}): ${words}\nNOT SURE: ask the owner once more, with the question as the last line of your message (ask-yn --for "${forWhat}" first)\nNOTES: no decision written\n`);
     return 1;
   }
   if (o.for) {
-    list = readNotes(o);
-    targets = resolveTargets(o.for, list);
     // A note set aside for the end list (2026-11-30, task 2) is closed already for the guards: the owner's answer to it is
     // a record only, and its words must still be in a message the owner typed.
     endListOnly = o.kind === 'note' && targets.length > 0 && targets.every((n) => (list.find((x) => x.n === n) || {}).state === 'end-list');
-    if (endListOnly && ownerWords(words, { ...o, notes: notesDir }, targets.map((n) => (list.find((x) => x.n === n) || {}).text || '')) !== true) {
+    if (endListOnly && ownerWords(words, { ...o, notes: notesDir }, targets.map((n) => (list.find((x) => x.n === n) || {}).text || ''), forWhat) !== true) {
       err(`REFUSED: these words are not in any message the owner typed in this session (or the session log cannot be read): ${words}\nNOTES: no decision written\n`);
       return 1;
     }
@@ -1674,7 +1668,7 @@ async function runDecide(o, out, err) {
     if (o.kind === 'note' && !endListOnly) {
       // The guards' own rule for a user line, asked of the scanner: the words must be in a message the owner typed after the report.
       // Review round 1: a past-five note among the targets is judged with the owner's words, as answer --user does.
-      const { refused } = judgeAnswers(list, { user: targets, words, ownerSaid: (said, text) => ownerWords(said, { ...o, notes: notesDir }, text ? [text] : []) });
+      const { refused } = judgeAnswers(list, { user: targets, words, ownerSaid: (said, text) => ownerWords(said, { ...o, notes: notesDir }, text ? [text] : [], forWhat) });
       if (refused.length) {
         err(refused.map((r) => `REFUSED: NOTE ${r.n} — ${r.reason}`).join('\n') + '\nNOTES: no decision written\n');
         return 1;
@@ -1717,12 +1711,12 @@ NOTES: no decision written
   // Review by Codex (2026-12-08): the same words for two questions ("Yes, include it" for P3, then for P4) are two
   // decisions; only the same kind, words, notes and question is the same one.
   const asked = oneLine(o.question || '');
-  const same = (await readDecisionList(notesDir)).find((d) => d.kind === o.kind && d.words === words && d.notes.join(',') === targets.join(',') && oneLine(String((d.raw && d.raw.question) || '')) === asked);
+  // Family 29 (2026-12-16, G2): each note's identity is saved beside its number (keys), and compared for the same decision.
+  const keys = targets.map((n) => noteKey((list || []).find((x) => x.n === n)));
+  const same = (await readDecisionList(notesDir)).find((d) => d.kind === o.kind && d.words === words && d.notes.join(',') === targets.join(',') && d.noteKeys.map((p) => p.key).join(',') === keys.join(',') && oneLine(String((d.raw && d.raw.question) || '')) === asked);
   let id = same && same.id;
   if (same) out(`ALREADY DECIDED: ${id} (the same kind, words, notes and question): no second record\n`);
   else {
-    // Family 29 (2026-12-16, G2): each note's identity is saved beside its number (keys), so a renumbered list never reads it.
-    const keys = targets.map((n) => noteKey((list || []).find((x) => x.n === n)));
     const made = store.addDecision(notesDir, { kind: o.kind, question: oneLine(o.question || ''), words, source: o.kind === 'note' ? (checked ? 'session' : NOT_CHECKED) : 'typed by the author', notes: targets.map((n) => 'N' + n), ...(targets.length ? { keys } : {}) });
     id = String((made && made.id) || (typeof made === 'string' ? made : '') || ((await readDecisionList(notesDir)).pop() || {}).id || '');
     out(`DECIDED: ${id} · ${o.kind} · "${words}"${targets.length ? ' · for ' + targets.map((n) => 'N' + n).join(', ') : ''}${o.kind === 'note' && !checked ? ' · ' + NOT_CHECKED : ''}\n`);
@@ -1770,12 +1764,15 @@ async function decideMine(o, notesDir, words, out) {
 // session log the notes were read from. A timer tool that cannot be loaded gives one line that says so, never a stop.
 // Review F10 (2026-12-12): every session log of the task's repository with a reply inside the task's time is summed (a
 // task that spans a resume is no longer counted from one log); with no repository known, the one log the notes came from.
-async function taskReportLines(notesDir, transcript, repo = '') {
+// 2026-12-16 (Codex re-check PR 113, family 15): a log found by the notes search, not named, is no certain own log for
+// the context line (`named`: --transcript was given).
+async function taskReportLines(notesDir, transcript, repo = '', named = true) {
   try {
     const timer = await import('./sanad-timer.mjs');
     const top = repo || (notesDir && typeof timer.taskRepo === 'function' ? timer.taskRepo(notesDir) : '');
-    if (top && typeof timer.projectLogs === 'function') return timer.taskReport(notesDir, { transcript, transcripts: await timer.projectLogs(top) });
-    return timer.taskReport(notesDir, { transcript });
+    const ownLog = named ? transcript : '';
+    if (top && typeof timer.projectLogs === 'function') return timer.taskReport(notesDir, { transcript, ownLog, transcripts: await timer.projectLogs(top) });
+    return timer.taskReport(notesDir, { transcript, ownLog });
   } catch (error) { return `TASK REPORT: not made (${String(error && error.message || error).split(/\r?\n/)[0]})`; }
 }
 // 2026-12-12 (Codex review PR 110 F24): the report was printed by every gate run, a failed one too, so `sanad.mjs end` run
@@ -1896,7 +1893,7 @@ export async function runVerdict(o, out) {
   // 2026-12-12 (owner, PR 2 FAST PATH item 13): the gate prints the task's one report of time and account usage — Codex
   // review PR 110 F24: once per task, and only after the gate passed with READY: yes (reportOnce).
   if (v.pass && ready) {
-    const report = reportOnce(path.resolve(o.notes), await taskReportLines(path.resolve(o.notes), list.transcript || '', repo));
+    const report = reportOnce(path.resolve(o.notes), await taskReportLines(path.resolve(o.notes), list.transcript || '', repo, Boolean(o.transcript)));
     if (report) out(report + '\n');
   }
   out('OPEN (yours): the browser check — only the owner can say it; the ship brief names it as not done until the owner gives the result\n');
@@ -1904,7 +1901,11 @@ export async function runVerdict(o, out) {
     out(`NEXT: fix what the GATE and READY lines above name, then run this command again: node ${quote(slash(path.join(here, 'notes.mjs')))} verdict --gate --notes ${quote(slash(path.resolve(o.notes)))}\n`);
     return 1;
   }
-  for (const l of shipSteps({ repo, base: trusted.base, notes: path.resolve(o.notes) })) out(l + '\n');
+  const steps = shipSteps({ repo, base: trusted.base, notes: path.resolve(o.notes) });
+  for (const l of steps) out(l + '\n');
+  // 2026-12-16 (Codex review PR 113, family 28, item 29): the push question it printed is saved here, Sanad's receipt of
+  // asking it (as ask-yn --for push-now), so his short whole reply to it answers it.
+  if (steps.question) { const r = readYesNo(path.resolve(o.notes)); r.asked.push({ question: steps.question, for: 'push-now', at: new Date().toISOString() }); writeYesNo(path.resolve(o.notes), r); }
   return 0;
 }
 
@@ -1938,7 +1939,7 @@ export function shipSteps({ repo, base, notes }) {
   const push = why ? [`     (no push command: ${why} in ${slash(repo || '?')}; run the gate again on the branch to push)`]
     : [`     git -C ${quote(slash(top))} push ${quote(remote)} ${id}:refs/heads/${quote(branch)}`,
       `     git -C ${quote(slash(top))} branch --set-upstream-to=${quote(`${remote}/${branch}`)} ${quote(branch)}`];
-  return [
+  return Object.assign([
     'NEXT — the last steps (no gate or ship skill file to read):',
     '  1. One plain sentence, then the GATE line above, alone, in a message with no tool call.',
     `  2. Before the brief: git fetch origin. If this branch's PR is merged, or \`git merge-tree --write-tree origin/${into} HEAD\` exits 1 (a conflict), read ${slash(path.resolve(here, '..', '..', 'ship', 'SKILL.md'))} "Pre-flight" and follow it.`,
@@ -1957,7 +1958,7 @@ export function shipSteps({ repo, base, notes }) {
     ...(splitCurrent(notes)
       ? [`  6. Split task: once the PR is open, save its address (the line gh printed): node ${quote(slash(path.join(here, 'series.mjs')))} opened --notes ${quote(slash(notes))} --pr ${splitCurrent(notes)} --url <the PR's address>. When it prints a post command, give it to the owner.`]
       : []),
-  ];
+  ], { question: branch ? `Pushing ${branch} → PR base ${into}. Approve?` : '' });
 }
 
 // The current PR of a split task, or 0 when the task is not split.

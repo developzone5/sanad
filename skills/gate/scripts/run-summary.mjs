@@ -179,22 +179,14 @@ export function testCount(receipt) {
   // the rerun's passed tests take the place of the first run's failed ones.
   const again = receipt && receipt.retired && receipt.retired.rerunStdout ? countLog(read(receipt.retired.rerunStdout)) : null;
   if (sum && again && again.failed === 0) { const fixed = Math.min(sum.failed, again.passed); sum.failed -= fixed; sum.passed += fixed; }
-  // 2026-12-15 (owner, 1.5.0 item 40): old failures (they fail on the base commit too, evidence.mjs with old-failures.mjs)
-  // never block: when the log's failed count is exactly the one the tool found old, they are counted apart (`old`), not as
-  // failed. Any other count stays as the log says.
-  // 2026-12-16 (Codex review PR 113, family 3, D4): only for the certain result of old-failures.mjs (`certain`), and only
-  // when its count is exactly the old tests it names (and node's failed parents of them): any other record keeps the
-  // log's failed count.
-  const old = receipt && receipt.status === 'passed' && receipt.oldFailures;
-  const named = old && Array.isArray(old.tests) ? old.tests.length + (Number.isInteger(old.parents) && old.parents >= 0 ? old.parents : 0) : -1;
-  if (sum && old && old.certain === true && Number.isInteger(old.counted) && old.counted > 0 && old.counted === named && sum.failed === old.counted) { sum.old = sum.failed; sum.failed = 0; }
+  // 2026-12-16 (Codex review PR 113, family 3, round 3): no failure is credited as old. A receipt an earlier 1.5.0 build
+  // saved as passed with `oldFailures` on it counts at least one failed test, whatever its logs say or if they are gone.
+  if (receipt && receipt.oldFailures !== undefined) return { passed: sum ? sum.passed : 0, failed: Math.max(1, sum ? sum.failed : 0), total: sum ? sum.total : 0 };
   return sum;
 }
 
 // The counts of one log: every summary line of every run in it, summed. null when no summary line is read.
-// 2026-12-16 (Codex review PR 113, family 3, D4): exported: old-failures.mjs compares a log's whole failed total with the
-// failures it names.
-export function countLog(text) {
+function countLog(text) {
   const lines = String(text).replace(ANSI, '').split(/\r?\n/);
   const sum = { passed: 0, failed: 0, total: 0 };
   let seen = false;

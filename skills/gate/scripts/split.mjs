@@ -76,8 +76,12 @@ export function readSplitRecord(notes) {
   }
   const bad = Object.entries(rec.lines).filter(([t, pr]) => !/^T[1-9]\d*$/.test(t) || !Number.isInteger(pr) || pr < 1 || pr > rec.prs).map(([t, pr]) => `${t}=${JSON.stringify(pr)}`);
   if (bad.length) throw usage(`${file} maps a line to no PR of 1..${rec.prs}: ${bad.join(', ')}; ${again}`);
-  const split = { ...rec, starts: plain(rec.starts) ? rec.starts : {} };
-  if (rec.restored) return split;
+  // 2026-12-16 (Codex recheck PR 113, family 23, round 2): every PR has a ticket line, and `restored` counts only as the
+  // boolean true (any other value: the split is live and checked).
+  const empty = Array.from({ length: rec.prs }, (_, i) => i + 1).filter((k) => !Object.values(rec.lines).includes(k));
+  if (empty.length) throw usage(`${file} gives no ticket line to ${empty.map((k) => `PR ${k}`).join(', ')}: ${again}`);
+  const split = { ...rec, restored: rec.restored === true, starts: plain(rec.starts) ? rec.starts : {} };
+  if (split.restored) return split;
   const linesText = readOr(path.join(notes, 'lines.md'));
   if (linesText === null) throw usage(`${file} cannot be checked: no lines.md beside it to check its map against`);
   const missing = ticketOf(linesText).filter((r) => !r.dropped && rec.lines[`T${r.n}`] === undefined).map((r) => `T${r.n}`);
@@ -180,7 +184,7 @@ export function markChecks(checkText, split) {
 // checkLive is the list of this PR's numbers, never a count from C1.
 export function statusLines(split, { checkAside = null, checkLive = null } = {}) {
   if (!split) return ['SPLIT: none — this task is one PR'];
-  if (split.restored) return [`SPLIT: this task has ${split.prs} PRs; every set-aside line is restored (${split.restored})`];
+  if (split.restored) return [`SPLIT: this task has ${split.prs} PRs; every set-aside line is restored (${split.restoredAt || 'time not saved'})`];
   const away = Object.entries(split.lines).filter(([, pr]) => pr !== split.current).sort((a, b) => Number(a[0].slice(1)) - Number(b[0].slice(1)));
   const out = [`SPLIT: this task has ${split.prs} PRs, PR ${split.current} is the current one`];
   const mine = Object.entries(split.lines).filter(([, pr]) => pr === split.current).map(([t]) => t).sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
@@ -210,7 +214,7 @@ export function saveSplit({ notes, prs, current, map, restore = false, now = new
     if (!saved) throw usage(`no ${SPLIT_FILE} in ${slash(notes)}: nothing to restore`);
     const linesOut = markLines(linesText, null);
     const checks = checkText === null ? null : markChecks(checkText, null);
-    const split = { ...saved, at, restored: at };
+    const split = { ...saved, at, restored: true, restoredAt: at };
     fs.writeFileSync(linesFile, linesOut);
     if (checks) fs.writeFileSync(checkFile, checks.text);
     writeJson(splitFile, split);
@@ -234,7 +238,7 @@ export function saveSplit({ notes, prs, current, map, restore = false, now = new
   if (checks) fs.writeFileSync(checkFile, checks.text);
   writeJson(splitFile, split);
   // The check lines of this PR by their fixed numbers, as every tool reads them (checkRows keeps a set-aside line in place).
-  return { split, lines: statusLines(split, checks ? { checkAside: checks.aside, checkLive: checkRows(checks.text).filter((r) => !r.aside).map((r) => r.n) } : {}) };
+  return { split, lines: statusLines(split, checks ? { checkAside: checks.aside, checkLive: checkRows(checks.text, split).filter((r) => !r.aside).map((r) => r.n) } : {}) };
 }
 
 /** The review brief's block (review-brief.mjs): [] when the task is not split or its lines are restored. */
@@ -309,21 +313,24 @@ export async function writeHandover({ notes, repo, design = '', now = new Date()
   // The end list and the owner's decisions, read from the leaf notes-dir.mjs (the same records notes.mjs reads).
   // 2026-12-16 (Codex review PR 113, the red-proof cycle): no import of notes.mjs here. red-proof.mjs reaches this file
   // (check-ticket-lines.mjs), and notes.mjs reaches sanad.mjs, review-brief.mjs and red-proof.mjs back.
-  let endRows, ruleRows;
+  let endRows, store = null;
   try {
-    const { readEndList, readDecisions } = await import('./notes-dir.mjs');
-    const record = readEndList(notes);
+    store = await import('./notes-dir.mjs');
+    const record = store.readEndList(notes);
     const items = [...record.asked.flatMap((a) => a.notes.map((x) => ({ n: x && x.n, text: String((x && x.text) || '') }))), ...record.added.map((a) => ({ n: a.n, text: a.text }))].filter((x) => x.text.trim());
     endRows = items.length ? items.map((x) => `- ${x.n !== undefined && x.n !== null ? `[N${x.n}] ` : ''}${x.text}`) : ['- none: no end list was asked in this task'];
-    try {
-      const rules = readDecisions(notes).map((d) => ({ id: String((d && d.id) || ''), kind: String((d && d.kind) || ''), words: String((d && d.words) || ''), question: String((d && d.question) || '') }))
-        .filter((d) => d.kind !== 'mine' && d.words.trim());
-      ruleRows = rules.length ? rules.map((d) => `- ${d.id ? d.id + ' ' : ''}(${d.kind}): "${d.words.replace(/\s+/g, ' ').trim()}"${d.question.trim() ? ` — asked: ${d.question.replace(/\s+/g, ' ').trim()}` : ''}`) : ['- none recorded: no decision with the owner\'s words in this task'];
-    } catch (error) { ruleRows = [`- not read: ${String(error && error.message || error).split(/\r?\n/)[0]}`]; }
-  } catch (error) {
-    const why = String(error && error.message || error).split(/\r?\n/)[0];
-    endRows = [`- not read: ${why}`]; ruleRows = [`- not read: ${why}`];
-  }
+  } catch (error) { endRows = [`- not read: ${String(error && error.message || error).split(/\r?\n/)[0]}`]; }
+  // 2026-12-16 (Codex recheck PR 113, family 26, round 2): the owner's rules are read only from the fields addDecision
+  // writes (id, kind, words, question). A record that cannot be read, or a decision of any other shape, stops the handover
+  // with one line naming the file: a rule of the owner is never dropped silently.
+  const decisionsFile = slash(path.join(notes, 'decisions.json'));
+  if (!store) throw usage(`the handover stops: ${decisionsFile} cannot be read (notes-dir.mjs did not load)`);
+  const decisions = store.readDecisions(notes);
+  const shaped = (d) => Boolean(d) && typeof d === 'object' && !Array.isArray(d) && typeof d.id === 'string' && typeof d.kind === 'string' && d.kind.trim() !== '' && typeof d.words === 'string' && d.words.trim() !== '' && (d.question === undefined || typeof d.question === 'string');
+  // Round 3: blank words are refused too (addDecision never writes them), so no decision drops out of the list.
+  if (!decisions.every(shaped)) throw usage(`the handover stops: ${decisionsFile} holds a decision of an unknown shape (each needs id, kind and words as text): fix or move it, then run this again`);
+  const rules = decisions.filter((d) => d.kind !== 'mine');
+  const ruleRows = rules.length ? rules.map((d) => `- ${d.id ? d.id + ' ' : ''}(${d.kind}): "${d.words.replace(/\s+/g, ' ').trim()}"${(d.question || '').trim() ? ` — asked: ${d.question.replace(/\s+/g, ' ').trim()}` : ''}`) : ['- none recorded: no decision with the owner\'s words in this task'];
   let changeRows;
   try {
     const changes = localTestChanges(path.resolve(repo));

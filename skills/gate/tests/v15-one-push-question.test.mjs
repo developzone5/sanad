@@ -9,6 +9,7 @@
 // Every folder is a fresh temp folder (realpath: on macOS os.tmpdir() is a /var symlink); SANAD_STATE_DIR points into
 // it before anything runs, so no real session, state or lock folder is read or written. The "remote" is a bare
 // repository in the same temp folder: no network.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

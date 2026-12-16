@@ -11,6 +11,7 @@
 // The tool reads the marks only, never what a promise means. The walk runs the real `sanad.mjs next` on a throwaway git
 // repository with a home, a state folder, a temp folder and an empty git config of this test's own; no session id, no
 // network, no time limit.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -18,7 +19,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { PATHS, readPromises, checkLines, notCheckedLine, readReport, breakerWhy, buildBreakerBrief, BREAKER_ROLE, launchBlock, promisesHash } from '../scripts/promises.mjs';
+import { PATHS, readPromises, checkLines, notCheckedLine, readReport, breakerWhy, buildBreakerBrief, BREAKER_ROLE, launchBlock, promisesHash, breakerLaunch } from '../scripts/promises.mjs';
 import { buildLaunch, buildRecheckLaunch } from '../scripts/review-brief.mjs';
 import { PLAN_SHAPE, PLAN_HEADINGS } from '../scripts/steps.mjs';
 
@@ -69,31 +70,41 @@ test('[1.5.0 48] the promise breaker\'s report counts only for the final tree: n
   const tree = 'a'.repeat(40);
   assert.equal(breakerWhy(dir, tree), '', 'no promises.md: nothing waits (an older task keeps working)');
   write(`${dir}/promises.md`, SECRET_FILE);
-  assert.match(breakerWhy(dir, tree, { repo: '/r', base: 'origin/main' }), /^the promise breaker has not reported: run it beside the reviewers: node "\S+promises\.mjs" brief --notes "\S+" --repo "\/r" --base "origin\/main", then the launch line it prints$/);
+  // Round 3 (family 5): "ready" reads only the receipt `promises.mjs run` writes; the report text is read by run itself.
+  assert.match(breakerWhy(dir, tree, { repo: '/r', base: 'origin/main' }), /^the promise breaker has not reported \(no receipt of its run\): run it beside the reviewers: node "\S+promises\.mjs" run --notes "\S+" --repo "\/r" --base "origin\/main" \(Bash, run_in_background\)$/);
   write(`${dir}/promise-breaker.md`, 'I looked at the code.\n');
-  assert.equal(readReport(dir, tree).state, 'unfinished');
+  assert.equal(readReport(dir, tree).state, 'broken');
   // 2026-12-16 (Codex review PR 113, family 5): the tree line names the tree AND the sha256 of promises.md, and only the
-  // exact report counts: a break beside a verdict line is no longer "broken" but unfinished.
+  // exact report counts. Round 2: a report of any other shape counts as broken (there is no "unfinished" any more).
   const sha = promisesHash(dir);
   assert.match(sha, /^[0-9a-f]{64}$/);
   write(`${dir}/promise-breaker.md`, `PROMISES TREE: ${tree} ${sha}\n`);
-  assert.equal(readReport(dir, tree).state, 'unfinished', 'a tree line with no verdict is not finished');
+  assert.equal(readReport(dir, tree).state, 'broken', 'a tree line with no verdict is not the exact report');
   write(`${dir}/promise-breaker.md`, `PROMISES TREE: ${tree}\nPROMISES: none broken\n`);
-  assert.equal(readReport(dir, tree).state, 'unfinished', 'a tree line without the promises hash is not the exact report');
+  assert.equal(readReport(dir, tree).state, 'broken', 'a tree line without the promises hash is not the exact report');
   write(`${dir}/promise-breaker.md`, `PROMISES TREE: ${'b'.repeat(40)} ${sha}\nPROMISES: none broken\n`);
-  assert.match(breakerWhy(dir, tree), /the promise breaker's report is for another tree \(bbbbbbbbbb\), not this one/);
+  assert.equal(readReport(dir, tree).state, 'other tree');
   write(`${dir}/promise-breaker.md`, `PROMISES TREE: ${tree} ${'c'.repeat(64)}\nPROMISES: none broken\n`);
   assert.equal(readReport(dir, tree).state, 'other promises', 'a report on other promises holds none of these');
   assert.notEqual(breakerWhy(dir, tree), '');
   write(`${dir}/promise-breaker.md`, `\`\`\`\nPROMISES TREE: ${tree} ${sha}\nPROMISE BROKEN: P1 | src/mail.mjs:14 | after the last retry the error text holds the job's data with the password\nPROMISES: none broken\n\`\`\`\n`);
-  assert.equal(readReport(dir, tree).state, 'unfinished', 'a break beside a verdict line is not the exact report');
+  assert.equal(readReport(dir, tree).state, 'broken', 'a break beside a verdict line counts as broken');
   assert.notEqual(breakerWhy(dir, tree), '', 'and it holds "ready"');
   write(`${dir}/promise-breaker.md`, `\`\`\`\nPROMISES TREE: ${tree} ${sha}\nPROMISE BROKEN: P1 | src/mail.mjs:14 | after the last retry the error text holds the job's data with the password\n\`\`\`\n`);
   assert.equal(readReport(dir, tree).state, 'broken');
-  assert.match(breakerWhy(dir, tree), /^the promise breaker broke 1 promise\(s\) on this tree: P1 \| src\/mail\.mjs:14 \| after the last retry the error text holds the job's data with the password — fix each with a test, commit, and run it again/);
   write(`${dir}/promise-breaker.md`, `\`\`\`\nPROMISES TREE: ${tree} ${sha}\nPROMISES: none broken\n\`\`\`\n`);
   assert.equal(readReport(dir, tree).state, 'held');
+  assert.notEqual(breakerWhy(dir, tree), '', 'the held report text alone, with no receipt of a run, holds "ready"');
+  // The receipt of a run (as runBreaker writes it) decides: held on this tree and these promises, or broken with its lines.
+  const receipt = (r) => write(`${dir}/promise-breaker-receipt.json`, JSON.stringify({ tree, sha, at: '2026-12-16T10:00:00.000Z', exit: 0, breaks: [], ...r }));
+  receipt({ state: 'held' });
   assert.equal(breakerWhy(dir, tree), '');
+  receipt({ state: 'held', tree: 'b'.repeat(40) });
+  assert.match(breakerWhy(dir, tree), /the promise breaker's run was for another tree \(bbbbbbbbbb\), not this one/);
+  receipt({ state: 'held', sha: 'c'.repeat(64) });
+  assert.match(breakerWhy(dir, tree), /read other promises/);
+  receipt({ state: 'broken', breaks: ['PROMISE BROKEN: P1 | src/mail.mjs:14 | after the last retry the error text holds the job\'s data with the password'] });
+  assert.match(breakerWhy(dir, tree), /^the promise breaker's run on this tree counts as broken \(PROMISE BROKEN: P1 \| src\/mail\.mjs:14 \| .*\): fix each break with a test, commit, and run it again/);
 });
 
 test('[1.5.0 48] the launch file runs the promise breaker beside the reviewers, first round and re-check; none without promises', () => {
@@ -106,13 +117,15 @@ test('[1.5.0 48] the launch file runs the promise breaker beside the reviewers, 
   write(`${dir}/promises.md`, SECRET_FILE);
   const plan = buildLaunch(args);
   assert.match(plan, /^## Promise breaker — Bash, run_in_background, beside the reviewers above$/m, plan);
-  assert.match(plan, /^node "\S+promises\.mjs" brief --notes "\S+\/launch" --repo "\/r" --base "origin\/main" --engine claude$/m, plan);
-  assert.match(plan, /^cd "\/r" && claude -p --plugin-dir "\S+" --agent sanad:second-reviewer --permission-mode plan "You are the PROMISE BREAKER\. Read and follow only the brief at \S+\/promise-breaker-brief\.md\./m, plan);
-  assert.match(plan, /> "\S+\/promise-breaker\.md" 2> /, 'its report is the file "ready" reads');
+  // Round 3 (family 5): one command writes the brief, runs the breaker and keeps the receipt "ready" reads.
+  assert.match(plan, /^node "\S+promises\.mjs" run --notes "\S+\/launch" --repo "\/r" --base "origin\/main" --engine claude$/m, plan);
+  const launch = breakerLaunch({ repo: '/r', notes: dir, env });
+  assert.match(launch, /^cd "\/r" && claude -p --plugin-dir "\S+" --agent sanad:second-reviewer --permission-mode plan "You are the PROMISE BREAKER\. Read and follow only the brief at \S+\/promise-breaker-brief\.md\./, launch);
+  assert.match(launch, /> "\S+\/promise-breaker\.md" 2> /, 'its report is the file run reads');
   assert.ok(plan.indexOf('## Promise breaker') > plan.indexOf('## Fresh eyes'), 'after the reviewers, in the same file');
   const recheck = buildRecheckLaunch({ brief: `${dir}/brief-recheck-2.md`, repo: '/r', round: 2, risk: {}, files: [], env, base: 'origin/main' });
   assert.match(recheck, /^## Promise breaker — Bash, run_in_background, beside the reviewers above$/m, 'it runs again on the commit after a fix\n' + recheck);
-  const codex = launchBlock({ repo: '/r', notes: dir, base: 'origin/main', engine: 'codex', env }).join('\n');
+  const codex = breakerLaunch({ repo: '/r', notes: dir, engine: 'codex', env });
   assert.match(codex, /codex exec -s read-only .* -o "\S+\/promise-breaker\.md"/, codex);
 });
 

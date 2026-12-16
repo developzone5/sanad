@@ -10,7 +10,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { checkOldFailures, readFailures } from '../scripts/old-failures.mjs';
+// 2026-12-16 (round 2, owner: "simpler means stop understanding free text"): a failing test is named only by the runner's
+// printed text, which is no receipt Sanad's own tool writes. So no failure is ever counted as old: every case below, the
+// plain one included, keeps the suite failed with one OLD FAILURES NOT CHECKED line, and nothing runs on the base.
+import { checkOldFailures } from '../scripts/old-failures.mjs';
 import { testCount } from '../scripts/run-summary.mjs';
 
 const slash = (p) => String(p).replace(/\\/g, '/');
@@ -89,26 +92,42 @@ async function scenario({ change = { 'lib.py': 'x = 2\n' }, taskBase = 'base', s
   const first = await check(1);
   return { ...first, repo, notes, runs: () => runs, again: check };
 }
-const stays = (s, word = /OLD FAILURES NOT CHECKED|NOT CHECKED ON THE BASE|FROM THIS CHANGE/) => {
+const stays = (s, word = /OLD FAILURES NOT CHECKED/) => {
   assert.ok(s.r, 'a failed suite gets an answer');
   assert.equal(s.r.receipt.status, 'failed', s.out);
   assert.equal(s.r.receipt.oldFailures, undefined, s.out);
   assert.match(s.out, word);
+  assert.equal(s.runs(), 0, `nothing runs on the base: ${s.out}`);
+  assert.equal(fs.existsSync(`${s.notes}/baseline.json`), false, 'no base result is kept');
 };
 
-test('[family 3] the plain certain case still counts an old failure as old, with both base logs beside the receipt', async () => {
+test('[family 3 r2] the plain case is not credited either: printed failure lines are no receipt, so the suite stays failed', async () => {
   const s = await scenario();
-  assert.equal(s.r.receipt.status, 'passed', s.out);
-  assert.deepEqual(s.r.receipt.oldFailures.tests, ['tests/test_a.py::test_old']);
-  assert.equal(s.r.receipt.oldFailures.baseRuns.length, 1);
-  for (const f of [s.r.receipt.oldFailures.baseRuns[0].stdout, s.r.receipt.oldFailures.baseRuns[0].stderr]) {
-    assert.ok(fs.existsSync(f) && slash(path.dirname(f)) === s.runDir, `base log kept in the run folder: ${f}`);
-  }
+  stays(s);
+  assert.match(s.out, /^OLD FAILURES NOT CHECKED: .*printed.*; the suite stays failed$/m);
+  stays({ ...s, ...(await s.again(2)) });
 });
+
+// Each round-2 finding of family 3 (D-finalrun, old-failures.mjs): a case the round-1 code still credited, or could.
+const node = (title, ms) => [`✖ ${title} (${ms}ms)`, 'ℹ tests 2', 'ℹ suites 0', 'ℹ pass 1', 'ℹ fail 1', 'ℹ cancelled 0', 'ℹ skipped 0', 'ℹ todo 0', '',
+  '✖ failing tests:', '', 'test at src/a.test.ts:1:1', `✖ ${title} (${ms}ms)`, '  AssertionError [ERR_ASSERTION]: boom'].join('\n') + '\n';
+for (const [name, over] of [
+  ['old-failures:69 a requirements/dev.txt change', { change: { 'requirements/dev.txt': 'pkg==2\n' } }],
+  ['old-failures:82 a NETSDK build error with no Build FAILED line', { spec: { executable: 'dotnet', args: ['test'] }, head: (at) => `error NETSDK1004: Assets file not found\n${dotnet(at, 'net8.0')}`, base: (at) => dotnet(at, 'net8.0') }],
+  ['old-failures:86 node --test --test-only', { spec: { executable: 'node', args: ['--test', '--test-only'] }, head: node('works', 1), base: node('works', 1) }],
+  ['old-failures:112 delay (20ms) on the base, delay (50ms) now', { spec: { executable: 'node', args: ['--test'] }, head: node('delay (50ms)', 2), base: node('delay (20ms)', 3) }],
+  ['old-failures:180 test_x[case] - [1] on the base, - [2] now', { head: py(['FAILED tests/test_a.py::test_old[case] - [2]'], '1 failed, 2 passed'), base: py(['FAILED tests/test_a.py::test_old[case] - [1]'], '1 failed, 2 passed') }],
+  ['old-failures:186 assert 1 == 2 on the base, assert 0 == 12 now', { head: py(['FAILED tests/test_a.py::test_old - assert 0 == 12'], '1 failed, 2 passed') }],
+  ['old-failures:208/268 dotnet targets', { spec: { executable: 'dotnet', args: ['test'] }, head: (at) => dotnet(at, 'net8.0'), base: (at) => dotnet(at, 'net8.0') }],
+  ['old-failures:299 a masked parameter', { head: py(['FAILED tests/test_a.py::test_old[[REDACTED]] - assert 1 == 2'], '1 failed, 2 passed'), base: py(['FAILED tests/test_a.py::test_old[[REDACTED]] - assert 1 == 2'], '1 failed, 2 passed') }],
+  ['old-failures:432 apps/web/node_modules', { before: ({ repo }) => write(`${repo}/apps/web/node_modules/dep/index.js`, '') }],
+  ['old-failures:447 a Jest run', { spec: { executable: 'jest', args: [] }, head: ['FAIL src/a.test.ts', '  ● works', 'Tests:       1 failed, 1 passed, 2 total', 'Test Suites: 1 failed, 1 total'].join('\n') }],
+]) {
+  test(`[family 3 r2] ${name}: not credited, the suite stays failed`, async () => stays(await scenario(over)));
+}
 
 test('[D1] a run that stops at the first failure (-x, "stopping after") is not read for certain', async () => {
   const stopped = py(['FAILED tests/test_a.py::test_old - assert 1 == 2'], '1 failed, 2 passed', ['!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!']);
-  assert.equal(readFailures(stopped, { cwd: `${root}/r1`, top: `${root}/r1` }).certain, false);
   stays(await scenario({ spec: { args: ['-x'] }, head: stopped, base: stopped }), /OLD FAILURES NOT CHECKED/);
   stays(await scenario({ spec: { args: ['-x'] } }), /OLD FAILURES NOT CHECKED/);
 });
@@ -126,25 +145,35 @@ test('[D3] the base comes from task.json only, and must be a commit strictly bef
   stays(await scenario({ taskBase: 'main', spec: { base: 'main' } }), /OLD FAILURES NOT CHECKED/);
 });
 
-test('[D4][F20] a log with the marks of two runners is not read for certain', () => {
-  const top = `${root}/marks`;
-  for (const f of ['src/b.test.js', 'tests/test_a.py']) write(`${top}/${f}`, '');
-  const at = { cwd: top, top };
-  const jestAndNode = ['FAIL src/b.test.js', '  ● grp › works', 'Test Suites: 1 failed, 1 total', 'Tests:       1 failed, 1 total', 'TAP version 13', '# tests 5', '# fail 3'].join('\n');
-  assert.equal(readFailures(jestAndNode, at).certain, false, 'a node run that quotes Jest lines is not a Jest run');
-  const jestAndDotnet = ['FAIL src/b.test.js', '  ● grp › works', 'Test Suites: 1 failed, 1 total', 'Tests:       1 failed, 1 total', 'Failed!  - Failed:     2, Passed:     1, Skipped:     0, Total:     3, Duration: 1 s'].join('\n');
-  assert.equal(readFailures(jestAndDotnet, at).certain, false, 'a dotnet failure beside the Jest run is not dropped');
+test('[D4][F20] a log with the marks of two runners is not credited', async () => {
+  const jestAndNode = ['FAIL src/a.test.ts', '  ● grp › works', 'Test Suites: 1 failed, 1 total', 'Tests:       1 failed, 1 total', 'TAP version 13', '# tests 5', '# fail 3'].join('\n');
+  stays(await scenario({ spec: { executable: 'jest', args: [] }, head: jestAndNode, base: jestAndNode }));
 });
 
-test('[D4] the gate zeroes a failed count only for a certain old-failure result', () => {
+test('[D4 r2] the gate never zeroes a failed count, whatever a receipt says about old failures (main\'s count)', () => {
   const log = `${root}/count.log`;
   write(log, 'Test Suites: 1 failed, 1 total\nTests:       1 failed, 1 passed, 2 total\n');
-  const receipt = { status: 'passed', stdout: log, stderr: '', oldFailures: { tests: ['x'], counted: 1 } };
-  assert.equal(testCount(receipt).failed, 1, 'a record with no certain mark keeps its failed count');
-  assert.equal(testCount({ ...receipt, oldFailures: { tests: ['x', 'y'], counted: 1, certain: true, parents: 0 } }).failed, 1, 'counts that do not add up keep it');
-  const ok = testCount({ ...receipt, oldFailures: { tests: ['x'], counted: 1, certain: true, parents: 0 } });
-  assert.equal(ok.failed, 0);
-  assert.equal(ok.old, 1);
+  const receipt = { status: 'passed', stdout: log, stderr: '', oldFailures: { tests: ['x'], counted: 1, certain: true, parents: 0 } };
+  const count = testCount(receipt);
+  assert.equal(count.failed, 1);
+  assert.equal(count.old, undefined);
+});
+
+// 2026-12-16 (Codex review PR 113, family 3, round 3): nothing left from the credit can turn a failure into a pass.
+test('[family 3 r3, run-summary:182] a saved receipt that says passed with old failures attached counts as failed, logs or not', () => {
+  const gone = { status: 'passed', nativeExitCode: 0, stdout: `${root}/gone.log`, stderr: `${root}/gone.log`, oldFailures: { tests: ['x'], firstExitCode: 1 } };
+  const count = testCount(gone);
+  assert.ok(count && count.failed >= 1, JSON.stringify(count));
+  const log = `${root}/count-r3.log`;
+  write(log, 'Tests:       1 failed, 1 passed, 2 total\n');
+  assert.equal(testCount({ ...gone, stdout: log, stderr: '' }).failed, 1);
+});
+
+test('[family 3 r3, old-failures:54] a kept record of an earlier passed run names no old failure on the end list', async () => {
+  const { oldFailuresOf } = await import('../scripts/old-failures.mjs');
+  const notes = `${root}/r3-notes`;
+  write(`${notes}/baseline.json`, JSON.stringify({ kind: 'sanad-baseline', base: 'b', tests: {}, last: { passed: true, old: ['tests/test_a.py::test_old'] } }));
+  assert.deepEqual(oldFailuresOf(notes), []);
 });
 
 test('[F16] a repository with installed packages is not checked: the base copy never borrows this work tree\'s node_modules', async () => {
@@ -162,48 +191,39 @@ test('[F17] a change to a dependency file is not checked on the base', async () 
 });
 
 test('[F18] a base run whose reading is not certain excuses nothing', async () => {
-  stays(await scenario({ base: py(['FAILED tests/test_a.py::test_old - assert 1 == 2'], '2 failed, 1 passed') }), /NOT CHECKED ON THE BASE/);
+  stays(await scenario({ base: py(['FAILED tests/test_a.py::test_old - assert 1 == 2'], '2 failed, 1 passed') }));
 });
 
 test('[F19] a base run that exited 0 excuses nothing, whatever its lines say', async () => {
-  stays(await scenario({ spec: { executable: 'dotnet', args: ['test'] }, head: (at) => dotnet(at, 'net8.0'), base: (at) => dotnet(at, 'net8.0'), baseExit: 0 }), /FROM THIS CHANGE/);
+  stays(await scenario({ spec: { executable: 'dotnet', args: ['test'] }, head: (at) => dotnet(at, 'net8.0'), base: (at) => dotnet(at, 'net8.0'), baseExit: 0 }));
 });
 
-test('[F21] a build or compile error in the log is not read for certain', async () => {
+test('[F21] a build or compile error in the log credits nothing', async () => {
   const built = py(['FAILED tests/test_a.py::test_old - assert 1 == 2'], '1 failed, 2 passed', ["src/app.ts(3,1): error TS2304: Cannot find name 'x'."]);
-  assert.equal(readFailures(built, { cwd: `${root}/r1`, top: `${root}/r1` }).certain, false);
-  stays(await scenario({ head: built, base: built }), /OLD FAILURES NOT CHECKED/);
+  stays(await scenario({ head: built, base: built }));
 });
 
-test('[F22] a pytest id cut at " - " is not read for certain', async () => {
+test('[F22] a pytest id cut at " - " credits nothing', async () => {
   const cut = py(['FAILED tests/test_a.py::test_p[a - b] - assert 0'], '1 failed, 2 passed');
-  assert.equal(readFailures(cut, { cwd: `${root}/r1`, top: `${root}/r1` }).certain, false);
-  stays(await scenario({ head: cut, base: cut }), /OLD FAILURES NOT CHECKED/);
+  stays(await scenario({ head: cut, base: cut }));
 });
 
 test('[F23] an ERROR on the head is not excused by a FAILED on the base', async () => {
-  stays(await scenario({ head: py(['ERROR tests/test_a.py::test_old - fixture boom'], '2 passed, 1 error') }), /FROM THIS CHANGE/);
+  stays(await scenario({ head: py(['ERROR tests/test_a.py::test_old - fixture boom'], '2 passed, 1 error') }));
 });
 
 test('[F24] a Vitest failure of one project is not excused by the same test of another project', async () => {
-  stays(await scenario({ spec: { executable: 'vitest', args: ['run'] }, head: vitest('api'), base: vitest('web') }), /FROM THIS CHANGE/);
+  stays(await scenario({ spec: { executable: 'vitest', args: ['run'] }, head: vitest('api'), base: vitest('web') }));
 });
 
 test('[F25] a dotnet failure of one target is not excused by the same test of another target', async () => {
-  stays(await scenario({ spec: { executable: 'dotnet', args: ['test'] }, head: (at) => dotnet(at, 'net8.0'), base: (at) => dotnet(at, 'net6.0') }), /FROM THIS CHANGE/);
+  stays(await scenario({ spec: { executable: 'dotnet', args: ['test'] }, head: (at) => dotnet(at, 'net8.0'), base: (at) => dotnet(at, 'net6.0') }));
 });
 
-test('[F28] an old failure passes only when both base logs are kept beside the receipt', async () => {
-  // The kept log's name is taken by a folder: the copy fails.
-  stays(await scenario({ before: ({ notes, id }) => fs.mkdirSync(`${notes}/evidence/check-1/base-base-run-${id}-1-stdout.log`, { recursive: true }) }), /NOT CHECKED ON THE BASE/);
-  // A later run that reuses the kept base result brings those logs beside its own receipt; when they are gone it is not checked.
-  const s = await scenario();
-  assert.equal(s.r.receipt.status, 'passed', s.out);
-  const second = await s.again(2);
-  assert.equal(second.r.receipt.status, 'passed', second.out);
-  assert.equal(s.runs(), 1, 'the kept base result is reused');
-  assert.ok(second.r.receipt.oldFailures.baseRuns.every((b) => slash(path.dirname(b.stdout)) === second.runDir && fs.existsSync(b.stderr)), JSON.stringify(second.r.receipt.oldFailures.baseRuns));
-  for (const b of s.r.receipt.oldFailures.baseRuns) { fs.rmSync(b.stdout); fs.rmSync(b.stderr); }
-  for (const b of second.r.receipt.oldFailures.baseRuns) { fs.rmSync(b.stdout); fs.rmSync(b.stderr); }
-  stays(await s.again(3), /NOT CHECKED ON THE BASE/);
+test('[F28] no base log is copied or reused: a kept result of an earlier rule credits nothing', async () => {
+  const kept = { kind: 'sanad-baseline', base: 'x', match: 'line', tests: { k: { id: 'tests/test_a.py::test_old', onBase: 'failed' } } };
+  const s = await scenario({ before: ({ notes }) => write(`${notes}/baseline.json`, JSON.stringify(kept)) });
+  assert.equal(s.r.receipt.status, 'failed', s.out);
+  assert.equal(s.runs(), 0);
+  assert.deepEqual(JSON.parse(fs.readFileSync(`${s.notes}/baseline.json`, 'utf8')), kept, 'the old record is left as it was');
 });

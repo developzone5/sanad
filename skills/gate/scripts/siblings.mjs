@@ -182,8 +182,12 @@ const SIZE_ORDER = ['tiny', 'small', 'medium', 'big'];
 export function taskSize(notes, given = '') {
   const g = String(given || '').trim().toLowerCase();
   if (SIZE_ORDER.includes(g)) return g;
-  let saved = '', typed = '';
-  try { saved = String(JSON.parse(readText(path.join(notes, 'size.json'))).saved || '').trim().toLowerCase(); } catch { /* none */ }
+  // 2026-12-16 (Codex recheck PR 113, family 24, round 2): on a split task only PR k's own record (size-pr<k>.json, pr k)
+  // counts; missing, unreadable, of another PR or a bad split: '' (no size known, the safe side).
+  let saved = '', typed = '', pr = 0;
+  try { const s = splitOfLines(path.join(notes, 'lines.md')); pr = s && !s.restored && Number.isInteger(s.current) ? s.current : 0; } catch { return ''; }
+  try { const rec = JSON.parse(readText(path.join(notes, pr ? `size-pr${pr}.json` : 'size.json'))); saved = !pr || rec.pr === pr ? String(rec.saved || '').trim().toLowerCase() : ''; } catch { /* none */ }
+  if (pr && !SIZE_ORDER.includes(saved)) return '';
   try { typed = readText(path.join(notes, 'size.txt')).trim().split(/\s+/)[0].toLowerCase(); } catch { /* none */ }
   const known = [saved, typed].filter((s) => SIZE_ORDER.includes(s));
   return known.sort((a, b) => SIZE_ORDER.indexOf(b) - SIZE_ORDER.indexOf(a))[0] || '';
@@ -216,7 +220,7 @@ export function writeBrief({ notes, repo, size = '' }) {
   const early = !fs.existsSync(path.join(notes, 'check.md'));
   // 2026-12-16 (Codex review PR 113, family 25): the check lines by their fixed numbers; a line set aside for another PR is
   // no check line of this PR and is not given to the second look.
-  const rows = early ? [] : checkRows(source(notes, 'check.md', 'write the check lines with lines.mjs --seed-check'));
+  const rows = early ? [] : checkRows(source(notes, 'check.md', 'write the check lines with lines.mjs --seed-check'), splitOfLines(path.join(notes, 'lines.md')));
   const checks = rows.filter((c) => !c.aside), checkAside = rows.filter((c) => c.aside).map((c) => c.n);
   if (!checks.length && !early) throw usage(rows.length ? `every check line of check.md in ${notes} is set aside for another PR: this PR has no check line` : `check.md in ${notes} has no check line`);
   const list = parsePlaces(source(notes, 'places.md', 'make it with places.mjs --repo <repo> --names <names> --out <notes>/places.md'));
@@ -347,10 +351,11 @@ export const lineHash = (text) => crypto.createHash('sha256').update(String(text
 // `Checks:` line) has none: any change makes that list stale as a whole.
 // 2026-12-16 (Codex review PR 113, family 25): a check line set aside for another PR keeps its number and is never one of
 // them; a line's words are read without the set-aside mark, so marking or restoring it changes nothing here.
-export function lateCheckLines(list, checkText) {
+// Round 2: `split`, the saved split of the notes folder (readSplit); none: no line is set aside.
+export function lateCheckLines(list, checkText, split) {
   const l = typeof list === 'string' ? parseSiblings(list) : list;
   if (!l || !l.checkHashes) return [];
-  return checkRows(checkText).filter((c) => !c.aside).map((c) => ({ n: c.n, text: c.text })).filter((c) => !l.checkHashes.includes(lineHash(c.text)));
+  return checkRows(checkText, split).filter((c) => !c.aside).map((c) => ({ n: c.n, text: c.text })).filter((c) => !l.checkHashes.includes(lineHash(c.text)));
 }
 
 // 2026-11-18 (audit): the list stayed valid after the ticket lines and the check lines changed, so a line added
@@ -364,11 +369,11 @@ export function lateCheckLines(list, checkText) {
 // set-aside marks to the saved split (ticketRows); a bad split.json throws here, never read as "no split". The check lines
 // keep their numbers and are read without the set-aside mark; `checkAside` holds the numbers set aside for another PR.
 export function sourcesOf(linesText, checkText = '', notes) {
-  if (notes !== undefined) splitOfLines(path.join(notes, 'lines.md'));
+  const split = notes === undefined ? null : splitOfLines(path.join(notes, 'lines.md'));
   try {
     const rows = ticketRows(linesText, notes);
     const ticket = rows.map((r) => r.text);
-    const checkList = checkRows(checkText);
+    const checkList = checkRows(checkText, split);
     const checks = checkList.map((c) => c.text);
     return {
       ticket, checks, hash: crypto.createHash('sha256').update(JSON.stringify({ ticket, checks })).digest('hex').slice(0, 12),

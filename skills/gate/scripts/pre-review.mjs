@@ -87,7 +87,7 @@ import { changeSet, foreignLine } from './change-set.mjs';
 import { noBreakPlan, SMALL_ADVICE } from './siblings.mjs';
 import { holdToLimit, heldLine, workerArgs } from './cores.mjs';
 import { MAX_LINES as ONE_JOB_LINES, MAX_FILES as ONE_JOB_FILES } from './one-job.mjs';
-import { holdTestMachine, THIS_PC } from './test-machine-lock.mjs';
+import { holdTestMachine, placeRun, THIS_PC } from './test-machine-lock.mjs';
 import { cmdShellLine, lineCommand, lineStop, spawnCommand } from './win-command.mjs';
 import { ticketRule, ticketTextOf } from './check-commits.mjs';
 import { taskDirOf } from './notes-dir.mjs';
@@ -533,14 +533,19 @@ function localHandler(m, entry, { repo, changed } = {}) {
 // Puts this folder's exact code in its own folder on the test machine (scripts/remote/remote-sync.sh). 2026-12-06: each
 // task has its own folder there (task-folder.mjs), so another task's check no longer stops this sync; a check that
 // runs in this task's own folder still does (remote-busy.mjs, inside the sync).
-function syncRemote(repo, remote) {
+// 2026-12-16 (owner, family 54): the tool first chooses where the run goes (test-machine-lock.mjs placeRun, measured load);
+// when this PC takes it, nothing is synced and the checks whose tools are here run here. `placed` is the run's record line.
+async function syncRemote(repo, remote, say = () => {}) {
+  const p = await placeRun({ host: remote.host, sshArgs: sshArgs(remote, '').slice(0, -1), windows: /^[A-Za-z]:\//.test(remote.repo), cwd: repo, say });
+  say(`  PLACED: ${p.line}`);
+  if (p.where === 'here') return { ok: false, text: p.why, placed: p.line };
   // 2026-11-19: not a blocking call any more. The checks that run here start and print while the sync runs;
   // only the checks on the test machine wait for it.
   return new Promise(resolve => {
     const done = (out) => {
       const synced = SYNCED_LINE.exec(out);
       const via = /^VIA (\S+)/m.exec(out);
-      resolve(synced ? { ok: true, tree: synced[1], via: via ? via[1] : '' } : { ok: false, text: (out.split(/\r?\n/).find(l => l.trim()) || 'the sync printed nothing').trim() });
+      resolve({ ...(synced ? { ok: true, tree: synced[1], via: via ? via[1] : '' } : { ok: false, text: (out.split(/\r?\n/).find(l => l.trim()) || 'the sync printed nothing').trim() }), placed: p.line });
     };
     let out = '', child;
     // 2026-12-10 (plugin PR): the plugin's own script, never the home folder's; SANAD_REMOTE_DIR names stand-ins (tests).
@@ -710,8 +715,8 @@ export async function runOnThisPc(c, run, { say = () => {}, waitMs, stepMs, hold
 
 // 2026-12-16 (Codex review PR 113, family 12, C2): the held line promised the build a worker count, and none was handed.
 // A build here gets the hold's count (`held.workers`: macOS, a hold that could not be set, or under the memory floor)
-// through cores.mjs workerArgs, which clamps a count the command names: so the build runs with the smaller of its own
-// count and the hold's. Only a plain argv is edited (a line with no shell operator, which runOne starts with no shell on
+// through cores.mjs workerArgs, which adds one only where the command names none (round 2: a count it names is its own,
+// never changed). Only a plain argv is edited (a line with no shell operator, which runOne starts with no shell on
 // Windows: win-command.mjs lineCommand); a shell line is run as written, and one line says it is not limited by count.
 export function buildWorkers(c, held, say = () => {}) {
   if (!held || !held.workers || !holdsThisPc(c)) return c;
@@ -832,7 +837,7 @@ export async function preReview(opts) {
   let synced = '', syncing = null;
   const syncOnce = () => {
     if (!syncing) {
-      syncing = Promise.resolve().then(() => (opts.sync || syncRemote)(opts.repo, remote)).then(sync => {
+      syncing = Promise.resolve().then(() => (opts.sync || syncRemote)(opts.repo, remote, say)).then(sync => {
         // The code changed after this run began: a pass there (or here) would be kept for code no check read.
         if (sync.ok && sync.tree && startTree && sync.tree !== startTree) return { ok: false, moved: true, text: `the code changed after pre-review began (tree ${String(sync.tree).slice(0, 12)} there, ${startTree.slice(0, 12)} at the start): run pre-review again` };
         if (sync.ok) { synced = `  (lint, types, format and build run on ${remote.host}, on this folder's code${sync.tree ? ', tree ' + String(sync.tree).slice(0, 12) : ''})`; say(synced); }
@@ -899,7 +904,10 @@ export async function preReview(opts) {
           // Another run may have finished between our lookup and our lock: read again before starting.
           const late = lookup(c.key);
           if (late) return { ...c, cached: late, code: 0, out: late.out, ms: 0 };
-          const r = await fresh(c); if (!r.ranHere) remember([r]); return r;
+          // 2026-12-16 (Codex re-check PR 113, family 23): a key that changed while the check ran (a split.json saved or
+          // removed beside its files) keeps nothing: the pass belongs to neither key. The args before the run's own edit.
+          const args = c.args;
+          const r = await fresh(c); if (!r.ranHere && keyOf({ ...c, args }, ident, opts.notes) === c.key) remember([r]); return r;
         }
         finally { release(c.key); }
       }
@@ -1035,7 +1043,7 @@ export async function preReview(opts) {
     if (record) { const l = recordLine('pre-review', record.tree, record); lines.push(l); say(l); }
   }
   // 2026-12-08 (C9): the run's start and end, for the timer's "checks before review" stage.
-  rememberRunTime(opts.repo, began, ok);
+  rememberRunTime(opts.repo, began, ok, new Date(), syncing ? (await syncing).placed || '' : '');   // family 54: where it went
   return { ok, text: lines.join('\n') };
 }
 

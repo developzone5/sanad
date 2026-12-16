@@ -14,6 +14,7 @@
 // fast check (only the test file that reads the fix) and the note's answer, to ready.
 // SANAD_WALK_TREE=<a tree> walks another copy of the plugin (the code before PR 2: commit 988add8, unpacked); every walk
 // here fails there and passes on the PR 2 code. SANAD_WALK_KEEP=1 keeps the homes and prints each turn.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -293,6 +294,12 @@ function walk(t, { size = 'small', web = false, quick = false, interrupt = false
       if (linked) {
         // The ticket's link line is background: the plan shows it as "T2: background, no check", and the owner's one-word
         // go on that plan (D5: a short reply counts, Arabic too) drops it; its seeded check line goes with it.
+        // 2026-12-16 (Codex review PR 113, family 28, wave 2): the go counts only as his plain yes to the plan's own saved
+        // question (ask-yn), the last line of Sanad's message just before it.
+        const PLAN_Q = 'Go with this plan?';
+        // 2026-12-16 (Codex review PR 113, family 28, round 2): saved for the plan (--for plan).
+        ok(run(`node ${gate}/notes.mjs ask-yn --question "${PLAN_Q}" --for plan --notes ${notes}`));
+        row(log, reply([{ type: 'text', text: `The plan:\nT2: background, no check\n${PLAN_Q}` }]));
         row(log, { type: 'user', message: { role: 'user', content: GO } });
         ok(run(`node ${gate}/lines.mjs --drop T2 --go "${GO}" --out ${notes}/lines.md`));
         write(notes + '/check.md', fs.readFileSync(notes + '/check.md', 'utf8').split('\n').filter((l) => !/^- \[T2\]/.test(l)).join('\n'));

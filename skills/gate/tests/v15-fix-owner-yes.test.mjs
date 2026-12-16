@@ -38,9 +38,10 @@ const session = (entries) => { const f = path.join(root, `session-${++made}.json
 
 const QUESTION = 'Pushing feature/one → PR base staging. Approve?';
 const BRIEF = 'What changed: one route.\nRisk: low.\n' + QUESTION;
-const saved = (q = QUESTION) => {
+// 2026-12-16 (Codex review PR 113, family 28, round 2): a push decision takes only a question saved for it (--for push-now).
+const saved = (q = QUESTION, forWhat = '') => {
   const d = fs.mkdtempSync(path.join(root, 'notes-'));
-  const r = notesRun(['ask-yn', '--question', q, '--notes', d]);
+  const r = notesRun(['ask-yn', '--question', q, ...(forWhat ? ['--for', forWhat] : []), '--notes', d]);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   base = Date.now() + 2000;
   return d;
@@ -75,7 +76,7 @@ test('[G9] "approved" counts only as his whole newest message: "not approved" is
   assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.deepEqual(decisionsOf(d), []);
   // His whole "approved", right after the saved question, is a yes.
-  const d2 = saved();
+  const d2 = saved(QUESTION, 'push-now');
   const ok = notesRun(['decide', '--kind', 'push-now', '--words', 'approved', '--notes', d2, '--transcript', session([say(BRIEF, 1), userSays('approved', 2)])]);
   assert.equal(ok.status, 0, ok.stdout + ok.stderr);
   assert.equal(decisionsOf(d2)[0].question, QUESTION);
@@ -119,7 +120,7 @@ test('[G7] an assistant message or a dialog after his reply: not sure, nothing r
 });
 
 test('[G10] the decision keeps the saved question, never the --question flag', () => {
-  const d = saved();
+  const d = saved(QUESTION, 'push-now');
   const r = notesRun(['decide', '--kind', 'push-now', '--words', 'yes', '--question', 'Push to main now?', '--notes', d, '--transcript', session([say(BRIEF, 1), userSays('yes', 2)])]);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.equal(decisionsOf(d)[0].question, QUESTION);

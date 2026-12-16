@@ -1,6 +1,7 @@
 // 2026-11-19: notes.mjs is one list of the review notes with the guards' own numbers and one answer command. Its
 // promise: list --open prints exactly the notes the guards hold open, and answer or decide exits 1 and writes
 // nothing for an answer the guards would not accept. Every case below runs the real scanner on a session log.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

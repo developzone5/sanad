@@ -24,6 +24,7 @@
 //       2026-11-25 (owner, test 4: a line of background had no check line and failed two checks): a sentence that is only
 //       background is shown in the plan as `T2: background, no check`, and the owner's go on that plan is the words that
 //       drop it: `[dropped by the user: "background, no check; the owner's go on the plan: <go>"]`. No extra question.
+//       2026-12-16 (family 28): the go counts only as his yes to the question saved for the plan (ask-yn --for plan).
 //   --seed-check <notes>/check.md [--out <notes>/lines.md | --notes <dir>]   (or: --seed-check --notes <dir>)
 //       Writes a first check file, one `- [T<n>] <the line>` per ticket line that is not dropped. Each one is then
 //       rewritten as the result the change must prove. A check file that exists is never overwritten.
@@ -218,16 +219,16 @@ async function main(argv) {
     // Review (2026-11-25): `--go "No."` closed a ticket line. 2026-12-13 (owner, PR 110 go words): only a plain approval
     // from GO_APPROVALS, as the whole go, closes it; any other wording is "not sure" (not a no): nothing is written.
     if (go !== null && !goApproves(go)) throw new Error(`--go "${go}": not sure — ask the owner once more, with a plain yes (${GO_APPROVALS.join(', ')}). Only one of these as his whole message closes a background sentence; nothing was dropped`);
-    // Review F8 (2026-12-12): short --words (under 8 characters) are checked in this session (notes.mjs
-    // shortWordsRefusal); the session is found from --transcript, --repo or the notes folder's task. 2026-12-16 (Codex
-    // review PR 113, family 28, G5, G9): a reply, or a plain yes/no word at any length, counts only as the owner's plain
-    // yes to Sanad's own saved yes/no question; a "no" is refused and nothing is dropped.
-    if (go === null && typeof opt('--words') === 'string' && !opt('--words').startsWith('--')) {
+    // Review F8 (2026-12-12), 2026-12-16 (Codex review PR 113, family 28): --words of any length count only as the owner's
+    // exact plain yes to Sanad's question saved for THIS line (ask-yn --for "drop-line T<n>"), the --go to the one saved for
+    // the plan (--for plan), in the session of --transcript, --repo or the notes folder's task; the line is checked first.
+    const dropped = dropLine(text, opt('--drop'), go !== null ? `background, no check; the owner's go on the plan: ${go}` : opt('--words'), path.dirname(path.resolve(file)));
+    const reply = go !== null ? go : typeof opt('--words') === 'string' && !opt('--words').startsWith('--') ? opt('--words') : null;
+    if (reply !== null) {
       const { shortWordsRefusal } = await import('./notes.mjs');
-      const why = shortWordsRefusal(opt('--words'), { transcript: opt('--transcript'), repo: repo ? path.resolve(repo) : undefined, notes: notes ? path.resolve(notes) : path.dirname(path.resolve(file)) });
+      const why = shortWordsRefusal(reply, { for: go !== null ? 'plan' : `drop-line T${dropped.n}`, transcript: opt('--transcript'), repo: repo ? path.resolve(repo) : undefined, notes: notes ? path.resolve(notes) : path.dirname(path.resolve(file)) });
       if (why) throw new Error(`--drop not written: ${why}`);
     }
-    const dropped = dropLine(text, opt('--drop'), go !== null ? `background, no check; the owner's go on the plan: ${go}` : opt('--words'), path.dirname(path.resolve(file)));
     fs.writeFileSync(file, dropped.text);
     process.stdout.write(`LINES: T${dropped.n} dropped by the user: "${dropped.words}" — ${path.resolve(file)}; no line has a new number\n`);
     return;

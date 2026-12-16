@@ -145,7 +145,7 @@ One reviewer, the promise breaker, gets only the final code and the list of prom
 
 ## Old failures (loop.md Step 2, Full suite)
 
-When the full suite fails, the tool runs each failing test whose test file the change does not touch once on the base commit, in the same run, and keeps the result for the task. Fails there too: old failure, not from this change, one end-list line, no block. If it passes on the base, it is ours and blocks; so does any test it cannot check for certain. Never judged by a test's name.
+When the full suite fails, it stays failed and blocks, also when the failing test is old (it fails on the base too). Only the runner's printed lines name a failing test, and they are no receipt, so the tool runs nothing on the base commit and credits no old failure; one line `OLD FAILURES NOT CHECKED:` says so. Fix the test, or tell the owner on the end list and let him decide.
 
 ## Task report and waits
 
@@ -154,7 +154,7 @@ When the full suite fails, the tool runs each failing test whose test file the c
 
 ## Rerun scope (loop.md Step 3.5, item 6)
 
-After any change, only what the change can affect runs again: the breaks whose rule or code it touches, the tests of the touched files, and the type check (always). `rerun-scope.mjs` decides it by the plain certain case only: the same file or a direct importer (a written-out static import or require, or the file's name in its text); anything it is not sure about runs again (a settings, lock, build or CI file, a test helper, a deleted file, a kind of file whose imports it does not read, a dynamic import, an import that may be a repository file under another name). It prints one RERUN line and one SKIPPED line per reason; the partial proof prints the same lines for its breaks. The whole proof and the full suite run once more at the end, in the last round, on the final commit, before "ready".
+After any change, a break of a changed file runs again, every test file runs again, and the type check runs (always). `rerun-scope.mjs` prints one RERUN line and one SKIPPED line per reason; the partial proof prints the same lines for its breaks. The whole proof and the full suite run once more at the end, in the last round, on the final commit, before "ready".
 
 ## End list (loop.md Step 3.5, item 5)
 
@@ -162,4 +162,4 @@ Each note the owner decides is asked in four plain lines: what happens, who is a
 
 ## Before the push (loop.md Step 5)
 
-A change the owner can try gets a way to try it (`try-it.mjs`: the API's docs page, else the frontend, else ready requests; a test account, steps that end with a real user's action, what he should see), given only after Sanad tried that very path in a browser itself. Then `sanad.mjs push-check` runs every check the push needs, and the owner is asked once (his plain yes or no to that saved question is a full answer).
+A change the owner can try gets a way to try it (`try-it.mjs`: the API's docs page, else the frontend, else ready requests; a test account, steps that end with a real user's action, what he should see). Sanad tries that very path in a browser first and records a receipt of what it opened and saw; then the owner tries it himself, and his typed result is recorded as his (human-provided). Then `sanad.mjs push-check` runs every check the push needs, and the owner is asked once (his plain yes or no to that saved question is a full answer).

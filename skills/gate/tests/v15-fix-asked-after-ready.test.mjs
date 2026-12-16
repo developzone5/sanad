@@ -36,5 +36,6 @@ test('[G3] a not-ready ask records nothing; the ask that prints ready owner line
   assert.equal(ready.status, 0, ready.stderr);
   assert.match(ready.stdout, /^OWNER LINES: send the owner these lines/m, ready.stdout + ready.stderr);
   const record = JSON.parse(fs.readFileSync(endList, 'utf8'));
-  assert.deepEqual(record.asked[0].notes, [{ n: 2, text: 'also: a padded role in the Excel export' }]);
+  // 2026-12-16 (Codex review PR 113, family 29, round 2): the asked note is saved with its identity (key).
+  assert.deepEqual(record.asked[0].notes, [{ n: 2, key: noteKey(note), text: 'also: a padded role in the Excel export' }]);
 });

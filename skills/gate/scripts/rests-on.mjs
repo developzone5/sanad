@@ -39,10 +39,12 @@ const MARK = /^(checked|not checked): (.+)$/;
  * `blocking`: the `[rests on it]` lines that are `not checked`. Nothing is guessed: a line that is not plainly one of the
  * two shapes is an error.
  */
-export function readRestsOn(notesDir) {
+// 2026-12-16 (Codex recheck PR 113, family 22, round 2): `text` is the file as one caller read it once (plan-stop.mjs), so
+// its checks and its plan use that same read; null: it could not be read. Not given: the file is read here.
+export function readRestsOn(notesDir, { text: given } = {}) {
   const file = path.join(notesDir, RESTS_ON_FILE);
-  let text;
-  try { text = fs.readFileSync(file, 'utf8'); } catch { return { exists: false, lines: [], errors: [`the plan has no section "What this change rests on": write ${file.replace(/\\/g, '/')} (first line "${HEADING}", then one "- " line per thing the change depends on)`], blocking: [] }; }
+  let text = given;
+  try { if (text === undefined) text = fs.readFileSync(file, 'utf8'); if (typeof text !== 'string') throw new Error('not read'); } catch { return { exists: false, lines: [], errors: [`the plan has no section "What this change rests on": write ${file.replace(/\\/g, '/')} (first line "${HEADING}", then one "- " line per thing the change depends on)`], blocking: [] }; }
   const rows = text.replace(/^﻿/, '').split(/\r?\n/).map((l) => l.trimEnd());
   const errors = [], lines = [];
   const first = rows.findIndex((l) => l.trim() !== '');
@@ -81,8 +83,8 @@ export function restsOnState(notesDir) {
 const lineText = (l) => `L${l.n}${l.load ? ' [rests on it]' : ''} ${l.what} | ${l.mark}: ${l.on}`;
 
 /** The printed lines of `check`, and whether it passes. */
-export function checkLines(notesDir, { plan = false } = {}) {
-  const r = readRestsOn(notesDir);
+export function checkLines(notesDir, { plan = false, text } = {}) {
+  const r = readRestsOn(notesDir, { text });
   const out = [];
   if (r.errors.length) {
     out.push(`RESTS ON: refused — ${r.errors.length} problem${r.errors.length === 1 ? '' : 's'}; no code until the section reads plainly`);
@@ -134,6 +136,14 @@ export function readDesignChanges(notesDir) {
   let got;
   try { got = JSON.parse(text); } catch { got = undefined; }
   if (!Array.isArray(got)) throw new Error(`${file.replace(/\\/g, '/')} exists but is not a list of design changes: it is left as it is; fix or move it, then run this again`);
+  // 2026-12-16 (Codex recheck PR 113, family 34, rounds 2 and 3): every entry must be exactly what recordDesignChange
+  // writes: the four keys, an ISO time, the words as written, and line 0 with no line text or line n with its "Ln" text.
+  // Any other entry makes the whole record unreadable, never silently dropped.
+  const valid = (d) => Boolean(d) && typeof d === 'object' && !Array.isArray(d) && Object.keys(d).sort().join() === 'at,line,lineText,what'
+    && typeof d.at === 'string' && Number.isFinite(Date.parse(d.at)) && typeof d.what === 'string' && d.what.length >= MIN_WORDS && d.what === d.what.trim()
+    && Number.isInteger(d.line) && d.line >= 0 && typeof d.lineText === 'string' && (d.line === 0 ? d.lineText === '' : d.lineText.startsWith(`L${d.line} `));
+  const bad = got.findIndex((d) => !valid(d));
+  if (bad >= 0) throw new Error(`${file.replace(/\\/g, '/')} is unreadable: entry ${bad + 1} is not a design change (at, what, line, lineText); it is left as it is; fix or move it, then run this again`);
   return got;
 }
 
@@ -141,8 +151,8 @@ export function readDesignChanges(notesDir) {
 export function designChangeLines(notesDir) {
   let list;
   try { list = readDesignChanges(notesDir); } catch (error) { return [`TASK REPORT: design changes not read — ${String(error.message || error).split(/\r?\n/)[0]}`]; }
-  return list.filter((d) => d && typeof d.what === 'string').map((d) => (d.line > 0
-    ? `TASK REPORT: design change after coding began — ${d.what}; the section's line that would have caught it: ${d.lineText || `L${d.line}`}`
+  return list.map((d) => (d.line > 0
+    ? `TASK REPORT: design change after coding began — ${d.what}; the section's line that would have caught it: ${d.lineText}`
     : `TASK REPORT: design change after coding began — ${d.what}; no line of "What this change rests on" would have caught it: the section missed this dependence`));
 }
 

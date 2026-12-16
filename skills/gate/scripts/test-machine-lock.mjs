@@ -40,7 +40,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
@@ -73,17 +73,41 @@ export function touchHeld() {
   const now = new Date();
   for (const file of ownFiles) { try { fs.utimesSync(file, now, now); } catch { /* gone: released */ } }
 }
+// 2026-12-16 (Codex review PR 113, family 11, round 3; owner: "a kept lock must clear itself ... It records the process
+// ids it could not confirm stopped, and each later heavy start checks them: when none of them is alive any more, Sanad
+// releases the kept lock itself, in place, and says so in one line. While one is alive, the job waits as for any other
+// holder"). A run that may have left a process alive (evidence.mjs) writes kept-<pid>-<time>.json: { pids, groups }
+// (groups: process group ids, macOS and Linux). Every wait for the host (holders) counts it as a holder of both sides,
+// also a wait that began before it was written, and removes it once no pid and no group in it is alive.
+/** Is a process of `left` ({ pids, groups }) still there? An id now taken by another process counts as alive. */
+export const leftAlive = (left) => (left.pids || []).some(pidAlive) || (left.groups || []).some((g) => { try { process.kill(-g, 0); return true; } catch (e) { return e.code === 'EPERM'; } });
+/** Writes a kept lock file for `host` naming `left`: its path, or '' when it cannot be written. */
+export function keepLocked(host, left) {
+  const file = path.join(lockDir(host), `kept-${process.pid}-${Date.now()}.json`);
+  try { fs.mkdirSync(lockDir(host), { recursive: true }); fs.writeFileSync(file, JSON.stringify({ pids: left.pids || [], groups: left.groups || [], reason: String(left.reason || ''), at: new Date().toISOString() }), { flag: 'wx' }); return file; } catch { return ''; }
+}
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const before = (a, b) => a.at < b.at || (a.at === b.at && a.pid < b.pid);
 
-// The live runs of `side` on this host other than this process; files of ended processes are removed.
-function holders(dir, side) {
+// The live runs of `side` on this host other than this process, and every kept lock still held; files of ended
+// processes are removed. Round 3: a folder that cannot be listed is one holder (wait), never "no holder".
+function holders(dir, side, say = () => {}) {
   let names = [];
-  try { names = fs.readdirSync(dir); } catch { return []; }
+  try { names = fs.readdirSync(dir); } catch (e) { return e.code === 'ENOENT' ? [] : [{ pid: 0, side, tool: `a run this lock folder cannot list (${dir})`, at: 0 }]; }
   const out = [];
   for (const name of names) {
-    if (!name.startsWith(side + '-') || !name.endsWith('.json')) continue;
     const file = path.join(dir, name);
+    if (/^kept-.*\.json$/.test(name)) {
+      let kept = null;
+      try { kept = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { kept = null; }
+      if (kept && Array.isArray(kept.pids) && Array.isArray(kept.groups) && !leftAlive(kept)) {
+        try { fs.unlinkSync(file); say(`TEST MACHINE: kept lock ${file.replace(/\\/g, '/')} released — none of its processes (${[...kept.pids, ...kept.groups.map((g) => `group ${g}`)].join(', ')}) is alive any more`); } catch { /* gone */ }
+        continue;
+      }
+      out.push({ pid: 0, side, tool: `processes of an earlier run not confirmed stopped (${file.replace(/\\/g, '/')})`, at: 0 });
+      continue;
+    }
+    if (!name.startsWith(side + '-') || !name.endsWith('.json')) continue;
     let held = null;
     try { held = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { held = null; }
     if (held && held.pid === process.pid) continue;
@@ -126,9 +150,15 @@ export async function holdTestMachine(host, side, tool, { waitMs = 90 * 60 * 100
   const options = { waitMs, stepMs, say, alone };
   if (!alone) return take(host, side, tool, options);
   const key = hostKey(host);
+  // Round 3: a hold inherited from its parent skips the wait for that parent, never the wait for a kept lock ('kept' names
+  // no side, so only kept locks count here).
+  for (const end = Date.now() + waitMs; holders(lockDir(host), 'kept', say).length; await sleep(stepMs)) {
+    if (Date.now() > end) { say(`TEST MACHINE: processes of an earlier run were still not confirmed stopped after ${Math.round(waitMs / 60000)} min; this run stops and does not run beside them.`); return null; }
+  }
   // Held by the run that started this process: its child goes on at once, but holds the host with its own live lock file
   // (inherited below), so the hold lasts while the child runs, also when its parent ends first.
-  if (parentHolds(lockDir(host), key)) return inherited(host, side, tool, say);
+  const got = await (inheritChain = inheritChain.then(() => inherited(host, side, tool, say), () => inherited(host, side, tool, say)));
+  if (got !== NORMAL) return got;
   // F13: wait for every earlier hold of this process on this host to be freed (one heavy job at a time, here too).
   const started = Date.now();
   const prev = ownQueue.get(key) || Promise.resolve();
@@ -181,7 +211,7 @@ async function take(host, side, tool, { waitMs, stepMs, say, alone }) {
       const hb = beatTool();
       if (hb) beat = hb.beat(file);
     }
-    const busy = alone ? [...holders(dir, other), ...holders(dir, side)] : holders(dir, other);
+    const busy = alone ? [...holders(dir, other, say), ...holders(dir, side, say)] : holders(dir, other, say);
     if (!busy.length) break;
     if (busy.some((h) => before(h, mine))) drop();
     const first = busy.reduce((a, b) => (before(a, b) ? a : b));
@@ -207,18 +237,25 @@ async function take(host, side, tool, { waitMs, stepMs, say, alone }) {
 // job. It now skips only the wait: it writes its own live lock file (`<side>-<pid>.json`, touched by the heartbeat) and
 // keeps it until its last inherited hold is freed, and its own children inherit its mark, not its parent's. Several holds
 // of one process share the one file (counted). A file that cannot be written stops the run, as every other hold does.
+// Round 2: every inherited hold of this process is decided in one promise chain (one file, one counter); a new one writes
+// its own lock file first, then checks the parent still holds; when it does not, the file goes and the hold is taken the
+// normal way (NORMAL).
 const inheritedHolds = new Map();   // lock file → { count, beat, before (the HELD_ENV value before this process's mark) }
+const NORMAL = Symbol('normal');
+let inheritChain = Promise.resolve();
 async function inherited(host, side, tool, say) {
-  const dir = lockDir(host), file = path.join(dir, `${side}-${process.pid}.json`);
+  const dir = lockDir(host), file = path.join(dir, `${side}-${process.pid}.json`), key = hostKey(host);
   let h = inheritedHolds.get(file);
   if (!h) {
+    if (!parentHolds(dir, key)) return NORMAL;
     try { fs.mkdirSync(dir, { recursive: true }); await writeWhole(file, { pid: process.pid, side, tool, at: Date.now() }); }
     catch (e) { say(`TEST MACHINE: the lock file ${file} cannot be written (${String(e && (e.code || e.message) || e)}); this run stops and does not run unlocked.`); return null; }
+    if (!parentHolds(dir, key)) { try { fs.unlinkSync(file); } catch { /* gone */ } return NORMAL; }
     ownFiles.add(file);
     const hb = beatTool();
     h = { count: 0, beat: hb ? hb.beat(file) : null, before: process.env[HELD_ENV] };
     inheritedHolds.set(file, h);
-    process.env[HELD_ENV] = `${hostKey(host)}/${process.pid}`;
+    process.env[HELD_ENV] = `${key}/${process.pid}`;
   }
   h.count++;
   const drop = () => {
@@ -252,6 +289,75 @@ function parentHolds(dir, key) {
     try { held = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return false; }
     return held && held.pid === pid && alive(file, pid);
   });
+}
+
+// 2026-12-16 (owner, family 54): where a heavy run goes, chosen on every run from measured load, no question, no setting.
+// No second PC (the second-PC guard allows none for this task: the caller hands in host ''): this PC. A second PC comes
+// first: read its CPU over ssh before each run; below 80% the run goes there. Busy or not answering: this PC, only when it
+// has room (no other run holds it, free memory over the floor, its own CPU below 70%). Neither has room: wait for the
+// first free slot on either, named in one WAITING line. A load that cannot be read: the second PC counts as not busy, this
+// PC as busy, and the reason says so. The answer's `line` is the run's record (evidence.mjs keeps it in the receipt).
+export const BUSY_THERE = 80, BUSY_HERE = 70;
+const CIM = '[int](Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average';
+// One short command per system: Windows prints the CPU in percent; Linux and macOS print the 1-minute load average
+// (/proc/loadavg, or sysctl vm.loadavg on macOS) and the core count.
+export const LOAD_LINE = { windows: `powershell -NoProfile -NonInteractive -Command "${CIM}"`, posix: 'cat /proc/loadavg 2>/dev/null || sysctl -n vm.loadavg; getconf _NPROCESSORS_ONLN' };
+/** The CPU in percent from a load command's output, or null when it is not exactly that command's plain answer. */
+export function loadOf(text, windows) {
+  const lines = String(text || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (windows) return lines.length === 1 && /^\d{1,3}$/.test(lines[0]) ? Number(lines[0]) : null;
+  const avg = /^\{?\s*(\d+(?:\.\d+)?)\s/.exec(lines[0] || '');
+  return lines.length === 2 && avg && /^[1-9]\d*$/.test(lines[1]) ? Math.round((Number(avg[1]) / Number(lines[1])) * 100) : null;
+}
+/** The second PC's CPU: { answered, cpu } (cpu null: not read). No answer: ssh could not start, timed out or ended 255. */
+export async function loadThere(sshArgs, { windows = false, ssh = 'ssh', timeoutMs = 20000 } = {}) {
+  let how = { file: ssh, args: ['-o', 'ConnectTimeout=10', ...sshArgs, windows ? LOAD_LINE.windows : LOAD_LINE.posix], verbatim: false };
+  try { how = (await import('./win-command.mjs')).commandFor([how.file, ...how.args]); } catch { /* plain spawn */ }
+  const r = spawnSync(how.file, how.args, { encoding: 'utf8', windowsHide: true, timeout: timeoutMs, stdio: ['ignore', 'pipe', 'ignore'], ...(how.verbatim ? { windowsVerbatimArguments: true } : {}) });
+  if (r.error || r.status === null || r.status === 255) return { answered: false, cpu: null };
+  return { answered: true, cpu: r.status === 0 ? loadOf(r.stdout, windows) : null };
+}
+/** This PC's CPU in percent, or null when it cannot be read (Windows: CIM; Linux, macOS: load average over the cores). */
+export function loadHereNow() {
+  if (process.platform !== 'win32') return os.cpus().length ? Math.round((os.loadavg()[0] / os.cpus().length) * 100) : null;
+  const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', CIM], { encoding: 'utf8', windowsHide: true, timeout: 20000, stdio: ['ignore', 'pipe', 'ignore'] });
+  return r.status === 0 ? loadOf(r.stdout, true) : null;
+}
+/** Why this PC has no room for a heavy run now, or '' when it has room. `cpu` and `freeMb` are the tests' stand-ins. */
+export async function busyHere({ cwd = process.cwd(), cpu = loadHereNow, freeMb } = {}) {
+  const dir = lockDir(THIS_PC);
+  const other = parentHolds(dir, hostKey(THIS_PC)) ? null : [...holders(dir, 'proof'), ...holders(dir, 'check')][0];
+  if (other) return `this PC is held by ${other.tool}${other.pid ? ` (pid ${other.pid})` : ''}`;
+  try {
+    const c = await import('./cores.mjs');
+    const m = c.memoryCheck({ cwd, freeMb: freeMb === undefined ? c.freeMemoryMb() : freeMb });
+    if (m.low) return `this PC has ${m.freeMb} MB free, under the ${m.floorMb} MB floor`;
+  } catch { /* no cores.mjs here: no floor */ }
+  const now = cpu();
+  if (!Number.isFinite(now)) return 'this PC\'s load could not be read, so it counts as busy';
+  return now >= BUSY_HERE ? `this PC is busy (CPU ${now}%)` : '';
+}
+/**
+ * Where one heavy run goes: { where: 'there'|'here', why, line }. `host` '' (no second PC): here. `there` and `here` are
+ * the tests' stand-ins for loadThere and busyHere. Waits (every `stepMs`) while neither PC has room; after `waitMs` the run
+ * is handed to this PC, whose own lock then waits or refuses as before.
+ */
+export async function placeRun({ host = '', sshArgs = [], windows = false, ssh = 'ssh', cwd = process.cwd(), say = (l) => process.stderr.write(l + '\n'), stepMs = 15000, waitMs = 90 * 60 * 1000, there = loadThere, here = busyHere } = {}) {
+  const placed = (where, why) => ({ where, why, line: `${where === 'there' ? host : 'this PC'} — ${why}` });
+  if (!host) return placed('here', 'no second PC for this task');
+  const started = Date.now();
+  let told = false;
+  for (;;) {
+    const t = await there(sshArgs, { windows, ssh });
+    const after = told ? `; the first free slot after ${Math.round((Date.now() - started) / 1000)} s` : '';
+    if (t.answered && !(t.cpu >= BUSY_THERE)) return placed('there', (t.cpu === null ? `${host} answers but its load could not be read, so it counts as not busy` : `${host} is not busy (CPU ${t.cpu}%)`) + after);
+    const why = t.answered ? `${host} is busy (CPU ${t.cpu}%)` : `${host} does not answer`;
+    const busy = await here({ cwd });
+    if (!busy) return placed('here', `${why}; this PC has room` + after);
+    if (Date.now() - started > waitMs) return placed('here', `${why}, and ${busy}, still after ${Math.round(waitMs / 60000)} min; this PC's own lock decides`);
+    if (!told) { say(`WAITING: ${why}, and ${busy}; the run takes the first free slot on either PC (${host} or this PC)`); told = true; }
+    await sleep(stepMs);
+  }
 }
 
 /**

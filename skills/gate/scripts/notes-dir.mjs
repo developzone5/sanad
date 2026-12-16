@@ -256,7 +256,10 @@ export function addPin(notes, pin, opts) {
   return withLock(file, waitOf(opts), (mine) => {
     const pins = readPins(notes);
     const last = pins[pins.length - 1];
-    const again = Boolean(last) && last.kind === fields.kind && last.commit === fields.commit && last.tree === fields.tree;
+    // 2026-12-16 (Codex review PR 113, family 24, round 2): a round of another PR of a split task (pinsOf: no pr is PR 1) is
+    // never this one made again: it is kept, and this pin is a new round.
+    const prOf = (x) => (Number.isInteger(x.pr) ? x.pr : 1);
+    const again = Boolean(last) && last.kind === fields.kind && last.commit === fields.commit && last.tree === fields.tree && prOf(last) === prOf(p);
     const round = again ? last.round : pins.reduce((max, x) => Math.max(max, Number.isInteger(x.round) ? x.round : 0), 0) + 1;
     // The same round written again keeps its first time: earlier reports of that round still count.
     // A round written again keeps its first note count too (review-brief's round limit: the notes after it are that

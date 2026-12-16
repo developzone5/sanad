@@ -38,6 +38,7 @@ function fixture(count, { branch = 'feature/three' } = {}) {
   git(repo, ['add', '--', 'README.md']); git(repo, ['commit', '-q', '-m', 'test: baseline']);
   git(repo, ['remote', 'add', 'origin', bare.replace(/\\/g, '/')]);
   git(repo, ['push', '-q', 'origin', 'staging']);
+  git(repo, ['config', 'sanad.integration', 'staging']);   // round 2: --base must be the recorded integration branch
   git(repo, ['checkout', '-q', '-b', branch]);
   fs.mkdirSync(path.join(repo, 'src'));
   for (let i = 1; i <= count; i++) {
@@ -65,19 +66,18 @@ test('[family 21, E1] a prod or integration branch is never folded, even with th
   }
 });
 
-test('[family 21, E5] no --base: no fallback list, nothing is folded; the printed step passes the task\'s own base', async () => {
-  const { repo, top } = fixture(3);
-  const head = git(repo, ['rev-parse', 'HEAD']);
+// Round 3 (owner's rule): the base of the one commit is origin/<git config sanad.integration> only, never --base or a list.
+test('[family 21, E5] the base is the recorded integration branch, with or without --base; the printed step passes the task\'s own base', async () => {
+  const { top } = fixture(3);
   const r = await pushCheck(top);
-  assert.equal(git(repo, ['rev-parse', 'HEAD']), head, r.text);
-  assert.equal(leftLine(r.text, /no base was given/).length, 1, r.text);
+  assert.match(r.text, /one commit — made: the 3 commits since the merge base with origin\/staging/, r.text);
   const ready = steps.STEPS.find((s) => s.id === 'ready');
   const c = { repo: 'C:/work/repo', notes: 'C:/work/notes', base: '0123456789abcdef0123456789abcdef01234567', checkBase: 'origin/develop', engine: 'claude', sides: [] };
   const line = ready.lines(c, { switches: {}, git: {}, browser: null }).map((l) => l.text).find((t) => /sanad\.mjs"? push-check /.test(t)) || '';
   assert.match(line, /push-check --repo \S+ --base origin\/develop$/, line);
 });
 
-test('[family 21, E4] a branch the remote already has is never folded, also with no tracking ref; a tracking setting alone stops it too', async () => {
+test('[family 21, E4] a branch the remote already has is never folded, also with no tracking ref; an upstream setting alone (never pushed) folds', async () => {
   const { repo, bare, top } = fixture(3);
   git(repo, ['push', '-q', bare, 'HEAD:refs/heads/feature/three']);   // by URL: no tracking ref is written
   assert.throws(() => git(repo, ['rev-parse', '--verify', '--quiet', 'refs/remotes/origin/feature/three']));
@@ -87,10 +87,8 @@ test('[family 21, E4] a branch the remote already has is never folded, also with
   assert.equal(leftLine(r.text, /origin already has feature\/three/).length, 1, r.text);
   const other = fixture(3);
   git(other.repo, ['config', 'branch.feature/three.merge', 'refs/heads/feature/three']);
-  const head2 = git(other.repo, ['rev-parse', 'HEAD']);
   r = await pushCheck(other.top, ['--base', 'staging']);
-  assert.equal(git(other.repo, ['rev-parse', 'HEAD']), head2, r.text);
-  assert.equal(leftLine(r.text, /upstream setting/).length, 1, r.text);
+  assert.match(r.text, /one commit — made/, `round 3: no remote has the branch, so it folds\n${r.text}`);
 });
 
 test('[family 21] a merge commit in the range of a branch never pushed is left as it is', async () => {

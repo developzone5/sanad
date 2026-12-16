@@ -61,13 +61,23 @@ const readOr = (file) => { try { return fs.readFileSync(file, 'utf8'); } catch {
 const one = (text) => String(text).replace(/\s+/g, ' ').replace(/<!--|-->/g, '').trim();
 
 /** The saved addresses of the opened PRs: { "1": url, … }. */
-export function readUrls(notes) {
-  const text = readOr(path.join(notes, SERIES_FILE));
-  if (text === null) return {};
+// 2026-12-16 (Codex review PR 113, family 23, round 2): read strictly. An entry that is not "<PR number>": "<PR address>"
+// (a PR number of 1.., of the split's PRs when `prs` is given) makes the whole file an error naming it; it is never
+// dropped, so a broken address never reads as "not opened yet".
+export function readUrls(notes, prs) {
+  const file = slash(path.join(notes, SERIES_FILE));
+  // Round 2: only a missing file is "nothing opened yet"; any other read error is said.
+  let text;
+  try { text = fs.readFileSync(path.join(notes, SERIES_FILE), 'utf8'); } catch (e) { if (e.code === 'ENOENT') return {}; throw usage(`${file} could not be read (${e.code || e.message})`); }
+  const again = 'save each opened PR again with "series.mjs opened", or delete the file';
   let rec;
-  try { rec = JSON.parse(text); } catch { throw usage(`${slash(path.join(notes, SERIES_FILE))} is not JSON: save each opened PR again with "series.mjs opened"`); }
-  const urls = rec && rec.urls && typeof rec.urls === 'object' ? rec.urls : {};
-  return Object.fromEntries(Object.entries(urls).filter(([k, u]) => /^\d+$/.test(k) && PR_URL.test(String(u))));
+  try { rec = JSON.parse(text); } catch { throw usage(`${file} is not JSON: ${again}`); }
+  const plain = (x) => Boolean(x) && typeof x === 'object' && !Array.isArray(x);
+  if (!plain(rec) || !plain(rec.urls)) throw usage(`${file} holds no "urls" map: ${again}`);
+  const urls = Object.values(rec.urls);
+  const bad = Object.entries(rec.urls).filter(([k, u]) => !/^[1-9]\d*$/.test(k) || (prs !== undefined && Number(k) > prs) || typeof u !== 'string' || !PR_URL.test(u) || urls.indexOf(u) !== urls.lastIndexOf(u));
+  if (bad.length) throw usage(`${file} holds an entry that is not "<PR number>": "<PR address>"${prs !== undefined ? ` for PR 1..${prs}` : ''}: ${bad.map(([k, u]) => `${k}=${JSON.stringify(u)}`).join(', ')}; ${again}`);
+  return { ...rec.urls };
 }
 
 /** The block of PR k of a split task, as lines, or null when the task is not split. */
@@ -78,7 +88,7 @@ export function seriesBlock(notes, k) {
   if (!split || split.restored) return null;
   const pr = k === undefined ? split.current : Number(k);
   if (!Number.isInteger(pr) || pr < 1 || pr > split.prs) throw usage(`--pr: PR ${k} is not one of PR 1..${split.prs}`);
-  const urls = readUrls(notes);
+  const urls = readUrls(notes, split.prs);
   const rows = readLines(readOr(path.join(notes, 'lines.md')) || '');
   const out = [OPEN, `**This PR is PR ${pr} of ${split.prs} of one task.**`];
   for (let j = 1; j <= split.prs; j++) out.push(`- PR ${j} of ${split.prs}: ${j === pr ? 'this PR' : urls[j] || 'not opened yet'}`);
@@ -255,11 +265,18 @@ export function closes({ repo, pr, by, where, combined = '', result = '', how = 
   const thisPr = { owner: u[1], repo: u[2], number: Number(u[3]) };
   const n = thisPr.number, both = `PR #${n} and PR #${m}`;
   const stays = (why) => ({ closed: false, line: `BLOCKER STAYS: ${w.file}:${w.n} — ${why}` });
+  // 2026-12-16 (Codex review PR 113, family 27, round 2): this PR is never its own sibling, whatever its block lists.
+  if (m === n) return stays(`PR #${m} is this PR: a PR never closes its own finding`);
   const me = readPrJson(repo, thisPr.owner, thisPr.repo, n);
   if (!me.ok) return stays(`PR #${n}'s text could not be read (${me.err})`);
   const list = readBlock(me.body);
   if (!list) return stays(`PR #${n}'s text has no series block, so no other PR is known to close it`);
-  const sib = list.find((p) => p.number === m && p.owner === thisPr.owner && p.repo === thisPr.repo);
+  // Round 2 recheck: a whole series only: every PR of 2 or more once, by its number, and this PR one of them.
+  const prs = list.length ? list[0].prs : 0;
+  if (prs < 2 || list.length !== prs || list.some((p) => p.prs !== prs || p.k < 1 || p.k > prs) || new Set(list.map((p) => p.k)).size !== prs || list.filter((p) => p.self).length !== 1) {
+    return stays(`PR #${n}'s text has no whole series block (every PR of the series once, this PR one of them), so no other PR is known to close it`);
+  }
+  const sib = list.find((p) => !p.self && p.number === m && p.owner === thisPr.owner && p.repo === thisPr.repo);
   if (!sib) return stays(`PR #${m} is not an opened PR of this series in PR #${n}'s block (not opened yet, or not of this task)`);
   const other = readPrJson(repo, thisPr.owner, thisPr.repo, m);
   if (!other.ok) return stays(`PR #${m}'s state could not be read (${other.err}); only an open sibling PR, with the finding rechecked on the combined code, can close it`);
@@ -270,7 +287,7 @@ export function closes({ repo, pr, by, where, combined = '', result = '', how = 
   const c = combinedTree(repo, me.head, other.head);
   if (c.conflict) return stays(`${both} conflict, so there is no combined code to recheck: they cannot be merged together as they are`);
   if (!c.tree) return stays(`the combined code of ${both} could not be made (${c.err})`);
-  if (!res) return stays(`PR #${m} is open and may fix it, but no recheck on the combined code is recorded: recheck the finding yourself on the combined code (${both} applied together), git tree ${c.tree} — read a file of it with git -C ${quote(repo)} show ${c.tree}:<path> — then run this again with --combined ${c.tree} --result gone|still --how "<what you read>"`);
+  if (!res) return { ...stays(`PR #${m} is open and may fix it, but no recheck on the combined code is recorded: recheck the finding yourself on the combined code (${both} applied together), git tree ${c.tree} — read a file of it with git -C ${quote(repo)} show ${c.tree}:<path> — then run this again with --combined ${c.tree} --result gone|still --how "<what you read>"`), combined: c.tree };
   if (tree !== c.tree) return stays(`the recheck was on ${tree}, but the combined code of ${both} now is git tree ${c.tree} (a PR moved): recheck it again there`);
   if (res === 'still') return stays(`the recheck on the combined code (git tree ${c.tree}) found the fault still there`);
   return { closed: true, combined: c.tree, lines: closedLines({ thisPr, by: m, where: w, sib, list, how: `the recheck on the combined code (git tree ${c.tree}: PR #${n} at ${me.head.slice(0, 12)} with PR #${m} at ${other.head.slice(0, 12)}) found the fault gone: ${one(how).slice(0, 200)}` }) };

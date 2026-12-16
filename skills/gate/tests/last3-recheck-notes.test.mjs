@@ -1,6 +1,7 @@
 // 2026-12-09 (owner): "one small follow-up PR ... fix notes 1, 2, 4, 6, 7, 8, 9, 10 and 11 of REVIEW-ANSWERS-2.md, each with
 // a test that fails first." And: "The CI of merged PR #100 failed on main, in the gate suite step ... fix them first, in this
 // same follow-up PR." Each test below fails on e6a02c2 (main after PR #100).
+import './safe-env.mjs';
 import './neutral-git-config.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -361,9 +362,11 @@ test('one PC: a heavy run is held to its first N cores (Windows: processor affin
   // A run already held (a step of a held round) costs nothing; a system with no way to hold it says so.
   ({ h } = hold({}, { pid: process.pid, usable: () => 8 }));
   assert.deepEqual([h.held, calls.length], ['already', 0]);
-  ({ h } = hold({}, { platform: 'darwin' }));
+  // A stand-in priority: the real one would touch whatever process has number 4242 on this PC.
+  ({ h } = hold({}, { platform: 'darwin', priority: { getPriority: () => { throw new Error('none'); }, setPriority: () => { throw new Error('none'); } } }));
   assert.equal(h.held, 'cannot');
-  assert.match(cores.heldLine(h, 'the proof'), /^CORES: the proof runs with no core limit — this system \(darwin\) has no core limit Sanad can set$/);
+  // 2026-12-16 (family 12, round 2): the line goes on with what was applied instead (the worker count).
+  assert.match(cores.heldLine(h, 'the proof'), /^CORES: the proof runs with no core limit — this system \(darwin\) has no core limit Sanad can set; instead SANAD_CORES=8 /);
 });
 
 test('one PC: the round and the start of a task, run as the owner runs them, say the mode and hold the round', { skip: process.platform !== 'win32' && 'the hold is read on Windows here' }, () => {

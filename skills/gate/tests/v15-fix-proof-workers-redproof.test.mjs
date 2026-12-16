@@ -47,6 +47,8 @@ test('[C1][F15] under the memory floor every test command gets one worker, and f
     '--', process.execPath, '--test', 'src/a.test.cjs'], { cwd: repo, encoding: 'utf8', windowsHide: true, timeout: 240000, env });
   assert.match(r.stdout, /MEMORY: .* under the floor/, r.stdout + r.stderr);
   assert.match(r.stdout, /CORES: node --test runs with --test-concurrency=1 \(the worker count\)/, r.stdout + r.stderr);
-  assert.doesNotMatch(r.stdout, /run\(s\), \d+ at a time/, 'one copy at a time: the runs go one after another');
+  // Round 2 (family 12: F26, C17): still in kept copies, one at a time; the working folder is never swapped.
+  assert.match(r.stdout, /run\(s\), 1 at a time, each in its own copy/, 'one copy at a time, in the kept copies');
+  assert.doesNotMatch(r.stdout, /RED-PROOF: backups in /, 'no file of the working folder is swapped');
   assert.equal(r.status, 0, r.stdout + r.stderr);
 });

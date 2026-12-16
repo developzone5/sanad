@@ -30,26 +30,32 @@ const env = {
 const lines = (...l) => l.join('\n') + '\n';
 const rule = (t) => `${'='.repeat(12)} ${t} ${'='.repeat(12)}`;
 
-test('[F3] a parametrized test is one failing test, and a case that failed by another error makes it not sure', () => {
-  const out = lines(rule('short test summary info'),
-    'FAILED tests/test_x.py::test_a[1] - assert 1 == 2',
-    'FAILED tests/test_x.py::test_a[2] - FileNotFoundError: [Errno 2] No such file',
-    '2 failed in 0.02s');
-  const why = m.failureReasons(out);
-  assert.equal(why.length, 1);
-  assert.notEqual(why[0].kind, 'assert', 'the first case\'s assertion does not stand for the other case');
-  assert.deepEqual(m.sureRedNames(why), []);
-});
-
-test('[F1][F2] only an assertion (or a missing element after green) is a sure red: another error or no reason is not', () => {
+// Round 2 (2026-12-16, strict rule): a pytest test is a sure red only with ONE FAILED summary line whose reason starts with
+// an assertion, no ERROR line and no parametrised case. ERROR before FAILED, a parameter id with " - ",
+// "FileNotFoundError: expected …", an ERROR "Unable to find role=button" and a progress line alone are not sure.
+test('[F1][F2][F3][F6] pytest: only one plain FAILED line with an assertion reason is a sure red', () => {
   const out = lines(rule('test session starts'),
     'tests/test_x.py::test_progress_only FAILED',
     rule('short test summary info'),
-    'FAILED tests/test_x.py::test_assert - assert 1 == 2',
-    'FAILED tests/test_x.py::test_other - FileNotFoundError: [Errno 2] No such file',
-    '3 failed in 0.02s');
+    'ERROR tests/test_x.py::test_a - RuntimeError: teardown',
+    'FAILED tests/test_x.py::test_a - assert 1 == 2',
+    'FAILED tests/test_x.py::test_b[1] - assert 1 == 2',
+    'FAILED tests/test_x.py::test_b[a - b] - FileNotFoundError: no file',
+    'FAILED tests/test_x.py::test_c - FileNotFoundError: expected config.json to exist',
+    'ERROR tests/test_x.py::test_d - RuntimeError: Unable to find role=button',
+    'FAILED tests/test_x.py::test_e - assert 1 == 2',
+    'FAILED tests/test_x.py::test_e - assert 1 == 2',
+    'FAILED tests/test_x.py::test_ok - AssertionError: expected 2',
+    '6 failed, 2 errors in 0.02s');
   const why = m.failureReasons(out);
-  assert.deepEqual(m.sureRedNames(why), ['tests/test_x.py > test_assert']);
+  assert.deepEqual(m.sureRedNames(why), ['tests/test_x.py > test_ok']);
+});
+
+test('[F1][F2] only an assertion (or a missing element after green) is a sure red: another error or no reason is not', () => {
+  const why = [{ name: 'a.test.ts > s > ok', kind: 'assert', why: 'AssertionError: expected 1 to be 2', runner: 'vitest' },
+    { name: 'a.test.ts > s > other', kind: 'other', why: 'Error: ENOENT', runner: 'vitest' },
+    { name: 'a.test.ts > s > none', kind: 'assert', why: '', runner: 'vitest' }];
+  assert.deepEqual(m.sureRedNames(why), ['a.test.ts > s > ok']);
   assert.deepEqual(m.sureRedNames([{ name: 'a.test.ts > s > t', kind: 'missing', why: 'Unable to find an element', runner: 'vitest' }]), ['a.test.ts > s > t']);
   // A dotnet theory: one case by an assertion, one by an exception: the test is not sure.
   const theory = [{ name: 'Api.T.Adds(x: 1)', kind: 'assert', why: 'Assert.Equal() Failure', runner: 'dotnet' }, { name: 'Api.T.Adds(x: 2)', kind: 'other', why: 'System.IO.IOException', runner: 'dotnet' }];
@@ -127,6 +133,88 @@ test('[F1] a new test that fails on the old code by another error (FileNotFoundE
   assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.match(r.stdout, /RED-PROOF: NOT RED ✗ — 1 test\(s\) fail on main/);
   assert.doesNotMatch(r.stdout, /RED ✓|PROVED ✓|TEST ✓ test_adds/);
+});
+
+// ---- Round 2 (2026-12-16): the rest of family 7 ----
+
+test('[F4] a name the runner printed twice (an assertion, then another reason) is not a sure red', () => {
+  const out = lines(' FAIL  src/a.test.ts > s > saves', 'AssertionError: expected 1 to be 2', '',
+    ' FAIL  src/a.test.ts > s > saves', 'Error: missing configuration', '', '      Tests  1 failed (1)');
+  const why = m.failureReasons(out);
+  assert.equal(why.length, 1);
+  assert.deepEqual(m.sureRedNames(why), []);
+});
+
+test('[F5] a test whose file failed to load because it imports an added file is never a sure red', () => {
+  const text = "import { helper } from './lib/helper';\ndescribe('s', () => {\n  it('uses it', () => { expect(helper()).toBe(1); });\n});\n";
+  const load = { name: 'src/a.test.ts [ src/a.test.ts ]', kind: 'setup', why: 'Error: Failed to resolve import "./lib/helper" from "src/a.test.ts"', runner: 'vitest' };
+  const why = m.absentImports([load], ['src/lib/helper.ts'], ['src/a.test.ts'], () => text);
+  assert.ok(why.length >= 1 && why[0].why.startsWith('imports src/lib/helper.ts'), JSON.stringify(why));
+  assert.deepEqual(m.sureRedNames(why), []);
+});
+
+test('[F7][F8][F9] a failing name credits only the exact test: case, file path and .NET class included', () => {
+  const t = { file: 'src/a.test.ts', line: 2, titles: ['save'], suites: ['TestAPI'] };
+  assert.deepEqual(m.redOldMatches([t], ['src/a.test.ts > TestApi > save']), [], 'TestApi is not TestAPI');
+  assert.deepEqual(m.redOldMatches([t], ['src/a.test.ts > TestAPI > save']), [t]);
+  assert.deepEqual(m.redOldMatches([t], ['legacy/src/a.test.ts > TestAPI > save']), [], 'a relative path that only ends with the file is another file');
+  assert.deepEqual(m.redOldMatches([t], ['C:/copies/1/src/a.test.ts > TestAPI > save']), [t], 'an absolute path (node TAP, a kept copy) ends with the file');
+  const web = { file: 'web/src/a.test.ts', line: 2, titles: ['save'], suites: ['TestAPI'] };
+  assert.deepEqual(m.redOldMatches([web], ['src/a.test.ts > TestAPI > save']), []);
+  assert.deepEqual(m.redOldMatches([web], ['src/a.test.ts > TestAPI > save'], { cwd: 'web' }), [web], 'printed from the proof folder web/');
+  const cs = { file: 'Api.Tests/NewTests.cs', line: 3, titles: ['Save'] };
+  Object.defineProperty(cs, 'klass', { value: 'NewTests', enumerable: false });
+  assert.deepEqual(m.redOldMatches([cs], ['App.Tests.OldTests.Save']), [], 'OldTests.Save is another class');
+  assert.deepEqual(m.redOldMatches([cs], ['App.Tests.NewTests.Save']), [cs]);
+});
+
+test('[F9] a dotnet theory case (a name with arguments) is a parametrised test: not a sure red', () => {
+  assert.deepEqual(m.sureRedNames([{ name: 'App.T.Adds(x: 1)', kind: 'assert', why: 'Assert.Equal() Failure', runner: 'dotnet' }]), []);
+  assert.deepEqual(m.sureRedNames([{ name: 'App.T.Adds', kind: 'assert', why: 'Assert.Equal() Failure', runner: 'dotnet' }]), ['App.T.Adds']);
+});
+
+test('[F11] a green run whose totals leave tests out (deselected, todo) hides every new test', () => {
+  assert.equal(m.unnamedSkips('.\n1 passed, 1 deselected in 0.01s\n'), true);
+  assert.equal(m.unnamedSkips('# tests 2\n# pass 1\n# todo 1\n'), true);
+  assert.equal(m.unnamedSkips('.\n1 passed in 0.01s\n'), false);
+});
+
+test('[family 6] a Python file not read for certain subtracts no base test: every test in it counts as new', () => {
+  const base = 'def test_old():\n    assert 1\n';
+  const sure = m.markNewTests(base + 'def test_new():\n    assert 1\n', base, 'tests/test_a.py');
+  assert.deepEqual(sure.map((t) => [t.titles[0], t.isNew]), [['test_old', false], ['test_new', true]]);
+  const doc = '"""a docstring"""\n';
+  const unsure = m.markNewTests(doc + base, doc + base, 'tests/test_a.py');
+  assert.deepEqual(unsure.map((t) => [t.titles[0], t.isNew]), [['test_old', true]]);
+});
+
+// F12: a new test red on the old code by an assertion and skipped on the fixed tree saves no "red on the old code" fact.
+const FAKE_VITEST = `const fs = require('node:fs');
+if (fs.readFileSync('app.cjs', 'utf8').includes('2')) { console.log('      Tests  1 skipped (1)'); process.exit(0); }
+console.log(' FAIL  src/a.test.cjs > app > is two'); console.log('AssertionError: expected 1 to be 2'); console.log('      Tests  1 failed (1)');
+process.exit(1);
+`;
+test('[F12] a new test skipped on the fixed tree saves no passing evidence', () => {
+  const repo = path.join(root, 'repo-f12');
+  fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
+  const git = (...a) => execFileSync('git', a, { cwd: repo, encoding: 'utf8', windowsHide: true, env }).trim();
+  fs.writeFileSync(path.join(repo, 'app.cjs'), 'module.exports = 1;\n');
+  fs.writeFileSync(path.join(repo, 'check.cjs'), FAKE_VITEST);
+  git('init', '-q', '-b', 'main'); git('config', 'core.autocrlf', 'false');
+  git('add', '--all'); git('commit', '-qm', 'base');
+  git('checkout', '-q', '-b', 'task');
+  fs.writeFileSync(path.join(repo, 'app.cjs'), 'module.exports = 2;\n');
+  fs.writeFileSync(path.join(repo, 'src', 'a.test.cjs'), "describe('app', () => {\n  it('is two', () => {});\n});\n");
+  git('add', '--all'); git('commit', '-qm', 'fix');
+  const r = spawnSync(process.execPath, [script, '--repo', repo, '--base', 'main', '--old', 'main', '--files', 'app.cjs', '--then-green', '--strict-tests', '--parallel', '1',
+    '--', process.execPath, 'check.cjs'], { encoding: 'utf8', windowsHide: true, timeout: 180000, env });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /RED-PROOF: RED ✓/);
+  assert.match(r.stdout, /TEST NOT PROVEN ✗ is two: the green run counts skipped/);
+  const saved = [];
+  const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else saved.push(fs.readFileSync(p, 'utf8')); } };
+  walk(path.join(root, 'state'));
+  assert.equal(saved.some((s) => s.includes('"redOld"') && s.includes('is two')), false, 'no red-on-the-old-code fact names the skipped test');
 });
 
 test('[F5] green with pytest -q and an unnamed "1 skipped": the new test does not count green, never PROVED', () => {

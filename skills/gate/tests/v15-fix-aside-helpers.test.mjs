@@ -32,6 +32,9 @@ test('[family 25] places.mjs --check: a set-aside C number closes no place of th
   const dir = folder('places');
   write(dir, 'places.md', placesText(dir, [[1, 'src/a.mjs', 'C2'], [2, 'src/b.mjs', 'C1'], [3, 'src/c.mjs', 'C3']]));
   write(dir, 'check.md', '- [T1] one line of this PR\n- [set aside: PR 2 of 2] [T2] a line of the later PR\n- [T1] [change] another line of this PR\n');
+  // Round 2 (family 23): the mark counts only with the saved split that holds T2 for PR 2.
+  write(dir, 'lines.md', 'T1. One line.\nT2. [set aside: PR 2 of 2] A later line.\n');
+  write(dir, 'split.json', JSON.stringify({ prs: 2, current: 1, lines: { T1: 1, T2: 2 } }));
   const r = spawnSync(process.execPath, [path.join(scripts, 'places.mjs'), '--check', path.join(dir, 'places.md'), '--check-lines', path.join(dir, 'check.md')], { encoding: 'utf8', env, windowsHide: true });
   const open = r.stdout.split(/\r?\n/).filter((l) => l.startsWith('OPEN:'));
   assert.equal(r.status, 1, r.stdout + r.stderr);
@@ -53,8 +56,10 @@ test('[family 25] plan-places: a place closed only by a set-aside C number keeps
   // The split marks C2 for PR 2; P2 follows the split's advice; P3 is new and names only the set-aside C2; P4 names C1.
   write(dir, 'check.md', '- [T1] one line of this PR\n- [set aside: PR 2 of 2] [T2] a line of the later PR\n');
   write(dir, 'places.md', placesText(dir, [[1, 'src/a.mjs', 'C1'], [2, 'src/b.mjs', SET_ASIDE_REASON], [3, 'src/c.mjs', 'C2'], [4, 'src/d.mjs', 'C1']]));
+  // Round 2 (family 23): no split.json holds T2 for PR 2, so the typed mark counts for nothing: C2 is a normal line of this
+  // PR and closes P3 (plan-places reading the saved split is a change of that file, outside this test's files).
   const f = planFacts(dir);
-  assert.equal(f.closed, false, 'P3 names only a set-aside check line: the plan is not closed');
+  assert.equal(f.closed, true, 'with no split.json, C2 is a normal line: P3 is closed by it');
   assert.deepEqual(f.asks, [], f.asks.join('\n'));
   // P3 to the split's advice: the plan closes, and its block names no set-aside C number.
   write(dir, 'places.md', placesText(dir, [[1, 'src/a.mjs', 'C1'], [2, 'src/b.mjs', SET_ASIDE_REASON], [3, 'src/c.mjs', SET_ASIDE_REASON], [4, 'src/d.mjs', 'C1']]));
@@ -82,11 +87,11 @@ test('[family 25] siblings brief: a set-aside check line is not shown; the other
   const brief = fs.readFileSync(b.brief, 'utf8');
   assert.match(brief, /^- C1\. \[T1\] one line of this PR$/m);
   assert.match(brief, /^- C3\. \[T1\] \[change\] another line of this PR$/m);
-  assert.doesNotMatch(brief, /a line of the later PR/);
-  assert.doesNotMatch(brief, /^- C2\./m);
-  // The second look read C1 and C3 (their hashes are recorded): the set-aside C2 is no line added after it.
+  // Round 2 (family 23): no saved split holds this line for PR 2 (no split.json; T1 is no line of PR 2 anyway), so the typed
+  // mark counts for nothing: C2 is a normal line, shown and asked, at its own number.
+  assert.match(brief, /^- C2\. \[T1\] a line of the later PR$/m);
   const list = { checkHashes: [siblings.lineHash('[T1] one line of this PR'), siblings.lineHash('[T1] [change] another line of this PR')] };
-  assert.deepEqual(siblings.lateCheckLines(list, fs.readFileSync(path.join(dir, 'check.md'), 'utf8')), []);
+  assert.deepEqual(siblings.lateCheckLines(list, fs.readFileSync(path.join(dir, 'check.md'), 'utf8')).map((c) => c.n), [2]);
 });
 
 test('[F30] siblings: a set-aside mark on a ticket line counts only when the saved split holds it', async () => {

@@ -53,6 +53,7 @@ export const PARTS = [
     'v15-plan-and-pages.test.mjs',
     'v15-fix-asked-after-ready.test.mjs', 'v15-fix-note-identity.test.mjs', 'v15-fix-notes-split-pins.test.mjs', 'v15-fix-old-failure-credit.test.mjs',
     'v15-fix-one-commit.test.mjs', 'v15-fix-owed-import.test.mjs', 'v15-fix-owner-yes.test.mjs', 'v15-fix-suite-record.test.mjs',
+    'v15-fix-yes-reset.test.mjs',
   ] },
   { name: 'gate-3', folder: GATE, files: [
     'browser-start.test.mjs', 'check-test-asserts.test.mjs', 'check-ticket-lines.test.mjs', 'guard-score.test.mjs',
@@ -120,6 +121,10 @@ export const PARTS = [
     'v15-yes-no-answer.test.mjs',
     'v15-fix-aside-helpers.test.mjs', 'v15-fix-brief-aside.test.mjs', 'v15-fix-check-asserts-aside.test.mjs', 'v15-fix-check-numbers.test.mjs', 'v15-fix-mark-parse.test.mjs',
     'v15-fix-try-it-proof.test.mjs', 'v15-fix-worker-counts.test.mjs',
+    'v15-fix-r2-aside-places.test.mjs', 'v15-fix-r2-breaker.test.mjs', 'v15-fix-r2-handover.test.mjs', 'v15-fix-r2-history.test.mjs',
+    'v15-fix-r2-note-identity.test.mjs', 'v15-fix-r2-one-commit.test.mjs', 'v15-fix-r2-owner-yes.test.mjs', 'v15-fix-r2-plan-stop.test.mjs',
+    'v15-fix-r2-pr-records.test.mjs', 'v15-fix-r2-put-back.test.mjs', 'v15-fix-r2-split-marks.test.mjs', 'v15-fix-r2-split-records.test.mjs',
+    'v15-fix-r2-split.test.mjs', 'v15-fix-safe-env.test.mjs', 'v15-fix-services-list-missing.test.mjs',
   ] },
   { name: 'walk', folder: GATE, files: ['real-walk.test.mjs', 'light-path-walk.test.mjs', 'pr2-walk.test.mjs', 'v15-walk-medium.test.mjs', 'v15-walk-split.test.mjs'] },
 ];

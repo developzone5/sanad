@@ -78,7 +78,7 @@ test('[F11] a file the user changed while the proof ran is kept, with the backup
   const r = f.run([...oneRun, '--', process.execPath, 'check.cjs'], { EDIT_WHILE_RUN: '1' });
   assert.equal(f.read('app.cjs'), 'module.exports = 3; // the user saved this\n', 'the user\'s version stays');
   assert.equal(r.status, 2, r.stdout + r.stderr);
-  const kept = /RESTORE FAILED — .*app\.cjs.*changed after the proof wrote it.*backups kept in (\S+)/.exec(r.stdout);
+  const kept = /RESTORE FAILED — .*app\.cjs.*changed while the proof ran.*backups kept in (\S+)/.exec(r.stdout);
   assert.ok(kept, r.stdout);
   assert.equal(fs.readFileSync(path.join(kept[1], 'file-0'), 'utf8'), 'module.exports = 2;\n', 'the backup holds the version before the proof');
   // Without the edit, the same proof puts the file back and passes.

@@ -5,6 +5,7 @@
 // 'nothing'. Then 'Reply yes to all, or name the section to change', then the path of the full plan file. No file names or
 // line numbers in the sections." Test: a plan with many findings prints the short form in the chat and writes the rest to
 // the file. The tool reads the short plan's form only. Everything here is written under this test's own temp folder.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

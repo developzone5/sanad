@@ -12,6 +12,7 @@
 //     answer before and after (the tree is the same), and is asked on the one commit.
 // Every folder is a fresh temp folder; SANAD_STATE_DIR points into it, so no real session or state folder is read or
 // written. The "remote" is a bare repository in the same temp folder: no network.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -45,6 +46,7 @@ function fixture(count, { pushed = 0 } = {}) {
   git(repo, ['add', '--', 'README.md']); git(repo, ['commit', '-q', '-m', 'test: baseline']);
   git(repo, ['remote', 'add', 'origin', bare.replace(/\\/g, '/')]);
   git(repo, ['push', '-q', 'origin', 'staging']);
+  git(repo, ['config', 'sanad.integration', 'staging']);   // round 2 (family 21): --base must be the recorded integration branch
   git(repo, ['checkout', '-q', '-b', 'feature/three']);
   fs.mkdirSync(path.join(repo, 'src'));
   for (let i = 1; i <= count; i++) {
@@ -126,16 +128,15 @@ test('[item 50] the guard is asked about the one commit, and push-check run agai
   assert.equal(git(repo, ['rev-parse', 'HEAD']), one);
 });
 
-// 2026-12-16 (Codex review PR 113, family 21): there is no fallback base any more. Without --base nothing is folded, and
-// the line says the printed step passes the task's own base; the push of the current id is still handed over.
-test('[item 50] without --base nothing is folded: there is no fallback base', async () => {
+// 2026-12-16 (owner, PR 113 round 3): the base is origin/<git config sanad.integration> only; with no such setting nothing
+// is folded, and the push of the current id is still handed over.
+test('[item 50] with no integration branch recorded nothing is folded: there is no fallback base', async () => {
   const { repo, top } = fixture(3);
+  git(repo, ['config', '--unset', 'sanad.integration']);
   const head = git(repo, ['rev-parse', 'HEAD']);
   const r = await pushCheck(top);
-  assert.deepEqual(leftAsIs(r.text), ['PUSH CHECK: one commit — left as it is: no base was given: the printed step passes the task\'s own base (--base); there is no other'], r.text);
-  assert.doesNotMatch(r.text, /one commit — made/, r.text);
+  assert.deepEqual(leftAsIs(r.text), ['PUSH CHECK: one commit — left as it is: no integration branch is recorded (git config sanad.integration): the base of the one commit is not certain'], r.text);
   assert.equal(git(repo, ['rev-parse', 'HEAD']), head);
-  assert.equal(git(repo, ['rev-list', '--count', 'origin/staging..HEAD']), '3');
   assert.equal(commandOf(r.text), `git -C ${top} push origin ${head}:refs/heads/feature/three`);
 });
 
@@ -147,7 +148,7 @@ test('[item 50] a pushed branch with a tracking ref is left as it is; the pushed
   const { repo, top } = fixture(4, { pushed: 1 });
   const pushed = git(repo, ['rev-parse', 'origin/feature/three']), head = git(repo, ['rev-parse', 'HEAD']);
   const r = await pushCheck(top, ['--base', 'staging']);
-  assert.deepEqual(leftAsIs(r.text), ['PUSH CHECK: one commit — left as it is: feature/three has a tracking ref (refs/remotes/origin/feature/three), or the refs cannot be read: a branch that may be pushed is never rewritten'], r.text);
+  assert.deepEqual(leftAsIs(r.text), ['PUSH CHECK: one commit — left as it is: origin already has feature/three: its pushed commits are never rewritten'], r.text);
   assert.equal(git(repo, ['rev-parse', 'HEAD']), head);
   assert.equal(git(repo, ['rev-list', '--count', `${pushed}..HEAD`]), '3', 'its new commits stay as they are');
   runHanded(r.text);   // a plain push, no force: the remote moves on to the same commits
@@ -164,24 +165,23 @@ test('[item 50] a branch the remote has, with no tracking ref and no upstream se
   assert.equal(git(repo, ['rev-parse', 'HEAD']), head);
 });
 
-test('[item 50] a branch with only an upstream setting (never pushed) is left as it is', async () => {
+// Round 3 (owner's rule): only the remotes' own answer says "pushed"; an upstream setting alone is no push.
+test('[item 50] a branch with only an upstream setting (never pushed) is folded', async () => {
   const { repo, top } = fixture(3);
   git(repo, ['config', 'branch.feature/three.remote', 'origin']);
   git(repo, ['config', 'branch.feature/three.merge', 'refs/heads/feature/three']);
-  const head = git(repo, ['rev-parse', 'HEAD']);
   const r = await pushCheck(top, ['--base', 'staging']);
-  assert.deepEqual(leftAsIs(r.text), ['PUSH CHECK: one commit — left as it is: feature/three has an upstream setting (branch.feature/three.merge or .remote): a branch that may be pushed is never rewritten'], r.text);
-  assert.equal(git(repo, ['rev-parse', 'HEAD']), head);
+  assert.match(r.text, /one commit — made: the 3 commits/, r.text);
 });
 
 test('[item 50] a remote that does not answer whether it has the branch: left as it is', async () => {
   const { repo, top } = fixture(3);
   const head = git(repo, ['rev-parse', 'HEAD']);
+  // Round 3 (owner's rule): the push goes to origin only, and every remote is asked whether it has the branch.
   const r = await pushCheck(top, ['--base', 'staging', '--remote', 'nowhere']);
-  // The base is read on the named remote: with no refs/remotes/nowhere/staging the base itself is not here.
-  assert.deepEqual(leftAsIs(r.text), ['PUSH CHECK: one commit — left as it is: the task\'s base nowhere/staging is not here'], r.text);
-  git(repo, ['update-ref', 'refs/remotes/nowhere/staging', git(repo, ['rev-parse', 'origin/staging'])]);
-  const r2 = await pushCheck(top, ['--base', 'staging', '--remote', 'nowhere']);
+  assert.deepEqual(leftAsIs(r.text), ['PUSH CHECK: one commit — left as it is: the push remote is nowhere, not origin'], r.text);
+  git(repo, ['remote', 'add', 'nowhere', path.join(path.dirname(repo), 'no-such-remote.git').replace(/\\/g, '/')]);
+  const r2 = await pushCheck(top, ['--base', 'staging']);
   assert.deepEqual(leftAsIs(r2.text), ['PUSH CHECK: one commit — left as it is: nowhere did not answer whether it has feature/three (git ls-remote)'], r2.text);
   assert.equal(git(repo, ['rev-parse', 'HEAD']), head);
 });
@@ -193,7 +193,7 @@ test('[item 50] uncommitted work: nothing is folded in, and push-check says why'
   const head = git(repo, ['rev-parse', 'HEAD']);
   fs.writeFileSync(path.join(repo, 'src', 'later.ts'), 'export const later = 1;\n');
   const r = await pushCheck(top, ['--base', 'staging']);
-  assert.ok(r.lines.includes('PUSH CHECK: one commit — left as it is: 3 commits since the merge base with origin/staging, and the work tree has uncommitted or untracked work: commit or put it aside first, then run push-check again'), r.text);
+  assert.ok(r.lines.includes('PUSH CHECK: one commit — left as it is: 3 commits since the merge base with origin/staging, and the work tree has uncommitted or untracked work (or its state cannot be read): commit or put it aside first, then run push-check again'), r.text);
   assert.equal(git(repo, ['rev-parse', 'HEAD']), head);
 });
 

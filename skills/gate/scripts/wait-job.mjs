@@ -28,14 +28,15 @@
 // whose last time is kept per repository (--repo, else this folder); --started, run once right after the job starts,
 // notes its start and looks once. Nothing here stops or kills a job. Times come from saved records (wait-status.mjs).
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { isMain } from './is-main.mjs';
 import { STATUS_AFTER_MS, CONTINUE_MS, JOB_NAME, jobKey, statusFile, readStatus, writeStatus, lastRun, saveRun, repoKeyOf, waitingLine, slowLine } from './wait-status.mjs';
 
 const END = /\[exited with code (-?\d+)\]\s*$/;
 const TAIL_LINES = 40;
-const STALE_LOOK_MS = 15000;   // 2026-12-15 (owner, 1.5.0 item 46): how often a wait reads the suite's code again (stale-run.mjs LOOK_MS)
 
 export function jobState(file) {
   let text;
@@ -47,16 +48,19 @@ export function jobState(file) {
 // 2026-12-15 (owner, 1.5.0 item 31): "The full test suite ran five times on this PR and nobody knows how long the session
 // waited for it. Rule: the full suite runs in the background ... while the session goes on with the next step ... The task
 // report shows how long the session waited on it." The task's full suite (evidence.mjs with the suite's spec) keeps one
-// record, <notes>/suite-wait.json, and prints `SUITE WAIT: <that file>` in its job's output once it wrote it (a line for
-// the reader only: no tool reads it, 2026-12-16 below). Its shape:
-//   { kind: 'sanad-suite-wait', job, runId, spec: '<spec file>', startedAt, heldAt, doneAt, ok, exit, waitedFrom,
-//     waits: [{ from, to }], restarts, stale, run, restart }
+// record, in Sanad's state folder (waitFileOf: one file per task notes folder, never inside a repository; round 3). Its
+// shape: { kind: 'sanad-suite-wait', runId, spec: '<spec file>', startedAt, heldAt, doneAt, ok, exit, waitedFrom,
+//   waits: [{ from, to }], unknown }
 // times are ISO strings or null: startedAt when the suite run started (it may still wait for this PC's heavy-job lock),
 // heldAt when it held this PC, doneAt when its result came; ok true/false and exit its exit code once done (null before).
 // Each time the session waits on the suite in the foreground (this command, --job suite) the wait is added to `waits`
 // (from: when this command started, to: when it returned) and waitedFrom keeps the first one.
 // suiteWaitedMs(record) is how long the session waited on the suite: the part of those waits inside [startedAt, doneAt].
 // A new suite run starts a new record. A file that is not such a record is never written.
+// 2026-12-16 (Codex review PR 113, family 13, round 3; owner: "wait figures are written only to Sanad's state folder; in
+// any doubt they read 'not known'"). The record is figures only: nothing passes, fails or restarts by it. Any doubt (a
+// write that failed, a wait that saw another run's record, a run that started while the last one had not ended) marks it
+// `unknown` (doubt(): the `<file>.unknown` file, which only the next run's new record clears), and suiteWaitedMs is null.
 export const SUITE_WAIT_KIND = 'sanad-suite-wait';
 export const SUITE_WAIT_NAME = 'suite-wait.json';
 const MAX_WAITS = 200;
@@ -67,29 +71,37 @@ const MAX_WAITS = 200;
 // a printed path could name any file, a refused spec still wrote a record beside it (inside the repository), and a
 // second suite rewrote the record before it held this PC. The rule now: the suite is found from the task. A run is the
 // task's full suite when its command and folder are the task's suite command (sanad.mjs ranSuite, as the gate reads its
-// receipt), whatever its spec file is called; its record is <notes>/suite-wait.json of the task (notes-dir.mjs taskDirOf),
-// never at a path inside a work tree. Only the evidence run that holds this PC writes it (suiteRecorder), once the check
-// accepted its spec, and each later write only while the record names that run (runId). The waiter reads the same file
-// through the task (--repo), never a printed line. Anything not sure: no record, and nothing is written.
+// receipt), whatever its spec file is called. Only the evidence run that holds this PC writes the record (suiteRecorder),
+// once the check accepted its spec, and each later write only while the record names that run (runId). The waiter finds
+// the same file through the task (--repo), never a printed line. Anything not sure: no record, and nothing is written.
 
+// Round 2: every git read for the record runs with every GIT_* setting removed; a git failure is no answer (no record).
+const gitRead = (cwd, args) => spawnSync('git', args, { cwd, env: Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))), encoding: 'utf8', windowsHide: true, timeout: 15000, stdio: ['ignore', 'pipe', 'ignore'] });
 /** `git rev-parse --show-toplevel` of `dir`, or '' (not in a work tree, or git cannot tell). */
 function workTreeOf(dir) {
-  try {
-    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k) || /^GIT_CONFIG_(?:GLOBAL|NOSYSTEM)$/i.test(k)));
-    return execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: dir, env, encoding: 'utf8', windowsHide: true, timeout: 15000, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-  } catch { return ''; }
+  const r = gitRead(dir, ['rev-parse', '--show-toplevel']);
+  return r.status === 0 && !r.error ? String(r.stdout || '').trim() : '';
 }
 
-/** The task's record file for the work tree `repo`: <notes>/suite-wait.json, or '' (no task, or its notes folder is not sure). */
+/** The record file of the task whose notes folder is `notes`: one file in Sanad's state folder, never in the notes folder. */
+export function waitFileOf(notes) {
+  const state = process.env.SANAD_STATE_DIR || path.join(os.homedir(), '.claude', 'state');
+  return path.join(state, 'suite-wait', crypto.createHash('sha1').update(fs.realpathSync.native(notes)).digest('hex').slice(0, 16) + '.json');
+}
+// This work tree's own task: { notes, task, top }, or null. Round 3: its repository is this very folder (real paths, any
+// case kept), so an inherited GIT_DIR or a folder that differs only in case never names another task's record.
+async function taskOfTree(repo) {
+  const top = repo && fs.existsSync(repo) ? workTreeOf(repo) : '';
+  if (!top) return null;
+  const { taskDirOf, readTask } = await import('./notes-dir.mjs');
+  const notes = taskDirOf(top);
+  const task = notes ? readTask(notes) : null;
+  return task && fs.realpathSync.native(task.repo) === fs.realpathSync.native(top) ? { notes, task, top } : null;
+}
+
+/** The task's record file for the work tree `repo`, or '' (no task, or not sure). */
 export async function taskRecordFile(repo) {
-  try {
-    if (!repo || !fs.existsSync(repo)) return '';
-    const { taskDirOf } = await import('./notes-dir.mjs');
-    const notes = taskDirOf(repo);
-    if (!notes || !path.isAbsolute(notes) || !fs.statSync(notes).isDirectory()) return '';
-    if (workTreeOf(notes)) return '';   // never inside a work tree (D5)
-    return path.join(notes, SUITE_WAIT_NAME);
-  } catch { return ''; }
+  try { const t = await taskOfTree(repo); return t ? waitFileOf(t.notes) : ''; } catch { return ''; }
 }
 
 /**
@@ -102,16 +114,14 @@ export async function suiteRecordFile(run) {
     const { executable, args = [], cwd } = run || {};
     if (typeof executable !== 'string' || !executable || !Array.isArray(args) || typeof cwd !== 'string' || !path.isAbsolute(cwd)) return '';
     if (/^ssh(?:\.exe)?$/i.test(path.basename(executable))) return '';
-    const top = workTreeOf(cwd);
-    if (!top) return '';
-    const file = await taskRecordFile(top);
-    if (!file) return '';
-    const { readTask } = await import('./notes-dir.mjs');
-    const task = readTask(path.dirname(file));
-    if (!task) return '';
-    let mark = '';
-    try { mark = execFileSync('git', ['config', '--local', '--get', 'sanad.suite'], { cwd: top, encoding: 'utf8', windowsHide: true, timeout: 15000, stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { mark = ''; }
-    mark = mark || (typeof task.suite === 'string' ? task.suite : '');
+    const t = await taskOfTree(cwd);
+    if (!t) return '';
+    const { task, top } = t, file = waitFileOf(t.notes);
+    const local = gitRead(top, ['config', '--local', '--get', 'sanad.suite']);   // exit 1: not set
+    if (local.error || (local.status !== 0 && local.status !== 1)) return '';
+    const mark = String(local.stdout || '').trim() || (typeof task.suite === 'string' ? task.suite : '');
+    // Round 2: a suite saved as words (`suite: ["node", "--test"]`) is the run's [executable, ...args] word for word, in top.
+    if (!mark && Array.isArray(task.suite)) return task.suite.length === args.length + 1 && task.suite.every((w, i) => w === [executable, ...args][i]) && fs.realpathSync.native(cwd) === fs.realpathSync.native(top) ? file : '';
     if (!mark) return '';
     // Loaded here only: sanad.mjs imports evidence.mjs, which imports this file.
     const { ranSuite } = await import('./sanad.mjs');
@@ -123,27 +133,30 @@ export async function suiteRecordFile(run) {
 export function readWaitRecord(file) {
   try {
     const r = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return r && typeof r === 'object' && !Array.isArray(r) && r.kind === SUITE_WAIT_KIND ? r : null;
+    return r && typeof r === 'object' && !Array.isArray(r) && r.kind === SUITE_WAIT_KIND ? { ...r, unknown: Boolean(r.unknown) || fs.existsSync(`${file}.unknown`) } : null;
   } catch { return null; }
 }
+// Marks the record's figures "not known" (round 3). A marker that cannot be written either leaves nothing more to say.
+const doubt = (file) => { try { if (file) fs.writeFileSync(`${file}.unknown`, ''); } catch { /* nothing more to say */ } };
 
 // 2026-12-16 (Codex review PR 113, family 13, C17): the run and the waiter both read, change and write the record; with no
 // lock one could write over the other's change (the run's end lost under a wait). Each change holds <file>.lock (a
-// folder) for its read and write. A lock not freed in 10 s is a dead writer's and is taken over; one that cannot be had
-// in 3 s writes nothing (a record never fails a check).
+// folder) for its read and write; one that cannot be had in 3 s writes nothing (a record never fails a check). Round 2:
+// a lock folder this writer did not make is never broken or deleted, however old (no record until the owner deletes it).
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 function underLock(file, act) {
+  if (!file) return false;
   const lock = `${file}.lock`;
   const end = Date.now() + 3000;
+  try { fs.mkdirSync(path.dirname(file), { recursive: true }); } catch { return false; }
   for (;;) {
     try { fs.mkdirSync(lock); break; } catch (e) {
       if (!['EEXIST', 'EPERM', 'EBUSY', 'EACCES'].includes(e.code)) return false;
-      try { if (Date.now() - fs.statSync(lock).mtimeMs > 10000) { fs.rmSync(lock, { recursive: true, force: true }); continue; } } catch { /* gone: try again */ }
       if (Date.now() > end) return false;
       pause(20);
     }
   }
-  try { return act(); } finally { try { fs.rmdirSync(lock); } catch { /* taken over */ } }
+  try { return act(); } finally { try { fs.rmdirSync(lock); } catch { /* left as it is */ } }
 }
 
 function writeWhole(file, record) {
@@ -175,11 +188,10 @@ export function updateWaitRecord(file, change) {
  * The record of one evidence job (evidence.mjs CLI): { use(file), onHeld(), onAccepted({ runId, held }), done(fields) }.
  * use: the record file of the run about to start (suiteRecordFile; '' for none). onHeld: this PC is held (the time is kept
  * here, not written). onAccepted: the check accepted the run and started it; only a run that holds this PC (`held`)
- * writes, a new record of its own (its restarts and waits kept when the record is this job's own from an earlier run).
- * done: the end, written only while the record names this job's last run. Each returns whether it wrote.
+ * writes, a new record of its own (a record whose last run had not ended starts "not known"). done: the end, written only
+ * while the record names this run. Each returns whether it wrote; a write that fails marks the record "not known".
  */
 export function suiteRecorder({ spec = '' } = {}) {
-  const job = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
   const startedAt = new Date().toISOString();
   let file = '', heldAt = null, runId = null;
   return {
@@ -190,24 +202,27 @@ export function suiteRecorder({ spec = '' } = {}) {
       if (!file || !held || typeof id !== 'string' || !id) return false;
       const wrote = underLock(file, () => {
         const prev = readWaitRecord(file);
-        const own = Boolean(prev && prev.job === job);
-        return writeWhole(file, { kind: SUITE_WAIT_KIND, job, runId: id, spec: String(spec).replace(/\\/g, '/'), startedAt, heldAt: heldAt || new Date().toISOString(),
-          doneAt: null, ok: null, exit: null, waitedFrom: own ? prev.waitedFrom || null : null, waits: own && Array.isArray(prev.waits) ? prev.waits : [],
-          restarts: own ? Number(prev.restarts) || 0 : 0, stale: own && Array.isArray(prev.stale) ? prev.stale : [], run: null, restart: null });
+        if (!writeWhole(file, { kind: SUITE_WAIT_KIND, runId: id, spec: String(spec).replace(/\\/g, '/'), startedAt, heldAt: heldAt || new Date().toISOString(),
+          doneAt: null, ok: null, exit: null, waitedFrom: null, waits: [], unknown: Boolean(prev && !prev.doneAt) })) return false;
+        try { fs.rmSync(`${file}.unknown`, { force: true }); } catch { return false; }
+        return true;
       }) === true;
-      if (wrote) runId = id;
+      if (wrote) runId = id; else doubt(file);
       return wrote;
     },
     done(fields = {}) {
       if (!file || !runId) return false;
-      return updateWaitRecord(file, (r) => (r.job === job && r.runId === runId ? { ...r, ...fields, doneAt: new Date().toISOString() } : null));
+      const wrote = updateWaitRecord(file, (r) => (r.runId === runId ? { ...r, ...fields, doneAt: new Date().toISOString() } : null));
+      if (!wrote) doubt(file);
+      return wrote;
     },
   };
 }
 
-/** How long, in ms, the session waited on the suite in the foreground (the waits inside [startedAt, doneAt]). */
+/** How long, in ms, the session waited on the suite in the foreground (the waits inside [startedAt, doneAt]); null: not known. */
 export function suiteWaitedMs(record) {
   if (!record || record.kind !== SUITE_WAIT_KIND) return 0;
+  if (record.unknown) return null;
   const start = Date.parse(record.startedAt);
   const end = record.doneAt ? Date.parse(record.doneAt) : Infinity;
   if (!Number.isFinite(start)) return 0;
@@ -220,9 +235,11 @@ export function suiteWaitedMs(record) {
   return total;
 }
 
-// Adds this command's wait to the record.
-function addWait(file, from, to) {
-  updateWaitRecord(file, (r) => ({ ...r, waitedFrom: r.waitedFrom || from, waits: [...(Array.isArray(r.waits) ? r.waits : []), { from, to }].slice(-MAX_WAITS) }));
+// Adds this command's wait to the record, only while it names the run this call saw at its start (round 2, family 13).
+// Round 3: anything else (another run's record, a failed write) while a record is there marks it "not known".
+function addWait(file, runId, from, to) {
+  const ok = Boolean(runId) && updateWaitRecord(file, (r) => (r.runId === runId ? { ...r, waitedFrom: r.waitedFrom || from, waits: [...(Array.isArray(r.waits) ? r.waits : []), { from, to }].slice(-MAX_WAITS) } : null));
+  if (!ok && (runId || readWaitRecord(file))) doubt(file);
 }
 
 // 2026-12-15 (owner, 1.5.0 item 41): the job's one status record for this wait call. `running` gives the WAITING (and
@@ -291,26 +308,10 @@ export async function waitJob(file, maxSeconds = 540, { stepMs = 2000, now = () 
   const keep = status && jobState(file).state !== 'unknown' ? await openStatus(file, { job, repo, started, began, suiteFile }) : null;
   // 2026-12-15 (owner, 1.5.0 item 31): this wait, on the suite's record (at its end, so the suite's own end is written
   // first when the job ended). 2026-12-16: only a job named suite; any other job's wait is not the suite's.
-  const record = () => { if (job === 'suite' && suiteFile) addWait(suiteFile, new Date(began).toISOString(), new Date(now()).toISOString()); };
-  // 2026-12-15 (owner, 1.5.0 item 46): "a result from an older commit is never waited for and never counted". While the
-  // suite still runs, this call reads the code the suite's run covers, at its start and every 15 s (stale-run.mjs
-  // staleLook): other code asks that run to stop and start again on the new code (the run stops its own command), and
-  // one STALE RUN line says so; this wait goes on with the new run. It kills no process itself.
-  const staleLines = [];
-  let lookedAt = -Infinity;
-  // 2026-12-16 (Codex review PR 113, family 13, D9): the task's record is read whatever job this is (a round runs the suite
-  // as a chained step and prints its lines only at its end); the run checks a request names its own run before it stops.
-  const look = async () => {
-    if (now() - lookedAt < STALE_LOOK_MS) return;
-    lookedAt = now();
-    if (!suiteFile) return;
-    try {
-      const { staleLook } = await import('./stale-run.mjs');
-      const { sourceTree } = await import('./evidence.mjs');
-      const line = staleLook(suiteFile, sourceTree);
-      if (line) staleLines.push(line);
-    } catch { /* a look never fails a wait */ }
-  };
+  const waitedOn = suiteFile ? (readWaitRecord(suiteFile) || {}).runId : '';
+  const record = () => { if (job === 'suite' && suiteFile) addWait(suiteFile, waitedOn, new Date(began).toISOString(), new Date(now()).toISOString()); };
+  // 2026-12-16 (round 3): a wait reads no code and asks no run to stop; a suite run on changed code finds it itself at its
+  // end (its own receipt: the tree at its start and the tree it reads at its end) and runs again (stale-run.mjs).
   for (;;) {
     const s = jobState(file);
     if (s.state === 'unknown') return { code: 2, lines: [`JOB UNKNOWN: ${file} does not exist; name the job's output file (…/tasks/<task id>.output)`] };
@@ -318,13 +319,12 @@ export async function waitJob(file, maxSeconds = 540, { stepMs = 2000, now = () 
       record();
       if (keep) keep.ended(s);
       const tail = s.text.replace(/\s+$/, '').split(/\r?\n/).slice(-TAIL_LINES);
-      return { code: 0, lines: [...staleLines, `JOB ENDED: ${id} exit ${s.exit} — full output: ${file}`, ...tail] };
+      return { code: 0, lines: [`JOB ENDED: ${id} exit ${s.exit} — full output: ${file}`, ...tail] };
     }
-    await look();
     if (now() >= until) {
       record();
       const shown = keep ? keep.running(s.text, now()) : [];
-      return { code: 3, lines: [...staleLines, ...shown, `JOB STILL RUNS: ${id} after ${status ? Math.round((until - began) / 1000) : maxSeconds} s — run this command again`] };
+      return { code: 3, lines: [...shown, `JOB STILL RUNS: ${id} after ${status ? Math.round((until - began) / 1000) : maxSeconds} s — run this command again`] };
     }
     await sleep(stepMs);
   }

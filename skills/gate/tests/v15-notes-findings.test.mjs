@@ -9,6 +9,7 @@
 // 15. "After a review, the chat shows without being asked: how many findings, how many distinct problems, which are fixed
 //     now and which moved, one plain line each."  → `summary`, and the same lines under `list`.
 // Every case runs the real scanner on a fake session log in a fresh temp folder; no real session is read.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

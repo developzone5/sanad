@@ -58,7 +58,7 @@ test('[G14] a split that was restored is no split: no split step', () => {
   const notes = fs.mkdtempSync(path.join(root, 'notes-'));
   // readSplit checks the split's map against the lines file beside it.
   fs.writeFileSync(path.join(notes, 'lines.md'), '# Lines\n\nT1. Fix the title\nT2. [set aside: PR 2 of 2] Show it once\n');
-  fs.writeFileSync(path.join(notes, 'split.json'), JSON.stringify({ prs: 2, current: 1, lines: { T1: 1, T2: 2 }, starts: {}, at: '2026-12-16T09:00:00.000Z', restored: '2026-12-16T10:00:00.000Z' }));
+  fs.writeFileSync(path.join(notes, 'split.json'), JSON.stringify({ prs: 2, current: 1, lines: { T1: 1, T2: 2 }, starts: {}, at: '2026-12-16T09:00:00.000Z', restored: true, restoredAt: '2026-12-16T10:00:00.000Z' }));
   assert.ok(!shipSteps({ repo, base: 'origin/staging', notes }).some((l) => /series\.mjs/.test(l)));
   // Not restored: the split step is there.
   fs.writeFileSync(path.join(notes, 'split.json'), JSON.stringify({ prs: 2, current: 1, lines: { T1: 1, T2: 2 }, starts: {}, at: '2026-12-16T09:00:00.000Z' }));

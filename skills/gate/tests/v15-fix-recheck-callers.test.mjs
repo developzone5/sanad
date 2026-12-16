@@ -12,7 +12,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { readPins } from '../scripts/notes-dir.mjs';
-import { RECHECK_ONLY, buildRecheckBrief, buildRecheckLaunch } from '../scripts/review-brief.mjs';
+import { RECHECK_ONLY, buildRecheckBrief, buildRecheckLaunch, buildSecondBrief } from '../scripts/review-brief.mjs';
 
 const scripts = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts');
 const temp = (name) => fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), name)));
@@ -32,8 +32,12 @@ test('[family 31] the recheck brief lists the callers it found as a minimum and 
       if (callers.text) assert.ok(sec.includes('Callers: src/b.js:4 calls orderLimit — what the size check found, a minimum, not the list to stop at'), sec);
     }
   }
+  // Round 2 (H-tests, family 10): the Codex model lookup reads only this test's own empty Codex home and state folder.
+  const iso = temp('v15-fix-recheck-iso-');
+  roots.push(iso);
+  const env = { ...process.env, SANAD_CODEX_HOME: iso, SANAD_STATE_DIR: iso, HOME: iso, USERPROFILE: iso, [PATH_KEY]: iso };
   for (const engine of ['claude', 'codex']) {
-    const launch = buildRecheckLaunch({ brief: '/n/brief-recheck-2.md', repo: '/r', round: 2, engine, risk: { access: ['src/a.js'] }, files: [{ name: 'src/a.js' }] });
+    const launch = buildRecheckLaunch({ brief: '/n/brief-recheck-2.md', repo: '/r', round: 2, engine, risk: { access: ['src/a.js'] }, files: [{ name: 'src/a.js' }], codexHome: iso, env });
     const prompts = launch.split('\n').filter((l) => /You are the independent reviewer/.test(l));
     assert.ok(prompts.length >= 2, launch);
     for (const p of prompts) assert.ok(p.toLowerCase().includes(EVERY_CALLER), `${engine}: ${p}`);
@@ -71,7 +75,8 @@ function fixture() {
   return { repo, notes, git, write, run, read: (n) => fs.readFileSync(path.join(notes, n), 'utf8'), head: () => git('rev-parse', 'HEAD') };
 }
 
-test('[family 31] the recheck after an early round launches the same seats as that round, the other engine included, on the whole diff since the early pin', () => {
+// About 55 s on a slow PC (two repositories, a review round each): a time limit, so it runs on GitHub only.
+test('[family 31] the recheck after an early round launches the same seats as that round, the other engine included, on the whole diff since the early pin', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   for (const size of ['small', 'big']) {
     const f = fixture();
     const a = f.head();
@@ -97,4 +102,37 @@ test('[family 31] the recheck after an early round launches the same seats as th
     assert.ok(brief, fs.readdirSync(f.notes).join(', '));
     assert.ok(f.read(brief).includes(`\`git diff ${a} ${b}\``), 'the whole diff since the early pin');
   }
+});
+
+// 2026-12-16 (Codex review PR 113, family 31, round 2): every second reviewer brief and launch, the fallback included, says
+// to search every caller; a recheck after an early Big round keeps as many reviewers as that round had.
+test('[family 31 r2] the second reviewer (Codex not here) is told to search every caller, in its brief and in each launch', () => {
+  assert.ok(buildSecondBrief({ repo: '/r', branch: 'b', ticket: 't', diff: { diff: '', failed: '', untracked: [], range: 'a b' } }).toLowerCase().includes(EVERY_CALLER));
+  const other = { agent: 'sanad:second-reviewer', why: 'Fable in the account' };
+  for (const extra of [{ bigFix: true }, { early: ['fresh eyes', 'risk files', 'other engine'] }]) {
+    const launch = buildRecheckLaunch({ brief: '/n/brief-recheck-2.md', repo: '/r', round: 2, engine: 'claude', risk: {}, files: [{ name: 'src/a.js' }], other, ...extra });
+    const second = launch.split('\n').filter((l) => /SECOND REVIEWER/.test(l));
+    assert.equal(second.length, 1, launch);
+    assert.ok(second[0].toLowerCase().includes(EVERY_CALLER), second[0]);
+  }
+});
+
+// About 29 s on a slow PC: a time limit, so it runs on GitHub only.
+test('[family 31 r2] after an early Big round of four reviewers (a Codex task), the recheck keeps four: its own fresh eyes too', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
+  const f = fixture();
+  const early = f.run('--pin', '--early', '--no-frozen', '--size', 'big', '--engine', 'codex');
+  assert.equal(early.status, 0, early.stdout + early.stderr);
+  const first = readPins(f.notes)[0];
+  assert.deepEqual(first.seats, ['fresh eyes', 'risk files', 'whole diff', 'other engine']);
+  f.write('b.js', 'export const first = 1;\nexport const second = 2;\n');
+  f.git('commit', '-qam', 'the remaining work');
+  const r = f.run('--recheck');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const again = readPins(f.notes)[1];
+  assert.equal(again.seats.length, first.seats.length, again.seats.join(', '));
+  assert.ok(again.seats.includes('fresh eyes'), again.seats.join(', '));
+  const launch = f.read('launch.md');
+  assert.match(launch, /^## Re-check, fresh eyes \(Codex\)/m, launch);
+  const fresh = launch.split('\n').find((l) => /re-check, FRESH EYES/.test(l));
+  assert.ok(fresh && fresh.toLowerCase().includes(EVERY_CALLER), launch);
 });

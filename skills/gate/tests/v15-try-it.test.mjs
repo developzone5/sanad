@@ -3,6 +3,7 @@
 // repository outside it; a plan with the user's own action last; given only after a passing browser run of that plan.
 // try-it.mjs is new in 1.5.0: the file never imports it; each test runs it itself, so each test (not the file) fails on the
 // code before it, on its own assertion.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -172,12 +173,23 @@ function task(steps) {
   return { dir, notes, stepsFile, state: tmp('tryit-state-') };
 }
 const STEPS = { steps: ['Open the sign-up page', 'Register a new account with a new email'], userStep: 'Sign in as the new account', see: 'The home page greets the new account by name' };
-const planArgs = (t) => ['plan', '--repo', t.dir, '--notes', t.notes, '--account', 'new user of your choice', '--steps-file', t.stepsFile];
-// 2026-12-16 (Codex review PR 113, family 36): `tried` names the plan's account too; a run of another plan is not this one.
-const triedArgs = (t, ...more) => ['tried', '--repo', t.dir, '--notes', t.notes, '--account', 'new user of your choice', '--steps-file', t.stepsFile, ...more];
-// browser-check.mjs run's record of a finished run (its format: at, tree, channel, rows with passed).
-const browserRun = (t, { channel = 'msedge', passed = true, at = new Date().toISOString(), tree = workTreeId(t.dir) } = {}) =>
-  fs.writeFileSync(path.join(t.notes, 'browser.json'), JSON.stringify({ at, tree, channel, rows: [{ page: '/', role: 'User', lang: '', passed }] }));
+const ACCOUNT = 'new.user@example.test';
+const planArgs = (t) => ['plan', '--repo', t.dir, '--notes', t.notes, '--account', ACCOUNT, '--steps-file', t.stepsFile];
+// 2026-12-16 (Codex recheck PR 113, family 36, round 3): the browser check is the owner's; `tried` records his own typed
+// result only. A session log of his typed messages, as Claude Code writes it (pr3-browser-accounts.test.mjs's shape).
+function sessionLog(dir, messages) {
+  const file = path.join(dir, 'session.jsonl');
+  fs.writeFileSync(file, messages.map((text, i) => JSON.stringify({ type: 'user', message: { role: 'user', content: text }, timestamp: new Date(Date.UTC(2026, 11, 16, 9, 0, i)).toISOString(), origin: { kind: 'human' }, userType: 'external', promptId: 'p' + i }) + '\n').join(''));
+  return file;
+}
+// Sanad's own try (round 3): the receipt browser-check.mjs run writes, of the browser plan file next to it (its sha), this
+// code (its tree), every step signed in, saw its text and passed. `more` changes the receipt.
+function sanadTried(t, more = {}) {
+  const planText = JSON.stringify({ url: 'http://localhost:5173', pages: ['/'], roles: ['User'], lines: [{ id: 'T1', see: ['Welcome'] }] });
+  fs.writeFileSync(path.join(t.notes, 'browser-plan.json'), planText);
+  fs.writeFileSync(path.join(t.notes, 'browser.json'), JSON.stringify({ at: new Date().toISOString(), tree: workTreeId(t.dir), channel: 'msedge', planSha: createHash('sha256').update(planText).digest('hex'),
+    rows: [{ page: '/', role: 'User', lang: '', opened: 'http://localhost:5173/', ended: 'http://localhost:5173/', signedIn: true, saw: true, passed: true }], ...more }));
+}
 
 test('item 13: a plan without userStep is refused; steps with no userStep, an empty one, or one repeated is refused', async () => {
   const t = task({ steps: ['Open the sign-up page', 'Sign in as the new account'], see: 'the home page' });
@@ -198,8 +210,7 @@ test('item 13: a plan without userStep is refused; steps with no userStep, an em
 
 test('item 13: the user step is printed last, after the steps, before what to see', async () => {
   const t = task(STEPS);
-  browserRun(t);
-  assert.equal((await run(triedArgs(t), t.state)).code, 0);
+  sanadTried(t);
   const r = await run(planArgs(t), t.state);
   assert.equal(r.code, 0, r.out);
   const lines = r.out.trimEnd().split('\n');
@@ -208,77 +219,61 @@ test('item 13: the user step is printed last, after the steps, before what to se
   const at = lines.indexOf('  3. Sign in as the new account');
   assert.equal(lines[at + 1], '  you should see: The home page greets the new account by name');
   assert.match(r.out, /^TRY IT: the project's frontend \(Vite\) — http:\/\/localhost:5173\/$/m);
-  assert.match(r.out, /^ {2}account: new user of your choice$/m);
+  assert.match(r.out, /^ {2}account: new\.user@example\.test$/m);
 });
 
-test('item 12: the plan is held until a passing browser run of the same plan is recorded', async () => {
+// 2026-12-16 (owner, PR 113 family 36, round 3): item 12 in two steps. Sanad tries first: the plan is held until
+// browser-check.mjs's own receipt counts (the plan file it ran unchanged, this code, every step yes). Then the owner's own
+// try. A run that is not in a real browser (curl, fetch) or a hand-written record never counts.
+test('item 12: the plan is held until Sanad\'s own browser try counts; then it names both tries, Sanad\'s first', async () => {
   const t = task(STEPS);
   const r1 = await run(planArgs(t), t.state);
-  assert.equal(r1.code, 1);
-  assert.match(r1.out, /^TRY IT FIRST: run the path in the browser yourself: node .*browser-check\.mjs run --notes .* && node .*try-it\.mjs tried --repo .* --steps-file .*$/m);
-  assert.match(r1.out, /why: no browser run of this plan is recorded/);
+  assert.equal(r1.code, 1, r1.out);
+  assert.match(r1.out, /^Sanad's try is not recorded; run it again: node .*browser-check\.mjs run --notes .* --repo .*$/m);
   assert.doesNotMatch(r1.out, /^ {2}1\. /m);
-  // A failed browser run is not recorded, and the plan stays held.
-  browserRun(t, { passed: false });
-  const r2 = await run(triedArgs(t), t.state);
-  assert.equal(r2.code, 1);
-  assert.match(r2.out, /not recorded — the browser run did not pass/);
+  // A fetch run's record, or a hand-written try record: still held.
+  sanadTried(t, { channel: 'fetch' });
+  fs.writeFileSync(path.join(t.notes, 'try-it-tried.json'), JSON.stringify({ hash: 'x', runAt: 'y' }));
   assert.equal((await run(planArgs(t), t.state)).code, 1);
-  // A passing run of this plan: recorded, and the plan is given.
-  browserRun(t);
-  const r3 = await run(triedArgs(t), t.state);
-  assert.equal(r3.code, 0, r3.out);
-  assert.match(r3.out, /^TRIED IN THE BROWSER: msedge, 1 row\(s\) passed/m);
-  const r4 = await run(planArgs(t), t.state);
-  assert.equal(r4.code, 0, r4.out);
-  assert.match(r4.out, /tried first by Sanad in the browser \(msedge, 1 row\(s\) passed/);
+  // A failed step: held.
+  sanadTried(t, { rows: [{ page: '/', signedIn: true, saw: true, passed: false }] });
+  assert.equal((await run(planArgs(t), t.state)).code, 1);
+  // Sanad's passing try of this code: given, naming both tries.
+  sanadTried(t);
+  const r2 = await run(planArgs(t), t.state);
+  assert.equal(r2.code, 0, r2.out);
+  assert.match(r2.out, /^ {2}tried in the browser: first by Sanad \(msedge, 1 step\(s\) passed, \S+, plan [0-9a-f]{16}\); then by you, the owner — Sanad records only your own typed result, as yours \(human-provided\)$/m);
   // The code changes after the run: held again.
   fs.writeFileSync(path.join(t.dir, 'web/src/App.jsx'), 'export default () => "changed";\n');
-  const r5 = await run(planArgs(t), t.state);
-  assert.equal(r5.code, 1);
-  assert.match(r5.out, /why: the code changed since the browser run/);
+  const r3 = await run(planArgs(t), t.state);
+  assert.equal(r3.code, 1, r3.out);
+  assert.match(r3.out, /why: the code changed since the browser run/);
 });
 
-test('item 12: an API-only run does not count', async () => {
+test('item 12: only the owner\'s own typed result is recorded, as human-provided; a run reported by curl or a receipt is not', async () => {
   const t = task(STEPS);
-  // The builder reports a run by curl: not recorded.
-  const r1 = await run(triedArgs(t, '--by', 'curl'), t.state);
-  assert.equal(r1.code, 1);
-  assert.match(r1.out, /not recorded — a run by curl does not count: only a run in the browser does .* an API run \(curl, fetch\) never counts/);
-  // A run record that names no browser (as a fetch script would write it): not recorded either.
-  browserRun(t, { channel: 'fetch' });
-  const r2 = await run(triedArgs(t), t.state);
-  assert.equal(r2.code, 1);
-  assert.match(r2.out, /not recorded — the recorded run was not in a browser \(fetch\): an API run \(curl, fetch\) does not count/);
+  const said = 'I tried it: the new account signs in.';
+  const log = sessionLog(t.notes, [said]);
+  const tried = (...more) => run(['tried', '--repo', t.dir, '--notes', t.notes, ...more], t.state);
+  // A run reported by curl, or by a browser, with no words of the owner: a usage error.
+  const r1 = await tried('--by', 'curl');
+  assert.equal(r1.code, 2, r1.out);
+  assert.match(r1.out, /tried needs --words/);
+  // Words he did not type: not recorded.
+  const r2 = await tried('--words', 'It works', '--transcript', log);
+  assert.equal(r2.code, 1, r2.out);
+  assert.match(r2.out, /^not recorded — these words are not the owner's whole newest message/m);
   assert.equal(fs.existsSync(path.join(t.notes, 'try-it-tried.json')), false);
-  // A record written by hand next to it does not open the plan: the run behind it is no browser run.
-  fs.writeFileSync(path.join(t.notes, 'try-it-tried.json'), JSON.stringify({ hash: 'x', runAt: 'y' }));
-  const r3 = await run(planArgs(t), t.state);
-  assert.equal(r3.code, 1);
-  assert.match(r3.out, /^TRY IT FIRST: /m);
-});
-
-test('item 12: a changed plan needs a new browser run; one run is bound to one plan', async () => {
-  const t = task(STEPS);
-  browserRun(t, { at: '2026-12-15T10:00:00.000Z' });
-  assert.equal((await run(triedArgs(t), t.state)).code, 0);
-  assert.equal((await run(planArgs(t), t.state)).code, 0);
-  // The user step changes: the plan is held, and the same run cannot be recorded for the new plan.
-  fs.writeFileSync(t.stepsFile, JSON.stringify({ ...STEPS, userStep: 'Sign in as the new account and open the profile' }));
-  const r1 = await run(planArgs(t), t.state);
-  assert.equal(r1.code, 1);
-  assert.match(r1.out, /why: the plan changed since its browser run: a changed plan needs a new run/);
-  const r2 = await run(triedArgs(t), t.state);
-  assert.equal(r2.code, 1);
-  assert.match(r2.out, /this browser run was recorded for another plan: a changed plan needs a new browser run/);
-  // A step changes too: still held. A new run of the new plan opens it.
-  fs.writeFileSync(t.stepsFile, JSON.stringify({ ...STEPS, steps: ['Open the sign-up page'], userStep: 'Sign in as the new account and open the profile' }));
-  assert.equal((await run(planArgs(t), t.state)).code, 1);
-  browserRun(t, { at: '2026-12-15T10:05:00.000Z' });
-  assert.equal((await run(triedArgs(t), t.state)).code, 0);
-  const r3 = await run(planArgs(t), t.state);
+  // His whole newest message: recorded as his.
+  const r3 = await tried('--words', said, '--transcript', log);
   assert.equal(r3.code, 0, r3.out);
-  assert.match(r3.out, /^ {2}2\. Sign in as the new account and open the profile$/m);
+  assert.match(r3.out, /^TRIED BY THE OWNER \(human-provided\): "I tried it: the new account signs in\."$/m);
+  const rec = JSON.parse(fs.readFileSync(path.join(t.notes, 'try-it-tried.json'), 'utf8'));
+  assert.deepEqual([rec.by, rec.humanProvided, rec.words], ['owner', true, said]);
+  // A notes folder inside the repository is refused: no Sanad file goes there.
+  const inside = await run(['tried', '--repo', t.dir, '--notes', path.join(t.dir, 'notes'), '--words', said, '--transcript', log], t.state);
+  assert.equal(inside.code, 2, inside.out);
+  assert.match(inside.out, /would be inside the repository/);
 });
 
 test('item 11: a change with nothing to try says so plainly; another address than the way in found is refused', async () => {
@@ -292,9 +287,7 @@ test('item 11: a change with nothing to try says so plainly; another address tha
   assert.match(r2.out, /way is a page on the way in found \(http:\/\/localhost:5173\)/);
   // A page on the way in found is the way in of the plan.
   fs.writeFileSync(t.stepsFile, JSON.stringify({ ...STEPS, way: '/register' }));
-  // 2026-12-16 (Codex review PR 113, family 36): the passing browser run must have tried the plan's own page (/register).
-  fs.writeFileSync(path.join(t.notes, 'browser.json'), JSON.stringify({ at: new Date().toISOString(), tree: workTreeId(t.dir), channel: 'msedge', rows: [{ page: '/register', role: 'User', lang: '', passed: true }] }));
-  assert.equal((await run(triedArgs(t), t.state)).code, 0);
+  sanadTried(t);
   assert.match((await run(planArgs(t), t.state)).out, /^TRY IT: the project's frontend \(Vite\) — http:\/\/localhost:5173\/register$/m);
 });
 
@@ -303,7 +296,7 @@ test('item 11: ready requests are written to the state folder, never to the repo
   const dir = repo({ 'src/handler.go': 'package main\n' });
   const notes = tmp('tryit-notes-');
   const stepsFile = path.join(notes, 'try-it-steps.json');
-  fs.writeFileSync(stepsFile, JSON.stringify({ steps: ['Start the API'], userStep: 'Sign in as the new account with the second request', see: 'HTTP 200 and a token', requests: ['curl -s http://localhost:8080/users -d \'{"name":"a"}\'', 'curl -s http://localhost:8080/login'] }));
+  fs.writeFileSync(stepsFile, JSON.stringify({ steps: ['Start the API'], userStep: 'Sign in as the new account with the second request', see: 'HTTP 200 and a token', requests: [['curl', '-s', '-X', 'POST', 'http://localhost:8080/users', '-d', 'name=a'], ['curl', '-s', 'http://localhost:8080/login']] }));
   const before = treeHash(dir);
   const r = await run(['plan', '--repo', dir, '--notes', notes, '--account', 'a new user', '--steps-file', stepsFile], state);
   assert.equal(r.code, 0, r.out);

@@ -3,7 +3,9 @@
 //
 // 2026-12-16 (Codex review PR 113, families 16 and 17). The second PC is a fake `ssh` first on PATH in the test's own temp
 // folder: it writes every command it gets to calls.log and plays the machine from files beside it. Containers: state-<name>
-// ("<status> <restarts> <health>"; no file = missing), stuck-<name> (a start leaves it as it is). The hold command (Windows
+// ("<status> <restarts> <health>"; no file = missing), stuck-<name> (a start leaves it as it is). An inspection that asks
+// for {{.Name}} gets "/<name> " first (inspect-name: another name, as when docker matched an ID prefix); inspect-rc: the
+// exit code of every inspection. The hold command (Windows
 // PowerShell, encoded) runs for real on this PC on Windows, with USERPROFILE set to the test's own home folder; elsewhere,
 // or when hold-answer exists, the fake prints hold-answer instead. The old two-step hold (type / echo) is played on the
 // same home file, so a test can run against the code before the fix. Nothing reaches a real host, docker or the network.
@@ -48,7 +50,12 @@ case "$cmd" in
   "echo "*docker-hold.txt)
     [ -f "$d/hold-ssh-fails" ] && exit 255
     printf '%s\\r\\n' "$(printf '%s' "$cmd" | sed 's/^echo \\([^>]*\\)>.*$/\\1/')" > "$hold" ;;
-  *"docker inspect"*) n="\${cmd##* }"; [ -f "$d/state-$n" ] && cat "$d/state-$n" ;;
+  *"docker inspect"*)
+    n="\${cmd##* }"
+    [ -f "$d/state-$n" ] || exit 1
+    case "$cmd" in *'{{.Name}}'*) if [ -f "$d/inspect-name" ]; then printf '%s ' "$(cat "$d/inspect-name")"; else printf '/%s ' "$n"; fi ;; esac
+    cat "$d/state-$n"
+    if [ -f "$d/inspect-rc" ]; then exit "$(cat "$d/inspect-rc")"; fi ;;
   "docker start "*) up "\${cmd#docker start }" ;;
   DB-UP) up "$(cat "$d/db-name" 2>/dev/null || echo db)" ;;
   APP-UP) up "$(cat "$d/app-name" 2>/dev/null || echo app)" ;;

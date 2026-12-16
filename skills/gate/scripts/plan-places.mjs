@@ -32,7 +32,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { parsePlaces, openReason as placeOpen, FILE_PART } from './places.mjs';
-import { checkRows } from './check-ticket-lines.mjs';
+import { checkRowsOf } from './check-ticket-lines.mjs';
 import { parseSiblings } from './siblings.mjs';
 import { isMain } from './is-main.mjs';
 
@@ -100,7 +100,7 @@ export function planBlock(list, rows = []) {
 }
 
 // The places list of the notes folder, or null; `open` counts the live places with no closed outcome.
-// 2026-12-16 (Codex review PR 113, family 25): the check lines by their fixed numbers (checkRows). A line set aside for
+// 2026-12-16 (Codex review PR 113, family 25): the check lines by their fixed numbers, with the saved split (checkRowsOf). A line set aside for
 // another PR of a split task keeps its number, closes no place (places.mjs openReason) and is no new line of this PR; its
 // words are hashed without the set-aside mark, so marking or restoring a line never makes it "new" after the go.
 function placesOf(notes) {
@@ -108,7 +108,7 @@ function placesOf(notes) {
   const list = text === null ? null : parsePlaces(text);
   if (!list) return null;
   const checkText = read(path.join(notes, 'check.md'));
-  const checks = checkText === null ? [] : checkRows(checkText);
+  const checks = checkText === null ? [] : checkRowsOf(path.join(notes, 'check.md'));
   const aside = new Set(checks.filter((c) => c.aside).map((c) => c.n));
   const open = live(list).filter((p) => placeOpen(p, checkText === null ? undefined : checks.length, undefined, aside)).length;
   // The second look's S lines (siblings.md); an S line with no outcome yet keeps the plan open, as an open place does.

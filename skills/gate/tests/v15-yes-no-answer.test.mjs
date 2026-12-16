@@ -6,6 +6,7 @@
 // notes.mjs ask-yn saves Sanad's question; yes-no (and decide, and the short-reply check of lines.mjs, one-job.mjs and
 // sanad.mjs size) take the owner's plain yes or no to it, read from a fake session log, and record the two together.
 // Every folder is a fresh temp folder (realpath: on macOS os.tmpdir() is a /var symlink); no real session is read.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -47,7 +48,8 @@ const notesDir = () => fs.mkdtempSync(path.join(root, 'notes-'));
 
 const QUESTION = 'Pushing feature/one → PR base staging. Approve?';
 const BRIEF = 'What was asked: the materials route.\nWhat changed: one route.\nHow it was checked: GATE: PASS.\nRisk: low.\n' + QUESTION;
-const saved = (q = QUESTION) => { const d = notesDir(); const r = run(['ask-yn', '--question', q, '--notes', d]); assert.equal(r.status, 0, r.stdout + r.stderr); base = Date.now() + 2000; return d; };
+// 2026-12-16 (Codex review PR 113, family 28, round 2): a push decision takes only a question saved for it (--for push-now).
+const saved = (q = QUESTION, forWhat = '') => { const d = notesDir(); const r = run(['ask-yn', '--question', q, ...(forWhat ? ['--for', forWhat] : []), '--notes', d]); assert.equal(r.status, 0, r.stdout + r.stderr); base = Date.now() + 2000; return d; };
 const answers = (d) => m.readYesNo(d).answers;
 
 test('[item 29] the yes list is lines.mjs GO_APPROVALS; the no list is fixed; only a whole plain reply is a yes or a no', () => {
@@ -111,7 +113,7 @@ test('[item 29] anything that is not the plain certain case is refused, as befor
 });
 
 test('[item 29] decide takes his plain yes to the saved question and keeps the question with the decision', () => {
-  const d = saved();
+  const d = saved(QUESTION, 'push-now');
   const log = session([say(BRIEF, 1), userSays('Yes', 2)]);
   const r = run(['decide', '--kind', 'push-now', '--words', 'Yes', '--notes', d, '--transcript', log]);
   assert.equal(r.status, 0, r.stdout + r.stderr);
@@ -122,7 +124,7 @@ test('[item 29] decide takes his plain yes to the saved question and keeps the q
   assert.equal(list[0].words, 'Yes');
   assert.equal(answers(d)[0].question, QUESTION);
   // A reply that is not his newest typed message is refused exactly as before.
-  const d2 = saved();
+  const d2 = saved(QUESTION, 'push-now');
   const old = run(['decide', '--kind', 'push-now', '--words', 'Yes', '--notes', d2, '--transcript', session([say(BRIEF, 1), userSays('Yes', 2), userSays('wait, not yet', 3)])]);
   assert.equal(old.status, 1, old.stdout + old.stderr);
   assert.match(old.stderr, /^REFUSED: these words are not in any message the owner typed/m);

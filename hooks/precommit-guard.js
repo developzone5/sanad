@@ -211,22 +211,13 @@ function rawEntry(line) {
 // output. A combined (merge) diff line counts as added only when it is new
 // against EVERY parent ('+' in all N parent columns).
 function parsePatch(text) {
-  const added = [], entries = [], messages = [], idents = [];
+  const added = [], entries = [], messages = [];
   let commits = 0;
   for (const chunk of String(text).split('\0C')) {
     if (!chunk) continue;
     let body = chunk;
     const end = chunk.indexOf('\0E');
-    if (end >= 0) {
-      commits++;
-      // 2026-12-15 (owner, 1.5.0 item 24): a push's log ends each message with the commit's author and committer, each
-      // field after its own NUL + 'I' (IDENT_FORMAT), so no name can start a '\0C' or '\0E' marker. They are taken off the
-      // message, which stays exactly the %B text the checks read before.
-      let head = chunk.slice(chunk.indexOf('\n') + 1, end);
-      const parts = head.split('\0I');
-      if (parts.length >= 5) { const [an, ae, cn, ce] = parts.slice(-4); idents.push({ an, ae, cn, ce }); head = parts.slice(0, -4).join('\0I'); }
-      messages.push(head); body = chunk.slice(end + 2);
-    }
+    if (end >= 0) { commits++; messages.push(chunk.slice(chunk.indexOf('\n') + 1, end)); body = chunk.slice(end + 2); }
     let parents = 1, inHunk = false;
     for (const line of body.split('\n')) {
       if (line.startsWith(':')) { const e = rawEntry(line); if (e) entries.push(e); inHunk = false; continue; }
@@ -236,7 +227,7 @@ function parsePatch(text) {
       if (inHunk && line.length >= parents && line.slice(0, parents) === '+'.repeat(parents)) added.push(line.slice(parents));
     }
   }
-  return { added: added.join('\n'), entries, messages: messages.join('\n'), commits, idents };
+  return { added: added.join('\n'), entries, messages: messages.join('\n'), commits };
 }
 
 const DIFF_ARGS = ['--no-ext-diff', '--no-textconv', '--no-color', '--unified=0', '--raw', '-M'];
@@ -383,8 +374,7 @@ function pushContent(action) {
   // `--all`/`--branches`/`--tags` go on the command line and each boundary is `^<sha>` (the same as `--not <sha>`).
   const pseudo = plan.tips.filter((t) => t.startsWith('--'));
   const revs = [...plan.tips.filter((t) => !t.startsWith('--')), ...boundaries.map((s) => '^' + s)].join('\n') + '\n';
-  // 2026-12-15 (owner, 1.5.0 item 24): the format adds each commit's author and committer (IDENT_FORMAT) before its end mark.
-  const log = git(['-c', 'core.quotePath=false', 'log', ...pseudo, '--stdin', '-p', '--cc', ...DIFF_ARGS, '--format=%x00C%H%n%B' + IDENT_FORMAT + '%x00E'],
+  const log = git(['-c', 'core.quotePath=false', 'log', ...pseudo, '--stdin', '-p', '--cc', ...DIFF_ARGS, '--format=%x00C%H%n%B%x00E'],
     g.cwd, { input: revs, maxBytes: MAX_SCAN_BYTES });
   if (!log.ok) {
     const done = (String(log.partial || '').match(/\0E/g) || []).length;
@@ -443,124 +433,39 @@ function attributionAllowed(dir) {
 // refused here. Only this identity is refused: every other commit and push is judged exactly as before. The commit check
 // follows the off switch as the other commit checks do; the push check always runs, as every push scan does.
 const SNAPSHOT_IDENTITY = { name: 'sanad-snapshot', email: 'sanad-snapshot@invalid' };
-const IDENT_FORMAT = '%x00I%an%x00I%ae%x00I%cn%x00I%ce';
-const IDENT_KEYS = /^(?:user|author|committer)\.(?:name|email)$/;
-const IDENT_ENV = /^GIT_(?:AUTHOR|COMMITTER)_(?:NAME|EMAIL)$/;
-function snapshotValue(value) {
-  const v = String(value == null ? '' : value).trim().replace(/^["']|["']$/g, '').trim().toLowerCase();
-  if (!v) return false;
-  if (v === SNAPSHOT_IDENTITY.name || v === SNAPSHOT_IDENTITY.email) return true;
-  const m = /^(.*?)\s*<([^>]*)>$/.exec(v);   // "Name <email>"
-  return Boolean(m && (m[1].trim() === SNAPSHOT_IDENTITY.name || m[2].trim() === SNAPSHOT_IDENTITY.email));
+// 2026-12-16 (Codex review PR 113, family 19, rounds 1-3): reading the command for the identity could not be made certain
+// in either direction, so nothing here reads the command. Git is asked in the command's folder with this hook's whole
+// environment (no GIT_* variable removed), so it reads the repository the commit or push will use, and its answer is
+// searched for the identity's name as plain text (the email starts with it); no line is parsed.
+// Commit: `git var GIT_AUTHOR_IDENT` / `GIT_COMMITTER_IDENT`; an answer that cannot be read refuses nothing.
+// Push (the certain net): git itself searches every commit reachable from HEAD and from what the push names, with no
+// boundary (`git log --author` / `--committer`, fixed string). A repository git cannot read there is refused, as every
+// push the guard cannot scan is; no repository at all is left to git, which refuses that push itself.
+function snapshotGit(g, args) {
+  const left = DEADLINE - Date.now();
+  if (left <= 0 || !g.cwd) return null;
+  const r = spawnSync('git', args, { cwd: g.cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' },
+    encoding: 'utf8', windowsHide: true, timeout: left, stdio: ['ignore', 'pipe', 'pipe'] });
+  return r.error ? null : r;
 }
-// Where a commit of this command would take the snapshot identity from, or ''. Read: --author, git -c user/author/
-// committer keys, a GIT_AUTHOR_*/GIT_COMMITTER_* variable set for the command, an `export`, `$env:` or `git config`
-// earlier in the same command, this hook's own environment, and the repository's git config.
-function snapshotCommitSource(action, index) {
-  const g = action.git;
-  for (let i = 0; i < g.args.length; i++) {
-    const a = String(g.args[i]);
-    if (a === '--author' && snapshotValue(g.args[i + 1])) return '--author';
-    if (a.startsWith('--author=') && snapshotValue(a.slice(9))) return '--author';
-  }
-  for (const [k, v] of Object.entries(g.config || {})) if (IDENT_KEYS.test(k) && snapshotValue(v)) return 'git -c ' + k;
-  for (const [k, v] of Object.entries(action.env || {})) if (IDENT_ENV.test(k) && snapshotValue(v)) return k;
-  for (const r of records.slice(0, index)) {
-    const t = (r.tokens || []).map(String);
-    if (r.program === 'export') {
-      for (const w of t.slice(1)) { const eq = w.indexOf('='); if (eq > 0 && IDENT_ENV.test(w.slice(0, eq).toUpperCase()) && snapshotValue(w.slice(eq + 1))) return 'export ' + w.slice(0, eq); }
-    }
-    const env = /^\$env:(GIT_\w+)(?:=(.*))?$/i.exec(t[0] || '');
-    if (env && IDENT_ENV.test(env[1].toUpperCase()) && snapshotValue(env[2] !== undefined && env[2] !== '' ? env[2] : t[1] === '=' ? t[2] : (t[1] || '').replace(/^=/, ''))) return '$env:' + env[1];
-    if (r.git && r.git.sub === 'config') {
-      const words = r.git.args.map(String).filter((w) => !w.startsWith('-'));
-      if (words.length >= 2 && IDENT_KEYS.test(words[0].toLowerCase()) && snapshotValue(words[1])) return 'git config ' + words[0];
-    }
-  }
-  for (const k of Object.keys(process.env)) if (IDENT_ENV.test(k.toUpperCase()) && snapshotValue(process.env[k])) return k;
-  if (g.cwd) {
-    const r = git(['config', '--get-regexp', '^(user|author|committer)\\.(name|email)$'], g.cwd, { okStatus: [0, 1] });
-    if (r.ok) for (const line of r.out.split(/\r?\n/)) { const sp = line.indexOf(' '); if (sp > 0 && snapshotValue(line.slice(sp + 1))) return 'git config ' + line.slice(0, sp); }
-  }
-  // 2026-12-16 (Codex review PR 113, family 19: A9, A10). The forms above read only the places they name; a new git syntax
-  // (`git config set user.name …`) or an authorship taken from another commit slipped past. Three plain rules close them:
-  // (a) a word of the command that is the identity's name or email, wherever it stands (a message that only names it
-  //     inside a sentence is one longer word, so it is still allowed);
-  // (b) authorship reused from another commit (-C, -c, --reuse-message, --reedit-message, their joined and abbreviated
-  //     forms, --amend: HEAD) unless `git log -1 --format=%an%n%ae <that commit>` names another author;
-  // (c) the author and committer git itself would use, asked with the hook's full environment (`git var`).
-  // Anything that cannot be read is refused. (a) is here; (b) and (c) read the repository, so they are snapshotCommitRead,
-  // run once the commit's repository is known (a commit whose folder or shape cannot be read already asks, as before; one
-  // outside a repository is refused by git itself).
-  for (const r of records) {
-    for (const w of (r.tokens || []).map(String)) {
-      const v = w.trim().replace(/^["']|["']$/g, '').trim().toLowerCase();
-      if (v === SNAPSHOT_IDENTITY.name || v === SNAPSHOT_IDENTITY.email) return 'the command word `' + v + '`';
-    }
-  }
-  return '';
-}
-// Family 19 (b) and (c) above, for a commit whose repository is known (g.certain, inside a repository).
-function snapshotCommitRead(action) {
-  const g = action.git;
-  const reused = reusedCommits(g.args.map(String));
-  if (reused.unsure) return 'an authorship reuse whose commit is not named';
-  for (const c of reused.commits) {
-    if (!c || c.startsWith('-') || !g.cwd) return 'the authorship of ' + (c || 'another commit') + ' (it could not be read)';
-    const log = git(['log', '-1', '--format=%an%n%ae', c, '--'], g.cwd);
-    const [an, ae] = log.ok ? log.out.split(/\r?\n/) : [];
-    if (!log.ok || !an || !ae) return 'the authorship of ' + c + ' (it could not be read)';
-    if (snapshotValue(an) || snapshotValue(ae)) return 'the authorship of ' + c;
-  }
-  if (!g.cwd) return 'git var (the commit\'s folder is not known)';
+function snapshotCommitIdent(g) {
   for (const name of ['GIT_AUTHOR_IDENT', 'GIT_COMMITTER_IDENT']) {
-    const left = DEADLINE - Date.now();
-    if (left <= 0) return 'git var ' + name + ' (it could not be read)';
-    const r = spawnSync('git', ['var', name], { cwd: g.cwd, env: { ...process.env, ...(action.env || {}), GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' },
-      encoding: 'utf8', windowsHide: true, timeout: left, stdio: ['ignore', 'pipe', 'pipe'] });
-    const m = !r.error && r.status === 0 ? /^(.*?)\s*<([^>]*)>/.exec(String(r.stdout || '').trim()) : null;
-    if (!m) return 'git var ' + name + ' (it could not be read)';
-    if (snapshotValue(m[1]) || snapshotValue(m[2])) return 'git var ' + name;
+    const r = snapshotGit(g, ['var', name]);
+    if (r && r.status === 0 && String(r.stdout).toLowerCase().includes(SNAPSHOT_IDENTITY.name)) return 'git var ' + name;
   }
   return '';
 }
-// The commits whose authorship a `git commit` takes over (family 19 (b)): { commits, unsure }. Short options cluster as git
-// reads them (`-aC <c>`, `-C<c>`); the value of a value option (-m, -F, -t, --message, --author, …) is skipped; an
-// abbreviated long option is read as the long one it starts (`--reuse=<c>`); `--` ends the options. The value options are
-// commitShape's (COMMIT_VALUE_SHORT, COMMIT_VALUE_LONG).
-function reusedCommits(args) {
-  const commits = [];
-  let unsure = false;
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i];
-    if (a === '--') break;
-    if (a.startsWith('--')) {
-      const eq = a.indexOf('=');
-      const name = (eq === -1 ? a.slice(2) : a.slice(2, eq)).toLowerCase();
-      const value = eq === -1 ? undefined : a.slice(eq + 1);
-      if (name.length >= 1 && 'amend'.startsWith(name)) { commits.push('HEAD'); continue; }
-      if (name.length >= 3 && ('reuse-message'.startsWith(name) || 'reedit-message'.startsWith(name))) {
-        const v = value !== undefined ? value : args[++i];
-        if (v === undefined) unsure = true; else commits.push(v);
-        continue;
-      }
-      if (value === undefined && COMMIT_VALUE_LONG.test('--' + name)) i++;
-      continue;
-    }
-    if (a.startsWith('-') && a.length > 1) {
-      for (let j = 1; j < a.length; j++) {
-        const ch = a[j];
-        if (COMMIT_VALUE_SHORT.has(ch)) {
-          const rest = a.slice(j + 1);
-          const v = rest !== '' ? rest : args[++i];
-          if (ch === 'C' || ch === 'c') { if (v === undefined) unsure = true; else commits.push(v); }
-          break;
-        }
-        if (ch === 'S' || ch === 'u') break;   // an optional value, joined: the rest of the word
-      }
-    }
+// 'found', '' (none, or no repository), or why git could not be asked.
+function snapshotPushIdent(g) {
+  const tips = pushPlan(g).tips;
+  for (const who of ['--author=', '--committer=']) {
+    const r = snapshotGit(g, ['log', '-1', '--format=%H', '-i', '-F', who + SNAPSHOT_IDENTITY.name, ...tips.filter((t) => t.startsWith('--')),
+      '--end-of-options', 'HEAD', ...tips.filter((t) => !t.startsWith('--'))]);
+    if (!r) return 'git could not be asked in time';
+    if (r.status !== 0) return /not a git repository/i.test(String(r.stderr)) ? '' : String(r.stderr || '').trim().split(/\r?\n/)[0].slice(0, 200);
+    if (String(r.stdout).trim()) return 'found';
   }
-  return { commits, unsure };
+  return '';
 }
 function snapshotDeny(where) {
   deny('Blocked: ' + where + ' carries the throwaway identity of the second-PC snapshot (' + SNAPSHOT_IDENTITY.name + ' <' + SNAPSHOT_IDENTITY.email +
@@ -612,7 +517,7 @@ for (const action of actions) {
   if (verb === 'commit' && sanadOff()) continue;
   // 2026-12-15 (owner, 1.5.0 item 24): a commit made here as the second-PC snapshot's throwaway identity is refused.
   if (verb === 'commit' && !action.remote) {
-    const where = snapshotCommitSource(action, records.indexOf(action));
+    const where = snapshotCommitIdent(g);
     if (where) snapshotDeny('this commit (identity from ' + where + ')');
   }
   if (action.remote) {
@@ -627,6 +532,12 @@ for (const action of actions) {
     pendingAsk = pendingAsk || 'precommit-guard: this commit cannot be scanned for secrets (' + g.why + '). Run plain `git commit` from the repository directory, or confirm you know the changes hold no secrets.';
     continue;
   }
+  // 2026-12-15 (owner, 1.5.0 item 24): a push that would publish a commit authored or committed as the snapshot identity.
+  if (verb === 'push') {
+    const seen = snapshotPushIdent(g);
+    if (seen === 'found') snapshotDeny('a commit this push would publish');
+    if (seen) deny('Blocked: the outgoing commits could not be checked for the second-PC snapshot identity (' + seen + '). Nothing was verified.');
+  }
   const content = verb === 'commit' ? commitContent(action, records.indexOf(action)) : pushContent(action);
   if (!content.ok) {
     if (content.notRepo) continue;       // not a repository: git itself refuses the commit/push
@@ -638,13 +549,7 @@ for (const action of actions) {
     pendingAsk = pendingAsk || 'precommit-guard: the staged changes could not be scanned for secrets (' + content.why + '). Confirm only if you know they hold none.';
     continue;
   }
-  // 2026-12-16 (Codex review PR 113, family 19 (b), (c)): the commit's repository is known here.
-  if (verb === 'commit') { const where = snapshotCommitRead(action); if (where) snapshotDeny('this commit (identity from ' + where + ')'); }
   check(verb, content, attributionAllowed(g.cwd));
-  // 2026-12-15 (owner, 1.5.0 item 24): a push that would publish a commit authored or committed as the snapshot identity.
-  if (verb === 'push' && (content.idents || []).some((i) => snapshotValue(i.an) || snapshotValue(i.ae) || snapshotValue(i.cn) || snapshotValue(i.ce))) {
-    snapshotDeny('a commit this push would publish');
-  }
 }
 if (pendingAsk) emit('ask', pendingAsk);
 allow();

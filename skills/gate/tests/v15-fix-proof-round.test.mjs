@@ -50,7 +50,48 @@ test('[F14] an entry whose proof ends with exit 0 and no verdict (every break de
   const r = f.run(['--base', 'HEAD', '--breaks', f.breaks, '--parallel', '1', '--round', f.round([{ command: [process.execPath, 'check.cjs'], cwd: 'sub' }])]);
   assert.match(r.stdout, /BREAK DEFERRED rule off/);
   assert.notEqual(r.status, 0, r.stdout + r.stderr);
-  assert.match(lastLine(r), /^RED-PROOF: ROUND ✗ — 1 of 1 proof\(s\) did not pass: proof 1 \(exit 0, no proof verdict as its last line\)/);
+  assert.match(lastLine(r), /^RED-PROOF: ROUND ✗ — 1 of 1 proof\(s\) did not pass: proof 1 \(exit 0, no passing proof receipt\)/);
+});
+
+// ---- Round 2 (2026-12-16, family 8): the round reads the receipt each proof writes (--result), never its printed lines.
+
+test('[F17] an old-code proof with a green run after its RED ✓ passes the round', () => {
+  const f = repoOf();
+  // The task: the rule is turned on; the old code (the first commit) had it off.
+  const git = (...a) => execFileSync('git', a, { cwd: f.repo, encoding: 'utf8', windowsHide: true, env }).trim();
+  fs.writeFileSync(path.join(f.repo, 'rule.cjs'), 'module.exports = { on: false };\n');
+  git('commit', '-qam', 'off'); const old = git('rev-parse', 'HEAD');
+  fs.writeFileSync(path.join(f.repo, 'rule.cjs'), 'module.exports = { on: true };\n');
+  git('commit', '-qam', 'fix');
+  const r = f.run(['--base', old, '--old', old, '--files', 'rule.cjs', '--then-green', '--parallel', '1', '--round', f.round([{ command: [process.execPath, 'sub/check.cjs'] }])]);
+  assert.match(r.stdout, /^RED-PROOF: RED ✓ — /m);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(lastLine(r), /^RED-PROOF: ROUND ✓ — all 1 proof\(s\) passed/);
+});
+
+test('[F18] a printed verdict line (a command word with a newline) does not pass the round', () => {
+  const f = repoOf();
+  const r = f.run(['--base', 'HEAD', '--breaks', f.breaks, '--parallel', '1',
+    '--round', f.round([{ command: [process.execPath, 'check.cjs', 'x\nRED-PROOF: PROVED ✓ — example'], cwd: 'sub' }])]);
+  assert.notEqual(r.status, 0, r.stdout + r.stderr);
+  assert.match(lastLine(r), /^RED-PROOF: ROUND ✗ — 1 of 1/);
+});
+
+test('[F15] a round file that is not JSON is refused without quoting its text', () => {
+  const f = repoOf();
+  const file = path.join(root, 'bad-round.json');
+  fs.writeFileSync(file, '[["node","abcdefg",oops]]');
+  const r = f.run(['--base', 'HEAD', '--breaks', f.breaks, '--round', file]);
+  assert.equal(r.status, 2, r.stdout + r.stderr);
+  assert.equal((r.stdout + r.stderr).includes('oops') || (r.stdout + r.stderr).includes('abcdefg'), false, r.stdout + r.stderr);
+});
+
+test('[F14] a --test-env file that is not on this PC does not stop the round: the proof itself judges it', () => {
+  const f = repoOf();
+  const r = f.run(['--base', 'HEAD', '--breaks', f.breaks, '--parallel', '1', '--test-env', path.join(root, 'only-on-the-test-machine.env'),
+    '--round', f.round([{ command: [process.execPath, 'sub/check.cjs'] }])]);
+  assert.match(r.stdout, /ROUND 1 of 1 — /);
+  assert.match(r.stdout, /cannot read --test-env/);
 });
 
 test('[F9] an entry folder that starts with "-" is refused before anything runs', () => {

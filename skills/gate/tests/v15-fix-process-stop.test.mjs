@@ -63,16 +63,146 @@ test('D10: removing a stopped run\'s leftovers never stops a process by a rememb
   other.kill();
 });
 
-test('D11: a stopped run some of whose processes may still be alive gets no replacement; the job ends with no result', async () => {
-  const wait = path.join(root, 'd11-suite-wait.json');
-  fs.writeFileSync(wait, JSON.stringify({ kind: 'sanad-suite-wait', runId: 'r1', startedAt: new Date().toISOString(), doneAt: null, waits: [] }));
-  const said = [];
+test('D11: a run some of whose processes may still be alive gets no replacement', async () => {
   let runs = 0;
+  // 2026-12-16 (round 2): evidence.mjs makes such a run failed (never stale); one that says stale all the same is not run again.
   const result = await stale.runFresh(async () => { runs++; return { status: 'stale', runId: 'r1', leftAlive: true, source: { treeAfter: 'b'.repeat(40) } }; },
-    {}, { waitFile: wait, treeOf: () => 'x', say: (l) => said.push(l) });
+    {}, { say: () => {} });
   assert.equal(runs, 1, 'no new run starts beside processes that may still be alive');
-  assert.equal(result.status, 'stale');
-  assert.ok(said.some((l) => /^STALE RUN: .*may still be alive.*; no result is counted$/.test(l)), said.join('\n'));
+  assert.equal(result.leftAlive, true);
+});
+
+// 2026-12-16 (Codex review PR 113, family 11, rounds 2 and 3). After the command has exited nothing is sent to its pid or
+// group again; any member still there, an output pipe still held, or a stop not confirmed makes the run FAILED and leaves
+// a kept lock file naming the command's pid and (macOS, Linux) its group, written before the receipt. Round 3 (owner): the
+// kept lock clears itself: every wait for the PC, also one that began before it was written, counts it as a holder while
+// one of its processes is alive, and releases it with one line once none is. A lock folder that cannot be listed is a
+// holder too. An inherited hold writes its own lock file first, then checks its parent still holds (else the normal way);
+// every inherited hold of one process is decided in one chain (one file, one counter).
+const keptFiles = () => { try { return fs.readdirSync(lock.lockDir(lock.THIS_PC)).filter((n) => n.startsWith('kept-')); } catch { return []; } };
+const dropKept = () => { for (const n of keptFiles()) fs.rmSync(path.join(lock.lockDir(lock.THIS_PC), n), { force: true }); };
+const keptFor = (pids) => { fs.mkdirSync(lock.lockDir(lock.THIS_PC), { recursive: true }); const f = path.join(lock.lockDir(lock.THIS_PC), `kept-1-${Date.now()}.json`); fs.writeFileSync(f, JSON.stringify({ pids, groups: [], reason: 'test' })); return f; };
+const WAIT = 1500, STEP = 100;
+// A command that ends after 0.3 s while a helper outside its group and tree keeps its output open for 12 s.
+const holdsOutput = `require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 12000)'], { stdio: 'inherit', detached: true, cwd: require('os').tmpdir() }); setTimeout(() => process.exit(0), 300);`;
+
+test('round 3: a run whose output stays held after it ended: FAILED, a kept lock names its processes, and the next job releases it once none is alive', async () => {
+  dropKept();
+  const dir = repo('r3-kept');
+  const said = [], limit = 2000;
+  try {
+    const r = await evidence.runCommand({ executable: process.execPath, args: ['-e', holdsOutput], cwd: dir, outputRoot: path.join(root, 'r3-kept-out'), timeoutMs: limit, note: (l) => said.push(l) });
+    assert.equal(r.status, 'failed', JSON.stringify({ status: r.status, reason: r.reason }));
+    assert.equal(r.leftAlive, true);
+    const kept = keptFiles();
+    assert.equal(kept.length, 1, 'a kept lock file of this PC');
+    assert.ok(said.some((l) => l.startsWith('LOCK KEPT: ') && l.includes(kept[0]) && !/delete/.test(l)), said.join('\n'));
+    // The only process it could name (the command) has ended: the next job releases the lock itself and goes on.
+    const told = [];
+    const free = await lock.holdTestMachine(lock.THIS_PC, 'check', 'next job', { alone: true, waitMs: WAIT, stepMs: STEP, say: (l) => told.push(l) });
+    assert.equal(typeof free, 'function', told.join('\n'));
+    free();
+    assert.ok(told.some((l) => /^TEST MACHINE: kept lock .* released — none of its processes .* is alive any more$/.test(l)), told.join('\n'));
+    assert.deepEqual(keptFiles(), []);
+  } finally { dropKept(); }
+});
+
+test('round 3: a kept lock whose process is alive makes the next job wait, and releases itself once that process has ended', async () => {
+  dropKept();
+  const other = sleeper();
+  keptFor([other.pid]);
+  try {
+    assert.equal(await lock.holdTestMachine(lock.THIS_PC, 'check', 'next job', { alone: true, waitMs: WAIT, stepMs: STEP, say: () => {} }), null, 'it waits while the process lives');
+    assert.equal(keptFiles().length, 1, 'never removed while its process lives');
+    other.kill();
+    await new Promise((r) => other.once('exit', r));
+    const free = await lock.holdTestMachine(lock.THIS_PC, 'check', 'next job', { alone: true, waitMs: WAIT, stepMs: STEP, say: () => {} });
+    assert.equal(typeof free, 'function', 'released by Sanad itself: no owner step');
+    free();
+    assert.deepEqual(keptFiles(), []);
+  } finally { other.kill(); dropKept(); }
+});
+
+test('round 3: a job already waiting counts a kept lock written during its wait', async () => {
+  dropKept();
+  const first = liveParent('first job');
+  const other = sleeper();
+  try {
+    const waiting = lock.holdTestMachine(lock.THIS_PC, 'check', 'waiting job', { alone: true, waitMs: WAIT * 3, stepMs: STEP, say: () => {} });
+    await new Promise((r) => setTimeout(r, 300));
+    keptFor([other.pid]);              // the first job leaves a kept lock, then frees its own hold
+    fs.rmSync(first.file, { force: true });
+    assert.equal(await waiting, null, 'the waiting job never starts beside the kept lock\'s live process');
+  } finally { first.parent.kill(); other.kill(); dropKept(); }
+});
+
+test('round 3: a failed receipt write after the run still leaves the kept lock (it is written first)', async () => {
+  dropKept();
+  const dir = repo('r3-meta');
+  const out = path.join(root, 'r3-meta-out');
+  fs.mkdirSync(out, { recursive: true });
+  // The command also turns its own receipt file into a folder, so the last receipt write fails.
+  const breakReceipt = `const fs = require('fs'), p = require('path'), o = ${JSON.stringify(out)}; const m = p.join(o, fs.readdirSync(o).find((n) => n.startsWith('check-')), 'metadata.json'); fs.rmSync(m); fs.mkdirSync(m); `;
+  const limit = 2000;
+  try {
+    await assert.rejects(evidence.runCommand({ executable: process.execPath, args: ['-e', breakReceipt + holdsOutput], cwd: dir, outputRoot: out, timeoutMs: limit, note: () => {} }));
+    assert.equal(keptFiles().length, 1, 'the kept lock is there although the receipt could not be written');
+  } finally { dropKept(); }
+});
+
+test('round 3 (macOS, Linux): a lock folder that cannot be listed is a holder: the job waits, never runs as if free', { skip: process.platform === 'win32' && 'Windows: a folder cannot be made unlistable here (CI proves this case)' }, async () => {
+  const dir = lock.lockDir(lock.THIS_PC);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.chmodSync(dir, 0o300);
+  try { assert.equal(await lock.holdTestMachine(lock.THIS_PC, 'check', 'next job', { alone: true, waitMs: WAIT, stepMs: STEP, say: () => {} }), null); }
+  finally { fs.chmodSync(dir, 0o700); }
+});
+
+function liveParent(name) {
+  const parent = sleeper();
+  const dir = lock.lockDir(lock.THIS_PC);
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `check-${parent.pid}.json`);
+  fs.writeFileSync(file, JSON.stringify({ pid: parent.pid, side: 'check', tool: name, at: Date.now() - 60000 }));
+  return { parent, file, dir, mark: `${lock.THIS_PC}/${parent.pid}` };
+}
+
+test('round 2: a parent that ends before the child\'s lock file is written: the child takes the lock the normal way and waits for the other job', async () => {
+  const p = liveParent('parent round');
+  const other = liveParent('other job');
+  fs.rmSync(other.file, { force: true });
+  const own = path.join(p.dir, `proof-${process.pid}.json`);
+  const realRename = fs.renameSync;
+  // While the child writes its file, the parent ends and another job takes this PC.
+  fs.renameSync = function (from, to, ...rest) {
+    if (to === own) { fs.rmSync(p.file, { force: true }); fs.writeFileSync(other.file, JSON.stringify({ pid: other.parent.pid, side: 'check', tool: 'other job', at: Date.now() - 30000 })); }
+    return realRename.call(this, from, to, ...rest);
+  };
+  process.env[lock.HELD_ENV] = p.mark;
+  const WAIT = 1500;
+  try {
+    const free = await lock.holdTestMachine(lock.THIS_PC, 'proof', 'child proof', { alone: true, waitMs: WAIT, stepMs: 100, say: () => {} });
+    assert.equal(free, null, 'the child did not go on beside the other job');
+  } finally {
+    fs.renameSync = realRename;
+    delete process.env[lock.HELD_ENV];
+    for (const x of [p, other]) { fs.rmSync(x.file, { force: true }); x.parent.kill(); }
+  }
+});
+
+test('round 2: two inherited holds taken at once share one file and one counter', async () => {
+  const p = liveParent('parent round');
+  process.env[lock.HELD_ENV] = p.mark;
+  const own = path.join(p.dir, `proof-${process.pid}.json`);
+  try {
+    const [a, b] = await Promise.all([1, 2].map(() => lock.holdTestMachine(lock.THIS_PC, 'proof', 'child proof', { alone: true, say: () => {} })));
+    assert.equal(typeof a, 'function');
+    assert.equal(typeof b, 'function');
+    a();
+    assert.ok(fs.existsSync(own), 'the first release leaves the file of the hold still taken');
+    b();
+    assert.ok(!fs.existsSync(own), 'the last release removes it');
+  } finally { delete process.env[lock.HELD_ENV]; fs.rmSync(p.file, { force: true }); p.parent.kill(); }
 });
 
 function repo(name) {
@@ -101,12 +231,37 @@ test('C11, C10: a timeout stops the whole tree of the command, and this PC is fr
   assert.deepEqual(thisPcFiles(), [], 'this PC is free once the whole tree is gone');
 });
 
-test('C10 (macOS, Linux): a process of the command still running when it ends is stopped with its group before this PC is freed', { skip: process.platform === 'win32' && 'Windows: no process group; taskkill /T reaches the tree only while the command runs (CI proves this case)' }, async () => {
+test('C10 (macOS, Linux): a process of its group still running when the command ends: never signalled, the run FAILS and this PC stays locked', { skip: process.platform === 'win32' && 'Windows: no process group; a process left after a normal end cannot be seen there (CI proves this case)' }, async () => {
+  dropKept();
   const dir = repo('c10');
   const pidFile = path.join(root, 'c10-helper.pid');
-  const r = await evidence.runCommand({ executable: process.execPath, args: ['-e', helperCommand(pidFile, false)], cwd: dir, outputRoot: path.join(root, 'c10-out'), timeoutMs: 30000, note: () => {} });
-  assert.equal(r.status, 'passed', JSON.stringify(r.reason));
-  const helper = Number(fs.readFileSync(pidFile, 'utf8'));
-  assert.equal(alive(helper), false, 'the leftover helper is gone before the check returns');
-  assert.deepEqual(thisPcFiles(), []);
+  try {
+    const r = await evidence.runCommand({ executable: process.execPath, args: ['-e', helperCommand(pidFile, false)], cwd: dir, outputRoot: path.join(root, 'c10-out'), timeoutMs: 30000, note: () => {} });
+    assert.equal(r.status, 'failed', JSON.stringify(r.reason));
+    assert.equal(r.nativeExitCode, 0, 'the command itself exited 0');
+    const helper = Number(fs.readFileSync(pidFile, 'utf8'));
+    assert.equal(alive(helper), true, 'nothing is sent to the group after the command ended');
+    assert.equal(keptFiles().length, 1, 'this PC stays locked by a kept file');
+    const kept = JSON.parse(fs.readFileSync(path.join(lock.lockDir(lock.THIS_PC), keptFiles()[0]), 'utf8'));
+    assert.equal(kept.groups.length, 1, 'it names the command\'s group, whose helper still lives');
+    assert.equal(await lock.holdTestMachine(lock.THIS_PC, 'check', 'next job', { alone: true, waitMs: WAIT, stepMs: STEP, say: () => {} }), null, 'the next job waits while the helper lives');
+    assert.deepEqual(thisPcFiles(), []);
+  } finally { dropKept(); }
+});
+
+test('round 3 (macOS, Linux): a kept lock that cannot be written: the check holds this PC itself until its processes have ended', { skip: process.platform === 'win32' && 'Windows: no process group, and a folder cannot be made read-only here (CI proves this case)' }, async () => {
+  dropKept();
+  const dir = repo('r3-nokept');
+  const lockFolder = lock.lockDir(lock.THIS_PC);
+  // A helper in the command's group that ignores a plain stop and ends by itself after 6 s; the command makes this PC's
+  // lock folder read-only, so no kept lock file can be written there, and ends at once.
+  const helper = "process.on('SIGTERM', () => {}); setTimeout(() => {}, 6000);";
+  const script = `require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(helper)}], { stdio: 'ignore' }).unref(); require('fs').chmodSync(${JSON.stringify(lockFolder)}, 0o500);`;
+  const said = [], began = Date.now();
+  try {
+    const r = await evidence.runCommand({ executable: process.execPath, args: ['-e', script], cwd: dir, outputRoot: path.join(root, 'r3-nokept-out'), note: (l) => said.push(l) });
+    assert.equal(r.status, 'failed');
+    assert.ok(said.some((l) => /^LOCK KEPT: no file could be written, so this check holds this PC until they end/.test(l)), said.join('\n'));
+    assert.ok(Date.now() - began >= 5000, 'it returned only once the helper had ended');
+  } finally { fs.chmodSync(lockFolder, 0o700); dropKept(); for (const n of thisPcFiles()) fs.rmSync(path.join(lockFolder, n), { force: true }); }
 });

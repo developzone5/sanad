@@ -377,7 +377,8 @@ test('detect: a command that runs past the time limit is stopped with what it st
   const out = [];
   const started = Date.now();
   assert.equal(await main(['detect', '--repo', repo, '--timeout-min', '0.1'], (l) => out.push(l)), 0);
-  assert.ok(Date.now() - started < 60000, 'the run did not wait for the hanging command');
+  const took = Date.now() - started;
+  assert.ok(took < 60000, `the run did not wait for the hanging command: TIME LIMIT: ${took} ms > 60000 ms`);
   assert.match(out[0], /^PROJECT commands: test: npm run test:ok \(from .*step "Works"\)/);
   const pid = Number(fs.readFileSync(path.join(repo, 'hang.pid'), 'utf8'));
   const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };

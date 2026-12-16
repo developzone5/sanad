@@ -597,23 +597,21 @@ if (r.lastEdit === -1 && !(r.lastVerify > -1)) allow();
 // no generated write, no failed or uncollected run after it and no pass claim in the final text, the stop passes silently.
 // The first code write brings back every rule below. The rules above (SG-WAIT, SG-ASK, the notes lock, SG-GO-ON) still
 // run, and the push guard still asks for passing evidence. Any doubt: the gate runs in full.
-// 2026-12-16 (Codex review PR 113, family 18, A8): only when every git move of the session is a plain branch switch (the
-// scanner's lastOtherGitMove is -1: no stash pop or apply, merge, reset, restore, cherry-pick, am, rebase, revert, pull or
-// move to a remote ref, and no helper's git move) and the folders are clean of code at the stop (cleanOfCode: the hook's
-// folder and the last git move's). Anything else, or a git error, is the whole gate as on main. Checked below, once
-// cleanOfCode's table is set.
+// 2026-12-16 (Codex review PR 113, family 18; owner: "simplify how, never reduce what"): judged by the result, not by
+// the git commands' words: the hook's folder and every folder a git move changed (syncMoves) are clean of code and at a
+// remote branch tip (atRemoteTip). Any doubt (no folder, a git error, the time budget spent) is the whole gate. Checked
+// below, once cleanOfCode's table is set.
 function noTaskCodeYet() {
   if (r.lastEdit === -1 || !/^<git(?:-remote)?>$/.test(String(r.lastEditPath || ''))) return false;
-  if ((r.lastOtherGitMove ?? 0) !== -1) return false;
   if ((r.ownCodeWrite ?? -1) !== -1 || (r.lastNonGitEdit ?? -1) !== -1) return false;
   if ((r.lastFailedVerifyStop ?? r.lastFailedVerify) > r.lastEdit || (r.lastPendingVerifyStop ?? r.lastPendingVerify) > r.lastEdit) return false;
   if ((r.lastRunningHelper ?? -1) !== -1 && (r.lastRunningHelper ?? -1) > r.lastEdit) return false;
   if (claimsNow()) return false;
   if (require('./lib/timer-idle.cjs').taskOpen(input) !== true) return false;
-  const here = input.cwd || process.cwd();
-  const dirs = [...new Set([here, r.lastGitRepo].filter(Boolean).map((d) => path.resolve(here, String(d))))];
-  const read = (args, dir, raw) => gitRead(args, dir, 8000, raw);
-  return dirs.every((dir) => cleanOfCode(dir, read));
+  const deadline = Date.now() + SYNC_BUDGET_MS;
+  const read = (args, dir, raw) => { const left = deadline - Date.now(); return left > 0 ? gitRead(args, dir, left, raw) : null; };
+  const dirs = [input.cwd, ...(Array.isArray(r.syncMoves) ? r.syncMoves : []).map((m) => m && m.repo)];
+  return dirs.every((dir) => typeof dir === 'string' && !!dir && cleanOfCode(dir, read) && atRemoteTip(dir, read));
 }
 
 // Same-tree memo. A git switch/pull/merge counts as a change, but when the
@@ -696,13 +694,16 @@ function syncsAtRemoteTips() {
   }
   for (const [dir, needsTip] of folders) {
     if (!cleanOfCode(dir, read)) return false;
-    if (!needsTip) continue;
-    const tree = read(['rev-parse', '--verify', '-q', 'HEAD^{tree}'], dir);
-    if (!tree || !/^[0-9a-f]{40,64}$/i.test(tree)) return false;
-    const tips = read(['for-each-ref', '--format=%(tree)', 'refs/remotes'], dir);
-    if (!tips || !tips.split(/\r?\n/).includes(tree)) return false;
+    if (needsTip && !atRemoteTip(dir, read)) return false;
   }
   return true;
+}
+// HEAD's tree is the tree of a remote branch tip.
+function atRemoteTip(dir, read) {
+  const tree = read(['rev-parse', '--verify', '-q', 'HEAD^{tree}'], dir);
+  if (!tree || !/^[0-9a-f]{40,64}$/i.test(tree)) return false;
+  const tips = read(['for-each-ref', '--format=%(tree)', 'refs/remotes'], dir);
+  return !!tips && tips.split(/\r?\n/).includes(tree);
 }
 // The "no task code yet" silence (1.5.0 item 20; family 18 above), run here: cleanOfCode's table is set from this line on.
 try { if (noTaskCodeYet()) allow(); } catch (e) { /* the gate runs in full */ }

@@ -74,7 +74,7 @@ test('only the breaks whose file changed since the ref run (a tracked change and
   assert.match(r.stdout, /ran break rule four off/);
   // 2026-12-15 (owner, 1.5.0 item 39): the skipped breaks are named on one SKIPPED line with the reason; they are not run.
   assert.doesNotMatch(r.stdout, /(?:ran break|BREAK \S) rule (?:two|three) off/, 'the unchanged breaks are not run');
-  assert.match(r.stdout, /^SKIPPED: proofs rule two off, rule three off — no changed file and no direct importer of one$/m);
+  assert.match(r.stdout, /^SKIPPED: proofs rule two off, rule three off — its file did not change$/m);
   assert.match(r.stdout, /BREAK ✓ rule one off/);
   assert.match(r.stdout, /BREAK ✓ rule four off/);
   assert.match(r.stdout, /GREEN ✓/);

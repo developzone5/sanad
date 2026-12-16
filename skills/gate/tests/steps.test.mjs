@@ -1,3 +1,4 @@
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 // Review F15 (2026-12-12): steps.mjs askOwner (a stub that returned no note) is gone; the tests below that called it now

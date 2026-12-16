@@ -39,7 +39,7 @@ const SPLIT = { prs: 2, current: 1, lines: { T1: 1, T2: 2 }, starts: {}, at: '20
 test('[family 23] the series block and the review scope: a restored split is no split; a bad split.json is refused by name, never read as "not split"', () => {
   assert.ok(Array.isArray(seriesBlock(notes(SPLIT))));
   assert.equal(seriesBlock(notes()), null, 'no split.json: no block');
-  const restored = notes({ ...SPLIT, restored: '2026-12-16T11:00:00Z' });
+  const restored = notes({ ...SPLIT, restored: true });
   assert.equal(seriesBlock(restored), null, 'restored: no block');
   write(`${restored}/scope.md`, 'Words.\n');
   assert.equal(readScope(restored, '').series, undefined, 'restored: the scope carries no series block');
@@ -62,10 +62,8 @@ test('[family 23] check-ticket-lines honours a set-aside mark only when the save
   assert.match(honoured.out, aside, honoured.out);
   for (const [name, split] of [
     ['no split.json', undefined],
-    ['restored', { ...SPLIT, restored: '2026-12-16T11:00:00Z' }],
-    ['the line is in the current PR', { ...SPLIT, lines: { T1: 1, T2: 1 } }],
+    ['restored', { ...SPLIT, restored: true }],
     ['the mark names the current PR', { ...SPLIT, current: 2, lines: { T1: 1, T2: 2 } }],
-    ['another PR count', { ...SPLIT, prs: 3, lines: { T1: 1, T2: 2 } }],
     ['the line maps to another PR', { ...SPLIT, prs: 2, current: 1, lines: { T1: 2, T2: 1 } }],
   ]) {
     const r = check(notes(split));
@@ -73,9 +71,12 @@ test('[family 23] check-ticket-lines honours a set-aside mark only when the save
     assert.match(r.out, live, `${name}: the line is live\n${r.out}`);
     assert.doesNotMatch(r.out, aside, name);
   }
-  const bad = check(notes('{ not json'));
-  assert.equal(bad.code, 2, bad.out);
-  assert.match(bad.out, /split\.json/, bad.out);
+  // 2026-12-16 (round 2): a split that leaves a PR with no ticket line is a bad record, refused like one that is not JSON.
+  for (const split of ['{ not json', { ...SPLIT, lines: { T1: 1, T2: 1 } }, { ...SPLIT, prs: 3, lines: { T1: 1, T2: 2 } }]) {
+    const bad = check(notes(split));
+    assert.equal(bad.code, 2, bad.out);
+    assert.match(bad.out, /split\.json/, bad.out);
+  }
 });
 
 const SUMMARY = ['| before | now |', '|---|---|', '| the limit is fixed | the limit comes from the setting |', '',
@@ -90,7 +91,7 @@ test('[family 23] before-now saves a per-PR summary only for a split readSplit g
   const ok = show(live);
   assert.equal(ok.code, 0, ok.out);
   assert.match(ok.out, /^BEFORE \/ NOW SAVED: PR 1 of 2/m, ok.out);
-  const restored = notes({ ...SPLIT, restored: '2026-12-16T11:00:00Z' });
+  const restored = notes({ ...SPLIT, restored: true });
   write(`${restored}/before-now.md`, SUMMARY);
   const r = show(restored);
   assert.equal(r.code, 0, r.out);

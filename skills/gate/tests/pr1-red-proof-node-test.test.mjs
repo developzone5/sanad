@@ -157,12 +157,15 @@ test('[N7] a break under the TAP report is caught by the new test it names (the 
   assert.doesNotMatch(r.stdout, /not seen failing|NOT PROVED/);
 });
 
-test('[N8] a node:test file that imports a file the change added: its test that uses the import is red on the old code', () => {
+// 2026-12-16 (Codex review PR 113 round 2, family 7: F5): the test whose file imports a file the change added never ran on
+// the old tree: it is named, never a sure red, so the proof is not proved on it; the test of a file that loaded stays red.
+test('[N8] a node:test file that imports a file the change added: its test is not a sure red; the other file\'s test is', () => {
   const repo = fixture({ helper: true });
   const r = proof(repo, { files: 'calc.cjs,helper.cjs', tests: ['calc.test.cjs', 'helper.test.cjs'] });
-  assert.equal(r.status, 0, out(r));
-  assert.match(r.stdout, /TEST ✓ doubles a number: old code RED/);
+  assert.equal(r.status, 1, out(r));
   assert.match(r.stdout, /TEST ✓ adds two numbers: old code RED/);
+  assert.doesNotMatch(r.stdout, /TEST ✓ doubles a number: old code RED/);
+  assert.doesNotMatch(r.stdout, /RED-PROOF: PROVED ✓/);
 });
 
 test('[N9] node\'s reports are read: suites, escaped titles, kinds; a failing suite or parent test is no test', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {

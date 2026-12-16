@@ -35,7 +35,8 @@ import path from 'node:path';
 import { isMain } from './is-main.mjs';
 import { factsReportLine } from './project-facts.mjs';
 import { designChangeLines } from './rests-on.mjs';
-import { readWaitRecord, suiteWaitedMs, SUITE_WAIT_NAME } from './wait-job.mjs';
+import { readWaitRecord, suiteWaitedMs, SUITE_WAIT_NAME, SUITE_WAIT_KIND } from './wait-job.mjs';
+import { readSplit } from './split.mjs';
 
 const FILE = 'timer.tsv';
 /** The pointer file's name for a session id: sanad-timer-active-<id>, or sanad-timer-active with no id. */
@@ -213,28 +214,35 @@ export function loopStretches(dir, { notes = '' } = {}) {
   const repos = timerRepos(dir, notes);
   const ours = (...folders) => folders.some((f) => String(f || '').split(/[\\/]+/).some((s) => s && repos.has(clean(s))));
   const out = [];
-  const add = (stage, a, b) => { const from = Date.parse(a), to = Date.parse(b); if (Number.isFinite(from) && Number.isFinite(to) && to > from) out.push({ stage, from, to }); };
+  // 2026-12-16 (owner, family 54): a record's `placed` (where the run went and why, written by the tool that ran it) rides along.
+  const add = (stage, a, b, placed) => { const from = Date.parse(a), to = Date.parse(b); if (Number.isFinite(from) && Number.isFinite(to) && to > from) out.push({ stage, from, to, ...(typeof placed === 'string' && placed ? { placed } : {}) }); };
   const proof = path.join(stateDir(), 'proof');
   for (const r of jsonFiles(path.join(proof, 'runs'))) {
     const argv = Array.isArray(r && r.argv) ? r.argv.map(String) : [];
     const at = argv.indexOf('--repo');
-    if (r && ours(r.cwd, at >= 0 ? argv[at + 1] : '')) add('proof', r.startedAt, r.endedAt);
+    if (r && ours(r.cwd, at >= 0 ? argv[at + 1] : '')) add('proof', r.startedAt, r.endedAt, r.placed);
   }
   for (const r of jsonFiles(path.join(proof, 'rounds'))) {
     if (!r || r.kind !== 'round' || !ours(r.top)) continue;
     add('round job', r.startedAt, r.endedAt);
     for (const l of Array.isArray(r.lines) ? r.lines : []) {
       if (!String(l).startsWith('CHECK_COMPLETED ')) continue;
-      try { const x = JSON.parse(String(l).slice('CHECK_COMPLETED '.length)); add('tests', x.startedAt, x.completedAt); } catch { /* not a receipt */ }
+      try { const x = JSON.parse(String(l).slice('CHECK_COMPLETED '.length)); add('tests', x.startedAt, x.completedAt, x.placed); } catch { /* not a receipt */ }
     }
   }
-  for (const r of jsonFiles(path.join(stateDir(), 'pre-review-runs'))) if (r && ours(r.top)) add('checks before review', r.startedAt, r.endedAt);
+  for (const r of jsonFiles(path.join(stateDir(), 'pre-review-runs'))) if (r && ours(r.top)) add('checks before review', r.startedAt, r.endedAt, r.placed);
   if (notes) {
     let names = [];
     try { names = fs.readdirSync(path.join(notes, 'evidence')).filter((n) => n.startsWith('check-')); } catch { /* none */ }
-    for (const n of names) { try { const x = JSON.parse(fs.readFileSync(path.join(notes, 'evidence', n, 'metadata.json'), 'utf8')); add('tests', x.startedAt, x.completedAt); } catch { /* none */ } }
+    for (const n of names) { try { const x = JSON.parse(fs.readFileSync(path.join(notes, 'evidence', n, 'metadata.json'), 'utf8')); add('tests', x.startedAt, x.completedAt, x.placed); } catch { /* none */ } }
   }
   return out;
+}
+/** The one report line of where the task's runs went and why (each record's own `placed`), or '' when none says. */
+export function placedLine(stretches) {
+  const counts = new Map();
+  for (const s of stretches) if (s.placed) counts.set(`${s.stage} on ${s.placed}`, (counts.get(`${s.stage} on ${s.placed}`) || 0) + 1);
+  return counts.size ? `TASK REPORT: where runs went — ${[...counts].map(([k, n]) => `${n} × ${k}`).join('; ')}` : '';
 }
 // 2026-12-15 (owner, 1.5.0 item 25): the parts of [from, to) (ms) with their stage, so the task report can place each
 // reply of the session log in its stage. splitCode adds them up as before (same parts, same order).
@@ -392,12 +400,22 @@ export const AIMS = { tiny: 'about 15', text: 'about 15', small: 'about 15', med
 const AIM_NAMES = { 'medium-risky': 'medium task in a risky area' };
 const AIM_PER = { big: ' per PR' };
 /** True when the notes folder's size.json says the medium task is in a risky area (a non-empty `risk` list). */
+// 2026-12-16 (Codex review PR 113, family 24): on a split task the record is the current PR's own (size-pr<k>.json, as
+// sanad.mjs writes it). A split or a record of it that is missing or cannot be read keeps the risky mark on.
+// Codex re-check (family 23): the PR's record counts only when it names that PR (sanad.mjs writes `pr`).
+// { split, rec }: rec null when there is none, it cannot be read, or it is another PR's; split true when it cannot be read.
+function sizeRecord(notes) {
+  let s;
+  try { s = readSplit(notes); } catch { return { split: true, rec: null }; }
+  let rec = null;
+  try { rec = JSON.parse(fs.readFileSync(path.join(notes, s ? `size-pr${s.current}.json` : 'size.json'), 'utf8')); } catch { /* none */ }
+  return { split: Boolean(s), rec: rec && typeof rec === 'object' && (!s || rec.pr === s.current) ? rec : null };
+}
 export function riskyArea(notes) {
   if (!notes) return false;
-  try {
-    const rec = JSON.parse(fs.readFileSync(path.join(notes, 'size.json'), 'utf8'));
-    return Boolean(rec && Array.isArray(rec.risk) && rec.risk.some((k) => typeof k === 'string' && k.trim()) && (rec.saved === undefined || rec.saved === 'medium'));
-  } catch { return false; }
+  const { split, rec } = sizeRecord(notes);
+  if (!rec) return split;
+  return Array.isArray(rec.risk) && rec.risk.some((k) => typeof k === 'string' && k.trim()) && (rec.saved === undefined || rec.saved === 'medium');
 }
 /** The aim words for a size ('' for no known size): "aim for a medium task: 25 to 30 min of work (shown, never a limit)". */
 export function aimText(size, { risky = false } = {}) {
@@ -458,67 +476,43 @@ function splitLines(folder, t, end) {
 // the stage's own stretches of time, each against the reply before it (a drop, a compaction, adds nothing). Only the main
 // session logs are read (a helper has a context of its own), and only those with a reply inside the task's time. A stage
 // with no reply in its time is "not read", never 0.
-// 2026-12-16 (Codex review PR 113, family 15, C22): the points of all logs were merged and each rise was taken against the
-// reply before it in that merged list, so a reply of another session (a sibling work tree, a second window) was diffed
-// against this session's context. Each log is now read on its own: one sorted list of points per log, and a rise is
-// always against the reply before it in the same log. A reply a resumed session copied into a second log (same message
-// id and request id) adds its rise once; a reply with no id is never matched across logs.
-function contextPoints(logs, lo, hi) {
-  const out = [];
-  for (const file of [...new Set(logs.filter(Boolean).map((f) => path.resolve(f)))]) {
-    let text;
-    try { if (!fs.statSync(file).isFile()) continue; text = fs.readFileSync(file, 'utf8'); } catch { continue; }
-    const mine = [];
-    let unnamed = 0;
-    for (const row of text.split(/\r?\n/)) {
-      if (!row.includes('"usage"')) continue;
-      let entry; try { entry = JSON.parse(row); } catch { continue; }
-      const usage = entry && entry.message && entry.message.usage;
-      const at = Date.parse((entry && entry.timestamp) || '');
-      if (!usage || typeof usage !== 'object' || !Number.isFinite(at)) continue;
-      const id = String(entry.message.id || '') + '|' + String(entry.requestId || '');
-      mine.push({ key: id === '|' ? `#${file}#${unnamed++}` : id, at, context: num(usage.input_tokens) + num(usage.cache_creation_input_tokens) + num(usage.cache_read_input_tokens) });
-    }
-    if (!mine.some((p) => p.at >= lo && p.at <= hi)) continue;   // another task's session
-    const byKey = new Map();
-    for (const p of mine) byKey.set(p.key, p);   // a reply written twice as it streamed is one point
-    out.push([...byKey.values()].sort((a, b) => a.at - b.at));
+// 2026-12-16 (Codex review PR 113, family 15, round 2, C482, C501): the context is read from this session's own log only
+// (`own`: --transcript, or the log named after CLAUDE_CODE_SESSION_ID), in its own line order: each reply's rise is against
+// the reply on the line before it in that log (a reply written twice as it streamed is one point). Another session's log
+// is never read for it, and no own log named is "not known".
+function contextLine(t, own, lo, hi, order, logs) {
+  if (!own) return `TASK REPORT: context by stage — ${logs.length ? 'not known: this session\'s own log is not named' : 'not read: no session log found'}`;
+  let text = '';
+  try { text = fs.readFileSync(own, 'utf8'); } catch { /* no log */ }
+  const points = [], seen = new Set();
+  for (const row of text.split(/\r?\n/)) {
+    if (!row.includes('"usage"')) continue;
+    let entry; try { entry = JSON.parse(row); } catch { continue; }
+    const usage = entry && entry.message && entry.message.usage;
+    const at = Date.parse((entry && entry.timestamp) || '');
+    if (!usage || typeof usage !== 'object' || !Number.isFinite(at)) continue;
+    const key = String(entry.message.id || '') + '|' + String(entry.requestId || '');
+    if (key !== '|' && seen.has(key)) continue;
+    seen.add(key);
+    points.push({ key, at, context: num(usage.input_tokens) + num(usage.cache_creation_input_tokens) + num(usage.cache_read_input_tokens) });
   }
-  return out.length ? out : null;
-}
-function contextLine(t, logs, lo, hi, order) {
-  const perLog = contextPoints(logs, lo, hi);
-  if (!perLog) return `TASK REPORT: context by stage — not read: ${logs.length ? 'no session log with a reply inside the task\'s time' : 'no session log found'}`;
-  const added = new Map();
-  const counted = new Set();
-  for (const points of perLog) {
-    for (const seg of t.segments) {
-      let before = null;
-      for (const p of points) if (p.at < seg.from) before = p.context; else break;
-      for (const p of points) {
-        if (p.at < seg.from) continue;
-        if (p.at >= seg.to) break;
-        if (!counted.has(p.key)) {
-          counted.add(p.key);
-          added.set(seg.stage, (added.get(seg.stage) || 0) + Math.max(0, p.context - (before === null ? 0 : before)));
-        }
-        before = p.context;
-      }
-    }
-  }
-  const points = perLog.flat();
   const inTask = points.filter((p) => p.at >= lo && p.at <= hi);
-  const largest = inTask.length ? Math.max(...inTask.map((p) => p.context)) : 0;
+  if (!inTask.length) return `TASK REPORT: context by stage — not read: ${text ? 'no reply of this session\'s log inside the task\'s time' : 'no session log found'}`;
+  const added = new Map();
+  points.forEach((p, i) => {
+    const seg = t.segments.find((s) => p.at >= s.from && p.at < s.to);
+    if (seg) added.set(seg.stage, (added.get(seg.stage) || 0) + Math.max(0, p.context - (i ? points[i - 1].context : 0)));
+  });
   const parts = order.map((name) => `${name} ${added.has(name) ? count(added.get(name)) : 'not read'}`);
-  return `TASK REPORT: context by stage (tokens the stage added to the session's context) — ${parts.join(' · ')}${inTask.length ? ` · largest context ${count(largest)}` : ''}`;
+  return `TASK REPORT: context by stage (tokens the stage added to the session's context) — ${parts.join(' · ')} · largest context ${count(Math.max(...inTask.map((p) => p.context)))}`;
 }
 // 2026-12-15 (owner, 1.5.0 item 30): "in every stage whose workers do not depend on each other (experts, reviewers, note
 // checkers, proofs), all of them start at the same time. The task report shows, per stage, how many workers ran, whether
 // they ran together, and the stage's wall time. A stage that ran one after another is named in one line with its reason."
 // A worker counts only by a certain marker, the same ones the hooks read (hooks/lib/transcript-scan.js):
 //   note checkers  an Agent (or Task) launch whose prompt starts "Seat: Note check" (note-check.mjs's LAUNCH line)
-//   reviewers      an Agent (or Task) launch whose prompt starts "You are the independent reviewer" (review-brief.mjs), or
-//                  a Bash command that is one of review-brief.mjs's own codex exec / claude -p reviewer lines, whole
+//   reviewers      an Agent (or Task) launch whose prompt starts "You are the independent reviewer" (review-brief.mjs); a
+//                  reviewer run by a Bash command is not counted (round 2, below)
 //   experts        an Agent (or Task) launch of type braintrust-expert or braintrust-expert-sonnet (sanad: prefix or none)
 //   proofs         a red-proof run record of this task's repository (<state>/proof/runs, run-record.mjs keepRunRecord)
 // Any other launch (a worker, the boss, the second look) is not counted. A launch starts at its log line's time and ends at
@@ -544,24 +538,9 @@ export function workerStage(input) {
   if (EXPERT_TYPES.has(String(input.subagent_type || '').replace(/^sanad:/, ''))) return 'experts';
   return '';
 }
-// 2026-12-16 (Codex review PR 113, family 15, C21): a Codex reviewer and a `claude -p` reviewer are launched by a Bash line,
-// not by the Agent tool, so the reviewers of a Codex task (and the other engine's seat of a Claude task) were never
-// counted. A Bash launch counts only when its whole command is one of the lines review-brief.mjs (codexRun,
-// CLAUDE_REVIEWER, SECOND_REVIEWER) writes, word for word, with a prompt that starts with the reviewer marker: nothing
-// before the `cd`, nothing after the output redirection. Any other command that names the marker (echo, grep, a here
-// document, an added `; cmd`) is free text and is not counted.
-const QUOTED = String.raw`"(?:[^"\\]|\\[\s\S])*"`;   // one "…" word as review-brief.mjs shq writes it
-const REVIEWER_WORD = String.raw`"You are the independent reviewer\b(?:[^"\\]|\\[\s\S])*"`;
-const BASH_REVIEWER_LAUNCH = [
-  new RegExp(String.raw`^cd ${QUOTED} && codex exec -s read-only -c model_reasoning_effort="xhigh" -C ${QUOTED} -o ${QUOTED}(?: -m ${QUOTED})? ${REVIEWER_WORD} < /dev/null > ${QUOTED} 2>&1$`),
-  new RegExp(String.raw`^cd ${QUOTED} && claude -p --plugin-dir ${QUOTED} --agent [\w:.-]+(?: --model [\w.-]+)? --permission-mode plan ${REVIEWER_WORD} < /dev/null > ${QUOTED} 2> ${QUOTED}$`),
-];
-/** True when a Bash command is one of Sanad's own reviewer launch lines (review-brief.mjs), whole. */
-export function reviewerBashLaunch(command) {
-  if (typeof command !== 'string') return false;
-  const c = command.trim();
-  return BASH_REVIEWER_LAUNCH.some((re) => re.test(c));
-}
+// 2026-12-16 (Codex review PR 113, family 15, round 2, C607): a reviewer run by a Bash command (Codex, `claude -p`) is not
+// counted: whether it ran shows only in the host's text (a failed `cd` answers the same way), and no Sanad receipt
+// records it. Only an Agent (or Task) launch counts.
 // The host's finish notices in a log entry: [{ task, call }] (its <task-id> and <tool-use-id>).
 function finishNotices(entry) {
   const a = entry && entry.attachment;
@@ -600,23 +579,15 @@ export function workerLaunches(logs) {
         if (!blk || typeof blk !== 'object') continue;
         if (blk.type === 'tool_use') {
           if (EDIT_TOOLS.has(blk.name)) edits.push(at);
-          let stage = '';
-          if (blk.id && !launches.has(blk.id)) {
-            if (blk.name === 'Agent' || blk.name === 'Task') stage = workerStage(blk.input);
-            // C21: Sanad's own reviewer launch line, run by Bash.
-            else if (blk.name === 'Bash' && blk.input && reviewerBashLaunch(blk.input.command)) stage = 'reviewers';
-          }
+          const stage = blk.id && !launches.has(blk.id) && (blk.name === 'Agent' || blk.name === 'Task') ? workerStage(blk.input) : '';
           if (stage) launches.set(blk.id, { id: blk.id, stage, at, end: NaN });
         } else if (blk.type === 'tool_result' && launches.has(blk.tool_use_id)) {
           const l = launches.get(blk.tool_use_id);
           const t = entry.toolUseResult && typeof entry.toolUseResult === 'object' ? entry.toolUseResult : {};
           const agent = String(t.agentId || (/agentId:\s*([A-Za-z0-9_-]+)/.exec(resultWords(blk)) || [])[1] || '');
-          // C21: a Bash launch run in the background answers with the host's task id; it finishes at the host's notice.
-          const shell = typeof t.backgroundTaskId === 'string' ? t.backgroundTaskId : '';
           // Started in the background: it finishes at the host's notice, not at this answer.
-          const running = blk.is_error !== true && ((agent && typeof t.status === 'string' && t.status !== 'completed') || Boolean(shell));
+          const running = blk.is_error !== true && agent && typeof t.status === 'string' && t.status !== 'completed';
           if (agent) byAgent.set(agent, l.id);
-          if (shell) byAgent.set(shell, l.id);
           if (!running && !Number.isFinite(l.end)) l.end = at;
         }
       }
@@ -772,38 +743,57 @@ function suiteWaitLine(notes, from, to) {
   if (!notes) return '';
   const file = path.join(notes, SUITE_WAIT_NAME);
   if (!fs.existsSync(file)) return '';
+  // 2026-12-16 (family 15, round 2, C782): a figure only when the whole record is valid: real times where times belong
+  // and every wait a { from, to } pair of times, to not before from. Anything else: "not known", never a partial total.
+  // Codex re-check (family 15): only an ISO time as wait-job writes it (`"1"` parses as a year); a suite that ends
+  // before it starts; and only a record wait-job made (its kind, job and runId), never one laid in a bare timer folder.
   const rec = readWaitRecord(file);
-  const start = rec ? Date.parse(rec.startedAt) : NaN;
-  const done = rec && rec.doneAt ? Date.parse(rec.doneAt) : null;
-  if (!rec || !Number.isFinite(start) || Number.isNaN(done)) return 'TASK REPORT: suite wait — not read: the suite record in this task\'s notes folder cannot be read';
+  const time = (v) => (typeof v === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/.test(v) ? Date.parse(v) : NaN);
+  const start = rec ? time(rec.startedAt) : NaN;
+  const done = rec && rec.doneAt !== null ? time(rec.doneAt) : null;
+  const whole = rec && rec.kind === SUITE_WAIT_KIND && !rec.unknown && [rec.job, rec.runId].every((v) => typeof v === 'string' && v)
+    && Number.isFinite(start) && !Number.isNaN(done) && (done === null || done >= start) && Array.isArray(rec.waits)
+    && rec.waits.every((w) => w && typeof w === 'object' && time(w.from) <= time(w.to));
+  if (!whole) return 'TASK REPORT: suite wait — not known: the suite record in this task\'s notes folder is not a whole, valid record';
   if (!Number.isFinite(from) || !Number.isFinite(to)) return 'TASK REPORT: suite wait — not read: no task start time to tie the suite record to';
   if (start < from) return 'TASK REPORT: suite wait — not read: the suite record in this task\'s notes folder is from before the task started';
   if (start > to) return 'TASK REPORT: suite wait — not read: the suite record in this task\'s notes folder is from after the task ended';
-  return `TASK REPORT: suite wait — the session waited ${fmt(suiteWaitedMs(rec) / 60000).trim()} min on the background suite${done === null ? ' so far (the suite has not ended)' : ''}`;
+  // Round 2: the record is made once this PC is held, so a wait before that has nowhere to go; the line says so.
+  // Codex re-check (family 15): only the waits inside the task's time count.
+  const inTask = { ...rec, waits: rec.waits.map((w) => ({ from: new Date(Math.max(from, time(w.from))).toISOString(), to: new Date(Math.min(to, time(w.to))).toISOString() })) };
+  return `TASK REPORT: suite wait — the session waited ${fmt(suiteWaitedMs(inTask) / 60000).trim()} min on the background suite${done === null ? ' so far (the suite has not ended)' : ''}; waits before this PC was held are not counted`;
 }
 /**
  * The `TASK REPORT:` lines of a task: a timer folder or a notes folder (through its pointer), and the session log.
  * `size` (tiny, text, small, medium, big): the aim shown beside the time; read from the notes folder's size.txt when
  * not given. Returns the lines joined by a newline.
  */
-export function taskReport(dir, { transcript = '', transcripts = null, now = new Date(), size = '' } = {}) {
+// `ownLog` (Codex re-check, family 15): the log that is certainly this session's, for the context line; `transcript`
+// by default. A caller whose transcript was found by a search, not named, passes ''.
+export function taskReport(dir, { transcript = '', transcripts = null, now = new Date(), size = '', ownLog = transcript } = {}) {
   const t = dir ? timeline(dir, now) : null;
   const lines = [];
   let from = null, to = null;
   // 2026-12-15 (owner, 1.5.0 item 25): the stages of the time line, in its order, for the context line (null: no timer).
   let stageOrder = null;
   const withContext = (logs) => {
-    if (t && stageOrder && stageOrder.length) lines.push(contextLine(t, logs, from, to, stageOrder));
+    // Round 2 (C482, C501): this session's own log only — the one named, else the one named after this session's id.
+    const id = String(process.env.CLAUDE_CODE_SESSION_ID || '');
+    const own = ownLog || (id && logs.find((f) => path.basename(f) === `${id}.jsonl`)) || '';
+    if (t && stageOrder && stageOrder.length) lines.push(contextLine(t, own, from, to, stageOrder, logs));
     // 2026-12-15 (owner, 1.5.0 item 30): the workers of each stage, from the main session logs and the proof records; no
     // line when no counted worker started inside the task's time.
     if (t) {
       try {
-        const proofs = loopStretches(t.dir, { notes: t.notes }).filter((s) => s.stage === 'proof');
-        lines.push(...workerLines(logs, { lo: from, hi: to, proofs, notes: t.notes || t.dir }));
+        const stretches = loopStretches(t.dir, { notes: t.notes });
+        lines.push(...workerLines(logs, { lo: from, hi: to, proofs: stretches.filter((s) => s.stage === 'proof'), notes: t.notes || t.dir }));
+        const where = placedLine(stretches);   // 2026-12-16 (owner, family 54)
+        if (where) lines.push(where);
       } catch { /* the report stands without it */ }
     }
-    // C20: the wait on the background suite, from this task's own notes folder only (a timer folder names none).
-    try { const suite = suiteWaitLine(t ? t.notes : dir, from, to); if (suite) lines.push(suite); } catch { /* the report stands without it */ }
+    // C20: the wait on the background suite, from this task's own notes folder only; round 2 (C806): a notes folder that
+    // holds timer.tsv itself is read the same way.
+    try { const suite = suiteWaitLine(t ? t.notes || t.dir : dir, from, to); if (suite) lines.push(suite); } catch { /* the report stands without it */ }
     // 2026-12-15 (owner, 1.5.0 item 45): the project facts this task reused and the ones it learned again, and why
     // (<notes>/project-facts.json, written by `sanad.mjs start`); no line when the task saved none.
     try { const facts = factsReportLine(t ? (t.notes || t.dir) : dir); if (facts) lines.push(facts); } catch { /* the report stands without it */ }
@@ -826,7 +816,11 @@ export function taskReport(dir, { transcript = '', transcripts = null, now = new
     from = t.marks[0].at.getTime();
     const last = t.marks[t.marks.length - 1];
     to = t.isEnd(last) ? last.at.getTime() : now.getTime();
-    if (!size && t.notes) { try { size = fs.readFileSync(path.join(t.notes, 'size.txt'), 'utf8').trim().toLowerCase(); } catch { size = ''; } }
+    // Codex re-check (family 23): on a split task the size is the current PR's (its size-pr<k>.json), never the task's
+    // size.txt, which holds the last PR sized; with no record of this PR, no size and no aim.
+    const split = !size && t.notes ? sizeRecord(t.notes) : { split: false };
+    if (split.split) size = split.rec && typeof split.rec.saved === 'string' ? split.rec.saved : '';
+    else if (!size && t.notes) { try { size = fs.readFileSync(path.join(t.notes, 'size.txt'), 'utf8').trim().toLowerCase(); } catch { size = ''; } }
     // 2026-12-15 (owner, 1.5.0 item 10): the waits are named in the brackets (the owner's apart from the rest), so they are
     // no longer a stage of the list; the aim has four rows (aimText). The whole-task line keeps the total.
     const shown = [...t.byStage].filter(([name, n]) => name !== 'waiting' && n >= 0.05).sort((a, b) => b[1] - a[1]);

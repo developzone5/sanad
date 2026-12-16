@@ -46,12 +46,13 @@ test('[family 24, E11] PR 2 of a split task starts with its own plan and tests-f
   write(`${notes}/check.md`, '- [T1] the limit comes from the setting\n- [T2] the page shows it\n');
   write(`${notes}/places.md`, '# Places\n'); write(`${notes}/siblings.md`, '# Second look\n');
   write(`${notes}/size.txt`, 'small\n');
-  write(`${notes}/size.json`, JSON.stringify({ tool: 'small', saved: 'small', files: ['src/limit.mjs'], names: [], at: '2026-12-15T09:00:00Z' }) + '\n');
+  // Round 2: a split task's record lives in its PR's own file, with the integer PR and the branch it was made on.
+  write(`${notes}/size-pr1.json`, JSON.stringify({ tool: 'small', saved: 'small', files: ['src/limit.mjs'], names: [], pr: 1, branch: 'feature/limit', at: '2026-12-15T09:00:00Z' }) + '\n');
   assert.equal(split('--notes', notes, '--prs', '2', '--current', '1', '--lines', '1=T1;2=T2').status, 0);
   write(`${repo}/src/limit.mjs`, 'export const limit = (env) => Number(env.ORDER_LIMIT);\n');
   git(repo, 'add', '-A'); git(repo, 'commit', '-qm', 'feat: the order limit comes from a setting');
   const pr1 = git(repo, 'rev-parse', 'HEAD');
-  write(`${notes}/review-pin.json`, JSON.stringify({ pins: [{ round: 1, kind: 'full', commit: pr1, at: '2026-12-15T10:00:00Z', seats: [] }] }) + '\n');
+  write(`${notes}/review-pin.json`, JSON.stringify({ pins: [{ round: 1, kind: 'full', pr: 1, commit: pr1, at: '2026-12-15T10:00:00Z', seats: [] }] }) + '\n');
   git(repo, 'push', '-q', '-u', 'origin', 'feature/limit');
   const one = facts();
   assert.equal(one.pushed, true, 'PR 1 is pushed');
@@ -65,7 +66,7 @@ test('[family 24, E11] PR 2 of a split task starts with its own plan and tests-f
   assert.ok(!due.includes('after-push'), due.join(', '));
   assert.equal(due[0], 'size', `PR 2 starts with its own plan: ${due.join(', ')}`);
   // PR 2's plan record (as sanad.mjs size saves it: the PR number and the commit it was made on): the tests-fix step is due.
-  write(`${notes}/size.json`, JSON.stringify({ tool: 'small', saved: 'small', files: ['src/page.mjs'], names: [], pr: 2, head: pr1, at: '2026-12-15T11:00:00Z' }) + '\n');
+  write(`${notes}/size-pr2.json`, JSON.stringify({ tool: 'small', saved: 'small', files: ['src/page.mjs'], names: [], pr: 2, branch: 'feature/limit', head: pr1, at: '2026-12-15T11:00:00Z' }) + '\n');
   write(`${notes}/rests-on.md`, '# What this change rests on\n- [rests on it] the setting ORDER_LIMIT is set on every server | checked: the deploy file of the test server\n');
   write(`${notes}/promises.md`, '# What this change promises\n- the page never shows a limit below one | test: page.test.mjs shows one for a zero setting\n');
   f = facts();
@@ -88,7 +89,7 @@ test('[family 24, E11] PR 2 of a split task starts with its own plan and tests-f
   const ctx = { gate: '/g', repo, notes, base: 'origin/staging', engine: 'claude', size: 'small', lane: 'small', sides: [] };
   assert.doesNotMatch(steps.render(steps.due(f), ctx, f).join('\n'), /--recheck/);
   git(repo, 'push', '-q', 'origin', 'feature/limit');
-  write(`${notes}/review-pin.json`, JSON.stringify({ pins: [{ round: 1, kind: 'full', commit: pr1, at: '2026-12-15T10:00:00Z', seats: [] }, { round: 1, kind: 'full', pr: 2, commit: git(repo, 'rev-parse', 'HEAD'), at: '2026-12-15T12:00:00Z', seats: [] }] }) + '\n');
+  write(`${notes}/review-pin.json`, JSON.stringify({ pins: [{ round: 1, kind: 'full', pr: 1, commit: pr1, at: '2026-12-15T10:00:00Z', seats: [] }, { round: 1, kind: 'full', pr: 2, commit: git(repo, 'rev-parse', 'HEAD'), at: '2026-12-15T12:00:00Z', seats: [] }] }) + '\n');
   f = facts();
   assert.equal(f.pins.length, 1, 'only PR 2\'s own pin counts');
   assert.equal(f.pushed, true, 'PR 2 pushed under PR 2 counts');

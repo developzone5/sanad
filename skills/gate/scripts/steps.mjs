@@ -237,11 +237,8 @@ export const waitStatusText = (c, job, mark) => {
   return `waiting on it: ${mark ? `right after you start it, note its start once: ${wait} --started; then ` : ''}each time you wait, run ${wait} (Bash timeout 600000; run it again while it says the job still runs). Past one minute of waiting each call prints one WAITING line (what it waits for, since when, how long it took last time), and a SLOW line with the one command to look at it once it has run twice its last time: show the WAITING line as your one progress line and update it in place each minute, never as a new line. Nothing is stopped by it`;
 };
 const ciLine = (f) => (!textLane(f) && f.suite.ciAnswer && f.suite.ciAnswer.line ? [{ text: f.suite.ciAnswer.line, plain: true }] : []);
-// 2026-12-15 (owner, 1.5.0 item 40): "A failure in a test the change does not touch is rerun once on the base commit by the
-// tool, in the background: if it fails there too it goes to the end list as "old failure, not from this change" with one
-// line, and never blocks. If it passes on the base, it is ours and blocks." evidence.mjs does it inside the suite's own run
-// (old-failures.mjs); the step says what its lines mean, so the builder never proves an old failure by hand.
-export const OLD_FAILURE_STEP = (c) => `if the suite fails: the tool itself runs each failing test whose test file this change does not touch once on the base commit, in the same background run, and keeps the base results in ${note(c, 'baseline.json')} for the task. OLD FAILURE: it fails there too — old failure, not from this change: it goes on the end list and does not block (the receipt counts as passed when every failure is old). FROM THIS CHANGE: its test file is changed, or it passes on the base — it is ours and blocks: fix it. NOT CHECKED: it could not be named or run there for certain — it blocks. Never prove an old failure by hand`;
+// 2026-12-16 (Codex review PR 113, family 3): the old-failure credit is gone. A failing suite stays failed, as on main.
+export const OLD_FAILURE_STEP = () => 'if the suite fails: it stays failed and blocks, whichever test fails; fix it, then run it again';
 const suiteLines =(c, f) => (f.suite.ci
   ? [...ciLine(f), { text: textLane(f) ? TEXT_NO_SUITE : `left to CI: ${f.suite.ci}`, plain: true },
     ...(f.suite.focused ? [] : [{ text: `the focused tests, once, through the evidence helper, on this tree: ${f.suite.focusedRun || `first name the test command: ${tool(c, 'sanad.mjs')} start --repo ${p(c.repo)} --notes ${p(c.notes)} --side <name> -- <test command>`}`, plain: true },
@@ -607,10 +604,9 @@ export const STEPS = [
   { id: 'promises', loop: 'Step 1, item 8', lanes: ALL, beside: 'design-choice',
     done: (f) => Boolean(f.promises && f.promises.ok),
     lines: (c) => promisesCodeLines(c) },
-  // 2026-12-16 (Codex review PR 113, family 24): on a split task only the commits of the current PR count (prAhead, from
-  // sanad.mjs readFacts); a task that is one PR has none, so ahead counts as before.
+  // 2026-12-16 (Codex review PR 113, family 24): on a split task git.ahead counts only the current PR's commits (sanad.mjs readFacts).
   { id: 'tests-fix', loop: 'Step 3, items 1-2', lanes: ALL,
-    done: (f) => (Number.isInteger(f.git.prAhead) ? f.git.prAhead : f.git.ahead) > 0 || f.git.changed,
+    done: (f) => f.git.ahead > 0 || f.git.changed,
     lines: (c, f) => [...designChangeLines(c), { text: 'write the fix of the rule in every place that shares it: each place on the list and any other with that rule or data', plain: true },
       // 2026-12-15 (owner, 1.5.0 item 43): a full behaviour list starts two workers together; else one line says why not.
       ...(twoWorkers(f) ? twoWorkerLines(c, f) : [oneWorkerLine(f)]),

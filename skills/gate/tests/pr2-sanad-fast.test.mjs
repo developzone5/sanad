@@ -4,6 +4,7 @@
 // - item 5: a short owner reply ("go", "ok", "تم") is accepted where sanad.mjs and lines.mjs read the owner's words.
 // - item 6: the budget and the round count are shown, never enforced.
 // - item 8: sanad.stopRound, sanad.lateCheckLines and sanad.outsideList are retired: one still set changes nothing.
+import './safe-env.mjs';
 import './neutral-git-config.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -208,7 +209,24 @@ test('item 5: the owner\'s short reply is accepted: a one-word size-down and a o
   // The owner's Arabic go on the plan drops a background sentence too; a "No." still does not.
   const file = path.join(fx.dir, 'lines.md');
   fs.writeFileSync(file, text);
-  const go = spawnSync(process.execPath, [path.join(scripts, 'lines.mjs'), '--drop', 'T2', '--go', 'تم', '--out', file], { encoding: 'utf8', windowsHide: true });
+  // 2026-12-16 (Codex review PR 113, family 28, wave 2): the go on the plan counts only as his plain yes to the plan's
+  // saved question (ask-yn in the lines file's folder), right after Sanad's message that ends with it. The go alone, with
+  // no session log, drops nothing (NOT SURE).
+  const PLAN_Q = 'Go with this plan?';
+  // 2026-12-16 (Codex review PR 113, family 28, round 2): the question is saved for the plan (--for plan).
+  const plan = spawnSync(process.execPath, [path.join(scripts, 'notes.mjs'), 'ask-yn', '--question', PLAN_Q, '--for', 'plan', '--notes', fx.dir], { encoding: 'utf8', windowsHide: true });
+  assert.equal(plan.status, 0, plan.stdout + plan.stderr);
+  const alone = spawnSync(process.execPath, [path.join(scripts, 'lines.mjs'), '--drop', 'T2', '--go', 'تم', '--out', file], { encoding: 'utf8', windowsHide: true });
+  assert.equal(alone.status, 2, alone.stdout + alone.stderr);
+  assert.match(alone.stderr, /NOT SURE/);
+  assert.equal(fs.readFileSync(file, 'utf8'), text);
+  const planAt = Date.now() + 2000;
+  const planLog = path.join(fx.dir, 'plan-log.jsonl');
+  fs.writeFileSync(planLog, [
+    { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: `T2: background, no check\n${PLAN_Q}` }] }, timestamp: new Date(planAt).toISOString() },
+    { type: 'user', message: { role: 'user', content: 'تم' }, timestamp: new Date(planAt + 1000).toISOString(), origin: { kind: 'human' }, userType: 'external', promptId: 'plan' },
+  ].map((r) => JSON.stringify(r) + '\n').join(''));
+  const go = spawnSync(process.execPath, [path.join(scripts, 'lines.mjs'), '--drop', 'T2', '--go', 'تم', '--out', file, '--transcript', planLog], { encoding: 'utf8', windowsHide: true });
   assert.equal(go.status, 0, go.stderr);
   assert.match(fs.readFileSync(file, 'utf8'), /^T2\. \[dropped by the user: "background, no check; the owner's go on the plan: تم"\] Show it once$/m);
   const no = spawnSync(process.execPath, [path.join(scripts, 'lines.mjs'), '--drop', 'T1', '--go', 'No.', '--out', file], { encoding: 'utf8', windowsHide: true });

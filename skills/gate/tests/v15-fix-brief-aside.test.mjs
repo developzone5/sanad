@@ -21,7 +21,8 @@ test('[family 25] the review brief: a set-aside C number closes no place; a live
   const write = (outcome) => fs.writeFileSync(file, ['# Places', '', `Repo: ${repo.replace(/\\/g, '/')}`, 'Names: dueLabel', '',
     `P1 · dueLabel · src/a.mjs · (file) · lines 1 → ${outcome}`, 'P2 · dueLabel · src/b.mjs · (file) · lines 1 → C1', ''].join('\n'));
   const checkText = '- [T1] one line of this PR\n- [set aside: PR 2 of 2] [T2] a line of the later PR\n';
-  const aside = new Set(checkRows(checkText).filter((r) => r.aside).map((r) => r.n));
+  // Round 2 (family 23): the mark counts with the saved split that holds T2 for PR 2 (readSplit's shape).
+  const aside = new Set(checkRows(checkText, { prs: 2, current: 1, lines: { T1: 1, T2: 2 } }).filter((r) => r.aside).map((r) => r.n));
   assert.deepEqual([...aside], [2]);
   write('C2');
   const refused = placesRefusal({ measured: 'small', list: readPlaces(file), file, checkCount: 2, repo, aside });

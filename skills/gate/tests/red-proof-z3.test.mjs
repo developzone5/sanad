@@ -32,7 +32,10 @@ test('a failure in one test file never credits a test of another file', () => {
   const inNew = { file: 'src/new.test.js', line: 3, titles: ['suite', 'works'] };
   assert.deepEqual(redOldTests([inNew], ['src/old.test.js > suite > works']), []);
   assert.deepEqual(redOldTests([inNew], ['src' + String.fromCharCode(92) + 'new.test.js > suite > works']).map(x => x.title), ['works']);
-  assert.deepEqual(redOldTests([inNew], ['new.test.js > suite > works']).map(x => x.title), ['works']);
+  // 2026-12-16 (Codex review PR 113 round 2, family 7: F8): a relative printed path is the test's file only from the proof
+  // folder it ran in; with no folder, "new.test.js" is another file than "src/new.test.js".
+  assert.deepEqual(redOldTests([inNew], ['new.test.js > suite > works']), []);
+  assert.deepEqual(redOldTests([inNew], ['new.test.js > suite > works'], { cwd: 'src' }).map(x => x.title), ['works']);
   // No file in the name: the old rule stays.
   assert.deepEqual(redOldTests([inNew], ['suite > works']).map(x => x.title), ['works']);
 });

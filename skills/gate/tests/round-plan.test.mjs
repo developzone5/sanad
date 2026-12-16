@@ -1,6 +1,7 @@
 // 2026-12-02 (owner, test 7 problem 4): the round's routine commands are the whole round's, in order, and the tool writes
 // the test specs. 2026-12-07 (owner, speed part 1, tasks 1 and 2): they run in one shell job, `sanad.mjs round`, that the
 // main session starts itself in the background; no worker agent runs them. roundPlan gives each batch of that job.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

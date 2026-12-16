@@ -8,6 +8,7 @@
 // run, its time is kept; the second shows it, and past twice that time says SLOW with the one command to look at it,
 // while a real process beside it keeps running. No test waits on a clock: the minute is an injected clock.
 // Temp folders only: a state folder, a home and an empty git config of this test's own; no real session folder is read.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

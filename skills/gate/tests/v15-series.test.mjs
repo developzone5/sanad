@@ -16,6 +16,7 @@
 // or the fault still there keeps the finding a blocker.
 // GitHub is a script of this test's own (SANAD_GH, as pr-watch.mjs reads it): it answers each PR (its text, state and head
 // commit) from a scenario file and writes every PR text change to a log. No network; temp folders only; no time limit.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

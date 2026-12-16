@@ -4,6 +4,7 @@
 // split.mjs --handover writes <notes>/handover.md from a real temp repository and notes folder; run-steps.mjs `end` writes
 // it on a split task and never on a task that is one PR. Temp folders only (a temp SANAD_STATE_DIR); the end steps run
 // stand-ins of sanad.mjs and notes.mjs from a temp gate folder.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

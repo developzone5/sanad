@@ -85,7 +85,7 @@ for (const [stack, sides] of [['a server change', [{ name: 'server', cwd: '', te
     const ready = readyBlock(t, sides);
     const at = (re) => { const i = ready.findIndex((l) => re.test(l)); assert.ok(i >= 0, `${re} in the ready step:\n${ready.join('\n')}`); return i; };
     const show = at(/^ {2}\$ node \S*before-now\.mjs show --repo \S+ --notes \S+$/);
-    const find = at(/^ {2}\$ node \S*try-it\.mjs find --repo \S+$/), check = at(/^ {2}\$ node \S*sanad\.mjs push-check --repo \S+$/), ask = at(/^ {2}\$ node \S*notes\.mjs ask-yn /);
+    const find = at(/^ {2}\$ node \S*try-it\.mjs find --repo \S+$/), check = at(/^ {2}\$ node \S*sanad\.mjs push-check --repo \S+(?: --base \S+)?$/), ask = at(/^ {2}\$ node \S*notes\.mjs ask-yn /);
     assert.ok(show < find && find < check && check < ask, ready.join('\n'));
     assert.match(ready[show + 1], /^ {2}write \S*before-now\.md first, in the owner's language: the table "\| before \| now \|" with one row per behaviour that changed \(plain words, no code\), "Files worth reading:" with one or two "- <file> — <why>" lines, "Outside the repo for deploy:" with its lines or one line that says nothing; the chat shows the printed summary by itself, as it is, before the way to try it$/, ready.join('\n'));
 

@@ -1,6 +1,7 @@
 // 2026-11-28 (owner, batch b task 1): "ready" says yes only on records the guards trust — the evidence receipt of the exact
 // tree the session shows and the scanner read as passing, the proof record, the hooks' review record and the scanner's
 // reviewer runs, and a whole pre-review run whose run the session shows. Never on a file in the notes folder.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync, execFileSync } from 'node:child_process';

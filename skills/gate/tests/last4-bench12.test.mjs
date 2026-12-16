@@ -7,6 +7,7 @@
 // Item 5 (problem 1, end-list item 3): a dropped ticket line needs no Check line; an end-list note whose work is done is not asked.
 // Item 6 (problem 2): a touched place closes through a [C<k>] test that loads its file; the round checks places before pre-review.
 // Item 7 (problem 6): `notes.mjs decide --kind design --words go` works when "go" is the owner's whole message.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -269,8 +270,9 @@ test('[item 6] a task started without --base: the checks that read the places li
 const DESIGN_Q = 'Take the small design?';
 const sanadSays = (text, at) => JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] }, timestamp: at }) + '\n';
 const ownerSays = (text, at) => JSON.stringify({ type: 'user', message: { role: 'user', content: text }, timestamp: at }) + '\n';
+// 2026-12-16 (Codex review PR 113, family 28, round 2): a design decision takes only a question saved for it (--for design).
 const askSaved = (notes) => {
-  const r = spawnSync(process.execPath, [path.join(scripts, 'notes.mjs'), 'ask-yn', '--question', DESIGN_Q, '--notes', notes], { encoding: 'utf8', windowsHide: true });
+  const r = spawnSync(process.execPath, [path.join(scripts, 'notes.mjs'), 'ask-yn', '--question', DESIGN_Q, '--for', 'design', '--notes', notes], { encoding: 'utf8', windowsHide: true });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   const base = Date.now() + 2000;
   return (i) => new Date(base + i * 1000).toISOString();
@@ -283,16 +285,19 @@ test('[item 7] decide --kind design --words go works when "go" is the owner\'s w
     fs.mkdirSync(dir, { recursive: true });
     const at = askSaved(dir);
     const file = path.join(root, `s-${++cases}.jsonl`);
-    fs.writeFileSync(file, texts.map(([who, text], i) => (who === 'sanad' ? sanadSays(text, at(i)) : ownerSays(text, at(i)))).join(''));
+    // 'owner-before': his message typed before the question was saved (round 2: the question is saved after it).
+    fs.writeFileSync(file, texts.map(([who, text], i) => (who === 'sanad' ? sanadSays(text, at(i)) : ownerSays(text, at(who === 'owner-before' ? -100 : i)))).join(''));
     const r = spawnSync(process.execPath, [path.join(scripts, 'notes.mjs'), 'decide', '--kind', 'design', '--words', words, '--notes', dir, '--transcript', file], { encoding: 'utf8', windowsHide: true });
     return { code: r.status, out: r.stdout + r.stderr };
   };
   const asked = ['sanad', 'Two designs: the small one and the full one.\n' + DESIGN_Q];
-  for (const message of ['go', 'Go.', ' go! ']) {
-    const r = decide('go', asked, ['owner', message]);
+  for (const message of ['go', 'Go', ' go ']) {
+    const r = decide(message.trim(), asked, ['owner', message]);
     assert.equal(r.code, 0, message + '\n' + r.out);
     assert.match(r.out, /DECIDED: D\d+ · design/);
   }
+  // 2026-12-16 (Codex review PR 113, family 28, round 2): the words given must equal his whole message, with no end mark.
+  for (const message of ['Go.', ' go! ']) assert.equal(decide('go', asked, ['owner', message]).code, 1, message);
   const inside = decide('go', asked, ['owner', 'go on with the rest after the tests']);
   assert.equal(inside.code, 1, inside.out);
   assert.match(inside.out, /^REFUSED: /m);
@@ -301,7 +306,7 @@ test('[item 7] decide --kind design --words go works when "go" is the owner\'s w
   const earlier = decide('go', asked, ['owner', 'go'], ['owner', 'here is a new plan: split the page in two']);
   assert.equal(earlier.code, 1, earlier.out);
   assert.doesNotMatch(earlier.out, /DECIDED:/, 'nothing is saved');
-  const newest = decide('go', ['owner', 'wait, change the plan first'], asked, ['owner', 'go']);
+  const newest = decide('go', ['owner-before', 'wait, change the plan first'], asked, ['owner', 'go']);
   assert.equal(newest.code, 0, newest.out);
   // The same "go" with no saved question before it is not sure: nothing is saved.
   const dir = path.join(root, `n7-${++cases}`);

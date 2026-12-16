@@ -10,6 +10,7 @@
 // (second-pc-fixture.mjs) in this test's own temp task and state folders. Each run there is an ssh check through
 // evidence.mjs (its program: Node under the name ssh, which writes RUN to the same call log), a sync (remote-sync.sh) or a
 // proof (red-proof.mjs, which syncs first).
+import './safe-env.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -40,6 +41,8 @@ const BASH = gitBash();
 // 2026-12-16 (Codex review PR 113, families 16 and 17): the hold is one encoded PowerShell command there (read, compare
 // and write under a lock); this fake keeps the command it got (hold-cmd.txt) and answers that another task's later hold
 // (2099) is kept. A stopped database this task started is started by its recorded name (docker start db), never by its Up.
+// 2026-12-16 round 2 (family 16): an inspection that asks for {{.Name}} (docker inspect --type container) gets "/db " first,
+// as docker prints a container's name.
 const FAKE_SSH = `#!/usr/bin/env bash
 d="$(dirname "$0")"
 cmd="\${@: -1}"
@@ -47,7 +50,7 @@ echo "ssh $cmd" >> "$d/calls.log"
 case "$cmd" in
   "echo ok") echo ok ;;
   *"docker info"*) echo 27.1.0 ;;
-  *"docker inspect"*" db") cat "$d/db-state" ;;
+  *"docker inspect"*" db") case "$cmd" in *'{{.Name}}'*) printf '/db ' ;; esac; cat "$d/db-state" ;;
   "docker start db") [ -f "$d/db-stuck" ] || echo 'running 0 healthy' > "$d/db-state" ;;
   *"docker logs --tail 20 db"*) echo 'mysqld: cannot open the data folder' ;;
   "powershell "*-EncodedCommand*) printf '%s\\n' "$cmd" > "$d/hold-cmd.txt"; echo 'KEPT 2099-01-01T00:00:00Z' ;;

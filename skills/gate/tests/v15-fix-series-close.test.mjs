@@ -123,6 +123,7 @@ test('[family 27] an open sibling with no recheck on the combined code: the find
 test('[family 27] open sibling and a recheck of the combined code of now that finds the fault gone: closed by the sibling, with the merge-order line', () => {
   const sc = scenario(OPEN3());
   const file = findings();
+  assert.equal(close(file, sc).code, 1, 'the recheck of F1 starts');
   const r = close(file, sc, ['--combined', COMBINED13, '--result', 'gone', ...HOW]);
   assert.equal(r.code, 0, r.out);
   assert.match(r.out, /^CLOSED BY PR #13: src\/routes\.js:3 — closed by PR #13; merge together or in order$/m, r.out);
@@ -180,4 +181,105 @@ test('[family 27] the review brief tells the reviewer to run the recheck on the 
   assert.match(SERIES_RULE, /keep the finding as its note at its severity/);
   assert.doesNotMatch(SERIES_RULE, /in place of a note/);
   assert.doesNotMatch(SERIES_RULE, /removes or changes the line|real diff/);
+});
+
+// 2026-12-16 (Codex review PR 113, family 27, round 2): the rule made narrower. This PR is never its own sibling; a refused
+// close run (a missing argument included) removes the old closed-by mark; the report asks GitHub again before it shows a
+// closure, and shows none when it cannot read that the sibling is open with the same combined code.
+test('[family 27 r2] a PR that lists its own address in its block is never its own sibling: --by this PR keeps the finding a blocker', () => {
+  const self = BODY1.replace('- PR 2 of 3: https://github.com/shop/api/pull/12', `- PR 2 of 3: ${URL1}`);
+  const sc = scenario({ 11: pr(self, HEAD1) });
+  const file = findings();
+  const r = close(file, sc, ['--combined', tree(HEAD1, HEAD1), '--result', 'gone', ...HOW], '11');
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /^BLOCKER STAYS: src\/routes\.js:3 — PR #11 is this PR: a PR never closes its own finding/m, r.out);
+  assert.equal(saved(file).closedBy, undefined);
+});
+
+test('[family 27 r2] a close run refused for a missing argument removes the earlier closed-by mark', () => {
+  for (const drop of ['--by', '--repo', '--pr']) {
+    const file = findings({ closedBy: { pr: 13, order: 'MERGE ORDER: old', combined: COMBINED13 } });
+    const all = { '--repo': repo, '--pr': URL1, '--by': '13' };
+    const args = ['close', '--file', file, '--id', 'F1', ...Object.entries(all).filter(([k]) => k !== drop).flat()];
+    const r = run('pr-findings.mjs', args, scenario(OPEN3()));
+    assert.equal(r.code, 2, `${drop}: ${r.out}`);
+    assert.match(r.out, /REFUSED: close needs/, r.out);
+    assert.equal(saved(file).closedBy, undefined, `${drop}: the old closed-by mark is removed`);
+  }
+});
+
+test('[family 27 r2] the report asks GitHub again: a sibling closed since, a combined tree that moved, or GitHub not answering shows no closure', () => {
+  const sc = scenario(OPEN3());
+  const file = findings();
+  assert.equal(close(file, sc).code, 1, 'the recheck of F1 starts: the tool names the combined tree');
+  assert.equal(close(file, sc, ['--combined', COMBINED13, '--result', 'gone', ...HOW]).code, 0);
+  assert.match(report(file, sc), /closed by PR #13; merge together or in order/);
+  const gone = [
+    ['abandoned', scenario({ 11: pr(BODY1, HEAD1), 13: pr('PR 3', HEAD3, 'closed', false) }), /PR #13 is closed, not open/],
+    ['moved', scenario({ 11: pr(BODY1, HEAD1), 13: pr('PR 3', HEAD2) }), /the recheck was on/],
+    ['no answer', scenario({}), /could not be read/],
+  ];
+  for (const [name, sc2, why] of gone) {
+    const rep = report(file, sc2);
+    assert.doesNotMatch(rep, /closed by PR #13; merge together|CLOSED BY ANOTHER PR|MERGE ORDER/, `${name}: ${rep}`);
+    assert.match(rep, /^ {3}not closed by PR #13 now — BLOCKER STAYS: src\/routes\.js:3 — /m, `${name}: ${rep}`);
+    assert.match(rep, why, `${name}: ${rep}`);
+  }
+  // A saved mark without the recheck's record (an older file) shows no closure either.
+  const old = findings({ closedBy: { pr: 13, order: 'MERGE ORDER: old' } });
+  const rep = report(old, sc);
+  assert.doesNotMatch(rep, /closed by PR #13; merge together|MERGE ORDER/, rep);
+  assert.match(rep, /not closed by PR #13 now — the saved mark holds no recheck to ask GitHub about again/, rep);
+});
+
+// 2026-12-16 (Codex recheck PR 113, family 27, round 2): the closure rests only on what the tools record. A verdict counts
+// only on the combined tree the tool named for this very finding (its own started recheck); a series block that is not a
+// whole series with this PR in it names no sibling; a close run missing an argument's value removes the old mark; the
+// report shows the merge order GitHub gives now.
+test('[family 27 r2] a verdict counts only after this finding\'s own recheck was started on that combined tree', () => {
+  const sc = scenario(OPEN3());
+  const two = `${root}/findings-two.json`;
+  write(two, JSON.stringify({ findings: [
+    { severity: 'P0', where: 'src/routes.js:3', text: 'first', verified: 'session', session: 's1' },
+    { severity: 'P0', where: 'src/routes.js:4', text: 'second', verified: 'session', session: 's2' },
+  ], skipped: [] }) + '\n');
+  const closeId = (id, more = []) => run('pr-findings.mjs', ['close', '--file', two, '--id', id, '--repo', repo, '--pr', URL1, '--by', '13', ...more], sc);
+  assert.equal(closeId('F1').code, 1);
+  // F2's verdict on F1's tree, with no recheck of F2 started: a blocker still, nothing recorded.
+  const r = closeId('F2', ['--combined', COMBINED13, '--result', 'gone', '--how', 'ok']);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /^BLOCKER STAYS: src\/routes\.js:4 — no recheck of this finding was started on git tree [0-9a-f]+: run this close without --combined and --result first/m, r.out);
+  assert.equal(JSON.parse(fs.readFileSync(two, 'utf8')).findings[1].closedBy, undefined);
+  assert.equal(closeId('F2').code, 1);
+  assert.equal(closeId('F2', ['--combined', COMBINED13, '--result', 'gone', ...HOW]).code, 0);
+});
+
+test('[family 27 r2] a series block that is no whole series with this PR in it names no sibling', () => {
+  const lone = ['<!-- sanad-series -->', '**This PR is PR 1 of 1 of one task.**', `- PR 1 of 1: ${URL3}`, '<!-- /sanad-series -->'].join('\n');
+  const twice = BLOCK.replace('- PR 2 of 3: https://github.com/shop/api/pull/12', '- PR 3 of 3: https://github.com/shop/api/pull/12');
+  for (const body of [lone, twice]) {
+    const sc = scenario({ 11: pr(body, HEAD1), 13: pr('PR 3', HEAD3) });
+    const r = close(findings(), sc);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /^BLOCKER STAYS: src\/routes\.js:3 — PR #11's text has no whole series block/m, r.out);
+  }
+});
+
+test('[family 27 r2] a close run with an argument left without its value removes the old mark', () => {
+  const file = findings({ closedBy: { pr: 13, order: 'MERGE ORDER: old', combined: COMBINED13 } });
+  const r = run('pr-findings.mjs', ['close', '--file', file, '--id', 'F1', '--repo', repo, '--pr', URL1, '--by', '13', '--combined', COMBINED13, '--result', 'still', '--how'], scenario(OPEN3()));
+  assert.equal(r.code, 2, r.out);
+  assert.match(r.out, /REFUSED: --how needs a value/, r.out);
+  assert.equal(saved(file).closedBy, undefined);
+});
+
+test('[family 27 r2] the report gives the merge order of now, not the saved one', () => {
+  const sc = scenario(OPEN3());
+  const file = findings();
+  assert.equal(close(file, sc).code, 1);
+  assert.equal(close(file, sc, ['--combined', COMBINED13, '--result', 'gone', ...HOW]).code, 0);
+  const swapped = ['<!-- sanad-series -->', '**This PR is PR 3 of 3 of one task.**', `- PR 1 of 3: ${URL3}`, '- PR 2 of 3: https://github.com/shop/api/pull/12', '- PR 3 of 3: this PR', '<!-- /sanad-series -->'].join('\n');
+  const rep = report(file, scenario({ 11: pr(swapped, HEAD1), 13: pr('PR 3', HEAD3) }));
+  assert.match(rep, /^MERGE ORDER: merge them together, or in order: PR #13 \(PR 1 of 3\), then PR #11 \(PR 3 of 3\)$/m, rep);
+  assert.doesNotMatch(rep, /PR #11 \(PR 1 of 3\), then PR #13/, rep);
 });

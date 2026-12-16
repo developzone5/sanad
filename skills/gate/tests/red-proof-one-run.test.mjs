@@ -2,6 +2,7 @@
 // run: the new tests fail on the old code and pass on the new. That run keeps a proof entry, written only when every
 // new test failed on the old code. A run that stops in setup before any test ran leaves no entry that blocks "ready";
 // one that stops in setup after a test ran still does.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

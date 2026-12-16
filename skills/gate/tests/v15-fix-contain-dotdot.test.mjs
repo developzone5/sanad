@@ -36,6 +36,36 @@ test('F34: a folder named "..cache" inside the repository is inside it', () => {
   assert.equal(insideRepo(path.join(top, 'sub', 'facts.json'), top), true);
 });
 
+// 2026-12-16 (Codex recheck PR 113, family 37, round 2): `within` split the path on a backslash on every system, so on
+// Linux a folder named "..\cache" inside the repository read as its parent. Windows paths on Windows only, POSIX paths
+// elsewhere: a backslash is a separator only on Windows.
+test('F38: a backslash is a separator only on Windows', async () => {
+  const { within } = await import('../scripts/browser-check.mjs');
+  // POSIX: "..\cache" is one folder name inside /r.
+  assert.equal(within('/r', '/r/..\\cache/facts.json', 'linux'), true);
+  assert.equal(within('/r', '/r/..\\', 'darwin'), true);
+  assert.equal(within('/r', '/r/../cache/facts.json', 'linux'), false);
+  assert.equal(within('/r', '/other/facts.json', 'linux'), false);
+  assert.equal(within('/r', '/r', 'linux'), true);
+  // Windows: the same text is a step up, so outside.
+  assert.equal(within('C:\\r', 'C:\\r\\..\\cache\\facts.json', 'win32'), false);
+  assert.equal(within('C:\\r', 'C:\\r\\..cache\\facts.json', 'win32'), true);
+  assert.equal(within('C:\\r', 'D:\\r\\facts.json', 'win32'), false);
+});
+
+test('F38: on Linux and macOS a state folder "..\\cache" inside the repository gets no facts file', { skip: process.platform === 'win32' && 'a backslash is a separator on Windows: only CI on Linux and macOS runs this' }, () => {
+  const top = repo();
+  const was = process.env.SANAD_STATE_DIR;
+  process.env.SANAD_STATE_DIR = path.join(top, '..\\cache');
+  try {
+    assert.equal(insideRepo(path.join(top, '..\\cache', 'facts.json'), top), true);
+    const r = refreshFacts({ repo: top });
+    assert.equal(r.inside, true);
+    assert.equal(r.saved, false);
+    assert.equal(fs.existsSync(path.join(top, '..\\cache')), false);
+  } finally { process.env.SANAD_STATE_DIR = was; }
+});
+
 test('F34: a state folder named "..state" inside the repository gets no facts file', () => {
   const top = repo();
   const was = process.env.SANAD_STATE_DIR;

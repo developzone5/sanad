@@ -1,143 +1,106 @@
 import '../../../skills/gate/tests/safe-env.mjs';
-// 2026-12-16 (Codex review PR 113, family 32, D20 D21 D23 F29): the rerun scope (rerun-scope.mjs affects) and the fast
-// check's test list (helper-tests.mjs testsReading) guessed. A require('./price') with both price.mjs and price.js there
-// took the first name only (D20); `require /* c */ ('./price')` was not seen as a load at all (D21); a test that reads a
-// file through an alias (`@/price`, a tsconfig paths name) was skipped by the test list (D23); a test file that also
-// loads a path not written out was narrowed to the tests of its plain imports (F29). The rule, the same in both: a file
-// narrows only when every require/import in it is a written-out relative path that names exactly one file here, or a
-// built-in or package with no alias source in the repository; anything else is "not sure", and runs.
-// Pure functions on texts given in memory: no repository, no git, no child process.
+// 2026-12-16 (Codex review PR 113, family 32, rounds 1-4): reading source to find which tests and which proof breaks a
+// change reaches cannot be made certain (a comment, an alias, a tsconfig extends, a folder load, a file: package, a
+// renamed test function, a helper with no extension each hid a reader). So rerun-scope.mjs reads no source; it narrows
+// from the load record of a passing Node run (round 4). helper-tests.mjs is main's file (main's fast check).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { affects, aliasesIn, importsOf } from '../scripts/rerun-scope.mjs';
-import { testsReading } from '../scripts/helper-tests.mjs';
+import { affects, scopeItems, SKIP_WHY } from '../scripts/rerun-scope.mjs';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'v15-fix-rerun-guess-'));
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
-const scope = (texts) => ({ textOf: (f) => { if (!(f in texts)) throw new Error('gone'); return texts[f]; }, known: (f) => f in texts });
-const reading = (files, changed) => testsReading({ top: root, changed, files: Object.keys(files), read: (f) => files[f] });
-const byFile = (r) => Object.fromEntries(r.tests.map((t) => [t.file, t.names]));
-
-test('D20: an import that may name several files reads the change when one of them changed, and is not sure otherwise', () => {
-  const texts = {
-    'src/price.mjs': 'export const price = 1;\n',
-    'src/price.js': 'exports.price = 2;\n',
-    'src/cart.cjs': "const { price } = require('./price');\nmodule.exports = price;\n",
-    'src/one.cjs': "const { price } = require('./price.js');\nmodule.exports = price;\n",
-    'src/other.mjs': 'export const other = 3;\n',
-  };
-  assert.deepEqual(affects('src/cart.cjs', ['src/price.js'], scope(texts)), { rerun: true, why: 'src/cart.cjs imports src/price.js' });
-  const none = affects('src/cart.cjs', ['src/other.mjs'], scope(texts));
-  assert.equal(none.rerun, true, JSON.stringify(none));
-  assert.match(none.why, /^not sure: src\/cart\.cjs imports \.\/price, which may be any of src\/price\.mjs, src\/price\.js$/);
-  // A path that names one file only is still plain.
-  assert.equal(affects('src/one.cjs', ['src/other.mjs'], scope(texts)).rerun, false);
-  // The test list: the test that requires '../src/price' reads src/price.js.
-  const files = {
-    'src/price.mjs': texts['src/price.mjs'],
-    'src/price.js': texts['src/price.js'],
-    'test/price.test.cjs': "const test = require('node:test');\nconst { price } = require('../src/price');\ntest('price holds', () => { price; });\n",
-    'test/direct.test.mjs': "import test from 'node:test';\nimport { price } from '../src/price.mjs';\ntest('direct holds', () => { price; });\n",
-  };
-  const r = reading(files, ['src/price.js']);
-  assert.ok('test/price.test.cjs' in byFile(r), JSON.stringify(r));
-  assert.equal(byFile(r)['test/price.test.cjs'], null, 'not sure which file it reads: the whole file runs');
+// Codex round 3, rerun-scope.mjs:72: "the partial proof skips direct importers of changed files — cart.js requires
+// ./price.js and only price.js changes". From the record, a break runs again when one test file loaded its file and a
+// changed file; with no record, or a change the record cannot answer, every break runs. No source is read.
+test('R4: a break runs again when a recorded test loaded its file and a changed file; no record, every break', () => {
+  const textOf = () => { throw new Error('no source is read'); };
+  const record = { tests: { 'test/cart.test.js': ['test/cart.test.js', 'src/cart.js', 'src/price.js'], 'test/label.test.js': ['test/label.test.js', 'src/label.js'] }, shared: [] };
+  assert.deepEqual(affects('src/price.js', ['src/price.js'], { textOf, record }), { rerun: true, why: 'src/price.js changed' });
+  assert.deepEqual(affects('src/cart.js', ['src/price.js'], { textOf, record }), { rerun: true, why: 'test/cart.test.js loaded src/cart.js and src/price.js' });
+  assert.deepEqual(affects('src/label.js', ['src/price.js'], { textOf, record }), { rerun: false, why: SKIP_WHY });
+  assert.match(affects('src/label.js', ['src/price.js'], { textOf, record: null }).why, /^not sure: no load record/);
+  assert.match(affects('src/label.js', ['src/price.json'], { textOf, record }).why, /^not sure: src\/price\.json is not JS or TS/);
+  assert.match(affects('src/label.js', ['src/new.js'], { textOf, record }).why, /^not sure: src\/new\.js was loaded by no recorded test file/);
+  const all = scopeItems([{ file: 'src/label.js' }], ['src/price.js', 'tsconfig.json'], { textOf, record });
+  assert.equal(all[0].rerun, true, JSON.stringify(all));
+  assert.match(all[0].why, /^not sure: tsconfig\.json changed/);
 });
 
-test('D21: a require or import that is not a plain call of a written-out path is not sure', () => {
-  const texts = {
-    'src/price.js': 'exports.price = 2;\n',
-    'src/cart.cjs': "const { price } = require /* the price */ ('./price');\nmodule.exports = price;\n",
-    'src/alias.cjs': "const load = require;\nmodule.exports = load('./price');\n",
-    'src/resolve.cjs': "module.exports = require.resolve('./price');\n",
-    'src/glob.ts': "export const all = import.meta.glob('./*.js');\n",
-    'src/plain.mjs': "import fs from 'node:fs';\nimport { x } from './x.mjs';\nconst here = new URL('./x.mjs', import.meta.url);\n// a comment may require words like import\nconst s = 'require it, then import it';\nexport { fs, x, here, s };\n",
-    'src/x.mjs': 'export const x = 1;\n',
-  };
-  for (const f of ['src/cart.cjs', 'src/alias.cjs', 'src/resolve.cjs', 'src/glob.ts']) {
-    const a = affects(f, ['src/price.js'], scope(texts));
-    assert.equal(a.rerun, true, `${f}: ${JSON.stringify(a)}`);
-    assert.match(a.why, /^not sure: /, f);
-  }
-  assert.match(importsOf(texts['src/cart.cjs']).unsure, /require/);
-  assert.equal(importsOf(texts['src/plain.mjs']).unsure, '', 'static imports, import.meta.url and the words in a comment or a string are plain');
-  // The word in a comment above a real import does not take that import into a comment; createRequire from node:module
-  // bound to require is plain.
-  assert.equal(importsOf("// the import of x, used below\nimport * as x from './x.mjs';\nexport { x };\n").unsure, '');
-  assert.equal(importsOf("const { createRequire } = await import('node:module');\nconst require = createRequire(import.meta.url);\nconst x = require('./x.cjs');\n").unsure, '');
-  assert.match(importsOf("import { createRequire } from 'node:module';\nconst load = createRequire(import.meta.url);\nload('./x.cjs');\n").unsure, /createRequire/);
-  // A call written in a comment or a string still counts (the old safe side): it only makes a rerun more likely.
-  assert.match(importsOf("// require(name)\nexport const a = 1;\n").unsure, /a dynamic require/);
-  assert.equal(affects('src/plain.mjs', ['src/price.js'], scope(texts)).rerun, false);
-  // The test list: such a test file reads every change and runs whole.
+const PRICE = {
+  'src/price.js': 'exports.price = 1;\nexports.tax = 2;\n',
+  'test/direct.test.cjs': "const test = require('node:test');\nconst { price } = require('../src/price.js');\ntest('direct holds', () => { price; });\n",
+};
+
+// 2026-12-16 (Codex review PR 113, family 32, round 4: "restore every feature; simplify how it works, never what it
+// does"): item 39 narrows again, from a receipt of the run itself: a node test run recorded with NODE_V8_COVERAGE gives
+// each test file the files its process loaded, so a file: package, a folder require, a package.json imports alias and a
+// commented require are all seen as V8 resolved them. A real repository, a real recorded run, a late change.
+test('R4: the load record reruns exactly the test files that loaded a changed file; the others are skipped', async () => {
+  const { execFileSync, spawnSync } = await import('node:child_process');
+  const scope = path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/(\w:)/, '$1')), '..', 'scripts', 'rerun-scope.mjs');
+  const repo = fs.mkdtempSync(path.join(root, 'r4-'));
+  const tmp = fs.mkdtempSync(path.join(root, 'r4tmp-'));
+  const t = (load) => `const test = require('node:test');\nconst x = ${load};\ntest('t', () => { if (!x) throw new Error('none'); });\n`;
   const files = {
-    'src/price.js': texts['src/price.js'],
-    'test/direct.test.mjs': "import test from 'node:test';\nimport { price } from '../src/price.js';\ntest('direct holds', () => { price; });\n",
-    'test/comment.test.cjs': "const test = require('node:test');\nconst { price } = require /* c */ ('../src/price');\ntest('price holds', () => { price; });\n",
-    'test/plain.test.mjs': "import test from 'node:test';\ntest('nothing here', () => {});\n",
+    '.gitignore': 'node_modules/\n',
+    'package.json': '{ "name": "app", "imports": { "#price": "./src/price.js" }, "dependencies": { "shop": "file:./src" } }\n',
+    'src/price.js': 'exports.price = 1;\n', 'src/index.js': 'exports.idx = 1;\n', 'src.mjs': 'export const s = 1;\n', 'src/other.js': 'exports.other = 1;\n',
+    'test/direct.test.cjs': t("require('../src/price.js')"),
+    'test/shop.test.cjs': t("require('shop/price.js')"),
+    'test/alias.test.cjs': t("require('#price')"),
+    'test/comment.test.cjs': t("require /* price */ ('../src/price.js')"),
+    'test/dir.test.cjs': t("require('../src')"),
+    'test/far.test.cjs': t("require('../src/other.js')"),
   };
-  const r = reading(files, ['src/price.js']);
-  assert.deepEqual(Object.keys(byFile(r)).sort(), ['test/comment.test.cjs', 'test/direct.test.mjs'], JSON.stringify(r));
-  assert.equal(byFile(r)['test/comment.test.cjs'], null);
-  // A literal import() with options is a read of its file, not a miss.
-  const opt = {
-    'src/w.mjs': 'export const w = 1;\n',
-    'test/w.test.mjs': "import test from 'node:test';\ntest('w holds', async () => { await import('../src/w.mjs', {}); });\n",
-  };
-  const w = reading(opt, ['src/w.mjs']);
-  assert.deepEqual(w.whole, [], JSON.stringify(w));
-  assert.ok('test/w.test.mjs' in byFile(w));
+  for (const [f, text] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(repo, f)), { recursive: true }); fs.writeFileSync(path.join(repo, f), text); }
+  fs.mkdirSync(path.join(repo, 'node_modules'));
+  fs.symlinkSync(path.join(repo, 'src'), path.join(repo, 'node_modules', 'shop'), 'junction');
+  const git = (...a) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...a], { cwd: repo, encoding: 'utf8', windowsHide: true }).trim();
+  git('init', '-q'); git('add', '-A'); git('commit', '-qm', 'base');
+  const since = git('rev-parse', 'HEAD');
+  const env = { ...process.env, TMP: tmp, TEMP: tmp, TMPDIR: tmp };
+  delete env.NODE_TEST_CONTEXT;
+  delete env.NODE_V8_COVERAGE;
+  const run = (...a) => { const r = spawnSync(process.execPath, [scope, ...a], { cwd: repo, env, encoding: 'utf8', windowsHide: true, timeout: 120000 }); return { code: r.status, out: `${r.stdout}${r.stderr}` }; };
+  const tests = Object.keys(files).filter((f) => f.startsWith('test/'));
+  const rec = run('--record', '--repo', repo, '--', process.execPath, '--test', ...tests);
+  assert.equal(rec.code, 0, rec.out);
+  assert.match(rec.out, /^LOAD RECORD: saved /m, rec.out);
+  // A late change to src/price.js: the four tests that loaded it run again, by any of the four ways; two are skipped.
+  fs.writeFileSync(path.join(repo, 'src/price.js'), 'exports.price = 2;\n');
+  const a = run('--repo', repo, '--since', since);
+  assert.equal(a.code, 0, a.out);
+  assert.match(a.out, /^RERUN: tests test\/alias\.test\.cjs, test\/comment\.test\.cjs, test\/direct\.test\.cjs, test\/shop\.test\.cjs \(/m, a.out);
+  assert.match(a.out, /^SKIPPED: tests test\/dir\.test\.cjs, test\/far\.test\.cjs — its recorded loads hold no changed file$/m, a.out);
+  // A late change to the folder's index: only the test that required the folder runs again.
+  fs.writeFileSync(path.join(repo, 'src/price.js'), files['src/price.js']);
+  fs.writeFileSync(path.join(repo, 'src/index.js'), 'exports.idx = 2;\n');
+  const b = run('--repo', repo, '--since', since);
+  assert.match(b.out, /^RERUN: tests test\/dir\.test\.cjs \(test\/dir\.test\.cjs loaded src\/index\.js\)$/m, b.out);
+  // Not sure: a page changed, so every test file runs, said in one line.
+  fs.writeFileSync(path.join(repo, 'NOTES.md'), 'x\n');
+  assert.match(run('--repo', repo, '--since', since).out, /^RERUN: tests .*\(every test file runs: NOTES\.md is not JS or TS/m);
 });
 
-test('D23: a bare import is not sure when the repository maps import names to files; an alias always is', () => {
-  // The alias sources: tsconfig paths, package.json workspaces or imports, a bundler alias, jest moduleNameMapper.
-  const src = {
-    'tsconfig.json': '{ "compilerOptions": { "paths": { "shop/*": ["src/*"] } } }',
-    'a/package.json': '{ "name": "a", "imports": { "#price": "./src/price.js" } }',
-    'vite.config.ts': "export default { resolve: { alias: { shop: '/src' } } };\n",
-    'jest.config.js': "module.exports = { moduleNameMapper: { '^shop/(.*)$': '<rootDir>/src/$1' } };\n",
-    'b/package.json': '{ "name": "b", "jest": { "moduleNameMapper": { "^shop/(.*)$": "<rootDir>/src/$1" } } }',
-  };
-  for (const f of Object.keys(src)) assert.notEqual(aliasesIn([f], (x) => src[x]), '', `${f} is an alias source`);
-  assert.equal(aliasesIn(['package.json', 'vite.config.ts'], () => '{ "name": "plain" }'), '', 'no alias: none');
-  const files = {
-    'src/price.js': 'export const price = 2;\n',
-    'test/direct.test.mjs': "import test from 'node:test';\nimport { price } from '../src/price.js';\ntest('direct holds', () => { price; });\n",
-    'test/at.test.mjs': "import test from 'node:test';\nimport { price } from '@/price';\ntest('at holds', () => { price; });\n",
-    'test/bare.test.mjs': "import test from 'node:test';\nimport { price } from 'shop/price';\ntest('bare holds', () => { price; });\n",
-  };
-  const plain = reading(files, ['src/price.js']);
-  assert.deepEqual(Object.keys(byFile(plain)).sort(), ['test/at.test.mjs', 'test/direct.test.mjs'], 'with no alias source a bare import is a package');
-  assert.equal(byFile(plain)['test/at.test.mjs'], null);
-  const mapped = reading({ ...files, 'tsconfig.json': src['tsconfig.json'] }, ['src/price.js']);
-  assert.deepEqual(Object.keys(byFile(mapped)).sort(), ['test/at.test.mjs', 'test/bare.test.mjs', 'test/direct.test.mjs'], JSON.stringify(mapped));
-  assert.equal(byFile(mapped)['test/bare.test.mjs'], null);
-});
-
-test('F29: a test file with any unsure load runs whole, never narrowed by its plain imports', () => {
-  const files = {
-    'src/a.mjs': 'export const a = 1;\n',
-    'test/mixed.test.mjs': [
-      "import test from 'node:test';",
-      "import { a } from '../src/a.mjs';",
-      "test('direct', () => { a; });",
-      "test('by name', async () => { const n = process.env.N; await import(n); });",
-      "test('other', () => {});",
-      '',
-    ].join('\n'),
-    'test/named.test.mjs': [
-      "import test from 'node:test';",
-      "import { a } from '../src/a.mjs';",
-      "test('uses a', () => { a; });",
-      "test('does not', () => {});",
-      '',
-    ].join('\n'),
-  };
-  const r = reading(files, ['src/a.mjs']);
-  assert.equal(byFile(r)['test/mixed.test.mjs'], null, JSON.stringify(r));
-  assert.deepEqual(byFile(r)['test/named.test.mjs'], ['uses a'], 'a plain file is still narrowed to its tests');
+test('R4: with no load record, the report reruns every test file (a file: package hid a reader before)', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { main } = await import('../scripts/rerun-scope.mjs');
+  const repo = fs.mkdtempSync(path.join(root, 'r3-'));
+  const files = { ...PRICE, 'package.json': '{ "name": "app", "dependencies": { "shop": "file:./src" } }',
+    'test/shop.test.cjs': "const test = require('node:test');\nconst { price } = require('shop/price');\ntest('shop', () => { price; });\n",
+    'test/far.test.cjs': "const test = require('node:test');\ntest('far', () => {});\n" };
+  for (const [f, t] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(repo, f)), { recursive: true }); fs.writeFileSync(path.join(repo, f), t); }
+  const git = (...a) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...a], { cwd: repo, encoding: 'utf8', windowsHide: true }).trim();
+  git('init', '-q'); git('add', '-A'); git('commit', '-qm', 'base');
+  const since = git('rev-parse', 'HEAD');
+  fs.writeFileSync(path.join(repo, 'src/price.js'), 'exports.price = 3;\n');
+  const lines = [];
+  assert.equal(await main(['--repo', repo, '--since', since], (l) => lines.push(l)), 0, lines.join('\n'));
+  const out = lines.join('\n');
+  assert.doesNotMatch(out, /^SKIPPED: tests/m, out);
+  assert.match(out, /^RERUN: tests test\/direct\.test\.cjs, test\/far\.test\.cjs, test\/shop\.test\.cjs \(every test file runs: no load record/m, out);
 });

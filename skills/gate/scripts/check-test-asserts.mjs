@@ -44,7 +44,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { TEST_FILE, checkRows } from './check-ticket-lines.mjs';
+import { TEST_FILE, checkRowsOf } from './check-ticket-lines.mjs';
 import { changedTestFiles, declaredTests, enclosingTest, evidenceOf, helperCallers, proofHint, provenHas, provenTests, recordNotes, skippedLines, testSpans } from './proof-record.mjs';
 import { checkLines } from './review-brief.mjs';
 import { markNewTests } from './red-proof.mjs';
@@ -224,8 +224,9 @@ if (isMain(import.meta.url)) {
   const checkText = opt('--check') ? fs.readFileSync(opt('--check'), 'utf8') : '';
   const count = opt('--check') ? checkLines(checkText).length : 0;
   // 2026-12-16 (Codex review PR 113, series builder: set-aside check lines keep their C number): a check line set aside
-  // for another PR of the series (checkRows: aside) is asked neither a tag nor evidence here.
-  const aside = new Set(opt('--check') ? checkRows(checkText).filter((r) => r.aside).map((r) => r.n) : []);
+  // for another PR of the series (checkRows: aside) is asked neither a tag nor evidence here. Round 2 (family 23): read with
+  // the split.json of the check file's own folder (checkRowsOf), so a mark counts only when the saved split holds it.
+  const aside = new Set(opt('--check') ? checkRowsOf(opt('--check')).filter((r) => r.aside).map((r) => r.n) : []);
   const tagged = count ? taggedTests(lines, (file) => { const f = fileOf(file); return { rows: f.rows, spans: f.list }; }) : new Map();
   // One question to the proof record for every test asked about: the new tests and the tagged ones (a tag in a
   // new comment can sit on an older test, which then needs a caught break like any other).

@@ -15,17 +15,21 @@
 //     time (task.json startedAt). Each preflight writes only its own file (temp, then rename): no read-merge-write.
 //   - record is given the task remote-preflight.sh read once at its start, and writes only while the work folder's task
 //     pointer still names that task; otherwise, or when the write fails, it exits 1 ("not recorded").
-//   - list answers only what is certain: exit 0 with the labels (maybe none) when nothing is recorded or every file is a
-//     valid record; exit 3 when a file is there but cannot be read, is of another version, or the task it belongs to cannot
-//     be told. A file of an earlier task (another startedAt) counts for nothing.
+//   - list answers only what is certain: exit 0 with the labels (maybe none), or exit 3.
+// 2026-12-16 round 2 (family 16): a record is a plain file in a plain folder (lstat) naming its host, the task's start
+// time and a plain container; an earlier task's record (another real start time) is ignored, anything else is not sure.
+// It is written under a lock folder; a task that changed by the rename puts the earlier file back and fails.
 //
 // This file is never copied to the second PC.
 //
 //   node remote-services.mjs task <work folder>      prints "<startedAt><TAB><notes folder>" (exit 0), or exit 1: no task
-//   node remote-services.mjs record <work folder> <notes folder> <startedAt> <label> <container>
+//   node remote-services.mjs record <work folder> <notes folder> <startedAt> <host> <label> <container>
 //                                                    records one service for that task (exit 0), or exit 1: not recorded
 //   node remote-services.mjs list <work folder>      one label per line (exit 0; nothing when none), or exit 3: unsure
-//   node remote-services.mjs names <work folder>     "<label> <container>" per line, with list's exit codes
+//   node remote-services.mjs names <work folder> [<notes folder> <startedAt> <host>]
+//                                                    "<label> <container>" per line, with list's exit codes; with a task
+//                                                    and host, only while the pointer names that task and every record
+//                                                    was made on that host
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -38,10 +42,16 @@ export const VERSION = 1;
 export const LABELS = Object.freeze(['db', 'app']);
 // A plain container name, as remote-preflight.sh accepts it.
 const NAME = /^[A-Za-z0-9_.-]+$/;
-// The one-file record of the first 1.5.0 build (labels only). One of this task is not trusted: list answers unsure.
-const OLD_RECORD = 'remote-services.json';
+const LOCK = 'record.lock';
 
-const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
+// A plain file's JSON (lstat: a link is no record), or null.
+const readJson = (file) => { try { return fs.lstatSync(file).isFile() ? JSON.parse(fs.readFileSync(file, 'utf8')) : null; } catch { return null; } };
+const plainDir = (dir) => { const st = fs.lstatSync(dir); if (st.isSymbolicLink() || !st.isDirectory()) throw new Error(`${dir} is not a plain folder`); };
+const put = (file, data) => {
+  const temp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  try { fs.writeFileSync(temp, data, { flag: 'wx' }); fs.renameSync(temp, file); } catch (e) { fs.rmSync(temp, { force: true }); throw e; }
+};
+const CHANGED = 'the task of this work folder changed since the start';
 const sameDir = (a, b) => {
   const f = (p) => path.resolve(p).replace(/[\\/]+$/, '');
   return process.platform === 'win32' ? f(a).toLowerCase() === f(b).toLowerCase() : f(a) === f(b);
@@ -62,84 +72,85 @@ export function taskOf(top) {
 /**
  * What this task recorded. { state: 'none', labels: [], names: {} } when certain it recorded nothing; { state: 'labels',
  * labels, names: { label: container } } when every record file is valid; { state: 'unsure', why } otherwise. Never throws.
+ * `want` ({ notes, startedAt, host }): the task the caller read at its start, and the host it runs on.
  */
-export function servicesState(top) {
-  const none = { state: 'none', labels: [], names: {} };
+export function servicesState(top, want = null) {
   const unsure = (text) => ({ state: 'unsure', labels: [], names: {}, why: text });
   let notes = '';
   try { notes = taskDirOf(top) || ''; } catch (e) { return unsure(`the task pointer of ${top} could not be read (${why(e)})`); }
-  if (!notes) return none;   // no task in this work folder: none could record anything here
+  if (!notes) return want ? unsure(CHANGED) : { state: 'none', labels: [], names: {} };
   const dir = path.join(notes, RECORD);
   let files = [];
-  try { files = fs.readdirSync(dir); } catch (e) { if (e.code !== 'ENOENT') return unsure(`${dir} could not be read (${why(e)})`); }
-  const own = LABELS.filter((l) => files.includes(`${l}.json`));
-  const old = path.join(notes, OLD_RECORD);
-  const hasOld = fs.existsSync(old);
-  if (!own.length && !hasOld) return none;
+  try { plainDir(dir); files = fs.readdirSync(dir); } catch (e) { if (e.code !== 'ENOENT') return unsure(`${dir} could not be read as a plain folder (${why(e)})`); }
+  const labels = LABELS.filter((l) => files.includes(`${l}.json`));
   let startedAt = '';
-  try { const t = readTask(notes); startedAt = t && typeof t.startedAt === 'string' ? t.startedAt : ''; } catch { startedAt = ''; }
-  if (!startedAt) return unsure(`the task in ${notes} could not be read, so whose services ${dir} holds is not known`);
-  if (hasOld) {
-    const rec = readJson(old);
-    if (!rec || typeof rec.startedAt !== 'string') return unsure(`${old} could not be read`);
-    if (rec.startedAt === startedAt) return unsure(`${old} is a record of an earlier build, without container names`);
-  }
+  try { startedAt = String(readTask(notes)?.startedAt || ''); } catch { startedAt = ''; }
+  if (want && (!sameDir(notes, want.notes) || startedAt !== want.startedAt)) return unsure(CHANGED);
+  if (labels.length && !startedAt) return unsure(`the task in ${notes} could not be read, so whose services ${dir} holds is not known`);
   const names = {};
-  for (const l of own) {
-    const file = path.join(dir, `${l}.json`);
-    const rec = readJson(file);
-    if (!rec || rec.version !== VERSION || rec.label !== l || typeof rec.startedAt !== 'string' || typeof rec.container !== 'string' || !NAME.test(rec.container)) {
-      return unsure(`${file} is not a readable record of version ${VERSION}`);
+  for (const l of labels) {
+    const file = path.join(dir, `${l}.json`), rec = readJson(file);
+    // An earlier task's record (another real start time) is not this task's: ignored, never removed by hand.
+    if (rec && typeof rec.startedAt === 'string' && rec.startedAt !== startedAt && Number.isFinite(Date.parse(rec.startedAt))) continue;
+    if (!rec || rec.version !== VERSION || rec.label !== l || rec.startedAt !== startedAt || !NAME.test(String(rec.container))
+      || !/^\S+$/.test(String(rec.host)) || (want && rec.host !== want.host)) {
+      return unsure(`${file} is not a record of this task (version ${VERSION}, start ${startedAt}${want ? `, made on ${want.host}` : ''}); if no service of this task is up there, remove it`);
     }
-    if (rec.startedAt === startedAt) names[l] = rec.container;
+    names[l] = rec.container;
   }
-  const labels = LABELS.filter((l) => l in names);
-  return labels.length ? { state: 'labels', labels, names } : none;
-}
-
-/** The labels of the services this task started, in LABELS order. Throws when that cannot be told for certain. */
-export function servicesOf(top) {
-  const s = servicesState(top);
-  if (s.state === 'unsure') throw new Error(s.why);
-  return s.labels;
+  const own = LABELS.filter((l) => l in names);
+  return { state: own.length ? 'labels' : 'none', labels: own, names };
 }
 
 /**
- * Records one service of the task `task` ({ notes, startedAt }, read once by the caller at its start), only while this
- * work folder's task pointer still names that task. Throws (nothing recorded) otherwise or when the write fails.
+ * Records one service of the task `task` ({ notes, startedAt }, read once by the caller at its start) made on `host`,
+ * under a lock folder, only while this work folder's task pointer still names that task, before and after the rename.
+ * Throws (nothing recorded; a file that was there before is put back) otherwise or when the write fails.
  */
-export function recordService(top, task, label, container) {
+export function recordService(top, task, host, label, container) {
   if (!LABELS.includes(label)) throw new Error(`no such service: ${label}`);
   if (typeof container !== 'string' || !NAME.test(container)) throw new Error(`not a plain container name: ${container}`);
+  if (typeof host !== 'string' || !/^\S+$/.test(host)) throw new Error(`not a plain host name: ${host}`);
   if (!task || typeof task.notes !== 'string' || !task.notes || typeof task.startedAt !== 'string' || !task.startedAt) throw new Error('no task was read at the start');
-  const now = taskOf(top);
-  if (!sameDir(now.notes, task.notes) || now.startedAt !== task.startedAt) throw new Error('the task of this work folder changed since the start');
-  const dir = path.join(task.notes, RECORD);
-  fs.mkdirSync(dir, { recursive: true });
-  const file = path.join(dir, `${label}.json`);
-  const temp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  const same = () => { try { const now = taskOf(top); return sameDir(now.notes, task.notes) && now.startedAt === task.startedAt; } catch { return false; } };
+  if (!same()) throw new Error(CHANGED);
+  const dir = path.join(task.notes, RECORD), file = path.join(dir, `${label}.json`), lock = path.join(dir, LOCK);
+  try { fs.mkdirSync(dir); } catch (e) { if (e.code !== 'EEXIST') throw e; }
+  plainDir(dir);
+  for (const end = Date.now() + 3000; ;) {
+    try { fs.mkdirSync(lock); break; } catch (e) {
+      if (e.code !== 'EEXIST' || Date.now() > end) throw new Error(`${lock} is held by another record being written; if no preflight runs, remove that folder`);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    }
+  }
   try {
-    fs.writeFileSync(temp, JSON.stringify({ version: VERSION, label, container, startedAt: task.startedAt, at: new Date().toISOString() }, null, 2) + '\n');
-    fs.renameSync(temp, file);
-  } catch (e) { try { fs.rmSync(temp, { force: true }); } catch { /* nothing left to remove */ } throw e; }
+    let before = null;
+    try { if (!fs.lstatSync(file).isFile()) throw new Error(`${file} is not a plain file`); before = fs.readFileSync(file); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    if (!same()) throw new Error(CHANGED);
+    put(file, JSON.stringify({ version: VERSION, label, container, host, startedAt: task.startedAt, at: new Date().toISOString() }, null, 2) + '\n');
+    if (!same()) {
+      if (before === null) fs.rmSync(file, { force: true }); else put(file, before);
+      throw new Error(CHANGED);
+    }
+  } finally { fs.rmSync(lock, { recursive: true, force: true }); }
   return { label, container };
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]).toLowerCase() === path.resolve(fileURLToPath(import.meta.url)).toLowerCase();
 if (isMain) {
   const [cmd, top, ...rest] = process.argv.slice(2);
-  if ((cmd === 'list' || cmd === 'names') && top && !rest.length) {
-    const s = servicesState(top);
+  if ((cmd === 'list' && top && !rest.length) || (cmd === 'names' && top && (rest.length === 0 || rest.length === 3))) {
+    const s = servicesState(top, rest.length ? { notes: rest[0], startedAt: rest[1], host: rest[2] } : null);
     if (s.state === 'unsure') { console.error(`remote-services: unsure — ${s.why}`); process.exitCode = 3; }
     else for (const l of s.labels) console.log(cmd === 'list' ? l : `${l} ${s.names[l]}`);
   } else if (cmd === 'task' && top && !rest.length) {
     try { const t = taskOf(top); console.log(`${t.startedAt}\t${t.notes}`); } catch (e) { console.error(`remote-services: no task — ${e.message}`); process.exitCode = 1; }
-  } else if (cmd === 'record' && top && rest.length === 4) {
-    const [notes, startedAt, label, container] = rest;
-    try { recordService(top, { notes, startedAt }, label, container); console.log(`recorded ${label} ${container}`); }
+  } else if (cmd === 'record' && top && rest.length === 5) {
+    const [notes, startedAt, host, label, container] = rest;
+    try { recordService(top, { notes, startedAt }, host, label, container); console.log(`recorded ${label} ${container}`); }
     catch (e) { console.error(`remote-services: not recorded — ${e.message}`); process.exitCode = 1; }
   } else {
-    console.error(`usage: remote-services.mjs list|names|task <work folder> | record <work folder> <notes folder> <startedAt> ${LABELS.join('|')} <container>`);
+    console.error(`usage: remote-services.mjs list|task <work folder> | names <work folder> [<notes folder> <startedAt> <host>] | record <work folder> <notes folder> <startedAt> <host> ${LABELS.join('|')} <container>`);
     process.exitCode = 2;
   }
 }

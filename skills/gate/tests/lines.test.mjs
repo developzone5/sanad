@@ -104,7 +104,8 @@ test('--drop is refused with no words, with blank words, twice, for a number tha
     return file;
   };
   const notesScript = path.join(path.dirname(script), 'notes.mjs');
-  const asked = (folder) => { const r = spawnSync(process.execPath, [notesScript, 'ask-yn', '--question', QUESTION, '--notes', folder], { encoding: 'utf8', windowsHide: true }); assert.equal(r.status, 0, r.stdout + r.stderr); return Date.now() + 2000; };
+  // 2026-12-16 (Codex review PR 113, family 28, round 2): the question is saved for this line (--for "drop-line T2").
+  const asked = (folder) => { const r = spawnSync(process.execPath, [notesScript, 'ask-yn', '--question', QUESTION, '--for', 'drop-line T2', '--notes', folder], { encoding: 'utf8', windowsHide: true }); assert.equal(r.status, 0, r.stdout + r.stderr); return Date.now() + 2000; };
   for (const [short, counts] of [['skip it', false], ['   a   b  ', false], ['no', false], ['ok', true], ['yes', true]]) {
     const one = path.join(fs.mkdtempSync(path.join(root, 'drop-')), 'lines.md');
     fs.writeFileSync(one, THREE);
@@ -217,9 +218,26 @@ test('--drop T<n> --go "<the owner\'s go>" drops a background sentence with the 
   const made = run(['--from', from, '--out', out]);
   assert.equal(made.status, 0, made.stderr);
   assert.match(made.stdout, /^BACKGROUND: a sentence with nothing to prove goes in the plan as "T<n>: background, no check"; after the owner's go on that plan: node \S*lines\.mjs --drop T<n> --go "<the owner's go, quoted>" --out /m);
-  const r = run(['--drop', 'T2', '--go', 'Go.', '--out', out]);
+  // 2026-12-16 (Codex review PR 113, family 28, wave 2): the go counts only as the owner's plain yes, his whole newest
+  // message, right after Sanad's message whose last line is the plan's saved question (ask-yn). The go alone: NOT SURE.
+  const alone = run(['--drop', 'T2', '--go', 'Go.', '--out', out]);
+  assert.equal(alone.status, 2, alone.stdout + alone.stderr);
+  assert.match(alone.stderr, /NOT SURE/);
+  assert.deepEqual(droppedLines(fs.readFileSync(out, 'utf8')), [], 'a go with no saved question drops nothing');
+  const PLAN_Q = 'Go with this plan?';
+  // 2026-12-16 (Codex review PR 113, family 28, round 2): saved for the plan (--for plan); only his exact "go" counts.
+  const asked = spawnSync(process.execPath, [path.join(path.dirname(script), 'notes.mjs'), 'ask-yn', '--question', PLAN_Q, '--for', 'plan', '--notes', dir], { encoding: 'utf8', windowsHide: true });
+  assert.equal(asked.status, 0, asked.stdout + asked.stderr);
+  const after = Date.now() + 2000;
+  const log = path.join(dir, 'session.jsonl');
+  fs.writeFileSync(log, [
+    { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'T2: background, no check\n' + PLAN_Q }] }, timestamp: new Date(after).toISOString() },
+    { type: 'user', message: { role: 'user', content: 'go' }, timestamp: new Date(after + 1000).toISOString(), origin: { kind: 'human' }, userType: 'external', promptId: 'p1' },
+  ].map((e) => JSON.stringify(e) + '\n').join(''));
+  assert.equal(run(['--drop', 'T2', '--go', 'Go.', '--out', out, '--transcript', log]).status, 2, 'not his exact words');
+  const r = run(['--drop', 'T2', '--go', 'go', '--out', out, '--transcript', log]);
   assert.equal(r.status, 0, r.stderr);
-  assert.match(fs.readFileSync(out, 'utf8'), /^T2\. \[dropped by the user: "background, no check; the owner's go on the plan: Go\."\] Every other word/m);
+  assert.match(fs.readFileSync(out, 'utf8'), /^T2\. \[dropped by the user: "background, no check; the owner's go on the plan: go"\] Every other word/m);
   assert.deepEqual(droppedLines(fs.readFileSync(out, 'utf8')), [2], 'the ticket check reads it as dropped');
   assert.equal(run(['--drop', 'T1', '--go', '', '--out', out]).status, 2, 'an empty go is refused');
   const both = run(['--drop', 'T1', '--go', 'Go.', '--words', 'the owner said so', '--out', out]);

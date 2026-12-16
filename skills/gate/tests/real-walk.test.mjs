@@ -7,6 +7,7 @@
 // ends at 7 of 7." The routine work goes through three commands: `start --names`, `round` (one background shell job the
 // main session starts itself; no worker agent) and `end`. On a clean task the checks run twice: once before the review,
 // once on the final code.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';

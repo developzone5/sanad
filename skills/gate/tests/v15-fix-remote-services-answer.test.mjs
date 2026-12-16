@@ -17,11 +17,14 @@ const { remoteServicesStop } = await import('../scripts/evidence.mjs');
 
 const file = (name, text) => { const f = path.join(root, name); fs.writeFileSync(f, text); return f; };
 const ran = path.join(root, 'check-ran.txt');
+// 2026-12-16 round 2 (Codex recheck, family 16): the path is one single-quoted shell word with each quote escaped, so a temp
+// folder named like team'$(date)'files stays a name and never runs.
+const sq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 const listNone = file('list-none.mjs', '');
 const listDb = file('list-db.mjs', "console.log('db');\n");
 const listBroken = file('list-broken.mjs', "console.error('remote-services: the record cannot be read'); process.exit(3);\n");
-const checkOk = file('check-ok.sh', `echo ran > '${ran.replace(/\\/g, '/')}'\necho "REMOTE SERVICES: db is up (held 15 min)"\nexit 0\n`);
-const checkFails = file('check-fails.sh', `echo ran > '${ran.replace(/\\/g, '/')}'\nexit 1\n`);
+const checkOk = file('check-ok.sh', `echo ran > ${sq(ran.replace(/\\/g, '/'))}\necho "REMOTE SERVICES: db is up (held 15 min)"\nexit 0\n`);
+const checkFails = file('check-fails.sh', `echo ran > ${sq(ran.replace(/\\/g, '/'))}\nexit 1\n`);
 const refusal = /^REMOTE SERVICES: .* could not be checked.*; the run was not started$/;
 
 test('B8: a record that cannot be read refuses the run, never reads as "no services"', async () => {

@@ -35,6 +35,21 @@ function linesFile() {
 }
 const lines = (args) => spawnSync(process.execPath, [path.join(scripts, 'lines.mjs'), ...args], { encoding: 'utf8', windowsHide: true, env });
 const NOT_SURE = /not sure — ask the owner once more, with a plain yes/;
+// 2026-12-16 (Codex review PR 113, family 28, wave 2): the plan's question saved with ask-yn in `folder`, then a session log
+// where Sanad's message ends with it and the owner's whole reply is `go`. Returns the log's path.
+const PLAN_Q = 'Go with this plan?';
+// 2026-12-16 (Codex review PR 113, family 28, round 2): the question is saved for the plan (--for plan).
+function planGoLog(folder, go) {
+  const r = spawnSync(process.execPath, [path.join(scripts, 'notes.mjs'), 'ask-yn', '--question', PLAN_Q, '--for', 'plan', '--notes', folder], { encoding: 'utf8', windowsHide: true, env });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const after = Date.now() + 2000;
+  const file = path.join(folder, 'plan-session.jsonl');
+  fs.writeFileSync(file, [
+    { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'T2: background, no check\n' + PLAN_Q }] }, timestamp: new Date(after).toISOString() },
+    { type: 'user', message: { role: 'user', content: go }, timestamp: new Date(after + 1000).toISOString(), origin: { kind: 'human' }, userType: 'external', promptId: 'plan' },
+  ].map((e) => JSON.stringify(e) + '\n').join(''));
+  return file;
+}
 
 test('[r5 110 F2] an unquoted --go with more words than one approval is "not sure": nothing is dropped', () => {
   for (const words of [['اعتمد', 'مع', 'إبقاء', 'T2'], ['yes', 'but', 'keep', 'T2'], ['go', 'ahead', 'except', 'T2'], ['ok', 'no']]) {
@@ -54,9 +69,11 @@ test('[r5 110 F2] an unquoted --go with more words than one approval is "not sur
   assert.match(r.stderr, NOT_SURE);
   assert.equal(fs.readFileSync(out, 'utf8'), text);
   // Control: one quoted approval (one argument) still drops the line; a one-word unquoted approval is one argument too.
+  // 2026-12-16 (Codex review PR 113, family 28, wave 2): the approval counts only as the owner's whole newest message right
+  // after Sanad's message whose last line is the plan's saved question (ask-yn): the control gives it that log.
   for (const go of ['اعتمد', 'yes', 'go ahead', 'نعم', 'موافق']) {
     const { out: o } = linesFile();
-    const ok = lines(['--drop', 'T2', '--go', go, '--out', o]);
+    const ok = lines(['--drop', 'T2', '--go', go, '--out', o, '--transcript', planGoLog(path.dirname(o), go)]);
     assert.equal(ok.status, 0, `--go "${go}" is a plain yes: ${ok.stderr}`);
     assert.match(fs.readFileSync(o, 'utf8'), /^T2\. \[dropped by the user: "background, no check; the owner's go on the plan: /m);
   }

@@ -2,6 +2,7 @@
 // D5: a short reply ("go", "yes", "ok", "keep") counts only as the owner's whole NEWEST reply, typed after the note it
 // answers; an open reviewer note still needs 8 characters on every path; an unreadable session log is a refusal; the
 // TASK REPORT is printed once per task, after a gate that passed. Every log and folder here is a fake one in a temp folder.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

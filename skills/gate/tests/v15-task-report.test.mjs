@@ -128,10 +128,12 @@ test('[1.5.0 item 25] the report shows the context each stage added, from the ma
   const text = m.taskReport(task({ size: 'medium' }), { transcript: sessionLog() });
   assert.match(text, /^TASK REPORT: usage — /m, text);
   assert.match(text, /^TASK REPORT: context by stage \(tokens the stage added to the session's context\) — code 5,000 · review 500 · plan 1,000 · largest context 9,000$/m, text);
-  // The same from the repository's session logs (the transcripts list), with a log of another day not counted.
+  // The same with the repository's session logs (the transcripts list) beside this session's own log: the context is read
+  // from the own log only (2026-12-16, family 15, round 2), another log never adds to it.
   const other = path.join(fresh('projects'), 'other.jsonl');
   fs.writeFileSync(other, JSON.stringify({ type: 'assistant', timestamp: '2026-12-01T10:00:00.000Z', requestId: 'x', message: { id: 'mx', usage: ctx(90000, 0, 0) } }) + '\n');
-  const many = m.taskReport(task(), { transcripts: [sessionLog(), other] });
+  const log = sessionLog();
+  const many = m.taskReport(task(), { transcript: log, transcripts: [log, other] });
   assert.match(many, /^TASK REPORT: context by stage \(tokens the stage added to the session's context\) — code 5,000 · review 500 · plan 1,000 · largest context 9,000$/m, many);
 });
 
