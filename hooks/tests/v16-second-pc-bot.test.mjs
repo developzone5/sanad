@@ -9,6 +9,7 @@
 // second-pc-guard.js refuses a shell route to the second PC in that refused bot session, and allows it for a normal
 // session and for a bot session the setting allows. Everything runs in temp folders: the state folder, the Claude settings
 // folder and the session log are the test's own; no ssh runs (the hook only decides).
+import '../../skills/gate/tests/safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -122,6 +123,45 @@ test('2. a bot session without the setting: relayed words stay refused, even as 
   const normal = await pc.recordAsk(w.repo, { notes: w.notes, words: OWNER_WORDS, env: w.env });
   assert.equal(normal.ok, false);
   assert.doesNotMatch(normal.line, /bot session/);
+});
+
+// 2026-12-16 (Codex review PR 114, family 41, item P7): the task report said "one at a time on this PC" for proofs that a
+// bot session ran on the second PC: it read the record's words, and the bot's record holds none. Where a run went is read
+// only from the receipt the check writes when it binds the task to the second PC (host, task start, time); words never
+// count, and no valid receipt is "not known" (boundHost ''), never "this PC".
+test('[P7] the receipt names the host, the task start and the time; where a run went is read from it alone', async () => {
+  // The bot session the owner's setting allows: its receipt holds no words, and still names the second PC.
+  const b = work({ said: 'The bot may use the second PC.' });
+  const bot = { ...b.env, ...BOT };
+  process.env.SANAD_STATE_DIR = b.state;
+  assert.equal((await pc.recordAsk(b.repo, { notes: b.notes, words: '', env: bot })).ok, true);
+  const brec = recordOf(b);
+  assert.deepEqual([brec.host, brec.startedAt, brec.words], ['pc2', b.startedAt, '']);
+  assert.equal(pc.boundHost(b.notes), 'pc2', 'a bot receipt with no words names the second PC');
+  // The owner's own typed words in a normal session: the same receipt, the words beside it.
+  const o = work();
+  process.env.SANAD_STATE_DIR = o.state;
+  const transcript = botLog(o, `Fix the login page. ${OWNER_WORDS}`);
+  const r = await pc.recordAsk(o.repo, { notes: o.notes, words: OWNER_WORDS, env: o.env, transcript });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(recordOf(o).host, 'pc2');
+  assert.equal(pc.boundHost(o.notes), 'pc2');
+  // No valid receipt is "not known": no record, a broken one, one with words and no host, another task's, no time.
+  const file = path.join(o.notes, 'second-pc.json');
+  const put = (rec) => fs.writeFileSync(file, typeof rec === 'string' ? rec : JSON.stringify(rec));
+  const good = recordOf(o);
+  for (const [why, rec] of [
+    ['broken', '{'],
+    ['words, no host', { ...good, host: undefined }],
+    ['empty host', { ...good, host: ' ' }],
+    ['another task', { ...good, startedAt: new Date(Date.parse(good.startedAt) - 60000).toISOString() }],
+    ['no time', { ...good, at: 'later' }],
+    ['another version', { ...good, version: 2 }],
+  ]) { put(rec); assert.equal(pc.boundHost(o.notes), '', why); }
+  fs.rmSync(file);
+  assert.equal(pc.boundHost(o.notes), '', 'no record');
+  assert.equal(pc.boundHost(''), '', 'no notes folder');
+  assert.equal(pc.boundHost(path.join(o.dir, 'missing')), '', 'no task');
 });
 
 test('3. when the guard refuses, the bot session reaches the second PC by no other route; every other session is untouched', () => {

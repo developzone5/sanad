@@ -121,6 +121,10 @@ export const PARTS = [
     'v15-fix-aside-helpers.test.mjs', 'v15-fix-brief-aside.test.mjs', 'v15-fix-check-asserts-aside.test.mjs', 'v15-fix-check-numbers.test.mjs', 'v15-fix-mark-parse.test.mjs',
     'v15-fix-try-it-proof.test.mjs', 'v15-fix-worker-counts.test.mjs',
     'v16-findings-reply.test.mjs', 'v16-review-level.test.mjs', 'v16-review-services-place.test.mjs', 'v16-review-walk.test.mjs',
+    'v16-fix-fixture-git.test.mjs', 'v16-fix-remote-check.test.mjs', 'v16-fix-service-cleanup.test.mjs', 'v16-fix-service-start.test.mjs',
+    'v16-fix-review-folder.test.mjs', 'v16-fix-review-risk.test.mjs', 'v16-fix-review-tests.test.mjs', 'v16-fix-review-ci.test.mjs',
+    'v16-fix-review-record.test.mjs', 'v16-fix-record-reply.test.mjs', 'v16-fix-severity-floor.test.mjs', 'v16-fix-dismiss.test.mjs',
+    'v16-fix-merge-order.test.mjs', 'v16-fix-reply-text.test.mjs',
   ] },
   { name: 'walk', folder: GATE, files: ['real-walk.test.mjs', 'light-path-walk.test.mjs', 'pr2-walk.test.mjs', 'v15-walk-medium.test.mjs', 'v15-walk-split.test.mjs'] },
 ];

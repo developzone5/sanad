@@ -1,8 +1,13 @@
 // v16-fixture.mjs — the repositories and folders of the 1.6.0 review tests (2026-12-15).
 //
 // Every folder is the test's own temporary folder, read by its real path (a temp folder with a second name, such as a
-// Windows short name or macOS's /var → /private/var, broke #112 off Windows). git runs with the test's own global config
-// and no system config, so no machine setting (safe.directory, a hook path, an identity) changes what the tests see.
+// Windows short name or macOS's /var → /private/var, broke #112 off Windows).
+// 2026-12-16 (Codex review PR 114, family 42, Q26): gitEnv stripped only GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE, so an
+// inherited GIT_OBJECT_DIRECTORY sent the fixture's commits into a real repository, and the fixture's own global config
+// replaced safe-env's. Now safe-env.mjs, family 10's shared helper, is the first import here too: no inherited GIT_*
+// variable, and git reads safe-env's global config (test identity, no signing, no hooks) and no system config. The
+// fixture sets no git setting over it; each repository it makes names its own first branch and line endings.
+import { withoutGit } from './safe-env.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -18,16 +23,10 @@ export function cleanRoots() {
   for (const d of roots.splice(0)) { try { fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* left to the temp cleaner */ } }
 }
 
-const base = tempRoot('v16-git-home');
-const globalFile = path.join(base, 'gitconfig');
-fs.writeFileSync(globalFile, '[user]\n\tname = Fixture\n\temail = fixture@invalid\n[init]\n\tdefaultBranch = main\n[core]\n\tautocrlf = false\n');
-// The tools under test run git in this process too (size-check.mjs, review-level.mjs): the same config for them.
-process.env.GIT_CONFIG_GLOBAL = globalFile;
-process.env.GIT_CONFIG_NOSYSTEM = '1';
-/** The environment of every git call of these tests: their own global config, no system config, no Sanad state of the owner. */
+/** The environment of every git call of these tests: safe-env's (no GIT_* but its own), no Sanad state of the owner. */
 export const gitEnv = (extra = {}) => {
-  const env = { ...process.env, GIT_CONFIG_GLOBAL: globalFile, GIT_CONFIG_NOSYSTEM: '1', ...extra };
-  for (const k of Object.keys(env)) if (/^(ORCA_BOT_TOOLS_TOKEN|ORCA_AGENT_SESSION_ID|ORCA_TERMINAL_HANDLE|ORCA_USER_DATA_PATH|GIT_DIR|GIT_WORK_TREE|GIT_INDEX_FILE)$/i.test(k) && !(k in extra)) delete env[k];
+  const env = { ...withoutGit(process.env), ...extra };
+  for (const k of Object.keys(env)) if (/^(ORCA_BOT_TOOLS_TOKEN|ORCA_AGENT_SESSION_ID|ORCA_TERMINAL_HANDLE|ORCA_USER_DATA_PATH)$/i.test(k) && !(k in extra)) delete env[k];
   return env;
 };
 
@@ -37,7 +36,8 @@ export function makeRepo(name = 'repo', files = { 'README.md': '# app\n' }) {
   fs.mkdirSync(repo, { recursive: true });
   const env = gitEnv();
   const git = (...a) => execFileSync('git', a, { cwd: repo, env, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  git('init', '-q');
+  git('init', '-q', '-b', 'main');
+  git('config', 'core.autocrlf', 'false');
   const write = (set, message = 'change') => {
     for (const [f, text] of Object.entries(set)) {
       const p = path.join(repo, f);

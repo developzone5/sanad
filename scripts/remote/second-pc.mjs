@@ -57,6 +57,20 @@ function startOf(notes) {
   try { task = readTask(notes); } catch { task = null; }
   return task && typeof task.startedAt === 'string' ? task.startedAt : '';
 }
+// 2026-12-16 (Codex review PR 114, family 41, item P7): the record is the check's receipt that binds this task to the second
+// PC (host, task start, time). Where a run went is read from it alone: boundHost gives its host, or '' for "not known"
+// (never "this PC"); it reads no words (a bot's record has none) and decides no access.
+const writeRecord = (dir, rec) => {
+  const file = path.join(dir, RECORD), temp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(temp, JSON.stringify({ version: VERSION, ...rec }, null, 2) + '\n');
+  fs.renameSync(temp, file);
+};
+export function boundHost(notes) {
+  const startedAt = notes ? startOf(notes) : '';
+  const rec = startedAt ? readJson(path.join(notes, RECORD)) : null;
+  const ok = rec && rec.version === VERSION && rec.startedAt === startedAt && typeof rec.host === 'string' && rec.host.trim() && Number.isFinite(Date.parse(rec.at));
+  return ok ? rec.host.trim() : '';
+}
 
 // 2026-12-13 (owner, PR 109): "a reviewer-bot session has no owner who types, so today's rule would stop the bot from ever
 // using the second PC. Add one setting the owner sets once (git config --global sanad.botRemote true): in a bot session
@@ -263,12 +277,7 @@ export async function recordAsk(top, { notes, words, env = process.env, transcri
   const bot = botAsk(top, env);
   if (bot) {
     if (!bot.allowed) return { ok: false, code: 2, line: `REMOTE: not saved — this is a bot session, and words that a bot, a prompt file or a tool passes on never count; only the owner's standing setting (he types "the bot may use the second PC") lets a bot session use it${bot.why ? `, and ${bot.why}` : ''}. The work runs on this PC, and no other route reaches the second PC.` };
-    if (startedAt) {
-      const file = path.join(dir, RECORD);
-      const temp = `${file}.${process.pid}.tmp`;
-      fs.writeFileSync(temp, JSON.stringify({ version: VERSION, words: '', by: 'bot-setting', at: new Date(now).toISOString(), startedAt }, null, 2) + '\n');
-      fs.renameSync(temp, file);
-    }
+    if (startedAt) writeRecord(dir, { words: '', by: 'bot-setting', host, at: new Date(now).toISOString(), startedAt });
     return { ok: true, host, line: `MODE: two PCs — ${host}, allowed by the owner's standing setting for bot sessions` };
   }
   if (!startedAt) return { ok: false, code: 3, line: 'REMOTE: not saved — no task for this work folder; run sanad.mjs start first' };
@@ -288,10 +297,7 @@ export async function recordAsk(top, { notes, words, env = process.env, transcri
   if (since === false) return { ok: false, code: 2, line: 'REMOTE: not saved — the owner typed these words before the message that started this task; an ask counts only for its own task. The work runs on this PC.' };
   // 2026-12-12 (Codex review PR 109 F8): a check that cannot show the words belong to this task refuses, not passes.
   if (since !== true) return { ok: false, code: 2, line: 'REMOTE: not saved — no session log with times shows the owner typed these words in this task; an ask counts only for its own task. The work runs on this PC.' };
-  const file = path.join(dir, RECORD);
-  const temp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(temp, JSON.stringify({ version: VERSION, words: text, at: new Date(now).toISOString(), startedAt }, null, 2) + '\n');
-  fs.renameSync(temp, file);
+  writeRecord(dir, { words: text, host, at: new Date(now).toISOString(), startedAt });
   return { ok: true, host, line: `MODE: two PCs — ${host}, asked by the owner for this task` };
 }
 

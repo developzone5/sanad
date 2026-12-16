@@ -51,14 +51,17 @@ export function reviewPlace({ top = process.cwd(), env = process.env, notes, pro
 /**
  * Runs one heavy command where the place allows. This PC: the core limit and the heavy-job lock (runHeld), with the second
  * PC never counted (SANAD_SUITES=here). Second PC in use: nothing runs here; returns 4 and says where it goes instead.
+ * 2026-12-16 (Codex review of PR 114, family 52): the command runs in the reviewed worktree `top` (--repo), never in the
+ * caller's folder: runHeld starts it in this process's folder, so that folder becomes `top` first.
  */
-export async function runAtPlace(place, words, { say = (l) => process.stderr.write(l + '\n'), env = process.env, runHeld } = {}) {
+export async function runAtPlace(place, words, { top = process.cwd(), say = (l) => process.stderr.write(l + '\n'), env = process.env, runHeld } = {}) {
   if (place.where === 'second-pc') {
     say(`PLACE: refused on this PC — the second PC (${place.host}) is in use for this review; run the command there (evidence.mjs or red-proof.mjs send it), never here`);
     return 4;
   }
   say(place.line);
   env.SANAD_SUITES = 'here';
+  process.chdir(top);
   const run = runHeld || (await import('./test-machine-lock.mjs')).runHeld;
   return run(words, { say, tool: 'review' });
 }
@@ -76,6 +79,6 @@ if (isMain(import.meta.url)) {
     const p = reviewPlace({ top });
     process.stdout.write((head.includes('--json') ? JSON.stringify(p) : p.line) + '\n');
   } else if (cmd === 'run' && dash > 0 && argv.length > dash + 1) {
-    process.exitCode = await runAtPlace(reviewPlace({ top }), argv.slice(dash + 1));
+    process.exitCode = await runAtPlace(reviewPlace({ top }), argv.slice(dash + 1), { top });
   } else { process.stderr.write(USAGE + '\n'); process.exitCode = 2; }
 }

@@ -5,30 +5,32 @@
 // step that starts them under a name of this review only, checks they are up before the run, and removes them and their
 // data after it, by id."
 //
-// How, the plain certain case only:
-//   - The services come from the project's own compose file, which the review names (--file). A service is picked when
-//     its `image:` is a known database, cache or mail image (SERVICE_IMAGES), or when the review names it (--services).
-//     A compose file this reader cannot read plainly (no top-level `services:`, tabs, anchors, an include) starts nothing,
-//     and the line says why: the tests then run without them and the review says what failed.
-//   - The compose project is `sanad-review-<id>`: no other review and none of the owner's own projects share it.
-//   - After `up --wait`, the ids of every container, volume and network of that project are written to
-//     <notes>/review-services-<id>.json BEFORE the check, so a failed check still removes them. The check: every container
-//     running, and healthy where it has a health check. A failed check removes them at once.
-//   - `down` removes exactly the ids in that record (docker rm -f -v, docker volume rm, docker network rm), never by name
-//     or by project, so nothing the review did not start is touched.
-//   - With the second PC in use (review-place.mjs), every docker command goes there through ssh; none runs on this PC.
-//     The compose file is the same file in the project's clone there (git config sanad.remoteRepo).
+// How, the plain certain case only (2026-12-16, Codex review of PR 114, families 40, 50, 51 and 52):
+//   - The compose file is the reviewed commit's own (git cat-file in --repo), handed to docker on its input (`-f -`).
+//     Picked: a service whose image's name is exactly in SERVICE_IMAGES, or one the review names (--services), plus what
+//     they depend on. A file read unsure, or a picked service with a HOST_KEYS key or a volume that is not a plain named
+//     volume of this project (a bind mount, an external or fixed-name volume), starts nothing.
+//   - Each start has its own project `sanad-review-<id>-<8 random hex>`, so its label is its own; the record
+//     <notes>/review-services-<id>-<8 hex of the exact id>.json is created (never overwritten) before the start, then
+//     holds the ids docker lists by that label. The check: every picked service has a container, each running (and healthy).
+//   - `down` removes only recorded ids that still carry that label, and drops each kind once removed. No ids: no touch.
+//   - With the second PC in use, every docker call goes over ssh to the host second-pc.mjs secondPc answers at that call.
 //
-//   node review-services.mjs up   --notes <dir> --id <review id> --file <compose file> [--services a,b] [--repo <worktree>]
-//   node review-services.mjs down --notes <dir> --id <review id>
+//   node review-services.mjs up   --notes <dir> --id <review id> --file <compose file> [--at <commit>] [--services a,b] [--repo <worktree>]
+//   node review-services.mjs down --notes <dir> --id <review id> [--repo <worktree>]
 // Exit 0: done. 1: the services are not up (they were removed) or could not be removed. 2: a wrong call.
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { secondPc } from '../../../scripts/remote/second-pc.mjs';
 import { isMain } from './is-main.mjs';
 
 export const SERVICE_IMAGES = Object.freeze(['postgres', 'postgis', 'mysql', 'mariadb', 'mssql', 'sqlserver', 'mongo', 'redis', 'valkey', 'memcached', 'rabbitmq', 'mailhog', 'mailpit', 'smtp4dev', 'greenmail', 'elasticsearch', 'opensearch', 'azurite', 'minio', 'localstack']);
-const VERSION = 1;
+const HOST_KEYS = Object.freeze(['volumes_from', 'devices', 'configs', 'secrets']);
+const NAMED_VOLUME = /^-\s*([A-Za-z0-9][\w.-]*):\/[^\s:]*(?::(?:ro|rw))?$/;
+const KINDS = ['containers', 'volumes', 'networks'];
+const VERSION = 2;
 
 /** The compose project of one review: `sanad-review-<id>`, the id in lower-case letters, digits, `-` and `_` only. */
 export function projectName(id) {
@@ -37,14 +39,17 @@ export function projectName(id) {
   return `sanad-review-${clean}`;
 }
 
-export const recordFile = (notes, id) => path.join(notes, `review-services-${projectName(id).slice('sanad-review-'.length)}.json`);
+/** The record of one review id: its plain name and 8 hex of the exact id's hash, so two ids never share a record. */
+export const recordFile = (notes, id) => path.join(notes, `review-services-${projectName(id).slice('sanad-review-'.length)}-${createHash('sha256').update(String(id)).digest('hex').slice(0, 8)}.json`);
 
 /** An image's short name: `docker.io/library/postgres:16-alpine` → postgres; `bitnami/redis` → redis. */
 const imageName = (image) => String(image || '').trim().replace(/^["']|["']$/g, '').split('@')[0].split('/').pop().split(':')[0].toLowerCase();
 
 /**
- * The services of a compose file, read by the plain case: { services: [{ name, image }], unsure: '' } or { services: [],
- * unsure: why }. Only a top-level `services:` block with its names one level in and `image:` one level further.
+ * The services of a compose file, read by the plain case: { services: [{ name, image, keys, items }], volumes, unsure: '' }
+ * or { services: [], unsure: why }. Only a top-level `services:` block with its names one level in, plain `key:` lines one
+ * level further, and each key's items (`items[key]`: its inline value and its first deeper lines). `volumes`: the names
+ * of the top-level `volumes:` block declared with nothing under them (`data:` or `data: {}`).
  */
 export function composeServices(text) {
   const lines = String(text || '').replace(/^﻿/, '').split(/\r?\n/);
@@ -63,31 +68,67 @@ export function composeServices(text) {
     if (indent === nameIndent) {
       const m = /^\s*([A-Za-z0-9_.-]+)\s*:\s*(?:#.*)?$/.exec(l);
       if (!m) return { services: [], unsure: `a service line is not plain: ${l.trim()}` };
-      cur = { name: m[1], image: '' };
+      cur = { name: m[1], image: '', keys: [], items: {} };
       out.push(cur);
     } else if (cur && indent > nameIndent) {
-      // The service's own keys are on its first deeper line's indent; an `image:` deeper than that belongs to another key.
+      // The service's own keys are on its first deeper line's indent; the next level holds the last key's items.
       if (cur.keyIndent === undefined) cur.keyIndent = indent;
-      const m = /^\s*image\s*:\s*(\S+)\s*(?:#.*)?$/.exec(l);
-      if (m && indent === cur.keyIndent) cur.image = m[1];
+      if (indent > cur.keyIndent) {
+        const it = cur.items[cur.key];
+        if (it.indent === undefined) it.indent = indent;
+        if (indent === it.indent) it.lines.push(l.trim().replace(/\s+#.*$/, ''));
+        continue;
+      }
+      const k = indent === cur.keyIndent && /^\s*([A-Za-z_][\w.-]*)\s*:(?:\s+(.*))?$/.exec(l);
+      if (!k) return { services: [], unsure: `a key of service ${cur.name} is not plain: ${l.trim()}` };
+      cur.key = k[1];
+      cur.keys.push(k[1]);
+      cur.items[k[1]] = { inline: (k[2] || '').replace(/(?:^|\s+)#.*$/, '').trim(), lines: [] };
+      if (k[1] === 'image' && /^\S+$/.test(cur.items.image.inline)) cur.image = cur.items.image.inline;
     } else if (indent < nameIndent) return { services: [], unsure: 'the services block is not indented plainly' };
   }
   if (!out.length) return { services: [], unsure: 'the services block names no service' };
-  return { services: out.map(({ name, image }) => ({ name, image })), unsure: '' };
+  const volumes = new Set();
+  let ind = -1, last = '';
+  for (let i = lines.findIndex((l) => /^volumes\s*:\s*(?:#.*)?$/.test(l)) + 1; i > 0 && i < lines.length; i++) {
+    const l = lines[i], n = l.length - l.trimStart().length;
+    if (!l.trim() || /^\s*#/.test(l)) continue;
+    if (n === 0) break;
+    if (ind < 0) ind = n;
+    const v = n === ind && /^\s*([\w.-]+)\s*:\s*(?:\{\s*\})?\s*(?:#.*)?$/.exec(l);
+    if (v) volumes.add(last = v[1]);
+    else if (n > ind) volumes.delete(last);   // external, name, driver_opts: not a plain volume of this project
+  }
+  return { services: out.map(({ name, image, keys, items }) => ({ name, image, keys, items })), volumes, unsure: '' };
 }
 
-/** The services a review starts: the named ones (each must be in the file), else every known database, cache or mail image. */
+/**
+ * The services a review starts: the named ones (each must be in the file), else every service whose image's name is
+ * exactly a known database, cache or mail image; then what they depend on, as compose would start it. Any of them with
+ * a host key or a volume that is not a plain named volume starts nothing at all.
+ */
 export function pickServices(text, named = []) {
   const read = composeServices(text);
   if (read.unsure) return { services: [], why: `not sure — ${read.unsure}; no service is started` };
-  if (named.length) {
-    const missing = named.filter((n) => !read.services.some((s) => s.name === n));
-    if (missing.length) return { services: [], why: `the compose file has no service named ${missing.join(', ')}; no service is started` };
-    return { services: named, why: 'the services named for this review' };
+  const by = new Map(read.services.map((s) => [s.name, s]));
+  const missing = named.filter((n) => !by.has(n));
+  if (missing.length) return { services: [], why: `the compose file has no service named ${missing.join(', ')}; no service is started` };
+  const all = read.services.filter((s) => (named.length ? named.includes(s.name) : SERVICE_IMAGES.includes(imageName(s.image)))).map((s) => s.name);
+  if (!all.length) return { services: [], why: 'no database, cache or mail image is in the compose file; no service is started' };
+  const first = all.length;
+  for (let i = 0; i < all.length; i++) {
+    const d = by.get(all[i]).items.depends_on;
+    const deps = !d ? [] : d.inline ? [null] : d.lines.map((l) => (/^(?:-\s*)?([\w.-]+)\s*:?$/.exec(l) || [])[1]);
+    if (deps.some((x) => !by.has(x))) return { services: [], why: `not sure — the depends_on of ${all[i]} is not plain; no service is started` };
+    for (const x of deps) if (!all.includes(x)) all.push(x);
   }
-  const picked = read.services.filter((s) => SERVICE_IMAGES.some((k) => imageName(s.image).startsWith(k))).map((s) => s.name);
-  if (!picked.length) return { services: [], why: 'no database, cache or mail image is in the compose file; no service is started' };
-  return { services: picked, why: `database, cache or mail images in the compose file (${picked.join(', ')})` };
+  const host = all.filter((n) => {
+    const s = by.get(n), v = s.items.volumes;
+    return s.keys.some((k) => HOST_KEYS.includes(k)) || Boolean(v && (v.inline || v.lines.some((l) => !read.volumes.has((NAMED_VOLUME.exec(l) || [])[1]))));
+  });
+  if (host.length) return { services: [], why: `not sure — ${host.join(', ')} may mount from the host (a bind mount, an external or fixed-name volume, ${HOST_KEYS.join(', ')}); no service is started` };
+  const deps = all.length > first ? ` and what they depend on (${all.slice(first).join(', ')})` : '';
+  return { services: all, why: `${named.length ? 'the services named for this review' : `database, cache or mail images in the compose file (${all.slice(0, first).join(', ')})`}${deps}` };
 }
 
 const quote = (a) => {
@@ -96,54 +137,76 @@ const quote = (a) => {
   return /^[A-Za-z0-9_./:=@,+-]+$/.test(s) ? s : `"${s}"`;
 };
 
-/** The default runner: a program and its words, here or through ssh on the second PC. */
-export function defaultRun(argv) {
-  const r = spawnSync(argv[0], argv.slice(1), { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], timeout: 15 * 60 * 1000, maxBuffer: 16 * 1024 * 1024 });
+/** The default runner: a program and its words (and its input, in its folder), here or through ssh on the second PC. */
+export function defaultRun(argv, { input = '', cwd } = {}) {
+  const r = spawnSync(argv[0], argv.slice(1), { input, cwd, encoding: 'utf8', windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], timeout: 15 * 60 * 1000, maxBuffer: 16 * 1024 * 1024 });
   return { status: r.error ? 127 : r.status, stdout: r.stdout || '', stderr: r.error ? r.error.message : r.stderr || '' };
 }
 
-/** One docker call where the place says: on this PC, or as one ssh line on the second PC. */
-function docker(place, run, words) {
-  if (place.where === 'second-pc') return run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', place.host, ['docker', ...words].map(quote).join(' ')]);
-  return run(['docker', ...words]);
+/** One docker call: on this PC in the reviewed folder, or over ssh to the host `at.ask` answers now; refused: nothing runs. */
+function docker(at, run, words, input = '') {
+  if (at.where !== 'second-pc') return run(['docker', ...words], { input, cwd: at.cwd });
+  let pc = null;
+  try { pc = at.ask(); } catch { pc = null; }
+  if (!pc || pc.on !== true || !pc.host) return { status: 1, stdout: '', stderr: 'the second-PC check does not allow the second PC now; nothing was sent there' };
+  at.host = pc.host;
+  return run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', pc.host, ['docker', ...words].map(quote).join(' ')], { input });
 }
 
-const idsOf = (r) => String(r.stdout || '').split(/\s+/).map((s) => s.trim()).filter((s) => /^[A-Za-z0-9_.-]+$/.test(s));
+/** The ids docker lists by this run's exact label, only in docker's own id shape: { containers, volumes, networks, why }. */
+function owned(at, run, project) {
+  const own = (s) => /^[0-9a-f]{64}$/.test(s) || (s.startsWith(`${project}_`) && /^[\w.-]+$/.test(s));
+  const out = { why: '' };
+  for (const [kind, words] of [['containers', ['ps', '-a', '-q', '--no-trunc']], ['volumes', ['volume', 'ls', '-q']], ['networks', ['network', 'ls', '-q', '--no-trunc']]]) {
+    const r = docker(at, run, [...words, '--filter', `label=com.docker.compose.project=${project}`]);
+    out[kind] = r.status === 0 ? String(r.stdout || '').split(/\r?\n/).map((s) => s.trim()).filter(own) : null;
+    if (r.status !== 0) out.why = lastLine(r);
+  }
+  return out;
+}
+const lastLine = (r) => String(r.stderr || '').trim().split(/\r?\n/).pop() || `docker ended ${r.status}`;
 
 function writeRecord(file, rec) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
   const temp = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(temp, JSON.stringify(rec, null, 2) + '\n');
   fs.renameSync(temp, file);
 }
 
 /**
- * Starts the review's services and checks they are up. `file`: the compose file here; `thereFile`: the same file on the
- * second PC (with the second PC in use). Returns { ok, line, record? }. On a failed check every started id is removed.
+ * Starts the services of the compose file `file` of commit `at` in `repo` and checks they are up; `place`: review-place's
+ * answer, `ask`: the second-PC check. Returns { ok, line, record? }. On a failed check every started id is removed.
  */
-export function servicesUp({ notes, id, file, thereFile = '', services: named = [], place = { where: 'this-pc' }, run = defaultRun } = {}) {
-  const project = projectName(id);
+export function servicesUp({ notes, id, repo = process.cwd(), at = 'HEAD', file, services: named = [], place = { where: 'this-pc' }, env = process.env, run = defaultRun, ask = () => secondPc(repo, { env }) } = {}) {
+  const store = recordFile(notes, id);
+  const rel = path.relative(repo, path.resolve(repo, String(file || ''))).replace(/\\/g, '/');
   let text;
-  try { text = fs.readFileSync(file, 'utf8'); } catch { return { ok: false, line: `SERVICES: none started — the compose file ${path.basename(String(file))} could not be read` }; }
+  try {
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !/^(?:HEAD|[0-9a-f]{7,64})$/.test(String(at))) throw new Error('not plain');
+    text = execFileSync('git', ['cat-file', 'blob', `${at}:${rel}`], { cwd: repo, env, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], timeout: 15000 });
+  } catch { return { ok: false, line: `SERVICES: none started — ${rel || 'the compose file'} could not be read from the reviewed commit (${at}) with git` }; }
   const pick = pickServices(text, named);
   if (!pick.services.length) return { ok: true, line: `SERVICES: none — ${pick.why}`, record: null };
-  const where = place.where === 'second-pc' ? `on the second PC (${place.host})` : 'on this PC';
-  const f = place.where === 'second-pc' ? thereFile : file;
-  if (!f) return { ok: false, line: 'SERVICES: none started — the compose file\'s path on the second PC is not known (git config sanad.remoteRepo)' };
-  const rec = { version: VERSION, project, place: place.where, host: place.host || '', file: f, services: pick.services, containers: [], volumes: [], networks: [], at: new Date().toISOString() };
-  const store = recordFile(notes, id);
-  // The record exists before anything starts: a stop in the middle leaves the project's name for `down` to find ids by.
+  const there = { where: place.where === 'second-pc' ? 'second-pc' : 'this-pc', ask, cwd: repo };
+  const project = `${projectName(id)}-${randomBytes(4).toString('hex')}`;
+  const rec = { version: VERSION, project, place: there.where, services: pick.services, containers: [], volumes: [], networks: [], at: new Date().toISOString() };
+  // The record exists before anything starts, and an earlier start's record is never overwritten (flag wx).
+  try { fs.mkdirSync(notes, { recursive: true }); fs.writeFileSync(store, JSON.stringify(rec, null, 2) + '\n', { flag: 'wx' }); } catch (e) {
+    return { ok: false, line: e.code === 'EEXIST' ? `SERVICES: none started — the record of an earlier start of this review is still there (${path.basename(store)}); run down for it first` : `SERVICES: none started — the record could not be written (${e.code || e.message})` };
+  }
+  // On this PC its relative paths (env_file, build, .env) are read beside the file in the reviewed worktree, as before.
+  const dir = there.where === 'this-pc' ? ['--project-directory', path.join(repo, path.dirname(rel))] : [];
+  const up = docker(there, run, ['compose', '-p', project, '-f', '-', ...dir, 'up', '-d', '--wait', ...pick.services], text);
+  const where = there.where === 'second-pc' ? `on the second PC${there.host ? ` (${there.host})` : ''}` : 'on this PC';
+  const own = owned(there, run, project);
+  for (const k of KINDS) rec[k] = own[k] || [];
   writeRecord(store, rec);
-  const up = docker(place, run, ['compose', '-p', project, '-f', f, 'up', '-d', '--wait', ...pick.services]);
-  const label = `label=com.docker.compose.project=${project}`;
-  rec.containers = idsOf(docker(place, run, ['ps', '-a', '-q', '--no-trunc', '--filter', label]));
-  rec.volumes = idsOf(docker(place, run, ['volume', 'ls', '-q', '--filter', label]));
-  rec.networks = idsOf(docker(place, run, ['network', 'ls', '-q', '--no-trunc', '--filter', label]));
-  writeRecord(store, rec);
-  let bad = up.status !== 0 ? `docker compose up ended ${up.status}: ${String(up.stderr || '').trim().split(/\r?\n/).pop() || 'no output'}` : '';
-  if (!bad && !rec.containers.length) bad = 'no container of this review was found after the start';
+  let bad = up.status !== 0 ? `docker compose up ended ${up.status}: ${lastLine(up)}` : own.why ? `the ids of this review could not be listed (${own.why})` : '';
+  for (const s of bad ? [] : pick.services) {
+    const r = docker(there, run, ['ps', '-a', '-q', '--no-trunc', '--filter', `label=com.docker.compose.project=${project}`, '--filter', `label=com.docker.compose.service=${s}`]);
+    if (r.status !== 0 || !String(r.stdout || '').split(/\r?\n/).some((x) => rec.containers.includes(x.trim()))) { bad = `service ${s} has no container of this review`; break; }
+  }
   if (!bad) {
-    const st = docker(place, run, ['inspect', '-f', '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}', ...rec.containers]);
+    const st = docker(there, run, ['inspect', '-f', '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}', ...rec.containers]);
     const rows = String(st.stdout || '').trim().split(/\r?\n/).filter(Boolean);
     if (st.status !== 0 || rows.length !== rec.containers.length) bad = 'the containers could not be checked';
     else {
@@ -152,35 +215,45 @@ export function servicesUp({ notes, id, file, thereFile = '', services: named = 
     }
   }
   if (bad) {
-    const gone = servicesDown({ notes, id, run });
+    const gone = servicesDown({ notes, id, repo, env, run, ask });
     return { ok: false, line: `SERVICES: not up ${where} — ${bad}; ${gone.ok ? 'the started containers, volumes and networks were removed by id' : gone.line}`, record: rec };
   }
   return { ok: true, line: `SERVICES: ${pick.services.join(', ')} up ${where} as ${project} (${pick.why}); ${rec.containers.length} container(s), removed by id after the review`, record: rec };
 }
 
-/** Removes exactly the ids in the review's record, where they were started, then the record. Never by name. */
-export function servicesDown({ notes, id, run = defaultRun } = {}) {
+/** Removes the recorded ids that still carry this run's label, where they were started, and drops each kind once removed. */
+export function servicesDown({ notes, id, repo = process.cwd(), env = process.env, run = defaultRun, ask = () => secondPc(repo, { env }) } = {}) {
   const store = recordFile(notes, id);
   let rec;
-  try { rec = JSON.parse(fs.readFileSync(store, 'utf8')); } catch { return { ok: true, line: 'SERVICES: nothing to remove — this review started none' }; }
-  const place = rec.place === 'second-pc' ? { where: 'second-pc', host: rec.host } : { where: 'this-pc' };
-  // A start stopped before its ids were written: they are read now, by this review's own project label.
-  if (!rec.containers.length && !rec.volumes.length && !rec.networks.length && rec.project) {
-    const label = `label=com.docker.compose.project=${rec.project}`;
-    rec.containers = idsOf(docker(place, run, ['ps', '-a', '-q', '--no-trunc', '--filter', label]));
-    rec.volumes = idsOf(docker(place, run, ['volume', 'ls', '-q', '--filter', label]));
-    rec.networks = idsOf(docker(place, run, ['network', 'ls', '-q', '--no-trunc', '--filter', label]));
+  try { rec = JSON.parse(fs.readFileSync(store, 'utf8')); } catch (e) {
+    return e.code === 'ENOENT' ? { ok: true, line: 'SERVICES: nothing to remove — this review started none' } : { ok: false, line: `SERVICES: nothing removed — ${path.basename(store)} could not be read; it is kept` };
   }
-  const failed = [];
-  if (rec.containers.length && docker(place, run, ['rm', '-f', '-v', ...rec.containers]).status !== 0) failed.push('containers');
-  if (rec.volumes.length && docker(place, run, ['volume', 'rm', ...rec.volumes]).status !== 0) failed.push('volumes');
-  if (rec.networks.length && docker(place, run, ['network', 'rm', ...rec.networks]).status !== 0) failed.push('networks');
+  if (!rec || rec.version !== VERSION || !new RegExp(`^${projectName(id)}-[0-9a-f]{8}$`).test(String(rec.project)) || !KINDS.every((k) => Array.isArray(rec[k]))) {
+    return { ok: false, line: `SERVICES: nothing removed — ${path.basename(store)} is not a record this tool wrote for this review; it is kept` };
+  }
+  if (!KINDS.some((k) => rec[k].length)) {
+    fs.rmSync(store, { force: true });
+    return { ok: true, line: `SERVICES: nothing removed — this review recorded no id; anything labelled ${rec.project} is left for the owner` };
+  }
+  const there = { where: rec.place === 'second-pc' ? 'second-pc' : 'this-pc', ask, cwd: repo };
+  const now = owned(there, run, rec.project);
+  if (now.why) return { ok: false, line: `SERVICES: nothing removed — ${now.why}; the record keeps the ids of ${rec.project} for another down` };
+  const failed = [], removed = {};
+  let left = 0;
+  for (const [k, words] of [['containers', ['rm', '-f', '-v']], ['volumes', ['volume', 'rm']], ['networks', ['network', 'rm']]]) {
+    const ids = rec[k].filter((x) => now[k].includes(x));
+    left += rec[k].length - ids.length;
+    const done = !ids.length || docker(there, run, [...words, ...ids]).status === 0;
+    removed[k] = done ? ids.length : 0;
+    rec[k] = done ? [] : ids;
+    if (!done) failed.push(k);
+  }
   if (failed.length) {
     writeRecord(store, rec);
-    return { ok: false, line: `SERVICES: not all removed — the ${failed.join(', ')} of ${rec.project} are still there; the record keeps their ids for another down` };
+    return { ok: false, line: `SERVICES: not all removed — the ${failed.join(', ')} of ${rec.project} are still there; the record keeps only their ids for another down` };
   }
-  try { fs.rmSync(store, { force: true }); } catch { /* removed below or kept */ }
-  return { ok: true, line: `SERVICES: removed ${rec.containers.length} container(s), ${rec.volumes.length} volume(s) and ${rec.networks.length} network(s) of ${rec.project}, by id` };
+  fs.rmSync(store, { force: true });
+  return { ok: true, line: `SERVICES: removed ${removed.containers} container(s), ${removed.volumes} volume(s) and ${removed.networks} network(s) of ${rec.project}, by id${left ? `; ${left} recorded id(s) no longer carry its label and were not touched` : ''}` };
 }
 
 function argsOf(argv) {
@@ -193,7 +266,7 @@ function argsOf(argv) {
   return o;
 }
 
-export const USAGE = 'usage: review-services.mjs up --notes <dir> --id <review id> --file <compose file> [--services a,b] [--repo <worktree>]\n       review-services.mjs down --notes <dir> --id <review id>';
+export const USAGE = 'usage: review-services.mjs up --notes <dir> --id <review id> --file <compose file> [--at <commit>] [--services a,b] [--repo <worktree>]\n       review-services.mjs down --notes <dir> --id <review id> [--repo <worktree>]';
 
 if (isMain(import.meta.url)) {
   let o;
@@ -201,21 +274,18 @@ if (isMain(import.meta.url)) {
   if (o) {
     const cmd = o._[0];
     if (!['up', 'down'].includes(cmd) || !o.notes || !o.id || (cmd === 'up' && !o.file)) { process.stderr.write(USAGE + '\n'); process.exitCode = 2; }
-    else if (cmd === 'down') { const r = servicesDown({ notes: path.resolve(o.notes), id: o.id }); process.stdout.write(r.line + '\n'); process.exitCode = r.ok ? 0 : 1; }
     else {
-      const top = path.resolve(o.repo || process.cwd());
-      const { reviewPlace } = await import('./review-place.mjs');
-      const place = reviewPlace({ top });
-      let thereFile = '';
-      if (place.where === 'second-pc') {
-        const { secondPc } = await import('../../../scripts/remote/second-pc.mjs');
-        const pc = secondPc(top);
-        const rel = path.relative(top, path.resolve(o.file)).replace(/\\/g, '/');
-        if (pc.project && rel && !rel.startsWith('..')) thereFile = `${pc.project}/${rel}`;
-      }
-      const r = servicesUp({ notes: path.resolve(o.notes), id: o.id, file: path.resolve(o.file), thereFile, services: o.services ? o.services.split(',').map((s) => s.trim()).filter(Boolean) : [], place });
+      const repo = path.resolve(o.repo || process.cwd()), notes = path.resolve(o.notes);
+      let r;
+      try {
+        if (cmd === 'down') r = servicesDown({ notes, id: o.id, repo });
+        else {
+          const { reviewPlace } = await import('./review-place.mjs');
+          r = servicesUp({ notes, id: o.id, repo, at: o.at || 'HEAD', file: o.file, services: o.services ? o.services.split(',').map((s) => s.trim()).filter(Boolean) : [], place: reviewPlace({ top: repo }) });
+        }
+      } catch (e) { r = { ok: false, line: `SERVICES: ${e.message}`, code: 2 }; }
       process.stdout.write(r.line + '\n');
-      process.exitCode = r.ok ? 0 : 1;
+      process.exitCode = r.code || (r.ok ? 0 : 1);
     }
   }
 }

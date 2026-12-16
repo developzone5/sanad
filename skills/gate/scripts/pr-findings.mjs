@@ -48,18 +48,39 @@
 // 2026-12-15 (owner, 1.6.0 item 8): "A finding that both reviewers confirmed is never lowered by the main session. A
 // confirmed bug cannot become a question. Only a separate checking session can dismiss a finding, with file and line."
 //   add ... --by <reviewer>:<severity>[,<reviewer>:<severity>]   the reviewers whose reports hold the finding, each with the
-//       severity it gave. When two different reviewers gave it P0, P1 or P2, the finding is confirmed: --severity may not
-//       be lower than the less severe of their two (P0 above P1 above P2 above release), so a confirmed bug is never
-//       recorded as a release question. Refused, nothing recorded.
-//   dismiss --file <findings.json> --id F<n> --session <the checking session> --at <file:line> --why "<why>"
-//       the one way a finding leaves the verdict. The session is a checking session: never empty, never the main session,
-//       never one of the reviewers that reported it. The report prints it as dismissed, with the session, the place and why.
+//       severity it gave. 2026-12-16 (Codex review PR 114, family 47): --severity may not be lower than the most severe any
+//       of them gave (P0 above P1 above P2 above release), and a saved finding counts at that severity whatever is saved;
+//       a flag given twice is refused; a P0 to P2 finding that names no reviewer gives NOT COMPLETE, never MERGE.
+//   dismiss --file <findings.json> --id F<n> --repo <the review worktree> --session <the check stage> --at <file:line> --why "<why>"
+//       the one way a finding leaves the verdict. 2026-12-16 (family 48): once only; the session is a check stage that
+//       finished on the record's commit (review-reply.mjs stage start|end --kind check), never a reviewer that reported it;
+//       the file and line exist in that commit. The report prints it as dismissed, with the session, the place and why.
 //   verdict --file <findings.json>   prints the verdict the findings give (verdictOf): DO NOT MERGE while a P0 or P1 is open
 //       (not dismissed, not closed by another PR of the series), NOT COMPLETE while one of them is still code only, else MERGE.
+//       2026-12-16 (families 46, 49): MERGE only on the record the review plan opened for its commit (a missing file or a
+//       file no plan opened is NOT COMPLETE), and with a sibling PR's closure only as "MERGE only with PR #x" and its
+//       MERGE ORDER line.
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { closes } from './series.mjs';
+
+// 2026-12-16 (Codex review PR 114, family 46): the review record. review-level.mjs plan --notes opens it for the full
+// commit id it reviews: <notes>/review-stages.json { at, stages } and <notes>/findings-<at>.json. Only that pair counts.
+export const STAGES_FILE = 'review-stages.json';
+const HASH = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+/** The stage record in <notes>: { at, stages, raw }; at is '' when no plan opened one there. */
+export function readRecord(notes) {
+  let d = null;
+  try { d = JSON.parse(fs.readFileSync(path.join(notes, STAGES_FILE), 'utf8')); } catch { /* no record */ }
+  return { at: d && HASH.test(String(d.at)) ? d.at : '', stages: d && Array.isArray(d.stages) ? d.stages.filter((s) => s && typeof s === 'object') : [], raw: d || {} };
+}
+/** The commit a findings file is the record of, or '' (a file no plan opened, or one of another commit). */
+export function recordCommit(file) {
+  const { at } = readRecord(path.dirname(path.resolve(file)));
+  return at && path.basename(file) === `findings-${at}.json` && fs.existsSync(file) ? at : '';
+}
 
 export const SEVERITIES = ['P0', 'P1', 'P2'];
 // A question to answer before production: its own value, never P0, P1 or P2.
@@ -94,23 +115,17 @@ export function parseBy(text) {
   return out;
 }
 
-/** The lowest severity a finding may be recorded at: the less severe of two different reviewers' severities; '' if not confirmed. */
+/** Family 47: the lowest severity a finding may be recorded at: the most severe any reviewer gave; '' with no reviewer. */
 export function floorOf(by = []) {
-  const best = new Map();
-  for (const r of by) {
-    const k = r.by.toLowerCase();
-    if (!best.has(k) || rankOf(r.severity) < rankOf(best.get(k))) best.set(k, r.severity);
-  }
-  if (best.size < 2) return '';
-  const sorted = [...best.values()].sort((a, b) => rankOf(a) - rankOf(b));
-  return sorted[1];
+  return by.map((r) => r.severity).filter((s) => SEVERITIES.includes(s)).sort((a, b) => rankOf(a) - rankOf(b))[0] || '';
 }
-export const USAGE = 'Usage: pr-findings.mjs add --file <findings.json> --severity P0|P1|P2 --where <file:line> --text "<the finding>" --verified session|test|repro|code-only [--session <its own checking session>] [--how "<test file or repro steps and result>"]\n       pr-findings.mjs add --file <findings.json> --severity release --where <file:line> --text "<the question>" --fact "<the fact that would make it P1>" --searched "<the files and folders searched>"\n       pr-findings.mjs skip --file <findings.json> --step "<the step that did not run>" --why "<why>"\n       pr-findings.mjs close --file <findings.json> --id F<n> --repo <repo> --pr <this PR\'s address> --by <m> [--combined <tree> --result gone|still --how "<what the recheck read>"]\n       pr-findings.mjs dismiss --file <findings.json> --id F<n> --session <the checking session> --at <file:line> --why "<why>"\n       pr-findings.mjs verdict --file <findings.json>\n       pr-findings.mjs report --file <findings.json>\n       (add takes --by <reviewer>:<severity>[,<reviewer>:<severity>]: the reviewers that reported the finding)';
+const sevOf = (f) => { const top = floorOf(Array.isArray(f.by) ? f.by.filter(Boolean) : []); return top && (rankOf(f.severity) < 0 || rankOf(top) < rankOf(f.severity)) ? top : f.severity; };
+export const USAGE = 'Usage: pr-findings.mjs add --file <findings.json> --severity P0|P1|P2 --where <file:line> --text "<the finding>" --verified session|test|repro|code-only [--session <its own checking session>] [--how "<test file or repro steps and result>"]\n       pr-findings.mjs add --file <findings.json> --severity release --where <file:line> --text "<the question>" --fact "<the fact that would make it P1>" --searched "<the files and folders searched>"\n       pr-findings.mjs skip --file <findings.json> --step "<the step that did not run>" --why "<why>"\n       pr-findings.mjs close --file <findings.json> --id F<n> --repo <repo> --pr <this PR\'s address> --by <m> [--combined <tree> --result gone|still --how "<what the recheck read>"]\n       pr-findings.mjs dismiss --file <findings.json> --id F<n> --repo <the review worktree> --session <the check stage> --at <file:line> --why "<why>"\n       pr-findings.mjs verdict --file <findings.json>\n       pr-findings.mjs report --file <findings.json>\n       (add takes --by <reviewer>:<severity>[,<reviewer>:<severity>]: the reviewers that reported the finding)';
 
 function read(file) {
   if (!fs.existsSync(file)) return { findings: [], skipped: [] };
   const data = JSON.parse(fs.readFileSync(file, 'utf8'));
-  return { findings: Array.isArray(data.findings) ? data.findings : [], skipped: Array.isArray(data.skipped) ? data.skipped : [] };
+  return { findings: Array.isArray(data.findings) ? data.findings.map((f) => ({ ...f, severity: sevOf(f || {}) })) : [], skipped: Array.isArray(data.skipped) ? data.skipped : [] };
 }
 function save(file, data) {
   fs.mkdirSync(path.dirname(path.resolve(file)), { recursive: true });
@@ -148,7 +163,7 @@ export function report(data) {
     lines.push(`${f.id} · severity ${f.severity} · ${f.where} · verified: ${VERIFIED[f.shown]}${f.shown === 'session' ? ` (${f.session})` : ''}${f.how ? ` — ${f.how}` : ''}`);
     lines.push(`   ${f.text}`);
     if (f.closedBy) lines.push(`   closed by PR #${f.closedBy.pr}; merge together or in order — not "do not merge" by itself`);
-    if (f.by && f.by.length) lines.push(`   reported by ${f.by.map((r) => `${r.by} (severity ${r.severity})`).join(', ')}${floorOf(f.by) ? `; confirmed by two reviewers, never recorded below severity ${floorOf(f.by)}` : ''}`);
+    if (f.by && f.by.length) lines.push(`   reported by ${f.by.map((r) => `${r.by} (severity ${r.severity})`).join(', ')}${floorOf(f.by) ? `; never recorded below severity ${floorOf(f.by)}` : ''}`);
     if (f.dismissed) lines.push(`   dismissed by the checking session "${f.dismissed.session}" at ${f.dismissed.at} — ${f.dismissed.why}`);
   }
   // 2026-12-15 (owner, 1.5.0 item 49): the findings a later PR of the series closes, checked against its real diff.
@@ -183,10 +198,16 @@ export function report(data) {
 export function verdictOf(data) {
   const questions = data.findings.filter((f) => f.severity === RELEASE);
   const judged = judge(data.findings.filter((f) => f.severity !== RELEASE));
-  const open = judged.filter((f) => OWN_SESSION.includes(f.severity) && !f.dismissed && !f.closedBy);
+  // 2026-12-16 (Codex review PR 114, family 49): a closed-by mark counts only with its MERGE ORDER line, which every
+  // verdict then names (withPrs, orders). Family 47: a finding that names no reviewer leaves the verdict not sure.
+  const isClosed = (f) => Boolean(f.closedBy) && /^MERGE ORDER: \S/.test(String(f.closedBy.order || ''));
+  const open = judged.filter((f) => OWN_SESSION.includes(f.severity) && !f.dismissed && !isClosed(f));
   const codeOnly = open.filter((f) => f.shown === 'code-only');
-  const verdict = codeOnly.length ? 'NOT COMPLETE' : open.length ? 'DO NOT MERGE' : 'MERGE';
-  return { verdict, blockers: open, codeOnly, closed: judged.filter((f) => f.closedBy), dismissed: judged.filter((f) => f.dismissed), questions };
+  const unsure = judged.filter((f) => !(Array.isArray(f.by) && f.by.length)).map((f) => `${f.id} names no reviewer that reported it (--by)`);
+  const verdict = codeOnly.length ? 'NOT COMPLETE' : open.length ? 'DO NOT MERGE' : unsure.length ? 'NOT COMPLETE' : 'MERGE';
+  const closed = judged.filter(isClosed);
+  const withPrs = [...new Set(closed.map((f) => `#${f.closedBy.pr}`))].join(', ');
+  return { verdict, blockers: open, codeOnly, unsure, closed, withPrs, orders: [...new Set(closed.map((f) => f.closedBy.order))], dismissed: judged.filter((f) => f.dismissed), questions };
 }
 export const readFindings = (file) => read(file);
 
@@ -197,6 +218,8 @@ function args(argv) {
     if (a.startsWith('--')) {
       const v = argv[i + 1];
       if (v === undefined || v.startsWith('--')) throw new Error(`REFUSED: ${a} needs a value`);
+      // 2026-12-16 (Codex review PR 114, family 47): a second value never replaces the first (a second --by hid a reviewer).
+      if (Object.hasOwn(o, a.slice(2))) throw new Error(`REFUSED: ${a} is given twice; give each flag once (--by takes every reviewer in one list: claude:P1,codex:P1)\nNothing recorded.`);
       o[a.slice(2)] = v;
       i++;
     } else o._.push(a);
@@ -212,11 +235,11 @@ export function main(argv) {
   const data = read(o.file);
   if (cmd === 'add') {
     const raw = String(o.severity || '');
-    // 1.6.0 item 8: a finding two reviewers reported is recorded at no lower severity than both gave it.
+    // 1.6.0 item 8, family 47: a finding is recorded at no lower severity than any reviewer gave it.
     const by = o.by !== undefined ? parseBy(o.by) : [];
     const floor = floorOf(by);
     if (floor && rankOf(raw) > rankOf(floor)) {
-      throw new Error(`REFUSED: two reviewers confirmed this finding (${by.map((r) => `${r.by} ${r.severity}`).join(', ')}): the main session never records it below severity ${floor}${raw.toLowerCase() === RELEASE ? ', and a confirmed bug is never a release question' : ''}. Only a separate checking session can dismiss it: pr-findings.mjs dismiss --id F<n> --session <its name> --at <file:line> --why "<why>"\nNothing recorded.`);
+      throw new Error(`REFUSED: a reviewer gave this finding severity ${floor} (${by.map((r) => `${r.by} ${r.severity}`).join(', ')}): the main session never records it below severity ${floor}${raw.toLowerCase() === RELEASE ? ', and a confirmed bug is never a release question' : ''}. Only a separate checking session can dismiss it: pr-findings.mjs dismiss --id F<n> --session <its name> --at <file:line> --why "<why>"\nNothing recorded.`);
     }
     if (raw.toLowerCase() === RELEASE) {
       if (!o.where || !o.text) throw new Error(`REFUSED: --where <file:line> and --text "<the question>" are needed\nNothing recorded.`);
@@ -266,18 +289,34 @@ export function main(argv) {
     const n = /^F(\d+)$/i.exec(String(o.id || ''));
     const me = n ? findings[Number(n[1]) - 1] : undefined;
     if (!me) throw new Error(`REFUSED: no finding ${o.id || '(none given)'} in ${o.file}\nNothing recorded.`);
+    // 2026-12-16 (Codex review PR 114, family 48): once; by a check stage that finished on the record's commit; at a file
+    // and line that exist in that commit. Anything else is not sure: refused, nothing recorded.
+    if (me.dismissed) throw new Error(`REFUSED: ${o.id.toUpperCase()} was already dismissed by "${me.dismissed.session}" at ${me.dismissed.at}; a finding is dismissed once\nNothing recorded.`);
+    const commit = recordCommit(o.file);
+    if (!commit) throw new Error(`REFUSED: ${o.file} is not a review record the plan opened for a commit (review-level.mjs plan --notes); nothing there can be dismissed\nNothing recorded.`);
     const session = String(o.session || '').trim();
     if (!session || NOT_A_CHECKER.test(session)) throw new Error('REFUSED: only a separate checking session can dismiss a finding: --session names that session, never the main session\nNothing recorded.');
     if ((me.by || []).some((r) => r.by.toLowerCase() === session.toLowerCase())) throw new Error(`REFUSED: "${session}" reported this finding; a reviewer never dismisses its own finding. A separate checking session does.\nNothing recorded.`);
-    if (!/^\S+:\d+(?:-\d+)?$/.test(String(o.at || '').trim())) throw new Error('REFUSED: a dismissal names the file and line that show the finding is not real: --at <file:line>\nNothing recorded.');
+    if (!readRecord(path.dirname(path.resolve(o.file))).stages.some((s) => s && s.kind === 'check' && s.name === session && s.end && s.status === 'done')) {
+      throw new Error(`REFUSED: "${session}" is no finished check stage of this review's commit (review-reply.mjs stage start|end --kind check); only a check that ran dismisses a finding\nNothing recorded.`);
+    }
+    const at = /^(.+):(\d+)(?:-(\d+))?$/.exec(String(o.at || '').trim());
+    const from = at ? Number(at[2]) : 0, to = at ? Number(at[3] || at[2]) : 0;
+    let count = -1;
+    try { const t = execFileSync('git', ['-C', path.resolve(o.repo), 'cat-file', 'blob', `${commit}:${at[1]}`], { encoding: 'utf8', windowsHide: true, maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }); count = t ? t.split('\n').length - (t.endsWith('\n') ? 1 : 0) : 0; } catch { /* not sure */ }
+    if (from < 1 || to < from || to > count) throw new Error(`REFUSED: a dismissal names a file and line that exist in the reviewed commit ${commit.slice(0, 12)}: --repo <the review worktree> --at <file:line>\nNothing recorded.`);
     if (!String(o.why || '').trim()) throw new Error('REFUSED: --why "<what the checking session found at that line>" is needed\nNothing recorded.');
-    me.dismissed = { session, at: String(o.at).trim(), why: String(o.why).trim() };
+    me.dismissed = { session, at: String(o.at).trim(), why: String(o.why).trim(), commit };
     save(o.file, data);
     return `RECORDED: ${o.id.toUpperCase()} dismissed by the checking session "${session}" at ${me.dismissed.at}`;
   }
   if (cmd === 'verdict') {
     const v = verdictOf(data);
-    return `VERDICT FROM FINDINGS: ${v.verdict} — ${v.blockers.length} open blocker(s)${v.codeOnly.length ? `, ${v.codeOnly.length} still code only` : ''}, ${v.closed.length} closed by another PR of the series, ${v.dismissed.length} dismissed by a checking session, ${v.questions.length} release question(s)`;
+    // 2026-12-16 (Codex review PR 114, families 46, 49): no MERGE without the plan's record of a commit; a sibling's
+    // closure is named with its merge order.
+    if (!recordCommit(o.file)) v.unsure.unshift('the findings record was not opened by the review plan for a commit');
+    const verdict = v.verdict === 'MERGE' && v.unsure.length ? 'NOT COMPLETE' : v.verdict;
+    return [`VERDICT FROM FINDINGS: ${verdict}${verdict === 'MERGE' && v.withPrs ? ` only with PR ${v.withPrs}` : ''} — ${v.blockers.length} open blocker(s)${v.codeOnly.length ? `, ${v.codeOnly.length} still code only` : ''}, ${v.closed.length} closed by another PR of the series, ${v.dismissed.length} dismissed by a checking session, ${v.questions.length} release question(s)${v.unsure.length ? `; not sure: ${v.unsure.join('; ')}` : ''}`, ...v.orders].join('\n');
   }
   if (cmd === 'skip') {
     if (!o.step || !o.why) throw new Error('REFUSED: --step "<the step that did not run>" and --why "<why>" are both needed\nNothing recorded.');
