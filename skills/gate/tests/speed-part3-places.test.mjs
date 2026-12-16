@@ -3,6 +3,7 @@
 // separate PR"). Task 2: a place the change touched, with a test tagged [P<n>], closes by itself, and after a change
 // only new places open. Task 4: a place is never put off to another PR; `keep: <what fixing it breaks>` is the one way
 // to leave one, and it is printed for the plan.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

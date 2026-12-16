@@ -134,8 +134,11 @@ export function readBeforeNow(notes, repo) {
 }
 
 // The saved split of the notes folder (split.mjs readSplit), or null.
+// 2026-12-16 (Codex review PR 113, family 23, F36): a split counts only through readSplit: null (no split.json, or its
+// lines restored) saves no per-PR summary, and a bad split.json throws (the run stops naming it), never read as no split.
 async function splitOf(notes) {
-  try { return (await import('./split.mjs')).readSplit(notes); } catch { return null; }
+  const split = (await import('./split.mjs')).readSplit(notes);
+  return split && !split.restored ? split : null;
 }
 const readPerPr = (notes) => {
   try { const got = JSON.parse(fs.readFileSync(path.join(notes, PER_PR_FILE), 'utf8')); return got && typeof got === 'object' && !Array.isArray(got) ? got : {}; } catch { return {}; }
@@ -189,6 +192,8 @@ async function main(argv) {
     process.stdout.write(lines.length ? `BEFORE / NOW, every PR:\n${lines.join('\n')}\n` : 'BEFORE / NOW: no PR summary saved\n');
     return 0;
   }
+  // F36: read the split first, so a bad split.json stops the run before anything is shown or saved.
+  const split = await splitOf(dir);
   const r = readBeforeNow(dir, repo);
   if (r.problems.length) {
     process.stdout.write(`BEFORE / NOW: refused — ${r.problems.length} problem${r.problems.length === 1 ? '' : 's'}; fix ${slash(path.join(dir, BEFORE_NOW_FILE))} and run this again\n`);
@@ -197,7 +202,6 @@ async function main(argv) {
   }
   process.stdout.write('BEFORE / NOW: show the lines between the marks to the owner by yourself, as they are, in his language, before the way to try it; no question\n');
   process.stdout.write([MARK_START, ...r.summary, MARK_END].join('\n') + '\n');
-  const split = await splitOf(dir);
   if (split) {
     savePerPr(dir, split.current, split.prs, r.summary);
     process.stdout.write(`BEFORE / NOW SAVED: PR ${split.current} of ${split.prs}; the handover and the final report show every PR's table\n`);

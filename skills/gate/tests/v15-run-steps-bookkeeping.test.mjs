@@ -4,6 +4,7 @@
 // `BOOKKEEPING: <what is missing> — fix: <the one command>` line and the round goes on; every other failure stops the
 // round as before. The round runs for real (its steps through bash), with a plan and a pre-review stand-in handed in, in
 // temp folders only.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

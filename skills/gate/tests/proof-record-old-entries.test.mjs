@@ -3,6 +3,7 @@
 // says which old entries stop blocking. The promise: "proof done" only when every test that still exists and that any
 // entry ever proved is proved, by a passing entry, on the code as it is now; never early. A test is matched as today:
 // its line and title on the file as it is now. No position matching across versions, no title-only matching.
+import './safe-env.mjs';
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

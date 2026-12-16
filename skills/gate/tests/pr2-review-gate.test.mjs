@@ -3,6 +3,7 @@
 // F8 (short words are the owner's whole newest message, for --keep), F13 (the backlog state folder: absolute, never in
 // the repository) and F14 (the review brief lists the backlog as open, not decided in this task). Each test fails on the
 // code before the fix (c5217ba) by an assertion.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -81,19 +82,39 @@ test('[F7] a one-word reply cannot close an open reviewer note: the refusal says
   assert.match(ok.stdout, /^NOTE 1: user — "/m);
 });
 
-test('[F8] one-job --keep takes short words only as the owner\'s whole newest message', () => {
-  const env = { ...baseEnv, SANAD_STATE_DIR: fresh('state') };
+// 2026-12-16 (Codex review PR 113, family 28): "ok" counts only as the owner's plain yes to Sanad's own saved yes/no
+// question ("Keep it as one job?"), saved in the work tree's task folder before he answers, as the last line of Sanad's
+// message right before his reply. So the task folder, the saved question and Sanad's message are in the fixture, and the
+// log's times come after the save (the old log held the question as an owner message, with times before any save).
+test('[F8] one-job --keep takes short words only as the owner\'s whole newest message', async () => {
+  const state = fresh('state');
+  const env = { ...baseEnv, SANAD_STATE_DIR: state };
   const { repo, git } = repoWith(env);
   git('checkout', '-q', '-b', 'task');
+  const notes = fresh('notes');
+  const { setTaskDir } = await import('../scripts/notes-dir.mjs');
+  const was = process.env.SANAD_STATE_DIR;
+  process.env.SANAD_STATE_DIR = state;
+  try { setTaskDir(repo, notes); } finally { if (was === undefined) delete process.env.SANAD_STATE_DIR; else process.env.SANAD_STATE_DIR = was; }
+  const QUESTION = 'Keep it as one job?';
+  // 1.5.0 item 29, round 3: the question is saved for this action (--for one-job), as the END LIST line says.
+  const asked = spawnSync(process.execPath, [path.join(scripts, 'notes.mjs'), 'ask-yn', '--question', QUESTION, '--for', 'one-job', '--notes', notes], { encoding: 'utf8', windowsHide: true, env });
+  assert.equal(asked.status, 0, asked.stdout + asked.stderr);
+  const base = Date.now() + 2000;
+  const after = (k) => new Date(base + k * 1000).toISOString();
+  const sanadAsks = (k) => ({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: '450 logic lines in 12 code files.\n' + QUESTION }] }, timestamp: after(k) });
+  const owner = (text, k) => ({ ...userSays(text, k), timestamp: after(k) });
   const keep = (log) => spawnSync(process.execPath, [path.join(scripts, 'one-job.mjs'), '--repo', repo, '--keep', 'ok', '--transcript', log], { encoding: 'utf8', windowsHide: true, env });
   // "ok" was typed, but an earlier message: the newest is about something else.
-  const no = keep(logOf([userSays('Split it, or keep it as one job?', 1), userSays('ok', 2), userSays('now also fix the import page please', 3)]));
+  const no = keep(logOf([sanadAsks(1), owner('ok', 2), owner('now also fix the import page please', 3)]));
   assert.equal(no.status, 2, no.stdout + no.stderr);
-  assert.match(no.stderr, /--keep not saved: "ok" is under 8 characters: short words count only when they are the owner's whole newest message/);
+  assert.match(no.stderr, /--keep not saved: "ok" is under 8 characters: short words count only when they are the owner's whole newest message.* — NOT SURE: /);
   assert.equal(spawnSync('git', ['-C', repo, 'config', '--get', 'branch.task.sanadOneJob'], { encoding: 'utf8', env }).stdout, '', 'nothing saved');
-  const yes = keep(logOf([userSays('Split it, or keep it as one job?', 1), userSays('ok', 2)]));
+  const yes = keep(logOf([sanadAsks(1), owner('ok', 2)]));
   assert.equal(yes.status, 0, yes.stdout + yes.stderr);
   assert.match(yes.stdout, /^ONE JOB: kept as one job on task — the user: "ok"$/m);
+  // The answer is recorded with its question in the task's folder.
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(notes, 'yes-no.json'), 'utf8')).answers.map((a) => [a.question, a.answer]), [[QUESTION, 'yes']]);
 });
 
 test('[F13] the backlog state folder is made absolute and is never inside the repository', () => {

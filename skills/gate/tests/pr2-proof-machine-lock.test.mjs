@@ -1,6 +1,7 @@
 // PR 2 items 1 and 10 (D1): one heavy job at a time on this PC. THIS_PC is held `alone`: a run waits for a run of
 // either side; a process the holder started goes on at once; two holds in one process share it. The remote host keeps
 // its two sides as before.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

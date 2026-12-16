@@ -1,6 +1,7 @@
 // worktree-clean.mjs through `sanad.mjs clean` (2026-12-08, owner, install-scope part 5): "a merged task cleans up after
 // itself". Real temp git repositories: a bare "origin", a main clone, real `git worktree add`, real merges and squash merges,
 // and the tool's own `git worktree remove`. The task records live in this test's own state folder.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

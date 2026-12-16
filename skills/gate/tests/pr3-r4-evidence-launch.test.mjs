@@ -6,6 +6,7 @@
 // beside the launch line's own), M1 (a failed daily Codex list read brought back a refusal that a later good list undid).
 // No real model, no network and no real codex: a fake codex (SANAD_CODEX_BIN), a list file (SANAD_CODEX_MODELS_FILE),
 // temp state, notes, repo and Codex home folders. Nothing is written in a real session folder.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

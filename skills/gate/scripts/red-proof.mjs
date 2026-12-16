@@ -177,7 +177,7 @@ import { execFileSync, spawnSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { StringDecoder } from 'node:string_decoder';
 import { createInterface } from 'node:readline';
-import { breakId, breakStates, canonicalTop, changedTestFiles, codeFingerprint, csClassList, declaredTests, defaultBase, enclosingTest, entryKey, helperCallers, namedBy, proofHint, provenHas, provenTests, readRecord, recordKey, restoreEntry, siteIds, skippedLines, suitesOf, takeBackRun, testFileHashes, testSpans, withdrawRunFacts, writeBreakResult, writeEntry, writeRunFacts } from './proof-record.mjs';
+import { breakId, breakStates, canonicalTop, changedTestFiles, codeFingerprint, csClassList, declaredTests, defaultBase, enclosingTest, entryKey, helperCallers, namedBy, proofHint, provenHas, provenTests, pythonBaseTests, pythonSpans, readRecord, recordKey, restoreEntry, siteIds, skippedLines, suitesOf, takeBackRun, testFileHashes, testSpans, withdrawRunFacts, writeBreakResult, writeEntry, writeRunFacts } from './proof-record.mjs';
 import { TEST_FILE } from './check-ticket-lines.mjs';
 import { newLines, nothingChecks } from './new-lines.mjs';
 import { codeLines, codeOnly } from './size-check.mjs';
@@ -187,11 +187,12 @@ import { bashEnv, gitBash } from './git-bash.mjs';
 import { selectCommand } from './proof-select.mjs';
 import { changeSet, foreignLine } from './change-set.mjs';
 import { holdTestMachine, THIS_PC, touchHeld } from './test-machine-lock.mjs';
+import { placeRun } from './place-run.mjs';
 import { syntaxProblem } from './ts-parser.mjs';
 import { titleMatches } from './test-names.mjs';
-import { holdToLimit, heldLine } from './cores.mjs';
+import { holdToLimit, heldLine, workerArgs } from './cores.mjs';
 import { cmdLineWord, cmdWordUnsure, unsureText, spawnCommand, commandFor } from './win-command.mjs';
-import { aliasesIn, report as scopeReport, scopeItems } from './rerun-scope.mjs';
+import { loadsAt, report as scopeReport, scopeItems } from './rerun-scope.mjs';
 
 // runRemote's answer when the test machine did not answer at the sync: the proof runs here (2026-12-06).
 const RUN_HERE = Symbol('run here');
@@ -218,7 +219,9 @@ async function secondPcOf(repo) {
 const SETUP_ERR = /TestingLibraryElementError|Unable to find (?:an? )?(?:accessible )?element|Found multiple elements|\bTypeError\b|\bReferenceError\b|\bSyntaxError\b|Cannot read propert|is not a function|is not defined|Test timed out|Hook timed out|Cannot find module|Failed to resolve import|NullReferenceException|\berror (?:CS|TS)\d{3,5}\b/;
 // A jest-dom matcher prints `expect(element).toBeInTheDocument()`, Moq and NSubstitute their own
 // exceptions (2026-11-12: with the old code red only by an assertion, these must read as one).
-const ASSERT_ERR = /AssertionError|\bexpected\b.*\bto\b|Assert\.\w+\(\) Failure|Xunit\.Sdk\.\w+Exception|AssertFailedException|Shouldly|^Expected:|^(?:Error:\s*)?expect\(\w*\)\.(?:not\.)?\w+\(|MockException|ReceivedCallsException|\bDid not expect\b/i;
+// Round 3 (Codex fred red-proof:1270): chai's "expected … to …" only as the line's start (after AssertionError it reads
+// anyway): "Error: expected config.json to exist" is a plain Error that holds the words, no assertion.
+const ASSERT_ERR = /AssertionError|^expected\b.*\bto\b|Assert\.\w+\(\) Failure|Xunit\.Sdk\.\w+Exception|AssertFailedException|Shouldly|^Expected:|^(?:Error:\s*)?expect\(\w*\)\.(?:not\.)?\w+\(|MockException|ReceivedCallsException|\bDid not expect\b/i;
 const SETUP_OUTPUT = /\berror (?:CS|TS)\d{3,5}\b|Build FAILED|Failed to resolve import|Cannot find module|SyntaxError/;
 // A Testing Library query that found no element (or not the one element it wants). After a passing green run
 // the same query found its element on the fixed tree, so on the old code (or under a break) this is the
@@ -249,8 +252,6 @@ const NODE_TESTS_RAN = /^\s*(?:#|ℹ)\s*tests\s+[1-9]/m;
 // such a line that counts a test that passed or failed (errors alone are a file that did not load: no test ran).
 const PYTEST_SUMMARY = /^=*\s*(?:\d+ (?:failed|passed|errors?|skipped|deselected|xfailed|xpassed|warnings?|rerun)|no tests ran)\b[^=\n]*\bin \d+(?:\.\d+)?s\b[^=\n]*?=*\s*$/;
 const PYTEST_RAN = /^=*\s*(?:[^=\n]*?\b)?[1-9]\d* (?:passed|failed)\b[^=\n]*\bin \d+(?:\.\d+)?s\b/m;
-// pytest's section rules, which no other runner prints.
-const PYTEST_RULE = /^=+ (?:test session starts|short test summary info|FAILURES|ERRORS) =+\s*$/;
 // Python's own setup errors (as SETUP_ERR is for the other runners): a module or a name the code does not have, a fixture
 // pytest cannot find, a test stopped at its time limit (pytest-timeout).
 const PY_SETUP = /^(?:ModuleNotFoundError|ImportError|NameError|AttributeError|IndentationError|TabError|UnboundLocalError)\b|^fixture '[^']*' not found|^Failed: Timeout\b/;
@@ -259,6 +260,11 @@ const PY_SETUP = /^(?:ModuleNotFoundError|ImportError|NameError|AttributeError|I
 // The longest a sync may take: longer than one package install there (task-folder.mjs INSTALL_LIMIT_MS, 15 minutes), so
 // a slow first install ends with its own line, not a sync cut off with none (review, 2026-12-06).
 export const SYNC_LIMIT_MS = 20 * 60 * 1000;
+// The machine that asked waits this long for the test machine's result: each run's own limit, two more, and 10 minutes.
+export const remoteWaitMinutes = (timeoutMin, runs) => Math.ceil(timeoutMin * (runs + 2) + 10);
+// 2026-12-16 (Codex review PR 113, family 17: B13): a remote proof's upper limit in minutes, the sync's and the wait's.
+// The sync holds the second PC's services that long (SANAD_SERVICES_HOLD_MINUTES).
+export const remoteHoldMinutes = (timeoutMin, runs) => Math.ceil(SYNC_LIMIT_MS / 60000) + remoteWaitMinutes(timeoutMin, runs);
 
 export const SYNCED_PROOF = /^SYNCED .+ ([0-9a-f]{7,}) tree ([0-9a-f]{7,})\s*$/m;
 // The folder of that line (`<host>:<folder>`); a line without one names none.
@@ -351,9 +357,10 @@ export function absentImports(why, added, testFiles, textOf) {
     const names = addedImportNames(text, file, hit, spec[1]) || [];
     return tests.map((d) => {
       const name = [file, ...suitesOf(text, file, d.line), ...d.titles].join(' > ');
-      return usesNames(text, file, d, names)
-        ? { name, kind: 'other', why: `imports ${hit}, which the old tree does not have`, runner: 'vitest' }
-        : { name, kind: 'unrun', why: `never ran: its file imports ${hit}, which the old tree does not have, and this test uses no name it imports`, runner: 'vitest' };
+      if (!usesNames(text, file, d, names)) return { name, kind: 'unrun', why: `never ran: its file imports ${hit}, which the old tree does not have, and this test uses no name it imports`, runner: 'vitest' };
+      // 2026-12-16 (Codex review PR 113 round 2, family 7: F5): no test of the file ran, so this is never a sure red
+      // (sureRedNames): a name in a comment or a test that asserts something else read as red. The ABSENT_RED credit is gone.
+      return { name, kind: 'other', why: `imports ${hit}, which the old tree does not have`, runner: 'vitest' };
     });
   });
 }
@@ -413,22 +420,31 @@ export function ranNoTest(result) {
   const output = (result.stdout || '') + (result.stderr || '');
   return NO_TESTS.test(output) && !TESTS_RAN.test(output) && !failureReasons(output).length;
 }
-// 2026-11-20: zero skips must come from the runner's totals. Green counts as "proven without the database" only
-// when EVERY summary line of the run is readable and NONE shows a skip (round 2, R1: a run of several projects
-// prints one summary each, and a skip shows as `Skipped!`, `Skipped: N` or `N skipped` on any of them).
-function skippedNone(result) {
-  const output = `${result.stdout || ''}\n${result.stderr || ''}`.replace(/\x1b\[[0-9;]*m/g, '');
-  let summaries = 0;
-  for (const line of output.split(/\r?\n/)) {
-    if (/^\s*Skipped!/.test(line)) return false;
-    const dotnet = /^\s*(?:Passed!|Failed!)\s*-/.test(line);
-    const vitest = /^\s*Tests[:\s]/.test(line) && /\b\d+\s+(?:passed|failed|skipped|total)\b/.test(line);
-    const counts = [...line.matchAll(/\bSkipped:\s*(\d+)|\b(\d+)\s+skipped\b/g)].map(m => Number(m[1] ?? m[2]));
-    if (counts.some(n => n > 0)) return false;
-    if (dotnet) { if (!/\bSkipped:\s*\d+(?=\s*(?:,|$))/.test(line)) return false; summaries++; }
-    else if (vitest) { if (!counts.length) return false; summaries++; }
+// Round 2 (families 16/17, the 2026-11-20 early green): a `dotnet test` command with vstest's TRX logger into a fresh
+// folder; null when the command is not `dotnet test` or already names a logger or a results folder (then it is not sure).
+export function withTrx(argv) {
+  if (!isDotnetCommand(argv) || argv[1] !== 'test' || argv.some((a) => /^(?:-l|-r|--logger|--results-directory)(?:[:=].*)?$/i.test(String(a)))) return null;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'red-proof-trx-'));
+  const add = ['--logger', 'trx;LogFilePrefix=green', '--results-directory', dir];
+  const dash = argv.indexOf('--', 2);
+  return { dir, argv: dash < 0 ? [...argv, ...add] : [...argv.slice(0, dash), ...add, ...argv.slice(dash)] };
+}
+// True only when the folder holds at least one .trx report and each has one Counters element whose total, executed and
+// passed are equal numbers (a skipped test is in total, never in executed), with at least one test in all.
+export function trxAllPassed(dir) {
+  let files = [];
+  try { files = fs.readdirSync(dir).filter((f) => /\.trx$/i.test(f)); } catch { return false; }
+  let total = 0;
+  for (const f of files) {
+    let text = '';
+    try { text = fs.readFileSync(path.join(dir, f), 'utf8'); } catch { return false; }
+    const counters = text.match(/<Counters\b[^>]*>/g) || [];
+    if (counters.length !== 1) return false;
+    const n = (k) => { const m = new RegExp(`\\s${k}="(\\d+)"`).exec(counters[0]); return m ? Number(m[1]) : NaN; };
+    if (!(n('total') >= 0) || n('executed') !== n('total') || n('passed') !== n('total')) return false;
+    total += n('total');
   }
-  return summaries > 0;
+  return files.length > 0 && total > 0;
 }
 // A run whose output shows its build finished (2026-11-19: a copy was marked built after any run that ended, also
 // one whose build failed, and the next run in that copy compiled the whole solution): the run passed, or tests
@@ -451,7 +467,10 @@ export function failureReasons(text) {
     const vitest = /^\s*FAIL\s+(.+?)\s*$/.exec(lines[i]);
     const dotnet = /^\s*Failed\s+(\S.*?)\s*\[[^\]]*\]\s*$/.exec(lines[i]);
     const name = vitest ? vitest[1] : dotnet ? dotnet[1] : null;
-    if (!name || /\(\d+ tests?\b/.test(name) || found.has(name)) continue; // a file's summary line, or seen
+    if (!name || /\(\d+ tests?\b/.test(name)) continue; // a file's summary line
+    // 2026-12-16 (Codex review PR 113 round 2, family 7: F4): a name the runner printed twice may carry a second reason this
+    // reading never saw (an AssertionError, then a missing setting): the test is then not a sure red (sureRedNames).
+    if (found.has(name)) { found.get(name).dup = true; continue; }
     let kind = 'other', why = '';
     // Tests that fail the same way are listed together, one FAIL line each, above one shared error
     // (vitest groups them): skip the FAIL lines right below this one and read that error.
@@ -469,56 +488,57 @@ export function failureReasons(text) {
     }
     found.set(name, { name, kind, why: why.slice(0, 140), runner: vitest ? 'vitest' : 'dotnet' });
   }
-  for (const w of nodeFailures(lines)) if (!found.has(w.name)) found.set(w.name, w);
+  // Round 3 (Codex fred red-proof:464): a node name failing twice (two tests of one title in one file) is a dup too.
+  for (const w of nodeFailures(lines)) if (found.has(w.name)) found.get(w.name).dup = true; else found.set(w.name, w);
   // 2026-12-15 (owner, 1.5.0 item 21): pytest's failures, read only from lines that are not a node test's quoted details.
   for (const w of pytestFailures(lines, quoted)) if (!found.has(w.name)) found.set(w.name, w);
   return [...found.values()];
 }
 
 // 2026-12-15 (owner, 1.5.0 item 21: "the proof tool on Python projects: read pytest results"). A failing pytest test is
-// named as vitest names one: "<file> > <class> > <test>", runner 'pytest', from its node id "<file>::<class>::<test>". A
-// parametrized test's case ("test_a[1-2]") is named by its test ("test_a"): one failing case makes the test fail; the
-// first case that gives a reason gives it. Read only when the output is pytest's (one of its section rules, or its
-// closing totals), and only these plain lines:
-//   - the short test summary (-r, on by default for failures and errors): "FAILED <id> - <reason>", "ERROR <id> - <reason>";
-//   - the -v progress lines: "<id> FAILED", "<id> ERROR" (no reason there; the summary's reason replaces it).
-// A test that failed by `assert` or an AssertionError is 'assert'; a Python setup error (an import, a name or an
-// attribute the code lacks, a missing fixture, a timeout) is 'setup'; the machine's errors (ENV_ERR) are 'env'; any other
-// error is 'other'. An ERROR of a test (its fixture failed) is 'setup' (or 'env'). An ERROR of a whole file (an id with no
-// "::": it did not load) is named "<file> [ <file> ]" (fileLoadFailure), a setup failure. Passing tests (PASSED lines) are
-// counted by the totals (PYTEST_RAN), not named. Anything else is not read.
+// named as vitest names one: "<file> > <class> > <test>", runner 'pytest', from its node id "<file>::<class>::<test>"
+// (a parametrised case "test_a[1-2]" by its test). Read only when the output is pytest's (its totals),
+// and only its short summary lines ("FAILED <id> - <reason>", "ERROR <id> - <reason>") and -v progress lines ("<id>
+// FAILED", no reason). An ERROR of a whole file (an id with no "::") is "<file> [ <file> ]", a setup failure.
+// 2026-12-16 (Codex review PR 113 round 2, family 7, strict rule): a test is 'assert' (a sure red) only when it has ONE
+// FAILED summary line whose reason starts with an assertion (`assert …` or `AssertionError`), no ERROR line and no
+// parametrised case. Anything else is not sure: an ERROR is 'setup' (or 'env' for the machine's errors), a Python setup
+// error is 'setup', a second line, a case or any other reason is 'other'.
 export function pytestFailures(lines, skip = new Set()) {
   const mine = (i) => !skip.has(i);
-  if (!lines.some((l, i) => mine(i) && (PYTEST_RULE.test(l) || PYTEST_SUMMARY.test(l)))) return [];
-  const kindOf = (reason, word) => {
-    const h = String(reason || '').trim();
-    if (ENV_ERR.test(h) && !ASSERT_ERR.test(h) && !/^assert\b/.test(h)) return 'env';
-    if (word === 'ERROR') return 'setup';
-    if (!h) return 'other';
-    if (/^(?:AssertionError\b|assert\b)/.test(h)) return 'assert';
-    if (SETUP_ERR.test(h) || PY_SETUP.test(h)) return 'setup';
-    if (ASSERT_ERR.test(h)) return 'assert';
-    return 'other';
-  };
-  const found = new Map();
-  const put = (id, word, reason) => {
-    const parts = String(id).trim().split('::');
-    const file = parts[0];
-    if (!file) return;
-    const rest = parts.slice(1).filter(Boolean);
-    const name = rest.length ? [file, ...rest.slice(0, -1), rest[rest.length - 1].replace(/\[.*\]$/, '')].join(' > ') : `${file} [ ${file} ]`;
-    const why = String(reason || '').trim();
-    const had = found.get(name);
-    if (had && (had.why || !why)) return;
-    found.set(name, { name, kind: rest.length ? kindOf(why, word) : (ENV_ERR.test(why) && !ASSERT_ERR.test(why) ? 'env' : 'setup'), why: why.slice(0, 140), runner: 'pytest' });
-  };
+  // Round 3 (Codex fred red-proof:505): only when pytest's own last totals line counts a failure or an error: FAILED lines
+  // a wrapper printed under "1 passed in 0.01s" (or with no totals at all) are no failing test.
+  const totals = lines.filter((l, i) => mine(i) && PYTEST_SUMMARY.test(l.trim())).pop();
+  if (!totals || !/\b[1-9]\d* (?:failed|errors?)\b/.test(totals)) return [];
+  // Each case (its full id) once: its summary line replaces its -v line; a second summary line of it is counted.
+  const cases = new Map();
   for (let i = 0; i < lines.length; i++) {
     if (!mine(i)) continue;
     const l = lines[i].trimEnd();
-    const summary = /^(FAILED|ERROR) (\S.*?)(?: - (.*))?$/.exec(l);
-    if (summary) { put(summary[2], summary[1], summary[3]); continue; }
-    const progress = /^(\S+::\S+) (FAILED|ERROR)\b/.exec(l);
-    if (progress) put(progress[1], progress[2], '');
+    const sm = /^(FAILED|ERROR) (\S.*?)(?: - (.*))?$/.exec(l);
+    const pr = sm ? null : /^(\S+::\S+) (FAILED|ERROR)\b/.exec(l);
+    if (!sm && !pr) continue;
+    const [word, id, reason] = sm ? [sm[1], sm[2].trim(), sm[3]] : [pr[2], pr[1], ''];
+    const summary = Boolean(sm);
+    const had = cases.get(id);
+    // Round 3 (Codex fred red-proof:493): a later -v ERROR of a case (its teardown failed) is kept, as a summary ERROR is.
+    if (had && !summary) { if (word === 'ERROR') had.word = 'ERROR'; continue; }
+    cases.set(id, { word: had?.word === 'ERROR' ? 'ERROR' : word, why: String(reason || '').trim(), n: (had?.summary ? had.n : 0) + 1, summary });
+  }
+  const RANK = { assert: 1, other: 2, setup: 3, env: 4 };
+  const found = new Map();
+  for (const [id, c] of cases) {
+    const parts = id.split('::');
+    const rest = parts.slice(1).filter(Boolean);
+    if (!parts[0]) continue;
+    const name = rest.length ? [parts[0], ...rest.slice(0, -1), rest[rest.length - 1].replace(/\[.*$/, '')].join(' > ') : `${parts[0]} [ ${parts[0]} ]`;
+    const env = ENV_ERR.test(c.why) && !ASSERT_ERR.test(c.why) && !/^assert\b/.test(c.why);
+    const kind = env ? 'env' : c.word === 'ERROR' || !rest.length || PY_SETUP.test(c.why) || SETUP_ERR.test(c.why) ? 'setup'
+      : c.n === 1 && !id.includes('[') && /^(?:AssertionError\b|assert\b)/.test(c.why) ? 'assert' : 'other';
+    const had = found.get(name);
+    // A second case of one test (a parametrised test) is never sure, whatever its kind.
+    if (had) { if (RANK[kind] > RANK[had.kind] || had.kind === 'assert') Object.assign(had, { kind: RANK[kind] > RANK[had.kind] ? kind : 'other' }); continue; }
+    found.set(name, { name, kind, why: c.why.slice(0, 140), runner: 'pytest' });
   }
   return [...found.values()];
 }
@@ -824,12 +844,14 @@ export function markNewTests(text, baseText, file = '') {
   const before = new Map();
   // 2026-12-15 (owner, 1.5.0 item 21): a Python test file's tests come from pythonTests, its class as the suite.
   const py = PY_FILE.test(String(file));
+  // 2026-12-16 (owner, item 21, round 3): a Python file not read for certain (pythonSure) at the base or now is read wide at
+  // the base (pythonBaseTests): only a name the base lacked is new.
   const testsIn = (src) => (py ? pythonTests(src, file) : declaredTests(src, file));
   const suitesAt = (src, d) => (py ? d.suites || [] : suitesOf(src, file, d.line));
   // A test is known by its suites and titles (light path A review, 2026-12-01): a new "adds" in suite A is new even
   // when suite B already had an "adds".
   const key = (src, d) => JSON.stringify([...suitesAt(src, d), ...d.titles]);
-  for (const d of baseText == null ? [] : testsIn(baseText)) {
+  for (const d of baseText == null ? [] : py ? pythonBaseTests(text, baseText, file) : testsIn(baseText)) {
     const k = key(baseText, d);
     before.set(k, (before.get(k) || 0) + 1);
   }
@@ -851,49 +873,15 @@ export function markNewTests(text, baseText, file = '') {
 //   - a `def test…(` (or `async def test…(`) at the start of a line: { titles: [name], suites: [] };
 //   - a `def test…(` at the body's own indent inside a class at the start of a line whose name starts with Test or whose
 //     bases name TestCase: { titles: [name], suites: [class] } (pytest names it "<file>::<class>::<name>").
-// A test (or a class) with a skip or xfail decorator right above it is left out (it never fails), as declaredTests leaves
-// out a skipped test. Lines inside a triple-quoted string are not read. Anything else (a nested function, a test made at
-// run time, a class inside a function) is not read: no test, the old path.
+// A test (or a class) with an unconditional skip decorator right above it is left out (it never fails), as declaredTests
+// leaves out a skipped test. Lines inside a triple-quoted string are not read. Anything else (a nested function, a test made
+// at run time, a class inside a function) is not read: no test, the old path.
+// 2026-12-16 (Codex review PR 113, family 6: D24, DS1, F7): read by proof-record.mjs pythonSpans, the one reader both files
+// use (a triple quote opens a string only at a statement's start; quotes that cannot be paired for certain make every
+// `def test…` a running test; only @pytest.mark.skip / @unittest.skip skip). This file kept a copy that read a comment's """.
 const PY_FILE = /\.py$/i;
 export function pythonTests(text, file = '') {
-  const lines = String(text).split(/\r?\n/);
-  const tests = [];
-  const SKIP = /^@\s*(?:pytest\.mark\.)?(?:skip|skipif|xfail)\b|^@\s*unittest\.(?:skip|skipIf|skipUnless|expectedFailure)\b/;
-  let inString = '';
-  let klass = null;            // { name, skipped, body } of the class being read, body = its body's indent (-1: not yet)
-  let pending = [];            // the decorator lines above the next def or class: { indent, skip }
-  for (let i = 0; i < lines.length; i++) {
-    const raw = lines[i];
-    const line = raw.replace(/\s+$/, '');
-    // A line inside a triple-quoted string (a docstring) is text, not code.
-    const quotes = (s, q) => s.split(q).length - 1;
-    if (inString) { if (quotes(line, inString) % 2 === 1) inString = ''; continue; }
-    const t3 = quotes(line, '"""') % 2 === 1 ? '"""' : quotes(line, "'''") % 2 === 1 ? "'''" : '';
-    if (!line.trim() || /^\s*#/.test(line)) { if (t3) inString = t3; continue; }
-    const indent = line.length - line.trimStart().length;
-    const code = line.trimStart();
-    if (indent === 0 && !code.startsWith('@')) klass = null;
-    if (klass && klass.body < 0 && indent > 0) klass.body = indent;
-    if (code.startsWith('@')) {
-      pending.push({ indent, skip: SKIP.test(code) });
-    } else {
-      const def = /^(?:async\s+)?def\s+(test\w*)\s*\(/.exec(code);
-      const cls = indent === 0 ? /^class\s+(\w+)\s*(?:\(([^)]*)\))?\s*:/.exec(code) : null;
-      const skipped = pending.some((p) => p.indent === indent && p.skip);
-      if (cls) {
-        klass = /^Test/.test(cls[1]) || /\bTestCase\b/.test(cls[2] || '') ? { name: cls[1], skipped, body: -1 } : { name: '', skipped: true, body: -1 };
-      } else if (def && indent === 0 && !skipped) {
-        tests.push({ file, line: i + 1, titles: [def[1]], suites: [] });
-      } else if (def && klass && klass.name && !klass.skipped && indent === klass.body && !skipped) {
-        tests.push({ file, line: i + 1, titles: [def[1]], suites: [klass.name] });
-      }
-      // A decorator waits for the def or class at its own indent; a line there that is neither ends it. A line deeper in
-      // (a decorator's own next lines) or a closing bracket leaves it waiting.
-      if (cls || def || (!/^[)\]}]/.test(code) && pending.some((p) => p.indent >= indent))) pending = pending.filter((p) => p.indent < indent);
-    }
-    if (t3) inString = t3;
-  }
-  return tests;
+  return pythonSpans(text, file).filter((s) => !s.skipped).map((s) => ({ file: s.file, line: s.line, titles: s.titles, suites: s.suites }));
 }
 
 // The mustFail parts that hold a new test's title and an older test's title at once (2026-11-14: "[C1]" held
@@ -1044,8 +1032,47 @@ export function oldRedLine(names) {
 // title (a passing "shows skipped rows" is no skip). vitest/jest: "↓ name" or "name [skipped]"; dotnet: "Skipped name";
 // node --test: "# SKIP". The test machine sends them after its passing run, as it sends the old-red names.
 // 2026-12-15 (owner, 1.5.0 item 21): pytest -v: "<file>::<test> SKIPPED".
-export const SKIP_MARK = /^\s*↓\s|\s\[skipped\]\s*$|\s\(skipped\)\s*$|#\s*SKIP\b|^\s*Skipped\s|::\S+ SKIPPED\b/i;
+// 2026-12-16 (family 7: F5): jest's verbose "○ skipped <title>" is a named skip too.
+export const SKIP_MARK = /^\s*↓\s|^\s*○\s|\s\[skipped\]\s*$|\s\(skipped\)\s*$|#\s*SKIP\b|^\s*Skipped\s|::\S+ SKIPPED\b/i;
 export const skipLinesOf = (output) => String(output || '').split(/\r?\n/).filter((l) => SKIP_MARK.test(l));
+// Round 3 (Codex fred red-proof:2735): the titles (lower case) a passing run names as passed, one by one: pytest -v
+// "<file>::<test> PASSED" (a case's [params] cut) and node's TAP "ok N - <title>". null when it names none.
+export function passedTitles(output) {
+  const out = new Set();
+  for (const l of String(output || '').split(/\r?\n/)) {
+    const py = /^(\S+::\S+) PASSED\b/.exec(l.trim());
+    const tap = /^\s*ok \d+ - (.*?)\s*$/.exec(l);
+    if (py) out.add(py[1].split('::').pop().replace(/\[.*$/, '').toLowerCase());
+    else if (tap && !/(?<!\\)\s#\s*(?:SKIP|TODO)\b/i.test(' ' + tap[1])) out.add(tap[1].replace(/\\([\\#])/g, '$1').trim().toLowerCase());
+  }
+  return out.size ? out : null;
+}
+// 2026-12-16 (Codex review PR 113, family 7: F5): a runner's totals line that counts skipped tests (pytest "1 skipped" with
+// or without its = rule, vitest/jest "Tests …", dotnet "Passed! - … Skipped: 1" or a bare "Skipped: 1", node "# skipped 1").
+// Each line gives { kind, n }: a dotnet project's own totals line ("Passed! - …", "Test summary: …") and the bare
+// "Skipped: 1" of its longer summary count the same tests, so the bare one counts only when no totals line is there.
+const skipCount = (line) => {
+  const l = String(line).replace(/\x1b\[[0-9;]*m/g, '');
+  const sum = (re) => [...l.matchAll(re)].reduce((n, m) => n + Number(m[1] ?? m[2]), 0);
+  if (/^\s*(?:Passed!|Failed!|Skipped!)\s*-|^\s*Test summary:/i.test(l)) return { kind: 'dotnet', n: sum(/\bSkipped:\s*(\d+)/gi) };
+  // 2026-12-16 (round 2, family 7: F11): a test left out (pytest "1 deselected", an xfailed or a todo test) is hidden too.
+  if (PYTEST_SUMMARY.test(l) || /^\s*Tests:?\s/.test(l)) return { kind: 'run', n: sum(/\b(\d+)\s+(?:skipped|deselected|xfailed|todo)\b/gi) };
+  const bare = /^\s*Skipped:\s*(\d+)\s*$/i.exec(l);
+  if (bare) return { kind: 'dotnet-bare', n: Number(bare[1]) };
+  const own = /^\s*(?:#|ℹ)\s*(?:skipped|todo)\s+(\d+)\s*$/i.exec(l);
+  return { kind: 'run', n: own ? Number(own[1]) : 0 };
+};
+const skipTotal = (output) => {
+  const by = { run: 0, dotnet: 0, 'dotnet-bare': 0 };
+  for (const l of String(output || '').split(/\r?\n/)) { const c = skipCount(l); by[c.kind] += c.n; }
+  return by.run + (by.dotnet || by['dotnet-bare']);
+};
+/** True when the run's totals count more skipped tests than it names one by one: any new test may be one of them. */
+export function unnamedSkips(output) {
+  return skipTotal(output) > skipLinesOf(output).length;
+}
+// The lines the test machine sends about its passing run's skips: each named skip and each totals line that counts some.
+export const skipFactLines = (output) => String(output || '').split(/\r?\n/).filter((l) => SKIP_MARK.test(l) || skipCount(l).n > 0);
 export function greenSkipLine(lines) {
   return 'RED-PROOF-GREENSKIP: ' + Buffer.from(JSON.stringify({ lines: lines.map(String) }), 'utf8').toString('base64url');
 }
@@ -1200,28 +1227,60 @@ const sameFile = (a, b) => {
   const x = String(a).split(String.fromCharCode(92)).join('/').toLowerCase(), y = String(b).split(String.fromCharCode(92)).join('/').toLowerCase();
   return x === y || x.endsWith('/' + y) || y.endsWith('/' + x);
 };
-export function redOldMatches(newTests, names) {
+// 2026-12-16 (Codex review PR 113 round 2, family 7: F7, F8, F9): names match exactly, case included (TestApi never credits
+// TestAPI); a name's test file credits only that file: a relative path equals the test's file (or the file under the
+// proof's folder `cwd`, as the runner prints it from there), an absolute path (node's TAP, a kept copy) ends with "/" and
+// the test's file; a suffix of a relative path (legacy/tests/x.py for tests/x.py) is another file. A .NET name that carries
+// its class (Namespace.Class.Method) credits only a test of that exact class (OldTests.Save never credits NewTests.Save).
+// Round 3 (Codex fred red-proof:1201, 1206): `roots`, the folders the run ran in (the repository, its kept copies): an
+// absolute path then credits only <root>/<the test's file>, never a file of another folder that ends the same way
+// (C:/repo/legacy/tests/a.test.cjs for tests/a.test.cjs). A class name is read with any letter (OldTésts is a class).
+export function redOldMatches(newTests, names, { cwd = '', roots = null } = {}) {
   const tests = (newTests || []).filter(t => Number.isInteger(t.line) && Array.isArray(t.titles) && t.titles.length);
   const forms = tests.map(t => {
-    const titles = [...(Array.isArray(t.suites) ? t.suites : []), ...t.titles].map(x => String(x).trim().toLowerCase());
+    const titles = [...(Array.isArray(t.suites) ? t.suites : []), ...t.titles].map(x => String(x).trim());
     return [...new Set([titles[titles.length - 1], ...NAME_SEPARATORS.map(sep => titles.join(sep))])];
   });
+  const slash = (p) => String(p).replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
+  const under = slash(cwd).replace(/\/+$/, '');
+  const rootsAt = Array.isArray(roots) ? rootForms(roots) : null;
+  const fileIs = (printed, file) => {
+    const p = slash(printed), f = slash(file);
+    if (/^(?:[A-Za-z]:)?\//.test(p)) return rootsAt ? rootsAt.some((r) => samePath(p, r + '/' + f)) : p.endsWith('/' + f);
+    return p === f || (Boolean(under) && under !== '.' && path.posix.normalize(under + '/' + p) === f);
+  };
+  const classOk = (n, t) => {
+    const bare = dotnetBare(n).trim();
+    if (!t.klass || !/^[\p{L}\p{M}\p{N}_.`+]+$/u.test(bare) || !bare.includes('.')) return true;
+    const parts = bare.split('.');
+    return parts[parts.length - 2].split('+').pop() === String(t.klass);
+  };
   const credited = new Set();
   // The tests a name fits: the longest form wins (a name with its suite in it belongs to the test with that suite).
   // Review of light path A (2026-12-01, task 2 hole 7): a name that carries more than the bare title (its suites, its file)
   // fits a test that sits in suites only when it carries those suites too: an older test of another suite with the same
   // title never proves a new one. A C# test's second title is its display name, not a suite, so it is left as before.
   const ends = (n, f) => n === f || NAME_SEPARATORS.some(sep => n.endsWith(sep + f));
-  const suited = (t) => (t.titles.length > 1 || (Array.isArray(t.suites) && t.suites.length > 0)) && !/\.(?:cs|fs|vb)$/i.test(String(t.file || ''));
-  const fits = (n, t, i, f) => ends(n, f) && !(suited(t) && f === forms[i][0] && n !== f && !forms[i].slice(1).some(ff => ends(n, ff)));
+  // 2026-12-16 (Codex review PR 113, family 7: F6): a test that is not .NET is credited only by a name whose suite path is
+  // the test's own, exactly, both ways: the name split at one runner separator, a leading test file taken off, equals the
+  // test's suites and titles. "TestOld > test_save" credited a module-level test_save (a name only had to end with the
+  // title); a bare title credited a test inside a suite. A .NET test keeps its class reading below.
+  const dotnetFile = (t) => /\.(?:cs|fs|vb)$/i.test(String(t.file || ''));
+  const paths = tests.map(t => [...(Array.isArray(t.suites) ? t.suites : []), ...t.titles].map(x => String(x).trim()));
+  const exact = (n, i) => [null, ...NAME_SEPARATORS].some((sep) => {
+    const parts = (sep ? n.split(sep) : [n]).map(p => p.trim());
+    if (parts.length > 1 && (TEST_FILE_PART.test(parts[0]) || PY_FILE.test(parts[0]))) parts.shift();
+    return parts.length === paths[i].length && parts.every((p, k) => p === paths[i][k]);
+  });
+  const fits = (n, t, i, f) => (dotnetFile(t) ? ends(n, f) && classOk(n, t) : f === forms[i][0] && exact(n, i));
   const fitting = (n, file) => {
     const fit = tests.map((t, i) => ({ t, len: Math.max(0, ...forms[i].filter(f => fits(n, t, i, f)).map(f => f.length)) }))
-      .filter(x => x.len > 0 && (!file || sameFile(file, x.t.file)));
+      .filter(x => x.len > 0 && (!file || fileIs(file, x.t.file)));
     const best = Math.max(0, ...fit.map(x => x.len));
     return fit.filter(x => x.len === best);
   };
   for (const raw of names || []) {
-    let n = String(raw).trim().toLowerCase();
+    let n = String(raw).trim();
     let file = null;
     const parts = n.split(' > ');
     // 2026-12-15 (owner, 1.5.0 item 21): a pytest name starts with its .py test file (pytestFailures).
@@ -1233,30 +1292,64 @@ export function redOldMatches(newTests, names) {
     // The name can tell them apart only when it carries a class (Namespace.Class.Method) that fits just one of them.
     if (top.length > 1) {
       const segs = n.split(/[.+]/);
-      const byClass = top.filter(x => x.t.klass && segs.slice(0, -1).includes(String(x.t.klass).toLowerCase()));
+      const byClass = top.filter(x => x.t.klass && segs.slice(0, -1).includes(String(x.t.klass)));
       if (byClass.length === 1) top = byClass;
     }
     if (top.length === 1) credited.add(top[0].t);
   }
   return tests.filter(t => credited.has(t));
 }
-export function redOldTests(newTests, names) {
-  return redOldMatches(newTests, names).map(t => ({ file: t.file, line: t.line, title: String(t.titles[t.titles.length - 1]) }));
+// A path compared as the file system compares it: a drive letter (Windows) in any case.
+const samePath = (a, b) => (/^[A-Za-z]:\//.test(a) ? a.toLowerCase() === b.toLowerCase() : a === b);
+// Each root as given and as the file system resolves it (a runner prints the real path: /private/var for /var on macOS),
+// with forward slashes and no trailing one.
+const rootForms = (roots) => [...new Set((roots || []).flatMap((r) => { let real = r; try { real = fs.realpathSync.native(r); } catch { /* not there */ } return [r, real]; })
+  .map((r) => String(r).replace(/\\/g, '/').replace(/\/+$/, '')))];
+// The failing names with a file under one of `roots` given relative to it: the test machine sends them so, since the
+// machine that asked knows no folder of the test machine's (redOldMatches with no root credits no absolute path).
+export function relativeNames(names, roots) {
+  const bases = rootForms(roots).map((r) => r + '/');
+  return (names || []).map((n) => {
+    const parts = String(n).split(' > ');
+    const p = parts[0].replace(/\\/g, '/');
+    const base = /^(?:[A-Za-z]:)?\//.test(p) && bases.find((b) => samePath(p.slice(0, b.length), b));
+    return base ? [p.slice(base.length), ...parts.slice(1)].join(' > ') : String(n);
+  });
+}
+export function redOldTests(newTests, names, opts = {}) {
+  return redOldMatches(newTests, names, opts).map(t => ({ file: t.file, line: t.line, title: String(t.titles[t.titles.length - 1]) }));
+}
+// 2026-12-16 (Codex review PR 113, family 7: F1, F2, F3): the old-code run's failing names that count as red. A test is red
+// on the old code only when every failure line its runner printed for it (each parameter case: a dotnet theory prints one
+// name per case, the same name without its arguments) names it and gives an assertion reason, or is 'missing' (an element
+// green found). 'other' (a FileNotFoundError, any exception), 'setup', 'unrun' or a failure with no reason is not sure: it
+// is not counted, and it takes every other line of the same test with it.
+// The RED ✓ verdict, the one-run list, the saved facts and the names the test machine sends all read this list.
+// 2026-12-16 (Codex review PR 113 round 2, family 7): also never sure: a dotnet name with an argument list (a theory case:
+// a parametrised test), a name the runner printed twice (dup), a test absentImports names (no test of its file ran), and a
+// pytest test outside its strict rule (pytestFailures).
+export function sureRedNames(why) {
+  const list = (Array.isArray(why) ? why : []).filter(Boolean);
+  const base = (w) => (w.runner === 'dotnet' ? dotnetBare(w.name) : String(w.name)).trim().toLowerCase();
+  const sure = (w) => !w.dup && !(w.runner === 'dotnet' && dotnetBare(w.name).trim() !== String(w.name).trim())
+    && (w.kind === 'assert' || w.kind === 'missing') && String(w.why || '').trim() !== '';
+  const doubt = new Set(list.filter((w) => !sure(w)).map(base));
+  return list.filter((w) => sure(w) && !doubt.has(base(w))).map((w) => String(w.name));
 }
 
 // The breaks a --changed-since run keeps (2026-11-16): a break whose file is among `changed` (repository paths, as
 // git prints them), or whose mustFail names a test in a changed test file (caughtTestFiles: a declared title holds
 // the part, or, when no title does, the file's text). On Windows a path matches in any case.
 // 2026-12-15 (owner, 1.5.0 item 39: "rerun only what the change can affect … same file or a direct importer; anything it
-// is not sure about is rerun"): also a break whose file imports a changed file by a plain static line, or names it; and
-// every break when the change is not sure (a settings or lock file, a test helper, a deleted file, a kind of file whose
-// readers are not traced) or the break's own file is not (rerun-scope.mjs affects). sinceScope gives each break with its
-// reason, for the RERUN and SKIPPED lines. `known(file)` whether a repository file is there (relative imports resolve to
-// it), `aliases` why a bare import may be a file here, `exists(file)` whether a changed file is still there.
-export function sinceScope(breaks, changed, textOf, platform = process.platform, { known = null, aliases = '', exists } = {}) {
+// is not sure about is rerun"): every break when the change is not sure (a settings or lock file, a test helper, a deleted
+// file, a kind of file whose readers are not traced) or the break's own file is not (rerun-scope.mjs affects). sinceScope
+// gives each break with its reason, for the RERUN and SKIPPED lines. `known(file)` whether a repository file is there,
+// `exists(file)` whether a changed file is still there; `record` the load record of the tree at the ref (rerun-scope.mjs
+// loadsAt): without one nothing is sure, so every break runs again.
+export function sinceScope(breaks, changed, textOf, platform = process.platform, { known = null, exists, record = null } = {}) {
   const tests = changed.filter(f => TEST_FILE.test(String(f).replace(/\\/g, '/')));
   const extra = (b) => (tests.length > 0 && caughtTestFiles(tests, (b.mustFail || []).map(String), textOf).length > 0 ? 'a changed test file holds a test its mustFail names' : '');
-  return scopeItems(breaks, changed, { textOf, known, aliases, platform, extra, exists: exists || (() => true) });
+  return scopeItems(breaks, changed, { textOf, known, platform, extra, record, exists: exists || (() => true) });
 }
 export function keptSince(breaks, changed, textOf, platform = process.platform, opts = {}) {
   return sinceScope(breaks, changed, textOf, platform, opts).filter(a => a.rerun).map(a => a.item);
@@ -1423,6 +1516,52 @@ export function parseEnvFile(text) {
   return { vars, bad };
 }
 
+// 2026-12-16 (Codex review PR 113, family 9: F10): a folder is inside the repository when the path from the repository to
+// it is the repository itself or goes down only (its first part is not "..", and it is not on another drive).
+// Round 2 (F19): both are read through their links (realpath); a folder that cannot be read so is not inside.
+// Round 3 (Codex fred red-proof:1459): repoPath gives the folder spelled from the repository (null: not inside), so a
+// --cwd reached through a link (/work/1 → /work/repo/sub) is <repo>/sub in every later use: a kept copy joins `sub`, never
+// `../1` (another copy beside it).
+export function repoPath(repo, dir) {
+  let rel;
+  try { rel = path.relative(fs.realpathSync(path.resolve(repo)), fs.realpathSync(path.resolve(dir))); } catch { return null; }
+  return !path.isAbsolute(rel) && rel.split(/[\\/]/)[0] !== '..' ? path.join(path.resolve(repo), rel) : null;
+}
+export const insideRepo = (repo, dir) => repoPath(repo, dir) !== null;
+
+// Round 3 (Codex fred red-proof:2830, 1635, 2824): writes `next` (null: removes the file) only when the file is still
+// `expect` (its sha-256; null: no file), and says whether it did. The file is first moved aside in its own folder (one
+// rename), read there and written new only if no file took its place ('wx'), so an editor's save between the check and the
+// write is never overwritten: a save made before the move is moved back, one made after it stays. A file that cannot be
+// moved (held open on Windows) is checked and written as before.
+export function swapIf(target, expect, next) {
+  const shaOf = (file) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  const aside = `${target}.red-proof-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+  if (expect !== null) {
+    try { fs.renameSync(target, aside); } catch (e) {
+      if (e.code === 'ENOENT') return false;
+      if (shaOf(target) !== expect) return false;
+      if (next === null) fs.rmSync(target); else fs.writeFileSync(target, next);
+      return true;
+    }
+    if (shaOf(aside) !== expect) {
+      try { fs.linkSync(aside, target); } catch { if (!fs.existsSync(target)) { fs.renameSync(aside, target); return false; } }
+      fs.rmSync(aside, { force: true });
+      return false;
+    }
+  }
+  if (next !== null) {
+    try { fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, next, { flag: 'wx' }); } catch (e) {
+      if (e.code !== 'EEXIST' && expect !== null) fs.renameSync(aside, target);
+      else if (expect !== null) fs.rmSync(aside, { force: true });
+      if (e.code === 'EEXIST') return false;
+      throw e;
+    }
+  }
+  if (expect !== null) fs.rmSync(aside, { force: true });
+  return true;
+}
+
 // Hides each env value of 6 or more characters, and each Password=/Pwd= part of a connection string,
 // wherever a test prints it. Only what is shown or logged is hidden; failing tests are read unhidden.
 export function hider(values) {
@@ -1485,12 +1624,34 @@ export function nameFilterOf(command) {
 // A command that runs in a subfolder of the repository (`cwd`, as --cwd gives it) runs the test files under it.
 // When the command's own words name some of them (a file or folder path; for dotnet also a test class by its
 // file's name, as a --filter does), only those: one side may be proved by two commands, each its own record entry.
+// 2026-12-16 (Codex review PR 113, family 35: F8): a command keeps only its own language's test files (proofLanguage): a
+// pytest proof kept every file that was not .NET, so it answered for the page's tests too. A program of no known language
+// keeps every file that is not .NET, as every command that is not dotnet did before (more is asked of it, never less);
+// so does `node <a script of the project>`, which may run any runner (a stand-in for pytest, a project's own test script).
+const LANGUAGE_FILES = { py: /\.py$/i, js: /\.[cm]?[jt]sx?$/i, dotnet: /\.(?:cs|fs|vb)$/i };
+export function proofLanguage(command) {
+  const words = (command || []).map(String);
+  const program = String(words[0] || '').split(/[\\/]/).pop().replace(/\.(?:exe|cmd|bat)$/i, '').toLowerCase();
+  if (program === 'dotnet') return 'dotnet';
+  // Round 3 (Codex fred red-proof:1547): a Python project's launcher (`uv run pytest`, `poetry run …`) is read by the
+  // program it runs.
+  if (/^(?:uv|poetry|pipenv|pdm|hatch|rye|pipx)$/.test(program) && words[1] === 'run') return proofLanguage(words.slice(2));
+  if (program === 'uvx') return proofLanguage(words.slice(1));
+  if (/^(?:python[\d.]*|py|pytest)$/.test(program)) return 'py';
+  if (/^(?:npm|npx|pnpm|yarn|bun|vitest|jest|tsx|mocha)$/.test(program)) return 'js';
+  if (/^(?:node|nodejs)$/.test(program)) {
+    const script = words.slice(1).find((w) => !w.startsWith('-'));
+    if (words.slice(1).includes('--test') || (script && /(?:^|[\\/])node_modules[\\/]/.test(script))) return 'js';
+  }
+  return '';
+}
 export function proofScope(command, files, cwd = '') {
   const dotnet = isDotnetCommand(command);
   const fold = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
   const under = fold(String(cwd).replace(/\\/g, '/').replace(/^(?:\.\/)+|\/+$/g, ''));
   const inCwd = (f) => !under || under === '.' || under === '..' || under.startsWith('../') || fold(f).startsWith(under + '/');
-  const mine = files.filter(f => /\.(?:cs|fs|vb)$/i.test(f) === dotnet && inCwd(f));
+  const language = LANGUAGE_FILES[dotnet ? 'dotnet' : proofLanguage(command)];
+  const mine = files.filter(f => (language ? language.test(f) : !LANGUAGE_FILES.dotnet.test(f)) && inCwd(f));
   const words = command.slice(1).map(a => String(a).replace(/\\/g, '/'))
     .map(a => (a.startsWith('-') ? a.slice(a.indexOf('=') + 1 || a.length) : a).replace(/^(?:\.\/)+|\/+$/g, '')).filter(Boolean);
   const paths = words.filter(a => a.includes('/') || /\.\w+$/.test(a));
@@ -1551,26 +1712,49 @@ async function main() {
     line = hide(line); said.push(line); process.stdout.write(line + '\n');
     if (state.logPath) { try { fs.appendFileSync(state.logPath, line + '\n'); } catch { /* the exit handler writes it */ } }
   };
+  const verdict = (line) => { state.verdict = true; say(line); };
   const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
   // A file swapped in the working folder right now (its backup folder), and the test processes running:
   // a stop or an exit puts the file back and stops them (2026-11-12, S13).
+  // 2026-12-16 (Codex review PR 113, family 11: F13): `running` holds each started process's own handle (ChildProcess),
+  // so a stop ends exactly the processes this proof started (guardStops).
   let swapped = null;
   const running = new Set();
+  // Round 2 (family 11: F23, C12): a process leaves `running` when it exits, and stopLive signals only one that has not
+  // exited yet: its number may belong to another process after that.
+  const track = (child) => { if (child && child.pid) { running.add(child); child.on('exit', () => running.delete(child)); } return child; };
+  const stopLive = (child) => { if (child.exitCode === null && child.signalCode === null) stopTree(child.pid); };
+  // Round 3 (Codex fred red-proof:2796): each file a kept copy's run swapped, until that run's clean-up puts it back; a stop
+  // puts these back too before it says "files restored".
+  const copySwaps = new Set();
+  const putCopyBack = (s) => { try { if (s.before === null) fs.rmSync(s.target, { force: true }); else fs.writeFileSync(s.target, s.before); return true; } catch { return false; } };
 
   function restore(dir) {
     const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
-    const problems = [];
+    const problems = [], changed = [];
     for (const entry of manifest.files) {
       const target = path.join(manifest.repo, entry.file);
-      if (entry.existed) {
-        const saved = fs.readFileSync(path.join(dir, entry.backup));
-        fs.mkdirSync(path.dirname(target), { recursive: true });
-        fs.writeFileSync(target, saved);
-        if (sha(fs.readFileSync(target)) !== entry.sha) problems.push(entry.file);
-      } else if (fs.existsSync(target)) {
-        fs.rmSync(target);
-      }
+      // 2026-12-16 (Codex review PR 113, family 9: F11): a file is put back only when it is still what the proof wrote
+      // (`wrote`: its sha, or null for a file the proof removed). Already the version before the proof: nothing to do. Any
+      // other content is the user's (an edit saved while the proof ran): it is kept, with the backup, and the restore
+      // fails (exit 2). It used to be overwritten with the backup. A manifest written before `wrote` restores as before.
+      // Round 2 (F22, F21): an entry with no `wrote` was never written (the proof stopped before its first write), so it is
+      // left alone; the backup is read before the file's last check, so the check and the write are as close as they can be.
+      // Round 3 (Codex fred red-proof:1633, 1635, 2824): a manifest of this version says `v: 2`, and an entry gets `wrote`
+      // only once its write is done. An entry with no `wrote` in such a manifest was never written: a file that still is
+      // the version before the proof needs nothing, any other is the user's (kept, with its backup). A manifest of an
+      // older proof (no `v`) wrote no `wrote`: its files are put back as that proof did. The put-back itself is swapIf, so
+      // a save between its check and its write is kept.
+      const saved = entry.existed ? fs.readFileSync(path.join(dir, entry.backup)) : null;
+      const now = fs.existsSync(target) ? sha(fs.readFileSync(target)) : null;
+      const before = entry.existed ? entry.sha : null;
+      if (now === before) continue;
+      const older = manifest.v !== 2 && !('wrote' in entry);
+      if (!older && (!('wrote' in entry) || now !== entry.wrote)) { changed.push(entry.file); continue; }
+      if (!swapIf(target, now, saved)) { changed.push(entry.file); continue; }
+      if (entry.existed && sha(fs.readFileSync(target)) !== entry.sha) problems.push(entry.file);
     }
+    if (changed.length) throw new Error(`${changed.join(', ')} changed while the proof ran, so ${changed.length === 1 ? 'it was' : 'they were'} not put back: your version is kept${problems.length ? `; restore mismatch: ${problems.join(', ')}` : ''}; the version before the proof is in the backup — backups kept in ${dir}`);
     if (problems.length) throw new Error('restore mismatch: ' + problems.join(', ') + ' — backups kept in ' + dir);
     fs.rmSync(dir, { recursive: true, force: true });
     return manifest.files.length;
@@ -1604,17 +1788,36 @@ async function main() {
     if (command.length) no('RED-PROOF: --round takes its test commands from its file, so no command may follow --. Nothing ran.');
     if (opts.includes('--plan')) no('RED-PROOF: --round is not for a plan the test machine runs. Nothing ran.');
     let list;
-    try { list = JSON.parse(fs.readFileSync(path.resolve(file), 'utf8')); } catch (e) { no(`RED-PROOF: cannot read --round ${file} — ${e.message}. Nothing ran.`); }
+    // Round 2, family 8 (F15): the reason never quotes the file (a parse error shows its text, which may hold a secret).
+    try { list = JSON.parse(fs.readFileSync(path.resolve(file), 'utf8')); } catch (e) { no(`RED-PROOF: cannot read --round ${file} — ${e.code || 'it is not valid JSON'}. Nothing ran.`); }
     const words = (a) => Array.isArray(a) && a.length > 0 && a.every((w) => typeof w === 'string') && a[0] !== '';
     const entries = Array.isArray(list) ? list.map((x) => (words(x) ? { command: x, cwd: '' }
       : x && typeof x === 'object' && !Array.isArray(x) && words(x.command) && (x.cwd === undefined || (typeof x.cwd === 'string' && x.cwd !== '')) ? { command: x.command, cwd: x.cwd || '' } : null)) : null;
     if (!entries || !entries.length || entries.some((x) => !x)) no(`RED-PROOF: --round ${file} must be a JSON list of one or more test commands, each a list of words or { "command": [words], "cwd": "<folder>" }. Nothing ran.`);
-    // The options every proof shares: all but --round and --log, and --cwd, which each proof gets for itself.
+    // 2026-12-16 (Codex review PR 113, family 8: F9; family 9: F10): every proof's folder (an entry's cwd, else --cwd) is
+    // checked before anything runs: one that starts with "-" would be read as an option of the proof, and one outside
+    // --repo would run (and put back files) in another repository. --repo is needed to know which folder is inside.
+    const top = opt('--repo') && path.resolve(opt('--repo'));
+    if (!top) no('RED-PROOF: --round needs --repo: every proof of the round runs inside that repository. Nothing ran.');
+    // 2026-12-16 (family 8: F12): the --test-env values are masked before a command word is printed, as each proof masks its
+    // own lines. Round 2 (F14): a file not on this PC (a test machine's) is left to each proof, which judges it.
+    // Round 3 (Codex fred red-proof:1695, 1699): masked before the folder check prints a folder; and when the file is not
+    // readable here its values are not known, so no command word is printed at all.
+    let masked = !opt('--test-env');
+    try { hide = hider(Object.values(parseEnvFile(fs.readFileSync(path.resolve(opt('--test-env')), 'utf8')).vars)); masked = true; } catch { /* none here */ }
+    for (const [k, e] of entries.entries()) {
+      const cwd = e.cwd || opt('--cwd') || '';
+      if (!cwd) continue;
+      if (cwd.startsWith('-')) no(`RED-PROOF: the folder of proof ${k + 1} starts with "-", so the proof would read it as an option. Nothing ran.`);
+      if (!insideRepo(top, path.resolve(cwd))) no(`RED-PROOF: the folder of proof ${k + 1} (${cwd}) is not inside --repo ${top}: a proof runs only inside its own repository. Nothing ran.`);
+    }
+    // The options every proof shares: all but --round, --log and --result, and --cwd, which each proof gets for itself.
     const shared = [];
     for (let i = 0; i < opts.length; i++) {
-      if (opts[i] === '--round' || opts[i] === '--log' || opts[i] === '--cwd') { i++; continue; }
+      if (opts[i] === '--round' || opts[i] === '--log' || opts[i] === '--cwd' || opts[i] === '--result') { i++; continue; }
       shared.push(opts[i]);
     }
+    const receipts = fs.mkdtempSync(path.join(os.tmpdir(), 'sanad-round-'));
     const logOf = (k) => { const p = path.parse(path.resolve(opt('--log'))); return path.join(p.dir, `${p.name}-${k}${p.ext}`); };
     const held = await holdTestMachine(THIS_PC, 'proof', 'red-proof round', { say, alone: true });
     if (!held) { say('RED-PROOF: this PC stayed busy with another heavy job (a proof or a test run); nothing ran. Run it again when that job ends.'); process.exit(2); }
@@ -1632,29 +1835,44 @@ async function main() {
       if (stopped) break;
       const cwd = e.cwd || opt('--cwd') || '';
       const log = opt('--log') ? logOf(k + 1) : '';
-      const args = [...shared, ...(cwd ? ['--cwd', cwd] : []), ...(log ? ['--log', log] : []), '--', ...e.command];
-      say(`RED-PROOF: ROUND ${k + 1} of ${entries.length} — ${e.command.join(' ')}${cwd ? ` (in ${cwd})` : ''}${log ? `; its log: ${log}` : ''}`);
+      const result = path.join(receipts, `proof-${k + 1}.json`);
+      const args = [...shared, ...(cwd ? ['--cwd', cwd] : []), ...(log ? ['--log', log] : []), '--result', result, '--', ...e.command];
+      say(`RED-PROOF: ROUND ${k + 1} of ${entries.length} — ${masked ? `${e.command.join(' ')}${cwd ? ` (in ${cwd})` : ''}` : 'its command is not shown: the --test-env file is not on this PC, so its values cannot be masked'}${log ? `; its log: ${log}` : ''}`);
+      // 2026-12-16 (Codex review PR 113 round 2, family 8): the proof passes only by the receipt it writes (--result), never
+      // by its printed lines; each line it prints is shown through this round's mask (F16).
       const code = await new Promise((resolve) => {
         child = spawn(process.execPath, [script, ...args], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-        child.stdout.on('data', (d) => process.stdout.write(d));
-        child.stderr.on('data', (d) => process.stderr.write(d));
+        for (const [from, to] of [[child.stdout, process.stdout], [child.stderr, process.stderr]]) createInterface({ input: from, crlfDelay: Infinity }).on('line', (l) => to.write(hide(l) + '\n'));
         child.on('error', (error) => { say(`RED-PROOF: proof ${k + 1} could not start — ${error.message}`); resolve(2); });
         child.on('close', (status) => resolve(status ?? 2));
       });
       child = null;
-      ended.push({ k: k + 1, code });
+      let receipt = {};
+      try { receipt = JSON.parse(fs.readFileSync(result, 'utf8')) || {}; } catch { /* no receipt: not passed */ }
+      ended.push({ k: k + 1, code, verdict: receipt.passed === true, trees: [receipt.tree, receipt.end] });
     }
+    // Round 3 (Codex fred red-proof:1737): every proof started and ended on one tree, the tree the round ends on.
+    const trees = new Set([...ended.flatMap((x) => x.trees), treeId(top)].map((t) => String(t || '')));
+    const mixed = trees.size !== 1 || trees.has('') || trees.has('unknown');
     held();
+    fs.rmSync(receipts, { recursive: true, force: true });
     if (stopped) { say(`RED-PROOF: ROUND ✗ — stopped by ${stopped} during proof ${ended.length} of ${entries.length}; no later proof ran.`); process.exit(2); }
-    const bad = ended.filter((x) => x.code !== 0);
+    // 2026-12-16 (family 8: F14): exit 0 alone does not pass: a proof that ran nothing (every break deferred to another
+    // folder, a plan check) ends with exit 0 and no verdict. Such a proof fails the round with exit 1.
+    const bad = ended.filter((x) => x.code !== 0 || !x.verdict);
     say(bad.length
-      ? `RED-PROOF: ROUND ✗ — ${bad.length} of ${entries.length} proof(s) did not pass: ${bad.map((x) => `proof ${x.k} (exit ${x.code})`).join(', ')}; each proof's own lines are above.`
-      : `RED-PROOF: ROUND ✓ — all ${entries.length} proof(s) passed (exit 0), one after another in this one command; each proof's own lines are above.`);
-    process.exit(bad.length ? bad[0].code : 0);
+      ? `RED-PROOF: ROUND ✗ — ${bad.length} of ${entries.length} proof(s) did not pass: ${bad.map((x) => `proof ${x.k} (exit ${x.code}${x.code === 0 ? ', no passing proof receipt' : ''})`).join(', ')}; each proof's own lines are above.`
+      : mixed ? `RED-PROOF: ROUND ✗ — the code changed between the proofs (their receipts name ${trees.size} trees), so they do not prove one version together; run the round again on code that does not change.`
+        : `RED-PROOF: ROUND ✓ — all ${entries.length} proof(s) passed (exit 0), one after another in this one command; each proof's own lines are above.`);
+    process.exit(bad.length ? bad[0].code || 1 : mixed ? 1 : 0);
   }
 
   const repo = opt('--repo') && path.resolve(opt('--repo'));
-  const cwdHere = opt('--cwd') ? path.resolve(opt('--cwd')) : repo;
+  const cwdHere = opt('--cwd') ? (repo && repoPath(repo, opt('--cwd'))) || path.resolve(opt('--cwd')) : repo;
+  // The folders this proof's runs run in (the repository, then each kept copy): an absolute failing path credits a new
+  // test only under one of them (redOldMatches roots).
+  const runRoots = repo ? [repo] : [];
+  if (opt('--result') && repo) state.tree = treeId(repo);
   let plan = null;
   if (opt('--plan')) {
     try { plan = JSON.parse(fs.readFileSync(path.resolve(opt('--plan')), 'utf8')); }
@@ -1672,8 +1890,13 @@ async function main() {
     state.head = stamp(repo ? treeId(repo, plan?.commit || '') : 'unknown (no --repo)');
     fs.writeFileSync(state.logPath, state.head + '\n');
   }
-  process.on('exit', () => {
+  process.on('exit', (code) => {
     if (swapped) putBack();
+    // 2026-12-16 (Codex review PR 113 round 2, family 8): --result <file> is the receipt a round reads: passed only when
+    // this proof reached its own verdict (verdict(), never a printed line) and ends with exit 0.
+    // Round 3 (Codex fred red-proof:1737): with the tree the proof started on and the tree it ended on, so a round passes
+    // only when all its proofs ran on one version of the code.
+    if (opt('--result')) { try { fs.writeFileSync(path.resolve(opt('--result')), JSON.stringify({ passed: state.verdict === true && code === 0, tree: state.tree || '', end: repo ? treeId(repo) : '' })); } catch { /* no receipt: not passed */ } }
     if (!state.logPath) return;
     // Review of light path A (round 2, T1): the one-run proof's verdict is said here after the test machine's log came back,
     // so its TEST and RED-PROOF verdict lines are kept after the downloaded log (review-brief.mjs --proof-log reads them).
@@ -1685,7 +1908,7 @@ async function main() {
   // run leaves it to the machine that asked. A --changed-since run's record says partial (2026-11-16).
   if (repo && !plan && !checkPlan && opts.includes('--then-green')) {
     keepRunRecord({ argv: process.argv.slice(2), said: state.said, tree: () => treeId(repo), startTree: (/^RED-PROOF-LOG: tree ([0-9a-f]{40,64}) /.exec(state.head) || [])[1],
-      partial: opts.includes('--changed-since') });
+      partial: opts.includes('--changed-since'), placed: () => state.placed || '' });
   }
   // Puts the swapped file back; false (with the reason said) when that fails.
   function putBack() {
@@ -1697,6 +1920,9 @@ async function main() {
   // A usage refusal (2026-11-19): nothing ran, and the last line says so in one fixed text the stop hook reads.
   // The refusals that judge the break plan (a find that matches twice, AMBIGUOUS, UNPROVEN) keep their own text.
   const refuse = (line) => { say(line); say('RED-PROOF: REFUSED — nothing ran'); process.exit(2); };
+  // 2026-12-16 (Codex review PR 113, family 9: F10): the tests run only inside --repo. A --cwd outside it ran another
+  // folder's tests against this repository's swapped files (or a kept copy's path that does not exist).
+  if (repo && opt('--cwd') && !insideRepo(repo, cwdHere)) refuse(`RED-PROOF: --cwd ${opt('--cwd')} is not inside --repo ${repo}: a proof runs its tests only inside its own repository. Nothing ran.`);
   const oldRef = opt('--old');
   // 2026-12-15 (owner, 1.5.0 item 21): the old-code run puts back only product code. A file of --files that is test code
   // (isTestCode: a test file or a test helper) stays at the new state; one line below names it.
@@ -1806,7 +2032,12 @@ async function main() {
   const green = opts.includes('--then-green') || Boolean(plan?.green);
   const warm = opts.includes('--warm') || Boolean(plan?.warm);
   // Each run tests a few files, so half the machine's cores run at once (8 on a 16-core machine).
-  const parallel = Math.max(1, Number.parseInt(opt('--parallel') || '', 10) || Math.max(2, Math.floor(os.cpus().length / 2)));
+  // 2026-12-16 (family 12): lowered to the hold's worker count below, once the hold is set (coreHold).
+  let parallel = Math.max(1, Number.parseInt(opt('--parallel') || '', 10) || Math.max(2, Math.floor(os.cpus().length / 2)));
+  // Round 2 (family 12: F26, C17): the mode is the one asked: a core hold that lowers `parallel` to 1 runs the kept copies
+  // one at a time, never in the working folder.
+  const inCopies = parallel > 1;
+  let coreHold = null;
   const oldPlan = Array.isArray(plan?.old) && plan.old.length ? plan.old : null;
   const oldLabel = oldPlan ? String(plan.oldLabel || 'the old code') : oldRef;
   const oldNames = oldPlan ? oldPlan.map(o => o.file) : oldFiles;
@@ -2118,8 +2349,8 @@ async function main() {
     const knownSet = new Set(files.map(fold));
     const scoped = sinceScope(breaks, changed, textAt, process.platform, {
       known: files.length ? (f) => knownSet.has(fold(f)) : null,
-      aliases: aliasesIn(files, (f) => fs.readFileSync(path.join(repo, f), 'utf8')),
       exists: (f) => fs.existsSync(path.join(repo, f)),
+      record: loadsAt(repo, since),
     });
     const kept = scoped.filter(a => a.rerun).map(a => a.item);
     for (const l of scopeReport('proofs', scoped, (a) => a.item.name)) say(l);
@@ -2212,6 +2443,9 @@ async function main() {
     say(`RED-PROOF: this proof runs on this PC — ${pc.host} is saved; the owner did not ask for it in this task`);
   }
   let fellBack = false;
+  guardStops();   // 2026-12-16 (family 11: F13): before the first process of any run mode starts (the test machine's too)
+  // Family 54: where the proof runs, and why, for its run record; runRemote replaces it with its own choice.
+  state.placed = `this PC — ${!remoteHost ? 'no second PC for this task' : opts.includes('--local') ? 'run with --local' : 'one --break runs here'}`;
   if (remoteHost && !opts.includes('--local') && !plan && !breaks.some(b => b.single)) {
     const went = await runRemote();
     if (went !== RUN_HERE) return went;
@@ -2223,8 +2457,15 @@ async function main() {
   // PC did not answer, or by --local, is held too. With another PC set, nothing else changes; a plan sent by the other PC
   // (this is the test machine) runs as before.
   if (!plan) {
-    const line = heldLine(holdToLimit({ cwd: repo, host: remoteHost, here: Boolean(remoteHost) && (fellBack || opts.includes('--local')) }), 'the proof');
+    coreHold = holdToLimit({ cwd: repo, host: remoteHost, here: Boolean(remoteHost) && (fellBack || opts.includes('--local')) });
+    const line = heldLine(coreHold, 'the proof');
     if (line) say(`RED-PROOF: ${line}`);
+    // 2026-12-16 (Codex review PR 113, family 12: C1, F15): the hold's worker count is used, as evidence.mjs uses it.
+    // When it hands one (free memory under the floor, macOS, a hold that could not be set), the side-by-side copies
+    // (--parallel, --warm) are at most that many, and every test command and build the proof starts goes through
+    // workerArgs with it (runProcess). The count was printed and then dropped: 4 copies ran under the memory floor, each
+    // runner with its own default workers. With no count (0), nothing changes.
+    if (coreHold.workers > 0) parallel = Math.max(1, Math.min(parallel, coreHold.workers));
   }
   // 2026-12-12 (owner, PR 2 items 1 and 10, D1: "one heavy job at a time"): a proof that runs on this PC, --warm and one
   // --break included, holds this PC alone (test-machine-lock.mjs THIS_PC) before its first copy, build or run, and until it
@@ -2312,43 +2553,35 @@ async function main() {
       process.exit(2);
     }
     refuseLong(remoteCmd);
+    // 2026-12-16 (owner, family 54): the proof itself chooses where it runs, before it holds or syncs the second PC
+    // (place-run.mjs placeRun, measured load of both PCs). Placed here, it runs as one the second PC did not answer.
+    const place = await placeRun({ host: remoteHost, sshArgs: ['-o', 'BatchMode=yes', remoteHost], windows, cwd: repo, say: (l) => say(`RED-PROOF: ${l}`) });
+    state.placed = place.line;
+    say(`RED-PROOF: PLACED: ${place.line}`);
+    if (place.where === 'here') return RUN_HERE;
     // 2026-11-22 (owner): never beside a test run on the test machine; held until this process ends. A wait that runs
     // out stops the proof (exit 2); it never runs beside the other run.
     const heldMachine = await holdTestMachine(remoteHost, 'proof', 'red-proof', { say });
     if (!heldMachine) process.exit(2);
     const dbContainer = gitText(['config', '--get', 'sanad.remoteDbContainer']);
     const watchDb = dotnetRun && !warm && Boolean(dbContainer);
-    let dbReady = false, dbPreflight;
+    // 2026-12-16 (Codex review PR 113, family 17: B13): the sync starts the second PC's services and holds them for the
+    // run's own upper limit in minutes (the sync's limit and the longest wait for the result, every break counted, as no
+    // break is dropped yet), not remote-sync.sh's default of 120: a longer proof lost its database, a shorter one held it.
+    const holdMinutes = remoteHoldMinutes(timeoutMin, (hasOld ? 1 : 0) + breaks.length + (green ? (watchDb ? 2 : 1) : 0) + (warm ? 1 : 0));
+    // 2026-11-20: the database starts beside the compile check and the first green run.
+    // Round 2 (families 16/17: B18, F27): the check holds what it starts for this proof's own minutes (--hold), so the
+    // sync's hold no longer depends on which of the two records the service first. Its receipt is its exit code alone
+    // (0: ready); the proof is judged only after it (B19, F28: runRemote's end).
+    let dbReady = false, dbPreflight = null;
     if (watchDb) {
-      // 2026-11-20: keep startup beside the compile check and the first green run.
-      const pre = spawn(gitBash().exe, [remoteScript('remote-preflight.sh'), '--db'],
-        { cwd: repo, env: bashEnv(), windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
-      let preResult = '', preError = '';
-      const readPreflight = (line) => {
-        if (/^(?:READY|DB-DOWN|DOCKER-DOWN|FAILED|NO-REMOTE|REMOTE-DOWN)\b/.test(line)) preResult = line.slice(0, 400);
-      };
-      for (const stream of [pre.stdout, pre.stderr]) {
-        let rest = '';
-        stream.setEncoding('utf8');
-        stream.on('data', chunk => {
-          const lines = (rest + chunk).split(/\r?\n/);
-          rest = lines.pop().slice(0, 400);
-          lines.forEach(readPreflight);
-        });
-        stream.on('end', () => readPreflight(rest));
-      }
-      const stop = () => stopTree(pre.pid);
-      process.once('exit', stop);
-      dbPreflight = new Promise(resolve => {
-        const timer = setTimeout(() => { stop(); resolve({ reason: 'database check timed out' }); }, 8 * 60 * 1000);
-        pre.on('error', error => { preError = error.message; });
-        pre.on('close', status => {
-          clearTimeout(timer);
-          process.removeListener('exit', stop);
-          dbReady = status === 0 && /^READY\b/.test(preResult);
-          resolve({ ready: dbReady, down: status === 4 || /^REMOTE-DOWN\b/.test(preResult),
-            reason: preResult || preError || `database check ended with exit ${status}` });
-        });
+      const pre = track(spawn(gitBash().exe, [remoteScript('remote-preflight.sh'), '--db', '--hold', String(holdMinutes)],
+        { cwd: repo, env: bashEnv(), windowsHide: true, detached: process.platform !== 'win32', stdio: 'ignore' }));
+      process.once('exit', () => stopLive(pre));
+      dbPreflight = new Promise((resolve) => {
+        const timer = setTimeout(() => { stopLive(pre); resolve({ ready: false, why: 'it did not end in 8 min' }); }, 8 * 60 * 1000);
+        pre.on('error', (error) => { clearTimeout(timer); resolve({ ready: false, why: error.message }); });
+        pre.on('exit', (status) => { clearTimeout(timer); dbReady = status === 0; resolve({ ready: dbReady, down: status === 4, why: `exit ${status}` }); });
       });
     }
     // The code id this machine will record (2026-11-17): the code as it is when the proof is sent. It is taken
@@ -2359,7 +2592,7 @@ async function main() {
     let treeBefore = '';
     if (keepsFacts || keepsRecord) { treeBefore = treeId(repo); proof.code = codeFingerprint(repo); if (treeId(repo) !== treeBefore) treeBefore = ''; }
     refuseRepeatInvalid(proof.code);
-    const sync = spawnSync(gitBash().exe, [remoteScript('remote-sync.sh')], { cwd: repo, env: bashEnv(), encoding: 'utf8', windowsHide: true, timeout: SYNC_LIMIT_MS });
+    const sync = spawnSync(gitBash().exe, [remoteScript('remote-sync.sh')], { cwd: repo, env: bashEnv({ ...process.env, SANAD_SERVICES_HOLD_MINUTES: String(holdMinutes) }), encoding: 'utf8', windowsHide: true, timeout: SYNC_LIMIT_MS });
     const syncOut = (sync.stdout || '') + (sync.stderr || '') + (sync.error?.code === 'ETIMEDOUT' ? `\nFAILED: the sync did not end in ${SYNC_LIMIT_MS / 60000} minutes; run the proof again (npm's cache makes a second package install there faster)` : '');
     const remoteDown = 'RED-PROOF: REMOTE-DOWN — the test machine stopped answering during the proof; run it again (with the machine still down, it runs on this PC).';
     if (sync.status === 4 || /^REMOTE-DOWN\b/m.test(syncOut)) {
@@ -2443,23 +2676,27 @@ async function main() {
     // Each line as it comes, so a long proof is never silent. The runs there stop at their own limit;
     // this wait is the backstop for a lost connection.
     const runs = (hasOld ? 1 : 0) + sendBreaks.length + (green ? (watchDb ? 2 : 1) : 0) + (warm ? 1 : 0);
-    const waitMin = Math.ceil(timeoutMin * (runs + 2) + 10);
+    const waitMin = remoteWaitMinutes(timeoutMin, runs);
     // The proof is sent: its runs start there now (2026-11-17, see proofStarts).
     proofStarts();
     // The failing tests of each caught break, as the test machine's runner named them (its RED-PROOF-CAUGHT lines).
     const sentCaught = [];
-    let sentOldRed = null, sentSkips = [], reportedCaught = 0;
+    // Round 3 (Codex fred red-proof:2635): no skip receipt (RED-PROOF-GREENSKIP) from the green run is no "0 skipped":
+    // skipText() is then null, and every new test reads not green there (skippedOnFix 'unsent').
+    let sentOldRed = null, sentSkips = null, reportedCaught = 0, sawGreen = false;
+    const skipText = () => (sentSkips === null ? null : sentSkips.join('\n'));
     let dbUnavailable;
+    // Round 3: the machine's own PROVED line waits for the database check's end; a failed check drops it (ENVIRONMENT ✗).
+    const heldProved = [];
     const r = await new Promise((resolve) => {
-      const child = spawn('ssh', ['-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=6', ...sshOpts, remoteHost, remoteCmd], { windowsHide: true, stdio: [watchDb ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
+      // 2026-12-16 (family 11: F13): tracked, so a stop here ends the ssh session too (guardStops).
+      const child = track(spawn('ssh', ['-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=6', ...sshOpts, remoteHost, remoteCmd], { windowsHide: true, stdio: [watchDb ? 'pipe' : 'ignore', 'pipe', 'pipe'] }));
       if (watchDb) child.stdin.on('error', () => { /* ssh's exit reports a lost connection */ });
       const show = (l) => {
-        if (watchDb && l === 'RED-PROOF-DB-START: ready?') {
-          child.stdin.write(dbReady ? 'ready\n' : 'pending\n');
-          return;
-        }
+        // The proof worker asks for the database (2026-11-20): Sanad's own two processes, the answer from the check's exit.
+        if (watchDb && l === 'RED-PROOF-DB-START: ready?') { child.stdin.write(dbReady ? 'ready\n' : 'pending\n'); return; }
         if (watchDb && l === 'RED-PROOF-DB-WAIT: ready?') {
-          dbPreflight.then(result => {
+          dbPreflight.then((result) => {
             if (child.stdin.destroyed || child.stdin.writableEnded) return;
             if (!result.ready) dbUnavailable = result;
             child.stdin.end(result.ready ? 'ready\n' : 'unavailable\n');
@@ -2472,6 +2709,7 @@ async function main() {
         if (skipsSent) { sentSkips = skipsSent; return; }
         // The passing run's line: its fact is saved now, under the code id taken before the sync (2026-11-20, V1).
         if (isGreenLine(l)) {
+          sawGreen = true;
           if (green && (keepsRecord || keepsFacts) && proof.code && !proof.why) { try { writeRunFacts(repo, proof.key, { tree: proof.code, run: remoteRun, green: true }); } catch { /* not saved */ } }
           return;
         }
@@ -2510,7 +2748,8 @@ async function main() {
           const b = named.length && named.filter((x) => String(x.name) === String(named[0].name)).length === 1 ? named[0] : null;
           if (b) { try { writeBreakResult(repo, proof.key, b, { state: 'invalid', tree: proof.code, run: remoteRun, ms: null }); } catch { /* not saved: the run may start again */ } }
         }
-        if (l.trim() && !/post-quantum|store now|openssh\.com\/pq/.test(l)) say(l);
+        if (watchDb && /^RED-PROOF: PROVED/.test(l)) heldProved.push(l);
+        else if (l.trim() && !/post-quantum|store now|openssh\.com\/pq/.test(l)) say(l);
       };
       const rest = { stdout: '', stderr: '' };
       for (const key of ['stdout', 'stderr']) {
@@ -2522,10 +2761,13 @@ async function main() {
       child.on('error', (error) => { clearTimeout(timer); resolve({ status: null, error }); });
       child.on('close', (status) => { clearTimeout(timer); show(rest.stdout); show(rest.stderr); resolve({ status, timedOut }); });
     });
-    const dbFailed = !r.timedOut && r.status === 6 && dbUnavailable;
-    const status = r.timedOut ? 5 : r.status === 255 || dbFailed?.down ? 4 : r.status ?? 2;
-    const dbVerdict = status === 6 && dbFailed
-      ? `RED-PROOF: ENVIRONMENT ✗ — the database on the test machine was not ready (${dbFailed.reason}); nothing proved.` : '';
+    // Round 2 (B19, F28): a proof whose green was trusted while the database still started is judged only once the check
+    // ended: a check that did not end with exit 0 makes it ENVIRONMENT ✗ (exit 6), and what it saved is taken back.
+    const preEnd = watchDb && !r.timedOut && (r.status === 0 || r.status === 6) ? await dbPreflight : null;
+    const dbFailed = preEnd && !preEnd.ready ? preEnd : (!r.timedOut && r.status === 6 ? dbUnavailable : null);
+    const status = r.timedOut ? 5 : r.status === 255 || dbFailed?.down ? 4 : dbFailed ? 6 : r.status ?? 2;
+    const dbVerdict = status === 6 && dbFailed ? `RED-PROOF: ENVIRONMENT ✗ — the database on the test machine was not ready (its check ended with ${dbFailed.why}); nothing proved.` : '';
+    if (!dbFailed) heldProved.forEach(say);
     if (dbVerdict) say(dbVerdict);
     if (status === 4) say(remoteDown);
     // A machine or database stop (exit 6) says nothing about the code: what this run saved is taken back, as the local path does.
@@ -2537,6 +2779,7 @@ async function main() {
     if (state.logPath) {
       spawnSync('scp', ['-q', ...sshOpts, `${remoteHost}:${dir}/${logName}`, logName], { cwd: local, windowsHide: true, timeout: 120000 });
       try { state.remoteLog = fs.readFileSync(path.join(local, logName), 'utf8'); } catch { /* not fetched */ }
+      if (state.remoteLog && dbFailed) state.remoteLog = state.remoteLog.split(/\r?\n/).filter((l) => !/^RED-PROOF: PROVED/.test(l)).join('\n');
       if (state.remoteLog) state.remoteLog = [...deferredBreaks, ...(dbFailed ? [dbVerdict || remoteDown] : []), state.remoteLog].join('\n');
     }
     const there = windows ? dir.split('/').join('\\') + '\\' : dir + '/';
@@ -2550,13 +2793,27 @@ async function main() {
     const targets = (() => { try { return testFileHashes(repo, [...new Set(breaks.map(b => b.file))]); } catch { return null; } })();
     // The run facts (2026-11-19): green on this tree, and the new tests red on the old code (the machine says the failing
     // names of its old-code run). Saved under the code id taken before the sync, never the tree as it is now.
+    // 2026-12-16 (Codex review PR 113 round 2, family 7: F13): the skip lines the test machine sent are applied here, with
+    // breaks too: a new test skipped on the fixed tree (or hidden by unnamed skips) is not proven, and with --strict-tests the
+    // proof is not proved and records nothing, as the local path reads its own green run.
+    if (status === 0 && keepsRecord && !partial && !oneRun && green) {
+      const hidden = (newTests || []).filter((t) => skippedOnFix(t, skipText()));
+      for (const t of hidden) say(`  TEST NOT PROVEN ✗ ${String(t.titles[t.titles.length - 1])}: ${skipWhy(skippedOnFix(t, skipText()))}`);
+      // Round 3 (Codex fred red-proof:2637): what this run saved as it came in (the green fact, each caught break) is taken
+      // back, so a refused proof leaves no evidence a later check could use.
+      if (hidden.length && opts.includes('--strict-tests')) {
+        try { takeBackRun(repo, remoteRun); } catch { /* an entry's tree still voids it after any edit */ }
+        say('RED-PROOF: NOT PROVED ✗ — a new test did not run on the fixed tree (see above), so --strict-tests records nothing.'); process.exit(1);
+      }
+    }
     if (status === 0 && (keepsFacts || keepsRecord) && proof.code && !proof.why) {
       if (green) {
-        try { writeRunFacts(repo, proof.key, { tree: proof.code, run: remoteRun, green: true, ...(hasOld && sentOldRed ? { redOld: redOldTests(newTests, sentOldRed), old: oldSha } : {}) }); } catch { /* not saved */ }
+        const notGreen = (newTests || []).filter((t) => skippedOnFix(t, skipText()));
+        try { writeRunFacts(repo, proof.key, { tree: proof.code, run: remoteRun, green: true, notGreen, ...(hasOld && sentOldRed ? { redOld: redOldKept(sentOldRed, skipText(), []), old: oldSha } : {}) }); } catch { /* not saved */ }
       } else if (keepsFacts && hasOld && sentOldRed) {
         // No passing run in this call (2026-11-20): the red-on-old facts are saved beside the pass an earlier run left
         // for this same tree (its run id is kept), as the local path does.
-        const red = redOldTests(newTests, sentOldRed);
+        const red = redOldKept(sentOldRed, '', []);
         if (red.length) {
           try {
             const prev = readRecord(repo)?.runs?.[proof.key]?.[proof.code];
@@ -2569,12 +2826,12 @@ async function main() {
     // The one-run proof (2026-11-30, light path A task 2): this machine knows the new tests, the test machine sent the
     // names that failed on the old code. Every new test must be among them, else the proof is not proved (exit 1).
     if (status === 0 && oneRun) {
-      const list = oneRunList(sentOldRed ? redOldMatches(newTests || [], sentOldRed) : [], { greenOutput: sentSkips.join('\n') });
+      const list = oneRunList(sentOldRed ? redOldMatches(newTests || [], sentOldRed, { cwd: recordCwd, roots: [] }) : [], { greenOutput: green ? skipText() : '' });
       if (!list) { proof.why = 'TEST NOT PROVEN: a new test did not fail on the old code'; say('RED-PROOF: NOT PROVED ✗ — the one-run proof needs every new test red on the old code; see the lines above; files restored.'); process.exit(1); }
       if (!proof.why && !fileHashes) proof.why = `there is no merge base with ${base}, so the changed test files are not known`;
       if (!proof.why && !same(fileHashes)) proof.why = 'a test file here changed after the proof was sent';
       if (proof.why) say(`RED-PROOF: could not write the proof record — ${proof.why}. Run the proof again.`);
-      else { record({}, list, { remote: remoteHost, oneRun: true }); say(ONE_RUN_PROVED); }
+      else { record({}, list, { remote: remoteHost, oneRun: true }); verdict(ONE_RUN_PROVED); }
       process.exit(proof.proved ? 0 : 1);
     }
     if (status === 0 && keepsRecord && !partial) {
@@ -2590,6 +2847,12 @@ async function main() {
           ? caughtTests(breaks[c.i].mustFail, c.failed, pairsHere, spansHere).map(t => ({ ...t, by: String(breaks[c.i].name) })) : [])), ...droppedCaught], { remote: remoteHost });
       }
     }
+    // Round 2, family 8: on the test machine the receipt is the proof record this machine wrote (the machine's own verdict
+    // line is printed text, never read); a run that writes none does not pass a round.
+    // Round 3 (Codex fred red-proof:2681): a proof that keeps no record (--old and/or --then-green, no break plan) passes by
+    // the machine's own structured lines instead: the green line when it ran green, sure red names when it ran the old code.
+    const ordinary = !keepsRecord && !partial && !breaks.length && (hasOld || green);
+    state.verdict = status === 0 && (proof.proved || (ordinary && (!green || sawGreen) && (!hasOld || Boolean(sentOldRed?.length))));
     process.exit(status);
   }
 
@@ -2626,16 +2889,39 @@ async function main() {
   // side and a server side, each proof answers for its own side's new tests, never the other's.
   // Review of light path A (2026-12-01, task 2 hole 8): true when a new test is skipped on the fixed tree: skipped in its
   // source (skip, todo, Skip=), or named on a skipped line of the green run. Such a test did not pass there.
+  // 2026-12-16 (Codex review PR 113, family 7: F5): it says why: 'skipped' (its source or a named skip line), 'unnamed' (the
+  // green totals count skipped tests the runner did not name one by one, so any new test may be one: pytest -q "1 skipped"
+  // passed a skipped new test), or '' (it ran).
   function skippedOnFix(t, greenOutput) {
+    if (greenOutput === null) return 'unsent';
     const title = String(t.titles[t.titles.length - 1]).toLowerCase();
-    try { if (skippedLines(textAt(t.file), t.file).has(t.line)) return true; } catch { /* not read: the run lines decide */ }
-    return skipLinesOf(greenOutput).some((l) => l.toLowerCase().includes(title));
+    try { if (skippedLines(textAt(t.file), t.file).has(t.line)) return 'skipped'; } catch { /* not read: the run lines decide */ }
+    if (skipLinesOf(greenOutput).some((l) => l.toLowerCase().includes(title))) return 'skipped';
+    // Round 3 (Codex fred red-proof:2735): a green run that names the tests it passed (pytest -v, node's TAP) must name it.
+    const passed = passedTitles(greenOutput);
+    if (passed && !passed.has(title)) return 'not-named';
+    return unnamedSkips(greenOutput) ? 'unnamed' : '';
   }
+  function skipWhy(why) {
+    if (why === 'unsent') return "the test machine sent no receipt of its green run's skipped tests, so no new test counts as green there";
+    if (why === 'not-named') return 'the green run names the tests that passed, and this one is not among them, so it did not pass there';
+    return why === 'unnamed'
+      ? 'the green run counts skipped or left-out (deselected, todo) tests it does not name one by one, so it may be one of them and is not counted green: run green without a filter, with a report that names each skipped test'
+      : 'it is skipped on the fixed tree, so it did not pass there';
+  }
+  // 2026-12-16 (Codex review PR 113 round 2, family 7: F12): the new tests red on the old code that the saved facts may
+  // name: a test skipped on the fixed tree (its source, a named skip, or a green run that hides tests) saves no evidence.
+  function redOldKept(names, greenOutput, roots = runRoots) {
+    return redOldMatches(newTests || [], names, { cwd: recordCwd, roots }).filter((t) => !skippedOnFix(t, greenOutput))
+      .map((t) => ({ file: t.file, line: t.line, title: String(t.titles[t.titles.length - 1]) }));
+  }
+  // The new tests this command answers for: those of its own test files (proofScope) that it picks by name too (review
+  // round 2: two commands that pick different tests of one file). Round 3 (Codex fred red-proof:3558): a break proof of a
+  // known language reads the same list for its TEST lines, so a pytest proof never asks for the page's new JavaScript tests.
+  const scope = new Set(proofScope(command, testFiles || [], path.relative(repo, cwdHere).replace(/\\/g, '/')));
+  const ownTests = (list) => { const pick = nameFilterOf(command); return (Array.isArray(list) ? list : []).filter((t) => scope.has(t.file) && (!pick || pick(t))); };
   function oneRunList(red, { byBuild = false, greenOutput = '' } = {}) {
-    const scope = new Set(proofScope(command, testFiles || [], path.relative(repo, cwdHere).replace(/\\/g, '/')));
-    // Only the tests it picks by name too (review round 2: two commands that pick different tests of one file).
-    const pick = nameFilterOf(command);
-    const fresh = (Array.isArray(newTests) ? newTests : []).filter((t) => scope.has(t.file) && (!pick || pick(t)));
+    const fresh = ownTests(newTests);
     const titleOf = (t) => String(t.titles[t.titles.length - 1]);
     // 2026-12-11 (owner, PR 1, node:test proofs): a new test file counts whether it is committed or not (changedTestFiles reads the
     // untracked files too). With no merge base (the base ref is not in this clone) no file reads as changed at all: say so.
@@ -2647,12 +2933,13 @@ async function main() {
     let all = true;
     for (const s of newSkipped.filter((x) => scope.has(x.file))) { say(`  TEST NOT PROVEN ✗ ${String(s.titles[s.titles.length - 1] ?? 'a test')}: this change adds it skipped, so it never runs and cannot fail`); all = false; }
     for (const t of fresh) {
-      if (skipped(t)) { say(`  TEST NOT PROVEN ✗ ${titleOf(t)}: it is skipped on the fixed tree, so it did not pass there`); all = false; }
+      const skip = skipped(t);
+      if (skip) { say(`  TEST NOT PROVEN ✗ ${titleOf(t)}: ${skipWhy(skip)}`); all = false; }
       else if (red.includes(t)) say(`  TEST ✓ ${titleOf(t)}: old code RED${byBuild ? ' (by build: it uses a name the old code lacks)' : ''}`);
       else if (byBuild) { say(`  TEST NOT PROVEN ✗ ${titleOf(t)}: the old code did not build, and this test uses no name the old code lacks, so it never ran there: prove it with a break whose mustFail names it (breaks.mjs, then this proof with --breaks)`); all = false; }
       // Review (2026-12-07): its file imports a file the change added, so the file did not load on the old tree and this
       // test, which uses no name imported from that file, never ran there (absentImports).
-      else if (importsAdded(t)) { const via = importsAdded(t); say(`  TEST NOT PROVEN ✗ ${titleOf(t)}: it never ran on the old code, because its file imports ${via}, which the old tree does not have: move it to a test file that does not import ${via}, or make it use the new helper`); all = false; }
+      else if (importsAdded(t)) { const via = importsAdded(t); say(`  TEST NOT PROVEN ✗ ${titleOf(t)}: it never ran on the old code, because its file imports ${via}, which the old tree does not have: move it to a test file that does not import ${via}, or prove it with a break whose mustFail names it`); all = false; }
       else { say(`  TEST NOT PROVEN ✗ ${titleOf(t)}: it did not fail on the old code, so it cannot fail`); all = false; }
     }
     return all ? fresh.map((t) => ({ file: t.file, line: t.line, title: titleOf(t), ran: titleOf(t), by: 'old code' })) : null;
@@ -2677,20 +2964,28 @@ async function main() {
     if (cmd !== command && (ranNoTest(r) || r.error?.code === 'E2BIG' || (!r.timedOut && !r.error && breakState(job.b, r).state === 'not-caught'))) r = await runProcess(command, cwd, env, control);
     return r;
   }
-  async function swapRun(changes, job = null) {
-    if (!swapRun.guarded) {
-      swapRun.guarded = true;
-      for (const signal of ['SIGINT', 'SIGTERM', 'SIGBREAK']) {
-        process.on(signal, () => {
-          for (const pid of running) stopTree(pid);
-          const back = putBack();
-          say(`RED-PROOF: NOT PROVED ✗ — stopped by ${signal}; ${back ? 'files restored' : 'the files could NOT be restored (see above)'}.`);
-          process.exit(2);
-        });
-      }
+  // 2026-12-16 (Codex review PR 113, family 11: F13): one stop handler for every run mode (one copy after another, the
+  // kept copies side by side, --warm, the test machine's ssh), set before the first process starts. A stop (Ctrl-C,
+  // SIGTERM, Ctrl-Break) ends every process the proof started, through its own handle and the processes under it, puts a
+  // swapped file back, says so and exits 2. Only the one-after-another mode had it (set at its first swap): stopped while
+  // its kept copies ran, a proof died at once and left their test processes (each in its own process group) running.
+  function guardStops() {
+    if (guardStops.set) return;
+    guardStops.set = true;
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGBREAK']) {
+      process.on(signal, () => {
+        for (const child of running) { stopLive(child); try { child.kill('SIGKILL'); } catch { /* already gone */ } }
+        const back = [putBack(), ...[...copySwaps].map(putCopyBack)].every(Boolean);
+        copySwaps.clear();
+        say(`RED-PROOF: NOT PROVED ✗ — stopped by ${signal}; ${back ? 'files restored' : 'the files could NOT be restored (see above)'}.`);
+        process.exit(2);
+      });
     }
+  }
+  async function swapRun(changes, job = null) {
+    guardStops();
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'red-proof-'));
-    const manifest = { repo, files: [] };
+    const manifest = { repo, v: 2, files: [] };
     changes.forEach((c, i) => {
       const target = path.join(repo, c.file);
       const existed = fs.existsSync(target);
@@ -2705,12 +3000,19 @@ async function main() {
     let result, swapError = null;
     swapped = dir;
     try {
-      for (const c of changes) {
-        const target = path.join(repo, c.file);
-        const next = c.content(target);
-        if (next === null) { if (fs.existsSync(target)) fs.rmSync(target); }
-        else { fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, next); }
-      }
+      // 2026-12-16 (Codex review PR 113, family 9: F11): every new content is worked out first, and the manifest names what
+      // the proof writes (`wrote`) before the first write, so a put-back can tell the proof's bytes from an edit saved
+      // while the proof ran (restore).
+      // Round 3 (Codex fred red-proof:2824, 2830): `wrote` is saved once its write is done (a write recorded before it ran
+      // let a put-back undo a delete the user made first), and the write is swapIf: a save after the check is kept.
+      const nexts = changes.map((c) => c.content(path.join(repo, c.file)));
+      changes.forEach((c, i) => {
+        const next = nexts[i];
+        // Round 2 (F20): a file saved after its backup is the user's: it is not written, and the swap stops.
+        if (!swapIf(path.join(repo, c.file), manifest.files[i].existed ? manifest.files[i].sha : null, next)) throw new Error(`${c.file} changed while the proof ran, so the proof did not write it`);
+        manifest.files[i].wrote = next === null ? null : sha(Buffer.from(next));
+        fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify(manifest, null, 2));
+      });
       result = await runForJob(job, cwdHere, runEnv);
     } catch (e) {
       swapError = e;
@@ -2725,7 +3027,18 @@ async function main() {
   // file's variables (a kept copy's run: copyRunEnv), and the time limit, past which it and every process it
   // started are stopped.
   // `control` (a kept copy's run): runParallel's stuck watch gets control.stop, which ends the run like the limit.
+  // 2026-12-16 (Codex review PR 113, family 12: C1): with the hold's worker count (coreHold.workers > 0), the command goes
+  // through cores.mjs workerArgs first; its CORES line is said once per command shape.
+  const workerLines = new Set();
+  function withWorkers(argv) {
+    if (!coreHold || !(coreHold.workers > 0)) return argv;
+    // Round 2 (family 12: C16): the copies that run side by side share the count; each gets its part, at least 1.
+    const planned = workerArgs(argv, Math.max(1, Math.floor(coreHold.workers / (inCopies ? parallel : 1))), { held: coreHold.held });
+    if (!workerLines.has(planned.line)) { workerLines.add(planned.line); say(`RED-PROOF: ${planned.line}`); }
+    return planned.flag ? planned.argv : argv;
+  }
   function runProcess(argv, cwd, env = runEnv, control = null) {
+    argv = withWorkers(argv);
     return new Promise((resolve) => {
       let stdout = '', stderr = '', settled = false, timedOut = false, grace = null, timer = null;
       // 2026-12-13 (Codex re-check r2, PR 110 F1): a cmd.exe line over its limit does not start, and cmd.exe's own
@@ -2745,9 +3058,9 @@ async function main() {
         // start only through cmd.exe (win-command.mjs); an .exe and every other platform start as before.
         child = spawnCommand(argv, { cwd, env, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
       } catch (error) { end({ status: null, error }); return; }
-      if (child.pid) { running.add(child.pid); child.on('close', () => running.delete(child.pid)); }
-      timer = setTimeout(() => { timedOut = true; stopTree(child.pid); }, limitMs);
-      if (control) control.stop = () => { timedOut = true; stopTree(child.pid); };
+      track(child);
+      timer = setTimeout(() => { timedOut = true; stopLive(child); }, limitMs);
+      if (control) control.stop = () => { timedOut = true; stopLive(child); };
       child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
       child.stdout.on('data', (d) => { stdout += d; });
       child.stderr.on('data', (d) => { stderr += d; });
@@ -2759,8 +3072,19 @@ async function main() {
   }
   function stopTree(pid) {
     if (!pid) return;
-    if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
-    else { try { process.kill(-pid, 'SIGKILL'); } catch { try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ } } }
+    if (process.platform === 'win32') { spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }); return; }
+    // Round 3 (Codex fred red-proof:2795): every process under it is found by its parent (ps) before any is stopped, so a
+    // worker a test moved to its own process group is stopped too, each with its group (taskkill /T does this on Windows).
+    const all = [pid];
+    try {
+      const kids = new Map();
+      for (const row of execFileSync('ps', ['-A', '-o', 'pid=', '-o', 'ppid='], { encoding: 'utf8' }).split('\n')) {
+        const [p, pp] = row.trim().split(/\s+/).map(Number);
+        if (p && pp) kids.set(pp, [...(kids.get(pp) || []), p]);
+      }
+      for (let i = 0; i < all.length; i++) all.push(...(kids.get(all[i]) || []));
+    } catch { /* no ps: the group alone */ }
+    for (const p of all) { try { process.kill(-p, 'SIGKILL'); } catch { try { process.kill(p, 'SIGKILL'); } catch { /* already gone */ } } }
   }
   const logs = state.logs;
   function read(result, label) {
@@ -2917,7 +3241,10 @@ async function main() {
     // On the test machine the passing run says so at once (greenLine); the machine that asked saves the fact.
     if (plan) { if (!runFailed(res) && !ranNoTest(res)) process.stdout.write(greenLine() + '\n'); return; }
     if (!(keepsRecord || keepsFacts) || !saveTree || runFailed(res) || ranNoTest(res)) return;
-    try { writeRunFacts(repo, proof.key, { tree: saveTree, run: runId, green: true }); } catch { /* not saved */ }
+    // Round 3 (Codex fred red-proof:3572): the new tests this green did not pass (skipped, hidden or not named) lose the red
+    // an earlier run of this tree saved for them.
+    const notGreen = (newTests || []).filter((t) => skippedOnFix(t, (res.stdout || '') + '\n' + (res.stderr || '')));
+    try { writeRunFacts(repo, proof.key, { tree: saveTree, run: runId, green: true, notGreen }); } catch { /* not saved */ }
   }
   // The runs: the old code, each break, then green on the fixed tree (the order the report reads them in).
   // Green RUNS first (2026-11-11, LRK-842: an older test still expected the old behavior, and the proof
@@ -2962,7 +3289,13 @@ async function main() {
   breaks.forEach((b, i) => jobs.push({ kind: 'break', b, label: b.single ? 'break' : 'break ' + b.name, changes: [{ file: b.file, content: breakContent(b) }], ...(resumedBy.has(i) ? { resumed: resumedBy.get(i) } : {}) }));
   if (green) jobs.push({ kind: 'green', label: 'green', changes: [] });
   const greenAt = green ? jobs.length - 1 : -1;
-  // 2026-11-20: ask the caller about its preflight. Only the proof worker uses this input pipe.
+  function ensureSyncedCommit() {
+    if (plan?.commit && gitText(['rev-parse', 'HEAD']) !== plan.commit) {
+      say(`RED-PROOF: this folder is no longer at the synced commit ${plan.commit.slice(0, 12)} (another sync moved it); run the proof again.`);
+      finish(2);
+    }
+  }
+  // 2026-11-20: ask the caller about its database check. Only the proof worker uses this input pipe.
   function askDb(when) {
     return new Promise(resolve => {
       const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -2975,17 +3308,21 @@ async function main() {
     say('RED-PROOF: waiting for the database before judging the proof.');
     return (await askDb('WAIT')) === 'ready';
   }
-  function ensureSyncedCommit() {
-    if (plan?.commit && gitText(['rev-parse', 'HEAD']) !== plan.commit) {
-      say(`RED-PROOF: this folder is no longer at the synced commit ${plan.commit.slice(0, 12)} (another sync moved it); run the proof again.`);
-      finish(2);
-    }
-  }
+  // 2026-11-20: green runs while the database still starts, and counts when no test was left out for it.
+  // Round 2 (owner: "never read 0 skipped from printed output"): that is read from dotnet test's own TRX report (vstest's
+  // trx logger, LogFilePrefix into a fresh --results-directory: one file per project), never from its printed lines. The
+  // run counts only when it passed, at least one report is there, and every report's Counters say executed = passed =
+  // total (a skipped test is counted in total, never in executed). Anything else (no report, a command that already names
+  // a logger or a results folder, a run that failed) waits for the database and runs green again.
   async function runGreen(cwd, env, control) {
     const readiness = plan?.watchDb ? await askDb('START') : 'ready';
     if (readiness !== 'ready' && readiness !== 'pending') throw new Error('no database status from the machine that started the proof');
-    const result = await runProcess(command, cwd, env, control);
-    if (readiness === 'ready' || (!runFailed(result) && !ranNoTest(result) && skippedNone(result))) return result;
+    if (readiness === 'ready') return runProcess(command, cwd, env, control);
+    const trx = withTrx(command);
+    const result = await runProcess(trx ? trx.argv : command, cwd, env, control);
+    const clean = trx && !runFailed(result) && !ranNoTest(result) && trxAllPassed(trx.dir);
+    if (trx) { try { fs.rmSync(trx.dir, { recursive: true, force: true }); } catch { /* the test machine's temp folder */ } }
+    if (clean) return result;
     logs.push(`===== green before database was ready =====\n${hide((result.stdout || '') + (result.stderr || ''))}`);
     if (!(await waitForDb())) return { ...result, dbBlocked: true };
     if (cwd === cwdHere) ensureSyncedCommit();
@@ -2993,7 +3330,9 @@ async function main() {
     return runProcess(command, cwd, env, control);
   }
   let results;
-  if (parallel > 1 && !breaks.some(b => b.single)) results = await runParallel(jobs);
+  // Round 3 (Codex fred red-proof:3106): one --break runs in the working folder only when no --parallel above 1 asks for
+  // copies; asked for, it runs in a kept copy as every other proof does.
+  if (inCopies && (!breaks.some(b => b.single) || Boolean(opt('--parallel')))) results = await runParallel(jobs);
   else {
     // The working folder must be the commit the sync made (2026-11-12, S3): another sync may have moved it.
     ensureSyncedCommit();
@@ -3067,6 +3406,7 @@ async function main() {
     const dotnet = isDotnetCommand(command);
     const env = copyRunEnv(command, runEnv);
     let slots = Array.from({ length: width }, () => takeSlot(dotnet));
+    runRoots.push(...slots);
     if (compileCheckCommand(command)) {
       try { syncCopy(slots[0], head, dirty, commonDir); }
       catch (e) { say('RED-PROOF: could not prepare a copy for the compile check — ' + e.message); finish(2); }
@@ -3148,7 +3488,8 @@ async function main() {
           for (const m of modules) { const to = path.join(copy, m); if (!fs.existsSync(to)) { fs.symlinkSync(path.join(repo, m), to, 'junction'); links.push(to); } }
           for (const c of list[i].changes) {
             const target = path.join(copy, c.file);
-            saved.push({ target, before: fs.existsSync(target) ? fs.readFileSync(target) : null });
+            const s = { target, before: fs.existsSync(target) ? fs.readFileSync(target) : null };
+            saved.push(s); copySwaps.add(s);
             const text = c.content(target);
             if (text === null) { if (fs.existsSync(target)) fs.rmSync(target); }
             else { fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, text); }
@@ -3161,7 +3502,7 @@ async function main() {
           out[i] = e.noop ? { status: null, stdout: '', stderr: '', noop: true, why: e.message } : { status: null, stdout: '', stderr: '', error: e };
         } finally {
           // The copy goes back to the tree under test; its build output stays for the next run.
-          for (const s of saved) { try { if (s.before === null) fs.rmSync(s.target, { force: true }); else fs.writeFileSync(s.target, s.before); } catch { unsure = true; } }
+          for (const s of saved) { copySwaps.delete(s); if (!putCopyBack(s)) unsure = true; }
           for (const l of links) { try { fs.unlinkSync(l); } catch { /* a link that is gone needs nothing */ } }
           // A stopped or failed run can leave half-written build output: that copy starts over.
           if (unsure || out[i].timedOut || out[i].error) { try { dropCopy(copy); } catch { /* the next sync clones it again */ } }
@@ -3305,7 +3646,8 @@ async function main() {
   const foundByGreen = (r) => {
     if (!greenPassed) return 0;
     let n = 0;
-    for (const w of r.why) if (w.kind === 'setup' && ELEMENT_ERR.test(w.why)) { w.kind = 'missing'; n++; }
+    // Round 3 (Codex fred red-proof:1270): never a pytest ERROR (a fixture or a setup step failed, not the test's query).
+    for (const w of r.why) if (w.kind === 'setup' && w.runner !== 'pytest' && ELEMENT_ERR.test(w.why)) { w.kind = 'missing'; n++; }
     return n;
   };
   const missingNote = (n) => (n ? `${n} by another error (an element green found on the fixed tree is missing)` : '');
@@ -3341,7 +3683,7 @@ async function main() {
     else if (buildRed) {
       oldRedByBuild = true;
       oldMissing = missingNames;
-      say(`RED-PROOF: RED ✓ — red by build: the old code has no ${missingNames.join(', ')}; files restored.`);
+      verdict(`RED-PROOF: RED ✓ — red by build: the old code has no ${missingNames.join(', ')}; files restored.`);
     }
     else if (r.code !== 0) {
       const missing = foundByGreen(r);
@@ -3350,16 +3692,19 @@ async function main() {
       // A NAMED test that fails by a product error (an exception the old code throws) is the bug too. It
       // counts, and the line says so, so a reader checks the reason printed above is the bug and not a
       // broken test. Setup and environment failures never reach this line.
-      const others = r.why.filter((w) => w.kind === 'other').length;
+      // 2026-12-16 (Codex review PR 113, family 7: F1, F2, F3): only a sure red counts (sureRedNames: every failure line of
+      // the test gives an assertion reason, or is an element green found); a failure by another error, by setup or with no
+      // reason is named and not counted. "A product error counts" (2026-11-12) let a FileNotFoundError read RED ✓.
+      const sure = sureRedNames(r.why);
+      const notCounted = failedOld - sure.length;
       const none = NO_TESTS.exec(r.output);
-      const extra = [others ? `${others} by another error` : '', missingNote(missing)].filter(Boolean).join(', ');
-      if (asserts || others || missing) say(`RED-PROOF: RED ✓ — the tests fail on ${oldLabel} for ${(oldPlan ? oldNames : oldRun).join(', ')} (exit ${r.code}; ${asserts} of ${failedOld} failing test(s) by an assertion${extra ? `, ${extra}: check above that it is the bug` : ''}${failedOld < r.why.length ? `; ${r.why.length - failedOld} never ran there, as their file imports a file the change added` : ''}); files restored.`);
+      const extra = missingNote(missing);
+      if (sure.length) verdict(`RED-PROOF: RED ✓ — the tests fail on ${oldLabel} for ${(oldPlan ? oldNames : oldRun).join(', ')} (exit ${r.code}; ${asserts} of ${failedOld} failing test(s) by an assertion${extra ? `, ${extra}: check above that it is the bug` : ''}${notCounted > 0 ? `; ${notCounted} not counted: another error, a setup failure, no assertion reason, a parametrised case, a name printed twice or a test whose file did not load is not a sure red` : ''}${failedOld < r.why.length ? `; ${r.why.length - failedOld} never ran there, as their file imports a file the change added` : ''}); files restored.`);
       else if (r.why.length && !failedOld) say(`RED-PROOF: NOT RED ✗ — no test ran on ${oldLabel} (exit ${r.code}): their file imports a file the change added, and none of its tests uses a name it imports from that file; files restored.`);
       else if (none) say(`RED-PROOF: NOT RED ✗ — no test ran on ${oldLabel} (exit ${r.code}: "${none[0]}"); check the test command and its file filter; files restored.`);
       else if (!r.why.length) say(`RED-PROOF: NOT RED ✗ — the run fails on ${oldLabel} (exit ${r.code}), but no failing test was named (failure reasons not read from this runner); a crash or a run with no test proves nothing. Run the tests with a runner that names its failures (vitest, dotnet test, node --test with its TAP or spec report, pytest); files restored.`);
-      // 2026-12-15 (owner, 1.5.0 item 21): pytest is named in the line above, as its failures are read now.
-      else say(`RED-PROOF: NOT RED ✗ — ${failedOld} test(s) fail on ${oldLabel} (exit ${r.code}), but none by an assertion (${[...new Set(r.why.filter(w => w.kind !== 'unrun').map(w => w.kind))].join(', ')}); a crash proves nothing. Make the test assert the behavior; files restored.`);
-      if (!asserts && !others && !missing) ok = false;
+      else say(`RED-PROOF: NOT RED ✗ — ${failedOld} test(s) fail on ${oldLabel} (exit ${r.code}), but none is a sure red (${[...new Set(r.why.filter(w => w.kind !== 'unrun').map(w => (w.why ? w.kind : `${w.kind}, no reason`)))].join('; ')}): a test counts only when every failure line its runner printed for it gives an assertion reason, and another error or a crash proves nothing. Make the test assert the behavior; files restored.`);
+      if (!sure.length) ok = false;
     } else {
       say(`RED-PROOF: NOT RED ✗ — the tests pass on ${oldLabel}, so they do not prove the fix; files restored.`); ok = false;
       const kept = plan ? (Array.isArray(plan.kept) ? plan.kept : []) : keptAtFix.map(k => k.file);
@@ -3369,7 +3714,7 @@ async function main() {
   // The old code was red: the failing names go to the machine that asked, which knows the new tests (oldRedLine).
   if (plan && hasOld && !partial && reads[0] && reads[0].code !== 0 && !results[0].timedOut) {
     // Review of light path A (2026-12-01, task 2 hole 4): red by build, the new tests that use a name the old code lacks are the red ones.
-    process.stdout.write(oldRedLine(oldRedByBuild ? buildRedTests().map(buildRedName) : reads[0].why.filter(w => w.kind !== 'env' && w.kind !== 'unrun').map(w => String(w.name))) + '\n');
+    process.stdout.write(oldRedLine(oldRedByBuild ? buildRedTests().map(buildRedName) : relativeNames(sureRedNames(reads[0].why), runRoots)) + '\n');
   }
   // 2. Each break of the rule under test, judged against the titles read before the runs (pairs, declared, spans).
   // A result saved when its run ended must be the one this report gives: a saved 'caught' that the report does
@@ -3411,7 +3756,10 @@ async function main() {
       else if (r.code !== 0) {
         const missing = foundByGreen(r);
         setupStop(r); showWhy(r);
-        say(`RED-PROOF: RED ✓ — the test fails with ${b.file} broken (exit ${r.code}${missing ? `; ${missingNote(missing)}: check above that it is the bug` : ''}); files restored.`);
+        // Round 3 (Codex fred red-proof:3520): a named test must fail by an assertion (sureRedNames), as on the old code:
+        // a crash with no named failure (exit 1, nothing printed) proves nothing.
+        if (sureRedNames(r.why).length) verdict(`RED-PROOF: RED ✓ — the test fails with ${b.file} broken (exit ${r.code}${missing ? `; ${missingNote(missing)}: check above that it is the bug` : ''}); files restored.`);
+        else { say(`RED-PROOF: NOT RED ✗ — the run fails with ${b.file} broken (exit ${r.code}), but no named test fails by an assertion there; a crash, a setup failure or a run whose failures are not read proves nothing; files restored.`); ok = false; }
       }
       else { say(`RED-PROOF: NOT RED ✗ — the test passes with ${b.file} broken, so it does not check that code; files restored.`); ok = false; }
       continue;
@@ -3436,7 +3784,9 @@ async function main() {
   // 2b. One row per new test (2026-11-19: a new test no break named and the old code did not fail slipped through):
   // 2026-11-20: a build failure ran no named test. Each new test in this proof needs its own caught break.
   const caughtBreaks = [...(plan?.resumedBreaks || []), ...[...caughtIdx].map(i => breaks[i]).filter(b => !b.single)];
-  const reportedTests = oldRedByBuild ? buildTests : newTests;
+  // Round 3 (Codex fred red-proof:3558): a command of a known language answers only for its own tests (ownTests); a
+  // program of no known language (a project's own script) may run any runner, so it still answers for every new test.
+  const reportedTests = (proofLanguage(command) ? ownTests : (x) => x)(oldRedByBuild ? buildTests : newTests);
   if (oldRedByBuild && !partial && !caughtBreaks.length && !oneRun && !plan?.oneRun) ok = false;
   // The one-run proof (2026-11-30, light path A task 2): every new test must fail on the old code; one row per new test.
   let oneRunCaught = null;
@@ -3445,15 +3795,16 @@ async function main() {
     // code lacks (its own lines name it); another new test of that build never ran on the old code, so it is not proven.
     const byBuild = oldRedByBuild ? buildRedTests() : [];
     const red = oldRedByBuild ? (newTests || []).filter(t => byBuild.includes(t))
-      : (reads[0] && reads[0].code !== 0 && !results[0].timedOut) ? redOldMatches(newTests || [], reads[0].why.filter(w => w.kind !== 'unrun').map(w => String(w.name))) : [];
+      : (reads[0] && reads[0].code !== 0 && !results[0].timedOut) ? redOldMatches(newTests || [], sureRedNames(reads[0].why), { cwd: recordCwd, roots: runRoots }) : [];
     oneRunCaught = oneRunList(red, { byBuild: oldRedByBuild, greenOutput: green ? String(reads[reads.length - 1]?.output || '') : '' });
     if (!oneRunCaught) ok = false;
   } else if (reportedTests?.length && !partial && !late.length && !plan?.oneRun) {
-    const oldRed = (hasOld && reads[0] && reads[0].code !== 0 && !results[0].timedOut) ? redOldMatches(reportedTests, reads[0].why.filter(w => w.kind !== 'unrun').map(w => String(w.name))) : [];
+    const oldRed = (hasOld && reads[0] && reads[0].code !== 0 && !results[0].timedOut) ? redOldMatches(reportedTests, sureRedNames(reads[0].why), { cwd: recordCwd, roots: runRoots }) : [];
     for (const t of reportedTests) {
       const title = String(t.titles[t.titles.length - 1]);
       const by = caughtBreaks.find(b => namedBy(b.mustFail, t));
-      if (!plan && skippedOnFix(t, green ? String(reads[reads.length - 1]?.output || '') : '')) { say(`  TEST NOT PROVEN ✗ ${title}: it is skipped on the fixed tree, so it did not pass there`); if (oldRedByBuild || opts.includes('--strict-tests')) ok = false; }
+      const skip = plan ? '' : skippedOnFix(t, green ? String(reads[reads.length - 1]?.output || '') : '');
+      if (skip) { say(`  TEST NOT PROVEN ✗ ${title}: ${skipWhy(skip)}`); if (oldRedByBuild || opts.includes('--strict-tests')) ok = false; }
       else if (hasOld && oldRed.includes(t)) say(`  TEST ✓ ${title}: old code RED`);
       else if (by) say(`  TEST ✓ ${title}: break ${by.name}`);
       else { say(`  TEST NOT PROVEN ✗ ${title}: it has no failing test result on the old code and no caught break names it; add a break whose mustFail names it`); if (oldRedByBuild || opts.includes('--strict-tests')) ok = false; }
@@ -3462,7 +3813,7 @@ async function main() {
   // The new tests red on the old code are saved beside the green fact (2026-11-19), so the checks before review read
   // "old code" for them. Only when the old run was red; the green fact is the one greenNow saved for this run.
   if (hasOld && keepsFacts && saveTree && newTests?.length && !late.length && reads[0] && reads[0].code !== 0 && !results[0].timedOut) {
-    const red = redOldTests(newTests, reads[0].why.filter(w => w.kind !== 'unrun').map(w => String(w.name)));
+    const red = redOldKept(sureRedNames(reads[0].why), green ? String(reads[reads.length - 1]?.output || '') : '');
     // Without a green run here, the facts of the run that already passed on this tree are kept (its run id), not replaced.
     if (red.length) {
       try {
@@ -3479,7 +3830,8 @@ async function main() {
     else if (r.code === 0) {
       say('  GREEN ✓ the tests pass on the fixed tree');
       // The test machine sends its passing run's skip lines to the machine that asked (review round 2, T8).
-      if (plan) process.stdout.write(greenSkipLine(skipLinesOf(r.output)) + '\n');
+      // 2026-12-16 (family 7: F5): with the totals lines that count skips, so the machine that asked sees unnamed skips too.
+      if (plan) process.stdout.write(greenSkipLine(skipFactLines(r.output)) + '\n');
     }
     else { setupStop(r); showWhy(r); say('  GREEN ✗ the tests fail on the fixed tree'); ok = false; }
   }
@@ -3491,9 +3843,12 @@ async function main() {
   }
   // A --changed-since run says PARTIAL, never PROVED (2026-11-16): it ran only the breaks the change reached.
   if (partial) {
+    // Round 3 (Codex fred red-proof:1775): a partial proof is never a round's pass, whatever an earlier line said (the
+    // old code's RED ✓): it says to run the full proof.
+    state.verdict = false;
     const ran = breaks.length ? `${breaks.length} of ${partial.of} break(s) caught` : `0 of ${partial.of} break(s) run (none changed since ${partial.ref})`;
     say(ok ? `RED-PROOF: PARTIAL ✓ — ${ran}${hasOld ? ', red on the old code' : ''}${green ? ', green on the fix' : ''}; files restored; run the full proof (without --changed-since) once before the final review.` : 'RED-PROOF: NOT PROVED ✗ — see the lines above; files restored.');
-  } else if (breaks.length && !breaks[0].single) say(ok ? `RED-PROOF: PROVED ✓ — ${hasOld ? 'red on the old code, ' : ''}${breaks.length} break(s) caught${green ? ', green on the fix' : ''}; files restored.` : 'RED-PROOF: NOT PROVED ✗ — see the lines above; files restored.');
+  } else if (breaks.length && !breaks[0].single) (ok ? verdict : say)(ok ? `RED-PROOF: PROVED ✓ — ${hasOld ? 'red on the old code, ' : ''}${breaks.length} break(s) caught${green ? ', green on the fix' : ''}; files restored.` : 'RED-PROOF: NOT PROVED ✗ — see the lines above; files restored.');
   else if (oldRedByBuild && !oneRun && !plan?.oneRun) say('RED-PROOF: NOT PROVED ✗ — red by build needs a caught break that names the test; files restored.');
   // The record pre-review reads: only a run that proved at least one break of the rule under test, written
   // here (the test machine's plan run leaves it to the machine that asked, see runRemote). 2026-11-17: with the
@@ -3504,7 +3859,7 @@ async function main() {
   }
   // The one-run proof says PROVED only once its entry is written (2026-11-30, light path A task 2).
   if (oneRun) {
-    if (ok && proof.proved) say(ONE_RUN_PROVED);
+    if (ok && proof.proved) verdict(ONE_RUN_PROVED);
     else { say(`RED-PROOF: NOT PROVED ✗ — ${ok ? proof.why || 'the proof record was not written' : 'the one-run proof needs every new test red on the old code and the fix green; see the lines above'}; files restored.`); ok = false; }
   }
   finish(ok ? 0 : 1);

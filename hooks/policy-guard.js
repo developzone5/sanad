@@ -468,7 +468,12 @@ function taskOf() {
     const ptr = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (ptr && ptr.top === key && typeof ptr.notes === 'string' && ptr.notes && fs.statSync(ptr.notes).isDirectory()) {
       taskKnown.notes = ptr.notes.replace(/\\/g, '/');
-      taskKnown.reviews = fs.readdirSync(ptr.notes).filter((n) => /^review-.+\.md$/i.test(n)).sort().map((n) => taskKnown.notes + '/' + n);
+      // 2026-12-16 (Codex review PR 113, family 20, A13): the reviewer reports as they are really named in the notes folder
+      // (review-brief.mjs writes codex-review.md, claude-fresh.md, second-review.md, codex-fresh/-risk/-whole.md, the
+      // -bigfix-<r> and -recheck-<r> reports; notes.mjs reads recheck-review.md; the main session saves review-<name>.md:
+      // loop-rare-cases.md), by name as the folder lists them.
+      const REPORT = /^(?:review-.+|(?:codex|claude)-.+|second-(?:review|bigfix-\d+)|recheck-review)\.md$/i;
+      taskKnown.reviews = fs.readdirSync(ptr.notes).filter((n) => REPORT.test(n)).sort().map((n) => taskKnown.notes + '/' + n);
     }
   } catch (e) { /* the placeholders stay */ }
   return taskKnown;
@@ -485,9 +490,27 @@ const reviewerCmd = () => (taskOf().notes ? roundCmd() : RUN_REVIEWER);
 const VERDICT_LINE = 'then send the line it prints alone, in a message with no tool call';
 // One check refusal: the old "Missing: <what>" first, then the check, its state and the one command; also kept for the
 // push check's dry run (kind: a short id the push check reads).
+// 2026-12-16 (Codex review PR 113, family 20; text only, every refusal stays where and when it was): `Run:` and RUN_IT are
+// given only for a Sanad tool command this file wrote with every word filled from what it knows (the task's round, notes
+// and reviewer report files, the repository). A command with a placeholder left (`<notes dir>`, `<gate-check.json>`, a
+// range-diff's refs) is shown as a form to fill in, never as one to run. A check the session ran itself (its command as the
+// scanner stored it: quotes and `&&`/`||` lost) is named as the check only (command null): its own words, as first written,
+// are the ones to run again. Any other command (a `git push -u` for a PR's upstream) is shown, never with RUN_IT: it is no
+// Sanad tool, and a push keeps its own approval. pushChecks keep the same entry; `run` says whether its command is one
+// to run as it stands.
+const PLACEHOLDER = /<[^<>\s][^<>]*>/;
+const sanadTool = (command) => command.startsWith('node ') && command.slice(5).replace(/^'/, '').startsWith(GATE_SCRIPTS + '/');
+const runnable = (command) => !!command && sanadTool(command) && !PLACEHOLDER.test(command);
+function runPart(command, after) {
+  const tail = after ? ' (' + after + ')' : '';
+  if (!command) return after ? ' Next: ' + after + '.' : '';
+  if (PLACEHOLDER.test(command)) return ' Command form (fill in each <…> first; this guard cannot fill it): ' + command + tail + '.';
+  if (!runnable(command)) return ' Command: ' + command + tail + '.';
+  return ' Run: ' + command + tail + '. ' + RUN_IT;
+}
 function missingCheck(kind, what, check, state, command, after) {
-  pushChecks.push({ kind, check, state, command, after: after || '' });
-  deny('Missing: ' + what + '. Check: ' + check + ' — ' + state + '. Run: ' + command + (after ? ' (' + after + ')' : '') + '. ' + RUN_IT);
+  pushChecks.push({ kind, check, state, command: command || '', after: after || '', run: runnable(command) });
+  deny('Missing: ' + what + '. Check: ' + check + ' — ' + state + '.' + runPart(command, after));
 }
 // A check named in the session log, as one short piece of text.
 const named = (c) => '`' + String(c || '').replace(/\s+/g, ' ').trim().slice(0, 200) + '`';
@@ -519,8 +542,8 @@ function gateCheck(base, opts = {}) {
   let r;
   // 2026-12-15 (owner, 1.5.0 item 35): the check and the command are named (words only).
   const unreadable = (how) => {
-    pushChecks.push({ kind: 'log', check: 'this session\'s log ' + named(tp), state: 'could not be ' + how, command: checkCmd(), after: 'then run this push again' });
-    return 'verification transcript could not be ' + how + '. Re-run review and /gate before pushing. Check: this session\'s log ' + named(tp) + ' — could not be ' + how + '. Run: ' + checkCmd() + ' (then this push again, as its own command). ' + RUN_IT;
+    pushChecks.push({ kind: 'log', check: 'this session\'s log ' + named(tp), state: 'could not be ' + how, command: checkCmd(), after: 'then run this push again', run: runnable(checkCmd()) });
+    return 'verification transcript could not be ' + how + '. Re-run review and /gate before pushing. Check: this session\'s log ' + named(tp) + ' — could not be ' + how + '.' + runPart(checkCmd(), 'then this push again, as its own command');
   };
   try { r = scan.scanTranscript(tp); } catch (e) { deny(unreadable('read')); return; }
   if (!r) { deny(unreadable('scanned')); return; }
@@ -580,7 +603,7 @@ function gateCheck(base, opts = {}) {
       const switched = switchedBetweenCheckAndGate(tp, tree, root);
       const editedInWindow = (Array.isArray(r.reviewChangeSeqs) && r.reviewChangeSeqs.some((c) => c && c.path && inWindow(c.seq))) || (Array.isArray(r.reviewEditSeqs) && r.reviewEditSeqs.some(inWindow));
       // 2026-12-15 (owner, 1.5.0 item 35): the check and the command are named (words only); the conditions are unchanged.
-      const again = (why) => { pushChecks.push({ kind: 'other-tree', check: 'the evidence check, the reviewer run and the gate of tree ' + tree.slice(0, 10), state: why, command: checkCmd(), after: '' }); return ' Check: the evidence check, the reviewer run and the gate of the outgoing tree ' + tree.slice(0, 10) + ' — ' + why + '. Run: ' + checkCmd() + ' (then the reviewer, `REVIEW: PASS` and `GATE: PASS` again on this tree). ' + RUN_IT; };
+      const again = (why) => { pushChecks.push({ kind: 'other-tree', check: 'the evidence check, the reviewer run and the gate of tree ' + tree.slice(0, 10), state: why, command: checkCmd(), after: '', run: runnable(checkCmd()) }); return ' Check: the evidence check, the reviewer run and the gate of the outgoing tree ' + tree.slice(0, 10) + ' — ' + why + '.' + runPart(checkCmd(), 'then the reviewer, `REVIEW: PASS` and `GATE: PASS` again on this tree'); };
       if (foreign) deny('the review and the gate were given for a different tree: a check of another tree of this repository (this folder or another work tree of it) ran after the check of the outgoing tree and before the gate. Run the check, the reviewer and the gate on the tree that goes out (this branch), then push.' + again('given after a check of another tree'));
       else if (switched) deny('the review and the gate may belong to another branch: a `git switch` or `git checkout` ran after the check of the outgoing tree and before the gate. Check the tree that goes out again, run the reviewer and the gate on it, then push.' + again('given after a branch switch'));
       else if (!editedInWindow && lastEdit >= anchor) {
@@ -598,35 +621,47 @@ function gateCheck(base, opts = {}) {
       treeCheck, treeMatches ? 'older than the last change' + file : 'missing (no passing receipt of this tree in the session log)', checkCmd());
   } else if (receipts && !draft) {
     const folder = uncheckedFolder(files, receipts, root, slash);
-    if (folder) missingCheck('folder', 'a passing check in ' + folder + '/ for this code (a check from another folder does not prove it)', 'a passing evidence.mjs check of tree ' + tree.slice(0, 10) + ' that ran in ' + folder + '/ or at the repository root', 'missing', RUN_CHECK + ', from ' + folder + '/ or the repository root');
+    if (folder) missingCheck('folder', 'a passing check in ' + folder + '/ for this code (a check from another folder does not prove it)', 'a passing evidence.mjs check of tree ' + tree.slice(0, 10) + ' that ran in ' + folder + '/ or at the repository root', 'missing', checkCmd(), 'it must leave a passing check that ran in ' + folder + '/ or at the repository root');   // family 20, A14: the task's round when the task is known
   }
   // A check stopped with TaskStop is neither a pass nor running: it is cleared by a later pass of
   // the same command (in the scanner) or a passing evidence receipt of this exact tree after it.
   const stopped = (r.lastCancelledVerify ?? -1) !== -1 && !(treeMatches && r.lastBoundCheck > r.lastCancelledVerify);
+  // 2026-12-16 (Codex review PR 113, family 1; owner, item 36 "the plain certain cases only"): the scanner leaves out of
+  // lastFailedVerify a plain check's failure that a later passing receipt of the same folder and exact arguments answered
+  // (answeredFailures, with the trees those receipts ran on). It is answered only on the tree that goes out: on any other
+  // tree it counts again here, exactly as main counted it.
+  const elsewhere = Array.isArray(r.answeredFailures) ? r.answeredFailures.filter((a) => !(a && Array.isArray(a.trees) && a.trees.includes(tree))) : [];
+  const seqOf = (a) => (a && Number.isFinite(a.seq) ? a.seq : 0);
+  const lastFailed = Math.max(r.lastFailedVerify, ...elsewhere.map(seqOf));
+  const failedElsewhere = elsewhere.find((a) => seqOf(a) === lastFailed && lastFailed > r.lastFailedVerify);
   // 2026-12-15 (owner, 1.5.0 item 35): one refusal of this condition became up to four, one per state the session log shows, each with its check
   // and command, in this order: failed, stopped, still running, missing. The condition is the same, so the answer is too.
   // The command of a failed or a still-running check is the scanner's when it gives one (lastFailedVerifyCommand,
   // lastPendingVerifyCommand), else the stop gate's (the same seq), else the task's round / the evidence helper.
-  if (r.lastVerify <= lastEdit || r.lastFailedVerify !== -1 || r.lastPendingVerify !== -1 || stopped) {
+  // 2026-12-16 (Codex review PR 113, family 20, A15): a check the session ran itself is named, never given as the command to
+  // run: the scanner stores it without its quotes and `&&`/`||`, so those words can be another command.
+  if (r.lastVerify <= lastEdit || lastFailed !== -1 || r.lastPendingVerify !== -1 || stopped) {
     const what = 'a finished, passing check after the last change' + file;
     const recover = 'a malformed check or lost result that cannot be retried takes the recovery procedure in skills/gate/reference/command-evidence.md, never a rerun of destructive setup';
+    const own = 'written exactly as you first ran it (not as quoted here)';
     let shown = 0;
-    if (r.lastFailedVerify !== -1) {
-      const failed = r.lastFailedVerifyCommand || (r.lastFailedVerifyStop === r.lastFailedVerify ? r.lastFailedVerifyStopCommand : '') || '';
-      missingCheck('failed', what, failed ? 'the check ' + named(failed) : 'a check in the session log (its command is not on record)', 'failed',
-        failed ? String(failed).replace(/\s+/g, ' ').trim().slice(0, 400) : checkCmd(),
-        (failed ? 'fix the cause, then run it again on the final code; it must pass. If the guard still names this failure after it passed, send `CHECK RETIRED: {"failed":"<that command>","replacement":"<that command>","reason":"<the fix>"}` alone, then run it once more; ' : '') + recover);
+    if (lastFailed !== -1) {
+      const failed = (failedElsewhere && failedElsewhere.command) || r.lastFailedVerifyCommand || (r.lastFailedVerifyStop === r.lastFailedVerify ? r.lastFailedVerifyStopCommand : '') || '';
+      missingCheck('failed', what, failed ? 'the check ' + named(failed) + (failedElsewhere ? ' (its later pass ran on another tree)' : '') : 'a check in the session log (its command is not on record)', 'failed',
+        failed ? null : checkCmd(),
+        (failed ? 'fix the cause, then run that check again yourself on the final code, ' + own + '; it must pass. If the guard still names this failure after it passed, send `CHECK RETIRED: {"failed":"<that command>","replacement":"<that command>","reason":"<the fix>"}` alone, then run it once more; ' : '') + recover);
       shown++;
     }
     if (stopped) {
+      const cancelled = String(r.lastCancelledVerifyCommand || '').replace(/\s+/g, ' ').trim();
       missingCheck('stopped', what, 'the check ' + named(r.lastCancelledVerifyCommand), 'stopped before it finished',
-        String(r.lastCancelledVerifyCommand || '').replace(/\s+/g, ' ').trim().slice(0, 400) || checkCmd(), 'in the foreground, to the end; it must pass; ' + recover);
+        cancelled ? null : checkCmd(), (cancelled ? 'run that check again yourself, ' + own + ', in the foreground, to the end; it must pass; ' : 'in the foreground, to the end; it must pass; ') + recover);
       shown++;
     }
     if (r.lastPendingVerify !== -1) {
       const pending = r.lastPendingVerifyCommand || (r.lastPendingVerifyStop === r.lastPendingVerify ? r.lastPendingVerifyStopCommand : '') || '';
       missingCheck('running', what, pending ? 'the check ' + named(pending) : 'a check in the session log (its command is not on record)', 'still running, or its result was never read',
-        pending ? String(pending).replace(/\s+/g, ' ').trim().slice(0, 400) : checkCmd(), 'read the running job\'s output first (TaskOutput); if it is gone, run it again in the foreground; ' + recover);
+        pending ? null : checkCmd(), 'read the running job\'s output first (TaskOutput); if it is gone, run ' + (pending ? 'that check again yourself, ' + own + ',' : 'it again') + ' in the foreground; ' + recover);
       shown++;
     }
     if (r.lastVerify <= lastEdit || !shown) {
@@ -662,7 +697,7 @@ function gateCheck(base, opts = {}) {
     }
     if (!reused && /reused/i.test(r.lastReviewText || '') && r.lastReviewerRun <= lastEdit) {
       // 2026-12-15 (owner, 1.5.0 item 35): the check and the command are named (words only); the conditions are unchanged.
-      const fresh = (why) => { pushChecks.push({ kind: 'reviewer', check: 'a completed independent reviewer run of the commits being pushed', state: why, command: reviewerCmd(), after: '' }); return ' Check: a completed independent reviewer run of the commits being pushed — ' + why + '. Run: ' + reviewerCmd() + ' (then `REVIEW: PASS` without "reused"). ' + RUN_IT; };
+      const fresh = (why) => { pushChecks.push({ kind: 'reviewer', check: 'a completed independent reviewer run of the commits being pushed', state: why, command: reviewerCmd(), after: '', run: runnable(reviewerCmd()) }); return ' Check: a completed independent reviewer run of the commits being pushed — ' + why + '.' + runPart(reviewerCmd(), 'then `REVIEW: PASS` without "reused"'); };
       if (unrecorded) deny('no completed review is on record for ' + unrecorded + ' (the old side of the range-diff)' + file + ': equal patches show the code is the same, not that anyone reviewed it. Run the independent reviewer on these commits and write `REVIEW: PASS` without "reused".' + fresh('missing (no review record holds the old commits)'));
       else if ((r.lastRangeDiff ?? -1) > lastEdit && (r.lastRangeDiffChanged ?? -1) > lastEdit) deny('the range-diff shows a changed or new commit: this is a new patch and needs its own review' + file + '.' + fresh('missing (the range-diff shows a changed or new commit)'));
       else if ((r.lastRangeDiff ?? -1) > lastEdit) missingCheck('range-diff', 'a range-diff whose output proves an equal series of the commits being pushed' + file + ' (a "reused" review needs a range-diff that shows equal patches)', 'a `git range-diff` of the reviewed commits against the commits being pushed', 'its output proves no equal series', RUN_RANGE_DIFF + ', by itself so its output can be read');
@@ -712,9 +747,9 @@ function openNotesCheck(r) {
       const answer = gateTool('notes.mjs') + ' answer --refuted ' + done.map((n) => 'N' + n.n).join(',') + ' --repo ' + repoWord();
       const check = t.notes ? gateTool('note-check.mjs') + ' --brief --notes ' + notesWord() + ' --reports ' + (t.reviews.length ? shellWord(t.reviews.join(',')) : '<the saved reviewer reports, comma-separated>') + ' --repo ' + repoWord()
         : gateTool('notes.mjs') + ' list --open --repo ' + repoWord();
-      if (left.length) pushChecks.push({ kind: 'notes', check: 'an outcome for reviewer note' + (left.length > 1 ? 's ' : ' ') + ids(left), state: 'open', command: check, after: t.notes ? 'launch its LAUNCH line; a note it refutes is answered with its `NOTE <n>: refuted — …` line, a real one is fixed with a test, a Question waits for the owner' : '' });
-      if (done.length) pushChecks.push({ kind: 'notes-answer', check: 'the answer line of refuted note' + (done.length > 1 ? 's ' : ' ') + ids(done), state: 'refuted by the note check, not answered yet', command: answer, after: 'then send the lines it prints alone, in a message with no tool call' });
-      line = ' Check: an outcome for reviewer note' + (open.length > 1 ? 's ' : ' ') + ids(open) + ' — open. Run: ' + (left.length ? check : answer) + '. ' + RUN_IT;
+      if (left.length) pushChecks.push({ kind: 'notes', check: 'an outcome for reviewer note' + (left.length > 1 ? 's ' : ' ') + ids(left), state: 'open', command: check, after: t.notes ? 'launch its LAUNCH line; a note it refutes is answered with its `NOTE <n>: refuted — …` line, a real one is fixed with a test, a Question waits for the owner' : '', run: runnable(check) });
+      if (done.length) pushChecks.push({ kind: 'notes-answer', check: 'the answer line of refuted note' + (done.length > 1 ? 's ' : ' ') + ids(done), state: 'refuted by the note check, not answered yet', command: answer, after: 'then send the lines it prints alone, in a message with no tool call', run: runnable(answer) });
+      line = ' Check: an outcome for reviewer note' + (open.length > 1 ? 's ' : ' ') + ids(open) + ' — open.' + runPart(left.length ? check : answer, '');
     } catch (e) { line = ''; }
     deny('a reviewer note has no outcome yet, so this cannot be published.' + line + '\n' + list);
   }

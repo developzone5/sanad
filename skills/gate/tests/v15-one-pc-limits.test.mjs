@@ -3,6 +3,7 @@
 // at a time"; macOS gets background priority and the worker count (item 33); under a free-memory floor a run starts no
 // second worker (item 34). Every process here runs in its own temp folders: its own git config, state folder and check
 // locks; nothing reads or writes the real ~/.claude folder, and nothing reaches the network.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -13,12 +14,16 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 // Namespace imports: on code without these exports each test fails by its own assertion, never by a load error.
 import * as cores from '../scripts/cores.mjs';
 import * as waits from '../scripts/wait-job.mjs';
+import * as notesDir from '../scripts/notes-dir.mjs';
 
 const scripts = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts');
 const LOCK_SCRIPT = path.join(scripts, 'test-machine-lock.mjs');
 const EVIDENCE = path.join(scripts, 'evidence.mjs');
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'v15-one-pc-')));
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
+// 2026-12-16 (Codex review PR 113, family 13): the suite is found from the task, so the tests below write a task and its
+// pointer; the pointer goes in the same temp state folder the children read (ownerEnv), never the real one.
+process.env.SANAD_STATE_DIR = path.join(root, 'state');
 
 const LIMIT = 1;   // sanad.cores = 1 in the children's own git config: the core limit every heavy run must keep
 const ALL = os.cpus().length || 1;
@@ -118,12 +123,17 @@ function gitRepo(name) {
   fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n');
   return repo;
 }
+// 2026-12-16 (Codex review PR 113, family 13): a run is the task's suite when its command and folder are the task's suite
+// command, not by its spec file's name; the notes folder holds a task whose suite is this spec's command (node <args>).
 function suiteSpec(name, executable, args, cwd) {
-  const evidence = path.join(root, name, 'evidence');
+  const notes = path.join(root, name);
+  const evidence = path.join(notes, 'evidence');
   fs.mkdirSync(evidence, { recursive: true });
   const file = path.join(evidence, 'auto-suite.json');
   fs.writeFileSync(file, JSON.stringify({ executable, args, cwd, outputRoot: evidence }, null, 1) + '\n');
-  return { file, notes: path.join(root, name) };
+  notesDir.writeTask(notes, { repo: cwd, sides: [], suite: ['node', ...args.map((a) => `"${a}"`)].join(' ') });
+  notesDir.setTaskDir(cwd, notes);
+  return { file, notes };
 }
 
 test('(b) the background suite holds the same lock and core limit, never runs beside another heavy job, and keeps its wait record', async () => {
@@ -142,9 +152,11 @@ test('(b) the background suite holds the same lock and core limit, never runs be
   assert.deepEqual(Object.keys(jobs).sort(), ['proof', 'suite', 'tests']);
   assert.deepEqual(together, [], 'the suite ran beside another heavy job');
   assert.deepEqual(overLimit(jobs), [], 'a heavy job ran over the core limit');
-  // The wait record of the suite (item 31): named in its output, in the notes folder above its evidence folder.
-  const record = path.join(notes, 'suite-wait.json');
-  assert.match(runs[0].out, new RegExp(`^SUITE WAIT: ${record.replace(/\\/g, '/').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'));
+  // The wait record of the suite (item 31). 2026-12-16 (Codex review PR 113, family 13, round 3): the task's own record in
+  // Sanad's state folder (wait-job.mjs waitFileOf), never in the notes folder, and no printed line names it.
+  const record = waits.waitFileOf(notes);
+  assert.equal(fs.existsSync(path.join(notes, 'suite-wait.json')), false);
+  assert.doesNotMatch(runs[0].out, /^SUITE WAIT:/m);
   const r = JSON.parse(fs.readFileSync(record, 'utf8'));
   assert.equal(r.kind, 'sanad-suite-wait');
   assert.deepEqual([typeof r.startedAt, typeof r.heldAt, typeof r.doneAt, r.ok, r.exit, r.waitedFrom, r.waits], ['string', 'string', 'string', true, 0, null, []]);
@@ -157,25 +169,33 @@ test('(b) a failed background suite still fails its receipt, and its record says
   const r = await start([EVIDENCE, '--spec', file], ownerEnv('b2'));
   assert.equal(r.code, 3, r.out + r.err);
   assert.match(r.out, /^CHECK_COMPLETED \{.*"status":"failed"/m);
-  assert.ok(fs.existsSync(path.join(notes, 'suite-wait.json')), 'the suite keeps its wait record in the notes folder');
-  const rec = JSON.parse(fs.readFileSync(path.join(notes, 'suite-wait.json'), 'utf8'));
+  assert.ok(fs.existsSync(waits.waitFileOf(notes)), 'the suite keeps its wait record in Sanad\'s state folder');
+  const rec = JSON.parse(fs.readFileSync(waits.waitFileOf(notes), 'utf8'));
   assert.deepEqual([rec.ok, rec.exit, typeof rec.doneAt], [false, 3, 'string']);
 });
 
 test('(31) the task report can read how long the session waited on the suite: wait-job adds each foreground wait', async () => {
   assert.equal(typeof waits.suiteWaitedMs, 'function', 'wait-job.mjs exports suiteWaitedMs');
+  // 2026-12-16 (Codex review PR 113, family 13): the record is the task's own (wait-job.mjs waitFileOf), read through the
+  // task (--repo) by a wait on the suite (--job suite); no printed `SUITE WAIT:` line names it.
   const dir = path.join(root, 'wait-31');
   fs.mkdirSync(dir, { recursive: true });
-  const record = path.join(dir, 'suite-wait.json');
+  const repo = gitRepo('repo-31');
+  notesDir.writeTask(dir, { repo, sides: [], suite: 'node --test' });
+  notesDir.setTaskDir(repo, dir);
+  // Round 3: the record is in Sanad's state folder (waitFileOf); round 4: it names its job by the job's output file (out).
+  const record = waits.waitFileOf(dir);
+  fs.mkdirSync(path.dirname(record), { recursive: true });
   const t0 = Date.parse('2026-12-15T10:00:00.000Z');
   const iso = (ms) => new Date(t0 + ms).toISOString();
-  fs.writeFileSync(record, JSON.stringify({ kind: 'sanad-suite-wait', spec: 'x', startedAt: iso(0), heldAt: iso(1000), doneAt: null, ok: null, exit: null, waitedFrom: null, waits: [] }));
-  // The round's background job: its output names the record (a round prints it as `  | SUITE WAIT: …`).
+  // The suite's background job: its output names no record.
   const job = path.join(dir, 'bround1.output');
-  fs.writeFileSync(job, `ROUND: started\n  | SUITE WAIT: ${record.replace(/\\/g, '/')}\n  | CORES: this check uses at most 1 of 4 cores (one PC)\n`);
+  fs.writeFileSync(job, `ROUND: started\n  | CORES: this check uses at most 1 of 4 cores (one PC)\n`);
+  const out = ((s) => `${s.dev}:${s.ino}`)(fs.statSync(job, { bigint: true }));
+  fs.writeFileSync(record, JSON.stringify({ kind: 'sanad-suite-wait', runId: 'r1', out, spec: 'x', startedAt: iso(0), heldAt: iso(1000), doneAt: null, ok: null, exit: null, waitedFrom: null, waits: [] }));
   // The session waits from 20 s to 50 s in; the job still runs.
   const clock = [20000, 20000, 50000];
-  const r1 = await waits.waitJob(job, 0, { now: () => t0 + (clock.length > 1 ? clock.shift() : clock[0]) });
+  const r1 = await waits.waitJob(job, 0, { job: 'suite', repo, now: () => t0 + (clock.length > 1 ? clock.shift() : clock[0]) });
   assert.equal(r1.code, 3);
   let rec = JSON.parse(fs.readFileSync(record, 'utf8'));
   assert.deepEqual([rec.waitedFrom, rec.waits], [iso(20000), [{ from: iso(20000), to: iso(50000) }]]);
@@ -183,26 +203,28 @@ test('(31) the task report can read how long the session waited on the suite: wa
   fs.writeFileSync(record, JSON.stringify({ ...rec, doneAt: iso(70000), ok: true, exit: 0 }));
   fs.appendFileSync(job, '\n[exited with code 0]\n');
   const again = [65000, 80000];
-  const r2 = await waits.waitJob(job, 0, { now: () => t0 + (again.length > 1 ? again.shift() : again[0]) });
+  const r2 = await waits.waitJob(job, 0, { job: 'suite', repo, now: () => t0 + (again.length > 1 ? again.shift() : again[0]) });
   assert.equal(r2.code, 0);
   rec = JSON.parse(fs.readFileSync(record, 'utf8'));
   assert.equal(rec.waits.length, 2);
   assert.equal(rec.waitedFrom, iso(20000), 'the first wait stays');
   assert.equal(waits.suiteWaitedMs(rec), 35000, '30 s while it ran, then 5 s until it ended');
-  // A file that is not such a record is never written, whatever a job's output names.
+  // A file that is not the task's record is never written, whatever a job's output names; a wait on another job is not a
+  // wait on the suite.
   const other = path.join(dir, 'other', 'suite-wait.json');
   fs.mkdirSync(path.dirname(other), { recursive: true });
   fs.writeFileSync(other, '{"kind":"something else"}');
   const job2 = path.join(dir, 'bother.output');
   fs.writeFileSync(job2, `SUITE WAIT: ${other}\n[exited with code 0]\n`);
-  await waits.waitJob(job2, 0);
+  const kept = fs.readFileSync(record, 'utf8');
+  await waits.waitJob(job2, 0, { job: 'round', repo });
+  assert.equal(fs.readFileSync(record, 'utf8'), kept, 'a wait on another job is not added to the suite\'s record');
+  await waits.waitJob(job2, 0, { job: 'suite', repo });
   assert.equal(fs.readFileSync(other, 'utf8'), '{"kind":"something else"}');
-  // Only the task's suite spec keeps a record: auto-suite.json or suite.json in its own evidence folder.
-  const ev = path.join(dir, 'notes', 'evidence');
-  assert.equal(waits.suiteWaitFile(path.join(ev, 'auto-suite.json'), { outputRoot: ev }), path.join(dir, 'notes', 'suite-wait.json'));
-  assert.equal(waits.suiteWaitFile(path.join(ev, 'suite.json'), { outputRoot: ev }), path.join(dir, 'notes', 'suite-wait.json'));
-  assert.equal(waits.suiteWaitFile(path.join(ev, 'auto-tests-server.json'), { outputRoot: ev }), '');
-  assert.equal(waits.suiteWaitFile(path.join(ev, 'auto-suite.json'), { outputRoot: path.join(dir, 'receipts') }), '');
+  // Only a run of the task's suite command, in its folder, keeps a record, whatever its spec file is called.
+  assert.equal(await waits.suiteRecordFile({ executable: process.execPath, args: ['--test'], cwd: repo }), record);
+  assert.equal(await waits.suiteRecordFile({ executable: process.execPath, args: ['--test', 'a.test.mjs'], cwd: repo }), '');
+  assert.equal(await waits.suiteRecordFile({ executable: process.execPath, args: ['--test'], cwd: dir }), '');
 });
 
 const settings = (over = {}) => (key) => ({ 'sanad.cores': '', 'sanad.memoryFloor': '', ...over })[key] ?? '';
@@ -214,7 +236,8 @@ test('(c, item 33) macOS: background priority, SANAD_CORES, and the worker count
   const env = {};
   const h = cores.holdToLimit({ get: settings(), total: 16, pid: 4242, platform: 'darwin', env, priority, freeMb: 16000, run: () => ({ status: 1 }) });
   assert.deepEqual([h.held, h.nice, h.workers, env.SANAD_CORES, set], ['background', 10, 8, '8', [[4242, 10]]]);
-  assert.equal(cores.heldLine(h, 'the round'), 'CORES: the round runs at background priority (nice 10); macOS has no core hold, so SANAD_CORES=8 (of 16 cores) is set, and each test runner or build Sanad starts gets it as its worker count where it takes one (its own CORES line says)');
+  // 2026-12-16 (Codex review PR 113, family 12, C2): the line promises no count; only a runner whose own line says so got it.
+  assert.equal(cores.heldLine(h, 'the round'), 'CORES: the round runs at background priority (nice 10); macOS has no core hold, so SANAD_CORES=8 (of 16 cores) is set; Sanad hands it as the worker count only to a test runner or build whose own CORES line says so');
   // A run already at background priority (a step of a held round) is never raised; the line says the same.
   const low = cores.holdToLimit({ get: settings(), total: 16, pid: 4242, platform: 'darwin', env: {}, priority: { getPriority: () => 15, setPriority: () => { throw new Error('raised'); } }, freeMb: 16000 });
   assert.deepEqual([low.held, low.nice], ['already', 15]);
@@ -223,12 +246,17 @@ test('(c, item 33) macOS: background priority, SANAD_CORES, and the worker count
   const w = (argv, n = 8, o = {}) => cores.workerArgs(argv, n, { platform: 'darwin', nodeOk: true, ...o });
   assert.deepEqual(w(['node', '--test', 'a.test.mjs']).argv, ['node', '--test', '--test-concurrency=8', 'a.test.mjs']);
   assert.equal(w(['node', '--test', 'a.test.mjs']).line, 'CORES: node --test runs with --test-concurrency=8 (the worker count)');
+  // 2026-12-16 (owner audit of items 33 and 34): npx jest and node <the vitest script> get the count too; the pytest line
+  // promises no one process.
+  assert.deepEqual(w(['jest', 'src']).argv, ['jest', 'src', '--maxWorkers=8']);
   assert.deepEqual(w(['npx', 'jest', 'src']).argv, ['npx', 'jest', 'src', '--maxWorkers=8']);
+  assert.deepEqual(w(['vitest', 'run']).argv, ['vitest', 'run', '--maxWorkers=8']);
   assert.deepEqual(w(['node', 'node_modules/vitest/vitest.mjs', 'run']).argv, ['node', 'node_modules/vitest/vitest.mjs', 'run', '--maxWorkers=8']);
   assert.deepEqual(w(['dotnet', 'test', 'App.Tests.csproj', '--', 'x=1']).argv, ['dotnet', 'test', '-maxcpucount:8', 'App.Tests.csproj', '--', 'x=1']);
-  assert.deepEqual(w(['python', '-m', 'pytest', '-n', 'auto']).argv, ['python', '-m', 'pytest', '-n', '8']);
-  assert.equal(w(['pytest', 'tests']).line, 'CORES: pytest runs in one process (no -n): it starts no second worker');
-  assert.equal(w(['npx', 'jest', '--maxWorkers=2']).line, 'CORES: jest keeps the worker count its command names (--maxWorkers=2)');
+  // 2026-12-16 (family 12, round 2): a count the command names is its own: never changed, and said not to be limited.
+  assert.deepEqual(w(['python', '-m', 'pytest', '-n', 'auto']).argv, ['python', '-m', 'pytest', '-n', 'auto']);
+  assert.equal(w(['pytest', 'tests']).line, 'CORES: pytest takes no worker count Sanad knows (its command names no -n); background priority only');
+  assert.equal(w(['jest', '--maxWorkers=2']).line, 'CORES: jest keeps its own worker count (--maxWorkers=2): not above 8');
   const unknown = w(['npm', 'test']);
   assert.deepEqual([unknown.argv, unknown.flag, unknown.line], [['npm', 'test'], '', 'CORES: npm takes no worker count Sanad knows; background priority only']);
   assert.equal(w(['node', '--test', 'a.test.mjs'], 8, { nodeOk: false }).line, 'CORES: node --test takes no worker count Sanad knows (this Node has no --test-concurrency); background priority only');
@@ -272,14 +300,15 @@ test('(d, item 34) under the free-memory floor a heavy run starts no second work
   const hold = (free, over = {}, platform = 'linux') => cores.holdToLimit({ get: settings(over), total: 16, pid: 4242, platform, env: {}, run, freeMb: free, priority: { getPriority: () => 0, setPriority: () => {} } });
   const low = hold(1500);
   assert.deepEqual([low.memory.low, low.workers], [true, 1]);
-  assert.equal(cores.heldLine(low, 'the round'), 'CORES: the round uses at most 8 of 16 cores (one PC)\nMEMORY: 1500 MB free, under the floor of 2048 MB (git config --global sanad.memoryFloor <MB> sets another floor): the round starts no second worker — Sanad hands its test runners and builds one worker');
-  assert.deepEqual(cores.workerArgs(['npx', 'jest'], low.workers, { platform: 'linux' }).argv, ['npx', 'jest', '--maxWorkers=1']);
+  // 2026-12-16 (Codex review PR 113, family 12, C2, C8): the line promises one worker only where it is handed.
+  assert.equal(cores.heldLine(low, 'the round'), 'CORES: the round uses at most 8 of 16 cores (one PC)\nMEMORY: 1500 MB free, under the floor of 2048 MB (git config --global sanad.memoryFloor <MB> sets another floor): the round hands one worker only to the test runners and builds whose own CORES line says so; any other command picks its own worker count');
+  assert.deepEqual(cores.workerArgs(['jest'], low.workers, { platform: 'linux' }).argv, ['jest', '--maxWorkers=1']);
   // Above the floor: unchanged.
   const ok = hold(3000);
   assert.deepEqual([ok.memory.low, ok.workers, cores.heldLine(ok, 'the round')], [false, 0, 'CORES: the round uses at most 8 of 16 cores (one PC)']);
   // The setting moves the floor.
   assert.deepEqual([hold(1500, { 'sanad.memoryFloor': '1024' }).workers, hold(3000, { 'sanad.memoryFloor': '4096' }).workers], [0, 1]);
-  assert.match(cores.heldLine(hold(3000, { 'sanad.memoryFloor': '4096' }), 'the proof'), /\nMEMORY: 3000 MB free, under the floor of 4096 MB \(sanad\.memoryFloor\): the proof starts no second worker/);
+  assert.match(cores.heldLine(hold(3000, { 'sanad.memoryFloor': '4096' }), 'the proof'), /\nMEMORY: 3000 MB free, under the floor of 4096 MB \(sanad\.memoryFloor\): the proof hands one worker only to the test runners and builds whose own CORES line says so/);
   assert.equal(hold(100, { 'sanad.memoryFloor': '0' }).workers, 0, 'a floor of 0 is never under');
   // macOS under the floor: one worker, not the core number.
   assert.equal(hold(1500, {}, 'darwin').workers, 1);

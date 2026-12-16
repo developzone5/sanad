@@ -1,6 +1,7 @@
 // 2026-12-12 (owner, PR 2 FAST PATH item 13, D13): one TASK REPORT per task — the wall time by stage the timer already
 // tracks, and the account usage summed from the session log (message.usage: input, output, cache write, cache read).
 // The gate (`notes.mjs verdict --gate`) prints it. Every log here is a fake one in a temp folder.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

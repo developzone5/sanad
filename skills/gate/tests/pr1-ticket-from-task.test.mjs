@@ -1,6 +1,7 @@
 // 2026-12-11 (owner, PR 1 item 8): a ticket ID in the commit subject is asked for only when the task started from a
 // ticket: the task's ticket text holds an ID. sanad.ticketRequired false turns it off, a branch marked no-ticket turns it
 // off, sanad.ticketRequired true turns it on for every task. No task record, or no ticket, asks for none, with one line.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

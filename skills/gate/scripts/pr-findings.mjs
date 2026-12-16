@@ -36,10 +36,15 @@
 // order" and does not make the verdict "do not merge" by itself. When that PR does not exist yet or its diff does not close
 // the finding, the finding stays a blocker, with one line saying so. The reviewer never takes the block's word without the
 // diff."
-//   pr-findings.mjs close --file <findings.json> --id F<n> --repo <repo> --pr <this PR's address> --by <m> [--head <ref>]
+//   pr-findings.mjs close --file <findings.json> --id F<n> --repo <repo> --pr <this PR's address> --by <m>
+//                         [--combined <tree> --result gone|still --how "<what the recheck read>"]
 //   runs series.mjs closes for the finding's own place. CLOSED BY: the finding is saved as closed by PR #m and the report
 //   prints "closed by PR #m; merge together or in order" and the merge-order line. Anything else: nothing is saved, the
 //   finding stays a blocker and the line says why (exit 1).
+// 2026-12-16 (Codex review PR 113, family 27; owner update): CLOSED BY comes only from the reviewer's own recheck of the
+// finding on the combined code of this PR and the open sibling PR (--combined, --result gone, --how), never from the
+// sibling's diff text. Every close run first deletes the finding's old closed-by mark. Round 2: the verdict counts only on
+// the combined tree this finding's own first close run named, and the report shows the merge order of now.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -60,7 +65,7 @@ export const VERIFIED = {
 };
 // A finding of these severities needs a checking session of its own (D2).
 const OWN_SESSION = ['P0', 'P1'];
-export const USAGE = 'Usage: pr-findings.mjs add --file <findings.json> --severity P0|P1|P2 --where <file:line> --text "<the finding>" --verified session|test|repro|code-only [--session <its own checking session>] [--how "<test file or repro steps and result>"]\n       pr-findings.mjs add --file <findings.json> --severity release --where <file:line> --text "<the question>" --fact "<the fact that would make it P1>" --searched "<the files and folders searched>"\n       pr-findings.mjs skip --file <findings.json> --step "<the step that did not run>" --why "<why>"\n       pr-findings.mjs close --file <findings.json> --id F<n> --repo <repo> --pr <this PR\'s address> --by <m> [--head <ref>]\n       pr-findings.mjs report --file <findings.json>';
+export const USAGE = 'Usage: pr-findings.mjs add --file <findings.json> --severity P0|P1|P2 --where <file:line> --text "<the finding>" --verified session|test|repro|code-only [--session <its own checking session>] [--how "<test file or repro steps and result>"]\n       pr-findings.mjs add --file <findings.json> --severity release --where <file:line> --text "<the question>" --fact "<the fact that would make it P1>" --searched "<the files and folders searched>"\n       pr-findings.mjs skip --file <findings.json> --step "<the step that did not run>" --why "<why>"\n       pr-findings.mjs close --file <findings.json> --id F<n> --repo <repo> --pr <this PR\'s address> --by <m> [--combined <tree> --result gone|still --how "<what the recheck read>"]\n       pr-findings.mjs report --file <findings.json>';
 
 function read(file) {
   if (!fs.existsSync(file)) return { findings: [], skipped: [] };
@@ -94,15 +99,36 @@ export function judge(findings) {
   });
 }
 
+// 2026-12-16 (Codex review PR 113, family 27, round 2): a saved closed-by mark is shown only after GitHub is asked again,
+// now, through series.mjs closes with the saved recheck: the sibling still open, and the combined code of now the very tree
+// the reviewer rechecked. Anything else (a mark without that record, GitHub not answering, the sibling closed or merged, a
+// head that moved) shows no closure: the finding stays a blocker, with that line. { ok: true } or { ok: false, line }.
+// Round 2 recheck: { ok: true, order } carries the MERGE ORDER line GitHub gives now; the saved one is never shown.
+function stillClosed(f) {
+  const c = f.closedBy;
+  if (!c.repo || !c.thisPr || !c.combined || !c.how) return { ok: false, line: 'the saved mark holds no recheck to ask GitHub about again' };
+  try {
+    const r = closes({ repo: c.repo, pr: c.thisPr, by: c.pr, where: f.where, combined: c.combined, result: 'gone', how: c.how });
+    return r.closed ? { ok: true, order: r.lines.find((l) => l.startsWith('MERGE ORDER:')) || '' } : { ok: false, line: r.line };
+  } catch (e) { return { ok: false, line: `the closure could not be checked again (${String(e && e.message || e).split(/\r?\n/)[0]})` }; }
+}
+
 /** The report lines: each finding with its value, then every step that did not run. */
 export function report(data) {
   const questions = data.findings.filter((f) => f.severity === RELEASE);
-  const judged = judge(data.findings.filter((f) => f.severity !== RELEASE));
+  const judged = judge(data.findings.filter((f) => f.severity !== RELEASE)).map((f) => {
+    if (!f.closedBy) return f;
+    const now = stillClosed(f);
+    if (now.ok) return { ...f, closedBy: { ...f.closedBy, order: now.order } };
+    const { closedBy, ...rest } = f;
+    return { ...rest, notClosed: `not closed by PR #${closedBy.pr} now — ${now.line}` };
+  });
   const lines = [`PR FINDINGS: ${judged.length}`];
   for (const f of judged) {
     lines.push(`${f.id} · severity ${f.severity} · ${f.where} · verified: ${VERIFIED[f.shown]}${f.shown === 'session' ? ` (${f.session})` : ''}${f.how ? ` — ${f.how}` : ''}`);
     lines.push(`   ${f.text}`);
     if (f.closedBy) lines.push(`   closed by PR #${f.closedBy.pr}; merge together or in order — not "do not merge" by itself`);
+    if (f.notClosed) lines.push(`   ${f.notClosed}`);
   }
   // 2026-12-15 (owner, 1.5.0 item 49): the findings a later PR of the series closes, checked against its real diff.
   const closed = judged.filter((f) => f.closedBy);
@@ -127,13 +153,16 @@ export function report(data) {
   return lines.join('\n');
 }
 
+// 2026-12-16 (Codex recheck PR 113, family 27, round 2): an option left without its value is recorded in `missing`, not
+// thrown here, so `close` refuses it only after removing the finding's old closed-by mark; every other command refuses it
+// at once.
 function args(argv) {
-  const o = { _: [] };
+  const o = { _: [], missing: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a.startsWith('--')) {
       const v = argv[i + 1];
-      if (v === undefined || v.startsWith('--')) throw new Error(`REFUSED: ${a} needs a value`);
+      if (v === undefined || v.startsWith('--')) { o.missing.push(a); continue; }
       o[a.slice(2)] = v;
       i++;
     } else o._.push(a);
@@ -144,6 +173,7 @@ function args(argv) {
 export function main(argv) {
   const o = args(argv);
   const cmd = o._[0];
+  if (o.missing.length && cmd !== 'close') throw new Error(`REFUSED: ${o.missing[0]} needs a value`);
   if (!['add', 'skip', 'report', 'close'].includes(cmd) || !o.file) throw new Error(USAGE);
   if (o._.length > 1) throw new Error(`REFUSED: a bare word (${o._[1]}) is not read: give the severity as --severity P0|P1|P2\n${USAGE}`);
   const data = read(o.file);
@@ -173,16 +203,30 @@ export function main(argv) {
     return `RECORDED: ${me.id} · severity ${severity} · verified: ${VERIFIED[me.shown]}${me.why ? ` — ${me.why}` : ''}`;
   }
   if (cmd === 'close') {
-    if (!o.id || !o.repo || !o.pr || !o.by) throw new Error('REFUSED: close needs --id F<n> --repo <repo> --pr <this PR\'s address> --by <the PR of the series that closes it>\nNothing recorded.');
+    if (!o.id) throw new Error('REFUSED: close needs --id F<n> --repo <repo> --pr <this PR\'s address> --by <the PR of the series that may close it>\nNothing recorded.');
     const findings = data.findings.filter((f) => f.severity !== RELEASE);
     const n = /^F(\d+)$/i.exec(String(o.id));
     const me = n ? findings[Number(n[1]) - 1] : undefined;
     if (!me) throw new Error(`REFUSED: no finding ${o.id} in ${o.file}\nNothing recorded.`);
+    // 2026-12-16 (Codex review PR 113, family 27): every close run first deletes the old closed-by mark, so a run that does
+    // not close (or is refused) never leaves an earlier "closed by" standing. Only this run's own CLOSED BY saves a new one.
+    // Round 2: before any other check, so a run refused for a missing argument removes it too.
+    const had = Object.hasOwn(me, 'closedBy');
+    delete me.closedBy;
+    if (had) save(o.file, data);
+    const gone = had ? `${o.id.toUpperCase()}'s earlier closed-by mark is removed.` : 'Nothing recorded.';
+    if (o.missing.length) throw new Error(`REFUSED: ${o.missing[0]} needs a value\n${gone}`);
+    if (!o.repo || !o.pr || !o.by) throw new Error(`REFUSED: close needs --id F<n> --repo <repo> --pr <this PR's address> --by <the PR of the series that may close it>\n${gone}`);
     let r;
-    try { r = closes({ repo: o.repo, pr: o.pr, by: o.by, where: me.where, head: o.head || 'HEAD' }); }
-    catch (e) { throw new Error(`REFUSED: ${e.message}\nNothing recorded.`); }
-    if (!r.closed) return `${r.line}\n${o.id.toUpperCase()} stays a blocker; nothing recorded.`;
-    me.closedBy = { pr: Number(String(o.by).replace(/^#/, '')), order: r.lines.find((l) => l.startsWith('MERGE ORDER:')) || '' };
+    try { r = closes({ repo: o.repo, pr: o.pr, by: o.by, where: me.where, combined: o.combined || '', result: o.result || '', how: o.how || '' }); }
+    catch (e) { throw new Error(`REFUSED: ${e.message}\n${gone}`); }
+    // Round 2 recheck: a run with no verdict starts this finding's own recheck and saves the combined tree it names
+    // (`asked`); a verdict closes only on that tree, so a verdict typed for another finding's recheck closes nothing.
+    if (!r.closed && r.combined && !o.result) { me.asked = r.combined; save(o.file, data); }
+    if (r.closed && me.asked !== r.combined) r = { closed: false, line: `BLOCKER STAYS: ${me.where} — no recheck of this finding was started on git tree ${r.combined}: run this close without --combined and --result first, recheck the finding on that tree, then give its verdict` };
+    if (!r.closed) return `${r.line}\n${o.id.toUpperCase()} stays a blocker; ${had ? 'its earlier closed-by mark is removed' : 'nothing recorded'}.`;
+    // Round 2: the mark keeps what the report needs to ask GitHub again (repo, this PR's address, the combined tree).
+    me.closedBy = { pr: Number(String(o.by).replace(/^#/, '')), order: r.lines.find((l) => l.startsWith('MERGE ORDER:')) || '', combined: r.combined, how: String(o.how || '').trim(), repo: path.resolve(o.repo), thisPr: String(o.pr) };
     save(o.file, data);
     return [...r.lines, `RECORDED: ${o.id.toUpperCase()} closed by PR #${me.closedBy.pr}`].join('\n');
   }

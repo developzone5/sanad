@@ -111,11 +111,17 @@ export function toolVersions(args = []) {
 function argFiles(args = []) {
   const out = {};
   for (const a of args) {
-    if (typeof a !== 'string' || a.length > 1000 || /[\r\n]/.test(a)) continue;
+    // 2026-12-16 (Codex re-check PR 113, family 23): any path a system allows (32767 characters on Windows), so a long
+    // notes path still keys its file and the split beside it.
+    if (typeof a !== 'string' || a.length > 32767 || /[\r\n]/.test(a)) continue;
     let st;
     try { st = fs.statSync(a); } catch { continue; }
     if (!st.isFile() || /\.tsbuildinfo$/i.test(a)) continue;
-    try { out[path.resolve(a)] = sha(fs.readFileSync(a)); } catch { /* unreadable: no key part */ }
+    try { out[path.resolve(a)] = sha(fs.readFileSync(a)); } catch { continue; }
+    // 2026-12-16 (Codex review PR 113, family 23, round 2): the saved split beside a file decides its set-aside lines, so a
+    // split.json saved, changed or deleted after a run is another key.
+    const split = path.join(path.dirname(path.resolve(a)), 'split.json');
+    try { out[split] = sha(fs.readFileSync(split)); } catch (e) { if (!e || e.code !== 'ENOENT') out[split] = 'unreadable'; }
   }
   return out;
 }
@@ -167,7 +173,8 @@ function beforeProofFile(repo) {
 // The task's list files the checks read, as one id: each file by its name, with its text (attack, 2026-11-23: a break
 // list changed after the pass, in the notes folder outside the repository, and the old pass still matched). A file
 // that is not there counts as empty.
-export const BEFORE_PROOF_FILES = ['lines.md', 'check.md', 'places.md', 'siblings.md', 'breaks.json', 'task.json'];
+// 2026-12-16 (Codex review PR 113, family 23): split.json too, so a split changed or deleted runs the checks again.
+export const BEFORE_PROOF_FILES = ['lines.md', 'check.md', 'places.md', 'siblings.md', 'breaks.json', 'task.json', 'split.json'];
 // Each file's name and hash, read once (re-check 2: two reads at the end let an edit between them get the pass).
 // 2026-12-12 (Codex review PR 109 F27, re-check): the saved whole run (rememberFullRun) still counted after the task's
 // ticket text gained an ID, so "ready" took a commits check that never asked for it. The ticket text is not one of these
@@ -178,9 +185,11 @@ export const TICKET_PART = '(ticket text)';
 export function notesParts(paths) {
   const list = (paths || []).filter(Boolean);
   const parts = list.map((p) => {
-    let text = '';
-    try { text = fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n'); } catch { /* not there: empty */ }
-    return [path.basename(p), sha(text)];
+    let text = '', there = true;
+    try { text = fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n'); } catch (e) { there = Boolean(e) && e.code !== 'ENOENT'; }
+    // 2026-12-16 (Codex re-check PR 113, family 23): a split.json that is there, even empty or unreadable, is never the id
+    // of no split.
+    return [path.basename(p), sha(path.basename(p) === 'split.json' && there ? `there\n${text}` : text)];
   });
   const task = list.find((p) => path.basename(p) === 'task.json');
   if (task) {
@@ -243,12 +252,13 @@ export function rememberFullRun(repo, { tree, head, base, inputs, notes = '' }) 
 // report books that stretch as "checks before review" (sanad-timer.mjs loopStretches). Records older than 7 days go.
 export function runTimesDir() { return path.join(process.env.SANAD_STATE_DIR || path.join(os.homedir(), '.claude', 'state'), 'pre-review-runs'); }
 /** Writes one run's times; never throws (the run's own result stands). */
-export function rememberRunTime(top, startedAt, ok, now = new Date()) {
+// 2026-12-16 (owner, family 54): `placed`, where the run went and why (place-run.mjs), kept when given.
+export function rememberRunTime(top, startedAt, ok, now = new Date(), placed = '') {
   try {
     const dir = runTimesDir();
     fs.mkdirSync(dir, { recursive: true });
     const start = new Date(startedAt);
-    fs.writeFileSync(path.join(dir, `${start.getTime()}-${process.pid}.json`), JSON.stringify({ v: 1, top: String(top || ''), startedAt: start.toISOString(), endedAt: now.toISOString(), ok: ok === true }) + '\n');
+    fs.writeFileSync(path.join(dir, `${start.getTime()}-${process.pid}.json`), JSON.stringify({ v: 1, top: String(top || ''), startedAt: start.toISOString(), endedAt: now.toISOString(), ok: ok === true, ...(placed ? { placed: String(placed) } : {}) }) + '\n');
     const old = now.getTime() - 7 * 24 * 3600 * 1000;
     for (const n of fs.readdirSync(dir)) { const m = /^(\d+)-\d+\.json$/.exec(n); if (m && Number(m[1]) < old) fs.rmSync(path.join(dir, n), { force: true }); }
   } catch { /* the timer then books this stretch as code */ }

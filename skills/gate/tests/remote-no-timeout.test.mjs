@@ -2,6 +2,7 @@
 // exit 127 there; guard-helpers.sh and orca-launch.sh used it the same way. Each now falls back to gtimeout, then perl.
 // These run the real scripts with a PATH that has every system tool but timeout and gtimeout, as on a Mac. ssh and
 // orca are fakes. macOS and Linux only: Git for Windows ships timeout.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

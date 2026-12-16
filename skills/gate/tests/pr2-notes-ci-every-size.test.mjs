@@ -3,6 +3,7 @@
 // job that runs it, a Medium or Big change still needs the full suite's receipt here.
 // 2026-12-13 (owner, CI answer): "the repository's CI runs it" is the owner's saved answer (git config sanad.suiteInCi),
 // never read from a CI file.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

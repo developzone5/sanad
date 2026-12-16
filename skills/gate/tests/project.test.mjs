@@ -1,6 +1,7 @@
 // 2026-11-30 (owner, part D task 2): Sanad knows the project. One run per repository learns the sides and their test
 // commands, the package installs, the base branch, the pinned Node, the known timeouts, the test accounts (asked once)
 // and the values shown in more than one place; every work tree of the clone reads the same record; start prints it.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -376,7 +377,8 @@ test('detect: a command that runs past the time limit is stopped with what it st
   const out = [];
   const started = Date.now();
   assert.equal(await main(['detect', '--repo', repo, '--timeout-min', '0.1'], (l) => out.push(l)), 0);
-  assert.ok(Date.now() - started < 60000, 'the run did not wait for the hanging command');
+  const took = Date.now() - started;
+  assert.ok(took < 60000, `the run did not wait for the hanging command: TIME LIMIT: ${took} ms > 60000 ms`);
   assert.match(out[0], /^PROJECT commands: test: npm run test:ok \(from .*step "Works"\)/);
   const pid = Number(fs.readFileSync(path.join(repo, 'hang.pid'), 'utf8'));
   const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };

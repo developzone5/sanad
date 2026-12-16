@@ -8,6 +8,7 @@
 // 2026-12-10 (plugin PR, Part 4): the table holds only the machine tokens hooks and scripts read (the report line, the
 // checklist item names, the note answer form, the printed step lines); the prose key sentences went with the other
 // wording tests. Every file is the plugin's own, found from this test's place (the Codex roles in its codex/ folder).
+import '../../skills/gate/tests/safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

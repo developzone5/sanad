@@ -4,6 +4,7 @@
 // 2. The passing run's fact is saved when its line (RED-PROOF-GREEN) arrives, not only when the command ends well.
 // 3. The caught lines carry the break id and the code id, and a break is resumed only when the session log shows it.
 // ssh and scp are stand-ins that print what they are given (Git's echo.exe under those names on Windows).
+import './safe-env.mjs';
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

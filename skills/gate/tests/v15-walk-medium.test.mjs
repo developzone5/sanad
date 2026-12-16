@@ -16,13 +16,16 @@
 //   item 11         the ready step prints `try-it.mjs find` and `try-it.mjs plan` before `push-check`; both run here.
 // Temp folders only: a home, a state folder, a temp folder and an empty git config of this test's own; no session id, and
 // a Codex home that does not exist, so Codex is never "on this machine" whatever PATH holds. No network, no time limit.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { PLAN_HEADINGS } from '../scripts/steps.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const scripts = path.join(here, '..', 'scripts');
@@ -159,14 +162,18 @@ test('[1.5.0 1, 5, 11, 14, 38] a medium task walks from the plan stop to "ready"
   assert.match(ok(runPrinted(promLine), 'promises check --plan'), /^PROMISES: 1 promise/m);
   // Items 5 and 6 (addition): the full plan goes to plan.md; the chat shows the short plan the printed command prints,
   // with at most two lines per section, the reply line and the full plan file's path last.
-  write(`${notes}/plan.md`, '1. TASK: "The order limit comes from the ORDER_LIMIT setting."\n');
+  // 2026-12-16 (Codex review PR 113, family 22): plan.md holds each of the seven headings once, with text under it.
+  write(`${notes}/plan.md`, PLAN_HEADINGS.map((h) => `## ${h}\n${h === 'TASK' ? '"The order limit comes from the ORDER_LIMIT setting."' : `${h.toLowerCase()} in plain words`}\n`).join('\n'));
   write(`${notes}/plan-short.md`, '## WHAT I WILL DO\n- read the order limit from the server setting\n## WHAT CAN STOP IT\n## WHAT BREAKS ON DEPLOY\n- a server without the setting refuses every order\n## NOT CHECKED\n- who sets the setting on each server\n- whether the old limit is still used\n- whether a test server has it\n## ADDED BY ME (NEEDS YOUR YES)\n## MY RECOMMENDATIONS\n- add the setting to the example file? I recommend yes\n');
   const shortLine = commands(size).find((c) => /plan-stop\.mjs show --notes \S+$/.test(c));
   assert.ok(shortLine, size.join('\n'));
   const shortPlan = ok(runPrinted(shortLine), 'plan-stop show').trimEnd().split('\n');
+  // 2026-12-16 (owner, 1.5.0 item 29): the plan question, saved for the plan, is the last line, after the path.
+  assert.equal(shortPlan.pop(), 'Go with this plan?');
   assert.deepEqual(shortPlan.slice(0, -1), ['WHAT I WILL DO', 'read the order limit from the server setting', 'WHAT CAN STOP IT', 'nothing',
-    'WHAT BREAKS ON DEPLOY', 'a server without the setting refuses every order', 'NOT CHECKED', 'who sets the setting on each server',
-    'whether the old limit is still used (+1 more in the full plan)', 'ADDED BY ME (NEEDS YOUR YES)', 'nothing',
+    // Family 22, round 3 (plan-stop.mjs:149): the tool's own line on the unchecked dependency comes first under NOT CHECKED.
+    'WHAT BREAKS ON DEPLOY', 'a server without the setting refuses every order', 'NOT CHECKED', '1 thing the change depends on is not checked',
+    'who sets the setting on each server (+2 more in the full plan)', 'ADDED BY ME (NEEDS YOUR YES)', 'nothing',
     'MY RECOMMENDATIONS', 'add the setting to the example file? I recommend yes', 'Reply yes to all, or name the section to change']);
   assert.equal(slash(shortPlan[shortPlan.length - 1]), slash(path.resolve(`${notes}/plan-full.md`)));
   assert.match(fs.readFileSync(`${notes}/plan-full.md`, 'utf8'), /- whether a test server has it/);
@@ -208,11 +215,15 @@ test('[1.5.0 1, 5, 11, 14, 38] a medium task walks from the plan stop to "ready"
   write(`${notes}/claude-fresh.md`, 'RECOMMEND: PASS\n\nNOTES:\nnone\nEND NOTES\n\nNOT VERIFIED: none\n');
   write(`${notes}/second-review.md`, 'RECOMMEND: PASS\n\nNOTES:\nQuestion | src/limit.mjs:2 | should a missing ORDER_LIMIT stop the app at start instead of giving NaN? | recommend: yes, stop at start with a clear message\nEND NOTES\n\nNOT VERIFIED: none\n');
   for (const f of ['claude-fresh.md', 'second-review.md']) fs.utimesSync(`${notes}/${f}`, after, after);
-  // Item 48: the promise breaker, beside the reviewers: the printed brief line of the launch file, then its report for this tree.
-  const breakerBrief = /^node .*promises\.mjs" brief .*$/m.exec(fs.readFileSync(`${notes}/launch.md`, 'utf8'));
-  assert.ok(breakerBrief, 'the launch file names the promise breaker');
-  assert.match(ok(runPrinted(breakerBrief[0]), 'promise breaker brief'), /promise-breaker-brief\.md/);
-  write(`${notes}/promise-breaker.md`, `PROMISES TREE: ${git('rev-parse', 'HEAD^{tree}')}\nPROMISES: none broken\n`);
+  // Item 48: the promise breaker, beside the reviewers: the printed run line of the launch file, then its report for this tree.
+  // 2026-12-16 (Codex recheck PR 113, family 5, round 3): the launch line is `promises.mjs run` (brief, breaker, receipt).
+  // No real reviewer runs here: the walk writes the brief with `brief`, then the report and the receipt `run` writes.
+  const breakerRun = /^node .*promises\.mjs" run .*$/m.exec(fs.readFileSync(`${notes}/launch.md`, 'utf8'));
+  assert.ok(breakerRun, 'the launch file names the promise breaker');
+  assert.match(ok(runPrinted(breakerRun[0].replace('promises.mjs" run ', 'promises.mjs" brief ')), 'promise breaker brief'), /promise-breaker-brief\.md/);
+  const breakerTree = git('rev-parse', 'HEAD^{tree}'), breakerSha = crypto.createHash('sha256').update(fs.readFileSync(`${notes}/promises.md`)).digest('hex');
+  write(`${notes}/promise-breaker.md`, `PROMISES TREE: ${breakerTree} ${breakerSha}\nPROMISES: none broken\n`);
+  write(`${notes}/promise-breaker-receipt.json`, JSON.stringify({ tree: breakerTree, sha: breakerSha, at: new Date().toISOString(), exit: 0, state: 'held', breaks: [] }, null, 2) + '\n');
 
   // READY: the end list (the verdict step), the gate and the ready step are printed together.
   const end = next();
@@ -228,7 +239,11 @@ test('[1.5.0 1, 5, 11, 14, 38] a medium task walks from the plan stop to "ready"
   assert.match(refused, /^OWNER LINES: not ready — 1 of 1 question\(s\) have no plain lines yet; send the owner nothing until ask prints them all/m, refused);
   assert.match(refused, /^PLAIN MISSING: \[N1\] — it has no plain entry\. Write it in .*plain-findings\.json/m, refused);
   assert.doesNotMatch(refused, /^(?:What happens|Who is affected|My recommendation|Answer):/m, 'nothing for the owner without the plain entry');
-  write(`${notes}/plain-findings.json`, JSON.stringify({ N1: {
+  // 2026-12-16 (Codex review PR 113, family 29): the plain entry names the note it is for ("note": its key, as the
+  // PLAIN MISSING line prints it); an entry without it is not read for the note.
+  const key = (/^PLAIN MISSING: \[N1\] .*"note": "([0-9a-f]{16})"/m.exec(refused) || [])[1];
+  assert.ok(key, refused);
+  write(`${notes}/plain-findings.json`, JSON.stringify({ N1: { note: key,
     happens: 'When a server has no limit setting, every order there is refused',
     who: 'Every customer who orders on that server',
     recommend: 'Stop the app at start with a clear message',
@@ -253,11 +268,12 @@ test('[1.5.0 1, 5, 11, 14, 38] a medium task walks from the plan stop to "ready"
   const ready = block(end, 'ready');
   const at = (re) => { const i = ready.findIndex((l) => re.test(l)); assert.ok(i >= 0, `${re} in the ready step:\n${ready.join('\n')}`); return i; };
   const find = at(/^ {2}\$ node \S*try-it\.mjs find --repo \S+$/), tryPlan = at(/^ {2}\$ node \S*try-it\.mjs plan --repo \S+ --notes \S+ --account "<the test account: user name, never a password>" --steps-file \S+try-it-steps\.json$/);
-  const check = at(/^ {2}\$ node \S*sanad\.mjs push-check --repo \S+$/), yn = at(/notes\.mjs ask-yn --question /);
+  // 2026-12-16 (Codex review PR 113, family 21): the push-check line passes the task's own base.
+  const check = at(/^ {2}\$ node \S*sanad\.mjs push-check --repo \S+ --base base$/), yn = at(/notes\.mjs ask-yn --question /);
   assert.ok(find < tryPlan && tryPlan < check && check < yn, ready.join('\n'));
   const way = ok(runPrinted(commands([ready[find]])[0]), 'try-it find');
   assert.match(way, /^TRY-IT WAY: ready requests/m, way);
-  write(`${notes}/try-it-steps.json`, JSON.stringify({ steps: ['start the app with ORDER_LIMIT=25'], userStep: 'place an order of 26 items as a customer', see: 'the order is refused at 25 items', requests: ['curl -s -X POST http://localhost:3000/orders -d items=26'] }) + '\n');
+  write(`${notes}/try-it-steps.json`, JSON.stringify({ steps: ['start the app with ORDER_LIMIT=25'], userStep: 'place an order of 26 items as a customer', see: 'the order is refused at 25 items', requests: [['curl', '-s', '-X', 'POST', 'http://localhost:3000/orders', '-d', 'items=26']] }) + '\n');
   const tried = ok(runPrinted(commands([ready[tryPlan]])[0], { '<the test account: user name, never a password>': 'customer1' }), 'try-it plan');
   assert.match(tried, /^ {2}2\. place an order of 26 items as a customer\n {2}you should see: the order is refused at 25 items$/m, tried);
 

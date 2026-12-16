@@ -29,7 +29,8 @@ export function greenOf(lines, code) {
 // Called once, at the start of a run; the record is written when the process exits. said: the run's own
 // lines, filled as it goes; tree(): the working tree's id now; startTree: that id at the start when the
 // caller has it already (its --log line); partial: a --changed-since run, which ran only some breaks (2026-11-16).
-export function keepRunRecord({ argv, said, tree, startTree = '', keepDays = 7, partial = false }) {
+// `placed` (family 54): where the run went and why (place-run.mjs), read when the run ends; kept when given.
+export function keepRunRecord({ argv, said, tree, startTree = '', keepDays = 7, partial = false, placed = () => '' }) {
   const started = new Date();
   const treeStart = startTree || tree();
   process.on('exit', (code) => {
@@ -38,6 +39,8 @@ export function keepRunRecord({ argv, said, tree, startTree = '', keepDays = 7, 
       const record = { v: 1, argv: argv.map(String), cwd: process.cwd(), startedAt: started.toISOString(), endedAt: new Date().toISOString(),
         exit: code, green, treeStart, treeEnd: green === 'passed' ? tree() : '', verdict: [...said].reverse().find((l) => /^RED-PROOF: /.test(l)) || '',
         ...(partial ? { partial: true } : {}) };
+      const where = String(placed() || '');
+      if (where) record.placed = where;
       const dir = runRecordDir();
       fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(path.join(dir, `${started.getTime()}-${process.pid}.json`), JSON.stringify(record, null, 2) + '\n');
@@ -224,6 +227,8 @@ function preReviewFailed(output) {
   return [...text.matchAll(/^PRE-REVIEW: (\d+) of (\d+) checks passed/gm)].some((m) => Number(m[1]) < Number(m[2]));
 }
 
+// 2026-12-16 (Codex review PR 113, family 1, f1c): a receipt with `oldFailures` is no pass here either (as transcript-scan.js receiptLine).
+const receiptPassed = (r) => r.status === 'passed' && r.nativeExitCode === 0 && !r.reason && !r.signal && r.oldFailures === undefined;
 /** The passing receipts the seen round records hold for this tree: [receipt], newest round first. A receipt of the same
  *  command and folder that failed in the same or a later seen round takes the pass back. */
 export function roundReceipts(seen, tree) {
@@ -235,7 +240,7 @@ export function roundReceipts(seen, tree) {
       try { rec = JSON.parse(l.slice('CHECK_COMPLETED '.length)); } catch { continue; }
       if (!rec || typeof rec !== 'object') continue;
       const src = rec.source || {};
-      const passed = rec.status === 'passed' && rec.nativeExitCode === 0 && !rec.reason && !rec.signal && Boolean(tree) && src.treeBefore === tree && src.treeAfter === tree;
+      const passed = receiptPassed(rec) && Boolean(tree) && src.treeBefore === tree && src.treeAfter === tree;
       all.push({ rec, passed, start: Date.parse(x.record.startedAt), end: Date.parse(x.record.endedAt) || 0, what: JSON.stringify([rec.executable, ...(Array.isArray(rec.args) ? rec.args : []), String(rec.cwd || '').replace(/\\/g, '/').toLowerCase()]) });
     }
   }
@@ -277,8 +282,7 @@ export function roundReceiptWhy(rec, { passing, runs, same = null }) {
       if (!x || typeof x !== 'object' || low(x.cwd) !== folder) return;
       const s = x.source || {};
       if (s.treeBefore !== tree && s.treeAfter !== tree) return;
-      shown.push({ x, at: Date.parse(r.at), order, k, both: s.treeBefore === tree && s.treeAfter === tree,
-        passed: x.status === 'passed' && x.nativeExitCode === 0 && !x.reason && !x.signal });
+      shown.push({ x, at: Date.parse(r.at), order, k, both: s.treeBefore === tree && s.treeAfter === tree, passed: receiptPassed(x) });
     });
   });
   const scanner = (Array.isArray(passing) ? passing : []).filter((p) => p && p.treeAfter && p.treeAfter === p.treeBefore && p.treeAfter === tree && low(p.cwd) === folder).length;

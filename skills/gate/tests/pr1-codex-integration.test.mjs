@@ -2,6 +2,7 @@
 // own answer. A sentence that turns a branch down ("Do not open PRs against main.") is no answer for that branch, and a
 // session log of another repository, or an older session of this one, is not the owner's answer in this session.
 // Every repository, origin and session log here is the test's own (temp folders; never ~/.claude).
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

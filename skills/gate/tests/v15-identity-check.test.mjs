@@ -4,6 +4,7 @@
 // way the repository's own git config is the same after start as before it.
 // Each test has its own temp repository, notes and state folder, and an empty global git config (GIT_CONFIG_GLOBAL), so
 // the machine's own identity is never read and never touched. The only identity set is the fixture's, in its own repo.
+import './safe-env.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

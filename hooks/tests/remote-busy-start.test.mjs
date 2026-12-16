@@ -3,6 +3,7 @@
 // and a sync was refused with a false REMOTE-BUSY.
 // 2026-12-11 (owner, PR 1 item 10): the holder touches its lock every 3 s (hooks/lib/heartbeat.cjs); a lock
 // not touched for 15 s is dead, on every system. No lookup of when a process started any more.
+import '../../skills/gate/tests/safe-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';

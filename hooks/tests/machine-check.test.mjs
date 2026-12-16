@@ -7,6 +7,7 @@
 //    and the rule line; with neither on PATH it prints the intro and the rule line only; the exit code is 0 both times.
 // A shell that is not installed here is skipped with its reason. Each run gets its own PATH; nothing outside a temp folder
 // is written.
+import '../../skills/gate/tests/safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

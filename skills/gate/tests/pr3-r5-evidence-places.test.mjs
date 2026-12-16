@@ -5,6 +5,7 @@
 // or without xhigh came back as "pinned: list unreadable" when today's list read failed).
 // No real model, no network and no real codex: a fake codex (SANAD_CODEX_BIN), temp state, notes, repo and Codex home
 // folders. Nothing is written in a real session folder.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

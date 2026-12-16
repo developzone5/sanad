@@ -2,6 +2,7 @@
 // file the author can write; no push or commit guard module reads proof records (only the run records under
 // proof/runs). What stays is correctness: a result counts only for its own break id and only on the exact code tree
 // its run was on, with a passing run on that tree.
+import './safe-env.mjs';
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

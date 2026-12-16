@@ -1,5 +1,6 @@
 // hooks/lib/heartbeat.cjs: a lock is alive while its holder touches it; 15 s untouched, or a free process id, is dead.
 // 2026-12-11 (owner, PR 1 item 10): one way on Windows, macOS and Linux, replacing the process start-time lookup.
+import '../../skills/gate/tests/safe-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';

@@ -237,11 +237,8 @@ export const waitStatusText = (c, job, mark) => {
   return `waiting on it: ${mark ? `right after you start it, note its start once: ${wait} --started; then ` : ''}each time you wait, run ${wait} (Bash timeout 600000; run it again while it says the job still runs). Past one minute of waiting each call prints one WAITING line (what it waits for, since when, how long it took last time), and a SLOW line with the one command to look at it once it has run twice its last time: show the WAITING line as your one progress line and update it in place each minute, never as a new line. Nothing is stopped by it`;
 };
 const ciLine = (f) => (!textLane(f) && f.suite.ciAnswer && f.suite.ciAnswer.line ? [{ text: f.suite.ciAnswer.line, plain: true }] : []);
-// 2026-12-15 (owner, 1.5.0 item 40): "A failure in a test the change does not touch is rerun once on the base commit by the
-// tool, in the background: if it fails there too it goes to the end list as "old failure, not from this change" with one
-// line, and never blocks. If it passes on the base, it is ours and blocks." evidence.mjs does it inside the suite's own run
-// (old-failures.mjs); the step says what its lines mean, so the builder never proves an old failure by hand.
-export const OLD_FAILURE_STEP = (c) => `if the suite fails: the tool itself runs each failing test whose test file this change does not touch once on the base commit, in the same background run, and keeps the base results in ${note(c, 'baseline.json')} for the task. OLD FAILURE: it fails there too — old failure, not from this change: it goes on the end list and does not block (the receipt counts as passed when every failure is old). FROM THIS CHANGE: its test file is changed, or it passes on the base — it is ours and blocks: fix it. NOT CHECKED: it could not be named or run there for certain — it blocks. Never prove an old failure by hand`;
+// 2026-12-16 (Codex review PR 113, family 3): the old-failure credit is gone. A failing suite stays failed, as on main.
+export const OLD_FAILURE_STEP = () => 'if the suite fails: it stays failed and blocks, whichever test fails; fix it, then run it again';
 const suiteLines =(c, f) => (f.suite.ci
   ? [...ciLine(f), { text: textLane(f) ? TEXT_NO_SUITE : `left to CI: ${f.suite.ci}`, plain: true },
     ...(f.suite.focused ? [] : [{ text: `the focused tests, once, through the evidence helper, on this tree: ${f.suite.focusedRun || `first name the test command: ${tool(c, 'sanad.mjs')} start --repo ${p(c.repo)} --notes ${p(c.notes)} --side <name> -- <test command>`}`, plain: true },
@@ -251,8 +248,9 @@ const suiteLines =(c, f) => (f.suite.ci
     // heavy; on one PC it takes this PC's heavy-job lock and core limit (evidence.mjs), so it never runs beside another
     // heavy job. It still runs before ready, and a failed run still blocks.
     { text: `the full suite, once, through the evidence helper, on this tree: ${f.git.tree ? f.git.tree.slice(0, 10) : 'commit first'} — start it in the background (run_in_background) and go on with work that is not heavy; it holds this PC's heavy-job lock and core limit, so no proof or test run starts beside it; wait for it (wait-job.mjs) only when the next step needs its result`, plain: true },
-    // 2026-12-15 (owner, 1.5.0 item 46): a run on code that changed is stopped and started again by the tool (stale-run.mjs).
-    { text: 'if the code it covers changes while it runs, the tool stops that run and starts it again on the new code in the same job (STALE RUN); keep waiting on the same job: the old result is never counted', plain: true },
+    // 2026-12-15 (owner, 1.5.0 item 46); 2026-12-16 (Codex review PR 113, family 4, round 3): a run on code that changed is
+    // found by its own receipt at its end and run again by the tool (stale-run.mjs).
+    { text: 'if the code it covers changes while it runs, the run goes on to its end; its own receipt (the code at its start and at its end) keeps its result from counting, and the tool runs it again on the new code in the same job (STALE RUN); keep waiting on the same job', plain: true },
     { text: waitStatusText(c, 'suite', false), plain: true },
     // 2026-12-15 (owner, 1.5.0 item 40): an old failing test never stops the work; the tool, not the builder, checks it.
     { text: OLD_FAILURE_STEP(c), plain: true },
@@ -400,14 +398,20 @@ export const PLAN_SHAPE = Object.freeze([
   // 2026-12-15 (owner, items 5 and 6, addition): the plan stop asks through MY RECOMMENDATIONS, each with its answer.
   '7. QUESTIONS: each one with the answer I recommend, saying what happens on yes and what happens on no, so the owner can reply "yes to all"',
 ]);
+// 2026-12-16 (Codex review PR 113, family 22): plan.md holds each item of the shape above under its own heading, written
+// "## <HEADING>" with text under it (for an item with nothing, one line that says so). plan-stop.mjs refuses a plan.md
+// that lacks one; it reads only that each heading is there once with text under it, never what the text means.
+export const PLAN_HEADINGS = Object.freeze(['TASK', 'PR PLAN', 'ADDED BY ME', 'WHAT THIS CHANGE RESTS ON', 'WHAT THIS CHANGE PROMISES', 'DESIGN CHOICE', 'QUESTIONS']);
 
 // 2026-12-15 (owner, 1.5.0 items 5 and 6, an addition after a real plan stop of about 45 lines that he could not read):
 // the chat shows only the short plan in fixed sections; the shape above is the full plan file. plan-stop.mjs checks the
 // short plan's form and prints it; it never reads what a line means.
 const planChatLines = (c) => [
-  { text: `the shape above is the FULL plan: write it in ${note(c, 'plan.md')}. The chat shows only the SHORT plan: write ${note(c, 'plan-short.md')} with these six headings, each as "## <HEADING>", in this order: WHAT I WILL DO, WHAT CAN STOP IT, WHAT BREAKS ON DEPLOY, NOT CHECKED, ADDED BY ME (NEEDS YOUR YES), MY RECOMMENDATIONS; under each one or two short "- " lines in the owner's language (none when there is nothing), each recommendation a question with the answer I recommend; no file names, line numbers, short codes or tool names in them`, plain: true },
-  ...withNote({ text: `${tool(c, 'plan-stop.mjs')} show --notes ${p(c.notes)}` }, 'send exactly the lines it prints and nothing else: each section with at most two lines, "nothing" for an empty one, the reply line, then the full plan file\'s path; it writes that file with the rest'),
+  { text: `the shape above is the FULL plan: write it in ${note(c, 'plan.md')}, each of its seven items under its own heading, in this order: ${PLAN_HEADINGS.map((h) => `"## ${h}"`).join(', ')}, each with text under it (for an item with nothing, one line that says so). The chat shows only the SHORT plan: write ${note(c, 'plan-short.md')} with these six headings, each as "## <HEADING>", in this order: WHAT I WILL DO, WHAT CAN STOP IT, WHAT BREAKS ON DEPLOY, NOT CHECKED, ADDED BY ME (NEEDS YOUR YES), MY RECOMMENDATIONS; under each one or two short "- " lines in the owner's language (none when there is nothing), each recommendation a question with the answer I recommend; no file names, line numbers, short codes or tool names in them`, plain: true },
 ];
+// 2026-12-16 (Codex review PR 113, family 22): the plan stop is printed after the rests-on and promises checks (--plan), and
+// plan-stop.mjs runs both itself on the files as they are now: it prints nothing while one of them does not pass.
+const planStopLines = (c) => withNote({ text: `${tool(c, 'plan-stop.mjs')} show --notes ${p(c.notes)}` }, 'send exactly the lines it prints and nothing else: each section with at most two lines, "nothing" for an empty one, the reply line, the full plan file\'s path, then the plan question "Go with this plan?", which it saves for the plan, so his short yes answers it; it writes that file with the rest. It refuses, and names what is missing, while plan.md lacks a heading or the rests-on or promises check above does not pass');
 
 // 2026-12-15 (owner, 1.5.0 item 38): the section "What this change rests on" is the planner's own plain lines in
 // <notes>/rests-on.md; rests-on.mjs checks only that it is there, that every line has one of the two marks, and that no
@@ -545,7 +549,7 @@ export const STEPS = [
       // 2026-11-25 (owner, run 3: the size check said Small twice, the builder wrote Medium, and the full suite ran for
       // nothing): the size check saves the size (size.txt and size.json), and every later step carries it.
       { text: `${tool(c, 'sanad.mjs')} size --repo ${p(c.repo)} --notes ${p(c.notes)} --files PLANNED-FILES --names NAMES` },
-      { text: 'it runs the size check on the plan and saves its size; the builder types no size. To size up, add --up <size> --fact "<the fact the size check missed>" (the owner sees that line); sizing down needs the owner\'s words: --down <size> --words "<the owner\'s words>"', plain: true },
+      { text: 'it runs the size check on the plan and saves its size; the builder types no size. To size up, add --up <size> --fact "<the fact the size check missed>" (the owner sees that line); sizing down needs the owner\'s words: --down <size> --words "<the owner\'s words>"; a short reply counts only as his yes to the question saved first: notes.mjs ask-yn --question "<the size-down question, ending with ?>" --for size-down', plain: true },
       // 2026-12-09 (owner, sanad.quickUpTo): the plan's first line is the lane, as the size command prints it.
       // 2026-12-12 (Codex review PR 111 F25): the reply follows the developer's language (PR 3 item 4: Arabic is simple
       // Arabic, no English inside a sentence). Only the machine label `LANE:` and the answer words stay as printed.
@@ -562,10 +566,16 @@ export const STEPS = [
       ...restsOnPlanLines(c),
       // 2026-12-15 (owner, 1.5.0 item 48): the promises and their paths, plain lines the tool reads for their marks only.
       ...promisesPlanLines(c),
+      // 2026-12-16 (Codex review PR 113, family 22): the plan stop after both checks above.
+      ...planStopLines(c),
       // 2026-12-15 (owner, 1.5.0 item 43): the behaviour list, plain lines the tool reads for their form only.
       ...behaviourPlanLines(c),
       // 2026-12-15 (owner, 1.5.0 item 8): a task of more than one PR saves that fact at the plan stop.
-      ...withNote({ text: `${tool(c, 'split.mjs')} --notes ${p(c.notes)} --prs <N> --current 1 --lines "1=T1,T2;2=T3"` }, 'only when the plan has more than one PR: it saves "this task has N PRs, PR k is the current one" and sets aside the lines of the other PRs; checks, places and reviews then work on the current PR only'),
+      // 2026-12-16 (Codex fflow steps.mjs:573): once the split is saved, the current PR's plan stop never prints the line
+      // that makes PR 1 current again: it asks for this PR's own size record.
+      ...(f.splitTask && f.splitTask.pr > 0
+        ? [{ text: `no size record of this PR yet: run size for this PR (PR ${f.splitTask.pr} of the split task), on its own branch; the split is saved already`, plain: true }]
+        : withNote({ text: `${tool(c, 'split.mjs')} --notes ${p(c.notes)} --prs <N> --current 1 --lines "1=T1,T2;2=T3"` }, 'only when the plan has more than one PR: it saves "this task has N PRs, PR k is the current one" and sets aside the lines of the other PRs; checks, places and reviews then work on the current PR only')),
       // 2026-12-08 (owner, last fix part 2, A2; test 11 problem 1): the plan names each place it fixes and each place with
       // the same fault it leaves, from places.md (plan-places.mjs planFacts, passed by sanad.mjs as f.plan), and saves them.
       ...planLines(c, f),
@@ -581,23 +591,25 @@ export const STEPS = [
     done: (f) => f.decisions.some((d) => d.kind === 'design' && String(d.words || '').trim()),
     lines: (c) => [
       // 2026-12-15 (owner, 1.5.0 item 7): asked at the plan stop; no estimate in human hours in any question.
-      { text: 'ASK, inside the plan before the go (one stop): the two designs in six lines (lines of code, new tables, new settings); no estimate in human hours; the owner picks one', plain: true },
+      { text: 'ASK, inside the plan before the go (one stop): the two designs in six lines (lines of code, new tables, new settings); no estimate in human hours; the owner picks one; his plain yes to the plan question picks the design you recommend', plain: true },
       { text: `${tool(c, 'notes.mjs')} decide --kind design --words OWNER-WORDS --notes ${p(c.notes)} --repo ${p(c.repo)}` },
     ] },
   // 2026-12-15 (owner, 1.5.0 item 38): "No code is written on a 'not checked' line that the whole change rests on: check it
   // first or ask." The stop before the first code: the section is there, every line has a mark, and no line the whole change
-  // rests on is not checked. Once code exists the stop is past (it cannot take code back); the reviewers still get the
-  // section and treat a dependence missing from it as a finding.
+  // rests on is not checked. The reviewers still get the section and treat a dependence missing from it as a finding.
   // Both are plan-stop steps: printed together, not ordered against each other.
+  // 2026-12-16 (Codex review PR 113, family 22): both stops are done only by their own ok record (rests-on.mjs, promises.mjs
+  // read on the files as they are now), never because a file changed or a commit exists: one untracked file passed both.
   { id: 'rests-on', loop: 'Step 1, item 8', lanes: ALL, beside: 'design-choice',
-    done: (f) => Boolean(f.restsOn && f.restsOn.ok) || f.git.ahead > 0 || f.git.changed,
+    done: (f) => Boolean(f.restsOn && f.restsOn.ok),
     lines: (c, f) => restsOnCodeLines(c, f) },
   // 2026-12-15 (owner, 1.5.0 item 48): "The plan states the change's promises as plain lines … Each promise gets at least
   // one test." The stop before the first code: promises.md is there and reads plainly. A path with no test is no stop: the
-  // plan stop names it. Once code exists the stop is past; the promise breaker still reads the final code against them.
+  // plan stop names it. The promise breaker reads the final code against them.
   { id: 'promises', loop: 'Step 1, item 8', lanes: ALL, beside: 'design-choice',
-    done: (f) => Boolean(f.promises && f.promises.ok) || f.git.ahead > 0 || f.git.changed,
+    done: (f) => Boolean(f.promises && f.promises.ok),
     lines: (c) => promisesCodeLines(c) },
+  // 2026-12-16 (Codex review PR 113, family 24): on a split task git.ahead counts only the current PR's commits (sanad.mjs readFacts).
   { id: 'tests-fix', loop: 'Step 3, items 1-2', lanes: ALL,
     done: (f) => f.git.ahead > 0 || f.git.changed,
     lines: (c, f) => [...designChangeLines(c), { text: 'write the fix of the rule in every place that shares it: each place on the list and any other with that rule or data', plain: true },
@@ -786,16 +798,19 @@ export const STEPS = [
       // found once per repository (the API's docs page, else the frontend, else ready requests), a plan whose last step is
       // the action a real user takes, given only after Sanad's own passing browser run of that very plan.
       ...withNote({ text: `${tool(c, 'try-it.mjs')} find --repo ${p(c.repo)}` }, 'the way in for the owner, found once per repository and saved outside it (--refresh finds again)'),
-      ...withNote({ text: `${tool(c, 'try-it.mjs')} plan --repo ${p(c.repo)} --notes ${p(c.notes)} --account "<the test account: user name, never a password>" --steps-file ${note(c, 'try-it-steps.json')}` }, `write ${note(c, 'try-it-steps.json')} first: {"steps": [...], "userStep": "<the action a real user takes, printed last>", "see": "<what the owner should see>"}; "TRY IT FIRST" means: run that very path in a browser yourself, as its line says, then run plan again; its message goes to the owner before the push question; a change with nothing to try: plan --nothing "<reason>" instead`),
+      ...withNote({ text: `${tool(c, 'try-it.mjs')} plan --repo ${p(c.repo)} --notes ${p(c.notes)} --account "<the test account: user name, never a password>" --steps-file ${note(c, 'try-it-steps.json')}` }, `write ${note(c, 'try-it-steps.json')} first: {"steps": [...], "userStep": "<the action a real user takes, printed last>", "see": "<what the owner should see>"}, with "requests": [["curl", "-s", "<address>"], ...] for the ready-requests way (one list of words each); a page is given only after your own try in a browser: on "Sanad's try is not recorded": run the line it prints (your own try), then plan again; its message goes to the owner before the push question; his own typed result, as his (human-provided): ${tool(c, 'try-it.mjs')} tried --repo ${p(c.repo)} --notes ${p(c.notes)} --words "<his whole reply>"; a change with nothing to try: plan --nothing "<reason>" instead`),
       // 2026-11-30 (light path C, test 6 problem 13): pr-body writes <notes>/pr-body.md, so it comes before ready, which reads it.
       { text: `${tool(c, 'sanad.mjs')} pr-body --repo ${p(c.repo)}` },
       // 2026-12-12 (owner, PR 3 item 7, D9 R1): the PR text check ran twice: as its own step here and inside the gate's ready
       // item "PR text". The step is gone; the ready item names every problem of the PR text.
       ...withNote({ text: `${tool(c, 'notes.mjs')} verdict --gate --repo ${p(c.repo)} --notes ${p(c.notes)}` }, 'the gate and ready in one: the GATE line, the ready list, the browser check as yours, then the last steps (the ship brief and the push commands)'),
       // 2026-12-15 (owner, 1.5.0 item 28): every check the push needs runs before the owner is asked; the owner is asked once.
-      ...withNote({ text: `${tool(c, 'sanad.mjs')} push-check --repo ${p(c.repo)}` }, 'it asks the push guard itself, on the very push it prints; run every command it names yourself, then run it again, until it prints "PUSH CHECK: ready — ask the owner once"; only then the ship brief and the one question, saved first with the line below'),
+      // 2026-12-16 (Codex review PR 113, family 21): with the task's own base (the base ref, never the commit the steps print
+      // for a moved base): the one-commit step counts the commits from it, and has no other base to fall back on.
+      ...withNote({ text: `${tool(c, 'sanad.mjs')} push-check --repo ${p(c.repo)} --base ${q(c.checkBase || c.base || 'BASE')}` }, 'it asks the push guard itself, on the very push it prints; run every command it names yourself, then run it again, until it prints "PUSH CHECK: ready — ask the owner once"; only then the ship brief and the one question, saved first with the line below'),
       // 2026-12-15 (owner, 1.5.0 item 29): Sanad's own yes/no question is saved; his plain yes or no is a full answer.
-      ...withNote({ text: `${tool(c, 'notes.mjs')} ask-yn --question "<the push question, ending with ?>" --notes ${p(c.notes)}` }, 'then ask it, and after his reply: notes.mjs yes-no --words "<his whole reply>" --notes <notes>; it records the question with his plain yes or no'),
+      // 2026-12-16 (item 29, finished): saved for push-now, the action his yes approves (notes.mjs decide --kind push-now).
+      ...withNote({ text: `${tool(c, 'notes.mjs')} ask-yn --question "<the push question, ending with ?>" --for push-now --notes ${p(c.notes)}` }, 'then ask it, and after his reply: notes.mjs yes-no --words "<his whole reply>" --notes <notes>; it records the question with his plain yes or no'),
       // 2026-12-12 (owner, PR 2 item 11, D11): what this task learned is saved per repository, anchored to the file it was
       // learned from; the next task's start shows it, and marks it OLD when that file changed since.
       ...withNote({ text: `${tool(c, 'learnings.mjs')} add --repo ${p(c.repo)} --file <path> --text "<lesson>"` }, 'save what this task learned about this repository: one lesson per line, with the file it was learned from; nothing learned: skip it'),

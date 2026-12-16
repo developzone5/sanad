@@ -4,6 +4,7 @@
 // split.mjs --handover writes <notes>/handover.md from a real temp repository and notes folder; run-steps.mjs `end` writes
 // it on a split task and never on a task that is one PR. Temp folders only (a temp SANAD_STATE_DIR); the end steps run
 // stand-ins of sanad.mjs and notes.mjs from a temp gate folder.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -74,12 +75,16 @@ test('[1.5.0 9] the handover file holds the six sections, each with the real con
   nd.addDecision(t.notes, { kind: 'mine', question: 'which sort', words: 'by id second', source: 'builder', notes: [], at: '2026-12-15T08:40:00.000Z' });
   const r = split('--handover', '--notes', t.notes, '--repo', t.repo);
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.match(r.stdout, /^HANDOVER: .*\/handover\.md · done 2, open and not proven 1, lines of later PRs 1$/m);
+  // 2026-12-16 (Codex review PR 113, family 26): nothing is judged "done" here: the first section and the HANDOVER line say
+  // only what the tool knows (an earlier PR's line is not checked here, a line a test quotes is not proven here).
+  assert.match(r.stdout, /^HANDOVER: .*\/handover\.md · earlier PRs' lines 1 \(not checked here\), quoted by a test 1 \(not proven here\), open and not proven 1, lines of later PRs 1$/m, r.stdout);
+  assert.doesNotMatch(r.stdout, / done \d/, r.stdout);
   const text = fs.readFileSync(`${t.notes}/handover.md`, 'utf8');
   assert.match(text, /^# Handover — split task, PR 2 of 3 \(/);
-  const done = section(text, 'Done');
-  assert.match(done, /^- T1\. An order with no due date shows "No date"\. — PR 1 \(an earlier PR\)$/m);
-  assert.match(done, /^- T2\. The order list is sorted by the due date\. — PR 2, test: tests\/sort\.test\.mjs:2$/m);
+  assert.doesNotMatch(text, /^## Done$/m, 'no section says "Done"');
+  const done = section(text, 'Earlier PRs and quoted lines (nothing here is proven done)');
+  assert.match(done, /^- T1\. An order with no due date shows "No date"\. — PR 1 — earlier PR, not checked here$/m);
+  assert.match(done, /^- T2\. The order list is sorted by the due date\. — PR 2 — a test quotes it — not proven here \(tests\/sort\.test\.mjs:2\)$/m);
   assert.equal(section(text, 'Open and not proven'), '- T3. The list keeps its order after a refresh. — PR 2, no test quotes it yet');
   const design = section(text, 'Design for the PRs still to come');
   assert.match(design, /^- PR 3: T4\. The export holds the due date column\.$/m);
@@ -137,8 +142,11 @@ test('[1.5.0 9] end on a split task writes the handover file; end on a task that
   assert.equal(split('--notes', t.notes, '--prs', '2', '--current', '1', '--lines', '1=T1,T2;2=T3,T4').status, 0);
   const r = await end(t);
   assert.equal(r.code, 0, r.out);
-  assert.match(r.out, /^HANDOVER: .*\/handover\.md · done 1, open and not proven 1, lines of later PRs 2$/m, r.out);
+  // 2026-12-16 (Codex review PR 113, family 26): end prints split.mjs's own HANDOVER line (h.line): no "done" count.
+  assert.match(r.out, /^HANDOVER: .*\/handover\.md · earlier PRs' lines 0 \(not checked here\), quoted by a test 1 \(not proven here\), open and not proven 1, lines of later PRs 2$/m, r.out);
+  assert.doesNotMatch(r.out, /^HANDOVER: .* done /m, r.out);
   const text = fs.readFileSync(`${t.notes}/handover.md`, 'utf8');
-  for (const head of ['Done', 'Open and not proven', 'Design for the PRs still to come', 'End list', "Owner's rules for this task", 'Local test changes']) section(text, head);
-  assert.match(section(text, 'Done'), /^- T2\. The order list is sorted by the due date\. — PR 1, test: tests\/sort\.test\.mjs:2$/m);
+  const first = 'Earlier PRs and quoted lines (nothing here is proven done)';
+  for (const head of [first, 'Open and not proven', 'Design for the PRs still to come', 'End list', "Owner's rules for this task", 'Local test changes']) section(text, head);
+  assert.match(section(text, first), /^- T2\. The order list is sorted by the due date\. — PR 1 — a test quotes it — not proven here \(tests\/sort\.test\.mjs:2\)$/m);
 });

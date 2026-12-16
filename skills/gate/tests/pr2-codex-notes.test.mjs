@@ -2,6 +2,7 @@
 // D5: a short reply ("go", "yes", "ok", "keep") counts only as the owner's whole NEWEST reply, typed after the note it
 // answers; an open reviewer note still needs 8 characters on every path; an unreadable session log is a refusal; the
 // TASK REPORT is printed once per task, after a gate that passed. Every log and folder here is a fake one in a temp folder.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -56,18 +57,26 @@ test('[codex 110 F7] an open reviewer note in report files is not closed by "ok"
   assert.equal(short.status, 1, short.stdout + short.stderr);
   assert.doesNotMatch(short.stdout, /NOTE 1: user/);
   assert.match(short.stderr, /^STILL OPEN: NOTE 1 — a one-word reply cannot close an open reviewer note/m);
-  // The owner's sentence still closes it on this path.
+  // 2026-12-16 (Codex review PR 113, family 28, G1): with report files and no session log the owner's words cannot be
+  // checked, so a sentence closes no note on this path either: NOT SURE, the note stays open (was: the sentence closed it).
   const long = run(cwd, ['answer', '--reports', report, '--user', 'N1', '--words', 'leave the empty title as it is']);
-  assert.equal(long.status, 0, long.stdout + long.stderr);
-  assert.match(long.stdout, /^NOTE 1: user — "leave the empty title as it is"$/m);
+  assert.equal(long.status, 1, long.stdout + long.stderr);
+  assert.doesNotMatch(long.stdout, /NOTE 1: user/);
+  assert.match(long.stderr, /^STILL OPEN: NOTE 1 — NOT SURE — no session log shows that the owner typed these words/m);
 });
 
 test('[codex 110 F8] decide --kind outside with an unreadable session log is refused and writes no decision', () => {
   const cwd = fresh('cwd');
   const notes = fresh('notes');
+  // 2026-12-16 (Codex review PR 113, family 28): "yes" counts only as the owner's plain yes to Sanad's saved yes/no
+  // question, read from the session log; the question is saved here, so the refusal is the unreadable log: NOT SURE.
+  const asked = run(cwd, ['ask-yn', '--question', 'Put the slow export on the backlog?', '--notes', notes]);
+  assert.equal(asked.status, 0, asked.stdout + asked.stderr);
   const r = run(cwd, ['decide', '--kind', 'outside', '--words', 'yes', '--notes', notes, '--transcript', path.join(root, 'missing.jsonl')]);
   assert.equal(r.status, 1, r.stdout + r.stderr);
-  assert.match(r.stderr, /^REFUSED: these words are not in any message the owner typed in this session \(or the session log cannot be read\): yes$/m);
+  assert.match(r.stderr, /^REFUSED: these words are not in any message the owner typed in this session as his plain yes to Sanad's own saved yes\/no question \(no session log of the owner's messages can be read\): yes$/m);
+  assert.match(r.stderr, /^NOT SURE: ask the owner once more/m);
+  assert.equal(notesLib.readYesNo(notes).answers.length, 0, 'no answer recorded');
   assert.doesNotMatch(r.stdout, /^DECIDED:/m);
   assert.doesNotMatch(r.stdout, /^BACKLOG:/m);
   assert.equal(fs.existsSync(path.join(notes, 'decisions.json')), false, 'no decision record');

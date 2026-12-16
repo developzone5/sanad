@@ -2,6 +2,7 @@
 // check lock stopped this task's sync to the one shared clone). Each task now has its own folder on the test machine
 // (scripts/remote/task-folder.mjs), so that check is gone. What stays: a copy of pre-review.mjs without the remote tools
 // (an install that missed scripts/remote) still loads, and has no test machine: every check runs here, never a crash.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

@@ -64,7 +64,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { readLines, droppedOf, checkLines } from './check-ticket-lines.mjs';
+import { readLines, droppedOf, checkRows, bindSetAside, splitOfLines } from './check-ticket-lines.mjs';
 import crypto from 'node:crypto';
 import { parsePlaces, placeLine, declarations, readLabel } from './places.mjs';
 import { isMain } from './is-main.mjs';
@@ -112,8 +112,12 @@ function source(notes, name, makes) {
 // dropped mark, so a drop changes no line's words.
 // 2026-12-15 (owner, 1.5.0 item 8): a line split.mjs set aside for another PR of a split task is no part of this PR's goal
 // either (`dropped` true), and `setAside` ({ pr, prs }) tells it from a drop by the user.
-export function ticketRows(linesText) {
-  return readLines(linesText).map((l, i) => {
+// 2026-12-16 (Codex review PR 113, F30): with `notes` (the notes folder of the lines file) a set-aside mark counts only when
+// the saved split holds it (check-ticket-lines.mjs bindSetAside); any other mark is a live line. A bad split.json throws,
+// never read as "no split". No `notes`: the marks as written, as before.
+export function ticketRows(linesText, notes) {
+  const rows = readLines(linesText);
+  return (notes === undefined ? rows : bindSetAside(rows, splitOfLines(path.join(notes, 'lines.md')))).map((l, i) => {
     const d = droppedOf(l);
     return { n: i + 1, text: d ? d.text : l.replace(/^T\d+:\s*/i, ''), dropped: Boolean(d), setAside: d && d.setAside ? d.setAside : null };
   });
@@ -140,7 +144,9 @@ export function buildBrief({ repo, ticket, checks, list, dropped = [], design = 
     ...(dropped.length ? [`(${dropped.map((n) => 'T' + n).join(', ')} dropped by the user: no part of the goal)`] : []),
     ...(aside.length ? [`(${aside.map((a) => `T${a.n} (PR ${a.pr} of ${a.prs})`).join(', ')} set aside for other PRs of this split task: no part of this PR's goal)`] : []), '',
     '## Check lines', '',
-    ...(checks.length ? checks.map((c, i) => `- C${i + 1}. ${c}`) : ['- none yet: the check lines are written after this look']), '',
+    // 2026-12-16 (Codex review PR 113, family 25): `checks` as strings (C1 first) or { n, text } rows that keep their own
+    // number; a line set aside for another PR is not passed, and the others keep their numbers.
+    ...(checks.length ? checks.map((c, i) => (typeof c === 'string' ? `- C${i + 1}. ${c}` : `- C${c.n}. ${c.text}`)) : ['- none yet: the check lines are written after this look']), '',
     '## Places already on the list (places.mjs)', '',
     ...(live.length ? live.map((p) => '- ' + placeLine(p)) : ['- none: no product file uses these names']), '',
     // 2026-11-22: the author's own design, when written, is what the second look checks for gaps; it never picks one.
@@ -176,8 +182,13 @@ const SIZE_ORDER = ['tiny', 'small', 'medium', 'big'];
 export function taskSize(notes, given = '') {
   const g = String(given || '').trim().toLowerCase();
   if (SIZE_ORDER.includes(g)) return g;
-  let saved = '', typed = '';
-  try { saved = String(JSON.parse(readText(path.join(notes, 'size.json'))).saved || '').trim().toLowerCase(); } catch { /* none */ }
+  // 2026-12-16 (Codex recheck PR 113, family 24, round 2): on a split task only PR k's own record (size-pr<k>.json, pr k)
+  // counts; missing, unreadable, of another PR or a bad split: '' (no size known, the safe side).
+  let saved = '', typed = '', pr = 0;
+  try { const s = splitOfLines(path.join(notes, 'lines.md')); pr = s && !s.restored && Number.isInteger(s.current) ? s.current : 0; } catch { return ''; }
+  // Round 2 recheck: a saved size that is not text is no size; on a split task size.txt (one file for every PR) is not read.
+  try { const rec = JSON.parse(readText(path.join(notes, pr ? `size-pr${pr}.json` : 'size.json'))); saved = (!pr || rec.pr === pr) && typeof rec.saved === 'string' ? rec.saved.trim().toLowerCase() : ''; } catch { /* none */ }
+  if (pr) return SIZE_ORDER.includes(saved) ? saved : '';
   try { typed = readText(path.join(notes, 'size.txt')).trim().split(/\s+/)[0].toLowerCase(); } catch { /* none */ }
   const known = [saved, typed].filter((s) => SIZE_ORDER.includes(s));
   return known.sort((a, b) => SIZE_ORDER.indexOf(b) - SIZE_ORDER.indexOf(a))[0] || '';
@@ -202,14 +213,17 @@ export function writeBrief({ notes, repo, size = '' }) {
   const top = toplevel(repo);
   if (!top) throw usage('not inside a git repository: ' + repo);
   // lines.md is numbered "T1. text"; readLines turns that into "T1: text", and the number is written here again.
-  const ticket = ticketRows(source(notes, 'lines.md', 'make it with lines.mjs --from <ticket text> --out <notes>/lines.md'));
+  const ticket = ticketRows(source(notes, 'lines.md', 'make it with lines.mjs --from <ticket text> --out <notes>/lines.md'), notes);
   if (!ticket.length) throw usage(`lines.md in ${notes} has no ticket line`);
   const live = ticket.filter((t) => !t.dropped);
   if (!live.length) throw usage(`every ticket line of lines.md in ${notes} is dropped: there is no rule to search for`);
   // The second look starts right after the places list, before the check lines exist (PR 2 item 8: no switch waits).
   const early = !fs.existsSync(path.join(notes, 'check.md'));
-  const checks = early ? [] : checkLines(source(notes, 'check.md', 'write the check lines with lines.mjs --seed-check'));
-  if (!checks.length && !early) throw usage(`check.md in ${notes} has no check line`);
+  // 2026-12-16 (Codex review PR 113, family 25): the check lines by their fixed numbers; a line set aside for another PR is
+  // no check line of this PR and is not given to the second look.
+  const rows = early ? [] : checkRows(source(notes, 'check.md', 'write the check lines with lines.mjs --seed-check'), splitOfLines(path.join(notes, 'lines.md')));
+  const checks = rows.filter((c) => !c.aside), checkAside = rows.filter((c) => c.aside).map((c) => c.n);
+  if (!checks.length && !early) throw usage(rows.length ? `every check line of check.md in ${notes} is set aside for another PR: this PR has no check line` : `check.md in ${notes} has no check line`);
   const list = parsePlaces(source(notes, 'places.md', 'make it with places.mjs --repo <repo> --names <names> --out <notes>/places.md'));
   if (!list) throw usage(`places.md in ${notes} is not a places list (no Repo: and Names: header): make it with places.mjs`);
   const brief = path.join(notes, BRIEF);
@@ -223,7 +237,7 @@ export function writeBrief({ notes, repo, size = '' }) {
   if (asked === true && !String(written).trim()) throw usage(`a ${sized} task's second look judges the design: write ${slash(designFile)} first (the design in three lines, then NOT: <one way you turned down> — <why>) and run --brief again`);
   const design = asked === false ? '' : written;
   fs.writeFileSync(brief, buildBrief({ repo: top, ticket: live, checks, list, dropped, design, aside }));
-  return { brief, ticket, checks, dropped, aside, design: Boolean(String(design).trim()), size: sized, asked, places: list.places.filter((p) => p.mark !== 'gone').length };
+  return { brief, ticket, checks, checkAside, dropped, aside, design: Boolean(String(design).trim()), size: sized, asked, places: list.places.filter((p) => p.mark !== 'gone').length };
 }
 
 // A report line without list marks, quotes or bold: "- `SIBLING: …`" and "**SIBLINGS: none**" read plainly.
@@ -336,10 +350,13 @@ export const lineHash = (text) => crypto.createHash('sha256').update(String(text
 // The check lines of `checkText` the second look never read: added or edited after it. [{ n, text }], C1 first.
 // `list`: the text of siblings.md, or the list as parseSiblings reads it. A list of an earlier release (no
 // `Checks:` line) has none: any change makes that list stale as a whole.
-export function lateCheckLines(list, checkText) {
+// 2026-12-16 (Codex review PR 113, family 25): a check line set aside for another PR keeps its number and is never one of
+// them; a line's words are read without the set-aside mark, so marking or restoring it changes nothing here.
+// Round 2: `split`, the saved split of the notes folder (readSplit); none: no line is set aside.
+export function lateCheckLines(list, checkText, split) {
   const l = typeof list === 'string' ? parseSiblings(list) : list;
   if (!l || !l.checkHashes) return [];
-  return checkLines(checkText).map((text, i) => ({ n: i + 1, text })).filter((c) => !l.checkHashes.includes(lineHash(c.text)));
+  return checkRows(checkText, split).filter((c) => !c.aside).map((c) => ({ n: c.n, text: c.text })).filter((c) => !l.checkHashes.includes(lineHash(c.text)));
 }
 
 // 2026-11-18 (audit): the list stayed valid after the ticket lines and the check lines changed, so a line added
@@ -349,15 +366,21 @@ export function lateCheckLines(list, checkText) {
 // 2026-11-19: `live` is each ticket line that is not dropped, with its own hash, and `checkHashes` one hash per
 // check line. `hash` stays the one hash of the release before (a dropped line counts with its own words there, so a
 // drop does not change it).
-export function sourcesOf(linesText, checkText = '') {
+// 2026-12-16 (Codex review PR 113, family 25 and F30): `notes` (the notes folder of the lines file) binds the ticket lines'
+// set-aside marks to the saved split (ticketRows); a bad split.json throws here, never read as "no split". The check lines
+// keep their numbers and are read without the set-aside mark; `checkAside` holds the numbers set aside for another PR.
+export function sourcesOf(linesText, checkText = '', notes) {
+  const split = notes === undefined ? null : splitOfLines(path.join(notes, 'lines.md'));
   try {
-    const rows = ticketRows(linesText);
+    const rows = ticketRows(linesText, notes);
     const ticket = rows.map((r) => r.text);
-    const checks = checkLines(checkText);
+    const checkList = checkRows(checkText, split);
+    const checks = checkList.map((c) => c.text);
     return {
       ticket, checks, hash: crypto.createHash('sha256').update(JSON.stringify({ ticket, checks })).digest('hex').slice(0, 12),
       live: rows.filter((r) => !r.dropped).map((r) => ({ n: r.n, text: r.text, hash: lineHash(r.text) })),
       checkHashes: checks.map(lineHash),
+      checkAside: checkList.filter((c) => c.aside).map((c) => c.n),
     };
   } catch { return null; }
 }
@@ -422,7 +445,7 @@ export function recordSiblings({ report, notes, now = new Date() }) {
   let sources = '', lineHashes = null, checkHashes = null;
   const linesFile = path.join(notes, 'lines.md'), checkFile = path.join(notes, 'check.md');
   if (fs.existsSync(linesFile)) {
-    const now = sourcesOf(readText(linesFile), fs.existsSync(checkFile) ? readText(checkFile) : '');
+    const now = sourcesOf(readText(linesFile), fs.existsSync(checkFile) ? readText(checkFile) : '', notes);
     if (now) {
       const briefText = readText(brief);
       const inBrief = (letter) => String(briefText).split(/\r?\n/).map((l) => new RegExp(`^- ${letter}\\d+\\. (.*)$`).exec(l)).filter(Boolean).map((m) => m[1]);
@@ -606,10 +629,14 @@ export function checkSiblings({ rows, jobs, jobNone, sources, lineHashes, checkH
   const added = [];
   if (now && lineHashes) {
     const fresh = now.live.filter((l) => !lineHashes.includes(l.hash));
-    const unread = now.checksRead && checkHashes ? now.checks.map((text, i) => ({ n: i + 1, text })).filter((c, i) => !checkHashes.includes(now.checkHashes[i])) : [];
+    // 2026-12-16 (Codex review PR 113, family 25): a check line set aside for another PR (now.checkAside) keeps its number
+    // and is never a line the second look has to read: only this PR's lines are compared.
+    const away = new Set(now.checkAside || []);
+    const mine = now.checks.map((text, i) => ({ n: i + 1, text, hash: now.checkHashes[i] })).filter((c) => !away.has(c.n));
+    const unread = now.checksRead && checkHashes ? mine.filter((c) => !checkHashes.includes(c.hash)).map(({ n, text }) => ({ n, text })) : [];
     if (fresh.length) { stale = true; what = `${fresh.map((l) => 'T' + l.n).join(', ')} ${fresh.length === 1 ? 'is' : 'are'} new or changed`; }
     else if (late) added.push(...unread);
-    else if (now.checksRead && checkHashes && (checkHashes.length !== now.checkHashes.length || checkHashes.some((h, i) => h !== now.checkHashes[i]))) {
+    else if (now.checksRead && checkHashes && (checkHashes.length !== mine.length || checkHashes.some((h, i) => h !== mine[i].hash))) {
       stale = true; what = 'the check lines changed' + (unread.length ? `: ${unread.map((c) => 'C' + c.n).join(', ')}` : '');
     }
   } else if (now && sources) stale = sources !== now.hash;
@@ -775,7 +802,7 @@ function main() {
     if (o.brief) {
       const notes = path.resolve(o.notes);
       const b = writeBrief({ notes, repo: path.resolve(o.repo), size: o.size || '' });
-      process.stdout.write(`SIBLINGS BRIEF: ${b.brief} · T1..T${b.ticket.length}${b.dropped.length ? ` (${b.dropped.map((n) => 'T' + n).join(', ')} dropped)` : ''}${b.aside && b.aside.length ? ` (${b.aside.map((a) => 'T' + a.n).join(', ')} set aside for other PRs)` : ''} · ${b.checks.length ? `C1..C${b.checks.length}` : 'no check line yet'} · ${b.places} place(s)${b.design ? ' · your design (design.md)' : ''}\n` +
+      process.stdout.write(`SIBLINGS BRIEF: ${b.brief} · T1..T${b.ticket.length}${b.dropped.length ? ` (${b.dropped.map((n) => 'T' + n).join(', ')} dropped)` : ''}${b.aside && b.aside.length ? ` (${b.aside.map((a) => 'T' + a.n).join(', ')} set aside for other PRs)` : ''} · ${b.checks.length ? `C1..C${b.checks.length + b.checkAside.length}${b.checkAside.length ? ` (${b.checkAside.map((n) => 'C' + n).join(', ')} set aside for other PRs)` : ''}` : 'no check line yet'} · ${b.places} place(s)${b.design ? ' · your design (design.md)' : ''}\n` +
         (b.design || b.asked === false ? '' : `NOTE: no design.md: on a small or medium task, write the design in three lines and one way you turned down (NOT: <way> — <why>) as ${slash(path.join(notes, 'design.md'))} and run --brief again, so the second look judges it before any code\n`) +
         launchLine(b.brief) + '\n' +
         `THEN: save the agent's final message as ${slash(path.join(notes, REPORT))}, then run: node ${word(path.join(here, 'siblings.mjs'))} --record ${word(path.join(notes, REPORT))} --notes ${word(notes)}\n`);
@@ -814,7 +841,8 @@ function main() {
         // rule for check lines lives here, not in the caller.
         const beside = path.join(path.dirname(path.resolve(o.lines)), 'check.md');
         const checkFile = o['check-lines'] || (fs.existsSync(beside) ? beside : '');
-        now = sourcesOf(readText(o.lines), checkFile ? readText(checkFile) : '');
+        // The set-aside marks count as the saved split of the lines file's folder holds them (F30).
+        now = sourcesOf(readText(o.lines), checkFile ? readText(checkFile) : '', path.dirname(path.resolve(o.lines)));
         if (now) now.checksRead = Boolean(checkFile);
       }
       // A check line added after the second look is a NOTE line, never stale (PR 2 item 8: the switch is retired).

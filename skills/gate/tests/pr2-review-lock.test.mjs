@@ -2,6 +2,7 @@
 // F1: a run touches its own lock files between long synchronous steps (touchHeld), beside its worker-thread heartbeat.
 // F2: pre-review's build and the build the plan stop starts in the background ran without this PC's lock. Now a build in
 // pre-review holds this PC alone while it runs, and `node test-machine-lock.mjs run -- <command>` runs a command under it.
+import './safe-env.mjs';
 import './neutral-git-config.mjs';
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';

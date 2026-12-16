@@ -4,6 +4,7 @@
 // 2026-12-12 (owner, PR 2 FAST PATH item 6): the round limit is gone (review rounds go on until every note is closed;
 // pr2-notes-round-count.test.mjs proves it). The cases of the refusal left this file; the short check that fits the
 // change stays, on a one-round size (Medium here): every re-check after round 1.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

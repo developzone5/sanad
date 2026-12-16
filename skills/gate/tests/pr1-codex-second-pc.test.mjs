@@ -6,6 +6,7 @@
 //   F9: when the source cannot be bound (a tracked submodule), the evidence tool skipped the permission check and still
 //       started ssh; an ssh run is refused before it starts.
 // Everything runs in temp folders: no real session log, state folder or host is read or written, and no real ssh runs.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

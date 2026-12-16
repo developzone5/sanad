@@ -2,6 +2,7 @@
 // lessons are saved per repository under the Sanad state folder (never in the repository), each anchored to the git blob id
 // of the file it was learned from; at task start one whose file changed, or is gone, is shown OLD with "check it against
 // the code before using it".
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

@@ -2,6 +2,7 @@
 // typed words (sanad-off.json, second-pc.json). Only the prompt hook writes the switch from the prompt the owner typed; a
 // tool call never writes a record, nor runs the switch hook or its writer with words of its own. A read-only search that
 // names a record passes silently, and only the real record (by its resolved path) is protected, not any file of that name.
+import '../../skills/gate/tests/safe-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';

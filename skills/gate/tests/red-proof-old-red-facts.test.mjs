@@ -1,3 +1,4 @@
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -65,9 +66,12 @@ test('a failing name that only holds a new test title gives that test no credit 
   // Only "renders total label" failed: "renders total" is not credited.
   assert.deepEqual(redOldTests([total, label], ['a.test.js > suite > renders total label']).map(t => t.title), ['renders total label']);
   // The same names, each form a runner uses: whole name, full path, prefix at a separator.
-  for (const name of ['renders total', 'suite > renders total', 'suite › renders total', 'suite::renders total', 'a.test.js > suite > renders total', 'suite.renders total']) {
+  // 2026-12-16 (Codex review PR 113, family 7, F6): a test inside a suite is credited only by a name with its exact suite
+  // path; the bare title 'renders total' is not sure (another test may have that title), so it credits nothing.
+  for (const name of ['suite > renders total', 'suite › renders total', 'suite::renders total', 'a.test.js > suite > renders total', 'suite.renders total']) {
     assert.deepEqual(redOldTests([total, label], [name]).map(t => t.title), ['renders total'], name);
   }
+  assert.deepEqual(redOldTests([total, label], ['renders total']), [], 'a bare title credits no test inside a suite');
   assert.deepEqual(redOldTests([total], ['my renders total']), []);
 });
 

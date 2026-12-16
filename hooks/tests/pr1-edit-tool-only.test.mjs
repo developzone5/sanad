@@ -3,6 +3,7 @@
 // package managers, Sanad's own scripts, new (untracked) files, ignored files and places outside the project stay as
 // they were. The real hook runs on synthetic PreToolUse input; no command under test is ever executed. Each test owns a
 // fresh repository in its own temp folder.
+import '../../skills/gate/tests/safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

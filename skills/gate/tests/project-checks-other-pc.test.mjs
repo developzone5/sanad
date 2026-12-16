@@ -1,6 +1,7 @@
 // 2026-12-06 (owner, part 2): "a task in a project: lint, types, format and build also run on the other PC"; "if the other
 // PC does not answer, the work runs here as today, with one line that says so"; "Sanad is also for people who have one PC
 // only, so a second PC is an option, never a need".
+import './safe-env.mjs';
 import './neutral-git-config.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -284,8 +285,11 @@ test('evidence: a spec for the test machine runs here with one HERE line when th
   };
   const ran = spec(true);
   assert.equal(ran.status, 0, ran.stdout + ran.stderr);
-  assert.match(ran.stdout, /^HERE: the test machine \(sanad-no-such-host\.invalid\) did not answer before the check \(or has no folder for this task yet\), so this check runs on this PC$/m);
+  // 2026-12-16 (owner, family 54): the tool chooses the place first (place-run.mjs); a machine that does not answer sends
+  // the run here, and the one PLACED line (also kept in the receipt) says so.
+  assert.match(ran.stdout, /^PLACED: this PC — sanad-no-such-host\.invalid does not answer; this PC has room$/m);
   const receipt = JSON.parse(/^CHECK_COMPLETED (.*)$/m.exec(ran.stdout)[1]);
+  assert.equal(receipt.placed, 'this PC — sanad-no-such-host.invalid does not answer; this PC has room');
   assert.equal(receipt.status, 'passed');
   assert.equal(receipt.executable, process.execPath, 'the receipt is of the run here');
   assert.equal(receipt.remote, undefined);

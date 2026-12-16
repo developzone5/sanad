@@ -8,6 +8,7 @@
 //    has an entry for every part the text needs; the root is written into the text and into CLAUDE_ENV_FILE once;
 //  - every Claude role keeps the model and effort of engines.md (agent files), every Codex role is xhigh, the settings
 //    the setup step merges hold no effort, and the implementation stage pins xhigh in its own front matter.
+import '../../skills/gate/tests/safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

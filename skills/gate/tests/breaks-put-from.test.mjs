@@ -1,6 +1,7 @@
 // breaks.mjs add --put-from (2026-11-22, owner, PR 3 item 3): a reviewer's test for a bug the fix itself brought in
 // passes on the base, so "red on the old code" cannot prove it. The break puts the REVIEWED commit's lines back,
 // read from that commit, never typed; the commit must be a review pin.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

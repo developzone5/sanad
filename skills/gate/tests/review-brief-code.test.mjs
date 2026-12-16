@@ -1,5 +1,6 @@
 // 2026-11-22 (owner): the review brief carries the code under review — the diff, the whole text of every changed
 // function and the whole text of each calling function — read at the pinned commit. The reviewer still searches.
+import './safe-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';

@@ -1,5 +1,6 @@
 // 2026-11-20 (U2): red-on-old facts that survive a passing run are tested in proof-record-breaks.test.mjs. Here: two classes
 // with one method name, a test name that ends in parentheses, which tool call allows a resume, and the tail on the run line.
+import './safe-env.mjs';
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -51,7 +52,9 @@ test('U2-2: a suite path tells two same-titled tests of one file apart', () => {
 
 test('U2-3: a test whose name ends in parentheses keeps its evidence; an argument list is cut only when the exact name fits no test', () => {
   const price = { file: 'p.test.js', line: 3, titles: ['prices', 'rounds the price (USD)'] };
-  assert.deepEqual(redOldTests([price], ['rounds the price (USD)']).map(t => t.title), ['rounds the price (USD)']);
+  // 2026-12-16 (Codex review PR 113, family 7, F6): a test inside a suite is credited only by a name with its exact suite
+  // path; the bare title is not sure, so it credits nothing.
+  assert.deepEqual(redOldTests([price], ['rounds the price (USD)']), []);
   assert.deepEqual(redOldTests([price], ['p.test.js > prices > rounds the price (USD)']).map(t => t.title), ['rounds the price (USD)']);
   assert.deepEqual(redOldTests([price], ['prices::rounds the price (USD)']).map(t => t.title), ['rounds the price (USD)']);
   // A test with the bare name and a failing name that carries arguments: the cut still works.

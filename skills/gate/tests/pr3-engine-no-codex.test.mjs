@@ -4,6 +4,7 @@
 //   D4: `sanad.mjs start` prints the model probe as a background line when <state>/models.json is missing or older than
 //       30 days.
 //   D7: the task's facts say whether this is the first task (no <state>/first-task.json yet).
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

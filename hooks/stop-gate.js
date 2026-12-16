@@ -597,15 +597,27 @@ if (r.lastEdit === -1 && !(r.lastVerify > -1)) allow();
 // no generated write, no failed or uncollected run after it and no pass claim in the final text, the stop passes silently.
 // The first code write brings back every rule below. The rules above (SG-WAIT, SG-ASK, the notes lock, SG-GO-ON) still
 // run, and the push guard still asks for passing evidence. Any doubt: the gate runs in full.
+// 2026-12-16 (Codex review PR 113, family 18; owner: "simplify how, never reduce what"): judged by the result, not by
+// the git commands' words: the hook's folder and every folder a git move changed (syncMoves) are clean of code and at a
+// remote branch tip (atRemoteTip). Any doubt (no folder, a git error, the time budget spent) is the whole gate. Checked
+// below, once cleanOfCode's table is set.
+// 2026-12-16 (Codex check f1c, family 18): every folder of every git move the scanner kept (editPaths: a cherry-pick or a
+// stash pop is no sync), and only full paths (with the drive letter on Windows): a relative or drive-less folder is a doubt.
 function noTaskCodeYet() {
   if (r.lastEdit === -1 || !/^<git(?:-remote)?>$/.test(String(r.lastEditPath || ''))) return false;
   if ((r.ownCodeWrite ?? -1) !== -1 || (r.lastNonGitEdit ?? -1) !== -1) return false;
   if ((r.lastFailedVerifyStop ?? r.lastFailedVerify) > r.lastEdit || (r.lastPendingVerifyStop ?? r.lastPendingVerify) > r.lastEdit) return false;
   if ((r.lastRunningHelper ?? -1) !== -1 && (r.lastRunningHelper ?? -1) > r.lastEdit) return false;
   if (claimsNow()) return false;
-  return require('./lib/timer-idle.cjs').taskOpen(input) === true;
+  if (require('./lib/timer-idle.cjs').taskOpen(input) !== true) return false;
+  const deadline = Date.now() + SYNC_BUDGET_MS;
+  const read = (args, dir, raw) => { const left = deadline - Date.now(); return left > 0 ? gitRead(args, dir, left, raw) : null; };
+  if ((r.editPathsCut ?? 0) !== -1 || !Array.isArray(r.editPaths)) return false;
+  const moved = r.editPaths.filter((e) => /^<git(?:-remote)?>$/.test(String(e && e.path)));
+  const dirs = [...new Set([input.cwd, ...(Array.isArray(r.syncMoves) ? r.syncMoves : []).map((m) => m && m.repo), ...moved.map((e) => e.dir)])];
+  const full = (dir) => typeof dir === 'string' && (process.platform === 'win32' ? /^[A-Za-z]:[\\/]/.test(dir) : path.isAbsolute(dir));
+  return dirs.every((dir) => full(dir) && cleanOfCode(dir, read) && atRemoteTip(dir, read));
 }
-try { if (noTaskCodeYet()) allow(); } catch (e) { /* the gate runs in full */ }
 
 // Same-tree memo. A git switch/pull/merge counts as a change, but when the
 // folder it changed is clean and its tree is byte-identical to a tree a passing
@@ -687,14 +699,19 @@ function syncsAtRemoteTips() {
   }
   for (const [dir, needsTip] of folders) {
     if (!cleanOfCode(dir, read)) return false;
-    if (!needsTip) continue;
-    const tree = read(['rev-parse', '--verify', '-q', 'HEAD^{tree}'], dir);
-    if (!tree || !/^[0-9a-f]{40,64}$/i.test(tree)) return false;
-    const tips = read(['for-each-ref', '--format=%(tree)', 'refs/remotes'], dir);
-    if (!tips || !tips.split(/\r?\n/).includes(tree)) return false;
+    if (needsTip && !atRemoteTip(dir, read)) return false;
   }
   return true;
 }
+// HEAD's tree is the tree of a remote branch tip.
+function atRemoteTip(dir, read) {
+  const tree = read(['rev-parse', '--verify', '-q', 'HEAD^{tree}'], dir);
+  if (!tree || !/^[0-9a-f]{40,64}$/i.test(tree)) return false;
+  const tips = read(['for-each-ref', '--format=%(tree)', 'refs/remotes'], dir);
+  return !!tips && tips.split(/\r?\n/).includes(tree);
+}
+// The "no task code yet" silence (1.5.0 item 20; family 18 above), run here: cleanOfCode's table is set from this line on.
+try { if (noTaskCodeYet()) allow(); } catch (e) { /* the gate runs in full */ }
 // The git judge (2026-12-08, owner, install scope part 3: "no false alerts on my screen"). The scanner counts a write of
 // any code path as an edit, wherever it lands: an install script or a notes rewrite in the handoff folder held three
 // stops, and a stop after the round job had run the tests on the same tree still said "code changed after the last

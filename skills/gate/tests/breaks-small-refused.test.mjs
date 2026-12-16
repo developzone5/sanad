@@ -2,6 +2,7 @@
 // a notes folder whose saved size is Small (or text), in one line that says what to do instead; pre-review --before-proof
 // on such a task runs no break plan check and does not tell the asserts check there is a break plan. Medium (with a
 // risk signal) and Big behave as before.
+import './safe-env.mjs';
 import './neutral-git-config.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';

@@ -9,6 +9,7 @@
 // 15. "After a review, the chat shows without being asked: how many findings, how many distinct problems, which are fixed
 //     now and which moved, one plain line each."  → `summary`, and the same lines under `list`.
 // Every case runs the real scanner on a fake session log in a fresh temp folder; no real session is read.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -117,12 +118,19 @@ const PLAIN = {
 
 // The Question's own NOTE number, as the scanner gives it.
 const questionN = (log) => scan.scanTranscript(log).reviewNotes.find((n) => n.kind === 'Question').n;
+// 2026-12-16 (Codex review PR 113, family 29, G4): a plain entry names its note by identity ("note": noteKey of the note
+// as the list reads it); an entry with no identity is shown for no note. So each entry below carries its note's key.
+const questionKey = (log, q) => {
+  const r = run(['list', '--json', '--transcript', log]);
+  assert.equal(r.status, 0, r.stderr);
+  return m.noteKey(JSON.parse(r.stdout).notes.find((n) => n.n === q));
+};
 
 test('[item 14] a question with its plain entry is shown in four plain lines, with no reviewer number and no reviewer words', () => {
   const log = session([...reviewerRun('a', report(QUESTION), 1)]);
   const q = questionN(log);
   const notes = fs.mkdtempSync(path.join(root, 'notes-'));
-  fs.writeFileSync(path.join(notes, m.PLAIN_FINDINGS), JSON.stringify({ ['N' + q]: PLAIN }));
+  fs.writeFileSync(path.join(notes, m.PLAIN_FINDINGS), JSON.stringify({ ['N' + q]: { note: questionKey(log, q), ...PLAIN } }));
   const r = run(['ask', '--notes', notes, '--transcript', log, '--now']);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   const rows = r.stdout.split('\n');
@@ -147,10 +155,11 @@ test('[item 14] a recommendation that leaves a risk says so plainly', () => {
 test('[item 14] no plain entry, a missing field, or a reviewer number: one line tells the builder what to write; the owner sees nothing', () => {
   const log = session([...reviewerRun('a', report(QUESTION), 1)]);
   const q = questionN(log);
+  const note = questionKey(log, q);
   for (const [name, plain, why] of [
     ['no file', null, /it has no plain entry/],
-    ['a missing field', { ['N' + q]: { ...PLAIN, risk: '' } }, /no risk/],
-    ['a reviewer number', { ['N' + q]: { ...PLAIN, happens: 'N15: the queue message carries the kwargs' } }, /a reviewer number in happens/],
+    ['a missing field', { ['N' + q]: { note, ...PLAIN, risk: '' } }, /no risk/],
+    ['a reviewer number', { ['N' + q]: { note, ...PLAIN, happens: 'N15: the queue message carries the kwargs' } }, /a reviewer number in happens/],
   ]) {
     const notes = fs.mkdtempSync(path.join(root, 'notes-'));
     if (plain) fs.writeFileSync(path.join(notes, m.PLAIN_FINDINGS), JSON.stringify(plain));

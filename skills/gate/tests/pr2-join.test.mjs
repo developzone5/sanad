@@ -1,5 +1,6 @@
 // 2026-12-12 (PR 2 FAST PATH, integration I4-I12): the joins between the six helpers' changes. Each test fails on the
 // code before PR 2 (commit 988add8) and passes now.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -220,6 +221,11 @@ test('[I10] on a fix after a review the fast check runs only the test files that
   gitIn(repo, 'add', '-A');
   gitIn(repo, 'commit', '-q', '-m', 'reviewed');
   const pin = gitIn(repo, 'rev-parse', 'HEAD');
+  // 2026-12-16 (hand-over F32, item 39): the tests come from the load record of the reviewed tree, kept by a passing run.
+  const own = { ...process.env };
+  delete own.NODE_TEST_CONTEXT;   // the record's own run is a test run of its own, not a child of this one
+  const rec = spawnSync(process.execPath, [path.join(scripts, 'rerun-scope.mjs'), '--record', '--repo', repo, '--', process.execPath, '--test', 'a.test.mjs', 'b.test.mjs'], { cwd: repo, encoding: 'utf8', env: own });
+  assert.match(rec.stdout, /^LOAD RECORD: saved/m, rec.stdout + rec.stderr);
   fs.writeFileSync(path.join(repo, 'lib.mjs'), 'export const x = () => 3;\n');
   gitIn(repo, 'commit', '-q', '-am', 'fix');
   const command = 'node --test a.test.mjs b.test.mjs';

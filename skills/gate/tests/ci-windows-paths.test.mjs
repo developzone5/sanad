@@ -2,6 +2,7 @@
 // 1) The checkout wrote .md files with CRLF, so loop.md measured 14,096 bytes there and its 14,000-byte test failed.
 // 2) A receipt keeps a folder's real path (C:/Users/runneradmin/...), the task the short spelling (C:/Users/RUNNER~1/...),
 //    so "ready" found no focused receipt in the side's folder. A link to the folder is the same kind of pair.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

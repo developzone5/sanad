@@ -4,6 +4,7 @@
 // - item 5: a short owner reply ("go", "ok", "تم") is accepted where sanad.mjs and lines.mjs read the owner's words.
 // - item 6: the budget and the round count are shown, never enforced.
 // - item 8: sanad.stopRound, sanad.lateCheckLines and sanad.outsideList are retired: one still set changes nothing.
+import './safe-env.mjs';
 import './neutral-git-config.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -174,11 +175,28 @@ test('item 5: the owner\'s short reply is accepted: a one-word size-down and a o
   const below = ['tiny', 'small', 'medium', 'big'].slice(0, ['tiny', 'small', 'medium', 'big'].indexOf(tool));
   assert.ok(below.length, `the size check gave ${tool}: a size below it exists`);
   // Review F8: a short reply counts when it is the owner's whole newest message in the session; else it is refused.
-  const log = (...said) => { const file = path.join(fx.dir, `log-${++cases}.jsonl`); fs.writeFileSync(file, said.map((t, i) => JSON.stringify({ type: 'user', message: { role: 'user', content: t }, timestamp: new Date(Date.UTC(2026, 11, 12, 9, 0, i)).toISOString(), origin: { kind: 'human' }, userType: 'external', promptId: 'p' + i }) + '\n').join('')); return file; };
-  const notTyped = await say('--files', 'web/a.ts,Api/b.cs', '--names', 'a', '--down', below[0], '--words', 'go', '--transcript', log('size it down?', 'wait, do not go yet'));
+  // 2026-12-16 (Codex review PR 113, family 28): and only as his plain yes to Sanad's own saved yes/no question, the last
+  // line of Sanad's message right before it, saved before he answers. So the task's folder holds the saved question,
+  // Sanad's message ends with it, and the log's times come after the save (the old log had the owner's messages alone).
+  const QUESTION = `Size it down to ${below[0]}?`;
+  // 2026-12-16 (owner, 1.5.0 item 29, finished): the size-down question is saved for the size-down (--for size-down).
+  const asked = spawnSync(process.execPath, [path.join(scripts, 'notes.mjs'), 'ask-yn', '--question', QUESTION, '--for', 'size-down', '--notes', fx.notes], { encoding: 'utf8', windowsHide: true });
+  assert.equal(asked.status, 0, asked.stdout + asked.stderr);
+  const base = Date.now() + 2000;
+  const log = (...said) => {
+    const file = path.join(fx.dir, `log-${++cases}.jsonl`);
+    const rows = [{ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: `The change is ${tool}.\n${QUESTION}` }] }, timestamp: new Date(base).toISOString() },
+      ...said.map((t, i) => ({ type: 'user', message: { role: 'user', content: t }, timestamp: new Date(base + (i + 1) * 1000).toISOString(), origin: { kind: 'human' }, userType: 'external', promptId: 'p' + i }))];
+    fs.writeFileSync(file, rows.map((r) => JSON.stringify(r) + '\n').join(''));
+    return file;
+  };
+  const notTyped = await say('--files', 'web/a.ts,Api/b.cs', '--names', 'a', '--down', below[0], '--words', 'go', '--transcript', log('wait, do not go yet'));
   assert.equal(notTyped.code, 2, notTyped.out);
   assert.match(notTyped.out, /SIZE: not saved — "go" is under 8 characters: short words count only when they are the owner's whole newest message/);
-  const down = await say('--files', 'web/a.ts,Api/b.cs', '--names', 'a', '--down', below[0], '--words', 'go', '--transcript', log('size it down?', 'go'));
+  // A "go" he then overtook with another message is refused too.
+  const overtaken = await say('--files', 'web/a.ts,Api/b.cs', '--names', 'a', '--down', below[0], '--words', 'go', '--transcript', log('go', 'and also the export page'));
+  assert.equal(overtaken.code, 2, overtaken.out);
+  const down = await say('--files', 'web/a.ts,Api/b.cs', '--names', 'a', '--down', below[0], '--words', 'go', '--transcript', log('go'));
   assert.equal(down.code, 0, down.out);
   assert.match(down.out, new RegExp(`SIZE DOWN: ${tool} → ${below[0]} — the owner's words: "go"`));
   // Still refused with no words at all.
@@ -192,7 +210,24 @@ test('item 5: the owner\'s short reply is accepted: a one-word size-down and a o
   // The owner's Arabic go on the plan drops a background sentence too; a "No." still does not.
   const file = path.join(fx.dir, 'lines.md');
   fs.writeFileSync(file, text);
-  const go = spawnSync(process.execPath, [path.join(scripts, 'lines.mjs'), '--drop', 'T2', '--go', 'تم', '--out', file], { encoding: 'utf8', windowsHide: true });
+  // 2026-12-16 (Codex review PR 113, family 28, wave 2): the go on the plan counts only as his plain yes to the plan's
+  // saved question (ask-yn in the lines file's folder), right after Sanad's message that ends with it. The go alone, with
+  // no session log, drops nothing (NOT SURE).
+  const PLAN_Q = 'Go with this plan?';
+  // 2026-12-16 (Codex review PR 113, family 28, round 2): the question is saved for the plan (--for plan).
+  const plan = spawnSync(process.execPath, [path.join(scripts, 'notes.mjs'), 'ask-yn', '--question', PLAN_Q, '--for', 'plan', '--notes', fx.dir], { encoding: 'utf8', windowsHide: true });
+  assert.equal(plan.status, 0, plan.stdout + plan.stderr);
+  const alone = spawnSync(process.execPath, [path.join(scripts, 'lines.mjs'), '--drop', 'T2', '--go', 'تم', '--out', file], { encoding: 'utf8', windowsHide: true });
+  assert.equal(alone.status, 2, alone.stdout + alone.stderr);
+  assert.match(alone.stderr, /NOT SURE/);
+  assert.equal(fs.readFileSync(file, 'utf8'), text);
+  const planAt = Date.now() + 2000;
+  const planLog = path.join(fx.dir, 'plan-log.jsonl');
+  fs.writeFileSync(planLog, [
+    { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: `T2: background, no check\n${PLAN_Q}` }] }, timestamp: new Date(planAt).toISOString() },
+    { type: 'user', message: { role: 'user', content: 'تم' }, timestamp: new Date(planAt + 1000).toISOString(), origin: { kind: 'human' }, userType: 'external', promptId: 'plan' },
+  ].map((r) => JSON.stringify(r) + '\n').join(''));
+  const go = spawnSync(process.execPath, [path.join(scripts, 'lines.mjs'), '--drop', 'T2', '--go', 'تم', '--out', file, '--transcript', planLog], { encoding: 'utf8', windowsHide: true });
   assert.equal(go.status, 0, go.stderr);
   assert.match(fs.readFileSync(file, 'utf8'), /^T2\. \[dropped by the user: "background, no check; the owner's go on the plan: تم"\] Show it once$/m);
   const no = spawnSync(process.execPath, [path.join(scripts, 'lines.mjs'), '--drop', 'T1', '--go', 'No.', '--out', file], { encoding: 'utf8', windowsHide: true });

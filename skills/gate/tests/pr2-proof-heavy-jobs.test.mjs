@@ -1,5 +1,6 @@
 // PR 2 items 1 and 10 (D1): on this PC a proof (red-proof.mjs, --warm included) and a check run through evidence.mjs
 // are heavy jobs, one at a time: each waits while the other holds this PC, with or without a second PC.
+import './safe-env.mjs';
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

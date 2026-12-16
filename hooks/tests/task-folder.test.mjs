@@ -1,5 +1,6 @@
 // task-folder.mjs (2026-12-06, owner, part 2: "one folder per task on the other PC"): the name, the folder made beside the
 // clone as a git worktree, its packages linked or installed, its cleaning, and its removal, with real git in a temp folder.
+import '../../skills/gate/tests/safe-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';

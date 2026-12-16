@@ -8,6 +8,7 @@
 // does not wait for it."
 // Nothing here calls a model: briefs and plans are written and read, never run. Every repository, notes folder and state
 // folder is a fresh temp folder; the real ~/.claude is never read or written.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

@@ -8,6 +8,7 @@
 //   F4  the saved answer's one CI line is in the PR text and in `next`, once.
 //   F5  a text-only change says it runs no suite, in one line, with no CI line.
 // Everything runs in temp folders: no real state folder, session log or git setting is read or written.
+import './safe-env.mjs';
 import './neutral-git-config.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';

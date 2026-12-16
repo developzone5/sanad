@@ -7,6 +7,7 @@
 // RULE 2: "the plan names every change beyond the ticket in one list, and the builder adds nothing to that list after
 // my "go" without asking me."
 // The brief and the plan step are read from the real scripts' output, never from their source.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

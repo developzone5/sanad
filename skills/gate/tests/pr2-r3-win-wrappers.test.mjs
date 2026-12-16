@@ -6,6 +6,7 @@
 // detect (project.mjs), a named build (pre-review.mjs) and the proof's line for a Windows test machine (red-proof.mjs).
 // F11: a relative PATH entry (node_modules\.bin) was read from Sanad's own folder, not the child's.
 // The choice of program and words is unit-tested on every platform; the real starts run only on Windows.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

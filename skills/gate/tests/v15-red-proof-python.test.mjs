@@ -2,6 +2,7 @@
 // and keep every test file and test helper at the new state; run the proofs of one round together."
 // No Python is needed: the end-to-end proofs run a small node script that prints pytest-shaped output and fails or passes
 // by the files it reads, as pytest would on that code.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -126,10 +127,9 @@ test('[21a] a pytest failure is named by its own test name, also after it crosse
 
 test('[21a] a Python test file: its module and class tests are read, skipped and nested ones are not; the new ones match pytest names', () => {
   assert.equal(typeof m.pythonTests, 'function', 'red-proof.mjs reads Python test files');
+  // 2026-12-16 (Codex review PR 113, family 6, round 2): a sure file (no triple quote, no f-string) is read in full; the
+  // same file with a docstring is not sure, and is checked below.
   const text = lines(
-    '"""Module docstring.',
-    'def test_in_docstring():',
-    '"""',
     'import pytest',
     'import unittest',
     'from calc import add',
@@ -178,11 +178,19 @@ test('[21a] a Python test file: its module and class tests are read, skipped and
   const at = (s) => text.split('\n').findIndex((l) => l.includes(s)) + 1;
   assert.deepEqual(m.pythonTests(text, 'tests/test_calc.py'), [
     { file: 'tests/test_calc.py', line: at('def test_module_level'), titles: ['test_module_level'], suites: [] },
+    // Round 3: only the plainest skip line skips; `@pytest.mark.skip(reason=…)` runs (the bare one above TestSkipped skips).
+    { file: 'tests/test_calc.py', line: at('def test_skipped'), titles: ['test_skipped'], suites: [] },
     { file: 'tests/test_calc.py', line: at('def test_param'), titles: ['test_param'], suites: [] },
     { file: 'tests/test_calc.py', line: at('def test_async'), titles: ['test_async'], suites: [] },
     { file: 'tests/test_calc.py', line: at('def test_in_class'), titles: ['test_in_class'], suites: ['TestCalc'] },
     { file: 'tests/test_calc.py', line: at('def test_unittest'), titles: ['test_unittest'], suites: ['CalcCase'] },
   ]);
+  // Not sure (a docstring): every def test counts as a running test, the one in the docstring, the nested ones and the
+  // skipped ones too (more evidence asked, never less).
+  const unsure = lines('"""Module docstring.', 'def test_in_docstring():', '"""', text);
+  assert.deepEqual(m.pythonTests(unsure, 'tests/test_calc.py').map((t) => [...t.suites, ...t.titles].join('::')), ['test_in_docstring', 'test_nested',
+    'test_module_level', 'test_skipped', 'test_param', 'test_async', 'TestCalc::test_in_class', 'TestCalc::test_inner', 'TestSkipped::test_never',
+    'Helper::test_not_collected', 'CalcCase::test_unittest']);
   // The new tests of a change, and the old-code run's pytest names that make them red there.
   const base = lines('from calc import add', '', 'def test_older():', '    assert add(0, 0) == 0');
   const now = lines(base, 'def test_adds():', '    assert add(2, 3) == 5', '', 'class TestCalc:', '    def test_adds(self):', '        assert add(-1, -2) == -3');

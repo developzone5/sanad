@@ -4,6 +4,7 @@
 // as the second engine, as before. Item 4: the welcome carries the reply language rule (the developer's latest message;
 // simple Arabic with no English word inside an Arabic sentence).
 // Every run gets a temp home, plugin data, state folder and global git config; nothing real is read or written.
+import '../../skills/gate/tests/safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

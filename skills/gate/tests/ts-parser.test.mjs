@@ -2,6 +2,7 @@
 // TypeScript comes from the repository; these tests find one through the installer's end-to-end setting (git config
 // sanad.e2eRun "<repo>|<folder>|<command>") or SANAD_TEST_TYPESCRIPT (a typescript package folder). With none, the
 // TypeScript cases are skipped and say so.
+import { RUNNER_ENV } from './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -15,7 +16,9 @@ function findTypeScript() {
   const own = process.env.SANAD_TEST_TYPESCRIPT;
   if (own && fs.existsSync(path.join(own, 'package.json'))) return own;
   let setting = '';
-  try { setting = execFileSync('git', ['config', '--global', '--get-all', 'sanad.e2eRun'], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return ''; }
+  // 2026-12-16 (Codex review PR 113, family 10, round 3): the runner's own global setting, read only, with the runner's
+  // env (safe-env gives every other git call a test config without it).
+  try { setting = execFileSync('git', ['config', '--global', '--get-all', 'sanad.e2eRun'], { env: RUNNER_ENV, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return ''; }
   for (const line of setting.split(/\r?\n/).filter(Boolean)) {
     const [repo, folder] = line.split('|');
     // That folder, then the same folder in each work tree of its repository (as ts-parser.mjs looks).
