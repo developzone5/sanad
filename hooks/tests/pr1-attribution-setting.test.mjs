@@ -3,6 +3,7 @@
 // scan stays. setup.mjs leaves the user's attribution settings alone when the global setting is `allow`. Claude writing
 // any sanad.* key is still asked. Every case runs the real files on temporary repositories and a temporary home; the
 // user's real git config and ~/.claude are never read or written.
+import '../../skills/gate/tests/safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

@@ -3,6 +3,7 @@
 //   item 5 (D5): the plan is the one stop and the only place for a question; after the go nothing is asked;
 //   item 7 (D7): the plan names the linked tickets, and a clash when one names a place or a behaviour of this task;
 //   item 9 (D9): the plan names the jobs to start in the background while the owner reads it: warm, build, test brief.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

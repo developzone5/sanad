@@ -12,6 +12,7 @@
 //   item 11  the ready step prints `try-it.mjs find` and `try-it.mjs plan` before `push-check`.
 // Temp folders only: a home, a state folder, a temp folder and an empty git config of this test's own; no session id, and
 // a Codex home that does not exist, so Codex is never "on this machine" whatever PATH holds. No network, no time limit.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -167,7 +168,10 @@ test('[1.5.0 5, 8, 11, 14] a task split into two PRs walks from the plan stop to
   const refused = ok(runPrinted(askLine), 'ask with no plain entry');
   assert.match(refused, /^PLAIN MISSING: \[N1\] — it has no plain entry/m, refused);
   assert.doesNotMatch(refused, /^What happens:/m, refused);
+  // The plain entry names its note when the ask's template asks for it (the note's identity, beside its number).
+  const noteId = (/"N1": \{"note": "([0-9a-f]+)"/.exec(refused) || [])[1];
   write(`${notes}/plain-findings.json`, JSON.stringify({ N1: {
+    ...(noteId ? { note: noteId } : {}),
     happens: 'When a server has no limit setting, every order there is refused',
     who: 'Every customer who orders on that server',
     recommend: 'Stop the app at start with a clear message',
@@ -187,7 +191,7 @@ test('[1.5.0 5, 8, 11, 14] a task split into two PRs walks from the plan stop to
   ], rows.join('\n'));
   const ready = block(end, 'ready');
   const at = (re) => { const i = ready.findIndex((l) => re.test(l)); assert.ok(i >= 0, `${re} in the ready step:\n${ready.join('\n')}`); return i; };
-  const find = at(/^ {2}\$ node \S*try-it\.mjs find --repo \S+$/), tryPlan = at(/^ {2}\$ node \S*try-it\.mjs plan --repo \S+ --notes \S+ --account /), check = at(/^ {2}\$ node \S*sanad\.mjs push-check --repo \S+$/);
+  const find = at(/^ {2}\$ node \S*try-it\.mjs find --repo \S+$/), tryPlan = at(/^ {2}\$ node \S*try-it\.mjs plan --repo \S+ --notes \S+ --account /), check = at(/^ {2}\$ node \S*sanad\.mjs push-check --repo \S+(?: --base \S+)?$/);
   assert.ok(find < tryPlan && tryPlan < check, ready.join('\n'));
   assert.match(ok(runPrinted(commands([ready[find]])[0]), 'try-it find'), /^TRY-IT WAY: /m);
 
@@ -199,7 +203,8 @@ test('[1.5.0 5, 8, 11, 14] a task split into two PRs walks from the plan stop to
     const text = fs.readFileSync(`${notes}/${f}`, 'utf8').split(/\r?\n/);
     const at = text.indexOf(SERIES1[0]);
     assert.ok(at > 0 && SERIES1.every((l, i) => text[at + i] === l), `${f} carries the series block:\n${text.join('\n')}`);
-    assert.ok(text.some((l) => /^A finding that this block assigns to another PR of the series is checked against that PR's real diff/.test(l)), f);
+    // 2026-12-16 (Codex review PR 113, family 27): the rule is the recheck on the combined code, run by the reviewer itself.
+    assert.ok(text.some((l) => /^A finding that this block assigns to another PR of the series stays a note at its severity unless a recheck on the combined code/.test(l)), f);
   }
   const body = ok(tool('sanad.mjs', ['pr-body', '--repo', repo, '--notes', notes]), 'pr-body');
   assert.match(body, /^PR TEXT: the series block of now is at the top of \S+pr-body\.md \(PR text of a split task\)$/m, body);
@@ -217,24 +222,58 @@ test('[1.5.0 5, 8, 11, 14] a task split into two PRs walks from the plan stop to
   assert.match(moved, /^SPLIT: this task has 2 PRs, PR 2 is the current one$/m, moved);
   assert.match(moved, /^ {2}SET ASIDE: T1 \(PR 1\)$/m, moved);
   assert.equal(JSON.parse(fs.readFileSync(`${notes}/split.json`, 'utf8')).current, 2);
+  // 2026-12-16 (Codex review PR 113, family 25): check lines keep their numbers, so PR 1's place P1 (src/limit.mjs → C1)
+  // now names a check line set aside for PR 1, which closes no place of PR 2. The builder closes it as the split says.
+  assert.match(moved, /^ {2}PLACES: places\.md is not changed by the tool: close a place that only another PR changes as "none: set aside for a later part of this split task"/m, moved);
+  const limitPlace = (/^(?:[-*]\s+)?P(\d+)\b.*src\/limit\.mjs.*→\s*C1\s*$/m.exec(fs.readFileSync(`${notes}/places.md`, 'utf8')) || [])[1];
+  assert.ok(limitPlace, fs.readFileSync(`${notes}/places.md`, 'utf8'));
+  ok(tool('places.mjs', ['--close', `${notes}/places.md`, '--set', `P${limitPlace}=none: set aside for a later part of this split task`]), 'places close for PR 2');
   lines = ticketLines();
   assert.equal(lines.code, 1, lines.out);
   assert.match(lines.out, /^TICKET LINES: 0 of 1 covered · 1 set aside for other PRs \(split task\)$/m, lines.out);
   assert.match(lines.out, /^ {2}– T1 set aside for PR 1 of 2 \(split task\)$/m, lines.out);
   assert.match(lines.out, /^ {2}✗ L2 "T2: The order page shows the limit as a number of items\." — no test quotes it/m, lines.out);
   assert.doesNotMatch(lines.out, /✗ L1/, lines.out);
-  write(`${repo}/src/page.mjs`, "import { orderLimit } from './limit.mjs';\nexport const limitText = (env) => `Up to ${orderLimit(env)} items`;\n");
-  write(`${repo}/src/page.test.mjs`, `import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { limitText } from './page.mjs';\n// ${T2}\ntest('[C1] the order page shows the limit as a number of items', () => {\n  assert.equal(limitText({ ORDER_LIMIT: '25' }), 'Up to 25 items');\n});\n`);
-  git('add', 'src/page.mjs', 'src/page.test.mjs'); git('commit', '-qm', 'feat: the order page shows the limit');
-  lines = ticketLines();
-  assert.equal(lines.code, 0, lines.out);
-  assert.match(lines.out, /^ {2}✓ L2 "T2: The order page shows the limit as a number of items\." → src\/page\.test\.mjs:4$/m, lines.out);
-  assert.match(lines.out, /^ {2}– T1 set aside for PR 1 of 2 \(split task\)$/m, lines.out);
-  ok(runPrinted(commands(block(next(), 'self-read')).find((c) => /sanad\.mjs self-read /.test(c)), { FOUND: 'none' }), 'self-read of PR 2');
-  // The next round's review brief, built for PR 2 from the printed line: it reviews T2 only.
-  const round = commands(block(next(), 'fix-round')).find((c) => /review-brief\.mjs --recheck /.test(c));
-  assert.ok(round, said[said.length - 1]);
-  ok(runPrinted(round.replace(' --recheck ', ' ')), 'the brief of PR 2');
+  // 2026-12-16 (Codex review PR 113, family 24): PR 2 walks its own steps from its own plan stop; PR 1's pins, seat runs
+  // and records are not PR 2's. The review line is run as printed (the --recheck was taken off here before, which hid that
+  // PR 1's pins made PR 2's review a re-check of PR 1's round): PR 2's first round is a full round, pinned under PR 2.
+  let pr2Code = false, pr2Review = null;
+  const pr2Steps = [];
+  for (let i = 0; i < 12 && !pr2Review; i++) {
+    const out = next();
+    const ids = [...out.matchAll(/^STEP (\S+) /gm)].map((m) => m[1]);
+    pr2Steps.push(ids.join(' '));
+    const cmds = (id) => commands(block(out, id));
+    pr2Review = ids.flatMap(cmds).find((c) => /review-brief\.mjs --(?:pin|recheck) /.test(c)) || null;
+    if (pr2Review) break;
+    if (ids.includes('size')) {
+      ok(runPrinted(cmds('size').find((c) => /sanad\.mjs size /.test(c)), { 'PLANNED-FILES': 'src/page.mjs', NAMES: 'limitText' }), 'size of PR 2');
+      const places = cmds('size').find((c) => /plan-places\.mjs --save /.test(c));
+      if (places) ok(runPrinted(places), 'plan places of PR 2');
+      continue;
+    }
+    if (ids.includes('tests-fix') && !pr2Code) {
+      write(`${repo}/src/page.mjs`, "import { orderLimit } from './limit.mjs';\nexport const limitText = (env) => `Up to ${orderLimit(env)} items`;\n");
+      // 2026-12-16 (Codex review PR 113, family 25): check line numbers never change, so T2's check line is C2 in PR 2 too.
+      write(`${repo}/src/page.test.mjs`, `import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { limitText } from './page.mjs';\n// ${T2}\ntest('[C2] the order page shows the limit as a number of items', () => {\n  assert.equal(limitText({ ORDER_LIMIT: '25' }), 'Up to 25 items');\n});\n`);
+      git('add', 'src/page.mjs', 'src/page.test.mjs'); git('commit', '-qm', 'feat: the order page shows the limit');
+      pr2Code = true;
+      lines = ticketLines();
+      assert.equal(lines.code, 0, lines.out);
+      assert.match(lines.out, /^ {2}✓ L2 "T2: The order page shows the limit as a number of items\." → src\/page\.test\.mjs:4$/m, lines.out);
+      assert.match(lines.out, /^ {2}– T1 set aside for PR 1 of 2 \(split task\)$/m, lines.out);
+      continue;
+    }
+    if (ids.includes('self-read')) { ok(runPrinted(cmds('self-read').find((c) => /sanad\.mjs self-read /.test(c)), { FOUND: 'none' }), 'self-read of PR 2'); continue; }
+    if (ids.includes('proof')) { assert.match(ok(runPrinted(cmds('proof').find((c) => /red-proof\.mjs /.test(c))), 'proof of PR 2'), /^RED-PROOF: PROVED ✓/m); continue; }
+    break;
+  }
+  assert.ok(pr2Code && pr2Review, `PR 2 reaches its review with its code:\n${pr2Steps.join('\n')}\n${said[said.length - 1]}`);
+  const pr2Brief = ok(runPrinted(pr2Review), 'the brief of PR 2');
+  assert.match(pr2Brief, /^PIN: round \d+ /m, pr2Brief);
+  const pr2Pins = JSON.parse(fs.readFileSync(`${notes}/review-pin.json`, 'utf8')).pins;
+  assert.deepEqual(pr2Pins.map((p) => [p.kind, p.pr]), [['full', 1], ['full', 2]], JSON.stringify(pr2Pins));
+  assert.equal(pr2Pins[1].commit, git('rev-parse', 'HEAD'));
   const SPLIT2 = 'SPLIT: this task has 2 PRs; this is PR 2. Review only these ticket lines: T2; lines of other PRs are set aside, not findings.';
   for (const f of ['brief.md', 'brief-fresh.md']) {
     const text = fs.readFileSync(`${notes}/${f}`, 'utf8').split(/\r?\n/);
@@ -245,6 +284,6 @@ test('[1.5.0 5, 8, 11, 14] a task split into two PRs walks from the plan stop to
   // The order of the walk: the split line at the plan stop, the code, the review, the end list, try-it, the push check.
   const all = said.join('\n');
   const first = (re) => { const i = all.search(re); assert.ok(i >= 0, String(re)); return i; };
-  const order = [/split\.mjs --notes \S+ --prs <N>/, /^STEP tests-fix /m, /^STEP review /m, /notes\.mjs ask --repo /, /try-it\.mjs find /, /sanad\.mjs push-check /, /^STEP fix-round /m].map(first);
+  const order = [/split\.mjs --notes \S+ --prs <N>/, /^STEP tests-fix /m, /^STEP review /m, /notes\.mjs ask --repo /, /try-it\.mjs find /, /sanad\.mjs push-check /].map(first);
   assert.deepEqual([...order].sort((a, b) => a - b), order, 'the printed steps come in the order of the walk');
 });

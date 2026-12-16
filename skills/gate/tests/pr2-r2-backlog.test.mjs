@@ -3,6 +3,7 @@
 // from words that end like one. Every repository and folder here is a fake one in a temp folder. The race test holds
 // the lock itself and asks with no wait: no sleep, no child process. The N15 test needs a file symbolic link, which
 // Windows gives only with a right most accounts lack, so it is skipped there.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

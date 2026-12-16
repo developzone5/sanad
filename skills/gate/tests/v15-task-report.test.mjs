@@ -4,6 +4,7 @@
 // 2026-12-15 (owner, 1.5.0 item 25): "Report the context used per stage in the task report."
 // Every timer, notes folder and session log here is a fake one in a fresh temp folder; the state folder is a temp one too,
 // so the real ~/.claude folder is never read. The minutes come from fixed timestamps (data), never from a measured wait.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -127,10 +128,12 @@ test('[1.5.0 item 25] the report shows the context each stage added, from the ma
   const text = m.taskReport(task({ size: 'medium' }), { transcript: sessionLog() });
   assert.match(text, /^TASK REPORT: usage — /m, text);
   assert.match(text, /^TASK REPORT: context by stage \(tokens the stage added to the session's context\) — code 5,000 · review 500 · plan 1,000 · largest context 9,000$/m, text);
-  // The same from the repository's session logs (the transcripts list), with a log of another day not counted.
+  // The same with the repository's session logs (the transcripts list) beside this session's own log: the context is read
+  // from the own log only (2026-12-16, family 15, round 2), another log never adds to it.
   const other = path.join(fresh('projects'), 'other.jsonl');
   fs.writeFileSync(other, JSON.stringify({ type: 'assistant', timestamp: '2026-12-01T10:00:00.000Z', requestId: 'x', message: { id: 'mx', usage: ctx(90000, 0, 0) } }) + '\n');
-  const many = m.taskReport(task(), { transcripts: [sessionLog(), other] });
+  const log = sessionLog();
+  const many = m.taskReport(task(), { transcript: log, transcripts: [log, other] });
   assert.match(many, /^TASK REPORT: context by stage \(tokens the stage added to the session's context\) — code 5,000 · review 500 · plan 1,000 · largest context 9,000$/m, many);
 });
 
@@ -147,8 +150,13 @@ test('[1.5.0 item 25] a stage with no reply in its time is "not read", never 0; 
 });
 
 test('[1.5.0 items 10 and 25] the timer command prints the PR lines and the context line', () => {
-  const split = { prs: 2, current: 2, lines: {}, starts: { 1: T('10:00'), 2: T('10:45') } };
-  const r = spawnSync(process.execPath, [script, 'task-report', task({ size: 'big', split }), '--transcript', sessionLog()], { encoding: 'utf8', windowsHide: true, env: { ...process.env } });
+  const split = { prs: 2, current: 2, lines: { T1: 1, T2: 2 }, starts: { 1: T('10:00'), 2: T('10:45') } };
+  // Codex re-check (family 23): on a split task the size is the current PR's own record (size-pr2.json), never size.txt;
+  // the split is a whole map (every PR a ticket line of lines.md), as split.mjs reads it.
+  const notes = task({ size: 'small', split });
+  fs.writeFileSync(path.join(notes, 'lines.md'), '# Lines\n\nT1. Fix the title\nT2. Show it once\n');
+  fs.writeFileSync(path.join(notes, 'size-pr2.json'), JSON.stringify({ pr: 2, saved: 'big' }) + '\n');
+  const r = spawnSync(process.execPath, [script, 'task-report', notes, '--transcript', sessionLog()], { encoding: 'utf8', windowsHide: true, env: { ...process.env } });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /^TASK REPORT: time — 80 min wall \(Sanad working 60, waiting for the owner 10, .* aim for a big task: 45 to 55 min of work per PR/m, r.stdout);
   assert.match(r.stdout, /^TASK REPORT: PR 1 of 2 — 45 min wall \(Sanad working 35, waiting for the owner 10\)$/m, r.stdout);

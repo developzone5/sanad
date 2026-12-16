@@ -1,6 +1,7 @@
 // 2026-12-08 (owner, last fix part 2, C2 C3 C5; test 11 problems 2, 4 and 8): start run again keeps what is written; the
 // test command is saved before its files exist and a fix file named from the side's folder is stored from the top; a
 // squash that keeps the tree keeps the self-read; two commits are said before the round starts any check.
+import './safe-env.mjs';
 import './neutral-git-config.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';

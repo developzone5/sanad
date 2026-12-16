@@ -36,26 +36,68 @@
 // order" and does not make the verdict "do not merge" by itself. When that PR does not exist yet or its diff does not close
 // the finding, the finding stays a blocker, with one line saying so. The reviewer never takes the block's word without the
 // diff."
-//   pr-findings.mjs close --file <findings.json> --id F<n> --repo <repo> --pr <this PR's address> --by <m> [--head <ref>]
+//   pr-findings.mjs close --file <findings.json> --id F<n> --repo <repo> --pr <this PR's address> --by <m>
+//                         [--combined <tree> --result gone|still --how "<what the recheck read>"]
 //   runs series.mjs closes for the finding's own place. CLOSED BY: the finding is saved as closed by PR #m and the report
 //   prints "closed by PR #m; merge together or in order" and the merge-order line. Anything else: nothing is saved, the
 //   finding stays a blocker and the line says why (exit 1).
+// 2026-12-16 (Codex review PR 113, family 27; owner update): CLOSED BY comes only from the reviewer's own recheck of the
+// finding on the combined code of this PR and the open sibling PR (--combined, --result gone, --how), never from the
+// sibling's diff text. Every close run first deletes the finding's old closed-by mark. Round 2: the verdict counts only on
+// the combined tree this finding's own first close run named, and the report shows the merge order of now.
 //
 // 2026-12-15 (owner, 1.6.0 item 8): "A finding that both reviewers confirmed is never lowered by the main session. A
 // confirmed bug cannot become a question. Only a separate checking session can dismiss a finding, with file and line."
 //   add ... --by <reviewer>:<severity>[,<reviewer>:<severity>]   the reviewers whose reports hold the finding, each with the
-//       severity it gave. When two different reviewers gave it P0, P1 or P2, the finding is confirmed: --severity may not
-//       be lower than the less severe of their two (P0 above P1 above P2 above release), so a confirmed bug is never
-//       recorded as a release question. Refused, nothing recorded.
-//   dismiss --file <findings.json> --id F<n> --session <the checking session> --at <file:line> --why "<why>"
-//       the one way a finding leaves the verdict. The session is a checking session: never empty, never the main session,
-//       never one of the reviewers that reported it. The report prints it as dismissed, with the session, the place and why.
+//       severity it gave. 2026-12-16 (Codex review PR 114, family 47): --severity may not be lower than the most severe any
+//       of them gave (P0 above P1 above P2 above release), and a saved finding counts at that severity whatever is saved;
+//       a flag given twice is refused; a P0 to P2 finding that names no reviewer gives NOT COMPLETE, never MERGE.
+//   dismiss --file <findings.json> --id F<n> --repo <the review worktree> --session <the check stage> --at <file:line> --why "<why>"
+//       the one way a finding leaves the verdict. 2026-12-16 (family 48): once only; the session is a check stage that
+//       finished on the record's commit (review-reply.mjs stage start|end --kind check), never a reviewer that reported it;
+//       the file and line exist in that commit. The report prints it as dismissed, with the session, the place and why.
 //   verdict --file <findings.json>   prints the verdict the findings give (verdictOf): DO NOT MERGE while a P0 or P1 is open
 //       (not dismissed, not closed by another PR of the series), NOT COMPLETE while one of them is still code only, else MERGE.
+//       2026-12-16 (families 46, 49): MERGE only on the record the review plan opened for its commit (a missing file or a
+//       file no plan opened is NOT COMPLETE), and with a sibling PR's closure only as "MERGE only with PR #x" and its
+//       MERGE ORDER line.
+//   2026-12-16 (Codex review PR 114, round 3, families 46 to 49, 53): --by names every reviewer stage of the review, each
+//       once, with its severity or "none", and at least one with a severity; a dismissal counts only on the record's own
+//       commit, by a finished check stage of that name, one finding per check; a closure counts only when its recheck read
+//       this PR at the reviewed commit; verdict also reads the stage record (reviewers, tests, a proof stage per confirmed
+//       finding) and a findings file that is not well formed gives NOT COMPLETE; every write runs under <file>.lock.
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { closes } from './series.mjs';
+import { unfinished } from './review-reply.mjs';
+import { PLAN_FILE } from './review-level.mjs';
+
+// 2026-12-16 (Codex review PR 114, family 46): the review record. review-level.mjs plan --notes opens it for the full
+// commit id it reviews: <notes>/review-stages.json { at, stages } and <notes>/findings-<at>.json. Only that pair counts.
+// Round 3 (Codex check f114find): the standalone verdict reads the plan and the stage record too (review-reply.mjs
+// unfinished), so MERGE needs every planned stage finished, as the bot's reply does; every write takes the record's lock
+// (<findings>.lock) and reads the record again inside it, so no writer saves over another's finding or dismissal; a record
+// that is not well formed gives NOT COMPLETE and is never written over.
+export const STAGES_FILE = 'review-stages.json';
+/** Round 3 (family 46): the one key of a stage or reviewer name: NFKC, no invisible format characters, spaces collapsed,
+ *  lower case ("claude", "Claude " and "claude​" are one reviewer). */
+export const nameKey = (name) => String(name ?? '').normalize('NFKC').replace(/\p{Cf}/gu, '').replace(/\s+/g, ' ').trim().toLowerCase();
+/** The words of a name's key, for "the stage named for F1" and "the reviewer claude in the stage claude review". */
+export const nameWords = (name) => nameKey(name).split(/[^\p{L}\p{N}_]+/u).filter(Boolean);
+const HASH = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+/** The stage record in <notes>: { at, stages, raw }; at is '' when no plan opened one there. */
+export function readRecord(notes) {
+  let d = null;
+  try { d = JSON.parse(fs.readFileSync(path.join(notes, STAGES_FILE), 'utf8')); } catch { /* no record */ }
+  return { at: d && HASH.test(String(d.at)) ? d.at : '', stages: d && Array.isArray(d.stages) ? d.stages.filter((s) => s && typeof s === 'object') : [], raw: d || {} };
+}
+/** The commit a findings file is the record of, or '' (a file no plan opened, or one of another commit). */
+export function recordCommit(file) {
+  const { at } = readRecord(path.dirname(path.resolve(file)));
+  return at && path.basename(file) === `findings-${at}.json` && fs.existsSync(file) ? at : '';
+}
 
 export const SEVERITIES = ['P0', 'P1', 'P2'];
 // A question to answer before production: its own value, never P0, P1 or P2.
@@ -78,39 +120,82 @@ const rankOf = (s) => RANK.indexOf(String(s).toUpperCase() === 'RELEASE' ? RELEA
 // Names that are never a separate checking session.
 const NOT_A_CHECKER = /^(?:main|main[\s_-]*session|this[\s_-]*session|me|self|author|reporter|reviewer)$/i;
 
-/** --by "claude:P1,codex:P0" → [{ by: 'claude', severity: 'P1' }, …]; throws on anything not plain. */
+/** --by "claude:P1,codex:P0" → [{ by: 'claude', severity: 'P1' }, …]; throws on anything not plain. Round 3 (family 47):
+ *  `none` says a reviewer of this review did not report the finding (add names every reviewer of the review). */
 export function parseBy(text) {
   const out = [];
   for (const part of String(text || '').split(',').map((s) => s.trim()).filter(Boolean)) {
-    const m = /^([A-Za-z0-9_.-]+)\s*:\s*(P[012])$/i.exec(part);
-    if (!m) throw new Error(`REFUSED: --by takes <reviewer>:<severity> pairs such as claude:P1,codex:P1, not "${part}"\nNothing recorded.`);
-    out.push({ by: m[1], severity: m[2].toUpperCase() });
+    const m = /^([^:]+?)\s*:\s*(P[012]|none)$/i.exec(part);
+    if (!m || !nameKey(m[1])) throw new Error(`REFUSED: --by takes <reviewer>:<severity> pairs such as claude:P1,codex:P1, not "${part}"\nNothing recorded.`);
+    if (out.some((r) => nameKey(r.by) === nameKey(m[1]))) throw new Error(`REFUSED: --by names the reviewer ${m[1].trim()} twice\nNothing recorded.`);
+    out.push({ by: m[1].trim(), severity: m[2].toLowerCase() === 'none' ? 'none' : m[2].toUpperCase() });
   }
   if (!out.length) throw new Error('REFUSED: --by names no reviewer\nNothing recorded.');
+  if (!out.some((r) => SEVERITIES.includes(r.severity))) throw new Error('REFUSED: --by names no reviewer that reported it: at least one gives its severity\nNothing recorded.');
   return out;
 }
 
-/** The lowest severity a finding may be recorded at: the less severe of two different reviewers' severities; '' if not confirmed. */
+/** Family 47: the lowest severity a finding may be recorded at: the most severe any reviewer gave; '' with no reviewer. */
 export function floorOf(by = []) {
-  const best = new Map();
-  for (const r of by) {
-    const k = r.by.toLowerCase();
-    if (!best.has(k) || rankOf(r.severity) < rankOf(best.get(k))) best.set(k, r.severity);
-  }
-  if (best.size < 2) return '';
-  const sorted = [...best.values()].sort((a, b) => rankOf(a) - rankOf(b));
-  return sorted[1];
+  return by.map((r) => r.severity).filter((s) => SEVERITIES.includes(s)).sort((a, b) => rankOf(a) - rankOf(b))[0] || '';
 }
-export const USAGE = 'Usage: pr-findings.mjs add --file <findings.json> --severity P0|P1|P2 --where <file:line> --text "<the finding>" --verified session|test|repro|code-only [--session <its own checking session>] [--how "<test file or repro steps and result>"]\n       pr-findings.mjs add --file <findings.json> --severity release --where <file:line> --text "<the question>" --fact "<the fact that would make it P1>" --searched "<the files and folders searched>"\n       pr-findings.mjs skip --file <findings.json> --step "<the step that did not run>" --why "<why>"\n       pr-findings.mjs close --file <findings.json> --id F<n> --repo <repo> --pr <this PR\'s address> --by <m> [--head <ref>]\n       pr-findings.mjs dismiss --file <findings.json> --id F<n> --session <the checking session> --at <file:line> --why "<why>"\n       pr-findings.mjs verdict --file <findings.json>\n       pr-findings.mjs report --file <findings.json>\n       (add takes --by <reviewer>:<severity>[,<reviewer>:<severity>]: the reviewers that reported the finding)';
+const sevOf = (f) => { const top = floorOf(Array.isArray(f.by) ? f.by.filter(Boolean) : []); return top && (rankOf(f.severity) < 0 || rankOf(top) < rankOf(f.severity)) ? top : f.severity; };
+export const USAGE = 'Usage: pr-findings.mjs add --file <findings.json> --severity P0|P1|P2 --where <file:line> --text "<the finding>" --verified session|test|repro|code-only [--session <its own checking session>] [--how "<test file or repro steps and result>"]\n       pr-findings.mjs add --file <findings.json> --severity release --where <file:line> --text "<the question>" --fact "<the fact that would make it P1>" --searched "<the files and folders searched>"\n       pr-findings.mjs skip --file <findings.json> --step "<the step that did not run>" --why "<why>"\n       pr-findings.mjs close --file <findings.json> --id F<n> --repo <repo> --pr <this PR\'s address> --by <m> [--combined <tree> --result gone|still --how "<what the recheck read>"]\n       pr-findings.mjs dismiss --file <findings.json> --id F<n> --repo <the review worktree> --session <the check stage> --at <file:line> --why "<why>"\n       pr-findings.mjs verdict --file <findings.json>\n       pr-findings.mjs report --file <findings.json>\n       (add takes --by <reviewer>:<severity>[,<reviewer>:<severity>]: the reviewers that reported the finding)';
 
+// Round 3 (Codex check f114find, families 46 and 47): a saved severity is read in any case (p1 is P1); anything else is
+// no severity.
+const sevName = (s) => { const t = String(s ?? '').trim(); return /^P[012]$/i.test(t) ? t.toUpperCase() : t.toLowerCase() === RELEASE ? RELEASE : ''; };
+const byName = (s) => (String(s ?? '').trim().toLowerCase() === 'none' ? 'none' : SEVERITIES.includes(sevName(s)) ? sevName(s) : '');
+const isObject = (x) => Boolean(x) && typeof x === 'object' && !Array.isArray(x);
+/** Why a saved findings record is not well formed, or '' (round 3, family 46: `{}` or findings kept as an object read as a
+ *  clean review). */
+function malformedWhy(d) {
+  if (!isObject(d)) return 'it is no object';
+  if (!Array.isArray(d.findings)) return 'its findings are no list';
+  if (d.skipped !== undefined && !Array.isArray(d.skipped)) return 'its skipped steps are no list';
+  for (const [i, f] of d.findings.entries()) {
+    const at = `finding ${i + 1}`;
+    if (!isObject(f)) return `${at} is no object`;
+    const sev = sevName(f.severity);
+    if (!sev) return `${at} has no severity P0, P1, P2 or release`;
+    if (typeof f.where !== 'string' || typeof f.text !== 'string') return `${at} has no place or text`;
+    if (sev !== RELEASE && !Object.hasOwn(VERIFIED, f.verified)) return `${at} does not say how it was verified`;
+    if (f.by !== undefined && (!Array.isArray(f.by) || f.by.some((r) => !isObject(r) || !nameKey(r.by) || !byName(r.severity)))) return `${at} has a reviewer list that is not plain`;
+    for (const k of ['closedBy', 'dismissed']) if (f[k] !== undefined && !isObject(f[k])) return `${at} has a ${k} mark that is no object`;
+  }
+  for (const [i, s] of (d.skipped || []).entries()) if (!isObject(s) || typeof s.step !== 'string' || typeof s.why !== 'string') return `skipped step ${i + 1} is not plain`;
+  return '';
+}
 function read(file) {
   if (!fs.existsSync(file)) return { findings: [], skipped: [] };
-  const data = JSON.parse(fs.readFileSync(file, 'utf8'));
-  return { findings: Array.isArray(data.findings) ? data.findings : [], skipped: Array.isArray(data.skipped) ? data.skipped : [] };
+  let d;
+  try { d = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return { findings: [], skipped: [], malformed: 'it is not JSON' }; }
+  const bad = malformedWhy(d);
+  if (bad) return { findings: [], skipped: [], malformed: bad };
+  const findings = d.findings.map((f) => {
+    const g = { ...f, severity: sevName(f.severity), ...(f.by ? { by: f.by.map((r) => ({ ...r, by: String(r.by).trim(), severity: byName(r.severity) })) } : {}) };
+    return { ...g, severity: sevOf(g) };
+  });
+  return { findings, skipped: d.skipped || [] };
 }
 function save(file, data) {
   fs.mkdirSync(path.dirname(path.resolve(file)), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n');
+  const temp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(temp, JSON.stringify({ findings: data.findings, skipped: data.skipped }, null, 2) + '\n');
+  fs.renameSync(temp, file);
+}
+/** Round 3 (family 48): one writer at a time. Every command that writes runs inside this lock and reads the record again
+ *  inside it, so two dismissals, or a dismissal and an add, never save over each other. */
+function locked(file, fn) {
+  const lock = `${path.resolve(file)}.lock`;
+  fs.mkdirSync(path.dirname(lock), { recursive: true });
+  for (const until = Date.now() + 120000; ;) {
+    try { fs.closeSync(fs.openSync(lock, 'wx')); break; } catch (e) {
+      if (e.code !== 'EEXIST' || Date.now() > until) throw new Error(`REFUSED: the findings record is busy (${lock}); nothing recorded. Remove that file only when no findings command runs.`);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+    }
+  }
+  try { return fn(); } finally { fs.rmSync(lock, { force: true }); }
 }
 
 /** Each finding with the value the report prints: a P0 or P1 without a checking session of its own is code only. */
@@ -135,17 +220,75 @@ export function judge(findings) {
   });
 }
 
-/** The report lines: each finding with its value, then every step that did not run. */
-export function report(data) {
+// 2026-12-16 (Codex review PR 113, family 27, round 2): a saved closed-by mark is shown only after GitHub is asked again,
+// now, through series.mjs closes with the saved recheck: the sibling still open, and the combined code of now the very tree
+// the reviewer rechecked. Anything else (a mark without that record, GitHub not answering, the sibling closed or merged, a
+// head that moved) shows no closure: the finding stays a blocker, with that line. { ok: true } or { ok: false, line }.
+// Round 2 recheck: { ok: true, order } carries the MERGE ORDER line GitHub gives now; the saved one is never shown.
+// Round 3 (Codex check f114find, families 49 and 53): the only merge-order line that counts is series.mjs's own, of this PR
+// and the closing PR, each once; anything else (another PR, a line break, a path) is no merge order.
+const ORDER_LINE = /^MERGE ORDER: merge them together, or in order: PR #(\d+) \(PR \d+ of \d+\), then PR #(\d+)(?: \(PR \d+ of \d+\))?$/;
+const prOf = (url) => Number((/\/pull\/(\d+)$/.exec(String(url || '')) || [])[1] || 0);
+/** `at`: the commit the findings record reviews ('' for a file no plan opened): the recheck must have read that commit. */
+function stillClosed(f, at = '') {
+  const c = f.closedBy;
+  if (!c.repo || !c.thisPr || !c.combined || !c.how) return { ok: false, line: 'the saved mark holds no recheck to ask GitHub about again' };
+  try {
+    const r = closes({ repo: c.repo, pr: c.thisPr, by: c.pr, where: f.where, combined: c.combined, result: 'gone', how: c.how });
+    if (!r.closed) return { ok: false, line: r.line };
+    // Round 3 (family 49): a recheck of another commit of this PR never closes the reviewed commit's finding.
+    if (at && (!r.heads || r.heads.pr !== at)) return { ok: false, line: `the recheck read PR #${prOf(c.thisPr)} at ${String(r.heads && r.heads.pr || 'an unknown head').slice(0, 12)}, not the reviewed commit ${at.slice(0, 12)}` };
+    const order = r.lines.find((l) => l.startsWith('MERGE ORDER:')) || '';
+    const m = ORDER_LINE.exec(order);
+    const both = m ? [Number(m[1]), Number(m[2])].sort((a, b) => a - b).join() : '';
+    if (!m || both !== [prOf(c.thisPr), Number(c.pr)].sort((a, b) => a - b).join() || m[1] === m[2]) return { ok: false, line: 'GitHub gave no merge order of this PR and the closing PR' };
+    return { ok: true, order };
+  } catch (e) { return { ok: false, line: `the closure could not be checked again (${String(e && e.message || e).split(/\r?\n/)[0]})` }; }
+}
+
+// 2026-12-16 (round 2, families 27 and 49): the report and the verdict read a closed-by mark the same way: GitHub is asked
+// again now; a mark that still holds keeps the MERGE ORDER line of now, any other loses its mark and says why.
+// Round 3 (Codex check f114find, family 48): a saved dismissal counts only when the record of now holds its check stage,
+// finished, on the record's commit, and that check dismissed no other finding; any other loses its mark and says why.
+function judgedNow(findings, record = { at: '', stages: [] }) {
+  const checks = new Set(record.stages.filter((s) => s.kind === 'check' && s.end && s.status === 'done').map((s) => nameKey(s.name)));
+  const uses = new Map();
+  for (const f of findings) if (f.dismissed) uses.set(nameKey(f.dismissed.session), (uses.get(nameKey(f.dismissed.session)) || 0) + 1);
+  return judge(findings).map((f) => {
+    let g = f;
+    if (g.dismissed) {
+      const k = nameKey(g.dismissed.session);
+      const why = !record.at || g.dismissed.commit !== record.at ? 'it was not made on this record\'s commit'
+        : !checks.has(k) ? 'no finished check stage of that name in this record'
+          : uses.get(k) > 1 ? 'that check dismissed more than one finding; each needs a check of its own' : '';
+      if (why) { const { dismissed, ...rest } = g; g = { ...rest, notDismissed: `dismissal by "${dismissed.session}" does not count now: ${why}` }; }
+    }
+    if (!g.closedBy) return g;
+    const now = stillClosed(g, record.at);
+    if (now.ok) return { ...g, closedBy: { ...g.closedBy, order: now.order } };
+    const { closedBy, ...rest } = g;
+    return { ...rest, notClosed: `not closed by PR #${closedBy.pr} now — ${now.line}` };
+  });
+}
+
+/** The report lines: each finding with its value, then every step that did not run. `record`: the stage record the
+ *  findings are read with (readFindings gives it). */
+export function report(data, record = data.record) {
+  if (data.malformed) return `PR FINDINGS: the findings record is not well formed (${data.malformed}); no verdict comes from it`;
   const questions = data.findings.filter((f) => f.severity === RELEASE);
-  const judged = judge(data.findings.filter((f) => f.severity !== RELEASE));
+  const judged = judgedNow(data.findings.filter((f) => f.severity !== RELEASE), record);
   const lines = [`PR FINDINGS: ${judged.length}`];
   for (const f of judged) {
     lines.push(`${f.id} · severity ${f.severity} · ${f.where} · verified: ${VERIFIED[f.shown]}${f.shown === 'session' ? ` (${f.session})` : ''}${f.how ? ` — ${f.how}` : ''}`);
     lines.push(`   ${f.text}`);
     if (f.closedBy) lines.push(`   closed by PR #${f.closedBy.pr}; merge together or in order — not "do not merge" by itself`);
-    if (f.by && f.by.length) lines.push(`   reported by ${f.by.map((r) => `${r.by} (severity ${r.severity})`).join(', ')}${floorOf(f.by) ? `; confirmed by two reviewers, never recorded below severity ${floorOf(f.by)}` : ''}`);
+    if (f.notClosed) lines.push(`   ${f.notClosed}`);
+    if (f.by && f.by.length) {
+      const gave = f.by.filter((r) => r.severity !== 'none'), none = f.by.filter((r) => r.severity === 'none');
+      lines.push(`   reported by ${gave.map((r) => `${r.by} (severity ${r.severity})`).join(', ')}${none.length ? `; ${none.map((r) => r.by).join(', ')} did not report it` : ''}${floorOf(f.by) ? `; never recorded below severity ${floorOf(f.by)}` : ''}`);
+    }
     if (f.dismissed) lines.push(`   dismissed by the checking session "${f.dismissed.session}" at ${f.dismissed.at} — ${f.dismissed.why}`);
+    if (f.notDismissed) lines.push(`   ${f.notDismissed}`);
   }
   // 2026-12-15 (owner, 1.5.0 item 49): the findings a later PR of the series closes, checked against its real diff.
   const closed = judged.filter((f) => f.closedBy);
@@ -176,23 +319,44 @@ export function report(data) {
  * dismissed, questions }: blockers are the open P0 and P1 findings, in order; codeOnly those of them still code only
  * (full-pr-review.md, After the reports, item 5: the review is not complete while one is open).
  */
-export function verdictOf(data) {
+export function verdictOf(data, record = data.record) {
+  // Round 3 (family 46): a record that is not well formed is no clean review.
+  if (data.malformed) return { verdict: 'NOT COMPLETE', blockers: [], codeOnly: [], unsure: ['the findings record is not well formed'], closed: [], withPrs: '', orders: [], dismissed: [], questions: [], real: [], malformed: data.malformed };
   const questions = data.findings.filter((f) => f.severity === RELEASE);
-  const judged = judge(data.findings.filter((f) => f.severity !== RELEASE));
-  const open = judged.filter((f) => OWN_SESSION.includes(f.severity) && !f.dismissed && !f.closedBy);
+  const judged = judgedNow(data.findings.filter((f) => f.severity !== RELEASE), record);
+  // 2026-12-16 (Codex review PR 114, family 49): a closed-by mark counts only with its MERGE ORDER line, which every
+  // verdict then names (withPrs, orders); round 2: the line GitHub gives now (judgedNow), never the saved one.
+  // Family 47: a finding that names no reviewer leaves the verdict not sure.
+  const isClosed = (f) => Boolean(f.closedBy) && ORDER_LINE.test(String(f.closedBy.order || ''));
+  const open = judged.filter((f) => OWN_SESSION.includes(f.severity) && !f.dismissed && !isClosed(f));
   const codeOnly = open.filter((f) => f.shown === 'code-only');
-  const verdict = codeOnly.length ? 'NOT COMPLETE' : open.length ? 'DO NOT MERGE' : 'MERGE';
-  return { verdict, blockers: open, codeOnly, closed: judged.filter((f) => f.closedBy), dismissed: judged.filter((f) => f.dismissed), questions };
+  const unsure = judged.filter((f) => !(Array.isArray(f.by) && f.by.some((r) => SEVERITIES.includes(r.severity)))).map((f) => `${f.id} names no reviewer that reported it (--by)`);
+  // Round 3 (family 46): a step recorded as not run (a test group skipped because its database failed) leaves the review
+  // not sure: MERGE needs every step's proof.
+  if (data.skipped.length) unsure.push('a step of the review did not run');
+  const verdict = codeOnly.length ? 'NOT COMPLETE' : open.length ? 'DO NOT MERGE' : unsure.length ? 'NOT COMPLETE' : 'MERGE';
+  const closed = judged.filter(isClosed);
+  const withPrs = [...new Set(closed.map((f) => `#${f.closedBy.pr}`))].join(', ');
+  // Round 3 (family 46): the confirmed findings (verified by a session, a test or repro steps; not dismissed): each needs
+  // its own failing proof test, a finished proof stage named for it (review-reply.mjs unfinished).
+  const real = judged.filter((f) => !f.dismissed && f.shown !== 'code-only');
+  return { verdict, blockers: open, codeOnly, unsure, closed, withPrs, orders: [...new Set(closed.map((f) => f.closedBy.order))], dismissed: judged.filter((f) => f.dismissed), questions, real };
 }
-export const readFindings = (file) => read(file);
+/** The findings file's data, with the stage record of its folder (`record`) and the commit it is the record of (`at`). */
+export const readFindings = (file) => ({ ...read(file), record: readRecord(path.dirname(path.resolve(file))), at: recordCommit(file) });
 
+// 2026-12-16 (Codex recheck PR 113, family 27, round 2): an option left without its value is recorded in `missing`, not
+// thrown here, so `close` refuses it only after removing the finding's old closed-by mark; every other command refuses it
+// at once.
 function args(argv) {
-  const o = { _: [] };
+  const o = { _: [], missing: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a.startsWith('--')) {
       const v = argv[i + 1];
-      if (v === undefined || v.startsWith('--')) throw new Error(`REFUSED: ${a} needs a value`);
+      if (v === undefined || v.startsWith('--')) { o.missing.push(a); continue; }
+      // 2026-12-16 (Codex review PR 114, family 47): a second value never replaces the first (a second --by hid a reviewer).
+      if (Object.hasOwn(o, a.slice(2))) throw new Error(`REFUSED: ${a} is given twice; give each flag once (--by takes every reviewer in one list: claude:P1,codex:P1)\nNothing recorded.`);
       o[a.slice(2)] = v;
       i++;
     } else o._.push(a);
@@ -203,16 +367,46 @@ function args(argv) {
 export function main(argv) {
   const o = args(argv);
   const cmd = o._[0];
+  if (o.missing.length && cmd !== 'close') throw new Error(`REFUSED: ${o.missing[0]} needs a value`);
   if (!['add', 'skip', 'report', 'close', 'dismiss', 'verdict'].includes(cmd) || !o.file) throw new Error(USAGE);
   if (o._.length > 1) throw new Error(`REFUSED: a bare word (${o._[1]}) is not read: give the severity as --severity P0|P1|P2\n${USAGE}`);
-  const data = read(o.file);
+  if (cmd === 'report') return report(readFindings(o.file));
+  if (cmd === 'verdict') return verdictLines(o.file);
+  // Round 3 (family 48): every write under the record's lock, on the record as it is inside the lock.
+  return locked(o.file, () => write(cmd, o));
+}
+
+/**
+ * The standalone verdict. 2026-12-16 (Codex review PR 114, families 46, 49): no MERGE without the plan's record of a
+ * commit; a sibling's closure is named with its merge order. Round 3 (Codex check f114find): and none before every stage
+ * the plan names finished on that record, as the bot's reply reads it (review-reply.mjs unfinished).
+ */
+function verdictLines(file) {
+  const data = readFindings(file);
+  const v = verdictOf(data);
+  const notSure = [...v.unsure];
+  if (!data.at) notSure.unshift('the findings record was not opened by the review plan for a commit');
+  else {
+    let plan = null;
+    try { plan = JSON.parse(fs.readFileSync(path.join(path.dirname(path.resolve(file)), PLAN_FILE), 'utf8')); } catch { /* no plan: not finished */ }
+    const gap = unfinished({ plan, record: data.record, findings: data, findingsAt: data.at });
+    if (gap && !notSure.some((u) => gap.endsWith(u))) notSure.unshift(gap);
+  }
+  const verdict = v.verdict === 'MERGE' && notSure.length ? 'NOT COMPLETE' : v.verdict;
+  return [`VERDICT FROM FINDINGS: ${verdict}${verdict === 'MERGE' && v.withPrs ? ` only with PR ${v.withPrs}` : ''} — ${v.blockers.length} open blocker(s)${v.codeOnly.length ? `, ${v.codeOnly.length} still code only` : ''}, ${v.closed.length} closed by another PR of the series, ${v.dismissed.length} dismissed by a checking session, ${v.questions.length} release question(s)${notSure.length ? `; not sure: ${notSure.join('; ')}` : ''}`, ...v.orders].join('\n');
+}
+
+/** The commands that write: add, close, dismiss and skip, each inside the record's lock. */
+function write(cmd, o) {
+  const data = readFindings(o.file);
+  if (data.malformed) throw new Error(`REFUSED: ${o.file} is not well formed (${data.malformed}); nothing is written over it\nNothing recorded.`);
   if (cmd === 'add') {
     const raw = String(o.severity || '');
-    // 1.6.0 item 8: a finding two reviewers reported is recorded at no lower severity than both gave it.
+    // 1.6.0 item 8, family 47: a finding is recorded at no lower severity than any reviewer gave it.
     const by = o.by !== undefined ? parseBy(o.by) : [];
     const floor = floorOf(by);
     if (floor && rankOf(raw) > rankOf(floor)) {
-      throw new Error(`REFUSED: two reviewers confirmed this finding (${by.map((r) => `${r.by} ${r.severity}`).join(', ')}): the main session never records it below severity ${floor}${raw.toLowerCase() === RELEASE ? ', and a confirmed bug is never a release question' : ''}. Only a separate checking session can dismiss it: pr-findings.mjs dismiss --id F<n> --session <its name> --at <file:line> --why "<why>"\nNothing recorded.`);
+      throw new Error(`REFUSED: a reviewer gave this finding severity ${floor} (${by.filter((r) => r.severity !== 'none').map((r) => `${r.by} ${r.severity}`).join(', ')}): the main session never records it below severity ${floor}${raw.toLowerCase() === RELEASE ? ', and a confirmed bug is never a release question' : ''}. Only a separate checking session can dismiss it: pr-findings.mjs dismiss --id F<n> --session <its name> --at <file:line> --why "<why>"\nNothing recorded.`);
     }
     if (raw.toLowerCase() === RELEASE) {
       if (!o.where || !o.text) throw new Error(`REFUSED: --where <file:line> and --text "<the question>" are needed\nNothing recorded.`);
@@ -232,22 +426,47 @@ export function main(argv) {
     if (!o.where || !o.text) throw new Error(`REFUSED: --where <file:line> and --text "<the finding>" are needed\nNothing recorded.`);
     if (o.verified === 'session' && !o.session) throw new Error('REFUSED: --verified session needs --session <the name of its own checking session>\nNothing recorded.');
     if ((o.verified === 'test' || o.verified === 'repro') && !o.how) throw new Error(`REFUSED: --verified ${o.verified} needs --how "<${o.verified === 'test' ? 'the test file and its failing line' : 'the steps run and their result'}>"\nNothing recorded.`);
+    // Round 3 (Codex check f114find, family 47): --by names every reviewer stage of this review's record, each with the
+    // severity it gave or `none`, so the strongest reviewer is never left out unsaid. A reviewer is named by its stage's
+    // name or by a word of it (claude for "claude review").
+    if (by.length && data.at) {
+      const stages = new Map(data.record.stages.filter((s) => s.kind === 'reviewer').map((s) => [nameKey(s.name), String(s.name).trim()]));
+      const missing = [...stages].filter(([k, name]) => !by.some((r) => nameKey(r.by) === k || nameWords(name).includes(nameKey(r.by)))).map(([, name]) => name);
+      if (missing.length) throw new Error(`REFUSED: --by names every reviewer of this review, with its severity or none: ${missing.join(', ')} ${missing.length > 1 ? 'are' : 'is'} missing (--by ${missing.map((m) => `${m}:<severity>|none`).join(',')})\nNothing recorded.`);
+    }
     data.findings.push({ severity, where: o.where, text: o.text, verified: o.verified, ...(o.session ? { session: o.session } : {}), ...(o.how ? { how: o.how } : {}), ...(by.length ? { by } : {}) });
     save(o.file, data);
     const me = judge(data.findings.filter((f) => f.severity !== RELEASE)).at(-1);
     return `RECORDED: ${me.id} · severity ${severity} · verified: ${VERIFIED[me.shown]}${me.why ? ` — ${me.why}` : ''}`;
   }
   if (cmd === 'close') {
-    if (!o.id || !o.repo || !o.pr || !o.by) throw new Error('REFUSED: close needs --id F<n> --repo <repo> --pr <this PR\'s address> --by <the PR of the series that closes it>\nNothing recorded.');
+    if (!o.id) throw new Error('REFUSED: close needs --id F<n> --repo <repo> --pr <this PR\'s address> --by <the PR of the series that may close it>\nNothing recorded.');
     const findings = data.findings.filter((f) => f.severity !== RELEASE);
     const n = /^F(\d+)$/i.exec(String(o.id));
     const me = n ? findings[Number(n[1]) - 1] : undefined;
     if (!me) throw new Error(`REFUSED: no finding ${o.id} in ${o.file}\nNothing recorded.`);
+    // 2026-12-16 (Codex review PR 113, family 27): every close run first deletes the old closed-by mark, so a run that does
+    // not close (or is refused) never leaves an earlier "closed by" standing. Only this run's own CLOSED BY saves a new one.
+    // Round 2: before any other check, so a run refused for a missing argument removes it too.
+    const had = Object.hasOwn(me, 'closedBy');
+    delete me.closedBy;
+    if (had) save(o.file, data);
+    const gone = had ? `${o.id.toUpperCase()}'s earlier closed-by mark is removed.` : 'Nothing recorded.';
+    if (o.missing.length) throw new Error(`REFUSED: ${o.missing[0]} needs a value\n${gone}`);
+    if (!o.repo || !o.pr || !o.by) throw new Error(`REFUSED: close needs --id F<n> --repo <repo> --pr <this PR's address> --by <the PR of the series that may close it>\n${gone}`);
     let r;
-    try { r = closes({ repo: o.repo, pr: o.pr, by: o.by, where: me.where, head: o.head || 'HEAD' }); }
-    catch (e) { throw new Error(`REFUSED: ${e.message}\nNothing recorded.`); }
-    if (!r.closed) return `${r.line}\n${o.id.toUpperCase()} stays a blocker; nothing recorded.`;
-    me.closedBy = { pr: Number(String(o.by).replace(/^#/, '')), order: r.lines.find((l) => l.startsWith('MERGE ORDER:')) || '' };
+    try { r = closes({ repo: o.repo, pr: o.pr, by: o.by, where: me.where, combined: o.combined || '', result: o.result || '', how: o.how || '' }); }
+    catch (e) { throw new Error(`REFUSED: ${e.message}\n${gone}`); }
+    // Round 2 recheck: a run with no verdict starts this finding's own recheck and saves the combined tree it names
+    // (`asked`); a verdict closes only on that tree, so a verdict typed for another finding's recheck closes nothing.
+    if (!r.closed && r.combined && !o.result) { me.asked = r.combined; save(o.file, data); }
+    if (r.closed && me.asked !== r.combined) r = { closed: false, line: `BLOCKER STAYS: ${me.where} — no recheck of this finding was started on git tree ${r.combined}: run this close without --combined and --result first, recheck the finding on that tree, then give its verdict` };
+    // Round 3 (Codex check f114find, family 49): the recheck read this PR's head of now; it closes a finding of the record
+    // only when that head is the commit the record reviews (a PR that moved on is reviewed again first).
+    if (r.closed && data.at && (!r.heads || r.heads.pr !== data.at)) r = { closed: false, line: `BLOCKER STAYS: ${me.where} — the recheck read this PR at ${String(r.heads && r.heads.pr || 'an unknown head').slice(0, 12)}, not the reviewed commit ${data.at.slice(0, 12)}: review that commit with the plan again, then recheck` };
+    if (!r.closed) return `${r.line}\n${o.id.toUpperCase()} stays a blocker; ${had ? 'its earlier closed-by mark is removed' : 'nothing recorded'}.`;
+    // Round 2: the mark keeps what the report needs to ask GitHub again (repo, this PR's address, the combined tree).
+    me.closedBy = { pr: Number(String(o.by).replace(/^#/, '')), order: r.lines.find((l) => l.startsWith('MERGE ORDER:')) || '', combined: r.combined, how: String(o.how || '').trim(), repo: path.resolve(o.repo), thisPr: String(o.pr) };
     save(o.file, data);
     return [...r.lines, `RECORDED: ${o.id.toUpperCase()} closed by PR #${me.closedBy.pr}`].join('\n');
   }
@@ -256,26 +475,34 @@ export function main(argv) {
     const n = /^F(\d+)$/i.exec(String(o.id || ''));
     const me = n ? findings[Number(n[1]) - 1] : undefined;
     if (!me) throw new Error(`REFUSED: no finding ${o.id || '(none given)'} in ${o.file}\nNothing recorded.`);
+    // 2026-12-16 (Codex review PR 114, family 48): once; by a check stage that finished on the record's commit; at a file
+    // and line that exist in that commit. Anything else is not sure: refused, nothing recorded.
+    if (me.dismissed) throw new Error(`REFUSED: ${o.id.toUpperCase()} was already dismissed by "${me.dismissed.session}" at ${me.dismissed.at}; a finding is dismissed once\nNothing recorded.`);
+    const commit = data.at;
+    if (!commit) throw new Error(`REFUSED: ${o.file} is not a review record the plan opened for a commit (review-level.mjs plan --notes); nothing there can be dismissed\nNothing recorded.`);
     const session = String(o.session || '').trim();
     if (!session || NOT_A_CHECKER.test(session)) throw new Error('REFUSED: only a separate checking session can dismiss a finding: --session names that session, never the main session\nNothing recorded.');
-    if ((me.by || []).some((r) => r.by.toLowerCase() === session.toLowerCase())) throw new Error(`REFUSED: "${session}" reported this finding; a reviewer never dismisses its own finding. A separate checking session does.\nNothing recorded.`);
-    if (!/^\S+:\d+(?:-\d+)?$/.test(String(o.at || '').trim())) throw new Error('REFUSED: a dismissal names the file and line that show the finding is not real: --at <file:line>\nNothing recorded.');
+    if ((me.by || []).some((r) => nameKey(r.by) === nameKey(session))) throw new Error(`REFUSED: "${session}" reported this finding; a reviewer never dismisses its own finding. A separate checking session does.\nNothing recorded.`);
+    if (!data.record.stages.some((s) => s.kind === 'check' && nameKey(s.name) === nameKey(session) && s.end && s.status === 'done')) {
+      throw new Error(`REFUSED: "${session}" is no finished check stage of this review's commit (review-reply.mjs stage start|end --kind check); only a check that ran dismisses a finding\nNothing recorded.`);
+    }
+    // Round 3 (Codex check f114find, family 48): each finding needs a check of its own; one check dismisses one finding.
+    const other = findings.findIndex((f) => f !== me && f.dismissed && nameKey(f.dismissed.session) === nameKey(session));
+    if (other >= 0) throw new Error(`REFUSED: the checking session "${session}" already dismissed F${other + 1}; each finding needs a check of its own\nNothing recorded.`);
+    const at = /^(.+):(\d+)(?:-(\d+))?$/.exec(String(o.at || '').trim());
+    const from = at ? Number(at[2]) : 0, to = at ? Number(at[3] || at[2]) : 0;
+    let count = -1;
+    try { const t = execFileSync('git', ['-C', path.resolve(o.repo), 'cat-file', 'blob', `${commit}:${at[1]}`], { encoding: 'utf8', windowsHide: true, maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }); count = t ? t.split('\n').length - (t.endsWith('\n') ? 1 : 0) : 0; } catch { /* not sure */ }
+    if (from < 1 || to < from || to > count) throw new Error(`REFUSED: a dismissal names a file and line that exist in the reviewed commit ${commit.slice(0, 12)}: --repo <the review worktree> --at <file:line>\nNothing recorded.`);
     if (!String(o.why || '').trim()) throw new Error('REFUSED: --why "<what the checking session found at that line>" is needed\nNothing recorded.');
-    me.dismissed = { session, at: String(o.at).trim(), why: String(o.why).trim() };
+    me.dismissed = { session, at: String(o.at).trim(), why: String(o.why).trim(), commit };
     save(o.file, data);
     return `RECORDED: ${o.id.toUpperCase()} dismissed by the checking session "${session}" at ${me.dismissed.at}`;
   }
-  if (cmd === 'verdict') {
-    const v = verdictOf(data);
-    return `VERDICT FROM FINDINGS: ${v.verdict} — ${v.blockers.length} open blocker(s)${v.codeOnly.length ? `, ${v.codeOnly.length} still code only` : ''}, ${v.closed.length} closed by another PR of the series, ${v.dismissed.length} dismissed by a checking session, ${v.questions.length} release question(s)`;
-  }
-  if (cmd === 'skip') {
-    if (!o.step || !o.why) throw new Error('REFUSED: --step "<the step that did not run>" and --why "<why>" are both needed\nNothing recorded.');
-    data.skipped.push({ step: o.step, why: o.why });
-    save(o.file, data);
-    return `RECORDED: step not run — ${o.step}: ${o.why}`;
-  }
-  return report(data);
+  if (!o.step || !o.why) throw new Error('REFUSED: --step "<the step that did not run>" and --why "<why>" are both needed\nNothing recorded.');
+  data.skipped.push({ step: o.step, why: o.why });
+  save(o.file, data);
+  return `RECORDED: step not run — ${o.step}: ${o.why}`;
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

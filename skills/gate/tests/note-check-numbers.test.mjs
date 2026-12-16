@@ -2,6 +2,7 @@
 // own NOTE numbers, so an answer "REFUTED 41 — ..." names the number the author writes in "NOTE 41: refuted — ...".
 // With no transcript the K numbering of the reports stands. --record prints, for a refuted note with a guard number,
 // the exact line the author may write; for a Blocker it says to ask the user.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

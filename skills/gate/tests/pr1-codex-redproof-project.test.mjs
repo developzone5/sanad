@@ -1,6 +1,7 @@
 // 2026-12-12 (Codex review PR 109, F21 and F22). F21: a named node:test test that only timed out under a planned break
 // counted as catching the break. F22: a CI command written as a quoted YAML value with "\n" was two shell commands, and
 // the last one's pass hid the test failure. Every folder here is the test's own temp folder.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

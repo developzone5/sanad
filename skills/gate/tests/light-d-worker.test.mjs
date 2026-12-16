@@ -2,6 +2,7 @@
 // waited 38.8 of 64.8 minutes on its own runs of the proof, the checks and the tests. The steps name the routine
 // commands (since 2026-12-07 one round job, no worker), the review starts beside the proof, a worker's own evidence run
 // counts as the session's (never a reviewer's), and the reviewers keep their strongest setting.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -30,6 +31,9 @@ function facts(over = {}) {
     checks: { code: undefined, all: undefined, beforeProof: true },
     suite: { done: false, receipt: null, ci: '', mark: 'full' },
     notes: { known: true, all: [], open: [] }, decisions: [], pushed: false, selfRead: 'h2',
+    // 2026-12-16 (Codex review PR 113, family 22): the rests-on and promises stops are done only by their own ok record
+    // (read from the notes as they are now), never because a commit exists: a task past its plan stop has both.
+    restsOn: { ok: true }, promises: { ok: true },
   };
   for (const [k, v] of Object.entries(over)) base[k] = v && typeof v === 'object' && !Array.isArray(v) && base[k] && typeof base[k] === 'object' && !Array.isArray(base[k]) ? { ...base[k], ...v } : v;
   return base;

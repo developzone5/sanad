@@ -1,6 +1,7 @@
 // browser-check.mjs (2026-11-25, owner batch x task 2): each page of the plan, once per role and language, in the
 // installed Edge or Chrome, driven by Sanad's own copy of playwright-core. The pure parts are tested always; the real
 // browser run needs that copy (browser-check.mjs setup) and Edge or Chrome, and says so when they are missing.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

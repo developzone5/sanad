@@ -1,6 +1,7 @@
 // 2026-12-12 (Codex review PR 110, F15): a fix's fast check keeps every side it cannot narrow.
 // 2026-12-13 (owner, CI answer): the CI reader is gone, and with it this file's tests of it (F1 F2 F3 F4 F16): whether CI
 // runs the suite is the owner's saved answer now (pr2-r6-ci-answer.test.mjs).
+import './safe-env.mjs';
 import './neutral-git-config.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -8,6 +9,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import * as sanad from '../scripts/sanad.mjs';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pr2-codex-suite-ci-'));
@@ -42,6 +44,12 @@ test('[codex 110 F15] a fix\'s fast check keeps the whole command of a side it c
     'web/c.test.mjs': "import test from 'node:test';\nimport { x } from '../lib.mjs';\ntest('web reads x', () => { x(); });\n",
   });
   const pin = gitIn(repo, 'rev-parse', 'HEAD');
+  // 2026-12-16 (hand-over F32, item 39): the narrowed tests come from the load record of the reviewed tree, kept by a passing run.
+  const own = { ...process.env };
+  delete own.NODE_TEST_CONTEXT;   // the record's own run is a test run of its own, not a child of this one
+  const scope = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'rerun-scope.mjs');
+  const rec = spawnSync(process.execPath, [scope, '--record', '--repo', repo, '--', process.execPath, '--test', 'a.test.mjs', 'b.test.mjs', 'web/c.test.mjs'], { cwd: repo, encoding: 'utf8', env: own });
+  assert.match(rec.stdout, /^LOAD RECORD: saved/m, rec.stdout + rec.stderr);
   fs.writeFileSync(path.join(repo, 'lib.mjs'), 'export const x = () => 3;\n');
   gitIn(repo, 'commit', '-q', '-am', 'fix');
   const notes = path.join(path.dirname(repo), path.basename(repo) + '-notes');

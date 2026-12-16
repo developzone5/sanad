@@ -1,6 +1,7 @@
 // 2026-12-12 (owner, PR 2 FAST PATH item 6, D6): "Review goes on until every note is closed". The round count is shown,
 // never a stop: the brief tool writes the next re-check round however many rounds ran, and a still-set
 // `git config sanad.stopRound` is ignored. A one-round size (Small, Medium) keeps its short check after round 1.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

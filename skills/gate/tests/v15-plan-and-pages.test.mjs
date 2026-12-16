@@ -1,6 +1,7 @@
 // 2026-12-15 (owner, 1.5.0): the plan's fixed shape and the printed steps and pages of items 1, 2, 5, 6, 7, 10, 15, 16,
 // 23, 28, 29 and 38. The printed steps are read from the real scripts' output (sanad.mjs next, steps.mjs STEPS), never
 // from their source. A rule that lives only on a page gets a test that the page says it.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -98,10 +99,12 @@ test('[1.5.0 7] a design choice is asked at the plan stop, with no estimate in h
 });
 
 test('[1.5.0 28, 29] the ready step runs every push check before the one question, and saves that yes/no question first', () => {
-  const ready = linesOf('ready');
+  // 2026-12-16 (Codex review PR 113, family 21): the push-check line passes the task's own base (--base): the one-commit
+  // step counts the commits from it and has no other base to fall back on.
+  const ready = steps.STEPS.find((s) => s.id === 'ready').lines({ ...C, base: 'origin/staging' }, DONE).map((l) => l.text);
   const gate = ready.findIndex((t) => /notes\.mjs"? verdict --gate/.test(t));
-  const check = ready.findIndex((t) => /sanad\.mjs"? push-check --repo C:\/work\/repo$/.test(t));
-  const yn = ready.findIndex((t) => /notes\.mjs"? ask-yn --question "<the push question, ending with \?>" --notes \/notes$/.test(t));
+  const check = ready.findIndex((t) => /sanad\.mjs"? push-check --repo C:\/work\/repo --base origin\/staging$/.test(t));
+  const yn = ready.findIndex((t) => /notes\.mjs"? ask-yn --question "<the push question, ending with \?>" --for push-now --notes \/notes$/.test(t));
   assert.ok(gate >= 0 && check > gate && yn > check, ready.join('\n'));
   assert.match(ready[check + 1], /until it prints "PUSH CHECK: ready — ask the owner once"; only then the ship brief and the one question/);
   assert.match(ready[yn + 1], /notes\.mjs yes-no --words "<his whole reply>"/);

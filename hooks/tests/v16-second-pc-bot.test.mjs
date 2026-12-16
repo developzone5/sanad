@@ -9,6 +9,7 @@
 // second-pc-guard.js refuses a shell route to the second PC in that refused bot session, and allows it for a normal
 // session and for a bot session the setting allows. Everything runs in temp folders: the state folder, the Claude settings
 // folder and the session log are the test's own; no ssh runs (the hook only decides).
+import '../../skills/gate/tests/safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

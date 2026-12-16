@@ -1,3 +1,4 @@
+import './safe-env.mjs';
 import './neutral-git-config.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -258,7 +259,8 @@ test('a lock left by a dead process is taken over; an unsigned or very old one o
   assert.deepEqual(readDecisions(notes).map(d => d.id), ['D1'], 'the file is whole');
   const t0 = Date.now();
   assert.equal(addDecision(notes, { kind: 'note', words: 'two' }).id, 'D2');
-  assert.ok(Date.now() - t0 < 1500, 'no wait for a writer that is gone');
+  const waited = Date.now() - t0;
+  assert.ok(waited < 1500, `no wait for a writer that is gone: TIME LIMIT: ${waited} ms > 1500 ms`);
   assert.deepEqual(fs.readdirSync(notes), ['decisions.json'], 'the dead lock and the temp file are gone');
 
   // A lock folder with no owner file: fresh, it may be a writer about to sign it.

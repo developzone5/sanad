@@ -5,6 +5,7 @@
 // 'nothing'. Then 'Reply yes to all, or name the section to change', then the path of the full plan file. No file names or
 // line numbers in the sections." Test: a plan with many findings prints the short form in the chat and writes the rest to
 // the file. The tool reads the short plan's form only. Everything here is written under this test's own temp folder.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -13,7 +14,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { SECTIONS, REPLY_LINE, notPlain, planStop } from '../scripts/plan-stop.mjs';
-import { STEPS, PLAN_SHAPE } from '../scripts/steps.mjs';
+import { STEPS, PLAN_SHAPE, PLAN_HEADINGS } from '../scripts/steps.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const tool = path.join(here, '..', 'scripts', 'plan-stop.mjs');
@@ -22,12 +23,16 @@ test.after(() => fs.rmSync(root, { recursive: true, force: true }));
 const run = (notes) => spawnSync(process.execPath, [tool, 'show', '--notes', notes], { encoding: 'utf8', windowsHide: true });
 const dir = (name) => { const d = path.join(root, name); fs.mkdirSync(d, { recursive: true }); return d; };
 const many = (word, n) => Array.from({ length: n }, (_, i) => `- ${word} finding number ${i + 1} in plain words`).join('\n');
-const FULL_PLAN = '1. TASK: "the owner\'s words"\n2. PR 1 — does: adds the check; PR 1 — serves: the login part\n';
+// 2026-12-16 (Codex review PR 113, family 22): the full plan holds each of the seven headings (steps.mjs PLAN_HEADINGS)
+// once, with text under it, and the rests-on and promises checks (--plan) pass on the notes; else nothing prints.
+const FULL_PLAN = PLAN_HEADINGS.map((h) => `## ${h}\n${h === 'TASK' ? '"the owner\'s words"' : h === 'PR PLAN' ? 'PR 1 — does: adds the check; PR 1 — serves: the login part' : `${h.toLowerCase()}: nothing for this change`}\n`).join('\n');
+const PROMISES = '# What this change promises\n- a refused sign-in shows a plain message | test: src/login.test.mjs, the refused sign-in test\n';
 
 test('[1.5.0 5, 6] a plan with many findings prints at most two lines per section in the chat, in the fixed order, and writes the rest to the full plan file', () => {
   const notes = dir('many');
   fs.writeFileSync(path.join(notes, 'plan.md'), FULL_PLAN);
   fs.writeFileSync(path.join(notes, 'rests-on.md'), '# What this change rests on\n- [rests on it] the sign-in service sends the user id | checked: a real token from the test server\n');
+  fs.writeFileSync(path.join(notes, 'promises.md'), PROMISES);
   fs.writeFileSync(path.join(notes, 'plan-short.md'), [
     '## WHAT I WILL DO', '- add the account check to sign-in', '- show a plain message when it fails', '- also log the refusal',
     '## WHAT CAN STOP IT', many('stop', 9),
@@ -48,6 +53,8 @@ test('[1.5.0 5, 6] a plan with many findings prints at most two lines per sectio
     'ADDED BY ME (NEEDS YOUR YES)', 'a test that makes the team update the error list',
     'MY RECOMMENDATIONS', 'keep the old message for one release? I recommend yes: old screens still read it', 'recommend finding number 1 in plain words (+2 more in the full plan)',
     REPLY_LINE, path.resolve(full),
+    // 2026-12-16 (owner, 1.5.0 item 29): the plan question it saves for the plan, last (v15-fix-r3-short-ok.test.mjs).
+    'Go with this plan?',
   ]);
   // The chat holds 18 short lines for 25 findings; every line is in the full plan file, with the full plan and rests-on.
   const text = fs.readFileSync(full, 'utf8');
@@ -57,7 +64,7 @@ test('[1.5.0 5, 6] a plan with many findings prints at most two lines per sectio
   assert.ok(text.includes('## WHAT BREAKS ON DEPLOY\n- nothing'));
   assert.ok(text.includes('- recommend finding number 3 in plain words'));
   assert.ok(text.includes('the sign-in service sends the user id | checked: a real token from the test server'));
-  for (const l of lines.slice(0, -2)) assert.equal(notPlain(l.replace(/ \(\+\d+ more in the full plan\)$/, '')), '', l);
+  for (const l of lines.slice(0, -3)) assert.equal(notPlain(l.replace(/ \(\+\d+ more in the full plan\)$/, '')), '', l);
 });
 
 test('[1.5.0 5, 6] a line with a file name, a path, a line number, a short code or a command option is refused and named; nothing is written', () => {
@@ -73,9 +80,13 @@ test('[1.5.0 5, 6] a line with a file name, a path, a line number, a short code 
   ]) {
     const notes = dir(`bad-${Math.random().toString(36).slice(2)}`);
     fs.writeFileSync(path.join(notes, 'plan.md'), FULL_PLAN);
+    // 2026-12-16 (Codex review PR 113, family 22): every other part of the plan passes, so the bad line alone refuses it.
+    fs.writeFileSync(path.join(notes, 'rests-on.md'), '# What this change rests on\n- [rests on it] the sign-in service sends the user id | checked: a real token from the test server\n');
+    fs.writeFileSync(path.join(notes, 'promises.md'), PROMISES);
     fs.writeFileSync(path.join(notes, 'plan-short.md'), SECTIONS.map((s, i) => `## ${s}\n${i === 1 ? `- ${bad}\n` : i === 0 ? '- add the check\n' : ''}`).join(''));
     const r = run(notes);
     assert.equal(r.status, 1, bad);
+    assert.equal(r.stdout.trim().split(/\r?\n/).length, 1, `only the bad line is refused\n${r.stdout}`);
     assert.match(r.stdout, /^PLAN STOP: refused — WHAT CAN STOP IT: ".*" is not short and plain/m, bad);
     assert.match(r.stdout, why, bad);
     assert.equal(fs.existsSync(path.join(notes, 'plan-full.md')), false, bad);

@@ -6,6 +6,7 @@
 //       no id or a wrong id now counts for nothing. The count of call shapes stays gone.
 //   R1: the PR text is checked only by "ready" now (the check-pr-body step is gone), so its item names every problem, not
 //       the first four.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

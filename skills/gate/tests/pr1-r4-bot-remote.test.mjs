@@ -9,6 +9,7 @@
 // writes the record, and no tool, file or settings block does; a repository with no clone there runs here (Codex r3 F1);
 // an ordinary Orca terminal reads nothing for this rule (Codex r3 F4). Everything runs in temp folders: Sanad's state
 // folder and the Claude settings folder are the test's own; no ssh runs.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

@@ -2,6 +2,7 @@
 // Claude fresh eyes 12 in 1.6). A tiny or small round is the task's own fresh eyes and the other engine, as Medium:
 // "ready" needs one finished first-round report from each engine, and two runs of the task's own engine never fill both
 // seats. The Claude whole-diff seat (routine-reviewer) leaves the Big round; a Codex task keeps its own whole diff.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { reviewSeats } from '../scripts/review-brief.mjs';

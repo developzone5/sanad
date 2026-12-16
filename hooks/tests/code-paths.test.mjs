@@ -1,6 +1,7 @@
 // code-paths.cjs: "everything but prose is code" holds inside a repository. Outside one, and for a string that
 // is no file name at all, only the known code kinds count (2026-11-18: the old and the new scanner were run over
 // 19 real sessions; a browser tool's input text and ~/.ssh/config had become code edits that asked for a test).
+import '../../skills/gate/tests/safe-env.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

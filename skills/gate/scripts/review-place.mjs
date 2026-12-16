@@ -51,8 +51,19 @@ export function reviewPlace({ top = process.cwd(), env = process.env, notes, pro
 /**
  * Runs one heavy command where the place allows. This PC: the core limit and the heavy-job lock (runHeld), with the second
  * PC never counted (SANAD_SUITES=here). Second PC in use: nothing runs here; returns 4 and says where it goes instead.
+ * 2026-12-16 (Codex review of PR 114, family 52): the command runs in the reviewed worktree `top` (--repo), never in the
+ * caller's folder: runHeld starts it in this process's folder, so that folder becomes `top` first.
+ * 2026-12-16 (Codex check s114): the folder is the whole process's, and runHeld waits for the heavy-job lock before it
+ * starts the command, so two runs at once moved each other's folder. Runs of this process now go one at a time (the
+ * heavy-job lock lets only one run anyway); each sets its folder, runs, and puts the caller's folder back.
  */
-export async function runAtPlace(place, words, { say = (l) => process.stderr.write(l + '\n'), env = process.env, runHeld } = {}) {
+let queue = Promise.resolve();
+export function runAtPlace(place, words, opts = {}) {
+  const mine = queue.then(() => runOne(place, words, opts));
+  queue = mine.catch(() => {});
+  return mine;
+}
+async function runOne(place, words, { top = process.cwd(), say = (l) => process.stderr.write(l + '\n'), env = process.env, runHeld } = {}) {
   if (place.where === 'second-pc') {
     say(`PLACE: refused on this PC — the second PC (${place.host}) is in use for this review; run the command there (evidence.mjs or red-proof.mjs send it), never here`);
     return 4;
@@ -60,7 +71,9 @@ export async function runAtPlace(place, words, { say = (l) => process.stderr.wri
   say(place.line);
   env.SANAD_SUITES = 'here';
   const run = runHeld || (await import('./test-machine-lock.mjs')).runHeld;
-  return run(words, { say, tool: 'review' });
+  const before = process.cwd();
+  process.chdir(top);
+  try { return await run(words, { say, tool: 'review' }); } finally { try { process.chdir(before); } catch { /* the caller's folder is gone */ } }
 }
 
 export const USAGE = 'usage: review-place.mjs where [--repo <worktree>] [--json]\n       review-place.mjs run [--repo <worktree>] -- <command>';
@@ -76,6 +89,6 @@ if (isMain(import.meta.url)) {
     const p = reviewPlace({ top });
     process.stdout.write((head.includes('--json') ? JSON.stringify(p) : p.line) + '\n');
   } else if (cmd === 'run' && dash > 0 && argv.length > dash + 1) {
-    process.exitCode = await runAtPlace(reviewPlace({ top }), argv.slice(dash + 1));
+    process.exitCode = await runAtPlace(reviewPlace({ top }), argv.slice(dash + 1), { top });
   } else { process.stderr.write(USAGE + '\n'); process.exitCode = 2; }
 }

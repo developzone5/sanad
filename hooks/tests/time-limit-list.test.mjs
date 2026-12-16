@@ -6,6 +6,7 @@
 // 2026-12-10 (owner, plugin PR, Part 4: "Tests with a time limit run on GitHub only"): the installer and its lists are
 // gone; the list lives in .github/scripts/time-limits.mjs, which CI's run-suite.mjs reads. Each listed test is skipped
 // unless GITHUB_ACTIONS is "true", and no other test is: this file checks both.
+import '../../skills/gate/tests/safe-env.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -124,6 +125,12 @@ test('an entry of the list that names no test is named: a renamed test leaves no
   assert.deepEqual(dead, []);
 });
 
+// 2026-12-16 (Codex review PR 113, family 14, round 2): an entry with no `timing` pattern runs again only on the clock's own
+// words (HELPER_STOPPED): hooks/tests/v15-fix-ci-clock.test.mjs checks that for every such entry.
+test('a timing pattern, where an entry has one, is a regular expression', () => {
+  assert.deepEqual(lists.TIME_LIMIT_TESTS.filter((t) => t.timing !== undefined && !(t.timing instanceof RegExp)), []);
+});
+
 test('the reader finds a new time limit, and takes no plain check for one', () => {
   const one = (body) => timedTests(`test('a new test', () => {\n${body}\n});\n`).length;
   for (const line of ["  assert.ok(Date.now() - started < 3000, 'fast');", '  assert.ok(took < 5000);', '  assert.ok(ms < 100, name);', "  const r = run('--timeout-min', '0.05');",
@@ -144,9 +151,14 @@ const REAL = [
   [PREFLIGHT, 'starting health still has a time limit', 'NOTE: larkspur-api is exited (health unhealthy); starting it\n  \n  null !== 8\n'],
   ['note-block.test.mjs', 'the reader never hangs: a line of 10,000 spaces and other long lines are read in under 100 ms', '5,000 note lines: 139.3 ms'],
 ];
-test('the failures that rolled three installs back run again alone, one by one and together', () => {
-  for (const f of REAL) assert.deepEqual(lists.retryFiles(log(f), 'hooks'), [f[0]], f[1]);
-  assert.deepEqual(lists.retryFiles(log(...REAL), 'hooks'), ['remote-sync.test.mjs', PREFLIGHT, 'note-block.test.mjs']);
+// 2026-12-16 (family 14, round 2): remote-preflight's failures (an exit code of 8 or null) are no clock words: an app that
+// never comes up says the same, so they are not run again; the measured-time failures still are.
+test('the failures that rolled three installs back run again alone, one by one and together, but remote-preflight\'s never', () => {
+  const timed = REAL.filter((f) => f[0] !== PREFLIGHT);
+  for (const f of timed) assert.deepEqual(lists.retryFiles(log(f), 'hooks'), [f[0]], f[1]);
+  assert.deepEqual(lists.retryFiles(log(...timed), 'hooks'), ['remote-sync.test.mjs', 'note-block.test.mjs']);
+  for (const f of REAL.filter((x) => x[0] === PREFLIGHT)) assert.equal(lists.retryFiles(log(f), 'hooks'), null, f[1]);
+  assert.equal(lists.retryFiles(log(...REAL), 'hooks'), null);
 });
 
 test('any other failure is real: another check of a timed test, a test not on the list, or one beside a timed one', () => {
@@ -160,8 +172,10 @@ test('any other failure is real: another check of a timed test, a test not on th
 });
 
 test('a helper process stopped by its limit is the clock only in a file that has such a limit', () => {
-  const stopped = ['null !== 0', 'spawnSync C:\\Program Files\\nodejs\\node.exe ETIMEDOUT', 'Script execution timed out after 1000ms', 'test timed out after 5000ms'];
+  const stopped = ['spawnSync C:\\Program Files\\nodejs\\node.exe ETIMEDOUT', 'Script execution timed out after 1000ms', 'test timed out after 5000ms'];
   assert.equal(lists.retryFiles(log(['red-proof.test.mjs', 'any test', "+ actual - expected\n+ 'ETIMEDOUT'\n- 'ECONNREFUSED'\n"]), 'gate'), null, 'a compared error code is no stopped process');
+  // Round 2: an exit code that is null is also a crash or a signal: no clock.
+  assert.equal(lists.retryFiles(log(['stop-gate-once.test.mjs', 'any test', '\n  null !== 0\n']), 'hooks'), null);
   for (const text of stopped) {
     assert.deepEqual(lists.retryFiles(log(['stop-gate-once.test.mjs', 'any test', '\n  ' + text + '\n']), 'hooks'), ['stop-gate-once.test.mjs'], text);
     assert.equal(lists.retryFiles(log(['code-paths.test.mjs', 'any test', '\n  ' + text + '\n']), 'hooks'), null, text);
@@ -174,16 +188,20 @@ test('a tool that names its own time limit is the clock, and the same test faili
     ['hooks', 'scan-incremental.test.mjs', 'a large transcript is read in pieces and a later call reads only the new part fast', 'a later call took 455.125 ms'],
     ['hooks', 'check-lock-guard.test.mjs', 'a real check (evidence.mjs) holds a lock this hook honours while the check runs', 'failed: Timed out after 60000 ms\n'],
     ['hooks', 'remote-sync.test.mjs', 'two syncs started together both finish: the second waits for the first', 'FAILED: another sync from this machine has run for 10 minutes (x)\n\n1 !== 0\n'],
-    ['hooks', 'remote-web.test.mjs', 'a persistent HTTP error prints the last code and logs, and stops the link and server', 'The input did not match. Input:\n\n"WEB-ERROR: HTTP 500 from localhost:39411. Its last lines:"\n'],
+    ['hooks', 'remote-web.test.mjs', 'a persistent HTTP error prints the last code and logs, and stops the link and server', 'WEB-DOWN: localhost:39411 did not answer within 30s'],
     ['gate', 'test-machine-lock.test.mjs', "two proofs share the machine (the server's and the page's), and another host is never waited for", 'a check on another host waited'],
-    ['gate', 'test-machine-lock.test.mjs', 'a proof waits while a test run holds the machine', 'the proof did not wait'],
-    ['gate', 'notes-dir.test.mjs', 'two processes add pins at once and every pin is kept, each with its own round', 'ERR locked the lock is held\n\n3 !== 0\n'],
     ['gate', 'ready-trusted.test.mjs', '[A3.1] the budget of the size and the time used: ready, next and the PR report show them; the setting wins', 'READY time: budget 20 min (small, default), used 31 min'],
   ];
   for (const [suite, file, title, text] of rows) {
     assert.deepEqual(lists.retryFiles(log([file, title, text]), suite), [file], title);
     assert.equal(lists.retryFiles(log([file, title, 'another check of it\n\n  5 !== 0\n']), suite), null, title);
   }
+  // Round 2 (family 14): an HTTP error, a wait that did not happen, a lock not had: a real fault says the same. Not the clock.
+  for (const [suite, file, title, text] of [
+    ['hooks', 'remote-web.test.mjs', 'a persistent HTTP error prints the last code and logs, and stops the link and server', 'The input did not match. Input:\n\n"WEB-ERROR: HTTP 500 from localhost:39411. Its last lines:"\n'],
+    ['gate', 'test-machine-lock.test.mjs', 'a proof waits while a test run holds the machine', 'the proof did not wait'],
+    ['gate', 'notes-dir.test.mjs', 'two processes add pins at once and every pin is kept, each with its own round', 'ERR locked the lock is held\n\n3 !== 0\n'],
+  ]) assert.equal(lists.retryFiles(log([file, title, text]), suite), null, title);
 });
 
 test('run again alone: each failed test must show a pass; a skipped or missing one is no pass', () => {

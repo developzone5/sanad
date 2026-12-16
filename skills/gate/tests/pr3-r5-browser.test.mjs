@@ -4,6 +4,7 @@
 //   Rule 4: a sign-in passes only when the signed-in marker saved with the accounts is seen; no marker, or the marker not
 //   seen, is "sign-in not proven", never a pass.
 // The browser here is a stand-in object handed to runCheck: no real browser starts. Every file goes to a temp folder.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

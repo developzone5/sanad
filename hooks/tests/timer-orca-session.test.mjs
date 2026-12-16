@@ -2,6 +2,7 @@
 // marks without the builder typing them"). A re-run of a small task in Orca kept its log under
 // <APPDATA>/orca/claude-profiles/<id>/home/projects/..., so the timer hooks took it for a test and wrote nothing:
 // the timer had its start mark and no stage, and the report had no minutes per stage.
+import '../../skills/gate/tests/safe-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';

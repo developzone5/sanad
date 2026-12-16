@@ -1,3 +1,4 @@
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -36,6 +37,11 @@ test('dotnet and node --test lines are read; an unknown runner still shows its l
   const node = summarize('✖ F1: a new file is scanned (35475ms)\nℹ tests 272\nℹ pass 271\nℹ fail 1\n');
   assert.deepEqual(node.totals, ['ℹ tests 272', 'ℹ pass 271', 'ℹ fail 1']);
   assert.deepEqual(node.fails, ['✖ F1: a new file is scanned (35475ms)']);
+  // Round 4: node --test whose output is not a terminal prints TAP (the suite through evidence.mjs); its totals and its
+  // failing tests are read too, so the printed summary shows the failure (a TODO or SKIP `not ok` is no failure).
+  const tap = summarize('ok 1 - adds two numbers\nnot ok 2 - the promo ends this year\n  ---\nnot ok 3 - later # TODO\n1..3\n# tests 3\n# pass 1\n# fail 1\n# todo 1\n');
+  assert.deepEqual(tap.totals, ['# tests 3', '# pass 1', '# fail 1']);
+  assert.deepEqual(tap.fails, ['not ok 2 - the promo ends this year']);
   const other = summarize(Array.from({ length: 20 }, (_, i) => `line ${i}`).join('\n'));
   assert.deepEqual(other.tail, Array.from({ length: 8 }, (_, i) => `line ${i + 12}`));
 });

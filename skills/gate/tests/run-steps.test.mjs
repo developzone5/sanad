@@ -1,6 +1,7 @@
 // 2026-12-07 (owner, speed part 1): the start and end commands (run-steps.mjs), on a real repository.
 // Review of the release (Codex notes 8, 9 and 10): a start run again with a new name searches again and keeps the list;
 // the printed record command quotes a notes folder with a space; end reads the notes folder it was given in every step.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

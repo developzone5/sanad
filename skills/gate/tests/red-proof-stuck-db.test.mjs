@@ -1,3 +1,4 @@
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -6,6 +7,7 @@ import path from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { askSecondPc } from './second-pc-fixture.mjs';
+import { readRecord } from '../scripts/proof-record.mjs';
 
 // 2026-11-15 (role-sync task), two proof time losses:
 // 1. One break kept a lock held, so its run waited the full 15 minutes while its peers had each finished in about
@@ -73,7 +75,7 @@ test('a red run still going at twice the slowest finished red run is stopped as 
   assert.match(r.stdout, /BREAK ✓ rule one off/);
   assert.match(r.stdout, /BREAK ✓ rule two off/);
   assert.match(r.stdout, /RED-PROOF: NOT PROVED ✗ — 1 run\(s\) did not finish \(1 stuck at twice the slowest finished run\)/);
-  assert.ok(took < 55000, `stopped as stuck, before the 60 s limit (took ${took} ms)`);
+  assert.ok(took < 55000, `stopped as stuck, before the 60 s limit: TIME LIMIT: ${took} ms > 55000 ms`);
   assert.ok(gone(Number(fs.readFileSync(pidFile, 'utf8'))), 'the process the stuck run started is stopped too');
   assert.deepEqual(fs.readFileSync(path.join(repo, 'r3.cjs')), rule, 'files restored');
 });
@@ -118,6 +120,10 @@ function wslFirst() {
 const atHome = (home) => ({ HOME: home, USERPROFILE: home, SANAD_REMOTE_DIR: path.join(home, 'remote'), ...wslFirst() });
 
 // 2026-11-20: skipped tests passed before Docker was ready. Run the real worker with a fake runner and fake SSH.
+// 2026-12-16 (Codex review PR 113 round 2, families 16/17): the check holds what it starts for the proof's own minutes
+// (--hold); its exit code alone says ready. A green run while the database still starts counts only by dotnet test's own
+// TRX report (every report: executed = passed = total), never by its printed lines; else the proof waits for the database
+// and runs green again. A proof whose check does not end with exit 0 is ENVIRONMENT ✗ (exit 6), also after a trusted green.
 const transport = path.join(root, 'fake-transport.mjs');
 fs.writeFileSync(transport, `
 import cp from 'node:child_process';
@@ -127,20 +133,26 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { syncBuiltinESMExports } from 'node:module';
 const spawn = cp.spawn, spawnSync = cp.spawnSync;
-const dbDown = 'DOCKER-DOWN the container engine did not start';
-const ready = 'READY pc-test docker 27.1 db eq-mysql healthy';
 const scenario = process.env.PROOF_SCENARIO;
 const events = process.env.PROOF_EVENTS;
 const note = line => fs.appendFileSync(events, line + '\\n');
 const isPreflight = (args) => args.some(a => a.includes('remote-preflight.sh'));
 let db, plan, log;
 const fake = () => Object.assign(new EventEmitter(), {
-  stdout: new PassThrough(), stderr: new PassThrough(), kill() {},
-  finish(status, text) { this.stdout.end(text + '\\n'); this.stderr.end(); this.emit('close', status); }
+  stdout: new PassThrough(), stderr: new PassThrough(), kill() {}, done: false,
+  finish(status, text) { if (this.done) return; this.done = true; this.stdout.end(text + '\\n'); this.stderr.end(); this.emit('exit', status); this.emit('close', status); }
 });
+// The check's exit: 0 ready; 6 not ready. Its printed line is never read (it says READY even when it fails).
+const dbEnd = (status) => { if (!db || db.done) return; note(status === 0 ? 'database ready' : 'database down'); db.finish(status, 'READY pc-test db eq-mysql healthy'); };
+const DOWN = ['only-skipped-down'];
+const trx = (args, counters) => {
+  const at = args.indexOf('--results-directory');
+  if (at < 0 || !counters) return;
+  fs.writeFileSync(path.join(args[at + 1], 'green_net8.0.trx'), '<TestRun><ResultSummary outcome="Completed"><Counters ' + counters + ' failed="0" /></ResultSummary></TestRun>');
+};
 cp.spawnSync = (file, args, opts) => {
-  if (isPreflight(args)) return { status: 6, stdout: dbDown };
   if (args.some(a => a.includes('remote-sync.sh'))) {
+    note('sync');
     const id = ref => spawnSync('git', ['rev-parse', ref], { ...opts, encoding: 'utf8' }).stdout.trim();
     const where = process.env.PROOF_SYNC_FOLDER ? ':' + process.env.PROOF_SYNC_FOLDER : '';
     return { status: 0, stdout: 'SYNCED pc-test' + where + ' ' + id('HEAD') + ' tree ' + id('HEAD^{tree}') };
@@ -155,7 +167,7 @@ cp.spawnSync = (file, args, opts) => {
   return spawnSync(file, args, opts);
 };
 cp.spawn = (file, args, opts) => {
-  if (isPreflight(args)) { note('preflight started'); db = fake(); return db; }
+  if (isPreflight(args)) { note('preflight ' + args.slice(args.findIndex(a => a.includes('remote-preflight.sh')) + 1).join(' ')); db = fake(); return db; }
   if (file === 'dotnet') {
     const test = fake();
     setImmediate(() => {
@@ -170,29 +182,21 @@ cp.spawn = (file, args, opts) => {
       }
       const readyNow = fs.readFileSync(events, 'utf8').includes('database ready');
       note(readyNow ? 'green ready' : 'green pending');
-      if (scenario === 'code-failure' || (!readyNow && scenario === 'green-fails-first')) {
-        test.finish(1, ' FAIL  src/a.test.cjs > rules > rule one holds\\nAssertionError: expected true'); return;
-      }
-      if (scenario === 'unknown-count' || scenario === 'ready-first') { test.finish(0, 'Tests 1 passed'); return; }
-      if (scenario === 'only-skipped' || (scenario === 'skipped-then-ready' && !readyNow)) {
-        test.finish(0, 'Passed! - Failed: 0, Passed: 0, Skipped: 1, Total: 1'); return;
-      }
-      if (scenario === 'vitest-count') { test.finish(0, '      Tests  1 passed | 0 skipped (1)'); return; }
-      if (scenario === 'skipped-bang') {
-        test.finish(0, 'Passed! - Failed: 0, Passed: 1, Skipped: 0, Total: 1\\nSkipped! - Failed: 0, Passed: 0, Skipped: 2, Total: 2'); return;
-      }
-      if (scenario === 'mixed-counts') {
-        test.finish(0, 'Passed! - Passed: 1, Skipped: 0, Total: 1\\nPassed! - Passed: 0, Skipped: 1, Total: 1'); return;
+      if (scenario === 'code-failure') { test.finish(1, ' FAIL  src/a.test.cjs > rules > rule one holds\\nAssertionError: expected true'); return; }
+      if (scenario === 'ready-skip-new') { test.finish(0, '  Skipped rule one holds [1 ms]\\nPassed! - Failed: 0, Passed: 2, Skipped: 1, Total: 3'); return; }
+      // Every green prints "Skipped: 0": only the TRX report it wrote may count.
+      if (!readyNow) {
+        if (scenario.startsWith('zero-skips')) trx(args, 'total="1" executed="1" passed="1"');
+        if (scenario.startsWith('only-skipped') || scenario === 'printed-zero') trx(args, 'total="2" executed="1" passed="1"');
       }
       test.finish(0, 'Passed! - Failed: 0, Passed: 1, Skipped: 0, Total: 1');
     });
     return test;
   }
   if (file !== 'ssh') return spawn(file, args, opts);
-  if (process.env.PROOF_SYNC_FOLDER) note('remote ' + args[args.length - 1]);
-  const dbReady = () => { note('database ready'); db?.finish(0, ready); };
-  if (scenario === 'ready-first') dbReady();
-  if (['only-skipped', 'unknown-count', 'mixed-counts', 'skipped-bang', 'break-db-down'].includes(scenario)) db?.finish(6, dbDown);
+  note(process.env.PROOF_SYNC_FOLDER ? 'remote ' + args[args.length - 1] : 'remote');
+  if (scenario.startsWith('ready')) dbEnd(0);
+  if (DOWN.includes(scenario)) dbEnd(6);
   const session = spawn(process.execPath, [process.env.PROOF_SCRIPT, '--repo', process.env.PROOF_REPO, '--local',
     '--plan', plan, '--parallel', process.env.PROOF_PARALLEL, '--log', log, '--', 'dotnet', 'test', 'A.Tests/A.Tests.csproj'], opts);
   let stdout = '';
@@ -200,15 +204,29 @@ cp.spawn = (file, args, opts) => {
     stdout += chunk;
     if (!stdout.includes('RED-PROOF-DB-WAIT:')) return;
     stdout = '';
-    setImmediate(dbReady);
+    setImmediate(() => dbEnd(0));
   });
+  // Nobody asked: the check ends when the session does (late-down: it failed its hold after a trusted green).
+  session.on('close', () => dbEnd(scenario === 'zero-skips-late-down' ? 6 : 0));
+  // Round 3 (Codex fred red-proof:2635): the green run's skip receipt is lost on the way.
+  if (scenario === 'ready-no-greenskip') {
+    const out = new PassThrough();
+    let rest = '';
+    const pass = (l) => { if (!l.startsWith('RED-PROOF-GREENSKIP:')) out.write(l + '\\n'); };
+    session.stdout.on('data', (d) => { const parts = (rest + d).split('\\n'); rest = parts.pop(); parts.forEach(pass); });
+    session.stdout.on('end', () => { if (rest) pass(rest); out.end(); });
+    session.stdout = out;
+  }
   return session;
 };
 syncBuiltinESMExports();
 `);
-function fakeProof(scenario, parallel = 2, green = true, extra = {}) {
+// `how`: { breaks: false } runs the proof with no break plan; { newTests: true } takes the base before the tests commit,
+// so the three tests are new; `more` adds options.
+function fakeProof(scenario, parallel = 2, green = true, extra = {}, how = {}) {
   const { repo, git, breaks } = remoteFixture();
   fs.writeFileSync(breaks, JSON.stringify(JSON.parse(fs.readFileSync(breaks, 'utf8')).slice(0, 1)));
+  const before = git('rev-parse', 'HEAD');
   git('add', '.'); git('commit', '-qm', 'tests');
   fs.writeFileSync(path.join(repo, 'r2.cjs'), 'module.exports = { on: false };\n');
   git('add', 'r2.cjs'); git('commit', '-qm', 'buggy old code');
@@ -217,46 +235,63 @@ function fakeProof(scenario, parallel = 2, green = true, extra = {}) {
   const log = path.join(root, scenario + '.log');
   const events = path.join(root, path.basename(repo) + '.events');
   fs.writeFileSync(events, '');
-  const result = run(['--repo', repo, '--base', 'HEAD', '--old', old, '--files', 'r2.cjs', '--breaks', breaks, ...(green ? ['--then-green'] : []), '--log', log, ...dotnet], {
+  const result = run(['--repo', repo, '--base', how.newTests ? before : 'HEAD', '--old', old, '--files', 'r2.cjs', ...(how.breaks === false ? [] : ['--breaks', breaks]),
+    ...(green ? ['--then-green'] : []), ...(how.more || []), '--log', log, ...dotnet], {
     NODE_OPTIONS: '--import=' + pathToFileURL(transport).href,
     PROOF_SCENARIO: scenario, PROOF_SCRIPT: script, PROOF_REPO: repo, PROOF_EVENTS: events, PROOF_PARALLEL: String(parallel), ...extra,
   });
-  return { ...result, log: fs.readFileSync(log, 'utf8'), events: fs.readFileSync(events, 'utf8').trim().split('\n').filter(Boolean) };
+  return { ...result, repo, log: fs.readFileSync(log, 'utf8'), events: fs.readFileSync(events, 'utf8').trim().split('\n').filter(Boolean) };
 }
+// The proof record the tool wrote: under this file's state folder (env()), not this process's own.
+// Round 3: read through it, as readRecord alone read another folder and found nothing.
+function recordOf(repo) {
+  const own = process.env.SANAD_STATE_DIR;
+  process.env.SANAD_STATE_DIR = state;
+  try { return readRecord(repo); } finally { process.env.SANAD_STATE_DIR = own; }
+}
+const lastLineOf = (r) => r.stdout.trim().split(/\r?\n/).filter((l) => /^RED-PROOF: /.test(l)).pop() || '';
 
-test('green with zero skips proves while the database is still starting', () => {
-  for (const scenario of ['zero-skips', 'vitest-count']) {
-    const r = fakeProof(scenario);
+test('green proves while the database still starts, by its TRX report alone; the check holds for the proof\'s own minutes', () => {
+  for (const parallel of [2, 1]) {
+    const r = fakeProof('zero-skips', parallel);
     assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.events[0], /^preflight --db --hold [1-9]\d*$/, r.events.join(', '));
     assert.ok(r.events.indexOf('compile') < r.events.indexOf('green pending'), r.events.join(', '));
-    assert.equal(r.events[0], 'preflight started');
-    assert.equal(r.events.includes('database ready'), false);
+    assert.equal(r.events.includes('green ready'), false, 'green ran once, before the database was ready');
     assert.deepEqual(r.events.filter(e => e === 'old' || e === 'break').sort(), ['break', 'old']);
-    assert.match(r.stdout, /RED-PROOF: PROVED ✓/);
+    assert.ok(r.events.indexOf('database ready') > r.events.indexOf('break'), 'the proof did not wait for the database');
+    assert.match(lastLineOf(r), /^RED-PROOF: PROVED ✓/);
   }
 });
 
-test('skipped or unreadable test counts cannot prove anything while the database stays down', () => {
-  for (const scenario of ['only-skipped', 'unknown-count', 'mixed-counts', 'skipped-bang']) {
+test('a skip in the TRX report, or no report, waits for the database and runs green again; "Skipped: 0" printed is not read', () => {
+  for (const scenario of ['only-skipped', 'no-report']) {
     const r = fakeProof(scenario);
-    assert.equal(r.status, 6, r.stdout + r.stderr);
-    assert.match(r.stdout, /RED-PROOF: ENVIRONMENT ✗.*DOCKER-DOWN/);
-    assert.doesNotMatch(r.stdout, /RED-PROOF: PROVED|RED-PROOF-DB-/);
-    assert.match(r.log, /RED-PROOF: ENVIRONMENT ✗/);
-    assert.doesNotMatch(r.log, /RED-PROOF: PROVED/);
-    assert.ok(r.events.includes('green pending'));
-    assert.ok(!r.events.includes('old') && !r.events.includes('break'));
+    assert.equal(r.status, 0, scenario + ': ' + r.stdout + r.stderr);
+    assert.deepEqual(r.events.filter(e => /^(green|database)/.test(e)), ['green pending', 'database ready', 'green ready'], scenario);
+    assert.ok(r.events.indexOf('green ready') < Math.min(r.events.indexOf('old'), r.events.indexOf('break')), scenario);
+    assert.match(r.stdout, /RED-PROOF: PROVED ✓/);
   }
 });
 
-test('skipped or failed green reruns when the database becomes ready', () => {
-  for (const [scenario, parallel] of [['skipped-then-ready', 2], ['green-fails-first', 1]]) {
-    const r = fakeProof(scenario, parallel);
-    assert.equal(r.status, 0, r.stdout + r.stderr);
-    assert.deepEqual(r.events.filter(e => /^(green|database ready)/.test(e)), ['green pending', 'database ready', 'green ready']);
-    assert.ok(r.events.indexOf('green ready') < Math.min(r.events.indexOf('old'), r.events.indexOf('break')));
-    assert.match(r.stdout, /RED-PROOF: PROVED ✓/);
-  }
+test('a database that stays down while green is not trusted: ENVIRONMENT ✗, no red run', () => {
+  const r = fakeProof('only-skipped-down');
+  assert.equal(r.status, 6, r.stdout + r.stderr);
+  assert.match(r.stdout, /RED-PROOF: ENVIRONMENT ✗ — the database on the test machine was not ready \(its check ended with exit 6\)/);
+  assert.doesNotMatch(r.stdout, /RED-PROOF-DB-/);
+  assert.match(r.log, /RED-PROOF: ENVIRONMENT ✗/);
+  assert.ok(!r.events.includes('old') && !r.events.includes('break'));
+});
+
+test('a check that fails after a trusted green still makes the proof ENVIRONMENT ✗: nothing is proved or recorded', () => {
+  const r = fakeProof('zero-skips-late-down');
+  assert.equal(r.status, 6, r.stdout + r.stderr);
+  assert.match(lastLineOf(r), /^RED-PROOF: ENVIRONMENT ✗ — the database on the test machine was not ready/);
+  // Round 3 (hand-over F7, red-proof): the test machine's own early "PROVED ✓" line is never shown before the late
+  // ENVIRONMENT ✗, in the output or in the log.
+  assert.doesNotMatch(r.stdout, /RED-PROOF: PROVED ✓/);
+  assert.doesNotMatch(r.log, /RED-PROOF: PROVED ✓/);
+  assert.equal(Object.values(recordOf(r.repo)?.entries || {}).some((e) => e.ok === true), false, 'no passing proof entry');
 });
 
 test('a code failure after the database becomes ready stays a code failure', () => {
@@ -265,6 +300,13 @@ test('a code failure after the database becomes ready stays a code failure', () 
   assert.deepEqual(r.events.filter(e => /^(green|database ready|old|break)/.test(e)), ['green pending', 'database ready', 'green ready']);
   assert.match(r.stdout, /RED-PROOF: NOT PROVED ✗ — the fixed tree fails/);
   assert.doesNotMatch(r.stdout, /RED-PROOF: ENVIRONMENT/);
+});
+
+test('a database ready before green keeps the existing judgment', () => {
+  const r = fakeProof('ready-first');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(r.events.filter(e => e.startsWith('green')), ['green ready']);
+  assert.match(r.stdout, /RED-PROOF: PROVED ✓/);
 });
 
 test('after trusted green, code survival and database failures keep their own verdicts', () => {
@@ -277,17 +319,11 @@ test('after trusted green, code survival and database failures keep their own ve
   assert.doesNotMatch(down.stdout, /BREAK ✓|RED-PROOF: PROVED/);
 });
 
-test('a database ready before green keeps the existing judgment', () => {
-  const r = fakeProof('ready-first');
-  assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.deepEqual(r.events.filter(e => e.startsWith('green')), ['green ready']);
-  assert.match(r.stdout, /RED-PROOF: PROVED ✓/);
-});
 
 test('a proof without green waits before it starts the old and break runs', () => {
   const r = fakeProof('no-green', 1, false);
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.deepEqual(r.events, ['preflight started', 'compile', 'database ready', 'old', 'break']);
+  assert.deepEqual(r.events.map(e => e.replace(/^preflight .*/, 'preflight')), ['preflight', 'sync', 'remote', 'compile', 'database ready', 'old', 'break']);
 });
 
 // 2026-12-06 (owner: "if the other PC does not answer, the work runs here as today, with one line that says so"): it
@@ -308,12 +344,12 @@ test('a test machine that does not answer at the sync: the proof runs on this PC
 // 2026-12-06 (part 2, the installer's own end-to-end run): a new proof with a sync of before. That sync put the code in
 // the clone, and the proof looked for it in the task folder: "the synced commit is not on this machine".
 test('the proof runs in the folder the sync names: the clone for a sync of before, the task folder for a new one', () => {
-  const old = fakeProof('ready-first', 1, true, { PROOF_SYNC_FOLDER: 'C:/r/repo' });
+  const old = fakeProof('ready', 1, true, { PROOF_SYNC_FOLDER: 'C:/r/repo' });
   const sent = old.events.find((e) => e.startsWith('remote '));
   assert.ok(sent, old.events.join('\n'));
   assert.match(sent, / --repo C:\/r\/repo --local /);
   assert.match(sent, / --cwd C:\/r\/repo /);
-  const task = fakeProof('ready-first', 1, true, { PROOF_SYNC_FOLDER: 'C:/r/repo-sanad-main-abc123' });
+  const task = fakeProof('ready', 1, true, { PROOF_SYNC_FOLDER: 'C:/r/repo-sanad-main-abc123' });
   assert.match(task.events.find((e) => e.startsWith('remote ')), / --repo C:\/r\/repo-sanad-main-abc123 --local /);
 });
 
@@ -328,4 +364,32 @@ test('no database check for a page proof, a warm-up, or a repository with no dat
   const none = run(['--repo', repo, '--base', 'HEAD', '--breaks', breaks, ...dotnet], atHome(h.home));
   assert.equal(none.status, 2, none.stdout + none.stderr);
   assert.deepEqual(h.calls(), ['sync', 'sync', 'sync'], 'each went straight to the sync');
+});
+
+// ---- Round 3 (Codex review PR 113, "check fred", family 7 and 8): the test machine's receipts ----
+const resultOf = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
+
+test('[fred family 8, red-proof:2681] an ordinary proof on the test machine (old code and green, no break plan) passes its round receipt', () => {
+  const result = path.join(root, 'ordinary-result.json');
+  const r = fakeProof('ready-ordinary', 2, true, {}, { breaks: false, more: ['--result', result] });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /RED-PROOF: RED ✓/);
+  assert.equal(resultOf(result)?.passed, true, JSON.stringify(resultOf(result)));
+});
+
+test('[fred family 7, red-proof:2637] a strict proof refused for a new test skipped on green keeps no green fact and no caught break', () => {
+  const r = fakeProof('ready-skip-new', 2, true, {}, { newTests: true, more: ['--strict-tests'] });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /TEST NOT PROVEN ✗ rule one holds: it is skipped on the fixed tree/);
+  const rec = recordOf(r.repo) || {};
+  assert.ok(Object.keys(rec.entries || {}).length, 'the record of this proof is read');
+  assert.deepEqual(Object.values(rec.runs || {}).flatMap((trees) => Object.values(trees)).filter((e) => e.green === true), [], JSON.stringify(rec.runs));
+  assert.deepEqual(Object.values(rec.perBreak || {}).flatMap((b) => Object.values(b)), [], JSON.stringify(rec.perBreak));
+});
+
+test('[fred family 7, red-proof:2635] no skip receipt from the test machine\'s green: no new test counts as green there', () => {
+  const r = fakeProof('ready-no-greenskip', 2, true, {}, { newTests: true, more: ['--strict-tests'] });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /TEST NOT PROVEN ✗ rule one holds: the test machine sent no receipt of its green run's skipped tests/);
+  assert.match(lastLineOf(r), /^RED-PROOF: NOT PROVED ✗/);
 });

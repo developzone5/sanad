@@ -1,5 +1,6 @@
 // 2026-11-28 (review of the task 1 PR): a whole pre-review run keeps its record only for the places list its places check
 // read. A places.md edited after that check, while slower checks ran, is a list no check read: no record is kept.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

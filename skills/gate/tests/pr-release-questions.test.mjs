@@ -5,6 +5,7 @@
 // a finding proven inside the repo keeps its severity; the verdict comes from the proven findings, and its first line
 // names the count of release questions. pr-findings.mjs records it as its own value. No test here has a time limit.
 // 2026-12-10 (plugin PR, Part 4): the page wording tests went; what pr-findings.mjs does with the rule stays.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

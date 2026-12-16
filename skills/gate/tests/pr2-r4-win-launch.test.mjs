@@ -6,6 +6,7 @@
 // expanded). F12: a build line `call node --version` started `call` as a program: spawn call ENOENT.
 // The choice of words is unit-tested on every platform (a Linux platform argument or a POSIX test machine keeps the line
 // as before); the real starts through cmd.exe run only on Windows.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

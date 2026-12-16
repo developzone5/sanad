@@ -221,17 +221,20 @@ export function browserState(repo, notes, tree) {
     : said.startsWith(NOT_DONE) ? said : `${NOT_DONE}not run yet`;
   return { record, asked, line };
 }
-// 2026-12-15 (owner, 1.5.0 item 12): try-it.mjs reads the record of the last finished run here, so the format stays in
-// this file. { at, tree, channel, rows, passed } from <notes>/browser.json, or null when no finished run is recorded.
-// `passed`: a real browser (the installed Edge or Chrome that `launch` drives) ran at least one row, and every row passed.
-export const BROWSER_CHANNELS = Object.freeze(['msedge', 'chrome']);
-export function lastRun(notes) {
-  const saved = readJson(path.join(notes, 'browser.json'));
-  if (!saved || typeof saved !== 'object') return null;
-  const rows = Array.isArray(saved.rows) ? saved.rows : [];
-  const channel = typeof saved.channel === 'string' ? saved.channel : '';
-  const passed = BROWSER_CHANNELS.includes(channel) && rows.length > 0 && rows.every((r) => r && r.passed === true);
-  return { at: typeof saved.at === 'string' ? saved.at : '', tree: typeof saved.tree === 'string' ? saved.tree : '', channel, rows, passed };
+// 2026-12-16 (owner, PR 113 family 36, round 3): Sanad's own try, read only from the receipt `run` writes (browser.json):
+// the sha of the plan file it read, computed here, never passed in; the code's tree; per step the address opened and the
+// address at its end (origin and path only: no query or fragment, so no token), what it saw and whether it signed in.
+// It counts when that plan file is unchanged, the code is the same, and every step says yes. Returns { why, run }.
+const sha256 = (text) => createHash('sha256').update(text).digest('hex');
+const shaOf = (file) => { try { return sha256(fs.readFileSync(file, 'utf8')); } catch { return ''; } };
+export function sanadTry(notes, tree) {
+  const run = readJson(path.join(notes, 'browser.json'));
+  const rows = run && Array.isArray(run.rows) ? run.rows : [];
+  const plan = shaOf(path.join(notes, 'browser-plan.json'));
+  if (!run || !plan || run.planSha !== plan) return { why: 'no browser run of the plan file as it is now' };
+  if (!tree || run.tree !== tree) return { why: 'the code changed since the browser run' };
+  if (!['msedge', 'chrome'].includes(run.channel) || !rows.length || !rows.every((r) => r && r.signedIn === true && r.saw === true && r.passed === true)) return { why: 'not every step of the browser run signed in, saw what it looked for and passed' };
+  return { why: '', run };
 }
 
 // ---- the accounts record (`accounts`) ---------------------------------------------------------------------------
@@ -239,7 +242,9 @@ export function lastRun(notes) {
 const realUp = (p) => { let at = path.resolve(p); const rest = []; while (!fs.existsSync(at)) { const up = path.dirname(at); if (up === at) return path.resolve(p); rest.unshift(path.basename(at)); at = up; } try { return path.join(fs.realpathSync.native(at), ...rest); } catch { return path.resolve(p); } };
 // 2026-12-12 (Codex review PR 111 F5): a folder named "..private" read as a parent step. Only a first component that
 // is exactly ".." leaves the folder.
-const within = (outer, inner) => { const rel = path.relative(outer, inner); return rel === '' || (rel.split(/[\\/]/)[0] !== '..' && !path.isAbsolute(rel)); };
+// 2026-12-16 (Codex review PR 113, family 37): exported as the one containment helper (project-facts.mjs uses it).
+// 2026-12-16 (Codex recheck PR 113, family 37, round 2): a backslash is a separator on Windows only ("..\cache" on Linux).
+export const within = (outer, inner, platform = process.platform) => { const p = platform === 'win32' ? path.win32 : path.posix; const rel = p.relative(outer, inner); return rel === '' || (rel.split(p.sep)[0] !== '..' && !p.isAbsolute(rel)); };
 const fold = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
 /** The repository folder (work tree or main checkout) a file would lie in, or '' when it lies outside both. */
 export function insideRepo(file, repo) {
@@ -471,6 +476,8 @@ const secretsOf = (site, roles = []) => {
 };
 // The path of an address, without a trailing slash, its query or its fragment.
 const pathOf = (u) => { try { return new URL(u).pathname.replace(/\/+$/, '') || '/'; } catch { return ''; } };
+// An address as the receipt keeps it: origin and path only (no query or fragment, so no token).
+const place = (u) => { try { const x = new URL(u); return x.origin + x.pathname; } catch { return ''; } };
 
 // The short table for the final report. A password never reaches it: the row holds the role, never the account.
 export function tableText(results) {
@@ -610,7 +617,7 @@ async function loginForm(page, login, timeoutMs, hide = (s) => s) {
 
 // One row in a fresh context: sign in as the role, set the language, open the page, record.
 async function checkRow(browser, base, site, plan, row, shotDir, timeoutMs) {
-  const r = { ...row, loaded: false, why: '', consoleErrors: [], failedRequests: [], lines: [], screenshot: '' };
+  const r = { ...row, loaded: false, why: '', consoleErrors: [], failedRequests: [], lines: [], screenshot: '', signedIn: false, opened: place(base + row.page), ended: '' };
   // 2026-12-12 (Codex re-check, PR 111 N11): the whole reason was hidden, so a password "0" turned the site's own address
   // into "localhost:3[hidden][hidden][hidden]". Only what the page or the browser gave is hidden now (its path, a button's
   // words, an error's text, the console, the requests, the texts looked for); Sanad's own words and the site's address
@@ -680,6 +687,7 @@ async function checkRow(browser, base, site, plan, row, shotDir, timeoutMs) {
     })();
     if (!seen) { r.why = `${NOT_PROVEN}marker not seen`; return r; }
     signedIn = true;
+    r.signedIn = true;
     const res = await page.goto(base + row.page, { waitUntil: 'load' });
     await page.waitForLoadState('networkidle', { timeout: timeoutMs }).catch(() => null);
     if (!res) r.why = 'no answer';
@@ -701,6 +709,7 @@ async function checkRow(browser, base, site, plan, row, shotDir, timeoutMs) {
     const shot = path.join(shotDir, shotName(row));
     await page.screenshot({ path: shot, fullPage: true });
     r.screenshot = shot;   // only once it is saved
+    r.ended = hide(place(page.url()));   // the address at the step's end, after every check of it
     return r;
   } catch (e) {
     // The error's text is hidden before it is cut, so a cut never leaves part of a password.
@@ -826,11 +835,13 @@ async function main(argv) {
   if (!fs.existsSync(sf)) { process.stdout.write(notDone(`no accounts record for ${repoName(repo)}`) + '\n'); return 3; }
   // The owner's saved decline: nothing else is read or started either (PR 3, D8).
   if (declinedIn(readJson(sf))) { process.stdout.write(notDone(declineLine(repo).slice(NOT_DONE.length)) + '\n'); return 3; }
-  let plan, site, base;
+  let plan, site, base, planSha;
   try {
     const planFile = o.plan ? path.resolve(o.plan) : path.join(notes, 'browser-plan.json');
     if (!fs.existsSync(planFile)) throw usage(`no plan: write ${slash(planFile)} from the ticket (pages, roles, languages, the lines that name something visible)`);
-    plan = readPlan(fs.readFileSync(planFile, 'utf8'));
+    const planText = fs.readFileSync(planFile, 'utf8');
+    plan = readPlan(planText);
+    planSha = sha256(planText);
     site = readSite(fs.readFileSync(sf, 'utf8'), plan.roles);
     base = baseOf({ plan, site, url: o.url });
   } catch (e) { notDone(e.message); throw e; }
@@ -861,7 +872,7 @@ async function main(argv) {
   const table = tableText(results);
   const handoff = handoffText({ base, plan, site, results });
   fs.writeFileSync(path.join(notes, 'browser.md'), `Browser check (${channel}), accounts from ${slash(sf)}\n\n` + table + '\n' + handoff);
-  fs.writeFileSync(path.join(notes, 'browser.json'), JSON.stringify({ at: new Date().toISOString(), tree, channel, rows: results.map((r) => ({ ...r, passed: rowPassed(r) })) }, null, 2) + '\n');
+  fs.writeFileSync(path.join(notes, 'browser.json'), JSON.stringify({ at: new Date().toISOString(), tree, channel, planSha, rows: results.map((r) => ({ ...r, saw: r.lines.every((l) => l.seen), passed: rowPassed(r) })) }, null, 2) + '\n');
   process.stdout.write(`Browser: ${channel} · accounts: the site file ${slash(sf)} (no password is shown)\n` + table + '\n' + handoff);
   return results.every(rowPassed) ? 0 : 1;
 }

@@ -7,6 +7,7 @@
 // as it is, and saves it per PR on a split task; split.mjs --handover and run-steps.mjs `end` show every PR's table. The
 // pages say the rule, and CLAUDE.md names it as the owner's one exception to "no tables".
 // Temp folders only: a temp SANAD_STATE_DIR, an empty git config; the end steps run stand-ins from a temp gate folder.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

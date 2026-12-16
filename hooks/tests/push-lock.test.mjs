@@ -1,6 +1,7 @@
 // push-lock.cjs (2026-11-25, owner batch x task 3): a git pre-push hook that asks the push guard about a push typed
 // outside Claude. Real git, a real bare remote, the real hook process and the real policy-guard.js; the state folder,
 // the home folder and the session roots are temp folders, so no real session or record is read or written.
+import '../../skills/gate/tests/safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -42,7 +43,11 @@ function fixture(t) {
   for (const d of [home, state, data, path.join(config, 'projects', 'p')]) fs.mkdirSync(d, { recursive: true });
   const pointer = path.join(data, 'root');
   fs.writeFileSync(pointer, plugin + '\n');
-  const env = { ...process.env, HOME: home, USERPROFILE: home, APPDATA: path.join(home, 'AppData', 'Roaming'), CLAUDE_CONFIG_DIR: config, CLAUDE_PLUGIN_DATA: data, SANAD_STATE_DIR: state, GIT_TERMINAL_PROMPT: '0' };
+  // 2026-12-16 (Codex review PR 113, family 10, round 2): this test's own global git config. safe-env.mjs's sets an empty
+  // core.hooksPath, and the push lock is about the repository's own hooks folder; no transport but local files here too.
+  const gitconfig = path.join(scratch, 'gitconfig');
+  fs.writeFileSync(gitconfig, '[protocol]\n\tallow = never\n[protocol "file"]\n\tallow = always\n');
+  const env = { ...process.env, HOME: home, USERPROFILE: home, APPDATA: path.join(home, 'AppData', 'Roaming'), CLAUDE_CONFIG_DIR: config, CLAUDE_PLUGIN_DATA: data, SANAD_STATE_DIR: state, GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_GLOBAL: gitconfig };
   delete env.CLAUDE_PLUGIN_ROOT;
   delete env.GIT_DIR; delete env.GIT_WORK_TREE;
   const remote = path.join(scratch, 'remote.git');

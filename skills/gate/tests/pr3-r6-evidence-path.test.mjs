@@ -4,6 +4,7 @@
 // shell line that ran `sanad.mjs status --notes A` before task B's filtered pre-review call was read by its first --notes,
 // so task A got the credit. A real pre-review run (its checks faked) writes each record here; temp state, notes and repo
 // folders only. Nothing is written in a real session folder.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

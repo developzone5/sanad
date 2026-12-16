@@ -3,6 +3,7 @@
 // check, except the catastrophic delete and a sanad.* config write; the commit guard skips the commit scan and keeps
 // every push scan. A switch that cannot be read is "on". Every case runs the real hooks on temporary repositories with
 // SANAD_STATE_DIR in a temporary folder; the real ~/.claude/state is never read or written.
+import '../../skills/gate/tests/safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

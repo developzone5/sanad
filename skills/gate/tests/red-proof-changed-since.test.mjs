@@ -1,3 +1,4 @@
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -29,8 +30,12 @@ const run = (args, extra = {}) => spawnSync(process.execPath, [script, ...args],
 const WORDS = ['one', 'two', 'three', 'four'];
 const breakOf = (w) => ({ name: `rule ${w} off`, file: `r${WORDS.indexOf(w) + 1}.cjs`, find: 'on: true', put: 'on: false', mustFail: [`rule ${w} holds`] });
 let n = 0;
-// Rules r1..r3 (r4 only when a test writes it), one test file each (src/<word>.test.cjs), and check.cjs, which fails
-// the test of each rule that is off. All committed: nothing differs from HEAD until a test changes a file.
+// Rules r1..r3 (r4 too when the break list names it), one Node test file each (src/<word>.test.cjs, loading its rule
+// when the rule is there), and check.cjs, which fails the test of each rule that is off. All committed: nothing differs
+// from HEAD until a test changes a file.
+// 2026-12-16 (owner, 1.5.0 item 39, round 4): what a change can affect comes from the load record of a passing Node test
+// run on the tree the change starts from (rerun-scope.mjs --record); without one every break runs again. The fixture
+// keeps that record for HEAD, as the review's own passing run does.
 function fixture(words = ['one', 'two', 'three']) {
   const repo = path.join(root, 'repo' + (++n));
   fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
@@ -38,8 +43,14 @@ function fixture(words = ['one', 'two', 'three']) {
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true, env: env() }).trim();
   git('init', '-q'); git('config', 'core.autocrlf', 'false');
   const files = ['check.cjs'];
-  for (const r of ['r1', 'r2', 'r3']) { fs.writeFileSync(path.join(repo, r + '.cjs'), 'module.exports = { on: true };\n'); files.push(r + '.cjs'); }
-  for (const w of WORDS) { fs.writeFileSync(path.join(repo, `src/${w}.test.cjs`), `describe('rules', () => {\n  it('rule ${w} holds', () => {});\n});\n`); files.push(`src/${w}.test.cjs`); }
+  for (const r of ['r1', 'r2', 'r3', ...(words.includes('four') ? ['r4'] : [])]) { fs.writeFileSync(path.join(repo, r + '.cjs'), 'module.exports = { on: true };\n'); files.push(r + '.cjs'); }
+  for (const w of WORDS) {
+    fs.writeFileSync(path.join(repo, `src/${w}.test.cjs`), [
+      "const { describe, it } = require('node:test');",
+      `const file = require('node:path').join(__dirname, '..', 'r${WORDS.indexOf(w) + 1}.cjs');`,
+      `describe('rules', () => {\n  it('rule ${w} holds', () => { if (require('node:fs').existsSync(file) && !require(file).on) throw new Error('off'); });\n});`, ''].join('\n'));
+    files.push(`src/${w}.test.cjs`);
+  }
   fs.writeFileSync(path.join(repo, 'check.cjs'), [
     'const fs = require("node:fs"), path = require("node:path");',
     'const fails = [];',
@@ -49,6 +60,11 @@ function fixture(words = ['one', 'two', 'three']) {
     '});',
     'if (fails.length) { console.log(fails.join("\\n")); process.exit(1); }', ''].join('\n'));
   git('add', '--', ...files); git('commit', '-qm', 'rules');
+  const outside = env();
+  delete outside.NODE_TEST_CONTEXT; // the record's own run is a test run of its own, not a child of this one
+  const rec = spawnSync(process.execPath, [path.join(path.dirname(script), 'rerun-scope.mjs'), '--record', '--repo', repo, '--', process.execPath, '--test', ...WORDS.map((w) => `src/${w}.test.cjs`)],
+    { cwd: repo, encoding: 'utf8', windowsHide: true, timeout: 120000, env: outside });
+  assert.match(rec.stdout, /^LOAD RECORD: saved for tree /m, rec.stdout + rec.stderr);
   const breaks = path.join(root, `breaks${n}.json`);
   fs.writeFileSync(breaks, JSON.stringify(words.map(breakOf)));
   return { repo, git, breaks };
@@ -63,7 +79,7 @@ const runRecords = (repo) => {
 test('only the breaks whose file changed since the ref run (a tracked change and an untracked file): PARTIAL lines, exit 0', () => {
   const f = fixture(['one', 'two', 'three', 'four']);
   fs.writeFileSync(path.join(f.repo, 'r1.cjs'), 'module.exports = { on: true }; // fixed\n');
-  fs.writeFileSync(path.join(f.repo, 'r4.cjs'), 'module.exports = { on: true };\n'); // new, untracked
+  fs.writeFileSync(path.join(f.repo, 'r4.cjs'), 'module.exports = { on: true }; // fixed too\n');
   const r = run(proof(f, '--changed-since', 'HEAD', '--then-green'));
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /^RED-PROOF: PARTIAL — 2 of 4 break\(s\) changed since HEAD: rule one off, rule four off; the others are not run\.$/m);
@@ -73,13 +89,19 @@ test('only the breaks whose file changed since the ref run (a tracked change and
   assert.match(r.stdout, /ran break rule four off/);
   // 2026-12-15 (owner, 1.5.0 item 39): the skipped breaks are named on one SKIPPED line with the reason; they are not run.
   assert.doesNotMatch(r.stdout, /(?:ran break|BREAK \S) rule (?:two|three) off/, 'the unchanged breaks are not run');
-  assert.match(r.stdout, /^SKIPPED: proofs rule two off, rule three off — no changed file and no direct importer of one$/m);
+  assert.match(r.stdout, /^SKIPPED: proofs rule two off, rule three off — its file did not change$/m);
   assert.match(r.stdout, /BREAK ✓ rule one off/);
   assert.match(r.stdout, /BREAK ✓ rule four off/);
   assert.match(r.stdout, /GREEN ✓/);
   assert.match(r.stdout, new RegExp(`^RED-PROOF: PARTIAL ✓ — 2 of 4 break\\(s\\) caught, green on the fix; files restored; ${FULL_LATER.replace(/[()]/g, '\\$&')}$`, 'm'));
   assert.doesNotMatch(r.stdout, /PROVED ✓/);
   assert.equal(fs.readFileSync(path.join(f.repo, 'r1.cjs'), 'utf8'), 'module.exports = { on: true }; // fixed\n', 'files restored');
+  // An untracked new file counts as changed. No recorded test loaded it, so the tool is not sure: every break runs.
+  fs.writeFileSync(path.join(f.repo, 'r5.cjs'), 'module.exports = { on: true };\n');
+  const u = run(proof(f, '--changed-since', 'HEAD'));
+  assert.equal(u.status, 0, u.stdout + u.stderr);
+  assert.match(u.stdout, /^RERUN: proofs rule one off, rule two off, rule three off, rule four off \(not sure: r5\.cjs was loaded by no recorded test file\)$/m);
+  assert.match(u.stdout, /^RED-PROOF: PARTIAL — 4 of 4 break\(s\) changed since HEAD: [^\n]*; that is every break\.$/m);
 });
 
 test('a break is kept when a test its mustFail names is in a test file that changed since the ref', () => {
@@ -172,9 +194,14 @@ test('keptSince: a break path matches in any case on Windows only, with backslas
   const { keptSince } = await import('../scripts/red-proof.mjs');
   const b = [{ name: 'a', file: '.\\Src\\R1.cjs', mustFail: ['x'] }, { name: 'b', file: 'src/r2.cjs', mustFail: ['y'] }];
   const none = () => '';
-  assert.deepEqual(keptSince(b, ['src/r1.cjs'], none, 'win32').map((x) => x.name), ['a']);
-  assert.deepEqual(keptSince(b, ['src/r1.cjs'], none, 'linux').map((x) => x.name), []);
-  assert.deepEqual(keptSince(b, ['src/r2.cjs', 'docs/x.md'], none, 'linux').map((x) => x.name), ['b']);
+  // The load record of the tree at the ref (rerun-scope.mjs loadsAt): each test loaded only its own rule.
+  const record = { tests: { 'test/r1.test.cjs': ['test/r1.test.cjs', 'src/r1.cjs'], 'test/r2.test.cjs': ['test/r2.test.cjs', 'src/r2.cjs'] }, shared: [] };
+  assert.deepEqual(keptSince(b, ['src/r1.cjs'], none, 'win32', { record }).map((x) => x.name), ['a']);
+  assert.deepEqual(keptSince(b, ['src/r1.cjs'], none, 'linux', { record }).map((x) => x.name), []);
+  assert.deepEqual(keptSince(b, ['src/r2.cjs'], none, 'linux', { record }).map((x) => x.name), ['b']);
+  // A page is read, not loaded: a load record does not show who reads it, so every break runs (the safe side); no record, the same.
+  assert.deepEqual(keptSince(b, ['src/r2.cjs', 'docs/x.md'], none, 'linux', { record }).map((x) => x.name), ['a', 'b']);
+  assert.deepEqual(keptSince(b, ['src/r2.cjs'], none, 'linux').map((x) => x.name), ['a', 'b']);
 });
 
 // The test machine: stand-in scripts in a home folder, and ssh/scp that cannot start, so the plan stays on disk.

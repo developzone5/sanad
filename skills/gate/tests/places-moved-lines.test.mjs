@@ -2,6 +2,7 @@
 // name, scope and parameter list: `apply(a, b) (line 2)`) reopened when lines were added above it, though its use
 // lines read the same. A closed place whose use lines read the same, now at other line numbers in the same file,
 // keeps its number and its outcome; a place whose use text changed reopens as before.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

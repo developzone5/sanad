@@ -13,6 +13,7 @@
 //  - sanad-context.js names the data folder right after the plugin folder when the host gives CLAUDE_PLUGIN_DATA, and the
 //    parts stay under the cap with a hook entry each.
 // Every run gets a temp home, a temp data folder and a temp global git config; nothing real is read or written.
+import '../../skills/gate/tests/safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

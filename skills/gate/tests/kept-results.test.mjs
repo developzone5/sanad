@@ -1,6 +1,7 @@
 // 2026-11-28 (owner, batch b task 2): nothing runs twice on the same code. The places search and the size of a diff are
 // kept for the exact code and the exact inputs; a kept result says so in one line; one changed byte, a new untracked file
 // or another base runs both again. "ready" reads the kept size only when the session shows the run that printed its record.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

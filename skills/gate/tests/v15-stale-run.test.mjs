@@ -1,3 +1,4 @@
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -13,16 +14,21 @@ import { fileURLToPath } from 'node:url';
 // run by its own process id and starts the needed run on the new commit; a result from an older commit is never waited
 // for and never counted. Only runs Sanad started itself are stopped. Test: a change made during a run stops it and starts
 // a new one; the old result is not recorded as a check."
+// 2026-12-16 (Codex review PR 113, family 4, round 3; owner: "a restart happens only from Sanad's own record of the run").
+// No waiter asks a run to stop: a run on changed code runs to its end, and its own receipt (the tree at its start and the
+// tree Sanad reads at its end) makes it stale; it then starts again in the same job (stale-run.mjs runFresh).
 // The real evidence.mjs runs the task's full suite (its auto-suite.json in <notes>/evidence) in a throwaway repository, as
 // the session starts it in the background; this test stands in for the host (output file, `[exited with code N]`). The
-// suite is a node:test file that sleeps as long as sleep.txt says. A commit made during the run sets 0; the real
-// wait-job.mjs is the next wait. Every file is in this test's own temp folder; only processes this test started are
-// stopped, and every one is gone at the end.
+// suite is a node:test file that, while sleep.txt says `wait`, waits for this test's gate file (no clock): the test
+// commits during the run, then opens the gate. The real wait-job.mjs is the wait. Every file is in this test's own temp
+// folder; only processes this test started are stopped, and every one is gone at the end.
 const here = path.dirname(fileURLToPath(import.meta.url));
 const gate = path.resolve(here, '..', 'scripts');
 const EVIDENCE = path.join(gate, 'evidence.mjs').replace(/\\/g, '/');
 const WAIT_JOB = path.join(gate, 'wait-job.mjs');
 const require = createRequire(import.meta.url);
+const notesDir = await import('../scripts/notes-dir.mjs');
+const waits = await import('../scripts/wait-job.mjs');
 const slash = (p) => String(p).replace(/\\/g, '/');
 const root = slash(fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'sanad-v15-stale-'))));
 const state = root + '/state', home = root + '/home', locks = root + '/locks', tmp = root + '/tmp';
@@ -34,46 +40,50 @@ for (const k of Object.keys(env)) if (k.startsWith('SANAD_') || k.startsWith('GI
 Object.assign(env, { SANAD_STATE_DIR: state, SANAD_CHECK_LOCK_DIR: locks, HOME: home, USERPROFILE: home, GIT_CONFIG_GLOBAL: gitConfig, GIT_CONFIG_NOSYSTEM: '1', TMPDIR: tmp, TMP: tmp, TEMP: tmp });
 
 const started = [];   // every process this test started
-const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+// 2026-12-16 (Codex review PR 113, family 11, D26): the teardown stops only the processes this test holds a handle to and
+// that have not ended (exitCode still null), never a process number read from a log: such a number may name another
+// program by now. evidence.mjs stops its own command's whole tree itself.
 test.after(async () => {
   for (const c of started) if (c.exitCode === null && c.signalCode === null) { try { c.kill('SIGKILL'); } catch { /* gone */ } }
-  // The suite's own processes (the pids it wrote): the test started them through evidence.mjs.
-  for (const f of fs.existsSync(root) ? fs.readdirSync(root).filter((n) => n.startsWith('pids-')) : []) {
-    for (const line of fs.readFileSync(path.join(root, f), 'utf8').split('\n')) { const pid = Number(line.split(' ')[0]); if (pid > 0 && alive(pid)) { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } } }
-  }
   await new Promise((r) => setTimeout(r, 300));
   fs.rmSync(root, { recursive: true, force: true });
 });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-// The value once `check` gives one, or null after `ms` (the caller asserts on it).
-async function until(check, ms = 60000) {
-  const end = Date.now() + ms;
-  for (;;) { const v = check(); if (v) return v; if (Date.now() > end) return null; await sleep(100); }
-}
 
-// A throwaway repository with the suite: one node:test file that writes its pid and sleeps sleep.txt seconds.
+// A throwaway repository with the suite: one node:test file that writes its pid and what sleep.txt says (`wait` or `go`),
+// takes a busy mark in its own temp folder (a run that finds one fails: a leftover of an earlier run), and, on `wait`,
+// waits for the gate file.
 let cases = 0;
-function fixture(seconds) {
+function fixture(word) {
   const n = ++cases;
-  const repo = root + '/repo' + n, notes = root + '/notes' + n, evidence = notes + '/evidence', pids = root + '/pids-' + n + '.log';
+  const repo = root + '/repo' + n, notes = root + '/notes' + n, evidence = notes + '/evidence', pids = root + '/pids-' + n + '.log', gate = root + '/gate-' + n;
   fs.mkdirSync(repo, { recursive: true }); fs.mkdirSync(evidence, { recursive: true });
   const git = (...args) => execFileSync('git', args, { cwd: repo, env, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   git('init', '-q', '--initial-branch=staging');
   git('config', 'core.autocrlf', 'false');
-  fs.writeFileSync(repo + '/sleep.txt', String(seconds) + '\n');
+  fs.writeFileSync(repo + '/sleep.txt', word + '\n');
   fs.writeFileSync(repo + '/slow.test.cjs', [
     "const test = require('node:test');",
     "const fs = require('node:fs');",
-    "test('waits as long as sleep.txt says', async () => {",
-    "  const seconds = Number(fs.readFileSync('sleep.txt', 'utf8').trim());",
-    `  fs.appendFileSync(${JSON.stringify(pids)}, process.pid + ' ' + seconds + '\\n');`,
-    '  await new Promise((r) => setTimeout(r, seconds * 1000));',
+    "const os = require('node:os');",
+    "const path = require('node:path');",
+    "test('runs on a clean start, then waits for the gate while sleep.txt says wait', async () => {",
+    "  const busy = path.join(os.tmpdir(), 'suite-busy.mark');",
+    "  if (fs.existsSync(busy)) throw new Error('a leftover of an earlier run: ' + busy);",
+    '  fs.writeFileSync(busy, String(process.pid));',
+    "  const word = fs.readFileSync('sleep.txt', 'utf8').trim();",
+    `  fs.appendFileSync(${JSON.stringify(pids)}, process.pid + ' ' + word + '\\n');`,
+    `  while (word === 'wait' && !fs.existsSync(${JSON.stringify(gate)})) await new Promise((r) => setTimeout(r, 100));`,
     '});', ''].join('\n'));
   git('add', 'sleep.txt', 'slow.test.cjs'); git('commit', '-qm', 'suite');
   const spec = evidence + '/auto-suite.json';
   fs.writeFileSync(spec, JSON.stringify({ executable: slash(process.execPath), args: ['--test', 'slow.test.cjs'], cwd: repo, outputRoot: evidence, timeoutMs: 180000 }, null, 2));
-  return { repo, notes, evidence, pids, spec, git };
+  // 2026-12-16 (Codex review PR 113, family 13): the suite is found from the task: its notes folder and suite command.
+  process.env.SANAD_STATE_DIR = state;
+  notesDir.writeTask(notes, { repo, sides: [], suite: 'node --test slow.test.cjs' });
+  notesDir.setTaskDir(repo, notes);
+  return { repo, notes, evidence, pids, gate, spec, git };
 }
 
 // The background job, as the host runs it: the output goes to a file that ends with `[exited with code N]`.
@@ -92,7 +102,7 @@ function waitJob(out, repo) {
   child.stdout.on('data', (d) => { text += d; }); child.stderr.on('data', (d) => { text += d; });
   return new Promise((resolve) => child.once('close', (code) => resolve({ code, text })));
 }
-const pidLines = (fx) => (fs.existsSync(fx.pids) ? fs.readFileSync(fx.pids, 'utf8').trim().split('\n').filter(Boolean).map((l) => l.split(' ').map(Number)) : []);
+const pidLines = (fx) => (fs.existsSync(fx.pids) ? fs.readFileSync(fx.pids, 'utf8').trim().split('\n').filter(Boolean).map((l) => l.split(' ')) : []);
 const receipts = (text) => text.split(/\r?\n/).filter((l) => l.startsWith('CHECK_COMPLETED ')).map((l) => JSON.parse(l.slice('CHECK_COMPLETED '.length)));
 const metas = (fx) => fs.readdirSync(fx.evidence).filter((n) => n.startsWith('check-')).map((n) => JSON.parse(fs.readFileSync(path.join(fx.evidence, n, 'metadata.json'), 'utf8')));
 
@@ -112,47 +122,41 @@ function scanOf(spec, out, exit) {
   return scan.scanTranscript(file);
 }
 
-test('a commit made during the suite run stops it, the run starts again on the new commit, and the old result is no check', { concurrency: false, skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async () => {
-  const fx = fixture(90);
-  const oldCommit = fx.git('rev-parse', 'HEAD'), oldTree = fx.git('rev-parse', 'HEAD^{tree}');
+test('a commit made during the suite run: the run ends, its result is not counted, and it runs again on the new commit in the same job', { concurrency: false }, async () => {
+  const fx = fixture('wait');
+  const oldTree = fx.git('rev-parse', 'HEAD^{tree}');
   const job = startSuite(fx);
-  // The run is recorded with its commit and tree once its command runs.
-  const wait = fx.notes + '/suite-wait.json';
-  const run = await until(() => { try { const r = JSON.parse(fs.readFileSync(wait, 'utf8')); return r.run && r.run.tree ? r.run : null; } catch { return null; } }, 20000);
-  assert.ok(run, 'the running suite is recorded with its commit and tree');
-  assert.equal(run.commit, oldCommit);
-  assert.equal(run.tree, oldTree);
-  assert.ok(Number.isInteger(run.pid) && Number.isInteger(run.child), JSON.stringify(run));
-  const first = await until(() => (pidLines(fx).length ? pidLines(fx) : null));
-  assert.ok(first, 'the old run started');
-  const [[oldPid, oldSeconds]] = first;
-  assert.equal(oldSeconds, 90);
-  assert.ok(alive(oldPid), 'the old run is going');
+  // No clock: the first run's test writes its line, or the job ends without one (and the test fails on its output).
+  let ended = false;
+  job.done.then(() => { ended = true; });
+  while (!pidLines(fx).length && !ended) await sleep(100);
+  const first = pidLines(fx);
+  assert.equal(first.length, 1, 'the first run started: ' + fs.readFileSync(job.out, 'utf8'));
+  assert.equal(first[0][1], 'wait');
 
-  // The code changes while the run is going: a commit.
-  fs.writeFileSync(fx.repo + '/sleep.txt', '0\n');
+  // The code changes while the run is going (a commit); then the run may end.
+  fs.writeFileSync(fx.repo + '/sleep.txt', 'go\n');
   fx.git('commit', '-qam', 'no wait');
-  const newCommit = fx.git('rev-parse', 'HEAD'), newTree = fx.git('rev-parse', 'HEAD^{tree}');
+  const newTree = fx.git('rev-parse', 'HEAD^{tree}');
   assert.notEqual(newTree, oldTree);
+  fs.writeFileSync(fx.gate, '');
 
-  // The next wait: the old run is stopped, never waited for; the job ends with the new run's result.
-  const began = Date.now();
-  const waited = await waitJob(job.out, fx.repo);
+  // The wait asks nothing of the run; the job ends with the new run's result.
+  let waited;
+  do { waited = await waitJob(job.out, fx.repo); } while (waited.code === 3);   // JOB STILL RUNS: wait again, as the session does
   const exit = await job.done;
-  assert.ok(Date.now() - began < 60000, `the old 90 s run was not waited for (${Date.now() - began} ms)`);
-  assert.equal(waited.code, 0, waited.text);
-  assert.match(waited.text, /^STALE RUN: suite run [0-9a-f]{8} \(process \d+\) covers commit [0-9a-f]{10}, tree [0-9a-f]{10}; the code is now tree [0-9a-f]{10}\./m, waited.text);
-  assert.match(waited.text, /^JOB ENDED: /m, waited.text);
-  assert.equal(exit, 0);
-  assert.ok(await until(() => !alive(oldPid), 10000), 'the old run is gone');
-  assert.ok(!alive(run.child), 'the command the old run started is gone');
-
-  // A new run on the new commit; the job's only receipt is the new run's.
-  const lines = pidLines(fx);
-  assert.equal(lines.length, 2, JSON.stringify(lines));
-  assert.equal(lines[1][1], 0);
   const text = fs.readFileSync(job.out, 'utf8');
-  assert.match(text, /^STALE RUN: the code changed while run [0-9a-f]{8} was going \(tree [0-9a-f]{10} → [0-9a-f]{10}\); its process \d+ was stopped and its result is not counted; it starts again on the new code \(commit [0-9a-f]{10}\)$/m, text);
+  assert.equal(exit, 0, text);
+  assert.equal(waited.code, 0, waited.text);
+  assert.match(waited.text, /^JOB ENDED: /m, waited.text);
+  const lines = pidLines(fx);
+  assert.deepEqual(lines.map((l) => l[1]), ['wait', 'go'], 'one run more, on the new code, with no leftover of the first');
+  assert.match(text, /^STALE RUN: the code changed while run [0-9a-f]{8} was going \(tree [0-9a-f]{10} → [0-9a-f]{10}\); its result is not counted; it starts again on the new code$/m, text);
+  // Item 46, the addition: what the first run left (its temp folder, its lock) is gone before the next run; the line says
+  // what was confirmed and what cannot be seen, never "gone" (family 11).
+  assert.match(text, /^LEFTOVERS: run [0-9a-f]{8} — its command ended on its own \((?:a process it started outside its own tree cannot be seen on Windows|its process group is empty; a process moved out of that group cannot be seen)\); its temp folder removed$/m, text);
+  assert.deepEqual(fs.readdirSync(tmp).filter((n) => n.startsWith('sanad-run-') || n === 'suite-busy.mark'), [], 'no temp folder or file of any run is left');
+  assert.deepEqual(fs.readdirSync(locks).filter((n) => n.endsWith('.json')), [], 'no check lock is left');
   const printed = receipts(text);
   assert.equal(printed.length, 1, text);
   assert.equal(printed[0].status, 'passed');
@@ -165,13 +169,12 @@ test('a commit made during the suite run stops it, the run starts again on the n
   const old = all.find((m) => m.source.treeBefore === oldTree);
   assert.equal(old.status, 'stale');
   assert.ok(!text.includes(old.runId), 'the old run id is never printed in a receipt line');
-  const record = JSON.parse(fs.readFileSync(wait, 'utf8'));
-  assert.equal(record.restarts, 1);
-  assert.equal(record.stale[0].commit, oldCommit);
-  assert.equal(record.stale[0].tree, oldTree);
-  assert.equal(record.ok, true);
-  assert.ok(record.doneAt);
-  assert.match(text, new RegExp(`commit ${newCommit.slice(0, 10)}\\)$`, 'm'));
+  // The wait figures (round 3: Sanad's state folder, figures only): the record names the new run, and the restart in the
+  // same job kept it whole (round 4), with the wait on it.
+  const record = waits.readWaitRecord(waits.waitFileOf(fx.notes));
+  assert.ok(record, 'the suite keeps its wait record');
+  assert.deepEqual([record.runId, record.ok, record.unknown, typeof record.doneAt], [printed[0].runId, true, false, 'string'], JSON.stringify(record));
+  assert.equal(typeof waits.suiteWaitedMs(record), 'number');
 
   // The session record: one passing check on the new tree, no failed run.
   const res = scanOf(fx.spec, job.out, 0);
@@ -180,121 +183,58 @@ test('a commit made during the suite run stops it, the run starts again on the n
   assert.ok(res.lastVerify > -1, 'the new run is the check');
 });
 
-test('a run stops only on a request that names its own run and code that really changed; the code moving every time ends with no result', { concurrency: false }, async () => {
-  let tool = null;
-  try { tool = await import('../scripts/stale-run.mjs'); } catch { tool = null; }
-  assert.ok(tool, 'the stale-run rule has its tool (stale-run.mjs)');
-  const { staleWatch, runFresh, MAX_RESTARTS, NO_RESULT } = tool;
-  const wait = root + '/unit-suite-wait.json';
-  const write = (r) => fs.writeFileSync(wait, JSON.stringify({ kind: 'sanad-suite-wait', startedAt: new Date().toISOString(), doneAt: null, waits: [], ...r }));
-  const read = () => JSON.parse(fs.readFileSync(wait, 'utf8'));
-  write({});
-  let tree = 'a'.repeat(40);
-  const w = staleWatch(wait, () => tree);
-  w.onRun({ runId: 'run-1', toplevel: root, tree: 'a'.repeat(40), child: 123 });
-  assert.equal(read().run.runId, 'run-1');
-  assert.equal(w.stopWhen('run-1'), '', 'no request: go on');
-  write({ ...read(), restart: { runId: 'run-0', tree: null } });
-  assert.equal(w.stopWhen('run-1'), '', 'a request for another run: go on');
-  write({ ...read(), restart: { runId: 'run-1', tree: 'b'.repeat(40) } });
-  assert.equal(w.stopWhen('run-1'), '', 'the run reads the code itself: the same tree, go on');
-  assert.equal(read().restart, null, 'and the request is cleared');
-  tree = 'b'.repeat(40);
-  write({ ...read(), restart: { runId: 'run-1', tree: null } });
-  assert.match(w.stopWhen('run-1'), /^tree aaaaaaaaaa → bbbbbbbbbb$/);
-  assert.equal(w.stopWhen('run-2'), '', 'not its own run id');
-  // The code moves under every run: after MAX_RESTARTS restarts the last stale result comes back, with the one line.
-  write({});
-  const said = [];
+test('a stale run starts again in the same job, each in a temp folder of its own; the code moving every time ends with no result', { concurrency: false }, async () => {
+  const { runFresh, MAX_RESTARTS, NO_RESULT, RUN_TEMP_PREFIX } = await import('../scripts/stale-run.mjs');
+  // Round 3: only the run's own receipt decides; the code moves under every run: after MAX_RESTARTS restarts the last
+  // stale result comes back, with the one line.
+  const said = [], temps = [];
   let runs = 0;
-  const result = await runFresh(async (spec) => { runs++; spec.onRun({ runId: 'r' + runs, toplevel: root, tree: 't' + runs, child: null }); return { status: 'stale', runId: 'r' + runs, source: { treeAfter: 't' + (runs + 1) } }; },
-    {}, { waitFile: wait, treeOf: () => 'x', say: (l) => said.push(l) });
+  const result = await runFresh(async (spec) => {
+    runs++; temps.push(spec.runTemp);
+    assert.ok(path.basename(spec.runTemp).startsWith(RUN_TEMP_PREFIX) && fs.existsSync(spec.runTemp), spec.runTemp);
+    return { status: 'stale', runId: `${runs}`.padEnd(8, '0'), source: { treeBefore: 'a'.repeat(40), treeAfter: 'b'.repeat(40) } };
+  }, {}, { say: (l) => said.push(l) });
   assert.equal(result.status, 'stale');
   assert.equal(runs, MAX_RESTARTS + 1);
-  assert.equal(read().restarts, MAX_RESTARTS + 1);
+  assert.equal(new Set(temps).size, runs, 'each run has a temp folder of its own');
+  assert.ok(temps.every((t) => !fs.existsSync(t)), 'each run\'s temp folder is removed after it');
   const staleLines = said.filter((l) => l.startsWith('STALE RUN: '));
   assert.equal(staleLines.length, MAX_RESTARTS + 1);
   assert.ok(said.at(-1).startsWith('STALE RUN: ') && said.at(-1).endsWith(NO_RESULT), said.at(-1));
   assert.ok(staleLines.slice(0, -1).every((l) => !l.endsWith(NO_RESULT)));
-  // Item 46, the addition: each stopped run's leftovers are removed before the next run, in one LEFTOVERS line.
+  // Item 46, the addition: each stale run's leftovers are removed before the next run, in one LEFTOVERS line.
   assert.equal(said.filter((l) => l.startsWith('LEFTOVERS: ')).length, MAX_RESTARTS + 1, said.join('\n'));
-  // Not the task's full suite (no wait record): one plain run, nothing watched.
-  let plain = 0;
-  await runFresh(async (spec) => { plain++; assert.equal(spec.onRun, undefined); return { status: 'stale' }; }, {}, { waitFile: '', treeOf: () => 'x' });
-  assert.equal(plain, 1);
+  // A pass or a failure is the result at once; a stale run that may have left a process alive is never run again.
+  for (const r of [{ status: 'passed' }, { status: 'failed' }, { status: 'stale', leftAlive: true }]) {
+    let n = 0;
+    assert.equal(await runFresh(async () => { n++; return r; }, {}, {}), r);
+    assert.equal(n, 1, JSON.stringify(r));
+  }
 });
 
 // 2026-12-15 (owner, 1.5.0 item 46, the addition): "when the tool stops a run, it also removes what that run left behind
 // (its working copy, its temp files, its locks) before the next run starts, so a new run never fails on a leftover of a
 // stopped one. Test: a run started right after a stopped one passes with no manual cleanup."
-// The suite here takes a busy mark in its temp folder and starts a helper process that holds a file of this test's (it
-// rewrites it every 100 ms and does not stop on a plain stop request, as a hung test server would not). A run that finds
-// the mark, or the helper still holding its file, fails: the leftovers of a stopped run. Nothing is cleaned by hand.
-test('a run started right after a stopped one passes with no manual cleanup: the stopped run\'s processes, temp files and lock are gone', { concurrency: false, skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async () => {
-  const fx = fixture(90);
-  const held = root + '/held-' + cases + '.txt';
-  fs.writeFileSync(fx.repo + '/slow.test.cjs', [
-    "const test = require('node:test');",
-    "const fs = require('node:fs');",
-    "const os = require('node:os');",
-    "const path = require('node:path');",
-    "const { spawn } = require('node:child_process');",
-    "test('runs on a clean start, then waits as long as sleep.txt says', async () => {",
-    "  const seconds = Number(fs.readFileSync('sleep.txt', 'utf8').trim());",
-    "  const busy = path.join(os.tmpdir(), 'suite-busy.mark');",
-    "  if (fs.existsSync(busy)) throw new Error('a leftover of a stopped run: ' + busy);",
-    `  const held = ${JSON.stringify(held)};`,
-    "  if (fs.existsSync(held)) {",
-    "    const before = fs.statSync(held).mtimeMs;",
-    "    await new Promise((r) => setTimeout(r, 700));",
-    "    if (fs.statSync(held).mtimeMs !== before) throw new Error('a process of a stopped run still holds ' + held);",
-    "  }",
-    "  fs.writeFileSync(busy, String(process.pid));",
-    "  if (seconds > 0) {",
-    "    const helper = spawn(process.execPath, ['-e', `process.on('SIGTERM', () => {}); setInterval(() => require('fs').writeFileSync(${JSON.stringify(held)}, String(Date.now())), 100);`], { stdio: 'ignore' });",
-    `    fs.appendFileSync(${JSON.stringify(fx.pids)}, helper.pid + ' helper\\n');`,
-    "  }",
-    `  fs.appendFileSync(${JSON.stringify(fx.pids)}, process.pid + ' ' + seconds + '\\n');`,
-    '  await new Promise((r) => setTimeout(r, seconds * 1000));',
-    '  fs.rmSync(busy, { force: true });',
-    '});', ''].join('\n'));
-  fx.git('add', 'slow.test.cjs'); fx.git('commit', '-qm', 'a suite that takes a busy mark and a helper');
-  const job = startSuite(fx);
-  const wait = fx.notes + '/suite-wait.json';
-  const run = await until(() => { try { const r = JSON.parse(fs.readFileSync(wait, 'utf8')); return r.run && r.run.tree ? r.run : null; } catch { return null; } }, 20000);
-  assert.ok(run, 'the running suite is recorded');
-  assert.ok(await until(() => pidLines(fx).some(([, s]) => s === 90) && fs.existsSync(held), 20000), 'the first run took its mark and started its helper');
-  const helperPid = pidLines(fx)[0][0];
-  const lockFile = locks + '/' + run.runId + '.json';
-  assert.ok(fs.existsSync(lockFile), 'the first run holds its check lock');
+// Round 3: the first test above is that test: its suite takes a busy mark in its temp folder, and the run right after the
+// stale one passes with no cleanup by hand. A run that may have left a process alive is never run again (evidence.mjs
+// keeps this PC locked by a kept lock; v15-fix-process-stop.test.mjs).
 
-  // The code changes: the run is stopped and the next one starts at once, with no cleanup by hand.
-  fs.writeFileSync(fx.repo + '/sleep.txt', '0\n');
-  fx.git('commit', '-qam', 'no wait');
-  const waited = await waitJob(job.out, fx.repo);
-  const exit = await job.done;
-  const text = fs.readFileSync(job.out, 'utf8');
-  assert.equal(exit, 0, text);
-  assert.equal(waited.code, 0, waited.text);
-  // On Windows the stop already ends the run's whole process tree (taskkill /T /F), helper included, so the cleanup finds
-  // none of its processes left; elsewhere the helper ignores the stop and the cleanup ends it for good.
-  const gone = process.platform === 'win32' ? 'no process of it was left' : '\\d+ of its processes stopped for good';
-  assert.match(text, new RegExp(`^LEFTOVERS: run [0-9a-f]{8} — ${gone}; its temp folder removed; (?:its lock removed|no lock of it was left)$`, 'm'), text);
-  const printed = receipts(text);
-  assert.equal(printed.length, 1, text);
-  assert.equal(printed[0].status, 'passed', 'the run right after the stopped one passes');
-  assert.ok(!alive(helperPid), 'the stopped run\'s helper is gone');
-  assert.ok(!fs.existsSync(lockFile), 'the stopped run\'s lock is gone');
-  assert.deepEqual(fs.readdirSync(tmp).filter((n) => n.startsWith('sanad-run-') || n === 'suite-busy.mark'), [], 'no temp folder or file of any run is left');
+test('the steps and execution.md say the round-3 rule: no wait stops the run; its own receipt decides at its end', () => {
+  const texts = { 'execution.md': fs.readFileSync(path.resolve(here, '..', '..', 'sanad', 'reference', 'execution.md'), 'utf8'), 'steps.mjs': fs.readFileSync(path.join(gate, 'steps.mjs'), 'utf8') };
+  for (const [name, text] of Object.entries(texts)) {
+    assert.doesNotMatch(text, /the tool stops that run|asks the run to stop|<notes>\/suite-wait\.json/, name);
+    assert.match(text, /own receipt \(the code at its start and at its end\)|Its own receipt decides/, name);
+  }
 });
 
 test('a job whose code kept changing ends with no result: no receipt, no pass and no failed run', { concurrency: false }, () => {
-  const fx = fixture(0);
+  const fx = fixture('go');
   const out = root + '/moving.output';
   fs.writeFileSync(out, 'STALE RUN: the code changed again while run 0a1b2c3d was going (4 runs in a row on moving code); it was stopped; no result is counted\n\n[exited with code 3]\n');
   const res = scanOf(fx.spec, out, 3);
-  assert.equal(res.lastFailedVerify, -1, 'no failed run');
-  assert.equal(res.lastFailedVerifyStop, -1);
+  // 2026-12-16 (Codex review PR 113, family 1): the push field keeps main's rule (a run with no receipt is no pass, and
+  // counts against a push); the line quiets the stop gate only.
+  assert.equal(res.lastFailedVerifyStop, -1, 'no failed run for the stop gate');
   assert.equal(res.lastVerify, -1, 'no check');
   // The same job with no such line is a failed run, as before.
   const plain = root + '/plain.output';

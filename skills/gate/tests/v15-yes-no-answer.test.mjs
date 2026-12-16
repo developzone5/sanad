@@ -6,6 +6,7 @@
 // notes.mjs ask-yn saves Sanad's question; yes-no (and decide, and the short-reply check of lines.mjs, one-job.mjs and
 // sanad.mjs size) take the owner's plain yes or no to it, read from a fake session log, and record the two together.
 // Every folder is a fresh temp folder (realpath: on macOS os.tmpdir() is a /var symlink); no real session is read.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -33,7 +34,10 @@ process.env.SANAD_CODEX_DIR = empty;
 const env = { ...process.env, SANAD_STATE_DIR: stateDir, SANAD_PROJECTS_DIR: empty, SANAD_CODEX_DIR: empty };
 const run = (args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', windowsHide: true, env });
 
-const at = (n) => new Date(Date.UTC(2026, 11, 15, 9, 0, 0) + n * 1000).toISOString();
+// 2026-12-16 (Codex review PR 113, family 28, G7): the question must be saved before his reply, so the log's times come
+// after the newest save (saved() moves the base); fixed 2026-12-15 times were before every save.
+let base = Date.now() + 2000;
+const at = (n) => new Date(base + n * 1000).toISOString();
 const say = (text, n) => ({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] }, timestamp: at(n) });
 const userSays = (text, n) => ({ type: 'user', message: { role: 'user', content: text }, timestamp: at(n), origin: { kind: 'human' }, userType: 'external', promptId: 'p' + n });
 const call = (id, name, input, n) => ({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name, input }] }, timestamp: at(n) });
@@ -44,7 +48,8 @@ const notesDir = () => fs.mkdtempSync(path.join(root, 'notes-'));
 
 const QUESTION = 'Pushing feature/one → PR base staging. Approve?';
 const BRIEF = 'What was asked: the materials route.\nWhat changed: one route.\nHow it was checked: GATE: PASS.\nRisk: low.\n' + QUESTION;
-const saved = (q = QUESTION) => { const d = notesDir(); const r = run(['ask-yn', '--question', q, '--notes', d]); assert.equal(r.status, 0, r.stdout + r.stderr); return d; };
+// 2026-12-16 (Codex review PR 113, family 28, round 2): a push decision takes only a question saved for it (--for push-now).
+const saved = (q = QUESTION, forWhat = '') => { const d = notesDir(); const r = run(['ask-yn', '--question', q, ...(forWhat ? ['--for', forWhat] : []), '--notes', d]); assert.equal(r.status, 0, r.stdout + r.stderr); base = Date.now() + 2000; return d; };
 const answers = (d) => m.readYesNo(d).answers;
 
 test('[item 29] the yes list is lines.mjs GO_APPROVALS; the no list is fixed; only a whole plain reply is a yes or a no', () => {
@@ -108,7 +113,7 @@ test('[item 29] anything that is not the plain certain case is refused, as befor
 });
 
 test('[item 29] decide takes his plain yes to the saved question and keeps the question with the decision', () => {
-  const d = saved();
+  const d = saved(QUESTION, 'push-now');
   const log = session([say(BRIEF, 1), userSays('Yes', 2)]);
   const r = run(['decide', '--kind', 'push-now', '--words', 'Yes', '--notes', d, '--transcript', log]);
   assert.equal(r.status, 0, r.stdout + r.stderr);
@@ -119,21 +124,23 @@ test('[item 29] decide takes his plain yes to the saved question and keeps the q
   assert.equal(list[0].words, 'Yes');
   assert.equal(answers(d)[0].question, QUESTION);
   // A reply that is not his newest typed message is refused exactly as before.
-  const d2 = saved();
+  const d2 = saved(QUESTION, 'push-now');
   const old = run(['decide', '--kind', 'push-now', '--words', 'Yes', '--notes', d2, '--transcript', session([say(BRIEF, 1), userSays('Yes', 2), userSays('wait, not yet', 3)])]);
   assert.equal(old.status, 1, old.stdout + old.stderr);
   assert.match(old.stderr, /^REFUSED: these words are not in any message the owner typed/m);
   assert.equal(fs.existsSync(path.join(d2, 'decisions.json')), false);
 });
 
-test('[item 29] the short-reply check (lines.mjs --drop, one-job.mjs --keep, sanad.mjs size --down) takes it and records it; the older rule is unchanged', () => {
+// 2026-12-16 (Codex review PR 113, family 28: G5, G9): the older rule (any short whole newest message) is gone: with no
+// saved question the same "ok" is not sure and refused (was: accepted by the older rule).
+test('[item 29] the short-reply check (lines.mjs --drop, one-job.mjs --keep, sanad.mjs size --down) takes it and records it; with no saved question it is not sure', () => {
   const d = saved('Drop T2, the background line?');
   const log = session([say('T2 is background only.\nDrop T2, the background line?', 1), userSays('ok', 2)]);
   assert.equal(m.shortWordsRefusal('ok', { notes: d, transcript: log }), '');
   assert.deepEqual(answers(d).map((a) => [a.question, a.answer]), [['Drop T2, the background line?', 'yes']]);
-  // No saved question: the older rule (his whole newest message) still decides, as before.
+  // No saved question: not sure, refused, nothing recorded.
   const none = notesDir();
-  assert.equal(m.shortWordsRefusal('ok', { notes: none, transcript: log }), '');
+  assert.match(m.shortWordsRefusal('ok', { notes: none, transcript: log }), /^"ok" is under 8 characters: short words count only when they are the owner's whole newest message, his plain yes to Sanad's own saved yes\/no question \(ask-yn\) — NOT SURE: no yes\/no question of Sanad is saved/);
   assert.equal(answers(none).length, 0, 'nothing is recorded without a saved question');
   assert.match(m.shortWordsRefusal('ok', { notes: none, transcript: session([userSays('ok', 1), userSays('wait', 2)]) }), /^"ok" is under 8 characters: short words count only when they are the owner's whole newest message/);
 });

@@ -1,4 +1,5 @@
 // 2026-12-02 (test 7, task 5): the printed steps are right the first time. Each test here is one of the owner's seven points.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

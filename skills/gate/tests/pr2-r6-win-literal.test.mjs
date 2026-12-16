@@ -5,6 +5,7 @@
 // `"{\"label\":\"100%\"}"` reached a Windows test machine as 100^%. F10: an 8,190-character proof command passed the
 // length check, but cmd.exe counts its own start too: "The command line is too long."
 // The choice of words is unit-tested on every platform; the real starts through cmd.exe run only on Windows.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

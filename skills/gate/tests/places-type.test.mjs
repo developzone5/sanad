@@ -2,6 +2,7 @@
 // as "none": the bare word matched every other type's member. A name written Type.Member lists as places only the
 // uses in files that name its type, a derived type or its interface; every other use is folded under one counted
 // line, kept in a file beside the list, and comes back with --unfold. No tool removes or closes a place.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

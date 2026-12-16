@@ -10,6 +10,7 @@
 // (second-pc-fixture.mjs) in this test's own temp task and state folders. Each run there is an ssh check through
 // evidence.mjs (its program: Node under the name ssh, which writes RUN to the same call log), a sync (remote-sync.sh) or a
 // proof (red-proof.mjs, which syncs first).
+import './safe-env.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -37,6 +38,11 @@ function gitBash() {
 const BASH = gitBash();
 
 // The second PC. db-state: "<status> <restarts> <health>"; db-stuck: its start command leaves it stopped.
+// 2026-12-16 (Codex review PR 113, families 16 and 17): the hold is one encoded PowerShell command there (read, compare
+// and write under a lock); this fake keeps the command it got (hold-cmd.txt) and answers that another task's later hold
+// (2099) is kept. A stopped database this task started is started by its recorded name (docker start db), never by its Up.
+// 2026-12-16 round 2 (family 16): an inspection that asks for {{.Name}} (docker inspect --type container) gets "/db " first,
+// as docker prints a container's name.
 const FAKE_SSH = `#!/usr/bin/env bash
 d="$(dirname "$0")"
 cmd="\${@: -1}"
@@ -44,14 +50,22 @@ echo "ssh $cmd" >> "$d/calls.log"
 case "$cmd" in
   "echo ok") echo ok ;;
   *"docker info"*) echo 27.1.0 ;;
-  "type "*docker-hold.txt) [ -f "$d/hold.txt" ] && cat "$d/hold.txt" ;;
-  "echo "*docker-hold.txt) printf '%s\\n' "$cmd" | sed 's/^echo \\([^>]*\\)>.*$/\\1/' > "$d/hold.txt" ;;
-  *"docker inspect"*" db") cat "$d/db-state" ;;
-  DB-UP) [ -f "$d/db-stuck" ] || echo 'running 0 healthy' > "$d/db-state" ;;
+  *"docker inspect"*" db") case "$cmd" in *'{{.Name}}'*) printf '/db ' ;; esac; cat "$d/db-state" ;;
+  "docker start db") ls -A "$SANAD_CHECK_LOCK_DIR" 2>/dev/null | wc -l | tr -d ' ' > "$d/locks-at-start"; [ -f "$d/db-stuck" ] || echo 'running 0 healthy' > "$d/db-state" ;;
   *"docker logs --tail 20 db"*) echo 'mysqld: cannot open the data folder' ;;
+  "powershell "*-EncodedCommand*) printf '%s\\n' "$cmd" > "$d/hold-cmd.txt"; echo 'KEPT 2099-01-01T00:00:00Z' ;;
   *) exit 1 ;;
 esac
 `;
+// The hold time a run asked for: the $u of the encoded PowerShell command the fake got last.
+const HOLD_CALL = /^ssh powershell -NoProfile -NonInteractive -EncodedCommand /;
+function askedHold(s) {
+  const cmd = fs.readFileSync(path.join(s.bin, 'hold-cmd.txt'), 'utf8').trim();
+  const script = Buffer.from(cmd.split(' ').pop(), 'base64').toString('utf16le');
+  const m = /^\$u = '(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)'$/m.exec(script);
+  assert.ok(m, 'the hold command names the time it holds to: ' + script);
+  return m[1];
+}
 // Every other program the scripts call on the way: written down, and failing.
 const FAKE = (name) => `#!/usr/bin/env bash\necho "${name} $*" >> "$(dirname "$0")/calls.log"\nexit 1\n`;
 
@@ -99,9 +113,10 @@ function startedThenStopped(s) {
   const pre = s.bash('remote-preflight.sh', '--db');
   assert.equal(pre.code, 0, pre.out);
   assert.match(pre.out, /^READY pc2 docker 27\.1\.0 db db healthy \(held until /m);
-  const file = path.join(s.notes, 'remote-services.json');
+  // 2026-12-16 (Codex review PR 113, family 16): one record file per service, with its exact container name.
+  const file = path.join(s.notes, 'remote-services', 'db.json');
   assert.ok(fs.existsSync(file), 'the service this task started is recorded in its notes folder: ' + pre.out);
-  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).services, ['db'], 'the record names the database');
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).container, 'db', 'the record names the database');
   s.db('exited 0 -');
   s.forget();
 }
@@ -122,8 +137,7 @@ test('[item 37] a check on the second PC asked for while the task\'s database is
   const s = setup();
   try {
     startedThenStopped(s);
-    // Another task's longer hold is on the machine: it is kept, never shortened.
-    fs.writeFileSync(path.join(s.bin, 'hold.txt'), '2099-01-01T00:00:00Z\n');
+    // Another task's longer hold is on the machine (the fake answers KEPT 2099): it is kept, never shortened.
     const { runCommand } = await import(pathToFileURL(evidenceFile).href);
     const { program } = sshCheck(s);
     const win = await folderThere(s.repo);
@@ -133,11 +147,13 @@ test('[item 37] a check on the second PC asked for while the task\'s database is
       remoteProbe: () => ({ tree, dirty: '' }) });
     assert.equal(result.status, 'passed', JSON.stringify(result));
     const calls = s.calls();
-    const up = calls.indexOf('ssh DB-UP'), run = calls.indexOf('RUN');
+    // 2026-12-16 (Codex review PR 113, families 16 and 17): started by its recorded name, and held by the one hold command.
+    const up = calls.indexOf('ssh docker start db'), run = calls.indexOf('RUN');
     assert.ok(up >= 0, 'the stopped database was started: ' + calls.join(' | '));
+    assert.ok(!calls.includes('ssh DB-UP'), 'never by the Up command: ' + calls.join(' | '));
     assert.ok(run > up, 'the check ran after the database was up: ' + calls.join(' | '));
-    assert.ok(calls.slice(0, run).some((c) => /^ssh echo .*> %USERPROFILE%\\\.claude\\docker-hold\.txt$/.test(c)), 'the hold was written before the run');
-    assert.equal(fs.readFileSync(path.join(s.bin, 'hold.txt'), 'utf8').trim(), '2099-01-01T00:00:00Z', 'a later hold already there is kept');
+    assert.ok(calls.slice(0, run).some((c) => HOLD_CALL.test(c)), 'the hold was asked for before the run: ' + calls.join(' | '));
+    assert.ok(askedHold(s) < '2099-01-01T00:00:00Z', 'the run asked for a hold shorter than the one there, which the answer KEPT');
     assert.ok(said.includes('REMOTE SERVICES: db was exited; started before the run'), said.join('\n'));
     assert.ok(said.some((l) => /^REMOTE SERVICES: up — pc2 docker 27\.1\.0 db db healthy \(held until 2099-01-01T00:00:00Z\)$/.test(l)), said.join('\n'));
   } finally { s.done(); }
@@ -147,7 +163,7 @@ test('[item 37] the hold lasts the length of the run: the check\'s time limit pl
   const s = setup();
   try {
     startedThenStopped(s);
-    fs.rmSync(path.join(s.bin, 'hold.txt'), { force: true });
+    fs.rmSync(path.join(s.bin, 'hold-cmd.txt'), { force: true });
     const { runCommand } = await import(pathToFileURL(evidenceFile).href);
     const { program } = sshCheck(s);
     const win = await folderThere(s.repo);
@@ -157,8 +173,35 @@ test('[item 37] the hold lasts the length of the run: the check\'s time limit pl
     const result = await runCommand({ executable: program, args: runArgs(s, win), cwd: s.repo, outputRoot: s.out, timeoutMs: runLength,
       remoteProbe: () => ({ tree, dirty: '' }) });
     assert.equal(result.status, 'passed', JSON.stringify(result));
-    const until = Date.parse(fs.readFileSync(path.join(s.bin, 'hold.txt'), 'utf8').trim());
+    // 2026-12-16 (Codex review PR 113, family 17): the time the run's one hold command asks for (its $u).
+    const until = Date.parse(askedHold(s));
     assert.ok(until >= asked + 59 * 60000, `held for the run's 50 minutes plus 10: until ${new Date(until).toISOString()}`);
+  } finally { s.done(); }
+});
+
+// 2026-12-16 (Codex check fev, evidence.mjs:642, family 17): the time the services take to come up is never taken from the
+// source lock (the lock that refuses an edit while the check runs). The lock is taken once the services are up, just
+// before the command starts, so it lasts the check's own time limit plus its minute from then.
+test('[family 17] the source lock is taken after the services are up, so its time covers the whole check', async () => {
+  const s = setup();
+  try {
+    startedThenStopped(s);
+    const { runCommand } = await import(pathToFileURL(evidenceFile).href);
+    const { program } = sshCheck(s);
+    const win = await folderThere(s.repo);
+    const tree = s.git('rev-parse', 'HEAD^{tree}');
+    const seen = path.join(s.root, 'lock-seen.json');
+    const look = `const fs = require('node:fs'), d = ${JSON.stringify(process.env.SANAD_CHECK_LOCK_DIR)};`
+      + ` const locks = fs.readdirSync(d).map((f) => JSON.parse(fs.readFileSync(d + '/' + f, 'utf8')).expiresAt);`
+      + ` fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ now: Date.now(), locks }));`;
+    const limit = 5 * 60000;
+    const result = await runCommand({ executable: program, args: ['-e', look, 'pc2', `cd /d ${win}\\Server && dotnet test`], cwd: s.repo, outputRoot: s.out,
+      timeoutMs: limit, remoteProbe: () => ({ tree, dirty: '' }) });
+    assert.equal(result.status, 'passed', JSON.stringify(result));
+    assert.equal(fs.readFileSync(path.join(s.bin, 'locks-at-start'), 'utf8').trim(), '0', 'no source lock while the services come up');
+    const { now, locks } = JSON.parse(fs.readFileSync(seen, 'utf8'));
+    assert.equal(locks.length, 1, 'the check holds its one lock while it runs');
+    assert.ok(Date.parse(locks[0]) >= now + limit + 55000, `the lock lasts the check's limit and its minute from the check's start: ${locks[0]}`);
   } finally { s.done(); }
 });
 
@@ -178,7 +221,8 @@ test('[item 37] a database that cannot start: one REMOTE SERVICES line, the chec
     assert.deepEqual(lines, ['REMOTE SERVICES: db could not start — it is exited on two polls; the run was not started'], out);
     assert.equal(r.status, 2, out);
     assert.ok(!out.split('\n').some((l) => /^CHECK_(?:COMPLETED|FAILED) /.test(l)), 'no receipt line: ' + out);
-    assert.ok(s.calls().includes('ssh DB-UP'), 'the start was tried: ' + s.calls().join(' | '));
+    // 2026-12-16 (Codex review PR 113, family 16): the start of a recorded container is docker start of its name.
+    assert.ok(s.calls().includes('ssh docker start db'), 'the start was tried: ' + s.calls().join(' | '));
     assert.ok(!s.calls().includes('RUN'), 'the check never ran');
     assert.deepEqual(fs.readdirSync(s.out), [], 'no receipt folder (metadata.json) in the evidence output');
     let locks = [];
@@ -194,7 +238,8 @@ test('[item 37] a sync before a run: a stopped database is started before anythi
     // Startable: it comes up before the sync's first step there (its git fetch), which this fake refuses.
     const ok = s.bash('remote-sync.sh');
     let calls = s.calls();
-    const up = calls.indexOf('ssh DB-UP'), fetch = calls.findIndex((c) => /git fetch/.test(c));
+    // 2026-12-16 (Codex review PR 113, family 16): the start of a recorded container is docker start of its name.
+    const up = calls.indexOf('ssh docker start db'), fetch = calls.findIndex((c) => /git fetch/.test(c));
     assert.ok(up >= 0 && fetch > up, 'started before the sync sent anything: ' + calls.join(' | '));
     assert.match(ok.out, /^REMOTE SERVICES: db was exited; started before the run$/m, ok.out);
 
@@ -226,7 +271,8 @@ test('[item 37] a proof on the second PC whose database cannot start leaves no p
     const out = ((r.stdout || '') + (r.stderr || '')).replace(/\r/g, '');
     assert.equal(r.status, 2, out);
     assert.match(out, /RED-PROOF: the test machine was not synced/, out);
-    assert.ok(s.calls().includes('ssh DB-UP'), 'the start was tried: ' + s.calls().join(' | '));
+    // 2026-12-16 (Codex review PR 113, family 16): the start of a recorded container is docker start of its name.
+    assert.ok(s.calls().includes('ssh docker start db'), 'the start was tried: ' + s.calls().join(' | '));
     assert.ok(!s.calls().some((c) => /red-proof\.mjs|^scp /.test(c)), 'no proof was sent: ' + s.calls().join(' | '));
     const { readRecord } = await import(pathToFileURL(path.resolve(here, '..', 'scripts', 'proof-record.mjs')).href);
     const rec = readRecord(s.repo);

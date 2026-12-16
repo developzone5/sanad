@@ -1,5 +1,6 @@
 // transcriptCandidates: the session logs of the other work trees of the same repository (2026-11-20).
 // Fixtures are written by hand with invented text. Real temp git repositories, real "git worktree add".
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

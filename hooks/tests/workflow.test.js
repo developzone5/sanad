@@ -706,7 +706,7 @@ test('a check stopped with TaskStop is cancelled: never a pass, never pending; a
   assert.equal(invoke('policy-guard.js', [...edit(), ...stoppedCheck(), ...command('test', 'dotnet test', 'Passed: 3'), ...boundCheck(), ...claimedPass()]).decision, 'allow', 'a later bound receipt of the outgoing tree clears it');
   const after = invoke('policy-guard.js', [...checkedCode(), ...stoppedCheck(), ...claimedPass()]);
   assert.equal(after.decision, 'deny', 'stopped after the last receipt, never rerun: still unverified');
-  assert.match(reviewReason(after), /stopped before it finished.*dotnet test Big\.sln/);
+  assert.match(reviewReason(after), /the check `dotnet test Big\.sln` — stopped before it finished/);
   assert.equal(invoke('policy-guard.js', [...checkedCode(), ...stoppedCheck(), ...command('rerun', 'dotnet test Big.sln', 'Passed: 9'), ...claimedPass()]).decision, 'allow', 'a later pass of the same command clears it');
   assert.equal(invoke('policy-guard.js', [...edit(), ...stoppedCheck(), ...command('test', 'dotnet test', 'Passed: 3'), ...boundCheck(), ...claimedPass()], { changedTree: true }).decision, 'deny', 'a receipt of another tree clears nothing');
   const refused = [...command('launch-bgs1', 'dotnet test Big.sln', 'Command running in background with ID: bgs1', false, { backgroundTaskId: 'bgs1' }), call('stop-bgs1', 'TaskStop', { task_id: 'bgs1' }), result('stop-bgs1', 'No task found with ID: bgs1', true)];

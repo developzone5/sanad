@@ -3,6 +3,7 @@
 //   session, or an older run of this one) counted for the record saved now. The id is back: the hash of the saved record's
 //   own fields, compared again by "ready" (sanad.mjs) and by the gate (notes.mjs). A line with no id, or the id of another
 //   record, counts for nothing; the line of the record saved now still counts.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';

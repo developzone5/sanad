@@ -39,10 +39,12 @@ const MARK = /^(checked|not checked): (.+)$/;
  * `blocking`: the `[rests on it]` lines that are `not checked`. Nothing is guessed: a line that is not plainly one of the
  * two shapes is an error.
  */
-export function readRestsOn(notesDir) {
+// 2026-12-16 (Codex recheck PR 113, family 22, round 2): `text` is the file as one caller read it once (plan-stop.mjs), so
+// its checks and its plan use that same read; null: it could not be read. Not given: the file is read here.
+export function readRestsOn(notesDir, { text: given } = {}) {
   const file = path.join(notesDir, RESTS_ON_FILE);
-  let text;
-  try { text = fs.readFileSync(file, 'utf8'); } catch { return { exists: false, lines: [], errors: [`the plan has no section "What this change rests on": write ${file.replace(/\\/g, '/')} (first line "${HEADING}", then one "- " line per thing the change depends on)`], blocking: [] }; }
+  let text = given;
+  try { if (text === undefined) text = fs.readFileSync(file, 'utf8'); if (typeof text !== 'string') throw new Error('not read'); } catch { return { exists: false, lines: [], errors: [`the plan has no section "What this change rests on": write ${file.replace(/\\/g, '/')} (first line "${HEADING}", then one "- " line per thing the change depends on)`], blocking: [] }; }
   const rows = text.replace(/^﻿/, '').split(/\r?\n/).map((l) => l.trimEnd());
   const errors = [], lines = [];
   const first = rows.findIndex((l) => l.trim() !== '');
@@ -56,8 +58,12 @@ export function readRestsOn(notesDir) {
     const parts = body.split(' | ');
     if (parts.length !== 2) { errors.push(`L${n} needs one " | " before its mark ("checked: …" or "not checked: …"): ${body.slice(0, 80)}`); return; }
     let what = parts[0].trim();
-    const load = what.startsWith(LOAD + ' ');
-    if (load) what = what.slice(LOAD.length).trim();
+    // 2026-12-16 (Codex review PR 113, family 33): a text that starts with "[" is read only when it starts with the mark
+    // exactly as written and one space, then words. Any other bracket start (a tab, another case, an unknown mark, no
+    // space) is refused as not plain: it is never read as a line the change does not rest on.
+    const load = what.startsWith(LOAD + ' ') && /^\S/.test(what.slice(LOAD.length + 1)) && !what.slice(LOAD.length + 1).startsWith('[');
+    if (what.startsWith('[') && !load) { errors.push(`L${n} starts with "[" but not with the mark "${LOAD}" exactly as written and one space: ${what.slice(0, 80)}`); return; }
+    if (load) what = what.slice(LOAD.length + 1);
     const m = MARK.exec(parts[1].trim());
     if (!m) { errors.push(`L${n} has no mark: after " | " write "checked: <the real sample or file>" or "not checked: <what breaks if it is wrong>"`); return; }
     if (what.length < MIN_WORDS) { errors.push(`L${n} does not say what the change depends on (at least ${MIN_WORDS} characters)`); return; }
@@ -77,8 +83,8 @@ export function restsOnState(notesDir) {
 const lineText = (l) => `L${l.n}${l.load ? ' [rests on it]' : ''} ${l.what} | ${l.mark}: ${l.on}`;
 
 /** The printed lines of `check`, and whether it passes. */
-export function checkLines(notesDir, { plan = false } = {}) {
-  const r = readRestsOn(notesDir);
+export function checkLines(notesDir, { plan = false, text } = {}) {
+  const r = readRestsOn(notesDir, { text });
   const out = [];
   if (r.errors.length) {
     out.push(`RESTS ON: refused — ${r.errors.length} problem${r.errors.length === 1 ? '' : 's'}; no code until the section reads plainly`);
@@ -107,19 +113,46 @@ export function recordDesignChange(notesDir, { what, line }) {
     text = lineText(hit);
   }
   const file = path.join(notesDir, DESIGN_CHANGES_FILE);
-  let list = [];
-  try { const got = JSON.parse(fs.readFileSync(file, 'utf8')); if (Array.isArray(got)) list = got; } catch { /* first one */ }
+  const list = readDesignChanges(notesDir);
   list.push({ at: new Date().toISOString(), what: words, line: n, lineText: text });
-  fs.writeFileSync(file, JSON.stringify(list, null, 2) + '\n');
+  // 2026-12-16 (Codex review PR 113, family 34): every write is a temp file and a rename, so a cut write never leaves half a record.
+  const temp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  try { fs.writeFileSync(temp, JSON.stringify(list, null, 2) + '\n'); fs.renameSync(temp, file); }
+  catch (error) { try { fs.rmSync(temp, { force: true }); } catch { /* nothing left to clean */ } throw error; }
   return list.length;
+}
+
+/**
+ * The saved design changes: [] when the record does not exist yet. 2026-12-16 (Codex review PR 113, family 34): a record
+ * that exists but does not read as a list is refused by name and left as it is, never read as empty and written over.
+ */
+export function readDesignChanges(notesDir) {
+  const file = path.join(notesDir, DESIGN_CHANGES_FILE);
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); } catch (error) {
+    if (error && error.code === 'ENOENT') return [];
+    throw new Error(`${file.replace(/\\/g, '/')} cannot be read (${error && error.code || error}): it is left as it is; fix or move it, then run this again`);
+  }
+  let got;
+  try { got = JSON.parse(text); } catch { got = undefined; }
+  if (!Array.isArray(got)) throw new Error(`${file.replace(/\\/g, '/')} exists but is not a list of design changes: it is left as it is; fix or move it, then run this again`);
+  // 2026-12-16 (Codex recheck PR 113, family 34, rounds 2 and 3): every entry must be exactly what recordDesignChange
+  // writes: the four keys, an ISO time, the words as written, and line 0 with no line text or line n with its "Ln" text.
+  // Any other entry makes the whole record unreadable, never silently dropped.
+  const valid = (d) => Boolean(d) && typeof d === 'object' && !Array.isArray(d) && Object.keys(d).sort().join() === 'at,line,lineText,what'
+    && typeof d.at === 'string' && Number.isFinite(Date.parse(d.at)) && typeof d.what === 'string' && d.what.length >= MIN_WORDS && d.what === d.what.trim()
+    && Number.isInteger(d.line) && d.line >= 0 && typeof d.lineText === 'string' && (d.line === 0 ? d.lineText === '' : d.lineText.startsWith(`L${d.line} `));
+  const bad = got.findIndex((d) => !valid(d));
+  if (bad >= 0) throw new Error(`${file.replace(/\\/g, '/')} is unreadable: entry ${bad + 1} is not a design change (at, what, line, lineText); it is left as it is; fix or move it, then run this again`);
+  return got;
 }
 
 /** The TASK REPORT lines of the design changes made after coding began ([] when none was recorded). */
 export function designChangeLines(notesDir) {
-  let list = [];
-  try { const got = JSON.parse(fs.readFileSync(path.join(notesDir, DESIGN_CHANGES_FILE), 'utf8')); if (Array.isArray(got)) list = got; } catch { return []; }
-  return list.filter((d) => d && typeof d.what === 'string').map((d) => (d.line > 0
-    ? `TASK REPORT: design change after coding began — ${d.what}; the section's line that would have caught it: ${d.lineText || `L${d.line}`}`
+  let list;
+  try { list = readDesignChanges(notesDir); } catch (error) { return [`TASK REPORT: design changes not read — ${String(error.message || error).split(/\r?\n/)[0]}`]; }
+  return list.map((d) => (d.line > 0
+    ? `TASK REPORT: design change after coding began — ${d.what}; the section's line that would have caught it: ${d.lineText}`
     : `TASK REPORT: design change after coding began — ${d.what}; no line of "What this change rests on" would have caught it: the section missed this dependence`));
 }
 

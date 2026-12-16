@@ -256,7 +256,11 @@ export function addPin(notes, pin, opts) {
   return withLock(file, waitOf(opts), (mine) => {
     const pins = readPins(notes);
     const last = pins[pins.length - 1];
-    const again = Boolean(last) && last.kind === fields.kind && last.commit === fields.commit && last.tree === fields.tree;
+    // 2026-12-16 (Codex review PR 113, family 24, round 2): a round of another PR of a split task (pinsOf: no pr is PR 1) is
+    // never this one made again: it is kept, and this pin is a new round.
+    // Round 2 recheck: a `pr` that is there but no whole number matches no pin (NaN), so it is never written over.
+    const prOf = (x) => (x.pr === undefined ? 1 : Number.isInteger(x.pr) ? x.pr : NaN);
+    const again = Boolean(last) && last.kind === fields.kind && last.commit === fields.commit && last.tree === fields.tree && prOf(last) === prOf(p);
     const round = again ? last.round : pins.reduce((max, x) => Math.max(max, Number.isInteger(x.round) ? x.round : 0), 0) + 1;
     // The same round written again keeps its first time: earlier reports of that round still count.
     // A round written again keeps its first note count too (review-brief's round limit: the notes after it are that
@@ -265,6 +269,20 @@ export function addPin(notes, pin, opts) {
     writeStore(file, { version: VERSION, pins: again ? [...pins.slice(0, -1), saved] : [...pins, saved] }, mine);
     return saved;
   });
+}
+
+// ---- end-list.json ----
+
+// 2026-12-16 (Codex review PR 113, the red-proof cycle): the end list's record (<notes>/end-list.json, written by notes.mjs
+// ask), read in this leaf module so a script that red-proof.mjs reaches (split.mjs) reads it without loading notes.mjs.
+// notes.mjs readEndList is this one. { asked: [{ at, notes }], added: [{ n, key?, kind, text, recommended, at }] };
+// a missing or unreadable record is the empty one.
+export const END_LIST = 'end-list.json';
+export function readEndList(notes) {
+  try {
+    const j = JSON.parse(fs.readFileSync(path.join(notes, END_LIST), 'utf8'));
+    return { asked: Array.isArray(j && j.asked) ? j.asked.filter((a) => a && Array.isArray(a.notes)) : [], added: Array.isArray(j && j.added) ? j.added.filter((a) => a && typeof a.text === 'string') : [] };
+  } catch { return { asked: [], added: [] }; }
 }
 
 // ---- decisions.json ----
@@ -278,12 +296,19 @@ export function readDecisions(notes) {
 }
 
 // Saves one decision: { kind, question, words: <the owner's exact words>, source: <where the words came from>,
-// notes: [note numbers such as 'N12'], at }. Its id (D1, D2, ...) is given here, under the lock. Returns it saved.
+// notes: [note numbers such as 'N12'], keys: [each note's identity, optional], at }. Its id (D1, D2, ...) is given here,
+// under the lock. Returns it saved.
 export function addDecision(notes, decision, opts) {
   const file = paths(notes).decisions, d = decision || {};
   if (typeof d.kind !== 'string' || !d.kind.trim()) throw usage('a decision needs a kind');
   if (typeof d.words !== 'string' || !d.words.trim()) throw usage("a decision needs words: the owner's own words");
   const fields = { kind: d.kind, question: str(d.question, 'decision.question'), words: d.words, source: str(d.source, 'decision.source'), notes: strList(d.notes, 'decision.notes'), at: isoTime(d.at, 'decision.at') };
+  // 2026-12-16 (Codex review PR 113, family 29, G2): keys = each note's identity (notes.mjs noteKey), one per note number,
+  // in the same order; a reader uses a note number only with its key. A list of another length is refused.
+  if (d.keys !== undefined) {
+    fields.keys = strList(d.keys, 'decision.keys');
+    if (fields.keys.length !== fields.notes.length) throw usage(`decision.keys names ${fields.keys.length} note(s), decision.notes ${fields.notes.length}: one key per note`);
+  }
   return withLock(file, waitOf(opts), (mine) => {
     const decisions = readDecisions(notes);
     const n = decisions.reduce((max, x) => { const m = /^D(\d+)$/.exec(String(x && x.id)); return m ? Math.max(max, Number(m[1])) : max; }, 0) + 1;

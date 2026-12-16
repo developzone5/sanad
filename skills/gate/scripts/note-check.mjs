@@ -60,7 +60,8 @@
 //       a named test is among the tests that failed on the reviewed code (review round 1: another note's test, or a build
 //       that does not compile, proves nothing for this note). RED and GREEN: the note is saved in <notes>/note-red.json
 //       for that pin, and --brief leaves it out. Not red: an earlier run of the note on that pin is removed, and the note
-//       stays in the note check. Exit 0 red and green, 1 not, 2 usage. The log is <notes>/note-red-N<n>.log.
+//       stays in the note check. Exit 0 red and green, 1 not, 2 usage. The log is <notes>/note-red-N<n>.log
+//       (<notes>/note-red-N<n>-pr<k>.log on PR k of a split task).
 // Exit 0: written, or no note to check. 2: usage error, a missing or unreadable file, the hooks' parser cannot
 // be loaded, an answer for another brief, a report with no verdict.
 import crypto from 'node:crypto';
@@ -79,6 +80,10 @@ import { roleModel, taskEngine, codexLaunch, ROLES } from './models.mjs';
 // that needs the fingerprint then says what is missing.
 let proof = null, proofError = '';
 try { proof = await import('./proof-record.mjs'); } catch (error) { proofError = String(error && error.message).split('\n')[0]; }
+// 2026-12-16 (Codex review PR 113, family 24): the split's one reader (split.mjs readSplit), for newestPin. split.mjs has no
+// top-level await and loads nothing that loads this file, so this wait always ends. Missing: newestPin says so by name.
+let splitTool = null, splitError = '';
+try { splitTool = await import('./split.mjs'); } catch (error) { splitError = String(error && error.message).split('\n')[0]; }
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const MIN_EVIDENCE = 12;
@@ -647,24 +652,39 @@ export const RED = 'note-red.json';
 export const redCommand = (notes, n) => `node ${quote(slash(path.join(here, 'note-check.mjs')))} --red N${n} --test "<the title of its test>" --notes ${quote(slash(notes))}`;
 export const RED_HINT = 'after its test and fix are written, with the title of that test; the proof tool runs the reviewed code in its own copy, so never stash or revert the fix by hand';
 // The newest review pin of the notes folder (review-pin.json, notes-dir.mjs): the code the reviewer read. null: none saved.
+// 2026-12-16 (Codex review PR 113, family 24): on a split task only the current PR's pins count (pin field `pr`; a pin with
+// no `pr` is PR 1's), so PR K's red run never takes an earlier PR's reviewed code. The rule is review-brief.mjs pinsOf and
+// splitPrOf, kept here in the same words: review-brief.mjs loads red-proof.mjs, which loads this file, so loading it here
+// would make a cycle (red-proof-nothing.test.mjs). No split: every pin counts. A bad split.json throws (readSplit), never
+// read as "every pin".
 export function newestPin(notes) {
   const data = readJson(path.join(notes, 'review-pin.json'));
   const pins = data && Array.isArray(data.pins) ? data.pins.filter((x) => x && typeof x.commit === 'string' && /^[0-9a-f]{40,64}$/.test(x.commit)) : [];
-  return pins.length ? pins[pins.length - 1] : null;
+  if (!pins.length) return null;
+  if (!splitTool || typeof splitTool.readSplit !== 'function') throw usage(`the review pins of ${slash(notes)} cannot be read per PR (split.mjs: ${splitError || 'no readSplit'}): install the gate scripts of the same release`);
+  const split = splitTool.readSplit(notes);
+  const current = split && !split.restored && Number.isInteger(split.current) ? split.current : 0;
+  const mine = current ? pins.filter((p) => (Number.isInteger(p.pr) ? p.pr : 1) === current) : pins;
+  return mine.length ? mine[mine.length - 1] : null;
 }
+// 2026-12-16 (Codex review PR 113, family 24, round 2): a red run records the split PR it ran under (`pr`, an integer; none
+// when the task is not split), and only a run of the current PR counts: PR 2's N1 at the commit PR 1 proved its own N1 at
+// is another note. A run with no `pr` counts only when the task is not split. A bad split.json throws (readSplit).
+const runPr = (notes) => { const s = splitTool && splitTool.readSplit(notes); return s && Number.isInteger(s.current) ? s.current : 0; };
+const ranUnder = (r, pr) => (r.pr === undefined ? 0 : Number.isInteger(r.pr) ? r.pr : -1) === pr;
 // The notes whose red run passed on the reviewed code of `pin` (a commit), from note-red.json.
 export function redNotes(notes, pin) {
   const data = readJson(path.join(notes, RED));
   const runs = data && Array.isArray(data.runs) ? data.runs : [];
-  const out = new Map();
-  for (const r of runs) if (r && r.pin === pin && Array.isArray(r.notes)) for (const n of r.notes) if (Number.isInteger(n)) out.set(n, r);
+  const out = new Map(), pr = runPr(notes);
+  for (const r of runs) if (r && r.pin === pin && ranUnder(r, pr) && Array.isArray(r.notes)) for (const n of r.notes) if (Number.isInteger(n)) out.set(n, r);
   return out;
 }
 const gitOut = (top, args) => execFileSync('git', args, { cwd: top, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 });
-// The runs of note-red.json without the runs of note `n` on `pin`.
-function otherRuns(notes, n, pin) {
+// The runs of note-red.json without the runs of note `n` on `pin` of PR `pr` (another PR's runs stay).
+function otherRuns(notes, n, pin, pr) {
   const data = readJson(path.join(notes, RED));
-  return (data && Array.isArray(data.runs) ? data.runs : []).filter((x) => !(x && x.pin === pin && Array.isArray(x.notes) && x.notes.includes(n)));
+  return (data && Array.isArray(data.runs) ? data.runs : []).filter((x) => !(x && x.pin === pin && ranUnder(x, pr) && Array.isArray(x.notes) && x.notes.includes(n)));
 }
 // 2026-12-07 (test 10 problem 4): the proof tool prints a failing test as `  <mark>  <name> — <reason>`, and a name may
 // hold " — " itself (em dash, quotes, brackets, Arabic: any character). The name is read whole: everything before the
@@ -721,7 +741,10 @@ export async function redRun({ notes, numbers, tests: named = [], side: sideName
   const files = changed.filter((f) => !TEST_FILE.test(f));
   if (!files.length) throw usage(`no file but tests changed since the reviewed commit ${pin.commit.slice(0, 12)}: write the fix first; a test alone proves no fix`);
   const n = numbers[0];
-  const log = path.join(notes, `note-red-N${n}.log`);
+  // 2026-12-16 (Codex recheck PR 113, family 24, round 2): the PR is read once, before the proof: a switch to another PR
+  // while it runs never credits that PR, and each PR keeps its own log.
+  const pr = runPr(notes);
+  const log = path.join(notes, `note-red-N${n}${pr ? `-pr${pr}` : ''}.log`);
   const file = path.join(notes, RED);
   let why = 'no test failed on the reviewed code', passed = false;
   for (const side of tried) {
@@ -736,7 +759,7 @@ export async function redRun({ notes, numbers, tests: named = [], side: sideName
     const own = [...new Set(assertNames(out).map((t) => named.map((w) => titleIn(t, w)).find(Boolean)).filter(Boolean))];
     const cut = cutFailures(out);
     if (r.status === 0 && red && green && own.length) {
-      fs.writeFileSync(file, JSON.stringify({ version: 1, runs: [...otherRuns(notes, n, pin.commit), { notes: [n], pin: pin.commit, files, tests: own, log: slash(log), at: new Date().toISOString() }] }, null, 2) + '\n');
+      fs.writeFileSync(file, JSON.stringify({ version: 1, runs: [...otherRuns(notes, n, pin.commit, pr), { notes: [n], pin: pin.commit, files, tests: own, log: slash(log), at: new Date().toISOString(), ...(pr ? { pr } : {}) }] }, null, 2) + '\n');
       say(`CONFIRMED BY A TEST: NOTE ${n} — its test (${own.join('; ')}) failed on the reviewed code and the tests pass now; --brief leaves it out of the note check. Close it with its fixed line.\n`);
       return 0;
     }
@@ -747,7 +770,7 @@ export async function redRun({ notes, numbers, tests: named = [], side: sideName
     passed = !own.length && (/^RED-PROOF: NOT RED ✗ — the tests pass on /m.test(out) || (red && !cut && !failureNames(out).some((t) => named.some((w) => titleIn(t, w)))));
   }
   // A run that is not red undoes an earlier red run of this note on this pin (review round 1: a changed fix).
-  if (fs.existsSync(file)) fs.writeFileSync(file, JSON.stringify({ version: 1, runs: otherRuns(notes, n, pin.commit) }, null, 2) + '\n');
+  if (fs.existsSync(file)) fs.writeFileSync(file, JSON.stringify({ version: 1, runs: otherRuns(notes, n, pin.commit, pr) }, null, 2) + '\n');
   if (passed) say(notRedAction(n) + '\n');
   say(`NOT RED: NOTE ${n} — ${why} (log: ${slash(log)}); the note stays in the note check\n`);
   return 1;

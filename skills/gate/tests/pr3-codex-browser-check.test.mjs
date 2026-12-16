@@ -2,6 +2,7 @@
 // the sign-in types a password only on the site's own address, into one clear sign-in form, and a row passes only when
 // the saved signed-in marker is seen; a decline is saved only from the owner's whole message, one of the fixed list.
 // The browser here is a stand-in object handed to runCheck: no real browser starts. Every file goes to a temp folder.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

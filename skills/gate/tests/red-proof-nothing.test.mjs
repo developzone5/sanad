@@ -2,6 +2,7 @@
 // were proven only by the old-code run, and no break named a test in that file. Pre-review counts such a check
 // only from a break run that named a test in its own file, so the whole proof (~5 minutes) ran again with one more
 // break. Such a proof is now refused before any run.
+import './safe-env.mjs';
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';

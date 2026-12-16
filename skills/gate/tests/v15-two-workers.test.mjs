@@ -10,6 +10,7 @@
 // takes today's one-worker path, with one line naming why, without one or with a line that lacks a part.
 // Temp folders only: a home, a state folder, a temp folder and an empty git config of this test's own; no session id, and
 // a Codex home that does not exist. No network, no spawn time limit.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

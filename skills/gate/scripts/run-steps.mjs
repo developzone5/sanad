@@ -29,6 +29,7 @@ import { readFullRun } from './pre-review-cache.mjs';
 import { roundPlan, STEPS } from './steps.mjs';
 import { commitsSince, squashCommand } from './check-commits.mjs';
 import { markFirstTaskDone } from './first-task.mjs';
+import { jobOut } from './wait-job.mjs';
 
 export const STEP_HEAD = 'RUN STEP';
 // 2026-12-12 (owner, PR 3 item 5, D7): printed by `end` after END DONE, on every task.
@@ -100,7 +101,9 @@ export function runShell(text, cwd, onLine = () => {}) {
     let child;
     // 2026-12-08 (last fix part 2, C7): SANAD_RUN_STEP=1 tells evidence.mjs that this runner reads its receipt itself
     // (checkedReceipt), so it prints no PIPED line here.
-    try { child = spawn(exe, ['-c', text], { cwd, env: { ...bashEnv(process.env), SANAD_RUN_STEP: '1' }, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }); }
+    // 2026-12-16 (Codex review PR 113, family 13): SANAD_JOB_OUT names this job's output file to a suite step's record
+    // (wait-job.mjs jobOut), since the step's own output is piped here.
+    try { child = spawn(exe, ['-c', text], { cwd, env: { ...bashEnv(process.env), SANAD_RUN_STEP: '1', SANAD_JOB_OUT: jobOut() }, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }); }
     catch (error) { resolve({ code: 127, stdout: [], all: [`could not start bash: ${error.message}`] }); return; }
     const stdout = [], all = [];
     const reader = (into) => { let rest = ''; return { push(chunk) { rest += chunk; const parts = rest.split(/\r?\n/); rest = parts.pop(); for (const l of parts) { into?.push(l); all.push(l); onLine(l); } }, end() { if (rest) { into?.push(rest); all.push(rest); onLine(rest); } rest = ''; } }; };
@@ -409,7 +412,9 @@ async function handover(c, f, print) {
   try {
     const { writeHandover } = await import('./split.mjs');
     const h = await writeHandover({ notes: c.notes, repo: f.top });
-    print(`HANDOVER: ${slash(h.file)} · done ${h.counts.done}, open and not proven ${h.counts.open}, lines of later PRs ${h.counts.coming}`);
+    // 2026-12-16 (Codex review PR 113, family 26): split.mjs's own line (h.line). The handover judges nothing done, so
+    // a "done" count here printed "done not judged here".
+    print(h.line);
   } catch (error) { print(`HANDOVER: not written (${String(error && error.message || error).split(/\r?\n/)[0]})`); }
 }
 

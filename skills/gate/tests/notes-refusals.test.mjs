@@ -3,6 +3,7 @@
 //    every problem of the call, and the one right shape of the command.
 //  - `notes.mjs answer` refused the past-five notes N4/N10 ("already closed (end-list)") though the owner had decided
 //    them: a past-five note is answered with the owner's words, checked against a message the owner typed.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

@@ -18,10 +18,13 @@
 //       number. Refused: no words, a line that is dropped already, the last line that is left.
 //       2026-12-12 (owner, PR 2 item 5): "Accept the owner's short reply": one word ("go", "ok", "تم") is enough, when it
 //       is the owner's whole newest message in the session (review F8; --transcript <log>, else --repo or the task's repo).
+//       2026-12-16 (Codex review PR 113, family 28, G5): such a reply counts only as his plain YES to Sanad's own saved
+//       yes/no question ("Drop T2?", notes.mjs ask-yn); a "no" or a reply to no saved question drops nothing.
 //   --drop T2 --go "<the owner's go, quoted>" --out <notes>/lines.md
 //       2026-11-25 (owner, test 4: a line of background had no check line and failed two checks): a sentence that is only
 //       background is shown in the plan as `T2: background, no check`, and the owner's go on that plan is the words that
 //       drop it: `[dropped by the user: "background, no check; the owner's go on the plan: <go>"]`. No extra question.
+//       2026-12-16 (family 28): the go counts only as his yes to the question saved for the plan (ask-yn --for plan).
 //   --seed-check <notes>/check.md [--out <notes>/lines.md | --notes <dir>]   (or: --seed-check --notes <dir>)
 //       Writes a first check file, one `- [T<n>] <the line>` per ticket line that is not dropped. Each one is then
 //       rewritten as the result the change must prove. A check file that exists is never overwritten.
@@ -35,7 +38,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { isMain } from './is-main.mjs';
-import { readLines, droppedOf } from './check-ticket-lines.mjs';
+import { readLines, droppedOf, bindSetAside, splitOfLines } from './check-ticket-lines.mjs';
+
+// 2026-12-16 (Codex review PR 113, family 23, F30): the lines of a lines file as droppedOf judges them. With `notes` (the
+// notes folder) a `[set aside: PR k of N]` mark counts only when the saved split binds it (check-ticket-lines.mjs
+// bindSetAside: readSplit maps that line to PR k, k is not the current PR, N is the split's PR count); any other mark is a
+// live line. A bad split.json throws (readSplit), never read as "no split". No `notes`: the marks as written, as before.
+const judgedLines = (text, notes) => (notes === undefined ? readLines(text) : bindSetAside(readLines(text), splitOfLines(path.join(notes, 'lines.md'))));
 import { ticketIdsIn } from './check-commits.mjs';
 
 // One shell word for Git Bash, as steps.mjs q (2026-12-09, owner: "every path in a printed command is quoted").
@@ -121,7 +130,7 @@ export function markNoTicket(repo) {
 
 // The lines file with line T<n> marked as dropped by the user, in place: { text, n, words }. Every other byte of
 // the file stays, so T4 is still T4. Throws with the reason when the drop is refused.
-export function dropLine(text, which, words) {
+export function dropLine(text, which, words, notes) {
   const m = /^T(\d+)$/i.exec(String(which || '').trim());
   if (!m) throw new Error('--drop needs one line number, e.g. --drop T3');
   const n = Number(m[1]);
@@ -132,7 +141,7 @@ export function dropLine(text, which, words) {
   const rows = String(text).split('\n');
   // The file's lines that count, in the order readLines numbers them.
   const at = rows.map((row, i) => ({ row: row.replace(/\r$/, ''), i })).filter(({ row }) => row.trim() && !row.trim().startsWith('#'));
-  const all = readLines(text);
+  const all = judgedLines(text, notes);
   if (at.length !== all.length) throw new Error('the lines file cannot be read line by line: write it again with --from');
   if (n < 1 || n > at.length) throw new Error(`T${n} is not in the lines file (it has T1..T${at.length})`);
   const target = at[n - 1];
@@ -145,8 +154,8 @@ export function dropLine(text, which, words) {
 }
 
 // A first check file: one line per ticket line that is not dropped, each naming its own T number.
-export function seedCheck(linesText, { date = new Date() } = {}) {
-  const live = readLines(linesText).map((l, i) => ({ n: i + 1, l })).filter(({ l }) => !droppedOf(l));
+export function seedCheck(linesText, { date = new Date(), notes } = {}) {
+  const live = judgedLines(linesText, notes).map((l, i) => ({ n: i + 1, l })).filter(({ l }) => !droppedOf(l));
   const lines = live.map(({ n, l }) => `- [T${n}] ${l.replace(/^T\d+:\s*/i, '')}`);
   return { count: lines.length, numbers: live.map((x) => x.n), text: [`# Check lines (seeded from the ticket lines, ${date.toISOString().slice(0, 10)}): rewrite each as the result the change must prove`, '', ...lines, ''].join('\n') };
 }
@@ -191,7 +200,7 @@ async function main(argv) {
     const text = fs.readFileSync(file, 'utf8');
     const seed = argv.includes('--seed-check') ? named || path.join(notes || path.dirname(path.resolve(file)), 'check.md') : '';
     if (seed) {
-      const made = seedCheck(text);
+      const made = seedCheck(text, { notes: path.dirname(path.resolve(file)) });
       if (!made.count) throw new Error(`${file} has no ticket line left to check`);
       // Written only when it does not exist: a check file the author has worked on is never replaced.
       try { fs.writeFileSync(path.resolve(seed), made.text, { flag: 'wx' }); }
@@ -210,14 +219,16 @@ async function main(argv) {
     // Review (2026-11-25): `--go "No."` closed a ticket line. 2026-12-13 (owner, PR 110 go words): only a plain approval
     // from GO_APPROVALS, as the whole go, closes it; any other wording is "not sure" (not a no): nothing is written.
     if (go !== null && !goApproves(go)) throw new Error(`--go "${go}": not sure — ask the owner once more, with a plain yes (${GO_APPROVALS.join(', ')}). Only one of these as his whole message closes a background sentence; nothing was dropped`);
-    // Review F8 (2026-12-12): short --words (under 8 characters) count only as the owner's whole newest message in this
-    // session (notes.mjs shortWordsRefusal); the session is found from --transcript, --repo or the notes folder's task.
-    if (go === null && typeof opt('--words') === 'string' && !opt('--words').startsWith('--')) {
+    // Review F8 (2026-12-12), 2026-12-16 (Codex review PR 113, family 28): --words of any length count only as the owner's
+    // exact plain yes to Sanad's question saved for THIS line (ask-yn --for "drop-line T<n>"), the --go to the one saved for
+    // the plan (--for plan), in the session of --transcript, --repo or the notes folder's task; the line is checked first.
+    const dropped = dropLine(text, opt('--drop'), go !== null ? `background, no check; the owner's go on the plan: ${go}` : opt('--words'), path.dirname(path.resolve(file)));
+    const reply = go !== null ? go : typeof opt('--words') === 'string' && !opt('--words').startsWith('--') ? opt('--words') : null;
+    if (reply !== null) {
       const { shortWordsRefusal } = await import('./notes.mjs');
-      const why = shortWordsRefusal(opt('--words'), { transcript: opt('--transcript'), repo: repo ? path.resolve(repo) : undefined, notes: notes ? path.resolve(notes) : path.dirname(path.resolve(file)) });
+      const why = shortWordsRefusal(reply, { for: go !== null ? 'plan' : `drop-line T${dropped.n}`, transcript: opt('--transcript'), repo: repo ? path.resolve(repo) : undefined, notes: notes ? path.resolve(notes) : path.dirname(path.resolve(file)) });
       if (why) throw new Error(`--drop not written: ${why}`);
     }
-    const dropped = dropLine(text, opt('--drop'), go !== null ? `background, no check; the owner's go on the plan: ${go}` : opt('--words'));
     fs.writeFileSync(file, dropped.text);
     process.stdout.write(`LINES: T${dropped.n} dropped by the user: "${dropped.words}" — ${path.resolve(file)}; no line has a new number\n`);
     return;

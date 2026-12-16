@@ -7,6 +7,7 @@
 // reason, not as a fault.
 // Every timer, notes folder, session log and proof record here is a fake one in a fresh temp folder; the state folder is a
 // temp one too, so the real ~/.claude folder is never read. The minutes come from fixed timestamps (data).
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -38,10 +39,10 @@ function task({ secondPc = false } = {}) {
 }
 // A red-proof run record of the repository (run-record.mjs keepRunRecord's shape).
 let proofs = 0;
-function proof(repo, from, to) {
+function proof(repo, from, to, placed = '') {
   const dir = path.join(process.env.SANAD_STATE_DIR, 'proof', 'runs');
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, `${Date.parse(T(from))}-${++proofs}.json`), JSON.stringify({ v: 1, argv: ['--repo', repo, '--then-green'], cwd: repo, startedAt: T(from), endedAt: T(to), exit: 0, green: 'passed' }) + '\n');
+  fs.writeFileSync(path.join(dir, `${Date.parse(T(from))}-${++proofs}.json`), JSON.stringify({ v: 1, argv: ['--repo', repo, '--then-green'], cwd: repo, startedAt: T(from), endedAt: T(to), exit: 0, green: 'passed', ...(placed ? { placed } : {}) }) + '\n');
 }
 const launch = (time, id, input) => JSON.stringify({ type: 'assistant', timestamp: T(time), message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'Agent', input }] } });
 const result = (time, id, toolUseResult = { status: 'completed', agentId: 'ag-' + id }) => JSON.stringify({ type: 'user', timestamp: T(time), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'report' }] }, toolUseResult });
@@ -116,6 +117,31 @@ test('[1.5.0 item 30] proofs together get no sequence line; with the second PC a
   proof(two.repo, '11:06', '11:10');
   const apart = m.taskReport(two.notes, { transcript: '' });
   assert.match(apart, /^TASK REPORT: ran in sequence — proofs: started one after another$/m, apart);
+});
+
+// 2026-12-16 (PR 114 family 41, Codex P7): a bot session sends its proofs to the second PC by the owner's standing
+// setting, with no second-pc.json in the task's notes. Each run record's own `placed` (written by the tool that ran it)
+// says where it went: proofs one after another that the records place on the second PC are not "one at a time on this
+// PC"; proofs the records place on this PC are, even when the second PC was asked for.
+test('[family 41] proofs one after another: the run records\' own place decides whether the reason is this PC\'s lock', () => {
+  const bot = task();
+  proof(bot.repo, '11:00', '11:05', 'pc2 — pc2 is not busy (CPU 30%)');
+  proof(bot.repo, '11:06', '11:10', 'pc2 — pc2 is not busy (CPU 20%)');
+  const there = m.taskReport(bot.notes, { transcript: '' });
+  assert.match(there, /^TASK REPORT: stage workers — proofs: 2 workers, one after another, 10 min wall$/m, there);
+  assert.doesNotMatch(there, /one at a time on this PC/, there);
+  assert.match(there, /^TASK REPORT: ran in sequence — proofs: started one after another$/m, there);
+  assert.match(there, /^TASK REPORT: where runs went — 1 × proof on pc2 — pc2 is not busy \(CPU 30%\); 1 × proof on pc2 — /m, there);
+  // One of the two ran here: not every proof waited for this PC's lock.
+  const mixed = task();
+  proof(mixed.repo, '11:00', '11:05', 'this PC — pc2 does not answer; this PC has room');
+  proof(mixed.repo, '11:06', '11:10', 'pc2 — pc2 is not busy (CPU 20%)');
+  assert.match(m.taskReport(mixed.notes, { transcript: '' }), /^TASK REPORT: ran in sequence — proofs: started one after another$/m);
+  // The second PC was asked for, but both records place the proofs on this PC: they took this PC's lock.
+  const here = task({ secondPc: true });
+  proof(here.repo, '11:00', '11:05', 'this PC — pc2 does not answer; this PC has room');
+  proof(here.repo, '11:06', '11:10', 'this PC — pc2 is busy (CPU 95%); this PC has room');
+  assert.match(m.taskReport(here.notes, { transcript: '' }), /^TASK REPORT: ran in sequence — proofs: the heavy-job lock: one at a time on this PC$/m);
 });
 
 test('[1.5.0 item 30] the together rule: every worker started before the first finished; a worker with no result is named', () => {

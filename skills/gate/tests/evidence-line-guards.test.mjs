@@ -2,6 +2,7 @@
 // receipt"). The tool judged a run by its exit code and the code tree alone, and never looked at the shell line it
 // ran. Each test below starts with the input of the finding (it passed before), then pins the nearest normal flow
 // that must keep passing.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

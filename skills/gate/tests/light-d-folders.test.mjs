@@ -2,6 +2,7 @@
 // Test 6: every shell call started in another work tree; a printed pre-review with no --repo checked that tree's branch
 // (364 foreign places), and `start --cwd larkspur-frontend` saved a side folder of the other tree. The size check read
 // `typeof role === 'string'` in a text helper as role gating.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -87,7 +88,8 @@ test('every printed command names the task repository or a full folder, so a she
     if (/^node \S*\/siblings\.mjs --record \S+ --notes \S+$/.test(text)) continue;
     if (/^git -C '\/r\/my repo' /.test(text)) continue;
     // 1.5.0 item 29: notes.mjs ask-yn saves Sanad's own question in the notes folder only.
-    if (/^node \S*\/notes\.mjs ask-yn --question "[^"]*" --notes \S+$/.test(text)) continue;
+    // Round 3: the question is saved for what it asks (--for push-now, size-down, one-job...).
+    if (/^node \S*\/notes\.mjs ask-yn --question "[^"]*"(?: --for [\w-]+)? --notes \S+$/.test(text)) continue;
     const tool = /^node \S*\/(\w[\w-]*\.mjs)\b/.exec(text);
     if (!tool) { bad.push(`${step}: not a command bound to the repo: ${text}`); continue; }
     if (text.includes(`--repo '${REPO}'`)) continue;

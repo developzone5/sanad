@@ -1,3 +1,4 @@
+import '../../skills/gate/tests/safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -22,6 +23,12 @@ git('add', '-A'); git('commit', '-q', '-m', 'base');
 git('switch', '-q', '-c', 'task');
 fs.writeFileSync(work + '/src/App.ts', 'export const a = 2;\n');
 git('commit', '-q', '-am', 'the task branch');
+// 2026-12-16 (Codex review PR 113, family 18): both branches are on the remote; the silence holds at a remote branch tip.
+git('update-ref', 'refs/remotes/origin/main', 'main'); git('update-ref', 'refs/remotes/origin/task', 'task');
+// local: a commit no remote has (at a remote tip main's own sync memo lets a stop after a failed run through, as on main).
+git('switch', '-q', '-c', 'local');
+fs.writeFileSync(work + '/src/App.ts', 'export const a = 0;\n');
+git('commit', '-q', '-am', 'a local commit');
 git('switch', '-q', 'main');
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
@@ -76,13 +83,13 @@ test('[1.5.0 20] at the plan stop of a Sanad task, a branch switch alone is no c
   assert.equal(code.out.decision, 'block', code.stdout);
   assert.match(code.out.reason, /\(SG-UNVERIFIED\)$/);
   git('checkout', '-q', '--', '.');
-  const red = stop([typed('Add the reset link.'), switchTo('task'), failed(), said(plan)], plan);
+  const red = stop([typed('Add the reset link.'), switchTo('local'), failed(), said(plan)], plan);
   assert.equal(red.out.decision, 'block', red.stdout);
   assert.match(red.out.reason, /SG-FAILED/);
   const claim = 'REVIEW: PASS — all notes answered';
   const claimed = stop([typed('Add the reset link.'), switchTo('main'), said(claim)], claim);
   assert.equal(claimed.out.decision, 'block', claimed.stdout);
   // Outside a Sanad task the gate still judges a git-only session (here git's judge finds no change and says so).
-  const outside = stop([typed('Switch to the task branch.'), switchTo('task'), said('Switched.')], 'Switched.', { sanad: false, notes: true });
+  const outside = stop([typed('Switch to the task branch.'), switchTo('local'), said('Switched.')], 'Switched.', { sanad: false, notes: true });
   assert.notEqual(outside.stdout, '', 'outside a Sanad task a git-only session keeps the gate');
 });

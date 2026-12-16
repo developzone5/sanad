@@ -5,6 +5,7 @@
 // time read from item 41's job times (not copied), and a state folder inside the repository (nothing written there).
 // project-facts.mjs is new in 1.5.0: each test imports it itself, so each test (not the file) fails on the code before.
 // Every folder is a temp folder; the env of this process is set per test and put back after it.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

@@ -1,3 +1,4 @@
+import '../../skills/gate/tests/safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -34,18 +35,24 @@ const scanOf = (entries) => {
   return scan.scanTranscript(file);
 };
 
-test('[1.5.0 37] a run the second PC never started (a service of the task could not start) is no failed check', () => {
+// 2026-12-16 (Codex review PR 113, family 1, A7): the push record is main's again. Such a run has no receipt, so nothing
+// proves it did not run: it is a failed run for the push (lastFailedVerify), as on main; its line quiets the stop gate only
+// (lastFailedVerifyStop).
+test('[1.5.0 37] a run the second PC never started (a service of the task could not start) is no failed check for the stop gate; the push still counts it', () => {
   const r = scanOf([...edit(), ...check('REMOTE SERVICES: db could not start — exit 1; the run was not started')]);
-  assert.equal(r.lastFailedVerify, -1, 'no failed record for a run that never started');
+  assert.equal(r.lastFailedVerifyStop, -1, 'no failed check at the stop for a run that never started');
+  assert.ok(r.lastFailedVerify !== -1, 'the push counts a run with no receipt, as on main');
   // Control: the same run with any other text and no receipt is a failed check, as before.
   const control = scanOf([...edit(), ...check('EVIDENCE: the test command ended with exit 1')]);
   assert.ok(control.lastFailedVerify !== -1, 'a run that ran and failed is still counted');
+  assert.ok(control.lastFailedVerifyStop !== -1, 'and the stop gate counts it too');
 });
 
-test('[1.5.0 46] a stale run (the code changed under it; no result is counted) is no failed check', () => {
+test('[1.5.0 46] a stale run (the code changed under it; no result is counted) is no failed check for the stop gate; the push still counts it', () => {
   const r = scanOf([...edit(), ...check('STALE RUN: the code changed 3 times while the suite ran; no result is counted')]);
-  assert.equal(r.lastFailedVerify, -1, 'no failed record for a stale run');
+  assert.equal(r.lastFailedVerifyStop, -1, 'no failed check at the stop for a stale run');
+  assert.ok(r.lastFailedVerify !== -1, 'the push counts a run with no receipt, as on main');
   // Control: the words inside a longer line do not count; only the plain whole line does.
   const control = scanOf([...edit(), ...check('note: STALE RUN: the code changed; no result is counted (quoted)')]);
-  assert.ok(control.lastFailedVerify !== -1, 'a line that only quotes the words is still a failed check');
+  assert.ok(control.lastFailedVerifyStop !== -1, 'a line that only quotes the words is still a failed check');
 });

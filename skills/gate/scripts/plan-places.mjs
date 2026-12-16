@@ -32,7 +32,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { parsePlaces, openReason as placeOpen, FILE_PART } from './places.mjs';
-import { checkLines } from './check-ticket-lines.mjs';
+import { checkRowsOf } from './check-ticket-lines.mjs';
 import { parseSiblings } from './siblings.mjs';
 import { isMain } from './is-main.mjs';
 
@@ -100,13 +100,17 @@ export function planBlock(list, rows = []) {
 }
 
 // The places list of the notes folder, or null; `open` counts the live places with no closed outcome.
+// 2026-12-16 (Codex review PR 113, family 25): the check lines by their fixed numbers, with the saved split (checkRowsOf). A line set aside for
+// another PR of a split task keeps its number, closes no place (places.mjs openReason) and is no new line of this PR; its
+// words are hashed without the set-aside mark, so marking or restoring a line never makes it "new" after the go.
 function placesOf(notes) {
   const text = read(path.join(notes, 'places.md'));
   const list = text === null ? null : parsePlaces(text);
   if (!list) return null;
   const checkText = read(path.join(notes, 'check.md'));
-  const checks = checkText === null ? [] : checkLines(checkText);
-  const open = live(list).filter((p) => placeOpen(p, checkText === null ? undefined : checks.length)).length;
+  const checks = checkText === null ? [] : checkRowsOf(path.join(notes, 'check.md'));
+  const aside = new Set(checks.filter((c) => c.aside).map((c) => c.n));
+  const open = live(list).filter((p) => placeOpen(p, checkText === null ? undefined : checks.length, undefined, aside)).length;
   // The second look's S lines (siblings.md); an S line with no outcome yet keeps the plan open, as an open place does.
   const sib = read(path.join(notes, 'siblings.md'));
   const rows = sib === null ? [] : (parseSiblings(sib).rows || []);
@@ -120,7 +124,7 @@ export function savePlan(notes, now = new Date()) {
   if (!got) throw new Error(`no places list in ${slash(notes)}: make it with places.mjs first`);
   if (got.open) throw new Error(`${got.open} place(s) of places.md are still open: close each one first (places.mjs --close)`);
   const sets = planSets(got.list, got.rows);
-  const saved = { savedAt: now.toISOString(), checks: got.checks.map(hash), ...sets };
+  const saved = { savedAt: now.toISOString(), checks: got.checks.map((c) => hash(c.text)), ...sets };
   fs.writeFileSync(path.join(notes, SAVED), JSON.stringify(saved, null, 2) + '\n');
   return saved;
 }
@@ -135,13 +139,18 @@ const samePlace = (a, b) => a.n === b.n || (a.name === b.name && slash(a.file).t
 
 /**
  * The places added after the go: [{ p, why }]. `saved`: the saved plan; `list`: the places list now; `checks`: the check
- * lines now. A check line is new when its number is past the saved ones or its words changed since the save.
+ * lines now (checkRows rows, or plain strings). A check line is new when its number is past the saved ones or its words
+ * changed since the save.
+ * 2026-12-16 (Codex review PR 113, family 25): a C number set aside for another PR of a split task is no check line of this
+ * PR: a place named only by such numbers is not fixed in this PR, and is asked nothing here.
  */
 export function additions(saved, list, checks) {
   const out = [];
-  const isNew = (k) => k > saved.checks.length || hash(checks[k - 1] || '') !== saved.checks[k - 1];
+  const rows = (checks || []).map((c, i) => (typeof c === 'string' ? { n: i + 1, text: c, aside: false } : c));
+  const aside = new Set(rows.filter((c) => c.aside).map((c) => c.n));
+  const isNew = (k) => k > saved.checks.length || hash((rows[k - 1] || { text: '' }).text) !== saved.checks[k - 1];
   for (const p of live(list)) {
-    const o = String(p.outcome || '').trim(), cs = checksOf(p);
+    const o = String(p.outcome || '').trim(), cs = checksOf(p).filter((k) => !aside.has(k));
     const fixed = cs.length > 0 || AUTO.test(o);
     if (!fixed) continue;
     if (saved.notFixed.some((x) => samePlace(x, p))) { out.push({ p, why: 'the plan left it with keep:, and it is fixed now', kept: true }); continue; }

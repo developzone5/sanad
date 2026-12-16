@@ -2,6 +2,7 @@
 // holds an ID), or on every task with `git config sanad.ticketRequired true`. The printed steps read the same rule as the
 // commit check (check-commits.mjs ticketRule, through sanad.mjs readFacts), so they never tell the developer to add
 // --no-ticket when no ID would be asked anyway.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

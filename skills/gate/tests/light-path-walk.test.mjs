@@ -6,6 +6,7 @@
 // (the facts the tools would read). A walk that stops before "ready", or prints a step it cannot leave, fails.
 // The tools' own refusals on these paths are tested where each lives: the short check on Small (round-limit [H1.1]),
 // the gate on Small and after go quick (ready-trusted [H1.2], [H1.3]), and "ready" itself (ready-trusted [W.*]).
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

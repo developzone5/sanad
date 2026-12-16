@@ -8,6 +8,7 @@
 // run, its time is kept; the second shows it, and past twice that time says SLOW with the one command to look at it,
 // while a real process beside it keeps running. No test waits on a clock: the minute is an injected clock.
 // Temp folders only: a state folder, a home and an empty git config of this test's own; no real session folder is read.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -190,32 +191,43 @@ test('[item 41] walk: two runs of the round; the line shows past one minute, kee
 });
 
 test('[item 41] the full suite: since comes from its own record, its time is kept from that record, and a failed run is not kept', async () => {
+  // 2026-12-16 (Codex review PR 113, family 13): the suite's record is the task's own <notes>/suite-wait.json, read through
+  // the task (--repo) for the job named suite (--job suite, as the suite step prints it); no printed `SUITE WAIT:` line.
+  const { writeTask, setTaskDir } = await import('../scripts/notes-dir.mjs');
   const notes = `${root}/notes-suite`;
   fs.mkdirSync(notes, { recursive: true });
-  const record = `${notes}/suite-wait.json`;
+  writeTask(notes, { repo, sides: [], suite: 'npm test' });
+  setTaskDir(repo, notes);
+  // Round 3: the record is in Sanad's state folder (wait-job.mjs waitFileOf), never in the notes folder.
+  const { waitFileOf } = await import('../scripts/wait-job.mjs');
+  const record = waitFileOf(notes);
+  fs.mkdirSync(path.dirname(record), { recursive: true });
   const t0 = Date.parse('2026-12-15T10:00:00.000Z');
   const iso = (ms) => new Date(t0 + ms).toISOString();
   fs.writeFileSync(record, JSON.stringify({ kind: 'sanad-suite-wait', spec: 'x', startedAt: iso(0), heldAt: iso(1000), doneAt: null, ok: null, exit: null, waitedFrom: null, waits: [] }));
   const out = `${root}/tasks/bsuite1.output`;
-  fs.writeFileSync(out, `SUITE WAIT: ${record}\n`);
+  fs.writeFileSync(out, 'RUN STEP 3 (suite): started\n');
   // The session first waits 4 minutes in: "since" is the suite's own start, not the first look.
   const c = clockAt(t0 + 240000);
-  const r = await waitJob(out, 540, { status: true, repo, now: c.now, sleep: c.sleep });
+  const r = await waitJob(out, 540, { status: true, job: 'suite', repo, now: c.now, sleep: c.sleep });
   assert.equal(r.lines[0], 'WAITING: suite (job bsuite1) since 10:00 UTC, 5 min so far; no earlier run of this job');
   // It ends at 7 minutes by its record; that is its kept time.
   fs.writeFileSync(record, JSON.stringify({ ...JSON.parse(fs.readFileSync(record, 'utf8')), doneAt: iso(420000), ok: true, exit: 0 }));
   fs.appendFileSync(out, '\n[exited with code 0]\n');
-  assert.equal((await waitJob(out, 540, { status: true, repo, now: c.now, sleep: c.sleep })).code, 0);
+  assert.equal((await waitJob(out, 540, { status: true, job: 'suite', repo, now: c.now, sleep: c.sleep })).code, 0);
   const ws = await import('../scripts/wait-status.mjs');
   const key = await ws.repoKeyOf(repo);
   assert.equal(ws.lastRun(key, 'suite').ms, 420000);
-  // A failed suite run is not kept: it may have stopped early.
+  // A failed suite run is not kept: it may have stopped early (a new task of the same repository, its record failed).
   const out2 = `${root}/tasks/bsuite2.output`;
-  const record2 = `${root}/notes-suite2/suite-wait.json`;
-  fs.mkdirSync(path.dirname(record2), { recursive: true });
+  const notes2 = `${root}/notes-suite2`;
+  fs.mkdirSync(notes2, { recursive: true });
+  const record2 = waitFileOf(notes2);
+  writeTask(notes2, { repo, sides: [], suite: 'npm test' });
+  setTaskDir(repo, notes2);
   fs.writeFileSync(record2, JSON.stringify({ kind: 'sanad-suite-wait', spec: 'x', startedAt: iso(1000000), heldAt: iso(1000000), doneAt: iso(1010000), ok: false, exit: 1, waitedFrom: null, waits: [] }));
-  fs.writeFileSync(out2, `SUITE WAIT: ${record2}\nboom\n\n[exited with code 1]\n`);
-  assert.equal((await waitJob(out2, 540, { status: true, repo, now: c.now, sleep: c.sleep })).code, 0);
+  fs.writeFileSync(out2, 'boom\n\n[exited with code 1]\n');
+  assert.equal((await waitJob(out2, 540, { status: true, job: 'suite', repo, now: c.now, sleep: c.sleep })).code, 0);
   assert.equal(ws.lastRun(key, 'suite').ms, 420000, 'the last passing run stays the last time');
   // A job named nowhere has no last time to give, and a path with a space is quoted in the look command.
   assert.equal(ws.lookCommand('C:\\Users\\x y\\tasks\\b1.output'), "tail -n 40 'C:/Users/x y/tasks/b1.output'");

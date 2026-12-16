@@ -1,3 +1,4 @@
+import '../../skills/gate/tests/safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -97,6 +98,10 @@ test('a red-proof run with --then-green is a test run; its other modes are not; 
   assert.equal(scan.segmentIsVerify('node C:/u/red-proof.mjs --repo C:/r --drop-copies --then-green'), false);
   assert.equal(scan.verifyFailed('  GREEN ✗ the tests fail on the fixed tree\nRED-PROOF: NOT PROVED ✗ — see the lines above'), true);
   assert.equal(scan.verifyFailed('RED-PROOF: SETUP ✗ — the fixed tree does not compile'), true);
+  // Round 4: evidence.mjs's summary of a node --test run in TAP shows its lines indented; they read as failed too.
+  assert.equal(scan.verifyFailed('CHECK_SUMMARY — full output: x/stdout.log\n  # tests 2\n  # pass 1\n  # fail 1\n  not ok 2 - the promo ends this year\n', false, true), true);
+  assert.equal(scan.verifyFailed('CHECK_SUMMARY — full output: x/stdout.log\n  # fail 1\n', false, true), true);
+  assert.equal(scan.verifyFailed('  not ok 3 - later # SKIP\n  # fail 0\n', false, true), false);
   assert.equal(scan.verifyFailed('  ran old code: exit 1 (161 s)\nRED-PROOF: RED ✓ — the tests fail on origin/staging (exit 1; 3 of 3 failing test(s) by an assertion)\n  GREEN ✓ the tests pass on the fixed tree\nRED-PROOF: PROVED ✓ — red on the old code'), false);
 });
 

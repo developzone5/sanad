@@ -3,6 +3,7 @@
 // exit came before the review record: a FAIL after an earlier approval left that approval on record for the push guard.
 // The quiet exit now keeps the review record first (review-store.cjs atStop) and still prints nothing. Every run uses temp
 // folders: the state folder, the repository and the session log.
+import '../../skills/gate/tests/safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

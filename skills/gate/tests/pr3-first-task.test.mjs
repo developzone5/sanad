@@ -1,5 +1,6 @@
 // 2026-12-12 (owner, PR 3 item 5, D7): the developer's first task. While <state>/first-task.json is missing, `next` adds one
 // EXPLAIN line per due step (steps.mjs render); the marker is written only when `sanad.mjs end` prints END DONE.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

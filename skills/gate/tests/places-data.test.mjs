@@ -3,6 +3,7 @@
 // takes the data the change touches (`user.roles`: a field on any receiver whose name ends in the owner word; a text key's
 // last two parts, `enums.roles`) and lists every function that shows or writes it. The other reads fold into one
 // `read only` line that names every file, so none is hidden.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
