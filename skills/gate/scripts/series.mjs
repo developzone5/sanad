@@ -142,7 +142,7 @@ export function readBlock(text) {
     const m = /^- PR (\d+) of (\d+): (\S+.*)$/.exec(row.trim());
     if (!m) continue;
     const u = PR_URL.exec(m[3].trim());
-    list.push({ k: Number(m[1]), prs: Number(m[2]), self: m[3].trim() === 'this PR', url: u ? m[3].trim() : null, number: u ? Number(u[3]) : null, owner: u ? u[1] : null, repo: u ? u[2] : null });
+    list.push({ k: Number(m[1]), prs: Number(m[2]), self: m[3].trim() === 'this PR', text: m[3].trim(), url: u ? m[3].trim() : null, number: u ? Number(u[3]) : null, owner: u ? u[1] : null, repo: u ? u[2] : null });
   }
   return list;
 }
@@ -271,9 +271,13 @@ export function closes({ repo, pr, by, where, combined = '', result = '', how = 
   if (!me.ok) return stays(`PR #${n}'s text could not be read (${me.err})`);
   const list = readBlock(me.body);
   if (!list) return stays(`PR #${n}'s text has no series block, so no other PR is known to close it`);
-  // Round 2 recheck: a whole series only: every PR of 2 or more once, by its number, and this PR one of them.
+  // Round 2 recheck: a whole series only: every PR of 2 or more once, by its number, and this PR one of them. Round 4: every
+  // PR address once too (this PR's own included): a block that lists #12 at two places is no whole series.
   const prs = list.length ? list[0].prs : 0;
-  if (prs < 2 || list.length !== prs || list.some((p) => p.prs !== prs || p.k < 1 || p.k > prs) || new Set(list.map((p) => p.k)).size !== prs || list.filter((p) => p.self).length !== 1) {
+  // Round 4 recheck: a row's PR is read from any GitHub PR link in it (a link into the PR's page, a trailing slash, any case).
+  const prOf = (p) => { const x = /github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)(?!\d)/i.exec(p.text || ''); return x ? `${x[1]}/${x[2]}#${Number(x[3])}` : ''; };
+  const ids = list.map((p) => (p.self ? `${thisPr.owner}/${thisPr.repo}#${n}` : prOf(p))).filter(Boolean).map((x) => x.toLowerCase());
+  if (prs < 2 || list.length !== prs || list.some((p) => p.prs !== prs || p.k < 1 || p.k > prs) || new Set(list.map((p) => p.k)).size !== prs || list.filter((p) => p.self).length !== 1 || new Set(ids).size !== ids.length) {
     return stays(`PR #${n}'s text has no whole series block (every PR of the series once, this PR one of them), so no other PR is known to close it`);
   }
   const sib = list.find((p) => !p.self && p.number === m && p.owner === thisPr.owner && p.repo === thisPr.repo);

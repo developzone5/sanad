@@ -72,7 +72,7 @@
 //               [--role "<Role>=<user>" (--password-env <VAR> | --password <value>) ...] [--signed-in-text "<text>" | --signed-in "<selector>"]
 //               [--login-path </login>] [--site <file>]
 //        node browser-check.mjs accounts --repo <path> --none --words "<one of DECLINES, as the owner typed it>" [--site <file>] [--transcript <session log>]
-//        node browser-check.mjs run --notes <dir> [--plan <file>] [--site <file>] [--repo <path>] [--url <base url>]
+//        node browser-check.mjs run --notes <dir> [--plan <file>] [--site <file>] [--repo <path>] [--url <base url>] [--steps-file <try-it steps>]
 //        node browser-check.mjs status
 // Each --password-env or --password belongs to the --role right before it.
 // Exit 0: every row passed (accounts: saved). 1: a row failed (fix it, or write it as a note with the reason; never leave
@@ -225,13 +225,16 @@ export function browserState(repo, notes, tree) {
 // the sha of the plan file it read, computed here, never passed in; the code's tree; per step the address opened and the
 // address at its end (origin and path only: no query or fragment, so no token), what it saw and whether it signed in.
 // It counts when that plan file is unchanged, the code is the same, and every step says yes. Returns { why, run }.
+// 2026-12-17 (Codex round 4, PR 113 items 12/13): the receipt also holds the sha of try-it's steps file (run --steps-file,
+// default <notes>/try-it-steps.json); `steps`, the text try-it gives the owner, must be that very file.
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 const shaOf = (file) => { try { return sha256(fs.readFileSync(file, 'utf8')); } catch { return ''; } };
-export function sanadTry(notes, tree) {
+export function sanadTry(notes, tree, steps) {
   const run = readJson(path.join(notes, 'browser.json'));
   const rows = run && Array.isArray(run.rows) ? run.rows : [];
   const plan = shaOf(path.join(notes, 'browser-plan.json'));
   if (!run || !plan || run.planSha !== plan) return { why: 'no browser run of the plan file as it is now' };
+  if (steps !== undefined && (!run.stepsSha || run.stepsSha !== sha256(steps))) return { why: 'the steps file changed since the browser run, or was not part of it' };
   if (!tree || run.tree !== tree) return { why: 'the code changed since the browser run' };
   if (!['msedge', 'chrome'].includes(run.channel) || !rows.length || !rows.every((r) => r && r.signedIn === true && r.saw === true && r.passed === true)) return { why: 'not every step of the browser run signed in, saw what it looked for and passed' };
   return { why: '', run };
@@ -835,13 +838,14 @@ async function main(argv) {
   if (!fs.existsSync(sf)) { process.stdout.write(notDone(`no accounts record for ${repoName(repo)}`) + '\n'); return 3; }
   // The owner's saved decline: nothing else is read or started either (PR 3, D8).
   if (declinedIn(readJson(sf))) { process.stdout.write(notDone(declineLine(repo).slice(NOT_DONE.length)) + '\n'); return 3; }
-  let plan, site, base, planSha;
+  let plan, site, base, planSha, stepsSha;
   try {
     const planFile = o.plan ? path.resolve(o.plan) : path.join(notes, 'browser-plan.json');
     if (!fs.existsSync(planFile)) throw usage(`no plan: write ${slash(planFile)} from the ticket (pages, roles, languages, the lines that name something visible)`);
     const planText = fs.readFileSync(planFile, 'utf8');
     plan = readPlan(planText);
     planSha = sha256(planText);
+    stepsSha = shaOf(o['steps-file'] ? path.resolve(o['steps-file']) : path.join(notes, 'try-it-steps.json'));
     site = readSite(fs.readFileSync(sf, 'utf8'), plan.roles);
     base = baseOf({ plan, site, url: o.url });
   } catch (e) { notDone(e.message); throw e; }
@@ -872,7 +876,7 @@ async function main(argv) {
   const table = tableText(results);
   const handoff = handoffText({ base, plan, site, results });
   fs.writeFileSync(path.join(notes, 'browser.md'), `Browser check (${channel}), accounts from ${slash(sf)}\n\n` + table + '\n' + handoff);
-  fs.writeFileSync(path.join(notes, 'browser.json'), JSON.stringify({ at: new Date().toISOString(), tree, channel, planSha, rows: results.map((r) => ({ ...r, saw: r.lines.every((l) => l.seen), passed: rowPassed(r) })) }, null, 2) + '\n');
+  fs.writeFileSync(path.join(notes, 'browser.json'), JSON.stringify({ at: new Date().toISOString(), tree, channel, planSha, stepsSha, rows: results.map((r) => ({ ...r, saw: r.lines.every((l) => l.seen), passed: rowPassed(r) })) }, null, 2) + '\n');
   process.stdout.write(`Browser: ${channel} · accounts: the site file ${slash(sf)} (no password is shown)\n` + table + '\n' + handoff);
   return results.every(rowPassed) ? 0 : 1;
 }

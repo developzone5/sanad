@@ -19,7 +19,9 @@ import { freeMemoryMb, memoryCheck } from './cores.mjs';
 import { commandFor } from './win-command.mjs';
 
 export const BUSY_THERE = 80, BUSY_HERE = 70;
-const CIM = '[int](Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average';
+// Round 4 (r4 f3): `[int]$null` printed 0, so an empty CIM answer read as idle. `[int[]]` of nothing prints nothing (not
+// read), and a processor with no LoadPercentage is left out of the average, not counted as 0.
+const CIM = '[int[]](Get-CimInstance Win32_Processor | Select-Object -ExpandProperty LoadPercentage | Measure-Object -Average).Average';
 // One short command per system: Windows prints the CPU in percent; Linux and macOS print the 1-minute load average
 // (/proc/loadavg, or sysctl vm.loadavg on macOS) and the core count.
 export const LOAD_LINE = { windows: `powershell -NoProfile -NonInteractive -Command "${CIM}"`, posix: 'cat /proc/loadavg 2>/dev/null || sysctl -n vm.loadavg; getconf _NPROCESSORS_ONLN' };
@@ -69,25 +71,59 @@ export function busyHere({ cwd = process.cwd(), cpu = loadHereNow, freeMb } = {}
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// The waits' clock: `clock` is the tests' stand-in, so a test of a wait measures no real time.
+const CLOCK = { now: () => Date.now(), sleep };
 /**
- * Where one heavy run goes: { where: 'there'|'here', why, line }. `host` '' (no second PC): here. `there` and `here` are
- * the tests' stand-ins for loadThere and busyHere. Waits (every `stepMs`) while neither PC has room; after `waitMs` the run
- * is handed to this PC, whose own lock then waits or refuses as before.
+ * Where one heavy run goes: { where: 'there'|'here'|'none', why, line }. `host` '' (no second PC): here. `there` and `here`
+ * are the tests' stand-ins for loadThere and busyHere. Waits (every `stepMs`) while neither PC has room; round 4 (r4 f4):
+ * the first reading taken after `waitMs` is the last: a PC with room then takes the run; none has room, the run stops
+ * ('none', one STOPPED line, as holdTestMachine), never runs on a busy PC.
+ * `onlyThere` (r4 f5): the run has no command for this PC: it waits while the second PC is busy; one that does not answer
+ * gets the run, which then fails with its own line at once, as before.
  */
-export async function placeRun({ host = '', sshArgs = [], windows = false, ssh = 'ssh', cwd = process.cwd(), say = (l) => process.stderr.write(l + '\n'), stepMs = 15000, waitMs = 90 * 60 * 1000, there = loadThere, here = busyHere } = {}) {
+export async function placeRun({ host = '', sshArgs = [], windows = false, ssh = 'ssh', cwd = process.cwd(), say = (l) => process.stderr.write(l + '\n'), stepMs = 15000, waitMs = 90 * 60 * 1000, there = loadThere, here = busyHere, onlyThere = false, clock = CLOCK } = {}) {
+  if (onlyThere) here = () => 'the check names no command for this PC';
   const placed = (where, why) => ({ where, why, line: `${where === 'there' ? host : 'this PC'} — ${why}` });
   if (!host) return placed('here', 'no second PC for this task');
-  const started = Date.now();
+  const started = clock.now();
   let told = false;
   for (;;) {
     const t = await there(sshArgs, { windows, ssh });
-    const after = told ? `; the first free slot, after ${Math.round((Date.now() - started) / 1000)} s of waiting` : '';
+    const after = told ? `; the first free slot, after ${Math.round((clock.now() - started) / 1000)} s of waiting` : '';
     if (t.answered && !(t.cpu >= BUSY_THERE)) return placed('there', (t.cpu === null ? `${host} answers but its load could not be read, so it counts as not busy` : `${host} is not busy (CPU ${t.cpu}%)`) + after);
     const why = t.answered ? `${host} is busy (CPU ${t.cpu}%)` : `${host} does not answer`;
+    if (!t.answered && onlyThere) return placed('there', `${why}; the check names no command for this PC`);
     const busy = await here({ cwd });
     if (!busy) return placed('here', `${why}; this PC has room` + after);
-    if (Date.now() - started > waitMs) return placed('here', `${why}, and ${busy}, still after ${Math.round(waitMs / 60000)} min; this PC's own lock decides`);
-    if (!told) { say(`WAITING: ${why}, and ${busy}; the run takes the first free slot on either PC (${host} or this PC)`); told = true; }
-    await sleep(stepMs);
+    if (clock.now() - started > waitMs) {
+      const stop = `${why}, and ${busy}, still after ${Math.round(waitMs / 60000)} min`;
+      say(`STOPPED: ${stop}; this run stops and does not run on a busy PC. Run it again when one is free.`);
+      return { where: 'none', why: stop, line: `nowhere — ${stop}` };
+    }
+    if (!told) { say(`WAITING: ${why}, and ${busy}; the run takes the first free slot ${onlyThere ? `on ${host}` : `on either PC (${host} or this PC)`}`); told = true; }
+    await clock.sleep(stepMs);
+  }
+}
+
+/**
+ * Round 4 (r4, pre-review): a run that must move to this PC after the second PC was chosen (its sync failed, its connection
+ * was lost) waits for room here as any run does (busyHere: the lock, the memory floor, CPU below 70%), with one wait line.
+ * '' once there is room; the stop reason when the first reading after `waitMs` still finds none (one STOPPED line).
+ */
+export async function waitHere({ why, cwd = process.cwd(), say = (l) => process.stderr.write(l + '\n'), stepMs = 15000, waitMs = 90 * 60 * 1000, here, clock = CLOCK } = {}) {
+  // A test never reads a real PC's load (as loadHereNow): with no stand-in of its own, this PC has room.
+  if (!here && process.env.NODE_TEST_CONTEXT && standIn('SANAD_TEST_LOAD_HERE') === undefined) return '';
+  here ||= busyHere;
+  const started = clock.now();
+  for (let told = false; ; told = true) {
+    const busy = await here({ cwd });
+    if (!busy) return '';
+    if (clock.now() - started > waitMs) {
+      const stop = `${why}, and ${busy}, still after ${Math.round(waitMs / 60000)} min`;
+      say(`STOPPED: ${stop}; these checks do not run on a busy PC. Run them again when one is free.`);
+      return stop;
+    }
+    if (!told) say(`WAITING: ${why}, and ${busy}; the checks take the first free slot on this PC`);
+    await clock.sleep(stepMs);
   }
 }

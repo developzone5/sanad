@@ -97,10 +97,16 @@ export function affects(file, changed, { whole = '', record = null, platform = p
   if (doubt) return { rerun: true, why: `not sure: ${doubt}` };
   const hit = (changed || []).find((c) => fold(c) === fold(file));
   if (hit) return { rerun: true, why: `${slash(hit)} changed` };
+  let seen = false;
   for (const [t, l] of Object.entries(record.tests)) {
     const set = new Set(l.map(fold)), with_ = (changed || []).find((c) => set.has(fold(c)));
+    seen ||= set.has(fold(file));
     if (with_ && set.has(fold(file))) return { rerun: true, why: `${t} loaded ${slash(file)} and ${slash(with_)}` };
   }
+  // Round 4 (r4 f2): the record cannot answer for a break whose own file no recorded test loaded: that break reruns. Nor
+  // for one a process that ran no test file loaded (a child a test started, which a changed file may start too).
+  if (!seen) return { rerun: true, why: `not sure: ${slash(file)} was loaded by no recorded test file` };
+  if ((record.shared || []).some((f) => fold(f) === fold(file))) return { rerun: true, why: `not sure: ${slash(file)} was also loaded by a process that ran no test file` };
   return { rerun: false, why: SKIP_WHY };
 }
 
@@ -153,6 +159,13 @@ const LOADS = 'node test loads';
 const NODE_TEST = (f) => TEST_FILE.test(f) && TEST_NAMED.test(f) && JS.test(f);
 const validRecord = (v) => (v && v.tests && typeof v.tests === 'object' && Array.isArray(v.shared)
   && Object.values(v.tests).every((l) => Array.isArray(l) && l.every((f) => typeof f === 'string')) ? v : null);
+
+// Round 4 (r4 f1): a run that picks tests by name (as helper-tests.mjs NODE_PICKS) still starts every file, so it passes
+// the every-file check, but its skipped tests load nothing: it keeps no record. The flag it holds, or ''.
+// Node takes `_` for `-` in a flag, and NODE_OPTIONS reaches every node process of the run: both are read too.
+const PICKS = /^--test[-_](?:name[-_]pattern|skip[-_]pattern|only|shard)(?:=|$)/;
+export const picksTests = (args, env = process.env) => ([...(args || []), ...String(env.NODE_OPTIONS || '').split(/\s+/)]
+  .map(String).find((a) => PICKS.test(a)) || '').split('=')[0].replace(/_/g, '-');
 
 /** A new folder for one run's NODE_V8_COVERAGE: each run its own, left in place. */
 export function loadsFolder() { return fs.mkdtempSync(path.join(os.tmpdir(), 'sanad-loads-')); }
@@ -269,7 +282,8 @@ export async function main(argv = process.argv.slice(2), print = (l) => console.
     const tree = workTreeId(at), dir = loadsFolder();
     const r = spawnSync(cmd[0], cmd.slice(1), { cwd: at, stdio: 'inherit', windowsHide: true, env: { ...process.env, NODE_V8_COVERAGE: dir } });
     const code = typeof r.status === 'number' ? r.status : 1;
-    print(saveLoads(at, dir, tree, code));
+    const picked = picksTests(cmd);
+    print(picked ? `LOAD RECORD: not saved — the run picks tests (${picked}): its skipped tests loaded nothing` : saveLoads(at, dir, tree, code));
     return code;
   }
   const repoArg = opt('--repo'), since = opt('--since');

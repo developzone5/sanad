@@ -88,7 +88,7 @@ import { noBreakPlan, SMALL_ADVICE } from './siblings.mjs';
 import { holdToLimit, heldLine, workerArgs } from './cores.mjs';
 import { MAX_LINES as ONE_JOB_LINES, MAX_FILES as ONE_JOB_FILES } from './one-job.mjs';
 import { holdTestMachine, THIS_PC } from './test-machine-lock.mjs';
-import { placeRun } from './place-run.mjs';
+import { placeRun, waitHere } from './place-run.mjs';
 import { cmdShellLine, lineCommand, lineStop, spawnCommand } from './win-command.mjs';
 import { ticketRule, ticketTextOf } from './check-commits.mjs';
 import { taskDirOf } from './notes-dir.mjs';
@@ -540,14 +540,17 @@ function localHandler(m, entry, { repo, changed } = {}) {
 async function syncRemote(repo, remote, say = () => {}, place = placeRun) {
   const p = await place({ host: remote.host, sshArgs: sshArgs(remote, '').slice(0, -1), windows: /^[A-Za-z]:\//.test(remote.repo), cwd: repo, say });
   say(`  PLACED: ${p.line}`);
-  if (p.where === 'here') return { ok: false, text: p.why, placed: p.line };
+  // Round 4 (r4 f4): neither PC had room until the limit: nothing that would go there runs, here neither (`stop`).
+  if (p.where !== 'there') return { ok: false, text: p.why, placed: p.line, ...(p.where === 'none' ? { stop: true } : { roomChecked: true }) };
   // 2026-11-19: not a blocking call any more. The checks that run here start and print while the sync runs;
   // only the checks on the test machine wait for it.
   return new Promise(resolve => {
     const done = (out) => {
       const synced = SYNCED_LINE.exec(out);
       const via = /^VIA (\S+)/m.exec(out);
-      resolve({ ...(synced ? { ok: true, tree: synced[1], via: via ? via[1] : '' } : { ok: false, text: (out.split(/\r?\n/).find(l => l.trim()) || 'the sync printed nothing').trim() }), placed: p.line });
+      const text = synced ? '' : (out.split(/\r?\n/).find(l => l.trim()) || 'the sync printed nothing').trim();
+      // Round 4 (r4 f6): a failed sync sends the checks here, so the record names this PC and why.
+      resolve({ ...(synced ? { ok: true, tree: synced[1], via: via ? via[1] : '' } : { ok: false, text }), placed: synced ? p.line : `this PC — ${remote.host} could not be used (${text})` });
     };
     let out = '', child;
     // 2026-12-10 (plugin PR): the plugin's own script, never the home folder's; SANAD_REMOTE_DIR names stand-ins (tests).
@@ -866,7 +869,15 @@ export async function preReview(opts) {
     const line = heldLine(held, 'pre-review');
     if (line) say('  ' + line);
   };
+  // Round 4 (r4): a check that moves here after the second PC was chosen first waits for room here, as any run (waitHere,
+  // once per run; a placement that already chose this PC checked it). `here`: how many ran here and the first reason.
+  let room = null;
+  const here = { runs: 0, why: '' };
   const runHere = async (c, why) => {
+    room ||= syncing.then((s) => (s.roomChecked ? '' : (opts.waitHere || waitHere)({ why, cwd: opts.repo, say: (l) => say('  ' + l) })));
+    const stop = await room;
+    if (stop) return { ...c, name: c.local.name, notRun: stop, code: 1, out: `NOT RUN: ${stop}`, ms: 0, ranHere: true };
+    here.runs++; here.why ||= why;
     tellHere(why);
     hold(true);
     const l = { ...c.local };
@@ -886,7 +897,7 @@ export async function preReview(opts) {
   const fresh = async (c) => {
     if (c.remote) {
       const sync = await syncOnce();
-      if (!sync.ok && c.local && !sync.moved) return runHere(c, `${remote.host} could not be used (${sync.text})`);
+      if (!sync.ok && c.local && !sync.moved && !sync.stop) return runHere(c, `${remote.host} could not be used (${sync.text})`);
       if (!sync.ok) c.notRun = `not run on ${remote.host}: ${sync.text}`;
       else if (sync.via) c.args = ['-o', 'HostName=' + sync.via, ...c.args];
     } else if (!c.notRun) hold(false);
@@ -1045,7 +1056,12 @@ export async function preReview(opts) {
     if (record) { const l = recordLine('pre-review', record.tree, record); lines.push(l); say(l); }
   }
   // 2026-12-08 (C9): the run's start and end, for the timer's "checks before review" stage.
-  rememberRunTime(opts.repo, began, ok, new Date(), syncing ? (await syncing).placed || '' : '');   // family 54: where it went
+  // Family 54: where it went. Round 4 (r4 f6): a run that never synced ran its checks here, and its record says so; a
+  // second-PC run whose checks moved here says how many; a failed sync records this PC only when a check ran here.
+  const s = syncing ? await syncing : null;
+  const moved = here.runs ? `${here.runs} check(s) ran on this PC — ${here.why}` : '';
+  rememberRunTime(opts.repo, began, ok, new Date(), !s ? `this PC — ${remote ? `no check of this run needed ${remote.host}` : 'no second PC for this task'}`
+    : s.stop ? s.placed || '' : s.ok ? [s.placed || '', moved].filter(Boolean).join('; ') : here.runs ? s.placed || '' : '');
   return { ok, text: lines.join('\n') };
 }
 

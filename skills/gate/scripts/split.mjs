@@ -245,13 +245,20 @@ export function saveSplit({ notes, prs, current, map, restore = false, now = new
   return { split, lines: statusLines(split, checks ? { checkAside: checks.aside, checkLive: checkRows(checks.text, split).filter((r) => !r.aside).map((r) => r.n) } : {}) };
 }
 
-/** The review brief's block (review-brief.mjs): [] when the task is not split or its lines are restored. */
-export function splitBriefLines(notes) {
+/**
+ * The review brief's block (review-brief.mjs): [] when the task is not split or its lines are restored. `current`: the PR
+ * the caller's pin was chosen under (2026-12-17, Codex review PR 113, round 4: the brief names the same PR as the pin);
+ * not given, the split's own current PR.
+ */
+export function splitBriefLines(notes, current) {
   // 2026-12-16 (Codex review PR 113, family 23): a split.json that cannot be read throws here too, never "not split".
   const split = readSplit(notes);
   if (!split) return [];
-  const mine = Object.entries(split.lines).filter(([, pr]) => pr === split.current).map(([t]) => t).sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
-  return ['## Split task', '', `SPLIT: this task has ${split.prs} PRs; this is PR ${split.current}. Review only these ticket lines: ${mine.join(', ')}; lines of other PRs are set aside, not findings.`, ''];
+  const pr = Number.isInteger(current) && current >= 1 && current <= split.prs ? current : split.current;
+  // Codex round 4 (split.mjs:258): a line the owner dropped after the split is no line to review.
+  const rows = ticketOf(readOr(path.join(notes, 'lines.md')) || '');
+  const mine = Object.entries(split.lines).filter(([t, k]) => k === pr && !(rows[Number(t.slice(1)) - 1] || {}).dropped).map(([t]) => t).sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
+  return ['## Split task', '', `SPLIT: this task has ${split.prs} PRs; this is PR ${pr}. Review only these ticket lines: ${mine.join(', ')}; lines of other PRs are set aside, not findings.`, ''];
 }
 
 function git(repo, args) {
@@ -286,7 +293,11 @@ export async function writeHandover({ notes, repo, design = '', now = new Date()
   if (linesText === null) throw usage(`no lines.md in ${slash(notes)}`);
   const all = readLines(linesText);
   const textOf = (t) => { const l = all[Number(t.slice(1)) - 1] || ''; const d = droppedOf(l); return d ? d.text : l.replace(/^T\d+:\s*/i, ''); };
-  const ts = Object.keys(split.lines).sort(byNumber);
+  // 2026-12-17 (Codex review PR 113, round 4, family 26): a line the owner dropped after the split stays in the map; it is
+  // listed only as dropped by him, never as open or later work.
+  const dropOf = (t) => { const d = droppedOf(all[Number(t.slice(1)) - 1] || ''); return d && !d.setAside ? d : null; };
+  const dropped = Object.keys(split.lines).sort(byNumber).filter(dropOf);
+  const ts = Object.keys(split.lines).sort(byNumber).filter((t) => !dropOf(t));
   const earlier = ts.filter((t) => split.lines[t] < split.current);
   const mine = ts.filter((t) => split.lines[t] === split.current);
   const later = ts.filter((t) => split.lines[t] > split.current);
@@ -304,6 +315,7 @@ export async function writeHandover({ notes, repo, design = '', now = new Date()
   const known = [
     ...earlier.map((t) => `- ${t}. ${textOf(t)} — PR ${split.lines[t]} — earlier PR, not checked here`),
     ...quoted.map((t) => `- ${t}. ${textOf(t)} — PR ${split.current} — a test quotes it — not proven here (${hitOf(t).map((h) => `${slash(h.file)}:${h.line}`).join(', ')})`),
+    ...dropped.map((t) => `- ${t}. ${textOf(t)} — dropped by the user: "${dropOf(t).words}"`),
   ];
   const openRows = testsRead ? mine.map((t) => `- ${t}. ${textOf(t)} — not checked: the tests could not be read (${testsRead})`)
     : open.map((t) => `- ${t}. ${textOf(t)} — PR ${split.current}, no test quotes it yet`);

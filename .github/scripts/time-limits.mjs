@@ -151,7 +151,7 @@ export const TIME_LIMIT_TESTS = [
     '[r2 110 N16] add and close wait for the same lock: while another run holds it, neither writes'),
   // 2026-12-16 (Codex review PR 113, families 16 and 17): three preflight runs, each under the fixture's 90 s limit per
   // script (v15-fix-remote-fixture.mjs) with a 5 s wait for the database; about 49 s on a slow PC, 3 s on a quiet one.
-  { file: 'skills/gate/tests/v15-fix-remote-services.test.mjs', title: '[r2 preflight:288-292] only a complete inspection of exactly the recorded container counts: another container (ID prefix), a failed ssh or a short answer refuses and starts nothing' },
+  { file: 'skills/gate/tests/v15-fix-remote-services.test.mjs', title: '[r2 preflight:288-292] only a complete inspection of exactly the recorded container counts: another container (ID prefix), a failed ssh or a short answer refuses and starts nothing', timing: STOPPED },
   // 2026-12-16 (Codex review PR 113, family 11): a hold under the parent's mark waits at most 2 s, and the check's command
   // is stopped at 3 s.
   { file: 'skills/gate/tests/v15-fix-process-stop.test.mjs', title: 'C9: a process that inherits this PC\'s hold writes its own live lock file while it holds, and hands its own mark on' },
@@ -202,6 +202,8 @@ export const HELPER_LIMIT_FILES = [
     'v15-fix-r2-one-commit.test.mjs', 'v15-fix-r2-put-back.test.mjs',
     // Round 4: each stops a helper process (a proof, a script) after a limit.
     'v15-fix-fred-red-proof.test.mjs', 'v15-fix-proof-placement.test.mjs',
+    // 2026-12-17 (round 4 of the Codex review): each stops a helper process (a script, git) after a limit.
+    'r4-runs.test.mjs', 'r4-try-it.test.mjs', 'v15-fix-r4-flow.test.mjs',
   ].map((n) => 'skills/gate/tests/' + n),
 ];
 export const HELPER_STOPPED = STOPPED;

@@ -79,7 +79,9 @@ async function scenario({ change = { 'lib.py': 'x = 2\n' }, taskBase = 'base', s
     fs.writeFileSync(stdout, typeof base === 'function' ? base(o.cwd) : base);
     fs.writeFileSync(stderr, '');
     const code = slash(o.cwd).startsWith(repo) ? alone : baseExit;
-    return { runId: `base-run-${id}-${runs}`, status: code === 0 ? 'passed' : 'failed', stdout, stderr, nativeExitCode: code, source: { treeBefore: baseTree, treeAfter: baseTree } };
+    // Round 4 (old-failures:128): the run alone here sees the tree the suite ended on.
+    const at = slash(o.cwd).startsWith(repo) ? tree : baseTree;
+    return { runId: `base-run-${id}-${runs}`, status: code === 0 ? 'passed' : 'failed', stdout, stderr, nativeExitCode: code, source: { treeBefore: at, treeAfter: at } };
   };
   if (before) before({ repo, notes, id });
   const check = async (k = 1) => {
@@ -193,10 +195,12 @@ test('[family 3 r3, old-failures:54] a kept record of an earlier passed run name
   assert.deepEqual(oldFailuresOf(notes), []);
 });
 
-test('[F16] a repository with installed packages is not checked: the base copy never borrows this work tree\'s node_modules', async () => {
-  const s = await scenario({ before: ({ repo }) => write(`${repo}/node_modules/dep/index.js`, '') });
-  stays(s, /OLD FAILURES NOT CHECKED/);
-  assert.equal(s.runs(), 0, 'no base run');
+// Round 4 (old-failures:108): the feature is back for installed packages; the base copy links them.
+test('[F16 r4] a repository with installed packages is checked: the base copy links them, and they are left as they were', async () => {
+  const s = await scenario({ before: ({ repo }) => write(`${repo}/node_modules/dep/index.js`, 'kept\n') });
+  stays(s, /^OLD FAILURE: tests\/test_a\.py /m);
+  assert.equal(s.runs(), 2, 'one run alone here, one on the base');
+  assert.equal(fs.readFileSync(`${s.repo}/node_modules/dep/index.js`, 'utf8'), 'kept\n');
 });
 
 test('[F17] a change to a dependency file is not checked on the base', async () => {

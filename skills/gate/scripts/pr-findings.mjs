@@ -175,7 +175,9 @@ export function main(argv) {
   const cmd = o._[0];
   if (o.missing.length && cmd !== 'close') throw new Error(`REFUSED: ${o.missing[0]} needs a value`);
   if (!['add', 'skip', 'report', 'close'].includes(cmd) || !o.file) throw new Error(USAGE);
-  if (o._.length > 1) throw new Error(`REFUSED: a bare word (${o._[1]}) is not read: give the severity as --severity P0|P1|P2\n${USAGE}`);
+  // Round 4 (Codex review PR 113): `close` refuses a bare word only after removing the old closed-by mark, as `missing`.
+  const bare = o._.length > 1 ? `REFUSED: a bare word (${o._[1]}) is not read` : '';
+  if (bare && cmd !== 'close') throw new Error(`${bare}: give the severity as --severity P0|P1|P2\n${USAGE}`);
   const data = read(o.file);
   if (cmd === 'add') {
     const raw = String(o.severity || '');
@@ -216,6 +218,7 @@ export function main(argv) {
     if (had) save(o.file, data);
     const gone = had ? `${o.id.toUpperCase()}'s earlier closed-by mark is removed.` : 'Nothing recorded.';
     if (o.missing.length) throw new Error(`REFUSED: ${o.missing[0]} needs a value\n${gone}`);
+    if (bare) throw new Error(`${bare}\n${gone}`);
     if (!o.repo || !o.pr || !o.by) throw new Error(`REFUSED: close needs --id F<n> --repo <repo> --pr <this PR's address> --by <the PR of the series that may close it>\n${gone}`);
     let r;
     try { r = closes({ repo: o.repo, pr: o.pr, by: o.by, where: me.where, combined: o.combined || '', result: o.result || '', how: o.how || '' }); }

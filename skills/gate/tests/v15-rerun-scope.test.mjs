@@ -93,7 +93,8 @@ test('[39] a whole change the tool is not sure about reruns every break, with th
   assert.match(affects('src/cart.ts', changed, {}).why, /^not sure: no load record/);
   // Windows compares paths without case; elsewhere case counts.
   assert.equal(affects('SRC/Price.TS', changed, { ...opts, platform: 'win32' }).rerun, true);
-  assert.equal(affects('SRC/Price.TS', changed, { ...opts, platform: 'linux' }).rerun, false);
+  // Round 4 (r4 f2): on Linux `SRC/Price.TS` is another file, one no recorded test loaded: not sure, so it reruns.
+  assert.deepEqual(affects('SRC/Price.TS', changed, { ...opts, platform: 'linux' }), { rerun: true, why: 'not sure: SRC/Price.TS was loaded by no recorded test file' });
 });
 
 test('[39] red-proof keptSince keeps the break of the changed file, and every break on a settings change', async () => {

@@ -666,7 +666,8 @@ test('verdict --gate --notes: the GATE line, the ready list, the browser check a
   assert.ok(lines.some((l) => l.startsWith('OPEN (yours): the browser check')), yes.text);
   assert.ok(lines.includes('NEXT — the last steps (no gate or ship skill file to read):'), yes.text);
   assert.ok(lines.includes(`     git -C ${shown} push origin ${id}:refs/heads/feature/ship`), yes.text);
-  assert.ok(lines.includes(`     git -C ${shown} branch --set-upstream-to=origin/feature/ship feature/ship`), yes.text);
+  // Round 4 (item 28): the owner's block is the push and the PR only; Sanad sets the upstream itself.
+  assert.doesNotMatch(yes.text, /--set-upstream-to/, yes.text);
   assert.doesNotMatch(yes.text, /git push -u/, 'never the branch by name, whatever it points at when the owner runs it');
   assert.ok(lines.some((l) => /^ {5}gh pr create --draft --base main --title "fix: one route" --body-file .*pr-body\.md$/.test(l)), yes.text);
   // Ready says no: no last steps, exit 1, and the one command to run again.

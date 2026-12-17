@@ -282,9 +282,12 @@ async function openStatus(file, { job, repo, started, began, suiteFile = '' }) {
   const view = () => {
     const name = st.job;
     const suite = name === 'suite' && suiteFile ? readWaitRecord(suiteFile) : null;
-    const fromSuite = name === 'suite' && suite ? Date.parse(suite.startedAt) : NaN;
+    // Round 4 (r4 f8): the suite's record counts, for the live line and the saved time, only when it names this job (`out`,
+    // the rule addWait uses); another job's record is `foreign`, and this job's own figures are used.
+    const foreign = Boolean(suite && !(suite.out && suite.out === outOf(file)));
+    const fromSuite = suite && !foreign ? Date.parse(suite.startedAt) : NaN;
     const start = Number.isFinite(fromSuite) ? fromSuite : Date.parse(st.startedAt);   // a known start, or NaN
-    return { name, suite, start, since: Number.isFinite(start) ? start : Date.parse(st.seenAt), label: name ? `${name} (job ${st.id})` : `job ${st.id}` };
+    return { name, suite, foreign, start, since: Number.isFinite(start) ? start : Date.parse(st.seenAt), label: name ? `${name} (job ${st.id})` : `job ${st.id}` };
   };
   return {
     running(text, t) {
@@ -303,7 +306,7 @@ async function openStatus(file, { job, repo, started, began, suiteFile = '' }) {
     ended(s) {
       const v = view();
       st.ended = true;
-      if (!st.recorded && key && v.name && s.exit === 0 && Number.isFinite(v.start)) {
+      if (!st.recorded && !v.foreign && key && v.name && s.exit === 0 && Number.isFinite(v.start)) {
         let end = v.name === 'suite' && v.suite && v.suite.doneAt ? Date.parse(v.suite.doneAt) : NaN;
         if (!Number.isFinite(end)) { try { end = fs.statSync(file).mtimeMs; } catch { end = NaN; } }
         if (Number.isFinite(end) && end > v.start) st.recorded = saveRun(key, v.name, { ms: Math.round(end - v.start), startedAt: iso(v.start), endedAt: iso(end), exit: 0, id: st.id });

@@ -105,6 +105,7 @@ export const PARTS = [
     'v15-fix-split-pins.test.mjs', 'v15-fix-split-pr-records.test.mjs', 'v15-fix-split-reader.test.mjs', 'v15-fix-split-strict.test.mjs',
     'v15-fix-stale-signal.test.mjs', 'v15-fix-process-stop.test.mjs', 'v15-fix-handover-done.test.mjs',
     'v15-fix-run-placement.test.mjs', 'v15-fix-round-old-failures.test.mjs', 'v15-fix-proof-placement.test.mjs',
+    'r4-red-proof-fixes.test.mjs', 'r4-runs.test.mjs', 'r4-try-it.test.mjs', 'v15-fix-r4-started-waits.test.mjs',
   ] },
   { name: 'gate-6', folder: GATE, files: [
     'breaks-small-refused.test.mjs', 'breaks.test.mjs', 'check-specs.test.mjs', 'ci-windows-paths.test.mjs',
@@ -128,6 +129,7 @@ export const PARTS = [
     'v15-fix-r2-pr-records.test.mjs', 'v15-fix-r2-put-back.test.mjs', 'v15-fix-r2-split-marks.test.mjs', 'v15-fix-r2-split-records.test.mjs',
     'v15-fix-r2-split.test.mjs', 'v15-fix-safe-env.test.mjs', 'v15-fix-services-list-missing.test.mjs',
     'v15-fix-r2-recheck-ready.test.mjs', 'v15-fix-r3-short-ok.test.mjs', 'v15-fix-r3-split-records.test.mjs',
+    'v15-fix-old-failure-r4.test.mjs', 'v15-fix-r4-flow.test.mjs', 'v15-fix-r4-records.test.mjs',
   ] },
   // 2026-12-16 (1.5.0, CI round 2): the walks took 13.5 to 15 minutes on Windows, so a job hit the 15-minute budget and was
   // stopped. They are two parts of about equal time (run 20186: about 880 s and 950 s of test time).

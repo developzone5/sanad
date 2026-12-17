@@ -407,7 +407,7 @@ export const OUTSIDE_RULE = 'A finding or idea outside this scope: write one lin
 // The short check after the last round raises nothing the fix did not cause (SHORT_SCOPE); it keeps that rule.
 export const OUTSIDE_SHORT = 'This short check raises nothing outside this scope, not even an `OUTSIDE PR:` line: its own rule above stands.';
 // 2026-12-15 (owner, 1.5.0 item 2): { words, from: 'scope' | 'ticket' }, or null when neither holds a word.
-export function readScope(notesDir, ticketText = '') {
+export function readScope(notesDir, ticketText = '', pr = 0) {
   let words = '';
   try { words = notesDir ? fs.readFileSync(path.join(notesDir, SCOPE_FILE), 'utf8').trim() : ''; } catch { words = ''; }
   // 2026-12-15 (owner, 1.5.0 item 38): the plan's section "What this change rests on" travels with the scope, so every
@@ -419,7 +419,8 @@ export function readScope(notesDir, ticketText = '') {
   // Only a split task's scope has the key, so every other scope keeps its shape.
   // 2026-12-16 (Codex review PR 113, family 23): seriesBlock reads the split through readSplit; null (no split, or a
   // restored one) is no block, and a bad split.json throws here, so the brief is refused by name, never written as "not split".
-  const series = notesDir ? seriesBlock(notesDir) : null;
+  // Round 4: `pr`, the PR of the main run's one read of the split (0: read it here).
+  const series = notesDir ? seriesBlock(notesDir, pr || undefined) : null;
   const more = series ? { series } : {};
   if (words) return { words, from: 'scope', restsOn, ...more };
   const ticket = String(ticketText || '').trim();
@@ -1100,16 +1101,18 @@ function onlyBlock({ from, to, files = [], ranges = null }) {
 // 2026-12-15 (owner, 1.5.0 items 2 and 3): `scope` (readScope) adds the scope block; `ranges` names the line ranges to read.
 // 2026-12-15 (owner, 1.5.0 item 8): the SPLIT block of a split task (split.mjs); none when the task is not split.
 // 2026-12-16 (Codex review PR 113, family 23): no catch here: the main run read the split once (splitPrOf) and stops on a bad one.
-async function splitLinesFor(notesDir) {
-  return splitBriefLines(notesDir);
+// Round 4: the block names that read's PR (`pr`), never the PR of a later read.
+async function splitLinesFor(notesDir, pr) {
+  return splitBriefLines(notesDir, pr);
 }
 
-export function buildRecheckBrief({ repo, branch, from, to, round, fromRound = '', files = [], callers = {}, notes = {}, decided = [], decisions = [], notesDir = '', code = [], short = null, bigFix = [], size = '', scope = null, ranges = null, split = [] }) {
+export function buildRecheckBrief({ repo, branch, from, to, round, fromRound = '', files = [], callers = {}, notes = {}, decided = [], decisions = [], notesDir = '', code = [], short = null, bigFix = [], size = '', pr, scope = null, ranges = null, split = [] }) {
   const list = Array.isArray(notes.list) ? notes.list : [];
   const why = notes.failed || (list.length ? '' : 'the notes reader gave no note for this task');
-  // The task's size (task 2 cap): given, else the size saved in the notes folder; none known gives no cap.
+  // The task's size (task 2 cap): given, else the size saved in the notes folder; none known gives no cap. `pr`: the split
+  // PR of the main run's one read (round 4); not given, the split is read here.
   let sized = size;
-  if (!sized && notesDir) { try { sized = resolveSize(notesDir) || ''; } catch { sized = ''; } }
+  if (!sized && notesDir) { try { sized = resolveSize(notesDir, undefined, pr) || ''; } catch { sized = ''; } }
   return tidy([
     'You are a code reviewer on a re-check after a fix. Read-only: no builds, no tests, no edits. Report: `RECOMMEND: PASS|FAIL` first, then the NOTES block, most severe first. ' + NOTE_BLOCK + '. ' + TEST_IN_NOTE + ' Then `OUTSIDE PR:` lines, if any.' + noteCap(sized), '',
     ...(short ? [
@@ -1227,23 +1230,35 @@ export function resolveEngine(notesDir, given) {
 // size's plan. A later run reads it back; the size used is never smaller than the saved one (chooseSize still raises it
 // to the measured size). An unreadable saved value is refused, never ignored.
 /** The size the task saved (the larger of size.txt and size.json's saved size), or '' when none is saved. It writes nothing. */
-export function savedSize(notesDir) {
+// 2026-12-17 (Codex review PR 113, round 4): `pr`, the split PR of the caller's one read of the split (the PR its pin is
+// stamped with); not given, the split is read here.
+export function savedSize(notesDir, pr = splitPrOf(notesDir)) {
   const read = (n) => { try { return fs.readFileSync(path.join(notesDir, n), 'utf8'); } catch { return ''; } };
   // 2026-12-16 (Codex recheck PR 113, family 24, round 2): on a split task only PR k's own record (size-pr<k>.json, pr k)
   // counts; missing, unreadable or of another PR: '' (no size known: the full Big round, the safe side). Round 2 recheck:
   // size.txt is one file for every PR of the split, so on a split task it is never read.
-  const pr = splitPrOf(notesDir);
   let json = ''; try { const rec = JSON.parse(read(pr ? `size-pr${pr}.json` : 'size.json') || '{}'); json = !pr || rec.pr === pr ? rec.saved || '' : ''; } catch { json = ''; }
   if (pr) return SIZES.includes(json) ? json : '';
   const got = [read('size.txt').trim(), json].filter((x) => SIZES.includes(x));
   return got.length ? got.reduce((a, b) => (SIZES.indexOf(b) > SIZES.indexOf(a) ? b : a)) : '';
 }
-export function resolveSize(notesDir, given) {
+export function resolveSize(notesDir, given, pr = splitPrOf(notesDir)) {
   // Round 2 recheck: on a split task the size is this PR's own record (savedSize), else Big; a --size given never lowers
-  // it, and size.txt (shared by every PR) is neither read nor written.
-  if (splitPrOf(notesDir)) {
-    const own = savedSize(notesDir) || 'big';
-    return SIZES.includes(given) ? SIZES[Math.max(SIZES.indexOf(given), SIZES.indexOf(own))] : own;
+  // it, and size.txt (shared by every PR) is neither read nor written. Round 4: a raise is saved in that record, as size.txt
+  // keeps it on a task with no split, so the next printed command (steps.mjs --size, the record's size) keeps it.
+  // Round 4 recheck: PR 1's record may still be the size check of before the split (size.json, no pr), as sanad.mjs reads
+  // it; the raise is then saved as PR 1's own record. The record is read again just before the write and a larger size
+  // saved meanwhile is kept.
+  if (pr) {
+    const own = savedSize(notesDir, pr) || 'big';
+    const used = SIZES.includes(given) ? SIZES[Math.max(SIZES.indexOf(given), SIZES.indexOf(own))] : own;
+    if (used === given) {
+      const rec = (n) => { try { const r = JSON.parse(fs.readFileSync(path.join(notesDir, n), 'utf8')); return r && typeof r === 'object' && !Array.isArray(r) ? r : null; } catch { return null; } };
+      const mine = rec(`size-pr${pr}.json`), before = pr === 1 && !mine ? rec('size.json') : null;
+      const base = mine && mine.pr === pr ? mine : before && !('pr' in before) ? before : null;
+      if (base && SIZES.indexOf(used) > SIZES.indexOf(base.saved)) fs.writeFileSync(path.join(notesDir, `size-pr${pr}.json`), JSON.stringify({ ...base, pr, saved: used }, null, 2) + '\n');
+    }
+    return used;
   }
   const file = path.join(notesDir, 'size.txt');
   let saved = '';
@@ -1361,7 +1376,7 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
       const counted = countedRounds(pins);
       // Review of light path A (2026-12-01): on a one-round size every fix after the review gets the short check, with or
       // without a note (a fix found in the final checks has none); the push guard needs a reviewer run after it.
-      return nextCheck({ kind, round: again ? counted : counted + 1, size: savedSize(notesDir) });
+      return nextCheck({ kind, round: again ? counted : counted + 1, size: savedSize(notesDir, splitPr) });
     };
     const noteCount = async () => { const got = await taskNotes(); return got.failed ? undefined : got.list.reduce((max, n) => Math.max(max, Number(n.n) || 0), 0); };
     // 2026-12-16 (Codex review PR 113, family 25, round 2): the check lines with the saved split of the notes folder: a line
@@ -1400,7 +1415,7 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
     // 2026-12-15 (owner, 1.5.0 item 2): the owner's scope for every brief: <notes>/scope.md, else the ticket text.
     let ticketText = '';
     try { ticketText = fs.readFileSync(o.ticket, 'utf8'); } catch { ticketText = ''; }
-    const scope = readScope(notesDir, ticketText);
+    const scope = readScope(notesDir, ticketText, splitPr);
     // 2026-12-15 (owner, 1.5.0 item 3): the new-side line ranges of the change since the last review. Unreadable: none
     // (the brief then names the files and the diff command only).
     const fixRanges = (from, to) => {
@@ -1428,7 +1443,7 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
       if (seat === 'codex') return { other: seat, line: '' };
       if (seat.blocker) return { other: seat, line: seat.blocker + '\n' };
       const file = secondBriefPath(briefFile);
-      fs.writeFileSync(file, buildSecondBrief({ repo, branch: br, ticket: fs.readFileSync(o.ticket, 'utf8'), diff: secondDiff({ repo, from, to: head }), size: savedSize(notesDir), scope }));
+      fs.writeFileSync(file, buildSecondBrief({ repo, branch: br, ticket: fs.readFileSync(o.ticket, 'utf8'), diff: secondDiff({ repo, from, to: head }), size: savedSize(notesDir, splitPr), scope }));
       return { other: seat, line: `SECOND: ${file} · ${seat.agent} (${seat.why})\n` };
     };
     if (o.recheck) {
@@ -1467,7 +1482,7 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
         const branchNow = git(repo, ['branch', '--show-current']) || '(detached)';
         const briefFile = path.join(notesDir, `brief-short-${saved.round}.md`), launchFile = path.join(notesDir, 'launch.md');
         const engineNow = resolveEngine(notesDir, o.engine);
-        fs.writeFileSync(briefFile, buildRecheckBrief({ repo, branch: branchNow, from: last.commit, to: head, code: codeBlock({ repo, mergeBase: last.commit, pin: head, rows: range.rows || [] }), round: saved.round, fromRound: last.round, files, callers: testsOnly ? { tests: true } : range.failed ? { failed: range.failed } : { text: range.callers }, notes, decided: outside.decided, decisions, notesDir: notesDir.replace(/\\/g, '/'), short: { afterRound, testsOnly, tooLarge }, scope, ranges: fixRanges(last.commit, head), split: await splitLinesFor(notesDir) }));
+        fs.writeFileSync(briefFile, buildRecheckBrief({ repo, branch: branchNow, from: last.commit, to: head, code: codeBlock({ repo, mergeBase: last.commit, pin: head, rows: range.rows || [] }), round: saved.round, fromRound: last.round, files, callers: testsOnly ? { tests: true } : range.failed ? { failed: range.failed } : { text: range.callers }, notes, decided: outside.decided, decisions, notesDir: notesDir.replace(/\\/g, '/'), pr: splitPr, short: { afterRound, testsOnly, tooLarge }, scope, ranges: fixRanges(last.commit, head), split: await splitLinesFor(notesDir, splitPr) }));
         const second = bigFixSecond({ engine: engineNow, bigFix: tooLarge.length > 0, briefFile, branch: branchNow, from: last.commit });
         fs.writeFileSync(launchFile, buildRecheckLaunch({ brief: briefFile.replace(/\\/g, '/'), repo, round: saved.round, engine: engineNow, risk, files, short: true, bigFix: tooLarge.length > 0, other: second.other, base }));
         const code = files.filter(f => isCodeFile(f.name) && !TEST_FILE.test(f.name));
@@ -1487,7 +1502,7 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
         const risk = facts.signals ? fixSignals(facts.signals, files) : null;
         // 2026-12-16 (Codex review PR 113, family 31): after an early round the re-check launches that round's seats on the
         // whole diff since its pin: the risk reviewer when it had one, and the other engine (or the second reviewer).
-        const early = last.kind === 'full' && last.early === true ? (Array.isArray(last.seats) ? last.seats : reviewSeats(savedSize(notesDir), resolveEngine(notesDir, o.engine))) : null;
+        const early = last.kind === 'full' && last.early === true ? (Array.isArray(last.seats) ? last.seats : reviewSeats(savedSize(notesDir, splitPr), resolveEngine(notesDir, o.engine))) : null;
         const earlyRisk = Boolean(early && early.includes('risk files')), earlyOther = Boolean(early && early.includes('other engine'));
         const earlyFresh = Boolean(early && early.includes('fresh eyes') && early.includes('whole diff'));
         const withRisk = risk === null || Object.keys(risk).length > 0 || earlyRisk;
@@ -1496,7 +1511,7 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
         const branchNow = git(repo, ['branch', '--show-current']) || '(detached)';
         const briefFile = path.join(notesDir, `brief-recheck-${saved.round}.md`), launchFile = path.join(notesDir, 'launch.md');
         const engineNow = resolveEngine(notesDir, o.engine);
-        fs.writeFileSync(briefFile, buildRecheckBrief({ repo, branch: branchNow, from: last.commit, to: head, code: codeBlock({ repo, mergeBase: last.commit, pin: head, rows: range.rows }), round: saved.round, fromRound: last.round, files, callers: range.failed ? { failed: range.failed } : { text: range.callers }, notes, decided: outside.decided, decisions, notesDir: notesDir.replace(/\\/g, '/'), bigFix: tooLarge, scope, ranges: fixRanges(last.commit, head), split: await splitLinesFor(notesDir) }));
+        fs.writeFileSync(briefFile, buildRecheckBrief({ repo, branch: branchNow, from: last.commit, to: head, code: codeBlock({ repo, mergeBase: last.commit, pin: head, rows: range.rows }), round: saved.round, fromRound: last.round, files, callers: range.failed ? { failed: range.failed } : { text: range.callers }, notes, decided: outside.decided, decisions, notesDir: notesDir.replace(/\\/g, '/'), pr: splitPr, bigFix: tooLarge, scope, ranges: fixRanges(last.commit, head), split: await splitLinesFor(notesDir, splitPr) }));
         const second = bigFixSecond({ engine: engineNow, bigFix: tooLarge.length > 0 || earlyOther, briefFile, branch: branchNow, from: last.commit });
         fs.writeFileSync(launchFile, buildRecheckLaunch({ brief: briefFile.replace(/\\/g, '/'), repo, round: saved.round, engine: engineNow, risk, files, bigFix: tooLarge.length > 0, other: second.other, base, early }));
         const code = files.filter(f => isCodeFile(f.name) && !TEST_FILE.test(f.name));
@@ -1516,7 +1531,7 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
     const branch = git(repo, ['branch', '--show-current']) || '(detached)';
     const ticket = fs.readFileSync(o.ticket, 'utf8');
     const out = path.resolve(o.out), fresh = out.replace(/(\.md)?$/, '-fresh.md'), launch = path.join(path.dirname(out), 'launch.md');
-    const routed = resolveSize(path.dirname(out), o.size);
+    const routed = resolveSize(path.dirname(out), o.size, splitPr);
     const chosen = chooseSize(facts, routed);
     const engine = resolveEngine(path.dirname(out), o.engine);
     // A pinned round is saved before its briefs are written, and its commit is kept alive under a local ref. Big
@@ -1549,7 +1564,7 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
     // 2026-12-15 (owner, 1.5.0 item 8) BEGIN split block: a task split into PRs (<notes>/split.json, split.mjs) reviews the
     // current PR only. Both briefs carry one SPLIT block before the hints: the PR, the ticket lines it reviews, and that the
     // lines of other PRs are set aside, not findings. No split.json (or its lines restored): nothing is added.
-    try { const { splitBriefLines } = await import('./split.mjs'); hints = [...splitBriefLines(notesDir), ...hints]; } catch { /* no split tool: no block */ }
+    try { const { splitBriefLines } = await import('./split.mjs'); hints = [...splitBriefLines(notesDir, splitPr), ...hints]; } catch { /* no split tool: no block */ }
     // 2026-12-15 (owner, 1.5.0 item 8) END split block.
     fs.writeFileSync(out, buildBrief({ repo, branch, base, mergeBase, ticket, ticketLines, checks, aside: checkAside, outside, facts, size: routed, proof, changed: changedFiles, places, pin: head, copy, dropped, lightLane, code, hints, scope }));
     // The check lines the second look never read (siblings.md in the notes folder). No list, or a list of an earlier

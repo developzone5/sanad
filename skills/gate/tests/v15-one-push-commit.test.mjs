@@ -68,14 +68,13 @@ const commandOf = (text) => (text.match(/^PUSH COMMAND: (.+)$/m) || [])[1];
 const leftAsIs = (text) => text.split('\n').filter((l) => l.startsWith('PUSH CHECK: one commit — left as it is: '));
 // 2026-12-16 (Codex review PR 113, family 21): the handed push pushes the commit id the guard judged
 // (git -C <folder> push <remote> <id>:refs/heads/<branch>). Owner audit (item 28): no upstream command is handed over;
-// Sanad sets the upstream the PR check reads itself once the push landed (sanad.mjs upstreamAfterPush).
+// push-check sets the upstream the PR check reads when it hands the push over (round 4); the push then lands on it.
 function runHanded(text, top) {
   const push = commandOf(text).split(' ');
   assert.deepEqual([push[0], push[1], push[3], push.length], ['git', '-C', 'push', 6], push.join(' '));
   assert.match(push[5], /^[0-9a-f]{40,64}:refs\/heads\/\S+$/, push.join(' '));
   assert.doesNotMatch(text, /^UPSTREAM COMMAND: /m, text);
-  git(push[2], push.slice(3));
-  sanad.upstreamAfterPush(top);   // sets it when none is set yet (a branch pushed with -u before already has one)
+  git(push[2], push.slice(3));   // round 4: push-check set the upstream when it handed the push over
   assert.equal(git(top, ['rev-parse', '@{u}']), push[5].split(':')[0], 'the upstream the PR check reads is the pushed commit');
 }
 

@@ -19,6 +19,9 @@
 // recorded; run it again", exit 1. Then the owner's own try: `tried` records only his own typed result (his whole newest
 // typed message, notes.mjs lastReply), word for word, as human-provided.
 //   A project with no page at all (the ready-requests way) has nothing to open in a browser; its plan says so.
+// 2026-12-17 (Codex round 4, PR 113 items 11-13): Sanad's receipt holds the sha of the steps file too, so the steps given
+// are the ones Sanad tried; each plan given is saved (GIVEN: its line, the code's tree, the receipt), and only the owner's
+// reply after the newest one, for this code, counts; the ready-requests way needs no receipt for his result.
 // 2026-12-15 (owner, 1.5.0 item 13): "The steps end with the action a real user takes, for example signing in as the new
 // account, not with a look at an admin screen." The steps file holds that action in its own required field, `userStep`,
 // printed last; a plan without it is refused.
@@ -36,6 +39,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { isMain } from './is-main.mjs';
@@ -50,14 +54,25 @@ const slash = (p) => String(p).replace(/\\/g, '/');
 const quote = (v) => (/^[A-Za-z0-9_\/.:=,@%+-]+$/.test(v) ? v : `'${v.replace(/'/g, `'\\''`)}'`);
 const word = (p) => quote(slash(p));
 export const TRIED = 'try-it-tried.json';
+export const GIVEN = 'try-it-plan.json';
+const sha = (s) => createHash('sha256').update(s).digest('hex');
 
 const stateDir = (env) => env.SANAD_STATE_DIR || path.join(os.homedir(), '.claude', 'state');
 const git = (cwd, args) => { try { return execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024, timeout: 30000 }); } catch { return null; } };
 const topOf = (repo) => { const t = git(path.resolve(repo), ['rev-parse', '--show-toplevel']); return path.resolve(t ? t.trim() : repo); };
 /** The saved way in of a repository: one file per repository in the state folder, never inside the repository. */
 export const wayFile = (repo, env = process.env) => path.join(stateDir(env), 'try-it', `${siteKey(repo)}.json`);
-export const requestsFile = (repo, env = process.env) => path.join(stateDir(env), 'try-it', `${siteKey(repo)}.requests.sh`);
+// One ready-requests script per task (its notes folder): two tasks of one repository never replace each other's.
+export const requestsFile = (repo, env = process.env, notes = '') => path.join(stateDir(env), 'try-it', `${siteKey(repo)}${notes ? `-${sha(slash(path.resolve(notes))).slice(0, 12)}` : ''}.requests.sh`);
 const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
+// A record that is kept: { missing } only for "no such file"; any other read, UTF-8 or JSON error is { why }, never "empty"
+// (a byte that is not UTF-8 would be saved back as U+FFFD, changing an earlier result).
+const readSaved = (file) => {
+  let raw;
+  try { raw = fs.readFileSync(file); } catch (e) { return e && e.code === 'ENOENT' ? { missing: true } : { why: (e && e.code) || 'unreadable' }; }
+  try { raw = new TextDecoder('utf-8', { fatal: true }).decode(raw); } catch { return { why: 'not valid UTF-8' }; }
+  try { return { value: JSON.parse(raw) }; } catch { return { why: 'not valid JSON' }; }
+};
 function writeFile(file, text) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const temp = `${file}.${process.pid}.tmp`;
@@ -284,8 +299,9 @@ const norm = (s) => String(s).normalize('NFC').replace(/\s+/g, ' ').trim();
 const text = (v) => typeof v === 'string' && Boolean(v.trim());
 // 2026-12-16 (Codex review PR 113, family 36, F33, rounds 1-3): "curl x; rm -rf ~" passed as one line, and a quote reader
 // was fooled (`curl $'a\'b'; echo x # '`). No shell text is read: a request is a list of words, "curl" first, and this
-// tool quotes each word itself when it writes or prints it. A word holding ; & | $( a backquote or a new line is refused.
-const UNSAFE_WORD = /[;&|`\r\n]|\$\(/;
+// tool quotes each word itself when it writes or prints it. A word holding ; | $( a backquote or a new line is refused.
+// 2026-12-17 (Codex round 4): & is allowed (a URL ?a=1&b=2): the word is single-quoted, so bash reads it as it is.
+const UNSAFE_WORD = /[;|`\r\n]|\$\(/;
 /** The builder's steps file: { way, steps, userStep, see, requests }. userStep is required and is its own last step. */
 export function readSteps(raw) {
   let s;
@@ -302,7 +318,7 @@ export function readSteps(raw) {
   else if (stepsOk && steps.some((x) => norm(x) === norm(s.userStep))) out.push('userStep repeats one of steps: it is the last step, given once, in userStep only');
   if (!text(s.see)) out.push('see is what the owner should see once the user step is done');
   if (s.requests !== undefined && !(Array.isArray(s.requests) && s.requests.length && s.requests.every((r) => Array.isArray(r) && r.length > 1 && r[0] === 'curl' && r.every((w) => typeof w === 'string')))) out.push('requests is a list of requests, each a list of words with "curl" first: [["curl", "-s", "<address>"], ...]');
-  else if (s.requests !== undefined) s.requests.forEach((r, i) => { if (r.some((w) => UNSAFE_WORD.test(w))) out.push(`request ${i + 1} holds a word with ; & | $( a backquote or a new line`); });
+  else if (s.requests !== undefined) s.requests.forEach((r, i) => { if (r.some((w) => UNSAFE_WORD.test(w))) out.push(`request ${i + 1} holds a word with ; | $( a backquote or a new line`); });
   if (out.length) throw usage(`the steps file: ${out.join('; ')}`);
   return { way: s.way === undefined ? '' : s.way.trim(), steps: steps.map((x) => x.trim()), userStep: s.userStep.trim(), see: s.see.trim(), requests: s.requests ? s.requests.map((r) => r.map(quote).join(' ')) : [] };
 }
@@ -341,26 +357,36 @@ export function plan(o, env = process.env) {
   const way = record.way;
   const url = wayUrl(way, s.way);
   const lines = [];
-  let tried = '';
+  const tree = workTreeId(top);
+  let tried = '', sanad = null;
   if (way.kind === 'requests') {
     if (!s.requests.length) throw usage('the way in is ready requests (no API docs page and no frontend found): the steps file needs "requests": [["curl", ...], ...]');
-    const file = outside(requestsFile(top, env), top, 'the ready requests');
-    writeFile(file, ['#!/usr/bin/env bash', '# Ready requests to try the change (written by try-it.mjs; outside the repository).', ...s.requests, ''].join('\n'));
-    lines.push(`TRY IT: ${LABEL.requests}${url ? ` — ${url}` : ''}`, `  requests: ${slash(file)}`, ...s.requests.map((r) => `    ${r}`),
-      '  tried in a browser: no — this project has no page to open (no API docs page, no frontend)');
   } else {
-    const sanad = sanadTry(notes, workTreeId(top));
-    if (sanad.why) return { code: 1, lines: [`Sanad's try is not recorded; run it again: node ${word(path.join(path.dirname(fileURLToPath(import.meta.url)), 'browser-check.mjs'))} run --notes ${word(notes)} --repo ${word(top)}`, `  why: ${sanad.why}`] };
+    // The steps given are the very text Sanad's receipt holds the sha of (read once, here).
+    sanad = sanadTry(notes, tree, raw);
+    if (sanad.why) return { code: 1, lines: [`Sanad's try is not recorded; run it again: node ${word(path.join(path.dirname(fileURLToPath(import.meta.url)), 'browser-check.mjs'))} run --notes ${word(notes)} --repo ${word(top)} --steps-file ${word(stepsFile)}`, `  why: ${sanad.why}`] };
+  }
+  // This plan as given: its line (new each time it is given), the code's tree and Sanad's receipt; `tried` reads it.
+  const given = { tree, kind: way.kind, run: sanad ? runKey(sanad.run) : '', at: new Date().toISOString() };
+  given.line = planLine(sha(JSON.stringify([given, sha(raw)])));
+  if (way.kind === 'requests') {
+    const file = outside(requestsFile(top, env, notes), top, 'the ready requests');
+    writeFile(file, ['#!/usr/bin/env bash', '# Ready requests to try the change (written by try-it.mjs; outside the repository).', ...s.requests, ''].join('\n'));
+    lines.push(`TRY IT: ${LABEL.requests}${url ? ` — ${url}` : ''}`, `  requests: ${slash(file)}`, ...s.requests.map((r) => `    ${r}`));
+    tried = `  tried in a browser: no — this project has no page to open (no API docs page, no frontend); you try the requests (${given.line}) — Sanad records only your own typed result, as yours (human-provided)`;
+  } else {
     lines.push(`TRY IT: ${LABEL[way.kind]}${way.tech ? ` (${way.tech})` : ''} — ${url}`);
-    tried = `  tried in the browser: first by Sanad (${sanad.run.channel}, ${sanad.run.rows.length} step(s) passed, ${sanad.run.at}, ${planLine(sanad.run.planSha)}); then by you, the owner — Sanad records only your own typed result, as yours (human-provided)`;
+    tried = `  tried in the browser: first by Sanad (${sanad.run.channel}, ${sanad.run.rows.length} step(s) passed, ${sanad.run.at}, ${given.line}); then by you, the owner — Sanad records only your own typed result, as yours (human-provided)`;
   }
   if (way.start) lines.push(`  start: ${way.start}`);
   if (way.switchOn) lines.push(`  switch on: ${way.switchOn}`);
   if (way.note) lines.push(`  note: ${way.note}`);
   lines.push(`  account: ${o.account}`);
   [...s.steps, s.userStep].forEach((x, i) => lines.push(`  ${i + 1}. ${norm(x)}`));
-  lines.push(`  you should see: ${norm(s.see)}`);
-  if (tried) lines.push(tried);
+  lines.push(`  you should see: ${norm(s.see)}`, tried);
+  // Every printed line: the plan counts as shown only in a message of Sanad that holds them all (notes.mjs lastReply).
+  given.lines = lines;
+  writeFile(path.join(notes, GIVEN), JSON.stringify(given, null, 2) + '\n');
   return { code: 0, lines };
 }
 
@@ -370,24 +396,35 @@ export function plan(o, env = process.env) {
 // counts when it came after the line naming the plan Sanad tried (planLine), with no unreadable line or question dialog
 // after it and no host tag inside it, and the words given are it (spaces aside). The log's own text is saved, and each
 // result is kept. Codex check f36c: an older Codex session, a cut last line, a dialog option, a tag inside, other words.
-const planLine = (sha) => `plan ${sha.slice(0, 16)}`;
+// 2026-12-17 (Codex round 4): the line is the plan as given (GIVEN), new each time it is given, so an older reply, or one
+// given for other code, never counts; the ready-requests way has no browser receipt to read.
+const planLine = (hex) => `plan ${hex.slice(0, 16)}`;
+const runKey = (run) => sha(JSON.stringify([run.at, run.planSha, run.stepsSha, run.tree]));
 export async function tried(o, env = process.env) {
   need(o, ['repo', 'notes', 'words'], 'tried');
   const top = topOf(o.repo);
   const notes = outside(path.resolve(o.notes), top, 'the notes folder');
   outside(stateDir(env), top, 'the state folder');
-  const sanad = sanadTry(notes, workTreeId(top));
-  if (sanad.why) return { code: 1, lines: [`not recorded — Sanad's try is not recorded; run it again first (${sanad.why})`] };
+  const tree = workTreeId(top);
+  const { kind } = find(top, { env }).record.way;
+  const sanad = kind === 'requests' ? null : sanadTry(notes, tree);
+  if (sanad && sanad.why) return { code: 1, lines: [`not recorded — Sanad's try is not recorded; run it again first (${sanad.why})`] };
+  const g = readSaved(path.join(notes, GIVEN)), given = g.value;
+  const stale = g.why ? `the record of the plan given cannot be read (${g.why})`
+    : !given || !/^plan [0-9a-f]{16}$/.test(given.line) || !Array.isArray(given.lines) || !given.lines.every((l) => typeof l === 'string') || !given.lines.some((l) => l.includes(given.line)) ? 'no plan was given yet (try-it.mjs plan)'
+    : !tree || given.tree !== tree || given.kind !== kind || given.run !== (sanad ? runKey(sanad.run) : '') ? 'the code or Sanad\'s try changed since the plan was given: give it again' : '';
+  if (stale) return { code: 1, lines: [`not recorded — ${stale}`] };
   let n = null;
-  try { const { lastReply } = await import('./notes.mjs'); n = (lastReply({ repo: top, after: planLine(sanad.run.planSha) }) || {}).newest; } catch { n = null; }
+  try { const { lastReply } = await import('./notes.mjs'); n = (lastReply({ repo: top, after: given.lines }) || {}).newest; } catch { n = null; }
   const why = !n ? 'no message the owner typed could be read in the session log'
     : n.unreadable || n.dialogLater || n.cut ? 'his newest typed message is not certain (a later log line cannot be read, a question dialog came after it, or the host\'s text is inside it)'
     : !n.afterSeen ? 'his newest typed message came before this plan was given'
     : norm(n.text) !== norm(o.words) ? 'these words are not the owner\'s whole newest message, word for word' : '';
   if (why) return { code: 1, lines: [`not recorded — ${why}: only his own typed result is recorded`] };
   const file = path.join(notes, TRIED);
-  const old = readJson(file);
-  const results = [...(old && Array.isArray(old.results) ? old.results : []), { by: 'owner', humanProvided: true, words: n.text, planSha: sanad.run.planSha, tree: sanad.run.tree, at: new Date().toISOString() }];
+  const old = readSaved(file);
+  if (old.why || (!old.missing && !(old.value && Array.isArray(old.value.results)))) return { code: 1, lines: [`not recorded — the results file ${slash(file)} cannot be read (${old.why || 'no results list'}): it is kept as it is; mend or move it, then record again`] };
+  const results = [...(old.missing ? [] : old.value.results), { by: 'owner', humanProvided: true, words: n.text, way: kind, plan: given.line, ...(sanad ? { planSha: sanad.run.planSha } : {}), tree, at: new Date().toISOString() }];
   writeFile(file, JSON.stringify({ results }, null, 2) + '\n');
   return { code: 0, lines: [`TRIED BY THE OWNER (human-provided): "${norm(n.text)}"`] };
 }

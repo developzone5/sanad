@@ -35,7 +35,8 @@ test('under about 400 logic lines and 30 files passes; over either puts the ques
   assert.equal(verdict({ lines: 400, codeFiles: 30 }, '').code, 0);
   const many = verdict({ lines: 401, codeFiles: 3 }, '');
   assert.equal(many.code, 1);
-  assert.match(many.text, /END LIST: ask the user "Split it, or keep it as one job\?"/);
+  // Round 4 (item 29): the question asked is the one saved for one-job, word for word; a no splits it.
+  assert.match(many.text, /END LIST: ask the user "Keep it as one job\?"[^.]*\. Keep → [^;]*; no or split → show the PR plan/);
   assert.match(many.text, /one-job\.mjs --keep "<the user's exact words>"/);
   assert.equal(verdict({ lines: 10, codeFiles: 31 }, '').code, 1);
   const kept = verdict({ lines: 900, codeFiles: 4 }, 'it is one job, the export');

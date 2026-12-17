@@ -38,6 +38,8 @@ while [ "$#" -gt 0 ]; do
 done
 case "$hold" in ''|*[!0-9]*) echo "FAILED: --hold needs whole minutes"; exit 2 ;; esac
 
+# Round 4: a run bound to its task (evidence.mjs) has no --db run watching its database: it is waited for, always.
+[ "${#task[@]}" -eq 0 ] || unset SANAD_DB_WATCHED
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 top=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
 if [ "${#task[@]}" -eq 0 ]; then

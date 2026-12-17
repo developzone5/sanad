@@ -154,25 +154,12 @@ test('[family 21, round 3, item 28] no upstream command is handed over; Sanad se
   const r = await pushCheck(top, ['--base', 'staging']);
   assert.equal(r.code, 0, r.text);
   assert.doesNotMatch(r.text, /UPSTREAM COMMAND/, r.text);
+  // Round 4 (Codex): push-check sets the upstream when it hands the push over; the push then lands on it.
+  assert.match(r.text, /^UPSTREAM: set — feature\/one tracks origin\/feature\/one; the push below lands there/m, r.text);
   const push = (r.text.match(/^PUSH COMMAND: git -C \S+ (push .+)$/m) || [])[1];
   git(repo, push.split(' '));
-  assert.equal(sanad.upstreamAfterPush(top), `UPSTREAM: set — feature/one now tracks origin/feature/one, where your push of ${git(repo, ['rev-parse', 'HEAD']).slice(0, 10)} landed`);
   assert.equal(git(repo, ['rev-parse', '@{u}']), git(repo, ['rev-parse', 'HEAD']));
-  assert.equal(sanad.upstreamAfterPush(top), '', 'once set, nothing more');
-  // CI round 2 (Windows, `next` under a second): the check runs on every step, so it reads with one git process.
-  const spawned = [];
-  const real = cp.execFileSync;
-  cp.execFileSync = function (...a) { spawned.push(a[1]); return real.apply(this, a); };
-  try { assert.equal(sanad.upstreamAfterPush(top), ''); } finally { cp.execFileSync = real; }
-  assert.equal(spawned.length, 1, JSON.stringify(spawned));
-  // An upstream set to a ref that does not exist is no upstream (as `@{u}` reads it): set again to origin's ref.
-  git(repo, ['config', 'branch.feature/one.merge', 'refs/heads/gone']);
-  assert.match(sanad.upstreamAfterPush(top), /^UPSTREAM: set — feature\/one now tracks origin\/feature\/one/);
-  // A detached HEAD names no branch: nothing is set.
-  git(repo, ['config', '--unset', 'branch.feature/one.merge']);
-  git(repo, ['switch', '-q', '--detach', 'HEAD']);
-  assert.equal(sanad.upstreamAfterPush(top), '');
-  git(repo, ['switch', '-q', 'feature/one']);
+  assert.equal(typeof sanad.upstreamAfterPush, 'undefined', 'no later step sets an upstream');
   const page = fs.readFileSync(path.resolve(here, '..', '..', 'ship', 'SKILL.md'), 'utf8');
   assert.doesNotMatch(page, /UPSTREAM COMMAND|upstream command/, 'the ship page hands over no upstream command');
 });

@@ -75,7 +75,7 @@ The timer runs by itself: the first code edit starts it; `red-proof.mjs`, `pre-r
 
 One PR per ticket by default; the plan is shown before code and waits for the user's OK (loop.md Step 1).
 
-- One job per PR (loop.md, Size): over the line, the work is kept as one job and recorded as my decision (never asked in the middle of the task); the user answers "split it, or keep it as one job" on the end list, or says "split it" at the push approval. A keep also puts a `One job: <why>` line in the PR text.
+- One job per PR (loop.md, Size): over the line, the work is kept as one job and recorded as my decision (never asked in the middle of the task); the user answers "Keep it as one job?" (no: split it) on the end list, or says "split it" at the push approval. A keep also puts a `One job: <why>` line in the PR text.
 - Shared contracts and expand-only migrations go in the first PR that needs them. Split backend and frontend when both are large.
 - Each PR builds, passes its tests and is safe to merge alone; none shows users a half-built feature.
 - Each PR starts from the integration branch. One that really needs another is marked `depends on #n` and starts only after that one merged. No stacks of open PRs.

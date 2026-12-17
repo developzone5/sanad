@@ -246,7 +246,8 @@ process.exit(code);
 `;
 
 let n = 0;
-function pythonRepo() {
+// `head` (round 4): lines put before the test file's text at the base (`base`) and at the fix.
+function pythonRepo({ base: baseHead = '', head = '' } = {}) {
   const repo = path.join(root, 'repo' + (++n));
   fs.mkdirSync(path.join(repo, 'tests'), { recursive: true });
   const git = (...a) => execFileSync('git', a, { cwd: repo, encoding: 'utf8', windowsHide: true, env }).trim();
@@ -254,13 +255,13 @@ function pythonRepo() {
   git('init', '-q', '-b', 'main'); git('config', 'core.autocrlf', 'false');
   write('calc.py', 'def add(a, b):\n    return a - b\n');
   write('tests/conftest.py', 'HELPER = 1\n');
-  write('tests/test_calc.py', 'from calc import add\n\ndef test_older():\n    assert add(0, 0) == 0\n');
+  write('tests/test_calc.py', baseHead + 'from calc import add\n\ndef test_older():\n    assert add(0, 0) == 0\n');
   write('fake_pytest.mjs', FAKE_PYTEST);
   git('add', '--all'); git('commit', '-qm', 'base');
   git('checkout', '-q', '-b', 'task');
   write('calc.py', 'def add(a, b):\n    return a + b\n');
   write('tests/conftest.py', 'HELPER = 2\n');
-  write('tests/test_calc.py', 'from calc import add\n\ndef test_older():\n    assert add(0, 0) == 0\n\ndef test_adds(calc_pair):\n    assert add(2, 3) == 5\n\nclass TestCalc:\n    def test_adds_negative(self, calc_pair):\n        assert add(-1, -2) == -3\n');
+  write('tests/test_calc.py', head + 'from calc import add\n\ndef test_older():\n    assert add(0, 0) == 0\n\ndef test_adds(calc_pair):\n    assert add(2, 3) == 5\n\nclass TestCalc:\n    def test_adds_negative(self, calc_pair):\n        assert add(-1, -2) == -3\n');
   git('add', '--all'); git('commit', '-qm', 'fix');
   const run = (args) => spawnSync(process.execPath, [script, '--repo', repo, ...args], { encoding: 'utf8', windowsHide: true, timeout: 180000, env });
   const proofArgs = ['--base', 'main', '--old', 'main', '--files', 'calc.py,tests/conftest.py', '--then-green', '--strict-tests', '--parallel', '1'];
@@ -282,6 +283,17 @@ test('[21a][21b] a Python change is proved: pytest failures are read, and a test
   assert.equal(f.read('calc.py'), 'def add(a, b):\n    return a + b\n', 'the product file is back at the fix');
   assert.equal(f.read('tests/conftest.py'), 'HELPER = 2\n', 'the helper was never put back');
   assert.equal(f.git('status', '--porcelain'), '', 'the work tree is as it was');
+});
+
+// Round 4 (Codex, red-proof:2164): the base had a module docstring (not read for certain: it marks nothing skipped), the fix
+// drops it and keeps an unchanged skipped test. That test is not one "this change adds skipped": the proof is proved.
+test('[r4 2164] an unchanged skipped test is not newly skipped when the base module had a docstring', () => {
+  const skipped = 'import pytest\n\n@pytest.mark.skip\ndef test_skipped():\n    pass\n\n';
+  const f = pythonRepo({ base: '"""Calc tests."""\n' + skipped, head: skipped });
+  const r = f.run([...f.proofArgs, '--', process.execPath, 'fake_pytest.mjs']);
+  assert.doesNotMatch(r.stdout, /test_skipped: this change adds it skipped/, r.stdout);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal((r.stdout.match(ONE_RUN_PROVED) || []).length, 1, r.stdout);
 });
 
 test('[21b] --files that names test code alone is refused: nothing would go back', () => {

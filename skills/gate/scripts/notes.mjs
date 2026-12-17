@@ -1059,8 +1059,10 @@ async function runAnswer(o, out, err) {
   // A no-behavior fix has no red run by its nature: the re-check and git stood in for it above.
   if (o.notes && sel.fixed.length && !sel.noBehavior) {
     const notesDir = path.resolve(o.notes);
-    const pin = (newestPin(notesDir) || {}).commit;
-    const red = pin ? redNotes(notesDir, pin) : new Map();
+    // 2026-12-17 (Codex review PR 113, round 4, r4-records): one read of the split: the PR the pin was chosen under.
+    const pinNow = newestPin(notesDir);
+    const pin = pinNow && pinNow.commit;
+    const red = pin ? redNotes(notesDir, pin, pinNow.splitPr) : new Map();
     const owed = sel.fixed.filter((n) => lines.some((l) => l.n === n) && !red.has(n));
     for (const n of pin ? owed : []) err(`RED RUN — NOTE ${n} has no red run on the reviewed code (${RED_HINT}): ${redCommand(notesDir, n)}\n`);
   }
@@ -1494,6 +1496,7 @@ const hostInside = (entry) => {
   const texts = a && typeof a.prompt === 'string' ? [a.prompt] : typeof c === 'string' ? [c] : Array.isArray(c) ? c.filter((b) => b && b.type === 'text').map((b) => String(b.text || '')) : [];
   return texts.some((s) => s.replace(HOST_BLOCK, '').trim() && /<\/?(?:task-notification|system-reminder)>/.test(s));
 };
+const shownLines = (text) => new Set(String(text).split(/\r?\n/).map((l) => l.trim()));
 export function lastReply({ transcript, repo, after = '' }) {
   let file = '';
   if (transcript !== undefined) { try { file = findTranscript({ transcript }); } catch { return null; } }
@@ -1550,7 +1553,10 @@ export function lastReply({ transcript, repo, after = '' }) {
     if (t.dialog) { asked = ''; dialogs++; }
     if (t.asked) asked = t.asked;
     if (t.said) { newest = { text: t.said, asked, at: Date.parse(String((entry && entry.timestamp) || '')), later: false, prevAt: newest ? newest.at : -Infinity, dialogs, cut: Boolean(t.cut), afterSeen: seen }; asked = ''; dialogs = 0; }
-    if (after && row.includes(after)) seen = true;
+    // 2026-12-17 (Codex review PR 113, round 4, r4-tryit): only Sanad's own message text shows `after` to the owner; a tool
+    // output he never saw does not. `after` given as the printed block (its lines): every line of it, spaces aside, is a
+    // line of that one message (the plan's id alone, in a question, shows no plan).
+    if (after && t.asked && (Array.isArray(after) ? after.length > 0 && after.every((l) => shownLines(t.asked).has(String(l).trim())) : t.asked.includes(after))) seen = true;
   }
   return { newest };
 }
@@ -1602,7 +1608,8 @@ function yesNoFolder(o) {
 /**
  * The owner's yes or no to Sanad's own saved question: { ok: true, question, for, answer, words } or { ok: false, why }.
  * 2026-12-16 (Codex review PR 113, family 28, round 2): only the newest saved question (the receipt), saved for forWhat
- * (ask-yn --for; ANY_FOR: the plain record), alone between his message before and his reply, the last line before it; the
+ * (ask-yn --for; ANY_FOR: the plain record), the only action saved between his message before and his reply (round 4: an
+ * older save for the same action is replaced), the last line before it; the
  * reply his whole newest message, exactly one list entry (A-Z folded), the words given; nothing after it. Else not sure.
  */
 export const ANY_FOR = Symbol('any action');
@@ -1624,7 +1631,10 @@ export function yesNoAnswer(words, o = {}, forWhat = '') {
   const lastLine = oneLine(String(r.newest.asked || '').split(/\r?\n/).filter((l) => l.trim()).pop() || '');
   if (lastLine !== oneLine(asked.question)) return { ok: false, why: `the last line of Sanad's message right before his reply is not the saved question "${asked.question}"` };
   const savedAt = Date.parse(String(asked.at || '')), { prevAt, at } = r.newest;
-  if (!(prevAt < savedAt && savedAt < at) || all.some((a) => !(Date.parse(String(a.at || '')) <= prevAt) && (a.question !== asked.question || String(a.for || '') !== savedFor))) return { ok: false, why: `the saved question "${asked.question}" is not the one question saved after his message before and strictly before his reply` };
+  // 2026-12-17 (Codex review PR 113, round 4, item 29): a newer save for the same action replaces the older one (verdict
+  // --gate saves its push question, then the builder saves the one he asks in the owner's language); only a question saved
+  // for another action since his message before is a conflict.
+  if (!(prevAt < savedAt && savedAt < at) || all.some((a) => !(Date.parse(String(a.at || '')) <= prevAt) && String(a.for || '') !== savedFor)) return { ok: false, why: `the saved question "${asked.question}" is not the one question saved after his message before and strictly before his reply` };
   if (r.newest.dialogs || r.newest.later || r.newest.unreadable) return { ok: false, why: 'a question dialog came before his reply, or Sanad wrote after it, or a later log line cannot be read' };
   return { ok: true, question: asked.question, for: savedFor, answer, words: String(words).trim() };
 }
@@ -1955,15 +1965,15 @@ export function shipSteps({ repo, base, notes }) {
   // be read as a commit id, or no branch checked out: no push command is printed, and the line says why.
   const head = git(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']);
   const id = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head) ? head : '';
-  // 2026-12-16 (Codex review PR 113, family 21, the flow builder's ask): pushing a bare commit id sets no upstream, and the
-  // PR check reads @{u}; so a second line sets it, run after the push. Both name the repository's top folder (git -C), so
-  // they work from any folder. The remote is the branch's own (branch.<name>.remote), else origin.
+  // The push names the repository's top folder (git -C), so it works from any folder. The remote is the branch's own
+  // (branch.<name>.remote), else origin. 2026-12-17 (Codex review PR 113, round 4, item 28): the owner's block is the push
+  // and the PR only; push-check sets the upstream the PR check reads when it hands its push over (sanad.mjs
+  // upstreamAtHandover).
   const top = git(['rev-parse', '--show-toplevel']);
   const remote = (branch && git(['config', '--get', `branch.${branch}.remote`])) || 'origin';
   const why = !id ? 'HEAD cannot be read as a commit id' : !branch ? 'no branch is checked out' : !top ? 'the top folder of the repository cannot be read' : '';
   const push = why ? [`     (no push command: ${why} in ${slash(repo || '?')}; run the gate again on the branch to push)`]
-    : [`     git -C ${quote(slash(top))} push ${quote(remote)} ${id}:refs/heads/${quote(branch)}`,
-      `     git -C ${quote(slash(top))} branch --set-upstream-to=${quote(`${remote}/${branch}`)} ${quote(branch)}`];
+    : [`     git -C ${quote(slash(top))} push ${quote(remote)} ${id}:refs/heads/${quote(branch)}`];
   return Object.assign([
     'NEXT — the last steps (no gate or ship skill file to read):',
     '  1. One plain sentence, then the GATE line above, alone, in a message with no tool call.',

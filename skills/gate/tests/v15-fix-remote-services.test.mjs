@@ -21,7 +21,9 @@ const svcLines = (out) => out.split('\n').filter((l) => l.startsWith('REMOTE SER
 const sq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 const acted = (calls) => calls.filter((c) => /^ssh (DB-UP|APP-UP|HEAL-|docker start )/.test(c));
 
-test('[B1] a recorded database that is running but unhealthy or still starting: the run is refused with one line, and no Up, start or Heal runs', () => {
+// Round 4: "starting" is waited for first (taken at once only under red-proof's SANAD_DB_WATCHED=1:
+// v15-fix-r4-started-waits.test.mjs); one still starting after the wait is refused here.
+test('[B1] a recorded database that is running but unhealthy or still starting after the wait: the run is refused with one line, and no Up, start or Heal runs', () => {
   for (const row of ['running 0 unhealthy', 'running 0 starting', 'restarting 3 -']) {
     const s = setup();
     try {
@@ -38,7 +40,7 @@ test('[B1] a recorded database that is running but unhealthy or still starting: 
   }
 });
 
-test('[B1] a task-mode sync whose recorded app is starting: the sync stops (exit 12) and never runs the app\'s Up or Heal on the shared app', () => {
+test('[B1] a task-mode sync whose recorded app is still starting after the wait: the sync stops (exit 12) and never runs the app\'s Up or Heal on the shared app', () => {
   const s = setup({ app: true });
   try {
     startedThenStopped(s, ['db', 'app']);

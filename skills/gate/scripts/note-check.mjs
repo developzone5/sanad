@@ -656,27 +656,28 @@ export const RED_HINT = 'after its test and fix are written, with the title of t
 // no `pr` is PR 1's), so PR K's red run never takes an earlier PR's reviewed code. The rule is review-brief.mjs pinsOf and
 // splitPrOf, kept here in the same words: review-brief.mjs loads red-proof.mjs, which loads this file, so loading it here
 // would make a cycle (red-proof-nothing.test.mjs). No split: every pin counts. A bad split.json throws (readSplit), never
-// read as "every pin".
+// read as "every pin". 2026-12-17 (Codex review PR 113, round 4): the pin carries `splitPr`, the PR it was chosen under
+// (0: no split), from the same read of the split: a caller takes the PR from it, never from a second read.
 export function newestPin(notes) {
   const data = readJson(path.join(notes, 'review-pin.json'));
   const pins = data && Array.isArray(data.pins) ? data.pins.filter((x) => x && typeof x.commit === 'string' && /^[0-9a-f]{40,64}$/.test(x.commit)) : [];
   if (!pins.length) return null;
   if (!splitTool || typeof splitTool.readSplit !== 'function') throw usage(`the review pins of ${slash(notes)} cannot be read per PR (split.mjs: ${splitError || 'no readSplit'}): install the gate scripts of the same release`);
-  const split = splitTool.readSplit(notes);
-  const current = split && !split.restored && Number.isInteger(split.current) ? split.current : 0;
+  const current = runPr(notes);
   const mine = current ? pins.filter((p) => (Number.isInteger(p.pr) ? p.pr : 1) === current) : pins;
-  return mine.length ? mine[mine.length - 1] : null;
+  return mine.length ? { ...mine[mine.length - 1], splitPr: current } : null;
 }
 // 2026-12-16 (Codex review PR 113, family 24, round 2): a red run records the split PR it ran under (`pr`, an integer; none
 // when the task is not split), and only a run of the current PR counts: PR 2's N1 at the commit PR 1 proved its own N1 at
 // is another note. A run with no `pr` counts only when the task is not split. A bad split.json throws (readSplit).
-const runPr = (notes) => { const s = splitTool && splitTool.readSplit(notes); return s && Number.isInteger(s.current) ? s.current : 0; };
+function runPr(notes) { const s = splitTool && splitTool.readSplit(notes); return s && Number.isInteger(s.current) ? s.current : 0; }
 const ranUnder = (r, pr) => (r.pr === undefined ? 0 : Number.isInteger(r.pr) ? r.pr : -1) === pr;
-// The notes whose red run passed on the reviewed code of `pin` (a commit), from note-red.json.
-export function redNotes(notes, pin) {
+// The notes whose red run passed on the reviewed code of `pin` (a commit), from note-red.json. `pr`: the PR the pin was
+// chosen under (newestPin's splitPr); not given, the split is read here.
+export function redNotes(notes, pin, pr = runPr(notes)) {
   const data = readJson(path.join(notes, RED));
   const runs = data && Array.isArray(data.runs) ? data.runs : [];
-  const out = new Map(), pr = runPr(notes);
+  const out = new Map();
   for (const r of runs) if (r && r.pin === pin && ranUnder(r, pr) && Array.isArray(r.notes)) for (const n of r.notes) if (Number.isInteger(n)) out.set(n, r);
   return out;
 }
@@ -742,8 +743,8 @@ export async function redRun({ notes, numbers, tests: named = [], side: sideName
   if (!files.length) throw usage(`no file but tests changed since the reviewed commit ${pin.commit.slice(0, 12)}: write the fix first; a test alone proves no fix`);
   const n = numbers[0];
   // 2026-12-16 (Codex recheck PR 113, family 24, round 2): the PR is read once, before the proof: a switch to another PR
-  // while it runs never credits that PR, and each PR keeps its own log.
-  const pr = runPr(notes);
+  // while it runs never credits that PR, and each PR keeps its own log. Round 4: the PR the pin was chosen under.
+  const pr = pin.splitPr;
   const log = path.join(notes, `note-red-N${n}${pr ? `-pr${pr}` : ''}.log`);
   const file = path.join(notes, RED);
   let why = 'no test failed on the reviewed code', passed = false;
@@ -922,8 +923,8 @@ export function writeBrief({ notes, reports, repo, transcript }) {
   const all = found ? guardNotes(found, scan) : [];
   // 2026-12-07 (task 1): a note whose test failed on the reviewed code (note-check.mjs --red, on the newest pin) is confirmed:
   // it is not sent to the checker. Only with the guards' numbers: a K number is not the note the red run named.
-  const pinNow = (newestPin(notes) || {}).commit;
-  const red = all.length && pinNow ? redNotes(notes, pinNow) : new Map();
+  const pinNow = newestPin(notes);
+  const red = all.length && pinNow ? redNotes(notes, pinNow.commit, pinNow.splitPr) : new Map();
   const leftOut = all.filter((g) => red.has(g.n)).map((g) => ({ ...g, red: red.get(g.n) }));
   const open = all.filter((g) => !red.has(g.n));
   const unmatched = open.length ? fromReports.filter((r) => !open.some((g) => g.text === oneLine(r.text))) : [];

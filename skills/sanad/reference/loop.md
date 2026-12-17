@@ -33,7 +33,7 @@ Before code, `sanad.mjs size --files <planned files> --names <names>` saves the 
 
 **Time.** The task ends with one `TASK REPORT:` (time per stage and per PR, the owner's wait apart, tokens, aims and budget: rare cases, Task report), printed once. Aims and budget are never limits: nothing stops or moves to the end list for them. A wait over one minute shows a `WAITING:` line (rare cases).
 
-**One job per PR.** Over about 400 logic lines or 30 code files, `pre-review` keeps the work as one job (saved as my decision). The user answers "split it, or keep it as one job" on the end list (`one-job.mjs --keep "<their words>"`; a short "ok" counts only as his whole newest message), or says "split it" at the push approval.
+**One job per PR.** Over about 400 logic lines or 30 code files, `pre-review` keeps the work as one job (saved as my decision). The user answers "Keep it as one job?" (no: split it) on the end list (`one-job.mjs --keep "<their words>"`; a short "ok" counts only as his whole newest message), or says "split it" at the push approval.
 
 ## Step 1 — Understand
 

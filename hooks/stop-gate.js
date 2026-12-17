@@ -603,8 +603,10 @@ if (r.lastEdit === -1 && !(r.lastVerify > -1)) allow();
 // below, once cleanOfCode's table is set.
 // 2026-12-16 (Codex check f1c, family 18): every folder of every git move the scanner kept (editPaths: a cherry-pick or a
 // stash pop is no sync), and only full paths (with the drive letter on Windows): a relative or drive-less folder is a doubt.
+// 2026-12-17 (Codex review PR 113, round 4, finding 3): only before any check ran (passed, failed or still running); after
+// one, main's rules judge.
 function noTaskCodeYet() {
-  if (r.lastEdit === -1 || !/^<git(?:-remote)?>$/.test(String(r.lastEditPath || ''))) return false;
+  if (r.lastVerify > -1 || r.lastFailedVerify > -1 || r.lastPendingVerify > -1 || r.lastEdit === -1 || !/^<git(?:-remote)?>$/.test(String(r.lastEditPath || ''))) return false;
   if ((r.ownCodeWrite ?? -1) !== -1 || (r.lastNonGitEdit ?? -1) !== -1) return false;
   if ((r.lastFailedVerifyStop ?? r.lastFailedVerify) > r.lastEdit || (r.lastPendingVerifyStop ?? r.lastPendingVerify) > r.lastEdit) return false;
   if ((r.lastRunningHelper ?? -1) !== -1 && (r.lastRunningHelper ?? -1) > r.lastEdit) return false;

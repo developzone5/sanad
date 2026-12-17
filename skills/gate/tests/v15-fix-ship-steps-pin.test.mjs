@@ -1,7 +1,7 @@
 import '../../../skills/gate/tests/safe-env.mjs';
 // 2026-12-16 (Codex review PR 113): the last steps notes.mjs prints (shipSteps).
 // Family 21, E7: the handed push pushes the commit the gate passed, pinned by its id:
-// `git -C <top> push <remote> <id>:refs/heads/<branch>`, then `git -C <top> branch --set-upstream-to=<remote>/<branch> <branch>`;
+// `git -C <top> push <remote> <id>:refs/heads/<branch>` (round 4, item 28: no upstream line; Sanad sets the upstream);
 // HEAD read once as a commit id; HEAD that cannot be read gives no push command, and the line says so.
 // Family 23, G14: the split task's step reads the split only through split.mjs readSplit: a restored split is no split,
 // and a split.json that is there but bad throws (never read as "not split").
@@ -29,14 +29,13 @@ test('[E7] the push command pushes the pinned commit id to the branch', () => {
   git(repo, 'commit', '-q', '--allow-empty', '-m', 'fix: one');
   const id = git(repo, 'rev-parse', 'HEAD');
   const lines = shipSteps({ repo, base: 'origin/staging', notes: path.join(root, 'notes-a') });
-  // The flow builder's ask: both lines name the top folder (git -C), and the second sets the upstream the bare id does not
-  // (the PR check reads @{u}).
+  // The flow builder's ask: the push names the top folder (git -C). Round 4 (item 28): no upstream line; Sanad sets the
+  // upstream the PR check reads itself (push-check, when it hands the push over).
   // Round 4 (Codex check f10): a top folder with a space is one quoted shell word, as notes.mjs writes it.
   const top = word(git(repo, 'rev-parse', '--show-toplevel').replace(/\\/g, '/'));
   const push = lines.filter((l) => GIT_LINE.test(l)).map((l) => l.trim());
   assert.deepEqual(push, [
     `git -C ${top} push origin ${id}:refs/heads/fix/pinned`,
-    `git -C ${top} branch --set-upstream-to=origin/fix/pinned fix/pinned`,
   ]);
 });
 

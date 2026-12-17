@@ -154,7 +154,7 @@ test('[item 28] ready: the exact push and draft PR commands, and the one line th
   assert.ok(lines.includes(PUSH_READY), text);
   assert.ok(lines.includes('PUSH COMMAND: ' + PUSH), text);
   // 2026-12-16 (owner audit, item 28): the owner's block is the push and the PR only, in that order; Sanad sets the
-  // upstream itself once the push landed (sanad.mjs upstreamAfterPush), so no upstream command is handed over.
+  // upstream itself when push-check hands the push over (round 4), so no upstream command is handed over.
   assert.ok(!lines.some((l) => /^UPSTREAM COMMAND: /.test(l)), text);
   assert.ok(lines.includes(`PR COMMAND: cd ${top} && gh pr create --draft --base staging --title "<the PR title>" --body-file <the PR text file>`), text);
   assert.ok(lines.indexOf('PUSH COMMAND: ' + PUSH) < lines.findIndex((l) => l.startsWith('PR COMMAND: ')), text);
@@ -254,11 +254,11 @@ async function walk(w) {
     assert.equal(host.decision, 'allow', 'the guard lets the push through on the first try: ' + host.reason);
     assert.equal(push, PUSH);
     // 2026-12-16 (owner audit, item 28): the owner runs the push of the id; Sanad then sets the upstream the PR check reads
-    // (@{u}) itself, from origin's tracking ref that the push moved (sanad.mjs upstreamAfterPush), before gh pr create.
+    // (@{u}) itself; round 4: push-check set it when it handed the push over, so the push moves it, before gh pr create.
     assert.ok(!pc.lines.some((l) => /^UPSTREAM COMMAND: /.test(l)), pc.text);
+    assert.ok(pc.lines.some((l) => /^UPSTREAM: set — feature\/one tracks origin\/feature\/one/.test(l)), pc.text);
     const run = (command) => { const w = command.split(' '); assert.deepEqual(w.slice(0, 3), ['git', '-C', top], command); git(w.slice(3)); };
     run(push);
-    assert.match(sanad.upstreamAfterPush(top), /^UPSTREAM: set — feature\/one now tracks origin\/feature\/one/);
     assert.equal(git(['rev-parse', '@{u}']), HEAD_ID, 'the upstream the PR check reads is the pushed commit');
     return { questions, guardRefusals, rounds: round + 1 };
   }

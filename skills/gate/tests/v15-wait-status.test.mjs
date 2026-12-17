@@ -204,9 +204,11 @@ test('[item 41] the full suite: since comes from its own record, its time is kep
   fs.mkdirSync(path.dirname(record), { recursive: true });
   const t0 = Date.parse('2026-12-15T10:00:00.000Z');
   const iso = (ms) => new Date(t0 + ms).toISOString();
-  fs.writeFileSync(record, JSON.stringify({ kind: 'sanad-suite-wait', spec: 'x', startedAt: iso(0), heldAt: iso(1000), doneAt: null, ok: null, exit: null, waitedFrom: null, waits: [] }));
   const out = `${root}/tasks/bsuite1.output`;
   fs.writeFileSync(out, 'RUN STEP 3 (suite): started\n');
+  // Round 4 (r4 f8): the record names its job by the job's output file (`out`); only then is its time saved.
+  const idOf = (f) => { const s = fs.statSync(f, { bigint: true }); return `${s.dev}:${s.ino}`; };
+  fs.writeFileSync(record, JSON.stringify({ kind: 'sanad-suite-wait', out: idOf(out), spec: 'x', startedAt: iso(0), heldAt: iso(1000), doneAt: null, ok: null, exit: null, waitedFrom: null, waits: [] }));
   // The session first waits 4 minutes in: "since" is the suite's own start, not the first look.
   const c = clockAt(t0 + 240000);
   const r = await waitJob(out, 540, { status: true, job: 'suite', repo, now: c.now, sleep: c.sleep });
@@ -225,8 +227,8 @@ test('[item 41] the full suite: since comes from its own record, its time is kep
   const record2 = waitFileOf(notes2);
   writeTask(notes2, { repo, sides: [], suite: 'npm test' });
   setTaskDir(repo, notes2);
-  fs.writeFileSync(record2, JSON.stringify({ kind: 'sanad-suite-wait', spec: 'x', startedAt: iso(1000000), heldAt: iso(1000000), doneAt: iso(1010000), ok: false, exit: 1, waitedFrom: null, waits: [] }));
   fs.writeFileSync(out2, 'boom\n\n[exited with code 1]\n');
+  fs.writeFileSync(record2, JSON.stringify({ kind: 'sanad-suite-wait', out: idOf(out2), spec: 'x', startedAt: iso(1000000), heldAt: iso(1000000), doneAt: iso(1010000), ok: false, exit: 1, waitedFrom: null, waits: [] }));
   assert.equal((await waitJob(out2, 540, { status: true, job: 'suite', repo, now: c.now, sleep: c.sleep })).code, 0);
   assert.equal(ws.lastRun(key, 'suite').ms, 420000, 'the last passing run stays the last time');
   // A job named nowhere has no last time to give, and a path with a space is quoted in the look command.

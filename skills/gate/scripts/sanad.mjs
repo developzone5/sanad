@@ -1955,22 +1955,14 @@ export function askPushGuard({ command, cwd, transcriptPath, guardFile = POLICY_
 const PROD_BRANCH = /^(main|master|prod|production|release(\/.+)?)$/i;   // policy-guard.js PROD_BRANCH, as it is there
 const INTEGRATION_BRANCH = /^(staging|develop|dev)$/i;                   // policy-guard.js INTEGRATION_BRANCH
 // 2026-12-16 (owner audit, item 28): the owner's block is only the push and the PR. A push of an id sets no upstream, so
-// Sanad sets it itself once it sees that push landed: origin's tracking ref of the branch (which a successful push
-// updates) is at HEAD, and no upstream is set yet. Run by push-check and by every step that reads the facts.
-// 2026-12-16 (CI round 2, Windows: `next` must answer in under a second): read with one git call, not three. The
-// branch HEAD names, its commit, its upstream (set only when that ref exists, as `@{u}` resolves it) and origin's
-// tracking ref of it, from one ref list.
-export function upstreamAfterPush(top) {
-  const rows = (git(top, ['for-each-ref', '--format=%(HEAD)%00%(refname)%00%(objectname)%00%(upstream)', 'refs/heads', 'refs/remotes']) || '')
-    .split(/\r?\n/).map((l) => l.split('\0')).filter((f) => f.length === 4);
-  const refs = new Map(rows.map((f) => [f[1], f[2]]));
-  const head = rows.find((f) => f[0] === '*' && f[1].startsWith('refs/heads/'));
-  if (!head || !/^[0-9a-f]{40,64}$/.test(head[2])) return '';
-  const branch = head[1].slice(11), id = head[2];
-  if (head[3] && refs.has(head[3])) return '';
-  if (refs.get(`refs/remotes/origin/${branch}`) !== id) return '';
-  return git(top, ['branch', `--set-upstream-to=origin/${branch}`, branch]) === null ? ''
-    : `UPSTREAM: set — ${branch} now tracks origin/${branch}, where your push of ${id.slice(0, 10)} landed`;
+// Sanad sets it itself. 2026-12-17 (Codex review PR 113, round 4): it is set when push-check hands the push over, to the
+// push's own remote (<remote>/<branch>, replacing any other upstream, e.g. the integration branch ship's checkout tracks):
+// the push itself then moves that tracking ref to the pushed commit, so the PR command runs right after it, with no Sanad
+// step between. No other step sets an upstream (a branch Sanad handed no push for is never touched).
+function upstreamAtHandover(top, branch, remote) {
+  return git(top, ['config', `branch.${branch}.remote`, remote]) !== null && git(top, ['config', `branch.${branch}.merge`, `refs/heads/${branch}`]) !== null
+    ? `UPSTREAM: set — ${branch} tracks ${remote}/${branch}; the push below lands there, so the PR command runs right after it`
+    : `PUSH CHECK: the upstream could not be set (git config branch.${branch}.remote and .merge): after the push, set it as the PR guard names it`;
 }
 /** HEAD's commit id and the branch HEAD names ('' when detached), from one git call; null when not read. */
 function headNow(top) {
@@ -2040,8 +2032,6 @@ export async function pushCheck(argv, print = (line) => process.stdout.write(lin
   // 2026-12-16 (Codex review PR 113, family 21; round 2: one git call): HEAD is read once, as a commit id with the branch it
   // names; the guard judges a push of that id, and the handed command pushes that very id (`git push <remote>
   // <id>:refs/heads/<branch>`), never whatever the branch holds when the owner runs it.
-  const up = upstreamAfterPush(top);
-  if (up) print(up);
   const start = headNow(top);
   if (!start) { print('PUSH CHECK: no commit on this branch to push'); return 2; }
   const branch = start.branch, headId = start.id;
@@ -2110,6 +2100,7 @@ export async function pushCheck(argv, print = (line) => process.stdout.write(lin
     return broken ? 3 : 1;
   }
   print(PUSH_READY);
+  print(upstreamAtHandover(top, branch, remote));
   print(`PUSH COMMAND: ${push}`);
   if (pr) print(`PR COMMAND: ${pr}`);
   for (const t of [...new Set(asks)]) print(`PUSH CHECK: the host will also show its own permission prompt — ${t}; say so in the one question`);
@@ -2141,8 +2132,6 @@ export async function main(argv, print = (line) => process.stdout.write(line + '
     if (o.cmd === 'start') { for (const l of [...start(o), ...nextLines(readFacts({ repo: o.repo, notes: path.resolve(o.notes) }), { identity: false })]) print(l); return 0; }
     const ask = { repo: path.resolve(o.repo), notes: o.notes ? path.resolve(o.notes) : '', last: Boolean(o.last), deep: o.cmd !== 'next', ...(sessionNotes ? { sessionNotes } : {}), ...(trust ? { trust } : {}) };
     if (ask.deep && !sessionNotes) await loadNotesTools();
-    const up = upstreamAfterPush(ask.repo);
-    if (up) print(up);
     let f = readFacts(ask);
     // After the first review the notes decide the step: read them, with the scanner's reader.
     if (!ask.deep && !sessionNotes && f.pins.length) { await loadNotesTools(); f = readFacts(ask); }

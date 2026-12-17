@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { askSecondPc } from './second-pc-fixture.mjs';
 import { loadHereNow, loadThere } from '../scripts/place-run.mjs';
 
@@ -21,7 +21,7 @@ const gitConfig = path.join(root, 'empty.gitconfig');
 fs.writeFileSync(gitConfig, ['[user]', '\tname = Fixture', '\temail = fixture@example.invalid', ''].join('\n'));
 
 let n = 0;
-function setup({ second = true } = {}) {
+function setup({ second = true, sync = 'echo "FAILED: a stand-in"\nexit 1' } = {}) {
   const at = path.join(root, `case-${++n}`);
   const repo = path.join(at, 'repo');
   const state = path.join(at, 'state');
@@ -45,7 +45,7 @@ function setup({ second = true } = {}) {
   const dir = path.join(at, 'remote');
   fs.mkdirSync(dir, { recursive: true });
   const synced = path.join(at, 'synced.txt');
-  fs.writeFileSync(path.join(dir, 'remote-sync.sh'), '#!/usr/bin/env bash\necho called > "$SYNC_OUT"\necho "FAILED: a stand-in"\nexit 1\n');
+  fs.writeFileSync(path.join(dir, 'remote-sync.sh'), `#!/usr/bin/env bash\necho called > "$SYNC_OUT"\n${sync}\n`);
   const run = (load = {}) => spawnSync(process.execPath, [script, '--repo', repo, '--base', 'main', '--old', 'main', '--files', 'app.cjs', '--then-green', '--strict-tests', '--timeout-min', '3', '--',process.execPath, 'check.cjs'],
     { cwd: repo, encoding: 'utf8', windowsHide: true, timeout: 120000, env: { ...base, SANAD_REMOTE_DIR: dir, SYNC_OUT: synced, ...load } });
   const records = () => {
@@ -97,4 +97,37 @@ test('[F54] with no second PC the run record still says where the proof ran and 
   assert.equal(rec.length, 1, r.stdout + r.stderr);
   assert.equal(rec[0].placed, 'this PC — no second PC for this task');
   assert.equal(f.synced(), false);
+});
+
+// Round 4 (r4-runs): placeRun found both PCs full at its hard limit ('none', its STOPPED line said): the proof stops there,
+// exit 2, before it holds or syncs the second PC. A stand-in place-run.mjs (a module hook in the proof's process only)
+// answers 'none' at once, as the real one does after 90 min.
+test('[r4 place none] both PCs full at the hard limit: the proof stops, nothing is synced, exit 2', () => {
+  const f = setup();
+  const fake = path.join(root, 'fake-place-run.mjs');
+  fs.writeFileSync(fake, "export async function placeRun({ say }) { say('STOPPED: both PCs full (stand-in)'); return { where: 'none', why: 'both full', line: 'nowhere — both full' }; }\n");
+  const hooks = path.join(root, 'fake-place-hooks.mjs'), start = path.join(root, 'fake-place-start.mjs');
+  fs.writeFileSync(hooks, [
+    `const FAKE = ${JSON.stringify(pathToFileURL(fake).href)};`,
+    "export function pick(spec, ctx, next) { return spec === './place-run.mjs' && /\\/red-proof\\.mjs$/.test(ctx.parentURL || '') ? { url: FAKE, shortCircuit: true } : next(spec, ctx); }",
+    'export async function resolve(spec, ctx, next) { return pick(spec, ctx, next); }', ''].join('\n'));
+  fs.writeFileSync(start, ["import * as m from 'node:module';", `import { pick } from ${JSON.stringify(pathToFileURL(hooks).href)};`,
+    `if (m.registerHooks) m.registerHooks({ resolve: pick }); else m.register(${JSON.stringify(pathToFileURL(hooks).href)});`, ''].join('\n'));
+  const r = f.run({ NODE_OPTIONS: `--import=${pathToFileURL(start).href}` });
+  const out = r.stdout + r.stderr;
+  assert.match(out, /^RED-PROOF: STOPPED: both PCs full \(stand-in\)$/m, out);
+  assert.equal(f.synced(), false, 'the proof went on to the second PC after STOPPED');
+  assert.equal(r.status, 2, out);
+});
+
+// Round 4 (Codex, red-proof:2602): placed on the second PC, which then did not answer at the sync: the proof runs here, and
+// its run record says so (it kept the second PC's PLACED line).
+test('[r4 F5] a second PC that does not answer at the sync: the run record says the proof ran on this PC', () => {
+  const f = setup({ sync: 'echo "REMOTE-DOWN: pc-test does not answer"\nexit 4' });
+  const r = f.run({ SANAD_TEST_LOAD_THERE: '20', SANAD_TEST_LOAD_HERE: '10' });
+  const out = r.stdout + r.stderr;
+  assert.match(out, /^RED-PROOF: HERE — pc-test does not answer, so this proof runs on this PC$/m, out);
+  const rec = f.records();
+  assert.equal(rec.length, 1, out);
+  assert.equal(rec[0].placed, 'this PC — pc-test did not answer at the sync');
 });

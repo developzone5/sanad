@@ -239,7 +239,7 @@ test('[1.5.0 8] the re-check brief of a split task carries the SPLIT block too, 
   assert.ok(buildRecheckBrief({ ...base, split: splitBriefLines(dir) }).split('\n').includes(SPLIT_LINE));
   assert.doesNotMatch(buildRecheckBrief(base), /^SPLIT: /m);
   const src = fs.readFileSync(BRIEF, 'utf8');
-  assert.equal((src.match(/buildRecheckBrief\(\{[^\n]*split: await splitLinesFor\(notesDir\)/g) || []).length, 2, 'the short check and the full re-check both pass the split block');
+  assert.equal((src.match(/buildRecheckBrief\(\{[^\n]*split: await splitLinesFor\(notesDir, splitPr\)/g) || []).length, 2, 'the short check and the full re-check both pass the split block');
 });
 
 test('[1.5.0 8] the places advice the split tool prints is a none: reason the places check accepts', async () => {
