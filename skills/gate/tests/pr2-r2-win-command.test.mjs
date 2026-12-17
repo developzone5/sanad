@@ -3,6 +3,7 @@
 // "could not run — spawn npm ENOENT", and its not-ok proof entry kept the task not ready for ever. Now the developer's
 // command starts through one helper (win-command.mjs: a .cmd or .bat through cmd.exe /d /s /c with each argument escaped;
 // an .exe and every other platform as before), and a command that cannot start is a setup stop that leaves no entry.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

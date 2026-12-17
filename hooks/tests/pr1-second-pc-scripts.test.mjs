@@ -7,6 +7,7 @@
 // dead." remote-sync.sh's lock of a live process that has not touched it for 20 s is taken over; a lock touched just now
 // is waited for.
 // The ssh, scp, orca and curl here are fakes that write down each call; nothing reaches a real host.
+import '../../skills/gate/tests/safe-env.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

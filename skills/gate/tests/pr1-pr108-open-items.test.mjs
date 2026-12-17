@@ -1,5 +1,6 @@
 // 2026-12-11 (owner, PR 1 item 11): the open items listed in the description of PR #108, fixed. Each test names the
 // open item it closes. Every repository and state folder here is the test's own (temp folders; never ~/.claude).
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

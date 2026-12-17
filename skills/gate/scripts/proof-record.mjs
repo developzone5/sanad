@@ -335,7 +335,19 @@ export function writeRunFacts(top, key, facts) {
       const given = objOf(f.files), now = hashesNow(top, Object.keys(redOld));
       files = Object.fromEntries(Object.keys(redOld).map(n => [n, given[n] ? String(given[n]) : now[n]]).filter(([, h]) => h));
     }
+    // Round 3 (Codex fred red-proof:3572): `notGreen` ({ file, line } each), the new tests this run's green did not pass,
+    // lose their red here, also one an earlier run saved: red on the old code counts only beside a green that ran it.
+    // Round 4: kept on the facts and applied on every later write of the same run (an old-code run with no green reuses
+    // the green run's id: its red re-added a test the green did not pass).
+    const notGreen = new Map([...(Array.isArray(had.notGreen) ? had.notGreen : []), ...(Array.isArray(f.notGreen) ? f.notGreen : [])]
+      .map((t) => [`${objOf(t).file}:${objOf(t).line}`, { file: String(objOf(t).file), line: objOf(t).line }]));
+    const off = new Set(notGreen.keys());
+    if (off.size) {
+      redOld = Object.fromEntries(Object.entries(redOld).map(([file, items]) => [file, (Array.isArray(items) ? items : []).filter((t) => !off.has(`${file}:${objOf(t).line}`))]).filter(([, items]) => items.length));
+      files = Object.fromEntries(Object.entries(files).filter(([file]) => file in redOld));
+    }
     const kept = { tree, run, green: f.green === undefined ? had.green === true : f.green === true, redOld, files };
+    if (notGreen.size) kept.notGreen = [...notGreen.values()];
     const carried = f.redOld === undefined && sound && sound.run !== run && sound.old && Object.keys(redOld).length ? String(sound.old) : '';
     const oldKept = newOld || (priorRed.old ? String(priorRed.old) : '') || (had.old ? String(had.old) : '') || carried;
     if (oldKept) kept.old = oldKept;
@@ -362,6 +374,7 @@ export function withdrawRunFacts(top, key, tree) {
     if (entry.green !== true) return false;
     const kept = { tree: t, run: entry.run, green: false, redOld: entry.redOld, files: entry.files };
     if (typeof entry.old === 'string' && entry.old) kept.old = entry.old;
+    if (Array.isArray(entry.notGreen)) kept.notGreen = entry.notGreen;
     trees[t] = { ...kept, at: new Date().toISOString() };
     removed = true;
     return true;
@@ -558,8 +571,10 @@ function newTests(top, base) {
     let baseText = null;
     try { baseText = execFileSync('git', ['show', `${from}:${f}`], { cwd: top, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }); }
     catch { baseText = null; }
+    // 2026-12-16 (owner, 1.5.0 item 21, round 3): a Python file not sure at the base or now is read wide at the base
+    // (pythonBaseTests): only a name the base lacked is new.
     const before = new Map();
-    for (const d of baseText === null ? [] : declaredTests(baseText, f)) {
+    for (const d of baseText === null ? [] : isPy(f) ? pythonBaseTests(text, baseText, f) : declaredTests(baseText, f)) {
       const k = JSON.stringify(d.titles);
       before.set(k, (before.get(k) || 0) + 1);
     }
@@ -625,6 +640,112 @@ export function closeOf(text, open) {
 
 const lineAt = (text, index) => text.slice(0, index).split('\n').length;
 const isCs = (file) => /\.cs$/i.test(file);
+
+// 2026-12-15 (owner, 1.5.0 item 36: "With item 21 done, the proof record is made for pytest like for the other runners").
+// A Python test file's tests, read as red-proof's pythonTests reads them (item 21), so the record's readers (evidenceOf,
+// the test check's spans) find the same tests, by the same line (the `def` line) and title, as the facts the proof saved:
+//   - a `def test…(` (or `async def test…(`) at the start of a line: { titles: [name], suites: [] };
+//   - a `def test…(` at the body's own indent inside a class at the start of a line whose name starts with Test or whose
+//     bases name TestCase: { titles: [name], suites: [class] }.
+// A test (or its class) with a plain skip decorator right above it is skipped: in testSpans only, marked, as a skipped
+// JavaScript test is. A test ends at its last line before the next line of code at its own indent or less (a closing
+// bracket alone on its line does not end it). Anything else (a nested function, a test made at run time, a class inside
+// a function) is not read: no test, as before.
+const isPy = (file) => /\.py$/i.test(file);
+// 2026-12-16 (Codex review PR 113, family 6: D24, DS1, F7; round 2): one reader for red-proof.mjs (pythonTests) and this
+// file, made simpler: it no longer tries to read Python strings. A file is "sure" (pythonSure) only when it holds no triple
+// quote, no f-string, no line that ends in a backslash, no '…' or "…" string left open on its line and no decorator line
+// with a # on it. Only a sure file reads a skip mark, and only a line that is exactly `@pytest.mark.skip` or
+// `@unittest.skip("…")`. A file that is not sure is read with nothing skipped: every `def test…` line at any indent counts
+// as a running test, and a not-sure file, at the base or now, takes no test off the new ones (newTests; red-proof's
+// markNewTests needs the same, pythonSure). skipif, skipIf, skipUnless, xfail and expectedFailure may run the test, so it
+// counts as running. Names are Unicode letters, marks, digits and _ (Python 3 allows them; \w dropped `def test_é`).
+const PY_SKIP = /^@(?:pytest\.mark\.skip|unittest\.skip\("[^"\\]*"\))$/;
+// 2026-12-16 (round 3, Codex fred proof-record.mjs:653): and connectors (\p{Pc}: _ and ‿); a name is kept as Python names
+// it, NFKC (`def test_é` written with a combining accent is pytest's test_é).
+const PY_NAME = '[\\p{L}\\p{M}\\p{N}\\p{Pc}]';
+const PY_DEF = new RegExp(`^(?:async\\s+)?def\\s+(test${PY_NAME}*)\\s*\\(`, 'u');
+const PY_CLASS = new RegExp(`^class\\s+(${PY_NAME}+)\\s*(?:\\(([^)]*)\\))?\\s*:`, 'u');
+/** True when a Python file can be read for certain (see above); false sends it to the safe side. */
+export function pythonSure(text) {
+  const s = String(text ?? '');
+  if (s.includes('"""') || s.includes("'''")) return false;
+  for (const line of s.split(/\r?\n/)) {
+    if (/\\\s*$/.test(line) || /^\s*@.*#/.test(line)) return false;
+    for (let i = 0; i < line.length; i++) {
+      const c = line[i];
+      if (c === '#') break;
+      if (c !== '"' && c !== "'") continue;
+      // An f-string (any letters right before the quote that hold an f): its expressions can hold anything.
+      if (/[fF]/.test((/[A-Za-z]*$/.exec(line.slice(0, i)) || [''])[0])) return false;
+      let j = i + 1;
+      for (; j < line.length && line[j] !== c; j++) if (line[j] === '\\') j++;
+      if (j >= line.length) return false;
+      i = j;
+    }
+  }
+  return true;
+}
+export function pythonSpans(text, file = '') {
+  return pythonRead(text, file, pythonSure(text));
+}
+/** 2026-12-16 (owner, 1.5.0 item 21: "read base and head with the same wide reader; only names missing from base are new").
+ *  The base tests a Python file's tests are counted against: when the file is sure at the base and now, its tests as
+ *  declared there; else the base read wide (the not-sure reader), so a name the base had is not new. Read wide, a base
+ *  test under any mark that holds "skip" (its class's too) is taken off only when the test of that name now has no such
+ *  mark: a skip taken away asks for a proof, an unchanged skipped test is not new (round 4: it blocked strict proofs).
+ *  The mark lines must be the same: a changed condition (skipif(True) to skipif(False)) asks for a proof too. */
+export function pythonBaseTests(text, baseText, file = '') {
+  if (pythonSure(text) && pythonSure(baseText)) return pythonRead(baseText, file, true).filter((s) => !s.skipped);
+  const key = (s) => JSON.stringify([...s.suites, ...s.titles, s.mark]);
+  const stillMarked = new Set(pythonRead(text, file, false, true).filter((s) => s.skipped).map(key));
+  return pythonRead(baseText, file, false, true).filter((s) => !s.skipped || stillMarked.has(key(s)));
+}
+// `sure`: skip marks are read, and a test is only a top-level def test or one at a Test class's body indent. Not sure:
+// nothing is skipped, and a `def test…` at any indent is a test (in the last class written at the line's start, if any);
+// `marks` (pythonBaseTests only): a not-sure read marks a test under any mark that holds "skip" (its class's too).
+function pythonRead(text, file, sure, marks = false) {
+  const lines = String(text).split(/\r?\n/);
+  const spans = [];
+  let klass = null;   // { name, skipped, body } of the class being read, body = its body's indent (-1: not yet)
+  let anyClass = '';  // not sure: the last class written at the start of a line
+  let pending = [];   // the decorator lines above the next def or class: { indent, skip }
+  let open = [];      // the tests whose end is not known yet: { span, indent }
+  let last = 0;       // the newest line (1-based) of code or of a string's text
+  const closeAt = (indent) => { open = open.filter((o) => { if (o.indent < indent) return true; o.span.end = Math.max(o.span.line, last); return false; }); };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].replace(/\s+$/, '');
+    if (!line.trim() || /^\s*#/.test(line)) continue;
+    const indent = line.length - line.trimStart().length;
+    const code = line.trimStart().normalize('NFKC');
+    if (!/^[)\]}]/.test(code)) closeAt(indent);
+    if (indent === 0 && !code.startsWith('@')) klass = null;
+    if (klass && klass.body < 0 && indent > 0) klass.body = indent;
+    if (code.startsWith('@')) {
+      pending.push({ indent, code, skip: sure ? PY_SKIP.test(code) : marks && /^@[\p{L}\p{N}_.]*skip/iu.test(code) });
+    } else {
+      const def = PY_DEF.exec(code);
+      const cls = indent === 0 ? PY_CLASS.exec(code) : null;
+      const mark = pending.filter((p) => p.indent === indent && p.skip).map((p) => p.code).join('\n');
+      const skipped = Boolean(mark);
+      let span = null;
+      if (cls) {
+        klass = /^Test/.test(cls[1]) || /\bTestCase\b/.test(cls[2] || '') ? { name: cls[1], skipped, mark, body: -1 } : { name: '', skipped: true, mark, body: -1 };
+        anyClass = cls[1];
+      } else if (!sure && /^(?:async\s+)?def\b/.test(code) && indent === 0) anyClass = '';
+      const inSkipped = indent > 0 && !!klass?.name && klass.skipped;
+      // `mark` (marks only): the skip mark lines as written, the class's too, so a changed mark is another test (round 4).
+      if (!sure) { if (def) span = { file, line: i + 1, end: i + 1, titles: [def[1]], suites: indent > 0 && anyClass ? [anyClass] : [], skipped: marks && (skipped || inSkipped), ...(marks ? { mark: [mark, inSkipped ? klass.mark : ''].join('\n') } : {}) }; }
+      else if (def && indent === 0) span = { file, line: i + 1, end: i + 1, titles: [def[1]], suites: [], skipped };
+      else if (def && klass && klass.name && indent === klass.body) span = { file, line: i + 1, end: i + 1, titles: [def[1]], suites: [klass.name], skipped: skipped || klass.skipped };
+      if (span) { spans.push(span); open.push({ span, indent }); }
+      if (cls || def || (!/^[)\]}]/.test(code) && pending.some((p) => p.indent >= indent))) pending = pending.filter((p) => p.indent < indent);
+    }
+    last = i + 1;
+  }
+  closeAt(-1);
+  return spans;
+}
 
 // The text with comments and the text of string, template and regex literals replaced by spaces (2026-11-18, audit
 // finding 4: a helper call written in a comment or a string counted as a call, so a helper check that no test ran
@@ -783,6 +904,8 @@ const CS_TEST_ATTR = /\[\s*[\w.]*(?:Fact|Theory)\b/g;
 // it.skip, it.todo, describe.skip, xit or [Fact(Skip = ...)] counted as a tested check line, though the
 // test never runs): the skipped call or method, and the comment lines right above it.
 export function skippedLines(text, file = '') {
+  // 2026-12-15 (owner, 1.5.0 item 36): a Python test file's skipped tests, each from its line to its end (pythonSpans).
+  if (isPy(file)) { const out = new Set(); for (const s of pythonSpans(text, file)) if (s.skipped) for (let l = s.line; l <= s.end; l++) out.add(l); return out; }
   const src = String(text);
   const lines = src.split('\n');
   const skipped = new Set();
@@ -830,6 +953,8 @@ export function skippedLines(text, file = '') {
 // [Fact]/[Theory] method name and its DisplayName. Skipped tests are left out (they never fail), and so
 // are .each tables (their titles are filled in at run time).
 export function declaredTests(text, file = '') {
+  // 2026-12-15 (owner, 1.5.0 item 36): a Python test file's tests (pythonSpans), skipped ones left out as here.
+  if (isPy(file)) return pythonSpans(text, file).filter((s) => !s.skipped).map(({ file: f, line, titles, suites }) => ({ file: f, line, titles, suites }));
   const src = String(text);
   const skip = skippedLines(src, file);
   const tests = [];
@@ -869,6 +994,8 @@ export function declaredTests(text, file = '') {
 // placeholders, which a row's printed name fills in), and so is a skipped test, marked: a check line needs its
 // test even when no break can make that test fail. A test with no title written as text has no titles.
 export function testSpans(text, file = '') {
+  // 2026-12-15 (owner, 1.5.0 item 36): a Python test file's tests with their lines, skipped ones marked (pythonSpans).
+  if (isPy(file)) return pythonSpans(text, file);
   const src = String(text);
   const skip = skippedLines(src, file);
   const spans = [];

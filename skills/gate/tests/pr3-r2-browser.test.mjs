@@ -4,6 +4,7 @@
 // 2026-12-13 (owner, rules 3 and 4): the tests of the sign-in guesses (F15, N9) and of the free reading of a decline (F16,
 // N8) are gone with that code (pr3-r5-browser.test.mjs holds the new rules); a sign-in here is proven by a saved marker.
 // The browser here is a stand-in object handed to runCheck: no real browser starts. Every file goes to a temp folder.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

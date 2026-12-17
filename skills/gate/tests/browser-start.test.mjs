@@ -1,5 +1,6 @@
 // 2026-12-02 (owner, the last faults of test 7, task 3): the browser check never waits for nothing. Test 7 spent four
 // minutes starting the app and the container engine for a check that had no accounts record and could not run.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

@@ -5,6 +5,7 @@
 // that tree; saving, losing or taking back one break's result never changes another break's result.
 // The record functions are called here as the proof runner calls them; the writers that must run at the same time
 // run in child processes.
+import './safe-env.mjs';
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

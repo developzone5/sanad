@@ -4,6 +4,7 @@
 // said for sure the full command comes back, the same array.
 // The tests of each case are read from real test text by declaredTests / testSpans (proof-record.mjs), as
 // red-proof.mjs reads them. A small matcher stands in for the dotnet filter (~, =, |, &, brackets).
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

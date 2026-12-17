@@ -4,6 +4,7 @@
 // These tests pin it for the two locks of the gate: the test machine lock (test-machine-lock.mjs) and the check lock of
 // the evidence helper (evidence.mjs). A holder's file is touched while it holds; a file of a live process id that nobody
 // touched for 20 s is taken over; one touched just now is waited for. Every lock goes to this test's own temp folders.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

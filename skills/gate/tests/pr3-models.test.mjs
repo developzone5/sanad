@@ -1,6 +1,7 @@
 // PR 3 items 1 and 2 (D2, D4): the account's models, each role's fallback family, the second reviewer's seat, the saved
 // list (probe and drop, in a temp state folder) and the Codex rule. No real model and no network: the account comes from
 // the test seams (SANAD_ACCOUNT_MODELS, SANAD_ACCOUNT_CODEX_MODELS) and the probe calls a fake claude (SANAD_CLAUDE_BIN).
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

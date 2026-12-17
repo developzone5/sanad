@@ -16,4 +16,6 @@ Work: follow each trace-list input through the changed code, its callers, writer
 
 Read `${CLAUDE_PLUGIN_ROOT}/skills/sanad/reference/review-checklist.md` first: the one list of what to check and the one report shape; nothing else goes in the report. Fill the lines your scope touches; in FRESH EYES mode, every line. Each note is one line `<grade> | <file:line> | <the exact input> | <the wrong result>` between the lines `NOTES:` and `END NOTES`, or the one line `NOTES: none`; the checklist holds the rest of the note rules. You run no test.
 
+The brief's SCOPE block holds the owner's own words for this task or PR. A finding or idea outside it is one line `OUTSIDE PR: <line>` for the end list: never built, never fixed now and never a question to the owner. On a re-check, read only the change since the last review that the brief names; do not read the whole PR.
+
 Keep the checklist's caps (tool uses, 600 words). No narration of what held. Stop when the verdict is stable. The main session writes the `REVIEW:` verdict.

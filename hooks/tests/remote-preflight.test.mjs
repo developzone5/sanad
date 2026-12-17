@@ -1,3 +1,4 @@
+import '../../skills/gate/tests/safe-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -24,6 +25,8 @@ function gitBash() {
 const BASH = gitBash();
 
 // A fake ssh that plays the remote machine: its state lives in files next to it.
+// 2026-12-16 (Codex review PR 113, family 17): the hold is one encoded PowerShell command there; the fake keeps it in
+// hold.txt and answers as a machine with no hold yet: HELD and the time the command holds to (its $u).
 const FAKE_SSH = `#!/usr/bin/env bash
 d="$(dirname "$0")"
 cmd="\${@: -1}"
@@ -53,7 +56,9 @@ case "$cmd" in
     echo ok ;;
   *"docker info"*) if [ -f "$d/engine-up" ]; then echo 29.9.2; else echo "error during connect" >&2; exit 1; fi ;;
   *schtasks*) touch "$d/engine-up" ;;
-  *docker-hold.txt*) echo "$cmd" > "$d/hold.txt" ;;
+  "powershell "*-EncodedCommand*)
+    echo "$cmd" > "$d/hold.txt"
+    echo "HELD $(node -e 'const m = /\\$u = .([0-9TZ:-]+)./.exec(Buffer.from(process.argv[1], "base64").toString("utf16le")); process.stdout.write(m ? m[1] : "")' "\${cmd##* }")" ;;
   *"docker inspect"*larkspur-api) inspect app ;;
   *"docker inspect"*larkspur-mysql) inspect db ;;
   *"docker logs --tail 20 "*) echo 'last line from stdout'; echo 'last line from stderr' >&2 ;;
@@ -128,7 +133,8 @@ test('--app starts the app beside the database, under the same hold; --app witho
   assert.equal(r.code, 0, r.out);
   assert.match(r.out, /READY pc2 docker 29\.9\.2 db larkspur-mysql healthy app larkspur-api healthy \(held until /);
   const calls = fs.readFileSync(path.join(bin, 'calls.log'), 'utf8');
-  assert.ok(calls.indexOf('docker-hold.txt') < calls.indexOf('compose up'), 'the hold is written before anything starts');
+  // 2026-12-16 (Codex review PR 113, family 17): the hold is the one encoded PowerShell command.
+  assert.ok(calls.includes('EncodedCommand') && calls.indexOf('EncodedCommand') < calls.indexOf('compose up'), 'the hold is written before anything starts');
   fs.rmSync(root, { recursive: true, force: true });
 
   const bare = setup({ files: ['engine-up'], config: db });
@@ -161,9 +167,10 @@ test('name down, address answers, engine closed, database stopped: all fixed, th
   assert.match(r.out, /answered at 10\.20\.40\.46/);
   assert.match(r.out, /opening it/);
   assert.match(r.out, /READY pc2 docker 29\.9\.2 db larkspur-mysql healthy \(held until \d{4}-\d\d-\d\dT/);
-  assert.match(fs.readFileSync(path.join(bin, 'hold.txt'), 'utf8'), /^echo \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ> %USERPROFILE%\\\.claude\\docker-hold\.txt/);
+  // 2026-12-16 (Codex review PR 113, family 17): the hold is the one encoded PowerShell command.
+  assert.match(fs.readFileSync(path.join(bin, 'hold.txt'), 'utf8'), /^powershell -NoProfile -NonInteractive -EncodedCommand /);
   const calls = fs.readFileSync(path.join(bin, 'calls.log'), 'utf8');
-  assert.ok(calls.indexOf('docker-hold.txt') < calls.indexOf('compose up'), 'the hold is written before the database starts');
+  assert.ok(calls.includes('EncodedCommand') && calls.indexOf('EncodedCommand') < calls.indexOf('compose up'), 'the hold is written before the database starts');
   fs.rmSync(root, { recursive: true, force: true });
 });
 

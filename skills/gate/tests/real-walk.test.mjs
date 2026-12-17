@@ -7,8 +7,10 @@
 // ends at 7 of 7." The routine work goes through three commands: `start --names`, `round` (one background shell job the
 // main session starts itself; no worker agent) and `end`. On a clean task the checks run twice: once before the review,
 // once on the final code.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -31,7 +33,8 @@ const all = [];
 globalThis.test = (name, fn) => all.push([name, fn]);
 {
   let bad = 0;
-  const words = process.argv.slice(3).filter((w, i, a) => w !== '-t' && a[i - 1] !== '-t');
+  // A --flag (such as --maxWorkers=1, handed on macOS) is an option, as vitest takes it, never a test file.
+  const words = process.argv.slice(3).filter((w, i, a) => w !== '-t' && a[i - 1] !== '-t' && !w.startsWith('--'));
   const files = words.length ? words : fs.readdirSync('src').filter((n) => n.endsWith('.test.mjs')).sort().map((n) => 'src/' + n);
   for (const file of files) {
     const from = all.length;
@@ -65,20 +68,22 @@ test('[C1] an order with no due date shows No date', () => {
 });
 ${second ? `// ${TICKET}\ntest('[C1] an empty due date shows No date', () => {\n  assert.equal(dueLabel(' '), 'No date');\n});\n` : ''}`;
 
-// 2026-12-07 (owner, the proof tool): the fix adds a new helper file. The tests go through the screen (row), as the test
-// brief says, and each also calls the new helper itself: on the real old tree that file is absent, so the test file does
-// not load there, and a test is red on the old code only when its own lines use the helper (review, 2026-12-07).
+// 2026-12-07 (owner, the proof tool): the fix adds a new helper file. The tests go through the screen (row) and the label
+// (dueLabel), as the test brief says.
+// 2026-12-16 (owner, PR 113 decision 1): a test whose file imports a file the old tree does not have never runs on the old
+// code, so it is no sure red. As the red-proof line tells the builder, the tests sit in a file that does not import
+// src/when.mjs: they reach the new helper through dueLabel, load on the old tree and fail there on their assertions.
 const helperTestText = `import assert from 'node:assert/strict';
-import { noDate } from './when.mjs';
+import { dueLabel } from './due.mjs';
 import { row } from './list.mjs';
 // ${TICKET}
 test('[C1] an order with no due date shows No date on its row', () => {
   assert.equal(row({ name: 'A', due: null }), 'A No date');
-  assert.equal(noDate(undefined), 'No date');
+  assert.equal(dueLabel(undefined), 'No date');
 });
 // ${TICKET}
 test('[C1] the date words say No date for no date', () => {
-  assert.equal(noDate(null), 'No date');
+  assert.equal(dueLabel(null), 'No date');
   assert.equal(row({ name: 'B', due: '5 May' }), 'B Due 5 May');
 });
 `;
@@ -207,6 +212,17 @@ function walk(t, { bug, helper: newHelper = false, limit = true, outside = false
     } else helper('recheck-reviewer', `You are the independent reviewer — RE-CHECK of the fix (read-only). Read ${notes}/brief.md.`, () => (big
       ? `RECOMMEND: PASS\n\nNOTES:\nQuestion | src/due.mjs:2 | ${QUESTION} | recommend: no, keep this change to the due date\nEND NOTES\n\nNOT VERIFIED: none`
       : 'RECOMMEND: PASS\n\nNOTES:\nnone\nEND NOTES\n\nNOT VERIFIED: none'));
+    // 1.5.0 item 48: the promise breaker, beside the reviewers of every round: its brief is the printed line of the launch
+    // file, first round and re-check alike; its report is for the tree it read and breaks nothing.
+    // 2026-12-16 (Codex recheck PR 113, family 5, round 3): the launch line is `promises.mjs run` (brief, breaker,
+    // receipt). No real reviewer runs here: the walk writes the brief with `brief`, then the report and the receipt.
+    const launched = /^node .*promises\.mjs" run .*$/m.exec(fs.readFileSync(notes + '/launch.md', 'utf8'));
+    assert.ok(launched, 'the launch file names the promise breaker');
+    ok(run(launched[0].replace('promises.mjs" run ', 'promises.mjs" brief ')));
+    // 2026-12-16 (Codex review PR 113, family 5): the report's first line names the tree and the sha256 of promises.md.
+    const tree = git('rev-parse', 'HEAD^{tree}'), sha = crypto.createHash('sha256').update(fs.readFileSync(notes + '/promises.md')).digest('hex');
+    fs.writeFileSync(notes + '/promise-breaker.md', `PROMISES TREE: ${tree} ${sha}\nPROMISES: none broken\n`);
+    fs.writeFileSync(notes + '/promise-breaker-receipt.json', JSON.stringify({ tree, sha, at: new Date().toISOString(), exit: 0, state: 'held', breaks: [] }, null, 2) + '\n');
   }
   // The printed ROUND line, started once; when it pauses for the reviews, they launch and the round starts again.
   function round(out) {
@@ -302,6 +318,12 @@ function walk(t, { bug, helper: newHelper = false, limit = true, outside = false
       ok(run(commands(out)[0] + (big ? ' --up big --fact "every order screen words its due date through dueLabel"' : ''))); if (!fs.existsSync(notes + '/size.txt')) write(notes + '/size.txt', 'small\n');
       // The plan stop: the plan shows the printed place block; saving it is the printed command after the block.
       if (sibling) { planOut = out; const save = commands(out).find((c) => /plan-places\.mjs --save/.test(c)); printed.push(save); ok(run(save)); }
+    } else if (id === 'rests-on') {
+      // 2026-12-15 (1.5.0 item 38): the plan's section "What this change rests on", every line checked, before any code.
+      write(notes + '/rests-on.md', '# What this change rests on\n- [rests on it] an order with no due date has a null date today | checked: src/due.mjs, the only reader of the date\n');
+    } else if (id === 'promises') {
+      // 2026-12-15 (1.5.0 item 48): the plan's promises, each with its test.
+      write(notes + '/promises.md', '# What this change promises\n- an order with no date shows "No date" | test: src/due.test.mjs, the no date test\n');
     }
     else if (id === 'tests-fix' && newHelper) {
       write(repo + '/src/due.test.mjs', helperTestText);

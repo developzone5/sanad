@@ -26,7 +26,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ticketIdsIn, ticketTextOf } from './check-commits.mjs';
 import { parsePlaces } from './places.mjs';
-import { droppedOf } from './check-ticket-lines.mjs';
+import { droppedOf, bindSetAside, splitOfLines } from './check-ticket-lines.mjs';
 import { isMain } from './is-main.mjs';
 
 // A link line: one that starts with an explicit link prefix. Review F6 (2026-12-12): before, any everyday word on a line
@@ -45,6 +45,7 @@ const CODE = /\b(?:[a-z]+[A-Z][A-Za-z0-9]*|[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+|[A
 const read = (file) => { try { return fs.readFileSync(file, 'utf8'); } catch { return ''; } };
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const words = (text) => String(text || '').split(/\r?\n/);
+const MAX_LINE = 10000;
 const hasWord = (text, word) => new RegExp(`(?<![A-Za-z0-9_.])${esc(word)}(?![A-Za-z0-9_])`).test(text);
 
 /** The quoted texts and code names a text holds, each once. */
@@ -72,10 +73,23 @@ export function ownIds(ticketText) {
  * The linked tickets and their clashes, from the texts alone: { own, linked: [{ id, saved, clashes: [{ what, why }] }] }.
  * `places`: parsePlaces of places.md (or null). `saved`: Map(id → the linked ticket's own saved text).
  */
-export function linkedTickets({ ticketText = '', linesText = '', places = null, saved = new Map() } = {}) {
+export function linkedTickets({ ticketText = '', linesText = '', places = null, saved = new Map(), split } = {}) {
   const own = ownIds(ticketText);
   const all = ticketIdsIn(`${ticketText}\n${linesText}`).filter((id) => !own.includes(id));
-  const ticketLines = words(linesText).map((l) => TICKET_LINE.exec(l)).filter(Boolean).map((m) => ({ n: Number(m[1] || m[2]), text: m[3] })).filter((t) => !droppedOf(t.text));
+  // 2026-12-16 (Codex review PR 113, F30): `split` (readSplit of the notes folder; null: none) binds a `[set aside: PR k of
+  // N]` mark: it leaves a line out only when the split maps that very line T<n> to PR k, k is not the current PR and N is
+  // its PR count (check-ticket-lines.mjs bindSetAside); any other mark is a live line, whose clash is said. No `split`:
+  // the marks as written, as before. bindSetAside reads a line's number from its place, so the line is put at place n
+  // (a number past MAX_LINE is no line of a lines file: its mark is not trusted).
+  const bound = (t) => {
+    if (split === undefined || !droppedOf(t.text) || !droppedOf(t.text).setAside) return t;
+    if (!(t.n >= 1 && t.n <= MAX_LINE)) return { n: t.n, text: droppedOf(t.text).text };
+    const row = Array(t.n).fill('');
+    row[t.n - 1] = t.text;
+    const b = bindSetAside(row, split)[t.n - 1];
+    return { n: t.n, text: b === t.text ? t.text : b.replace(/^T\d+:\s*/, '') };
+  };
+  const ticketLines = words(linesText).map((l) => TICKET_LINE.exec(l)).filter(Boolean).map((m) => bound({ n: Number(m[1] || m[2]), text: m[3] })).filter((t) => !droppedOf(t.text));
   const placeRows = places && Array.isArray(places.places) ? places.places : [];
   const searched = places && Array.isArray(places.names) ? places.names : [];
   const linked = all.map((id) => {
@@ -127,7 +141,11 @@ export function readLinked(notes) {
   try { places = parsePlaces(read(at('places.md'))); } catch { places = null; }
   const saved = new Map();
   for (const id of ticketIdsIn(`${ticketText}\n${linesText}`)) { const t = read(path.join(notes, 'linked', `${id}.md`)); if (t.trim()) saved.set(id, t); }
-  return linkedTickets({ ticketText, linesText, places, saved });
+  // F30 (2026-12-16): the saved split binds the set-aside marks. A split.json that cannot be read binds none: every marked
+  // line is live and its clash is said (this block decides nothing; the ready step refuses a bad split.json by name).
+  let split = null;
+  try { split = splitOfLines(at('lines.md')); } catch { split = null; }
+  return linkedTickets({ ticketText, linesText, places, saved, split });
 }
 
 if (isMain(import.meta.url)) {

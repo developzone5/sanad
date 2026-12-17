@@ -1,3 +1,4 @@
+import '../../skills/gate/tests/safe-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -34,8 +35,9 @@ function setup() {
   delete env.CLAUDE_PLUGIN_DATA;
   const git = (...args) => execFileSync('git', args, { cwd: repo, env, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000 }).trim();
   git('init', '-q', '--initial-branch=main');
-  const start = ({ sid = 'sess-' + cases, cwd = repo, extraEnv = {} } = {}) => {
-    const r = spawnSync(process.execPath, [path.join(hooks, 'session-start.js')], { input: JSON.stringify({ hook_event_name: 'SessionStart', session_id: sid, cwd }), env: { ...env, ...extraEnv }, encoding: 'utf8', windowsHide: true, timeout: 60000 });
+  // 2026-12-15 (owner, 1.5.0 item 32): the notice is said once per plugin version; `ver` is that version (the test seam).
+  const start = ({ sid = 'sess-' + cases, cwd = repo, ver = '1.0.0', extraEnv = {} } = {}) => {
+    const r = spawnSync(process.execPath, [path.join(hooks, 'session-start.js')], { input: JSON.stringify({ hook_event_name: 'SessionStart', session_id: sid, cwd }), env: { ...env, SANAD_PLUGIN_VERSION: ver, ...extraEnv }, encoding: 'utf8', windowsHide: true, timeout: 60000 });
     const out = String(r.stdout || '');
     let screen = '', context = out;
     if (out.startsWith('{')) { const j = JSON.parse(out); screen = j.systemMessage || ''; context = (j.hookSpecificOutput && j.hookSpecificOutput.additionalContext) || ''; }
@@ -56,17 +58,20 @@ test('a retired key still set gets one plain line naming its replacement, on scr
   assert.ok(r.context.includes('Branch: '), 'the session start still prints its git state');
 });
 
-test('once per session: a resume of the same session says nothing again; a new session says it again', () => {
+// 2026-12-15 (owner, 1.5.0 item 32: "Print it once per plugin version"): it was once per session; now a new session of the
+// same version says nothing, and a new version says it again.
+test('once per plugin version: a later start of the same version says nothing again, any session; a new version says it again', () => {
   const { git, start } = setup();
   git('config', 'sanad.stopRound', '3');   // the old default is still a retired key that is set
   assert.deepEqual(start({ sid: 'one' }).retired, [LINE.stopRound]);
   const again = start({ sid: 'one' });
   assert.deepEqual(again.retired, []);
   assert.ok(!again.out.startsWith('{'), 'nothing for the screen: plain text, as before');
-  assert.deepEqual(start({ sid: 'two' }).retired, [LINE.stopRound]);
-  // A key set later in the same session is said once too.
+  assert.deepEqual(start({ sid: 'two' }).retired, [], 'a new session of the same version says nothing');
+  // A key set later under the same version is said once too.
   git('config', 'sanad.outsideList', 'C:/notes/outside.md');
   assert.deepEqual(start({ sid: 'one' }).retired, [LINE.outsideList]);
+  assert.deepEqual(start({ sid: 'three', ver: '1.0.1' }).retired, [LINE.stopRound, LINE.outsideList], 'a new version says it again');
 });
 
 test('every scope counts, also outside a git repository, in one fixed order', () => {
@@ -74,9 +79,10 @@ test('every scope counts, also outside a git repository, in one fixed order', ()
   git('config', '--global', 'sanad.outsideList', 'x');
   git('config', '--global', 'sanad.lateCheckLines', 'false');
   git('config', 'sanad.stopRound', '2');
-  assert.deepEqual(start({ sid: 'in-repo' }).retired, [LINE.stopRound, LINE.lateCheckLines, LINE.outsideList]);
-  assert.deepEqual(start({ sid: 'outside', cwd: plain }).retired, [LINE.lateCheckLines, LINE.outsideList], 'the global keys, read outside a repository');
-  const command = start({ sid: 'cmd', cwd: plain, extraEnv: { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'sanad.stopRound', GIT_CONFIG_VALUE_0: '4' } });
+  // One version per start (item 32: the line is said once per version).
+  assert.deepEqual(start({ sid: 'in-repo', ver: '1.0.1' }).retired, [LINE.stopRound, LINE.lateCheckLines, LINE.outsideList]);
+  assert.deepEqual(start({ sid: 'outside', cwd: plain, ver: '1.0.2' }).retired, [LINE.lateCheckLines, LINE.outsideList], 'the global keys, read outside a repository');
+  const command = start({ sid: 'cmd', cwd: plain, ver: '1.0.3', extraEnv: { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'sanad.stopRound', GIT_CONFIG_VALUE_0: '4' } });
   assert.deepEqual(command.retired, [LINE.stopRound, LINE.lateCheckLines, LINE.outsideList]);
 });
 

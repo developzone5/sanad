@@ -1,6 +1,7 @@
 // PR 2 item 15 (D15): a change to one helper runs only the tests that read it, found through its callers, and inside a
 // test file only the tests that reach it (by name), not the whole slow file. When readers cannot be found for sure, the
 // whole command runs.
+import './safe-env.mjs';
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

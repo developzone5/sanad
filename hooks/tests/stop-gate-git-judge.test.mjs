@@ -1,3 +1,4 @@
+import { RUNNER_ENV } from '../../skills/gate/tests/safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -22,8 +23,9 @@ const slash = (p) => p.replace(/\\/g, '/');
 // The plugin root: two folders above this test.
 const plugin = slash(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..'));
 // Not under the temp folder: a script written there is never code (code-paths.cjs). The handoff folder has to be a
-// folder outside every repository, as the owner's handoff folder beside the repositories is.
-const root = slash(fs.realpathSync.native(fs.mkdtempSync(path.join(os.homedir(), 'sanad-git-judge-'))));
+// folder outside every repository, as the owner's handoff folder beside the repositories is. safe-env's home is inside
+// the temp folder, so the world is made in the runner's own home (a fresh folder, removed after the file).
+const root = slash(fs.realpathSync.native(fs.mkdtempSync(path.join(RUNNER_ENV.HOME || os.homedir(), 'sanad-git-judge-'))));
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
 const skip = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: root, windowsHide: true }).status === 0
   ? 'the home folder is inside a git work tree: no folder outside every repository here' : false;

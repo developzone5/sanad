@@ -4,6 +4,7 @@
 // 3.7 minutes. Promise: a final text made only of such lines (one plain sentence before a verdict at most) is held once,
 // with the step it leaves due; a text with anything else, the same text a second time, and a stop another rule blocks
 // are not held by this rule.
+import '../../skills/gate/tests/safe-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';

@@ -1,6 +1,7 @@
 // 2026-12-08 (owner, last fix part 2, A2): "The plan names each place it will fix, and each place with the same fault it
 // will not fix, with the reason. Nothing is added after my "go" without asking me. A place with the ticket's own fault is
 // part of the ticket, never "outside"."
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

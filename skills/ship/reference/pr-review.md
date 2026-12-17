@@ -40,7 +40,7 @@ Answer every comment a teammate leaves on the user's own PR with evidence, not a
 3. **Report to the user, one line per comment:** correct / partly / not correct, with the reason, before any fix. Wait for the yes.
 4. **Fix on yes:** prove each real bug red before green, fix it on every path its places list names, add the fixes as new commits on the same PR; squash only when the user asks.
 5. **Re-check** the changed lines (whole-diff reviewer) and run the fresh-eyes review on the whole PR, then the full suite once, with no edits while it runs.
-6. **Before the push:** update the PR body (`gh pr edit <n> --body-file`), run the PR body check (it must print clean), give the push command. Reply drafts for the teammate only when the user wants them.
+6. **Before the push:** update the PR body (`gh pr edit <n> --body-file`), run the PR body check (it must print clean), run `sanad.mjs push-check` and every command it names until it prints ready ([SKILL.md](../SKILL.md) Pre-flight 6), then give the push command with the one question. Reply drafts for the teammate only when the user wants them.
 
 ## Testing a PR locally
 

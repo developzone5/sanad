@@ -1,6 +1,7 @@
 // 2026-12-08 (owner, last fix part 2, C9; test 11): "The timer books the loop's work under its own stages, not under
 // 'code'." The real `sanad-timer.mjs report` reads a timer folder and the loop's own timed records in a temp state folder.
 // The minutes asserted come from fixed fake timestamps (data), not from a measured wait.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

@@ -29,6 +29,7 @@ import { readFullRun } from './pre-review-cache.mjs';
 import { roundPlan, STEPS } from './steps.mjs';
 import { commitsSince, squashCommand } from './check-commits.mjs';
 import { markFirstTaskDone } from './first-task.mjs';
+import { jobOut } from './wait-job.mjs';
 
 export const STEP_HEAD = 'RUN STEP';
 // 2026-12-12 (owner, PR 3 item 5, D7): printed by `end` after END DONE, on every task.
@@ -100,7 +101,9 @@ export function runShell(text, cwd, onLine = () => {}) {
     let child;
     // 2026-12-08 (last fix part 2, C7): SANAD_RUN_STEP=1 tells evidence.mjs that this runner reads its receipt itself
     // (checkedReceipt), so it prints no PIPED line here.
-    try { child = spawn(exe, ['-c', text], { cwd, env: { ...bashEnv(process.env), SANAD_RUN_STEP: '1' }, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }); }
+    // 2026-12-16 (Codex review PR 113, family 13): SANAD_JOB_OUT names this job's output file to a suite step's record
+    // (wait-job.mjs jobOut), since the step's own output is piped here.
+    try { child = spawn(exe, ['-c', text], { cwd, env: { ...bashEnv(process.env), SANAD_RUN_STEP: '1', SANAD_JOB_OUT: jobOut() }, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }); }
     catch (error) { resolve({ code: 127, stdout: [], all: [`could not start bash: ${error.message}`] }); return; }
     const stdout = [], all = [];
     const reader = (into) => { let rest = ''; return { push(chunk) { rest += chunk; const parts = rest.split(/\r?\n/); rest = parts.pop(); for (const l of parts) { into?.push(l); all.push(l); onLine(l); } }, end() { if (rest) { into?.push(rest); all.push(rest); onLine(rest); } rest = ''; } }; };
@@ -146,13 +149,64 @@ export function checkedRecord(top, lines) {
   return lines.some((l) => l.trim() === want) ? want : '';
 }
 
+// 2026-12-15 (owner, 1.5.0 item 17): "Bookkeeping is done by the tool beside the work. A missing piece of bookkeeping never
+// fails a round by itself; the tool names the one command that fixes it and goes on." A fixed list of what counts: each
+// entry is one plain, certain case, read from the step's own exit code, its own summary lines and the files on disk. When
+// a failed step matches one, the round prints `BOOKKEEPING: <what is missing> — fix: <the one command>` and goes on to
+// the next step. Every other failure (a failing test, a refused proof, a guard's refusal, any other check) stops the
+// round exactly as before. The record the step leaves still says it failed, so the gate and the push guard still ask for
+// the piece before a push: only the round goes on.
+//   siblings record — a pre-review run whose one failed check is `siblings`, while <notes>/siblings.md (the record that
+//                     `siblings.mjs --record` writes) is missing and the second look's answer <notes>/siblings-report.md
+//                     is there: the look was done, only its record was not written.
+const PRE_REVIEW_SUMMARY = /^PRE-REVIEW(?: \(before the proof\))?: (\d+) of (\d+) checks passed\b/;
+/** The names of the checks a pre-review run printed as failed (its own `  ✗ <name>` lines, never an indented line). */
+export function failedChecks(lines) {
+  const out = [];
+  for (const l of lines || []) {
+    const m = /^ {2}✗ (.+?)(?: — NOT RUN| \((?:same code: [^)]*|[\d.]+ s)\))?\s*$/.exec(String(l));
+    if (m) out.push(m[1]);
+  }
+  return out;
+}
+const nonEmptyFile = (file) => { try { return fs.statSync(file).isFile() && fs.statSync(file).size > 0; } catch { return false; } };
+export const BOOKKEEPING = [
+  {
+    id: 'siblings record',
+    applies: ({ text, code, lines, notes }) => {
+      if (code !== 1 || !notes || !/pre-review\.mjs'?(?:\s|$)/.test(String(text))) return false;
+      const summaries = (lines || []).map((l) => PRE_REVIEW_SUMMARY.exec(String(l))).filter(Boolean);
+      if (summaries.length !== 1 || Number(summaries[0][2]) - Number(summaries[0][1]) !== 1) return false;
+      const failed = failedChecks(lines);
+      if (failed.length !== 1 || failed[0] !== 'siblings') return false;
+      return !fs.existsSync(path.join(notes, 'siblings.md')) && nonEmptyFile(path.join(notes, 'siblings-report.md'));
+    },
+    what: ({ notes }) => `the second look's record ${slash(path.join(notes, 'siblings.md'))} is missing, though its answer ${slash(path.join(notes, 'siblings-report.md'))} is there`,
+    fix: ({ notes, gate }) => `node ${sh(slash(path.join(gate, 'siblings.mjs')))} --record ${sh(slash(path.join(notes, 'siblings-report.md')))} --notes ${sh(slash(notes))}`,
+  },
+];
+/**
+ * The BOOKKEEPING line for a failed step when its failure is only a missing piece of bookkeeping on the list, else ''.
+ * { step, text, code, lines (every line the step printed), notes (the task's notes folder), gate (the gate scripts folder) }.
+ */
+export function bookkeepingOf(o) {
+  for (const b of BOOKKEEPING) {
+    let hit = false;
+    try { hit = b.applies(o) === true; } catch { hit = false; }
+    if (hit) return `BOOKKEEPING: ${b.what(o)} — fix: ${b.fix(o)}`;
+  }
+  return '';
+}
+
 /** Runs one step and prints its lines (indented) and the checked record lines. { code }. */
-async function runStep(n, step, text, top, print) {
+// 2026-12-15 (owner, 1.5.0 item 17): `kept`, when given, receives every line the step printed (for bookkeepingOf).
+async function runStep(n, step, text, top, print, kept = null) {
   print(`${STEP_HEAD} ${n} (${step}): $ ${text}`);
   const began = Date.now();
   const raw = /^LAUNCH: /;
   const held = /^(?:CHECK_COMPLETED |SANAD-RECORD )/;
   const r = await runShell(text, top, (l) => { if (raw.test(l)) print(l); else if (!held.test(l)) print(`  | ${l}`); });
+  if (kept) kept.push(...r.all);
   const evidence = specOf(text) ? checkedReceipt(text, r.stdout) : '';
   const record = /pre-review\.mjs/.test(text) && !/--before-proof/.test(text) ? checkedRecord(top, r.all) : '';
   for (const l of r.all.filter((x) => held.test(x))) {
@@ -198,7 +252,8 @@ async function round(o, print) {
         return 1;
       }
     }
-    const plan = roundPlan(c, f);
+    // 2026-12-15 (owner, 1.5.0 item 17): o.roundPlan — tests hand in a plan of their own; the round always uses steps.mjs's.
+    const plan = (typeof o.roundPlan === 'function' ? o.roundPlan : roundPlan)(c, f);
     const todo = plan.lines.filter((l) => !seen.has(l.text));
     if (!todo.length) {
       for (const w of plan.waits) print(`ROUND WAITS: ${w}`);
@@ -211,10 +266,16 @@ async function round(o, print) {
       if (l.step === 'places' && code === 1) print(`FIX places: open each OPEN place above, then close it: node ${sh(slash(`${c.gate}/places.mjs`))} --close ${sh(slash(path.join(c.notes, 'places.md')))} --set "P<n>=C<k>" (or "P<n>=none: <why>"); then start the round again`);
       print(`ROUND STOPPED at step ${k} (${l.step}): exit ${code}. Fix what it names (commit the fix), then start the round again; the steps before it are not run again while their records hold.`);
     };
+    // 2026-12-15 (owner, 1.5.0 item 17): a step whose only failure is a missing piece of bookkeeping (bookkeepingOf) says
+    // so in one BOOKKEEPING line, with the one command that fixes it, and the round goes on; any other failure stops it.
+    const bookkeeping = (l, code, lines) => (code === 0 ? '' : bookkeepingOf({ step: l.step, text: l.text, code, lines, notes: c.notes, gate: c.gate }));
     // The lines with no chain first, one after another.
     for (const l of todo.filter((x) => !x.chain)) {
       seen.add(l.text);
-      const code = await runStep(++n, l.step, l.text, f.top, print);
+      const lines = [];
+      const code = await runStep(++n, l.step, l.text, f.top, print, lines);
+      const kept = bookkeeping(l, code, lines);
+      if (kept) { print(kept); continue; }
       if (code !== 0) { stopped(n, l, code); return 1; }
     }
     // 2026-12-12 (owner, PR 2 item 1, D1: "All checks start together right after the first commit"): then every chain
@@ -231,9 +292,12 @@ async function round(o, print) {
       if (all.length > 1) print(`ROUND TOGETHER: ${all.length} steps start at once: ${all.map(({ l, k }) => `${k} (${l.step})`).join(', ')}; each step's lines are printed whole when it ends`);
       const failed = (await Promise.all(groups.map(async (g) => {
         for (const { l, k } of g) {
-          const kept = [];
-          const code = await runStep(k, l.step, l.text, f.top, (line) => kept.push(line));
+          const kept = [], lines = [];
+          const code = await runStep(k, l.step, l.text, f.top, (line) => kept.push(line), lines);
           for (const line of kept) print(line);
+          // 2026-12-15 (owner, 1.5.0 item 17): bookkeeping alone does not stop the chain; its line follows the step's lines.
+          const note = bookkeeping(l, code, lines);
+          if (note) { print(note); continue; }
           if (code !== 0) return { l, k, code };
         }
         return null;
@@ -315,13 +379,21 @@ async function end(o, print) {
     const code = await runStep(++n, name, withNotes(l.text), f.top, (line) => { if (/^\s*\|?\s*TASK REPORT:/.test(line)) gateRan = true; said.push(line); print(line); });
     if (code !== 0) {
       print(`END STOPPED at step ${n} (${name}): exit ${code}. Do what it names (a PR text line it names: fill it in ${c.notes.replace(/\\/g, '/')}/pr-body.md with your words), then run end again.`);
+      // 2026-12-15 (owner, 1.5.0 item 9): a split task that stops here gets its handover file too.
+      await handover(c, f, print);
       return 1;
     }
   }
+  // 2026-12-15 (owner, 1.5.0 item 9): "On pause or stop of a split task, the tool writes one handover file." A task with
+  // <notes>/split.json (split.mjs) ends with <notes>/handover.md; a task that is one PR gets none.
+  await handover(c, f, print);
   // 2026-12-12 (owner, PR 3 item 5, D7): every task ends with three plain lines, and the ship brief opens with them.
   print('END DONE: follow the NEXT lines above: the GATE line alone, then the ship brief (it opens with the three EXPLAIN THE TASK lines), and wait for the yes');
   print(EXPLAIN_TASK);
   for (const line of explainTaskLines(c.notes, { ticket: c.ticket, said })) print(line);
+  // 2026-12-15 (owner, 1.5.0 item 42): "For a split task the table is kept per PR and shown again in the handover and the
+  // final report." Every PR's before / now summary as saved (before-now.mjs show), after the three lines.
+  await beforeNowTables(c, print);
   // The first task is over: from now on `next` prints no EXPLAIN lines (first-task.mjs). Written only here, after END DONE.
   try { markFirstTaskDone(process.env); }
   catch (error) { print(`FIRST TASK: the marker could not be written (${String(error && error.message || error).split(/\r?\n/)[0]}); the EXPLAIN lines show again next task`); }
@@ -331,6 +403,32 @@ async function end(o, print) {
   // here printed a TASK REPORT line does end print it itself.
   if (!gateRan) print(await taskReportText(c.notes, f.top));
   return 0;
+}
+
+// 2026-12-15 (owner, 1.5.0 item 9): the handover file of a split task (split.mjs writeHandover), one HANDOVER line. Only
+// when <notes>/split.json exists; a handover that cannot be written is one line, never a stop.
+async function handover(c, f, print) {
+  if (!c || !c.notes || !fs.existsSync(path.join(c.notes, 'split.json'))) return;
+  try {
+    const { writeHandover } = await import('./split.mjs');
+    const h = await writeHandover({ notes: c.notes, repo: f.top });
+    // 2026-12-16 (Codex review PR 113, family 26): split.mjs's own line (h.line). The handover judges nothing done, so
+    // a "done" count here printed "done not judged here".
+    print(h.line);
+  } catch (error) { print(`HANDOVER: not written (${String(error && error.message || error).split(/\r?\n/)[0]})`); }
+}
+
+// 2026-12-15 (owner, 1.5.0 item 42): the before / now table of every PR of a split task, for the final report. Only when
+// <notes>/split.json exists; a table that cannot be read is one line, never a stop.
+async function beforeNowTables(c, print) {
+  if (!c || !c.notes || !fs.existsSync(path.join(c.notes, 'split.json'))) return;
+  try {
+    const { readSplit } = await import('./split.mjs');
+    const { prTableLines } = await import('./before-now.mjs');
+    const split = readSplit(c.notes);
+    print('BEFORE / NOW, every PR: the final report shows these tables as they are, in the owner\'s language');
+    for (const line of prTableLines(c.notes, { upTo: split ? split.current : 0 })) print(line);
+  } catch (error) { print(`BEFORE / NOW: not read (${String(error && error.message || error).split(/\r?\n/)[0]})`); }
 }
 
 /** The TASK REPORT lines (sanad-timer.mjs taskReport) of a task: its notes folder and every session log of its repo. */

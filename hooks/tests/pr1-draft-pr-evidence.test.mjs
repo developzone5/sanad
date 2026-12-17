@@ -4,6 +4,7 @@
 // from another work tree of the same repository; `git push` and a non-draft PR are judged exactly as before.
 // The guard runs in a sandbox (as guard-nested.test.mjs H8): scripted git answers and a scripted scan; no process, file
 // or network is touched.
+import '../../skills/gate/tests/safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -135,7 +136,11 @@ function oneLine(r, what, command) {
   assert.ok(!/\r|\n/.test(r.reason), 'one line: ' + r.reason);
   assert.ok(r.reason.startsWith('Blocked by policy-guard: Missing: '), r.reason);
   assert.match(r.reason, what);
-  assert.ok(r.reason.includes('. Run: ' + command), 'Run: ' + command + ' in: ' + r.reason);
+  // 2026-12-16 (Codex review PR 113, family 20; text only): `Run:` only for a Sanad tool command with every word filled.
+  // A command with a <placeholder> is a form to fill in; another command (git push -u) is shown, never to run as it stands.
+  if (/<[^<>\s][^<>]*>/.test(command)) assert.ok(r.reason.includes('. Command form (fill in each <…> first; this guard cannot fill it): ' + command), 'form: ' + command + ' in: ' + r.reason);
+  else assert.ok(r.reason.includes('. Command: ' + command), 'shown: ' + command + ' in: ' + r.reason);
+  assert.ok(!r.reason.includes('. Run: '), 'no command to run as it stands: ' + r.reason);
 }
 const RUN_CHECK = 'node ' + PLUGIN + '/skills/gate/scripts/evidence.mjs --spec <gate-check.json>';
 
@@ -149,7 +154,7 @@ test('[item 6] no receipt of this tree: Missing a completed evidence.mjs check. 
 
 test('[item 6] an unchecked folder: Missing a check in <folder>/. Run: evidence.mjs from that folder', () => {
   const r = gate({ command: PUSH, codePaths: ['api/a.cs', 'web/b.ts'], scan: passing({ passingReceipts: [receipt(REPO + '/api')] }) });
-  oneLine(r, /Missing: a passing check in web\/ for this code/, RUN_CHECK + ', from web/ or the repository root');
+  oneLine(r, /Missing: a passing check in web\/ for this code/, RUN_CHECK + ' (it must leave a passing check that ran in web/ or at the repository root)');
 });
 
 test('[item 6] a failed check: Missing a finished, passing check. Run: evidence.mjs', () => {

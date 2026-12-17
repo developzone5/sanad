@@ -2,6 +2,7 @@
 // folder and its program), a saved spec stands for the suite only from the suite's folder, and a quoted Windows folder that
 // ends in a backslash stays one word. (Findings 8, 9 and 10 read CI shapes the owner's plain CI rule, r5, no longer reads:
 // pr2-r5-ci-plain.test.mjs.)
+import './safe-env.mjs';
 import './neutral-git-config.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';

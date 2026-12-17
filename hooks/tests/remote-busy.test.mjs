@@ -2,6 +2,7 @@
 // 2026-11-12: the first version compared folders as text. On the CI machine the temp folder has two
 // spellings (C:\Users\RUNNER~1\… and C:\Users\runneradmin\…): a folder's own check then read as another
 // task's, and its own sync was refused with REMOTE-BUSY.
+import '../../skills/gate/tests/safe-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';

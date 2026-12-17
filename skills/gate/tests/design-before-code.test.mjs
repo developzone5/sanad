@@ -3,6 +3,7 @@
 // down); the second look gets it with the places list and judges it in one DESIGN line, kept as D1 for the builder's
 // `follow` or `not: <why>`. A tiny change has no design step, a Big task keeps its two designers and the boss, and no
 // guard reads the design lines.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

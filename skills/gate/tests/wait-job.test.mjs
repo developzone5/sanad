@@ -1,3 +1,4 @@
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -12,7 +13,13 @@ import { fileURLToPath } from 'node:url';
 const script = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'wait-job.mjs');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wait-job-'));
 test.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-const run = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
+// 2026-12-15 (owner, 1.5.0 item 41): the command line now keeps each job's status line in the state folder, so it runs
+// with this test's own state folder, home and git config, never the real ones.
+const env = { ...process.env };
+for (const k of Object.keys(env)) if (/^SANAD_/.test(k)) delete env[k];
+fs.writeFileSync(path.join(dir, 'gitconfig'), '');
+Object.assign(env, { SANAD_STATE_DIR: path.join(dir, 'state'), HOME: dir, USERPROFILE: dir, GIT_CONFIG_GLOBAL: path.join(dir, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' });
+const run = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env, cwd: dir });
 
 test('an ended job: JOB ENDED with its exit and the file, then the last lines of its output', () => {
   const file = path.join(dir, 'bwalk1.output');

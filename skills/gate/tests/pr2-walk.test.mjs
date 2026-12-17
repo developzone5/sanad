@@ -14,8 +14,10 @@
 // fast check (only the test file that reads the fix) and the note's answer, to ready.
 // SANAD_WALK_TREE=<a tree> walks another copy of the plugin (the code before PR 2: commit 988add8, unpacked); every walk
 // here fails there and passes on the PR 2 code. SANAD_WALK_KEEP=1 keeps the homes and prints each turn.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -33,14 +35,32 @@ test.after(() => { if (!process.env.SANAD_WALK_KEEP) for (const h of homes) fs.r
 
 // A small runner that prints as vitest does (real-walk.test.mjs): the proof reads the failing tests' names from it. With no
 // test file named it runs every *.test.mjs under src of the folder it runs in.
-const RUNNER = String.raw`import { pathToFileURL } from 'node:url';
+// 2026-12-16 (PR 113, item 39): each test file runs in a process of its own, as vitest's default pool (forks, isolated)
+// and node --test do. The load record (rerun-scope.mjs) keeps per process what it loaded; files run in one process
+// would share one set, so the record could not prove that src/name.test.mjs never loads src/due.mjs.
+const RUNNER = String.raw`import { pathToFileURL, fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 const all = [];
 globalThis.test = (name, fn) => all.push([name, fn]);
-{
+// A --flag (such as --maxWorkers=1, handed on macOS) is an option, as vitest takes it, never a test file.
+const words = process.argv.slice(3).filter((w, i, a) => w !== '-t' && a[i - 1] !== '-t' && !w.startsWith('--'));
+const files = words.length ? words : fs.readdirSync('src').filter((n) => n.endsWith('.test.mjs')).sort().map((n) => 'src/' + n);
+if (process.env.WALK_ONE_FILE !== '1') {
+  let bad = 0, count = 0;
+  for (const file of files) {
+    const r = spawnSync(process.execPath, [fileURLToPath(import.meta.url), 'run', file], { env: { ...process.env, WALK_ONE_FILE: '1' }, encoding: 'utf8', windowsHide: true });
+    const out = String(r.stdout || '') + String(r.stderr || '');
+    const m = /^WALK COUNTS (\d+) (\d+)$/m.exec(out);
+    if (!m) { console.log(' FAIL  ' + file + ' [ ' + file + ' ]\nError: the test file process stopped (exit ' + r.status + ')\n' + out.trim()); bad++; continue; }
+    console.log(out.replace(/^WALK COUNTS .*\r?\n?/m, '').trimEnd());
+    count += Number(m[1]);
+    bad += Number(m[2]);
+  }
+  console.log('\n Test Files  ' + (bad ? '1 failed' : '1 passed') + ' (1)\n      Tests  ' + (bad ? bad + ' failed | ' : '') + (count - bad) + ' passed (' + count + ')');
+  process.exitCode = bad ? 1 : 0;
+} else {
   let bad = 0;
-  const words = process.argv.slice(3).filter((w, i, a) => w !== '-t' && a[i - 1] !== '-t');
-  const files = words.length ? words : fs.readdirSync('src').filter((n) => n.endsWith('.test.mjs')).sort().map((n) => 'src/' + n);
   for (const file of files) {
     const from = all.length;
     try { await import(pathToFileURL(file).href); } catch (e) {
@@ -54,8 +74,8 @@ globalThis.test = (name, fn) => all.push([name, fn]);
     console.log(failed.length ? failed.join('\n') : ' ✓ ' + file + ' (' + (all.length - from) + ' tests) 5ms');
     bad += failed.length;
   }
-  console.log('\n Test Files  ' + (bad ? '1 failed' : '1 passed') + ' (1)\n      Tests  ' + (bad ? bad + ' failed | ' : '') + (all.length - bad) + ' passed (' + all.length + ')');
-  process.exitCode = bad ? 1 : 0;
+  // The file's counts, for the process that started it; that process prints the summary.
+  console.log('WALK COUNTS ' + all.length + ' ' + bad);
 }
 `;
 const TICKET = 'An order with no due date shows "No date".';
@@ -88,7 +108,8 @@ test('[C1] a badge with no due date shows No date', () => {
  */
 // `fixRound` (review F12): the first fresh-eyes report has a Bug note; the walk fixes it in a commit of its own, the fix
 // round's fast check runs only the tests that read the fixed file, the note is answered, a fresh re-check passes.
-function walk(t, { size = 'small', web = false, quick = false, interrupt = false, linked = false, fixRound = false } = {}) {
+// `promiseBreak` (1.5.0 item 48): the promise breaker's report names a broken promise; "ready" holds until it holds.
+function walk(t, { size = 'small', web = false, quick = false, interrupt = false, linked = false, fixRound = false, promiseBreak = false } = {}) {
   const big = size === 'big';
   let sid = SID;
   const home = slash(fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'pr2-walk-'))));
@@ -218,7 +239,22 @@ function walk(t, { size = 'small', web = false, quick = false, interrupt = false
     }
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);   // a report is never written in the millisecond of the launch
     fs.writeFileSync(notes + '/codex-review.md', 'RECOMMEND: PASS\n\nNOTES:\nnone\nEND NOTES\n\nNOT VERIFIED: none\n');
+    // 1.5.0 item 48: the promise breaker, beside the reviewers: its brief is the printed line of the launch file; its report
+    // is for the tree it read and breaks nothing.
+    // 2026-12-16 (Codex recheck PR 113, family 5, round 3): the launch line is `promises.mjs run` (brief, breaker, receipt).
+    // No real reviewer runs here: the walk writes the brief with `brief`, then the report and the receipt `run` writes.
+    const launched = /^node .*promises\.mjs" run .*$/m.exec(fs.readFileSync(notes + '/launch.md', 'utf8'));
+    assert.ok(launched, 'the launch file names the promise breaker');
+    ok(run(launched[0].replace('promises.mjs" run ', 'promises.mjs" brief ')));
+    breakerRan(promiseBreak);
   }
+  // The report's first line names the tree and the sha256 of promises.md; the receipt is the one `run` writes.
+  const breakerRan = (broken) => {
+    const tree = git('rev-parse', 'HEAD^{tree}'), sha = crypto.createHash('sha256').update(fs.readFileSync(notes + '/promises.md')).digest('hex');
+    fs.writeFileSync(notes + '/promise-breaker.md', `PROMISES TREE: ${tree} ${sha}\n${broken ? BROKEN : 'PROMISES: none broken'}\n`);
+    fs.writeFileSync(notes + '/promise-breaker-receipt.json', JSON.stringify({ tree, sha, at: new Date().toISOString(), exit: 0, state: broken ? 'broken' : 'held', breaks: broken ? [BROKEN] : [] }, null, 2) + '\n');
+  };
+  const BROKEN = 'PROMISE BROKEN: P1 | src/due.mjs:2 | a date of two spaces shows "Due   " and not "No date"';
   // The printed ROUND line, started once; when it pauses for the reviews, they launch and the round starts again.
   function round(out) {
     const m = /^ROUND: .*?: start (node \S+\/sanad\.mjs round --repo \S+ --notes \S+) once/m.exec(out);
@@ -281,10 +317,22 @@ function walk(t, { size = 'small', web = false, quick = false, interrupt = false
       if (linked) {
         // The ticket's link line is background: the plan shows it as "T2: background, no check", and the owner's one-word
         // go on that plan (D5: a short reply counts, Arabic too) drops it; its seeded check line goes with it.
+        // 2026-12-16 (Codex review PR 113, family 28, wave 2): the go counts only as his plain yes to the plan's own saved
+        // question (ask-yn), the last line of Sanad's message just before it.
+        const PLAN_Q = 'Go with this plan?';
+        // 2026-12-16 (Codex review PR 113, family 28, round 2): saved for the plan (--for plan).
+        ok(run(`node ${gate}/notes.mjs ask-yn --question "${PLAN_Q}" --for plan --notes ${notes}`));
+        row(log, reply([{ type: 'text', text: `The plan:\nT2: background, no check\n${PLAN_Q}` }]));
         row(log, { type: 'user', message: { role: 'user', content: GO } });
         ok(run(`node ${gate}/lines.mjs --drop T2 --go "${GO}" --out ${notes}/lines.md`));
         write(notes + '/check.md', fs.readFileSync(notes + '/check.md', 'utf8').split('\n').filter((l) => !/^- \[T2\]/.test(l)).join('\n'));
       }
+    } else if (id === 'rests-on') {
+      // 2026-12-15 (1.5.0 item 38): the plan's section "What this change rests on", every line checked, before any code.
+      write(notes + '/rests-on.md', '# What this change rests on\n- [rests on it] an order with no due date has a null date today | checked: src/due.mjs, the only reader of the date\n');
+    } else if (id === 'promises') {
+      // 2026-12-15 (1.5.0 item 48): the plan's promises, each with its test.
+      write(notes + '/promises.md', '# What this change promises\n- an order with no date shows "No date" | test: src/due.test.mjs, the no date test\n');
     } else if (id === 'tests-fix') {
       const line = linked ? `SHOP-12 ${TICKET}` : TICKET;
       write(repo + '/src/due.test.mjs', appTest(line));
@@ -354,6 +402,16 @@ function walk(t, { size = 'small', web = false, quick = false, interrupt = false
   // 2026-12-12 (PR 3 item 7, R1): no PR text check step; ready's "PR text" item names the line to fill.
   assert.match(first.out, /^END STOPPED at step \d+ \(gate and ready\)/m, first.out);
   assert.match(first.out, /^ {2}\| READY NOT DONE — PR text: .*placeholder on line \d+/m, first.out);
+  let breakHeld = '';
+  if (promiseBreak) {
+    // Item 48: the broken promise holds "ready" on the review item, named with the place and how; the gate does not pass.
+    breakHeld = first.out;
+    // Round 3: the receipt of the breaker's run says broken, with its break; the rerun line is `promises.mjs run`.
+    assert.match(first.out, /^ {2}\| READY NOT DONE — review: the promise breaker's run on this tree counts as broken \(PROMISE BROKEN: P1 \| src\/due\.mjs:2 \| a date of two spaces shows "Due {3}" and not "No date"\): fix each break with a test, commit, and run it again: node \S+promises\.mjs" run /m, first.out);
+    assert.doesNotMatch(first.out, /^ {2}\| READY: yes/m, first.out);
+    // The breaker runs again on the final commit and holds every promise: "ready" counts it.
+    breakerRan(false);
+  }
   write(notes + '/pr-body.md', fs.readFileSync(notes + '/pr-body.md', 'utf8').replace(/<what changed[^>]*>/, 'An order with no due date shows No date (src/due.mjs).'));
   const ready = run(endLine[1]).out;
   t.diagnostic(trace.join('\n'));
@@ -361,7 +419,7 @@ function walk(t, { size = 'small', web = false, quick = false, interrupt = false
   // The quick lane has no review and no notes item on its list: 5 of 5.
   const all = quick ? 5 : 7;
   assert.match(ready, new RegExp(`^ {2}\\| READY: yes — ${all} of ${all} done`, 'm'), `${ready}\n--- the stop after the verdict: ${verdict}\n--- the walk:\n${trace.join('\n')}\n--- next:\n${out}`);
-  return { trace, rounds, ready, planOut, sizeOut, all: said.join('\n'), interruptedAt, resumeOut, resumeNext, notes, suiteAsked, replies, calls, fixed, fastCheck, resumeStart, sessions: [...new Set([SID, sid])] };
+  return { trace, rounds, ready, planOut, sizeOut, breakHeld, all: said.join('\n'), interruptedAt, resumeOut, resumeNext, notes, suiteAsked, replies, calls, fixed, fastCheck, resumeStart, sessions: [...new Set([SID, sid])] };
 }
 
 // What every walk shows of PR 2, whatever its size.
@@ -420,6 +478,13 @@ test('[D12.3] a Big task with a break plan walks to ready 7 of 7: the breaks pro
   pr2Everywhere(w);
   assert.ok(w.trace.includes('STEP breaks'), 'the break plan step\n' + w.trace.join('\n'));
   assert.match(w.rounds.join('\n'), /^RUN STEP \d+ \([^)]*\): \$ node \S+\/red-proof\.mjs [^\n]*--breaks \S+\/breaks\.json/m, 'the proof runs the break plan');
+});
+
+// 2026-12-15 (owner, 1.5.0 item 48): "a walk where the promise-breaker finds a break blocks 'ready'".
+test('[1.5.0 48] walk: the promise breaker finds a break, and "ready" holds until its report on the final commit holds every promise', (t) => {
+  const w = walk(t, { size: 'small', promiseBreak: true });
+  assert.match(w.breakHeld, /^ {2}\| READY NOT DONE — review: the promise breaker's run on this tree counts as broken/m, w.breakHeld);
+  assert.match(w.ready, /^ {2}\| READY: yes — 7 of 7 done/m, w.ready);
 });
 
 test('[D12.4] the quick lane (sanad.quickUpTo = small) walks to ready 5 of 5 with no reviewer, and the end still prints the task report', (t) => {

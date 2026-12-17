@@ -2,6 +2,7 @@
 //  - Problem 4: a test title may hold any character, " — " too. The red run (`note-check.mjs --red`) reads each failing
 //    test's name whole from the proof tool's lines, so a title with an em dash, quotes, brackets or Arabic is matched.
 //  - Problem 7: when the note's test passes on the reviewed code, the refusal's first line is the one thing to do.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync, execFileSync } from 'node:child_process';

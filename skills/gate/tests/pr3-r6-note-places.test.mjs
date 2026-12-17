@@ -4,6 +4,7 @@
 // it kept a note at skills/gate/scripts/models.mjs:193 open). The owner's rule: a bare name is ambiguous and matches by
 // name; a path from the root is exact; a path whose start is not known for certain is read the safe way (it keeps the note).
 // No network, no real session folder: temp repositories and notes folders only.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

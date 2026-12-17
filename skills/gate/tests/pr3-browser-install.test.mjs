@@ -1,6 +1,7 @@
 // 2026-12-12 (owner, PR 3 item 6, D8): `browser-check.mjs run` installs its own tool when it is missing (the same
 // install as `setup`), so a PC without it goes on to the next stop instead of "not installed". SANAD_NPM names a stand-in
 // npm run with Node: nothing is downloaded and no browser starts.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

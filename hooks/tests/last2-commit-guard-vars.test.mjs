@@ -4,6 +4,7 @@
 // (working directory could not be resolved)"), and the call waited on the permission window. These tests run the real
 // guard on a real repository; only its scan budget is raised in a copy, as guard-gaps.test.mjs does, so a busy machine
 // cannot turn a verdict into "ask".
+import '../../skills/gate/tests/safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

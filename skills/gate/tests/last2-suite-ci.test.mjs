@@ -2,6 +2,7 @@
 // repo's CI really runs that side's suite. Where it does not, a Small task runs that side's suite once and the text says so."
 // 2026-12-13 (owner, CI answer): whether the repo's CI runs the suite is the owner's saved answer (git config
 // sanad.suiteInCi); no CI file is read. The two tests that pinned the CI file reader are gone with it.
+import './safe-env.mjs';
 import './neutral-git-config.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';

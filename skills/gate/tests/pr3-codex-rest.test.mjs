@@ -1,6 +1,7 @@
 // pr3-codex-rest.test.mjs — the Codex review of PR 111 (2026-12-12): one test per confirmed finding of this helper's files
 // (F1, F2's start call, F3, F17, F20, F22, F23, F24, F25, F26). Each test runs the real code on the finding's input in its
 // own temp folders (SANAD_STATE_DIR, an empty global git config, an empty projects folder for session logs).
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

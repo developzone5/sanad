@@ -1,3 +1,4 @@
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 // Review F15 (2026-12-12): steps.mjs askOwner (a stub that returned no note) is gone; the tests below that called it now
@@ -21,6 +22,9 @@ function facts(over = {}) {
     notes: { known: true, all: [], open: [] }, decisions: [], pushed: false,
     // The author read its own diff at this commit (the self-read step is done); a test of that step sets it.
     selfRead: 'h2',
+    // 2026-12-16 (Codex review PR 113, family 22): the plan stop passed (rests-on.mjs and promises.mjs ok records): the
+    // two steps are done only by these records now, never by a commit; a test of the plan stop sets them null.
+    restsOn: { ok: true }, promises: { ok: true },
   };
   for (const [k, v] of Object.entries(over)) base[k] = v && typeof v === 'object' && !Array.isArray(v) && base[k] && typeof base[k] === 'object' && !Array.isArray(base[k]) ? { ...base[k], ...v } : v;
   return base;
@@ -115,8 +119,10 @@ test('Y5: no note goes to the owner list by round count, past any round (PR 2 it
 
 test('a Big task asks the owner for the design only with the switch on', () => {
   assert.equal(pathFor('big').some((s) => s.id === 'design-choice'), false);
-  const f = facts({ lane: 'big', git: { ahead: 0 }, switches: { designChoice: true } });
-  assert.deepEqual(ids(f), ['design-choice']);
+  const f = facts({ lane: 'big', git: { ahead: 0 }, switches: { designChoice: true }, restsOn: null, promises: null });
+  // 2026-12-15 (owner, 1.5.0 item 38): the plan's "What this change rests on" section is printed beside the design choice.
+  // 2026-12-15 (owner, 1.5.0 item 48): and the plan's promises beside them.
+  assert.deepEqual(ids(f), ['design-choice', 'rests-on', 'promises']);
   // 2026-11-29 (owner, task 1): the design choice is asked inside the plan, before the go: one stop.
   assert.match(text(f), /ASK, inside the plan before the go \(one stop\): the two designs/);
   assert.notDeepEqual(ids(facts({ lane: 'big', git: { ahead: 0 }, switches: { designChoice: true }, decisions: [{ kind: 'design', words: 'the simple one' }] })), ['design-choice']);
@@ -335,7 +341,7 @@ test('the ready step prints the browser check for a page side, and nothing for a
   }
   assert.match(told({ remotehost: 'pc2', remotewebup: 'up' }, 'pc2'), /the run below starts the app itself/);
   assert.doesNotMatch(page, /remote-web\.sh/);
-  assert.match(page, /node \/g\/browser-check\.mjs run --notes \/n --repo '\/r\/my repo'\nits table and screenshot paths go in the final report/);
+  assert.match(page, /node \/g\/browser-check\.mjs run --notes \/n --repo '\/r\/my repo' --steps-file \/n\/try-it-steps\.json\nits table and screenshot paths go in the final report/);
   assert.ok(page.search(/browser-check\.mjs run/) < page.search(/notes\.mjs verdict --gate/), 'before the gate and ready list');
   const server = ready.lines({ ...ctx, sides: [{ name: 'api', cwd: '/r/my repo/api', test: 'dotnet test', server: true }] }, facts()).map((l) => l.text).join('\n');
   assert.doesNotMatch(server, /browser-check/);

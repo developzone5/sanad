@@ -60,10 +60,14 @@ export function run(base, head = 'HEAD', cwd = process.cwd()) {
   return { code: d.ok ? 0 : 1, line: d.line };
 }
 
+// 2026-12-15 (owner, 1.5.0 item 27): the command sets process.exitCode and returns. process.exit() right after the write
+// could drop the line on Linux and macOS, where a write to a pipe finishes later (PR #112).
 if (path.resolve(process.argv[1] || '') === fileURLToPath(import.meta.url)) {
   const [base, head] = process.argv.slice(2);
-  if (!base) { process.stderr.write('usage: node version-check.mjs <base ref> [<head ref>]\n'); process.exit(2); }
-  const r = run(base, head || 'HEAD');
-  (r.code === 0 ? process.stdout : process.stderr).write(r.line + '\n');
-  process.exit(r.code);
+  if (!base) { process.stderr.write('usage: node version-check.mjs <base ref> [<head ref>]\n'); process.exitCode = 2; }
+  else {
+    const r = run(base, head || 'HEAD');
+    (r.code === 0 ? process.stdout : process.stderr).write(r.line + '\n');
+    process.exitCode = r.code;
+  }
 }

@@ -1,5 +1,6 @@
 // 2026-11-25 (owner): a medium round is the task's own fresh eyes and one review by the other engine. "ready" needs
 // one of each: two runs of the task's own engine never count as both seats, with or without a session scan.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { reviewProgress, reviewReported } from '../scripts/sanad.mjs';

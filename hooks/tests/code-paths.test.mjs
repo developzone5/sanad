@@ -1,6 +1,7 @@
 // code-paths.cjs: "everything but prose is code" holds inside a repository. Outside one, and for a string that
 // is no file name at all, only the known code kinds count (2026-11-18: the old and the new scanner were run over
 // 19 real sessions; a browser tool's input text and ~/.ssh/config had become code edits that asked for a test).
+import { RUNNER_ENV } from '../../skills/gate/tests/safe-env.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -12,9 +13,10 @@ const require = createRequire(import.meta.url);
 const { isCodePath, isProsePath } = require('../lib/code-paths.cjs');
 const slash = (p) => p.replace(/\\/g, '/');
 
-// A real folder outside the temp folder (the temp folder has its own rule) with no repository above it.
+// A real folder outside the temp folder (the temp folder has its own rule) with no repository above it. safe-env's home
+// is inside the temp folder, so the folder is made in the runner's own home and removed after the test.
 function homeFolder(t) {
-  const dir = fs.mkdtempSync(path.join(os.homedir(), '.sanad-code-paths-'));
+  const dir = fs.mkdtempSync(path.join(RUNNER_ENV.HOME || os.homedir(), '.sanad-code-paths-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   for (let up = dir; ; up = path.dirname(up)) {
     if (fs.existsSync(path.join(up, '.git'))) return null; // the home folder is itself inside a repository: cannot test here

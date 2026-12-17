@@ -308,13 +308,14 @@ function commitContent(action, index) {
 // The destination's own refs are the only boundary a local command cannot forge
 // (remote-tracking refs can be rewritten by an allowed `git fetch .`).
 function pushPlan(g) {
-  let remote = null, all = false, mirror = false, tags = false, deleteMode = false;
+  let remote = null, repo = null, all = false, mirror = false, tags = false, deleteMode = false;
   const refspecs = [];
   for (let i = 0; i < g.args.length; i++) {
     const t = String(g.args[i]);
     if (/^(?:-o|--push-option|--receive-pack|--exec)$/.test(t)) { i++; continue; }
-    if (t === '--repo') { remote = g.args[++i] || remote; continue; }
-    if (t.startsWith('--repo=')) { remote = t.slice(7); continue; }
+    // As git: --repo is the destination only when no positional one is given.
+    if (t === '--repo') { repo = g.args[++i] || repo; continue; }
+    if (t.startsWith('--repo=')) { repo = t.slice(7); continue; }
     if (/^--(?:all|branches)$/.test(t)) { all = true; continue; }
     if (t === '--mirror') { mirror = true; continue; }
     if (/^--(?:tags|follow-tags)$/.test(t)) { tags = true; continue; }
@@ -334,7 +335,8 @@ function pushPlan(g) {
     if (src) tips.push(src);
   }
   if (!refspecs.length && !all && !mirror && !tags && !deleteMode) tips.push('HEAD');
-  return { remote, tips };
+  // `:` alone pushes the matching branches: the snapshot check reads every branch (the secret scan keeps main's tips).
+  return { remote: remote === null ? repo : remote, tips, matching: !deleteMode && refspecs.some((s) => /^\+?:$/.test(s)) };
 }
 
 function destination(g, explicit) {
@@ -353,23 +355,30 @@ function destination(g, explicit) {
   return { ok: true, dest: (name && key('pushremote')) || values['remote.pushdefault'] || (name && key('remote')) || 'origin' };
 }
 
+// The commits and tags the destination already has (git ls-remote) that this repository holds, read once per push and
+// shared by the snapshot check and the scan. Only the folder itself can be "no repository": a destination's or
+// cat-file's error text that says so is a failure.
+const listedRefs = new Map();
+function destinationRefs(g, plan) {
+  if (listedRefs.has(g)) return listedRefs.get(g);
+  const top = repository(g);
+  const where = top.ok ? destination(g, plan.remote) : top;
+  const listed = where.ok ? git(['ls-remote', '--heads', '--tags', where.dest], g.cwd, { maxBytes: 16 * 1024 * 1024 }) : where;
+  const remoteShas = listed.ok ? [...new Set(listed.out.split(/\r?\n/).map((l) => l.split('\t')[0]).filter((s) => /^[0-9a-f]{40,64}$/.test(s)))] : [];
+  const known = listed.ok && remoteShas.length ? git(['cat-file', '--batch-check=%(objectname) %(objecttype)'], g.cwd, { input: remoteShas.join('\n') + '\n', maxBytes: 16 * 1024 * 1024 }) : { ok: true, out: '' };
+  listedRefs.set(g, !where.ok ? where : !listed.ok ? { ...listed, notRepo: false, why: 'could not read what `' + where.dest + '` already has (' + listed.why + ')' }
+    : !known.ok ? { ...known, notRepo: false }
+    : { ok: true, dest: where.dest, boundaries: known.out.split(/\r?\n/).filter((l) => /^[0-9a-f]{40,64} (?:commit|tag)$/.test(l)).map((l) => l.split(' ')[0]) });
+  return listedRefs.get(g);
+}
+
 function pushContent(action) {
   const g = action.git;
   const plan = pushPlan(g);
   if (!plan.tips.length) return { ok: true, added: '', entries: [], messages: '', commits: 0 };
-  const top = repository(g);
-  if (!top.ok) return top;
-  const where = destination(g, plan.remote);
+  const where = destinationRefs(g, plan);
   if (!where.ok) return where;
-  const listed = git(['ls-remote', '--heads', '--tags', where.dest], g.cwd, { maxBytes: 16 * 1024 * 1024 });
-  if (!listed.ok) return { ...listed, why: 'could not read what `' + where.dest + '` already has (' + listed.why + ')' };
-  const remoteShas = [...new Set(listed.out.split(/\r?\n/).map((l) => l.split('\t')[0]).filter((s) => /^[0-9a-f]{40,64}$/.test(s)))];
-  let boundaries = [];
-  if (remoteShas.length) {
-    const known = git(['cat-file', '--batch-check=%(objectname) %(objecttype)'], g.cwd, { input: remoteShas.join('\n') + '\n', maxBytes: 16 * 1024 * 1024 });
-    if (!known.ok) return known;
-    boundaries = known.out.split(/\r?\n/).filter((l) => /^[0-9a-f]{40,64} (?:commit|tag)$/.test(l)).map((l) => l.split(' ')[0]);
-  }
+  const boundaries = where.boundaries;
   // 2026-12-11: git before 2.42 (Debian 12, Ubuntu 22.04, Apple's git on macOS) refuses any option on stdin, so
   // `--all`/`--branches`/`--tags` go on the command line and each boundary is `^<sha>` (the same as `--not <sha>`).
   const pseudo = plan.tips.filter((t) => t.startsWith('--'));
@@ -426,6 +435,102 @@ function attributionAllowed(dir) {
   return r.ok && r.out.trim().toLowerCase() === 'allow';
 }
 
+// 2026-12-15 (owner, 1.5.0 item 24): "The snapshot sent to the second PC uses a throwaway identity. Add a test that this
+// identity can never appear in a commit of the owner's branch." scripts/remote/remote-sync.sh makes the snapshot commit
+// with this identity (scripts/remote/second-pc.mjs SNAPSHOT_IDENTITY holds the same literal; a test checks the three
+// agree). A commit that would be authored or committed by it, and a push that would publish a commit that carries it, are
+// refused here. Only this identity is refused: every other commit and push is judged exactly as before. The commit check
+// follows the off switch as the other commit checks do; the push check always runs, as every push scan does.
+const SNAPSHOT_IDENTITY = { name: 'sanad-snapshot', email: 'sanad-snapshot@invalid' };
+// 2026-12-16 (Codex review PR 113, family 19, rounds 1-4): nothing here reads the command. Git is asked in the command's
+// folder in each view of snapshotViews(), and only git's raw answer is searched for the identity's name as plain text
+// (the email starts with it). Commit: `git var GIT_AUTHOR_IDENT` / `GIT_COMMITTER_IDENT`; an answer that cannot be read
+// refuses nothing. Push (the certain net): `git rev-list --stdin` lists the commits of HEAD and of what the push names
+// that the destination's own refs (destinationRefs, never a local remote-tracking ref) do not hold, and `git cat-file --batch`
+// gives their own objects, whose headers are searched byte for byte: no mailmap, output encoding, replacement or graft
+// applies. A git that fails or an answer that does not frame exactly is refused; no repository at all is left to git.
+// View 1 is the hook's whole environment, as the push sees it, without what only changes how git walks or shows history
+// (redirected output, replacement objects, grafts). View 2, when any GIT_* variable is inherited, drops every one of
+// them: a command can drop an inherited variable (`env -u GIT_DIR`), so the folder's own repository is read too. An
+// inherited GIT_DIR or GIT_COMMON_DIR can still name a third repository (`env -u GIT_COMMON_DIR`): such a push is refused.
+const SNAPSHOT_SAFE = { GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: path.join(os.tmpdir(), 'sanad-no-grafts-' + process.pid, 'none') };
+const snapshotViews = () => [
+  { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_(?:REDIRECT_|REPLACE_REF_BASE$|GRAFT_FILE$)/i.test(k))), ...SNAPSHOT_SAFE },
+  ...(Object.keys(process.env).some((k) => /^GIT_/i.test(k)) ? [{ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))), ...SNAPSHOT_SAFE }] : []),
+];
+function snapshotGit(g, env, args, input = '') {
+  const left = DEADLINE - Date.now();
+  if (left <= 0 || !g.cwd) return null;
+  const r = spawnSync('git', args, { cwd: g.cwd, env, input, windowsHide: true, timeout: left, maxBuffer: MAX_SCAN_BYTES, stdio: ['pipe', 'pipe', 'pipe'] });
+  return r.error ? null : r;
+}
+function snapshotCommitIdent(g) {
+  for (const env of snapshotViews()) for (const name of ['GIT_AUTHOR_IDENT', 'GIT_COMMITTER_IDENT']) {
+    const r = snapshotGit(g, env, ['var', name]);
+    if (r && r.status === 0 && r.stdout.toString('latin1').toLowerCase().includes(SNAPSHOT_IDENTITY.name)) return 'git var ' + name;
+  }
+  return '';
+}
+// 'found' if a listed commit's header names the identity, '' if none does, null if the answer does not frame exactly.
+function snapshotHeaders(out, shas) {
+  let at = 0;
+  for (const sha of shas) {
+    const nl = out.indexOf(10, at);
+    const m = nl < 0 ? null : /^([0-9a-f]{40,64}) commit (\d+)$/.exec(out.toString('latin1', at, nl));
+    const end = m ? nl + 1 + Number(m[1] === sha ? m[2] : NaN) : NaN;
+    if (!(end < out.length) || out[end] !== 10) return null;
+    const body = out.subarray(nl + 1, end), blank = body.indexOf('\n\n');
+    if (body.toString('latin1', 0, blank < 0 ? body.length : blank).toLowerCase().includes(SNAPSHOT_IDENTITY.name)) return 'found';
+    at = end + 1;
+  }
+  return at === out.length ? '' : null;
+}
+// 'found', '' (none, only deletions, or no repository), or why git could not be asked.
+function snapshotPushIdent(g) {
+  const plan = pushPlan(g);
+  if (plan.matching) plan.tips.push('--branches');
+  if (!plan.tips.length) return '';
+  const seen = snapshotOutgoing(g, plan);
+  if (seen === 'found' || !Object.keys(process.env).some((k) => /^GIT_(?:DIR|COMMON_DIR)$/i.test(k))) return seen;
+  return 'GIT_DIR or GIT_COMMON_DIR is set for this session, so the repository this push reads is not certain; unset it and push again';
+}
+function snapshotOutgoing(g, plan) {
+  const refs = destinationRefs(g, plan);
+  // An unread destination: the secret scan refuses it with main's own message, except for `:` alone, which it does not scan.
+  if (!refs.ok) return refs.notRepo || !plan.matching ? '' : refs.why;
+  const why = (r) => r.stderr.toString('utf8').trim().split(/\r?\n/)[0].slice(0, 200) || 'git exited with status ' + r.status;
+  // The boundaries were read without any GIT_* variable: only a view that keeps inherited ones looks them up again.
+  const inherited = Object.keys(process.env).some((k) => /^GIT_/i.test(k));
+  for (const [view, env] of snapshotViews().entries()) {
+    let boundaries = refs.boundaries;
+    if (inherited && view === 0 && boundaries.length) {
+      const known = snapshotGit(g, env, ['cat-file', '--batch-check=%(objectname) %(objecttype)'], boundaries.join('\n') + '\n');
+      if (!known) return 'git could not run, or its answer passed the time or size limit';
+      if (known.status !== 0) { if (/not a git repository/i.test(known.stderr.toString('utf8'))) continue; return why(known); }
+      boundaries = known.stdout.toString('latin1').split('\n').filter((l) => /^[0-9a-f]{40,64} (?:commit|tag)$/.test(l)).map((l) => l.split(' ')[0]);
+    }
+    const named = ['HEAD', ...plan.tips.filter((t) => !t.startsWith('--')), ...boundaries.map((s) => '^' + s)].join('\n') + '\n';
+    const list = snapshotGit(g, env, ['rev-list', ...plan.tips.filter((t) => t.startsWith('--')), '--stdin'], named);
+    if (!list) return 'git could not run, or its answer passed the time or size limit';
+    if (list.status !== 0) { if (/not a git repository/i.test(list.stderr.toString('utf8'))) continue; return why(list); }
+    const shas = list.stdout.toString('latin1').split('\n').filter(Boolean);
+    if (shas.some((s) => !/^[0-9a-f]{40,64}$/.test(s))) return 'git rev-list gave an answer that could not be read';
+    if (!shas.length) continue;
+    const objects = snapshotGit(g, env, ['cat-file', '--batch'], shas.join('\n') + '\n');
+    if (!objects) return 'git could not run, or its answer passed the time or size limit';
+    if (objects.status !== 0) return why(objects);
+    const seen = snapshotHeaders(objects.stdout, shas);
+    if (seen === null) return 'git cat-file gave an answer that could not be read';
+    if (seen) return seen;
+  }
+  return '';
+}
+function snapshotDeny(where) {
+  deny('Blocked: ' + where + ' carries the throwaway identity of the second-PC snapshot (' + SNAPSHOT_IDENTITY.name + ' <' + SNAPSHOT_IDENTITY.email +
+    '>). That identity is only for the copy remote-sync.sh sends to the second PC and must never land on your branch. Commit with your own git identity' +
+    ' (git config user.name / user.email), and rewrite any commit that carries it before pushing.');
+}
+
 function check(verb, content, allowAttribution = false) {
   const scope = verb === 'commit' ? 'the staged changes' : 'the commits this push would publish';
   if (!allowAttribution && (attribution.test(cmd) || attribution.test(content.added))) {
@@ -468,6 +573,11 @@ for (const action of actions) {
   // there can be scanned from here. Ask instead of letting it through unseen.
   // Item 2: while Sanad is off, a commit is not scanned; a push always is.
   if (verb === 'commit' && sanadOff()) continue;
+  // 2026-12-15 (owner, 1.5.0 item 24): a commit made here as the second-PC snapshot's throwaway identity is refused.
+  if (verb === 'commit' && !action.remote) {
+    const where = snapshotCommitIdent(g);
+    if (where) snapshotDeny('this commit (identity from ' + where + ')');
+  }
   if (action.remote) {
     check(verb, { added: '', entries: [], messages: '' });   // the command text itself is still scanned
     pendingAsk = pendingAsk || (verb === 'push'
@@ -479,6 +589,12 @@ for (const action of actions) {
     if (verb === 'push') deny('Blocked: this push cannot be scanned for secrets (' + g.why + '). Run plain `git push` from the repository directory, as its own command.');
     pendingAsk = pendingAsk || 'precommit-guard: this commit cannot be scanned for secrets (' + g.why + '). Run plain `git commit` from the repository directory, or confirm you know the changes hold no secrets.';
     continue;
+  }
+  // 2026-12-15 (owner, 1.5.0 item 24): a push that would publish a commit authored or committed as the snapshot identity.
+  if (verb === 'push') {
+    const seen = snapshotPushIdent(g);
+    if (seen === 'found') snapshotDeny('a commit this push would publish');
+    if (seen) deny('Blocked: the outgoing commits could not be checked for the second-PC snapshot identity (' + seen + '). Nothing was verified.');
   }
   const content = verb === 'commit' ? commitContent(action, records.indexOf(action)) : pushContent(action);
   if (!content.ok) {

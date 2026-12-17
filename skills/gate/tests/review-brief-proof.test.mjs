@@ -1,5 +1,6 @@
 // 2026-11-12: the proof part of the reviewers' brief. Two proofs (server and page) give two logs and only
 // one reached the reviewers; a stopped proof was filtered out; nothing said which code a log was for.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

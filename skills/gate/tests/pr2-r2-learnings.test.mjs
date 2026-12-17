@@ -3,6 +3,7 @@
 // repository linked to a valid store outside it is refused, and nothing is made beside the link. Every repository and
 // folder here is a fake one in a temp folder. The store file links need file symbolic links, which Windows gives only
 // with a right most accounts lack, so those tests are skipped there.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

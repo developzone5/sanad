@@ -2,6 +2,7 @@
 // in English and Arabic. Any other wording is 'not sure': ask once more." lines.mjs --drop T<n> --go "<go>" drops a
 // background line only for a whole-message entry of GO_APPROVALS; anything else is "not sure", never an approval and
 // never read as a refusal. Every lines file here is a fake one in a temp folder.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -25,24 +26,53 @@ function linesFile() {
   fs.writeFileSync(out, text);
   return { out, text };
 }
-const drop = (out, go, line = 'T2') => spawnSync(process.execPath, [path.join(scripts, 'lines.mjs'), '--drop', line, '--go', go, '--out', out], { encoding: 'utf8', windowsHide: true, env });
+const drop = (out, go, line = 'T2', log = '') => spawnSync(process.execPath, [path.join(scripts, 'lines.mjs'), '--drop', line, '--go', go, '--out', out, ...(log ? ['--transcript', log] : [])], { encoding: 'utf8', windowsHide: true, env });
 const NOT_SURE = /not sure — ask the owner once more, with a plain yes/;
+// 2026-12-16 (Codex review PR 113, family 28, wave 2): an approval drops the line only as the owner's whole newest message
+// right after Sanad's message whose last line is the plan's saved question (ask-yn). The plan's question saved in `folder`,
+// and a session log of that message and his reply `go`; returns the log's path.
+const PLAN_Q = 'Go with this plan?';
+// 2026-12-16 (Codex review PR 113, family 28, round 2): the question is saved for the plan (--for plan).
+function planGoLog(folder, go) {
+  const r = spawnSync(process.execPath, [path.join(scripts, 'notes.mjs'), 'ask-yn', '--question', PLAN_Q, '--for', 'plan', '--notes', folder], { encoding: 'utf8', windowsHide: true, env });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const after = Date.now() + 2000;
+  const file = path.join(folder, 'plan-session.jsonl');
+  fs.writeFileSync(file, [
+    { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'T2: background, no check\n' + PLAN_Q }] }, timestamp: new Date(after).toISOString() },
+    { type: 'user', message: { role: 'user', content: go }, timestamp: new Date(after + 1000).toISOString(), origin: { kind: 'human' }, userType: 'external', promptId: 'plan' },
+  ].map((e) => JSON.stringify(e) + '\n').join(''));
+  return file;
+}
 
 test('[r5 110 go] the approvals are one short exported list; a whole-message entry drops the line (case, spaces, end marks aside)', () => {
   const list = linesLib.GO_APPROVALS;
   assert.ok(Array.isArray(list) && Object.isFrozen(list), 'GO_APPROVALS is one exported, frozen list');
   assert.ok(list.length <= 15, `the list stays short: ${list.length} entries`);
   for (const entry of ['yes', 'go', 'go ahead', 'approve', 'approved', 'ok', 'okay', 'نعم', 'موافق', 'تم', 'اعتمد']) assert.ok(list.includes(entry), `the list holds "${entry}"`);
-  for (const go of ['yes', 'Yes.', 'go', 'approve', 'نعم', 'موافق', 'Go ahead!', 'OK', '  okay  ', 'تم،', 'اعتمد', 'APPROVED.']) {
+  // 2026-12-16 (owner, 1.5.0 item 29, restored): a go with its end mark, typed whole after the saved plan question, drops the
+  // line again; the words given must still be his whole message.
+  for (const go of ['Yes.', 'Go ahead!', 'تم،', 'APPROVED.']) {
     assert.equal(linesLib.goApproves(go), true, `"${go}" approves`);
     const { out } = linesFile();
-    const r = drop(out, go);
+    assert.equal(drop(out, go, 'T2', planGoLog(path.dirname(out), go)).status, 0, `--go "${go}" is his whole message`);
+    assert.match(fs.readFileSync(out, 'utf8'), /^T2\. \[dropped by the user: /m);
+  }
+  for (const go of ['yes', 'go', 'approve', 'نعم', 'موافق', 'OK', '  okay  ', 'اعتمد']) {
+    assert.equal(linesLib.goApproves(go), true, `"${go}" approves`);
+    const { out, text } = linesFile();
+    // The approval alone, with no saved question and no session log: NOT SURE, nothing dropped.
+    const alone = drop(out, go);
+    assert.equal(alone.status, 2, `--go "${go}" alone: ${alone.stdout}`);
+    assert.match(alone.stderr, /NOT SURE/);
+    assert.equal(fs.readFileSync(out, 'utf8'), text);
+    const r = drop(out, go, 'T2', planGoLog(path.dirname(out), go));
     assert.equal(r.status, 0, `--go "${go}" is a plain yes: ${r.stderr}`);
     assert.match(fs.readFileSync(out, 'utf8'), /^T2\. \[dropped by the user: "background, no check; the owner's go on the plan: /m, `--go "${go}" dropped T2`);
   }
   // The dropped line's number plays no part: the same yes drops T3.
   const { out } = linesFile();
-  assert.equal(drop(out, 'yes', 'T3').status, 0);
+  assert.equal(drop(out, 'yes', 'T3', planGoLog(path.dirname(out), 'yes')).status, 0);
   assert.match(fs.readFileSync(out, 'utf8'), /^T3\. \[dropped by the user: "background, no check; the owner's go on the plan: yes"\] Keep the old menu\.$/m);
 });
 

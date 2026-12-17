@@ -10,7 +10,7 @@ The user sets each one with `git config` (in the repository, or `--global` where
 - `sanad.designChoice` — `true` · off · on Big, the user picks between the two designs before code, when the pick adds a table, a migration or a worker, or is about twice the other's size.
 - `sanad.carryDecision` — `true` · off · an answer the user already gave in this task may close a later note on the same thing (the note check's `SAME` line).
 - `sanad.ticketRequired` — `true` or `false` · not set: a commit needs a ticket ID only when the ticket text holds one · `true` asks for an ID on every task; `false` never.
-- `sanad.budgetSmall`, `sanad.budgetMedium`, `sanad.budgetBig` — minutes · 20, 40, 75 · the time budget of each size. Shown by `ready`, `pr-body`, and `next` once past it; never enforced: nothing stops at it. The `TASK REPORT:` shows the owner's aims beside the time (Small about 15 minutes of work, Medium 25 to 30, Big 45 to 55), also never limits.
+- `sanad.budgetSmall`, `sanad.budgetMedium`, `sanad.budgetBig` — minutes · 20, 40, 75 · the time budget of each size. Shown by `ready`, `pr-body`, and `next` once past it; never enforced: nothing stops at it. The `TASK REPORT:` shows the owner's aims beside the time (Small about 15 minutes of work, Medium 25 to 30, Medium in a risky area 45 to 55, Big 45 to 55 per PR), also never limits.
 
 ## Checks and proof
 
@@ -23,7 +23,8 @@ The user sets each one with `git config` (in the repository, or `--global` where
 - `sanad.strictEvidence` — `false` · on · `false` turns the missing-evidence rows of the test asserts check into warnings; a tag on no test, or on a skipped test, still fails.
 - `sanad.node` — the path of a Node program · the Node that runs Sanad · the Node that runs the package tools in `pre-review`.
 - `sanad.localNode` — the path of a Node program · found from the repo's Node version under `~/tools` · the project's Node on this PC.
-- `sanad.cores` — a whole number (`--global`) · half of this PC's cores · how many cores a heavy run may use on one PC. Heavy jobs still run one at a time on this PC.
+- `sanad.cores` — a whole number (`--global`) · half of this PC's cores · how many cores a heavy run may use on one PC. Heavy jobs still run one at a time on this PC. The number is handed to test runners and builds as their worker count; on macOS a heavy run also gets background priority.
+- `sanad.memoryFloor` — megabytes (`--global`) · 2048 · before a heavy run on one PC, free memory under this floor makes the run hand one worker only to the test runners and builds whose own `CORES` line says so (any other command picks its own worker count), and one line says so; `0` turns the check off. Memory is never limited, only read.
 - `sanad.browserSite` — the path of the browser check's site file · `<state>/browser-sites/<repository>-<hash of its git folder>.json` · where the browser check reads its accounts and pages.
 
 ## Publishing
@@ -48,7 +49,7 @@ The user sets each one with `git config` (in the repository, or `--global` where
 
 ## Retired
 
-These keys are read by nothing. One still set changes nothing and blocks nothing; session start says it once per session:
+These keys are read by nothing. One still set changes nothing and blocks nothing; session start says it once per plugin version:
 
 - `sanad.stopRound` — `Sanad setting sanad.stopRound is no longer used: review rounds now go on until every note is closed.`
 - `sanad.lateCheckLines` — `Sanad setting sanad.lateCheckLines is no longer used: the second look no longer waits for check lines.`

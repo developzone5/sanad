@@ -2,6 +2,7 @@
 // break that did not compile). The next dotnet run then went to a copy that had never built, and compiled the whole
 // solution. A copy is now marked built only after a build that ended with exit 0, or a run whose output shows the
 // build finished. A proof also builds its own cold copies first (red-proof.test.mjs).
+import './safe-env.mjs';
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';

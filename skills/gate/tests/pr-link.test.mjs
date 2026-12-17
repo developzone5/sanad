@@ -1,4 +1,5 @@
 // pr-link.test.mjs — the PR link for a machine without the GitHub CLI (2026-12-11, owner, any machine).
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

@@ -309,7 +309,7 @@ export function seenReceipts(runs, passing, { installedDir = here } = {}) {
       try { rec = JSON.parse(line.slice('CHECK_COMPLETED '.length)); } catch { continue; }
       if (!rec || typeof rec !== 'object') continue;
       const src = rec.source || {};
-      const passed = rec.status === 'passed' && rec.nativeExitCode === 0 && !rec.reason && !rec.signal;
+      const passed = rec.status === 'passed' && rec.nativeExitCode === 0 && !rec.reason && !rec.signal && rec.oldFailures === undefined;   // family 3, as transcript-scan.js receiptLine
       all.push({ rec, order, passed, place: `${slash(rec.cwd)}\0${String(src.treeAfter || '')}`, what: JSON.stringify([rec.executable, ...(Array.isArray(rec.args) ? rec.args : []), slash(rec.cwd), String(src.treeAfter || '')]) });
     }
   });

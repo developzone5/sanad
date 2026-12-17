@@ -1,6 +1,7 @@
 // CI of PR 109 (2026-12-12): notes-dir.test "no guard reads these records" failed, because the F12 fix of check-lock-guard.js
 // told the real second-pc.json from a fixture by a task record in its folder. The author can write that record, so a
 // second-pc.json written into a folder before it counted as a fixture. A fixture is now told by git alone.
+import '../../skills/gate/tests/safe-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';

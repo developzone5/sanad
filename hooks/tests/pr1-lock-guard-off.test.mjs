@@ -1,6 +1,7 @@
 // PR 1 item 2 (owner, 2026-12-11): "do not use Sanad" turns Sanad off for the session or the project; the push guard
 // stays on. check-lock-guard.js then allows every edit, even one a live check lock would refuse, and starts no task
 // timer (it exits before the timer calls). The switch is the record lib/sanad-off.cjs writes from the owner's typed words.
+import '../../skills/gate/tests/safe-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';

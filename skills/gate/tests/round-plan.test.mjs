@@ -1,6 +1,7 @@
 // 2026-12-02 (owner, test 7 problem 4): the round's routine commands are the whole round's, in order, and the tool writes
 // the test specs. 2026-12-07 (owner, speed part 1, tasks 1 and 2): they run in one shell job, `sanad.mjs round`, that the
 // main session starts itself in the background; no worker agent runs them. roundPlan gives each batch of that job.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -31,6 +32,9 @@ function facts(over = {}) {
     checks: { beforeProof: false },
     suite: { done: true, receipt: null, ci: "the PR's own checks", mark: '', focused: null, focusedRun: 'node /g/evidence.mjs --spec /n/evidence/auto-tests-page.json', focusedRuns: ['node /g/evidence.mjs --spec /n/evidence/auto-tests-page.json'], sync: SYNC },
     notes: { known: true, all: [], open: [] }, decisions: [], pushed: false, selfRead: 'h2',
+    // 2026-12-16 (Codex review PR 113, family 22): the plan stop passed (rests-on.mjs and promises.mjs ok records); the
+    // two steps are done only by these records now, never by a commit.
+    restsOn: { ok: true }, promises: { ok: true },
   };
   for (const [k, v] of Object.entries(over)) base[k] = v && typeof v === 'object' && !Array.isArray(v) && base[k] && typeof base[k] === 'object' ? { ...base[k], ...v } : v;
   return base;

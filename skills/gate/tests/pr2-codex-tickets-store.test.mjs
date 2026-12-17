@@ -1,6 +1,7 @@
 // 2026-12-12 (Codex review PR 110 F5, F17, F18, F19, F20, F25): a negative go never drops a ticket line; the linked-ticket
 // check reads the lines file lines.mjs writes; the learnings store and the backlog never write inside any checkout of the
 // repository (real paths, only a path part exactly ".." is outside); a backlog item is done only by its status part.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -46,7 +47,23 @@ test('[codex 110 F5] a negative go ("غير موافق", "لا أوافق", "not
     assert.equal(r.status, 2, `--go "${go}" must be refused: ${r.stdout}`);
     assert.equal(fs.readFileSync(out, 'utf8'), text, `--go "${go}" left the lines file as it was`);
   }
-  const yes = run('موافق');
+  // 2026-12-16 (Codex review PR 113, family 28, wave 2): a plain go drops the line only as the owner's whole newest
+  // message, right after Sanad's message whose last line is the plan's saved question (ask-yn). Alone it is NOT SURE.
+  const alone = run('موافق');
+  assert.equal(alone.status, 2, alone.stdout + alone.stderr);
+  assert.match(alone.stderr, /NOT SURE/);
+  assert.equal(fs.readFileSync(out, 'utf8'), text);
+  const PLAN_Q = 'Go with this plan?';
+  // 2026-12-16 (Codex review PR 113, family 28, round 2): the plan's question is saved for the plan (--for plan).
+  const asked = spawnSync(process.execPath, [path.join(scripts, 'notes.mjs'), 'ask-yn', '--question', PLAN_Q, '--for', 'plan', '--notes', dir], { encoding: 'utf8', windowsHide: true, env: baseEnv });
+  assert.equal(asked.status, 0, asked.stdout + asked.stderr);
+  const after = Date.now() + 2000;
+  const log = path.join(dir, 'session.jsonl');
+  fs.writeFileSync(log, [
+    { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'T2: background, no check\n' + PLAN_Q }] }, timestamp: new Date(after).toISOString() },
+    { type: 'user', message: { role: 'user', content: 'موافق' }, timestamp: new Date(after + 1000).toISOString(), origin: { kind: 'human' }, userType: 'external', promptId: 'p1' },
+  ].map((e) => JSON.stringify(e) + '\n').join(''));
+  const yes = spawnSync(process.execPath, [path.join(scripts, 'lines.mjs'), '--drop', 'T2', '--go', 'موافق', '--out', out, '--transcript', log], { encoding: 'utf8', windowsHide: true, env: baseEnv });
   assert.equal(yes.status, 0, yes.stderr);
   assert.match(fs.readFileSync(out, 'utf8'), /^T2\. \[dropped by the user: "background, no check; the owner's go on the plan: موافق"\]/m);
 });

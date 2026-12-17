@@ -73,17 +73,41 @@ export function touchHeld() {
   const now = new Date();
   for (const file of ownFiles) { try { fs.utimesSync(file, now, now); } catch { /* gone: released */ } }
 }
+// 2026-12-16 (Codex review PR 113, family 11, round 3; owner: "a kept lock must clear itself ... It records the process
+// ids it could not confirm stopped, and each later heavy start checks them: when none of them is alive any more, Sanad
+// releases the kept lock itself, in place, and says so in one line. While one is alive, the job waits as for any other
+// holder"). A run that may have left a process alive (evidence.mjs) writes kept-<pid>-<time>.json: { pids, groups }
+// (groups: process group ids, macOS and Linux). Every wait for the host (holders) counts it as a holder of both sides,
+// also a wait that began before it was written, and removes it once no pid and no group in it is alive.
+/** Is a process of `left` ({ pids, groups }) still there? An id now taken by another process counts as alive. */
+export const leftAlive = (left) => (left.pids || []).some(pidAlive) || (left.groups || []).some((g) => { try { process.kill(-g, 0); return true; } catch (e) { return e.code === 'EPERM'; } });
+/** Writes a kept lock file for `host` naming `left`: its path, or '' when it cannot be written. */
+export function keepLocked(host, left) {
+  const file = path.join(lockDir(host), `kept-${process.pid}-${Date.now()}.json`);
+  try { fs.mkdirSync(lockDir(host), { recursive: true }); fs.writeFileSync(file, JSON.stringify({ pids: left.pids || [], groups: left.groups || [], reason: String(left.reason || ''), at: new Date().toISOString() }), { flag: 'wx' }); return file; } catch { return ''; }
+}
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const before = (a, b) => a.at < b.at || (a.at === b.at && a.pid < b.pid);
 
-// The live runs of `side` on this host other than this process; files of ended processes are removed.
-function holders(dir, side) {
+// The live runs of `side` on this host other than this process, and every kept lock still held; files of ended
+// processes are removed. Round 3: a folder that cannot be listed is one holder (wait), never "no holder".
+function holders(dir, side, say = () => {}) {
   let names = [];
-  try { names = fs.readdirSync(dir); } catch { return []; }
+  try { names = fs.readdirSync(dir); } catch (e) { return e.code === 'ENOENT' ? [] : [{ pid: 0, side, tool: `a run this lock folder cannot list (${dir})`, at: 0 }]; }
   const out = [];
   for (const name of names) {
-    if (!name.startsWith(side + '-') || !name.endsWith('.json')) continue;
     const file = path.join(dir, name);
+    if (/^kept-.*\.json$/.test(name)) {
+      let kept = null;
+      try { kept = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { kept = null; }
+      if (kept && Array.isArray(kept.pids) && Array.isArray(kept.groups) && !leftAlive(kept)) {
+        try { fs.unlinkSync(file); say(`TEST MACHINE: kept lock ${file.replace(/\\/g, '/')} released — none of its processes (${[...kept.pids, ...kept.groups.map((g) => `group ${g}`)].join(', ')}) is alive any more`); } catch { /* gone */ }
+        continue;
+      }
+      out.push({ pid: 0, side, tool: `processes of an earlier run not confirmed stopped (${file.replace(/\\/g, '/')})`, at: 0 });
+      continue;
+    }
+    if (!name.startsWith(side + '-') || !name.endsWith('.json')) continue;
     let held = null;
     try { held = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { held = null; }
     if (held && held.pid === process.pid) continue;
@@ -126,8 +150,15 @@ export async function holdTestMachine(host, side, tool, { waitMs = 90 * 60 * 100
   const options = { waitMs, stepMs, say, alone };
   if (!alone) return take(host, side, tool, options);
   const key = hostKey(host);
-  // Held by the run that started this process: its child goes on; the parent frees the host.
-  if (parentHolds(lockDir(host), key)) return releaseOnce(() => {});
+  // Round 3: a hold inherited from its parent skips the wait for that parent, never the wait for a kept lock ('kept' names
+  // no side, so only kept locks count here).
+  for (const end = Date.now() + waitMs; holders(lockDir(host), 'kept', say).length; await sleep(stepMs)) {
+    if (Date.now() > end) { say(`TEST MACHINE: processes of an earlier run were still not confirmed stopped after ${Math.round(waitMs / 60000)} min; this run stops and does not run beside them.`); return null; }
+  }
+  // Held by the run that started this process: its child goes on at once, but holds the host with its own live lock file
+  // (inherited below), so the hold lasts while the child runs, also when its parent ends first.
+  const got = await (inheritChain = inheritChain.then(() => inherited(host, side, tool, say), () => inherited(host, side, tool, say)));
+  if (got !== NORMAL) return got;
   // F13: wait for every earlier hold of this process on this host to be freed (one heavy job at a time, here too).
   const started = Date.now();
   const prev = ownQueue.get(key) || Promise.resolve();
@@ -180,7 +211,7 @@ async function take(host, side, tool, { waitMs, stepMs, say, alone }) {
       const hb = beatTool();
       if (hb) beat = hb.beat(file);
     }
-    const busy = alone ? [...holders(dir, other), ...holders(dir, side)] : holders(dir, other);
+    const busy = alone ? [...holders(dir, other, say), ...holders(dir, side, say)] : holders(dir, other, say);
     if (!busy.length) break;
     if (busy.some((h) => before(h, mine))) drop();
     const first = busy.reduce((a, b) => (before(a, b) ? a : b));
@@ -197,6 +228,45 @@ async function take(host, side, tool, { waitMs, stepMs, say, alone }) {
   }
   let released = false;
   const release = () => { if (released) return; released = true; drop(); process.removeListener('exit', release); };
+  process.on('exit', release);
+  return release;
+}
+
+// 2026-12-16 (Codex review PR 113, family 11, C9): a process that inherits a hold (HELD_ENV) went on with no lock file of
+// its own, so when its parent ended (a round killed or crashed) the lock was gone while this process still ran its heavy
+// job. It now skips only the wait: it writes its own live lock file (`<side>-<pid>.json`, touched by the heartbeat) and
+// keeps it until its last inherited hold is freed, and its own children inherit its mark, not its parent's. Several holds
+// of one process share the one file (counted). A file that cannot be written stops the run, as every other hold does.
+// Round 2: every inherited hold of this process is decided in one promise chain (one file, one counter); a new one writes
+// its own lock file first, then checks the parent still holds; when it does not, the file goes and the hold is taken the
+// normal way (NORMAL).
+const inheritedHolds = new Map();   // lock file → { count, beat, before (the HELD_ENV value before this process's mark) }
+const NORMAL = Symbol('normal');
+let inheritChain = Promise.resolve();
+async function inherited(host, side, tool, say) {
+  const dir = lockDir(host), file = path.join(dir, `${side}-${process.pid}.json`), key = hostKey(host);
+  let h = inheritedHolds.get(file);
+  if (!h) {
+    if (!parentHolds(dir, key)) return NORMAL;
+    try { fs.mkdirSync(dir, { recursive: true }); await writeWhole(file, { pid: process.pid, side, tool, at: Date.now() }); }
+    catch (e) { say(`TEST MACHINE: the lock file ${file} cannot be written (${String(e && (e.code || e.message) || e)}); this run stops and does not run unlocked.`); return null; }
+    if (!parentHolds(dir, key)) { try { fs.unlinkSync(file); } catch { /* gone */ } return NORMAL; }
+    ownFiles.add(file);
+    const hb = beatTool();
+    h = { count: 0, beat: hb ? hb.beat(file) : null, before: process.env[HELD_ENV] };
+    inheritedHolds.set(file, h);
+    process.env[HELD_ENV] = `${key}/${process.pid}`;
+  }
+  h.count++;
+  const drop = () => {
+    if (--h.count > 0) return;
+    inheritedHolds.delete(file);
+    if (h.beat) h.beat.stop();
+    ownFiles.delete(file);
+    try { fs.unlinkSync(file); } catch { /* gone */ }
+    if (process.env[HELD_ENV] === `${hostKey(host)}/${process.pid}`) { if (h.before === undefined) delete process.env[HELD_ENV]; else process.env[HELD_ENV] = h.before; }
+  };
+  const release = releaseOnce(() => { process.removeListener('exit', release); drop(); });
   process.on('exit', release);
   return release;
 }
@@ -220,6 +290,10 @@ function parentHolds(dir, key) {
     return held && held.pid === pid && alive(file, pid);
   });
 }
+
+// 2026-12-16 (owner, family 54): the run that holds `host` now, other than this process and the run that started it (a
+// kept lock counts), or null. place-run.mjs reads it to know whether this PC has room.
+export const heldByOther = (host) => parentHolds(lockDir(host), hostKey(host)) ? null : [...holders(lockDir(host), 'proof'), ...holders(lockDir(host), 'check')][0] || null;
 
 /**
  * How `run` starts `list` (the words after `--`): { file, args, verbatim, cwd, env }. Several words are a program and its
@@ -260,7 +334,18 @@ export async function runHeld(words, { waitMs, stepMs, say = (l) => process.stde
   const free = await holdTestMachine(THIS_PC, 'check', tool, { alone: true, say, ...(waitMs === undefined ? {} : { waitMs }), ...(stepMs === undefined ? {} : { stepMs }) });
   if (!free) { say('TEST MACHINE: this PC stayed busy with another heavy job; the command did not run. Run it again when that job ends.'); return 2; }
   try {
+    // 2026-12-15 (owner, 1.5.0 items 33 and 34: "on one PC every heavy run (tests, builds, proofs, the full suite) uses at
+    // most half of the cores or sanad.cores"): once this PC is held, the command is held to the same core limit as the
+    // round and the proof (cores.mjs holdToLimit: Windows affinity, Linux taskset, macOS background priority), and on macOS
+    // or under the memory floor its runner gets the worker count (workerArgs). A process already held (a step of a held
+    // round) costs nothing. cores.mjs is copied beside this file to the test machine; without it the command runs as before.
+    const held = await holdCores(say);   // first: SANAD_CORES goes into the environment launchOf copies
     const how = await launchOf(list);
+    if (held && held.workers) {
+      const plan = held.workerArgs([how.file, ...how.args], held.workers, { held: held.held });
+      say(plan.line);
+      if (plan.flag) how.args = plan.argv.slice(1);
+    }
     return await new Promise((resolve) => {
       let child;
       try { child = spawn(how.file, how.args, { stdio, env: how.env, cwd: how.cwd, windowsHide: true, ...(how.verbatim ? { windowsVerbatimArguments: true } : {}) }); } catch (e) { say(`TEST MACHINE: the command could not start (${e.code || e.message})`); resolve(127); return; }
@@ -272,6 +357,28 @@ export async function runHeld(words, { waitMs, stepMs, say = (l) => process.stde
       child.on('close', (code) => done(code === null ? 1 : code));
     });
   } finally { free(); }
+}
+
+// 2026-12-15 (owner, 1.5.0 items 33 and 34): this process held to the core limit of this PC (cores.mjs), its lines said:
+// { workers, workerArgs } or null (no cores.mjs here, or nothing to hand). The second PC counts only when the owner asked for
+// it in this task (second-pc.mjs taskThere, not copied to the test machine: without it, this PC's limit).
+async function holdCores(say) {
+  let cores;
+  try { cores = await import('./cores.mjs'); } catch { return null; }
+  let host = '';
+  try {
+    const { taskThere } = await import(new URL('../../../scripts/remote/second-pc.mjs', import.meta.url));
+    let top = process.cwd();
+    try { top = (await import('node:child_process')).execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: top, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], timeout: 15000 }).trim() || top; } catch { /* not a repository */ }
+    const task = taskThere(top);
+    host = task ? task.host : '';
+  } catch { host = ''; }
+  try {
+    const h = cores.holdToLimit({ cwd: process.cwd(), host });
+    const line = cores.heldLine(h, 'this command');
+    if (line) for (const l of line.split('\n')) say(l);
+    return { workers: h.workers || 0, held: h.held, workerArgs: cores.workerArgs };
+  } catch { return null; }
 }
 
 // This file is the script Node was asked to run (real paths, as is-main.mjs; that file is not copied beside this one).

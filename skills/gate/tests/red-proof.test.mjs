@@ -1,3 +1,4 @@
+import './safe-env.mjs';
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -1134,13 +1135,15 @@ test('a break run that fails on the database is ENVIRONMENT, not a caught break'
   }
 });
 
-test('the old code is red by a named failing test: an unread runner or no test run is NOT RED; a product error counts and is named', () => {
+test('the old code is red by a named failing test: an unread runner, no test run or a product error alone is NOT RED', () => {
   const { repo } = fixture();
-  // A named test that fails by an error the old code throws is the bug too (not an assertion, so the line says it).
+  // 2026-12-16 (Codex review PR 113, family 7: F1): a named test that fails only by another error (not an assertion) is not
+  // a sure red: it may be the environment or a missing file, so the run is NOT RED and says why.
   runnerOutput(repo, [' FAIL  src/a.test.tsx > list > shows it', 'Error: boom']);
   const other = run(['--repo', repo, '--old', 'HEAD', '--files', 'app.cjs', '--', process.execPath, 'check.cjs']);
-  assert.equal(other.status, 0, other.stdout);
-  assert.match(other.stdout, /RED ✓ — the tests fail on HEAD for app\.cjs \(exit 1; 0 of 1 failing test\(s\) by an assertion, 1 by another error: check above that it is the bug\)/);
+  assert.equal(other.status, 1, other.stdout);
+  assert.match(other.stdout, /NOT RED ✗ — 1 test\(s\) fail on HEAD .* none is a sure red/);
+  assert.doesNotMatch(other.stdout, /RED ✓/);
   runnerOutput(repo, ['', ' RUN  v3.2.4', 'No test files found, exiting with code 1']);
   const none = run(['--repo', repo, '--old', 'HEAD', '--files', 'app.cjs', '--', process.execPath, 'check.cjs']);
   assert.equal(none.status, 1, none.stdout);
@@ -1230,13 +1233,19 @@ test('--parallel: a break written with LF lines still breaks a copy that checked
 });
 
 // S7: --files was never checked.
-test('--files: a test file is refused; product files the old-code run keeps at the fix are named', () => {
+// 2026-12-15 (owner, 1.5.0 item 21: "put only product code back and keep every test file and test helper at the new
+// state"): a test file in --files is no longer refused; it stays at the new state and one line names it. --files with
+// test code alone is refused (nothing would go back).
+test('--files: a test file stays at the new state, test code alone is refused; product files the old-code run keeps at the fix are named', () => {
   const { repo } = fixture();
   fs.mkdirSync(path.join(repo, 'src'));
   fs.writeFileSync(path.join(repo, 'src/app.test.cjs'), "it('is fixed', () => {});\n");
-  const refused = run(['--repo', repo, '--old', 'HEAD', '--files', 'app.cjs,src/app.test.cjs', '--', process.execPath, 'check.cjs']);
+  const kept = run(['--repo', repo, '--old', 'HEAD', '--files', 'app.cjs,src/app.test.cjs', '--', process.execPath, 'check.cjs']);
+  assert.match(kept.stdout, /RED-PROOF: src\/app\.test\.cjs is test code .* stays at the new state|RED-PROOF: src\/app\.test\.cjs is test code .*keeps it at the new state/);
+  assert.match(kept.stdout, /RED ✓ — the tests fail on HEAD for app\.cjs\b/);
+  const refused = run(['--repo', repo, '--old', 'HEAD', '--files', 'src/app.test.cjs', '--', process.execPath, 'check.cjs']);
   assert.equal(refused.status, 2, refused.stdout);
-  assert.match(refused.stdout, /--files names test file\(s\): src\/app\.test\.cjs/);
+  assert.match(refused.stdout, /--files names only test code \(a test file or a test helper\): src\/app\.test\.cjs/);
   assert.doesNotMatch(refused.stdout, /RED ✓|ran /);
   fs.writeFileSync(path.join(repo, 'other.cjs'), 'module.exports = "also changed";\n');
   const warned = run(['--repo', repo, '--old', 'HEAD', '--files', 'app.cjs', '--', process.execPath, 'check.cjs']);

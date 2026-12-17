@@ -51,13 +51,20 @@ import { isFirstTask } from './first-task.mjs';
 import { startRoundRecord, HELD_LINE, ownRoundCall, launchTimes, seenRounds, roundHolds, roundReceipts, roundReceiptWhy, fullRunTime, filteredRunSeen } from './run-record.mjs';
 import { due, render, switchLines, breakPlan, pathFor, pageSide, GATE_DIR, REMOTE_DIR, q, TEXT_NO_SUITE } from './steps.mjs';
 import { readProject, projectLines } from './project.mjs';
+import { factsAtStart } from './project-facts.mjs';
 import { planFacts, ADDED_MARK } from './plan-places.mjs';
-import { testsReading, narrowRun } from './helper-tests.mjs';
+import { narrowRun } from './helper-tests.mjs';
+import { affectedTests } from './rerun-scope.mjs';
 import { browserState } from './browser-check.mjs';
 import { specFor, writeSpec } from './specs.mjs';
 import { ranCommand, ranTests, remoteWords } from './test-runs.mjs';
 import { remoteCommand } from './evidence.mjs';
 import { holdToLimit, heldLine, coreLimit, modeLine } from './cores.mjs';
+import { integrationOf } from './integration.mjs';
+import { restsOnState } from './rests-on.mjs';
+import { promisesState, breakerWhy } from './promises.mjs';
+import { readBehaviours } from './behaviours.mjs';
+import { readSplit } from './split.mjs';
 // The task's own folder on the test machine (2026-12-06, task-folder.mjs); a copy without the remote tools writes local specs.
 // 2026-12-11 (owner, PR 1 item 3): "Sanad uses the second PC only when I type in plain English that I want it, and only
 // for that task. Its name and address stay saved in the settings. Without that sentence all work runs on this PC, even when
@@ -147,6 +154,8 @@ export function suiteInCi(top) {
 const realFolder = (x) => { const r = path.resolve(String(x || '.')); try { return fs.realpathSync.native(r); } catch { return r; } };
 export const sameFolder = (a, b) => { const n = (x) => realFolder(x).replace(/\\/g, '/').replace(/\/+$/, ''); return process.platform === 'win32' ? n(a).toLowerCase() === n(b).toLowerCase() : n(a) === n(b); };
 export const QUICK_RECORD = 'quick.json';
+// 2026-12-16 (Codex recheck PR 113, family 24, round 2): on a split task a record lives in its PR's own file (size-pr2.json).
+const prFile = (name, pr) => (Number.isInteger(pr) && pr > 0 ? name.replace(/\.json$/, `-pr${pr}.json`) : name);
 // 2026-12-09 (owner): "At the plan stop of a Small or Medium task, Sanad says which lane it recommends and why, in the
 // plan's first line: "go quick" when the task has no risk signal, "go" (the full lane) when it has one. I still answer with
 // one word. A new setting, sanad.quickUpTo, with values none (default), small, medium: a task of that size or smaller with
@@ -305,6 +314,36 @@ export function otherReports(dir, engine, every = false, { firstRoundOnly = fals
     }
   } catch { /* none */ }
   return out;
+}
+
+// 2026-12-16 (Codex fflow sanad.mjs:1071): on a split task one report file serves every PR, so a report counts for the
+// current PR only when no other PR's run may have written it. The session's own receipts decide: the launches of a shell
+// command that names an other-engine report of this notes folder (its tool-use id and time), and the finish of each run
+// (trusted.mjs sessionRuns, by the same id). A report at `t` counts when every launch before the PR's first pin ended by
+// the pin, or ended before a launch of this PR that came before `t`. A run with no finish on record is not sure.
+function reportLaunches(transcript, dir) {
+  const out = [];
+  let text = '';
+  try { text = transcript ? fs.readFileSync(transcript, 'utf8') : ''; } catch { text = ''; }
+  const want = `${path.resolve(dir).replace(/\\/g, '/').toLowerCase()}/`;
+  for (const line of text.split('\n')) {
+    if (!line.includes('"tool_use"')) continue;
+    let entry;
+    try { entry = JSON.parse(line); } catch { continue; }
+    for (const blk of (Array.isArray(entry?.message?.content) ? entry.message.content : [])) {
+      const command = blk && blk.type === 'tool_use' && blk.input && typeof blk.input.command === 'string' ? blk.input.command.replace(/\\/g, '/').toLowerCase() : '';
+      const named = command.split(want).slice(1).some((rest) => /^(?:codex|claude|second)-[^"'\s/]*\.md/.test(rest));
+      if (named && Number.isFinite(Date.parse(entry.timestamp))) out.push({ id: blk.id, at: Date.parse(entry.timestamp) });
+    }
+  }
+  return out;
+}
+function reportOfThisPr(t, since, launches, runs) {
+  const ended = new Map((Array.isArray(runs) ? runs : []).map((r) => [r && r.id, Date.parse(r && r.at)]));
+  const before = launches.filter((l) => l.at < since);
+  if (before.some((l) => !Number.isFinite(ended.get(l.id)))) return false;
+  const last = Math.max(since, ...before.map((l) => ended.get(l.id)));
+  return t > since && (last <= since || launches.some((l) => l.at >= last && l.at < t));
 }
 
 // The review notes of the task's session: { known, all }. A session log with no note is a known, empty list.
@@ -560,16 +599,24 @@ export function fillSpecs(f) {
 /**
  * 2026-12-12 (owner, PR 2 item 15, D15: "A change to one helper runs only the tests that read it, not a whole slow test
  * file"): on a fix after a review (a pin that is not HEAD), each side's test command narrowed to the tests that read the
- * files the fix changed (helper-tests.mjs testsReading + narrowRun). [] when no side's command can be narrowed for sure.
+ * files the fix changed (helper-tests.mjs narrowRun). [] when no side's command can be narrowed for sure.
+ * 2026-12-16 (hand-over F32, item 39): the tests come from the load record of the reviewed tree (rerun-scope.mjs
+ * affectedTests: the Node test files whose recorded loads hold a changed file); no record, or a change it is not sure
+ * about, narrows nothing.
  * These are the fix's fast check only: the focused tests' receipt the gate and ready count stays the side's whole
  * command (test-runs.mjs ranTests is unchanged), so a narrowed run never stands in for it, and what the push guard and
  * the gate accept stays the same.
  */
 function fastRuns(f, make) {
-  if (!f.lastPin || f.pinAtHead || !f.lastPin.commit || !(f.suite.focusSides || []).length) return [];
-  const changed = (git(f.top, ['diff', '--name-only', '-z', f.lastPin.commit, '--']) || '').split('\0').filter(Boolean);
+  // 2026-12-15 (owner, 1.5.0 item 39: "after a change, rerun only what the change can affect … the tests of the touched
+  // files"): also while the re-check of the fix reads it (its pin is HEAD): the change is then the one since the review
+  // before (steps.mjs sinceReview), and the round runs these until the last round runs the whole command.
+  const pins = Array.isArray(f.pins) ? f.pins : [];
+  const from = !f.lastPin ? null : !f.pinAtHead ? f.lastPin : f.lastPin.kind === 'recheck' && pins.length >= 2 ? pins[pins.length - 2] : null;
+  if (!from || !from.commit || !(f.suite.focusSides || []).length) return [];
+  const changed = (git(f.top, ['diff', '--name-only', '-z', from.commit, '--']) || '').split('\0').filter(Boolean);
   if (!changed.length) return [];
-  const picked = testsReading({ top: f.top, changed });
+  const picked = affectedTests(f.top, from.commit);
   const out = [];
   let narrowed = false;
   f.suite.focusSides.forEach((s, i) => {
@@ -689,7 +736,21 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
   const tree = clean ? head[2] || '' : '';
   const foreign = untracked > FOREIGN_LIMIT;
 
-  const pins = listOf(readJson(at('review-pin.json')), 'pins');
+  // 2026-12-16 (Codex review PR 113, family 24; round 3: one rule): on a split task (split.mjs readSplit) a record (size,
+  // quick, review pin) counts only when its `pr` is the integer of the current PR, its `branch` is the branch checked out
+  // now (a detached HEAD has none: nothing counts), and the commit it was made on (`head`, a pin's `commit`) is HEAD or in
+  // HEAD's history. Size and quick live in the PR's own file (prFile). A split.json that cannot be read counts no record
+  // (splitPr 0). Not split (no split.json, or its lines restored): every record counts, as before.
+  let splitPr = null, splitWhy = '';
+  if (dir) { try { const s = readSplit(dir); splitPr = s ? s.current : null; } catch (error) { splitPr = 0; splitWhy = String(error && error.message || error).split(/\r?\n/)[0]; } }
+  const inHead = new Map();
+  const atHead = (id) => {
+    if (typeof id !== 'string' || !/^[0-9a-f]{40,64}$/.test(id) || !head[1]) return false;
+    if (!inHead.has(id)) inHead.set(id, id === head[1] || git(top, ['merge-base', '--is-ancestor', id, head[1]]) !== null);
+    return inHead.get(id);
+  };
+  const ofThisPr = (rec) => splitPr === null || Boolean(splitPr > 0 && branchNow && rec && typeof rec === 'object' && rec.pr === splitPr && rec.branch === branchNow && atHead(rec.head || rec.commit));
+  const pins = listOf(readJson(at('review-pin.json')), 'pins').filter(ofThisPr);
   const lastPin = pins[pins.length - 1] || null;
   const pinAtHead = Boolean(lastPin && head[1] && lastPin.commit === head[1]);
   const decisions = listOf(readJson(at('decisions.json')), 'decisions');
@@ -740,8 +801,13 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
 
   // Review (2026-11-25): a size typed into size.txt below the size the size check saved (size.json) is no size: the larger
   // one is used, so a hand-typed `small` never sends a `big` task's suite to CI. Sizing down goes through `sanad.mjs size --down`.
-  const sizeRec = readJson(at(SIZE_RECORD));
-  const typed = readText(at('size.txt')).trim();
+  // Round 3 (fflow :762): the size check made before the split (size.json, no pr) is PR 1's when it names this branch and
+  // its commit is in HEAD's history. (:763) On a split task size.txt, one file for every PR, sizes none: the PR's own
+  // record's saved size does.
+  let sizeAll = readJson(at(prFile(SIZE_RECORD, splitPr)));
+  if (splitPr === 1 && !sizeAll) { const before = readJson(at(SIZE_RECORD)); if (before && typeof before === 'object' && !('pr' in before)) sizeAll = { ...before, pr: 1 }; }
+  const sizeRec = ofThisPr(sizeAll) ? sizeAll : null;
+  const typed = splitPr === null ? readText(at('size.txt')).trim() : '';
   const size = sizeRec && SIZE_ORDER.includes(sizeRec.saved) && SIZE_ORDER.indexOf(sizeRec.saved) > SIZE_ORDER.indexOf(typed) ? sizeRec.saved : typed;
   // 2026-11-20: the tests-only lane is judged on the code as it is now, each time. A saved size.json label is
   // never trusted: with product code in the diff the proof is on the required list again.
@@ -794,8 +860,13 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
   let riskSignals = [];
   if (lane === 'medium') riskSignals = foreign ? null : riskOf(judge());
   // "go quick": the owner's words at the plan stop (sanad.mjs quick).
-  const quickRec = readJson(at(QUICK_RECORD));
-  let quick = quickRec && String(quickRec.words || '').trim() ? { words: String(quickRec.words).trim(), at: quickRec.at || '', ...(quickRec.by === 'setting' ? { by: 'setting' } : {}) } : null;
+  // Round 3 (fflow :816): the record counts only in the exact shape its two writers give it (saveQuick: the owner's go-quick
+  // words; saveSize: the setting's words) with the time it was saved; anything else keeps the review.
+  const quickAll = readJson(at(prFile(QUICK_RECORD, splitPr)));
+  const quickShape = (r) => Boolean(r && typeof r === 'object' && typeof r.words === 'string' && Number.isFinite(Date.parse(r.at))
+    && (r.by === 'setting' ? /^sanad\.quickUpTo = (?:small|medium)$/.test(r.words) : r.by === undefined && isGoQuick(r.words)));
+  const quickRec = quickShape(quickAll) && ofThisPr(quickAll) ? quickAll : null;
+  let quick = quickRec ? { words: quickRec.words.trim(), at: quickRec.at, ...(quickRec.by === 'setting' ? { by: 'setting' } : {}) } : null;
   // 2026-12-09 (owner, sanad.quickUpTo): the quick lane the setting took holds only while the task still has no risk signal
   // and its size, saved or of the change as it is now, is within the setting. The owner's own "go quick" words stay as before.
   if (quick && quick.by === 'setting') {
@@ -820,6 +891,18 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
 
   let pushed = false;
   if (deep || (receipt || ci) && pinAtHead) { const up = git(top, ['rev-parse', '--verify', '-q', '@{u}']); pushed = Boolean(up && head[1] && up === head[1]); }
+  // 2026-12-16 (Codex review PR 113, family 24): PR K (K > 1) of a split task starts at the commit its own plan record was
+  // made on (size.json `head`, written by `sanad.mjs size`); only commits after it are PR K's, and only a push of them is
+  // PR K's push. PR 1 starts at the base, as before. No plan record of the current PR: nothing of it is done or pushed.
+  // Round 2: git.ahead itself is the current PR's count, so no step reads another PR's commits.
+  const prRec = splitPr !== null ? sizeRec : null;
+  const prHead = prRec && typeof prRec.head === 'string' && /^[0-9a-f]{40,64}$/.test(prRec.head) ? prRec.head : '';
+  let prAhead = ahead;
+  if (splitPr !== null) {
+    // Round 3 (fflow :873): a commit the integration branch already has, or the merge that brings it in, is no work of the PR.
+    prAhead = !prRec ? 0 : splitPr === 1 ? ahead : prHead ? Number(git(top, ['rev-list', '--count', '--no-merges', 'HEAD', '--not', prHead, base]) || 0) : 0;
+    pushed = pushed && Boolean(prRec) && (splitPr === 1 || (Boolean(prHead) && prHead !== head[1] && prAhead > 0));
+  }
 
   return {
     top, notesDir: dir, task, lane, size, typedSize: typed, last, base, printBase, sizeRecord: sizeRec, ticket, installs: packageInstalls(top, sidesOfTask(task)),
@@ -835,12 +918,13 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
     switchHits, riskSignals, quick, budget,
     has: {
       lines: fs.existsSync(at('lines.md')), places: fs.existsSync(at('places.md')), siblings: fs.existsSync(at('siblings.md')),
-      check: /\S/.test(readText(at('check.md'))), size: Boolean(size),
+      check: /\S/.test(readText(at('check.md'))), size: Boolean(size) && (splitPr === null || Boolean(prRec)),
       breaks: breakList.length > 0 && breakList.every((b) => b && String(b.find || '').length && b.put !== undefined && b.put !== ''),
     },
     open: { places: openCount(readText(at('places.md')), 'P'), siblings: openCount(readText(at('siblings.md')), 'SJ') + refusedJobs(readText(at('siblings.md')), dir) },
     siblingAdds: openSiblingNames(readText(at('siblings.md'))),
-    git: { head: head[1] || '', headTree: head[2] || '', tree, clean, changed: tracked > 0 || untracked > 0, ahead, untracked, foreign, foreignDirs: foreign ? foreignDirs(loose) : [] },
+    git: { head: head[1] || '', headTree: head[2] || '', branch: branchNow, tree, clean, changed: tracked > 0 || untracked > 0, ahead: prAhead, untracked, foreign, foreignDirs: foreign ? foreignDirs(loose) : [] },
+    splitTask: { pr: splitPr, why: splitWhy },
     // A short check after the last round is no round (review-brief.mjs nextCheck, 2026-11-25).
     // Review of light path A (2026-12-01, hole 8): the last check had the other engine's seat (a fix over the limit) and its
     // finished report is newer than that check; null when the last check had no such seat. Review round 2: the report of that
@@ -868,6 +952,13 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
     decisions, pushed,
     // 2026-12-08 (owner, last fix part 2, A2): the plan's place block and the places added after the go (plan-places.mjs).
     plan: dir ? planFacts(dir) : null,
+    // 2026-12-15 (owner, 1.5.0 item 38): the section "What this change rests on" (rests-on.mjs), for the stop before code.
+    restsOn: dir ? restsOnState(dir) : null,
+    // 2026-12-15 (owner, 1.5.0 item 48): what the change promises (promises.mjs), plain lines read for their marks only.
+    promises: dir ? promisesState(dir) : null,
+    // 2026-12-15 (owner, 1.5.0 item 43): the plan's behaviour list (behaviours.mjs), read for its form only: with every line
+    // "B<n>. given … when … then …" the tests-fix step starts two workers; else today's one-worker path, with the reason.
+    behaviours: dir ? readBehaviours(dir) : null,
     selfRead: dir ? selfReadFor(top, String((readJson(at(SELF_READ)) || {}).commit || ''), head[1] || '', head[2] || '') : '',
     // The change as sized now for the lane, when it was (review, task 1 PR): "ready" reads it, so it sizes once.
     sizedNow: judged && typeof judged === 'object' ? judged : null,
@@ -893,11 +984,16 @@ function foreignDirs(names) {
 // The one FOREIGN? text every tool prints (change-set.mjs foreignLine), then what it means here.
 const foreignLine = (f) => `${foreignText(f.git.foreignDirs)}\n(no proof record was read for this tree)`;
 
-export function nextLines(f) {
+export function nextLines(f, opts = {}) {
   if (!f.notesDir) return ['NEXT: no task here — run: node ' + q(`${GATE_DIR}/sanad.mjs`) + ' start --repo ' + q(f.top.replace(/\\/g, '/')) + ' --notes NOTES-DIR'];
   const steps = due(f);
   const out = [`NEXT — size ${f.size || 'not set (the small path until size.txt exists)'} · round ${f.round} · tree ${f.git.tree ? f.git.tree.slice(0, 10) : 'uncommitted work'}`];
   if (f.git.foreign) out.push(foreignLine(f));
+  // 2026-12-15 (owner, 1.5.0 item 23): while start found no git identity and git still has none, `next` says so first.
+  // `start` prints its own IDENTITY line and then these lines (opts.identity false): the line is said once there.
+  if (opts.identity !== false) {
+    try { const who = identityNextLine(f.top, f.notesDir); if (who) out.splice(1, 0, who); } catch { /* git unreadable: no line */ }
+  }
   out.push(...switchLines(f));
   // 2026-12-12 (owner, PR 2 item 6): past the budget is shown, never a stop.
   const b = f.budget || {};
@@ -1022,7 +1118,13 @@ export async function trustedFacts(f) {
   // Review (task 1 PR): a reviewer run counts only when its launch prompt names this task's notes folder; the other
   // engine's re-check report never fills its first-round seat.
   const prompts = inj.prompts instanceof Map ? inj.prompts : launchPrompts(f.session?.transcript);
-  const round = firstRound(seats, f.session?.reviews, f.notesDir ? otherReports(f.notesDir, f.engine, false, { firstRoundOnly: true }) : [], { since, prompts, notesDir: f.notesDir });
+  // 2026-12-16 (Codex recheck PR 113, family 24, round 2): on a split task a run or report counts only from the current
+  // PR's own first pin on (f.pins holds only its pins); none yet: none counts. Another PR's review never fills its seats.
+  const split = Boolean(f.splitTask && f.splitTask.pr !== null);
+  const prSince = split ? Math.max(since, Date.parse((f.pins[0] || {}).at || '')) : since;
+  let reports = f.notesDir ? otherReports(f.notesDir, f.engine, false, { firstRoundOnly: true }) : [];
+  if (split && reports.length) { const launched = reportLaunches(f.session?.transcript, f.notesDir); reports = reports.filter((t) => reportOfThisPr(t, prSince, launched, runs)); }
+  const round = firstRound(seats, f.session?.reviews, reports, { since: prSince, prompts, notesDir: f.notesDir });
   const tree = f.git.tree;
   // 2026-12-07 (owner, bench 10 problem 9): the round job's own record (run-record.mjs) for a round call the session shows
   // whose output went to a file; its receipt counts only beside the scanner's own pass of this tree in that folder (the
@@ -1085,11 +1187,20 @@ export async function readyItems(f) {
           : t.round.missing.length ? `${t.round.have} of ${t.round.need} first-round seat(s) of a ${t.size} change have a finished run launched for this task's notes folder: missing ${t.round.missing.join(', ')} (a re-check never fills a first-round seat)` : '';
   // Review of light path A (2026-12-01, hole 8): a fix over the limit is read by the other engine too; "ready" waits for its report.
   const otherWhy = f.otherRead === false ? `the other engine's read of the fix over the limit (check ${f.lastPin.round}) has no finished report in the notes folder yet: wait for it` : '';
-  const reviewDone = f.git.clean && t.review.ok && t.size && t.seats.length > 0 && Array.isArray(f.session?.reviews) && Number.isFinite(t.since) && !t.round.missing.length && !otherWhy;
+  // 2026-12-15 (owner, 1.5.0 item 48): "A broken promise blocks 'ready'." With promises in the plan (promises.md), the
+  // promise breaker's report for this very tree must hold every promise. It is no seat: the seats, the review store and the
+  // push guard are as before; the review item waits, as it waits for the other engine's read of a large fix.
+  // 2026-12-16 (Codex review PR 113, family 5): once code exists, a missing or unreadable promises.md holds it too.
+  const promiseWhy = breakerWhy(f.notesDir, f.git.headTree, { repo: f.top, base: f.base, code: f.git.ahead > 0 || f.git.changed });
+  // 2026-12-16 (Codex review PR 113, family 31, round 2): a re-check is done only when every seat of its pin reported on it
+  // (reviewReported, read at HEAD): three of four early reviewers reporting after the fix is not the re-check.
+  const recheckWhy = f.lastPin && f.lastPin.kind === 'recheck' && !f.reviewReported
+    ? `the re-check of round ${f.lastPin.round} has ${f.reviewSeats ? `${f.reviewSeats.have} of ${f.reviewSeats.need}` : 'not every'} seat(s) reported after the fix${f.pinAtHead ? '' : ' (its pin is not HEAD)'}: wait for every one` : '';
+  const reviewDone = f.git.clean && t.review.ok && t.size && t.seats.length > 0 && Array.isArray(f.session?.reviews) && Number.isFinite(t.since) && !t.round.missing.length && !otherWhy && !promiseWhy && !recheckWhy;
   // "go quick" (owner, light path A task 1): no review ran, so the list has no review and no notes item; the first line of
   // the output says the change was not reviewed.
   if (!f.quick) add('review', reviewDone, reviewDone ? `the review record holds an accepted REVIEW: PASS for HEAD, and each of the ${t.round.need} first-round seat(s) of a ${t.size} change (${t.seats.join(', ')}) has a finished run`
-    : [!f.git.clean ? 'uncommitted or untracked work: no review record can be for this tree' : !t.review.ok ? t.review.why : '', seatsWhy, otherWhy].filter(Boolean).join('; '));
+    : [!f.git.clean ? 'uncommitted or untracked work: no review record can be for this tree' : !t.review.ok ? t.review.why : '', seatsWhy, otherWhy, recheckWhy, promiseWhy].filter(Boolean).join('; '));
   // 2026-12-08 (owner, last fix part 2, A2): "Nothing is added after my go without asking me": a place added since the saved
   // plan (plan-places.mjs) with no owner's words naming it holds this item; it is not a new item, so the count stays.
   // 2026-12-12 (owner, PR 2 item 5, D5): such a place is no longer asked; it holds the item until the builder's safe
@@ -1149,20 +1260,55 @@ export async function readyItems(f) {
   if (t.override) for (const i of items) if (['review', 'suite', 'ticket lines'].includes(i.id)) { i.done = false; i.why = `${t.override}; ${i.why}`; }
   const body = readText(path.join(f.notesDir || '.', 'pr-body.md'));
   let bodyWhy = 'no pr-body.md in the notes folder', bodyOk = false;
-  if (body) {
+  // 2026-12-16 (Codex review PR 113, family 23): a split record that cannot be read holds this item, with one line naming it.
+  const seriesNow = await seriesOf(f.notesDir, f.splitTask);
+  if (seriesNow && seriesNow.error) bodyWhy = seriesNow.error;
+  else if (body) {
     const { check, placeholders, evidenceProblems, missingOneJob } = await import('./check-pr-body.mjs');
     const { keptWords } = await import('./one-job.mjs');
     const ev = evidenceProblems(body, f, evidenceBlock(f));
     // The kept-as-one-job line was checked only by the removed step: it is checked here now (review note 1).
     const kept = f.top ? keptWords(f.top) : '';
+    // 2026-12-15 (owner, 1.5.0 item 49): a split task's PR text opens with the series block of now (series.mjs). Its
+    // tool-written lines are left out of the parked-words check only when the block is exactly the block of now.
+    const series = seriesNow;
+    const seriesBad = series && !series.opens(body) ? ['the series block at the top is missing or not the block of now (run sanad.mjs pr-body)'] : [];
+    // Blank lines in its place, so the line numbers the check names stay the file's own.
+    const checked = series && series.opens(body) ? body.replace(/\r\n/g, '\n').replace(series.block.join('\n'), '\n'.repeat(series.block.length - 1)) : body;
     const bad = [...(missingOneJob(body, kept) ? [`no "One job: <why this is one PR>" line, and the user kept this change as one PR ("${kept}")`] : []),
-      ...check(body).map((x) => `parked line ${x.line}`), ...placeholders(body, { blockChecked: !ev.length }).map((x) => `placeholder on line ${x.line}`), ...ev];
+      ...seriesBad, ...check(checked).map((x) => `parked line ${x.line}`), ...placeholders(body, { blockChecked: !ev.length }).map((x) => `placeholder on line ${x.line}`), ...ev];
     // 2026-12-12 (owner, PR 3 item 7, R1): the PR text is checked here only (the check-pr-body step is gone), so this item
     // names every problem, never the first four.
     bodyOk = !bad.length; bodyWhy = bad.length ? `${bad.length} problem(s): ${bad.join('; ')}` : 'clean, the evidence block is for this tree';
   }
   add('PR text', bodyOk, bodyWhy);
   return items;
+}
+
+// 2026-12-15 (owner, 1.5.0 item 49): the series block of a split task (series.mjs), or null when the task is not split.
+// Loaded only when the PR text is read or written.
+// 2026-12-16 (Codex review PR 113, family 23): a split record that cannot be read (split.json, series.json: split.mjs
+// readSplit and series.mjs throw, naming the file) is never "not split": { error } holds the PR text item and pr-body.
+// 2026-12-16 (Codex recheck PR 113, rounds 2 and 3, fflow sanad.mjs:1239/2108): series.json is read by series.mjs readUrls,
+// which says any read error but a missing file. The block is the block of the PR the task was read for (`task`, the
+// facts' splitTask), never of a current PR read again later.
+async function seriesOf(notesDir, task) {
+  if (!notesDir || !task || task.pr === null || task.pr === undefined) return null;
+  const fail = (why) => ({ error: `the split task's record cannot be read: ${String(why).split(/\r?\n/)[0]}` });
+  if (task.pr === 0) return fail(task.why);
+  const { seriesBlock, opensWith, withBlock } = await import('./series.mjs');
+  let block;
+  try { block = seriesBlock(notesDir, task.pr); } catch (error) { return fail(error && error.message || error); }
+  return block ? { block, opens: (text) => opensWith(text, block), put: (text) => withBlock(text, block) } : null;
+}
+
+/** The PR text with `series` (seriesOf, read before any write) at its top. Returns the line to print, or ''. */
+function writeSeries(file, series) {
+  const text = readText(file);
+  if (!series || !text) return '';
+  if (series.opens(text)) return `PR TEXT: the series block at the top of ${file.replace(/\\/g, '/')} is the block of now`;
+  fs.writeFileSync(file, series.put(text));
+  return `PR TEXT: the series block of now is at the top of ${file.replace(/\\/g, '/')} (PR text of a split task)`;
 }
 
 /** What a push the owner ordered left open. A green CI run clears nothing here: only the record does. */
@@ -1293,7 +1439,7 @@ function parse(argv) {
   return o;
 }
 
-export const USAGE = 'Usage: sanad.mjs start --repo <repo> --notes <dir> [--base <ref>] [--engine claude|codex] [--ticket <file>] [--suite <words>] [--suite-ci <job>] [--receipts <dir>] [--names <a,b> [--data <owner.field>]] [--side <name> [--cwd <dir>] [--server] [--fix-files <a,b>] -- <test command>]\n       sanad.mjs round|end [--repo <repo>] [--notes <dir>]\n       sanad.mjs next|status|ready|owed|pr-body [--repo <repo>] [--notes <dir>] [--last] [--out <file>]\n       sanad.mjs self-read [--repo <repo>] [--notes <dir>] --found <what you found and fixed, or none>\n       sanad.mjs size [--repo <repo>] [--notes <dir>] --files <planned files> [--names <names>] [--up <size> --fact "<the fact the size check missed>" | --down <size> --words "<the owner\'s words>" [--transcript <session log>]]\n       sanad.mjs quick [--repo <repo>] [--notes <dir>] --words "<the owner\'s words at the plan stop>"\n       sanad.mjs remote [--repo <repo>] [--notes <dir>] --words "<the owner\'s words that ask for the second PC>"\n       sanad.mjs ci-answer --repo <repo> [--notes <dir>] --words "<the owner\'s whole reply: yes or no>"\n       sanad.mjs clean [--task] [--repo <repo>] [--keep <worktree>]';
+export const USAGE = 'Usage: sanad.mjs start --repo <repo> --notes <dir> [--base <ref>] [--engine claude|codex] [--ticket <file>] [--suite <words>] [--suite-ci <job>] [--receipts <dir>] [--names <a,b> [--data <owner.field>]] [--side <name> [--cwd <dir>] [--server] [--fix-files <a,b>] -- <test command>]\n       sanad.mjs round|end [--repo <repo>] [--notes <dir>]\n       sanad.mjs next|status|ready|owed|pr-body [--repo <repo>] [--notes <dir>] [--last] [--out <file>]\n       sanad.mjs self-read [--repo <repo>] [--notes <dir>] --found <what you found and fixed, or none>\n       sanad.mjs size [--repo <repo>] [--notes <dir>] --files <planned files> [--names <names>] [--up <size> --fact "<the fact the size check missed>" | --down <size> --words "<the owner\'s words>" [--transcript <session log>]]\n       sanad.mjs quick [--repo <repo>] [--notes <dir>] --words "<the owner\'s words at the plan stop>"\n       sanad.mjs remote [--repo <repo>] [--notes <dir>] --words "<the owner\'s words that ask for the second PC>"\n       sanad.mjs ci-answer --repo <repo> [--notes <dir>] --words "<the owner\'s whole reply: yes or no>"\n       sanad.mjs clean [--task] [--repo <repo>] [--keep <worktree>]\n       sanad.mjs push-check [--repo <repo>] [--base <integration branch>] [--remote <name>] [--session-log <file.jsonl>]';
 // The functions run-steps.mjs reads the task with, handed to it (an import of this entry module from inside its own
 // top-level await never settles).
 const SELF = { readFacts, loadNotesTools, fillSpecs, context, followFixFiles };
@@ -1335,6 +1481,9 @@ const MIN_FACT = 12;
 function saveSize(f, o, print) {
   if (!f.notesDir) { print('SANAD: no task for this work tree — run start first'); return 3; }
   if (typeof sizeTool?.sizeTask !== 'function') { print('SIZE: not saved — size-check.mjs could not be loaded'); return 3; }
+  // 2026-12-16 (Codex review PR 113, family 24): the record carries the split PR it is made under; with a split.json that
+  // cannot be read, no PR is known, so nothing is saved.
+  if (f.splitTask && f.splitTask.pr === 0) { print(`SIZE: not saved — ${f.splitTask.why}`); return 2; }
   const list = (s) => String(s || '').split(',').map((x) => x.trim()).filter(Boolean);
   const files = list(o.files), names = list(o.names);
   if (!files.length) { print('SIZE: not saved — give --files <the planned files, comma-separated>: the size check sizes the plan before code'); return 2; }
@@ -1353,13 +1502,20 @@ function saveSize(f, o, print) {
     if (SIZE_ORDER.indexOf(o.down) < 0 || SIZE_ORDER.indexOf(o.down) >= at) { print(`SIZE: not saved — --down needs a size below the size check's ${tool} (${SIZE_ORDER.slice(0, Math.max(0, at)).join(', ') || 'none'})`); return 2; }
     if (!words) { print('SIZE: not saved — sizing down needs the owner\'s words: --words "<the owner\'s words>"'); return 2; }
     // Review F8 (2026-12-12): short words count only as the owner's whole newest message in this repository's session.
-    const why = notesTool && typeof notesTool.shortWordsRefusal === 'function' ? notesTool.shortWordsRefusal(words, { repo: f.top, notes: f.notesDir, transcript: o.transcript })
+    // 2026-12-16 (owner, 1.5.0 item 29): as his yes to the question saved for the size-down (ask-yn --for size-down).
+    const why = notesTool && typeof notesTool.shortWordsRefusal === 'function' ? notesTool.shortWordsRefusal(words, { repo: f.top, notes: f.notesDir, transcript: o.transcript, for: 'size-down' })
       : words.length < 8 ? 'short words cannot be checked: notes.mjs could not be loaded' : '';
     if (why) { print(`SIZE: not saved — ${why}`); return 2; }
     saved = o.down; down = { to: o.down, words };
   }
   fs.writeFileSync(path.join(f.notesDir, 'size.txt'), saved + '\n');
-  fs.writeFileSync(path.join(f.notesDir, SIZE_RECORD), JSON.stringify({ tool, saved, mode: r.mode, ...(up ? { up } : {}), ...(down ? { down } : {}), files, names, at: new Date().toISOString() }, null, 2) + '\n');
+  // 2026-12-15 (owner, 1.5.0 item 10): the risk signals are kept, so the task report shows the aim of a medium task in a
+  // risky area (sanad-timer.mjs riskyArea reads `risk`).
+  const risk = riskOf(r);
+  // `pr`, `branch` and `head` (2026-12-16, family 24): the split PR this plan is for, the branch and the commit it was made on.
+  // Round 3: the branch and the commit always, so a record made before the split stays PR 1's (readFacts).
+  const pr = f.splitTask ? f.splitTask.pr : null, prOf = { ...(pr > 0 ? { pr } : {}), branch: f.git.branch, ...(f.git.head ? { head: f.git.head } : {}) };
+  fs.writeFileSync(path.join(f.notesDir, prFile(SIZE_RECORD, pr)), JSON.stringify({ tool, saved, mode: r.mode, ...(up ? { up } : {}), ...(down ? { down } : {}), ...(risk && risk.length ? { risk } : {}), files, names, ...prOf, at: new Date().toISOString() }, null, 2) + '\n');
   if (typeof sizeTool.format === 'function') print(sizeTool.format(r));
   print(up ? `SIZE UP: ${tool} → ${saved} — the fact the size check missed: ${up.fact}`
     : down ? `SIZE DOWN: ${tool} → ${saved} — the owner's words: "${down.words}"`
@@ -1368,9 +1524,9 @@ function saveSize(f, o, print) {
   // own "go quick" words are never replaced; a quick lane the setting took ends when the task no longer fits it.
   const upTo = quickUpToOf(f.top);
   const adv = laneAdvice({ size: saved, risk: riskOf(r), up, upTo });
-  const quickFile = path.join(f.notesDir, QUICK_RECORD), had = readJson(quickFile);
+  const quickFile = path.join(f.notesDir, prFile(QUICK_RECORD, pr)), had = readJson(quickFile);
   const ownWords = had && had.by !== 'setting' && String(had.words || '').trim();
-  if (adv.auto && !ownWords) fs.writeFileSync(quickFile, JSON.stringify({ words: `sanad.quickUpTo = ${upTo.value}`, by: 'setting', size: saved, at: new Date().toISOString() }, null, 2) + '\n');
+  if (adv.auto && !ownWords) fs.writeFileSync(quickFile, JSON.stringify({ words: `sanad.quickUpTo = ${upTo.value}`, by: 'setting', size: saved, ...prOf, at: new Date().toISOString() }, null, 2) + '\n');
   else if (!adv.auto && had && had.by === 'setting') {
     fs.rmSync(quickFile, { force: true });
     print(`QUICK: off — the quick lane your setting took no longer fits this ${saved} task; the full lane, with the review, is back`);
@@ -1438,7 +1594,9 @@ function saveQuick(f, o, print) {
   // Review of light path A (2026-12-01, hole 7): "No quick pass, keep both reviews" was saved as a go quick. Only words
   // that say "go quick" and hold no "no" or "not" are a go quick; anything else keeps the review.
   if (!isGoQuick(words)) { print('QUICK: not saved — --words needs the owner\'s own words at the plan stop that say "go quick", with no "no" or "not" in them; anything else keeps the review'); return 2; }
-  fs.writeFileSync(path.join(f.notesDir, QUICK_RECORD), JSON.stringify({ words, at: new Date().toISOString() }, null, 2) + '\n');
+  const pr = f.splitTask ? f.splitTask.pr : null;
+  if (pr === 0) { print(`QUICK: not saved — ${f.splitTask.why}`); return 2; }
+  fs.writeFileSync(path.join(f.notesDir, prFile(QUICK_RECORD, pr)), JSON.stringify({ words, ...(pr > 0 ? { pr } : {}), branch: f.git.branch, ...(f.git.head ? { head: f.git.head } : {}), at: new Date().toISOString() }, null, 2) + '\n');
   print(`QUICK: saved — "${words}": no review steps; ready and the PR text start with NOT REVIEWED`);
   return 0;
 }
@@ -1579,6 +1737,40 @@ export function unignoredNotes(notes) {
   return { top, folder, exclude };
 }
 
+// ---- 2026-12-15 (owner, 1.5.0 item 23): the git identity, at the start of the task ----------------------------------
+// "Check the git identity at the start of the task and ask then. Never set it without the owner." CLAUDE.md: commit with
+// the developer's own git identity; never change it; when none is set, stop and ask. Until now a missing identity was
+// found only at the commit. `start` reads user.name and user.email as git resolves them in the repository (any scope:
+// local, global, system, include), and only reads: nothing here runs `git config` with a value. Missing → one IDENTITY
+// line for the plan stop, which asks the owner to set it; set → the identity, once. The fact goes to <notes>/identity.json
+// so `next` can say it again until it is set (identityNextLine: it reads git again, so a set identity ends the line).
+export const IDENTITY_RECORD = 'identity.json';
+/** { name, email, missing: ['user.name'|'user.email', …] } as git resolves them in `top`. Reads only. */
+export function identityCheck(top) {
+  const name = String(git(top, ['config', '--get', 'user.name']) || '').trim();
+  const email = String(git(top, ['config', '--get', 'user.email']) || '').trim();
+  return { name, email, missing: [...(name ? [] : ['user.name']), ...(email ? [] : ['user.email'])] };
+}
+/** The IDENTITY line for an identityCheck answer. */
+export function identityLine(id) {
+  if (!id.missing.length) return `IDENTITY: ${id.name} <${id.email}>`;
+  const how = id.missing.map((k) => `\`git config ${k} "<${k === 'user.name' ? 'name' : 'email'}>"\``).join(' and ');
+  return `IDENTITY: no git ${id.missing.join('/')} is set for this repository — ask the owner to set it now (${how}); Sanad never sets it`;
+}
+function writeIdentityRecord(notes, id) {
+  const file = path.join(notes, IDENTITY_RECORD);
+  const temp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(temp, JSON.stringify({ version: 1, checkedAt: new Date().toISOString(), set: !id.missing.length, missing: id.missing }, null, 2) + '\n');
+  fs.renameSync(temp, file);
+}
+/** For `next`: the IDENTITY line while start recorded a missing identity and git still has none; '' otherwise. */
+export function identityNextLine(top, notes) {
+  const rec = notes ? readJson(path.join(notes, IDENTITY_RECORD)) : null;
+  if (!rec || rec.set !== false) return '';
+  const now = identityCheck(top);
+  return now.missing.length ? identityLine(now) : '';
+}
+
 function start(o) {
   if (!o.notes) throw new Error('start needs --notes <dir>');
   const top = git(o.repo, ['rev-parse', '--show-toplevel']);
@@ -1655,9 +1847,18 @@ function start(o) {
   try { pc = secondPcOf(top, notes); } catch { /* no second PC */ }
   const mode = pc.on ? modeLine(coreLimit({ cwd: top, host: pc.host }))
     : pc.host ? `MODE: one PC — ${pc.host} is saved; the owner did not ask for it in this task` : modeLine(coreLimit({ cwd: top }));
-  return [`START: task notes ${shown} for ${top} (base ${task.base || 'the integration branch'})`, engineLine, ...(probe ? [probe] : []), mode,
+  // 2026-12-15 (owner, 1.5.0 item 23): "Check the git identity at the start of the task and ask then. Never set it without
+  // the owner." Read only (git config, any scope); the fact is kept in the notes folder for `next` (identityNextLine).
+  const identity = identityCheck(top);
+  try { writeIdentityRecord(notes, identity); } catch { /* the line below still says it */ }
+  // 2026-12-15 (owner, 1.5.0 item 45): the setup facts saved once per repository (project-facts.mjs, in the state folder),
+  // reused when their source files did not change and learned again when they did; this task's use goes to
+  // <notes>/project-facts.json for its TASK REPORT line. A fact only informs the work: no check is skipped for it.
+  let facts = [];
+  try { facts = factsAtStart({ top, notes }).lines; } catch (e) { facts = [`FACTS: not read (${String(e && e.message).split('\n')[0]}); the task goes on`]; }
+  return [`START: task notes ${shown} for ${top} (base ${task.base || 'the integration branch'})`, engineLine, ...(probe ? [probe] : []), mode, identityLine(identity),
     `FILES in ${shown}: ticket-text.md (the ticket's words you save) · ticket.md (made by lines.mjs) · lines.md · check.md · places.md · siblings-report.md · siblings.md · breaks.json (one file, all sides) · proof logs: ${logs} (one per side) — use these names, the later steps read them`,
-    ...projectLines(project, GATE_DIR, { notes })];
+    ...projectLines(project, GATE_DIR, { notes }), ...facts];
 }
 
 // 2026-12-07 (owner, bench 10 problem 9): the round leaves its own record when it ends (run-record.mjs startRoundRecord):
@@ -1705,6 +1906,207 @@ async function roundMisuse(top, o) {
     `ROUND FORM: start it again with nothing before or after it (as a background shell job is fine; read its output when it ends): ${form}`];
 }
 
+// ---- 2026-12-15 (owner, 1.5.0 item 28): push-check ----------------------------------------------------------------
+// "Today one push took three questions. Sanad asked "push?", I said yes, then the guard blocked the push because two
+// leftover review notes needed an independent check, and it asked me again. Rule: every check the push needs runs before
+// the owner is asked. The owner is asked once, with everything already checked."
+//   node sanad.mjs push-check [--repo <repo>] [--base <integration branch>] [--remote <name>] [--session-log <file.jsonl>]
+// It runs the push guard itself (hooks/policy-guard.js, the program the host runs before every command) on the very push
+// it prints, with the guard's dry-run marker: the same code decides, so the dry run and the guard can never disagree. The
+// marker only keeps the guard from writing its review record and adds every check refusal to its answer (item 35: each
+// check, its state and the one command that produces it). With --base, the draft PR command is judged too; before the
+// push its one expected refusal (the branch is not on the remote yet) is left out, since the push makes it.
+// Prints either PUSH_READY and the exact commands, or one line per missing check with its command. It changes nothing.
+// Exit 0: ready. 1: not ready. 2: usage (no repository, no branch). 3: the guard could not answer.
+// `guard`: tests hand in their own runner of the guard; the default runs the real one.
+export const PUSH_READY = 'PUSH CHECK: ready — ask the owner once';
+const POLICY_GUARD = path.resolve(GATE_DIR, '..', '..', '..', 'hooks', 'policy-guard.js');
+export function askPushGuard({ command, cwd, transcriptPath, guardFile = POLICY_GUARD, timeoutMs = 60000 }) {
+  const input = { hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd, transcript_path: transcriptPath || '', session_id: transcriptPath ? path.basename(transcriptPath, '.jsonl') : '', tool_input: { command }, sanad_push_check: true };
+  const r = cp.spawnSync(process.execPath, [guardFile], { cwd, input: JSON.stringify(input), encoding: 'utf8', timeout: timeoutMs, windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
+  const none = { checks: [], denied: [], asked: [] };
+  if (r.error || r.status !== 0) return { decision: 'error', reason: `the push guard could not finish (${r.error ? r.error.code || r.error.message : `exit ${r.status}`})`, ...none };
+  const out = String(r.stdout || '').trim();
+  if (!out) return { decision: 'allow', reason: '', ...none };
+  try {
+    const o = JSON.parse(out), h = o.hookSpecificOutput || {}, d = o.sanad_push_check || {};
+    const list = (x) => (Array.isArray(x) ? x : []);
+    return { decision: h.permissionDecision === 'ask' ? 'ask' : h.permissionDecision === 'deny' ? 'deny' : 'error', reason: String(h.permissionDecisionReason || ''), checks: list(d.checks), denied: list(d.denied).map(String), asked: list(d.asked).map(String) };
+  } catch { return { decision: 'error', reason: 'the push guard gave an answer that cannot be read', ...none }; }
+}
+// ---- 2026-12-15 (owner, 1.5.0 item 50): the handed push pushes one commit ------------------------------------------
+// "When Sanad hands the owner a push command instead of pushing itself, it first makes the PR's commits one commit as
+// the "one commit per PR" rule says, so the command it hands over pushes a single commit."
+// push-check is where the push command is handed over, so it makes the one commit first, before it asks the guard.
+// 2026-12-16 (owner, PR 113 round 3: "fold only in the plain certain case, else no fold, with one line saying why"):
+//  - HEAD names the branch, at the commit pushCheck read (one git call, headNow); the branch is no production or
+//    integration branch (policy-guard.js isProd/isIntegration, and the branch git config sanad.integration names);
+//  - the work tree is clean;
+//  - the push remote is origin, with exactly one push URL (`git remote get-url --all --push origin`);
+//  - every remote answers `git ls-remote --heads`; no remote but origin has the branch; when origin has it, only the
+//    commits above origin's tip are folded (that tip must be in HEAD's history), so nothing pushed is ever rewritten;
+//  - else the base is the merge base with origin/<the integration branch integration.mjs resolves, as the push guard
+//    does>, never a task pointer;
+//  - no merge commit in the range, and the push guard already says ready on the commit (`ready`);
+//  - the new commit has the old tip's exact tree, the base as its only parent and the message of the oldest commit; the
+//    branch moves with `git update-ref refs/heads/<branch> <new> <old>` (a branch that moved fails it: nothing changes),
+//    and the old tip is kept under refs/sanad/before-one-commit/<branch>, with the command that puts it back.
+// It never pushes and never runs a git hook of the project. Returns { made, id (the new commit when made), lines }.
+const PROD_BRANCH = /^(main|master|prod|production|release(\/.+)?)$/i;   // policy-guard.js PROD_BRANCH, as it is there
+const INTEGRATION_BRANCH = /^(staging|develop|dev)$/i;                   // policy-guard.js INTEGRATION_BRANCH
+// 2026-12-16 (owner audit, item 28): the owner's block is only the push and the PR. A push of an id sets no upstream, so
+// Sanad sets it itself. 2026-12-17 (Codex review PR 113, round 4): it is set when push-check hands the push over, to the
+// push's own remote (<remote>/<branch>, replacing any other upstream, e.g. the integration branch ship's checkout tracks):
+// the push itself then moves that tracking ref to the pushed commit, so the PR command runs right after it, with no Sanad
+// step between. No other step sets an upstream (a branch Sanad handed no push for is never touched).
+function upstreamAtHandover(top, branch, remote) {
+  return git(top, ['config', `branch.${branch}.remote`, remote]) !== null && git(top, ['config', `branch.${branch}.merge`, `refs/heads/${branch}`]) !== null
+    ? `UPSTREAM: set — ${branch} tracks ${remote}/${branch}; the push below lands there, so the PR command runs right after it`
+    : `PUSH CHECK: the upstream could not be set (git config branch.${branch}.remote and .merge): after the push, set it as the PR guard names it`;
+}
+/** HEAD's commit id and the branch HEAD names ('' when detached), from one git call; null when not read. */
+function headNow(top) {
+  const [id, ref] = (git(top, ['rev-parse', 'HEAD^{commit}', '--symbolic-full-name', 'HEAD']) || '').split(/\r?\n/);
+  return /^[0-9a-f]{40,64}$/.test(id || '') ? { id, branch: /^refs\/heads\/./.test(ref || '') ? ref.slice(11) : '' } : null;
+}
+export function makeOneCommit(top, { branch, remote = 'origin', head = '', ready = null } = {}) {
+  const said = (why) => ({ made: false, id: '', lines: [`PUSH CHECK: one commit — left as it is: ${why}`] });
+  const now = headNow(top);
+  const id = head || (now ? now.id : '');
+  if (!/^[0-9a-f]{40,64}$/.test(id) || !branch) return said('no commit on a branch to read');
+  if (!now || now.branch !== branch || now.id !== id) return said(`HEAD is not ${branch} at ${id.slice(0, 10)}`);
+  const tree = git(top, ['rev-parse', '--verify', '--quiet', `${id}^{tree}`]);
+  if (!tree) return said('the tree of the commit cannot be read');
+  const named = git(top, ['config', '--get', 'sanad.integration']) || '';
+  if (PROD_BRANCH.test(branch) || INTEGRATION_BRANCH.test(branch) || (named && branch.toLowerCase() === named.toLowerCase())) return said(`${branch} is a production or integration branch: its commits are never rewritten`);
+  // The base: the integration branch the push guard itself resolves (integration.mjs integrationOf: the saved branch when
+  // origin has it, else the first of staging, develop, dev on origin), never a task pointer.
+  const integ = integrationOf(top).branch;
+  if (!integ) return said('no integration branch is saved (git config sanad.integration) or found on origin: the base of the one commit is not certain');
+  const baseRef = git(top, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${integ}^{commit}`]);
+  let start = baseRef ? git(top, ['merge-base', baseRef, id]) : '';
+  if (!start) return said(`no merge base with origin/${integ} here`);
+  let from = `the merge base with origin/${integ}`;
+  const since = () => (git(top, ['rev-list', '--reverse', `${start}..${id}`]) || '').split(/\r?\n/).filter(Boolean);
+  if (since().length < 2) return { made: false, id: '', lines: [] };
+  if (remote !== 'origin') return said(`the push remote is ${remote}, not origin`);
+  const urls = (git(top, ['remote', 'get-url', '--all', '--push', 'origin']) || '').split(/\r?\n/).filter(Boolean);
+  if (urls.length !== 1) return said(`origin has ${urls.length} push URLs: the one place the push goes is not certain`);
+  // 2026-12-16 (owner audit, item 50): a branch origin already has is folded only above origin's tip, so nothing already
+  // pushed is rewritten and the push stays a plain fast-forward; another remote that has the branch stops the fold.
+  for (const r of (git(top, ['remote']) || 'origin').split(/\r?\n/).filter(Boolean)) {
+    const asked = cp.spawnSync('git', ['ls-remote', '--heads', r, branch], { cwd: top, encoding: 'utf8', windowsHide: true, timeout: 30000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+    if (asked.error || asked.status !== 0) return said(`${r} did not answer whether it has ${branch} (git ls-remote)`);
+    const tip = (String(asked.stdout || '').split(/\r?\n/).find((l) => l.split('\t')[1] === `refs/heads/${branch}`) || '').split('\t')[0];
+    if (!tip) continue;
+    if (r !== 'origin') return said(`${r} already has ${branch}: its pushed commits are never rewritten`);
+    if (git(top, ['merge-base', '--is-ancestor', tip, id]) === null) return said(`origin has ${branch} at ${tip.slice(0, 10)}, which is not in the history of ${id.slice(0, 10)} here: what is pushed is never rewritten`);
+    start = tip; from = `origin's ${branch} (${tip.slice(0, 10)}, already pushed)`;
+  }
+  const commits = since();
+  if (commits.length < 2) return { made: false, id: '', lines: [] };
+  if (git(top, ['status', '--porcelain']) !== '') return said(`${commits.length} commits since ${from}, and the work tree has uncommitted or untracked work (or its state cannot be read): commit or put it aside first, then run push-check again`);
+  if ((git(top, ['rev-list', '--merges', `${start}..${id}`]) ?? 'x').trim()) return said(`${commits.length} commits since ${from}, and one is a merge commit (or the range cannot be read): one plain commit in their place would drop the merge`);
+  if (typeof ready !== 'function' || ready(id) !== true) return said('the push guard does not say ready on this commit yet: run the checks below on it, then push-check again');
+  const first = (git(top, ['rev-list', '--reverse', '--no-merges', `${start}..${id}`]) || '').split(/\r?\n/).filter(Boolean)[0];
+  const message = first ? git(top, ['log', '-1', '--format=%B', first]) : null;
+  if (!message || !message.trim()) return said('the message of the first commit cannot be read');
+  const made = cp.spawnSync('git', ['commit-tree', tree, '-p', start, '-F', '-'], { cwd: top, input: message.replace(/\s+$/, '') + '\n', encoding: 'utf8', windowsHide: true });
+  const one = made.status === 0 ? String(made.stdout || '').trim() : '';
+  if (!/^[0-9a-f]{40,64}$/.test(one)) return said(`git could not make the one commit (${String(made.stderr || '').split(/\r?\n/)[0] || `exit ${made.status}`}); set your git identity or signing, then run push-check again`);
+  if (git(top, ['rev-parse', `${one}^{tree}`]) !== tree) return said('the one commit would not have the same files');
+  if ((headNow(top) || {}).branch !== branch) return said(`HEAD no longer names ${branch}: nothing is moved`);
+  if (git(top, ['update-ref', `refs/sanad/before-one-commit/${branch}`, id]) === null) return said('the old tip could not be kept');
+  if (git(top, ['update-ref', '-m', 'sanad push-check: one commit per PR', `refs/heads/${branch}`, one, id]) === null) return said('the branch moved while push-check ran');
+  const slashTop = top.replace(/\\/g, '/');
+  return { made: true, id: one, lines: [
+    `PUSH CHECK: one commit — made: the ${commits.length} commits since ${from} are now one commit ${one.slice(0, 10)}, with the same tree ${tree.slice(0, 10)} and the message of ${first.slice(0, 10)} ("${message.split(/\r?\n/)[0]}"); the push sends this one commit`,
+    `PUSH CHECK: the old commits are kept; to put them back: git -C ${q(slashTop)} reset --soft ${id}`,
+  ] };
+}
+
+export async function pushCheck(argv, print = (line) => process.stdout.write(line + '\n'), { guard = askPushGuard } = {}) {
+  const opt = (k) => { const i = argv.lastIndexOf(k); return i >= 0 && i + 1 < argv.length ? String(argv[i + 1]) : ''; };   // the last one counts
+  const top = git(path.resolve(opt('--repo') || '.'), ['rev-parse', '--show-toplevel']);
+  if (!top) { print(`PUSH CHECK: no git repository at ${(opt('--repo') || '.').replace(/\\/g, '/')}`); return 2; }
+  // 2026-12-16 (Codex review PR 113, family 21; round 2: one git call): HEAD is read once, as a commit id with the branch it
+  // names; the guard judges a push of that id, and the handed command pushes that very id (`git push <remote>
+  // <id>:refs/heads/<branch>`), never whatever the branch holds when the owner runs it.
+  const start = headNow(top);
+  if (!start) { print('PUSH CHECK: no commit on this branch to push'); return 2; }
+  const branch = start.branch, headId = start.id;
+  if (!branch) { print('PUSH CHECK: no branch is checked out: check out the feature branch first'); return 2; }
+  let log = opt('--session-log');
+  if (!log) { try { log = (await import('./note-check.mjs')).transcriptCandidates(top)[0] || ''; } catch { log = ''; } }
+  const slashTop = top.replace(/\\/g, '/');
+  const remote = opt('--remote') || 'origin';
+  const pushOf = (id) => `git -C ${q(slashTop)} push ${q(remote)} ${q(`${id}:refs/heads/${branch}`)}`;
+  // The task's base ref (origin/staging) names the same branch as the PR base (staging).
+  const base = opt('--base').replace(new RegExp(`^(?:refs/remotes/)?${remote.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/`), '');
+  const pr = base ? `cd ${q(slashTop)} && gh pr create --draft --base ${q(base)} --title "<the PR title>" --body-file <the PR text file>` : '';
+  // The guard's answer on a push of one commit id (and on the PR, with --base): the lines it leaves, and its prompts.
+  const judge = (id) => {
+    const answers = [{ what: 'push', a: guard({ command: pushOf(id), cwd: top, transcriptPath: log }) }];
+    // The PR is judged with plain words for the title and the body: the guard reads only its flags.
+    if (pr) answers.push({ what: 'pr', a: guard({ command: `cd ${q(slashTop)} && gh pr create --draft --base ${q(base)} --title t --body b`, cwd: top, transcriptPath: log }) });
+    const lines = [], asks = [];
+    let broken = false;
+    for (const { what, a } of answers) {
+      if (a.decision === 'error') { broken = true; lines.push(`PUSH CHECK: the push guard could not answer — ${a.reason}. Run: this push-check again`); continue; }
+      if (a.decision === 'ask') { asks.push(...(a.asked.length ? a.asked : [a.reason])); continue; }
+      if (a.decision !== 'deny') continue;
+      // Before the push, the PR's only expected refusal is its missing remote branch: the push makes it.
+      const checks = a.checks.filter((c) => !(what === 'pr' && c && c.kind === 'upstream'));
+      // One line per command: two checks that one command produces (the gate line after a review line) are run once.
+      // 2026-12-16 (Codex review PR 113, hooks builder): "Run:" only for a command the guard marks runnable as written
+      // (run: true); an empty command is a next step, a command with a <…> is a form to fill in, any other is shown only.
+      const seen = new Set(lines.map((l) => l.replace(/^.*?\. (?:Run|Next|Command form \(fill in each <…> first\)|Command): /, '')));
+      for (const c of checks) {
+        const command = String(c.command || '');
+        const run = command ? `${command}${c.after ? ` (${c.after})` : ''}` : String(c.after || '');
+        if (seen.has(run)) continue;
+        seen.add(run);
+        const label = c.run === true && command ? 'Run' : !command ? 'Next' : /<[^<>]*>/.test(command) ? 'Command form (fill in each <…> first)' : 'Command';
+        lines.push(`PUSH CHECK: ${c.state} — ${c.check}. ${label}: ${run}`);
+      }
+      // A refusal that is no check (a refused push form, a target) is printed as the guard wrote it, first line only.
+      const plain = a.denied.filter((t) => !/ Check: /.test(t) && !/^Missing: /.test(t));
+      const shown = a.reason.replace(/^Blocked by policy-guard: /, '');
+      if (!a.denied.includes(shown) && !/ Check: /.test(shown)) plain.push(shown);   // e.g. the guard ran out of time
+      for (const t of plain) lines.push(`PUSH CHECK: refused — ${String(t).split(/\r?\n/)[0]}`);
+    }
+    return { lines: [...new Set(lines)], asks, broken };
+  };
+  // 2026-12-15 (owner, 1.5.0 item 50): the PR's commits become one commit (makeOneCommit). 2026-12-16 (family 21): only
+  // after the guard already says ready on the current HEAD; after folding the guard is asked again, on the new id.
+  let id = headId, verdict = judge(headId);
+  const folded = makeOneCommit(top, { branch, remote, head: headId, ready: () => !verdict.lines.length && !verdict.broken });
+  for (const l of folded.lines) print(l);
+  if (folded.made) { id = folded.id; verdict = judge(id); }
+  const push = pushOf(id);
+  print(`PUSH CHECK: ${branch} at ${id.slice(0, 10)}, tree ${(git(top, ['rev-parse', `${id}^{tree}`]) || '').slice(0, 10)}; session log ${log ? log.replace(/\\/g, '/') : 'none found'}`);
+  const { lines: uniq, asks, broken } = verdict;
+  const end = headNow(top);
+  if (!end || end.branch !== branch || end.id !== id) {
+    // Codex fflow sanad.mjs:1956: a refusal changes nothing, so a branch folded here goes back to its old tip (only while it
+    // still holds the one commit: update-ref with the old value).
+    const back = folded.made && git(top, ['update-ref', '-m', 'sanad push-check: put back', `refs/heads/${branch}`, headId, id]) !== null;
+    print(`PUSH CHECK: not ready — HEAD moved while push-check ran (now ${end ? `${end.branch || 'no branch'} at ${end.id.slice(0, 10)}` : 'not read'}): no push command is handed over${back ? `; ${branch} is back at ${headId.slice(0, 10)}` : ''}; run push-check again`);
+    return 1;
+  }
+  if (uniq.length) {
+    print(`PUSH CHECK: not ready — ${uniq.length} thing(s) left. Run each command below yourself, then run this push-check again; ask the owner nothing until it says ready.`);
+    for (const l of uniq) print(l);
+    return broken ? 3 : 1;
+  }
+  print(PUSH_READY);
+  print(upstreamAtHandover(top, branch, remote));
+  print(`PUSH COMMAND: ${push}`);
+  if (pr) print(`PR COMMAND: ${pr}`);
+  for (const t of [...new Set(asks)]) print(`PUSH CHECK: the host will also show its own permission prompt — ${t}; say so in the one question`);
+  return 0;
+}
+
 export async function main(argv, print = (line) => process.stdout.write(line + '\n'), { sessionNotes, trust, notesTools } = {}) {
   // 2026-12-07 (speed part 1, the end command): notes.mjs verdict --gate runs ready through this main while notes.mjs is
   // still the entry module; importing it again here waited for itself and the process ended with exit 13. It hands its
@@ -1712,6 +2114,8 @@ export async function main(argv, print = (line) => process.stdout.write(line + '
   if (notesTools) { notesTool ||= notesTools.notes || null; noteCheck ||= notesTools.noteCheck || null; }
   // 2026-12-08 (owner, install-scope part 5): a merged task cleans up after itself; worktree-clean.mjs reads its own options.
   if (argv[0] === 'clean') return (await import('./worktree-clean.mjs')).main(argv.slice(1), print);
+  // 2026-12-15 (owner, 1.5.0 item 28): the push check reads its own options (pushCheck, above).
+  if (argv[0] === 'push-check') return pushCheck(argv.slice(1), print);
   let o;
   try { o = parse(argv); } catch (error) { process.stderr.write(`SANAD: ${error.message}\n${USAGE}\n`); return 2; }
   if (!['start', 'next', 'status', 'ready', 'owed', 'pr-body', 'self-read', 'size', 'quick', 'remote', 'ci-answer', 'round', 'end'].includes(o.cmd)) { process.stderr.write(USAGE + '\n'); return 2; }
@@ -1725,7 +2129,7 @@ export async function main(argv, print = (line) => process.stdout.write(line + '
       for (const l of start(o)) print(l);
       return (await import('./run-steps.mjs')).runCommand('start', { repo: o.repo, notes: o.notes, names: o.names, data: o.data, sanad: SELF }, print);
     }
-    if (o.cmd === 'start') { for (const l of [...start(o), ...nextLines(readFacts({ repo: o.repo, notes: path.resolve(o.notes) }))]) print(l); return 0; }
+    if (o.cmd === 'start') { for (const l of [...start(o), ...nextLines(readFacts({ repo: o.repo, notes: path.resolve(o.notes) }), { identity: false })]) print(l); return 0; }
     const ask = { repo: path.resolve(o.repo), notes: o.notes ? path.resolve(o.notes) : '', last: Boolean(o.last), deep: o.cmd !== 'next', ...(sessionNotes ? { sessionNotes } : {}), ...(trust ? { trust } : {}) };
     if (ask.deep && !sessionNotes) await loadNotesTools();
     let f = readFacts(ask);
@@ -1757,6 +2161,10 @@ export async function main(argv, print = (line) => process.stdout.write(line + '
       print(`OWED: ${owed.items.length} item(s) open after the push the user ordered ("${String(owed.decision.words).trim().slice(0, 120)}"). A green CI run clears none of them.`);
       return owed.items.length ? 1 : 0;
     }
+    // 2026-12-16 (Codex recheck PR 113, family 23, round 2): a split record that cannot be read stops pr-body before it
+    // writes anything (exit 1), with one line naming the file. Round 3 (fflow :2099): this one read is the block written below.
+    const series = o.cmd === 'pr-body' ? await seriesOf(f.notesDir, f.splitTask) : null;
+    if (series && series.error) { print(`PR TEXT: not written — ${series.error}`); return 1; }
     await trustedFacts(f);   // the evidence block's suite line comes from the trusted reading (review, task 1 PR)
     const block = evidenceBlock(f);
     if (f.quick) print(quickLine(f));
@@ -1764,6 +2172,7 @@ export async function main(argv, print = (line) => process.stdout.write(line + '
     for (const l of block) print(l);
     if (o.cmd === 'pr-body') print(`(${timeLine(f)})`);
     if (o.cmd === 'pr-body' && !o.out && f.notesDir) print(writePrBody(path.join(f.notesDir, 'pr-body.md'), block));
+    if (o.cmd === 'pr-body' && !o.out && f.notesDir) { const s = writeSeries(path.join(f.notesDir, 'pr-body.md'), series); if (s) print(s); }
     if (o.cmd === 'pr-body' && f.notesDir) { const t = timerReport(f.notesDir).split('\n').pop(); if (t && !/no marks/.test(t)) print(`(timer, for the task-metrics line: ${t.trim()})`); }
     return 0;
   } catch (error) {

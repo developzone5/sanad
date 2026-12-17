@@ -1,6 +1,7 @@
 // 2026-11-12: a check that runs over ssh inside the test machine's one shared clone must be bound to the
 // code that clone holds. Before, the receipt was bound to the local folder only: when another task put
 // its code on the test machine (before or during the run), the run still "passed" for this folder.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -167,4 +168,26 @@ test('withPinnedNode: a POSIX clone, no pinned folder, and a folder with a shell
   const told = [];
   assert.equal(withPinnedNode(same, remote, '/opt/no%de/node', (l) => told.push(l)), same);
   assert.match(told[0], /holds a sign the shell reads/);
+});
+
+// 2026-12-16 (Codex review PR 113, family 11, evidence.mjs:495): an ssh run whose processes may still be alive after it
+// ended keeps the second PC locked (a kept lock file under that machine's name), never this PC: the run there is what
+// may still be going. The command ends after 0.3 s while a helper outside its tree keeps its output open for 25 s, so
+// the stop cannot be confirmed whichever comes first (its end or the 2 s limit); the helper ends by itself.
+test('family 11: an ssh run that may still be alive keeps the second PC locked, not this PC', async () => {
+  const { lockDir, THIS_PC } = await import('../scripts/test-machine-lock.mjs');
+  const kept = (host) => { try { return fs.readdirSync(lockDir(host)).filter((n) => n.startsWith('kept-')); } catch { return []; } };
+  const { repo, win } = fixture();
+  const tree = await localTree(repo);
+  const holdsOutput = `require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 25000)'], { stdio: 'inherit', detached: true, cwd: require('os').tmpdir() }); setTimeout(() => process.exit(0), 300);`;
+  const said = [], limit = 2000;
+  try {
+    const result = await runCommand({ executable: ssh, args: ['-e', holdsOutput, 'pc2', `cd /d ${win}\\Server && dotnet test`], cwd: repo, outputRoot: root,
+      timeoutMs: limit, note: (l) => said.push(l), remoteProbe: () => ({ tree, dirty: '' }) });
+    assert.equal(result.status, 'failed', result.reason);
+    assert.equal(result.leftAlive, true);
+    assert.equal(kept('pc2').length, 1, 'the second PC is kept locked');
+    assert.deepEqual(kept(THIS_PC), [], 'this PC is not the one kept locked');
+    assert.ok(said.some((l) => l.startsWith('LOCK KEPT: ') && l.includes(kept('pc2')[0])), said.join('\n'));
+  } finally { for (const n of kept('pc2')) fs.rmSync(path.join(lockDir('pc2'), n), { force: true }); }
 });

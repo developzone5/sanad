@@ -15,7 +15,8 @@
 #     ssh <alias> "cd /d <folder-on-remote>\<subfolder> && <command>"
 # Prints SYNCED <alias>:<path> <commit> tree <tree> (exit 0), or NO-REMOTE (3: run locally),
 # REMOTE-DOWN (4: run on this machine and say so in one line), REMOTE-DIRTY (5), FAILED (1),
-# REMOTE-BUSY (11: another task's check or browser-check app uses the folder now; wait or stop it).
+# REMOTE-BUSY (11: another task's check or browser-check app uses the folder now; wait or stop it),
+# 12 (a service this task started there could not start: one "REMOTE SERVICES: ... the run was not started" line).
 # A fetch on the remote that fails is tried once more after 5 s; it prints RETRY: <what> on <alias> (stderr).
 # 2026-11-06: the user's desktop ran a full suite at a third of its speed with timeouts: the remote machine first.
 # 2026-12-04 (owner): "if the other PC does not answer, the work runs here as today, with one line that says so".
@@ -79,6 +80,22 @@ fetch_twice() { # <what, for the RETRY line> <command run there>
 # this work folder's alone: only a check in it counts, never the app (2026-12-06).
 busy=$(node "$here/remote-busy.mjs" "$top" "$host" "$target" ${tdir:+--checks-only} 2>/dev/null || true)
 [ -z "$busy" ] || { echo "REMOTE-BUSY: $busy"; exit 11; }
+
+# 2026-12-15 (owner, 1.5.0 item 37): "before every run on the second PC, the tool checks that the services this task
+# started are up, starts the stopped ones, and holds them for the length of the run, by itself. A run never starts against
+# a stopped service; if a service cannot be started, the run is not started and one line says which service and why." A
+# sync comes right before a run there (a proof, a pre-review, the suite), so it asks remote-services.sh first. Its hold:
+# SANAD_SERVICES_HOLD_MINUTES (the caller's run length), else 120 minutes. A service that cannot start stops the sync
+# before anything is sent (exit 12): no SYNCED line, so no run starts on it. A task that started no service there pays one
+# node call.
+# 2026-12-16 (Codex review PR 113, family 17, B13): the length goes on only when the caller gave it; without it
+# remote-services.sh holds its default and its line says the run's length was not given (it never claims to cover the run).
+hold_args=()
+[ -z "${SANAD_SERVICES_HOLD_MINUTES:-}" ] || hold_args=(--hold "$SANAD_SERVICES_HOLD_MINUTES")
+svc=$(cd "$top" && bash "$here/remote-services.sh" ${hold_args[@]+"${hold_args[@]}"} 2>&1); svc_rc=$?
+svc=$(printf '%s' "$svc" | tr -d '\r')
+[ -z "$svc" ] || printf '%s\n' "$svc"
+[ "$svc_rc" -eq 0 ] || exit 12
 
 # One sync at a time from this machine (2026-11-11: two proofs started together, the server's and the page's,
 # shared the bundle's file name and the run ref; one deleted the bundle the other was fetching: "FAILED: fetch
@@ -144,8 +161,13 @@ git -C "$top" add -A -- . 2>/dev/null || { echo "FAILED: could not read the work
 tree=$(git -C "$top" write-tree) || { echo "FAILED: write-tree"; exit 1; }
 unset GIT_INDEX_FILE
 head=$(git -C "$top" rev-parse HEAD)
+# 2026-12-15 (owner, 1.5.0 item 24): "The snapshot sent to the second PC uses a throwaway identity." The snapshot commit is
+# made with this fixed identity, set only for the one commit-tree command below (never in git config), so the owner's
+# name is never on it. hooks/precommit-guard.js refuses any commit or push that carries it, so it never lands on the
+# owner's branch. The same literal is SNAPSHOT_IDENTITY in second-pc.mjs and precommit-guard.js (checked by a test).
+snap_name="sanad-snapshot"; snap_email="sanad-snapshot@invalid"
 if [ "$tree" = "$(git -C "$top" rev-parse 'HEAD^{tree}')" ]; then commit=$head
-else commit=$(git -C "$top" commit-tree "$tree" -p "$head" -m "sanad remote run (uncommitted work)") || { echo "FAILED: commit-tree"; exit 1; }; fi
+else commit=$(GIT_AUTHOR_NAME="$snap_name" GIT_AUTHOR_EMAIL="$snap_email" GIT_COMMITTER_NAME="$snap_name" GIT_COMMITTER_EMAIL="$snap_email" git -C "$top" commit-tree "$tree" -p "$head" -m "sanad remote run (uncommitted work)") || { echo "FAILED: commit-tree"; exit 1; }; fi
 
 # The remote fetches the integration branch itself; the bundle carries only what it lacks.
 # Files there that are not in git count too (2026-11-12): the checkout below keeps them, and a leftover

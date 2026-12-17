@@ -1,4 +1,5 @@
 // The attack on the one-proof-per-round release (2026-11-23): one test per finding that a unit can hold.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

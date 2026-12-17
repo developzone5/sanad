@@ -4,6 +4,7 @@
 // Codex's default. ... Do the same check for the Claude roles: newest model of the role's tier."
 // The real codex is never run: the list comes from a JSON file (SANAD_CODEX_MODELS_FILE) or a fake codex
 // (SANAD_CODEX_BIN), and the daily copy is kept in a temp state folder (SANAD_STATE_DIR).
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

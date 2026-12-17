@@ -2,6 +2,7 @@
 // task". A reply of any length counts (one word as "go", "yes", "ok", "keep"): short words count only as the owner's
 // whole newest message, so "go" inside "do not go" never counts. The one-job size check asks nothing mid-task: the work
 // goes on as one job by default and the question waits for the end list. An end-list item waits with its safe default.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -70,14 +71,40 @@ test('D5: short words count only as the owner\'s whole newest message; longer wo
   assert.equal(ownerTyped('keep it as one job', { transcript: sessionLog(['ok. keep it as one job, thanks']) }), true);
 });
 
+// 2026-12-16 (Codex review PR 113, family 28): a one-word reply is a decision only as the owner's plain yes to Sanad's own
+// saved yes/no question ("Keep it as one job?"), typed right after the message that ends with it; "keep" is no yes word,
+// so it is not sure now. The log's times come after the question is saved.
+// 2026-12-16 (Codex review PR 113, family 28, round 2): the question is saved for the decision it asks (--for one-job).
+function askedLog(notes, question, turns) {
+  const saved = run(fresh('cwd'), ['ask-yn', '--question', question, '--for', 'one-job', '--notes', notes]);
+  assert.equal(saved.status, 0, saved.stdout + saved.stderr);
+  const base = Date.now() + 2000;
+  const file = path.join(fresh('log'), 'session.jsonl');
+  fs.writeFileSync(file, turns.map(([who, text], i) => JSON.stringify(who === 'sanad'
+    ? { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] }, timestamp: new Date(base + i * 1000).toISOString() }
+    : { type: 'user', message: { role: 'user', content: text }, timestamp: new Date(base + i * 1000).toISOString(), origin: { kind: 'human' }, userType: 'external', promptId: 'p' + i }) + '\n').join(''));
+  return file;
+}
 test('D5: decide takes a one-word reply for the one-job question; words the owner did not type are refused', () => {
-  const notes = fresh('notes');
+  const ONE_JOB_Q = 'Keep it as one job?';
   const cwd = fresh('cwd');
-  const ok = run(cwd, ['decide', '--kind', 'one-job', '--words', 'keep', '--notes', notes, '--transcript', sessionLog(['split it?', 'keep'])]);
+  const decisionsOf = (notes) => (fs.existsSync(path.join(notes, 'decisions.json')) ? JSON.parse(fs.readFileSync(path.join(notes, 'decisions.json'), 'utf8')).decisions : []);
+  const yes = fresh('notes');
+  const ok = run(cwd, ['decide', '--kind', 'one-job', '--words', 'yes', '--notes', yes, '--transcript', askedLog(yes, ONE_JOB_Q, [['sanad', '450 logic lines.\n' + ONE_JOB_Q], ['owner', 'yes']])]);
   assert.equal(ok.status, 0, ok.stdout + ok.stderr);
-  const no = run(cwd, ['decide', '--kind', 'one-job', '--words', 'keep', '--notes', notes, '--transcript', sessionLog(['keep', 'no, split it'])]);
+  assert.deepEqual(decisionsOf(yes).map((d) => [d.kind, d.words, d.question]), [['one-job', 'yes', ONE_JOB_Q]]);
+  // "keep" typed right after the question is no plain yes: not sure, nothing written.
+  const keepWord = fresh('notes');
+  const kept = run(cwd, ['decide', '--kind', 'one-job', '--words', 'keep', '--notes', keepWord, '--transcript', askedLog(keepWord, ONE_JOB_Q, [['sanad', ONE_JOB_Q], ['owner', 'keep']])]);
+  assert.equal(kept.status, 1, kept.stdout + kept.stderr);
+  assert.match(kept.stderr, /^NOT SURE: ask the owner once more/m);
+  assert.deepEqual(decisionsOf(keepWord), []);
+  // A yes the owner then overtook with another message is refused.
+  const notes = fresh('notes');
+  const no = run(cwd, ['decide', '--kind', 'one-job', '--words', 'yes', '--notes', notes, '--transcript', askedLog(notes, ONE_JOB_Q, [['sanad', ONE_JOB_Q], ['owner', 'yes'], ['owner', 'no, split it']])]);
   assert.equal(no.status, 1, no.stdout + no.stderr);
   assert.match(no.stderr, /^REFUSED: these words are not in any message the owner typed/m);
+  assert.deepEqual(decisionsOf(notes), []);
 });
 
 test('D5: the one-job check asks nothing mid-task: over the line it goes on as one job and the question waits for the end list', async () => {
@@ -85,7 +112,7 @@ test('D5: the one-job check asks nothing mid-task: over the line it goes on as o
   const r = verdict({ lines: 450, codeFiles: 12 }, '');
   assert.doesNotMatch(r.text, /Ask the user/);
   assert.match(r.text, /Not asked now \(no question in the middle of a task\): the work goes on as one job by default\./);
-  assert.match(r.text, /END LIST: ask the user "Split it, or keep it as one job\?"/);
+  assert.match(r.text, /END LIST: ask the user "Keep it as one job\?"/);
   // The checks before review read it as a pass with the safe default saved (pre-review.mjs oneJobView).
   const v = await preReview.oneJobView({ code: r.code, out: r.text }, fresh('notes'));
   assert.equal(v.code, 0);

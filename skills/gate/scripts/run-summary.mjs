@@ -18,6 +18,7 @@ const TOTALS = [
   /^\s*(?:Passed|Failed)!\s+-\s/,           // dotnet test
   /^\s*Total tests:\s*\d/,                  // dotnet (older output)
   /^ℹ (?:tests|pass|fail) \d+$/,            // node --test
+  /^# (?:tests|pass|fail) \d+$/,            // node --test, TAP (its output is not a terminal)
 ];
 const FAILS = [
   /^\s*FAIL\s+\S/,                          // vitest / jest: FAIL  src/a.test.ts > name
@@ -25,6 +26,7 @@ const FAILS = [
   /^\s*Failed\s+\S.*\[[^\]]*\]\s*$/,        // dotnet: Failed Ns.Class.Test [12 ms]
   /\[FAIL\]/,                               // xunit console
   /^\s*✖\s+\S/,                             // node --test
+  /^not ok \d+(?!.*#\s*(?:TODO|SKIP)\b)/,   // node --test, TAP (a TODO or SKIP one is no failure)
   /^\s*(?:Error|AssertionError|TestingLibraryElementError|Expected|Received|expected)\b.{0,200}$/, // the first reason lines
 ];
 const MAX_FAILS = 30;
@@ -179,6 +181,9 @@ export function testCount(receipt) {
   // the rerun's passed tests take the place of the first run's failed ones.
   const again = receipt && receipt.retired && receipt.retired.rerunStdout ? countLog(read(receipt.retired.rerunStdout)) : null;
   if (sum && again && again.failed === 0) { const fixed = Math.min(sum.failed, again.passed); sum.failed -= fixed; sum.passed += fixed; }
+  // 2026-12-16 (Codex review PR 113, family 3, round 3): no failure is credited as old. A receipt an earlier 1.5.0 build
+  // saved as passed with `oldFailures` on it counts at least one failed test, whatever its logs say or if they are gone.
+  if (receipt && receipt.oldFailures !== undefined) return { passed: sum ? sum.passed : 0, failed: Math.max(1, sum ? sum.failed : 0), total: sum ? sum.total : 0 };
   return sum;
 }
 

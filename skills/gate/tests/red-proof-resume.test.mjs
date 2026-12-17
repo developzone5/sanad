@@ -3,6 +3,7 @@
 // at once in the proof record (writeBreakResult), for the exact code tree the run tested. A machine or database
 // failure takes back what its run saved. A second start on the same tree runs only the breaks not yet caught there
 // (RESUMED k of n breaks from saved results of this tree; --fresh runs all). Local runs only; the remote path still runs every break.
+import './safe-env.mjs';
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

@@ -86,6 +86,11 @@ function plugin(files) {
   return dir;
 }
 const named = (title, pass = true) => head + `test(${JSON.stringify(title)}, () => { assert.equal(${pass ? 1 : 2}, 1); });\n`;
+// 2026-12-15 (owner, 1.5.0): the walk part also holds the medium walk and the split walk.
+const V15_WALKS = {
+  'skills/gate/tests/v15-walk-medium.test.mjs': named('the medium walk ran'),
+  'skills/gate/tests/v15-walk-split.test.mjs': named('the split walk ran'),
+};
 const runPart = (name, dir) => {
   const r = spawnSync(process.execPath, [RUNNER, 'part', name, dir], { encoding: 'utf8', env: env0 });
   return { code: r.status, out: (r.stdout || '') + (r.stderr || '') };
@@ -96,6 +101,7 @@ test('part: a gate part runs only its own files from the plugin folder given', (
     'skills/gate/tests/real-walk.test.mjs': named('the walk ran'),
     'skills/gate/tests/light-path-walk.test.mjs': named('the light walk ran'),
     'skills/gate/tests/pr2-walk.test.mjs': named('the fast-path walk ran'),
+    ...V15_WALKS,
     'skills/gate/tests/sanad.test.mjs': named('a file of another part ran', false),
     'hooks/tests/h.test.mjs': named('a hook test ran', false),
   });
@@ -103,8 +109,14 @@ test('part: a gate part runs only its own files from the plugin folder given', (
   assert.equal(r.code, 0, r.out);
   assert.match(r.out, /^✔ the walk ran \(/m);
   assert.match(r.out, /^✔ the light walk ran \(/m);
-  assert.match(r.out, /^✔ the fast-path walk ran \(/m);
-  assert.doesNotMatch(r.out, /a file of another part ran|a hook test ran/);
+  assert.match(r.out, /^✔ the medium walk ran \(/m);
+  assert.doesNotMatch(r.out, /a file of another part ran|a hook test ran|the fast-path walk ran|the split walk ran/);
+  // 2026-12-16 (CI round 2): the walks are two parts; the second runs the fast-path walk and the split walk.
+  const r2 = runPart('walk-2', dir);
+  assert.equal(r2.code, 0, r2.out);
+  assert.match(r2.out, /^✔ the fast-path walk ran \(/m);
+  assert.match(r2.out, /^✔ the split walk ran \(/m);
+  assert.doesNotMatch(r2.out, /a file of another part ran|a hook test ran|the walk ran|the light walk ran|the medium walk ran/);
 });
 
 // Every hook test file of this checkout, each a passing test named after it: the hooks part wants them all installed.
@@ -121,7 +133,7 @@ test('part: the hooks part runs its whole folder, and only it', () => {
 });
 
 test('part: a test file of the part missing from the installed plugin fails the step before any test runs', () => {
-  const walk = plugin({ 'skills/gate/tests/real-walk.test.mjs': named('the walk ran'), 'skills/gate/tests/pr2-walk.test.mjs': named('the fast-path walk ran') });
+  const walk = plugin({ 'skills/gate/tests/real-walk.test.mjs': named('the walk ran'), 'skills/gate/tests/pr2-walk.test.mjs': named('the fast-path walk ran'), ...V15_WALKS });
   const r = runPart('walk', walk);
   assert.equal(r.code, 1, r.out);
   assert.match(r.out, /^SUITE walk: FAILED — not in the installed plugin: light-path-walk\.test\.mjs$/m);
@@ -138,6 +150,7 @@ test('part: a failing test of the part fails the step and names the part', () =>
     'skills/gate/tests/real-walk.test.mjs': named('the walk ran', false),
     'skills/gate/tests/light-path-walk.test.mjs': named('the light walk ran'),
     'skills/gate/tests/pr2-walk.test.mjs': named('the fast-path walk ran'),
+    ...V15_WALKS,
   });
   const r = runPart('walk', dir);
   assert.equal(r.code, 1, r.out);
@@ -157,6 +170,33 @@ test('part: an unknown part, a missing plugin folder or no folder is exit 2 with
     assert.equal(r.status, 2, args.join(' '));
     assert.match(r.stderr, /^ {7}node run-suite\.mjs part <name> <plugin folder>$/m);
   }
+});
+
+// 2026-12-15 (owner, 1.5.0 item 27): on Linux and macOS a write to a pipe finishes later, and process.exit() right after
+// the last line dropped it. Here stdout and stderr write later on every system, as a pipe does on Linux.
+test('[1.5.0 27] the verdict line and the usage still print when stdout and stderr write later, as a pipe on Linux does', () => {
+  const late = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'run-suite-late-')), 'late-out.cjs');
+  made.push(path.dirname(late));
+  fs.writeFileSync(late, 'for (const s of [process.stdout, process.stderr]) { const w = s.write.bind(s);\n'
+    + '  s.write = (chunk, enc, cb) => { setImmediate(() => w(chunk, enc, cb)); return true; }; }\n');
+  const later = (...a) => {
+    const r = spawnSync(process.execPath, ['--require', late, RUNNER, ...a], { encoding: 'utf8', env: env0 });
+    return { code: r.status, out: (r.stdout || '') + (r.stderr || '') };
+  };
+  // Positive control: a passing suite is exit 0.
+  assert.equal(later('hooks', suite({ 'a.test.mjs': passing })).code, 0);
+  // A failing suite: the last line, the verdict, is printed.
+  let r = later('hooks', suite({ 'a.test.mjs': head + "test('a plain test', () => { assert.equal(1, 2); });\n" }));
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /^SUITE hooks: FAILED \(exit 1\) — a failing test has no wall-clock limit, or the failures could not be read$/m);
+  // A part missing a file: the line before any test runs is printed.
+  r = later('part', 'walk', plugin({ 'skills/gate/tests/real-walk.test.mjs': named('the walk ran') }));
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /^SUITE walk: FAILED — not in the installed plugin: /m);
+  // A wrong call: the usage is printed, exit 2.
+  r = later('both', '.');
+  assert.equal(r.code, 2, r.out);
+  assert.match(r.out, /^usage: node run-suite\.mjs <hooks\|gate> <tests folder>$/m);
 });
 
 test('a wrong call is exit 2 with the usage', () => {

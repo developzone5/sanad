@@ -2,6 +2,7 @@
 // A re-run of a small task ran the proof (8 copies) and the full suite on the test machine together: three suite
 // tests timed out and two breaks were not seen. The proof takes the 'proof' side before its sync; the evidence helper
 // takes the 'check' side before it reads the clone there.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -117,7 +118,9 @@ test('the proof holds the machine before its sync, and the evidence helper befor
   const hold = proof.indexOf("await holdTestMachine(remoteHost, 'proof'");
   assert.ok(hold > 0, 'red-proof.mjs does not hold the machine');
   assert.ok(hold < proof.indexOf("'remote-sync.sh'"), 'the proof syncs before it holds the machine');
-  assert.ok(hold < proof.indexOf("dbPreflight = new Promise"), 'the proof starts its database check before it holds the machine');
+  // 2026-12-16 (Codex review PR 113 round 2, families 16/17): the database check is one run of remote-preflight.sh, waited
+  // for before the sync; it still comes after the hold.
+  assert.ok(proof.indexOf("'remote-preflight.sh'") > 0 && hold < proof.indexOf("'remote-preflight.sh'"), 'the proof starts its database check before it holds the machine');
   const evidence = source('evidence.mjs');
   const take = evidence.indexOf("await holdTestMachine(remote.host, 'check'");
   assert.ok(take > 0, 'evidence.mjs does not hold the machine');

@@ -590,6 +590,46 @@ function shownJob(command) { const c = String(command || '').replace(/\s+/g, ' '
 // below): a script it ran may have changed tracked code after that run. With no passing run, nothing to compare.
 if (r.lastEdit === -1 && !(r.lastVerify > -1)) allow();
 
+// 2026-12-15 (owner, 1.5.0 item 20): "The stop gate stays silent until the task has a code change." In a Sanad task, at
+// the plan stop and before any code, a branch switch at the task's start rewrote files, git saw them changed, and the stop
+// printed "code changed after the last passing build/test". While a Sanad task is open and every change this session made
+// is a git move ('<git>', '<git-remote>': a switch, a pull, a merge), with no code file written by the session or a helper,
+// no generated write, no failed or uncollected run after it and no pass claim in the final text, the stop passes silently.
+// The first code write brings back every rule below. The rules above (SG-WAIT, SG-ASK, the notes lock, SG-GO-ON) still
+// run, and the push guard still asks for passing evidence. Any doubt: the gate runs in full.
+// 2026-12-16 (Codex review PR 113, family 18; owner: "simplify how, never reduce what"): judged by the result, not by
+// the git commands' words: the hook's folder and every folder a git move changed (syncMoves) are clean of code and at a
+// remote branch tip (atRemoteTip). Any doubt (no folder, a git error, the time budget spent) is the whole gate. Checked
+// below, once cleanOfCode's table is set.
+// 2026-12-16 (Codex check f1c, family 18): every folder of every git move the scanner kept (editPaths: a cherry-pick or a
+// stash pop is no sync), and only full paths (with the drive letter on Windows): a relative or drive-less folder is a doubt.
+// 2026-12-17 (Codex review PR 113, round 4, finding 3): only before any check ran (passed, failed or still running); after
+// one, main's rules judge.
+function noTaskCodeYet() {
+  if (r.lastVerify > -1 || r.lastFailedVerify > -1 || r.lastPendingVerify > -1 || r.lastEdit === -1 || !/^<git(?:-remote)?>$/.test(String(r.lastEditPath || ''))) return false;
+  if ((r.ownCodeWrite ?? -1) !== -1 || (r.lastNonGitEdit ?? -1) !== -1) return false;
+  if ((r.lastFailedVerifyStop ?? r.lastFailedVerify) > r.lastEdit || (r.lastPendingVerifyStop ?? r.lastPendingVerify) > r.lastEdit) return false;
+  if ((r.lastRunningHelper ?? -1) !== -1 && (r.lastRunningHelper ?? -1) > r.lastEdit) return false;
+  if (claimsNow()) return false;
+  if (require('./lib/timer-idle.cjs').taskOpen(input) !== true) return false;
+  const deadline = Date.now() + SYNC_BUDGET_MS;
+  const read = (args, dir, raw) => { const left = deadline - Date.now(); return left > 0 ? gitRead(args, dir, left, raw) : null; };
+  if ((r.editPathsCut ?? 0) !== -1 || !Array.isArray(r.editPaths)) return false;
+  const moved = r.editPaths.filter((e) => /^<git(?:-remote)?>$/.test(String(e && e.path)));
+  const dirs = [...new Set([input.cwd, ...(Array.isArray(r.syncMoves) ? r.syncMoves : []).map((m) => m && m.repo), ...moved.map((e) => e.dir)])];
+  return dirs.every((dir) => fullFolder(dir) && cleanOfCode(dir, read) && atRemoteTip(dir, read));
+}
+// A folder named in full: absolute, and on Windows with its drive letter (`\work` or `/work` lands on whatever drive
+// the hook runs on).
+function fullFolder(dir) {
+  return typeof dir === 'string' && (process.platform === 'win32' ? /^[A-Za-z]:[\\/]/.test(dir) : path.isAbsolute(dir));
+}
+// 2026-12-16 (Codex check f1c, family 18): the git-move memos below read a folder as main does (any folder named), except
+// that on Windows a folder without its drive letter is never read.
+function memoFolder(dir) {
+  return typeof dir === 'string' && !!dir && (process.platform !== 'win32' || /^[A-Za-z]:[\\/]/.test(dir));
+}
+
 // Same-tree memo. A git switch/pull/merge counts as a change, but when the
 // folder it changed is clean and its tree is byte-identical to a tree a passing
 // source-bound evidence check verified, nothing new exists to verify. A tree id
@@ -623,7 +663,7 @@ function verifiedTreeCheckedOut() {
 function remoteRefsOnly() {
   const moves = Array.isArray(r.remoteCheckouts) ? r.remoteCheckouts : [];
   if (r.lastEditPath !== '<git-remote>' || !moves.length) return false;
-  return [...new Set(moves.map((m) => m.repo))].every((dir) => !!dir && gitRead(['status', '--porcelain'], dir) === '');
+  return [...new Set(moves.map((m) => m.repo))].every((dir) => memoFolder(dir) && gitRead(['status', '--porcelain'], dir) === '');
 }
 // Remote-tip memo (2026-11-14). Git syncs (switch, pull, merge, reset, checkout) after every other change,
 // each folder left clean (no staged, unstaged or untracked file) with HEAD's tree equal to a remote branch
@@ -665,19 +705,24 @@ function syncsAtRemoteTips() {
   const read = (args, dir, raw) => { const left = deadline - Date.now(); return left > 0 ? gitRead(args, dir, left, raw) : null; };
   const folders = new Map();   // folder -> a move there was not to a fetched ref, so it must be at a remote tip
   for (const m of moves) {
-    if (!m || typeof m.repo !== 'string' || !m.repo) return false;
+    if (!m || !memoFolder(m.repo)) return false;
     folders.set(m.repo, folders.get(m.repo) === true || m.remote !== true);
   }
   for (const [dir, needsTip] of folders) {
     if (!cleanOfCode(dir, read)) return false;
-    if (!needsTip) continue;
-    const tree = read(['rev-parse', '--verify', '-q', 'HEAD^{tree}'], dir);
-    if (!tree || !/^[0-9a-f]{40,64}$/i.test(tree)) return false;
-    const tips = read(['for-each-ref', '--format=%(tree)', 'refs/remotes'], dir);
-    if (!tips || !tips.split(/\r?\n/).includes(tree)) return false;
+    if (needsTip && !atRemoteTip(dir, read)) return false;
   }
   return true;
 }
+// HEAD's tree is the tree of a remote branch tip.
+function atRemoteTip(dir, read) {
+  const tree = read(['rev-parse', '--verify', '-q', 'HEAD^{tree}'], dir);
+  if (!tree || !/^[0-9a-f]{40,64}$/i.test(tree)) return false;
+  const tips = read(['for-each-ref', '--format=%(tree)', 'refs/remotes'], dir);
+  return !!tips && tips.split(/\r?\n/).includes(tree);
+}
+// The "no task code yet" silence (1.5.0 item 20; family 18 above), run here: cleanOfCode's table is set from this line on.
+try { if (noTaskCodeYet()) allow(); } catch (e) { /* the gate runs in full */ }
 // The git judge (2026-12-08, owner, install scope part 3: "no false alerts on my screen"). The scanner counts a write of
 // any code path as an edit, wherever it lands: an install script or a notes rewrite in the handoff folder held three
 // stops, and a stop after the round job had run the tests on the same tree still said "code changed after the last

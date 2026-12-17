@@ -1,6 +1,7 @@
 // 2026-12-12 (owner, PR 2 FAST PATH item 13, D13): one TASK REPORT per task — the wall time by stage the timer already
 // tracks, and the account usage summed from the session log (message.usage: input, output, cache write, cache read).
 // The gate (`notes.mjs verdict --gate`) prints it. Every log here is a fake one in a temp folder.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -64,9 +65,12 @@ test('D13: sessionUsage sums message.usage once per reply, inside the task\'s ti
 
 test('D13: taskReport gives the wall time by stage, the aim for the size (never a limit) and the usage line', () => {
   const lines = taskReport(task('medium'), { transcript: transcript() }).split('\n');
-  assert.equal(lines.length, 2, lines.join('\n'));
-  assert.match(lines[0], /^TASK REPORT: time — 60 min wall \(work 50, waiting 10\) · by stage \(min\): /);
-  for (const part of ['code 20', 'review 20', 'plan 10', 'waiting 10']) assert.ok(lines[0].includes(part), part + ' in ' + lines[0]);
+  // 2026-12-15 (owner, 1.5.0 items 10 and 25): the owner's wait is shown apart from Sanad's work, and a third line
+  // gives the context each stage added.
+  assert.equal(lines.length, 3, lines.join('\n'));
+  assert.match(lines[0], /^TASK REPORT: time — 60 min wall \(Sanad working 50, waiting for the owner 10\) · by stage \(min\): /);
+  for (const part of ['code 20', 'review 20', 'plan 10']) assert.ok(lines[0].includes(part), part + ' in ' + lines[0]);
+  assert.match(lines[2], /^TASK REPORT: context by stage /);
   assert.match(lines[0], / · aim for a medium task: 25 to 30 min of work \(shown, never a limit\)$/);
   assert.equal(lines[1], 'TASK REPORT: usage — input 115 · output 33 · cache write 30 · cache read 47 tokens (3 replies, from the session log and 1 helper log)');
 });
@@ -98,7 +102,7 @@ test('D13: notes.mjs verdict --gate prints the task report', async () => {
     const passing = async () => ({ top: cwd, base: 'origin/staging', tests: { ok: true, command: 'npm test' }, lines: { ok: true }, review: { ok: true, quick: 'go quick', quickBy: 'setting' }, proof: { ok: true } });
     let text = '';
     await runVerdict({ command: 'verdict', gate: true, notes, goals: '1', reports: report, gateRecords: passing, ready: async () => 0 }, (s) => { text += s; });
-    assert.match(text, /^TASK REPORT: time — 60 min wall \(work 50, waiting 10\) .*aim for a small task: about 15 min of work \(shown, never a limit\)$/m);
+    assert.match(text, /^TASK REPORT: time — 60 min wall \(Sanad working 50, waiting for the owner 10\) .*aim for a small task: about 15 min of work \(shown, never a limit\)$/m);
     assert.match(text, /^TASK REPORT: usage — /m);
     // Without --notes (the gate line alone) there is no ready check and no task to keep the once-record in: no report
     // (Codex review PR 110 F24; `sanad.mjs end` always passes --notes).

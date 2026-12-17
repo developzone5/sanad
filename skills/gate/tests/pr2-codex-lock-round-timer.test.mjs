@@ -2,6 +2,7 @@
 // different folders); each independent test command of a round starts in its own chain, so a failing first command
 // never drops the second; the TASK REPORT usage never sums logs from before the task. Temp folders only; no real lock,
 // session log or state folder is touched.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

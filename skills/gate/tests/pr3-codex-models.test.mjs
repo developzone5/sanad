@@ -1,6 +1,7 @@
 // Codex review of PR 111, findings 2, 18 and 19 (models.mjs): the second reviewer keeps the task's real code writer, the
 // probe runs a claude whose path has a space, and a probe that timed out saves no list. No real model and no network: a
 // fake claude (SANAD_CLAUDE_BIN) and temp state, notes and Codex home folders.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

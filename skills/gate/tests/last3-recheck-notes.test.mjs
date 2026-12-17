@@ -1,6 +1,7 @@
 // 2026-12-09 (owner): "one small follow-up PR ... fix notes 1, 2, 4, 6, 7, 8, 9, 10 and 11 of REVIEW-ANSWERS-2.md, each with
 // a test that fails first." And: "The CI of merged PR #100 failed on main, in the gate suite step ... fix them first, in this
 // same follow-up PR." Each test below fails on e6a02c2 (main after PR #100).
+import './safe-env.mjs';
 import './neutral-git-config.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -340,7 +341,8 @@ test('one PC: a heavy run is held to its first N cores (Windows: processor affin
   needCores();
   const calls = [];
   const run = (cmd, args) => { calls.push([cmd, ...args].join(' ')); return { status: 0, stdout: '', stderr: '' }; };
-  const hold = (over, more = {}) => { const env = {}; const h = cores.holdToLimit({ get: settings(over), total: 16, pid: 4242, run, platform: 'win32', env, ...more }); return { h, env }; };
+  // Plenty of free memory is stated (item 34), so the test does not hang on how full this PC is.
+  const hold = (over, more = {}) => { const env = {}; const h = cores.holdToLimit({ get: settings(over), total: 16, pid: 4242, run, platform: 'win32', env, freeMb: 1e6, ...more }); return { h, env }; };
   let { h, env } = hold();
   assert.equal(h.held, 'set');
   assert.equal(calls.pop(), 'powershell.exe -NoProfile -NonInteractive -Command (Get-Process -Id 4242).ProcessorAffinity = [IntPtr][long]255');
@@ -360,9 +362,11 @@ test('one PC: a heavy run is held to its first N cores (Windows: processor affin
   // A run already held (a step of a held round) costs nothing; a system with no way to hold it says so.
   ({ h } = hold({}, { pid: process.pid, usable: () => 8 }));
   assert.deepEqual([h.held, calls.length], ['already', 0]);
-  ({ h } = hold({}, { platform: 'darwin' }));
+  // A stand-in priority: the real one would touch whatever process has number 4242 on this PC.
+  ({ h } = hold({}, { platform: 'darwin', priority: { getPriority: () => { throw new Error('none'); }, setPriority: () => { throw new Error('none'); } } }));
   assert.equal(h.held, 'cannot');
-  assert.match(cores.heldLine(h, 'the proof'), /^CORES: the proof runs with no core limit — this system \(darwin\) has no core limit Sanad can set$/);
+  // 2026-12-16 (family 12, round 2): the line goes on with what was applied instead (the worker count).
+  assert.match(cores.heldLine(h, 'the proof'), /^CORES: the proof runs with no core limit — this system \(darwin\) has no core limit Sanad can set; instead SANAD_CORES=8 /);
 });
 
 test('one PC: the round and the start of a task, run as the owner runs them, say the mode and hold the round', { skip: process.platform !== 'win32' && 'the hold is read on Windows here' }, () => {
@@ -413,8 +417,10 @@ test('one PC: the proof holds its copies once it knows it runs here, before its 
   const at = (text, s) => { const i = text.indexOf(s); assert.ok(i >= 0, `missing: ${s}`); return i; };
   // The proof: held after it knows it runs here, before its first copy; a plan from the other PC is not held.
   // 2026-12-11 (PR 1 item 3): the host is passed in; remoteHost is set only when the owner asked for the other PC.
-  assert.ok(at(proof, "heldLine(holdToLimit({ cwd: repo, host: remoteHost, here: Boolean(remoteHost) && (fellBack || opts.includes('--local')) }), 'the proof')") < at(proof, 'async function runParallel('));
-  assert.ok(at(proof, 'if (!plan) {\n    const line = heldLine(') > at(proof, 'fellBack = true;'));
+  // 2026-12-16 (Codex review PR 113, family 12): the hold is kept (coreHold), so its worker count reaches the runs.
+  assert.ok(at(proof, "coreHold = holdToLimit({ cwd: repo, host: remoteHost, here: Boolean(remoteHost) && (fellBack || opts.includes('--local')) });") < at(proof, 'async function runParallel('));
+  assert.ok(at(proof, "const line = heldLine(coreHold, 'the proof');") < at(proof, 'async function runParallel('));
+  assert.ok(at(proof, 'if (!plan) {\n    coreHold = holdToLimit(') > at(proof, 'fellBack = true;'));
 });
 
 // ---- the CI of PR #100 (the GitHub runner) ----
@@ -643,7 +649,8 @@ test('quick lane: the size command prints the lane as the plan\'s first line; th
     await size();
     assert.equal(JSON.parse(fs.readFileSync(quickFile, 'utf8')).words, 'go quick');
     // A quick lane the setting took holds only while the setting covers the task: set back to none, it is gone.
-    fs.writeFileSync(quickFile, JSON.stringify({ words: 'sanad.quickUpTo = small', by: 'setting' }));
+    // Round 3 (fflow :816): the record counts only in the shape saveSize writes, with its time.
+    fs.writeFileSync(quickFile, JSON.stringify({ words: 'sanad.quickUpTo = small', by: 'setting', at: new Date().toISOString() }));
     assert.equal(facts().quick && facts().quick.by, 'setting');
     gitIn(repo, 'config', 'sanad.quickUpTo', 'none');
     assert.equal(facts().quick, null, 'the setting set back to none');
@@ -701,6 +708,8 @@ test('report files: a note closed by a saved answer may be answered again; a sav
   assert.deepEqual(again.lines.map((l) => l.n), [1]);
   const past = notes.judgeAnswers(list, { fixed: [2], what: 'b.ts reads the input now', user: [], refuted: [] });
   assert.deepEqual(past.refused.map((r) => [r.n, r.reason]), [[2, notes.PAST_FIVE_WAY]]);
+  // 2026-12-16 (Codex review PR 113, family 28, G1): with report files alone no session log shows the owner typed the
+  // words, so they close no note: NOT SURE, the note stays open until he answers in the session.
   const owner = notes.judgeAnswers(list, { fixed: [], user: [2], words: 'keep it as it is, the label is fine', refuted: [] });
-  assert.deepEqual(owner.refused, []);
+  assert.deepEqual(owner.refused.map((r) => [r.n, r.reason]), [[2, notes.NOT_SURE_NO_LOG]]);
 });

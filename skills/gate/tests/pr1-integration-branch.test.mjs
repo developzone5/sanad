@@ -2,6 +2,7 @@
 // which branch receives PRs and saves the answer for that repository (git config --local sanad.integration). The save is
 // written only when origin has the branch, and the owner's newest typed message names it, and names no other branch of
 // origin. Every repository, origin and session log here is the test's own (temp folders; never ~/.claude).
+import './safe-env.mjs';
 import nodeTest from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

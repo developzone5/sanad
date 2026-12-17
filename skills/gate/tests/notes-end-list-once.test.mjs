@@ -2,6 +2,7 @@
 // (a) A Blocker the note check refuted is no longer refused for being a Blocker; a Question still needs the owner.
 // (b) A note past the five found after the end list was asked opens no new owner stop: it is written on the end list's
 //     record as an added line, and the owner's earlier answer ("all as recommended") does not cover it.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -10,6 +11,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { addDecision } from '../scripts/notes-dir.mjs';
+import { noteKey } from '../scripts/notes.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const script = path.join(here, '..', 'scripts', 'notes.mjs');
@@ -21,6 +23,18 @@ const isolated = () => {
   return (cmd) => spawnSync(process.execPath, [script, ...cmd], { cwd, encoding: 'utf8', windowsHide: true, env: { ...process.env, SANAD_PROJECTS_DIR: projects } });
 };
 const report = (name, lines) => { const file = path.join(root, name); fs.writeFileSync(file, ['RECOMMEND: FAIL', '', 'NOTES (max 5):', ...lines, 'END NOTES', ''].join('\n')); return file; };
+// 2026-12-16 (Codex review PR 113, family 29): a decision covers a note only by its number and its identity (noteKey), so
+// each decision below is saved with the note's key (keys), as decide saves it. Family 30: the end list is recorded as
+// asked only by an ask that printed ready OWNER LINES, so the first ask has the plain lines of its question (by identity).
+const keyOf = (run, reports, n) => {
+  const r = run(['list', '--json', '--reports', reports]);
+  assert.equal(r.status, 0, r.stderr);
+  const note = JSON.parse(r.stdout).notes.find((x) => x.n === n);
+  assert.ok(note, `note ${n} is in the list`);
+  return noteKey(note);
+};
+const PLAIN = { happens: 'One case is not handled yet', who: 'The users of that page', recommend: 'Leave it for a separate PR', why: 'it does not change what is saved', risk: 'none', yes: 'it goes to a later PR', no: 'I change it in this PR' };
+const plainFor = (notes, n, key) => fs.writeFileSync(path.join(notes, 'plain-findings.json'), JSON.stringify({ ['N' + n]: { note: key, ...PLAIN } }));
 
 test('(a) a refuted answer for a Blocker is not refused for being a Blocker; a Question still goes to the owner', () => {
   const file = report('review-a.md', ['Blocker | src/a.ts:1 | input 1 | result 1', 'Question | src/b.ts:2 | input 2 | result 2']);
@@ -36,15 +50,18 @@ test('(b) a note past the five found after the end list was asked is added to th
   const notes = fs.mkdtempSync(path.join(root, 'notes-'));
   const first = report('review-b1.md', ['Gap | src/a.ts:1 | input 1 | result 1', 'also: a padded role in the Excel export']);
   const run = isolated();
+  plainFor(notes, 2, keyOf(run, first, 2));
   // The end list is asked once: N2 is past the five.
   let r = run(['ask', '--notes', notes, '--reports', first]);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /^1\. \[N2\] \(past the five\) also: a padded role in the Excel export · Recommended: /m);
+  assert.match(r.stdout, /^OWNER LINES: send the owner these lines/m);
   const record = JSON.parse(fs.readFileSync(path.join(notes, 'end-list.json'), 'utf8'));
-  assert.deepEqual(record.asked[0].notes, [{ n: 2, text: 'also: a padded role in the Excel export' }]);
+  // 2026-12-16 (Codex review PR 113, family 29, round 2): the asked note is saved with its identity (key).
+  assert.deepEqual(record.asked[0].notes, [{ n: 2, key: keyOf(run, first, 2), text: 'also: a padded role in the Excel export' }]);
   assert.deepEqual(record.added, []);
   // The owner answered the end list: "all as recommended" for N2.
-  addDecision(notes, { kind: 'note', words: 'all as recommended', source: 'session', notes: ['N2'] });
+  addDecision(notes, { kind: 'note', words: 'all as recommended', source: 'session', notes: ['N2'], keys: [keyOf(run, first, 2)] });
   // A later re-check finds one more note past the five (N4).
   const late = report('review-b2.md', ['Gap | src/c.ts:3 | input 3 | result 3', 'also: one guard line no test can catch']);
   r = run(['ask', '--notes', notes, '--reports', `${first},${late}`]);
@@ -63,7 +80,7 @@ test('(b) a note past the five found after the end list was asked is added to th
   run(['ask', '--notes', notes, '--reports', `${first},${late}`]);
   assert.equal(JSON.parse(fs.readFileSync(path.join(notes, 'end-list.json'), 'utf8')).added.length, 1);
   // Once the owner's words name N4 itself, it is decided, not added.
-  addDecision(notes, { kind: 'note', words: 'as recommended for the guard line', source: 'session', notes: ['N4'] });
+  addDecision(notes, { kind: 'note', words: 'as recommended for the guard line', source: 'session', notes: ['N4'], keys: [keyOf(run, `${first},${late}`, 4)] });
   r = run(['ask', '--notes', notes, '--reports', `${first},${late}`]);
   assert.doesNotMatch(r.stdout, /END LIST ADDED/);
   assert.match(r.stdout, /^DECIDED \(not asked again\): N4 · D2 · /m);
@@ -74,11 +91,13 @@ test('(c) an end list with only a Question is recorded: a later note past the fi
   const notes = fs.mkdtempSync(path.join(root, 'notes-'));
   const first = report('review-c1.md', ['Gap | src/a.ts:1 | input 1 | result 1', 'Question | src/q.ts:2 | input 2 | which role wins?']);
   const run = isolated();
+  plainFor(notes, 2, keyOf(run, first, 2));
   let r = run(['ask', '--notes', notes, '--reports', first]);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /^ASK NOW: 1 question\(s\)/m);
   assert.match(r.stdout, /^1\. \[N2\] src\/q\.ts:2/m);
-  addDecision(notes, { kind: 'note', words: 'the admin role wins', source: 'session', notes: ['N2'] });
+  assert.match(r.stdout, /^OWNER LINES: send the owner these lines/m);
+  addDecision(notes, { kind: 'note', words: 'the admin role wins', source: 'session', notes: ['N2'], keys: [keyOf(run, first, 2)] });
   // A later review adds the first note past the five (N4).
   const late = report('review-c2.md', ['Gap | src/c.ts:3 | input 3 | result 3', 'also: a padded role in the Excel export']);
   r = run(['ask', '--notes', notes, '--reports', `${first},${late}`]);
@@ -100,9 +119,12 @@ const askedThenLate = (tag) => {
   const projects = fs.mkdtempSync(path.join(root, 'projects-'));
   const run = (cmd) => spawnSync(process.execPath, [script, ...cmd], { cwd, encoding: 'utf8', windowsHide: true, env: { ...process.env, SANAD_PROJECTS_DIR: projects } });
   const first = report(`review-${tag}1.md`, ['Gap | src/a.ts:1 | input 1 | result 1', 'also: a padded role in the Excel export']);
+  plainFor(notes, 2, keyOf(run, first, 2));
   const r = run(['ask', '--notes', notes, '--reports', first]);
   assert.equal(r.status, 0, r.stderr);
-  addDecision(notes, { kind: 'note', words: 'all as recommended', source: 'session', notes: ['N2'] });
+  assert.match(r.stdout, /^OWNER LINES: send the owner these lines/m);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(notes, 'end-list.json'), 'utf8')).asked.length, 1, 'the end list was asked');
+  addDecision(notes, { kind: 'note', words: 'all as recommended', source: 'session', notes: ['N2'], keys: [keyOf(run, first, 2)] });
   const late = report(`review-${tag}2.md`, ['Gap | src/c.ts:3 | input 3 | result 3', 'also: one guard line no test can catch']);
   return { notes, cwd, projects, run, reports: `${first},${late}` };
 };

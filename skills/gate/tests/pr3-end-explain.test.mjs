@@ -3,6 +3,7 @@
 //       checked), and the ship brief opens with them;
 //   D9 R1: the PR text check ran twice (its own step, and the gate's ready item "PR text"). The step is gone: `end` runs
 //       the PR text and the gate with ready, and the ready step's lines hold no check-pr-body line.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

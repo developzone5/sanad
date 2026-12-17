@@ -3,6 +3,7 @@
 // whose output was filtered, by pre-review's own record written while that call ran. A run that never happened, failed,
 // or was on another tree still does not count; a receipt counts only beside the scanner's own pass of this tree (the push
 // guard's condition).
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

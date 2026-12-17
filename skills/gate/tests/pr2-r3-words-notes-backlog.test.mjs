@@ -1,6 +1,7 @@
 // 2026-12-13 (Codex re-check r2 of PR 110, F8, F13, F14): only clear consent drops a ticket line; in a Codex session an
 // owner reply counts only when typed after the note it answers; the backlog reads the checkout places with git once per
 // operation. Every log, repository and folder here is a fake one in a temp folder.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -31,7 +32,23 @@ function linesFile() {
   fs.writeFileSync(out, text);
   return { out, text };
 }
-const drop = (out, go) => spawnSync(process.execPath, [path.join(scripts, 'lines.mjs'), '--drop', 'T2', '--go', go, '--out', out], { encoding: 'utf8', windowsHide: true, env: baseEnv });
+const drop = (out, go, log = '') => spawnSync(process.execPath, [path.join(scripts, 'lines.mjs'), '--drop', 'T2', '--go', go, '--out', out, ...(log ? ['--transcript', log] : [])], { encoding: 'utf8', windowsHide: true, env: baseEnv });
+// 2026-12-16 (Codex review PR 113, family 28, wave 2): a clear go drops the line only as the owner's whole newest message
+// right after Sanad's message whose last line is the plan's saved question (ask-yn). The plan's question saved in `folder`,
+// and a session log of that message and his reply `go`; returns the log's path.
+const PLAN_Q = 'Go with this plan?';
+// 2026-12-16 (Codex review PR 113, family 28, round 2): the question is saved for the plan (--for plan).
+function planGoLog(folder, go) {
+  const r = spawnSync(process.execPath, [path.join(scripts, 'notes.mjs'), 'ask-yn', '--question', PLAN_Q, '--for', 'plan', '--notes', folder], { encoding: 'utf8', windowsHide: true, env: baseEnv });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const after = Date.now() + 2000;
+  const file = path.join(folder, 'plan-session.jsonl');
+  fs.writeFileSync(file, [
+    { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'T2: background, no check\n' + PLAN_Q }] }, timestamp: new Date(after).toISOString() },
+    { type: 'user', message: { role: 'user', content: go }, timestamp: new Date(after + 1000).toISOString(), origin: { kind: 'human' }, userType: 'external', promptId: 'plan' },
+  ].map((e) => JSON.stringify(e) + '\n').join(''));
+  return file;
+}
 
 test('[r3 110 F8] "I am unable to approve", or a refusal or unsure wording beside a yes-phrase, never drops a ticket line; a clear yes still does', () => {
   const { out, text } = linesFile();
@@ -58,9 +75,10 @@ test('[r3 110 F8] "I am unable to approve", or a refusal or unsure wording besid
     assert.match(r.stderr, /not sure — ask the owner once more/, `--go "${go}" asks once more`);
     assert.equal(fs.readFileSync(out, 'utf8'), text, `--go "${go}" left the lines file as it was`);
   }
-  for (const go of ['yes', 'ok', 'approved', 'go ahead', 'Go.', 'تم']) {
+  // 2026-12-16 (owner, 1.5.0 item 29, restored): his whole message drops it, an end mark aside ("Go.", "تم،").
+  for (const go of ['yes', 'ok', 'approved', 'go ahead', 'Go', 'تم', 'Go.', 'تم،']) {
     const { out } = linesFile();
-    const r = drop(out, go);
+    const r = drop(out, go, planGoLog(path.dirname(out), go));
     assert.equal(r.status, 0, `--go "${go}" is a clear go: ${r.stderr}`);
     assert.match(fs.readFileSync(out, 'utf8'), /^T2\. \[dropped by the user: "background, no check; the owner's go on the plan: /m);
   }

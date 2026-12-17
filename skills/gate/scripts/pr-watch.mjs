@@ -676,10 +676,12 @@ if (isMain(import.meta.url)) {
   }
   if (options) {
     // A crash must never look like a red check (exit 1): it is "could not ask".
-    try { process.exitCode = await watch({ ...options, owed: await owedOf(options) }); }
-    catch (error) {
+    // 2026-12-16 (Codex review PR 113, wave 2 regression): no top-level await here. owedOf loads sanad.mjs, whose PR
+    // text item loads series.mjs, and series.mjs imports this file: while this file waited at a top-level await, that
+    // import waited for this file to finish, nothing settled, and Node ended the run with exit 13 before GitHub was asked.
+    (async () => watch({ ...options, owed: await owedOf(options) }))().then((code) => { process.exitCode = code; }, (error) => {
       process.stdout.write(oneLine('PR CHECKS: could not ask GitHub — ' + (error && error.message ? error.message : String(error))) + '\n');
       process.exitCode = EXIT.error;
-    }
+    });
   }
 }

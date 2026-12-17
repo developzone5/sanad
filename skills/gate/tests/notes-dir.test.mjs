@@ -1,3 +1,4 @@
+import './safe-env.mjs';
 import './neutral-git-config.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -258,7 +259,8 @@ test('a lock left by a dead process is taken over; an unsigned or very old one o
   assert.deepEqual(readDecisions(notes).map(d => d.id), ['D1'], 'the file is whole');
   const t0 = Date.now();
   assert.equal(addDecision(notes, { kind: 'note', words: 'two' }).id, 'D2');
-  assert.ok(Date.now() - t0 < 1500, 'no wait for a writer that is gone');
+  const waited = Date.now() - t0;
+  assert.ok(waited < 1500, `no wait for a writer that is gone: TIME LIMIT: ${waited} ms > 1500 ms`);
   assert.deepEqual(fs.readdirSync(notes), ['decisions.json'], 'the dead lock and the temp file are gone');
 
   // A lock folder with no owner file: fresh, it may be a writer about to sign it.
@@ -357,7 +359,20 @@ test('no guard reads these records: the hooks name none of them', () => {
   const hooks = path.join(here, '..', '..', '..', 'hooks');
   const files = [...fs.readdirSync(hooks), ...fs.readdirSync(path.join(hooks, 'lib')).map(f => path.join('lib', f))].filter(f => /\.(?:c?js|mjs)$/.test(f));
   assert.ok(files.includes('stop-gate.js') && files.includes(path.join('lib', 'transcript-scan.js')), 'the guards were found');
+  // 2026-12-15 (owner, 1.5.0 item 35: "What the guard accepts and refuses does not change at all: only the text of the
+  // refusal"): the push guard reads the task pointer in one function, taskOf, only to write the task's folders into the
+  // command its refusal names. That function is cut out before the check, and it may feed only the words of a command.
   for (const f of files) {
-    assert.doesNotMatch(fs.readFileSync(path.join(hooks, f), 'utf8'), /task\.json|review-pin|decisions\.json|notes-dir|sanad-task[\\/'"`]/, f);
+    // Line ends as LF: the Windows checkout writes the .js files with CRLF.
+    let text = fs.readFileSync(path.join(hooks, f), 'utf8').replace(/\r\n/g, '\n');
+    if (f === 'policy-guard.js') {
+      const from = text.indexOf('// 2026-12-15 (owner, 1.5.0 item 35)');
+      const to = text.indexOf('\n  return taskKnown;\n}\n', from);
+      assert.ok(from > 0 && to > from && text.slice(from, to).includes('function taskOf() {'), 'the one reader of the task pointer');
+      text = text.slice(0, from) + text.slice(to);
+      const uses = text.split('\n').filter((l) => /taskOf\(\)/.test(l));
+      for (const l of uses) assert.match(l, /^const (?:notesWord|repoWord|checkCmd|reviewerCmd) = |^\s+const t = taskOf\(\);$/, l);
+    }
+    assert.doesNotMatch(text, /task\.json|review-pin|decisions\.json|notes-dir|sanad-task[\\/'"`]/, f);
   }
 });

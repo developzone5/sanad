@@ -1,6 +1,7 @@
 // 2026-12-08 (owner, last fix part 2, C1; test 11 problem 1): "The places search says at once when its first term is too
 // wide (test 11: UserRole, 150 files, 162 extra places) and asks for a narrower term before it lists." The real CLI runs
 // on a real temp git repository.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

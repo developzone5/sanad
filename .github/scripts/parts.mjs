@@ -35,6 +35,10 @@ export const PARTS = [
     'pr3-browser-install.test.mjs', 'pr3-codex-browser-check.test.mjs', 'pr2-codex-lock-round-timer.test.mjs',
     'pr2-r3-ci-coverage.test.mjs', 'pr2-r4-ci-receipts.test.mjs',
     'pr2-r6-ci-answer.test.mjs', 'pr2-r7-ci-answer-fixes.test.mjs',
+    'v15-before-now-walk.test.mjs', 'v15-before-now.test.mjs', 'v15-early-review.test.mjs', 'v15-handover.test.mjs',
+    'v15-identity-check.test.mjs', 'v15-node-tap-windows-path.test.mjs',
+    'v15-fix-proof-hold-minutes.test.mjs', 'v15-fix-proof-in-copy.test.mjs', 'v15-fix-proof-round.test.mjs', 'v15-fix-proof-scope-lang.test.mjs',
+    'v15-fix-proof-stop-redproof.test.mjs', 'v15-fix-proof-workers-redproof.test.mjs', 'v15-fix-red-green-reading.test.mjs',
   ] },
   { name: 'gate-2', folder: GATE, files: [
     'evidence-line-guards-round3.test.mjs', 'evidence-remote.test.mjs', 'last2-plan-places.test.mjs',
@@ -45,6 +49,11 @@ export const PARTS = [
     'sanad-size.test.mjs', 'pr2-steps-together.test.mjs', 'pr2-steps-plan.test.mjs', 'pr2-steps-rounds.test.mjs',
     'pr3-browser-login.test.mjs', 'pr3-end-explain.test.mjs', 'pr3-engine-no-codex.test.mjs',
     'pr2-r2-go-words.test.mjs', 'pr2-r2-learnings.test.mjs',
+    'v15-notes-findings.test.mjs', 'v15-old-failure.test.mjs', 'v15-one-pc-limits.test.mjs', 'v15-one-push-commit.test.mjs', 'v15-one-push-question.test.mjs',
+    'v15-plan-and-pages.test.mjs',
+    'v15-fix-asked-after-ready.test.mjs', 'v15-fix-note-identity.test.mjs', 'v15-fix-notes-split-pins.test.mjs', 'v15-fix-old-failure-credit.test.mjs',
+    'v15-fix-one-commit.test.mjs', 'v15-fix-owed-import.test.mjs', 'v15-fix-owner-yes.test.mjs', 'v15-fix-suite-record.test.mjs',
+    'v15-fix-yes-reset.test.mjs',
   ] },
   { name: 'gate-3', folder: GATE, files: [
     'browser-start.test.mjs', 'check-test-asserts.test.mjs', 'check-ticket-lines.test.mjs', 'guard-score.test.mjs',
@@ -59,6 +68,11 @@ export const PARTS = [
     'pr1-r4-bot-remote.test.mjs',
     'pr2-r2-win-command.test.mjs', 'pr2-r3-win-wrappers.test.mjs', 'pr2-r3-proof-launch.test.mjs', 'pr2-r4-win-launch.test.mjs',
     'pr2-r6-win-literal.test.mjs',
+    'v15-project-facts-walk.test.mjs', 'v15-project-facts.test.mjs', 'v15-recheck-diff.test.mjs',
+    'v15-red-proof-python.test.mjs', 'v15-remote-services.test.mjs',
+    'v15-fix-remote-hold.test.mjs', 'v15-fix-remote-services-answer.test.mjs', 'v15-fix-remote-services.test.mjs', 'v15-fix-contain-dotdot.test.mjs',
+    'v15-fix-py-tests-reader.test.mjs', 'v15-fix-rerun-guess.test.mjs', 'v15-fix-record-read.test.mjs',
+    'v15-fix-fred-red-proof.test.mjs', 'v15-fix-rerun-record.test.mjs',
   ] },
   { name: 'gate-4', folder: GATE, files: [
     'check-commits.test.mjs', 'design-before-code.test.mjs', 'evidence-remote-dirty.test.mjs', 'git-bash.test.mjs',
@@ -71,6 +85,10 @@ export const PARTS = [
     'pr2-codex-suite-ci.test.mjs', 'pr2-codex-tickets-store.test.mjs', 'pr2-codex-notes.test.mjs', 'pr1-codex-integration.test.mjs',
     'pr1-codex-prereview.test.mjs',
     'pr3-r2-browser.test.mjs', 'pr3-r2-records.test.mjs', 'pr3-r5-browser.test.mjs', 'pr3-r6-browser-marker.test.mjs',
+    'v15-plan-stop.test.mjs', 'v15-promises.test.mjs', 'v15-rerun-scope.test.mjs', 'v15-rests-on.test.mjs', 'v15-review-scope.test.mjs', 'v15-run-steps-bookkeeping.test.mjs', 'v15-series.test.mjs',
+    'v15-shell-paths.test.mjs',
+    'v15-fix-breaker-bind.test.mjs', 'v15-fix-plan-stop-gate.test.mjs', 'v15-fix-series-close.test.mjs', 'v15-fix-ship-steps-pin.test.mjs',
+    'v15-fix-report-figures.test.mjs', 'v15-fix-recheck-callers.test.mjs',
   ] },
   { name: 'gate-5', folder: GATE, files: [
     'change-set.test.mjs', 'check-pr-body.test.mjs', 'evidence-line-guards.test.mjs', 'evidence.test.mjs',
@@ -82,6 +100,12 @@ export const PARTS = [
     'pr2-review-gate.test.mjs', 'pr3-second-reviewer.test.mjs', 'pr3-stack-guides.test.mjs',
     'pr3-r2-models.test.mjs', 'pr3-r2-f21.test.mjs', 'pr3-r3-models-evidence.test.mjs', 'pr3-r4-evidence-launch.test.mjs',
     'pr3-r5-evidence-places.test.mjs', 'pr3-r6-evidence-path.test.mjs',
+    'v15-split-task.test.mjs', 'v15-stage-workers.test.mjs', 'v15-stale-run.test.mjs', 'v15-task-report.test.mjs',
+    'v15-team-burden-pages.test.mjs',
+    'v15-fix-split-pins.test.mjs', 'v15-fix-split-pr-records.test.mjs', 'v15-fix-split-reader.test.mjs', 'v15-fix-split-strict.test.mjs',
+    'v15-fix-stale-signal.test.mjs', 'v15-fix-process-stop.test.mjs', 'v15-fix-handover-done.test.mjs',
+    'v15-fix-run-placement.test.mjs', 'v15-fix-round-old-failures.test.mjs', 'v15-fix-proof-placement.test.mjs',
+    'r4-red-proof-fixes.test.mjs', 'r4-runs.test.mjs', 'r4-try-it.test.mjs', 'v15-fix-r4-started-waits.test.mjs',
   ] },
   { name: 'gate-6', folder: GATE, files: [
     'breaks-small-refused.test.mjs', 'breaks.test.mjs', 'check-specs.test.mjs', 'ci-windows-paths.test.mjs',
@@ -96,12 +120,25 @@ export const PARTS = [
     'pr3-steps-worker.test.mjs', 'pr3-codex-rest.test.mjs',
     'pr2-r2-backlog.test.mjs', 'pr2-r2-notes.test.mjs', 'pr2-r3-words-notes-backlog.test.mjs',
     'pr2-r4-words-order.test.mjs', 'pr2-r5-go-list.test.mjs', 'pr2-r6-go-words.test.mjs',
+    'v15-team-burden-walk.test.mjs', 'v15-try-it.test.mjs', 'v15-two-workers.test.mjs', 'v15-wait-status.test.mjs',
+    'v15-yes-no-answer.test.mjs',
+    'v15-fix-aside-helpers.test.mjs', 'v15-fix-brief-aside.test.mjs', 'v15-fix-check-asserts-aside.test.mjs', 'v15-fix-check-numbers.test.mjs', 'v15-fix-mark-parse.test.mjs',
+    'v15-fix-try-it-proof.test.mjs', 'v15-fix-worker-counts.test.mjs',
+    'v15-fix-r2-aside-places.test.mjs', 'v15-fix-r2-breaker.test.mjs', 'v15-fix-r2-handover.test.mjs', 'v15-fix-r2-history.test.mjs',
+    'v15-fix-r2-note-identity.test.mjs', 'v15-fix-r2-one-commit.test.mjs', 'v15-fix-r2-owner-yes.test.mjs', 'v15-fix-r2-plan-stop.test.mjs',
+    'v15-fix-r2-pr-records.test.mjs', 'v15-fix-r2-put-back.test.mjs', 'v15-fix-r2-split-marks.test.mjs', 'v15-fix-r2-split-records.test.mjs',
+    'v15-fix-r2-split.test.mjs', 'v15-fix-safe-env.test.mjs', 'v15-fix-services-list-missing.test.mjs',
+    'v15-fix-r2-recheck-ready.test.mjs', 'v15-fix-r3-short-ok.test.mjs', 'v15-fix-r3-split-records.test.mjs',
+    'v15-fix-old-failure-r4.test.mjs', 'v15-fix-r4-flow.test.mjs', 'v15-fix-r4-records.test.mjs',
   ] },
-  { name: 'walk', folder: GATE, files: ['real-walk.test.mjs', 'light-path-walk.test.mjs', 'pr2-walk.test.mjs'] },
+  // 2026-12-16 (1.5.0, CI round 2): the walks took 13.5 to 15 minutes on Windows, so a job hit the 15-minute budget and was
+  // stopped. They are two parts of about equal time (run 20186: about 880 s and 950 s of test time).
+  { name: 'walk', folder: GATE, files: ['real-walk.test.mjs', 'light-path-walk.test.mjs', 'v15-walk-medium.test.mjs'] },
+  { name: 'walk-2', folder: GATE, files: ['pr2-walk.test.mjs', 'v15-walk-split.test.mjs'] },
 ];
 
 export const MACOS_JOBS = 3;
-export const MACOS_GROUPS = [['gate-1', 'gate-2', 'gate-3'], ['hooks', 'gate-5'], ['gate-4', 'gate-6', 'walk']];
+export const MACOS_GROUPS = [['gate-1', 'gate-2', 'gate-3'], ['hooks', 'gate-5', 'walk-2'], ['gate-4', 'gate-6', 'walk']];
 
 /** The problems of the macOS groups: [] when there are at most MACOS_JOBS groups and every part is in exactly one. */
 export function macosProblems(parts = PARTS, groups = MACOS_GROUPS, max = MACOS_JOBS) {

@@ -8,6 +8,7 @@
 // without the file it names; REFUTED was accepted on twelve dots; an empty or UTF-16 report read as a clean one;
 // the printed command broke on a path with a space. Each has its test below. The refusals are checked by their
 // words (a crash exits 2 too), and the launch line and the rule lines word for word.
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

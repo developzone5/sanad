@@ -6,6 +6,7 @@
 // (the facts the tools would read). A walk that stops before "ready", or prints a step it cannot leave, fails.
 // The tools' own refusals on these paths are tested where each lives: the short check on Small (round-limit [H1.1]),
 // the gate on Small and after go quick (ready-trusted [H1.2], [H1.3]), and "ready" itself (ready-trusted [W.*]).
+import './safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -44,6 +45,10 @@ const DO = {
   'second-look': (f) => { f.has.siblings = true; },
   'places-closed': () => {},
   size: (f) => { f.has.size = true; },
+  // 2026-12-15 (1.5.0 item 38): the plan's section "What this change rests on" is written, every line checked.
+  'rests-on': (f) => { f.restsOn = { exists: true, lines: [{ n: 1, load: true, mark: 'checked' }], errors: [], blocking: [], ok: true }; },
+  // 2026-12-15 (1.5.0 item 48): the plan's promises are written, each with its test.
+  promises: (f) => { f.promises = { exists: true, promises: [{ n: 1, kind: 'plain', paths: [] }], errors: [], untested: [], ok: true }; },
   'tests-fix': (f) => { f.git.changed = true; f.git.clean = false; },
   'new-tests-once': (f) => commit(f),
   commit: (f) => commit(f),
@@ -139,8 +144,9 @@ test('[W.4] a "go quick" task reaches ready: places, code, tests and their proof
 test('[H1.10] loop.md: the fix round of a path without breaks runs the one-run proof again; the suite is left to CI when CI runs it; no round limit', () => {
   const loop = fs.readFileSync(path.join(scripts, '..', '..', 'sanad', 'reference', 'loop.md'), 'utf8');
   const fix = (/\*\*Fix round\.\*\*[^\n]*/.exec(loop) || [''])[0];
-  assert.match(fix, /With breaks, the fix's proof is partial \(`--changed-since <the last reviewed commit>`\) once a break run passed, full after the last check; without, the one-run proof again\./);
-  assert.match(fix, /The suite runs once, at the end \(left to CI when the repo's CI runs it\)\./);
+  // 2026-12-15 (1.5.0 item 39): a late change reruns only what it can affect; the whole proof and the suite run at the end.
+  assert.match(fix, /With breaks, the fix's proof is partial \(`--changed-since <the last reviewed commit>`\) once a break run passed; without, the one-run proof again\./);
+  assert.match(fix, /The whole proof and the full suite run once more at the end, in the last round, on the final commit, before "ready" \(the suite is left to CI when the repo's CI runs it\)\./);
   assert.match(fix, /\*\*Rounds:\*\* the round count is shown, never a limit; review goes on until every note is closed\./);
   assert.doesNotMatch(fix, /stop round|sanad\.stopRound/);
   assert.match(loop, /\*\*Breaks\*\* \(Big; Medium with a risk signal\)/);

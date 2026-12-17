@@ -1,6 +1,7 @@
 // setup.test.mjs — the setup step that places what a plugin cannot carry (2026-12-10, owner, plugin PR, Part 1).
 // Every case runs scripts/setup.mjs in a child process on a temporary home: the user's real ~/.claude, ~/.codex and
 // ~/.agents are never read or written (SANAD_SETUP_HOME, CLAUDE_CONFIG_DIR, CLAUDE_PLUGIN_DATA, no Windows tasks).
+import '../../skills/gate/tests/safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

@@ -2,6 +2,7 @@
 // A passing run that ran no test is never green: it reads "GREEN ✗ no test ran", the red runs are skipped and the
 // proof is NOT PROVED. A break run is narrowed to the tests it names (selectCommand) when the runner is known;
 // a runner it does not know gets the full command (tested here).
+import './safe-env.mjs';
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
