@@ -10,7 +10,7 @@ import path from 'node:path';
 import { makeRepo, codeText, cleanRoots, gitEnv, tempRoot } from './v16-fixture.mjs';
 import { planReview } from '../scripts/review-level.mjs';
 import * as reply from '../scripts/review-reply.mjs';
-import { ran } from './v16-fix-plan-record.mjs';
+import { ran, passedRun } from './v16-fix-plan-record.mjs';
 
 test.after(cleanRoots);
 const plan = (r, at, notes) => planReview({ repo: r.repo, from: r.first, at, env: gitEnv(), probe: () => { throw new Error('never probed'); }, notes });
@@ -45,6 +45,7 @@ test('family 46 (Q25, R22): a clean review with no finding and no skipped step f
   const file = path.join(notes, `findings-${at}.json`);
   assert.deepEqual(json(file), { findings: [], skipped: [] });
   for (const [name, kind] of [['reviewer', 'reviewer'], ['tests', 'tests']]) ran(reply, notes, name, kind, 0, 60000);
+  passedRun(notes, r.repo, at);
   const out = reply.main(['reply', '--notes', notes, '--findings', file]);
   assert.equal(out.code, 0, out.out);
   assert.match(out.out, /^Verdict: MERGE \(small review: /);

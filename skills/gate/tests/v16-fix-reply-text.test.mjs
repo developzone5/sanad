@@ -19,8 +19,9 @@ test('R28: a phrase holding a path, a number or a file name becomes "see the det
   assert.equal(reply.plainWords('The Dockerfile ships the env file'), 'see the details');
   assert.equal(reply.plainWords('The handler in src/api/users.js:42 skips the owner check (see `lib/auth.ts` line 10), so any signed-in user reads another user\'s orders.'),
     'see the details, so any signed-in user reads another user\'s orders');
+  // Round 4 (finding 1): a number that is no line number stays.
   assert.equal(reply.plainWords('Totals drift by 3 cents; the cart rounds twice. See auth.ts. The guest sees the admin page.'),
-    'see the details; the cart rounds twice. see the details. The guest sees the admin page');
+    'Totals drift by 3 cents; the cart rounds twice. see the details. The guest sees the admin page');
   assert.equal(reply.plainWords('The cart total is wrong.'), 'The cart total is wrong');
   assert.equal(reply.plainWords('a.js, b.js; c.js'), 'see the details');
 });
@@ -45,15 +46,19 @@ test('f114find 53: a file name with no dot (CODEOWNERS, LICENSE, a Brewfile) is 
   for (const text of ['Check CODEOWNERS before release', 'The LICENSE file is missing', 'The README says otherwise', 'The Brewfile pins it', 'The CHANGELOG lies']) {
     assert.equal(reply.plainWords(text), 'see the details', text);
   }
+  // Round 4 (finding 1): a capitalised word ending in "file" is no file name by itself.
+  assert.equal(reply.plainWords('Profile edits delete every account'), 'Profile edits delete every account');
   assert.equal(reply.plainWords('The license check is missing'), 'The license check is missing', 'a plain word stays');
 });
 
 test('f114find 53: digits of any script, and full-width path signs, are never shown in the reply', () => {
-  for (const text of ['Fails at line ٤٢', 'Fails at line ४२', 'Fails in src／a', 'Fails at ４２']) {
+  // Round 4 (finding 1): digits of any script are cut as a line number (":٤٢", "line ٤٢"); a count stays.
+  for (const text of ['Fails at line ٤٢', 'Fails at line ४२', 'Fails in src／a', 'Fails at ：４２']) {
     assert.equal(reply.plainWords(text), 'see the details', text);
   }
+  assert.equal(reply.plainWords('Returns ５００ for a guest'), 'Returns ５００ for a guest');
   const notes = path.join(tempRoot('v16-reply-digits'), 'notes');
   const rec = openPlan(notes, 'e'.repeat(40), { tests: 'none' });
-  ran(reply, notes, 'stage ٤٢', 'reviewer', 0, 60000, 'failed');
+  ran(reply, notes, 'stage line ٤٢', 'reviewer', 0, 60000, 'failed');
   assert.equal(reply.main(['reply', '--notes', notes, '--findings', rec.file]).out.split('\n')[0], 'Review not finished: a stage (see the details) failed.');
 });

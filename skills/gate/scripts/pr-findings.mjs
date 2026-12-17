@@ -66,12 +66,15 @@
 //       commit, by a finished check stage of that name, one finding per check; a closure counts only when its recheck read
 //       this PR at the reviewed commit; verdict also reads the stage record (reviewers, tests, a proof stage per confirmed
 //       finding) and a findings file that is not well formed gives NOT COMPLETE; every write runs under <file>.lock.
+//   Round 4 (verified Codex findings 2, 4 to 6): --by names each reviewer stage by one entry of its own, at add and at
+//       verdict time; the same finding added again adds a reviewer that reported later; a dismissal is saved with its check
+//       stage's id; a check that is another finding's checking session never dismisses; verdict reads the review twice.
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { closes } from './series.mjs';
-import { unfinished } from './review-reply.mjs';
+import { unfinished, testRuns } from './review-reply.mjs';
 import { PLAN_FILE } from './review-level.mjs';
 
 // 2026-12-16 (Codex review PR 114, family 46): the review record. review-level.mjs plan --notes opens it for the full
@@ -98,6 +101,11 @@ export function recordCommit(file) {
   const { at } = readRecord(path.dirname(path.resolve(file)));
   return at && path.basename(file) === `findings-${at}.json` && fs.existsSync(file) ? at : '';
 }
+/** Round 4 (verified Codex finding 2): the texts of the plan, the stage record and the findings file, as one string. A
+ *  reader takes it before and after its own reads: two that differ mean a writer changed the review between. Each file's
+ *  id and time are in it too: every writer saves a new file (temp, then rename), so a change made and undone shows. */
+export const reviewTexts = (file, notes = path.dirname(path.resolve(file))) => JSON.stringify([path.join(notes, PLAN_FILE), path.join(notes, STAGES_FILE), path.resolve(file)]
+  .map((f) => { try { const s = fs.statSync(f, { bigint: true }); return [String(s.ino), String(s.mtimeNs), fs.readFileSync(f, 'utf8')]; } catch { return null; } }));
 
 export const SEVERITIES = ['P0', 'P1', 'P2'];
 // A question to answer before production: its own value, never P0, P1 or P2.
@@ -133,6 +141,18 @@ export function parseBy(text) {
   if (!out.length) throw new Error('REFUSED: --by names no reviewer\nNothing recorded.');
   if (!out.some((r) => SEVERITIES.includes(r.severity))) throw new Error('REFUSED: --by names no reviewer that reported it: at least one gives its severity\nNothing recorded.');
   return out;
+}
+
+/** Round 4 (verified Codex finding 4): the --by entries against the record's reviewer stages, one to one (an entry names a
+ *  stage by its whole name or one word of it). { missing: the stages no entry names, twice: an entry naming two stages, or a
+ *  stage named by two entries }. */
+export function byStages(by = [], stages = []) {
+  const list = [...new Map(stages.filter((s) => s.kind === 'reviewer').map((s) => [nameKey(s.name), String(s.name).trim()])).values()];
+  const hits = (r) => list.filter((name) => names(r.by, name));
+  const twice = by.filter((r) => hits(r).length > 1).map((r) => `${r.by} names more than one reviewer stage (${hits(r).join(', ')})`);
+  const count = (name) => by.filter((r) => hits(r).includes(name)).length;
+  twice.push(...list.filter((name) => count(name) > 1).map((name) => `the reviewer stage ${name} is named by more than one entry`));
+  return { missing: list.filter((name) => !count(name)), twice };
 }
 
 /** Family 47: the lowest severity a finding may be recorded at: the most severe any reviewer gave; '' with no reviewer. */
@@ -250,17 +270,32 @@ function stillClosed(f, at = '') {
 // again now; a mark that still holds keeps the MERGE ORDER line of now, any other loses its mark and says why.
 // Round 3 (Codex check f114find, family 48): a saved dismissal counts only when the record of now holds its check stage,
 // finished, on the record's commit, and that check dismissed no other finding; any other loses its mark and says why.
+// Round 4 (verified Codex findings 5 and 6): the dismissal is tied to its check stage's id (a later stage of the same name,
+// after a new plan of the same commit, never brings it back); a check that is another finding's checking session (it
+// confirmed that one), or whose name bears a reviewer that reported the finding, never dismisses it.
+/** Whether a reviewer or stage name `who` names the stage `name`: its whole name, or its words in a row inside it ("claude"
+ *  and "claude review" in "claude review second look"). */
+const names = (who, name) => {
+  const w = nameWords(who), n = nameWords(name);
+  return nameKey(who) === nameKey(name) || (w.length > 0 && n.some((_, i) => w.every((x, j) => n[i + j] === x)));
+};
+/** Why the dismissal of the judged finding `g` does not count now, or ''. `all`: every judged finding of the record. */
+function notCounted(g, all, record) {
+  const d = g.dismissed;
+  const stage = record.stages.find((s) => d.stage && s.id === d.stage && s.kind === 'check' && s.end && s.status === 'done');
+  const confirmed = stage && all.find((f) => f !== g && f.session && nameKey(f.session) === nameKey(stage.name));
+  return !record.at || d.commit !== record.at ? 'it was not made on this record\'s commit'
+    : !stage ? 'no finished check stage of that name in this record (its own stage, by id)'
+      : all.some((f) => f !== g && f.dismissed && f.dismissed.stage === d.stage) ? 'that check dismissed more than one finding; each needs a check of its own'
+        : confirmed ? `that check is the checking session of ${confirmed.id}`
+          : (g.by || []).some((r) => names(r.by, stage.name)) ? 'that check bears the name of a reviewer that reported it' : '';
+}
 function judgedNow(findings, record = { at: '', stages: [] }) {
-  const checks = new Set(record.stages.filter((s) => s.kind === 'check' && s.end && s.status === 'done').map((s) => nameKey(s.name)));
-  const uses = new Map();
-  for (const f of findings) if (f.dismissed) uses.set(nameKey(f.dismissed.session), (uses.get(nameKey(f.dismissed.session)) || 0) + 1);
-  return judge(findings).map((f) => {
+  const all = judge(findings);
+  return all.map((f) => {
     let g = f;
     if (g.dismissed) {
-      const k = nameKey(g.dismissed.session);
-      const why = !record.at || g.dismissed.commit !== record.at ? 'it was not made on this record\'s commit'
-        : !checks.has(k) ? 'no finished check stage of that name in this record'
-          : uses.get(k) > 1 ? 'that check dismissed more than one finding; each needs a check of its own' : '';
+      const why = notCounted(g, all, record);
       if (why) { const { dismissed, ...rest } = g; g = { ...rest, notDismissed: `dismissal by "${dismissed.session}" does not count now: ${why}` }; }
     }
     if (!g.closedBy) return g;
@@ -331,6 +366,13 @@ export function verdictOf(data, record = data.record) {
   const open = judged.filter((f) => OWN_SESSION.includes(f.severity) && !f.dismissed && !isClosed(f));
   const codeOnly = open.filter((f) => f.shown === 'code-only');
   const unsure = judged.filter((f) => !(Array.isArray(f.by) && f.by.some((r) => SEVERITIES.includes(r.severity)))).map((f) => `${f.id} names no reviewer that reported it (--by)`);
+  // Round 4 (verified Codex finding 4): at verdict time too, each reviewer stage of the record by one --by entry of its own
+  // (a reviewer that reported after the finding was added may have given it a higher severity).
+  for (const f of record && record.at ? judged.filter((g) => Array.isArray(g.by)) : []) {
+    const { missing, twice } = byStages(f.by, record.stages);
+    if (missing.length) unsure.push(`${f.id} --by misses the reviewer stage "${missing[0]}" (add it again with that reviewer's severity or none)`);
+    if (twice.length) unsure.push(`${f.id} --by: ${twice[0]}`);
+  }
   // Round 3 (family 46): a step recorded as not run (a test group skipped because its database failed) leaves the review
   // not sure: MERGE needs every step's proof.
   if (data.skipped.length) unsure.push('a step of the review did not run');
@@ -382,14 +424,18 @@ export function main(argv) {
  * the plan names finished on that record, as the bot's reply reads it (review-reply.mjs unfinished).
  */
 function verdictLines(file) {
+  // Round 4 (verified Codex finding 2): the findings, the stage record and the plan read between two readings of all three,
+  // as the reply reads them; any change between: not sure (one re-read, no wait).
+  const before = reviewTexts(file);
   const data = readFindings(file);
+  let plan = null;
+  try { plan = JSON.parse(fs.readFileSync(path.join(path.dirname(path.resolve(file)), PLAN_FILE), 'utf8')); } catch { /* no plan: not finished */ }
+  const busy = reviewTexts(file) !== before;
   const v = verdictOf(data);
   const notSure = [...v.unsure];
   if (!data.at) notSure.unshift('the findings record was not opened by the review plan for a commit');
   else {
-    let plan = null;
-    try { plan = JSON.parse(fs.readFileSync(path.join(path.dirname(path.resolve(file)), PLAN_FILE), 'utf8')); } catch { /* no plan: not finished */ }
-    const gap = unfinished({ plan, record: data.record, findings: data, findingsAt: data.at });
+    const gap = unfinished({ plan, record: data.record, findings: data, findingsAt: data.at, busy, runs: testRuns(path.dirname(path.resolve(file)), data.at) });
     if (gap && !notSure.some((u) => gap.endsWith(u))) notSure.unshift(gap);
   }
   const verdict = v.verdict === 'MERGE' && notSure.length ? 'NOT COMPLETE' : v.verdict;
@@ -428,11 +474,37 @@ function write(cmd, o) {
     if ((o.verified === 'test' || o.verified === 'repro') && !o.how) throw new Error(`REFUSED: --verified ${o.verified} needs --how "<${o.verified === 'test' ? 'the test file and its failing line' : 'the steps run and their result'}>"\nNothing recorded.`);
     // Round 3 (Codex check f114find, family 47): --by names every reviewer stage of this review's record, each with the
     // severity it gave or `none`, so the strongest reviewer is never left out unsaid. A reviewer is named by its stage's
-    // name or by a word of it (claude for "claude review").
-    if (by.length && data.at) {
-      const stages = new Map(data.record.stages.filter((s) => s.kind === 'reviewer').map((s) => [nameKey(s.name), String(s.name).trim()]));
-      const missing = [...stages].filter(([k, name]) => !by.some((r) => nameKey(r.by) === k || nameWords(name).includes(nameKey(r.by)))).map(([, name]) => name);
+    // name or by a word of it (claude for "claude review"). Round 4 (verified Codex finding 4): one entry per stage, one to
+    // one; the same finding (same --where and --text) added again adds the reviewers it did not name yet (a reviewer that
+    // reported later), never changes a saved reviewer's severity, and raises the finding to the most severe.
+    const plain = data.findings.filter((f) => f.severity !== RELEASE);
+    const same = by.length ? plain.find((f) => f.where === o.where && f.text === o.text && Array.isArray(f.by)) : undefined;
+    const fid = same ? `F${plain.indexOf(same) + 1}` : '';
+    // Codex check of round 4: the re-add keeps the saved verification (a session typed there and dropped was free for
+    // another finding); a reviewer's saved severity is raised (none to P1), never lowered.
+    if (same && (o.verified !== same.verified || (o.session || '') !== (same.session || '') || (o.how || '') !== (same.how || ''))) {
+      throw new Error(`REFUSED: ${fid} is already recorded verified ${same.verified}${same.session ? ` by "${same.session}"` : ''}; adding a reviewer to it keeps that verification: give the same --verified, --session and --how\nNothing recorded.`);
+    }
+    const rk = (s) => (s === 'none' ? RANK.length : rankOf(s));
+    const saved = (r) => same.by.find((s) => nameKey(s.by) === nameKey(r.by));
+    for (const r of same ? by : []) {
+      if (saved(r) && rk(r.severity) > rk(saved(r).severity)) throw new Error(`REFUSED: ${saved(r).by} is already recorded for ${fid} with severity ${saved(r).severity}; a saved reviewer's severity is never lowered\nNothing recorded.`);
+    }
+    const added = same ? by.filter((r) => !saved(r) || rk(r.severity) < rk(saved(r).severity)) : by;
+    const all = same ? [...same.by.map((s) => added.find((r) => nameKey(r.by) === nameKey(s.by)) || s), ...added.filter((r) => !saved(r))] : by;
+    if (all.length && data.at) {
+      const { missing, twice } = byStages(all, data.record.stages);
+      if (twice.length) throw new Error(`REFUSED: --by ${twice[0]}; give each reviewer stage one entry of its own, by its name\nNothing recorded.`);
       if (missing.length) throw new Error(`REFUSED: --by names every reviewer of this review, with its severity or none: ${missing.join(', ')} ${missing.length > 1 ? 'are' : 'is'} missing (--by ${missing.map((m) => `${m}:<severity>|none`).join(',')})\nNothing recorded.`);
+    }
+    if (same) {
+      same.by = all;
+      if (rankOf(severity) < rankOf(same.severity)) same.severity = severity;
+      // Codex check of round 4: a reviewer's severity given after a dismissal is news the check did not see: it checks again.
+      const undo = Boolean(same.dismissed) && added.some((r) => SEVERITIES.includes(r.severity));
+      if (undo) delete same.dismissed;
+      save(o.file, data);
+      return `RECORDED: ${fid} · reviewers added: ${added.map((r) => `${r.by} (severity ${r.severity})`).join(', ') || 'none'} · severity ${sevOf(same)}${undo ? '; its dismissal is removed: a check decides again' : ''}`;
     }
     data.findings.push({ severity, where: o.where, text: o.text, verified: o.verified, ...(o.session ? { session: o.session } : {}), ...(o.how ? { how: o.how } : {}), ...(by.length ? { by } : {}) });
     save(o.file, data);
@@ -477,25 +549,35 @@ function write(cmd, o) {
     if (!me) throw new Error(`REFUSED: no finding ${o.id || '(none given)'} in ${o.file}\nNothing recorded.`);
     // 2026-12-16 (Codex review PR 114, family 48): once; by a check stage that finished on the record's commit; at a file
     // and line that exist in that commit. Anything else is not sure: refused, nothing recorded.
-    if (me.dismissed) throw new Error(`REFUSED: ${o.id.toUpperCase()} was already dismissed by "${me.dismissed.session}" at ${me.dismissed.at}; a finding is dismissed once\nNothing recorded.`);
+    // Round 4 (verified Codex finding 6): "once" is a dismissal that still counts in the record of now (notCounted).
+    const all = judge(findings), mine = all[findings.indexOf(me)];
+    if (me.dismissed && !notCounted(mine, all, data.record)) throw new Error(`REFUSED: ${o.id.toUpperCase()} was already dismissed by "${me.dismissed.session}" at ${me.dismissed.at}; a finding is dismissed once\nNothing recorded.`);
     const commit = data.at;
     if (!commit) throw new Error(`REFUSED: ${o.file} is not a review record the plan opened for a commit (review-level.mjs plan --notes); nothing there can be dismissed\nNothing recorded.`);
     const session = String(o.session || '').trim();
     if (!session || NOT_A_CHECKER.test(session)) throw new Error('REFUSED: only a separate checking session can dismiss a finding: --session names that session, never the main session\nNothing recorded.');
-    if ((me.by || []).some((r) => nameKey(r.by) === nameKey(session))) throw new Error(`REFUSED: "${session}" reported this finding; a reviewer never dismisses its own finding. A separate checking session does.\nNothing recorded.`);
-    if (!data.record.stages.some((s) => s.kind === 'check' && nameKey(s.name) === nameKey(session) && s.end && s.status === 'done')) {
-      throw new Error(`REFUSED: "${session}" is no finished check stage of this review's commit (review-reply.mjs stage start|end --kind check); only a check that ran dismisses a finding\nNothing recorded.`);
-    }
+    // Round 4 (finding 5): a reviewer is matched by add's own word match ("claude" in "claude review"): its own name at
+    // once, a word of it once the check stage is found.
+    const reported = (exact) => (me.by || []).some((r) => (exact ? nameKey(r.by) === nameKey(session) : names(r.by, session)));
+    const self = () => new Error(`REFUSED: "${session}" reported this finding; a reviewer never dismisses its own finding. A separate checking session does.\nNothing recorded.`);
+    if (reported(true)) throw self();
+    // Round 4 (finding 6): the latest finished check stage of that name; its id is saved and checked, never its name.
+    const stage = data.record.stages.filter((s) => s.kind === 'check' && nameKey(s.name) === nameKey(session) && s.end && s.status === 'done' && s.id).at(-1);
+    if (!stage) throw new Error(`REFUSED: "${session}" is no finished check stage of this review's commit (review-reply.mjs stage start|end --kind check); only a check that ran dismisses a finding\nNothing recorded.`);
+    if (reported(false)) throw self();
     // Round 3 (Codex check f114find, family 48): each finding needs a check of its own; one check dismisses one finding.
-    const other = findings.findIndex((f) => f !== me && f.dismissed && nameKey(f.dismissed.session) === nameKey(session));
-    if (other >= 0) throw new Error(`REFUSED: the checking session "${session}" already dismissed F${other + 1}; each finding needs a check of its own\nNothing recorded.`);
+    const other = all.find((f) => f !== mine && f.dismissed && f.dismissed.stage === stage.id);
+    if (other) throw new Error(`REFUSED: the checking session "${session}" already dismissed ${other.id}; each finding needs a check of its own\nNothing recorded.`);
+    // Round 4 (finding 5): the check that confirmed another finding (its --session) never dismisses this one.
+    const confirmed = all.find((f) => f !== mine && f.session && nameKey(f.session) === nameKey(session));
+    if (confirmed) throw new Error(`REFUSED: "${session}" is the checking session of ${confirmed.id}; it never dismisses another finding. Each finding needs a check of its own.\nNothing recorded.`);
     const at = /^(.+):(\d+)(?:-(\d+))?$/.exec(String(o.at || '').trim());
     const from = at ? Number(at[2]) : 0, to = at ? Number(at[3] || at[2]) : 0;
     let count = -1;
     try { const t = execFileSync('git', ['-C', path.resolve(o.repo), 'cat-file', 'blob', `${commit}:${at[1]}`], { encoding: 'utf8', windowsHide: true, maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }); count = t ? t.split('\n').length - (t.endsWith('\n') ? 1 : 0) : 0; } catch { /* not sure */ }
     if (from < 1 || to < from || to > count) throw new Error(`REFUSED: a dismissal names a file and line that exist in the reviewed commit ${commit.slice(0, 12)}: --repo <the review worktree> --at <file:line>\nNothing recorded.`);
     if (!String(o.why || '').trim()) throw new Error('REFUSED: --why "<what the checking session found at that line>" is needed\nNothing recorded.');
-    me.dismissed = { session, at: String(o.at).trim(), why: String(o.why).trim(), commit };
+    me.dismissed = { session, stage: stage.id, at: String(o.at).trim(), why: String(o.why).trim(), commit };
     save(o.file, data);
     return `RECORDED: ${o.id.toUpperCase()} dismissed by the checking session "${session}" at ${me.dismissed.at}`;
   }

@@ -33,6 +33,7 @@
 // Exit 0: done. 1: plan: the stage record stayed busy; nothing was written. 2: a wrong call.
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { sizeTask, fileKind, SIGNALS } from './size-check.mjs';
 import { TEST_FILE } from './check-ticket-lines.mjs';
@@ -41,6 +42,9 @@ import { isMain } from './is-main.mjs';
 export const LEVELS = Object.freeze(['small', 'medium', 'full']);
 export const LIMITS = Object.freeze({ small: { lines: 100, files: 8 }, medium: { lines: 400, files: 30 } });
 export const PLAN_FILE = 'review-plan.json';
+// pr-findings.mjs STAGES_FILE (a test keeps the two one). Round 4: importing it from review-reply.mjs, which imports this
+// file, left `plan --notes` waiting on itself (exit 13, unsettled top-level await).
+const STAGES_FILE = 'review-stages.json';
 
 // What each level runs (item 2). A checking session for each P0 and P1 finding and a failing proof test for each real
 // one are part of every level (full-pr-review.md, After the reports): a level removes reviewers and test runs that cannot
@@ -127,18 +131,28 @@ const KIND_OF = { R: 'renamed', C: 'copied', T: 'changed in type', U: 'unmerged'
  * f114level, family 43): git's own test reads only the first 8000 bytes, so a NUL byte after them was missed.
  */
 function anyNul(repo, blobs) {
-  if (!blobs.length) return false;
-  const r = spawnSync('git', ['cat-file', '--batch'], { cwd: repo, input: blobs.join('\n') + '\n', windowsHide: true, maxBuffer: 256 * 1024 * 1024 });
-  if (r.status !== 0 || !r.stdout) return true;
-  let at = 0;
-  for (let n = 0; n < blobs.length; n++) {
+  try { return catBatch(repo, blobs).some((b) => !b || b.includes(0)); } catch { return true; }
+}
+
+/** The blobs `specs` name (ids or <commit>:<path>), read by one git cat-file --batch: a Buffer each, null when it is no
+ *  blob. Round 4: one git process for many files, never one per file. Throws when git fails. */
+function catBatch(repo, specs) {
+  if (!specs.length) return [];
+  const r = spawnSync('git', ['cat-file', '--batch'], { cwd: repo, input: specs.join('\n') + '\n', windowsHide: true, maxBuffer: 1024 * 1024 * 1024 });
+  if (r.status !== 0 || !r.stdout) throw new Error('git cat-file --batch failed');
+  const out = [];
+  for (let n = 0, at = 0; n < specs.length; n++) {
     const end = r.stdout.indexOf(10, at);
-    const [, type, bytes] = end < 0 ? [] : r.stdout.subarray(at, end).toString().split(' ');
+    if (end < 0) throw new Error('git cat-file --batch gave a short answer');
+    const head = r.stdout.subarray(at, end).toString();
+    const [, type, bytes] = / (\w+) (\d+)$/.exec(head) || [];
+    if (/ missing$/.test(head) || !type) { out.push(null); at = end + 1; continue; }
     const body = r.stdout.subarray(end + 1, end + 1 + Number(bytes));
-    if (type !== 'blob' || body.length !== Number(bytes) || body.includes(0)) return true;
+    if (body.length !== Number(bytes)) throw new Error('git cat-file --batch gave a short answer');
+    out.push(type === 'blob' ? body : null);
     at = end + 1 + body.length + 1;
   }
-  return false;
+  return out;
 }
 
 /** git's own list of OLD..NEW (family 43): { files: [{ name, lines, gone }], unsure: [] }; unsure holds the first doubt. */
@@ -181,8 +195,13 @@ function hiddenFromGit(repo) {
   return '';
 }
 
+/** The repository's top folder, or `repo` when git cannot say. Round 4: from a subfolder, git ls-files and git grep list
+ *  only that subfolder (a hidden file elsewhere went unseen, so a hidden [AllowAnonymous] change came out small). */
+const topOf = (repo) => { try { return path.resolve(gitOut(repo, ['rev-parse', '--show-toplevel']).trim()); } catch { return repo; } };
+
 /** The level of the diff OLD..NEW in a repository. Never throws: a change not read whole is full, with why. */
-export function levelOf(repo, from, at) {
+export function levelOf(dir, from, at) {
+  const repo = topOf(dir);
   let list, size;
   try { list = gitList(repo, from, at); } catch (e) { return pickLevel({ unsure: [`the diff could not be read (${firstLine(e)})`] }); }
   if (list.unsure.length) return pickLevel(list);
@@ -219,46 +238,86 @@ const gitOut = (repo, args) => execFileSync('git', args, { cwd: repo, encoding: 
 
 // 2026-12-16 (Codex check f114level, family 44): test code by its place or name, wider than TEST_FILE (a Jest
 // __tests__ folder, spec/ and e2e/ folders, -test and .spec names): such a file that names a changed file runs.
-const TEST_LIKE = /(?:^|\/)(?:__tests?__|tests?|specs?|e2e)\/|[._-](?:tests?|specs?)\.[^/]+$|(?:^|\/)test_[^/]+$|_test\.[^/]+$/i;
+// Round 4: Node's own default names test-*.js and test.js too.
+const TEST_LIKE = /(?:^|\/)(?:__tests?__|tests?|specs?|e2e)\/|[._-](?:tests?|specs?)\.[^/]+$|(?:^|\/)test_[^/]+$|(?:^|\/)test(?:-[^/]*)?\.[cm]?[jt]sx?$|_test\.[^/]+$/i;
 /** True for a file that may be test code: TEST_FILE, or a test place or name (TEST_LIKE). */
 export const isTestLike = (f) => TEST_FILE.test(slash(f)) || TEST_LIKE.test(slash(f));
-// A file a test runner runs by its own name or place: *.test.js, *.spec.ts, a file in __tests__, test_*.py, *_test.py.
-// Only such a changed file counts as the test of a changed file; a helper next to the tests does not.
-const RUNNABLE = /(?:[._-](?:test|spec)s?\.[cm]?[jt]sx?$|(?:^|\/)__tests__\/.+\.[cm]?[jt]sx?$|(?:^|\/)test_[^/]*\.py$|_test\.py$)/i;
+// A file a test runner runs by its own name or place: *.test.js, *.spec.ts, test-*.js, test.js, a file in __tests__,
+// test_*.py, *_test.py. Only such a changed file counts as the test of a changed file; a helper next to the tests does not.
+const RUNNABLE = /(?:[._-](?:test|spec)s?\.[cm]?[jt]sx?$|(?:^|\/)test(?:-[^/]*)?\.[cm]?[jt]sx?$|(?:^|\/)__tests__\/.+\.[cm]?[jt]sx?$|(?:^|\/)test_[^/]*\.py$|_test\.py$)/i;
 
-/** The test files at commit `at` that name `word` as a word, any case (git grep reads every file). Throws when git fails. */
-export function testsNaming(repo, at, word) {
-  const r = spawnSync('git', ['grep', '-l', '-z', '-i', '-w', '-F', '-e', word, at, '--'], { cwd: repo, encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
+/** The files at commit `at` that `git grep <args>` finds in `paths` (all files when none). Throws when git fails. */
+function grepAt(repo, at, args, paths = []) {
+  const r = spawnSync('git', ['grep', '-l', '-z', ...args, at, '--', ...paths], { cwd: repo, encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
   if (r.status === 1 && !r.stderr) return [];
   if (r.status !== 0) throw new Error(`git grep failed (${String(r.stderr || r.error || '').split('\n')[0]})`);
-  return r.stdout.split('\0').filter(Boolean).map((l) => l.slice(at.length + 1)).filter(isTestLike);
+  return r.stdout.split('\0').filter(Boolean).map((l) => l.slice(at.length + 1));
 }
+/** The test files at commit `at` that name `word` as a word, any case (git grep reads every file). Throws when git fails. */
+export const testsNaming = (repo, at, word) => grepAt(repo, at, ['-i', '-w', '-F', '-e', word]).filter(isTestLike);
+// Round 4: the files read for imports are only those with an import line naming the word as a module: a relative
+// JavaScript path that ends in it (`'./cart'`, `'../src/cart.js'`; `'node:test'` is none), or a Python from/import line.
+const ere = (w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const importLine = (w) => `['"]\\.{1,2}/([^'"]*/)?${ere(w)}(\\.[a-z]+)?['"]|^[[:space:]]*(from|import)([[:space:]]|[[:space:]].*[^A-Za-z0-9_])${ere(w)}([^A-Za-z0-9_]|$)`;
 
 // The settings that let an import name another file than the one it reaches (tsconfig or jsconfig paths, a bundler or
 // Jest alias, Babel's module-resolver, package.json imports and exports). With one at NEW, a word search can miss a test
-// that imports a changed file by another name (`@basket` for src/cart.ts): not sure.
+// that imports a changed file by another name (`@basket` for src/cart.ts): not sure. Round 4: a tsconfig, jsconfig or
+// Babel file that `extends` another inherits its paths or aliases from a file of any name: not sure too.
 const ALIAS_WORDS = 'alias|moduleNameMapper|module-resolver|moduleDirectories|modulePaths|"paths"|"imports"|"exports"';
 const ALIAS_FILES = [':(glob)**/tsconfig*.json', ':(glob)**/jsconfig*.json', ':(glob)**/package.json', ':(glob)**/*.config.*', ':(glob)**/.babelrc*', ':(glob)**/.swcrc'];
-/** The settings files at commit `at` that may rename an import (ALIAS_WORDS). Throws when git fails. */
+const EXTENDS_FILES = [':(glob)**/tsconfig*.json', ':(glob)**/jsconfig*.json', ':(glob)**/.babelrc*', ':(glob)**/babel.config.*'];
+/** The settings files at commit `at` that may rename an import: [{ file, scoped }]; `scoped` when it only `extends`
+ *  (it sets the imports of its own folder: it counts only there). Throws when git fails. */
 export function aliasSettings(repo, at) {
-  const r = spawnSync('git', ['grep', '-l', '-z', '-I', '-i', '-E', '-e', ALIAS_WORDS, at, '--', ...ALIAS_FILES], { cwd: repo, encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
-  if (r.status === 1 && !r.stderr) return [];
-  if (r.status !== 0) throw new Error(`git grep failed (${String(r.stderr || r.error || '').split('\n')[0]})`);
-  return r.stdout.split('\0').filter(Boolean).map((l) => l.slice(at.length + 1)).sort();
+  const renames = new Set(grepAt(repo, at, ['-I', '-i', '-E', '-e', ALIAS_WORDS], ALIAS_FILES));
+  const inherits = grepAt(repo, at, ['-I', '-F', '-e', '"extends"'], EXTENDS_FILES).filter((f) => !renames.has(f));
+  return [...[...renames].map((file) => ({ file, scoped: false })), ...inherits.map((file) => ({ file, scoped: true }))].sort((a, b) => (a.file < b.file ? -1 : 1));
 }
 
 const noExt = (p) => p.replace(/\.(?:d\.ts|[cm]?[jt]sx?|py)$/i, '');
 const nameWithoutExt = (f) => path.posix.basename(slash(f)).replace(/\.[^.]+$/, '');
-/** A JavaScript, TypeScript or Python text without its comments, only to read its import lines. */
-const codeOnly = (text, py) => (py ? String(text).replace(/#.*$/gm, '') : String(text).replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`\\])\/\/.*$/gm, '$1'));
-// A relative module path in an import, a re-export, a dynamic import, a require or a test runner's mock.
-const JS_SPEC = /(?:\bfrom|\bimport|\b(?:require|import|(?:jest|vi)\.(?:mock|doMock|requireActual|importActual))\s*\()\s*(['"])(\.{1,2}\/[^'"\n]*)\1/g;
+// Round 4: comments and strings go before import lines are read, so an import written inside a string or a docstring
+// counts for nothing. A JavaScript string stays only as its number, to read an import's own module path back. A regex
+// literal (a / where a value starts) goes too, so a quote inside it starts no string.
+const JS_SKIP = /\/\*[\s\S]*?\*\/|\/\/[^\n]*|`(?:\\[\s\S]|[^\\`])*`|(?<=(?:^|[\n(,=:[!&|?{};])[ \t]*)\/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+\/[a-z]*|(['"])(?:\\.|(?!\1)[^\\\n])*\1/g;
+const PY_SKIP = /"""[\s\S]*?"""|'''[\s\S]*?'''|#[^\n]*|(['"])(?:\\.|(?!\1)[^\\\n])*\1/g;
+// A string in an import, a re-export, a dynamic import, a require or a test runner's mock.
+const JS_SPEC = /(?:\bfrom|\bimport|\b(?:require|import|(?:jest|vi)\.(?:mock|doMock|requireActual|importActual))\s*\()\s*(['"])(\d+)\1/g;
+/** The relative module paths a JavaScript or TypeScript text imports. */
+function jsSpecs(text) {
+  const kept = [];
+  const code = String(text).replace(JS_SKIP, (m, q) => (q ? `${q}${kept.push(m.slice(1, -1)) - 1}${q}` : ' '));
+  return [...code.matchAll(JS_SPEC)].map((m) => kept[Number(m[2])]).filter((s) => /^\.{1,2}\//.test(s));
+}
+// Round 4: an import that names an extension reaches that file only (TypeScript writes .js for the .ts file); without
+// one, the one file of that path with a JavaScript or TypeScript extension: with two at NEW (cart.js and cart.mjs) it is
+// not sure which, so it covers neither. `has`: the path is at NEW (null: not known).
+const TS_OF = { '.js': ['.ts', '.tsx'], '.jsx': ['.tsx'], '.mjs': ['.mts'], '.cjs': ['.cts'] };
+const JS_EXTS = ['.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx'];
+function reaches(p, file, has) {
+  const ext = (/\.[cm]?[jt]sx?$/i.exec(p) || [''])[0];
+  if (!ext) return noExt(file) === p && !(has && JS_EXTS.some((e) => p + e !== file && has(p + e)));
+  return file === p || (TS_OF[ext.toLowerCase()] || []).some((e) => file === p.slice(0, -ext.length) + e);
+}
 
-/** The modules a Python test imports, as paths without .py: `from . import a` and `from .a import x` from its folder. */
-function pyModules(test, text) {
+/**
+ * The modules a Python test imports, as paths without .py: `from . import a` and `from .a import x` from its folder.
+ * Round 4: an absolute import lives under one root, the first of the top folder and src/ that holds its first name
+ * (`has`: a file or a folder with "/" at NEW; null: not known, the top folder). `from pkg import cart` with a pkg.py
+ * imports a name of that file, never a module cart.
+ */
+function pyModules(test, text, has) {
+  const known = (p) => (has ? has(p) : true);
   const dir = path.posix.dirname(test);
   const out = [];
-  const add = (p, absolute) => { const n = path.posix.normalize(p); out.push(n); if (absolute) out.push(`src/${n}`); };
+  const root = (n) => ['', 'src/'].find((r) => known(`${r}${n.split('/')[0]}.py`) || known(`${r}${n.split('/')[0]}/`));
+  const add = (p, absolute) => {
+    const n = path.posix.normalize(p);
+    const r = absolute ? root(n) : '';
+    if (r !== undefined) out.push(r + n);
+    return r === undefined ? '' : r + n;
+  };
   const base = (dotted) => {
     const m = /^(\.*)([\w.]*)$/.exec(dotted);
     if (!m) return null;
@@ -268,14 +327,16 @@ function pyModules(test, text) {
     for (let i = 1; i < m[1].length; i++) from = path.posix.dirname(from);
     return { at: rest ? `${from}/${rest}` : from, absolute: false };
   };
-  const t = codeOnly(text, true);
+  const t = String(text).replace(PY_SKIP, (m) => (m[0] === '#' ? '' : '""'));
   for (const m of t.matchAll(/^[ \t]*from[ \t]+(\.*[\w.]*)[ \t]+import[ \t]+(\([^)]*\)|[^\n;]+)/gm)) {
     const b = base(m[1]);
     if (!b) continue;
-    if (b.at && m[1].replace(/\./g, '')) add(b.at, b.absolute);
+    const mod = b.at && m[1].replace(/\./g, '') ? add(b.at, b.absolute) : b.at;
+    if (b.absolute && !mod) continue;
+    if (has && has(`${mod}.py`)) continue;
     for (const part of m[2].replace(/[()]/g, '').split(',')) {
       const name = part.trim().split(/\s+as\s+/)[0].trim();
-      if (/^\w+$/.test(name)) add(b.at ? `${b.at}/${name}` : name, b.absolute);
+      if (/^\w+$/.test(name)) out.push(mod ? `${mod}/${name}` : name);
     }
   }
   for (const m of t.matchAll(/^[ \t]*import[ \t]+([^\n;]+)/gm)) {
@@ -287,16 +348,12 @@ function pyModules(test, text) {
   return out;
 }
 
-/** True when the text of test file `test` imports `file` itself (resolved by path, never by a word). */
-export function importsFile(test, text, file) {
-  const want = noExt(slash(file));
-  if (JS.test(test) && JS.test(file)) {
-    for (const m of codeOnly(text, false).matchAll(JS_SPEC)) {
-      if (noExt(path.posix.normalize(path.posix.join(path.posix.dirname(test), m[2]))) === want) return true;
-    }
-    return false;
-  }
-  if (PY.test(test) && PY.test(file)) return pyModules(test, text).includes(want);
+/** True when the text of test file `test` imports `file` itself (resolved by path, never by a word). `has(path)`: the file
+ *  or a folder with "/" is in the repository at NEW (default null: not known). */
+export function importsFile(test, text, file, has = null) {
+  const want = slash(file);
+  if (JS.test(test) && JS.test(want)) return jsSpecs(text).some((s) => reaches(path.posix.normalize(path.posix.join(path.posix.dirname(slash(test)), s)), want, has));
+  if (PY.test(test) && PY.test(want)) return pyModules(slash(test), text, has).includes(noExt(want));
   return false;
 }
 
@@ -315,9 +372,23 @@ export function importsFile(test, text, file) {
  * lines, resolved to the changed file's path (a word in a comment, a helper next to the tests and a test of a file of the
  * same name elsewhere covered a file before). The tests that run are still found by words: a test file by name or place
  * (a Jest __tests__ file too) that names the file's stem or whole name (`from tests.test_utils import make`). An import
- * setting that renames modules, a deleted code file or a test that cannot be read: the whole suite.
+ * setting that renames modules or a test that cannot be read: the whole suite.
+ * Round 4 (2026-12-17): `list()`: every file at NEW; `find(word, true)`: every file with an import line that names the
+ * word as a module (read for imports); `readMany(files)`: their texts in one read. With `list`, the narrowed run is the
+ * union with 34264b7's own choice for the same change (oldChoice), and 34264b7's whole suite stays the whole suite: never
+ * fewer tests than 34264b7. A test runs when its import lines reach the changed file, directly or through files that
+ * import it (any file for a changed test or helper; test files for code); a word in a comment covers nothing. A changed
+ * helper that no runnable test reaches that way (a conftest, a setup file) and a deleted file that other code still
+ * imports: the whole suite. C#, Go and other languages whose imports are not read narrow at small only, when the PR
+ * changes the file's own test: its name plus the language's test suffix, same extension, in the file's own folder or its
+ * test project's (Run.cs → Tool.Tests/RunTests.cs, cart.go → cart_test.go); Go runs every test of the package. A
+ * tsconfig, jsconfig or Babel file that only `extends` counts only when its folder holds a changed file or a chosen test.
  */
-export function selectTests({ changed = null, gone = [], find = () => { throw new Error('no search'); }, read = () => { throw new Error('no reader'); }, aliases = () => { throw new Error('no search'); }, level = 'full', ci = null } = {}) {
+const TEST_SUFFIXES = ['Tests', 'Test', '_test', '_spec', 'Spec'];
+// A test folder for a source folder: the same, or with a folder S as S.Tests, S.Test or STests, and src as test or tests.
+const TEST_DIR = (s, t) => s === t || t === `${s}.Tests` || t === `${s}.Test` || t === `${s}Tests` || (s === 'src' && /^tests?$/.test(t));
+const ownFolder = (d, t) => d.split('/').length === t.split('/').length && d.split('/').every((s, i) => TEST_DIR(s, t.split('/')[i]));
+export function selectTests({ changed = null, gone = [], find = () => { throw new Error('no search'); }, read = () => { throw new Error('no reader'); }, readMany = null, aliases = () => { throw new Error('no search'); }, list = null, level = 'full', ci = null } = {}) {
   // A full review keeps today's rules (full-pr-review.md, Tests the main session runs, item 2): with CI green on this
   // commit the full suite is not run again, and the changed files' tests, the CI-skipped tests that cover the change and
   // the proof tests still run.
@@ -330,43 +401,117 @@ export function selectTests({ changed = null, gone = [], find = () => { throw ne
   if (!Array.isArray(changed) || !changed.length) return all('the changed files are not known; not sure');
   const code = changed.map(slash).filter((f) => fileKind(f) !== 'doc');
   if (!code.length) return { mode: 'none', files: [], why: ['no code file changed; no test reaches the change'] };
-  const picked = new Set();
-  const isGone = (f) => gone.map(slash).includes(f);
-  const runnable = code.filter((f) => isTestLike(f) && RUNNABLE.test(f) && !isGone(f));
+  const lost = new Set(gone.map(slash));
+  const runs = (f) => isTestLike(f) && RUNNABLE.test(f);
+  let settings = [];
   if (code.some((f) => JS.test(f))) {
-    let set;
-    try { set = aliases(); } catch (e) { return all(`the import settings could not be searched (${firstLine(e)}); not sure`); }
-    if (set.length) return all(`${set[0]} may make an import name another file (an alias, paths, imports or exports setting); not sure which tests reach the changed JavaScript or TypeScript`);
+    try { settings = aliases().map((s) => (typeof s === 'string' ? { file: s, scoped: false } : s)); } catch (e) { return all(`the import settings could not be searched (${firstLine(e)}); not sure`); }
+    const renames = settings.find((s) => !s.scoped);
+    if (renames) return all(`${renames.file} may make an import name another file (an alias, paths, imports or exports setting); not sure which tests reach the changed JavaScript or TypeScript`);
   }
-  const texts = new Map();
-  for (const f of code) {
-    const stem = stemOf(f);
-    if ((!JS.test(f) && !PY.test(f)) || !stem || stem === 'index' || stem === '__init__') return all(`not sure which tests reach ${f} (only a JavaScript, TypeScript or Python module named in its importers is found)`);
-    const test = isTestLike(f);
-    if (isGone(f) && !test) return all(`${f} is deleted; not sure which tests reached it`);
-    if (isGone(f)) continue;
-    let hits = [];
-    try { for (const word of new Set([stem, nameWithoutExt(f).toLowerCase()])) hits.push(...find(word)); } catch (e) { return all(`the test files could not be searched (${firstLine(e)}); not sure`); }
-    hits = hits.map(slash);
-    // Owner: "every change has a test": a changed runnable test, a changed helper that a runnable test names, or a file a
-    // changed runnable test imports.
-    if (test && !RUNNABLE.test(f) && !hits.some((t) => RUNNABLE.test(t))) return all(`no runnable test file names the changed test helper ${f}; not sure`);
-    if (!test) {
-      let covered = false;
-      try {
-        covered = runnable.some((t) => {
-          if (!texts.has(t)) texts.set(t, read(t));
-          return importsFile(t, texts.get(t), f);
-        });
-      } catch (e) { return all(`a changed test file could not be read (${firstLine(e)}); not sure`); }
-      if (!covered) return all(`no runnable test file the PR changes imports ${f}; not sure`);
+  let atNew;
+  try { atNew = list ? new Set(list().map(slash)) : null; } catch (e) { return all(`the files at NEW could not be listed (${firstLine(e)}); not sure`); }
+  const dirs = new Set([...(atNew || []), ...lost].flatMap((p) => p.split('/').slice(0, -1).map((_, i, a) => `${a.slice(0, i + 1).join('/')}/`)));
+  const has = atNew ? (p) => atNew.has(p) || lost.has(p) || dirs.has(p) : null;
+  const getMany = readMany || ((files) => new Map(files.map((f) => [f, read(f)])));
+  const picked = new Set(), named = new Map(), texts = new Map();
+  const words = (x) => [...new Set([stemOf(x), nameWithoutExt(x).toLowerCase()])];
+  const namers = (x) => words(x).flatMap((w) => find(w)).map(slash);
+  const importers = (x) => { if (!named.has(x)) named.set(x, [...new Set(words(x).flatMap((w) => find(w, true)).map(slash))]); return named.get(x); };
+  // The runnable tests whose import lines reach `f`, through any file for a test or helper, through test files for code.
+  const reach = (f) => {
+    const deep = isTestLike(f), tests = [], seen = new Set([f]), asked = new Set();
+    for (let wave = [f]; wave.length;) {
+      const pairs = wave.flatMap((x) => importers(x).filter((t) => !seen.has(t) && !asked.has(`${x}\0${t}`)).map((t) => [x, t]));
+      pairs.forEach(([x, t]) => asked.add(`${x}\0${t}`));
+      for (const [t, text] of getMany([...new Set(pairs.map(([, t]) => t))].filter((t) => !texts.has(t)))) texts.set(t, text);
+      wave = [];
+      for (const [x, t] of pairs) {
+        if (seen.has(t) || !importsFile(t, texts.get(t), x, has)) continue;
+        seen.add(t);
+        if (runs(t)) tests.push(t);
+        if (deep || isTestLike(t)) wave.push(t);
+      }
     }
-    if (test) picked.add(f);
-    for (const t of hits) picked.add(t);
+    return tests;
+  };
+  const sameStem = (f) => (atNew ? [...atNew].filter((t) => TEST_FILE.test(t) && stemOf(t) === stemOf(f)) : []);
+  for (const f of code) {
+    const stem = stemOf(f), isLost = lost.has(f), base = nameWithoutExt(f), ext = path.posix.extname(f), dir = path.posix.dirname(f);
+    if (!stem || stem === 'index' || stem === '__init__') return all(`not sure which tests reach ${f} (an index or __init__ module is imported by its folder's name)`);
+    let hits, users;
+    if (!JS.test(f) && !PY.test(f)) {
+      const isTest = isTestLike(f) && TEST_SUFFIXES.some((s) => base.endsWith(s));
+      const own = code.filter((t) => !lost.has(t) && isTestLike(t) && path.posix.extname(t) === ext && TEST_SUFFIXES.some((s) => nameWithoutExt(t) === base + s) && ownFolder(dir, path.posix.dirname(t)));
+      const twin = code.some((g) => g !== f && path.posix.basename(g) === path.posix.basename(f));
+      if (level !== 'small' || isLost || twin || (!isTest && !own.length)) return all(`not sure which tests reach ${f} (its imports are not read here: only a small change whose own test the PR changes, such as ${base}Tests${ext} or ${base}_test${ext} in its folder, narrows)`);
+      try { hits = namers(f).filter((t) => path.posix.extname(t) === ext); } catch (e) { return all(`the test files could not be searched (${firstLine(e)}); not sure`); }
+      // A Go package is one unit: its tests use the changed file's names without naming the file.
+      users = [...(isTest ? [f] : own), ...(ext === '.go' && atNew ? [...atNew].filter((t) => path.posix.dirname(t) === dir && t.endsWith('_test.go')) : [])];
+    } else {
+      try { hits = namers(f); users = reach(f); } catch (e) { return all(`the test files could not be searched or read (${firstLine(e)}); not sure`); }
+      // Owner: "every change has a test": a changed runnable test, or a file a runnable test the PR changes imports.
+      if (isTestLike(f) && !runs(f) && !users.length) return all(`no runnable test imports the changed test helper ${f} by an import line; not sure which tests use it`);
+      if (!isTestLike(f) && !isLost && !users.some((t) => code.includes(t) && !lost.has(t))) return all(`no runnable test file the PR changes imports ${f}; not sure`);
+      if (runs(f) && !isLost) users.push(f);
+    }
+    for (const t of [...hits.filter((t) => t !== f), ...users, ...sameStem(f)]) picked.add(t);
+  }
+  const inFolder = (s) => { const d = path.posix.dirname(s.file); return d === '.' || [...code, ...picked].some((f) => f.startsWith(`${d}/`)); };
+  const inherits = settings.find(inFolder);
+  if (inherits) return all(`${inherits.file} extends another settings file, which may make an import name another file; not sure which tests reach the changed JavaScript or TypeScript`);
+  // Never fewer than 34264b7 chose for the same change.
+  if (atNew) {
+    let old;
+    try { old = oldChoice({ code: changed.map(slash), atNew, level, getMany }); } catch (e) { return all(`the test files could not be read (${firstLine(e)}); not sure`); }
+    if (!old) return all('34264b7 ran the whole suite for this change; never fewer here');
+    old.forEach((t) => picked.add(t));
   }
   const files = [...picked].sort();
   if (!files.length) return all('no changed test file is left; not sure');
   return { mode: 'some', files, why: [] };
+}
+
+// 34264b7's choice (round 4): its relative-import reading and its rule, kept as it was (a test file it cannot read: the
+// whole suite here, where 34264b7 skipped it), so a narrowed run is never smaller. `code`: the changed names; `atNew`:
+// the files at NEW. Returns null for the whole suite, else its test files.
+const OLD_EXTS = ['', '.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx', '/index.js', '/index.ts', '/index.mjs', '/index.tsx'];
+function oldImports(file, text) {
+  const dir = path.posix.dirname(file);
+  const out = [];
+  if (JS.test(file)) {
+    for (const m of text.matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)['"](\.{1,2}\/[^'"]+)['"]/g)) {
+      const base = path.posix.normalize(path.posix.join(dir, m[1]));
+      for (const e of OLD_EXTS) out.push(base + e);
+      if (/\.js$/i.test(base)) out.push(base.replace(/\.js$/i, '.ts'), base.replace(/\.js$/i, '.tsx'));
+    }
+  } else if (PY.test(file)) {
+    for (const m of text.matchAll(/^\s*(?:from\s+([\w.]+)\s+import|import\s+([\w.]+))/gm)) {
+      const rel = (m[1] || m[2]).replace(/^\.+/, '').replace(/\./g, '/');
+      if (rel) out.push(`${rel}.py`, `${rel}/__init__.py`, path.posix.join(dir, `${rel}.py`));
+    }
+  }
+  return out;
+}
+function oldChoice({ code: changed, atNew, level, getMany }) {
+  const tests = [...atNew].filter((f) => TEST_FILE.test(f));
+  const picked = new Set();
+  const code = changed.filter((f) => fileKind(f) !== 'doc' && fileKind(f) !== 'locale');
+  for (const f of code) if (TEST_FILE.test(f) && atNew.has(f)) picked.add(f);
+  let importers = level === 'medium';
+  const sources = code.filter((f) => !TEST_FILE.test(f));
+  for (const s of sources) {
+    const named = tests.filter((t) => stemOf(t) === stemOf(s));
+    named.forEach((t) => picked.add(t));
+    if (!named.length) importers = true;
+  }
+  if (importers && sources.length) {
+    if (sources.some((s) => !JS.test(s) && !PY.test(s))) return null;
+    const rest = tests.filter((t) => !picked.has(t));
+    const texts = getMany(rest);
+    for (const t of rest) if (oldImports(t, texts.get(t) || '').some((p) => sources.includes(p))) picked.add(t);
+  }
+  return picked.size || !sources.length ? [...picked] : null;
 }
 
 /**
@@ -376,15 +521,75 @@ export function selectTests({ changed = null, gone = [], find = () => { throw ne
  * names `head` and completed with success; every status context success. Anything else is not green.
  * 2026-12-16 (Codex review PR 114, family 45): a run with no commit id passed, and a finished planning job passed while
  * its workflow had not yet made the test jobs. A saved file is no record: --ci-json is gone.
- * 2026-12-16 (Codex check f114level, family 45): CI stands in only for tests (owner decision 2): at least one check run
- * is a test job by its name (TEST_JOB); a green lint job alone is no proof. `combined`: the combined state GitHub gave
- * with each page of statuses (each counts every context at that moment): any but success is not green. Every answer is
- * kept in ciAnswers: selectTests and planReview take no other.
+ * 2026-12-16 (Codex check f114level, family 45): CI stands in only for tests (owner decision 2). `combined`: the combined
+ * state GitHub gave with each page of statuses (each counts every context at that moment): any but success is not green.
+ * Every answer is kept in ciAnswers: selectTests and planReview take no other.
+ * Round 4 (main's steps 1 and 2, full-pr-review.md, Tests the main session runs): `jobs` are the check runs of every job
+ * of the CI workflows at this commit that a push or a pull request starts (workflowJobs): each needs its own successful
+ * check run of exactly its name, and one of them must be a test job. Workflows not read (a name made by an expression, a
+ * matrix include, a called workflow): not green, the tests run here, with why (`jobsWhy`).
+ */
+
+/** The keys of a YAML block at its first indentation: [{ key, value, lines }]. Throws on a line it cannot read. */
+function yamlKeys(lines) {
+  const real = lines.filter((l) => l.trim() && l.trim() !== '---' && !/^\s*#/.test(l));
+  const n = real.length ? /^ */.exec(real[0])[0].length : 0;
+  const out = [];
+  for (const l of real) {
+    const m = /^( *)(['"]?)([\w-]+)\2[ \t]*:(?:[ \t]+(.*?))?[ \t]*$/.exec(l);
+    if (m && m[1].length === n) out.push({ key: m[3], value: String(m[4] || '').replace(/\s+#.*$/, '').trim().replace(/^(['"])(.*)\1$/, '$2'), lines: [] });
+    // A deeper line, or a list item at the key's own indentation (`steps:` then `- run: …`), belongs to the key above.
+    else if (out.length && (/^ */.exec(l)[0].length > n || /^ *- /.test(l))) out.at(-1).lines.push(l);
+    else throw new Error(`the line "${l.trim()}" could not be read`);
+  }
+  return out;
+}
+
+/**
+ * The check runs of the jobs of one GitHub Actions workflow text: [{ name, tests }]; [] when no push or pull request
+ * starts it. A job is named by its `name:` or its key; a matrix adds " (<values>)" for each combination of its lists.
+ * `tests`: its key or block names a test word (main's step 2: a CI with no job that runs tests is no proof of the tests).
+ * Throws, with why, when a name cannot be known here.
  */
 const TEST_JOB = /(?:^|[^a-z])(?:tests?|specs?|pytest|jest|vitest|mocha|unit|integration|e2e)(?:[^a-z]|$)/i;
+export function jobNamesOf(text) {
+  const top = yamlKeys(String(text).replace(/\r/g, '').split('\n'));
+  const on = top.find((k) => k.key === 'on');
+  if (on && !/\b(?:push|pull_request(?:_target)?)\b/.test([on.value, ...on.lines].join('\n'))) return [];
+  const jobs = top.find((k) => k.key === 'jobs');
+  return (jobs ? yamlKeys(jobs.lines) : []).flatMap((job) => {
+    const props = yamlKeys(job.lines);
+    const get = (list, key) => list.find((k) => k.key === key);
+    const name = get(props, 'name') ? get(props, 'name').value : job.key;
+    if (get(props, 'uses')) throw new Error(`the job ${job.key} calls another workflow`);
+    if (!name || name.includes('${{')) throw new Error(`the job ${job.key} has a name made by an expression`);
+    const matrix = get(props, 'strategy') && get(yamlKeys(get(props, 'strategy').lines), 'matrix');
+    const tests = TEST_JOB.test([job.key, ...job.lines].join('\n'));
+    if (!matrix) return [{ name, tests }];
+    if (matrix.value) throw new Error(`the matrix of ${job.key} is made by an expression`);
+    let combos = [[]];
+    for (const axis of yamlKeys(matrix.lines)) {
+      if (['include', 'exclude'].includes(axis.key)) throw new Error(`the matrix of ${job.key} has an ${axis.key} list`);
+      const flow = /^\[(.*)\]$/.exec(axis.value);
+      const items = flow ? flow[1].split(',') : axis.value ? [null] : axis.lines.map((l) => (/^\s*-\s+(.*)$/.exec(l) || [null, null])[1]);
+      const values = items.map((v) => (v === null ? null : v.replace(/\s+#.*$/, '').trim().replace(/^(['"])(.*)\1$/, '$2')));
+      if (!values.length || values.some((v) => v === null || !v || /[{}[\]:]|\$\{\{/.test(v))) throw new Error(`the matrix list ${axis.key} of ${job.key} could not be read`);
+      combos = combos.flatMap((c) => values.map((v) => [...c, v]));
+    }
+    return combos.map((c) => ({ name: `${name} (${c.join(', ')})`, tests }));
+  });
+}
+/** The check run names of every workflow at commit `at` (.github/workflows/*.yml and *.yaml), each with its file. Throws
+ *  when git fails or a workflow cannot be read (with why). */
+export function workflowJobs(repo, at) {
+  return gitOut(repo, ['ls-tree', '-r', '-z', '--name-only', at, '--', '.github/workflows/']).split('\0').filter((f) => /\.ya?ml$/i.test(f)).flatMap((file) => {
+    try { return jobNamesOf(gitOut(repo, ['cat-file', 'blob', `${at}:${file}`])).map((j) => ({ ...j, file })); } catch (e) { throw new Error(`${file}: ${firstLine(e)}`); }
+  });
+}
+
 const ciAnswers = new WeakSet();
 const ciAnswer = (a) => { ciAnswers.add(a); return a; };
-export function ciGreen({ head = '', checkSuites = [], checkRuns = [], statuses = [], combined = [] } = {}) {
+export function ciGreen({ head = '', checkSuites = [], checkRuns = [], statuses = [], combined = [], jobs = null, jobsWhy = '' } = {}) {
   const no = (why) => ciAnswer({ green: false, head, why, line: `not used — ${why}`, runs: [] });
   if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head)) return no('the commit is not known by its full id');
   if (!checkSuites.length) return no('GitHub lists no check suite on this commit');
@@ -399,9 +604,15 @@ export function ciGreen({ head = '', checkSuites = [], checkRuns = [], statuses 
   }
   for (const s of statuses) if (s.state !== 'success') return no(`the status "${s.context}" is ${s.state}`);
   for (const state of combined) if (state !== 'success') return no(`GitHub's combined status of this commit is ${state || 'not given'}`);
-  const tests = checkRuns.filter((r) => TEST_JOB.test(String(r.name || '')));
-  if (!tests.length) return no(`no check run on this commit is a test job by its name (${checkRuns.slice(0, 3).map((r) => `"${r.name}"`).join(', ')})`);
-  const runs = tests.map((r) => ({ name: r.name, url: r.html_url || r.details_url || '' }));
+  if (!Array.isArray(jobs)) return no(`the CI workflows at this commit could not be read (${jobsWhy || 'not read'}), so which jobs ran is not known`);
+  if (!jobs.some((j) => j.tests)) return no('no CI job that a push or a pull request starts at this commit is a test job');
+  const left = new Map();
+  for (const r of checkRuns) left.set(r.name, (left.get(r.name) || 0) + 1);
+  for (const j of jobs) {
+    if (!left.get(j.name)) return no(`the job "${j.name}"${j.file ? ` of ${j.file}` : ''} has no check run of its own on this commit`);
+    left.set(j.name, left.get(j.name) - 1);
+  }
+  const runs = checkRuns.filter((r) => jobs.some((j) => j.name === r.name)).map((r) => ({ name: r.name, url: r.html_url || r.details_url || '' }));
   const first = runs.find((r) => r.url) || runs[0];
   return ciAnswer({ green: true, head, why: '', runs, line: `${runs.length} check run(s) passed on ${head.slice(0, 12)}, for example "${first.name}"${first.url ? ` (${first.url})` : ''}` });
 }
@@ -413,7 +624,7 @@ const ghApi = (url) => {
 };
 
 /** CI's answer for a commit from GitHub: every page of its check suites, check runs and statuses, up to GitHub's count. */
-export function readCi({ head = '', gh = '', api = ghApi } = {}) {
+export function readCi({ head = '', gh = '', api = ghApi, jobs = null, jobsWhy = '' } = {}) {
   if (!gh) return ciGreen({ head });
   // f114level: the list can change between pages (a context moves to page one, a run is redone): an entry with no id or
   // read twice means one was not read; the combined state of each page of statuses is kept for ciGreen.
@@ -438,7 +649,7 @@ export function readCi({ head = '', gh = '', api = ghApi } = {}) {
     throw new Error(`more than 50 pages of ${what}`);
   };
   try {
-    return ciGreen({ head, checkSuites: every('check-suites', 'check_suites'), checkRuns: every('check-runs', 'check_runs'), statuses: every('status', 'statuses'), combined });
+    return ciGreen({ head, checkSuites: every('check-suites', 'check_suites'), checkRuns: every('check-runs', 'check_runs'), statuses: every('status', 'statuses'), combined, jobs, jobsWhy });
   } catch (e) { return ciAnswer({ green: false, head, why: e.message, line: `not used — ${e.message}`, runs: [] }); }
 }
 
@@ -460,7 +671,8 @@ export function testsLine(sel, place) {
  * green skipped the tests); it reads GitHub itself for the full id it resolved once, so CI and the plan are of one
  * commit even when the branch moves while GitHub is read.
  */
-export async function planReview({ repo, from, at: name, gh = '', api, env = process.env, probe, notes = '' } = {}) {
+export async function planReview({ repo: dir, from, at: name, gh = '', api, env = process.env, probe, notes = '' } = {}) {
+  const repo = topOf(dir);
   // The plan is for one exact commit (family 46): its full id, or the name as given when it is no commit (the level is
   // then full, not sure).
   // f114level: only an id git resolved is a commit; forty zeros that git cannot resolve open no record.
@@ -469,10 +681,20 @@ export async function planReview({ repo, from, at: name, gh = '', api, env = pro
     const full = gitOut(repo, ['rev-parse', '--verify', '--quiet', `${name}^{commit}`]).trim();
     if (/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(full)) { at = full; resolved = true; }
   } catch { /* no commit */ }
-  const ci = gh && resolved ? readCi({ head: at, gh, api }) : null;
+  let jobs = null, jobsWhy = '';
+  try { jobs = gh && resolved ? workflowJobs(repo, at) : null; } catch (e) { jobsWhy = firstLine(e); }
+  const ci = gh && resolved ? readCi({ head: at, gh, api, jobs, jobsWhy }) : null;
   const level = levelOf(repo, from, at);
   const plan = PLANS[level.level];
-  const tests = selectTests({ changed: level.changed, gone: level.gone || [], find: (word) => testsNaming(repo, at, word), read: (file) => gitOut(repo, ['cat-file', 'blob', `${at}:${file}`]), aliases: () => aliasSettings(repo, at), level: level.level, ci });
+  const readMany = (files) => {
+    const blobs = catBatch(repo, files.map((f) => `${at}:${f}`));
+    return new Map(files.map((f, i) => { if (!blobs[i]) throw new Error(`${f} could not be read at ${at.slice(0, 12)}`); return [f, blobs[i].toString('utf8')]; }));
+  };
+  const tests = selectTests({
+    changed: level.changed, gone: level.gone || [], level: level.level, ci, readMany,
+    find: (word, imports) => (imports ? grepAt(repo, at, ['-i', '-E', '-e', importLine(word)]) : testsNaming(repo, at, word)),
+    aliases: () => aliasSettings(repo, at), list: () => gitOut(repo, ['ls-tree', '-r', '-z', '--name-only', at]).split('\0').filter(Boolean),
+  });
   const { reviewPlace } = await import('./review-place.mjs');
   const place = reviewPlace({ top: repo, env, probe });
   const lines = [
@@ -493,18 +715,35 @@ export async function planReview({ repo, from, at: name, gh = '', api, env = pro
     // (review-reply.mjs inRecord), so a writer that read the old record saves before the plan, never over the new
     // record. A findings file of the commit that is no findings record (findings not a list) is kept as it is, and no
     // record opens: no verdict until it is fixed or moved away. Each record not opened says why on a RECORD: line.
-    const { STAGES_FILE } = await import('./review-reply.mjs');
     const stages = path.join(notes, STAGES_FILE);
     const findings = path.join(notes, `findings-${at}.json`);
     const bad = resolved ? notFindingsRecord(findings) : '';
     if (!resolved) lines.push(`RECORD: not opened — ${name} is not a commit git can resolve here; no review record, no verdict`);
     else if (bad) lines.push(`RECORD: not opened — ${path.basename(findings)} is no findings record (${bad}); it is kept as it is: fix it or move it away, then plan again`);
-    await underStageLock(stages, () => {
-      if (fs.existsSync(stages)) fs.renameSync(stages, path.join(notes, `review-stages.before-${Date.now()}-${process.pid}.json`));
-      if (resolved && !bad) {
-        put(stages, { version: 1, at, stages: [] });
-        try { fs.writeFileSync(findings, JSON.stringify({ findings: [], skipped: [] }, null, 2) + '\n', { flag: 'wx' }); } catch (e) { if (e.code !== 'EEXIST') throw e; }
-      }
+    // Round 4: a step an earlier plan of this commit recorded as not run is cleared only by its retry: it becomes an open
+    // stage of the new plan ("retry <step>", its id on a RETRY: line), so the review stays unfinished until that stage
+    // ends done (review-reply.mjs stage end --id). The old list is kept aside (review-skipped.before-<stamp>.json); the
+    // findings stay. Both writers' locks are held before anything moves; the stages are written before the list is cleared.
+    await underLock(stages, 'stage', async () => {
+      const stamp = `${Date.now()}-${process.pid}`;
+      const open = (work) => (resolved && !bad ? underLock(findings, 'findings', work) : work());
+      await open(() => {
+        // A retry an earlier plan of this commit opened and that did not end done stays open on this plan too.
+        let before = [];
+        try { const r = JSON.parse(fs.readFileSync(stages, 'utf8')); if (r.at === at && Array.isArray(r.stages)) before = r.stages.filter((s) => s && s.retry && !(s.end && s.status === 'done')).map((s) => ({ step: String(s.name).slice(6), why: s.retry })); } catch { before = []; }
+        if (fs.existsSync(stages)) fs.renameSync(stages, path.join(notes, `review-stages.before-${stamp}.json`));
+        if (!resolved || bad) return;
+        const d = !fs.existsSync(findings) ? null : notFindingsRecord(findings) ? { skipped: [] } : JSON.parse(fs.readFileSync(findings, 'utf8'));
+        const old = d && Array.isArray(d.skipped) ? d.skipped : [];
+        const retry = [...before, ...old].map((s) => ({ id: crypto.randomBytes(6).toString('hex'), name: `retry ${String(s.step).replace(/\s+/g, ' ')}`, kind: 'other', start: Date.now(), end: 0, status: 'running', retry: String(s.why).replace(/\s+/g, ' ') }));
+        put(stages, { version: 1, at, stages: retry });
+        if (!d) put(findings, { findings: [], skipped: [] });
+        else if (old.length) {
+          put(path.join(notes, `review-skipped.before-${stamp}.json`), { at, skipped: old });
+          put(findings, { ...d, skipped: [] });
+        }
+        for (const s of retry) lines.push(`RETRY: "${s.name.slice(6)}" did not run before (${s.retry}); its stage ${s.id} is open on this plan: run the step, then review-reply.mjs stage end --notes <notes> --id ${s.id}`);
+      });
       put(path.join(notes, PLAN_FILE), { version: 1, from, at, level: level.level, why: level.why, plainWhy: level.plainWhy, reviewers: plan.reviewers, tests: { mode: tests.mode, files: tests.files, ci: tests.ci ? tests.ci.line : '' }, place: { where: place.where, host: place.host || '' }, lines });
     });
   }
@@ -524,16 +763,16 @@ function notFindingsRecord(file) {
   return '';
 }
 
-/** Runs `work` holding the stage record's lock file (`<record>.lock`, as review-reply.mjs's writers take it). */
-async function underStageLock(record, work) {
-  const lock = `${record}.lock`;
+/** Runs `work` holding a record's lock file (`<record>.lock`, as review-reply.mjs's and pr-findings.mjs's writers take it). */
+async function underLock(record, what, work) {
+  const lock = `${path.resolve(record)}.lock`;
   for (const until = Date.now() + 10000; ;) {
     try { fs.closeSync(fs.openSync(lock, 'wx')); break; } catch (e) {
-      if (e.code !== 'EEXIST' || Date.now() > until) throw new Error(`the stage record is busy (${lock}); no review record was opened. Remove that file only when no stage command runs.`);
+      if (e.code !== 'EEXIST' || Date.now() > until) throw new Error(`the ${what} record is busy (${lock}); no review record was opened. Remove that file only when no ${what} command runs.`);
       await new Promise((done) => setTimeout(done, 25));
     }
   }
-  try { return work(); } finally { fs.rmSync(lock, { force: true }); }
+  try { return await work(); } finally { fs.rmSync(lock, { force: true }); }
 }
 
 function argsOf(argv) {
@@ -559,10 +798,8 @@ if (isMain(import.meta.url)) {
       const l = levelOf(path.resolve(o.repo), o.from, o.at);
       process.stdout.write((o.json ? JSON.stringify(l) : `LEVEL: ${l.level} — ${l.why}`) + '\n');
     } else {
-      try {
-        const r = await planReview({ repo: path.resolve(o.repo), from: o.from, at: o.at, gh: o.gh || '', notes: o.notes ? path.resolve(o.notes) : '' });
-        process.stdout.write(r.lines.join('\n') + '\n');
-      } catch (e) { process.stderr.write(`PLAN: not made — ${firstLine(e)}\n`); process.exitCode = 1; }
+      planReview({ repo: path.resolve(o.repo), from: o.from, at: o.at, gh: o.gh || '', notes: o.notes ? path.resolve(o.notes) : '' })
+        .then((r) => process.stdout.write(r.lines.join('\n') + '\n'), (e) => { process.stderr.write(`PLAN: not made — ${firstLine(e)}\n`); process.exitCode = 1; });
     }
   }
 }

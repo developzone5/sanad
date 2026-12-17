@@ -53,7 +53,9 @@ test('R13: what a picked service depends on starts with it (as #114 did) and is 
   assert.deepEqual(pickServices(mapForm).services, ['db', 'seed']);
   const hostDep = file(svc('db', 'image: postgres:16', 'depends_on:', '  - files'), svc('files', 'image: example/files', 'volumes:', '  - ./data:/data'));
   assert.deepEqual(pickServices(hostDep).services, [], 'a dependency with a bind mount stops the start');
-  assert.deepEqual(pickServices(file(svc('db', 'image: postgres:16', 'depends_on: [seed]'), svc('seed', 'image: x'))).services, [], 'not plain: not sure');
+  // Round 4 (finding 6b): an inline list of plain names starts, as #114 did; one that is not plain is not sure.
+  assert.deepEqual(pickServices(file(svc('db', 'image: postgres:16', 'depends_on: [seed]'), svc('seed', 'image: x'))).services, ['db', 'seed'], 'an inline list of plain names');
+  assert.deepEqual(pickServices(file(svc('db', 'image: postgres:16', 'depends_on: {seed: {condition: service_started}}'), svc('seed', 'image: x'))).services, [], 'not plain: not sure');
 });
 
 test('R12: every picked service must have its own container up, or the start fails and is removed', () => {

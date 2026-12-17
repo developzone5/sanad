@@ -19,11 +19,17 @@ const head = 'a'.repeat(40);
 let runIds = 100;
 const run = (o = {}) => ({ id: runIds++, name: 'tests (ubuntu)', head_sha: head, status: 'completed', conclusion: 'success', html_url: 'https://github.com/o/r/actions/runs/1/job/2', ...o });
 const suite = (o = {}) => ({ id: 7, app: { slug: 'github-actions' }, head_sha: head, status: 'completed', conclusion: 'success', ...o });
+// Round 4 (finding 10): every job of the CI workflow at the commit (workflowJobs), by its check run name.
+const jobs = [{ name: 'tests (ubuntu)', tests: true }];
+// The CI workflow these tests' repositories hold at their first commit.
+const WORKFLOW = 'on: [push, pull_request]\njobs:\n  tests:\n    strategy:\n      matrix:\n        os: [ubuntu]\n    runs-on: ${{ matrix.os }}-latest\n    steps:\n      - run: npm test\n';
 
 test('family 45 (Q20): a finished planning job is no proof while its workflow run still makes and runs the test jobs', () => {
   const plan = run({ name: 'plan test partitions' });
-  assert.equal(ciGreen({ head, checkSuites: [suite()], checkRuns: [plan] }).green, true, 'the whole run finished: green');
-  const g = ciGreen({ head, checkSuites: [suite({ status: 'in_progress', conclusion: null })], checkRuns: [plan] });
+  const planned = [{ name: 'plan test partitions', tests: true }, ...jobs];
+  assert.equal(ciGreen({ head, checkSuites: [suite()], checkRuns: [plan, run()], jobs: planned }).green, true, 'the whole run finished: green');
+  assert.equal(ciGreen({ head, checkSuites: [suite()], checkRuns: [plan], jobs: planned }).green, false, 'round 4: the test job it plans is not listed');
+  const g = ciGreen({ head, checkSuites: [suite({ status: 'in_progress', conclusion: null })], checkRuns: [plan], jobs: planned });
   assert.equal(g.green, false, 'the suite is still running: its test jobs are not known yet');
   assert.equal(ciGreen({ head, checkRuns: [plan] }).green, false, 'no check suite read: not sure');
 });
@@ -49,7 +55,7 @@ function readWith(pages) {
   };
   const was = process.env.PATH;
   process.env.PATH = tempRoot('f45-no-gh');
-  try { return { ci: readCi({ head, gh: 'o/r', api }), asked }; } finally { process.env.PATH = was; }
+  try { return { ci: readCi({ head, gh: 'o/r', api, jobs }), asked }; } finally { process.env.PATH = was; }
 }
 const many = (n, make) => Array.from({ length: n }, (_, i) => make(i));
 
@@ -72,10 +78,10 @@ test('family 45 (Q22): every page is read; the 101st status that failed is seen;
 // decision 2), only as GitHub listed it once, with no entry twice, and only for the one commit the plan reviews.
 test('family 45 (f114level): a green CI with no test job is no proof of the tests', () => {
   const lint = run({ name: 'lint' });
-  const g = ciGreen({ head, checkSuites: [suite()], checkRuns: [lint] });
+  const g = ciGreen({ head, checkSuites: [suite()], checkRuns: [lint], jobs: [{ name: 'lint', tests: false }] });
   assert.equal(g.green, false, 'only a lint job passed');
   assert.match(g.why, /test job/);
-  assert.equal(ciGreen({ head, checkSuites: [suite()], checkRuns: [lint, run({ name: 'unit tests (ubuntu)' })] }).green, true);
+  assert.equal(ciGreen({ head, checkSuites: [suite()], checkRuns: [lint, run({ name: 'unit tests (ubuntu)' })], jobs: [{ name: 'lint', tests: false }, { name: 'unit tests (ubuntu)', tests: true }] }).green, true);
 });
 
 test('family 45 (f114level): a list GitHub changed while it was read is not sure: an entry twice, a failed combined state', () => {
@@ -117,7 +123,7 @@ test('family 45 (f114level): the exported planner never takes a CI answer it did
 });
 
 test('family 45 (f114level): the plan reads CI for the very commit it reviews, even when the branch moves meanwhile', async () => {
-  const r = makeRepo('f45-moving', { 'src/a.js': codeText(3), 'src/a.test.js': "import './a.js';\n" });
+  const r = makeRepo('f45-moving', { 'src/a.js': codeText(3), 'src/a.test.js': "import './a.js';\n", '.github/workflows/ci.yml': WORKFLOW });
   const a = r.write({ 'src/a.js': codeText(4), 'src/a.test.js': "import './a.js';\nexport {};\n" });
   // The branch `side` moves to a new commit while GitHub is read; the work folder stays the reviewed commit.
   r.git('branch', 'side', a);

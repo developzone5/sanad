@@ -73,6 +73,7 @@ export const PARTS = [
     'v15-fix-remote-hold.test.mjs', 'v15-fix-remote-services-answer.test.mjs', 'v15-fix-remote-services.test.mjs', 'v15-fix-contain-dotdot.test.mjs',
     'v15-fix-py-tests-reader.test.mjs', 'v15-fix-rerun-guess.test.mjs', 'v15-fix-record-read.test.mjs',
     'v15-fix-fred-red-proof.test.mjs', 'v15-fix-rerun-record.test.mjs',
+    'v16-r4-services.test.mjs',
   ] },
   { name: 'gate-4', folder: GATE, files: [
     'check-commits.test.mjs', 'design-before-code.test.mjs', 'evidence-remote-dirty.test.mjs', 'git-bash.test.mjs',
@@ -89,6 +90,7 @@ export const PARTS = [
     'v15-shell-paths.test.mjs',
     'v15-fix-breaker-bind.test.mjs', 'v15-fix-plan-stop-gate.test.mjs', 'v15-fix-series-close.test.mjs', 'v15-fix-ship-steps-pin.test.mjs',
     'v15-fix-report-figures.test.mjs', 'v15-fix-recheck-callers.test.mjs',
+    'r4-worker-own-log.test.mjs', 'v16-fix-review-level-r4.test.mjs', 'v16-fix-verdict-r4.test.mjs',
   ] },
   { name: 'gate-5', folder: GATE, files: [
     'change-set.test.mjs', 'check-pr-body.test.mjs', 'evidence-line-guards.test.mjs', 'evidence.test.mjs',

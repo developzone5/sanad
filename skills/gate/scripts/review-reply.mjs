@@ -25,7 +25,7 @@
 // opened for its commit, one writer at a time (a lock file), every field of the record kept. The reply gives a verdict
 // only when the plan, the stage record and the findings record are of that one commit, each reviewer counts once by its
 // name, and the tests the plan names ran (none needed when CI passed on the commit or no test reaches the change).
-// Family 53: the short reply never carries a path, a number or a file name from free text: such a phrase becomes
+// Family 53: the short reply never carries a path, a line number or a file name from free text: such a phrase becomes
 // "see the details", and such a stage name is never named.
 //
 // Round 3 (Codex check f114find and f114level, family 46): a stage ends by the id its start printed, never by its name, so
@@ -39,7 +39,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { verdictOf, readFindings, report as findingsReport, readRecord, recordCommit, nameKey, nameWords, STAGES_FILE } from './pr-findings.mjs';
+import { execFileSync } from 'node:child_process';
+import { verdictOf, readFindings, report as findingsReport, readRecord, recordCommit, nameKey, nameWords, reviewTexts, STAGES_FILE } from './pr-findings.mjs';
 import { PLAN_FILE } from './review-level.mjs';
 import { isMain } from './is-main.mjs';
 
@@ -139,16 +140,19 @@ export function timeLines(stages, level = '') {
 // Family 53: what a phrase may not hold in the short reply: a digit, a dot, a slash, a colon, a backtick, a line break, or
 // a file name with no dot.
 // Round 3 (Codex check f114find, family 53): a digit of any script (٤٢, ४२), a full-width path sign (read through NFKC), a
-// known file name with no dot (CODEOWNERS, LICENSE, README, CHANGELOG), a capitalised name ending in "file" (Brewfile), or
-// any word of six or more capitals.
-const UNPLAIN_SIGNS = /[\p{N}.\\/:`#@\r\n]/u;
-const UNPLAIN_NAMES = /\b(?:Dockerfile|Containerfile|Makefile|Procfile|Jenkinsfile|Gemfile|Rakefile|Vagrantfile)\b/i;
-const UNPLAIN_CAPS = /\b(?:CODEOWNERS|LICEN[CS]E|README|CHANGELOG|NOTICE|AUTHORS|CONTRIBUTING|COPYING|VERSION|OWNERS|[A-Z][a-z]*file|[A-Z][A-Z_]{5,})\b/;
+// known file name with no dot (CODEOWNERS, LICENSE, README, CHANGELOG).
+// Round 4 (verified Codex finding 1): "Guests can DELETE any order", "Profile edits delete every account" and "returns 500"
+// read as "see the details". Plain words stay: a number is cut only as a line number (":12", "line 12"), and capitals
+// or a word ending in "file" are no file name by themselves.
+// Codex check of round 4: "line number 42" is a line number too, and the known file names with no dot stay cut.
+const UNPLAIN_SIGNS = /[.\\/:`#@\r\n]|\blines?(?:\s+numbers?)?\s*\p{N}/iu;
+const UNPLAIN_NAMES = /\b(?:Dockerfile|Containerfile|Makefile|Procfile|Jenkinsfile|Gemfile|Rakefile|Vagrantfile|Brewfile|Podfile|Berksfile|Guardfile|Capfile|Fastfile|Appfile|Snakefile|Justfile|Earthfile|Tiltfile|Caddyfile|Pipfile)\b/i;
+const UNPLAIN_CAPS = /\b(?:CODEOWNERS|LICEN[CS]E|README|CHANGELOG|NOTICE|AUTHORS|CONTRIBUTING|COPYING|VERSION|OWNERS)\b/;
 const unplain = (text) => { const t = String(text).normalize('NFKC'); return UNPLAIN_SIGNS.test(t) || UNPLAIN_NAMES.test(t) || UNPLAIN_CAPS.test(t); };
 const named = (name) => (unplain(name) || String(name).length > 40 ? 'a stage (see the details)' : `the stage "${name}"`);
 
 /** Plain words for Slack: the text in phrases (cut at commas, semicolons and sentence ends); a phrase that holds a path, a
- * number or a file name becomes "see the details" whole. Nothing is cut out of a phrase. */
+ * line number or a file name becomes "see the details" whole. Nothing is cut out of a phrase. */
 export function plainWords(text, max = 160) {
   const parts = String(text || '').replace(/\s+/g, ' ').trim().replace(/[.!?]+$/, '').split(/([,;.!?] )/);
   let t = parts.map((p, i) => (i % 2 || !unplain(p) ? p : 'see the details')).join('').replace(/see the details(?:[,;.!?] see the details)+/g, 'see the details');
@@ -156,12 +160,34 @@ export function plainWords(text, max = 160) {
   return t;
 }
 
+/**
+ * Round 4 (finding 3, owner: "Add it."): the passed test runs of the commit `at`, from the receipts evidence.mjs wrote in
+ * <notes>/evidence (check-<id>/metadata.json): each the list of its arguments as paths from the repository's top. A run
+ * counts only when it passed, its tree did not change during the run, and that tree is the commit's own, with nothing
+ * changed and at most new files beside it (the review's proof tests, untracked in its worktree).
+ */
+export function testRuns(notes, at) {
+  let names = [];
+  try { names = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(String(at)) ? fs.readdirSync(path.join(notes, 'evidence')).filter((n) => n.startsWith('check-')) : []; } catch { /* none */ }
+  const out = [];
+  for (const n of names) {
+    const r = readJson(path.join(notes, 'evidence', n, 'metadata.json'));
+    const s = r && r.source;
+    if (!r || r.status !== 'passed' || r.nativeExitCode !== 0 || r.reason || !s || typeof s.toplevel !== 'string' || !/^[0-9a-f]{40,64}$/.test(String(s.treeBefore)) || s.treeBefore !== s.treeAfter || !Array.isArray(r.args)) continue;
+    let diff;
+    try { diff = execFileSync('git', ['-C', s.toplevel, 'diff-tree', '-r', '--no-renames', '--name-status', `${at}^{tree}`, s.treeBefore], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }); } catch { continue; }
+    if (diff.split('\n').some((l) => l.trim() && !l.startsWith('A\t'))) continue;
+    out.push(r.args.map((a) => path.relative(s.toplevel, path.resolve(typeof r.cwd === 'string' ? r.cwd : s.toplevel, String(a))).replace(/\\/g, '/')));
+  }
+  return out;
+}
+
 /** Item 11: why the review is not finished, or '' when every stage it needs finished. */
-export function unfinished({ plan, record = { at: '', stages: [] }, findings, findingsAt = '', busy = false }) {
+export function unfinished({ plan, record = { at: '', stages: [] }, findings, findingsAt = '', busy = false, runs = [] }) {
   if (!plan) return 'the plan stage (the level and what runs) did not finish';
   // Round 3 (family 46): the stage record changed while the reply read the findings (a reviewer recorded a finding and
   // ended): what was read may miss it.
-  if (busy) return 'the stage record changed while the reply read it; run the reply again';
+  if (busy) return 'the plan, the stage record or the findings changed while they were read; run it again';
   // Family 46: the plan, the stage record and the findings record are of one commit, the one the plan opened them for.
   if (!record.at || record.at !== plan.at) return 'the stage record is not the one the plan opened for its commit';
   const stages = record.stages;
@@ -173,7 +199,14 @@ export function unfinished({ plan, record = { at: '', stages: [] }, findings, fi
   if (reviewers < need) return `the reviewer stage did not finish (${reviewers} of ${need} reviewers)`;
   // Round 3: with CI green the tests stage still runs the CI-skipped tests that cover the change (full-pr-review.md, Tests
   // the main session runs, item 2); only a plan no test reaches needs none.
-  if (!(plan.tests && plan.tests.mode === 'none') && !stages.some((s) => s.kind === 'tests')) return 'the tests stage the plan names did not run';
+  if (!(plan.tests && plan.tests.mode === 'none')) {
+    if (!stages.some((s) => s.kind === 'tests')) return 'the tests stage the plan names did not run';
+    // Round 4 (finding 3, owner: "Add it."): the tests ran only with evidence.mjs's own passed receipt of this commit
+    // (testRuns), for each test file the plan names; a plan that names none (CI green, whole suite) needs one such run.
+    if (!runs.length) return 'the tests stage has no passed test run of this commit saved by the evidence helper';
+    const files = Array.isArray(plan.tests && plan.tests.files) ? plan.tests.files : [];
+    if (files.some((f) => !runs.some((args) => args.some((a) => a === '' || a === f || f.startsWith(`${a}/`))))) return 'a test file the plan names has no passed run of this commit saved by the evidence helper';
+  }
   if (!findings) return 'the findings stage did not finish (no findings were recorded)';
   if (findingsAt !== record.at) return 'the findings record is not the one the plan opened for its commit';
   if (findings.malformed) return 'the findings record is not well formed';
@@ -183,7 +216,8 @@ export function unfinished({ plan, record = { at: '', stages: [] }, findings, fi
   const proofs = stages.filter((s) => s.kind === 'proof').map((s) => nameWords(s.name));
   const unproven = v.real.filter((f) => !proofs.some((w) => w.includes(f.id.toLowerCase())));
   if (unproven.length) return `the proof stage of ${unproven.map((f) => f.id).join(', ')} did not run (one proof stage named for each confirmed finding, such as "proof ${unproven[0].id}")`;
-  if (v.verdict === 'NOT COMPLETE') return `the findings are not sure: ${v.unsure[0]}`;
+  // Round 4 (Codex check): the line may name a reviewer stage; it is plain words like the rest of the reply.
+  if (v.verdict === 'NOT COMPLETE') return `the findings are not sure: ${plainWords(v.unsure[0])}`;
   return '';
 }
 
@@ -192,8 +226,8 @@ export function unfinished({ plan, record = { at: '', stages: [] }, findings, fi
  * `plan`: review-plan.json; `record`: the stage record (pr-findings.mjs readRecord); `findings`: the findings file's data,
  * or null; `findingsAt`: the commit that findings file is the record of (pr-findings.mjs recordCommit).
  */
-export function buildReply({ plan, record = { at: '', stages: [] }, findings = null, findingsAt = '', busy = false } = {}) {
-  const missing = unfinished({ plan, record, findings, findingsAt, busy });
+export function buildReply({ plan, record = { at: '', stages: [] }, findings = null, findingsAt = '', busy = false, runs = [] } = {}) {
+  const missing = unfinished({ plan, record, findings, findingsAt, busy, runs });
   const level = plan ? plan.level : '';
   const levelWhy = plan ? `${plan.level} review: ${plan.plainWhy}` : '';
   const times = timeLines(record.stages, level);
@@ -257,19 +291,21 @@ export function main(argv, now = Date.now()) {
     if (o.id === undefined) throw new Error('stage end takes --id <the id stage start printed>, never --name: a stage of an earlier plan may have the same name');
     return { code: 0, out: stageEnd(notes, o.id, o.status || 'done', now) };
   }
-  const plan = readJson(path.join(notes, PLAN_FILE));
-  if (cmd === 'times') return { code: 0, out: timeLines(readRecord(notes).stages, plan ? plan.level : '').join('\n') };
+  if (cmd === 'times') { const plan = readJson(path.join(notes, PLAN_FILE)); return { code: 0, out: timeLines(readRecord(notes).stages, plan ? plan.level : '').join('\n') }; }
   if (cmd === 'reply' && o.findings) {
-    // Round 3 (family 46): the stage record is read before and after the findings: a finding recorded by a reviewer that
-    // ended in between is never lost (the record changed: no verdict). The findings file is this notes folder's own.
+    // Round 3 (family 46): a finding recorded by a reviewer that ended while the reply read is never lost. Round 4 (verified
+    // Codex finding 2): the plan too (a new plan of the same commit names other reviewers): the plan, the stage record and
+    // the findings are read between two readings of all three; any change between gives no verdict (one re-read, no wait).
+    // The findings file is this notes folder's own.
     const file = path.resolve(o.findings);
-    const before = readRecord(notes);
-    const findings = fs.existsSync(file) ? readFindings(file) : null;
+    const before = reviewTexts(file, notes);
+    const plan = readJson(path.join(notes, PLAN_FILE));
     const record = readRecord(notes);
-    const busy = JSON.stringify(before.raw) !== JSON.stringify(record.raw);
+    const findings = fs.existsSync(file) ? readFindings(file) : null;
+    const busy = reviewTexts(file, notes) !== before;
     const real = (p) => { try { return fs.realpathSync.native(p); } catch { return path.resolve(p); } };
     const here = real(path.dirname(file)) === real(notes);
-    const r = buildReply({ plan, record, findings, findingsAt: here ? recordCommit(file) : '', busy });
+    const r = buildReply({ plan, record, findings, findingsAt: here ? recordCommit(file) : '', busy, runs: plan ? testRuns(notes, plan.at) : [] });
     fs.mkdirSync(notes, { recursive: true });
     fs.writeFileSync(path.join(notes, REPORT_FILE), r.report);
     return { code: r.ok ? 0 : 1, out: r.lines.join('\n') };

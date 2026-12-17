@@ -118,7 +118,7 @@ test('item 4: tests CI ran green on the same commit are not run again, and the l
   const head = 'a'.repeat(40);
   const run = (o = {}) => ({ name: 'tests (ubuntu)', head_sha: head, status: 'completed', conclusion: 'success', html_url: 'https://github.com/o/r/actions/runs/1/job/2', ...o });
   const checkSuites = [{ app: { slug: 'github-actions' }, head_sha: head, status: 'completed', conclusion: 'success' }];
-  const green = ciGreen({ head, checkSuites, checkRuns: [run(), run({ name: 'tests (windows)' })], statuses: [{ context: 'ci/x', state: 'success' }] });
+  const green = ciGreen({ head, checkSuites, checkRuns: [run(), run({ name: 'tests (windows)' })], statuses: [{ context: 'ci/x', state: 'success' }], jobs: [{ name: 'tests (ubuntu)', tests: true }, { name: 'tests (windows)', tests: true }] });
   assert.equal(green.green, true);
   const sel = selectTests({ changed: ['src/cart.ts'], all: ['src/cart.test.ts'], level: 'medium', ci: green });
   assert.equal(sel.mode, 'ci');

@@ -4,6 +4,20 @@
 // pr-findings.mjs and review-reply.mjs use it so they do not hang on how the plan picks the level.
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { gitEnv } from './v16-fixture.mjs';
+
+/**
+ * Round 4 (finding 3): a passed test run as evidence.mjs saves it, <notes>/evidence/check-<id>/metadata.json, on the tree of
+ * `commit` in the repository `repo`. A tests stage counts only with such a run. `args` default: the whole repository.
+ */
+export function passedRun(notes, repo, commit, args = ['--test', '.']) {
+  const tree = execFileSync('git', ['-C', repo, 'rev-parse', `${commit}^{tree}`], { encoding: 'utf8', env: gitEnv(), windowsHide: true }).trim();
+  fs.mkdirSync(path.join(notes, 'evidence'), { recursive: true });
+  const dir = fs.mkdtempSync(path.join(notes, 'evidence', 'check-'));
+  fs.writeFileSync(path.join(dir, 'metadata.json'), JSON.stringify({ runId: path.basename(dir), executable: process.execPath, args, cwd: repo,
+    source: { toplevel: repo, treeBefore: tree, treeAfter: tree }, status: 'passed', nativeExitCode: 0, reason: null }));
+}
 
 /**
  * One stage that ran from `from` to `to` (milliseconds), through review-reply.mjs's own functions: start, then end by the

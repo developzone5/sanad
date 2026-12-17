@@ -141,8 +141,11 @@ test('3. when the guard refuses, the bot session reaches the second PC by no oth
     assert.match(g.reason, /^SECOND-PC: refused — this bot session may not use the second PC \(pc2\)/, command);
   }
   assert.equal(guard(w, bot, 'Invoke-Command -ComputerName pc2 -ScriptBlock { npm test }', 'PowerShell').decision, 'deny');
-  // Not the second PC, or no remote tool: allowed in the same bot session.
-  for (const command of ['ssh git@github.com', 'npm test', 'git push -u origin topic', 'echo pc2', `node ${path.join(ROOT, 'scripts', 'remote', 'second-pc.mjs')} host .`]) {
+  // 2026-12-17 (owner, round 4): every remote tool is refused in a refused bot session, whatever host it names, so ssh to
+  // another host is refused too (v16-second-pc-bot-routes.test.mjs holds the rest of that rule).
+  assert.equal(guard(w, bot, 'ssh git@github.com').decision, 'deny');
+  // No remote tool: allowed in the same bot session.
+  for (const command of ['npm test', 'git push -u origin topic', 'echo pc2', `node ${path.join(ROOT, 'scripts', 'remote', 'second-pc.mjs')} host .`]) {
     assert.equal(guard(w, bot, command).decision, 'allow', command);
   }
   // A normal session (no bot launch variable) is never refused by this hook: the owner's rule for it is unchanged.

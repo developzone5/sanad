@@ -65,7 +65,10 @@ test('item 5: up starts them under this review\'s name, checks they are up, and 
   // 2026-12-16 (Codex check s114): every docker call on this PC names this PC's own endpoint (-H), read once at the start.
   const local = d.calls.filter((c) => c.words[0] !== 'context');
   assert.ok(local.every((c) => c.argv[0] === 'docker' && c.endpoint === 'unix:///var/run/docker.sock'));
-  assert.deepEqual(local[0].words, ['compose', '-p', rec.project, '-f', '-', '--project-directory', repo, 'up', '-d', '--wait', 'db', 'cache', 'mail']);
+  // Round 4 (Codex check): the project directory is a clean export of the reviewed commit (<tmp>/tree), not the worktree.
+  const dir = local[0].words[6];
+  assert.deepEqual(local[0].words, ['compose', '-p', rec.project, '-f', '-', '--project-directory', dir, 'up', '-d', '--wait', 'db', 'cache', 'mail']);
+  assert.ok(path.basename(dir) === 'tree' && /^sanad-review-export-/.test(path.basename(path.dirname(dir))) && path.resolve(dir) !== path.resolve(repo), dir);
   const ids = d.containers.map((c) => c.id);
   assert.equal(ids.length, 3);
   assert.ok(local.some((c) => c.words[0] === 'inspect' && ids.every((x) => c.words.includes(x))), 'checked before the run');

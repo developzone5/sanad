@@ -19,7 +19,7 @@ import * as reply from '../scripts/review-reply.mjs';
 import * as findings from '../scripts/pr-findings.mjs';
 import { tempRoot, cleanRoots, makeRepo, codeText, gitEnv } from './v16-fixture.mjs';
 import { fakeDocker } from './v16-fix-fake-docker.mjs';
-import { ran } from './v16-fix-plan-record.mjs';
+import { ran, passedRun } from './v16-fix-plan-record.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const switchHook = createRequire(import.meta.url)(path.join(here, '..', '..', '..', 'hooks', 'sanad-switch.js'));
@@ -60,6 +60,8 @@ async function walk({ repo, from, at, env, probe, gh = '', api, stages, add }) {
   for (const [name, kind, from_, to, status] of stages) {
     if (to === null) reply.stageStart(notes, name, kind, from_ * MIN);
     else ran(reply, notes, name, kind, from_ * MIN, to * MIN, status || 'done');
+    // Round 4 (finding 3): the tests stage ran its tests through evidence.mjs, which saved their passed receipt.
+    if (kind === 'tests' && to !== null && !status) passedRun(notes, repo, at);
   }
   const file = path.join(notes, `findings-${at}.json`);
   for (const a of add) findings.main(['add', '--file', file, ...a]);
@@ -102,7 +104,9 @@ test('walk: a small review — one reviewer, the touched tests, on this PC (no s
 test('walk: a medium review — two reviewers, CI already green on the commit, on the second PC the owner\'s setting allows', async () => {
   const files = {};
   for (let i = 0; i < 12; i++) files[`src/part${i}.js`] = codeText(5, `p${i}x`);
-  const r = makeRepo('walk-medium', { ...files, 'docker-compose.yml': COMPOSE });
+  // Round 4 (finding 10): CI stands in for the tests only when every test job of its workflow at the commit is listed.
+  const workflow = 'on: [pull_request]\njobs:\n  tests:\n    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest]\n    runs-on: ${{ matrix.os }}\n    steps:\n      - run: npm test\n';
+  const r = makeRepo('walk-medium', { ...files, 'docker-compose.yml': COMPOSE, '.github/workflows/ci.yml': workflow });
   const next = {};
   for (let i = 0; i < 12; i++) next[`src/part${i}.js`] = codeText(20, `p${i}x`);
   const at = r.write(next, 'parts: more');

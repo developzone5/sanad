@@ -184,7 +184,7 @@ export const HELPER_LIMIT_FILES = [
     'welcome.test.mjs', 'workflow.test.js', 'pr1-codex-scan-stop.test.mjs', 'pr1-codex-switch-lock.test.mjs',
     'pr2-codex-retired-notice.test.mjs',
     'pr3-codex-bot-session.test.mjs', 'v15-guard-messages.test.mjs', 'v15-retired-once.test.mjs',
-    'v16-second-pc-bot.test.mjs',
+    'v16-second-pc-bot.test.mjs', 'v16-second-pc-bot-routes.test.mjs',
   ].map((n) => 'hooks/tests/' + n),
   ...[
     'evidence.test.mjs', 'last3-recheck-notes.test.mjs', 'pr-watch.test.mjs', 'pr1-lock-heartbeat.test.mjs', 'pr1-red-proof-node-test.test.mjs', 'pr1-second-pc.test.mjs', 'project-checks-other-pc.test.mjs', 'proof-record-identity.test.mjs', 'proof-select.test.mjs', 'pr2-walk.test.mjs', 'real-walk.test.mjs',
@@ -205,6 +205,8 @@ export const HELPER_LIMIT_FILES = [
     'v15-fix-fred-red-proof.test.mjs', 'v15-fix-proof-placement.test.mjs',
     // PR 114, round 2: each stops git or a fake ssh or docker helper after a limit.
     'v16-fix-fixture-git.test.mjs', 'v16-fix-review-folder.test.mjs', 'v16-fix-services-folder.test.mjs',
+    // 2026-12-17 (round 4 of the Codex review): stops a CLI helper after a limit.
+    'v16-fix-review-level-r4.test.mjs',
   ].map((n) => 'skills/gate/tests/' + n),
 ];
 export const HELPER_STOPPED = STOPPED;

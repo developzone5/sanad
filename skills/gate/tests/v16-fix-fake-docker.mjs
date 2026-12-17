@@ -16,7 +16,7 @@ export const sshWords = (line) => (String(line).match(/"[^"]*"|\S+/g) || []).map
  * of the same call are removed (docker's own way). `endpoint`: what `docker context inspect` answers on this PC.
  * `mkdirStatus` / `tarStatus`: how the folder line on the second PC ends. `oldPrune`: a docker older than 23 that refuses
  * the `all` filter of `volume prune`. `onCall(words, call)`: runs before each call is answered (a test changes the world
- * there). Each call is kept as { argv, input, inputFile, cwd, words, endpoint }: `words` are docker's own words after
+ * there). Each call is kept as { argv, input, inputFile, cwd, env, words, endpoint }: `words` are docker's own words after
  * `docker` and its `-H <endpoint>`.
  */
 export function fakeDocker({ noise = '', upStatus = 0, skip = [], health = 'healthy', fail = [], failIds = [], endpoint = 'unix:///var/run/docker.sock', mkdirStatus = 0, tarStatus = 0, oldPrune = false, onCall = null } = {}) {
@@ -28,7 +28,7 @@ export function fakeDocker({ noise = '', upStatus = 0, skip = [], health = 'heal
   const world = { endpoint };
   const run = (argv, opts = {}) => {
     const line = argv[0] === 'ssh' ? sshWords(argv.at(-1)) : argv;
-    const call = { argv, input: opts.input || '', inputFile: opts.inputFile || '', cwd: opts.cwd || '', words: [], endpoint: '' };
+    const call = { argv, input: opts.input || '', inputFile: opts.inputFile || '', cwd: opts.cwd || '', env: opts.env, words: [], endpoint: '' };
     calls.push(call);
     if (line[0] === 'mkdir') {
       // The folder line on the second PC: `mkdir <folder> && tar -x -f - -C <folder>`, the archive on its input.

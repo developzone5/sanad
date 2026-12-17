@@ -23,7 +23,7 @@ import { fileURLToPath } from 'node:url';
 import * as findings from '../scripts/pr-findings.mjs';
 import * as reply from '../scripts/review-reply.mjs';
 import { tempRoot, cleanRoots, makeRepo, codeText } from './v16-fixture.mjs';
-import { openPlan, ran } from './v16-fix-plan-record.mjs';
+import { openPlan, ran, passedRun } from './v16-fix-plan-record.mjs';
 import { seriesWorld } from './v16-series-fixture.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -105,7 +105,7 @@ test('9. a finding the reviewer\'s combined-code recheck closes is "closed by #x
   fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n');
   const v = findings.verdictOf(read(file));
   assert.deepEqual([v.verdict, v.blockers.length, v.closed.length], ['MERGE', 0, 1]);
-  const r = reply.buildReply({ plan: plan('small', 1, '40 lines of real code in 3 files', [], world.head11), record: record([stage('reviewer', 'reviewer', 0, 2), stage('check F1', 'check', 2, 3), stage('proof F1', 'proof', 3, 4)], world.head11), findings: read(file), findingsAt: world.head11 });
+  const r = reply.buildReply({ plan: plan('small', 1, '40 lines of real code in 3 files', [], world.head11), record: record([stage('claude', 'reviewer', 0, 2), stage('check F1', 'check', 2, 3), stage('proof F1', 'proof', 3, 4)], world.head11), findings: read(file), findingsAt: world.head11 });
   assert.equal(r.ok, true, r.lines.join('\n'));
   assert.equal(r.lines[0], 'Verdict: MERGE only with PR #13 (small review: 40 lines of real code in 3 files).');
   assert.equal(r.lines[1], 'Why: no open bug; 1 closed by #13: merge them together, or in order: PR #11 (PR 1 of 2), then PR #13 (PR 2 of 2).');
@@ -118,8 +118,11 @@ test('9. a finding the reviewer\'s combined-code recheck closes is "closed by #x
 
 test('3, 10. the reply: five lines at most, the level and why, no path or line number; the full report stays in the notes', () => {
   const notes = path.join(root, 'notes-10');
-  const { file } = openPlan(notes, AT, { level: 'medium', reviewers: 2 });
-  fs.writeFileSync(path.join(notes, 'review-plan.json'), JSON.stringify({ ...plan('medium', 2, '180 lines of real code in 12 files', ['PLACE: this PC — no second PC is set', 'TESTS: 4 test files the diff can affect']), tests: { mode: 'some' } }) + '\n');
+  // Round 4 (finding 3): a real commit, so the tests stage's evidence receipt can name its tree.
+  const rr = makeRepo('findings-10', { 'src/api/users.js': codeText(3) });
+  const { file } = openPlan(notes, rr.first, { level: 'medium', reviewers: 2 });
+  fs.writeFileSync(path.join(notes, 'review-plan.json'), JSON.stringify({ ...plan('medium', 2, '180 lines of real code in 12 files', ['PLACE: this PC — no second PC is set', 'TESTS: 4 test files the diff can affect'], rr.first), tests: { mode: 'some' } }) + '\n');
+  passedRun(notes, rr.repo, rr.first);
   add(file, '--severity', 'P1', '--where', 'src/api/users.js:42', '--text', 'The handler in src/api/users.js:42 skips the owner check (see `lib/auth.ts` line 10), so any signed-in user reads another user\'s orders.', '--verified', 'session', '--session', 'check-f1', '--by', 'claude:P1,codex:P1');
   add(file, '--severity', 'P1', '--where', 'src/api/orders.js:7', '--text', 'Second fault.', '--verified', 'session', '--session', 'check-f2', '--by', 'codex:P1');
   // The CLI, as the bot runs it: stages with their kinds, then the reply. Times are handed in (main's second argument).
@@ -208,7 +211,7 @@ test('12. the report shows each stage\'s time, what ran together, the level and 
   // A review far over its aim still gets its verdict: the time is reported, never enforced.
   const file = fresh();
   add(file, '--severity', 'P2', '--where', 'a.js:1', '--text', 'A nit.', '--verified', 'code-only', '--by', 'claude:P2');
-  const r = reply.buildReply({ plan: plan('small', 1, '10 lines of real code in 1 file'), record: record([stage('reviewer', 'reviewer', 0, 90)]), findings: read(file), findingsAt: AT });
+  const r = reply.buildReply({ plan: plan('small', 1, '10 lines of real code in 1 file'), record: record([stage('claude', 'reviewer', 0, 90)]), findings: read(file), findingsAt: AT });
   assert.equal(r.ok, true);
   assert.equal(r.lines[0], 'Verdict: MERGE (small review: 10 lines of real code in 1 file).');
   assert.match(r.report, /TOTAL: 90:00 — small review; aim 3 to 5 minutes \(reported, never enforced\)/);

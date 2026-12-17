@@ -85,9 +85,10 @@ test('family 44: other languages, an index module and a deleted test only are no
   assert.equal(selectTests({ changed: ['Tool/Run.cs'], find: finder({ run: ['Tool.Tests/RunTests.cs'] }), level: 'small' }).mode, 'all');
   assert.equal(selectTests({ changed: ['src/widgets/index.ts'], aliases: () => [], find: finder({ index: ['src/x.test.ts'] }), level: 'small' }).mode, 'all');
   assert.equal(selectTests({ changed: ['tests/old.test.js'], gone: ['tests/old.test.js'], aliases: () => [], find: finder({}), level: 'small' }).mode, 'all');
-  // f114level: a deleted code file: not sure which tests reached it.
+  // Round 4 (finding 8): a deleted code file runs the tests that still import it; with no import line naming it (no
+  // alias setting), no test reaches it.
   const read = reader({ 'src/a.test.js': "import './a.js';\n" });
-  assert.match(selectTests({ changed: ['src/a.js', 'src/old.js', 'src/a.test.js'], gone: ['src/old.js'], read, aliases: () => [], find: finder({ a: ['src/a.test.js'] }), level: 'small' }).why[0], /src\/old\.js is deleted/);
+  assert.deepEqual(selectTests({ changed: ['src/a.js', 'src/old.js', 'src/a.test.js'], gone: ['src/old.js'], read, aliases: () => [], find: finder({ a: ['src/a.test.js'] }), level: 'small' }).files, ['src/a.test.js']);
   assert.equal(selectTests({ changed: ['README.md'], find: finder({}), level: 'small' }).mode, 'none');
 });
 
@@ -126,7 +127,7 @@ test('family 44 (f114level): an unchanged Jest test in __tests__ that imports th
 });
 
 test('family 44 (f114level): a changed test helper that imports the changed file is no runnable test of it', () => {
-  const read = reader({ 'tests/fixtures.js': "import { add } from '../src/cart.js';\nexport const make = () => add(1);\n" });
+  const read = reader({ 'tests/fixtures.js': "import { add } from '../src/cart.js';\nexport const make = () => add(1);\n", 'tests/a.test.js': "import { make } from './fixtures.js';\n" });
   const sel = selectTests({ changed: ['src/cart.js', 'tests/fixtures.js'], find: finder({ cart: ['tests/fixtures.js'], fixtures: ['tests/a.test.js'] }), read, aliases: () => [], level: 'small' });
   assert.equal(sel.mode, 'all', JSON.stringify(sel));
   assert.match(sel.why[0], /src\/cart\.js/);

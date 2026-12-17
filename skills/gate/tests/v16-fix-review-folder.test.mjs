@@ -35,7 +35,13 @@ test('R4: on this PC the compose file is the reviewed commit\'s, read with git, 
   assert.deepEqual(c.words.slice(0, 5), ['compose', '-p', c.words[2], '-f', '-'], 'the file goes on docker\'s input');
   assert.equal(c.input, COMPOSE, 'the committed text');
   assert.equal(c.cwd, r.repo, 'docker runs in the reviewed folder');
-  assert.equal(c.words[c.words.indexOf('--project-directory') + 1], r.repo, 'relative paths beside the file, in the reviewed worktree');
+  // Round 4 (Codex check): relative paths beside the file, in a clean export of the reviewed commit (<tmp>/tree), never
+  // the working folder; the export is removed after the start.
+  const dir = c.words[c.words.indexOf('--project-directory') + 1];
+  assert.equal(path.basename(dir), 'tree', 'relative paths beside the file, in the reviewed commit\'s export');
+  assert.match(path.basename(path.dirname(dir)), /^sanad-review-export-/);
+  assert.notEqual(path.resolve(dir), path.resolve(r.repo), 'not the working folder');
+  assert.equal(fs.existsSync(dir), false, 'the export is removed after the start');
   assert.deepEqual(c.words.slice(-2), ['db', 'cache']);
 });
 

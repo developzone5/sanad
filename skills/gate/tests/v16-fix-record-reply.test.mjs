@@ -13,18 +13,25 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import * as findings from '../scripts/pr-findings.mjs';
 import * as reply from '../scripts/review-reply.mjs';
-import { tempRoot, cleanRoots } from './v16-fixture.mjs';
-import { openPlan, ran } from './v16-fix-plan-record.mjs';
+import { tempRoot, cleanRoots, makeRepo } from './v16-fixture.mjs';
+import { openPlan, ran, passedRun } from './v16-fix-plan-record.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const replyFile = path.join(here, '..', 'scripts', 'review-reply.mjs');
 test.after(cleanRoots);
 const MIN = 60000;
-const A = 'a'.repeat(40), B = 'b'.repeat(40);
+// Round 4 (finding 3): real commits, so a tests stage's passed evidence receipt can name their trees.
+const R = makeRepo('record-reply', { 'src/a.js': 'export const a = 1;\n' });
+const A = R.first, B = R.write({ 'src/a.js': 'export const a = 2;\n' }, 'a: two');
 let n = 0;
 const notesDir = () => path.join(tempRoot('v16-record-reply'), `notes-${++n}`);
+/** A stage; a finished tests stage ran its tests through evidence.mjs, on the commit of the plan of now. */
+const stage = (notes, name, kind, from, to, status = 'done') => {
+  ran(reply, notes, name, kind, from, to, status);
+  if (kind === 'tests' && status === 'done') passedRun(notes, R.repo, JSON.parse(fs.readFileSync(path.join(notes, 'review-plan.json'), 'utf8')).at);
+};
 const run = (notes, list) => {
-  for (const [name, kind, from, to, status = 'done'] of list) ran(reply, notes, name, kind, from * MIN, to * MIN, status);
+  for (const [name, kind, from, to, status = 'done'] of list) stage(notes, name, kind, from * MIN, to * MIN, status);
 };
 const first = (notes, file) => reply.main(['reply', '--notes', notes, '--findings', file]).out.split('\n')[0];
 const P2 = ['--severity', 'P2', '--where', 'src/a.js:2', '--text', 'A nit.', '--verified', 'code-only', '--by', 'claude:P2'];
@@ -126,7 +133,7 @@ test('R26: a stage write keeps the record\'s commit; six writers at once all kee
 });
 
 // ---- Round 3 (Codex check f114find and f114level, family 46): MERGE only on Sanad's own records of one commit. ----
-const ranAt = (notes, name, kind, from, to, status) => ran(reply, notes, name, kind, from * MIN, to * MIN, status);
+const ranAt = (notes, name, kind, from, to, status) => stage(notes, name, kind, from * MIN, to * MIN, status);
 const verdictLine = (file) => findings.main(['verdict', '--file', file]).split('\n')[0];
 
 test('f114find 46: a malformed findings record never counts as a clean review', () => {
@@ -203,7 +210,8 @@ test('f114find 46: each confirmed finding needs its own finished proof stage', (
   findings.main(['add', '--file', rec.file, '--severity', 'P2', '--where', 'src/a.js:2', '--text', 'The total rounds twice.', '--verified', 'test', '--how', 'test/total.test.js fails', '--by', 'claude:P2']);
   assert.equal(first(notes, rec.file), 'Review not finished: the proof stage of F1 did not run (one proof stage named for each confirmed finding, such as "proof F1").');
   ranAt(notes, 'proof F1', 'proof', 3, 4, 'failed');
-  assert.match(first(notes, rec.file), /^Review not finished: a stage \(see the details\) failed\.$/);
+  // Round 4 (finding 1): a number is cut only as a line number; the stage name "proof F1" is plain.
+  assert.equal(first(notes, rec.file), 'Review not finished: the stage "proof F1" failed.');
   const again = notesDir();
   const rec2 = openPlan(again, B, { tests: 'none' });
   ranAt(again, 'claude', 'reviewer', 0, 3);

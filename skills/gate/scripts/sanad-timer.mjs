@@ -621,9 +621,12 @@ function secondPcAsked(notes) {
   try { const r = JSON.parse(fs.readFileSync(path.join(notes, 'second-pc.json'), 'utf8')); return Boolean(r && typeof r.words === 'string' && r.words.trim()); } catch { return false; }
 }
 /** The TASK REPORT lines of the workers' stages ([] when no counted worker started inside [lo, hi]). */
-export function workerLines(logs, { lo, hi, proofs = [], notes = '' } = {}) {
+// `editLogs`: where the edits that split rounds are read, when not `logs` (taskReport: the repository's logs while this
+// session's own log is unknown).
+export function workerLines(logs, { lo, hi, proofs = [], notes = '', editLogs = null } = {}) {
   if (!Number.isFinite(lo) || !Number.isFinite(hi)) return [];
-  const { launches, edits } = workerLaunches(logs);
+  const read = workerLaunches(logs), { launches } = read;
+  const { edits } = editLogs ? workerLaunches(editLogs) : read;
   const inside = (x) => x.at >= lo && x.at <= hi;
   const byStage = new Map();
   for (const l of launches.filter(inside)) { if (!byStage.has(l.stage)) byStage.set(l.stage, []); byStage.get(l.stage).push(l); }
@@ -647,6 +650,14 @@ export function workerLines(logs, { lo, hi, proofs = [], notes = '' } = {}) {
     lines.push(`TASK REPORT: ran in sequence — ${r.name}: ${r.stage === 'proofs' && proofsTookLock(r.placed, notes) ? LOCK_REASON : SEQUENCE_REASON}`);
   }
   return lines;
+}
+/** True when this session's id is known and the log's entries carry session ids, none of them this one. */
+function otherSession(file, id) {
+  if (!id) return false;
+  let text = '';
+  try { text = fs.readFileSync(file, 'utf8'); } catch { return false; }
+  const ids = new Set([...text.matchAll(/"sessionId"\s*:\s*"([^"]*)"/g)].map((m) => m[1]));
+  return ids.size > 0 && !ids.has(id);
 }
 // 2026-12-16 (PR 114 family 41, Codex P7): whether a round of proofs one after another waited for this PC's heavy-job
 // lock. Each run record's own `placed` (place-run.mjs's line, "this PC — <why>" or "<host> — <why>", written by the tool
@@ -794,12 +805,19 @@ export function taskReport(dir, { transcript = '', transcripts = null, now = new
     const id = String(process.env.CLAUDE_CODE_SESSION_ID || '');
     const own = ownLog || (id && logs.find((f) => path.basename(f) === `${id}.jsonl`)) || '';
     if (t && stageOrder && stageOrder.length) lines.push(contextLine(t, own, from, to, stageOrder, logs));
-    // 2026-12-15 (owner, 1.5.0 item 30): the workers of each stage, from the main session logs and the proof records; no
+    // 2026-12-15 (owner, 1.5.0 item 30): the workers of each stage, from this session's log and the proof records; no
     // line when no counted worker started inside the task's time.
     if (t) {
       try {
         const stretches = loopStretches(t.dir, { notes: t.notes });
-        lines.push(...workerLines(logs, { lo: from, hi: to, proofs: stretches.filter((s) => s.stage === 'proof'), notes: t.notes || t.dir }));
+        // Round 4 (PR 114): the launches come from this session's own log only, as the context line: another session of
+        // the repository with reviewers in this task's time is never counted. A named log whose entries carry another
+        // session's id (Claude Code writes sessionId on each) while this session's id is known is not its own. No own log:
+        // the launched workers are "not known", and the proofs (their own records) still split into rounds at the edits of
+        // the repository's logs, as before.
+        const mine = own && !otherSession(own, id) ? own : '';
+        if (!mine && logs.length) lines.push(`TASK REPORT: stage workers — experts, reviewers, note checkers: not known: ${own ? 'the log named is another session\'s' : 'this session\'s own log is not named'}`);
+        lines.push(...workerLines(mine ? [mine] : [], { lo: from, hi: to, proofs: stretches.filter((s) => s.stage === 'proof'), notes: t.notes || t.dir, editLogs: mine ? null : logs }));
         const where = placedLine(stretches);   // 2026-12-16 (owner, family 54)
         if (where) lines.push(where);
       } catch { /* the report stands without it */ }

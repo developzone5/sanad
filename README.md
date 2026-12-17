@@ -274,7 +274,7 @@ sanad/
 - `precommit-guard.js`: before a commit or push. No secrets, credential files or AI attribution.
 - `csharpier-guard.js`: before a git command. No unformatted C# files.
 - `check-lock-guard.js`: no edit in a repository while a check runs there.
-- `second-pc-guard.js`: before a shell command. A bot session the owner's setting does not allow never reaches the second PC.
+- `second-pc-guard.js`: before a shell command. A bot session the owner's setting does not allow runs no remote tool (ssh, rsync, git to an address instead of a remote's name, PowerShell remoting), whatever host it names.
 - `stop-gate.js`: at the end of a turn. A code change needs a real test run.
 - `sanad-context.js`: at session start and for each helper agent. Gives the rulebook (`CLAUDE.md`).
 - `session-start.js`: at session start. Runs the setup step, then shows the branch, ahead/behind, uncommitted files and the PR.
@@ -621,7 +621,7 @@ sanad/
 - `precommit-guard.js`: قبل أي إيداع أو push. لا أسرار، ولا ملفات اعتماد، ولا نسبة للذكاء الاصطناعي.
 - `csharpier-guard.js`: قبل أوامر git. لا ملفات C# غير منسّقة.
 - `check-lock-guard.js`: لا تعديل في مستودع ما دام فيه فحص يعمل.
-- `second-pc-guard.js`: قبل أي أمر في الطرفية. جلسة البوت التي لا يسمح لها إعداد المالك لا تصل إلى الحاسوب الثاني.
+- `second-pc-guard.js`: قبل أي أمر في الطرفية. جلسة البوت التي لا يسمح لها إعداد المالك لا تشغّل أي أداة اتصال عن بعد، مهما كان الجهاز الذي تسميه.
 - `stop-gate.js`: في نهاية كل دور. أي تغيير في الكود يحتاج إلى تشغيل حقيقي للاختبارات.
 - `sanad-context.js`: عند بدء الجلسة ولكل وكيل مساعد. يعطي كتاب القواعد (`CLAUDE.md`).
 - `session-start.js`: عند بدء الجلسة. يشغّل خطوة الإعداد، ثم يعرض الفرع، وما سبق به الفرع البعيد أو تأخر عنه، والملفات غير المودَعة، وطلب الدمج.
