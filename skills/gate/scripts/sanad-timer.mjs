@@ -9,6 +9,8 @@
 //   node sanad-timer.mjs week [timers-dir]                totals of the saved timers of the last 7 days
 //   node sanad-timer.mjs request [--repo <path>]          a new task was routed: end the old timer, start the new one (Sanad Step 0)
 //   node sanad-timer.mjs end <notes-dir>                  the task is done: stop the hooks' idle marks
+//   node sanad-timer.mjs now                              the local time with its zone and UTC offset, for a report's
+//                                                        start or end time (never `date`: Git Bash prints UTC as local)
 //   node sanad-timer.mjs task-report <notes-dir> [--transcript <file.jsonl>]   the TASK REPORT lines: wall time per
 //                                                        stage and the account's tokens from the session log
 //
@@ -572,8 +574,10 @@ const resultWords = (blk) => (typeof blk.content === 'string' ? blk.content : Ar
 /**
  * The counted worker launches and the edit times of the main session logs: { launches: [{ id, stage, at, end }], edits }
  * (ms; end NaN when no result was seen). A launch is counted once, however many logs hold it.
+ * 2026-12-17 (owner, item 3 after 1.6.0: PR 114's "known, safe side", 114-10): `session`, when known, is this session's
+ * id: an entry that carries another session's id (a log that also holds another session's entries) is not read.
  */
-export function workerLaunches(logs) {
+export function workerLaunches(logs, session = '') {
   const launches = new Map(), byAgent = new Map(), edits = [];
   for (const file of [...new Set((logs || []).filter(Boolean).map((f) => path.resolve(f)))]) {
     let text;
@@ -581,6 +585,7 @@ export function workerLaunches(logs) {
     for (const row of text.split(/\r?\n/)) {
       if (!row.includes('"tool_use"') && !row.includes('"tool_result"') && !row.includes('task-notification')) continue;
       let entry; try { entry = JSON.parse(row); } catch { continue; }
+      if (session && entry && typeof entry.sessionId === 'string' && entry.sessionId && entry.sessionId !== session) continue;
       const at = Date.parse((entry && entry.timestamp) || '');
       if (!Number.isFinite(at)) continue;
       for (const n of finishNotices(entry)) {
@@ -636,9 +641,10 @@ function secondPcAsked(notes) {
 /** The TASK REPORT lines of the workers' stages ([] when no counted worker started inside [lo, hi]). */
 // `editLogs`: where the edits that split rounds are read, when not `logs` (taskReport: the repository's logs while this
 // session's own log is unknown).
-export function workerLines(logs, { lo, hi, proofs = [], notes = '', editLogs = null } = {}) {
+// `session`: this session's id, when known (workerLaunches).
+export function workerLines(logs, { lo, hi, proofs = [], notes = '', editLogs = null, session = '' } = {}) {
   if (!Number.isFinite(lo) || !Number.isFinite(hi)) return [];
-  const read = workerLaunches(logs), { launches } = read;
+  const read = workerLaunches(logs, session), { launches } = read;
   const { edits } = editLogs ? workerLaunches(editLogs) : read;
   const inside = (x) => x.at >= lo && x.at <= hi;
   const byStage = new Map();
@@ -830,7 +836,7 @@ export function taskReport(dir, { transcript = '', transcripts = null, now = new
         // the repository's logs, as before.
         const mine = own && !otherSession(own, id) ? own : '';
         if (!mine && logs.length) lines.push(`TASK REPORT: stage workers — experts, reviewers, note checkers: not known: ${own ? 'the log named is another session\'s' : 'this session\'s own log is not named'}`);
-        lines.push(...workerLines(mine ? [mine] : [], { lo: from, hi: to, proofs: stretches.filter((s) => s.stage === 'proof'), notes: t.notes || t.dir, editLogs: mine ? null : logs }));
+        lines.push(...workerLines(mine ? [mine] : [], { lo: from, hi: to, proofs: stretches.filter((s) => s.stage === 'proof'), notes: t.notes || t.dir, editLogs: mine ? null : logs, session: id }));
         const where = placedLine(stretches, { from, to });   // 2026-12-16 (owner, family 54)
         if (where) lines.push(where);
       } catch { /* the report stands without it */ }
@@ -898,6 +904,17 @@ function taskStarted(notes) {
   try { return Date.parse(String(JSON.parse(fs.readFileSync(path.join(notes, 'task.json'), 'utf8')).startedAt || '')); } catch { return NaN; }
 }
 // The repository a notes folder's task.json names ('' for a timer folder or no task).
+// 2026-12-17 (owner, item B after 1.6.0): "You reported the PR 1 end time as 16:59 Riyadh while the real Riyadh time was
+// 19:59. Find where the three hours are lost." The session typed `TZ=Asia/Riyadh date` in Git Bash, which has no zone
+// files and prints UTC labelled GMT. Sanad had no command that prints the time for a report; `now` is that command: the
+// local time with its zone and UTC offset, read through Intl (Node's own zone data), e.g.
+// `2026-12-17 19:59 Asia/Riyadh (UTC+03:00)`. `zone`: an IANA zone name; default this PC's own.
+export function nowLine(date = new Date(), zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC') {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZoneName: 'longOffset' })
+    .formatToParts(date).map((p) => [p.type, p.value]));
+  const offset = /^GMT([+-]\d{2}:\d{2})$/.exec(parts.timeZoneName || '');
+  return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute} ${zone} (UTC${offset ? offset[1] : '+00:00'})`;
+}
 export function taskRepo(notes) {
   try { return String(JSON.parse(fs.readFileSync(path.join(notes, 'task.json'), 'utf8')).repo || ''); } catch { return ''; }
 }
@@ -907,9 +924,10 @@ if (isMain(import.meta.url)) {
   if (cmd === 'request') {
     const at = process.argv.indexOf('--repo');
     const { ended, dir: started } = requestStart(new Date(), { repo: at > 1 ? process.argv[at + 1] : '' });
-    console.log(`TIMER request: the task starts now; its timer is ${started}${ended ? `; the timer before (${ended}) was ended` : ''}`);
+    console.log(`TIMER request: the task starts now (${nowLine()}); its timer is ${started}${ended ? `; the timer before (${ended}) was ended` : ''}`);
     process.exit(0);
   }
+  if (cmd === 'now') { console.log(`NOW: ${nowLine()}`); process.exit(0); }
   if (cmd === 'report' && !dir) {
     const found = sessionTimer();
     if (!found) { console.log('TIMER: no timer for this session'); process.exit(0); }
@@ -928,7 +946,7 @@ if (isMain(import.meta.url)) {
     process.exit(0);
   }
   if (!cmd || !dir) {
-    console.error('Usage: sanad-timer.mjs mark|wait|pause|resume|report|end|task-report <notes-dir> [step words…]');
+    console.error('Usage: sanad-timer.mjs mark|wait|pause|resume|report|end|task-report <notes-dir> [step words…] | now');
     process.exit(2);
   }
   if (cmd === 'mark' || cmd === 'wait') {

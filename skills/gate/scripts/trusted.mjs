@@ -298,7 +298,9 @@ export function seenRecord(runs, { toolFile, kind, tree, record, installedDir = 
  *  one tree and folder than the scanner read as passing there, none of them counts (one pass never stands for two). And a
  *  receipt of the same command, folder and tree that FAILED later in the session takes the pass back. */
 export function seenReceipts(runs, passing, { installedDir = here } = {}) {
-  const ok = Array.isArray(passing) ? passing : [];
+  // 1.6.2 (Codex review round 1 of PR 2, note 9): a pass the scanner read from a run's own record, with no receipt line
+  // shown (`window`), has no line here to pair with, so it never stands for a receipt line the session shows.
+  const ok = Array.isArray(passing) ? passing.filter((p) => !(p && p.window)) : [];
   const slash = (v) => String(v || '').replace(/\\/g, '/').toLowerCase();
   const all = [];
   runs.forEach((r, order) => {

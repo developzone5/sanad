@@ -80,7 +80,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { isMain } from './is-main.mjs';
 import { fileKind, format as formatSize, sizeTask } from './size-check.mjs';
-import { bashEnv, gitBash } from './git-bash.mjs';
+import { bashEnv, bashThere, gitBash } from './git-bash.mjs';
 import { checkKey, claim, lookup, release, remember, runIdentity, runningNow, rememberBeforeProof, rememberFullRun, rememberRunTime, workTree, notesInputs, notesParts, inputsOf, BEFORE_PROOF_FILES } from './pre-review-cache.mjs';
 import { recordLine } from './trusted.mjs';
 import { changeSet, foreignLine } from './change-set.mjs';
@@ -589,7 +589,16 @@ export function lostThere(r, kind = '') {
   return '';
 }
 
-function runOne(check) {
+// 2026-12-18 (owner): a build for a Windows second PC that names bash gets Git's own bash there (git-bash.mjs bashThere).
+// No Git Bash there: a failed check with that line. No answer: ssh's own 255, as for every lost connection (lostThere).
+async function runOne(check) {
+  const line = check.remote && !check.notRun ? String(check.args[check.args.length - 1]) : '';
+  if (!/(?:^|&& )cd \/d /.test(line)) return startCheck(check);
+  const there = await bashThere(line, { ssh: check.cmd, head: check.args.slice(0, -1), cwd: check.cwd });
+  if (there.lost || there.why) return { ...check, code: there.lost ? 255 : 1, out: there.why || `no answer (${there.lost})`, ms: 0 };
+  return startCheck(there.line === line ? check : { ...check, args: [...check.args.slice(0, -1), there.line] });
+}
+function startCheck(check) {
   return new Promise(resolve => {
     const started = Date.now();
     let out = '';

@@ -49,6 +49,8 @@ function work({ said } = {}) {
   const env = { ...clean, SANAD_STATE_DIR: state, SANAD_PROJECTS_DIR: path.join(dir, 'projects') };
   const git = (...a) => execFileSync('git', a, { cwd: repo, encoding: 'utf8', windowsHide: true, env, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   git('init', '-q');
+  // 2026-12-17 (114-1): git by a plain name passes in a refused bot session only to a saved remote, as `origin` is here.
+  git('remote', 'add', 'origin', 'https://example.invalid/r.git');
   git('config', 'sanad.remoteHost', 'pc2');
   git('config', 'sanad.remoteRepo', 'C:/r/App');
   // The task pointer is read from this process's own state folder (notes-dir.mjs), so it is this case's.

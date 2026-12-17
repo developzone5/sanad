@@ -63,6 +63,28 @@ test('the 2026-12-09 stop "Waiting for the walks before reinstalling" is refused
   assert.equal(o.reason.split('\n').length, 2, 'the note for the builder, then one line');
 });
 
+// 2026-12-17 (owner, a general rule of Sanad): never wait in the foreground while another part of the task is ready.
+test('[owner rule] a refused stop on a running job sends the session to the next ready part first, and to the wait only when none is ready', () => {
+  const o = stop([launch('bwalk9', WALKS, 'Run the walks')], 'Waiting for the walks.');
+  assert.equal(o.decision, 'block', JSON.stringify(o));
+  assert.match(o.reason, /do not end the turn to wait for it: if another part of the task is ready to move, start it now and leave this job in the background; only when none is ready, run `node [^`]+bwalk9\.output"` in the foreground/);
+});
+
+// Codex, 2026-12-18: the push guard and SG-PENDING sent a lost or stopped check to a foreground rerun with no exception.
+test('[owner rule] no guard message sends a check to the foreground without the background for when another part is ready', () => {
+  let found = 0;
+  for (const file of ['policy-guard.js', 'stop-gate.js']) {
+    for (const line of fs.readFileSync(path.join(hooks, file), 'utf8').split(/\r?\n/)) {
+      if (/^\s*\/\//.test(line)) continue;
+      for (const m of line.matchAll(/in the foreground/g)) {
+        found++;
+        assert.match(line.slice(Math.max(0, m.index - 260), m.index + 120), /another part of the task is ready/, file + ': ' + line.trim().slice(0, 200));
+      }
+    }
+  }
+  assert.ok(found >= 4, 'the messages are found: ' + found);
+});
+
 test('a job that ended is refused until its result is read', () => {
   const ran = [launch('bwalk2', WALKS, 'Run the walks'), notice('bwalk2', 'Run the walks')];
   const o = stop(ran, 'The walks ended.');

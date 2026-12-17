@@ -406,6 +406,8 @@ const GIT_COMMANDS = new Set(('add am annotate apply archive bisect blame branch
 function gitInvocation(tokens, rec, state, opts) {
   let dir = rec.cwd, why = '', retarget = false;
   const config = {};
+  // Each `-c` value as typed (a branch name in a key keeps its case), for a guard that asks git with the same settings.
+  const configArgs = [];
   let i = 1;
   while (i < tokens.length && tokens[i].startsWith('-')) {
     const t = tokens[i];
@@ -420,6 +422,7 @@ function gitInvocation(tokens, rec, state, opts) {
       const kv = String(tokens[i + 1] || '');
       const eq = kv.indexOf('=');
       config[(eq < 0 ? kv : kv.slice(0, eq)).toLowerCase()] = eq < 0 ? 'true' : kv.slice(eq + 1);
+      configArgs.push(kv);
       i += 2; continue;
     }
     if (GIT_RETARGET.test(t)) { retarget = true; why = why || 'git ' + t.split('=')[0] + ' retargets the repository'; }
@@ -459,7 +462,7 @@ function gitInvocation(tokens, rec, state, opts) {
     retarget = true; why = why || 'a GIT_* environment variable retargets git';
   }
   if (dir === null && !why) why = 'working directory could not be resolved';
-  return { sub, args, cwd: dir, certain: dir !== null && !retarget, why, config, shell };
+  return { sub, args, cwd: dir, certain: dir !== null && !retarget, why, config, configArgs, shell };
 }
 
 // gh accepts inherited flags (-R/--repo) before the command and the subcommand.
@@ -585,7 +588,7 @@ function walk(text, state, opts, out, depth, stdin = '') {
 
 // parseCommand(cmd, { cwd, tool: 'Bash'|'PowerShell', home, tmp, platform?, resolveAlias? }) → segment records:
 // { raw, text, tokens, env, program, args, cwd|null, certain, nested, remote, stdin?, here?, pipeFrom?, opaque,
-//   git?: { sub, args, cwd|null, certain, why, config, shell }, gh?: { command, sub, args, repo } }
+//   git?: { sub, args, cwd|null, certain, why, config, configArgs, shell }, gh?: { command, sub, args, repo } }
 // platform: whose path rules apply, 'win32' or another process.platform value (default: this machine's).
 // resolveAlias(word, dir) → the saved `alias.<word>` text or '' (the caller may run git).
 function parseCommand(cmd, o = {}) {

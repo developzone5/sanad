@@ -36,7 +36,10 @@ const runsDir = stateDir + '/proof/runs';
 
 // A repository on a feature branch whose committed code is fixed (app.cjs = 2) and whose test (check.cjs) needs
 // the fix. The check prints a named failing test, as a runner does. `check` replaces the test's code.
-let cases = 0;
+// `base`: the time on disk of the case's own app.cjs. 2026-12-18 (owner): entry times count from it, never from a later
+// Date.now(): on a busy PC the seconds in between put a step's time just before the file's, and the stop gate then read
+// the fixture's own write as a change made after the passing run.
+let cases = 0, base = 0;
 function setup(check) {
   const repo = root + '/case' + (++cases);
   fs.mkdirSync(repo, { recursive: true });
@@ -52,6 +55,7 @@ function setup(check) {
     'if (require("./app.cjs") !== 2) { console.log(" FAIL  src/app.test.cjs > app > is fixed" + String.fromCharCode(10) + "AssertionError: expected 3 to be 2"); process.exit(1); }',
     'process.exit(0);', ''].join('\n'));
   git('add', 'app.cjs', 'check.cjs'); git('commit', '-qm', 'fix');
+  base = Math.floor(fs.statSync(repo + '/app.cjs').mtimeMs);
   return { repo, git };
 }
 
@@ -63,7 +67,7 @@ const shellLine = (args, out) => `node "${redProof}" ${args.map((a) => `"${a}"`)
 let ids = 0;
 const at = (ms = Date.now()) => new Date(ms).toISOString();
 const entry = (role, content, time, extra = {}) => ({ type: role, timestamp: time, message: { role, content }, ...extra });
-const edit = (file, time = at(Date.now() - 60000)) => {
+const edit = (file, time = at(base - 60000)) => {
   const id = 'e' + (++ids);
   return [entry('assistant', [{ type: 'tool_use', id, name: 'Edit', input: { file_path: file } }], time),
     entry('user', [{ type: 'tool_result', tool_use_id: id, content: 'File updated.', is_error: false }], time)];
@@ -157,12 +161,12 @@ test('(3) a red-proof that ran before the last edit, or while an edit was made, 
   const { repo } = setup();
   const before = backgroundProof(repo);
   assert.equal(before.status, 0, before.output);
-  const late = stop([...edit(repo + '/app.cjs', at(Date.now() - 120000)), ...before.entries, ...edit(repo + '/app.cjs', at())], repo);
+  const late = stop([...edit(repo + '/app.cjs'), ...before.entries, ...edit(repo + '/app.cjs', at())], repo);
   assert.equal(late.decision, 'block');
   assert.match(late.text, /no build\/test has run since the last edit/);
   const during = backgroundProof(repo, { between: edit(repo + '/app.cjs', at()) });
   assert.equal(during.status, 0, during.output);
-  const edited = stop([...edit(repo + '/app.cjs', at(Date.now() - 120000)), ...during.entries], repo);
+  const edited = stop([...edit(repo + '/app.cjs'), ...during.entries], repo);
   assert.equal(edited.decision, 'block', 'an edit after the launch voids the run');
 });
 
@@ -297,18 +301,18 @@ test('(5) a refused proof that ran nothing is no failed check for the stop, and 
   const usage = 'RED-PROOF: --changed-since needs --breaks: it picks which of those breaks run again. Nothing ran.';
   const refused = (time) => foreground(proofLine(args), 'Exit code 2\n' + usage + '\n' + REFUSED_LINE, time, true);
   // Alone after an edit: the stop still asks for a check, and names no failed check.
-  const alone = stop([...edit(repo + '/app.cjs'), ...refused(at(Date.now() - 30000))], repo);
+  const alone = stop([...edit(repo + '/app.cjs'), ...refused(at(base - 30000))], repo);
   assert.equal(alone.decision, 'block');
   assert.match(alone.text, /no build\/test has run since the last edit/);
   assert.doesNotMatch(alone.text, /The failed check/);
   // After a passing test run: the refusal does not turn the passing state into a failure.
-  const passing = foreground('node --test check.test.cjs', 'ℹ tests 1\nℹ pass 1\nℹ fail 0', at(Date.now() - 30000));
-  const after = stop([...edit(repo + '/app.cjs'), ...passing, ...refused(at(Date.now() - 10000))], repo);
+  const passing = foreground('node --test check.test.cjs', 'ℹ tests 1\nℹ pass 1\nℹ fail 0', at(base - 30000));
+  const after = stop([...edit(repo + '/app.cjs'), ...passing, ...refused(at(base - 10000))], repo);
   assert.equal(after.decision, 'allow', after.text);
   // 2026-12-11 (owner, PR 1 item 5): changed on purpose. The same exit code without the refusal line (the proof judged the
   // break plan) is still a failed check for the push guard, but not for the stop: a proof is meant to fail, and only its
   // green run failing is a failed check there. The passing test run after the edit stands.
-  const judgedPlan = foreground(proofLine(args), 'Exit code 2\nRED-PROOF: --find matches 2 time(s) in app.cjs; it must match exactly once. Nothing changed.', at(Date.now() - 10000), true);
+  const judgedPlan = foreground(proofLine(args), 'Exit code 2\nRED-PROOF: --find matches 2 time(s) in app.cjs; it must match exactly once. Nothing changed.', at(base - 10000), true);
   const failed = stop([...edit(repo + '/app.cjs'), ...passing, ...judgedPlan], repo);
   assert.equal(failed.decision, 'allow', failed.text);
   assert.doesNotMatch(failed.text, /The failed check/);
@@ -323,7 +327,7 @@ test('(5) the real red-proof: its usage refusal, as it prints it, is no failed c
   const rows = run.stdout.split(/\r?\n/).filter(Boolean);
   // The refusal line is red-proof's own part of this release: until it prints it, the scan keeps the old answer.
   if (rows[rows.length - 1] !== REFUSED_LINE) { t.skip('this red-proof does not print "' + REFUSED_LINE + '" yet; the scan then keeps reading exit 2 as a failed check'); return; }
-  const passing = foreground('node --test check.test.cjs', 'ℹ tests 1\nℹ pass 1\nℹ fail 0', at(Date.now() - 30000));
+  const passing = foreground('node --test check.test.cjs', 'ℹ tests 1\nℹ pass 1\nℹ fail 0', at(base - 30000));
   const refused = foreground(proofLine(args), 'Exit code 2\n' + run.stdout + run.stderr, at(), true);
   const r = stop([...edit(repo + '/app.cjs'), ...passing, ...refused], repo);
   assert.equal(r.decision, 'allow', r.text);

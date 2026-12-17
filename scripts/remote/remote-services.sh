@@ -47,5 +47,6 @@ if [ "${#task[@]}" -eq 0 ]; then
   [ "$lrc" -eq 0 ] || { echo "REMOTE SERVICES: the services this task started could not be checked — remote-services.mjs list ended with exit $lrc; the run was not started"; exit 12; }
   [ -n "$recorded" ] || exit 0
 fi
-(cd "$top" && bash "$here/remote-preflight.sh" --started --hold "$hold" ${task[@]+"${task[@]}"}) || exit 12   # bash 3.2 (macOS): no empty "${a[@]}" under set -u
+# "$BASH" (2026-12-18, owner): the bash that runs this script, never the one PATH names (on Windows it can be WSL's launcher).
+(cd "$top" && "$BASH" "$here/remote-preflight.sh" --started --hold "$hold" ${task[@]+"${task[@]}"}) || exit 12   # bash 3.2 (macOS): no empty "${a[@]}" under set -u
 [ "$given" = 1 ] || echo "REMOTE SERVICES: the run's length was not given, so this hold of $hold minutes may end before the run does"

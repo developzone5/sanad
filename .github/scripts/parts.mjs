@@ -138,6 +138,7 @@ export const PARTS = [
     'v16-fix-review-record.test.mjs', 'v16-fix-record-reply.test.mjs', 'v16-fix-severity-floor.test.mjs', 'v16-fix-dismiss.test.mjs',
     'v16-fix-merge-order.test.mjs', 'v16-fix-reply-text.test.mjs', 'v16-fix-services-s114.test.mjs', 'v16-fix-services-folder.test.mjs',
     'v15-fix-old-failure-r4.test.mjs', 'v15-fix-r4-flow.test.mjs', 'v15-fix-r4-records.test.mjs',
+    'v162-open-items.test.mjs', 'v162-git-bash.test.mjs',
   ] },
   // 2026-12-16 (1.5.0, CI round 2): the walks took 13.5 to 15 minutes on Windows, so a job hit the 15-minute budget and was
   // stopped. They are two parts of about equal time (run 20186: about 880 s and 950 s of test time).

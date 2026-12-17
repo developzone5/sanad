@@ -338,7 +338,8 @@ try {
 // reinstalling" and "The background check is running; I'll report its result", and stayed stopped until the owner typed.
 // Inside a Sanad task (an active task timer Sanad routed, lib/timer-idle.cjs taskOpen), a stop is refused
 // while a background job this session started still runs or has ended with its result unread (transcript-scan.js
-// openJobs), with one line that names the job and the command that waits for it in the foreground. Not refused: a session
+// openJobs), with one line that names the job and the command that waits for it in the foreground, for when no other part
+// of the task is ready to move (2026-12-17, owner: a wait never holds a ready part). Not refused: a session
 // with no Sanad task (an Orca bot chat, a Slack reply), and a final text whose last line asks the user a question (the
 // stop waits for the answer). A helper agent is no such job: no command waits for it, so its old exit stands (below).
 // A session a bot started never reaches this rule (the bot rule near the top, 2026-12-10), even inside a Sanad task.
@@ -551,7 +552,7 @@ try {
         decision: 'block',
         reason: (job.ended
           ? 'A background job of this task ended and its result is unread: ' + name + more + '. The task is not done, so do not end the turn: run `' + wait + '` now, read its result, then go on.'
-          : 'A background job of this task still runs: ' + name + more + '. The task is not done, so do not end the turn to wait for it: run `' + wait + '` in the foreground now (Bash timeout 600000; run it again while it says the job still runs), read its result, then go on.') +
+          : 'A background job of this task still runs: ' + name + more + '. The task is not done, so do not end the turn to wait for it: if another part of the task is ready to move, start it now and leave this job in the background; only when none is ready, run `' + wait + '` in the foreground (Bash timeout 600000; run it again while it says the job still runs), read its result, then go on.') +
           ' Stop only for a question the rules allow: at the plan stop, or for a one-way door, a push or PR approval, the browser check or a blocker with no safe default. (SG-WAIT)',
       });
     }
@@ -1072,7 +1073,7 @@ out({
       'If every failure is a timeout under machine load (not the code), rerun only the failed tests; to clear this run, send this line alone in a text-only message, with your rerun command filled in, then run that command exactly, which must pass: ' +
       // The rule id goes on its own last line here: the CHECK RETIRED line must stay alone on its line.
       'CHECK RETIRED: ' + JSON.stringify({ failed: r.lastFailedVerifyStopCommand || '<the failed command>', replacement: '<the rerun command>', reason: '<why>' }) + '\n(SG-FAILED)'
-    : pendingAfterEdit ? 'A build/test finished or was launched but its result was never collected' + file + ': `' + shown(r.lastStuckVerifyStopCommand) + '`. Read its TaskOutput, or rerun it in the foreground, fix any failure, then run /gate. Starting a background command is not a passing result. (SG-PENDING)'
+    : pendingAfterEdit ? 'A build/test finished or was launched but its result was never collected' + file + ': `' + shown(r.lastStuckVerifyStopCommand) + '`. Read its TaskOutput, or rerun it in the foreground (in the background while another part of the task is ready), fix any failure, then run /gate. Starting a background command is not a passing result. (SG-PENDING)'
     : 'Code files were edited this session' + file + ' but no build/test has run since the last edit. ' +
       'Apply the Definition-of-Done at the cheapest correct rung (CLAUDE.md "Verify fast"): run the build and the relevant tests now, quote their real output, then stop again. ' +
       'If verification is genuinely impossible here (no toolchain, needs the user), say exactly what is unverified and why instead of claiming success. (SG-UNVERIFIED)',

@@ -760,7 +760,9 @@ export async function startApp({ repo, base, running = false, env = process.env,
   };
   if (!running && conf('sanad.remoteWebUp') && await asked()) {
     const web = env.SANAD_REMOTE_WEB || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../scripts/remote/remote-web.sh');
-    const r = spawnSync(gitBash().exe, [web, 'start'], { cwd: repo, env: bashEnv(env), encoding: 'utf8', windowsHide: true, timeout: START_LIMIT_MS });
+    let bash;
+    try { bash = gitBash().exe; } catch (e) { return { why: `the app did not start: ${e.message}` }; }
+    const r = spawnSync(bash, [web, 'start'], { cwd: repo, env: bashEnv(env), encoding: 'utf8', windowsHide: true, timeout: START_LIMIT_MS });
     if (r.error && r.error.code === 'ETIMEDOUT') return { why: `the app did not start: no answer after ${START_LIMIT_MS / 60000} minutes (${(String(r.stdout || '').trim().split(/\r?\n/).pop() || 'it printed nothing').slice(0, 200)})` };
     const said = `${r.stdout || ''}${r.stderr || ''}`.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
     const ready = said.find((l) => l.startsWith('READY '));

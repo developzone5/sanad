@@ -45,6 +45,8 @@ function work({ said, host = 'pc2' } = {}) {
   const env = { ...clean, SANAD_STATE_DIR: state, SANAD_PROJECTS_DIR: path.join(dir, 'projects') };
   const git = (...a) => execFileSync('git', a, { cwd: repo, encoding: 'utf8', windowsHide: true, env, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   git('init', '-q');
+  // 2026-12-17 (114-1): git by a plain name passes in a refused bot session only to a saved remote, as `origin` is here.
+  git('remote', 'add', 'origin', 'https://example.invalid/r.git');
   if (host) { git('config', 'sanad.remoteHost', host); git('config', 'sanad.remoteRepo', 'C:/r/App'); }
   process.env.SANAD_STATE_DIR = state;
   askSecondPc(repo, { state, notes, asked: false });
@@ -188,4 +190,46 @@ test('round 4: a normal session and a bot session the owner allows are unchanged
   // A bot session the owner's standing setting allows: allowed, by the real hook.
   const on = work({ said: 'The bot may use the second PC.' });
   for (const command of [...PROBES, 'scp ./a.zip pc2:C:/r/']) assert.equal(guard(on, { ...on.env, ...BOT }, command).decision, 'allow', command);
+});
+
+// 2026-12-17 (owner, item 3 after 1.6.0: PR 114's "known, safe side", 114-1): "a git remote given by a plain name is not
+// checked to be a saved remote; it reaches a network only through an `insteadOf` the owner saved himself." In a refused
+// bot session a plain name now passes only as a saved remote whose addresses do not name the second PC.
+test('[114-1] in a refused bot session, a plain name that is no saved remote, or a saved remote at the second PC, is refused', async () => {
+  const w = work();
+  const git = (...a) => execFileSync('git', a, { cwd: w.repo, encoding: 'utf8', windowsHide: true, env: w.env, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  // An insteadOf the repository holds turns a bare word into the second PC's address; the word is no saved remote.
+  git('config', 'url.ssh://pc2/C:/r/App.insteadOf', 'box');
+  git('remote', 'add', 'there', 'ssh://pc2/C:/r/App');
+  git('remote', 'add', 'mirror', 'https://example.invalid/m.git');
+  git('remote', 'set-url', '--push', 'mirror', 'me@pc2:C:/r/App');
+  for (const [command, why] of [['git fetch box', /"box", which is no saved remote here/], [`git ${P} box main`, /"box", which is no saved remote here/],
+    ['git ls-remote there', /"there", a saved remote whose address is the second PC/], [`git ${P} mirror topic`, /"mirror", a saved remote whose address is the second PC/]]) {
+    const ask = refusedAsk();
+    const reason = await guardLib.decide({ command, cwd: w.repo, env: { ...w.env, ...BOT }, ask, mayBeBot: () => true });
+    assert.match(String(reason), /^SECOND-PC: refused — this bot session may not use the second PC/, command);
+    assert.match(String(reason), why, command);
+  }
+  // A saved remote elsewhere stays allowed.
+  assert.equal(await guardLib.decide({ command: 'git fetch origin', cwd: w.repo, env: { ...w.env, ...BOT }, ask: refusedAsk(), mayBeBot: () => true }), null);
+  // Codex review round 1 of PR 2 (notes 4, 5): after a change of folder the repository git reads is not certain: refused.
+  // A -C folder is read where the shell puts it, `~` too.
+  const pc2Repo = (dir) => {
+    fs.mkdirSync(dir, { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: dir, windowsHide: true, env: w.env });
+    execFileSync('git', ['remote', 'add', 'origin', 'ssh://pc2/C:/r/App'], { cwd: dir, windowsHide: true, env: w.env });
+  };
+  pc2Repo(path.join(w.repo, 'child'));
+  const home = path.join(w.dir, 'home-of-bot');
+  pc2Repo(path.join(home, 'work'));
+  const botEnv = { ...w.env, ...BOT, HOME: home, USERPROFILE: home };
+  // Codex review round 2 of PR 2: a cd inside a quoted shell line, and a `~` folder (quoted, the shell keeps `~` as it is).
+  for (const [command, why] of [['cd child && git fetch origin', /after a change of folder/], ['git -C child fetch origin', /"origin", a saved remote whose address is the second PC/],
+    ['bash -c "cd child && git fetch origin"', /after a change of folder/],
+    ['git -C ~/work fetch origin', /a -C folder that starts with ~/], ['git -C "~/work" fetch origin', /a -C folder that starts with ~/], ['git -C ~other/work fetch origin', /a -C folder that starts with ~/]]) {
+    const reason = await guardLib.decide({ command, cwd: w.repo, env: botEnv, ask: refusedAsk(), mayBeBot: () => true });
+    assert.match(String(reason), why, command);
+  }
+  // A session the owner's setting allows is unchanged.
+  assert.equal(await guardLib.decide({ command: 'git fetch box', cwd: w.repo, env: { ...w.env, ...BOT }, ask: () => ({ allowed: true }), mayBeBot: () => true }), null);
 });
