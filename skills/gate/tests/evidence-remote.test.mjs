@@ -174,7 +174,9 @@ test('withPinnedNode: a POSIX clone, no pinned folder, and a folder with a shell
 // ended keeps the second PC locked (a kept lock file under that machine's name), never this PC: the run there is what
 // may still be going. The command ends after 0.3 s while a helper outside its tree keeps its output open for 25 s, so
 // the stop cannot be confirmed whichever comes first (its end or the 2 s limit); the helper ends by itself.
-test('family 11: an ssh run that may still be alive keeps the second PC locked, not this PC', async () => {
+// 2026-12-17 (CI on PR 115): on Windows the run's job box (win-job.mjs) ends that helper with the command, so its output
+// closes and nothing may still be alive here; v161-win-job.test.mjs proves that side.
+test('family 11: an ssh run that may still be alive keeps the second PC locked, not this PC', { skip: process.platform === 'win32' && 'Windows: the run\'s job box ends the helper with the command, so nothing is left to lock (v161-win-job)' }, async () => {
   const { lockDir, THIS_PC } = await import('../scripts/test-machine-lock.mjs');
   const kept = (host) => { try { return fs.readdirSync(lockDir(host)).filter((n) => n.startsWith('kept-')); } catch { return []; } };
   const { repo, win } = fixture();

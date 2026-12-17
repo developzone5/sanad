@@ -154,7 +154,7 @@ test('a commit made during the suite run: the run ends, its result is not counte
   assert.match(text, /^STALE RUN: the code changed while run [0-9a-f]{8} was going \(tree [0-9a-f]{10} → [0-9a-f]{10}\); its result is not counted; it starts again on the new code$/m, text);
   // Item 46, the addition: what the first run left (its temp folder, its lock) is gone before the next run; the line says
   // what was confirmed and what cannot be seen, never "gone" (family 11).
-  assert.match(text, /^LEFTOVERS: run [0-9a-f]{8} — its command ended on its own \((?:a process it started outside its own tree cannot be seen on Windows|its process group is empty; a process moved out of that group cannot be seen)\); its temp folder removed$/m, text);
+  assert.match(text, /^LEFTOVERS: run [0-9a-f]{8} — its command ended on its own \((?:its job box ended every process it started|its process group is empty; a process moved out of that group cannot be seen)\); its temp folder removed$/m, text);
   assert.deepEqual(fs.readdirSync(tmp).filter((n) => n.startsWith('sanad-run-') || n === 'suite-busy.mark'), [], 'no temp folder or file of any run is left');
   assert.deepEqual(fs.readdirSync(locks).filter((n) => n.endsWith('.json')), [], 'no check lock is left');
   const printed = receipts(text);

@@ -346,9 +346,16 @@ export async function runHeld(words, { waitMs, stepMs, say = (l) => process.stde
       say(plan.line);
       if (plan.flag) how.args = plan.argv.slice(1);
     }
+    // 2026-12-17 (owner, item 1 after 1.6.0): on Windows the command starts in a job box (win-job.mjs, loaded here only, as
+    // win-command.mjs is): what it leaves behind ends with it, and a stop that ends the box's wrapper ends the whole box.
+    // Codex PR 1 r1 F2: on Windows a copy without it starts nothing (Sanad always ships it beside this file).
+    let job = null;
+    try { job = await import('./win-job.mjs'); } catch { job = null; }
+    if (!job && process.platform === 'win32') { say('JOB: win-job.mjs is not beside this file, so the command does not start (a process it left behind could not be stopped)'); return 127; }
+    const options = { stdio, env: how.env, cwd: how.cwd, windowsHide: true, ...(how.verbatim ? { windowsVerbatimArguments: true } : {}) };
     return await new Promise((resolve) => {
       let child;
-      try { child = spawn(how.file, how.args, { stdio, env: how.env, cwd: how.cwd, windowsHide: true, ...(how.verbatim ? { windowsVerbatimArguments: true } : {}) }); } catch (e) { say(`TEST MACHINE: the command could not start (${e.code || e.message})`); resolve(127); return; }
+      try { child = job ? job.spawnInJob([how.file, ...how.args], options) : spawn(how.file, how.args, options); } catch (e) { say(`TEST MACHINE: the command could not start (${e.code || e.message})`); resolve(127); return; }
       const stop = (signal) => () => { try { child.kill(signal); } catch { /* ended */ } };
       const onInt = stop('SIGINT'), onTerm = stop('SIGTERM');
       process.on('SIGINT', onInt); process.on('SIGTERM', onTerm);

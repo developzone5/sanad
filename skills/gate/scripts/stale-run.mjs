@@ -62,8 +62,9 @@ export async function removeLeftovers({ temp = '' } = {}) {
   return out;
 }
 
-// What was confirmed and what cannot be seen; never "gone" (family 11).
-const leftLine = (id, left) => `LEFTOVERS: run ${id} — its command ended on its own (${process.platform === 'win32' ? 'a process it started outside its own tree cannot be seen on Windows' : 'its process group is empty; a process moved out of that group cannot be seen'}); its temp folder ${left.temp === 'kept' ? 'could not be removed whole (the next run gets a new one)' : 'removed'}`;
+// What was confirmed and what cannot be seen; never "gone" (family 11). Windows (2026-12-17, owner, item 1 after 1.6.0): the
+// run's job box (win-job.mjs) ended every process the run started when its command ended.
+const leftLine = (id, left) => `LEFTOVERS: run ${id} — its command ended on its own (${process.platform === 'win32' ? 'its job box ended every process it started' : 'its process group is empty; a process moved out of that group cannot be seen'}); its temp folder ${left.temp === 'kept' ? 'could not be removed whole (the next run gets a new one)' : 'removed'}`;
 
 /**
  * Runs `run` (runCommand) until a run is not stale, each run with a temp folder of its own (runTemp). Each stale run is

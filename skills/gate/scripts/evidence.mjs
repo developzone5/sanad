@@ -12,7 +12,7 @@ import { placeRun } from './place-run.mjs';
 import { holdToLimit, heldLine, workerArgs } from './cores.mjs';
 import { suiteRecordFile, suiteRecorder } from './wait-job.mjs';
 import { taskDirOf, readTask } from './notes-dir.mjs';
-import { spawnCommand } from './win-command.mjs';
+import { spawnInJob } from './win-job.mjs';
 // 2026-12-15 (owner, 1.5.0 item 46): a suite run on code that changed is stopped and run again on the new code.
 import { runFresh, STALE_KIND, SOURCE_CHANGED as STALE_SOURCE_CHANGED } from './stale-run.mjs';
 // 2026-12-16 (hand-over F32, item 39): a passing local Node run keeps the load record of its tree (rerun-scope.mjs).
@@ -110,7 +110,8 @@ export function evidenceLog(file, { maxBytes = 8 * 1024 * 1024, secrets = [] } =
 // (macOS, Linux: spawn `detached`), taskkill /T /F on Windows. After it ended nothing is sent again; its group is only
 // probed. A member left, an output pipe still held, or a stop not confirmed: the run fails and the PC it ran on stays
 // locked by a kept lock file naming its pid and group (round 3: released by Sanad itself once none of them is alive).
-// Never seen: a process moved out of its group or tree, or (Windows) left after a normal end.
+// Never seen: a process moved out of its group (macOS, Linux). Windows (2026-12-17, owner, item 1 after 1.6.0): the
+// command runs in a job box (win-job.mjs), so every process it started ends with it, at a normal end and at a stop.
 const OWN_GROUP = process.platform !== 'win32';
 const running = (child) => child.exitCode === null && child.signalCode === null;
 /** Stops the child's whole tree while the child runs. Resolves true when the stop was confirmed (Windows: taskkill answered 0). */
@@ -731,7 +732,9 @@ async function runChecked({ executable, args = [], cwd, outputRoot, timeoutMs = 
     const childEnv = ownTemp || loads ? { ...process.env, ...(ownTemp ? { TMPDIR: runTemp, TEMP: runTemp, TMP: runTemp } : {}), ...(loads ? { NODE_V8_COVERAGE: loads } : {}) } : undefined;
     lock = source ? takeLock(receipt, timeoutMs) : null;
     // 2026-12-16 (Codex review PR 113, family 11): on macOS and Linux the command leads its own process group (stopTree).
-    const child = spawnCommand([executable, ...runArgs], { cwd, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], ...(OWN_GROUP ? { detached: true } : {}), ...(childEnv ? { env: childEnv } : {}) });
+    // 2026-12-17 (owner, item 1 after 1.6.0): on Windows it starts in a job box (win-job.mjs): what it leaves behind ends
+    // with it, at a normal end too; stopTree stops the box's wrapper by its process id.
+    const child = spawnInJob([executable, ...runArgs], { cwd, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], ...(OWN_GROUP ? { detached: true } : {}), ...(childEnv ? { env: childEnv } : {}) });
     let failure = null, fallback, stopping = null;
     let finish;
     const abort = reason => {
@@ -762,7 +765,7 @@ async function runChecked({ executable, args = [], cwd, outputRoot, timeoutMs = 
       const kept = keepLocked(host, left);
       tell(`LOCK KEPT: ${kept ? kept.replace(/\\/g, '/') : `no file could be written, so this check holds ${host === THIS_PC ? 'this PC' : host} until they end`} — process ${child.pid}${OWN_GROUP ? ' and its group' : ''} of run ${id8} may still be alive; heavy jobs there wait, and Sanad releases the lock itself once none of them is alive`);
       if (!kept) while (leftAlive(left)) await sleepMs(1000);
-    } else if (stopping) tell(`LEFTOVERS: run ${id8} — its command was stopped (${OWN_GROUP ? 'its process group is empty; a process moved out of that group cannot be seen' : 'taskkill reached its process tree; a process outside that tree cannot be seen on Windows'})`);
+    } else if (stopping) tell(`LEFTOVERS: run ${id8} — its command was stopped (${OWN_GROUP ? 'its process group is empty; a process moved out of that group cannot be seen' : 'taskkill stopped its job box by process id, and every process the run started ended with it, unless a JOB line in its log says the box was not available'})`);
     if (source) {
       try {
         if (fs.realpathSync.native(sourceGit(cwd, ['rev-parse', '--show-toplevel'])) !== source.toplevel) throw new Error('Repository changed.');

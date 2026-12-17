@@ -132,6 +132,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { syncBuiltinESMExports } from 'node:module';
+import { pathToFileURL } from 'node:url';
 const spawn = cp.spawn, spawnSync = cp.spawnSync;
 const scenario = process.env.PROOF_SCENARIO;
 const events = process.env.PROOF_EVENTS;
@@ -166,7 +167,16 @@ cp.spawnSync = (file, args, opts) => {
   if (file === 'ssh' || file === 'scp') return { status: 0 };
   return spawnSync(file, args, opts);
 };
+// 2026-12-17 (CI on PR 115): on Windows a run starts in its job box (win-job.mjs), which starts the command it was given
+// (SANAD_JOB_FILE, found as Node finds it, and SANAD_JOB_ARGS). This stands in for that command, so it reads it there.
+const { lineWords } = await import(pathToFileURL(path.join(path.dirname(process.env.PROOF_SCRIPT), 'win-command.mjs')).href);
+const boxed = (opts) => opts && opts.env && opts.env.SANAD_JOB_FILE;
 cp.spawn = (file, args, opts) => {
+  const asked = [file, args, opts];
+  if (boxed(opts)) {
+    file = path.basename(opts.env.SANAD_JOB_FILE).replace(/\\.exe$/i, ''); args = lineWords(opts.env.SANAD_JOB_ARGS);
+    opts = { ...opts, env: Object.fromEntries(Object.entries(opts.env).filter(([name]) => !/^SANAD_JOB_/.test(name))) };
+  }
   if (isPreflight(args)) { note('preflight ' + args.slice(args.findIndex(a => a.includes('remote-preflight.sh')) + 1).join(' ')); db = fake(); return db; }
   if (file === 'dotnet') {
     const test = fake();
@@ -193,7 +203,7 @@ cp.spawn = (file, args, opts) => {
     });
     return test;
   }
-  if (file !== 'ssh') return spawn(file, args, opts);
+  if (file !== 'ssh') return spawn(...asked);
   note(process.env.PROOF_SYNC_FOLDER ? 'remote ' + args[args.length - 1] : 'remote');
   if (scenario.startsWith('ready')) dbEnd(0);
   if (DOWN.includes(scenario)) dbEnd(6);

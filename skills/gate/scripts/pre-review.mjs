@@ -89,7 +89,8 @@ import { holdToLimit, heldLine, workerArgs } from './cores.mjs';
 import { MAX_LINES as ONE_JOB_LINES, MAX_FILES as ONE_JOB_FILES } from './one-job.mjs';
 import { holdTestMachine, THIS_PC } from './test-machine-lock.mjs';
 import { placeRun, waitHere } from './place-run.mjs';
-import { cmdShellLine, lineCommand, lineStop, spawnCommand } from './win-command.mjs';
+import { cmdShellLine, lineCommand, lineStop } from './win-command.mjs';
+import { spawnInJob, spawnLineInJob } from './win-job.mjs';
 import { ticketRule, ticketTextOf } from './check-commits.mjs';
 import { taskDirOf } from './notes-dir.mjs';
 // The task's own folder on the test machine (2026-12-06). A copy of this file without the remote tools beside it has no
@@ -607,7 +608,10 @@ function runOne(check) {
     if (stop) { resolve({ ...check, code: 1, out: stop, ms: 0 }); return; }
     const plain = check.shell && !(check.args && check.args.length) ? lineCommand(check.cmd, { cwd: check.cwd }) : null;
     const options = { cwd: plain ? plain.cwd : check.cwd, windowsHide: true, shell: Boolean(check.shell) && !plain, ...(check.remote ? { timeout: REMOTE_CHECK_MS } : {}) };
-    try { child = check.shell && !plain ? spawn(check.cmd, check.args, options) : spawnCommand(plain ? plain.argv : [check.cmd, ...(check.args || [])], options); }
+    // 2026-12-17 (owner, item 1 after 1.6.0): on Windows each check starts in a job box (win-job.mjs): what it leaves
+    // behind ends with it, and a time limit that ends the box's wrapper ends the whole box. A shell line is the program
+    // and its words joined by spaces, as Node joins them for a shell.
+    try { child = check.shell && !plain ? spawnLineInJob([check.cmd, ...(check.args || [])].join(' '), options) : spawnInJob(plain ? plain.argv : [check.cmd, ...(check.args || [])], options); }
     catch (e) { resolve({ ...check, code: -1, out: String(e.message), ms: 0 }); return; }
     child.stdout.on('data', d => { out += d; });
     child.stderr.on('data', d => { out += d; });
