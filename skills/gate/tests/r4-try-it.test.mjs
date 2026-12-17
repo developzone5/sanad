@@ -129,7 +129,8 @@ test('[r4 finding 1, items 12/13] Sanad\'s receipt holds the steps file\'s hash;
   fs.writeFileSync(t.stepsFile, JSON.stringify({ ...STEPS, userStep: 'Sign in as the admin and delete order 1' }));
   const other = run(planArgs(t), t.state);
   assert.equal(other.code, 1, other.out);
-  assert.match(other.out, /^Sanad's try is not recorded; run it again: node \S*browser-check\.mjs run --notes \S+ --repo \S+ --steps-file \S+try-it-steps\.json$/m);
+  // Each path is one word, bare or in single quotes: a temp folder with a ~ (Windows short names, RUNNER~1 on CI) is quoted.
+  assert.match(other.out, /^Sanad's try is not recorded; run it again: node \S*browser-check\.mjs run --notes (?:[^\s']+|'[^']+') --repo (?:[^\s']+|'[^']+') --steps-file (?:[^\s']+try-it-steps\.json|'[^']+try-it-steps\.json')$/m);
   assert.match(other.out, /why: the steps file changed since the browser run/);
   assert.doesNotMatch(other.out, /delete order 1/);
 });
