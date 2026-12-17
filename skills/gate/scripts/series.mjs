@@ -249,7 +249,7 @@ export const RESULTS = ['gone', 'still'];
 /**
  * The check behind "closed by" (see the head of this file). { repo, pr (this PR's address), by (the sibling's number),
  * where (file:line), combined (the tree the reviewer rechecked), result (gone|still), how }. Returns { closed: true,
- * combined, lines } or { closed: false, line }. A usage error throws.
+ * combined, heads: { pr, by }, lines } or { closed: false, line }. A usage error throws.
  */
 export function closes({ repo, pr, by, where, combined = '', result = '', how = '' }) {
   const u = PR_URL.exec(String(pr || ''));
@@ -294,7 +294,9 @@ export function closes({ repo, pr, by, where, combined = '', result = '', how = 
   if (!res) return { ...stays(`PR #${m} is open and may fix it, but no recheck on the combined code is recorded: recheck the finding yourself on the combined code (${both} applied together), git tree ${c.tree} — read a file of it with git -C ${quote(repo)} show ${c.tree}:<path> — then run this again with --combined ${c.tree} --result gone|still --how "<what you read>"`), combined: c.tree };
   if (tree !== c.tree) return stays(`the recheck was on ${tree}, but the combined code of ${both} now is git tree ${c.tree} (a PR moved): recheck it again there`);
   if (res === 'still') return stays(`the recheck on the combined code (git tree ${c.tree}) found the fault still there`);
-  return { closed: true, combined: c.tree, lines: closedLines({ thisPr, by: m, where: w, sib, list, how: `the recheck on the combined code (git tree ${c.tree}: PR #${n} at ${me.head.slice(0, 12)} with PR #${m} at ${other.head.slice(0, 12)}) found the fault gone: ${one(how).slice(0, 200)}` }) };
+  // 2026-12-16 (Codex review PR 114, family 49): the two heads the recheck read, so a findings record of another commit of
+  // this PR never takes the closure (pr-findings.mjs).
+  return { closed: true, combined: c.tree, heads: { pr: me.head, by: other.head }, lines: closedLines({ thisPr, by: m, where: w, sib, list, how: `the recheck on the combined code (git tree ${c.tree}: PR #${n} at ${me.head.slice(0, 12)} with PR #${m} at ${other.head.slice(0, 12)}) found the fault gone: ${one(how).slice(0, 200)}` }) };
 }
 
 function args(argv) {

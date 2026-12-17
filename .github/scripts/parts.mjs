@@ -73,6 +73,7 @@ export const PARTS = [
     'v15-fix-remote-hold.test.mjs', 'v15-fix-remote-services-answer.test.mjs', 'v15-fix-remote-services.test.mjs', 'v15-fix-contain-dotdot.test.mjs',
     'v15-fix-py-tests-reader.test.mjs', 'v15-fix-rerun-guess.test.mjs', 'v15-fix-record-read.test.mjs',
     'v15-fix-fred-red-proof.test.mjs', 'v15-fix-rerun-record.test.mjs',
+    'v16-r4-services.test.mjs',
   ] },
   { name: 'gate-4', folder: GATE, files: [
     'check-commits.test.mjs', 'design-before-code.test.mjs', 'evidence-remote-dirty.test.mjs', 'git-bash.test.mjs',
@@ -89,6 +90,7 @@ export const PARTS = [
     'v15-shell-paths.test.mjs',
     'v15-fix-breaker-bind.test.mjs', 'v15-fix-plan-stop-gate.test.mjs', 'v15-fix-series-close.test.mjs', 'v15-fix-ship-steps-pin.test.mjs',
     'v15-fix-report-figures.test.mjs', 'v15-fix-recheck-callers.test.mjs',
+    'r4-worker-own-log.test.mjs', 'v16-fix-review-level-r4.test.mjs', 'v16-fix-verdict-r4.test.mjs', 'r4-merge-close-twice.test.mjs',
   ] },
   { name: 'gate-5', folder: GATE, files: [
     'change-set.test.mjs', 'check-pr-body.test.mjs', 'evidence-line-guards.test.mjs', 'evidence.test.mjs',
@@ -129,6 +131,11 @@ export const PARTS = [
     'v15-fix-r2-pr-records.test.mjs', 'v15-fix-r2-put-back.test.mjs', 'v15-fix-r2-split-marks.test.mjs', 'v15-fix-r2-split-records.test.mjs',
     'v15-fix-r2-split.test.mjs', 'v15-fix-safe-env.test.mjs', 'v15-fix-services-list-missing.test.mjs',
     'v15-fix-r2-recheck-ready.test.mjs', 'v15-fix-r3-short-ok.test.mjs', 'v15-fix-r3-split-records.test.mjs',
+    'v16-findings-reply.test.mjs', 'v16-review-level.test.mjs', 'v16-review-services-place.test.mjs', 'v16-review-walk.test.mjs',
+    'v16-fix-fixture-git.test.mjs', 'v16-fix-remote-check.test.mjs', 'v16-fix-service-cleanup.test.mjs', 'v16-fix-service-start.test.mjs',
+    'v16-fix-review-folder.test.mjs', 'v16-fix-review-risk.test.mjs', 'v16-fix-review-tests.test.mjs', 'v16-fix-review-ci.test.mjs',
+    'v16-fix-review-record.test.mjs', 'v16-fix-record-reply.test.mjs', 'v16-fix-severity-floor.test.mjs', 'v16-fix-dismiss.test.mjs',
+    'v16-fix-merge-order.test.mjs', 'v16-fix-reply-text.test.mjs', 'v16-fix-services-s114.test.mjs', 'v16-fix-services-folder.test.mjs',
     'v15-fix-old-failure-r4.test.mjs', 'v15-fix-r4-flow.test.mjs', 'v15-fix-r4-records.test.mjs',
   ] },
   // 2026-12-16 (1.5.0, CI round 2): the walks took 13.5 to 15 minutes on Windows, so a job hit the 15-minute budget and was

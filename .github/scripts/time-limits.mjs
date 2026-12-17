@@ -184,6 +184,7 @@ export const HELPER_LIMIT_FILES = [
     'welcome.test.mjs', 'workflow.test.js', 'pr1-codex-scan-stop.test.mjs', 'pr1-codex-switch-lock.test.mjs',
     'pr2-codex-retired-notice.test.mjs',
     'pr3-codex-bot-session.test.mjs', 'v15-guard-messages.test.mjs', 'v15-retired-once.test.mjs',
+    'v16-second-pc-bot.test.mjs', 'v16-second-pc-bot-routes.test.mjs',
   ].map((n) => 'hooks/tests/' + n),
   ...[
     'evidence.test.mjs', 'last3-recheck-notes.test.mjs', 'pr-watch.test.mjs', 'pr1-lock-heartbeat.test.mjs', 'pr1-red-proof-node-test.test.mjs', 'pr1-second-pc.test.mjs', 'project-checks-other-pc.test.mjs', 'proof-record-identity.test.mjs', 'proof-select.test.mjs', 'pr2-walk.test.mjs', 'real-walk.test.mjs',
@@ -194,7 +195,7 @@ export const HELPER_LIMIT_FILES = [
     'pr1-codex-redproof-project.test.mjs', 'pr1-codex-second-pc.test.mjs', 'pr2-r2-win-command.test.mjs',
     'pr2-r3-win-wrappers.test.mjs', 'pr2-r3-proof-launch.test.mjs', 'pr1-r4-bot-remote.test.mjs', 'pr2-r4-win-launch.test.mjs',
     'pr2-r6-win-literal.test.mjs', 'v15-one-push-commit.test.mjs', 'v15-one-push-question.test.mjs', 'v15-red-proof-python.test.mjs',
-    'v15-rerun-scope.test.mjs', 'v15-try-it.test.mjs',
+    'v15-rerun-scope.test.mjs', 'v15-try-it.test.mjs', 'v16-findings-reply.test.mjs',
     // 2026-12-16 (Codex review PR 113, wave 1 tests): each stops a helper process (git, a script) after a limit.
     'v15-fix-check-asserts-aside.test.mjs', 'v15-fix-one-commit.test.mjs', 'v15-fix-proof-hold-minutes.test.mjs', 'v15-fix-proof-in-copy.test.mjs',
     'v15-fix-proof-round.test.mjs', 'v15-fix-proof-workers-redproof.test.mjs', 'v15-fix-red-green-reading.test.mjs', 'v15-fix-rerun-guess.test.mjs', 'v15-fix-suite-record.test.mjs',
@@ -202,8 +203,10 @@ export const HELPER_LIMIT_FILES = [
     'v15-fix-r2-one-commit.test.mjs', 'v15-fix-r2-put-back.test.mjs',
     // Round 4: each stops a helper process (a proof, a script) after a limit.
     'v15-fix-fred-red-proof.test.mjs', 'v15-fix-proof-placement.test.mjs',
-    // 2026-12-17 (round 4 of the Codex review): each stops a helper process (a script, git) after a limit.
-    'r4-runs.test.mjs', 'r4-try-it.test.mjs', 'v15-fix-r4-flow.test.mjs',
+    // PR 114, round 2: each stops git or a fake ssh or docker helper after a limit.
+    'v16-fix-fixture-git.test.mjs', 'v16-fix-review-folder.test.mjs', 'v16-fix-services-folder.test.mjs',
+    // 2026-12-17 (round 4 of the Codex review): each stops a helper process (a script, git, a CLI) after a limit.
+    'r4-runs.test.mjs', 'r4-try-it.test.mjs', 'v15-fix-r4-flow.test.mjs', 'v16-fix-review-level-r4.test.mjs',
   ].map((n) => 'skills/gate/tests/' + n),
 ];
 export const HELPER_STOPPED = STOPPED;

@@ -536,6 +536,7 @@ function contextLine(t, own, lo, hi, order, logs) {
 // Reviewers, experts and note checkers are not heavy on this PC, so they always start together. Proofs take this PC's
 // heavy-job lock one at a time (cores.mjs, test-machine-lock.mjs, unchanged), so on one PC proofs one after another are
 // named with that reason, not as a fault; with the second PC asked for in this task (<notes>/second-pc.json) they are not.
+// The run records' own place comes first (proofsTookLock, family 41).
 const REVIEWER_LAUNCH = /^\s*You are the independent reviewer\b/i;
 const NOTE_CHECK_LAUNCH = /^\s*Seat:[ \t]*Note check\b/i;
 const EXPERT_TYPES = new Set(['braintrust-expert', 'braintrust-expert-sonnet']);
@@ -633,18 +634,21 @@ function secondPcAsked(notes) {
   try { const r = JSON.parse(fs.readFileSync(path.join(notes, 'second-pc.json'), 'utf8')); return Boolean(r && typeof r.words === 'string' && r.words.trim()); } catch { return false; }
 }
 /** The TASK REPORT lines of the workers' stages ([] when no counted worker started inside [lo, hi]). */
-export function workerLines(logs, { lo, hi, proofs = [], notes = '' } = {}) {
+// `editLogs`: where the edits that split rounds are read, when not `logs` (taskReport: the repository's logs while this
+// session's own log is unknown).
+export function workerLines(logs, { lo, hi, proofs = [], notes = '', editLogs = null } = {}) {
   if (!Number.isFinite(lo) || !Number.isFinite(hi)) return [];
-  const { launches, edits } = workerLaunches(logs);
+  const read = workerLaunches(logs), { launches } = read;
+  const { edits } = editLogs ? workerLaunches(editLogs) : read;
   const inside = (x) => x.at >= lo && x.at <= hi;
   const byStage = new Map();
   for (const l of launches.filter(inside)) { if (!byStage.has(l.stage)) byStage.set(l.stage, []); byStage.get(l.stage).push(l); }
-  const ps = (proofs || []).map((p) => ({ at: p.from, end: p.to })).filter(inside);
+  const ps = (proofs || []).map((p) => ({ at: p.from, end: p.to, placed: typeof p.placed === 'string' ? p.placed : '' })).filter(inside);
   if (ps.length) byStage.set('proofs', ps);
   const rows = [];
   for (const [stage, workers] of byStage) {
     const rounds = stageRounds(workers, edits);
-    rounds.forEach((round, i) => rows.push({ name: rounds.length > 1 ? `${stage} round ${i + 1}` : stage, stage, ...roundFacts(round) }));
+    rounds.forEach((round, i) => rows.push({ name: rounds.length > 1 ? `${stage} round ${i + 1}` : stage, stage, placed: round.map((w) => w.placed || ''), ...roundFacts(round) }));
   }
   rows.sort((a, b) => a.from - b.from);
   const lines = [];
@@ -656,9 +660,28 @@ export function workerLines(logs, { lo, hi, proofs = [], notes = '' } = {}) {
   }
   for (const r of rows) {
     if (r.count < 2 || r.together) continue;
-    lines.push(`TASK REPORT: ran in sequence — ${r.name}: ${r.stage === 'proofs' && !secondPcAsked(notes) ? LOCK_REASON : SEQUENCE_REASON}`);
+    lines.push(`TASK REPORT: ran in sequence — ${r.name}: ${r.stage === 'proofs' && proofsTookLock(r.placed, notes) ? LOCK_REASON : SEQUENCE_REASON}`);
   }
   return lines;
+}
+/** True when this session's id is known and the log's entries carry session ids, none of them this one. */
+function otherSession(file, id) {
+  if (!id) return false;
+  let text = '';
+  try { text = fs.readFileSync(file, 'utf8'); } catch { return false; }
+  const ids = new Set([...text.matchAll(/"sessionId"\s*:\s*"([^"]*)"/g)].map((m) => m[1]));
+  return ids.size > 0 && !ids.has(id);
+}
+// 2026-12-16 (PR 114 family 41, Codex P7): whether a round of proofs one after another waited for this PC's heavy-job
+// lock. Each run record's own `placed` (place-run.mjs's line, "this PC — <why>" or "<host> — <why>", written by the tool
+// that ran it) decides first: a proof placed on another PC did not wait for this PC's lock (a bot session sends its
+// proofs to the second PC by the owner's standing setting, with no second-pc.json); proofs all placed on this PC did.
+// Records that do not say keep the rule before: the lock, unless the owner asked for the second PC in this task.
+const ON_THIS_PC = /^this PC — /;
+function proofsTookLock(placed = [], notes = '') {
+  if (placed.some((p) => p && !ON_THIS_PC.test(p))) return false;
+  if (placed.length && placed.every((p) => ON_THIS_PC.test(p))) return true;
+  return !secondPcAsked(notes);
 }
 const logFiles = (transcript) => {
   const files = [transcript];
@@ -795,12 +818,19 @@ export function taskReport(dir, { transcript = '', transcripts = null, now = new
     const id = String(process.env.CLAUDE_CODE_SESSION_ID || '');
     const own = ownLog || (id && logs.find((f) => path.basename(f) === `${id}.jsonl`)) || '';
     if (t && stageOrder && stageOrder.length) lines.push(contextLine(t, own, from, to, stageOrder, logs));
-    // 2026-12-15 (owner, 1.5.0 item 30): the workers of each stage, from the main session logs and the proof records; no
+    // 2026-12-15 (owner, 1.5.0 item 30): the workers of each stage, from this session's log and the proof records; no
     // line when no counted worker started inside the task's time.
     if (t) {
       try {
         const stretches = loopStretches(t.dir, { notes: t.notes });
-        lines.push(...workerLines(logs, { lo: from, hi: to, proofs: stretches.filter((s) => s.stage === 'proof'), notes: t.notes || t.dir }));
+        // Round 4 (PR 114): the launches come from this session's own log only, as the context line: another session of
+        // the repository with reviewers in this task's time is never counted. A named log whose entries carry another
+        // session's id (Claude Code writes sessionId on each) while this session's id is known is not its own. No own log:
+        // the launched workers are "not known", and the proofs (their own records) still split into rounds at the edits of
+        // the repository's logs, as before.
+        const mine = own && !otherSession(own, id) ? own : '';
+        if (!mine && logs.length) lines.push(`TASK REPORT: stage workers — experts, reviewers, note checkers: not known: ${own ? 'the log named is another session\'s' : 'this session\'s own log is not named'}`);
+        lines.push(...workerLines(mine ? [mine] : [], { lo: from, hi: to, proofs: stretches.filter((s) => s.stage === 'proof'), notes: t.notes || t.dir, editLogs: mine ? null : logs }));
         const where = placedLine(stretches, { from, to });   // 2026-12-16 (owner, family 54)
         if (where) lines.push(where);
       } catch { /* the report stands without it */ }
