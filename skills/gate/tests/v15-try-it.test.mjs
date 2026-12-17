@@ -196,7 +196,9 @@ function sessionLog(t, rows) {
 function sanadTried(t, more = {}) {
   const planText = JSON.stringify({ url: 'http://localhost:5173', pages: ['/'], roles: ['User'], lines: [{ id: 'T1', see: ['Welcome'] }] });
   fs.writeFileSync(path.join(t.notes, 'browser-plan.json'), planText);
+  // 2026-12-17 (round 4): the receipt also holds the steps file's sha (browser-check run --steps-file).
   fs.writeFileSync(path.join(t.notes, 'browser.json'), JSON.stringify({ at: new Date().toISOString(), tree: workTreeId(t.dir), channel: 'msedge', planSha: createHash('sha256').update(planText).digest('hex'),
+    stepsSha: createHash('sha256').update(fs.readFileSync(t.stepsFile, 'utf8')).digest('hex'),
     rows: [{ page: '/', role: 'User', lang: '', opened: 'http://localhost:5173/', ended: 'http://localhost:5173/', signedIn: true, saw: true, passed: true }], ...more }));
 }
 

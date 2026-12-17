@@ -175,7 +175,7 @@ cp.spawn = (file, args, opts) => {
       const on = index => fs.readFileSync(path.join(opts.cwd, 'r' + index + '.cjs'), 'utf8').includes('true');
       if (!on(1) || !on(2)) {
         note(on(1) ? 'old' : 'break');
-        if (scenario === 'break-survives') { test.finish(0, 'Passed! - Passed: 1, Skipped: 0, Total: 1'); return; }
+        if (scenario === 'break-survives' || scenario === 'ready-skip-new-survives') { test.finish(0, 'Passed! - Passed: 1, Skipped: 0, Total: 1'); return; }
         const reason = scenario === 'break-db-down' ? 'MySqlException: Unable to connect to any of the specified MySQL hosts' : 'AssertionError: expected true';
         test.finish(1, ' FAIL  src/a.test.cjs > rules > rule one holds\\n' + reason);
         return;
@@ -183,7 +183,7 @@ cp.spawn = (file, args, opts) => {
       const readyNow = fs.readFileSync(events, 'utf8').includes('database ready');
       note(readyNow ? 'green ready' : 'green pending');
       if (scenario === 'code-failure') { test.finish(1, ' FAIL  src/a.test.cjs > rules > rule one holds\\nAssertionError: expected true'); return; }
-      if (scenario === 'ready-skip-new') { test.finish(0, '  Skipped rule one holds [1 ms]\\nPassed! - Failed: 0, Passed: 2, Skipped: 1, Total: 3'); return; }
+      if (scenario === 'ready-skip-new' || scenario === 'ready-skip-new-survives') { test.finish(0, '  Skipped rule one holds [1 ms]\\nPassed! - Failed: 0, Passed: 2, Skipped: 1, Total: 3'); return; }
       // Every green prints "Skipped: 0": only the TRX report it wrote may count.
       if (!readyNow) {
         if (scenario.startsWith('zero-skips')) trx(args, 'total="1" executed="1" passed="1"');
@@ -232,6 +232,8 @@ function fakeProof(scenario, parallel = 2, green = true, extra = {}, how = {}) {
   git('add', 'r2.cjs'); git('commit', '-qm', 'buggy old code');
   const old = git('rev-parse', 'HEAD');
   git('revert', '--no-edit', old);
+  // how.dirty: a file the sync does not send, so the tree here is not the tree the sync names.
+  if (how.dirty) fs.writeFileSync(path.join(repo, 'not-sent.txt'), 'edit\n');
   const log = path.join(root, scenario + '.log');
   const events = path.join(root, path.basename(repo) + '.events');
   fs.writeFileSync(events, '');
@@ -366,6 +368,22 @@ test('no database check for a page proof, a warm-up, or a repository with no dat
   assert.deepEqual(h.calls(), ['sync', 'sync', 'sync'], 'each went straight to the sync');
 });
 
+// Round 4 (r4-preflight, the DB-start overlap): the sync of a proof that watches the database itself tells the preflight so
+// (SANAD_DB_WATCHED=1), so a database still starting is taken at once and green overlaps its start; any other proof's sync
+// does not.
+test('[r4 DB watched] the sync of a proof that watches the database passes SANAD_DB_WATCHED=1; a page proof\'s does not', () => {
+  const { repo, breaks } = remoteFixture();
+  const h = fakeHome('exit 0', 'echo "watched=${SANAD_DB_WATCHED-unset}" >> "$(dirname "$0")/../calls.txt"\necho "FAILED: stand-in sync, the test stops here"\nexit 1');
+  const db = run(['--repo', repo, '--base', 'HEAD', '--breaks', breaks, ...dotnet], atHome(h.home));
+  assert.equal(db.status, 2, db.stdout + db.stderr);
+  const page = run(['--repo', repo, '--base', 'HEAD', '--breaks', breaks, '--', 'node', 'node_modules/vitest/vitest.mjs', 'run', 'a.test.ts'], atHome(h.home));
+  assert.equal(page.status, 2, page.stdout + page.stderr);
+  const seen = h.calls().filter((l) => l.startsWith('watched='));
+  assert.equal(seen.length, 2, h.calls().join('\n'));
+  assert.equal(seen[0], 'watched=1');
+  assert.notEqual(seen[1], 'watched=1');
+});
+
 // ---- Round 3 (Codex review PR 113, "check fred", family 7 and 8): the test machine's receipts ----
 const resultOf = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
 
@@ -375,6 +393,39 @@ test('[fred family 8, red-proof:2681] an ordinary proof on the test machine (old
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /RED-PROOF: RED ✓/);
   assert.equal(resultOf(result)?.passed, true, JSON.stringify(resultOf(result)));
+});
+
+// Round 4 (Codex, red-proof:2855): the tree here is not the one the sync sent (proof.why): the ordinary proof keeps no
+// passing receipt, whatever the test machine printed.
+test('[r4 F9, red-proof:2855] an ordinary proof whose tree here is not the tree the sync sent does not pass its round receipt', () => {
+  const result = path.join(root, 'ordinary-mismatch-result.json');
+  const r = fakeProof('ready-ordinary-mismatch', 2, true, {}, { breaks: false, dirty: true, more: ['--result', result] });
+  assert.match(r.stdout, /the folder changed before the sync/, r.stdout + r.stderr);
+  assert.equal(resultOf(result)?.passed, false, JSON.stringify(resultOf(result)));
+  // Round 4 (Codex, red-proof:2883): its run record keeps no passing green for the tree here (the tree it tested is another).
+  const runs = path.join(state, 'proof', 'runs');
+  const rec = fs.readdirSync(runs).map((f) => JSON.parse(fs.readFileSync(path.join(runs, f), 'utf8'))).find((x) => x.argv.includes(result));
+  assert.ok(rec, 'the run record of this proof');
+  assert.equal(rec.green === 'passed' && rec.treeStart === rec.treeEnd, false, JSON.stringify(rec));
+});
+
+// Round 4 (Codex, red-proof:2741): the green fact saved as the test machine's green line came keeps the new tests that green
+// skipped, also when the proof then fails (a break survives): a later old-code run of this run id cannot credit them.
+test('[r4c 2741] a failed remote proof keeps the skip list on the green fact it saved early', () => {
+  const r = fakeProof('ready-skip-new-survives', 2, true, {}, { newTests: true });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  const facts = Object.values(recordOf(r.repo)?.runs || {}).flatMap((trees) => Object.values(trees)).filter((e) => e.green === true);
+  assert.equal(facts.length, 1, JSON.stringify(recordOf(r.repo)?.runs));
+  assert.ok((facts[0].notGreen || []).some((t) => t.file === 'src/a.test.cjs' && t.line === 2), JSON.stringify(facts[0]));
+});
+
+// Round 4 (Codex, red-proof:2921): the one-run proof on the test machine (--old --then-green --strict-tests, no break plan)
+// read the command's own new tests before they were set (a ReferenceError): every such proof crashed.
+test('[r4 F1, red-proof:2921] a one-run proof on the test machine reaches its verdict, no crash', () => {
+  const r = fakeProof('ready-one-run', 2, true, {}, { breaks: false, newTests: true, more: ['--strict-tests'] });
+  assert.doesNotMatch(r.stderr, /ReferenceError|before initialization/, r.stderr);
+  assert.match(r.stdout, /^RED-PROOF: NOT PROVED ✗ — the one-run proof needs every new test red on the old code/m, r.stdout + r.stderr);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
 });
 
 test('[fred family 7, red-proof:2637] a strict proof refused for a new test skipped on green keeps no green fact and no caught break', () => {

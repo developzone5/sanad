@@ -341,7 +341,7 @@ test('the ready step prints the browser check for a page side, and nothing for a
   }
   assert.match(told({ remotehost: 'pc2', remotewebup: 'up' }, 'pc2'), /the run below starts the app itself/);
   assert.doesNotMatch(page, /remote-web\.sh/);
-  assert.match(page, /node \/g\/browser-check\.mjs run --notes \/n --repo '\/r\/my repo'\nits table and screenshot paths go in the final report/);
+  assert.match(page, /node \/g\/browser-check\.mjs run --notes \/n --repo '\/r\/my repo' --steps-file \/n\/try-it-steps\.json\nits table and screenshot paths go in the final report/);
   assert.ok(page.search(/browser-check\.mjs run/) < page.search(/notes\.mjs verdict --gate/), 'before the gate and ready list');
   const server = ready.lines({ ...ctx, sides: [{ name: 'api', cwd: '/r/my repo/api', test: 'dotnet test', server: true }] }, facts()).map((l) => l.text).join('\n');
   assert.doesNotMatch(server, /browser-check/);

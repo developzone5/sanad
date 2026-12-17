@@ -398,8 +398,10 @@ function args(argv) {
       const v = argv[i + 1];
       if (v === undefined || v.startsWith('--')) { o.missing.push(a); continue; }
       // 2026-12-16 (Codex review PR 114, family 47): a second value never replaces the first (a second --by hid a reviewer).
-      if (Object.hasOwn(o, a.slice(2))) throw new Error(`REFUSED: ${a} is given twice; give each flag once (--by takes every reviewer in one list: claude:P1,codex:P1)\nNothing recorded.`);
-      o[a.slice(2)] = v;
+      // Round 4 (merge of PR 113's close order): the first value stays and the refusal is kept in `twice`, so `close` can
+      // remove the old closed-by mark before it refuses, as it does for `missing` and a bare word.
+      if (Object.hasOwn(o, a.slice(2))) o.twice ||= `REFUSED: ${a} is given twice; give each flag once (--by takes every reviewer in one list: claude:P1,codex:P1)`;
+      else o[a.slice(2)] = v;
       i++;
     } else o._.push(a);
   }
@@ -411,7 +413,10 @@ export function main(argv) {
   const cmd = o._[0];
   if (o.missing.length && cmd !== 'close') throw new Error(`REFUSED: ${o.missing[0]} needs a value`);
   if (!['add', 'skip', 'report', 'close', 'dismiss', 'verdict'].includes(cmd) || !o.file) throw new Error(USAGE);
-  if (o._.length > 1) throw new Error(`REFUSED: a bare word (${o._[1]}) is not read: give the severity as --severity P0|P1|P2\n${USAGE}`);
+  // Round 4 (Codex review PR 113): `close` refuses a bare word or a flag given twice only after removing the old
+  // closed-by mark, as `missing`; every other command refuses them at once.
+  if (o.twice && cmd !== 'close') throw new Error(`${o.twice}\nNothing recorded.`);
+  if (o._.length > 1 && cmd !== 'close') throw new Error(`REFUSED: a bare word (${o._[1]}) is not read: give the severity as --severity P0|P1|P2\n${USAGE}`);
   if (cmd === 'report') return report(readFindings(o.file));
   if (cmd === 'verdict') return verdictLines(o.file);
   // Round 3 (family 48): every write under the record's lock, on the record as it is inside the lock.
@@ -446,6 +451,7 @@ function verdictLines(file) {
 function write(cmd, o) {
   const data = readFindings(o.file);
   if (data.malformed) throw new Error(`REFUSED: ${o.file} is not well formed (${data.malformed}); nothing is written over it\nNothing recorded.`);
+  const bare = o._.length > 1 ? `REFUSED: a bare word (${o._[1]}) is not read` : '';
   if (cmd === 'add') {
     const raw = String(o.severity || '');
     // 1.6.0 item 8, family 47: a finding is recorded at no lower severity than any reviewer gave it.
@@ -525,6 +531,8 @@ function write(cmd, o) {
     if (had) save(o.file, data);
     const gone = had ? `${o.id.toUpperCase()}'s earlier closed-by mark is removed.` : 'Nothing recorded.';
     if (o.missing.length) throw new Error(`REFUSED: ${o.missing[0]} needs a value\n${gone}`);
+    if (bare) throw new Error(`${bare}\n${gone}`);
+    if (o.twice) throw new Error(`${o.twice}\n${gone}`);
     if (!o.repo || !o.pr || !o.by) throw new Error(`REFUSED: close needs --id F<n> --repo <repo> --pr <this PR's address> --by <the PR of the series that may close it>\n${gone}`);
     let r;
     try { r = closes({ repo: o.repo, pr: o.pr, by: o.by, where: me.where, combined: o.combined || '', result: o.result || '', how: o.how || '' }); }

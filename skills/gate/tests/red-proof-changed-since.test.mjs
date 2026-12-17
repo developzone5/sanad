@@ -197,8 +197,10 @@ test('keptSince: a break path matches in any case on Windows only, with backslas
   // The load record of the tree at the ref (rerun-scope.mjs loadsAt): each test loaded only its own rule.
   const record = { tests: { 'test/r1.test.cjs': ['test/r1.test.cjs', 'src/r1.cjs'], 'test/r2.test.cjs': ['test/r2.test.cjs', 'src/r2.cjs'] }, shared: [] };
   assert.deepEqual(keptSince(b, ['src/r1.cjs'], none, 'win32', { record }).map((x) => x.name), ['a']);
-  assert.deepEqual(keptSince(b, ['src/r1.cjs'], none, 'linux', { record }).map((x) => x.name), []);
-  assert.deepEqual(keptSince(b, ['src/r2.cjs'], none, 'linux', { record }).map((x) => x.name), ['b']);
+  // Round 4 (r4 f2): on Linux `Src/R1.cjs` is another file, one no recorded test loaded: not sure, so that break reruns.
+  assert.deepEqual(keptSince(b, ['src/r1.cjs'], none, 'linux', { record }).map((x) => x.name), ['a']);
+  assert.deepEqual(keptSince(b, ['src/r2.cjs'], none, 'linux', { record }).map((x) => x.name), ['a', 'b']);
+  assert.deepEqual(keptSince(b, ['src/r2.cjs'], none, 'win32', { record }).map((x) => x.name), ['b'], 'on Windows `a` is src/r1.cjs, loaded and unchanged: skipped');
   // A page is read, not loaded: a load record does not show who reads it, so every break runs (the safe side); no record, the same.
   assert.deepEqual(keptSince(b, ['src/r2.cjs', 'docs/x.md'], none, 'linux', { record }).map((x) => x.name), ['a', 'b']);
   assert.deepEqual(keptSince(b, ['src/r2.cjs'], none, 'linux').map((x) => x.name), ['a', 'b']);

@@ -501,7 +501,12 @@ function gitSync(seg) {
 // The folder a git move changes (2026-12-16, Codex check f1c: the stop gate reads it there): each `-C <dir>` git is given,
 // joined to the one before as git does, else the command's folder `base`; '' (not known) when git is not the program the
 // segment runs (`bash -c "…"`) or --git-dir, --work-tree or core.worktree can move it. A `-c` is a setting, never a folder.
-function gitMoveDir(seg, base, gitBash) {
+// Round 4 (findings 4, 5; Codex 6): '' too when a substitution (`$(`, a backquote, `<(`, `>(`, in PowerShell any unquoted
+// `(`) can run git elsewhere, or when in Bash an unquoted backslash changes the words (`A\ Repo`); a PowerShell backslash
+// is a path separator. shell: the tool's name.
+function gitMoveDir(seg, base, gitBash, shell) {
+  const plain = blankQuoted(String(seg));
+  if (/\$\(|`|[<>]\(/.test(String(seg)) || (shell === 'Bash' && plain.includes('\\')) || (shell === 'PowerShell' && plain.includes('('))) return '';
   const { program, args: words } = programArgs(seg);
   if (program !== 'git') return '';
   let dir = base;
@@ -1333,6 +1338,8 @@ function namedCommand(text) {
   return [commandIdentity(text), String(text || '').trim().replace(/\s+/g, ' ')].filter(Boolean);
 }
 
+// A result whose fields say its task still runs (TaskOutput timed out or not ready, or the task's own status); see settle.
+const pollRunning = (t) => /^(timeout|not_ready)$/.test(t.retrieval_status || '') || /^(running|pending|queued)$/.test(t.task?.status || '');
 function verificationResult(block, entry) {
   const t = entry.toolUseResult || {};
   const text = resultText(block, entry);
@@ -1347,9 +1354,7 @@ function verificationResult(block, entry) {
   return 'passed';
 }
 function stillRunning(t, text) {
-  return !!(t.backgroundTaskId || t.background_task_id ||
-    /^(running|pending|queued)$/.test(t.task?.status || '') ||
-    /^(timeout|not_ready)$/.test(t.retrieval_status || '') ||
+  return !!(t.backgroundTaskId || t.background_task_id || pollRunning(t) ||
     /running in background|running in the background|command still running/i.test(text));
 }
 
@@ -2760,13 +2765,18 @@ function fillToolRecord(rec, blk, entry, seq, editsOnly = false) {
     if (paths.length) {
       // For the stop gate's git judge (2026-12-08): each path with the folder the command was in ('' when it cannot be
       // followed); a git change with its -C folder.
-      const moveDir = gitEnv ? '' : gitMoveDir(expanded[i], syncDir, gitBash);
-      for (const p of paths) rec.edits.push({ seq: frac, path: p, dir: GIT_CHANGE.test(p) ? moveDir : syncDir });
+      const moveDir = gitEnv ? '' : gitMoveDir(expanded[i], syncDir, gitBash, blk.name);
+      const dashC = /\bgit(?:\.exe)?\s+-C\s+("[^"]+"|'[^']+'|\S+)/i.exec(String(expanded[i]));
+      // Round 4 (Codex 7): a doubt widens, never drops: main's folder (its -C, else the command's) is kept beside it.
+      const mainDir = moveDir ? '' : dashC ? joinFolder(dashC[1], syncDir, gitBash) : syncDir;
+      for (const p of paths) {
+        rec.edits.push({ seq: frac, path: p, dir: GIT_CHANGE.test(p) ? moveDir : syncDir });
+        if (GIT_CHANGE.test(p) && mainDir) rec.edits.push({ seq: frac, path: p, dir: mainDir });
+      }
       rec.editSeq = frac; rec.editPath = paths[0];
       if (paths.some((p) => !GIT_CHANGE.test(p))) rec.nonGitEditSeq = frac; if (paths.some((p) => !GIT_CHANGE.test(p) && p !== '<generated>')) rec.noteEditSeq = frac; // a git move or a formatter run is no author edit
       if (paths.some((p) => p !== '<git-remote>')) rec.nonRemoteEditSeq = frac;
       if (paths.some((p) => GIT_CHANGE.test(p))) {
-        const dashC = /\bgit(?:\.exe)?\s+-C\s+("[^"]+"|'[^']+'|\S+)/i.exec(String(expanded[i]));
         const repo = dashC ? stripQuotes(dashC[1]) : cdDir;
         if (GIT_CHANGE.test(paths[0])) rec.gitRepo = repo;
         if (paths.includes('<git-remote>')) rec.remotes.push({ seq: frac, repo });
@@ -3002,7 +3012,7 @@ function feedLine(st, l) {
         const questions = Array.isArray(blk.input.questions) ? blk.input.questions : [];
         st.askCalls.set(blk.id, questions.map((q) => String((q && q.question) || '')).filter(Boolean));
       } else if (blk.name === 'TaskOutput' && st.background.has(blk.input.task_id)) {
-        Object.assign(rec, st.background.get(blk.input.task_id), { editSeq: -1, taskId: blk.input.task_id });
+        Object.assign(rec, st.background.get(blk.input.task_id), { editSeq: -1, taskId: blk.input.task_id, poll: true });
       }
       if (blk.name === 'Agent') st.helperCalls.set(blk.id, seq);
       noteJobCall(st, blk, seq, entry);
@@ -3092,7 +3102,8 @@ function cancel(st, id) {
   const rec = st.background.get(id);
   st.background.delete(id); st.finishedUncollected.delete(id);
   const state = st.verificationStates.get(rec.verifyKey);
-  if (rec.verifySeq !== -1 && state && state.outcome === 'pending' && state.seq === rec.verifySeq) st.verificationStates.set(rec.verifyKey, { ...state, outcome: 'cancelled' });
+  // Round 4 (Codex 2): a run stopped after a poll showed it failing is a failed check, as main counted that poll.
+  if (rec.verifySeq !== -1 && state && state.outcome === 'pending' && state.seq === rec.verifySeq) st.verificationStates.set(rec.verifyKey, { ...state, outcome: state.sawFailure ? 'failed' : 'cancelled' });
   const provider = st.providerStates.get(rec.verifyKey);
   if (rec.providerSeq !== -1 && provider && provider.outcome === 'pending' && provider.seq === rec.providerSeq) st.providerStates.set(rec.verifyKey, { ...provider, outcome: 'cancelled' });
 }
@@ -3405,6 +3416,11 @@ function settle(st, rec, blk, entry) {
   const isErr = blk.is_error === true;
   const doneAt = String((entry && entry.timestamp) || '');   // when the result came (see settleCheck)
   let outcome = rec.hidden ? hiddenVerificationResult(blk, entry, rec.hidden) : verificationResult(blk, entry);
+  // 2026-12-17 (Codex review PR 113, round 4, finding 1): a result of a task that still runs (its fields say so, or a TaskOutput
+  // poll's text does) is no result: the run stays pending and tracked. A failure it showed is kept (sawFailure, see cancel).
+  const polling = pollRunning(entry.toolUseResult || {}) || (rec.poll === true && /command still running/i.test(resultText(blk, entry)));
+  const sawFailure = polling && outcome === 'failed';
+  if (polling) outcome = 'pending';
   // A red-proof run: its green run decides the stop gate's credit; its record stands in for output sent to a file.
   let green = false, realFailure = false;
   if (rec.proof && rec.verifySeq !== -1) ({ outcome, green, realFailure } = proofResult(st, rec, blk, entry, outcome));
@@ -3417,7 +3433,7 @@ function settle(st, rec, blk, entry) {
   // without the id, the finish notice can never be matched and the run stays "running" (2026-11-06).
   const taskId = entry.toolUseResult?.backgroundTaskId || entry.toolUseResult?.background_task_id || rec.taskId ||
     (/running in (?:the )?background with ID:\s*([A-Za-z0-9_-]+)/i.exec(resultText(blk, entry)) || [])[1];
-  if (outcome === 'pending' && taskId) st.background.set(taskId, rec);
+  if (outcome === 'pending' && taskId) st.background.set(taskId, rec.poll ? { ...rec, poll: false } : rec);
   else if (taskId) st.background.delete(taskId);
   // An Edit/Write that errored changed nothing; a shell segment that
   // wrote a file usually did, even if a later segment failed.
@@ -3467,13 +3483,15 @@ function settle(st, rec, blk, entry) {
     // receipt: no credit and no failed run, the same way. A run with a receipt is judged by it, as before.
     // 2026-12-16 (Codex review PR 113, family 1, A7): such a run is a failed run for the push, as on main (no receipt, so
     // nothing proves it did not run); the line quiets only the stop gate (notStarted on the state, see finishScan).
-    const notStarted = rec.evidence && !rec.evidenceDecorated && !receipt && outcome !== 'pending' && /^(?:REMOTE SERVICES: .*; the run was not started|STALE RUN: .*; no result is counted)$/m.test(resultText(blk, entry));
+    // Round 4 (Codex 4): a run that printed a CHECK_ line of evidence.mjs's own started, whatever else it said.
+    const said = resultText(blk, entry);
+    const notStarted = rec.evidence && !rec.evidenceDecorated && !receipt && outcome !== 'pending' && /^(?:REMOTE SERVICES: .*; the run was not started|STALE RUN: .*; no result is counted)$/m.test(said) && !/\bCHECK_(?:COMPLETED|FAILED)\b/.test(said);
     const checkOutcome = rec.evidence && outcome !== 'pending' ? receipt?.outcome || (rec.evidenceDecorated ? 'none' : 'failed') : outcome;
     if (receipt && checkOutcome !== 'pending') {
       const launch = st.verificationStates.get(rec.verifyKey);
       if (launch?.outcome === 'pending' && launch.seq === rec.verifySeq) st.verificationStates.delete(rec.verifyKey);
     }
-    settleCheck(st, rec, receipt, checkOutcome, green, doneAt, { realFailure, restored, notStarted });
+    settleCheck(st, rec, receipt, checkOutcome, green, doneAt, { realFailure, restored, notStarted, sawFailure });
   }
   if (rec.rangeDiffSeq !== -1 && outcome === 'passed') {
     res.lastRangeDiff = Math.max(res.lastRangeDiff, rec.rangeDiffSeq);
@@ -3518,10 +3536,16 @@ function settleCheck(st, rec, receipt, checkOutcome, green, doneAt = '', how = {
       const previous = st.verificationStates.get(key);
       // 2026-12-16 (Codex review PR 113, family 1): the state is main's (a newer run of the key replaces it). A run that never
       // started (notStarted, A7) is a failure for the push and none for the stop gate, unless it follows a real failure of
-      // the same key: then the stop gate keeps counting.
-      const quiet = how && how.notStarted === true && checkOutcome === 'failed' && !(previous && previous.outcome === 'failed' && previous.notStarted !== true);
+      // the same key: then the stop gate keeps counting. Round 4 (finding 2): a launch still running after that failure keeps
+      // it in mind (failedBefore), so a run that then never started stays counted, as main counted it.
+      // Codex 3: a real failure of an older launch while a newer one runs marks the newer one the same way.
+      const failedBefore = !!previous && ((previous.outcome === 'failed' && previous.notStarted !== true) || previous.failedBefore === true);
+      const quiet = how && how.notStarted === true && checkOutcome === 'failed' && !failedBefore;
+      if (previous && previous.outcome === 'pending' && rec.verifySeq < previous.seq && checkOutcome === 'failed' && !quiet && how.notStarted !== true) previous.failedBefore = true;
+      // sawFailure: a failure a poll of this still-running launch showed (see settle and cancel).
+      const saw = checkOutcome === 'pending' && (how.sawFailure === true || (!!previous && previous.sawFailure === true && previous.seq === rec.verifySeq));
       // green: a failed proof whose green run passed (see finishScan).
-      if (!previous || rec.verifySeq >= previous.seq) st.verificationStates.set(key, { seq: rec.verifySeq, outcome: checkOutcome, command: rec.command, ...(green && checkOutcome === 'failed' ? { green: true } : {}), ...(checkId ? { checkId } : {}), ...(quiet ? { notStarted: true } : {}), ...meant });
+      if (!previous || rec.verifySeq >= previous.seq) st.verificationStates.set(key, { seq: rec.verifySeq, outcome: checkOutcome, command: rec.command, ...(green && checkOutcome === 'failed' ? { green: true } : {}), ...(checkId ? { checkId } : {}), ...(quiet ? { notStarted: true } : {}), ...(checkOutcome === 'pending' && failedBefore ? { failedBefore: true } : {}), ...(saw ? { sawFailure: true } : {}), ...meant });
       if (checkOutcome === 'passed') st.passes.push({ seq: rec.verifySeq, command: rec.command, ...(checkId ? { checkId } : {}) });
       if (checkOutcome === 'passed') {
         if (receipt && rec.verifySeq > res.lastBoundCheck) { res.completedCheck = receipt.record; res.lastBoundCheck = rec.verifySeq; }

@@ -204,18 +204,26 @@ function timerRepos(dir, notes) {
   const names = new Set();
   const m = /^\d{4}-\d{2}-\d{2}T\d{4}-(.+)$/.exec(path.basename(path.resolve(dir)));
   if (m) names.add(clean(m[1]));
-  for (const x of readMarks(dir)) if (x.kind === 'side' && x.text.startsWith('repo ')) names.add(clean(path.basename(x.text.slice(5).trim().replace(/[\\/]+$/, ''))));
-  if (notes) { try { const t = JSON.parse(fs.readFileSync(path.join(notes, 'task.json'), 'utf8')); if (t && t.repo) names.add(clean(path.basename(String(t.repo).replace(/[\\/]+$/, '')))); } catch { /* no task file */ } }
+  // Round 4 (r4): with the task's full repository path known (task.json), records match by full path (it and its side
+  // repositories), so another repository with the same folder name is not this task's.
+  const sides = [];
+  for (const x of readMarks(dir)) if (x.kind === 'side' && x.text.startsWith('repo ')) { const p = x.text.slice(5).trim(); sides.push(p); names.add(clean(path.basename(p.replace(/[\\/]+$/, '')))); }
+  const full = new Set();
+  if (notes) { try { const t = JSON.parse(fs.readFileSync(path.join(notes, 'task.json'), 'utf8')); if (t && t.repo) { for (const p of [t.repo, ...sides]) full.add(fullPath(p)); names.add(clean(path.basename(String(t.repo).replace(/[\\/]+$/, '')))); } } catch { /* no task file */ } }
   names.delete('');
-  return names;
+  return { names, full };
 }
+const fullPath = (p) => { const s = path.resolve(String(p)).replace(/\\/g, '/').replace(/\/+$/, ''); return process.platform === 'win32' ? s.toLowerCase() : s; };
 /** The loop's timed records for this timer: [{ stage, from, to }] (ms). */
 export function loopStretches(dir, { notes = '' } = {}) {
-  const repos = timerRepos(dir, notes);
-  const ours = (...folders) => folders.some((f) => String(f || '').split(/[\\/]+/).some((s) => s && repos.has(clean(s))));
+  const { names: repos, full } = timerRepos(dir, notes);
+  const ours = (...folders) => folders.some((f) => (full.size
+    ? Boolean(f) && [...full].some((r) => fullPath(f) === r || fullPath(f).startsWith(r + '/'))
+    : String(f || '').split(/[\\/]+/).some((s) => s && repos.has(clean(s)))));
   const out = [];
   // 2026-12-16 (owner, family 54): a record's `placed` (where the run went and why, written by the tool that ran it) rides along.
-  const add = (stage, a, b, placed) => { const from = Date.parse(a), to = Date.parse(b); if (Number.isFinite(from) && Number.isFinite(to) && to > from) out.push({ stage, from, to, ...(typeof placed === 'string' && placed ? { placed } : {}) }); };
+  // Round 4 (r4 f7): a receipt's runId rides along too, so a run kept twice (its round record and its own receipt) counts once.
+  const add = (stage, a, b, placed, id) => { const from = Date.parse(a), to = Date.parse(b); if (Number.isFinite(from) && Number.isFinite(to) && to > from) out.push({ stage, from, to, ...(typeof placed === 'string' && placed ? { placed } : {}), ...(typeof id === 'string' && id ? { id } : {}) }); };
   const proof = path.join(stateDir(), 'proof');
   for (const r of jsonFiles(path.join(proof, 'runs'))) {
     const argv = Array.isArray(r && r.argv) ? r.argv.map(String) : [];
@@ -227,21 +235,26 @@ export function loopStretches(dir, { notes = '' } = {}) {
     add('round job', r.startedAt, r.endedAt);
     for (const l of Array.isArray(r.lines) ? r.lines : []) {
       if (!String(l).startsWith('CHECK_COMPLETED ')) continue;
-      try { const x = JSON.parse(String(l).slice('CHECK_COMPLETED '.length)); add('tests', x.startedAt, x.completedAt, x.placed); } catch { /* not a receipt */ }
+      try { const x = JSON.parse(String(l).slice('CHECK_COMPLETED '.length)); add('tests', x.startedAt, x.completedAt, x.placed, x.runId); } catch { /* not a receipt */ }
     }
   }
   for (const r of jsonFiles(path.join(stateDir(), 'pre-review-runs'))) if (r && ours(r.top)) add('checks before review', r.startedAt, r.endedAt, r.placed);
   if (notes) {
     let names = [];
     try { names = fs.readdirSync(path.join(notes, 'evidence')).filter((n) => n.startsWith('check-')); } catch { /* none */ }
-    for (const n of names) { try { const x = JSON.parse(fs.readFileSync(path.join(notes, 'evidence', n, 'metadata.json'), 'utf8')); add('tests', x.startedAt, x.completedAt, x.placed); } catch { /* none */ } }
+    for (const n of names) { try { const x = JSON.parse(fs.readFileSync(path.join(notes, 'evidence', n, 'metadata.json'), 'utf8')); add('tests', x.startedAt, x.completedAt, x.placed, x.runId); } catch { /* none */ } }
   }
   return out;
 }
-/** The one report line of where the task's runs went and why (each record's own `placed`), or '' when none says. */
-export function placedLine(stretches) {
-  const counts = new Map();
-  for (const s of stretches) if (s.placed) counts.set(`${s.stage} on ${s.placed}`, (counts.get(`${s.stage} on ${s.placed}`) || 0) + 1);
+/** The one report line of where the task's runs went and why (each record's own `placed`), or '' when none says. Round 4
+ *  (r4 f7): only runs that started inside the task's [from, to] (ms; records are kept 7 days), each runId once. */
+export function placedLine(stretches, { from, to } = {}) {
+  const counts = new Map(), ids = new Set();
+  for (const s of stretches) {
+    if (!s.placed || s.from < (Number.isFinite(from) ? from : -Infinity) || s.from > (Number.isFinite(to) ? to : Infinity) || (s.id && ids.has(s.id))) continue;
+    if (s.id) ids.add(s.id);
+    counts.set(`${s.stage} on ${s.placed}`, (counts.get(`${s.stage} on ${s.placed}`) || 0) + 1);
+  }
   return counts.size ? `TASK REPORT: where runs went — ${[...counts].map(([k, n]) => `${n} × ${k}`).join('; ')}` : '';
 }
 // 2026-12-15 (owner, 1.5.0 item 25): the parts of [from, to) (ms) with their stage, so the task report can place each
@@ -818,7 +831,7 @@ export function taskReport(dir, { transcript = '', transcripts = null, now = new
         const mine = own && !otherSession(own, id) ? own : '';
         if (!mine && logs.length) lines.push(`TASK REPORT: stage workers — experts, reviewers, note checkers: not known: ${own ? 'the log named is another session\'s' : 'this session\'s own log is not named'}`);
         lines.push(...workerLines(mine ? [mine] : [], { lo: from, hi: to, proofs: stretches.filter((s) => s.stage === 'proof'), notes: t.notes || t.dir, editLogs: mine ? null : logs }));
-        const where = placedLine(stretches);   // 2026-12-16 (owner, family 54)
+        const where = placedLine(stretches, { from, to });   // 2026-12-16 (owner, family 54)
         if (where) lines.push(where);
       } catch { /* the report stands without it */ }
     }

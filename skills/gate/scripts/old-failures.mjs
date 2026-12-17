@@ -24,7 +24,8 @@
 //      checked, with the reason.
 //   4. The suite's receipt is never changed: it stays failed and blocks the push as on main. No guard reads this.
 // Not checked at all: a suite on the test machine, a suite that exited other than 1, a task with no base, a change to a
-// dependency file, a repository with installed packages (node_modules: the base copy would borrow this tree's).
+// dependency file. Round 4: installed packages (each ignored node_modules folder) are linked into the base copy (the
+// dependency files are unchanged, so the base needs the same packages); the links go before the copy is removed.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -44,6 +45,27 @@ const word = (w) => slash(w).split('/').pop().replace(/\.(?:exe|cmd|bat)$/i, '')
 const DEPENDENCY = /(?:^|\/)(?:package(?:-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|requirements[^/]*\.txt|requirements\/[^/]+\.txt|constraints[^/]*\.txt|pyproject\.toml|setup\.(?:py|cfg)|Pipfile(?:\.lock)?|poetry\.lock|uv\.lock|[^/]+\.(?:cs|fs|vb)proj|Directory\.(?:Build|Packages)\.props|packages\.lock\.json|go\.(?:mod|sum)|Gemfile(?:\.lock)?|Cargo\.(?:toml|lock))$/i;
 const failedRun = (r) => Boolean(r) && r.status === 'failed' && r.nativeExitCode === 1 && !r.reason && !r.signal;
 const passedRun = (r) => Boolean(r) && r.status === 'passed' && r.nativeExitCode === 0 && !r.reason && !r.signal;
+// The options that take the next word as their value. node: every `--opt=...` of `node --help` (v25). pytest: every option
+// with an argument in pytest -h ("Complete Help Output", optional ones too: argparse takes the next word), pytest-xdist and
+// pytest-cov. Vitest and Jest: evidence.mjs rerunArgs.
+const VALUE_OPTIONS = {
+  node: new Set(('--allow-fs-read --allow-fs-write --build-sea --build-snapshot-config -C --conditions --cpu-prof-dir --cpu-prof-interval --cpu-prof-name '
+    + '--diagnostic-dir --disable-proto --disable-warning --dns-result-order --env-file --env-file-if-exists -e --eval --experimental-config-file --loader '
+    + '--experimental-loader --experimental-sea-config --heap-prof-dir --heap-prof-interval --heap-prof-name --heapsnapshot-near-heap-limit --heapsnapshot-signal '
+    + '--icu-data-dir --import --input-type --debug-port --inspect-port --inspect-publish-uid --localstorage-file --max-http-header-size '
+    + '--max-old-space-size-percentage --network-family-autoselection-attempt-timeout --openssl-config --redirect-warnings --report-directory --report-dir '
+    + '--report-filename --report-signal -r --require --run --secure-heap --secure-heap-min --snapshot-blob --test-concurrency --test-coverage-branches '
+    + '--test-coverage-exclude --test-coverage-functions --test-coverage-include --test-coverage-lines --test-global-setup --experimental-test-isolation '
+    + '--test-isolation --test-name-pattern --test-reporter --test-reporter-destination --test-rerun-failures --test-shard --test-skip-pattern --test-timeout '
+    + '--title --tls-cipher-list --tls-keylog --trace-event-categories --trace-event-file-pattern --trace-require-module --unhandled-rejections '
+    + '--use-largepages --v8-pool-size --watch-kill-signal --watch-path').split(' ')),
+  pytest: new Set(('-k -m --maxfail --pdbcls --capture --lfnf --last-failed-no-failures --cache-show --durations --durations-min --verbosity -r --report-chars '
+    + '--show-capture --tb --color --code-highlight --pastebin --junitxml --junit-xml --junitprefix --junit-prefix -W --pythonwarnings --max-warnings --ignore '
+    + '--ignore-glob --deselect --confcutdir --import-mode --doctest-report --doctest-glob -c --config-file --rootdir --basetemp -p --debug -o --override-ini '
+    + '--assert --log-level --log-format --log-date-format --log-cli-level --log-cli-format --log-cli-date-format --log-file --log-file-mode --log-file-level '
+    + '--log-file-format --log-file-date-format --log-auto-indent --log-disable -n --numprocesses --maxprocesses --max-worker-restart --ramp --dist '
+    + '--maxschedchunk --cov --cov-report --cov-config --cov-fail-under --cov-precision --cov-context').split(' ')),
+};
 
 // A file as a runner printed it (relative to `cwd`, absolute, or a file: URL), as its path from `top`; '' when outside.
 function fromTop(file, cwd, top) {
@@ -56,7 +78,9 @@ function fromTop(file, cwd, top) {
 
 // The suite command with one test file (`file`, from `spec.cwd`) in place of the files and folders it named; null when
 // there is no certain way to run that file alone.
-async function aloneArgs(spec, file) {
+// Round 4: `bad(value)` is true for an option value that would make the base run load or change this tree (a path into
+// it written absolutely, or a file this change changed or added): no rerun then.
+async function aloneArgs(spec, file, bad = () => false) {
   const exe = word(spec.executable), args = spec.args || [];
   if (!Array.isArray(args) || args.some((a) => typeof a !== 'string')) return null;
   let lead = -1;
@@ -64,13 +88,31 @@ async function aloneArgs(spec, file) {
   else if (exe === 'pytest' || exe === 'py.test') lead = 0;
   else if (/^(?:python[\d.]*|py)$/.test(exe) && args[0] === '-m' && args[1] === 'pytest') lead = 2;
   if (lead < 0) {
+    // Only a direct Vitest or Jest command: npm or another script may run anything, the whole suite again.
+    const first = slash(args[0] || ''), named = word(args.find((a) => !a.startsWith('-')) || '');
+    const runner = /^(?:vitest|jest)$/.test(exe) ? exe : exe === 'npx' && /^(?:vitest|jest)$/.test(named) ? named
+      : exe !== 'node' ? '' : /(?:^|\/)node_modules\/vitest\/vitest\.mjs$/i.test(first) ? 'vitest' : /(?:^|\/)node_modules\/(?:jest|jest-cli)\/bin\/jest(?:\.js)?$/i.test(first) ? 'jest' : '';
+    // Coverage is left out of a run of one file (its thresholds fail a file that passes); `--coverage.x 90` is unclear.
+    if (!runner || args.some((a) => /^--coverage./.test(a) && !a.includes('=')) || args.some((a) => !TEST_FILE.test(slash(a)) && bad(a.includes('=') ? a.slice(a.indexOf('=') + 1) : a))) return null;
     const { rerunArgs } = await import('./evidence.mjs');
-    for (const runner of ['vitest', 'jest']) { const a = rerunArgs(spec.executable, args, [file], runner, ''); if (a) return a; }
-    return null;
+    return rerunArgs(spec.executable, args.filter((a) => !/^--coverage(?:$|[.=])/.test(a)), [file], runner, '');
   }
-  const rest = args.slice(lead);
-  if (rest.some((a) => !a.startsWith('-') && !fs.existsSync(path.resolve(spec.cwd || '.', a)))) return null;
-  return [...args.slice(0, lead), ...rest.filter((a) => a.startsWith('-')), file];
+  // An option of the runner's list (VALUE_OPTIONS; node reads `_` as `-`) keeps its value, the next word; any other option
+  // is a flag; `--opt=value` is one word. `--` leaves the shape unclear: no rerun. Coverage and sharding are left out of a
+  // run of one file (pytest-cov: --no-cov), and pytest gets the file first, so no option with an optional value takes it.
+  const node = lead === 1, keep = [], values = VALUE_OPTIONS[node ? 'node' : 'pytest'];
+  let cov = false;
+  for (let i = lead; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--') return null;
+    if (!a.startsWith('-')) { if (!fs.existsSync(path.resolve(spec.cwd || '.', a))) return null; continue; }
+    const name = node ? a.split('=')[0].replace(/_/g, '-') : a.split('=')[0];
+    const v = a.includes('=') ? a.slice(a.indexOf('=') + 1) : values.has(name) && args[i + 1] !== undefined && !args[i + 1].startsWith('-') ? args[++i] : null;
+    if (v !== null && bad(v)) return null;
+    if (node ? /^--(?:experimental-test-coverage|test-coverage-.+|test-shard)$/.test(name) : /^--cov(?:-|$)/.test(name)) { cov = true; continue; }
+    keep.push(a, ...(v !== null && !a.includes('=') ? [v] : []));
+  }
+  return node ? [...args.slice(0, lead), ...keep, file] : [...args.slice(0, lead), file, ...keep, ...(cov ? ['--no-cov'] : [])];
 }
 
 /**
@@ -101,29 +143,54 @@ export async function checkOldFailures({ receipt, spec, notesDir, run = null, no
     const list = (...a) => git(...a).split('\0').filter(Boolean).map(fold);
     changed = [...list('diff', '--name-only', '--no-renames', '-z', base, '--'), ...list('ls-files', '--others', '--exclude-standard', '-z')];
     tracked = new Set(list('ls-files', '-z'));
-    ignored = list('ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z');
+    ignored = git('ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z').split('\0').filter(Boolean)
+      .filter((f) => /(?:^|\/)node_modules(?:\/|$)/.test(f)).map((f) => f.replace(/\/+$/, ''));
   } catch { return not('git cannot read the base commit of the task'); }
   if (base === head) return not('the base commit is this commit');
   if (changed.some((f) => DEPENDENCY.test(f))) return not('this change changes a dependency file, so the base commit needs other packages');
-  if (ignored.some((f) => /(?:^|\/)node_modules(?:\/|$)/.test(f))) return not('the repository has installed packages (node_modules), which a copy of the base commit would not have');
+  if (ignored.some((f) => !/(?:^|\/)node_modules$/.test(f))) return not('the repository has installed packages (node_modules) only partly ignored, which a copy of the base commit cannot borrow whole');
+  // A package that links back into this repository (a workspace) would load this change's code in the base run too.
+  const inside = (p, dir) => { const r = path.relative(dir, p); return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)); };
+  try {
+    const realTop = fs.realpathSync.native(top), mods = ignored.map((m) => fs.realpathSync.native(path.join(top, m)));
+    const entries = (dir) => fs.readdirSync(dir).flatMap((n) => (n.startsWith('@') ? fs.readdirSync(path.join(dir, n)).map((s) => path.join(dir, n, s)) : [path.join(dir, n)]));
+    const back = (p) => fs.lstatSync(p).isSymbolicLink() && (() => { try { const r = fs.realpathSync.native(p); return inside(r, realTop) && !mods.some((m) => inside(r, m)); } catch { return false; } })();
+    if (mods.some((m) => entries(m).some(back))) return not('a package in node_modules links back into this repository, so the base commit would load this change\'s code');
+  } catch { return not('the installed packages (node_modules) cannot be read'); }
   const cwd = spec.cwd ? path.resolve(spec.cwd) : top;
+  // An option value that names this tree absolutely, or a file this change changed or added.
+  const bad = (v) => { const rel = fromTop(v, cwd, top); return Boolean(rel) && (path.isAbsolute(v) || /^file:/i.test(v) || changed.includes(fold(rel))); };
   const read = (f) => { try { return f ? fs.readFileSync(f, 'utf8') : ''; } catch { return ''; } };
   const named = failureReasons(read(receipt.stdout) + '\n' + read(receipt.stderr)).map((w) => fromTop(String(w.name).split(' > ')[0], cwd, top));
   const files = [...new Set(named.filter((f) => f && TEST_FILE.test(f) && tracked.has(fold(f)) && !changed.includes(fold(f))))];
   if (!files.length) return not('the runner names no failing test file of this repository that this change leaves as it was');
   const runner = run || (await import('./evidence.mjs')).runCommand;
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'sanad-base-'));
-  const lines = [], old = [];
+  const lines = [], old = [], links = [];
   try {
     const copy = path.join(work, 'base');
     execFileSync('git', ['clone', '--shared', '--no-checkout', '--quiet', top, copy], { stdio: 'ignore', windowsHide: true });
     execFileSync('git', ['-c', 'advice.detachedHead=false', 'checkout', '--quiet', '--detach', base], { cwd: copy, stdio: 'ignore', windowsHide: true });
+    fs.mkdirSync(path.join(copy, '.git', 'info'), { recursive: true });
+    fs.appendFileSync(path.join(copy, '.git', 'info', 'exclude'), ignored.map((m) => `/${m}\n`).join(''));
+    // Each link is made only in a folder of the copy itself, never through a link of the base commit into this tree.
+    const realCopy = fs.realpathSync.native(copy), there = (p) => { try { return Boolean(fs.lstatSync(p)); } catch { return false; } };
+    for (const m of ignored) {
+      const to = path.join(copy, m);
+      let up = path.dirname(to);
+      while (!there(up)) up = path.dirname(up);
+      if (!inside(fs.realpathSync.native(up), realCopy)) throw new Error('a folder of the base copy leads out of it');
+      fs.mkdirSync(path.dirname(to), { recursive: true });
+      fs.symlinkSync(path.join(top, m), to, 'junction'); links.push(to);
+    }
     const at = base.slice(0, 7), id = (r) => (r && r.runId) || 'none';
     for (const [k, file] of files.slice(0, MAX_FILES).entries()) {
-      const args = await aloneArgs({ ...spec, cwd }, slash(path.relative(cwd, path.join(top, file))));
+      const args = await aloneArgs({ ...spec, cwd }, slash(path.relative(cwd, path.join(top, file))), bad);
       if (!args) { lines.push(`OLD FAILURES NOT CHECKED: ${file} — the suite command has no certain way to run one file alone; the suite stays failed`); continue; }
       const once = async (where, name) => { try { return await runner({ ...spec, args, cwd: where, outputRoot: path.join(notesDir, 'evidence', 'old-failures', `${name}-${k + 1}`), note }); } catch { return null; } };
       const here = await once(cwd, 'here');
+      // Round 4: the run alone here must see the code the suite saw at its end.
+      if (!here || !here.source || !here.source.treeBefore || here.source.treeBefore !== (receipt.source && receipt.source.treeAfter)) { lines.push(`OLD FAILURES NOT CHECKED: ${file} — the code changed after the suite ran; the suite stays failed`); continue; }
       const there = failedRun(here) ? await once(path.join(copy, path.relative(top, cwd)), 'base') : null;
       if (failedRun(here) && failedRun(there)) {
         old.push(file);
@@ -135,7 +202,11 @@ export async function checkOldFailures({ receipt, spec, notesDir, run = null, no
       }
     }
     if (files.length > MAX_FILES) lines.push(`OLD FAILURES NOT CHECKED: ${files.length - MAX_FILES} more failing test file(s), only the first ${MAX_FILES} run alone; the suite stays failed`);
-  } catch { lines.push('OLD FAILURES NOT CHECKED: no copy of the base commit could be made; the suite stays failed'); } finally { fs.rmSync(work, { recursive: true, force: true }); }
+  } catch { lines.push('OLD FAILURES NOT CHECKED: no copy of the base commit could be made; the suite stays failed'); } finally {
+    // The links into this tree's packages go first; while one stays, the copy stays too (a removal never reaches through).
+    const kept = links.filter((l) => { try { fs.unlinkSync(l); } catch { /* checked below */ } try { fs.lstatSync(l); return true; } catch { return false; } });
+    if (!kept.length) fs.rmSync(work, { recursive: true, force: true });
+  }
   if (old.length) fs.writeFileSync(path.join(notesDir, OLD_FAILURES_FILE), JSON.stringify({ kind: 'sanad-old-failures', top, head, base, files: old }, null, 2) + '\n');
   return { receipt, lines };
 }

@@ -308,13 +308,14 @@ function commitContent(action, index) {
 // The destination's own refs are the only boundary a local command cannot forge
 // (remote-tracking refs can be rewritten by an allowed `git fetch .`).
 function pushPlan(g) {
-  let remote = null, all = false, mirror = false, tags = false, deleteMode = false;
+  let remote = null, repo = null, all = false, mirror = false, tags = false, deleteMode = false;
   const refspecs = [];
   for (let i = 0; i < g.args.length; i++) {
     const t = String(g.args[i]);
     if (/^(?:-o|--push-option|--receive-pack|--exec)$/.test(t)) { i++; continue; }
-    if (t === '--repo') { remote = g.args[++i] || remote; continue; }
-    if (t.startsWith('--repo=')) { remote = t.slice(7); continue; }
+    // As git: --repo is the destination only when no positional one is given.
+    if (t === '--repo') { repo = g.args[++i] || repo; continue; }
+    if (t.startsWith('--repo=')) { repo = t.slice(7); continue; }
     if (/^--(?:all|branches)$/.test(t)) { all = true; continue; }
     if (t === '--mirror') { mirror = true; continue; }
     if (/^--(?:tags|follow-tags)$/.test(t)) { tags = true; continue; }
@@ -334,7 +335,8 @@ function pushPlan(g) {
     if (src) tips.push(src);
   }
   if (!refspecs.length && !all && !mirror && !tags && !deleteMode) tips.push('HEAD');
-  return { remote, tips };
+  // `:` alone pushes the matching branches: the snapshot check reads every branch (the secret scan keeps main's tips).
+  return { remote: remote === null ? repo : remote, tips, matching: !deleteMode && refspecs.some((s) => /^\+?:$/.test(s)) };
 }
 
 function destination(g, explicit) {
@@ -353,23 +355,30 @@ function destination(g, explicit) {
   return { ok: true, dest: (name && key('pushremote')) || values['remote.pushdefault'] || (name && key('remote')) || 'origin' };
 }
 
+// The commits and tags the destination already has (git ls-remote) that this repository holds, read once per push and
+// shared by the snapshot check and the scan. Only the folder itself can be "no repository": a destination's or
+// cat-file's error text that says so is a failure.
+const listedRefs = new Map();
+function destinationRefs(g, plan) {
+  if (listedRefs.has(g)) return listedRefs.get(g);
+  const top = repository(g);
+  const where = top.ok ? destination(g, plan.remote) : top;
+  const listed = where.ok ? git(['ls-remote', '--heads', '--tags', where.dest], g.cwd, { maxBytes: 16 * 1024 * 1024 }) : where;
+  const remoteShas = listed.ok ? [...new Set(listed.out.split(/\r?\n/).map((l) => l.split('\t')[0]).filter((s) => /^[0-9a-f]{40,64}$/.test(s)))] : [];
+  const known = listed.ok && remoteShas.length ? git(['cat-file', '--batch-check=%(objectname) %(objecttype)'], g.cwd, { input: remoteShas.join('\n') + '\n', maxBytes: 16 * 1024 * 1024 }) : { ok: true, out: '' };
+  listedRefs.set(g, !where.ok ? where : !listed.ok ? { ...listed, notRepo: false, why: 'could not read what `' + where.dest + '` already has (' + listed.why + ')' }
+    : !known.ok ? { ...known, notRepo: false }
+    : { ok: true, dest: where.dest, boundaries: known.out.split(/\r?\n/).filter((l) => /^[0-9a-f]{40,64} (?:commit|tag)$/.test(l)).map((l) => l.split(' ')[0]) });
+  return listedRefs.get(g);
+}
+
 function pushContent(action) {
   const g = action.git;
   const plan = pushPlan(g);
   if (!plan.tips.length) return { ok: true, added: '', entries: [], messages: '', commits: 0 };
-  const top = repository(g);
-  if (!top.ok) return top;
-  const where = destination(g, plan.remote);
+  const where = destinationRefs(g, plan);
   if (!where.ok) return where;
-  const listed = git(['ls-remote', '--heads', '--tags', where.dest], g.cwd, { maxBytes: 16 * 1024 * 1024 });
-  if (!listed.ok) return { ...listed, why: 'could not read what `' + where.dest + '` already has (' + listed.why + ')' };
-  const remoteShas = [...new Set(listed.out.split(/\r?\n/).map((l) => l.split('\t')[0]).filter((s) => /^[0-9a-f]{40,64}$/.test(s)))];
-  let boundaries = [];
-  if (remoteShas.length) {
-    const known = git(['cat-file', '--batch-check=%(objectname) %(objecttype)'], g.cwd, { input: remoteShas.join('\n') + '\n', maxBytes: 16 * 1024 * 1024 });
-    if (!known.ok) return known;
-    boundaries = known.out.split(/\r?\n/).filter((l) => /^[0-9a-f]{40,64} (?:commit|tag)$/.test(l)).map((l) => l.split(' ')[0]);
-  }
+  const boundaries = where.boundaries;
   // 2026-12-11: git before 2.42 (Debian 12, Ubuntu 22.04, Apple's git on macOS) refuses any option on stdin, so
   // `--all`/`--branches`/`--tags` go on the command line and each boundary is `^<sha>` (the same as `--not <sha>`).
   const pseudo = plan.tips.filter((t) => t.startsWith('--'));
@@ -436,13 +445,14 @@ const SNAPSHOT_IDENTITY = { name: 'sanad-snapshot', email: 'sanad-snapshot@inval
 // 2026-12-16 (Codex review PR 113, family 19, rounds 1-4): nothing here reads the command. Git is asked in the command's
 // folder in each view of snapshotViews(), and only git's raw answer is searched for the identity's name as plain text
 // (the email starts with it). Commit: `git var GIT_AUTHOR_IDENT` / `GIT_COMMITTER_IDENT`; an answer that cannot be read
-// refuses nothing. Push (the certain net): `git rev-list --stdin --not --remotes` lists the commits of HEAD and of what
-// the push names that no remote-tracking branch holds (history already pushed never refuses), and `git cat-file --batch`
+// refuses nothing. Push (the certain net): `git rev-list --stdin` lists the commits of HEAD and of what the push names
+// that the destination's own refs (destinationRefs, never a local remote-tracking ref) do not hold, and `git cat-file --batch`
 // gives their own objects, whose headers are searched byte for byte: no mailmap, output encoding, replacement or graft
 // applies. A git that fails or an answer that does not frame exactly is refused; no repository at all is left to git.
 // View 1 is the hook's whole environment, as the push sees it, without what only changes how git walks or shows history
 // (redirected output, replacement objects, grafts). View 2, when any GIT_* variable is inherited, drops every one of
-// them: a command can drop an inherited variable (`env -u GIT_DIR`), so the folder's own repository is read too.
+// them: a command can drop an inherited variable (`env -u GIT_DIR`), so the folder's own repository is read too. An
+// inherited GIT_DIR or GIT_COMMON_DIR can still name a third repository (`env -u GIT_COMMON_DIR`): such a push is refused.
 const SNAPSHOT_SAFE = { GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: path.join(os.tmpdir(), 'sanad-no-grafts-' + process.pid, 'none') };
 const snapshotViews = () => [
   { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_(?:REDIRECT_|REPLACE_REF_BASE$|GRAFT_FILE$)/i.test(k))), ...SNAPSHOT_SAFE },
@@ -475,13 +485,32 @@ function snapshotHeaders(out, shas) {
   }
   return at === out.length ? '' : null;
 }
-// 'found', '' (none, or no repository), or why git could not be asked.
+// 'found', '' (none, only deletions, or no repository), or why git could not be asked.
 function snapshotPushIdent(g) {
-  const tips = pushPlan(g).tips;
-  const named = ['HEAD', ...tips.filter((t) => !t.startsWith('--'))].join('\n') + '\n';
+  const plan = pushPlan(g);
+  if (plan.matching) plan.tips.push('--branches');
+  if (!plan.tips.length) return '';
+  const seen = snapshotOutgoing(g, plan);
+  if (seen === 'found' || !Object.keys(process.env).some((k) => /^GIT_(?:DIR|COMMON_DIR)$/i.test(k))) return seen;
+  return 'GIT_DIR or GIT_COMMON_DIR is set for this session, so the repository this push reads is not certain; unset it and push again';
+}
+function snapshotOutgoing(g, plan) {
+  const refs = destinationRefs(g, plan);
+  // An unread destination: the secret scan refuses it with main's own message, except for `:` alone, which it does not scan.
+  if (!refs.ok) return refs.notRepo || !plan.matching ? '' : refs.why;
   const why = (r) => r.stderr.toString('utf8').trim().split(/\r?\n/)[0].slice(0, 200) || 'git exited with status ' + r.status;
-  for (const env of snapshotViews()) {
-    const list = snapshotGit(g, env, ['rev-list', ...tips.filter((t) => t.startsWith('--')), '--stdin', '--not', '--remotes'], named);
+  // The boundaries were read without any GIT_* variable: only a view that keeps inherited ones looks them up again.
+  const inherited = Object.keys(process.env).some((k) => /^GIT_/i.test(k));
+  for (const [view, env] of snapshotViews().entries()) {
+    let boundaries = refs.boundaries;
+    if (inherited && view === 0 && boundaries.length) {
+      const known = snapshotGit(g, env, ['cat-file', '--batch-check=%(objectname) %(objecttype)'], boundaries.join('\n') + '\n');
+      if (!known) return 'git could not run, or its answer passed the time or size limit';
+      if (known.status !== 0) { if (/not a git repository/i.test(known.stderr.toString('utf8'))) continue; return why(known); }
+      boundaries = known.stdout.toString('latin1').split('\n').filter((l) => /^[0-9a-f]{40,64} (?:commit|tag)$/.test(l)).map((l) => l.split(' ')[0]);
+    }
+    const named = ['HEAD', ...plan.tips.filter((t) => !t.startsWith('--')), ...boundaries.map((s) => '^' + s)].join('\n') + '\n';
+    const list = snapshotGit(g, env, ['rev-list', ...plan.tips.filter((t) => t.startsWith('--')), '--stdin'], named);
     if (!list) return 'git could not run, or its answer passed the time or size limit';
     if (list.status !== 0) { if (/not a git repository/i.test(list.stderr.toString('utf8'))) continue; return why(list); }
     const shas = list.stdout.toString('latin1').split('\n').filter(Boolean);

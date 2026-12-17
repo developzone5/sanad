@@ -289,9 +289,8 @@ A stack with no playbook:
 **How it looks** — after your yes to the ship brief (card 3):
 
 ```
-  1. Push the checked commit, then let the branch follow it:
+  1. Push the checked commit (Sanad then lets the branch follow it):
        git -C <repo> push origin <commit id>:refs/heads/feat/delete-comment
-       git -C <repo> branch --set-upstream-to=origin/feat/delete-comment feat/delete-comment
   2. Open this link, paste the PR text, and choose
      "Create draft pull request":
        https://github.com/<owner>/<repo>/compare/staging...feat/delete-comment?expand=1

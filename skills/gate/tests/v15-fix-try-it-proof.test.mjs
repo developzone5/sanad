@@ -76,7 +76,7 @@ const BROWSER_PLAN = JSON.stringify({ url: ORIGIN, pages: ['/register'], roles: 
 function receipt(t, more = {}, step = {}) {
   if (!fs.existsSync(path.join(t.notes, 'browser-plan.json'))) fs.writeFileSync(path.join(t.notes, 'browser-plan.json'), BROWSER_PLAN);
   fs.writeFileSync(path.join(t.notes, 'browser.json'), JSON.stringify({ at: '2026-12-16T10:00:00.000Z', tree: workTreeId(t.dir), channel: 'msedge',
-    planSha: sha(fs.readFileSync(path.join(t.notes, 'browser-plan.json'), 'utf8')),
+    planSha: sha(fs.readFileSync(path.join(t.notes, 'browser-plan.json'), 'utf8')), stepsSha: sha(fs.readFileSync(t.stepsFile, 'utf8')),
     rows: [{ page: '/register', role: 'User', lang: '', opened: `${ORIGIN}/register`, ended: `${ORIGIN}/register`, signedIn: true, saw: true, passed: true, ...step }], ...more }));
 }
 const HELD = /^Sanad's try is not recorded; run it again: node \S*browser-check\.mjs run --notes /m;
@@ -202,7 +202,10 @@ test('F31/F32 round 3: browser-check writes the receipt itself: its own plan sha
   // This receipt is Sanad's try: the plan is given, Sanad's try first, then the owner's.
   const p = await run(planArgs(t), t.state);
   assert.equal(p.code, 0, p.out);
-  assert.match(p.out, new RegExp(`^ {2}tried in the browser: first by Sanad \\(msedge, 1 step\\(s\\) passed, \\S+, plan ${sha(planText).slice(0, 16)}\\); then by you, the owner`, 'm'));
+  // Round 4: the plan line is the plan as given (try-it-plan.json), new each time it is given.
+  const given = JSON.parse(fs.readFileSync(path.join(t.notes, 'try-it-plan.json'), 'utf8'));
+  assert.equal(given.tree, workTreeId(t.dir));
+  assert.match(p.out, new RegExp(`^ {2}tried in the browser: first by Sanad \\(msedge, 1 step\\(s\\) passed, \\S+, ${given.line}\\); then by you, the owner`, 'm'));
 });
 
 test('F31/F32 round 3: the owner\'s own try: Sanad\'s receipt never stands for it; `tried` records only his own typed result, as human-provided', async () => {
@@ -355,14 +358,13 @@ function requestsPlan() {
   };
 }
 
-test('F33 (item 11 kept): a request is a list of words; a word with ; & | $( a backquote or a new line is refused', async () => {
+// Round 4 (Codex): & is allowed in a word (a URL ?a=1&b=2): the tool single-quotes it (r4-try-it.test.mjs runs one).
+test('F33 (item 11 kept): a request is a list of words; a word with ; | $( a backquote or a new line is refused', async () => {
   const plan = requestsPlan();
   for (const bad of [
     ['curl', '-s', 'http://localhost:8080/a;', 'rm', '-rf', '~'],
     ['curl', '-s', 'http://localhost:8080/a', '; rm -rf ~'],
-    ['curl', '-s', 'http://localhost:8080/a', '&&', 'echo'],
     ['curl', '-s', 'http://localhost:8080/a', '|', 'sh'],
-    ['curl', '-s', 'http://localhost:8080/a&'],
     ['curl', '-s', 'http://localhost:8080/$(id)'],
     ['curl', '-s', 'http://localhost:8080/`id`'],
     ['curl', '-s', 'http://localhost:8080/a\nrm -rf ~'],
@@ -370,7 +372,7 @@ test('F33 (item 11 kept): a request is a list of words; a word with ; & | $( a b
   ]) {
     const r = await plan([bad]);
     assert.equal(r.code, 2, `${bad}\n${r.out}`);
-    assert.match(r.out, /the steps file: request 1 holds a word with ; & \| \$\( a backquote or a new line/, bad.join(' '));
+    assert.match(r.out, /the steps file: request 1 holds a word with ; \| \$\( a backquote or a new line/, bad.join(' '));
     assert.equal(r.written, '', bad.join(' '));
   }
   // Not a list of words with "curl" first (one line of shell text, another program, an empty request): refused.

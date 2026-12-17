@@ -90,7 +90,7 @@ export const PARTS = [
     'v15-shell-paths.test.mjs',
     'v15-fix-breaker-bind.test.mjs', 'v15-fix-plan-stop-gate.test.mjs', 'v15-fix-series-close.test.mjs', 'v15-fix-ship-steps-pin.test.mjs',
     'v15-fix-report-figures.test.mjs', 'v15-fix-recheck-callers.test.mjs',
-    'r4-worker-own-log.test.mjs', 'v16-fix-review-level-r4.test.mjs', 'v16-fix-verdict-r4.test.mjs',
+    'r4-worker-own-log.test.mjs', 'v16-fix-review-level-r4.test.mjs', 'v16-fix-verdict-r4.test.mjs', 'r4-merge-close-twice.test.mjs',
   ] },
   { name: 'gate-5', folder: GATE, files: [
     'change-set.test.mjs', 'check-pr-body.test.mjs', 'evidence-line-guards.test.mjs', 'evidence.test.mjs',
@@ -107,6 +107,7 @@ export const PARTS = [
     'v15-fix-split-pins.test.mjs', 'v15-fix-split-pr-records.test.mjs', 'v15-fix-split-reader.test.mjs', 'v15-fix-split-strict.test.mjs',
     'v15-fix-stale-signal.test.mjs', 'v15-fix-process-stop.test.mjs', 'v15-fix-handover-done.test.mjs',
     'v15-fix-run-placement.test.mjs', 'v15-fix-round-old-failures.test.mjs', 'v15-fix-proof-placement.test.mjs',
+    'r4-red-proof-fixes.test.mjs', 'r4-runs.test.mjs', 'r4-try-it.test.mjs', 'v15-fix-r4-started-waits.test.mjs',
   ] },
   { name: 'gate-6', folder: GATE, files: [
     'breaks-small-refused.test.mjs', 'breaks.test.mjs', 'check-specs.test.mjs', 'ci-windows-paths.test.mjs',
@@ -135,6 +136,7 @@ export const PARTS = [
     'v16-fix-review-folder.test.mjs', 'v16-fix-review-risk.test.mjs', 'v16-fix-review-tests.test.mjs', 'v16-fix-review-ci.test.mjs',
     'v16-fix-review-record.test.mjs', 'v16-fix-record-reply.test.mjs', 'v16-fix-severity-floor.test.mjs', 'v16-fix-dismiss.test.mjs',
     'v16-fix-merge-order.test.mjs', 'v16-fix-reply-text.test.mjs', 'v16-fix-services-s114.test.mjs', 'v16-fix-services-folder.test.mjs',
+    'v15-fix-old-failure-r4.test.mjs', 'v15-fix-r4-flow.test.mjs', 'v15-fix-r4-records.test.mjs',
   ] },
   // 2026-12-16 (1.5.0, CI round 2): the walks took 13.5 to 15 minutes on Windows, so a job hit the 15-minute budget and was
   // stopped. They are two parts of about equal time (run 20186: about 880 s and 950 s of test time).

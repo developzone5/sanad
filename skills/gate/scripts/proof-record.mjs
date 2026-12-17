@@ -337,12 +337,17 @@ export function writeRunFacts(top, key, facts) {
     }
     // Round 3 (Codex fred red-proof:3572): `notGreen` ({ file, line } each), the new tests this run's green did not pass,
     // lose their red here, also one an earlier run saved: red on the old code counts only beside a green that ran it.
-    const off = new Set((Array.isArray(f.notGreen) ? f.notGreen : []).map((t) => `${t.file}:${t.line}`));
+    // Round 4: kept on the facts and applied on every later write of the same run (an old-code run with no green reuses
+    // the green run's id: its red re-added a test the green did not pass).
+    const notGreen = new Map([...(Array.isArray(had.notGreen) ? had.notGreen : []), ...(Array.isArray(f.notGreen) ? f.notGreen : [])]
+      .map((t) => [`${objOf(t).file}:${objOf(t).line}`, { file: String(objOf(t).file), line: objOf(t).line }]));
+    const off = new Set(notGreen.keys());
     if (off.size) {
       redOld = Object.fromEntries(Object.entries(redOld).map(([file, items]) => [file, (Array.isArray(items) ? items : []).filter((t) => !off.has(`${file}:${objOf(t).line}`))]).filter(([, items]) => items.length));
       files = Object.fromEntries(Object.entries(files).filter(([file]) => file in redOld));
     }
     const kept = { tree, run, green: f.green === undefined ? had.green === true : f.green === true, redOld, files };
+    if (notGreen.size) kept.notGreen = [...notGreen.values()];
     const carried = f.redOld === undefined && sound && sound.run !== run && sound.old && Object.keys(redOld).length ? String(sound.old) : '';
     const oldKept = newOld || (priorRed.old ? String(priorRed.old) : '') || (had.old ? String(had.old) : '') || carried;
     if (oldKept) kept.old = oldKept;
@@ -369,6 +374,7 @@ export function withdrawRunFacts(top, key, tree) {
     if (entry.green !== true) return false;
     const kept = { tree: t, run: entry.run, green: false, redOld: entry.redOld, files: entry.files };
     if (typeof entry.old === 'string' && entry.old) kept.old = entry.old;
+    if (Array.isArray(entry.notGreen)) kept.notGreen = entry.notGreen;
     trees[t] = { ...kept, at: new Date().toISOString() };
     removed = true;
     return true;
@@ -686,14 +692,19 @@ export function pythonSpans(text, file = '') {
 /** 2026-12-16 (owner, 1.5.0 item 21: "read base and head with the same wide reader; only names missing from base are new").
  *  The base tests a Python file's tests are counted against: when the file is sure at the base and now, its tests as
  *  declared there; else the base read wide (the not-sure reader), so a name the base had is not new. Read wide, a base
- *  test under any mark that holds "skip" (its class's too) is taken off: it never ran there, so it stays new. */
+ *  test under any mark that holds "skip" (its class's too) is taken off only when the test of that name now has no such
+ *  mark: a skip taken away asks for a proof, an unchanged skipped test is not new (round 4: it blocked strict proofs).
+ *  The mark lines must be the same: a changed condition (skipif(True) to skipif(False)) asks for a proof too. */
 export function pythonBaseTests(text, baseText, file = '') {
-  const wide = !pythonSure(text) || !pythonSure(baseText);
-  return pythonRead(baseText, file, !wide, true).filter((s) => !s.skipped);
+  if (pythonSure(text) && pythonSure(baseText)) return pythonRead(baseText, file, true).filter((s) => !s.skipped);
+  const key = (s) => JSON.stringify([...s.suites, ...s.titles, s.mark]);
+  const stillMarked = new Set(pythonRead(text, file, false, true).filter((s) => s.skipped).map(key));
+  return pythonRead(baseText, file, false, true).filter((s) => !s.skipped || stillMarked.has(key(s)));
 }
 // `sure`: skip marks are read, and a test is only a top-level def test or one at a Test class's body indent. Not sure:
-// nothing is skipped, and a `def test…` at any indent is a test (in the last class written at the line's start, if any).
-function pythonRead(text, file, sure, base = false) {
+// nothing is skipped, and a `def test…` at any indent is a test (in the last class written at the line's start, if any);
+// `marks` (pythonBaseTests only): a not-sure read marks a test under any mark that holds "skip" (its class's too).
+function pythonRead(text, file, sure, marks = false) {
   const lines = String(text).split(/\r?\n/);
   const spans = [];
   let klass = null;   // { name, skipped, body } of the class being read, body = its body's indent (-1: not yet)
@@ -711,17 +722,20 @@ function pythonRead(text, file, sure, base = false) {
     if (indent === 0 && !code.startsWith('@')) klass = null;
     if (klass && klass.body < 0 && indent > 0) klass.body = indent;
     if (code.startsWith('@')) {
-      pending.push({ indent, skip: sure ? PY_SKIP.test(code) : base && /^@[\p{L}\p{N}_.]*skip/iu.test(code) });
+      pending.push({ indent, code, skip: sure ? PY_SKIP.test(code) : marks && /^@[\p{L}\p{N}_.]*skip/iu.test(code) });
     } else {
       const def = PY_DEF.exec(code);
       const cls = indent === 0 ? PY_CLASS.exec(code) : null;
-      const skipped = pending.some((p) => p.indent === indent && p.skip);
+      const mark = pending.filter((p) => p.indent === indent && p.skip).map((p) => p.code).join('\n');
+      const skipped = Boolean(mark);
       let span = null;
       if (cls) {
-        klass = /^Test/.test(cls[1]) || /\bTestCase\b/.test(cls[2] || '') ? { name: cls[1], skipped, body: -1 } : { name: '', skipped: true, body: -1 };
+        klass = /^Test/.test(cls[1]) || /\bTestCase\b/.test(cls[2] || '') ? { name: cls[1], skipped, mark, body: -1 } : { name: '', skipped: true, mark, body: -1 };
         anyClass = cls[1];
       } else if (!sure && /^(?:async\s+)?def\b/.test(code) && indent === 0) anyClass = '';
-      if (!sure) { if (def) span = { file, line: i + 1, end: i + 1, titles: [def[1]], suites: indent > 0 && anyClass ? [anyClass] : [], skipped: base && (skipped || (indent > 0 && !!klass?.name && klass.skipped)) }; }
+      const inSkipped = indent > 0 && !!klass?.name && klass.skipped;
+      // `mark` (marks only): the skip mark lines as written, the class's too, so a changed mark is another test (round 4).
+      if (!sure) { if (def) span = { file, line: i + 1, end: i + 1, titles: [def[1]], suites: indent > 0 && anyClass ? [anyClass] : [], skipped: marks && (skipped || inSkipped), ...(marks ? { mark: [mark, inSkipped ? klass.mark : ''].join('\n') } : {}) }; }
       else if (def && indent === 0) span = { file, line: i + 1, end: i + 1, titles: [def[1]], suites: [], skipped };
       else if (def && klass && klass.name && indent === klass.body) span = { file, line: i + 1, end: i + 1, titles: [def[1]], suites: [klass.name], skipped: skipped || klass.skipped };
       if (span) { spans.push(span); open.push({ span, indent }); }

@@ -33,7 +33,7 @@ const PAGE = { gate: '/g', repo: '/r', notes, base: 'b', engine: 'claude', size:
 const SERVER = { ...PAGE, sides: [{ name: 'api', cwd: '/r/api', test: 'dotnet test Api.Tests', server: true }] };
 const NONE = 'browser check: not done — no accounts record for r';
 const DECLINED = 'browser check: not done — the owner declined: "no browser check"';
-const RUN = /^ {2}\$ node \/g\/browser-check\.mjs run --notes \S+ --repo \/r$/m;
+const RUN = /^ {2}\$ node \/g\/browser-check\.mjs run --notes \S+ --repo \/r --steps-file \S+try-it-steps\.json$/m;
 const ASK = /^ {2}BROWSER ACCOUNTS: the change touches a page and no browser accounts are saved for this repository\. Ask once, in the plan: the app's address, and one test account per role/m;
 
 test('[D8] the plan asks the browser accounts once: a page change with no record that was never asked', () => {

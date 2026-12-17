@@ -6,7 +6,8 @@
 #   --connect checks SSH only.
 #   --started (remote-services.sh) takes no names: it reads this task's records itself. 2026-12-16 (family 16, round 2):
 #   one complete ssh inspection of exactly the recorded container decides; only exited or created is started (docker
-#   start <name>). Anything else: one "REMOTE SERVICES: ...; the run was not started" line, non-zero exit.
+#   start <name>); running with health starting is waited for, or taken at once under SANAD_DB_WATCHED=1 (red-proof's
+#   sync). Anything else: one "REMOTE SERVICES: ...; the run was not started" line, non-zero exit.
 #   Reaches sanad.remoteHost by name, then by each sanad.remoteAddress; opens the desktop container
 #   app through the "Sanad Docker Desktop" task when its engine does not answer; with --db, starts the
 #   database and waits until it is healthy. Per repository:
@@ -326,15 +327,19 @@ for s in "${services[@]}"; do
   if [ -n "$recorded" ]; then
     # --started: the recorded container by its name. Up or ready: nothing to do. Plainly stopped (exited, created): docker
     # start of that one container, no Heal after it. Any other state: refused, nothing done to it.
+    # Round 4 (Codex review PR 113): running with health "starting" is never started again. Where red-proof's own --db run
+    # watches it (SANAD_DB_WATCHED=1, its sync only) it is taken at once, so the green run overlaps the start as on main;
+    # elsewhere it is waited for within --db's PREFLIGHT_WAIT_SECONDS. Unhealthy, restarting, paused or missing refuses.
     name=$recorded; up="docker start $name"
     inspect_service || stop "$name on $host could not be inspected as exactly that container (missing there, or no complete answer)" 9
+    [ "$status:$health:${SANAD_DB_WATCHED:-}" = running:starting:1 ] && st=starting
     if [ -z "$st" ]; then
-      case "$status" in
-        exited|created)
-          echo "NOTE: $name is $(state_text); starting it"; was+=("REMOTE SERVICES: $name was $(state_text); started before the run")
-          start_service || { said=1; echo "REMOTE SERVICES: $name could not start — it is $failure; the run was not started"; echo "Its last lines:"; container_logs; exit "$code"; } ;;
+      case "$status:$health" in
+        exited:*|created:*) live=0; echo "NOTE: $name is $(state_text); starting it"; was+=("REMOTE SERVICES: $name was $(state_text); started before the run") ;;
+        running:starting) live=1; echo "NOTE: $name is $(state_text); waiting for it" ;;
         *) stop "$name on $host is $(state_text); before a run only a stopped container this task started is started" 9 ;;
       esac
+      start_service || { said=1; echo "REMOTE SERVICES: $name could not start — it is $failure; the run was not started"; echo "Its last lines:"; container_logs; exit "$code"; }
     fi
     line="$line $label $name $st"
     continue

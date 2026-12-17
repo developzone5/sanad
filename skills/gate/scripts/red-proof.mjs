@@ -177,7 +177,7 @@ import { execFileSync, spawnSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { StringDecoder } from 'node:string_decoder';
 import { createInterface } from 'node:readline';
-import { breakId, breakStates, canonicalTop, changedTestFiles, codeFingerprint, csClassList, declaredTests, defaultBase, enclosingTest, entryKey, helperCallers, namedBy, proofHint, provenHas, provenTests, pythonBaseTests, pythonSpans, readRecord, recordKey, restoreEntry, siteIds, skippedLines, suitesOf, takeBackRun, testFileHashes, testSpans, withdrawRunFacts, writeBreakResult, writeEntry, writeRunFacts } from './proof-record.mjs';
+import { breakId, breakStates, canonicalTop, changedTestFiles, codeFingerprint, csClassList, declaredTests, defaultBase, enclosingTest, entryKey, helperCallers, namedBy, proofHint, provenHas, provenTests, pythonBaseTests, pythonSpans, pythonSure, readRecord, recordKey, restoreEntry, siteIds, skippedLines, suitesOf, takeBackRun, testFileHashes, testSpans, withdrawRunFacts, writeBreakResult, writeEntry, writeRunFacts } from './proof-record.mjs';
 import { TEST_FILE } from './check-ticket-lines.mjs';
 import { newLines, nothingChecks } from './new-lines.mjs';
 import { codeLines, codeOnly } from './size-check.mjs';
@@ -524,6 +524,12 @@ export function pytestFailures(lines, skip = new Set()) {
     // Round 3 (Codex fred red-proof:493): a later -v ERROR of a case (its teardown failed) is kept, as a summary ERROR is.
     if (had && !summary) { if (word === 'ERROR') had.word = 'ERROR'; continue; }
     cases.set(id, { word: had?.word === 'ERROR' ? 'ERROR' : word, why: String(reason || '').trim(), n: (had?.summary ? had.n : 0) + 1, summary });
+  }
+  // Round 4: more FAILED (or ERROR) cases than the totals count ("1 error" counts no failed test) means some were printed
+  // by the tests themselves, and no line tells which: none of that word is read (no failing test, no sure red).
+  for (const [word, re] of [['FAILED', /\b(\d+) failed\b/], ['ERROR', /\b(\d+) errors?\b/]]) {
+    const of = [...cases].filter(([, c]) => c.word === word);
+    if (of.length > Number((re.exec(totals) || [])[1] || 0)) for (const [id] of of) cases.delete(id);
   }
   const RANK = { assert: 1, other: 2, setup: 3, env: 4 };
   const found = new Map();
@@ -1072,7 +1078,8 @@ export function unnamedSkips(output) {
   return skipTotal(output) > skipLinesOf(output).length;
 }
 // The lines the test machine sends about its passing run's skips: each named skip and each totals line that counts some.
-export const skipFactLines = (output) => String(output || '').split(/\r?\n/).filter((l) => SKIP_MARK.test(l) || skipCount(l).n > 0);
+// Round 4: with the lines that name a passed test (passedTitles), so the machine that asked checks them as the local path does.
+export const skipFactLines = (output) => String(output || '').split(/\r?\n/).filter((l) => SKIP_MARK.test(l) || skipCount(l).n > 0 || passedTitles(l) !== null);
 export function greenSkipLine(lines) {
   return 'RED-PROOF-GREENSKIP: ' + Buffer.from(JSON.stringify({ lines: lines.map(String) }), 'utf8').toString('base64url');
 }
@@ -1374,6 +1381,10 @@ export function treeId(repo, commit = '') {
   }
 }
 
+// A round's trees (a Set) do not name one known version: more than one, or one that is unknown. Round 4: treeId's fallback
+// "<HEAD tree> dirty" names no version (two different edits read the same), so it is unknown too.
+export const roundMixed = (trees) => trees.size !== 1 || [...trees].some((t) => !t || t === 'unknown' || / dirty$/.test(t));
+
 // The DisplayName of each test method in a C# test file, with the method it names.
 export function displayNames(text) {
   const src = String(text);
@@ -1534,11 +1545,22 @@ export const insideRepo = (repo, dir) => repoPath(repo, dir) !== null;
 // rename), read there and written new only if no file took its place ('wx'), so an editor's save between the check and the
 // write is never overwritten: a save made before the move is moved back, one made after it stays. A file that cannot be
 // moved (held open on Windows) is checked and written as before.
-export function swapIf(target, expect, next) {
+// Round 4: a link written to is never moved: the file it points to is swapped (main wrote through it); a link that points to
+// another link that does not exist is refused. A link removed is the link itself, never its file (as main removed it). A file
+// written new gets the moved file's mode back (an executable stays one); one that did not exist gets `mode` when given (the
+// put-back of a file the proof removed: its mode in the backup's manifest).
+export function swapIf(target, expect, next, mode = null) {
+  const isLink = (p) => { try { return fs.lstatSync(p).isSymbolicLink(); } catch { return false; } };
+  if (next !== null && isLink(target)) {
+    let real;
+    try { real = fs.realpathSync(target); } catch { real = path.resolve(path.dirname(target), fs.readlinkSync(target)); }
+    if (real === target || isLink(real)) throw new Error(`${target} is a link whose file cannot be found, so the proof does not write it`);
+    return swapIf(real, expect, next, mode);
+  }
   const shaOf = (file) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
   const aside = `${target}.red-proof-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
   if (expect !== null) {
-    try { fs.renameSync(target, aside); } catch (e) {
+    try { mode = fs.statSync(target).mode & 0o7777; fs.renameSync(target, aside); } catch (e) {
       if (e.code === 'ENOENT') return false;
       if (shaOf(target) !== expect) return false;
       if (next === null) fs.rmSync(target); else fs.writeFileSync(target, next);
@@ -1551,7 +1573,7 @@ export function swapIf(target, expect, next) {
     }
   }
   if (next !== null) {
-    try { fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, next, { flag: 'wx' }); } catch (e) {
+    try { fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, next, { flag: 'wx' }); if (mode !== null) fs.chmodSync(target, mode); } catch (e) {
       if (e.code !== 'EEXIST' && expect !== null) fs.renameSync(aside, target);
       else if (expect !== null) fs.rmSync(aside, { force: true });
       if (e.code === 'EEXIST') return false;
@@ -1597,7 +1619,13 @@ export function isDotnetCommand(command) {
 // The tests a command picks by name (light path A review, round 2): a vitest/jest `-t`/`--testNamePattern`, a node
 // `--test-name-pattern`, or a dotnet `--filter`. A function that says whether a test (titles, suites, C# class) is picked;
 // null when the command picks no tests by name (every test of its files runs), or the pick cannot be read.
-export function nameFilterOf(command) {
+// Round 4: a dotnet --filter picks only as `FullyQualifiedName` or `Name` with `=` or `~` (a bare word is
+// `FullyQualifiedName~`), joined by `|`. The namespace is not known, so a test "may" run by a clause when the clause could
+// name it (= : the full name ends with class.method; ~ : a dotted tail of the word is in class.method), and is picked only
+// when the word names its class. With `tests` (the new tests the pick is for), each clause must may-name exactly one of
+// them, and name its class; anything else (another property, !=, !~, &, a clause that may run two or none) gives no pick
+// (null): every new test stays, as main kept them all.
+export function nameFilterOf(command, tests = null) {
   const args = (command || []).slice(1).map(String);
   const value = (names) => {
     for (let i = 0; i < args.length; i++) for (const n of names) {
@@ -1614,9 +1642,17 @@ export function nameFilterOf(command) {
   }
   const filter = isDotnetCommand(command) ? value(['--filter']) : null;
   if (filter === null) return null;
-  const words = /[~=]/.test(filter) ? [...filter.matchAll(/[~=]([^|&()]+)/g)].map(m => m[1].trim()).filter(Boolean) : [filter.trim()];
-  if (!words.length) return null;
-  return (t) => words.some(w => `${t.klass ? t.klass + '.' : ''}${t.titles[0]}`.includes(w));
+  const clauses = filter.split('|').map((c) => {
+    const m = /^\s*(?:FullyQualifiedName|Name)\s*(=|~)\s*([^=~!&()]+?)\s*$/.exec(c);
+    return m ? { op: m[1], w: m[2] } : /^\s*[^=~!&()\s][^=~!&()]*$/.test(c) ? { op: '~', w: c.trim() } : null;
+  });
+  if (clauses.some((c) => !c)) return null;
+  const nameOf = (t) => `${t.klass ? t.klass + '.' : ''}${t.titles[0]}`;
+  const may = (c, t) => (c.op === '=' ? c.w === nameOf(t) || c.w.endsWith('.' + nameOf(t))
+    : c.w.split('.').some((_, i, s) => nameOf(t).includes(s.slice(i).join('.'))));
+  const picks = (c, t) => may(c, t) && Boolean(t.klass) && c.w.split('.').includes(t.klass);
+  if (tests && clauses.some((c) => { const hit = tests.filter((t) => may(c, t)); return hit.length !== 1 || !picks(c, hit[0]); })) return null;
+  return (t) => clauses.some((c) => picks(c, t));
 }
 
 // The changed test files a test command runs (2026-11-15). A dotnet command runs the C#, F# and VB tests and any
@@ -1751,7 +1787,7 @@ async function main() {
       if (now === before) continue;
       const older = manifest.v !== 2 && !('wrote' in entry);
       if (!older && (!('wrote' in entry) || now !== entry.wrote)) { changed.push(entry.file); continue; }
-      if (!swapIf(target, now, saved)) { changed.push(entry.file); continue; }
+      if (!swapIf(target, now, saved, Number.isInteger(entry.mode) ? entry.mode : null)) { changed.push(entry.file); continue; }
       if (entry.existed && sha(fs.readFileSync(target)) !== entry.sha) problems.push(entry.file);
     }
     if (changed.length) throw new Error(`${changed.join(', ')} changed while the proof ran, so ${changed.length === 1 ? 'it was' : 'they were'} not put back: your version is kept${problems.length ? `; restore mismatch: ${problems.join(', ')}` : ''}; the version before the proof is in the backup — backups kept in ${dir}`);
@@ -1853,7 +1889,7 @@ async function main() {
     }
     // Round 3 (Codex fred red-proof:1737): every proof started and ended on one tree, the tree the round ends on.
     const trees = new Set([...ended.flatMap((x) => x.trees), treeId(top)].map((t) => String(t || '')));
-    const mixed = trees.size !== 1 || trees.has('') || trees.has('unknown');
+    const mixed = roundMixed(trees);
     held();
     fs.rmSync(receipts, { recursive: true, force: true });
     if (stopped) { say(`RED-PROOF: ROUND ✗ — stopped by ${stopped} during proof ${ended.length} of ${entries.length}; no later proof ran.`); process.exit(2); }
@@ -1907,7 +1943,9 @@ async function main() {
   // went to a file. Written on exit, after the handler above put any swapped file back. The test machine's plan
   // run leaves it to the machine that asked. A --changed-since run's record says partial (2026-11-16).
   if (repo && !plan && !checkPlan && opts.includes('--then-green')) {
-    keepRunRecord({ argv: process.argv.slice(2), said: state.said, tree: () => treeId(repo), startTree: (/^RED-PROOF-LOG: tree ([0-9a-f]{40,64}) /.exec(state.head) || [])[1],
+    // Round 4: after a second-PC run the end tree is the tree the sync sent (state.testedTree): a tree here that is not the
+    // one at the start or the one tested leaves no passing green in the record.
+    keepRunRecord({ argv: process.argv.slice(2), said: state.said, tree: () => state.testedTree || treeId(repo), startTree: (/^RED-PROOF-LOG: tree ([0-9a-f]{40,64}) /.exec(state.head) || [])[1],
       partial: opts.includes('--changed-since'), placed: () => state.placed || '' });
   }
   // Puts the swapped file back; false (with the reason said) when that fails.
@@ -2141,7 +2179,10 @@ async function main() {
       newSkipped = testFiles.flatMap(f => {
         const now = testSpans(textAt(f), f).filter(s => s.skipped);
         if (!now.length) return [];
-        const before = had.has(f) ? testSpans(git('show', `${from}:${f}`).toString('utf8'), f).filter(s => s.skipped).map(s => JSON.stringify(s.titles)) : [];
+        // Round 4: a Python base not read for certain marks nothing skipped: there, a name it had is not newly skipped.
+        const baseText = had.has(f) ? git('show', `${from}:${f}`).toString('utf8') : null;
+        const wide = baseText !== null && PY_FILE.test(f) && !pythonSure(baseText);
+        const before = baseText !== null ? testSpans(baseText, f).filter(s => wide || s.skipped).map(s => JSON.stringify(s.titles)) : [];
         return now.filter(s => { const i = before.indexOf(JSON.stringify(s.titles)); if (i >= 0) { before.splice(i, 1); return false; } return true; });
       });
     } catch { tests = []; newSkipped = []; }
@@ -2435,6 +2476,13 @@ async function main() {
   // PC does not answer, the work runs here as today, with one line that says so"): a machine that does not answer at the
   // sync, before anything is sent, runs the proof here too.
   const gitText = (args) => { try { return execFileSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; } };
+  // The new tests this command answers for: those of its own test files (proofScope) that it picks by name too (review
+  // round 2: two commands that pick different tests of one file). Round 3 (Codex fred red-proof:3558): a break proof of a
+  // known language reads the same list for its TEST lines, so a pytest proof never asks for the page's new JavaScript tests.
+  // Round 4: set before runRemote, whose one-run path reads them (they were set after it: a ReferenceError there).
+  // A dotnet --filter word that names none of the tests (a namespace-qualified class) picks nothing: all stay (nameFilterOf).
+  const scope = new Set(proofScope(command, testFiles || [], path.relative(repo, cwdHere).replace(/\\/g, '/')));
+  const ownTests = (list) => { const mine = (Array.isArray(list) ? list : []).filter((t) => scope.has(t.file)); const pick = nameFilterOf(command, mine); return mine.filter((t) => !pick || pick(t)); };
   // The second PC only when the owner asked for it in this task (second-pc.mjs). A plan sent by the other PC (this is the
   // test machine) never asks.
   const pc = plan ? { on: false, host: '', why: 'plan' } : await secondPcOf(repo);
@@ -2558,6 +2606,8 @@ async function main() {
     const place = await placeRun({ host: remoteHost, sshArgs: ['-o', 'BatchMode=yes', remoteHost], windows, cwd: repo, say: (l) => say(`RED-PROOF: ${l}`) });
     state.placed = place.line;
     say(`RED-PROOF: PLACED: ${place.line}`);
+    // Round 4: both PCs still full at placeRun's hard limit: its STOPPED line was said; the proof never runs on a busy PC.
+    if (place.where === 'none') process.exit(2);
     if (place.where === 'here') return RUN_HERE;
     // 2026-11-22 (owner): never beside a test run on the test machine; held until this process ends. A wait that runs
     // out stops the proof (exit 2); it never runs beside the other run.
@@ -2592,12 +2642,13 @@ async function main() {
     let treeBefore = '';
     if (keepsFacts || keepsRecord) { treeBefore = treeId(repo); proof.code = codeFingerprint(repo); if (treeId(repo) !== treeBefore) treeBefore = ''; }
     refuseRepeatInvalid(proof.code);
-    const sync = spawnSync(gitBash().exe, [remoteScript('remote-sync.sh')], { cwd: repo, env: bashEnv({ ...process.env, SANAD_SERVICES_HOLD_MINUTES: String(holdMinutes) }), encoding: 'utf8', windowsHide: true, timeout: SYNC_LIMIT_MS });
+    const sync = spawnSync(gitBash().exe, [remoteScript('remote-sync.sh')], { cwd: repo, env: bashEnv({ ...process.env, SANAD_SERVICES_HOLD_MINUTES: String(holdMinutes), SANAD_DB_WATCHED: watchDb ? '1' : '' }), encoding: 'utf8', windowsHide: true, timeout: SYNC_LIMIT_MS });
     const syncOut = (sync.stdout || '') + (sync.stderr || '') + (sync.error?.code === 'ETIMEDOUT' ? `\nFAILED: the sync did not end in ${SYNC_LIMIT_MS / 60000} minutes; run the proof again (npm's cache makes a second package install there faster)` : '');
     const remoteDown = 'RED-PROOF: REMOTE-DOWN — the test machine stopped answering during the proof; run it again (with the machine still down, it runs on this PC).';
     if (sync.status === 4 || /^REMOTE-DOWN\b/m.test(syncOut)) {
       // Nothing was sent: the same proof runs here, as with --local, and one line says so (2026-12-06).
       say(`RED-PROOF: HERE — ${remoteHost} does not answer, so this proof runs on this PC`);
+      state.placed = `this PC — ${remoteHost} did not answer at the sync`;
       heldMachine();
       return RUN_HERE;
     }
@@ -2606,6 +2657,7 @@ async function main() {
     // new proof uses the live sync) puts it in the clone, not in the task folder.
     const syncedDir = SYNCED_FOLDER.exec(syncOut)?.[1];
     if (synced && syncedDir) { remoteCmd = remoteIn(syncedDir); refuseLong(remoteCmd); }
+    if (synced) state.testedTree = synced[2];
     if (!synced) { say('RED-PROOF: the test machine was not synced — ' + (syncOut.split(/\r?\n/).find(l => /REMOTE SERVICES|NO-REMOTE|REMOTE-DIRTY|FAILED|fatal|error/i.test(l)) || 'no SYNCED line')); process.exit(2); }
     // The address remote-sync reached when the machine's name did not answer (its VIA line).
     const via = /^VIA (\S+)/m.exec(syncOut);
@@ -2791,6 +2843,11 @@ async function main() {
     // success of an earlier run does not stand in for it.
     const same = (hashes) => { try { return JSON.stringify(testFileHashes(repo, Object.keys(hashes))) === JSON.stringify(hashes); } catch { return false; } };
     const targets = (() => { try { return testFileHashes(repo, [...new Set(breaks.map(b => b.file))]); } catch { return null; } })();
+    // Round 4: the green fact saved as its line came carries no skip list (the receipt comes later). A proof that does not
+    // reach the full write below adds it now, so a later old-code run of this run id never credits a test green skipped.
+    if (sawGreen && status !== 0 && status !== 6 && green && (keepsRecord || keepsFacts) && proof.code && !proof.why) {
+      try { writeRunFacts(repo, proof.key, { tree: proof.code, run: remoteRun, notGreen: (newTests || []).filter((t) => skippedOnFix(t, skipText())) }); } catch { /* not saved */ }
+    }
     // The run facts (2026-11-19): green on this tree, and the new tests red on the old code (the machine says the failing
     // names of its old-code run). Saved under the code id taken before the sync, never the tree as it is now.
     // 2026-12-16 (Codex review PR 113 round 2, family 7: F13): the skip lines the test machine sent are applied here, with
@@ -2852,7 +2909,7 @@ async function main() {
     // Round 3 (Codex fred red-proof:2681): a proof that keeps no record (--old and/or --then-green, no break plan) passes by
     // the machine's own structured lines instead: the green line when it ran green, sure red names when it ran the old code.
     const ordinary = !keepsRecord && !partial && !breaks.length && (hasOld || green);
-    state.verdict = status === 0 && (proof.proved || (ordinary && (!green || sawGreen) && (!hasOld || Boolean(sentOldRed?.length))));
+    state.verdict = status === 0 && (proof.proved || (ordinary && !proof.why && (!green || sawGreen) && (!hasOld || Boolean(sentOldRed?.length))));
     process.exit(status);
   }
 
@@ -2915,11 +2972,6 @@ async function main() {
     return redOldMatches(newTests || [], names, { cwd: recordCwd, roots }).filter((t) => !skippedOnFix(t, greenOutput))
       .map((t) => ({ file: t.file, line: t.line, title: String(t.titles[t.titles.length - 1]) }));
   }
-  // The new tests this command answers for: those of its own test files (proofScope) that it picks by name too (review
-  // round 2: two commands that pick different tests of one file). Round 3 (Codex fred red-proof:3558): a break proof of a
-  // known language reads the same list for its TEST lines, so a pytest proof never asks for the page's new JavaScript tests.
-  const scope = new Set(proofScope(command, testFiles || [], path.relative(repo, cwdHere).replace(/\\/g, '/')));
-  const ownTests = (list) => { const pick = nameFilterOf(command); return (Array.isArray(list) ? list : []).filter((t) => scope.has(t.file) && (!pick || pick(t))); };
   function oneRunList(red, { byBuild = false, greenOutput = '' } = {}) {
     const fresh = ownTests(newTests);
     const titleOf = (t) => String(t.titles[t.titles.length - 1]);
@@ -2990,7 +3042,7 @@ async function main() {
       const target = path.join(repo, c.file);
       const existed = fs.existsSync(target);
       const entry = { file: c.file, existed, backup: `file-${i}` };
-      if (existed) { const buf = fs.readFileSync(target); fs.writeFileSync(path.join(dir, entry.backup), buf); entry.sha = sha(buf); }
+      if (existed) { const buf = fs.readFileSync(target); fs.writeFileSync(path.join(dir, entry.backup), buf); entry.sha = sha(buf); entry.mode = fs.statSync(target).mode & 0o7777; }
       manifest.files.push(entry);
     });
     fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify(manifest, null, 2));

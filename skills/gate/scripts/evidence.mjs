@@ -16,7 +16,7 @@ import { spawnCommand } from './win-command.mjs';
 // 2026-12-15 (owner, 1.5.0 item 46): a suite run on code that changed is stopped and run again on the new code.
 import { runFresh, STALE_KIND, SOURCE_CHANGED as STALE_SOURCE_CHANGED } from './stale-run.mjs';
 // 2026-12-16 (hand-over F32, item 39): a passing local Node run keeps the load record of its tree (rerun-scope.mjs).
-import { loadsFolder, saveLoads } from './rerun-scope.mjs';
+import { loadsFolder, picksTests, saveLoads } from './rerun-scope.mjs';
 // The task's own folder on the test machine (2026-12-06, task-folder.mjs). A copy of this file without the remote tools
 // beside it binds no ssh run, so such a run is refused (lineProblem), never bound to the wrong folder.
 // 2026-12-11 (owner, PR 1 item 3): "Sanad uses the second PC only when I type in plain English that I want it, and only
@@ -479,16 +479,32 @@ function hereOk(spec) {
 // 2026-12-16 (owner, family 54): before each run the tool itself chooses where it goes (place-run.mjs placeRun:
 // measured load of both PCs, no question, no setting). A spec for the second PC that names this PC's command (`here`)
 // runs here when the second PC is busy or does not answer and this PC has room. Returns { spec, placed, fellBack }:
-// `placed` is the one line the run's receipt keeps (null: an ssh spec the check refuses anyway).
+// Round 4 (r4 G1): what runCommand and runChecked refuse before main's first ssh (a bad spec, output inside the repository, a
+// tracked submodule, a line problem): such a spec reads no load, so main's refusal still comes before any ssh.
+function refusedFirst(input, top, remote) {
+  const { executable, args = [], cwd, outputRoot, timeoutMs = 300000 } = input || {};
+  if (typeof executable !== 'string' || !Array.isArray(args) || args.some((a) => typeof a !== 'string') || !path.isAbsolute(String(cwd)) || !path.isAbsolute(String(outputRoot)) || !Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 3600000) return true;
+  try {
+    let out = path.resolve(outputRoot);
+    try { out = fs.realpathSync.native(out); } catch { /* made by the run */ }
+    const rel = path.relative(top, out);
+    if (rel === '' || (!rel.startsWith('..' + path.sep) && rel !== '..' && !path.isAbsolute(rel))) return true;
+    if (/^160000 /m.test(sourceGit(top, ['ls-files', '--stage']))) return true;
+    return Boolean(lineProblem(executable, args, cwd, { toplevel: top }, remote));
+  } catch { return true; }
+}
+// `placed` is the one line the run's receipt keeps (null: an ssh spec the check refuses anyway). Round 4 (r4 f5): a spec
+// with no `here` reads the load too, and waits while the second PC is busy (this PC has no command for it); `stop`: neither
+// PC had room until placeRun's limit, so nothing runs (r4 f4).
 export async function placeSpec(input, { say = () => {}, place = placeRun } = {}) {
   let top = '';
   try { top = fs.realpathSync.native(sourceGit(input.cwd, ['rev-parse', '--show-toplevel'])); } catch { /* not a repository */ }
   const ssh = executableWord(input.executable) === 'ssh';
   const remote = ssh && top ? remoteTarget(input.executable, input.args || [], top) : null;
   if (!ssh) { let task = null; try { task = top ? taskOf(top) : null; } catch { task = null; } return { spec: input, placed: `this PC — ${task ? 'the check names no command for the second PC' : 'no second PC for this task'}`, fellBack: false }; }
-  if (!remote) return { spec: input, placed: null, fellBack: false };
-  if (!hereOk(input)) return { spec: input, placed: `${remote.host} — the check names no command for this PC`, fellBack: false };
-  const p = await place({ host: remote.host, sshArgs: remote.sshArgs, windows: /^[A-Za-z]:[\\/]/.test(remote.repo), ssh: input.executable, cwd: top, say });
+  if (!remote || refusedFirst(input, top, remote)) return { spec: input, placed: null, fellBack: false };
+  const p = await place({ host: remote.host, sshArgs: remote.sshArgs, windows: /^[A-Za-z]:[\\/]/.test(remote.repo), ssh: input.executable, cwd: top, say, onlyThere: !hereOk(input) });
+  if (p.where === 'none') return { spec: input, placed: p.line, fellBack: false, stop: p.why };
   if (p.where === 'there') return { spec: input, placed: p.line, fellBack: false };
   const spec = { ...input, ...input.here };
   delete spec.here;
@@ -710,7 +726,8 @@ async function runChecked({ executable, args = [], cwd, outputRoot, timeoutMs = 
     let suite = false;
     if (!remote && typeof onAccepted === 'function') { try { suite = onAccepted({ runId: receipt.runId, held: Boolean(heldHere) }) === true; } catch { suite = false; } }
     const ownTemp = suite && typeof runTemp === 'string' && path.isAbsolute(runTemp) && fs.existsSync(runTemp);
-    if (!remote && source && !sourceFailure && !process.env.NODE_V8_COVERAGE && /^(?:node|npm|npx|pnpm|yarn)$/.test(executableWord(executable))) { try { loads = loadsFolder(); } catch { loads = ''; } }
+    // Round 4 (r4 f1): a run that picks tests (a name filter) keeps no record: its skipped tests loaded nothing.
+    if (!remote && source && !sourceFailure && !process.env.NODE_V8_COVERAGE && /^(?:node|npm|npx|pnpm|yarn)$/.test(executableWord(executable)) && !picksTests(args)) { try { loads = loadsFolder(); } catch { loads = ''; } }
     const childEnv = ownTemp || loads ? { ...process.env, ...(ownTemp ? { TMPDIR: runTemp, TEMP: runTemp, TMP: runTemp } : {}), ...(loads ? { NODE_V8_COVERAGE: loads } : {}) } : undefined;
     lock = source ? takeLock(receipt, timeoutMs) : null;
     // 2026-12-16 (Codex review PR 113, family 11): on macOS and Linux the command leads its own process group (stopTree).
@@ -1104,7 +1121,12 @@ if (isMain(import.meta.url)) void (async () => {
     const chosen = await placeSpec(input, { say });
     if (chosen.placed && executableWord(input.executable) === 'ssh') say(`PLACED: ${chosen.placed}`);
     let ranSpec = chosen.spec;
-    let result = await fresh({ ...ranSpec, note: say, placed: chosen.placed, ...(chosen.fellBack ? { fellBack: true } : {}) });
+    // Round 4 (r4 f4): neither PC had room until the limit: no run and no receipt (placeRun said the STOPPED line). Exit 2.
+    let result = chosen.stop ? null : await fresh({ ...ranSpec, note: say, placed: chosen.placed, ...(chosen.fellBack ? { fellBack: true } : {}) });
+    if (!result) {
+      ended = { ok: null, exit: null, stopped: 'no free PC' };
+      process.exitCode = 2;
+    } else
     // 2026-12-15 (owner, 1.5.0 item 37): a service this task started on the second PC could not start, so the run was not
     // started. Its one line, and no receipt (no CHECK_COMPLETED, nothing in the output folder): no failed-run record. Exit 2.
     if (result && result.servicesStop) {

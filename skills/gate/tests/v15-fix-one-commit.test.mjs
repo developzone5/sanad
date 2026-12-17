@@ -130,11 +130,11 @@ test('[family 21, E3, E7] the certain case folds; the guard is asked on the old 
   const command = (r.text.match(/^PUSH COMMAND: (.+)$/m) || [])[1];
   // Round 4 (Codex check f10): the top folder is one shell word (quoted when the temp folder has a space).
   assert.equal(command, `git -C ${steps.q(top)} push origin ${one}:refs/heads/feature/three`);
-  // The handed command, run against the temp bare remote: the id is pushed; Sanad sets the upstream the PR guard reads
-  // itself once the push landed (owner audit, item 28: no upstream command is handed over).
+  // The handed command, run against the temp bare remote: the id is pushed; push-check set the upstream the PR guard reads
+  // when it handed the push over (owner audit, item 28: no upstream command is handed over; round 4: set at handover).
   assert.doesNotMatch(r.text, /^UPSTREAM COMMAND: /m, r.text);
+  assert.match(r.text, /^UPSTREAM: set — feature\/three tracks origin\/feature\/three/m, r.text);
   git(repo, ['push', '-q', 'origin', `${one}:refs/heads/feature/three`]);
-  assert.match(sanad.upstreamAfterPush(top), /^UPSTREAM: set — feature\/three now tracks origin\/feature\/three/);
   assert.equal(git(repo, ['rev-parse', '@{u}']), one);
 });
 
