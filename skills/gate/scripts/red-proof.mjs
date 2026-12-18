@@ -191,7 +191,8 @@ import { placeRun } from './place-run.mjs';
 import { syntaxProblem } from './ts-parser.mjs';
 import { titleMatches } from './test-names.mjs';
 import { holdToLimit, heldLine, workerArgs } from './cores.mjs';
-import { cmdLineWord, cmdWordUnsure, unsureText, spawnCommand, commandFor } from './win-command.mjs';
+import { cmdLineWord, cmdWordUnsure, unsureText, commandFor } from './win-command.mjs';
+import { spawnInJob } from './win-job.mjs';
 import { loadsAt, report as scopeReport, scopeItems } from './rerun-scope.mjs';
 
 // runRemote's answer when the test machine did not answer at the sync: the proof runs here (2026-12-06).
@@ -3108,7 +3109,9 @@ async function main() {
       try {
         // 2026-12-12 (owner, PR 110: the npm spawn bug on Windows): npm, npx, pnpm and yarn are .cmd files there, which
         // start only through cmd.exe (win-command.mjs); an .exe and every other platform start as before.
-        child = spawnCommand(argv, { cwd, env, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
+        // 2026-12-17 (owner, item 1 after 1.6.0): on Windows the run starts in a job box (win-job.mjs): what it leaves
+        // behind ends with it, and stopTree's taskkill of the box's wrapper (by its process id) ends the whole box.
+        child = spawnInJob(argv, { cwd, env, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
       } catch (error) { end({ status: null, error }); return; }
       track(child);
       timer = setTimeout(() => { timedOut = true; stopLive(child); }, limitMs);

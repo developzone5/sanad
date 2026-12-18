@@ -256,7 +256,9 @@ const CHECK_ROWS = lines(
   'const fails = [];',
   'try { assert.deepEqual(product.rows(), []); } catch { fails.push(" FAIL  src/rows.test.cjs > refuses unauthorized rows", "AssertionError: expected the rows to deeply equal []"); }',
   'if (process.env.PROOF_ENV_DOWN) { console.log("Unable to connect to any of the specified MySQL hosts"); process.exit(1); }',
-  'if (fails.length && process.env.PROOF_KILL) { process.kill(process.ppid, "SIGKILL"); process.exit(1); }',
+  // 2026-12-17 (CI on PR 115): on Windows the check's parent is the run's job box (win-job.mjs); the proof is the box's parent.
+  'const boxParent = (pid) => { if (process.platform !== "win32") return 0; const r = require("node:child_process").execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; "$($p.Name) $($p.ParentProcessId)"`], { encoding: "utf8" }).trim().split(" "); return /^(box-.*|powershell)\\.exe$/i.test(r[0]) ? Number(r[1]) : 0; };',
+  'if (fails.length && process.env.PROOF_KILL) { process.kill(boxParent(process.ppid) || process.ppid, "SIGKILL"); process.exit(1); }',
   'if (fails.length && !process.env.PROOF_MISS) { console.log(fails.join(String.fromCharCode(10))); process.exit(1); }');
 const ROWS_TEST = lines("it('refuses unauthorized rows', () => {", '  expect(product.rows()).toEqual([]);', '});');
 const ALLOW = { name: 'allow unauthorized rows', file: 'product.cjs', find: 'dep.normalize([])', put: 'dep.normalize(["unauthorized"])', mustFail: ['refuses unauthorized rows'] };

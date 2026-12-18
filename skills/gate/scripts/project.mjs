@@ -27,10 +27,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { isMain } from './is-main.mjs';
-import { lineCommand, lineStop, spawnCommand } from './win-command.mjs';
+import { lineCommand, lineStop } from './win-command.mjs';
+import { spawnInJob, spawnLineInJob } from './win-job.mjs';
 import { readStack, PYTHON_MARKERS } from './stack.mjs';
 import { learningLines } from './learnings.mjs';
 
@@ -718,7 +719,9 @@ function runOnce(command, cwd, timeoutMs, fd) {
     if (stop) { resolve({ code: null, timedOut, stopped, error: stop, ms: 0 }); return; }
     const plain = lineCommand(command, { cwd });
     const options = { stdio: ['ignore', fd, fd], windowsHide: true, detached: process.platform !== 'win32', env: { ...process.env, CI: 'true' } };
-    try { child = plain ? spawnCommand(plain.argv, { ...options, cwd: plain.cwd }) : spawn(command, { ...options, cwd, shell: true }); }
+    // 2026-12-17 (owner, item 1 after 1.6.0): on Windows each try starts in a job box (win-job.mjs): what it leaves
+    // behind ends with it, and stopTree's taskkill of the box's wrapper (by its process id) ends the whole box.
+    try { child = plain ? spawnInJob(plain.argv, { ...options, cwd: plain.cwd }) : spawnLineInJob(command, { ...options, cwd }); }
     catch (e) { resolve({ code: null, timedOut, stopped, error: e.message, ms: 0 }); return; }
     const timer = setTimeout(() => { timedOut = true; stopped = stopTree(child); }, timeoutMs);
     child.on('error', (e) => finish(null, e.message));

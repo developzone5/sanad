@@ -71,8 +71,9 @@ export function busyHere({ cwd = process.cwd(), cpu = loadHereNow, freeMb } = {}
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-// The waits' clock: `clock` is the tests' stand-in, so a test of a wait measures no real time.
-const CLOCK = { now: () => Date.now(), sleep };
+// The waits' clock: `clock` is the tests' stand-in, so a test of a wait measures no real time. 2026-12-17 (Codex on the
+// clock, item 2 after 1.6.0): it only moves forward (performance.now), so a PC clock set forward never ends a wait early.
+const CLOCK = { now: () => performance.now(), sleep };
 /**
  * Where one heavy run goes: { where: 'there'|'here'|'none', why, line }. `host` '' (no second PC): here. `there` and `here`
  * are the tests' stand-ins for loadThere and busyHere. Waits (every `stepMs`) while neither PC has room; round 4 (r4 f4):
@@ -89,12 +90,13 @@ export async function placeRun({ host = '', sshArgs = [], windows = false, ssh =
   let told = false;
   for (;;) {
     const t = await there(sshArgs, { windows, ssh });
-    const after = told ? `; the first free slot, after ${Math.round((clock.now() - started) / 1000)} s of waiting` : '';
-    if (t.answered && !(t.cpu >= BUSY_THERE)) return placed('there', (t.cpu === null ? `${host} answers but its load could not be read, so it counts as not busy` : `${host} is not busy (CPU ${t.cpu}%)`) + after);
+    // Read when the run is placed (Codex on the clock: this PC's own check counts too).
+    const after = () => (told ? `; the first free slot, after ${Math.round((clock.now() - started) / 1000)} s of waiting` : '');
+    if (t.answered && !(t.cpu >= BUSY_THERE)) return placed('there', (t.cpu === null ? `${host} answers but its load could not be read, so it counts as not busy` : `${host} is not busy (CPU ${t.cpu}%)`) + after());
     const why = t.answered ? `${host} is busy (CPU ${t.cpu}%)` : `${host} does not answer`;
     if (!t.answered && onlyThere) return placed('there', `${why}; the check names no command for this PC`);
     const busy = await here({ cwd });
-    if (!busy) return placed('here', `${why}; this PC has room` + after);
+    if (!busy) return placed('here', `${why}; this PC has room` + after());
     if (clock.now() - started > waitMs) {
       const stop = `${why}, and ${busy}, still after ${Math.round(waitMs / 60000)} min`;
       say(`STOPPED: ${stop}; this run stops and does not run on a busy PC. Run it again when one is free.`);

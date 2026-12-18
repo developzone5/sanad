@@ -90,7 +90,10 @@ const WAIT = 1500, STEP = 100;
 // keeps its output open, so the run FAILS with a kept lock.
 const holdsOutput = `require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 12000)'], { stdio: 'inherit', detached: true, cwd: require('os').tmpdir() }); setTimeout(() => process.exit(0), 300);`;
 
-test('round 3: a run whose output stays held after it ended: FAILED, a kept lock names its processes, and the next job releases it once none is alive', async () => {
+// 2026-12-17 (owner, item 1 after 1.6.0): on Windows the run's job box (win-job.mjs) ends the helper with the command, so
+// nothing is left to lock there; v161-win-job.test.mjs proves that side.
+const BOXED = process.platform === 'win32' && 'Windows: the run\'s job box ends the helper with the command, so nothing is left to lock (v161-win-job)';
+test('round 3: a run whose output stays held after it ended: FAILED, a kept lock names its processes, and the next job releases it once none is alive', { skip: BOXED }, async () => {
   dropKept();
   const dir = repo('r3-kept');
   const said = [], limit = 2000;
@@ -140,7 +143,7 @@ test('round 3: a job already waiting counts a kept lock written during its wait'
   } finally { first.parent.kill(); other.kill(); dropKept(); }
 });
 
-test('round 3: a failed receipt write after the run still leaves the kept lock (it is written first)', async () => {
+test('round 3: a failed receipt write after the run still leaves the kept lock (it is written first)', { skip: BOXED }, async () => {
   dropKept();
   const dir = repo('r3-meta');
   const out = path.join(root, 'r3-meta-out');
@@ -247,7 +250,7 @@ test('C11, C10: a timeout stops the whole tree of the command, and this PC is fr
   assert.deepEqual(thisPcFiles(), [], 'this PC is free once the whole tree is gone');
 });
 
-test('C10 (macOS, Linux): a process of its group still running when the command ends: never signalled, the run FAILS and this PC stays locked', { skip: process.platform === 'win32' && 'Windows: no process group; a process left after a normal end cannot be seen there (CI proves this case)' }, async () => {
+test('C10 (macOS, Linux): a process of its group still running when the command ends: never signalled, the run FAILS and this PC stays locked', { skip: process.platform === 'win32' && 'Windows: no process group; the run\'s job box ends a process left after a normal end (v161-win-job)' }, async () => {
   dropKept();
   const dir = repo('c10');
   const pidFile = path.join(root, 'c10-helper.pid');
@@ -265,7 +268,7 @@ test('C10 (macOS, Linux): a process of its group still running when the command 
   } finally { dropKept(); }
 });
 
-test('round 3 (macOS, Linux): a kept lock that cannot be written: the check holds this PC itself until its processes have ended', { skip: process.platform === 'win32' && 'Windows: no process group; a process left after a normal end cannot be seen there (CI proves this case)' }, async () => {
+test('round 3 (macOS, Linux): a kept lock that cannot be written: the check holds this PC itself until its processes have ended', { skip: process.platform === 'win32' && 'Windows: no process group; the run\'s job box ends a process left after a normal end (v161-win-job)' }, async () => {
   dropKept();
   const dir = repo('r3-nokept');
   // A helper in the command's group that ignores a plain stop and ends by itself after 6 s; the command ends at once, and

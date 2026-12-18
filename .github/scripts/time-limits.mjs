@@ -166,6 +166,11 @@ export const TIME_LIMIT_TESTS = [
   ...inTool('skills/gate/tests/v15-fix-recheck-callers.test.mjs',
     '[family 31] the recheck after an early round launches the same seats as that round, the other engine included, on the whole diff since the early pin',
     '[family 31 r2] after an early Big round of four reviewers (a Codex task), the recheck keeps four: its own fresh eyes too'),
+  // 2026-12-17 (item 1 after 1.6.0): the check's command is stopped at 4 s; the held run waits at most 20 s for this PC.
+  ...inTool('skills/gate/tests/v161-win-job.test.mjs',
+    'evidence: a timeout ends a helper whose parent had already ended (taskkill /T cannot reach it)',
+    'the held run (`test-machine-lock.mjs run --`): a helper the command leaves behind is gone when it returns'),
+  { file: 'skills/gate/tests/v161-win-job.test.mjs', title: '[CI PR 115] a boxed run costs under 0.5 s more than a run with no box (the number is printed)', timing: /AssertionError[^\n]*: \d+ ms more per run/ },
 ];
 // The test files that stop a helper process (git, a hook, a script) after a limit. Any test of them can fail on that stop, so
 // these failures are the clock there: the stop itself, named by the runner or the test as a timeout (a measured bound's
@@ -207,6 +212,8 @@ export const HELPER_LIMIT_FILES = [
     'v16-fix-fixture-git.test.mjs', 'v16-fix-review-folder.test.mjs', 'v16-fix-services-folder.test.mjs',
     // 2026-12-17 (round 4 of the Codex review): each stops a helper process (a script, git, a CLI) after a limit.
     'r4-runs.test.mjs', 'r4-try-it.test.mjs', 'v15-fix-r4-flow.test.mjs', 'v16-fix-review-level-r4.test.mjs',
+    // 2026-12-17 (item 1 after 1.6.0): it stops a proof run after a limit.
+    'v161-win-job.test.mjs',
   ].map((n) => 'skills/gate/tests/' + n),
 ];
 export const HELPER_STOPPED = STOPPED;
