@@ -13,6 +13,7 @@ import { holdToLimit, heldLine, workerArgs } from './cores.mjs';
 import { suiteRecordFile, suiteRecorder } from './wait-job.mjs';
 import { taskDirOf, readTask } from './notes-dir.mjs';
 import { spawnInJob } from './win-job.mjs';
+import { bashFirst, bashThere, gitBash } from './git-bash.mjs';
 // 2026-12-15 (owner, 1.5.0 item 46): a suite run on code that changed is stopped and run again on the new code.
 import { runFresh, STALE_KIND, SOURCE_CHANGED as STALE_SOURCE_CHANGED } from './stale-run.mjs';
 // 2026-12-16 (hand-over F32, item 39): a passing local Node run keeps the load record of its tree (rerun-scope.mjs).
@@ -582,9 +583,10 @@ export async function remoteServicesStop(top, { timeoutMs = 300000, note, script
   }
   const labels = said;
   if (!labels.length) return '';
-  const { gitBash } = await import('./git-bash.mjs');
   // Git's tools (git-bash.mjs) go first on PATH only when PATH lacks them, so a PATH that already names them keeps its order.
-  const { exe, tools } = gitBash();
+  let bash;
+  try { bash = gitBash(); } catch (error) { return `REMOTE SERVICES: ${labels.join(', ')} could not be checked — ${error.message}; the run was not started`; }
+  const { exe, tools } = bash;
   const env = { ...process.env };
   const key = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') || 'PATH';
   const same = (p) => path.resolve(p).toLowerCase() === path.resolve(tools).toLowerCase();
@@ -608,8 +610,17 @@ export async function remoteServicesStop(top, { timeoutMs = 300000, note, script
 // with exit 0 while the tree Sanad read at its end differs from the one at its start is "stale" (stale-run.mjs runs it
 // again); `runTemp` (stale-run.mjs runFresh) is then its own temp folder. Other runs: as before.
 // 2026-12-16 (owner, family 54): `placed`, the CLI's placeSpec line (where this run went and why), is kept in the receipt.
+// 2026-12-17 (owner, item A after 1.6.0): "If a receipt cannot be saved, the run says so at once, in one line, with the
+// command that fixes it. Never at push or PR time." A write of the run's own record (its folder, metadata.json) that
+// fails stops the run with one RECEIPT NOT SAVED error; the command line adds the fix and the command to run again.
+const RECEIPT_NOT_SAVED = 'RECEIPT NOT SAVED';
+function saving(where, write) {
+  try { return write(); } catch (error) {
+    throw Object.assign(new Error(`${RECEIPT_NOT_SAVED}: ${where} cannot be written (${(error && error.code) || 'error'}); this run cannot count`), { receiptNotSaved: true });
+  }
+}
 async function runChecked({ executable, args = [], cwd, outputRoot, timeoutMs = 300000, maxBytes, secrets = [], remoteProbe, note, runTemp, onAccepted, placed }, busy, cores = null, heldHere = false) {
-  fs.mkdirSync(outputRoot, { recursive: true });
+  saving(outputRoot, () => fs.mkdirSync(outputRoot, { recursive: true }));
   let source = null, sourceFailure = null, toplevel;
   try { toplevel = fs.realpathSync.native(sourceGit(cwd, ['rev-parse', '--show-toplevel'])); }
   catch { sourceFailure = 'Cannot bind source: cwd is not an accessible Git repository.'; }
@@ -640,11 +651,11 @@ async function runChecked({ executable, args = [], cwd, outputRoot, timeoutMs = 
       } catch { /* no note */ }
     }
   }
-  const runDir = fs.mkdtempSync(path.join(outputRoot, 'check-'));
+  const runDir = saving(outputRoot, () => fs.mkdtempSync(path.join(outputRoot, 'check-')));
   const stdout = evidenceLog(path.join(runDir, 'stdout.log'), { maxBytes, secrets });
   const stderr = evidenceLog(path.join(runDir, 'stderr.log'), { maxBytes, secrets });
   const receipt = { runId: crypto.randomUUID(), executable: redactCommand(executable, secrets), args: args.map(a => redactCommand(a, secrets)), cwd: fs.realpathSync.native(cwd), source, ...(typeof placed === 'string' && placed ? { placed } : {}), startedAt: new Date().toISOString(), status: 'running' };
-  fs.writeFileSync(path.join(runDir, 'metadata.json'), JSON.stringify(receipt, null, 2));
+  saving(runDir, () => fs.writeFileSync(path.join(runDir, 'metadata.json'), JSON.stringify(receipt, null, 2)));
   // 2026-12-16 (family 17, round 3): the source lock is taken right before the command starts (below), so its time counts
   // from the command's start, never from the waits and the services before it.
   let lock = null;
@@ -660,7 +671,8 @@ async function runChecked({ executable, args = [], cwd, outputRoot, timeoutMs = 
       stdout.close(); stderr.close();
       Object.assign(receipt, { completedAt: new Date().toISOString(), nativeExitCode: null, signal: null, reason, status: 'failed',
         stdoutBytes: 0, stderrBytes: 0, stdout: path.join(runDir, 'stdout.log'), stderr: path.join(runDir, 'stderr.log') });
-      fs.writeFileSync(path.join(runDir, 'metadata.json'), JSON.stringify(receipt, null, 2));
+      // Codex review round 1 of PR 2 (note 14): a refused check's record that cannot be saved is said as every other one.
+      saving(runDir, () => fs.writeFileSync(path.join(runDir, 'metadata.json'), JSON.stringify(receipt, null, 2)));
       return { ...receipt, runDir };
     };
     // A source that could not be bound already fails the receipt: only a bound run is read for these lines.
@@ -711,6 +723,16 @@ async function runChecked({ executable, args = [], cwd, outputRoot, timeoutMs = 
     const tell = (line) => { if (typeof note === 'function') { try { note(redactCommand(line, secrets)); } catch { /* a note never fails the check */ } } };
     let runArgs = remote ? withPinnedNode(args, remote, configValue(source.toplevel, 'sanad.remoteNode'), tell) : args;
     if (runArgs !== args) receipt.remote.pinnedNodeFirst = true;
+    // 2026-12-18 (owner): a check that names bash runs in Git's own bash, here (win-job.mjs bashFirst) and on a Windows
+    // second PC (bashThere); with none there the check does not start and one line says so.
+    if (!remote) { try { bashFirst({ argv: [executable, ...args] }); } catch (error) { return refuse(error.message); } }
+    else if (/^[A-Za-z]:[\\/]/.test(remote.repo)) {
+      const head = remote.sshArgs, line = runArgs.slice(head.length).join(' ');
+      const there = await bashThere(line, { ssh: executable, head });
+      // No answer: the same reason as above, so the spec's command for this PC may run instead (hereFallback).
+      if (there.why || there.lost) { freeMachine(); return refuse(there.why ? redactCommand(there.why, secrets) : `Cannot read the code on the test machine (${remote.host}) before the check.`); }
+      if (there.line !== line) runArgs = [...head, there.line];
+    }
     // 2026-12-15 (owner, 1.5.0 items 33 and 34): on macOS, and on any system under the memory floor, the runner gets the
     // worker count (cores.mjs workerArgs; one line says what was applied). The receipt keeps the command as the spec wrote
     // it, and names the words added. Windows and Linux above the floor: no count is handed, as before.
@@ -799,7 +821,7 @@ async function runChecked({ executable, args = [], cwd, outputRoot, timeoutMs = 
     Object.assign(receipt, { completedAt: new Date().toISOString(), nativeExitCode: terminal.code, signal: terminal.signal, reason: failure,
       status: stale ? STALE_KIND : !failure && terminal.code === 0 ? 'passed' : 'failed', stdoutBytes: stdout.bytes, stderrBytes: stderr.bytes,
       stdout: path.join(runDir, 'stdout.log'), stderr: path.join(runDir, 'stderr.log') });
-    fs.writeFileSync(path.join(runDir, 'metadata.json'), JSON.stringify(receipt, null, 2));
+    saving(runDir, () => fs.writeFileSync(path.join(runDir, 'metadata.json'), JSON.stringify(receipt, null, 2)));
     if (loads && receipt.status === 'passed') {
       const line = saveLoads(source.toplevel, loads, source.treeBefore, 0);
       if (!/holds no readable record/.test(line)) tell(line);   // a Node run that ran no test file says nothing
@@ -1069,7 +1091,7 @@ export async function retireTimeouts({ receipt, spec, specArg, script, run = run
   const retired = { ...receipt, status: 'passed', nativeExitCode: 0,
     retired: { files: [...offer.files], firstExitCode: receipt.nativeExitCode, rerunRunId: again.runId, rerunStdout: again.stdout || '', at: new Date().toISOString() } };
   delete retired.runDir;
-  if (receipt.runDir) fs.writeFileSync(path.join(receipt.runDir, 'metadata.json'), JSON.stringify(retired, null, 2));
+  if (receipt.runDir) saving(receipt.runDir, () => fs.writeFileSync(path.join(receipt.runDir, 'metadata.json'), JSON.stringify(retired, null, 2)));
   return { receipt: { ...retired, ...(receipt.runDir ? { runDir: receipt.runDir } : {}) },
     lines: [`RETIRED: ${files} — timed out in the full run and passed when run again alone (rerun receipt ${again.runId}); the check counts as passed, and the final report names it`] };
 }
@@ -1088,7 +1110,10 @@ export function outputIsPiped(fd = 1) {
 }
 // One shell word for Git Bash, as steps.mjs q (2026-12-09, owner: "every path in a printed command is quoted").
 const pathWord = (p) => { const v = String(p).replace(/\\/g, '/'); return /^[A-Za-z0-9_\/.:=,@%+~-]+$/.test(v) ? v : `'${v.replace(/'/g, `'\\''`)}'`; };
-export const pipedLine = (script, specArg) => `PIPED: counted only if the last line, CHECK_COMPLETED {"runId":…, stays in view (| tail keeps it, | head drops it). Or run it alone: node ${pathWord(script)} --spec ${pathWord(specArg)}`;
+// 2026-12-17 (owner, item A after 1.6.0): a pipe that only shows or filters the output (grep, tail, head, cut, ...) is now
+// counted from the run's own record even when its receipt line is gone (transcript-scan.js cutReceipt); a pipe into any
+// other program is not. The line says so, and still ends with the command to run alone.
+export const pipedLine = (script, specArg) => `PIPED: counted from this run's own record when the pipe only shows or filters the output (grep, tail, head, cut); a pipe into another program is not counted. Or run it alone: node ${pathWord(script)} --spec ${pathWord(specArg)}`;
 
 // 2026-12-16 (Codex review PR 113, family 13): the command line runs in a function, not as a top-level await, so this
 // module has finished loading when the suite's record is looked up through sanad.mjs (ranSuite), which imports this module:
@@ -1159,7 +1184,8 @@ if (isMain(import.meta.url)) void (async () => {
     // Only test timeouts, in test files this task does not touch: the tool reruns them alone at once (retireTimeouts,
     // 2026-11-30); a passing rerun retires them. Any error leaves the first receipt and its exit as they were.
     let retire = null;
-    try { retire = await retireTimeouts({ receipt: result, spec: ranSpec, specArg: process.argv[3], script: path.resolve(process.argv[1]).replace(/\\/g, '/'), note: say }); } catch { retire = null; }
+    // 1.6.2 (Codex review round 2 of PR 2): a record that cannot be saved is said at once (the catch below), never swallowed.
+    try { retire = await retireTimeouts({ receipt: result, spec: ranSpec, specArg: process.argv[3], script: path.resolve(process.argv[1]).replace(/\\/g, '/'), note: say }); } catch (e) { if (e && e.receiptNotSaved) throw e; retire = null; }
     if (retire && retire.receipt.status === 'passed') result = retire.receipt;
     // 2026-12-16 (Codex review PR 113, family 3, round 2): no failure counts as old; a failed suite of the task (a wait
     // record is named for it) gets the one OLD FAILURES NOT CHECKED line (old-failures.mjs), and stays failed.
@@ -1179,6 +1205,10 @@ if (isMain(import.meta.url)) void (async () => {
     process.exitCode = result.status === 'passed' ? 0 : result.nativeExitCode || 1;
     }   // 2026-12-15 (owner, 1.5.0 item 46): the end of a run that ended on its own code
     }   // 2026-12-15 (owner, 1.5.0 item 37): the end of the run that was started
-  } catch (error) { process.stderr.write('CHECK_FAILED ' + redact(error.message) + '\n'); process.exitCode = 1; }
+  } catch (error) {
+    // Item A (2026-12-17): a record that could not be saved names the fix and the command to run again, in its one line.
+    const fix = error && error.receiptNotSaved ? `. Fix: make that folder writable, or set the spec's outputRoot to a folder outside the repository that you can write, then run it again: node ${pathWord(path.resolve(process.argv[1]))} --spec ${pathWord(process.argv[3])}` : '';
+    process.stderr.write('CHECK_FAILED ' + redact(error.message) + fix + '\n'); process.exitCode = 1;
+  }
   finally { if (record) record.done(ended); }
 })();

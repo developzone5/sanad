@@ -1635,28 +1635,59 @@ function checkReceipt(block, entry) {
 // `CHECK_COMPLETED {"runId":"<id>"`: the receipt is then read from the run's own record, as run-steps.mjs checkedReceipt
 // does (the spec's outputRoot, check-*/metadata.json with that runId), and judged by the whole logs the record names, not by
 // the cut text. No record, another runId, or an unreadable log: no credit, as before.
+// 2026-12-17 (owner, item A after 1.6.0): "A check run saves its receipt by itself, for the exact tree it ran on, no
+// matter how the caller pipes, filters or shortens the output, and no matter whether it ran on this PC or on the second
+// PC." In this session `evidence.mjs --spec … | grep -oE '"status"…'` dropped the whole receipt line, so a passing run
+// on the second PC was not counted and was run again. A filtered run whose output shows no runId is read from the one
+// run record of its spec's output folder that started after the command was given (`from`, the tool call's own time)
+// and ended before its result came (`to`), as a proof's run record is (proofRunRecord); a rerun of timed-out files that
+// the first run's record names (retired.rerunRunId) is part of that run, and a stale run is none. No times, no record, or two such runs: no
+// credit, as before. The record is evidence.mjs's own, judged by its whole logs as above: same tree, same rules.
 const CUT_RECEIPT = /^CHECK_COMPLETED \{"runId":"([a-f0-9-]{36})"/im;
-function cutReceipt(block, entry, spec, cwd) {
+function cutReceipt(block, entry, spec, cwd, from = '', to = '') {
   const m = CUT_RECEIPT.exec(resultText(block, entry));
-  if (!m || !spec) return null;
-  let root;
+  if (!spec) return null;
+  const lo = Date.parse(from || ''), hi = Date.parse(to || '');
+  if (!m && !(Number.isFinite(lo) && Number.isFinite(hi))) return null;
+  let root, specOf;
   try {
     const file = path.resolve(String(cwd || '.'), spec);
-    root = JSON.parse(fs.readFileSync(file, 'utf8')).outputRoot;
+    specOf = JSON.parse(fs.readFileSync(file, 'utf8'));
+    root = specOf.outputRoot;
     if (typeof root !== 'string' || !root) return null;
     root = path.resolve(path.dirname(file), root);
+    if (typeof specOf.cwd === 'string') specOf.cwd = path.resolve(path.dirname(file), specOf.cwd);
   } catch { return null; }
   let names = [];
   try { names = fs.readdirSync(root).filter((n) => n.startsWith('check-')); } catch { return null; }
+  const metas = [];
   for (const n of names) {
-    let meta, logs;
-    try { meta = JSON.parse(fs.readFileSync(path.join(root, n, 'metadata.json'), 'utf8')); } catch { continue; }
-    if (!meta || meta.runId !== m[1]) continue;
+    try { const meta = JSON.parse(fs.readFileSync(path.join(root, n, 'metadata.json'), 'utf8')); if (meta && typeof meta === 'object') metas.push(meta); } catch { /* not a record */ }
+  }
+  let runs;
+  if (m) runs = metas.filter((meta) => meta.runId === m[1]);
+  else {
+    // A run its own code changed under (status "stale", evidence.mjs runFresh) printed no receipt and ran again: not this run's result.
+    // Codex review round 1 of PR 2 (notes 6, 7): the record must be of this spec's own command (the same program,
+    // arguments and folder: two specs may share one output folder), and lie wholly between the call and its result, with
+    // no slack (both times come from this PC's clock), so a run that ended just before this call is never its result.
+    const low = (v) => String(v || '').replace(/\\/g, '/').toLowerCase();
+    const sameCommand = (meta) => meta.executable === specOf.executable && JSON.stringify(meta.args) === JSON.stringify(specOf.args) && low(meta.cwd) === low(specOf.cwd);
+    const inside = metas.filter((meta) => { const s = Date.parse(meta.startedAt || ''), e = Date.parse(meta.completedAt || ''); return meta.status !== 'stale' && sameCommand(meta) && s >= lo && e >= s && e <= hi; });
+    const reruns = new Set(inside.map((meta) => meta.retired && meta.retired.rerunRunId).filter(Boolean));
+    runs = inside.filter((meta) => !reruns.has(meta.runId));
+    if (runs.length !== 1) return null;
+  }
+  for (const meta of runs) {
+    let logs;
     const r = receiptLine('CHECK_COMPLETED ' + JSON.stringify(meta));
     if (!r) return null;
-    try { logs = fs.readFileSync(String(meta.stdout), 'utf8') + '\n' + fs.readFileSync(String(meta.stderr), 'utf8'); } catch { return null; }
+    // Codex review round 1 of PR 2 (note 13): a run whose timed-out files passed when run again alone (retired) is judged
+    // by that rerun's own output, as its receipt says; only for a run read from its record with no runId shown.
+    const own = !m && meta.retired && typeof meta.retired.rerunStdout === 'string' && meta.retired.rerunStdout ? [meta.retired.rerunStdout] : [meta.stdout, meta.stderr];
+    try { logs = own.map((f) => fs.readFileSync(String(f), 'utf8')).join('\n'); } catch { return null; }
     const seen = !r.passedRecord || verifyFailed(logs, false, true) ? 'failed' : noTestRan(logs) ? 'none' : 'passed';
-    return { key: r.key, outcome: seen, record: r.record };
+    return { key: r.key, outcome: seen, record: r.record, ...(!m ? { window: true } : {}) };
   }
   return null;
 }
@@ -3473,7 +3504,7 @@ function settle(st, rec, blk, entry) {
     // Review by Codex (2026-12-08): a display tail can keep the whole receipt line and drop every test line, so the shown
     // text cannot tell a run that tested nothing. A decorated run is judged by its record's whole logs first (cutReceipt
     // reads a whole line too); the shown text only when the record cannot be read.
-    const receipt = !rec.evidence ? null : rec.evidenceDecorated ? cutReceipt(blk, entry, rec.evidenceSpec, rec.evidenceDir) || checkReceipt(blk, entry) : checkReceipt(blk, entry);
+    const receipt = !rec.evidence ? null : rec.evidenceDecorated ? cutReceipt(blk, entry, rec.evidenceSpec, rec.evidenceDir, outcome === 'pending' ? '' : rec.at, doneAt) || checkReceipt(blk, entry) : checkReceipt(blk, entry);
     // A decorated run (output sent to a file, cut by a tail) may show no receipt line: no credit, not a failure.
     // 2026-12-15 (owner, 1.5.0 item 37): a run on the second PC that evidence.mjs never started because a service of the
     // task could not start (its one line "REMOTE SERVICES: … the run was not started", and no receipt: nothing ran) is no
@@ -3557,7 +3588,9 @@ function settleCheck(st, rec, receipt, checkOutcome, green, doneAt = '', how = {
         if (receipt) {
           const source = receipt.record.source || {};
           const slash = (v) => typeof v === 'string' ? v.replace(/\\/g, '/') : '';
-          res.passingReceipts.push({ toplevel: slash(source.toplevel), treeBefore: String(source.treeBefore || ''), treeAfter: String(source.treeAfter || ''), cwd: slash(receipt.record.cwd), seq: rec.verifySeq });
+          // Item A (Codex review round 1 of PR 2, note 9): a pass read from the run's own record, with no receipt line in the
+          // output, is marked `window`: the gate's tools that pair each pass with a receipt line the session shows skip it.
+          res.passingReceipts.push({ toplevel: slash(source.toplevel), treeBefore: String(source.treeBefore || ''), treeAfter: String(source.treeAfter || ''), cwd: slash(receipt.record.cwd), seq: rec.verifySeq, ...(receipt.window ? { window: true } : {}) });
         }
         if (rec.verifySeq > res.lastVerify) {
           res.lastVerify = rec.verifySeq;
@@ -3607,7 +3640,9 @@ function helperCheck(blk, entry) {
   fillToolRecord(rec, blk, entry, 0, false);
   if (!rec.evidence && !rec.proof) return null;
   // checkId (2026-12-11, owner, PR 1 item 5): a worker's pass clears the same check's earlier failure for the stop gate.
-  return { verifyKey: rec.verifyKey, command: rec.command, evidence: !!rec.evidence, evidenceDecorated: !!rec.evidenceDecorated, proof: rec.proof || null, hidden: rec.hidden || null, checkId: rec.checkId || '' };
+  // 1.6.2 (Codex review round 1 of PR 2, note 12): a filtered run keeps its spec and folder, so it is read from its own record.
+  return { verifyKey: rec.verifyKey, command: rec.command, evidence: !!rec.evidence, evidenceDecorated: !!rec.evidenceDecorated, proof: rec.proof || null, hidden: rec.hidden || null, checkId: rec.checkId || '',
+    ...(rec.evidenceDecorated ? { evidenceSpec: rec.evidenceSpec || '', evidenceDir: rec.evidenceDir || '' } : {}) };
 }
 
 const HELPER_TOOL = /"name":"(?:Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell)"/;
@@ -3679,7 +3714,8 @@ function creditHelperCheck(st, check, at) {
   if (r.background) return;
   const s = ++st.seq;
   const rec = { ...emptyRecord(false), at: String(at || ''), verifySeq: s + 0.001, verifyKey: check.verifyKey, command: check.command, evidence: check.evidence !== false, evidenceDecorated: !!check.evidenceDecorated,
-    ...(check.proof ? { proof: check.proof } : {}), ...(check.hidden ? { hidden: check.hidden } : {}), ...(check.checkId ? { checkId: check.checkId } : {}) };
+    ...(check.proof ? { proof: check.proof } : {}), ...(check.hidden ? { hidden: check.hidden } : {}), ...(check.checkId ? { checkId: check.checkId } : {}),
+    ...(check.evidenceSpec ? { evidenceSpec: check.evidenceSpec, evidenceDir: check.evidenceDir || '' } : {}) };
   const toolUseResult = { ...(r.exit !== null && r.exit !== undefined ? { exitCode: r.exit } : {}), ...(r.interrupted ? { interrupted: true } : {}) };
   settle(st, rec, { type: 'tool_result', content: r.text, is_error: r.isError }, { timestamp: r.at, toolUseResult });
 }

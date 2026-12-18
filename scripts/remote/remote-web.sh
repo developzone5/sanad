@@ -165,7 +165,7 @@ for p in $ports; do
   if listening_here "$p"; then echo "PORT-BUSY: port $p on this machine is in use, not by this script's link. Find it and ask the user before stopping it."; exit 9; fi
 done
 
-sync=$(bash "${REMOTE_WEB_SYNC:-$here/remote-sync.sh}" --project 2>&1); code=$?
+sync=$("$BASH" "${REMOTE_WEB_SYNC:-$here/remote-sync.sh}" --project 2>&1); code=$?
 synced=$(printf '%s\n' "$sync" | grep -m1 '^SYNCED ' || true)
 [ "$code" = 0 ] && [ -n "$synced" ] || { printf '%s\n' "$sync" | grep -m1 . || echo "FAILED: the sync printed nothing"; exit $([ "$code" = 0 ] && echo 1 || echo "$code"); }
 
@@ -177,7 +177,7 @@ flags=()
 ready=""
 if [ ${#flags[@]} -gt 0 ]; then
   # 2026-12-02: a browser check waits at most 60 s for the container engine (test 7 waited 240 s for nothing).
-  pre=$(PREFLIGHT_WAIT_SECONDS="${PREFLIGHT_WAIT_SECONDS:-60}" bash "${REMOTE_WEB_PREFLIGHT:-$here/remote-preflight.sh}" "${flags[@]}" --hold "$hold" 2>&1); code=$?
+  pre=$(PREFLIGHT_WAIT_SECONDS="${PREFLIGHT_WAIT_SECONDS:-60}" "$BASH" "${REMOTE_WEB_PREFLIGHT:-$here/remote-preflight.sh}" "${flags[@]}" --hold "$hold" 2>&1); code=$?
   ready=$(printf '%s\n' "$pre" | grep -m1 '^READY ' || true)
   if [ "$code" != 0 ] || [ -z "$ready" ]; then
     [ -n "$pre" ] && printf '%s\n' "$pre" || echo "FAILED: the preflight printed nothing"

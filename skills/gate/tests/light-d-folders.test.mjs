@@ -68,6 +68,8 @@ const NO_REPO = {
   'behaviours.mjs': 'reads only the notes folder it is given (the behaviour list)',
   'promises.mjs': 'check reads only the notes folder it is given (its brief form, which reads a repository, takes --repo)',
   'split.mjs': 'the plan-stop save reads and writes only the notes folder (its handover form, which reads a repository, takes --repo)',
+  // 1.6.2 item C: run-parts.mjs reads no file or folder; it orders the parts its --parts value names.
+  'run-parts.mjs': 'reads nothing: it orders the parts it is given',
 };
 
 function commandLines() {

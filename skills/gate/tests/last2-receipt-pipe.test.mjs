@@ -11,6 +11,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { bashEnv, gitBash } from '../scripts/git-bash.mjs';
 
 const script = fileURLToPath(new URL('../scripts/evidence.mjs', import.meta.url));
 const hooks = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'hooks');
@@ -41,7 +42,7 @@ fs.writeFileSync(spec, JSON.stringify({ executable: process.execPath, args: ['no
 // The command as the builder types it: the plugin's own evidence.mjs by its absolute path, the one the gate credits.
 const typed = `node ${slash(script)} --spec ${slash(spec)} 2>&1 | tail -4 | cut -c1-300`;
 const line = `"${slash(process.execPath)}" "${slash(script)}" --spec "${slash(spec)}"`;
-const bash = (cmd, env = {}) => spawnSync('bash', ['-c', cmd], { encoding: 'utf8', windowsHide: true, env: { ...process.env, ...env } });
+const bash = (cmd, env = {}) => spawnSync(gitBash().exe, ['-c', cmd], { encoding: 'utf8', windowsHide: true, env: { ...bashEnv(), ...env } });
 
 let k = 0;
 function scanOf(command, output) {

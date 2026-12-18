@@ -37,6 +37,7 @@ import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { spawnCommand, findWindowsCommand, commandFor } from './win-command.mjs';
+import { bashFirst } from './git-bash.mjs';
 
 // The box, in C# 5 (the compiler every Windows has: .NET Framework 4's csc.exe, also what PowerShell's Add-Type uses):
 // a job that ends its processes when its last handle closes, with this process in it (the handle is kept in a static
@@ -269,9 +270,17 @@ export function jobLaunch(what, options = {}, { platform = process.platform, fin
   };
 }
 
+// 2026-12-18 (owner): a command that names bash finds Git's own bash first, never the WSL launcher (git-bash.mjs bashFirst,
+// which throws its one line when there is none); every other command keeps the caller's options as they are.
+function withGitBash(what, options) {
+  const given = options.env || process.env, { argv, env } = bashFirst(what, given);
+  return { argv, options: env === given ? options : { ...options, env } };
+}
+
 /** spawnCommand(argv, options) inside a job box on Windows (jobLaunch); as before elsewhere. `windowsVerbatimArguments`:
  *  argv is a program and a command line already quoted for it (cmd.exe /d /s /c "..."), started as given. */
-export function spawnInJob(argv, options = {}) {
+export function spawnInJob(words, given = {}) {
+  const { argv, options } = withGitBash({ argv: words }, given);
   const box = jobLaunch({ argv }, options);
   if (!box) return spawnCommand(argv, options);
   const { windowsVerbatimArguments, shell, ...rest } = options;
@@ -279,7 +288,8 @@ export function spawnInJob(argv, options = {}) {
 }
 
 /** spawn(line, { shell: true, ...options }) inside a job box on Windows (jobLaunch); as before elsewhere. */
-export function spawnLineInJob(line, options = {}) {
+export function spawnLineInJob(line, given = {}) {
+  const { options } = withGitBash({ line }, given);
   const box = jobLaunch({ line }, options);
   if (!box) return spawn(line, { ...options, shell: true });
   const { shell, ...rest } = options;

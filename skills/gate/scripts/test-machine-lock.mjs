@@ -317,9 +317,10 @@ export async function launchOf(list, { platform = process.platform, env = proces
   if (list.length > 1) return pick(list, cwd);
   const wrapper = wc && wc.wrapperLine ? wc.wrapperLine(list[0], { platform, env, cwd, ...(resolve ? { resolve } : {}) }) : null;
   if (wrapper) return pick(wrapper.argv, wrapper.cwd);
-  let bash = { exe: 'bash' }, bashEnv = env;
-  try { const gb = await import('./git-bash.mjs'); bash = gb.gitBash(); bashEnv = gb.bashEnv(env); } catch { /* plain bash */ }
-  return { file: bash.exe, args: ['-c', list[0]], verbatim: false, cwd, env: bashEnv };
+  // 2026-12-18 (owner): on Windows never a bare `bash` (it can be the WSL launcher): no Git Bash, no start.
+  let gb = null;
+  try { gb = await import('./git-bash.mjs'); } catch { if (process.platform === 'win32') throw new Error('git-bash.mjs is not beside this file, so Git Bash cannot be found'); }
+  return { file: gb ? gb.gitBash().exe : 'bash', args: ['-c', list[0]], verbatim: false, cwd, env: gb ? gb.bashEnv(env) : env };
 }
 
 /**
@@ -340,7 +341,8 @@ export async function runHeld(words, { waitMs, stepMs, say = (l) => process.stde
     // or under the memory floor its runner gets the worker count (workerArgs). A process already held (a step of a held
     // round) costs nothing. cores.mjs is copied beside this file to the test machine; without it the command runs as before.
     const held = await holdCores(say);   // first: SANAD_CORES goes into the environment launchOf copies
-    const how = await launchOf(list);
+    let how;
+    try { how = await launchOf(list); } catch (e) { say(`TEST MACHINE: the command could not start (${e.message})`); return 127; }
     if (held && held.workers) {
       const plan = held.workerArgs([how.file, ...how.args], held.workers, { held: held.held });
       say(plan.line);

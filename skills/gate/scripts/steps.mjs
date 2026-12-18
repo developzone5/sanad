@@ -232,13 +232,23 @@ const textLane = (f) => f.lane === 'text' || f.lane === 'tiny';
 // line says what it waits for, since when, and how long that job took last time. It updates in place, not as new lines. A
 // job that passes twice its last time is named as "slow" with the one command to look at it. Nothing is stopped by this
 // rule." The step that starts a job the session will wait on names the wait command and the line it prints.
+// 2026-12-17 (owner, a general rule): "Sanad never waits in the foreground for a CI run, a remote check or a review while
+// another part of the task is ready to move; the wait goes to the background and the next ready part starts at once."
+// Printed with the wait command, with the parts of a split task, and with the CI wait after the push.
+export const NO_FOREGROUND_WAIT = 'never wait in the foreground for a CI run, a remote check or a review while another part of the task is ready to move: the wait goes to the background and the next ready part starts at once';
 export const waitStatusText = (c, job, mark) => {
   const wait = `${tool(c, 'wait-job.mjs')} "<its output file>" --job ${job} --repo ${p(c.repo)}`;
-  return `waiting on it: ${mark ? `right after you start it, note its start once: ${wait} --started; then ` : ''}each time you wait, run ${wait} (Bash timeout 600000; run it again while it says the job still runs). Past one minute of waiting each call prints one WAITING line (what it waits for, since when, how long it took last time), and a SLOW line with the one command to look at it once it has run twice its last time: show the WAITING line as your one progress line and update it in place each minute, never as a new line. Nothing is stopped by it`;
+  return `waiting on it: ${mark ? `right after you start it, note its start once: ${wait} --started; then ` : ''}each time you wait, run ${wait} (Bash timeout 600000; run it again while it says the job still runs); ${NO_FOREGROUND_WAIT}. Past one minute of waiting each call prints one WAITING line (what it waits for, since when, how long it took last time), and a SLOW line with the one command to look at it once it has run twice its last time: show the WAITING line as your one progress line and update it in place each minute, never as a new line. Nothing is stopped by it`;
 };
 const ciLine = (f) => (!textLane(f) && f.suite.ciAnswer && f.suite.ciAnswer.line ? [{ text: f.suite.ciAnswer.line, plain: true }] : []);
 // 2026-12-16 (Codex review PR 113, family 3): the old-failure credit is gone. A failing suite stays failed, as on main.
 export const OLD_FAILURE_STEP = () => 'if the suite fails: it stays failed and blocks, whichever test fails; fix it, then run it again';
+// 2026-12-17 (owner, D3 of the task after 1.6.0): "twice in this run the session tried to edit a file with a shell command
+// and the policy guard refused it. The guard is right; the wasted try is the fault. Make the first try right: state the
+// Edit-tool-only rule in the build step's own text that `next` prints, so no shell edit is attempted. No new check, no wait
+// added." Printed by the build step and by each fix round.
+export const EDIT_TOOL_ONLY = 'change a tracked file only with the Edit tool (a new file: the Write tool), never with a shell command (sed, node -e, a > or >> redirect, a heredoc, tee): the guard refuses a shell write, and the refused try is time lost';
+export const PARTS_WHY = `only when the plan has more than one part (a PR, or a piece of one): give each part the files it touches, from the places list; show its ▸ parts line to the owner as it is and ask nothing; start each part of "running now" at once, each in its own git work tree (the START PART line), and a waiting part only once the part it waits for has its commit: after each part's commit run it again with --done "<the parts with a commit, the newest last>"; ${NO_FOREGROUND_WAIT}`;
 const suiteLines =(c, f) => (f.suite.ci
   ? [...ciLine(f), { text: textLane(f) ? TEXT_NO_SUITE : `left to CI: ${f.suite.ci}`, plain: true },
     ...(f.suite.focused ? [] : [{ text: `the focused tests, once, through the evidence helper, on this tree: ${f.suite.focusedRun || `first name the test command: ${tool(c, 'sanad.mjs')} start --repo ${p(c.repo)} --notes ${p(c.notes)} --side <name> -- <test command>`}`, plain: true },
@@ -576,6 +586,11 @@ export const STEPS = [
       ...(f.splitTask && f.splitTask.pr > 0
         ? [{ text: `no size record of this PR yet: run size for this PR (PR ${f.splitTask.pr} of the split task), on its own branch; the split is saved already`, plain: true }]
         : withNote({ text: `${tool(c, 'split.mjs')} --notes ${p(c.notes)} --prs <N> --current 1 --lines "1=T1,T2;2=T3"` }, 'only when the plan has more than one PR: it saves "this task has N PRs, PR k is the current one" and sets aside the lines of the other PRs; checks, places and reviews then work on the current PR only')),
+      // 2026-12-17 (owner, item C after 1.6.0): "Sanad itself splits the work into parts by the files each part touches,
+      // starts every part that shares no file with a running part at once in its own work tree, and holds only the parts
+      // that overlap until the part they wait for has its commit. It tells the owner in one line what runs now and what
+      // waits, and asks nothing."
+      ...withNote({ text: `${tool(c, 'run-parts.mjs')} --parts "1=<files of part 1>;2=<files of part 2>"` }, PARTS_WHY),
       // 2026-12-08 (owner, last fix part 2, A2; test 11 problem 1): the plan names each place it fixes and each place with
       // the same fault it leaves, from places.md (plan-places.mjs planFacts, passed by sanad.mjs as f.plan), and saves them.
       ...planLines(c, f),
@@ -613,6 +628,7 @@ export const STEPS = [
   { id: 'tests-fix', loop: 'Step 3, items 1-2', lanes: ALL,
     done: (f) => f.git.ahead > 0 || f.git.changed,
     lines: (c, f) => [...designChangeLines(c), { text: 'write the fix of the rule in every place that shares it: each place on the list and any other with that rule or data', plain: true },
+      { text: EDIT_TOOL_ONLY, plain: true },
       // 2026-12-15 (owner, 1.5.0 item 43): a full behaviour list starts two workers together; else one line says why not.
       ...(twoWorkers(f) ? twoWorkerLines(c, f) : [oneWorkerLine(f)]),
       // 2026-12-15 (owner, 1.5.0 item 44): the review starts on the first passing commit, not on the last test.
@@ -727,6 +743,7 @@ export const STEPS = [
       const hold = proofHold(f, { notes: !earlyReading(f) });
       return [
         ...designChangeLines(c),
+        { text: EDIT_TOOL_ONLY, plain: true },
         ...(f.git.clean ? [] : [{ text: `git -C ${p(c.repo)} status --short   (commit the fix batch first)`, plain: true }]),
         ...(f.checks.beforeProof ? [] : [{ text: preReview(c, ' --before-proof') }]),
         ...(hold ? [{ text: `the proof and the re-check wait: ${hold}`, plain: true }] : [
@@ -820,7 +837,7 @@ export const STEPS = [
   { id: 'after-push', loop: 'Step 5', lanes: ALL, when: (f) => f.pushed === true,
     done: () => false,
     lines: (c) => [
-      { text: `${tool(c, 'pr-watch.mjs')} --repo ${p(c.repo)}`, background: true },
+      ...withNote({ text: `${tool(c, 'pr-watch.mjs')} --repo ${p(c.repo)}`, background: true }, NO_FOREGROUND_WAIT),
       { text: `${tool(c, 'review-brief.mjs')} --drop-pins --notes ${p(c.notes)} --repo ${p(c.repo)}` },
       { text: `${tool(c, 'review-score.mjs')} --log` },
       { text: `${tool(c, 'guard-score.mjs')}` },

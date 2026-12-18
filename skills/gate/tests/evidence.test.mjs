@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { spawnSync, execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { runCommand, assertHttp, withCleanup, evidenceLog, redact, rerunSuggestion } from '../scripts/evidence.mjs';
 
@@ -207,7 +207,7 @@ const vitestSpec = web => ({ executable: process.execPath, args: ['node_modules/
 // `alone`: how the stand-in answers the slow file run alone, under the suite's own timeout. 'pass': it passes (load
 // noise); 'fail': it times out again (a real failure); 'slow': it passes only with a 60 s limit (a slowdown this change
 // caused, review 2026-11-30); 'skip': exit 0 with the test skipped (review 2026-11-30).
-function timeoutCase(label, alone) {
+function timeoutCase(label, alone, env = process.env) {
   const { web } = taskRepo();
   // A stand-in for vitest: the full run fails by the timeout; asked for that file alone, it answers as `alone` says.
   fs.mkdirSync(path.join(web, 'node_modules', 'vitest'), { recursive: true });
@@ -224,8 +224,9 @@ else { process.stdout.write(${JSON.stringify(vitestOut([{ file: SLOW }]))}); pro
   fs.mkdirSync(folder, { recursive: true });
   const specArg = folder.replace(/\\/g, '/') + '/frontend-full.json';
   fs.writeFileSync(specArg, JSON.stringify(vitestSpec(web)));
-  const out = spawnSync(process.execPath, [script, '--spec', specArg], { encoding: 'utf8', windowsHide: true });
+  const out = spawnSync(process.execPath, [script, '--spec', specArg], { encoding: 'utf8', windowsHide: true, env });
   const lines = out.stdout.trim().split(/\r?\n/);
+  if (env !== process.env) return { out, lines };
   const receipt = JSON.parse(lines.at(-1).replace(/^CHECK_COMPLETED /, ''));
   // The stop hook's own scanner, on the session as it would read it.
   const scan = createRequire(import.meta.url)('../../../hooks/lib/transcript-scan.js');
@@ -240,6 +241,24 @@ else { process.stdout.write(${JSON.stringify(vitestOut([{ file: SLOW }]))}); pro
   try { scanned = scan.scanTranscript(file); } finally { if (state !== undefined) process.env.SANAD_STATE_DIR = state; }
   return { out, lines, receipt, scanned, web, rerunSpec: specArg.replace('frontend-full.json', 'frontend-full-rerun-timeouts.json') };
 }
+
+// 1.6.2 (Codex review round 2 of PR 2): the retired record that cannot be saved is said at once, with its fix, as any
+// other record (item A: "If a receipt cannot be saved, the run says so at once, in one line, with the command that fixes it").
+test('CLI: a retired record that cannot be saved says RECEIPT NOT SAVED with its fix; the check does not count as passed', () => {
+  const preload = path.join(root, 'full-disk-on-retire.mjs');
+  fs.writeFileSync(preload, `import fs from 'node:fs';
+const real = fs.writeFileSync;
+fs.writeFileSync = function (file, data, ...rest) {
+  if (String(file).endsWith('metadata.json') && String(data).includes('"retired"')) throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+  return real.call(this, file, data, ...rest);
+};\n`);
+  const { out } = timeoutCase('retire-unsaved', 'pass', { ...process.env, NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` });
+  assert.notEqual(out.status, 0, out.stdout);
+  const said = (out.stdout + out.stderr).split(/\r?\n/).filter((l) => /RECEIPT NOT SAVED/.test(l));
+  assert.equal(said.length, 1, out.stdout + out.stderr);
+  assert.match(said[0], /^CHECK_FAILED RECEIPT NOT SAVED: .* cannot be written \(ENOSPC\); this run cannot count\. Fix: .* then run it again: node /);
+  assert.ok(!/^RETIRED: /m.test(out.stdout), 'nothing is retired');
+});
 
 test('CLI: a timeout in a test file the task does not touch that passes when run again alone is retired by the tool; no CHECK RETIRED line is asked', () => {
   const { out, lines, receipt, scanned, web, rerunSpec } = timeoutCase('pass', 'pass');

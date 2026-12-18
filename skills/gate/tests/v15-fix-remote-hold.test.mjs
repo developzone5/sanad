@@ -169,13 +169,16 @@ test('[r2 preflight:217] READY never comes after the hold ended: the hold is wri
   const s = setup();
   try {
     s.container('db', 'exited 0 -');
-    fs.writeFileSync(path.join(s.bin, 'on-up'), 'sleep 4\n');
+    // 2026-12-18 (owner): measured from the moment the service was up, written down by this same run, never from a later
+    // Date.now(): on a busy PC the script's own last steps took more than the 2 seconds allowed.
+    const upFile = path.join(s.bin, 'up-at').replace(/\\/g, '/');
+    fs.writeFileSync(path.join(s.bin, 'on-up'), `sleep 4\ndate +%s > "${upFile}"\n`);
     const r = s.bash('remote-preflight.sh', ['--db', '--hold', '1']);
-    const end = Date.now();
     assert.equal(r.code, 0, r.out);
+    const up = Number(fs.readFileSync(upFile, 'utf8')) * 1000;
     const last = askedTimes(s).pop();
     assert.ok(last && last.until, r.out);
-    assert.ok(Date.parse(last.until) >= end + 60000 - 2000, `the last hold asked for (${last.until}) runs a minute from READY (${new Date(end).toISOString()})`);
+    assert.ok(up > 0 && Date.parse(last.until) >= up + 60000, `the last hold asked for (${last.until}) runs a minute from the service being up (${new Date(up).toISOString()})`);
   } finally { s.done(); }
 });
 

@@ -162,13 +162,16 @@ function rsyncUse(ws) {
 }
 /** git's words after `git` (`env`: a GIT_CONFIG*, GIT_SSH* or GIT_PROXY* variable is set on the line). '' when the command
  *  reaches no remote, or only one by its plain name or a local path, with no setting that rewrites it. */
-function gitUse(ws, env) {
+// `named`: each plain name the command reaches by ({ name, dirs: the -C folders before it }), for decide() to read.
+function gitUse(ws, env, named = []) {
   const NET = 'git to a remote that is not a plain name';
   const urlSetting = (w) => GIT_URL_KEY.test(w.split('=')[0]);
   let i = 0, global = false;
+  const dirs = [];
   for (; i < ws.length && ws[i].w.startsWith('-'); i++) {
     const w = ws[i].w;
     if (/^(?:-c|--config-env)(?:=|$)/.test(w)) { global = true; if (urlSetting(w.includes('=') && w.startsWith('--') ? w.slice(w.indexOf('=') + 1) : (ws[i + 1] || { w: '' }).w)) return NET; }
+    if (w === '-C') { const d = ws[i + 1] || { w: '', dyn: true }; if (d.dyn) return NET; dirs.push(d.w); }
     if (GIT_GLOBAL_VALUE.has(w)) i++;
   }
   const sub = (ws[i] || { w: '' }).w, rest = ws.slice(i + 1);
@@ -197,14 +200,16 @@ function gitUse(ws, env) {
   }
   // A clone has no saved name to use: only a local path.
   const ok = (x) => !x.dyn && (localPath(x.w) || (sub !== 'clone' && PLAIN_NAME.test(x.w)));
-  return targets.every(ok) ? '' : NET;
+  if (!targets.every(ok)) return NET;
+  for (const x of targets) if (!localPath(x.w)) named.push({ name: x.w, dirs });
+  return '';
 }
 /** A flag that names another computer: in a PowerShell cmdlet (Verb-Noun) any prefix PowerShell takes; elsewhere a long one. */
 const remoteFlag = (f, cmdlet) => Boolean(f) && (f === 'cn' || [['computername', 4], ['hostname', 5], ['cimsession', 4], ['connectionuri', 5]]
   .some(([full, min]) => prefixOf(f, full, cmdlet ? 2 : min)));
 /** The remote tool one command runs, or ''. `nested`: the command is quoted text (a message, or a script run by bash -c,
  *  node -e, ...): there only the command's own name counts, or, after a wrapper (sudo, env, if, ...), every word. */
-function commandUse(seg, nested, env) {
+function commandUse(seg, nested, env, named) {
   const h = seg.findIndex((x) => !ASSIGN.test(x.w));
   if (h < 0) return '';
   // A share of another computer is that computer (net use, New-PSDrive -Root, copy, grep, ...): any word, any command.
@@ -224,17 +229,51 @@ function commandUse(seg, nested, env) {
     // Copy-Item -ToSession / -FromSession; bash's cp -t and cp -fr are no session flags (PowerShell's cp needs -To / -Fro).
     const short = n.some((v) => v === 'copy-item' || v === 'cpi') ? [1, 2] : n.some((v) => v === 'cp' || v === 'copy') ? [2, 3] : null;
     if (short && seg.slice(i + 1).some((y) => { const g = flag(y.w); return g && (prefixOf(g, 'tosession', short[0]) || prefixOf(g, 'fromsession', short[1])); })) return 'Copy-Item to or from a remote session';
-    const why = n.includes('rsync') ? rsyncUse(seg.slice(i + 1)) : n.includes('git') ? gitUse(seg.slice(i + 1), env) : '';
+    const why = n.includes('rsync') ? rsyncUse(seg.slice(i + 1)) : n.includes('git') ? gitUse(seg.slice(i + 1), env, named) : '';
     if (why) return why;
   }
   return '';
 }
-/** The remote tool a shell line uses, whatever host it names, or '' (read by bash's and by PowerShell's rules). */
-function remoteUse(command) {
+/** The remote tool a shell line uses, whatever host it names, or '' (read by bash's and by PowerShell's rules). `named`
+ *  collects the plain names its git commands reach a remote by (gitUse). */
+function remoteUse(command, named = []) {
   const text = String(command || '');
   if (REMOTE_SCRIPTS.test(text)) return 'a script of scripts/remote/';
   const env = /\bGIT_(?:CONFIG|SSH|PROXY)/i.test(text);
-  for (const ps of [false, true]) for (const c of lex(text, ps)) { const why = commandUse(c.seg, c.nested, env); if (why) return why; }
+  for (const ps of [false, true]) for (const c of lex(text, ps)) { const why = commandUse(c.seg, c.nested, env, named); if (why) return why; }
+  return '';
+}
+
+// 2026-12-17 (owner, item 3 after 1.6.0: PR 114's "known, safe side", 114-1: "a git remote given by a plain name is not
+// checked to be a saved remote; it reaches a network only through an `insteadOf` the owner saved himself"). In a refused
+// bot session a plain name passes only when it is a saved remote of the repository git will read, and none of its
+// addresses (git remote get-url, fetch and push, with insteadOf applied) names the saved second PC. A local read, only in
+// that session. A folder that does not exist runs no git at all, so nothing is read there; any other answer git cannot
+// give is doubt, and doubt refuses.
+function gitLines(cwd, args, env) {
+  const r = require('child_process').spawnSync('git', args, { cwd, env, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 });
+  return { status: r.error ? null : r.status, lines: String(r.stdout || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean) };
+}
+// Codex review round 1 of PR 2 (notes 4, 5): the repository git reads the name in must be certain. After a change of
+// folder in the same command (cd, pushd, Set-Location…, also inside a quoted shell line) it is not: refused. A -C folder
+// that starts with `~` is not certain either (the shell expands `~/x` but keeps a quoted "~/x" as it is): refused. A -C
+// folder that is not there runs nothing (main's own test keeps `git -C ../x fetch origin` allowed).
+const FOLDER_CHANGE = /(?:^|[;&|({\n"'`]|\bthen\b|\bdo\b)\s*(?:cd|chdir|pushd|popd|set-location|push-location|pop-location|sl)\b/i;
+function savedRemoteUse(top, named, env, text = '') {
+  if (named.length && FOLDER_CHANGE.test(text)) return `git to "${named[0].name}" after a change of folder in the same command: run git from the repository, or name the folder with -C`;
+  const saved = [word(gitGet(top, 'sanad.remoteHost', env)), word(gitGet(top, 'sanad.remoteAddress', env))].filter(Boolean);
+  for (const { name, dirs } of named) {
+    if (dirs.some((c) => c.startsWith('~'))) return `git to "${name}" in a -C folder that starts with ~: name the folder in full`;
+    const dir = dirs.reduce((d, c) => path.resolve(d, c), top);
+    if (!fs.existsSync(dir)) continue;
+    const urls = [];
+    for (const extra of [[], ['--push']]) {
+      const r = gitLines(dir, ['remote', 'get-url', ...extra, '--all', name], env);
+      if (r.status !== 0) return `git to "${name}", which is no saved remote here`;
+      urls.push(...r.lines);
+    }
+    if (urls.some((u) => saved.some((re) => re.test(u)))) return `git to "${name}", a saved remote whose address is the second PC`;
+  }
   return '';
 }
 
@@ -251,10 +290,13 @@ async function decide({ command, cwd, env = process.env, ask, mayBeBot } = {}) {
   // is no bot's starts no process either: lib/bot-session.cjs botSession answers in this process (the launch variables and
   // Orca's two stores, read only); only a bot session goes on to botAsk.
   const text = String(command || '');
-  let use = remoteUse(text);
-  if (!use && !REMOTE_TOOL.test(text)) return null;
+  const named = [];
+  let use = remoteUse(text, named);
+  if (!use && !named.length && !REMOTE_TOOL.test(text)) return null;
   const top = cwd && fs.existsSync(cwd) ? cwd : process.cwd();
   if (lib && !mayBeBot && !lib.botSession(top, env).bot) return null;
+  if (!use && named.length) use = savedRemoteUse(top, named, env, text);
+  if (!use && !REMOTE_TOOL.test(text)) return null;
   let host = null;
   if (!use) {   // the rule before round 4 (a remote tool's name with the saved host's), kept beside the new one, as it was
     host = gitGet(top, 'sanad.remoteHost', env);

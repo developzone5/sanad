@@ -92,7 +92,7 @@ busy=$(node "$here/remote-busy.mjs" "$top" "$host" "$target" ${tdir:+--checks-on
 # remote-services.sh holds its default and its line says the run's length was not given (it never claims to cover the run).
 hold_args=()
 [ -z "${SANAD_SERVICES_HOLD_MINUTES:-}" ] || hold_args=(--hold "$SANAD_SERVICES_HOLD_MINUTES")
-svc=$(cd "$top" && bash "$here/remote-services.sh" ${hold_args[@]+"${hold_args[@]}"} 2>&1); svc_rc=$?
+svc=$(cd "$top" && "$BASH" "$here/remote-services.sh" ${hold_args[@]+"${hold_args[@]}"} 2>&1); svc_rc=$?
 svc=$(printf '%s' "$svc" | tr -d '\r')
 [ -z "$svc" ] || printf '%s\n' "$svc"
 [ "$svc_rc" -eq 0 ] || exit 12

@@ -27,7 +27,7 @@ A build or fix round with more than one item is split by files into one part per
 
 ## Wait only through the waiter
 
-`bash ${CLAUDE_PLUGIN_ROOT}/scripts/remote/wait-files.sh <ssh-host> <remote-file> [<remote-file> ...]` in the foreground, with `WAIT_MAX_SECONDS=540` before it, again after each `TIMEOUT` while helpers work. Never end the turn to wait for helpers; `guard-helpers.sh` stays in the background beside it. It prints `READY` only when every file exists, reports a lost connection without giving up, and stops with `TIMEOUT` after `WAIT_MAX_SECONDS` (default 10800). No hand-written `if exist … & exit` one-liners: cmd folds the `&` into the `if`.
+`bash ${CLAUDE_PLUGIN_ROOT}/scripts/remote/wait-files.sh <ssh-host> <remote-file> [<remote-file> ...]` in the foreground, with `WAIT_MAX_SECONDS=540` before it, again after each `TIMEOUT` while helpers work; but never wait in the foreground for a CI run, a remote check or a review while another part of the task is ready to move: the wait goes to the background and the next ready part starts at once. Never end the turn to wait for helpers; `guard-helpers.sh` stays in the background beside it. It prints `READY` only when every file exists, reports a lost connection without giving up, and stops with `TIMEOUT` after `WAIT_MAX_SECONDS` (default 10800). No hand-written `if exist … & exit` one-liners: cmd folds the `&` into the `if`.
 
 ## Builds and containers on the remote
 

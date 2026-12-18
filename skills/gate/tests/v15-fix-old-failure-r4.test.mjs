@@ -133,7 +133,9 @@ async function pytestTask(args, hereTree = 'tree-a', { executable = 'pytest', ba
 }
 const NO_WAY = /^OLD FAILURES NOT CHECKED: tests\/test_a\.py — the suite command has no certain way to run one file alone/m;
 
-test('[r4 item 40, old-failures:73] pytest: -v before a folder is a flag, -k keeps its value, `--` runs nothing alone', async () => {
+// 2026-12-17 (113-4a, owner item 3 after 1.6.0: PR 113's "known, safe side"): pytest's `--` now gets its rerun, the words
+// after it read as files and folders; the last cases below assert that (main ran nothing alone there).
+test('[r4 item 40, old-failures:73; 113-4a] pytest: -v before a folder is a flag, -k keeps its value, `--` ends the options', async () => {
   // pytest gets the file first: an option with an optional value (--debug) cannot take it.
   for (const [args, alone] of [
     [['-v', 'tests/'], ['tests/test_a.py', '-v']],
@@ -145,8 +147,14 @@ test('[r4 item 40, old-failures:73] pytest: -v before a folder is a flag, -k kee
     assert.deepEqual(s.calls, [alone, alone], args.join(' '));
   }
   const dash = await pytestTask(['--', 'tests/']);
-  assert.match(dash.out, NO_WAY, dash.out);
-  assert.equal(dash.calls.length, 0);
+  assert.match(dash.out, /^OLD FAILURE: tests\/test_a\.py /m, dash.out);
+  assert.deepEqual(dash.calls, [['tests/test_a.py'], ['tests/test_a.py']]);
+  const flagged = await pytestTask(['-x', '--', 'tests/']);
+  assert.deepEqual(flagged.calls, [['tests/test_a.py', '-x'], ['tests/test_a.py', '-x']], flagged.out);
+  // A word after `--` that names no file or folder keeps the shape unclear: no rerun, as before.
+  const missing = await pytestTask(['--', 'no-such-folder/']);
+  assert.match(missing.out, NO_WAY, missing.out);
+  assert.equal(missing.calls.length, 0);
 });
 
 // Round 4, Codex on the diff: each case below gave a false OLD FAILURE, or let a base run reach this tree.
