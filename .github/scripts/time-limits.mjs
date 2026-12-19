@@ -214,6 +214,8 @@ export const HELPER_LIMIT_FILES = [
     'r4-runs.test.mjs', 'r4-try-it.test.mjs', 'v15-fix-r4-flow.test.mjs', 'v16-fix-review-level-r4.test.mjs',
     // 2026-12-17 (item 1 after 1.6.0): it stops a proof run after a limit.
     'v161-win-job.test.mjs',
+    // 2026-12-19 (1.6.3, item 2): it stops each red-proof run after a limit.
+    'r163-red-check.test.mjs',
   ].map((n) => 'skills/gate/tests/' + n),
 ];
 export const HELPER_STOPPED = STOPPED;
