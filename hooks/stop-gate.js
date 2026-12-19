@@ -32,7 +32,7 @@
  *    the same unverified change only warns (the claim lock still holds a pass claim or a push command). A new
  *    edit or a new failure blocks once again. No memory (it cannot be read or written): block as before.
  *  - a block reason of this file ends with its rule id in round brackets: (SG-UNVERIFIED), (SG-FAILED),
- *    (SG-PENDING), (SG-CLAIM), (SG-GO-ON), (SG-WAIT), (SG-ASK). The guard report counts blocks by these ids. The open-notes list ends with its id
+ *    (SG-PENDING), (SG-CLAIM), (SG-GO-ON), (SG-WAIT), (SG-ASK), (SG-READY). The guard report counts blocks by these ids. The open-notes list ends with its id
  *    (SG-NOTES); review-notes.test.mjs pins the end of that text. It is known by its first words, and when it
  *    joins another block it comes after that block's id.
  *
@@ -527,8 +527,18 @@ function askAllowed(text) {
   // Should I rename the helper too?" is refused: every question needs its own exception word, or a workflow mark on its line.
   if (parts.length && parts.every(partAllowed)) return true;
   if (lastLines(t).some((l) => ASK_LIST_MARKS.some((re) => re.test(l)))) return true;
+  // 2026-12-19 (owner, 1.6.3 item 1): the NOT READY list of this very code (open-points.mjs) is the owner's to answer.
+  const ready = readyNow();
+  if (ready && ready.state === 'open' && !claimsNowReady(t) && require('./lib/ready-check.cjs').showsList(t, ready.record)) return true;
   return beforeCode() || ownerSpokeLast();
 }
+// The saved ready check of the task's work tree (lib/ready-check.cjs checkNow), read once per stop; null: not known.
+let readyKnown;
+function readyNow() {
+  if (readyKnown === undefined) { try { readyKnown = require('./lib/ready-check.cjs').checkNow(taskFolder()); } catch (e) { readyKnown = null; } }
+  return readyKnown;
+}
+function claimsNowReady(text) { try { return require('./lib/ready-check.cjs').claimsReady(text); } catch (e) { return false; } }
 function jobWaitCommand(job) {
   const waiter = path.join(__dirname, '..', 'skills', 'gate', 'scripts', 'wait-job.mjs').replace(/\\/g, '/');
   if (job.file) return 'node ' + waiter + ' "' + String(job.file).replace(/\\/g, '/') + '"';
@@ -580,11 +590,47 @@ try {
         reason: 'Your last message ends with a question to the user in the middle of the task, and the task is not done: do not stop to ask it. ' +
           'Take the safe default, record it for the end list (`node ' + notes + ' decide --kind mine --words "<the choice>" --why "<the reason>" --notes <the notes folder>`), ' +
           'and go on with the next step (`node ' + next + ' next' + (repo ? ' --repo "' + repo + '"' : '') + '` prints it). ' +
-          'Stop for the user only at the plan stop, or for a one-way door, a push or PR approval, the browser check or a blocker with no safe default: then name it in the question sentence itself. (SG-ASK)',
+          'Stop for the user only at the plan stop, or for a one-way door, a push or PR approval, the browser check or a blocker with no safe default: then name it in the question sentence itself. ' +
+          'A review note or a broken promise you would leave unfixed is never a safe default: `node ' + openPoints() + ' show` prints that question. (SG-ASK)',
       });
     }
   } else notesBlockCount(() => 0, '#askrun');
 } catch (e) { /* the ask rule is an extra; the stop goes on */ }
+function openPoints() { return path.join(__dirname, '..', 'skills', 'gate', 'scripts', 'open-points.mjs').replace(/\\/g, '/'); }
+
+// The ready rule (SG-READY, 2026-12-19, owner, 1.6.3 item 1): "Sanad says 'ready' only when every reviewer and the promise
+// check pass on the final code. If any still fails, it says 'not ready', lists each open point in one line, and asks me
+// whether to fix or accept each." In the trial the builder typed "the change is ready" by hand while the promise check had 8
+// breaks, so the tools' own refusals never ran. Inside a Sanad task, once code is written, a final text that claims ready
+// (lib/ready-check.cjs claimsReady: English or Arabic, not negated) is held until the saved check of this very code says
+// nothing is open (checkNow); so is one that says not ready while points are open and does not show their list.
+// Which wins: SG-WAIT, SG-GO-ON and SG-ASK come first (they hold the same stop for an earlier step); then this rule, before
+// every exit below (a verified stop included). It only holds a text: it lets nothing through, and the push and publish
+// guards are not touched. The same 5-in-a-row count as the locks above (key '#ready'); no release for the same text, for a
+// claim does not become true by saying it twice. No task, no notes folder, or any error: no block.
+try {
+  const last = typeof input.last_assistant_message === 'string' ? input.last_assistant_message : '';
+  const lib = require('./lib/ready-check.cjs');
+  const claims = lib.claimsReady(last), denies = !claims && lib.saysNotReady(last);
+  let why = '';
+  if ((claims || denies) && require('./lib/timer-idle.cjs').taskOpen(input) && !beforeCode()) {
+    const now = readyNow();
+    const run = now && now.notes ? '`node ' + openPoints() + ' show --repo "' + taskFolder() + '" --notes "' + now.notes.replace(/\\/g, '/') + '"`' : '';
+    if (claims && now && now.state === 'stale') why = 'Your last message says the change is ready, and ' + now.why + '. Run ' + run + ' and do what it prints.';
+    else if (claims && now && now.state === 'open') {
+      const points = now.record.points.map((x, i) => '\n' + (i + 1) + '. ' + String(x && x.line || '').slice(0, 220)).slice(0, 20).join('');
+      why = 'Your last message says the change is ready, and it is not: ' + (now.record.run && now.record.run.length ? 'something still has to run on the final code (' + now.record.run.map(String).join('; ').slice(0, 600) + ').' : now.record.points.length + ' point(s) still fail on the final code:' + points + '\n') +
+        ' Fix what the ticket covers; for a point you would leave open, send the owner the NOT READY list that ' + run + ' prints (fix or accept?), and do not say ready.';
+    } else if (claims && now && now.state === 'ready' && scan.openNotesAfter(r, last).length) why = 'Your last message says the change is ready, and a review note is open again since the last ready check. Run ' + run + ' and do what it prints.';
+    else if (denies && now && now.state === 'open' && now.record.points.length && !(now.record.run && now.record.run.length) && !lib.showsList(last, now.record)) why = 'Your last message says not ready without the list of the open points. Send the lines ' + run + ' prints between its marks, in the owner\'s language: each point on its own numbered line, the list id, and the question fix or accept.';
+  }
+  if (why) {
+    let hold = !input.stop_hook_active;
+    const count = notesBlockCount((n) => (n >= NOTES_BLOCKS_MAX ? 0 : n + 1), '#ready');
+    if (count !== null) hold = count < NOTES_BLOCKS_MAX;
+    if (hold) out({ decision: 'block', reason: why + ' (SG-READY)' });
+  } else notesBlockCount(() => 0, '#ready');
+} catch (e) { /* the ready rule is an extra; the stop goes on */ }
 function shownJob(command) { const c = String(command || '').replace(/\s+/g, ' ').trim(); return c.length > 120 ? c.slice(0, 117) + '…' : c; }
 
 // Review (2026-12-08, Codex): a session with a passing run and no edit of its own goes on to the git judge (direction 2,

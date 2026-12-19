@@ -14,11 +14,11 @@
 // mustFail (main's reading), or when the whole change is not sure (wholeReason); else it is skipped. A Node test file runs
 // again when its load record (a receipt of the passing run on the tree the change starts from: the files its process
 // loaded, as V8 itself resolved them) holds a changed file, or when it changed; anything the record cannot answer runs
-// every test file (testScope). Test files of other runners always run again. The whole proof and the full suite still
-// run once more on the final commit, in the last round, before "ready"; the type check always runs again.
+// every test file (testScope). Test files of other runners always run again. The whole proof and the full suite
+// run once, on the final commit, after the last review passed (2026-12-19, 1.6.3 item 2); the type check always runs again.
 // Pure decisions (affects, scopeItems, wholeReason, testScope, report): red-proof.mjs (--changed-since) and this report share them.
 //
-// Usage: node rerun-scope.mjs --repo <path> --since <git ref> [--breaks <breaks.json>] [--proof breaks|whole|one-run|none]
+// Usage: node rerun-scope.mjs --repo <path> --since <git ref> [--breaks <breaks.json>] [--proof breaks|whole|one-run|later|none]
 //   Prints the report: RERUN and SKIPPED lines for the proof's breaks and for the test files, each with its reason, the
 //   type check (always), and the FINAL line. Exit 0: the report is printed. 2: usage error or the ref is not known.
 // Usage: node rerun-scope.mjs --record --repo <path> -- <executable> [args...]
@@ -48,7 +48,7 @@ export const SKIP_WHY = 'its file did not change';
 export const LOADS_SKIP = 'its recorded loads hold no changed file';
 export const OTHER_WHY = 'every test file of another runner runs: only a Node test run keeps a load record';
 export const TYPES_LINE = 'RERUN: type check — always, after every change';
-export const FINAL_LINE = 'FINAL: the whole proof and the full suite run once more on the final commit, in the last round, before "ready"';
+export const FINAL_LINE = 'FINAL: the whole proof and the full suite run once, on the final commit, after the last review passes, before "ready"';
 
 const extOf = (f) => (/\.([\w]+)$/.exec(f) || [, ''])[1].toLowerCase();
 
@@ -288,8 +288,8 @@ export async function main(argv = process.argv.slice(2), print = (l) => console.
   }
   const repoArg = opt('--repo'), since = opt('--since');
   const proof = opt('--proof') || (opt('--breaks') ? 'breaks' : 'none');
-  if (!repoArg || !since || since.startsWith('-') || !['breaks', 'whole', 'one-run', 'none'].includes(proof) || (proof === 'breaks' && !opt('--breaks'))) {
-    print('usage: rerun-scope.mjs --repo <path> --since <git ref> [--breaks <breaks.json>] [--proof breaks|whole|one-run|none]');
+  if (!repoArg || !since || since.startsWith('-') || !['breaks', 'whole', 'one-run', 'later', 'none'].includes(proof) || (proof === 'breaks' && !opt('--breaks'))) {
+    print('usage: rerun-scope.mjs --repo <path> --since <git ref> [--breaks <breaks.json>] [--proof breaks|whole|one-run|later|none]');
     return 2;
   }
   let top;
@@ -317,6 +317,8 @@ export async function main(argv = process.argv.slice(2), print = (l) => console.
       for (const l of report('proofs', scopeItems(items, changed, { ...opts, whole, extra }))) print(l);
     }
   } else if (proof === 'whole') print('RERUN: proofs — every break: no break run of this task has passed yet');
+  // 2026-12-19 (owner, 1.6.3 item 2): while a review can still bring a fix, no break runs at all.
+  else if (proof === 'later') print('RERUN: proofs — none now: the whole proof runs once, on the final commit, after the last review; only the check that the new tests fail on the old code runs again');
   else if (proof === 'one-run') print('RERUN: proof — the one-run proof (no break plan): it is one run, with no part to skip');
   else print('RERUN: proof — none on this path');
   // The test files: from the load record of the tree at --since (testScope).

@@ -21,7 +21,15 @@ const tool = path.join(here, '..', 'scripts', 'plan-stop.mjs');
 const root = String(fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'v15-plan-stop-'))));
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
 const run = (notes) => spawnSync(process.execPath, [tool, 'show', '--notes', notes], { encoding: 'utf8', windowsHide: true });
-const dir = (name) => { const d = path.join(root, name); fs.mkdirSync(d, { recursive: true }); return d; };
+// 2026-12-19 (owner, 1.6.3 items 3 and 5): the plan shows the saved size and every ticket line with its check line.
+const dir = (name) => {
+  const d = path.join(root, name);
+  fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(d, 'size.json'), JSON.stringify({ saved: 'small', why: 'behavior code with no risk signal' }));
+  fs.writeFileSync(path.join(d, 'lines.md'), 'T1. A locked account cannot sign in\n');
+  fs.writeFileSync(path.join(d, 'check.md'), '- [T1] a locked account is refused with a plain message\n');
+  return d;
+};
 const many = (word, n) => Array.from({ length: n }, (_, i) => `- ${word} finding number ${i + 1} in plain words`).join('\n');
 // 2026-12-16 (Codex review PR 113, family 22): the full plan holds each of the seven headings (steps.mjs PLAN_HEADINGS)
 // once, with text under it, and the rests-on and promises checks (--plan) pass on the notes; else nothing prints.
@@ -46,12 +54,14 @@ test('[1.5.0 5, 6] a plan with many findings prints at most two lines per sectio
   const lines = r.stdout.trimEnd().split('\n');
   const full = path.join(notes, 'plan-full.md');
   assert.deepEqual(lines, [
+    '▸ size: small — behavior code with no risk signal',
     'WHAT I WILL DO', 'add the account check to sign-in', 'show a plain message when it fails (+1 more in the full plan)',
     'WHAT CAN STOP IT', 'stop finding number 1 in plain words', 'stop finding number 2 in plain words (+7 more in the full plan)',
     'WHAT BREAKS ON DEPLOY', 'nothing',
     'NOT CHECKED', 'unchecked finding number 1 in plain words', 'unchecked finding number 2 in plain words (+3 more in the full plan)',
     'ADDED BY ME (NEEDS YOUR YES)', 'a test that makes the team update the error list',
     'MY RECOMMENDATIONS', 'keep the old message for one release? I recommend yes: old screens still read it', 'recommend finding number 1 in plain words (+2 more in the full plan)',
+    'EVERY LINE OF THE TICKET, AND HOW IT IS COVERED', 'T1. A locked account cannot sign in → a locked account is refused with a plain message',
     REPLY_LINE, path.resolve(full),
     // 2026-12-16 (owner, 1.5.0 item 29): the plan question it saves for the plan, last (v15-fix-r3-short-ok.test.mjs).
     'Go with this plan?',
@@ -64,7 +74,8 @@ test('[1.5.0 5, 6] a plan with many findings prints at most two lines per sectio
   assert.ok(text.includes('## WHAT BREAKS ON DEPLOY\n- nothing'));
   assert.ok(text.includes('- recommend finding number 3 in plain words'));
   assert.ok(text.includes('the sign-in service sends the user id | checked: a real token from the test server'));
-  for (const l of lines.slice(0, -3)) assert.equal(notPlain(l.replace(/ \(\+\d+ more in the full plan\)$/, '')), '', l);
+  // The ticket section holds the owner's own words, so the plain-words rule is not for it.
+  for (const l of lines.slice(0, lines.indexOf('EVERY LINE OF THE TICKET, AND HOW IT IS COVERED'))) assert.equal(notPlain(l.replace(/ \(\+\d+ more in the full plan\)$/, '')), '', l);
 });
 
 test('[1.5.0 5, 6] a line with a file name, a path, a line number, a short code or a command option is refused and named; nothing is written', () => {

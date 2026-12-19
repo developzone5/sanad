@@ -704,6 +704,13 @@ export async function gateRecords(o, list) {
   const ciSize = Boolean(facts) && sanadTool.leftToCi(sizedNow, CI_EVERY_SIZE.includes(sizedNow) ? sanadTool.suiteInCi(top) : null);
   const sidesNow = ciSize ? sanadTool.sidesOfTask(facts.task).map((x) => ({ test: x.test, cwd: path.resolve(top, String(x.cwd || '.')) })) : [];
   const focus = sidesNow.map((x) => x.test);
+  // 2026-12-19 (owner, 1.6.3 item 4): not left to CI and no whole run: the tests chosen for the change, as "ready" counts
+  // them (sanad.mjs seenSuiteState). With none chosen, a side's own test command must have passed here.
+  const allSides = facts ? sanadTool.sidesOfTask(facts.task).map((x) => ({ test: x.test, cwd: path.resolve(top, String(x.cwd || '.')) })) : [];
+  const part = facts && suite && !ciSize && !seen.length && (facts.suite.covered || facts.suite.choice)
+    ? sanadTool.seenSuiteState({ top, task: facts.task, mark: suite, base: facts.base, tree, runs, passing, launches, trees: facts.suite.trees }) : null;
+  const sideRun = part && part.done && !part.receipts.length ? t.seenReceipts(runs, passing).find((r) => r.source.treeAfter === tree && allSides.some((x) => ranTests(r, x, top))) : null;
+  const covered = part && part.done ? part.receipts[0] || sideRun || null : null;
   const textOnly = ciSize && !sidesNow.length && ['tiny', 'text'].includes(sizedNow);
   const onTree = ciSize && !seen.length ? t.seenReceipts(runs, passing).filter((r) => r.source.treeAfter === tree) : [];
   let seenFocus = sidesNow.length ? onTree.filter((r) => sidesNow.some((x) => ranTests(r, x, top))) : textOnly ? onTree : [];
@@ -719,6 +726,7 @@ export async function gateRecords(o, list) {
   // 2026-12-07 (speed part 3 task 1): the counts come from the receipt's own log, never from the builder.
   const { testCount } = await import('./run-summary.mjs');
   const tests = seen.length ? { ok: true, command: `${suite} (from ${from})`, count: testCount(seen[0]) }
+    : covered ? { ok: true, command: `${covered === sideRun ? [covered.executable, ...covered.args].join(' ') : `${suite} (from ${from})`} — ${part.line}`, count: testCount(covered) }
     : seenFocus.length ? { ok: true, count: textOnly ? null : testCount(seenFocus[0]), command: `${[seenFocus[0].executable, ...seenFocus[0].args].join(' ')}${textOnly ? ' (a text change: a passing check of this tree; it has no test command)' : ` (the focused tests; the full suite is left to CI: a ${sizedNow} change)`}` }
       : { ok: false, why: named || (list.transcript ? `no passing receipt of ${asked} on this tree is seen in the session${roundWhy}: run it once, alone: node ${quote(slash(path.join(here, 'evidence.mjs')))} --spec <its spec>${focusHint}` : 'no session log') };
   const checkLines = Boolean(facts) && (facts.lane === 'text' || facts.has.check);
@@ -1778,6 +1786,19 @@ NOTES: no decision written
 // 2026-12-07 (owner, speed part 2 task 4; test 9 problem 10): the first refusal names every problem of the call and the
 // one right shape; test 9 needed two failed calls (no --why, then --for).
 export const MINE_SHAPE = 'node notes.mjs decide --kind mine --words "<the choice>" --why "<the reason>" --notes <dir>';
+// Why a text of the builder's own is the owner's to decide ('' when it is not): it calls something a known limit, or it
+// names a promise the last promise check broke ("P2", "promise 2"). The record closes no point either way.
+async function ownersLimit(notesDir, text) {
+  if (/known[\s_-]*limit|(?:قيد|قيود|حد|حدود)\s+معروف/i.test(text)) return 'a known limit is the owner\'s to accept, not the builder\'s choice';
+  let breaks = [];
+  try {
+    const { openBreaks, RECEIPT_FILE } = await import('./promises.mjs');
+    breaks = openBreaks(notesDir, JSON.parse(fs.readFileSync(path.join(notesDir, RECEIPT_FILE), 'utf8')).tree);
+  } catch { breaks = []; }
+  const broken = new Set(breaks.map((b) => (/^PROMISE BROKEN: P(\d+)/.exec(b) || [])[1]).filter(Boolean));
+  const named = [...text.matchAll(/\b(?:P|promise\s+)(\d+)\b/gi)].map((m) => m[1]).find((n) => broken.has(n));
+  return named ? `promise ${named} is broken in the last promise check` : '';
+}
 async function decideMine(o, notesDir, words, out) {
   const why = oneLine(o.why || '');
   const problems = [];
@@ -1785,6 +1806,13 @@ async function decideMine(o, notesDir, words, out) {
   if (!why) problems.push('--kind mine needs --why "<the reason>": the owner reads it to judge the choice');
   if (o.for) problems.push("--kind mine closes no note: drop --for (a note is closed by a fix, the note check or the owner's words)");
   if (problems.length) throw usage(problems.join('; ') + '. The one shape: ' + MINE_SHAPE);
+  // 2026-12-19 (owner, 1.6.3 item 1): "Moving a failing point to 'known limits' needs my yes." Which rule wins: this one over
+  // "take the safe default and record it", for a failing point only. Every other choice is saved as before.
+  const limit = await ownersLimit(notesDir, `${words} ${why}`);
+  if (limit) {
+    out(`REFUSED: ${limit}. A failing point is fixed, or the owner accepts it in his own words: node ${quote(slash(path.join(here, 'open-points.mjs')))} show --repo <repo> --notes ${quote(slash(notesDir))}\nNOTES: no decision written\n`);
+    return 1;
+  }
   const store = await decisionStore();
   const same = (await readDecisionList(notesDir)).find((d) => d.kind === MINE && d.words === words);
   if (same) { out(`ALREADY DECIDED: ${same.id} (the same choice): no second record\n`); return 0; }

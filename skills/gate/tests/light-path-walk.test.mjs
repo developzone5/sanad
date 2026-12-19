@@ -62,8 +62,9 @@ const DO = {
   notes: (f) => { commit(f); f.pinAtHead = false; f.proof = { ...f.proof, done: false }; f.checks.beforeProof = true; f.notes = { known: true, all: [{ n: 1, kind: 'Bug', state: 'fixed' }], open: [] }; },
   // The re-check (the short check on a one-round size); the printed proof of the fix ran with it.
   'fix-round': (f) => { const pin = { round: 2, kind: 'recheck', short: f.lane !== 'big', commit: f.git.head, seats: ['whole diff'] }; f.pins = [...f.pins, pin]; f.lastPin = pin; f.pinAtHead = true;
-    f.proof = { ...f.proof, done: true, withBreaks: breakPlan(f) }; },
-  'last-round': (f) => { f.proof = { ...f.proof, done: true, withBreaks: breakPlan(f) }; if (!f.suite.done) f.suite = { ...f.suite, done: true, receipt: { runId: 'r1' } }; f.checks.all = true; f.checks.full = true; },
+    // 2026-12-19 (owner, 1.6.3 item 2): the re-check passed, so the whole proof comes next, and the suite after it.
+    f.reviewReported = true; f.proof = { ...f.proof, redCheck: true }; },
+  'last-round': (f) => { if (!f.proof.done) { f.proof = { ...f.proof, done: true, withBreaks: breakPlan(f) }; return; } if (!f.suite.done) f.suite = { ...f.suite, done: true, receipt: { runId: 'r1' } }; f.checks.all = true; f.checks.full = true; },
   verdict: (f) => { f.verdictSaid = true; },
   gate: (f) => { if (f.suite.ci) f.suite = { ...f.suite, focused: { runId: 'f1' } }; else f.suite = { ...f.suite, done: true, receipt: { runId: 'r1' } }; f.checks.all = true; f.checks.full = true; f.gateSaid = true; },
 };

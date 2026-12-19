@@ -169,7 +169,9 @@ test('past any round a Gap is still fixed; only a Question is named for the end 
 });
 
 // 2026-11-30 (light path A): on a path with the break plan (Big here); Small and Medium without risk rerun the one-run proof.
-test('after a fix commit the fix round prints --before-proof and --changed-since with the last pin ref', () => {
+// 2026-12-19 (owner, 1.6.3 item 2): the fix round runs no break proof any more (it ran a partial one, --changed-since):
+// only the check that the new tests fail on the old code; the whole proof and the suite wait for the last review.
+test('after a fix commit the fix round prints --before-proof and the red check, never a break proof', () => {
   const pin = { round: 1, kind: 'full', commit: 'h1', ref: 'refs/sanad/review/t/1' };
   // 2026-12-12 (owner, PR 2 item 1, D1): the checks before the proof no longer hold the proof and the re-check; all
   // three are printed together. (Was 2026-11-23: the proof and the re-check waited for their pass.)
@@ -184,30 +186,34 @@ test('after a fix commit the fix round prints --before-proof and --changed-since
   assert.deepEqual(ids(f), ['fix-round']);
   const out = text(f);
   assert.doesNotMatch(out, /pre-review\.mjs --before-proof/, 'passed on this code: not printed again');
-  assert.match(out, /red-proof\.mjs [^\n]*--changed-since refs\/sanad\/review\/t\/1[^\n]*\n {2}PARTIAL: the proof of what changed since the last review/);
+  assert.match(out, /red-proof\.mjs [^\n]*--then-green --red-check[^\n]*\n {2}the new tests again: red on the old code/);
+  assert.doesNotMatch(out, /red-proof\.mjs [^\n]*--breaks|--changed-since/);
+  assert.ok(out.includes(stepsTool.FINALS_WAIT), out);
   assert.match(out, /review-brief\.mjs --recheck /);
   assert.doesNotMatch(out, /the last round: the full proof/);
-  // 2026-11-25 (owner, "the check fits the change"): next --last prints the partial proof too; the full proof and the
-  // suite run once, at the end (the last-round step below), never in a fix round.
+  // 2026-11-25 (owner, "the check fits the change"): the full proof and the suite run once, at the end (the last-round
+  // step below), never in a fix round.
   const last = text(facts({ lane: 'big', round: 1, pins: [pin], lastPin: pin, last: true }));
-  assert.match(last, /red-proof\.mjs [^\n]*--changed-since refs\/sanad\/review\/t\/1[^\n]*\n {2}PARTIAL: /);
+  assert.doesNotMatch(last, /red-proof\.mjs [^\n]*--breaks/);
   assert.doesNotMatch(last, /the last round: the full proof/);
   assert.doesNotMatch(last, /the full suite, once/);
   // After the last check, with no note open: the full proof and the suite, once.
   const re = { round: 2, kind: 'recheck', short: true, commit: 'h2', ref: 'refs/sanad/review/t/2' };
-  const end = text(facts({ lane: 'big', round: 1, pins: [pin, re], lastPin: re, pinAtHead: true, proof: { done: false }, notes: { known: true, all: [], open: [] } }));
-  assert.match(end, /red-proof\.mjs (?:(?!--changed-since).)*--then-green/);
-  assert.match(end, /the full suite, once/);
+  const end = text(facts({ lane: 'big', round: 1, pins: [pin, re], lastPin: re, pinAtHead: true, reviewReported: true, proof: { done: false }, notes: { known: true, all: [], open: [] } }));
+  assert.match(end, /red-proof\.mjs [^\n]*--breaks [^\n]*--then-green/);
+  assert.match(end, /the full suite runs after the proof/);
+  const proved = text(facts({ lane: 'big', round: 1, pins: [pin, re], lastPin: re, pinAtHead: true, reviewReported: true, proof: { done: true }, notes: { known: true, all: [], open: [] } }));
+  assert.match(proved, /the full suite, once/);
 });
 
 test('after a clean re-check the full proof and the suite are printed; a suite that passed on this tree is not printed again', () => {
   const pin = { round: 2, kind: 'recheck', commit: 'h2', ref: 'refs/sanad/review/t/2' };
-  const f = facts({ lane: 'big', round: 2, pins: [pin], lastPin: pin, pinAtHead: true, proof: { done: false } });
+  const f = facts({ lane: 'big', round: 2, pins: [pin], lastPin: pin, pinAtHead: true, reviewReported: true, proof: { done: false } });
   assert.deepEqual(ids(f), ['last-round']);
   const out = text(f);
   assert.match(out, /red-proof\.mjs --repo '\/r\/my repo' --base origin\/staging --old origin\/staging --files web\/a\.ts --breaks \/n\/breaks\.json --then-green/);
   assert.doesNotMatch(out, /--changed-since/);
-  assert.match(out, /the full suite, once/);
+  assert.match(out, /the full suite runs after the proof/);
   const again = facts({ lane: 'big', round: 2, pins: [pin], lastPin: pin, pinAtHead: true, proof: { done: true }, suite: { done: true, receipt: { runId: 'r' } } });
   assert.doesNotMatch(text(again), /the full suite, once/);
   // Small with the suite left to CI names the job and prints no suite run.
@@ -243,7 +249,8 @@ test('the steps printed side by side: the second look with the check lines, the 
   // 2026-12-12 (owner, PR 2 item 8): sanad.lateCheckLines is retired; the second look always starts beside the check lines.
   assert.deepEqual(ids(facts({ has: { siblings: false, check: false }, switches: { lateCheckLines: false } })), ['check-lines', 'second-look']);
   // 2026-12-12 (owner, PR 2 item 1, D1): the review starts beside the cheap checks and the break plan.
-  assert.deepEqual(ids(facts({ lane: 'big', has: { breaks: false }, checks: { beforeProof: false } })), ['checks-before-proof', 'breaks', 'review']);
+  // 2026-12-19 (owner, 1.6.3 item 2): the proof step too, for its red check, which needs no break plan.
+  assert.deepEqual(ids(facts({ lane: 'big', has: { breaks: false }, checks: { beforeProof: false } })), ['checks-before-proof', 'breaks', 'proof', 'review']);
   const cheap = text(facts({ lane: 'big', has: { breaks: false }, checks: { beforeProof: false } }));
   assert.match(cheap, /^ {2}\$ node \/g\/pre-review\.mjs --before-proof --repo '\/r\/my repo' --base \S+ --was/m);
   assert.doesNotMatch(cheap, /--part code|BACKGROUND \$ node \/g\/pre-review/);
@@ -285,7 +292,7 @@ test('one proof per round: the proof is not offered while a note to fix is open;
   assert.match(held, /the proof and the re-check wait: 1 note\(s\) still to fix and answer \(notes\.mjs answer\): NOTE 3/);
   assert.doesNotMatch(held, /red-proof\.mjs|review-brief\.mjs --recheck/);
   const free = round([{ n: 4, kind: 'Question', text: 'keep the old order?' }, { n: 5, kind: 'Gap', text: 'you decide: a known limit', asks: true }]);
-  assert.match(free, /red-proof\.mjs [^\n]*\n {2}PARTIAL: /);
+  assert.match(free, /red-proof\.mjs [^\n]*--red-check/);
   assert.match(free, /review-brief\.mjs --recheck/);
   // The builder's own read not recorded for this commit: that step comes first.
   assert.deepEqual(ids(facts({ round: 1, pins: [pin], lastPin: pin, selfRead: 'h1' })), ['self-read']);
@@ -432,11 +439,11 @@ test('the full checks are never offered before the proof: the review step and th
   assert.match(review, /the full checks run after the proof/);
   assert.match(step.lines(ctx, facts({ proof: { done: true } })).map((l) => l.text).join('\n'), /pre-review\.mjs --repo '[^']*' --base \S+ --was/);
   const pin = { round: 1, kind: 'recheck', commit: 'h2', ref: 'refs/sanad/review/t/1' };
-  const last = text(facts({ round: 1, pins: [pin], lastPin: pin, pinAtHead: true, proof: { done: false } }));
+  const last = text(facts({ round: 1, pins: [pin], lastPin: pin, pinAtHead: true, reviewReported: true, proof: { done: false } }));
   assert.doesNotMatch(last, /pre-review\.mjs --repo '[^']*' --base \S+ --was/);
   assert.match(last, /the full checks run after the proof/);
   // With the proof done, the full checks are offered.
-  const done = text(facts({ round: 1, pins: [pin], lastPin: pin, pinAtHead: true, proof: { done: true } }));
+  const done = text(facts({ round: 1, pins: [pin], lastPin: pin, pinAtHead: true, reviewReported: true, proof: { done: true } }));
   assert.match(done, /pre-review\.mjs --repo '[^']*' --base \S+ --was/);
   // Review finding: when the proof and the suite are both done, the last round is over; the full checks still come,
   // before the verdict line.
@@ -456,9 +463,9 @@ test('the full checks are never offered before the proof: the review step and th
 
 test('the suite step says where its receipt goes, and asks for the suite command when the task names none', () => {
   const pin = { round: 1, kind: 'recheck', commit: 'h2', ref: 'refs/sanad/review/t/1' };
-  const named = text(facts({ round: 1, pins: [pin], lastPin: pin, pinAtHead: true, proof: { done: true }, suite: { done: false, mark: 'npm run test' } }));
+  const named = text(facts({ round: 1, pins: [pin], lastPin: pin, pinAtHead: true, reviewReported: true, proof: { done: true }, suite: { done: false, mark: 'npm run test' } }));
   assert.match(named, /its receipt goes in \/n\/evidence \(the spec's outputRoot\), with the command the task names: npm run test/);
-  const none = text(facts({ round: 1, pins: [pin], lastPin: pin, pinAtHead: true, proof: { done: true }, suite: { done: false, mark: '' } }));
+  const none = text(facts({ round: 1, pins: [pin], lastPin: pin, pinAtHead: true, reviewReported: true, proof: { done: true }, suite: { done: false, mark: '' } }));
   assert.match(none, /first name the suite command: node \/g\/sanad\.mjs start --repo '\/r\/my repo' --notes \/n --suite "<the full suite command>"; its receipt goes in \/n\/evidence/);
 });
 
@@ -537,8 +544,9 @@ test('[A1.1] the break plan: Big always, Medium only with a risk signal, Small a
   assert.match(line, /red-proof\.mjs --repo '\/r\/my repo' --base origin\/staging --old origin\/staging --files web\/a\.ts --then-green --strict-tests --log \/n\/proof-page\.log/);
   // Medium without a risk signal: the same; with one: the breaks step comes first.
   assert.deepEqual(ids(facts({ lane: 'medium', riskSignals: [], has: { breaks: false } })), ['proof', 'review']);
-  // 2026-12-12 (owner, PR 2 item 1, D1): the review starts beside the break plan; the proof still waits for it.
-  assert.deepEqual(ids(facts({ lane: 'medium', riskSignals: ['contract'], has: { breaks: false } })), ['breaks', 'review']);
+  // 2026-12-12 (owner, PR 2 item 1, D1): the review starts beside the break plan; the whole proof still waits for it
+  // (2026-12-19, 1.6.3 item 2: and for the last review; its red check starts now).
+  assert.deepEqual(ids(facts({ lane: 'medium', riskSignals: ['contract'], has: { breaks: false } })), ['breaks', 'proof', 'review']);
 });
 
 test('[A2.7] on a path with the break plan a proof entry with no breaks is no proof; on Small it is', () => {
@@ -562,33 +570,34 @@ test('[A1.6] "go quick": the path keeps the places, the code and the tests with 
   assert.ok(ids(facts({ proof: { done: true, withBreaks: false } })).includes('review'));
 });
 
-test('[A1.4] Small runs no fast page suite before the review; Medium still does', () => {
+// 2026-12-19 (owner, 1.6.3 item 2): no size runs a full suite before the last review (Medium ran the page suite early).
+test('[A1.4] no size runs the page suite before the review', () => {
   const f = (lane) => facts({ lane, checks: { beforeProof: false }, suite: { done: false, ci: '', mark: 'npm test', run: 'node evidence.mjs --spec page.json' } });
-  assert.doesNotMatch(text(f('small')), /the page suite is fast/);
-  assert.match(text(f('medium')), /the page suite is fast/);
+  for (const lane of ['small', 'medium', 'big']) assert.doesNotMatch(text(f(lane)), /the page suite is fast|--spec page\.json/, lane);
 });
 
 // ---- Review of light path A (2026-12-01) ----
 // Hole 4: a Medium change that gets a risk signal after the review: the fix round printed --breaks breaks.json, which was
 // never made. Now the break plan comes first, and the break proof runs whole.
-test('[H1.4] medium with a risk signal after the review: the fix round makes the break plan first, then the whole break proof', () => {
+// 2026-12-19 (owner, 1.6.3 item 2): the plan is still made in the fix round; the break proof waits for the last review.
+test('[H1.4] medium with a risk signal after the review: the fix round makes the break plan; the break proof comes after the last review', () => {
   const pin = { round: 1, kind: 'full', commit: 'h1', ref: 'refs/sanad/review/t/1' };
   const f = facts({ lane: 'medium', size: 'medium', riskSignals: ['query'], round: 1, pins: [pin], lastPin: pin, proof: { done: false, breaksEver: false }, has: { breaks: false } });
   const out = text(f);
-  assert.match(out, /a risk signal came after the review: the break plan is due now/);
+  assert.match(out, /the break plan is not made yet: make it while the re-check reads/);
   assert.match(out, /breaks\.mjs seed --breaks \/n\/breaks\.json/);
   assert.match(out, /breaks\.mjs add --breaks \/n\/breaks\.json/);
-  assert.ok(out.indexOf('breaks.mjs seed') < out.indexOf('red-proof.mjs'), 'the plan before the proof');
-  assert.doesNotMatch(out, /--changed-since/, 'no partial run: the breaks are new');
-  assert.match(out, /the break proof, whole: no break run of this task has passed yet/);
-  // Review round 2: the plan filled in since, and still no break run passed: the proof stays whole.
+  assert.match(out, /red-proof\.mjs [^\n]*--red-check/);
+  assert.doesNotMatch(out, /red-proof\.mjs [^\n]*--breaks|--changed-since/, 'no break runs before the last review');
+  // The plan filled in since: it is not asked for again, and still no break runs.
   const filled = text(facts({ lane: 'medium', size: 'medium', riskSignals: ['query'], round: 1, pins: [pin], lastPin: pin, proof: { done: false, breaksEver: false }, has: { breaks: true } }));
   assert.doesNotMatch(filled, /breaks\.mjs seed|--changed-since/);
-  assert.match(filled, /red-proof\.mjs [^\n]*--breaks \/n\/breaks\.json/);
-  // Once a break run passed, the fix round's proof is partial, as before.
-  const made = text(facts({ lane: 'medium', size: 'medium', riskSignals: ['query'], round: 1, pins: [pin], lastPin: pin, proof: { done: false, breaksEver: true }, has: { breaks: true } }));
-  assert.doesNotMatch(made, /breaks\.mjs seed/);
-  assert.match(made, /--changed-since refs\/sanad\/review\/t\/1/);
+  assert.doesNotMatch(filled, /red-proof\.mjs [^\n]*--breaks/);
+  // The re-check passed: the whole break proof, once.
+  const passed = { round: 2, kind: 'recheck', commit: 'h2' };
+  const made = text(facts({ lane: 'medium', size: 'medium', riskSignals: ['query'], round: 2, pins: [pin, passed], lastPin: passed, pinAtHead: true, reviewReported: true, proof: { done: false }, has: { breaks: true } }));
+  assert.doesNotMatch(made, /breaks\.mjs seed|--changed-since/);
+  assert.match(made, /red-proof\.mjs [^\n]*--breaks \/n\/breaks\.json/);
   // A text change with no proof step gets no proof in its fix round (review round 2, H1).
   assert.doesNotMatch(text(facts({ lane: 'text', size: 'tiny', round: 1, pins: [pin], lastPin: pin, proof: { done: false } })), /red-proof\.mjs/);
   // The last round after a re-check names the plan too when it is still missing.

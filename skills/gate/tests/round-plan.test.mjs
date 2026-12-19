@@ -88,7 +88,13 @@ test('nothing runs that cannot pass yet: an open note, uncommitted work, a missi
   assert.deepEqual(tools(facts({ checks: { beforeProof: true }, pins: [pin], lastPin: pin, notes: { known: true, all: [bug], open: [bug] } })), ['remote-sync', 'evidence'], 'a fixed answer needs a passing test after the fix');
   assert.deepEqual(tools(facts({ checks: { beforeProof: true }, pins: [pinned], lastPin: pinned, pinAtHead: true, reviewReported: true, notes: { known: true, all: [bug], open: [bug] } })), []);
   assert.deepEqual(tools(facts({ git: { clean: false, tree: '' } })), []);
-  assert.deepEqual(tools(facts({ lane: 'big', checks: { beforeProof: true }, pins: [pinned], lastPin: pinned, pinAtHead: true })).filter((t) => /red-proof|^pre-review$/.test(t)), []);
+  // 2026-12-19 (owner, 1.6.3 item 2): with no break plan made, only the red check runs (no break); after the last review the
+  // whole proof waits for that plan.
+  const red = plan(facts({ lane: 'big', checks: { beforeProof: true }, pins: [pinned], lastPin: pinned, pinAtHead: true })).lines.filter((l) => /red-proof|pre-review\.mjs/.test(l.text));
+  assert.deepEqual(red.map((l) => l.step), ['red check']);
+  assert.match(red[0].text, /--red-check/);
+  assert.doesNotMatch(red[0].text, /--breaks/);
+  assert.deepEqual(tools(facts({ lane: 'big', checks: { beforeProof: true }, pins: [pinned], lastPin: pinned, pinAtHead: true, reviewReported: true })).filter((t) => /red-proof|^pre-review$/.test(t)), []);
   assert.ok(!tools(facts(), { ...ctx, sides: [] }).includes('pre-review before'));
 });
 

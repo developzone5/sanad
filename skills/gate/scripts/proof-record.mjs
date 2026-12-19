@@ -351,6 +351,10 @@ export function writeRunFacts(top, key, facts) {
     const carried = f.redOld === undefined && sound && sound.run !== run && sound.old && Object.keys(redOld).length ? String(sound.old) : '';
     const oldKept = newOld || (priorRed.old ? String(priorRed.old) : '') || (had.old ? String(had.old) : '') || carried;
     if (oldKept) kept.old = oldKept;
+    // 2026-12-19 (owner, 1.6.3 item 2): `redCheck`, the new tests' red check passed on this tree (red-proof.mjs --red-check);
+    // `full`, the whole tree's id with its documents, the id a load record is kept under (rerun-scope.mjs loadsAt).
+    if (f.redCheck === true || had.redCheck === true) kept.redCheck = true;
+    if (f.full || had.full) kept.full = String(f.full || had.full);
     mine[tree] = { ...kept, at: new Date().toISOString() };
   });
   return true;
@@ -429,6 +433,25 @@ export function breakStates(top, key, breaks, tree = codeFingerprint(top), recor
     const proved = here && r.state === 'caught' && filesSame(top, r.files);
     return { id, name: String(objOf(b).name ?? ''), state: proved ? 'proved' : 'run', saved: here ? r.state : null, counts: proved && passed };
   });
+}
+
+// 2026-12-19 (owner, 1.6.3 item 2: "If a fix comes after that, only the affected parts rerun"): for each break of a list,
+// its caught result on an EARLIER tree of this proof, or null: { result, tree, full }. Only a sound result whose passing run
+// passed on that same tree and whose test files are still the ones it saw. Whether the change since that tree can affect it
+// is the caller's question (red-proof.mjs); the result never counts as today's by itself (breakStates is unchanged).
+export function earlierCaught(top, key, breaks, tree = codeFingerprint(top), record = readRecord(top)) {
+  const saved = objOf(objOf(record?.perBreak)[key]);
+  return (Array.isArray(breaks) ? breaks : []).map((b) => {
+    const id = breakId(b), r = saved[id];
+    if (!tree || !soundBreak(key, id, r) || r.state !== 'caught' || r.tree === tree || !passedOn(record, key, r.tree) || !filesSame(top, r.files)) return null;
+    return { id, result: r, tree: r.tree, full: String(record.runs[key][r.tree].full || '') };
+  });
+}
+
+/** Whether the red check of this command passed on `tree` (red-proof.mjs --red-check). */
+export function redChecked(record, command, cwd, tree) {
+  const key = recordKey(command, cwd);
+  return passedOn(record, key, tree) && record.runs[key][tree].redCheck === true;
 }
 
 // The tests a current entry proved, by test file: Map { <test file> → [{ line, title, ... }] }. An entry counts

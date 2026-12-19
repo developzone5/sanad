@@ -39,6 +39,7 @@ export const PARTS = [
     'v15-identity-check.test.mjs', 'v15-node-tap-windows-path.test.mjs',
     'v15-fix-proof-hold-minutes.test.mjs', 'v15-fix-proof-in-copy.test.mjs', 'v15-fix-proof-round.test.mjs', 'v15-fix-proof-scope-lang.test.mjs',
     'v15-fix-proof-stop-redproof.test.mjs', 'v15-fix-proof-workers-redproof.test.mjs', 'v15-fix-red-green-reading.test.mjs',
+    'r163-open-points.test.mjs',
   ] },
   { name: 'gate-2', folder: GATE, files: [
     'evidence-line-guards-round3.test.mjs', 'evidence-remote.test.mjs', 'last2-plan-places.test.mjs',

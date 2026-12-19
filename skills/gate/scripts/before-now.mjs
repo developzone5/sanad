@@ -27,7 +27,8 @@
 //       Checks the shape and prints the summary between two marks, for the session to show as it is, without being asked.
 //       On a split task (<notes>/split.json, split.mjs) the summary is saved for the current PR in
 //       <notes>/before-now-prs.json, so the handover (split.mjs --handover) and the final report (run-steps.mjs end)
-//       show every PR's table. Exit 0: printed. 1: refused, each problem on its own line. 2: usage error.
+//       show every PR's table. Exit 0: printed. 1: refused, each problem on its own line, or the change is not ready: its
+//       open points are printed in place of the summary (open-points.mjs). 2: usage error.
 //   node before-now.mjs all --notes <dir>
 //       Prints every saved PR's summary (a split task); exit 0.
 import fs from 'node:fs';
@@ -200,6 +201,13 @@ async function main(argv) {
     for (const p of r.problems) process.stdout.write(`BEFORE / NOW PROBLEM: ${p}\n`);
     return 1;
   }
+  // 2026-12-19 (owner, 1.6.3 item 1): this summary is the chat's "ready for your try", so it prints only when every review and
+  // the promise check pass on the final code; else the open points print in its place (open-points.mjs).
+  // A folder that holds no Sanad task (no task.json) has no review to read.
+  const { notReadyLines } = await import('./open-points.mjs');
+  const { lines: open, limits } = await notReadyLines({ repo, notes: dir });
+  if (open.length) { process.stdout.write(`BEFORE / NOW: not shown, the change is not ready\n${open.join('\n')}\n`); return 1; }
+  if (limits.length) process.stdout.write(`KNOWN LIMITS the owner accepted: say them with the summary, one line each\n${limits.map((l) => `- ${l}`).join('\n')}\n`);
   process.stdout.write('BEFORE / NOW: show the lines between the marks to the owner by yourself, as they are, in his language, before the way to try it; no question\n');
   process.stdout.write([MARK_START, ...r.summary, MARK_END].join('\n') + '\n');
   if (split) {

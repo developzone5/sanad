@@ -179,21 +179,28 @@ test('[39] walk: a late one-file change reruns only its proofs and tests, with t
   const full = { round: 1, kind: 'full', commit: reviewed };
   const recheck = { round: 2, kind: 'recheck', commit: late };
 
-  // The fix round, as `sanad.mjs next` prints it: the report command, then the partial proof since the review.
+  // The fix round, as `sanad.mjs next` prints it: the report command, then (2026-12-19, owner, 1.6.3 item 2) the red check
+  // of the new tests; it ran a partial break proof before, now no break runs until the last review passed.
   const fixFacts = facts({ pins: [full], lastPin: full });
   const fixOut = render(due(fixFacts), ctx, fixFacts).join('\n');
   const fix = block(fixOut, 'fix-round');
   const scope = fix.find((l) => /rerun-scope\.mjs/.test(l));
   assert.ok(scope, fixOut);
-  assert.equal(scope, `  $ node ${scripts}/rerun-scope.mjs --repo ${repo} --since ${reviewed} --proof breaks --breaks ${notes}/breaks.json`);
-  assert.match(fix[fix.indexOf(scope) + 1], /^ {2}what this change can affect runs again, and nothing else: one RERUN line and one SKIPPED line per reason[^\n]*the type check always runs again; the whole proof and the full suite run once more in the last round, on the final commit, before ready$/);
-  assert.ok(fix.some((l) => new RegExp(`red-proof\\.mjs [^\\n]*--changed-since ${reviewed} `).test(l)), fixOut);
+  assert.equal(scope, `  $ node ${scripts}/rerun-scope.mjs --repo ${repo} --since ${reviewed} --proof later`);
+  assert.match(fix[fix.indexOf(scope) + 1], /^ {2}what this change can affect runs again, and nothing else: one RERUN line and one SKIPPED line per reason[^\n]*the type check always runs again; the whole proof and the full suite run once, on the final commit, after the last review passes$/);
+  assert.ok(fix.some((l) => /red-proof\.mjs [^\n]*--red-check/.test(l)), fixOut);
+  assert.ok(!fix.some((l) => /red-proof\.mjs [^\n]*--breaks/.test(l)), fixOut);
 
   // The report, run exactly as printed.
   const words = scope.replace(/^ {2}\$ /, '').split(' ');
   assert.equal(words[0], 'node');
   assert.ok(!scope.includes("'"), 'no quoted word in a temp path');
-  const rep = node(words.slice(1));
+  const printed = node(words.slice(1));
+  assert.equal(printed.code, 0, printed.out);
+  assert.match(printed.out, /^RERUN: proofs — none now: the whole proof runs once, on the final commit, after the last review;/m);
+  assert.match(printed.out, /^RERUN: tests test\/cart\.test\.cjs, test\/price\.test\.cjs /m);
+  // The report of the breaks (--proof breaks), asked for by hand.
+  const rep = node([...words.slice(1, -1), 'breaks', '--breaks', `${notes}/breaks.json`]);
   assert.equal(rep.code, 0, rep.out);
   assert.match(rep.out, /^RERUN SCOPE: 1 file\(s\) changed since [0-9a-f]+: src\/price\.cjs$/m);
   // 2026-12-16 (Codex review PR 113, family 32, round 4): from the load record, no source read.
@@ -202,17 +209,16 @@ test('[39] walk: a late one-file change reruns only its proofs and tests, with t
   assert.match(rep.out, /^RERUN: tests test\/cart\.test\.cjs, test\/price\.test\.cjs \(test\/cart\.test\.cjs loaded src\/price\.cjs; test\/price\.test\.cjs loaded src\/price\.cjs\)$/m);
   assert.match(rep.out, /^SKIPPED: tests test\/label\.test\.cjs, test\/ship\.test\.cjs — its recorded loads hold no changed file$/m);
   assert.match(rep.out, /^RERUN: type check — always, after every change$/m);
-  assert.match(rep.out, /^FINAL: the whole proof and the full suite run once more on the final commit, in the last round, before "ready"$/m);
+  assert.match(rep.out, /^FINAL: the whole proof and the full suite run once, on the final commit, after the last review passes, before "ready"$/m);
 
-  // The re-check round (its pin is HEAD, its report not in yet): the report, the partial proof, only the touched tests,
-  // and no suite.
+  // The re-check round (its pin is HEAD, its report not in yet): the report, the red check, only the touched tests,
+  // no break and no suite.
   const scoped = facts({ pins: [full, recheck], lastPin: recheck, pinAtHead: true, reviewReported: false });
   const plan = roundPlan(ctx, scoped).lines;
   assert.equal(plan.filter((l) => l.step === 'rerun scope').length, 1, JSON.stringify(plan));
   assert.equal(plan.find((l) => l.step === 'rerun scope').text, scope.replace(/^ {2}\$ /, ''));
-  const proofs = plan.filter((l) => l.step === 'proof').map((l) => l.text);
-  assert.equal(proofs.length, 1);
-  assert.match(proofs[0], new RegExp(`--changed-since ${reviewed} `));
+  assert.equal(plan.some((l) => l.step === 'proof' || /--breaks/.test(l.text)), false, JSON.stringify(plan));
+  assert.equal(plan.filter((l) => l.step === 'red check').length, 1);
   assert.deepEqual(plan.filter((l) => l.step === 'tests').map((l) => l.text), ['node /g/evidence.mjs --spec FAST-TESTS.json'], 'only the tests of the touched files');
   assert.equal(plan.some((l) => l.step === 'suite'), false, 'no suite in a scoped round');
 
@@ -236,7 +242,7 @@ test('[39] walk: a late one-file change reruns only its proofs and tests, with t
   const lastOut = render(due(lastFacts), ctx, lastFacts).join('\n');
   const lastStep = block(lastOut, 'last-round');
   assert.ok(lastStep.some((l) => /red-proof\.mjs /.test(l) && !/--changed-since/.test(l)), lastOut);
-  assert.ok(lastStep.some((l) => /the full suite, once, through the evidence helper/.test(l)), lastOut);
+  assert.ok(lastStep.some((l) => /the full suite runs after the proof/.test(l)), lastOut);
   // Once the whole proof passed on the final commit, the suite runs there too.
   const proved = facts({ pins: [full, recheck], lastPin: recheck, pinAtHead: true, reviewReported: true, proof: { done: true, withBreaks: true } });
   assert.deepEqual(roundPlan(ctx, proved).lines.filter((l) => l.step === 'suite').map((l) => l.text), ['node /g/evidence.mjs --spec /n/evidence/auto-suite.json']);
