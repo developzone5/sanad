@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { main, readFacts, sameFolder } from '../scripts/sanad.mjs';
+import { bashEnv, gitBash } from '../scripts/git-bash.mjs';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sanad-last2-start-'));
 const gitIn = (repo, ...args) => {
@@ -144,7 +145,7 @@ test('C5b: the squash command quotes a folder with a space and runs as printed',
   const line = squashCommand(repo, from).replace('MESSAGE', 'one');
   assert.ok(line.startsWith(`git -C '${repo.replace(/\\/g, '/')}' reset --soft ${from}`), line);
   const who = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' };
-  const r = spawnSync('bash', ['-c', line], { encoding: 'utf8', windowsHide: true, env: { ...process.env, ...who } });
+  const r = spawnSync(gitBash().exe, ['-c', line], { encoding: 'utf8', windowsHide: true, env: { ...bashEnv(), ...who } });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.equal(gitIn(repo, 'rev-list', '--count', `${from}..HEAD`), '1');
 });

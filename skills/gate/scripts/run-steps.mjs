@@ -97,14 +97,13 @@ const MAX_BATCHES = 8;
 /** Runs one printed command line through bash in `cwd`: { code, stdout: [lines], all: [lines in arrival order] }. */
 export function runShell(text, cwd, onLine = () => {}) {
   return new Promise((resolve) => {
-    const { exe } = gitBash();
     let child;
     // 2026-12-08 (last fix part 2, C7): SANAD_RUN_STEP=1 tells evidence.mjs that this runner reads its receipt itself
     // (checkedReceipt), so it prints no PIPED line here.
     // 2026-12-16 (Codex review PR 113, family 13): SANAD_JOB_OUT names this job's output file to a suite step's record
     // (wait-job.mjs jobOut), since the step's own output is piped here.
-    try { child = spawn(exe, ['-c', text], { cwd, env: { ...bashEnv(process.env), SANAD_RUN_STEP: '1', SANAD_JOB_OUT: jobOut() }, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }); }
-    catch (error) { resolve({ code: 127, stdout: [], all: [`could not start bash: ${error.message}`] }); return; }
+    try { child = spawn(gitBash().exe, ['-c', text], { cwd, env: { ...bashEnv(process.env), SANAD_RUN_STEP: '1', SANAD_JOB_OUT: jobOut() }, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }); }
+    catch (error) { const line = `could not start bash: ${error.message}`; onLine(line); resolve({ code: 127, stdout: [], all: [line] }); return; }
     const stdout = [], all = [];
     const reader = (into) => { let rest = ''; return { push(chunk) { rest += chunk; const parts = rest.split(/\r?\n/); rest = parts.pop(); for (const l of parts) { into?.push(l); all.push(l); onLine(l); } }, end() { if (rest) { into?.push(rest); all.push(rest); onLine(rest); } rest = ''; } }; };
     const out = reader(stdout), err = reader(null);

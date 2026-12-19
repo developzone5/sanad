@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { STEPS, due, render, roundPlan } from '../scripts/steps.mjs';
 import { main, fixFilesOf } from '../scripts/sanad.mjs';
 import * as notes from '../scripts/notes.mjs';
+import { gitBash } from '../scripts/git-bash.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const notesTool = path.join(here, '..', 'scripts', 'notes.mjs');
@@ -81,7 +82,7 @@ test('note 11: the printed --names is one quoted word, and bash keeps $state as 
   const line = text.split('\n').find((l) => l.includes('places.mjs --repo'));
   assert.ok(line.includes("--names '$state,card' --out /n/places.md"), line);
   const word = line.slice(line.indexOf('--names ') + 8, line.indexOf(' --out'));
-  const r = spawnSync('bash', ['-c', `printf %s ${word}`], { encoding: 'utf8', windowsHide: true, env: { ...process.env, state: 'EXPANDED' } });
+  const r = spawnSync(gitBash().exe, ['-c', `printf %s ${word}`], { encoding: 'utf8', windowsHide: true, env: { ...process.env, state: 'EXPANDED' } });
   assert.equal(r.stdout, '$state,card');
 });
 
@@ -214,7 +215,7 @@ test('the Big walk: a printed FIX line keeps a Windows repo path whole when bash
   for (const repo of ['C:\\Users\\Asus\\walk\\shop', 'C:\\My Work\\shop']) {
     const [line] = fixLines([{ name: 'break plan', code: 1, out: 'RED-PROOF: break "x" matches 0 time(s) in src/due.mjs' }], { repo, base: 'origin/staging', notes: 'C:\\n' });
     const word = /--repo ('[^']*'|\S+)/.exec(line)[1];
-    const r = spawnSync('bash', ['-c', `printf %s ${word}`], { encoding: 'utf8', windowsHide: true });
+    const r = spawnSync(gitBash().exe, ['-c', `printf %s ${word}`], { encoding: 'utf8', windowsHide: true });
     assert.equal(r.stdout, repo.replace(/\\/g, '/'), line);
   }
 });
@@ -551,7 +552,7 @@ test('review notes 11 and 12: a printed FIX line names a break file with a space
   for (const repo of ['C:\\Work(2026)\\shop', 'C:\\a&b\\shop', 'C:\\x;y\\shop']) {
     const [line] = fixLines([{ name: 'break plan', code: 1, out: 'a new test has no break' }], { repo, base: 'origin/staging', notes: 'C:\\n' });
     const word = /--repo ('[^']*'|\S+)/.exec(line)[1];
-    const r = spawnSync('bash', ['-c', `printf %s ${word}`], { encoding: 'utf8', windowsHide: true });
+    const r = spawnSync(gitBash().exe, ['-c', `printf %s ${word}`], { encoding: 'utf8', windowsHide: true });
     assert.equal(r.stdout, repo.replace(/\\/g, '/'), line);
   }
 });

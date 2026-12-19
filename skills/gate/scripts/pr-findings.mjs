@@ -145,14 +145,18 @@ export function parseBy(text) {
 
 /** Round 4 (verified Codex finding 4): the --by entries against the record's reviewer stages, one to one (an entry names a
  *  stage by its whole name or one word of it). { missing: the stages no entry names, twice: an entry naming two stages, or a
- *  stage named by two entries }. */
+ *  stage named by two entries, unknown: the entries that name no reviewer stage }.
+ *  2026-12-17 (owner, item 3 after 1.6.0: PR 114's "known, safe side", 114-7): an entry that names no reviewer stage of
+ *  a record that holds reviewer stages is refused at add and leaves the verdict not sure; before, it could only raise a
+ *  severity. */
 export function byStages(by = [], stages = []) {
   const list = [...new Map(stages.filter((s) => s.kind === 'reviewer').map((s) => [nameKey(s.name), String(s.name).trim()])).values()];
   const hits = (r) => list.filter((name) => names(r.by, name));
   const twice = by.filter((r) => hits(r).length > 1).map((r) => `${r.by} names more than one reviewer stage (${hits(r).join(', ')})`);
   const count = (name) => by.filter((r) => hits(r).includes(name)).length;
   twice.push(...list.filter((name) => count(name) > 1).map((name) => `the reviewer stage ${name} is named by more than one entry`));
-  return { missing: list.filter((name) => !count(name)), twice };
+  // A record with no reviewer stage yet (a finding added before its reviewer's stage was recorded) names none: as before.
+  return { missing: list.filter((name) => !count(name)), twice, unknown: list.length ? by.filter((r) => !hits(r).length).map((r) => r.by) : [] };
 }
 
 /** Family 47: the lowest severity a finding may be recorded at: the most severe any reviewer gave; '' with no reviewer. */
@@ -369,9 +373,10 @@ export function verdictOf(data, record = data.record) {
   // Round 4 (verified Codex finding 4): at verdict time too, each reviewer stage of the record by one --by entry of its own
   // (a reviewer that reported after the finding was added may have given it a higher severity).
   for (const f of record && record.at ? judged.filter((g) => Array.isArray(g.by)) : []) {
-    const { missing, twice } = byStages(f.by, record.stages);
+    const { missing, twice, unknown } = byStages(f.by, record.stages);
     if (missing.length) unsure.push(`${f.id} --by misses the reviewer stage "${missing[0]}" (add it again with that reviewer's severity or none)`);
     if (twice.length) unsure.push(`${f.id} --by: ${twice[0]}`);
+    if (unknown.length) unsure.push(`${f.id} --by names "${unknown[0]}", no reviewer stage of this review`);
   }
   // Round 3 (family 46): a step recorded as not run (a test group skipped because its database failed) leaves the review
   // not sure: MERGE needs every step's proof.
@@ -390,8 +395,11 @@ export const readFindings = (file) => ({ ...read(file), record: readRecord(path.
 // 2026-12-16 (Codex recheck PR 113, family 27, round 2): an option left without its value is recorded in `missing`, not
 // thrown here, so `close` refuses it only after removing the finding's old closed-by mark; every other command refuses it
 // at once.
+// 2026-12-17 (owner, item 3 after 1.6.0: PR 114's "known, safe side", 114-9): each flag given is kept in `seen` as well,
+// so a flag whose name sets no own value (`--__proto__`) given twice is refused like any other.
 function args(argv) {
   const o = { _: [], missing: [] };
+  const seen = new Set();
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a.startsWith('--')) {
@@ -400,8 +408,8 @@ function args(argv) {
       // 2026-12-16 (Codex review PR 114, family 47): a second value never replaces the first (a second --by hid a reviewer).
       // Round 4 (merge of PR 113's close order): the first value stays and the refusal is kept in `twice`, so `close` can
       // remove the old closed-by mark before it refuses, as it does for `missing` and a bare word.
-      if (Object.hasOwn(o, a.slice(2))) o.twice ||= `REFUSED: ${a} is given twice; give each flag once (--by takes every reviewer in one list: claude:P1,codex:P1)`;
-      else o[a.slice(2)] = v;
+      if (seen.has(a) || Object.hasOwn(o, a.slice(2))) o.twice ||= `REFUSED: ${a} is given twice; give each flag once (--by takes every reviewer in one list: claude:P1,codex:P1)`;
+      else { seen.add(a); o[a.slice(2)] = v; }
       i++;
     } else o._.push(a);
   }
@@ -499,8 +507,9 @@ function write(cmd, o) {
     const added = same ? by.filter((r) => !saved(r) || rk(r.severity) < rk(saved(r).severity)) : by;
     const all = same ? [...same.by.map((s) => added.find((r) => nameKey(r.by) === nameKey(s.by)) || s), ...added.filter((r) => !saved(r))] : by;
     if (all.length && data.at) {
-      const { missing, twice } = byStages(all, data.record.stages);
+      const { missing, twice, unknown } = byStages(all, data.record.stages);
       if (twice.length) throw new Error(`REFUSED: --by ${twice[0]}; give each reviewer stage one entry of its own, by its name\nNothing recorded.`);
+      if (unknown.length) throw new Error(`REFUSED: --by names "${unknown[0]}", which is no reviewer stage of this review; name each reviewer stage by its name or a word of it\nNothing recorded.`);
       if (missing.length) throw new Error(`REFUSED: --by names every reviewer of this review, with its severity or none: ${missing.join(', ')} ${missing.length > 1 ? 'are' : 'is'} missing (--by ${missing.map((m) => `${m}:<severity>|none`).join(',')})\nNothing recorded.`);
     }
     if (same) {

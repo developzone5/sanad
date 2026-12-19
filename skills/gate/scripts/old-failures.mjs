@@ -98,14 +98,17 @@ async function aloneArgs(spec, file, bad = () => false) {
     return rerunArgs(spec.executable, args.filter((a) => !/^--coverage(?:$|[.=])/.test(a)), [file], runner, '');
   }
   // An option of the runner's list (VALUE_OPTIONS; node reads `_` as `-`) keeps its value, the next word; any other option
-  // is a flag; `--opt=value` is one word. `--` leaves the shape unclear: no rerun. Coverage and sharding are left out of a
+  // is a flag; `--opt=value` is one word. `--` leaves node's shape unclear: no rerun. Coverage and sharding are left out of a
   // run of one file (pytest-cov: --no-cov), and pytest gets the file first, so no option with an optional value takes it.
+  // 2026-12-17 (owner, item 3 after 1.6.0: PR 113's "known, safe side", 113-4a): for pytest, `--` ends its options, so
+  // every word after it is a file or folder (it must exist, as any other) and is left out like them; node keeps `--`
+  // unclear.
   const node = lead === 1, keep = [], values = VALUE_OPTIONS[node ? 'node' : 'pytest'];
-  let cov = false;
+  let cov = false, rest = false;
   for (let i = lead; i < args.length; i++) {
     const a = args[i];
-    if (a === '--') return null;
-    if (!a.startsWith('-')) { if (!fs.existsSync(path.resolve(spec.cwd || '.', a))) return null; continue; }
+    if (a === '--' && !rest) { if (node) return null; rest = true; continue; }
+    if (rest || !a.startsWith('-')) { if (!fs.existsSync(path.resolve(spec.cwd || '.', a))) return null; continue; }
     const name = node ? a.split('=')[0].replace(/_/g, '-') : a.split('=')[0];
     const v = a.includes('=') ? a.slice(a.indexOf('=') + 1) : values.has(name) && args[i + 1] !== undefined && !args[i + 1].startsWith('-') ? args[++i] : null;
     if (v !== null && bad(v)) return null;

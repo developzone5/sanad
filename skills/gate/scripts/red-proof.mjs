@@ -2610,6 +2610,12 @@ async function main() {
     // Round 4: both PCs still full at placeRun's hard limit: its STOPPED line was said; the proof never runs on a busy PC.
     if (place.where === 'none') process.exit(2);
     if (place.where === 'here') return RUN_HERE;
+    // 2026-12-18 (owner): the sync runs in Git Bash; with none on this PC the proof stops before it holds the machine.
+    try { gitBash(); } catch (e) {
+      say(`RED-PROOF: SETUP ✗ — ${e.message}. Nothing ran; files untouched.`);
+      say(NO_TEST_SETUP_LINE);
+      process.exit(2);
+    }
     // 2026-11-22 (owner): never beside a test run on the test machine; held until this process ends. A wait that runs
     // out stops the proof (exit 2); it never runs beside the other run.
     const heldMachine = await holdTestMachine(remoteHost, 'proof', 'red-proof', { say });

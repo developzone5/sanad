@@ -339,19 +339,29 @@ function pushPlan(g) {
   return { remote: remote === null ? repo : remote, tips, matching: !deleteMode && refspecs.some((s) => /^\+?:$/.test(s)) };
 }
 
+// 2026-12-17 (owner, item 3 after 1.6.0: PR 113's "known, safe side", 113-2): the push command's own `-c` settings that
+// choose where it goes (the default remote, a branch's push remote, a remote's addresses and their rewrites) are given to
+// every git call that reads the destination, as the push itself gets them. No other `-c` value is passed on: the guard
+// never runs a command (an ssh command, a proxy) that only the push would run.
+const DEST_KEY = /^(?:remote\.pushdefault|branch\..+\.(?:pushremote|remote)|remote\..+\.(?:url|pushurl)|url\..+\.(?:insteadof|pushinsteadof))$/i;
+const destArgs = (g) => (g.configArgs || []).filter((kv) => DEST_KEY.test(kv.includes('=') ? kv.slice(0, kv.indexOf('=')) : kv)).flatMap((kv) => ['-c', kv]);
+
 function destination(g, explicit) {
   if (explicit) return { ok: true, dest: explicit };
   const branch = git(['symbolic-ref', '-q', '--short', 'HEAD'], g.cwd, { okStatus: [0, 1] });
   if (!branch.ok) return branch;
   const name = branch.out.trim();
-  const config = git(['config', '--get-regexp', '^(remote\\.pushdefault|branch\\..*\\.(pushremote|remote))$'], g.cwd, { okStatus: [0, 1] });
+  const config = git([...destArgs(g), 'config', '--get-regexp', '^(remote\\.pushdefault|branch\\..*\\.(pushremote|remote))$'], g.cwd, { okStatus: [0, 1] });
   if (!config.ok) return config;
+  // Codex review round 1 of PR 2 (note 3): git keeps the case of a branch name in its key (`branch.Fix.pushremote`), and
+  // `Fix` and `fix` are two branches: only the section and the setting name are lowercased.
   const values = {};
+  const caseOf = (k) => { const a = k.indexOf('.'), b = k.lastIndexOf('.'); return a < b ? k.slice(0, a).toLowerCase() + k.slice(a, b) + k.slice(b).toLowerCase() : k.toLowerCase(); };
   for (const line of config.out.split(/\r?\n/)) {
     const sp = line.indexOf(' ');
-    if (sp > 0) values[line.slice(0, sp).toLowerCase()] = line.slice(sp + 1).trim();
+    if (sp > 0) values[caseOf(line.slice(0, sp))] = line.slice(sp + 1).trim();
   }
-  const key = (k) => values[('branch.' + name + '.' + k).toLowerCase()];
+  const key = (k) => values['branch.' + name + '.' + k];
   return { ok: true, dest: (name && key('pushremote')) || values['remote.pushdefault'] || (name && key('remote')) || 'origin' };
 }
 
@@ -363,8 +373,31 @@ function destinationRefs(g, plan) {
   if (listedRefs.has(g)) return listedRefs.get(g);
   const top = repository(g);
   const where = top.ok ? destination(g, plan.remote) : top;
-  const listed = where.ok ? git(['ls-remote', '--heads', '--tags', where.dest], g.cwd, { maxBytes: 16 * 1024 * 1024 }) : where;
-  const remoteShas = listed.ok ? [...new Set(listed.out.split(/\r?\n/).map((l) => l.split('\t')[0]).filter((s) => /^[0-9a-f]{40,64}$/.test(s)))] : [];
+  // 2026-12-17 (113-1): the push goes to the remote's push addresses (`remote get-url --push --all`: its pushurl values,
+  // else its url, with pushInsteadOf applied), so what each of them already has is read too; a commit counts as already
+  // there only when the destination as main reads it (its fetch address) and every push address have it: never looser
+  // than main. A destination that is no saved remote (an address) is read as given.
+  // Codex review round 1 of PR 2 (notes 1, 2, 11): a remote that the command's own `-c` values define is no saved remote,
+  // so its push address is not known: refused, as main refused it. A push address equal to the address the destination is
+  // read at is not read twice. A push address that git would rewrite again when read (a chain of insteadOf rules) is not
+  // what the push reaches: refused.
+  const own = destArgs(g);
+  let urls = where.ok ? git([...own, 'remote', 'get-url', '--push', '--all', where.dest], g.cwd, { okStatus: [0, 2] }) : where;
+  const named = (dest) => own.some((kv) => kv !== '-c' && kv.toLowerCase().startsWith('remote.' + dest.toLowerCase() + '.'));
+  if (urls.ok && urls.status === 2 && named(where.dest)) urls = { ok: false, why: 'its address is set only inside the push command' };
+  const fetchAt = urls.ok && urls.status === 0 ? git([...own, 'ls-remote', '--get-url', where.dest], g.cwd) : { ok: true, out: '' };
+  if (!fetchAt.ok) urls = fetchAt;
+  // Each address exactly as git prints it (round 2 of PR 2: a space is part of an address, so nothing is trimmed).
+  const line1 = (out) => String(out || '').replace(/\r?\n$/, '');
+  const targets = urls.ok && urls.status === 0 ? [...new Set(urls.out.split(/\r?\n/).filter((l) => l !== ''))].filter((t) => t !== line1(fetchAt.out)) : [];
+  for (const t of urls.ok ? targets : []) {
+    const read = git([...own, 'ls-remote', '--get-url', t], g.cwd);
+    if (!read.ok || line1(read.out) !== t) { urls = { ok: false, why: read.ok ? 'its push address ' + t + ' would be read as ' + line1(read.out) : read.why }; break; }
+  }
+  const reads = urls.ok ? [where.dest, ...targets].map((t) => git([...own, 'ls-remote', '--heads', '--tags', t], g.cwd, { maxBytes: 16 * 1024 * 1024 })) : [urls];
+  const listed = reads.find((r) => !r.ok) || { ok: true };
+  const shaSets = listed.ok ? reads.map((r) => new Set(r.out.split(/\r?\n/).map((l) => l.split('\t')[0]).filter((s) => /^[0-9a-f]{40,64}$/.test(s)))) : [];
+  const remoteShas = shaSets.length ? [...shaSets[0]].filter((s) => shaSets.every((set) => set.has(s))) : [];
   const known = listed.ok && remoteShas.length ? git(['cat-file', '--batch-check=%(objectname) %(objecttype)'], g.cwd, { input: remoteShas.join('\n') + '\n', maxBytes: 16 * 1024 * 1024 }) : { ok: true, out: '' };
   listedRefs.set(g, !where.ok ? where : !listed.ok ? { ...listed, notRepo: false, why: 'could not read what `' + where.dest + '` already has (' + listed.why + ')' }
     : !known.ok ? { ...known, notRepo: false }

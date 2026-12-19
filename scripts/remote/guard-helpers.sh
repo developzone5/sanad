@@ -69,7 +69,7 @@ while :; do
       echo "$(date +%H:%M) $handle stuck on a permission prompt; restarting"
       { echo "=== $(date '+%F %H:%M') $handle $brief"; echo "$screen"; } >> "$LIST.stops.log"
       limit 20 orca terminal close --environment "$ENVN" --terminal "$handle" >/dev/null 2>&1
-      out="$(bash "$L" --role "$role" "$ENVN" "$wt" "$brief" "$PROMPT_NOTE" 2>&1)"; echo "  $out"
+      out="$("$BASH" "$L" --role "$role" "$ENVN" "$wt" "$brief" "$PROMPT_NOTE" 2>&1)"; echo "  $out"
       new="$(echo "$out" | grep -o 'term_[a-z0-9-]*' | head -1)"; [ -n "$new" ] && handle="$new"
       printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$handle" "$role" "$wt" "$brief" "${report:-}" "${state:-}" >> "$tmp"; continue
     fi
@@ -78,7 +78,7 @@ while :; do
       if echo "$tail_text" | grep -qE '(done|for [0-9]+m [0-9]+s) ?[0-9: APM]*$|· done '; then
         echo "$(date +%H:%M) $handle stopped on a connection error; restarting"
         limit 20 orca terminal close --environment "$ENVN" --terminal "$handle" >/dev/null 2>&1
-        out="$(bash "$L" --role "$role" "$ENVN" "$wt" "$brief" "$NOTE" 2>&1)"; echo "  $out"
+        out="$("$BASH" "$L" --role "$role" "$ENVN" "$wt" "$brief" "$NOTE" 2>&1)"; echo "  $out"
         new="$(echo "$out" | grep -o 'term_[a-z0-9-]*' | head -1)"; [ -n "$new" ] && handle="$new"
       fi
     fi

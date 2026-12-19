@@ -613,6 +613,9 @@ function gateCheck(base, opts = {}) {
       }
     }
   }
+  // Item D, after the anchor rule above (Codex review round 1 of PR 2, note 15): that rule sees main's last edit, and an
+  // edit made in another work tree only lowers it further, never raises it.
+  if (treeMatches) lastEdit = Math.min(lastEdit, countedEdit(r, root, slash, lastEdit));
   // 2026-12-15 (owner, 1.5.0 item 35): `file` is computed here, before its first use in a message (it was computed just below; same value).
   const file = /^<git(?:-remote)?>$/.test(r.lastEditPath) ? ' (last change: a git merge/reset/switch/stash)' : r.lastEditPath && r.lastEditPath !== '<generated>' ? ' (last edit: ' + path.basename(r.lastEditPath) + ')' : '';
   const treeCheck = 'a passing evidence.mjs check of tree ' + tree.slice(0, 10) + ' in this repository';
@@ -655,13 +658,13 @@ function gateCheck(base, opts = {}) {
     if (stopped) {
       const cancelled = String(r.lastCancelledVerifyCommand || '').replace(/\s+/g, ' ').trim();
       missingCheck('stopped', what, 'the check ' + named(r.lastCancelledVerifyCommand), 'stopped before it finished',
-        cancelled ? null : checkCmd(), (cancelled ? 'run that check again yourself, ' + own + ', in the foreground, to the end; it must pass; ' : 'in the foreground, to the end; it must pass; ') + recover);
+        cancelled ? null : checkCmd(), (cancelled ? 'run that check again yourself, ' + own + ', ' : '') + 'in the foreground (in the background while another part of the task is ready), to the end; it must pass; ' + recover);
       shown++;
     }
     if (r.lastPendingVerify !== -1) {
       const pending = r.lastPendingVerifyCommand || (r.lastPendingVerifyStop === r.lastPendingVerify ? r.lastPendingVerifyStopCommand : '') || '';
       missingCheck('running', what, pending ? 'the check ' + named(pending) : 'a check in the session log (its command is not on record)', 'still running, or its result was never read',
-        pending ? null : checkCmd(), 'read the running job\'s output first (TaskOutput); if it is gone, run ' + (pending ? 'that check again yourself, ' + own + ',' : 'it again') + ' in the foreground; ' + recover);
+        pending ? null : checkCmd(), 'read the running job\'s output first (TaskOutput); if it is gone, run ' + (pending ? 'that check again yourself, ' + own + ',' : 'it again') + ' in the foreground (in the background while another part of the task is ready); ' + recover);
       shown++;
     }
     if (r.lastVerify <= lastEdit || !shown) {
@@ -781,6 +784,45 @@ function commonDirOf(dir) {
   return out;
 }
 function sameRepository(dir) { const mine = commonDirOf(gitCwd); return !!mine && mine === commonDirOf(dir); }
+// 2026-12-17 (owner, item D after 1.6.0): "the receipt is tied to the exact outgoing tree (its tree hash), so any real
+// change to what is pushed still refuses, whichever work tree made it. Only an edit that does not change the outgoing
+// tree stops counting." A helper's edit in another work tree of the same repository (another git toplevel, the same
+// common dir) was "the last change" for this tree, so a passing check of the outgoing tree read as older than it.
+// Called only when a passing receipt of the outgoing tree is in the log (treeMatches): the last edit that still counts.
+// An edit stops counting only when it names a file (never a git move or a generated write) and the git toplevel of its
+// nearest existing folder is another one than the outgoing work tree's (a work tree under .claude/worktrees inside this
+// folder is such another one; a new folder inside this work tree finds this toplevel, so it counts). Every other edit
+// counts as before. Only when the scanner kept every edit after the oldest it dropped (editPathsCut) and holds the last
+// edit itself; else, or when git cannot answer in time, `fallback` (the last edit as before).
+function countedEdit(r, root, slash, fallback) {
+  try {
+    const list = Array.isArray(r.editPaths) ? r.editPaths.filter((e) => e && Number.isFinite(e.seq)) : [];
+    if (!list.length || !list.some((e) => e.seq >= fallback)) return fallback;
+    const cut = Number.isFinite(r.editPathsCut) ? r.editPathsCut : -1;
+    const tops = new Map();
+    const topOf = (dir) => {
+      if (!tops.has(dir)) {
+        const left = timeLeft();
+        let top = null;
+        if (left > 0) { try { top = slash(execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: Math.min(5000, left), windowsHide: true }).trim()); } catch (e) { top = null; } }
+        tops.set(dir, top);
+      }
+      return tops.get(dir);
+    };
+    const elsewhere = (e) => {
+      const p = String(e.path || ''), dir = String(e.dir || '');
+      if (!p || /^<[a-z-]+>$/.test(p)) return false;
+      const file = path.isAbsolute(p) ? p : dir && path.isAbsolute(dir) ? path.resolve(dir, p) : '';
+      if (!file) return false;
+      let folder = path.dirname(path.resolve(file));
+      while (!fs.existsSync(folder)) { const up = path.dirname(folder); if (up === folder) return false; folder = up; }
+      const top = topOf(folder);
+      return !!top && top !== root;
+    };
+    const counted = list.filter((e) => !elsewhere(e)).map((e) => e.seq);
+    return Math.max(cut, ...counted);
+  } catch (e) { return fallback; }
+}
 
 // 2026-11-18 (round 2, finding 2): did a `git switch` / `git checkout` of another branch run after the last
 // passing check of the outgoing tree and before the last `GATE: PASS`? Then the verdicts may belong to that
@@ -788,7 +830,8 @@ function sameRepository(dir) { const mine = commonDirOf(gitCwd); return !!mine &
 // that creates a branch from the current HEAD (`switch -c name`), a file checkout (`-- path`) and a commit are no switch.
 function switchedBetweenCheckAndGate(tp, tree, root) {
   try {
-    const events = [];   // { i, kind: 'receipt' | 'gate' | 'switch' }
+    const events = [];   // { i, kind: 'receipt' | 'cut' | 'gate' | 'switch' }
+    const checks = new Set();   // the ids of evidence.mjs calls
     let i = 0;
     for (const line of fs.readFileSync(tp, 'utf8').split(/\r?\n/)) {
       if (!line.trim()) continue;
@@ -800,9 +843,14 @@ function switchedBetweenCheckAndGate(tp, tree, root) {
         if (blk.type === 'tool_result') {
           const text = typeof blk.content === 'string' ? blk.content : Array.isArray(blk.content) ? blk.content.map((x) => (x && x.text) || '').join('\n') : '';
           if (text.includes('CHECK_COMPLETED') && text.includes(tree)) events.push({ i, kind: 'receipt' });
+          else if (checks.has(blk.tool_use_id)) events.push({ i, kind: 'cut' });   // a check whose output shows no receipt of this tree
         } else if (blk.type === 'text' && entry.message.role === 'assistant' && /(?:^|\n)\W*GATE:\s*PASS/.test(String(blk.text || ''))) {
           events.push({ i, kind: 'gate' });
-        } else if (blk.type === 'tool_use' && blk.input && typeof blk.input.command === 'string' && /\b(?:switch|checkout)\b/.test(blk.input.command)) {
+        }
+        // An evidence.mjs run (with its --spec) is noted apart, so a command that also switches is still read as a switch, and
+        // a command that only names the file (git log -- …/evidence.mjs) is no check (round 2 of PR 2).
+        if (blk.type === 'tool_use' && blk.input && typeof blk.input.command === 'string' && /\bevidence\.mjs["']?\s+--spec\b/.test(blk.input.command)) checks.add(blk.id);
+        if (blk.type === 'tool_use' && blk.input && typeof blk.input.command === 'string' && /\b(?:switch|checkout)\b/.test(blk.input.command)) {
           let recs = [];
           try { recs = shell.parseCommand(blk.input.command, { ...SHELL_OPTS, tool: blk.name === 'PowerShell' ? 'PowerShell' : 'Bash', cwd, resolveAlias: () => '' }); } catch (e) { recs = []; }
           for (const rec of recs) {
@@ -819,7 +867,11 @@ function switchedBetweenCheckAndGate(tp, tree, root) {
     const gates = events.filter((e) => e.kind === 'gate');
     if (!gates.length) return false;
     const gate = gates[gates.length - 1].i;
-    const receipts = events.filter((e) => e.kind === 'receipt' && e.i < gate);
+    // 1.6.2 (Codex review round 1 of PR 2, note 8): a check whose output was filtered shows no receipt line, yet the scanner
+    // reads it from its own record (item A). With no shown receipt of this tree before the gate, the last such check is the
+    // anchor: a switch after it still refuses.
+    let receipts = events.filter((e) => e.kind === 'receipt' && e.i < gate);
+    if (!receipts.length) receipts = events.filter((e) => e.kind === 'cut' && e.i < gate);
     if (!receipts.length) return false;
     const anchor = receipts[receipts.length - 1].i;
     return events.some((e) => e.kind === 'switch' && e.i > anchor && e.i < gate);

@@ -52,6 +52,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { isMain } from './is-main.mjs';
 import { secondReviewer, codexHere } from './models.mjs';
+import { bashEnv, gitBash } from './git-bash.mjs';
 
 export const PROMISES_FILE = 'promises.md';
 export const BRIEF_FILE = 'promise-breaker-brief.md';
@@ -210,17 +211,20 @@ export function launchBlock({ repo, notes, base, engine = 'claude' }) {
 // 2026-12-16 (Codex recheck PR 113, family 5, round 3): a clean result counts only from the receipt this tool writes when
 // it runs the breaker itself (tree, promises hash, time, exit, result). The report text alone, written by anyone, never counts.
 export const RECEIPT_FILE = 'promise-breaker-receipt.json';
-const runShell = (command) => spawnSync('bash', ['-c', command], { stdio: 'ignore', windowsHide: true }).status;
+const runShell = (command) => spawnSync(gitBash().exe, ['-c', command], { env: bashEnv(), stdio: 'ignore', windowsHide: true }).status;
 /** Writes the brief, runs the breaker's launch command, reads the fresh report, and writes the receipt. Returns the receipt. */
 export function runBreaker({ notes, repo, base, engine = 'claude', env = process.env, run = gitRun, shell = runShell }) {
   const { tree, sha } = writeBreakerBrief({ notes, repo, base, run });
   const launch = breakerLaunch({ repo: repo.replace(/\\/g, '/'), notes, engine, env });
   if (launch.startsWith('PROMISE BREAKER BLOCKED')) throw new Error(launch);
   fs.rmSync(path.join(notes, REPORT_FILE), { force: true });
-  const exit = shell(launch);
+  // 2026-12-18: a breaker that could not start (no Git Bash) leaves a broken receipt, never an earlier pass, then says why.
+  let exit = null, failed = null;
+  try { exit = shell(launch); } catch (error) { failed = error; }
   const rep = exit === 0 ? readReport(notes, tree) : { state: 'broken', breaks: [] };
   const receipt = { tree, sha, at: new Date().toISOString(), exit, state: rep.state === 'held' ? 'held' : 'broken', breaks: rep.breaks };
   fs.writeFileSync(path.join(notes, RECEIPT_FILE), JSON.stringify(receipt, null, 2) + '\n');
+  if (failed) throw failed;
   return receipt;
 }
 

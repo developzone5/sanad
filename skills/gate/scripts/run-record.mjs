@@ -255,7 +255,8 @@ const ROUND_START = new WeakMap();
 export function scannerPassed(passing, rec) {
   const low = (v) => String(v || '').replace(/\\/g, '/').toLowerCase();
   const src = (rec && rec.source) || {};
-  return (Array.isArray(passing) ? passing : []).some((p) => p && p.treeAfter && p.treeAfter === p.treeBefore && p.treeAfter === src.treeAfter && low(p.cwd) === low(rec.cwd));
+  // 1.6.2 (Codex review round 1 of PR 2, note 9): a pass read from a run's own record (`window`) stands for no shown receipt.
+  return (Array.isArray(passing) ? passing : []).some((p) => p && !p.window && p.treeAfter && p.treeAfter === p.treeBefore && p.treeAfter === src.treeAfter && low(p.cwd) === low(rec.cwd));
 }
 
 /** Why a passing receipt `rec` from roundReceipts does not count: '' when it counts. Review (2026-12-07, Blocker): any
@@ -285,7 +286,7 @@ export function roundReceiptWhy(rec, { passing, runs, same = null }) {
       shown.push({ x, at: Date.parse(r.at), order, k, both: s.treeBefore === tree && s.treeAfter === tree, passed: receiptPassed(x) });
     });
   });
-  const scanner = (Array.isArray(passing) ? passing : []).filter((p) => p && p.treeAfter && p.treeAfter === p.treeBefore && p.treeAfter === tree && low(p.cwd) === folder).length;
+  const scanner = (Array.isArray(passing) ? passing : []).filter((p) => p && !p.window && p.treeAfter && p.treeAfter === p.treeBefore && p.treeAfter === tree && low(p.cwd) === folder).length;
   if (!scanner) return 'the scanner read no pass of this tree in that folder, and the push guard needs one: run the round with nothing after it — no "> file", no filter — or run the evidence command alone';
   const others = new Set(shown.filter((y) => y.passed && y.both && !sameCmd(y.x)).map((y) => y.x.runId || `${y.order}:${y.k}`));
   if (others.size >= scanner) return `the scanner's pass${scanner > 1 ? 'es' : ''} of this tree in that folder ${scanner > 1 ? 'are' : 'is'} another command's: run the round with nothing after it — no "> file", no filter — or run the evidence command alone`;
