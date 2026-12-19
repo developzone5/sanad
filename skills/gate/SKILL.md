@@ -45,6 +45,8 @@ A build failure (item 1) stops the gate: fix, then restart at item 1. Any other 
 - **CI-skipped proof runs here** (behavior-proof.md, opt-in real-provider tests). Not run → ✗ on tests.
 - **UI:** after the last relevant edit, give the click, navigation or error-path steps and quote the user's result with the tested flow and revision. A compiler check does not prove an interaction. A user-confirmed result can satisfy ran it/goals, with attribution; no reply or a failure cannot.
 - **No silent skips.** Name any skipped step and why (`–` in the verdict).
+- **Ready means ready (1.6.3 item 1).** The gate passes no "ready" by hand: `open-points.mjs show` must print READY on the final code (every review and the promise check pass); a point still failing is fixed, or the owner accepts it in his own words after the NOT READY list (`open-points.mjs answer`), and only then is it a known limit. The stop gate holds a chat text that says ready while a point is open (SG-READY). It touches no push or publish guard.
+- **The suite's tests (1.6.3 item 4).** Where the suite runs here, the receipts of the tests chosen for the change (`TESTS CHOSEN:` line, loop-rare-cases.md, Tests chosen) count as the suite on the final tree, as the whole suite's receipt does; a shared or risky file, or any doubt, asks for the whole suite.
 - Verify at the cheapest correct rung (CLAUDE.md "Verify fast"): rigorous about proof, never rebuild everything to get it.
 
 ## On failure

@@ -423,7 +423,7 @@ async function beforeNowTables(c, print) {
   if (!c || !c.notes || !fs.existsSync(path.join(c.notes, 'split.json'))) return;
   try {
     const { readSplit } = await import('./split.mjs');
-    const { prTableLines } = await import('./before-now.mjs');
+    const { prTableLines } = await import('./before-now-prs.mjs');
     const split = readSplit(c.notes);
     print('BEFORE / NOW, every PR: the final report shows these tables as they are, in the owner\'s language');
     for (const line of prTableLines(c.notes, { upTo: split ? split.current : 0 })) print(line);

@@ -155,9 +155,14 @@ test('on a Codex host the round runs once in the foreground: no background line 
 });
 
 test('the suite step prints its exact evidence command as a command line, so the worker\'s brief carries it', () => {
-  const f = facts({ suite: { done: false, receipt: null, ci: '', mark: 'node x', run: "node /g/evidence.mjs --spec /n/specs/suite.json" } });
+  // 2026-12-19 (owner, 1.6.3 item 2): the suite runs once the last review of this commit passed; before that the step waits.
+  const pin = { round: 1, kind: 'full', commit: 'h2' };
+  const suite = { done: false, receipt: null, ci: '', mark: 'node x', run: "node /g/evidence.mjs --spec /n/specs/suite.json" };
+  const f = facts({ suite, pins: [pin], lastPin: pin, pinAtHead: true, reviewReported: true });
   const lines = STEPS.find((s) => s.id === 'gate').lines(ctx, f);
   assert.ok(lines.some((l) => !l.plain && l.text === 'node /g/evidence.mjs --spec /n/specs/suite.json'), JSON.stringify(lines));
+  const before = STEPS.find((s) => s.id === 'gate').lines(ctx, facts({ suite })).map((l) => l.text);
+  assert.ok(!before.includes('node /g/evidence.mjs --spec /n/specs/suite.json') && before.some((t) => /wait for the last review/.test(t)), JSON.stringify(before));
 });
 
 test('the reviewers keep their strongest setting: the fresh eyes and the risk reviewer on Opus at xhigh, every Codex role at xhigh', () => {

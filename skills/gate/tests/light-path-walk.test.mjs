@@ -146,8 +146,10 @@ test('[H1.10] loop.md: the fix round of a path without breaks runs the one-run p
   const loop = fs.readFileSync(path.join(scripts, '..', '..', 'sanad', 'reference', 'loop.md'), 'utf8');
   const fix = (/\*\*Fix round\.\*\*[^\n]*/.exec(loop) || [''])[0];
   // 2026-12-15 (1.5.0 item 39): a late change reruns only what it can affect; the whole proof and the suite run at the end.
-  assert.match(fix, /With breaks, the fix's proof is partial \(`--changed-since <the last reviewed commit>`\) once a break run passed; without, the one-run proof again\./);
-  assert.match(fix, /The whole proof and the full suite run once more at the end, in the last round, on the final commit, before "ready" \(the suite is left to CI when the repo's CI runs it\)\./);
+  // 2026-12-19 (owner, 1.6.3 item 2): with breaks a fix round runs the red check, no break; the long runs wait for the last review.
+  assert.match(fix, /With breaks, the red check again; without, the one-run proof again\./);
+  assert.match(fix, /The whole proof and the full suite run once, after the last review passed, on the final commit, before "ready" \(the suite is left to CI when the repo's CI runs it\)\./);
+  assert.doesNotMatch(fix, /--changed-since/);
   assert.match(fix, /\*\*Rounds:\*\* the round count is shown, never a limit; review goes on until every note is closed\./);
   assert.doesNotMatch(fix, /stop round|sanad\.stopRound/);
   assert.match(loop, /\*\*Breaks\*\* \(Big; Medium with a risk signal\)/);

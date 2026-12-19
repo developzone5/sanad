@@ -254,7 +254,8 @@ test('[39] the page says the rule: loop.md, the fix round', () => {
   // 2026-12-16 (round 4): no guess from imports: the load record of a passing Node run says what a change can affect.
   assert.match(fixLine, /only what it can affect runs again \(`rerun-scope\.mjs`, rare cases, Rerun scope\)/i);
   assert.doesNotMatch(fixLine, /every test file run again/i);
-  assert.match(fixLine, /once more at the end, in the last round, on the final commit, before "ready"/i);
+  // 2026-12-19 (owner, 1.6.3 item 2): the long runs wait for the last review, then run once on the final commit.
+  assert.match(fixLine, /run once, after the last review passed, on the final commit, before "ready"/i);
   // The detail is in the loop's rare cases (the loop page stays under its size).
   const rare = fs.readFileSync(path.join(here, '..', '..', 'sanad', 'reference', 'loop-rare-cases.md'), 'utf8');
   const fix = (/## Rerun scope \(loop\.md Step 3\.5, item 6\)\n\n([^\n]*)/.exec(rare.replace(/\r\n/g, '\n')) || [])[1] || '';
@@ -264,7 +265,7 @@ test('[39] the page says the rule: loop.md, the fix round', () => {
   assert.match(fix, /no record, or a change it is not sure about[^.]*, runs everything again/i);
   assert.match(fix, /test files of other runners always run again, and the type check always runs/i);
   assert.doesNotMatch(fix, /direct importer|every test file runs again, and/i);
-  assert.match(fix, /once more at the end, in the last round, on the final commit, before "ready"/i);
+  assert.match(fix, /run once, on the final commit, after the last review passed, before "ready"/i);
   assert.match(fix, /one RERUN line and one SKIPPED line per reason/);
   assert.doesNotMatch(fix, /\b20\d\d-\d\d-\d\d\b/, 'no date in the page');
 });

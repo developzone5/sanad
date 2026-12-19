@@ -35,9 +35,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { isMain } from './is-main.mjs';
+import { PER_PR_FILE, savePerPr, savedPrs, prTableLines } from './before-now-prs.mjs';
 
+export { PER_PR_FILE, savePerPr, savedPrs, prTableLines };
 export const BEFORE_NOW_FILE = 'before-now.md';
-export const PER_PR_FILE = 'before-now-prs.json';
 export const FILES_LABEL = 'Files worth reading:';
 export const OUTSIDE_LABEL = 'Outside the repo for deploy:';
 export const MARK_START = '----- before / now: show from here, as it is -----';
@@ -141,44 +142,7 @@ async function splitOf(notes) {
   const split = (await import('./split.mjs')).readSplit(notes);
   return split && !split.restored ? split : null;
 }
-const readPerPr = (notes) => {
-  try { const got = JSON.parse(fs.readFileSync(path.join(notes, PER_PR_FILE), 'utf8')); return got && typeof got === 'object' && !Array.isArray(got) ? got : {}; } catch { return {}; }
-};
-
-/** Saves the summary for PR `pr` of a split task. */
-export function savePerPr(notes, pr, prs, summary, now = new Date()) {
-  const all = readPerPr(notes);
-  all[String(pr)] = { prs, at: now.toISOString(), lines: summary };
-  const file = path.join(notes, PER_PR_FILE), temp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(temp, JSON.stringify(all, null, 2) + '\n');
-  fs.renameSync(temp, file);
-}
-
-/** Every saved PR's summary, in PR order: [{ pr, prs, lines }]. */
-export function savedPrs(notes) {
-  const all = readPerPr(notes);
-  return Object.keys(all).filter((k) => /^\d+$/.test(k) && all[k] && Array.isArray(all[k].lines))
-    .sort((a, b) => Number(a) - Number(b)).map((k) => ({ pr: Number(k), prs: all[k].prs, lines: all[k].lines.map(String) }));
-}
-
-/**
- * The lines that show every PR's table of a split task (the handover and the final report). `upTo` (a number) lists PRs
- * 1..upTo, naming each with no saved summary. [] when nothing is saved and no PR is named.
- */
-export function prTableLines(notes, { upTo = 0 } = {}) {
-  const saved = savedPrs(notes);
-  const byPr = new Map(saved.map((s) => [s.pr, s]));
-  const prs = [...new Set([...saved.map((s) => s.pr), ...Array.from({ length: upTo }, (_, i) => i + 1)])].sort((a, b) => a - b);
-  const out = [];
-  for (const k of prs) {
-    const s = byPr.get(k);
-    if (out.length) out.push('');
-    out.push(`PR ${k}:`);
-    if (s) out.push(...s.lines);
-    else out.push(`- not written yet: before-now.mjs show saves it at this PR's ready step`);
-  }
-  return out;
-}
+// The per-PR tables live in before-now-prs.mjs (1.6.3: split.mjs reads them there, apart from the ready check below).
 
 const usage = 'usage: node before-now.mjs show --repo <repo> --notes <dir>\n       node before-now.mjs all --notes <dir>\n';
 

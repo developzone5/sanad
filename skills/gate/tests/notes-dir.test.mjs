@@ -373,6 +373,11 @@ test('no guard reads these records: the hooks name none of them', () => {
       const uses = text.split('\n').filter((l) => /taskOf\(\)/.test(l));
       for (const l of uses) assert.match(l, /^const (?:notesWord|repoWord|checkCmd|reviewerCmd) = |^\s+const t = taskOf\(\);$/, l);
     }
+    // 2026-12-19 (owner, 1.6.3 item 1): the one exception, lib/ready-check.cjs, reads the task's ready check to HOLD a text
+    // that says "ready" (SG-READY), and to let the NOT READY question to the owner past SG-ASK. Only the stop gate loads it:
+    // the push and publish guards never do, so no push and no publish depends on it.
+    if (f === path.join('lib', 'ready-check.cjs')) continue;
+    if (f !== 'stop-gate.js') assert.doesNotMatch(text, /ready-check/, `${f} loads the ready check`);
     assert.doesNotMatch(text, /task\.json|review-pin|decisions\.json|notes-dir|sanad-task[\\/'"`]/, f);
   }
 });
