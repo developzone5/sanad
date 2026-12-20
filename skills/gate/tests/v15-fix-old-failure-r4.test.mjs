@@ -127,7 +127,7 @@ async function pytestTask(args, hereTree = 'tree-a', { executable = 'pytest', ba
   write(log, PY_LOG);
   const receipt = { status: 'failed', nativeExitCode: 1, runId: 'suite', stdout: log, stderr: log, source: { toplevel: repo, treeBefore: 'tree-a', treeAfter: 'tree-a' } };
   const calls = [];
-  const run = async (o) => { calls.push(o.args); const t = slash(o.cwd).startsWith(repo) ? hereTree : 'tree-base'; return { runId: `r${calls.length}`, status: 'failed', nativeExitCode: 1, source: { treeBefore: t, treeAfter: t } }; };
+  const run = async (o) => { calls.push(o.args); const t = slash(o.cwd).startsWith(repo) ? hereTree : 'tree-base'; return { runId: `r${calls.length}`, status: 'failed', nativeExitCode: 1, stdout: log, source: { treeBefore: t, treeAfter: t } }; };   // 2026-12-20 (PR 118): its log, as a real run has: the failing titles are compared
   const r = await oldTool.checkOldFailures({ receipt, spec: { executable, args, cwd: repo }, notesDir: notes, run });
   return { out: r.lines.join('\n'), calls, notes, repo };
 }

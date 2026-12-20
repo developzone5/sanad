@@ -237,6 +237,8 @@ function fakeProof(scenario, parallel = 2, green = true, extra = {}, how = {}) {
   const { repo, git, breaks } = remoteFixture();
   fs.writeFileSync(breaks, JSON.stringify(JSON.parse(fs.readFileSync(breaks, 'utf8')).slice(0, 1)));
   const before = git('rev-parse', 'HEAD');
+  // how.ownTest: a new test this dotnet command runs; the fixture's own (.cjs) are another side's.
+  if (how.ownTest) { fs.mkdirSync(path.join(repo, 'A.Tests'), { recursive: true }); fs.writeFileSync(path.join(repo, 'A.Tests', 'BTests.cs'), 'namespace A;\npublic class BTests\n{\n    [Fact]\n    public void Keeps_the_draft()\n    {\n        Assert.True(true);\n    }\n}\n'); }
   git('add', '.'); git('commit', '-qm', 'tests');
   fs.writeFileSync(path.join(repo, 'r2.cjs'), 'module.exports = { on: false };\n');
   git('add', 'r2.cjs'); git('commit', '-qm', 'buggy old code');
@@ -453,9 +455,13 @@ test('[fred family 7, red-proof:2637] a strict proof refused for a new test skip
 // 2026-12-20 (Codex review of PR 118): the second PC is the default now, and there a strict proof passed with a new test
 // that never failed on the old code and that no break names; the same proof here said NOT PROVEN.
 test('[PR 118 attack] a strict proof on the test machine is refused for a new test that nothing proved', () => {
-  const r = fakeProof('ready', 2, true, {}, { newTests: true, more: ['--strict-tests'] });
+  const r = fakeProof('ready', 2, true, {}, { newTests: true, ownTest: true, more: ['--strict-tests'] });
   assert.equal(r.status, 1, r.stdout + r.stderr);
-  assert.match(r.stdout, /TEST NOT PROVEN ✗ rule two holds: it has no failing test result on the old code and no caught break names it/);
+  assert.match(r.stdout, /TEST NOT PROVEN ✗ Keeps_the_draft: it has no failing test result on the old code and no caught break names it/);
+  // The second read: another side's new test is not this command's to prove, and the saved log ends in the refusal.
+  assert.doesNotMatch(r.stdout, /TEST NOT PROVEN ✗ rule two holds/);
+  assert.doesNotMatch(r.log, /^RED-PROOF: PROVED/m);
+  assert.match(r.log, /^RED-PROOF: NOT PROVED ✗/m);
   assert.doesNotMatch(r.stdout, /TEST NOT PROVEN ✗ rule one holds/, 'its break was caught');
   assert.match(lastLineOf(r), /^RED-PROOF: NOT PROVED ✗/);
   assert.equal(Object.values(recordOf(r.repo)?.entries || {}).some((e) => e.ok === true), false);

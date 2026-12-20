@@ -145,8 +145,9 @@ test('[PR 118 attack] a line left out on its own is no goal, is never named the 
   assert.match(text, /## Dropped by the owner[^\n]*\n\n- T3\. Print it\n/);
   assert.match(text, /## Left out by Sanad on its own[^\n]*not the owner's decision[^\n]*\n\n- T1\. /);
   // The ticket changed after lines.md was written: the same count of lines, another text under the mark.
-  const at = { check: '- [T2] the newest exam is first\n', plan: '' };
-  assert.deepEqual(ticketCover({ lines, ...at, ticket: 'The school asked in May\nThe list is sorted by date\n' }).errors, []);
+  // 2026-12-20 (second read): the line's kind is read from the ticket too, so the ticket says it is background ("Background: …").
+  const at = { check: '- [T2] the newest exam is first\n', plan: '' }, labelled = lines.replace('] The school', '] Background: The school');
+  assert.deepEqual(ticketCover({ lines: labelled, ...at, ticket: 'Background: The school asked in May\nThe list is sorted by date\n' }).errors, []);
   const moved = ticketCover({ lines, ...at, ticket: 'Delete the closed exams\nThe list is sorted by date\n' });
   assert.match(moved.errors.join('\n'), /the ticket's line 1 is now "Delete the closed exams", and lines\.md left out another text there/);
 });

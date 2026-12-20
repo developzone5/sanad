@@ -136,7 +136,7 @@ test('[PR 118 attack] the load of a second PC is asked by its saved address when
   assert.equal(typeof place.loadByAddress, 'function', 'place-run.mjs tries the saved addresses');
   const asked = [];
   const there = async (args) => { asked.push(args.join(' ')); return args.includes('HostName=10.0.0.7') ? { answered: true, cpu: 10 } : { answered: false, cpu: null }; };
-  assert.deepEqual(await place.loadByAddress(['pc2'], {}, { addresses: ['10.0.0.6', '10.0.0.7', '10.0.0.8'], there }), { answered: true, cpu: 10 });
+  assert.deepEqual(await place.loadByAddress(['pc2'], {}, { addresses: ['10.0.0.6', '10.0.0.7', '10.0.0.8'], there }), { answered: true, cpu: 10, address: '10.0.0.7' });
   assert.deepEqual(asked, ['pc2', '-o HostName=10.0.0.6 pc2', '-o HostName=10.0.0.7 pc2']);
   const repo = buildRepo();
   for (const a of ['10.0.0.6', '-oProxyCommand=calc', 'pc2.lan']) gitIn(repo, 'config', '--add', 'sanad.remoteAddress', a);

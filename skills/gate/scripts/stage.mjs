@@ -17,6 +17,7 @@
 // guard (hooks/policy-guard.js) is unchanged and still asks on -u and refuses -A, . and --all.
 //
 // Author: Eng. Mohammed Almutairi - Developzone.net
+import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { isMain } from './is-main.mjs';
@@ -50,7 +51,12 @@ export function stageLine(repo, only = null) {
     files = files.filter((f) => want.has(f));
   }
   if (!files.length) return { line: '', files: [] };
-  return { line: `git -C ${shellWord(slash(repo))} add -- ${files.map(pathspec).map(shellWord).join(' ')}`, files };
+  // 2026-12-20 (second read of PR 118): a deleted file whose name is a folder now: `git add` would stage the whole new folder,
+  // so its removal is staged by name. A submodule is a folder too, with a .git of its own.
+  const isDir = (f) => { try { return fs.lstatSync(path.join(repo, f)).isDirectory() && !fs.existsSync(path.join(repo, f, '.git')); } catch { return false; } };
+  const at = `git -C ${shellWord(slash(repo))}`, words = (l) => l.map(pathspec).map(shellWord).join(' ');
+  const gone = files.filter((f) => !f.endsWith('/') && isDir(f)), rest = files.filter((f) => !gone.includes(f));
+  return { line: [gone.length && `${at} rm --cached -q -- ${words(gone)}`, rest.length && `${at} add -- ${words(rest)}`].filter(Boolean).join(' && '), files };
 }
 
 if (isMain(import.meta.url)) {

@@ -36,7 +36,7 @@ import { notCheckedLine, checkLines as promisesCheck, PROMISES_FILE } from './pr
 import { checkLines as restsOnCheck, readRestsOn, RESTS_ON_FILE as RESTS_FILE } from './rests-on.mjs';
 import { PLAN_HEADINGS } from './steps.mjs';
 import { readLines, backgroundOf, bindSetAside, droppedOf, checkRows, splitOf, normalize } from './check-ticket-lines.mjs';
-import { ticketLines } from './lines.mjs';
+import { ticketLines, ticketParts, leftOutKinds } from './lines.mjs';
 import { planSizeLine } from './size-recheck.mjs';
 
 export const SHORT_FILE = 'plan-short.md';
@@ -170,7 +170,10 @@ export function ticketCover({ lines, check, split = null, textOnly = false, plan
   if (written.length < whole) return { rows: [], errors: [`the ticket has ${whole} lines and lines.md holds only ${written.length}. ${again}`] };
   // 2026-12-20 (Codex review of PR 118): a ticket changed after lines.md was written kept the old line's "left out" mark, with
   // the same count. Each line Sanad left out must still hold the ticket's words of that place.
-  const moved = from.findIndex((t, i) => { const d = droppedOf(written[i]); return d && d.leftOut && normalize(d.text.replace(/^\\/, '')) !== normalize(t); });
+  // The second read: the same words as a list item now need work, so the kind is read again too; only a \ that renderLines put
+  // before a mark is taken off (a network path starts with two of its own).
+  const kinds = source ? leftOutKinds(ticketParts(source)) : [];
+  const moved = from.findIndex((t, i) => { const d = droppedOf(written[i]); return d && d.leftOut && (!kinds[i] || normalize(d.text.replace(/^\\(?=\[)/, '')) !== normalize(t)); });
   if (moved >= 0) return { rows: [], errors: [`the ticket's line ${moved + 1} is now "${cutAt(oneLine(from[moved]), 80)}", and lines.md left out another text there. ${again}`] };
   const by = new Map();
   for (const r of checkRows(check || '', split)) {

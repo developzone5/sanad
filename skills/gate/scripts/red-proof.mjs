@@ -1108,7 +1108,13 @@ export const buildRedName = (t) => (t.klass ? `${t.klass}.` : '') + String(t.tit
 export const planBuildTests = (list) => (list || []).map((t) => (t.klass ? { ...t, klass: t.klass } : t));
 // Review round 2 (T1): the saved log of a test machine's run: the downloaded log, and after it the one-run proof's verdict
 // lines this machine said once the log came back (review-brief.mjs --proof-log reads them).
-export function remoteLogBody(remoteLog, said, oneRun, redCheck = false) {
+// 2026-12-20 (second read of PR 118): `refused`: this machine refused the proof after the test machine proved it (a new test
+// nothing proved): the log holds the refusal, never the PROVED line a reviewer would read.
+export function remoteLogBody(remoteLog, said, oneRun, redCheck = false, refused = false) {
+  if (refused && !redCheck) {
+    const own = (said || []).filter((l) => /^\s*TEST NOT PROVEN|^RED-PROOF: NOT PROVED/.test(l));
+    if (own.length) return String(remoteLog).split(/\r?\n/).filter((l) => !/^RED-PROOF: PROVED/.test(l)).join('\n') + '\n' + own.join('\n') + '\n';
+  }
   // A red check is judged here only (the machine does not know the new tests): its own verdict lines are left out of the log.
   if (redCheck) {
     const mine = /^\s*TEST (?:✓|OPEN)|^RED-PROOF: (?:RED CHECK ✓|NOT PROVED|could not write)/;
@@ -1971,7 +1977,7 @@ async function main() {
     if (!state.logPath) return;
     // Review of light path A (round 2, T1): the one-run proof's verdict is said here after the test machine's log came back,
     // so its TEST and RED-PROOF verdict lines are kept after the downloaded log (review-brief.mjs --proof-log reads them).
-    const body = state.remoteLog != null ? remoteLogBody(state.remoteLog, said, state.oneRun, state.redCheck) : said.join('\n') + '\n\n' + state.logs.join('\n');
+    const body = state.remoteLog != null ? remoteLogBody(state.remoteLog, said, state.oneRun, state.redCheck, code === 1) : said.join('\n') + '\n\n' + state.logs.join('\n');
     try { fs.writeFileSync(state.logPath, state.head + '\n' + body); } catch { /* the output above stands */ }
   });
   // The run record the stop hook reads (run-record.mjs, 2026-11-15): a green run's result, kept when its output
@@ -2971,7 +2977,8 @@ async function main() {
     // PROVEN. The second PC is the default now, so this machine reads it as the local path does.
     if (status === 0 && keepsRecord && !partial && !oneRun && !redCheck && opts.includes('--strict-tests')) {
       const red = sentOldRed ? redOldMatches(newTests || [], sentOldRed, { cwd: recordCwd, roots: [] }) : [];
-      const open = (newTests || []).filter((t) => !red.includes(t) && !breaks.some((b) => namedBy(b.mustFail, t)));
+      // Only the tests this command runs, as the local path reads them (judgedTests; second read of PR 118).
+      const open = (judgedTests(newTests) || []).filter((t) => !red.includes(t) && !breaks.some((b) => namedBy(b.mustFail, t)));
       for (const t of open) say(`  TEST NOT PROVEN ✗ ${String(t.titles[t.titles.length - 1])}: it has no failing test result on the old code and no caught break names it; add a break whose mustFail names it`);
       if (open.length) {
         try { takeBackRun(repo, remoteRun); } catch { /* an entry's tree still voids it after any edit */ }

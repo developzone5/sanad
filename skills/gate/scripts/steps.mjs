@@ -1080,6 +1080,9 @@ export function roundPlan(c, f) {
   // in pre-review, unchanged.
   if (before && !text && !lightLane(f) && f.has.places) add('places', `${refreshLine(c)} --check ${note(c, 'places.md')}${f.has.check ? ` --check-lines ${note(c, 'check.md')}` : ''}`);
   const beforeLine = before ? preReview(c, ' --before-proof') : '';
+  // 2026-12-20 (second read of PR 118): packages are missing here and the second PC is in use: the copy step goes first, as it
+  // alone finds that PC down and installs here (run-steps.mjs), also when no test is due; lint and types need the packages.
+  if (beforeLine && f.installsIfDown && f.installsIfDown.length && f.suite.sync) add('tests', f.suite.sync);
   // Each side whose tests have no passing receipt on this tree (review, 2026-12-07: a page receipt must not skip the
   // server's tests). Without the per-side facts, as before: all of them, unless one passed. The test machine's sync runs
   // first, alone, so no run there starts on the clone before it is synced.

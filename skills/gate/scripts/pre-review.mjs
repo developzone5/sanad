@@ -147,7 +147,10 @@ export function allChangedPaths(repo, base, set = changeSet(repo, base)) {
 
 // The build-info file of one type check: one per package folder and config, outside the repo. The gate's own type
 // check names the same file, so it also reads only what changed.
-const tscInfoName = (where, config) => 'sanad-tsc-' + crypto.createHash('sha1').update(String(where).toLowerCase() + config).digest('hex').slice(0, 12) + '.tsbuildinfo';
+// Stands for %TEMP% in a line for a Windows second PC: every other % is kept literal there, and this one alone is expanded
+// (second read of PR 118: the type check's cache went to a folder named "%TEMP%" in the code).
+const TEMP_THERE = '__SANAD_TEMP_THERE__';
+const tscInfoName =(where, config) => 'sanad-tsc-' + crypto.createHash('sha1').update(String(where).toLowerCase() + config).digest('hex').slice(0, 12) + '.tsbuildinfo';
 export function tscInfoFile(pkg, config) {
   return path.join(os.tmpdir(), tscInfoName(pkg, config));
 }
@@ -265,7 +268,7 @@ function remoteLine(remote, rel, words, ...more) {
   // no operator now keeps its words literal there (win-command.mjs cmdShellLine), as the same build does here.
   // 2026-12-20 (Codex attack on PR 118): a changed file named `%OS%.js` was checked as `Windows_NT.js`; the words of every
   // command are literal now, a file's name too.
-  const cmds = [words, ...more].map((w) => (typeof w === 'string' ? w : w.map(q).join(' '))).map((w) => (windows ? cmdShellLine(w) : w)).join(' && ');
+  const cmds = [words, ...more].map((w) => (typeof w === 'string' ? w : w.map(q).join(' '))).map((w) => (windows ? cmdShellLine(w).split(TEMP_THERE).join('%TEMP%') : w)).join(' && ');
   return windows ? `${first}cd /d ${q(dir.replace(/\//g, '\\'))} && ${cmds}` : `${first}cd '${dir}' && ${cmds}`;
 }
 
@@ -353,7 +356,7 @@ export function planChecks({ repo, base, was, lines, check, places, siblings, no
         const hereInfo = tscInfoName(pkg, config), thereInfo = remote ? tscInfoName(remote.repo + '/' + name, config) : '';
         const typesHere = fs.existsSync(tsc) ? { cmd: node, args: [tsc, '-p', config, '--noEmit', '--incremental', '--tsBuildInfoFile', tscInfoFile(pkg, config)], cwd: pkg } : null;
         place({ kind: 'types', stack: 'js', name, detail: label, rel: name, local: typesHere, owedWhy, serial: { here: 'one-' + hereInfo, there: 'one-' + thereInfo },
-          words: [remote?.node, 'node_modules/typescript/bin/tsc', '-p', config, '--noEmit', '--incremental', '--tsBuildInfoFile', (remote && /^[A-Za-z]:\//.test(remote.repo) ? '%TEMP%\\' : '/tmp/') + thereInfo] });
+          words: [remote?.node, 'node_modules/typescript/bin/tsc', '-p', config, '--noEmit', '--incremental', '--tsBuildInfoFile', (remote && /^[A-Za-z]:\//.test(remote.repo) ? TEMP_THERE + '\\' : '/tmp/') + thereInfo] });
       }
     }
   }
@@ -667,7 +670,7 @@ function startCheck(check) {
 
 // 2026-11-12 (audit C14): a failing check showed only its last 12 lines, so a ✗ or GAP line above them was
 // lost. Every line that names a problem is shown, plus the last 12 lines, each once, in their own order.
-const PROBLEM = /^(?:✗|GAP|BUG|UNTAGGED|UNPROVEN|NOT PROVEN|NO EVIDENCE|NOT RUN|OPEN)/;
+const PROBLEM = /^(?:✗|GAP|BUG|UNTAGGED|UNPROVEN|NOT PROVEN|NO EVIDENCE|NOT RUN|NOT COUNTED|OPEN)/;
 export function failureLines(text) {
   const keep = new Set(text.flatMap((l, i) => (PROBLEM.test(l.trim()) ? [i] : [])));
   for (let i = Math.max(0, text.length - 12); i < text.length; i++) keep.add(i);
@@ -814,6 +817,8 @@ export function resultLines(r) {
   else if (r.code !== 0) lines.push(...(own ? failureLines(text) : text).map(l => '      ' + l));
   // The project check's GAP and NOTE lines are leads for the review: shown also when it passes (2026-11-12).
   else if (r.show) lines.push(...text.filter(l => /^(?:SIZE|SIZE GREW|ONE JOB DECIDED|MECHANICAL|GAP|NOTE|PLACES|WIDE|SIBLINGS|  callers|  roles|EVIDENCE SKIPPED|NOT PROVEN TEST|NO EVIDENCE|  → the missing-run-evidence)/.test(l)).map(l => '      ' + l.trim()));
+  // 1.6.4 item 8: a check that passed at normal priority says so (second read of PR 118).
+  else lines.push(...text.filter(l => /^PRIORITY: normal/.test(l)).map(l => '      ' + l.trim()));
   return lines;
 }
 

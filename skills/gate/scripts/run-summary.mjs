@@ -30,6 +30,9 @@ const FAILS = [
   /^\s*not ok \d+(?!.*#\s*(?:TODO|SKIP)\b)/,   // node --test, TAP, a nested test too (a TODO or SKIP one is no failure)
   /^\s*(?:Error|AssertionError|TestingLibraryElementError|Expected|Received|expected)\b.{0,200}$/, // the first reason lines
 ];
+// Lines of Sanad's own that a summary always keeps (second read of PR 118): a run at normal priority, and an inner summary's
+// log path and count, which the outer one would lose.
+const KEPT = [/^PRIORITY: normal/, /^CHECK_SUMMARY — full output:/, /^… \d+ more failing lines? in/];
 const TAIL = 8;
 // 2026-12-20 (owner, 1.6.4 item 1): "Small outputs. Test, build and remote-run output goes to a log file; only a short
 // summary comes back (counts, first failures, log path). A big task must not fill the context again and again." The summary
@@ -51,12 +54,14 @@ const NO_ERROR = /^\s*(?:[✓✔]|ok \d|Passed\s)|\b0 errors?\b|\b0 Error\(s\)/i
 export function shortSummary(text, { log = '', first = FIRST_FAILS, failed = false, also = null } = {}) {
   const { totals, fails, errors } = summarize(text, { also });
   const lines = String(text || '').replace(ANSI, '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-  const found = [...fails, ...errors];
-  const out = [...totals, ...found.slice(0, first)];
+  const kept = [...new Set(lines.filter((l) => KEPT.some((re) => re.test(l))))], isKept = (l) => kept.includes(l);
+  const found = [...fails, ...errors].filter((l) => !isKept(l));
+  const out = [...totals, ...kept, ...found.slice(0, first)];
   if (found.length > first) out.push(`… ${found.length - first} more failing lines in the log`);
   // Nothing named a failure: the last lines, so a failure is never shown as nothing. 2026-12-20 (Codex attack on PR 118): a
   // failed run (`failed`) whose totals passed ("1 passed", then the compiler died) shows them too.
-  if (!found.length && (failed || !totals.length)) out.push(...lines.slice(-TAIL).filter((l) => !totals.includes(l)));
+  // The second read: a line that only speaks of an error ("handled on purpose") hid the crash of a failed run the same way.
+  if (!fails.length && (failed || (!totals.length && !errors.length))) out.push(...lines.slice(-TAIL).filter((l) => !out.includes(l)));
   if (log) out.push(`full output: ${log}`);
   return out;
 }
@@ -78,7 +83,9 @@ export function summaryLines(receipt) {
   if (!receipt || receipt.status === 'passed') return [];
   const read = (p) => { try { return fs.readFileSync(p, 'utf8'); } catch { return ''; } };
   const errors = read(receipt.stderr);
-  const { totals, fails, tail } = summarize(read(receipt.stdout) + '\n' + errors);
+  const { totals, fails: sure, errors: spoken, tail } = summarize(read(receipt.stdout) + '\n' + errors);
+  // With no failing test named, a line that speaks of an error follows the sure ones (a second compiler's; second read).
+  const fails = sure.length && !totals.length ? [...sure, ...spoken] : sure;
   const out = [`CHECK_SUMMARY — full output: ${receipt.stdout || '(no log)'}${errors.trim() ? ` and ${receipt.stderr}` : ''}`];
   if (receipt.reason) out.push(`  reason: ${receipt.reason}`);
   for (const l of totals) out.push('  ' + l);

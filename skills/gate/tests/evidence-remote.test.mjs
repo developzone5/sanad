@@ -197,6 +197,8 @@ test('[PR 118 attack] Windows there refuses the higher priority: the receipt doe
   };
   assert.deepEqual(await run("PRIORITY: normal - Windows refused the box's priority (5)\r\n"), [false, ["PRIORITY: normal - Windows refused the box's priority (5) on pc2"]]);
   assert.deepEqual(await run('nothing of note\n'), [true, []]);
+  // The second read: the job box could not be made, so no raised run started.
+  assert.deepEqual(await run('JOB: no job box for this run (5); the run does not start\n'), [false, []]);
 });
 
 test('withPinnedNode: a POSIX clone, no pinned folder, and a folder with a shell sign', async () => {

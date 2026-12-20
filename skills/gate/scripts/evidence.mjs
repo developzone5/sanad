@@ -521,7 +521,8 @@ export async function placeSpec(input, { say = () => {}, place = placeRun } = {}
   if (!remote || refusedFirst(input, top, remote)) return { spec: input, placed: null, fellBack: false };
   const p = await place({ host: remote.host, sshArgs: remote.sshArgs, windows: /^[A-Za-z]:[\\/]/.test(remote.repo), ssh: input.executable, cwd: top, say, onlyThere: !hereOk(input) });
   if (p.where === 'none') return { spec: input, placed: p.line, fellBack: false, stop: p.why };
-  if (p.where === 'there') return { spec: input, placed: p.line, fellBack: false };
+  // The name did not answer and a saved address did: the run goes by that address too (second read of PR 118).
+  if (p.where === 'there') return { spec: p.address ? { ...input, args: ['-o', `HostName=${p.address}`, ...input.args] } : input, placed: p.line, fellBack: false };
   const spec = { ...input, ...input.here };
   delete spec.here;
   return { spec, placed: p.line, fellBack: true };
@@ -850,6 +851,7 @@ async function runChecked({ executable, args = [], cwd, outputRoot, timeoutMs = 
       let log = '';
       try { log = fs.readFileSync(path.join(runDir, 'stderr.log'), 'utf8'); } catch { /* no log: as set at the start */ }
       const refusedLine = /^PRIORITY: normal - Windows refused .*$/m.exec(log);
+      if (/^JOB: no job box for this run\b/m.test(log)) receipt.remote.raised = false;   // nothing ran, so nothing was raised
       if (refusedLine) { receipt.remote.raised = false; tell(`${refusedLine[0].trim()} on ${remote.host}`); }
     }
     Object.assign(receipt, { completedAt: new Date().toISOString(), nativeExitCode: terminal.code, signal: terminal.signal, reason: failure,

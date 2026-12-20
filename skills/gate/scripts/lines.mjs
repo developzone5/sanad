@@ -108,14 +108,15 @@ const LIVE_NAMES = /^(?:acceptance\s+criteria|(?:functional\s+)?requirements?|ex
 const REQUIRES = /\b(?:must|shall|should|needs?\s+to|has\s+to|have\s+to|required?)\b|(?<!\p{L})(?:يجب|ينبغي|لازم|يلزم|المطلوب)(?!\p{L})/iu;
 const plainHead = (l) => l.replace(/^(?:#{1,6}\s+|h[1-6]\.\s+)/i, '').replace(/^\*\*(.+)\*\*$/, '$1').replace(/^__(.+)__$/, '$1').replace(/\s*[:：]\s*$/, '').trim();
 const sectionOf = (head) => (SECTION_NAMES.find(([, re]) => re.test(head)) || [''])[0];
-const STORY_LINE = /^(?:as\s+an?\s+.+?,?\s+i\s+(?:want|need|would\s+like|wish)\b|بصفتي(?!\p{L}))/iu;
+const STORY_LINE = /^(?:as\s+an?\s+.+?,?\s+i\s+(?:want|need|would\s+like|wish)\b|بصفتي(?!\p{L}).*(?<!\p{L})(?:أريد|اريد|أود|أرغب|أحتاج)(?!\p{L}))/iu;
 const LABEL_LINE = /^(?:\*\*)?([^:*]{2,30}?)(?:\*\*)?\s*[:：]\s*\S/;
 export function ticketParts(text) {
   const out = [];
-  let para = [], section = '', item = false;
+  // `fence`: inside a code block, where every line may need work and none is a heading (second read of PR 118).
+  let para = [], section = '', item = false, fence = false;
   const push = (t, kind) => out.push({ text: t, kind });
   const kindOf = (t) => {
-    if (REQUIRES.test(t)) return '';
+    if (fence || REQUIRES.test(t)) return '';
     if (STORY_LINE.test(t)) return 'story';
     if (item) return '';
     if (section) return section;
@@ -133,16 +134,18 @@ export function ticketParts(text) {
     // A heading: a # line, a Jira h2. line, a bold line alone, or a section name alone ("Background:"). It sets the section.
     const name = plainHead(l);
     const heading = /^(?:#{1,6}\s+|h[1-6]\.\s+)/i.test(l) || (/^(?:\*\*[^*]+\*\*|__[^_]+__)\s*[:：]?$/.test(l) && !/[.!?؟]$/.test(name)) || Boolean((sectionOf(name) || LIVE_NAMES.test(name)) && /^[^.!?؟]{1,40}[:：]?$/.test(l));
-    if (heading) { flush(); section = sectionOf(name); push(l.replace(/^#{1,6}\s+/, '').trim(), REQUIRES.test(name) && !LIVE_NAMES.test(name) ? '' : 'heading'); continue; }
-    if (/^(?:\||```|~~~)/.test(l)) { flush(); push(l, ''); continue; }
+    if (heading && !fence) { flush(); section = sectionOf(name); push(l.replace(/^#{1,6}\s+/, '').trim(), REQUIRES.test(name) && !LIVE_NAMES.test(name) ? '' : 'heading'); continue; }
+    if (/^(?:\||```|~~~)/.test(l)) { flush(); if (l[0] !== '|') fence = !fence; push(l, ''); continue; }
+    // "Expected: hide the button" under a Background heading: its label names a section that holds requirements.
+    const label = LABEL_LINE.exec(l), live = Boolean(label && LIVE_NAMES.test(label[1].trim()));
     // A line with no stop goes on the one before it when it starts with a small letter, or when the line before was
     // wrapped: at least 50 characters and at least 80% of the wrap width. Arabic has no small letters, so the length
     // is its sign. A short title ("Fix the title") still stands alone.
     const wrapped = size(last) >= 50 && size(last) >= 0.8 * width;
-    if (/^(?:[-*•]|\d+[.)])\s+/.test(l)) { flush(); para.push(l.replace(/^[-*•]\s+/, '').trim()); item = true; }
-    else if (para.length && (/^\p{Ll}/u.test(l) || wrapped)) para.push(l);
+    if (/^(?:[-*•+]|\d+[.)])\s+/.test(l)) { flush(); para.push(l.replace(/^[-*•+]\s+/, '').trim()); item = true; }
+    else if (para.length && !live && (/^\p{Ll}/u.test(l) || wrapped)) para.push(l);
     // A line that ends with ":" leads into what follows it: the section above it is over.
-    else { flush(); if (/[:：]$/.test(l)) section = ''; para.push(l); }
+    else { flush(); if (live || /[:：]$/.test(l)) section = ''; para.push(l); }
     last = l;
     // Review (2026-11-25): a line that ends with . ! ? … or ؟ (closing quotes and brackets after it) ends its sentence,
     // whatever word stands before it ("Part A.", "etc."): only a line broken mid-sentence joins the next one.

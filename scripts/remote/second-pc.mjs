@@ -236,7 +236,8 @@ export function turnsDownSecondPc(words, host = '') {
   if (/\bbots?\b/i.test(w) && /\bmay\b/i.test(w)) return false;
   // 2026-12-20 (Codex attack on PR 118): "Use pc2, not this PC." was saved as a refusal. The part of the sentence that first
   // names the second PC says yes or no to it; a no in another part is about something else.
-  const part = w.split(/[,;:.!،؛]+|\s[-–—]\s|\sbut\s/).find((p) => NAMES.test(p) || Boolean(hostWord(host)?.test(p)));
+  // A dot inside a word is part of a host's name ("build.lan"), no end of a sentence.
+  const part = w.split(/[,;:!،؛]+|\.+(?=\s|$)|\s[-–—]\s|\sbut\s/).find((p) => NAMES.test(p) || Boolean(hostWord(host)?.test(p)));
   return Boolean(part) && turnsDown(part, host);
 }
 

@@ -119,6 +119,25 @@ async function aloneArgs(spec, file, bad = () => false) {
 }
 
 /**
+ * Each failing test as the runner named it: { file, title } ('' for a failure of the whole file). 2026-12-20 (second read of PR
+ * 118): failureReasons names a Jest test by its file alone and a pytest case by its test, so a new one looked like an old one;
+ * their own lines ("● shop › saves" under its FAIL line, "FAILED file::test[case]") name each.
+ */
+export function failingTests(text) {
+  const list = failureReasons(text).map((w) => { const [f, ...title] = String(w.name).split(' > '); return { file: slash(f).trim(), title: title.join(' > ').trim() }; });
+  const own = new Map(), add = (file, title) => { if (list.some((w) => w.file === file)) own.set(`${file}\n${title}`, { file, title }); };
+  let jest = '';
+  for (const raw of String(text).replace(/\x1b\[[0-9;]*m/g, '').split(/\r?\n/)) {
+    const head = /^\s*(FAIL|PASS)\s+(\S+)(?:\s+\([\d.]+ ?m?s\))?\s*$/.exec(raw), bullet = /^\s*●\s+(.+?)\s*$/.exec(raw), py = /^(?:FAILED|ERROR) (\S+?)::(.+?)(?: - .*)?$/.exec(raw);
+    if (head) jest = head[1] === 'FAIL' ? slash(head[2]) : '';
+    else if (bullet && jest && bullet[1] !== 'Console') add(jest, bullet[1]);
+    else if (py) add(slash(py[1]), py[2].trim().replace(/::/g, ' > '));
+  }
+  const named = [...own.values()];
+  return [...list.filter((w) => !named.some((o) => o.file === w.file)), ...named];
+}
+
+/**
  * After a failed run of the task's full suite: null when there is nothing to say (the run passed, or it stopped for another
  * reason than its tests), else { receipt, lines }: the receipt as it was (failed, always) and one line per test file
  * checked (the top of this file). `run` is evidence.mjs runCommand unless given.
@@ -154,14 +173,19 @@ export async function checkOldFailures({ receipt, spec, notesDir, run = null, no
   const at = base.slice(0, 7);
   const read = (f) => { try { return f ? fs.readFileSync(f, 'utf8') : ''; } catch { return ''; } };
   // Each failing test as the runner named it: its file, and its own title ('' for a failure of the whole file).
-  const failsOf = (r) => failureReasons(read(r && r.stdout) + '\n' + read(r && r.stderr)).map((w) => { const [f, ...title] = String(w.name).split(' > '); return { file: slash(f).trim(), title: title.join(' > ').trim() }; });
+  const failsOf = (r) => failingTests(read(r && r.stdout) + '\n' + read(r && r.stderr));
   const failing = failsOf(receipt), raw = failing.map((w) => w.file);
   // 1.6.4 item 7: the repository's known failures on this very base commit (none when the base changed).
   const store = await knownStore(top);
   // 2026-12-20 (Codex attack on PR 118): a new failure inside a listed file was called old. A file counts as known only when
   // every test of it that fails now is one the list saw fail on the base; any other failure is compared as a new one.
-  const isFile = (name, f) => fold(name) === fold(f) || fold(name).endsWith('/' + fold(f));
-  const seen = (f) => failing.filter((w) => isFile(w.file, f)).every((w) => (store.tests[f] || []).includes(w.title));
+  // The second read: a name is one tracked file only, the longest path it ends with ("ui/user.test.js" is never "user.test.js");
+  // here it is read from the folder the suite ran in. A file with no failing test of its own, or a failure with no title, is
+  // never known from the list.
+  const suiteCwd = spec.cwd ? path.resolve(spec.cwd) : top, inRepo = [...tracked];
+  const trackedOf = (name) => { const n = fold(name); return (!remote && fold(fromTop(name, suiteCwd, top))) || inRepo.filter((t) => n === t || n.endsWith('/' + t)).sort((a, b) => b.length - a.length)[0] || ''; };
+  const isFile = (name, f) => trackedOf(name) === fold(f);
+  const seen = (f) => { const now = failing.filter((w) => isFile(w.file, f)); return now.length > 0 && now.every((w) => w.title && (store.tests[f] || []).includes(w.title)); };
   const listed = store && store.base === base ? store.files.filter((f) => tracked.has(fold(f)) && !changed.includes(fold(f))) : [];
   const known = new Set(listed.filter(seen));
   const knownLine = (file) => `OLD FAILURE: ${file} — on this repository's list of tests that already fail on the base commit ${at} (Sanad's own state folder, from an earlier run alone there): ${END_LIST_WORDS}; not compared again; the suite stays failed`;
@@ -220,7 +244,11 @@ export async function checkOldFailures({ receipt, spec, notesDir, run = null, no
       if (!here || !here.source || !here.source.treeBefore || here.source.treeBefore !== (receipt.source && receipt.source.treeAfter)) { lines.push(`OLD FAILURES NOT CHECKED: ${file} — the code changed after the suite ran; the suite stays failed`); continue; }
       const there = failedRun(here) ? await once(path.join(copy, path.relative(top, cwd)), 'base') : null;
       const onBase = failsOf(there).map((w) => w.title), fresh = failedRun(there) ? failsOf(here).find((w) => !onBase.includes(w.title)) : null;
-      if (failedRun(here) && failedRun(there) && fresh) {
+      // The second read: a test of this file that failed in the whole suite and not alone here was compared with nothing.
+      const beside = failing.find((w) => isFile(w.file, file) && !failsOf(here).some((x) => x.title === w.title));
+      if (failedRun(here) && failedRun(there) && beside) {
+        lines.push(`OLD FAILURES NOT CHECKED: ${file} — "${beside.title || file}" failed in the whole suite and not when this file ran alone; the suite stays failed`);
+      } else if (failedRun(here) && failedRun(there) && fresh) {
         lines.push(`OLD FAILURES NOT CHECKED: ${file} — it fails on the base commit ${at} too, but "${fresh.title || file}" fails here and not there; the suite stays failed`);
       } else if (failedRun(here) && failedRun(there)) {
         old.push(file); tests[file] = [...new Set(onBase)];
