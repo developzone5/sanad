@@ -35,7 +35,7 @@ import { isMain } from './is-main.mjs';
 import { notCheckedLine, checkLines as promisesCheck, PROMISES_FILE } from './promises.mjs';
 import { checkLines as restsOnCheck, readRestsOn, RESTS_ON_FILE as RESTS_FILE } from './rests-on.mjs';
 import { PLAN_HEADINGS } from './steps.mjs';
-import { readLines, bindSetAside, droppedOf, checkRows, splitOf, normalize } from './check-ticket-lines.mjs';
+import { readLines, backgroundOf, bindSetAside, droppedOf, checkRows, splitOf, normalize } from './check-ticket-lines.mjs';
 import { ticketLines } from './lines.mjs';
 import { planSizeLine } from './size-recheck.mjs';
 
@@ -183,7 +183,7 @@ export function ticketCover({ lines, check, split = null, textOnly = false, plan
     }
   }
   const rows = [], errors = [];
-  const background = new Set([...String(plan || '').matchAll(/^[\s*-]*T(\d+)\s*[:.]\s*background, no check\b/gim)].map((m) => Number(m[1])));
+  const background = backgroundOf(plan);
   ticket.forEach((line, i) => {
     const n = i + 1, gone = droppedOf(line);
     const text = oneLine(gone ? gone.text : line.replace(/^T\d+\s*[:.]\s*/i, ''));
@@ -196,7 +196,7 @@ export function ticketCover({ lines, check, split = null, textOnly = false, plan
     if (!cover.length) errors.push(`T${n} of the ticket has no cover: "${cutAt(text, 80)}"${all.length ? ' (its check line only repeats the ticket\'s words)' : ''}. Add its check line "- [T${n}] <the result that proves it>" to check.md, or, for a sentence with nothing to prove, the line "T${n}: background, no check" to ${PLAN_FILE}`);
     // 1.6.4 item 5: whether the line needs work in this PR (not left out, dropped, set aside or background). A line with its
     // own check needs work, whatever plan.md calls it (Codex attack on PR 118).
-    rows.push({ n, text, cover, work: !gone && (own.length > 0 || !background.has(n)) });
+    rows.push({ n, text, cover, work: !gone && (own.length > 0 || !background.has(n)), byYes: !gone && !own.length && background.has(n) });
   });
   return { rows, errors };
 }
@@ -259,12 +259,12 @@ export function planStop(notesDir, { read = readFile } = {}) {
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(r);
   }
-  const hidden = ticket.rows.filter((x) => !x.work);
+  const hidden = ticket.rows.filter((x) => !x.work), byYes = hidden.filter((x) => x.byYes);
   chat.push(TICKET_HEADING, ...[...groups.values()].map((g) => {
     const [r] = g, cover = `${cutAt(r.cover[0], COVER_CHARS)}${r.cover.length > 1 ? ` (+${r.cover.length - 1} more in the full plan)` : ''}`;
     return g.length === 1 ? `T${r.n}. ${r.text} → ${cover}` : `${g.map((x) => `T${x.n}`).join(', ')}. ${cutAt(r.text, 80)} (+${g.length - 1} more line${g.length === 2 ? '' : 's'} covered the same way) → ${cover}`;
   }));
-  if (hidden.length) chat.push(`(${hidden.length} line${hidden.length === 1 ? '' : 's'} need${hidden.length === 1 ? 's' : ''} no work here and ${hidden.length === 1 ? 'is' : 'are'} not shown: ${hidden.map((x) => `T${x.n}`).join(', ')}; every line is in ${FULL_FILE})`);
+  if (hidden.length) chat.push(`(${hidden.length} line${hidden.length === 1 ? '' : 's'} need${hidden.length === 1 ? 's' : ''} no work here and ${hidden.length === 1 ? 'is' : 'are'} not shown: ${hidden.map((x) => `T${x.n}`).join(', ')}${byYes.length ? `; your yes leaves out ${byYes.map((x) => `T${x.n}`).join(', ')}` : ''}; every line is in ${FULL_FILE})`);
   chat.push(REPLY_LINE, path.resolve(full));
   const parts = [plan.trimEnd(), '', sizeLine, '', `## ${TICKET_HEADING}`, ...ticket.rows.flatMap((r) => [`- T${r.n}. ${r.text}`, ...r.cover.map((x) => `  - ${x}`)]), '', '# The short plan, every line', ''];
   for (const s of short.sections) {

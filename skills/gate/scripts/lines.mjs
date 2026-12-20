@@ -25,6 +25,7 @@
 //       background is shown in the plan as `T2: background, no check`, and the owner's go on that plan is the words that
 //       drop it: `[dropped by the user: "background, no check; the owner's go on the plan: <go>"]`. No extra question.
 //       2026-12-16 (family 28): the go counts only as his yes to the question saved for the plan (ask-yn --for plan).
+//       2026-12-20 (owner, 1.6.4): "Yes to all", with or without a change, is such a go for a line plan.md names.
 //   --seed-check <notes>/check.md [--out <notes>/lines.md | --notes <dir>]   (or: --seed-check --notes <dir>)
 //       Writes a first check file, one `- [T<n>] <the line>` per ticket line that is not dropped. Each one is then
 //       rewritten as the result the change must prove. A check file that exists is never overwritten.
@@ -38,7 +39,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { isMain } from './is-main.mjs';
-import { readLines, droppedOf, bindSetAside, splitOfLines } from './check-ticket-lines.mjs';
+import { readLines, backgroundOf, droppedOf, bindSetAside, splitOfLines } from './check-ticket-lines.mjs';
 
 // 2026-12-16 (Codex review PR 113, family 23, F30): the lines of a lines file as droppedOf judges them. With `notes` (the
 // notes folder) a `[set aside: PR k of N]` mark counts only when the saved split binds it (check-ticket-lines.mjs
@@ -235,6 +236,21 @@ function straysOf(argv) {
   return out;
 }
 
+// 2026-12-20 (owner): whether a "Yes to all", or a yes with a change, also drops line `which` (T<n>): the plan beside the lines
+// file names it as "background, no check", and the change is not about a ticket line: it names no T number, no word for the
+// ticket's lines, and no word of four letters or more that the line itself holds ("keep the old menu").
+const ABOUT_LINES = /\bT\d+\b|\b(?:background|lines?|ticket|sentences?|leave|left|drop(?:ped|s)?)\b|خلفية|سطر|أسطر|سطور|تذكرة|اترك/iu;
+async function yesDrops(go, which, text, folder) {
+  const { leadingYes } = await import('./notes.mjs');
+  const lead = leadingYes(go), n = Number((/^T(\d+)$/i.exec(String(which || '').trim()) || [])[1]);
+  let plan = '';
+  try { plan = fs.readFileSync(path.join(folder, 'plan.md'), 'utf8'); } catch { return false; }
+  if (!lead || !backgroundOf(plan).has(n) || ABOUT_LINES.test(lead.change)) return false;
+  const words = (s) => String(s).toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) || [];
+  const own = new Set(words(readLines(text)[n - 1]));
+  return !words(lead.change).some((w) => own.has(w));
+}
+
 async function main(argv) {
   const opt = (name) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
   const from = opt('--from'), out = opt('--out'), noTicket = argv.includes('--no-ticket'), repo = opt('--repo');
@@ -268,7 +284,10 @@ async function main(argv) {
     if (strays.length) throw new Error(`the words ${strays.map((s) => `"${s}"`).join(' ')} belong to no option: give the owner's words as one quoted --words "<the owner's words>"; nothing was dropped`);
     // Review (2026-11-25): `--go "No."` closed a ticket line. 2026-12-13 (owner, PR 110 go words): only a plain approval
     // from GO_APPROVALS, as the whole go, closes it; any other wording is "not sure" (not a no): nothing is written.
-    if (go !== null && !goApproves(go)) throw new Error(`--go "${go}": not sure — ask the owner once more, with a plain yes (${GO_APPROVALS.join(', ')}). Only one of these as his whole message closes a background sentence; nothing was dropped`);
+    // 2026-12-20 (owner, from the live try of 1.6.4): "when the plan says "your yes leaves them out", a "Yes to all" reply,
+    // with or without a change, also drops those lines." Which rule wins: this one over "only a plain approval" above, for a
+    // line plan.md names as background; a change that may be about the line itself is "not sure", as before (yesDrops).
+    if (go !== null && !goApproves(go) && !(await yesDrops(go, opt('--drop'), text, path.dirname(path.resolve(file))))) throw new Error(`--go "${go}": not sure — ask the owner once more, with a plain yes (${GO_APPROVALS.join(', ')}). Only one of these as his whole message closes a background sentence; nothing was dropped`);
     // Review F8 (2026-12-12), 2026-12-16 (Codex review PR 113, family 28): --words of any length count only as the owner's
     // exact plain yes to Sanad's question saved for THIS line (ask-yn --for "drop-line T<n>"), the --go to the one saved for
     // the plan (--for plan), in the session of --transcript, --repo or the notes folder's task; the line is checked first.
@@ -276,7 +295,7 @@ async function main(argv) {
     const reply = go !== null ? go : typeof opt('--words') === 'string' && !opt('--words').startsWith('--') ? opt('--words') : null;
     if (reply !== null) {
       const { shortWordsRefusal } = await import('./notes.mjs');
-      const why = shortWordsRefusal(reply, { typed: true, for: go !== null ? 'plan' : `drop-line T${dropped.n}`, transcript: opt('--transcript'), repo: repo ? path.resolve(repo) : undefined, notes: notes ? path.resolve(notes) : path.dirname(path.resolve(file)) });
+      const why = shortWordsRefusal(reply, { typed: true, saidAfter: go !== null, for: go !== null ? 'plan' : `drop-line T${dropped.n}`, transcript: opt('--transcript'), repo: repo ? path.resolve(repo) : undefined, notes: notes ? path.resolve(notes) : path.dirname(path.resolve(file)) });
       if (why) throw new Error(`--drop not written: ${why}`);
     }
     fs.writeFileSync(file, dropped.text);

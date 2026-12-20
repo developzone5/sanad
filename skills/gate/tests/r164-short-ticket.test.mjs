@@ -104,7 +104,7 @@ test('[1.6.4 item 5] the printed plan shows only lines that need work, one line 
   assert.deepEqual(lines.slice(at + 1, at + 4), [
     'T2, T3. The exam list shows each teacher\'s own exams (+1 more line covered the same way) → the list holds only the exams of a current teacher',
     'T4. A count of 3 to 10 takes the plural word in Arabic → the count 3 shows the plural word',
-    '(3 lines need no work here and are not shown: T1, T5, T6; every line is in plan-full.md)',
+    '(3 lines need no work here and are not shown: T1, T5, T6; your yes leaves out T6; every line is in plan-full.md)',
   ]);
   assert.doesNotMatch(r.stdout, /As a teacher|can be printed|asked for this in May/);
   const full = fs.readFileSync(path.join(notes, 'plan-full.md'), 'utf8');
@@ -160,6 +160,40 @@ test('[PR 118 attack] the plan shows a line with its own check, also when plan.m
   const { ticketCover } = await import('../scripts/plan-stop.mjs');
   const { rows } = ticketCover({ lines: 'T1. The list is sorted by date\nT2. The school asked in May\n', check: '- [T1] the newest exam is first\n', plan: 'T1: background, no check\nT2: background, no check\n' });
   assert.deepEqual(rows.map((r) => [r.n, r.work]), [[1, true], [2, false]]);
+});
+
+// 2026-12-20 (owner, from the live try of 1.6.4): "when the plan says "your yes leaves them out", a "Yes to all" reply, with
+// or without a change, also drops those lines. Keep the plain-yes rule only for push, publish, merge, release and ship."
+test('[1.6.4 live try] "Yes to all", with or without a change, drops the lines the plan leaves out; a change that names one keeps it', () => {
+  const drop = (reply, { plan = 'T2: background, no check\nT3: background, no check\n', line = 'T2', question = 'Go with this plan?', tag = 'plan', later = 'I build it now.' } = {}) => {
+    const d = fs.mkdtempSync(path.join(root, 'go-')), file = path.join(d, 'lines.md'), log = path.join(d, 's.jsonl');
+    fs.writeFileSync(file, 'T1. The price never goes below zero\nT2. No ticket, work on the current branch\nT3. Keep the old menu for now\n');
+    fs.writeFileSync(path.join(d, 'plan.md'), plan);
+    const ask = node('notes.mjs', 'ask-yn', '--question', question, '--for', tag, '--notes', d);
+    assert.equal(ask.status, 0, ask.stdout + ask.stderr);
+    const at = (s) => new Date(Date.now() + s * 1000).toISOString();
+    const says = (text, s) => ({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] }, timestamp: at(s) });
+    // As in the live session: Sanad wrote a line after the owner's reply, before it dropped the lines.
+    fs.writeFileSync(log, [says(`The plan.\n${question}`, 2), { type: 'user', message: { role: 'user', content: reply }, timestamp: at(3), origin: { kind: 'human' }, userType: 'external', promptId: 'p1' }, ...(later ? [says(later, 4)] : [])].map((e) => JSON.stringify(e) + '\n').join(''));
+    const r = node('lines.mjs', '--drop', line, '--go', reply, '--out', file, '--transcript', log);
+    return { code: r.status, text: fs.readFileSync(file, 'utf8'), said: r.stdout + r.stderr };
+  };
+  for (const reply of ['Yes to all', 'yes to all.', 'Yes to all, with one change: put the percent used in each new test\'s name.', 'Yes, with one change: use a constant.', 'نعم للكل', 'نعم للكل، مع تغيير واحد: استخدم ثابتا', 'yes']) {
+    const r = drop(reply);
+    assert.equal(r.code, 0, `${reply}\n${r.said}`);
+    assert.match(r.text, /^T2\. \[dropped by the user: "background, no check; the owner's go on the plan: /m, reply);
+  }
+  for (const [reply, o] of [
+    ['Yes to all, with one change: keep T2.', {}], ['Yes to all, with one change: test T2 and T3 too.', {}], ['Yes to all, with one change: check the background lines.', {}],
+    ['Yes to all, with one change: the old menu must stay tested.', { line: 'T3' }],
+    ['Yes to all, but wait.', {}], ['Yes to all?', {}],
+    ['Yes to all', { plan: 'T3: background, no check\n' }],   // the plan did not say this line is left out
+    ['Yes to all', { question: 'Push the branch now?', tag: 'push-now' }],
+  ]) {
+    const r = drop(reply, o);
+    assert.equal(r.code, 2, `${reply} ${JSON.stringify(o)}\n${r.said}`);
+    assert.doesNotMatch(r.text, /dropped by the user/, reply);
+  }
 });
 
 test('[PR 118 attack] --drop needs words the owner typed; "Yes, ..." with more words drops nothing', () => {

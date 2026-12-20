@@ -1340,10 +1340,10 @@ export function shortWordsRefusal(words, o = {}) {
   // is an approval only as the owner's exact plain YES to Sanad's own question saved for this action (ask-yn --for o.for,
   // e.g. lines.mjs "drop-line T2"); else NOT SURE: refused, he is asked once more. Longer words stay as each tool had them.
   if (!said) return '';
-  if (!isReplyWords(unquoted(said))) {
+  // With `o.typed`, "Yes to all" or a yes with a change is a reply too: his yes to the question saved for this action (1.6.4).
+  if (!isReplyWords(unquoted(said)) && !(o.typed && leadingYes(said))) {
     // 2026-12-20 (Codex attack on PR 118): longer words were never checked, so a ticket line could be dropped with words the
-    // owner never typed. `o.typed` (lines.mjs --drop): whole sentences he typed, and never a yes with more words after it
-    // ("Yes, keep T1."), as decide asks of the same words.
+    // owner never typed. `o.typed` (lines.mjs --drop): whole sentences he typed, and never a yes that turns ("Yes, but ...").
     if (!o.typed) return '';
     if (opensWithYes(said)) return `"${said}" is a yes with more words, no plain yes: ask the owner once more, with a question he can answer with one plain yes`;
     return ownerTyped(words, o) === true ? '' : `"${said}" is not in any message the owner typed in this session (or the session log cannot be read): only his own words count`;
@@ -1626,21 +1626,24 @@ const plainReply = (s) => String(s ?? '').replace(/\s+/g, ' ').trim().replace(/[
 // "تمام" are too loose to open a sentence) and then a , : ; . or a dash, is a yes, and what follows is the owner's change,
 // kept with the answer. A rest that opens with but, wait, stop, no, not, however, except, unless, لكن, بس, انتظر, لا or
 // توقف is no yes: not sure, as before. Which rule wins: this one over "exactly one plain yes ... alone" (2026-12-16, family
-// 28) for a question about how the work is done: the plan, the design, one job, the items outside the ticket (LEAD_FOR).
-// 2026-12-20 (Codex attack on PR 118): "Yes, X" dropped a ticket line, and an Arabic push question saved with no --for took
-// a yes with a change. So only a question saved for one of LEAD_FOR takes it; every other one (a push, a dropped line, a
-// smaller size, a review note, a question saved for nothing) keeps the exact plain yes, as before.
-const LEAD_FOR = ['plan', 'design', 'one-job', 'outside'];
+// 28) for every saved question but a push, publish, merge, release or ship one (PUSH_QUESTION; a deploy is a publish).
+// 2026-12-20 (owner, from the live try of 1.6.4): "a "Yes to all" reply, with or without a change, also drops those lines.
+// Keep the plain-yes rule only for push, publish, merge, release and ship." So "yes to all" alone is a yes too (YES_TO_ALL,
+// a change of ''): the plan itself asks for it ("Reply yes to all"), and no list held it.
+const YES_TO_ALL = /^(?:yes\s+to\s+(?:all|everything|both)|نعم\s+(?:للكل|للجميع|على\s+الكل)|موافق\s+(?:على\s+الكل|على\s+الجميع))[\s.!،]*$/iu;
 const LEAD_YES = /^(?:yes(?:\s+to\s+(?:all|everything|both))?|go(?:\s+ahead)?|approve|approved|نعم(?:\s+(?:للكل|للجميع|على\s+الكل))?|موافق(?:\s+(?:على\s+الكل|على\s+الجميع))?|اعتمد)\s*(?:[,:;.،؛]|\s[-–—])\s*(.+)$/iu;
 const LEAD_TURN = /^(?:but|wait|stop|no|not|nope|however|except|unless|don'?t|do not|لكن|بس|انتظر|لا|توقف|ما عدا|إلا|الا)(?![\p{L}\p{N}])/iu;
 // 2026-12-20 (Codex review of PR 118): "Yes, please don't start yet." is no go: a rest that asks to wait anywhere in it is not sure.
 const LEAD_HOLD = /(?<![\p{L}\p{N}])(?:wait|hold (?:on|off)|not yet|not now|(?:don't|do not) (?:start|begin|go|proceed|run|build|do (?:it|that|this|any))|انتظر|توقف|ليس الآن|لا تبدأ)(?![\p{L}\p{N}])/iu;
-export const PUSH_QUESTION = /push|publish|merge|release|\bship(?:s|ped|ping)?\b|deploy|نشر|أنشر|ادفع|أدفع|دفع|دمج|أدمج|إصدار/i;
+export const PUSH_QUESTION = /push|publish|merge|release|\bship(?:s|ped|ping)?\b|deploy|نشر|أنشر|رفع|شحن|ادفع|أدفع|دفع|دمج|أدمج|إصدار/i;
 /** True when the words are a yes with more words after it ("Yes, but wait", "Yes, with one change: ..."), so no plain yes. */
-export const opensWithYes = (words) => LEAD_YES.test(String(words ?? '').replace(/["“”]/g, '').replace(/\s+/g, ' ').trim());
-/** { change } when the reply opens with a clear yes and a separator, and what follows is no turn-down; null otherwise. */
+export const opensWithYes = (words) => [LEAD_YES, YES_TO_ALL].some((re) => re.test(String(words ?? '').replace(/["“”]/g, '').replace(/\s+/g, ' ').trim()));
+/** { change } when the reply is "yes to all" ('' for no change), or opens with a clear yes and a separator and goes on with
+ *  no turn-down; null otherwise. */
 export function leadingYes(words) {
-  const m = LEAD_YES.exec(String(words ?? '').replace(/\s+/g, ' ').trim());
+  const said = String(words ?? '').replace(/\s+/g, ' ').trim();
+  if (YES_TO_ALL.test(said)) return { change: '' };
+  const m = LEAD_YES.exec(said);
   if (!m) return null;
   // One closing mark goes; ".." and "..." are the owner's own words ("set the path to ..").
   const change = m[1].replace(/(?<![.!،])[.!،]$/u, '').trim(), read = change.replace(/[‘’ʼ]/g, "'");
@@ -1697,9 +1700,7 @@ export function yesNoAnswer(words, o = {}, forWhat = '') {
   if (r === null) return { ok: false, why: 'no session log of the owner\'s messages can be read' };
   const savedFor = String(asked.for || '');
   if (forWhat !== ANY_FOR && savedFor !== forWhat) return { ok: false, why: `the saved question "${asked.question}" is for "${savedFor}", not for "${forWhat}" (ask-yn --for)` };
-  if (lead && (PUSH_QUESTION.test(savedFor) || PUSH_QUESTION.test(String(asked.question)))) return { ok: false, why: `a yes with more words ("${oneLine(words).slice(0, 80)}") is no plain yes to a push, publish, merge or release question: those keep the exact plain yes` };
-  if (lead && !LEAD_FOR.includes(savedFor)) return { ok: false, why: `a yes with more words ("${oneLine(words).slice(0, 80)}") counts only for a question saved for ${LEAD_FOR.join(', ')} (ask-yn --for); this one is saved for "${savedFor}", which keeps the exact plain yes` };
-  if (!r.newest || String(r.newest.text).trim() !== String(words).trim()) return { ok: false, why: `"${oneLine(words)}" is not, exactly, the owner's whole newest typed message` };
+  if (lead && (PUSH_QUESTION.test(savedFor) || PUSH_QUESTION.test(String(asked.question)))) return { ok: false, why: `a yes with more words ("${oneLine(words).slice(0, 80)}") is no plain yes to a push, publish, merge or release question: those keep the exact plain yes` };  if (!r.newest || String(r.newest.text).trim() !== String(words).trim()) return { ok: false, why: `"${oneLine(words)}" is not, exactly, the owner's whole newest typed message` };
   const lastLine = oneLine(String(r.newest.asked || '').split(/\r?\n/).filter((l) => l.trim()).pop() || '');
   if (lastLine !== oneLine(asked.question)) return { ok: false, why: `the last line of Sanad's message right before his reply is not the saved question "${asked.question}"` };
   const savedAt = Date.parse(String(asked.at || '')), { prevAt, at } = r.newest;
@@ -1707,7 +1708,9 @@ export function yesNoAnswer(words, o = {}, forWhat = '') {
   // --gate saves its push question, then the builder saves the one he asks in the owner's language); only a question saved
   // for another action since his message before is a conflict.
   if (!(prevAt < savedAt && savedAt < at) || all.some((a) => !(Date.parse(String(a.at || '')) <= prevAt) && String(a.for || '') !== savedFor)) return { ok: false, why: `the saved question "${asked.question}" is not the one question saved after his message before and strictly before his reply` };
-  if (r.newest.dialogs || r.newest.later || r.newest.unreadable) return { ok: false, why: 'a question dialog came before his reply, or Sanad wrote after it, or a later log line cannot be read' };
+  // 2026-12-20 (live try of 1.6.4): `o.saidAfter` (lines.mjs --go): Sanad's own progress line after the reply ("I start now")
+  // takes nothing from it: it is still the owner's newest message, right after the saved question. A dialog after it does.
+  if (r.newest.dialogs || (o.saidAfter ? r.newest.dialogLater : r.newest.later) || r.newest.unreadable) return { ok: false, why: 'a question dialog came before his reply, or Sanad wrote after it, or a later log line cannot be read' };
   return { ok: true, question: asked.question, for: savedFor, answer, words: String(words).trim(), ...(lead ? { change: lead.change } : {}) };
 }
 // 2026-12-16 (Codex review PR 113, family 28): a reply (under MIN_WORDS characters, or a yes/no list entry as "approved")

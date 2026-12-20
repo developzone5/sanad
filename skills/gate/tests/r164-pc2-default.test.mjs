@@ -214,9 +214,9 @@ test('[PR 118 attack] a bot session allowed on pc2 never replaces the owner\'s "
   assert.equal(fs.readFileSync(file, 'utf8'), before, 'the owner\'s record stands');
 });
 
-test('[PR 118 attack] a yes with more words counts only for a question about how the work is done', () => {
-  const words = 'Yes, keep the old name.';
-  for (const [tag, counts] of [['plan', true], ['design', true], ['one-job', true], ['outside', true], ['drop-line T2', false], ['size-down', false], ['push-now', false]]) {
+// 2026-12-20 (owner): "Keep the plain-yes rule only for push, publish, merge, release and ship."
+test('[PR 118 attack] a yes with more words counts for every saved question but a push, publish, merge, release or ship one', () => {
+  for (const words of ['Yes, keep the old name.', 'Yes to all', 'Yes to everything.']) for (const [tag, counts] of [['plan', true], ['design', true], ['one-job', true], ['outside', true], ['drop-line T2', true], ['size-down', true], ['push-now', false], ['publish', false], ['merge', false], ['release', false], ['ship', false]]) {
     const d = saved('Shall I go on?', tag);
     const log = session([say('One question.\nShall I go on?', 1), userSays(words, 2)]);
     const r = runNotes(['yes-no', '--words', words, '--notes', d, '--transcript', log]);
@@ -230,9 +230,11 @@ test('[PR 118 attack] a yes with more words counts only for a question about how
   const r = runNotes(['yes-no', '--words', 'نعم، مع تغيير واحد: أبق الاسم', '--notes', plain, '--transcript', log]);
   assert.equal(r.status, 1, r.stdout + r.stderr);
   // "Yes, with one change" is no push order either.
-  const words2 = 'Yes, with one change: push to develop.', d = saved('Push it?', 'push-now');
-  const log2 = session([say('Brief.\nPush it?', 1), userSays(words2, 2)]);
-  const dec = runNotes(['decide', '--kind', 'push-now', '--words', words2, '--notes', d, '--transcript', log2]);
-  assert.equal(dec.status, 1, dec.stdout + dec.stderr);
-  assert.match(dec.stderr, /a push keeps the exact plain yes/);
+  for (const words2 of ['Yes, with one change: push to develop.', 'Yes to all', 'Yes to everything.']) {
+    const d = saved('Push it?', 'push-now');
+    const log2 = session([say('Brief.\nPush it?', 1), userSays(words2, 2)]);
+    const dec = runNotes(['decide', '--kind', 'push-now', '--words', words2, '--notes', d, '--transcript', log2]);
+    assert.equal(dec.status, 1, dec.stdout + dec.stderr);
+    assert.match(dec.stderr, /a push keeps the exact plain yes/);
+  }
 });

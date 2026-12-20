@@ -107,7 +107,9 @@ const SET_ASIDE_CHECK_MARKS = /^(?:\[set aside: PR \d+ of \d+\]\s*)+/i;
 // is shown in the plan as T<n>: background, no check, and the owner's go drops it" (2026-11-25) for the four kinds; any
 // other sentence with nothing to prove keeps that way.
 export const LEFT_OUT = /^(?:T\d+\s*[:.]\s*)?\[left out on its own: (heading|story|problem|background)\]\s*(.*)$/i;
-export const LEFT_OUT_KINDS = ['heading', 'story', 'problem', 'background'];
+/** The numbers of the ticket lines plan.md names as "T<n>: background, no check" (the owner's yes to the plan drops them). */
+export const backgroundOf = (plan) => new Set([...String(plan || '').matchAll(/^[\s*-]*T(\d+)\s*[:.]\s*background, no check\b/gim)].map((m) => Number(m[1])));
+export const LEFT_OUT_KINDS =['heading', 'story', 'problem', 'background'];
 export function droppedOf(line) {
   const m = DROPPED.exec(String(line).trim());
   if (m) return { words: m[1], text: m[2].trim() };
