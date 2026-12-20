@@ -77,6 +77,56 @@ test('[1.6.4 item 1] pre-review: a failed check with a long output writes it to 
   assert.equal(fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).length, 202, 'the log holds the whole output');
 });
 
+// ---------- 2026-12-20: findings of the Codex attack on PR 118, each red on the code before its fix ----------
+test('[PR 118 attack] the summary never hides a crash after passing totals, counts every failure, and names the error log', async () => {
+  const { shortSummary, summaryLines } = await summary();
+  const crash = [...Array.from({ length: 40 }, (_, i) => `step ${i}`), '      Tests  1 passed (1)', 'Segmentation fault (core dumped)'].join('\n');
+  assert.ok(shortSummary(crash, { failed: true }).includes('Segmentation fault (core dumped)'), shortSummary(crash, { failed: true }).join('\n'));
+  assert.ok(!shortSummary(crash).includes('Segmentation fault (core dumped)'), 'a run that passed keeps its totals only');
+  const many = Array.from({ length: 48 }, (_, i) => ` FAIL  src/bad${i}.test.ts > breaks ${i}`).join('\n');
+  assert.ok(shortSummary(many).includes('… 43 more failing lines in the log'), shortSummary(many).join('\n'));
+  const out = path.join(root, 'o.log'), err = path.join(root, 'e.log');
+  fs.writeFileSync(out, '      Tests  1 passed (1)\n'); fs.writeFileSync(err, 'the runner stopped early\n');
+  const shown = summaryLines({ status: 'failed', stdout: out, stderr: err });
+  assert.equal(shown[0], `CHECK_SUMMARY — full output: ${out} and ${err}`);
+  assert.ok(shown.includes('  the runner stopped early'), shown.join('\n'));
+});
+
+test('[PR 118 attack] the first five failures are one list in the output\'s order: tests, compiler errors, nested TAP, Jest totals', async () => {
+  const { shortSummary, summaryLines } = await summary();
+  const mixed = ['src/a.ts(3,5): error TS2322: wrong type', ...Array.from({ length: 6 }, (_, i) => ` FAIL  src/bad${i}.test.ts > breaks ${i}`), '      Tests  6 failed (6)'].join('\n');
+  const got = shortSummary(mixed, { failed: true });
+  assert.deepEqual(got, ['Tests  6 failed (6)', 'src/a.ts(3,5): error TS2322: wrong type', ...Array.from({ length: 4 }, (_, i) => `FAIL  src/bad${i}.test.ts > breaks ${i}`), '… 2 more failing lines in the log']);
+  // A passed test's own log line that speaks of an error never takes a real failure's place.
+  const noisy = [...Array.from({ length: 6 }, (_, i) => `error: handled on purpose ${i}`), ' FAIL  src/bad.test.ts > breaks', '      Tests  1 failed (1)'].join('\n');
+  assert.equal(shortSummary(noisy, { failed: true })[1], 'FAIL  src/bad.test.ts > breaks');
+  assert.ok(shortSummary('Test Suites: 1 failed, 2 total\nTests:       1 failed, 4 passed, 5 total\nx').includes('Tests:       1 failed, 4 passed, 5 total'));
+  assert.ok(shortSummary('ok 1 - a\n    not ok 2 - nested one\n# pass 1\n# fail 1').includes('not ok 2 - nested one'));
+  const out = path.join(root, 'tsc.log'), err = path.join(root, 'tsc-e.log');
+  fs.writeFileSync(out, 'src/a.ts(3,5): error TS2322: wrong type\n' + Array.from({ length: 30 }, (_, i) => `note ${i}`).join('\n')); fs.writeFileSync(err, '');
+  assert.ok(summaryLines({ status: 'failed', stdout: out, stderr: err }).includes('  src/a.ts(3,5): error TS2322: wrong type'), 'a compiler error is named');
+});
+
+test('[PR 118 attack] a failed project check: at most five failing lines of a long output, every line of a short one', async () => {
+  const { longFailure, resultLines } = await import(pathToFileURL(path.join(scripts, 'pre-review.mjs')).href);
+  const text = [...Array.from({ length: 5 }, (_, i) => `src/a.ts(${i},5): error TS2322: wrong`), ...Array.from({ length: 5 }, (_, i) => ` FAIL  src/bad${i}.test.ts > breaks ${i}`), ...Array.from({ length: 60 }, (_, i) => `line ${i}`)];
+  const shown = longFailure('build a', text);
+  assert.equal(shown.filter((l) => /error TS|^FAIL /.test(l)).length, 5, shown.join('\n'));
+  const short = ['the first line says what broke', ...Array.from({ length: 15 }, (_, i) => `detail ${i}`)];
+  assert.equal(typeof resultLines, 'function', 'pre-review.mjs exports how a result is shown');
+  const lines = resultLines({ name: 'lint web', code: 1, ms: 5, args: ['x'], out: short.join('\n') });
+  for (const l of short) assert.ok(lines.some((x) => x.trim() === l), `${l} is shown`);
+});
+
+test('[PR 118 attack] a failed check whose log cannot be saved shows its whole output', async () => {
+  const { longFailure } = await import(pathToFileURL(path.join(scripts, 'pre-review.mjs')).href);
+  const was = process.env.SANAD_STATE_DIR, file = path.join(root, 'a-file');
+  fs.writeFileSync(file, 'x');
+  process.env.SANAD_STATE_DIR = file;   // a file stands where the folder should be: nothing can be written under it
+  const text = Array.from({ length: 60 }, (_, i) => `line ${i}`);
+  try { const got = longFailure('build a', text); for (const l of text) assert.ok(got.includes(l), `${l} is shown`); } finally { process.env.SANAD_STATE_DIR = was; }
+});
+
 test('[1.6.4 item 1] a background job that ended: a short summary, never a 40-line tail; a short output as it is', () => {
   const env = { ...process.env };
   const wait = (file) => spawnSync(process.execPath, [path.join(scripts, 'wait-job.mjs'), file], { encoding: 'utf8', env, cwd: root, windowsHide: true, timeout: 60000 });

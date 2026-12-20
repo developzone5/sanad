@@ -170,6 +170,8 @@ const finalsWait = (f) => ({ text: f.promiseWhy && f.pinAtHead && f.reviewReport
 const isSuite = (f, i) => Boolean(f.suite) && (Boolean(f.suite.run) && (f.suite.focusedRuns || [])[i] === f.suite.run || (f.suite.wholeSides || [])[i] === true);
 const wholeSide = (f, i) => !reviewPassed(f) && isSuite(f, i);
 const UNREAD = (f) => (f.unread || []).map((said) => `the report ${said}`);
+// The second PC is on for this task and has its clone of this repository (second-pc.mjs, read by sanad.mjs readFacts).
+const usesSecondPc = (f) => Boolean(f && f.secondPc && f.secondPc.on && f.secondPc.folder);
 const narrowSides = (c, f) => sidesOf(c).filter((s, i) => !wholeSide(f, i));
 const wholeWaits = (c, f) => sidesOf(c).filter((s, i) => wholeSide(f, i)).map((s) => `the tests and the proof of ${s.name || 'tests'} wait for the last review: ${f.suite.mark ? `its test command is the whole suite (${s.test}). To run them now, name` : `no suite command is named, so its test command (${s.test}) may be the whole suite. To run them now, name the suite: ${tool(c, 'sanad.mjs')} start --repo ${p(c.repo)} --notes ${p(c.notes)} --suite "<the full suite command>" — and when they are the same, name`} the command of the changed test files: ${tool(c, 'sanad.mjs')} start --repo ${p(c.repo)} --notes ${p(c.notes)} --side ${s.name || '<name>'} -- <test command for the changed test files>`);
 const wholeWaitLines = (c, f) => wholeWaits(c, f).map((text) => ({ text, plain: true }));
@@ -332,7 +334,9 @@ const prepLines = (c, f) => {
 // Item 8: a package folder of a new work tree with no installed packages, or one that lacks a package of its lock.
 // A command line holds only the command, so it pastes whole into a shell; its note is the plain line after it.
 const withNote = (command, why) => [command, { text: why, plain: true }];
-const installLines = (f) => (Array.isArray(f.installs) ? f.installs : []).flatMap((i) => withNote({ text: `cd ${p(i.dir)} && ${i.command}` }, 'packages are missing in this work tree: install them before the first check'));
+/** The install lines of a list of { dir, command }, as the steps print them and as a round runs them (run-steps.mjs). */
+export const installText = (i) => `cd ${p(i.dir)} && ${i.command}`;
+const installLines = (f) =>(Array.isArray(f.installs) ? f.installs : []).flatMap((i) => withNote({ text: installText(i) }, 'packages are missing in this work tree: install them before the first check'));
 // 2026-12-12 (owner, PR 2 item 3, D3: "Break runs use one warm built copy and run in parallel"): the proof's kept copies are
 // brought to the tree and built once, at the start, on one PC too (before, only with a second PC). With the second PC, its
 // server sides as before; on one PC, every named side (red-proof.mjs --warm builds a copy only for a command it can
@@ -366,7 +370,8 @@ const planBackground = (c, f) => {
       : warm.length ? warm.map((s) => warmLine(c, s)) : [{ text: `the proof's copies are warmed once a side's test command is named (${tool(c, 'sanad.mjs')} start --side <name> -- <test command>), then: ${tool(c, 'red-proof.mjs')} --repo ${p(c.repo)} --warm -- <test command>`, plain: true }]),
     // Review F2 (2026-12-12): the build is a heavy job: it holds this PC alone through the lock's own command (one quoted
     // word, run by bash), so it never runs beside a proof or a test run. The build tool's own incremental build, no clean.
-    build ? { text: `cd ${p(c.repo)} && ${tool(c, 'test-machine-lock.mjs')} run -- ${q(build)}`, background: true } : { text: 'no build command is saved for this repository (project.mjs detect finds one); the proof\'s copies build themselves', plain: true },
+    // 2026-12-20 (1.6.4 item 3): with the second PC in use, no build starts on this PC; the checks build there.
+    usesSecondPc(f) ? { text: 'the build runs on the second PC with the checks; none starts on this PC', plain: true } : build ? { text: `cd ${p(c.repo)} && ${tool(c, 'test-machine-lock.mjs')} run -- ${q(build)}`, background: true } : { text: 'no build command is saved for this repository (project.mjs detect finds one); the proof\'s copies build themselves', plain: true },
     { text: `write the test brief now, for the ${worker(c)} that writes the tests at the go: from ${note(c, 'lines.md')} and ${note(c, 'check.md')}, with the rules of the tests-fix step; save it as ${note(c, 'test-brief.md')}`, plain: true },
   ];
 };
@@ -693,7 +698,9 @@ export const STEPS = [
     done: (f) => f.git.ahead > 0 && f.git.clean,
     lines: (c, f) => [
       ...sideLines(c),
-      ...narrowSides(c, f).map((s) => ({ text: `cd ${p(s.cwd || c.repo)} && ${directTest(c, s)}` })), ...wholeWaitLines(c, f),
+      // 2026-12-20 (1.6.4 item 3): with the second PC in use the new tests run there, through the copy and the evidence helper.
+      ...(usesSecondPc(f) && f.suite.sync ? [f.suite.sync, ...(f.suite.focusedRuns || []).filter((r, i) => !wholeSide(f, i))].map((text) => ({ text }))
+        : narrowSides(c, f).map((s) => ({ text: `cd ${p(s.cwd || c.repo)} && ${directTest(c, s)}` }))), ...wholeWaitLines(c, f),
       { text: 'suggestion, not measured: run the new tests once on the fixed code before the commit', plain: true },
     ] },
   { id: 'commit', loop: 'Step 3, item 3', lanes: ALL,

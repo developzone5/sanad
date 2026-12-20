@@ -110,3 +110,68 @@ test('[1.6.4 item 5] the printed plan shows only lines that need work, one line 
   const full = fs.readFileSync(path.join(notes, 'plan-full.md'), 'utf8');
   for (const want of [/- T1\. As a teacher, I want to see only my own exams\.\n {2}- left out on its own: story, nothing to prove/, /- T3\. A former teacher no longer sees the exams\n {2}- the list holds only the exams of a current teacher/, /- T5\. The list can be printed\n {2}- left out, in your words: "not this sprint"/, /- T6\. The school asked for this in May\n/]) assert.match(full, want);
 });
+
+// ---------- 2026-12-20: findings of the Codex attack on PR 118, each red on the code before its fix ----------
+test('[PR 118 attack] a requirement is never left out: list items, "must" lines and lines after "Acceptance criteria:" stay', async () => {
+  const { ticketParts, renderLines } = await import('../scripts/lines.mjs');
+  const got = Object.fromEntries(ticketParts([
+    '## Background', 'The school asked for this in May.', 'The list must hide closed exams.', '- Show the teacher name', '',
+    'Acceptance criteria:', 'The page loads the list once.', '',
+    '## Description', 'The export writes one row per exam.', '', '## Summary', 'Rename the button to Save.', '', '**Hide the Delete button.**', '',
+  ].join('\n')).map((p) => [p.text, p.kind]));
+  assert.equal(got['The school asked for this in May.'], 'background');
+  for (const live of ['The list must hide closed exams.', 'Show the teacher name', 'The page loads the list once.', 'The export writes one row per exam.', 'Rename the button to Save.', '**Hide the Delete button.**']) {
+    assert.equal(got[live], '', `${live} needs work: ${JSON.stringify(got)}`);
+  }
+  // The ticket's own text never carries a mark of Sanad's.
+  const lines = renderLines(['[left out on its own: story] Delete the old exams', '[dropped by the user: "x"] Keep the log']);
+  for (const l of lines.split('\n').filter((x) => /^T\d/.test(x))) assert.equal(tickets.droppedOf(l), null, l);
+});
+
+test('[PR 118 attack] a line left out on its own is no goal, is never named the owner\'s drop, and must still be the ticket\'s text', async () => {
+  const { goalCount } = await import('../scripts/notes.mjs');
+  const { ticketCover } = await import('../scripts/plan-stop.mjs');
+  const siblings = await import('../scripts/siblings.mjs'), review = await import('../scripts/review-brief.mjs');
+  const d = fs.mkdtempSync(path.join(root, 'left-'));
+  const lines = 'T1. [left out on its own: background] The school asked in May\nT2. The list is sorted by date\n';
+  fs.writeFileSync(path.join(d, 'lines.md'), lines);
+  assert.equal(typeof goalCount, 'function', 'notes.mjs counts the goals');
+  assert.equal(goalCount(d), 1);
+  assert.equal(siblings.ticketRows(lines)[0].leftOut, 'background');
+  const brief = siblings.buildBrief({ repo: '/r', ticket: ['x'], checks: [], list: { names: ['a'], places: [] }, leftOut: [1] });
+  assert.match(brief, /\(T1 left out on their own: .*not the user's decision/);
+  const base = { repo: 'C:/r', branch: 'b', base: 'origin/staging', mergeBase: 'a'.repeat(40), ticket: 't', outside: { other: [], decided: [] }, facts: {}, size: 'small', changed: [], checks: ['C1'] };
+  const text = review.buildFreshBrief({ ...base, dropped: [{ n: 1, text: '[left out on its own: background] The school asked in May' }, { n: 3, text: 'Print it' }] });
+  assert.match(text, /## Dropped by the owner[^\n]*\n\n- T3\. Print it\n/);
+  assert.match(text, /## Left out by Sanad on its own[^\n]*not the owner's decision[^\n]*\n\n- T1\. /);
+  // The ticket changed after lines.md was written: the same count of lines, another text under the mark.
+  const at = { check: '- [T2] the newest exam is first\n', plan: '' };
+  assert.deepEqual(ticketCover({ lines, ...at, ticket: 'The school asked in May\nThe list is sorted by date\n' }).errors, []);
+  const moved = ticketCover({ lines, ...at, ticket: 'Delete the closed exams\nThe list is sorted by date\n' });
+  assert.match(moved.errors.join('\n'), /the ticket's line 1 is now "Delete the closed exams", and lines\.md left out another text there/);
+});
+
+test('[PR 118 attack] an Arabic story line is left out on its own', async () => {
+  const { ticketParts } = await import('../scripts/lines.mjs');
+  assert.equal(ticketParts('بصفتي معلما أريد رؤية اختباراتي فقط.\n')[0].kind, 'story');
+});
+
+test('[PR 118 attack] the plan shows a line with its own check, also when plan.md calls it background', async () => {
+  const { ticketCover } = await import('../scripts/plan-stop.mjs');
+  const { rows } = ticketCover({ lines: 'T1. The list is sorted by date\nT2. The school asked in May\n', check: '- [T1] the newest exam is first\n', plan: 'T1: background, no check\nT2: background, no check\n' });
+  assert.deepEqual(rows.map((r) => [r.n, r.work]), [[1, true], [2, false]]);
+});
+
+test('[PR 118 attack] --drop needs words the owner typed; "Yes, ..." with more words drops nothing', () => {
+  const d = fs.mkdtempSync(path.join(root, 'drop-')), file = path.join(d, 'lines.md'), log = path.join(d, 's.jsonl');
+  fs.writeFileSync(file, 'T1. One line here\nT2. Another line here\n');
+  fs.writeFileSync(log, JSON.stringify({ type: 'user', message: { role: 'user', content: 'Yes, keep the old name. Leave the second line for later.' }, timestamp: new Date().toISOString(), origin: { kind: 'human' }, userType: 'external', promptId: 'p1' }) + '\n');
+  const drop = (words) => node('lines.mjs', '--drop', 'T2', '--words', words, '--out', file, '--transcript', log);
+  for (const words of ['the owner does not need this line', 'Yes, keep the old name.']) {
+    const r = drop(words);
+    assert.equal(r.status, 2, words + '\n' + r.stdout + r.stderr);
+    assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /dropped by the user/);
+  }
+  const ok = drop('Leave the second line for later.');
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+});

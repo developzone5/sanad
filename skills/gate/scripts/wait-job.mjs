@@ -340,7 +340,7 @@ export async function waitJob(file, maxSeconds = 540, { stepMs = 2000, now = () 
       // is shown as it is; a longer one gives its totals, its first failing lines and a count of the rest, never a 40-line
       // tail. Which rule wins: this one over the 40-line tail (1.5.0) for an output longer than SHORT_LINES lines.
       const all = s.text.replace(/\s+$/, '').split(/\r?\n/);
-      const shown = all.length <= SHORT_LINES ? all : shortSummary(s.text);
+      const shown = all.length <= SHORT_LINES ? all : shortSummary(s.text, { failed: s.exit !== 0 });
       return { code: 0, lines: [`JOB ENDED: ${id} exit ${s.exit} — full output: ${file}`, ...shown] };
     }
     if (now() >= until) {

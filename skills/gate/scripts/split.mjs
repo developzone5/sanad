@@ -137,7 +137,7 @@ export function mapProblems({ prs, current, lines, twice = [] }, linesText) {
   if (missing.length) out.push(`missing from the map: ${missing.join(', ')} — every ticket line the user did not drop is in exactly one PR`);
   if (twice.length) out.push(`in the map twice: ${[...new Set(twice)].join(', ')} — a ticket line is in exactly one PR`);
   if (unknown.length) out.push(`not in lines.md: ${unknown.join(', ')} (it has T1..T${rows.length})`);
-  if (dropped.length) out.push(`dropped by the user: ${dropped.join(', ')} — leave a dropped line out of the map`);
+  if (dropped.length) out.push(`dropped by the user, or left out on its own: ${dropped.join(', ')} — leave such a line out of the map`);
   if (outside.length) out.push(`a PR that is not one of PR 1..${prs}: ${outside.join(', ')}`);
   if (Number.isInteger(prs) && prs >= 2) {
     const empty = Array.from({ length: prs }, (_, i) => i + 1).filter((k) => !Object.values(lines).includes(k));
@@ -315,7 +315,7 @@ export async function writeHandover({ notes, repo, design = '', now = new Date()
   const known = [
     ...earlier.map((t) => `- ${t}. ${textOf(t)} — PR ${split.lines[t]} — earlier PR, not checked here`),
     ...quoted.map((t) => `- ${t}. ${textOf(t)} — PR ${split.current} — a test quotes it — not proven here (${hitOf(t).map((h) => `${slash(h.file)}:${h.line}`).join(', ')})`),
-    ...dropped.map((t) => `- ${t}. ${textOf(t)} — dropped by the user: "${dropOf(t).words}"`),
+    ...dropped.map((t) => `- ${t}. ${textOf(t)} — ${dropOf(t).leftOut ? `left out on its own: ${dropOf(t).leftOut}` : `dropped by the user: "${dropOf(t).words}"`}`),
   ];
   const openRows = testsRead ? mine.map((t) => `- ${t}. ${textOf(t)} — not checked: the tests could not be read (${testsRead})`)
     : open.map((t) => `- ${t}. ${textOf(t)} — PR ${split.current}, no test quotes it yet`);

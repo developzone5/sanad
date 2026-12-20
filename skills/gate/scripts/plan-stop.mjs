@@ -166,8 +166,12 @@ export function ticketCover({ lines, check, split = null, textOnly = false, plan
   const again = 'Write it again from the whole ticket, so no line is lost and none takes the check of another';
   const bad = written.findIndex((line, i) => { const m = /^T(\d+)\s*[:.]/i.exec(line); return m && Number(m[1]) !== i + 1; });
   if (bad >= 0) return { rows: [], errors: [`the ticket's lines file (lines.md) is not numbered in order: its line ${bad + 1} is ${/^T\d+/i.exec(written[bad])[0]}. ${again}`] };
-  const whole = source ? ticketLines(source).length : 0;
+  const from = source ? ticketLines(source) : [], whole = from.length;
   if (written.length < whole) return { rows: [], errors: [`the ticket has ${whole} lines and lines.md holds only ${written.length}. ${again}`] };
+  // 2026-12-20 (Codex review of PR 118): a ticket changed after lines.md was written kept the old line's "left out" mark, with
+  // the same count. Each line Sanad left out must still hold the ticket's words of that place.
+  const moved = from.findIndex((t, i) => { const d = droppedOf(written[i]); return d && d.leftOut && normalize(d.text.replace(/^\\/, '')) !== normalize(t); });
+  if (moved >= 0) return { rows: [], errors: [`the ticket's line ${moved + 1} is now "${cutAt(oneLine(from[moved]), 80)}", and lines.md left out another text there. ${again}`] };
   const by = new Map();
   for (const r of checkRows(check || '', split)) {
     const lead = SOURCES.exec(r.text);
@@ -190,8 +194,9 @@ export function ticketCover({ lines, check, split = null, textOnly = false, plan
       : gone ? [`left out, in your words: "${oneLine(gone.words)}"`]
         : own.length ? own : background.has(n) ? ['background, nothing to prove: your yes leaves it out'] : textOnly ? ['read on the final text (a text-only change has no test)'] : [];
     if (!cover.length) errors.push(`T${n} of the ticket has no cover: "${cutAt(text, 80)}"${all.length ? ' (its check line only repeats the ticket\'s words)' : ''}. Add its check line "- [T${n}] <the result that proves it>" to check.md, or, for a sentence with nothing to prove, the line "T${n}: background, no check" to ${PLAN_FILE}`);
-    // 1.6.4 item 5: whether the line needs work in this PR (not left out, dropped, set aside or background).
-    rows.push({ n, text, cover, work: !gone && !background.has(n) });
+    // 1.6.4 item 5: whether the line needs work in this PR (not left out, dropped, set aside or background). A line with its
+    // own check needs work, whatever plan.md calls it (Codex attack on PR 118).
+    rows.push({ n, text, cover, work: !gone && (own.length > 0 || !background.has(n)) });
   });
   return { rows, errors };
 }

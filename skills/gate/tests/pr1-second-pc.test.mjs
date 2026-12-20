@@ -223,7 +223,7 @@ test('[1.6.4 item 6] the start of a task with a saved host says the heavy runs g
   fs.mkdirSync(repo, { recursive: true });
   const git = (...a) => execFileSync('git', a, { cwd: repo, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   git('init', '-q', '-b', 'fix/x'); git('commit', '-q', '--allow-empty', '-m', 'fix(x): one');
-  git('config', 'sanad.remoteHost', 'pc-other');
+  git('config', 'sanad.remoteHost', 'pc-other'); git('config', 'sanad.remoteRepo', 'C:/r/App');
   const r = sanad('start', '--repo', repo, '--notes', notes, '--engine', 'claude');
   assert.match(r.stdout, /^MODE: two PCs — heavy runs go to pc-other; this PC runs as before; by default \(the owner can say "not on pc-other" for this task; if it does not answer, the work runs here and one line says so\)$/m, r.stdout + r.stderr);
   assert.doesNotMatch(r.stdout, /MODE: one PC/);

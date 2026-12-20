@@ -10,7 +10,7 @@
 // line as printed, so the guard sees named files only. It changes nothing itself; it only prints.
 //
 //   node stage.mjs --repo <repo> [--only <file> ...]   prints the line (exit 0), or "STAGE: nothing to stage" (exit 0);
-//                                                        exit 2: not a git work tree.
+//                                                        exit 2: not a git work tree, or --only with no file.
 // --only keeps the line to the files given (each must be a changed file), for a commit of part of the work.
 //
 // Which rule wins: this one carries out CLAUDE.md's "Stage named files, never git add ." in Sanad's own steps; the push
@@ -27,31 +27,30 @@ const slash = (p) => String(p).replace(/\\/g, '/');
 
 /** The changed files of the work tree (staged or not, new and not ignored, deleted), by their paths from the top, sorted. */
 export function changedFiles(repo) {
-  const out = execFileSync('git', ['status', '--porcelain=v1', '-z', '--untracked-files=all'], { cwd: repo, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-  const parts = out.split('\0');
+  // No renames: a moved file is its removed path and its new path, whatever the repository's own rename setting says.
+  const out = execFileSync('git', ['status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all'], { cwd: repo, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   const files = new Set();
-  for (let i = 0; i < parts.length; i++) {
-    const entry = parts[i];
-    if (!entry) continue;
-    const code = entry.slice(0, 2), file = entry.slice(3);
-    // A rename or copy is already in the index (git status shows R only for a staged one): its new path is named (a later
-    // edit to it is staged too); its old path, in the next part, is already removed there and is not named.
-    if (/R|C/.test(code)) { files.add(file); i++; continue; }
-    if (code === '!!') continue;
-    files.add(file);
+  for (const entry of out.split('\0')) {
+    // "D " is a removal that is already staged: git no longer knows that path, so naming it would fail the whole line.
+    if (!entry || entry.startsWith('!!') || entry.startsWith('D  ')) continue;
+    files.add(entry.slice(3));
   }
   return [...files].sort();
 }
 
-/** The line to run: { line, files } — or { line: '', files: [] } when nothing is to be staged. */
-export function stageLine(repo, only = []) {
+// One path as git add reads it: the file itself, never a pattern (`a[b].js` also matches `ab.js`) and never an option
+// (a file named `-A`). 2026-12-20 (Codex attack on PR 118).
+const pathspec = (f) => (/[*?[\]\\]|^:/.test(f) ? `:(literal)${f}` : f.startsWith('-') ? `./${f}` : f);
+
+/** The line to run: { line, files } — or { line: '', files: [] } when nothing is to be staged. `only` null: every file. */
+export function stageLine(repo, only = null) {
   let files = changedFiles(repo);
-  if (only.length) {
+  if (only) {
     const want = new Set(only.map((f) => slash(path.relative(repo, path.resolve(repo, f)))));
     files = files.filter((f) => want.has(f));
   }
   if (!files.length) return { line: '', files: [] };
-  return { line: `git -C ${shellWord(slash(repo))} add -- ${files.map(shellWord).join(' ')}`, files };
+  return { line: `git -C ${shellWord(slash(repo))} add -- ${files.map(pathspec).map(shellWord).join(' ')}`, files };
 }
 
 if (isMain(import.meta.url)) {
@@ -59,11 +58,12 @@ if (isMain(import.meta.url)) {
   const at = argv.indexOf('--repo');
   const repo = at >= 0 ? argv[at + 1] : '';
   const from = argv.indexOf('--only');
-  const only = [];
-  if (from >= 0) for (const a of argv.slice(from + 1)) { if (a.startsWith('--')) break; only.push(a); }
+  // Every word after --only is a file name (a file may be named `--draft`); only this tool's own --repo ends the list.
+  const only = from < 0 ? null : [];
+  if (only) for (const a of argv.slice(from + 1)) { if (a === '--repo') break; only.push(a); }
   let top = '';
   try { top = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: repo || '.', encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { top = ''; }
-  if (!repo || !top) { process.stderr.write('usage: node stage.mjs --repo <repo> [--only <file> ...] (a git work tree)\n'); process.exit(2); }
+  if (!repo || !top || (only && !only.length)) { process.stderr.write('usage: node stage.mjs --repo <repo> [--only <file> ...] (a git work tree)\n'); process.exit(2); }
   const { line } = stageLine(top, only);
   process.stdout.write(line ? `STAGE: run this line as printed (every file named; never git add -u, -A or .):\n${line}\n` : 'STAGE: nothing to stage\n');
 }

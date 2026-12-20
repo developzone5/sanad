@@ -410,8 +410,10 @@ test('[fred family 8, red-proof:2681] an ordinary proof on the test machine (old
 test('[r4 F9, red-proof:2855] an ordinary proof whose tree here is not the tree the sync sent does not pass its round receipt', () => {
   const result = path.join(root, 'ordinary-mismatch-result.json');
   const r = fakeProof('ready-ordinary-mismatch', 2, true, {}, { breaks: false, dirty: true, more: ['--result', result] });
-  assert.match(r.stdout, /the folder changed before the sync/, r.stdout + r.stderr);
-  assert.equal(resultOf(result)?.passed, false, JSON.stringify(resultOf(result)));
+  // 2026-12-20 (1.6.4 item 2): such a proof stops before anything runs there.
+  assert.match(r.stdout, /the copy on \S+ is not this code/, r.stdout + r.stderr);
+  assert.equal(r.status, 2, r.stdout + r.stderr);
+  assert.notEqual(resultOf(result)?.passed, true, JSON.stringify(resultOf(result)));
   // Round 4 (Codex, red-proof:2883): its run record keeps no passing green for the tree here (the tree it tested is another).
   const runs = path.join(state, 'proof', 'runs');
   const rec = fs.readdirSync(runs).map((f) => JSON.parse(fs.readFileSync(path.join(runs, f), 'utf8'))).find((x) => x.argv.includes(result));
@@ -446,6 +448,17 @@ test('[fred family 7, red-proof:2637] a strict proof refused for a new test skip
   assert.ok(Object.keys(rec.entries || {}).length, 'the record of this proof is read');
   assert.deepEqual(Object.values(rec.runs || {}).flatMap((trees) => Object.values(trees)).filter((e) => e.green === true), [], JSON.stringify(rec.runs));
   assert.deepEqual(Object.values(rec.perBreak || {}).flatMap((b) => Object.values(b)), [], JSON.stringify(rec.perBreak));
+});
+
+// 2026-12-20 (Codex review of PR 118): the second PC is the default now, and there a strict proof passed with a new test
+// that never failed on the old code and that no break names; the same proof here said NOT PROVEN.
+test('[PR 118 attack] a strict proof on the test machine is refused for a new test that nothing proved', () => {
+  const r = fakeProof('ready', 2, true, {}, { newTests: true, more: ['--strict-tests'] });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /TEST NOT PROVEN ✗ rule two holds: it has no failing test result on the old code and no caught break names it/);
+  assert.doesNotMatch(r.stdout, /TEST NOT PROVEN ✗ rule one holds/, 'its break was caught');
+  assert.match(lastLineOf(r), /^RED-PROOF: NOT PROVED ✗/);
+  assert.equal(Object.values(recordOf(r.repo)?.entries || {}).some((e) => e.ok === true), false);
 });
 
 test('[fred family 7, red-proof:2635] no skip receipt from the test machine\'s green: no new test counts as green there', () => {

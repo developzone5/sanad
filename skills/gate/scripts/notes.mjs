@@ -591,11 +591,14 @@ function checkerViews(notesDir, list) {
   return views;
 }
 
-// The T lines of <notes>/lines.md: how many goals the task has.
-function goalCount(notesDir) {
+// The T lines of <notes>/lines.md: how many goals the task has. A heading, story, problem or background line Sanad left out
+// on its own (check-ticket-lines.mjs LEFT_OUT, 1.6.4 item 5; that file reaches this one, so its pattern is repeated here) is
+// no goal.
+const LEFT_OUT = /^T\d+\.\s+\[left out on its own: (?:heading|story|problem|background)\]/i;
+export function goalCount(notesDir) {
   const file = notesDir && path.join(notesDir, 'lines.md');
   if (!file || !isFile(file)) return null;
-  return fs.readFileSync(file, 'utf8').split(/\r?\n/).filter((l) => /^T\d+\.\s/.test(l)).length;
+  return fs.readFileSync(file, 'utf8').split(/\r?\n/).filter((l) => /^T\d+\.\s/.test(l) && !LEFT_OUT.test(l)).length;
 }
 
 // The REVIEW line of loop.md Step 3.5 item 7, counted: bugs = Blocker and Bug notes, fixed = those closed as fixed.
@@ -1336,7 +1339,15 @@ export function shortWordsRefusal(words, o = {}) {
   // 2026-12-16 (Codex review PR 113, family 28): a reply (short words, or a yes/no word such as "approved", quoted or not)
   // is an approval only as the owner's exact plain YES to Sanad's own question saved for this action (ask-yn --for o.for,
   // e.g. lines.mjs "drop-line T2"); else NOT SURE: refused, he is asked once more. Longer words stay as each tool had them.
-  if (!said || !isReplyWords(unquoted(said))) return '';
+  if (!said) return '';
+  if (!isReplyWords(unquoted(said))) {
+    // 2026-12-20 (Codex attack on PR 118): longer words were never checked, so a ticket line could be dropped with words the
+    // owner never typed. `o.typed` (lines.mjs --drop): whole sentences he typed, and never a yes with more words after it
+    // ("Yes, keep T1."), as decide asks of the same words.
+    if (!o.typed) return '';
+    if (opensWithYes(said)) return `"${said}" is a yes with more words, no plain yes: ask the owner once more, with a question he can answer with one plain yes`;
+    return ownerTyped(words, o) === true ? '' : `"${said}" is not in any message the owner typed in this session (or the session log cannot be read): only his own words count`;
+  }
   const yn = ownerApproval(words, o, o.for ?? '');
   if (yn.ok) { recordYesNo(o, yn); return ''; }
   const what = said.length < MIN_WORDS ? `is under ${MIN_WORDS} characters` : 'is a plain yes/no word';
@@ -1615,16 +1626,25 @@ const plainReply = (s) => String(s ?? '').replace(/\s+/g, ' ').trim().replace(/[
 // "تمام" are too loose to open a sentence) and then a , : ; . or a dash, is a yes, and what follows is the owner's change,
 // kept with the answer. A rest that opens with but, wait, stop, no, not, however, except, unless, لكن, بس, انتظر, لا or
 // توقف is no yes: not sure, as before. Which rule wins: this one over "exactly one plain yes ... alone" (2026-12-16, family
-// 28) for every saved question except one about a push, a publish, a merge or a release: those stay exactly as before.
+// 28) for a question about how the work is done: the plan, the design, one job, the items outside the ticket (LEAD_FOR).
+// 2026-12-20 (Codex attack on PR 118): "Yes, X" dropped a ticket line, and an Arabic push question saved with no --for took
+// a yes with a change. So only a question saved for one of LEAD_FOR takes it; every other one (a push, a dropped line, a
+// smaller size, a review note, a question saved for nothing) keeps the exact plain yes, as before.
+const LEAD_FOR = ['plan', 'design', 'one-job', 'outside'];
 const LEAD_YES = /^(?:yes(?:\s+to\s+(?:all|everything|both))?|go(?:\s+ahead)?|approve|approved|نعم(?:\s+(?:للكل|للجميع|على\s+الكل))?|موافق(?:\s+(?:على\s+الكل|على\s+الجميع))?|اعتمد)\s*(?:[,:;.،؛]|\s[-–—])\s*(.+)$/iu;
 const LEAD_TURN = /^(?:but|wait|stop|no|not|nope|however|except|unless|don'?t|do not|لكن|بس|انتظر|لا|توقف|ما عدا|إلا|الا)(?![\p{L}\p{N}])/iu;
-export const PUSH_QUESTION = /push|publish|merge|release|ship/i;
+// 2026-12-20 (Codex review of PR 118): "Yes, please don't start yet." is no go: a rest that asks to wait anywhere in it is not sure.
+const LEAD_HOLD = /(?<![\p{L}\p{N}])(?:wait|hold (?:on|off)|not yet|not now|(?:don't|do not) (?:start|begin|go|proceed|run|build|do (?:it|that|this|any))|انتظر|توقف|ليس الآن|لا تبدأ)(?![\p{L}\p{N}])/iu;
+export const PUSH_QUESTION = /push|publish|merge|release|\bship(?:s|ped|ping)?\b|deploy|نشر|أنشر|ادفع|أدفع|دفع|دمج|أدمج|إصدار/i;
+/** True when the words are a yes with more words after it ("Yes, but wait", "Yes, with one change: ..."), so no plain yes. */
+export const opensWithYes = (words) => LEAD_YES.test(String(words ?? '').replace(/["“”]/g, '').replace(/\s+/g, ' ').trim());
 /** { change } when the reply opens with a clear yes and a separator, and what follows is no turn-down; null otherwise. */
 export function leadingYes(words) {
   const m = LEAD_YES.exec(String(words ?? '').replace(/\s+/g, ' ').trim());
   if (!m) return null;
-  const change = m[1].replace(/[\s.!،]+$/u, '').trim();
-  return !change || LEAD_TURN.test(change) ? null : { change };
+  // One closing mark goes; ".." and "..." are the owner's own words ("set the path to ..").
+  const change = m[1].replace(/(?<![.!،])[.!،]$/u, '').trim(), read = change.replace(/[‘’ʼ]/g, "'");
+  return !/[\p{L}\p{N}]/u.test(change) || LEAD_TURN.test(read) || LEAD_HOLD.test(read) ? null : { change };
 }
 /** 'yes' or 'no' when the whole words are one entry of the fixed lists; '' otherwise. */
 export function yesNoOf(words) {
@@ -1677,7 +1697,8 @@ export function yesNoAnswer(words, o = {}, forWhat = '') {
   if (r === null) return { ok: false, why: 'no session log of the owner\'s messages can be read' };
   const savedFor = String(asked.for || '');
   if (forWhat !== ANY_FOR && savedFor !== forWhat) return { ok: false, why: `the saved question "${asked.question}" is for "${savedFor}", not for "${forWhat}" (ask-yn --for)` };
-  if (lead && (PUSH_QUESTION.test(savedFor) || PUSH_QUESTION.test(String(asked.question)) || PUSH_QUESTION.test(String(forWhat === ANY_FOR ? '' : forWhat)))) return { ok: false, why: `a yes with more words ("${oneLine(words).slice(0, 80)}") is no plain yes to a push, publish, merge or release question: those keep the exact plain yes` };
+  if (lead && (PUSH_QUESTION.test(savedFor) || PUSH_QUESTION.test(String(asked.question)))) return { ok: false, why: `a yes with more words ("${oneLine(words).slice(0, 80)}") is no plain yes to a push, publish, merge or release question: those keep the exact plain yes` };
+  if (lead && !LEAD_FOR.includes(savedFor)) return { ok: false, why: `a yes with more words ("${oneLine(words).slice(0, 80)}") counts only for a question saved for ${LEAD_FOR.join(', ')} (ask-yn --for); this one is saved for "${savedFor}", which keeps the exact plain yes` };
   if (!r.newest || String(r.newest.text).trim() !== String(words).trim()) return { ok: false, why: `"${oneLine(words)}" is not, exactly, the owner's whole newest typed message` };
   const lastLine = oneLine(String(r.newest.asked || '').split(/\r?\n/).filter((l) => l.trim()).pop() || '');
   if (lastLine !== oneLine(asked.question)) return { ok: false, why: `the last line of Sanad's message right before his reply is not the saved question "${asked.question}"` };
@@ -1728,6 +1749,11 @@ async function runDecide(o, out, err) {
   if (o.why !== undefined) throw usage('--why is for --kind mine only');
   if (!words) throw usage('decide needs --words "<the owner\'s exact words>"');
   if (o.kind === 'note' && !o.for) throw usage('--kind note needs --for N<n>[,N<n>]: the notes the words answer');
+  // 2026-12-20 (Codex attack on PR 118): "Yes, with one change." was saved as a push order, though yes-no refused it.
+  if (o.kind === 'push-now' && opensWithYes(words) && yesNoOf(words) === '') {
+    err(`REFUSED: "${words}" is a yes with more words: a push keeps the exact plain yes\nNOT SURE: ask the owner once more, with the question as the last line of your message (ask-yn --for "push-now" first)\nNOTES: no decision written\n`);
+    return 1;
+  }
   let checked = false, endListOnly = false;
   const list = o.for ? readNotes(o) : null, targets = list ? resolveTargets(o.for, list) : [];
   // 2026-12-16 (Codex review PR 113, family 28): a reply is a decision only as the owner's exact plain YES to the question

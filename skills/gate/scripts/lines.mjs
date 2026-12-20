@@ -90,30 +90,38 @@ export function ticketLines(text) {
 //   heading     a heading line (# … / h2. … / a bold line alone / a section name alone such as "Background:");
 //   story       a user story ("As a <role>, I want …", "بصفتي …"), or any line under a Story heading;
 //   problem     a line under a Problem heading, or one that starts "Problem:";
-//   background  a line under a Background, Context, Description, Overview, Motivation or Summary heading, or one that starts
-//               with such a label.
+//   background  a line under a Background, Context, Motivation or Why heading, or one that starts with such a label.
 // A heading of any other name (Requirements, Acceptance criteria, Expected, …) ends such a section; its lines may need work.
 // lines.mjs writes the marks into lines.md (renderLines); the words of every line stay as the ticket has them.
+// 2026-12-20 (Codex attack on PR 118): real requirements were left out. Only the plain certain case is left out now: prose
+// under one of these headings. A list item, a table row, a code line, a line that says what must be so (REQUIRES), and all
+// under a line that ends with ":" ("Acceptance criteria:") stay. Description, Overview and Summary are not on the owner's
+// list, and often hold the requirements: their lines stay.
 const SECTION_NAMES = [
   ['story', /^(?:(?:the\s+)?(?:user\s+)?stor(?:y|ies)|قصة(?:\s+المستخدم)?|القصة)$/i],
   ['problem', /^(?:(?:the\s+)?problem(?:\s+statement)?|المشكلة|مشكلة)$/i],
-  ['background', /^(?:background|context|description|overview|motivation|summary|why|the\s+why|الخلفية|خلفية|السياق|الوصف|نظرة\s+عامة|الدافع|ملخص)$/i],
+  ['background', /^(?:background|context|motivation|why|the\s+why|الخلفية|خلفية|السياق|الدافع)$/i],
 ];
+// A section name with no mark of a heading that holds requirements ("Acceptance criteria" alone on its line).
+const LIVE_NAMES = /^(?:acceptance\s+criteria|(?:functional\s+)?requirements?|expected(?:\s+(?:results?|behaviou?r))?|scope|tasks?|to\s*do|definition\s+of\s+done|معايير\s+القبول|المتطلبات|المطلوب|المتوقع|النتيجة\s+المتوقعة)$/i;
+const REQUIRES = /\b(?:must|shall|should|needs?\s+to|has\s+to|have\s+to|required?)\b|(?<!\p{L})(?:يجب|ينبغي|لازم|يلزم|المطلوب)(?!\p{L})/iu;
 const plainHead = (l) => l.replace(/^(?:#{1,6}\s+|h[1-6]\.\s+)/i, '').replace(/^\*\*(.+)\*\*$/, '$1').replace(/^__(.+)__$/, '$1').replace(/\s*[:：]\s*$/, '').trim();
 const sectionOf = (head) => (SECTION_NAMES.find(([, re]) => re.test(head)) || [''])[0];
-const STORY_LINE = /^(?:as\s+an?\s+.+?,?\s+i\s+(?:want|need|would\s+like|wish)\b|بصفتي\b)/i;
+const STORY_LINE = /^(?:as\s+an?\s+.+?,?\s+i\s+(?:want|need|would\s+like|wish)\b|بصفتي(?!\p{L}))/iu;
 const LABEL_LINE = /^(?:\*\*)?([^:*]{2,30}?)(?:\*\*)?\s*[:：]\s*\S/;
 export function ticketParts(text) {
   const out = [];
-  let para = [], section = '';
+  let para = [], section = '', item = false;
   const push = (t, kind) => out.push({ text: t, kind });
   const kindOf = (t) => {
-    if (section) return section;
+    if (REQUIRES.test(t)) return '';
     if (STORY_LINE.test(t)) return 'story';
+    if (item) return '';
+    if (section) return section;
     const label = LABEL_LINE.exec(t);
     return label ? sectionOf(label[1].trim()) : '';
   };
-  const flush = () => { if (para.length) for (const s of sentencesOf(para.join(' '))) push(s, kindOf(s)); para = []; };
+  const flush = () => { if (para.length) for (const s of sentencesOf(para.join(' '))) push(s, kindOf(s)); para = []; item = false; };
   const rows = String(text).split(/\r?\n/).map((raw) => raw.trim());
   const size = (l) => [...l].length;
   // The wrap width: the longest line of prose (not a heading, a table row or a code fence).
@@ -122,16 +130,18 @@ export function ticketParts(text) {
   for (const l of rows) {
     if (!l) { flush(); continue; }
     // A heading: a # line, a Jira h2. line, a bold line alone, or a section name alone ("Background:"). It sets the section.
-    const heading = /^(?:#{1,6}\s+|h[1-6]\.\s+)/i.test(l) || /^(?:\*\*[^*]+\*\*|__[^_]+__)\s*[:：]?$/.test(l) || Boolean(sectionOf(plainHead(l)) && /^[^.!?؟]{1,40}[:：]?$/.test(l));
-    if (heading) { flush(); section = sectionOf(plainHead(l)); push(l.replace(/^#{1,6}\s+/, '').trim(), 'heading'); continue; }
-    if (/^(?:\||```|~~~)/.test(l)) { flush(); push(l, kindOf(l)); continue; }
+    const name = plainHead(l);
+    const heading = /^(?:#{1,6}\s+|h[1-6]\.\s+)/i.test(l) || (/^(?:\*\*[^*]+\*\*|__[^_]+__)\s*[:：]?$/.test(l) && !/[.!?؟]$/.test(name)) || Boolean((sectionOf(name) || LIVE_NAMES.test(name)) && /^[^.!?؟]{1,40}[:：]?$/.test(l));
+    if (heading) { flush(); section = sectionOf(name); push(l.replace(/^#{1,6}\s+/, '').trim(), REQUIRES.test(name) && !LIVE_NAMES.test(name) ? '' : 'heading'); continue; }
+    if (/^(?:\||```|~~~)/.test(l)) { flush(); push(l, ''); continue; }
     // A line with no stop goes on the one before it when it starts with a small letter, or when the line before was
     // wrapped: at least 50 characters and at least 80% of the wrap width. Arabic has no small letters, so the length
     // is its sign. A short title ("Fix the title") still stands alone.
     const wrapped = size(last) >= 50 && size(last) >= 0.8 * width;
-    if (/^(?:[-*•]|\d+[.)])\s+/.test(l)) { flush(); para.push(l.replace(/^[-*•]\s+/, '').trim()); }
+    if (/^(?:[-*•]|\d+[.)])\s+/.test(l)) { flush(); para.push(l.replace(/^[-*•]\s+/, '').trim()); item = true; }
     else if (para.length && (/^\p{Ll}/u.test(l) || wrapped)) para.push(l);
-    else { flush(); para.push(l); }
+    // A line that ends with ":" leads into what follows it: the section above it is over.
+    else { flush(); if (/[:：]$/.test(l)) section = ''; para.push(l); }
     last = l;
     // Review (2026-11-25): a line that ends with . ! ? … or ؟ (closing quotes and brackets after it) ends its sentence,
     // whatever word stands before it ("Part A.", "etc."): only a line broken mid-sentence joins the next one.
@@ -150,7 +160,9 @@ export function renderLines(lines, { noTicket = false, date = new Date(), kinds 
   const day = date.toISOString().slice(0, 10);
   const head = noTicket ? `# Lines (no ticket: the user's own words, ${day})` : `# Lines (the ticket, verbatim, ${day})`;
   // 1.6.4 item 5: a heading, story, problem or background line is marked in place, its number and words kept.
-  return [head, '', ...lines.map((l, i) => `T${i + 1}. ${kinds[i] ? `[left out on its own: ${kinds[i]}] ` : ''}${l}`), ''].join('\n');
+  // A ticket line that itself starts with one of Sanad's marks gets a \ before it: the ticket's text never leaves out a line.
+  const own = (l) => String(l).replace(/^(?=\[(?:left out on its own|dropped by the user|set aside)\s*:)/i, '\\');
+  return [head, '', ...lines.map((l, i) => `T${i + 1}. ${kinds[i] ? `[left out on its own: ${kinds[i]}] ` : ''}${own(l)}`), ''].join('\n');
 }
 
 function git(cwd, args) {
@@ -264,7 +276,7 @@ async function main(argv) {
     const reply = go !== null ? go : typeof opt('--words') === 'string' && !opt('--words').startsWith('--') ? opt('--words') : null;
     if (reply !== null) {
       const { shortWordsRefusal } = await import('./notes.mjs');
-      const why = shortWordsRefusal(reply, { for: go !== null ? 'plan' : `drop-line T${dropped.n}`, transcript: opt('--transcript'), repo: repo ? path.resolve(repo) : undefined, notes: notes ? path.resolve(notes) : path.dirname(path.resolve(file)) });
+      const why = shortWordsRefusal(reply, { typed: true, for: go !== null ? 'plan' : `drop-line T${dropped.n}`, transcript: opt('--transcript'), repo: repo ? path.resolve(repo) : undefined, notes: notes ? path.resolve(notes) : path.dirname(path.resolve(file)) });
       if (why) throw new Error(`--drop not written: ${why}`);
     }
     fs.writeFileSync(file, dropped.text);

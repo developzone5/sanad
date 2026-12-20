@@ -2574,7 +2574,7 @@ async function main() {
   const remoteHost = pc.on ? pc.host : '';
   if (!pc.on && pc.host && pc.why !== 'no-setting' && !opts.includes('--local') && !breaks.some(b => b.single)) {
     // 1.6.4 item 6: with a task the second PC is on by default; off only by the owner's "not on pc2" (or no task, a bot).
-    say(`RED-PROOF: this proof runs on this PC — ${pc.host} is saved; ${pc.why === 'owner-off' ? 'the owner said not to use it in this task' : pc.why === 'no-task' ? 'there is no Sanad task for this work folder' : 'the owner did not ask for it in this task'}`);
+    say(`RED-PROOF: this proof runs on this PC — ${pc.host} is saved; ${pc.why === 'owner-off' ? 'the owner said not to use it in this task' : pc.why === 'no-task' ? 'there is no Sanad task for this work folder' : pc.reason || 'the owner did not ask for it in this task'}`);
   }
   let fellBack = false;
   guardStops();   // 2026-12-16 (family 11: F13): before the first process of any run mode starts (the test machine's too)
@@ -2758,14 +2758,13 @@ async function main() {
     // The log names the tree the sync sent: the one the runs there test.
     if (state.logPath) state.head = stamp(synced[2]);
     // The record is about this machine's code: its tree now (built the way the sync builds the tree it sends) must
-    // be the tree the sync sent (2026-11-17). When it is not, the proof still runs, and no success is recorded.
-    if ((keepsFacts || keepsRecord) && (!treeBefore || treeBefore !== synced[2])) {
-      proof.why = treeBefore ? `the working tree here (${treeBefore.slice(0, 12)}) is not the tree the sync sent (${synced[2].slice(0, 12)}): a file changed while the proof was sent` : 'the folder changed while the code id of this proof was taken, before the sync';
-      say('RED-PROOF: the folder changed before the sync: no resume, no saved results for this run (the proof still runs and judges as before).');
-    }
-    if (keepsFacts && !proof.why) {
-      const here = treeId(repo);
-      if (here !== synced[2]) proof.why = `the working tree here (${here.slice(0, 12)}) is not the tree the sync sent (${synced[2].slice(0, 12)}): a file changed while the proof was sent`;
+    // be the tree the sync sent (2026-11-17).
+    // 2026-12-20 (owner, 1.6.4 item 2: "If the copy fails or differs, stop that run and say so in one line. A result from
+    // another tree never counts."; Codex review of PR 118): a copy of other code stops the proof here, before anything runs
+    // there. Which rule wins: this one over "the proof still runs, and no success is recorded" (2026-11-17).
+    if (keepsFacts || keepsRecord) {
+      const here = treeId(repo), moved = treeBefore !== synced[2] ? treeBefore : here !== synced[2] ? here : null;
+      if (moved !== null) { say(`RED-PROOF: the copy on ${remoteHost} is not this code (tree ${synced[2].slice(0, 12)} there, ${moved ? `${moved.slice(0, 12)} here` : 'the folder here changed while the proof began'}): a file changed while the proof was sent. Nothing ran; run the proof again.`); process.exit(2); }
     }
     // 2026-11-19: a break already caught on this exact tree (the rule the local resume uses) is not sent again. Any
     // doubt, or nothing at all left to run there, sends them all. sendIdx maps a break's place in the plan back to its place here.
@@ -2965,6 +2964,18 @@ async function main() {
       if (hidden.length && opts.includes('--strict-tests')) {
         try { takeBackRun(repo, remoteRun); } catch { /* an entry's tree still voids it after any edit */ }
         say('RED-PROOF: NOT PROVED ✗ — a new test did not run on the fixed tree (see above), so --strict-tests records nothing.'); process.exit(1);
+      }
+    }
+    // 2026-12-20 (Codex review of PR 118): the test machine knows no new tests (they are new only against the base here), so
+    // a new test that no break names and that never failed on the old code passed there, while the same proof here says NOT
+    // PROVEN. The second PC is the default now, so this machine reads it as the local path does.
+    if (status === 0 && keepsRecord && !partial && !oneRun && !redCheck && opts.includes('--strict-tests')) {
+      const red = sentOldRed ? redOldMatches(newTests || [], sentOldRed, { cwd: recordCwd, roots: [] }) : [];
+      const open = (newTests || []).filter((t) => !red.includes(t) && !breaks.some((b) => namedBy(b.mustFail, t)));
+      for (const t of open) say(`  TEST NOT PROVEN ✗ ${String(t.titles[t.titles.length - 1])}: it has no failing test result on the old code and no caught break names it; add a break whose mustFail names it`);
+      if (open.length) {
+        try { takeBackRun(repo, remoteRun); } catch { /* an entry's tree still voids it after any edit */ }
+        say('RED-PROOF: NOT PROVED ✗ — a new test is not proven (see above), so --strict-tests records nothing.'); process.exit(1);
       }
     }
     if (status === 0 && (keepsFacts || keepsRecord) && proof.code && !proof.why) {

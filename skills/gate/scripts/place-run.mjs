@@ -51,6 +51,22 @@ export function loadThere(sshArgs, { windows = false, ssh = 'ssh', timeoutMs = 2
   return { answered: true, cpu: r.status === 0 ? loadOf(r.stdout, windows) : null };
 }
 
+/**
+ * The addresses saved for a second PC whose name does not resolve (git config --get-all sanad.remoteAddress), as the copy
+ * (remote-sync.sh) tries them. 2026-12-20 (Codex review of PR 118): the load was asked by the name alone, so a second PC that
+ * answers by its saved address was taken as down, and the run moved to this PC before the copy could try it.
+ */
+export function savedAddresses(cwd) {
+  const r = spawnSync('git', ['config', '--get-all', 'sanad.remoteAddress'], { cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+  return String(r.stdout || '').split(/\r?\n/).map((a) => a.trim()).filter((a) => /^[A-Za-z0-9][A-Za-z0-9.:_-]*$/.test(a));
+}
+/** loadThere by the name, then by each saved address. */
+export async function loadByAddress(sshArgs, o = {}, { addresses = [], there = loadThere } = {}) {
+  let t = await there(sshArgs, o);
+  for (const a of addresses) { if (t.answered) break; t = await there(['-o', `HostName=${a}`, ...sshArgs], o); }
+  return t;
+}
+
 /** This PC's CPU in percent, or null when it cannot be read (Windows: CIM; Linux, macOS: load average over the cores). */
 export function loadHereNow() {
   if (process.env.NODE_TEST_CONTEXT) return Number(standIn('SANAD_TEST_LOAD_HERE') || 0);
@@ -82,14 +98,14 @@ const CLOCK = { now: () => performance.now(), sleep };
  * `onlyThere` (r4 f5): the run has no command for this PC: it waits while the second PC is busy; one that does not answer
  * gets the run, which then fails with its own line at once, as before.
  */
-export async function placeRun({ host = '', sshArgs = [], windows = false, ssh = 'ssh', cwd = process.cwd(), say = (l) => process.stderr.write(l + '\n'), stepMs = 15000, waitMs = 90 * 60 * 1000, there = loadThere, here = busyHere, onlyThere = false, clock = CLOCK } = {}) {
+export async function placeRun({ host = '', sshArgs = [], windows = false, ssh = 'ssh', cwd = process.cwd(), say = (l) => process.stderr.write(l + '\n'), stepMs = 15000, waitMs = 90 * 60 * 1000, there = loadThere, here = busyHere, onlyThere = false, addresses = null, clock = CLOCK } = {}) {
   if (onlyThere) here = () => 'the check names no command for this PC';
   const placed = (where, why) => ({ where, why, line: `${where === 'there' ? host : 'this PC'} — ${why}` });
   if (!host) return placed('here', 'no second PC for this task');
   const started = clock.now();
   let told = false;
   for (;;) {
-    const t = await there(sshArgs, { windows, ssh });
+    const t = await loadByAddress(sshArgs, { windows, ssh }, { addresses: addresses || savedAddresses(cwd), there });
     // Read when the run is placed (Codex on the clock: this PC's own check counts too).
     const after = () => (told ? `; the first free slot, after ${Math.round((clock.now() - started) / 1000)} s of waiting` : '');
     if (t.answered && !(t.cpu >= BUSY_THERE)) return placed('there', (t.cpu === null ? `${host} answers but its load could not be read, so it counts as not busy` : `${host} is not busy (CPU ${t.cpu}%)`) + after());

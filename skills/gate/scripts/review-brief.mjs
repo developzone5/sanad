@@ -563,9 +563,15 @@ export function placesRefusal({ measured, list, file, checkCount, repo, aside })
   return `places: ${open.length} open place(s) in ${file} (${named}): write C<n> or none: <reason> after each →, then run this again`;
 }
 
+const LEFT_OUT_LINE = /^(?:T\d+\s*[:.]\s*)?\[left out on its own: /i;
 // The ticket lines the owner dropped (2026-11-19), for both the cover check and the brief: [{ n, text }].
+// 2026-12-20 (Codex review of PR 118): a line Sanad left out on its own (1.6.4 item 5) is named apart: it is no decision of the
+// owner, and the reviewer says so when one of them asks for work.
 function droppedBlock(dropped = []) {
-  return dropped.length ? ['## Dropped by the owner — not part of this change, no Check line and no test', '', ...dropped.map(d => `- T${d.n}. ${d.text}`), ''] : [];
+  const own = dropped.filter((d) => LEFT_OUT_LINE.test(d.text)), owner = dropped.filter((d) => !LEFT_OUT_LINE.test(d.text));
+  const block = (title, list) => (list.length ? [title, '', ...list.map(d => `- T${d.n}. ${d.text}`), ''] : []);
+  return [...block('## Dropped by the owner — not part of this change, no Check line and no test', owner),
+    ...block('## Left out by Sanad on its own (heading, story, problem, background) — not the owner\'s decision: report one that asks for work', own)];
 }
 // 2026-11-19: on the tests-only light path the brief does not ask for a proof log. One line says why.
 export const LIGHT_LANE_LINE = 'Tests-only light path: it has no breaks, so there is no proof log.';

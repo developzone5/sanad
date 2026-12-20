@@ -145,3 +145,94 @@ test('[1.6.4 item 6] a yes with more words never answers a push question: the pu
   const log2 = session([say('Brief.\nPush it now?', 1), userSays('Yes: push it now.', 2)]);
   assert.equal(runNotes(['yes-no', '--words', 'Yes: push it now.', '--notes', plain, '--transcript', log2]).status, 1);
 });
+
+// ---------- 2026-12-20: findings of the Codex attack on PR 118, each red on the code before its fix ----------
+
+test('[PR 118 attack] an older "Use pc2." read again never undoes the owner\'s newer "Not on pc2."; a newer ask still does', () => {
+  const w = work(), t = Date.parse(w.startedAt);
+  sessionLog(w.repo, [typed('Fix the export. Use pc2 for this task.', t - 30000), typed('Not on pc2 for this task.', t + 5000)]);
+  assert.equal(sanad('remote', '--repo', w.repo, '--words', 'Not on pc2 for this task.').status, 0);
+  const again = sanad('remote', '--repo', w.repo, '--words', 'Use pc2 for this task.');
+  assert.equal(again.status, 2, again.stdout + again.stderr);
+  assert.match(again.stdout + again.stderr, /after these words the owner turned the second PC down/);
+  assert.equal(pc.secondPc(w.repo).why, 'owner-off');
+  // The owner asks for it after that: his newest words count.
+  const b = work(), u = Date.parse(b.startedAt);
+  sessionLog(b.repo, [typed('Fix it. Not on pc2 for this task.', u - 30000), typed('Use pc2 for this task.', u + 5000)]);
+  assert.equal(sanad('remote', '--repo', b.repo, '--words', 'Not on pc2 for this task.').status, 0);
+  const r = sanad('remote', '--repo', b.repo, '--words', 'Use pc2 for this task.');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(pc.secondPc(b.repo).on, true);
+});
+
+test('[PR 118 attack] "Use pc2, not this PC." is no refusal of pc2; the part that names it decides', () => {
+  for (const w of ['Use pc2, not this PC.', 'Run it on pc2, do not run it here.', 'On pc2; never on my laptop.']) assert.equal(pc.turnsDownSecondPc(w, 'pc2'), false, w);
+  for (const w of ['Not on pc2 for this task.', 'Do not use pc2, run it here.', 'Run it here, not on pc2.', 'لا تستخدم pc2']) assert.equal(pc.turnsDownSecondPc(w, 'pc2'), true, w);
+});
+
+test('[PR 118 attack] a record that cannot be read, a worker that may be a bot\'s, or no clone there: the second PC stays off, with its own line', () => {
+  const w = work();
+  fs.writeFileSync(path.join(w.notes, 'second-pc.json'), '{"version": 1, "words": "Not on pc2 for th');
+  assert.equal(pc.secondPc(w.repo).on, false, 'a cut-short record may be the owner\'s "not on pc2"');
+  assert.match(pc.noRemoteLine(pc.secondPc(w.repo)), /cannot be read, and it may say not to use the second PC/);
+  // A worker whose Orca records are missing: nobody can say it is the owner's session.
+  const b = work(), empty = path.join(root, 'orca-empty');
+  fs.mkdirSync(empty, { recursive: true });
+  const worker = { ...env(), ORCA_BOT_TOOLS_TOKEN: '', ORCA_TERMINAL_HANDLE: 'structworker_0a1b2c3d-0000-4000-8000-000000000001', ORCA_AGENT_SESSION_ID: 'session-1', ORCA_USER_DATA_PATH: empty };
+  const got = pc.secondPc(b.repo, { env: worker });
+  assert.equal(got.on, false, JSON.stringify(got));
+  assert.equal(got.why, 'unknown-session');
+  assert.match(pc.noRemoteLine(got), /whether a bot started this session cannot be read/);
+  // No sanad.remoteRepo: pc2 is not set up for this repository.
+  const c = work();
+  execFileSync('git', ['config', '--unset', 'sanad.remoteRepo'], { cwd: c.repo, windowsHide: true });
+  assert.equal(pc.secondPc(c.repo).on, false);
+  assert.match(pc.noRemoteLine(pc.secondPc(c.repo)), /no sanad\.remoteRepo names this repository's clone/);
+});
+
+test('[PR 118 attack] a yes that asks to wait is no go, its change is kept as typed, and "ownership" is no push question', () => {
+  for (const w of ['Yes, don’t start yet.', "Yes, please don't start yet.", 'Yes, the plan is good, but not now.', 'Yes, ..']) assert.equal(notes.leadingYes(w), null, w);
+  assert.deepEqual(notes.leadingYes('Yes, set the path to ..'), { change: 'set the path to ..' });
+  for (const q of ['Change the ownership of the file?', 'Show the relationship here?']) assert.equal(notes.PUSH_QUESTION.test(q), false, q);
+  for (const q of ['Ship it now?', 'Shall I deploy?', 'Push to develop?']) assert.equal(notes.PUSH_QUESTION.test(q), true, q);
+});
+
+test('[PR 118 attack] a bot session allowed on pc2 never replaces the owner\'s "not on pc2" for this task', async () => {
+  const w = work(), file = path.join(w.notes, 'second-pc.json');
+  sessionLog(w.repo, [typed('Not on pc2.', Date.parse(w.startedAt) + 1000)]);
+  const own = await pc.recordAsk(w.repo, { words: 'Not on pc2.', notes: w.notes });
+  assert.equal(own.ok, true, JSON.stringify(own));
+  const before = fs.readFileSync(file, 'utf8');
+  const bots = path.join(root, 'bots');
+  fs.mkdirSync(bots, { recursive: true });
+  const bot = { ...env(), ORCA_BOT_TOOLS_TOKEN: 'bot-run-key', CLAUDE_CONFIG_DIR: bots };
+  const { createRequire } = await import('node:module');
+  createRequire(import.meta.url)('../../../hooks/sanad-switch.js').answer({ hook_event_name: 'UserPromptSubmit', prompt: 'The bot may use the second PC.', session_id: 'owner-session', cwd: w.repo }, env());
+  const got = await pc.recordAsk(w.repo, { words: 'use pc2', notes: w.notes, env: bot });
+  assert.equal(got.ok, false, JSON.stringify(got));
+  assert.match(got.line, /the owner said not to use the second PC in this task/);
+  assert.equal(fs.readFileSync(file, 'utf8'), before, 'the owner\'s record stands');
+});
+
+test('[PR 118 attack] a yes with more words counts only for a question about how the work is done', () => {
+  const words = 'Yes, keep the old name.';
+  for (const [tag, counts] of [['plan', true], ['design', true], ['one-job', true], ['outside', true], ['drop-line T2', false], ['size-down', false], ['push-now', false]]) {
+    const d = saved('Shall I go on?', tag);
+    const log = session([say('One question.\nShall I go on?', 1), userSays(words, 2)]);
+    const r = runNotes(['yes-no', '--words', words, '--notes', d, '--transcript', log]);
+    assert.equal(r.status, counts ? 0 : 1, `${tag}\n${r.stdout}${r.stderr}`);
+  }
+  // Saved for nothing (an Arabic push question): the plain yes only.
+  const plain = fs.mkdtempSync(path.join(root, 'yn-plain-')), q = 'هل أرفع التغييرات إلى الفرع الآن؟';
+  assert.equal(runNotes(['ask-yn', '--question', q, '--notes', plain]).status, 0);
+  base = Date.now() + 2000;
+  const log = session([say(`الملخص.\n${q}`, 1), userSays('نعم، مع تغيير واحد: أبق الاسم', 2)]);
+  const r = runNotes(['yes-no', '--words', 'نعم، مع تغيير واحد: أبق الاسم', '--notes', plain, '--transcript', log]);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  // "Yes, with one change" is no push order either.
+  const words2 = 'Yes, with one change: push to develop.', d = saved('Push it?', 'push-now');
+  const log2 = session([say('Brief.\nPush it?', 1), userSays(words2, 2)]);
+  const dec = runNotes(['decide', '--kind', 'push-now', '--words', words2, '--notes', d, '--transcript', log2]);
+  assert.equal(dec.status, 1, dec.stdout + dec.stderr);
+  assert.match(dec.stderr, /a push keeps the exact plain yes/);
+});

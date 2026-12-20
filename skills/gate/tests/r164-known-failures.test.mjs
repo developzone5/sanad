@@ -117,6 +117,39 @@ test('[1.6.4 item 7] a suite on the test machine reports a listed file from the 
   assert.match(r.lines.join('\n'), /^OLD FAILURES NOT CHECKED: any other failing test file — the suite ran on the test machine/m);
 });
 
+// ---------- 2026-12-20: findings of the Codex attack on PR 118, each red on the code before its fix ----------
+test('[PR 118 attack] a new failure inside a listed file is never called old', () => {
+  const task = repoWith('fresh');
+  // A second test of the listed file reads the changed library: it passes on the base and fails after the next change.
+  write(`${task.repo}/old.test.mjs`, OLD_TEST + "import { add } from './lib.mjs';\ntest('adds in the old file', () => { assert.equal(add(1, 2), 3); });\n");
+  git(task.repo, 'add', 'old.test.mjs'); git(task.repo, 'commit', '-q', '-m', 'two tests');
+  git(task.repo, 'branch', '-f', 'base', 'HEAD');
+  write(`${task.repo}/lib.mjs`, `// the sum\n${LIB}`);
+  git(task.repo, 'add', 'lib.mjs'); git(task.repo, 'commit', '-q', '-m', 'a comment');
+  assert.match(suite(task).out, /^OLD FAILURE: old\.test\.mjs — fails alone here/m);
+  write(`${task.repo}/lib.mjs`, 'export const add = (a, b) => a - b;\n');
+  git(task.repo, 'add', 'lib.mjs'); git(task.repo, 'commit', '-q', '-m', 'a real bug');
+  const r = suite(task);
+  assert.doesNotMatch(r.out, /^OLD FAILURE: old\.test\.mjs/m, r.out);
+  assert.match(r.out, /^OLD FAILURES NOT CHECKED: old\.test\.mjs — it fails on the base commit [0-9a-f]{7} too, but "adds in the old file" fails here and not there/m, r.out);
+});
+
+test('[PR 118 attack] a list another work folder saved meanwhile is kept, not overwritten', async () => {
+  const task = repoWith('meanwhile');
+  const base = git(task.repo, 'rev-parse', 'base');
+  const store = await oldTool.knownStore(task.repo);
+  const first = suite(task);
+  fs.rmSync(store.file, { force: true });
+  // The other folder's save lands while this folder's comparison runs: written just before its first run alone.
+  let saved = false;
+  const { runCommand } = await import('../scripts/evidence.mjs');
+  delete process.env.NODE_TEST_CONTEXT;   // the runs alone start node --test themselves; inside a test run it would run nothing
+  await oldTool.checkOldFailures({ receipt: first.receipt, spec: JSON.parse(fs.readFileSync(task.spec, 'utf8')), notesDir: task.notes,
+    run: (...a) => { if (!saved) { saved = true; write(store.file, JSON.stringify({ kind: 'sanad-known-failures', base, files: ['lib.test.mjs'], tests: { 'lib.test.mjs': ['adds two numbers'] } })); } return runCommand(...a); } });
+  assert.ok(saved, 'the comparison ran');
+  assert.deepEqual((await oldTool.knownStore(task.repo)).files, ['lib.test.mjs', 'old.test.mjs']);
+});
+
 test('[1.6.4 item 7] the list is never kept inside the repository', async () => {
   assert.equal(typeof oldTool.knownStore, 'function', 'old-failures.mjs exports knownStore');
   const task = repoWith('inside');

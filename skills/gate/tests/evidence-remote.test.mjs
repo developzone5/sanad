@@ -185,6 +185,20 @@ test('[1.6.4 item 8] no raise tool on the test machine: the line runs as written
   assert.ok(notes.some((l) => /^PRIORITY: normal on pc2 — its raise tool \(raised-run\.mjs\) is not there; remote-sync\.sh copies it$/.test(l)), notes.join('\n'));
 });
 
+test('[PR 118 attack] Windows there refuses the higher priority: the receipt does not say raised, and one line says so', async () => {
+  const { repo, win } = fixture();
+  const tree = await localTree(repo);
+  const run = async (said) => {
+    const notes = [];
+    const args = ['-e', `process.stderr.write(${JSON.stringify(said)})`, 'pc2', `cd /d ${win}\\web && node -v`];
+    const r = await runCommand({ executable: ssh, args, cwd: repo, outputRoot: root, remoteProbe: () => ({ tree, dirty: '', raise: true }), note: (l) => notes.push(l) });
+    assert.equal(r.status, 'passed', r.reason);
+    return [r.remote.raised, notes.filter((l) => /^PRIORITY: /.test(l))];
+  };
+  assert.deepEqual(await run("PRIORITY: normal - Windows refused the box's priority (5)\r\n"), [false, ["PRIORITY: normal - Windows refused the box's priority (5) on pc2"]]);
+  assert.deepEqual(await run('nothing of note\n'), [true, []]);
+});
+
 test('withPinnedNode: a POSIX clone, no pinned folder, and a folder with a shell sign', async () => {
   const { withPinnedNode } = await import('../scripts/evidence.mjs');
   const remote = { host: 'box', repo: '/srv/app', sshArgs: ['box'] };

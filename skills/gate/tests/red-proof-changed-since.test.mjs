@@ -215,7 +215,8 @@ function remoteSetup(f) {
   // 2026-12-10 (plugin PR): red-proof.mjs runs the plugin's own scripts; SANAD_REMOTE_DIR names these stand-ins.
   const dir = path.join(home, 'remote');
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, 'remote-sync.sh'), '#!/usr/bin/env bash\necho "SYNCED pc-test $(git rev-parse HEAD) tree $(git rev-parse \'HEAD^{tree}\')"\n');
+  // The tree of the working folder, as the real sync sends it (1.6.4 item 2: another tree stops the proof).
+  fs.writeFileSync(path.join(dir, 'remote-sync.sh'), '#!/usr/bin/env bash\ntmp=$(mktemp -d)\nexport GIT_INDEX_FILE="$tmp/index"\ngit read-tree HEAD\ngit add --all -- . 2>/dev/null\ntree=$(git write-tree)\nunset GIT_INDEX_FILE\necho "SYNCED pc-test $(git rev-parse HEAD) tree $tree"\n');
   const bin = fs.mkdtempSync(path.join(root, 'bin-'));
   for (const name of ['ssh', 'scp']) {
     // An empty .com file is found on PATH before ssh.exe and cannot start (EFTYPE); elsewhere a script that fails.

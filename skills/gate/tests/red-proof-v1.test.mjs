@@ -118,11 +118,13 @@ test('the caught line of the report gets this machine\'s break id and code id; t
   assert.equal(readRecord(f.repo).runs[f.keyOf(FULL)][code].green, true);
 });
 
-test('the sync sent another tree than the folder had when the code id was taken: one line, nothing saved, no tail', { skip }, () => {
+test('the sync sent another tree than the folder had when the code id was taken: the proof stops with one line, nothing saved, no tail', { skip }, () => {
   const f = fixture();
   const r = f.proof(FULL, {}, "$(git rev-parse 'HEAD^{tree}')");
-  assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.equal(r.stdout.split(/\r?\n/).filter(l => /^RED-PROOF: the folder changed before the sync: no resume, no saved results for this run/.test(l)).length, 1, r.stdout);
+  // 2026-12-20 (owner, 1.6.4 item 2): "If the copy fails or differs, stop that run and say so in one line." It ran on and passed.
+  assert.equal(r.status, 2, r.stdout + r.stderr);
+  assert.equal(r.stdout.split(/\r?\n/).filter(l => /^RED-PROOF: the copy on pc-test is not this code \(tree [0-9a-f]{12} there, [0-9a-f]{12} here\).*Nothing ran; run the proof again\.$/.test(l)).length, 1, r.stdout);
+  assert.doesNotMatch(r.stdout, /BREAK ✓|GREEN ✓/, 'nothing ran there');
   assert.doesNotMatch(r.stdout, /\[break=/);
   const rec = readRecord(f.repo);
   assert.deepEqual(Object.keys(rec?.perBreak?.[f.keyOf(FULL)] || {}), [], 'no per-break save');
