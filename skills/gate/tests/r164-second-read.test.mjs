@@ -226,3 +226,108 @@ test('[PR 118 second read] a deleted file whose name is a folder now stages alon
   assert.equal(ran.status, 0, line + ran.stderr);
   assert.equal(git(repo, 'diff', '--cached', '--name-status', '--no-renames'), 'D\tc', line);
 });
+
+// ---------- 2026-12-20: the third Codex read, of the fixes above and of "Yes to all"; each red on 11731c5 ----------
+function planned(reply, { plan = 'T1: background, no check\nT2: background, no check\n', check = '', tag = 'plan', question = 'Go with this plan?' } = {}) {
+  const { d, log } = asked(question, tag, reply), file = path.join(d, 'lines.md');
+  fs.writeFileSync(file, 'T1. The list is sorted by date\nT2. The shop asked in May\nT3. Log every change\n');
+  fs.writeFileSync(path.join(d, 'plan.md'), plan);
+  if (check) fs.writeFileSync(path.join(d, 'check.md'), check);
+  return { drop: (...args) => run('lines.mjs', '--drop', ...args, '--out', file, '--transcript', log), text: () => fs.readFileSync(file, 'utf8') };
+}
+
+test('[PR 118 third read] "Yes to all" never drops a line the plan shows with its own check', () => {
+  const p = planned('Yes to all', { check: '- [T1] the newest exam is first\n- [T3] the log holds one row\n' });
+  assert.equal(p.drop('T1', '--go', 'Yes to all').status, 2, 'T1 has its own check, so the plan did not leave it out');
+  const ok = p.drop('T2', '--go', 'Yes to all');
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+});
+
+test('[PR 118 third read] "Yes, keep T2." to "Drop T2?" drops nothing; a plain yes still drops it', () => {
+  for (const reply of ['Yes, keep T2.', 'Yes, but leave it.', 'Yes, the shop asked is needed.']) {
+    const p = planned(reply, { tag: 'drop-line T2', question: 'Drop T2?' });
+    assert.equal(p.drop('T2', '--words', reply).status, 2, reply);
+    assert.doesNotMatch(p.text(), /dropped by the user/, reply);
+  }
+  assert.equal(planned('yes', { tag: 'drop-line T2', question: 'Drop T2?' }).drop('T2', '--words', 'yes').status, 0);
+});
+
+test('[PR 118 third read] a reply on two lines drops the line as the same words on one line do', () => {
+  const p = planned('Yes to all, with one change:\nUse blue.');
+  const r = p.drop('T2', '--go', 'Yes to all, with one change:\nUse blue.');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+});
+
+test('[PR 118 third read] a refusal after a yes with no sign between is no push order; "Yes to all" answers only its own question', () => {
+  for (const words of ['Yes to all but do not push.', 'Yes but keep it here for now', 'نعم لكن لا ترفع الآن']) {
+    const { d, log } = asked('Push it?', 'push-now', words);
+    assert.equal(run('notes.mjs', 'decide', '--kind', 'push-now', '--words', words, '--notes', d, '--transcript', log).status, 1, words);
+  }
+  const order = 'go ahead and push it now', o = asked('Push it?', 'push-now', order);
+  assert.equal(run('notes.mjs', 'decide', '--kind', 'push-now', '--words', order, '--notes', o.d, '--transcript', o.log).status, 0, 'a typed push order still counts');
+  const { d, log } = asked('Go with this plan?', 'plan', 'Yes to all');
+  assert.equal(run('notes.mjs', 'decide', '--kind', 'one-job', '--words', 'Yes to all', '--notes', d, '--transcript', log).status, 1);
+});
+
+test('[PR 118 third read] "Yes, but split it." keeps no job as one; "emergency" is no merge question', async () => {
+  const { shortWordsRefusal, PUSH_QUESTION } = await tool('notes.mjs');
+  assert.notEqual(shortWordsRefusal('Yes, but split it.', { for: 'one-job' }), '');
+  assert.equal(PUSH_QUESTION.test('Use an emergency contact field?'), false);
+  for (const q of ['Merge it?', 'Is it merged now?', 'Start merging?']) assert.equal(PUSH_QUESTION.test(q), true, q);
+});
+
+test('[PR 118 third read] a list item in story words, "Expected:" inside a paragraph and a nested code block stay', async () => {
+  const { ticketParts } = await tool('lines.mjs');
+  const kindOf = (text, re) => ticketParts(text).filter((p) => re.test(p.text)).map((p) => p.kind);
+  for (const mark of ['+', '-']) assert.deepEqual(kindOf(`## Acceptance criteria\n${mark} As an admin, I want to export invoices.\n- Log exports.`, /export invoices/), [''], mark);
+  assert.deepEqual(kindOf('## Background\nThe old screen is slow. Expected: Hide Delete.\n- Log actions.', /Hide Delete/), ['']);
+  assert.deepEqual(kindOf('## Background\n````md\n```js\nx\n```\nHide Delete.\n````\n- Log actions.', /Hide Delete/), ['']);
+});
+
+test('[PR 118 third read] pytest cases with " - " or only a progress line, and a Jest file with a space, keep their names', async () => {
+  const { failingTests } = await tool('old-failures.mjs');
+  const end = '\n===== 1 failed in 0.02s =====\n';
+  assert.deepEqual(failingTests(`FAILED tests/test_api.py::test_api[sales - new] - assert 1 == 2${end}`).map((w) => w.title), ['test_api[sales - new]']);
+  assert.deepEqual(failingTests(`tests/test_api.py::test_api[new] FAILED [100%]${end}`).map((w) => w.title), ['test_api[new]']);
+  assert.deepEqual(failingTests(' FAIL  user profile.test.js\n  ● new\n\n    expect(1).toBe(2)\n').map((w) => w.title), ['new']);
+});
+
+test('[PR 118 third read] a suite run in a subfolder on the second PC names that folder\'s file', async () => {
+  const oldTool = await tool('old-failures.mjs'), notesDir = await tool('notes-dir.mjs');
+  const repo = dir('remote-sub'), notes = dir('remote-sub-notes');
+  git(repo, 'init', '-q');
+  for (const f of ['user.test.js', 'web/user.test.js']) write(path.join(repo, f), '1;\n');
+  git(repo, 'add', 'user.test.js', 'web/user.test.js'); git(repo, 'commit', '-q', '-m', 'base'); git(repo, 'branch', 'base');
+  write(path.join(repo, 'a.js'), '1;\n'); git(repo, 'add', 'a.js'); git(repo, 'commit', '-q', '-m', 'change');
+  notesDir.writeTask(notes, { repo, base: 'base', sides: [], suite: 'jest' }); notesDir.setTaskDir(repo, notes);
+  const store = await oldTool.knownStore(repo), stdout = path.join(dir('log'), 'o.log');
+  write(store.file, JSON.stringify({ kind: 'sanad-known-failures', base: git(repo, 'rev-parse', 'base'), files: ['user.test.js'], tests: { 'user.test.js': ['old'] } }));
+  fs.writeFileSync(stdout, ' FAIL  user.test.js > old\nAssertionError: x\n');
+  const at = async (sub) => (await oldTool.checkOldFailures({ receipt: { status: 'failed', nativeExitCode: 1, stdout, stderr: '', source: { toplevel: repo, treeAfter: 't' } }, notesDir: notes,
+    spec: { executable: 'ssh', args: ['pc2', 'x'], cwd: repo, here: { executable: 'jest', args: [], cwd: path.join(repo, sub) } } })).lines.join('\n');
+  assert.match(await at(''), /^OLD FAILURE: user\.test\.js/m);
+  assert.doesNotMatch(await at('web'), /^OLD FAILURE: /m);
+});
+
+test('[PR 118 third read] the summary shows five errors and one count, a lone C error, and lines a round printed with "| "', async () => {
+  const { shortSummary, summaryLines } = await tool('run-summary.mjs');
+  const many = shortSummary(Array.from({ length: 25 }, (_, i) => `src/b.c:${i}:9: error: expected expression ${i}`).join('\n'), { failed: true });
+  assert.equal(many.length, 6, many.join('\n'));
+  const out = path.join(root, 'one-c.log');
+  fs.writeFileSync(out, ['src/b.c:2:9: error: expected expression', ...Array.from({ length: 30 }, (_, i) => `note ${i}`)].join('\n'));
+  assert.match(summaryLines({ status: 'failed', stdout: out, stderr: '' }).join('\n'), /src\/b\.c:2:9: error: expected expression/);
+  const round = shortSummary(['  | PRIORITY: normal - Windows refused (5)', '  | CHECK_SUMMARY — full output: C:/l/o.log', ...Array.from({ length: 30 }, (_, i) => `note ${i}`)].join('\n'), { failed: true }).join('\n');
+  assert.match(round, /PRIORITY: normal/); assert.match(round, /C:\/l\/o\.log/);
+});
+
+test('[PR 118 third read] packages missing here are asked of the copy step before the full checks too', async () => {
+  const { roundPlan } = await tool('steps.mjs');
+  const c = { gate: '/g', repo: '/r/app', notes: '/n', base: 'origin/staging', engine: 'claude', size: 'small', lane: 'small', platform: 'linux', sides: [{ name: 'page', cwd: '/r/app', test: 'npm test', fixFiles: ['a.ts'] }] };
+  const pin = { round: 1, kind: 'full', commit: 'h', ref: 'r' };
+  const f = { lane: 'small', size: 'small', secondPc: { on: true, host: 'pc2', folder: 'C:/r/x' }, installs: [], installsIfDown: [{ dir: '/r/app', command: 'npm ci' }], suite: { done: true, mark: 'npm test', sync: 'bash /p/remote-sync.sh', focused: true, focusedRuns: ['run-tests'], focusedEach: [true] },
+    git: { ahead: 1, clean: true, head: 'h', headTree: 't', tree: 't' }, has: { places: true, breaks: true }, switches: {}, checks: { beforeProof: true, full: false }, pins: [pin], lastPin: pin, pinAtHead: true, reviewReported: true, selfRead: 'h',
+    notes: { known: true, all: [], open: [] }, proof: { done: true, breaks: 1, entries: 1, progress: [], logs: [] } };
+  const lines = roundPlan(c, f).lines, at = (re) => lines.findIndex((l) => re.test(l.text));
+  assert.ok(at(/pre-review\.mjs/) >= 0, JSON.stringify(lines));
+  assert.ok(at(/remote-sync\.sh$/) >= 0 && at(/remote-sync\.sh$/) < at(/pre-review\.mjs/), JSON.stringify(lines));
+});
