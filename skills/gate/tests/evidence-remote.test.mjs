@@ -75,8 +75,8 @@ test('the same code there before and after: the run passes and the receipt recor
   assert.equal(result.status, 'passed', result.reason);
   assert.equal(fs.existsSync(marker), true);
   assert.equal(asked.length, 2, 'asked once before the command and once after it');
-  // 1.6.4 item 8: the run there went through the raise tool (its whole process tree at above-normal priority).
-  assert.deepEqual(result.remote, { host: 'pc2', repo: there, treeBefore: tree, treeAfter: tree, raised: true });
+  // 1.6.4 item 8: this stand-in probe does not say the raise tool is there, so the run is not raised.
+  assert.deepEqual(result.remote, { host: 'pc2', repo: there, treeBefore: tree, treeAfter: tree });
 });
 
 test('other code on the test machine before the run: the command does not run and the receipt fails', async () => {
@@ -154,7 +154,8 @@ test('a suite on the test machine runs with the pinned Node first on its path; t
   const marker = path.join(root, 'ran-pinned');
   const line = `cd /d ${win}\\web && node node_modules/vitest/vitest.mjs run`;
   const args = ['-e', `require('node:fs').writeFileSync(${JSON.stringify(marker)}, JSON.stringify(process.argv.slice(-2)))`, 'pc2', line];
-  const result = await runCommand({ executable: ssh, args, cwd: repo, outputRoot: root, remoteProbe: () => ({ tree, dirty: '' }) });
+  // 1.6.4 item 8: the look before the run says the raise tool is there.
+  const result = await runCommand({ executable: ssh, args, cwd: repo, outputRoot: root, remoteProbe: (r, e, before) => ({ tree, dirty: '', ...(before ? { raise: true } : {}) }) });
   assert.equal(result.status, 'passed', result.reason);
   // 1.6.4 item 8: the line goes to the raise tool there (encoded), run by the pinned Node; inside it, the pinned Node's
   // folder still comes first on the path.

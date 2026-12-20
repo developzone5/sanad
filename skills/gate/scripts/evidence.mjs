@@ -721,8 +721,8 @@ async function runChecked({ executable, args = [], cwd, outputRoot, timeoutMs = 
       try {
         const there = await askRemote(true);
         receipt.remote.treeBefore = there.tree;
-        // A stand-in probe (tests) that does not say is read as "there"; the real probe says.
-        raiseThere = there.raise !== false;
+        // Only a probe that says the tool is there raises the run; one that does not say (a stand-in) runs it as written.
+        raiseThere = there.raise === true;
         if (there.dirty) refused = `The folder on the test machine (${remote.host}) has changed files that are not part of this code. Clean it there, then run remote-sync.sh and the check again.`;
         else if (there.tree !== source.treeBefore) refused = `The test machine holds other code (tree ${String(there.tree).slice(0, 12)}; this folder is ${source.treeBefore.slice(0, 12)}). Run remote-sync.sh, then the check again.`;
       } catch { refused = `Cannot read the code on the test machine (${remote.host}) before the check.`; }
