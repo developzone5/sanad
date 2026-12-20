@@ -43,12 +43,19 @@ export function raisedTools(dir = path.dirname(fileURLToPath(import.meta.url))) 
  * The remote line that runs `line` raised on a Windows second PC: `"<node>" "<clone>\.git\sanad-run\raised-run.mjs" <base64>`.
  * `line` unchanged when the clone is not a Windows path, a path holds a sign cmd.exe reads, or the result is too long.
  */
+/** The raise tool's path in a Windows clone there, as cmd reads it; '' for any other clone or a path with a shell sign. */
+export function raisedTool(project) {
+  if (!/^[A-Za-z]:[\\/]/.test(String(project || ''))) return '';
+  const tool = `${String(project).replace(/\//g, '\\').replace(/\\+$/, '')}\\${TOOLS_FOLDER.replace(/\//g, '\\')}\\raised-run.mjs`;
+  return /["%&|<>^`\r\n]/.test(tool) ? '' : tool;
+}
+
 export function raisedLine(line, { node = 'node', project = '' } = {}) {
   const text = String(line || '');
-  if (!text || !/^[A-Za-z]:[\\/]/.test(String(project))) return text;
-  const tool = `${String(project).replace(/\//g, '\\').replace(/\\+$/, '')}\\${TOOLS_FOLDER.replace(/\//g, '\\')}\\raised-run.mjs`;
+  const tool = raisedTool(project);
+  if (!text || !tool) return text;
   const exe = String(node || 'node').replace(/\//g, '\\');
-  if (/["%&|<>^`\r\n]/.test(tool + exe)) return text;
+  if (/["%&|<>^`\r\n]/.test(exe)) return text;
   const out = `"${exe}" "${tool}" ${Buffer.from(text, 'utf8').toString('base64')}`;
   return out.length > CMD_LINE ? text : out;
 }

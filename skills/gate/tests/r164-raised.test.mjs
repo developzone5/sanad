@@ -62,10 +62,12 @@ test('[1.6.4 item 8] the proof sends --above-normal to its copy on a Windows sec
 });
 
 // A command run in the job box (spawnInJob) that starts a grandchild; each prints its own priority once the box had time to
-// raise it (os.getPriority: -7 is above normal on Windows, 0 normal). A sleeper outside the box is read too.
+// raise it (os.getPriority: -7 is above normal on Windows). A sleeper outside the box is read too. The starting priority
+// is this test's own (BASE): a CI runner starts it below normal (10), a desktop at normal (0); children inherit it.
 const WIN = process.platform === 'win32';
-const GRANDCHILD = "const os=require('os');let n=0;const t=setInterval(()=>{if(os.getPriority()!==0||++n>40){clearInterval(t);console.log('grandchild '+os.getPriority())}},50);";
-const CHILD = `const {spawnSync}=require('child_process');const os=require('os');const g=spawnSync(process.execPath,['-e',${JSON.stringify(GRANDCHILD)}],{encoding:'utf8'});console.log('child '+os.getPriority());process.stdout.write(g.stdout);`;
+const BASE = os.getPriority();
+const GRANDCHILD = "const os=require('os');const b=Number(process.argv[1]);let n=0;const t=setInterval(()=>{if(os.getPriority()!==b||++n>40){clearInterval(t);console.log('grandchild '+os.getPriority())}},50);";
+const CHILD = `const {spawnSync}=require('child_process');const os=require('os');const g=spawnSync(process.execPath,['-e',${JSON.stringify(GRANDCHILD)},String(${BASE})],{encoding:'utf8'});console.log('child '+os.getPriority());process.stdout.write(g.stdout);`;
 async function boxed(env) {
   const { spawnInJob } = await import(pathToFileURL(path.join(scripts, 'win-job.mjs')).href);
   const child = spawnInJob([process.execPath, '-e', CHILD], { cwd: root, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -83,8 +85,8 @@ test('[1.6.4 item 8] Windows: the box raises the command and a process it starts
   assert.equal(r.code, 0, r.out);
   assert.match(r.out, /^child -7$/m, r.out);
   assert.match(r.out, /^grandchild -7$/m, 'a process the command started is raised too: ' + r.out);
-  assert.equal(os.getPriority(outside.pid), 0, 'a process outside the box keeps its priority');
-  assert.equal(os.getPriority(), 0, 'the test itself keeps its priority');
+  assert.equal(os.getPriority(outside.pid), BASE, 'a process outside the box keeps its priority');
+  assert.equal(os.getPriority(), BASE, 'the test itself keeps its priority');
 });
 
 test('[1.6.4 item 8] Windows: without the value the box leaves every priority as it is (this PC\'s runs)', { skip: !WIN && 'priority classes are Windows\'' }, async () => {
@@ -92,6 +94,6 @@ test('[1.6.4 item 8] Windows: without the value the box leaves every priority as
   delete env.SANAD_JOB_PRIORITY;
   const r = await boxed(env);
   assert.equal(r.code, 0, r.out);
-  assert.match(r.out, /^child 0$/m, r.out);
-  assert.match(r.out, /^grandchild 0$/m, r.out);
+  assert.match(r.out, new RegExp(`^child ${BASE}$`, 'm'), r.out);
+  assert.match(r.out, new RegExp(`^grandchild ${BASE}$`, 'm'), r.out);
 });

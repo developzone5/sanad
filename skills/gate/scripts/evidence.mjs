@@ -13,7 +13,7 @@ import { holdToLimit, heldLine, workerArgs } from './cores.mjs';
 import { suiteRecordFile, suiteRecorder } from './wait-job.mjs';
 import { taskDirOf, readTask } from './notes-dir.mjs';
 import { spawnInJob } from './win-job.mjs';
-import { raisedLine } from './raised-run.mjs';   // 1.6.4 item 8: a run on a Windows second PC, raised there
+import { raisedLine, raisedTool } from './raised-run.mjs';   // 1.6.4 item 8: a run on a Windows second PC, raised there
 import { bashFirst, bashThere, gitBash } from './git-bash.mjs';
 // 2026-12-15 (owner, 1.5.0 item 46): a suite run on code that changed is stopped and run again on the new code.
 import { runFresh, STALE_KIND, SOURCE_CHANGED as STALE_SOURCE_CHANGED } from './stale-run.mjs';
@@ -288,14 +288,20 @@ function remoteStray(line, repo) {
   }
   return null;
 }
-function probeRemote(remote, executable) {
+function probeRemote(remote, executable, before = false) {
   if (/["&|<>^%\r\n]/.test(remote.repo)) throw new Error('Unsafe sanad.remoteRepo.');
   const out = execFileSync(executable, [...remote.sshArgs, `cd /d "${remote.repo}" && git rev-parse HEAD^^{tree} && git diff HEAD --name-status --no-renames && git ls-files --others --exclude-standard -t`],
     { encoding: 'utf8', windowsHide: true, timeout: 30000, maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
   const lines = out.split(/\r?\n/).map(line => line.trimEnd()).filter(Boolean);
   const at = lines.findIndex(line => /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(line.trim()));
   if (at < 0) throw new Error('The test machine did not name its tree.');
-  return { tree: lines[at].trim(), dirty: lines.slice(at + 1).join('\n') };
+  // 1.6.4 item 8: whether the raise tool is there (remote-sync.sh copies it); a probe that fails says it is not.
+  let raise = false;
+  const tool = before ? raisedTool(remote.project) : '';
+  if (tool) {
+    try { raise = /^RAISE\s*$/m.test(execFileSync(executable, [...remote.sshArgs, `if exist "${tool}" echo RAISE`], { encoding: 'utf8', windowsHide: true, timeout: 30000, stdio: ['ignore', 'pipe', 'ignore'] })); } catch { raise = false; }
+  }
+  return { tree: lines[at].trim(), dirty: lines.slice(at + 1).join('\n'), raise };
 }
 // The first few paths of that changed-files text (git diff --name-status, then untracked as "? path"), for a reason line: "a.cs, b.cs, c.cs and 2 more".
 function changedPaths(dirty, most = 3) {
@@ -668,7 +674,9 @@ async function runChecked({ executable, args = [], cwd, outputRoot, timeoutMs = 
   let freeMachine = () => {};
   try {
     const remote = source && !sourceFailure ? remoteTarget(executable, args, source.toplevel) : null;
-    const askRemote = async () => (typeof remoteProbe === 'function' ? remoteProbe : probeRemote)(remote, executable);
+    // `before`: the look before the run also asks whether the raise tool is there (1.6.4 item 8).
+    const askRemote = async (before = false) => (typeof remoteProbe === 'function' ? remoteProbe : probeRemote)(remote, executable, before);
+    let raiseThere = false;
     const refuse = reason => {
       stdout.close(); stderr.close();
       Object.assign(receipt, { completedAt: new Date().toISOString(), nativeExitCode: null, signal: null, reason, status: 'failed',
@@ -711,8 +719,10 @@ async function runChecked({ executable, args = [], cwd, outputRoot, timeoutMs = 
       receipt.remote = { host: remote.host, repo: remote.repo, treeBefore: null, treeAfter: null };
       let refused = null;
       try {
-        const there = await askRemote();
+        const there = await askRemote(true);
         receipt.remote.treeBefore = there.tree;
+        // A stand-in probe (tests) that does not say is read as "there"; the real probe says.
+        raiseThere = there.raise !== false;
         if (there.dirty) refused = `The folder on the test machine (${remote.host}) has changed files that are not part of this code. Clean it there, then run remote-sync.sh and the check again.`;
         else if (there.tree !== source.treeBefore) refused = `The test machine holds other code (tree ${String(there.tree).slice(0, 12)}; this folder is ${source.treeBefore.slice(0, 12)}). Run remote-sync.sh, then the check again.`;
       } catch { refused = `Cannot read the code on the test machine (${remote.host}) before the check.`; }
@@ -737,9 +747,12 @@ async function runChecked({ executable, args = [], cwd, outputRoot, timeoutMs = 
       // 2026-12-20 (owner, 1.6.4 item 8): "Start each pc2 job with its whole process tree at above-normal priority." The
       // line runs there through raised-run.mjs (the job box with every process in it raised, no other process touched).
       // The receipt keeps the command as the spec wrote it, and says the run was raised.
+      // A clone where the tool is not (remote-sync.sh of an older Sanad, or a copy that could not be checked) runs the
+      // line as before, at normal priority, and one line says so.
       const plainLine = runArgs.slice(head.length).join(' ');
-      const raised = raisedLine(plainLine, { node: remote.node, project: remote.project });
+      const raised = raiseThere ? raisedLine(plainLine, { node: remote.node, project: remote.project }) : plainLine;
       if (raised !== plainLine) { runArgs = [...head, raised]; receipt.remote.raised = true; }
+      else if (raisedTool(remote.project)) tell(`PRIORITY: normal on ${remote.host} — its raise tool (raised-run.mjs) is not there; remote-sync.sh copies it`);
     }
     // 2026-12-15 (owner, 1.5.0 items 33 and 34): on macOS, and on any system under the memory floor, the runner gets the
     // worker count (cores.mjs workerArgs; one line says what was applied). The receipt keeps the command as the spec wrote

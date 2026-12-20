@@ -149,6 +149,8 @@ if (/git --exec-path/.test(line)) {
   if (git) console.log('GITBIN=' + git + '/mingw64/libexec/git-core/../../../bin');
   process.exit(0);
 }
+// 1.6.4 item 8: the look for the raise tool there; this stand-in has none, so the check runs as written.
+if (/^if exist "/.test(line)) process.exit(0);
 const cd = /^cd \\/d "([^"]+)" && (git .*)$/.exec(line);
 if (cd) { for (const part of cd[2].split(' && ')) process.stdout.write(execFileSync('git', part.split(' ').slice(1).map((w) => w.replace(/\\^\\^/g, '^')), { cwd: cd[1], encoding: 'utf8', windowsHide: true })); process.exit(0); }
 fs.appendFileSync(process.env.STAND_IN_LOG, line + '\\n');

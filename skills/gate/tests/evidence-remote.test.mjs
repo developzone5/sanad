@@ -168,6 +168,22 @@ test('a suite on the test machine runs with the pinned Node first on its path; t
   assert.equal(result.remote.raised, true);
 });
 
+// 1.6.4 item 8 (CI on Windows, PR 118): a clone there without the raise tool (the probe says so, or cannot tell) runs the
+// line as before, at normal priority, with one PRIORITY line; the receipt does not say raised.
+test('[1.6.4 item 8] no raise tool on the test machine: the line runs as written, and one line says it runs at normal priority', async () => {
+  const { repo, win } = fixture();
+  const tree = await localTree(repo);
+  const marker = path.join(root, 'ran-unraised');
+  const line = `cd /d ${win}\\web && node -v`;
+  const args = ['-e', `require('node:fs').writeFileSync(${JSON.stringify(marker)}, JSON.stringify(process.argv.slice(-2)))`, 'pc2', line];
+  const notes = [];
+  const result = await runCommand({ executable: ssh, args, cwd: repo, outputRoot: root, remoteProbe: () => ({ tree, dirty: '', raise: false }), note: (l) => notes.push(l) });
+  assert.equal(result.status, 'passed', result.reason);
+  assert.deepEqual(JSON.parse(fs.readFileSync(marker, 'utf8')), ['pc2', line]);
+  assert.equal(result.remote.raised, undefined);
+  assert.ok(notes.some((l) => /^PRIORITY: normal on pc2 — its raise tool \(raised-run\.mjs\) is not there; remote-sync\.sh copies it$/.test(l)), notes.join('\n'));
+});
+
 test('withPinnedNode: a POSIX clone, no pinned folder, and a folder with a shell sign', async () => {
   const { withPinnedNode } = await import('../scripts/evidence.mjs');
   const remote = { host: 'box', repo: '/srv/app', sshArgs: ['box'] };
