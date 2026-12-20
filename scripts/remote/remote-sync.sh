@@ -120,7 +120,9 @@ stale_owner() { # <owner pid>: 0 when the lock's holder is gone or has not touch
   if [ -f "$beat_tool" ] && command -v node >/dev/null 2>&1; then
     local file="$lock/pid"
     [ -e "$lock/beat.$1" ] && file="$lock/beat.$1"
-    node "$beat_tool" fresh "$file" >/dev/null 2>&1; [ $? -eq 1 ] && return 0
+    # 2026-12-20 (owner, 1.6.3): only the word DEAD hands the lock over. A look that fails (Node ends with 1 then too) is
+    # no answer: the holder keeps its lock and the next look, 2 s later, asks again.
+    [ "$(node "$beat_tool" fresh "$file" 2>/dev/null | tr -d '\r')" = DEAD ] && return 0
   fi
   return 1
 }

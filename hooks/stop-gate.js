@@ -529,7 +529,7 @@ function askAllowed(text) {
   if (lastLines(t).some((l) => ASK_LIST_MARKS.some((re) => re.test(l)))) return true;
   // 2026-12-19 (owner, 1.6.3 item 1): the NOT READY list of this very code (open-points.mjs) is the owner's to answer.
   const ready = readyNow();
-  if (ready && ready.state === 'open' && !claimsNowReady(t) && require('./lib/ready-check.cjs').showsList(t, ready.record)) return true;
+  if (ready && ready.state === 'open' && !claimsNowReady(t, ready.record) && require('./lib/ready-check.cjs').showsList(t, ready.record)) return true;
   return beforeCode() || ownerSpokeLast();
 }
 // The saved ready check of the task's work tree (lib/ready-check.cjs checkNow), read once per stop; null: not known.
@@ -538,7 +538,7 @@ function readyNow() {
   if (readyKnown === undefined) { try { readyKnown = require('./lib/ready-check.cjs').checkNow(taskFolder()); } catch (e) { readyKnown = null; } }
   return readyKnown;
 }
-function claimsNowReady(text) { try { return require('./lib/ready-check.cjs').claimsReady(text); } catch (e) { return false; } }
+function claimsNowReady(text, record) { try { return require('./lib/ready-check.cjs').claimsReady(text, record); } catch (e) { return false; } }
 function jobWaitCommand(job) {
   const waiter = path.join(__dirname, '..', 'skills', 'gate', 'scripts', 'wait-job.mjs').replace(/\\/g, '/');
   if (job.file) return 'node ' + waiter + ' "' + String(job.file).replace(/\\/g, '/') + '"';
@@ -584,14 +584,14 @@ try {
     if (hold) {
       const next = path.join(__dirname, '..', 'skills', 'gate', 'scripts', 'sanad.mjs').replace(/\\/g, '/');
       const notes = path.join(__dirname, '..', 'skills', 'gate', 'scripts', 'notes.mjs').replace(/\\/g, '/');
-      const repo = taskFolder();
+      const repo = taskFolder(), folder = ((readyNow() || {}).notes || '<the notes folder>').replace(/\\/g, '/');
       out({
         decision: 'block',
         reason: 'Your last message ends with a question to the user in the middle of the task, and the task is not done: do not stop to ask it. ' +
           'Take the safe default, record it for the end list (`node ' + notes + ' decide --kind mine --words "<the choice>" --why "<the reason>" --notes <the notes folder>`), ' +
           'and go on with the next step (`node ' + next + ' next' + (repo ? ' --repo "' + repo + '"' : '') + '` prints it). ' +
           'Stop for the user only at the plan stop, or for a one-way door, a push or PR approval, the browser check or a blocker with no safe default: then name it in the question sentence itself. ' +
-          'A review note or a broken promise you would leave unfixed is never a safe default: `node ' + openPoints() + ' show` prints that question. (SG-ASK)',
+          'A review note or a broken promise you would leave unfixed is never a safe default: `node ' + openPoints() + ' show --repo "' + (repo || '<the repository>') + '" --notes "' + folder + '"` prints that question. (SG-ASK)',
       });
     }
   } else notesBlockCount(() => 0, '#askrun');
@@ -611,10 +611,12 @@ function openPoints() { return path.join(__dirname, '..', 'skills', 'gate', 'scr
 try {
   const last = typeof input.last_assistant_message === 'string' ? input.last_assistant_message : '';
   const lib = require('./lib/ready-check.cjs');
-  const claims = lib.claimsReady(last), denies = !claims && lib.saysNotReady(last);
+  let claims = lib.claimsReady(last), denies = !claims && lib.saysNotReady(last);
   let why = '';
   if ((claims || denies) && require('./lib/timer-idle.cjs').taskOpen(input) && !beforeCode()) {
     const now = readyNow();
+    // A point's own words ("Ready button disappears") in the list are no claim; the text around the list still is.
+    if (claims && now && now.state === 'open' && !lib.claimsReady(last, now.record)) { claims = false; denies = true; }
     const run = now && now.notes ? '`node ' + openPoints() + ' show --repo "' + taskFolder() + '" --notes "' + now.notes.replace(/\\/g, '/') + '"`' : '';
     if (claims && now && now.state === 'stale') why = 'Your last message says the change is ready, and ' + now.why + '. Run ' + run + ' and do what it prints.';
     else if (claims && now && now.state === 'open') {

@@ -195,8 +195,8 @@ import { titleMatches } from './test-names.mjs';
 import { holdToLimit, heldLine, workerArgs } from './cores.mjs';
 import { cmdLineWord, cmdWordUnsure, unsureText, commandFor } from './win-command.mjs';
 import { spawnInJob } from './win-job.mjs';
-import { loadsAt, report as scopeReport, scopeItems } from './rerun-scope.mjs';
-import { chooseSuite } from './suite-choice.mjs';
+import { loadedNone, loadsAt, loadsFolder, loadsOf, readLoads, readsOthers, report as scopeReport, scopeItems } from './rerun-scope.mjs';
+import { chooseSuite, namesMore } from './suite-choice.mjs';
 
 // runRemote's answer when the test machine did not answer at the sync: the proof runs here (2026-12-06).
 const RUN_HERE = Symbol('run here');
@@ -415,6 +415,8 @@ export function cmdSaidTooLong(result) {
 // The one-run proof's PROVED line (2026-11-30, light path A task 2). Review (2026-12-01, task 2 hole 1): at module level, as
 // the test machine's path (runRemote) says it before main's own lines would have set it.
 // 2026-12-19 (owner, 1.6.3 item 2): the red check's own line. It never says PROVED: the proof runs on the final commit.
+// `open` of `all` new tests have no failing result of their own on the old code (a TEST OPEN line each): it says so.
+export const redCheckLine = (all, open) => (open ? `RED-PROOF: RED CHECK ✓ — ${all - open} of ${all} new tests fail on the old code, and all pass on the fix; ${open} still open (TEST OPEN above): the whole proof needs a break for each. No break ran: it runs once, on the final commit, after the last review; files restored.` : RED_CHECK_OK);
 export const RED_CHECK_OK = 'RED-PROOF: RED CHECK ✓ — the new tests fail on the old code and pass on the fix; no break ran: the whole proof runs once, on the final commit, after the last review; files restored.';
 export const ONE_RUN_PROVED = 'RED-PROOF: PROVED ✓ — one run (no break plan): every new test failed on the old code, and the fix is green; files restored.';
 const NO_TEST_SETUP = /^RED-PROOF: SETUP — no test ran before this stop|^RED-PROOF: SETUP ✗ — the fixed tree does not compile/;
@@ -1010,8 +1012,12 @@ export function caughtTests(mustFail, reasons, pairs = [], spans = [], classes =
 // One caught break as the test machine says it to the machine that asked (2026-11-17): the break's place in the
 // plan and the failing tests as the runner named them, as base64 JSON, so a title with quotes or in any script
 // crosses ssh as it is. readCaughtLine gives { i, failed: [{ name, runner, kind }] } back, or null for any other line.
-export function caughtLine(index, failed) {
-  return 'RED-PROOF-CAUGHT: ' + Buffer.from(JSON.stringify({ i: index, failed: failed.map(f => ({ name: String(f.name), runner: f.runner })) }), 'utf8').toString('base64url');
+// 2026-12-20: `loads`, when known, is what the run's test processes loaded (rerun-scope.mjs readLoads); one too long for a
+// line is left out, and that break runs again after a later fix.
+const LOADS_MAX = 200000;
+export function caughtLine(index, failed, loads = null) {
+  const kept = loads && JSON.stringify(loads).length <= LOADS_MAX ? { loads } : {};
+  return 'RED-PROOF-CAUGHT: ' + Buffer.from(JSON.stringify({ i: index, failed: failed.map(f => ({ name: String(f.name), runner: f.runner })), ...kept }), 'utf8').toString('base64url');
 }
 export function readCaughtLine(line) {
   const m = /^RED-PROOF-CAUGHT: ([A-Za-z0-9_-]+)$/.exec(String(line).trim());
@@ -1019,7 +1025,8 @@ export function readCaughtLine(line) {
   try {
     const sent = JSON.parse(Buffer.from(m[1], 'base64url').toString('utf8'));
     if (!sent || !Number.isInteger(sent.i) || !Array.isArray(sent.failed)) return null;
-    return { i: sent.i, failed: sent.failed.filter(f => f && typeof f.name === 'string')
+    const l = sent.loads, loads = l && typeof l.tests === 'object' && l.tests && Array.isArray(l.shared) && Object.values(l.tests).every(Array.isArray) ? { loads: l } : {};
+    return { i: sent.i, ...loads, failed: sent.failed.filter(f => f && typeof f.name === 'string')
       // 2026-12-15 (owner, 1.5.0 item 21): a pytest failure crosses with its runner too.
       .map(f => ({ name: f.name, runner: f.runner === 'vitest' || f.runner === 'dotnet' || f.runner === 'node' || f.runner === 'pytest' ? f.runner : undefined, kind: 'other' })) };
   } catch { return null; }
@@ -1101,7 +1108,13 @@ export const buildRedName = (t) => (t.klass ? `${t.klass}.` : '') + String(t.tit
 export const planBuildTests = (list) => (list || []).map((t) => (t.klass ? { ...t, klass: t.klass } : t));
 // Review round 2 (T1): the saved log of a test machine's run: the downloaded log, and after it the one-run proof's verdict
 // lines this machine said once the log came back (review-brief.mjs --proof-log reads them).
-export function remoteLogBody(remoteLog, said, oneRun) {
+export function remoteLogBody(remoteLog, said, oneRun, redCheck = false) {
+  // A red check is judged here only (the machine does not know the new tests): its own verdict lines are left out of the log.
+  if (redCheck) {
+    const mine = /^\s*TEST (?:✓|OPEN)|^RED-PROOF: (?:RED CHECK ✓|NOT PROVED|could not write)/;
+    const own = (said || []).filter((l) => mine.test(l)), rest = String(remoteLog).split(/\r?\n/).filter((l) => !/^\s*TEST (?:✓|OPEN)|^RED-PROOF: RED CHECK ✓/.test(l)).join('\n');
+    return rest + (own.length ? '\n' + own.join('\n') + '\n' : '');
+  }
   const verdict = oneRun ? (said || []).filter((l) => /^\s*TEST (?:✓|NOT PROVEN)|^RED-PROOF: (?:PROVED|NOT PROVED|could not write)/.test(l)) : [];
   return String(remoteLog) + (verdict.length ? '\n' + verdict.join('\n') + '\n' : '');
 }
@@ -1129,7 +1142,7 @@ export function caughtTails(text) {
   return [...new Set([...String(text).matchAll(TAIL_LINE)].map(m => m[1] + ' ' + m[2]))];
 }
 // The caught lines this session's log holds, from the results of earlier red-proof commands only (a tool call whose
-// command names red-proof, and the result that answers it). Reads the newest session log of the repository, the way
+// command runs red-proof, or a `sanad.mjs round` that ran it, and the result that answers it). Reads the newest session log of the repository, the way
 // note-check.mjs finds it (transcriptCandidates), in chunks, and looks at tool results the way the hooks' scanner does
 // (the result's content and the host's stdout/stderr fields). { found, why, keys }: found is false when no log is
 // found or it cannot be read; then no break is resumed. THE LIMIT that stays: a command that names red-proof can print
@@ -1182,10 +1195,21 @@ export async function sessionCaught(repo) {
   try { file = (await import('./note-check.mjs')).transcriptCandidates(repo)[0] || ''; }
   catch { out.why = 'the session log finder could not be loaded'; return out; }
   if (!file) { out.why = 'no session log was found'; return out; }
-  const ids = new Set();
+  // 2026-12-20 (Codex attack on PR 117): the steps run the proof inside `sanad.mjs round`, which shows each line of a step
+  // behind "  | ". The one form of that call the push guard credits counts (trusted.mjs isRoundRun), by those lines only.
+  // A run in the background ends in its finish notice: its output file is read as trusted.mjs reads it for the receipts.
+  let trusted = null;
+  try { trusted = await import('./trusted.mjs'); } catch { /* only plain runs of this session are read */ }
+  const kindOf = (command, msys = true) => (runsRedProof(command) ? 'plain' : trusted && trusted.isRoundRun(command, { msys }) ? 'round' : '');
+  const read = (text, kind) => {
+    const s = kind === 'round' ? String(text).split(/\r?\n/).filter((l) => l.startsWith('  | ')).map((l) => l.slice(4)).join('\n') : String(text);
+    // The result must hold a report line of the run itself (a RED-PROOF: line), not only text that looks like a caught line.
+    if (/^[ 	]*RED-PROOF: /m.test(s)) for (const k of caughtTails(s)) out.keys.add(k);
+  };
+  const ids = new Map();
   const feed = (l) => {
     if (l.startsWith('{"type":"api-request')) return;
-    const call = l.includes('"tool_use"') && l.includes('red-proof');
+    const call = l.includes('"tool_use"') && (l.includes('red-proof') || l.includes('sanad.mjs'));
     const result = l.includes('"tool_result"') && l.includes('tree=');
     if (!call && !result) return;
     let entry; try { entry = JSON.parse(l); } catch { return; }
@@ -1193,15 +1217,14 @@ export async function sessionCaught(repo) {
     if (!Array.isArray(content)) return;
     for (const b of content) {
       if (!b || typeof b !== 'object') continue;
-      if (b.type === 'tool_use' && b.id && b.input && typeof b.input.command === 'string' && runsRedProof(b.input.command)) ids.add(b.id);
+      if (b.type === 'tool_use' && b.id && b.input && typeof b.input.command === 'string') { const kind = kindOf(b.input.command, b.name === 'Bash'); if (kind) ids.set(b.id, kind); }
       else if (b.type === 'tool_result' && b.tool_use_id && ids.has(b.tool_use_id)) {
         let s = '';
         if (typeof b.content === 'string') s += b.content;
         else if (Array.isArray(b.content)) for (const c of b.content) if (c && typeof c.text === 'string') s += c.text + '\n';
         const r = entry.toolUseResult;
         if (r && typeof r === 'object') { if (typeof r.stdout === 'string') s += '\n' + r.stdout; if (typeof r.stderr === 'string') s += '\n' + r.stderr; }
-        // The result must hold a report line of the run itself (a RED-PROOF: line), not only text that looks like a caught line.
-        if (/^[ 	]*RED-PROOF: /m.test(s)) for (const k of caughtTails(s)) out.keys.add(k);
+        read(s, ids.get(b.tool_use_id));
       }
     }
   };
@@ -1220,6 +1243,7 @@ export async function sessionCaught(repo) {
     feed(carry + dec.end());
   } catch { out.keys.clear(); out.why = 'the session log could not be read'; return out; }
   finally { if (fd !== undefined) try { fs.closeSync(fd); } catch { /* ignore */ } }
+  try { for (const r of trusted ? trusted.sessionRuns(file) : []) { const kind = kindOf(r.command, r.tool === 'Bash'); if (kind) read(r.output, kind); } } catch { /* the runs read above stand */ }
   out.found = true;
   return out;
 }
@@ -1905,6 +1929,8 @@ async function main() {
     say(bad.length
       ? `RED-PROOF: ROUND ✗ — ${bad.length} of ${entries.length} proof(s) did not pass: ${bad.map((x) => `proof ${x.k} (exit ${x.code}${x.code === 0 ? ', no passing proof receipt' : ''})`).join(', ')}; each proof's own lines are above.`
       : mixed ? `RED-PROOF: ROUND ✗ — the code changed between the proofs (their receipts name ${trees.size} trees), so they do not prove one version together; run the round again on code that does not change.`
+        // 2026-12-20 (Codex attack on PR 117): a round of red checks never says "proof".
+        : opts.includes('--red-check') ? `RED-PROOF: ROUND ✓ — all ${entries.length} red check(s) passed (exit 0), one after another in this one command; no break ran, so this is not the proof: it runs once, after the last review. Each check's own lines are above.`
         : `RED-PROOF: ROUND ✓ — all ${entries.length} proof(s) passed (exit 0), one after another in this one command; each proof's own lines are above.`);
     process.exit(bad.length ? bad[0].code || 1 : mixed ? 1 : 0);
   }
@@ -1942,7 +1968,7 @@ async function main() {
     if (!state.logPath) return;
     // Review of light path A (round 2, T1): the one-run proof's verdict is said here after the test machine's log came back,
     // so its TEST and RED-PROOF verdict lines are kept after the downloaded log (review-brief.mjs --proof-log reads them).
-    const body = state.remoteLog != null ? remoteLogBody(state.remoteLog, said, state.oneRun) : said.join('\n') + '\n\n' + state.logs.join('\n');
+    const body = state.remoteLog != null ? remoteLogBody(state.remoteLog, said, state.oneRun, state.redCheck) : said.join('\n') + '\n\n' + state.logs.join('\n');
     try { fs.writeFileSync(state.logPath, state.head + '\n' + body); } catch { /* the output above stands */ }
   });
   // The run record the stop hook reads (run-record.mjs, 2026-11-15): a green run's result, kept when its output
@@ -2091,8 +2117,8 @@ async function main() {
   const oldLabel = oldPlan ? String(plan.oldLabel || 'the old code') : oldRef;
   const oldNames = oldPlan ? oldPlan.map(o => o.file) : oldFiles;
   const hasOld = Boolean(oldPlan || oldRef);
-  // A --changed-since plan with no kept break and no old code still runs green on the test machine (2026-11-16).
-  if (!repo || !command.length || (oldRef ? !namedFiles.length : false) || (!hasOld && !breaks.length && !warm && !scopeFiltered && !(plan?.partial && green))) usage();
+  // A plan with no break left to run and no old code still runs green on the test machine (2026-11-16, 2026-12-20).
+  if (!repo || !command.length || (oldRef ? !namedFiles.length : false) || (!hasOld && !breaks.length && !warm && !scopeFiltered && !(plan && green))) usage();
   if (warm && (hasOld || breaks.length)) { say('RED-PROOF: --warm only prepares the kept copies; run it alone, before the proof.'); process.exit(2); }
   // The time each run (and the compile check) may take (2026-11-09: a run hung 25 minutes, unseen).
   const timeoutMin = opt('--timeout-min') === undefined ? 15 : Number(opt('--timeout-min'));
@@ -2434,6 +2460,7 @@ async function main() {
   // only when every new test failed on the old code and the fix is green (a test that cannot fail never passes it); the
   // run's start marks it not ok, as for breaks. Without --strict-tests an --old run keeps no entry, as before.
   const oneRun = !plan && !partial && hasOld && green && !breaks.length && opts.includes('--strict-tests');
+  state.redCheck = redCheck && !plan;
   state.oneRun = oneRun;   // read by the exit handler (the test machine's log keeps the one-run verdict)
   const keepsRecord = !plan && (partial ? partial.of > 0 : breaks.some(b => !b.single) || oneRun);
   // The run facts (green on this tree, red on the old code) are kept for a proof with breaks and also for one with only an
@@ -2447,10 +2474,11 @@ async function main() {
   const wholeTree = (id) => (/^[0-9a-f]{40,64}$/.test(id) ? id : '');
   // 2026-12-19 (owner, 1.6.3 item 2): "If a fix comes after that, only the affected parts rerun." A break caught by an
   // earlier full proof of this command is kept when the change since that tree cannot affect it: Map { index → its saved
-  // result }. A Node test: by the load record of that tree (sinceScope). A .NET test: by the tests that cover the change
-  // (suite-choice.mjs chooseSuite, a superset): the break's own file did not change and no test that caught it is among
-  // them. No record, another runner, a shared or risky file, any doubt: the break runs again. `sess`: the session's caught
-  // lines, so a result counts only when the session shows it caught on that tree, as for the same tree.
+  // result }. A Node test: by the load record of that tree (sinceScope) and by the files the catching test loaded while the
+  // break was in (2026-12-20, Codex attack on PR 117). A .NET test: by the tests that cover the change
+  // (suite-choice.mjs chooseSuite, a superset): the break's own file did not change, the break names nothing new to that
+  // file, and no test that caught it is among them. No record, another runner, a shared or risky file, any doubt: the break
+  // runs again. `sess`: the session's caught lines, so a result counts only when the session shows it caught on that tree, as for the same tree.
   // Which rule wins: this one over "a proof of another code id counts for nothing", for a full proof's own saved breaks
   // only; the old code and the passing run always run again, and the entry is written for today's code by this run alone.
   function carriedOver(rec, sess, tree) {
@@ -2465,11 +2493,16 @@ async function main() {
         if (/^dotnet(?:\.exe)?$/i.test(path.basename(String(command[0]))) && command[1] === 'test') {
           const c = chooseSuite({ top: repo, from: e.tree, to: tree, words: ['dotnet', 'test'] });
           const hit = new Set([...c.files, ...changed]);
-          if (!c.whole) safe = (b, r) => !hit.has(String(b.file).replace(/\\/g, '/')) && Object.keys(r.caught || {}).every((f) => !hit.has(f));
+          // A word the file holds only with the break in it may reach the changed code, and no test list shows it. The whole
+          // broken file is read, never the words put in alone (2026-12-20: a 2 in place of the 1 of Tier1).
+          const same = (b) => { const own = textAt(b.file), broken = applyBreak(own, b.find, b.put); return broken !== null && !namesMore(broken, own); };
+          if (!c.whole) safe = (b, r) => same(b) && !hit.has(String(b.file).replace(/\\/g, '/')) && Object.keys(r.caught || {}).every((f) => !hit.has(f));
         } else {
           const record = e.full ? loadsAt(repo, e.full) : null;
           const kept = new Set(!record ? [] : sinceScope(breaks, changed, textAt, process.platform, { exists: (f) => fs.existsSync(path.join(repo, f)), record }).filter((a) => !a.rerun).map((a) => a.item));
-          safe = (b) => kept.has(b);
+          // The load record is the passing run's; what only the broken code loads is in the break's own run (runForJob).
+          // A file read as text, or by a process a test starts, is in no record: such a break is never kept (readsOthers).
+          safe = (b, r) => kept.has(b) && loadedNone(r.loads, changed) && !readsOthers(r.loads, textAt) && !readsOthers([b.file], () => `${b.put}`);
         }
       } catch { safe = () => false; }
       scopes.set(e.tree, safe);
@@ -2731,7 +2764,7 @@ async function main() {
       if (here !== synced[2]) proof.why = `the working tree here (${here.slice(0, 12)}) is not the tree the sync sent (${synced[2].slice(0, 12)}): a file changed while the proof was sent`;
     }
     // 2026-11-19: a break already caught on this exact tree (the rule the local resume uses) is not sent again. Any
-    // doubt, or nothing left to send, sends them all. sendIdx maps a break's place in the plan back to its place here.
+    // doubt, or nothing at all left to run there, sends them all. sendIdx maps a break's place in the plan back to its place here.
     let sendBreaks = breaks, sendIdx = breaks.map((_, i) => i);
     const droppedCaught = [];
     const remoteRun = `${Date.now().toString(36)}-${process.pid}`;
@@ -2748,7 +2781,8 @@ async function main() {
         for (const i of older.keys()) skip.add(i);
         const kept = states.map((s, i) => i).filter(i => !skip.has(i));
         if (!skip.size && refusedHere) say(`Resume refused for ${refusedHere} of ${breaks.length} breaks: saved for this tree, but ${refusedWhy(sess)}; sending all ${breaks.length}`);
-        if (kept.length && kept.length < breaks.length) {
+        // 2026-12-20 (second Codex read of PR 117): with every break kept, none is sent; the old-code and the passing run are.
+        if (kept.length < breaks.length && (kept.length || hasOld || green)) {
           states.forEach((s, i) => {
             if (!skip.has(i)) return;
             for (const [file, list] of Object.entries(rec.perBreak[proof.key][s.id].caught || {})) for (const t of list) droppedCaught.push({ file, ...t, by: String(breaks[i].name) });
@@ -2831,7 +2865,8 @@ async function main() {
             try {
               const b = breaks[sent.i];
               const sp = (testFiles || []).flatMap(f => { try { return testSpans(textAt(f), f); } catch { return []; } });
-              writeBreakResult(repo, proof.key, b, { state: 'caught', tree: proof.code, run: remoteRun, ms: null, caught: caughtTests(b.mustFail, sent.failed, namePairs(), sp) });
+              const by = caughtTests(b.mustFail, sent.failed, namePairs(), sp);
+              writeBreakResult(repo, proof.key, b, { state: 'caught', tree: proof.code, run: remoteRun, ms: null, caught: by, loads: loadsOf(sent.loads, by.map((t) => t.file)) });
             } catch { /* not saved: the end of the proof still records it */ }
           }
           // The caught result's own line, with the tail (2026-11-20, U2): a proof stopped before its report still shows it.
@@ -2857,6 +2892,7 @@ async function main() {
           const b = named.length && named.filter((x) => String(x.name) === String(named[0].name)).length === 1 ? named[0] : null;
           if (b) { try { writeBreakResult(repo, proof.key, b, { state: 'invalid', tree: proof.code, run: remoteRun, ms: null }); } catch { /* not saved: the run may start again */ } }
         }
+        if (redCheck && /^\s*TEST (?:✓|OPEN)|^RED-PROOF: RED CHECK ✓/.test(l)) return;   // said here, below: the new tests are known here only
         if (watchDb && /^RED-PROOF: PROVED/.test(l)) heldProved.push(l);
         else if (l.trim() && !/post-quantum|store now|openssh\.com\/pq/.test(l)) say(l);
       };
@@ -2904,6 +2940,13 @@ async function main() {
     // reach the full write below adds it now, so a later old-code run of this run id never credits a test green skipped.
     if (sawGreen && status !== 0 && status !== 6 && green && (keepsRecord || keepsFacts) && proof.code && !proof.why) {
       try { writeRunFacts(repo, proof.key, { tree: proof.code, run: remoteRun, notGreen: (newTests || []).filter((t) => skippedOnFix(t, skipText())) }); } catch { /* not saved */ }
+    }
+    // 2026-12-20 (last Codex read of PR 117): an end with exit 0 alone proves nothing. The machine sends a line of its own for
+    // the passing run, and one for the old code; without it nothing is proved and nothing is kept.
+    const silent = status !== 0 ? '' : green && !sawGreen ? 'the passing run' : hasOld && !sendBreaks.length && !sentOldRed ? 'the old-code run' : '';
+    if (silent) {
+      if (keepsRecord || keepsFacts) { try { takeBackRun(repo, remoteRun); } catch { /* an entry's tree still voids it after any edit */ } }
+      say(`RED-PROOF: NOT PROVED ✗ — the test machine sent no result of ${silent}, so nothing is proved and nothing was recorded. Run it again.`); process.exit(1);
     }
     // The run facts (2026-11-19): green on this tree, and the new tests red on the old code (the machine says the failing
     // names of its old-code run). Saved under the code id taken before the sync, never the tree as it is now.
@@ -2959,7 +3002,14 @@ async function main() {
         const spansHere = (testFiles || []).flatMap(f => { try { return testSpans(textAt(f), f); } catch { return []; } });
         record(targets, [...sentCaught.flatMap(c => (breaks[c.i] && !breaks[c.i].single
           ? caughtTests(breaks[c.i].mustFail, c.failed, pairsHere, spansHere).map(t => ({ ...t, by: String(breaks[c.i].name) })) : [])), ...droppedCaught], { remote: remoteHost });
+        // With no break sent, the test machine had no proof to name: this machine says the verdict.
+        if (!sendBreaks.length && proof.proved) verdict(`RED-PROOF: PROVED ✓ — ${hasOld ? 'red on the old code, ' : ''}${breaks.length} break(s) caught${green ? ', green on the fix' : ''}; files restored.`);
       }
+    }
+    // The red check's new tests are known here only: each is judged by the names the test machine sent (2026-12-20).
+    if (status === 0 && redCheck) {
+      const tests = judgedTests(newTests) || [];
+      verdict(redCheckLine(tests.length, redRows(tests, sentOldRed ? redOldMatches(tests, sentOldRed, { cwd: recordCwd, roots: [] }) : [])));
     }
     // Round 2, family 8: on the test machine the receipt is the proof record this machine wrote (the machine's own verdict
     // line is printed text, never read); a run that writes none does not pass a round.
@@ -3029,6 +3079,20 @@ async function main() {
     return redOldMatches(newTests || [], names, { cwd: recordCwd, roots }).filter((t) => !skippedOnFix(t, greenOutput))
       .map((t) => ({ file: t.file, line: t.line, title: String(t.titles[t.titles.length - 1]) }));
   }
+  // Round 3 (Codex fred red-proof:3558): a command of a known language answers only for its own tests (ownTests); a
+  // program of no known language (a project's own script) may run any runner, so it still answers for every new test.
+  function judgedTests(list) { return proofLanguage(command) ? ownTests(list) : list; }
+  /** The red check's row of each new test (`red`: those with a failing result of their own on the old code); how many are open. */
+  function redRows(tests, red, byBuild = false) {
+    let open = 0;
+    for (const t of tests) {
+      const name = String(t.titles[t.titles.length - 1]);
+      if (red.includes(t)) { say(`  TEST ✓ ${name}: old code RED`); continue; }
+      open++;
+      say(`  TEST OPEN ◦ ${name}: no failing result of its own on the old code${byBuild ? ' (the old code does not build with it)' : ''}; the break plan needs a break whose mustFail names it`);
+    }
+    return open;
+  }
   function oneRunList(red, { byBuild = false, greenOutput = '' } = {}) {
     const fresh = ownTests(newTests);
     const titleOf = (t) => String(t.titles[t.titles.length - 1]);
@@ -3067,10 +3131,20 @@ async function main() {
     if (job && job.kind === 'break' && !job.b.single) {
       try { const sel = selectCommand(command, job.b.mustFail, selectable, { cwd: path.relative(repo, cwdHere) }); if (sel.narrowed && Array.isArray(sel.command)) cmd = sel.command; } catch { cmd = command; }
     }
+    // 2026-12-20 (Codex attack on PR 117): a break's own Node run notes the files each test process loaded, broken code and
+    // all (NODE_V8_COVERAGE, as evidence.mjs does for a suite). carriedOver reads them; without them the break runs again.
+    let seen = '';
+    if (job && job.kind === 'break' && !job.b.single && !env.NODE_V8_COVERAGE && /^(?:node|npm|npx|pnpm|yarn)(?:\.(?:exe|cmd))?$/i.test(path.basename(String(command[0])))) {
+      try { seen = loadsFolder(); env = { ...env, NODE_V8_COVERAGE: seen }; } catch { seen = ''; }
+    }
     let r = await runProcess(cmd, cwd, env, control);
     // 2026-11-19: a narrowed run that missed a failure the break names is judged only after the full command ran once.
     // 2026-12-13 (Codex re-check r2, PR 110 F1): a narrowed command too long for cmd.exe runs the full command instead.
     if (cmd !== command && (ranNoTest(r) || r.error?.code === 'E2BIG' || (!r.timedOut && !r.error && breakState(job.b, r).state === 'not-caught'))) r = await runProcess(command, cwd, env, control);
+    if (seen) {
+      try { r.loads = readLoads(path.resolve(cwd, path.relative(cwdHere, repo)), seen, repo); } catch { /* not known: the break runs again after a later fix */ }
+      try { fs.rmSync(seen, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); } catch { /* this run's own temp folder */ }
+    }
     return r;
   }
   // 2026-12-16 (Codex review PR 113, family 11: F13): one stop handler for every run mode (one copy after another, the
@@ -3319,12 +3393,12 @@ async function main() {
     if (r.code !== 0 && breakInvalid(r)) return { state: 'invalid', why: r.why };
     return { state: r.code !== 0 && !survivors(b.mustFail, r.why, pairs, declared, fileClasses).length ? 'caught' : 'not-caught', why: r.why };
   }
-  function saveBreak(i, state, why = [], ms = null) {
+  function saveBreak(i, state, why = [], ms = null, loads = null) {
     if (plan || !keepsRecord || !saveTree) return;
     const b = breaks[i];
     try {
-      writeBreakResult(repo, proof.key, b, { state, tree: saveTree, run: runId, ms,
-        caught: state === 'caught' ? caughtTests(b.mustFail, why, pairs, spans, fileClasses) : [] });
+      const by = state === 'caught' ? caughtTests(b.mustFail, why, pairs, spans, fileClasses) : [];
+      writeBreakResult(repo, proof.key, b, { state, tree: saveTree, run: runId, ms, caught: by, loads: loadsOf(loads, by.map((t) => t.file)) });
       savedState.set(i, state);
     } catch { /* not saved: the report at the end still reads this run */ }
   }
@@ -3339,10 +3413,10 @@ async function main() {
     if (judged.state === 'machine') return '';
     if (plan) {
       // 2026-12-12 (Codex review PR 109 F21): a timed-out or cancelled test is not sent as a test that caught the break.
-      if (judged.state === 'caught' && !partial) { process.stdout.write(caughtLine(i, judged.why.filter(w => w.kind !== 'env' && !w.unfinished).map(w => ({ name: w.name, runner: w.runner }))) + '\n'); sentNow.add(i); }
+      if (judged.state === 'caught' && !partial) { process.stdout.write(caughtLine(i, judged.why.filter(w => w.kind !== 'env' && !w.unfinished).map(w => ({ name: w.name, runner: w.runner })), res.loads) + '\n'); sentNow.add(i); }
       return '';
     }
-    saveBreak(i, judged.state, judged.why, ms);
+    saveBreak(i, judged.state, judged.why, ms, res.loads);
     return judged.state === 'caught' && !partial && savedState.get(i) === 'caught' ? tailOf(job.b) : '';
   }
   // The tail of a caught line: this break's id and the tree it ran on (only where the result is saved: not on the test machine).
@@ -3898,10 +3972,9 @@ async function main() {
   // 2b. One row per new test (2026-11-19: a new test no break named and the old code did not fail slipped through):
   // 2026-11-20: a build failure ran no named test. Each new test in this proof needs its own caught break.
   const caughtBreaks = [...(plan?.resumedBreaks || []), ...[...caughtIdx].map(i => breaks[i]).filter(b => !b.single)];
-  // Round 3 (Codex fred red-proof:3558): a command of a known language answers only for its own tests (ownTests); a
-  // program of no known language (a project's own script) may run any runner, so it still answers for every new test.
-  const reportedTests = (proofLanguage(command) ? ownTests : (x) => x)(oldRedByBuild ? buildTests : newTests);
+  const reportedTests = judgedTests(oldRedByBuild ? buildTests : newTests);
   if (oldRedByBuild && !partial && !caughtBreaks.length && !oneRun && !plan?.oneRun && !redCheck) ok = false;
+  let openTests = 0;   // a red check's new tests with no failing result of their own on the old code
   // The one-run proof (2026-11-30, light path A task 2): every new test must fail on the old code; one row per new test.
   let oneRunCaught = null;
   if (oneRun && !late.length) {
@@ -3914,13 +3987,8 @@ async function main() {
     if (!oneRunCaught) ok = false;
   } else if (reportedTests?.length && !partial && !late.length && !plan?.oneRun) {
     const oldRed = (hasOld && reads[0] && reads[0].code !== 0 && !results[0].timedOut) ? redOldMatches(reportedTests, sureRedNames(reads[0].why), { cwd: recordCwd, roots: runRoots }) : [];
-    for (const t of reportedTests) {
-      if (redCheck) {
-        const name = String(t.titles[t.titles.length - 1]);
-        if (!oldRed.includes(t)) say(`  TEST OPEN ◦ ${name}: no failing result of its own on the old code${oldRedByBuild ? ' (the old code does not build with it)' : ''}; the break plan needs a break whose mustFail names it`);
-        else say(`  TEST ✓ ${name}: old code RED`);
-        continue;
-      }
+    if (redCheck) openTests = redRows(reportedTests, oldRed, oldRedByBuild);
+    else for (const t of reportedTests) {
       const title = String(t.titles[t.titles.length - 1]);
       const by = caughtBreaks.find(b => namedBy(b.mustFail, t));
       const skip = plan ? '' : skippedOnFix(t, green ? String(reads[reads.length - 1]?.output || '') : '');
@@ -3971,7 +4039,7 @@ async function main() {
   } else if (breaks.length && !breaks[0].single) (ok ? verdict : say)(ok ? `RED-PROOF: PROVED ✓ — ${hasOld ? 'red on the old code, ' : ''}${breaks.length} break(s) caught${green ? ', green on the fix' : ''}; files restored.` : 'RED-PROOF: NOT PROVED ✗ — see the lines above; files restored.');
   else if (redCheck) {
     if (ok && !plan && saveTree) { try { writeRunFacts(repo, proof.key, { tree: saveTree, run: runId, redCheck: true }); } catch { /* not saved: the check runs again */ } }
-    (ok ? verdict : say)(ok ? RED_CHECK_OK : 'RED-PROOF: RED CHECK ✗ — see the lines above; files restored.');
+    (ok ? verdict : say)(ok ? redCheckLine(reportedTests?.length || 0, openTests) : 'RED-PROOF: RED CHECK ✗ — see the lines above; files restored.');
   }
   else if (oldRedByBuild && !oneRun && !plan?.oneRun) say('RED-PROOF: NOT PROVED ✗ — red by build needs a caught break that names the test; files restored.');
   // The record pre-review reads: only a run that proved at least one break of the rule under test, written

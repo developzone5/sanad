@@ -249,7 +249,7 @@ export function writeBreakerBrief({ notes, repo, base, run = gitRun }) {
   try { raw = fs.readFileSync(path.join(notes, PROMISES_FILE)); } catch { raw = null; }
   const r = readPromises(notes, { text: raw === null ? null : raw.toString('utf8') });
   if (r.errors.length) throw new Error(`promises.md does not read plainly: ${r.errors[0]}`);
-  if (git(repo, ['status', '--porcelain']).trim()) throw new Error('the work tree has uncommitted or untracked work: the promise breaker reads the final commit only, so commit first');
+  if (git(repo, ['status', '--porcelain', '--untracked-files=all']).trim()) throw new Error('the work tree has uncommitted or untracked work: the promise breaker reads the final commit only, so commit first');
   const id = git(repo, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']).trim();
   if (!/^[0-9a-f]{40,64}$/.test(id)) throw new Error('there is no commit to read');
   const tree = git(repo, ['rev-parse', '--verify', '--quiet', `${id}^{tree}`]).trim();
@@ -309,7 +309,8 @@ export function breakerWhy(notesDir, tree, { repo = '', base = '', code = false 
   if (rec.state === 'held') return '';
   const breaks = Array.isArray(rec.breaks) ? rec.breaks.map(String) : [];
   // 2026-12-19 (owner, 1.6.3 item 1): a break the owner accepted in his own words, for this very code, holds nothing more.
-  const open = openBreaks(notesDir, tree);
+  // The receipt and the promises read above are the ones judged: a later read that fails would count as "no break is open".
+  const open = openOf(rec, notesDir, tree);
   if (plainReceipt(rec) && !open.length) return '';
   const left = open.length ? open : breaks;
   return `the promise breaker's run on this tree counts as broken (${left.length ? left.join('; ') : 'its report was not the exact report, or the run failed'}): fix each break with a test, commit, and run it again: ${rerun}`;
@@ -317,9 +318,13 @@ export function breakerWhy(notesDir, tree, { repo = '', base = '', code = false 
 
 // 2026-12-19 (owner, 1.6.3 item 1): "Moving a failing point to 'known limits' needs my yes." The owner's yes is a decision of
 // this kind (open-points.mjs answer saves it from his own typed reply): the break's exact text and the tree it was found on.
-// It counts for that tree only. Which rule wins: "a broken promise blocks ready" (item 48) stands for every break he did not
-// accept, and for a report that is not the exact report (its breaks may not be all of them).
+// It clears a break of that tree only. Which rule wins: "a broken promise blocks ready" (item 48) stands for every break he
+// did not accept, and for a report that is not the exact report (its breaks may not be all of them). 2026-12-20 (Codex
+// attack on PR 117): the check of a later commit is told of it, so it does not report it again; the limit then stays in the
+// ready answer, the summary and the PR text, marked as accepted on an earlier commit (carriedLimits), never lost in silence.
 export const KNOWN_LIMIT = 'known-limit';
+// His yes: a decision saved from his own typed reply (open-points.mjs answer: source "session"), with a word that accepts.
+const ACCEPTS = /(?<!\p{L})(?:accept(?:ed)?|و?(?:اقبل|أقبل)|قبول|مقبولة?)(?!\p{L})/iu;
 const PLAIN_BREAK = /^PROMISE BROKEN: P\d+ \| \S.* \| \S.*$/;
 const plainReceipt = (rec) => Boolean(rec) && rec.state === 'broken' && rec.exact === true && Array.isArray(rec.breaks) && rec.breaks.length > 0 && rec.breaks.every((b) => typeof b === 'string' && PLAIN_BREAK.test(b));
 /** The owner's accepted breaks: every one, or only those of `tree`. */
@@ -327,16 +332,29 @@ export function acceptedBreaks(notesDir, tree = '') {
   let list = [];
   if (!notesDir) return list;
   try { list = JSON.parse(fs.readFileSync(path.join(notesDir, 'decisions.json'), 'utf8')).decisions; } catch { list = []; }
-  return (Array.isArray(list) ? list : []).filter((d) => d && d.kind === KNOWN_LIMIT && d.point && d.point.type === 'promise' && typeof d.point.text === 'string' && String(d.words || '').trim() && (!tree || d.point.tree === tree));
+  return (Array.isArray(list) ? list : []).filter((d) => d && d.kind === KNOWN_LIMIT && d.point && d.point.type === 'promise' && typeof d.point.text === 'string' && d.source === 'session' && ACCEPTS.test(String(d.words || '').replace(/\u0640/g, '')) && (!tree || d.point.tree === tree));
 }
-/** The breaks of the exact report on `tree` that the owner did not accept ([] when there is no such report). */
-export function openBreaks(notesDir, tree) {
-  let rec = null;
-  if (!notesDir || !tree) return [];
-  try { rec = JSON.parse(fs.readFileSync(path.join(notesDir, RECEIPT_FILE), 'utf8')); } catch { return []; }
-  if (!plainReceipt(rec) || rec.tree !== tree || rec.sha !== promisesHash(notesDir)) return [];
+/** The breaks he accepted on an earlier commit that are neither accepted nor open on `tree`, once each, the newest answer. */
+export function carriedLimits(notesDir, tree) {
+  const here = new Set([...acceptedBreaks(notesDir, tree).map((d) => d.point.text), ...openBreaks(notesDir, tree)]);
+  return [...new Map(acceptedBreaks(notesDir).filter((d) => d.point.tree !== tree && !here.has(d.point.text)).map((d) => [d.point.text, d])).values()];
+}
+// The caller has judged the receipt: of this tree, and of the promises as they are now.
+const openOf = (rec, notesDir, tree) => {
+  if (!plainReceipt(rec)) return [];
   const taken = new Set(acceptedBreaks(notesDir, tree).map((d) => d.point.text));
   return rec.breaks.filter((b) => !taken.has(b));
+};
+/** The breaks of the exact report on `tree` that the owner did not accept ([] when there is no such report). */
+export function openBreaks(notesDir, tree) {
+  const rec = receiptOf(notesDir, tree);
+  return rec && rec.sha === promisesHash(notesDir) ? openOf(rec, notesDir, tree) : [];
+}
+/** True when the promise check ran on `tree` and did not hold. */
+export const brokenRun = (notesDir, tree) => receiptOf(notesDir, tree)?.state === 'broken';
+function receiptOf(notesDir, tree) {
+  if (!notesDir || !tree) return null;
+  try { const rec = JSON.parse(fs.readFileSync(path.join(notesDir, RECEIPT_FILE), 'utf8')); return rec && rec.tree === tree ? rec : null; } catch { return null; }
 }
 
 const USAGE = 'usage: node promises.mjs check --notes <dir> [--plan]\n'

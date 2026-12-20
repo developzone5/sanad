@@ -50,6 +50,8 @@ const FAKE_SCP = `#!/usr/bin/env bash
 d="$(dirname "$0")"
 case "$*" in *task-folder.mjs*) echo "$*" >> "$d/tool-copies"; exit 0 ;; esac
 touch "$d/bundle" "$d/scp.$$"
+# bin/hold: the copy goes on only when the other sync has looked at the lock's holder (at most 60 s).
+if [ -f "$d/hold" ]; then for i in $(seq 1 300); do [ -f "$d/looks" ] && break; sleep 0.2; done; fi
 for i in $(seq 1 25); do
   [ "$(ls "$d"/scp.* 2>/dev/null | wc -l)" -ge 2 ] && break
   sleep 0.2
@@ -109,6 +111,27 @@ test('two syncs started together both finish: the second waits for the first', {
       assert.doesNotMatch(r.out, /RETRY/, 'a fetch that works the first time is not tried again');
     }
     assert.equal(fs.existsSync(path.join(state, 'remote-sync.lock')), false, 'the lock is gone when both are done');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+// 2026-12-20 (owner, 1.6.3): the test above failed once on GitHub with "RETRY / FAILED: fetch the bundle" after 5.5 s:
+// the copy had not waited its 5 s alone, so both syncs were inside the lock. A waiter read every exit 1 of its look at the
+// holder as "the holder is dead", and 1 is also how Node ends on an error of its own. Here that look always ends so. The
+// first sync is held in its copy until the second has looked, so the two meet at the lock on a machine of any speed.
+test('a waiting sync whose look at the holder ends with an error never takes the lock of a sync that works', async () => {
+  const { root, run } = setup();
+  try {
+    fs.writeFileSync(path.join(root, 'bin', 'node'), `#!/usr/bin/env bash
+case "$*" in *heartbeat.cjs*) echo x >> "$(dirname "$0")/looks"; echo "Error: no memory" >&2; exit 1 ;; esac
+exec "${process.execPath.replace(/\\/g, '/')}" "$@"
+`, { mode: 0o755 });
+    fs.writeFileSync(path.join(root, 'bin', 'hold'), '');
+    const results = await Promise.all([run(), run()]);
+    for (const r of results) {
+      assert.equal(r.code, 0, r.out);
+      assert.doesNotMatch(r.out, /RETRY/, 'one sync at a time: each one finds its own bundle');
+    }
+    assert.ok(fs.existsSync(path.join(root, 'bin', 'looks')), 'the second sync did look at the holder');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 

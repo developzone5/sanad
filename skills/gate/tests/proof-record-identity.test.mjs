@@ -22,6 +22,7 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { canonicalTop, codeFingerprint, readRecord, recordKey, writeBreakResult, writeEntry, writeRunFacts, testFileHashes } from '../scripts/proof-record.mjs';
 import { gitBash } from '../scripts/git-bash.mjs';
+import { greenLine } from '../scripts/red-proof.mjs';
 import { askSecondPc } from './second-pc-fixture.mjs';
 
 const scripts = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts');
@@ -441,7 +442,8 @@ function remoteHome(f, tree = '$tree') {
   extra[pathKey] = standIn.path + path.delimiter + process.env[pathKey];
   return extra;
 }
-const answer = (...said) => '\n' + said.join('\n') + '\n';
+// The passing run's own line ends each answer, as the real machine sends it (2026-12-20: without it nothing is proved).
+const answer = (...said) => '\n' + [...said, greenLine()].join('\n') + '\n';
 const CAUGHT_ROWS = 'RED-PROOF-CAUGHT: ' + Buffer.from(JSON.stringify({ i: 0, failed: [{ name: 'src/rows.test.cjs > refuses unauthorized rows', runner: 'vitest' }] })).toString('base64url');
 
 test('a proof sent to the test machine: the machine that asked records the tests the runner there named and the id of its own code as sent', { skip: !standIn && 'no stand-in for ssh on this machine (Git for Windows has no echo.exe)' }, () => {

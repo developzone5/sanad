@@ -337,7 +337,12 @@ test('sanad.mjs starts no process but git, at every step', async () => {
   assert.ok(lines.some((l) => l.startsWith('STEP ')) && lines.some((l) => l.startsWith('READY')));
 });
 
-test('next answers in under 1 second on a repository with 1,500 untracked files, and reads no proof for it', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async (t) => {
+// 2026-12-20 (owner, 1.6.3): "make it stable without hiding a real slowdown: measure what the bound really protects". The
+// old bound was 1,000 ms. `next` is 20 git starts and almost no work of its own, and GitHub's Windows machines need 722 to
+// 1,760 ms for them (Linux 38 to 68, macOS 166 to 523), so the bound judged the machine: red there with nothing slower,
+// and on Linux green with `next` fifteen times slower. What it protects is measured now on its own: none of the 1,500
+// files is read or hashed, the number of git starts, and the time beside as many plain git starts on this machine.
+test('next stays quick on a repository with 1,500 untracked files: few git starts, little time beside them, and no proof read', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, async (t) => {
   const fx = fixture();
   start(fx);
   upToSize(fx);
@@ -349,16 +354,29 @@ test('next answers in under 1 second on a repository with 1,500 untracked files,
   const r = run(fx, 'next');
   assert.equal(r.status, 0, r.out);
   assert.match(r.out, /FOREIGN\? other session\/ holds 1500 untracked files: add it to \.git\/info\/exclude/);
-  // The tool's own work, measured in this process: the start of Node is the host's, not the tool's. The first
-  // call warms the disk cache; the second is the measured one. It reads no file of the repository.
+  // The tool's own work, measured in this process: the start of Node is the host's, not the tool's. The first call warms
+  // the disk cache and is the one watched: its git commands, and which of the 1,500 files it opens.
   process.env.SANAD_STATE_DIR = fx.state;
-  await main(['next', '--repo', fx.repo], () => {});
-  const lines = [];
-  const t0 = process.hrtime.bigint();
-  await main(['next', '--repo', fx.repo], (l) => lines.push(l));
-  const ms = Number(process.hrtime.bigint() - t0) / 1e6;
-  t.diagnostic(`next took ${Math.round(ms)} ms in process`);
-  assert.ok(ms < 1000, `next took ${Math.round(ms)} ms`);
+  const lines = [], gits = [], opened = [];
+  const real = { execFileSync: cp.execFileSync, spawnSync: cp.spawnSync }, realFs = { readFileSync: fs.readFileSync, openSync: fs.openSync };
+  for (const k of Object.keys(real)) cp[k] = (file, args, ...rest) => { gits.push(args.join(' ')); return real[k](file, args, ...rest); };
+  for (const k of Object.keys(realFs)) fs[k] = (file, ...rest) => { if (path.basename(path.dirname(String(file))) === 'other session') opened.push(String(file)); return realFs[k](file, ...rest); };
+  syncBuiltinESMExports();
+  try { await main(['next', '--repo', fx.repo], (l) => lines.push(l)); } finally { Object.assign(cp, real); Object.assign(fs, realFs); syncBuiltinESMExports(); }
+  assert.deepEqual(opened, [], 'none of the 1,500 files is read');
+  assert.deepEqual(gits.filter((g) => /\b(?:add|hash-object|write-tree|stash)\b/.test(g)), [], 'and git hashes none of them');
+  assert.ok(gits.length > 0 && gits.length <= 24, `${gits.length} git starts (20 on 2026-12-20): each one costs up to 90 ms on Windows`);
+  // Taken in turns, each `next` beside its own plain git starts, so both see the same load. The middle one of five pairs
+  // counts: other work on the machine may hold up one or two, and a slowdown that comes back is in at least three.
+  const timeOf = async (work) => { const t0 = process.hrtime.bigint(); await work(); return Number(process.hrtime.bigint() - t0) / 1e6; };
+  const pairs = [];
+  for (let i = 0; i < 5; i++) {
+    const took = await timeOf(() => main(['next', '--repo', fx.repo], () => {}));
+    pairs.push([took, await timeOf(() => { for (let n = 0; n < gits.length; n++) gitIn(fx.repo, 'rev-parse', 'HEAD'); })]);
+  }
+  const [ms, beside] = pairs.sort((a, b) => (a[0] - 2 * a[1]) - (b[0] - 2 * b[1]))[2].map(Math.round);
+  t.diagnostic(`next took ${ms} ms in process; ${gits.length} plain git starts took ${beside} ms`);
+  assert.ok(ms < 2 * beside + 100, `next took ${ms} ms, and ${gits.length} plain git starts here take ${beside} ms`);
   assert.ok(lines.some((l) => l.startsWith('FOREIGN? ')));
   assert.equal(readFacts({ repo: fx.repo, notes: fx.notes }).proof.done, false);
 });

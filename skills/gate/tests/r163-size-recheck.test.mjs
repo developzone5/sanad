@@ -53,7 +53,39 @@ test('[1.6.3 3] never lower than the risk of the finished change, and never belo
   assert.equal(grew.line, '');
 });
 
-test('[1.6.3 3] a size set by hand stays: the owner\'s own words, a fact the size check cannot see, or a size.txt that differs', () => {
+// 2026-12-20 (Codex attack on PR 117): a file moved whole, or a binary one, has no changed line, so the size check counted none.
+test('[1.6.3 3] a migration or access file that was only moved, or that git calls binary, keeps the size its risk needs', async () => {
+  const { sizeTask } = await import('../scripts/size-check.mjs');
+  const repo = fs.mkdtempSync(path.join(root, 'moved-'));
+  const git = (...a) => { const r = spawnSync('git', ['-C', repo, ...a], { encoding: 'utf8', windowsHide: true }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+  const write = (f, text) => { fs.mkdirSync(path.dirname(path.join(repo, f)), { recursive: true }); fs.writeFileSync(path.join(repo, f), text); };
+  git('init', '-q', '-b', 'main'); write('db/pending.sql', 'SELECT 1;\nSELECT 2;\n'); write('db/data.sql', Buffer.from([0, 1, 2])); write('docs/a.md', 'a\nb\nc\n');
+  git('add', '-A'); git('commit', '-qm', 'base');
+  const again = (change) => {
+    git('switch', '-q', '--detach', 'main'); change(); git('add', '-A'); git('commit', '-qm', 'change');
+    return measuredAgain({ rec: BIG, typed: 'big', live: sizeTask({ repo, base: 'main', fresh: true }), commit: git('rev-parse', 'HEAD') });
+  };
+  const moved = again(() => { fs.mkdirSync(path.join(repo, 'db', 'Migrations')); git('mv', 'db/pending.sql', 'db/Migrations/001.sql'); });
+  assert.equal(moved.rec.saved, 'big', moved.line);
+  // 2026-12-20 (second Codex read of PR 117): moved away and edited in one commit, its old name is the risk; and the brief's
+  // own measure (review-brief.mjs --pin before any next) hands that risk on.
+  const old = '2026_01_01_000000_orders.rb';
+  git('switch', '-q', 'main'); write(`db/migrate/${old}`, Array.from({ length: 12 }, (_, i) => `# step ${i}`).join('\n') + '\n'); git('add', '-A'); git('commit', '-qm', 'a migration');
+  const away = again(() => { fs.mkdirSync(path.join(repo, 'archive')); git('mv', `db/migrate/${old}`, `archive/${old}`); write(`archive/${old}`, fs.readFileSync(path.join(repo, 'archive', old), 'utf8').replace('# step 3', '# step three')); });
+  assert.equal(away.rec.saved, 'big', away.line);
+  const { sizeFacts } = await import('../scripts/review-brief.mjs');
+  assert.deepEqual(sizeFacts(repo, 'main').signals, { schema: [old] });
+  // The measured size itself holds it, so a smaller planned size is raised too; and a binary one keeps its old name.
+  assert.equal(sizeTask({ repo, base: 'main', fresh: true }).size, 'big');
+  git('switch', '-q', 'main'); write('db/migrate/orders.rb', Buffer.concat([Buffer.alloc(4000, 7), Buffer.from([0, 1])])); git('add', '-A'); git('commit', '-qm', 'a binary one');
+  again(() => { fs.mkdirSync(path.join(repo, 'archive')); git('mv', 'db/migrate/orders.rb', 'archive/orders.rb'); fs.appendFileSync(path.join(repo, 'archive', 'orders.rb'), Buffer.from([9])); });
+  assert.equal(sizeTask({ repo, base: 'main', fresh: true }).size, 'big', 'a binary file moved and edited');
+  assert.equal(again(() => write('db/data.sql', Buffer.from([0, 1, 3]))).rec.saved, 'big');
+  // A page that only moved has no such risk: the lower size is used as before.
+  assert.equal(again(() => git('mv', 'docs/a.md', 'docs/b.md')).rec.saved, 'small');
+});
+
+test('[1.6.3 3] a size set by hand stays:the owner\'s own words, a fact the size check cannot see, or a size.txt that differs', () => {
   const live = { size: 'small', signals: {} };
   for (const rec of [{ ...BIG, down: { to: 'big', words: 'keep it big, it is the payment page' } }, { ...BIG, up: { to: 'big', fact: 'the export feeds the yearly report' } }]) {
     const got = measuredAgain({ rec, typed: 'big', live, commit: 'c1' });

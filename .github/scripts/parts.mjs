@@ -112,7 +112,7 @@ export const PARTS = [
     'v15-fix-run-placement.test.mjs', 'v15-fix-round-old-failures.test.mjs', 'v15-fix-proof-placement.test.mjs',
     'r4-red-proof-fixes.test.mjs', 'r4-runs.test.mjs', 'r4-try-it.test.mjs', 'v15-fix-r4-started-waits.test.mjs',
     'v161-win-job.test.mjs', 'v161-place-clock.test.mjs',
-    'r163-suite-choice.test.mjs', 'r163-size-recheck.test.mjs',
+    'r163-suite-choice.test.mjs', 'r163-size-recheck.test.mjs', 'r163-last-review-first.test.mjs',
   ] },
   { name: 'gate-6', folder: GATE, files: [
     'breaks-small-refused.test.mjs', 'breaks.test.mjs', 'check-specs.test.mjs', 'ci-windows-paths.test.mjs',

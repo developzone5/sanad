@@ -45,7 +45,7 @@ import { foreignLine as foreignText } from './change-set.mjs';
 import { TEST_FILE } from './check-ticket-lines.mjs';
 import { ticketIdsIn, ticketRule, ticketTextOf } from './check-commits.mjs';
 import { beforeProofPassed, notesInputs, BEFORE_PROOF_FILES, readFullRun, fullRunFits, fullRunNotesFit, notesKey, cacheFile, workTree } from './pre-review-cache.mjs';
-import { sessionRuns, seenReceipts, seenRecord, reviewRecord, firstRound, taskStartSeen, launchPrompts, recordLinesOf, recordLine, RECORD_WORD } from './trusted.mjs';
+import { sessionRuns, seenReceipts, seenFailures, programOf, seenRecord, reviewRecord, firstRound, taskStartSeen, launchPrompts, launchRole, recordLinesOf, recordLine, RECORD_WORD } from './trusted.mjs';
 import { codexHere, modelsFile, taskWriter } from './models.mjs';
 import { isFirstTask } from './first-task.mjs';
 import { startRoundRecord, HELD_LINE, ownRoundCall, launchTimes, seenRounds, roundHolds, roundReceipts, roundReceiptWhy, fullRunTime, filteredRunSeen } from './run-record.mjs';
@@ -54,7 +54,7 @@ import { readProject, projectLines } from './project.mjs';
 import { factsAtStart } from './project-facts.mjs';
 import { planFacts, ADDED_MARK } from './plan-places.mjs';
 import { narrowRun } from './helper-tests.mjs';
-import { affectedTests } from './rerun-scope.mjs';
+import { affectedTests, NODE_TEST } from './rerun-scope.mjs';
 import { browserState } from './browser-check.mjs';
 import { specFor, writeSpec } from './specs.mjs';
 import { ranCommand, ranTests, remoteWords } from './test-runs.mjs';
@@ -62,11 +62,12 @@ import { remoteCommand } from './evidence.mjs';
 import { holdToLimit, heldLine, coreLimit, modeLine } from './cores.mjs';
 import { integrationOf } from './integration.mjs';
 import { restsOnState } from './rests-on.mjs';
-import { promisesState, breakerWhy, acceptedBreaks } from './promises.mjs';
+import { promisesState, breakerWhy, acceptedBreaks, carriedLimits } from './promises.mjs';
 import { readBehaviours } from './behaviours.mjs';
 import { readSplit } from './split.mjs';
 import { recheckSize, signalReason, planSizeLine } from './size-recheck.mjs';
-import { suiteCover } from './suite-choice.mjs';
+import { suiteCover, choiceLine, ciLineOf } from './suite-choice.mjs';
+import { ranNone, testCount } from './run-summary.mjs';
 // The task's own folder on the test machine (2026-12-06, task-folder.mjs); a copy without the remote tools writes local specs.
 // 2026-12-11 (owner, PR 1 item 3): "Sanad uses the second PC only when I type in plain English that I want it, and only
 // for that task. Its name and address stay saved in the settings. Without that sentence all work runs on this PC, even when
@@ -149,6 +150,8 @@ export function suiteInCi(top) {
   if (!said) return { all: false, answer: '', ask: CI_QUESTION, line: `CI: the full suite runs here once — not asked yet (${key} is not set)` };
   return { all: false, answer: 'other', line: `CI: the full suite runs here once — ${key} holds "${said.replace(/\s+/g, ' ').slice(0, 40)}", not yes or no` };
 }
+/** 2026-12-20 (the live try of 1.6.3): what the final check says of chosen tests whose passing run only its saved record shows. */
+export const SAVED_NOT_SEEN = 'the chosen tests passed and their run is saved, but the session does not show its end yet (a background job shows it only after the call that waited for it ended): run this command again in a new call; only when it stays so, run their own spec once more (auto-suite-*.json in the evidence folder), never the whole suite';
 /** One folder, written either way (slashes, a trailing slash, and on Windows the letter case). */
 // 2026-12-01 (CI on main, the Windows runner): a receipt keeps the folder's real path (C:/Users/runneradmin/...) and a
 // task the short spelling of the same folder (C:/Users/RUNNER~1/...); a link or junction is another such pair. The real
@@ -253,19 +256,37 @@ export function reviewProgress(pin, reviews, reports = [], reportFiles = []) {
   }
   if (!Array.isArray(reviews)) {
     // 2026-11-20: no session scan, so no run is known. A seat is reported when its report file is newer than the pin.
-    const filed = (Array.isArray(reportFiles) ? reportFiles : []).filter((t) => Number.isFinite(t) && t > from).length;
-    return { need, have: Math.min(need, filed), matched: true, fromFiles: filed > 0 };
+    // 2026-12-20 (second Codex read of PR 117): one more file of its own engine never stands for the other engine's report.
+    const newer = (list) => (Array.isArray(list) ? list : []).filter((t) => Number.isFinite(t) && t > from).length;
+    const filed = newer(reportFiles), others = unique.filter((s) => OTHER_SEAT.test(s)).length;
+    const other = Math.min(others, newer(reports));
+    return { need, have: other + Math.min(need - others, filed - (others ? newer(reports) : 0)), matched: true, fromFiles: filed > 0 };
   }
   const after = reviews.filter((r) => Date.parse(r.launchAt) >= from && Number.isFinite(Date.parse(r.doneAt)));
-  const wantsOther = [...new Set(seats)].some((s) => OTHER_SEAT.test(s));
+  const mine = unique.filter((s) => !OTHER_SEAT.test(s)), wantsOther = mine.length < unique.length;
   const filed = wantsOther && (Array.isArray(reports) ? reports : []).some((t) => Number.isFinite(t) && t > from);
   if (!after.length) return { need, have: filed ? 1 : 0, matched: true };
-  if (after.every((r) => runId(r))) return { need, have: Math.min(need, new Set(after.map(runId)).size + (filed ? 1 : 0)), matched: true };
+  // 2026-12-20 (Codex attack on PR 117): the other engine's seat is filled by its report alone, never by one more run of this
+  // task's engine; in a full round each own seat needs a run of its own name, as "ready" asks (trusted.mjs firstRound).
+  // `role`: what the launch text says it was launched for (withRoles); a re-check's two reviewers share one seat name.
+  const named = new Set(after.map((r) => String(r.role || r.seat || '').trim().toLowerCase()));
+  const told = pin.kind === 'full' ? !named.has('') && !named.has('re-check') : mine.length > 1 && after.every((r) => r.role);
+  if (told && mine.length) return { need, have: mine.filter((s) => named.has(s)).length + (filed ? 1 : 0), matched: true };
+  if (after.every((r) => runId(r))) return { need, have: Math.min(wantsOther ? mine.length : need, new Set(after.map(runId)).size) + (filed ? 1 : 0), matched: true };
   if (after.every((r) => typeof r.seat === 'string' && r.seat.trim())) {
     const named = new Set(after.map((r) => r.seat.trim().toLowerCase()));
     return { need, have: Math.min(need, named.size + (filed && ![...named].some((s) => OTHER_SEAT.test(s)) ? 1 : 0)), matched: true };
   }
   return { need, have: need, matched: need <= 1 };
+}
+/** The runs with the role their launch text names. Read only when a pin of several seats has as many finished runs as own
+ *  seats and their names do not fill them (the scanner reads a name in the notes folder's path too). */
+export function withRoles(pin, reviews, transcript) {
+  const mine = (pin && Array.isArray(pin.seats) ? pin.seats : []).map((s) => String(s).trim().toLowerCase()).filter((s) => !OTHER_SEAT.test(s));
+  const after = mine.length > 1 && Array.isArray(reviews) ? reviews.filter((r) => Date.parse(r.launchAt) >= Date.parse(pin.at) && Number.isFinite(Date.parse(r.doneAt))) : [];
+  if (after.length < 2 || mine.every((s) => after.some((r) => String(r.seat || '').trim().toLowerCase() === s))) return reviews;
+  const prompts = launchPrompts(transcript);
+  return reviews.map((r) => { const { role } = launchRole(prompts.get(r.id)); return role ? { ...r, role } : r; });
 }
 export function reviewReported(pin, reviews, reports, reportFiles) {
   const { need, have } = reviewProgress(pin, reviews, reports, reportFiles);
@@ -292,7 +313,8 @@ export function bigFixRead(dir, engine, round, after) {
     } catch { return false; }
   });
 }
-export function otherReports(dir, engine, every = false, { firstRoundOnly = false } = {}) {
+/** `round`: the re-check a report must be of; a late report of another round (codex-recheck-1-risk.md) is none of it. */
+export function otherReports(dir, engine, every = false, { firstRoundOnly = false, round = 0 } = {}) {
   const out = [];
   if (!dir) return out;
   let folder = dir;
@@ -306,6 +328,8 @@ export function otherReports(dir, engine, every = false, { firstRoundOnly = fals
       // Review (task 1 PR): a re-check's report (codex-recheck-<round>….md) never fills a first-round seat.
       // Review (2026-11-29, Codex note 3): nor does the other engine's read of a large fix (codex-bigfix-<round>.md).
       if (firstRoundOnly && /re-?check|bigfix/i.test(n)) continue;
+      const of = /(?:re-?check|bigfix)-(\d+)/i.exec(n);
+      if (round && of && Number(of[1]) !== round) continue;
       // 2026-12-12 (Codex review PR 111 F20): the second reviewer writes its first-round report under one name only
       // (review-brief.mjs: second-review.md); any other second-*.md (an old copy, a hand-made file) fills no seat.
       if (firstRoundOnly && n.toLowerCase().startsWith('second-') && n.toLowerCase() !== 'second-review.md') continue;
@@ -624,7 +648,11 @@ function fastRuns(f, make) {
   const out = [];
   let narrowed = false;
   f.suite.focusSides.forEach((s, i) => {
-    const r = narrowRun(markWords(s.test), picked.tests, { cwd: s.cwd, top: f.top, whole: picked.whole });
+    let r = narrowRun(markWords(s.test), picked.tests, { cwd: s.cwd, top: f.top, whole: picked.whole });
+    // 2026-12-20 (1.6.3 item 2): a side whose command is the whole suite has not run before the last review, so no load
+    // record names the tests of the fix: the task's own changed test files are its fast check (a "fixed" answer needs a
+    // passing test after the fix), and the whole command still waits.
+    if (!r.narrowed && (f.suite.wholeSides || [])[i]) r = narrowRun(markWords(s.test), ownTests(f), { cwd: s.cwd, top: f.top });
     const name = sidesOfTask(f.task)[i]?.name || i + 1;
     // 2026-12-12 (Codex review PR 110 F15): a side that cannot be narrowed for sure keeps its whole command in the fast
     // check, beside the sides that are narrowed; it never drops out of it.
@@ -635,30 +663,42 @@ function fastRuns(f, make) {
   return narrowed ? out : [];
 }
 
-// The receipts evidence.mjs wrote that `ran` accepts (the suite, or a side's tests): passed, the same tree before and after.
-function suiteReceipt(dirs, ran, tree) {
-  if (!ran || !tree) return null;
-  for (const dir of dirs) {
-    let names = [];
-    try { names = fs.readdirSync(dir).filter((n) => n.startsWith('check-')); } catch { continue; }
-    for (const n of names) {
-      const r = readJson(path.join(dir, n, 'metadata.json'));
-      if (!r || r.status !== 'passed' || !r.source || r.source.treeBefore !== tree || r.source.treeAfter !== tree) continue;
-      if (ran(r)) return r;
-    }
-  }
-  return null;
+/** The Node test files the task itself added or changed and that are still there, in narrowRun's shape. */
+function ownTests(f) {
+  const from = git(f.top, ['merge-base', f.base, 'HEAD']);
+  const changed = from ? (git(f.top, ['diff', '--name-only', '-z', from.trim(), '--']) || '').split('\0') : [];
+  return changed.filter((x) => x && NODE_TEST(x) && fs.existsSync(path.join(f.top, x))).map((file) => ({ file, names: null }));
 }
 
-// Every receipt of the folders that passed on one unchanged tree, the newest first.
+// The receipts evidence.mjs wrote that `ran` accepts (the suite, or a side's tests): passed, the same tree before and after.
+// 2026-12-20 (second Codex read of PR 117): the newest result decides, as in the gate (trusted.mjs seenReceipts): a run that
+// failed after a pass is due again. A run that was stopped is no result.
+function suiteReceipt(dirs, ran, tree) {
+  if (!ran || !tree) return null;
+  const last = receiptsOf(dirs).find((r) => isResult(r) && r.source && r.source.treeBefore === tree && r.source.treeAfter === tree && ran(r));
+  return last && last.status === 'passed' ? last : null;
+}
+const isResult = (r) => r.status === 'passed' || r.status === 'failed';
+
+// Every receipt of the folders, the newest first; passedReceipts: those that passed on one unchanged tree, with no later
+// failed run of the same command in the same folder on that tree.
 function passedReceipts(dirs) {
+  const seen = new Set();
+  return receiptsOf(dirs).filter((r) => {
+    if (!isResult(r) || !r.source || !r.source.treeBefore || r.source.treeBefore !== r.source.treeAfter) return false;
+    const key = JSON.stringify([programOf(r.executable), r.args, r.cwd, r.source.treeAfter]), first = !seen.has(key);
+    seen.add(key);
+    return first && r.status === 'passed';
+  });
+}
+function receiptsOf(dirs) {
   const out = [];
   for (const dir of dirs) {
     let names = [];
     try { names = fs.readdirSync(dir).filter((n) => n.startsWith('check-')); } catch { continue; }
     for (const n of names) {
       const r = readJson(path.join(dir, n, 'metadata.json'));
-      if (r && r.status === 'passed' && r.source && r.source.treeBefore && r.source.treeBefore === r.source.treeAfter) out.push(r);
+      if (r && typeof r === 'object') out.push(r);
     }
   }
   return out.sort((a, b) => String(b.startedAt || b.endedAt || '').localeCompare(String(a.startedAt || a.endedAt || '')));
@@ -669,22 +709,31 @@ function passedReceipts(dirs) {
  * `tree` for the change since the task's base: suite-choice.mjs suiteCover's answer, or null when it cannot be asked.
  * `receipts`: receipts that passed, as the caller trusts them; `more(tree, same)`: more of them for one tree (the rounds').
  * Which rule wins: this one over "the full suite runs once per task". "Left to CI" is asked first and is unchanged.
+ * 2026-12-20 (Codex attack on PR 117): a chosen run counts only when its own log shows a test that passed and none that
+ * failed (a filter that matches nothing also ends well), and a whole run never when its log shows that none passed. `broken`:
+ * the suite's last whole run, or the last one on this very tree, failed (suiteBroken); then only a whole run that passes
+ * covers it, so a narrower run never hides a failure already seen.
  */
-export function suiteState({ top, task, mark, base, tree, receipts, trees = [], more = () => [] }) {
+export function suiteState({ top, task, mark, base, tree, receipts, trees = [], more = () => [], broken = false }) {
   const words = markWords(mark);
   if (!words.length || !tree) return null;
   const from = git(top, ['merge-base', base, 'HEAD']);
   if (!from) return null;
   const passed = (w, at) => {
-    const same = (r) => ranSuite(r, w, top, task);
+    const whole = JSON.stringify(w) === JSON.stringify(words);
+    const same = (r) => ranSuite(r, w, top, task) && (whole ? !ranNone(r) : ranSome(r));
     return receipts.find((r) => r.source.treeAfter === at && same(r)) || more(at, same)[0] || null;
   };
+  if (broken && !passed(words, tree)) {
+    const choice = { whole: true, why: 'its last whole run failed, so only a whole run that passes clears that', runs: [] };
+    return { done: false, receipts: [], choice, due: [words], line: choiceLine(choice) };
+  }
   // The trees this suite, whole or in part, passed on: only a hint of where to look; `passed` decides.
   const tail = words.slice(1).join(' ');
   const ofSuite = receipts.filter((r) => { const far = remoteWords(r); return (far.length ? far : [r.executable, ...(Array.isArray(r.args) ? r.args : [])]).slice(1).join(' ').includes(tail); });
   // A Node suite after a later fix: the tests the load record of that tree names (rerun-scope.mjs).
   const narrow = (since) => {
-    const picked = affectedTests(top, since);
+    const picked = affectedTests(top, since, { reads: true });
     const r = narrowRun(words, picked.tests, { cwd: suiteDirs(top, task, words).known || top, top, whole: picked.whole });
     return r.narrowed ? { whole: false, why: `${picked.tests.length} test file(s) load a file that changed`, runs: r.runs, tests: picked.tests.map((t) => t.file), files: picked.tests.map((t) => t.file), changed: 1 } : null;
   };
@@ -693,9 +742,39 @@ export function suiteState({ top, task, mark, base, tree, receipts, trees = [], 
   } catch { return null; }
 }
 /** suiteState by the receipts the session shows: its own calls, and the rounds' records beside the scanner's pass. */
-export function seenSuiteState({ top, task, mark, base, tree, runs, passing, launches, trees = [] }) {
+export function seenSuiteState({ top, task, mark, base, tree, runs, passing, launches, trees = [], broken = false }) {
   const more = (at, same) => roundReceipts(seenRounds(runs, { top, tree: at, launches }), at).filter((r) => same(r) && !roundReceiptWhy(r, { passing, runs, same })).map((r) => ({ ...r, fromRound: true }));
-  return suiteState({ top, task, mark, base, tree, receipts: seenReceipts(runs, passing), trees, more });
+  // A whole run that failed on this very tree blocks wherever its record was saved; a later whole run that passes clears it
+  // (suiteState asks for one that the session shows, and seenReceipts drops a pass that failed again).
+  const failed = seenFailures(runs).some((r) => r.source && r.source.treeAfter === tree && ranSuite(r, markWords(mark), top, task));
+  return suiteState({ top, task, mark, base, tree, receipts: seenReceipts(runs, passing), trees, more, broken: broken || failed });
+}
+const ranSome = (r) => { const c = testCount(r); return Boolean(c && c.passed > 0 && c.failed === 0); };
+/** Whether the suite's newest whole run in the receipt folders failed, on any code or on `tree` itself. */
+function suiteBroken(dirs, mark, top, task, tree) {
+  const words = markWords(mark);
+  const whole = receiptsOf(dirs).filter((r) => isResult(r) && ranSuite(r, words, top, task));
+  return [whole[0], whole.find((r) => r.source && r.source.treeAfter === tree)].some((r) => r && r.status === 'failed');
+}
+// The options of a test command that pick no test. A side's command that is the suite's with only these is the whole suite.
+const PICKS_NONE = /^(?:--no-restore|--no-build|--nologo|--no-color|--verbose|--silent|--quiet|-q|--configuration(?:=\w+)?|-c|Release|Debug|(?:-v|--verbosity)(?:[:=]?\w+)?|quiet|minimal|normal|detailed)$/i;
+const PICKS_SOME = /^(?:--filter|--grep|-g|-t|-k|--(?:testNamePattern|test-name-pattern|testPathPatterns?))(?:=|$)/;
+// 2026-12-20 (the live try of 1.6.3): with no suite named (and none left to CI: `ci`), a command that picks no test of its
+// own may be the whole suite, so it counts as it: `next` says how to name the suite, and then the two are told apart.
+function isWholeSuite(side, mark, top, task, ci = '') {
+  const suite = markWords(mark), own = markWords(side.test), picks = (words) => JSON.stringify(words.filter((w) => !PICKS_NONE.test(w)));
+  if (!suite.length) return !ci && !own.some((w) => PICKS_SOME.test(w) || (TEST_FILE.test(w) && !/[*?{]/.test(w)));
+  const home = suiteDirs(top, task, suite).known || top;
+  if (picks(own) === picks(suite) && sameFolder(side.cwd, home)) return true;
+  // `dotnet test` names its project by a file, its folder or the folder it runs in: the same project is the same run.
+  const project = (words, cwd) => {
+    const rest = words.filter((w) => !PICKS_NONE.test(w));
+    if (programOf(rest[0]) !== 'dotnet' || rest[1] !== 'test' || rest.length > 3 || String(rest[2] || '').startsWith('-')) return '';
+    const at = path.resolve(top, String(cwd || '.'), rest[2] || '.');
+    return /proj$/i.test(at) ? path.dirname(at) : at;
+  };
+  const mine = project(own, side.cwd), whole = project(suite, home);
+  return Boolean(mine && whole) && sameFolder(mine, whole);
 }
 
 // A side of the task with its test command as one shell line (task.json keeps the words).
@@ -890,7 +969,7 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
   }
   const receiptDirs = [typeof task.receipts === 'string' && task.receipts ? task.receipts : at('evidence')];
   // 2026-12-13 (Codex re-check r2, PR 110 F4): the suite's receipt ran in the suite's folder, its program by its path (ranSuite).
-  const receipt = suiteReceipt(receiptDirs, suiteMark && ((r) => ranSuite(r, suiteMark, top, task)), tree);
+  const receipt = suiteReceipt(receiptDirs, suiteMark && ((r) => ranSuite(r, suiteMark, top, task) && !ranNone(r)), tree);
   // The time budget of the size (2026-11-30, owner, light path A task 3) and the work minutes the task's timer counted.
   // 2026-12-12 (owner, PR 2 item 6): shown, never enforced: `over` only says the minutes used passed it, for the shown lines;
   // no step, note or stop reads it.
@@ -939,9 +1018,12 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
   // after "go quick"), when no whole run passed here and CI does not run it. `covered`: the chosen tests passed on this tree.
   // With none chosen (only prose or page files a server suite does not read) a side's own tests must have passed.
   const passedHere = !receipt && !ci && suiteMark && tree && !foreign && (pinAtHead || quick) ? passedReceipts(receiptDirs) : null;
-  const choice = passedHere ? suiteState({ top, task, mark: suiteMark, base, tree, receipts: passedHere }) : null;
+  const broken = Boolean(passedHere) && suiteBroken(receiptDirs, suiteMark, top, task, tree);
+  const choice = passedHere ? suiteState({ top, task, mark: suiteMark, base, tree, receipts: passedHere, broken }) : null;
   const covered = Boolean(choice && choice.done && (choice.receipts.length || focused || !focusSides.length));
   const chosen = choice && !choice.done && choice.choice && !choice.choice.whole ? choice.due : [];
+  // No test of the suite is needed: never "nothing chosen, so the whole suite" (second Codex read of PR 117).
+  const none = Boolean(choice && choice.done && !choice.receipts.length);
   // 2026-12-19 (owner, 1.6.3 item 2): what steps.mjs reviewPassed reads: the red check of every side on this code, and why
   // the promise check does not hold on the commit the last review read ('' when it does).
   const redToday = foreign || !sides.length || !Object.values(record?.runs || {}).some((t) => t && Object.values(t).some((x) => x && x.redCheck === true)) ? '' : today || codeFingerprint(top);
@@ -951,12 +1033,17 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
   // The notes matter from the first review on; before it the session log is not read at all.
   let read = { known: false, all: [], reviews: null, transcript: '', passing: [] };
   if (deep || pins.length) { try { const got = sessionNotes(top, dir); read ={ known: Boolean(got && got.known), all: Array.isArray(got?.all) ? got.all.filter(Boolean) : [], reviews: Array.isArray(got?.reviews) ? got.reviews : null, transcript: typeof got?.transcript === 'string' ? got.transcript : '', passing: Array.isArray(got?.passing) ? got.passing : [] }; } catch { /* not known */ } }
-  const all = read.all;
+  const all = read.all, roled = withRoles(lastPin, read.reviews, read.transcript);
+  // 2026-12-20: a finished report that fails the change counts only once its notes are read (open-points.mjs, reviewPassed).
+  // With uncommitted work the notes of now are being fixed, and the reviews are not on this code anyway.
+  let unread = [];
+  if (read.known && pinAtHead && clean && dir && notesTool?.unreadReports) { try { unread = notesTool.unreadReports(dir, Date.parse(lastPin.at), all); } catch { unread = []; } }
   // The other engine's report files count as a seat's report when they are newer than the pin.
   const engine = task.engine || readText(at('engine.txt')).trim() || 'claude';
-  const reports = pins.length && dir ? otherReports(dir, engine) : [];
+  const ofRound = { round: lastPin && lastPin.kind === 'recheck' && Number(lastPin.round) || 0 };
+  const reports = pins.length && dir ? otherReports(dir, engine, false, ofRound) : [];
   // No session scan (a task run natively in Codex): the seats are counted from the report files of the notes folder.
-  const reportFiles = pins.length && dir && !Array.isArray(read.reviews) ? otherReports(dir, engine, true) : [];
+  const reportFiles = pins.length && dir && !Array.isArray(read.reviews) ? otherReports(dir, engine, true, ofRound) : [];
   const isOpen = (n) => !n.state || n.state === 'open';
   let breaks = null;
   try { breaks = JSON.parse(fs.readFileSync(at('breaks.json'), 'utf8')); } catch { /* none, or half written */ }
@@ -1005,7 +1092,7 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
     // 2026-12-07 (speed part 1, the clean walk): only a check after a fix; the first round's "other engine" seat is read
     // from its own report (codex-review.md), so a clean Small task never waited here for a fix report that cannot come.
     otherRead: lastPin && lastPin.kind !== 'full' && Array.isArray(lastPin.seats) && lastPin.seats.some((s) => OTHER_SEAT.test(String(s || ''))) ? bigFixRead(dir, engine, lastPin.round, Date.parse(lastPin.at)) : null,
-    pins, lastPin, pinAtHead, round: pins.filter((p) => p && !p.short).length, reviewReported: pinAtHead && reviewReported(lastPin, read.reviews, reports, reportFiles), reviewSeats: reviewProgress(lastPin, read.reviews, reports, reportFiles),
+    unread, pins, lastPin, pinAtHead, round: pins.filter((p) => p && !p.short).length, reviewReported: pinAtHead && reviewReported(lastPin, roled, reports, reportFiles), reviewSeats: reviewProgress(lastPin, roled, reports, reportFiles),
     // 2026-11-20 (timed task): every proof log of the folder (proof*.log), so the review step names them all.
     proofLogs: dir ? (() => { try { return fs.readdirSync(dir).filter((n) => /^proof.*\.log$/i.test(n)).sort().map((n) => at(n)); } catch { return []; } })() : [],
     promiseWhy,
@@ -1017,7 +1104,7 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
       full: Boolean(tree) && !foreign && Boolean(dir) && fullRunFits(top, readFullRun(top), { tree, inputs: notesInputs(BEFORE_PROOF_FILES.map((n) => at(n))), base, notes: dir }) },
     // run: the exact evidence command of the suite, for the printed steps (2026-11-29, task 4 item 23).
     config: sw,
-    suite: { done: Boolean(receipt || ci || covered), receipt, covered, chosen, choice: choice ? choice.line : '', trees: choice ? [...new Set(passedHere.map((r) => r.source.treeAfter))] : [], ci, ciAnswer, ciJob, mark: suiteMark, from: suiteFrom, ciFrom, run: suiteMark ? suiteRunCommand(receiptDirs, suiteMark, suiteDirs(top, task, markWords(suiteMark)).known || top, clone) : '', focused, focusedEach: focusedEach.map(Boolean), focusTests, focusSides, focusedRun },
+    suite: { done: Boolean(receipt || ci || covered), receipt, covered, chosen, none, narrowed: Boolean(choice && choice.choice && !choice.choice.whole), broken, wholeSides: focusSides.map((s) => isWholeSuite(s, suiteMark, top, task, ci)), choice: choice ? choice.line : '', trees: choice ? [...new Set(passedHere.map((r) => r.source.treeAfter))] : [], ci, ciAnswer, ciJob, mark: suiteMark, from: suiteFrom, ciFrom, run: suiteMark ? suiteRunCommand(receiptDirs, suiteMark, suiteDirs(top, task, markWords(suiteMark)).known || top, clone) : '', focused, focusedEach: focusedEach.map(Boolean), focusTests, focusSides, focusedRun },
     // recheckWait (2026-12-08, review by Codex): the notes a no-behavior answer left waiting for the re-check (notes.mjs
     // RECHECK_WAIT); they hold neither the proof nor the re-check (steps.mjs proofHold).
     notes: { known: read.known, all, open: read.known ? all.filter(isOpen) : [], recheckWait: dir ? ((readJson(at('recheck-wait.json')) || {}).notes || []).filter((w) => w && typeof w === 'object') : [] },
@@ -1081,7 +1168,9 @@ export function nextLines(f, opts = {}) {
   // 2026-12-13 (Codex re-check r4, PR 110 F4): the task's one CI line (suiteInCi) is shown once in `next`: here, when no
   // due step prints it (after the focused tests passed, no suite step is due). A text-only lane runs no suite: no CI line.
   const ciSays = !TEXT_SIZES.includes(f.lane) && f.suite && f.suite.ciAnswer ? f.suite.ciAnswer.line : '';
-  if (ciSays && !shown.some((l) => l.includes(ciSays))) out.push(ciSays);
+  // A due step may print it in the other form (ciLineOf: only the chosen tests run here), which is the same line.
+  const ciNow = ciLineOf(ciSays, Boolean(f.suite && f.suite.narrowed));
+  if (ciSays && !shown.some((l) => l.includes(ciSays) || l.includes(ciLineOf(ciSays, true)))) out.push(ciNow);
   if (!steps.length) out.push('NEXT: nothing is due.');
   return [...out, ...shown];
 }
@@ -1212,7 +1301,7 @@ export async function trustedFacts(f) {
   // command on this tree wins, a direct run's too (run-record.mjs roundReceiptWhy). '' = it counts.
   const roundWhy = (r, same) => roundReceiptWhy(r, { passing: f.session?.passing, runs, same });
   // 2026-12-13 (Codex re-check r2, PR 110 F4): the suite's receipt ran in the suite's folder, its program by its path (ranSuite).
-  const ranTheSuite = (r) => ranSuite(r, f.suite.mark, f.top, f.task);
+  const ranTheSuite = (r) => ranSuite(r, f.suite.mark, f.top, f.task) && !ranNone(r);
   let receipt = tree && f.suite.mark ? seenReceipts(runs, f.session?.passing).find((r) => r.source.treeAfter === tree && ranTheSuite(r)) || null : null;
   const roundSuite = tree && f.suite.mark && !receipt ? fromRounds.find(ranTheSuite) || null : null;
   const suiteWhy = roundSuite ? roundWhy(roundSuite, ranTheSuite) : '';
@@ -1228,7 +1317,7 @@ export async function trustedFacts(f) {
   // 2026-12-19 (owner, 1.6.3 item 4): no whole run here, but the tests chosen for the change passed, as the session shows.
   // With none chosen, a side's own tests stand in (readFacts `covered`).
   const part = !receipt && !f.suite.ci && tree && f.suite.mark && (f.suite.covered || f.suite.choice)
-    ? seenSuiteState({ top: f.top, task: f.task, mark: f.suite.mark, base: f.base, tree, runs, passing: f.session?.passing, launches, trees: f.suite.trees }) : null;
+    ? seenSuiteState({ top: f.top, task: f.task, mark: f.suite.mark, base: f.base, tree, runs, passing: f.session?.passing, launches, trees: f.suite.trees, broken: f.suite.broken }) : null;
   const covered = part && part.done && (part.receipts.length || focused || !sides.length) ? part : null;
   const full = readFullRun(f.top);
   const listsNow = notesInputs(BEFORE_PROOF_FILES.map((n) => path.join(f.notesDir || '.', n)));
@@ -1277,11 +1366,19 @@ export async function readyItems(f) {
   // (reviewReported, read at HEAD): three of four early reviewers reporting after the fix is not the re-check.
   const recheckWhy = f.lastPin && f.lastPin.kind === 'recheck' && !f.reviewReported
     ? `the re-check of round ${f.lastPin.round} has ${f.reviewSeats ? `${f.reviewSeats.have} of ${f.reviewSeats.need}` : 'not every'} seat(s) reported after the fix${f.pinAtHead ? '' : ' (its pin is not HEAD)'}: wait for every one` : '';
-  const reviewDone = f.git.clean && t.review.ok && t.size && t.seats.length > 0 && Array.isArray(f.session?.reviews) && Number.isFinite(t.since) && !t.round.missing.length && !otherWhy && !promiseWhy && !recheckWhy;
+  // 2026-12-20 (Codex, second read of PR 117): a finished report that fails the change holds this list as it holds open-points.mjs.
+  const unreadWhy = (f.unread || []).join('; ');
+  const reviewDone = f.git.clean && t.review.ok && t.size && t.seats.length > 0 && Array.isArray(f.session?.reviews) && Number.isFinite(t.since) && !t.round.missing.length && !otherWhy && !promiseWhy && !recheckWhy && !unreadWhy;
   // "go quick" (owner, light path A task 1): no review ran, so the list has no review and no notes item; the first line of
   // the output says the change was not reviewed.
   if (!f.quick) add('review', reviewDone, reviewDone ? `the review record holds an accepted REVIEW: PASS for HEAD, and each of the ${t.round.need} first-round seat(s) of a ${t.size} change (${t.seats.join(', ')}) has a finished run`
-    : [!f.git.clean ? 'uncommitted or untracked work: no review record can be for this tree' : !t.review.ok ? t.review.why : '', seatsWhy, otherWhy, recheckWhy, promiseWhy].filter(Boolean).join('; '));
+    : [!f.git.clean ? 'uncommitted or untracked work: no review record can be for this tree' : !t.review.ok ? t.review.why : '', seatsWhy, otherWhy, recheckWhy, promiseWhy, unreadWhy].filter(Boolean).join('; '));
+  else {
+    // It skips the reviews only: a failure already known on this code still holds the list.
+    const { openNow } = await import('./open-points.mjs');
+    const known = openNow({ ...f, git: { ...f.git, clean: true } }), all = [...known.points.map((x) => x.line), ...known.run];
+    if (all.length) add('known failures', false, `${all.length} still open on this code: ${all.join('; ')}`);
+  }
   // 2026-12-08 (owner, last fix part 2, A2): "Nothing is added after my go without asking me": a place added since the saved
   // plan (plan-places.mjs) with no owner's words naming it holds this item; it is not a new item, so the count stays.
   // 2026-12-12 (owner, PR 2 item 5, D5): such a place is no longer asked; it holds the item until the builder's safe
@@ -1312,7 +1409,8 @@ export async function readyItems(f) {
   // 2026-12-13 (Codex re-check r4, PR 110 F5): a text-only change runs no suite at all, so it says that, in one line,
   // with no CI line and no "left to CI" (with "no" saved it said both "left to CI" and "the full suite runs here once").
   const textOnly = TEXT_SIZES.includes(t.size);
-  const ciLine = textOnly ? '' : `${cover.line ? ` — ${cover.line}` : ''}${!ci && !CI_SIZES.includes(t.size) && (cover.all || f.suite.ciJob) ? ' (not left to CI: the size of the change cannot be judged now)' : ''}`;
+  const narrowed = !t.receipt && Boolean(t.covered ? t.covered.choice && !t.covered.choice.whole : (f.suite.chosen || []).length);
+  const ciLine = textOnly ? '' : `${cover.line ? ` — ${ciLineOf(cover.line, narrowed)}` : ''}${!ci && !CI_SIZES.includes(t.size) && (cover.all || f.suite.ciJob) ? ' (not left to CI: the size of the change cannot be judged now)' : ''}`;
   const leftTo = textOnly ? TEXT_NO_SUITE : `left to CI: ${ci}`;
   // Review round 2 (H2): left to CI, "ready" asks for what the path ran instead: the focused tests' receipt on this tree,
   // as the gate does (a change with no test command, a text change, has none to ask for).
@@ -1326,6 +1424,7 @@ export async function readyItems(f) {
       : !f.git.tree ? 'uncommitted or untracked work: no receipt can be for this tree'
         : !f.suite.mark ? 'no suite command named: set it with git config sanad.suite "<the full suite command>" (or start --suite)'
           : (f.suite.chosen || []).length ? `${f.suite.choice}; no passing receipt of them on this tree is seen in the session: run ${(f.suite.runs || []).join(' ; ') || 'the commands the suite step prints'}`
+          : f.suite.covered ? `${f.suite.choice}; ${SAVED_NOT_SEEN}${roundWhy}`
           : `no passing receipt of \`${f.suite.mark}\` (from ${f.suite.from}) on this tree is seen in the session${roundWhy}: run it once on this tree, alone: node ${q(`${GATE_DIR}/evidence.mjs`)} --spec <its spec>`) + ciLine);
   // The ticket lines and the places: a whole pre-review run that passed on this tree, with these list files, whose run the
   // session shows (it prints the record's line). The lines file must be there too (a notes file only ever adds a "no").
@@ -1413,7 +1512,7 @@ export function writePrBody(file, block) {
   const shown = file.replace(/\\/g, '/');
   if (!text) {
     fs.writeFileSync(file, ['## What changed and why', '', '<what changed and why, in plain words>', '', '## How it was checked', '', ...block, ''].join('\n'));
-    return `PR TEXT: wrote ${shown} — fill the line in <…> with your words; the evidence block is in it`;
+    return `PR TEXT: wrote ${shown} — fill the line in <…> with your words, with the host's own edit tool (a script's write counts as a code change, and then the review result is not saved); the evidence block is in it`;
   }
   const rows = text.split(/\r?\n/);
   const from = rows.findIndex((l) => /^<!-- sanad-evidence tree=[0-9a-f]* -->$/.test(l.trimEnd()));
@@ -1447,7 +1546,7 @@ function suiteText(f) {
     return `passed on this tree${retiredText}${why}`;
   }
   if (textOnly) return TEXT_NO_SUITE;
-  if (t && !t.override && t.covered && !leftToCi(t.size, cover)) return `${coveredText(t)}${why}`;
+  if (t && !t.override && t.covered && !leftToCi(t.size, cover)) return `${coveredText(t)}${ciLineOf(why, t.covered.choice && !t.covered.choice.whole)}`;
   if (t && !t.override && CI_SIZES.includes(t.size) && !leftToCi(t.size, cover)) return `NOT RUN on this tree${why}`;
   if (t && !t.override && leftToCi(t.size, cover)) return `left to CI: ${f.suite.ciJob || SMALL_CI}${why}`;
   return 'NOT RUN on this tree';
@@ -1484,8 +1583,8 @@ export function evidenceBlock(f) {
     ...words('note').map((w) => `- Decided by the user: ${w}`),
     // 2026-11-29 (owner, task 1): every choice the builder made alone after the go, so the owner can overturn one.
     ...mineLines(f.decisions).map((l) => `- ${l}`),
-    // 2026-12-19 (owner, 1.6.3 item 1): a broken promise he accepted in his own words, on this very code.
-    ...acceptedBreaks(f.notesDir, f.git.headTree).map((d) => `- Known limit, accepted by the user: ${String(d.question || d.point.text).replace(/\s+/g, ' ').slice(0, 260)} — the user said "${String(d.words).trim().slice(0, 200)}"`),
+    // 2026-12-19 (owner, 1.6.3 item 1): a broken promise he accepted in his own words, on this code or on an earlier commit.
+    ...[...acceptedBreaks(f.notesDir, f.git.headTree), ...carriedLimits(f.notesDir, f.git.headTree)].map((d) => `- Known limit, accepted by the user${d.point.tree === f.git.headTree ? '' : ' on an earlier commit'}: ${String(d.question || d.point.text).replace(/\s+/g, ' ').slice(0, 260)} — the user said "${String(d.words).trim().slice(0, 200)}"`),
     EVIDENCE_CLOSE,
   ];
   return lines;

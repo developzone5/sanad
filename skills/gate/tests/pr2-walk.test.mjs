@@ -384,7 +384,7 @@ function walk(t, { size = 'small', web = false, quick = false, interrupt = false
       // The round runs the fix's fast check; once it passed, the note is answered as fixed, its line sent alone, as the
       // notes step says.
       if (/^ROUND: /m.test(out)) round(out);
-      assert.ok(fastCheck, 'the fix round runs its fast check before the note is answered\n' + trace.join('\n'));
+      assert.ok(fastCheck, `the fix round runs its fast check before the note is answered\n${trace.join('\n')}\n--- next:\n${out}`);
       fixed = ok(run(`node ${gate}/notes.mjs answer --repo ${repo} --fixed N1 --what "dueLabel trims a blank date; src/due.test.mjs asserts dueLabel('  ') is No date"`));
       stop(fixed.split('\n').filter((l) => /^NOTE \d+:/.test(l)).join('\n'));
     } else if (id === 'last-round' && /first name the suite command: /.test(out)) {
@@ -429,7 +429,14 @@ function pr2Everywhere(w, { sides = 1, sideIsSuite = false, breaks = false } = {
   // 2026-12-19 (owner, 1.6.3 item 2): with a break plan, its red check starts there in the proof's place (the new tests on
   // the old code and on the fix, no break); the whole proof waits for the last review.
   const together = w.rounds.join('\n').split('\n').filter((l) => /^ROUND TOGETHER: \d+ steps start at once: /.test(l));
-  assert.ok(together.some((l) => (breaks ? /\(red check\)/ : /\(proof\)/).test(l)), `the ${breaks ? 'red check' : 'proof'} starts together with the other checks in one round\n` + together.join('\n') + why);
+  // 2026-12-20 (1.6.3 item 2): a side whose own command is the whole suite is proved with the whole suite, a full run: its
+  // proof waits for the last review. An earlier round says the wait, and no round that still waits for a review runs it.
+  if (sideIsSuite) {
+    const proof = w.rounds.map((r, i) => (/^RUN STEP \d+ \([^)]*\): \$ node \S+\/red-proof\.mjs [^\n]*--log /m.test(r) ? i : -1)).filter((i) => i >= 0);
+    const waited = w.rounds.findIndex((r) => /the whole suite/.test(r) && /last review/.test(r));
+    assert.ok(waited >= 0 && proof.length && proof[0] > waited, `the whole-suite proof waits for the last review (said in round ${waited}, proof in ${proof.join(', ')})\n` + w.rounds.join('\n=====\n') + why);
+    assert.doesNotMatch(w.rounds[proof[0]], /ROUND PAUSE/, 'the proof round is after the review\n' + w.rounds[proof[0]]);
+  } else assert.ok(together.some((l) => (breaks ? /\(red check\)/ : /\(proof\)/).test(l)), `the ${breaks ? 'red check' : 'proof'} starts together with the other checks in one round\n` + together.join('\n') + why);
   if (breaks) assert.ok(!together.some((l) => /\(proof\)/.test(l)), 'no break proof beside the first checks\n' + together.join('\n') + why);
   // D6: the budget (a few milliseconds here) is shown, never a stop; no round limit stops the review.
   assert.doesNotMatch(w.all, /BUDGET REACHED|ROUND LIMIT|past the owner's stop round/, 'no budget stop and no round limit' + why);

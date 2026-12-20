@@ -47,6 +47,57 @@ test('[1.6.3 5] every line is listed with its cover: a check line, a line the ow
   assert.match(ticketCover({ lines: null, check: '' }).errors[0], /^the ticket's lines are missing \(lines\.md\)/);
 });
 
+// 2026-12-20 (Codex attack on PR 117).
+test('[1.6.3 5] a ticket list with a missing number refuses the plan: no line takes the check of another', () => {
+  const got = ticketCover({ lines: 'T1. The list is sorted\nT3. The list can be exported\n', check: '- [T1] newest first\n- [T2] the Arabic plural shows\n- [T3] the file holds every row\n' });
+  assert.deepEqual(got.errors, ['the ticket\'s lines file (lines.md) is not numbered in order: its line 2 is T3. Write it again from the whole ticket, so no line is lost and none takes the check of another']);
+});
+
+// 2026-12-20 (second Codex read of PR 117).
+test('[1.6.3 5] a line lost at the end, or behind a split mark, refuses the plan; a tag of the ticket\'s own is no cover', () => {
+  const check = '- [T1] newest first\n- [T2] the file holds every row\n- [T3] the Arabic plural shows\n';
+  const lost = { lines: 'T1. The list is sorted\nT2. The list can be exported\n', check, ticket: 'The list is sorted.\nThe list can be exported.\nArabic plurals show.\n' };
+  assert.deepEqual(ticketCover(lost).errors, ['the ticket has 3 lines and lines.md holds only 2. Write it again from the whole ticket, so no line is lost and none takes the check of another']);
+  assert.deepEqual(ticketCover({ ...lost, ticket: 'The list is sorted.\nThe list can be exported.\n' }).errors, []);
+  const split = { prs: 2, current: 1, lines: { T1: 1, T2: 1, T3: 2 } };
+  assert.match(ticketCover({ lines: 'T1. The list is sorted\nT3. [set aside: PR 2 of 2] The list can be exported\n', check, split }).errors.join('\n'), /is not numbered in order: its line 2 is T3/);
+  const tag = ticketCover({ lines: 'T1: [CSV] Export orders.\n', check: '- [T1] [CSV] Export orders.\n' });
+  assert.match(tag.errors.join('\n'), /^T1 of the ticket has no cover: .*its check line only repeats the ticket's words/);
+  // A value in brackets is the result to prove, and it is shown.
+  const value = ticketCover({ lines: 'T1. [result] after sorting 3,1,2\n', check: '- [T1] [1,2,3] after sorting 3,1,2\n' });
+  assert.deepEqual([value.errors, value.rows[0].cover], [[], ['[1,2,3] after sorting 3,1,2']]);
+});
+
+test('[1.6.3 5] a check line that only repeats the ticket is no cover; a background mark for that line still is', () => {
+  const lines = 'T1. Support Arabic plurals.\nT2. The school asked for this in May\n', check = '- [T1] Support Arabic plurals.\n- [T2] The school asked for this in May\n';
+  const got = ticketCover({ lines, check, plan: 'T2: background, no check\n' });
+  assert.equal(got.errors.length, 1, got.errors.join('\n'));
+  assert.match(got.errors[0], /^T1 of the ticket has no cover: "Support Arabic plurals\.?" \(its check line only repeats the ticket's words\)\. /);
+  assert.deepEqual(got.rows.map((r) => r.cover), [[], ['background, nothing to prove: your yes leaves it out']]);
+  // Beside a real check line, the repeated one is left out; a text-only change has no check lines to write.
+  assert.deepEqual(ticketCover({ lines, check: `${check}- [T1] 3 shows the plural word\n`, plan: 'T2: background, no check\n' }).rows[0].cover, ['3 shows the plural word']);
+  assert.deepEqual(ticketCover({ lines, check, textOnly: true }).errors, []);
+});
+
+test('[1.6.3 5] a line of another PR shows its check line too', () => {
+  const lines = 'T1. The list is sorted\nT2. [set aside: PR 2 of 2] The list can be exported\n', split = { prs: 2, current: 1, lines: { T1: 1, T2: 2 } };
+  assert.deepEqual(ticketCover({ lines, split, check: '- [T1] newest first\n- [set aside: PR 2 of 2] [T2] the file holds every row\n' }).rows[1].cover, ['in PR 2 of 2: the file holds every row']);
+  assert.deepEqual(ticketCover({ lines, split, check: '- [T1] newest first\n' }).rows[1].cover, ['in PR 2 of 2; its check line is not written yet']);
+});
+
+test('[1.6.3 3] on a split task the size shown is the current PR\'s own: a record of another PR or another branch is none', () => {
+  const dir = path.join(root, 'split'), repo = path.join(dir, 'repo'), notes = path.join(dir, 'notes');
+  fs.mkdirSync(notes, { recursive: true });
+  const git = (...a) => { const r = spawnSync('git', ['-C', repo, ...a], { encoding: 'utf8', windowsHide: true }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+  spawnSync('git', ['init', '-q', '-b', 'pr-two', repo], { windowsHide: true });
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n'); git('add', 'a.txt'); git('commit', '-qm', 'base');
+  fs.writeFileSync(path.join(notes, 'task.json'), JSON.stringify({ repo }));
+  const line = (rec) => { assert.equal(typeof planStopTool.planSize, 'function', 'plan-stop.mjs exports planSize'); return planStopTool.planSize((name) => (name === 'size-pr2.json' ? JSON.stringify(rec) : name === 'task.json' ? JSON.stringify({ repo }) : null), { current: 2 }); };
+  const rec = { saved: 'medium', why: 'database query shape', pr: 2, branch: 'pr-two', head: git('rev-parse', 'HEAD') };
+  assert.equal(line(rec), '▸ size: medium — database query shape');
+  for (const other of [{ pr: 1 }, { branch: 'pr-one' }, { head: 'a'.repeat(40) }]) assert.equal(line({ ...rec, ...other }), '', JSON.stringify(other));
+});
+
 test('[1.6.3 5] the printed plan shows every ticket line with its cover, and refuses one with none', () => {
   const notes = path.join(root, 'notes');
   fs.mkdirSync(notes, { recursive: true });

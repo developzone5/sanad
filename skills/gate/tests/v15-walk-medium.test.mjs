@@ -90,7 +90,8 @@ function runPrinted(line, fill = {}) {
   return tool(script, w.slice(2));
 }
 const TICKET = 'The order limit comes from the ORDER_LIMIT setting.';
-const TITLE = '[C1] the order limit comes from the ORDER_LIMIT setting';
+const CHECK = 'With ORDER_LIMIT set to 25 the limit is 25, no longer the fixed 10';
+const TITLE = '[C1]the order limit comes from the ORDER_LIMIT setting';
 
 test('[1.5.0 1, 5, 11, 14, 38] a medium task walks from the plan stop to "ready": the plan\'s fixed shape with ADDED BY ME, WHAT THIS CHANGE RESTS ON and the one QUESTION, the end-list note in four plain lines, and try-it before the push check', () => {
   // A repository on its base branch, its CI answer saved (the owner said yes) and the engine set, so nothing is asked.
@@ -114,6 +115,11 @@ test('[1.5.0 1, 5, 11, 14, 38] a medium task walks from the plan stop to "ready"
   write(`${notes}/design.md`, 'orderLimit reads the new required setting ORDER_LIMIT; .env.example names it.\nIts callers stay as they are.\nNo new file.\nNOT: a fixed number in the code — it cannot differ per server\n');
   const startDone = ok(tool('sanad.mjs', ['start', '--repo', repo, '--notes', notes, '--names', 'orderLimit']), 'start --names');
   assert.match(startDone, /^START DONE: /m, startDone);
+  // The start seeds each check line with the ticket's own words; the plan is refused until the line says the result that
+  // proves it (2026-12-20, Codex attack on PR 117).
+  const checks = fs.readFileSync(`${notes}/check.md`, 'utf8');
+  assert.ok(checks.includes(TICKET), checks);
+  write(`${notes}/check.md`, checks.replace(TICKET, CHECK));
   write(`${notes}/siblings-report.md`, 'SIBLINGS: none\nSAME JOB: none\nDESIGN: agree — one place reads the limit\n');
   ok(tool('siblings.mjs', ['--record', `${notes}/siblings-report.md`, '--notes', notes]), 'second look record');
   out = next();
@@ -180,7 +186,7 @@ test('[1.5.0 1, 5, 11, 14, 38] a medium task walks from the plan stop to "ready"
     'WHAT BREAKS ON DEPLOY', 'a server without the setting refuses every order', 'NOT CHECKED', '1 thing the change depends on is not checked',
     'who sets the setting on each server (+2 more in the full plan)', 'ADDED BY ME (NEEDS YOUR YES)', 'nothing',
     'MY RECOMMENDATIONS', 'add the setting to the example file? I recommend yes',
-    'EVERY LINE OF THE TICKET, AND HOW IT IS COVERED', `T1. ${TICKET} → ${TICKET}`,
+    'EVERY LINE OF THE TICKET, AND HOW IT IS COVERED', `T1. ${TICKET} → ${CHECK}`,
     'Reply yes to all, or name the section to change']);
   assert.equal(slash(shortPlan[shortPlan.length - 1]), slash(path.resolve(`${notes}/plan-full.md`)));
   assert.match(fs.readFileSync(`${notes}/plan-full.md`, 'utf8'), /- whether a test server has it/);

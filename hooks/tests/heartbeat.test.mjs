@@ -114,3 +114,28 @@ test('the command line: exit 0 alive, 1 dead, 2 misuse', () => {
     assert.equal(run('nonsense'), 2);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+// 2026-12-20 (owner, 1.6.3): exit 1 is also how Node ends on an error of its own, so a script acts on the word DEAD.
+test('the command line prints DEAD for a dead lock only: alive, misuse and an error never print it', () => {
+  const dir = tmp();
+  try {
+    const file = path.join(dir, 'lock.json');
+    fs.writeFileSync(file, '{}');
+    const run = (args, node = []) => spawnSync(process.execPath, [...node, libFile, ...args], { encoding: 'utf8' });
+    assert.equal(run(['fresh', file]).stdout, '');
+    assert.equal(run(['nonsense']).stdout, '');
+    const broken = path.join(dir, 'broken.cjs');
+    fs.writeFileSync(broken, "throw new Error('no memory');\n");
+    const failed = run(['fresh', file], ['--require', broken]);
+    assert.deepEqual([failed.status, failed.stdout], [1, ''], 'an error ends with the same exit 1, without the word');
+    // 2026-12-20 (Codex, second read of PR 117): a lock file that cannot be read at this moment is no dead lock; one that is gone is.
+    const busy = path.join(dir, 'busy.cjs');
+    fs.writeFileSync(busy, `const fs = require('fs'), real = fs.statSync;\nfs.statSync = (f, ...a) => { if (String(f).endsWith('lock.json')) throw Object.assign(new Error('busy'), { code: 'EBUSY' }); return real(f, ...a); };\n`);
+    const held = run(['fresh', file], ['--require', busy]);
+    assert.deepEqual([held.status, held.stdout], [0, '']);
+    assert.equal(run(['fresh', path.join(dir, 'gone.json')]).stdout, 'DEAD\n');
+    const old = new Date(Date.now() - DEAD_MS - 2000);
+    fs.utimesSync(file, old, old);
+    assert.equal(run(['fresh', file]).stdout, 'DEAD\n');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

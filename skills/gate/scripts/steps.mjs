@@ -17,6 +17,7 @@ import { readLinked, linkedLines } from './linked-tickets.mjs';
 import { repoKey, recordFile } from './project.mjs';
 import { roleModel } from './models.mjs';
 import { declineList, MARKER_RULE } from './browser-check.mjs';
+import { ciLineOf } from './suite-choice.mjs';
 
 export const LANES = ['text', 'small', 'medium', 'big'];
 // 2026-12-12 (owner, PR 2 item 6): "Budgets are shown, never enforced." The stop round (sanad.stopRound, DEFAULT_STOP_ROUND,
@@ -149,17 +150,31 @@ export function reopensRound(n) {
  * round's partial break proof (D4) and over the early page suite (item 23). What still starts together beside the reviews:
  * the checks before the proof, the tests of the changed code, and the check that the new tests fail on the old code (on a
  * path without the break plan that check is the whole proof: one run of the changed tests, as before).
+ * 2026-12-20 (Codex attack on PR 117): as "ready" asks it (open-points.mjs): not while the other engine still reads a large
+ * fix (f.otherRead false), or a finished report that fails the change has notes this session has not read (f.unread).
  */
 export function reviewPassed(f) {
   if (f.quick) return true;
   if (!f.pinAtHead || !f.reviewReported || !f.notes || !f.notes.known || f.promiseWhy) return false;
+  if (f.otherRead === false || (Array.isArray(f.unread) && f.unread.length)) return false;
   const owner = new Set(waitsForOwner(f).map((n) => n.n));
   return !f.notes.open.some((n) => n && !owner.has(n.n));
 }
 export const FINALS_WAIT = 'the whole proof and the full suite wait for the last review: they run once, on the final commit, after it passes with no fix open; until then only the tests of the changed code run';
 const finalsWait = (f) => ({ text: f.promiseWhy && f.pinAtHead && f.reviewReported ? `${FINALS_WAIT}. The promise check has not passed on this commit: ${f.promiseWhy}` : FINALS_WAIT, plain: true });
+// 2026-12-20 (Codex attack on PR 117): a side whose own test command is the suite's (sanad.mjs fillSpecs gives both one
+// spec) ran the whole suite before the last review, as "the tests of the changed code", and twice more as its red check.
+// Until the review passed (reviewPassed) such a side waits, with one line that says how to name a narrower command.
+// The second read: a side whose command adds only options that pick no test (f.suite.wholeSides) is the whole suite too.
+// The live try: so is one that may be it, while no suite command is named.
+const isSuite = (f, i) => Boolean(f.suite) && (Boolean(f.suite.run) && (f.suite.focusedRuns || [])[i] === f.suite.run || (f.suite.wholeSides || [])[i] === true);
+const wholeSide = (f, i) => !reviewPassed(f) && isSuite(f, i);
+const UNREAD = (f) => (f.unread || []).map((said) => `the report ${said}`);
+const narrowSides = (c, f) => sidesOf(c).filter((s, i) => !wholeSide(f, i));
+const wholeWaits = (c, f) => sidesOf(c).filter((s, i) => wholeSide(f, i)).map((s) => `the tests and the proof of ${s.name || 'tests'} wait for the last review: ${f.suite.mark ? `its test command is the whole suite (${s.test}). To run them now, name` : `no suite command is named, so its test command (${s.test}) may be the whole suite. To run them now, name the suite: ${tool(c, 'sanad.mjs')} start --repo ${p(c.repo)} --notes ${p(c.notes)} --suite "<the full suite command>" — and when they are the same, name`} the command of the changed test files: ${tool(c, 'sanad.mjs')} start --repo ${p(c.repo)} --notes ${p(c.notes)} --side ${s.name || '<name>'} -- <test command for the changed test files>`);
+const wholeWaitLines = (c, f) => wholeWaits(c, f).map((text) => ({ text, plain: true }));
 // The red check of each side: the new tests on the old code and on the fix, no break (red-proof.mjs --red-check).
-const redLines = (c) => sidesOf(c).map((s) => ({ text: redLine(c, s) }));
+const redLines = (c, f) => narrowSides(c, f).map((s) => ({ text: redLine(c, s) }));
 
 // A side's proof line. On a path without the break plan
 // (`breaks` false) it is the one-run proof: the old code red and the fix green, every new test red on the old code.
@@ -260,7 +275,7 @@ export const waitStatusText = (c, job, mark) => {
   const wait = `${tool(c, 'wait-job.mjs')} "<its output file>" --job ${job} --repo ${p(c.repo)}`;
   return `waiting on it: ${mark ? `right after you start it, note its start once: ${wait} --started; then ` : ''}each time you wait, run ${wait} (Bash timeout 600000; run it again while it says the job still runs); ${NO_FOREGROUND_WAIT}. Past one minute of waiting each call prints one WAITING line (what it waits for, since when, how long it took last time), and a SLOW line with the one command to look at it once it has run twice its last time: show the WAITING line as your one progress line and update it in place each minute, never as a new line. Nothing is stopped by it`;
 };
-const ciLine = (f) => (!textLane(f) && f.suite.ciAnswer && f.suite.ciAnswer.line ? [{ text: f.suite.ciAnswer.line, plain: true }] : []);
+const ciLine = (f) => (!textLane(f) && f.suite.ciAnswer && f.suite.ciAnswer.line ? [{ text: ciLineOf(f.suite.ciAnswer.line, chosenRuns(f) || f.suite.none), plain: true }] : []);
 // 2026-12-16 (Codex review PR 113, family 3): the old-failure credit is gone. A failing suite stays failed, as on main.
 export const OLD_FAILURE_STEP = () => 'if the suite fails: it stays failed and blocks, whichever test fails; fix it, then run it again';
 // 2026-12-17 (owner, D3 of the task after 1.6.0): "twice in this run the session tried to edit a file with a shell command
@@ -271,10 +286,13 @@ export const EDIT_TOOL_ONLY = 'change a tracked file only with the Edit tool (a 
 export const PARTS_WHY = `only when the plan has more than one part (a PR, or a piece of one): give each part the files it touches, from the places list; show its ▸ parts line to the owner as it is and ask nothing; start each part of "running now" at once, each in its own git work tree (the START PART line), and a waiting part only once the part it waits for has its commit: after each part's commit run it again with --done "<the parts with a commit, the newest last>"; ${NO_FOREGROUND_WAIT}`;
 const suiteLines =(c, f) => (f.suite.ci
   ? [...ciLine(f), { text: textLane(f) ? TEXT_NO_SUITE : `left to CI: ${f.suite.ci}`, plain: true },
-    ...(f.suite.focused ? [] : [{ text: `the focused tests, once, through the evidence helper, on this tree: ${f.suite.focusedRun || `first name the test command: ${tool(c, 'sanad.mjs')} start --repo ${p(c.repo)} --notes ${p(c.notes)} --side <name> -- <test command>`}`, plain: true },
+    ...(f.suite.focused ? [] : wholeWaits(c, f).length ? wholeWaitLines(c, f) : [{ text: `the focused tests, once, through the evidence helper, on this tree: ${f.suite.focusedRun || `first name the test command: ${tool(c, 'sanad.mjs')} start --repo ${p(c.repo)} --notes ${p(c.notes)} --side <name> -- <test command>`}`, plain: true },
       { text: `its receipt goes in ${note(c, 'evidence')} (the spec's outputRoot)`, plain: true }])]
   // 2026-12-19 (owner, 1.6.3 item 2): not before the last review has passed (reviewPassed).
   : !reviewPassed(f) ? [...ciLine(f), finalsWait(f)]
+  // No test of the suite reads this change: only the side's own tests are still due.
+  : f.suite.none ? [...ciLine(f), { text: f.suite.choice, plain: true }, { text: 'say that choice to the owner in one line', plain: true },
+    ...(f.suite.focused ? [] : (f.suite.focusedRuns && f.suite.focusedRuns.length ? f.suite.focusedRuns : f.suite.focusedRun ? [f.suite.focusedRun] : []).map((text) => ({ text })))]
   : [...ciLine(f),
     // 2026-12-19 (owner, 1.6.3 item 4): which tests of the suite run, and why, in one line (suite-choice.mjs).
     ...(f.suite.choice ? [{ text: f.suite.choice, plain: true }, { text: 'say that choice to the owner in one line', plain: true }] : []),
@@ -295,7 +313,7 @@ const suiteLines =(c, f) => (f.suite.ci
     ...(f.suite.mark ? suiteRuns(f).map((text) => ({ text })) : [])]);
 // The suite's commands due now: the chosen ones (sanad.mjs fillSpecs, f.suite.runs), else the whole suite's.
 const chosenRuns = (f) => Boolean(f.suite.mark && Array.isArray(f.suite.runs) && f.suite.runs.length);
-const suiteRuns = (f) => (chosenRuns(f) ? f.suite.runs : f.suite.run ? [f.suite.run] : []);
+const suiteRuns = (f) => (f.suite.none ? [] : chosenRuns(f) ? f.suite.runs : f.suite.run ? [f.suite.run] : []);
 
 // The three steps that failed most in test 4, before the checks (2026-11-25): the places list refreshed for the changed
 // code, one commit, and each test tagged with its check line and quoting its ticket line.
@@ -444,7 +462,7 @@ const planChatLines = (c) => [
 ];
 // 2026-12-16 (Codex review PR 113, family 22): the plan stop is printed after the rests-on and promises checks (--plan), and
 // plan-stop.mjs runs both itself on the files as they are now: it prints nothing while one of them does not pass.
-const planStopLines = (c) => withNote({ text: `${tool(c, 'plan-stop.mjs')} show --notes ${p(c.notes)}` }, 'send exactly the lines it prints and nothing else: the size with its one-line reason first, each section with at most two lines, then every requirement line of the ticket with how it will be covered (it makes both itself; a ticket line with no check refuses the plan), "nothing" for an empty one, the reply line, the full plan file\'s path, then the plan question "Go with this plan?", which it saves for the plan, so his short yes answers it; it writes that file with the rest. It refuses, and names what is missing, while plan.md lacks a heading or the rests-on or promises check above does not pass');
+const planStopLines = (c) => withNote({ text: `${tool(c, 'plan-stop.mjs')} show --notes ${p(c.notes)}` }, 'send exactly the lines it prints and nothing else, under the LANE line when the size command printed one: the size with its one-line reason first, each section with at most two lines, then every requirement line of the ticket with how it will be covered (it makes both itself; a ticket line with no check refuses the plan), "nothing" for an empty one, the reply line, the full plan file\'s path, then the plan question "Go with this plan?", which it saves for the plan, so his short yes answers it; it writes that file with the rest. It refuses, and names what is missing, while plan.md lacks a heading or the rests-on or promises check above does not pass');
 
 // 2026-12-15 (owner, 1.5.0 item 38): the section "What this change rests on" is the planner's own plain lines in
 // <notes>/rests-on.md; rests-on.mjs checks only that it is there, that every line has one of the two marks, and that no
@@ -586,7 +604,7 @@ export const STEPS = [
       // 2026-12-09 (owner, sanad.quickUpTo): the plan's first line is the lane, as the size command prints it.
       // 2026-12-12 (Codex review PR 111 F25): the reply follows the developer's language (PR 3 item 4: Arabic is simple
       // Arabic, no English inside a sentence). Only the machine label `LANE:` and the answer words stay as printed.
-      { text: 'the plan\'s first line is the LANE line the size command printed (Small and Medium: the lane it recommends and why, or the quick lane the owner\'s sanad.quickUpTo took): keep its `LANE:` label as it is, and say the recommendation and its reason in the developer\'s language (Arabic: simple Arabic, no English inside a sentence); the owner still answers with one word: "go", or "go quick" (also "quick" alone)', plain: true },
+      { text: 'the plan\'s first line, above the lines plan-stop.mjs prints, is the LANE line the size command printed (Small and Medium: the lane it recommends and why, or the quick lane the owner\'s sanad.quickUpTo took): keep its `LANE:` label as it is, and say the recommendation and its reason in the developer\'s language (Arabic: simple Arabic, no English inside a sentence); the owner still answers with one word: "go", or "go quick" (also "quick" alone)', plain: true },
       // 2026-11-29 (owner, task 1): one stop before code. 2026-12-08 (owner, install-scope part 2, rule 2): every change
       // beyond the ticket is named in the plan, in one list.
       // 2026-12-12 (owner, PR 2 item 5, D5: "No question in the middle of a task: questions come at the plan stop only"):
@@ -673,9 +691,9 @@ export const STEPS = [
         '(7) no test or check that makes a future change by other people fail unless they update a list, a snapshot or a count (a pinned list of every route, say), unless the plan\'s ADDED BY ME list named it with its ASKS OF THE TEAM line and the owner said yes to it; a test that covers new code by reading the code itself is fine', plain: true }] },
   { id: 'new-tests-once', loop: 'Step 3, item 2', lanes: CODE, beside: 'commit',
     done: (f) => f.git.ahead > 0 && f.git.clean,
-    lines: (c) => [
+    lines: (c, f) => [
       ...sideLines(c),
-      ...sidesOf(c).map((s) => ({ text: `cd ${p(s.cwd || c.repo)} && ${directTest(c, s)}` })),
+      ...narrowSides(c, f).map((s) => ({ text: `cd ${p(s.cwd || c.repo)} && ${directTest(c, s)}` })), ...wholeWaitLines(c, f),
       { text: 'suggestion, not measured: run the new tests once on the fixed code before the commit', plain: true },
     ] },
   { id: 'commit', loop: 'Step 3, item 3', lanes: ALL,
@@ -717,8 +735,8 @@ export const STEPS = [
       // D1 (2026-12-12): the checks before the proof that have not passed here run beside the proof, in the same round.
       const beside = f.checks && f.checks.beforeProof === false ? [{ text: preReview(c, ' --before-proof') }] : [];
       // 2026-12-19 (owner, 1.6.3 item 2): with a break plan, only the red check until the last review passed; then the whole proof.
-      if (!hold && breakPlan(f) && !reviewPassed(f)) return [...beside, ...(f.proof.redCheck ? [] : redLines(c)), finalsWait(f)];
-      if (!hold) return [...beside, ...(lateBreaks(f) && f.pins.length ? breakLines(c) : []), ...(oldStuck(f) ? oldBlockLines(c, f) : sidesOf(c).map((s) => ({ text: proofLine(c, s, breakPlan(f)) })))];
+      if (!hold && breakPlan(f) && !reviewPassed(f)) return [...beside, ...(f.proof.redCheck ? [] : redLines(c, f)), ...wholeWaitLines(c, f), finalsWait(f)];
+      if (!hold) return [...beside, ...(lateBreaks(f) && f.pins.length ? breakLines(c) : []), ...(oldStuck(f) ? oldBlockLines(c, f) : narrowSides(c, f).map((s) => ({ text: proofLine(c, s, breakPlan(f)) }))), ...wholeWaitLines(c, f)];
       // The way on is printed too (re-check, 2026-11-23: at a pinned commit the checks step is over, so only this step
       // can name the command that opens the proof).
       return [{ text: `the proof waits: ${hold}`, plain: true }, ...(f.checks && f.checks.beforeProof === false ? [{ text: preReview(c, ' --before-proof') }] : [])];
@@ -743,8 +761,10 @@ export const STEPS = [
   { id: 'notes', loop: 'Step 3.5, item 4', lanes: ALL, unknown: (f) => !f.notes.known,
     // 2026-11-29 (owner, task 1): done when every open note waits for the owner's words; those are asked once, at the end.
     // A note a no-behavior answer left waiting for the re-check is answered too, until the re-check reports (2026-12-08).
-    done: (f) => f.notes.known && f.notes.open.filter((n) => !waitsForRecheck(f, n)).length === waitsForOwner(f).filter((n) => !waitsForRecheck(f, n)).length,
+    // 2026-12-20 (second Codex read of PR 117): a failing report whose notes are not settled is named here first.
+    done: (f) => f.notes.known && !UNREAD(f).length && f.notes.open.filter((n) => !waitsForRecheck(f, n)).length === waitsForOwner(f).filter((n) => !waitsForRecheck(f, n)).length,
     lines: (c, f) => [
+      ...UNREAD(f).map((text) => ({ text, plain: true })),
       { text: `${tool(c, 'notes.mjs')} list --open --repo ${p(c.repo)}` },
       // 2026-12-15 (owner, 1.5.0 item 15): after a review the chat shows, unasked, how many findings, how many distinct
       // problems, and which are fixed now and which moved: the REVIEW SUMMARY lines at the end of list, one plain line each.
@@ -779,8 +799,8 @@ export const STEPS = [
           // 2026-12-15 (owner, 1.5.0 item 39): the report of what this fix can affect, before its proof (scopeLine).
           ...(scopeLine(c, f) ? withNote({ text: scopeLine(c, f) }, SCOPE_WHY) : []),
           // Review round 2 (H1): a text change with no proof step gets no proof in its fix round either.
-          ...(noProofStep(f) ? [] : breakPlan(f) ? [...(f.proof.redCheck ? [] : redLines(c).flatMap((l) => withNote(l, 'the new tests again: red on the old code, green on the fixed code; no break runs now'))), finalsWait(f)]
-            : sidesOf(c).flatMap((s) => withNote({ text: proofLine(c, s, false) }, 'the one-run proof again, on the fixed code'))),
+          ...(noProofStep(f) ? [] : breakPlan(f) ? [...(f.proof.redCheck ? [] : redLines(c, f).flatMap((l) => withNote(l, 'the new tests again: red on the old code, green on the fixed code; no break runs now'))), ...wholeWaitLines(c, f), finalsWait(f)]
+            : [...narrowSides(c, f).flatMap((s) => withNote({ text: proofLine(c, s, false) }, 'the one-run proof again, on the fixed code')), ...wholeWaitLines(c, f)]),
           // 2026-12-15 (owner, 1.5.0 item 44): while the early review still reads, its re-check waits for its report; then
           // the change since its pin goes back to it as the re-check's diff only.
           earlyReading(f) ? { text: EARLY_WAIT(f), plain: true } : { text: brief(c, f, '--recheck') },
@@ -797,11 +817,11 @@ export const STEPS = [
       const hold = noProofStep(f) || proofDone(f) ? '' : proofHold(f, { notes: true });
       // 2026-12-19 (owner, 1.6.3 item 2): the round starts once the re-check has passed. Until then the red check and the wait;
       // the suite comes after the proof, never beside it.
-      if (!hold && !reviewPassed(f) && (breakPlan(f) && !noProofStep(f) && !proofDone(f) || !f.suite.done)) return [
+      if (!hold && !reviewPassed(f) && (breakPlan(f) && !noProofStep(f) && !proofDone(f) || !f.suite.done || wholeWaits(c, f).length)) return [
         ...(f.checks && f.checks.beforeProof === false ? [{ text: preReview(c, ' --before-proof') }] : []),
-        ...(breakPlan(f) && !noProofStep(f) && !proofDone(f) ? [...(lateBreaks(f) ? breakLines(c) : []), ...(f.proof.redCheck ? [] : redLines(c))]
-          : noProofStep(f) || proofDone(f) ? [] : sidesOf(c).map((s) => ({ text: proofLine(c, s, false) }))),
-        finalsWait(f),
+        ...(breakPlan(f) && !noProofStep(f) && !proofDone(f) ? [...(lateBreaks(f) ? breakLines(c) : []), ...(f.proof.redCheck ? [] : redLines(c, f))]
+          : noProofStep(f) || proofDone(f) ? [] : narrowSides(c, f).map((s) => ({ text: proofLine(c, s, false) }))),
+        ...wholeWaitLines(c, f), finalsWait(f),
       ];
       return [
         ...(noProofStep(f) || proofDone(f) ? [] : hold ? [{ text: `the proof waits: ${hold}`, plain: true }, ...(f.checks && f.checks.beforeProof === false ? [{ text: preReview(c, ' --before-proof') }] : [])] : [...(f.checks && f.checks.beforeProof === false ? [{ text: preReview(c, ' --before-proof') }] : []), ...(lateBreaks(f) ? breakLines(c) : []), ...(oldStuck(f) ? oldBlockLines(c, f) : sidesOf(c).map((s) => ({ text: proofLine(c, s, breakPlan(f)) })))]),
@@ -823,7 +843,8 @@ export const STEPS = [
     // names the full checks itself (the gate reads their whole run).
     // 2026-12-07 (owner, speed part 3 tasks 1 and 3): the gate types no result and loads no skill file: its verdict and the
     // ready list are one command, printed in the next step, which reads every result from the records.
-    lines: (c, f) => [...(f && f.quick ? [{ text: preReview(c) }] : []), ...suiteLines(c, f), { text: 'the gate and ready are one command, in the next step: it reads every result from the records (you type none) and prints the last steps', plain: true }] },
+    // 2026-12-20 (Codex attack on PR 117): once the chosen tests, or the suite, passed on this tree, it is not printed again.
+    lines: (c, f) => [...(f && f.quick ? [{ text: preReview(c) }] : []), ...(f.suite.covered || f.suite.receipt ? [{ text: `the suite's tests passed on this tree${f.suite.choice ? `: ${f.suite.choice}` : ''}`, plain: true }] : suiteLines(c, f)), { text: 'the gate and ready are one command, in the next step: it reads every result from the records (you type none) and prints the last steps', plain: true }] },
   { id: 'ready', loop: 'Step 5', lanes: ALL,
     done: (f) => f.pushed === true,
     lines: (c, f) => [
@@ -1033,7 +1054,7 @@ export function due(f) {
 // { lines: [{ step, text, chain? }], pause, waits }. Lines with no chain run first, in order; then every chain starts at
 // once, each running its own lines in order (run-steps.mjs).
 export function roundPlan(c, f) {
-  const lines = [], waits = [];
+  const lines = [], waits = [], says = [];
   const add = (step, text, chain = '') => { if (text && !lines.some((l) => l.text === text)) lines.push(chain ? { step, text, chain } : { step, text }); };
   for (const l of installLines(f)) if (!l.plain) add('packages', l.text);
   if (!(f.git.ahead > 0 && f.git.clean) || f.git.foreign) {
@@ -1053,9 +1074,10 @@ export function roundPlan(c, f) {
   // Each side whose tests have no passing receipt on this tree (review, 2026-12-07: a page receipt must not skip the
   // server's tests). Without the per-side facts, as before: all of them, unless one passed. The test machine's sync runs
   // first, alone, so no run there starts on the clone before it is synced.
-  const tests = (chain = '') => {
+  // `held`: a side whose command is the whole suite waits for the last review (wholeSide).
+  const tests = (chain = '', held = false) => {
     const each = Array.isArray(f.suite.focusedEach) ? f.suite.focusedEach : null;
-    const due = (f.suite.focusedRuns || []).filter((r, i) => (each ? !each[i] : !f.suite.focused));
+    const due = (f.suite.focusedRuns || []).filter((r, i) => !(held && wholeSide(f, i)) && (each ? !each[i] : !f.suite.focused));
     if (!due.length) return;
     if (f.suite.sync) add('tests', f.suite.sync);
     // 2026-12-12 (Codex review PR 110 F14): the due test commands shared one chain, so a failing first command dropped
@@ -1063,6 +1085,8 @@ export function roundPlan(c, f) {
     // (evidence.mjs) still runs them one at a time.
     due.forEach((r, i) => add('tests', r, chain && i ? `${chain} ${i + 1}` : chain));
   };
+  // The fix's fast runs (sanad.mjs fastRuns keeps a side it cannot narrow whole), without the whole suite before its time.
+  const fastOf = () => (Array.isArray(f.suite.fastRuns) ? f.suite.fastRuns : []).filter((r) => !(f.suite.focusedRuns || []).some((x, i) => x === r && wholeSide(f, i)));
   // The builder's own read of this commit, and every note of the round fixed: before the review and the proof. On a fix
   // commit whose notes are still open, the tests run: a `fixed` answer needs a passing test after the fix. The checks
   // before the proof run meanwhile.
@@ -1074,14 +1098,16 @@ export function roundPlan(c, f) {
     // (sanad.mjs fastRuns), when they can be named for sure; else each side's whole command, as before. The whole command
     // still runs once on the final tree for the gate's receipt.
     if (f.pins.length && !f.pinAtHead && f.selfRead === f.git.head && f.notes.open.length) {
-      const fast = Array.isArray(f.suite.fastRuns) ? f.suite.fastRuns : [];
+      // 2026-12-20 (second Codex read of PR 117): never a side whose command is the whole suite; the line says how to name a
+      // narrower one (wholeWaits).
+      const fast = fastOf();
       const each = Array.isArray(f.suite.focusedEach) ? f.suite.focusedEach : null;
       const anyDue = (f.suite.focusedRuns || []).some((r, i) => (each ? !each[i] : !f.suite.focused));
-      if (!fast.length || !anyDue) tests();
+      if (!fast.length || !anyDue) { tests('', true); if (anyDue) waits.push(...wholeWaits(c, f)); }
       // 2026-12-15 (owner, 1.5.0 item 39): the report of what the fix can affect comes first (scopeLine).
       else { add('rerun scope', scopeLine(c, f)); if (f.suite.sync) add('tests', f.suite.sync); for (const r of fast) add('tests', r); }
     }
-    return { lines, pause: '', waits: [`the round waits: ${hold}`] };
+    return { lines, pause: '', waits: [`the round waits: ${hold}`, ...waits] };
   }
   // Open notes on this very commit, after its review reported: a fix comes first, so nothing more runs on it.
   // 2026-12-08 (B4, review by Codex): a note that waits for the owner's end list is no fix: it holds nothing here, or a
@@ -1089,6 +1115,7 @@ export function roundPlan(c, f) {
   const owner = new Set(waitsForOwner(f).map((n) => n.n));
   const open = f.notes.open.some((n) => !owner.has(n.n));
   if (open && f.pinAtHead && f.reviewReported) return { lines, pause: '', waits: ['the open notes are answered first'] };
+  if (!f.quick && UNREAD(f).length && f.pinAtHead && f.reviewReported) return { lines, pause: '', waits: UNREAD(f).map((text) => `the round waits: ${text}`) };
   const unnamed = !proof && sidesOf(c).some((s) => !(s.fixFiles && s.fixFiles.length));
   if (unnamed) waits.push('the proof waits: name the files of the fix first (sanad.mjs start --side <name> --fix-files <a,b> -- <test command>)');
   // The review of this commit: the first round's brief, or after a fix the re-check's. It pins the commit; the round
@@ -1119,36 +1146,42 @@ export function roundPlan(c, f) {
   if (!proof) {
     if (unnamed) { /* said above */ }
     else if (breakPlan(f) && !finals) {
-      if (!f.proof.redCheck) for (const s of sidesOf(c)) add('red check', redLine(c, s), `proof ${s.name || 'tests'}`);
+      if (!f.proof.redCheck) for (const s of narrowSides(c, f)) add('red check', redLine(c, s), `proof ${s.name || 'tests'}`);
     } else if (breakPlan(f) && !(f.has && f.has.breaks)) waits.push('the proof waits: the break plan is due first (breaks.json)');
     else if (oldStuck(f)) waits.push('the round waits: the proof passed on this code, but an older proof entry still blocks it; next names the test that needs a break of its own');
     else {
       // The whole proof (the proof record "ready" reads stays the same, decision I11). A note that waits for the owner's end
       // list is not open here either (2026-12-09, note 1): the end list waits for this proof.
-      for (const s of sidesOf(c)) add('proof', proofLine(c, s, breakPlan(f)), `proof ${s.name || 'tests'}`);
+      for (const s of narrowSides(c, f)) add('proof', proofLine(c, s, breakPlan(f)), `proof ${s.name || 'tests'}`);
     }
   }
   // The new tests through the evidence helper, on this tree: the stop gate's check, and the gate's on Small. In a scoped
   // round (item 39, above) only the tests of the touched files, when they can be named for sure; the last round runs
   // every side's whole command.
-  const fast = Array.isArray(f.suite.fastRuns) ? f.suite.fastRuns : [];
+  const fast = fastOf();
   const each = Array.isArray(f.suite.focusedEach) ? f.suite.focusedEach : null;
   const testsDue = (f.suite.focusedRuns || []).some((r, i) => (each ? !each[i] : !f.suite.focused));
   if (scoped && fast.length && testsDue) {
     if (f.suite.sync) add('tests', f.suite.sync);
     fast.forEach((r, i) => add('tests', r, i ? `tests ${i + 1}` : 'tests'));
-  } else tests('tests');
+  } else {
+    tests('tests', true);
+    // A side's command that is the suite's is the suite's run too: which tests run, and why, is said when it starts.
+    if (!f.suite.done && f.suite.choice && !chosenRuns(f) && !f.suite.none && (f.suite.focusedRuns || []).some((r, i) => isSuite(f, i) && lines.some((l) => l.text === r))) says.push(f.suite.choice);
+  }
   // The suite, once, on the final tree (left to the repo's CI where it runs it): after the review reported with no open note.
   // 2026-12-19 (owner, 1.6.3 items 2 and 4): once the last review has passed, and only the tests the change needs (suite.runs).
   const suite = suiteRuns(f).filter((r) => !/\(write that spec first/.test(r));
   if (!f.suite.done && !f.suite.ci && suite.length && proof && f.pinAtHead && finals) {
     if (f.suite.sync) add('suite', f.suite.sync);
     suite.forEach((r, i) => add('suite', r, i ? `suite ${i + 1}` : 'suite'));
+    if (f.suite.choice && !says.includes(f.suite.choice)) says.push(f.suite.choice);   // printed when the round starts it (run-steps.mjs): which tests, and why
   }
   // The full checks read the proof's result, so they come once the proof is done (the round reads the records again after
   // each batch, so a proof of this batch brings them in the next).
   if (proof && !beforeLine && !waits.length && !(f.checks && f.checks.full)) add('full checks', preReview(c), 'full checks');
-  return { lines, pause: '', waits };
+  waits.push(...wholeWaits(c, f));
+  return { lines, pause: '', waits, says };
 }
 
 // 2026-12-12 (owner, PR 3 item 5, D7): on the developer's first task (no <state>/first-task.json, first-task.mjs), `next`
@@ -1194,7 +1227,7 @@ export function render(steps, c, f) {
   }
   // 2026-12-07 (owner, speed part 1): one shell job runs the round's routine commands; no worker agent runs them.
   const round = c && c.notes && f && f.git ? roundPlan(c, f) : { lines: [], waits: [] };
-  for (const w of round.waits || []) if (/name the files of the fix|the round waits/.test(w)) out.push(`WAITS: ${w}`);
+  for (const w of round.waits || []) if (/name the files of the fix|the round waits/.test(w) || (/ wait for the last review: /.test(w) && !out.includes(`  ${w}`))) out.push(`WAITS: ${w}`);
   // 2026-12-08 (owner, last fix part 2, A2): nothing is added after the go without asking the owner.
   out.push(...planAsks(f));
   // 2026-12-07 (owner, speed part 1, task 1): the start's routine commands (the lines, the places search, the check lines,

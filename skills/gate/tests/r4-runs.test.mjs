@@ -237,6 +237,20 @@ test('[39 owner side] a late change reruns only the test files that loaded it: 1
   assert.ok(printed.includes('RERUN: tests test/price.test.cjs (test/price.test.cjs loaded src/price.cjs)'), printed.join('\n'));
   assert.ok(printed.includes(`SKIPPED: tests test/label.test.cjs, test/lazy.test.cjs — ${scope.LOADS_SKIP}`), printed.join('\n'));
   assert.deepEqual(scope.affectedTests(repo, 'HEAD'), { tests: [{ file: 'test/price.test.cjs', names: null }], whole: [] });
+  // 2026-12-20 (1.6.3 item 4): a test that can read files as text may read the changed one, and no load record shows it.
+  // `reads` adds it; the tests that read nothing stay out.
+  fs.writeFileSync(path.join(repo, 'src/label.cjs'), `${fs.readFileSync(path.join(repo, 'src/label.cjs'), 'utf8')}\nrequire('node:fs');\n`);
+  assert.equal(scope.readsOthers(['src/label.cjs'], (f) => fs.readFileSync(path.join(repo, f), 'utf8')), true);
+  assert.equal(scope.readsOthers(['src/price.cjs'], (f) => fs.readFileSync(path.join(repo, f), 'utf8')), false);
+  assert.equal(scope.readsOthers(['src/gone.cjs'], (f) => fs.readFileSync(path.join(repo, f), 'utf8')), true, 'a file that cannot be read counts as one');
+  gitIn(repo, 'checkout', '-q', '--', 'src/label.cjs');
+  // A package may read files by itself (typescript.sys.readFile): only the ones known to read none are trusted.
+  for (const [text, want] of [["require('typescript')", true], ["import x from 'some-tool/lib'", true], ["await import('tool')", true], ["import { test } from 'vitest'", false], ["import path from 'node:path';\nimport a from './a.mjs'", false]]) assert.equal(scope.readsOthers(['a'], () => text), want, text);
+  const reader = path.join(repo, 'test/label.test.cjs'), was2 = fs.readFileSync(reader, 'utf8');
+  fs.writeFileSync(reader, `require('node:fs');\n${was2}`);
+  const got = scope.affectedTests(repo, 'HEAD', { reads: true });
+  assert.ok(got.tests.some((t) => t.file === 'test/label.test.cjs'), JSON.stringify(got));
+  assert.ok(!got.tests.some((t) => t.file === 'test/lazy.test.cjs'), JSON.stringify(got));
 });
 
 // ---- Item 31: the suite in the background, and its wait figures ----

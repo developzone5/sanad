@@ -259,6 +259,7 @@ async function round(o, print) {
       print(n ? `ROUND DONE: ${n} step(s) ran; nothing more is due now. Next: node ${sh(slash(`${c.gate}/sanad.mjs`))} next --repo ${sh(slash(c.repo))}` : 'ROUND DONE: nothing is due now');
       return 0;
     }
+    for (const s of plan.says || []) print(s);   // which tests of the suite start now, and why (1.6.3 item 4)
     // 2026-12-09 (owner, sanad-last-4 item 6): the places check stops the round before pre-review starts; it prints
     // pre-review's own FIX line for it, so the builder closes the places as before.
     const stopped = (k, l, code) => {

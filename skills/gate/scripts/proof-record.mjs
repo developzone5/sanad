@@ -283,7 +283,8 @@ const soundFacts = (key, tree, f) => Boolean(f) && typeof f === 'object' && f.tr
 // Saves the result of one break's run; every other break's result stays as it is. `key` is the proof's recordKey.
 // result: { state (one of BREAK_STATES), tree (the codeFingerprint the run was on), run (the run's id), caught (the
 // tests the break made fail: a list of { file, line, title, ran }), ms, files (optional: the hash of each test
-// file in `caught` as the run saw it; taken now when not given) }. Returns the break's id.
+// file in `caught` as the run saw it; taken now when not given), loads (optional, 2026-12-20: the repository files the
+// catching tests' processes loaded in this very run, rerun-scope.mjs loadsOf) }. Returns the break's id.
 // A result with an empty tree (git could not say) is kept so its state can be shown, and never counts.
 export function writeBreakResult(top, key, brk, result) {
   const res = objOf(result);
@@ -293,7 +294,8 @@ export function writeBreakResult(top, key, brk, result) {
   const given = objOf(res.files);
   const files = Object.keys(given).length ? Object.fromEntries(Object.keys(caught).filter(f => given[f]).map(f => [f, String(given[f])])) : hashesNow(top, Object.keys(caught));
   const kept = { id, name: String(objOf(brk).name ?? ''), file: String(objOf(brk).file ?? '').replace(/\\/g, '/'), state: res.state, tree: String(res.tree || ''),
-    caught, files, ms: Number.isFinite(res.ms) ? res.ms : null, run: String(res.run ?? '') };
+    caught, files, ms: Number.isFinite(res.ms) ? res.ms : null, run: String(res.run ?? ''),
+    ...(res.state === 'caught' && Array.isArray(res.loads) && res.loads.length ? { loads: res.loads.map(String) } : {}) };
   changeRecordFile(recordPath(top), (record) => {
     record.top = path.resolve(top);
     const all = record.perBreak = objOf(record.perBreak);

@@ -234,7 +234,7 @@ export function readDiff(repo, base, extra = {}) {
   if (set && set.foreign.length) throw new ForeignError(set.foreign);
   const from = range ? range.from : set.mergeBase;
   const files = new Map();
-  extra.renamed = []; extra.binary = [];
+  extra.renamed = []; extra.binary = []; extra.moved = [];   // moved: both names of every rename, edited or not
   let cur = null, oldName = '', block = null;
   const endBlock = () => {
     if (!block || block.lines) return;
@@ -249,8 +249,8 @@ export function readDiff(repo, base, extra = {}) {
       cur = null; oldName = ''; continue;
     }
     if (!cur && block) {
-      if (line.startsWith('rename from ')) { block.renameFrom = line.slice(12).trim(); continue; }
-      if (line.startsWith('rename to ')) { block.renameTo = line.slice(10).trim(); continue; }
+      if (line.startsWith('rename from ')) { block.renameFrom = line.slice(12).trim(); extra.moved.push(block.renameFrom); continue; }
+      if (line.startsWith('rename to ')) { block.renameTo = line.slice(10).trim(); extra.moved.push(block.renameTo); continue; }
       if (/^Binary files .* differ$/.test(line)) { block.binary = true; continue; }
     }
     if (!cur && line.startsWith('--- ')) { oldName = line.slice(4).replace(/^a\//, '').trim(); continue; }
@@ -1574,11 +1574,17 @@ function sizeTaskNow({ repo, base, files: planned, names = null, range = null })
   jsListCache.clear(); stmtCache.clear(); indexCache.clear(); depsCache.clear(); hostedCache.clear();
   const plan = !base && !range;
   const named = plan && names && names.length ? names : null;
-  const extra = { renamed: [], binary: [] };
+  const extra = { renamed: [], binary: [], moved: [] };
   const pinned = range ? resolveRange(root, range) : null;
   const files = plan ? spelledByGit(root, planned.map(n => n.replace(/\\/g, '/'))).map(name => ({ name, added: [], removed: [], hunks: [], named: named && KIND(name) === 'code' ? namedDefinitions(root, name, named) : [] })) : readDiff(root, pinned || base, extra);
   if (pinned) pinned.workFolder = rangeWorkFolder(root, pinned, files);
   const found = signals(files, { plan, repo: root });
+  // 2026-12-20 (Codex attack on PR 117): a migration or access file that was only moved, or that git calls binary, has no
+  // changed line, so it gave no signal and lost the reviews of its risk. Its names count, the old one of a move too.
+  for (const n of [...extra.binary, ...extra.moved].filter(n => KIND(n) === 'code')) for (const key of [...(RE.schemaPath.test(n) ? ['schema'] : []), ...(AUTH_FILE.test(n) ? ['access'] : [])]) {
+    const list = found.get(key) || [], name = path.posix.basename(n);
+    if (list.length < 3 && !list.includes(name)) found.set(key, [...list, name]);
+  }
   const moved = [];
   const symbols = plan ? plannedSymbols(files) : allChangedSymbols(root, files, moved);
   const allRows = callers(root, symbols);

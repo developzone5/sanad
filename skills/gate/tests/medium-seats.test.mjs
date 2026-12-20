@@ -7,7 +7,7 @@ import { reviewProgress, reviewReported } from '../scripts/sanad.mjs';
 
 const pin = { kind: 'full', seats: ['fresh eyes', 'other engine'], at: '2026-11-25T08:00:00.000Z' };
 const t = (m) => Date.parse(`2026-11-25T08:${String(m).padStart(2, '0')}:00.000Z`);
-const run = (id, m) => ({ id, seat: 'fresh eyes', launchAt: new Date(t(m)).toISOString(), doneAt: new Date(t(m + 3)).toISOString() });
+const run = (id, m, seat = 'fresh eyes') => ({ id, seat, launchAt: new Date(t(m)).toISOString(), doneAt: new Date(t(m + 3)).toISOString() });
 
 test('a medium round: two Claude runs and no other-engine report are not both seats', () => {
   assert.equal(reviewReported(pin, [run('a', 1), run('b', 2)], [], []), false);
@@ -27,9 +27,11 @@ test('a medium round with no session scan: two files of the task engine are not 
   assert.equal(reviewReported(pin, null, [t(6)], [t(6)]), false, 'claude-fresh.md alone');
 });
 
-test('small and big rounds count as before', () => {
+// 2026-12-20 (Codex attack on PR 117): a big round's own seats are told apart by name, as "ready" asks (trusted.mjs firstRound).
+test('a small round needs its one seat; a big round needs a run of each own seat and the other engine', () => {
   assert.equal(reviewReported({ ...pin, seats: ['fresh eyes'] }, [run('a', 1)], [], []), true);
   const big = { ...pin, seats: ['fresh eyes', 'risk files', 'whole diff', 'other engine'] };
-  assert.equal(reviewReported(big, [run('a', 1), run('b', 1), run('c', 1)], [t(9)], []), true);
-  assert.equal(reviewReported(big, [run('a', 1), run('b', 1)], [t(9)], []), false);
+  assert.equal(reviewReported(big, [run('a', 1), run('b', 1, 'risk files'), run('c', 1, 'whole diff')], [t(9)], []), true);
+  assert.equal(reviewReported(big, [run('a', 1), run('b', 1, 'risk files')], [t(9)], []), false);
+  assert.equal(reviewReported(big, [run('a', 1), run('b', 1), run('c', 1)], [t(9)], []), false, 'three fresh-eyes runs are one seat');
 });
