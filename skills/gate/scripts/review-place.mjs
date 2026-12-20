@@ -38,12 +38,13 @@ export function reviewPlace({ top = process.cwd(), env = process.env, notes, pro
     let answers = false;
     try { answers = probe(p.host) === true; } catch { answers = false; }
     if (answers) {
-      const by = p.by === 'bot-setting' ? 'allowed by the owner\'s standing setting for bot sessions' : 'asked for by the owner in this task';
+      const by = p.by === 'bot-setting' ? 'allowed by the owner\'s standing setting for bot sessions' : p.by === 'default' ? 'used by default (1.6.4 item 6)' : 'asked for by the owner in this task';
       return { where: 'second-pc', host: p.host, by: p.by || 'owner-words', line: `PLACE: second PC (${p.host}) — ${by}; it answered. Tests, builds, proofs and services run there; no container and no heavy run starts on this PC` };
     }
     why = `the second PC (${p.host}) did not answer`;
   } else if (p.why === 'no-setting') why = 'no second PC is set';
-  else why = `the second PC (${p.host}) is not allowed for this review (in a bot session the owner's setting is off; in any other session he did not ask for it in this task)`;
+  else if (p.why === 'owner-off') why = `the owner said not to use the second PC (${p.host}) in this task`;
+  else why = `the second PC (${p.host}) is not allowed for this review (in a bot session the owner's setting is off; in any other session there is no task for this work folder)`;
   const limit = coreLimit({ cwd: top, env, here: true });
   return { where: 'this-pc', host: '', why, cores: limit.cores, total: limit.total, line: `PLACE: this PC — ${why}; heavy runs use at most ${limit.cores} of ${limit.total} cores and wait for the heavy-job lock (one at a time)` };
 }

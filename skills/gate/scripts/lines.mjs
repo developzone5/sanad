@@ -81,9 +81,39 @@ export function sentencesOf(paragraph) {
   return out.filter(Boolean);
 }
 export function ticketLines(text) {
+  return ticketParts(text).map((p) => p.text);
+}
+
+// 2026-12-20 (owner, 1.6.4 item 5): "Short ticket list. Headings, story, problem and background lines are left out on their
+// own, with no yes needed. The plan shows only lines that need work." Each line of the ticket with its kind: '' (a line
+// that may need work), or one of check-ticket-lines.mjs LEFT_OUT_KINDS:
+//   heading     a heading line (# … / h2. … / a bold line alone / a section name alone such as "Background:");
+//   story       a user story ("As a <role>, I want …", "بصفتي …"), or any line under a Story heading;
+//   problem     a line under a Problem heading, or one that starts "Problem:";
+//   background  a line under a Background, Context, Description, Overview, Motivation or Summary heading, or one that starts
+//               with such a label.
+// A heading of any other name (Requirements, Acceptance criteria, Expected, …) ends such a section; its lines may need work.
+// lines.mjs writes the marks into lines.md (renderLines); the words of every line stay as the ticket has them.
+const SECTION_NAMES = [
+  ['story', /^(?:(?:the\s+)?(?:user\s+)?stor(?:y|ies)|قصة(?:\s+المستخدم)?|القصة)$/i],
+  ['problem', /^(?:(?:the\s+)?problem(?:\s+statement)?|المشكلة|مشكلة)$/i],
+  ['background', /^(?:background|context|description|overview|motivation|summary|why|the\s+why|الخلفية|خلفية|السياق|الوصف|نظرة\s+عامة|الدافع|ملخص)$/i],
+];
+const plainHead = (l) => l.replace(/^(?:#{1,6}\s+|h[1-6]\.\s+)/i, '').replace(/^\*\*(.+)\*\*$/, '$1').replace(/^__(.+)__$/, '$1').replace(/\s*[:：]\s*$/, '').trim();
+const sectionOf = (head) => (SECTION_NAMES.find(([, re]) => re.test(head)) || [''])[0];
+const STORY_LINE = /^(?:as\s+an?\s+.+?,?\s+i\s+(?:want|need|would\s+like|wish)\b|بصفتي\b)/i;
+const LABEL_LINE = /^(?:\*\*)?([^:*]{2,30}?)(?:\*\*)?\s*[:：]\s*\S/;
+export function ticketParts(text) {
   const out = [];
-  let para = [];
-  const flush = () => { if (para.length) out.push(...sentencesOf(para.join(' '))); para = []; };
+  let para = [], section = '';
+  const push = (t, kind) => out.push({ text: t, kind });
+  const kindOf = (t) => {
+    if (section) return section;
+    if (STORY_LINE.test(t)) return 'story';
+    const label = LABEL_LINE.exec(t);
+    return label ? sectionOf(label[1].trim()) : '';
+  };
+  const flush = () => { if (para.length) for (const s of sentencesOf(para.join(' '))) push(s, kindOf(s)); para = []; };
   const rows = String(text).split(/\r?\n/).map((raw) => raw.trim());
   const size = (l) => [...l].length;
   // The wrap width: the longest line of prose (not a heading, a table row or a code fence).
@@ -91,8 +121,10 @@ export function ticketLines(text) {
   let last = '';
   for (const l of rows) {
     if (!l) { flush(); continue; }
-    if (/^#{1,6}\s+/.test(l)) { flush(); out.push(l.replace(/^#{1,6}\s+/, '').trim()); continue; }
-    if (/^(?:\||```|~~~)/.test(l)) { flush(); out.push(l); continue; }
+    // A heading: a # line, a Jira h2. line, a bold line alone, or a section name alone ("Background:"). It sets the section.
+    const heading = /^(?:#{1,6}\s+|h[1-6]\.\s+)/i.test(l) || /^(?:\*\*[^*]+\*\*|__[^_]+__)\s*[:：]?$/.test(l) || Boolean(sectionOf(plainHead(l)) && /^[^.!?؟]{1,40}[:：]?$/.test(l));
+    if (heading) { flush(); section = sectionOf(plainHead(l)); push(l.replace(/^#{1,6}\s+/, '').trim(), 'heading'); continue; }
+    if (/^(?:\||```|~~~)/.test(l)) { flush(); push(l, kindOf(l)); continue; }
     // A line with no stop goes on the one before it when it starts with a small letter, or when the line before was
     // wrapped: at least 50 characters and at least 80% of the wrap width. Arabic has no small letters, so the length
     // is its sign. A short title ("Fix the title") still stands alone.
@@ -106,13 +138,19 @@ export function ticketLines(text) {
     if (/[.!?…؟]["'”’»)\]]*$/.test(l)) flush();
   }
   flush();
-  return out.filter(Boolean);
+  return out.filter((p) => p.text);
 }
 
-export function renderLines(lines, { noTicket = false, date = new Date() } = {}) {
+/** The kinds of the lines to mark: every left-out kind as it is, or none when it would leave no line that may need work. */
+export function leftOutKinds(parts) {
+  return parts.some((p) => !p.kind) ? parts.map((p) => p.kind) : parts.map(() => '');
+}
+
+export function renderLines(lines, { noTicket = false, date = new Date(), kinds = [] } = {}) {
   const day = date.toISOString().slice(0, 10);
   const head = noTicket ? `# Lines (no ticket: the user's own words, ${day})` : `# Lines (the ticket, verbatim, ${day})`;
-  return [head, '', ...lines.map((l, i) => `T${i + 1}. ${l}`), ''].join('\n');
+  // 1.6.4 item 5: a heading, story, problem or background line is marked in place, its number and words kept.
+  return [head, '', ...lines.map((l, i) => `T${i + 1}. ${kinds[i] ? `[left out on its own: ${kinds[i]}] ` : ''}${l}`), ''].join('\n');
 }
 
 function git(cwd, args) {
@@ -244,15 +282,20 @@ async function main(argv) {
   if (noTicket && !repo) throw new Error('--no-ticket needs --repo <path> (the branch is marked there)');
   if (!fs.existsSync(from)) throw new Error('no such file: ' + from);
   const text = fs.readFileSync(from, 'utf8');
-  const lines = ticketLines(text);
+  const parts = ticketParts(text), lines = parts.map((p) => p.text);
   if (!lines.length) throw new Error(`${from} has no line of text`);
   const dir = path.dirname(path.resolve(out));
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.resolve(out), renderLines(lines, { noTicket }));
+  // 2026-12-20 (owner, 1.6.4 item 5): headings, story, problem and background lines are left out on their own, marked in
+  // place; the owner is asked nothing about them. A ticket of such lines only keeps every line (nothing would be left).
+  const kinds = leftOutKinds(parts);
+  fs.writeFileSync(path.resolve(out), renderLines(lines, { noTicket, kinds }));
   const ticket = path.join(dir, 'ticket.md');
   if (path.resolve(from) !== path.resolve(ticket)) fs.writeFileSync(ticket, text);
   const branch = noTicket ? markNoTicket(path.resolve(repo)) : '';
   process.stdout.write(`LINES: ${lines.length} line(s) T1..T${lines.length} — ${path.resolve(out)}; ticket text in ${ticket}\n`);
+  const left = kinds.map((k, i) => (k ? `T${i + 1} (${k})` : '')).filter(Boolean);
+  if (left.length) process.stdout.write(`LEFT OUT ON THEIR OWN: ${left.join(', ')} — headings, story, problem and background ask no test and no check line, and the plan does not show them; the full list stays in plan-full.md\n`);
   process.stdout.write(`BACKGROUND: a sentence with nothing to prove goes in the plan as "T<n>: background, no check"; after the owner's go on that plan: node ${word(path.resolve(process.argv[1] || 'lines.mjs'))} --drop T<n> --go "<the owner's go, quoted>" --out ${word(out)}\n`);
   // No ticket ID in the text and no --no-ticket: tell the author how to mark a task that has no ticket.
   // 2026-12-11 (owner, PR 1 item 8): "a ticket ID in the commit subject only when the task started from a ticket". A text

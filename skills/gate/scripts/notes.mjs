@@ -1153,6 +1153,7 @@ function runYesNo(o, out, err) {
   }
   const file = recordYesNo(o, yn);
   out(`YES/NO: ${yn.answer} — the owner's answer to "${yn.question}"${file ? ` (recorded in ${slash(file)})` : ' (not saved: the notes folder cannot be written)'}\n`);
+  if (yn.change) out(`CHANGE: the owner said yes with this change; apply it before going on: ${yn.change}\n`);
   return file ? 0 : 1;
 }
 
@@ -1609,6 +1610,22 @@ export const YES_NO_FILE = 'yes-no.json';
 export const YES_ANSWERS = Object.freeze(['yes', 'go', 'go ahead', 'approve', 'approved', 'ok', 'okay', 'نعم', 'موافق', 'تم', 'تمام', 'اعتمد']);
 export const NO_ANSWERS = Object.freeze(['no', 'nope', 'not now', 'not yet', 'wait', 'stop', 'لا', 'ليس الآن', 'انتظر', 'توقف']);
 const plainReply = (s) => String(s ?? '').replace(/\s+/g, ' ').trim().replace(/[\s.!،]+$/u, '').toLowerCase();
+// 2026-12-20 (owner, 1.6.4 item 6): "a yes inside a sentence ("Yes to all, with one change: ...") counts as yes." A reply
+// that opens with a clear yes (yes, yes to all, go, go ahead, approve, approved, نعم, موافق, اعتمد; "ok", "okay", "تم" and
+// "تمام" are too loose to open a sentence) and then a , : ; . or a dash, is a yes, and what follows is the owner's change,
+// kept with the answer. A rest that opens with but, wait, stop, no, not, however, except, unless, لكن, بس, انتظر, لا or
+// توقف is no yes: not sure, as before. Which rule wins: this one over "exactly one plain yes ... alone" (2026-12-16, family
+// 28) for every saved question except one about a push, a publish, a merge or a release: those stay exactly as before.
+const LEAD_YES = /^(?:yes(?:\s+to\s+(?:all|everything|both))?|go(?:\s+ahead)?|approve|approved|نعم(?:\s+(?:للكل|للجميع|على\s+الكل))?|موافق(?:\s+(?:على\s+الكل|على\s+الجميع))?|اعتمد)\s*(?:[,:;.،؛]|\s[-–—])\s*(.+)$/iu;
+const LEAD_TURN = /^(?:but|wait|stop|no|not|nope|however|except|unless|don'?t|do not|لكن|بس|انتظر|لا|توقف|ما عدا|إلا|الا)(?![\p{L}\p{N}])/iu;
+export const PUSH_QUESTION = /push|publish|merge|release|ship/i;
+/** { change } when the reply opens with a clear yes and a separator, and what follows is no turn-down; null otherwise. */
+export function leadingYes(words) {
+  const m = LEAD_YES.exec(String(words ?? '').replace(/\s+/g, ' ').trim());
+  if (!m) return null;
+  const change = m[1].replace(/[\s.!،]+$/u, '').trim();
+  return !change || LEAD_TURN.test(change) ? null : { change };
+}
 /** 'yes' or 'no' when the whole words are one entry of the fixed lists; '' otherwise. */
 export function yesNoOf(words) {
   const said = plainReply(words);
@@ -1647,8 +1664,10 @@ export const ANY_FOR = Symbol('any action');
 export function yesNoAnswer(words, o = {}, forWhat = '') {
   // 2026-12-16 (owner, 1.5.0 item 29, restored): a yes or no with its end mark ("Go.", "Yes.", "تم،") is a plain yes or
   // no again (yesNoOf); the words given must still be his whole newest typed message, exactly (below).
-  const answer = yesNoOf(words);
-  if (!answer) return { ok: false, why: `"${oneLine(words || '').slice(0, 80)}" is not exactly one plain yes or no of the fixed lists, alone (${YES_ANSWERS.join(', ')} / ${NO_ANSWERS.join(', ')})` };
+  // 1.6.4 item 6: a reply that opens with a clear yes and goes on with a change is a yes (leadingYes), never for a push.
+  const lead = yesNoOf(words) ? null : leadingYes(words);
+  const answer = yesNoOf(words) || (lead ? 'yes' : '');
+  if (!answer) return { ok: false, why: `"${oneLine(words || '').slice(0, 80)}" is not exactly one plain yes or no of the fixed lists, alone (${YES_ANSWERS.join(', ')} / ${NO_ANSWERS.join(', ')}), nor a clear yes followed by a change ("Yes to all, with one change: ...")` };
   const notesDir = yesNoFolder(o);
   const all = notesDir ? readYesNo(notesDir).asked : [], asked = all[all.length - 1];
   if (!asked) return { ok: false, why: `no yes/no question of Sanad is saved${notesDir ? ` in ${slash(notesDir)}` : ' (no notes folder)'}: save it with ask-yn just before asking` };
@@ -1658,6 +1677,7 @@ export function yesNoAnswer(words, o = {}, forWhat = '') {
   if (r === null) return { ok: false, why: 'no session log of the owner\'s messages can be read' };
   const savedFor = String(asked.for || '');
   if (forWhat !== ANY_FOR && savedFor !== forWhat) return { ok: false, why: `the saved question "${asked.question}" is for "${savedFor}", not for "${forWhat}" (ask-yn --for)` };
+  if (lead && (PUSH_QUESTION.test(savedFor) || PUSH_QUESTION.test(String(asked.question)) || PUSH_QUESTION.test(String(forWhat === ANY_FOR ? '' : forWhat)))) return { ok: false, why: `a yes with more words ("${oneLine(words).slice(0, 80)}") is no plain yes to a push, publish, merge or release question: those keep the exact plain yes` };
   if (!r.newest || String(r.newest.text).trim() !== String(words).trim()) return { ok: false, why: `"${oneLine(words)}" is not, exactly, the owner's whole newest typed message` };
   const lastLine = oneLine(String(r.newest.asked || '').split(/\r?\n/).filter((l) => l.trim()).pop() || '');
   if (lastLine !== oneLine(asked.question)) return { ok: false, why: `the last line of Sanad's message right before his reply is not the saved question "${asked.question}"` };
@@ -1667,7 +1687,7 @@ export function yesNoAnswer(words, o = {}, forWhat = '') {
   // for another action since his message before is a conflict.
   if (!(prevAt < savedAt && savedAt < at) || all.some((a) => !(Date.parse(String(a.at || '')) <= prevAt) && String(a.for || '') !== savedFor)) return { ok: false, why: `the saved question "${asked.question}" is not the one question saved after his message before and strictly before his reply` };
   if (r.newest.dialogs || r.newest.later || r.newest.unreadable) return { ok: false, why: 'a question dialog came before his reply, or Sanad wrote after it, or a later log line cannot be read' };
-  return { ok: true, question: asked.question, for: savedFor, answer, words: String(words).trim() };
+  return { ok: true, question: asked.question, for: savedFor, answer, words: String(words).trim(), ...(lead ? { change: lead.change } : {}) };
 }
 // 2026-12-16 (Codex review PR 113, family 28): a reply (under MIN_WORDS characters, or a yes/no list entry as "approved")
 // is an approval only as his plain YES to Sanad's own saved question (yesNoAnswer); a "no" never is.
@@ -1691,7 +1711,7 @@ export function recordYesNo(o, yn) {
   if (!yn || !yn.ok || !notesDir) return '';
   try {
     const record = readYesNo(notesDir);
-    record.answers.push({ question: yn.question, ...(yn.for ? { for: yn.for } : {}), answer: yn.answer, words: yn.words, at: new Date().toISOString() });
+    record.answers.push({ question: yn.question, ...(yn.for ? { for: yn.for } : {}), answer: yn.answer, words: yn.words, ...(yn.change ? { change: yn.change } : {}), at: new Date().toISOString() });
     writeYesNo(notesDir, record);
     return path.join(notesDir, YES_NO_FILE);
   } catch { return ''; }

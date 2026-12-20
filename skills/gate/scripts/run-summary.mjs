@@ -31,6 +31,29 @@ const FAILS = [
 ];
 const MAX_FAILS = 30;
 const TAIL = 8;
+// 2026-12-20 (owner, 1.6.4 item 1): "Small outputs. Test, build and remote-run output goes to a log file; only a short
+// summary comes back (counts, first failures, log path). A big task must not fill the context again and again." The summary
+// shows the runner's totals, the FIRST_FAILS first failing lines and how many more are in the log, and the log's path.
+// Which rule wins: this one over 2026-11-13's "every line that names a failing test" (up to 30): the rest stays in the log.
+export const FIRST_FAILS = 5;
+// An output of at most SHORT_LINES lines is short already: a tool shows it as it is (pre-review's own checks, a short build).
+export const SHORT_LINES = 20;
+
+/** The short summary of a run's whole output: totals, the first failing lines, a count of the rest, the log's path. */
+// A build's or a linter's own error line ("a.cs(3,9): error CS1002", "  4:1  error  no-undef", "npm ERR!", "Build FAILED").
+const ERROR_LINE = /\berror\b|\bERR!|\bfailed\b/i;
+export function shortSummary(text, { log = '', first = FIRST_FAILS } = {}) {
+  const { totals, fails } = summarize(text);
+  const lines = String(text || '').replace(ANSI, '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const errors = [...new Set(lines.filter(l => ERROR_LINE.test(l) && !fails.includes(l) && !totals.includes(l)))];
+  const found = [...fails, ...errors];
+  const out = [...totals, ...found.slice(0, first)];
+  if (found.length > first) out.push(`… ${found.length - first}${fails.length >= MAX_FAILS ? ' or more' : ''} more failing lines in the log`);
+  // Nothing named a failure: the last lines, so a failure is never shown as nothing.
+  if (!totals.length && !found.length) out.push(...lines.slice(-TAIL));
+  if (log) out.push(`full output: ${log}`);
+  return out;
+}
 
 export function summarize(text) {
   const lines = String(text || '').replace(ANSI, '').split(/\r?\n/).map(l => l.replace(/\s+$/, '')).filter(l => l.trim());
@@ -54,8 +77,9 @@ export function summaryLines(receipt) {
   const out = [`CHECK_SUMMARY — full output: ${receipt.stdout || '(no log)'}`];
   if (receipt.reason) out.push(`  reason: ${receipt.reason}`);
   for (const l of totals) out.push('  ' + l);
-  for (const l of fails) out.push('  ' + l);
-  if (fails.length >= MAX_FAILS) out.push(`  … more failing lines in the full output`);
+  // 1.6.4 item 1: the first FIRST_FAILS failing lines, then a count of the rest (they stay in the full output).
+  for (const l of fails.slice(0, FIRST_FAILS)) out.push('  ' + l);
+  if (fails.length > FIRST_FAILS) out.push(`  … ${fails.length - FIRST_FAILS}${fails.length >= MAX_FAILS ? ' or more' : ''} more failing lines in the full output`);
   for (const l of tail) out.push('  ' + l);
   return out;
 }

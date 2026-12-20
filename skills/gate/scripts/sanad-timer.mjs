@@ -636,7 +636,8 @@ export function roundFacts(round) {
 // the owner's words. Read only to name the reason; a missing or broken record is one PC.
 function secondPcAsked(notes) {
   if (!notes) return false;
-  try { const r = JSON.parse(fs.readFileSync(path.join(notes, 'second-pc.json'), 'utf8')); return Boolean(r && typeof r.words === 'string' && r.words.trim()); } catch { return false; }
+  // 1.6.4 item 6: the owner's "not on pc2" is an off record (off: true); it never names the second PC as used.
+  try { const r = JSON.parse(fs.readFileSync(path.join(notes, 'second-pc.json'), 'utf8')); return Boolean(r && r.off !== true && typeof r.words === 'string' && r.words.trim()); } catch { return false; }
 }
 /** The TASK REPORT lines of the workers' stages ([] when no counted worker started inside [lo, hi]). */
 // `editLogs`: where the edits that split rounds are read, when not `logs` (taskReport: the repository's logs while this

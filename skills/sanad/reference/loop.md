@@ -37,7 +37,7 @@ Before code, `sanad.mjs size --files <planned files> --names <names>` saves the 
 
 ## Step 1 — Understand
 
-1. **Test machine.** The second PC (`git config sanad.remoteHost`) is used only when the owner asks for it in plain words for this task: after `sanad.mjs start`, record it with `sanad.mjs remote --words "<the owner's exact words>"`, then start `remote-preflight.sh --connect` in the background ([remote-host.md](remote-host.md)). No ask, or a refused one: the whole task runs here. Server proof: rare cases, Warm copies.
+1. **Test machine.** The second PC (`git config sanad.remoteHost`) takes heavy work by default once `sanad.mjs start` made the task (1.6.4); start `remote-preflight.sh --connect` in the background ([remote-host.md](remote-host.md)). The owner's "not on <host>" keeps the task here: `sanad.mjs remote --words "<the owner's exact words>"`. Not answering: the work runs here, one line says so. Server proof: rare cases, Warm copies.
 2. **Lines file.** Save the ticket text as is; `lines.mjs --from <ticket text file>` numbers its lines T1..Tn (`<notes>/lines.md`; text kept as `<notes>/ticket.md`). No ticket: the user's words. A commit subject needs a ticket ID only when the ticket text holds one (`--no-ticket`: rare cases). Chat and ticket differ: quote both, ask which holds.
 3. **Read the code** (CLAUDE.md, Read before you touch). `sanad.mjs start --names` runs item 4 and item 6's brief at once.
 4. **Places list (rule 1).** Name each touched function, rule, helper, constant, error code, text key and field:

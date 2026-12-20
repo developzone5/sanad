@@ -93,6 +93,12 @@ export async function placeRun({ host = '', sshArgs = [], windows = false, ssh =
     // Read when the run is placed (Codex on the clock: this PC's own check counts too).
     const after = () => (told ? `; the first free slot, after ${Math.round((clock.now() - started) / 1000)} s of waiting` : '');
     if (t.answered && !(t.cpu >= BUSY_THERE)) return placed('there', (t.cpu === null ? `${host} answers but its load could not be read, so it counts as not busy` : `${host} is not busy (CPU ${t.cpu}%)`) + after());
+    // 2026-12-20 (owner, 1.6.4 item 3): "Independent groups (server tests, page tests, types and lint) run at the same time
+    // on pc2. When pc2 is reachable, no build, package install or test runs on the main PC." A busy second PC that answers
+    // still takes the run, beside the runs it already has: the page tests no longer wait for the server tests, and no run
+    // moves to this PC. Which rule wins: this one over family 54's "Busy or not answering: run on this PC" (2026-12-16) for
+    // a second PC that answers; one that does not answer keeps that rule (this PC when it has room, else the wait).
+    if (t.answered) return placed('there', `${host} is busy (CPU ${t.cpu}%), and it answers, so the run goes there beside the others; nothing heavy runs on this PC while it answers`);
     const why = t.answered ? `${host} is busy (CPU ${t.cpu}%)` : `${host} does not answer`;
     if (!t.answered && onlyThere) return placed('there', `${why}; the check names no command for this PC`);
     const busy = await here({ cwd });

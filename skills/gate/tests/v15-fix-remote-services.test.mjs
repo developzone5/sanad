@@ -142,7 +142,9 @@ test('[B6] preflight says REMOTE-DOWN (4) or NO-REMOTE (3) for a task that start
     assert.equal(down.code, 12, down.out);
     assert.match(down.out, /^REMOTE SERVICES: .*could not be checked — REMOTE-DOWN: .*; the run was not started$/m, down.out);
     fs.rmSync(path.join(s.bin, 'down'));
-    fs.rmSync(path.join(s.notes, 'second-pc.json'));
+    // 1.6.4 item 6: a task with no record uses the second PC by default; the owner's "not on pc2" turns it off.
+    const rec = JSON.parse(fs.readFileSync(path.join(s.notes, 'second-pc.json'), 'utf8'));
+    fs.writeFileSync(path.join(s.notes, 'second-pc.json'), JSON.stringify({ ...rec, words: 'Not on the second PC for this task.', off: true }));
     const off = s.bash('remote-services.sh', ['--hold', '30']);
     assert.equal(off.code, 12, off.out);
     assert.match(off.out, /^REMOTE SERVICES: .*could not be checked — NO-REMOTE: .*; the run was not started$/m, off.out);

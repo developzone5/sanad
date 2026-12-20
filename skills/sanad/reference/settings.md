@@ -33,9 +33,9 @@ The user sets each one with `git config` (in the repository, or `--global` where
 - `sanad.attribution` — `allow` (in one repository, or `--global`) · AI attribution lines are refused · `allow` lets them through the commit and push guards.
 - `sanad.lane` — `workflow` · not set · a clone of Sanad itself: a push needs no independent reviewer; the evidence receipt and `GATE: PASS` still hold.
 
-## The second PC (used only when the owner asks for it in this task)
+## The second PC (used by default once a task starts; the owner's "not on <host>" keeps a task here)
 
-- `sanad.remoteHost` — an ssh alias (`--global`) · none · where the second PC is. Saved alone, it is never a reason to use it ([remote-host.md](remote-host.md)).
+- `sanad.remoteHost` — an ssh alias (`--global`) · none · where the second PC is. Since 1.6.4 a task uses it by default when it answers; a session with no task, and a bot session, keep their own rules ([remote-host.md](remote-host.md)).
 - `sanad.remoteRepo` — the path of this repository's clone there · none · the second PC's clone.
 - `sanad.remoteAddress` — an IP address (`--global --add`, one or more) · none · tried when the alias's name does not answer.
 - `sanad.remoteNode` — the path of Node there · `node` · the Node that runs Sanad's tools there.

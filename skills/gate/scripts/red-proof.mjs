@@ -1767,6 +1767,9 @@ async function main() {
   const opts = dash >= 0 ? argv.slice(0, dash) : argv;
   const command = dash >= 0 ? argv.slice(dash + 1) : [];
   const opt = (name) => { const i = opts.indexOf(name); return i >= 0 ? opts[i + 1] : undefined; };
+  // 2026-12-20 (owner, 1.6.4 item 8): on the second PC every run of the proof starts in a job box with its whole process
+  // tree at above-normal priority (win-job.mjs SANAD_JOB_PRIORITY). The proof sends --above-normal to its copy there only.
+  if (opts.includes('--above-normal')) process.env.SANAD_JOB_PRIORITY = 'abovenormal';
   const said = state.said;
   let hide = (text) => text; // set by --test-env: every line shown or logged passes through it
   const runFailed = (r) => !r || r.timedOut || r.error || r.status !== 0;
@@ -2570,7 +2573,8 @@ async function main() {
   const pc = plan ? { on: false, host: '', why: 'plan' } : await secondPcOf(repo);
   const remoteHost = pc.on ? pc.host : '';
   if (!pc.on && pc.host && pc.why !== 'no-setting' && !opts.includes('--local') && !breaks.some(b => b.single)) {
-    say(`RED-PROOF: this proof runs on this PC — ${pc.host} is saved; the owner did not ask for it in this task`);
+    // 1.6.4 item 6: with a task the second PC is on by default; off only by the owner's "not on pc2" (or no task, a bot).
+    say(`RED-PROOF: this proof runs on this PC — ${pc.host} is saved; ${pc.why === 'owner-off' ? 'the owner said not to use it in this task' : pc.why === 'no-task' ? 'there is no Sanad task for this work folder' : 'the owner did not ask for it in this task'}`);
   }
   let fellBack = false;
   guardStops();   // 2026-12-16 (family 11: F13): before the first process of any run mode starts (the test machine's too)
@@ -2581,7 +2585,7 @@ async function main() {
     if (went !== RUN_HERE) return went;
     fellBack = true;
   }
-  if (opts.includes('--show-remote')) { say('RED-PROOF: this proof runs here (no git config sanad.remoteHost, the owner did not ask for the second PC in this task, --local, or one --break); there is no remote command to show.'); process.exit(2); }
+  if (opts.includes('--show-remote')) { say('RED-PROOF: this proof runs here (no git config sanad.remoteHost, the owner said not to use the second PC in this task, no task, --local, or one --break); there is no remote command to show.'); process.exit(2); }
   // 2026-12-09 (owner: "One PC is the default and must stay usable"): the old and new copies run under the core limit
   // (cores.mjs), set once here before the first copy; every copy inherits it. A proof that runs here because the other
   // PC did not answer, or by --local, is held too. With another PC set, nothing else changes; a plan sent by the other PC
@@ -2656,7 +2660,7 @@ async function main() {
     if (nodeDir && !plainDir) say(`RED-PROOF: the pinned Node's folder (${nodeDir}) holds a sign the shell reads, so it is not put first on the path of the test machine; only a bare \`node\` uses the pinned Node.`);
     const pathFirst = !plainDir ? '' : windows ? `set "PATH=${nodeDir.replace(/\//g, '\\')};%PATH%" && ` : `PATH='${nodeDir}':"$PATH" `;
     // The folder the code is in there: this task's own folder, or the one the sync names (`remoteIn` below).
-    const remoteIn = (taskDir) => pathFirst + [q(remoteNode), q(dir + '/red-proof.mjs'), '--repo', q(taskDir), '--local', '--plan', q(dir + '/' + planName),
+    const remoteIn = (taskDir) => pathFirst + [q(remoteNode), q(dir + '/red-proof.mjs'), '--repo', q(taskDir), '--local', ...(windows ? ['--above-normal'] : []), '--plan', q(dir + '/' + planName),
       ...(opt('--parallel') ? ['--parallel', String(parallel)] : []), '--timeout-min', String(timeoutMin), ...(envFile ? ['--test-env', q(envFile)] : []),
       // 2026-11-30 (light path C review): --strict-tests reaches the test machine too (it was dropped there).
       ...(opts.includes('--strict-tests') ? ['--strict-tests'] : []),

@@ -2034,8 +2034,10 @@ function start(o) {
   // is said, and the task runs on this PC.
   let pc = { on: false, host: '' };
   try { pc = secondPcOf(top, notes); } catch { /* no second PC */ }
-  const mode = pc.on ? modeLine(coreLimit({ cwd: top, host: pc.host }))
-    : pc.host ? `MODE: one PC — ${pc.host} is saved; the owner did not ask for it in this task` : modeLine(coreLimit({ cwd: top }));
+  // 2026-12-20 (owner, 1.6.4 item 6): the second PC is on by default for a task; the owner's "not on pc2" turns it off.
+  const mode = pc.on ? modeLine(coreLimit({ cwd: top, host: pc.host })) + (pc.by === 'default' ? `; by default (the owner can say "not on ${pc.host}" for this task; if it does not answer, the work runs here and one line says so)` : '')
+    : pc.why === 'owner-off' ? `MODE: one PC — the owner said not on ${pc.host} for this task` + '; ' + modeLine(coreLimit({ cwd: top })).replace(/^MODE: one PC — /, '')
+      : pc.host ? `MODE: one PC — ${pc.host} is saved; the owner did not ask for it in this task` : modeLine(coreLimit({ cwd: top }));
   // 2026-12-15 (owner, 1.5.0 item 23): "Check the git identity at the start of the task and ask then. Never set it without
   // the owner." Read only (git config, any scope); the fact is kept in the notes folder for `next` (identityNextLine).
   const identity = identityCheck(top);

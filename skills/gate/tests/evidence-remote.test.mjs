@@ -54,7 +54,8 @@ test('a run in the test machine clone is recognised; other ssh runs and reposito
   const { repo, there, win } = fixture();
   assert.match(there, /^C:\/Users\/Tester\/source\/repos\/App-sanad-[\w.-]+-[0-9a-f]{6}$/);
   const target = remoteTarget(ssh, ['-o', 'BatchMode=yes', 'pc2', `cd /d ${win}\\Server && dotnet test`], repo);
-  assert.deepEqual(target, { host: 'pc2', repo: there, sshArgs: ['-o', 'BatchMode=yes', 'pc2'] });
+  // 1.6.4 item 8: the target also names the clone (which holds the raise tool there) and the Node that runs it.
+  assert.deepEqual(target, { host: 'pc2', repo: there, sshArgs: ['-o', 'BatchMode=yes', 'pc2'], project: 'C:/Users/Tester/source/repos/App', node: 'node' });
   assert.equal(remoteTarget(ssh, ['pc2', 'cd /d C:\\Users\\Tester\\source\\repos\\App\\Server && dotnet test'], repo), null, 'the shared clone is not this task\'s folder');
   assert.equal(remoteTarget(ssh, ['pc2', 'docker ps'], repo), null, 'a command outside the folder is not bound');
   assert.equal(remoteTarget(ssh, ['other-host', `cd /d ${there} && dotnet test`], repo), null, 'another machine is not the test machine');
@@ -74,7 +75,8 @@ test('the same code there before and after: the run passes and the receipt recor
   assert.equal(result.status, 'passed', result.reason);
   assert.equal(fs.existsSync(marker), true);
   assert.equal(asked.length, 2, 'asked once before the command and once after it');
-  assert.deepEqual(result.remote, { host: 'pc2', repo: there, treeBefore: tree, treeAfter: tree });
+  // 1.6.4 item 8: the run there went through the raise tool (its whole process tree at above-normal priority).
+  assert.deepEqual(result.remote, { host: 'pc2', repo: there, treeBefore: tree, treeAfter: tree, raised: true });
 });
 
 test('other code on the test machine before the run: the command does not run and the receipt fails', async () => {
@@ -154,9 +156,16 @@ test('a suite on the test machine runs with the pinned Node first on its path; t
   const args = ['-e', `require('node:fs').writeFileSync(${JSON.stringify(marker)}, JSON.stringify(process.argv.slice(-2)))`, 'pc2', line];
   const result = await runCommand({ executable: ssh, args, cwd: repo, outputRoot: root, remoteProbe: () => ({ tree, dirty: '' }) });
   assert.equal(result.status, 'passed', result.reason);
-  assert.deepEqual(JSON.parse(fs.readFileSync(marker, 'utf8')), ['pc2', 'set "PATH=C:\\tools\\node-v20;%PATH%" && ' + line]);
+  // 1.6.4 item 8: the line goes to the raise tool there (encoded), run by the pinned Node; inside it, the pinned Node's
+  // folder still comes first on the path.
+  const [host, sent] = JSON.parse(fs.readFileSync(marker, 'utf8'));
+  assert.equal(host, 'pc2');
+  const m = /^"C:\\tools\\node-v20\\node\.exe" "C:\\Users\\Tester\\source\\repos\\App\\\.git\\sanad-run\\raised-run\.mjs" ([A-Za-z0-9+/=]+)$/.exec(sent);
+  assert.ok(m, sent);
+  assert.equal(Buffer.from(m[1], 'base64').toString('utf8'), 'set "PATH=C:\\tools\\node-v20;%PATH%" && ' + line);
   assert.equal(result.args.at(-1), line, 'the receipt holds the spec\'s command');
   assert.equal(result.remote.pinnedNodeFirst, true);
+  assert.equal(result.remote.raised, true);
 });
 
 test('withPinnedNode: a POSIX clone, no pinned folder, and a folder with a shell sign', async () => {

@@ -115,7 +115,8 @@ test('[1.6.3 5] the printed plan shows every ticket line with its cover, and ref
   assert.equal(refused.status, 1, refused.stdout + refused.stderr);
   assert.match(refused.stdout + refused.stderr, /T2 of the ticket has no cover: "A count of 3 to 10 takes the plural word in Arabic"/);
   assert.doesNotMatch(refused.stdout, /Go with this plan\?/);
-  // With its check line, every line is shown, each with how it is covered; two lines with one check name the first.
+  // With its check line, every line that needs work is shown with how it is covered; since 1.6.4 item 5 (owner,
+  // 2026-12-20: "lines covered the same way share one line"), two lines with one check share one line.
   w('check.md', '- [T1,T3] the list holds only the exams of a current teacher\n- [T2] the count 3 shows the plural word\n');
   const shown = run();
   assert.equal(shown.status, 0, shown.stdout + shown.stderr);
@@ -123,10 +124,9 @@ test('[1.6.3 5] the printed plan shows every ticket line with its cover, and ref
   const at = lines.indexOf(TICKET_HEADING);
   assert.ok(at > 0, shown.stdout);
   assert.equal(lines[0], '▸ size: medium — database query shape');
-  assert.deepEqual(lines.slice(at + 1, at + 4), [
-    'T1. The exam list shows each teacher\'s own exams → the list holds only the exams of a current teacher',
+  assert.deepEqual(lines.slice(at + 1, at + 3), [
+    'T1, T3. The exam list shows each teacher\'s own exams (+1 more line covered the same way) → the list holds only the exams of a current teacher',
     'T2. A count of 3 to 10 takes the plural word in Arabic → the count 3 shows the plural word',
-    'T3. A former teacher no longer sees the exams → same as T1',
   ]);
   const full = fs.readFileSync(path.join(notes, 'plan-full.md'), 'utf8');
   assert.match(full, /## EVERY LINE OF THE TICKET, AND HOW IT IS COVERED\n- T1\. The exam list shows each teacher's own exams\n {2}- the list holds only the exams of a current teacher\n- T2\./);

@@ -15,7 +15,8 @@ test('Codex 1: the placement line counts the time of this PC\'s own check in the
   const clock = fakeClock();
   let readings = 0;
   const here = async () => { clock.t += 2000; readings++; return readings === 1 ? 'this PC is busy (CPU 90%)' : ''; };
-  const p = await place.placeRun({ host: 'pc2', say: () => {}, clock, stepMs: 15000, there: () => ({ answered: true, cpu: 95 }), here });
+  // 1.6.4 item 3: a busy second PC that answers takes the run at once; the wait is for one that does not answer.
+  const p = await place.placeRun({ host: 'pc2', say: () => {}, clock, stepMs: 15000, there: () => ({ answered: false, cpu: null }), here });
   assert.equal(p.where, 'here');
   // 2 s (first check) + 15 s (the wait) + 2 s (second check) = 19 s, all before the run is placed.
   assert.match(p.why, /after 19 s of waiting$/, p.why);
@@ -28,7 +29,8 @@ test('Codex 2: moving the wall clock forward does not end the waits early', asyn
   Date.now = () => realNow() + (calls++ > 0 ? 3 * 60 * 60 * 1000 : 0);
   try {
     let busy = 3;
-    const p = await place.placeRun({ host: 'pc2', say: () => {}, stepMs: 5, there: () => ({ answered: true, cpu: busy-- > 0 ? 95 : 10 }), here: () => 'this PC is busy (CPU 90%)' });
+    // 1.6.4 item 3: the wait is for a second PC that does not answer (a busy one that answers takes the run at once).
+    const p = await place.placeRun({ host: 'pc2', say: () => {}, stepMs: 5, there: () => (busy-- > 0 ? { answered: false, cpu: null } : { answered: true, cpu: 10 }), here: () => 'this PC is busy (CPU 90%)' });
     assert.equal(p.where, 'there', 'the 90-minute wait ended at once on a wall-clock jump: ' + p.line);
     let left = 3;
     const stop = await place.waitHere({ why: 'pc2 does not answer', say: () => {}, stepMs: 5, here: () => (left-- > 0 ? 'this PC is busy (CPU 90%)' : '') });

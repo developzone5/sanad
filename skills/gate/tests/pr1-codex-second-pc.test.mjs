@@ -86,11 +86,13 @@ test('[codex 109 F7] words that turn the second PC down never turn it on, even w
     assert.notEqual(pc.asksForSecondPc(words, 'pc2'), '', words);
     const w = work();
     sessionLog(w.repo, [typed(words, after(w, 1000))]);
+    // 1.6.4 item 6: the second PC is on by default; the owner's own typed words that turn it down are saved as this
+    // task's off record ("not on pc2"), never as an ask.
     const r = sanad('remote', '--repo', w.repo, '--words', words);
-    assert.equal(r.status, 2, words + ': ' + r.stdout + r.stderr);
-    assert.match(r.stdout, /^REMOTE: not saved — .*The work runs on this PC\.$/m, words);
-    assert.equal(fs.existsSync(record(w)), false, words);
-    assert.equal(pc.secondPc(w.repo).on, false, words);
+    assert.equal(r.status, 0, words + ': ' + r.stdout + r.stderr);
+    assert.match(r.stdout, /^MODE: one PC — the owner said not on pc2 for this task; everything runs here$/m, words);
+    assert.equal(JSON.parse(fs.readFileSync(record(w), 'utf8')).off, true, words);
+    assert.deepEqual(pc.secondPc(w.repo), { on: false, host: 'pc2', why: 'owner-off' }, words);
   }
   // A plain ask still counts, in English and with the saved host's name.
   assert.equal(pc.asksForSecondPc(OWNER_WORDS, 'pc2'), '');
@@ -125,7 +127,7 @@ test('[codex 109 F8] on a Codex host an ask that cannot be shown to belong to th
   assert.equal(r.status, 2, r.stdout + r.stderr);
   assert.match(r.stdout, /^REMOTE: not saved — /m);
   assert.equal(fs.existsSync(record(w)), false, 'the earlier task\'s ask saves nothing');
-  assert.equal(pc.secondPc(w.repo).on, false);
+  assert.equal(pc.secondPc(w.repo).by, 'default', '1.6.4 item 6: nothing saved, so the task keeps the default');
   // Messages with no time: nothing shows when the words were typed, so nothing is saved.
   const t = work();
   codexLog(t.repo, [codexTyped(OWNER_WORDS)], 'f8b');

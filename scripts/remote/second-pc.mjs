@@ -33,6 +33,16 @@ export const RECORD = 'second-pc.json';
 export const VERSION = 1;
 export const NOT_ASKED = 'NO-REMOTE: the owner did not ask for the second PC in this task; run on this PC.';
 export const NO_SETTING = 'NO-REMOTE: no sanad.remoteHost is set; run on this PC.';
+// 2026-12-20 (owner, 1.6.4 item 6): "pc2 by default. When pc2 is set up and reachable, heavy work goes there automatically,
+// with no typed sentence. If it is unreachable, run here and say so in one line. The owner can still say "not on pc2" for a
+// task. Change the second-PC guard only for this; every other rule that counts only the owner's typed words stays."
+// Which rule wins: this one over PR 1 item 3 ("only when I type in plain English that I want it", 2026-12-11) for a normal
+// session with a task. A bot session keeps its own rule exactly as before (1.6.0 item 7: only the owner's standing setting).
+// "not on pc2" is still read only from the owner's own typed words (recordAsk below, the same two checks as an ask), and it
+// is saved as an off record (`off: true`) for this task only. Reachability is not read here: remote-sync.sh and
+// remote-preflight.sh answer REMOTE-DOWN, and the work then runs here with one line (unchanged).
+export const OWNER_OFF = 'NO-REMOTE: the owner said not to use the second PC in this task; run on this PC.';
+export const NO_TASK = 'NO-REMOTE: no Sanad task for this work folder (sanad.mjs start); run on this PC.';
 // 2026-12-15 (owner, 1.5.0 item 24): "The snapshot sent to the second PC uses a throwaway identity. Add a test that this
 // identity can never appear in a commit of the owner's branch." remote-sync.sh makes the snapshot commit (git commit-tree)
 // with this identity, set only for that one command (its snap_name / snap_email hold the same literal), and
@@ -120,16 +130,31 @@ export function secondPc(top, { notes, env = process.env } = {}) {
   const dir = notesOf(top, notes);
   const startedAt = dir ? startOf(dir) : '';
   const rec = startedAt ? readJson(path.join(dir, RECORD)) : null;
-  const asked = Boolean(rec && rec.version === VERSION && rec.startedAt === startedAt && typeof rec.words === 'string' && rec.words.trim());
+  const said = Boolean(rec && rec.version === VERSION && rec.startedAt === startedAt && typeof rec.words === 'string' && rec.words.trim());
+  // 1.6.4 item 6: the owner's "not on pc2" for this task (an off record, written only by recordAsk from his typed words).
+  const ownerOff = said && rec.off === true;
+  const asked = said && !ownerOff;
+  if (ownerOff) return { on: false, host, why: 'owner-off' };
+  // A bot session keeps its rule exactly (1.6.0 item 7): the record, or the owner's standing setting, never the default.
+  const botSession = isBotSession(top, env);
   const bot = !asked && botRemote(top, env);
+  const byDefault = !asked && !botSession && Boolean(startedAt);
   const off = { on: false, host, why: startedAt ? 'not-asked' : 'no-task' };
-  if (!asked && !bot) return off;
+  if (!asked && !bot && !byDefault) return off;
   const project = flat(gitGet(top, 'sanad.remoteRepo', env));
   // 2026-12-13 (Codex re-check F1): the bot's answer is for this machine, every repository; one with no clone there
   // (sanad.remoteRepo) has nowhere to run, so a bot session runs it here (the proof would stop with "set it, or --local").
   if (bot && !project) return off;
   const name = project ? nameOf(top) : '';
-  return { on: true, host, project, name, folder: project ? taskFolder(project, name) : '', node: gitGet(top, 'sanad.remoteNode', env) || 'node', words: asked ? rec.words : '', at: asked ? rec.at || '' : '', ...(bot ? { by: 'bot-setting' } : {}) };
+  return { on: true, host, project, name, folder: project ? taskFolder(project, name) : '', node: gitGet(top, 'sanad.remoteNode', env) || 'node', words: asked ? rec.words : '', at: asked ? rec.at || '' : '', ...(bot ? { by: 'bot-setting' } : !asked ? { by: 'default' } : {}) };
+}
+
+/** True when this session is a bot's (lib/bot-session.cjs: the launcher's own variables); any doubt is no bot. Never throws. */
+function isBotSession(top, env) {
+  try {
+    const lib = botLib();
+    return lib.mayBeBot(env) && lib.botSessionBounded(top, env).bot === true;
+  } catch { return false; }
 }
 
 /**
@@ -142,7 +167,7 @@ export function taskThere(top, opts) {
 }
 
 /** The NO-REMOTE line for a secondPc() answer that is off. */
-export const noRemoteLine = (pc) => (pc && pc.why === 'no-setting' ? NO_SETTING : NOT_ASKED);
+export const noRemoteLine = (pc) => (pc && pc.why === 'no-setting' ? NO_SETTING : pc && pc.why === 'owner-off' ? OWNER_OFF : pc && pc.why === 'no-task' ? NO_TASK : NOT_ASKED);
 
 // The words that name the second PC, and the words that turn a sentence around.
 const NAMES = /\b(?:second|other|another|2nd)\s+(?:pc|computer|machine)\b|\bpc\s*-?\s*(?:2|two)\b|\bremote\s+(?:machine|pc|computer)\b|\btest\s+machine\b/;
@@ -184,6 +209,15 @@ export function asksForSecondPc(words, host = '') {
   if (!named) return `the words do not name the second PC (second PC, other PC, PC 2${host ? `, ${host}` : ''}, remote machine or test machine)`;
   if (turnsDown(w, host)) return 'the words hold "not", "don\'t", "without" or "never" (or "no", "avoid", "skip", "instead of", an Arabic "no"); they do not ask for the second PC';
   return '';
+}
+
+/** 1.6.4 item 6: true when the words name the second PC and turn it down for this task ("not on pc2"), and ask no question. */
+export function turnsDownSecondPc(words, host = '') {
+  const w = plain(words);
+  if (!w || /\?\s*$/.test(w)) return false;
+  if (/\bbots?\b/i.test(w) && /\bmay\b/i.test(w)) return false;
+  const named = NAMES.test(w) || Boolean(hostWord(host)?.test(w));
+  return named && turnsDown(w, host);
 }
 
 // The task starts with the owner's message that asked for it, typed just before `sanad.mjs start` wrote task.json. So the
@@ -272,27 +306,30 @@ export async function recordAsk(top, { notes, words, env = process.env, transcri
     return { ok: true, host, line: `MODE: two PCs — ${host}, allowed by the owner's standing setting for bot sessions` };
   }
   if (!startedAt) return { ok: false, code: 3, line: 'REMOTE: not saved — no task for this work folder; run sanad.mjs start first' };
-  const content = asksForSecondPc(text, host);
-  if (content) return { ok: false, code: 2, line: `REMOTE: not saved — ${content}. The work runs on this PC.` };
+  // 1.6.4 item 6: the second PC is on by default, so the owner's words that turn it down for this task ("not on pc2") are
+  // saved as an off record, after the same two checks as an ask (his own typed sentences, typed in this task).
+  const off = turnsDownSecondPc(text, host);
+  const content = off ? '' : asksForSecondPc(text, host);
+  if (content) return { ok: false, code: 2, line: `REMOTE: not saved — ${content}. The second PC stays as it was for this task.` };
   let said = null;
   try {
     const { ownerSaid } = await import('../../skills/gate/scripts/notes.mjs');
     said = ownerSaid(text, transcript ? { transcript } : { notes: dir }, true);
   } catch { said = null; }
   if (said !== true) {
-    return { ok: false, code: 2, line: `REMOTE: not saved — ${said === false ? 'these words are not whole sentences of a message the owner typed' : 'no session log of the owner\'s messages could be read'}; only the owner's own typed words turn the second PC on. The work runs on this PC.` };
+    return { ok: false, code: 2, line: `REMOTE: not saved — ${said === false ? 'these words are not whole sentences of a message the owner typed' : 'no session log of the owner\'s messages could be read'}; only the owner's own typed words change the second PC for a task. The second PC stays as it was for this task.` };
   }
   let task = null;
   try { task = readTask(dir); } catch { task = null; }
   const since = await typedSince(text, task && task.repo ? task.repo : top, startedAt, transcript);
-  if (since === false) return { ok: false, code: 2, line: 'REMOTE: not saved — the owner typed these words before the message that started this task; an ask counts only for its own task. The work runs on this PC.' };
+  if (since === false) return { ok: false, code: 2, line: 'REMOTE: not saved — the owner typed these words before the message that started this task; an ask counts only for its own task. The second PC stays as it was for this task.' };
   // 2026-12-12 (Codex review PR 109 F8): a check that cannot show the words belong to this task refuses, not passes.
-  if (since !== true) return { ok: false, code: 2, line: 'REMOTE: not saved — no session log with times shows the owner typed these words in this task; an ask counts only for its own task. The work runs on this PC.' };
+  if (since !== true) return { ok: false, code: 2, line: 'REMOTE: not saved — no session log with times shows the owner typed these words in this task; an ask counts only for its own task. The second PC stays as it was for this task.' };
   const file = path.join(dir, RECORD);
   const temp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(temp, JSON.stringify({ version: VERSION, words: text, at: new Date(now).toISOString(), startedAt }, null, 2) + '\n');
+  fs.writeFileSync(temp, JSON.stringify({ version: VERSION, words: text, ...(off ? { off: true } : {}), at: new Date(now).toISOString(), startedAt }, null, 2) + '\n');
   fs.renameSync(temp, file);
-  return { ok: true, host, line: `MODE: two PCs — ${host}, asked by the owner for this task` };
+  return { ok: true, host, line: off ? `MODE: one PC — the owner said not on ${host} for this task; everything runs here` : `MODE: two PCs — ${host}, asked by the owner for this task` };
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]).toLowerCase() === path.resolve(fileURLToPath(import.meta.url)).toLowerCase();

@@ -128,7 +128,8 @@ test('must not change: the exact host spelling, with options, still binds and pa
   const tree = await treeOf(repo);
   const { result } = await remoteRun(repo, 'pc2', `cd /d ${WIN_THERE}\\Server && node -v`, sameTreeProbe(tree));
   assert.equal(result.status, 'passed', result.reason);
-  assert.deepEqual(result.remote, { host: 'pc2', repo: THERE, treeBefore: tree, treeAfter: tree });
+  // 1.6.4 item 8: the run there went through the raise tool (its whole process tree at above-normal priority).
+  assert.deepEqual(result.remote, { host: 'pc2', repo: THERE, treeBefore: tree, treeAfter: tree, raised: true });
 });
 
 // ---- finding 3: the clone folder was matched as a piece of text --------------------------------------------------

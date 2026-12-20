@@ -13,6 +13,7 @@ import { holdToLimit, heldLine, workerArgs } from './cores.mjs';
 import { suiteRecordFile, suiteRecorder } from './wait-job.mjs';
 import { taskDirOf, readTask } from './notes-dir.mjs';
 import { spawnInJob } from './win-job.mjs';
+import { raisedLine } from './raised-run.mjs';   // 1.6.4 item 8: a run on a Windows second PC, raised there
 import { bashFirst, bashThere, gitBash } from './git-bash.mjs';
 // 2026-12-15 (owner, 1.5.0 item 46): a suite run on code that changed is stopped and run again on the new code.
 import { runFresh, STALE_KIND, SOURCE_CHANGED as STALE_SOURCE_CHANGED } from './stale-run.mjs';
@@ -218,7 +219,8 @@ export function remoteTarget(executable, args, toplevel) {
   const at = args.findIndex(a => hostName(a) === hostName(host));
   if (at < 0 || at === args.length - 1) return null;
   if (!lastCdInside(args.slice(at + 1).join(' '), repo)) return null;
-  return { host, repo, sshArgs: args.slice(0, at + 1) };
+  // 1.6.4 item 8: the clone (`project`) holds the raise tool there (raised-run.mjs); `node` runs it.
+  return { host, repo, sshArgs: args.slice(0, at + 1), project: task.project || '', node: task.node || 'node' };
 }
 const hostName = h => String(h).replace(/^.*@/, '').toLowerCase();
 // The remote line with the pinned Node's folder first on its path (2026-11-25), as red-proof.mjs builds its remote command:
@@ -732,6 +734,12 @@ async function runChecked({ executable, args = [], cwd, outputRoot, timeoutMs = 
       // No answer: the same reason as above, so the spec's command for this PC may run instead (hereFallback).
       if (there.why || there.lost) { freeMachine(); return refuse(there.why ? redactCommand(there.why, secrets) : `Cannot read the code on the test machine (${remote.host}) before the check.`); }
       if (there.line !== line) runArgs = [...head, there.line];
+      // 2026-12-20 (owner, 1.6.4 item 8): "Start each pc2 job with its whole process tree at above-normal priority." The
+      // line runs there through raised-run.mjs (the job box with every process in it raised, no other process touched).
+      // The receipt keeps the command as the spec wrote it, and says the run was raised.
+      const plainLine = runArgs.slice(head.length).join(' ');
+      const raised = raisedLine(plainLine, { node: remote.node, project: remote.project });
+      if (raised !== plainLine) { runArgs = [...head, raised]; receipt.remote.raised = true; }
     }
     // 2026-12-15 (owner, 1.5.0 items 33 and 34): on macOS, and on any system under the memory floor, the runner gets the
     // worker count (cores.mjs workerArgs; one line says what was applied). The receipt keeps the command as the spec wrote

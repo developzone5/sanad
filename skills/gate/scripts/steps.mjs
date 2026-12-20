@@ -323,7 +323,7 @@ const prepLines = (c, f) => {
   const places = !((f.lane || c.lane) === 'text' || lightLane(f));
   return [
     ...(places ? [{ text: `before the checks: 1) the places of the changed code: ${refreshLine(c)}, then close each open place`, plain: true }] : []),
-    { text: `${places ? '2)' : 'before the checks: 1)'} one commit on the base: git -C ${p(c.repo)} add FILES, then git -C ${p(c.repo)} commit -m MESSAGE (each fix: git -C ${p(c.repo)} commit --amend --no-edit). Keep the folder written out: a variable or a cd opens a question on the user's screen`, plain: true },
+    { text: `${places ? '2)' : 'before the checks: 1)'} one commit on the base: the git add line that ${tool(c, 'stage.mjs')} --repo ${p(c.repo)} prints (every file named; never git add -u, -A or .), then git -C ${p(c.repo)} commit -m MESSAGE (each fix: git -C ${p(c.repo)} commit --amend --no-edit). Keep the folder written out: a variable or a cd opens a question on the user's screen`, plain: true },
     { text: `${places ? '3)' : '2)'} each new test has its [Cn] tag in its title and quotes its ticket line word for word in a comment above it (the ticket-quote check reads the exact words)`, plain: true },
   ];
 };
@@ -698,7 +698,9 @@ export const STEPS = [
     ] },
   { id: 'commit', loop: 'Step 3, item 3', lanes: ALL,
     done: (f) => f.git.ahead > 0 && f.git.clean,
-    lines: (c, f) => [...noTicketLines(c, f), { text: `git -C ${p(c.repo)} status --short   (then stage the named files and commit)`, plain: true }] },
+    // 2026-12-20 (owner, 1.6.4 item 4): "Sanad's own steps stage files by name, never git add -u or -A, so Sanad never stops
+    // mid-task on a guard it tripped itself." stage.mjs prints the one git add line with every changed file named.
+    lines: (c, f) => [...noTicketLines(c, f), { text: `${tool(c, 'stage.mjs')} --repo ${p(c.repo)}   (run the git add line it prints, as printed: every file named, never git add -u, -A or .; then commit)`, plain: true }] },
   // 2026-11-22 (owner, PR 3 item 1): the author reads its own diff first, before the checks, the proof and the review.
   // Never skipped; the record is for the commit read, so a later commit makes the step due again.
   { id: 'self-read', loop: 'Step 3, item 3', lanes: ALL,

@@ -133,8 +133,8 @@ export async function checkOldFailures({ receipt, spec, notesDir, run = null, no
   // A record of an earlier run says nothing about this one.
   fs.rmSync(path.join(notesDir, OLD_FAILURES_FILE), { force: true });
   if (receipt.nativeExitCode !== 1) return not(`the suite exited ${receipt.nativeExitCode}, not 1 (tests that failed), so it stopped for another reason`);
-  if (word(spec.executable) === 'ssh' || spec.remote) return not('the suite ran on the test machine');
-  if (!top) return not('the run names no repository');
+  const remote = word(spec.executable) === 'ssh' || Boolean(spec.remote);
+  if (!top) return not(remote ? 'the suite ran on the test machine' : 'the run names no repository');
   let task = null;
   try { task = JSON.parse(fs.readFileSync(path.join(notesDir, 'task.json'), 'utf8')); } catch { /* no task */ }
   if (!task || typeof task.base !== 'string' || !task.base || task.base.startsWith('-')) return not('the task names no base (task.json)');
@@ -151,6 +151,20 @@ export async function checkOldFailures({ receipt, spec, notesDir, run = null, no
   } catch { return not('git cannot read the base commit of the task'); }
   if (base === head) return not('the base commit is this commit');
   if (changed.some((f) => DEPENDENCY.test(f))) return not('this change changes a dependency file, so the base commit needs other packages');
+  const at = base.slice(0, 7);
+  const read = (f) => { try { return f ? fs.readFileSync(f, 'utf8') : ''; } catch { return ''; } };
+  const raw = failureReasons(read(receipt.stdout) + '\n' + read(receipt.stderr)).map((w) => slash(String(w.name).split(' > ')[0]).trim());
+  // 1.6.4 item 7: the repository's known failures on this very base commit (none when the base changed).
+  const store = await knownStore(top);
+  const known = new Set(store && store.base === base ? store.files.filter((f) => tracked.has(fold(f)) && !changed.includes(fold(f))) : []);
+  const knownLine = (file) => `OLD FAILURE: ${file} — on this repository's list of tests that already fail on the base commit ${at} (Sanad's own state folder, from an earlier run alone there): ${END_LIST_WORDS}; not compared again; the suite stays failed`;
+  if (remote) {
+    // The test machine's runner prints its own paths: a name counts only when it ends with "/<a known file>" or is it.
+    const hits = [...known].filter((f) => raw.some((n) => fold(n) === fold(f) || fold(n).endsWith('/' + fold(f))));
+    if (!hits.length) return not('the suite ran on the test machine, and no failing test file is on this repository\'s list of known failures for this base');
+    fs.writeFileSync(path.join(notesDir, OLD_FAILURES_FILE), JSON.stringify({ kind: 'sanad-old-failures', top, head, base, files: hits }, null, 2) + '\n');
+    return { receipt, lines: [...hits.map(knownLine), 'OLD FAILURES NOT CHECKED: any other failing test file — the suite ran on the test machine, where no base copy is run; the suite stays failed'] };
+  }
   if (ignored.some((f) => !/(?:^|\/)node_modules$/.test(f))) return not('the repository has installed packages (node_modules) only partly ignored, which a copy of the base commit cannot borrow whole');
   // A package that links back into this repository (a workspace) would load this change's code in the base run too.
   const inside = (p, dir) => { const r = path.relative(dir, p); return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)); };
@@ -163,14 +177,17 @@ export async function checkOldFailures({ receipt, spec, notesDir, run = null, no
   const cwd = spec.cwd ? path.resolve(spec.cwd) : top;
   // An option value that names this tree absolutely, or a file this change changed or added.
   const bad = (v) => { const rel = fromTop(v, cwd, top); return Boolean(rel) && (path.isAbsolute(v) || /^file:/i.test(v) || changed.includes(fold(rel))); };
-  const read = (f) => { try { return f ? fs.readFileSync(f, 'utf8') : ''; } catch { return ''; } };
-  const named = failureReasons(read(receipt.stdout) + '\n' + read(receipt.stderr)).map((w) => fromTop(String(w.name).split(' > ')[0], cwd, top));
-  const files = [...new Set(named.filter((f) => f && TEST_FILE.test(f) && tracked.has(fold(f)) && !changed.includes(fold(f))))];
-  if (!files.length) return not('the runner names no failing test file of this repository that this change leaves as it was');
-  const runner = run || (await import('./evidence.mjs')).runCommand;
+  const named = raw.map((n) => fromTop(n, cwd, top));
+  const all = [...new Set(named.filter((f) => f && TEST_FILE.test(f) && tracked.has(fold(f)) && !changed.includes(fold(f))))];
+  if (!all.length) return not('the runner names no failing test file of this repository that this change leaves as it was');
+  // 1.6.4 item 7: a file on the known list is reported once, with no run alone here or on the base.
+  const lines = [], old = [], links = [], from = [];
+  for (const f of all.filter((x) => known.has(x))) { old.push(f); lines.push(knownLine(f)); }
+  const files = all.filter((x) => !known.has(x));
+  const runner = files.length ? run || (await import('./evidence.mjs')).runCommand : null;
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'sanad-base-'));
-  const lines = [], old = [], links = [];
   try {
+    if (!files.length) throw Object.assign(new Error('nothing to compare'), { none: true });
     const copy = path.join(work, 'base');
     execFileSync('git', ['clone', '--shared', '--no-checkout', '--quiet', top, copy], { stdio: 'ignore', windowsHide: true });
     execFileSync('git', ['-c', 'advice.detachedHead=false', 'checkout', '--quiet', '--detach', base], { cwd: copy, stdio: 'ignore', windowsHide: true });
@@ -186,7 +203,7 @@ export async function checkOldFailures({ receipt, spec, notesDir, run = null, no
       fs.mkdirSync(path.dirname(to), { recursive: true });
       fs.symlinkSync(path.join(top, m), to, 'junction'); links.push(to);
     }
-    const at = base.slice(0, 7), id = (r) => (r && r.runId) || 'none';
+    const id = (r) => (r && r.runId) || 'none';
     for (const [k, file] of files.slice(0, MAX_FILES).entries()) {
       const args = await aloneArgs({ ...spec, cwd }, slash(path.relative(cwd, path.join(top, file))), bad);
       if (!args) { lines.push(`OLD FAILURES NOT CHECKED: ${file} — the suite command has no certain way to run one file alone; the suite stays failed`); continue; }
@@ -199,17 +216,64 @@ export async function checkOldFailures({ receipt, spec, notesDir, run = null, no
         old.push(file);
         lines.push(`OLD FAILURE: ${file} — fails alone here (receipt ${id(here)}) and alone on the base commit ${at} (receipt ${id(there)}): ${END_LIST_WORDS}; the suite stays failed`);
       } else if (failedRun(here) && passedRun(there)) {
+        from.push(file);
         lines.push(`FROM THIS CHANGE: ${file} — fails alone here (receipt ${id(here)}) and passes alone on the base commit ${at} (receipt ${id(there)})`);
       } else {
         lines.push(`OLD FAILURES NOT CHECKED: ${file} — ${passedRun(here) ? `it passes alone here (receipt ${id(here)}), so it fails only beside other tests` : 'its runs alone gave no plain pass or fail'}; the suite stays failed`);
       }
     }
     if (files.length > MAX_FILES) lines.push(`OLD FAILURES NOT CHECKED: ${files.length - MAX_FILES} more failing test file(s), only the first ${MAX_FILES} run alone; the suite stays failed`);
-  } catch { lines.push('OLD FAILURES NOT CHECKED: no copy of the base commit could be made; the suite stays failed'); } finally {
+  } catch (e) { if (!(e && e.none)) lines.push('OLD FAILURES NOT CHECKED: no copy of the base commit could be made; the suite stays failed'); } finally {
     // The links into this tree's packages go first; while one stays, the copy stays too (a removal never reaches through).
     const kept = links.filter((l) => { try { fs.unlinkSync(l); } catch { /* checked below */ } try { fs.lstatSync(l); return true; } catch { return false; } });
     if (!kept.length) fs.rmSync(work, { recursive: true, force: true });
   }
   if (old.length) fs.writeFileSync(path.join(notesDir, OLD_FAILURES_FILE), JSON.stringify({ kind: 'sanad-old-failures', top, head, base, files: old }, null, 2) + '\n');
+  // 1.6.4 item 7: the list keeps every file that failed alone here and on this base; a file that passed on the base leaves
+  // it; a new base starts a new list. Kept only in Sanad's own state folder; a save that fails changes nothing else.
+  if (store) {
+    const next = [...new Set([...known, ...old])].filter((f) => !from.includes(f)).sort();
+    if (store.base !== base || next.join('\n') !== [...store.files].sort().join('\n')) {
+      try { saveKnown(store, top, { kind: KNOWN_KIND, base, files: next }); } catch (e) { lines.push(`KNOWN FAILURES NOT SAVED: ${e && e.message ? e.message : e}`); }
+    }
+  }
   return { receipt, lines };
+}
+
+// 2026-12-20 (owner, 1.6.4 item 7): "Known failures. Per repo, keep in Sanad's own state folder (never in the repo) the
+// tests that fail on the base commit. A failure on that list is reported once as already failing before the change, with
+// no comparison rounds. The list is refreshed when the base changes."
+// One file per repository (project.mjs repoKey: the same for every worktree of one clone): <state>/known-failures/<key>.json
+// { kind, base (the full merge-base commit), files (test files from the repository's top) }. Only this helper writes it,
+// and only from its own receipts: a file is added when it failed alone here and alone on the base. A list for another base
+// is never read, and the next save replaces it. Which rule wins: this list over round 3's "each candidate runs alone ...
+// here and in a copy of the base commit" for a file already on it (no run at all); every other rule of this helper stays,
+// and the suite's receipt still stays failed and blocks the push as before.
+export const KNOWN_DIR = 'known-failures';
+export const KNOWN_KIND = 'sanad-known-failures';
+const stateRoot = () => path.resolve(process.env.SANAD_STATE_DIR || path.join(os.homedir(), '.claude', 'state'));
+const inside = (p, dir) => { const r = path.relative(dir, p); return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)); };
+const realUp = (p) => { let at = path.resolve(p), tail = []; for (;;) { try { return path.join(fs.realpathSync.native(at), ...tail); } catch { const up = path.dirname(at); if (up === at) return path.resolve(p); tail = [path.basename(at), ...tail]; at = up; } } };
+
+/** The repository's known-failures record: { file, base, files } (base '' when none is saved), or null when it cannot be kept. */
+export async function knownStore(top) {
+  try {
+    const { stateInside } = await import('./backlog.mjs');
+    if (stateInside(top)) return null;
+    const { repoKey } = await import('./project.mjs');
+    const file = path.join(stateRoot(), KNOWN_DIR, `${repoKey(top).key}.json`);
+    if (inside(realUp(file), realUp(top))) return null;
+    let rec = null;
+    try { rec = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* none yet */ }
+    const ok = rec && rec.kind === KNOWN_KIND && typeof rec.base === 'string' && /^[0-9a-f]{40,64}$/.test(rec.base) && Array.isArray(rec.files);
+    return { file, base: ok ? rec.base : '', files: ok ? rec.files.filter((f) => typeof f === 'string' && f && TEST_FILE.test(f)).map(slash) : [] };
+  } catch { return null; }
+}
+
+function saveKnown(store, top, rec) {
+  fs.mkdirSync(path.dirname(store.file), { recursive: true });
+  if (inside(realUp(store.file), realUp(top))) throw new Error('the state folder leads into the repository: Sanad never writes its own files there');
+  const tmp = `${store.file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(rec, null, 2) + '\n');
+  fs.renameSync(tmp, store.file);
 }

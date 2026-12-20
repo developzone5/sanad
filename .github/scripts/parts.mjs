@@ -39,7 +39,7 @@ export const PARTS = [
     'v15-identity-check.test.mjs', 'v15-node-tap-windows-path.test.mjs',
     'v15-fix-proof-hold-minutes.test.mjs', 'v15-fix-proof-in-copy.test.mjs', 'v15-fix-proof-round.test.mjs', 'v15-fix-proof-scope-lang.test.mjs',
     'v15-fix-proof-stop-redproof.test.mjs', 'v15-fix-proof-workers-redproof.test.mjs', 'v15-fix-red-green-reading.test.mjs',
-    'r163-open-points.test.mjs',
+    'r163-open-points.test.mjs', 'r164-pc2-default.test.mjs', 'r164-short-ticket.test.mjs',
   ] },
   { name: 'gate-2', folder: GATE, files: [
     'evidence-line-guards-round3.test.mjs', 'evidence-remote.test.mjs', 'last2-plan-places.test.mjs',
@@ -75,7 +75,7 @@ export const PARTS = [
     'v15-fix-py-tests-reader.test.mjs', 'v15-fix-rerun-guess.test.mjs', 'v15-fix-record-read.test.mjs',
     'v15-fix-fred-red-proof.test.mjs', 'v15-fix-rerun-record.test.mjs',
     'v16-r4-services.test.mjs',
-    'r163-red-check.test.mjs',
+    'r163-red-check.test.mjs', 'r164-side-by-side.test.mjs', 'r164-small-outputs.test.mjs',
   ] },
   { name: 'gate-4', folder: GATE, files: [
     'check-commits.test.mjs', 'design-before-code.test.mjs', 'evidence-remote-dirty.test.mjs', 'git-bash.test.mjs',
@@ -93,7 +93,7 @@ export const PARTS = [
     'v15-fix-breaker-bind.test.mjs', 'v15-fix-plan-stop-gate.test.mjs', 'v15-fix-series-close.test.mjs', 'v15-fix-ship-steps-pin.test.mjs',
     'v15-fix-report-figures.test.mjs', 'v15-fix-recheck-callers.test.mjs',
     'r4-worker-own-log.test.mjs', 'v16-fix-review-level-r4.test.mjs', 'v16-fix-verdict-r4.test.mjs', 'r4-merge-close-twice.test.mjs',
-    'r163-ticket-cover.test.mjs',
+    'r163-ticket-cover.test.mjs', 'r164-known-failures.test.mjs',
   ] },
   { name: 'gate-5', folder: GATE, files: [
     'change-set.test.mjs', 'check-pr-body.test.mjs', 'evidence-line-guards.test.mjs', 'evidence.test.mjs',
@@ -113,6 +113,7 @@ export const PARTS = [
     'r4-red-proof-fixes.test.mjs', 'r4-runs.test.mjs', 'r4-try-it.test.mjs', 'v15-fix-r4-started-waits.test.mjs',
     'v161-win-job.test.mjs', 'v161-place-clock.test.mjs',
     'r163-suite-choice.test.mjs', 'r163-size-recheck.test.mjs', 'r163-last-review-first.test.mjs',
+    'r164-raised.test.mjs', 'r164-named-files.test.mjs',
   ] },
   { name: 'gate-6', folder: GATE, files: [
     'breaks-small-refused.test.mjs', 'breaks.test.mjs', 'check-specs.test.mjs', 'ci-windows-paths.test.mjs',

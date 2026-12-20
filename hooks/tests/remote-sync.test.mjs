@@ -48,7 +48,7 @@ esac
 // and then only one of them finds the bundle. A sync that runs alone goes on after the wait.
 const FAKE_SCP = `#!/usr/bin/env bash
 d="$(dirname "$0")"
-case "$*" in *task-folder.mjs*) echo "$*" >> "$d/tool-copies"; exit 0 ;; esac
+case "$*" in *task-folder.mjs*|*raised-run.mjs*) echo "$*" >> "$d/tool-copies"; exit 0 ;; esac
 touch "$d/bundle" "$d/scp.$$"
 # bin/hold: the copy goes on only when the other sync has looked at the lock's holder (at most 60 s).
 if [ -f "$d/hold" ]; then for i in $(seq 1 300); do [ -f "$d/looks" ] && break; sleep 0.2; done; fi
@@ -293,7 +293,8 @@ test("a task's sync goes to its own folder there: the tool is sent, the folder n
     assert.equal(r.code, 0, r.out);
     const synced = new RegExp(`^SYNCED pc2:(${TASK}) [0-9a-f]{40} tree [0-9a-f]{40}$`, 'm').exec(r.out);
     assert.ok(synced, r.out);
-    assert.match(r.out, new RegExp(`^Run there: ssh pc2 "cd /d ${synced[1]}\\\\<subfolder> && <command>"$`, 'm'));
+    // 1.6.4 item 1: the line points at the evidence helper, so a run's output stays in its log.
+    assert.match(r.out, new RegExp(`^Run there only through the evidence helper \\(its output goes to its log; a short summary comes back\\), never a bare ssh: ssh pc2 "cd /d ${synced[1]}\\\\<subfolder> && <command>"$`, 'm'));
     assert.match(fs.readFileSync(path.join(root, 'bin', 'tool-copies'), 'utf8'), /task-folder\.mjs pc2:C:\/repos\/App\/\.git\/sanad-task-folder\.mjs/);
     const call = fs.readFileSync(path.join(root, 'bin', 'prepare-calls'), 'utf8');
     assert.ok(call.includes(`--folder "${synced[1]}"`), call);

@@ -16,6 +16,10 @@ const scripts = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..',
 const notesDir = await import(pathToFileURL(path.join(scripts, 'notes-dir.mjs')).href);
 
 export const OWNER_WORDS = 'Use the second PC for this task.';
+// 2026-12-20 (owner, 1.6.4 item 6): the second PC is on by default for a task in a normal session. `asked: false` writes the
+// task alone, which is now on by default; `off: true` writes the owner's "not on pc2" for this task (an off record), which
+// is how a test of a normal session keeps everything on this PC.
+export const OFF_WORDS = 'Not on the second PC for this task.';
 
 /**
  * Marks the second PC as asked for in a task of the work folder `repo`.
@@ -23,7 +27,7 @@ export const OWNER_WORDS = 'Use the second PC for this task.';
  * `asked`: false writes the task alone (the owner did not ask); `startedAt`: the record's task start (default: the task's).
  * Returns { state, notes, env } — env holds SANAD_STATE_DIR for a child process.
  */
-export function askSecondPc(repo, { state, notes, asked = true, words = OWNER_WORDS, startedAt } = {}) {
+export function askSecondPc(repo, { state, notes, asked = true, off = false, words = off ? OFF_WORDS : OWNER_WORDS, startedAt } = {}) {
   state = state || fs.mkdtempSync(path.join(os.tmpdir(), 'second-pc-state-'));
   fs.mkdirSync(state, { recursive: true });
   // Beside the state folder, so a test that removes its own temp root removes the notes too.
@@ -34,8 +38,8 @@ export function askSecondPc(repo, { state, notes, asked = true, words = OWNER_WO
   try {
     const task = notesDir.readTask(notes) || notesDir.writeTask(notes, { repo, sides: [], startedAt: new Date(Date.now() - 60000).toISOString() });
     notesDir.setTaskDir(repo, notes);
-    if (asked) {
-      fs.writeFileSync(path.join(notes, 'second-pc.json'), JSON.stringify({ version: 1, words, at: new Date().toISOString(), startedAt: startedAt || task.startedAt }, null, 2) + '\n');
+    if (asked || off) {
+      fs.writeFileSync(path.join(notes, 'second-pc.json'), JSON.stringify({ version: 1, words, ...(off ? { off: true } : {}), at: new Date().toISOString(), startedAt: startedAt || task.startedAt }, null, 2) + '\n');
     }
   } finally {
     if (keep === undefined) delete process.env.SANAD_STATE_DIR; else process.env.SANAD_STATE_DIR = keep;
@@ -54,6 +58,7 @@ export function askedRepo({ host = 'pc2', asked = true } = {}) {
   const git = (...a) => execFileSync('git', a, { cwd: repo, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   git('init', '-q');
   git('config', 'sanad.remoteHost', host);
-  const { env } = askSecondPc(repo, { state: path.join(root, 'state'), notes: path.join(root, 'notes'), asked });
+  // 1.6.4 item 6: "not asked" is now the owner's "not on pc2" for this task (with a task, the second PC is on by default).
+  const { env } = askSecondPc(repo, { state: path.join(root, 'state'), notes: path.join(root, 'notes'), asked, off: !asked });
   return { root, repo, env };
 }
