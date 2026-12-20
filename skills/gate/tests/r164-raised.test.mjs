@@ -89,6 +89,21 @@ test('[1.6.4 item 8] Windows: the box raises the command and a process it starts
   assert.equal(os.getPriority(), BASE, 'the test itself keeps its priority');
 });
 
+// 2026-12-20 (owner, finish of 1.6.4): "check whether a Windows job priority-class limit can replace the 100 ms raising loop;
+// use it if it works without admin rights". It does (measured here and on the second PC, both without admin rights): the
+// class is a limit of the box itself, so a process has it from its first instruction. The loop left each new process at
+// normal priority until its next look, so a run of many short programs (bash, git) was hardly raised at all.
+const TREE = "const os=require('os'),{spawnSync}=require('child_process');const d=Number(process.argv[1]);console.log('level '+d+' '+os.getPriority());if(d<3){process.stdout.write(spawnSync(process.execPath,['-e',process.env.TREE,String(d+1)],{encoding:'utf8'}).stdout)}else{os.setPriority(0,0);console.log('asked for normal '+os.getPriority())}";
+test('[1.6.4 item 8] Windows: every process of the tree is above normal from its first instruction, and none can leave it', { skip: !WIN && 'priority classes are Windows\'' }, async () => {
+  const { spawnInJob } = await import(pathToFileURL(path.join(scripts, 'win-job.mjs')).href);
+  const child = spawnInJob([process.execPath, '-e', TREE, '0'], { cwd: root, env: { ...process.env, TREE, SANAD_JOB_PRIORITY: 'abovenormal' }, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  mine.push(child);
+  let out = '';
+  child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { out += d; });
+  assert.equal(await new Promise((r) => child.on('close', r)), 0, out);
+  assert.deepEqual(out.trim().split(/\r?\n/), ['level 0 -7', 'level 1 -7', 'level 2 -7', 'level 3 -7', 'asked for normal -7']);
+});
+
 test('[1.6.4 item 8] Windows: without the value the box leaves every priority as it is (this PC\'s runs)', { skip: !WIN && 'priority classes are Windows\'' }, async () => {
   const env = { ...process.env };
   delete env.SANAD_JOB_PRIORITY;
