@@ -96,7 +96,7 @@ const KIND_ALIAS = { 'design-choice': 'design' };
 // as the owner's whole newest message (WHOLE_MESSAGE: "yes" alone, never "yes" inside "yes, but not now"); words of this
 // length or more are found inside an owner message, as before. The guards' own user line (transcript-scan.js
 // applyOutcome) keeps its 8-character floor: the push guard is not changed here.
-const MIN_WORDS = 8;
+export const MIN_WORDS = 8;
 const MAX_SESSIONS = 20;
 // The sizes whose full suite is left to the repo's CI when the CI runs every side's suite (item 2, gateRecords).
 export const CI_EVERY_SIZE = ['small', 'medium', 'big'];
@@ -176,6 +176,25 @@ export function reportFilesOf(folder) {
     .map((n) => path.join(folder, n))
     .filter((f) => { try { return isFile(f) && FINISHED.test(readReport(f)); } catch { return false; } })
     .sort((a, b) => fs.statSync(a).mtimeMs - fs.statSync(b).mtimeMs || a.localeCompare(b));
+}
+/**
+ * 2026-12-20 (Codex attack on PR 117): the finished report files, written after `after` (ms, the last review's pin), that
+ * fail the change while a note of theirs is not in `list` (this session's notes): a FAIL nobody read is no passed review.
+ * Each as "<file name> <why>". The second read: a note answered "fixed" needs a code change after it, so a report on this
+ * very commit that gives it again found it again; the scanner keeps one note for the same words, so this says it.
+ */
+export function unreadReports(folder, after, list) {
+  // The whole words of a finding (`text` is cut at 300 characters, so two findings could share one answer).
+  const key = (n) => `${n.kind}\0${oneLine(n.whole || n.text)}`;
+  const scan = loadScan(), state = new Map((list || []).map((n) => [key(n), n.state]));
+  const out = [];
+  for (const f of reportFilesOf(folder)) {
+    if (!(fs.statSync(f).mtimeMs > after) || !/RECOMMEND:[`*_ \t]*FAIL/.test(readReport(f))) continue;
+    const states = reportFileNotes([f], scan).filter((n) => !n.hygiene).map((n) => state.get(key(n)));
+    if (states.includes(undefined)) out.push(`${path.basename(f)} fails the change and its notes are not read in this session: read the file, then answer each note`);
+    else if (states.includes('fixed')) out.push(`${path.basename(f)} finds again what was answered as fixed: fix it, then the re-check reads it again`);
+  }
+  return out;
 }
 // 2026-12-16 (family 29): the uncut text and its report (file hash, or "<log>#<seq>"); a saved answer, its number too.
 const answerKey = (n) => `${n.seat}\0${n.report}\0${oneLine(n.whole || n.text)}`;
@@ -675,8 +694,8 @@ export async function gateRecords(o, list) {
   try { facts = (await import('./sanad.mjs')).readFacts({ repo: top, notes: o.notes ? path.resolve(o.notes) : '' }); } catch { facts = null; }
   // 2026-12-13 (Codex re-check r2, PR 110 F1): the suite's receipt, run directly or by a round, is the one "ready" counts
   // (sanad.mjs ranSuite: the suite's own folder and program), never only the same words (a root suite run under web/).
-  const { ranSuite } = await import('./sanad.mjs');
-  const isSuite = (r) => ranSuite(r, suite, top, facts ? facts.task : null);
+  const { ranSuite } = await import('./sanad.mjs'), { ranNone } = await import('./run-summary.mjs');
+  const isSuite = (r) => ranSuite(r, suite, top, facts ? facts.task : null) && !ranNone(r);
   let seen = suite ? t.seenReceipts(runs, passing).filter((r) => r.source.treeAfter === tree && isSuite(r)) : [];
   const roundSuite = suite && !seen.length ? fromRounds.filter(isSuite) : [];
   const suiteWhy = roundSuite.length ? roundWhyOf(roundSuite[0], isSuite) : '';
@@ -704,6 +723,16 @@ export async function gateRecords(o, list) {
   const ciSize = Boolean(facts) && sanadTool.leftToCi(sizedNow, CI_EVERY_SIZE.includes(sizedNow) ? sanadTool.suiteInCi(top) : null);
   const sidesNow = ciSize ? sanadTool.sidesOfTask(facts.task).map((x) => ({ test: x.test, cwd: path.resolve(top, String(x.cwd || '.')) })) : [];
   const focus = sidesNow.map((x) => x.test);
+  // 2026-12-19 (owner, 1.6.3 item 4): not left to CI and no whole run: the tests chosen for the change, as "ready" counts
+  // them (sanad.mjs seenSuiteState). With none chosen, a side's own test command must have passed here.
+  const allSides = facts ? sanadTool.sidesOfTask(facts.task).map((x) => ({ test: x.test, cwd: path.resolve(top, String(x.cwd || '.')) })) : [];
+  const part = facts && suite && !ciSize && !seen.length && (facts.suite.covered || facts.suite.choice)
+    ? sanadTool.seenSuiteState({ top, task: facts.task, mark: suite, base: facts.base, tree, runs, passing, launches, trees: facts.suite.trees, broken: facts.suite.broken }) : null;
+  // 2026-12-20 (Codex attack on PR 117): a side's run a round record holds counts here as in "ready"; and the counts of every
+  // chosen run are added up below, never the first one's alone.
+  const isSide = (r) => allSides.some((x) => ranTests(r, x, top));
+  const sideRun = part && part.done && !part.receipts.length ? t.seenReceipts(runs, passing).find((r) => r.source.treeAfter === tree && isSide(r)) || fromRounds.find((r) => isSide(r) && !roundWhyOf(r, isSide)) : null;
+  const covered = part && part.done ? part.receipts[0] || sideRun || null : null;
   const textOnly = ciSize && !sidesNow.length && ['tiny', 'text'].includes(sizedNow);
   const onTree = ciSize && !seen.length ? t.seenReceipts(runs, passing).filter((r) => r.source.treeAfter === tree) : [];
   let seenFocus = sidesNow.length ? onTree.filter((r) => sidesNow.some((x) => ranTests(r, x, top))) : textOnly ? onTree : [];
@@ -718,9 +747,11 @@ export async function gateRecords(o, list) {
   const focusHint = focus.length && suite ? ` A ${sizedNow} change leaves the full suite to CI: a passing receipt of a side's test command on this tree counts too (${focus.map((m) => `\`${m}\``).join(', ')}).` : '';
   // 2026-12-07 (speed part 3 task 1): the counts come from the receipt's own log, never from the builder.
   const { testCount } = await import('./run-summary.mjs');
+  const countAll = (list) => list.map(testCount).filter(Boolean).reduce((a, c) => ({ passed: (a ? a.passed : 0) + c.passed, failed: (a ? a.failed : 0) + c.failed, total: (a ? a.total : 0) + c.total }), null);
   const tests = seen.length ? { ok: true, command: `${suite} (from ${from})`, count: testCount(seen[0]) }
+    : covered ? { ok: true, command: `${covered === sideRun ? [covered.executable, ...covered.args].join(' ') : `${suite} (from ${from})`} — ${part.line}`, count: countAll(part.receipts.length ? part.receipts : [covered]) }
     : seenFocus.length ? { ok: true, count: textOnly ? null : testCount(seenFocus[0]), command: `${[seenFocus[0].executable, ...seenFocus[0].args].join(' ')}${textOnly ? ' (a text change: a passing check of this tree; it has no test command)' : ` (the focused tests; the full suite is left to CI: a ${sizedNow} change)`}` }
-      : { ok: false, why: named || (list.transcript ? `no passing receipt of ${asked} on this tree is seen in the session${roundWhy}: run it once, alone: node ${quote(slash(path.join(here, 'evidence.mjs')))} --spec <its spec>${focusHint}` : 'no session log') };
+      : { ok: false, why: named || (list.transcript && facts && facts.suite.covered ? sanadTool.SAVED_NOT_SEEN + roundWhy : list.transcript ? `no passing receipt of ${asked} on this tree is seen in the session${roundWhy}: run it once, alone: node ${quote(slash(path.join(here, 'evidence.mjs')))} --spec <its spec>${focusHint}` : 'no session log') };
   const checkLines = Boolean(facts) && (facts.lane === 'text' || facts.has.check);
   // 2026-12-07 (speed part 3, Codex review): the build counts only when the run ran with today's build setting.
   const builds = cache.buildSetting(top), sameBuilds = Boolean(record) && String(record.builds ?? '') === builds;
@@ -1778,6 +1809,19 @@ NOTES: no decision written
 // 2026-12-07 (owner, speed part 2 task 4; test 9 problem 10): the first refusal names every problem of the call and the
 // one right shape; test 9 needed two failed calls (no --why, then --for).
 export const MINE_SHAPE = 'node notes.mjs decide --kind mine --words "<the choice>" --why "<the reason>" --notes <dir>';
+// Why a text of the builder's own is the owner's to decide ('' when it is not): it calls something a known limit, or it
+// names a promise the last promise check broke ("P2", "promise 2"). The record closes no point either way.
+async function ownersLimit(notesDir, text) {
+  if (/known[\s_-]*limit|(?:قيد|قيود|حد|حدود)\s+معروف/i.test(text)) return 'a known limit is the owner\'s to accept, not the builder\'s choice';
+  let breaks = [];
+  try {
+    const { openBreaks, RECEIPT_FILE } = await import('./promises.mjs');
+    breaks = openBreaks(notesDir, JSON.parse(fs.readFileSync(path.join(notesDir, RECEIPT_FILE), 'utf8')).tree);
+  } catch { breaks = []; }
+  const broken = new Set(breaks.map((b) => (/^PROMISE BROKEN: P(\d+)/.exec(b) || [])[1]).filter(Boolean));
+  const named = [...text.matchAll(/\b(?:P|promise\s+)(\d+)\b/gi)].map((m) => m[1]).find((n) => broken.has(n));
+  return named ? `promise ${named} is broken in the last promise check` : '';
+}
 async function decideMine(o, notesDir, words, out) {
   const why = oneLine(o.why || '');
   const problems = [];
@@ -1785,6 +1829,13 @@ async function decideMine(o, notesDir, words, out) {
   if (!why) problems.push('--kind mine needs --why "<the reason>": the owner reads it to judge the choice');
   if (o.for) problems.push("--kind mine closes no note: drop --for (a note is closed by a fix, the note check or the owner's words)");
   if (problems.length) throw usage(problems.join('; ') + '. The one shape: ' + MINE_SHAPE);
+  // 2026-12-19 (owner, 1.6.3 item 1): "Moving a failing point to 'known limits' needs my yes." Which rule wins: this one over
+  // "take the safe default and record it", for a failing point only. Every other choice is saved as before.
+  const limit = await ownersLimit(notesDir, `${words} ${why}`);
+  if (limit) {
+    out(`REFUSED: ${limit}. A failing point is fixed, or the owner accepts it in his own words: node ${quote(slash(path.join(here, 'open-points.mjs')))} show --repo <repo> --notes ${quote(slash(notesDir))}\nNOTES: no decision written\n`);
+    return 1;
+  }
   const store = await decisionStore();
   const same = (await readDecisionList(notesDir)).find((d) => d.kind === MINE && d.words === words);
   if (same) { out(`ALREADY DECIDED: ${same.id} (the same choice): no second record\n`); return 0; }
@@ -1948,7 +1999,7 @@ export async function runVerdict(o, out) {
 async function readyList({ repo, notes }, print) {
   // 2026-12-07 (speed part 1): this file's own functions go in, so sanad.mjs never imports this entry module again (it
   // waited for itself: exit 13 on every real run).
-  const notesTools = { notes: { sessionNotes }, noteCheck: { transcriptCandidates, loadScan } };
+  const notesTools = { notes: { sessionNotes, unreadReports }, noteCheck: { transcriptCandidates, loadScan } };
   try { return await (await import('./sanad.mjs')).main(['ready', '--repo', repo, '--notes', notes], print, { notesTools }); }
   catch (error) { print(`READY: no — the ready list could not be read (${String(error && error.message || error).split(/\r?\n/)[0]})`); return 3; }
 }

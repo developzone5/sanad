@@ -10,7 +10,7 @@ import { reviewReported, reviewProgress } from '../scripts/sanad.mjs';
 
 const at = '2026-11-28T08:00:00.000Z';
 const t = (m) => Date.parse(`2026-11-28T08:${String(m).padStart(2, '0')}:00.000Z`);
-const run = (id, m) => ({ id, seat: 'fresh eyes', launchAt: new Date(t(m)).toISOString(), doneAt: new Date(t(m + 2)).toISOString() });
+const run = (id, m, seat = 'fresh eyes') => ({ id, seat, launchAt: new Date(t(m)).toISOString(), doneAt: new Date(t(m + 2)).toISOString() });
 
 test('a tiny or small round pins both engines, and ready needs a finished report from each', () => {
   for (const size of ['tiny', 'small']) {
@@ -32,8 +32,8 @@ test('a Big round has no Claude whole-diff seat; a Codex task keeps its own', ()
   assert.deepEqual(reviewSeats(''), ['fresh eyes', 'risk files', 'other engine'], 'a size not known is the full round');
   assert.deepEqual(reviewSeats('medium'), ['fresh eyes', 'other engine'], 'medium is unchanged');
   const big = { kind: 'full', seats: reviewSeats('big'), at };
-  assert.equal(reviewReported(big, [run('a', 1), run('b', 1)], [t(9)], []), true, 'fresh eyes, risk files and the other engine');
-  assert.equal(reviewReported(big, [run('a', 1), run('b', 1)], [], []), false, 'no other-engine report');
+  assert.equal(reviewReported(big, [run('a', 1), run('b', 1, 'risk files')], [t(9)], []), true, 'fresh eyes, risk files and the other engine');
+  assert.equal(reviewReported(big, [run('a', 1), run('b', 1, 'risk files')], [], []), false, 'no other-engine report');
 });
 
 // 2026-11-28 (owner, note 23): on a Claude task the Codex fresh eyes names its role on every size, as on Medium was meant.

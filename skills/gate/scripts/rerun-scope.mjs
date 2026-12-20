@@ -14,11 +14,11 @@
 // mustFail (main's reading), or when the whole change is not sure (wholeReason); else it is skipped. A Node test file runs
 // again when its load record (a receipt of the passing run on the tree the change starts from: the files its process
 // loaded, as V8 itself resolved them) holds a changed file, or when it changed; anything the record cannot answer runs
-// every test file (testScope). Test files of other runners always run again. The whole proof and the full suite still
-// run once more on the final commit, in the last round, before "ready"; the type check always runs again.
+// every test file (testScope). Test files of other runners always run again. The whole proof and the full suite
+// run once, on the final commit, after the last review passed (2026-12-19, 1.6.3 item 2); the type check always runs again.
 // Pure decisions (affects, scopeItems, wholeReason, testScope, report): red-proof.mjs (--changed-since) and this report share them.
 //
-// Usage: node rerun-scope.mjs --repo <path> --since <git ref> [--breaks <breaks.json>] [--proof breaks|whole|one-run|none]
+// Usage: node rerun-scope.mjs --repo <path> --since <git ref> [--breaks <breaks.json>] [--proof breaks|whole|one-run|later|none]
 //   Prints the report: RERUN and SKIPPED lines for the proof's breaks and for the test files, each with its reason, the
 //   type check (always), and the FINAL line. Exit 0: the report is printed. 2: usage error or the ref is not known.
 // Usage: node rerun-scope.mjs --record --repo <path> -- <executable> [args...]
@@ -48,7 +48,7 @@ export const SKIP_WHY = 'its file did not change';
 export const LOADS_SKIP = 'its recorded loads hold no changed file';
 export const OTHER_WHY = 'every test file of another runner runs: only a Node test run keeps a load record';
 export const TYPES_LINE = 'RERUN: type check — always, after every change';
-export const FINAL_LINE = 'FINAL: the whole proof and the full suite run once more on the final commit, in the last round, before "ready"';
+export const FINAL_LINE = 'FINAL: the whole proof and the full suite run once, on the final commit, after the last review passes, before "ready"';
 
 const extOf = (f) => (/\.([\w]+)$/.exec(f) || [, ''])[1].toLowerCase();
 
@@ -156,7 +156,7 @@ export function testScope(testFiles, changed, record, { whole = '', platform = p
 // the process that ran it. A process that ran no test file (the runner, a child a test started) gives the shared set.
 // The record is kept (kept.mjs) for the exact tree of the run, only when the run passed and the tree did not change.
 const LOADS = 'node test loads';
-const NODE_TEST = (f) => TEST_FILE.test(f) && TEST_NAMED.test(f) && JS.test(f);
+export const NODE_TEST = (f) => TEST_FILE.test(f) && TEST_NAMED.test(f) && JS.test(f);
 const validRecord = (v) => (v && v.tests && typeof v.tests === 'object' && Array.isArray(v.shared)
   && Object.values(v.tests).every((l) => Array.isArray(l) && l.every((f) => typeof f === 'string')) ? v : null);
 
@@ -171,10 +171,11 @@ export const picksTests = (args, env = process.env) => ([...(args || []), ...Str
 export function loadsFolder() { return fs.mkdtempSync(path.join(os.tmpdir(), 'sanad-loads-')); }
 
 /** The record of the run whose NODE_V8_COVERAGE was `dir`: { tests: { <test file>: [repository files] }, shared: [...] },
- *  or null when a file there cannot be read or no test file is in it. */
-export function readLoads(top, dir) {
-  let real = top;
-  try { real = fs.realpathSync.native(top); } catch { /* as given */ }
+ *  or null when a file there cannot be read or no test file is in it. `from`: the repository `top` is a copy of, when it is
+ *  one: a linked package folder of the copy leads there, and its files count as the copy's own. */
+export function readLoads(top, dir, from = '') {
+  const realOf = (p) => { try { return fs.realpathSync.native(p); } catch { return p; } };
+  const bases = [...new Set([realOf(top), top, ...(from ? [realOf(from), from] : [])])];
   const rel = (url) => {
     let p;
     try { p = fileURLToPath(url.replace(/[?#].*$/, '')); } catch { return ''; }
@@ -183,7 +184,7 @@ export function readLoads(top, dir) {
     // skipped a test that loaded the changed file.
     const seen = [p];
     try { seen.unshift(fs.realpathSync.native(p)); } catch { /* gone: as recorded */ }
-    for (const q of seen) for (const base of [real, top]) {
+    for (const q of seen) for (const base of bases) {
       const r = slash(path.relative(base, q));
       if (r && r !== '..' && !r.startsWith('../') && !path.isAbsolute(r) && !/(?:^|\/)node_modules\//.test(r)) return r;
     }
@@ -204,6 +205,35 @@ export function readLoads(top, dir) {
   return Object.keys(tests).length ? { tests, shared: [...shared] } : null;
 }
 
+/** The files one run loaded for the tests of `files`: those test files' own processes and every process that ran no test
+ *  file, or null when one of them has no process in the record `loads` (readLoads). */
+export function loadsOf(loads, files, platform = process.platform) {
+  const fold = (f) => (platform === 'win32' ? slash(f).toLowerCase() : slash(f));
+  const tests = new Map(Object.entries((loads && loads.tests) || {}).map(([t, l]) => [fold(t), l]));
+  const mine = [...new Set((files || []).map(fold))];
+  return mine.length && mine.every((f) => tests.has(f)) ? [...new Set([...mine.flatMap((f) => tests.get(f)), ...loads.shared])].sort() : null;
+}
+
+/** Whether a kept list of loaded files (loadsOf) holds none of the changed files; no list is never sure. */
+export function loadedNone(list, changed, platform = process.platform) {
+  const fold = (f) => (platform === 'win32' ? slash(f).toLowerCase() : slash(f));
+  if (!Array.isArray(list) || !list.length) return false;
+  const had = new Set(list.map(fold));
+  return !(changed || []).some((c) => had.has(fold(c)));
+}
+
+// 2026-12-20 (second Codex read of PR 117): a load record holds what a process loaded as code. A file read as text, or read
+// by a process the test starts (its coverage may be off), is not in it. So code that can do either is never traced: the
+// module names that read files or start a process, written anywhere in a loaded file's text.
+const READS = /['"`](?:node:)?(?:fs|fs\/promises|fs-extra|graceful-fs|child_process|worker_threads|cluster|vm|module|glob|globby|fast-glob|tinyglobby|execa|cross-spawn)['"`]|\bprocess\.(?:binding|getBuiltinModule)\b|\b(?:Bun|Deno)\./;
+// A package is another such way (typescript.sys.readFile). Only the plain ones known to read nothing by themselves are trusted.
+const PACKAGE = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)['"`]([^'"`./\s][^'"`]*)['"`]/g;
+const PLAIN = /^(?:node:)?(?:assert|path|url|util|events|crypto|test|buffer|string_decoder|querystring|timers|perf_hooks)(?:\/|$)|^(?:vitest|@jest\/globals|chai|react|react-dom|vue|preact|lodash|lodash-es|date-fns|dayjs|zod)(?:\/|$)|^@testing-library\//;
+/** Whether a loaded file can read other files in a way no load record shows; a file that cannot be read counts as one. */
+export function readsOthers(files, textOf) {
+  return (files || []).some((f) => { try { const text = String(textOf(f)); return READS.test(text) || [...text.matchAll(PACKAGE)].some((m) => !PLAIN.test(m[1])); } catch { return true; } });
+}
+
 /** Keeps the record of the run in `dir` for `tree` when it passed (`code` 0) and ran every Node test file of the folder
  *  (a break's catching test is then always in it); the LOAD RECORD line. */
 export function saveLoads(top, dir, tree, code) {
@@ -219,14 +249,19 @@ export function saveLoads(top, dir, tree, code) {
 }
 
 /** The Node test files a change since `since` can affect (testScope on the record of `since`), in helper-tests.mjs
- *  narrowRun's shape: { tests: [{ file, names: null }], whole: [{ file, why }] }; `whole` is set when nothing is sure. */
-export function affectedTests(top, since) {
-  const changed = changedSince(top, since);
+ *  narrowRun's shape: { tests: [{ file, names: null }], whole: [{ file, why }] }; `whole` is set when nothing is sure.
+ *  `reads`: for a run no whole run follows (the suite after a later fix), a test that can read other files runs too. */
+export function affectedTests(top, since, { reads = false } = {}) {
+  const changed = changedSince(top, since), record = loadsAt(top, since);
   const files = repoFiles(top).filter((f) => NODE_TEST(f) && !/(?:^|\/)node_modules\//.test(f));
   const whole = wholeReason(changed, { exists: (f) => fs.existsSync(path.join(top, f)) });
-  const { node } = testScope(files, changed, loadsAt(top, since), { whole });
+  const { node } = testScope(files, changed, record, { whole });
   const doubt = node.find((a) => a.why.startsWith('every test file runs: '));
-  return doubt ? { tests: [], whole: [{ file: since, why: doubt.why }] } : { tests: node.filter((a) => a.rerun).map((a) => ({ file: a.item.file, names: null })), whole: [] };
+  if (doubt) return { tests: [], whole: [{ file: since, why: doubt.why }] };
+  const fold = (f) => (process.platform === 'win32' ? slash(f).toLowerCase() : slash(f));
+  const loaded = new Map(Object.entries(record ? record.tests : {}).map(([t, l]) => [fold(t), l]));
+  const reader = (f) => reads && readsOthers(loaded.get(fold(f)) || [f], (x) => fs.readFileSync(path.join(top, x), 'utf8'));
+  return { tests: node.filter((a) => a.rerun || reader(a.item.file)).map((a) => ({ file: a.item.file, names: null })), whole: [] };
 }
 
 /** The kept record of the tree at `since`, or null. */
@@ -288,8 +323,8 @@ export async function main(argv = process.argv.slice(2), print = (l) => console.
   }
   const repoArg = opt('--repo'), since = opt('--since');
   const proof = opt('--proof') || (opt('--breaks') ? 'breaks' : 'none');
-  if (!repoArg || !since || since.startsWith('-') || !['breaks', 'whole', 'one-run', 'none'].includes(proof) || (proof === 'breaks' && !opt('--breaks'))) {
-    print('usage: rerun-scope.mjs --repo <path> --since <git ref> [--breaks <breaks.json>] [--proof breaks|whole|one-run|none]');
+  if (!repoArg || !since || since.startsWith('-') || !['breaks', 'whole', 'one-run', 'later', 'none'].includes(proof) || (proof === 'breaks' && !opt('--breaks'))) {
+    print('usage: rerun-scope.mjs --repo <path> --since <git ref> [--breaks <breaks.json>] [--proof breaks|whole|one-run|later|none]');
     return 2;
   }
   let top;
@@ -317,6 +352,8 @@ export async function main(argv = process.argv.slice(2), print = (l) => console.
       for (const l of report('proofs', scopeItems(items, changed, { ...opts, whole, extra }))) print(l);
     }
   } else if (proof === 'whole') print('RERUN: proofs — every break: no break run of this task has passed yet');
+  // 2026-12-19 (owner, 1.6.3 item 2): while a review can still bring a fix, no break runs at all.
+  else if (proof === 'later') print('RERUN: proofs — none now: the whole proof runs once, on the final commit, after the last review; only the check that the new tests fail on the old code runs again');
   else if (proof === 'one-run') print('RERUN: proof — the one-run proof (no break plan): it is one run, with no part to skip');
   else print('RERUN: proof — none on this path');
   // The test files: from the load record of the tree at --since (testScope).

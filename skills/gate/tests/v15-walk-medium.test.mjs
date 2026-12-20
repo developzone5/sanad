@@ -6,6 +6,9 @@
 // required setting ORDER_LIMIT to .env.example, a startup config file), the fix and its test, one commit, the own read, the
 // break plan, the proof, the review pin, the two reviewers' report files (one Question for the owner), and on to the step
 // where "ready" is printed. Every check reads the printed output of the real scripts, never their source text.
+// 2026-12-19 (owner, 1.6.3): the plan starts with the size and ends with every ticket line and its cover (items 3, 5); beside
+// the review only the red check runs, and the break proof once the review passed (item 2); with the end list's Question still
+// open, the ready check and try-it say NOT READY and name it (item 1).
 //   items 1, 5, 38  the plan stop prints the plan's fixed shape in its order: TASK in his words; per PR "does"/"serves";
 //                   ADDED BY ME, each line with what breaks, built only on his yes, shown before any expert; WHAT THIS
 //                   CHANGE RESTS ON (each line checked or not checked; the new setting, with who sets it); one QUESTION.
@@ -87,7 +90,8 @@ function runPrinted(line, fill = {}) {
   return tool(script, w.slice(2));
 }
 const TICKET = 'The order limit comes from the ORDER_LIMIT setting.';
-const TITLE = '[C1] the order limit comes from the ORDER_LIMIT setting';
+const CHECK = 'With ORDER_LIMIT set to 25 the limit is 25, no longer the fixed 10';
+const TITLE = '[C1]the order limit comes from the ORDER_LIMIT setting';
 
 test('[1.5.0 1, 5, 11, 14, 38] a medium task walks from the plan stop to "ready": the plan\'s fixed shape with ADDED BY ME, WHAT THIS CHANGE RESTS ON and the one QUESTION, the end-list note in four plain lines, and try-it before the push check', () => {
   // A repository on its base branch, its CI answer saved (the owner said yes) and the engine set, so nothing is asked.
@@ -111,6 +115,11 @@ test('[1.5.0 1, 5, 11, 14, 38] a medium task walks from the plan stop to "ready"
   write(`${notes}/design.md`, 'orderLimit reads the new required setting ORDER_LIMIT; .env.example names it.\nIts callers stay as they are.\nNo new file.\nNOT: a fixed number in the code — it cannot differ per server\n');
   const startDone = ok(tool('sanad.mjs', ['start', '--repo', repo, '--notes', notes, '--names', 'orderLimit']), 'start --names');
   assert.match(startDone, /^START DONE: /m, startDone);
+  // The start seeds each check line with the ticket's own words; the plan is refused until the line says the result that
+  // proves it (2026-12-20, Codex attack on PR 117).
+  const checks = fs.readFileSync(`${notes}/check.md`, 'utf8');
+  assert.ok(checks.includes(TICKET), checks);
+  write(`${notes}/check.md`, checks.replace(TICKET, CHECK));
   write(`${notes}/siblings-report.md`, 'SIBLINGS: none\nSAME JOB: none\nDESIGN: agree — one place reads the limit\n');
   ok(tool('siblings.mjs', ['--record', `${notes}/siblings-report.md`, '--notes', notes]), 'second look record');
   out = next();
@@ -170,11 +179,15 @@ test('[1.5.0 1, 5, 11, 14, 38] a medium task walks from the plan stop to "ready"
   const shortPlan = ok(runPrinted(shortLine), 'plan-stop show').trimEnd().split('\n');
   // 2026-12-16 (owner, 1.5.0 item 29): the plan question, saved for the plan, is the last line, after the path.
   assert.equal(shortPlan.pop(), 'Go with this plan?');
-  assert.deepEqual(shortPlan.slice(0, -1), ['WHAT I WILL DO', 'read the order limit from the server setting', 'WHAT CAN STOP IT', 'nothing',
+  // 2026-12-19 (owner, 1.6.3 items 3 and 5): the size with its one-line reason first; every ticket line with its cover last.
+  assert.deepEqual(shortPlan.slice(0, -1), ['▸ size: medium — infrastructure or startup config',
+    'WHAT I WILL DO', 'read the order limit from the server setting', 'WHAT CAN STOP IT', 'nothing',
     // Family 22, round 3 (plan-stop.mjs:149): the tool's own line on the unchecked dependency comes first under NOT CHECKED.
     'WHAT BREAKS ON DEPLOY', 'a server without the setting refuses every order', 'NOT CHECKED', '1 thing the change depends on is not checked',
     'who sets the setting on each server (+2 more in the full plan)', 'ADDED BY ME (NEEDS YOUR YES)', 'nothing',
-    'MY RECOMMENDATIONS', 'add the setting to the example file? I recommend yes', 'Reply yes to all, or name the section to change']);
+    'MY RECOMMENDATIONS', 'add the setting to the example file? I recommend yes',
+    'EVERY LINE OF THE TICKET, AND HOW IT IS COVERED', `T1. ${TICKET} → ${CHECK}`,
+    'Reply yes to all, or name the section to change']);
   assert.equal(slash(shortPlan[shortPlan.length - 1]), slash(path.resolve(`${notes}/plan-full.md`)));
   assert.match(fs.readFileSync(`${notes}/plan-full.md`, 'utf8'), /- whether a test server has it/);
 
@@ -199,11 +212,17 @@ test('[1.5.0 1, 5, 11, 14, 38] a medium task walks from the plan stop to "ready"
   ok(runPrinted(breaks.find((c) => /breaks\.mjs seed /.test(c))), 'breaks seed');
   write(`${root}/old-line.txt`, '  return 10;\n');
   ok(runPrinted(breaks.find((c) => /breaks\.mjs add /.test(c)), { FILE: 'src/limit.mjs', N: '2', 'REPLACEMENT-FILE': `${root}/old-line.txt`, WORDS: TITLE }), 'breaks add');
+  // 2026-12-19 (owner, 1.6.3 item 2): beside the review only the red check (the new test on the old code and on the fix, no
+  // break); the break proof waits for the last review.
   out = next();
-  const proofLine = commands(block(out, 'proof')).find((c) => /red-proof\.mjs /.test(c));
-  assert.match(proofLine, / --breaks \S+breaks\.json --then-green --strict-tests /, proofLine);
-  const proved = ok(runPrinted(proofLine), 'proof');
-  assert.match(proved, /^RED-PROOF: PROVED ✓/m, proved);
+  const proofStep = block(out, 'proof');
+  const redLine = commands(proofStep).find((c) => /red-proof\.mjs /.test(c));
+  assert.match(redLine, / --then-green --red-check /, redLine);
+  assert.doesNotMatch(redLine, /--breaks/, redLine);
+  assert.ok(proofStep.some((l) => /the whole proof and the full suite wait for the last review/.test(l)), proofStep.join('\n'));
+  const redChecked = ok(runPrinted(redLine), 'red check');
+  assert.match(redChecked, /^RED-PROOF: RED CHECK ✓/m, redChecked);
+  assert.doesNotMatch(redChecked, /PROVED/, redChecked);
 
   // The review: the printed pin, then the two reviewers' finished reports (the second one asks the owner one Question).
   out = next();
@@ -224,6 +243,14 @@ test('[1.5.0 1, 5, 11, 14, 38] a medium task walks from the plan stop to "ready"
   const breakerTree = git('rev-parse', 'HEAD^{tree}'), breakerSha = crypto.createHash('sha256').update(fs.readFileSync(`${notes}/promises.md`)).digest('hex');
   write(`${notes}/promise-breaker.md`, `PROMISES TREE: ${breakerTree} ${breakerSha}\nPROMISES: none broken\n`);
   write(`${notes}/promise-breaker-receipt.json`, JSON.stringify({ tree: breakerTree, sha: breakerSha, at: new Date().toISOString(), exit: 0, state: 'held', breaks: [] }, null, 2) + '\n');
+
+  // 2026-12-19 (owner, 1.6.3 item 2): the review reported with no note a fix could close (the Question waits for the owner's
+  // end list) and the promise check holds: now the whole proof runs, once, on the final commit.
+  out = next();
+  const proofLine = commands(block(out, 'proof')).find((c) => /red-proof\.mjs /.test(c));
+  assert.match(proofLine || '', / --breaks \S+breaks\.json --then-green --strict-tests /, out);
+  const proved = ok(runPrinted(proofLine), 'proof');
+  assert.match(proved, /^RED-PROOF: PROVED ✓/m, proved);
 
   // READY: the end list (the verdict step), the gate and the ready step are printed together.
   const end = next();
@@ -263,23 +290,37 @@ test('[1.5.0 1, 5, 11, 14, 38] a medium task walks from the plan stop to "ready"
     'Answer: yes → I add the start check and its test in this PR; no → The app starts, and orders fail until the setting is set',
     'MACHINE: question 1 = [N1]',
   ], asked);
-
   // Item 11: the ready step gives the owner a way to try the change, before the push check.
+  // 2026-12-19 (owner, 1.6.3 item 1): first the ready check of the final code, before every text that says ready.
   const ready = block(end, 'ready');
   const at = (re) => { const i = ready.findIndex((l) => re.test(l)); assert.ok(i >= 0, `${re} in the ready step:\n${ready.join('\n')}`); return i; };
+  const points = at(/^ {2}\$ node \S*open-points\.mjs show --repo \S+ --notes \S+$/);
   const find = at(/^ {2}\$ node \S*try-it\.mjs find --repo \S+$/), tryPlan = at(/^ {2}\$ node \S*try-it\.mjs plan --repo \S+ --notes \S+ --account "<the test account: user name, never a password>" --steps-file \S+try-it-steps\.json$/);
   // 2026-12-16 (Codex review PR 113, family 21): the push-check line passes the task's own base.
   const check = at(/^ {2}\$ node \S*sanad\.mjs push-check --repo \S+ --base base$/), yn = at(/notes\.mjs ask-yn --question /);
-  assert.ok(find < tryPlan && tryPlan < check && check < yn, ready.join('\n'));
+  assert.ok(points < find && find < tryPlan && tryPlan < check && check < yn, ready.join('\n'));
   const way = ok(runPrinted(commands([ready[find]])[0]), 'try-it find');
   assert.match(way, /^TRY-IT WAY: ready requests/m, way);
+  // The owner has not answered the end list's Question yet (this walk has no session log, so no typed words of his can close
+  // it): the note is still open on the final code, so the ready check says NOT READY and names it, and try-it gives no way
+  // to try it; the walk stops where a real task waits for his answer.
+  const shown = runPrinted(commands([ready[points]])[0]);
+  assert.equal(shown.code, 1, shown.out);
+  assert.match(shown.out, /^NOT READY: 1 point still fails on the final code$/m, shown.out);
+  assert.match(shown.out, /^Not ready: 1 open point \(list [0-9a-f]{8}\)\n1\. Review note 1 \(Question\): src\/limit\.mjs:2 — should a missing ORDER_LIMIT stop the app at start/m, shown.out);
   write(`${notes}/try-it-steps.json`, JSON.stringify({ steps: ['start the app with ORDER_LIMIT=25'], userStep: 'place an order of 26 items as a customer', see: 'the order is refused at 25 items', requests: [['curl', '-s', '-X', 'POST', 'http://localhost:3000/orders', '-d', 'items=26']] }) + '\n');
-  const tried = ok(runPrinted(commands([ready[tryPlan]])[0], { '<the test account: user name, never a password>': 'customer1' }), 'try-it plan');
-  assert.match(tried, /^ {2}2\. place an order of 26 items as a customer\n {2}you should see: the order is refused at 25 items$/m, tried);
+  const tried = runPrinted(commands([ready[tryPlan]])[0], { '<the test account: user name, never a password>': 'customer1' });
+  assert.notEqual(tried.code, 0, tried.out);
+  assert.match(tried.out, /^TRY IT: not given, the change is not ready$/m, tried.out);
+  assert.match(tried.out, /^1\. Review note 1 \(Question\)/m, tried.out);
+  assert.doesNotMatch(tried.out, /you should see:/, tried.out);
 
   // The order of the whole walk: the plan's lists at the plan stop, the code, the review, the end list, then try-it.
   const all = said.join('\n');
   const first = (re) => { const i = all.search(re); assert.ok(i >= 0, String(re)); return i; };
-  const order = [/^ {2}3\. ADDED BY ME: /m, /^ {2}4\. WHAT THIS CHANGE RESTS ON: /m, /^ {2}5\. WHAT THIS CHANGE PROMISES: /m, /^ {2}7\. QUESTIONS: /m, /plan-stop\.mjs show /, /^STEP tests-fix /m, /^STEP review /m, /notes\.mjs ask --repo /, /try-it\.mjs find /, /sanad\.mjs push-check /].map(first);
+  // The end steps are printed already beside the whole proof (1.6.3 item 2), so try-it is placed by the output that ran it.
+  const last = (re) => { const i = said.length - 1 - [...said].reverse().findIndex((s) => re.test(s)); assert.ok(i < said.length, String(re)); return said.slice(0, i).join('\n').length + 1 + said[i].search(re); };
+  const order = [/^ {2}3\. ADDED BY ME: /m, /^ {2}4\. WHAT THIS CHANGE RESTS ON: /m, /^ {2}5\. WHAT THIS CHANGE PROMISES: /m, /^ {2}7\. QUESTIONS: /m, /plan-stop\.mjs show /, /^STEP tests-fix /m, /^STEP review /m, /notes\.mjs ask --repo /].map(first)
+    .concat([/try-it\.mjs find /, /sanad\.mjs push-check /].map(last));
   assert.deepEqual([...order].sort((a, b) => a - b), order, 'the printed steps come in the order of the walk');
 });

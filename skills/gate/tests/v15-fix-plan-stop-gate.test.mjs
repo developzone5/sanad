@@ -29,7 +29,9 @@ let n = 0;
 function notes(files) {
   const d = path.join(root, `n${++n}`);
   fs.mkdirSync(d);
-  for (const [name, text] of Object.entries(files)) if (text !== null) fs.writeFileSync(path.join(d, name), text);
+  // 2026-12-19 (owner, 1.6.3 items 3 and 5): the saved size and the ticket's lines with their check lines are in every plan.
+  const base = { 'size.json': JSON.stringify({ saved: 'small', why: 'behavior code with no risk signal' }), 'lines.md': 'T1. A locked account cannot sign in\n', 'check.md': '- [T1] a locked account is refused\n' };
+  for (const [name, text] of Object.entries({ ...base, ...files })) if (text !== null) fs.writeFileSync(path.join(d, name), text);
   return d;
 }
 

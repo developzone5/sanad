@@ -105,6 +105,7 @@ test('[rule 2] the printed plan step names every change beyond the ticket in one
   // 2026-12-12 (owner, PR 2 item 5, D5): after the go nothing is asked; a choice takes the safe default, recorded, and
   // only the exceptions stop for the owner.
   assert.match(plan, /\bAfter the go no question is asked\b/);
-  assert.match(plan, /Only these stop for the owner after the go: a one-way door .*, the push and PR approval, the browser check, and a blocker with no safe default/);
+  // 2026-12-19 (owner, 1.6.3 item 1): and a failing point that would stay open is put to the owner (open-points.mjs show).
+  assert.match(plan, /Only these stop for the owner after the go: a one-way door .*, the push and PR approval, the browser check, a blocker with no safe default, and a review note or broken promise you would leave unfixed \(open-points\.mjs show\)/);
   assert.match(plan, /DECIDED: <choice> — <reason> \(notes\.mjs decide --kind mine\)/);
 });

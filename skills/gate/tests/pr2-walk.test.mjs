@@ -384,7 +384,7 @@ function walk(t, { size = 'small', web = false, quick = false, interrupt = false
       // The round runs the fix's fast check; once it passed, the note is answered as fixed, its line sent alone, as the
       // notes step says.
       if (/^ROUND: /m.test(out)) round(out);
-      assert.ok(fastCheck, 'the fix round runs its fast check before the note is answered\n' + trace.join('\n'));
+      assert.ok(fastCheck, `the fix round runs its fast check before the note is answered\n${trace.join('\n')}\n--- next:\n${out}`);
       fixed = ok(run(`node ${gate}/notes.mjs answer --repo ${repo} --fixed N1 --what "dueLabel trims a blank date; src/due.test.mjs asserts dueLabel('  ') is No date"`));
       stop(fixed.split('\n').filter((l) => /^NOTE \d+:/.test(l)).join('\n'));
     } else if (id === 'last-round' && /first name the suite command: /.test(out)) {
@@ -423,11 +423,21 @@ function walk(t, { size = 'small', web = false, quick = false, interrupt = false
 }
 
 // What every walk shows of PR 2, whatever its size.
-function pr2Everywhere(w, { sides = 1, sideIsSuite = false } = {}) {
+function pr2Everywhere(w, { sides = 1, sideIsSuite = false, breaks = false } = {}) {
   const why = '\n--- the walk:\n' + w.trace.join('\n');
   // D1: the proof starts in one round together with the other checks, never on its own after them.
+  // 2026-12-19 (owner, 1.6.3 item 2): with a break plan, its red check starts there in the proof's place (the new tests on
+  // the old code and on the fix, no break); the whole proof waits for the last review.
   const together = w.rounds.join('\n').split('\n').filter((l) => /^ROUND TOGETHER: \d+ steps start at once: /.test(l));
-  assert.ok(together.some((l) => /\(proof\)/.test(l)), 'the proof starts together with the other checks in one round\n' + together.join('\n') + why);
+  // 2026-12-20 (1.6.3 item 2): a side whose own command is the whole suite is proved with the whole suite, a full run: its
+  // proof waits for the last review. An earlier round says the wait, and no round that still waits for a review runs it.
+  if (sideIsSuite) {
+    const proof = w.rounds.map((r, i) => (/^RUN STEP \d+ \([^)]*\): \$ node \S+\/red-proof\.mjs [^\n]*--log /m.test(r) ? i : -1)).filter((i) => i >= 0);
+    const waited = w.rounds.findIndex((r) => /the whole suite/.test(r) && /last review/.test(r));
+    assert.ok(waited >= 0 && proof.length && proof[0] > waited, `the whole-suite proof waits for the last review (said in round ${waited}, proof in ${proof.join(', ')})\n` + w.rounds.join('\n=====\n') + why);
+    assert.doesNotMatch(w.rounds[proof[0]], /ROUND PAUSE/, 'the proof round is after the review\n' + w.rounds[proof[0]]);
+  } else assert.ok(together.some((l) => (breaks ? /\(red check\)/ : /\(proof\)/).test(l)), `the ${breaks ? 'red check' : 'proof'} starts together with the other checks in one round\n` + together.join('\n') + why);
+  if (breaks) assert.ok(!together.some((l) => /\(proof\)/.test(l)), 'no break proof beside the first checks\n' + together.join('\n') + why);
   // D6: the budget (a few milliseconds here) is shown, never a stop; no round limit stops the review.
   assert.doesNotMatch(w.all, /BUDGET REACHED|ROUND LIMIT|past the owner's stop round/, 'no budget stop and no round limit' + why);
   // D2: the full suite is left to the repo's CI, which runs every side's suite; it never runs on this PC.
@@ -475,9 +485,17 @@ test('[D12.2] a Medium task with two sides walks to ready 7 of 7: each side warm
 
 test('[D12.3] a Big task with a break plan walks to ready 7 of 7: the breaks prove the test, the suite is still left to CI', (t) => {
   const w = walk(t, { size: 'big' });
-  pr2Everywhere(w);
+  pr2Everywhere(w, { breaks: true });
   assert.ok(w.trace.includes('STEP breaks'), 'the break plan step\n' + w.trace.join('\n'));
   assert.match(w.rounds.join('\n'), /^RUN STEP \d+ \([^)]*\): \$ node \S+\/red-proof\.mjs [^\n]*--breaks \S+\/breaks\.json/m, 'the proof runs the break plan');
+  // 2026-12-19 (owner, 1.6.3 item 2): the red check runs beside the review; the break proof only in a later round, once the
+  // review of the final commit reported with no note open, and once.
+  const red = w.rounds.findIndex((r) => /^RUN STEP \d+ \(red check\): \$ node \S+\/red-proof\.mjs [^\n]*--then-green --red-check /m.test(r));
+  const whole = w.rounds.map((r, i) => (/^RUN STEP \d+ \([^)]*\): \$ node \S+\/red-proof\.mjs [^\n]*--breaks /m.test(r) ? i : -1)).filter((i) => i >= 0);
+  assert.ok(red >= 0, 'the red check ran\n' + w.rounds.join('\n'));
+  assert.equal(whole.length, 1, 'the break proof ran in one round only\n' + w.rounds.join('\n'));
+  assert.ok(whole[0] > red, 'the break proof came after the red check\n' + w.rounds.join('\n'));
+  assert.doesNotMatch(w.rounds[whole[0]], /\(red check\)|ROUND PAUSE/, 'the break proof round is after the review\n' + w.rounds[whole[0]]);
 });
 
 // 2026-12-15 (owner, 1.5.0 item 48): "a walk where the promise-breaker finds a break blocks 'ready'".

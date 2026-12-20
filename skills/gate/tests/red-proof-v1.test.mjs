@@ -14,7 +14,7 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { breakId, codeFingerprint, readRecord, recordKey } from '../scripts/proof-record.mjs';
 import { gitBash } from '../scripts/git-bash.mjs';
-import { isGreenLine, greenLine } from '../scripts/red-proof.mjs';
+import { isGreenLine, greenLine, greenSkipLine, oldRedLine, remoteLogBody, RED_CHECK_OK } from '../scripts/red-proof.mjs';
 import { askSecondPc } from './second-pc-fixture.mjs';
 
 const redProof = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'red-proof.mjs');
@@ -86,6 +86,8 @@ function fixture() {
     return spawnSync(process.execPath, [redProof, '--repo', repo, '--breaks', breaks, '--base', 'main', '--then-green', '--parallel', '1', '--', process.execPath, 'check.cjs', said],
       { encoding: 'utf8', windowsHide: true, timeout: 120000, env: env({ ...home(tree), ...extra }) });
   };
+  const redCheck = (said) => spawnSync(process.execPath, [redProof, '--repo', repo, '--base', 'main', '--old', 'main', '--files', 'product.cjs', '--then-green', '--red-check', '--parallel', '1', '--', process.execPath, 'check.cjs', said],
+    { encoding: 'utf8', windowsHide: true, timeout: 120000, env: env(home()) });
   // The earlier command's result in this repository's session log, the way the host writes it.
   const log = (stdout, command = 'node red-proof.mjs --breaks b.json -- node check.cjs') => {
     const folder = path.join(projects, path.resolve(repo).replace(/[^A-Za-z0-9]/g, '-'));
@@ -95,7 +97,7 @@ function fixture() {
       JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'Bash', input: { command } }] } }),
       JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: stdout }] } }), ''].join('\n'));
   };
-  return { repo, git, keyOf, proof, log };
+  return { repo, git, keyOf, proof, redCheck, log };
 }
 // The order the test machine prints: the passing run's line, each caught break's line, then the report.
 const FULL = answer(greenLine(), CAUGHT, '  BREAK ✓ allow unauthorized rows: all 1 named test(s) fail', '  GREEN ✓ the tests pass on the fixed tree');
@@ -135,10 +137,45 @@ test('a second proof of the same tree resumes a break only when the session log 
   // No log: the saved break is refused and printed so.
   const second = f.proof(FULL);
   assert.match(second.stdout, /Resume refused for 1 of 1 breaks: saved for this tree, but no session log was found; sending all 1/);
-  // The log of the earlier run holds the line: no refusal. (One break only: nothing is dropped from the plan, all are sent.)
+  // The log of the earlier run holds the line: no refusal.
   f.log(first.stdout);
   const third = f.proof(FULL);
   assert.doesNotMatch(third.stdout, /Resume refused/);
+  // 2026-12-20 (second Codex read of PR 117): every break is kept, so none is sent; the passing run still runs there, and
+  // this machine says the verdict.
+  assert.equal(third.status, 0, third.stdout + third.stderr);
+  assert.match(third.stdout, /^RESUMED 1 of 1 breaks from saved results of this tree; sending the other 0/m);
+  assert.match(third.stdout, /^RED-PROOF: PROVED ✓ — 1 break\(s\) caught, green on the fix; files restored\.$/m);
+  const [entry] = Object.values(readRecord(f.repo).entries);
+  assert.equal(entry.ok, true);
+  assert.deepEqual(entry.caught['src/rows.test.cjs'].map((t) => t.by), ['allow unauthorized rows']);
+});
+
+// 2026-12-20 (last Codex read of PR 117).
+test('[1.6.3 2] a test machine that ends well and sends no result proved nothing; the saved log holds this machine\'s red-check lines', { skip }, () => {
+  const f = fixture(), silent = f.redCheck(answer('hello'));
+  assert.equal(silent.status, 1, silent.stdout + silent.stderr);
+  assert.match(silent.stdout, /^RED-PROOF: NOT PROVED ✗ — the test machine sent no result of the passing run/m);
+  assert.doesNotMatch(silent.stdout, /RED CHECK ✓/);
+  assert.equal(readRecord(f.repo)?.runs?.[f.keyOf(answer('hello'))], undefined);
+  const mine = ['  TEST ✓ a: old code RED', '  TEST OPEN ◦ b: no failing result of its own on the old code', 'RED-PROOF: RED CHECK ✓ — 1 of 2 new tests fail on the old code'];
+  assert.equal(remoteLogBody(`run output\n${RED_CHECK_OK}\n`, ['other', ...mine], false, true), `run output\n\n${mine.join('\n')}\n`);
+});
+
+// 2026-12-20 (second Codex read of PR 117): the test machine does not know which tests are new, so its line said that all
+// of them fail on the old code.
+test('[1.6.3 2] a red check on the test machine names each new test the old code does not fail', { skip }, () => {
+  const f = fixture();
+  fs.appendFileSync(path.join(f.repo, 'src', 'rows.test.cjs'), lines("it('keeps the header', () => {", '  expect(product.rows()).toEqual([]);', '});'));
+  const there = RED_CHECK_OK, check = (red) => f.redCheck(answer(oldRedLine(red), greenLine(), greenSkipLine([]), there));
+  const one = check(['src/rows.test.cjs > refuses unauthorized rows']);
+  assert.equal(one.status, 0, one.stdout + one.stderr);
+  assert.match(one.stdout, /^ {2}TEST ✓ refuses unauthorized rows: old code RED$/m);
+  assert.match(one.stdout, /^ {2}TEST OPEN ◦ keeps the header: no failing result of its own on the old code/m);
+  assert.match(one.stdout, /^RED-PROOF: RED CHECK ✓ — 1 of 2 new tests fail on the old code, and all pass on the fix; 1 still open/m);
+  assert.ok(!one.stdout.includes(there), one.stdout);
+  const both = check(['src/rows.test.cjs > refuses unauthorized rows', 'src/rows.test.cjs > keeps the header']);
+  assert.equal(both.stdout.split(/\r?\n/).filter((l) => l === there).length, 1, both.stdout);
 });
 
 test('a proof that stops after its passing run keeps the passing-run fact and the caught break (the command does not end well)', { skip: skip || (process.platform === 'win32' && 'the Windows stand-in for ssh always exits 0') }, () => {

@@ -86,7 +86,8 @@ export function sessionRuns(file, scan = loadScanner()) {
 // Review (2026-12-07, Codex notes 3 and 7): a notice counts only for the output file its launch named (when the launch
 // named one), and a background run collected through TaskOutput counts as the scanner counts it: a completed task.
 const BACKGROUND_ID = /running in (?:the )?background with ID:\s*([A-Za-z0-9_-]+)/i;
-const OUTPUT_FILE = /Output is being written to:\s*(\S+)/;
+// The host's sentence goes on after the path ("….output. You will be notified …"), and the path may hold a space.
+const OUTPUT_FILE = /Output is being written to:\s*(.+?\.output\b|\S+)/;
 const samePath = (a, b) => path.resolve(String(a || '')).replace(/\\/g, '/').toLowerCase() === path.resolve(String(b || '')).replace(/\\/g, '/').toLowerCase();
 function logRuns(file, scan) {
   let text = '';
@@ -312,7 +313,7 @@ export function seenReceipts(runs, passing, { installedDir = here } = {}) {
       if (!rec || typeof rec !== 'object') continue;
       const src = rec.source || {};
       const passed = rec.status === 'passed' && rec.nativeExitCode === 0 && !rec.reason && !rec.signal && rec.oldFailures === undefined;   // family 3, as transcript-scan.js receiptLine
-      all.push({ rec, order, passed, place: `${slash(rec.cwd)}\0${String(src.treeAfter || '')}`, what: JSON.stringify([rec.executable, ...(Array.isArray(rec.args) ? rec.args : []), slash(rec.cwd), String(src.treeAfter || '')]) });
+      all.push({ rec, order, passed, place: `${slash(rec.cwd)}\0${String(src.treeAfter || '')}`, what: JSON.stringify([programOf(rec.executable), ...(Array.isArray(rec.args) ? rec.args : []), slash(rec.cwd), String(src.treeAfter || '')]) });
     }
   });
   const scannerPasses = (place) => ok.filter((p) => p && p.treeAfter && p.treeAfter === p.treeBefore && `${slash(p.cwd)}\0${p.treeAfter}` === place).length;
@@ -327,6 +328,15 @@ export function seenReceipts(runs, passing, { installedDir = here } = {}) {
     out.push(x.rec);
   }
   return out;
+}
+
+/** A program's name without its folder and Windows ending: `dotnet` and `C:\\x\\dotnet.exe` are one program. */
+export const programOf = (w) => String(w || '').replace(/\\/g, '/').split('/').pop().toLowerCase().replace(/\.(?:exe|cmd|bat)$/, '');
+/** The failed runs the session shows, in order, wherever their records were saved (seenReceipts: those that passed). */
+export function seenFailures(runs, { installedDir = here } = {}) {
+  return (Array.isArray(runs) ? runs : []).filter((r) => toolOrRound(r.command, 'evidence.mjs', installedDir, msysOf(r))).flatMap((r) => r.output.split('\n')
+    .filter((l) => l.startsWith('CHECK_COMPLETED ')).map((l) => { try { return JSON.parse(l.slice('CHECK_COMPLETED '.length)); } catch { return null; } })
+    .filter((rec) => rec && typeof rec === 'object' && rec.status === 'failed'));
 }
 
 /** The reviewer launches of a session log: Map { tool-use id → prompt text }. An unreadable log gives an empty map. */
@@ -344,6 +354,17 @@ export function launchPrompts(file) {
     }
   }
   return out;
+}
+/**
+ * 2026-12-20 (second Codex read of PR 117): the role a reviewer was launched for, from the first sentence of its launch text
+ * as review-brief.mjs writes it: { role, recheck }. The scanner's seat reads the whole text, where a folder named "re-check"
+ * counts, and gives every re-check one name. `role` '' when the sentence names none.
+ */
+export function launchRole(prompt) {
+  const said = (/^\s*You are the independent reviewer\b([^.]*)/i.exec(String(prompt || '')) || [, ''])[1];
+  const role = /\bother engine\b|\bsecond reviewer\b/i.test(said) ? 'other engine' : /\brisk files pass\b/i.test(said) ? 'risk files'
+    : /\bwhole-diff pass\b/i.test(said) ? 'whole diff' : /\bfresh eyes\b/i.test(said) ? 'fresh eyes' : '';
+  return { role, recheck: /\bre-check\b/i.test(said) };
 }
 /** Whether a reviewer's launch prompt names a file or folder inside this task's notes folder. */
 export function promptNamesTask(prompt, notesDir) {

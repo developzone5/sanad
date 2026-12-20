@@ -50,6 +50,10 @@ async function planNotes() {
   write(path.join(notes, 'promises.md'), '# What this change promises\n- a refused sign-in shows a plain message | test: src/login.test.mjs, the refused sign-in test\n');
   write(path.join(notes, 'plan-short.md'), '## WHAT I WILL DO\n- add the account check to sign-in\n## WHAT CAN STOP IT\n## WHAT BREAKS ON DEPLOY\n## NOT CHECKED\n## ADDED BY ME (NEEDS YOUR YES)\n## MY RECOMMENDATIONS\n- use the small design? I recommend yes: one table less\n');
   write(path.join(notes, 'lines.md'), 'T1. Fix the title\nT2. Some background on the screen\n');
+  // 2026-12-19 (owner, 1.6.3 items 3 and 5): the saved size, each line's check line, and the background line named as such.
+  write(path.join(notes, 'size.json'), JSON.stringify({ saved: 'small', why: 'behavior code with no risk signal' }));
+  write(path.join(notes, 'check.md'), '- [T1] the title shows the new words\n');
+  fs.appendFileSync(path.join(notes, 'plan.md'), '\nT2: background, no check\n');
   return notes;
 }
 

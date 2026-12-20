@@ -187,6 +187,14 @@ export function testCount(receipt) {
   return sum;
 }
 
+/** Whether the log of a whole run shows that no test passed: a count of none, or `dotnet test` saying it found no test. A log
+ *  with no count Sanad can read (another runner or language, a log that is gone) shows nothing, so the receipt stands. */
+export function ranNone(receipt) {
+  const c = testCount(receipt);
+  if (c) return c.passed === 0;
+  return [receipt && receipt.stdout, receipt && receipt.stderr].some((p) => { try { return Boolean(p) && /\bNo test (?:is available in|matches the given)\b/i.test(fs.readFileSync(p, 'utf8')); } catch { return false; } });
+}
+
 // The counts of one log: every summary line of every run in it, summed. null when no summary line is read.
 function countLog(text) {
   const lines = String(text).replace(ANSI, '').split(/\r?\n/);

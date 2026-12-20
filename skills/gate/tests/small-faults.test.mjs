@@ -192,15 +192,17 @@ test('[T4.23] the fast suite line names the exact evidence command: the spec who
   assert.match(sanad.suiteRunCommand([dir], 'dotnet test'), /--spec \S*\/suite\.json \(write that spec first/);
 });
 
-test('[T4.23] the fast suite\'s run right after the first build is printed as a step on a page task', () => {
-  // The step is the evidence command of the suite spec, printed only while it is due.
+test('[T4.23] the page suite no longer runs right after the first build: it waits for the last review (1.6.3 item 2)', () => {
+  // 2026-12-19 (owner, 1.6.3 item 2): "The full suites and the final proofs start once, after the last review round passes
+  // and no fix is pending, on the final commit." That rule wins over item 23 (a fast page suite right after the first build).
   const suiteRun = /evidence\.mjs --spec \/n\/evidence\/page\.json/;
-  const page = stepText('checks-before-proof', ctx(), facts());
-  assert.match(page, suiteRun);
+  assert.doesNotMatch(stepText('checks-before-proof', ctx(), facts()), suiteRun, 'not before the review');
   const server = ctx({ sides: [{ name: 'server', cwd: '/r', test: 'dotnet test', fixFiles: ['a.cs'] }] });
-  assert.doesNotMatch(stepText('checks-before-proof', server, facts()), suiteRun, 'a server suite is not the fast one');
-  assert.doesNotMatch(stepText('checks-before-proof', ctx(), facts({ suite: { done: true, mark: 'x', run: 'node /g/evidence.mjs --spec /n/evidence/page.json' } })), suiteRun, 'already run on this tree');
-  assert.doesNotMatch(stepText('checks-before-proof', ctx(), facts({ pins: [{ round: 1 }] })), suiteRun, 'after the review it is the last-round suite');
+  assert.doesNotMatch(stepText('checks-before-proof', server, facts()), suiteRun, 'a server suite neither');
+  // Once the review of the final commit reported with no note open, the last round prints it, after the proof.
+  const recheck = { round: 2, kind: 'recheck', commit: 'h1' };
+  const passed = facts({ pins: [{ round: 1, kind: 'full', commit: 'h0' }, recheck], lastPin: recheck, pinAtHead: true, reviewReported: true, proof: { done: true, withBreaks: true, early: false, breaks: 1, entries: 1, progress: [], logs: [] }, checks: { beforeProof: true } });
+  assert.match(stepText('last-round', ctx(), passed), suiteRun, 'after the last review');
 });
 
 // ---- 2026-11-30 (owner, light path C, task 3): the small tool faults of test 6 ----
@@ -264,11 +266,15 @@ test('problem 11: breaks add fills the one seeded empty entry whose title holds 
 
 // Problem 12: a new test that cannot fail on the old code was found only by the pre-review run after the proof.
 test('problem 12: the printed proof runs with --strict-tests on a one-side task, so the proof itself fails such a test by name', () => {
-  // The checks before the proof passed on this code: the proof line is due.
-  assert.match(stepText('proof', ctx(), facts({ checks: { beforeProof: true } })), /red-proof\.mjs .* --then-green --strict-tests --log \/n\/proof-page\.log/);
+  // The checks before the proof passed on this code and (2026-12-19, 1.6.3 item 2) the review of it reported with no note
+  // open: the break proof line is due.
+  const passed = (over = {}) => facts({ checks: { beforeProof: true }, pins: [{ round: 1, kind: 'full', commit: 'h1' }], lastPin: { round: 1, kind: 'full', commit: 'h1' }, pinAtHead: true, reviewReported: true, ...over });
+  assert.match(stepText('proof', ctx(), passed()), /red-proof\.mjs .* --then-green --strict-tests --log \/n\/proof-page\.log/);
   // Review (2026-11-30): with two sides each proof runs one folder's tests; strict there would fail on the other side's new tests.
   const twoSides = ctx({ sides: [{ name: 'page', cwd: '/r/web', test: 'npx vitest run', fixFiles: ['web/a.ts'] }, { name: 'server', cwd: '/r/api', test: 'dotnet test', fixFiles: ['api/A.cs'] }] });
-  assert.doesNotMatch(stepText('proof', twoSides, facts({ checks: { beforeProof: true } })), /--strict-tests/);
+  assert.doesNotMatch(stepText('proof', twoSides, passed()), /--strict-tests/);
+  // Before the review passed, the red check runs in its place: never --strict-tests, no break.
+  assert.doesNotMatch(stepText('proof', ctx(), facts({ checks: { beforeProof: true } })), /--strict-tests|--breaks/);
 });
 
 // Problem 13: ready asked for <notes>/pr-body.md, and pr-body only printed the block.

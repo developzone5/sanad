@@ -23,15 +23,21 @@
 // 2026-12-16 (Codex review PR 113, family 22): `show` prints only when, on the files as they are now, plan.md holds every
 // heading of the plan's shape (steps.mjs PLAN_HEADINGS) with text under it, and rests-on.mjs and promises.mjs check --plan
 // pass (run here, in this process); otherwise it refuses and names what is missing.
+// 2026-12-19 (owner, 1.6.3 items 3 and 5): the first line is the size with its one-line reason (size.json, size-recheck.mjs);
+// after the six sections comes every line of the ticket with how it is covered (ticketCover). Both are the tool's own.
 //   node plan-stop.mjs show --notes <dir>
 //       Exit 0: the short plan is printed and <notes>/plan-full.md written. Exit 1: refused, each reason on its own line.
 //       2: usage error.
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { isMain } from './is-main.mjs';
 import { notCheckedLine, checkLines as promisesCheck, PROMISES_FILE } from './promises.mjs';
 import { checkLines as restsOnCheck, readRestsOn, RESTS_ON_FILE as RESTS_FILE } from './rests-on.mjs';
 import { PLAN_HEADINGS } from './steps.mjs';
+import { readLines, bindSetAside, droppedOf, checkRows, splitOf, normalize } from './check-ticket-lines.mjs';
+import { ticketLines } from './lines.mjs';
+import { planSizeLine } from './size-recheck.mjs';
 
 export const SHORT_FILE = 'plan-short.md';
 export const PLAN_FILE = 'plan.md';
@@ -42,6 +48,21 @@ export const MAX_CHARS = 140;
 export const NOTHING = 'nothing';
 export const REPLY_LINE = 'Reply yes to all, or name the section to change';
 export const PLAN_QUESTION = 'Go with this plan?';
+const LINES_FILE = 'lines.md', CHECK_FILE = 'check.md';
+// The size line from the saved record: the split PR's own (size-pr<k>.json; PR 1's may still be size.json, made before the
+// split, as sanad.mjs readFacts reads it), else size.json. '' when none is saved. `once`: the one read of a file.
+// 2026-12-20 (Codex attack on PR 117): on a split task a record counts as sanad.mjs readFacts counts it (ofThisPr): its own
+// PR, the branch checked out now, and its commit in HEAD's history; any other record shows no size, so the plan is refused.
+export function planSize(once, split) {
+  const read = (name) => { try { const r = JSON.parse(once(name) || ''); return r && typeof r === 'object' ? r : null; } catch { return null; } };
+  const pr = split ? split.current : null;
+  if (!pr) return planSizeLine(read('size.json'));
+  const first = pr === 1 ? read('size.json') : null;
+  const rec = read(`size-pr${pr}.json`) || (first && !('pr' in first) ? { ...first, pr: 1 } : null);
+  const git = (...a) => { try { return execFileSync('git', a, { cwd: String(read('task.json').repo), encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return null; } };
+  const mine = rec && rec.pr === pr && rec.branch && rec.branch === git('branch', '--show-current') && /^[0-9a-f]{40,64}$/.test(String(rec.head)) && git('merge-base', '--is-ancestor', rec.head, 'HEAD') !== null;
+  return mine ? planSizeLine(rec) : '';
+}
 const EXTRA_FILES = ['rests-on.md', 'promises.md', 'behaviours.md'];
 // 2026-12-15 (owner, 1.5.0 item 48): "A path with no test is named 'not tested' at the plan stop." The tool adds one line
 // of its own under NOT CHECKED, from promises.md's fixed path names only (promises.mjs notCheckedLine), before the
@@ -112,6 +133,67 @@ export function planProblems(text) {
   return out;
 }
 
+// 2026-12-19 (owner, 1.6.3 item 5): "the plan lists every requirement line of the ticket, each with how it will be covered,
+// so I can see from the plan alone that nothing is missed. In the TUW-271 trial the plan left out the Arabic word-by-count
+// rule, though the code had it." The lines are the ticket's own (lines.md), the cover is each line's check line (check.md),
+// both as written: the planner types nothing here, so no line can be left out. A line with no check line refuses the plan.
+// Which rule wins: this list is whole, so it wins over "at most two lines per section" and over the no-file-names rule
+// (the ticket's words are the owner's own), for this section only; a long cover is cut in the chat and whole in the file.
+export const TICKET_HEADING = 'EVERY LINE OF THE TICKET, AND HOW IT IS COVERED';
+export const COVER_CHARS = 140;
+const oneLine = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+const cutAt = (s, n) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
+const SOURCES = /^(?:\[[^\]]+\]\s*)+/;
+// The tags Sanad itself writes before a check line's result: its ticket lines, and the split's mark. Any other bracket
+// ("[1,2,3] after sorting") is part of the result.
+const OWN_TAGS = /^(?:\[(?:[^\]]*\bT\d+\b[^\]]*|set aside[^\]]*)\]\s*)+/i;
+
+/**
+ * Every ticket line with its cover: { rows: [{ n, text, cover: [..] }], errors }. `lines` and `check` are the texts of
+ * lines.md and check.md (null: not there), `split` the saved split, `textOnly` a text-only change (it has no check lines),
+ * `plan` the text of plan.md: a ticket sentence with nothing to prove is named there as "T<n>: background, no check"
+ * (lines.mjs, 2026-11-25), and shows here as left out by the owner's yes; it is never left out in silence.
+ * 2026-12-20 (Codex attack on PR 117): the lines are numbered in order or the plan is refused (a lost T2 gave T3 the check
+ * of T2); a check line that still holds only the ticket's own words (lines.mjs seedCheck) says nothing of how it is proved,
+ * so it is no cover; a line of another PR shows its check line too.
+ */
+export function ticketCover({ lines, check, split = null, textOnly = false, plan = '', ticket: source = null }) {
+  if (lines === null || lines === undefined) return { rows: [], errors: ['the ticket\'s lines are missing (lines.md): the plan cannot show that every line is covered; run the start step first'] };
+  // The second read (2026-12-20): the numbers are read before the split's marks are bound (a bound line is renamed by its
+  // place), and the count is held against `source`, the ticket's own text (ticket.md), so a line lost at the end shows too.
+  const written = readLines(lines), ticket = bindSetAside(written, split);
+  if (!ticket.length) return { rows: [], errors: ['the ticket\'s lines file (lines.md) holds no line'] };
+  const again = 'Write it again from the whole ticket, so no line is lost and none takes the check of another';
+  const bad = written.findIndex((line, i) => { const m = /^T(\d+)\s*[:.]/i.exec(line); return m && Number(m[1]) !== i + 1; });
+  if (bad >= 0) return { rows: [], errors: [`the ticket's lines file (lines.md) is not numbered in order: its line ${bad + 1} is ${/^T\d+/i.exec(written[bad])[0]}. ${again}`] };
+  const whole = source ? ticketLines(source).length : 0;
+  if (written.length < whole) return { rows: [], errors: [`the ticket has ${whole} lines and lines.md holds only ${written.length}. ${again}`] };
+  const by = new Map();
+  for (const r of checkRows(check || '', split)) {
+    const lead = SOURCES.exec(r.text);
+    if (!lead) continue;
+    const how = oneLine(r.text.replace(OWN_TAGS, ''));
+    for (const t of lead[0].matchAll(/\[([^\]]+)\]/g)) for (const s of t[1].split(',')) {
+      const m = /^T(\d+)$/i.exec(s.trim());
+      if (m && how) by.set(Number(m[1]), [...(by.get(Number(m[1])) || []), how]);
+    }
+  }
+  const rows = [], errors = [];
+  const background = new Set([...String(plan || '').matchAll(/^[\s*-]*T(\d+)\s*[:.]\s*background, no check\b/gim)].map((m) => Number(m[1])));
+  ticket.forEach((line, i) => {
+    const n = i + 1, gone = droppedOf(line);
+    const text = oneLine(gone ? gone.text : line.replace(/^T\d+\s*[:.]\s*/i, ''));
+    const all = by.get(n) || [], said = [text, text.replace(SOURCES, '')].map(normalize), own = all.filter((how) => !said.includes(normalize(how)));
+    const other = gone && gone.setAside ? `in PR ${gone.setAside.pr} of ${gone.setAside.prs}` : '';
+    const cover = other ? (own.length ? own.map((how) => `${other}: ${how}`) : [`${other}; its check line is not written yet`])
+      : gone ? [`left out, in your words: "${oneLine(gone.words)}"`]
+        : own.length ? own : background.has(n) ? ['background, nothing to prove: your yes leaves it out'] : textOnly ? ['read on the final text (a text-only change has no test)'] : [];
+    if (!cover.length) errors.push(`T${n} of the ticket has no cover: "${cutAt(text, 80)}"${all.length ? ' (its check line only repeats the ticket\'s words)' : ''}. Add its check line "- [T${n}] <the result that proves it>" to check.md, or, for a sentence with nothing to prove, the line "T${n}: background, no check" to ${PLAN_FILE}`);
+    rows.push({ n, text, cover });
+  });
+  return { rows, errors };
+}
+
 /**
  * The chat lines and the full plan file's text, or the reasons it is refused. `read`: the file reader (tests hand in their
  * own). 2026-12-16 (Codex recheck PR 113, family 22, round 2): each file is read ONCE; the checks and the plan text use that
@@ -133,9 +215,16 @@ export function planStop(notesDir, { read = readFile } = {}) {
   if (!rests.ok) errors.push(`rests-on check --plan does not pass: ${rests.out.filter((l) => /PROBLEM|refused/.test(l)).map((l) => l.replace(/^RESTS ON (?:PROBLEM: |: )/, '')).join('; ')}`);
   const promised = promisesCheck(notesDir, { plan: true, text: promisesText });
   if (!promised.ok) errors.push(`promises check --plan does not pass: ${promised.out.filter((l) => /PROBLEM|refused/.test(l)).map((l) => l.replace(/^PROMISES (?:PROBLEM: |: )/, '')).join('; ')}`);
+  // 2026-12-19 (owner, 1.6.3 items 3 and 5): the size with its one-line reason, and every ticket line with its cover.
+  let split = null;
+  try { split = splitOf(notesDir); } catch (e) { errors.push(`the split of the task cannot be read: ${String(e && e.message || e).split(/\r?\n/)[0]}`); }
+  const sizeLine = planSize(once, split);
+  if (!sizeLine) errors.push('the size is not saved, so the plan cannot show it: run the size command first (sanad.mjs size --files PLANNED-FILES --names NAMES)');
+  const ticket = ticketCover({ lines: once(LINES_FILE), check: once(CHECK_FILE), split, textOnly: sizeLine.startsWith('▸ size: text only'), plan: plan || '', ticket: once('ticket.md') });
+  errors.push(...ticket.errors);
   if (errors.length) return { ok: false, errors, chat: [], full: '' };
   const full = path.join(notesDir, FULL_FILE);
-  const chat = [];
+  const chat = [sizeLine];
   const untested = notCheckedLine(notesDir, { text: promisesText });
   const unchecked = readRestsOn(notesDir, { text: restsText }).lines.filter((l) => l.mark === 'not checked');
   const load = unchecked.filter((l) => l.load).length;
@@ -153,8 +242,15 @@ export function planStop(notesDir, { read = readFile } = {}) {
     if (more > 0) shown[shown.length - 1] += ` (+${more} more in the full plan)`;
     chat.push(...shown);
   }
+  // Two lines proved by the very same check lines: the second names the first, so the chat does not repeat the words.
+  const first = new Map();
+  chat.push(TICKET_HEADING, ...ticket.rows.map((r) => {
+    const key = r.cover.join('\n'), was = first.get(key);
+    if (!was) first.set(key, r.n);
+    return `T${r.n}. ${r.text} → ${was ? `same as T${was}` : `${cutAt(r.cover[0], COVER_CHARS)}${r.cover.length > 1 ? ` (+${r.cover.length - 1} more in the full plan)` : ''}`}`;
+  }));
   chat.push(REPLY_LINE, path.resolve(full));
-  const parts = [plan.trimEnd(), '', '# The short plan, every line', ''];
+  const parts = [plan.trimEnd(), '', sizeLine, '', `## ${TICKET_HEADING}`, ...ticket.rows.flatMap((r) => [`- T${r.n}. ${r.text}`, ...r.cover.map((x) => `  - ${x}`)]), '', '# The short plan, every line', ''];
   for (const s of short.sections) {
     const rows = rowsOf(s);
     parts.push(`## ${s.heading}`, ...(rows.length ? rows.map((l) => `- ${l}`) : [`- ${NOTHING}`]), '');

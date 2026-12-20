@@ -68,6 +68,7 @@ import { refreshPlaces, checkPlaces, placeLine } from './places.mjs';
 // The size check still runs as a child process (sizeFacts: a timeout ends it); its sizes, signal labels and
 // text form come from the module itself, which places.mjs loads anyway.
 import { SIZES, SIGNALS, format, sizeTask, functionSpan, fileKind } from './size-check.mjs';
+import { recheckSize } from './size-recheck.mjs';
 import { isMain } from './is-main.mjs';
 // 2026-11-19: a pinned round. The one change set, the saved rounds and decisions, and the Big round's copy.
 import crypto from 'node:crypto';
@@ -1531,13 +1532,31 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
     const branch = git(repo, ['branch', '--show-current']) || '(detached)';
     const ticket = fs.readFileSync(o.ticket, 'utf8');
     const out = path.resolve(o.out), fresh = out.replace(/(\.md)?$/, '-fresh.md'), launch = path.join(path.dirname(out), 'launch.md');
+    // 2026-12-19 (owner, 1.6.3 item 3): the size is measured again once the code is written, before the first review: a
+    // lower answer is saved (size-recheck.mjs) and its seats are used. The --size of a step printed before that answer is
+    // the plan's old size, so it does not raise it again; a larger --size still does. This line wins over "the size used
+    // is never smaller than the saved one" (resolveSize), here only.
+    let sizeDown = '';
+    if (o.pin && !myPins().length && measuredSize(facts)) {
+      const file = splitPr ? `size-pr${splitPr}.json` : 'size.json';
+      let rec = null, typed = '';
+      try { rec = JSON.parse(fs.readFileSync(path.join(notesDir, file), 'utf8')); } catch { rec = null; }
+      try { typed = splitPr ? '' : fs.readFileSync(path.join(notesDir, 'size.txt'), 'utf8').trim(); } catch { typed = ''; }
+      const mine = rec && (splitPr ? rec.pr === splitPr : true) ? rec : null;
+      const again = recheckSize({ notesDir, file, rec: mine, typed, commit: head, live: () => ({ size: measuredSize(facts), signals: facts.signals || {} }), split: Boolean(splitPr) });
+      const went = again.rec && again.rec.recheck && again.rec.recheck.commit === head ? again.rec.recheck : null;
+      if (went && went.from) {
+        sizeDown = went.line + '\n';
+        if (SIZES.indexOf(o.size) <= SIZES.indexOf(went.from)) o.size = undefined;
+      }
+    }
     const routed = resolveSize(path.dirname(out), o.size, splitPr);
     const chosen = chooseSize(facts, routed);
     const engine = resolveEngine(path.dirname(out), o.engine);
     // A pinned round is saved before its briefs are written, and its commit is kept alive under a local ref. Big
     // only (or a size not known): one read-only folder of the commit, so the author may fix early notes while the
     // reviewers read. When it cannot be made, the pinned diff stays and one NOTE line says so.
-    let pinLines = splitFirst, copy = '';
+    let pinLines = splitFirst + sizeDown, copy = '';
     if (pinning) {
       // The read-only copy is for Big only (the round the author may fix during); a tiny, small or medium round has two
       // seats and no copy.

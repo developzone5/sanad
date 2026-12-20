@@ -56,15 +56,19 @@ function pidTaken(pid) {
 function alive(file, pid, now = Date.now()) {
   if (pid !== undefined && pid !== null && !pidTaken(pid)) return false;
   let st;
-  try { st = fs.statSync(file); } catch (e) { return false; }
+  // 2026-12-20 (Codex, second read of PR 117): only a file that is not there is a dead lock. One that cannot be read at this
+  // moment (EBUSY, EPERM) says nothing: the lock stays held, and the next look asks again.
+  try { st = fs.statSync(file); } catch (e) { return !(e && (e.code === 'ENOENT' || e.code === 'ENOTDIR')); }
   return st.mtimeMs >= now - DEAD_MS;
 }
 
 module.exports = { BEAT_MS, DEAD_MS, beat, alive, pidTaken };
 
-// node heartbeat.cjs fresh <file> [pid]  → exit 0 alive, 1 dead (for shell scripts: remote-sync.sh)
+// node heartbeat.cjs fresh <file> [pid]  → exit 0 alive; exit 1 and the word DEAD when dead (for remote-sync.sh)
+// 2026-12-20 (owner, 1.6.3): the word is the answer. Exit 1 alone is also how Node ends on an error of its own, and a
+// script that read it as "dead" took the lock of a sync that was still working.
 if (require.main === module) {
   const [cmd, file, pid] = process.argv.slice(2);
   if (cmd !== 'fresh' || !file) { process.stderr.write('usage: node heartbeat.cjs fresh <file> [pid]\n'); process.exit(2); }
-  process.exit(alive(file, pid === undefined ? undefined : Number(pid)) ? 0 : 1);
+  if (!alive(file, pid === undefined ? undefined : Number(pid))) { process.exitCode = 1; process.stdout.write('DEAD\n'); }
 }

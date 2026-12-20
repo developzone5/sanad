@@ -36,7 +36,8 @@
 // `run` writes the brief, runs the breaker itself and writes <notes>/promise-breaker-receipt.json (tree, promises hash,
 // time, exit, result); `brief` writes the brief only.
 // `ready` (sanad.mjs) holds the review item while promises.md holds a promise and that receipt is missing, is for another
-// tree or other promises, or is not "held". The report text alone never counts. The push guard is not touched.
+// tree or other promises, or is not "held" (a break the owner accepted in his own words, for this very code, holds no more:
+// open-points.mjs answer). The report text alone never counts. The push guard is not touched.
 //
 //   node promises.mjs check --notes <dir> [--plan]
 //       Exit 0 when promises.md reads plainly (paths not tested are named, never refused); 1: refused, each reason on its
@@ -173,10 +174,15 @@ export function promisesHash(notesDir) {
 }
 const fence = (text) => (String(text).includes('```') ? '~~~~' : '```');
 
-/** The promise breaker's brief: the role, the tree, the promises as written, and the whole change. Nothing else. */
-export function buildBreakerBrief({ repo, tree, sha, range, promisesText, diff, failed = '' }) {
+/**
+ * The promise breaker's brief: the role, the tree, the promises as written, and the whole change. Nothing else, but one
+ * thing (2026-12-19, owner, 1.6.3 item 1): the breaks the owner accepted as known limits, so a new run after a fix does not
+ * ask him about the same one again.
+ */
+export function buildBreakerBrief({ repo, tree, sha, range, promisesText, diff, failed = '', accepted = [] }) {
   return [BREAKER_ROLE, '', ...REPORT_SHAPE(tree, sha), '', `Repo: ${repo}. The final code is the commit with tree ${tree}; the change is \`git diff ${range}\`, shown whole below. Read any file of the repository you need to follow a path.`, '',
     '## The promises (verbatim, as the plan states them)', '', String(promisesText).trim(), '',
+    ...(accepted.length ? ['## Known limits the owner accepted', '', 'Do not report these very breaks again. Any other way to break the same promise is a break.', '', ...accepted.map((l) => `- ${l.replace(/^PROMISE BROKEN: /, '')}`), ''] : []),
     '## The change', '',
     ...(String(diff).trim() ? [fence(diff) + 'diff', String(diff).replace(/\s+$/, ''), fence(diff)] : failed ? [`The diff could not be read here (${failed}): read it yourself with \`git diff ${range}\`.`] : ['- no change in git yet']), ''].join('\n');
 }
@@ -222,7 +228,7 @@ export function runBreaker({ notes, repo, base, engine = 'claude', env = process
   let exit = null, failed = null;
   try { exit = shell(launch); } catch (error) { failed = error; }
   const rep = exit === 0 ? readReport(notes, tree) : { state: 'broken', breaks: [] };
-  const receipt = { tree, sha, at: new Date().toISOString(), exit, state: rep.state === 'held' ? 'held' : 'broken', breaks: rep.breaks };
+  const receipt = { tree, sha, at: new Date().toISOString(), exit, state: rep.state === 'held' ? 'held' : 'broken', exact: rep.state === 'broken' && rep.exact === true, breaks: rep.breaks };
   fs.writeFileSync(path.join(notes, RECEIPT_FILE), JSON.stringify(receipt, null, 2) + '\n');
   if (failed) throw failed;
   return receipt;
@@ -243,7 +249,7 @@ export function writeBreakerBrief({ notes, repo, base, run = gitRun }) {
   try { raw = fs.readFileSync(path.join(notes, PROMISES_FILE)); } catch { raw = null; }
   const r = readPromises(notes, { text: raw === null ? null : raw.toString('utf8') });
   if (r.errors.length) throw new Error(`promises.md does not read plainly: ${r.errors[0]}`);
-  if (git(repo, ['status', '--porcelain']).trim()) throw new Error('the work tree has uncommitted or untracked work: the promise breaker reads the final commit only, so commit first');
+  if (git(repo, ['status', '--porcelain', '--untracked-files=all']).trim()) throw new Error('the work tree has uncommitted or untracked work: the promise breaker reads the final commit only, so commit first');
   const id = git(repo, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']).trim();
   if (!/^[0-9a-f]{40,64}$/.test(id)) throw new Error('there is no commit to read');
   const tree = git(repo, ['rev-parse', '--verify', '--quiet', `${id}^{tree}`]).trim();
@@ -255,7 +261,7 @@ export function writeBreakerBrief({ notes, repo, base, run = gitRun }) {
   if (after !== tree) throw new Error(`HEAD moved while the brief was made (its tree was ${tree.slice(0, 10)}, now ${after ? after.slice(0, 10) : 'not read'}): run brief again`);
   const file = path.join(notes, BRIEF_FILE);
   const sha = crypto.createHash('sha256').update(raw).digest('hex');
-  fs.writeFileSync(file, buildBreakerBrief({ repo, tree, sha, range: `${from} ${id}`, promisesText: raw.toString('utf8').replace(/^﻿/, ''), diff, failed }));
+  fs.writeFileSync(file, buildBreakerBrief({ repo, tree, sha, range: `${from} ${id}`, promisesText: raw.toString('utf8').replace(/^﻿/, ''), diff, failed, accepted: [...new Set(acceptedBreaks(notes).map((d) => d.point.text.replace(/\s+/g, ' ')))] }));
   return { file, tree, sha };
 }
 
@@ -302,7 +308,53 @@ export function breakerWhy(notesDir, tree, { repo = '', base = '', code = false 
   if (rec.sha !== promisesHash(notesDir)) return `the promise breaker's run read other promises than promises.md holds now: run it again: ${rerun}`;
   if (rec.state === 'held') return '';
   const breaks = Array.isArray(rec.breaks) ? rec.breaks.map(String) : [];
-  return `the promise breaker's run on this tree counts as broken (${breaks.length ? breaks.join('; ') : 'its report was not the exact report, or the run failed'}): fix each break with a test, commit, and run it again: ${rerun}`;
+  // 2026-12-19 (owner, 1.6.3 item 1): a break the owner accepted in his own words, for this very code, holds nothing more.
+  // The receipt and the promises read above are the ones judged: a later read that fails would count as "no break is open".
+  const open = openOf(rec, notesDir, tree);
+  if (plainReceipt(rec) && !open.length) return '';
+  const left = open.length ? open : breaks;
+  return `the promise breaker's run on this tree counts as broken (${left.length ? left.join('; ') : 'its report was not the exact report, or the run failed'}): fix each break with a test, commit, and run it again: ${rerun}`;
+}
+
+// 2026-12-19 (owner, 1.6.3 item 1): "Moving a failing point to 'known limits' needs my yes." The owner's yes is a decision of
+// this kind (open-points.mjs answer saves it from his own typed reply): the break's exact text and the tree it was found on.
+// It clears a break of that tree only. Which rule wins: "a broken promise blocks ready" (item 48) stands for every break he
+// did not accept, and for a report that is not the exact report (its breaks may not be all of them). 2026-12-20 (Codex
+// attack on PR 117): the check of a later commit is told of it, so it does not report it again; the limit then stays in the
+// ready answer, the summary and the PR text, marked as accepted on an earlier commit (carriedLimits), never lost in silence.
+export const KNOWN_LIMIT = 'known-limit';
+// His yes: a decision saved from his own typed reply (open-points.mjs answer: source "session"), with a word that accepts.
+const ACCEPTS = /(?<!\p{L})(?:accept(?:ed)?|و?(?:اقبل|أقبل)|قبول|مقبولة?)(?!\p{L})/iu;
+const PLAIN_BREAK = /^PROMISE BROKEN: P\d+ \| \S.* \| \S.*$/;
+const plainReceipt = (rec) => Boolean(rec) && rec.state === 'broken' && rec.exact === true && Array.isArray(rec.breaks) && rec.breaks.length > 0 && rec.breaks.every((b) => typeof b === 'string' && PLAIN_BREAK.test(b));
+/** The owner's accepted breaks: every one, or only those of `tree`. */
+export function acceptedBreaks(notesDir, tree = '') {
+  let list = [];
+  if (!notesDir) return list;
+  try { list = JSON.parse(fs.readFileSync(path.join(notesDir, 'decisions.json'), 'utf8')).decisions; } catch { list = []; }
+  return (Array.isArray(list) ? list : []).filter((d) => d && d.kind === KNOWN_LIMIT && d.point && d.point.type === 'promise' && typeof d.point.text === 'string' && d.source === 'session' && ACCEPTS.test(String(d.words || '').replace(/\u0640/g, '')) && (!tree || d.point.tree === tree));
+}
+/** The breaks he accepted on an earlier commit that are neither accepted nor open on `tree`, once each, the newest answer. */
+export function carriedLimits(notesDir, tree) {
+  const here = new Set([...acceptedBreaks(notesDir, tree).map((d) => d.point.text), ...openBreaks(notesDir, tree)]);
+  return [...new Map(acceptedBreaks(notesDir).filter((d) => d.point.tree !== tree && !here.has(d.point.text)).map((d) => [d.point.text, d])).values()];
+}
+// The caller has judged the receipt: of this tree, and of the promises as they are now.
+const openOf = (rec, notesDir, tree) => {
+  if (!plainReceipt(rec)) return [];
+  const taken = new Set(acceptedBreaks(notesDir, tree).map((d) => d.point.text));
+  return rec.breaks.filter((b) => !taken.has(b));
+};
+/** The breaks of the exact report on `tree` that the owner did not accept ([] when there is no such report). */
+export function openBreaks(notesDir, tree) {
+  const rec = receiptOf(notesDir, tree);
+  return rec && rec.sha === promisesHash(notesDir) ? openOf(rec, notesDir, tree) : [];
+}
+/** True when the promise check ran on `tree` and did not hold. */
+export const brokenRun = (notesDir, tree) => receiptOf(notesDir, tree)?.state === 'broken';
+function receiptOf(notesDir, tree) {
+  if (!notesDir || !tree) return null;
+  try { const rec = JSON.parse(fs.readFileSync(path.join(notesDir, RECEIPT_FILE), 'utf8')); return rec && rec.tree === tree ? rec : null; } catch { return null; }
 }
 
 const USAGE = 'usage: node promises.mjs check --notes <dir> [--plan]\n'

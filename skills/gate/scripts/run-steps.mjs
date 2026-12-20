@@ -259,6 +259,7 @@ async function round(o, print) {
       print(n ? `ROUND DONE: ${n} step(s) ran; nothing more is due now. Next: node ${sh(slash(`${c.gate}/sanad.mjs`))} next --repo ${sh(slash(c.repo))}` : 'ROUND DONE: nothing is due now');
       return 0;
     }
+    for (const s of plan.says || []) print(s);   // which tests of the suite start now, and why (1.6.3 item 4)
     // 2026-12-09 (owner, sanad-last-4 item 6): the places check stops the round before pre-review starts; it prints
     // pre-review's own FIX line for it, so the builder closes the places as before.
     const stopped = (k, l, code) => {
@@ -423,7 +424,7 @@ async function beforeNowTables(c, print) {
   if (!c || !c.notes || !fs.existsSync(path.join(c.notes, 'split.json'))) return;
   try {
     const { readSplit } = await import('./split.mjs');
-    const { prTableLines } = await import('./before-now.mjs');
+    const { prTableLines } = await import('./before-now-prs.mjs');
     const split = readSplit(c.notes);
     print('BEFORE / NOW, every PR: the final report shows these tables as they are, in the owner\'s language');
     for (const line of prTableLines(c.notes, { upTo: split ? split.current : 0 })) print(line);

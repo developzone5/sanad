@@ -198,6 +198,9 @@ test('[1.5.0 48] walk: a change that holds a secret and has a retried job shows 
   write(`${notes}/ticket-text.md`, 'A failed mail send is retried three times. The SMTP password never appears in a log, a response or an error report.\n');
   write(`${notes}/design.md`, 'sendMail retries three times, then fails with a plain error.\nThe job holds the account id; the worker reads the password from the vault.\nNo new file.\nNOT: the password in the job — any place that prints the job would leak it\n');
   ok(tool('sanad.mjs', ['start', '--repo', repo, '--notes', notes, '--names', 'sendMail']), 'start --names');
+  // The seeded check lines repeat the ticket; the plan needs the result that proves each (2026-12-20, Codex attack on PR 117).
+  const seeded = fs.readFileSync(`${notes}/check.md`, 'utf8');
+  write(`${notes}/check.md`, seeded.replace('A failed mail send is retried three times.', 'With a mail server that always refuses, send is called four times').replace('The SMTP password never appears in a log, a response or an error report.', 'After the last failure no log line, answer or report holds the password'));
   write(`${notes}/siblings-report.md`, 'SIBLINGS: none\nSAME JOB: none\nDESIGN: agree — one place sends mail\n');
   ok(tool('siblings.mjs', ['--record', `${notes}/siblings-report.md`, '--notes', notes]), 'second look record');
   assert.match(next(), /^STEP places-closed /m);

@@ -21,7 +21,9 @@ let n = 0;
 function notes(files) {
   const d = path.join(root, `n${++n}`);
   fs.mkdirSync(d);
-  for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(d, name), text);
+  // 2026-12-19 (owner, 1.6.3 items 3 and 5): the saved size and the ticket's lines with their check lines are in every plan.
+  const base = { 'size.json': JSON.stringify({ saved: 'small', why: 'behavior code with no risk signal' }), 'lines.md': 'T1. A locked account cannot sign in\n', 'check.md': '- [T1] a locked account is refused\n' };
+  for (const [name, text] of Object.entries({ ...base, ...files })) fs.writeFileSync(path.join(d, name), text);
   return d;
 }
 const notChecked = (chat) => chat.slice(chat.indexOf('NOT CHECKED') + 1, chat.indexOf(SECTIONS[4]));
@@ -66,7 +68,7 @@ test('[family 22, plan-stop.mjs:125] the plan is built from the one read the che
   };
   const r = planStop(d, { read });
   assert.equal(r.ok, true, r.errors.join('\n'));
-  for (const name of ['promises.md', 'rests-on.md', 'plan.md', 'plan-short.md']) assert.equal(reads.get(name), 1, `${name} is read once`);
+  for (const name of ['promises.md', 'rests-on.md', 'plan.md', 'plan-short.md', 'lines.md', 'check.md', 'size.json']) assert.equal(reads.get(name), 1, `${name} is read once`);
   assert.doesNotMatch(r.full, /CHANGED AFTER THE CHECK/);
   assert.ok(r.full.includes(PROMISES.trim()) && r.full.includes(rests.trim()), r.full);
 });

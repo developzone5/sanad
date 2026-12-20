@@ -59,20 +59,23 @@ test('[D4][F9] the last round always runs the whole proof: a leftover partialCou
   assert.doesNotMatch(text(early), /the proof waits: the checks before the proof/);
 });
 
-test('[D4][F9] a fix round runs the partial proof since the review before; a leftover wholeNeeded fact changes nothing', () => {
-  for (const proof of [{}, { wholeNeeded: true }]) {
+// 2026-12-19 (owner, 1.6.3 item 2): "while reviews and fixes are still possible, run only the tests of the changed code. The
+// full suites and the final proofs start once, after the last review round passes and no fix is pending." This wins over D4
+// (a partial break proof in every fix round): a fix round runs no break at all, only the red check of the new tests.
+test('[D4][F9] a fix round runs no break proof now: the red check of the new tests, and the whole proof waits for the last review', () => {
+  for (const proof of [{}, { wholeNeeded: true }, { breaksEver: false }]) {
     const out = text(facts({ pins: [full], lastPin: full, proof }));
-    assert.match(out, /red-proof\.mjs [^\n]*--changed-since refs\/sanad\/review\/t\/1 /, JSON.stringify(proof));
-    assert.doesNotMatch(out, /shared helper whose callers cannot be found/);
+    assert.match(out, /red-proof\.mjs [^\n]*--then-green --red-check /, JSON.stringify(proof));
+    assert.doesNotMatch(out, /--changed-since|--breaks \S+breaks\.json/, JSON.stringify(proof));
+    assert.match(out, /the whole proof and the full suite wait for the last review/);
+    assert.doesNotMatch(out, /shared helper whose callers cannot be found|the break proof, whole/);
   }
-  // Right after the fix commit the checks before the proof have not passed yet: they no longer hold the partial proof
-  // (D1); before PR 2 the fix round printed "the proof and the re-check wait" instead.
+  // Right after the fix commit the checks before the proof have not passed yet: they hold nothing (D1).
   const early = text(facts({ pins: [full], lastPin: full, checks: { beforeProof: false } }));
-  assert.match(early, /red-proof\.mjs [^\n]*--changed-since refs\/sanad\/review\/t\/1 /);
+  assert.match(early, /red-proof\.mjs [^\n]*--red-check /);
   assert.doesNotMatch(early, /the proof and the re-check wait/);
-  // The break proof runs whole until a break run of this task passed, with its reason.
-  const out = text(facts({ pins: [full], lastPin: full, proof: { breaksEver: false } }));
-  assert.match(out, /red-proof\.mjs (?:(?!--changed-since)[^\n])*\n {2}the break proof, whole: no break run of this task has passed yet/);
+  // The red check already passed on this code: it is not printed again.
+  assert.doesNotMatch(text(facts({ pins: [full], lastPin: full, proof: { redCheck: true } })), /red-proof\.mjs /);
 });
 
 test('[D5] a Question is never asked mid-task: the notes step takes the safe default and records it', () => {
@@ -82,7 +85,8 @@ test('[D5] a Question is never asked mid-task: the notes step takes the safe def
   assert.doesNotMatch(step, /ask --now|at once/);
   assert.match(step, /A Question is never asked now/);
   assert.match(step, /notes\.mjs decide --kind mine/);
-  assert.match(step, /Only these stop for the owner now: a one-way door[^\n]*the push and PR approval, the browser check, and a blocker with no safe default/);
+  // 2026-12-19 (owner, 1.6.3 item 1): and a failing point that would stay open is put to the owner (open-points.mjs show).
+  assert.match(step, /Only these stop for the owner now: a one-way door[^\n]*the push and PR approval, the browser check, a blocker with no safe default, and a review note or broken promise you would leave unfixed \(open-points\.mjs show prints that question; it is never your choice to record\)/);
   // The Question holds neither the proof nor the re-check: it waits for the end list.
   assert.deepEqual(waitsForOwner(f).map((n) => n.n), [2]);
 });

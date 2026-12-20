@@ -78,7 +78,9 @@ test('[r4 records 2] resolveSize and savedSize take the PR they are given, not a
 
 test('[r4 records 2] a review pin of PR 1 is sized by PR 1\'s record when the task moves to PR 2 during the brief', () => {
   const repo = path.join(root, 'pin-repo'), state = path.join(root, 'pin-state');
-  const dir = notes(1, { 'size-pr1.json': rec('big', 1), 'size-pr2.json': rec('small', 2) });
+  // 2026-12-19 (1.6.3 item 3): the size check measures the finished change again before the first pin and may lower a size
+  // it set itself; a size raised by a fact it cannot see stays. PR 1's big is such a size here, so the pin keeps it.
+  const dir = notes(1, { 'size-pr1.json': JSON.stringify({ tool: 'small', saved: 'big', pr: 1, risk: [], up: { to: 'big', fact: 'PR 1 changes the export that every report reads' } }), 'size-pr2.json': rec('small', 2) });
   const bin = path.join(root, 'pin-bin'), PATH_KEY = Object.keys(process.env).find((x) => x.toUpperCase() === 'PATH') || 'PATH';
   fs.mkdirSync(repo); fs.mkdirSync(state); fs.mkdirSync(bin);
   // A stub codex on PATH, never run: no real model lookup.

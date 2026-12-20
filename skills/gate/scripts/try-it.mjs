@@ -33,7 +33,8 @@
 //
 // Usage: node try-it.mjs find --repo <repo> [--refresh]
 //        node try-it.mjs plan --repo <repo> --notes <dir> --account "<test account: user name, never a password>" --steps-file <json>
-//        node try-it.mjs plan --nothing "<reason: a text-only change, no runnable surface>"
+//        node try-it.mjs plan --nothing "<reason: a text-only change, no runnable surface>" [--repo <repo> --notes <dir>]
+//   `plan` prints the open points instead, exit 1, while a review or the promise check fails on the final code (1.6.3 item 1).
 //        node try-it.mjs tried --repo <repo> --notes <dir> --words "<the owner's result, as he typed it>"
 // Exit 0: found / printed / recorded. 1: not recorded (the line says why). 2: usage error.
 import fs from 'node:fs';
@@ -454,7 +455,17 @@ export async function main(argv, env = process.env) {
         reused ? `  reused: ${slash(file)} (found ${record.at}; --refresh finds again)` : `  saved: ${slash(file)} (outside the repository; reused next time, --refresh finds again)`];
       return { code: 0, out: lines.join('\n') + '\n' };
     }
-    if (cmd === 'plan') { const r = plan(o, env); return { code: r.code, out: r.lines.join('\n') + '\n' }; }
+    if (cmd === 'plan') {
+      // 2026-12-19 (owner, 1.6.3 item 1): the way to try the change is given only when every review and the promise check pass
+      // on the final code; else the open points print in its place. --nothing names the task too, when it can.
+      if (text(o.repo) && text(o.notes)) {
+        const { notReadyLines } = await import('./open-points.mjs');
+        const { lines } = await notReadyLines({ repo: o.repo, notes: o.notes });
+        if (lines.length) return { code: 1, out: `TRY IT: not given, the change is not ready\n${lines.join('\n')}\n` };
+      }
+      const r = plan(o, env);
+      return { code: r.code, out: r.lines.join('\n') + '\n' };
+    }
     if (cmd === 'tried') { const r = await tried(o, env); return { code: r.code, out: r.lines.join('\n') + '\n' }; }
     throw usage('give one of find, plan, tried');
   } catch (e) {

@@ -22,7 +22,7 @@ const inTool = (file, ...titles) => titles.map((title) => ({ file, title }));
 const STOPPED = /\bspawn(?:Sync)? [^\n]* ETIMEDOUT\b|test timed out after \d+ms|Script execution timed out after \d+ms|gave no decision before the test stopped it/m;
 const measured = (words, bound) => new RegExp(`^\\s*AssertionError \\[ERR_ASSERTION\\]: ${words.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}: TIME LIMIT: \\d+ ms > ${bound} ms$|${STOPPED.source}`, 'm');
 export const TIME_LIMIT_TESTS = [
-  { file: 'skills/gate/tests/sanad.test.mjs', title: 'next answers in under 1 second on a repository with 1,500 untracked files, and reads no proof for it', timing: /AssertionError[^\n]*: next took \d+ ms/ },
+  { file: 'skills/gate/tests/sanad.test.mjs', title: 'next stays quick on a repository with 1,500 untracked files: few git starts, little time beside them, and no proof read', timing: /AssertionError[^\n]*: next took \d+ ms/ },
   { file: 'skills/gate/tests/change-set.test.mjs', title: 'a folder with 1,500 untracked files: a FOREIGN? answer in under 2 seconds that names the folder once', timing: /AssertionError[^\n]*: took \d+ ms/ },
   // 2026-12-16 (family 14, round 2): only an upper bound of measured time is the clock; "at about 1 s" fails low too, and
   // "printed long before" fails with no line printed at all (undefined).
@@ -214,6 +214,8 @@ export const HELPER_LIMIT_FILES = [
     'r4-runs.test.mjs', 'r4-try-it.test.mjs', 'v15-fix-r4-flow.test.mjs', 'v16-fix-review-level-r4.test.mjs',
     // 2026-12-17 (item 1 after 1.6.0): it stops a proof run after a limit.
     'v161-win-job.test.mjs',
+    // 2026-12-19 (1.6.3, item 2): it stops each red-proof run after a limit.
+    'r163-red-check.test.mjs',
   ].map((n) => 'skills/gate/tests/' + n),
 ];
 export const HELPER_STOPPED = STOPPED;

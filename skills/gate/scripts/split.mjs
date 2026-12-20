@@ -355,7 +355,7 @@ export async function writeHandover({ notes, repo, design = '', now = new Date()
   // 2026-12-15 (owner, 1.5.0 item 42): "For a split task the table is kept per PR and shown again in the handover and the
   // final report." Each PR's before / now summary as before-now.mjs show saved it, PR 1 to the current one.
   let tableRows;
-  try { tableRows = (await import('./before-now.mjs')).prTableLines(notes, { upTo: split.current }); }
+  try { tableRows = (await import('./before-now-prs.mjs')).prTableLines(notes, { upTo: split.current }); }
   catch (error) { tableRows = [`- not read: ${String(error && error.message || error).split(/\r?\n/)[0]}`]; }
   const text = [
     `# Handover — split task, PR ${split.current} of ${split.prs} (${now.toISOString()})`, '',
