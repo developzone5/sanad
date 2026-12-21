@@ -170,6 +170,8 @@ const finalsWait = (f) => ({ text: f.promiseWhy && f.pinAtHead && f.reviewReport
 const isSuite = (f, i) => Boolean(f.suite) && (Boolean(f.suite.run) && (f.suite.focusedRuns || [])[i] === f.suite.run || (f.suite.wholeSides || [])[i] === true);
 const wholeSide = (f, i) => !reviewPassed(f) && isSuite(f, i);
 const UNREAD = (f) => (f.unread || []).map((said) => `the report ${said}`);
+// The second PC is on for this task and has its clone of this repository (second-pc.mjs, read by sanad.mjs readFacts).
+const usesSecondPc = (f) => Boolean(f && f.secondPc && f.secondPc.on && f.secondPc.folder);
 const narrowSides = (c, f) => sidesOf(c).filter((s, i) => !wholeSide(f, i));
 const wholeWaits = (c, f) => sidesOf(c).filter((s, i) => wholeSide(f, i)).map((s) => `the tests and the proof of ${s.name || 'tests'} wait for the last review: ${f.suite.mark ? `its test command is the whole suite (${s.test}). To run them now, name` : `no suite command is named, so its test command (${s.test}) may be the whole suite. To run them now, name the suite: ${tool(c, 'sanad.mjs')} start --repo ${p(c.repo)} --notes ${p(c.notes)} --suite "<the full suite command>" — and when they are the same, name`} the command of the changed test files: ${tool(c, 'sanad.mjs')} start --repo ${p(c.repo)} --notes ${p(c.notes)} --side ${s.name || '<name>'} -- <test command for the changed test files>`);
 const wholeWaitLines = (c, f) => wholeWaits(c, f).map((text) => ({ text, plain: true }));
@@ -323,7 +325,7 @@ const prepLines = (c, f) => {
   const places = !((f.lane || c.lane) === 'text' || lightLane(f));
   return [
     ...(places ? [{ text: `before the checks: 1) the places of the changed code: ${refreshLine(c)}, then close each open place`, plain: true }] : []),
-    { text: `${places ? '2)' : 'before the checks: 1)'} one commit on the base: git -C ${p(c.repo)} add FILES, then git -C ${p(c.repo)} commit -m MESSAGE (each fix: git -C ${p(c.repo)} commit --amend --no-edit). Keep the folder written out: a variable or a cd opens a question on the user's screen`, plain: true },
+    { text: `${places ? '2)' : 'before the checks: 1)'} one commit on the base: the git add line that ${tool(c, 'stage.mjs')} --repo ${p(c.repo)} prints (every file named; never git add -u, -A or .), then git -C ${p(c.repo)} commit -m MESSAGE (each fix: git -C ${p(c.repo)} commit --amend --no-edit). Keep the folder written out: a variable or a cd opens a question on the user's screen`, plain: true },
     { text: `${places ? '3)' : '2)'} each new test has its [Cn] tag in its title and quotes its ticket line word for word in a comment above it (the ticket-quote check reads the exact words)`, plain: true },
   ];
 };
@@ -332,7 +334,9 @@ const prepLines = (c, f) => {
 // Item 8: a package folder of a new work tree with no installed packages, or one that lacks a package of its lock.
 // A command line holds only the command, so it pastes whole into a shell; its note is the plain line after it.
 const withNote = (command, why) => [command, { text: why, plain: true }];
-const installLines = (f) => (Array.isArray(f.installs) ? f.installs : []).flatMap((i) => withNote({ text: `cd ${p(i.dir)} && ${i.command}` }, 'packages are missing in this work tree: install them before the first check'));
+/** The install lines of a list of { dir, command }, as the steps print them and as a round runs them (run-steps.mjs). */
+export const installText = (i) => `cd ${p(i.dir)} && ${i.command}`;
+const installLines = (f) =>(Array.isArray(f.installs) ? f.installs : []).flatMap((i) => withNote({ text: installText(i) }, 'packages are missing in this work tree: install them before the first check'));
 // 2026-12-12 (owner, PR 2 item 3, D3: "Break runs use one warm built copy and run in parallel"): the proof's kept copies are
 // brought to the tree and built once, at the start, on one PC too (before, only with a second PC). With the second PC, its
 // server sides as before; on one PC, every named side (red-proof.mjs --warm builds a copy only for a command it can
@@ -366,7 +370,8 @@ const planBackground = (c, f) => {
       : warm.length ? warm.map((s) => warmLine(c, s)) : [{ text: `the proof's copies are warmed once a side's test command is named (${tool(c, 'sanad.mjs')} start --side <name> -- <test command>), then: ${tool(c, 'red-proof.mjs')} --repo ${p(c.repo)} --warm -- <test command>`, plain: true }]),
     // Review F2 (2026-12-12): the build is a heavy job: it holds this PC alone through the lock's own command (one quoted
     // word, run by bash), so it never runs beside a proof or a test run. The build tool's own incremental build, no clean.
-    build ? { text: `cd ${p(c.repo)} && ${tool(c, 'test-machine-lock.mjs')} run -- ${q(build)}`, background: true } : { text: 'no build command is saved for this repository (project.mjs detect finds one); the proof\'s copies build themselves', plain: true },
+    // 2026-12-20 (1.6.4 item 3): with the second PC in use, no build starts on this PC; the checks build there.
+    usesSecondPc(f) ? { text: 'the build runs on the second PC with the checks; none starts on this PC', plain: true } : build ? { text: `cd ${p(c.repo)} && ${tool(c, 'test-machine-lock.mjs')} run -- ${q(build)}`, background: true } : { text: 'no build command is saved for this repository (project.mjs detect finds one); the proof\'s copies build themselves', plain: true },
     { text: `write the test brief now, for the ${worker(c)} that writes the tests at the go: from ${note(c, 'lines.md')} and ${note(c, 'check.md')}, with the rules of the tests-fix step; save it as ${note(c, 'test-brief.md')}`, plain: true },
   ];
 };
@@ -693,12 +698,16 @@ export const STEPS = [
     done: (f) => f.git.ahead > 0 && f.git.clean,
     lines: (c, f) => [
       ...sideLines(c),
-      ...narrowSides(c, f).map((s) => ({ text: `cd ${p(s.cwd || c.repo)} && ${directTest(c, s)}` })), ...wholeWaitLines(c, f),
+      // 2026-12-20 (1.6.4 item 3): with the second PC in use the new tests run there, through the copy and the evidence helper.
+      ...(usesSecondPc(f) && f.suite.sync ? [f.suite.sync, ...(f.suite.focusedRuns || []).filter((r, i) => !wholeSide(f, i))].map((text) => ({ text }))
+        : narrowSides(c, f).map((s) => ({ text: `cd ${p(s.cwd || c.repo)} && ${directTest(c, s)}` }))), ...wholeWaitLines(c, f),
       { text: 'suggestion, not measured: run the new tests once on the fixed code before the commit', plain: true },
     ] },
   { id: 'commit', loop: 'Step 3, item 3', lanes: ALL,
     done: (f) => f.git.ahead > 0 && f.git.clean,
-    lines: (c, f) => [...noTicketLines(c, f), { text: `git -C ${p(c.repo)} status --short   (then stage the named files and commit)`, plain: true }] },
+    // 2026-12-20 (owner, 1.6.4 item 4): "Sanad's own steps stage files by name, never git add -u or -A, so Sanad never stops
+    // mid-task on a guard it tripped itself." stage.mjs prints the one git add line with every changed file named.
+    lines: (c, f) => [...noTicketLines(c, f), { text: `${tool(c, 'stage.mjs')} --repo ${p(c.repo)}   (run the git add line it prints, as printed: every file named, never git add -u, -A or .; then commit)`, plain: true }] },
   // 2026-11-22 (owner, PR 3 item 1): the author reads its own diff first, before the checks, the proof and the review.
   // Never skipped; the record is for the commit read, so a later commit makes the step due again.
   { id: 'self-read', loop: 'Step 3, item 3', lanes: ALL,
@@ -1071,6 +1080,9 @@ export function roundPlan(c, f) {
   // in pre-review, unchanged.
   if (before && !text && !lightLane(f) && f.has.places) add('places', `${refreshLine(c)} --check ${note(c, 'places.md')}${f.has.check ? ` --check-lines ${note(c, 'check.md')}` : ''}`);
   const beforeLine = before ? preReview(c, ' --before-proof') : '';
+  // 2026-12-20 (second read of PR 118): packages are missing here and the second PC is in use: the copy step goes first, as it
+  // alone finds that PC down and installs here (run-steps.mjs), also when no test is due; lint and types need the packages.
+  if (beforeLine && f.installsIfDown && f.installsIfDown.length && f.suite.sync) add('tests', f.suite.sync);
   // Each side whose tests have no passing receipt on this tree (review, 2026-12-07: a page receipt must not skip the
   // server's tests). Without the per-side facts, as before: all of them, unless one passed. The test machine's sync runs
   // first, alone, so no run there starts on the clone before it is synced.
@@ -1179,7 +1191,12 @@ export function roundPlan(c, f) {
   }
   // The full checks read the proof's result, so they come once the proof is done (the round reads the records again after
   // each batch, so a proof of this batch brings them in the next).
-  if (proof && !beforeLine && !waits.length && !(f.checks && f.checks.full)) add('full checks', preReview(c), 'full checks');
+  // Third read of PR 118: the full checks need the packages too, so the copy step comes first there as well (it installs here
+  // when the second PC is down); a line with no chain runs before every chain.
+  if (proof && !beforeLine && !waits.length && !(f.checks && f.checks.full)) {
+    if (f.installsIfDown && f.installsIfDown.length && f.suite.sync) add('tests', f.suite.sync);
+    add('full checks', preReview(c), 'full checks');
+  }
   waits.push(...wholeWaits(c, f));
   return { lines, pause: '', waits, says };
 }

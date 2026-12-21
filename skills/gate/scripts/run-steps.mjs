@@ -26,7 +26,7 @@ import { isMain } from './is-main.mjs';
 import { gitBash, bashEnv } from './git-bash.mjs';
 import { recordLine } from './trusted.mjs';
 import { readFullRun } from './pre-review-cache.mjs';
-import { roundPlan, STEPS } from './steps.mjs';
+import { installText, roundPlan, STEPS } from './steps.mjs';
 import { commitsSince, squashCommand } from './check-commits.mjs';
 import { markFirstTaskDone } from './first-task.mjs';
 import { jobOut } from './wait-job.mjs';
@@ -197,6 +197,14 @@ export function bookkeepingOf(o) {
   return '';
 }
 
+// 2026-12-20 (owner, 1.6.4 item 6: "If it is unreachable, run here and say so in one line"; Codex attack on PR 118): the copy to
+// a second PC that does not answer (remote-sync.sh exit 4, its REMOTE-DOWN line) stopped the whole round, so the checks never
+// reached this PC. The round goes on: each check after it finds the same and runs here. Any other failed copy stops it.
+export function secondPcDown(text, code, lines) {
+  return code === 4 && /\/remote-sync\.sh['"]?\s*$/.test(String(text)) && (lines || []).some((l) => /^REMOTE-DOWN\b/.test(String(l)))
+    ? 'HERE: the second PC does not answer, so the next steps run on this PC' : '';
+}
+
 /** Runs one step and prints its lines (indented) and the checked record lines. { code }. */
 // 2026-12-15 (owner, 1.5.0 item 17): `kept`, when given, receives every line the step printed (for bookkeepingOf).
 async function runStep(n, step, text, top, print, kept = null) {
@@ -268,14 +276,31 @@ async function round(o, print) {
     };
     // 2026-12-15 (owner, 1.5.0 item 17): a step whose only failure is a missing piece of bookkeeping (bookkeepingOf) says
     // so in one BOOKKEEPING line, with the one command that fixes it, and the round goes on; any other failure stops it.
-    const bookkeeping = (l, code, lines) => (code === 0 ? '' : bookkeepingOf({ step: l.step, text: l.text, code, lines, notes: c.notes, gate: c.gate }));
+    const bookkeeping = (l, code, lines) => (code === 0 ? '' : secondPcDown(l.text, code, lines) || bookkeepingOf({ step: l.step, text: l.text, code, lines, notes: c.notes, gate: c.gate }));
+    // The second PC is down: this PC runs the next steps, so the packages missing here are installed now, once (1.6.4 item 3:
+    // none is installed here while the second PC answers). { l, k, code } of an install that failed, else null.
+    const installHere = async (say) => {
+      for (const i of f.installsIfDown || []) {
+        const text = installText(i);
+        if (seen.has(text)) continue;
+        seen.add(text);
+        const k = ++n, code = await runStep(k, 'packages', text, f.top, say);
+        if (code !== 0) return { l: { step: 'packages', text }, k, code };
+      }
+      return null;
+    };
     // The lines with no chain first, one after another.
     for (const l of todo.filter((x) => !x.chain)) {
       seen.add(l.text);
       const lines = [];
       const code = await runStep(++n, l.step, l.text, f.top, print, lines);
       const kept = bookkeeping(l, code, lines);
-      if (kept) { print(kept); continue; }
+      if (kept) {
+        print(kept);
+        const failed = secondPcDown(l.text, code, lines) ? await installHere(print) : null;
+        if (failed) { stopped(failed.k, failed.l, failed.code); return 1; }
+        continue;
+      }
       if (code !== 0) { stopped(n, l, code); return 1; }
     }
     // 2026-12-12 (owner, PR 2 item 1, D1: "All checks start together right after the first commit"): then every chain
@@ -297,7 +322,12 @@ async function round(o, print) {
           for (const line of kept) print(line);
           // 2026-12-15 (owner, 1.5.0 item 17): bookkeeping alone does not stop the chain; its line follows the step's lines.
           const note = bookkeeping(l, code, lines);
-          if (note) { print(note); continue; }
+          if (note) {
+            print(note);
+            const failed = secondPcDown(l.text, code, lines) ? await installHere(print) : null;
+            if (failed) return failed;
+            continue;
+          }
           if (code !== 0) return { l, k, code };
         }
         return null;

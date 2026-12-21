@@ -65,11 +65,14 @@ test('second PC at 30%: the run goes there', async () => {
   assert.equal(p.line, 'pc2 — pc2 is not busy (CPU 30%)');
 });
 
-test('second PC at 95%, or at exactly 80%: this PC at once, when it has room', async () => {
-  const p = await ask(secondPc(load(95)), { here: roomHere, stepMs: 60000 });
-  assert.equal(p.where, 'here');
-  assert.equal(p.line, 'this PC — pc2 is busy (CPU 95%); this PC has room');
-  assert.equal((await ask(secondPc(load(80)), { here: roomHere })).where, 'here', '80% is busy');
+// 2026-12-20 (owner, 1.6.4 item 3): "When pc2 is reachable, no build, package install or test runs on the main PC." A busy
+// second PC that answers takes the run beside its other runs; only one that does not answer sends work here. The four
+// tests below are changed to that rule (before: a busy second PC sent the run here, or waited).
+test('[1.6.4 item 3] second PC at 95%, or at exactly 80%, that answers: the run goes there, never to this PC', async () => {
+  const p = await ask(secondPc(load(95)), { here: () => assert.fail('this PC is not asked while the second PC answers'), stepMs: 60000 });
+  assert.equal(p.where, 'there');
+  assert.equal(p.line, 'pc2 — pc2 is busy (CPU 95%), and it answers, so the run goes there beside the others; nothing heavy runs on this PC while it answers');
+  assert.equal((await ask(secondPc(load(80)), { here: roomHere })).where, 'there', '80% is busy, and it answers');
 });
 
 test('second PC does not answer (ssh ends 255): this PC at once', async () => {
@@ -85,39 +88,44 @@ test('second PC answers but its load cannot be read: it counts as not busy, and 
   assert.equal(p.why, 'pc2 answers but its load could not be read, so it counts as not busy');
 });
 
-test('both busy: the run waits, the wait line names the first free slot on either PC, and the answer names the slot that freed', async () => {
+test('[1.6.4 item 3] no answer there and this PC busy: the run waits, the wait line names either PC, and the answer names the slot that freed', async () => {
   const fake = secondPc(load(95));
+  fake.down();
   const said = [];
   let calls = 0;
   const p = await ask(fake, { say: (l) => said.push(l), stepMs: 20, here: () => (++calls < 3 ? 'this PC is busy (CPU 85%)' : '') });
-  assert.deepEqual(said, ['WAITING: pc2 is busy (CPU 95%), and this PC is busy (CPU 85%); the run takes the first free slot on either PC (pc2 or this PC)']);
+  assert.deepEqual(said, ['WAITING: pc2 does not answer, and this PC is busy (CPU 85%); the run takes the first free slot on either PC (pc2 or this PC)']);
   assert.equal(p.where, 'here');
-  assert.match(p.line, /^this PC — pc2 is busy \(CPU 95%\); this PC has room; the first free slot, after \d+ s of waiting$/);
-  // The second PC frees first: the run goes there.
+  assert.match(p.line, /^this PC — pc2 does not answer; this PC has room; the first free slot, after \d+ s of waiting$/);
+  // The second PC answers again first: the run goes there, busy or not.
   const said2 = [];
   let n = 0;
-  const q = await placeRun({ host: 'pc2', say: (l) => said2.push(l), stepMs: 20, there: () => (++n < 3 ? { answered: true, cpu: 90 } : { answered: true, cpu: 20 }), here: () => 'this PC is busy (CPU 85%)' });
+  const q = await placeRun({ host: 'pc2', say: (l) => said2.push(l), stepMs: 20, there: () => (++n < 3 ? { answered: false, cpu: null } : { answered: true, cpu: 90 }), here: () => 'this PC is busy (CPU 85%)' });
   assert.equal(said2.length, 1);
   assert.equal(q.where, 'there');
-  assert.match(q.line, /^pc2 — pc2 is not busy \(CPU 20%\); the first free slot, after \d+ s of waiting$/);
+  assert.match(q.line, /^pc2 — pc2 is busy \(CPU 90%\), and it answers, so the run goes there beside the others/);
 });
 
-test('this PC at 85% with the second PC busy: waits; this PC at 40%: runs here', async () => {
+test('[1.6.4 item 3] this PC at 85% with the second PC not answering: waits; this PC at 40%: runs here', async () => {
   const cwd = tmp('room');
   const cpus = [85, 40];
   const said = [];
-  const p = await ask(secondPc(load(95)), { say: (l) => said.push(l), stepMs: 20, here: (o) => busyHere({ ...o, freeMb: 999999, cpu: () => cpus.shift() }) });
+  const fake = secondPc(load(95));
+  fake.down();
+  const p = await ask(fake, { say: (l) => said.push(l), stepMs: 20, here: (o) => busyHere({ ...o, freeMb: 999999, cpu: () => cpus.shift() }) });
   assert.match(said[0], /and this PC is busy \(CPU 85%\);/);
   assert.equal(p.where, 'here');
   assert.equal(busyHere({ cwd, freeMb: 999999, cpu: () => 40 }), '');
   assert.equal(busyHere({ cwd, freeMb: 999999, cpu: () => BUSY_HERE }), `this PC is busy (CPU ${BUSY_HERE}%)`);
 });
 
-test('this PC whose load cannot be read, with the second PC busy: waits, and the line says this PC\'s load could not be read', async () => {
+test('[1.6.4 item 3] this PC whose load cannot be read, with the second PC not answering: waits, and the line says this PC\'s load could not be read', async () => {
   const said = [];
   const cpus = [null, 10];
-  const p = await ask(secondPc(load(95)), { say: (l) => said.push(l), stepMs: 20, here: (o) => busyHere({ ...o, freeMb: 999999, cpu: () => cpus.shift() }) });
-  assert.equal(said[0], 'WAITING: pc2 is busy (CPU 95%), and this PC\'s load could not be read, so it counts as busy; the run takes the first free slot on either PC (pc2 or this PC)');
+  const fake = secondPc(load(95));
+  fake.down();
+  const p = await ask(fake, { say: (l) => said.push(l), stepMs: 20, here: (o) => busyHere({ ...o, freeMb: 999999, cpu: () => cpus.shift() }) });
+  assert.equal(said[0], 'WAITING: pc2 does not answer, and this PC\'s load could not be read, so it counts as busy; the run takes the first free slot on either PC (pc2 or this PC)');
   assert.equal(p.where, 'here');
 });
 

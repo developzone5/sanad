@@ -13,6 +13,7 @@ import { holdToLimit, heldLine, workerArgs } from './cores.mjs';
 import { suiteRecordFile, suiteRecorder } from './wait-job.mjs';
 import { taskDirOf, readTask } from './notes-dir.mjs';
 import { spawnInJob } from './win-job.mjs';
+import { raisedLine, raisedTool } from './raised-run.mjs';   // 1.6.4 item 8: a run on a Windows second PC, raised there
 import { bashFirst, bashThere, gitBash } from './git-bash.mjs';
 // 2026-12-15 (owner, 1.5.0 item 46): a suite run on code that changed is stopped and run again on the new code.
 import { runFresh, STALE_KIND, SOURCE_CHANGED as STALE_SOURCE_CHANGED } from './stale-run.mjs';
@@ -218,7 +219,8 @@ export function remoteTarget(executable, args, toplevel) {
   const at = args.findIndex(a => hostName(a) === hostName(host));
   if (at < 0 || at === args.length - 1) return null;
   if (!lastCdInside(args.slice(at + 1).join(' '), repo)) return null;
-  return { host, repo, sshArgs: args.slice(0, at + 1) };
+  // 1.6.4 item 8: the clone (`project`) holds the raise tool there (raised-run.mjs); `node` runs it.
+  return { host, repo, sshArgs: args.slice(0, at + 1), project: task.project || '', node: task.node || 'node' };
 }
 const hostName = h => String(h).replace(/^.*@/, '').toLowerCase();
 // The remote line with the pinned Node's folder first on its path (2026-11-25), as red-proof.mjs builds its remote command:
@@ -286,14 +288,26 @@ function remoteStray(line, repo) {
   }
   return null;
 }
-function probeRemote(remote, executable) {
+function probeRemote(remote, executable, before = false) {
   if (/["&|<>^%\r\n]/.test(remote.repo)) throw new Error('Unsafe sanad.remoteRepo.');
-  const out = execFileSync(executable, [...remote.sshArgs, `cd /d "${remote.repo}" && git rev-parse HEAD^^{tree} && git diff HEAD --name-status --no-renames && git ls-files --others --exclude-standard -t`],
-    { encoding: 'utf8', windowsHide: true, timeout: 30000, maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
+  // 2026-12-20 (Codex attack on PR 118): `answered` when the machine answered and only its folder could not be read: no run
+  // moves to this PC then (hereFallback reads a machine that gave no answer only).
+  const answered = (message) => Object.assign(new Error(message), { answered: true });
+  let out = '';
+  try {
+    out = execFileSync(executable, [...remote.sshArgs, `cd /d "${remote.repo}" && git rev-parse HEAD^^{tree} && git diff HEAD --name-status --no-renames && git ls-files --others --exclude-standard -t`],
+      { encoding: 'utf8', windowsHide: true, timeout: 30000, maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
+  } catch (e) { throw Number.isInteger(e.status) && e.status !== 255 ? answered('The folder there cannot be read.') : e; }
   const lines = out.split(/\r?\n/).map(line => line.trimEnd()).filter(Boolean);
   const at = lines.findIndex(line => /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(line.trim()));
-  if (at < 0) throw new Error('The test machine did not name its tree.');
-  return { tree: lines[at].trim(), dirty: lines.slice(at + 1).join('\n') };
+  if (at < 0) throw answered('The test machine did not name its tree.');
+  // 1.6.4 item 8: whether the raise tool is there (remote-sync.sh copies it); a probe that fails says it is not.
+  let raise = false;
+  const tool = before ? raisedTool(remote.project) : '';
+  if (tool) {
+    try { raise = /^RAISE\s*$/m.test(execFileSync(executable, [...remote.sshArgs, `if exist "${tool}" echo RAISE`], { encoding: 'utf8', windowsHide: true, timeout: 30000, stdio: ['ignore', 'pipe', 'ignore'] })); } catch { raise = false; }
+  }
+  return { tree: lines[at].trim(), dirty: lines.slice(at + 1).join('\n'), raise };
 }
 // The first few paths of that changed-files text (git diff --name-status, then untracked as "? path"), for a reason line: "a.cs, b.cs, c.cs and 2 more".
 function changedPaths(dirty, most = 3) {
@@ -507,7 +521,8 @@ export async function placeSpec(input, { say = () => {}, place = placeRun } = {}
   if (!remote || refusedFirst(input, top, remote)) return { spec: input, placed: null, fellBack: false };
   const p = await place({ host: remote.host, sshArgs: remote.sshArgs, windows: /^[A-Za-z]:[\\/]/.test(remote.repo), ssh: input.executable, cwd: top, say, onlyThere: !hereOk(input) });
   if (p.where === 'none') return { spec: input, placed: p.line, fellBack: false, stop: p.why };
-  if (p.where === 'there') return { spec: input, placed: p.line, fellBack: false };
+  // The name did not answer and a saved address did: the run goes by that address too (second read of PR 118).
+  if (p.where === 'there') return { spec: p.address ? { ...input, args: ['-o', `HostName=${p.address}`, ...input.args] } : input, placed: p.line, fellBack: false };
   const spec = { ...input, ...input.here };
   delete spec.here;
   return { spec, placed: p.line, fellBack: true };
@@ -666,7 +681,9 @@ async function runChecked({ executable, args = [], cwd, outputRoot, timeoutMs = 
   let freeMachine = () => {};
   try {
     const remote = source && !sourceFailure ? remoteTarget(executable, args, source.toplevel) : null;
-    const askRemote = async () => (typeof remoteProbe === 'function' ? remoteProbe : probeRemote)(remote, executable);
+    // `before`: the look before the run also asks whether the raise tool is there (1.6.4 item 8).
+    const askRemote = async (before = false) => (typeof remoteProbe === 'function' ? remoteProbe : probeRemote)(remote, executable, before);
+    let raiseThere = false;
     const refuse = reason => {
       stdout.close(); stderr.close();
       Object.assign(receipt, { completedAt: new Date().toISOString(), nativeExitCode: null, signal: null, reason, status: 'failed',
@@ -709,11 +726,13 @@ async function runChecked({ executable, args = [], cwd, outputRoot, timeoutMs = 
       receipt.remote = { host: remote.host, repo: remote.repo, treeBefore: null, treeAfter: null };
       let refused = null;
       try {
-        const there = await askRemote();
+        const there = await askRemote(true);
         receipt.remote.treeBefore = there.tree;
+        // Only a probe that says the tool is there raises the run; one that does not say (a stand-in) runs it as written.
+        raiseThere = there.raise === true;
         if (there.dirty) refused = `The folder on the test machine (${remote.host}) has changed files that are not part of this code. Clean it there, then run remote-sync.sh and the check again.`;
         else if (there.tree !== source.treeBefore) refused = `The test machine holds other code (tree ${String(there.tree).slice(0, 12)}; this folder is ${source.treeBefore.slice(0, 12)}). Run remote-sync.sh, then the check again.`;
-      } catch { refused = `Cannot read the code on the test machine (${remote.host}) before the check.`; }
+      } catch (e) { refused = e && e.answered ? `The test machine (${remote.host}) answers, but its folder for this task cannot be read, so the check did not start there or here. Run remote-sync.sh, then the check again.` : `Cannot read the code on the test machine (${remote.host}) before the check.`; }
       if (refused) { freeMachine(); return refuse(refused); }
     }
     // 2026-11-25 (owner, test 4: a command on the test machine ran its own Node 26, not the pinned Node 20): the pinned
@@ -732,6 +751,15 @@ async function runChecked({ executable, args = [], cwd, outputRoot, timeoutMs = 
       // No answer: the same reason as above, so the spec's command for this PC may run instead (hereFallback).
       if (there.why || there.lost) { freeMachine(); return refuse(there.why ? redactCommand(there.why, secrets) : `Cannot read the code on the test machine (${remote.host}) before the check.`); }
       if (there.line !== line) runArgs = [...head, there.line];
+      // 2026-12-20 (owner, 1.6.4 item 8): "Start each pc2 job with its whole process tree at above-normal priority." The
+      // line runs there through raised-run.mjs (the job box with every process in it raised, no other process touched).
+      // The receipt keeps the command as the spec wrote it, and says the run was raised.
+      // A clone where the tool is not (remote-sync.sh of an older Sanad, or a copy that could not be checked) runs the
+      // line as before, at normal priority, and one line says so.
+      const plainLine = runArgs.slice(head.length).join(' ');
+      const raised = raiseThere ? raisedLine(plainLine, { node: remote.node, project: remote.project }) : plainLine;
+      if (raised !== plainLine) { runArgs = [...head, raised]; receipt.remote.raised = true; }
+      else if (raisedTool(remote.project)) tell(`PRIORITY: normal on ${remote.host} — ${raiseThere ? 'the line is too long to be raised' : 'its raise tool (raised-run.mjs) is not there; remote-sync.sh copies it'}`);
     }
     // 2026-12-15 (owner, 1.5.0 items 33 and 34): on macOS, and on any system under the memory floor, the runner gets the
     // worker count (cores.mjs workerArgs; one line says what was applied). The receipt keeps the command as the spec wrote
@@ -818,6 +846,14 @@ async function runChecked({ executable, args = [], cwd, outputRoot, timeoutMs = 
     freeMachine();
     failure ||= sourceFailure;
     if (!gone) failure = failure ? `${failure} ${LEFT_ALIVE}` : LEFT_ALIVE;
+    // 1.6.4 item 8: the box there says when Windows refused its priority (win-job.mjs): the receipt then claims none.
+    if (receipt.remote && receipt.remote.raised) {
+      let log = '';
+      try { log = fs.readFileSync(path.join(runDir, 'stderr.log'), 'utf8'); } catch { /* no log: as set at the start */ }
+      const refusedLine = /^PRIORITY: normal - Windows refused .*$/m.exec(log);
+      if (/^JOB: no job box for this run\b/m.test(log)) receipt.remote.raised = false;   // nothing ran, so nothing was raised
+      if (refusedLine) { receipt.remote.raised = false; tell(`${refusedLine[0].trim()} on ${remote.host}`); }
+    }
     Object.assign(receipt, { completedAt: new Date().toISOString(), nativeExitCode: terminal.code, signal: terminal.signal, reason: failure,
       status: stale ? STALE_KIND : !failure && terminal.code === 0 ? 'passed' : 'failed', stdoutBytes: stdout.bytes, stderrBytes: stderr.bytes,
       stdout: path.join(runDir, 'stdout.log'), stderr: path.join(runDir, 'stderr.log') });
@@ -1166,7 +1202,7 @@ if (isMain(import.meta.url)) void (async () => {
     // spec for the test machine carries the same command for this PC (`here`, specs.mjs). When the machine gave no answer
     // before the command started, that command runs here, bound to this folder's code as every local run is.
     if (result.status === 'failed' && hereFallback(ranSpec, result)) {
-      say(`HERE: the test machine (${result.remote.host}) did not answer before the check (or has no folder for this task yet), so this check runs on this PC`);
+      say(`HERE: the test machine (${result.remote.host}) did not answer before the check, so this check runs on this PC`);
       ranSpec = { ...ranSpec, ...ranSpec.here };
       delete ranSpec.here;
       // 2026-12-15 (owner, 1.5.0 item 31): this run fell back to this PC, so it is held to this PC's limit (holdHere).
@@ -1190,8 +1226,11 @@ if (isMain(import.meta.url)) void (async () => {
     // 2026-12-16 (Codex review PR 113, family 3, round 2): no failure counts as old; a failed suite of the task (a wait
     // record is named for it) gets the one OLD FAILURES NOT CHECKED line (old-failures.mjs), and stays failed.
     let old = null;
-    if (record.file && result.status !== 'passed') {
-      try { old = await (await import('./old-failures.mjs')).checkOldFailures({ receipt: result, spec: ranSpec, notesDir: path.dirname(record.file) }); } catch { old = null; }
+    // 2026-12-20 (Codex attack on PR 118): a suite that ran on the second PC keeps no wait record, so its known failures were
+    // never read; its command for this PC (`here`) says whether it is the task's suite.
+    const suiteFile = record.file || (result.status !== 'passed' && executableWord(ranSpec.executable) === 'ssh' && hereOk(ranSpec) ? await suiteRecordFile({ cwd: ranSpec.cwd, ...ranSpec.here }) : '');
+    if (suiteFile && result.status !== 'passed') {
+      try { old = await (await import('./old-failures.mjs')).checkOldFailures({ receipt: result, spec: ranSpec, notesDir: path.dirname(suiteFile) }); } catch { old = null; }
     }
     if (!(retire && retire.receipt.status === 'passed')) for (const line of summaryLines(result)) say(redact(line));
     for (const line of retire ? retire.lines : []) say(line);

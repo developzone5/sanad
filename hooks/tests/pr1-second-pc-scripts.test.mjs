@@ -18,7 +18,8 @@ import { fileURLToPath } from 'node:url';
 import { askSecondPc } from '../../skills/gate/tests/second-pc-fixture.mjs';
 
 const remote = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'scripts', 'remote');
-const NOT_ASKED = 'NO-REMOTE: the owner did not ask for the second PC in this task; run on this PC.';
+// 1.6.4 item 6: with a task the second PC is on by default; the owner's "not on pc2" for this task turns it off.
+const NOT_ASKED = 'NO-REMOTE: the owner said not to use the second PC in this task; run on this PC.';
 
 // Git's own bash and its tools (`bash` on PATH can be the WSL launcher on Windows).
 function gitBash() {
@@ -47,8 +48,8 @@ function setup() {
   for (const [k, v] of [['sanad.remoteHost', 'pc2'], ['sanad.remoteRepo', 'C:/repos/App'], ['sanad.remoteWebUp', 'START-WEB'], ['sanad.remoteWebPorts', '39433'], ['sanad.remoteDbUp', 'DB-UP'], ['sanad.remoteDbContainer', 'db']]) git('config', k, v);
   fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n');
   git('add', 'a.txt'); git('commit', '-qm', 'one');
-  // The task, without the owner's ask (askSecondPc with asked: false writes the task alone).
-  askSecondPc(repo, { state, asked: false });
+  // The task, with the owner's "not on pc2" (1.6.4 item 6: a task alone now uses the second PC by default).
+  askSecondPc(repo, { state, asked: false, off: true });
   for (const key of Object.keys(env)) if (key.toUpperCase() === 'PATH') delete env[key];
   env.PATH = [bin, BASH.tools, path.dirname(process.execPath), process.env.PATH].filter(Boolean).join(path.delimiter);
   const run = (script, ...args) => {

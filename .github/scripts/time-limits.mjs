@@ -216,6 +216,12 @@ export const HELPER_LIMIT_FILES = [
     'v161-win-job.test.mjs',
     // 2026-12-19 (1.6.3, item 2): it stops each red-proof run after a limit.
     'r163-red-check.test.mjs',
+    // 2026-12-20 (1.6.4, item 6): it stops each sanad.mjs and notes.mjs run after a limit.
+    'r164-pc2-default.test.mjs',
+    // 2026-12-20 (1.6.4, items 1, 4 and 5): they stop each helper run (git, stage.mjs, lines.mjs, plan-stop.mjs) after a limit.
+    'r164-named-files.test.mjs', 'r164-short-ticket.test.mjs', 'r164-small-outputs.test.mjs',
+    // 2026-12-21 (PR 118, the later Codex reads): it stops each notes.mjs, lines.mjs and stage.mjs run after a limit.
+    'r164-second-read.test.mjs',
   ].map((n) => 'skills/gate/tests/' + n),
 ];
 export const HELPER_STOPPED = STOPPED;

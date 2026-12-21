@@ -54,7 +54,8 @@ test('a run in the test machine clone is recognised; other ssh runs and reposito
   const { repo, there, win } = fixture();
   assert.match(there, /^C:\/Users\/Tester\/source\/repos\/App-sanad-[\w.-]+-[0-9a-f]{6}$/);
   const target = remoteTarget(ssh, ['-o', 'BatchMode=yes', 'pc2', `cd /d ${win}\\Server && dotnet test`], repo);
-  assert.deepEqual(target, { host: 'pc2', repo: there, sshArgs: ['-o', 'BatchMode=yes', 'pc2'] });
+  // 1.6.4 item 8: the target also names the clone (which holds the raise tool there) and the Node that runs it.
+  assert.deepEqual(target, { host: 'pc2', repo: there, sshArgs: ['-o', 'BatchMode=yes', 'pc2'], project: 'C:/Users/Tester/source/repos/App', node: 'node' });
   assert.equal(remoteTarget(ssh, ['pc2', 'cd /d C:\\Users\\Tester\\source\\repos\\App\\Server && dotnet test'], repo), null, 'the shared clone is not this task\'s folder');
   assert.equal(remoteTarget(ssh, ['pc2', 'docker ps'], repo), null, 'a command outside the folder is not bound');
   assert.equal(remoteTarget(ssh, ['other-host', `cd /d ${there} && dotnet test`], repo), null, 'another machine is not the test machine');
@@ -74,6 +75,7 @@ test('the same code there before and after: the run passes and the receipt recor
   assert.equal(result.status, 'passed', result.reason);
   assert.equal(fs.existsSync(marker), true);
   assert.equal(asked.length, 2, 'asked once before the command and once after it');
+  // 1.6.4 item 8: this stand-in probe does not say the raise tool is there, so the run is not raised.
   assert.deepEqual(result.remote, { host: 'pc2', repo: there, treeBefore: tree, treeAfter: tree });
 });
 
@@ -152,11 +154,51 @@ test('a suite on the test machine runs with the pinned Node first on its path; t
   const marker = path.join(root, 'ran-pinned');
   const line = `cd /d ${win}\\web && node node_modules/vitest/vitest.mjs run`;
   const args = ['-e', `require('node:fs').writeFileSync(${JSON.stringify(marker)}, JSON.stringify(process.argv.slice(-2)))`, 'pc2', line];
-  const result = await runCommand({ executable: ssh, args, cwd: repo, outputRoot: root, remoteProbe: () => ({ tree, dirty: '' }) });
+  // 1.6.4 item 8: the look before the run says the raise tool is there.
+  const result = await runCommand({ executable: ssh, args, cwd: repo, outputRoot: root, remoteProbe: (r, e, before) => ({ tree, dirty: '', ...(before ? { raise: true } : {}) }) });
   assert.equal(result.status, 'passed', result.reason);
-  assert.deepEqual(JSON.parse(fs.readFileSync(marker, 'utf8')), ['pc2', 'set "PATH=C:\\tools\\node-v20;%PATH%" && ' + line]);
+  // 1.6.4 item 8: the line goes to the raise tool there (encoded), run by the pinned Node; inside it, the pinned Node's
+  // folder still comes first on the path.
+  const [host, sent] = JSON.parse(fs.readFileSync(marker, 'utf8'));
+  assert.equal(host, 'pc2');
+  const m = /^"C:\\tools\\node-v20\\node\.exe" "C:\\Users\\Tester\\source\\repos\\App\\\.git\\sanad-run\\raised-run\.mjs" ([A-Za-z0-9+/=]+)$/.exec(sent);
+  assert.ok(m, sent);
+  assert.equal(Buffer.from(m[1], 'base64').toString('utf8'), 'set "PATH=C:\\tools\\node-v20;%PATH%" && ' + line);
   assert.equal(result.args.at(-1), line, 'the receipt holds the spec\'s command');
   assert.equal(result.remote.pinnedNodeFirst, true);
+  assert.equal(result.remote.raised, true);
+});
+
+// 1.6.4 item 8 (CI on Windows, PR 118): a clone there without the raise tool (the probe says so, or cannot tell) runs the
+// line as before, at normal priority, with one PRIORITY line; the receipt does not say raised.
+test('[1.6.4 item 8] no raise tool on the test machine: the line runs as written, and one line says it runs at normal priority', async () => {
+  const { repo, win } = fixture();
+  const tree = await localTree(repo);
+  const marker = path.join(root, 'ran-unraised');
+  const line = `cd /d ${win}\\web && node -v`;
+  const args = ['-e', `require('node:fs').writeFileSync(${JSON.stringify(marker)}, JSON.stringify(process.argv.slice(-2)))`, 'pc2', line];
+  const notes = [];
+  const result = await runCommand({ executable: ssh, args, cwd: repo, outputRoot: root, remoteProbe: () => ({ tree, dirty: '', raise: false }), note: (l) => notes.push(l) });
+  assert.equal(result.status, 'passed', result.reason);
+  assert.deepEqual(JSON.parse(fs.readFileSync(marker, 'utf8')), ['pc2', line]);
+  assert.equal(result.remote.raised, undefined);
+  assert.ok(notes.some((l) => /^PRIORITY: normal on pc2 — its raise tool \(raised-run\.mjs\) is not there; remote-sync\.sh copies it$/.test(l)), notes.join('\n'));
+});
+
+test('[PR 118 attack] Windows there refuses the higher priority: the receipt does not say raised, and one line says so', async () => {
+  const { repo, win } = fixture();
+  const tree = await localTree(repo);
+  const run = async (said) => {
+    const notes = [];
+    const args = ['-e', `process.stderr.write(${JSON.stringify(said)})`, 'pc2', `cd /d ${win}\\web && node -v`];
+    const r = await runCommand({ executable: ssh, args, cwd: repo, outputRoot: root, remoteProbe: () => ({ tree, dirty: '', raise: true }), note: (l) => notes.push(l) });
+    assert.equal(r.status, 'passed', r.reason);
+    return [r.remote.raised, notes.filter((l) => /^PRIORITY: /.test(l))];
+  };
+  assert.deepEqual(await run("PRIORITY: normal - Windows refused the box's priority (5)\r\n"), [false, ["PRIORITY: normal - Windows refused the box's priority (5) on pc2"]]);
+  assert.deepEqual(await run('nothing of note\n'), [true, []]);
+  // The second read: the job box could not be made, so no raised run started.
+  assert.deepEqual(await run('JOB: no job box for this run (5); the run does not start\n'), [false, []]);
 });
 
 test('withPinnedNode: a POSIX clone, no pinned folder, and a folder with a shell sign', async () => {

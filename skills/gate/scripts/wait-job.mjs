@@ -33,10 +33,10 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { isMain } from './is-main.mjs';
+import { shortSummary, SHORT_LINES } from './run-summary.mjs';   // 1.6.4 item 1: a short summary of a long output
 import { STATUS_AFTER_MS, CONTINUE_MS, JOB_NAME, jobKey, statusFile, readStatus, writeStatus, lastRun, saveRun, repoKeyOf, waitingLine, slowLine } from './wait-status.mjs';
 
 const END = /\[exited with code (-?\d+)\]\s*$/;
-const TAIL_LINES = 40;
 
 export function jobState(file) {
   let text;
@@ -336,8 +336,12 @@ export async function waitJob(file, maxSeconds = 540, { stepMs = 2000, now = () 
     if (s.state === 'ended') {
       record();
       if (keep) keep.ended(s);
-      const tail = s.text.replace(/\s+$/, '').split(/\r?\n/).slice(-TAIL_LINES);
-      return { code: 0, lines: [`JOB ENDED: ${id} exit ${s.exit} — full output: ${file}`, ...tail] };
+      // 2026-12-20 (owner, 1.6.4 item 1): "only a short summary comes back (counts, first failures, log path)". A short output
+      // is shown as it is; a longer one gives its totals, its first failing lines and a count of the rest, never a 40-line
+      // tail. Which rule wins: this one over the 40-line tail (1.5.0) for an output longer than SHORT_LINES lines.
+      const all = s.text.replace(/\s+$/, '').split(/\r?\n/);
+      const shown = all.length <= SHORT_LINES ? all : shortSummary(s.text, { failed: s.exit !== 0 });
+      return { code: 0, lines: [`JOB ENDED: ${id} exit ${s.exit} — full output: ${file}`, ...shown] };
     }
     if (now() >= until) {
       record();

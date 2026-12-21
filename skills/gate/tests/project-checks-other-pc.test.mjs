@@ -144,7 +144,8 @@ test('the test machine cannot be used: a check whose tools are here runs here, w
 test('a run there that gave no answer about the code (connection lost, tool missing in the clone) runs here; a real failure there stays a failure', async () => {
   const { repo, write } = fixture();
   write('web/src/a.ts', 'export const a = 8;\n');
-  const ok = () => ({ ok: true, tree: 'abc' });
+  // 1.6.4 item 2: the sync names the tree of this very code (here the stand-in names none); another tree is never counted.
+  const ok = () => ({ ok: true });
   const lost = await preReview({ repo, base: 'base', node: process.execPath, remote: REMOTE, noCache: true, part: 'code', sync: ok,
     run: fakeRun((c) => (c.name.startsWith('lint') ? { code: 255, out: 'Connection reset' } : { code: 0, out: '' })) });
   assert.match(lost.text, /HERE: pc2: the connection was lost \(ssh exit 255\); the checks whose tools are on this PC run here/);

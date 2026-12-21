@@ -30,6 +30,18 @@
 // follows this file's import) carries it, and it is handed over encoded (-EncodedCommand), which a script policy does not bind.
 // Cost per run, measured on the owner's PC (2026-12-17): about 1,450 ms more through PowerShell, 86 ms through the built box.
 //
+// 2026-12-20 (owner, 1.6.4 item 8): "Start each pc2 job with its whole process tree at above-normal priority. Measured on
+// pc2: 26.7 s at normal, 19.3 s raised; raising only the first process did not help. Touch no other process." Windows
+// gives a new process normal priority whatever its parent's (above normal is not passed on), so the box does it: with
+// SANAD_JOB_PRIORITY=abovenormal in the run's environment, the box carries a priority-class limit (Windows'
+// JOB_OBJECT_LIMIT_PRIORITY_CLASS). Every process in the box, the box's own process included, then has above normal from
+// its first instruction, and cannot leave it; nothing outside the box is named or touched. It needs no admin rights
+// (measured 2026-12-20 on the owner's PC and on the second PC, there also with a plain user's token). Before, the box
+// looked every 100 ms and raised what it found: a process that lived shorter than that ran at normal. Where Windows
+// refuses the limit, the run starts in the box without it, at normal priority, and one PRIORITY line says so.
+// The value stays in the command's environment, so a box that a process of the run starts is raised too. Only the second
+// PC's runs set it (raised-run.mjs, and red-proof.mjs --above-normal there); a run on this PC keeps normal priority.
+//
 // Author: Eng. Mohammed Almutairi - Developzone.net
 import fs from 'node:fs';
 import os from 'node:os';
@@ -61,10 +73,18 @@ public static class SanadJob {
   [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
   [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr process, int infoClass, ref Info info, int size, out int written);
   static IntPtr job;
-  public static string Box() {
+  public static string Box(bool raise) {
     job = CreateJobObject(IntPtr.Zero, null);
     if (job == IntPtr.Zero) return "CreateJobObject failed (" + Marshal.GetLastWin32Error() + ")";
     Ext info = new Ext(); info.Limits.LimitFlags = 0x2000;
+    // 1.6.4 item 8: JOB_OBJECT_LIMIT_PRIORITY_CLASS (0x20) with ABOVE_NORMAL_PRIORITY_CLASS (0x8000) for the whole box.
+    if (raise) {
+      info.Limits.LimitFlags = 0x2020; info.Limits.G = 0x8000;
+      if (!SetInformationJobObject(job, 9, ref info, (uint)Marshal.SizeOf(typeof(Ext)))) {
+        Console.Error.WriteLine("PRIORITY: normal - Windows refused the box's priority (" + Marshal.GetLastWin32Error() + ")");
+        info.Limits.LimitFlags = 0x2000; info.Limits.G = 0;
+      }
+    }
     if (!SetInformationJobObject(job, 9, ref info, (uint)Marshal.SizeOf(typeof(Ext)))) return "SetInformationJobObject failed (" + Marshal.GetLastWin32Error() + ")";
     if (!AssignProcessToJobObject(job, GetCurrentProcess())) return "AssignProcessToJobObject failed (" + Marshal.GetLastWin32Error() + ")";
     return "";
@@ -75,7 +95,8 @@ public static class SanadJob {
   }
   public static int Run(string file, string words) {
     string why;
-    try { why = Box(); } catch (Exception e) { why = e.Message; }
+    bool raise = string.Equals(Environment.GetEnvironmentVariable("SANAD_JOB_PRIORITY"), "abovenormal", StringComparison.OrdinalIgnoreCase);
+    try { why = Box(raise); } catch (Exception e) { why = e.Message; }
     if (why.Length > 0) { Console.Error.WriteLine("JOB: no job box for this run (" + why + "); the run does not start"); return 127; }
     Process parent = null;
     try {

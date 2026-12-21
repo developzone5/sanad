@@ -386,7 +386,9 @@ test('one PC: the round and the start of a task, run as the owner runs them, say
   const start = (lines) => spawnSync(process.execPath, [sanad, 'start', '--repo', repo, '--notes', tmp('last3-cores-notes-'), '--engine', 'claude'], { encoding: 'utf8', windowsHide: true, env: ownerEnv(lines), timeout: 60000 });
   assert.match(start([]).stdout, new RegExp(`^MODE: one PC — heavy runs use at most ${HALF} of ${ALL} cores`, 'm'));
   assert.match(start(['cores = 1']).stdout, new RegExp(`^MODE: one PC — heavy runs use at most 1 of ${ALL} cores \\(sanad\\.cores\\)$`, 'm'));
-  assert.match(start(['remoteHost = pc-other']).stdout, /^MODE: one PC — pc-other is saved; the owner did not ask for it in this task$/m);
+  // 2026-12-20 (owner, 1.6.4 item 6): a saved second PC, with its clone of this repository, is used by default once the task starts.
+  gitIn(repo, 'config', 'sanad.remoteRepo', 'C:/r/App');
+  assert.match(start(['remoteHost = pc-other']).stdout, /^MODE: two PCs — heavy runs go to pc-other; this PC runs as before; by default \(the owner can say "not on pc-other" for this task/m);
 });
 
 test('one PC: pre-review holds its checks here (here: false), and a check that falls back from the other PC (here: true)', async () => {

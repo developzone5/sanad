@@ -158,9 +158,9 @@ function welcomeText(env, home) {
   // second reviewer is a fresh Claude on Fable, or on Sonnet when the account has no Fable (never Opus, the writer).
   if (codex) reviewers.push('Codex as the second engine on every task');
   else reviewers.push('a second Claude reviewer as the second engine (Fable, or Sonnet when your account has no Fable)');
-  // 2026-12-11 (owner, PR 1 item 3): the saved second PC is only where it is; Sanad uses it only when the owner asks for
-  // it in plain words for a task (scripts/remote/second-pc.mjs), so the welcome says so.
-  if (pc2) reviewers.push(`a second PC (${pc2}, used only when you ask for it for a task)`);
+  // 2026-12-20 (owner, 1.6.4 item 6): the saved second PC takes heavy work by default when it answers; the owner can say
+  // "not on <host>" for a task (scripts/remote/second-pc.mjs). This wins over PR 1 item 3's "used only when you ask".
+  if (pc2) reviewers.push(`a second PC (${pc2}, used by default for heavy work when it answers; say "not on ${pc2}" for a task to keep it on this PC)`);
   const mcp = atlassianMcp(home);
   const hint = mcp === true ? 'Hint: ~/.claude.json lists an Atlassian MCP server, so its tools are likely in your list.'
     : mcp === false ? 'Hint: ~/.claude.json lists no Atlassian MCP server; a claude.ai connector may still give you Jira tools.'

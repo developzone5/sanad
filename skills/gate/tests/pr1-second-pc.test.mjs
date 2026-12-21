@@ -70,13 +70,22 @@ const hostCli = (repo) => spawnSync(process.execPath, [secondPcFile, 'host', rep
 const before = (w, ms) => Date.parse(w.startedAt) - ms;
 const after = (w, ms) => Date.parse(w.startedAt) + ms;
 
-test('a saved host without the owner\'s words: everything runs here, and the host command says NO-REMOTE (exit 3)', () => {
+// 2026-12-20 (owner, 1.6.4 item 6): "pc2 by default. When pc2 is set up and reachable, heavy work goes there automatically,
+// with no typed sentence ... The owner can still say "not on pc2" for a task." The tests below are changed to that rule.
+test('[1.6.4 item 6] a saved host with a task and no words: the second PC is on by default; "not on pc2" turns it off', () => {
   const w = work();
-  assert.deepEqual(pc.secondPc(w.repo), { on: false, host: 'pc2', why: 'not-asked' });
-  assert.equal(pc.taskThere(w.repo), null);
+  const on = pc.secondPc(w.repo);
+  assert.deepEqual([on.on, on.host, on.by, on.words], [true, 'pc2', 'default', '']);
+  assert.equal(pc.taskThere(w.repo).folder, on.folder);
   const r = hostCli(w.repo);
-  assert.equal(r.status, 3, r.stdout + r.stderr);
-  assert.equal(r.stdout, 'NO-REMOTE: the owner did not ask for the second PC in this task; run on this PC.\n');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(r.stdout, 'pc2\n');
+  askSecondPc(w.repo, { state, notes: w.notes, off: true });
+  assert.deepEqual(pc.secondPc(w.repo), { on: false, host: 'pc2', why: 'owner-off' });
+  assert.equal(pc.taskThere(w.repo), null);
+  const r1 = hostCli(w.repo);
+  assert.equal(r1.status, 3, r1.stdout + r1.stderr);
+  assert.equal(r1.stdout, 'NO-REMOTE: the owner said not to use the second PC in this task; run on this PC.\n');
   // No setting at all: its own line, same exit.
   const none = work({ host: '' });
   const r2 = hostCli(none.repo);
@@ -88,7 +97,9 @@ test('a saved host without the owner\'s words: everything runs here, and the hos
   execFileSync('git', ['init', '-q'], { cwd: bare, windowsHide: true });
   execFileSync('git', ['config', 'sanad.remoteHost', 'pc2'], { cwd: bare, windowsHide: true });
   assert.equal(pc.secondPc(bare).why, 'no-task');
-  assert.equal(hostCli(bare).status, 3);
+  const rb = hostCli(bare);
+  assert.equal(rb.status, 3);
+  assert.equal(rb.stdout, 'NO-REMOTE: no Sanad task for this work folder (sanad.mjs start); run on this PC.\n');
 });
 
 test('the owner\'s own typed words that ask for the second PC: saved for this task, and every reader turns it on', () => {
@@ -126,24 +137,36 @@ test('words that are not the owner\'s typed words are refused: a tool result, a 
     sessionLog(w.repo, rows(w));
     const r = sanad('remote', '--repo', w.repo, '--words', OWNER_WORDS);
     assert.equal(r.status, 2, name + ': ' + r.stdout + r.stderr);
-    assert.match(r.stdout, /^REMOTE: not saved — these words are not whole sentences of a message the owner typed; only the owner's own typed words turn the second PC on\. The work runs on this PC\.$/m, name);
+    assert.match(r.stdout, /^REMOTE: not saved — these words are not whole sentences of a message the owner typed; only the owner's own typed words change the second PC for a task\. The second PC stays as it was for this task\.$/m, name);
     assert.equal(fs.existsSync(path.join(w.notes, 'second-pc.json')), false, name);
-    assert.equal(pc.secondPc(w.repo).on, false, name);
+    assert.equal(pc.secondPc(w.repo).by, 'default', name);
   }
   // Part of a sentence is not the owner's sentence ("Never use the second PC for this task." holds the ask's words).
   const w = work();
   sessionLog(w.repo, [typed('Never use the second PC for this task.', before(w, 30000))]);
   const r = sanad('remote', '--repo', w.repo, '--words', 'use the second PC for this task.');
   assert.equal(r.status, 2, r.stdout + r.stderr);
-  assert.equal(pc.secondPc(w.repo).on, false);
+  assert.equal(fs.existsSync(path.join(w.notes, 'second-pc.json')), false);
+  // 1.6.4 item 6: "not on pc2" is read only from the owner's own typed words too. The model's text saves no off record.
+  const m = work();
+  sessionLog(m.repo, [typed('Fix the login page.', before(m, 30000)), said('Not on pc2 for this task.', after(m, 1000))]);
+  const rm = sanad('remote', '--repo', m.repo, '--words', 'Not on pc2 for this task.');
+  assert.equal(rm.status, 2, rm.stdout + rm.stderr);
+  assert.equal(pc.secondPc(m.repo).by, 'default', 'the model\'s own words never turn the second PC off');
 });
 
-test('words that turn the second PC down, ask a question or do not name it are refused, even when the owner typed them', () => {
+test('[1.6.4 item 6] the owner\'s typed words that turn the second PC down are saved as "not on pc2"; a question or no name is refused', () => {
+  for (const words of ['Don\'t use the second PC for this task.', 'Do not use the other PC.', 'Run it without the second PC.', 'Never use PC 2.', 'Not on pc2.']) {
+    const w = work();
+    sessionLog(w.repo, [typed(words, before(w, 30000))]);
+    const r = sanad('remote', '--repo', w.repo, '--words', words);
+    assert.equal(r.status, 0, words + ': ' + r.stdout + r.stderr);
+    assert.equal(r.stdout, 'MODE: one PC — the owner said not on pc2 for this task; everything runs here\n', words);
+    const rec = JSON.parse(fs.readFileSync(path.join(w.notes, 'second-pc.json'), 'utf8'));
+    assert.deepEqual([rec.off, rec.words, rec.startedAt], [true, words, w.startedAt], words);
+    assert.deepEqual(pc.secondPc(w.repo), { on: false, host: 'pc2', why: 'owner-off' }, words);
+  }
   for (const [words, why] of [
-    ['Don\'t use the second PC for this task.', /hold "not", "don't", "without" or "never"/],
-    ['Do not use the other PC.', /hold "not", "don't", "without" or "never"/],
-    ['Run it without the second PC.', /hold "not", "don't", "without" or "never"/],
-    ['Never use PC 2.', /hold "not", "don't", "without" or "never"/],
     ['Should we use the second PC?', /ask a question/],
     ['Use the fast machine for this task.', /do not name the second PC/],
   ]) {
@@ -152,8 +175,8 @@ test('words that turn the second PC down, ask a question or do not name it are r
     const r = sanad('remote', '--repo', w.repo, '--words', words);
     assert.equal(r.status, 2, words + ': ' + r.stdout + r.stderr);
     assert.match(r.stdout, why, words);
-    assert.match(r.stdout, /The work runs on this PC\.$/m, words);
-    assert.equal(pc.secondPc(w.repo).on, false, words);
+    assert.match(r.stdout, /The second PC stays as it was for this task\.$/m, words);
+    assert.equal(pc.secondPc(w.repo).by, 'default', words);
   }
 });
 
@@ -164,15 +187,16 @@ test('words the owner typed for an earlier task are not valid for this one; an e
   const r = sanad('remote', '--repo', w.repo, '--words', OWNER_WORDS);
   assert.equal(r.status, 2, r.stdout + r.stderr);
   assert.match(r.stdout, /^REMOTE: not saved — the owner typed these words before the message that started this task; an ask counts only for its own task\./m);
-  assert.equal(pc.secondPc(w.repo).on, false);
-  // A record left by an earlier task in the same notes folder (another start time) is not this task's ask.
+  assert.equal(fs.existsSync(path.join(w.notes, 'second-pc.json')), false);
+  // A record left by an earlier task in the same notes folder (another start time) is not this task's: an earlier
+  // "not on pc2" keeps nothing off now (1.6.4 item 6: the task has the default).
   const old = work();
-  fs.writeFileSync(path.join(old.notes, 'second-pc.json'), JSON.stringify({ version: 1, words: OWNER_WORDS, at: before(old, 3600000), startedAt: new Date(before(old, 3600000)).toISOString() }));
-  assert.deepEqual(pc.secondPc(old.repo), { on: false, host: 'pc2', why: 'not-asked' });
-  // A record with no words, or of another version, counts for nothing either.
-  for (const rec of [{ version: 1, words: ' ', startedAt: old.startedAt }, { version: 2, words: OWNER_WORDS, startedAt: old.startedAt }]) {
+  fs.writeFileSync(path.join(old.notes, 'second-pc.json'), JSON.stringify({ version: 1, words: 'Not on pc2.', off: true, at: before(old, 3600000), startedAt: new Date(before(old, 3600000)).toISOString() }));
+  assert.equal(pc.secondPc(old.repo).by, 'default');
+  // An off record with no words, or of another version, counts for nothing either.
+  for (const rec of [{ version: 1, words: ' ', off: true, startedAt: old.startedAt }, { version: 2, words: 'Not on pc2.', off: true, startedAt: old.startedAt }]) {
     fs.writeFileSync(path.join(old.notes, 'second-pc.json'), JSON.stringify(rec));
-    assert.equal(pc.secondPc(old.repo).on, false, JSON.stringify(rec));
+    assert.equal(pc.secondPc(old.repo).by, 'default', JSON.stringify(rec));
   }
 });
 
@@ -193,34 +217,38 @@ test('no setting or no task: the ask is not saved (exit 3) and says why', () => 
   assert.equal(pc.secondPc(bare).why, 'no-task');
 });
 
-test('the start of a task with a saved host says the work runs on this PC because the owner did not ask', () => {
+test('[1.6.4 item 6] the start of a task with a saved host says the heavy runs go there by default', () => {
   const dir = path.join(root, 'start');
   const repo = path.join(dir, 'repo'), notes = path.join(dir, 'notes');
   fs.mkdirSync(repo, { recursive: true });
   const git = (...a) => execFileSync('git', a, { cwd: repo, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   git('init', '-q', '-b', 'fix/x'); git('commit', '-q', '--allow-empty', '-m', 'fix(x): one');
-  git('config', 'sanad.remoteHost', 'pc-other');
+  git('config', 'sanad.remoteHost', 'pc-other'); git('config', 'sanad.remoteRepo', 'C:/r/App');
   const r = sanad('start', '--repo', repo, '--notes', notes, '--engine', 'claude');
-  assert.match(r.stdout, /^MODE: one PC — pc-other is saved; the owner did not ask for it in this task$/m, r.stdout + r.stderr);
-  assert.doesNotMatch(r.stdout, /MODE: two PCs/);
-  assert.deepEqual(pc.secondPc(repo, { notes }), { on: false, host: 'pc-other', why: 'not-asked' }, 'the start line and the rule agree');
+  assert.match(r.stdout, /^MODE: two PCs — heavy runs go to pc-other; this PC runs as before; by default \(the owner can say "not on pc-other" for this task; if it does not answer, the work runs here and one line says so\)$/m, r.stdout + r.stderr);
+  assert.doesNotMatch(r.stdout, /MODE: one PC/);
+  const got = pc.secondPc(repo, { notes });
+  assert.deepEqual([got.on, got.by], [true, 'default'], 'the start line and the rule agree');
 });
 
-test('evidence and the proof: a saved host without the ask binds nothing there and runs the proof here', async () => {
+test('evidence and the proof: with the owner\'s "not on pc2" nothing is bound there and the proof runs here; by default both go there', async () => {
   const w = work({ project: 'C:/Users/Tester/source/repos/App' });
   const { remoteTarget } = await import(pathToFileURL(path.join(scripts, 'evidence.mjs')).href);
   const { taskOf } = await import(pathToFileURL(path.join(remoteDir, 'task-folder.mjs')).href);
   const there = taskOf(w.repo).folder.replace(/\//g, '\\');
   const ssh = process.platform === 'win32' ? 'ssh.exe' : 'ssh';
   const line = ['-o', 'BatchMode=yes', 'pc2', `cd /d ${there}\\Server && dotnet test`];
+  assert.equal(remoteTarget(ssh, line, w.repo).host, 'pc2', '1.6.4 item 6: by default the run is bound there');
+  askSecondPc(w.repo, { state, notes: w.notes, off: true });
   assert.equal(pc.taskThere(w.repo), null);
-  assert.equal(remoteTarget(ssh, line, w.repo), null, 'saved, not asked: no test machine to bind to');
+  assert.equal(remoteTarget(ssh, line, w.repo), null, '"not on pc2": no test machine to bind to');
   askSecondPc(w.repo, { state, notes: w.notes });
   assert.equal(pc.taskThere(w.repo).folder.replace(/\//g, '\\'), there, 'asked: the task folder there is the one the line names');
   assert.equal(remoteTarget(ssh, line, w.repo).host, 'pc2', 'asked: the run is bound there');
 
-  // The proof: a saved host, not asked: one line, and it runs here (here: --show-remote has nothing to show).
+  // The proof: a saved host, "not on pc2": one line, and it runs here (here: --show-remote has nothing to show).
   const p = work({ host: 'pc-test', project: 'C:/r/repo' });
+  askSecondPc(p.repo, { state, notes: p.notes, off: true });
   fs.writeFileSync(path.join(p.repo, 'rule.cjs'), 'module.exports = { blocks: true };\n');
   fs.writeFileSync(path.join(p.repo, 'check.cjs'), 'process.exit(0);\n');
   fs.mkdirSync(path.join(p.repo, 'src'));
@@ -231,13 +259,13 @@ test('evidence and the proof: a saved host without the ask binds nothing there a
   const proof = () => spawnSync(process.execPath, [path.join(scripts, 'red-proof.mjs'), '--repo', p.repo, '--base', 'HEAD', '--breaks', breaks, '--show-remote', '--', process.execPath, 'check.cjs'], { encoding: 'utf8', windowsHide: true, env: env(), timeout: 120000 });
   const r = proof();
   assert.equal(r.status, 2, r.stdout + r.stderr);
-  assert.match(r.stdout, /^RED-PROOF: this proof runs on this PC — pc-test is saved; the owner did not ask for it in this task$/m);
-  assert.match(r.stdout, /^RED-PROOF: this proof runs here \(.*the owner did not ask for the second PC in this task.*\); there is no remote command to show\.$/m);
+  assert.match(r.stdout, /^RED-PROOF: this proof runs on this PC — pc-test is saved; the owner said not to use it in this task$/m);
+  assert.match(r.stdout, /^RED-PROOF: this proof runs here \(.*the owner said not to use the second PC in this task.*\); there is no remote command to show\.$/m);
   askSecondPc(p.repo, { state, notes: p.notes });
   const asked = proof();
   assert.equal(asked.status, 0, asked.stdout + asked.stderr);
   assert.match(asked.stdout, /this runs: node C:\/r\/repo\/\.git\/sanad-proof\/red-proof\.mjs /);
-  assert.doesNotMatch(asked.stdout, /did not ask/);
+  assert.doesNotMatch(asked.stdout, /did not ask|said not to/);
 });
 
 test('the files copied to the second PC never import second-pc.mjs or notes.mjs statically', async () => {

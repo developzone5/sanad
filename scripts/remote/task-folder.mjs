@@ -60,6 +60,18 @@ export function taskOf(top) {
 }
 
 // ---- on the test machine ----
+
+/**
+ * 2026-12-20 (owner, 1.6.4 item 8: "Start each pc2 job with its whole process tree at above-normal priority."; Codex review of
+ * PR 118): the words for Node that run `words` (a script and its arguments) raised, through the raise tool remote-sync.sh put
+ * in the clone just before (raised-run.mjs, one base64 word); the words as they are when it is not there, off Windows, or
+ * when a word holds a sign cmd.exe reads.
+ */
+export function raisedWords(project, words, { platform = process.platform, node = process.execPath } = {}) {
+  const tool = path.join(String(project || ''), '.git', 'sanad-run', 'raised-run.mjs');
+  if (platform !== 'win32' || [node, ...words].some((w) => UNSAFE.test(w)) || !fs.existsSync(tool)) return words;
+  return [tool, Buffer.from([node, ...words].map((w) => `"${w}"`).join(' '), 'utf8').toString('base64')];
+}
 const git = (cwd, args, opts = {}) => execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], ...opts }).trim();
 const recordDir = (project) => path.join(project, '.git', 'sanad-tasks');
 const readRecord = (project, name) => { try { return JSON.parse(fs.readFileSync(path.join(recordDir(project), name + '.json'), 'utf8')); } catch { return null; } };
@@ -114,7 +126,8 @@ export function prepare({ project, folder, name, commit, owner, machine }, say =
     const cli = npmCli();
     if (!cli) { say(`FAILED: no npm beside ${process.execPath}, so the packages of ${label} cannot be installed`); return 1; }
     const env = { ...process.env, PATH: path.dirname(process.execPath) + path.delimiter + (process.env.PATH || process.env.Path || '') };
-    const r = spawnSync(process.execPath, [cli, 'ci', '--prefer-offline', '--no-audit', '--no-fund', '--loglevel=error'], { cwd: path.join(folder, dir), env, encoding: 'utf8', windowsHide: true, timeout: INSTALL_LIMIT_MS });
+    const words = [cli, 'ci', '--prefer-offline', '--no-audit', '--no-fund', '--loglevel=error'];
+    const r = spawnSync(process.execPath, raisedWords(project, words), { cwd: path.join(folder, dir), env, encoding: 'utf8', windowsHide: true, timeout: INSTALL_LIMIT_MS });
     if (r.status !== 0) { say(`FAILED: npm ci in ${label} of the task folder: ${String(r.stderr || r.stdout || r.error?.message || '').split(/\r?\n/).find((l) => l.trim()) || 'exit ' + r.status}`); return 1; }
     fs.mkdirSync(own, { recursive: true });
     fs.writeFileSync(path.join(own, '.sanad-lock'), want + '\n');

@@ -70,7 +70,7 @@ function openDb(file) {
 // was a bot's in both of Orca's stores.
 function botWorker(sessionId, handle, dataDir) {
   const orch = openDb(path.join(dataDir, 'orchestration.db'));
-  if (!orch) return false;
+  if (!orch) throw new Error('no record of the worker can be read');
   let work = null;
   try {
     work = openDb(path.join(dataDir, 'bot-work.sqlite'));
@@ -90,6 +90,9 @@ function botWorker(sessionId, handle, dataDir) {
 }
 
 /** { bot: true, why } when a bot started this session, else { bot: false }. Never throws. No time limit of its own.
+ *  2026-12-20 (Codex attack on PR 118): `unknown: true` beside bot: false when this is a worker and Orca's records of it
+ *  could not be read (missing, locked, past the limit), so whether a bot started it is not known. The stop hook reads only
+ *  `bot`, as before; second-pc.mjs gives such a session no second PC by default.
  *  `cwd` is no longer read (R5 removed the settings-file walk); the parameter stays for the callers. */
 function botSession(cwd, env = process.env) {
   try {
@@ -101,7 +104,7 @@ function botSession(cwd, env = process.env) {
     const data = String(env[DATA] || '').trim();
     if (WORKER.test(handle) && data && path.isAbsolute(data) && botWorker(session, handle, data)) return { bot: true, why: 'worker a bot started' };
     return { bot: false };
-  } catch (e) { return { bot: false }; }
+  } catch (e) { return { bot: false, unknown: true }; }
 }
 
 /** Whether the launch variables could make a bot session at all (botSession's own first tests, with no file or database
@@ -120,10 +123,10 @@ function botSessionBounded(cwd, env = process.env) {
     if (!String(env[BOT_RUN] || '').trim() && !String(env[SESSION] || '').trim()) return { bot: false };
     const out = require('child_process').spawnSync(process.execPath, [__filename, String(cwd || process.cwd())],
       { encoding: 'utf8', env, timeout: LIMIT_MS, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
-    if (out.status !== 0 || out.error) return { bot: false };
-    const r = JSON.parse(String(out.stdout || '').trim() || '{}');
-    return r && r.bot === true ? { bot: true, why: String(r.why || '') } : { bot: false };
-  } catch (e) { return { bot: false }; }
+    if (out.status !== 0 || out.error) return { bot: false, unknown: true };
+    const r = JSON.parse(String(out.stdout || '').trim());
+    return r.bot === true ? { bot: true, why: String(r.why || '') } : { bot: false, ...(r.unknown === true ? { unknown: true } : {}) };
+  } catch (e) { return { bot: false, unknown: true }; }
 }
 
 module.exports = { botSession, botSessionBounded, mayBeBot, settingsFiles, NAMES };

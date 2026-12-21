@@ -35,8 +35,8 @@ import { isMain } from './is-main.mjs';
 import { notCheckedLine, checkLines as promisesCheck, PROMISES_FILE } from './promises.mjs';
 import { checkLines as restsOnCheck, readRestsOn, RESTS_ON_FILE as RESTS_FILE } from './rests-on.mjs';
 import { PLAN_HEADINGS } from './steps.mjs';
-import { readLines, bindSetAside, droppedOf, checkRows, splitOf, normalize } from './check-ticket-lines.mjs';
-import { ticketLines } from './lines.mjs';
+import { readLines, backgroundOf, bindSetAside, droppedOf, checksByLine, splitOf, normalize } from './check-ticket-lines.mjs';
+import { ticketLines, ticketParts, leftOutKinds } from './lines.mjs';
 import { planSizeLine } from './size-recheck.mjs';
 
 export const SHORT_FILE = 'plan-short.md';
@@ -144,9 +144,6 @@ export const COVER_CHARS = 140;
 const oneLine = (s) => String(s || '').replace(/\s+/g, ' ').trim();
 const cutAt = (s, n) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
 const SOURCES = /^(?:\[[^\]]+\]\s*)+/;
-// The tags Sanad itself writes before a check line's result: its ticket lines, and the split's mark. Any other bracket
-// ("[1,2,3] after sorting") is part of the result.
-const OWN_TAGS = /^(?:\[(?:[^\]]*\bT\d+\b[^\]]*|set aside[^\]]*)\]\s*)+/i;
 
 /**
  * Every ticket line with its cover: { rows: [{ n, text, cover: [..] }], errors }. `lines` and `check` are the texts of
@@ -166,30 +163,32 @@ export function ticketCover({ lines, check, split = null, textOnly = false, plan
   const again = 'Write it again from the whole ticket, so no line is lost and none takes the check of another';
   const bad = written.findIndex((line, i) => { const m = /^T(\d+)\s*[:.]/i.exec(line); return m && Number(m[1]) !== i + 1; });
   if (bad >= 0) return { rows: [], errors: [`the ticket's lines file (lines.md) is not numbered in order: its line ${bad + 1} is ${/^T\d+/i.exec(written[bad])[0]}. ${again}`] };
-  const whole = source ? ticketLines(source).length : 0;
+  const from = source ? ticketLines(source) : [], whole = from.length;
   if (written.length < whole) return { rows: [], errors: [`the ticket has ${whole} lines and lines.md holds only ${written.length}. ${again}`] };
-  const by = new Map();
-  for (const r of checkRows(check || '', split)) {
-    const lead = SOURCES.exec(r.text);
-    if (!lead) continue;
-    const how = oneLine(r.text.replace(OWN_TAGS, ''));
-    for (const t of lead[0].matchAll(/\[([^\]]+)\]/g)) for (const s of t[1].split(',')) {
-      const m = /^T(\d+)$/i.exec(s.trim());
-      if (m && how) by.set(Number(m[1]), [...(by.get(Number(m[1])) || []), how]);
-    }
-  }
+  // 2026-12-20 (Codex review of PR 118): a ticket changed after lines.md was written kept the old line's "left out" mark, with
+  // the same count. Each line Sanad left out must still hold the ticket's words of that place.
+  // The second read: the same words as a list item now need work, so the kind is read again too; only a \ that renderLines put
+  // before a mark is taken off (a network path starts with two of its own).
+  const kinds = source ? leftOutKinds(ticketParts(source)) : [];
+  const moved = from.findIndex((t, i) => { const d = droppedOf(written[i]); return d && d.leftOut && (!kinds[i] || normalize(d.text.replace(/^\\(?=\[)/, '')) !== normalize(t)); });
+  if (moved >= 0) return { rows: [], errors: [`the ticket's line ${moved + 1} is now "${cutAt(oneLine(from[moved]), 80)}", and lines.md left out another text there. ${again}`] };
+  // The check lines of each ticket line, read once in check-ticket-lines.mjs (lines.mjs reads them the same way).
+  const by = checksByLine(check || '', split);
   const rows = [], errors = [];
-  const background = new Set([...String(plan || '').matchAll(/^[\s*-]*T(\d+)\s*[:.]\s*background, no check\b/gim)].map((m) => Number(m[1])));
+  const background = backgroundOf(plan);
   ticket.forEach((line, i) => {
     const n = i + 1, gone = droppedOf(line);
     const text = oneLine(gone ? gone.text : line.replace(/^T\d+\s*[:.]\s*/i, ''));
     const all = by.get(n) || [], said = [text, text.replace(SOURCES, '')].map(normalize), own = all.filter((how) => !said.includes(normalize(how)));
     const other = gone && gone.setAside ? `in PR ${gone.setAside.pr} of ${gone.setAside.prs}` : '';
     const cover = other ? (own.length ? own.map((how) => `${other}: ${how}`) : [`${other}; its check line is not written yet`])
+      : gone && gone.leftOut ? [`left out on its own: ${gone.leftOut}, nothing to prove`]
       : gone ? [`left out, in your words: "${oneLine(gone.words)}"`]
         : own.length ? own : background.has(n) ? ['background, nothing to prove: your yes leaves it out'] : textOnly ? ['read on the final text (a text-only change has no test)'] : [];
     if (!cover.length) errors.push(`T${n} of the ticket has no cover: "${cutAt(text, 80)}"${all.length ? ' (its check line only repeats the ticket\'s words)' : ''}. Add its check line "- [T${n}] <the result that proves it>" to check.md, or, for a sentence with nothing to prove, the line "T${n}: background, no check" to ${PLAN_FILE}`);
-    rows.push({ n, text, cover });
+    // 1.6.4 item 5: whether the line needs work in this PR (not left out, dropped, set aside or background). A line with its
+    // own check needs work, whatever plan.md calls it (Codex attack on PR 118).
+    rows.push({ n, text, cover, work: !gone && (own.length > 0 || !background.has(n)), byYes: !gone && !own.length && background.has(n) });
   });
   return { rows, errors };
 }
@@ -242,13 +241,22 @@ export function planStop(notesDir, { read = readFile } = {}) {
     if (more > 0) shown[shown.length - 1] += ` (+${more} more in the full plan)`;
     chat.push(...shown);
   }
-  // Two lines proved by the very same check lines: the second names the first, so the chat does not repeat the words.
-  const first = new Map();
-  chat.push(TICKET_HEADING, ...ticket.rows.map((r) => {
-    const key = r.cover.join('\n'), was = first.get(key);
-    if (!was) first.set(key, r.n);
-    return `T${r.n}. ${r.text} → ${was ? `same as T${was}` : `${cutAt(r.cover[0], COVER_CHARS)}${r.cover.length > 1 ? ` (+${r.cover.length - 1} more in the full plan)` : ''}`}`;
+  // 2026-12-20 (owner, 1.6.4 item 5): "The plan shows only lines that need work; lines covered the same way share one line.
+  // The full list stays in plan-full.md." Lines left out, dropped, set aside or marked background are not shown (one line
+  // counts them); lines proved by the very same check lines share one line. Which rule wins: this one over 1.6.3 item 5's
+  // "every line of the ticket in the chat" (and its "same as T<n>" rows); plan-full.md still holds every line and cover.
+  const groups = new Map();
+  for (const r of ticket.rows.filter((x) => x.work)) {
+    const key = r.cover.join('\n');
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(r);
+  }
+  const hidden = ticket.rows.filter((x) => !x.work), byYes = hidden.filter((x) => x.byYes);
+  chat.push(TICKET_HEADING, ...[...groups.values()].map((g) => {
+    const [r] = g, cover = `${cutAt(r.cover[0], COVER_CHARS)}${r.cover.length > 1 ? ` (+${r.cover.length - 1} more in the full plan)` : ''}`;
+    return g.length === 1 ? `T${r.n}. ${r.text} → ${cover}` : `${g.map((x) => `T${x.n}`).join(', ')}. ${cutAt(r.text, 80)} (+${g.length - 1} more line${g.length === 2 ? '' : 's'} covered the same way) → ${cover}`;
   }));
+  if (hidden.length) chat.push(`(${hidden.length} line${hidden.length === 1 ? '' : 's'} need${hidden.length === 1 ? 's' : ''} no work here and ${hidden.length === 1 ? 'is' : 'are'} not shown: ${hidden.map((x) => `T${x.n}`).join(', ')}${byYes.length ? `; your yes leaves out ${byYes.map((x) => `T${x.n}`).join(', ')}` : ''}; every line is in ${FULL_FILE})`);
   chat.push(REPLY_LINE, path.resolve(full));
   const parts = [plan.trimEnd(), '', sizeLine, '', `## ${TICKET_HEADING}`, ...ticket.rows.flatMap((r) => [`- T${r.n}. ${r.text}`, ...r.cover.map((x) => `  - ${x}`)]), '', '# The short plan, every line', ''];
   for (const s of short.sections) {

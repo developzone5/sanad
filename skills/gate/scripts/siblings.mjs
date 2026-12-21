@@ -119,13 +119,14 @@ export function ticketRows(linesText, notes) {
   const rows = readLines(linesText);
   return (notes === undefined ? rows : bindSetAside(rows, splitOfLines(path.join(notes, 'lines.md')))).map((l, i) => {
     const d = droppedOf(l);
-    return { n: i + 1, text: d ? d.text : l.replace(/^T\d+:\s*/i, ''), dropped: Boolean(d), setAside: d && d.setAside ? d.setAside : null };
+    return { n: i + 1, text: d ? d.text : l.replace(/^T\d+:\s*/i, ''), dropped: Boolean(d), leftOut: (d && d.leftOut) || '', setAside: d && d.setAside ? d.setAside : null };
   });
 }
 
 // `ticket`: the lines as strings (T1 first), or { n, text } rows that keep their own number.
 // `aside` (2026-12-15, owner, 1.5.0 item 8): [{ n, pr, prs }], the lines set aside for other PRs of a split task.
-export function buildBrief({ repo, ticket, checks, list, dropped = [], design = '', aside = [] }) {
+// `leftOut` (2026-12-20, 1.6.4 item 5): the numbers of the heading, story, problem and background lines Sanad left out itself.
+export function buildBrief({ repo, ticket, checks, list, dropped = [], design = '', aside = [], leftOut = [] }) {
   const order = (p) => list.names.indexOf(p.name) * 1e6 + p.n;
   const live = list.places.filter((p) => p.mark !== 'gone').sort((a, b) => order(a) - order(b));
   return [
@@ -142,6 +143,7 @@ export function buildBrief({ repo, ticket, checks, list, dropped = [], design = 
     '## Ticket lines', '',
     ...ticket.map((t, i) => (typeof t === 'string' ? `- T${i + 1}. ${t}` : `- T${t.n}. ${t.text}`)),
     ...(dropped.length ? [`(${dropped.map((n) => 'T' + n).join(', ')} dropped by the user: no part of the goal)`] : []),
+    ...(leftOut.length ? [`(${leftOut.map((n) => 'T' + n).join(', ')} left out on their own: a heading, story, problem or background line, not the user's decision; say so when one of them asks for work)`] : []),
     ...(aside.length ? [`(${aside.map((a) => `T${a.n} (PR ${a.pr} of ${a.prs})`).join(', ')} set aside for other PRs of this split task: no part of this PR's goal)`] : []), '',
     '## Check lines', '',
     // 2026-12-16 (Codex review PR 113, family 25): `checks` as strings (C1 first) or { n, text } rows that keep their own
@@ -228,7 +230,8 @@ export function writeBrief({ notes, repo, size = '' }) {
   if (!list) throw usage(`places.md in ${notes} is not a places list (no Repo: and Names: header): make it with places.mjs`);
   const brief = path.join(notes, BRIEF);
   // 2026-12-15 (owner, 1.5.0 item 8): the user's drops and the lines set aside for other PRs are named apart.
-  const dropped = ticket.filter((t) => t.dropped && !t.setAside).map((t) => t.n);
+  const dropped = ticket.filter((t) => t.dropped && !t.setAside && !t.leftOut).map((t) => t.n);
+  const leftOut = ticket.filter((t) => t.leftOut).map((t) => t.n);
   const aside = ticket.filter((t) => t.setAside).map((t) => ({ n: t.n, ...t.setAside }));
   const designFile = path.join(notes, 'design.md');
   const sized = taskSize(notes, size);
@@ -236,7 +239,7 @@ export function writeBrief({ notes, repo, size = '' }) {
   const written = fs.existsSync(designFile) ? readText(designFile) : '';
   if (asked === true && !String(written).trim()) throw usage(`a ${sized} task's second look judges the design: write ${slash(designFile)} first (the design in three lines, then NOT: <one way you turned down> — <why>) and run --brief again`);
   const design = asked === false ? '' : written;
-  fs.writeFileSync(brief, buildBrief({ repo: top, ticket: live, checks, list, dropped, design, aside }));
+  fs.writeFileSync(brief, buildBrief({ repo: top, ticket: live, checks, list, dropped, design, aside, leftOut }));
   return { brief, ticket, checks, checkAside, dropped, aside, design: Boolean(String(design).trim()), size: sized, asked, places: list.places.filter((p) => p.mark !== 'gone').length };
 }
 

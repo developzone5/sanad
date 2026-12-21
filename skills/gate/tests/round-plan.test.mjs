@@ -131,7 +131,8 @@ test('next of a real task names the round, and the round\'s test spec is on disk
 
 test('the printed commit step names the folder, so no permission question opens (test 7 problem 10)', () => {
   const shown = steps.render(steps.due(facts()), ctx, facts()).join('\n');
-  assert.match(shown, /git -C \/r add FILES, then git -C \/r commit -m MESSAGE \(each fix: git -C \/r commit --amend --no-edit\)/);
+  // 1.6.4 item 4: the files are staged by the line stage.mjs prints, every file named.
+  assert.match(shown, /the git add line that node \S*stage\.mjs --repo \/r prints \(every file named; never git add -u, -A or \.\), then git -C \/r commit -m MESSAGE \(each fix: git -C \/r commit --amend --no-edit\)/);
 });
 
 test('review: a fix on a Big task gets its focused tests in the round, so its note can be answered', () => {

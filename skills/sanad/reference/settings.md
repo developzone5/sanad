@@ -18,7 +18,7 @@ The user sets each one with `git config` (in the repository, or `--global` where
 - `sanad.suiteInCi` — `yes` or `no` (`--local`; only the owner's typed reply, saved by `sanad.mjs ci-answer`; read with `--no-includes`) · not set: the plan asks once "Does this repository's CI run the full test suite on every pull request? yes or no", and the suite runs here once · `yes`: on any size the full suite is left to CI; `no` or anything else: it runs here once ([execution.md](execution.md)).
 - `sanad.suiteCi` — the CI job name (`--local`) · not set: `task.json` · the job named on `left to CI: <job name>`.
 - `sanad.requiredChecks` — job names, split by commas (`--add` for more) · none: `pr-watch.mjs` needs `--require` · the PR checks that must pass on the final commit.
-- `sanad.build` — `"<folder>|<command>"`, one per side (`--add`) · none: `pre-review` lists the build as skipped · each side's build, run by `pre-review` when a changed code file is under that folder (on the second PC first, when the owner asked for it). The plan stop's background build uses the command the project record saved (`project.mjs`). Both builds hold this PC's heavy-job lock alone (the plan's through `test-machine-lock.mjs run -- <build>`), and both are the build tool's own incremental build.
+- `sanad.build` — `"<folder>|<command>"`, one per side (`--add`) · none: `pre-review` lists the build as skipped · each side's build, run by `pre-review` when a changed code file is under that folder (on the second PC, when the task uses it). The plan stop's background build, on one PC only, uses the command the project record saved (`project.mjs`). Both builds hold this PC's heavy-job lock alone (the plan's through `test-machine-lock.mjs run -- <build>`), and both are the build tool's own incremental build.
 - `sanad.mechanical` — the path of the project's own check script · none · run by `pre-review` as its mechanical check.
 - `sanad.strictEvidence` — `false` · on · `false` turns the missing-evidence rows of the test asserts check into warnings; a tag on no test, or on a skipped test, still fails.
 - `sanad.node` — the path of a Node program · the Node that runs Sanad · the Node that runs the package tools in `pre-review`.
@@ -33,9 +33,9 @@ The user sets each one with `git config` (in the repository, or `--global` where
 - `sanad.attribution` — `allow` (in one repository, or `--global`) · AI attribution lines are refused · `allow` lets them through the commit and push guards.
 - `sanad.lane` — `workflow` · not set · a clone of Sanad itself: a push needs no independent reviewer; the evidence receipt and `GATE: PASS` still hold.
 
-## The second PC (used only when the owner asks for it in this task)
+## The second PC (used by default once a task starts; the owner's "not on <host>" keeps a task here)
 
-- `sanad.remoteHost` — an ssh alias (`--global`) · none · where the second PC is. Saved alone, it is never a reason to use it ([remote-host.md](remote-host.md)).
+- `sanad.remoteHost` — an ssh alias (`--global`) · none · where the second PC is. Since 1.6.4 a task uses it by default when it answers; a session with no task, and a bot session, keep their own rules ([remote-host.md](remote-host.md)).
 - `sanad.remoteRepo` — the path of this repository's clone there · none · the second PC's clone.
 - `sanad.remoteAddress` — an IP address (`--global --add`, one or more) · none · tried when the alias's name does not answer.
 - `sanad.remoteNode` — the path of Node there · `node` · the Node that runs Sanad's tools there.

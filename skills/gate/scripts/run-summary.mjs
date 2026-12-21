@@ -14,7 +14,8 @@ import fs from 'node:fs';
 const ANSI = /\x1b\[[0-9;]*[A-Za-z]/g;
 const TOTALS = [
   /^\s*Test Files\s+\d/,                    // vitest
-  /^\s*Tests\s+\d+\s+(?:failed|passed)/,    // vitest / jest
+  /^\s*Tests\s+\d+\s+(?:failed|passed)/,    // vitest
+  /^\s*(?:Test Suites|Tests):\s+\d/,        // jest
   /^\s*(?:Passed|Failed)!\s+-\s/,           // dotnet test
   /^\s*Total tests:\s*\d/,                  // dotnet (older output)
   /^ℹ (?:tests|pass|fail) \d+$/,            // node --test
@@ -26,36 +27,76 @@ const FAILS = [
   /^\s*Failed\s+\S.*\[[^\]]*\]\s*$/,        // dotnet: Failed Ns.Class.Test [12 ms]
   /\[FAIL\]/,                               // xunit console
   /^\s*✖\s+\S/,                             // node --test
-  /^not ok \d+(?!.*#\s*(?:TODO|SKIP)\b)/,   // node --test, TAP (a TODO or SKIP one is no failure)
+  /^\s*not ok \d+(?!.*#\s*(?:TODO|SKIP)\b)/,   // node --test, TAP, a nested test too (a TODO or SKIP one is no failure)
   /^\s*(?:Error|AssertionError|TestingLibraryElementError|Expected|Received|expected)\b.{0,200}$/, // the first reason lines
 ];
-const MAX_FAILS = 30;
+// Lines of Sanad's own that a summary always keeps (second read of PR 118): a run at normal priority, and an inner summary's
+// log path and count, which the outer one would lose.
+// The mark a round puts before each line of a job it ran ("  | ", run-steps.mjs) is read past, so every line of a round's
+// job counts as the job printed it (third and last read of PR 118: its kept lines, then its failing tests, were lost).
+const ROUND_MARK = /^\s*\| /;
+const KEPT = [/^PRIORITY: normal/, /^CHECK_SUMMARY — full output:/, /^… \d+ more failing lines? in/];
 const TAIL = 8;
+// 2026-12-20 (owner, 1.6.4 item 1): "Small outputs. Test, build and remote-run output goes to a log file; only a short
+// summary comes back (counts, first failures, log path). A big task must not fill the context again and again." The summary
+// shows the runner's totals, the FIRST_FAILS first failing lines and how many more are in the log, and the log's path.
+// Which rule wins: this one over 2026-11-13's "every line that names a failing test" (up to 30): the rest stays in the log.
+export const FIRST_FAILS = 5;
+// An output of at most SHORT_LINES lines is short already: a tool shows it as it is (pre-review's own checks, a short build).
+export const SHORT_LINES = 20;
 
-export function summarize(text) {
-  const lines = String(text || '').replace(ANSI, '').split(/\r?\n/).map(l => l.replace(/\s+$/, '')).filter(l => l.trim());
+/** The short summary of a run's whole output: totals, the first failing lines, a count of the rest, the log's path. */
+// A build's or a linter's own error line ("a.cs(3,9): error CS1002", "  4:1  error  no-undef", "npm ERR!", "Build FAILED").
+const ERROR_LINE = /\berror\b|\bERR!|\bfailed\b/i;
+// A compiler's or a linter's error in its own fixed shape. 2026-12-20 (Codex review of PR 118): it is a sure failure, so it
+// keeps its place in the output's order beside the runner's failing tests; a line that only holds the word "error" may be a
+// test's own log, so it comes after them. A passed test's line and "0 errors" name no failure.
+// Third read of PR 118: a C, C++, Go or Rust compiler's "file:line:col: error: ..." is a sure failure too, also with a
+// space in the file's name or a drive letter before it (last read).
+const SURE_ERROR = /\berror\s+[A-Z]{2,}\d+\b|^\s*\d+:\d+\s+error\b|\bnpm (?:ERR!|error)|^\s*(?:[A-Za-z]:)?[^:\s][^:]*:\d+(?::\d+)?:\s*(?:fatal\s+)?error\b/;
+const NO_ERROR = /^\s*(?:[✓✔]|ok \d|Passed\s)|\b0 errors?\b|\b0 Error\(s\)/i;
+// `also`: a pattern of the caller's own lines that name a problem (pre-review).
+export function shortSummary(text, { log = '', first = FIRST_FAILS, failed = false, also = null } = {}) {
+  const { totals, fails, errors } = summarize(text, { also });
+  const lines = String(text || '').replace(ANSI, '').split(/\r?\n/).map(l => l.replace(ROUND_MARK, '').trim()).filter(Boolean);
+  const kept = [...new Set(lines.filter((l) => KEPT.some((re) => re.test(l))))], isKept = (l) => kept.includes(l);
+  const found = [...fails, ...errors].filter((l) => !isKept(l));
+  const out = [...totals, ...kept, ...found.slice(0, first)];
+  if (found.length > first) out.push(`… ${found.length - first} more failing lines in the log`);
+  // Nothing named a failure: the last lines, so a failure is never shown as nothing. 2026-12-20 (Codex attack on PR 118): a
+  // failed run (`failed`) whose totals passed ("1 passed", then the compiler died) shows them too.
+  // The second read: a line that only speaks of an error ("handled on purpose") hid the crash of a failed run the same way.
+  if (!fails.length && (failed || (!totals.length && !errors.length))) out.push(...lines.slice(-TAIL).filter((l) => !out.includes(l)));
+  if (log) out.push(`full output: ${log}`);
+  return out;
+}
+
+/** { totals, fails (sure failures, in the output's order), errors (lines that only speak of an error), tail }. */
+export function summarize(text, { also = null } = {}) {
+  const lines = String(text || '').replace(ANSI, '').split(/\r?\n/).map(l => l.replace(ROUND_MARK, '').replace(/\s+$/, '')).filter(l => l.trim());
   const totals = [...new Set(lines.filter(l => TOTALS.some(re => re.test(l))).map(l => l.trim()))];
-  const fails = [];
-  for (const l of lines) {
-    if (!FAILS.some(re => re.test(l))) continue;
-    const t = l.trim();
-    if (!fails.includes(t)) fails.push(t);
-    if (fails.length >= MAX_FAILS) break;
-  }
-  const tail = totals.length || fails.length ? [] : lines.slice(-TAIL).map(l => l.trim());
-  return { totals, fails, tail };
+  const sure = (l) => FAILS.some(re => re.test(l)) || (SURE_ERROR.test(l) && !NO_ERROR.test(l)) || Boolean(also && also.test(l.trim()));
+  const fails = [...new Set(lines.filter(sure).map(l => l.trim()))].filter((l) => !totals.includes(l));
+  const named = new Set([...fails, ...totals]);
+  const errors = [...new Set(lines.filter((l) => ERROR_LINE.test(l) && !NO_ERROR.test(l)).map(l => l.trim()))].filter((l) => !named.has(l));
+  const tail = fails.length ? [] : lines.slice(-TAIL).map(l => l.trim()).filter((l) => !totals.includes(l));
+  return { totals, fails, errors, tail };
 }
 
 // The lines evidence.mjs prints for a failed check; [] for a passed one.
 export function summaryLines(receipt) {
   if (!receipt || receipt.status === 'passed') return [];
   const read = (p) => { try { return fs.readFileSync(p, 'utf8'); } catch { return ''; } };
-  const { totals, fails, tail } = summarize(read(receipt.stdout) + '\n' + read(receipt.stderr));
-  const out = [`CHECK_SUMMARY — full output: ${receipt.stdout || '(no log)'}`];
+  const errors = read(receipt.stderr);
+  const { totals, fails: sure, errors: spoken, tail } = summarize(read(receipt.stdout) + '\n' + errors);
+  // With no failing test named, a line that speaks of an error follows the sure ones (a second compiler's; second read).
+  const fails = sure.length && !totals.length ? [...sure, ...spoken] : sure;
+  const out = [`CHECK_SUMMARY — full output: ${receipt.stdout || '(no log)'}${errors.trim() ? ` and ${receipt.stderr}` : ''}`];
   if (receipt.reason) out.push(`  reason: ${receipt.reason}`);
   for (const l of totals) out.push('  ' + l);
-  for (const l of fails) out.push('  ' + l);
-  if (fails.length >= MAX_FAILS) out.push(`  … more failing lines in the full output`);
+  // 1.6.4 item 1: the first FIRST_FAILS failing lines, then a count of the rest (they stay in the full output).
+  for (const l of fails.slice(0, FIRST_FAILS)) out.push('  ' + l);
+  if (fails.length > FIRST_FAILS) out.push(`  … ${fails.length - FIRST_FAILS} more failing lines in the full output`);
   for (const l of tail) out.push('  ' + l);
   return out;
 }

@@ -274,12 +274,12 @@ test('who reviews: the second PC from the global git setting sanad.remoteHost', 
   fs.mkdirSync(path.join(m.home, '.codex'));
   fs.writeFileSync(m.gitConfig, '[sanad]\n\tremoteHost = build-pc-2\n');
   const line = welcome(m).additionalContext.split('\n').find((l) => l.startsWith('4. '));
-  // 2026-12-11 (owner, PR 1 item 3): the saved second PC is used only when the owner asks for it for a task.
-  assert.equal(line, '4. Who reviews on this machine: Claude reviewers (Opus and Sonnet), Codex as the second engine on every task, a second PC (build-pc-2, used only when you ask for it for a task).');
+  // 2026-12-20 (owner, 1.6.4 item 6): the saved second PC takes heavy work by default; "not on <host>" keeps a task here.
+  assert.equal(line, '4. Who reviews on this machine: Claude reviewers (Opus and Sonnet), Codex as the second engine on every task, a second PC (build-pc-2, used by default for heavy work when it answers; say "not on build-pc-2" for a task to keep it on this PC).');
   const noCodex = machine();
   fs.writeFileSync(noCodex.gitConfig, '[sanad]\n\tremoteHost = build-pc-2\n');
   assert.equal(welcome(noCodex).additionalContext.split('\n').find((l) => l.startsWith('4. ')),
-    '4. Who reviews on this machine: Claude reviewers (Opus and Sonnet), a second Claude reviewer as the second engine (Fable, or Sonnet when your account has no Fable), a second PC (build-pc-2, used only when you ask for it for a task). Codex is optional: when the Codex CLI is installed, it becomes the second engine instead.');
+    '4. Who reviews on this machine: Claude reviewers (Opus and Sonnet), a second Claude reviewer as the second engine (Fable, or Sonnet when your account has no Fable), a second PC (build-pc-2, used by default for heavy work when it answers; say "not on build-pc-2" for a task to keep it on this PC). Codex is optional: when the Codex CLI is installed, it becomes the second engine instead.');
 });
 
 test('the Jira hint follows ~/.claude.json: an atlassian MCP entry, none, or no readable file', () => {

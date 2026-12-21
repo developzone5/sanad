@@ -1108,7 +1108,13 @@ export const buildRedName = (t) => (t.klass ? `${t.klass}.` : '') + String(t.tit
 export const planBuildTests = (list) => (list || []).map((t) => (t.klass ? { ...t, klass: t.klass } : t));
 // Review round 2 (T1): the saved log of a test machine's run: the downloaded log, and after it the one-run proof's verdict
 // lines this machine said once the log came back (review-brief.mjs --proof-log reads them).
-export function remoteLogBody(remoteLog, said, oneRun, redCheck = false) {
+// 2026-12-20 (second read of PR 118): `refused`: this machine refused the proof after the test machine proved it (a new test
+// nothing proved): the log holds the refusal, never the PROVED line a reviewer would read.
+export function remoteLogBody(remoteLog, said, oneRun, redCheck = false, refused = false) {
+  if (refused && !redCheck) {
+    const own = (said || []).filter((l) => /^\s*TEST NOT PROVEN|^RED-PROOF: NOT PROVED/.test(l));
+    if (own.length) return String(remoteLog).split(/\r?\n/).filter((l) => !/^RED-PROOF: PROVED/.test(l)).join('\n') + '\n' + own.join('\n') + '\n';
+  }
   // A red check is judged here only (the machine does not know the new tests): its own verdict lines are left out of the log.
   if (redCheck) {
     const mine = /^\s*TEST (?:✓|OPEN)|^RED-PROOF: (?:RED CHECK ✓|NOT PROVED|could not write)/;
@@ -1767,6 +1773,9 @@ async function main() {
   const opts = dash >= 0 ? argv.slice(0, dash) : argv;
   const command = dash >= 0 ? argv.slice(dash + 1) : [];
   const opt = (name) => { const i = opts.indexOf(name); return i >= 0 ? opts[i + 1] : undefined; };
+  // 2026-12-20 (owner, 1.6.4 item 8): on the second PC every run of the proof starts in a job box with its whole process
+  // tree at above-normal priority (win-job.mjs SANAD_JOB_PRIORITY). The proof sends --above-normal to its copy there only.
+  if (opts.includes('--above-normal')) process.env.SANAD_JOB_PRIORITY = 'abovenormal';
   const said = state.said;
   let hide = (text) => text; // set by --test-env: every line shown or logged passes through it
   const runFailed = (r) => !r || r.timedOut || r.error || r.status !== 0;
@@ -1968,7 +1977,7 @@ async function main() {
     if (!state.logPath) return;
     // Review of light path A (round 2, T1): the one-run proof's verdict is said here after the test machine's log came back,
     // so its TEST and RED-PROOF verdict lines are kept after the downloaded log (review-brief.mjs --proof-log reads them).
-    const body = state.remoteLog != null ? remoteLogBody(state.remoteLog, said, state.oneRun, state.redCheck) : said.join('\n') + '\n\n' + state.logs.join('\n');
+    const body = state.remoteLog != null ? remoteLogBody(state.remoteLog, said, state.oneRun, state.redCheck, code === 1) : said.join('\n') + '\n\n' + state.logs.join('\n');
     try { fs.writeFileSync(state.logPath, state.head + '\n' + body); } catch { /* the output above stands */ }
   });
   // The run record the stop hook reads (run-record.mjs, 2026-11-15): a green run's result, kept when its output
@@ -2570,7 +2579,8 @@ async function main() {
   const pc = plan ? { on: false, host: '', why: 'plan' } : await secondPcOf(repo);
   const remoteHost = pc.on ? pc.host : '';
   if (!pc.on && pc.host && pc.why !== 'no-setting' && !opts.includes('--local') && !breaks.some(b => b.single)) {
-    say(`RED-PROOF: this proof runs on this PC — ${pc.host} is saved; the owner did not ask for it in this task`);
+    // 1.6.4 item 6: with a task the second PC is on by default; off only by the owner's "not on pc2" (or no task, a bot).
+    say(`RED-PROOF: this proof runs on this PC — ${pc.host} is saved; ${pc.why === 'owner-off' ? 'the owner said not to use it in this task' : pc.why === 'no-task' ? 'there is no Sanad task for this work folder' : pc.reason || 'the owner did not ask for it in this task'}`);
   }
   let fellBack = false;
   guardStops();   // 2026-12-16 (family 11: F13): before the first process of any run mode starts (the test machine's too)
@@ -2581,7 +2591,7 @@ async function main() {
     if (went !== RUN_HERE) return went;
     fellBack = true;
   }
-  if (opts.includes('--show-remote')) { say('RED-PROOF: this proof runs here (no git config sanad.remoteHost, the owner did not ask for the second PC in this task, --local, or one --break); there is no remote command to show.'); process.exit(2); }
+  if (opts.includes('--show-remote')) { say('RED-PROOF: this proof runs here (no git config sanad.remoteHost, the owner said not to use the second PC in this task, no task, --local, or one --break); there is no remote command to show.'); process.exit(2); }
   // 2026-12-09 (owner: "One PC is the default and must stay usable"): the old and new copies run under the core limit
   // (cores.mjs), set once here before the first copy; every copy inherits it. A proof that runs here because the other
   // PC did not answer, or by --local, is held too. With another PC set, nothing else changes; a plan sent by the other PC
@@ -2656,7 +2666,7 @@ async function main() {
     if (nodeDir && !plainDir) say(`RED-PROOF: the pinned Node's folder (${nodeDir}) holds a sign the shell reads, so it is not put first on the path of the test machine; only a bare \`node\` uses the pinned Node.`);
     const pathFirst = !plainDir ? '' : windows ? `set "PATH=${nodeDir.replace(/\//g, '\\')};%PATH%" && ` : `PATH='${nodeDir}':"$PATH" `;
     // The folder the code is in there: this task's own folder, or the one the sync names (`remoteIn` below).
-    const remoteIn = (taskDir) => pathFirst + [q(remoteNode), q(dir + '/red-proof.mjs'), '--repo', q(taskDir), '--local', '--plan', q(dir + '/' + planName),
+    const remoteIn = (taskDir) => pathFirst + [q(remoteNode), q(dir + '/red-proof.mjs'), '--repo', q(taskDir), '--local', ...(windows ? ['--above-normal'] : []), '--plan', q(dir + '/' + planName),
       ...(opt('--parallel') ? ['--parallel', String(parallel)] : []), '--timeout-min', String(timeoutMin), ...(envFile ? ['--test-env', q(envFile)] : []),
       // 2026-11-30 (light path C review): --strict-tests reaches the test machine too (it was dropped there).
       ...(opts.includes('--strict-tests') ? ['--strict-tests'] : []),
@@ -2754,14 +2764,13 @@ async function main() {
     // The log names the tree the sync sent: the one the runs there test.
     if (state.logPath) state.head = stamp(synced[2]);
     // The record is about this machine's code: its tree now (built the way the sync builds the tree it sends) must
-    // be the tree the sync sent (2026-11-17). When it is not, the proof still runs, and no success is recorded.
-    if ((keepsFacts || keepsRecord) && (!treeBefore || treeBefore !== synced[2])) {
-      proof.why = treeBefore ? `the working tree here (${treeBefore.slice(0, 12)}) is not the tree the sync sent (${synced[2].slice(0, 12)}): a file changed while the proof was sent` : 'the folder changed while the code id of this proof was taken, before the sync';
-      say('RED-PROOF: the folder changed before the sync: no resume, no saved results for this run (the proof still runs and judges as before).');
-    }
-    if (keepsFacts && !proof.why) {
-      const here = treeId(repo);
-      if (here !== synced[2]) proof.why = `the working tree here (${here.slice(0, 12)}) is not the tree the sync sent (${synced[2].slice(0, 12)}): a file changed while the proof was sent`;
+    // be the tree the sync sent (2026-11-17).
+    // 2026-12-20 (owner, 1.6.4 item 2: "If the copy fails or differs, stop that run and say so in one line. A result from
+    // another tree never counts."; Codex review of PR 118): a copy of other code stops the proof here, before anything runs
+    // there. Which rule wins: this one over "the proof still runs, and no success is recorded" (2026-11-17).
+    if (keepsFacts || keepsRecord) {
+      const here = treeId(repo), moved = treeBefore !== synced[2] ? treeBefore : here !== synced[2] ? here : null;
+      if (moved !== null) { say(`RED-PROOF: the copy on ${remoteHost} is not this code (tree ${synced[2].slice(0, 12)} there, ${moved ? `${moved.slice(0, 12)} here` : 'the folder here changed while the proof began'}): a file changed while the proof was sent. Nothing ran; run the proof again.`); process.exit(2); }
     }
     // 2026-11-19: a break already caught on this exact tree (the rule the local resume uses) is not sent again. Any
     // doubt, or nothing at all left to run there, sends them all. sendIdx maps a break's place in the plan back to its place here.
@@ -2954,7 +2963,10 @@ async function main() {
     // breaks too: a new test skipped on the fixed tree (or hidden by unnamed skips) is not proven, and with --strict-tests the
     // proof is not proved and records nothing, as the local path reads its own green run.
     if (status === 0 && keepsRecord && !partial && !oneRun && green) {
-      const hidden = (newTests || []).filter((t) => skippedOnFix(t, skipText()));
+      // Third read of PR 118: only the tests this command runs (judgedTests). A test of another command (a Python test beside
+      // node --test) is never held back by this run: not by a title it does not name, nor by a skipped test whose name holds
+      // its title ("Does_not_save" for a test named "save", last read).
+      const hidden = (judgedTests(newTests) || []).filter((t) => skippedOnFix(t, skipText()));
       for (const t of hidden) say(`  TEST NOT PROVEN ✗ ${String(t.titles[t.titles.length - 1])}: ${skipWhy(skippedOnFix(t, skipText()))}`);
       // Round 3 (Codex fred red-proof:2637): what this run saved as it came in (the green fact, each caught break) is taken
       // back, so a refused proof leaves no evidence a later check could use.
@@ -2963,9 +2975,22 @@ async function main() {
         say('RED-PROOF: NOT PROVED ✗ — a new test did not run on the fixed tree (see above), so --strict-tests records nothing.'); process.exit(1);
       }
     }
+    // 2026-12-20 (Codex review of PR 118): the test machine knows no new tests (they are new only against the base here), so
+    // a new test that no break names and that never failed on the old code passed there, while the same proof here says NOT
+    // PROVEN. The second PC is the default now, so this machine reads it as the local path does.
+    if (status === 0 && keepsRecord && !partial && !oneRun && !redCheck && opts.includes('--strict-tests')) {
+      const red = sentOldRed ? redOldMatches(newTests || [], sentOldRed, { cwd: recordCwd, roots: [] }) : [];
+      // Only the tests this command runs, as the local path reads them (judgedTests; second read of PR 118).
+      const open = (judgedTests(newTests) || []).filter((t) => !red.includes(t) && !breaks.some((b) => namedBy(b.mustFail, t)));
+      for (const t of open) say(`  TEST NOT PROVEN ✗ ${String(t.titles[t.titles.length - 1])}: it has no failing test result on the old code and no caught break names it; add a break whose mustFail names it`);
+      if (open.length) {
+        try { takeBackRun(repo, remoteRun); } catch { /* an entry's tree still voids it after any edit */ }
+        say('RED-PROOF: NOT PROVED ✗ — a new test is not proven (see above), so --strict-tests records nothing.'); process.exit(1);
+      }
+    }
     if (status === 0 && (keepsFacts || keepsRecord) && proof.code && !proof.why) {
       if (green) {
-        const notGreen = (newTests || []).filter((t) => skippedOnFix(t, skipText()));
+        const notGreen = (judgedTests(newTests) || []).filter((t) => skippedOnFix(t, skipText()));
         try { writeRunFacts(repo, proof.key, { tree: proof.code, run: remoteRun, green: true, full: fullTree, ...(redCheck ? { redCheck: true } : {}), notGreen, ...(hasOld && sentOldRed ? { redOld: redOldKept(sentOldRed, skipText(), []), old: oldSha } : {}) }); } catch { /* not saved */ }
       } else if (keepsFacts && hasOld && sentOldRed) {
         // No passing run in this call (2026-11-20): the red-on-old facts are saved beside the pass an earlier run left

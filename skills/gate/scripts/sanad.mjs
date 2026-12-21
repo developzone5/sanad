@@ -512,8 +512,10 @@ function samePath(word, at, want, wantAt) {
  * is that folder on the task's clone there (`remote`: the clone's folder, second-pc.mjs; `top`: the repository here). A
  * root `cd /d C:\work\web && pytest` is the web/ part, never the root suite. Not certain (no clone known, no plain cd):
  * not reused.
+ * 2026-12-20 (Codex attack on PR 118): `thereOnly` (the second PC is used in this task): a saved command for this PC is
+ * not reused, so a spec kept from before never keeps a run here while the second PC answers.
  */
-export function suiteRunCommand(dirs, mark, cwd = null, { top = '', remote = '' } = {}) {
+export function suiteRunCommand(dirs, mark, cwd = null, { top = '', remote = '', thereOnly = false } = {}) {
   const tool = `node ${q(`${GATE_DIR}/evidence.mjs`)} --spec`;
   const want = markWords(mark);
   const here = (spec, words) => cwd === null || (typeof spec.cwd === 'string' && sameFolder(spec.cwd, cwd) && samePath(words[0], spec.cwd, want[0], cwd));
@@ -525,7 +527,7 @@ export function suiteRunCommand(dirs, mark, cwd = null, { top = '', remote = '' 
       const spec = readJson(path.join(dir, n));
       if (!spec || typeof spec.executable !== 'string' || !Array.isArray(spec.args)) continue;
       const local = [spec.executable, ...spec.args], remoteRun = remoteWords(spec);
-      if ((sameCommand(local, mark) && here(spec, local)) || (sameCommand(remoteRun, mark) && here(spec, remoteRun) && there(spec))) return `${tool} ${q(path.join(dir, n).replace(/\\/g, '/'))}`;
+      if ((!thereOnly && sameCommand(local, mark) && here(spec, local)) || (sameCommand(remoteRun, mark) && here(spec, remoteRun) && there(spec))) return `${tool} ${q(path.join(dir, n).replace(/\\/g, '/'))}`;
     }
   }
   const where = (Array.isArray(dirs) && dirs.find(Boolean)) || '<notes>/evidence';
@@ -605,7 +607,7 @@ export function fillSpecs(f) {
     const at = path.resolve(String(cwd || f.top));
     const key = JSON.stringify([words, process.platform === 'win32' ? at.toLowerCase() : at]);
     if (made.has(key)) return made.get(key);
-    const kept = suiteRunCommand([dir], words, cwd, { top: f.top, remote: machine ? machine.repo : '' });
+    const kept = suiteRunCommand([dir], words, cwd, { top: f.top, remote: machine ? machine.repo : '', thereOnly: Boolean(machine) });
     const line = !kept.includes('(write that spec first') && !/\/auto-[\w-]+\.json/.test(kept) ? kept
       : run(writeSpec(dir, name, specFor({ words, cwd, top: f.top, outputRoot: dir, machine, node: get('sanad.node'), base: f.base })));
     made.set(key, line);
@@ -1065,7 +1067,11 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
   }
 
   return {
-    top, notesDir: dir, task, lane, size, typedSize: typed, last, base, printBase, sizeRecord: sizeRec, ticket, installs: packageInstalls(top, sidesOfTask(task)),
+    top, notesDir: dir, task, lane, size, typedSize: typed, last, base, printBase, sizeRecord: sizeRec, ticket,
+    // 2026-12-20 (owner, 1.6.4 item 3: "When pc2 is reachable, no build, package install or test runs on the main PC."; Codex
+    // review of PR 118): with the second PC in use its task folder gets the packages (task-folder.mjs), and an install here
+    // waits for a round that finds it down (installsIfDown, run-steps.mjs).
+    ...(secondPc.on && secondPc.folder ? { installs: [], installsIfDown: packageInstalls(top, sidesOfTask(task)) } : { installs: packageInstalls(top, sidesOfTask(task)), installsIfDown: [] }),
     testsOnly, textProof,
     // 2026-12-12 (owner, PR 3 item 5, D7): no task has ended with END DONE on this machine yet (first-task.mjs).
     firstTask: isFirstTask(process.env),
@@ -2034,8 +2040,10 @@ function start(o) {
   // is said, and the task runs on this PC.
   let pc = { on: false, host: '' };
   try { pc = secondPcOf(top, notes); } catch { /* no second PC */ }
-  const mode = pc.on ? modeLine(coreLimit({ cwd: top, host: pc.host }))
-    : pc.host ? `MODE: one PC — ${pc.host} is saved; the owner did not ask for it in this task` : modeLine(coreLimit({ cwd: top }));
+  // 2026-12-20 (owner, 1.6.4 item 6): the second PC is on by default for a task; the owner's "not on pc2" turns it off.
+  const mode = pc.on ? modeLine(coreLimit({ cwd: top, host: pc.host })) + (pc.by === 'default' ? `; by default (the owner can say "not on ${pc.host}" for this task; if it does not answer, the work runs here and one line says so)` : '')
+    : pc.why === 'owner-off' ? `MODE: one PC — the owner said not on ${pc.host} for this task` + '; ' + modeLine(coreLimit({ cwd: top })).replace(/^MODE: one PC — /, '')
+      : pc.host ? `MODE: one PC — ${pc.host} is saved; ${pc.reason || 'the owner did not ask for it in this task'}` : modeLine(coreLimit({ cwd: top }));
   // 2026-12-15 (owner, 1.5.0 item 23): "Check the git identity at the start of the task and ask then. Never set it without
   // the owner." Read only (git config, any scope); the fact is kept in the notes folder for `next` (identityNextLine).
   const identity = identityCheck(top);

@@ -44,6 +44,23 @@ export function checkLines(text) {
 export function checkRows(text, split) {
   return checkLines(text).map((l, i) => ({ n: i + 1, text: l.replace(SET_ASIDE_CHECK_MARKS, ''), aside: asideHeld(l, split) }));
 }
+// The tags Sanad itself writes before a check line's result: its ticket lines, and the split's mark. Any other bracket
+// ("[1,2,3] after sorting") is part of the result.
+const OWN_TAGS = /^(?:\[(?:[^\]]*\bT\d+\b[^\]]*|set aside[^\]]*)\]\s*)+/i;
+/** Each ticket line's check lines, by its number: Map n → [the result each check line names]. (plan-stop.mjs, lines.mjs) */
+export function checksByLine(text, split) {
+  const by = new Map();
+  for (const r of checkRows(text || '', split)) {
+    const lead = /^(?:\[[^\]]+\]\s*)+/.exec(r.text);
+    if (!lead) continue;
+    const how = r.text.replace(OWN_TAGS, '').replace(/\s+/g, ' ').trim();
+    for (const t of lead[0].matchAll(/\[([^\]]+)\]/g)) for (const s of t[1].split(',')) {
+      const m = /^T(\d+)$/i.exec(s.trim());
+      if (m && how) by.set(Number(m[1]), [...(by.get(Number(m[1])) || []), how]);
+    }
+  }
+  return by;
+}
 /** checkRows of a check file, with the saved split of its own folder (readSplit; its throw is not caught). */
 export function checkRowsOf(checkFile) {
   return checkRows(fs.readFileSync(checkFile, 'utf8'), splitOf(path.dirname(path.resolve(String(checkFile)))));
@@ -99,9 +116,22 @@ export const DROPPED = /^(?:T\d+\s*[:.]\s*)?\[dropped by the user: "(.*?)"\]\s*(
 export const SET_ASIDE = /^(?:T\d+\s*[:.]\s*)?\[set aside: PR (\d+) of (\d+)\]\s*(.*)$/i;
 export const SET_ASIDE_CHECK = /^\[set aside: PR \d+ of \d+\]/i;
 const SET_ASIDE_CHECK_MARKS = /^(?:\[set aside: PR \d+ of \d+\]\s*)+/i;
+// 2026-12-20 (owner, 1.6.4 item 5): "Short ticket list. Headings, story, problem and background lines are left out on their
+// own, with no yes needed." lines.mjs marks such a line in place when it writes lines.md, keeping its number:
+// `T1. [left out on its own: heading] <the line>` (kinds: heading, story, problem, background). It asks no test and no
+// check line, like a dropped line; droppedOf gives { words: '', text, leftOut: <kind> } for it, and the reports name it
+// "left out on its own", never "dropped by the user". Which rule wins: this one over "a sentence that is only background
+// is shown in the plan as T<n>: background, no check, and the owner's go drops it" (2026-11-25) for the four kinds; any
+// other sentence with nothing to prove keeps that way.
+export const LEFT_OUT = /^(?:T\d+\s*[:.]\s*)?\[left out on its own: (heading|story|problem|background)\]\s*(.*)$/i;
+/** The numbers of the ticket lines plan.md names as "T<n>: background, no check" (the owner's yes to the plan drops them). */
+export const backgroundOf = (plan) => new Set([...String(plan || '').matchAll(/^[\s*-]*T(\d+)\s*[:.]\s*background, no check\b/gim)].map((m) => Number(m[1])));
+export const LEFT_OUT_KINDS =['heading', 'story', 'problem', 'background'];
 export function droppedOf(line) {
   const m = DROPPED.exec(String(line).trim());
   if (m) return { words: m[1], text: m[2].trim() };
+  const left = LEFT_OUT.exec(String(line).trim());
+  if (left) return { words: '', text: left[2].trim(), leftOut: left[1].toLowerCase() };
   const s = SET_ASIDE.exec(String(line).trim());
   return s ? { words: '', text: s[3].trim(), setAside: { pr: Number(s[1]), prs: Number(s[2]) } } : null;
 }
@@ -221,10 +251,13 @@ export function report(lines, files) {
   const covered = live.filter(r => r.hits).length;
   // 2026-12-15 (owner, 1.5.0 item 8): a set-aside line is counted and named apart, never as dropped by the user.
   const aside = rows.filter(r => r.dropped && r.dropped.setAside);
-  const gone = rows.length - live.length - aside.length;
-  const out = [`TICKET LINES: ${covered} of ${live.length} covered${gone ? ` · ${gone} dropped by the user` : ''}${aside.length ? ` · ${aside.length} set aside for other PRs (split task)` : ''}`];
+  // 1.6.4 item 5: a heading, story, problem or background line left out on its own is counted apart from the owner's drops.
+  const leftOut = rows.filter(r => r.dropped && r.dropped.leftOut);
+  const gone = rows.length - live.length - aside.length - leftOut.length;
+  const out = [`TICKET LINES: ${covered} of ${live.length} covered${gone ? ` · ${gone} dropped by the user` : ''}${leftOut.length ? ` · ${leftOut.length} left out on their own (headings, story, problem, background)` : ''}${aside.length ? ` · ${aside.length} set aside for other PRs (split task)` : ''}`];
   for (const r of rows) {
     if (r.dropped && r.dropped.setAside) { out.push(`  – T${r.n} set aside for PR ${r.dropped.setAside.pr} of ${r.dropped.setAside.prs} (split task)`); continue; }
+    if (r.dropped && r.dropped.leftOut) { out.push(`  – T${r.n} left out on its own: ${r.dropped.leftOut}`); continue; }
     // A dropped line asks no test, and a test that still quotes it is no failure.
     if (r.dropped) { out.push(`  – T${r.n} dropped by the user: "${r.dropped.words}"`); continue; }
     const shown = r.line.length > 110 ? r.line.slice(0, 107) + '…' : r.line;
@@ -261,7 +294,7 @@ if (isMain(import.meta.url)) {
     if (!lines.length) throw new Error('The lines file holds no ticket line.');
     // 2026-12-15 (owner, 1.5.0 item 8): a PR of a split task whose every line is set aside is a mistake, not a done PR.
     if (lines.every(l => droppedOf(l)) && lines.some(l => droppedOf(l).setAside)) throw new Error('Every ticket line is dropped or set aside for another PR: the current PR of this split task has no line to prove. Fix the map: node split.mjs --notes <dir> --current <k>, or --restore.');
-    if (lines.every(l => droppedOf(l))) throw new Error('Every ticket line is dropped: the task has no line left to prove.');
+    if (lines.every(l => droppedOf(l))) throw new Error('Every ticket line is dropped or left out: the task has no line left to prove.');
     const { text, missing } = report(lines, testFiles(path.resolve(o.repo), o.base));
     process.stdout.write(text + '\n');
     process.exitCode = missing ? 1 : 0;

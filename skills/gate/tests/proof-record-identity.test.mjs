@@ -471,11 +471,11 @@ test('a proof sent to the test machine: when the sync sent another tree than thi
   const other = rowsRepo();
   // This sync names HEAD's tree, while the working tree holds the uncommitted fix and its test.
   const moved = other.proof([ALLOW], ['--base', 'main', '--then-green'], remoteHome(other, "$(git rev-parse 'HEAD^{tree}')"), ['node', 'check.cjs', answer(CAUGHT_ROWS)]);
-  assert.equal(moved.status, 0, moved.stdout + moved.stderr);
-  assert.match(moved.stdout, /RED-PROOF: could not write the proof record — the working tree here \([0-9a-f]{12}\) is not the tree the sync sent \([0-9a-f]{12}\): a file changed while the proof was sent\. Run the proof again\./);
-  let [entry] = other.entries();
-  assert.equal(entry.ok, false);
-  assert.match(entry.reason, /is not the tree the sync sent/);
+  // 2026-12-20 (owner, 1.6.4 item 2): the proof stops there, before anything runs, and leaves no passing entry.
+  assert.equal(moved.status, 2, moved.stdout + moved.stderr);
+  assert.match(moved.stdout, /^RED-PROOF: the copy on pc-test is not this code \(tree [0-9a-f]{12} there, [0-9a-f]{12} here\): a file changed while the proof was sent\. Nothing ran; run the proof again\.$/m);
+  let entry;
+  assert.equal(other.entries().some((e) => e.ok), false);
   assert.equal(other.check().status, 1);
   // An answer with exit 0 that names no failing test: the entry lists no test, so it proves no check.
   const silent = rowsRepo();

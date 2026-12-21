@@ -591,11 +591,14 @@ function checkerViews(notesDir, list) {
   return views;
 }
 
-// The T lines of <notes>/lines.md: how many goals the task has.
-function goalCount(notesDir) {
+// The T lines of <notes>/lines.md: how many goals the task has. A heading, story, problem or background line Sanad left out
+// on its own (check-ticket-lines.mjs LEFT_OUT, 1.6.4 item 5; that file reaches this one, so its pattern is repeated here) is
+// no goal.
+const LEFT_OUT = /^T\d+\.\s+\[left out on its own: (?:heading|story|problem|background)\]/i;
+export function goalCount(notesDir) {
   const file = notesDir && path.join(notesDir, 'lines.md');
   if (!file || !isFile(file)) return null;
-  return fs.readFileSync(file, 'utf8').split(/\r?\n/).filter((l) => /^T\d+\.\s/.test(l)).length;
+  return fs.readFileSync(file, 'utf8').split(/\r?\n/).filter((l) => /^T\d+\.\s/.test(l) && !LEFT_OUT.test(l)).length;
 }
 
 // The REVIEW line of loop.md Step 3.5 item 7, counted: bugs = Blocker and Bug notes, fixed = those closed as fixed.
@@ -1153,6 +1156,7 @@ function runYesNo(o, out, err) {
   }
   const file = recordYesNo(o, yn);
   out(`YES/NO: ${yn.answer} — the owner's answer to "${yn.question}"${file ? ` (recorded in ${slash(file)})` : ' (not saved: the notes folder cannot be written)'}\n`);
+  if (yn.change) out(`CHANGE: the owner said yes with this change; apply it before going on: ${yn.change}\n`);
   return file ? 0 : 1;
 }
 
@@ -1335,7 +1339,22 @@ export function shortWordsRefusal(words, o = {}) {
   // 2026-12-16 (Codex review PR 113, family 28): a reply (short words, or a yes/no word such as "approved", quoted or not)
   // is an approval only as the owner's exact plain YES to Sanad's own question saved for this action (ask-yn --for o.for,
   // e.g. lines.mjs "drop-line T2"); else NOT SURE: refused, he is asked once more. Longer words stay as each tool had them.
-  if (!said || !isReplyWords(unquoted(said))) return '';
+  if (!said) return '';
+  // With `o.typed`, "Yes to all" or a yes with a change is a reply too: his yes to the question saved for this action (1.6.4).
+  // Third read of PR 118: a bare "Yes to all" is a reply for every tool, not only with `o.typed`: one-job.mjs --keep takes it
+  // only as the yes to the question saved for keeping one job.
+  const lead = leadingYes(said);
+  if (!isReplyWords(unquoted(said)) && !(lead && (o.typed || lead.change === ''))) {
+    // 2026-12-20 (Codex attack on PR 118): longer words were never checked, so a ticket line could be dropped with words the
+    // owner never typed. `o.typed` (lines.mjs --drop): whole sentences he typed, and never a yes that turns ("Yes, but ...").
+    // Third read of PR 118: "Yes, but split it." kept one job (one-job.mjs --keep): a yes that turns approves nothing, typed or not.
+    if (opensWithYes(said) && !leadingYes(said)) return `"${said}" opens with a yes and then turns or asks to wait: it approves nothing; ask the owner once more, with a question he can answer with one plain yes`;
+    if (!o.typed) return '';
+    if (TURNS_ANYWHERE.test(said.replace(/[‘’ʼ]/g, "'"))) return `"${said}" holds a word that turns or keeps ("but", "not", "keep"…): not sure — ask the owner once more, with a question he can answer with one plain yes`;
+    if (opensWithYes(said)) return `"${said}" is a yes with more words, no plain yes: ask the owner once more, with a question he can answer with one plain yes`;
+    // Whole sentences: "drop the drafts rule." out of "Please do not drop the drafts rule." says the opposite (second read).
+    return ownerSaid(words, o, true) === true ? '' : `"${said}" is not in any message the owner typed in this session (or the session log cannot be read): only his own words count`;
+  }
   const yn = ownerApproval(words, o, o.for ?? '');
   if (yn.ok) { recordYesNo(o, yn); return ''; }
   const what = said.length < MIN_WORDS ? `is under ${MIN_WORDS} characters` : 'is a plain yes/no word';
@@ -1609,6 +1628,51 @@ export const YES_NO_FILE = 'yes-no.json';
 export const YES_ANSWERS = Object.freeze(['yes', 'go', 'go ahead', 'approve', 'approved', 'ok', 'okay', 'نعم', 'موافق', 'تم', 'تمام', 'اعتمد']);
 export const NO_ANSWERS = Object.freeze(['no', 'nope', 'not now', 'not yet', 'wait', 'stop', 'لا', 'ليس الآن', 'انتظر', 'توقف']);
 const plainReply = (s) => String(s ?? '').replace(/\s+/g, ' ').trim().replace(/[\s.!،]+$/u, '').toLowerCase();
+// 2026-12-20 (owner, 1.6.4 item 6): "a yes inside a sentence ("Yes to all, with one change: ...") counts as yes." A reply
+// that opens with a clear yes (yes, yes to all, go, go ahead, approve, approved, نعم, موافق, اعتمد; "ok", "okay", "تم" and
+// "تمام" are too loose to open a sentence) and then a , : ; . or a dash, is a yes, and what follows is the owner's change,
+// kept with the answer. A rest that opens with but, wait, stop, no, not, however, except, unless, لكن, بس, انتظر, لا or
+// توقف is no yes: not sure, as before. Which rule wins: this one over "exactly one plain yes ... alone" (2026-12-16, family
+// 28) for every saved question but a push, publish, merge, release or ship one (PUSH_QUESTION; a deploy is a publish).
+// 2026-12-20 (owner, from the live try of 1.6.4): "a "Yes to all" reply, with or without a change, also drops those lines.
+// Keep the plain-yes rule only for push, publish, merge, release and ship." So "yes to all" alone is a yes too (YES_TO_ALL,
+// a change of ''): the plan itself asks for it ("Reply yes to all"), and no list held it.
+const YES_TO_ALL = /^(?:yes\s+to\s+(?:all|everything|both)|نعم\s+(?:للكل|للجميع|على\s+الكل)|موافق\s+(?:على\s+الكل|على\s+الجميع))[\s.!،]*$/iu;
+const YES_OPEN = '(?:yes(?:\\s+to\\s+(?:all|everything|both))?|go(?:\\s+ahead)?|approve|approved|نعم(?:\\s+(?:للكل|للجميع|على\\s+الكل))?|موافق(?:\\s+(?:على\\s+الكل|على\\s+الجميع))?|اعتمد)';
+const LEAD_YES = new RegExp(`^${YES_OPEN}\\s*(?:[,:;.،؛]|\\s[-–—])\\s*(.+)$`, 'iu');
+// The same opening with any sign after the yes ("Yes! Keep it local."): more words than a yes, so no push order.
+const YES_MORE = new RegExp(`^${YES_OPEN}\\s*[^\\p{L}\\p{N}\\s'’-].*[\\p{L}\\p{N}]`, 'iu');
+// Third read of PR 118: "Yes to all but do not push." has no sign after the yes. A yes word (not "go", which opens a push
+// order such as "go ahead and push it") with any more words after it is more than a yes too.
+const YES_WORDS = /^(?:yes|approved?|نعم|موافق|اعتمد)(?![\p{L}\p{N}]).*[\p{L}\p{N}]/iu;
+const LEAD_TURN = /^(?:but|wait|stop|no|not|nope|however|except|unless|don'?t|do not|لكن|بس|انتظر|لا|توقف|ما عدا|إلا|الا)(?![\p{L}\p{N}])/iu;
+// 2026-12-20 (Codex review of PR 118): "Yes, please don't start yet." is no go: a rest that asks to wait anywhere in it is not sure.
+// The second read: "Yes, please stop until I review it." passed. So stop, wait, pause, hold or until anywhere asks once more,
+// also when it only names a value ("a wait time of 10 seconds"): one more question is safer than a wrong start.
+const LEAD_HOLD = /(?<![\p{L}\p{N}])(?:wait|stop|pause|hold|until|not yet|not now|(?:don't|do not) (?:start|begin|go|proceed|run|build|do (?:it|that|this|any))|انتظر|توقف|ليس الآن|لا تبدأ)(?![\p{L}\p{N}])/iu;
+// Third read of PR 118: "emergency" holds "merge", so merge counts only as a word of its own; push, publish, release and
+// deploy count inside a word too ("republish", last read).
+export const PUSH_QUESTION = /push|publish|releas|deploy|\bmerg(?:e|es|ed|ing)\b|\bship(?:s|ped|ping)?\b|نشر|أنشر|دمج|أدمج|إصدار/i;
+// Last read of PR 118: "Go ahead but do not push." was saved as a push order, and "OK, but keep T2." dropped T2. A typed
+// sentence for a push or for dropping a ticket line counts only with no word that turns or holds anywhere in it; else the
+// owner is asked once more. "leave" and "اترك" are not on the list: "leave the drafts rule for now" is how a drop is said.
+export const TURNS_ANYWHERE = /(?<![\p{L}\p{N}])(?:but|not|no|never|don'?t|do not|except|unless|wait|stop|hold|until|keep|لا|لكن|بس|انتظر|ليس|توقف|أبق|ابق)(?![\p{L}\p{N}])/iu;
+// Arabic words that push, but also pay, raise and ship goods ("صفحة الدفع", the payment page): a push word only in a question
+// saved for no action of its own.
+const PUSH_MAYBE = /دفع|رفع|شحن/;
+/** True when the words are a yes with more words after it ("Yes, but wait", "Yes, with one change: ..."), so no plain yes. */
+export const opensWithYes = (words) => [LEAD_YES, YES_TO_ALL, YES_MORE, YES_WORDS].some((re) => re.test(String(words ?? '').replace(/["“”]/g, '').replace(/\s+/g, ' ').trim()));
+/** { change } when the reply is "yes to all" ('' for no change), or opens with a clear yes and a separator and goes on with
+ *  no turn-down; null otherwise. */
+export function leadingYes(words) {
+  const said = String(words ?? '').replace(/\s+/g, ' ').trim();
+  if (YES_TO_ALL.test(said)) return { change: '' };
+  const m = LEAD_YES.exec(said);
+  if (!m) return null;
+  // One closing mark goes; ".." and "..." are the owner's own words ("set the path to ..").
+  const change = m[1].replace(/(?<![.!،])[.!،]$/u, '').trim(), read = change.replace(/[‘’ʼ]/g, "'");
+  return !/[\p{L}\p{N}]/u.test(change) || LEAD_TURN.test(read) || LEAD_HOLD.test(read) ? null : { change };
+}
 /** 'yes' or 'no' when the whole words are one entry of the fixed lists; '' otherwise. */
 export function yesNoOf(words) {
   const said = plainReply(words);
@@ -1647,8 +1711,10 @@ export const ANY_FOR = Symbol('any action');
 export function yesNoAnswer(words, o = {}, forWhat = '') {
   // 2026-12-16 (owner, 1.5.0 item 29, restored): a yes or no with its end mark ("Go.", "Yes.", "تم،") is a plain yes or
   // no again (yesNoOf); the words given must still be his whole newest typed message, exactly (below).
-  const answer = yesNoOf(words);
-  if (!answer) return { ok: false, why: `"${oneLine(words || '').slice(0, 80)}" is not exactly one plain yes or no of the fixed lists, alone (${YES_ANSWERS.join(', ')} / ${NO_ANSWERS.join(', ')})` };
+  // 1.6.4 item 6: a reply that opens with a clear yes and goes on with a change is a yes (leadingYes), never for a push.
+  const lead = yesNoOf(words) ? null : leadingYes(words);
+  const answer = yesNoOf(words) || (lead ? 'yes' : '');
+  if (!answer) return { ok: false, why: `"${oneLine(words || '').slice(0, 80)}" is not exactly one plain yes or no of the fixed lists, alone (${YES_ANSWERS.join(', ')} / ${NO_ANSWERS.join(', ')}), nor a clear yes followed by a change ("Yes to all, with one change: ...")` };
   const notesDir = yesNoFolder(o);
   const all = notesDir ? readYesNo(notesDir).asked : [], asked = all[all.length - 1];
   if (!asked) return { ok: false, why: `no yes/no question of Sanad is saved${notesDir ? ` in ${slash(notesDir)}` : ' (no notes folder)'}: save it with ask-yn just before asking` };
@@ -1658,7 +1724,9 @@ export function yesNoAnswer(words, o = {}, forWhat = '') {
   if (r === null) return { ok: false, why: 'no session log of the owner\'s messages can be read' };
   const savedFor = String(asked.for || '');
   if (forWhat !== ANY_FOR && savedFor !== forWhat) return { ok: false, why: `the saved question "${asked.question}" is for "${savedFor}", not for "${forWhat}" (ask-yn --for)` };
-  if (!r.newest || String(r.newest.text).trim() !== String(words).trim()) return { ok: false, why: `"${oneLine(words)}" is not, exactly, the owner's whole newest typed message` };
+  if (lead && (PUSH_QUESTION.test(savedFor) || PUSH_QUESTION.test(String(asked.question)) || (!savedFor && PUSH_MAYBE.test(String(asked.question))))) return { ok: false, why: `a yes with more words ("${oneLine(words).slice(0, 80)}") is no plain yes to a push, publish, merge or release question: those keep the exact plain yes` };
+  // Third read of PR 118: a reply on two lines, given on one line (lines.mjs --go), is the same words.
+  if (!r.newest || oneLine(r.newest.text) !== oneLine(words)) return { ok: false, why: `"${oneLine(words)}" is not, exactly, the owner's whole newest typed message` };
   const lastLine = oneLine(String(r.newest.asked || '').split(/\r?\n/).filter((l) => l.trim()).pop() || '');
   if (lastLine !== oneLine(asked.question)) return { ok: false, why: `the last line of Sanad's message right before his reply is not the saved question "${asked.question}"` };
   const savedAt = Date.parse(String(asked.at || '')), { prevAt, at } = r.newest;
@@ -1666,8 +1734,10 @@ export function yesNoAnswer(words, o = {}, forWhat = '') {
   // --gate saves its push question, then the builder saves the one he asks in the owner's language); only a question saved
   // for another action since his message before is a conflict.
   if (!(prevAt < savedAt && savedAt < at) || all.some((a) => !(Date.parse(String(a.at || '')) <= prevAt) && String(a.for || '') !== savedFor)) return { ok: false, why: `the saved question "${asked.question}" is not the one question saved after his message before and strictly before his reply` };
-  if (r.newest.dialogs || r.newest.later || r.newest.unreadable) return { ok: false, why: 'a question dialog came before his reply, or Sanad wrote after it, or a later log line cannot be read' };
-  return { ok: true, question: asked.question, for: savedFor, answer, words: String(words).trim() };
+  // 2026-12-20 (live try of 1.6.4): `o.saidAfter` (lines.mjs --go): Sanad's own progress line after the reply ("I start now")
+  // takes nothing from it: it is still the owner's newest message, right after the saved question. A dialog after it does.
+  if (r.newest.dialogs || (o.saidAfter ? r.newest.dialogLater : r.newest.later) || r.newest.unreadable) return { ok: false, why: 'a question dialog came before his reply, or Sanad wrote after it, or a later log line cannot be read' };
+  return { ok: true, question: asked.question, for: savedFor, answer, words: String(words).trim(), ...(lead ? { change: lead.change } : {}) };
 }
 // 2026-12-16 (Codex review PR 113, family 28): a reply (under MIN_WORDS characters, or a yes/no list entry as "approved")
 // is an approval only as his plain YES to Sanad's own saved question (yesNoAnswer); a "no" never is.
@@ -1691,7 +1761,7 @@ export function recordYesNo(o, yn) {
   if (!yn || !yn.ok || !notesDir) return '';
   try {
     const record = readYesNo(notesDir);
-    record.answers.push({ question: yn.question, ...(yn.for ? { for: yn.for } : {}), answer: yn.answer, words: yn.words, at: new Date().toISOString() });
+    record.answers.push({ question: yn.question, ...(yn.for ? { for: yn.for } : {}), answer: yn.answer, words: yn.words, ...(yn.change ? { change: yn.change } : {}), at: new Date().toISOString() });
     writeYesNo(notesDir, record);
     return path.join(notesDir, YES_NO_FILE);
   } catch { return ''; }
@@ -1708,12 +1778,25 @@ async function runDecide(o, out, err) {
   if (o.why !== undefined) throw usage('--why is for --kind mine only');
   if (!words) throw usage('decide needs --words "<the owner\'s exact words>"');
   if (o.kind === 'note' && !o.for) throw usage('--kind note needs --for N<n>[,N<n>]: the notes the words answer');
+  // 2026-12-20 (Codex attack on PR 118): "Yes, with one change." was saved as a push order, though yes-no refused it.
+  if (o.kind === 'push-now' && yesNoOf(words) === '' && (opensWithYes(words) || TURNS_ANYWHERE.test(words.replace(/[‘’ʼ]/g, "'")))) {
+    err(`REFUSED: "${words}" is a yes with more words: a push keeps the exact plain yes\nNOT SURE: ask the owner once more, with the question as the last line of your message (ask-yn --for "push-now" first)\nNOTES: no decision written\n`);
+    return 1;
+  }
+  // 2026-12-20 (second read of PR 118): "Yes, do not start yet." was refused by yes-no and saved here as the design choice.
+  if (['design', 'one-job'].includes(o.kind) && opensWithYes(words) && yesNoOf(words) === '' && !leadingYes(words)) {
+    err(`REFUSED: "${words}" opens with a yes and then turns or asks to wait: it decides nothing\nNOT SURE: ask the owner once more, with the question as the last line of your message (ask-yn --for "${o.kind}" first)\nNOTES: no decision written\n`);
+    return 1;
+  }
   let checked = false, endListOnly = false;
   const list = o.for ? readNotes(o) : null, targets = list ? resolveTargets(o.for, list) : [];
   // 2026-12-16 (Codex review PR 113, family 28): a reply is a decision only as the owner's exact plain YES to the question
   // saved for it (ask-yn --for "<kind>[ N1,N2]"), quoted or not; longer words keep each kind's own check below.
   const forWhat = `${o.kind}${targets.length ? ' ' + targets.map((n) => 'N' + n).join(',') : ''}`;
-  const reply = isReplyWords(unquoted(words));
+  // Third read of PR 118: a bare "Yes to all" answers a question, so it counts only for the one saved for this kind; it was
+  // saved for keeping one job though the question was the plan's. A yes with words of its own ("Yes, include it") keeps the
+  // typed-words check below, as before.
+  const reply = isReplyWords(unquoted(words)) || (leadingYes(words) || {}).change === '';
   // 2026-12-16 (owner, 1.5.0 item 29): the design choice is asked inside the plan (one stop), so his short yes to the plan's
   // question (plan-stop.mjs saves it for the plan) also picks the design the plan recommends.
   const approve = (w) => ownerApproval(String(o.words), { ...o, notes: notesDir }, w);

@@ -181,6 +181,15 @@ if [ "$mode" = project ]; then
 fi
 fetch_twice "git fetch" "cd /d \"$rrepo\" && git fetch -q origin" || { echo "FAILED: git fetch on $host"; exit 1; }
 base=$(git -C "$top" merge-base "origin/$integ" "$commit" 2>/dev/null || true)
+# 2026-12-20 (owner, 1.6.4 item 2): "Copy must be proven. Before any run on pc2, check that pc2 holds exactly the local tree
+# (same tree id), including a base commit pc2 does not have yet (send what is missing). If the copy fails or differs, stop
+# that run and say so in one line." A bundle from the base on needs the base there; when the second PC does not have it
+# (its clone fetched another remote, or the base is not on its origin yet), the bundle carries the whole history of the
+# commit instead, so the fetch there never fails for a missing base. The tree check below still decides (TREE / FAILED).
+if [ -n "$base" ]; then
+  has=$(ssh_q "cd /d \"$rrepo\" && git cat-file -t $base" 2>/dev/null | tr -d '\r' | tail -1)
+  if [ "$has" != commit ]; then echo "BASE: $host does not have the base commit ${base:0:12}; the copy sends the whole history it needs"; base=""; fi
+fi
 ref="refs/sanad/remote-run"
 git -C "$top" update-ref "$ref" "$commit"
 if [ -n "$base" ] && [ "$base" != "$commit" ]; then range="$base..$ref"; else range="$ref"; fi
@@ -201,6 +210,13 @@ else
   # or installed. Its lines (TASK-FOLDER, PACKAGES, FAILED) are shown; TREE is checked; TASK names the other folders.
   tool="$rrepo/.git/sanad-task-folder.mjs"
   scp -q -o BatchMode=yes ${via[@]+"${via[@]}"} "$here/task-folder.mjs" "$host:$tool" || { echo "FAILED: copy task-folder.mjs to $host"; exit 1; }
+  # 2026-12-20 (owner, 1.6.4 item 8): "Start each pc2 job with its whole process tree at above-normal priority." The run
+  # tool (raised-run.mjs) and the files it imports go to <clone>/.git/sanad-run/ there on every sync, so evidence.mjs and
+  # pre-review.mjs can start each run through it. The list is raised-run.mjs raisedTools() (a test keeps the two equal).
+  # scp reads "C:/..." as a host name, so it copies by file name from inside the folder (as the proof does).
+  run_dir="$rrepo/.git/sanad-run"
+  ssh_q "if not exist \"${run_dir//\//\\}\" mkdir \"${run_dir//\//\\}\"" >/dev/null 2>&1
+  ( cd "$here/../../skills/gate/scripts" && scp -q -o BatchMode=yes ${via[@]+"${via[@]}"} raised-run.mjs win-job.mjs win-command.mjs git-bash.mjs "$host:$run_dir/" ) || { echo "FAILED: copy the run tools (raised-run.mjs) to $host"; exit 1; }
   run_tool() { ssh_q "cd /d \"$rrepo\" && \"$rnode\" \"$tool\" $*" 2>&1 | tr -d '\r'; }
   out=$(run_tool prepare --project "\"$rrepo\"" --folder "\"$tdir\"" --name "$tname" --commit "$commit" --owner "\"$top\"" --machine "\"$tmach\"")
   printf '%s\n' "$out" | grep -E '^(TASK-FOLDER|PACKAGES|FAILED)' || true
@@ -209,7 +225,9 @@ else
 fi
 echo "SYNCED $host:$target $commit tree $tree"
 [ ${#via[@]} -eq 0 ] || echo "VIA ${via[1]#HostName=} (the name $host did not answer; this address did)"
-echo "Run there: ssh ${via[@]+"${via[@]} "}$host \"cd /d $target\\<subfolder> && <command>\""
+# 1.6.4 item 1 ("test, build and remote-run output goes to a log file; only a short summary comes back"): the run there goes
+# through the evidence helper, whose output stays in its log, never as a bare ssh whose whole output lands in the session.
+echo "Run there only through the evidence helper (its output goes to its log; a short summary comes back), never a bare ssh: ssh ${via[@]+"${via[@]} "}$host \"cd /d $target\\<subfolder> && <command>\""
 # 2026-12-06 (owner, part 2): a task folder whose work folder here is gone (or that this work folder left for another
 # branch) is removed; only one the tool made, one line each. A removal that fails is said and changes nothing above.
 if [ "$mode" = task ]; then

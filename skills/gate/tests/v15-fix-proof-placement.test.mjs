@@ -71,15 +71,24 @@ test('[F54] under the test runner a PC\'s load is the stand-in, never the real o
   }
 });
 
-test('[F54] a busy second PC sends the proof to this PC before any sync, with one PLACED line kept in its run record', () => {
+// 1.6.4 item 3: a busy second PC that answers takes the proof; only one that does not answer sends it here.
+test('[F54, 1.6.4 item 3] a second PC that does not answer sends the proof to this PC before any sync, with one PLACED line kept in its run record', () => {
   const f = setup();
-  const r = f.run({ SANAD_TEST_LOAD_THERE: '95', SANAD_TEST_LOAD_HERE: '10' });
+  const r = f.run({ SANAD_TEST_LOAD_THERE: 'none', SANAD_TEST_LOAD_HERE: '10' });
   const out = r.stdout + r.stderr;
-  assert.match(out, /^RED-PROOF: PLACED: this PC — pc-test is busy \(CPU 95%\); this PC has room$/m, out);
+  assert.match(out, /^RED-PROOF: PLACED: this PC — pc-test does not answer; this PC has room$/m, out);
   assert.equal(f.synced(), false, 'the second PC was synced although the proof was placed here');
   const rec = f.records();
   assert.equal(rec.length, 1, out);
-  assert.equal(rec[0].placed, 'this PC — pc-test is busy (CPU 95%); this PC has room');
+  assert.equal(rec[0].placed, 'this PC — pc-test does not answer; this PC has room');
+});
+
+test('[1.6.4 item 3] a busy second PC that answers still gets the proof, beside its other runs', () => {
+  const f = setup();
+  const r = f.run({ SANAD_TEST_LOAD_THERE: '95', SANAD_TEST_LOAD_HERE: '10' });
+  const out = r.stdout + r.stderr;
+  assert.match(out, /^RED-PROOF: PLACED: pc-test — pc-test is busy \(CPU 95%\), and it answers, so the run goes there beside the others/m, out);
+  assert.equal(f.synced(), true, 'the proof placed on the second PC never reached its sync');
 });
 
 test('[F54] a second PC that is not busy gets the proof, and the PLACED line says why', () => {

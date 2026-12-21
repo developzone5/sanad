@@ -88,9 +88,11 @@ import { noBreakPlan, SMALL_ADVICE } from './siblings.mjs';
 import { holdToLimit, heldLine, workerArgs } from './cores.mjs';
 import { MAX_LINES as ONE_JOB_LINES, MAX_FILES as ONE_JOB_FILES } from './one-job.mjs';
 import { holdTestMachine, THIS_PC } from './test-machine-lock.mjs';
-import { placeRun, waitHere } from './place-run.mjs';
+import { loadThere, placeRun, waitHere } from './place-run.mjs';
 import { cmdShellLine, lineCommand, lineStop } from './win-command.mjs';
 import { spawnInJob, spawnLineInJob } from './win-job.mjs';
+import { raisedLine, raisedTool } from './raised-run.mjs';   // 1.6.4 item 8: a check on a Windows second PC, raised there
+import { shortSummary, SHORT_LINES } from './run-summary.mjs';   // 1.6.4 item 1: a long output goes to a log
 import { ticketRule, ticketTextOf } from './check-commits.mjs';
 import { taskDirOf } from './notes-dir.mjs';
 // The task's own folder on the test machine (2026-12-06). A copy of this file without the remote tools beside it has no
@@ -145,7 +147,11 @@ export function allChangedPaths(repo, base, set = changeSet(repo, base)) {
 
 // The build-info file of one type check: one per package folder and config, outside the repo. The gate's own type
 // check names the same file, so it also reads only what changed.
-const tscInfoName = (where, config) => 'sanad-tsc-' + crypto.createHash('sha1').update(String(where).toLowerCase() + config).digest('hex').slice(0, 12) + '.tsbuildinfo';
+// The last word of a check for the second PC may be { tempFile: <name> }: a file in that PC's temp folder (second read of PR
+// 118: the type check's cache went to a folder named "%TEMP%" in the code). On Windows it is written as "%TEMP%\<name>",
+// in quotes, after the line's other words were made literal: a temp folder with a space stays one word, and no file name
+// of the change is ever read as it (third read: a text placeholder rewrote a file named like it).
+const tscInfoName =(where, config) => 'sanad-tsc-' + crypto.createHash('sha1').update(String(where).toLowerCase() + config).digest('hex').slice(0, 12) + '.tsbuildinfo';
 export function tscInfoFile(pkg, config) {
   return path.join(os.tmpdir(), tscInfoName(pkg, config));
 }
@@ -242,9 +248,10 @@ function lists(pkg, tool) {
 // The test machine and this work folder's own folder there (git config sanad.remoteHost, sanad.remoteRepo,
 // sanad.remoteNode; 2026-12-06: the task folder beside the clone, task-folder.mjs), or null when one of the two is not set
 // or the owner did not ask for the second PC in this task (2026-12-11, second-pc.mjs).
-export function remoteOf(repo) {
-  const t = taskOf(repo);
-  return t ? { host: t.host, repo: t.folder, node: t.node } : null;
+// 2026-12-20 (Codex review of PR 118): `notes` names the task whose "not on pc2" counts (--notes), when it holds a task.
+export function remoteOf(repo, notes = '') {
+  const t = taskOf(repo, notes && fs.existsSync(path.join(notes, 'task.json')) ? { notes } : undefined);
+  return t ? { host: t.host, repo: t.folder, node: t.node, project: t.project } : null;
 }
 
 // One command in a folder of the clone on the test machine, as the line its shell runs. `more`: commands that run after
@@ -260,7 +267,15 @@ function remoteLine(remote, rel, words, ...more) {
   // A command given as one string (a build named in sanad.build) goes to the shell as written: its `&&` must stay `&&`.
   // 2026-12-13 (Codex re-check r2, PR 110 F5): on a Windows clone cmd.exe dropped its ^ and expanded "%OS%"; a line with
   // no operator now keeps its words literal there (win-command.mjs cmdShellLine), as the same build does here.
-  const cmds = [words, ...more].map((w) => (typeof w === 'string' ? (windows ? cmdShellLine(w) : w) : w.map(q).join(' '))).join(' && ');
+  // 2026-12-20 (Codex attack on PR 118): a changed file named `%OS%.js` was checked as `Windows_NT.js`; the words of every
+  // command are literal now, a file's name too.
+  const one = (w) => {
+    if (typeof w === 'string') return windows ? cmdShellLine(w) : w;
+    const last = w[w.length - 1], temp = last && typeof last === 'object' ? String(last.tempFile) : '';
+    const line = (temp ? w.slice(0, -1) : w).map(q).join(' '), literal = windows ? cmdShellLine(line) : line;
+    return temp ? `${literal} ${windows ? `"%TEMP%\\${temp}"` : `/tmp/${temp}`}` : literal;
+  };
+  const cmds = [words, ...more].map(one).join(' && ');
   return windows ? `${first}cd /d ${q(dir.replace(/\//g, '\\'))} && ${cmds}` : `${first}cd '${dir}' && ${cmds}`;
 }
 
@@ -306,7 +321,7 @@ export function planChecks({ repo, base, was, lines, check, places, siblings, no
   if (smallBreaks) breaks = null;
   const files = changedFiles(repo, base, set);
   const checks = [];
-  if (remote === undefined) remote = remoteOf(repo);
+  if (remote === undefined) remote = remoteOf(repo, notes);
   const byPackage = new Map();
   for (const f of files.filter(f => SCRIPT.test(f))) {
     const pkg = packageOf(repo, f);
@@ -322,6 +337,7 @@ export function planChecks({ repo, base, was, lines, check, places, siblings, no
     const localName = `${kind} ${name}${detail ? ` (${detail})` : ''}`;
     if (remote) {
       checks.push({ name: `${kind} ${name} (${[detail, `on ${remote.host}`].filter(Boolean).join(', ')})`, kind, ...(stack ? { stack } : {}), cmd: 'ssh', args: sshArgs(remote, remoteLine(remote, rel, words, ...more)), cwd: repo, remote: true,
+        ...(remote.project ? { raise: { node: remote.node, project: remote.project } } : {}),
         ...(serial ? { serial: serial.there } : {}), ...(local ? { local: { ...local, name: localName, ...(stack ? { stack } : {}), ...(serial ? { serial: serial.here } : {}) } } : {}) });
     } else if (local) checks.push({ ...local, name: localName, ...(stack ? { stack } : {}), ...(serial ? { serial: serial.here } : {}) });
     else checks.push({ name: localName, notRun: owedWhy });
@@ -347,7 +363,7 @@ export function planChecks({ repo, base, was, lines, check, places, siblings, no
         const hereInfo = tscInfoName(pkg, config), thereInfo = remote ? tscInfoName(remote.repo + '/' + name, config) : '';
         const typesHere = fs.existsSync(tsc) ? { cmd: node, args: [tsc, '-p', config, '--noEmit', '--incremental', '--tsBuildInfoFile', tscInfoFile(pkg, config)], cwd: pkg } : null;
         place({ kind: 'types', stack: 'js', name, detail: label, rel: name, local: typesHere, owedWhy, serial: { here: 'one-' + hereInfo, there: 'one-' + thereInfo },
-          words: [remote?.node, 'node_modules/typescript/bin/tsc', '-p', config, '--noEmit', '--incremental', '--tsBuildInfoFile', (remote && /^[A-Za-z]:\//.test(remote.repo) ? '%TEMP%\\' : '/tmp/') + thereInfo] });
+          words: [remote?.node, 'node_modules/typescript/bin/tsc', '-p', config, '--noEmit', '--incremental', '--tsBuildInfoFile', { tempFile: thereInfo }] });
       }
     }
   }
@@ -542,7 +558,8 @@ async function syncRemote(repo, remote, say = () => {}, place = placeRun) {
   const p = await place({ host: remote.host, sshArgs: sshArgs(remote, '').slice(0, -1), windows: /^[A-Za-z]:\//.test(remote.repo), cwd: repo, say });
   say(`  PLACED: ${p.line}`);
   // Round 4 (r4 f4): neither PC had room until the limit: nothing that would go there runs, here neither (`stop`).
-  if (p.where !== 'there') return { ok: false, text: p.why, placed: p.line, ...(p.where === 'none' ? { stop: true } : { roomChecked: true }) };
+  // 1.6.4 item 3: placeRun sends a run here only when the second PC does not answer, so a run placed here is a "down" one.
+  if (p.where !== 'there') return { ok: false, text: p.why, placed: p.line, ...(p.where === 'none' ? { stop: true } : { roomChecked: true, down: true }) };
   // 2026-11-19: not a blocking call any more. The checks that run here start and print while the sync runs;
   // only the checks on the test machine wait for it.
   return new Promise(resolve => {
@@ -551,7 +568,11 @@ async function syncRemote(repo, remote, say = () => {}, place = placeRun) {
       const via = /^VIA (\S+)/m.exec(out);
       const text = synced ? '' : (out.split(/\r?\n/).find(l => l.trim()) || 'the sync printed nothing').trim();
       // Round 4 (r4 f6): a failed sync sends the checks here, so the record names this PC and why.
-      resolve({ ...(synced ? { ok: true, tree: synced[1], via: via ? via[1] : '' } : { ok: false, text }), placed: synced ? p.line : `this PC — ${remote.host} could not be used (${text})` });
+      // 2026-12-20 (owner, 1.6.4 items 2 and 3): "If the copy fails or differs, stop that run and say so in one line ...
+      // When pc2 is reachable, no build, package install or test runs on the main PC." Only a second PC that does not
+      // answer (REMOTE-DOWN) or is not there (NO-REMOTE) sends the checks here (`down`); any other failed copy stops them.
+      const down = !synced && /^(?:REMOTE-DOWN|NO-REMOTE)\b/m.test(out);
+      resolve({ ...(synced ? { ok: true, tree: synced[1], via: via ? via[1] : '' } : { ok: false, text, down }), placed: synced ? p.line : down ? `this PC — ${remote.host} could not be used (${text})` : `nowhere — the copy to ${remote.host} failed (${text})` });
     };
     let out = '', child;
     // 2026-12-10 (plugin PR): the plugin's own script, never the home folder's; SANAD_REMOTE_DIR names stand-ins (tests).
@@ -580,6 +601,7 @@ export const SERVICES_HOLD_MINUTES = Math.ceil((SYNC_LIMIT_MS + TURN_WAIT_MS + R
 // A run on the test machine that gave no answer about the code: the connection was lost (ssh's own exit 255), or the
 // clone there lacks the tool (a package or a .NET tool that is not installed in it). '' for any other answer.
 // A build's own failure is never read as a missing tool: only a lost connection sends it here (review, 2026-12-06).
+const answersNow = (c) => loadThere(c.args.slice(0, -1), { windows: true, ssh: c.cmd }).answered;
 export function lostThere(r, kind = '') {
   if (!r || r.code === 0) return '';
   if (r.code === 255) return 'the connection was lost (ssh exit 255)';
@@ -591,12 +613,36 @@ export function lostThere(r, kind = '') {
 
 // 2026-12-18 (owner): a build for a Windows second PC that names bash gets Git's own bash there (git-bash.mjs bashThere).
 // No Git Bash there: a failed check with that line. No answer: ssh's own 255, as for every lost connection (lostThere).
+// 2026-12-20 (Codex attack on PR 118): "A result from another tree never counts." After a check there passed, one more look
+// reads the tree its folder holds, so a pass on code another run put there meanwhile is a failure. `check.tree`: the tree
+// the sync sent. Not the same ssh line: in "a || b && look" the look is skipped when a passes.
+const TREE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+export function treeHeld(check, r, held, changed = []) {
+  if (held === check.tree && !changed.length) return r;
+  if (held === check.tree) return { ...r, code: 1, out: `NOT COUNTED: this check changed files of the code in the folder there (${changed.slice(0, 3).join(', ')}${changed.length > 3 ? ` and ${changed.length - 3} more` : ''}), so its pass is not for the code that was sent: commit what it writes, or keep it out of git\n${r.out || ''}` };
+  return { ...r, code: 1, out: `NOT COUNTED: the code in the folder there ${held ? `changed while this check ran (tree ${held.slice(0, 12)}` : 'could not be read after this check (no tree'}, ${check.tree.slice(0, 12)} was sent): run pre-review again\n${r.out || ''}` };
+}
 async function runOne(check) {
+  const r = await runThere(check);
+  if (!check.remote || check.notRun || !check.tree || r.code !== 0) return r;
+  const cd = /(?:^|&& )(cd (?:\/d (?:"[^"]*"|[^\s"&]+)|'[^']*')) && /.exec(String(check.args[check.args.length - 1]));
+  if (!cd) return treeHeld(check, r, '');
+  // A tracked file the check itself changed there counts too, as evidence.mjs reads it: the pass is not for this code.
+  const look = await startCheck({ ...check, args: [...check.args.slice(0, -1), `${cd[1]} && git rev-parse HEAD: && git diff HEAD --name-only`] });
+  const said = String(look.out || '').split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !/^warning: /.test(l)), at = said.findIndex((l) => TREE.test(l));
+  return treeHeld(check, r, look.code === 0 && at >= 0 ? said[at] : '', at >= 0 ? said.slice(at + 1) : []);
+}
+async function runThere(check) {
   const line = check.remote && !check.notRun ? String(check.args[check.args.length - 1]) : '';
   if (!/(?:^|&& )cd \/d /.test(line)) return startCheck(check);
   const there = await bashThere(line, { ssh: check.cmd, head: check.args.slice(0, -1), cwd: check.cwd });
   if (there.lost || there.why) return { ...check, code: there.lost ? 255 : 1, out: there.why || `no answer (${there.lost})`, ms: 0 };
-  return startCheck(there.line === line ? check : { ...check, args: [...check.args.slice(0, -1), there.line] });
+  // 2026-12-20 (owner, 1.6.4 item 8): the check runs there with its whole process tree at above-normal priority
+  // (raised-run.mjs on a Windows second PC); the check's own name, key and record are unchanged.
+  const raised = check.raise ? raisedLine(there.line, check.raise) : there.line;
+  const r = await startCheck(raised === line ? check : { ...check, args: [...check.args.slice(0, -1), raised] });
+  // Too long for cmd.exe once wrapped: it ran at normal priority, and its output says so.
+  return check.raise && raised === there.line && raisedTool(check.raise.project) ? { ...r, out: `PRIORITY: normal, the line is too long to be raised\n${r.out}` } : r;
 }
 function startCheck(check) {
   return new Promise(resolve => {
@@ -631,7 +677,7 @@ function startCheck(check) {
 
 // 2026-11-12 (audit C14): a failing check showed only its last 12 lines, so a ✗ or GAP line above them was
 // lost. Every line that names a problem is shown, plus the last 12 lines, each once, in their own order.
-const PROBLEM = /^(?:✗|GAP|BUG|UNTAGGED|UNPROVEN|NOT PROVEN|NO EVIDENCE|NOT RUN|OPEN)/;
+const PROBLEM = /^(?:✗|GAP|BUG|UNTAGGED|UNPROVEN|NOT PROVEN|NO EVIDENCE|NOT RUN|NOT COUNTED|OPEN)/;
 export function failureLines(text) {
   const keep = new Set(text.flatMap((l, i) => (PROBLEM.test(l.trim()) ? [i] : [])));
   for (let i = Math.max(0, text.length - 12); i < text.length; i++) keep.add(i);
@@ -750,13 +796,36 @@ export function buildWorkers(c, held, say = () => {}) {
 }
 
 // One result as its printed lines: the ✓ or ✗ line, then what it shows.
-function resultLines(r) {
+// The whole output of a failed check, in Sanad's state folder (never the repository), and the short lines shown for it.
+export const CHECK_LOGS = () => path.join(process.env.SANAD_STATE_DIR || path.join(os.homedir(), '.claude', 'state'), 'pre-review-logs');
+export function longFailure(name, text) {
+  let log = '';
+  try {
+    fs.mkdirSync(CHECK_LOGS(), { recursive: true });
+    log = path.join(CHECK_LOGS(), `${new Date().toISOString().replace(/[:.]/g, '-')}-${process.pid}-${String(name).replace(/[^\w.-]+/g, '-').slice(0, 60)}.log`);
+    fs.writeFileSync(log, text.join('\n') + '\n');
+  } catch { return ['(no log: the state folder could not be written, so the whole output is here)', ...text]; }
+  // One list in the output's own order, at most FIRST_FAILS lines: the problem lines and the runner's failing lines together.
+  return shortSummary(text.join('\n'), { failed: true, also: PROBLEM, log: log.replace(/\\/g, '/') });
+}
+export function resultLines(r) {
   const when = r.cached ? new Date(r.cached.at).toTimeString().slice(0, 5) : '';
   const lines = [`  ${r.code === 0 ? '✓' : '✗'} ${r.name}${r.notRun ? ' — NOT RUN' : r.cached ? ` (same code: passed at ${when})` : ` (${(r.ms / 1000).toFixed(1)} s)`}`];
   const text = String(r.out || '').replace(/\x1b\[[0-9;]*m/g, '').split(/\r?\n/).filter(l => l.trim());
-  if (r.code !== 0) lines.push(...failureLines(text).map(l => '      ' + l));
+  // 2026-12-20 (owner, 1.6.4 item 1): "Test, build and remote-run output goes to a log file; only a short summary comes back
+  // (counts, first failures, log path)." A failed check's output of more than SHORT_LINES lines (a build, lint, types) goes
+  // whole to a log in Sanad's state folder; the screen gets its first problem lines, the runner's totals, its first
+  // failing lines and the log's path. A short output, and Sanad's own checks (its tools in this folder and the mechanical
+  // check: their lines are the findings to fix; failureLines), are shown as they are. Which rule wins: this one over
+  // "every line that names a problem, plus the last 12" (2026-11-12, audit C14) for a long output of a project's tool.
+  const own = r.name === 'mechanical' || (Array.isArray(r.args) && typeof r.args[0] === 'string' && path.dirname(path.resolve(r.args[0])) === here);
+  if (r.code !== 0 && !own && text.length > SHORT_LINES) lines.push(...longFailure(r.name, text).map(l => '      ' + l));
+  // A project tool's short output is shown whole: its last 12 lines alone lost a compiler error above them (2026-12-20).
+  else if (r.code !== 0) lines.push(...(own ? failureLines(text) : text).map(l => '      ' + l));
   // The project check's GAP and NOTE lines are leads for the review: shown also when it passes (2026-11-12).
   else if (r.show) lines.push(...text.filter(l => /^(?:SIZE|SIZE GREW|ONE JOB DECIDED|MECHANICAL|GAP|NOTE|PLACES|WIDE|SIBLINGS|  callers|  roles|EVIDENCE SKIPPED|NOT PROVEN TEST|NO EVIDENCE|  → the missing-run-evidence)/.test(l)).map(l => '      ' + l.trim()));
+  // 1.6.4 item 8: a check that passed at normal priority says so (second read of PR 118).
+  else lines.push(...text.filter(l => /^PRIORITY: normal/.test(l)).map(l => '      ' + l.trim()));
   return lines;
 }
 
@@ -845,7 +914,8 @@ export async function preReview(opts) {
   if (smallLine) say(smallLine);
   // Checks that passed on this exact code before are read, not run (pre-review-cache.mjs).
   const ident = opts.noCache ? null : runIdentity(opts.repo, opts.base);
-  const startTree = ident ? ident.tree : (opts.beforeProof && !opts.part ? workTree(opts.repo) : '');
+  // Read whenever a check may run on the second PC: the sync's tree is compared with it, also with --no-cache or --part.
+  const startTree = ident ? ident.tree : (remote || (opts.beforeProof && !opts.part) ? workTree(opts.repo) : '');
   for (const c of checks) {
     c.key = keyOf(c, ident, opts.notes);
     const hit = lookup(c.key);
@@ -910,12 +980,24 @@ export async function preReview(opts) {
   const fresh = async (c) => {
     if (c.remote) {
       const sync = await syncOnce();
-      if (!sync.ok && c.local && !sync.moved && !sync.stop) return runHere(c, `${remote.host} could not be used (${sync.text})`);
-      if (!sync.ok) c.notRun = `not run on ${remote.host}: ${sync.text}`;
-      else if (sync.via) c.args = ['-o', 'HostName=' + sync.via, ...c.args];
+      // A stand-in sync (opts.sync) may give no `down`: its own line decides, as remote-sync.sh's does.
+      const down = sync.down ?? /^(?:REMOTE-DOWN|NO-REMOTE)\b/.test(String(sync.text || ''));
+      if (!sync.ok && c.local && !sync.moved && !sync.stop && down) return runHere(c, `${remote.host} could not be used (${sync.text})`);
+      // 1.6.4 item 2: a copy that failed or differs stops this check with one line; it never runs on other code.
+      if (!sync.ok) c.notRun = down || sync.moved || sync.stop ?`not run on ${remote.host}: ${sync.text}` : `not run: the copy to ${remote.host} failed or differs, so this check did not start there or here (${sync.text})`;
+      else {
+        if (sync.via) c.args = ['-o', 'HostName=' + sync.via, ...c.args];
+        if (sync.tree) c.tree = String(sync.tree);
+      }
     } else if (!c.notRun) hold(false);
     const r = await inTurn(c, () => exec(c));
+    // 1.6.4 item 3: only a lost connection (ssh's own 255) moves a check here; a folder there with no packages fails the
+    // check with its line, so no package install and no check runs on this PC while the second PC answers.
     const lost = c.remote && c.local && !c.notRun ? lostThere(r, c.kind) : '';
+    if (lost && r.code !== 255) return { ...r, code: r.code || 1, out: `NOT RUN HERE: ${remote.host}: ${lost}; the second PC answers, so this check does not move to this PC\n${r.out || ''}` };
+    // 2026-12-20 (Codex attack on PR 118): a command may itself end with 255. While the second PC answers, this is that
+    // check's own failure (or a connection that came back): it stays a failure, and nothing runs here.
+    if (lost && (opts.answers || (opts.run ? () => false : answersNow))(c)) return { ...r, out: `NOT RUN HERE: ${remote.host}: the check ended with 255, and the second PC answers, so this check does not move to this PC\n${r.out || ''}` };
     return lost ? runHere(c, `${remote.host}: ${lost}`) : r;
   };
   // One check: read when it is kept, else run, and kept at once when it passed. A check that another run has on

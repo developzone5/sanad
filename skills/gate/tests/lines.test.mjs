@@ -73,10 +73,17 @@ import { droppedLines } from '../scripts/check-ticket-lines.mjs';
 
 const THREE = '# Lines (the ticket, verbatim, 2026-11-19)\r\n\r\nT1. The list shows every subject.\r\nT2. Drafts stay hidden.\r\nT3. A late hand-in is marked late.\r\n';
 
+// 2026-12-20 (Codex attack on PR 118): the words must be in a message the owner typed; --transcript names the log here.
+const typedLog = (said) => {
+  const file = path.join(fs.mkdtempSync(path.join(root, 'typed-')), 's.jsonl');
+  fs.writeFileSync(file, JSON.stringify({ type: 'user', message: { role: 'user', content: said }, timestamp: new Date().toISOString(), origin: { kind: 'human' }, userType: 'external', promptId: 'p1' }) + '\n');
+  return file;
+};
+
 test("--drop T2 with the user's words keeps T3 as T3 and changes no other byte of the file", () => {
   const file = path.join(fs.mkdtempSync(path.join(root, 'drop-')), 'lines.md');
   fs.writeFileSync(file, THREE);
-  const r = run(['--drop', 'T2', '--words', 'leave the drafts rule for now', '--out', file]);
+  const r = run(['--drop', 'T2', '--words', 'leave the drafts rule for now', '--out', file, '--transcript', typedLog('leave the drafts rule for now')]);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /^LINES: T2 dropped by the user: "leave the drafts rule for now" — .*no line has a new number\n$/);
   const after = fs.readFileSync(file, 'utf8');
@@ -130,12 +137,13 @@ test('--drop is refused with no words, with blank words, twice, for a number tha
     assert.match(r.stderr, why);
   }
   assert.equal(fs.readFileSync(file, 'utf8'), THREE, 'a refused drop writes nothing');
-  assert.equal(run(['--drop', 'T2', '--words', 'leave it for later', '--out', file]).status, 0);
-  const twice = run(['--drop', 't2', '--words', 'leave it for later', '--out', file]);
+  const later = ['--transcript', typedLog('leave it for later')];
+  assert.equal(run(['--drop', 'T2', '--words', 'leave it for later', '--out', file, ...later]).status, 0);
+  const twice = run(['--drop', 't2', '--words', 'leave it for later', '--out', file, ...later]);
   assert.equal(twice.status, 2);
   assert.match(twice.stderr, /T2 is dropped already/);
-  assert.equal(run(['--drop', 'T1', '--words', 'leave it for later', '--notes', path.dirname(file)]).status, 0, '--notes names the folder of lines.md');
-  const last = run(['--drop', 'T3', '--words', 'leave it for later', '--out', file]);
+  assert.equal(run(['--drop', 'T1', '--words', 'leave it for later', '--notes', path.dirname(file), ...later]).status, 0, '--notes names the folder of lines.md');
+  const last = run(['--drop', 'T3', '--words', 'leave it for later', '--out', file, ...later]);
   assert.equal(last.status, 2);
   assert.match(last.stderr, /T3 is the last ticket line left/);
   assert.deepEqual(droppedLines(fs.readFileSync(file, 'utf8')), [1, 2]);

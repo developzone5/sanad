@@ -46,17 +46,19 @@ test('[54 f4] both PCs full past the wait limit: the run stops with one line; it
   const said = [];
   let roomHere = 0;
   const clock = fakeClock();
+  // 1.6.4 item 3: a second PC that answers takes the run, busy or not; the wait and the stop are for one that does not answer.
   const p = await place.placeRun({ host: 'pc2', say: (l) => said.push(l), clock,
-    there: () => ({ answered: true, cpu: 95 }), here: () => { roomHere++; return 'this PC is busy (CPU 85%)'; } });
+    there: () => ({ answered: false, cpu: null }), here: () => { roomHere++; return 'this PC is busy (CPU 85%)'; } });
   assert.equal(p.where, 'none', `a run placed on a busy PC: ${JSON.stringify(p)}`);
   assert.ok(roomHere > 1 && clock.t > LIMIT, 'it kept looking for a free slot until the limit');
   assert.equal(said.filter((l) => /^WAITING: /.test(l)).length, 1, 'one wait line: ' + said.join('\n'));
   assert.equal(said.length, 2, said.join('\n'));
-  assert.equal(said[1], 'STOPPED: pc2 is busy (CPU 95%), and this PC is busy (CPU 85%), still after 90 min; this run stops and does not run on a busy PC. Run it again when one is free.');
+  assert.equal(said[1], 'STOPPED: pc2 does not answer, and this PC is busy (CPU 85%), still after 90 min; this run stops and does not run on a busy PC. Run it again when one is free.');
   assert.match(p.line, /^nowhere — /);
-  // A normal run is not held up: a free second PC, or room here, answers at once, with no wait and no wait line.
+  // A normal run is not held up: a second PC that answers (busy or not), or room here, answers at once, with no wait line.
   const quick = [], fast = fakeClock();
-  assert.equal((await place.placeRun({ host: 'pc2', say: (l) => quick.push(l), clock: fast, there: () => ({ answered: true, cpu: 95 }), here: () => '' })).where, 'here');
+  assert.equal((await place.placeRun({ host: 'pc2', say: (l) => quick.push(l), clock: fast, there: () => ({ answered: true, cpu: 95 }), here: () => '' })).where, 'there');
+  assert.equal((await place.placeRun({ host: 'pc2', say: (l) => quick.push(l), clock: fast, there: () => ({ answered: false, cpu: null }), here: () => '' })).where, 'here');
   assert.equal((await place.placeRun({ host: 'pc2', say: (l) => quick.push(l), clock: fast, there: () => ({ answered: true, cpu: 10 }), here: () => 'x' })).where, 'there');
   assert.deepEqual([quick, fast.slept], [[], 0]);
 });
@@ -73,22 +75,20 @@ function remoteRepo() {
   return { repo, args: ['-o', 'BatchMode=yes', 'pc2', `cd /d ${win}\\Server && dotnet test`] };
 }
 
-test('[54 f5] an ssh check that names no command for this PC still reads the second PC\'s load and waits while it is busy', async () => {
+test('[54 f5, 1.6.4 item 3] an ssh check that names no command for this PC still reads the second PC\'s load, and goes there busy or not', async () => {
   const { repo, args } = remoteRepo();
   const input = { executable: 'ssh', args, cwd: repo, outputRoot: dir('out') };
-  const loads = [95, 92, 30];
+  const loads = [95];
   let asked = 0, only = false;
   const waited = fakeClock();
   const chosen = await placeSpec(input, { place: (o) => { asked++; only = o.onlyThere; return place.placeRun({ ...o, clock: waited, there: () => ({ answered: true, cpu: loads.shift() }) }); } });
   assert.equal(asked, 1, 'the second PC\'s load was not read');
   assert.equal(only, true, 'this PC has no room for a check with no command here');
-  assert.deepEqual([loads, waited.slept], [[], 2], 'it waited (two steps) until the second PC had room');
+  // 1.6.4 item 3: a busy second PC that answers takes the run beside its others, with no wait.
+  assert.deepEqual([loads, waited.slept], [[], 0], 'no wait for a busy second PC that answers');
   assert.equal(chosen.fellBack, false);
   assert.equal(chosen.spec, input);
-  assert.equal(chosen.placed, 'pc2 — pc2 is not busy (CPU 30%); the first free slot, after 30 s of waiting');
-  // Still full at the limit: no run at all, one stop line kept.
-  const stopped = await placeSpec(input, { place: (o) => place.placeRun({ ...o, clock: fakeClock(), say: () => {}, there: () => ({ answered: true, cpu: 99 }) }) });
-  assert.equal(String(stopped.stop), 'pc2 is busy (CPU 99%), and the check names no command for this PC, still after 90 min');
+  assert.equal(chosen.placed, 'pc2 — pc2 is busy (CPU 95%), and it answers, so the run goes there beside the others; nothing heavy runs on this PC while it answers');
   // A second PC that does not answer: no wait; the run goes there and fails with its own line at once, as before.
   const none = fakeClock();
   const down = await placeSpec(input, { place: (o) => place.placeRun({ ...o, clock: none, there: () => ({ answered: false, cpu: null }) }) });
@@ -354,7 +354,8 @@ test('[r4 39] a break whose file a child process (no test file) also loaded is n
 });
 
 test('[r4 54] the first reading after the deadline is the last: a free PC then takes the run', async () => {
-  const reads = [{ answered: true, cpu: 95 }, { answered: true, cpu: 20 }];
+  // 1.6.4 item 3: the first reading has no answer from the second PC (a busy one that answers would take the run at once).
+  const reads = [{ answered: false, cpu: null }, { answered: true, cpu: 20 }];
   // One step longer than the limit: the second reading is taken after the deadline (on the fake clock).
   const clock = fakeClock();
   const p = await place.placeRun({ host: 'pc2', say: () => {}, stepMs: LIMIT + 1, clock, there: () => reads.shift(), here: () => 'this PC is busy (CPU 85%)' });

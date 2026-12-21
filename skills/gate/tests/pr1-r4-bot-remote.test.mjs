@@ -103,8 +103,10 @@ test('a normal session with the owner\'s bot words still needs the owner\'s own 
   // The control: a bot session in the same place uses it; being a bot session alone makes the difference.
   assert.equal(pc.secondPc(w.repo, { env: { ...w.env, ...BOT } }).on, true);
   assert.equal(pc.botRemote(w.repo, w.env), false);
-  assert.deepEqual(pc.secondPc(w.repo, { env: w.env }), OFF());
-  assert.equal(hostCli(w.repo, w.env).status, 3);
+  // 1.6.4 item 6: a normal session with a task uses the second PC by default; the bot words play no part in it.
+  const normal = pc.secondPc(w.repo, { env: w.env });
+  assert.deepEqual([normal.on, normal.by], [true, 'default']);
+  assert.equal(hostCli(w.repo, w.env).status, 0);
   // An ordinary Orca terminal (a session id, no worker handle) is no bot session either (Codex r3 F4).
   assert.equal(pc.botRemote(w.repo, { ...w.env, ORCA_AGENT_SESSION_ID: 'orca-session-1' }), false);
   // The owner's words for this task turn it on, exactly as before, with the words kept and no bot mark.
