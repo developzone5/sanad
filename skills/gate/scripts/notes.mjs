@@ -1341,9 +1341,10 @@ export function shortWordsRefusal(words, o = {}) {
   // e.g. lines.mjs "drop-line T2"); else NOT SURE: refused, he is asked once more. Longer words stay as each tool had them.
   if (!said) return '';
   // With `o.typed`, "Yes to all" or a yes with a change is a reply too: his yes to the question saved for this action (1.6.4).
-  // Third read of PR 118: and for every tool, not only with `o.typed`: "Yes to all" answers a question, so one-job.mjs --keep
-  // takes it only as the yes to the question saved for keeping one job.
-  if (!isReplyWords(unquoted(said)) && !leadingYes(said)) {
+  // Third read of PR 118: a bare "Yes to all" is a reply for every tool, not only with `o.typed`: one-job.mjs --keep takes it
+  // only as the yes to the question saved for keeping one job.
+  const lead = leadingYes(said);
+  if (!isReplyWords(unquoted(said)) && !(lead && (o.typed || lead.change === ''))) {
     // 2026-12-20 (Codex attack on PR 118): longer words were never checked, so a ticket line could be dropped with words the
     // owner never typed. `o.typed` (lines.mjs --drop): whole sentences he typed, and never a yes that turns ("Yes, but ...").
     // Third read of PR 118: "Yes, but split it." kept one job (one-job.mjs --keep): a yes that turns approves nothing, typed or not.
@@ -1786,10 +1787,10 @@ async function runDecide(o, out, err) {
   // 2026-12-16 (Codex review PR 113, family 28): a reply is a decision only as the owner's exact plain YES to the question
   // saved for it (ask-yn --for "<kind>[ N1,N2]"), quoted or not; longer words keep each kind's own check below.
   const forWhat = `${o.kind}${targets.length ? ' ' + targets.map((n) => 'N' + n).join(',') : ''}`;
-  // Third read of PR 118: "Yes to all" (or a yes with a change) answers a question, so it counts only for the one saved for
-  // this kind; it was saved for keeping one job though the question was the plan's.
-  // A note keeps its own check below (typed after the report it answers).
-  const reply = isReplyWords(unquoted(words)) || (o.kind !== 'note' && Boolean(leadingYes(words)));
+  // Third read of PR 118: a bare "Yes to all" answers a question, so it counts only for the one saved for this kind; it was
+  // saved for keeping one job though the question was the plan's. A yes with words of its own ("Yes, include it") keeps the
+  // typed-words check below, as before.
+  const reply = isReplyWords(unquoted(words)) || (leadingYes(words) || {}).change === '';
   // 2026-12-16 (owner, 1.5.0 item 29): the design choice is asked inside the plan (one stop), so his short yes to the plan's
   // question (plan-stop.mjs saves it for the plan) also picks the design the plan recommends.
   const approve = (w) => ownerApproval(String(o.words), { ...o, notes: notesDir }, w);

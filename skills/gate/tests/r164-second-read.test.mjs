@@ -198,12 +198,13 @@ test('[PR 118 second read] a run goes to the second PC by the saved address that
   assert.deepEqual((await placeSpec(spec, { place: async () => ({ where: 'there', line: 'x' }) })).spec.args, spec.args, 'the name answered: as written');
 });
 
-test('[PR 118 second read] packages missing here are asked of the copy step first, also when the tests wait for the last review', async () => {
+// 2026-12-21 (third Codex read): the name said "when the tests wait for the last review"; the round here waits for the
+// builder's own read, and runs the checks before the proof meanwhile: that is the path that needs the packages.
+test('[PR 118 second read] packages missing here are asked of the copy step first, also while the round waits for the builder\'s own read', async () => {
   const { roundPlan } = await tool('steps.mjs');
   const c = { gate: '/g', repo: '/r/app', notes: '/n', base: 'origin/staging', engine: 'claude', size: 'small', lane: 'small', platform: 'linux', sides: [{ name: 'page', cwd: '/r/app', test: 'npm test', fixFiles: ['a.ts'] }] };
   const f = (installsIfDown) => ({ lane: 'small', secondPc: { on: true, host: 'pc2', folder: 'C:/r/x' }, installs: [], installsIfDown, suite: { mark: 'npm test', sync: 'bash /p/remote-sync.sh', focusedRuns: ['run-tests'], focusedEach: [false] },
-    // 2026-12-21 (third Codex read): the builder's own read of this commit is recorded, so the plan reaches the review wait.
-    git: { ahead: 1, clean: true, head: 'h', headTree: 't', tree: 't' }, selfRead: 'h', has: { places: true }, switches: {}, checks: {}, pins: [], notes: { known: true, all: [], open: [] }, proof: { breaks: 0, entries: 0, progress: [], logs: [] } });
+    git: { ahead: 1, clean: true, head: 'h', headTree: 't', tree: 't' }, has: { places: true }, switches: {}, checks: {}, pins: [], notes: { known: true, all: [], open: [] }, proof: { breaks: 0, entries: 0, progress: [], logs: [] } });
   const at = (plan, re) => plan.lines.findIndex((l) => re.test(l.text));
   const plan = roundPlan(c, f([{ dir: '/r/app', command: 'npm ci' }]));
   assert.ok(at(plan, /remote-sync\.sh$/) >= 0 && at(plan, /remote-sync\.sh$/) < at(plan, /--before-proof/), JSON.stringify(plan.lines));
