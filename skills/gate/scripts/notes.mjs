@@ -1350,6 +1350,7 @@ export function shortWordsRefusal(words, o = {}) {
     // Third read of PR 118: "Yes, but split it." kept one job (one-job.mjs --keep): a yes that turns approves nothing, typed or not.
     if (opensWithYes(said) && !leadingYes(said)) return `"${said}" opens with a yes and then turns or asks to wait: it approves nothing; ask the owner once more, with a question he can answer with one plain yes`;
     if (!o.typed) return '';
+    if (TURNS_ANYWHERE.test(said.replace(/[‘’ʼ]/g, "'"))) return `"${said}" holds a word that turns or keeps ("but", "not", "keep"…): not sure — ask the owner once more, with a question he can answer with one plain yes`;
     if (opensWithYes(said)) return `"${said}" is a yes with more words, no plain yes: ask the owner once more, with a question he can answer with one plain yes`;
     // Whole sentences: "drop the drafts rule." out of "Please do not drop the drafts rule." says the opposite (second read).
     return ownerSaid(words, o, true) === true ? '' : `"${said}" is not in any message the owner typed in this session (or the session log cannot be read): only his own words count`;
@@ -1649,8 +1650,13 @@ const LEAD_TURN = /^(?:but|wait|stop|no|not|nope|however|except|unless|don'?t|do
 // The second read: "Yes, please stop until I review it." passed. So stop, wait, pause, hold or until anywhere asks once more,
 // also when it only names a value ("a wait time of 10 seconds"): one more question is safer than a wrong start.
 const LEAD_HOLD = /(?<![\p{L}\p{N}])(?:wait|stop|pause|hold|until|not yet|not now|(?:don't|do not) (?:start|begin|go|proceed|run|build|do (?:it|that|this|any))|انتظر|توقف|ليس الآن|لا تبدأ)(?![\p{L}\p{N}])/iu;
-// Third read of PR 118: "emergency" holds "merge". The English words count only at the start of a word.
-export const PUSH_QUESTION = /\b(?:push|publish|merg(?:e|es|ed|ing)\b|releas|ship(?:s|ped|ping)?\b|deploy)|نشر|أنشر|دمج|أدمج|إصدار/i;
+// Third read of PR 118: "emergency" holds "merge", so merge counts only as a word of its own; push, publish, release and
+// deploy count inside a word too ("republish", last read).
+export const PUSH_QUESTION = /push|publish|releas|deploy|\bmerg(?:e|es|ed|ing)\b|\bship(?:s|ped|ping)?\b|نشر|أنشر|دمج|أدمج|إصدار/i;
+// Last read of PR 118: "Go ahead but do not push." was saved as a push order, and "OK, but keep T2." dropped T2. A typed
+// sentence for a push or for dropping a ticket line counts only with no word that turns or holds anywhere in it; else the
+// owner is asked once more.
+export const TURNS_ANYWHERE = /(?<![\p{L}\p{N}])(?:but|not|no|never|don'?t|do not|except|unless|wait|stop|hold|until|keep|leave|لا|لكن|بس|انتظر|ليس|توقف|أبق|ابق|اترك)(?![\p{L}\p{N}])/iu;
 // Arabic words that push, but also pay, raise and ship goods ("صفحة الدفع", the payment page): a push word only in a question
 // saved for no action of its own.
 const PUSH_MAYBE = /دفع|رفع|شحن/;
@@ -1773,7 +1779,7 @@ async function runDecide(o, out, err) {
   if (!words) throw usage('decide needs --words "<the owner\'s exact words>"');
   if (o.kind === 'note' && !o.for) throw usage('--kind note needs --for N<n>[,N<n>]: the notes the words answer');
   // 2026-12-20 (Codex attack on PR 118): "Yes, with one change." was saved as a push order, though yes-no refused it.
-  if (o.kind === 'push-now' && opensWithYes(words) && yesNoOf(words) === '') {
+  if (o.kind === 'push-now' && yesNoOf(words) === '' && (opensWithYes(words) || TURNS_ANYWHERE.test(words.replace(/[‘’ʼ]/g, "'")))) {
     err(`REFUSED: "${words}" is a yes with more words: a push keeps the exact plain yes\nNOT SURE: ask the owner once more, with the question as the last line of your message (ask-yn --for "push-now" first)\nNOTES: no decision written\n`);
     return 1;
   }

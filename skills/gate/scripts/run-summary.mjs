@@ -32,8 +32,10 @@ const FAILS = [
 ];
 // Lines of Sanad's own that a summary always keeps (second read of PR 118): a run at normal priority, and an inner summary's
 // log path and count, which the outer one would lose.
-// Third read: also as a round prints them, after "| " (run-steps.mjs).
-const KEPT = [/^(?:\|\s*)?PRIORITY: normal/, /^(?:\|\s*)?CHECK_SUMMARY — full output:/, /^(?:\|\s*)?… \d+ more failing lines? in/];
+// The mark a round puts before each line of a job it ran ("  | ", run-steps.mjs) is read past, so every line of a round's
+// job counts as the job printed it (third and last read of PR 118: its kept lines, then its failing tests, were lost).
+const ROUND_MARK = /^\s*\| /;
+const KEPT = [/^PRIORITY: normal/, /^CHECK_SUMMARY — full output:/, /^… \d+ more failing lines? in/];
 const TAIL = 8;
 // 2026-12-20 (owner, 1.6.4 item 1): "Small outputs. Test, build and remote-run output goes to a log file; only a short
 // summary comes back (counts, first failures, log path). A big task must not fill the context again and again." The summary
@@ -49,13 +51,14 @@ const ERROR_LINE = /\berror\b|\bERR!|\bfailed\b/i;
 // A compiler's or a linter's error in its own fixed shape. 2026-12-20 (Codex review of PR 118): it is a sure failure, so it
 // keeps its place in the output's order beside the runner's failing tests; a line that only holds the word "error" may be a
 // test's own log, so it comes after them. A passed test's line and "0 errors" name no failure.
-// Third read of PR 118: a C, C++, Go or Rust compiler's "file:line:col: error: ..." is a sure failure too.
-const SURE_ERROR = /\berror\s+[A-Z]{2,}\d+\b|^\s*\d+:\d+\s+error\b|\bnpm (?:ERR!|error)|^\s*\S+:\d+(?::\d+)?:\s*(?:fatal\s+)?error\b/;
+// Third read of PR 118: a C, C++, Go or Rust compiler's "file:line:col: error: ..." is a sure failure too, also with a
+// space in the file's name or a drive letter before it (last read).
+const SURE_ERROR = /\berror\s+[A-Z]{2,}\d+\b|^\s*\d+:\d+\s+error\b|\bnpm (?:ERR!|error)|^\s*(?:[A-Za-z]:)?[^:\s][^:]*:\d+(?::\d+)?:\s*(?:fatal\s+)?error\b/;
 const NO_ERROR = /^\s*(?:[✓✔]|ok \d|Passed\s)|\b0 errors?\b|\b0 Error\(s\)/i;
 // `also`: a pattern of the caller's own lines that name a problem (pre-review).
 export function shortSummary(text, { log = '', first = FIRST_FAILS, failed = false, also = null } = {}) {
   const { totals, fails, errors } = summarize(text, { also });
-  const lines = String(text || '').replace(ANSI, '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const lines = String(text || '').replace(ANSI, '').split(/\r?\n/).map(l => l.replace(ROUND_MARK, '').trim()).filter(Boolean);
   const kept = [...new Set(lines.filter((l) => KEPT.some((re) => re.test(l))))], isKept = (l) => kept.includes(l);
   const found = [...fails, ...errors].filter((l) => !isKept(l));
   const out = [...totals, ...kept, ...found.slice(0, first)];
@@ -70,7 +73,7 @@ export function shortSummary(text, { log = '', first = FIRST_FAILS, failed = fal
 
 /** { totals, fails (sure failures, in the output's order), errors (lines that only speak of an error), tail }. */
 export function summarize(text, { also = null } = {}) {
-  const lines = String(text || '').replace(ANSI, '').split(/\r?\n/).map(l => l.replace(/\s+$/, '')).filter(l => l.trim());
+  const lines = String(text || '').replace(ANSI, '').split(/\r?\n/).map(l => l.replace(ROUND_MARK, '').replace(/\s+$/, '')).filter(l => l.trim());
   const totals = [...new Set(lines.filter(l => TOTALS.some(re => re.test(l))).map(l => l.trim()))];
   const sure = (l) => FAILS.some(re => re.test(l)) || (SURE_ERROR.test(l) && !NO_ERROR.test(l)) || Boolean(also && also.test(l.trim()));
   const fails = [...new Set(lines.filter(sure).map(l => l.trim()))].filter((l) => !totals.includes(l));

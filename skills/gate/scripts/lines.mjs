@@ -105,7 +105,8 @@ const SECTION_NAMES = [
 ];
 // A section name with no mark of a heading that holds requirements ("Acceptance criteria" alone on its line).
 const LIVE_NAMES = /^(?:acceptance\s+criteria|(?:functional\s+)?requirements?|expected(?:\s+(?:results?|behaviou?r))?|scope|tasks?|to\s*do|definition\s+of\s+done|معايير\s+القبول|المتطلبات|المطلوب|المتوقع|النتيجة\s+المتوقعة)$/i;
-const REQUIRES = /\b(?:must|shall|should|needs?\s+to|has\s+to|have\s+to|required?)\b|(?<!\p{L})(?:يجب|ينبغي|لازم|يلزم|المطلوب)(?!\p{L})/iu;
+const LIVE_LABEL = /(?<![\p{L}\p{N}])(?:acceptance\s+criteria|(?:functional\s+)?requirements?|expected(?:\s+(?:results?|behaviou?r))?|definition\s+of\s+done|معايير\s+القبول|المتطلبات|المطلوب|المتوقع|النتيجة\s+المتوقعة)\s*[*_]*\s*[:：]/iu;
+const REQUIRES =/\b(?:must|shall|should|needs?\s+to|has\s+to|have\s+to|required?)\b|(?<!\p{L})(?:يجب|ينبغي|لازم|يلزم|المطلوب)(?!\p{L})/iu;
 const plainHead = (l) => l.replace(/^(?:#{1,6}\s+|h[1-6]\.\s+)/i, '').replace(/^\*\*(.+)\*\*$/, '$1').replace(/^__(.+)__$/, '$1').replace(/\s*[:：]\s*$/, '').trim();
 const sectionOf = (head) => (SECTION_NAMES.find(([, re]) => re.test(head)) || [''])[0];
 const STORY_LINE = /^(?:as\s+an?\s+.+?,?\s+i\s+(?:want|need|would\s+like|wish)\b|بصفتي(?!\p{L}).*(?<!\p{L})(?:أريد|اريد|أود|أرغب|أحتاج)(?!\p{L}))/iu;
@@ -120,7 +121,9 @@ export function ticketParts(text) {
   const kindOf = (t) => {
     if (fence || REQUIRES.test(t) || item) return '';
     const label = LABEL_LINE.exec(t);
-    if (label && LIVE_NAMES.test(label[1].trim())) return '';
+    // Last read: a label anywhere in the sentence, bold too ("The old screen is slow. **Expected:** Hide Delete." is one
+    // sentence, as no space and capital follow the stop).
+    if ((label && LIVE_NAMES.test(label[1].trim())) || LIVE_LABEL.test(t)) return '';
     if (STORY_LINE.test(t)) return 'story';
     if (section) return section;
     return label ? sectionOf(label[1].trim()) : '';
@@ -266,14 +269,21 @@ async function yesDrops(go, which, text, folder) {
   if (!lead || !n || changeAboutLine(lead.change, text, n)) return false;
   // Third read of PR 118: only a line the plan itself says the yes leaves out, as plan-stop.mjs ticketCover reads it: named in
   // plan.md as background AND with no check line of its own in check.md (a line with its own check is shown as work).
-  const read = (name) => { try { return fs.readFileSync(path.join(folder, name), 'utf8'); } catch { return null; } };
-  const plan = read('plan.md');
-  if (plan === null || !backgroundOf(plan).has(n)) return false;
+  let plan = null;
+  try { plan = fs.readFileSync(path.join(folder, 'plan.md'), 'utf8'); } catch { return false; }
+  return backgroundOf(plan).has(n) && ownCheck(text, n, folder) === false;
+}
+// Whether line n of the lines file `text` has a check line of its own in check.md beside it (one that says more than the
+// ticket's words, as plan-stop.mjs ticketCover reads it): such a line is shown in the plan as work. null: check.md or the
+// split cannot be read. Last read of PR 118: a plain "yes" go dropped such a line too.
+function ownCheck(text, n, folder) {
+  let check = '';
+  try { check = fs.readFileSync(path.join(folder, 'check.md'), 'utf8'); } catch (e) { if (e.code !== 'ENOENT') return null; }
   let by;
-  try { by = checksByLine(read('check.md') || '', splitOf(folder)); } catch { return false; }
+  try { by = checksByLine(check, splitOf(folder)); } catch { return null; }
   const line = String(readLines(text)[n - 1] || '').replace(/^T\d+\s*[:.]\s*/i, '').replace(/\s+/g, ' ').trim();
   const said = [line, line.replace(/^(?:\[[^\]]+\]\s*)+/, '')].map(normalize);
-  return !(by.get(n) || []).some((how) => !said.includes(normalize(how)));
+  return (by.get(n) || []).some((how) => !said.includes(normalize(how)));
 }
 
 async function main(argv) {
@@ -316,6 +326,10 @@ async function main(argv) {
     // Review F8 (2026-12-12), 2026-12-16 (Codex review PR 113, family 28): --words of any length count only as the owner's
     // exact plain yes to Sanad's question saved for THIS line (ask-yn --for "drop-line T<n>"), the --go to the one saved for
     // the plan (--for plan), in the session of --transcript, --repo or the notes folder's task; the line is checked first.
+    if (go !== null) {
+      const n = Number((/^T(\d+)$/i.exec(String(opt('--drop') || '').trim()) || [])[1]), own = n ? ownCheck(text, n, path.dirname(path.resolve(file))) : false;
+      if (own !== false) throw new Error(`--go "${go}" does not leave out T${n}: ${own ? 'it has a check line of its own in check.md, so the plan shows it as work' : 'check.md or the split beside it cannot be read'}; nothing was dropped`);
+    }
     const dropped = dropLine(text, opt('--drop'), go !== null ? `background, no check; the owner's go on the plan: ${go}` : opt('--words'), path.dirname(path.resolve(file)));
     const reply = go !== null ? go : typeof opt('--words') === 'string' && !opt('--words').startsWith('--') ? opt('--words') : null;
     if (reply !== null) {

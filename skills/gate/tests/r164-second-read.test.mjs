@@ -357,3 +357,55 @@ test('[PR 118 third read] packages missing here are asked of the copy step befor
   assert.ok(at(/pre-review\.mjs/) >= 0, JSON.stringify(lines));
   assert.ok(at(/remote-sync\.sh$/) >= 0 && at(/remote-sync\.sh$/) < at(/pre-review\.mjs/), JSON.stringify(lines));
 });
+
+// ---------- 2026-12-21: the last Codex read, of the third-read fixes only; each red on 987630c ----------
+test('[PR 118 last read] a push or a ticket-line drop with a word that turns anywhere decides nothing', () => {
+  for (const words of ['Go ahead but do not push.', 'go ahead, keep it local for now']) {
+    const { d, log } = asked('Push it?', 'push-now', words);
+    assert.equal(run('notes.mjs', 'decide', '--kind', 'push-now', '--words', words, '--notes', d, '--transcript', log).status, 1, words);
+  }
+  for (const words of ['OK, but keep T2.', 'Okay, do not drop it.']) {
+    const p = planned(words, { tag: 'drop-line T2', question: 'Drop T2?' });
+    assert.equal(p.drop('T2', '--words', words).status, 2, words);
+    assert.doesNotMatch(p.text(), /dropped by the user/, words);
+  }
+});
+
+test('[PR 118 last read] "Republish the package now?" keeps the plain yes; a plain go drops no line with its own check', async () => {
+  const { PUSH_QUESTION } = await tool('notes.mjs');
+  for (const q of ['Republish the package now?', 'Redeploy it?', 'Prerelease it?']) assert.equal(PUSH_QUESTION.test(q), true, q);
+  const p = planned('yes', { check: '- [T2] the shop history shows the May order\n' });
+  assert.equal(p.drop('T2', '--go', 'yes').status, 2, 'T2 has its own check line');
+  assert.doesNotMatch(p.text(), /dropped by the user/);
+  assert.equal(planned('yes').drop('T2', '--go', 'yes').status, 0, 'a line with no check of its own still drops');
+});
+
+test('[PR 118 last read] a pytest case with brackets inside brackets keeps its whole name', async () => {
+  const { failingTests } = await tool('old-failures.mjs');
+  const out = 'FAILED tests/test_a.py::test_a[old] - assert 1\nFAILED tests/test_a.py::test_a[arr[0] is empty] - assert 2\n===== 2 failed in 0.02s =====\n';
+  assert.deepEqual(failingTests(out).map((w) => w.title).sort(), ['test_a[arr[0] is empty]', 'test_a[old]']);
+});
+
+test('[PR 118 last read] choosing only a file that replaced a folder stages nothing more than asked', () => {
+  const repo = dir('stage-parent');
+  git(repo, 'init', '-q'); write(path.join(repo, 'c', 'tracked.js'), 'x\n'); git(repo, 'add', 'c/tracked.js'); git(repo, 'commit', '-q', '-m', 'c');
+  fs.rmSync(path.join(repo, 'c'), { recursive: true }); write(path.join(repo, 'c'), 'now a file\n');
+  const r = run('stage.mjs', '--repo', repo, '--only', 'c');
+  assert.equal(r.status, 2, r.stdout + r.stderr);
+  assert.match(r.stderr, /STAGE: not staged: c\/tracked\.js is changed too/);
+});
+
+test('[PR 118 last read] a bold "Expected:" inside a background paragraph keeps its sentence', async () => {
+  const { ticketParts } = await tool('lines.mjs');
+  const kinds = ticketParts('## Background\nThe old screen is slow. **Expected:** Hide Delete.\n- Log actions.').filter((p) => /Hide Delete/.test(p.text)).map((p) => p.kind);
+  assert.deepEqual(kinds, ['']);
+});
+
+test('[PR 118 last read] a round\'s failing test after "| " and a compiler error in a file with a space are shown', async () => {
+  const { shortSummary, summaryLines } = await tool('run-summary.mjs');
+  const round = shortSummary(['  | CHECK_SUMMARY — full output: /log', '  |   FAIL my.test.js > saves', '  |   Tests: 1 failed, 1 total', ...Array.from({ length: 30 }, (_, i) => `note ${i}`)].join('\n'), { failed: true }).join('\n');
+  assert.match(round, /FAIL my\.test\.js > saves/, round);
+  const out = path.join(root, 'space-c.log');
+  fs.writeFileSync(out, ['src/my file.c:2:9: error: missing expression', ...Array.from({ length: 30 }, (_, i) => `note ${i}`)].join('\n'));
+  assert.match(summaryLines({ status: 'failed', stdout: out, stderr: '' }).join('\n'), /src\/my file\.c:2:9: error: missing expression/);
+});

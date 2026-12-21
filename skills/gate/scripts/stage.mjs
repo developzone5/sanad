@@ -46,18 +46,20 @@ const pathspec = (f) => (/[*?[\]\\]|^:/.test(f) ? `:(literal)${f}` : f.startsWit
 /** The line to run: { line, files } — or { line: '', files: [] } when nothing is to be staged. `only` null: every file. */
 export function stageLine(repo, only = null) {
   let files = changedFiles(repo);
+  // 2026-12-20 (second read of PR 118): a deleted file whose name is a folder now: `git add` would stage the whole new folder,
+  // so its removal is staged by name (git rm --cached, below). A submodule is a folder too, with a .git of its own.
+  const isDir = (f) => { try { return fs.lstatSync(path.join(repo, f)).isDirectory() && !fs.existsSync(path.join(repo, f, '.git')); } catch { return false; } };
   if (only) {
     const want = new Set(only.map((f) => slash(path.relative(repo, path.resolve(repo, f)))));
-    // Third read of PR 118: `git add -- c/new.js` also stages the removal of the deleted file `c` it replaces. A file inside
-    // a changed path that is not chosen is refused, so the line never stages more than the files named.
-    const all = new Set(files), over = files.filter((f) => want.has(f)).flatMap((f) => f.split('/').slice(0, -1).map((_, i, d) => d.slice(0, i + 1).join('/'))).filter((p) => all.has(p) && !want.has(p));
-    if (over.length) return { line: '', files: [], refused: `${[...new Set(over)].join(', ')} is changed too, and staging a file inside it stages that change as well: add it to --only, or commit it first` };
+    // Third read of PR 118: `git add -- c/new.js` also stages the removal of the deleted file `c` it replaces, and (last read)
+    // `git add -- c` the removal of the deleted c/tracked.js. A changed path around a chosen one, or inside a chosen one that
+    // `git add` stages (not a removal staged alone), that is not chosen too is refused: the line stages only the files named.
+    const chosen = files.filter((f) => want.has(f));
+    const over = files.filter((g) => !want.has(g) && chosen.some((f) => f.startsWith(g + '/') || (g.startsWith(f + '/') && !isDir(f))));
+    if (over.length) return { line: '', files: [], refused: `${[...new Set(over)].join(', ')} is changed too, and staging the file named with it stages that change as well: add it to --only, or commit it first` };
     files = files.filter((f) => want.has(f));
   }
   if (!files.length) return { line: '', files: [] };
-  // 2026-12-20 (second read of PR 118): a deleted file whose name is a folder now: `git add` would stage the whole new folder,
-  // so its removal is staged by name. A submodule is a folder too, with a .git of its own.
-  const isDir = (f) => { try { return fs.lstatSync(path.join(repo, f)).isDirectory() && !fs.existsSync(path.join(repo, f, '.git')); } catch { return false; } };
   const at = `git -C ${shellWord(slash(repo))}`, words = (l) => l.map(pathspec).map(shellWord).join(' ');
   const gone = files.filter((f) => !f.endsWith('/') && isDir(f)), rest = files.filter((f) => !gone.includes(f));
   return { line: [gone.length && `${at} rm --cached -q -- ${words(gone)}`, rest.length && `${at} add -- ${words(rest)}`].filter(Boolean).join(' && '), files };

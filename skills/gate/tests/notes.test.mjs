@@ -426,6 +426,18 @@ test('a note longer than the guards\' cut keeps its number and the text the guar
   assert.equal(got.notes[0].text, scan.scanTranscript(file).openReviewNotes[0].text.replace(/\s+/g, ' ').trim());
 });
 
+// 2026-12-21 (last Codex read of PR 118): a bare "Yes to all" was taken as the owner's answer to review note N1 though no
+// question for N1 was saved: it answers only the question saved for it, as a plain "yes" does.
+test('[PR 118 last read] "Yes to all" answers no review note it was not asked for', { skip: hasStore ? false : 'notes-dir.mjs (part P1) is not in the tree' }, () => {
+  const file = session([...reviewerRun('a', report(QUESTION, GAP), 1), userSays('Yes to all', 5)]);
+  const notes = fs.mkdtempSync(path.join(root, 'notes-'));
+  assert.equal(run(['ask', '--notes', notes, '--transcript', file]).status, 0);
+  const r = run(['decide', '--kind', 'note', '--for', 'N1', '--words', 'Yes to all', '--notes', notes, '--transcript', file]);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.doesNotMatch(r.stdout, /DECIDED/);
+  assert.ok(!fs.existsSync(path.join(notes, 'decisions.json')));
+});
+
 test('a Question is in ASK NOW once, with its mark; after decide it is under the decisions and not asked again', { skip: hasStore ? false : 'notes-dir.mjs (part P1) is not in the tree' }, () => {
   const file = session([...reviewerRun('a', report(QUESTION, 'Gap (RARE) | src/save.ts:20 | two saves in the same second | the older role is kept', GAP), 1), userSays('yes clear the roles in core-api when the list is empty', 5)]);
   const notes = fs.mkdtempSync(path.join(root, 'notes-'));

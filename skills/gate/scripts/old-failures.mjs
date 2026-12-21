@@ -129,7 +129,8 @@ export function failingTests(text) {
   // Jest file with a space, a pytest case seen only in its progress line); a pytest case name keeps its [ ] part whole,
   // spaces and " - " inside it too.
   const own = new Map(), add = (file, title) => own.set(`${file}\n${title}`, { file, title });
-  const CASE = '((?:[^\\s\\[]|\\[[^\\]]*\\])+)';
+  // Last read: one bracket inside another too ("test_a[arr[0] is empty]").
+  const CASE = '((?:[^\\s\\[]|\\[(?:[^\\[\\]]|\\[[^\\]]*\\])*\\])+)';
   const PY = new RegExp(`^(?:FAILED|ERROR) (\\S+?)::${CASE}(?: - .*)?$`), PY_PROGRESS = new RegExp(`^(\\S+?)::${CASE}\\s+(?:FAILED|ERROR)(?:\\s+\\[\\s*\\d+%\\])?\\s*$`);
   let jest = '';
   for (const raw of String(text).replace(/\x1b\[[0-9;]*m/g, '').split(/\r?\n/)) {

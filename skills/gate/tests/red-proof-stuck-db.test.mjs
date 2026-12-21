@@ -194,8 +194,11 @@ cp.spawn = (file, args, opts) => {
       note(readyNow ? 'green ready' : 'green pending');
       if (scenario === 'code-failure') { test.finish(1, ' FAIL  src/a.test.cjs > rules > rule one holds\\nAssertionError: expected true'); return; }
       // 2026-12-21 (third Codex read of PR 118): a green run that names the tests it passed, this command's own only.
+      // 2026-12-21 (last Codex read): a skipped test of this command whose name holds another side's test title.
+      if (scenario === 'ready-skip-other') { test.finish(0, '  Skipped Checks_that_rule one holds_in_db [1 ms]\\nok 1 - Keeps_the_draft\\nPassed! - Failed: 0, Passed: 1, Skipped: 1, Total: 2'); return; }
       if (scenario === 'ready-named') { test.finish(0, 'ok 1 - Keeps_the_draft\\nPassed! - Failed: 0, Passed: 1, Skipped: 0, Total: 1'); return; }
-      if (scenario === 'ready-skip-new' || scenario === 'ready-skip-new-survives') { test.finish(0,'  Skipped rule one holds [1 ms]\\nPassed! - Failed: 0, Passed: 2, Skipped: 1, Total: 3'); return; }
+      // 2026-12-21 (last Codex read of PR 118): this command skips its own new test (how.ownTest); the .cjs tests are another side's.
+      if (scenario === 'ready-skip-new' || scenario === 'ready-skip-new-survives') { test.finish(0,'  Skipped Keeps_the_draft [1 ms]\\nPassed! - Failed: 0, Passed: 2, Skipped: 1, Total: 3'); return; }
       // Every green prints "Skipped: 0": only the TRX report it wrote may count.
       if (!readyNow) {
         if (scenario.startsWith('zero-skips')) trx(args, 'total="1" executed="1" passed="1"');
@@ -428,11 +431,13 @@ test('[r4 F9, red-proof:2855] an ordinary proof whose tree here is not the tree 
 // Round 4 (Codex, red-proof:2741): the green fact saved as the test machine's green line came keeps the new tests that green
 // skipped, also when the proof then fails (a break survives): a later old-code run of this run id cannot credit them.
 test('[r4c 2741] a failed remote proof keeps the skip list on the green fact it saved early', () => {
-  const r = fakeProof('ready-skip-new-survives', 2, true, {}, { newTests: true });
+  // 2026-12-21 (last Codex read of PR 118): the skipped test is this dotnet command's own (ownTest); another side's is not judged.
+  const r = fakeProof('ready-skip-new-survives', 2, true, {}, { newTests: true, ownTest: true });
   assert.equal(r.status, 1, r.stdout + r.stderr);
   const facts = Object.values(recordOf(r.repo)?.runs || {}).flatMap((trees) => Object.values(trees)).filter((e) => e.green === true);
   assert.equal(facts.length, 1, JSON.stringify(recordOf(r.repo)?.runs));
-  assert.ok((facts[0].notGreen || []).some((t) => t.file === 'src/a.test.cjs' && t.line === 2), JSON.stringify(facts[0]));
+  assert.ok((facts[0].notGreen || []).some((t) => t.file === 'A.Tests/BTests.cs'), JSON.stringify(facts[0]));
+  assert.ok(!(facts[0].notGreen || []).some((t) => t.file === 'src/a.test.cjs'), JSON.stringify(facts[0]));
 });
 
 // Round 4 (Codex, red-proof:2921): the one-run proof on the test machine (--old --then-green --strict-tests, no break plan)
@@ -445,9 +450,11 @@ test('[r4 F1, red-proof:2921] a one-run proof on the test machine reaches its ve
 });
 
 test('[fred family 7, red-proof:2637] a strict proof refused for a new test skipped on green keeps no green fact and no caught break', () => {
-  const r = fakeProof('ready-skip-new', 2, true, {}, { newTests: true, more: ['--strict-tests'] });
+  // 2026-12-21 (last Codex read of PR 118): the skipped test is this dotnet command's own (ownTest).
+  const r = fakeProof('ready-skip-new', 2, true, {}, { newTests: true, ownTest: true, more: ['--strict-tests'] });
   assert.equal(r.status, 1, r.stdout + r.stderr);
-  assert.match(r.stdout, /TEST NOT PROVEN ✗ rule one holds: it is skipped on the fixed tree/);
+  assert.match(r.stdout, /TEST NOT PROVEN ✗ Keeps_the_draft: it is skipped on the fixed tree/);
+  assert.doesNotMatch(r.stdout, /TEST NOT PROVEN ✗ rule one holds/, 'another side\'s test is not this command\'s');
   const rec = recordOf(r.repo) || {};
   assert.ok(Object.keys(rec.entries || {}).length, 'the record of this proof is read');
   assert.deepEqual(Object.values(rec.runs || {}).flatMap((trees) => Object.values(trees)).filter((e) => e.green === true), [], JSON.stringify(rec.runs));
@@ -474,6 +481,12 @@ test('[PR 118 attack] a strict proof on the test machine is refused for a new te
 test('[PR 118 third read] a green run on the test machine that names only its own tests holds back no other side\'s test', () => {
   const r = fakeProof('ready-named', 2, true, {}, { newTests: true, ownTest: true, more: ['--strict-tests'] });
   assert.doesNotMatch(r.stdout, /TEST NOT PROVEN ✗ rule (?:one|two) holds/, r.stdout);
+  assert.match(r.stdout, /TEST NOT PROVEN ✗ Keeps_the_draft: it has no failing test result on the old code/, r.stdout + r.stderr);
+});
+
+test('[PR 118 last read] a skipped test of this command whose name holds another side\'s test title holds that test back nowhere', () => {
+  const r = fakeProof('ready-skip-other', 2, true, {}, { newTests: true, ownTest: true, more: ['--strict-tests'] });
+  assert.doesNotMatch(r.stdout, /TEST NOT PROVEN ✗ rule one holds/, r.stdout);
   assert.match(r.stdout, /TEST NOT PROVEN ✗ Keeps_the_draft: it has no failing test result on the old code/, r.stdout + r.stderr);
 });
 
