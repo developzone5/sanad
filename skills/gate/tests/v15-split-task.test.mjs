@@ -186,7 +186,8 @@ test('[1.5.0 8] a bad map is refused, names the lines, and writes nothing', () =
     [['--prs', '2', '--current', '1', '--lines', '1=T1;2=T3'], /missing from the map: T4/],
     [['--prs', '2', '--current', '1', '--lines', '1=T1,T3;2=T3,T4'], /in the map twice: T3/],
     [['--prs', '2', '--current', '1', '--lines', '1=T1,T9;2=T3,T4'], /not in lines\.md: T9 \(it has T1\.\.T4\)/],
-    [['--prs', '2', '--current', '1', '--lines', '1=T1,T2;2=T3,T4'], /dropped by the user: T2/],
+    // 2026-12-21 (PR 118): the reason names both kinds of a line that is out (1.6.4 item 5 added "left out on its own").
+    [['--prs', '2', '--current', '1', '--lines', '1=T1,T2;2=T3,T4'], /dropped by the user, or left out on its own: T2/],
     [['--prs', '3', '--current', '1', '--lines', '1=T1;2=T3,T4'], /no ticket line in PR 3/],
     [['--prs', '2', '--current', '3', '--lines', '1=T1;2=T3,T4'], /--current: PR 3 is not one of PR 1\.\.2/],
     [['--prs', '2', '--current', '1', '--lines', 'T1 and T3 first'], /is not "<PR>=T<n>,T<m>"/],
