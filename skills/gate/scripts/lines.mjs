@@ -39,7 +39,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { isMain } from './is-main.mjs';
-import { readLines, backgroundOf, droppedOf, bindSetAside, splitOfLines } from './check-ticket-lines.mjs';
+import { readLines, backgroundOf, droppedOf, bindSetAside, splitOfLines, checksByLine, splitOf, normalize } from './check-ticket-lines.mjs';
 
 // 2026-12-16 (Codex review PR 113, family 23, F30): the lines of a lines file as droppedOf judges them. With `notes` (the
 // notes folder) a `[set aside: PR k of N]` mark counts only when the saved split binds it (check-ticket-lines.mjs
@@ -115,12 +115,14 @@ export function ticketParts(text) {
   // `fence`: inside a code block, where every line may need work and none is a heading (second read of PR 118).
   let para = [], section = '', item = false, fence = false;
   const push = (t, kind) => out.push({ text: t, kind });
+  // Third read of PR 118: a list item stays, also in a user story's words ("+ As an admin, I want to export invoices."
+  // under Acceptance criteria), and so does a sentence labelled "Expected:" inside a background paragraph.
   const kindOf = (t) => {
-    if (fence || REQUIRES.test(t)) return '';
-    if (STORY_LINE.test(t)) return 'story';
-    if (item) return '';
-    if (section) return section;
+    if (fence || REQUIRES.test(t) || item) return '';
     const label = LABEL_LINE.exec(t);
+    if (label && LIVE_NAMES.test(label[1].trim())) return '';
+    if (STORY_LINE.test(t)) return 'story';
+    if (section) return section;
     return label ? sectionOf(label[1].trim()) : '';
   };
   const flush = () => { if (para.length) for (const s of sentencesOf(para.join(' '))) push(s, kindOf(s)); para = []; item = false; };
@@ -135,7 +137,15 @@ export function ticketParts(text) {
     const name = plainHead(l);
     const heading = /^(?:#{1,6}\s+|h[1-6]\.\s+)/i.test(l) || (/^(?:\*\*[^*]+\*\*|__[^_]+__)\s*[:：]?$/.test(l) && !/[.!?؟]$/.test(name)) || Boolean((sectionOf(name) || LIVE_NAMES.test(name)) && /^[^.!?؟]{1,40}[:：]?$/.test(l));
     if (heading && !fence) { flush(); section = sectionOf(name); push(l.replace(/^#{1,6}\s+/, '').trim(), REQUIRES.test(name) && !LIVE_NAMES.test(name) ? '' : 'heading'); continue; }
-    if (/^(?:\||```|~~~)/.test(l)) { flush(); if (l[0] !== '|') fence = !fence; push(l, ''); continue; }
+    // Third read: a fence closes only with the same sign, at least as long, and nothing after it ("```js" inside "````" is text).
+    const mark = /^(`{3,}|~{3,})(.*)$/.exec(l);
+    if (l[0] === '|' || mark) {
+      flush();
+      if (mark && !fence) fence = mark[1];
+      else if (mark && mark[1][0] === fence[0] && mark[1].length >= fence.length && !mark[2].trim()) fence = false;
+      push(l, '');
+      continue;
+    }
     // "Expected: hide the button" under a Background heading: its label names a section that holds requirements.
     const label = LABEL_LINE.exec(l), live = Boolean(label && LIVE_NAMES.test(label[1].trim()));
     // A line with no stop goes on the one before it when it starts with a small letter, or when the line before was
@@ -242,16 +252,28 @@ function straysOf(argv) {
 // 2026-12-20 (owner): whether a "Yes to all", or a yes with a change, also drops line `which` (T<n>): the plan beside the lines
 // file names it as "background, no check", and the change is not about a ticket line: it names no T number, no word for the
 // ticket's lines, and no word of four letters or more that the line itself holds ("keep the old menu").
-const ABOUT_LINES = /\bT\d+\b|\b(?:background|lines?|ticket|sentences?|leave|left|drop(?:ped|s)?)\b|خلفية|سطر|أسطر|سطور|تذكرة|اترك/iu;
+const ABOUT_LINES = /\bT\d+\b|\b(?:background|lines?|ticket|sentences?|keep|kept|leave|left|drop(?:ped|s)?)\b|خلفية|سطر|أسطر|سطور|تذكرة|اترك|أبق|ابق/iu;
+/** True when a change typed with a yes may be about line n of the lines file `text` (so that yes drops nothing). */
+function changeAboutLine(change, text, n) {
+  if (ABOUT_LINES.test(change)) return true;
+  const words = (s) => String(s).toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) || [];
+  const own = new Set(words(readLines(text)[n - 1]));
+  return words(change).some((w) => own.has(w));
+}
 async function yesDrops(go, which, text, folder) {
   const { leadingYes } = await import('./notes.mjs');
   const lead = leadingYes(go), n = Number((/^T(\d+)$/i.exec(String(which || '').trim()) || [])[1]);
-  let plan = '';
-  try { plan = fs.readFileSync(path.join(folder, 'plan.md'), 'utf8'); } catch { return false; }
-  if (!lead || !backgroundOf(plan).has(n) || ABOUT_LINES.test(lead.change)) return false;
-  const words = (s) => String(s).toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) || [];
-  const own = new Set(words(readLines(text)[n - 1]));
-  return !words(lead.change).some((w) => own.has(w));
+  if (!lead || !n || changeAboutLine(lead.change, text, n)) return false;
+  // Third read of PR 118: only a line the plan itself says the yes leaves out, as plan-stop.mjs ticketCover reads it: named in
+  // plan.md as background AND with no check line of its own in check.md (a line with its own check is shown as work).
+  const read = (name) => { try { return fs.readFileSync(path.join(folder, name), 'utf8'); } catch { return null; } };
+  const plan = read('plan.md');
+  if (plan === null || !backgroundOf(plan).has(n)) return false;
+  let by;
+  try { by = checksByLine(read('check.md') || '', splitOf(folder)); } catch { return false; }
+  const line = String(readLines(text)[n - 1] || '').replace(/^T\d+\s*[:.]\s*/i, '').replace(/\s+/g, ' ').trim();
+  const said = [line, line.replace(/^(?:\[[^\]]+\]\s*)+/, '')].map(normalize);
+  return !(by.get(n) || []).some((how) => !said.includes(normalize(how)));
 }
 
 async function main(argv) {
@@ -297,7 +319,10 @@ async function main(argv) {
     const dropped = dropLine(text, opt('--drop'), go !== null ? `background, no check; the owner's go on the plan: ${go}` : opt('--words'), path.dirname(path.resolve(file)));
     const reply = go !== null ? go : typeof opt('--words') === 'string' && !opt('--words').startsWith('--') ? opt('--words') : null;
     if (reply !== null) {
-      const { shortWordsRefusal } = await import('./notes.mjs');
+      const { shortWordsRefusal, leadingYes } = await import('./notes.mjs');
+      // Third read of PR 118: "Yes, keep T2." to "Drop T2?" dropped T2. A yes whose change may be about this line drops nothing.
+      const lead = go === null ? leadingYes(reply) : null;
+      if (lead && lead.change && changeAboutLine(lead.change, text, dropped.n)) throw new Error(`--drop not written: "${String(reply).replace(/\s+/g, ' ').trim()}" is a yes with a change that may be about T${dropped.n} itself: not sure — ask the owner once more, with a question he can answer with one plain yes`);
       const why = shortWordsRefusal(reply, { typed: true, saidAfter: go !== null, for: go !== null ? 'plan' : `drop-line T${dropped.n}`, transcript: opt('--transcript'), repo: repo ? path.resolve(repo) : undefined, notes: notes ? path.resolve(notes) : path.dirname(path.resolve(file)) });
       if (why) throw new Error(`--drop not written: ${why}`);
     }

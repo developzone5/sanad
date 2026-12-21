@@ -193,7 +193,9 @@ cp.spawn = (file, args, opts) => {
       const readyNow = fs.readFileSync(events, 'utf8').includes('database ready');
       note(readyNow ? 'green ready' : 'green pending');
       if (scenario === 'code-failure') { test.finish(1, ' FAIL  src/a.test.cjs > rules > rule one holds\\nAssertionError: expected true'); return; }
-      if (scenario === 'ready-skip-new' || scenario === 'ready-skip-new-survives') { test.finish(0, '  Skipped rule one holds [1 ms]\\nPassed! - Failed: 0, Passed: 2, Skipped: 1, Total: 3'); return; }
+      // 2026-12-21 (third Codex read of PR 118): a green run that names the tests it passed, this command's own only.
+      if (scenario === 'ready-named') { test.finish(0, 'ok 1 - Keeps_the_draft\\nPassed! - Failed: 0, Passed: 1, Skipped: 0, Total: 1'); return; }
+      if (scenario === 'ready-skip-new' || scenario === 'ready-skip-new-survives') { test.finish(0,'  Skipped rule one holds [1 ms]\\nPassed! - Failed: 0, Passed: 2, Skipped: 1, Total: 3'); return; }
       // Every green prints "Skipped: 0": only the TRX report it wrote may count.
       if (!readyNow) {
         if (scenario.startsWith('zero-skips')) trx(args, 'total="1" executed="1" passed="1"');
@@ -467,9 +469,19 @@ test('[PR 118 attack] a strict proof on the test machine is refused for a new te
   assert.equal(Object.values(recordOf(r.repo)?.entries || {}).some((e) => e.ok === true), false);
 });
 
+// 2026-12-21 (third Codex read of PR 118): the green run named only this command's tests, and another side's new test was
+// held as "not run there", so the proof stopped before it judged its own tests.
+test('[PR 118 third read] a green run on the test machine that names only its own tests holds back no other side\'s test', () => {
+  const r = fakeProof('ready-named', 2, true, {}, { newTests: true, ownTest: true, more: ['--strict-tests'] });
+  assert.doesNotMatch(r.stdout, /TEST NOT PROVEN ✗ rule (?:one|two) holds/, r.stdout);
+  assert.match(r.stdout, /TEST NOT PROVEN ✗ Keeps_the_draft: it has no failing test result on the old code/, r.stdout + r.stderr);
+});
+
 test('[fred family 7, red-proof:2635] no skip receipt from the test machine\'s green: no new test counts as green there', () => {
-  const r = fakeProof('ready-no-greenskip', 2, true, {}, { newTests: true, more: ['--strict-tests'] });
+  // 2026-12-21 (third Codex read of PR 118): a lost receipt says nothing of another side's test (the fixture's .cjs tests,
+  // which this dotnet command never runs), so the test is this command's own one (ownTest).
+  const r = fakeProof('ready-no-greenskip', 2, true, {}, { newTests: true, ownTest: true, more: ['--strict-tests'] });
   assert.equal(r.status, 1, r.stdout + r.stderr);
-  assert.match(r.stdout, /TEST NOT PROVEN ✗ rule one holds: the test machine sent no receipt of its green run's skipped tests/);
+  assert.match(r.stdout, /TEST NOT PROVEN ✗ Keeps_the_draft: the test machine sent no receipt of its green run's skipped tests/);
   assert.match(lastLineOf(r), /^RED-PROOF: NOT PROVED ✗/);
 });

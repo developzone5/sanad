@@ -32,7 +32,8 @@ const FAILS = [
 ];
 // Lines of Sanad's own that a summary always keeps (second read of PR 118): a run at normal priority, and an inner summary's
 // log path and count, which the outer one would lose.
-const KEPT = [/^PRIORITY: normal/, /^CHECK_SUMMARY — full output:/, /^… \d+ more failing lines? in/];
+// Third read: also as a round prints them, after "| " (run-steps.mjs).
+const KEPT = [/^(?:\|\s*)?PRIORITY: normal/, /^(?:\|\s*)?CHECK_SUMMARY — full output:/, /^(?:\|\s*)?… \d+ more failing lines? in/];
 const TAIL = 8;
 // 2026-12-20 (owner, 1.6.4 item 1): "Small outputs. Test, build and remote-run output goes to a log file; only a short
 // summary comes back (counts, first failures, log path). A big task must not fill the context again and again." The summary
@@ -48,7 +49,8 @@ const ERROR_LINE = /\berror\b|\bERR!|\bfailed\b/i;
 // A compiler's or a linter's error in its own fixed shape. 2026-12-20 (Codex review of PR 118): it is a sure failure, so it
 // keeps its place in the output's order beside the runner's failing tests; a line that only holds the word "error" may be a
 // test's own log, so it comes after them. A passed test's line and "0 errors" name no failure.
-const SURE_ERROR = /\berror\s+[A-Z]{2,}\d+\b|^\s*\d+:\d+\s+error\b|\bnpm (?:ERR!|error)/;
+// Third read of PR 118: a C, C++, Go or Rust compiler's "file:line:col: error: ..." is a sure failure too.
+const SURE_ERROR = /\berror\s+[A-Z]{2,}\d+\b|^\s*\d+:\d+\s+error\b|\bnpm (?:ERR!|error)|^\s*\S+:\d+(?::\d+)?:\s*(?:fatal\s+)?error\b/;
 const NO_ERROR = /^\s*(?:[✓✔]|ok \d|Passed\s)|\b0 errors?\b|\b0 Error\(s\)/i;
 // `also`: a pattern of the caller's own lines that name a problem (pre-review).
 export function shortSummary(text, { log = '', first = FIRST_FAILS, failed = false, also = null } = {}) {

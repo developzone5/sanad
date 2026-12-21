@@ -2963,7 +2963,10 @@ async function main() {
     // breaks too: a new test skipped on the fixed tree (or hidden by unnamed skips) is not proven, and with --strict-tests the
     // proof is not proved and records nothing, as the local path reads its own green run.
     if (status === 0 && keepsRecord && !partial && !oneRun && green) {
-      const hidden = (newTests || []).filter((t) => skippedOnFix(t, skipText()));
+      // Third read of PR 118: a test of another command (a Python test beside node --test) is held back only when the run
+      // itself says it skipped it; that the run does not name it, or hides skips, says nothing of a test it never runs.
+      const mine = new Set(judgedTests(newTests) || []);
+      const hidden = (newTests || []).filter((t) => { const why = skippedOnFix(t, skipText()); return why && (why === 'skipped' || mine.has(t)); });
       for (const t of hidden) say(`  TEST NOT PROVEN ✗ ${String(t.titles[t.titles.length - 1])}: ${skipWhy(skippedOnFix(t, skipText()))}`);
       // Round 3 (Codex fred red-proof:2637): what this run saved as it came in (the green fact, each caught break) is taken
       // back, so a refused proof leaves no evidence a later check could use.
@@ -2987,7 +2990,8 @@ async function main() {
     }
     if (status === 0 && (keepsFacts || keepsRecord) && proof.code && !proof.why) {
       if (green) {
-        const notGreen = (newTests || []).filter((t) => skippedOnFix(t, skipText()));
+        const mineGreen = new Set(judgedTests(newTests) || []);
+        const notGreen = (newTests || []).filter((t) => { const why = skippedOnFix(t, skipText()); return why && (why === 'skipped' || mineGreen.has(t)); });
         try { writeRunFacts(repo, proof.key, { tree: proof.code, run: remoteRun, green: true, full: fullTree, ...(redCheck ? { redCheck: true } : {}), notGreen, ...(hasOld && sentOldRed ? { redOld: redOldKept(sentOldRed, skipText(), []), old: oldSha } : {}) }); } catch { /* not saved */ }
       } else if (keepsFacts && hasOld && sentOldRed) {
         // No passing run in this call (2026-11-20): the red-on-old facts are saved beside the pass an earlier run left

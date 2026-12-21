@@ -289,8 +289,9 @@ test('a package with no node_modules here: lint and types run in the clone on th
   const there = String.raw`set "PATH=C:\n;%PATH%" && cd /d "C:\r\My App\app" && C:/n/node.exe `;
   assert.deepEqual(lint.args.slice(-2), ['pc2', there + 'node_modules/eslint/bin/eslint.js src/b.ts']);
   assert.equal(types.name, 'types app (on pc2)');
-  assert.ok(types.args.at(-1).startsWith(there + String.raw`node_modules/typescript/bin/tsc -p tsconfig.json --noEmit --incremental --tsBuildInfoFile %TEMP%\sanad-tsc-`), types.args.at(-1));
-  assert.match(types.args.at(-1), /sanad-tsc-[0-9a-f]{12}\.tsbuildinfo$/);
+  // 2026-12-21 (third Codex read of PR 118): the temp path is quoted, so a temp folder with a space stays one word.
+  assert.ok(types.args.at(-1).startsWith(there + String.raw`node_modules/typescript/bin/tsc -p tsconfig.json --noEmit --incremental --tsBuildInfoFile "%TEMP%\sanad-tsc-`), types.args.at(-1));
+  assert.match(types.args.at(-1), /sanad-tsc-[0-9a-f]{12}\.tsbuildinfo"$/);
   assert.equal(named('types web')[0].cmd, 'ssh');
   assert.equal(named('types web')[0].local.cmd, process.execPath, 'types of the package with node_modules fall back to here');
   // A clone on a machine that is not Windows.

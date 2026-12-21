@@ -125,10 +125,15 @@ async function aloneArgs(spec, file, bad = () => false) {
  */
 export function failingTests(text) {
   const list = failureReasons(text).map((w) => { const [f, ...title] = String(w.name).split(' > '); return { file: slash(f).trim(), title: title.join(' > ').trim() }; });
-  const own = new Map(), add = (file, title) => { if (list.some((w) => w.file === file)) own.set(`${file}\n${title}`, { file, title }); };
+  // Third read of PR 118: the runner's own failure lines are sure, so each counts even when failureReasons missed its file (a
+  // Jest file with a space, a pytest case seen only in its progress line); a pytest case name keeps its [ ] part whole,
+  // spaces and " - " inside it too.
+  const own = new Map(), add = (file, title) => own.set(`${file}\n${title}`, { file, title });
+  const CASE = '((?:[^\\s\\[]|\\[[^\\]]*\\])+)';
+  const PY = new RegExp(`^(?:FAILED|ERROR) (\\S+?)::${CASE}(?: - .*)?$`), PY_PROGRESS = new RegExp(`^(\\S+?)::${CASE}\\s+(?:FAILED|ERROR)(?:\\s+\\[\\s*\\d+%\\])?\\s*$`);
   let jest = '';
   for (const raw of String(text).replace(/\x1b\[[0-9;]*m/g, '').split(/\r?\n/)) {
-    const head = /^\s*(FAIL|PASS)\s+(\S+)(?:\s+\([\d.]+ ?m?s\))?\s*$/.exec(raw), bullet = /^\s*●\s+(.+?)\s*$/.exec(raw), py = /^(?:FAILED|ERROR) (\S+?)::(.+?)(?: - .*)?$/.exec(raw);
+    const head = /^\s*(FAIL|PASS)\s+(.+?)(?:\s+\([\d.]+ ?m?s\))?\s*$/.exec(raw), bullet = /^\s*●\s+(.+?)\s*$/.exec(raw), py = PY.exec(raw) || PY_PROGRESS.exec(raw);
     if (head) jest = head[1] === 'FAIL' ? slash(head[2]) : '';
     else if (bullet && jest && bullet[1] !== 'Console') add(jest, bullet[1]);
     else if (py) add(slash(py[1]), py[2].trim().replace(/::/g, ' > '));
@@ -182,8 +187,14 @@ export async function checkOldFailures({ receipt, spec, notesDir, run = null, no
   // The second read: a name is one tracked file only, the longest path it ends with ("ui/user.test.js" is never "user.test.js");
   // here it is read from the folder the suite ran in. A file with no failing test of its own, or a failure with no title, is
   // never known from the list.
-  const suiteCwd = spec.cwd ? path.resolve(spec.cwd) : top, inRepo = [...tracked];
-  const trackedOf = (name) => { const n = fold(name); return (!remote && fold(fromTop(name, suiteCwd, top))) || inRepo.filter((t) => n === t || n.endsWith('/' + t)).sort((a, b) => b.length - a.length)[0] || ''; };
+  // Third read: a suite on the second PC runs in the folder its command for this PC names (`here`), so a relative name is read
+  // from that folder first ("user.test.js" run in web/ is web/user.test.js).
+  const suiteCwd = path.resolve((remote && spec.here && spec.here.cwd) || spec.cwd || top), inRepo = [...tracked];
+  const trackedOf = (name) => {
+    const n = fold(name), at = fold(fromTop(name, suiteCwd, top));
+    if (at && (!remote || tracked.has(at))) return at;
+    return inRepo.filter((t) => n === t || n.endsWith('/' + t)).sort((a, b) => b.length - a.length)[0] || '';
+  };
   const isFile = (name, f) => trackedOf(name) === fold(f);
   const seen = (f) => { const now = failing.filter((w) => isFile(w.file, f)); return now.length > 0 && now.every((w) => w.title && (store.tests[f] || []).includes(w.title)); };
   const listed = store && store.base === base ? store.files.filter((f) => tracked.has(fold(f)) && !changed.includes(fold(f))) : [];

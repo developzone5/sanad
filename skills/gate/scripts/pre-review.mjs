@@ -147,9 +147,10 @@ export function allChangedPaths(repo, base, set = changeSet(repo, base)) {
 
 // The build-info file of one type check: one per package folder and config, outside the repo. The gate's own type
 // check names the same file, so it also reads only what changed.
-// Stands for %TEMP% in a line for a Windows second PC: every other % is kept literal there, and this one alone is expanded
-// (second read of PR 118: the type check's cache went to a folder named "%TEMP%" in the code).
-const TEMP_THERE = '__SANAD_TEMP_THERE__';
+// The last word of a check for the second PC may be { tempFile: <name> }: a file in that PC's temp folder (second read of PR
+// 118: the type check's cache went to a folder named "%TEMP%" in the code). On Windows it is written as "%TEMP%\<name>",
+// in quotes, after the line's other words were made literal: a temp folder with a space stays one word, and no file name
+// of the change is ever read as it (third read: a text placeholder rewrote a file named like it).
 const tscInfoName =(where, config) => 'sanad-tsc-' + crypto.createHash('sha1').update(String(where).toLowerCase() + config).digest('hex').slice(0, 12) + '.tsbuildinfo';
 export function tscInfoFile(pkg, config) {
   return path.join(os.tmpdir(), tscInfoName(pkg, config));
@@ -268,7 +269,13 @@ function remoteLine(remote, rel, words, ...more) {
   // no operator now keeps its words literal there (win-command.mjs cmdShellLine), as the same build does here.
   // 2026-12-20 (Codex attack on PR 118): a changed file named `%OS%.js` was checked as `Windows_NT.js`; the words of every
   // command are literal now, a file's name too.
-  const cmds = [words, ...more].map((w) => (typeof w === 'string' ? w : w.map(q).join(' '))).map((w) => (windows ? cmdShellLine(w).split(TEMP_THERE).join('%TEMP%') : w)).join(' && ');
+  const one = (w) => {
+    if (typeof w === 'string') return windows ? cmdShellLine(w) : w;
+    const last = w[w.length - 1], temp = last && typeof last === 'object' ? String(last.tempFile) : '';
+    const line = (temp ? w.slice(0, -1) : w).map(q).join(' '), literal = windows ? cmdShellLine(line) : line;
+    return temp ? `${literal} ${windows ? `"%TEMP%\\${temp}"` : `/tmp/${temp}`}` : literal;
+  };
+  const cmds = [words, ...more].map(one).join(' && ');
   return windows ? `${first}cd /d ${q(dir.replace(/\//g, '\\'))} && ${cmds}` : `${first}cd '${dir}' && ${cmds}`;
 }
 
@@ -356,7 +363,7 @@ export function planChecks({ repo, base, was, lines, check, places, siblings, no
         const hereInfo = tscInfoName(pkg, config), thereInfo = remote ? tscInfoName(remote.repo + '/' + name, config) : '';
         const typesHere = fs.existsSync(tsc) ? { cmd: node, args: [tsc, '-p', config, '--noEmit', '--incremental', '--tsBuildInfoFile', tscInfoFile(pkg, config)], cwd: pkg } : null;
         place({ kind: 'types', stack: 'js', name, detail: label, rel: name, local: typesHere, owedWhy, serial: { here: 'one-' + hereInfo, there: 'one-' + thereInfo },
-          words: [remote?.node, 'node_modules/typescript/bin/tsc', '-p', config, '--noEmit', '--incremental', '--tsBuildInfoFile', (remote && /^[A-Za-z]:\//.test(remote.repo) ? TEMP_THERE + '\\' : '/tmp/') + thereInfo] });
+          words: [remote?.node, 'node_modules/typescript/bin/tsc', '-p', config, '--noEmit', '--incremental', '--tsBuildInfoFile', { tempFile: thereInfo }] });
       }
     }
   }

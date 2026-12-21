@@ -44,6 +44,23 @@ export function checkLines(text) {
 export function checkRows(text, split) {
   return checkLines(text).map((l, i) => ({ n: i + 1, text: l.replace(SET_ASIDE_CHECK_MARKS, ''), aside: asideHeld(l, split) }));
 }
+// The tags Sanad itself writes before a check line's result: its ticket lines, and the split's mark. Any other bracket
+// ("[1,2,3] after sorting") is part of the result.
+const OWN_TAGS = /^(?:\[(?:[^\]]*\bT\d+\b[^\]]*|set aside[^\]]*)\]\s*)+/i;
+/** Each ticket line's check lines, by its number: Map n → [the result each check line names]. (plan-stop.mjs, lines.mjs) */
+export function checksByLine(text, split) {
+  const by = new Map();
+  for (const r of checkRows(text || '', split)) {
+    const lead = /^(?:\[[^\]]+\]\s*)+/.exec(r.text);
+    if (!lead) continue;
+    const how = r.text.replace(OWN_TAGS, '').replace(/\s+/g, ' ').trim();
+    for (const t of lead[0].matchAll(/\[([^\]]+)\]/g)) for (const s of t[1].split(',')) {
+      const m = /^T(\d+)$/i.exec(s.trim());
+      if (m && how) by.set(Number(m[1]), [...(by.get(Number(m[1])) || []), how]);
+    }
+  }
+  return by;
+}
 /** checkRows of a check file, with the saved split of its own folder (readSplit; its throw is not caught). */
 export function checkRowsOf(checkFile) {
   return checkRows(fs.readFileSync(checkFile, 'utf8'), splitOf(path.dirname(path.resolve(String(checkFile)))));

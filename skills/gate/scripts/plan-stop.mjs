@@ -35,7 +35,7 @@ import { isMain } from './is-main.mjs';
 import { notCheckedLine, checkLines as promisesCheck, PROMISES_FILE } from './promises.mjs';
 import { checkLines as restsOnCheck, readRestsOn, RESTS_ON_FILE as RESTS_FILE } from './rests-on.mjs';
 import { PLAN_HEADINGS } from './steps.mjs';
-import { readLines, backgroundOf, bindSetAside, droppedOf, checkRows, splitOf, normalize } from './check-ticket-lines.mjs';
+import { readLines, backgroundOf, bindSetAside, droppedOf, checksByLine, splitOf, normalize } from './check-ticket-lines.mjs';
 import { ticketLines, ticketParts, leftOutKinds } from './lines.mjs';
 import { planSizeLine } from './size-recheck.mjs';
 
@@ -144,9 +144,6 @@ export const COVER_CHARS = 140;
 const oneLine = (s) => String(s || '').replace(/\s+/g, ' ').trim();
 const cutAt = (s, n) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
 const SOURCES = /^(?:\[[^\]]+\]\s*)+/;
-// The tags Sanad itself writes before a check line's result: its ticket lines, and the split's mark. Any other bracket
-// ("[1,2,3] after sorting") is part of the result.
-const OWN_TAGS = /^(?:\[(?:[^\]]*\bT\d+\b[^\]]*|set aside[^\]]*)\]\s*)+/i;
 
 /**
  * Every ticket line with its cover: { rows: [{ n, text, cover: [..] }], errors }. `lines` and `check` are the texts of
@@ -175,16 +172,8 @@ export function ticketCover({ lines, check, split = null, textOnly = false, plan
   const kinds = source ? leftOutKinds(ticketParts(source)) : [];
   const moved = from.findIndex((t, i) => { const d = droppedOf(written[i]); return d && d.leftOut && (!kinds[i] || normalize(d.text.replace(/^\\(?=\[)/, '')) !== normalize(t)); });
   if (moved >= 0) return { rows: [], errors: [`the ticket's line ${moved + 1} is now "${cutAt(oneLine(from[moved]), 80)}", and lines.md left out another text there. ${again}`] };
-  const by = new Map();
-  for (const r of checkRows(check || '', split)) {
-    const lead = SOURCES.exec(r.text);
-    if (!lead) continue;
-    const how = oneLine(r.text.replace(OWN_TAGS, ''));
-    for (const t of lead[0].matchAll(/\[([^\]]+)\]/g)) for (const s of t[1].split(',')) {
-      const m = /^T(\d+)$/i.exec(s.trim());
-      if (m && how) by.set(Number(m[1]), [...(by.get(Number(m[1])) || []), how]);
-    }
-  }
+  // The check lines of each ticket line, read once in check-ticket-lines.mjs (lines.mjs reads them the same way).
+  const by = checksByLine(check || '', split);
   const rows = [], errors = [];
   const background = backgroundOf(plan);
   ticket.forEach((line, i) => {

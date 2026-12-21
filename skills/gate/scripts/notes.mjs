@@ -1341,9 +1341,13 @@ export function shortWordsRefusal(words, o = {}) {
   // e.g. lines.mjs "drop-line T2"); else NOT SURE: refused, he is asked once more. Longer words stay as each tool had them.
   if (!said) return '';
   // With `o.typed`, "Yes to all" or a yes with a change is a reply too: his yes to the question saved for this action (1.6.4).
-  if (!isReplyWords(unquoted(said)) && !(o.typed && leadingYes(said))) {
+  // Third read of PR 118: and for every tool, not only with `o.typed`: "Yes to all" answers a question, so one-job.mjs --keep
+  // takes it only as the yes to the question saved for keeping one job.
+  if (!isReplyWords(unquoted(said)) && !leadingYes(said)) {
     // 2026-12-20 (Codex attack on PR 118): longer words were never checked, so a ticket line could be dropped with words the
     // owner never typed. `o.typed` (lines.mjs --drop): whole sentences he typed, and never a yes that turns ("Yes, but ...").
+    // Third read of PR 118: "Yes, but split it." kept one job (one-job.mjs --keep): a yes that turns approves nothing, typed or not.
+    if (opensWithYes(said) && !leadingYes(said)) return `"${said}" opens with a yes and then turns or asks to wait: it approves nothing; ask the owner once more, with a question he can answer with one plain yes`;
     if (!o.typed) return '';
     if (opensWithYes(said)) return `"${said}" is a yes with more words, no plain yes: ask the owner once more, with a question he can answer with one plain yes`;
     // Whole sentences: "drop the drafts rule." out of "Please do not drop the drafts rule." says the opposite (second read).
@@ -1636,17 +1640,21 @@ const YES_OPEN = '(?:yes(?:\\s+to\\s+(?:all|everything|both))?|go(?:\\s+ahead)?|
 const LEAD_YES = new RegExp(`^${YES_OPEN}\\s*(?:[,:;.،؛]|\\s[-–—])\\s*(.+)$`, 'iu');
 // The same opening with any sign after the yes ("Yes! Keep it local."): more words than a yes, so no push order.
 const YES_MORE = new RegExp(`^${YES_OPEN}\\s*[^\\p{L}\\p{N}\\s'’-].*[\\p{L}\\p{N}]`, 'iu');
+// Third read of PR 118: "Yes to all but do not push." has no sign after the yes. A yes word (not "go", which opens a push
+// order such as "go ahead and push it") with any more words after it is more than a yes too.
+const YES_WORDS = /^(?:yes|approved?|نعم|موافق|اعتمد)(?![\p{L}\p{N}]).*[\p{L}\p{N}]/iu;
 const LEAD_TURN = /^(?:but|wait|stop|no|not|nope|however|except|unless|don'?t|do not|لكن|بس|انتظر|لا|توقف|ما عدا|إلا|الا)(?![\p{L}\p{N}])/iu;
 // 2026-12-20 (Codex review of PR 118): "Yes, please don't start yet." is no go: a rest that asks to wait anywhere in it is not sure.
 // The second read: "Yes, please stop until I review it." passed. So stop, wait, pause, hold or until anywhere asks once more,
 // also when it only names a value ("a wait time of 10 seconds"): one more question is safer than a wrong start.
 const LEAD_HOLD = /(?<![\p{L}\p{N}])(?:wait|stop|pause|hold|until|not yet|not now|(?:don't|do not) (?:start|begin|go|proceed|run|build|do (?:it|that|this|any))|انتظر|توقف|ليس الآن|لا تبدأ)(?![\p{L}\p{N}])/iu;
-export const PUSH_QUESTION = /push|publish|merge|release|\bship(?:s|ped|ping)?\b|deploy|نشر|أنشر|دمج|أدمج|إصدار/i;
+// Third read of PR 118: "emergency" holds "merge". The English words count only at the start of a word.
+export const PUSH_QUESTION = /\b(?:push|publish|merg(?:e|es|ed|ing)\b|releas|ship(?:s|ped|ping)?\b|deploy)|نشر|أنشر|دمج|أدمج|إصدار/i;
 // Arabic words that push, but also pay, raise and ship goods ("صفحة الدفع", the payment page): a push word only in a question
 // saved for no action of its own.
 const PUSH_MAYBE = /دفع|رفع|شحن/;
 /** True when the words are a yes with more words after it ("Yes, but wait", "Yes, with one change: ..."), so no plain yes. */
-export const opensWithYes = (words) => [LEAD_YES, YES_TO_ALL, YES_MORE].some((re) => re.test(String(words ?? '').replace(/["“”]/g, '').replace(/\s+/g, ' ').trim()));
+export const opensWithYes = (words) => [LEAD_YES, YES_TO_ALL, YES_MORE, YES_WORDS].some((re) => re.test(String(words ?? '').replace(/["“”]/g, '').replace(/\s+/g, ' ').trim()));
 /** { change } when the reply is "yes to all" ('' for no change), or opens with a clear yes and a separator and goes on with
  *  no turn-down; null otherwise. */
 export function leadingYes(words) {
@@ -1710,7 +1718,8 @@ export function yesNoAnswer(words, o = {}, forWhat = '') {
   const savedFor = String(asked.for || '');
   if (forWhat !== ANY_FOR && savedFor !== forWhat) return { ok: false, why: `the saved question "${asked.question}" is for "${savedFor}", not for "${forWhat}" (ask-yn --for)` };
   if (lead && (PUSH_QUESTION.test(savedFor) || PUSH_QUESTION.test(String(asked.question)) || (!savedFor && PUSH_MAYBE.test(String(asked.question))))) return { ok: false, why: `a yes with more words ("${oneLine(words).slice(0, 80)}") is no plain yes to a push, publish, merge or release question: those keep the exact plain yes` };
-  if (!r.newest || String(r.newest.text).trim() !== String(words).trim()) return { ok: false, why: `"${oneLine(words)}" is not, exactly, the owner's whole newest typed message` };
+  // Third read of PR 118: a reply on two lines, given on one line (lines.mjs --go), is the same words.
+  if (!r.newest || oneLine(r.newest.text) !== oneLine(words)) return { ok: false, why: `"${oneLine(words)}" is not, exactly, the owner's whole newest typed message` };
   const lastLine = oneLine(String(r.newest.asked || '').split(/\r?\n/).filter((l) => l.trim()).pop() || '');
   if (lastLine !== oneLine(asked.question)) return { ok: false, why: `the last line of Sanad's message right before his reply is not the saved question "${asked.question}"` };
   const savedAt = Date.parse(String(asked.at || '')), { prevAt, at } = r.newest;
@@ -1777,7 +1786,10 @@ async function runDecide(o, out, err) {
   // 2026-12-16 (Codex review PR 113, family 28): a reply is a decision only as the owner's exact plain YES to the question
   // saved for it (ask-yn --for "<kind>[ N1,N2]"), quoted or not; longer words keep each kind's own check below.
   const forWhat = `${o.kind}${targets.length ? ' ' + targets.map((n) => 'N' + n).join(',') : ''}`;
-  const reply = isReplyWords(unquoted(words));
+  // Third read of PR 118: "Yes to all" (or a yes with a change) answers a question, so it counts only for the one saved for
+  // this kind; it was saved for keeping one job though the question was the plan's.
+  // A note keeps its own check below (typed after the report it answers).
+  const reply = isReplyWords(unquoted(words)) || (o.kind !== 'note' && Boolean(leadingYes(words)));
   // 2026-12-16 (owner, 1.5.0 item 29): the design choice is asked inside the plan (one stop), so his short yes to the plan's
   // question (plan-stop.mjs saves it for the plan) also picks the design the plan recommends.
   const approve = (w) => ownerApproval(String(o.words), { ...o, notes: notesDir }, w);

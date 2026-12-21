@@ -1191,7 +1191,12 @@ export function roundPlan(c, f) {
   }
   // The full checks read the proof's result, so they come once the proof is done (the round reads the records again after
   // each batch, so a proof of this batch brings them in the next).
-  if (proof && !beforeLine && !waits.length && !(f.checks && f.checks.full)) add('full checks', preReview(c), 'full checks');
+  // Third read of PR 118: the full checks need the packages too, so the copy step comes first there as well (it installs here
+  // when the second PC is down); a line with no chain runs before every chain.
+  if (proof && !beforeLine && !waits.length && !(f.checks && f.checks.full)) {
+    if (f.installsIfDown && f.installsIfDown.length && f.suite.sync) add('tests', f.suite.sync);
+    add('full checks', preReview(c), 'full checks');
+  }
   waits.push(...wholeWaits(c, f));
   return { lines, pause: '', waits, says };
 }

@@ -48,6 +48,10 @@ export function stageLine(repo, only = null) {
   let files = changedFiles(repo);
   if (only) {
     const want = new Set(only.map((f) => slash(path.relative(repo, path.resolve(repo, f)))));
+    // Third read of PR 118: `git add -- c/new.js` also stages the removal of the deleted file `c` it replaces. A file inside
+    // a changed path that is not chosen is refused, so the line never stages more than the files named.
+    const all = new Set(files), over = files.filter((f) => want.has(f)).flatMap((f) => f.split('/').slice(0, -1).map((_, i, d) => d.slice(0, i + 1).join('/'))).filter((p) => all.has(p) && !want.has(p));
+    if (over.length) return { line: '', files: [], refused: `${[...new Set(over)].join(', ')} is changed too, and staging a file inside it stages that change as well: add it to --only, or commit it first` };
     files = files.filter((f) => want.has(f));
   }
   if (!files.length) return { line: '', files: [] };
@@ -70,6 +74,7 @@ if (isMain(import.meta.url)) {
   let top = '';
   try { top = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: repo || '.', encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { top = ''; }
   if (!repo || !top || (only && !only.length)) { process.stderr.write('usage: node stage.mjs --repo <repo> [--only <file> ...] (a git work tree)\n'); process.exit(2); }
-  const { line } = stageLine(top, only);
+  const { line, refused } = stageLine(top, only);
+  if (refused) { process.stderr.write(`STAGE: not staged: ${refused}\n`); process.exit(2); }
   process.stdout.write(line ? `STAGE: run this line as printed (every file named; never git add -u, -A or .):\n${line}\n` : 'STAGE: nothing to stage\n');
 }

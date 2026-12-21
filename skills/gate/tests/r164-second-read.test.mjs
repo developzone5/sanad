@@ -202,7 +202,8 @@ test('[PR 118 second read] packages missing here are asked of the copy step firs
   const { roundPlan } = await tool('steps.mjs');
   const c = { gate: '/g', repo: '/r/app', notes: '/n', base: 'origin/staging', engine: 'claude', size: 'small', lane: 'small', platform: 'linux', sides: [{ name: 'page', cwd: '/r/app', test: 'npm test', fixFiles: ['a.ts'] }] };
   const f = (installsIfDown) => ({ lane: 'small', secondPc: { on: true, host: 'pc2', folder: 'C:/r/x' }, installs: [], installsIfDown, suite: { mark: 'npm test', sync: 'bash /p/remote-sync.sh', focusedRuns: ['run-tests'], focusedEach: [false] },
-    git: { ahead: 1, clean: true, head: 'h', headTree: 't', tree: 't' }, has: { places: true }, switches: {}, checks: {}, pins: [], notes: { known: true, all: [], open: [] }, proof: { breaks: 0, entries: 0, progress: [], logs: [] } });
+    // 2026-12-21 (third Codex read): the builder's own read of this commit is recorded, so the plan reaches the review wait.
+    git: { ahead: 1, clean: true, head: 'h', headTree: 't', tree: 't' }, selfRead: 'h', has: { places: true }, switches: {}, checks: {}, pins: [], notes: { known: true, all: [], open: [] }, proof: { breaks: 0, entries: 0, progress: [], logs: [] } });
   const at = (plan, re) => plan.lines.findIndex((l) => re.test(l.text));
   const plan = roundPlan(c, f([{ dir: '/r/app', command: 'npm ci' }]));
   assert.ok(at(plan, /remote-sync\.sh$/) >= 0 && at(plan, /remote-sync\.sh$/) < at(plan, /--before-proof/), JSON.stringify(plan.lines));
@@ -225,6 +226,16 @@ test('[PR 118 second read] a deleted file whose name is a folder now stages alon
   const ran = spawnSync(gitBash().exe, ['-c', line], { encoding: 'utf8', windowsHide: true });
   assert.equal(ran.status, 0, line + ran.stderr);
   assert.equal(git(repo, 'diff', '--cached', '--name-status', '--no-renames'), 'D\tc', line);
+});
+
+test('[PR 118 third read] choosing only the new file inside a deleted file\'s place stages nothing more than asked', () => {
+  const repo = dir('stage-child');
+  git(repo, 'init', '-q'); write(path.join(repo, 'c'), 'x\n'); git(repo, 'add', 'c'); git(repo, 'commit', '-q', '-m', 'c');
+  fs.unlinkSync(path.join(repo, 'c')); write(path.join(repo, 'c', 'new.js'), '1\n');
+  const r = run('stage.mjs', '--repo', repo, '--only', 'c/new.js');
+  assert.equal(r.status, 2, r.stdout + r.stderr);
+  assert.match(r.stderr, /STAGE: not staged: c is changed too/);
+  assert.equal(run('stage.mjs', '--repo', repo, '--only', 'c', 'c/new.js').status, 0, 'both named: fine');
 });
 
 // ---------- 2026-12-20: the third Codex read, of the fixes above and of "Yes to all"; each red on 11731c5 ----------
@@ -318,6 +329,20 @@ test('[PR 118 third read] the summary shows five errors and one count, a lone C 
   assert.match(summaryLines({ status: 'failed', stdout: out, stderr: '' }).join('\n'), /src\/b\.c:2:9: error: expected expression/);
   const round = shortSummary(['  | PRIORITY: normal - Windows refused (5)', '  | CHECK_SUMMARY — full output: C:/l/o.log', ...Array.from({ length: 30 }, (_, i) => `note ${i}`)].join('\n'), { failed: true }).join('\n');
   assert.match(round, /PRIORITY: normal/); assert.match(round, /C:\/l\/o\.log/);
+});
+
+test('[PR 118 third read] on a Windows second PC the type cache path is quoted, and a file named like the old placeholder keeps its name', async () => {
+  const { planChecks } = await tool('pre-review.mjs');
+  const repo = dir('temp-name');
+  git(repo, 'init', '-q');
+  write(path.join(repo, 'app/package.json'), '{"name":"app","devDependencies":{"eslint":"^9.0.0","typescript":"~5.9.0"}}\n');
+  write(path.join(repo, 'app/tsconfig.json'), '{}\n');
+  git(repo, 'add', 'app/package.json', 'app/tsconfig.json'); git(repo, 'commit', '-q', '-m', 'base'); git(repo, 'branch', 'base');
+  write(path.join(repo, 'app/src/__SANAD_TEMP_THERE__.ts'), 'export const a = 1;\n');
+  const { checks } = planChecks({ repo, base: 'base', node: process.execPath, remote: { host: 'pc2', repo: 'C:/r/app', node: 'C:/n/node.exe' } });
+  const line = (kind) => String((checks.find((c) => c.name.startsWith(kind)) || { args: [''] }).args.at(-1));
+  assert.match(line('lint'), /eslint\.js src\/__SANAD_TEMP_THERE__\.ts$/, line('lint'));
+  assert.match(line('types'), /--tsBuildInfoFile "%TEMP%\\sanad-tsc-[0-9a-f]{12}\.tsbuildinfo"$/, line('types'));
 });
 
 test('[PR 118 third read] packages missing here are asked of the copy step before the full checks too', async () => {
