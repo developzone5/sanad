@@ -1655,8 +1655,8 @@ const LEAD_HOLD = /(?<![\p{L}\p{N}])(?:wait|stop|pause|hold|until|not yet|not no
 export const PUSH_QUESTION = /push|publish|releas|deploy|\bmerg(?:e|es|ed|ing)\b|\bship(?:s|ped|ping)?\b|نشر|أنشر|دمج|أدمج|إصدار/i;
 // Last read of PR 118: "Go ahead but do not push." was saved as a push order, and "OK, but keep T2." dropped T2. A typed
 // sentence for a push or for dropping a ticket line counts only with no word that turns or holds anywhere in it; else the
-// owner is asked once more.
-export const TURNS_ANYWHERE = /(?<![\p{L}\p{N}])(?:but|not|no|never|don'?t|do not|except|unless|wait|stop|hold|until|keep|leave|لا|لكن|بس|انتظر|ليس|توقف|أبق|ابق|اترك)(?![\p{L}\p{N}])/iu;
+// owner is asked once more. "leave" and "اترك" are not on the list: "leave the drafts rule for now" is how a drop is said.
+export const TURNS_ANYWHERE = /(?<![\p{L}\p{N}])(?:but|not|no|never|don'?t|do not|except|unless|wait|stop|hold|until|keep|لا|لكن|بس|انتظر|ليس|توقف|أبق|ابق)(?![\p{L}\p{N}])/iu;
 // Arabic words that push, but also pay, raise and ship goods ("صفحة الدفع", the payment page): a push word only in a question
 // saved for no action of its own.
 const PUSH_MAYBE = /دفع|رفع|شحن/;
