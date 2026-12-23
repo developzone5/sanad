@@ -13,7 +13,7 @@
 #                        recheck      re-check of changed lines         sonnet, high effort
 #                        chore        tests, logs, data, design compare sonnet
 #                        tests        adds tests, changes no product code sonnet
-#                        judge       final judgement over reports      fable
+#                        judge       final judgement over reports      opus
 #                      A family not in the account gives the role's fallback family (skills/gate/scripts/models.mjs).
 #   <environment>      saved Orca environment name (also the SSH alias unless ORCA_SSH_HOST is set)
 #   <remote-worktree>  workspace path on the remote, e.g. C:/Users/me/source/repos/App
@@ -43,9 +43,8 @@ esac
 EFFORT=xhigh
 [ "$ROLE" = recheck ] && EFFORT=high
 case "$ROLE" in
-  code | risk-review) MODEL_ID=opus; MODEL_NAME='Opus' ;;
+  code | risk-review | judge) MODEL_ID=opus; MODEL_NAME='Opus' ;;
   review | recheck | chore | tests) MODEL_ID=sonnet; MODEL_NAME='Sonnet' ;;
-  judge) MODEL_ID=fable; MODEL_NAME='Fable' ;;
   *) echo "REFUSED: unknown role '$ROLE' (code, risk-review, review, recheck, chore, tests, judge)"; exit 2 ;;
 esac
 
@@ -75,11 +74,10 @@ if [ "$rc" -eq 3 ]; then echo "$asked"; exit 3; fi
 [ "$rc" -eq 0 ] && [ -n "$asked" ] || { echo "NO-REMOTE: whether the owner asked for the second PC in this task could not be read (node $here/second-pc.mjs host); run on this PC."; exit 3; }
 
 # 2026-12-12 (owner, PR 3 item 2, D4): a role whose family is not in the account runs on its fallback family (models.mjs:
-# fable → opus → sonnet, opus → fable → sonnet, sonnet → opus → fable; no Haiku). No answer, or none of the families,
+# opus → sonnet, sonnet → opus; no Haiku). No answer, or none of the families,
 # keeps the role's own id above. The banner check expects the family that is launched.
 picked=$(node "$here/../../skills/gate/scripts/models.mjs" role "$ROLE" 2>/dev/null | tr -d '\r' | head -1) || picked=""
 case "$picked" in
-  fable) MODEL_ID=fable; MODEL_NAME='Fable' ;;
   opus) MODEL_ID=opus; MODEL_NAME='Opus' ;;
   sonnet) MODEL_ID=sonnet; MODEL_NAME='Sonnet' ;;
 esac

@@ -33,6 +33,9 @@ export const TIME_LIMIT_TESTS = [
   { file: 'hooks/tests/guard-gaps.test.mjs', title: 'F4: an unreadable remote or an oversized outgoing set denies within the deadline', timing: /AssertionError[^\n]*: decision arrives before the hook timeout/ },
   { file: 'hooks/tests/guard-nested.test.mjs', title: 'H1 guards: everyday remote and here-document commands stay allowed', timing: /AssertionError[^\n]*: does not hang: \d+ ms/ },
   { file: 'hooks/tests/note-block.test.mjs', title: 'the reader never hangs: a line of 10,000 spaces and other long lines are read in under 100 ms', timing: /AssertionError[^\n]*: [^\n]+: \d+\.\d ms/ },
+  { file: 'hooks/tests/r165-read2-comments-inside.test.mjs', title: 'a command of 100,000 characters is judged long before the hooks\' own limit', timing: /AssertionError[^\n]*: [^\n]+: took \d+ ms/ },
+  { file: 'hooks/tests/r165-read3-long-command.test.mjs', title: '100,000 characters of functions, blocks or variables are judged long before the hooks\' own limit', timing: /AssertionError[^\n]*: [^\n]+: took \d+ ms/ },
+  { file: 'hooks/tests/r165-read2-config-speed.test.mjs', title: 'a line of 100,000 characters is read in one pass', timing: /AssertionError[^\n]*: [^\n]+: took \d+ ms/ },
   { file: 'hooks/tests/remote-sync.test.mjs', title: 'a lock left by a sync that is gone is taken over at once', timing: /AssertionError[^\n]*: no long wait for a process that is gone/ },
   { file: 'hooks/tests/review-store-lock.test.mjs', title: 'eight processes write eight records at once: every acknowledged one is readable' },
   { file: 'skills/gate/tests/note-check.test.mjs', title: 'one very long line in the answer is read fast, and a verdict on a long line still counts', timing: /AssertionError[^\n]*: three long lines read in \d+ ms/ },
@@ -171,6 +174,31 @@ export const TIME_LIMIT_TESTS = [
     'evidence: a timeout ends a helper whose parent had already ended (taskkill /T cannot reach it)',
     'the held run (`test-machine-lock.mjs run --`): a helper the command leaves behind is gone when it returns'),
   { file: 'skills/gate/tests/v161-win-job.test.mjs', title: '[CI PR 115] a boxed run costs under 0.5 s more than a run with no box (the number is printed)', timing: /AssertionError[^\n]*: \d+ ms more per run/ },
+  // 2026-12-22 (1.6.5): the limit is in the tool or the wait the test starts (the browser rows' wait for a text, a proof's
+  // own time limit per run, a second hold's wait for the machine, a command's timeout there). Three of the browser tests
+  // also assert how long a row took: only those words are the clock.
+  { file: 'skills/gate/tests/r165-browser-waits.test.mjs', title: 'texts that never come are "not seen", and all texts of the row share one limit', timing: /AssertionError[^\n]*: one limit of 3 s for the row, not one per text: the row took \d+ ms/ },
+  { file: 'skills/gate/tests/r165-browser-waits.test.mjs', title: 'signed out, an open event stream does not lengthen the watch', timing: /AssertionError[^\n]*: two pages of 5 s each were watched: \d+ ms/ },
+  { file: 'skills/gate/tests/r165-browser-waits.test.mjs', title: 'a page that is sent on late: the address is read again, and a text seen on another page does not count', timing: /AssertionError[^\n]*: the row waited for texts on a page that is not its own: \d+ ms/ },
+  ...inTool('skills/gate/tests/r165-browser-waits.test.mjs',
+    'any shown copy of a text counts: a hidden first copy before a shown second one; hidden copies alone do not'),
+  ...inTool('skills/gate/tests/r165-fewer-connections.test.mjs',
+    '[1.6.5 fewer connections] real: a check there in one connection, its exit code its own, and what it started has ended'),
+  ...inTool('skills/gate/tests/r165-fix-old-failures.test.mjs',
+    '[1.6.5 B11] a hold added to a live one still waits for a kept lock (control)'),
+  ...inTool('skills/gate/tests/r165-fix-retry.test.mjs',
+    '[A5] a run again on edited code: nothing is proved, nothing is saved, and the proof fails',
+    '[A5] an edit during a first run, with no run again: the same, and the other run is stopped',
+    '[A5] control: a document edited while the proof runs changes no code, so the runs again count',
+    '[A9] a .NET break proof without green on the test machine: the database\'s one "ready" holds for the runs again',
+    '[A10] eight copies asked, six breaks resumed, two run together and time out: they run again one at a time',
+    '[A10] the worker count is the machine\'s cores over the runs that really go side by side, and the width said is the halved one'),
+  ...inTool('skills/gate/tests/r165-read3-one-code.test.mjs',
+    'four run together, one does not finish and runs again alone: no width is said to save'),
+  ...inTool('skills/gate/tests/r165-proof-width.test.mjs',
+    '[1.6.5 item 2b] a run that timed out beside another runs again at half the width; only then is the proof judged',
+    '[1.6.5 item 2b] a run that times out alone (width 1) is TIMEOUT, with no run again',
+    '[1.6.5 item 2c] the width that finished clean on this PC starts the next proof of the command; a typed --parallel wins'),
 ];
 // The test files that stop a helper process (git, a hook, a script) after a limit. Any test of them can fail on that stop, so
 // these failures are the clock there: the stop itself, named by the runner or the test as a timeout (a measured bound's
@@ -192,7 +220,7 @@ export const HELPER_LIMIT_FILES = [
     'v16-second-pc-bot.test.mjs', 'v16-second-pc-bot-routes.test.mjs',
   ].map((n) => 'hooks/tests/' + n),
   ...[
-    'evidence.test.mjs', 'last3-recheck-notes.test.mjs', 'pr-watch.test.mjs', 'pr1-lock-heartbeat.test.mjs', 'pr1-red-proof-node-test.test.mjs', 'pr1-second-pc.test.mjs', 'project-checks-other-pc.test.mjs', 'proof-record-identity.test.mjs', 'proof-select.test.mjs', 'pr2-walk.test.mjs', 'real-walk.test.mjs',
+    'evidence.test.mjs', 'last3-recheck-notes.test.mjs', 'pr-watch.test.mjs', 'pr1-lock-heartbeat.test.mjs', 'pr1-red-proof-node-test.test.mjs', 'pr1-second-pc.test.mjs', 'project-checks-other-pc.test.mjs', 'proof-record-identity.test.mjs', 'proof-select.test.mjs', 'pr2-walk.test.mjs', 'pr2-walk-again.test.mjs', 'real-walk.test.mjs',
     'red-proof-ambiguous.test.mjs', 'red-proof-changed-since.test.mjs', 'red-proof-check-plan.test.mjs', 'red-proof-named-tests.test.mjs',
     'red-proof-nothing.test.mjs', 'red-proof-old-red-facts.test.mjs', 'remote-no-timeout.test.mjs', 'red-proof-one-run.test.mjs', 'red-proof-resume.test.mjs',
     'red-proof-run-record.test.mjs', 'red-proof-scripts.test.mjs', 'red-proof-stuck-db.test.mjs', 'red-proof-u2.test.mjs', 'red-proof-v1.test.mjs',
@@ -222,6 +250,14 @@ export const HELPER_LIMIT_FILES = [
     'r164-named-files.test.mjs', 'r164-short-ticket.test.mjs', 'r164-small-outputs.test.mjs',
     // 2026-12-21 (PR 118, the later Codex reads): it stops each notes.mjs, lines.mjs and stage.mjs run after a limit.
     'r164-second-read.test.mjs',
+    // 2026-12-22 (1.6.5): each stops a helper process (git, a script, a test command) after a limit.
+    'r165-database-seat.test.mjs', 'r165-early-proof.test.mjs', 'r165-final-checks-together.test.mjs', 'r165-fix-commit.test.mjs', 'r165-fix-forms.test.mjs',
+    'r165-fix-names.test.mjs', 'r165-fix-retry.test.mjs', 'r165-fix-size-look.test.mjs', 'r165-forms.test.mjs',
+    'r165-help.test.mjs', 'r165-narrow-node-test.test.mjs', 'r165-one-build.test.mjs', 'r165-one-commit.test.mjs', 'r165-plan-readable.test.mjs',
+    'r165-read3-named-alone.test.mjs', 'r165-read3-one-code.test.mjs', 'r165-read3-names-base.test.mjs',
+    'r165-proof-width.test.mjs', 'r165-read3-early-proof.test.mjs', 'r165-read3-pair-turns.test.mjs', 'r165-round-one-commit.test.mjs', 'r165-run-analyzers.test.mjs',
+    'r165-second-pc-default.test.mjs', 'r165-size-look.test.mjs', 'r165-table-names.test.mjs', 'r165-ticket-headings.test.mjs',
+    'r165-read3-round-record.test.mjs', 'r165-read4-oldcode.test.mjs', 'r165-read4-proof.test.mjs',
   ].map((n) => 'skills/gate/tests/' + n),
 ];
 export const HELPER_STOPPED = STOPPED;

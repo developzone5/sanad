@@ -15,11 +15,11 @@
 //      CI run it relied on.
 // The owner's design rule: accept only the plain certain case; everything else is "not sure" and takes the fuller path.
 // No code here reads free wording.
-// 2026-12-16 (Codex review PR 114, family 43): no risk is guessed from path words here any more (SignIn split into "sign"
-// and "in"; hooks, a DbContext, an upload and client types were on no list). The risk is size-check.mjs's own answer for
-// the range: it reads the changed code, as a task's diff is sized. Small or medium only when git's own --raw and
-// --numstat list every changed file as a plain text file (a plain name; added, changed or deleted; a regular file whose
-// mode did not change; lines git counts; no NUL byte in either side), size-check read the same files, and it sized them
+// 2026-12-16 (Codex review PR 114, family 43): the risk is not guessed from path words alone (a DbContext and client
+// types are on no list): a risky name only raises the level (RISKY_NAMES; whole words since 2026-12-22, owner, 1.6.5).
+// The risk is size-check.mjs's own answer for the range: it reads the changed code, as a task's diff is sized.
+// Small or medium only when git's own --raw and --numstat list every changed file as a plain text file (a plain name;
+// added, changed or deleted; a regular file whose mode did not change; lines git counts; no NUL byte in either side), size-check read the same files, and it sized them
 // tiny or small. A rename, a mode or type change, a gitlink, a symlink, a binary file, a name
 // git would quote, or a read that failed: full.
 //
@@ -38,6 +38,15 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { sizeTask, fileKind, SIGNALS } from './size-check.mjs';
 import { TEST_FILE } from './check-ticket-lines.mjs';
 import { isMain } from './is-main.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `review-level.mjs — the level of a PR review, picked from the diff by fixed rules, and what each level runs.
+Usage: node review-level.mjs level --repo <worktree> --from <OLD> --at <NEW> [--json]
+       node review-level.mjs plan  --repo <worktree> --from <OLD> --at <NEW> [--notes <dir>] [--gh <owner/repo>]
+            prints the level, reviewers, tests, proofs and place, and saves <notes>/review-plan.json
+Exit 0: done. 1: plan: the stage record stayed busy; nothing was written. 2: a wrong call.
+Example: node {script} plan --repo /work/review/pr-77 --from 1a2b3c4 --at 5d6e7f8 --notes /work/notes/pr-77`);
 
 export const LEVELS = Object.freeze(['small', 'medium', 'full']);
 export const LIMITS = Object.freeze({ small: { lines: 100, files: 8 }, medium: { lines: 400, files: 30 } });
@@ -76,19 +85,138 @@ export const PLANS = Object.freeze({
 const slash = (p) => String(p || '').replace(/\\/g, '/');
 const firstLine = (e) => String((e && e.message) || e).split('\n')[0];
 
-// 2026-12-16 (coordinator, family 43): b35114a's name lists come back as an extra trigger for full only. Each entry is a
-// plain substring of the whole path in any case, never a split word (SignIn.cs holds "signin"), so a name can only raise
-// the level: `display.ts` ("pay") and `keyboard.ts` ("key") are full too. "hook" and "upload" are new (hooks/stop-gate.js
-// and FileUpload.cs were on no list).
+// 2026-12-22 (owner, 1.6.5): "The review bot's level is inflated by parts of words. ... Change: match whole words of the
+// path, split at separators and capitals, and also join neighbouring words so SignIn, signin and sign-in all still match."
+// This replaces the 2026-12-16 rule (family 43), where each entry was a plain substring of the whole path: "api" in
+// capitals, "auth" in AuthorCard and "sso" in ClassOption made a one-line change full. A name can still only raise the
+// level. An entry counts when:
+//   - one word of a folder or file name holds it (PaymentController, OAuth2, webhooks, passwordless), or
+//   - neighbouring words of one folder or file name joined are it (Sign-In, App_Settings, 2FA).
+// A joined name with no capitals (authservice.cs, usersession.cs) cannot be split, so a word that holds an entry counts
+// unless it is a plain word of HARMLESS_WORDS: a word that is not there is not sure, so full. An entry with a dot is read
+// in the whole path, as before. "api", "hook", "session" and "token" alone also have a place rule (COUNTS_HERE).
 export const RISKY_NAMES = Object.freeze({
-  auth: ['auth', 'login', 'logout', 'signin', 'signup', 'oidc', 'saml', 'jwt', 'passw', 'identity', 'session', 'credential', 'token', 'sso', 'mfa', 'otp', '2fa'],
-  payments: ['pay', 'billing', 'invoice', 'checkout', 'refund', 'wallet', 'stripe', 'pric', 'subscription', 'ledger', 'currency', 'money', 'charge'],
-  permissions: ['permission', 'polic', 'rbac', 'tenant', 'privilege', 'acl', 'role', 'claim', 'access', 'guard', 'grant', 'hook'],
+  auth: ['auth', 'login', 'logout', 'signin', 'signup', 'oidc', 'openid', 'saml', 'jwt', 'passw', 'password', 'identity', 'session', 'credential', 'token', 'sso', 'mfa', 'otp', '2fa'],
+  payments: ['pay', 'billing', 'invoice', 'invoicing', 'checkout', 'refund', 'wallet', 'stripe', 'pric', 'subscription', 'ledger', 'currency', 'money', 'charge'],
+  permissions: ['permission', 'polic', 'rbac', 'tenant', 'privilege', 'acl', 'role', 'claim', 'access', 'guard', 'grant', 'hook', 'webhook'],
   secrets: ['secret', 'vault', 'key', 'cert', 'env', 'pem', 'pfx', 'p12', 'jks', 'crt', 'appsettings', 'web.config'],
   migrations: ['migrat', 'flyway', 'liquibase', 'alembic', '.sql', 'schema', 'modelsnapshot'],
   'public API contracts': ['contract', 'openapi', 'swagger', 'graphql', 'gql', 'controller', 'endpoint', 'api', 'dto', 'proto'],
   'file handling': ['upload'],
 });
+
+const wordSet = (text) => new Set(text.trim().split(/\s+/));
+// Plain words that only happen to hold an entry's letters (a final "s" is allowed). Only a word that can mean nothing
+// risky belongs here: authority, environment, accessor, protocol and tokenization do not.
+const HARMLESS_WORDS = wordSet(`
+  author authored authoring authorship coauthor
+  capital capitalize capitalized capitalization capitalise capitalised capitalisation rapid rapidly therapist therapies
+  shaping reshaping scraping escaping landscaping
+  lesson processor preprocessor microprocessor professor assessor compressor successor predecessor
+  associate associated association associative assorted assortment blossom lasso espresso crossover
+  designing assigning reassigning obsession possession tokenizer footprint footpath
+  payload striped apricot concurrency
+  police miracle obstacle spectacle tentacle pinnacle dataclass dataclasses
+  disclaimer accessible accessibility accessory accessories guardian guardianship immigrant migrant fragrant
+  secretary secretaries secretariat keyboard keyword keyframe keydown keyup keypress keystroke keynote keypad monkey turkey hockey
+  certain certainly certainty uncertain uncertainty concert envelope
+  contractor contraction prototype prototyping immigration emigration`);
+// Folders right under the top of a repository of many projects: apps/api is a project's name.
+const PROJECT_PARENTS = wordSet('apps packages projects');
+// Files that answer or describe a call: with one of these words, "api" counts in a project's folder name too.
+const ROUTE_WORDS = wordSet('route routes router routers routing urls handler handlers middleware middlewares hub hubs request requests response responses resolver resolvers rpc grpc');
+const SERVER_WORDS = wordSet('server servers backend api apis service services database db functions lambda worker workers action actions loader security account accounts');
+// Page code by its place, when its extension (.ts, .js) does not say so.
+const PAGE_FOLDERS = wordSet('features components pages ui client frontend webapp views widgets screens layouts theme themes');
+// Who runs a hook file that is no React hook.
+const HOOK_HOSTS = wordSet('git husky claude codex cursor gemini copilot agent agents plugin plugins commit push server backend');
+// Beside one of these words, "session" and "token" are about signing in, not a class or a design value.
+const SIGN_IN_WORDS = wordSet(`user users guest admin account device access refresh bearer csrf xsrf id ids cookie cookies provider context
+  manager store storage expiry expired expires expiration timeout idle renew renewal revoke revoked rotate rotation reset verify verified
+  verification validate validator validation validity sign signed signer signing security secure client active current interceptor header headers
+  invite invitation magic push cache redis http config options settings issue issuer generate generator decode decoder encode encoder
+  parse parser hash encrypt decrypt`);
+// They count in any other folder or file name of the path too (2026-12-22, second read of 1.6.5: csrf/TokenInput.tsx was a
+// small review), but for the plain page words of PLAIN_PLACES (third read: token/ExpiryWarning.tsx was one too, since only
+// some of them were listed as counting there; a word that is not surely plain counts now).
+const PLAIN_PLACES = wordSet(`user users admin id ids provider context manager store storage cache config options settings client active current
+  header headers`);
+const SIGN_IN_PLACES = new Set([...SIGN_IN_WORDS].filter((w) => !PLAIN_PLACES.has(w)));
+const NAME_FILLERS = wordSet('use get set is has new my app test tests spec index util utils helper helpers type types');
+
+const VIEW_FILE = /\.(?:[jt]sx|vue|svelte|css|scss|less)$/i;
+const SCRIPT_FILE = /\.[cm]?[jt]sx?$/i;
+
+/**
+ * A path as its folder and file names: [{ text, words, runs, capitals }]. `words` split at separators, capitals and
+ * digits (JWTToken → jwt, token). `runs` take a row of capitals as one word, and `capitals` are those rows alone:
+ * JWTconfig splits as "jw", "tconfig" in `words`.
+ */
+function namesOf(file) {
+  const split = (text, re) => (text.match(re) || []).map((w) => w.toLowerCase());
+  return slash(file).split('/').filter(Boolean).map((text) => ({
+    text,
+    words: split(text, /[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+/g),
+    runs: split(text, /[A-Z]{2,}|[A-Z]?[a-z]+|\d+/g),
+    capitals: split(text, /[A-Z]{2,}/g),
+  }));
+}
+
+/** True when `words` holds two to four neighbours that joined are `entry` or its plural. */
+const joins = (words, entry) => words.some((_, i) => [2, 3, 4].some((n) => i + n <= words.length && [entry, `${entry}s`].includes(words.slice(i, i + n).join(''))));
+
+const anyWord = (names, set) => names.some((n) => n.words.some((w) => set.has(w)));
+
+/** Page code, surely: a view or a style file, or a script in a page folder, with no server word in its path. */
+function isPageCode(names) {
+  const file = names.at(-1).text;
+  if (anyWord(names, SERVER_WORDS) || anyWord(names, ROUTE_WORDS)) return false;
+  return VIEW_FILE.test(file) || (SCRIPT_FILE.test(file) && anyWord(names.slice(0, -1), PAGE_FOLDERS));
+}
+
+/** "api" in the name at `i` counts, but for a project's own folder (Acme.Api, shop-api at the top, apps/api) over a file
+ *  that names no route and may hold no contract (.yaml, .json). Controllers, endpoints and contracts are entries of
+ *  their own. */
+function apiCounts(names, i) {
+  const { text, words } = names[i];
+  const inParent = i === 1 && PROJECT_PARENTS.has(names[0].text.toLowerCase());
+  const project = i < names.length - 1 && (/^[A-Z]\w*(?:\.[A-Z]\w*)+$/.test(text) || (words.at(-1) === 'api' && (inParent || (i === 0 && words.length > 1))));
+  return !project || anyWord(names, ROUTE_WORDS) || /\.(?:ya?ml|json)$/i.test(names.at(-1).text);
+}
+
+/** "hook" in the name at `i` counts, but for a React hook: a use*.ts file, or a file of page code in a hooks folder.
+ *  A hidden folder (.claude, .husky) or a host's name in the path is no React folder. */
+function hookCounts(names, i) {
+  const file = names.at(-1);
+  if (names.some((n) => n.text.startsWith('.')) || anyWord(names, HOOK_HOSTS) || !SCRIPT_FILE.test(file.text)) return true;
+  if (file.words[0] === 'use' && file.words.length > 2) return false;
+  return i === names.length - 1 || !isPageCode(names);
+}
+
+/** "session" or "token" in the name at `i` counts, but in page code with no sign-in word beside it, in that name or in
+ *  another part of the path (SIGN_IN_PLACES). A file named only that (session.ts, useSession.ts) is not sure, so it counts. */
+function signInCounts(names, i) {
+  if (!isPageCode(names) || names[i].words.some((w) => SIGN_IN_WORDS.has(w)) || anyWord(names, SIGN_IN_PLACES)) return true;
+  return i === names.length - 1 && names[i].words.slice(0, -1).every((w) => NAME_FILLERS.has(w) || /^(?:session|token)s?$/.test(w));
+}
+
+const COUNTS_HERE = { api: apiCounts, hook: hookCounts, session: signInCounts, token: signInCounts };
+
+/** True when a path holds a RISKY_NAMES entry as the rule above RISKY_NAMES reads it. `names`: namesOf(file). */
+function holdsEntry(file, names, entry) {
+  if (entry.includes('.')) return file.toLowerCase().includes(entry);
+  // The one entry that starts with a digit: 2fapage cannot be split, Step2Factory can.
+  if (entry === '2fa' && /2(?:fa|FA|Fa(?![a-z]))/.test(file)) return true;
+  const harmless = (w) => HARMLESS_WORDS.has(w) || HARMLESS_WORDS.has(w.replace(/s$/, ''));
+  return names.some((n, i) => {
+    // A row of capitals may end in the next word's first letter (CSSOptions): there a short entry must be all of it.
+    const held = [...n.words.filter((w) => w.includes(entry)), ...n.capitals.filter((w) => w === entry || (entry.length > 3 && w.includes(entry)))].filter((w) => !harmless(w));
+    const alone = (w) => w === entry || w === `${entry}s`;
+    if (held.some((w) => !alone(w))) return true;
+    if (!held.length && !joins(n.words, entry) && !joins(n.runs, entry)) return false;
+    return !COUNTS_HERE[entry] || COUNTS_HERE[entry](names, i);
+  });
+}
 
 /**
  * The level of a change. `files`: [{ name, lines }] as git lists them (gitList); `size`: size-check.mjs's answer for the
@@ -103,8 +231,9 @@ export function pickLevel({ files = [], size = null, unsure = [] } = {}) {
   // A risk: a signal that raises size-check's size past small (its own rule, decide()); its label names it.
   const risks = size ? Object.entries(size.signals || {}).filter(([k]) => SIGNALS[k] && !['tiny', 'small'].includes(SIGNALS[k].size)).map(([k, where]) => ({ risk: SIGNALS[k].label, files: where })) : [];
   if (size && !['tiny', 'small'].includes(size.size) && !risks.length) risks.push({ risk: `size ${size.size}`, files: [] });
-  for (const [area, words] of Object.entries(RISKY_NAMES)) {
-    const hit = files.map((f) => f.name).filter((n) => words.some((w) => n.toLowerCase().includes(w)));
+  const named = files.map((f) => ({ file: slash(f.name), names: namesOf(f.name) }));
+  for (const [area, entries] of Object.entries(RISKY_NAMES)) {
+    const hit = named.filter(({ file, names }) => entries.some((e) => holdsEntry(file, names, e))).map(({ file }) => file);
     if (hit.length) risks.push({ risk: area, files: hit });
   }
   const counted = `${lines} line${lines === 1 ? '' : 's'} changed in ${count} file${count === 1 ? '' : 's'}`;

@@ -11,6 +11,8 @@
  *   - Push whose repository/remote cannot be resolved or read, or whose scan
  *     hits the time/size bound → DENY: a push is the one irreversible act.
  *   - Confirmed secret, credential file or attribution → DENY.
+ *   - Commit that gives a real value to a password, secret or key in a config file
+ *     (lib/config-secrets.cjs, 1.6.5) → ASK: file, line and key, never the value.
  * The whole hook finishes within DEADLINE_MS, well below its settings timeout:
  * a timed-out hook does not block the tool call.
  *
@@ -98,11 +100,11 @@ let cmd = (data.tool_input && data.tool_input.command) || '';
 if (typeof cmd !== 'string') cmd = String(cmd);
 const cwd = data.cwd || process.cwd();
 
-let shell = null;
-try { shell = require(path.join(__dirname, 'lib', 'shell-command.cjs')); } catch (e) { shell = null; }
+let shell = null, lists = null;
+try { shell = require(path.join(__dirname, 'lib', 'shell-command.cjs')); lists = require(path.join(__dirname, 'lib', 'secret-patterns.cjs')); } catch (e) { shell = null; }
 if (!shell) {
   if (/\bgit(?:\.exe|\.cmd|\.bat)?["']?\s[^\n]*\b(?:commit|push)\b/i.test(cmd))
-    deny('Blocked: precommit-guard could not load hooks/lib/shell-command.cjs, so this commit/push cannot be scanned for secrets. Restore the library, then retry.');
+    deny('Blocked: precommit-guard could not load hooks/lib/shell-command.cjs or hooks/lib/secret-patterns.cjs, so this commit/push cannot be scanned for secrets. Restore the library, then retry.');
   allow();
 }
 
@@ -151,6 +153,7 @@ function plainVariables(text) {
   // Only a use after the assignment takes its value; a use before it is left as it was. Latest assignment first, so
   // the positions of the earlier ones do not move.
   let out = text;
+  if (found.size > 50) return text;                     // each one is a pass over the whole text; the folder then stays unknown
   for (const [name, { value, from }] of [...found].sort((a, b) => b[1].from - a[1].from)) out = useValue(out, from, name, value);
   return out;
 }
@@ -171,12 +174,46 @@ function useValue(text, from, name, value) {
   }
   return out;
 }
-const records = shell.parseCommand(plainVariables(cmd), { cwd, tool: data.tool_name === 'Bash' ? 'Bash' : 'PowerShell', home: os.homedir(), tmp: os.tmpdir(), resolveAlias });
-const actions = records.filter((r) => r.git && (r.git.sub === 'commit' || r.git.sub === 'push'));
+const PARSE = { cwd, tool: data.tool_name === 'Bash' ? 'Bash' : 'PowerShell', home: os.homedir(), tmp: os.tmpdir(), resolveAlias, until: shell.readBy(DEADLINE - Date.now()) };   // what is left, on the library's clock
+// 2026-12-22 (review of 1.6.5): a command too long to read in time went through unseen, since the host stops a slow hook.
+// The reading watches the clock now; past it a push is refused and a commit asks, by the words in the text.
+function tooLong(e) {
+  const hits = shell.tripwire(cmd), words = shell.guardedWords(cmd), why = ' (' + String(e && e.message || e).slice(0, 120) + ')';
+  if (hits.has('push') || words.has('push')) deny('Blocked: this command may push, and it could not be read' + why + ', so nothing was scanned for secrets. Run `git push` as its own command from the repository directory.');
+  // 2026-12-23: a git command in it may be an alias of a commit (`git ci`), so any one asks when it was not read to its end.
+  if ((hits.has('commit') || words.has('commit') || (e && e.late && shell.namesGit(cmd))) && !sanadOff()) emit('ask', 'precommit-guard: this command may commit, and it could not be read' + why + ', so nothing was scanned for secrets. Run `git commit` as its own command, or confirm you know the staged changes hold no secrets.');
+  allow();
+}
+function read(how) { try { return how(); } catch (e) { return tooLong(e); } }
+const typed = plainVariables(cmd);
+const records = read(() => shell.parseCommand(typed, { ...PARSE, guard: true }));
+const publishes = (r) => r.git && (r.git.sub === 'commit' || r.git.sub === 'push');
+const actions = records.filter(publishes);
+// 2026-12-22 (review of 1.6.5): the hidden commands of 1.6.5 may add a refusal, never take one away. The command is also
+// read without them, as before 1.6.5: a commit or a push that this reading places elsewhere is judged there too, and what
+// it could not read keeps its answer (hiddenOnly below).
+const plainRecords = read(() => shell.parseCommand(typed, PARSE));
+const sameAction = (a, b) => a.git.sub === b.git.sub && a.git.cwd === b.git.cwd && a.git.certain === b.git.certain && a.remote === b.remote && a.git.args.join('\0') === b.git.args.join('\0');
+const plainActions = plainRecords.filter(publishes);
+const hiddenOnly = !plainActions.length;
+const alsoPlain = plainActions.filter((b) => !actions.some((a) => sameAction(a, b)));
+// The exact reading: without comments, and with what runs inside `$( … )`, backticks and a PowerShell ( … ). Only a commit
+// or push the readings above do not hold is judged from it.
+const exactRecords = read(() => shell.exactCommand(typed, PARSE, records));
+// The parts that run before this one: those earlier in its own reading, and those inside it (`git commit -m "$(git add x)"`).
+function ranBefore(list, action) {
+  const at = list.indexOf(action);
+  let end = at + 1;
+  while (end < list.length && list[end].inner) end++;
+  return [...list.slice(0, at), ...list.slice(at + 1, end)];
+}
+// A commit they do hold is read again when only this reading knows the `git add` before it: `x=$(git add f); git commit`.
+const alsoExact = exactRecords.filter((r) => publishes(r) && ((!r.seen && !actions.some((a) => sameAction(a, r)))
+  || (r.git.sub === 'commit' && ranBefore(exactRecords, r).some((b) => !b.seen && b.git && /^(?:add|stage)$/.test(b.git.sub)))));
 
 // 2026-12-11 (owner, PR 1 item 2): "do not use Sanad" (this session or this project, lib/sanad-off.cjs) skips the commit
 // scan; every push is still scanned. A switch that cannot be read is "on": the scan runs.
-let _off;
+var _off;                                               // var: tooLong above may ask before this line runs
 function sanadOff() {
   if (_off === undefined) {
     try { _off = !!require(path.join(__dirname, 'lib', 'sanad-off.cjs')).isOff({ session_id: data.session_id, cwd, env: process.env }).off; }
@@ -185,13 +222,30 @@ function sanadOff() {
   return _off;
 }
 
-if (!actions.length) {
+const UNREAD_COMMIT = 'precommit-guard: this command may commit, but its shape cannot be scanned for secrets. Run `git commit` as its own command, or confirm you know the staged changes hold no secrets.';
+// 2026-12-22 (review of 1.6.5): a part that cannot be read for certain (a program nobody can name, a command too deep) and
+// holds the word push is refused; with the word commit it asks.
+const unreadable = exactRecords.filter((r) => (r.unreadable || []).some((w) => w === 'push' || w === 'commit'));
+const maySend = unreadable.find((r) => !r.remote && r.unreadable.includes('push'));
+if (maySend) deny('Blocked: this command may push, but a part of it cannot be read for certain (' + maySend.text.replace(/\s+/g, ' ').slice(0, 60) + '), so nothing was scanned for secrets. Run `git push` as its own command from the repository directory.');
+let unreadCommit = unreadable.length > 0;
+if (hiddenOnly) {
   const hits = shell.tripwire(cmd);
-  if (!hits.has('commit') && !hits.has('push')) allow();
-  if (!shell.opaque(cmd)) allow();   // only text (an echo, a PR body): nothing is committed or pushed
-  if (hits.has('push')) deny('Blocked: this command may push, but its shape (substitution or wrapper) cannot be scanned for secrets. Run `git push` as its own command from the repository directory.');
+  const unread = (hits.has('commit') || hits.has('push')) && shell.opaque(cmd);
+  if (!unread && !unreadCommit && !actions.length && !alsoExact.length) allow();  // no git word, or only text (an echo, a PR body): nothing is committed or pushed
+  if (unread && hits.has('push')) deny('Blocked: this command may push, but its shape (substitution or wrapper) cannot be scanned for secrets. Run `git push` as its own command from the repository directory.');
+  unreadCommit = unreadCommit || unread;
+}
+if (!actions.length && !alsoPlain.length && !alsoExact.length) {
   if (sanadOff()) allow();
-  emit('ask', 'precommit-guard: this command may commit, but its shape cannot be scanned for secrets. Run `git commit` as its own command, or confirm you know the staged changes hold no secrets.');
+  // 2026-12-22 (owner, 1.6.5): "a false stop on read-only commands": `for c in $(git log …); do echo "commit …: $c"; done`.
+  // Bash only; with the word push anywhere nothing changes. A reader that cannot load or fails leaves the ask.
+  if (data.tool_name === 'Bash' && !/push/i.test(cmd)) {
+    let reads = false;
+    try { reads = require(path.join(__dirname, 'lib', 'read-only-command.cjs')).readOnlyCommand(cmd); } catch (e) { reads = false; }
+    if (reads) allow();
+  }
+  emit('ask', UNREAD_COMMIT);
 }
 
 // ---------------------------------------------------------------------------
@@ -230,52 +284,139 @@ function parsePatch(text) {
   return { added: added.join('\n'), entries, messages: messages.join('\n'), commits };
 }
 
-const DIFF_ARGS = ['--no-ext-diff', '--no-textconv', '--no-color', '--unified=0', '--raw', '-M'];
+// The new line numbers of each file in one plain `git diff` output: Map file -> Set (1.6.5, for the config secrets).
+function addedLines(text) {
+  const out = new Map();
+  let file = '', at = 0, inHunk = false;
+  for (const line of String(text).split('\n')) {
+    if (line.startsWith('diff --')) { inHunk = false; file = ''; continue; }
+    const hunk = /^@@ -\S+ \+(\d+)/.exec(line);
+    if (hunk) { at = Number(hunk[1]); inHunk = true; continue; }
+    if (!inHunk) { const m = /^\+\+\+ "?b\/(.*?)"?\t?\r?$/.exec(line); if (m) file = m[1]; continue; }
+    if (line.startsWith('+') && file) { if (!out.has(file)) out.set(file, new Set()); out.get(file).add(at++); }
+  }
+  return out;
+}
+
+const DIFF_ARGS = ['--no-ext-diff', '--no-textconv', '--no-color', '--unified=0', '--raw', '-M', '--src-prefix=a/', '--dst-prefix=b/'];
 
 // `git commit` option letters that take a value (rest of the cluster or next word).
 const COMMIT_VALUE_SHORT = new Set(['m', 'F', 'C', 'c', 't']);
 const COMMIT_VALUE_LONG = /^--(?:message|file|reuse-message|reedit-message|author|date|fixup|squash|trailer|template|cleanup|pathspec-from-file)$/;
-function commitShape(args) {
-  let all = false, pathspec = false;
+// `paths`: the files it names, without the redirects of the line (`2>$null`, `> /dev/null`). A redirect still sets
+// `pathspec`, as it always did: more is scanned, never less. `open`: an option that takes files it does not name here.
+function commitShape(args, typed) {
+  let all = false, pathspec = false, open = false;
+  const paths = [];
   for (let i = 0; i < args.length; i++) {
     const a = String(args[i]);
-    if (a === '--') { pathspec = i + 1 < args.length; break; }
+    if (a === '--') { pathspec = i + 1 < args.length; paths.push(...plainPaths(args.slice(i + 1).map(String), typed)); break; }
     if (/^--(?:all)$/.test(a)) { all = true; continue; }
-    if (/^--(?:include|only|pathspec-from-file)(?:=|$)/.test(a)) { pathspec = true; if (a === '--pathspec-from-file') i++; continue; }
+    if (/^--(?:include|only|pathspec-from-file)(?:=|$)/.test(a)) { pathspec = open = true; if (a === '--pathspec-from-file') i++; continue; }
     if (a.startsWith('--')) { if (COMMIT_VALUE_LONG.test(a)) i++; continue; }
     if (/^-[A-Za-z]/.test(a)) {
       for (let j = 1; j < a.length; j++) {
         const c = a[j];
         if (c === 'a') all = true;
-        if (c === 'i' || c === 'o') pathspec = true;
+        if (c === 'i' || c === 'o') pathspec = open = true;
         if (COMMIT_VALUE_SHORT.has(c)) { if (j === a.length - 1) i++; break; }
       }
       continue;
     }
     pathspec = true;                     // a bare word after the options is a pathspec
+    const redirect = QUOTED_ARROW.test(typed) ? 0 : shell.redirectWords(a);
+    if (redirect) i += redirect - 1; else paths.push(a);
   }
-  return { all, pathspec };
+  return { all, pathspec, paths, open };
+}
+// A quoted word that starts like a redirect (a file named `>x`) is no redirect; with one in the command every word is a path.
+const QUOTED_ARROW = /(?:^|[\s"'])["'](?:\d*|&|\*)[<>]/;
+function plainPaths(words, typed) { return QUOTED_ARROW.test(typed) ? words : shell.withoutRedirects(words); }
+
+// 2026-12-22 (owner, 1.6.5): "In config files (appsettings*.json, other .json settings, .yml, .yaml, .env, .config), an
+// added line that gives a real value to a password, secret, signing key or account key asks the owner before the commit."
+// What such a line is lives in lib/config-secrets.cjs. The file is read whole, as it will be committed (a `"Key"` is a
+// signing key only under its parent), and only its added lines count. Commits only: the push scan is unchanged.
+// staged/work: the two diffs; untracked: new files; takes(file): whether this commit takes the file from the work tree.
+// Returns { hits: ['file, line n: key'] } or { why } when a file could not be read.
+function configSecrets(g, top, staged, work, untracked, takes) {
+  const { configKind, secretsIn } = require(path.join(__dirname, 'lib', 'config-secrets.cjs'));
+  const hits = new Set();
+  // A file that would take too long is not read: the hook must answer inside its own time (the ask says why).
+  const look = (file, text, added) => { if (text.length > 8 * 1024 * 1024 || Date.now() > DEADLINE) throw new Error('too large to read'); for (const s of secretsIn(file, text, added, DEADLINE)) hits.add('`' + file.replace(/[`\r\n]/g, ' ') + '`, line ' + s.line + ': `' + s.key + '`'); };
+  const fromIndex = [...addedLines(staged)].filter(([f]) => configKind(f));
+  if (fromIndex.length) {
+    const r = snapshotGit(g, GIT_ENV, ['cat-file', '--batch'], fromIndex.map(([f]) => ':' + f).join('\n') + '\n');
+    if (!r || r.status !== 0) return { why: 'git could not give the staged config files' };
+    let at = 0;
+    for (const [file, added] of fromIndex) {
+      const nl = r.stdout.indexOf(10, at);
+      const m = nl < 0 ? null : /^[0-9a-f]{40,64} blob (\d+)$/.exec(r.stdout.toString('latin1', at, nl));
+      if (!m) return { why: 'the staged config file ' + file + ' could not be read' };
+      look(file, r.stdout.toString('utf8', nl + 1, nl + 1 + Number(m[1])), added);
+      at = nl + 1 + Number(m[1]) + 1;
+    }
+  }
+  const fromDisk = [...[...addedLines(work)], ...untracked.map((f) => [f, null])].filter(([f]) => configKind(f) && takes(f));
+  for (const [file, added] of fromDisk) {
+    try { look(file, fs.readFileSync(path.join(top, file), 'utf8'), added); } catch (e) { return { why: 'the config file ' + file + ' could not be read' }; }
+  }
+  return { hits: [...hits] };
+}
+// Whether a file of the work tree goes into this commit: named by the commit (-a, a pathspec) or by a `git add` before
+// it in the same command. A name that cannot be read (a pattern, a variable, git's own `:/`, `:(top)` and `:!docs`, a
+// word with a redirect glued to it) counts as naming every file.
+function takenBy(g, top, shape, adds) {
+  const words = [...shape.paths.map((p) => [p, g.cwd])];
+  let every = shape.open && !shape.paths.length;
+  for (const { git: a, text } of adds) {
+    const named = plainPaths(a.args.map(String), text).filter((x) => !x.startsWith('-'));
+    if (!named.length || a.args.some((x) => /^--pathspec-from-file/.test(x))) every = true;
+    words.push(...named.map((p) => [p, a.cwd]));
+  }
+  if (words.some(([p]) => /^:|[<>]/.test(p))) every = true;
+  const opts = { tool: data.tool_name === 'Bash' ? 'Bash' : 'PowerShell', home: os.homedir(), tmp: os.tmpdir() };
+  // git gives the repository's real folder (a long name for a short one, a link followed): the names are compared as such.
+  const real = (p) => { for (let up = p, tail = ''; ;) { try { return path.join(fs.realpathSync.native(up), tail); } catch (e) { const d = path.dirname(up); if (d === up) return p; tail = path.join(path.basename(up), tail); up = d; } } };
+  const places = words.map(([p, cwd]) => { const full = shell.shellPath(p, cwd, opts); return full && real(full).toLowerCase(); });
+  if (places.some((p) => !p)) every = true;
+  return (file) => {
+    if (every) return true;
+    const full = real(path.join(top, file)).toLowerCase();
+    return places.some((p) => full === p || full.startsWith(p.endsWith(path.sep) ? p : p + path.sep));
+  };
 }
 
 // Outside a repository `git diff` silently switches to --no-index mode, so ask
 // git directly whether the resolved directory is a repository at all.
 function repository(g) { return git(['rev-parse', '--show-toplevel'], g.cwd); }
 
-function commitContent(action, index) {
+// Whether an earlier `git add` stages into the repository of this commit: the same folder, another folder of it
+// (`git -C src add ../key.txt`), or a folder nobody knows.
+function addsTo(g, top, added) {
+  if (!added.cwd || path.resolve(added.cwd).toLowerCase() === path.resolve(g.cwd).toLowerCase()) return true;
+  const other = repository(added);
+  return other.ok && other.out.trim().toLowerCase() === top.out.trim().toLowerCase();
+}
+
+// before: the parts of the command that run before this commit.
+function commitContent(action, before) {
   const g = action.git;
   const top = repository(g);
   if (!top.ok) return top;
-  const staged = git(['diff', '--cached', ...DIFF_ARGS], g.cwd);
+  const staged = git(['-c', 'core.quotePath=false', 'diff', '--cached', ...DIFF_ARGS], g.cwd);
   if (!staged.ok) return staged;
-  let text = staged.out;
+  let text = staged.out, workOut = '';
   const untracked = [];
   // Changes staged by the commit itself (-a, pathspec, -i/-o) or by a `git add`
   // earlier in the same command are not in the index yet: read the working tree.
-  const shape = commitShape(g.args);
-  const addedBefore = records.slice(0, index).some((r) => r.git && r.git.sub === 'add' && r.git.cwd && g.cwd && path.resolve(r.git.cwd).toLowerCase() === path.resolve(g.cwd).toLowerCase());
+  const shape = commitShape(g.args, action.text);
+  const adds = before.filter((r) => r.git && !r.remote && /^(?:add|stage)$/.test(r.git.sub) && addsTo(g, top, r.git));
+  const addedBefore = adds.length > 0;
   if (shape.all || shape.pathspec || addedBefore) {
-    const work = git(['diff', ...DIFF_ARGS], g.cwd);
+    const work = git(['-c', 'core.quotePath=false', 'diff', ...DIFF_ARGS], g.cwd);
     if (!work.ok) return work;
+    workOut = work.out;
     text += '\n' + work.out;
     if (shape.pathspec || addedBefore) {
       const status = git(['status', '--porcelain=v1', '-z', '--untracked-files=all'], g.cwd);
@@ -302,7 +443,13 @@ function commitContent(action, index) {
     if (!body.includes(0)) fresh.push(body.toString('utf8'));
   }
   if (fresh.length) parsed.added += '\n' + fresh.join('\n');
-  return { ok: true, ...parsed };
+  const folder = top.out.trim(), named = takenBy(g, folder, shape, adds), isNew = new Set(untracked);
+  // Asked only after check() found nothing to refuse, so what is refused today is still refused first.
+  const config = () => {
+    try { return configSecrets(g, folder, staged.out, workOut, untracked, (f) => (shape.all && !isNew.has(f)) || ((shape.pathspec || addedBefore) && named(f))); }
+    catch (e) { return { why: 'the config files could not be read' }; }
+  };
+  return { ok: true, ...parsed, config };
 }
 
 // The destination's own refs are the only boundary a local command cannot forge
@@ -433,28 +580,16 @@ function pushContent(action) {
 // so committing this hook file itself is never self-blocked.
 const attribution = /Co-Authored-By:\s*Claude|Generated with \[?Claude Code|noreply@anthropic\.com/i;
 
-const patterns = [
-  [/-----BEGIN (?:RSA |EC |OPENSSL |PGP |DSA )?PRIVATE KEY-----/, 'a private key block'],
-  [/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/, 'an AWS access key id'],
-  [/(?:server|data source|host)\b[^\n]{0,80}?\b(?:password|pwd)\s*=\s*[^;\s"'){}<]{4,}/i, 'a connection string with an inline password'],
-  [/(?:secret|token|api[_-]?key|access[_-]?key|client[_-]?secret|apikey)["']?\s*[:=]\s*["'][A-Za-z0-9_\-.]{20,}["']/i, 'a hardcoded secret / API key'],
-  // Vendor-fixed token prefixes with long random tails — effectively zero
-  // false-positive rate on legitimate code:
-  [/\bgh[pousr]_[A-Za-z0-9]{36,}\b/, 'a GitHub token'],
-  [/\bgithub_pat_[A-Za-z0-9_]{22,}\b/, 'a GitHub fine-grained token'],
-  [/\bxox[baprs]-\d{10,}\b/, 'a Slack token'],
-  [/\b[sr]k_live_[A-Za-z0-9]{20,}\b/, 'a Stripe live key'],
-  [/\bsk-ant-[A-Za-z0-9_-]{32,}\b/, 'an Anthropic API key'],
-];
+// 2026-12-22: the lists live in lib/secret-patterns.cjs, read by the check of what goes to the second PC too.
+const patterns = lists.SECRETS;
 
-// Credential files: .env variants (not .example/.template/.sample) and binary
-// key stores, whose content a text scan never sees. A rename or copy carries the
+// Credential files (lib/secret-patterns.cjs isCredentialFile). A rename or copy carries the
 // content forward, so the old name counts too; a deletion does not.
 function credentialFile(entries) {
   for (const e of entries) {
     if (/^D+$/.test(e.status)) continue;
     const names = /^[RC]/.test(e.status) ? e.paths : [e.paths[e.paths.length - 1]];
-    const hit = names.find((f) => f && ((/(^|\/)\.env(\.|$)/.test(f) && !/\.env\.(example|template|sample)$/.test(f)) || /\.(?:pfx|p12|jks|keystore)$|(^|\/)id_(?:rsa|ed25519|ecdsa|dsa)$/i.test(f)));
+    const hit = names.find((f) => f && lists.isCredentialFile(f));
     if (hit) return hit;
   }
   return '';
@@ -599,7 +734,8 @@ function check(verb, content, allowAttribution = false) {
 // ---------------------------------------------------------------------------
 
 let pendingAsk = '';
-for (const action of actions) {
+for (const action of [...actions, ...alsoPlain, ...alsoExact]) {
+  const plain = alsoPlain.includes(action), list = plain ? plainRecords : alsoExact.includes(action) ? exactRecords : records;
   const g = action.git;
   const verb = g.sub;
   // 2026-11-12: a commit/push inside `ssh host "…"` runs on another machine; nothing
@@ -620,6 +756,12 @@ for (const action of actions) {
   }
   if (!g.certain) {
     if (verb === 'push') deny('Blocked: this push cannot be scanned for secrets (' + g.why + '). Run plain `git push` from the repository directory, as its own command.');
+    // 2026-12-22 (review of 1.6.5): a key staged where the command last stood was asked about, not refused, as nothing was
+    // scanned. Each folder it may stand in is scanned first; what is found is refused, and otherwise it still asks.
+    for (const dir of [...(g.near || [])].reverse()) {
+      const content = commitContent({ ...action, git: { ...g, cwd: dir } }, ranBefore(list, action));
+      if (content.ok) check(verb, content, attributionAllowed(dir));
+    }
     pendingAsk = pendingAsk || 'precommit-guard: this commit cannot be scanned for secrets (' + g.why + '). Run plain `git commit` from the repository directory, or confirm you know the changes hold no secrets.';
     continue;
   }
@@ -629,7 +771,7 @@ for (const action of actions) {
     if (seen === 'found') snapshotDeny('a commit this push would publish');
     if (seen) deny('Blocked: the outgoing commits could not be checked for the second-PC snapshot identity (' + seen + '). Nothing was verified.');
   }
-  const content = verb === 'commit' ? commitContent(action, records.indexOf(action)) : pushContent(action);
+  const content = verb === 'commit' ? commitContent(action, ranBefore(list, action)) : pushContent(action);
   if (!content.ok) {
     if (content.notRepo) continue;       // not a repository: git itself refuses the commit/push
     if (verb === 'push') {
@@ -641,6 +783,15 @@ for (const action of actions) {
     continue;
   }
   check(verb, content, attributionAllowed(g.cwd));
+  if (content.config && !pendingAsk && !plain) {   // the config check came with 1.6.5: the older reading does not ask it
+    const found = content.config();
+    if (found.why) pendingAsk = 'precommit-guard: the config files in this commit could not be scanned for secrets (' + found.why + '). Confirm only if you know they hold none.';
+    else if (found.hits.length) {
+      pendingAsk = 'precommit-guard: this commit gives a real value to a password, secret or key in a config file: ' + found.hits.slice(0, 5).join('; ') + (found.hits.length > 5 ? '; and ' + (found.hits.length - 5) + ' more' : '') +
+        '. Move the value to user-secrets or an environment variable and leave a placeholder; confirm only if the value is meant to be in git.';
+    }
+  }
 }
 if (pendingAsk) emit('ask', pendingAsk);
+if (unreadCommit && !sanadOff()) emit('ask', UNREAD_COMMIT);
 allow();

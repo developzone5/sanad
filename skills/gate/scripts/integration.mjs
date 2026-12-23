@@ -23,6 +23,15 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { isMain } from './is-main.mjs';
 import { loadScan, transcriptCandidates, codexSession, codexUserMessages } from './note-check.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `integration.mjs — the branch that receives this repository's PRs: shown, or saved once from the owner's own answer.
+Usage: node integration.mjs show --repo <repo>
+       node integration.mjs save --repo <repo> --branch <branch> [--transcript <session log>]
+save writes only a branch origin has, that the owner's newest typed message names, and the only one it names.
+Exit 0: shown or saved. 1: not saved (the line says why). 2: usage error.
+Example: node {script} save --repo /work/shop --branch develop`);
 
 // A path in a printed command: forward slashes, quoted when it holds a space or another shell character.
 const shellPath = (p) => { const s = String(p).replace(/\\/g, '/'); return /^[A-Za-z0-9_./:~+@%,-]+$/.test(s) ? s : `"${s}"`; };

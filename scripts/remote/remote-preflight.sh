@@ -84,6 +84,8 @@ asked=$(printf '%s' "$asked" | tr -d '\r' | tail -1)
 if [ "$rc" -eq 3 ]; then echo "$asked"; exit 3; fi
 [ "$rc" -eq 0 ] && [ -n "$asked" ] || { echo "NO-REMOTE: whether the owner asked for the second PC in this task could not be read (node $here/second-pc.mjs host); run on this PC."; exit 3; }
 host=$asked
+# 2026-12-22 (owner, 1.6.5: "No test may touch the real second PC"): in a test run the ssh on PATH must be a stand-in.
+[ -z "${NODE_TEST_CONTEXT:-}" ] || node "$here/second-pc-setup.mjs" real-ssh ssh || { echo "NO-REMOTE: a test run never reaches the real second PC; run on this PC."; exit 3; }
 if [ "$db$app$started" != 000 ] && { [ "$trc" -ne 0 ] || [ -z "$task_start" ] || [ -z "$task_notes" ]; }; then
   echo "FAILED: not recorded — the task of this work folder could not be read (node $here/remote-services.mjs task), so a service started now would not be recorded for it; nothing was started"; exit 1
 fi
@@ -103,7 +105,8 @@ if ! reach; then
   done
   [ -n "$found" ] || { echo "REMOTE-DOWN: $host does not answer by name or by any sanad.remoteAddress. Ask the user before running on this machine."; exit 4; }
   via=(-o "HostName=$found")
-  echo "NOTE: $host answered at $found, not by its name"
+  # 2026-12-22 (owner, 1.6.5: "Write the machine's address nowhere"): this line goes into logs, so it does not name it.
+  echo "NOTE: $host answered at a saved address (sanad.remoteAddress), not by its name"
 fi
 if [ "$connect_only" = 1 ]; then echo "READY $host ssh"; exit 0; fi
 

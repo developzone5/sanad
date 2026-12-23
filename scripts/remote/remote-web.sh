@@ -49,6 +49,22 @@ log="$state/remote-web-$host.log"
 # folder while that app is up (2026-11-12: a second task's sync changed the code under a browser check).
 owner_file="$state/remote-web-$host.owner"
 
+# 2026-12-22 (owner, 1.6.5: "No test may touch the real second PC"): in a test run the ssh on PATH must be a stand-in.
+[ -z "${NODE_TEST_CONTEXT:-}" ] || node "$here/second-pc-setup.mjs" real-ssh ssh || { echo "NO-REMOTE: a test run never reaches the real second PC; run the app here."; exit 3; }
+# 2026-12-22 (owner, 1.6.5: "Write the machine's address nowhere"): ssh's own messages in the link's log name the address the
+# link went to. 2026-12-22 (third review of 1.6.5): the log was cleaned at a few moments only, and held the address in between.
+# Each line of the link is read here first, and written with every saved address (the longest first) as the host's name. The
+# file $log.end says that the link's last line is written.
+write_log() {
+  local a line addresses
+  addresses=$(git config --get-all sanad.remoteAddress 2>/dev/null | awk '{ print length($0), $0 }' | sort -rn | cut -d' ' -f2-)
+  while IFS= read -r line || [ -n "$line" ]; do
+    for a in $addresses; do [ "$a" = "$host" ] || line=${line//"$a"/$host}; done
+    printf '%s\n' "$line"
+  done
+  : > "$log.end"
+}
+
 via=()
 reach() { ssh -o BatchMode=yes -o ConnectTimeout=12 "$@" "$host" "echo ok" >/dev/null 2>&1; }
 connect() {
@@ -188,8 +204,9 @@ fi
 
 forwards=()
 for p in $ports; do forwards+=(-L "$p:127.0.0.1:$p"); done
-: > "$log"
-ssh -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 ${via[@]+"${via[@]}"} "${forwards[@]}" "$host" "$up" < /dev/null >> "$log" 2>&1 &
+: > "$log"; rm -f "$log.end"
+# `exec` first in the writer: it must not keep this script's own output open, or a caller that reads it waits for the link's end.
+ssh -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 ${via[@]+"${via[@]}"} "${forwards[@]}" "$host" "$up" < /dev/null > >(exec >> "$log" 2>/dev/null; write_log) 2>&1 &
 pid=$!
 winpid=$(cat "/proc/$pid/winpid" 2>/dev/null || echo -)
 echo "$pid $winpid $ports" > "$link_file"
@@ -202,6 +219,8 @@ show_web_failure() {
   else
     echo "$1. Its last lines:"
   fi
+  # A link that ended: its last lines may still be on their way to the log.
+  if ! kill -0 "$pid" 2>/dev/null; then for _ in 1 2 3 4 5 6 7 8 9 10; do [ -e "$log.end" ] && break; sleep 0.3; done; fi
   tail -5 "$log" | sed 's/^/  /'
 }
 

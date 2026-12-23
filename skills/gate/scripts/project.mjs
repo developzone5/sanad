@@ -34,6 +34,16 @@ import { lineCommand, lineStop } from './win-command.mjs';
 import { spawnInJob, spawnLineInJob } from './win-job.mjs';
 import { readStack, PYTHON_MARKERS } from './stack.mjs';
 import { learningLines } from './learnings.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `project.mjs — what Sanad knows about a repository, learned once and kept for every task.
+Usage: node project.mjs learn --repo <repo> [--accounts "<where the test accounts are, the owner's words>"]
+            [--set base=<branch>] [--set node.local=<node path>] [--set test=<the owner's test command>] [--set build=<the owner's build command>]
+       node project.mjs detect --repo <repo> [--timeout-min <minutes for each command, default 15>]
+       node project.mjs show --repo <repo>
+Exit 2: usage error.
+Example: node {script} learn --repo /work/shop --set test="npm test"`);
 
 export const VERSION = 1;
 // 2026-12-12 (PR 2 item 5, D5): "Questions are asked at the plan stop only": a question this record needs from the owner

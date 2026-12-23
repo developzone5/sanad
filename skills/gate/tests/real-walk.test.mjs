@@ -12,17 +12,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { clearHomeLeftovers, makeHomeFolder, removeHomeFolder, runnerHome } from './home-leftovers.mjs';
 
-const from = process.env.SANAD_WALK_TREE || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+clearHomeLeftovers('sanad-walk-', runnerHome());   // 2026-12-22 (owner, 1.6.5): this test's own folders older than one day
+const from =process.env.SANAD_WALK_TREE || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const slash = (p) => p.replace(/\\/g, '/');
 const bash = process.platform === 'win32' ? 'C:/Program Files/Git/bin/bash.exe' : 'bash';
 const sid = '11111111-2222-4333-8444-555555555555';
 const homes = [];
-test.after(() => { if (!process.env.SANAD_WALK_KEEP) for (const h of homes) fs.rmSync(h, { recursive: true, force: true }); });
+test.after(() => { if (!process.env.SANAD_WALK_KEEP) for (const h of homes) removeHomeFolder(h); });
 
 // A small runner that prints as vitest does: the proof reads the names of the failing tests from that output.
 // As vitest (2026-12-09, the Big walk): with no test file named it runs every *.test.mjs under src (the full suite ran
@@ -99,7 +100,7 @@ test('[C1] the date words say No date for no date', () => {
  * re-check of the fix round returns one Question for the owner, asked once on the end list (owner, 2026-12-09, note 1).
  */
 function walk(t, { bug, helper: newHelper = false, limit = true, outside = false, sibling = false, big = false }) {
-  const home = slash(fs.realpathSync.native(fs.mkdtempSync(path.join(os.homedir(), 'sanad-walk-'))));
+  const home = slash(makeHomeFolder('sanad-walk-', { keep: Boolean(process.env.SANAD_WALK_KEEP), home: runnerHome() }));
   homes.push(home);
   // 2026-12-10 (owner, plugin PR): Sanad runs from its plugin folder, outside ~/.claude; its state stays in ~/.claude/state.
   const plugin = home + '/plugin/sanad', gate = plugin + '/skills/gate/scripts', repo = home + '/work/shop', notes = home + '/notes/due';

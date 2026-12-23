@@ -35,6 +35,15 @@ import { spawnSync } from 'node:child_process';
 import { isMain } from './is-main.mjs';
 import { shortSummary, SHORT_LINES } from './run-summary.mjs';   // 1.6.4 item 1: a short summary of a long output
 import { STATUS_AFTER_MS, CONTINUE_MS, JOB_NAME, jobKey, statusFile, readStatus, writeStatus, lastRun, saveRun, repoKeyOf, waitingLine, slowLine } from './wait-status.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `wait-job.mjs — waits in the foreground for a background job of this session, and says when it ended.
+Usage: node wait-job.mjs "<output file>" [--job <name: a-z, 0-9, ->] [--repo <folder>] [--started] [--max-seconds N]
+  It looks at the file every 2 s, at most N seconds (540 by default; 0 looks once); --started notes the job's start and looks once.
+  --job names the kind of job (suite, round) whose last time is kept per repository (--repo, else this folder).
+Exit 0: the job ended (its own exit is in the line). 2: no such file, or a usage error. 3: the job still runs: run this again.
+Example: node {script} "/work/notes/shop-142/suite.out" --job suite --repo /work/shop`);
 
 const END = /\[exited with code (-?\d+)\]\s*$/;
 
@@ -130,6 +139,24 @@ export async function suiteRecordFile(run) {
     const { ranSuite } = await import('./sanad.mjs');
     return ranSuite({ executable, args, cwd: fs.realpathSync.native(cwd) }, mark, top, task) ? file : '';
   } catch { return ''; }
+}
+
+/**
+ * 2026-12-22 (review of 1.6.5): the owner's own session with no task runs its suite on the second PC too, and its old failures
+ * were never looked at: only a task named the suite. True when this work tree has certainly no task and the run ({ executable,
+ * args, cwd }) is the suite the repository itself names (git config --local sanad.suite), told as for a task.
+ */
+export async function sessionSuite(run) {
+  try {
+    const { executable, args = [], cwd } = run || {};
+    if (typeof executable !== 'string' || !executable || !Array.isArray(args) || typeof cwd !== 'string' || !path.isAbsolute(cwd) || /^ssh(?:\.exe)?$/i.test(path.basename(executable))) return false;
+    const top = workTreeOf(cwd);
+    if (!top || (await import('./notes-dir.mjs')).taskDirOf(top)) return false;
+    const local = gitRead(top, ['config', '--local', '--get', 'sanad.suite']), mark = String(local.stdout || '').trim();
+    if (local.error || local.status !== 0 || !mark) return false;
+    const { ranSuite } = await import('./sanad.mjs');
+    return ranSuite({ executable, args, cwd: fs.realpathSync.native(cwd) }, mark, top, null) === true;
+  } catch { return false; }
 }
 
 /** The wait record in `file`, or null when it is not one. */

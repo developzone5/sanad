@@ -4,7 +4,7 @@
 // timed out and two breaks were not seen. The proof also syncs the clone there, so a check that runs beside it ends on
 // other code. red-proof.mjs takes the 'proof' side before it syncs, and evidence.mjs takes the 'check' side before it
 // reads the clone: a side waits while the other side holds the machine. Runs of one side may share it (the server's
-// and the page's proofs, as before).
+// and the page's proofs, as before), but never one of a pair (SANAD_BESIDE, below) with one that is not of that pair.
 //
 // Each run writes <state>/test-machine/<host>/<side>-<pid>.json ({ pid, side, tool, at }) BEFORE it looks at the other
 // side, so two runs that start together never both go on. The file is written whole (a temporary name, then a rename),
@@ -43,6 +43,13 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `test-machine-lock.mjs — a proof and a test run never use the test machine at the same time; one heavy job at a time on this PC.
+Usage: node test-machine-lock.mjs run -- <command>
+  holds this PC alone, runs the command, frees it, and exits with the command's code.
+Example: node {script} run -- dotnet build Shop.sln`);
 
 const SIDES = ['proof', 'check'];
 const STALE_MS = 60 * 1000;
@@ -56,6 +63,19 @@ export const HELD_ENV = 'SANAD_MACHINE_HELD';
 // host waits in this queue (by host key: the promise that ends with the last hold before it) until the hold before it is
 // freed, then takes the host itself.
 const ownQueue = new Map();
+// 2026-12-22 (owner, 1.6.5 addition U): "Do not make the final checks wait for each other ... start together, on the second PC
+// when it is available, within its core limit." The round (run-steps.mjs) starts the whole proof and the suite as a pair: both
+// get SANAD_BESIDE=<pair id>:<number>, the number being how many proofs the pair holds (for a proof) or the cores left for
+// it (for the suite). A run of a pair does not wait for the OTHER side of its own pair; it still waits for its own side, for
+// every other run and for a kept lock, and every other run waits for both, as before. The word is read once and taken out
+// of the environment, so nothing the run starts (a test that uses this lock, a proof inside a test) is ever in the pair.
+export const BESIDE_ENV = 'SANAD_BESIDE';
+let pair = null;
+{ const m = /^([A-Za-z0-9-]{8,80}):([1-9]\d{0,3})$/.exec(String(process.env[BESIDE_ENV] || '')); if (m) pair = { id: m[1], n: Number(m[2]) }; delete process.env[BESIDE_ENV]; }
+/** The pair this run was started in ({ id, n }), or null. */
+export const besidePair = () => pair;
+/** This run leaves its pair (its share of the cores is not certain): from now on it waits its turn as every other run. */
+export const leavePair = () => { pair = null; };
 const stateDir = () => process.env.SANAD_STATE_DIR || path.join(os.homedir(), '.claude', 'state');
 const hostKey = (host) => String(host || 'default').replace(/^.*@/, '').toLowerCase().replace(/[^a-z0-9_.-]/g, '_');
 export const lockDir = (host) => path.join(stateDir(), 'test-machine', hostKey(host));
@@ -144,11 +164,12 @@ async function writeWhole(file, value) {
  * Returns a release function (it also runs when the process exits), or null when the wait passed `waitMs`: the caller
  * then stops and says so, and never runs beside the other side.
  * `alone` (THIS_PC, PR 2): it also waits for every other run of its own side, so one run holds the host at a time.
+ * `same` (2026-12-22, run-steps.mjs oneRound): with `alone`, it waits only for a run with the very same `tool` name.
  */
-export async function holdTestMachine(host, side, tool, { waitMs = 90 * 60 * 1000, stepMs = 2000, say = (l) => process.stderr.write(l + '\n'), alone = false } = {}) {
+export async function holdTestMachine(host, side, tool, { waitMs = 90 * 60 * 1000, stepMs = 2000, say = (l) => process.stderr.write(l + '\n'), alone = false, same = false } = {}) {
   if (!SIDES.includes(side)) throw new Error(`test-machine-lock: unknown side ${side}`);
-  const options = { waitMs, stepMs, say, alone };
-  if (!alone) return take(host, side, tool, options);
+  const options = { waitMs, stepMs, say, alone, same };
+  if (!alone) return shared(host, side, tool, options);
   const key = hostKey(host);
   // Round 3: a hold inherited from its parent skips the wait for that parent, never the wait for a kept lock ('kept' names
   // no side, so only kept locks count here).
@@ -191,8 +212,36 @@ export async function holdTestMachine(host, side, tool, { waitMs = 90 * 60 * 100
   return releaseOnce(() => { if (process.env[HELD_ENV] === mark) delete process.env[HELD_ENV]; free(); leave(); });
 }
 
+// 2026-12-22 (owner, 1.6.5 item 3; review finding B11): the comparison of old failures holds the test machine as one
+// 'check', and each check inside it (evidence.mjs runCommand) took the same `check-<pid>.json` again and removed it at its
+// own end, so a proof could start there while the base copy was being made or tested. One process has one lock file for a
+// side of a host: its holds are counted, the file keeps its first time, and only the last release removes it. A hold
+// added to a live one still waits for a kept lock (processes an earlier run left alive). Takes of one file go one after the
+// other, so two that start together never remove each other's file.
+const sharedHolds = new Map();   // lock file → { count, free }
+const sharedTurns = new Map();   // lock file → the end of the last take
+async function shared(host, side, tool, options) {
+  const file = path.join(lockDir(host), `${side}-${process.pid}.json`), end = Date.now() + options.waitMs;
+  const got = (sharedTurns.get(file) || Promise.resolve()).then(async () => {
+    while (sharedHolds.has(file) && holders(lockDir(host), 'kept', options.say).length) {
+      if (Date.now() > end) { options.say(`TEST MACHINE: processes of an earlier run were still not confirmed stopped after ${Math.round(options.waitMs / 60000)} min; this run stops and does not run beside them.`); return null; }
+      await sleep(options.stepMs);
+    }
+    let hold = sharedHolds.get(file);
+    if (!hold) {
+      const free = await take(host, side, tool, { ...options, waitMs: Math.max(0, end - Date.now()) });
+      if (!free) return null;
+      sharedHolds.set(file, hold = { count: 0, free });
+    }
+    hold.count++;
+    return releaseOnce(() => { if (--hold.count > 0) return; sharedHolds.delete(file); hold.free(); });
+  });
+  sharedTurns.set(file, got.catch(() => {}));
+  return got;
+}
+
 // The wait and the lock file of one hold: a release function, or null.
-async function take(host, side, tool, { waitMs, stepMs, say, alone }) {
+async function take(host, side, tool, { waitMs, stepMs, say, alone, same }) {
   const other = SIDES.find((s) => s !== side);
   const dir = lockDir(host);
   const where = host === THIS_PC ? 'this PC' : host;
@@ -204,14 +253,18 @@ async function take(host, side, tool, { waitMs, stepMs, say, alone }) {
   const drop = () => { if (beat) { beat.stop(); beat = null; } ownFiles.delete(file); try { fs.unlinkSync(file); } catch { /* gone */ } mine = null; };
   for (;;) {
     if (!mine) {
-      mine = { pid: process.pid, side, tool, at: Date.now() };
+      mine = { pid: process.pid, side, tool, at: Date.now(), ...(pair ? { pair: pair.id } : {}) };
       try { await writeWhole(file, mine); } catch (e) { mine = null; return cannot(e); }
       ownFiles.add(file);
       // The file is touched every 3 s from now on, while this run waits and while it holds the machine.
       const hb = beatTool();
       if (hb) beat = hb.beat(file);
     }
-    const busy = alone ? [...holders(dir, other, say), ...holders(dir, side, say)] : holders(dir, other, say);
+    const others = holders(dir, other, say).filter((h) => !(pair && mine.pair === pair.id && h.pair === pair.id));
+    // 2026-12-22 (third read of 1.6.5): two proofs share the second PC, but a pair has divided its cores between its own runs:
+    // a run of another pair, or of none, never shares it with one of the pair, on either side.
+    const beside = holders(dir, side, say).filter((h) => alone || (h.pair || '') !== (mine.pair || ''));
+    const busy = [...others, ...beside].filter((h) => !same || h.tool === tool || !h.pid);
     if (!busy.length) break;
     if (busy.some((h) => before(h, mine))) drop();
     const first = busy.reduce((a, b) => (before(a, b) ? a : b));
@@ -374,14 +427,15 @@ export async function runHeld(words, { waitMs, stepMs, say = (l) => process.stde
 async function holdCores(say) {
   let cores;
   try { cores = await import('./cores.mjs'); } catch { return null; }
-  let host = '';
+  let host = '', remote = null;
+  try { remote = await import('./remote-tools.mjs'); } catch { /* not copied to the test machine */ }
   try {
-    const { taskThere } = await import(new URL('../../../scripts/remote/second-pc.mjs', import.meta.url));
+    const tools = remote && await remote.remoteTool('second-pc.mjs');
     let top = process.cwd();
     try { top = (await import('node:child_process')).execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: top, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], timeout: 15000 }).trim() || top; } catch { /* not a repository */ }
-    const task = taskThere(top);
+    const task = tools ? tools.taskThere(top) : null;
     host = task ? task.host : '';
-  } catch { host = ''; }
+  } catch (e) { say(remote.faultLine(e)); }
   try {
     const h = cores.holdToLimit({ cwd: process.cwd(), host });
     const line = cores.heldLine(h, 'this command');

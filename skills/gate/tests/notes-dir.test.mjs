@@ -378,6 +378,10 @@ test('no guard reads these records: the hooks name none of them', () => {
     // the push and publish guards never do, so no push and no publish depends on it.
     if (f === path.join('lib', 'ready-check.cjs')) continue;
     if (f !== 'stop-gate.js') assert.doesNotMatch(text, /ready-check/, `${f} loads the ready check`);
+    // 2026-12-22 (1.6.5 item 1; this test was red since that item came): the second exception, lib/task-resume.cjs, finds the
+    // running task to print its block after a compact or a resume. Only session-start.js, which blocks nothing, loads it.
+    if (f === path.join('lib', 'task-resume.cjs')) continue;
+    if (f !== 'session-start.js') assert.doesNotMatch(text, /task-resume/, `${f} loads the resume block`);
     assert.doesNotMatch(text, /task\.json|review-pin|decisions\.json|notes-dir|sanad-task[\\/'"`]/, f);
   }
 });

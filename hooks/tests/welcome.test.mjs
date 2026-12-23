@@ -253,7 +253,7 @@ test('who reviews: Claude only without Codex; Codex only with a codex on PATH an
   const only = (m) => welcome(m).additionalContext.split('\n').find((l) => l.startsWith('4. '));
   const none = machine();
   // 2026-12-12 (owner, PR 3 item 1): Codex is optional; without it the second reviewer is a fresh Claude.
-  assert.equal(only(none), '4. Who reviews on this machine: Claude reviewers (Opus and Sonnet), a second Claude reviewer as the second engine (Fable, or Sonnet when your account has no Fable). Codex is optional: when the Codex CLI is installed, it becomes the second engine instead.');
+  assert.equal(only(none), '4. Who reviews on this machine: Claude reviewers (Opus and Sonnet), a second Claude reviewer as the second engine (Sonnet, never the model that writes the code). Codex is optional: when the Codex CLI is installed, it becomes the second engine instead.');
   const exeOnly = machine();
   fakeCodex(exeOnly);
   assert.match(only(exeOnly), /Codex is optional/, 'a codex on PATH without ~/.codex is not counted');
@@ -279,7 +279,7 @@ test('who reviews: the second PC from the global git setting sanad.remoteHost', 
   const noCodex = machine();
   fs.writeFileSync(noCodex.gitConfig, '[sanad]\n\tremoteHost = build-pc-2\n');
   assert.equal(welcome(noCodex).additionalContext.split('\n').find((l) => l.startsWith('4. ')),
-    '4. Who reviews on this machine: Claude reviewers (Opus and Sonnet), a second Claude reviewer as the second engine (Fable, or Sonnet when your account has no Fable), a second PC (build-pc-2, used by default for heavy work when it answers; say "not on build-pc-2" for a task to keep it on this PC). Codex is optional: when the Codex CLI is installed, it becomes the second engine instead.');
+    '4. Who reviews on this machine: Claude reviewers (Opus and Sonnet), a second Claude reviewer as the second engine (Sonnet, never the model that writes the code), a second PC (build-pc-2, used by default for heavy work when it answers; say "not on build-pc-2" for a task to keep it on this PC). Codex is optional: when the Codex CLI is installed, it becomes the second engine instead.');
 });
 
 test('the Jira hint follows ~/.claude.json: an atlassian MCP entry, none, or no readable file', () => {

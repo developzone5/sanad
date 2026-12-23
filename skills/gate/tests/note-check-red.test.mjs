@@ -119,7 +119,8 @@ test('task 1: --red is refused with no review pin, with no fix, and with a bad n
 test('task 1: --brief leaves out a note with a red run on the newest pin, and keeps it for another pin', () => {
   const f = fixture();
   const { report, transcript } = reviewed(f);
-  fs.writeFileSync(path.join(f.notes, 'note-red.json'), JSON.stringify({ version: 1, runs: [{ notes: [1], pin: f.pin, files: ['app.cjs'], tests: ['keeps the total'], log: 'x.log' }] }));
+  // 2026-12-22 (third read of 1.6.5): a run that names no round needs a time after its round began.
+  fs.writeFileSync(path.join(f.notes, 'note-red.json'), JSON.stringify({ version: 1, runs: [{ notes: [1], pin: f.pin, files: ['app.cjs'], tests: ['keeps the total'], log: 'x.log', at: new Date(Date.now() + 1000).toISOString() }] }));
   const b = run(['--brief', '--notes', f.notes, '--reports', report, '--repo', f.repo, '--transcript', transcript]);
   assert.equal(b.status, 0, b.stdout + b.stderr);
   assert.match(b.stdout, /^LEFT OUT: NOTE 1 — its test failed on the reviewed code/m);

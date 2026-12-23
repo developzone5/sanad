@@ -29,6 +29,16 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { isMain } from './is-main.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `review-score.mjs — which reviewer seat, and which kind of finding, earn their time, read from a session log.
+Usage: node review-score.mjs [--repo <path>] [--transcript <file.jsonl>] [--log] [--repeats]
+  --transcript  the session log (default: this session's own file of --repo, else the newest one)
+  --log         adds this session's score to <state>/review-log/<slug>.jsonl
+  --repeats     reads that log: classes named again and again, and seats whose notes seldom led to a change
+Exit 0: the score was printed. 2: a usage error, or no session log found.
+Example: node {script} --repo /work/shop --log`);
 
 export const REPEAT_TASKS = 3;   // a class named in this many …
 export const LAST_TASKS = 10;    // … of the last this many logged tasks repeats

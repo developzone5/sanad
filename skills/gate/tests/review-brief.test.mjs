@@ -324,9 +324,11 @@ test('a big change with no risk file named puts every changed file that is not a
   assert.match(unknown, /\nRisk files \(the size check gave no signals: every changed file that is not a test\):\n- Api\/Controllers\/FilesController\.cs\n- Api\/Services\/Storage\.cs \(new, not in git yet[^\n]*\n- web\/src\/Page\.tsx\nTrace list \(the size check gave no signals: answer each question that applies; n\/a for the rest\):\n1\. /);
   const questions = unknown.split(/\nTrace list[^\n]*\n/)[1].split('\n');
   // 2026-11-19: one more signal question, for a change that saves and then calls another system (afterSave).
-  assert.equal(questions.length, 17, 'sixteen signal questions and the closing one');
+  // 2026-12-22 (1.6.5): one more, for money a page shows (moneyUi).
+  assert.equal(questions.length, 18, 'seventeen signal questions and the closing one');
   assert.ok(questions.includes(`1. ${ACCESS_Q}`) && questions.some(q => q.endsWith(FILES_Q)));
-  assert.equal(questions[questions.length - 1], `17. ${CLOSING_Q}`);
+  assert.ok(questions.some(q => /^\d+\. Does the server compute and check every amount this page shows or sends/.test(q)), 'the page money question');
+  assert.equal(questions[questions.length - 1], `18. ${CLOSING_Q}`);
   // Routed big, measured with no risk signal: the same, with its own reason.
   assert.match(riskBlock(buildLaunch({ ...riskArgs, size: 'big', facts: { ...riskFacts, signals: { clientState: ['Page.tsx'] } }, changed: riskChanged })), /\nRisk files \(the size check named no risk file: every changed file that is not a test\):\n/);
   const empty = buildLaunch({ ...riskArgs, size: 'big', facts: riskFacts, changed: [] });
@@ -692,7 +694,10 @@ test('the Claude plan is unchanged except its engine line', () => {
   // 2026-12-12 (Codex re-check PR 111 N12): all three updated on purpose: a Codex launch on the default model drops its
   // second "(…: this launch runs on the Codex default model)" line; the CODEX MODEL line stays. With that line put back,
   // each plan hashes to the gold value before it (small a4cc8515…, medium fdec7ccc…, big 647cd1a4…).
-  const gold = { small: 'a6245066704a0c2d4bf2147a18a8602dd390d093c6eaefad72f38931619075bb', medium: '21996d35ffdad479ad36dc149060aff41beb9e8f4af3c472dcea9d7ba21f6048', big: 'e15ffeb9f8059cb9f4897f187ed654dd4deaa14f37726b165faf1705e68e620d' };
+  const gold = { small: 'a6245066704a0c2d4bf2147a18a8602dd390d093c6eaefad72f38931619075bb', medium: '21996d35ffdad479ad36dc149060aff41beb9e8f4af3c472dcea9d7ba21f6048', big: 'da32674716a587e97e8fafe75098116b6bbcf11f4105468c17bcf01037289148' };
+  // 2026-12-22 (1.6.5): the big hash was updated on purpose: the trace list with no signal named holds the page money
+  // question (moneyUi). With that one line taken out and the later ones numbered again, the plan hashes to the gold value
+  // before it (big e15ffeb9…).
   // 2026-11-19 (the pinned-review release): the big hash was updated on purpose. The Big plan's risk and whole-diff
   // seats each got their own question, and the trace list with no signal named holds the after-save question.
   // 2026-11-19: small and medium hashes are untouched (those plans hold no Codex line). The big hash was updated once: it is

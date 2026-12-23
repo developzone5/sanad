@@ -101,10 +101,11 @@ test('[1.6.4 item 5] the printed plan shows only lines that need work, one line 
   const lines = r.stdout.trimEnd().split('\n');
   const at = lines.indexOf('EVERY LINE OF THE TICKET, AND HOW IT IS COVERED');
   assert.ok(at > 0, r.stdout);
+  // 1.6.5 item 10: each line under a heading is a "- " line.
   assert.deepEqual(lines.slice(at + 1, at + 4), [
-    'T2, T3. The exam list shows each teacher\'s own exams (+1 more line covered the same way) → the list holds only the exams of a current teacher',
-    'T4. A count of 3 to 10 takes the plural word in Arabic → the count 3 shows the plural word',
-    '(3 lines need no work here and are not shown: T1, T5, T6; your yes leaves out T6; every line is in plan-full.md)',
+    '- T2, T3. The exam list shows each teacher\'s own exams (+1 more line covered the same way) → the list holds only the exams of a current teacher',
+    '- T4. A count of 3 to 10 takes the plural word in Arabic → the count 3 shows the plural word',
+    '- 3 lines need no work here and are not shown: T1, T5, T6; your yes leaves out T6; every line is in plan-full.md',
   ]);
   assert.doesNotMatch(r.stdout, /As a teacher|can be printed|asked for this in May/);
   const full = fs.readFileSync(path.join(notes, 'plan-full.md'), 'utf8');

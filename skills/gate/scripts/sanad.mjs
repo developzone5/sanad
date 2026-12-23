@@ -37,9 +37,10 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { isMain } from './is-main.mjs';
+import { isMain, runMain } from './is-main.mjs';
 import { parseSiblings, jobOpenReason, openSiblingNames } from './siblings.mjs';
-import { requestStart, report as timerReport, workMinutes, sessionTimer } from './sanad-timer.mjs';
+import { databaseSeat } from './database-seat.mjs';
+import { requestStart, report as timerReport, workMinutes, sessionTimer, timerOf, bindTimer } from './sanad-timer.mjs';
 import { readRecord, codeFingerprint, recordKey, redChecked, oldEntries } from './proof-record.mjs';
 import { foreignLine as foreignText } from './change-set.mjs';
 import { TEST_FILE } from './check-ticket-lines.mjs';
@@ -49,7 +50,7 @@ import { sessionRuns, seenReceipts, seenFailures, programOf, seenRecord, reviewR
 import { codexHere, modelsFile, taskWriter } from './models.mjs';
 import { isFirstTask } from './first-task.mjs';
 import { startRoundRecord, HELD_LINE, ownRoundCall, launchTimes, seenRounds, roundHolds, roundReceipts, roundReceiptWhy, fullRunTime, filteredRunSeen } from './run-record.mjs';
-import { due, render, switchLines, breakPlan, pathFor, pageSide, GATE_DIR, REMOTE_DIR, q, TEXT_NO_SUITE } from './steps.mjs';
+import { due, render, switchLines, breakPlan, pathFor, pageSide, GATE_DIR, REMOTE_DIR, q, TEXT_NO_SUITE, PLAN_HEADINGS } from './steps.mjs';
 import { readProject, projectLines } from './project.mjs';
 import { factsAtStart } from './project-facts.mjs';
 import { planFacts, ADDED_MARK } from './plan-places.mjs';
@@ -61,21 +62,52 @@ import { ranCommand, ranTests, remoteWords } from './test-runs.mjs';
 import { remoteCommand } from './evidence.mjs';
 import { holdToLimit, heldLine, coreLimit, modeLine } from './cores.mjs';
 import { integrationOf } from './integration.mjs';
-import { restsOnState } from './rests-on.mjs';
-import { promisesState, breakerWhy, acceptedBreaks, carriedLimits } from './promises.mjs';
+import { restsOnState, RESTS_ON_FILE, HEADING as RESTS_ON_HEADING } from './rests-on.mjs';
+import { promisesState, breakerWhy, brokenRun, acceptedBreaks, carriedLimits, PROMISES_FILE, HEADING as PROMISES_HEADING } from './promises.mjs';
+import { SECTIONS as SHORT_SECTIONS, SHORT_FILE, PLAN_FILE as FULL_PLAN_FILE } from './plan-stop.mjs';
+import { BEFORE_NOW_FILE, FILES_LABEL, OUTSIDE_LABEL, TABLE_HEAD, TABLE_RULE } from './before-now.mjs';
 import { readBehaviours } from './behaviours.mjs';
 import { readSplit } from './split.mjs';
 import { recheckSize, signalReason, planSizeLine } from './size-recheck.mjs';
 import { suiteCover, choiceLine, ciLineOf } from './suite-choice.mjs';
 import { ranNone, testCount } from './run-summary.mjs';
+import { faultLine, remoteTool } from './remote-tools.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `sanad.mjs — prints what is due for the task, from the records of the current tree; start --names, round and end run the printed steps.
+Usage: node sanad.mjs start --repo <repo> --notes <dir> [--base <ref>] [--engine claude|codex] [--ticket <file>] [--suite <words>] [--suite-ci <job>]
+            [--names <a,b> [--data <owner.field>]] [--side <name> [--cwd <dir>] [--server] [--fix-files <a,b>] -- <test command>]
+       node sanad.mjs next|status|ready|owed|pr-body [--repo <repo>] [--notes <dir>] [--last] [--out <file>]
+       node sanad.mjs round|end [--repo <repo>] [--notes <dir>]
+       node sanad.mjs size [--repo <repo>] [--notes <dir>] --files <planned files> [--names <names>]
+       node sanad.mjs self-read [--repo <repo>] [--notes <dir>] --found <what you found and fixed, or none>
+       node sanad.mjs quick|remote [--repo <repo>] [--notes <dir>] --words "<the owner's words>"
+       node sanad.mjs history-ask|history-yes [--repo <repo>] [--notes <dir>] [--words "<the owner's whole reply>"]
+       node sanad.mjs ci-answer --repo <repo> [--notes <dir>] --words "<the owner's whole reply: yes or no>"
+       node sanad.mjs clean [--task] [--repo <repo>] [--keep <worktree>]
+       node sanad.mjs push-check [--repo <repo>] [--base <integration branch>] [--remote <name>] [--session-log <file.jsonl>]
+It only prints; run each command it prints alone, as printed.
+Example: node {script} next --repo /work/shop --notes /work/notes/shop-142`);
+
 // The task's own folder on the test machine (2026-12-06, task-folder.mjs); a copy without the remote tools writes local specs.
 // 2026-12-11 (owner, PR 1 item 3): "Sanad uses the second PC only when I type in plain English that I want it, and only
 // for that task. Its name and address stay saved in the settings. Without that sentence all work runs on this PC, even when
 // the settings name a second PC." Every remote decision here reads second-pc.mjs: secondPc (is it on for this task, and
 // its folder there) and recordAsk (`sanad.mjs remote --words`). A copy without the remote tools has no second PC.
 let secondPcOf = (top) => ({ on: false, host: '', why: 'no-tools' });
-let remoteTools = null;
-try { remoteTools = await import(new URL('../../../scripts/remote/second-pc.mjs', import.meta.url)); secondPcOf = (top, notes) => remoteTools.secondPc(top, { notes }); } catch { /* no remote tools here */ }
+let remoteTools = null, secretIn = () => '';
+// 2026-12-22: only a copy without the remote tools is silent; any other error of theirs is one line, once (remote-tools.mjs).
+let faultSaid = '';
+const sayFault = (e) => { const line = faultLine(e); if (line !== faultSaid) process.stderr.write(line + '\n'); faultSaid = line; };
+try {
+  const tools = await remoteTool('second-pc.mjs');
+  if (tools) {
+    ({ secretIn } = await import(new URL('../../../scripts/remote/secret-words.mjs', import.meta.url)));
+    remoteTools = tools;
+    secondPcOf = (top, notes) => { try { return tools.secondPc(top, { notes }); } catch (e) { sayFault(e); throw e; } };
+  }
+} catch (e) { sayFault(e); }
 
 export const EVIDENCE_OPEN = (tree) => `<!-- sanad-evidence tree=${tree} -->`;
 export const EVIDENCE_CLOSE = '<!-- /sanad-evidence -->';
@@ -95,11 +127,13 @@ export function budgetOf(lane, sw = {}) {
 }
 // The file of the notes folder that names the task's timer folder (written by start).
 export const TIMER_FILE = 'timer-dir.txt';
-/** The task's timer folder: the notes folder when it holds timer.tsv, the folder start saved, else this session's timer when it is this repository's. */
+/** The task's timer folder: the folder start saved, the notes folder when it holds timer.tsv, else this session's timer when it is this repository's. */
+// 2026-12-21 (Codex review of 1.6.5, C2): the saved timer comes first. A stray timer.tsv in the notes folder (an older run's
+// `end --notes`) hid it, and the budget line showed that file's minutes. The same order as sanad-timer.mjs reads a folder.
+// 2026-12-22 (review of 1.6.5): read by sanad-timer.mjs timerOf itself, so a timer of another task is not read here either.
 export function taskTimer(notes, top) {
-  if (notes && fs.existsSync(path.join(notes, 'timer.tsv'))) return notes;
-  const saved = notes ? readText(path.join(notes, TIMER_FILE)).trim() : '';
-  if (saved && fs.existsSync(path.join(saved, 'timer.tsv'))) return saved;
+  const own = notes ? timerOf(notes).dir : '';
+  if (own && fs.existsSync(path.join(own, 'timer.tsv'))) return own;
   const active = sessionTimer();
   const name = path.basename(String(top || '')).replace(/[^A-Za-z0-9_.-]/g, '_');
   return active && name && path.basename(active).endsWith('-' + name) ? active : '';
@@ -199,6 +233,20 @@ export function riskOf(judged) {
   const S = sizeTool?.SIGNALS || {};
   return Object.keys(judged.signals).filter((k) => k !== 'bothSides' && S[k] && S[k].size !== 'small' && S[k].size !== 'tiny');
 }
+// 2026-12-21 (Codex review of 1.6.5, findings 4 and 6): what the plan's size record says of its big LOOK lines (`look`, a risk
+// in the body of a named function, not sized), as risk names. They keep the review as a sized risk does (no quick lane by the
+// setting) and owe the risk-files seat on a Small or Medium task. A record that does not say counts as a risk, in words:
+// size-check.mjs recordLook. [] when there is no such line, or no plan was saved.
+const LOOK_UNKNOWN = 'the saved plan does not say which risks its functions hold (run the size step again, with --names)';
+export function savedLook(rec) {
+  if (typeof sizeTool?.recordLook !== 'function') return [LOOK_UNKNOWN];
+  const saved = sizeTool.recordLook(rec);
+  return saved.known ? Object.keys(saved.look) : [LOOK_UNKNOWN];
+}
+/** The risks the saved plan was sized with (saveSize writes `risk` only when there are some); one of another shape is a risk. */
+const plannedRisk = (rec) => (rec.risk === undefined ? [] : Array.isArray(rec.risk) && rec.risk.every((k) => typeof k === 'string') ? rec.risk : [LOOK_UNKNOWN]);
+/** riskOf with the plan's big LOOK lines added; null stays null (no answer). */
+const withLook = (risk, rec) => (risk == null ? null : [...new Set([...risk, ...savedLook(rec)])]);
 
 // The only process this file starts. cp.execFileSync is read at call time, so a test can swap it.
 function git(repo, args) {
@@ -293,6 +341,54 @@ export function reviewReported(pin, reviews, reports, reportFiles) {
   return have >= need;
 }
 
+/**
+ * The reviewer runs of the round of pins[index], among the rounds from the last full one on: each launch belongs to one round
+ * only. It is the round it was launched in, before the next pin; but a run started as a first-round reviewer (every re-check
+ * Sanad prints says "re-check") reads the whole change, so it never stands for a later round. Launched late it fills its own
+ * seat of the full round, unless a later round has a seat of that name: then it is not certain, and it counts for none.
+ * 2026-12-23 (last read of 1.6.5): the late reviewer of the first round also counted for the fix round it was launched in, so
+ * the final checks started though nobody had read that fix.
+ * The role is read from the launch text when the log holds it: the scanner names a run by its whole text, folder names too.
+ */
+export function runsOfRound(pins, index, reviews, transcript = '') {
+  const from = pins.map((p) => p && p.kind).lastIndexOf('full');
+  if (!Array.isArray(reviews) || from < 0 || index < from) return reviews;
+  const rounds = pins.slice(from), starts = rounds.map((p) => Date.parse(p && p.at));
+  const owed = pinSeats(rounds[0]), later = new Set(rounds.slice(1).flatMap(pinSeats));
+  let prompts = null;
+  const roundOf = (r) => {
+    const at = starts.reduce((last, start, i) => (Date.parse(r.launchAt) >= start ? i : last), -1);
+    if (at <= 0) return at;
+    prompts ||= launchPrompts(transcript);
+    const said = launchRole(prompts.get(r.id)), seat = said.role ? (said.recheck ? 're-check' : said.role) : low(r.seat);
+    return !owed.includes(seat) ? at : later.has(seat) || OTHER_SEAT.test(seat) ? -1 : 0;
+  };
+  return reviews.filter((r) => roundOf(r) === index - from);
+}
+const low = (s) => String(s || '').trim().toLowerCase();
+const pinSeats = (p) => (Array.isArray(p?.seats) ? p.seats.map(low).filter(Boolean) : []);
+
+/**
+ * True when every round before the last pin is in: each pin from the last full round up to the one before the last has a
+ * finished report of every seat it owed. A reviewer run counts for the round it was launched in, before the next pin.
+ * 2026-12-22 (owner, 1.6.5 addition U): "Item C still refuses the full proof before and during the first review round."
+ * No full round, a pin with no saved time, or seats that cannot be matched to their runs: false.
+ * 2026-12-22 (third read of 1.6.5): a pin that names no seat owed one report, whatever its round had: who was owed is not
+ * known, so it is not in. And a reviewer of the full round launched again after the next pin fills its own seat, as "ready"
+ * counts it (trusted.mjs firstRound), unless a later round has a seat of that name: else the wait for it could never end.
+ */
+export function earlierRoundsIn(pins, { reviews, transcript = '', dir, engine }) {
+  const from = pins.map((p) => p && p.kind).lastIndexOf('full');
+  if (from < 0 || from >= pins.length - 1) return false;
+  return pins.slice(from, -1).every((pin, i) => {
+    if (!Number.isFinite(Date.parse(pin?.at)) || !Number.isFinite(Date.parse(pins[from + i + 1]?.at)) || !pinSeats(pin).length) return false;
+    const mine = Array.isArray(reviews) ? withRoles(pin, runsOfRound(pins, from + i, reviews, transcript), transcript) : null;
+    const which = pin.kind === 'full' ? { firstRoundOnly: true } : { round: Number(pin.round) || 0 };
+    const { need, have, matched } = reviewProgress(pin, mine, otherReports(dir, engine, false, which), mine ? [] : otherReports(dir, engine, true, which));
+    return matched === true && have >= need;
+  });
+}
+
 // The finish times of the reports the other engine left in the notes folder (codex-review.md, codex-whole.md,
 // claude-fresh.md, ...). The folder is the one notes-dir.mjs names. An empty file is no report.
 const FINISHED_REPORT = /^[ \t]*(?:[-*•>#]+[ \t]*)?[`*_]*RECOMMEND:[`*_ \t]*(?:PASS|FAIL)(?![|\w])/m;
@@ -329,7 +425,9 @@ export function otherReports(dir, engine, every = false, { firstRoundOnly = fals
       // Review (2026-11-29, Codex note 3): nor does the other engine's read of a large fix (codex-bigfix-<round>.md).
       if (firstRoundOnly && /re-?check|bigfix/i.test(n)) continue;
       const of = /(?:re-?check|bigfix)-(\d+)/i.exec(n);
-      if (round && of && Number(of[1]) !== round) continue;
+      // 2026-12-23 (last read of 1.6.5): a report with no round in its name is the first round's (codex-review.md), so one
+      // that came late never fills a seat of a fix round either.
+      if (round && (!of || Number(of[1]) !== round)) continue;
       // 2026-12-12 (Codex review PR 111 F20): the second reviewer writes its first-round report under one name only
       // (review-brief.mjs: second-review.md); any other second-*.md (an old copy, a hand-made file) fills no seat.
       if (firstRoundOnly && n.toLowerCase().startsWith('second-') && n.toLowerCase() !== 'second-review.md') continue;
@@ -393,7 +491,7 @@ const canonical = (top) => { let t = top; try { t = fs.realpathSync.native(top);
 const pointerFile = (top) => path.join(stateDir(), 'sanad-task', crypto.createHash('sha1').update(canonical(top)).digest('hex').slice(0, 16) + '.json');
 export function taskDir(top) {
   try { const d = notesDir?.taskDirOf?.(top); if (typeof d === 'string' && d) return d; } catch { /* the plain file below */ }
-  const j = readJson(pointerFile(top));
+  const j = readJson(notesDir?.pointerPath ? notesDir.pointerPath(top) : pointerFile(top));
   return j && typeof j.notes === 'string' ? j.notes : '';
 }
 function setTaskDir(top, notes) {
@@ -596,7 +694,7 @@ export function fillSpecs(f) {
   const get = (key) => (f.config || {})[key.toLowerCase().replace(/^sanad\./, '')] || '';
   // The second PC only when the owner asked for it in this task (readFacts: f.secondPc, second-pc.mjs).
   const pc = f.secondPc || {};
-  const machine = pc.on && pc.host && pc.folder ? { host: pc.host, repo: pc.folder } : null;
+  const there = pc.on && pc.host && pc.folder ? { host: pc.host, repo: pc.folder } : null;
   const run = (file) => `node ${q(`${GATE_DIR}/evidence.mjs`)} --spec ${q(file)}`;
   // 2026-12-13 (Codex re-check r2, PR 110 F4): the same words in the same folder are one run: a side's tests that are the
   // root suite word for word (`npm test` both) got two spec files, and the round ran the same command twice. The first
@@ -604,6 +702,8 @@ export function fillSpecs(f) {
   const made = new Map();
   const make = (name, mark, cwd) => {
     const words = markWords(mark);
+    // 2026-12-22 (owner, 1.6.5: "Copy no login, token, credential"): a command that holds one runs on this PC only.
+    const machine = secretIn(words) ? null : there;
     const at = path.resolve(String(cwd || f.top));
     const key = JSON.stringify([words, process.platform === 'win32' ? at.toLowerCase() : at]);
     if (made.has(key)) return made.get(key);
@@ -621,7 +721,7 @@ export function fillSpecs(f) {
     // 1.6.3 item 4: the chosen tests' own commands; the spec's name holds the command's hash, as each change picks others.
     f.suite.runs = f.suite.mark ? (f.suite.chosen || []).map((w) => make(`suite-${crypto.createHash('sha256').update(JSON.stringify(w)).digest('hex').slice(0, 10)}`, w, suiteFolder(f, markWords(f.suite.mark)))) : [];
     // The test machine runs the code that was last sent there: it is sent first.
-    f.suite.sync = machine && (f.suite.focusedRuns.length || f.suite.run) ? `cd ${q(f.top.replace(/\\/g, '/'))} && bash ${q(`${REMOTE_DIR}/remote-sync.sh`)}` : '';
+    f.suite.sync = there && (f.suite.focusedRuns.length || f.suite.run) ? `cd ${q(f.top.replace(/\\/g, '/'))} && bash ${q(`${REMOTE_DIR}/remote-sync.sh`)}` : '';
   } catch { /* the printed line says how to write the spec */ }
   return f;
 }
@@ -811,8 +911,9 @@ export function packageInstalls(top, sides = []) {
   return out;
 }
 
-/** Every fact the steps and the lists read, from the notes folder, the state folder and git. */
-export function readFacts({ repo, notes, last = false, deep = false, sessionNotes = sessionNotesOf, trust = null }) {
+/** Every fact the steps and the lists read, from the notes folder, the state folder and git. `save` false: the size of the
+ *  finished change is not measured again, so no size record is written (early-proof.mjs: a refused proof writes nothing). */
+export function readFacts({ repo, notes, last = false, deep = false, sessionNotes = sessionNotesOf, trust = null, save = true }) {
   const head = (git(repo, ['rev-parse', '--show-toplevel', 'HEAD', 'HEAD^{tree}']) || '').split(/\r?\n/);
   const top = head[0] || path.resolve(repo);
   // 2026-12-13 (owner, Codex re-check r3, PR 111 F1): the folder as a full path, so the printed pre-review line names it so
@@ -940,6 +1041,9 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
   let sizeAll = readJson(at(prFile(SIZE_RECORD, splitPr)));
   if (splitPr === 1 && !sizeAll) { const before = readJson(at(SIZE_RECORD)); if (before && typeof before === 'object' && !('pr' in before)) sizeAll = { ...before, pr: 1 }; }
   let sizeRec = ofThisPr(sizeAll) ? sizeAll : null;
+  // 2026-12-22 (second read of 1.6.5, a damaged size record): a record that is there and holds no size cannot say which risks
+  // the plan has, so the size step is due again, and a Medium task waits for it as for its database report (databaseSeat).
+  const sizeDamaged = Boolean(dir) && fs.existsSync(at(prFile(SIZE_RECORD, splitPr))) && !(sizeAll && SIZE_ORDER.includes(sizeAll.saved));
   let typed = splitPr === null ? readText(at('size.txt')).trim() : '';
   // 2026-11-20: the tests-only lane is judged on the code as it is now, each time. A saved size.json label is
   // never trusted: with product code in the diff the proof is on the required list again.
@@ -952,7 +1056,7 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
   // 2026-12-19 (owner, 1.6.3 item 3): "After the code is written, the size check runs again; if it comes out lower, the
   // lighter review path for that size is used and Sanad says so in one line." Once per commit, before the first review of
   // this PR, on a clean commit (size-recheck.mjs: a size set by hand stays, and the change's own risks are the floor).
-  if (dir && !pins.length && clean && ahead > 0 && !foreign) {
+  if (save && dir && !pins.length && clean && ahead > 0 && !foreign) {
     const again = recheckSize({ notesDir: dir, file: prFile(SIZE_RECORD, splitPr), rec: sizeRec, typed, commit: head[1], live: judge, split: splitPr !== null });
     if (again.line) typed = splitPr === null ? again.rec.saved : '';
     sizeRec = again.rec;
@@ -1013,7 +1117,13 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
   if (quick && quick.by === 'setting') {
     const now = foreign ? null : judge();
     const largest = SIZE_ORDER[Math.max(SIZE_ORDER.indexOf(size), SIZE_ORDER.indexOf(now && now.size))] || size;
-    if (!laneAdvice({ size: largest, risk: now ? riskOf(now) : null, up: sizeRec && sizeRec.up, upTo: quickUpToOf(top) }).auto) quick = null;
+    // Codex review of 1.6.5, finding 4: the plan's big LOOK lines count as risks here too, not only the changed lines'.
+    // 2026-12-22 (second read of 1.6.5, a damaged size record that skipped every reviewer): the setting takes the lane only
+    // from the size record saved with it. One that is missing, damaged or of another PR says nothing, so the review is back.
+    // 2026-12-22 (third read, a newer plan with a query risk, and a record that held only `look`): the risks the plan was
+    // sized with (plannedRisk) count too, and a record that names no size is a damaged one.
+    const live = now ? riskOf(now) : null;
+    if (!sizeRec || !SIZE_ORDER.includes(sizeRec.saved) || !laneAdvice({ size: largest, risk: live && withLook([...live, ...plannedRisk(sizeRec)], sizeRec), up: sizeRec.up, upTo: quickUpToOf(top) }).auto) quick = null;
   }
 
   // 2026-12-19 (owner, 1.6.3 item 4): which tests of the suite this change needs, asked once a review pins this commit (or
@@ -1031,17 +1141,28 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
   const redToday = foreign || !sides.length || !Object.values(record?.runs || {}).some((t) => t && Object.values(t).some((x) => x && x.redCheck === true)) ? '' : today || codeFingerprint(top);
   const redCheck = Boolean(redToday) && sides.every((s) => Array.isArray(s.testCommand) && redChecked(record, s.testCommand, s.cwd ? path.relative(top, path.resolve(top, s.cwd)).replace(/\\/g, '/') : '', redToday));
   const promiseWhy = pinAtHead && dir ? breakerWhy(dir, head[2] || '', { repo: top, base, code: true }) : '';
+  // 2026-12-22 (owner, 1.6.5 addition U): the check has not ended on this commit yet (its promises read plainly, no broken run).
+  const promiseRuns = Boolean(promiseWhy) && promisesState(dir).ok && !brokenRun(dir, head[2] || '');
 
   // The notes matter from the first review on; before it the session log is not read at all.
   let read = { known: false, all: [], reviews: null, transcript: '', passing: [] };
   if (deep || pins.length) { try { const got = sessionNotes(top, dir); read ={ known: Boolean(got && got.known), all: Array.isArray(got?.all) ? got.all.filter(Boolean) : [], reviews: Array.isArray(got?.reviews) ? got.reviews : null, transcript: typeof got?.transcript === 'string' ? got.transcript : '', passing: Array.isArray(got?.passing) ? got.passing : [] }; } catch { /* not known */ } }
-  const all = read.all, roled = withRoles(lastPin, read.reviews, read.transcript);
+  const all = read.all, roled = withRoles(lastPin, runsOfRound(pins, pins.length - 1, read.reviews, read.transcript), read.transcript);
   // 2026-12-20: a finished report that fails the change counts only once its notes are read (open-points.mjs, reviewPassed).
   // With uncommitted work the notes of now are being fixed, and the reviews are not on this code anyway.
   let unread = [];
   if (read.known && pinAtHead && clean && dir && notesTool?.unreadReports) { try { unread = notesTool.unreadReports(dir, Date.parse(lastPin.at), all); } catch { unread = []; } }
   // The other engine's report files count as a seat's report when they are newer than the pin.
   const engine = task.engine || readText(at('engine.txt')).trim() || 'claude';
+  // 2026-12-22 (owner, 1.6.5 addition U): whether the re-check on this commit is the last read of finished rounds (steps.mjs
+  // reviewWait): every round before it is in, and no failing report of theirs is unread. Not read, or in doubt: not in.
+  const isRecheck = Boolean(pinAtHead && lastPin.kind === 'recheck' && dir);
+  const roundsIn = isRecheck && earlierRoundsIn(pins, { reviews: read.reviews, transcript: read.transcript, dir, engine });
+  let earlierUnread = [];
+  if (roundsIn && read.known) {
+    const full = pins.filter((p) => p && p.kind === 'full').pop();
+    try { earlierUnread = notesTool.unreadReports(dir, Date.parse(full.at), all, { again: false }); } catch { earlierUnread = ['a review report could not be read']; }
+  }
   const ofRound = { round: lastPin && lastPin.kind === 'recheck' && Number(lastPin.round) || 0 };
   const reports = pins.length && dir ? otherReports(dir, engine, false, ofRound) : [];
   // No session scan (a task run natively in Codex): the seats are counted from the report files of the notes folder.
@@ -1084,7 +1205,7 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
     switchHits, riskSignals, quick, budget,
     has: {
       lines: fs.existsSync(at('lines.md')), places: fs.existsSync(at('places.md')), siblings: fs.existsSync(at('siblings.md')),
-      check: /\S/.test(readText(at('check.md'))), size: Boolean(size) && (splitPr === null || Boolean(prRec)),
+      check: /\S/.test(readText(at('check.md'))), size: Boolean(size) && !sizeDamaged && (splitPr === null || Boolean(prRec)),
       breaks: breakList.length > 0 && breakList.every((b) => b && String(b.find || '').length && b.put !== undefined && b.put !== ''),
     },
     open: { places: openCount(readText(at('places.md')), 'P'), siblings: openCount(readText(at('siblings.md')), 'SJ') + refusedJobs(readText(at('siblings.md')), dir) },
@@ -1101,7 +1222,7 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
     unread, pins, lastPin, pinAtHead, round: pins.filter((p) => p && !p.short).length, reviewReported: pinAtHead && reviewReported(lastPin, roled, reports, reportFiles), reviewSeats: reviewProgress(lastPin, roled, reports, reportFiles),
     // 2026-11-20 (timed task): every proof log of the folder (proof*.log), so the review step names them all.
     proofLogs: dir ? (() => { try { return fs.readdirSync(dir).filter((n) => /^proof.*\.log$/i.test(n)).sort().map((n) => at(n)); } catch { return []; } })() : [],
-    promiseWhy,
+    promiseWhy, promiseRuns, roundsIn, earlierUnread,
     proof: { done: proofDone, redCheck, withBreaks: current.some((e) => Number(e.breaks) > 0), breaksEver: ents.some((e) => e.ok === true && Number(e.breaks) > 0), missingSides, entries: ents.length, oldBlocking: current.length ? oldBlocking : [], oldStuck, breaks: current.reduce((s, e) => s + (Number(e.breaks) || 0), 0), early: clean && earlyProof(head[2] || ''), progress, logs },
     // beforeProof (2026-11-23): the last whole `pre-review --before-proof` run passed on the work tree as it is now.
     checks: { code: undefined, all: undefined, beforeProof: !foreign && ahead > 0 && dir ? beforeProofPassed(top, undefined, notesInputs(BEFORE_PROOF_FILES.map((n) => at(n))), base) : false,
@@ -1123,6 +1244,9 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
     restsOn: dir ? restsOnState(dir) : null,
     // 2026-12-15 (owner, 1.5.0 item 48): what the change promises (promises.mjs), plain lines read for their marks only.
     promises: dir ? promisesState(dir) : null,
+    // 2026-12-22 (owner, 1.6.5 addition): the Database optimizer seat of a Medium task with a changed query, read only
+    // before the first review (after it no step before the code is printed): null when the task has none.
+    dbSeat: dir && !pins.length ? databaseSeat({ notes: dir, repo: top, lane, sizeRec, damaged: sizeDamaged, begun: prAhead > 0 || tracked > 0 || untracked > 0, quick: Boolean(quick) }) : null,
     // 2026-12-15 (owner, 1.5.0 item 43): the plan's behaviour list (behaviours.mjs), read for its form only: with every line
     // "B<n>. given … when … then …" the tests-fix step starts two workers; else today's one-worker path, with the reason.
     behaviours: dir ? readBehaviours(dir) : null,
@@ -1130,6 +1254,18 @@ export function readFacts({ repo, notes, last = false, deep = false, sessionNote
     // The change as sized now for the lane, when it was (review, task 1 PR): "ready" reads it, so it sizes once.
     sizedNow: judged && typeof judged === 'object' ? judged : null,
   };
+}
+
+/**
+ * The facts `next` prints its steps from: after the first review the notes decide the step, so they are read too, with the
+ * scanner's reader. 2026-12-22 (owner, 1.6.5 addition): early-proof.mjs asks this same reader whether the last review has
+ * passed, so the proof's own refusal and `next` never disagree.
+ */
+export async function nextFacts(ask) {
+  const f = readFacts(ask);
+  if (ask.deep || ask.sessionNotes || !f.pins.length) return f;
+  await loadNotesTools();
+  return readFacts(ask);
 }
 
 /** The values the command builders fill in: every path of the task. */
@@ -1257,6 +1393,14 @@ export function filteredRunsFor(runs, record, notesDir) {
     return inputs === String(record.inputs || '');
   });
 }
+/** The first-round seats "ready" asks for: the size's seats, plus every seat the first full pin names (never fewer). */
+export function owedSeats(seats, pins) {
+  const out = Array.isArray(seats) ? [...seats] : [];
+  const first = (Array.isArray(pins) ? pins : []).find((p) => p && p.kind === 'full');
+  if (out.length && first && Array.isArray(first.seats)) for (const s of first.seats) if (typeof s === 'string' && s && !out.includes(s)) out.push(s);
+  return out;
+}
+
 export async function trustedFacts(f) {
   // One reading per command: ready, owed and status share it, so the change is sized at most once here (fix 4).
   if (f.trustedFacts) return f.trustedFacts;
@@ -1275,7 +1419,13 @@ export async function trustedFacts(f) {
   let seats = [];
   // 2026-11-28 (owner, batch c task 2): the seats depend on the task's engine too: a Codex task's Big round keeps its
   // whole-diff seat, a Claude task's has none.
-  if (size) { try { seats = (await import('./review-brief.mjs')).reviewSeats(size, f.engine); } catch { seats = []; } }
+  // 2026-12-21 (owner, 1.6.5 item 4): a big LOOK line adds the risk-files seat to the first round (review-brief.mjs saves it
+  // in that round's pin). Every seat the first full pin names is owed here too: the list only grows, never shrinks.
+  // Codex review of 1.6.5, finding 6: the saved plan owes that seat by itself, read as review-brief.mjs planRisk reads it,
+  // so a pin that lost the seat cannot drop its reviewer.
+  const planned = typeof sizeTool?.planRecord === 'function' ? sizeTool.planRecord(f.notesDir, f.splitTask ? f.splitTask.pr : 0) : {};
+  if (size) { try { seats = (await import('./review-brief.mjs')).reviewSeats(size, f.engine, { look: savedLook(planned).length > 0 }); } catch { seats = []; } }
+  seats = owedSeats(seats, f.pins);
   if (Array.isArray(inj.seats)) seats = inj.seats;   // tests: a seat list that could not be read
   const review = reviewRecord(f.top, f.git.head, f.git.headTree, inj.reviewStore || null);
   // 2026-11-28 (owner, task 1 hole 5): a seat counts only for a run launched after this task's start in this session (the
@@ -1423,15 +1573,28 @@ export async function readyItems(f) {
   const focusNeeded = Boolean(ci) && !t.receipt && sidesOfTask(f.task).length > 0;
   // 2026-12-07 (bench 10 problem 9): a receipt only a round record holds is named, with why it does not count yet.
   const roundWhy = t.roundUnseen ? ` (a round job's record holds a passing receipt of it on this tree, but ${t.roundUnseen})` : '';
+  // 2026-12-21 (Codex review of 1.6.5, B19; owner, 1.6.5 item 6: "where a refusal names a command, print it complete when
+  // the values are known"): the ready check printed `--spec <its spec>` for a known suite, as it never filled the specs.
+  // A refusal that names the run fills them here (fillSpecs, as `next` and the gate do) and names the complete command; a
+  // command fillSpecs cannot write keeps the form, as before.
+  const specRuns = (key, form) => {
+    const whole = () => {
+      const lines = [f.suite[key] || []].flat();
+      return lines.length && lines.every((l) => typeof l === 'string' && /\bevidence\.mjs['"]? --spec \S/.test(l) && !/<[^<>]*>|write that spec first/.test(l)) ? lines.join(' ; ') : '';
+    };
+    if (!whole()) { try { fillSpecs(f); } catch { /* the form */ } }
+    return whole() || form;
+  };
+  const itsSpec = `node ${q(`${GATE_DIR}/evidence.mjs`)} --spec <its spec>`;
   add('suite', t.receipt || (!textOnly && !ci && t.covered) || (ci && (!focusNeeded || t.focused)), (!t.receipt && !textOnly && !ci && t.covered ? coveredText(t)
     : t.receipt ? `passed on this tree: \`${f.suite.mark}\` (from ${f.suite.from}; receipt ${t.receipt.runId}, ${t.receipt.fromRound ? 'run by a round job the session shows (its record)' : 'seen passing in the session'})`
-    : ci && focusNeeded && !t.focused ? `${leftTo}, but the focused tests have no passing receipt on this tree seen in the session${roundWhy}: run a side's test command once through the evidence helper (${f.suite.focusedRun || `node ${q(`${GATE_DIR}/evidence.mjs`)} --spec <its spec>`})`
+    : ci && focusNeeded && !t.focused ? `${leftTo}, but the focused tests have no passing receipt on this tree seen in the session${roundWhy}: run a side's test command once through the evidence helper (${specRuns('focusedRun', itsSpec)})`
     : ci ? `${leftTo}${f.suite.ciJob && !textOnly ? ` (named in ${f.suite.ciFrom}; the change sized now is ${t.size})` : ` (the change sized now is ${t.size})`}${t.focused ? `; the focused tests passed on this tree (receipt ${t.focused.runId})` : ''}`
       : !f.git.tree ? 'uncommitted or untracked work: no receipt can be for this tree'
         : !f.suite.mark ? 'no suite command named: set it with git config sanad.suite "<the full suite command>" (or start --suite)'
-          : (f.suite.chosen || []).length ? `${f.suite.choice}; no passing receipt of them on this tree is seen in the session: run ${(f.suite.runs || []).join(' ; ') || 'the commands the suite step prints'}`
+          : (f.suite.chosen || []).length ? `${f.suite.choice}; no passing receipt of them on this tree is seen in the session: run ${specRuns('runs', 'the commands the suite step prints')}`
           : f.suite.covered ? `${f.suite.choice}; ${SAVED_NOT_SEEN}${roundWhy}`
-          : `no passing receipt of \`${f.suite.mark}\` (from ${f.suite.from}) on this tree is seen in the session${roundWhy}: run it once on this tree, alone: node ${q(`${GATE_DIR}/evidence.mjs`)} --spec <its spec>`) + ciLine);
+          : `no passing receipt of \`${f.suite.mark}\` (from ${f.suite.from}) on this tree is seen in the session${roundWhy}: run it once on this tree, alone: ${specRuns('run', itsSpec)}`) + ciLine);
   // The ticket lines and the places: a whole pre-review run that passed on this tree, with these list files, whose run the
   // session shows (it prints the record's line). The lines file must be there too (a notes file only ever adds a "no").
   // Review (task 1 PR): with no check lines the whole run checked none, so a code change also needs check.md.
@@ -1632,7 +1795,7 @@ function parse(argv) {
   return o;
 }
 
-export const USAGE = 'Usage: sanad.mjs start --repo <repo> --notes <dir> [--base <ref>] [--engine claude|codex] [--ticket <file>] [--suite <words>] [--suite-ci <job>] [--receipts <dir>] [--names <a,b> [--data <owner.field>]] [--side <name> [--cwd <dir>] [--server] [--fix-files <a,b>] -- <test command>]\n       sanad.mjs round|end [--repo <repo>] [--notes <dir>]\n       sanad.mjs next|status|ready|owed|pr-body [--repo <repo>] [--notes <dir>] [--last] [--out <file>]\n       sanad.mjs self-read [--repo <repo>] [--notes <dir>] --found <what you found and fixed, or none>\n       sanad.mjs size [--repo <repo>] [--notes <dir>] --files <planned files> [--names <names>] [--up <size> --fact "<the fact the size check missed>" | --down <size> --words "<the owner\'s words>" [--transcript <session log>]]\n       sanad.mjs quick [--repo <repo>] [--notes <dir>] --words "<the owner\'s words at the plan stop>"\n       sanad.mjs remote [--repo <repo>] [--notes <dir>] --words "<the owner\'s words that ask for the second PC>"\n       sanad.mjs ci-answer --repo <repo> [--notes <dir>] --words "<the owner\'s whole reply: yes or no>"\n       sanad.mjs clean [--task] [--repo <repo>] [--keep <worktree>]\n       sanad.mjs push-check [--repo <repo>] [--base <integration branch>] [--remote <name>] [--session-log <file.jsonl>]';
+export const USAGE = 'Usage: sanad.mjs start --repo <repo> --notes <dir> [--base <ref>] [--engine claude|codex] [--ticket <file>] [--suite <words>] [--suite-ci <job>] [--receipts <dir>] [--names <a,b> [--data <owner.field>]] [--side <name> [--cwd <dir>] [--server] [--fix-files <a,b>] -- <test command>]\n       sanad.mjs round|end [--repo <repo>] [--notes <dir>]\n       sanad.mjs next|status|ready|owed|pr-body [--repo <repo>] [--notes <dir>] [--last] [--out <file>]\n       sanad.mjs self-read [--repo <repo>] [--notes <dir>] --found <what you found and fixed, or none>\n       sanad.mjs size [--repo <repo>] [--notes <dir>] --files <planned files> [--names <names>] [--up <size> --fact "<the fact the size check missed>" | --down <size> --words "<the owner\'s words>" [--transcript <session log>]]\n       sanad.mjs quick [--repo <repo>] [--notes <dir>] --words "<the owner\'s words at the plan stop>"\n       sanad.mjs remote [--repo <repo>] [--notes <dir>] --words "<the owner\'s words that ask for the second PC>"\n       sanad.mjs history-ask [--repo <repo>] [--notes <dir>]\n       sanad.mjs history-yes [--repo <repo>] [--notes <dir>] --words "<the owner\'s whole reply>"\n      sanad.mjs ci-answer --repo <repo> [--notes <dir>] --words "<the owner\'s whole reply: yes or no>"\n       sanad.mjs clean [--task] [--repo <repo>] [--keep <worktree>]\n       sanad.mjs push-check [--repo <repo>] [--base <integration branch>] [--remote <name>] [--session-log <file.jsonl>]';
 // The functions run-steps.mjs reads the task with, handed to it (an import of this entry module from inside its own
 // top-level await never settles).
 const SELF = { readFacts, loadNotesTools, fillSpecs, context, followFixFiles };
@@ -1671,6 +1834,12 @@ const SIZE_ORDER = ['tiny', 'small', 'medium', 'big'];
 // 2026-12-12 (owner, PR 2 item 5): "Accept the owner's short reply." The owner's words need one non-space character ("go",
 // "ok", "تم"); the fact the author writes to size up keeps its own minimum.
 const MIN_FACT = 12;
+/** Two saved `look` maps ({ risk: ['<path>:<Function>'] }) as one: every line of both, each once. */
+const joinLook = (a, b) => {
+  const out = {};
+  for (const [k, lines] of [...Object.entries(a || {}), ...Object.entries(b || {})]) out[k] = [...new Set([...(out[k] || []), ...(Array.isArray(lines) ? lines : [])])];
+  return out;
+};
 function saveSize(f, o, print) {
   if (!f.notesDir) { print('SANAD: no task for this work tree — run start first'); return 3; }
   if (typeof sizeTool?.sizeTask !== 'function') { print('SIZE: not saved — size-check.mjs could not be loaded'); return 3; }
@@ -1678,7 +1847,11 @@ function saveSize(f, o, print) {
   // cannot be read, no PR is known, so nothing is saved.
   if (f.splitTask && f.splitTask.pr === 0) { print(`SIZE: not saved — ${f.splitTask.why}`); return 2; }
   const list = (s) => String(s || '').split(',').map((x) => x.trim()).filter(Boolean);
-  const files = list(o.files), names = list(o.names);
+  // 2026-12-22 (second read of 1.6.5, a size up that lost its risk reviewer): without --names the names saved for this plan
+  // are sized again: with no name the size check reads no function, and every risk found in one was gone from the record.
+  const before = typeof sizeTool.planRecord === 'function' ? sizeTool.planRecord(f.notesDir, f.splitTask ? f.splitTask.pr : 0) : {};
+  const files = list(o.files), given = list(o.names);
+  const names = given.length ? given : (before && Array.isArray(before.names) ? before.names : []).filter((x) => typeof x === 'string' && x.trim());
   if (!files.length) { print('SIZE: not saved — give --files <the planned files, comma-separated>: the size check sizes the plan before code'); return 2; }
   if (o.up && o.down) { print('SIZE: not saved — give --up or --down, not both'); return 2; }
   const r = sizeTool.sizeTask({ repo: f.top, files, names: names.length ? names : null });
@@ -1686,9 +1859,12 @@ function saveSize(f, o, print) {
   let saved = tool, up = null, down = null;
   if (o.up) {
     const fact = String(o.fact || '').replace(/\s+/g, ' ').trim();
-    if (SIZE_ORDER.indexOf(o.up) <= at) { print(`SIZE: not saved — --up needs a size above the size check's ${tool} (${SIZE_ORDER.slice(at + 1).join(', ') || 'none'})`); return 2; }
+    // 2026-12-22 (third read of 1.6.5, a printed size-up that was refused): the plan's names may now hold what made the size
+    // grow, so the size check itself says the asked size or a larger one. The task still grows: that size is saved, with the fact.
+    const grows = SIZE_ORDER.includes(f.size) && SIZE_ORDER.includes(o.up) && at > SIZE_ORDER.indexOf(f.size);
+    if (SIZE_ORDER.indexOf(o.up) <= at && !grows) { print(`SIZE: not saved — --up needs a size above the size check's ${tool} (${SIZE_ORDER.slice(at + 1).join(', ') || 'none'})`); return 2; }
     if (fact.length < MIN_FACT) { print(`SIZE: not saved — --up needs --fact "<the fact the size check missed>" (at least ${MIN_FACT} characters), in one line the owner sees`); return 2; }
-    saved = o.up; up = { to: o.up, fact };
+    saved = grows && at >= SIZE_ORDER.indexOf(o.up) ? tool : o.up; up = { to: saved, fact };
   }
   if (o.down) {
     const words = String(o.words || '').replace(/\s+/g, ' ').trim();
@@ -1708,9 +1884,24 @@ function saveSize(f, o, print) {
   // `pr`, `branch` and `head` (2026-12-16, family 24): the split PR this plan is for, the branch and the commit it was made on.
   // Round 3: the branch and the commit always, so a record made before the split stays PR 1's (readFacts).
   const pr = f.splitTask ? f.splitTask.pr : null, prOf = { ...(pr > 0 ? { pr } : {}), branch: f.git.branch, ...(f.git.head ? { head: f.git.head } : {}) };
-  fs.writeFileSync(path.join(f.notesDir, prFile(SIZE_RECORD, pr)), JSON.stringify({ tool, saved, mode: r.mode, why: signalReason(tool, r.signals), ...(up ? { up } : {}), ...(down ? { down } : {}), ...(risk && risk.length ? { risk } : {}), files, names, ...prOf, at: new Date().toISOString() }, null, 2) + '\n');
+  // `dbSeat` (2026-12-22, owner, 1.6.5 addition): this task knows the database seat (database-seat.mjs). Never added to the
+  // record of a task that began its code under an older version, so that task is not held by a step it never saw.
+  const earlier = f.sizeRecord, dbSeat = !earlier || earlier.dbSeat === true || !(f.git.ahead > 0 || f.git.changed);
+  // `look` (Codex review of 1.6.5, findings 5 and 8): the plan's LOOK lines by repository path (`<path>:<Function>`), saved
+  // now, so the first review and the ready check reuse them and never search for them again by a name the code may lose.
+  // 2026-12-22 (second read of 1.6.5, the same fault): a size that grows, or is saved again with no names, keeps the LOOK
+  // lines already found (the code may have renamed the function by now); a record that did not say still does not. The same
+  // size with new names is a new plan: its own lines only. 2026-12-22 (third read: the same size-up run twice dropped the
+  // lines again): the same files and names are the same plan, so what was found for it stays.
+  const old = typeof sizeTool.recordLook === 'function' ? sizeTool.recordLook(before) : { known: false };
+  const setOf = (v) => JSON.stringify([...new Set((Array.isArray(v) ? v : []).map((x) => String(x).replace(/\\/g, '/')))].sort());
+  const samePlan = Boolean(before) && old.known && setOf(before.files) === setOf(files) && setOf(before.names) === setOf(names);
+  const keepLook = !given.length || samePlan || SIZE_ORDER.indexOf(saved) > SIZE_ORDER.indexOf(f.size);
+  const look = !keepLook ? r.lookAt : old.known ? joinLook(before && before.look, r.lookAt) : undefined;
+  const rec = { tool, saved, mode: r.mode, why: signalReason(tool, r.signals), ...(up ? { up } : {}), ...(down ? { down } : {}), ...(risk && risk.length ? { risk } : {}), ...(dbSeat ? { dbSeat } : {}), files, names, look, ...prOf, at: new Date().toISOString() };
+  fs.writeFileSync(path.join(f.notesDir, prFile(SIZE_RECORD, pr)), JSON.stringify(rec, null, 2) + '\n');
   if (typeof sizeTool.format === 'function') print(sizeTool.format(r));
-  print(up ? `SIZE UP: ${tool} → ${saved} — the fact the size check missed: ${up.fact}`
+  print(up ? `SIZE UP: ${saved === tool ? f.size : tool} → ${saved} — ${saved === tool ? 'the size check says so too now; the fact given' : 'the fact the size check missed'}: ${up.fact}`
     : down ? `SIZE DOWN: ${tool} → ${saved} — the owner's words: "${down.words}"`
       : `SIZE SAVED: ${saved} — the size check's own answer; the printed steps carry it`);
   // 2026-12-19 (owner, 1.6.3 item 3): "the size and its one-line reason appear in the plan" (plan-stop.mjs prints it first).
@@ -1718,7 +1909,8 @@ function saveSize(f, o, print) {
   // 2026-12-09 (owner, sanad.quickUpTo): the plan's first line, and the quick lane the setting takes by itself. The owner's
   // own "go quick" words are never replaced; a quick lane the setting took ends when the task no longer fits it.
   const upTo = quickUpToOf(f.top);
-  const adv = laneAdvice({ size: saved, risk: riskOf(r), up, upTo });
+  // Codex review of 1.6.5, finding 4: a big LOOK line keeps the review, as a sized risk does (savedLook).
+  const adv = laneAdvice({ size: saved, risk: withLook(riskOf(r), rec), up, upTo });
   const quickFile = path.join(f.notesDir, prFile(QUICK_RECORD, pr)), had = readJson(quickFile);
   const ownWords = had && had.by !== 'setting' && String(had.words || '').trim();
   if (adv.auto && !ownWords) fs.writeFileSync(quickFile, JSON.stringify({ words: `sanad.quickUpTo = ${upTo.value}`, by: 'setting', size: saved, ...prOf, at: new Date().toISOString() }, null, 2) + '\n');
@@ -1758,6 +1950,19 @@ async function saveRemote(o, print) {
   const r = await remoteTools.recordAsk(top, { notes: o.notes ? path.resolve(o.notes) : undefined, words: o.words });
   print(r.line);
   return r.ok ? 0 : r.code;
+}
+// 2026-12-22 (owner, 1.6.5): a secret in the history is asked about once (scripts/remote/history-yes.mjs): `start` and `next` print
+// the step, history-ask saves and prints the question, history-yes saves the owner's typed answer.
+const historyTool = async () => { try { return await remoteTool('history-yes.mjs'); } catch (e) { sayFault(e); return null; } };
+async function historyLines(top, notes) {
+  const tool = top && notes ? await historyTool() : null;
+  try { return tool ? await tool.historyStep(top, { notes }) : []; } catch (e) { sayFault(e); return []; }
+}
+async function historyCommand(o, print) {
+  const top = git(o.repo, ['rev-parse', '--show-toplevel']), notes = o.notes ? path.resolve(o.notes) : top ? taskDir(top) : '';
+  const tool = await historyTool();
+  if (!tool || !top || !notes || !fs.existsSync(notes)) { print(`HISTORY: ${tool ? 'no task for this work folder — run sanad.mjs start first' : 'the remote tools are missing; the work runs on this PC'}`); return 3; }
+  return o.cmd === 'history-ask' ? tool.historyAsk(top, { notes, print }) : tool.historyAnswer(top, { notes, words: o.words, print });
 }
 // 2026-12-13 (owner, CI answer): the owner's yes or no to CI_QUESTION, saved per repository and machine. It counts only
 // as the owner's own typed whole message (notes.mjs ownerAnswered: the owner's newest typed message in this repository's session log,
@@ -1966,6 +2171,55 @@ export function identityNextLine(top, notes) {
   return now.missing.length ? identityLine(now) : '';
 }
 
+// 2026-12-21 (owner, 1.6.5 item 13): "the first `sanad.mjs start` writes empty skeletons, with the exact headings, of every
+// notes file whose form a tool checks …, never over an existing file". In a real task the promises file was refused for its
+// first line and fixed by hand. Each skeleton is built from its checker's own constants (plan-stop.mjs SECTIONS, steps.mjs
+// PLAN_HEADINGS, promises.mjs and rests-on.mjs HEADING, before-now.mjs's two labels), so a skeleton and its check cannot
+// drift. Headings only: a skeleton passes no check by itself (each check still asks for its lines), so it changes no step.
+// Left out on purpose: design.md (any text there counts as the written design), behaviours.md (optional, and its check reads
+// no heading), and the files the tools write themselves (lines.md, ticket.md, check.md, places.md, siblings.md, pr-body.md).
+export const FORM_SKELETONS = Object.freeze([
+  [FULL_PLAN_FILE, PLAN_HEADINGS.map((h) => `## ${h}\n`).join('\n')],
+  [SHORT_FILE, SHORT_SECTIONS.map((h) => `## ${h}\n`).join('\n')],
+  [RESTS_ON_FILE, `${RESTS_ON_HEADING}\n`],
+  [PROMISES_FILE, `${PROMISES_HEADING}\n`],
+  // 2026-12-21 (Codex review of 1.6.5, C12): with the table's head and the line under it (before-now.mjs TABLE_HEAD and
+  // TABLE_RULE), and no behaviour row: the check still refuses it until one row is written.
+  [BEFORE_NOW_FILE, `${TABLE_HEAD}\n${TABLE_RULE}\n\n${FILES_LABEL}\n\n${OUTSIDE_LABEL}\n`],
+]);
+/**
+ * Writes each skeleton that is not in `notes` yet (never over a file that is there, even an empty one); the names written.
+ * 2026-12-21 (Codex review of 1.6.5, C11): a file this very call made and could not fill (a full disk) is taken away again:
+ * left empty, the next start would keep it as the planner's own.
+ */
+export function writeSkeletons(notes) {
+  const written = [];
+  for (const [name, text] of FORM_SKELETONS) {
+    const file = path.join(notes, name);
+    let fd;
+    try { fd = fs.openSync(file, 'wx'); }
+    catch (error) { if (error && error.code === 'EEXIST') continue; throw error; }
+    let failed = null;
+    try { fs.writeFileSync(fd, text); } catch (error) { failed = error; }
+    try { fs.closeSync(fd); } catch (error) { failed ||= error; }
+    if (failed) { fs.rmSync(file, { force: true }); throw failed; }
+    written.push(name);
+  }
+  return written;
+}
+
+// 2026-12-09 (owner): "Say in one line at the start of a task or install which mode is in use" (cores.mjs).
+// 2026-12-11 (owner, PR 1 item 3): two PCs only when the owner asked for the second PC in this task; a saved host alone
+// is said, and the task runs on this PC.
+function modeOf(top, notes, known = null) {   // known: what readySecondPc just answered
+  let pc = known || { on: false, host: '' };
+  if (!known) try { pc = secondPcOf(top, notes); } catch { /* no second PC */ }
+  // 2026-12-20 (owner, 1.6.4 item 6): the second PC is on by default for a task; the owner's "not on pc2" turns it off.
+  return pc.on ? modeLine(coreLimit({ cwd: top, host: pc.host })) + (pc.by === 'default' ? `; by default (the owner can say "not on ${pc.host}" for this task; if it does not answer, the work runs here and one line says so)` : '')
+    : pc.why === 'owner-off' ? `MODE: one PC — the owner said not on ${pc.host} for this task` + '; ' + modeLine(coreLimit({ cwd: top })).replace(/^MODE: one PC — /, '')
+      : pc.host ? `MODE: one PC — ${pc.host} is saved; ${pc.reason || 'the owner did not ask for it in this task'}` : modeLine(coreLimit({ cwd: top }));
+}
+
 function start(o) {
   if (!o.notes) throw new Error('start needs --notes <dir>');
   const top = git(o.repo, ['rev-parse', '--show-toplevel']);
@@ -1980,6 +2234,11 @@ function start(o) {
   const old = readJson(file) || {};
   const task = { version: 1, ...old, repo: top, top: canonical(top), sides: Array.isArray(old.sides) ? old.sides : [], base: o.base || old.base || '', branch: git(top, ['rev-parse', '--abbrev-ref', 'HEAD']) || '', startedAt: old.startedAt || new Date().toISOString() };
   for (const [key, from] of [['engine', 'engine'], ['ticket', 'ticket'], ['suite', 'suite'], ['suiteCi', 'suiteCi'], ['receipts', 'receipts']]) if (o[from]) task[key] = key === 'ticket' || key === 'receipts' ? path.resolve(o[from]) : o[from];
+  // 2026-12-22 (1.6.5): a damaged task.json of this very task is kept aside and written new (notes-dir.mjs writeTask,
+  // onKept), as on a first start; the task's own engine.txt still says its engine, so the owner is not asked again.
+  const damaged = fs.existsSync(file) && !readJson(file);
+  const engineWas = damaged ? readText(path.join(notes, 'engine.txt')).trim() : '';
+  if (!task.engine && ['claude', 'codex'].includes(engineWas)) task.engine = engineWas;
   // 2026-11-29 (owner, task 1): the engine comes from the owner's setting; it is asked only when none is set.
   const setting = engineSetting(top);
   if (!task.engine && setting.engine) task.engine = setting.engine;
@@ -1987,6 +2246,7 @@ function start(o) {
   // folder) and no sanad.engine, the engine is Claude and nobody is asked: the other seat is the second reviewer (D2).
   const noCodex = !task.engine && !setting.engine && !setting.bad && !codexHere(process.env);
   if (noCodex) task.engine = 'claude';
+  let sideGiven = {};   // what this start's own flags say of its side (onOwned below)
   if (o.side) {
     // 2026-12-08 (owner, last fix part 2, C2; test 11 problem 2): running start again keeps what is already written. A
     // side named again keeps its folder, its test command, its server mark and its fix files; only the flags given change.
@@ -1999,30 +2259,65 @@ function start(o) {
     const fixFiles = o.fixFiles ? fixFilesOf(top, cwd, o.fixFiles) : (was && Array.isArray(was.fixFiles) ? was.fixFiles : []);
     const side = { name: o.side, cwd, testCommand, server: Boolean(o.server) || Boolean(was && was.server), fixFiles };
     task.sides = [...task.sides.filter((s) => s && s.name !== side.name), side];
+    sideGiven = { ...(o.sideCommand.length ? { testCommand } : {}), ...(o.cwd ? { cwd } : {}), ...(o.server ? { server: true } : {}), ...(o.fixFiles ? { fixFiles } : {}) };
   }
   // 2026-11-30 (owner, part D task 2): every task starts from the project record (project.mjs learn, once per
   // repository); its lines are printed below. Review (2026-11-30, both reviewers): the record's sides are printed as
   // ready start lines, never copied into the task: a page-only fix needs no server proof, and a side's proof runs the
   // changed test files, not the whole suite.
   const project = readProject(top);
-  if (notesDir?.writeTask) { const { top: _top, version: _version, ...mine } = task; notesDir.writeTask(notes, mine); }
+  // 1.6.5 item 13: the forms the checks read, with their headings, on the task's first start (a file there is kept).
+  // 2026-12-21 (Codex review of 1.6.5, C11): written before task.json saves startedAt. A start whose form writes failed half
+  // way is then still a first start, and the next one writes the missing forms; once startedAt is saved every form was
+  // written, so a form that is missing later was taken away on purpose and stays away.
+  // 2026-12-22 (review of 1.6.5: a start refused for a damaged task.json left five forms behind; of two starts at once, one
+  // saved startedAt while the other's failed form was taken away, so no later start brought it back): the forms are written
+  // under the lock of task.json (notes-dir.mjs writeTask, onOwned), once the folder is known to be this task's, and the
+  // record there at that moment says whether this is the first start.
+  let forms = [], first = true, kept = '';
+  // 2026-12-22 (the same review: of two starts at once, the last one saved took the other's side, engine or ticket away):
+  // what another start saved since this one read the record (`old`) stays, unless a flag of this start gives it.
+  const given = new Set(['version', 'repo', 'top', 'branch', 'startedAt', 'sides', ...['base', 'engine', 'ticket', 'suite', 'suiteCi', 'receipts'].filter((k) => o[k])]);
+  const onOwned = (before) => {
+    const saved = before || {}, keep = {};
+    first = !saved.startedAt;
+    // 2026-12-22 (review of 1.6.5): a damaged or lost task.json never loses the owner's "not on the second PC"; before the save, so
+    // a start that is stopped here still finds it.
+    if (first && remoteTools) remoteTools.keepOff(notes, task.startedAt);
+    if (first) forms = writeSkeletons(notes);
+    else keep.startedAt = saved.startedAt;
+    for (const key of Object.keys(saved)) if (!given.has(key) && JSON.stringify(saved[key]) !== JSON.stringify(old[key])) keep[key] = saved[key];
+    // 2026-12-22 (third read of 1.6.5): of two starts of one side, the last one wrote the whole side as it had read it, and the
+    // other's --server was gone. Under the lock the side saved now stays, and only what this start's flags give changes it.
+    if (Array.isArray(saved.sides)) {
+      const there = saved.sides.find((s) => s && s.name === o.side);
+      keep.sides = [...saved.sides.filter((s) => s && s.name !== o.side), ...task.sides.filter((s) => s && s.name === o.side).map((s) => ({ ...s, ...there, ...sideGiven }))];
+    }
+    Object.assign(task, keep);
+    return keep;
+  };
+  // A timer saved here that another task holds is not this one's (a copied timer-dir.txt): this start makes its own.
+  const timerWas = timerOf(notes);
+  if (notesDir?.writeTask) { const { top: _top, version: _version, ...mine } = task; notesDir.writeTask(notes, mine, { onKept: (name) => { kept = name; }, onOwned }); }
   else {
+    onOwned(old);
     const temp = `${file}.${process.pid}.tmp`;
     fs.writeFileSync(temp, JSON.stringify(task, null, 2));
     fs.renameSync(temp, file);
   }
   if (task.engine && !fs.existsSync(path.join(notes, 'engine.txt'))) fs.writeFileSync(path.join(notes, 'engine.txt'), task.engine + '\n');
-  setTaskDir(top, notes);
   // 2026-12-12 (Codex review PR 111 F2): the family that writes this task's code is saved now (models.mjs taskWriter,
   // <notes>/writer.json), before the background probe printed below can change the account's list: the second reviewer
   // is then chosen against the real writer for the whole task. The first save wins; one that cannot be written is tried
   // again when the plan names the second reviewer (review-brief.mjs otherSeat).
   try { taskWriter(notes); } catch { /* secondReviewer saves it at the plan */ }
-  if (!old.startedAt) {
-    const timer = requestStart(new Date(), { repo: top, unlessFresh: true });
+  if (timerWas.other || (first && !(kept && fs.existsSync(path.join(notes, TIMER_FILE))))) {   // a damaged record: the task's own timer goes on
+    const timer = requestStart(new Date(), { repo: top, notes, unlessFresh: true });
     // 2026-11-30 (light path A task 3, review): the timer folder is kept with the task, so a later session still finds it.
-    if (timer && timer.dir && !fs.existsSync(path.join(notes, TIMER_FILE))) fs.writeFileSync(path.join(notes, TIMER_FILE), timer.dir + '\n');
+    if (timer && timer.dir && (timerWas.other || !fs.existsSync(path.join(notes, TIMER_FILE)))) fs.writeFileSync(path.join(notes, TIMER_FILE), timer.dir + '\n');
   }
+  try { bindTimer(notes); } catch { /* the timer is a help: start goes on */ }
+  setTaskDir(top, notes);   // after the timer: a timer of an older version is known to be another task's by this pointer
   // 2026-11-20 (timed task: the author named ticket-text.md, breaks-page.json, proof-page.log; later steps asked for ticket.md,
   // breaks.json, proof-tests.log, and files were copied by hand): the file names of the task folder, printed once.
   const shown = notes.replace(/\\/g, '/');
@@ -2035,15 +2330,7 @@ function start(o) {
   // than 30 days; the probe asks claude once per family, so it runs in the background and nothing waits on it. The test
   // seam SANAD_ACCOUNT_MODELS stands for a known list.
   const probe = modelsProbeLine(process.env);
-  // 2026-12-09 (owner): "Say in one line at the start of a task or install which mode is in use" (cores.mjs).
-  // 2026-12-11 (owner, PR 1 item 3): two PCs only when the owner asked for the second PC in this task; a saved host alone
-  // is said, and the task runs on this PC.
-  let pc = { on: false, host: '' };
-  try { pc = secondPcOf(top, notes); } catch { /* no second PC */ }
-  // 2026-12-20 (owner, 1.6.4 item 6): the second PC is on by default for a task; the owner's "not on pc2" turns it off.
-  const mode = pc.on ? modeLine(coreLimit({ cwd: top, host: pc.host })) + (pc.by === 'default' ? `; by default (the owner can say "not on ${pc.host}" for this task; if it does not answer, the work runs here and one line says so)` : '')
-    : pc.why === 'owner-off' ? `MODE: one PC — the owner said not on ${pc.host} for this task` + '; ' + modeLine(coreLimit({ cwd: top })).replace(/^MODE: one PC — /, '')
-      : pc.host ? `MODE: one PC — ${pc.host} is saved; ${pc.reason || 'the owner did not ask for it in this task'}` : modeLine(coreLimit({ cwd: top }));
+  const mode = modeOf(top, notes);
   // 2026-12-15 (owner, 1.5.0 item 23): "Check the git identity at the start of the task and ask then. Never set it without
   // the owner." Read only (git config, any scope); the fact is kept in the notes folder for `next` (identityNextLine).
   const identity = identityCheck(top);
@@ -2053,8 +2340,14 @@ function start(o) {
   // <notes>/project-facts.json for its TASK REPORT line. A fact only informs the work: no check is skipped for it.
   let facts = [];
   try { facts = factsAtStart({ top, notes }).lines; } catch (e) { facts = [`FACTS: not read (${String(e && e.message).split('\n')[0]}); the task goes on`]; }
-  return [`START: task notes ${shown} for ${top} (base ${task.base || 'the integration branch'})`, engineLine, ...(probe ? [probe] : []), mode, identityLine(identity),
-    `FILES in ${shown}: ticket-text.md (the ticket's words you save) · ticket.md (made by lines.mjs) · lines.md · check.md · places.md · siblings-report.md · siblings.md · breaks.json (one file, all sides) · proof logs: ${logs} (one per side) — use these names, the later steps read them`,
+  // 2026-12-21 (owner, 1.6.5 item 13; a real task: start was given --ticket <notes>/ticket-src.md, this line said
+  // ticket-text.md, the session renamed its file to match, and the next start waited for ticket-src.md): the ticket file is
+  // the one the task reads (task.json's ticket, else ticket-text.md), named as the later steps name it.
+  const ticketFile = task.ticket ? (sameFolder(path.dirname(task.ticket), notes) ? path.basename(task.ticket) : String(task.ticket).replace(/\\/g, '/')) : 'ticket-text.md';
+  return [`START: task notes ${shown} for ${top} (base ${task.base || 'the integration branch'})`,
+    ...(kept ? [`RECORD: this task's task.json could not be read; it is kept as ${kept} and a new one is written. What it held is not carried over: name again, with start, the base (--base) and the ticket file (--ticket) when you gave them, and each side (--side <name> --fix-files <a,b> -- <test command>); every other file of the folder is as it was`] : []), engineLine, ...(probe ? [probe] : []), mode, identityLine(identity),
+    `FILES in ${shown}: ${ticketFile} (the ticket's words you save${task.ticket ? '; the task reads this file, given with --ticket' : ''}) · ticket.md (made by lines.mjs) · lines.md · check.md · places.md · siblings-report.md · siblings.md · breaks.json (one file, all sides) · proof logs: ${logs} (one per side) — use these names, the later steps read them`,
+    ...(forms.length ? [`FORMS in ${shown}: ${forms.join(' · ')} — written empty, with the headings their checks read; fill each under its headings and keep the headings as written`] : []),
     ...projectLines(project, GATE_DIR, { notes }), ...facts];
 }
 
@@ -2166,8 +2459,35 @@ function headNow(top) {
   const [id, ref] = (git(top, ['rev-parse', 'HEAD^{commit}', '--symbolic-full-name', 'HEAD']) || '').split(/\r?\n/);
   return /^[0-9a-f]{40,64}$/.test(id || '') ? { id, branch: /^refs\/heads\/./.test(ref || '') ? ref.slice(11) : '' } : null;
 }
-export function makeOneCommit(top, { branch, remote = 'origin', head = '', ready = null } = {}) {
-  const said = (why) => ({ made: false, id: '', lines: [`PUSH CHECK: one commit — left as it is: ${why}`] });
+// 2026-12-21 (Codex review of 1.6.5, B2): only commits that are certainly this task's own are folded. A task started on
+// another feature branch folded that branch's commits too, as the base here is the integration branch. So two more refusals,
+// for push-check and pre-review alike; they only refuse, the base above never comes from a task pointer:
+//  - the base the task saved (task.json, start --base; the task of `notes` and the one of this work tree) must leave the
+//    branch at the same commit, and a task that cannot be read folds nothing;
+//  - no other branch, here or on a remote, holds a commit of the range (also a task that saved no base).
+function savedBaseWhy(top, notes, id, start, from) {
+  try {
+    for (const dir of new Set([notes, notesDir.taskDirOf(top)].filter(Boolean))) {
+      const task = notesDir.readTask(dir), saved = task && typeof task.base === 'string' ? task.base.trim() : '';
+      if (saved && git(top, ['merge-base', saved, id]) !== start) return `the task's saved base ${saved} (task.json) is not where this branch leaves ${from}, so the one commit's base is not certain`;
+    }
+    return '';
+  } catch (e) { return `the task's saved base cannot be read (${String(e && e.message).split('\n')[0]}), so the one commit's base is not certain`; }
+}
+/** The other branches, here and on the remotes, that hold `commit`: their ref names; null when git does not answer. */
+function otherBranchesWith(top, branch, commit) {
+  const refs = git(top, ['for-each-ref', '--format=%(refname)', '--contains', commit, 'refs/heads', 'refs/remotes']);
+  if (refs === null) return null;
+  const own = new Set([`refs/heads/${branch}`, ...(git(top, ['remote']) || 'origin').split(/\r?\n/).filter(Boolean).map((r) => `refs/remotes/${r}/${branch}`)]);
+  return refs.split(/\r?\n/).filter((r) => r && !own.has(r));
+}
+// 2026-12-21 (owner, 1.6.5 item 5): "pre-review makes the one commit itself with the function push-check uses (same tree,
+// first message)". `by` names the tool that asks ('push-check' or 'pre-review'): it sets the label of every line and the
+// tool to run again; every guard above stays the same for both. pre-review runs before any review, so it passes its own
+// `ready` (the push guard is asked again, on the one commit, by push-check before any push).
+export function makeOneCommit(top, { branch, remote = 'origin', head = '', ready = null, by = 'push-check', notes = '' } = {}) {
+  const label = by === 'pre-review' ? 'PRE-REVIEW' : 'PUSH CHECK';
+  const said = (why) => ({ made: false, id: '', lines: [`${label}: one commit — left as it is: ${why.replace(/push-check again/g, `${by} again`)}`] });
   const now = headNow(top);
   const id = head || (now ? now.id : '');
   if (!/^[0-9a-f]{40,64}$/.test(id) || !branch) return said('no commit on a branch to read');
@@ -2186,6 +2506,8 @@ export function makeOneCommit(top, { branch, remote = 'origin', head = '', ready
   let from = `the merge base with origin/${integ}`;
   const since = () => (git(top, ['rev-list', '--reverse', `${start}..${id}`]) || '').split(/\r?\n/).filter(Boolean);
   if (since().length < 2) return { made: false, id: '', lines: [] };
+  const savedWhy = savedBaseWhy(top, notes, id, start, `origin/${integ}`);
+  if (savedWhy) return said(savedWhy);
   if (remote !== 'origin') return said(`the push remote is ${remote}, not origin`);
   const urls = (git(top, ['remote', 'get-url', '--all', '--push', 'origin']) || '').split(/\r?\n/).filter(Boolean);
   if (urls.length !== 1) return said(`origin has ${urls.length} push URLs: the one place the push goes is not certain`);
@@ -2198,12 +2520,22 @@ export function makeOneCommit(top, { branch, remote = 'origin', head = '', ready
     if (!tip) continue;
     if (r !== 'origin') return said(`${r} already has ${branch}: its pushed commits are never rewritten`);
     if (git(top, ['merge-base', '--is-ancestor', tip, id]) === null) return said(`origin has ${branch} at ${tip.slice(0, 10)}, which is not in the history of ${id.slice(0, 10)} here: what is pushed is never rewritten`);
+    // 2026-12-21 (Codex review of 1.6.5, B3): the newer of the two starting points counts. origin's tip older than the merge
+    // base with the integration branch (A→B→C→D, the branch pushed at A, the integration branch at B) kept A, so B, a commit
+    // of the integration branch, went into the one commit; it is the merge base then. Two points neither of which is in the
+    // other's history leave the base not certain: no fold.
+    if (tip !== start && git(top, ['merge-base', '--is-ancestor', tip, start]) !== null) continue;
+    if (tip !== start && git(top, ['merge-base', '--is-ancestor', start, tip]) === null) return said(`origin's ${branch} (${tip.slice(0, 10)}) and ${from} (${start.slice(0, 10)}) are not one in the other's history: the base of the one commit is not certain`);
     start = tip; from = `origin's ${branch} (${tip.slice(0, 10)}, already pushed)`;
   }
   const commits = since();
   if (commits.length < 2) return { made: false, id: '', lines: [] };
   if (git(top, ['status', '--porcelain']) !== '') return said(`${commits.length} commits since ${from}, and the work tree has uncommitted or untracked work (or its state cannot be read): commit or put it aside first, then run push-check again`);
   if ((git(top, ['rev-list', '--merges', `${start}..${id}`]) ?? 'x').trim()) return said(`${commits.length} commits since ${from}, and one is a merge commit (or the range cannot be read): one plain commit in their place would drop the merge`);
+  // With no merge in the range, a branch that holds any commit of it holds the oldest one.
+  const others = otherBranchesWith(top, branch, commits[0]);
+  if (!others) return said('git does not say which other branches hold the commits: they are not certain to be this task\'s own');
+  if (others.length) return said(`${commits[0].slice(0, 10)}, the first of the ${commits.length} commits since ${from}, is also on ${others.slice(0, 3).map((r) => r.replace(/^refs\/(?:heads|remotes)\//, '')).join(', ')}${others.length > 3 ? ` and ${others.length - 3} more` : ''}: the commits are not certain to be this task's own`);
   if (typeof ready !== 'function' || ready(id) !== true) return said('the push guard does not say ready on this commit yet: run the checks below on it, then push-check again');
   const first = (git(top, ['rev-list', '--reverse', '--no-merges', `${start}..${id}`]) || '').split(/\r?\n/).filter(Boolean)[0];
   const message = first ? git(top, ['log', '-1', '--format=%B', first]) : null;
@@ -2214,13 +2546,17 @@ export function makeOneCommit(top, { branch, remote = 'origin', head = '', ready
   if (git(top, ['rev-parse', `${one}^{tree}`]) !== tree) return said('the one commit would not have the same files');
   if ((headNow(top) || {}).branch !== branch) return said(`HEAD no longer names ${branch}: nothing is moved`);
   if (git(top, ['update-ref', `refs/sanad/before-one-commit/${branch}`, id]) === null) return said('the old tip could not be kept');
-  if (git(top, ['update-ref', '-m', 'sanad push-check: one commit per PR', `refs/heads/${branch}`, one, id]) === null) return said('the branch moved while push-check ran');
+  if (git(top, ['update-ref', '-m', `sanad ${by}: one commit per PR`, `refs/heads/${branch}`, one, id]) === null) return said(`the branch moved while ${by} ran`);
   const slashTop = top.replace(/\\/g, '/');
-  return { made: true, id: one, lines: [
-    `PUSH CHECK: one commit — made: the ${commits.length} commits since ${from} are now one commit ${one.slice(0, 10)}, with the same tree ${tree.slice(0, 10)} and the message of ${first.slice(0, 10)} ("${message.split(/\r?\n/)[0]}"); the push sends this one commit`,
-    `PUSH CHECK: the old commits are kept; to put them back: git -C ${q(slashTop)} reset --soft ${id}`,
+  return { made: true, id: one, old: id, lines: [
+    `${label}: one commit — made: the ${commits.length} commits since ${from} are now one commit ${one.slice(0, 10)}, with the same tree ${tree.slice(0, 10)} and the message of ${first.slice(0, 10)} ("${message.split(/\r?\n/)[0]}")${by === 'push-check' ? '; the push sends this one commit' : ''}`,
+    `${label}: the old commits are kept; to put them back: git -C ${q(slashTop)} reset --soft ${id}`,
   ] };
 }
+// 2026-12-21 (Codex review of 1.6.5, B1): `sanad.mjs round` stopped with exit 13 before any check: the round's one commit
+// (pre-review.mjs oneCommitFirst) imported this entry module from inside its own top-level await, which never settles. It
+// is handed to run-steps.mjs with the other functions (SELF), so the round folds with no import of this module.
+SELF.makeOneCommit = makeOneCommit;
 
 export async function pushCheck(argv, print = (line) => process.stdout.write(line + '\n'), { guard = askPushGuard } = {}) {
   const opt = (k) => { const i = argv.lastIndexOf(k); return i >= 0 && i + 1 < argv.length ? String(argv[i + 1]) : ''; };   // the last one counts
@@ -2315,24 +2651,34 @@ export async function main(argv, print = (line) => process.stdout.write(line + '
   if (argv[0] === 'push-check') return pushCheck(argv.slice(1), print);
   let o;
   try { o = parse(argv); } catch (error) { process.stderr.write(`SANAD: ${error.message}\n${USAGE}\n`); return 2; }
-  if (!['start', 'next', 'status', 'ready', 'owed', 'pr-body', 'self-read', 'size', 'quick', 'remote', 'ci-answer', 'round', 'end'].includes(o.cmd)) { process.stderr.write(USAGE + '\n'); return 2; }
+  if (!['start', 'next', 'status', 'ready', 'owed', 'pr-body', 'self-read', 'size', 'quick', 'remote', 'history-ask', 'history-yes', 'ci-answer', 'round', 'end'].includes(o.cmd)) { process.stderr.write(USAGE + '\n'); return 2; }
   if (o.cmd === 'remote') return saveRemote(o, print);
+  if (o.cmd === 'history-ask' || o.cmd === 'history-yes') return historyCommand(o, print);
   if (o.cmd === 'ci-answer') return saveCiAnswer(o, print);
   // 2026-12-07 (owner, speed part 1): the three commands that run the printed steps themselves (run-steps.mjs).
   if (o.cmd === 'round') return roundWithRecord(o, print);
   if (o.cmd === 'end') return (await import('./run-steps.mjs')).runCommand(o.cmd, { repo: o.repo, notes: o.notes, sanad: SELF }, print);
   try {
+    // 2026-12-22 (owner, 1.6.5): a task's start makes the repository's clone on the second PC when it has none. It waits one
+    // minute; a longer setup goes on by itself, and the runs after it go there.
+    // 2026-12-22: the task is checked and saved first. The clone was asked for before that, for the task this folder named
+    // until then, so a task whose owner had said "not on the second PC" still had its repository copied there.
+    const startLines = async () => {
+      const lines = start(o), top = git(o.repo, ['rev-parse', '--show-toplevel']), notes = path.resolve(o.notes);
+      // 2026-12-23 (1.6.5): "this runs on this PC" stood right above "MODE: two PCs". The MODE line alone says where, from this answer.
+      let pc = null;
+      if (remoteTools) { try { pc = await remoteTools.readySecondPc(top, { notes, say: print, waitMs: 60000, lastLine: false }); } catch (e) { sayFault(e); } }
+      return [...lines.map((l) => (/^MODE: /.test(l) ? modeOf(top, notes, pc) : l)), ...await historyLines(top, notes)];
+    };
     if (o.cmd === 'start' && o.names) {
-      for (const l of start(o)) print(l);
+      for (const l of await startLines()) print(l);
       return (await import('./run-steps.mjs')).runCommand('start', { repo: o.repo, notes: o.notes, names: o.names, data: o.data, sanad: SELF }, print);
     }
-    if (o.cmd === 'start') { for (const l of [...start(o), ...nextLines(readFacts({ repo: o.repo, notes: path.resolve(o.notes) }), { identity: false })]) print(l); return 0; }
+    if (o.cmd === 'start') { for (const l of [...await startLines(), ...nextLines(readFacts({ repo: o.repo, notes: path.resolve(o.notes) }), { identity: false })]) print(l); return 0; }
     const ask = { repo: path.resolve(o.repo), notes: o.notes ? path.resolve(o.notes) : '', last: Boolean(o.last), deep: o.cmd !== 'next', ...(sessionNotes ? { sessionNotes } : {}), ...(trust ? { trust } : {}) };
     if (ask.deep && !sessionNotes) await loadNotesTools();
-    let f = readFacts(ask);
-    // After the first review the notes decide the step: read them, with the scanner's reader.
-    if (!ask.deep && !sessionNotes && f.pins.length) { await loadNotesTools(); f = readFacts(ask); }
-    if (o.cmd === 'next') { fillSpecs(f); for (const l of nextLines(f)) print(l); return 0; }
+    const f = await nextFacts(ask);
+    if (o.cmd === 'next') { fillSpecs(f); for (const l of [...nextLines(f), ...await historyLines(f.top, f.notesDir)]) print(l); return 0; }
     if (o.cmd === 'self-read') return selfRead(f, o.found, print);
     if (o.cmd === 'size') { if (o.down) await loadNotesTools(); return saveSize(f, o, print); }
     if (o.cmd === 'quick') return saveQuick(f, o, print);
@@ -2381,4 +2727,4 @@ export async function main(argv, print = (line) => process.stdout.write(line + '
 
 export { pathFor };
 
-if (isMain(import.meta.url)) process.exitCode = await main(process.argv.slice(2));
+if (isMain(import.meta.url)) runMain(() => main(process.argv.slice(2)));

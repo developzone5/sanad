@@ -10,8 +10,8 @@
 //   readPins / addPin                review-pin.json  one review round per pin: kind, commit, tree, merge base
 //   readDecisions / addDecision      decisions.json   what the owner decided, in the owner's words: D1, D2, ...
 //   taskDirOf / setTaskDir           <state>/sanad-task/<hash>.json: the notes folder of a work tree, hashed
-//                                    from its canonical top as the proof record is (proof-record.mjs
-//                                    canonicalTop). No session id is used, so it also works on a Codex host.
+//                                    from its real top (proof-record.mjs realTop; pointerPath below). No
+//                                    session id is used, so it also works on a Codex host.
 //
 // Rules of every record:
 //   - It has a version (1). A file that is broken or of another version is refused by its name (NotesError),
@@ -25,7 +25,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { canonicalTop } from './proof-record.mjs';
+import { realTop, treeKey } from './proof-record.mjs';
 
 export const VERSION = 1;
 const OWNER = 'owner.json';
@@ -108,7 +108,7 @@ function clearDead(lock) {
 }
 
 // Runs fn(mine) while this process holds <file>.lock; mine() says whether the lock is still ours.
-function withLock(file, waitMs, fn) {
+export function withLock(file, waitMs, fn) {
   const lock = file + '.lock', token = crypto.randomBytes(8).toString('hex');
   const refused = (why) => new NotesError('locked', file, `${why}; nothing was written to ${file}`);
   try { fs.mkdirSync(path.dirname(file), { recursive: true }); }
@@ -205,9 +205,34 @@ export function readTask(notes) {
   return data;
 }
 
+// 2026-12-22 (1.6.5): the proof's refusal over a damaged task.json prints a `start` line "to write the record again", and
+// `start` was refused by that same damaged file. A task.json that is no JSON at all (a half-written or empty file) is copied
+// beside itself, to a name nothing holds yet, so the new record can take its place. Only when this work tree's own pointer
+// names this very folder: then the record is this task's. No pointer, another folder, a record that is JSON (another
+// version, a missing part, another work tree's task) or a file that cannot be opened: '' and the refusal stays.
+// Called with the lock of task.json held. Returns the copy's file name.
+function keepUnreadableTask(p, repo) {
+  const real = (dir) => fs.realpathSync.native(dir);
+  let bytes;
+  try {
+    const named = taskDirOf(repo);
+    if (!named || real(named) !== real(p.dir)) return '';
+    bytes = fs.readFileSync(p.task);
+  } catch { return ''; }
+  try { JSON.parse(bytes.toString('utf8').replace(/^\ufeff/, '')); return ''; } catch { /* no JSON: kept below */ }
+  for (let n = 1; ; n++) {
+    const name = `task.unreadable-${n}.json`;
+    try { fs.writeFileSync(path.join(p.dir, name), bytes, { flag: 'wx' }); return name; }
+    catch (e) { if (e.code !== 'EEXIST') throw new NotesError('write', p.task, `${p.task} is not readable and could not be kept as ${name} (${e.code}); the file as it was is kept`); }
+  }
+}
+
 // Writes the task: { repo, base, branch, startedAt, sides: [{ name, cwd, testCommand: [words], fixFiles: [paths] }] }.
 // `top` (the repository's canonical top) is added here. Other fields the caller gives are kept as they are.
 // A notes folder that holds another work tree's task is refused: two tasks never share one folder.
+// opts.onKept(name): the caller lets a damaged task.json of this very task be kept aside and replaced (keepUnreadableTask).
+// opts.onOwned(before): called with the lock held, once the folder is known to be this task's and before the record is
+// saved; `before` is the record there now (null: none). What it returns joins the record; what it throws saves nothing.
 export function writeTask(notes, task, opts) {
   const p = paths(notes), t = task || {};
   if (typeof t.repo !== 'string' || !t.repo.trim()) throw usage('a task needs repo: the folder of its repository');
@@ -222,13 +247,20 @@ export function writeTask(notes, task, opts) {
     if (!testCommand.length) throw usage(`${what} needs testCommand: the words of its test command`);
     return { ...s, name: s.name, cwd: str(s.cwd, `${what}.cwd`), testCommand, fixFiles: strList(s.fixFiles, `${what}.fixFiles`) };
   });
-  const repo = path.resolve(t.repo), top = canonicalTop(repo);
+  const repo = path.resolve(t.repo), real = realTop(repo), top = real.toLowerCase();
   const saved = { ...t, version: VERSION, repo, top, base: str(t.base, 'task.base'), branch: str(t.branch, 'task.branch'), startedAt: isoTime(t.startedAt, 'task.startedAt'), sides };
   return withLock(p.task, waitOf(opts), (mine) => {
-    const before = readTask(p.dir);
-    if (before && before.top !== top) throw new NotesError('other-task', p.task, `${p.task} is the task of ${before.repo}; a task of ${repo} needs its own notes folder`);
-    writeStore(p.task, saved, mine);
-    return saved;
+    let before = null;
+    try { before = readTask(p.dir); }
+    catch (e) {
+      const kept = opts && typeof opts.onKept === 'function' ? keepUnreadableTask(p, repo) : '';
+      if (!kept) throw e;
+      opts.onKept(kept);
+    }
+    if (before && !ofTree(before, real)) throw new NotesError('other-task', p.task, `${p.task} is the task of ${before.repo}; a task of ${repo} needs its own notes folder`);
+    const record = { ...saved, ...(opts && typeof opts.onOwned === 'function' ? opts.onOwned(before) : {}) };
+    writeStore(p.task, record, mine);
+    return record;
   });
 }
 
@@ -321,23 +353,42 @@ export function addDecision(notes, decision, opts) {
 // ---- The work tree's pointer ----
 
 const stateDir = () => process.env.SANAD_STATE_DIR || path.join(os.homedir(), '.claude', 'state');
-const pointerFile = (top) => path.join(stateDir(), 'sanad-task', crypto.createHash('sha1').update(top).digest('hex').slice(0, 16) + '.json');
+const pointerNamed = (text) => path.join(stateDir(), 'sanad-task', crypto.createHash('sha1').update(text).digest('hex').slice(0, 16) + '.json');
+// 2026-12-22 (review of 1.6.5: "/work/App and /work/app still overwrite the same task pointer"). The pointer was named from
+// the folded top on every system. Off Windows it is now named from the top as it is written, with a '/' after it, so it is
+// never the name an older version gave any folder. The older pointer is still read, only when its own `repo` is this very
+// tree, and never written again. `top` in the records stays folded, as every reader compares it; ofTree adds the case.
+const caseKept = () => process.platform !== 'win32';
+const pointerFile = (real) => pointerNamed(treeKey(real));
+const sameTree = (repo, real) => !caseKept() || typeof repo !== 'string' || !repo || path.resolve(repo).replace(/\\/g, '/') === real || realTop(repo) === real;
+const ofTree = (task, real) => task.top === real.toLowerCase() && sameTree(task.repo, real);
 
-// The repository of the task a notes folder holds, when it is not the work tree `top`; '' otherwise. A
+/** The pointer file taskDirOf reads for the work tree at `repo` (it may not exist). */
+export const pointerPath = (repo) => pointerOf(realTop(repo));
+function pointerOf(real) {
+  const file = pointerFile(real);
+  if (!caseKept() || fs.existsSync(file)) return file;
+  const older = pointerNamed(real.toLowerCase());
+  let was;
+  try { was = readStore(older); } catch { return older; }   // its own reader names what is wrong with it
+  return was && sameTree(was.repo, real) ? older : file;
+}
+
+// The repository of the task a notes folder holds, when it is not the work tree `real`; '' otherwise. A
 // task.json that cannot be read says nothing here: its own reader reports it.
-function otherTask(dir, top) {
+function otherTask(dir, real) {
   let task = null;
   try { task = readTask(dir); } catch { /* reported by readTask where it is needed */ }
-  return task && task.top !== top ? task.repo : '';
+  return task && !ofTree(task, real) ? task.repo : '';
 }
 
 // The notes folder of the task in this work tree, or '' when none was set. Each work tree of a repository
 // has its own. A pointer that names another work tree's task is refused, never followed.
 export function taskDirOf(repo) {
-  const top = canonicalTop(repo), file = pointerFile(top), data = readStore(file);
+  const real = realTop(repo), file = pointerOf(real), data = readStore(file);
   if (!data) return '';
-  if (data.top !== top || typeof data.notes !== 'string' || !data.notes) throw broken(file, `is not the task pointer of ${repo}`);
-  const other = otherTask(data.notes, top);
+  if (data.top !== real.toLowerCase() || typeof data.notes !== 'string' || !data.notes) throw broken(file, `is not the task pointer of ${repo}`);
+  const other = otherTask(data.notes, real);
   if (other) throw new NotesError('other-task', file, `the task pointer of ${repo} (${file}) names ${data.notes}, which holds the task of ${other}. Start this task again with its own notes folder.`);
   return data.notes;
 }
@@ -345,8 +396,8 @@ export function taskDirOf(repo) {
 // Names `notes` as the notes folder of the task in this work tree. The pointer is replaced whole, so a
 // broken one is healed by setting it again. Returns the folder's full path.
 export function setTaskDir(repo, notes, opts) {
-  const top = canonicalTop(repo), dir = paths(notes).dir, file = pointerFile(top);
-  const other = otherTask(dir, top);
+  const real = realTop(repo), top = real.toLowerCase(), dir = paths(notes).dir, file = pointerFile(real);
+  const other = otherTask(dir, real);
   if (other) throw new NotesError('other-task', paths(dir).task, `${paths(dir).task} is the task of ${other}; the task of ${repo} needs its own notes folder`);
   return withLock(file, waitOf(opts), (mine) => {
     writeStore(file, { version: VERSION, top, repo: path.resolve(repo), notes: dir, at: new Date().toISOString() }, mine);

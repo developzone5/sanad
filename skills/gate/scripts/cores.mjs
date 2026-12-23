@@ -18,7 +18,10 @@
 // meets this limit.
 // 2026-12-10 (plugin PR): the command line (`mode`, `apply`) went with the installer, its only caller; sanad.mjs,
 // pre-review.mjs and red-proof.mjs use the functions below.
+import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 
 /** All the logical cores of this PC (not the ones this process is held to). */
@@ -159,7 +162,9 @@ const OWN_COUNT = {
 export function workerArgs(argv, workers, { platform = process.platform, nodeOk, held } = {}) {
   const list = (Array.isArray(argv) ? argv : []).map(String);
   const n = Math.max(1, Math.floor(Number(workers) || 1));
-  const only = held === 'cannot' ? 'no core hold either (it could not be set)' : platform === 'darwin' ? 'background priority only' : 'the core hold only';
+  // 2026-12-21 (owner, 1.6.5 item 2): 'none' — the test machine runs the copies with no core hold of its own ("no affinity
+  // is set on the test machine"), so a command that takes no count is limited by nothing there.
+  const only = held === 'cannot' ? 'no core hold either (it could not be set)' : held === 'none' ? 'no core hold on the machine that runs it' : platform === 'darwin' ? 'background priority only' : 'the core hold only';
   const program = programWord(list[0]);
   const none = (runner, why = '') => ({ argv: list, runner, flag: '', line: `CORES: ${runner} takes no worker count Sanad knows${why}; ${only}` });
   const added = (runner, next, flag) => ({ argv: next, runner, flag, line: `CORES: ${runner} runs with ${flag} (the worker count)` });
@@ -180,7 +185,7 @@ export function workerArgs(argv, workers, { platform = process.platform, nodeOk,
     const value = !m ? NaN : apart ? (at + 1 < end && /^[1-9]\d*$/.test(list[at + 1]) ? Number(list[at + 1]) : NaN) : Number(m[3]);
     if (!(value > 0)) return own(runner, words.map(([w]) => w).join(' '));
     const shown = apart ? `${word} ${value}` : word;
-    if (value <= n) return { argv: list, runner, flag: '', line: `CORES: ${runner} keeps its own worker count (${shown}): not above ${n}` };
+    if (value <= n) return { argv: list, runner, flag: '', kept: true, line: `CORES: ${runner} keeps its own worker count (${shown}): not above ${n}` };
     const flag = apart ? `${m[1]} ${n}` : `${m[1]}${m[2]}${n}`;
     const next = [...list];
     if (apart) next[at + 1] = String(n); else next[at] = flag;
@@ -218,6 +223,91 @@ export function workerArgs(argv, workers, { platform = process.platform, nodeOk,
     return added(runner, [...list.slice(0, 2), `-maxcpucount:${n}`, ...list.slice(2)], `-maxcpucount:${n}`);
   }
   return none(program || 'the command');
+}
+
+// 2026-12-22 (owner, 1.6.5 addition U): "The re-check, the full proof and any full suite owed locally start together, on the
+// second PC when it is available, within its core limit." The cores one heavy job may use are split between the two sides of
+// a pair, so together they never pass them. On this PC one proof runs at a time (its lock), so there are two parts; on the
+// second PC the `proofs` of a round run side by side, so each takes a part and the suite the rest.
+/** { proof, suite }: the cores of each proof and of the suite beside them; null when there is not a core for each. */
+export function shareCores(cores, proofs = 1) {
+  const all = Math.floor(Number(cores)), k = Math.max(1, Math.floor(Number(proofs) || 1));
+  if (!(all >= k + 1)) return null;
+  const proof = Math.floor(all / (k + 1));
+  return { proof, suite: all - k * proof };
+}
+// The one line a proof of a pair says, once its copy of the code is in place and before its first run: the parts, or why the
+// suite takes its turn after it. The round reads it (run-steps.mjs); a proof that says neither leaves the suite its turn.
+export const besideLine = (share, all) => `RED-PROOF: BESIDE: this proof takes ${share.proof} of ${all} cores; the suite may start now with ${share.suite}`;
+export const besideNoLine = (why) => `RED-PROOF: BESIDE: no — ${why}; the suite takes its turn after this proof`;
+/** { suite: cores, why } of a line that is one of the two (suite 0: its turn), else null. */
+export function readBesideLine(line) {
+  const yes = /^RED-PROOF: BESIDE: this proof takes \d+ of \d+ cores; the suite may start now with ([1-9]\d{0,3})$/.exec(String(line));
+  if (yes) return { suite: Number(yes[1]), why: '' };
+  const no = /^RED-PROOF: BESIDE: no — (.+); the suite takes its turn after this proof$/.exec(String(line));
+  return no ? { suite: 0, why: no[1] } : null;
+}
+/** True when `argv` runs with at most `workers` workers for certain: workerArgs handed it the count, or its own is no higher. */
+export const countsFor = (argv, workers, options) => { const w = workerArgs(argv, workers, options); return Boolean(w.flag || w.kept); };
+
+// 2026-12-21 (owner, 1.6.5 item 2): "A proof never overloads the machine that runs it ... on the machine that really runs
+// the copies, each side-by-side run gets workers = floor(its cores / width), at least 1, through the existing workerArgs."
+// The trial's server proof ran 8 copies side by side on the test machine with no worker count at all (red-proof handed one
+// only on this PC, and only when the hold asked for it): 4 runs timed out, and 4 at a time passed.
+/** The worker count of each of `width` runs side by side on a machine with `cores` cores: floor(cores / width), at least 1. */
+export function workersPerRun(cores, width) {
+  const c = Math.max(1, Math.floor(Number(cores) || 1));
+  const w = Math.max(1, Math.floor(Number(width) || 1));
+  return Math.max(1, Math.floor(c / w));
+}
+
+// 2026-12-21 (owner, 1.6.5 item 2 (c)): "the width that finished clean is saved per repository and command in Sanad's state
+// folder and starts the next proof; a typed --parallel wins." One folder per repository (project.mjs repoKey, the same for
+// every worktree of one clone, as old-failures.mjs keeps its known failures) and one file per machine, folder and command:
+// <state>/proof-width/<repository key>/<hash of the width key>.json { kind, key, width, at }. Only red-proof writes it, on
+// the PC that started the proof; a state folder inside the repository is never written (backlog.mjs stateInside). The test
+// machine never reads or writes it: it gets the width in its plan and says the clean width back (red-proof WIDTH line).
+// project.mjs and backlog.mjs are loaded only here and only when called: this file is copied to the test machine alone.
+// 2026-12-22 (Codex review of 1.6.5, A14): one file held every command of a repository, so two proofs that ended together
+// (one here, one on the second PC) each read it, and the last rename dropped the other's width. Each command now has its
+// own file, written whole by a rename: nothing is shared, so there is no lock a stopped process could leave held.
+export const WIDTH_DIR = 'proof-width';
+export const WIDTH_KIND = 'sanad-proof-width';
+const stateRoot = () => path.resolve(process.env.SANAD_STATE_DIR || path.join(os.homedir(), '.claude', 'state'));
+/** The key of one proof's width: the machine that runs its copies ('here' or the second PC's name), its folder, its command. */
+export const widthKey = (where, cwd, command) => JSON.stringify([String(where || 'here'), String(cwd || ''), (Array.isArray(command) ? command : []).map(String)]);
+async function widthFile(top, key) {
+  const { stateInside } = await import('./backlog.mjs');
+  if (stateInside(top)) return null;
+  const { repoKey } = await import('./project.mjs');
+  return path.join(stateRoot(), WIDTH_DIR, repoKey(top).key, `${crypto.createHash('sha256').update(String(key)).digest('hex').slice(0, 32)}.json`);
+}
+/** The saved width of this proof (a whole number from 1), or 0 when none is saved or it cannot be read. */
+export async function savedWidth(top, key) {
+  try {
+    const file = await widthFile(top, key);
+    const w = file ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
+    return w && w.kind === WIDTH_KIND && w.key === key && Number.isInteger(w.width) && w.width >= 1 ? w.width : 0;
+  } catch { return 0; }
+}
+/** Saves the width this proof finished clean with. True when it was written. */
+export async function saveWidth(top, key, width) {
+  const n = Math.floor(Number(width));
+  if (!(n >= 1)) return false;
+  try {
+    const file = await widthFile(top, key);
+    if (!file) return false;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ kind: WIDTH_KIND, key, width: n, at: new Date().toISOString() }, null, 2) + '\n');
+    for (let i = 0; ; i++) {
+      try { fs.renameSync(tmp, file); return true; } catch (e) {
+        // Windows: a reader that has the file open makes the rename fail for a moment.
+        if (i >= 20) { fs.rmSync(tmp, { force: true }); throw e; }
+        await new Promise((r) => setTimeout(r, 15));
+      }
+    }
+  } catch { return false; }
 }
 
 /** The command that holds process `pid` to its first `cores` cores, or null where this system has none. */

@@ -27,6 +27,16 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { isMain } from './is-main.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `backlog.mjs — one backlog file per repository: the work outside the ticket that the end list names.
+Usage: node backlog.mjs path [--repo <path>]                     the backlog file of this repository
+       node backlog.mjs show [--repo <path>]                     the file's path and its items
+       node backlog.mjs add [--repo <path>] --item "<what>" [--item "<what>" ...]   add items, one line each
+       node backlog.mjs close [--repo <path>] --item "<what>" [--status closed|fixed|merged]   mark one item done
+Exit 0: done. 2: usage error.
+Example: node {script} add --repo /work/shop --item "the export page times out on 10000 rows"`);
 
 // Review F13 (2026-12-12): a relative SANAD_STATE_DIR ("state") was read from the folder the command ran in, so the backlog
 // was written inside the project. The state folder is made absolute here, and a state folder inside the repository is

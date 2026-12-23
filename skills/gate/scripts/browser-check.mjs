@@ -89,6 +89,20 @@ import { isMain } from './is-main.mjs';
 import { bashEnv, gitBash } from './git-bash.mjs';
 import { workTreeId } from './kept.mjs';
 import { mainCheckout } from './backlog.mjs';
+import { answerHelp } from './help.mjs';
+import { faultLine, remoteTool } from './remote-tools.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `browser-check.mjs — each page a change touches, opened in a real browser before the owner's own check.
+Usage: node browser-check.mjs setup
+       node browser-check.mjs accounts --repo <path> --url <app address> --role "<Role>=<user>" (--password-env <VAR> | --password <value>) [--role ...]
+            [--signed-in-text "<text>" | --signed-in "<selector>"] [--login-path </login>] [--site <file>]
+       node browser-check.mjs accounts --repo <path> --none --words "<one of DECLINES, as the owner typed it>" [--site <file>] [--transcript <session log>]
+       node browser-check.mjs run --notes <dir> [--plan <file>] [--site <file>] [--repo <path>] [--url <base url>] [--steps-file <try-it steps>]
+       node browser-check.mjs status
+Each --password-env or --password belongs to the --role right before it.
+Exit 0: every row passed (accounts: saved). 1: a row failed. 2: usage error. 3: not done (no accounts, no browser, or the app did not start).
+Example: node {script} accounts --repo /work/shop --url http://localhost:3000 --role "Teacher=teacher@example.test" --password-env SHOP_TEACHER_PASSWORD`);
 
 export const PLAYWRIGHT_VERSION = '1.65.0';
 export const toolDir = (env = process.env) => env.SANAD_BROWSER_TOOL_DIR || path.join(os.homedir(), '.claude', 'tools', 'browser-check');
@@ -481,6 +495,16 @@ const secretsOf = (site, roles = []) => {
 const pathOf = (u) => { try { return new URL(u).pathname.replace(/\/+$/, '') || '/'; } catch { return ''; } };
 // An address as the receipt keeps it: origin and path only (no query or fragment, so no token).
 const place = (u) => { try { const x = new URL(u); return x.origin + x.pathname; } catch { return ''; } };
+// What tells one page's address from another: origin, path, query, and a fragment that is a route ("#/orders"), not a place
+// on the page.
+const addressOf = (u) => { try { const x = new URL(u); return x.origin + x.pathname + x.search + (/^#!?\//.test(x.hash) ? x.hash : ''); } catch { return String(u); } };
+// Whether an address gives a value the plan's page asks for another value ("?tab=open" for "?tab=closed"). A name that is not
+// there any more is no other value: an app may read "?welcome=1" once and take it away.
+const otherValue = (asked, u) => { try { const now = new URL(u).searchParams; return [...new URL(asked).searchParams].some(([k, v]) => now.has(k) && !now.getAll(k).includes(v)); } catch { return true; } };
+// 2026-12-23 (last read of 1.6.5): "#/closed" that went on to "#/open" passed with the texts of the open page. When the plan's
+// page names such a route, its path must be the one that is open, and its values are judged as the query's are.
+const routeOf = (u) => { try { const x = new URL(u); return /^#!?\//.test(x.hash) ? new URL(x.hash.replace(/^#!?/, ''), 'http://route') : null; } catch { return null; } };
+const otherRoute = (asked, u) => { const want = routeOf(asked), now = routeOf(u); return Boolean(want) && (!now || pathOf(now) !== pathOf(want) || otherValue(want, now)); };
 
 // The short table for the final report. A password never reaches it: the row holds the role, never the account.
 export function tableText(results) {
@@ -618,6 +642,23 @@ async function loginForm(page, login, timeoutMs, hide = (s) => s) {
   return { user: markOf(found.user), password: markOf(found.password), submit: markOf(found.submit) };
 }
 
+// 2026-12-22 (owner, 1.6.5): "The browser check waits for nothing, and also misses late text." A page that polls or keeps
+// live updates never has a quiet network, so every row waited its full 5 s and 15 s; and Playwright's isVisible answers at
+// once (its timeout is ignored), so a text shown a moment later read "not seen". Now a row waits for what it looks for:
+//   - signed out: each page is watched for the marker for WATCH_MS, always, and then until its network was quiet for
+//     STILL_MS (what Playwright's networkidle waits for), up to WATCH_LIMIT_MS (the old limit).
+//   - signed in: the texts are looked for from the load on, all within one limit for the row (the run's timeout), and on as
+//     soon as every text was seen and the network was quiet, or QUIET_MS went by (failed requests, console errors).
+// 2026-12-22 (second read of 1.6.5): signed out, only a request made in the first 2 s was waited for: an answer that asked
+// again after that could show the marker unseen, and a stranger's page then proved a sign-in. No page can be told from one
+// that polls, so a page that polls is watched to the old limit again, as before 1.6.5; signed in it still goes on early.
+const LOOK_MS = 100;
+const WATCH_MS = 2000;
+const STILL_MS = 500;
+const WATCH_LIMIT_MS = 5000;
+const QUIET_MS = 2000;
+const pause = (ms) => new Promise((done) => { setTimeout(done, ms); });
+
 // One row in a fresh context: sign in as the role, set the language, open the page, record.
 async function checkRow(browser, base, site, plan, row, shotDir, timeoutMs) {
   const r = { ...row, loaded: false, why: '', consoleErrors: [], failedRequests: [], lines: [], screenshot: '', signedIn: false, opened: place(base + row.page), ended: '' };
@@ -662,10 +703,28 @@ async function checkRow(browser, base, site, plan, row, shotDir, timeoutMs) {
     const markerShown = async () => {
       try { return Boolean(await markerAt().isVisible()); } catch { return false; }
     };
+    // The page's requests still open, and when the last one ended. An event stream never ends, so it is no answer to wait
+    // for (Playwright's own networkidle leaves it out too).
+    const open = new Set();
+    let ended = 0;
+    page.on('request', (q) => { if (q.resourceType() !== 'eventsource') open.add(q); });
+    for (const ev of ['requestfinished', 'requestfailed']) page.on(ev, (q) => { if (open.delete(q)) ended = Date.now(); });
+    const markerWatched = async () => {
+      const start = Date.now();
+      for (;;) {
+        // Read before the look, so the last look comes after the quiet or the limit.
+        const now = Date.now();
+        const still = now - start >= WATCH_MS && !open.size && now - ended >= STILL_MS;
+        const last = still || now - start >= Math.min(timeoutMs, WATCH_LIMIT_MS);
+        if (await markerShown()) return true;
+        if (last) return false;
+        await pause(LOOK_MS);
+      }
+    };
     for (const u of saved ? [base + row.page, base + saved] : [base + row.page]) {
+      open.clear();
       await page.goto(u, { waitUntil: 'load' });
-      await page.waitForLoadState('networkidle', { timeout: Math.min(timeoutMs, 5000) }).catch(() => null);
-      if (await markerShown()) { r.why = `${NOT_PROVEN}the marker shows without signing in`; return r; }
+      if (await markerWatched()) { r.why = `${NOT_PROVEN}the marker shows without signing in`; return r; }
     }
     // The password is typed only on the site file's own address (a redirect elsewhere gets none).
     if (!SAME(site.url, page.url())) { r.why = `the sign-in page is not on ${site.url}: no password typed`; return r; }
@@ -692,26 +751,82 @@ async function checkRow(browser, base, site, plan, row, shotDir, timeoutMs) {
     signedIn = true;
     r.signedIn = true;
     const res = await page.goto(base + row.page, { waitUntil: 'load' });
-    await page.waitForLoadState('networkidle', { timeout: timeoutMs }).catch(() => null);
-    if (!res) r.why = 'no answer';
-    else if (res.status() >= 400) r.why = `status ${res.status()}`;
-    // With a found form, a move back to the sign-in page reads as "opened <path>, not the page" below.
-    else if (saved && page.url().includes(saved)) r.why = 'sent back to sign-in';
-    // A redirect to another page (a dashboard with status 200) is not the page (review round).
-    else if (pathOf(page.url()) !== pathOf(base + row.page)) r.why = `opened ${hide(pathOf(page.url()))}, not the page`;
-    else r.loaded = true;
-    for (const want of textsFor(plan, row)) {
-      const missing = [];
-      for (const t of want.texts) {
-        const seen = await page.getByText(t, { exact: false }).first().isVisible({ timeout: Math.min(timeoutMs, 5000) }).catch(() => false);
-        if (!seen) missing.push(t);
+    const from = Date.now(), until = from + timeoutMs;
+    const refused = !res ? 'no answer' : res.status() >= 400 ? `status ${res.status()}` : '';
+    const notThePage = () => {
+      if (refused) return refused;
+      // With a found form, a move back to the sign-in page reads as "opened <path>, not the page" below.
+      if (saved && page.url().includes(saved)) return 'sent back to sign-in';
+      // A redirect to another page (a dashboard with status 200) is not the page (review round).
+      if (pathOf(page.url()) !== pathOf(base + row.page)) return `opened ${hide(pathOf(page.url()))}, not the page`;
+      if (!SAME(base, page.url())) return `opened ${hide(place(page.url()))}, not the page`;
+      if (otherRoute(base + row.page, page.url())) return `opened ${hide(pathOf(page.url()))} with another route after "#", not the page`;
+      return otherValue(base + row.page, page.url()) ? `opened ${hide(pathOf(page.url()))} with another query, not the page` : '';
+    };
+    const wants = textsFor(plan, row);
+    const texts = [...new Set(wants.flatMap((w) => w.texts))];
+    const found = new Set();
+    // 2026-12-22 (second read of 1.6.5): a text shown only during the network wait read "not seen"; a page sent on during the
+    // first look passed with the next page's texts; a text that came after the row's limit counted. One loop now, from the
+    // load on. The address is read again after every look: a text counts only when the page was still its own and the limit
+    // not over, and a page that was sent on starts again with no text seen.
+    // 2026-12-22 (third read of 1.6.5): the text of `?tab=open`, shown for a moment while loading, passed the row of
+    // `?tab=closed`, as only the path was compared; and a row that failed at its limit passed when the address became the
+    // page's during the screenshot. Now any change of the address (addressOf) starts again with no text seen, and once the
+    // look is over, or its limit is, the address can only take a pass away. A page that passed and changes its own query while
+    // its screenshot is taken is looked at again, within the same limit.
+    let at = '', over = false, taken = false;
+    const readAddress = () => {   // true: the address and what it says of the page are as they were
+      const now = addressOf(page.url());
+      let why = notThePage();
+      if (!why && r.why && (over || Date.now() > until)) why = r.why;
+      if (now === at && why === r.why) return true;
+      at = now; r.why = why; found.clear();
+      return false;
+    };
+    const judge = () => {
+      readAddress();
+      r.loaded = !r.why;
+      r.lines = wants.map((want) => {
+        const missing = want.texts.filter((t) => !found.has(t));
+        return { id: want.id, seen: missing.length === 0, missing };
+      });
+    };
+    const shoot = async () => {
+      judge();
+      fs.mkdirSync(shotDir, { recursive: true });
+      const shot = path.join(shotDir, shotName(row));
+      // 2026-12-23 (last read of 1.6.5): when a second one failed, the row passed with the first, of the address before.
+      r.screenshot = '';
+      await page.screenshot({ path: shot, fullPage: true });
+      r.screenshot = shot;   // only once it is saved
+    };
+    for (;;) {
+      readAddress();
+      for (const t of texts) {
+        if (found.has(t) || (r.why && !refused)) continue;
+        // Any shown match counts, not only the first one: a hidden copy (a closed menu) before it hides nothing.
+        const shown = await page.getByText(t, { exact: false }).filter({ visible: true }).first().isVisible().catch(() => false);
+        if (readAddress() && shown && Date.now() <= until) found.add(t);
       }
-      r.lines.push({ id: want.id, seen: missing.length === 0, missing });
+      // Answers at once when the network has been quiet since this page's load.
+      const quiet = await page.waitForLoadState('networkidle', { timeout: 1 }).then(() => true, () => false);
+      const now = Date.now();
+      if (now >= until) break;
+      const waited = quiet || now - from >= QUIET_MS;
+      // Another address is final once that page is quiet: a busy one can yet be sent on (a slow sign-in check).
+      const done = refused ? waited : r.why ? quiet : waited && found.size === texts.length;
+      if (done && readAddress()) {
+        over = Boolean(r.why);
+        await shoot();
+        taken = readAddress() || Boolean(r.why);
+        if (taken) break;
+      }
+      await pause(Math.max(0, Math.min(LOOK_MS, until - Date.now())));
     }
-    fs.mkdirSync(shotDir, { recursive: true });
-    const shot = path.join(shotDir, shotName(row));
-    await page.screenshot({ path: shot, fullPage: true });
-    r.screenshot = shot;   // only once it is saved
+    over = true;
+    if (!taken) await shoot();
+    judge();   // the page may have been sent on while the screenshot was taken
     r.ended = hide(place(page.url()));   // the address at the step's end, after every check of it
     return r;
   } catch (e) {
@@ -756,7 +871,7 @@ const START_LIMIT_MS = Number(process.env.SANAD_APP_START_LIMIT_MS) || 180000;  
 export async function startApp({ repo, base, running = false, env = process.env, notes }) {
   const conf = (k) => { try { return execFileSync('git', ['-C', repo, 'config', '--get', k], { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).trim(); } catch { return ''; } };
   const asked = async () => {
-    try { return (await import(new URL('../../../scripts/remote/second-pc.mjs', import.meta.url))).secondPc(repo, { notes, env }).on; } catch { return false; }
+    try { const tools = await remoteTool('second-pc.mjs'); return Boolean(tools) && tools.secondPc(repo, { notes, env }).on; } catch (e) { process.stderr.write(faultLine(e) + '\n'); return false; }
   };
   if (!running && conf('sanad.remoteWebUp') && await asked()) {
     const web = env.SANAD_REMOTE_WEB || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../scripts/remote/remote-web.sh');

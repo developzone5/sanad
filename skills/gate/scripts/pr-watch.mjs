@@ -44,6 +44,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { isMain } from './is-main.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `pr-watch.mjs — after the user pushes, watch the pull request's checks and bring back the failure.
+Usage: node pr-watch.mjs [--repo <path>] [--notes <task notes folder>] [--pr <number>] [--require "<name>[,<name>...]"] [--timeout-min <n, default 30>] [--interval-sec <n, default 30>]
+  --repo defaults to the current folder; --pr to the pull request of its branch. GitHub is asked through gh.
+Exit 0: every required check passed. 1: a check failed (its log lines above). 2: gh could not be asked, or a usage error.
+     3: not proven, no PR or no check. 4: still pending.
+Example: node {script} --repo /work/shop --require "build,test" --timeout-min 30`);
 
 export const EXIT = { pass: 0, fail: 1, error: 2, none: 3, pending: 4 };
 export const MAX_PROBLEM_LINES = 40;

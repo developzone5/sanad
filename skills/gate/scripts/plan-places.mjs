@@ -35,6 +35,15 @@ import { parsePlaces, openReason as placeOpen, FILE_PART } from './places.mjs';
 import { checkRowsOf } from './check-ticket-lines.mjs';
 import { parseSiblings } from './siblings.mjs';
 import { isMain } from './is-main.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `plan-places.mjs — the places the plan fixes and the places with the same fault it leaves, and what was added after the go.
+Usage: node plan-places.mjs --show --notes <dir>    the plan's place block, once every place is closed
+       node plan-places.mjs --save --notes <dir>    saves that block: the plan the owner says go to
+       node plan-places.mjs --check --notes <dir>   after the go: each place added since the save, with its safe default
+Exit 0: done (--check: nothing left to record). 1: an addition not recorded yet. 2: usage error.
+Example: node {script} --show --notes /work/notes/shop-142`);
 
 export const SAVED = 'plan-places.json';
 const here = path.dirname(fileURLToPath(import.meta.url)).replace(/\\/g, '/');
@@ -110,19 +119,31 @@ function placesOf(notes) {
   const checkText = read(path.join(notes, 'check.md'));
   const checks = checkText === null ? [] : checkRowsOf(path.join(notes, 'check.md'));
   const aside = new Set(checks.filter((c) => c.aside).map((c) => c.n));
-  const open = live(list).filter((p) => placeOpen(p, checkText === null ? undefined : checks.length, undefined, aside)).length;
+  const openPlaces = live(list).filter((p) => placeOpen(p, checkText === null ? undefined : checks.length, undefined, aside));
   // The second look's S lines (siblings.md); an S line with no outcome yet keeps the plan open, as an open place does.
   const sib = read(path.join(notes, 'siblings.md'));
   const rows = sib === null ? [] : (parseSiblings(sib).rows || []);
-  const openRows = rows.filter((r) => !String(r.outcome || '').trim()).length;
-  return { list, checks, open: open + openRows, rows };
+  const openRows = rows.filter((r) => !String(r.outcome || '').trim());
+  // 2026-12-21 (owner, 1.6.5 item 13): "a tool that refuses names every problem of that run in one answer": each open place
+  // and each open S line by its number, not only how many there are.
+  return { list, checks, open: openPlaces.length + openRows.length, openIds: [...openPlaces.map((p) => `P${p.n}`), ...openRows.map((r) => `S${r.n}`)], rows };
+}
+
+// 2026-12-21 (Codex review of 1.6.5, C10): each open number with the tool that closes it: a P place of places.md with
+// places.mjs --close, an S line of siblings.md with siblings.mjs --close (places.mjs refuses an S number).
+export function openText(got) {
+  const ps = got.openIds.filter((id) => id.startsWith('P')), ss = got.openIds.filter((id) => id.startsWith('S'));
+  return [
+    ...(ps.length ? [`${ps.length} place(s) of places.md are still open: close each one first (places.mjs --close): ${ps.join(', ')}`] : []),
+    ...(ss.length ? [`${ss.length} line(s) of the second look in siblings.md are still open: close each one first (siblings.mjs --close): ${ss.join(', ')}`] : []),
+  ].join('; ');
 }
 
 /** Saves the plan the owner says go to. Throws when places.md is missing or still has an open place. */
 export function savePlan(notes, now = new Date()) {
   const got = placesOf(notes);
   if (!got) throw new Error(`no places list in ${slash(notes)}: make it with places.mjs first`);
-  if (got.open) throw new Error(`${got.open} place(s) of places.md are still open: close each one first (places.mjs --close)`);
+  if (got.open) throw new Error(openText(got));
   const sets = planSets(got.list, got.rows);
   const saved = { savedAt: now.toISOString(), checks: got.checks.map((c) => hash(c.text)), ...sets };
   fs.writeFileSync(path.join(notes, SAVED), JSON.stringify(saved, null, 2) + '\n');
@@ -216,7 +237,13 @@ function main() {
   }
   const f = planFacts(dir);
   if (mode[0] === '--show') {
-    if (!f.closed) { process.stderr.write('PLAN PLACES: places.md is missing or still has an open place\n'); return 2; }
+    if (!f.closed) {
+      // 1.6.5 item 13: which one of the two, and each open place by its number.
+      let got = null;
+      try { got = placesOf(dir); } catch { got = null; }
+      process.stderr.write(`PLAN PLACES: ${got ? openText(got) : 'places.md is missing or cannot be read'}\n`);
+      return 2;
+    }
     process.stdout.write(f.block.join('\n') + '\n');
     return 0;
   }

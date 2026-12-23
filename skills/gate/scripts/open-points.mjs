@@ -28,8 +28,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { isMain } from './is-main.mjs';
+import { isMain, runMain } from './is-main.mjs';
 import { openBreaks, brokenRun, acceptedBreaks, carriedLimits, breakerWhy, KNOWN_LIMIT } from './promises.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `open-points.mjs — "ready" means ready: what still fails on the final code, in one list for the owner.
+Usage: node open-points.mjs show   --repo <repo> --notes <dir>   the ready check of this code, or the list of open points
+       node open-points.mjs answer --repo <repo> --notes <dir>   reads the owner's reply to that list ("accept 1, 3", "fix 2")
+Exit 0: ready / the answer is saved. 1: not ready / not sure. 2: usage error.
+Example: node {script} show --repo /work/shop --notes /work/notes/shop-142`);
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const readyCheck = createRequire(import.meta.url)(path.join(here, '..', '..', '..', 'hooks', 'lib', 'ready-check.cjs'));
@@ -233,6 +241,6 @@ async function main(argv) {
 }
 
 if (isMain(import.meta.url)) {
-  try { process.exitCode = await main(process.argv.slice(2)); }
-  catch (error) { process.stderr.write(`OPEN POINTS: could not run (${one(error && error.message || error)})\n`); process.exitCode = 2; }
+  runMain(() => main(process.argv.slice(2)),
+    (error) => { process.stderr.write(`OPEN POINTS: could not run (${one(error && error.message || error)})\n`); process.exitCode = 2; });
 }

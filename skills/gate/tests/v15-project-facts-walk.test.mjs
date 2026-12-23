@@ -26,7 +26,7 @@ function fixture() {
   for (const d of [repo, state, home]) fs.mkdirSync(d);
   const globalConfig = path.join(root, 'gitconfig');
   fs.writeFileSync(globalConfig, '');
-  const env = { ...process.env, HOME: home, USERPROFILE: home, GIT_CONFIG_GLOBAL: globalConfig, GIT_CONFIG_NOSYSTEM: '1', SANAD_STATE_DIR: state, SANAD_ACCOUNT_MODELS: 'fable,opus,sonnet' };
+  const env = { ...process.env, HOME: home, USERPROFILE: home, GIT_CONFIG_GLOBAL: globalConfig, GIT_CONFIG_NOSYSTEM: '1', SANAD_STATE_DIR: state, SANAD_ACCOUNT_MODELS: 'opus,sonnet' };
   for (const k of Object.keys(env)) if (k.startsWith('SANAD_') && !['SANAD_STATE_DIR', 'SANAD_ACCOUNT_MODELS'].includes(k)) delete env[k];
   delete env.CLAUDE_CODE_SESSION_ID;
   const git = (...a) => execFileSync('git', a, { cwd: repo, env, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }).trim();

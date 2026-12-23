@@ -43,11 +43,23 @@ import { execFileSync } from 'node:child_process';
 import { verdictOf, readFindings, report as findingsReport, readRecord, recordCommit, nameKey, nameWords, reviewTexts, STAGES_FILE } from './pr-findings.mjs';
 import { PLAN_FILE } from './review-level.mjs';
 import { isMain } from './is-main.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `review-reply.mjs — the stages of a PR review with their times, and the short reply the review bot posts.
+Usage: node review-reply.mjs stage start --notes <dir> --name <stage> --kind reviewer|check|tests|services|proof|other
+       node review-reply.mjs stage end   --notes <dir> --id <the id stage start printed> [--status done|failed|stopped]
+       node review-reply.mjs times --notes <dir>   each run's time, and a RUNNING: line with the id of each stage still running
+       node review-reply.mjs reply --notes <dir> --findings <findings.json>   the reply (five lines at most) and <notes>/review-report.md
+A stage that failed or stopped runs again under the same --name and --kind: only its newest run counts.
+Exit 0: done (reply: a verdict). 1: reply: the review is not finished; no verdict. 2: a wrong call.
+Example: node {script} stage start --notes /work/notes/pr-77 --name "risk reviewer" --kind reviewer`);
 
 export { STAGES_FILE };
 export const REPORT_FILE = 'review-report.md';
 export const KINDS = Object.freeze(['reviewer', 'check', 'tests', 'services', 'proof', 'other']);
 export const STATUSES = Object.freeze(['done', 'failed', 'stopped']);
+const ID = /^[0-9a-f]{12}$/; // the id stage start makes
 // Item 12: the aims, in minutes. Reported, never enforced: nothing here stops, shortens or skips work by time.
 export const AIMS = Object.freeze({ small: [3, 5], medium: [6, 8], full: [12, 15] });
 
@@ -90,7 +102,8 @@ export function stageStart(notes, name, kind = 'other', now = Date.now()) {
   if (!nameKey(name)) throw new Error('a stage needs --name');
   if (!KINDS.includes(kind)) throw new Error(`--kind must be one of ${KINDS.join(', ')}`);
   return inRecord(notes, (stages) => {
-    if (stages.some((s) => nameKey(s.name) === nameKey(name) && !s.end)) throw new Error(`the stage "${name}" is already running`);
+    const open = stages.find((s) => nameKey(s.name) === nameKey(name) && !s.end);
+    if (open) throw new Error(`the stage "${name}" is already running — ${howToClose(stages, open)}`);
     // Round 3 (family 46): the id of this start in this record; only `stage end --id <it>` ends it.
     const id = crypto.randomBytes(6).toString('hex');
     stages.push({ id, name, kind, start: now, end: 0, status: 'running' });
@@ -101,10 +114,12 @@ export function stageStart(notes, name, kind = 'other', now = Date.now()) {
 /** Ends the running stage that `stage start` gave this id in the record the plan opened now, with its status. */
 export function stageEnd(notes, id, status = 'done', now = Date.now()) {
   if (!STATUSES.includes(status)) throw new Error(`--status must be one of ${STATUSES.join(', ')}`);
-  if (!/^[0-9a-f]{12}$/.test(String(id))) throw new Error('stage end takes --id <the id stage start printed>, never a stage name');
+  if (!ID.test(String(id))) throw new Error('stage end takes --id <the id stage start printed>, never a stage name');
   return inRecord(notes, (stages, rec) => {
     const me = stages.find((s) => s.id === id && !s.end);
     if (!me) throw new Error(`no running stage with id ${id} in the record the plan opened for ${rec.at.slice(0, 12)}: a stage started under an earlier plan, or one that already ended, is not ended here`);
+    // 1.6.5 item S: an id that two stages of a damaged record share does not say which one ends.
+    if (stages.filter((s) => s.id === id).length > 1) throw new Error(`the id ${id} is on more than one stage of this record, so it does not say which one ends; nothing recorded. A new plan (review-level.mjs plan --notes) opens a clean record.`);
     me.end = now; me.status = status;
     return `STAGE: ${me.name} ${status} after ${clock(me.end - me.start)}`;
   });
@@ -125,10 +140,26 @@ export function together(stages) {
   return groups.filter((g) => g.names.length > 1).map((g) => g.names);
 }
 
-/** Item 12: the time lines of the report. */
+// 2026-12-22 (owner, 1.6.5 item S): "For stages with the same name key and the same kind, only the newest run counts. An
+// earlier failed or stopped run is replaced only by a later run that ended done." A reviewer that stopped once held the
+// verdict for good, though it ran again and finished. The newest is the last one started: its place in the record, which
+// every start adds to at the end under the lock, never a time (a clock can go back). A run with no name or no known kind
+// (an odd record) is a stage of its own: it replaces nothing and nothing replaces it.
+const sameStage = (a, b) => a === b || (KINDS.includes(a.kind) && a.kind === b.kind && nameKey(a.name) !== '' && nameKey(a.name) === nameKey(b.name));
+const newestRun = (stages, s) => stages.filter((x) => sameStage(x, s)).at(-1);
+/** An ended run that a later run of the same stage, ended done, replaced. */
+const ranAgain = (stages, s) => { const last = newestRun(stages, s); return Boolean(s.end) && last !== s && Boolean(last.end) && last.status === 'done'; };
+/** How a running stage whose session is gone is closed: as stopped, never done, by an id that names it alone. */
+const howToClose = (stages, s) => (ID.test(String(s.id)) && stages.filter((x) => x.id === s.id).length === 1
+  ? `id ${s.id}; only when its session is gone, close it: review-reply.mjs stage end --notes <notes> --id ${s.id} --status stopped; then run the stage again`
+  : 'it has no id of its own, so it cannot be closed; a new plan (review-level.mjs plan --notes) opens a clean record');
+
+/** Item 12: the time lines of the report. 1.6.5 item S: every run stays listed, a replaced one marked "ran again", and
+ *  each running stage has a RUNNING line with its id. */
 export function timeLines(stages, level = '') {
   const lines = [];
-  for (const s of stages) lines.push(`TIME: ${s.name} (${s.kind}) ${s.end ? `${clock(s.end - s.start)}, ${s.status}` : 'did not end'}`);
+  for (const s of stages) lines.push(`TIME: ${s.name} (${s.kind}) ${s.end ? `${clock(s.end - s.start)}, ${s.status}${ranAgain(stages, s) ? ', ran again' : ''}` : 'did not end'}`);
+  for (const s of stages) if (!s.end) lines.push(`RUNNING: ${s.name} (${s.kind}) — ${howToClose(stages, s)}`);
   for (const g of together(stages)) lines.push(`RAN TOGETHER: ${g.join(', ')}`);
   const ended = stages.filter((s) => s.end);
   const total = ended.length ? Math.max(...ended.map((s) => s.end)) - Math.min(...stages.map((s) => s.start)) : 0;
@@ -182,6 +213,21 @@ export function testRuns(notes, at) {
   return out;
 }
 
+/**
+ * Why the stages of a record give no verdict, or '' when each one's newest run ended done.
+ * 1.6.5 item S: the newest run of each stage ended done, and no run of any stage is still open (an earlier one too: it may
+ * still record a finding). An ended run with a status that is none of STATUSES is never passed over.
+ * 2026-12-22 (second read of 1.6.5, a repeated stage id): a damaged record held a failed run's id again on a later "done"
+ * entry, and that entry replaced the failed run. An id that two stages share names neither, so such a record gives no
+ * verdict. A record from before stage ids holds none and is read as before.
+ */
+export function stagesOpen(stages) {
+  const ids = stages.map((s) => String(s.id ?? '').trim()).filter(Boolean);
+  if (new Set(ids).size !== ids.length) return 'the stage record is damaged (two of its stages have one id); a new review plan opens a clean record';
+  const bad = stages.find((s) => !s.end || !STATUSES.includes(s.status) || (s.status !== 'done' && newestRun(stages, s) === s));
+  return bad ? `${named(bad.name)} ${!bad.end ? 'did not end' : bad.status === 'stopped' ? 'was stopped' : 'failed'}` : '';
+}
+
 /** Item 11: why the review is not finished, or '' when every stage it needs finished. */
 export function unfinished({ plan, record = { at: '', stages: [] }, findings, findingsAt = '', busy = false, runs = [] }) {
   if (!plan) return 'the plan stage (the level and what runs) did not finish';
@@ -191,8 +237,8 @@ export function unfinished({ plan, record = { at: '', stages: [] }, findings, fi
   // Family 46: the plan, the stage record and the findings record are of one commit, the one the plan opened them for.
   if (!record.at || record.at !== plan.at) return 'the stage record is not the one the plan opened for its commit';
   const stages = record.stages;
-  const bad = stages.find((s) => !s.end || s.status !== 'done');
-  if (bad) return `${named(bad.name)} ${!bad.end ? 'did not end' : bad.status === 'stopped' ? 'was stopped' : 'failed'}`;
+  const open = stagesOpen(stages);
+  if (open) return open;
   // Round 3: one reviewer is one name, whatever its spaces, case or invisible characters.
   const reviewers = new Set(stages.filter((s) => s.kind === 'reviewer').map((s) => nameKey(s.name))).size;
   const need = plan.reviewers >= 1 ? plan.reviewers : 2;

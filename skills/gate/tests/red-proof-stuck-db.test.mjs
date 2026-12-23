@@ -23,7 +23,7 @@ const emptyConfig = path.join(root, 'empty.gitconfig');
 fs.writeFileSync(emptyConfig, ['[user]', '\tname = Fixture', '\temail = fixture@example.invalid', ''].join('\n'));
 const state = fs.mkdtempSync(path.join(root, 'state-'));
 function env(extra = {}) { return { ...process.env, GIT_CONFIG_GLOBAL: emptyConfig, GIT_CONFIG_NOSYSTEM: '1', SANAD_STATE_DIR: state, ...extra }; }
-const run = (args, extra = {}) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', windowsHide: true, timeout: 120000, env: env(extra) });
+const run = (args, extra = {}) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', windowsHide: true, timeout: 240000, env: env(extra) });
 
 let n = 0;
 // Three rules, one test each. Breaking r1 or r2 fails its test at once; breaking r3 hangs, with a child process.
@@ -62,20 +62,22 @@ function gone(pid) {
 test('a red run still going at twice the slowest finished red run is stopped as stuck, long before the time limit', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
   const { repo, breaks, pidFile } = fixture();
   const rule = fs.readFileSync(path.join(repo, 'r3.cjs'));
-  const started = Date.now();
   // Limit 60 s: its fifth (12 s) is the floor while the two other breaks finish in under 6 s (on a busy machine
   // they take longer, and the stuck point moves up with them).
+  // 2026-12-23 (owner, 1.6.5 item 2 (b)): others ran beside it, so it runs once more, alone, before any verdict. Alone there is
+  // nothing to compare it with: only the time limit ends it there, and that is the TIMEOUT.
   const r = run(['--repo', repo, '--base', 'HEAD', '--breaks', breaks, '--then-green', '--parallel', '4', '--timeout-min', '1', '--', process.execPath, 'check.cjs']);
-  const took = Date.now() - started;
   assert.equal(r.status, 5, r.stdout + r.stderr);
-  const at = /ran break rule three off: stopped as stuck \(twice the slowest finished run: (\d+) s\)/.exec(r.stdout);
+  const at = /ran break rule three off: stopped as stuck \(twice the slowest finished run: (\d+) s\) \((\d+) s\)/.exec(r.stdout);
   assert.ok(at, r.stdout);
   assert.ok(Number(at[1]) >= 12 && Number(at[1]) < 60, 'never under the floor, always under the limit: ' + at[1]);
-  assert.match(r.stdout, new RegExp(`RED-PROOF: TIMEOUT ✗ — break rule three off was stuck: still running after ${at[1]} s, twice the slowest finished run; it and every process it started were stopped`));
+  const took = Number(at[2]) * 1000;
+  assert.ok(took < 55000, `stopped as stuck, before the 60 s limit: TIME LIMIT: ${took} ms > 55000 ms`);
+  assert.match(r.stdout, /RED-PROOF: 1 run\(s\) did not finish while others ran beside them; running it again, 1 at a time, before any verdict/);
+  assert.match(r.stdout, /RED-PROOF: TIMEOUT ✗ — break rule three off ran past 1 min; it and every process it started were stopped/);
   assert.match(r.stdout, /BREAK ✓ rule one off/);
   assert.match(r.stdout, /BREAK ✓ rule two off/);
-  assert.match(r.stdout, /RED-PROOF: NOT PROVED ✗ — 1 run\(s\) did not finish \(1 stuck at twice the slowest finished run\)/);
-  assert.ok(took < 55000, `stopped as stuck, before the 60 s limit: TIME LIMIT: ${took} ms > 55000 ms`);
+  assert.match(r.stdout, /RED-PROOF: NOT PROVED ✗ — 1 run\(s\) did not finish within 1 min, so nothing is proved/);
   assert.ok(gone(Number(fs.readFileSync(pidFile, 'utf8'))), 'the process the stuck run started is stopped too');
   assert.deepEqual(fs.readFileSync(path.join(repo, 'r3.cjs')), rule, 'files restored');
 });
@@ -106,7 +108,7 @@ function remoteFixture() {
   const f = fixture();
   for (const [k, v] of [['sanad.remoteHost', 'pc-test'], ['sanad.remoteRepo', 'C:/r/repo'], ['sanad.remoteDbContainer', 'eq-mysql']]) f.git('config', k, v);
   // 2026-12-11 (owner, PR 1 item 3): the proof goes to the test machine only when the owner asked for it in the task.
-  askSecondPc(f.repo, { state });
+  askSecondPc(f.repo, { state, merged: true });
   return f;
 }
 const dotnet = ['--', 'dotnet', 'test', 'A.Tests/A.Tests.csproj'];
@@ -236,6 +238,14 @@ cp.spawn = (file, args, opts) => {
 };
 syncBuiltinESMExports();
 `);
+// 2026-12-22 (third review of 1.6.5): the transport above answers for ssh and scp, but a proof in a test run now also asks which
+// programs it would start: two empty stand-ins come first on PATH, never this PC's own.
+const standInFirst = (() => {
+  const bin = path.join(root, 'stand-in-bin'), key = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') || 'PATH';
+  fs.mkdirSync(bin);
+  for (const name of ['ssh', 'scp']) fs.writeFileSync(path.join(bin, name + (process.platform === 'win32' ? '.exe' : '')), '', { mode: 0o755 });
+  return { [key]: bin + path.delimiter + process.env[key] };
+})();
 // `how`: { breaks: false } runs the proof with no break plan; { newTests: true } takes the base before the tests commit,
 // so the three tests are new; `more` adds options.
 function fakeProof(scenario, parallel = 2, green = true, extra = {}, how = {}) {
@@ -256,8 +266,9 @@ function fakeProof(scenario, parallel = 2, green = true, extra = {}, how = {}) {
   fs.writeFileSync(events, '');
   const result = run(['--repo', repo, '--base', how.newTests ? before : 'HEAD', '--old', old, '--files', 'r2.cjs', ...(how.breaks === false ? [] : ['--breaks', breaks]),
     ...(green ? ['--then-green'] : []), ...(how.more || []), '--log', log, ...dotnet], {
-    NODE_OPTIONS: '--import=' + pathToFileURL(transport).href,
-    PROOF_SCENARIO: scenario, PROOF_SCRIPT: script, PROOF_REPO: repo, PROOF_EVENTS: events, PROOF_PARALLEL: String(parallel), ...extra,
+    // 2026-12-22 (1.6.5): a test's load reading never starts the real ssh, so the stand-in PC says here that it is idle.
+    NODE_OPTIONS: '--import=' + pathToFileURL(transport).href, SANAD_TEST_LOAD_THERE: '0',
+    PROOF_SCENARIO: scenario, PROOF_SCRIPT: script, PROOF_REPO: repo, PROOF_EVENTS: events, PROOF_PARALLEL: String(parallel), ...standInFirst, ...extra,
   });
   return { ...result, repo, log: fs.readFileSync(log, 'utf8'), events: fs.readFileSync(events, 'utf8').trim().split('\n').filter(Boolean) };
 }

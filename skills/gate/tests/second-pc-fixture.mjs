@@ -22,12 +22,27 @@ export const OWNER_WORDS = 'Use the second PC for this task.';
 export const OFF_WORDS = 'Not on the second PC for this task.';
 
 /**
+ * Source text for a stand-in second PC that keeps its "C:/R" in the folder R165_PC2 (written with "/"): runThere(program,
+ * args, options) runs it, prints its output with that folder named "C:/R" again, and ends with its exit code. The real
+ * machine names its own folders, and Node 22 writes each test file by its full path when its output is a pipe (TAP).
+ */
+export const RUN_THERE = String.raw`const runThere = (exe, args, options) => {
+  const r = require('node:child_process').spawnSync(exe, args, { ...options, stdio: ['inherit', 'pipe', 'pipe'], encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  // The longest separator first: TAP writes each \ of a Windows path twice.
+  const asThere = (text) => ['\\\\', '\\', '/'].reduce((t, s) => t.split(process.env.R165_PC2.split('/').join(s)).join('C:' + s + 'R'), text || '');
+  require('node:fs').writeFileSync(1, asThere(r.stdout)); require('node:fs').writeFileSync(2, asThere(r.stderr));
+  process.exit(r.status === null ? 1 : r.status);
+};`;
+
+/**
  * Marks the second PC as asked for in a task of the work folder `repo`.
  * `state`: the state folder (default: a new temp folder); `notes`: the task's notes folder (default: a new temp folder);
  * `asked`: false writes the task alone (the owner did not ask); `startedAt`: the record's task start (default: the task's).
+ * `merged`: true for a test that starts a whole proof (--breaks). 2026-12-22 (owner, 1.6.5 addition C): such a proof runs
+ * nothing before the task's last review passed, so the task here is one whose reviewed commit (HEAD now) is in its base.
  * Returns { state, notes, env } — env holds SANAD_STATE_DIR for a child process.
  */
-export function askSecondPc(repo, { state, notes, asked = true, off = false, words = off ? OFF_WORDS : OWNER_WORDS, startedAt } = {}) {
+export function askSecondPc(repo, { state, notes, asked = true, off = false, merged = false, words = off ? OFF_WORDS : OWNER_WORDS, startedAt } = {}) {
   state = state || fs.mkdtempSync(path.join(os.tmpdir(), 'second-pc-state-'));
   fs.mkdirSync(state, { recursive: true });
   // Beside the state folder, so a test that removes its own temp root removes the notes too.
@@ -38,6 +53,12 @@ export function askSecondPc(repo, { state, notes, asked = true, off = false, wor
   try {
     const task = notesDir.readTask(notes) || notesDir.writeTask(notes, { repo, sides: [], startedAt: new Date(Date.now() - 60000).toISOString() });
     notesDir.setTaskDir(repo, notes);
+    if (merged) {
+      const id = (rev) => execFileSync('git', ['-C', repo, 'rev-parse', rev], { encoding: 'utf8', windowsHide: true }).trim();
+      const commit = id('HEAD'), at = new Date().toISOString();
+      notesDir.writeTask(notes, { ...task, base: commit });
+      fs.writeFileSync(path.join(notes, 'review-pin.json'), JSON.stringify({ version: 1, pins: [{ commit, tree: id('HEAD^{tree}'), kind: 'full', round: 1, seats: ['fresh eyes'], at }] }) + '\n');
+    }
     if (asked || off) {
       fs.writeFileSync(path.join(notes, 'second-pc.json'), JSON.stringify({ version: 1, words, ...(off ? { off: true } : {}), at: new Date().toISOString(), startedAt: startedAt || task.startedAt }, null, 2) + '\n');
     }

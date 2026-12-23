@@ -104,7 +104,11 @@ test('[item 41] the printed steps name the wait command and its one status line,
   assert.match(round, /update it in place each minute, never as a new line\. Nothing is stopped by it/);
   // The full suite starts in the background too: its step names the same wait, for the job named suite.
   const pin = { round: 1, kind: 'recheck', commit: 'h2', ref: 'refs/sanad/review/t/1' };
-  const last = printed(facts({ pins: [pin], lastPin: pin, pinAtHead: true, reviewReported: true, proof: { done: true }, checks: { beforeProof: true, full: false } }));
+  // 2026-12-22 (third read of 1.6.5): every round before that re-check is in too (roundsIn), which a passed re-check no longer
+  // skips. While one still reads, no suite is printed, so no wait for it either.
+  const ended = { pins: [pin], lastPin: pin, pinAtHead: true, reviewReported: true, proof: { done: true }, checks: { beforeProof: true, full: false } };
+  assert.doesNotMatch(printed(facts({ ...ended, roundsIn: false })), /the full suite, once, through the evidence helper|--job suite/);
+  const last = printed(facts({ ...ended, roundsIn: true }));
   assert.match(last, /the full suite, once, through the evidence helper/);
   assert.match(last, /^ {2}waiting on it: each time you wait, run node \S*wait-job\.mjs "<its output file>" --job suite --repo \S+ \(Bash timeout 600000;[^\n]*update it in place each minute, never as a new line\. Nothing is stopped by it$/m);
   // Codex runs the round once in the foreground: it is no background job, so no wait line.

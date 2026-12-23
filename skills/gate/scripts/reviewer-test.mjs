@@ -56,6 +56,19 @@ import { fileURLToPath } from 'node:url';
 import { isMain } from './is-main.mjs';
 import { parseVerdicts, judge } from './note-check.mjs';
 import { wholeDiffPrompt } from './review-brief.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `reviewer-test.mjs — which reviewer seat catches which kind of fault, measured on a fixed set of cases.
+Usage: node reviewer-test.mjs check [--cases <dir>]
+       node reviewer-test.mjs prepare <case> [--cases <dir>] [--work <dir>]
+       node reviewer-test.mjs score <case> <reply file> --job <job> [--cases <dir>] [--minutes <n>] [--results <dir>]
+       node reviewer-test.mjs report --results <dir> [--cases <dir>]
+       node reviewer-test.mjs add --from <base>..<head> --ticket <file> --name <case> --step <step id> --checklist <line>
+            [--repo <path>] [--also <file,file>] --sanad <Sanad repository> | --cases <dir>
+Jobs: fresh-claude, risk-claude, whole-claude, fresh-codex, risk-codex, whole-codex, recheck, second-look, note-check.
+Exit 0: done. 1: a bad case (check) or a failed tool run (prepare). 2: a usage error.
+Example: node {script} score planted-paging-feed /work/replies/risk.md --job risk-claude --results /work/reviewer-results`);
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const CASES = path.resolve(HERE, '..', 'reviewer-cases');

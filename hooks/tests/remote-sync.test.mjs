@@ -36,7 +36,7 @@ case "$cmd" in
   *"sanad-task-folder.mjs"*" prepare "*) echo "$cmd" >> "$d/prepare-calls"; cat "$d/prepare-extra" 2>/dev/null; echo "TREE $(cat "$d/tree")" ;;
   *"sanad-task-folder.mjs"*" remove "*) echo "$cmd" >> "$d/remove-calls"; echo "REMOVED C:/repos/App-sanad-gone-abc123" ;;
   *"--untracked-files=no"*) : ;;
-  *"status --porcelain"*) cat "$d/status" 2>/dev/null ;;
+  *"status --porcelain"*) cat "$d/status" 2>/dev/null || : ;;   # a clean folder is an empty answer, and no error
   *"fetch -q origin"*) attempt origin || exit 1 ;;
   *"sanad-run.bundle"*) attempt bundle || exit 1; mv "$d/bundle" "$d/taken.$$" 2>/dev/null || exit 1 ;;
   *"checkout -q --detach"*) : ;;
@@ -276,7 +276,8 @@ test('a bundle fetch that fails twice stops the sync with the same FAILED line a
     assert.equal(count(r.out, /^RETRY: fetch the bundle on pc2$/gm), 1, r.out);
     assert.doesNotMatch(r.out, /SYNCED/);
     assert.equal(fetchTimes(root, 'bundle').length, 2, 'tried twice, not more');
-    assert.throws(() => git('rev-parse', '--verify', '-q', 'refs/sanad/remote-run'), 'the run ref is removed, as before');
+    // 2026-12-22 (third review of 1.6.5): each run has a reference name of its own now, so every name under refs/sanad is asked for.
+    assert.equal(git('for-each-ref', '--format=%(refname)', 'refs/sanad'), '', 'the run ref is removed, as before');
     assert.equal(fs.existsSync(path.join(state, 'remote-sync.lock')), false);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });

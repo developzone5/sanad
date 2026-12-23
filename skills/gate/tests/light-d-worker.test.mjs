@@ -70,7 +70,8 @@ let n = 0;
 function logs({ agentType, command = `node ${EVIDENCE} --spec s.json`, status = 'passed', background = false, tree = 'a'.repeat(40), text = null, isError = false, second = null }) {
   const dir = path.join(root, 'case-' + (++n));
   const repo = path.join(dir, 'repo');
-  fs.mkdirSync(repo, { recursive: true });
+  // `r`: the repository the red-proof command below names; a proof of a folder that is no repository gives no credit (1.6.5).
+  fs.mkdirSync(path.join(repo, 'r', '.git'), { recursive: true });
   const main = path.join(dir, 'session.jsonl');
   const line = (o) => JSON.stringify(o);
   fs.writeFileSync(main, [

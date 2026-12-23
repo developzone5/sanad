@@ -9,6 +9,13 @@
 //   exit 0: the link · 1: the remote is not a GitHub repository, or the branch is unknown · 2: a wrong call
 import { execFileSync } from 'node:child_process';
 import { isMain } from './is-main.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `pr-link.mjs — the browser link that opens a pull request, for a machine without the GitHub CLI (gh).
+Usage: node pr-link.mjs --repo <path> --base <branch> [--branch <branch>] [--remote <name>]
+Exit 0: the link. 1: the remote is not a GitHub repository, or the branch is unknown. 2: a wrong call.
+Example: node {script} --repo /work/shop --base develop`);
 
 /** owner, repo and host of a GitHub remote URL (https, ssh or scp form), or null. */
 export function githubRepo(url) {

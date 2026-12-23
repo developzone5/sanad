@@ -142,6 +142,14 @@
 // a copy a dotnet command built. --drop-copies deletes the kept copies (on the test
 // machine, run it there).
 //
+// One build for all .NET breaks (2026-12-22, owner, 1.6.5 item T; one-build.mjs): 19 breaks took 97-178 s each, nearly all
+// of it building. In the kept copies, after green passed, the breaks of a plain `dotnet test` go into one build, each behind
+// a switch, and each runs from that build with its number in SANAD_BREAK. That build first passes green's own tests with
+// no break on. One copy builds it; the others get its output as files of their own, checked by hash. A copy that cannot take
+// that output for certain builds for itself. A result from the one build counts only when the break is caught and the run says
+// that this break ran, from its own copy's files, with no process that lost the switch; a break that cannot be switched, or
+// does not count there, runs with its own build as before, and is judged by that run alone.
+//
 // Compile check (2026-11-09: a missing `using` failed all 6 copies after full builds): a `dotnet test`
 // command first runs once with --list-tests on the fixed tree (in the first copy, which stays warm);
 // a build error stops there with the compiler lines (SETUP, exit 3), before any run starts.
@@ -179,24 +187,45 @@ import { execFileSync, spawnSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { StringDecoder } from 'node:string_decoder';
 import { createInterface } from 'node:readline';
-import { breakId, breakStates, canonicalTop, changedTestFiles, codeFingerprint, csClassList, declaredTests, defaultBase, earlierCaught, enclosingTest, entryKey, helperCallers, namedBy, proofHint, provenHas, provenTests, pythonBaseTests, pythonSpans, pythonSure, readRecord, recordKey, restoreEntry, siteIds, skippedLines, suitesOf, takeBackRun, testFileHashes, testSpans, withdrawRunFacts, writeBreakResult, writeEntry, writeRunFacts } from './proof-record.mjs';
+import { breakId, breakStates, canonicalTop, changedTestFiles, codeFingerprint, csClassList, declaredTests, defaultBase, earlierCaught, enclosingTest, entryKey, executableText, helperCallers, isDocMarkdown, proofHint, provenHas, provenTests, pythonBaseTests, pythonSpans, pythonSure, readRecord, recordKey, restoreEntry, siteIds, skippedLines, suitePathOf, suitesOf, takeBackRun, testFileHashes, testSpans, treeId, withdrawRunFacts, writeBreakResult, writeEntry, writeRunFacts } from './proof-record.mjs';
 import { TEST_FILE } from './check-ticket-lines.mjs';
 import { newLines, nothingChecks } from './new-lines.mjs';
 import { codeLines, codeOnly } from './size-check.mjs';
 import { isMain } from './is-main.mjs';
-import { keepRunRecord } from './run-record.mjs';
+import { greenOf, keepRunRecord } from './run-record.mjs';
 import { bashEnv, gitBash } from './git-bash.mjs';
 import { selectCommand } from './proof-select.mjs';
 import { changeSet, foreignLine } from './change-set.mjs';
-import { holdTestMachine, THIS_PC, touchHeld } from './test-machine-lock.mjs';
+import { besidePair, holdTestMachine, leavePair, THIS_PC, touchHeld } from './test-machine-lock.mjs';
 import { placeRun } from './place-run.mjs';
+import { realSshInTest } from './test-ssh.mjs';
+import { savedAddresses, syncedVia, withoutAddress } from './saved-address.mjs';
+import { faultLine, remoteTool } from './remote-tools.mjs';
 import { syntaxProblem } from './ts-parser.mjs';
-import { titleMatches } from './test-names.mjs';
-import { holdToLimit, heldLine, workerArgs } from './cores.mjs';
+// 2026-12-21 (owner, 1.6.5 item 8: "one reading of a test's name"): every reader here names a test as test-names.mjs reads
+// a mustFail part (partNames, partsName: words of the title, or of one row's title of a table test); proof-record.mjs
+// namedBy (words of the title only) is no longer used here.
+import { hasPlaceholder, namesRowOnly, partNames, partsName, rowNamed, titleMatches } from './test-names.mjs';
+import { besideLine, besideNoLine, countsFor, freeMemoryMb, holdToLimit, heldLine, machineCores, memoryCheck, savedWidth, saveWidth, shareCores, widthKey, workerArgs, workersPerRun } from './cores.mjs';
 import { cmdLineWord, cmdWordUnsure, unsureText, commandFor } from './win-command.mjs';
 import { spawnInJob } from './win-job.mjs';
 import { loadedNone, loadsAt, loadsFolder, loadsOf, readLoads, readsOthers, report as scopeReport, scopeItems } from './rerun-scope.mjs';
 import { chooseSuite, namesMore } from './suite-choice.mjs';
+import { answerHelp } from './help.mjs';
+import { SEEN, SWITCH, breakRan, dropOutput, faults, lostSwitch, notPlain, oddProject, onReadyBuild, outputFolders, pickBreaks, prepare, ranOwnFiles, switched, takeOutput, testsRan } from './one-build.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `red-proof.mjs — prove new tests can fail: each run swaps files, runs the test command once, and puts the files back byte for byte.
+Usage: node red-proof.mjs --repo <path> [--old <git-ref> --files <a,b>] [--breaks <json> [--changed-since <git ref>]] [--then-green] [--base <ref>] [--cwd <dir>]
+            [--log <file>] [--parallel <n>] [--timeout-min <n>] [--test-env <path>] [--local] [--show-remote] -- <executable> [args...]
+       node red-proof.mjs --repo <path> --old <git-ref> --files <a,b> --then-green --red-check [--log <file>] [--cwd <dir>] -- <executable> [args...]
+       node red-proof.mjs --repo <path> --break <file> --find <text> --put <text> [--cwd <dir>] [--log <file>] -- <executable> [args...]
+       node red-proof.mjs --repo <path> --warm [--parallel <n>] [--cwd <dir>] -- <test command>
+       node red-proof.mjs --restore <backup-dir>
+       node red-proof.mjs --repo <path> --drop-copies
+       node red-proof.mjs --repo <path> [the proof's options] --round <json file>
+Exit 0: every proof held. 1: not red, a break not caught, an invalid break, or a red green run. 2: usage or restore problem. 3: a setup failure.
+Example: node {script} --repo /work/shop --old HEAD --files src/cart.mjs --then-green --local -- node --test test/cart.test.mjs`);
 
 // runRemote's answer when the test machine did not answer at the sync: the proof runs here (2026-12-06).
 const RUN_HERE = Symbol('run here');
@@ -210,11 +239,21 @@ const remoteScript = (name) => path.join(process.env.SANAD_REMOTE_DIR || REMOTE_
 // for that task. Without that sentence all work runs on this PC, even when the settings name a second PC." Whether this
 // proof goes there is second-pc.mjs secondPc: { on, host, folder, why }, loaded lazily (that file is never copied to the
 // test machine). No tools: { on: false } and the proof runs here.
-async function secondPcOf(repo) {
+// 2026-12-22 (owner, 1.6.5): a repository with no clone there gets its own first (readySecondPc), and a --test-env file that
+// is not there keeps the proof here. `local` (--local, --show-remote): only asked, nothing is set up.
+// 2026-12-22: a `command` that holds a login, token or password keeps the proof here too, and nothing is set up for it.
+async function secondPcOf(repo, { local = false, file = '', command = [], say } = {}) {
   try {
-    const { secondPc } = await import(new URL('../../../scripts/remote/second-pc.mjs', import.meta.url));
-    return secondPc(repo);
-  } catch { return { on: false, host: '', why: 'no-tools' }; }
+    const tools = await remoteTool('second-pc.mjs');
+    if (!tools) return { on: false, host: '', why: 'no-tools' };
+    const { secretIn } = await import(new URL('../../../scripts/remote/secret-words.mjs', import.meta.url));
+    const pc = tools.secondPc(repo), secret = pc.host ? secretIn(command) : '';
+    if (secret) return { on: false, host: pc.host, why: 'secret-words', reason: secret };
+    return local ? pc : await tools.readySecondPc(repo, { say, file, lastLine: false });
+  } catch (e) {
+    say(`RED-PROOF: ${faultLine(e)}`);
+    return { on: false, host: '', why: 'fault' };
+  }
 }
 
 // Why each test failed (2026-11-06). An assertion about behavior proves the code is wrong. A
@@ -269,6 +308,19 @@ export const remoteWaitMinutes = (timeoutMin, runs) => Math.ceil(timeoutMin * (r
 // 2026-12-16 (Codex review PR 113, family 17: B13): a remote proof's upper limit in minutes, the sync's and the wait's.
 // The sync holds the second PC's services that long (SANAD_SERVICES_HOLD_MINUTES).
 export const remoteHoldMinutes = (timeoutMin, runs) => Math.ceil(SYNC_LIMIT_MS / 60000) + remoteWaitMinutes(timeoutMin, runs);
+// 2026-12-21 (owner, 1.6.5 item 2 (b)): how many times the runs that did not finish can run again, at half the width each
+// time, from `width` down to one.
+export const retryPasses = (width) => Math.ceil(Math.log2(Math.max(1, Math.floor(Number(width) || 1))));
+// 2026-12-22 (Codex review of 1.6.5, A11): the runs a remote proof may take one after another, its runs again counted (at
+// most twice the runs, and one more wave per halving). The wait for the result and the hold of the second PC's services
+// both use it: the hold counted each run once, so a database could stop between two runs again.
+export const runsWithRetries = (runs, width) => 2 * runs + retryPasses(width);
+// The test machine's line with the width its runs finished clean with (none timed out), for the PC that asked to save.
+export const widthLine = (width) => `RED-PROOF-WIDTH: ${Math.max(1, Math.floor(Number(width) || 1))}`;
+export function readWidthLine(line) {
+  const m = /^RED-PROOF-WIDTH: ([1-9]\d{0,3})$/.exec(String(line).trim());
+  return m ? Number(m[1]) : 0;
+}
 
 export const SYNCED_PROOF = /^SYNCED .+ ([0-9a-f]{7,}) tree ([0-9a-f]{7,})\s*$/m;
 // The folder of that line (`<host>:<folder>`); a line without one names none.
@@ -360,7 +412,7 @@ export function absentImports(why, added, testFiles, textOf) {
     if (!tests.length) return [w];
     const names = addedImportNames(text, file, hit, spec[1]) || [];
     return tests.map((d) => {
-      const name = [file, ...suitesOf(text, file, d.line), ...d.titles].join(' > ');
+      const name = [file, ...suitesOf(text, file, d.line, d.at), ...d.titles].join(' > ');
       if (!usesNames(text, file, d, names)) return { name, kind: 'unrun', why: `never ran: its file imports ${hit}, which the old tree does not have, and this test uses no name it imports`, runner: 'vitest' };
       // 2026-12-16 (Codex review PR 113 round 2, family 7: F5): no test of the file ran, so this is never a sure red
       // (sureRedNames): a name in a comment or a test that asserts something else read as red. The ABSENT_RED credit is gone.
@@ -416,8 +468,8 @@ export function cmdSaidTooLong(result) {
 // the test machine's path (runRemote) says it before main's own lines would have set it.
 // 2026-12-19 (owner, 1.6.3 item 2): the red check's own line. It never says PROVED: the proof runs on the final commit.
 // `open` of `all` new tests have no failing result of their own on the old code (a TEST OPEN line each): it says so.
-export const redCheckLine = (all, open) => (open ? `RED-PROOF: RED CHECK ✓ — ${all - open} of ${all} new tests fail on the old code, and all pass on the fix; ${open} still open (TEST OPEN above): the whole proof needs a break for each. No break ran: it runs once, on the final commit, after the last review; files restored.` : RED_CHECK_OK);
-export const RED_CHECK_OK = 'RED-PROOF: RED CHECK ✓ — the new tests fail on the old code and pass on the fix; no break ran: the whole proof runs once, on the final commit, after the last review; files restored.';
+export const redCheckLine = (all, open) => (open ? `RED-PROOF: RED CHECK ✓ — ${all - open} of ${all} new tests fail on the old code, and all pass on the fix; ${open} still open (TEST OPEN above): the whole proof needs a break for each. No break ran: it runs once, on the final commit, with the last review; files restored.` : RED_CHECK_OK);
+export const RED_CHECK_OK = 'RED-PROOF: RED CHECK ✓ — the new tests fail on the old code and pass on the fix; no break ran: the whole proof runs once, on the final commit, with the last review; files restored.';
 export const ONE_RUN_PROVED = 'RED-PROOF: PROVED ✓ — one run (no break plan): every new test failed on the old code, and the fix is green; files restored.';
 const NO_TEST_SETUP = /^RED-PROOF: SETUP — no test ran before this stop|^RED-PROOF: SETUP ✗ — the fixed tree does not compile/;
 // A run that passed and ran no test (2026-11-19: a filter that matches nothing exits 0, and it read GREEN). The
@@ -436,6 +488,19 @@ export function withTrx(argv) {
   const add = ['--logger', 'trx;LogFilePrefix=green', '--results-directory', dir];
   const dash = argv.indexOf('--', 2);
   return { dir, argv: dash < 0 ? [...argv, ...add] : [...argv.slice(0, dash), ...add, ...argv.slice(dash)] };
+}
+// 2026-12-23 (a regression of the third read of 1.6.5: every failed green run without a readable report ran a second time):
+// whether the runner refused withTrx's own options for certain and so ran no test. Its own words must name one of them:
+// dotnet's "Unrecognized command or argument '--logger'", MSBuild's MSB1001 with its "Switch:" line, vstest's "Could not find
+// a test logger". Any other failure, and one in another language, is the run's result.
+export function refusedTrx(result) {
+  if (!result || result.timedOut || result.error || !result.status) return false;
+  const output = ((result.stdout || '') + (result.stderr || '')).replace(/\x1b\[[0-9;]*m/g, '');
+  if (TESTS_RAN.test(output) || failureReasons(output).length) return false;
+  const ours = String.raw`(?:--logger|--results-directory|trx;LogFilePrefix=green)`;
+  return new RegExp(String.raw`\b(?:unknown|unrecognized) (?:command or argument|option|argument|switch)\b[^\w\r\n-]*${ours}(?![\w-])`, 'i').test(output)
+    || (/\berror MSB1001:/.test(output) && new RegExp(String.raw`^\s*Switch:\s*${ours}(?![\w-])`, 'm').test(output))
+    || /could not find a test logger with [^\r\n]*'trx\b/i.test(output);
 }
 // True only when the folder holds at least one .trx report and each has one Counters element whose total, executed and
 // passed are equal numbers (a skipped test is in total, never in executed), with at least one test in all.
@@ -813,13 +878,109 @@ function derivedOf(items, extra = []) {
 // matches; a failure printed with a test file is that file's test, never another file's; a failure printed with no
 // file may stand for it only when a dotnet name that holds its class names the class that really holds the test. A
 // failure printed with the test's own file is taken first. `d` comes from declaredTests or testSpans (file, klass).
-function failingFor(failing, used, d, derivedFor = () => new Set()) {
-  const is = (f, i) => !used.has(i) && d.titles.some(t => titleMatches(t, f.own));
+// 2026-12-21 (owner, 1.6.5 item 8): `part`, when given and it names a table test only by one row's title, takes only a
+// failing test that is that row (test-names.mjs rowNamed), not any row of the table (Codex review, A6: `case 1` took the
+// failing row `case 10`, whose name only held its letters).
+// 2026-12-21 (Codex review of 1.6.5, A7: a passing table `case %s` took the failure of the plain test `case backup`): a
+// failing test whose name is a declared title as written is that test's. Any other failure is taken by a title with
+// placeholders only when no other declared test (`rivals`, every test the files read declare) could own it (rivalOf).
+function failingFor(failing, used, d, derivedFor = () => new Set(), part = '', rivals = []) {
+  const row = Boolean(part) && d.titles.some(t => namesRowOnly(part, t)) && !d.titles.some(t => String(t).toLowerCase().includes(String(part).toLowerCase()));
+  const is = (f, i) => !used.has(i) && fitsTest(f, d, derivedFor) && (!row || d.titles.some(t => [...f.own].some(n => rowNamed(part, t, n)))) && !rivalOf(f, d, derivedFor, rivals);
+  const k = failing.findIndex((f, i) => f.file && is(f, i));
+  return k >= 0 ? k : failing.findIndex((f, i) => !f.file && is(f, i));
+}
+// Whether failing test `f` can be declared test `d`: its title, and the file or the class it was printed with.
+function fitsTest(f, d, derivedFor) {
+  if (!d.titles.some(t => titleMatches(t, f.own))) return false;
+  if (!f.file) return classFits(f.name, d, derivedFor(d.klass));
   // A full path (node's TAP, f.full) is that test file when it ends with the file's repository path.
-  const here = (f) => ('/' + String(d.file).toLowerCase()).endsWith('/' + f.file) || (f.full && f.file.endsWith('/' + String(d.file).toLowerCase().replace(/\\/g, '/')));
-  let k = failing.findIndex((f, i) => is(f, i) && f.file && (!d.file || here(f)));
-  if (k < 0) { const derived = derivedFor(d.klass); k = failing.findIndex((f, i) => is(f, i) && !f.file && classFits(f.name, d, derived)); }
-  return k;
+  return !d.file || ('/' + String(d.file).toLowerCase()).endsWith('/' + f.file) || (f.full && f.file.endsWith('/' + String(d.file).toLowerCase().replace(/\\/g, '/')));
+}
+const titledAs = (f, d) => d.titles.some(t => f.own.has(String(t).toLowerCase()));
+// 2026-12-22 (third read of 1.6.5): by its exact position where both readings know it (proof-record.mjs placed): a plain test
+// and a table written on one line with one title are two tests. Only a reading with no position goes by line and titles.
+const sameTest = (a, b) => a === b || (a.file === b.file && (a.at !== undefined && b.at !== undefined ? a.at === b.at : a.line === b.line && a.titles.join('\n') === b.titles.join('\n')));
+// The suites the runner printed around failing test `f`, outermost first, as one text; null when its name starts with no test
+// file (then it may leave suites out). An older node prints the test file once more as an outer test: that is no suite.
+// 2026-12-23 (last read of 1.6.5): but a suite may have the file's own name (describe('page.test.ts')), and nothing printed tells
+// the two apart. So such a name has two readings, with that part and without it: a list of all readings is given.
+function printedSuites(f) {
+  if (!f.file) return null;
+  const parts = f.name.split(' > ').slice(1, -1), text = (list) => list.join(' > ').toLowerCase();
+  return parts.length && sameFile(parts[0], f.file) ? [text(parts), text(parts.slice(1))] : [text(parts)];
+}
+// Another declared test that could own the failing test `f` a title of `d` with placeholders fits, or undefined. Two tables
+// with one title in two suites are told apart by the suites the runner printed: `d` has all of its own there, the other
+// has not (a suite whose title is filled in at run time tells nothing).
+// 2026-12-22 (third read of 1.6.5: a test in no suite was a rival of every failure in a suite, as "all of its suites are
+// printed" is true of none): the other is told apart too when its whole suite path is known for certain (suitePathOf) and is
+// not the path the runner printed.
+function rivalOf(f, d, derivedFor, rivals) {
+  if (titledAs(f, d)) return undefined;
+  const path = ` > ${f.name}`.toLowerCase(), printed = printedSuites(f);
+  const under = (t) => t.suites.every(s => hasPlaceholder(s) || path.includes(` > ${String(s).toLowerCase()} > `));
+  const elsewhere = (t) => printed !== null && Array.isArray(t.suitePath) && !t.suitePath.some(hasPlaceholder) && !printed.includes(t.suitePath.join(' > ').toLowerCase());
+  const toldApart = (r) => Array.isArray(d.suites) && Array.isArray(r.suites) && under(d) && (!under(r) || elsewhere(r));
+  return rivals.find(r => !r.skipped && !sameTest(r, d) && fitsTest(f, r, derivedFor) && !toldApart(r));
+}
+// 2026-12-22 (owner's speed rule for the one .NET build, third read of 1.6.5): whether every test in `named` is an xUnit test
+// for certain, in a repository that puts no test in order. xUnit makes a new object for each test and promises no order, so
+// such tests need no run of their own to show that they pass alone (breakCommand). A .NET test is read here by its [Fact]
+// or [Theory] (or a name that ends so); NUnit has a [Theory] too, so its file must say `using Xunit;` in its code and name
+// neither NUnit nor MSTest. A name of an orderer in any project file, or a search git cannot do, is a no. (Tests that share
+// static state or a fixture are still not seen here.)
+const sureXunit = new Map(), noOrderer = new Map();
+function xunitAlone(repo, named, textOf) {
+  if (!named.length) return false;
+  for (const { file } of named) {
+    const key = `${repo}\n${file}`;
+    if (!sureXunit.has(key)) {
+      let sure = false;
+      try { const code = /\.cs$/i.test(String(file)) ? executableText(textOf(file), file) : ''; sure = /(?<![\w.])using\s+Xunit\s*;/.test(code) && !/\bNUnit\b|\bTestTools\s*\.\s*UnitTesting\b/.test(code); } catch { /* not read: not certain */ }
+      sureXunit.set(key, sure);
+    }
+    if (!sureXunit.get(key)) return false;
+  }
+  if (!noOrderer.has(repo)) {
+    const files = ['cs', 'fs', 'vb', 'csproj', 'fsproj', 'vbproj', 'props', 'targets'].map((x) => `:(top,icase)*.${x}`);
+    noOrderer.set(repo, spawnSync('git', ['grep', '--untracked', '-q', '-E', 'Test[A-Za-z]*Orderer', '--', ...files], { cwd: repo, stdio: 'ignore', windowsHide: true }).status === 1);
+  }
+  return noOrderer.get(repo);
+}
+// The declared tests of a JavaScript test file with their suites (suitesOf), read only when two titles fit one failure.
+function withSuites(tests, text, file) {
+  if (!/\.[cm]?[jt]sx?$/i.test(String(file))) return tests;
+  for (const t of tests) {
+    let suites, whole;
+    Object.defineProperty(t, 'suites', { get: () => (suites ??= suitesOf(text, file, t.line, t.at)), enumerable: false });
+    Object.defineProperty(t, 'suitePath', { get: () => (whole === undefined ? (whole = suitePathOf(text, file, t.at)) : whole), enumerable: false });
+  }
+  return tests;
+}
+// The tests a break's result is judged against, read from one test file: `declared`, those a mustFail part names, and
+// `every`, each test of the file that can run, for rivalOf (also one behind skipIf, which declaredTests leaves out).
+// 2026-12-15 (owner, 1.5.0 item 21): a Python test file's tests too (pythonTests), so a break's mustFail part names each of them.
+// 2026-12-21 (owner, 1.6.5 item 8): with the table tests (a title with placeholders, testSpans), so the judgement names a
+// table test as the checks before the run do: by its template title or by one row's title.
+// 2026-12-21 (Codex review of 1.6.5, A8): a plain test whose title only looks filled in (`charges $5`) is in both readers;
+// it was listed twice, so its one failure read as one of two. Each declared place is listed once.
+function judgedAgainst(text, file) {
+  if (PY_FILE.test(file)) { const tests = pythonTests(text, file); return { declared: tests, every: tests }; }
+  const plain = withSuites(declaredTests(text, file), text, file);
+  const more = withSuites(testSpans(text, file), text, file).filter(s => !s.skipped && s.titles.length && !plain.some(d => sameTest(d, s)));
+  return { declared: [...plain, ...more.filter(s => s.titles.some(hasPlaceholder))], every: [...plain, ...more] };
+}
+
+// Whether `text` holds `part` as whole words: no letter or digit goes on at either end, and no fraction (1 in 1.5).
+function wholeWords(part, text) {
+  const goesOn = (a, b) => /[\p{L}\p{N}_]$/u.test(a) && /^[\p{L}\p{N}_]/u.test(b);
+  for (let at = text.indexOf(part); at >= 0; at = text.indexOf(part, at + 1)) {
+    const before = text.slice(0, at), after = text.slice(at + part.length);
+    const fraction = (/\d$/.test(part) && /^\.\d/.test(after)) || (/\d\.$/.test(before) && /^\d/.test(part));
+    if (!fraction && !goesOn(before, part) && !goesOn(part, after)) return true;
+  }
+  return false;
 }
 
 // The mustFail parts a break run did not see failing. Under a break, any failure of a named test
@@ -828,23 +989,36 @@ function failingFor(failing, used, d, derivedFor = () => new Set()) {
 // environment failure. A part is matched against each failing test's own names (ownNames). When the
 // changed test files declare tests whose title holds the part (`declared`, from declaredTests), each
 // of them must fail; when they declare none, one failing test whose own name holds the part is enough.
-export function survivors(mustFail, reasons, pairs = [], declared = [], classes = []) {
+// 2026-12-21 (owner, 1.6.5 item 8): a part names a declared test as test-names.mjs partNames reads it, and `declared` holds
+// the changed test files' table tests too (judgedAgainst above): a table test named by its template title is seen failing
+// when one of its rows fails, and one named by a row's title when that row fails. Before, the table test was not in
+// `declared`, so a part written as its template title was "not seen failing" though its rows failed.
+// 2026-12-21 (Codex review of 1.6.5, A6, A7): `rivals` holds every test the files read declare (judgedAgainst), so a failure
+// that two of them could own proves neither. With no declared test named, a failing row of a declared table holds the part
+// as whole words only: `case 1` is not in the row `case 10` of the table `%s`.
+export function survivors(mustFail, reasons, pairs = [], declared = [], classes = [], rivals = declared) {
   const failing = failingTests(reasons, pairs);
   const derivedFor = derivedOf(declared, classes);
   const seen = (p) => failing.some(f => [...f.own].some(n => n.includes(p)));
+  const rowOfTable = (f) => rivals.some(r => !r.skipped && !titledAs(f, r) && fitsTest(f, r, derivedFor));
+  const seenAlone = (p) => failing.some(f => [...f.own].some(n => n.includes(p) && (wholeWords(p, n) || !rowOfTable(f))));
   const left = [];
   for (const part of mustFail) {
     const p = String(part).toLowerCase();
-    const wanted = declared.filter(d => d.titles.some(t => String(t).toLowerCase().includes(p)));
-    if (!wanted.length) { if (!seen(p)) left.push(String(part)); continue; }
+    const wanted = declared.filter(d => !d.skipped && d.titles.some(t => partNames(p, t)));
+    if (!wanted.length) { if (!seenAlone(p)) left.push(String(part)); continue; }
     const used = new Set(), missing = [], orphan = [];
+    let shared = '';
     for (const d of wanted) {
-      const k = failingFor(failing, used, d, derivedFor);
+      const k = failingFor(failing, used, d, derivedFor, p, rivals);
       if (k < 0) missing.push(d.titles[d.titles.length - 1]); else used.add(k);
       // An inherited test with no derived class known cannot be matched to any failure: say so and name the base class.
       if (k < 0 && d.inherited && !derivedFor(d.klass).size) orphan.push(d.klass);
+      // A failure two declared tests could own: say which two, so the author can give one of them a title of its own.
+      const both = k < 0 && !shared && failing.map(f => ({ f, r: fitsTest(f, d, derivedFor) && rivalOf(f, d, derivedFor, rivals) })).find(x => x.r);
+      if (both) shared = ` (the failing "${both.f.name}" fits two declared tests, "${d.titles[d.titles.length - 1]}" and "${both.r.titles[both.r.titles.length - 1]}", so it proves neither; give one of them a title the other cannot print)`;
     }
-    const note = orphan.length ? ` (cannot be matched: the test is inherited from ${[...new Set(orphan)].join(', ')} and no class that derives from it is in the test files read, so no failing test can be tied to it)` : '';
+    const note = shared + (orphan.length ? ` (cannot be matched: the test is inherited from ${[...new Set(orphan)].join(', ')} and no class that derives from it is in the test files read, so no failing test can be tied to it)` : '');
     if (missing.length) left.push(seen(p) ? `${part} (not failing: ${missing.map(t => `"${t}"`).join(', ')})${note}` : String(part) + note);
   }
   return left;
@@ -861,7 +1035,7 @@ export function markNewTests(text, baseText, file = '') {
   // 2026-12-16 (owner, item 21, round 3): a Python file not read for certain (pythonSure) at the base or now is read wide at
   // the base (pythonBaseTests): only a name the base lacked is new.
   const testsIn = (src) => (py ? pythonTests(src, file) : declaredTests(src, file));
-  const suitesAt = (src, d) => (py ? d.suites || [] : suitesOf(src, file, d.line));
+  const suitesAt = (src, d) => (py ? d.suites || [] : suitesOf(src, file, d.line, d.at));
   // A test is known by its suites and titles (light path A review, 2026-12-01): a new "adds" in suite A is new even
   // when suite B already had an "adds".
   const key = (src, d) => JSON.stringify([...suitesAt(src, d), ...d.titles]);
@@ -911,7 +1085,8 @@ export function ambiguousParts(breaks, tests) {
     if (!b || b.single || !Array.isArray(b.mustFail)) continue;
     for (const part of b.mustFail) {
       const p = String(part).toLowerCase();
-      const hits = tests.filter(d => d.titles.some(t => String(t).toLowerCase().includes(p)));
+      // 2026-12-21 (owner, 1.6.5 item 8): read as every other reader reads a part (test-names.mjs partNames).
+      const hits = tests.filter(d => d.titles.some(t => partNames(p, t)));
       if (hits.some(d => d.titles.some(t => String(t).toLowerCase() === p))) continue;
       const fresh = hits.filter(d => d.isNew), older = hits.filter(d => !d.isNew);
       if (fresh.length && older.length) found.push({ name: String(b.name), part: String(part), fresh: fresh.map(shown), older: older.map(shown) });
@@ -968,12 +1143,14 @@ export function caughtTestFiles(files, parts, textOf) {
   const docs = files.map(f => {
     let text = '';
     try { text = String(textOf(f)); } catch { /* a file gone since: not credited */ }
-    return { f, text: text.toLowerCase(), titles: declaredTests(text, f).flatMap(d => d.titles.map(t => String(t).toLowerCase())) };
+    // 2026-12-21 (owner, 1.6.5 item 8): a table test's title too, read as every other reader reads a part (partNames).
+    const tables = (() => { try { return testSpans(text, f).filter(s => !s.skipped && s.titles.some(hasPlaceholder)); } catch { return []; } })();
+    return { f, text: text.toLowerCase(), titles: [...declaredTests(text, f), ...tables].flatMap(d => d.titles.map(t => String(t).toLowerCase())) };
   });
   const credited = new Set();
   for (const part of parts) {
     const p = String(part).toLowerCase();
-    const hits = docs.filter(d => d.titles.some(t => t.includes(p)));
+    const hits = docs.filter(d => d.titles.some(t => partNames(p, t)));
     for (const d of (hits.length ? hits : docs.filter(d => d.text.includes(p)))) credited.add(d.f);
   }
   return [...credited].sort();
@@ -982,7 +1159,7 @@ export function caughtTestFiles(files, parts, textOf) {
 // The tests a caught break made fail, each by its own identity (2026-11-17, audit "one caught test certifies
 // another rule's vacuous negative check": the record held whole test files, so a caught test proved every
 // "nothing happens" check of its file, another rule's vacuous one too). A test counts when a mustFail part names
-// it (namedBy: its declared title holds the part, as survivors() matches) and a failing test the runner printed is
+// it (partsName: its declared title holds the part, as survivors() matches) and a failing test the runner printed is
 // that test (titleMatches on the failing test's own names; a .each row fills its title's placeholders). `spans`
 // are the tests the changed test files declare (testSpans of proof-record.mjs). Each result is { file, line,
 // title, ran }: the test file, the test's line and title there, and the full name as the runner printed it. One
@@ -991,19 +1168,20 @@ export function caughtTestFiles(files, parts, textOf) {
 export function caughtTests(mustFail, reasons, pairs = [], spans = [], classes = []) {
   const failing = failingTests(reasons, pairs);
   const derivedFor = derivedOf(spans, classes);
-  const open = (d) => d.titles.some(t => /\$\{|%[sdifjoc#]|\$\w/.test(String(t)));
+  // 2026-12-21 (owner, 1.6.5 item 8): the one placeholder pattern and the one reading of a part (test-names.mjs).
+  const open = (d) => d.titles.some(hasPlaceholder);
   const found = new Map();
   for (const part of mustFail) {
     const used = new Set();
-    const wanted = spans.filter(d => namedBy([part], d)).sort((a, b) => Number(open(a)) - Number(open(b)));
+    const wanted = spans.filter(d => partsName([part], d)).sort((a, b) => Number(open(a)) - Number(open(b)));
     for (const d of wanted) {
       // A failure printed with another test file is that file's test, never this one's (2026-11-17, audit: an older
       // test with the same title in an unchanged file certified a new vacuous test); a dotnet name must name the class
       // that holds this test. The same matcher the shown result uses (failingFor, 2026-11-18).
-      const k = failingFor(failing, used, d, derivedFor);
+      const k = failingFor(failing, used, d, derivedFor, String(part).toLowerCase(), spans);
       if (k < 0) continue;
       used.add(k);
-      found.set(d.file + '\n' + d.line, { file: d.file, line: d.line, title: d.titles[d.titles.length - 1], ran: failing[k].name });
+      found.set(d.file + '\n' + d.line + '\n' + (d.at ?? ''), { file: d.file, line: d.line, title: d.titles[d.titles.length - 1], ran: failing[k].name });
     }
   }
   return [...found.values()];
@@ -1044,8 +1222,9 @@ export function usesNames(text, file, test, names) {
   const esc = (x) => String(x).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   return names.some(n => new RegExp(`(?<![\\w$])${esc(n)}(?![\\w$])`).test(body));
 }
-export function oldRedLine(names) {
-  return 'RED-PROOF-OLDRED: ' + Buffer.from(JSON.stringify({ names: names.map(String) }), 'utf8').toString('base64url');
+// 2026-12-22 (second read of 1.6.5): `asserts`, the sure reds by an assertion as the runner named them, for the --result receipt.
+export function oldRedLine(names, asserts = []) {
+  return 'RED-PROOF-OLDRED: ' + Buffer.from(JSON.stringify({ names: names.map(String), asserts }), 'utf8').toString('base64url');
 }
 // The skipped-test lines of a passing run (light path A review, round 2): a runner's own skip mark, never a word in a test
 // title (a passing "shows skipped rows" is no skip). vitest/jest: "↓ name" or "name [skipped]"; dotnet: "Skipped name";
@@ -1124,12 +1303,12 @@ export function remoteLogBody(remoteLog, said, oneRun, redCheck = false, refused
   const verdict = oneRun ? (said || []).filter((l) => /^\s*TEST (?:✓|NOT PROVEN)|^RED-PROOF: (?:PROVED|NOT PROVED|could not write)/.test(l)) : [];
   return String(remoteLog) + (verdict.length ? '\n' + verdict.join('\n') + '\n' : '');
 }
-export function readOldRedLine(line) {
+export function readOldRedLine(line, key = 'names') {
   const m = /^RED-PROOF-OLDRED: ([A-Za-z0-9_-]+)$/.exec(String(line).trim());
   if (!m) return null;
   try {
     const sent = JSON.parse(Buffer.from(m[1], 'base64url').toString('utf8'));
-    return sent && Array.isArray(sent.names) ? sent.names.filter(n => typeof n === 'string') : null;
+    return sent && Array.isArray(sent[key]) ? sent[key].filter(n => typeof n === 'string') : null;
   } catch { return null; }
 }
 // 2026-11-20 (V1): the passing run's own line. The test machine prints it when its passing run ends well, so the machine
@@ -1379,6 +1558,7 @@ export function sureRedNames(why) {
   const doubt = new Set(list.filter((w) => !sure(w)).map(base));
   return list.filter((w) => sure(w) && !doubt.has(base(w))).map((w) => String(w.name));
 }
+const WHY_SHOWN = 12; // how many failing tests a run names (showWhy)
 
 // The breaks a --changed-since run keeps (2026-11-16): a break whose file is among `changed` (repository paths, as
 // git prints them), or whose mustFail names a test in a changed test file (caughtTestFiles: a declared title holds
@@ -1398,24 +1578,8 @@ export function keptSince(breaks, changed, textOf, platform = process.platform, 
   return sinceScope(breaks, changed, textOf, platform, opts).filter(a => a.rerun).map(a => a.item);
 }
 
-// The id of the tree a proof runs on: the working tree as git would commit it (the same temporary-index
-// way remote-sync.sh builds the tree it sends), or a commit's tree. When that fails: HEAD's tree, marked
-// "dirty" when the folder has changes.
-export function treeId(repo, commit = '') {
-  const g = (args, env = {}) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true, timeout: 60000, stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, ...env } }).trim();
-  if (commit) { try { return g(['rev-parse', commit + '^{tree}']); } catch { return 'unknown'; } }
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'red-proof-index-'));
-  try {
-    const env = { GIT_INDEX_FILE: path.join(dir, 'index') };
-    g(['read-tree', 'HEAD'], env);
-    g(['add', '-A'], env);
-    return g(['write-tree'], env);
-  } catch {
-    try { return g(['rev-parse', 'HEAD^{tree}']) + (g(['status', '--porcelain']) ? ' dirty' : ''); } catch { return 'unknown'; }
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
+// The id of the tree a proof runs on (proof-record.mjs), for the tools that read it from here.
+export { treeId };
 
 // A round's trees (a Set) do not name one known version: more than one, or one that is unknown. Round 4: treeId's fallback
 // "<HEAD tree> dirty" names no version (two different edits read the same), so it is unknown too.
@@ -1637,12 +1801,13 @@ export function hider(values) {
 
 // The scripts the test machine needs: this one and every script it imports, followed through their own
 // imports (2026-11-14: a new shared import, is-main.mjs, was missing from a hand-written list, and every
-// proof on the test machine stopped with "Cannot find module").
+// proof on the test machine stopped with "Cannot find module"). A C# source a script builds (new URL('./x.cs', …)) goes too.
 export function proofScripts(dir) {
   const list = ['red-proof.mjs'];
   for (let i = 0; i < list.length; i++) {
     const text = fs.readFileSync(path.join(dir, list[i]), 'utf8');
     for (const m of text.matchAll(/^\s*import\b[^;]*?\bfrom\s+['"]\.\/([\w.-]+\.mjs)['"]/gm)) if (!list.includes(m[1])) list.push(m[1]);
+    for (const m of text.matchAll(/new URL\('\.\/([\w.-]+\.cs)', import\.meta\.url\)/g)) if (!list.includes(m[1])) list.push(m[1]);
   }
   return list;
 }
@@ -1739,12 +1904,18 @@ export function proofScope(command, files, cwd = '') {
 // file change recompiled both). Built without it, a new commit recompiles nothing, and a change recompiles
 // only its project and those that depend on it. A value the env file or the machine sets is kept. Other
 // runners, and the working folder, are left alone.
+// 2026-12-21 (owner, 1.6.5 item 11): "only for break runs and the old-code run". `red` builds without the code analyzers
+// (MSBuild RunAnalyzers=false): measured on a .NET repository, break runs were 26-35% faster (about 51 s to 34 s a run)
+// and the same tests failed. Green and the compile check keep them. A value the env file or the machine sets is kept.
+// One copy builds with one setting only (runParallel: the first copy keeps them), or the next build there recompiles
+// every project that depends on the change (about 67 s).
 const SOURCE_REVISION = 'IncludeSourceRevisionInInformationalVersion';
-export function copyRunEnv(command, env, platform = process.platform) {
+const RUN_ANALYZERS = 'RunAnalyzers';
+export function copyRunEnv(command, env, platform = process.platform, { red = false } = {}) {
   if (!isDotnetCommand(command)) return env;
-  const same = (k) => (platform === 'win32' ? k.toUpperCase() === SOURCE_REVISION.toUpperCase() : k === SOURCE_REVISION);
-  if (Object.keys(env).some(same)) return env;
-  return { ...env, [SOURCE_REVISION]: 'false' };
+  const has = (name) => Object.keys(env).some(k => (platform === 'win32' ? k.toUpperCase() === name.toUpperCase() : k === name));
+  const out = has(SOURCE_REVISION) ? env : { ...env, [SOURCE_REVISION]: 'false' };
+  return red && !has(RUN_ANALYZERS) ? { ...out, [RUN_ANALYZERS]: 'false' } : out;
 }
 
 // A `dotnet test` command's compile check: the same command listing its tests instead of running
@@ -1765,6 +1936,46 @@ const UNPROVEN_SHOWN = 40;
 
 if (isMain(import.meta.url)) {
   main().catch((e) => { const line = 'RED-PROOF: failed — ' + e.message; state.said.push(line); process.stdout.write(line + '\n'); process.exit(2); });
+}
+
+// 2026-12-22 (owner, 1.6.5 addition): the lines that refuse a whole proof (--breaks, or a --plan that holds breaks) in a work
+// tree whose active Sanad task has not started its last re-check; [] when it may run (early-proof.mjs, which says which task is
+// active and reads it as `sanad.mjs next` does). It runs in a process of its own: its imports reach this file. The copy the
+// second PC runs has no early-proof.mjs beside it: the PC that sent it has asked already. --check-plan and --red-check run
+// no break and --drop-copies no proof, so they are not asked. No answer is no yes: the proof does not start.
+// 2026-12-22 (third read of 1.6.5): a missing early-proof.mjs was a yes on every PC. It is one only for the second PC's own copy:
+// a plan, run from <clone>/.git/sanad-proof, the folder runRemote puts that copy in.
+function earlyProofLines(argv) {
+  const EARLY_ANSWER = 'EARLY-PROOF-ANSWER: '; // in here: main starts before a constant below it is set
+  const here = path.dirname(fileURLToPath(import.meta.url)), tool = path.join(here, 'early-proof.mjs');
+  const dash = argv.indexOf('--'), opts = dash >= 0 ? argv.slice(0, dash) : argv;
+  if (!opts.includes('--repo') || ['--check-plan', '--red-check', '--drop-copies'].some((o) => opts.includes(o))) return [];
+  let breaks = opts.includes('--breaks');
+  if (!breaks && opts.includes('--plan')) { try { breaks = JSON.parse(fs.readFileSync(path.resolve(opts[opts.indexOf('--plan') + 1]), 'utf8')).breaks.length > 0; } catch { /* no breaks, or a plan main refuses */ } }
+  if (!breaks) return [];
+  if (!fs.existsSync(tool)) return opts.includes('--plan') && /[\\/]\.git[\\/]sanad-proof$/.test(here) ? [] : [`RED-PROOF: NOT STARTED — early-proof.mjs is missing beside this file (${here.replace(/\\/g, '/')}), so it cannot be checked whether the last review of the Sanad task here has started. Install the plugin again; the red check (--red-check in place of --breaks) runs meanwhile.`];
+  const code = `const { earlyProof } = await import(${JSON.stringify(new URL('./early-proof.mjs', import.meta.url).href)});
+let text = ''; for await (const part of process.stdin) text += part;
+process.stdout.write('\\n${EARLY_ANSWER}' + JSON.stringify(await earlyProof(JSON.parse(text))) + '\\n');`;
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { input: JSON.stringify(argv), encoding: 'utf8', windowsHide: true, timeout: 300000, maxBuffer: 64 * 1024 * 1024 });
+  const said = String(r.stdout || '').split(/\r?\n/).filter((l) => l.startsWith(EARLY_ANSWER)).pop();
+  try { if (r.status === 0) return JSON.parse(said.slice(EARLY_ANSWER.length)); } catch { /* no answer: below */ }
+  const why = r.error ? r.error.message : String(r.stderr || '').split(/\r?\n/).find((l) => /Error\b/.test(l)) || `exit ${r.status}`;
+  return [`RED-PROOF: NOT STARTED — it could not be checked whether the last review of the Sanad task here has started (${why.trim().slice(0, 200)}), so the whole proof (--breaks) does not start. Run it again; the red check (--red-check in place of --breaks) runs meanwhile.`];
+}
+// The commit and the uncommitted files of `repo` now, read without a write; '' when git does not say.
+function codeState(repo) {
+  const r = spawnSync('git', ['--no-optional-locks', 'status', '--porcelain=v2', '--branch', '--untracked-files=all'], { cwd: path.resolve(repo || '.'), encoding: 'utf8', windowsHide: true, timeout: 60000, maxBuffer: 64 * 1024 * 1024 });
+  return r.status === 0 ? r.stdout : '';
+}
+
+// The old text of `file` (its path from the top of `repo`) at the commit `sha`; null when git says no such file is there, or a
+// folder. Any other answer throws: a file nobody could read is not one that is missing. The path is taken letter for letter
+// (git reads ":rules.txt" as a pattern for "rules.txt"), and the name git gives back has to be the one asked for.
+export function oldVersion(repo, sha, file) {
+  const git = (...a) => execFileSync('git', ['--literal-pathspecs', ...a], { cwd: repo, encoding: 'buffer', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, maxBuffer: 1024 * 1024 * 1024 });
+  const found = git('ls-tree', '-z', '--full-tree', sha, '--', file).toString('utf8').split('\0').map((l) => /^\d+ (\w+) ([0-9a-f]+)\t([^]*)$/.exec(l)).find((m) => m && m[3] === file);
+  return found && found[1] === 'blob' ? git('cat-file', 'blob', found[2]) : null;
 }
 
 async function main() {
@@ -1802,6 +2013,7 @@ async function main() {
   // Round 3 (Codex fred red-proof:2796): each file a kept copy's run swapped, until that run's clean-up puts it back; a stop
   // puts these back too before it says "files restored".
   const copySwaps = new Set();
+  const isFolder = (p) => { try { return fs.lstatSync(p).isDirectory(); } catch { return false; } };
   const putCopyBack = (s) => { try { if (s.before === null) fs.rmSync(s.target, { force: true }); else fs.writeFileSync(s.target, s.before); return true; } catch { return false; } };
 
   function restore(dir) {
@@ -1838,6 +2050,29 @@ async function main() {
   if (opt('--restore')) {
     try { say(`RED-PROOF: restored ${restore(opt('--restore'))} file(s)`); process.exit(0); }
     catch (e) { say('RED-PROOF: RESTORE FAILED — ' + e.message); process.exit(2); }
+  }
+  // 2026-12-22 (owner, 1.6.5 addition): "The long proof cannot start early by hand." Before the log, the run record and any
+  // lock: nothing is written and nothing runs (earlyProofLines). There is no option that skips it.
+  // 2026-12-22 (third read of 1.6.5): the yes is for the commit it was given on. A proof that then waited for the machine ran on
+  // whatever commit was there by then, so once the wait is over (askAgain) a folder that is not the same is asked about again.
+  const askEarly = () => {
+    const early = earlyProofLines(process.argv.slice(2));
+    if (early.length) { for (const line of early) say(line); say('RED-PROOF: REFUSED — nothing ran'); process.exit(2); }
+  };
+  const allowedOn = codeState(opt('--repo'));
+  askEarly();
+  const askAgain = () => { if (!allowedOn || codeState(opt('--repo')) !== allowedOn) askEarly(); };
+  // 2026-12-23 (last read of 1.6.5): `--log --then-green` took "--then-green" as the log's name and still counted as the option,
+  // while a part of the proof (a round's proofs) never got it: no green run, and the round passed. An option without its value,
+  // or with another option in its place, stops everything (--round and --changed-since say so themselves; the text of --find and
+  // --put may start with "--").
+  const takesValue = ['--at', '--base', '--break', '--breaks', '--cwd', '--files', '--log', '--old', '--parallel', '--plan', '--repo', '--restore', '--result', '--test-env', '--timeout-min'];
+  for (const [i, name] of opts.entries()) {
+    const next = opts[i + 1];
+    if (!takesValue.includes(name) || ['--find', '--put'].includes(opts[i - 1]) || (next !== undefined && !next.startsWith('--'))) continue;
+    say(`RED-PROOF: ${name} needs a value${next === undefined ? '' : `, and ${next} stands in its place`}. Nothing ran.`);
+    say('RED-PROOF: REFUSED — nothing ran');
+    process.exit(2);
   }
   // 2026-12-15 (owner, 1.5.0 item 21: "run the proofs of one round together"): --round <file> runs every proof of a round
   // in this one command (runRound below), before this process reads anything else, keeps a log or a run record.
@@ -1896,6 +2131,9 @@ async function main() {
     const logOf = (k) => { const p = path.parse(path.resolve(opt('--log'))); return path.join(p.dir, `${p.name}-${k}${p.ext}`); };
     const held = await holdTestMachine(THIS_PC, 'proof', 'red-proof round', { say, alone: true });
     if (!held) { say('RED-PROOF: this PC stayed busy with another heavy job (a proof or a test run); nothing ran. Run it again when that job ends.'); process.exit(2); }
+    // 2026-12-22 (Codex third read of 1.6.5): the round leaves its own run record, as each of its proofs does: a round that
+    // passed beside another proof in one command had none, and the command counted for nothing.
+    if (opts.includes('--then-green')) keepRunRecord({ argv: process.argv.slice(2), said, tree: () => treeId(top), partial: opts.includes('--changed-since') });
     const script = fileURLToPath(import.meta.url);
     let child = null, stopped = '';
     for (const signal of ['SIGINT', 'SIGTERM', 'SIGBREAK']) {
@@ -1924,7 +2162,8 @@ async function main() {
       child = null;
       let receipt = {};
       try { receipt = JSON.parse(fs.readFileSync(result, 'utf8')) || {}; } catch { /* no receipt: not passed */ }
-      ended.push({ k: k + 1, code, verdict: receipt.passed === true, trees: [receipt.tree, receipt.end] });
+      // 2026-12-23 (last read of 1.6.5): a round asked for the fixed code too (--then-green) passes only on proofs that ran it.
+      ended.push({ k: k + 1, code, verdict: receipt.passed === true && (receipt.green === true || !opts.includes('--then-green')), trees: [receipt.tree, receipt.end] });
     }
     // Round 3 (Codex fred red-proof:1737): every proof started and ended on one tree, the tree the round ends on.
     const trees = new Set([...ended.flatMap((x) => x.trees), treeId(top)].map((t) => String(t || '')));
@@ -1939,7 +2178,7 @@ async function main() {
       ? `RED-PROOF: ROUND ✗ — ${bad.length} of ${entries.length} proof(s) did not pass: ${bad.map((x) => `proof ${x.k} (exit ${x.code}${x.code === 0 ? ', no passing proof receipt' : ''})`).join(', ')}; each proof's own lines are above.`
       : mixed ? `RED-PROOF: ROUND ✗ — the code changed between the proofs (their receipts name ${trees.size} trees), so they do not prove one version together; run the round again on code that does not change.`
         // 2026-12-20 (Codex attack on PR 117): a round of red checks never says "proof".
-        : opts.includes('--red-check') ? `RED-PROOF: ROUND ✓ — all ${entries.length} red check(s) passed (exit 0), one after another in this one command; no break ran, so this is not the proof: it runs once, after the last review. Each check's own lines are above.`
+        : opts.includes('--red-check') ? `RED-PROOF: ROUND ✓ — all ${entries.length} red check(s) passed (exit 0), one after another in this one command; no break ran, so this is not the proof: it runs once, with the last review. Each check's own lines are above.`
         : `RED-PROOF: ROUND ✓ — all ${entries.length} proof(s) passed (exit 0), one after another in this one command; each proof's own lines are above.`);
     process.exit(bad.length ? bad[0].code || 1 : mixed ? 1 : 0);
   }
@@ -1962,6 +2201,19 @@ async function main() {
   // 2026-11-30 (light path C review): the first line also names the test folder (--cwd, else the repo), so a log with any
   // name counts for its own side of a two-side task (sanad.mjs).
   const stamp = (tree) => `RED-PROOF-LOG: tree ${tree} at ${new Date().toISOString()} cwd ${String(cwdHere || '').replace(/\\/g, '/')}`;
+  // 2026-12-22 (third read of 1.6.5): the log grows while the proof runs. In the repository, where git does not ignore it, it
+  // is part of the code the proof is about: every later check found other code than the one proved, and a proof in copies
+  // stopped after its first run as "a file changed". So such a place is refused here, before the log is written or anything
+  // runs. An ignored place, one in .git, a document and one outside go on; so do --warm and one --break in the work folder.
+  if (opt('--log') && !checkPlan && repo && !opt('--plan') && !opts.includes('--warm') && (!opts.includes('--break') || opt('--parallel'))) {
+    const log = path.resolve(opt('--log')), inRepo = path.relative(repo, log).replace(/\\/g, '/');
+    const seen = !/^\.git\//i.test(inRepo) && !isDocMarkdown(inRepo) && spawnSync('git', ['check-ignore', '-q', '--', log], { cwd: repo, stdio: 'ignore', windowsHide: true }).status === 1;
+    if (seen) {
+      say(`RED-PROOF: --log ${opt('--log')} is inside the repository and git does not ignore it, so the log itself would be a change of the code this proof is about. Name a file outside the repository, or one git ignores. Nothing ran.`);
+      say('RED-PROOF: REFUSED — nothing ran');
+      process.exit(2);
+    }
+  }
   if (opt('--log') && !checkPlan) {
     state.logPath = path.resolve(opt('--log'));
     state.head = stamp(repo ? treeId(repo, plan?.commit || '') : 'unknown (no --repo)');
@@ -1973,7 +2225,8 @@ async function main() {
     // this proof reached its own verdict (verdict(), never a printed line) and ends with exit 0.
     // Round 3 (Codex fred red-proof:1737): with the tree the proof started on and the tree it ended on, so a round passes
     // only when all its proofs ran on one version of the code.
-    if (opt('--result')) { try { fs.writeFileSync(path.resolve(opt('--result')), JSON.stringify({ passed: state.verdict === true && code === 0, tree: state.tree || '', end: repo ? treeId(repo) : '' })); } catch { /* no receipt: not passed */ } }
+    // 2026-12-22 (second read of 1.6.5): `asserts`, the names it counted red on the old code by an assertion (note-check.mjs).
+    if (opt('--result')) { try { fs.writeFileSync(path.resolve(opt('--result')), JSON.stringify({ passed: state.verdict === true && code === 0, green: greenOf(state.said, code) === 'passed', tree: state.tree || '', end: repo ? treeId(repo) : '', asserts: (state.oldAsserts || []).map((n) => hide(n)) })); } catch { /* no receipt: not passed */ } }
     if (!state.logPath) return;
     // Review of light path A (round 2, T1): the one-run proof's verdict is said here after the test machine's log came back,
     // so its TEST and RED-PROOF verdict lines are kept after the downloaded log (review-brief.mjs --proof-log reads them).
@@ -2114,18 +2367,36 @@ async function main() {
   // on the fix, with no break. A new test the old code does not fail, and an old code that does not build, are named and
   // left to the break proof of the final commit. It writes no proof entry, so it never counts as the proof.
   const redCheck = opts.includes('--red-check') || Boolean(plan?.redCheck);
-  if (redCheck && !plan && (!oldRef || !green || breaks.length || opts.includes('--strict-tests'))) refuse('RED-PROOF: --red-check needs --old with --files and --then-green, and takes no --breaks and no --strict-tests. Nothing ran.');
+  // 2026-12-22 (third read of 1.6.5): a --plan with breaks beside --red-check ran them, before any review: never a break here.
+  if (redCheck && (breaks.length || !plan && (!oldRef || !green || opts.includes('--strict-tests')))) refuse('RED-PROOF: --red-check needs --old with --files and --then-green, and takes no --breaks and no --strict-tests. Nothing ran.');
   // Each run tests a few files, so half the machine's cores run at once (8 on a 16-core machine).
   // 2026-12-16 (family 12): lowered to the hold's worker count below, once the hold is set (coreHold).
-  let parallel = Math.max(1, Number.parseInt(opt('--parallel') || '', 10) || Math.max(2, Math.floor(os.cpus().length / 2)));
+  const typedWidth = Math.max(0, Number.parseInt(opt('--parallel') || '', 10) || 0);
+  const defaultWidth = Math.max(2, Math.floor(os.cpus().length / 2));
+  let parallel = Math.max(1, typedWidth || defaultWidth);
   // Round 2 (family 12: F26, C17): the mode is the one asked: a core hold that lowers `parallel` to 1 runs the kept copies
   // one at a time, never in the working folder.
   const inCopies = parallel > 1;
+  // 2026-12-21 (owner, 1.6.5 item 2 (c)): "the width that finished clean is saved per repository and command ... and starts
+  // the next proof; a typed --parallel wins." On the test machine the width comes in the plan (the PC that asked read it);
+  // the mode (copies or the working folder) stays the one asked, as with the core hold above.
+  if (plan && !typedWidth && Number.isInteger(plan.width) && plan.width >= 1) parallel = plan.width;
   let coreHold = null;
   const oldPlan = Array.isArray(plan?.old) && plan.old.length ? plan.old : null;
   const oldLabel = oldPlan ? String(plan.oldLabel || 'the old code') : oldRef;
   const oldNames = oldPlan ? oldPlan.map(o => o.file) : oldFiles;
   const hasOld = Boolean(oldPlan || oldRef);
+  // 2026-12-23 (last read of 1.6.5): the old code has `shared/config`, and `shared` is a link out of the repository now: the
+  // proof went through the link, and deleted or wrote what stands there, which no copy and no backup holds. Git keeps no file
+  // behind a link, so nothing that is changed for a run may stand behind one.
+  const behindLink = (file) => {
+    const parts = path.relative(repo, path.resolve(repo, String(file).replace(/\\/g, '/'))).split(path.sep).slice(0, -1);
+    return parts.map((_, i) => parts.slice(0, i + 1)).find((p) => { try { return fs.lstatSync(path.join(repo, ...p)).isSymbolicLink(); } catch { return false; } });
+  };
+  if (repo) for (const f of new Set([...(hasOld ? oldNames : []), ...breaks.map((b) => b.file)])) {
+    const link = behindLink(f);
+    if (link) refuse(`RED-PROOF: SETUP ✗ — ${f} stands behind ${link.join('/')}, which is a link now, so the proof would change files where the link leads. Take ${f} out of the proof, or put a real folder there. Nothing ran.`);
+  }
   // A plan with no break left to run and no old code still runs green on the test machine (2026-11-16, 2026-12-20).
   if (!repo || !command.length || (oldRef ? !namedFiles.length : false) || (!hasOld && !breaks.length && !warm && !scopeFiltered && !(plan && green))) usage();
   if (warm && (hasOld || breaks.length)) { say('RED-PROOF: --warm only prepares the kept copies; run it alone, before the proof.'); process.exit(2); }
@@ -2249,7 +2520,7 @@ async function main() {
   // negative check": it went by whole test file, so an unrelated caught test in the file passed the check, and
   // this refusal let the proof run). So the lines it would refuse are the new "nothing happens" lines (newLines and
   // nothingChecks of new-lines.mjs, which it reads too) in the test files this command runs (proofScope), less the
-  // lines whose own test a mustFail part of this run names (namedBy: a caught break makes every test it names fail)
+  // lines whose own test a mustFail part of this run names (partsName: a caught break makes every test it names fail)
   // and those whose own test another entry proves as the code is now. A line in no test (a helper, a hook) can be
   // proven by no break, so it is refused too. A run with
   // --breaks replaces its own entry (same command and folder), so that entry does not count; --old alone leaves
@@ -2277,10 +2548,10 @@ async function main() {
         if (!scope.has(l.file)) continue;
         const own = ownOf(l);
         if (oneRunNow && (own ? isNew(own) : helperCallers(textAt(l.file), spans.get(l.file) || [], l.line).some(isNew))) continue;
-        if (namedBy(parts, own)) continue;
+        if (partsName(parts, own)) continue;
         if (own && provenHas((proven ??= provenTests(repo, entries)).get(l.file), own)) continue;
         // A line in a helper: a test of the file that calls the helper and is named here (or proven) counts (2026-11-17).
-        if (!own && helperCallers(textAt(l.file), spans.get(l.file) || [], l.line).some(c => namedBy(parts, c)
+        if (!own && helperCallers(textAt(l.file), spans.get(l.file) || [], l.line).some(c => partsName(parts, c)
           || provenHas((proven ??= provenTests(repo, entries)).get(l.file), c))) continue;
         unproven.push({ ...l, own });
       }
@@ -2330,6 +2601,10 @@ async function main() {
   // --check-plan, so a break that names no test stops before any run (test 4: one proof run was lost to it). It reads a
   // title as the proof does (test-names.mjs titleMatches): a .each title with placeholders names each of its rows.
   if (checkPlan || !plan) {
+    // 2026-12-22 (third read of 1.6.5, A12): one rule for a missing base, the same in breaks.mjs add and replace
+    // (unnamedPart): a --base that was asked for and has no merge base is refused; with none asked, the names are looked
+    // for in the repository's files alone.
+    if (opt('--base') && !testFiles && breaks.some(b => !b.single)) refuse(`RED-PROOF: No merge base with ${base}, so the tests this change adds are not known and no break can be tied to one: pass --base <the branch or commit this change starts from>. Nothing ran.`);
     const lost = [];
     try {
       // The titles as the proof's record reads its tests (testSpans: a .each title with its placeholders) and as
@@ -2338,7 +2613,8 @@ async function main() {
       const own = opt('--breaks') ? path.relative(repo, path.resolve(opt('--breaks'))).replace(/\\/g, '/') : '';
       const spec = ['--', '.', ...(own && !own.startsWith('..') && !path.isAbsolute(own) ? [`:(exclude)${own}`] : [])];
       for (const b of breaks.filter(x => !x.single)) for (const part of b.mustFail.map(String)) {
-        if (part && titles.some(x => x.includes(part.toLowerCase()) || titleMatches(x, new Set([part.toLowerCase()])))) continue;
+        // 2026-12-21 (owner, 1.6.5 item 8): the same reading as the judgement after the run (test-names.mjs partNames).
+        if (part && titles.some(x => partNames(part, x))) continue;
         let held = Boolean(part);
         if (held) { try { git('grep', '-q', '-i', '-F', '--untracked', '-e', part, ...spec); } catch (e) { held = e.status !== 1; } }
         if (!held) lost.push({ name: b.name, part });
@@ -2400,9 +2676,15 @@ async function main() {
     }
   }
   const oldRun = oldFiles.filter(f => !keptAtFix.some(k => k.file === f));
+  // 2026-12-23 (last read of 1.6.5): an old file that could not be read (one over git's output limit here) counted as not there: the
+  // old-code run went without it, and the failure that made was a proof. Only a file git says is not at --old, or that is a folder
+  // there, has no old version (null); any other failure to read one stops the proof before anything runs.
+  const oldBodies = new Map();
+  if (hasOld && !oldPlan) for (const f of oldRun) {
+    try { oldBodies.set(f, oldVersion(repo, oldSha, f)); } catch (e) { refuse(`RED-PROOF: SETUP ✗ — the old version of ${f} at ${oldRef} could not be read (${e.code || 'git gave no answer'}), so nobody knows what the old code holds. Nothing ran.`); }
+  }
   // The files the change added: the old-code run removes them (here: absent at --old; on the test machine: no old content).
-  const addedFiles = !hasOld ? [] : oldPlan ? oldPlan.filter(o => o.content64 == null).map(o => o.file)
-    : oldRun.filter(f => { try { git('cat-file', '-e', `${oldRef}:${f}`); return false; } catch { return true; } });
+  const addedFiles = !hasOld ? [] : oldPlan ? oldPlan.filter(o => o.content64 == null).map(o => o.file) : oldRun.filter(f => oldBodies.get(f) === null);
   for (const k of keptAtFix) say(`RED-PROOF: ${k.file} stays at the fix for the old-code run: ${k.related ? 'it declares or uses the same new names' : 'it only adds lines, and the tests use its new names'} (${k.names.slice(0, 4).join(', ')}).`);
   // Product files that differ from the old code but are not in --files stay at the fix for the old-code
   // run (2026-11-12, S7: a fix file left out made a mix of old and new read as "fails on the old code").
@@ -2576,7 +2858,7 @@ async function main() {
   const ownTests = (list) => { const mine = (Array.isArray(list) ? list : []).filter((t) => scope.has(t.file)); const pick = nameFilterOf(command, mine); return mine.filter((t) => !pick || pick(t)); };
   // The second PC only when the owner asked for it in this task (second-pc.mjs). A plan sent by the other PC (this is the
   // test machine) never asks.
-  const pc = plan ? { on: false, host: '', why: 'plan' } : await secondPcOf(repo);
+  const pc = plan ? { on: false, host: '', why: 'plan' } : await secondPcOf(repo, { local: opts.includes('--local') || opts.includes('--show-remote'), file: opt('--test-env') ? path.resolve(opt('--test-env')) : '', command, say });
   const remoteHost = pc.on ? pc.host : '';
   if (!pc.on && pc.host && pc.why !== 'no-setting' && !opts.includes('--local') && !breaks.some(b => b.single)) {
     // 1.6.4 item 6: with a task the second PC is on by default; off only by the owner's "not on pc2" (or no task, a bot).
@@ -2585,12 +2867,26 @@ async function main() {
   let fellBack = false;
   guardStops();   // 2026-12-16 (family 11: F13): before the first process of any run mode starts (the test machine's too)
   // Family 54: where the proof runs, and why, for its run record; runRemote replaces it with its own choice.
-  state.placed = `this PC — ${!remoteHost ? 'no second PC for this task' : opts.includes('--local') ? 'run with --local' : 'one --break runs here'}`;
-  if (remoteHost && !opts.includes('--local') && !plan && !breaks.some(b => b.single)) {
+  state.placed = `this PC — ${pc.why === 'fault' ? 'the tools of the second PC failed' : !remoteHost ? 'no second PC for this task' : opts.includes('--local') ? 'run with --local' : 'one --break runs here'}`;
+  // 2026-12-21 (owner, 1.6.5 item 2 (c)): the width this proof's command last finished clean with, on the machine that runs
+  // its copies, starts this proof (cores.mjs savedWidth); a typed --parallel wins. The test machine gets it in its plan.
+  const widthOf = (where) => widthKey(where, recordCwd, command);
+  const goesThere = Boolean(remoteHost) && !opts.includes('--local') && !plan && !breaks.some(b => b.single);
+  let planWidth = 0;
+  // The hold lowered the width for this run only (memory under the floor, macOS): that width is not saved.
+  let widthHeld = false;
+  const startWidth = async (where) => {
+    const saved = !plan && !typedWidth && inCopies ? await savedWidth(repo, widthOf(where)) : 0;
+    if (saved) say(`RED-PROOF: WIDTH: ${saved} run(s) side by side, the width the last proof of this command finished clean with on ${where === 'here' ? 'this PC' : where} (--parallel <n> sets another)`);
+    return saved;
+  };
+  if (goesThere) planWidth = await startWidth(remoteHost);
+  if (goesThere) {
     const went = await runRemote();
     if (went !== RUN_HERE) return went;
     fellBack = true;
   }
+  if (!plan && !typedWidth && inCopies) parallel = (await startWidth('here')) || defaultWidth;
   if (opts.includes('--show-remote')) { say('RED-PROOF: this proof runs here (no git config sanad.remoteHost, the owner said not to use the second PC in this task, no task, --local, or one --break); there is no remote command to show.'); process.exit(2); }
   // 2026-12-09 (owner: "One PC is the default and must stay usable"): the old and new copies run under the core limit
   // (cores.mjs), set once here before the first copy; every copy inherits it. A proof that runs here because the other
@@ -2605,16 +2901,42 @@ async function main() {
     // (--parallel, --warm) are at most that many, and every test command and build the proof starts goes through
     // workerArgs with it (runProcess). The count was printed and then dropped: 4 copies ran under the memory floor, each
     // runner with its own default workers. With no count (0), nothing changes.
-    if (coreHold.workers > 0) parallel = Math.max(1, Math.min(parallel, coreHold.workers));
+    if (coreHold.workers > 0 && coreHold.workers < parallel) { parallel = Math.max(1, coreHold.workers); widthHeld = true; }
+  }
+  // 2026-12-22 (owner, 1.6.5 addition U): the round started this proof with the suite beside it (test-machine-lock.mjs
+  // besidePair; on the second PC the plan says so): said here, on the machine that runs the copies and once its folder holds
+  // this code, before the first run. This proof keeps to its part of the cores (its width too, which is then not saved); the
+  // suite gets the rest. When the two cannot share for certain, the suite takes its turn after this proof, as before.
+  let besideCores = 0, takesTurn = false;
+  const besideProofs = plan ? (Number.isInteger(plan.beside) && plan.beside > 0 ? plan.beside : 0) : besidePair() ? 1 : 0;
+  if (besideProofs) {
+    const all = (coreHold && coreHold.limit.cores) || machineCores();
+    const share = shareCores(all, besideProofs);
+    const memory = plan ? memoryCheck({ cwd: repo, freeMb: freeMemoryMb() }) : coreHold.memory;
+    const why = !inCopies || breaks.some(b => b.single) ? 'its runs change the files of the work folder the suite reads'
+      : memory && memory.low ? `the free memory (${memory.freeMb} MB) is under the floor of ${memory.floorMb} MB`
+        : !share ? `${all} core(s) cannot be split between the two`
+          : !countsFor(command, share.proof) ? 'its test command takes no worker count Sanad knows' : '';
+    // 2026-12-22 (third read of 1.6.5): with fewer cores than runs, the round's proofs there each took every core at once. They
+    // take turns now, under that PC's own lock.
+    takesTurn = Boolean(plan) && !share && besideProofs > 1;
+    if (why) { leavePair(); say(besideNoLine(why)); }
+    else {
+      besideCores = share.proof;
+      if (parallel > besideCores) { parallel = besideCores; widthHeld = true; }
+      say(besideLine(share, all));
+    }
   }
   // 2026-12-12 (owner, PR 2 items 1 and 10, D1: "one heavy job at a time"): a proof that runs on this PC, --warm and one
   // --break included, holds this PC alone (test-machine-lock.mjs THIS_PC) before its first copy, build or run, and until it
   // ends: it waits while the suite or another proof runs here, and they wait for it. A --warm started at the plan stop thus
   // ends before the proof takes its copies, so the proof finds them built. Held before the env file is read, so every
-  // process the proof starts inherits the holder and never waits for it. A plan sent by the other PC runs as before.
-  if (!plan) {
-    const heldHere = await holdTestMachine(THIS_PC, 'proof', 'red-proof', { say, alone: true });
+  // process the proof starts inherits the holder and never waits for it. A plan sent by the other PC runs as before, unless
+  // it takes turns with the other proofs of its round (takesTurn; the PC that asked waits that much longer, runRemote).
+  if (!plan || takesTurn) {
+    const heldHere = await holdTestMachine(THIS_PC, 'proof', 'red-proof', { say, alone: true, ...(takesTurn ? { waitMs: 6 * 60 * 60 * 1000 } : {}) });
     if (!heldHere) { say('RED-PROOF: this PC stayed busy with another heavy job (a proof or a test run); nothing ran. Run it again when that job ends.'); process.exit(2); }
+    askAgain();
   }
 
   // The env file's variables for every run, read where the tests run. Only the names are shown.
@@ -2693,8 +3015,37 @@ async function main() {
       process.exit(2);
     }
     refuseLong(remoteCmd);
+    // 2026-12-22 (review of 1.6.5): the old versions of the fix files go with the plan, not with the copy that is checked, and --old
+    // may name a branch no check reads. The same check reads the very bytes that are packed, before anything is sent.
+    const packed = !hasOld ? [] : oldRun.map(f => ({ file: f, body: oldBodies.get(f) }));
+    if (hasOld) {
+      const check = await remoteTool('send-check.mjs');
+      const why = check ? check.whyOldFiles(repo, { commit: oldSha, files: packed.filter(p => p.body), project: pc.project }) : 'the old versions of its files could not be checked';
+      if (why) {
+        say(`RED-PROOF: HERE — this proof is not sent to ${remoteHost}: ${why}; run on this PC.`);
+        state.placed = `this PC — ${remoteHost} was not used: ${why}`;
+        return RUN_HERE;
+      }
+    }
+    // 2026-12-22 (review of 1.6.5): the database there is started for a task, and recorded under it (remote-preflight.sh --db). A
+    // session with no task has none, so its .NET proof ended "not ready" beside a healthy database: it runs here instead.
+    // (Loaded here only: this file also runs alone on the second PC.)
+    if (dotnetRun && !warm && gitText(['config', '--get', 'sanad.remoteDbContainer'])) {
+      const services = await import(new URL('../../../scripts/remote/remote-services.mjs', import.meta.url));
+      let task = true;
+      try { services.taskOf(repo); } catch { task = false; }
+      if (!task) {
+        state.placed = 'this PC — no task, so the database there cannot be started for this proof';
+        say(`RED-PROOF: PLACED: ${state.placed}`);
+        return RUN_HERE;
+      }
+    }
     // 2026-12-16 (owner, family 54): the proof itself chooses where it runs, before it holds or syncs the second PC
     // (place-run.mjs placeRun, measured load of both PCs). Placed here, it runs as one the second PC did not answer.
+    // 2026-12-22 (owner, 1.6.5: "Write the machine's address nowhere"): ssh and scp name it in their messages; the lines and
+    // the log of this proof hold the machine's name instead.
+    const addresses = savedAddresses(repo), before = hide;
+    if (addresses.length) hide = (text) => withoutAddress(before(text), remoteHost, addresses);
     const place = await placeRun({ host: remoteHost, sshArgs: ['-o', 'BatchMode=yes', remoteHost], windows, cwd: repo, say: (l) => say(`RED-PROOF: ${l}`) });
     state.placed = place.line;
     say(`RED-PROOF: PLACED: ${place.line}`);
@@ -2711,12 +3062,19 @@ async function main() {
     // out stops the proof (exit 2); it never runs beside the other run.
     const heldMachine = await holdTestMachine(remoteHost, 'proof', 'red-proof', { say });
     if (!heldMachine) process.exit(2);
+    askAgain();
     const dbContainer = gitText(['config', '--get', 'sanad.remoteDbContainer']);
     const watchDb = dotnetRun && !warm && Boolean(dbContainer);
     // 2026-12-16 (Codex review PR 113, family 17: B13): the sync starts the second PC's services and holds them for the
     // run's own upper limit in minutes (the sync's limit and the longest wait for the result, every break counted, as no
     // break is dropped yet), not remote-sync.sh's default of 120: a longer proof lost its database, a shorter one held it.
-    const holdMinutes = remoteHoldMinutes(timeoutMin, (hasOld ? 1 : 0) + breaks.length + (green ? (watchDb ? 2 : 1) : 0) + (warm ? 1 : 0));
+    // 2026-12-22 (Codex review of 1.6.5, A11): its runs again counted too, as the wait below counts them (runsWithRetries).
+    const startWide = planWidth || typedWidth || defaultWidth;
+    // 2026-12-22 (third read of 1.6.5): and the runs of the named tests alone (selectionCount). The proofs of
+    // one round may take turns there (takesTurn), so each waits for all of them.
+    const covered = (testFiles || []).flatMap(f => { try { return testSpans(textAt(f), f); } catch { return []; } });
+    const longest = (sent) => (besidePair() ? besidePair().n : 1) * runsWithRetries((hasOld ? 1 : 0) + sent.length + selectionCount(sent, covered, startWide) + (green ? (watchDb ? 2 : 1) : 0) + (warm ? 1 : 0), startWide);
+    const holdMinutes = remoteHoldMinutes(timeoutMin, longest(breaks));
     // 2026-11-20: the database starts beside the compile check and the first green run.
     // Round 2 (families 16/17: B18, F27): the check holds what it starts for this proof's own minutes (--hold), so the
     // sync's hold no longer depends on which of the two records the service first. Its receipt is its exit code alone
@@ -2750,6 +3108,15 @@ async function main() {
       heldMachine();
       return RUN_HERE;
     }
+    // 2026-12-22 (owner, 1.6.5): the copy itself is checked for secrets and for whose clone it goes to, so its "no" can come
+    // after this proof chose the second PC. Nothing was sent: the proof runs here, and one line says why.
+    const refused = sync.status === 3 ? /^NO-REMOTE: (.*)$/m.exec(syncOut) : null;
+    if (refused) {
+      say(`RED-PROOF: HERE — ${refused[1].trim()}`);
+      state.placed = `this PC — ${remoteHost} was not used: ${refused[1].trim()}`;
+      heldMachine();
+      return RUN_HERE;
+    }
     const synced = SYNCED_PROOF.exec(syncOut);
     // The proof runs where the sync put the code: a sync of before (2026-12-06: the installer's own end-to-end run of a
     // new proof uses the live sync) puts it in the clone, not in the task folder.
@@ -2757,10 +3124,12 @@ async function main() {
     if (synced && syncedDir) { remoteCmd = remoteIn(syncedDir); refuseLong(remoteCmd); }
     if (synced) state.testedTree = synced[2];
     if (!synced) { say('RED-PROOF: the test machine was not synced — ' + (syncOut.split(/\r?\n/).find(l => /REMOTE SERVICES|NO-REMOTE|REMOTE-DIRTY|FAILED|fatal|error/i.test(l)) || 'no SYNCED line')); process.exit(2); }
+    // 2026-12-22 (third review of 1.6.5): a stand-in sync says SYNCED, and the ssh and scp below were the real ones of this PC.
+    if (realSshInTest({ copies: true })) { say('RED-PROOF: SETUP ✗ — a test run never reaches the real second PC: ssh and scp must be stand-ins in the temp folder. Nothing ran there.'); process.exit(2); }
     // The address remote-sync reached when the machine's name did not answer (its VIA line).
-    const via = /^VIA (\S+)/m.exec(syncOut);
-    const viaOpt = via ? ['-o', 'HostName=' + via[1]] : [];
-    say(`RED-PROOF: on ${remoteHost}${via ? ' at ' + via[1] : ''} (${synced[1].slice(0, 12)})`);
+    const via = syncedVia(syncOut, repo);
+    const viaOpt = via ? ['-o', 'HostName=' + via] : [];
+    say(`RED-PROOF: on ${remoteHost}${via ? ' at its saved address' : ''} (${synced[1].slice(0, 12)})`);
     // The log names the tree the sync sent: the one the runs there test.
     if (state.logPath) state.head = stamp(synced[2]);
     // The record is about this machine's code: its tree now (built the way the sync builds the tree it sends) must
@@ -2814,7 +3183,11 @@ async function main() {
         resumedBreaks: breaks.filter((_, i) => !sendIdx.includes(i)).map(({ name, mustFail }) => ({ name, mustFail })),
       } : {}),
       ...(watchDb ? { watchDb: true } : {}),
-      old: hasOld ? oldRun.map(f => { try { return { file: f, content64: git('show', `${oldRef}:${f}`).toString('base64') }; } catch { return { file: f, content64: null }; } }) : [],
+      // 2026-12-21 (owner, 1.6.5 item 2 (c)): the saved width starts the runs there (a typed --parallel goes as itself).
+      ...(planWidth ? { width: planWidth } : {}),
+      // 2026-12-22 (1.6.5 addition U): the suite starts beside it there: how many proofs share the cores with it.
+      ...(besidePair() ? { beside: besidePair().n } : {}),
+      old: packed.map(({ file, body }) => ({ file, content64: body && body.toString('base64') })),
     }));
     const here = path.dirname(fileURLToPath(import.meta.url));
     const scripts = proofScripts(here);
@@ -2827,15 +3200,16 @@ async function main() {
     if (scp.status !== 0) { say('RED-PROOF: could not copy the proof to the test machine — ' + ((scp.stderr || '').trim().split(/\r?\n/).pop() || 'scp failed')); process.exit(2); }
     // Each line as it comes, so a long proof is never silent. The runs there stop at their own limit;
     // this wait is the backstop for a lost connection.
-    const runs = (hasOld ? 1 : 0) + sendBreaks.length + (green ? (watchDb ? 2 : 1) : 0) + (warm ? 1 : 0);
-    const waitMin = remoteWaitMinutes(timeoutMin, runs);
+    // 2026-12-21 (owner, 1.6.5 item 2 (b)): a run that did not finish side by side runs again there at half the width, down to
+    // one: the backstop counts each such pass (runsWithRetries, as the hold of the services above).
+    const waitMin = remoteWaitMinutes(timeoutMin, longest(sendBreaks));
     // The proof is sent: its runs start there now (2026-11-17, see proofStarts).
     proofStarts();
     // The failing tests of each caught break, as the test machine's runner named them (its RED-PROOF-CAUGHT lines).
     const sentCaught = [];
     // Round 3 (Codex fred red-proof:2635): no skip receipt (RED-PROOF-GREENSKIP) from the green run is no "0 skipped":
     // skipText() is then null, and every new test reads not green there (skippedOnFix 'unsent').
-    let sentOldRed = null, sentSkips = null, reportedCaught = 0, sawGreen = false;
+    let sentOldRed = null, sentSkips = null, reportedCaught = 0, sawGreen = false, sentWidth = 0;
     const skipText = () => (sentSkips === null ? null : sentSkips.join('\n'));
     let dbUnavailable;
     // Round 3: the machine's own PROVED line waits for the database check's end; a failed check drops it (ENVIRONMENT ✗).
@@ -2856,7 +3230,10 @@ async function main() {
           return;
         }
         const oldNames = readOldRedLine(l);
-        if (oldNames) { sentOldRed = oldNames; return; }
+        if (oldNames) { sentOldRed = oldNames; state.oldAsserts = readOldRedLine(l, 'asserts'); return; }
+        // 2026-12-21 (owner, 1.6.5 item 2 (c)): the width the test machine's runs finished clean with, saved below.
+        const cleanThere = readWidthLine(l);
+        if (cleanThere) { sentWidth = cleanThere; return; }
         const skipsSent = readGreenSkipLine(l);
         if (skipsSent) { sentSkips = skipsSent; return; }
         // The passing run's line: its fact is saved now, under the code id taken before the sync (2026-11-20, V1).
@@ -2873,7 +3250,7 @@ async function main() {
           if (keepsRecord && !partial && proof.code && !proof.why && breaks[sent.i] && !breaks[sent.i].single) {
             try {
               const b = breaks[sent.i];
-              const sp = (testFiles || []).flatMap(f => { try { return testSpans(textAt(f), f); } catch { return []; } });
+              const sp = (testFiles || []).flatMap(f => { try { return withSuites(testSpans(textAt(f), f), textAt(f), f); } catch { return []; } });
               const by = caughtTests(b.mustFail, sent.failed, namePairs(), sp);
               writeBreakResult(repo, proof.key, b, { state: 'caught', tree: proof.code, run: remoteRun, ms: null, caught: by, loads: loadsOf(sent.loads, by.map((t) => t.file)) });
             } catch { /* not saved: the end of the proof still records it */ }
@@ -2924,6 +3301,7 @@ async function main() {
     if (!dbFailed) heldProved.forEach(say);
     if (dbVerdict) say(dbVerdict);
     if (status === 4) say(remoteDown);
+    if (sentWidth && !typedWidth) await saveWidth(repo, widthOf(remoteHost), sentWidth);
     // A machine or database stop (exit 6) says nothing about the code: what this run saved is taken back, as the local path does.
     if (status === 6 && (keepsRecord || keepsFacts)) { try { takeBackRun(repo, remoteRun); } catch { /* an entry's tree still voids it after any edit */ } }
     if (r.error) say('RED-PROOF: could not start ssh — ' + r.error.message);
@@ -2981,7 +3359,7 @@ async function main() {
     if (status === 0 && keepsRecord && !partial && !oneRun && !redCheck && opts.includes('--strict-tests')) {
       const red = sentOldRed ? redOldMatches(newTests || [], sentOldRed, { cwd: recordCwd, roots: [] }) : [];
       // Only the tests this command runs, as the local path reads them (judgedTests; second read of PR 118).
-      const open = (judgedTests(newTests) || []).filter((t) => !red.includes(t) && !breaks.some((b) => namedBy(b.mustFail, t)));
+      const open = (judgedTests(newTests) || []).filter((t) => !red.includes(t) && !breaks.some((b) => partsName(b.mustFail, t)));
       for (const t of open) say(`  TEST NOT PROVEN ✗ ${String(t.titles[t.titles.length - 1])}: it has no failing test result on the old code and no caught break names it; add a break whose mustFail names it`);
       if (open.length) {
         try { takeBackRun(repo, remoteRun); } catch { /* an entry's tree still voids it after any edit */ }
@@ -3024,7 +3402,7 @@ async function main() {
       else {
         // The names the test machine's runner printed, matched to the tests this machine's test files declare.
         const pairsHere = namePairs();
-        const spansHere = (testFiles || []).flatMap(f => { try { return testSpans(textAt(f), f); } catch { return []; } });
+        const spansHere = (testFiles || []).flatMap(f => { try { return withSuites(testSpans(textAt(f), f), textAt(f), f); } catch { return []; } });
         record(targets, [...sentCaught.flatMap(c => (breaks[c.i] && !breaks[c.i].single
           ? caughtTests(breaks[c.i].mustFail, c.failed, pairsHere, spansHere).map(t => ({ ...t, by: String(breaks[c.i].name) })) : [])), ...droppedCaught], { remote: remoteHost });
         // With no break sent, the test machine had no proof to name: this machine says the verdict.
@@ -3151,21 +3529,68 @@ async function main() {
   // The command for one break (2026-11-19): only the tests its mustFail names, built on the machine that runs it.
   // The passing run and the old-code run keep the full command. A narrowed run that ran no test runs once more in
   // full. Any doubt gives the full command (selectCommand). The record key stays the full command.
-  async function runForJob(job, cwd, env, control = null) {
-    let cmd = command;
-    if (job && job.kind === 'break' && !job.b.single) {
-      try { const sel = selectCommand(command, job.b.mustFail, selectable, { cwd: path.relative(repo, cwdHere) }); if (sel.narrowed && Array.isArray(sel.command)) cmd = sel.command; } catch { cmd = command; }
-    }
+  // 2026-12-22 (third read of 1.6.5: a named test that needs what an earlier test prepares failed when it ran alone, break or
+  // no break, and that failure was counted as a caught break; green only ever ran the full command): the selection first runs
+  // on the unchanged code (breakCommand). Only one that passes there is used; every other break runs the full command. A
+  // selection of xUnit tests alone needs no such run (xunitAlone).
+  // 2026-12-23 (fourth read of 1.6.5: the selection passed in the copy where green had just run, on a file git ignores that an
+  // earlier test had left there; its break ran in another copy, without that file, and its failure counted as caught): the
+  // answer holds only for the place where the selection ran. The first break of a selection in a copy (or the work folder)
+  // runs it there right before; later breaks of the same selection there use that answer. A copy that is dropped forgets its own.
+  // 2026-12-23 (last read of 1.6.5: a named test passed alone and left a file that made its next run fail, so the break after
+  // it counted as caught): it runs there twice in a row, and only when both pass is it used there.
+  const provedAlone = new Map();   // a copy or the work folder → Map(the command that ran there, as JSON → whether it passed)
+  function selectionOf(b, tests = selectable) {
+    if (b.single) return null;
+    try { const sel = selectCommand(command, b.mustFail, tests, { cwd: path.relative(repo, cwdHere) }); return sel.narrowed && Array.isArray(sel.command) ? sel.command : null; } catch { return null; }
+  }
+  // `tests` is what selectionOf reads, so the tests a break names here are the ones its selection was made from.
+  function needsNoRun(b, tests = selectable) { return xunitAlone(repo, tests.filter((d) => partsName(b.mustFail, d)), textAt); }
+  // The most runs breakCommand adds for `list`: two for each selection in each of `copies`, never more than two per break.
+  function selectionCount(list, tests, copies) {
+    const need = list.filter((b) => !needsNoRun(b, tests)).map((b) => selectionOf(b, tests)).filter(Boolean).map((c) => JSON.stringify(c));
+    return 2 * Math.min(need.length, new Set(need).size * copies);
+  }
+  // The command `job` runs in `place`. `runHere` runs a command there on the unchanged code; `ready` is what the one .NET
+  // build makes of a command (its answers are its own: a selection that built for itself ran on other output).
+  let aloneRuns = 0, alonePassed = 0;
+  async function breakCommand(job, place, runHere, ready = (argv) => argv) {
+    const selected = job.kind === 'break' ? selectionOf(job.b) : null;
+    if (!selected) return command;
+    if (needsNoRun(job.b)) return selected;
+    const argv = ready(selected), key = JSON.stringify(argv), known = provedAlone.get(place)?.get(key);
+    if (known !== undefined) return known ? selected : command;
+    const passes = (x) => !runFailed(x) && !ranNoTest(x);
+    let r = await runHere(argv);
+    if (passes(r)) r = await runHere(argv);
+    const passed = passes(r);
+    // Looked up again: a run that did not finish dropped its copy, and the copy's answers with it.
+    if (!provedAlone.has(place)) provedAlone.set(place, new Map());
+    provedAlone.get(place).set(key, passed);
+    aloneRuns++;
+    if (passed) alonePassed++;
+    else logs.push(`===== the named tests alone, no break: ${job.label} =====\n${hide((r.stdout || '') + (r.stderr || ''))}`);
+    return passed ? selected : command;
+  }
+  function sayAlone() {
+    if (aloneRuns) say(`RED-PROOF: the named tests alone, with no break: ${alonePassed} of ${aloneRuns} selection(s) pass${alonePassed < aloneRuns ? '; the breaks of the other(s) run the full command' : ''}`);
+    aloneRuns = alonePassed = 0;
+  }
+  // `cmd` is what breakCommand gave for this job, here.
+  async function runForJob(job, cwd, env, control = null, cmd = command) {
     // 2026-12-20 (Codex attack on PR 117): a break's own Node run notes the files each test process loaded, broken code and
     // all (NODE_V8_COVERAGE, as evidence.mjs does for a suite). carriedOver reads them; without them the break runs again.
     let seen = '';
     if (job && job.kind === 'break' && !job.b.single && !env.NODE_V8_COVERAGE && /^(?:node|npm|npx|pnpm|yarn)(?:\.(?:exe|cmd))?$/i.test(path.basename(String(command[0])))) {
       try { seen = loadsFolder(); env = { ...env, NODE_V8_COVERAGE: seen }; } catch { seen = ''; }
     }
-    let r = await runProcess(cmd, cwd, env, control);
+    let r = await runLikeGreen(cmd, cwd, env, control);
     // 2026-11-19: a narrowed run that missed a failure the break names is judged only after the full command ran once.
     // 2026-12-13 (Codex re-check r2, PR 110 F1): a narrowed command too long for cmd.exe runs the full command instead.
-    if (cmd !== command && (ranNoTest(r) || r.error?.code === 'E2BIG' || (!r.timedOut && !r.error && breakState(job.b, r).state === 'not-caught'))) r = await runProcess(command, cwd, env, control);
+    // 2026-12-22 (third read of 1.6.5: a ReferenceError the named test meets only without an earlier test's preparation read
+    // as an invalid break): any narrowed result but "caught" is judged by the full command. A run stopped at its limit is no
+    // judgement: it stays a time-out, and runs again when others ran beside it (narrowAfterLate).
+    if (cmd !== command && (ranNoTest(r) || r.error?.code === 'E2BIG' || (!r.timedOut && !r.error && breakState(job.b, r).state !== 'caught'))) r = await runLikeGreen(command, cwd, env, control);
     if (seen) {
       try { r.loads = readLoads(path.resolve(cwd, path.relative(cwdHere, repo)), seen, repo); } catch { /* not known: the break runs again after a later fix */ }
       try { fs.rmSync(seen, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); } catch { /* this run's own temp folder */ }
@@ -3190,7 +3615,7 @@ async function main() {
       });
     }
   }
-  async function swapRun(changes, job = null) {
+  async function swapRun(changes, job = null, cmd = command) {
     guardStops();
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'red-proof-'));
     const manifest = { repo, v: 2, files: [] };
@@ -3221,7 +3646,7 @@ async function main() {
         manifest.files[i].wrote = next === null ? null : sha(Buffer.from(next));
         fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify(manifest, null, 2));
       });
-      result = await runForJob(job, cwdHere, runEnv);
+      result = await runForJob(job, cwdHere, runEnv, null, cmd);
     } catch (e) {
       swapError = e;
     } finally {
@@ -3238,10 +3663,26 @@ async function main() {
   // 2026-12-16 (Codex review PR 113, family 12: C1): with the hold's worker count (coreHold.workers > 0), the command goes
   // through cores.mjs workerArgs first; its CORES line is said once per command shape.
   const workerLines = new Set();
+  // 2026-12-21 (owner, 1.6.5 item 2 (a)): "on the machine that really runs the copies (remote plan or local), each
+  // side-by-side run gets workers = floor(its cores / width), at least 1, through the existing workerArgs; no affinity is set
+  // on the test machine." The count was handed only on this PC and only when the hold asked for one (`if (!plan)`), so on the
+  // test machine every copy's test command ran with no count. The cores: on the test machine (a plan) all of its own, read
+  // there; on this PC the hold's number (all of them when nothing is held); under the memory floor one worker, as before.
+  // `parallel` is the width now: a run again at half the width (item 2 (b)) gets the larger count.
+  // 2026-12-22 (Codex review of 1.6.5, A10): `atOnce` is how many runs really go side by side in this pass (runParallel; 0:
+  // not known yet, so `parallel`): with 8 copies and two runs left to do, each gets half the cores, not an eighth.
+  let atOnce = 0;
+  // 2026-12-22 (third read of 1.6.5, A5): the uncommitted files the copies get, as they were when the runs started: the tree
+  // under test, read once for every pass, and each such file's hash (null: deleted). Not set where one commit is run.
+  let startTree = null, startInputs = null;
+  function runWorkers() {
+    if (coreHold && coreHold.memory && coreHold.memory.low) return 1;
+    const cores = besideCores || (plan || !coreHold || coreHold.held === 'none' ? machineCores() : coreHold.limit.cores);
+    return workersPerRun(cores, inCopies ? atOnce || parallel : 1);
+  }
   function withWorkers(argv) {
-    if (!coreHold || !(coreHold.workers > 0)) return argv;
     // Round 2 (family 12: C16): the copies that run side by side share the count; each gets its part, at least 1.
-    const planned = workerArgs(argv, Math.max(1, Math.floor(coreHold.workers / (inCopies ? parallel : 1))), { held: coreHold.held });
+    const planned = workerArgs(argv, runWorkers(), { held: coreHold ? coreHold.held : 'none' });
     if (!workerLines.has(planned.line)) { workerLines.add(planned.line); say(`RED-PROOF: ${planned.line}`); }
     return planned.flag ? planned.argv : argv;
   }
@@ -3335,7 +3776,7 @@ async function main() {
       finish(3);
     }
   }
-  function showWhy(r) { for (const w of r.why.slice(0, 12)) say(`  ${w.kind === 'assert' ? '✓ assert' : w.kind === 'setup' ? '✗ setup ' : w.kind === 'env' ? '✗ env   ' : w.kind === 'missing' ? '? missing' : w.kind === 'unrun' ? '- not run' : '? other '}  ${w.name}${w.why ? ' — ' + w.why : ''}`); }
+  function showWhy(r) { for (const w of r.why.slice(0, WHY_SHOWN)) say(`  ${w.kind === 'assert' ? '✓ assert' : w.kind === 'setup' ? '✗ setup ' : w.kind === 'env' ? '✗ env   ' : w.kind === 'missing' ? '? missing' : w.kind === 'unrun' ? '- not run' : '? other '}  ${w.name}${w.why ? ' — ' + w.why : ''}`); }
 
   // The DisplayName ↔ method pairs of the C# files that hold a mustFail part (see survivors).
   function namePairs() {
@@ -3367,7 +3808,9 @@ async function main() {
       try { syncCopy(copy, tree.head, tree.dirty, tree.commonDir); }
       catch (e) { return `  copy ${k}: could not prepare — ${e.message}`; }
       if (!check) return `  copy ${k}: ready (${secs()})`;
-      const r = await runProcess(check, path.join(copy, cwdRel), copyRunEnv(command, runEnv));
+      // 2026-12-21 (owner, 1.6.5 item 11): the first copy builds with the analyzers, as green runs there; the others
+      // without, as the break and old-code runs there do (copyRunEnv), so the proof's builds recompile nothing new.
+      const r = await runProcess(check, path.join(copy, cwdRel), copyRunEnv(command, runEnv, process.platform, { red: k > 0 }));
       logs.push(`===== warm copy ${k} =====\n${hide((r.stdout || '') + (r.stderr || ''))}`);
       if (r.timedOut || r.error) { try { dropCopy(copy); } catch { /* the next sync clones it again */ } }
       // Only a build that ended with exit 0 marks the copy built (2026-11-19: a failed build marked it too).
@@ -3384,12 +3827,12 @@ async function main() {
   // is matched against the tests the changed test files declare (survivors).
   const pairs = namePairs();
   const titleFiles = (Array.isArray(plan?.testFiles) ? plan.testFiles : testFiles) || [];
-  // 2026-12-15 (owner, 1.5.0 item 21): a Python test file's tests too (pythonTests), so a break's mustFail part names each of them.
-  const declared = titleFiles.flatMap(f => { try { return PY_FILE.test(f) ? pythonTests(textAt(f), f) : declaredTests(textAt(f), f); } catch { return []; } });
+  const judged = titleFiles.flatMap(f => { try { return [judgedAgainst(textAt(f), f)]; } catch { return []; } });
+  const declared = judged.flatMap(j => j.declared), everyTest = judged.flatMap(j => j.every);
   // The tests each caught break made fail (2026-11-17, see caughtTests): here they go into the proof record. On the
   // test machine each caught break says the failing tests as its runner named them (caughtLine; an env value in a
   // name is hidden first), and the machine that asked matches them to its own test files.
-  const spans = plan ? [] : titleFiles.flatMap(f => { try { return testSpans(textAt(f), f); } catch { return []; } });
+  const spans = plan ? [] : titleFiles.flatMap(f => { try { return withSuites(testSpans(textAt(f), f), textAt(f), f); } catch { return []; } });
   // The test spans of every covered file, also on the test machine, for the narrowed run (selectCommand, 2026-11-19).
   const selectable = (() => { const all = titleFiles.flatMap(f => { try { return testSpans(textAt(f), f); } catch { return []; } }); return all.length ? all : declared; })();
   // The classes of every C# test file read, also one with no test of its own (a derived class), for the base map.
@@ -3416,7 +3859,7 @@ async function main() {
     const r = { output, code: res.status, why: res.status !== 0 ? failureReasons(output) : [] };
     if (r.code !== 0 && environmentFailure(r)) return { state: 'machine', why: r.why };
     if (r.code !== 0 && breakInvalid(r)) return { state: 'invalid', why: r.why };
-    return { state: r.code !== 0 && !survivors(b.mustFail, r.why, pairs, declared, fileClasses).length ? 'caught' : 'not-caught', why: r.why };
+    return { state: r.code !== 0 && !survivors(b.mustFail, r.why, pairs, declared, fileClasses, everyTest).length ? 'caught' : 'not-caught', why: r.why };
   }
   function saveBreak(i, state, why = [], ms = null, loads = null) {
     if (plan || !keepsRecord || !saveTree) return;
@@ -3463,7 +3906,7 @@ async function main() {
   const jobs = [];
   if (hasOld) jobs.push({ kind: 'old', label: 'old code', changes: oldPlan
     ? oldPlan.map(o => ({ file: o.file, content: () => (o.content64 == null ? null : Buffer.from(o.content64, 'base64')) }))
-    : oldRun.map(file => ({ file, content: () => { try { return git('show', `${oldRef}:${file}`); } catch { return null; } } })) });
+    : oldRun.map(file => ({ file, content: () => oldBodies.get(file) })) });
   // A break that would change nothing in the file the run sees (its text not there once, or the same text)
   // is not run: its result says so (`noop`), and it reads BREAK INVALID (2026-11-12, S6).
   const breakContent = (b) => (target) => {
@@ -3515,9 +3958,14 @@ async function main() {
       process.stdout.write(`RED-PROOF-DB-${when}: ready?\n`);
     });
   }
+  // 2026-12-22 (Codex review of 1.6.5, A9): the machine that asked answers WAIT once and closes this input, so a "ready" is
+  // kept for the runs again (narrowAfterLate): asked a second time, a proof without green stopped as "database not ready".
+  let dbSaidReady = false;
   async function waitForDb() {
+    if (dbSaidReady) return true;
     say('RED-PROOF: waiting for the database before judging the proof.');
-    return (await askDb('WAIT')) === 'ready';
+    dbSaidReady = (await askDb('WAIT')) === 'ready';
+    return dbSaidReady;
   }
   // 2026-11-20: green runs while the database still starts, and counts when no test was left out for it.
   // Round 2 (owner: "never read 0 skipped from printed output"): that is read from dotnet test's own TRX report (vstest's
@@ -3528,23 +3976,53 @@ async function main() {
   async function runGreen(cwd, env, control) {
     const readiness = plan?.watchDb ? await askDb('START') : 'ready';
     if (readiness !== 'ready' && readiness !== 'pending') throw new Error('no database status from the machine that started the proof');
-    if (readiness === 'ready') return runProcess(command, cwd, env, control);
-    const trx = withTrx(command);
-    const result = await runProcess(trx ? trx.argv : command, cwd, env, control);
-    const clean = trx && !runFailed(result) && !ranNoTest(result) && trxAllPassed(trx.dir);
-    if (trx) { try { fs.rmSync(trx.dir, { recursive: true, force: true }); } catch { /* the test machine's temp folder */ } }
-    if (clean) return result;
+    const run = async () => { const r = await runNamed(command, cwd, env, control); freshResults = Boolean(r.fresh); return r; };
+    if (readiness === 'ready') return run();
+    const result = await run();
+    if (result.allPassed && !runFailed(result) && !ranNoTest(result)) return result;
     logs.push(`===== green before database was ready =====\n${hide((result.stdout || '') + (result.stderr || ''))}`);
     if (!(await waitForDb())) return { ...result, dbBlocked: true };
     if (cwd === cwdHere) ensureSyncedCommit();
     say('RED-PROOF: the database is ready; running green again.');
-    return runProcess(command, cwd, env, control);
+    return run();
+  }
+  // A run of the whole command that also gives `tests`, the name and outcome of each test from its TRX reports ('' when not
+  // known), and `allPassed`. The one build (item T) counts only where it runs the very same tests as green. A runner that
+  // refuses the logger for certain (refusedTrx) runs once without it. `fresh`: the result is of the run with the reports.
+  async function runNamed(argv, cwd, env, control) {
+    const trx = withTrx(argv);
+    if (!trx) return runProcess(argv, cwd, env, control);
+    let r = await runProcess(trx.argv, cwd, env, control);
+    const tests = testsRan(trx.dir), allPassed = trxAllPassed(trx.dir);
+    try { fs.rmSync(trx.dir, { recursive: true, force: true }); } catch { /* the test machine's temp folder */ }
+    const refused = !tests && refusedTrx(r);
+    if (refused) r = await runProcess(argv, cwd, env, control);
+    return { ...r, tests, allPassed, fresh: !refused };
+  }
+  // 2026-12-23 (last read of 1.6.5: green had a fresh results folder, the old code the project's own; a test that found an old
+  // file there failed on the old code only, and that counted as red): the old code, the breaks and their named tests alone
+  // run as green did, with the same report options and a fresh folder each; without them where green ran without them.
+  let freshResults = false;
+  async function runLikeGreen(argv, cwd, env, control) {
+    const trx = freshResults ? withTrx(argv) : null;
+    if (!trx) return runProcess(argv, cwd, env, control);
+    try { return await runProcess(trx.argv, cwd, env, control); } finally {
+      try { fs.rmSync(trx.dir, { recursive: true, force: true }); } catch { /* the test machine's temp folder */ }
+    }
   }
   let results;
+  // The kept copies the first side-by-side pass used: a run again at half the width (item 2 (b)) runs in them.
+  let copiesInUse = [];
+  // The code id the runs in the copies must still find at their end (codeMoved); '' on the test machine, which runs one commit.
+  const startCode = plan ? '' : saveTree || codeFingerprint(repo);
+  // The copy that keeps the code analyzers (item 11): the first copy of the first pass, where green runs.
+  let firstCopy = null;
   // Round 3 (Codex fred red-proof:3106): one --break runs in the working folder only when no --parallel above 1 asks for
   // copies; asked for, it runs in a kept copy as every other proof does.
-  if (inCopies && (!breaks.some(b => b.single) || Boolean(opt('--parallel')))) results = await runParallel(jobs);
-  else {
+  if (inCopies && (!breaks.some(b => b.single) || Boolean(opt('--parallel')))) {
+    results = await runParallel(jobs);
+    await narrowAfterLate(jobs, results);
+  } else {
     // The working folder must be the commit the sync made (2026-11-12, S3): another sync may have moved it.
     ensureSyncedCommit();
     await compileCheck(cwdHere);
@@ -3563,12 +4041,16 @@ async function main() {
       for (let i = 0; i < jobs.length; i++) {
         if (i === greenAt) continue;
         if (jobs[i].resumed) { results[i] = { status: 0, stdout: '', stderr: '', resumed: true }; continue; }
+        const cmd = await breakCommand(jobs[i], cwdHere, (argv) => runLikeGreen(argv, cwdHere));
         const t0 = Date.now();
-        const result = await swapRun(jobs[i].changes, jobs[i]);
+        const result = await swapRun(jobs[i].changes, jobs[i], cmd);
+        // A5, as in the copies: a result is saved only for the code the proof started on.
+        if (saveTree && codeMoved()) stopMoved();
         results[i] = result;
         const tail = judgeNow(jobs[i], result, Date.now() - t0);
         if (tail) say(`  ran ${jobs[i].label}: caught${tail}`);
       }
+      sayAlone();
     }
   }
   if (results[greenAt]?.dbBlocked) finish(6);
@@ -3609,18 +4091,73 @@ async function main() {
     };
   }
 
-  async function runParallel(list) {
-    const { dirty, head, commonDir } = treeUnderTest();
+  // 2026-12-21 (owner, 1.6.5 item 2 (b)): "a run that hits the time limit, or is stopped as stuck, while more than one run was
+  // side by side, is run again by the tool at half the width before any verdict; only a time-out at width 1 is TIMEOUT."
+  // The runs that did not finish while another ran beside them (`side` above 1) run again in the copies this proof holds,
+  // at half the width, with the larger worker count that width gives (runWorkers), until none is left or the width is 1.
+  // Their results replace the first ones; the verdict below reads only the last. The width all runs finished clean with is
+  // saved for the next proof of this command (item 2 (c)); the test machine says it to the PC that asked (widthLine).
+  // 2026-12-22 (Codex review of 1.6.5, A10): half of the runs that really went side by side (`side`, measured), not of the
+  // copies held: with 8 copies, six breaks resumed and two runs left, half of 8 ran the same two together again. A first
+  // pass that had fewer runs than the width it was given shows nothing about that width, so it saves none.
+  // 2026-12-22 (third read of 1.6.5, A10): the last pass again too: of eight runs one timed out and ran again alone, and
+  // four, a width that never ran, was saved.
+  async function narrowAfterLate(list, out) {
+    for (;;) {
+      const again = list.map((_, i) => i).filter((i) => out[i] && out[i].timedOut && (out[i].side || 1) > 1 && list[i].kind !== 'green');
+      if (!again.length) break;
+      const width = Math.max(1, Math.floor(Math.max(...again.map((i) => out[i].side)) / 2));
+      parallel = width;
+      say(`RED-PROOF: ${again.length} run(s) did not finish while others ran beside them; running ${again.length === 1 ? 'it' : 'them'} again, ${width} at a time, before any verdict`);
+      const next = await runParallel(again.map((i) => list[i]), copiesInUse);
+      again.forEach((i, k) => { out[i] = next[k]; });
+    }
+    if (out.some((r) => r && r.timedOut) || atOnce < parallel) return;
+    if (widthHeld) return;   // lowered for this run only: it says nothing about the width the next one can have
+    if (plan) process.stdout.write(widthLine(parallel) + '\n');
+    else if (!typedWidth) await saveWidth(repo, widthOf('here'), parallel);
+  }
+  // 2026-12-22 (Codex review of 1.6.5, A5): the runs here read the working folder, each when it starts, and its result is
+  // saved under the code id taken before the first run. A break that timed out on that code and was caught in its run again
+  // on edited code was saved, and proved, for the first code. So each run's result is judged and saved only when the code id
+  // at its end is still that one (documents do not count, codeFingerprint); else every run stops and nothing is kept. The
+  // test machine (a plan) runs one commit, never the folder. A code id git cannot give at the end counts as changed.
+  // 2026-12-22 (third read of 1.6.5): an edit that was put back before the run ended was not seen there, though the copy had
+  // it. So the files copied in are compared with those of the start too, before the break goes in (syncCopySteps).
+  function codeMoved() {
+    return Boolean(startCode) && (codeFingerprint(repo) || codeFingerprint(repo)) !== startCode;
+  }
+  function stopMoved() {
+    if (keepsRecord || keepsFacts) { try { takeBackRun(repo, runId); } catch { /* an entry's tree still voids it after any edit */ } }
+    say('RED-PROOF: NOT PROVED ✗ — a file changed while the proof ran, so its runs did not all test the same code. No result of this run is kept; run the proof again.');
+    finish(2);
+  }
+  async function runParallel(list, again = null) {
+    if (!startTree) {
+      startTree = treeUnderTest();
+      if (!plan) startInputs = new Map(startTree.dirty.map((f) => { try { return [f, sha(fs.readFileSync(path.join(repo, f)))]; } catch { return [f, null]; } }));
+      // The code id of the start is older than this reading: they must be one code before any run.
+      if (codeMoved()) stopMoved();
+    }
+    const { dirty, head, commonDir } = startTree;
     const modules = moduleFolders(repo);
     const cwdRel = path.relative(repo, cwdHere);
     const width = Math.min(parallel, list.length);
+    atOnce = width;   // the cold builds below; the runs' own number follows once the copies are known
     const dotnet = isDotnetCommand(command);
     const env = copyRunEnv(command, runEnv);
-    let slots = Array.from({ length: width }, () => takeSlot(dotnet));
-    runRoots.push(...slots);
-    if (compileCheckCommand(command)) {
+    // 2026-12-21 (owner, 1.6.5 item 11): "only for break runs and the old-code run". A copy builds with one analyzer
+    // setting only, or the next build there recompiles every project that depends on the change (about 67 s). So the
+    // first copy (the compile check's, where green runs) keeps the analyzers for every build in it, its break runs too;
+    // every other copy builds without them (its cold build and its runs). With one copy nothing changes.
+    const redEnv = copyRunEnv(command, runEnv, process.platform, { red: true });
+    const envIn = (copy) => (copy === firstCopy ? env : redEnv);
+    // A run again (item 2 (b)) takes the copies this proof already holds, the built ones first; it never takes new ones.
+    let slots = again ? [...again].sort((a, b) => Number(builtIn(b)) - Number(builtIn(a))).slice(0, Math.max(1, width)) : Array.from({ length: width }, () => takeSlot(dotnet));
+    if (!again) { runRoots.push(...slots); firstCopy = slots[0]; }
+    if (!again && compileCheckCommand(command)) {
       try { syncCopy(slots[0], head, dirty, commonDir); }
-      catch (e) { say('RED-PROOF: could not prepare a copy for the compile check — ' + e.message); finish(2); }
+      catch (e) { if (e.moved) stopMoved(); say('RED-PROOF: could not prepare a copy for the compile check — ' + e.message); finish(2); }
       await compileCheck(path.join(slots[0], cwdRel), env);
       markBuilt(slots[0]);
     }
@@ -3641,7 +4178,7 @@ async function main() {
         const why = await Promise.all(cold.map(async (c, k) => {
           try {
             syncCopy(c, head, dirty, commonDir);
-            const r = await runProcess(check, path.join(c, cwdRel), env);
+            const r = await runProcess(check, path.join(c, cwdRel), envIn(c));
             logs.push(`===== cold copy ${k} build =====\n${hide((r.stdout || '') + (r.stderr || ''))}`);
             if (r.timedOut || r.error) { try { dropCopy(c); } catch { /* the next sync clones it again */ } return r.timedOut ? 'the build ran past the time limit' : 'the build could not start'; }
             if (r.status !== 0) return `the build failed (exit ${r.status})`;
@@ -3654,13 +4191,16 @@ async function main() {
     }
     for (const c of sitOut) releaseSlot(c);
     slots = slots.filter(c => !sitOut.includes(c));
+    copiesInUse = again ? copiesInUse.filter(c => !sitOut.includes(c)) : slots;
+    // Green runs alone and a resumed break does not run: neither goes beside another run.
+    atOnce = Math.max(1, Math.min(slots.length, list.filter(j => j.kind !== 'green' && !j.resumed).length));
     if (!green && plan?.watchDb && !(await waitForDb())) finish(6);
     const out = new Array(list.length);
     let next = 0;
     // Green first, in the first copy (the one the compile check warmed); the other runs start when it
     // passes, and none starts when it fails.
     const order = [...list.keys()].sort((a, b) => Number(list[b].kind === 'green') - Number(list[a].kind === 'green'));
-    let releaseGreen = () => {}, stopped = false;
+    let releaseGreen = () => {}, stopped = false, moved = false;
     const greenGate = list.some(j => j.kind === 'green') ? new Promise(r => { releaseGreen = r; }) : null;
     say(`RED-PROOF: ${list.length} run(s), ${slots.length} at a time, each in its own copy${greenGate ? '; green first' : ''}` +
       (sitOut.length ? `; ${sitOut.length} cop${sitOut.length === 1 ? 'y' : 'ies'} sit out (${sitWhy.length ? [...new Set(sitWhy)].join('; ') : 'never built here, and no build command to build it'})` : ''));
@@ -3677,64 +4217,230 @@ async function main() {
     // minutes while its peers had each finished in about 4). Once two red runs have finished, a red run still
     // going at twice the slowest of them, and never under a fifth of the time limit, is stuck: it is stopped
     // like a run past the limit. The green run runs alone and has no peer: only the limit stops it.
-    const active = new Map(), peerMs = [];
+    // `peers`: the times of the finished runs of the same kind (a run on the one build is far shorter than one that builds).
+    const active = new Map(), peerMs = [], beside = new Set();
     const watch = setInterval(() => {
-      if (peerMs.length < STUCK_PEERS) return;
-      const stuckMs = Math.max(limitMs / 5, STUCK_FACTOR * Math.max(...peerMs));
-      if (stuckMs >= limitMs) return;
-      for (const [i, a] of active) if (a.control.stop && Date.now() - a.started > stuckMs) { a.control.stuckMs = stuckMs; active.delete(i); a.control.stop(); }
+      for (const [i, a] of active) {
+        if (a.peers.length < STUCK_PEERS) continue;
+        const stuckMs = Math.max(limitMs / 5, STUCK_FACTOR * Math.max(...a.peers));
+        if (stuckMs < limitMs && a.control.stop && Date.now() - a.started > stuckMs) { a.control.stuckMs = stuckMs; active.delete(i); a.control.stop(); }
+      }
     }, 500);
+    // One use of a copy: brought to the tree under test, `changes` written into it, `go` run in its folder, and put back.
+    async function inCopy(copy, changes, go) {
+      const links = [], saved = [];
+      let unsure = false, r;
+      try {
+        syncCopy(copy, head, dirty, commonDir);
+        for (const m of modules) { const to = path.join(copy, m); if (!fs.existsSync(to)) { fs.symlinkSync(path.join(repo, m), to, 'junction'); links.push(to); } }
+        for (const c of changes) {
+          const target = path.join(copy, c.file);
+          // A file of the old code that is a folder now: the folder leaves this copy, and the next sync brings it back.
+          const folder = isFolder(target);
+          const s = { target, before: !folder && fs.existsSync(target) ? fs.readFileSync(target) : null };
+          saved.push(s); copySwaps.add(s);
+          const text = c.content(target);
+          if (folder && text !== null) fs.rmSync(target, { recursive: true, force: true });
+          if (text === null) { if (fs.existsSync(target)) fs.rmSync(target); }
+          else { fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, text); }
+        }
+        r = await go(path.join(copy, cwdRel));
+        if (dotnet && buildFinished(r)) markBuilt(copy);
+      } catch (e) {
+        // Its files were not those of the start (A5): every run stops at the next stopIfMoved, and the copy itself is sound.
+        if (e.moved) moved = true;
+        r = e.noop ? { status: null, stdout: '', stderr: '', noop: true, why: e.message } : { status: null, stdout: '', stderr: '', ...(e.moved ? {} : { error: e }) };
+      } finally {
+        // The copy goes back to the tree under test; its build output stays for the next run.
+        for (const s of saved) { copySwaps.delete(s); if (!putCopyBack(s)) unsure = true; }
+        for (const l of links) { try { fs.unlinkSync(l); } catch { /* a link that is gone needs nothing */ } }
+        // A stopped or failed run can leave half-written build output: that copy starts over.
+        if (unsure || r.timedOut || r.error) { provedAlone.delete(copy); try { dropCopy(copy); } catch { /* the next sync clones it again */ } }
+      }
+      return r;
+    }
+    // A5: nothing is judged or saved once the code changed; the runs still going are stopped, and the proof ends below.
+    function stopIfMoved() {
+      if (!moved && !codeMoved()) return false;
+      moved = true;
+      for (const a of active.values()) if (a.control.stop) a.control.stop();
+      releaseGreen();
+      return true;
+    }
+    // One run ended with its result: judged and saved now (2026-11-19), not after every run has ended.
+    function ranOne(i, how, ms) {
+      const caughtTailNow = judgeNow(list[i], out[i], ms);
+      say(`  ran ${list[i].label}: ${how}${caughtTailNow}`);
+      doneRuns++; doneMs += ms;
+      if (doneRuns % 3 === 0 || doneRuns === todo) progress();
+    }
+    // One build for all breaks (item T, see the header and one-build.mjs). It runs between green and the other runs, while no
+    // other run holds a copy. It gives a break its result (`out`) only when the break was caught on the one build; every
+    // other break is left to the runs below, each with its own build. 2026-12-22 (a test that compares a result with the
+    // product's source saw the original source beside the broken code): while a break runs, its own change stands in the copy's
+    // source, exactly as in a build of its own; --no-build compiles none of it.
+    async function runOneBuild() {
+      const mine = list.map((j, i) => ({ i, b: j.b, on: j.kind === 'break' && !j.resumed && !j.b.single })).filter((x) => x.on);
+      if (!dotnet || mine.length < 2) return;
+      const each = (why) => say(`RED-PROOF: ONE BUILD: not used, each break gets its own build: ${why}`);
+      const odd = notPlain(command);
+      if (odd) { each(odd); return; }
+      const greenTests = out[list.findIndex((j) => j.kind === 'green')].tests;
+      if (!greenTests) { each('the passing run did not name its tests'); return; }
+      // The first copy builds with the code analyzers (envIn), so another one builds first when there is one.
+      const lead = slots[slots.length - 1];
+      const buildIn = (copy, files) => inCopy(copy, files.map((f) => ({ file: f.file, content: () => f.text })), (cwd) => runProcess(compileCheckCommand(command), cwd, envIn(copy)));
+      const runsAtOnce = atOnce;
+      atOnce = 1;
+      let folders = [], holds = [];   // the copies that hold the lead's output
+      let mark = Date.now();
+      const seconds = () => { const s = Math.round((Date.now() - mark) / 1000); mark = Date.now(); return s; };
+      try {
+        syncCopy(lead, head, dirty, commonDir);
+        const projects = execFileSync('git', ['ls-files', '-z', '--', '*.csproj', '*.props', '*.targets'], { cwd: path.join(lead, cwdRel), encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).split('\0').filter(Boolean);
+        const oddOne = oddProject(path.join(lead, cwdRel), projects);
+        if (oddOne) { each(oddOne); return; }
+        folders = outputFolders(projects.filter((p) => p.endsWith('.csproj')).map((p) => path.posix.join(cwdRel.replace(/\\/g, '/'), p)));
+        const { ok: picked, own } = pickBreaks(lead, mine.map(({ i, b }) => ({ i, file: b.file, broken: (text) => applyBreak(text, b.find, b.put) })));
+        let ready = picked, files = [], machine;
+        const leave = (why) => { for (const [id, w] of why) { own.set(picked[id - 1].i, w); ready = ready.filter((x) => x.id !== id); } };
+        if (ready.length > 1) {
+          machine = prepare(command[0], lead, ready, { cwd: path.join(lead, cwdRel), env: envIn(lead) });
+          // What the runs of an earlier proof wrote there goes first: the other copies get what this build makes, nothing else.
+          dropOutput(lead, folders);
+          for (let tries = 0; ; tries++) {
+            const made = switched(machine, ready);
+            leave(Object.entries(made.own).map(([id, w]) => [Number(id), w]));
+            if (ready.length < 2) break;
+            files = made.files;
+            const r = await buildIn(lead, files);
+            logs.push(`===== one build =====\n${hide((r.stdout || '') + (r.stderr || ''))}`);
+            if (stopIfMoved()) return;
+            if (!runFailed(r)) break;
+            // The breaks the compiler refuses: the same build again with marked lines names them (one-build.cs).
+            const marked = r.timedOut || r.error || tries > 2 ? r : await buildIn(lead, switched(machine, ready, { mark: true }).files);
+            if (stopIfMoved()) return;
+            const bad = faults((marked.stdout || '') + (marked.stderr || ''));
+            if (!bad.ids.size) { each(`it does not build${bad.other ? ` (${bad.other.slice(0, 200)})` : ''}`); return; }
+            leave([...bad.ids].map((id) => [id, 'the compiler refuses it behind its switch']));
+          }
+        }
+        const named = (i) => list[i].b.name;
+        if (ready.length < 2) { each([...own].map(([i, w]) => `${named(i)}: ${w}`).join('; ')); return; }
+        const buildS = seconds();
+        // No more copies than breaks left: a copy without a break would only take cores from the others.
+        const others = slots.filter((c) => c !== lead).slice(0, ready.length - 1);
+        // Before any test runs: a test may write into its output folder, and what it wrote is not part of the build.
+        for (const c of others) syncCopy(c, head, dirty, commonDir);
+        holds = others;
+        const taken = takeOutput(machine.tool, lead, others, folders);
+        if (taken.source) { each(`its output holds C# source (${taken.source}), which a test may read`); return; }
+        holds = others.filter((c) => !taken.why.get(c));
+        say(`RED-PROOF: ONE BUILD: ${ready.length} of ${mine.length} break(s) are in one build, each behind its switch${own.size ? `; with a build of their own: ${[...own].map(([i, w]) => `${named(i)} (${w})`).join('; ')}` : ''}`);
+        const alone = [...new Set(others.map((c) => taken.why.get(c)).filter(Boolean))];
+        say(`RED-PROOF: ONE BUILD: built in ${buildS} s; ${taken.files} file(s) copied to ${holds.length} other cop${holds.length === 1 ? 'y' : 'ies'} in ${seconds()} s${alone.length ? `; ${others.length - holds.length} build for themselves: ${alone.join('; ')}` : ''}`);
+        atOnce = 1 + others.length;
+        const readyMs = [], queue = [...ready];
+        // Every copy has ended before the runs below take them, also when one of them failed.
+        const ends = await Promise.allSettled([lead, ...others].map(async (copy) => {
+          const copied = holds.includes(copy), from = Date.now();
+          if (copy !== lead && !copied && runFailed(await buildIn(copy, files))) return;   // this copy waits for the runs below
+          // With no break on, the build passes in this very copy exactly the tests green passed; until then no result from it counts.
+          const plain = await inCopy(copy, [], (cwd) => runNamed(onReadyBuild(command), cwd, { ...envIn(copy), [SWITCH]: '0' }, null));
+          logs.push(`===== one build, no break on, copy ${path.basename(copy)} =====\n${hide((plain.stdout || '') + (plain.stderr || ''))}`);
+          if (stopIfMoved()) return;
+          const same = !runFailed(plain) && !ranNoTest(plain) && plain.tests === greenTests;
+          say(`RED-PROOF: ONE BUILD: copy ${path.basename(copy)}: with no break on, it ${same ? 'passes' : 'does not pass'} the same tests as the fixed tree (${Math.round((Date.now() - from) / 1000)} s)${same ? '' : ', so no result from it counts'}`);
+          if (!same) return;
+          while (queue.length && !moved) {
+            const { id, i } = queue.shift();
+            // The named tests alone first (breakCommand), on this build with no break on.
+            const [cmd, lost] = await aloneIn(copy, list[i], readyMs, { ...envIn(copy), [SWITCH]: '0' }, onReadyBuild);
+            if (moved && stopIfMoved()) return;
+            if (lost) { say(`  ran ${list[i].label}: its named tests alone did not finish on the one build; it runs again with its own build`); return; }   // the copy was dropped
+            const started = Date.now(), control = {};
+            active.set(i, { started, control, peers: readyMs });
+            const seen = fs.mkdtempSync(path.join(os.tmpdir(), 'sanad-break-seen-'));
+            lostSwitch(copy, folders);   // a mark of the runs before this one is not this break's
+            const r = await inCopy(copy, list[i].changes, (cwd) => runLikeGreen(onReadyBuild(cmd), cwd, { ...envIn(copy), [SWITCH]: String(id), [SEEN]: seen }, control));
+            // 2026-12-23 (a process without the switch ran the original code, and its failure was the break's): in the first copy too.
+            const doubt = lostSwitch(copy, folders) ? 'a process ran the code without the switch' : !breakRan(seen) ? 'nothing shows that this break ran'
+              : !ranOwnFiles(seen, copy) ? 'it did not show that it loaded its own copy\'s files' : '';
+            fs.rmSync(seen, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+            active.delete(i);
+            if (stopIfMoved()) return;
+            const ms = Date.now() - started;
+            if (r.timedOut || r.error) { say(`  ran ${list[i].label}: did not finish on the one build; it runs again with its own build`); return; }   // its copy was dropped
+            readyMs.push(ms);
+            if (breakState(list[i].b, r).state !== 'caught') { say(`  ran ${list[i].label}: not caught on the one build; it runs again with its own build`); continue; }
+            if (doubt) { say(`  ran ${list[i].label}: ${doubt}; it runs again with its own build`); continue; }
+            out[i] = r;
+            ranOne(i, `exit ${r.status} (${Math.round(ms / 1000)} s, on the one build)`, ms);
+          }
+        }));
+        const failed = ends.find((x) => x.status === 'rejected');
+        if (failed) throw failed.reason;
+      } catch (e) { each(e.message); } finally {
+        // The runs below are the breaks left: each gets its part of the cores for as many as really run side by side.
+        atOnce = Math.max(1, Math.min(runsAtOnce, list.filter((j, i) => j.kind !== 'green' && !j.resumed && !out[i]).length));
+        for (const c of slots) { try { lostSwitch(c, folders); } catch { /* an empty file beside the dll */ } }
+        // Back to its own state: with no output there, the copy's next build makes it from the copy's own obj folder.
+        for (const c of holds) { try { dropOutput(c, folders); } catch { try { dropCopy(c); } catch { /* the next build replaces the files: their times are not its own */ } } }
+      }
+    }
+    // breakCommand in one copy: [the command `job` runs there, whether the copy was dropped]. `peers`: as in `active`. A selection
+    // too long for cmd.exe only fails here: nothing ran, so the copy and its build stay.
+    async function aloneIn(copy, job, peers, env, ready) {
+      let lost = false;
+      const cmd = await breakCommand(job, copy, async (argv) => {
+        const control = {}, key = `alone ${copy}`;
+        active.set(key, { started: Date.now(), control, peers });
+        const r = await inCopy(copy, [], async (cwd) => {
+          const ran = await runLikeGreen(argv, cwd, env, control);
+          return ran.error?.code === 'E2BIG' ? { ...ran, error: null, status: 1 } : ran;
+        });
+        active.delete(key);
+        lost = Boolean(r.timedOut || r.error);
+        return r;
+      }, ready);
+      return [cmd, lost];
+    }
     async function worker(copy) {
-      while (next < list.length) {
+      while (next < list.length && !moved) {
         const i = order[next++];
         if (list[i].resumed) { out[i] = { status: 0, stdout: '', stderr: '', resumed: true }; continue; }
-        if (greenGate && list[i].kind !== 'green') { await greenGate; if (stopped) return; }
+        if (greenGate && list[i].kind !== 'green') { await greenGate; if (stopped || moved) return; }
+        if (out[i]) continue;   // caught on the one build
+        // 2026-12-21 (owner, 1.6.5 item 2 (b)): the most runs that ran side by side while this one ran, for narrowAfterLate.
+        // Its named tests alone count as part of it: they load the machine beside the others too.
+        const me = { side: 1 };
+        beside.add(me);
+        for (const x of beside) x.side = Math.max(x.side, beside.size);
+        const [cmd] = await aloneIn(copy, list[i], peerMs, envIn(copy));
+        if (moved && stopIfMoved()) return;
         const started = Date.now();
         const control = {};
-        if (list[i].kind !== 'green') active.set(i, { started, control });
-        const links = [], saved = [];
-        let unsure = false;
-        try {
-          syncCopy(copy, head, dirty, commonDir);
-          for (const m of modules) { const to = path.join(copy, m); if (!fs.existsSync(to)) { fs.symlinkSync(path.join(repo, m), to, 'junction'); links.push(to); } }
-          for (const c of list[i].changes) {
-            const target = path.join(copy, c.file);
-            const s = { target, before: fs.existsSync(target) ? fs.readFileSync(target) : null };
-            saved.push(s); copySwaps.add(s);
-            const text = c.content(target);
-            if (text === null) { if (fs.existsSync(target)) fs.rmSync(target); }
-            else { fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, text); }
-          }
-          const cwd = path.join(copy, cwdRel);
-          out[i] = list[i].kind === 'green' ? await runGreen(cwd, env, control) : await runForJob(list[i], cwd, env, control);
-          if (control.stuckMs && out[i].timedOut) out[i].stuckMs = control.stuckMs;
-          if (dotnet && buildFinished(out[i])) markBuilt(copy);
-        } catch (e) {
-          out[i] = e.noop ? { status: null, stdout: '', stderr: '', noop: true, why: e.message } : { status: null, stdout: '', stderr: '', error: e };
-        } finally {
-          // The copy goes back to the tree under test; its build output stays for the next run.
-          for (const s of saved) { copySwaps.delete(s); if (!putCopyBack(s)) unsure = true; }
-          for (const l of links) { try { fs.unlinkSync(l); } catch { /* a link that is gone needs nothing */ } }
-          // A stopped or failed run can leave half-written build output: that copy starts over.
-          if (unsure || out[i].timedOut || out[i].error) { try { dropCopy(copy); } catch { /* the next sync clones it again */ } }
-          active.delete(i);
-        }
+        if (list[i].kind !== 'green') active.set(i, { started, control, peers: peerMs });
+        out[i] = await inCopy(copy, list[i].changes, (cwd) => (list[i].kind === 'green' ? runGreen(cwd, env, control) : runForJob(list[i], cwd, envIn(copy), control, cmd)));
+        if (control.stuckMs && out[i].timedOut) out[i].stuckMs = control.stuckMs;
+        active.delete(i);
+        beside.delete(me);
+        out[i].side = me.side;
+        if (stopIfMoved()) return;
         const ms = Date.now() - started;
         if (list[i].kind !== 'green' && !out[i].timedOut && !out[i].error && !out[i].noop) peerMs.push(ms);
-        const ranLine = `  ran ${list[i].label}: ${out[i].stuckMs ? `stopped as stuck (twice the slowest finished run: ${Math.round(out[i].stuckMs / 1000)} s)` : out[i].timedOut ? 'stopped at the time limit' : out[i].error ? 'could not run' : out[i].noop ? 'not run, the break changes nothing there' : 'exit ' + out[i].status} (${Math.round(ms / 1000)} s)`;
-        // Judged and saved now, when this run ends (2026-11-19), not after every run has ended.
-        const caughtTailNow = judgeNow(list[i], out[i], ms);
-        say(ranLine + caughtTailNow);
-        doneRuns++; doneMs += ms;
-        if (doneRuns % 3 === 0 || doneRuns === todo) progress();
+        ranOne(i, `${out[i].stuckMs ? `stopped as stuck (twice the slowest finished run: ${Math.round(out[i].stuckMs / 1000)} s)` : out[i].timedOut ? 'stopped at the time limit' : out[i].error ? 'could not run' : out[i].noop ? 'not run, the break changes nothing there' : 'exit ' + out[i].status} (${Math.round(ms / 1000)} s)`, ms);
         if (list[i].kind === 'green') {
           stopped = out[i].dbBlocked || runFailed(out[i]) || ranNoTest(out[i]);
           if (!out[i].dbBlocked) greenNow(out[i]);
+          if (!stopped) await runOneBuild();
           releaseGreen();
         }
       }
     }
     try { await Promise.all(slots.map(worker)); } finally { clearInterval(watch); }
+    if (moved) stopMoved();
+    sayAlone();
     return out;
   }
 
@@ -3811,8 +4517,13 @@ async function main() {
     for (const f of g(['ls-files', '--others', '--exclude-standard', '-z']).split('\0')) if (f && !want.has(f)) fs.rmSync(path.join(copy, f), { recursive: true, force: true });
     for (const f of dirty) {
       const from = path.join(repo, f), to = path.join(copy, f);
-      if (!fs.existsSync(from)) { fs.rmSync(to, { force: true }); continue; }
-      const buf = fs.readFileSync(from);
+      // 2026-12-22 (third read of 1.6.5): a tracked file replaced by a folder: its files are in this list by themselves.
+      const folder = isFolder(from) && dirty.some((x) => x.startsWith(f + '/'));
+      const there = !folder && fs.existsSync(from), buf = there ? fs.readFileSync(from) : null;
+      // A document is no code under test (codeFingerprint), so an edit of one goes on.
+      if (startInputs && !isDocMarkdown(f) && startInputs.get(f) !== (there ? sha(buf) : null)) throw Object.assign(new Error(`${f} changed while the proof ran`), { moved: true });
+      if (folder) { if (!isFolder(to)) fs.rmSync(to, { force: true }); continue; }
+      if (!there) { fs.rmSync(to, { force: true }); continue; }
       let same = false;
       try { same = fs.readFileSync(to).equals(buf); } catch { /* not there yet */ }
       if (!same) { fs.mkdirSync(path.dirname(to), { recursive: true }); fs.writeFileSync(to, buf); }
@@ -3907,6 +4618,8 @@ async function main() {
       // the test gives an assertion reason, or is an element green found); a failure by another error, by setup or with no
       // reason is named and not counted. "A product error counts" (2026-11-12) let a FileNotFoundError read RED ✓.
       const sure = sureRedNames(r.why);
+      // 2026-12-22 (third read of 1.6.5): only of the failures shown above; a hidden one was credited by a longer title there.
+      state.oldAsserts = sure.filter((n) => r.why.slice(0, WHY_SHOWN).some((w) => w.kind === 'assert' && String(w.name) === n));
       const notCounted = failedOld - sure.length;
       const none = NO_TESTS.exec(r.output);
       const extra = missingNote(missing);
@@ -3925,7 +4638,7 @@ async function main() {
   // The old code was red: the failing names go to the machine that asked, which knows the new tests (oldRedLine).
   if (plan && hasOld && !partial && reads[0] && reads[0].code !== 0 && !results[0].timedOut) {
     // Review of light path A (2026-12-01, task 2 hole 4): red by build, the new tests that use a name the old code lacks are the red ones.
-    process.stdout.write(oldRedLine(oldRedByBuild ? buildRedTests().map(buildRedName) : relativeNames(sureRedNames(reads[0].why), runRoots)) + '\n');
+    process.stdout.write(oldRedLine(oldRedByBuild ? buildRedTests().map(buildRedName) : relativeNames(sureRedNames(reads[0].why), runRoots), state.oldAsserts) + '\n');
   }
   // 2. Each break of the rule under test, judged against the titles read before the runs (pairs, declared, spans).
   // A result saved when its run ended must be the one this report gives: a saved 'caught' that the report does
@@ -3977,7 +4690,7 @@ async function main() {
       else { say(`RED-PROOF: NOT RED ✗ — the test passes with ${b.file} broken, so it does not check that code; files restored.`); ok = false; }
       continue;
     }
-    const left = survivors(b.mustFail, r.why, pairs, declared, fileClasses);
+    const left = survivors(b.mustFail, r.why, pairs, declared, fileClasses, everyTest);
     if (r.code !== 0 && !left.length) {
       say(`  BREAK ✓ ${b.name}: all ${b.mustFail.length} named test(s) fail${tailOf(b)}`);
       caughtIdx.add(i);
@@ -4015,7 +4728,7 @@ async function main() {
     if (redCheck) openTests = redRows(reportedTests, oldRed, oldRedByBuild);
     else for (const t of reportedTests) {
       const title = String(t.titles[t.titles.length - 1]);
-      const by = caughtBreaks.find(b => namedBy(b.mustFail, t));
+      const by = caughtBreaks.find(b => partsName(b.mustFail, t));
       const skip = plan ? '' : skippedOnFix(t, green ? String(reads[reads.length - 1]?.output || '') : '');
       if (skip) { say(`  TEST NOT PROVEN ✗ ${title}: ${skipWhy(skip)}`); if (oldRedByBuild || opts.includes('--strict-tests')) ok = false; }
       else if (hasOld && oldRed.includes(t)) say(`  TEST ✓ ${title}: old code RED`);

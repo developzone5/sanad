@@ -96,36 +96,36 @@ test('[codex 111 F1] every agent and skill front matter parses as YAML; the Code
   assert.equal(yamlValue('"a: b \\"c\\""'), 'a: b "c"');
   assert.equal(yamlValue("'it''s: fine'"), "it's: fine");
   const files = frontFiles();
-  for (const name of ['agents/second-reviewer-sonnet.md', 'skills/sanad/SKILL.md', 'codex/skills/sanad/SKILL.md']) assert.ok(files.includes(path.join(ROOT, name)), name);
+  for (const name of ['agents/second-reviewer.md', 'skills/sanad/SKILL.md', 'codex/skills/sanad/SKILL.md']) assert.ok(files.includes(path.join(ROOT, name)), name);
   const fronts = new Map(files.map((f) => [f, frontMatter(f)]));
   for (const [f, fm] of fronts) assert.ok(fm.name && fm.description, `${path.relative(ROOT, f)}: name and description`);
   const sanad = fronts.get(path.join(ROOT, 'skills', 'sanad', 'SKILL.md'));
   assert.match(sanad.description, /\(no Codex: Claude, not asked\)/, 'the words stay; only the quoting changed');
   assert.equal(fronts.get(path.join(ROOT, 'codex', 'skills', 'sanad', 'SKILL.md')).description, sanad.description);
-  assert.match(fronts.get(path.join(ROOT, 'agents', 'second-reviewer-sonnet.md')).description, /^Sanad second reviewer on an account without Fable: .*first words are "You are the independent reviewer"\.$/);
+  assert.match(fronts.get(path.join(ROOT, 'agents', 'second-reviewer.md')).description, /^Sanad second reviewer, the other engine's seat .*first words are "You are the independent reviewer"\.$/);
 });
 
 // ---- F2: `sanad.mjs start` saves the code writer before the background probe can change the account's list -------------
 const { main } = await import('../scripts/sanad.mjs');
 const run = async (...argv) => { const lines = []; const status = await main(argv, (l) => lines.push(l)); return { status, out: lines.join('\n') }; };
 
-test('[codex 111 F2] start saves the writer; a later probe that finds Opus never makes the writer (Fable) the second reviewer', async () => {
+test('[codex 111 F2] start saves the writer; a later probe that finds Opus never makes the writer (Sonnet) the second reviewer', async () => {
   const { secondReviewer, writerFile } = await import('../scripts/models.mjs');
   const repo = repoWith();
   const notes = path.join(root, 'notes-f2');
   const before = process.env.SANAD_ACCOUNT_MODELS;
   try {
-    process.env.SANAD_ACCOUNT_MODELS = 'fable,sonnet';      // no Opus: Fable writes the code
+    process.env.SANAD_ACCOUNT_MODELS = 'sonnet';      // no Opus: Sonnet writes the code
     const r = await run('start', '--repo', repo, '--notes', notes, '--engine', 'claude');
     assert.equal(r.status, 0, r.out);
     assert.ok(fs.existsSync(writerFile(notes)), 'start saves writer.json in the notes folder');
-    assert.equal(JSON.parse(fs.readFileSync(writerFile(notes), 'utf8')).model, 'fable', 'the writer is saved by start');
-    process.env.SANAD_ACCOUNT_MODELS = 'fable,opus,sonnet'; // the background probe found Opus later
+    assert.equal(JSON.parse(fs.readFileSync(writerFile(notes), 'utf8')).model, 'sonnet', 'the writer is saved by start');
+    process.env.SANAD_ACCOUNT_MODELS = 'opus,sonnet'; // the background probe found Opus later
     const second = secondReviewer({ notes });
-    assert.equal(second.model, 'sonnet', JSON.stringify(second));
+    assert.match(String(second.blocker), /^SECOND REVIEWER BLOCKED: Sonnet writes the code of this task/, JSON.stringify(second));
     // A second start keeps the first save.
     await run('start', '--repo', repo, '--notes', notes, '--engine', 'claude');
-    assert.equal(JSON.parse(fs.readFileSync(writerFile(notes), 'utf8')).model, 'fable');
+    assert.equal(JSON.parse(fs.readFileSync(writerFile(notes), 'utf8')).model, 'sonnet');
   } finally { if (before === undefined) delete process.env.SANAD_ACCOUNT_MODELS; else process.env.SANAD_ACCOUNT_MODELS = before; }
 });
 

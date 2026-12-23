@@ -20,9 +20,12 @@ const STOPPED = /RED-PROOF: (?:SETUP|ENVIRONMENT|TIMEOUT|REMOTE-DOWN|RESTORE FAI
 // What a run's own lines and exit code say about its green run: 'passed', 'failed', or 'none' (it did not
 // run, or the proof stopped for another reason). Only exit 0 (proved) or 1 (NOT RED, a break not caught) can
 // follow a passing green run.
+// 2026-12-22 (Codex third read of 1.6.5): a round (red-proof.mjs --round) says of all its proofs, in its own last line, that
+// each passed by its receipt, so each one's green run did.
 export function greenOf(lines, code) {
   const text = lines.join('\n');
   if (/^\s*GREEN ✗/m.test(text)) return 'failed';
+  if (code === 0 && /^RED-PROOF: ROUND ✓/.test(lines[lines.length - 1] || '')) return 'passed';
   return /^\s*GREEN ✓/m.test(text) && !STOPPED.test(text) && (code === 0 || code === 1) ? 'passed' : 'none';
 }
 

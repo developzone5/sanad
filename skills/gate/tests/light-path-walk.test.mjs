@@ -63,7 +63,8 @@ const DO = {
   // The re-check (the short check on a one-round size); the printed proof of the fix ran with it.
   'fix-round': (f) => { const pin = { round: 2, kind: 'recheck', short: f.lane !== 'big', commit: f.git.head, seats: ['whole diff'] }; f.pins = [...f.pins, pin]; f.lastPin = pin; f.pinAtHead = true;
     // 2026-12-19 (owner, 1.6.3 item 2): the re-check passed, so the whole proof comes next, and the suite after it.
-    f.reviewReported = true; f.proof = { ...f.proof, redCheck: true }; },
+    // 2026-12-23 (1.6.5): and the first round's reviewers have reported, as sanad.mjs reads it (roundsIn).
+    f.reviewReported = true; f.roundsIn = true; f.proof = { ...f.proof, redCheck: true }; },
   'last-round': (f) => { if (!f.proof.done) { f.proof = { ...f.proof, done: true, withBreaks: breakPlan(f) }; return; } if (!f.suite.done) f.suite = { ...f.suite, done: true, receipt: { runId: 'r1' } }; f.checks.all = true; f.checks.full = true; },
   verdict: (f) => { f.verdictSaid = true; },
   gate: (f) => { if (f.suite.ci) f.suite = { ...f.suite, focused: { runId: 'f1' } }; else f.suite = { ...f.suite, done: true, receipt: { runId: 'r1' } }; f.checks.all = true; f.checks.full = true; f.gateSaid = true; },
@@ -146,9 +147,9 @@ test('[H1.10] loop.md: the fix round of a path without breaks runs the one-run p
   const loop = fs.readFileSync(path.join(scripts, '..', '..', 'sanad', 'reference', 'loop.md'), 'utf8');
   const fix = (/\*\*Fix round\.\*\*[^\n]*/.exec(loop) || [''])[0];
   // 2026-12-15 (1.5.0 item 39): a late change reruns only what it can affect; the whole proof and the suite run at the end.
-  // 2026-12-19 (owner, 1.6.3 item 2): with breaks a fix round runs the red check, no break; the long runs wait for the last review.
+  // 2026-12-19 (owner, 1.6.3 item 2), 2026-12-22 (1.6.5 addition U): the long runs start beside the last re-check.
   assert.match(fix, /With breaks, the red check again; without, the one-run proof again\./);
-  assert.match(fix, /The whole proof and the full suite run once, after the last review passed, on the final commit, before "ready" \(the suite is left to CI when the repo's CI runs it\)\./);
+  assert.match(fix, /The whole proof and the full suite run once, beside the last re-check, on the final commit, before "ready" \(the suite is left to CI when the repo's CI runs it\)\./);
   assert.doesNotMatch(fix, /--changed-since/);
   assert.match(fix, /\*\*Rounds:\*\* the round count is shown, never a limit; review goes on until every note is closed\./);
   assert.doesNotMatch(fix, /stop round|sanad\.stopRound/);

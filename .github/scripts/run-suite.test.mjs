@@ -101,6 +101,7 @@ test('part: a gate part runs only its own files from the plugin folder given', (
     'skills/gate/tests/real-walk.test.mjs': named('the walk ran'),
     'skills/gate/tests/light-path-walk.test.mjs': named('the light walk ran'),
     'skills/gate/tests/pr2-walk.test.mjs': named('the fast-path walk ran'),
+    'skills/gate/tests/pr2-walk-again.test.mjs': named('the other fast-path walk ran'),
     ...V15_WALKS,
     'skills/gate/tests/sanad.test.mjs': named('a file of another part ran', false),
     'hooks/tests/h.test.mjs': named('a hook test ran', false),
@@ -111,25 +112,30 @@ test('part: a gate part runs only its own files from the plugin folder given', (
   assert.match(r.out, /^✔ the light walk ran \(/m);
   assert.match(r.out, /^✔ the medium walk ran \(/m);
   assert.doesNotMatch(r.out, /a file of another part ran|a hook test ran|the fast-path walk ran|the split walk ran/);
-  // 2026-12-16 (CI round 2): the walks are two parts; the second runs the fast-path walk and the split walk.
-  const r2 = runPart('walk-2', dir);
+  // 2026-12-23: the walks are three parts; the last runs the second half of the fast-path walk and the split walk.
+  const r2 = runPart('walk-3', dir);
   assert.equal(r2.code, 0, r2.out);
-  assert.match(r2.out, /^✔ the fast-path walk ran \(/m);
+  assert.match(r2.out, /^✔ the other fast-path walk ran \(/m);
   assert.match(r2.out, /^✔ the split walk ran \(/m);
-  assert.doesNotMatch(r2.out, /a file of another part ran|a hook test ran|the walk ran|the light walk ran|the medium walk ran/);
+  assert.doesNotMatch(r2.out, /a file of another part ran|a hook test ran|the walk ran|the fast-path walk ran|the light walk ran|the medium walk ran/);
 });
 
-// Every hook test file of this checkout, each a passing test named after it: the hooks part wants them all installed.
-const { testFiles } = await import('./parts.mjs');
+// Every hook test file of this checkout, each a passing test named after it: a hooks part wants all of its own installed.
+const { PARTS, testFiles } = await import('./parts.mjs');
 const HOOK_FILES = testFiles(path.join(here, '..', '..', 'hooks', 'tests'));
 const allHooks = (over = {}) => ({ ...Object.fromEntries(HOOK_FILES.map((f) => [`hooks/tests/${f}`, named(`hook ${f} ran`)])), ...over });
 
-test('part: the hooks part runs its whole folder, and only it', () => {
+test('part: the two hooks parts run the whole hook folder, each file once, and only it', () => {
   const dir = plugin(allHooks({ 'skills/gate/tests/real-walk.test.mjs': named('a gate test ran', false) }));
-  const r = runPart('hooks', dir);
-  assert.equal(r.code, 0, r.out);
-  for (const f of HOOK_FILES) assert.ok(r.out.includes(`✔ hook ${f} ran (`), f);
-  assert.doesNotMatch(r.out, /a gate test ran/);
+  const ran = ['hooks', 'hooks-2'].map((name) => {
+    const r = runPart(name, dir);
+    assert.equal(r.code, 0, r.out);
+    assert.doesNotMatch(r.out, /a gate test ran/);
+    const files = HOOK_FILES.filter((f) => r.out.includes(`✔ hook ${f} ran (`));
+    assert.deepEqual(files, [...PARTS.find((p) => p.name === name).files].sort(), name);
+    return files;
+  });
+  assert.deepEqual(ran.flat().sort(), [...HOOK_FILES].sort());
 });
 
 test('part: a test file of the part missing from the installed plugin fails the step before any test runs', () => {

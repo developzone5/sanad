@@ -27,6 +27,15 @@ import { execFileSync } from 'node:child_process';
 import { isMain } from './is-main.mjs';
 // Used inside functions only (split.mjs imports this module too).
 import { readSplit } from './split.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `check-ticket-lines.mjs — every verbatim ticket line has a test that quotes it (in its name, or a comment just above it).
+Usage: node check-ticket-lines.mjs --lines <file> --repo <path> [--base <ref>]
+  --lines  one ticket line per line, copied verbatim from the ticket (the task's lines.md)
+  --base   only a test file changed or new since <base>...HEAD (or in the work tree) covers a line
+Exit 0: every line is covered. 1: a line has no test. 2: usage error.
+Example: node {script} --lines /work/notes/shop-142/lines.md --repo /work/shop --base origin/develop`);
 
 // One check line per text line: blanks and # lines dropped, list marks and the C<n>. label removed.
 // 2026-12-15 (owner, 1.5.0 item 8): a check line split.mjs set aside for another PR of a split task

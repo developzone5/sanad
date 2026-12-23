@@ -54,6 +54,15 @@ import { fileURLToPath } from 'node:url';
 import { isMain } from './is-main.mjs';
 import { secondReviewer, codexHere } from './models.mjs';
 import { bashEnv, gitBash } from './git-bash.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `promises.mjs — what the change promises, the paths a hidden value travels, and the promise breaker's report.
+Usage: node promises.mjs check --notes <dir> [--plan]   promises.md reads plainly (paths not tested are named)
+       node promises.mjs brief|run --notes <dir> --repo <repo> --base <ref> [--engine claude|codex]
+            brief: the promise breaker's brief for the committed HEAD. run: the brief, then the breaker and its receipt.
+Exit 0: plain / held. 1: refused (each reason on its own line), or broken. 2: usage error.
+Example: node {script} check --notes /work/notes/shop-142 --plan`);
 
 export const PROMISES_FILE = 'promises.md';
 export const BRIEF_FILE = 'promise-breaker-brief.md';
@@ -80,10 +89,15 @@ export function readPromises(notesDir, { text: given } = {}) {
   try { if (text === undefined) text = fs.readFileSync(file, 'utf8'); if (typeof text !== 'string') throw new Error('not read'); } catch { return { exists: false, promises: [], errors: [`the plan states no promises: write ${file.replace(/\\/g, '/')} (first line "${HEADING}", then one "- <promise> | test: <the test>" line per promise)`], untested: [] }; }
   const rows = text.replace(/^﻿/, '').split(/\r?\n/).map((l) => l.trimEnd());
   const errors = [], promises = [];
+  // 2026-12-21 (owner, 1.6.5 item 13): "a tool that refuses names every problem of that run in one answer, each with the
+  // exact line or value it wants". The heading refusal quotes the line that stands there; a first line that is a promise
+  // (no heading at all) is read as a promise too, so its own problems show in this same answer, not after the next fix.
   const first = rows.findIndex((l) => l.trim() !== '');
-  if (first < 0 || rows[first] !== HEADING) errors.push(`its first line must be "${HEADING}"`);
+  const headed = first >= 0 && rows[first] === HEADING;
+  if (!headed) errors.push(`its first line must be "${HEADING}" (${first < 0 ? 'the file is empty' : `line ${first + 1} is "${rows[first].slice(0, 80)}"`})`);
+  const skip = headed || (first >= 0 && rows[first].trim().startsWith('#')) ? first : -1;
   rows.forEach((raw, i) => {
-    if (i === first || raw.trim() === '') return;
+    if (i === skip || raw.trim() === '') return;
     if (raw.startsWith('  - path: ')) {
       const owner = promises[promises.length - 1];
       if (!owner || owner.kind === 'plain') { errors.push(`line ${i + 1} is a path line with no [hidden] or [always] promise above it`); return; }
@@ -93,7 +107,7 @@ export function readPromises(notesDir, { text: given } = {}) {
       if (!name || !m) { errors.push(`P${owner.n}: line ${i + 1} must be "  - path: <where> | test: <the test>", "| not tested" or "| does not travel: <why>"`); return; }
       const on = (m[1] || m[3] || '').trim();
       const mark = m[1] ? 'test' : m[2] ? 'not tested' : 'does not travel';
-      if (mark !== 'not tested' && on.length < MIN_WORDS) { errors.push(`P${owner.n} path "${name}": "${mark}" needs ${mark === 'test' ? 'the test' : 'why the value never reaches it'} (at least ${MIN_WORDS} characters)`); return; }
+      if (mark !== 'not tested' && on.length < MIN_WORDS) { errors.push(`P${owner.n} path "${name}": "${mark}" needs ${mark === 'test' ? 'the test' : 'why the value never reaches it'} (at least ${MIN_WORDS} characters; it has ${on.length})`); return; }
       if (owner.paths.some((x) => x.name === name)) { errors.push(`P${owner.n} names the path "${name}" twice`); return; }
       owner.paths.push({ name, mark, on });
       return;
@@ -101,20 +115,26 @@ export function readPromises(notesDir, { text: given } = {}) {
     if (!raw.startsWith('- ')) { errors.push(`line ${i + 1} is not a "- " promise line or an indented "  - path: " line: ${raw.slice(0, 80)}`); return; }
     const n = promises.length + 1;
     const parts = raw.slice(2).split(' | ');
-    if (parts.length !== 2 || !parts[1].trim().startsWith('test: ')) { errors.push(`P${n} needs one " | test: <the test that proves it>" after the promise: ${raw.slice(2, 82)}`); promises.push({ n, kind: 'plain', what: '', test: '', paths: [] }); return; }
-    let what = parts[0].trim(), kind = 'plain';
+    // 2026-12-21 (Codex review of 1.6.5, C8): the promise side and the test side are read apart, so a wrong test label no
+    // longer hides the promise's own problems (its length, a [hidden] or [always] promise's missing paths): a side that
+    // cannot be read plainly is refused and only its own checks are skipped; a known mark keeps its kind either way.
+    const testOk = parts.length === 2 && parts[1].trim().startsWith('test: ');
+    if (!testOk) errors.push(`P${n} needs one " | test: <the test that proves it>" after the promise (line ${i + 1}: ${parts.length === 1 ? 'it has no " | "' : parts.length > 2 ? `it has ${parts.length - 1} " | "` : `after its " | " comes "${parts[1].trim().slice(0, 20)}", not "test: "`}): ${raw.slice(2, 82)}`);
+    let what = parts[0].trim(), kind = 'plain', whatOk = true;
     // 2026-12-16 (Codex review PR 113, family 33): a text that starts with "[" is read only when it starts with one known
     // mark exactly as written and one space, then words. Any other bracket start (a tab, another case, an unknown mark, no
     // space, two marks) is refused as not plain, never read as a plain promise.
     if (what.startsWith('[')) {
       const mark = Object.keys(KINDS).find((m) => what.startsWith(m + ' ') && /^\S/.test(what.slice(m.length + 1)) && !what.slice(m.length + 1).startsWith('['));
-      if (!mark) { errors.push(`P${n} starts with "[" but not with one mark exactly as written and one space ("[hidden] " or "[always] "): ${what.slice(0, 80)}`); promises.push({ n, kind: 'plain', what: '', test: '', paths: [] }); return; }
-      kind = KINDS[mark]; what = what.slice(mark.length + 1);
+      if (!mark) { errors.push(`P${n} starts with "[" but not with one mark exactly as written and one space ("[hidden] " or "[always] "): ${what.slice(0, 80)}`); whatOk = false; }
+      else { kind = KINDS[mark]; what = what.slice(mark.length + 1); }
     }
-    const test = parts[1].trim().slice('test: '.length).trim();
-    if (what.length < MIN_WORDS) errors.push(`P${n} does not say what the change promises (at least ${MIN_WORDS} characters)`);
-    if (test.length < MIN_WORDS) errors.push(`P${n} needs the test that proves it (at least ${MIN_WORDS} characters)`);
-    promises.push({ n, kind, what, test, paths: [] });
+    // Under a wrong label ("tests: foo") the words after the label are counted, so a test too short is named now too.
+    const test = parts.length === 2 ? parts[1].trim().replace(testOk ? /^test: / : /^[A-Za-z]+:\s*/, '').trim() : '';
+    // The promise's length is not read when the line has several " | ": where the promise ends is not certain.
+    if (whatOk && parts.length <= 2 && what.length < MIN_WORDS) errors.push(`P${n} does not say what the change promises (at least ${MIN_WORDS} characters; it has ${what.length})`);
+    if (parts.length === 2 && test.length < MIN_WORDS) errors.push(`P${n} needs the test that proves it (at least ${MIN_WORDS} characters; it has ${test.length})`);
+    promises.push({ n, kind, what: whatOk ? what : '', test: testOk ? test : '', paths: [] });
   });
   for (const pr of promises) {
     if (pr.kind === 'plain') continue;
@@ -192,7 +212,7 @@ const PROMPT = (brief) => `You are the PROMISE BREAKER. Read and follow only the
 /**
  * The one launch command, run in the background beside the other reviewers; it writes <notes>/promise-breaker.md. The seat
  * is chosen as the other engine's seat is (review-brief.mjs otherSeat): Codex on a Codex task or when Codex is on this
- * machine; else the second reviewer's own agent (Fable, else Sonnet; never Opus, never the family that wrote the code).
+ * machine; else the second reviewer's own agent (Sonnet; never Opus, never the family that wrote the code).
  * Returns the command, or a line that says why none can run.
  */
 export function breakerLaunch({ repo, notes, engine = 'claude', env = process.env }) {
@@ -248,7 +268,8 @@ export function writeBreakerBrief({ notes, repo, base, run = gitRun }) {
   let raw;
   try { raw = fs.readFileSync(path.join(notes, PROMISES_FILE)); } catch { raw = null; }
   const r = readPromises(notes, { text: raw === null ? null : raw.toString('utf8') });
-  if (r.errors.length) throw new Error(`promises.md does not read plainly: ${r.errors[0]}`);
+  // 1.6.5 item 13: every problem, in the one line the caller prints.
+  if (r.errors.length) throw new Error(`promises.md does not read plainly: ${r.errors.join('; ')}`);
   if (git(repo, ['status', '--porcelain', '--untracked-files=all']).trim()) throw new Error('the work tree has uncommitted or untracked work: the promise breaker reads the final commit only, so commit first');
   const id = git(repo, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']).trim();
   if (!/^[0-9a-f]{40,64}$/.test(id)) throw new Error('there is no commit to read');
@@ -298,7 +319,7 @@ export function readReport(notesDir, tree) {
 export function breakerWhy(notesDir, tree, { repo = '', base = '', code = false } = {}) {
   if (!notesDir) return code ? 'no notes folder, so the change\'s promises (promises.md) cannot be read' : '';
   const r = readPromises(notesDir);
-  if (r.errors.length || !r.promises.length) return code ? `${path.join(notesDir, PROMISES_FILE).replace(/\\/g, '/')} is missing, empty, unreadable or not plain (${r.errors[0] || 'no promise'}): write the change's promises as the plan step says, then run the promise breaker` : '';
+  if (r.errors.length || !r.promises.length) return code ? `${path.join(notesDir, PROMISES_FILE).replace(/\\/g, '/')} is missing, empty, unreadable or not plain (${r.errors.join('; ') || 'no promise'}): write the change's promises as the plan step says, then run the promise breaker` : '';
   const rerun = `node "${here.replace(/\\/g, '/')}/promises.mjs" run --notes "${String(notesDir).replace(/\\/g, '/')}"${repo ? ` --repo "${repo.replace(/\\/g, '/')}"` : ''}${base ? ` --base "${base}"` : ''} (Bash, run_in_background)`;
   // Round 3: only the receipt runBreaker writes counts; a report file with no receipt is no run.
   let rec = null;

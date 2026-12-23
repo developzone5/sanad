@@ -43,6 +43,17 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { isMain } from './is-main.mjs';
 import { readLines, droppedOf, cover, testFiles, checkRows, TEST_FILE } from './check-ticket-lines.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `split.mjs — a task split into several PRs: which PR is the current one, as a saved fact, and the handover file.
+Usage: node split.mjs --notes <dir> --prs N --current K --lines "1=T1,T2;2=T3,T4"   the first time: every ticket line's PR
+       node split.mjs --notes <dir> --current K       later: the saved map, PR K now the current one
+       node split.mjs --notes <dir> --restore         every set-aside mark taken off; split.json keeps the map and the starts
+       node split.mjs --notes <dir>                   prints the saved fact
+       node split.mjs --handover --notes <dir> --repo <repo> [--design <file>]   writes <notes>/handover.md
+Exit 0: written or printed. 2: usage error or a refused map (nothing written).
+Example: node {script} --notes /work/notes/shop-142 --prs 2 --current 1 --lines "1=T1,T2;2=T3"`);
 
 export const SPLIT_FILE = 'split.json';
 export const HANDOVER_FILE = 'handover.md';

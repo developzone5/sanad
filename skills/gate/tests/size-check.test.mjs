@@ -326,12 +326,15 @@ const mediaController = [
 ].join('\n');
 const controllerPath = 'Api/Controllers/QuestionsController.cs';
 
-test('plan mode with --names: a named action that deletes a stored object by a client key is big, named file:Function', () => {
+// 2026-12-21 (owner, 1.6.5 item 4): a big signal a plan reads in a named function is a LOOK line, not the size; a medium one
+// (the route attribute: the shared API contract) still sizes it. The diff check grows the size (r165-size-look.test.mjs).
+test('plan mode with --names: a named action that deletes a stored object by a client key is medium by its contract, its file handling a LOOK line, named file:Function', () => {
   const repo = change({ [controllerPath]: mediaController }, {});
   assert.equal(sizeTask({ repo, files: [controllerPath] }).size, 'small', 'by file name alone the plan sees no risk');
   const r = sizeTask({ repo, files: [controllerPath], names: ['DeleteQuestionMedia'] });
-  assert.equal(r.size, 'big', JSON.stringify(r.signals));
-  assert.deepEqual(r.signals.files, ['QuestionsController.cs:DeleteQuestionMedia']);
+  assert.equal(r.size, 'medium', JSON.stringify(r.signals));
+  assert.equal(r.signals.files, undefined, JSON.stringify(r.signals));
+  assert.deepEqual(r.look.files, ['QuestionsController.cs:DeleteQuestionMedia']);
   assert.deepEqual(r.signals.contract, ['QuestionsController.cs:DeleteQuestionMedia'], 'its route attribute is read with it');
   assert.deepEqual(r.read, ['QuestionsController.cs:DeleteQuestionMedia']);
 });
@@ -394,7 +397,8 @@ test('plan mode without --names sizes by name as before and prints the --names h
   assert.match(plain.stdout, /^ {2}hint: pass --names <the places list names> so the plan reads the code it will change$/m);
   const named = spawnSync(process.execPath, [script, '--repo', repo, '--files', controllerPath, '--names', 'DeleteQuestionMedia,QuestionImage'], { encoding: 'utf8', env: process.env });
   assert.equal(named.status, 0, named.stderr);
-  assert.match(named.stdout, /^SIZE: big \(plan\) — .*server file or URL handling \(QuestionsController\.cs:DeleteQuestionMedia\)/m, named.stdout);
+  assert.match(named.stdout, /^SIZE: medium \(plan\) — the shared API contract \(QuestionsController\.cs:DeleteQuestionMedia\)$/m, named.stdout);
+  assert.match(named.stdout, /^ {2}LOOK \(not sized: .*server file or URL handling \(QuestionsController\.cs:DeleteQuestionMedia\)/m, named.stdout);
   assert.doesNotMatch(named.stdout, /hint:/);
   assert.match(named.stdout, /^ {2}read: QuestionsController\.cs:DeleteQuestionMedia$/m);
   assert.match(named.stdout, /^ {2}not read \(no definition in the planned files\): QuestionImage$/m, 'a field name is listed, not silently dropped');

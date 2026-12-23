@@ -25,6 +25,10 @@
  *     - rm -r / Remove-Item -Recurse outside build-output dirs
  *     - dotnet ef database drop · migrations remove · database update <target>
  *     - DROP/TRUNCATE/ALTER…DROP/DELETE-without-WHERE sent to a DB client
+ *     - dropdb · kubectl delete · terraform destroy
+ *     - a stop by name of node, codex or claude (taskkill /IM, pkill, killall, Stop-Process -Name, ids from pgrep …)
+ *   A hidden push (git send-pack, git subtree push, find -exec, Start-Process, a variable subcommand) is judged as
+ *   the push it is; a git subcommand that cannot be read is refused.
  *
  * Self-gating: anything else → allow instantly (no git call, no transcript
  * read). Publishing evidence fails closed; other inspection errors preserve an
@@ -60,6 +64,11 @@ const DEADLINE = Date.now() + BUDGET_MS;
 const TIME_UP = 'Blocked by policy-guard: the push check ran out of time; run the push again.';
 let outOfTime = false, publishing = false;
 function timeLeft() { const left = DEADLINE - Date.now(); if (left <= 0) outOfTime = true; return left; }
+// 2026-12-22 (review of 1.6.5): the reading of a very long command has its own part of that time, and judging its parts is
+// watched too. Past it the guard answers by the guarded words in the text (see the end of this file).
+const READ_MS = 12000;
+// Not `late`: the command was read to its end, and a slow git may have used the time. `git merge` then keeps its question.
+function inTime() { if (timeLeft() <= 0) throw new Error('the time to judge it ran out'); }
 
 function allow() { process.exit(0); }
 // 2026-12-15 (owner, 1.5.0 item 28): in a dry run (the push check) the answer also carries every check refusal, every
@@ -324,8 +333,9 @@ function partIsReadOnly(rec) {
   if (rec.gh) return SAFE_GH.test(String(rec.gh.command || '') + ' ' + String(rec.gh.sub === 'new' ? 'create' : rec.gh.sub || ''));
   return SAFE_PROGRAMS.test(String(rec.program || '').toLowerCase());
 }
-function refuseAfterHeadMove() {
-  if (earlierUnsafe) deny('this command runs `' + earlierUnsafe + '` before it publishes, so the tree that goes out may not be the tree that was verified. Run the push as its own command after the check, the review and the gate: run the push as its own command.');
+function refuseAfterHeadMove(pr = false) {
+  if (earlierUnsafe) deny('this command runs `' + earlierUnsafe + '` before it publishes, so the tree that goes out may not be the tree that was verified. Run the push as its own command after the check, the review and the gate: run the push as its own command.' +
+    (pr ? ' A pull request takes its text from a file: `--body-file <file>`.' : ''));
 }
 
 function checkPush(a, cliConfig) {
@@ -415,6 +425,8 @@ function checkPush(a, cliConfig) {
     if (d && d !== 'HEAD') dsts.push(d);
   }
 
+  // 1.6.5: a branch name held in a variable or a substitution could be a protected one.
+  if (dsts.some((d) => /[$`]/.test(d))) deny('the branch this push goes to is a variable or a substitution, so it cannot be checked. Push with the branch name written out: `HEAD:refs/heads/<branch>`.');
   const prod = dsts.find((d) => isProd(d));
   if (prod) deny('this push targets `' + prod + '` — CLAUDE.md: push feature branches to the integration branch (' + INTEGRATION_HINT + ') via a PR, never main/master/prod/release/*.');
 
@@ -460,12 +472,18 @@ function taskOf() {
     for (let i = 0; i < 64 && dir && !fs.existsSync(path.join(dir, '.git')); i++) { const up = path.dirname(dir); dir = up === dir ? '' : up; }
     if (!dir) return taskKnown;
     taskKnown.repo = dir.replace(/\\/g, '/');
-    let real = dir;
-    try { real = fs.realpathSync.native(dir); } catch (e) { real = dir; }
-    const key = path.resolve(real).replace(/\\/g, '/').toLowerCase();
+    const realOf = (d) => { let r = d; try { r = fs.realpathSync.native(d); } catch (e) { r = d; } return path.resolve(r).replace(/\\/g, '/'); };
+    const real = realOf(dir), key = real.toLowerCase();
     const state = (process.env && process.env.SANAD_STATE_DIR) || path.join(require('os').homedir(), '.claude', 'state');
-    const file = path.join(state, 'sanad-task', require('crypto').createHash('sha1').update(key).digest('hex').slice(0, 16) + '.json');
-    const ptr = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const pointer = (text) => JSON.parse(fs.readFileSync(path.join(state, 'sanad-task', require('crypto').createHash('sha1').update(text).digest('hex').slice(0, 16) + '.json'), 'utf8'));
+    // 2026-12-22 (review of 1.6.5: two folders that differ only in letter case shared one pointer): off Windows the
+    // pointer's name keeps the case (notes-dir.mjs pointerPath); an older one counts only when its `repo` is this tree.
+    let ptr = null;
+    if (process.platform !== 'win32') { try { ptr = pointer(real + '/'); } catch (e) { ptr = null; } }
+    if (!ptr) {
+      ptr = pointer(key);
+      if (process.platform !== 'win32' && ptr && typeof ptr.repo === 'string' && ptr.repo && !(realOf(ptr.repo) + '/').startsWith(real + '/')) ptr = null;
+    }
     if (ptr && ptr.top === key && typeof ptr.notes === 'string' && ptr.notes && fs.statSync(ptr.notes).isDirectory()) {
       taskKnown.notes = ptr.notes.replace(/\\/g, '/');
       // 2026-12-16 (Codex review PR 113, family 20, A13): the reviewer reports as they are really named in the notes folder
@@ -1001,7 +1019,7 @@ function checkGhPublish(g, raw) {
     if (act === 'create' && remoteContext) { ask('this opens a PR from another machine; the local checks cannot cover it'); return; }
     if (act === 'create') {
       publishing = true;
-      refuseAfterHeadMove();
+      refuseAfterHeadMove(true);
       try {
         const branch = currentBranch();
         if (!branch || branch === 'HEAD' || (head !== null && head !== branch)) deny('PR head must be the verified checked-out branch.');
@@ -1069,6 +1087,8 @@ function checkDocker(rec) {
   const t = rec.tokens.map((x) => x.toLowerCase());
   const isCompose = t[0].startsWith('docker-compose') || t[1] === 'compose';
   const hasVol = t.some((x) => /^(-v|--volumes)$/.test(x));
+  // `docker exec`, `docker run`, `docker compose run` and their long forms: the program inside gets the same ask.
+  if (t.some((x) => x === 'exec' || x === 'run') && DROPDB_INSIDE.test(rec.text)) ask(DROPDB);
   if (isCompose) {
     const start = t[0].startsWith('docker-compose') ? 1 : 2;
     let sub = '';
@@ -1168,6 +1188,20 @@ function catastrophicPath(r) {
   // A drive root, or on Linux and macOS the file system root (`rm -rf /usr/..`); on Windows shellPath never returns '/'.
   return /^[A-Za-z]:\\?$/.test(r) || r === '/' || (home && (samePath(r, home) || samePath(r, path.dirname(home)))) || (SHELL_OPTS.tmp && samePath(r, SHELL_OPTS.tmp));
 }
+// The same check on a text that could not be read as commands: the catastrophic target of a recursive delete in it, or ''.
+// Over-inclusive: quotes are taken out (and in a second pass backslashes, for `r\m`), and a printed delete counts too.
+function catastropheIn(text) {
+  const plain = String(text).replace(/[\\`]\r?\n/g, ' ').replace(/["'^`]/g, '');
+  for (const t of [plain, plain.replace(/\\/g, '')]) {
+    for (const m of t.matchAll(/(?<![\w.-])(rm|rmdir|rd|del|erase|ri|remove-item|rimraf)(?:\.exe)?(?![\w.-])([^\r\n;&|]*)/gi)) {
+      const words = m[2].split(/[\s(){}]+/).filter(Boolean);
+      if (!/^rimraf$/i.test(m[1]) && !words.some((x) => /^-[a-z]*r[a-z]*$|^--recursive$|^\/s$/i.test(x) || PS_RECURSE.test(x))) continue;
+      const target = words.find((x) => { if (x.startsWith('-')) return false; const p = CATASTROPHIC.test(x) ? '/' : shell.shellPath(x, cwd, SHELL_OPTS); return p && (p === '/' || catastrophicPath(p)); });
+      if (target) return target;
+    }
+  }
+  return '';
+}
 function disposable(target, base) {
   if (!target) return false;
   let real;
@@ -1220,6 +1254,140 @@ function checkPackageManager(rec) {
     const pos = positionals(viaPython ? rec.args.slice(2) : rec.args);
     if (String(pos[0] || '').toLowerCase() === 'install' && pos.length > 1) return ask('installing a Python package — CLAUDE.md: no new dependencies without asking');
   }
+}
+
+// 2026-12-22 (owner, 1.6.5): "dropdb, kubectl delete and terraform destroy ask first, like the other destructive commands."
+// A dry run deletes nothing and passes, like `git push --dry-run`; a help flag gets the ask, as it does for the others here.
+const DROPDB = '`dropdb` destroys a database';
+const DROPDB_INSIDE = /(?:^|[\s;&|"'\/])dropdb(?:\.exe)?\s+[^\s;&|]/i;   // dropdb run inside a container
+const KUBECTL_VALUE = /^(?:-n|-s|-v|--(?:v|namespace|context|cluster|kubeconfig|server|user|token|as|as-group|as-uid|request-timeout|certificate-authority|client-certificate|client-key|cache-dir|tls-server-name|username|password|profile|profile-output|log-flush-frequency|vmodule))$/;
+const KUBECTL_VERB = /^(?:annotate|api-resources|api-versions|apply|attach|auth|autoscale|certificate|cluster-info|completion|config|cordon|cp|create|debug|delete|describe|diff|drain|edit|events|exec|explain|expose|get|help|kustomize|label|logs|options|patch|plugin|port-forward|proxy|replace|rollout|run|scale|set|taint|top|uncordon|version|wait)$/i;
+function checkKubectl(rec) {
+  const all = rec.tokens.slice(1), end = all.indexOf('--');
+  const a = end < 0 ? all : all.slice(0, end);
+  let i = 0;
+  // After an option that is not known to take a value (`-l app=web delete`), a word that is no kubectl verb is its value.
+  while (i < a.length && !KUBECTL_VERB.test(a[i])) i += KUBECTL_VALUE.test(a[i]) ? 2 : 1;
+  const verb = String(a[i] || '').toLowerCase();
+  if (verb === 'delete') {
+    const dry = a.filter((x) => /^--dry-run(?:=|$)/.test(x)).pop();         // the last one wins; `none` deletes for real
+    if (dry === undefined || !/^--dry-run(?:=(?:client|server))?$/.test(dry)) ask('`kubectl delete` deletes resources of the cluster');
+  }
+  if (verb === 'exec') checkSql(sqlText(rec));
+  if (/^(?:exec|run|debug)$/.test(verb) && DROPDB_INSIDE.test(rec.text)) ask(DROPDB);
+}
+function checkTerraform(rec) {
+  const a = rec.tokens.slice(1).map((x) => x.toLowerCase());
+  const verb = a.find((x) => !x.startsWith('-'));
+  if (verb === 'destroy' || (verb === 'apply' && a.some((x) => /^--?destroy(?:=true)?$/.test(x)))) ask('`terraform ' + verb + '` destroys the infrastructure it manages');
+}
+
+// 2026-12-22 (owner, 1.6.5): "Stopping programs by name (taskkill /IM node.exe, pkill node, killall node, Stop-Process
+// -Name node, and the same for codex and claude) asks the owner first, because it kills his other sessions; stopping by
+// process id works as today." The name can stand in the stop command itself, or in what gives it its ids (`pgrep node |
+// xargs kill`, `kill $(pidof node)`, `$p = Get-Process node; Stop-Process $p`): the pipeline the stop stands in and the
+// statements that set the variables it uses. An id typed as a number never asks.
+const SESSION_PROGRAMS = ['node', 'codex', 'claude'];
+// The folder in `node_modules/.bin/vite` or `node_modules/vite/…` is no program: what stands after it is the name. The
+// folder alone (`pkill -f node_modules`) still counts: codex and claude run from one too.
+// 2026-12-22 (review of 1.6.5): so does `node_modules/@anthropic-ai` or `node_modules/@openai`, which stops claude or codex
+// without naming them. A name with an `@` is a folder of packages, so it asks again, whichever it is.
+const NAMES_SESSION = /(?<![A-Za-z0-9])(?:node(?!_modules(?:\/|\\{1,2})(?:\.bin(?:\/|\\{1,2}))?[A-Za-z0-9])|codex|claude)(?![A-Za-z0-9])|@(?:anthropic|openai)/i;
+// Where claude and codex run from: a pattern that matches one of these stops them.
+const SESSION_PATHS = ['node_modules/@anthropic-ai/claude-code/cli.js', 'node_modules/@openai/codex/bin/codex.js', 'node_modules/.bin/claude', 'node_modules/.bin/codex'];
+const LISTS_PROGRAMS = /(?<![\w-])(?:pgrep|pidof|ps|tasklist|get-process|gps|wmic|get-ciminstance|gcim|get-wmiobject|gwmi|win32_process|getprocessesbyname)(?![\w-])/i;
+const plainName = (s) => String(s).replace(/\[(\w)\]/g, '$1').replace(/^["']+|["']+$/g, '').split(/[\\/]/).pop().replace(/\.exe$/i, '');
+// An exact name or a pattern with * and ? (taskkill, Stop-Process, killall).
+function namesSession(value) {
+  const re = new RegExp('^' + plainName(value).replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$', 'i');
+  return SESSION_PROGRAMS.some((n) => re.test(n) || re.test(n + '.exe'));
+}
+// A regular expression matched anywhere (pkill, pgrep, killall -r). full: against the whole command line (pkill -f).
+function patternNamesSession(value, full = false) {
+  if (!value) return false;
+  if (NAMES_SESSION.test(plainName(value)) || NAMES_SESSION.test(value)) return true;
+  try { const re = new RegExp(value, 'i'); return [...SESSION_PROGRAMS, ...(full ? SESSION_PATHS : [])].some((n) => re.test(n)); } catch (e) { return false; }
+}
+const stopAsk = (how) => ask('`' + how + '` stops programs by name, so it can stop every `node`, `codex` or `claude` on this machine, other sessions too; stop the one program by its process id');
+// Whether the ids this stop gets come from a list of programs picked by one of those names.
+function idsFromName(rec, words) {
+  const seen = new Set();
+  const texts = [rec.pipeline || rec.raw];
+  const use = (text) => {
+    for (const m of String(text).matchAll(/\$\{?(?:env:)?([A-Za-z_]\w*)|(\$_)/gi)) {
+      const name = m[1] || '_';
+      if (seen.has(name.toLowerCase()) || seen.size > 32) continue;
+      seen.add(name.toLowerCase());
+      const given = name === '_' || /^psitem$/i.test(name) ? /(?:%|\bforeach(?:-object)?)\s*\{/i
+        : new RegExp('(?<![\\w-])' + name + '\\s*(?:[-+*/]?=|\\s+in\\b)|\\b(?:read|mapfile|readarray)\\b[^|]*\\b' + name + '\\b', 'i');
+      for (const line of rec.level || []) { inTime(); if (given.test(line)) { texts.push(line); use(line); } }
+    }
+  };
+  use(words.join(' ') + ' ' + rec.raw);
+  return texts.some((t) => LISTS_PROGRAMS.test(t) && (NAMES_SESSION.test(t.replace(/\[(\w)\]/g, '$1')) ||
+    t.split(/[\s'"=,()]+/).some((w) => /[^*?]/.test(w) && /[*?]/.test(w) && namesSession(w))));
+}
+function checkStopByName(rec) {
+  const p = rec.program, comment = rec.tokens.findIndex((x) => String(x).startsWith('#'));
+  const args = rec.tokens.slice(1, comment < 0 ? undefined : comment).map(String);
+  // A name held in a variable is read when the command sets it; one that cannot be read asks.
+  const named = (value, test) => {
+    if (!/[$`%]/.test(value)) return test(value);
+    const values = shell.wordValues(value, rec.vars);
+    return !values || values.some((v) => /[$`%]/.test(v) || v.split(/\s+/).some(test));
+  };
+  const literalId = (w) => /^%?\d+(?:,\d+)*,?$/.test(w);
+  if (p === 'taskkill') {
+    const ids = [];
+    for (let i = 0; i < args.length; i++) {
+      const flag = (/^(?:\/{1,2}|-)([a-z]+)$/i.exec(args[i]) || [])[1];
+      if (/^im$/i.test(flag || '') && named(args[i + 1] || '', namesSession)) return stopAsk('taskkill /IM');
+      if (/^fi$/i.test(flag || '')) {
+        const f = /imagename\s+(eq|ne)\s+(\S+)/i.exec(args[i + 1] || '');
+        if (f && (f[1].toLowerCase() === 'ne' || named(f[2], namesSession))) return stopAsk('taskkill /FI');
+      }
+      if (/^pid$/i.test(flag || '')) ids.push(args[i + 1] || '');
+    }
+    if (ids.some((w) => !literalId(w)) && idsFromName(rec, ids)) stopAsk('taskkill /PID');
+    return;
+  }
+  if (p === 'pkill' || p === 'killall') {
+    if (args.some((x) => x === '-0')) return;                                 // signal 0 only looks
+    const regex = p === 'pkill' || args.some((x) => /^(?:-[a-zA-Z]*[rm][a-zA-Z]*|--regexp)$/.test(x));
+    const full = args.some((x) => /^(?:-[a-zA-Z]*f[a-zA-Z]*|--full)$/.test(x));
+    for (let i = 0; i < args.length; i++) {
+      if (/^(?:-[uUGtPgsF]|--(?:signal|euid|uid|group|terminal|parent|pgroup|session|pidfile|user|older-than|younger-than|ns|nslist))$/.test(args[i])) { i++; continue; }
+      if (args[i].startsWith('-') || /^\d*[<>&]/.test(args[i])) continue;
+      if (named(args[i], regex ? (v) => patternNamesSession(v, full) : namesSession)) return stopAsk(p);
+    }
+    return;
+  }
+  if (/^(?:stop-process|spps|kill)$/.test(p)) {
+    const ids = [];
+    for (let i = 0; i < args.length; i++) {
+      const name = /^-(?:n|na|nam|name|pr\w*)(?::(.*))?$/i.exec(args[i]);
+      if (name) {
+        const list = name[1] ? [name[1]] : [];
+        while (i + 1 < args.length && !args[i + 1].startsWith('-')) list.push(args[++i]);
+        if (list.flatMap((w) => w.split(',')).filter(Boolean).some((w) => named(w, namesSession))) return stopAsk(p + ' -Name');
+        if (list.length) continue;
+      }
+      if (/^-(?:s|signal)$/i.test(args[i])) { i++; continue; }
+      if (args[i].startsWith('-') || /^\d*[<>&]/.test(args[i])) continue;
+      if (args[i].split(',').some((w) => w && namesSession(w) && /\w/.test(w))) return stopAsk(p);
+      ids.push(args[i]);
+    }
+    if ((!ids.length || ids.some((w) => !literalId(w))) && idsFromName(rec, ids)) stopAsk(p);
+    return;
+  }
+  if (p === 'wmic') {
+    if (/\bprocess\b/i.test(rec.text) && /\b(?:delete|terminate)\b/i.test(rec.text) && NAMES_SESSION.test(rec.text)) stopAsk('wmic process');
+    return;
+  }
+  // PowerShell's other ways: $x.Kill(), and a WMI/CIM process object that is terminated or removed.
+  const code = rec.raw.replace(/'[^']*'|"[^"]*"/g, '');
+  const cim = /^(?:invoke-cimmethod|icim|invoke-wmimethod|iwmi|remove-ciminstance|rcim|remove-wmiobject|rwmi)$/.test(p) && (/^r/.test(p) || /\bterminate\b/i.test(rec.text));
+  if ((cim || /\.(?:kill|terminate|closemainwindow)\s*\(/i.test(code)) && idsFromName(rec, [])) stopAsk(cim ? p : '.Kill()');
 }
 
 function checkEf(rec) {
@@ -1435,7 +1603,11 @@ function checkShellSourceWrites(records) {
   if (!scan || typeof scan.shellWriteTargets !== 'function' || !codePaths || (verdict && verdict.d === 'deny')) return;
   if (sanadOff()) return;                                             // a dropped deny needs no git call
   const found = new Map();                                            // resolved path -> the name as written
-  for (const rec of records) {
+  // 2026-12-22 (review of 1.6.5): where the folder is not known (in Start-Job, a function that does a cd, after a script it
+  // loads) a write passed. It is judged against each folder the command may stand in, the last known one included.
+  const placed = records.flatMap((rec) => [rec, ...(rec.cwd ? [] : rec.near || []).map((dir) => ({ ...rec, cwd: dir }))]);
+  for (const rec of placed) {
+    inTime();
     if (rec.remote || !rec.tokens.length) continue;
     const p = rec.program;
     const aim = (n) => { const file = n ? shell.shellPath(n, rec.cwd, SHELL_OPTS) : null; if (file && !found.has(file)) found.set(file, n); };
@@ -1504,14 +1676,18 @@ function checkShellSourceWrites(records) {
   }
 }
 
-try {
-  const records = shell.parseCommand(cmd, { ...SHELL_OPTS, cwd, resolveAlias });
+// Judges each part of one reading of the command. A part marked `seen` was judged with the first reading already; here it
+// only counts as something that ran before a push.
+function judge(records) {
   let prevRec = null;
+  earlierUnsafe = '';
   for (const rec of records) {
+    inTime();
     if (!rec.tokens.length) continue;
     // Round 2 (finding 3): the part before this one is judged now, so a part never counts against itself.
-    if (prevRec && !earlierUnsafe && !partIsReadOnly(prevRec)) earlierUnsafe = String(prevRec.tokens.slice(0, 3).join(' ')).slice(0, 60);
+    if (prevRec && !earlierUnsafe && !(prevRec.inner ? readsValue : partIsReadOnly)(prevRec)) earlierUnsafe = String(prevRec.tokens.slice(0, 3).join(' ')).slice(0, 60);
     prevRec = rec;
+    if (rec.seen) continue;
     // A command from another machine (rec.remote) gets the same text checks; this
     // machine's files and repository are never read for it.
     remoteContext = !!rec.remote;
@@ -1520,6 +1696,12 @@ try {
     if (rec.git) {
       const g = rec.git;
       gitCwd = g.cwd || cwd; _branch = undefined;
+      // 1.6.5: a git subcommand nobody can read may be a push: refused (on another machine it asks, like a push there).
+      if (g.unread) {
+        kept(() => (rec.remote ? ask('the git command `' + g.unread + '` cannot be read, so it may be a push on another machine; the local checks cannot cover it')
+          : deny('the git command `' + g.unread + '` cannot be read here, so it may be a push that was not checked. Write the git command in plain words, as its own command.')));
+        continue;
+      }
       if (rec.remote) { checkRemoteGit(g); continue; }
       // A push whose repository cannot be resolved cannot be verified: deny.
       if (g.sub === 'push' && !g.certain) { kept(() => deny('this push cannot be checked (' + g.why + '). Run plain `git push` from the repository directory, as its own command.')); continue; }
@@ -1529,6 +1711,10 @@ try {
     if (rec.gh) { gitCwd = rec.cwd || cwd; _branch = undefined; checkGh(rec.gh, rec.text); continue; }
 
     const p = rec.program;
+    checkStopByName(rec);
+    if (p === 'dropdb') { ask(DROPDB); continue; }
+    if (p === 'kubectl') { checkKubectl(rec); continue; }
+    if (p === 'terraform') { checkTerraform(rec); continue; }
     if (p === 'docker' || p === 'docker-compose') { checkDocker(rec); continue; }
     if (/^(?:rm|rmdir|rd|del|erase|remove-item|ri|rimraf|npx)$/.test(p)) { checkDelete(rec); if (p !== 'npx') continue; }
     if (p === 'find') { checkFind(rec); continue; }
@@ -1537,22 +1723,85 @@ try {
     checkPackageManager(rec);
   }
   remoteContext = false;
+}
+
+// 2026-12-22 (review of 1.6.5): what stands in a substitution runs before the push beside or after it, as in
+// `echo "$(git commit -m x)"; git push`. Only what reads a value may stand there; the rest is refused like a part of its own.
+const VALUE_READ = /^(?:cat|head|tail|date|wc|grep|cut|tr|ls|basename|dirname|hostname|whoami|jq|get-(?:content|date|location|item|childitem)|select-(?:object|string)|join-path|split-path|test-path|\?)$/;
+// `sed -n '1,20p' notes.md` prints lines, as in `--body "$(sed -n …)"`: only with -n first, print commands and file names.
+const LINE = '(?:\\d+|\\$|/[^/\\\\;{}]*/)';
+const SED_PRINTS = new RegExp('^(?:' + LINE + '(?:,(?:\\+?\\d+|\\$|/[^/\\\\;{}]*/))?p;?)+$');
+const printsLines = (a) => a[0] === '-n' && SED_PRINTS.test(a[1] || '') && !a.slice(2).some((x) => /^-|[<>]/.test(x));
+function readsValue(rec) {
+  if (rec.remote) return false;
+  if (partIsReadOnly(rec)) return true;
+  const g = rec.git, a = ((g || rec).args || []).map(String);
+  if (!g) return rec.program === 'sed' ? printsLines(a) : VALUE_READ.test(String(rec.program || '').toLowerCase());
+  return (g.sub === 'branch' && a.length === 1 && a[0] === '--show-current') || /^(?:describe|for-each-ref|cat-file|name-rev)$/.test(g.sub || '')
+    || (g.sub === 'config' && /^--get(?:-all)?$/.test(a[0] || '')) || (g.sub === 'remote' && a[0] === 'get-url');
+}
+function judgeInside(exact) {
+  let inside = null;
+  exact.forEach((rec, k) => {
+    const sends = (rec.git && rec.git.sub === 'push' && !(rec.git.args || []).some((a) => /^(?:--dry-run|-n)$/.test(String(a)))) || (rec.gh && rec.gh.command === 'pr' && /^(?:create|new)$/.test(String(rec.gh.sub || '')));
+    const unsafe = (r) => r.inner && !r.seen && r.tokens.length && !readsValue(r);
+    if (sends) for (let j = k + 1; !inside && j < exact.length && exact[j].inner; j++) if (unsafe(exact[j])) inside = exact[j];
+    if (sends && inside) { earlierUnsafe = String(inside.tokens.slice(0, 3).join(' ')).slice(0, 60); kept(() => refuseAfterHeadMove(!!rec.gh)); }
+    if (!inside && unsafe(rec)) inside = rec;
+  });
+}
+// 2026-12-22 (review of 1.6.5): what could not be read for certain (a program nobody can name, a command too deep) and holds
+// a guarded word: a push, pull request, merge, release or publish is refused, a delete asks. A commit there is
+// precommit-guard's.
+const PUBLISHES = ['push', 'pull request', 'merge', 'release', 'publish'];
+function judgeUnreadable(exact) {
+  for (const rec of exact) {
+    const words = rec.unreadable || [], sends = PUBLISHES.filter((w) => words.includes(w)), what = '`' + String(rec.text).replace(/\s+/g, ' ').slice(0, 60) + '`';
+    const said = 'this part of the command cannot be read for certain: ' + what;
+    if (sends.length) kept(() => (rec.remote ? ask(said + ', and it may be a ' + sends[0] + ' on another machine; the local checks cannot cover it')
+      : deny(said + ', and it may be a ' + sends[0] + ' that was not checked. Write that command in plain words, as its own command.')));
+    if (words.includes('destroy')) ask(said + ', and it holds a word that deletes or stops something');
+  }
+}
+
+try {
+  const until = shell.readBy(READ_MS);                   // the library's clock: it compares with it
+  const records = shell.parseCommand(cmd, { ...SHELL_OPTS, cwd, resolveAlias, guard: true, until });
+  // 2026-12-22 (review of 1.6.5): the exact reading (lib/shell-command.cjs): without comments, and with what runs inside
+  // `$( … )`, backticks and a PowerShell ( … ). It only adds refusals and questions to those of the first reading.
+  const exact = shell.exactCommand(cmd, { ...SHELL_OPTS, cwd, resolveAlias, until }, records);
+  judgeInside(exact);
+  judge(records);
+  judge(exact);
+  judgeUnreadable(exact);
   // Item 4: only for a command that publishes nothing, so a push or PR answer stays exactly as before.
   // Review (PR 1): only a part that can publish counts: a push that is no dry run, any `gh pr` or `gh release`, and a
   // `gh api` call that sends data or names a method (a plain GET read publishes nothing).
-  const publishPart = records.some((r) => (r.git && r.git.sub === 'push' && !(r.git.args || []).some((a) => /^(?:--dry-run|-n)$/.test(String(a))))
+  // 2026-12-22: only a part that was read before 1.6.5 counts too: a push found in a hand-off never lifts the write check.
+  const publishes = (r) => (r.git && r.git.sub === 'push' && !(r.git.args || []).some((a) => /^(?:--dry-run|-n)$/.test(String(a))))
     // 2026-12-12 (Codex review PR 1 F13): a `gh pr` / `gh release` read (view, list, status, diff, checks, download)
     // publishes nothing, so it no longer lifts the write check from the rest of the command.
     || (r.gh && /^(?:pr|release)$/.test(String(r.gh.command || '')) && !/^(?:view|list|ls|status|diff|checks|download)$/.test(String(r.gh.sub || '')))
-    || (r.gh && r.gh.command === 'api' && (r.gh.args || []).some((a) => /^(?:-X|--method|-f|-F|--field|--raw-field|--input)(?:=|$)|^-[XfF].+/.test(String(a)))));
-  if (!publishing && !publishPart) { try { checkShellSourceWrites(records); } catch (e) { /* a write that cannot be judged keeps today's answer */ } }
+    || (r.gh && r.gh.command === 'api' && (r.gh.args || []).some((a) => /^(?:-X|--method|-f|-F|--field|--raw-field|--input)(?:=|$)|^-[XfF].+/.test(String(a))));
+  // The reading from before 1.6.5 is judged for writes as well: it still knows the folder where the newer ones may not.
+  const plain = shell.parseCommand(cmd, { ...SHELL_OPTS, cwd, resolveAlias, until });
+  if (!records.some(publishes) || !plain.some(publishes)) for (const list of [records, plain, exact.filter((r) => !r.seen)]) { try { checkShellSourceWrites(list); } catch (e) { /* a write that cannot be judged keeps today's answer */ } }
 } catch (e) {
   // A parser/check failure on a guarded action must not fall through to allow.
   if (publishing && outOfTime) emit('deny', TIME_UP);
+  // 2026-12-22 (review of 1.6.5): a question found before the reading broke off no longer hides that a push may follow.
+  if (verdict && verdict.d === 'deny') emit(verdict.d, verdict.r);
+  const boom = catastropheIn(cmd);
+  if (boom) emit('deny', 'Blocked by policy-guard: recursive delete of `' + boom + '` — catastrophic target (the command could not be read whole).');
+  // 2026-12-23: `gh pr create` was in none of these words, so one behind a very long text passed. A command that was not
+  // read to its end is refused when it names git or gh at all: nobody knows what it does with it.
+  const hits = shell.tripwire(cmd), words = shell.guardedWords(cmd);
+  if ((e && e.late && shell.namesGit(cmd)) || hits.has('push') || hits.has('gh-merge') || hits.has('gh-release') || hits.has('publish') || PUBLISHES.some((w) => words.has(w))) emit('deny', 'Blocked by policy-guard: the command could not be checked (' + String(e && e.message || e).slice(0, 120) + '). Split it into simple commands and retry.');
   if (verdict) emit(verdict.d, verdict.r);
-  const hits = shell.tripwire(cmd);
-  if (hits.has('push') || hits.has('gh-merge') || hits.has('gh-release') || hits.has('publish')) emit('deny', 'Blocked by policy-guard: the command could not be checked (' + String(e && e.message || e).slice(0, 120) + '). Split it into simple commands and retry.');
-  if (hits.has('delete')) emit('ask', 'policy-guard: this delete could not be checked — confirm it manually.');
+  if (hits.has('delete') || words.has('destroy')) emit('ask', 'policy-guard: this delete could not be checked — confirm it manually.');
+  // 2026-12-23 (last read of 1.6.5): a `DROP TABLE` or `find … -delete` behind a very long pipe passed, since no list of words
+  // holds everything that destroys. A command that was not read to its end always asks.
+  if (e && e.late && !sanadOff()) emit('ask', 'policy-guard: this command could not be read to its end (' + String(e.message).slice(0, 120) + '). Split it into shorter commands, or confirm it yourself.');
   allow();
 }
 

@@ -161,10 +161,13 @@ test('macOS date (no -d, takes -v): the hold still has its time', { skip: proces
 });
 
 test('name down, address answers, engine closed, database stopped: all fixed, then READY with a hold', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
-  const { root, bin, run } = setup({ files: ['name-down'], config: { ...db, 'sanad.remoteAddress': '10.20.40.46' } });
+  // 2026-12-22 (third review of 1.6.5): the saved addresses of this file are made-up ones no machine can have (RFC 5737).
+  const { root, bin, run } = setup({ files: ['name-down'], config: { ...db, 'sanad.remoteAddress': '192.0.2.46' } });
   const r = run('--db', '--hold', '90');
   assert.equal(r.code, 0, r.out);
-  assert.match(r.out, /answered at 10\.20\.40\.46/);
+  // 2026-12-22 (owner, 1.6.5: "Write the machine's address nowhere"): the line names no address any more.
+  assert.match(r.out, /answered at a saved address/);
+  assert.ok(!r.out.includes('192.0.2.46'), r.out);
   assert.match(r.out, /opening it/);
   assert.match(r.out, /READY pc2 docker 29\.9\.2 db larkspur-mysql healthy \(held until \d{4}-\d\d-\d\dT/);
   // 2026-12-16 (Codex review PR 113, family 17): the hold is the one encoded PowerShell command.
@@ -186,7 +189,7 @@ test('a healthy database and a running engine are left alone', { skip: process.e
 });
 
 test('no machine answers: REMOTE-DOWN, and nothing runs there', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
-  const { root, run } = setup({ files: ['all-down'], config: { ...db, 'sanad.remoteAddress': '10.0.0.9' } });
+  const { root, run } = setup({ files: ['all-down'], config: { ...db, 'sanad.remoteAddress': '192.0.2.9' } });
   const r = run('--db');
   assert.equal(r.code, 4, r.out);
   assert.match(r.out, /REMOTE-DOWN: pc2 does not answer/);
@@ -214,12 +217,14 @@ test('no remote set: NO-REMOTE', { skip: process.env.GITHUB_ACTIONS !== 'true' &
 });
 
 test('--connect only checks SSH and keeps the address fallback', { skip: process.env.GITHUB_ACTIONS !== 'true' && 'time limit: runs on GitHub only' }, () => {
-  const t = setup({ files: ['name-down'], config: { ...db, 'sanad.remoteAddress': '10.20.40.46' } });
+  const t = setup({ files: ['name-down'], config: { ...db, 'sanad.remoteAddress': '192.0.2.46' } });
   try {
     const r = t.run('--connect');
     assert.equal(r.code, 0, r.out);
     assert.match(r.out, /^READY pc2 ssh$/m);
-    assert.match(r.out, /answered at 10\.20\.40\.46/);
+    // 2026-12-22 (owner, 1.6.5: "Write the machine's address nowhere"): the line names no address any more.
+    assert.match(r.out, /answered at a saved address/);
+    assert.ok(!r.out.includes('192.0.2.46'), r.out);
     assert.equal(t.calls().length, 2);
     assert.ok(t.calls().every(line => line.endsWith('pc2 echo ok')));
     assert.equal(t.run('--connect', '--db').code, 1);

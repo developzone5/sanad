@@ -69,6 +69,18 @@ import crypto from 'node:crypto';
 import { parsePlaces, placeLine, declarations, readLabel } from './places.mjs';
 import { isMain } from './is-main.mjs';
 import { roleModel, taskEngine, codexLaunch, ROLES } from './models.mjs';
+import { planLook, bigLook, planRecord, recordLook, SIGNALS } from './size-check.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `siblings.mjs — a second look for places the places list misses, by another agent, before any code.
+Usage: node siblings.mjs --brief --notes <dir> --repo <repo>      writes the brief, prints the agent's launch line
+       node siblings.mjs --record <report file> --notes <dir>     reads the agent's report into <notes>/siblings.md
+       node siblings.mjs --check <siblings.md> [--places <places.md>] [--lines <lines.md> --check-lines <check.md>]
+       node siblings.mjs --close <siblings.md> --set "S1,S3=none: <reason>" --set "J2,J4=reuse" [--places <places.md>]
+Each S line needs P<n> or none: <reason>; each J line needs reuse or not: <reason> (12 characters at least).
+Exit 0: written, or no open line. 1: an open line. 2: usage error, a missing file, a report with no answer.
+Example: node {script} --brief --notes /work/notes/shop-142 --repo /work/shop`);
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const MIN_REASON = 12;
@@ -80,6 +92,30 @@ export const INSTRUCTIONS = "Before any code. Read the ticket lines and the chec
 // counted by the stop and push hooks as a finished review, so this check, run before any code, could have
 // stood in for the real review of the code written after it.
 export const PROMPT_START = 'Seat: Sibling check, before code.';
+export const LOOK_HEADING = '## Risk in the code the change reads (LOOK) — questions';
+export const LOOK_INTRO = 'The size check found these big risks in the body of a function the change names, not in a line it changes: they do not set the size. The size check before the review counts each one that a changed line holds.';
+
+// The plan's LOOK lines for the brief ({ key: ['<repo path>:Function'] }): the ones the plan's size record saved (the current
+// split PR's own record), and, read apart, the named functions of the places list in its files. {} when none, or when they
+// cannot be read.
+// 2026-12-21 (Codex review of 1.6.5, finding 9): the two were read in one search, so a caller's file whose path sizes
+// access (an Auth/ folder) removed the planned function's access question; and only size.json was read on a split task.
+export function lookOf({ notes, repo, list }) {
+  const out = {};
+  // 2026-12-21 (owner, 1.6.5 item 4, corrected): only a big signal (access, money, concurrency, files or URLs, schema) is asked.
+  const join = (look) => { for (const [k, w] of Object.entries(bigLook(look))) out[k] = [...new Set([...(out[k] || []), ...w])]; };
+  const search = (files, names) => { try { join(planLook({ repo, files, names })); } catch { /* not read */ } };
+  let pr = 0;
+  try { const s = splitOfLines(path.join(notes, 'lines.md')); pr = s && !s.restored && Number.isInteger(s.current) ? s.current : 0; } catch { pr = 0; }
+  const rec = planRecord(notes, pr), saved = recordLook(rec);
+  // A record that does not say (made before 1.6.5): the code is still as planned here, so its functions are read now.
+  if (saved.known) join(saved.look); else search(rec.files, rec.names);
+  const names = new Set(), files = new Set();
+  for (const n of list.names) if (!String(n).startsWith('data:')) { names.add(n); names.add(String(n).split('.').pop()); }
+  for (const p of list.places) if (p.mark !== 'gone' && p.file) files.add(slash(p.file));
+  search([...files], [...names]);
+  return out;
+}
 
 class UsageError extends Error {}
 const usage = (message) => new UsageError(message);
@@ -126,9 +162,11 @@ export function ticketRows(linesText, notes) {
 // `ticket`: the lines as strings (T1 first), or { n, text } rows that keep their own number.
 // `aside` (2026-12-15, owner, 1.5.0 item 8): [{ n, pr, prs }], the lines set aside for other PRs of a split task.
 // `leftOut` (2026-12-20, 1.6.4 item 5): the numbers of the heading, story, problem and background lines Sanad left out itself.
-export function buildBrief({ repo, ticket, checks, list, dropped = [], design = '', aside = [], leftOut = [] }) {
+// `look` (2026-12-21, owner, 1.6.5 item 4): the plan's LOOK lines ({ key: ['<repo path>:Function'] }, lookOf).
+export function buildBrief({ repo, ticket, checks, list, dropped = [], design = '', aside = [], leftOut = [], look = {} }) {
   const order = (p) => list.names.indexOf(p.name) * 1e6 + p.n;
   const live = list.places.filter((p) => p.mark !== 'gone').sort((a, b) => order(a) - order(b));
+  const looks = Object.entries(bigLook(look));
   return [
     '# Sibling check — before code', '',
     `Repo: ${slash(repo)}`,
@@ -139,6 +177,10 @@ export function buildBrief({ repo, ticket, checks, list, dropped = [], design = 
     // and the review found them two rounds later. One direct question, asked every time.
     '## Where else is this value read or shown?', '',
     `Answer it directly: where else is the value this change touches${list.names.some((x) => x.startsWith('data:')) ? ` (${list.names.filter((x) => x.startsWith('data:')).map((x) => x.slice(5)).join(', ')})` : ''} read or shown, by another path than the names above: another screen, a badge, a strip, a list, an export, a second word list for the same value? Each such place not on the list is a SIBLING line.`, '',
+    // 2026-12-21 (owner, 1.6.5 item 4): "The LOOK lines go into the second look's brief as questions." A risk found only in
+    // the body of a function the change names does not size the plan; the second look asks whether the change reaches it.
+    ...(looks.length ? [LOOK_HEADING, '', LOOK_INTRO, '',
+      ...looks.map(([k, w]) => `- LOOK: ${SIGNALS[k].label} in ${w.join(', ')} — does this ticket need to change that part, or does its rule reach it? If yes, write a SIBLING line for that place.`), ''] : []),
     '`<file>` is relative to the repo above.', '',
     '## Ticket lines', '',
     ...ticket.map((t, i) => (typeof t === 'string' ? `- T${i + 1}. ${t}` : `- T${t.n}. ${t.text}`)),
@@ -239,8 +281,9 @@ export function writeBrief({ notes, repo, size = '' }) {
   const written = fs.existsSync(designFile) ? readText(designFile) : '';
   if (asked === true && !String(written).trim()) throw usage(`a ${sized} task's second look judges the design: write ${slash(designFile)} first (the design in three lines, then NOT: <one way you turned down> — <why>) and run --brief again`);
   const design = asked === false ? '' : written;
-  fs.writeFileSync(brief, buildBrief({ repo: top, ticket: live, checks, list, dropped, design, aside, leftOut }));
-  return { brief, ticket, checks, checkAside, dropped, aside, design: Boolean(String(design).trim()), size: sized, asked, places: list.places.filter((p) => p.mark !== 'gone').length };
+  const look = lookOf({ notes, repo: top, list });
+  fs.writeFileSync(brief, buildBrief({ repo: top, ticket: live, checks, list, dropped, design, aside, leftOut, look }));
+  return { brief, ticket, checks, checkAside, dropped, aside, design: Boolean(String(design).trim()), size: sized, asked, places: list.places.filter((p) => p.mark !== 'gone').length, look };
 }
 
 // A report line without list marks, quotes or bold: "- `SIBLING: …`" and "**SIBLINGS: none**" read plainly.
@@ -805,7 +848,7 @@ function main() {
     if (o.brief) {
       const notes = path.resolve(o.notes);
       const b = writeBrief({ notes, repo: path.resolve(o.repo), size: o.size || '' });
-      process.stdout.write(`SIBLINGS BRIEF: ${b.brief} · T1..T${b.ticket.length}${b.dropped.length ? ` (${b.dropped.map((n) => 'T' + n).join(', ')} dropped)` : ''}${b.aside && b.aside.length ? ` (${b.aside.map((a) => 'T' + a.n).join(', ')} set aside for other PRs)` : ''} · ${b.checks.length ? `C1..C${b.checks.length + b.checkAside.length}${b.checkAside.length ? ` (${b.checkAside.map((n) => 'C' + n).join(', ')} set aside for other PRs)` : ''}` : 'no check line yet'} · ${b.places} place(s)${b.design ? ' · your design (design.md)' : ''}\n` +
+      process.stdout.write(`SIBLINGS BRIEF: ${b.brief} · T1..T${b.ticket.length}${b.dropped.length ? ` (${b.dropped.map((n) => 'T' + n).join(', ')} dropped)` : ''}${b.aside && b.aside.length ? ` (${b.aside.map((a) => 'T' + a.n).join(', ')} set aside for other PRs)` : ''} · ${b.checks.length ? `C1..C${b.checks.length + b.checkAside.length}${b.checkAside.length ? ` (${b.checkAside.map((n) => 'C' + n).join(', ')} set aside for other PRs)` : ''}` : 'no check line yet'} · ${b.places} place(s)${b.design ? ' · your design (design.md)' : ''}${Object.keys(b.look || {}).length ? ` · ${Object.keys(b.look).length} LOOK question(s)` : ''}\n` +
         (b.design || b.asked === false ? '' : `NOTE: no design.md: on a small or medium task, write the design in three lines and one way you turned down (NOT: <way> — <why>) as ${slash(path.join(notes, 'design.md'))} and run --brief again, so the second look judges it before any code\n`) +
         launchLine(b.brief) + '\n' +
         `THEN: save the agent's final message as ${slash(path.join(notes, REPORT))}, then run: node ${word(path.join(here, 'siblings.mjs'))} --record ${word(path.join(notes, REPORT))} --notes ${word(notes)}\n`);

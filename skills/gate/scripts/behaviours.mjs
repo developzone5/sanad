@@ -24,6 +24,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { isMain } from './is-main.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `behaviours.mjs — the plan's behaviour list, read only for its form, never for its meaning.
+Usage: node behaviours.mjs check --notes <dir>
+Exit 0: every line has its three parts (two workers). 1: one worker, and why. 2: usage error.
+Example: node {script} check --notes /work/notes/shop-142`);
 
 export const BEHAVIOURS_FILE = 'behaviours.md';
 // The one form of a behaviour line: B<n>. given <…> when <…> then <…>. The parts are taken lazily, so a part may hold

@@ -65,12 +65,19 @@ case "$cmd" in
 esac
 `;
 
+// 2026-12-22 (third review of 1.6.5): a sync in a test run needs a stand-in scp too. It writes its call down and copies nothing.
+const FAKE_SCP = `#!/usr/bin/env bash
+printf 'scp %s\\n' "$*" >> "$(dirname "$0")/calls.log"
+exit 1
+`;
+
 /** A repository with a task that asked for the second PC, and the fake second PC. */
 export function setup({ app = false } = {}) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'v15-fix-remote-')));
   const bin = path.join(root, 'bin'), repo = path.join(root, 'repo'), state = path.join(root, 'state'), home = path.join(root, 'home');
   for (const d of [bin, repo, state, path.join(home, '.claude')]) fs.mkdirSync(d, { recursive: true });
   fs.writeFileSync(path.join(bin, 'ssh'), FAKE_SSH, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'scp'), FAKE_SCP, { mode: 0o755 });
   fs.writeFileSync(path.join(bin, 'home.txt'), home);
   if (!WINDOWS) fs.writeFileSync(path.join(bin, 'hold-answer'), 'KEPT 2099-01-01T00:00:00Z\n');
   fs.writeFileSync(path.join(root, 'gitconfig'), '');

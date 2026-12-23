@@ -25,6 +25,8 @@
 // pass (run here, in this process); otherwise it refuses and names what is missing.
 // 2026-12-19 (owner, 1.6.3 items 3 and 5): the first line is the size with its one-line reason (size.json, size-recheck.mjs);
 // after the six sections comes every line of the ticket with how it is covered (ticketCover). Both are the tool's own.
+// 2026-12-21 (owner, 1.6.5 item 10): a blank line before each heading, the ticket block and the reply line; each line under
+// a heading is a "- " line; a ticket row with right-to-left letters puts its cover on the next line, indented ("  → ").
 //   node plan-stop.mjs show --notes <dir>
 //       Exit 0: the short plan is printed and <notes>/plan-full.md written. Exit 1: refused, each reason on its own line.
 //       2: usage error.
@@ -38,6 +40,13 @@ import { PLAN_HEADINGS } from './steps.mjs';
 import { readLines, backgroundOf, bindSetAside, droppedOf, checksByLine, splitOf, normalize } from './check-ticket-lines.mjs';
 import { ticketLines, ticketParts, leftOutKinds } from './lines.mjs';
 import { planSizeLine } from './size-recheck.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `plan-stop.mjs — the short plan the owner reads in the chat at the plan stop, and the full plan in one file.
+Usage: node plan-stop.mjs show --notes <dir>
+Exit 0: the short plan is printed and <notes>/plan-full.md written. 1: refused, each reason on its own line. 2: usage error.
+Example: node {script} show --notes /work/notes/shop-142`);
 
 export const SHORT_FILE = 'plan-short.md';
 export const PLAN_FILE = 'plan.md';
@@ -78,11 +87,19 @@ const NOT_PLAIN = [
   [/(^|\s)--?[A-Za-z]/, 'a command option'],
 ];
 
-/** Why one chat line is not short and plain, or '' when it is. */
+/**
+ * Every reason one chat line is not short and plain ([] when it is). 2026-12-21 (owner, 1.6.5 item 13): "a tool that refuses
+ * names every problem of that run in one answer, each with the exact line or value it wants (the limit and the line's own
+ * length …), so one fix round is enough": a long line is told its own length, and a line with two faults gets both.
+ */
+export function notPlainAll(line) {
+  const out = line.length > MAX_CHARS ? [`longer than ${MAX_CHARS} characters: it has ${line.length}`] : [];
+  for (const [re, why] of NOT_PLAIN) if (re.test(line) && !out.includes(why)) out.push(why);
+  return out;
+}
+/** Why one chat line is not short and plain (its first reason), or '' when it is. */
 export function notPlain(line) {
-  if (line.length > MAX_CHARS) return `longer than ${MAX_CHARS} characters`;
-  for (const [re, why] of NOT_PLAIN) if (re.test(line)) return why;
-  return '';
+  return notPlainAll(line)[0] || '';
 }
 
 const readFile = (file) => fs.readFileSync(file, 'utf8');
@@ -92,7 +109,7 @@ export function readShort(notesDir, { read = readFile } = {}) {
   const file = path.join(notesDir, SHORT_FILE);
   let text;
   try { text = read(file); } catch {
-    return { sections: [], errors: [`the short plan is missing: write ${file.replace(/\\/g, '/')} with the six headings, each as "## <HEADING>": ${SECTIONS.join(', ')}`] };
+    return { sections: [], errors: [`the short plan is missing: write ${file.replace(/\\/g, '/')} with the six headings, in this order: ${SECTIONS.map((h) => `"## ${h}"`).join(', ')}`] };
   }
   const errors = [];
   const sections = [];
@@ -105,13 +122,21 @@ export function readShort(notesDir, { read = readFile } = {}) {
     const line = row.slice(2).trim();
     // Round 3 (family 22): a section with nothing has no lines; the tool writes "nothing" itself, so the word is refused.
     if (line.toLowerCase().replace(/[.!]$/, '') === NOTHING) errors.push(`${sections[sections.length - 1].heading}: "- ${line}" is no line: leave a section with nothing empty, the tool says "${NOTHING}"`);
-    const why = notPlain(line);
-    if (why) errors.push(`${sections[sections.length - 1].heading}: "${line.slice(0, 80)}" is not short and plain (${why}); say it in plain words and keep the detail in ${PLAN_FILE}`);
+    const why = notPlainAll(line);
+    if (why.length) errors.push(`${sections[sections.length - 1].heading}: "${line.slice(0, 80)}${line.length > 80 ? '…' : ''}" is not short and plain (line ${i + 1}: ${why.join('; ')}); say it in plain words and keep the detail in ${PLAN_FILE}`);
     sections[sections.length - 1].lines.push(line);
   });
+  // 1.6.5 item 13: the headings as they must be written, each missing one and each one that is not of the six, by name; and
+  // an empty WHAT I WILL DO is named in the same answer, whatever else is wrong.
   const got = sections.map((s) => s.heading);
-  if (got.join('\n') !== SECTIONS.join('\n')) errors.push(`the headings must be exactly these six, in this order, each as "## <HEADING>": ${SECTIONS.join(', ')} (found: ${got.join(', ') || 'none'})`);
-  else if (!sections[0].lines.length) errors.push(`${SECTIONS[0]} needs at least one line`);
+  if (got.join('\n') !== SECTIONS.join('\n')) {
+    const missing = SECTIONS.filter((h) => !got.includes(h)), other = got.filter((h) => !SECTIONS.includes(h));
+    const twice = SECTIONS.filter((h) => got.filter((x) => x === h).length > 1);
+    errors.push(`the headings must be exactly these six, in this order: ${SECTIONS.map((h) => `"## ${h}"`).join(', ')} (found: ${got.map((h) => `"## ${h}"`).join(', ') || 'none'})`
+      + `${missing.length ? `; missing: ${missing.map((h) => `"## ${h}"`).join(', ')}` : ''}${other.length ? `; not one of the six: ${other.map((h) => `"## ${h}"`).join(', ')}` : ''}${twice.length ? `; written twice: ${twice.map((h) => `"## ${h}"`).join(', ')}` : ''}${!missing.length && !other.length && !twice.length ? '; only their order is wrong' : ''}`);
+  }
+  const first = sections.find((s) => s.heading === SECTIONS[0]);
+  if (first && !first.lines.length) errors.push(`${SECTIONS[0]} needs at least one line: write it as "- <what the change does, in plain words>" under "## ${SECTIONS[0]}"`);
   return { sections, errors };
 }
 
@@ -141,6 +166,16 @@ export function planProblems(text) {
 // (the ticket's words are the owner's own), for this section only; a long cover is cut in the chat and whole in the file.
 export const TICKET_HEADING = 'EVERY LINE OF THE TICKET, AND HOW IT IS COVERED';
 export const COVER_CHARS = 140;
+// 2026-12-21 (owner, 1.6.5 item 10): a letter of a right-to-left script: a plain certain test, no guess about a line's
+// direction. 2026-12-21 (Codex review of 1.6.5, C16): by Unicode blocks, Arabic punctuation or digits alone counted, and a
+// letter past the first plane (Adlam) did not. Now a letter (\p{L}) by its Unicode script property. A script name this Node
+// does not know is left out, never a load error.
+export const RTL_SCRIPTS = Object.freeze(['Hebrew', 'Arabic', 'Syriac', 'Thaana', 'Nko', 'Samaritan', 'Mandaic', 'Adlam', 'Hanifi_Rohingya', 'Yezidi', 'Mende_Kikakui',
+  'Imperial_Aramaic', 'Phoenician', 'Kharoshthi', 'Old_South_Arabian', 'Old_North_Arabian', 'Avestan', 'Inscriptional_Parthian', 'Inscriptional_Pahlavi', 'Psalter_Pahlavi',
+  'Manichaean', 'Nabataean', 'Palmyrene', 'Hatran', 'Old_Hungarian', 'Old_Sogdian', 'Sogdian', 'Old_Uyghur', 'Elymaic', 'Chorasmian', 'Lydian', 'Cypriot', 'Old_Turkic',
+  'Meroitic_Cursive', 'Meroitic_Hieroglyphs', 'Garay', 'Sidetic']);
+const knownScript = (s) => { try { return new RegExp(`\\p{Script=${s}}`, 'u').test('') === false; } catch { return false; } };
+export const RIGHT_TO_LEFT = new RegExp(`(?=\\p{L})[${RTL_SCRIPTS.filter(knownScript).map((s) => `\\p{Script=${s}}`).join('')}]`, 'u');
 const oneLine = (s) => String(s || '').replace(/\s+/g, ' ').trim();
 const cutAt = (s, n) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
 const SOURCES = /^(?:\[[^\]]+\]\s*)+/;
@@ -232,14 +267,16 @@ export function planStop(notesDir, { read = readFile } = {}) {
   // (a "- nothing" line is refused by readShort, so "nothing" is only ever the tool's word for an empty section).
   const toolLines = [restsLine, untested].filter(Boolean);
   const rowsOf = (s) => (s.heading === 'NOT CHECKED' ? [...toolLines, ...s.lines] : s.lines);
+  // 2026-12-21 (owner, 1.6.5 item 10): "A readable plan … a blank line before each section heading, before the ticket block
+  // and before the reply line; every line under a heading starts with "- "". The same headings, order and limits as before.
   for (const s of short.sections) {
-    chat.push(s.heading);
+    chat.push('', s.heading);
     const lines = rowsOf(s);
-    if (!lines.length) { chat.push(NOTHING); continue; }
+    if (!lines.length) { chat.push(`- ${NOTHING}`); continue; }
     const shown = lines.slice(0, PER_SECTION);
     const more = lines.length - shown.length;
     if (more > 0) shown[shown.length - 1] += ` (+${more} more in the full plan)`;
-    chat.push(...shown);
+    chat.push(...shown.map((l) => `- ${l}`));
   }
   // 2026-12-20 (owner, 1.6.4 item 5): "The plan shows only lines that need work; lines covered the same way share one line.
   // The full list stays in plan-full.md." Lines left out, dropped, set aside or marked background are not shown (one line
@@ -252,12 +289,15 @@ export function planStop(notesDir, { read = readFile } = {}) {
     groups.get(key).push(r);
   }
   const hidden = ticket.rows.filter((x) => !x.work), byYes = hidden.filter((x) => x.byYes);
-  chat.push(TICKET_HEADING, ...[...groups.values()].map((g) => {
+  // 1.6.5 item 10: "a ticket row with right-to-left letters prints the ticket text on its own line and its cover on the next
+  // line, indented": in a chat that lays out a mixed line right to left, the arrow and the cover were read in the wrong order.
+  chat.push('', TICKET_HEADING, ...[...groups.values()].flatMap((g) => {
     const [r] = g, cover = `${cutAt(r.cover[0], COVER_CHARS)}${r.cover.length > 1 ? ` (+${r.cover.length - 1} more in the full plan)` : ''}`;
-    return g.length === 1 ? `T${r.n}. ${r.text} → ${cover}` : `${g.map((x) => `T${x.n}`).join(', ')}. ${cutAt(r.text, 80)} (+${g.length - 1} more line${g.length === 2 ? '' : 's'} covered the same way) → ${cover}`;
+    const row = g.length === 1 ? `T${r.n}. ${r.text}` : `${g.map((x) => `T${x.n}`).join(', ')}. ${cutAt(r.text, 80)} (+${g.length - 1} more line${g.length === 2 ? '' : 's'} covered the same way)`;
+    return RIGHT_TO_LEFT.test(`${row} ${cover}`) ? [`- ${row}`, `  → ${cover}`] : [`- ${row} → ${cover}`];
   }));
-  if (hidden.length) chat.push(`(${hidden.length} line${hidden.length === 1 ? '' : 's'} need${hidden.length === 1 ? 's' : ''} no work here and ${hidden.length === 1 ? 'is' : 'are'} not shown: ${hidden.map((x) => `T${x.n}`).join(', ')}${byYes.length ? `; your yes leaves out ${byYes.map((x) => `T${x.n}`).join(', ')}` : ''}; every line is in ${FULL_FILE})`);
-  chat.push(REPLY_LINE, path.resolve(full));
+  if (hidden.length) chat.push(`- ${hidden.length} line${hidden.length === 1 ? '' : 's'} need${hidden.length === 1 ? 's' : ''} no work here and ${hidden.length === 1 ? 'is' : 'are'} not shown: ${hidden.map((x) => `T${x.n}`).join(', ')}${byYes.length ? `; your yes leaves out ${byYes.map((x) => `T${x.n}`).join(', ')}` : ''}; every line is in ${FULL_FILE}`);
+  chat.push('', REPLY_LINE, path.resolve(full));
   const parts = [plan.trimEnd(), '', sizeLine, '', `## ${TICKET_HEADING}`, ...ticket.rows.flatMap((r) => [`- T${r.n}. ${r.text}`, ...r.cover.map((x) => `  - ${x}`)]), '', '# The short plan, every line', ''];
   for (const s of short.sections) {
     const rows = rowsOf(s);

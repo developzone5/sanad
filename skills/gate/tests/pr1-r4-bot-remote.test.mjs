@@ -49,6 +49,8 @@ function work({ asked = false, clone = true, said } = {}) {
   const env = { ...clean, SANAD_STATE_DIR: state };
   const git = (...a) => execFileSync('git', a, { cwd: repo, encoding: 'utf8', windowsHide: true, env, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   git('init', '-q');
+  // A repository with no commit is never sent (send-check.mjs cannot read its HEAD).
+  git('-c', 'user.email=fixture@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'base');
   git('config', 'sanad.remoteHost', 'pc2');
   if (clone) git('config', 'sanad.remoteRepo', 'C:/r/App');
   // The task pointer is read from this process's own state folder (notes-dir.mjs), so it is this case's.

@@ -30,6 +30,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { TEST_FILE } from './check-ticket-lines.mjs';
+import { partsName } from './test-names.mjs';
 
 export function proofDir() { return process.env.SANAD_STATE_DIR ? path.join(process.env.SANAD_STATE_DIR, 'proof') : path.join(os.homedir(), '.claude', 'state', 'proof'); }
 
@@ -106,16 +107,47 @@ export function codeFingerprint(top) {
   finally { try { if (dir) fs.rmSync(dir, { recursive: true, force: true }); } catch { /* gone */ } }
 }
 
+// The id of the tree a proof runs on: the working tree as git would commit it (the same temporary-index
+// way remote-sync.sh builds the tree it sends), or a commit's tree. When that fails: HEAD's tree, marked
+// "dirty" when the folder has changes. 2026-12-23: here and no more in red-proof.mjs, which loads note-check.mjs: that tool needs
+// this id too, and two tools that load each other can end in a wait nobody ends.
+export function treeId(repo, commit = '') {
+  const g = (args, env = {}) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true, timeout: 60000, stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, ...env } }).trim();
+  if (commit) { try { return g(['rev-parse', commit + '^{tree}']); } catch { return 'unknown'; } }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'red-proof-index-'));
+  try {
+    const env = { GIT_INDEX_FILE: path.join(dir, 'index') };
+    g(['read-tree', 'HEAD'], env);
+    g(['add', '-A'], env);
+    return g(['write-tree'], env);
+  } catch {
+    try { return g(['rev-parse', 'HEAD^{tree}']) + (g(['status', '--porcelain']) ? ' dirty' : ''); } catch { return 'unknown'; }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // One folder can have several spellings (a short 8.3 name such as RUNNER~1 on a CI machine, a link,
 // another case): the writer and the reader must name it the same, so both ask git for the top level
 // and the system for the real path (2026-11-07: CI saved a record under one name and read another).
-export function canonicalTop(top) {
+export function canonicalTop(top) { return realTop(top).toLowerCase(); }
+/** The same folder with its letter case kept (notes-dir.mjs: two folders that differ only in case are two trees). */
+export function realTop(top) {
   let p = git(top, ['rev-parse', '--show-toplevel']) || path.resolve(top);
   try { p = fs.realpathSync.native(p); } catch { /* keep the git answer */ }
-  return path.resolve(p).replace(/\\/g, '/').toLowerCase();
+  return path.resolve(p).replace(/\\/g, '/');
 }
+/** The text a tree's own file is named from: folded on Windows; elsewhere its case is kept, and the '/' after it keeps it apart from every older, folded name. */
+export const treeKey = (real) => (process.platform === 'win32' ? real.toLowerCase() : real + '/');
+// 2026-12-22 (review of 1.6.5: two folders that differ only in letter case shared one record, so a proof in one took the
+// other's away): off Windows each tree has its own file. A record of an older version, under the folded name, goes on only
+// for the tree its `top` names.
 function recordPath(top) {
-  return path.join(proofDir(), crypto.createHash('sha1').update(canonicalTop(top)).digest('hex').slice(0, 16) + '.json');
+  const named = (text) => path.join(proofDir(), crypto.createHash('sha1').update(text).digest('hex').slice(0, 16) + '.json');
+  const real = realTop(top), file = named(treeKey(real)), older = named(real.toLowerCase());
+  if (file === older || fs.existsSync(file)) return file;
+  const was = readRecordFile(older);
+  return was && typeof was.top === 'string' && was.top && realTop(was.top) === real ? older : file;
 }
 
 // The key of a proof's entry: its test command and the folder it ran in (relative to the repository).
@@ -920,6 +952,10 @@ export function csClassList(text, file = 'A.cs') {
 }
 // The file's classes ride on a test item without showing in its fields (a deep compare of items is unchanged).
 const withClasses = (item, classes) => Object.defineProperty(item, 'classes', { value: classes.map(c => ({ name: c.name, bases: c.bases })), enumerable: false });
+// 2026-12-22 (third read of 1.6.5: a plain test and a table on one line with one title were read as one test, so the table's
+// failing row proved the passing plain test): where a test's declaration starts in its file rides along the same way. Both
+// readers below start at the same character, so one position is one test.
+const placed = (item, at) => Object.defineProperty(item, 'at', { value: at, enumerable: false });
 const CS_METHOD = /\b(?:void|Task|ValueTask)(?:<[^>]*>)?\s+(\w+)\s*\(/g;
 // A test attribute: [Fact] and [Theory], and any attribute named ...Fact or ...Theory ([SkippableFact], [MySqlFact(...)],
 // [Xunit.Fact]); 2026-11-18, audit: a test under a custom fact attribute was no test.
@@ -997,7 +1033,7 @@ export function declaredTests(text, file = '') {
       if (!method) continue;
       const display = /DisplayName\s*=\s*"((?:[^"\\]|\\.)*)"/.exec(attr);
       // file and class (2026-11-18): the shown result (survivors) takes the same identity as the saved record (caughtTests).
-      tests.push(withClasses({ file, line: lineAt(src, m.index), titles: [method[1], ...(display ? [display[1].replace(/\\(.)/g, '$1')] : [])], ...csIdentity(classes, m.index) }, classes));
+      tests.push(placed(withClasses({ file, line: lineAt(src, m.index), titles: [method[1], ...(display ? [display[1].replace(/\\(.)/g, '$1')] : [])], ...csIdentity(classes, m.index) }, classes), m.index));
     }
     return tests;
   }
@@ -1005,7 +1041,7 @@ export function declaredTests(text, file = '') {
     if (!liveAt(exec, m)) continue;
     const line = lineAt(src, m.index);
     if (m[1] || /skip|todo/.test(m[2]) || skip.has(line)) continue;
-    tests.push({ file, line, titles: [m[4].replace(/\\(.)/g, '$1')] });
+    tests.push(placed({ file, line, titles: [m[4].replace(/\\(.)/g, '$1')] }, m.index));
   }
   return tests;
 }
@@ -1046,8 +1082,8 @@ export function testSpans(text, file = '') {
       const line = lineAt(src, m.index);
       // The class whose braces hold the method (2026-11-18, audit: the last `class X` written above it named a closed
       // nested class); caughtTests and survivors match a printed class to it.
-      spans.push(withClasses({ file, line, end: lineAt(src, last), titles: [method[1], ...(display ? [display[1].replace(/\\(.)/g, '$1')] : [])],
-        skipped: /\bSkip\s*=/.test(attr) || skip.has(line), ...csIdentity(classes, m.index) }, classes));
+      spans.push(placed(withClasses({ file, line, end: lineAt(src, last), titles: [method[1], ...(display ? [display[1].replace(/\\(.)/g, '$1')] : [])],
+        skipped: /\bSkip\s*=/.test(attr) || skip.has(line), ...csIdentity(classes, m.index) }, classes), m.index));
     }
     return spans;
   }
@@ -1074,8 +1110,8 @@ export function testSpans(text, file = '') {
     }
     const title = /^\s*(['"`])((?:\\.|(?!\1)[^\\])*)\1/.exec(src.slice(at + 1, close));
     const line = lineAt(src, m.index);
-    spans.push({ file, line, end: Math.max(line, lineAt(src, close)), titles: title ? [title[2].replace(/\\(.)/g, '$1')] : [],
-      skipped: Boolean(m[1]) || /\.(?:skip|todo)(?![A-Za-z])/.test(m[2]) || skip.has(line) });
+    spans.push(placed({ file, line, end: Math.max(line, lineAt(src, close)), titles: title ? [title[2].replace(/\\(.)/g, '$1')] : [],
+      skipped: Boolean(m[1]) || /\.(?:skip|todo)(?![A-Za-z])/.test(m[2]) || skip.has(line) }, m.index));
   }
   return spans;
 }
@@ -1083,19 +1119,39 @@ export function testSpans(text, file = '') {
 // The suites around a line of a JavaScript test file, outermost first: the titles of the describe() or suite() calls
 // whose body holds it (light path A review, 2026-12-01: a runner names a test by its suites too, so a new test's suites
 // tell it from an older test of another suite with the same title). C# and a suite with no plain title: none.
-export function suitesOf(text, file, line) {
+// `at`, when known, is the test's own position (placed above): two suites written on one line are then told apart.
+export function suitesOf(text, file, line, at) {
   if (isCs(file)) return [];
   const src = String(text);
-  const exec = executableText(src, file);
+  return suitesAround(src, executableText(src, file), line, at).map((x) => x.title);
+}
+function suitesAround(src, exec, line, at) {
   const out = [];
   for (const m of exec.matchAll(/(?<![\w$.])(?:describe|suite)(?:\.(?:only|concurrent|sequential))?\s*\(/g)) {
     const open = m.index + m[0].length - 1;
     const close = closeOf(src, open);
-    if (close < 0 || lineAt(src, m.index) > line || lineAt(src, close) < line) continue;
+    if (close < 0 || (at === undefined ? lineAt(src, m.index) > line || lineAt(src, close) < line : m.index > at || close < at)) continue;
     const title = /^\s*(['"`])((?:\\.|(?!\1)[^\\])*)\1/.exec(src.slice(open + 1, close));
-    if (title) out.push({ at: m.index, title: title[2].replace(/\\(.)/g, '$1') });
+    if (title) out.push({ at: m.index, open, title: title[2].replace(/\\(.)/g, '$1') });
   }
-  return out.sort((a, b) => a.at - b.at).map((x) => x.title);
+  return out.sort((a, b) => a.at - b.at);
+}
+// 2026-12-22 (third read of 1.6.5): the whole suite path of the test at position `at`, outermost first, or null when it is
+// not known for certain. It is known only when the brackets still open there are each read suite's own `(` and the `{` of its
+// body, and nothing else: a describe.each, a suite whose title is no written text, a loop or a helper around the test all
+// leave another bracket open. (A title filled in at run time is the caller's to refuse.)
+export function suitePathOf(text, file, at) {
+  if (isCs(file) || at === undefined) return null;
+  const src = String(text), exec = executableText(src, file), open = [];
+  const pair = { ')': '(', '}': '{', ']': '[' };
+  for (let i = 0; i < at; i++) {
+    const c = exec[i];
+    if (c === '(' || c === '{' || c === '[') open.push(i);
+    else if (pair[c] && exec[open.pop()] !== pair[c]) return null;
+  }
+  const suites = suitesAround(src, exec, 0, at);
+  if (open.length !== 2 * suites.length || !suites.every((s, k) => open[2 * k] === s.open && exec[open[2 * k + 1]] === '{')) return null;
+  return suites.map((s) => s.title);
 }
 
 // The test that holds a line (1-based): the innermost span around it, or null when the line is in no test (a
@@ -1243,8 +1299,10 @@ export function helperCallers(text, spans, line) {
 
 // Whether a mustFail part names a test: the part, in lower case, inside one of the test's titles, as red-proof's
 // survivors() matches a part to the declared tests. A skipped test is never named: it cannot fail.
+// 2026-12-21 (owner, 1.6.5 item 8): "one shared pattern" — the one reading is test-names.mjs partsName (words of the title
+// as written, or of a title one of a table's rows prints); this name stays for its readers.
 export function namedBy(parts, own) {
-  return Boolean(own) && !own.skipped && own.titles.some(t => parts.some(p => String(t).toLowerCase().includes(String(p).toLowerCase())));
+  return partsName(parts, own);
 }
 
 // What to tell the author of an unproven "nothing happens" check: the test that holds the line, and the mustFail

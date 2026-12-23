@@ -108,9 +108,10 @@ test('answer --fixed names the red run of a fixed note that has none on the revi
   fs.writeFileSync(path.join(notes, 'review-pin.json'), JSON.stringify({ version: 1, pins: [{ kind: 'full', commit: pin, tree: pin, mergeBase: pin, seats: [], frozen: '', at: '2026-12-07T07:00:00.000Z', round: 1 }] }));
   const what = ['--what', 'a1.ts reads the input now; a1.test.ts checks it'];
   const r = run(['answer', '--fixed', 'N1,N2', ...what, '--reports', report, '--notes', notes]);
-  assert.match(r.err, /^RED RUN — NOTE 1 has no red run on the reviewed code \(.*never stash or revert the fix by hand\): node \S+note-check\.mjs --red N1 --test "<the title of its test>" --notes \S+$/m);
-  assert.match(r.err, /^RED RUN — NOTE 2 has no red run .*--red N2 --test /m);
-  fs.writeFileSync(path.join(notes, 'note-red.json'), JSON.stringify({ version: 1, runs: [{ notes: [1], pin, files: ['a1.ts'], tests: ['t'], log: 'x' }] }));
+  // 2026-12-22 (1.6.5): one command for both.
+  assert.match(r.err, /^RED RUN — NOTES 1, 2 have no red run on the reviewed code \(.*never stash or revert a fix by hand\): node \S+note-check\.mjs --red N1 --test "<the title of its test>" --red N2 --test "<the title of its test>" --notes \S+$/m);
+  // 2026-12-22 (third read of 1.6.5): a run that names no round needs a time after its round began.
+  fs.writeFileSync(path.join(notes, 'note-red.json'), JSON.stringify({ version: 1, runs: [{ notes: [1], pin, files: ['a1.ts'], tests: ['t'], log: 'x', at: '2026-12-07T08:00:00.000Z' }] }));
   const one = run(['answer', '--fixed', 'N1,N2', ...what, '--reports', report, '--notes', notes]);
   assert.match(one.err, /^RED RUN — NOTE 2 has no red run .*--red N2 --test /m);
   assert.doesNotMatch(one.err, /RED RUN — NOTE 1 /);

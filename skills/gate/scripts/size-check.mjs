@@ -15,7 +15,8 @@
 // key sized small; its diff sized big). The callers of each named function are counted before code
 // too, by the rules of a diff (2026-11-17: a plan read the function and did not count who calls it,
 // so a task planned small turned big only on its diff — SIZE GREW — when the expert planning step
-// before code was already missed).
+// before code was already missed). 2026-12-21 (owner, 1.6.5 item 4): a big signal that read finds in a named function is
+// a LOOK line, not the plan's size (signals, below); medium signals and the callers it counts still size the plan.
 //
 //
 // 2026-11-19: the answer as data. --json also holds `allCallers` (every caller row; the text prints 12 and a
@@ -37,6 +38,15 @@ import { TEST_FILE } from './check-ticket-lines.mjs';
 import { isMain } from './is-main.mjs';
 import { changeSet, foreignLine } from './change-set.mjs';
 import { workTreeId, keyOf, readKept, keepIfSame } from './kept.mjs';
+import { answerHelp } from './help.mjs';
+import { isPageCode, maySend } from './page-money.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `size-check.mjs — size a task from facts, not feelings: tiny, small, medium or big, and the roles each size needs.
+Usage: node size-check.mjs --repo <path> (--base <ref> | --from <commit> --at <commit> | --files <a,b,...> [--names <n1,n2,...>]) [--was <size>] [--json]
+  --from and --at size only what differs between two commits (a re-check after a fix); --files sizes a planned change.
+Exit 0: sized (and not grown). 1: --was given and the change grew. 2: usage error, or not sized.
+Example: node {script} --repo /work/shop --base origin/develop`);
 
 export const SIZES = ['tiny', 'small', 'medium', 'big'];
 const CODE = /\.(?:cs|[cm]?[jt]sx?|py|go|java|kt|rb|php|sql|razor|cshtml|vue|svelte)$/i;
@@ -75,6 +85,9 @@ export const SIGNALS = {
   serverEntry: { size: 'medium', seat: 'access check in every new server entry', label: 'a server action or route handler' },
   // 2026-11-18: money is Big, as loop.md and CLAUDE.md say (it was medium here while the rule text said Big).
   money: { size: 'big', seat: 'boss confirms money or not', label: 'money words' },
+  // 2026-12-22 (owner, 1.6.5 item L): "Money shown on a page is not money logic." Sure page code that sends no payment and no
+  // amount (moneyOnlyShown); in every other file, and when the tool cannot tell, money words are `money`, Big.
+  moneyUi: { size: 'medium', seat: 'the server computes and checks this amount', label: 'money shown on a page' },
   accessUi: { size: 'medium', seat: 'server check behind each UI gate', label: 'role gating in the UI' },
   filesUi: { size: 'medium', seat: 'server check of what the client sends', label: 'file or URL handling in the client' },
   concurrencyUi: { size: 'medium', seat: 'Skeptic', label: 'timers or cross-tab state in the client' },
@@ -296,13 +309,65 @@ export const fileKind = KIND;
 const PAGE_CODE = /\.(?:[cm]?[jt]sx?|vue|svelte)$/i;
 // 2026-11-30 (owner, part D task 3; test 5 problem 13: upload code elsewhere in a named page component sized a small
 // display fix Medium): in a plan, these page signals found in a named function's body do not set the size. They print
-// as LOOK lines; the diff check before the review reads the changed lines and grows the size when they hold one. Server
-// signals and the API contract still size the plan: their seats must be there before code.
-export const PLAN_LOOK_ONLY = new Set(['accessUi', 'filesUi', 'concurrencyUi']);
+// as LOOK lines; the diff check before the review reads the changed lines and grows the size when they hold one.
+export const PLAN_LOOK_ONLY = new Set(['accessUi', 'filesUi', 'concurrencyUi', 'moneyUi']);
+// 2026-12-21 (owner, 1.6.5 item 4, corrected): "Only a signal whose size is big (access, money, concurrency, files or URLs,
+// schema by content) becomes LOOK-only when it is found only in a named function's body. Medium signals (database query
+// shape, the shared API contract, a server entry and the others) size the plan exactly as on main, so a planned query still
+// gets its Database optimizer seat before code." This widens the 2026-11-30 rule above to the big signals of server code:
+// an access rule in the unchanged body of two named server functions sized a medium change Big, and a six-seat panel waited
+// 12 minutes for it. Found only in the body of a named function, a big signal is a LOOK line; its path or file name,
+// dependencies, background files, both sides and the callers rule still size the plan. 2026-12-21 (Codex review of 1.6.5,
+// finding 7: an [Authorize] above a named method became LOOK-only and lowered the plan's size): the attributes and the
+// signature above the body are not the body, so a big signal there sizes the plan as on main (headOf; a definition whose
+// body cannot be told from its signature is all head). A big LOOK line goes to the second look as a question
+// (siblings.mjs) and adds the risk-files seat to a Small or Medium task's first review (review-brief.mjs); the diff check
+// before the review reads the changed lines and grows the size when they hold one.
+const LOOK_ONLY = key => PLAN_LOOK_ONLY.has(key) || SIGNALS[key].size === 'big';
+/** The big signals of a plan's LOOK lines: they ask the second look a question and add the risk-files seat. */
+export const bigLook = (look) => Object.fromEntries(Object.entries(look || {}).filter(([k, w]) => SIGNALS[k] && SIGNALS[k].size === 'big' && Array.isArray(w) && w.length));
+// 2026-12-21 (Codex review of 1.6.5, findings 4 to 9): the saved plan and its LOOK lines, read in one way by the ready check
+// and the quick lane (sanad.mjs), the first review (review-brief.mjs) and the second look (siblings.mjs).
+/**
+ * The size record a plan saved in the notes folder: size.json, or on a split task (`pr`) that PR's own size-pr<k>.json
+ * (PR 1: also the size.json made before the split, which names no PR). null when there is none, or when it is another
+ * PR's; {} when the file is there and cannot be read.
+ */
+export function planRecord(notesDir, pr = 0) {
+  const read = (name) => {
+    let text;
+    try { text = fs.readFileSync(path.join(notesDir, name), 'utf8'); } catch (e) { return e && e.code === 'ENOENT' ? null : {}; }
+    try { const v = JSON.parse(text.replace(/^\uFEFF/, '')); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; } catch { return {}; }
+  };
+  if (!notesDir) return null;
+  if (!(pr > 0)) return read('size.json');
+  const own = read(`size-pr${pr}.json`);
+  if (own) return 'pr' in own && own.pr !== pr ? null : own;
+  const before = pr === 1 ? read('size.json') : null;
+  return before && !('pr' in before) ? before : null;
+}
+/**
+ * The big LOOK lines a size record holds: { known, look }, `look` { key: ['<repo path>:<Function>'] }. `known` is false for a
+ * record that does not say (made before the LOOK lines were saved, or damaged): each caller then takes the stricter answer.
+ * No record at all is known: no plan was saved, as before. 2026-12-22 (third read of 1.6.5, a record that held only
+ * `{"look":{}}`): one that names no size is damaged, so its empty `look` says nothing.
+ */
+export function recordLook(rec) {
+  if (rec && !SIZES.includes(rec.saved)) return { known: false, look: {} };
+  if (!rec || rec.mode === 'diff') return { known: true, look: {} };   // a diff's signals are its changed lines
+  const saved = rec.look;
+  if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return { known: false, look: {} };
+  const whole = Object.entries(saved).every(([k, w]) => SIGNALS[k] && Array.isArray(w) && w.every(x => typeof x === 'string' && /.:./.test(x)));
+  return whole ? { known: true, look: bigLook(saved) } : { known: false, look: {} };
+}
 export function signals(files, { plan = false, repo } = {}) {
   const found = new Map();
   const look = new Map();
   found.look = look;
+  // The same LOOK lines by repository path (`<path>:<Function>`, Codex review of 1.6.5, findings 5 and 8): two planned files
+  // of one base name stay apart, and the size record keeps them, so the review never searches for them again by name.
+  const lookAt = new Map();
+  found.lookAt = lookAt;
   const sides = { server: '', page: '' };
   const add = (key, where) => {
     if (!found.has(key)) found.set(key, []);
@@ -325,15 +390,21 @@ export function signals(files, { plan = false, repo } = {}) {
     // What the content rules read, and the name a hit carries: the changed lines of the file (diff mode), or each
     // function --names names, whole (plan mode, `file:Function`). A plan without --names reads names only.
     const db = !!repo && DB_FILE.test(fileText(repo, f.name));
+    // Read once per file, and only when a money word is there.
+    let shown = null;
+    const moneyShown = () => (shown ??= !server && !db && moneyOnlyShown(repo, f));
+    // `head`: the keys of the attributes and signature alone (finding 7): a big key there sizes the plan.
     const read = plan
-      ? (f.named || []).map(d => ({ where: `${base}:${d.name}`, keys: contentSignals(d.code, d.raw, { server, db }) }))
-      : [{ where: base, keys: contentSignals(changedCode(repo, f), lines, { server }) }];
+      ? (f.named || []).map(d => ({ where: `${base}:${d.name}`, at: `${f.name}:${d.name}`, keys: contentSignals(d.code, d.raw, { server, db, moneyShown }), head: contentSignals(d.head.code, d.head.raw, { server, db, moneyShown }) }))
+      : [{ where: base, keys: contentSignals(changedCode(repo, f), lines, { server, moneyShown }) }];
     const content = key => {
       for (const r of read) {
         if (!r.keys.has(key)) continue;
-        if (!plan || !PLAN_LOOK_ONLY.has(key)) { add(key, r.where); continue; }
+        if (!plan || !LOOK_ONLY(key) || (!PLAN_LOOK_ONLY.has(key) && r.head.has(key))) { add(key, r.where); continue; }
         if (!look.has(key)) look.set(key, []);
         if (!look.get(key).includes(r.where)) look.get(key).push(r.where);
+        if (!lookAt.has(key)) lookAt.set(key, []);
+        if (!lookAt.get(key).includes(r.at)) lookAt.get(key).push(r.at);
       }
     };
     if (RE.schemaPath.test(f.name)) add('schema', base); else content('schema');
@@ -346,7 +417,7 @@ export function signals(files, { plan = false, repo } = {}) {
     // diff mode, where the text can be read, such a file counts only when it speaks of authorization.
     const policyOnly = !plan && repo && !AUTH_NAME.test(f.name) && !/authoriz|ClaimsPrincipal|\[Authorize|\bIdentity\b|\bRoles?\b/i.test(fileText(repo, f.name));
     if (AUTH_FILE.test(f.name) && !policyOnly) add(server ? 'access' : 'accessUi', base);
-    for (const key of ['access', 'accessUi', 'files', 'filesUi', 'concurrency', 'concurrencyUi', 'clientState', 'money']) content(key);
+    for (const key of ['access', 'accessUi', 'files', 'filesUi', 'concurrency', 'concurrencyUi', 'clientState', 'money', 'moneyUi']) content(key);
     // 2026-11-18: background work and transactions are read by the file and the whole function, not only by the
     // changed line (a worker's loop line, or a line between BeginTransactionAsync and CommitAsync, holds no keyword).
     if (server && repo) {
@@ -369,9 +440,9 @@ export function signals(files, { plan = false, repo } = {}) {
  * lines; plan mode with --names gives one named function whole. One rule set for both, so a plan and its diff
  * read code alike. `code`: its code lines (codeOnly); `raw`: the same lines whole, for RAW (SQL, header names).
  * `db`: a database file, where a query call is a query (plan mode only: diff mode reads the query statement
- * around each hunk, queryChanged).
+ * around each hunk, queryChanged). `moneyShown()`: whether money words in this file are only shown (moneyOnlyShown).
  */
-function contentSignals(code, raw, { server, db = false }) {
+function contentSignals(code, raw, { server, db = false, moneyShown = () => false }) {
   const hit = (re, rawRe) => code.some(l => re.test(l)) || (!!rawRe && raw.some(l => rawRe.test(l)));
   const keys = new Set();
   if (hit(RE.schemaLine, RAW.schema)) keys.add('schema');
@@ -384,8 +455,20 @@ function contentSignals(code, raw, { server, db = false }) {
   if (server && hit(RE.concurrency, RAW.concurrency)) keys.add('concurrency');
   if (hit(RE.concurrencyUi, RAW.concurrencyUi)) keys.add('concurrencyUi');
   if (!server && hit(RE.clientState)) keys.add('clientState');
-  if (hit(RE.money) || hit(RE.tax)) keys.add('money');
+  if (hit(RE.money) || hit(RE.tax)) keys.add(moneyShown() ? 'moneyUi' : 'money');
   return keys;
+}
+/**
+ * Whether the money words of a file are only shown on a page (2026-12-22, owner, 1.6.5 item L; page-money.mjs). Both the
+ * new and the old text must say so: a change that takes a payment call out of a page is a change of money logic too.
+ */
+function moneyOnlyShown(repo, f) {
+  if (!repo) return false;
+  const texts = [[f.name, fileText(repo, f.name)], [f.oldName || f.name, oldText(repo, f)]].filter(([, t]) => t.trim());
+  return texts.length > 0 && texts.every(([name, text]) => {
+    const isCode = codeLines(text), code = text.split(/\r?\n/).filter((_, i) => isCode[i]).join('\n');
+    return !DB_FILE.test(code) && isPageCode(name, code) && !maySend(name, code);
+  });
 }
 
 // A class that is a hosted service: any code change in its file is background work (2026-11-18).
@@ -723,9 +806,10 @@ function attributeTarget(lines, i) {
 
 /**
  * Plan mode with --names: each definition of a named function in one planned C#, JS or TS file, as
- * `{ name, line, shared, raw, code }`: the attributes or decorators stacked right above it, its signature and its whole
- * body (`raw` the lines whole, `code` its code lines through codeOnly); `shared`: exported or public, so reached from
- * other files (SHARED). [] for a missing file or another language.
+ * `{ name, line, shared, raw, code, head }`: the attributes or decorators stacked right above it, its signature and its whole
+ * body (`raw` the lines whole, `code` its code lines through codeOnly); `head` the same two for the attributes and the
+ * signature alone (headOf); `shared`: exported or public, so reached from other files (SHARED). [] for a missing file or
+ * another language.
  */
 function namedDefinitions(repo, file, names) {
   const cs = CS.test(file);
@@ -741,16 +825,34 @@ function namedDefinitions(repo, file, names) {
       const m = !cs && wanted.size ? memberAt(lines, at) : null;
       if (m && m.at === at && m.member && wanted.has(m.member) && (m.exported || exportedByName(repo, file, m.object))) {
         const raw = lines.slice(at, memberEnd(lines, at) + 1);
-        out.push({ name: m.member, object: m.object, line: at + 1, shared: true, raw, code: raw.filter((_, k) => isCode[at + k]).map(codeOnly) });
+        out.push({ name: m.member, object: m.object, line: at + 1, shared: true, raw, code: raw.filter((_, k) => isCode[at + k]).map(codeOnly), head: headOf(lines, isCode, at, at, at + raw.length - 1, cs) });
       }
       continue;
     }
     if (!wanted.has(name)) continue;
     const from = attributesAbove(lines, at, cs), to = definitionEnd(lines, at, isCode);
     const raw = lines.slice(from, to + 1);
-    out.push({ name, line: at + 1, shared: SHARED.test(lines[at]) || (!cs && exportedByName(repo, file, name)), raw, code: raw.filter((_, k) => isCode[from + k]).map(codeOnly) });
+    out.push({ name, line: at + 1, shared: SHARED.test(lines[at]) || (!cs && exportedByName(repo, file, name)), raw, code: raw.filter((_, k) => isCode[from + k]).map(codeOnly), head: headOf(lines, isCode, from, at, to, cs) });
   }
   return out;
+}
+/**
+ * The head of the definition on line `at` (its attributes from line `from`, its end line `to`) as `{ raw, code }`
+ * (2026-12-21, Codex review of 1.6.5, finding 7): the attributes and the signature, through the line that opens the body
+ * (`{` or `=>`, bodyAfterSignature). In C# the plain `=>` line is cut at its arrow (`… CanSee(long id) => User.IsInRole("x");`
+ * holds its body on that line). A body that is not found this way (a one-line block, a `where` line, another shape) is
+ * not told apart: the whole definition is head, so its big signals size the plan, as on main.
+ */
+function headOf(lines, isCode, from, at, to, cs) {
+  const body = bodyAfterSignature(lines, at);
+  const end = body ? Math.min(to, body.expr ? body.expr[0] : body.block) : to;
+  const raw = lines.slice(from, end + 1);
+  if (cs && body && body.expr && end === body.expr[0]) {
+    const last = raw.length - 1, arrow = raw[last].indexOf('=>');
+    // Nothing before the arrow may be a string or a comment: an arrow inside one is not the body's.
+    if (arrow >= 0 && !/["'/]/.test(raw[last].slice(0, arrow))) raw[last] = raw[last].slice(0, arrow + 2);
+  }
+  return { raw, code: raw.filter((_, k) => isCode[from + k]).map(codeOnly) };
 }
 // The first line of the attributes (C#, attributeTarget) or decorators (JS/TS, one per line) stacked right above the
 // definition on line `at`; `at` when there are none. A route attribute is the API contract, so it is read too.
@@ -1565,13 +1667,29 @@ export function sizeTask({ repo, base, files: planned, names = null, range = nul
   if (keep && keep.key) keepIfSame('size', root, [[keep.key, r]], keep.tree);
   return r;
 }
-function sizeTaskNow({ repo, base, files: planned, names = null, range = null }) {
-  const root = path.resolve(git(path.resolve(repo), ['rev-parse', '--show-toplevel']).trim());
+function clearCaches() {
   texts.clear();
   oldTexts.clear();
   importsCache.clear();
   skipCache.clear();
   jsListCache.clear(); stmtCache.clear(); indexCache.clear(); depsCache.clear(); hostedCache.clear();
+}
+// 2026-12-21 (owner, 1.6.5 item 4): "The LOOK lines go into the second look's brief as questions, and a big LOOK signal adds
+// the risk-files seat to the first review on Small as well as on Medium." The LOOK lines of a plan alone, with no caller
+// search: { key: ['<repo path>:Fn'] } for each LOOK-only signal found only in a named function of the planned files. The
+// callers pick the big ones (bigLook). 2026-12-21 (Codex review of 1.6.5, finding 9): a key that another file sizes by its
+// path is kept too, so a caller's file in an Auth/ folder never removes the question of the planned function.
+export function planLook({ repo, files, names }) {
+  const list = (Array.isArray(files) ? files : []).filter(Boolean), wanted = (Array.isArray(names) ? names : []).filter(Boolean);
+  if (!list.length || !wanted.length) return {};
+  const root = path.resolve(git(path.resolve(repo), ['rev-parse', '--show-toplevel']).trim());
+  clearCaches();
+  const planned = spelledByGit(root, list.map(n => String(n).replace(/\\/g, '/'))).map(name => ({ name, added: [], removed: [], hunks: [], named: KIND(name) === 'code' ? namedDefinitions(root, name, wanted) : [] }));
+  return Object.fromEntries(signals(planned, { plan: true, repo: root }).lookAt);
+}
+function sizeTaskNow({ repo, base, files: planned, names = null, range = null }) {
+  const root = path.resolve(git(path.resolve(repo), ['rev-parse', '--show-toplevel']).trim());
+  clearCaches();
   const plan = !base && !range;
   const named = plan && names && names.length ? names : null;
   const extra = { renamed: [], binary: [], moved: [] };
@@ -1599,7 +1717,7 @@ function sizeTaskNow({ repo, base, files: planned, names = null, range = null })
   const tests = testsOnlyOf(root, files, extra);
   const r = { mode: plan ? 'plan' : 'diff', size, stack: stack && stack.line, signals: Object.fromEntries(found), roles: roles(size, found), callers: callerRows,
     moreSymbols: Math.max(0, allRows.length - MAX_SYMBOLS), moved, files: files.length, codeFiles, lines, renamed: extra.renamed, binary: extra.binary,
-    names: named, read, unread, look: Object.fromEntries(found.look || []),
+    names: named, read, unread, look: Object.fromEntries(found.look || []), lookAt: Object.fromEntries(found.lookAt || []),
     // 2026-11-19: every row, in the order the functions were analysed. `callers` above stays the printed, capped list.
     allCallers: allRows, testsOnly: tests.testsOnly, testsUsedBy: tests.usedBy, limits: [AFTER_SAVE_LIMIT] };
   if (pinned) r.range = pinned;

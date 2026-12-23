@@ -23,6 +23,15 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { isMain } from './is-main.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `guard-score.mjs — how often each guard rule refused, per rule and per day, read from the saved session logs.
+Usage: node guard-score.mjs [--dir <projects folder>] [--days <n>] [--mark wrong <rule id>] [--unmark wrong <rule id>]
+  --dir   the folder of session logs (default SANAD_PROJECTS_DIR, else ~/.claude/projects)
+  --mark  adds one "wrong refusal" mark for a rule id; the printed rate is marks / blocks of that rule
+The only file written is <state>/guard-score.json. Exit 0: printed. 2: usage error.
+Example: node {script} --days 7`);
 
 const USAGE = 'Usage: node guard-score.mjs [--dir <projects folder>] [--days <n>] [--mark wrong <rule id>] [--unmark wrong <rule id>]';
 export const UNKNOWN = 'unknown rule';

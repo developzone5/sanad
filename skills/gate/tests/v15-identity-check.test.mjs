@@ -21,7 +21,7 @@ function fixture() {
   fs.mkdirSync(repo);
   const globalConfig = path.join(root, 'empty-gitconfig');
   fs.writeFileSync(globalConfig, '');
-  const env = { ...process.env, GIT_CONFIG_GLOBAL: globalConfig, GIT_CONFIG_NOSYSTEM: '1', SANAD_STATE_DIR: state, SANAD_ACCOUNT_MODELS: 'fable,opus,sonnet' };
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: globalConfig, GIT_CONFIG_NOSYSTEM: '1', SANAD_STATE_DIR: state, SANAD_ACCOUNT_MODELS: 'opus,sonnet' };
   for (const k of ['CLAUDE_CODE_SESSION_ID', 'GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL', 'EMAIL']) delete env[k];
   const git = (...a) => execFileSync('git', a, { cwd: repo, env, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   git('init', '-q', '-b', 'staging');

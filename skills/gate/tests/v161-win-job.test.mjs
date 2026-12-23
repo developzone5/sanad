@@ -233,6 +233,8 @@ test('[Codex PR 1 r1 F2] the held run refuses to start on Windows when win-job.m
   const alone = path.join(root, 'alone');
   fs.mkdirSync(alone);
   fs.copyFileSync(path.join(scripts, 'test-machine-lock.mjs'), path.join(alone, 'test-machine-lock.mjs'));
+  // 2026-12-21 (1.6.5 item 12): its --help helper (and what that imports) goes with it, as proofScripts copies them.
+  for (const name of ['help.mjs', 'is-main.mjs']) fs.copyFileSync(path.join(scripts, name), path.join(alone, name));
   const lock = await import(pathToFileURL(path.join(alone, 'test-machine-lock.mjs')).href);
   const marker = path.join(root, 'f2-held-ran.txt');
   const said = [];
