@@ -94,6 +94,8 @@ function proofRepo(files, later) {
   const repo = put(fresh('repo'), files);
   const git = (...a) => execFileSync('git', ['-C', repo, ...a], { cwd: repo, encoding: 'utf8', windowsHide: true }).trim();
   git('init', '-q', '-b', 'main'); git('config', 'core.autocrlf', 'false'); git('config', 'sanad.memoryFloor', '0');
+  // 2026-12-23: with no number set, a Mac runs at most half its cores side by side: 1 on GitHub's 3-core Mac, so no other copy ran.
+  git('config', 'sanad.cores', '4');
   git('add', '--all'); git('commit', '-qm', 'base'); git('checkout', '-q', '-b', 'task');
   put(repo, later); git('add', '--all'); git('commit', '-qm', 'tests');
   return { repo, git };
@@ -396,7 +398,9 @@ test('[1.6.5 T] with 4 copies, the switched code is built exactly once', { skip 
   for (const [name] of rows) prints(r, new RegExp(`ran break ${name}: exit 1 \\(\\d+ s, on the one build\\)`));
   // Each ready run used its own copy's files, and the source paths in them (the compiled one and the debug file's) name that copy.
   const copyOf = (p) => p.replaceAll('\\', '/').split('/App.Tests/')[0].toLowerCase();
-  assert.equal(new Set(ready.map((x) => copyOf(x.at))).size, 4, 'the ready runs used all 4 copies');
+  // A Mac never runs more side by side than it has cores (cores.mjs): 3 copies on GitHub's.
+  const used = process.platform === 'darwin' ? Math.min(4, os.cpus().length) : 4;
+  assert.equal(new Set(ready.map((x) => copyOf(x.at))).size, used, `the ready runs used all ${used} copies`);
   for (const x of ready) assert.deepEqual([copyOf(x.source), copyOf(x.debug)], [copyOf(x.at), copyOf(x.at)]);
   // 2026-12-23 (green had a fresh results folder, a break the project's own): each run has a fresh one, as green had.
   assert.deepEqual([ready.filter((x) => !x.results).length, new Set(ready.map((x) => x.results)).size], [0, ready.length], 'a fresh results folder for each ready run');
@@ -447,6 +451,23 @@ test('[1.6.5 T] a run in another copy that does not show its own files never cou
   assert.equal((r.said.match(/ran break \w+: nothing shows that this break ran; it runs again with its own build/g) || []).length, 2, shown(r));
   assert.ok(!/ s, on the one build\)/.test(r.said), shown(r));
   prints(r, /PROVED ✓ — 2 break\(s\) caught/);
+});
+
+// 2026-12-23 (GitHub's Windows: the temp folder is C:\Users\RUNNER~1\..., the build's list says C:\Users\runneradmin\...).
+test('[1.6.5 T] a build whose list names the copy by its real path is taken when the proof knows it by another name; a file outside still stops it', () => {
+  const takeOutput = need('takeOutput');
+  const real = fs.realpathSync.native(fresh('real')), link = path.join(fresh('link'), 'to');
+  fs.symlinkSync(real, link, 'junction');
+  const top = path.join(link, 'abc123abc123'), [lead, copy] = ['0', '1'].map((slot) => path.join(top, slot));
+  const list = path.join(lead, 'P', 'obj', 'P.csproj.FileListAbsolute.txt'), written = path.join(real, 'abc123abc123', '0', 'P', 'bin', 'P.dll');
+  put(lead, { 'P/bin/P.dll': 'code', 'P/obj/P.csproj.FileListAbsolute.txt': `${written}\n${path.join(lead, 'P', 'obj', 'P.dll')}\n` });
+  put(copy, { 'P/bin/old.txt': 'old' });
+  const taken = () => takeOutput(({ move }) => ({ files: move.to.length }), lead, [copy], ['P/bin']);
+  const good = taken();
+  assert.deepEqual([good.why.get(copy), good.files], ['', 1]);
+  const outside = path.join(real, 'abc123abc123', '0', 'out', 'P.dll');
+  fs.appendFileSync(list, outside + '\n');
+  assert.equal(taken().why.get(copy), `the build writes files outside the bin folders (${outside})`);
 });
 
 // 2026-12-23 (the child ran the original code while the source held the break: the test failed, and the break got the credit).

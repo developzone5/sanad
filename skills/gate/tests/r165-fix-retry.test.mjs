@@ -60,6 +60,8 @@ function repoOf(env) {
   git('init', '-q', '-b', 'main'); git('config', 'core.autocrlf', 'false');
   // Never under the memory floor here: that rule (one worker) is another test's.
   git('config', 'sanad.memoryFloor', '0');
+  // 2026-12-23: with no number set, a Mac runs at most half its cores side by side: 1 on GitHub's 3-core Mac, so no run was beside another.
+  git('config', 'sanad.cores', '4');
   git('add', '--all'); git('commit', '-qm', 'base');
   git('checkout', '-q', '-b', 'task');
   fs.writeFileSync(path.join(repo, 'app.cjs'), 'module.exports = 2;\n');

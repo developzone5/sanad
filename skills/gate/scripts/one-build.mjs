@@ -260,7 +260,10 @@ export function takeOutput(tool, lead, copies, folders) {
   const why = new Map();
   const all = (text) => { for (const c of copies) if (!why.get(c)) why.set(c, text); };
   // The build's own list of what it wrote: with a file outside the folders taken here, a copy would miss it.
-  const inside = folders.flatMap((f) => [f, path.posix.join(path.posix.dirname(f), 'obj')]).map((f) => path.join(lead, f) + path.sep);
+  // 2026-12-23: that list may name the copy by its real path while `lead` is the temp folder's short name (C:\Users\RUNNER~1)
+  // or a link to it. Every file then read as outside, and each copy built for itself: both spellings are this copy.
+  const tops = [...new Set([lead, fs.realpathSync.native(lead)])];
+  const inside = folders.flatMap((f) => [f, path.posix.join(path.posix.dirname(f), 'obj')]).flatMap((f) => tops.map((top) => path.join(top, f) + path.sep));
   const same = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
   const lists = folders.flatMap((f) => { const obj = path.join(lead, path.dirname(f), 'obj'); return filesIn(obj, /\.FileListAbsolute\.txt$/).map((n) => path.join(obj, n)); });
   const outside = lists.flatMap((l) => fs.readFileSync(l, 'utf8').split(/\r?\n/)).filter(Boolean).find((f) => !inside.some((d) => same(path.normalize(f)).startsWith(same(d))));
@@ -271,7 +274,7 @@ export function takeOutput(tool, lead, copies, folders) {
       : settings(c) !== settings(lead) ? 'its packages are not those of the first copy' : '');
   }
   if (!lists.length) all('the build left no list of its files');
-  else if (outside) all('the build writes files outside the bin folders');
+  else if (outside) all(`the build writes files outside the bin folders (${outside})`);
   const to = copies.filter((c) => !why.get(c));
   for (const c of to) dropOutput(c, folders);
   const made = tool({ move: { from: lead, key: path.basename(path.dirname(lead)), slot: path.basename(lead), folders, to: to.map((c) => ({ root: c, slot: path.basename(c) })) } });

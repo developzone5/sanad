@@ -141,7 +141,8 @@ const real = fs.writeFileSync, cell = new Int32Array(new SharedArrayBuffer(4));
 fs.writeFileSync = (file, text, ...rest) => {
   if (text !== '# What this change rests on\\n') return real(file, text, ...rest);
   real(${JSON.stringify(flag)}, '');
-  for (let i = 0; i < 200 && !fs.existsSync(${JSON.stringify(done)}); i++) Atomics.wait(cell, 0, 0, 20);
+  // 4 seconds by the clock (200 waits of 20 ms took over 10 s on GitHub's Mac: past notes-dir.mjs STUCK_MS the lock is taken from its holder).
+  for (const end = Date.now() + 4000; Date.now() < end && !fs.existsSync(${JSON.stringify(done)});) Atomics.wait(cell, 0, 0, 20);
   throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
 };
 syncBuiltinESMExports();

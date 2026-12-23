@@ -30,6 +30,8 @@ function proofOf(lines, breaks, extra = []) {
   const git = (...a) => execFileSync('git', a, { cwd: repo, encoding: 'utf8', windowsHide: true, env });
   fs.writeFileSync(path.join(repo, 'app.mjs'), 'export const ok = true;\nexport const size = 1;\n');
   git('init', '-q', '-b', 'main'); git('config', 'core.autocrlf', 'false'); git('config', 'sanad.memoryFloor', '0');
+  // 2026-12-23: with no number set, a Mac runs at most half its cores side by side: 1 on GitHub's 3-core Mac, so one copy ran all.
+  git('config', 'sanad.cores', '4');
   git('add', '--all'); git('commit', '-qm', 'base'); git('checkout', '-q', '-b', 'task');
   fs.writeFileSync(path.join(repo, 'app.test.mjs'), ["import { test } from 'node:test';", "import assert from 'node:assert/strict';", "import fs from 'node:fs';", "import { ok, size } from './app.mjs';",
     "const note = (name) => fs.appendFileSync(process.env.SEEN, name + (ok && size === 1 ? ' fixed' : ' broken') + '\\n');", ...lines, ''].join('\n'));

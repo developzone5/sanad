@@ -73,6 +73,8 @@ test('[1.6.5 item 11] in a proof, the old-code run builds without analyzers in i
   fs.writeFileSync(path.join(repo, 'app.txt'), 'old\n');
   fs.writeFileSync(path.join(repo, 'test.js'), TEST_JS);
   git('init', '-q', '-b', 'main'); git('config', 'core.autocrlf', 'false'); git('config', 'sanad.memoryFloor', '0');
+  // 2026-12-23: with no number set, a Mac runs at most half its cores side by side: 1 on GitHub's 3-core Mac, so one copy ran both.
+  git('config', 'sanad.cores', '4');
   git('add', '--all'); git('commit', '-qm', 'base');
   git('checkout', '-q', '-b', 'task');
   fs.writeFileSync(path.join(repo, 'app.txt'), 'fixed\n');
