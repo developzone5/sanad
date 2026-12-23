@@ -79,7 +79,7 @@ export const PARTS = [
   { name: 'gate-1', folder: GATE, files: [
     'breaks-put-from.test.mjs', 'browser-check.test.mjs', 'gate-round-runs.test.mjs', 'light-d-worker.test.mjs',
     'note-check-red.test.mjs', 'notes.test.mjs', 'places-data.test.mjs', 'places-type.test.mjs',
-    'pre-review-lock-start.test.mjs', 'proof-select.test.mjs', 'ready-trusted.test.mjs', 'red-proof-check-plan.test.mjs',
+    'pre-review-lock-start.test.mjs', 'proof-select.test.mjs', 'red-proof-check-plan.test.mjs',
     'red-proof-named-tests.test.mjs', 'red-proof-one-run.test.mjs', 'red-proof-stuck-db.test.mjs', 'red-proof-v1.test.mjs',
     'review-brief-code.test.mjs', 'right-first-time.test.mjs', 'stack.test.mjs', 'test-machine-lock.test.mjs',
     'pr2-proof-machine-lock.test.mjs', 'pr2-proof-heavy-jobs.test.mjs', 'pr2-proof-helper-tests.test.mjs',
@@ -95,8 +95,8 @@ export const PARTS = [
   { name: 'gate-2', folder: GATE, files: [
     'evidence-line-guards-round3.test.mjs', 'evidence-remote.test.mjs', 'last2-plan-places.test.mjs',
     'last2-pr-findings.test.mjs', 'last2-start-round.test.mjs', 'note-cap-tools.test.mjs', 'note-check-siblings.test.mjs',
-    'orca-launch-effort.test.mjs', 'owner-questions.test.mjs', 'pr-watch.test.mjs', 'pre-review-stream.test.mjs',
-    'pre-review.test.mjs', 'pr-link.test.mjs', 'proof-record-same-command.test.mjs', 'red-proof-ambiguous.test.mjs',
+    'orca-launch-effort.test.mjs', 'owner-questions.test.mjs', 'pre-review-stream.test.mjs',
+    'pr-link.test.mjs', 'proof-record-same-command.test.mjs', 'red-proof-ambiguous.test.mjs',
     'remote-no-timeout.test.mjs', 'review-brief-recheck.test.mjs', 'round-plan.test.mjs', 'run-steps.test.mjs', 'sanad-old-entries.test.mjs',
     'sanad-size.test.mjs', 'pr2-steps-together.test.mjs', 'pr2-steps-plan.test.mjs', 'pr2-steps-rounds.test.mjs',
     'pr3-browser-login.test.mjs', 'pr3-end-explain.test.mjs', 'pr3-engine-no-codex.test.mjs',
@@ -133,7 +133,7 @@ export const PARTS = [
     'is-main.test.mjs', 'kept-results.test.mjs', 'last2-caller-places.test.mjs', 'last2-timer-stages.test.mjs',
     'note-check.test.mjs', 'notes-refusals.test.mjs', 'places-moved-lines.test.mjs', 'proof-record-old-entries.test.mjs',
     'red-proof-run-record.test.mjs', 'red-proof-warm-join.test.mjs', 'review-brief.test.mjs', 'sanad-timer.test.mjs',
-    'sanad.test.mjs', 'small-faults.test.mjs', 'worktree-clean.test.mjs', 'pr1-ticket-from-task.test.mjs',
+    'small-faults.test.mjs', 'worktree-clean.test.mjs', 'pr1-ticket-from-task.test.mjs',
     'pr1-integration-branch.test.mjs', 'pr2-notes-task-report.test.mjs', 'pr2-notes-backlog.test.mjs', 'pr2-sanad-fast.test.mjs',
     'pr3-proof-sums.test.mjs', 'pr3-ready-records.test.mjs', 'pr3-ready-second.test.mjs',
     'pr2-codex-suite-ci.test.mjs', 'pr2-codex-tickets-store.test.mjs', 'pr2-codex-notes.test.mjs', 'pr1-codex-integration.test.mjs',
@@ -144,14 +144,14 @@ export const PARTS = [
     'v15-fix-breaker-bind.test.mjs', 'v15-fix-plan-stop-gate.test.mjs', 'v15-fix-series-close.test.mjs', 'v15-fix-ship-steps-pin.test.mjs',
     'v15-fix-report-figures.test.mjs', 'v15-fix-recheck-callers.test.mjs',
     'r4-worker-own-log.test.mjs', 'v16-fix-review-level-r4.test.mjs', 'v16-fix-verdict-r4.test.mjs', 'r4-merge-close-twice.test.mjs',
-    'r163-ticket-cover.test.mjs', 'r164-known-failures.test.mjs', 'red-proof.test.mjs',
+    'r163-ticket-cover.test.mjs', 'r164-known-failures.test.mjs',
   ] },
   { name: 'gate-5', folder: GATE, files: [
     'change-set.test.mjs', 'check-pr-body.test.mjs', 'evidence-line-guards.test.mjs', 'evidence.test.mjs',
     'honest-runs.test.mjs', 'last2-notes.test.mjs', 'last2-suite-ci.test.mjs', 'notes-dir.test.mjs', 'one-job.test.mjs',
     'pr-release-questions.test.mjs', 'pre-review-cache.test.mjs', 'project-checks-other-pc.test.mjs',
     'proof-record-breaks.test.mjs','red-proof-nothing.test.mjs',
-    'review-score.test.mjs', 'scope-rules.test.mjs', 'size-check.test.mjs', 'wait-job.test.mjs',
+    'review-score.test.mjs', 'scope-rules.test.mjs', 'wait-job.test.mjs',
     'pr1-lock-heartbeat.test.mjs', 'pr1-pr108-open-items.test.mjs', 'pr2-learn-store.test.mjs', 'pr2-questions-mid-task.test.mjs',
     'pr2-review-gate.test.mjs', 'pr3-second-reviewer.test.mjs', 'pr3-stack-guides.test.mjs',
     'pr3-r2-models.test.mjs', 'pr3-r2-f21.test.mjs', 'pr3-r3-models-evidence.test.mjs', 'pr3-r4-evidence-launch.test.mjs',
@@ -237,6 +237,10 @@ export const PARTS = [
     'r165-run-analyzers.test.mjs', 'r165-second-pc-default.test.mjs', 'r165-select-names.test.mjs',
     'r165-stage-ran-again.test.mjs', 'v15-fix-r2-split-marks.test.mjs', 'v15-fix-remote-services.test.mjs',
   ] },
+  // 2026-12-23: GitHub's Windows machines differ by half in speed, and gate-1 was stopped at 15 minutes, gate-4 took 14.4. The
+  // longest files of gate-1, 2, 4 and 5 (5 to 10 minutes each in runs 51318183269 and 51378211264) run in two parts of their own.
+  { name: 'gate-11', folder: GATE, files: ['ready-trusted.test.mjs', 'sanad.test.mjs', 'size-check.test.mjs'] },
+  { name: 'gate-12', folder: GATE, files: ['pr-watch.test.mjs', 'pre-review.test.mjs', 'red-proof.test.mjs'] },
   // It builds real .NET projects, one after another.
   { name: 'one-build', folder: GATE, files: ['r165-one-build.test.mjs'] },
   // 2026-12-16 (1.5.0, CI round 2): the walks took 13.5 to 15 minutes on Windows, so a job hit the 15-minute budget and was
@@ -251,7 +255,7 @@ export const MACOS_JOBS = 3;
 export const MACOS_GROUPS = [
   ['gate-1', 'gate-2', 'gate-3', 'gate-7', 'hooks-2'],
   ['hooks', 'gate-5', 'gate-8', 'gate-9', 'one-build', 'walk-2'],
-  ['gate-4', 'gate-6', 'gate-10', 'walk', 'walk-3'],
+  ['gate-4', 'gate-6', 'gate-10', 'gate-11', 'gate-12', 'walk', 'walk-3'],
 ];
 
 /** The problems of the macOS groups: [] when there are at most MACOS_JOBS groups and every part is in exactly one. */

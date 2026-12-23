@@ -68,12 +68,22 @@ export function placeKey(folder) {
 }
 /** One file of the repository in Sanad's state folder: <hash of its shared git folder><end>. */
 export const stateFile = (common, env, ending) => path.join(env.SANAD_STATE_DIR || path.join(os.homedir(), '.claude', 'state'), 'second-pc-setup', crypto.createHash('sha1').update(placeKey(common)).digest('hex').slice(0, 16) + ending);
-export const readJson = (file) => { try { const r = JSON.parse(fs.readFileSync(file, 'utf8')); return r && typeof r === 'object' ? r : {}; } catch { return {}; } };
+// 2026-12-23 (GitHub's Windows, two sessions that started together): Windows refuses to replace a file that another process reads
+// or replaces at that moment, so one session's check ended as "could not be read for certain". Such a refusal is tried again.
+const BUSY = ['EPERM', 'EBUSY', 'EACCES'];
+function steady(act) {
+  for (let tries = 0; ; tries++) {
+    try { return act(); }
+    catch (e) { if (tries >= 20 || !BUSY.includes(e && e.code)) throw e; }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15);
+  }
+}
+export const readJson = (file) => { try { const r = JSON.parse(steady(() => fs.readFileSync(file, 'utf8'))); return r && typeof r === 'object' ? r : {}; } catch { return {}; } };
 export function writeJson(file, data) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const temp = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(temp, JSON.stringify(data, null, 2) + '\n');
-  fs.renameSync(temp, file);
+  steady(() => fs.renameSync(temp, file));
 }
 
 /**
@@ -237,7 +247,7 @@ export function openFinds(top, finds, env = process.env) {
   if (!finds.length) return finds;
   const common = commonDir(top, env), file = answersFile(common, env);
   let raw = '';
-  try { raw = fs.readFileSync(file, 'utf8'); } catch { return finds; }
+  try { raw = steady(() => fs.readFileSync(file, 'utf8')); } catch { return finds; }
   const key = `${file}\n${raw}`;
   if (!confirmed.has(key)) {
     let seen = new Set();

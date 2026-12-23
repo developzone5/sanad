@@ -44,6 +44,23 @@ test('[1.6.5 read 3] a record made before that rule counts for nothing', () => {
   assert.match(whole(w), /^\.env is a credential or env file in the history/);
 });
 
+// 2026-12-23 (GitHub's Windows): two sessions checked one repository together, and one of them was refused its record.
+test('[1.6.5] a record another session holds for a moment is read and written all the same; one that stays refused still stops the check', (t) => {
+  const w = repository(root, { files: { 'a.js': '1\n' } }), real = { renameSync: fs.renameSync, readFileSync: fs.readFileSync }, left = { renameSync: 0, readFileSync: 0 };
+  t.after(() => Object.assign(fs, real));
+  for (const name of Object.keys(real)) fs[name] = (...a) => {
+    if (a.some((x) => String(x).endsWith('-sent.json')) && left[name]-- > 0) throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+    return real[name](...a);
+  };
+  left.renameSync = 3;
+  assert.equal(whole(w), '');
+  left.readFileSync = 3;
+  assert.deepEqual(check.readJson(recordOf(w)).commits, [head(w)]);
+  commit(w, { 'a.js': '2\n' });
+  left.renameSync = Infinity;
+  assert.match(whole(w), /could not be read for certain/);
+});
+
 test('[1.6.5 read 3] two folders whose names differ in letter case share no record, except where they are one folder', () => {
   const file = (at) => check.stateFile(at, {}, '.json');
   assert.notEqual(file('/work-nowhere/App'), file('/work-nowhere/app'));
