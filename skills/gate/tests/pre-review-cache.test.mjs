@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { checkKey as keyFor } from '../scripts/pre-review-cache.mjs';
 
 // 2026-11-16 (timed small test): "checks before review" took 13 of 25 working minutes. pre-review runs twice per
 // fix round and each run repeated lint, types, size and the project check on code that had not changed. A check
@@ -166,7 +167,11 @@ test('the key: the Node version is in every key; the commit is only in the key o
   assert.notEqual(checkKey(lint, ident), checkKey(lint, { ...ident, node: 'v22.11.0' }), 'another Node version');
   assert.equal(checkKey(lint, ident), checkKey(lint, { ...ident, head: 'h2' }), 'another commit with the same tree: the same key');
   assert.notEqual(checkKey(commits, ident), checkKey(commits, { ...ident, head: 'h2' }), 'the commits check holds the commit');
-  for (const part of ['tree', 'base', 'mergeBase']) assert.notEqual(checkKey(lint, ident), checkKey(lint, { ...ident, [part]: 'other' }), part + ' stays in every key');
+  for (const part of ['tree', 'mergeBase']) assert.notEqual(checkKey(lint, ident), checkKey(lint, { ...ident, [part]: 'other' }), part + ' stays in every key');
+  // 2026-12-23 (owner, 1.6.6 item 1): the tip of the base is only in the key of a check that can read it.
+  assert.equal(checkKey(lint, ident), checkKey(lint, { ...ident, base: 'b2' }), 'the base moved: the same key');
+  assert.notEqual(checkKey({ ...lint, name: 'mechanical' }, ident), checkKey({ ...lint, name: 'mechanical' }, { ...ident, base: 'b2' }), 'the project check is handed the base');
+  assert.notEqual(checkKey(lint, { ...ident, mergeBase: '' }), checkKey(lint, { ...ident, mergeBase: '', base: 'b2' }), 'no merge base: the tip stands for it');
   // Must not change: the checks that read state outside these inputs are never kept, and a failed check is not kept.
   assert.deepEqual([...NEVER].sort(), ['one job', 'places', 'siblings', 'test asserts']);
   for (const name of NEVER) assert.equal(checkKey({ ...lint, name }, ident), '');
@@ -226,4 +231,182 @@ test('task 3: a fix in the server keeps the page lint pass, and a fix in the pag
   const json = ident();
   assert.notEqual(checkKey(lint, json), checkKey(lint, shared), 'a JSON file in the server folder stays in the page key');
   fs.rmSync(repo, { recursive: true, force: true });
+});
+
+// 2026-12-23 (owner, 1.6.6 item 1): "A teammate's merge must not repeat passed checks." The tip of the base branch was in
+// every key and both run records, so one merge into the base ran every check again on the same code.
+test('a merge into the base branch runs no passed check again but the project check, which is handed the base', () => {
+  const f = fixture();
+  f.write('web/package.json', '{"name":"web","scripts":{"build":"echo built"}}\n');
+  f.git('config', 'sanad.build', 'web|npm run build');
+  f.git('add', '-A'); f.git('commit', '-q', '--amend', '--no-edit');
+  const counts = () => [f.runs('lint'), f.runs('types'), f.runs('mechanical')];
+  const first = f.run();
+  assert.deepEqual(counts(), [1, 1, 1], first.stdout);
+  assert.match(first.stdout, /✓ build web \(\d+\.\d s\)/, first.stdout);
+  // A teammate's work lands on the base: its tip moves, the merge base does not.
+  const work = f.git('symbolic-ref', '--short', 'HEAD'), from = f.git('merge-base', 'base', 'HEAD');
+  f.git('checkout', '-q', 'base'); f.write('other.txt', 'a teammate\n'); f.git('add', '-A'); f.git('commit', '-qm', 'feat: other'); f.git('checkout', '-q', work);
+  assert.equal(f.git('merge-base', 'base', 'HEAD'), from);
+  const after = f.run();
+  assert.deepEqual(counts(), [1, 1, 2], after.stdout);
+  for (const name of ['build web', 'commits', 'size']) assert.ok(after.stdout.includes(`✓ ${name} (same code: passed at`), `${name}\n${after.stdout}`);
+  // The branch takes the base in: another merge base and other code, so every check runs again.
+  f.git('merge', '-q', '--no-edit', 'base');
+  f.git('reset', '-q', '--soft', 'base'); f.git('commit', '-qm', 'fix(web): two');
+  const merged = f.run();
+  assert.deepEqual(counts(), [2, 2, 3], merged.stdout);
+  assert.match(merged.stdout, /✓ build web \(\d+\.\d s\)/, merged.stdout);
+});
+
+// A small repository for the keys and the records. ident(): what a run on the files as they are now shares.
+function small(files) {
+  const repo = fs.mkdtempSync(path.join(root, 'small-'));
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: emptyConfig, GIT_CONFIG_NOSYSTEM: '1' };
+  const git = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@e.x', '-c', 'core.autocrlf=false', ...a], { cwd: repo, encoding: 'utf8', windowsHide: true, env, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const put = (f, t) => { fs.mkdirSync(path.dirname(path.join(repo, f)), { recursive: true }); fs.writeFileSync(path.join(repo, f), t); };
+  git('init', '-q', '-b', 'main');
+  for (const [f, t] of Object.entries(files)) put(f, t);
+  const ident = () => { git('add', '-A'); return { head: 'h0', tree: git('write-tree'), base: 'b0', mergeBase: 'm0', node: 'v20' }; };
+  // The files as given while `work` runs, then as they were.
+  const during = (more, work) => {
+    for (const [f, t] of Object.entries(more)) put(f, t);
+    try { return work(); } finally { for (const f of Object.keys(more)) { if (f in files) put(f, files[f]); else fs.rmSync(path.join(repo, f), { force: true }); } }
+  };
+  return { repo, git, put, ident, during };
+}
+
+test('a saved whole run and a before-proof pass still count after the base moved, but not when a check can read its tip', async () => {
+  const old = process.env.SANAD_STATE_DIR;
+  process.env.SANAD_STATE_DIR = fs.mkdtempSync(path.join(root, 'records-'));
+  try {
+    const c = await import('../scripts/pre-review-cache.mjs');
+    const s = small({ 'package.json': '{"scripts":{"build":"vite build"}}\n' });
+    s.git('add', '-A'); s.git('commit', '-qm', 'base'); s.git('branch', 'base');
+    s.put('a.txt', '2\n'); s.git('add', '-A'); s.git('commit', '-qm', 'work');
+    const notes = path.join(root, 'task-notes'), work = s.git('rev-parse', 'HEAD'), tree = c.workTree(s.repo);
+    const save = () => { c.rememberFullRun(s.repo, { tree, head: work, base: 'base', inputs: 'in', notes }); c.rememberBeforeProof(s.repo, tree, true, 'in', work, s.git('rev-parse', 'base')); };
+    const fits = () => [c.fullRunFits(s.repo, c.readFullRun(s.repo), { tree, inputs: 'in', base: 'base', notes }), c.beforeProofPassed(s.repo, tree, 'in', 'base')];
+    let n = 0;
+    const baseMoves = () => { const id = s.git('commit-tree', '-p', 'base', '-m', `teammate ${++n}`, 'base^{tree}'); s.git('update-ref', 'refs/heads/base', id); };
+    save(); assert.deepEqual(fits(), [true, true]);
+    baseMoves(); assert.deepEqual(fits(), [true, true], 'the same code and the same merge base');
+    s.git('config', 'sanad.build', '.|npm run build');
+    assert.deepEqual(fits(), [true, true], 'a build that asks git nothing');
+    s.git('config', 'sanad.build', '.|npx turbo run build --filter=[main]');
+    save(); assert.deepEqual(fits(), [true, true]);
+    baseMoves(); assert.deepEqual(fits(), [false, false], 'a build that reads the base: the tip counts');
+    s.git('config', 'sanad.build', '.|npm run build'); s.git('config', 'sanad.mechanical', 'check.mjs');
+    save(); assert.deepEqual(fits(), [true, true]);
+    baseMoves(); assert.deepEqual(fits(), [false, false], 'the project check is handed the base: the tip counts');
+    s.git('config', '--unset', 'sanad.mechanical');
+    save(); assert.deepEqual(fits(), [true, true]);
+    s.git('update-ref', 'refs/heads/base', work);
+    assert.deepEqual(fits(), [false, false], 'the base took this branch in: another merge base');
+  } finally { if (old === undefined) delete process.env.SANAD_STATE_DIR; else process.env.SANAD_STATE_DIR = old; }
+});
+
+// 2026-12-23 (owner, 1.6.6 item 2): "A build runs again only for its own side", and "the whole tree when a project file of
+// that side can reach the other side, and in any doubt".
+const WEB = '<Project Sdk="Microsoft.NET.Sdk.Web">\n  <PropertyGroup>\n    <TargetFramework>net8.0</TargetFramework>\n    <DockerfileContext>..\\..</DockerfileContext>\n  </PropertyGroup>\n  <ItemGroup>\n    <InternalsVisibleTo Include="$(AssemblyName).Tests" />\n    <PackageReference Include="Serilog" Version="4.0.0" />\n    <ProjectReference Include="..\\Core\\Core.csproj" />\n  </ItemGroup>\n</Project>\n';
+const CORE = '\uFEFF<Project Sdk="Microsoft.NET.Sdk"><!-- npm run build in ../web --><PropertyGroup /></Project>\n';
+const SLN = 'Microsoft Visual Studio Solution File, Format Version 12.00\r\nProject("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "Web", "Web\\Web.csproj", "{1}"\r\nEndProject\r\nProject("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "items", "items", "{2}"\r\nEndProject\r\n';
+const server = (more = {}) => small({ 'Api/Api.sln': SLN, 'Api/Web/Web.csproj': WEB, 'Api/Web/A.cs': 'class A {}\n', 'Api/Web/wwwroot/a.js': '1\n', 'Api/Core/Core.csproj': CORE,
+  'Directory.Build.props': '<Project>\n  <PropertyGroup><Nullable>enable</Nullable></PropertyGroup>\n</Project>\n', 'web/a.ts': '1\n', 'web/a.json': '1\n', ...more });
+// Whether an edit of `file` gives the build another key: the build runs again.
+let edits = 0;
+function runsAgain(s, file, command = 'dotnet build Api.sln -c Release', folder = 'Api') {
+  const check = { name: `build ${folder}`, cmd: command, args: [], cwd: path.join(s.repo, folder), build: { folder, command } };
+  const was = keyFor(check, s.ident());
+  s.put(file, file.endsWith('.props') ? `<Project><!-- ${++edits} --></Project>\n` : `// ${++edits}\n`);
+  return keyFor(check, s.ident()) !== was;
+}
+
+test('a page edit keeps the server build pass; a server file, a project\'s own page file and a shared file do not', () => {
+  const s = server({ 'Lib/Lib.csproj': CORE, 'Lib/wwwroot/b.js': '1\n', '.gitignore': '*.user\npages/\nbin/\nappsettings.Local.json\n' });
+  for (const command of ['dotnet build Api.sln -c Release', 'dotnet restore && dotnet build --no-restore', 'dotnet build Web/Web.csproj']) assert.equal(runsAgain(s, 'web/a.ts', command), false, command);
+  assert.equal(runsAgain(s, 'web/a.ts', 'dotnet build Api/Api.sln', '.'), false, 'the same build named from the top');
+  for (const file of ['Api/Web/A.cs', 'Api/Web/wwwroot/a.js', 'Lib/wwwroot/b.js', 'web/a.json', 'Directory.Build.props']) assert.equal(runsAgain(s, file), true, file);
+  // Files git does not hold: build output, a local setting and a plain editor file are no doubt.
+  s.put('Api/Web/bin/a.js', '1\n'); s.put('Api/Web/appsettings.Local.json', '{}\n');
+  const user = 'Api/Web/Web.csproj.user';
+  s.put(user, '<?xml version="1.0" encoding="utf-8"?>\n<Project ToolsVersion="Current" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">\n  <PropertyGroup><ActiveDebugProfile>https</ActiveDebugProfile></PropertyGroup>\n</Project>\n');
+  assert.equal(runsAgain(s, 'web/a.ts'), false, 'local files');
+  s.during({ [user]: '<Project><ItemGroup><Content Include="..\\..\\web\\a.ts" /></ItemGroup></Project>\n' }, () => assert.equal(runsAgain(s, 'web/a.ts'), true, 'an editor file that reaches the page'));
+  s.during({ 'Api/Web/pages/index.html': '1\n' }, () => assert.equal(runsAgain(s, 'web/a.ts'), true, 'what a page build wrote into the server, kept out of git'));
+  // The page build always holds the whole tree: its config is a program.
+  assert.equal(runsAgain(s, 'Api/Web/A.cs', 'npm run build', 'web'), true);
+});
+
+test('the server build keeps the whole tree when a project file can reach the page, and in any doubt', () => {
+  const s = server({ '.gitignore': 'Directory.Build.targets\n' });
+  const inWeb = (text) => ({ 'Api/Web/Web.csproj': WEB.replace('</Project>', text + '\n</Project>') });
+  s.during(inWeb('<ItemGroup><Content Include="data\\**" /></ItemGroup>'), () => assert.equal(runsAgain(s, 'web/a.ts'), false, 'the plain case is narrowed'));
+  const doubt = {
+    'a page build in a target': inWeb('<Target Name="Page" BeforeTargets="Build"><Exec Command="make page" /></Target>'),
+    'a target between two groups': inWeb('<PropertyGroup Condition="1 > 0" /><Target Name="P"><Exec Command="make page" /></Target><PropertyGroup></PropertyGroup>'),
+    'a text that hides a target': inWeb('<PropertyGroup><A><![CDATA[<!--]]></A></PropertyGroup><Target Name="P" /><PropertyGroup><A><![CDATA[-->]]></A></PropertyGroup>'),
+    'a build event': inWeb('<PropertyGroup><PreBuildEvent>make page</PreBuildEvent></PropertyGroup>'),
+    'a linked file': inWeb('<ItemGroup><Content Include="..\\..\\web\\a.ts" Link="a.ts" /></ItemGroup>'),
+    'an embedded file by the solution folder': inWeb('<ItemGroup><EmbeddedResource Include="$(SolutionDir)web\\a.ts" /></ItemGroup>'),
+    'an embedded file by a property': inWeb('<ItemGroup><EmbeddedResource Include="$(Page)\\a.ts" /></ItemGroup>'),
+    'a path that starts with a variable': inWeb('<PropertyGroup><ApplicationIcon>$(WORKSPACE)/web/a.ico</ApplicationIcon></PropertyGroup>'),
+    'a full path': inWeb('<ItemGroup><Content Include="C:\\work\\web\\a.ts" /></ItemGroup>'),
+    'an escaped path': inWeb('<ItemGroup><Content Include="%2e%2e\\%2e%2e\\web\\a.ts" /></ItemGroup>'),
+    'a shared JSON': inWeb('<ItemGroup><Content Include="..\\..\\web\\a.json" /></ItemGroup>'),
+    'a page tool\'s package': inWeb('<ItemGroup><PackageReference Include="Tailwind.MSBuild" Version="1.0.0" /></ItemGroup>'),
+    'a publish profile': inWeb('<PropertyGroup><PublishProfile>Prod</PublishProfile></PropertyGroup>'),
+    'a page project': inWeb('<ItemGroup><ProjectReference Include="page.esproj" /></ItemGroup>'),
+    'an import': inWeb('<Import Project="page.targets" />'),
+    'another SDK': { 'Api/Web/Web.csproj': WEB.replace('Microsoft.NET.Sdk.Web', 'My.Sdk') },
+    'the shared props': { 'Directory.Build.props': '<Project><ItemGroup><Content Include="../../web/**" /></ItemGroup></Project>\n' },
+    'a page project in the solution': { 'Api/Api.sln': SLN + 'Project("{54A90642-561A-4BB1-A94E-469ADEE60C69}") = "web", "..\\web\\web.esproj", "{3}"\r\nEndProject\r\n' },
+    'a picture in a resource file': { 'Api/Web/R.resx': '<root><data name="a" type="ResXFileRef"><value>..\\..\\web\\a.png</value></data></root>\n' },
+    'a resource file in another encoding': { 'Api/Web/R.resx': Buffer.from('<root>..\\..\\web\\a.png</root>', 'utf16le') },
+    'an answer file': { 'Api/Directory.Build.rsp': '-p:A=1\n' },
+    'a project at the top': { 'Top.csproj': CORE },
+    'a build file kept out of git': { 'Api/Directory.Build.targets': '<Project />\n' },
+    'a page build that writes into the server': { 'web/vite.config.ts': "export default { build: { outDir: '../Api/Web/pages' } };\n" },
+    'the same, as path parts': { 'web/vite.config.ts': "export default { build: { outDir: path.resolve(__dirname, '..', 'Api', 'Web', 'pages') } };\n" },
+    'the same, from a config at the top': { 'vite.config.js': "export default { build: { outDir: 'Api/Web/pages' } };\n" },
+    'a page build that writes into wwwroot': { 'web/package.json': '{"scripts":{"build":"vite build --outDir ../srv/wwwroot"}}\n' },
+  };
+  for (const [name, files] of Object.entries(doubt)) s.during(files, () => assert.equal(runsAgain(s, 'web/a.ts'), true, name));
+  for (const command of ['dotnet build ../Api/Api.sln', 'dotnet build -p:PageDir=web', 'dotnet build Web', 'dotnet build Page.esproj', 'cd Web && dotnet build', 'dotnet build; make page', 'make']) assert.equal(runsAgain(s, 'web/a.ts', command), true, command);
+  if (process.platform !== 'win32') {
+    fs.symlinkSync('../../web', path.join(s.repo, 'Api/Web/page'));
+    assert.equal(runsAgain(s, 'web/a.ts'), true, 'a symlink');
+    fs.rmSync(path.join(s.repo, 'Api/Web/page'));
+  }
+  assert.equal(runsAgain(s, 'web/a.ts'), false, 'the plain case again, with every doubt gone');
+});
+
+// A build may ask git for the base in more ways than a search can list (review of this change: `git -C x diff main`,
+// execFileSync('git', ['show', 'main:v.txt'])), so only a build that certainly asks git nothing is free of the tip.
+test('a build keeps the tip of the base in its key unless it is certain that it asks git nothing', () => {
+  const scripts = { build: 'tsc -b && vite build', prepare: 'husky', all: 'npm run build', odd: 'node pick.mjs', ci: 'vite build', postci: 'node pick.mjs', turbo: 'turbo run build --filter=[main]' };
+  const s = server({ 'web/package.json': JSON.stringify({ scripts }), 'web/vite.config.ts': 'export default {};\n', 'README.md': 'git diff origin/main\n', 'web/.yarn/releases/yarn.cjs': "require('child_process');\n" });
+  const moved = (command, folder = 'web') => { const c = { name: 'build ' + folder, cmd: command, args: [], cwd: path.join(s.repo, folder), build: { folder, command } }, i = s.ident(); return keyFor(c, i) !== keyFor(c, { ...i, base: 'b1' }); };
+  for (const command of ['npm run build', 'npm ci && npm run build', 'yarn && yarn build', 'pnpm run all', 'npx vite build']) assert.equal(moved(command), false, command);
+  for (const command of ['npm run odd', 'npm run ci', 'npm run turbo', 'npm run none', 'npx turbo run build --filter=[main]', 'nx affected -t build', 'bash ../build.sh', 'make', 'node build.mjs', 'npm run build; make', 'npm run build -w x']) assert.equal(moved(command), true, command);
+  s.during({ 'web/package.json': JSON.stringify({ scripts: { ...scripts, prepare: 'node pick.mjs' } }) }, () => assert.equal(moved('npm ci && npm run build'), true, 'a script the install runs'));
+  s.during({ 'web/vite.config.ts': "import { execFileSync } from 'node:child_process';\nexecFileSync('git', ['show', 'main:v.txt']);\n" }, () => assert.equal(moved('npm run build'), true, 'a config that starts a program'));
+  s.during({ 'package.json': '{"scripts":{"prepare":"node pick.mjs"}}\n' }, () => { assert.equal(moved('npm ci && npm run build'), true, 'an install script of another package'); assert.equal(moved('npm run build'), false, 'no install, no such script'); });
+  // Lint runs its config: one that starts a program may ask git for the base.
+  const lint = { name: 'lint web (1 file)', cmd: 'npx', args: ['eslint'], cwd: s.repo, stack: 'js' }, lintMoved = () => { const i = s.ident(); return keyFor(lint, i) !== keyFor(lint, { ...i, base: 'b1' }); };
+  s.during({ 'web/eslint.config.js': 'export default [];\n' }, () => assert.equal(lintMoved(), false, 'a plain lint config'));
+  s.during({ 'web/eslint.config.js': "import { execSync } from 'child_process';\n" }, () => assert.equal(lintMoved(), true, 'a lint config that starts a program'));
+  assert.equal(moved('dotnet build Api.sln', 'Api'), false, 'a plain server build');
+  s.during({ 'Directory.Build.targets': '<Project><Target Name="V"><Exec Command="git show main:v.txt" /></Target></Project>\n' }, () => assert.equal(moved('dotnet build Api.sln', 'Api'), true, 'a target'));
+  s.during({ 'Directory.Build.props': '<Project><ItemGroup><PackageReference Include="GitVersion.MsBuild" Version="6.0.0" /></ItemGroup></Project>\n' }, () => assert.equal(moved('dotnet build Api.sln', 'Api'), true, 'a version read from the branches'));
+});
+
+test('a check that runs in a subfolder keys the shared files outside it too', () => {
+  const s = small({ 'tsconfig.base.json': '{}\n', 'web/a.ts': '1\n', 'web/tool.cs': '1\n', 'Api/A.cs': '1\n' });
+  const types = { name: 'types web', cmd: 'npx', args: ['tsc'], cwd: path.join(s.repo, 'web'), stack: 'js' };
+  const before = keyFor(types, s.ident());
+  s.put('Api/A.cs', '2\n');
+  assert.equal(keyFor(types, s.ident()), before, 'a server file is no input of the type check');
+  s.put('tsconfig.base.json', '{ "a": 1 }\n');
+  assert.notEqual(keyFor(types, s.ident()), before, 'the shared config the page extends');
 });
