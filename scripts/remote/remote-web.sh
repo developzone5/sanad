@@ -64,6 +64,9 @@ write_log() {
   done
   : > "$log.end"
 }
+# Waits (3 s at most) until the writer of a link that ended is done.
+# 2026-12-23: `stop` came back while it still wrote, so a file appeared in a folder its caller was deleting.
+log_ended() { for _ in 1 2 3 4 5 6 7 8 9 10; do [ ! -e "$log.end" ] || return 0; sleep 0.3; done; }
 
 via=()
 reach() { ssh -o BatchMode=yes -o ConnectTimeout=12 "$@" "$host" "echo ok" >/dev/null 2>&1; }
@@ -101,6 +104,7 @@ stop_own() {
       taskkill //PID "$winpid" //T //F >/dev/null 2>&1 || true
       stopped="the link here"
     fi
+    [ -z "$stopped" ] || log_ended
     rm -f "$link_file"
   fi
   if [ -f "$server_file" ]; then
@@ -220,7 +224,7 @@ show_web_failure() {
     echo "$1. Its last lines:"
   fi
   # A link that ended: its last lines may still be on their way to the log.
-  if ! kill -0 "$pid" 2>/dev/null; then for _ in 1 2 3 4 5 6 7 8 9 10; do [ -e "$log.end" ] && break; sleep 0.3; done; fi
+  if ! kill -0 "$pid" 2>/dev/null; then log_ended; fi
   tail -5 "$log" | sed 's/^/  /'
 }
 

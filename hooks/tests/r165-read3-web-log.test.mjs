@@ -30,6 +30,7 @@ case "\${@: -1}" in
     until grep -q "VITE ready" "$log" 2>/dev/null; do sleep 0.2; done
     cp "$log" "$d/seen"
     echo "  TCP    127.0.0.1:${WEB}        0.0.0.0:0              LISTENING       7001" > "$d/netstat"
+    [ ! -f "$d/slow-end" ] || trap 'echo "link closed"; sleep 1; exit' TERM
     touch "$d/web-up"
     while :; do sleep 1; done ;;
   *) exit 1 ;;
@@ -74,4 +75,17 @@ test('[1.6.5 read 3] no line of the browser check\'s link is ever written with a
     assert.equal(r.code, 10, r.out);
     assert.match(r.out, /^WEB-DOWN: .*Its last lines:\n  ssh: connect to host pc2 port 22: slow\n  ssh: also known as pc2\n  VITE ready$/m, 'its last lines are shown');
   } finally { down.done(); }
+});
+
+// 2026-12-23 (GitHub, Linux: a test deleted the state folder after its stop, and a file of the link's log appeared in it).
+test('[1.6.5] a stop comes back only when the link\'s log is finished: nothing writes in the state folder after it', () => {
+  const t = setup();
+  try {
+    fs.writeFileSync(path.join(t.bin, 'slow-end'), '');
+    const r = t.run('start');
+    assert.equal(r.code, 0, r.out);
+    assert.match(t.run('stop').out, /^STOPPED: the link here and the web server on pc2/m);
+    assert.ok(fs.existsSync(path.join(t.state, 'remote-web-pc2.log.end')), 'the log\'s writer has ended');
+    assert.equal(fs.readFileSync(path.join(t.state, 'remote-web-pc2.log'), 'utf8'), LINES + 'link closed\n');
+  } finally { t.done(); }
 });
