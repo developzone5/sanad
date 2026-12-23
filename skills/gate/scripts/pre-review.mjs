@@ -409,8 +409,6 @@ export function planChecks({ repo, base, was, lines, check, places, siblings, no
     const key = 'build-' + crypto.createHash('sha1').update(b.folder.toLowerCase()).digest('hex').slice(0, 12);
     place({ kind: 'build', name: b.folder, detail: '', rel: b.folder, words: b.command, serial: { here: key + '-here', there: key + '-there' },
       local: { cmd: b.command, args: [], cwd: path.join(repo, b.folder), shell: true } });
-    // 2026-12-23 (1.6.6): the build's own side, for the key of its pass (pre-review-cache.mjs buildTree, buildReadsTip).
-    checks.at(-1).build = { folder: b.folder, command: b.command };
   }
   if (lines && !textOnly) checks.push({ name: 'ticket lines', cmd: process.execPath, args: [path.join(here, 'check-ticket-lines.mjs'), '--lines', lines, '--repo', repo, '--base', base], cwd: repo });
   // 2026-11-16: the Check lines' sources were read only by review-brief, after the proof; a line in the wrong shape
