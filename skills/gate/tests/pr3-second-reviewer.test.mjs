@@ -112,16 +112,16 @@ test('the second brief holds the ticket, the full diff and the report shape; no 
   assert.match(buildSecondBrief({ repo: 'R', branch: 'b', ticket: 'T', diff: { diff: '', failed: 'ENOENT', untracked: [], range: 'x y' } }), /The diff could not be read here \(ENOENT\): read it yourself with `git diff x y`\./);
 });
 
-test('no Fable in the account: the Sonnet second reviewer; neither Fable nor Sonnet: a blocker line, never an Opus seat', () => {
+test('Opus and Sonnet in the account: the second reviewer on Sonnet; no Sonnet: a blocker line, never an Opus seat', () => {
   const sonnet = fixture(machine({ account: 'opus,sonnet' }));
   assert.equal(sonnet.run('--pin').status, 0);
   const launch = sonnet.read('launch.md');
-  assert.match(launch, /claude -p --plugin-dir "[^"]+" --agent sanad:second-reviewer-sonnet --permission-mode plan "/);
-  assert.match(launch, /^\(The second reviewer: Fable is not in the account: the second reviewer runs on Sonnet\. Codex is not on this machine\.\)$/m);
+  assert.match(launch, /claude -p --plugin-dir "[^"]+" --agent sanad:second-reviewer --permission-mode plan "/);
+  assert.match(launch, /^\(The second reviewer: Sonnet is in the account\. Codex is not on this machine\.\)$/m);
   const blocked = fixture(machine({ account: 'opus' }));
   const r = blocked.run('--pin');
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.match(r.stdout, /^SECOND REVIEWER BLOCKED: neither Fable nor Sonnet is in this account/m);
+  assert.match(r.stdout, /^SECOND REVIEWER BLOCKED: Sonnet is not in this account/m);
   const plan = blocked.read('launch.md');
   assert.match(plan, /^## Second reviewer \(Claude, the other engine\) — blocked\n\nSECOND REVIEWER BLOCKED: /m);
   assert.doesNotMatch(plan, /--agent sanad:second-reviewer|codex exec/);

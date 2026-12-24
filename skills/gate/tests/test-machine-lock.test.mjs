@@ -124,8 +124,15 @@ test('the proof holds the machine before its sync, and the evidence helper befor
   const evidence = source('evidence.mjs');
   const take = evidence.indexOf("await holdTestMachine(remote.host, 'check'");
   assert.ok(take > 0, 'evidence.mjs does not hold the machine');
-  assert.ok(take < evidence.indexOf('const there = await askRemote();'), 'the check reads the clone before it holds the machine');
-  assert.ok(evidence.indexOf('freeMachine();\n    failure ||= sourceFailure;') > evidence.lastIndexOf('const there = await askRemote();'), 'the machine is freed before the last look at the clone');
+  // 2026-12-22 (1.6.5, fewer connections): the clone is read in the run's own connection (openBound), or by askRemote where
+  // that tool is not there. Both reads come after the hold, and the machine is freed after the last look.
+  for (const read of ['await openBound(', 'await askRemote(']) {
+    assert.ok(evidence.indexOf(read) > 0, `evidence.mjs has no ${read}`);
+    assert.ok(take < evidence.indexOf(read), 'the check reads the clone before it holds the machine');
+  }
+  const last = evidence.indexOf('terminal.after || await askRemote()');
+  assert.ok(last > 0 && last === evidence.lastIndexOf('await askRemote(') - 'terminal.after || '.length, 'the last look at the clone');
+  assert.ok(evidence.indexOf('freeMachine();\n    failure ||= sourceFailure;') > last, 'the machine is freed before the last look at the clone');
 });
 
 // 2026-12-10 (plugin PR, Part 2): the `hold` command, which held a side for workflow-install.sh, went with the installer,

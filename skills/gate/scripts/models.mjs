@@ -1,23 +1,26 @@
 #!/usr/bin/env node
 // models.mjs — which model each Sanad role runs on, in the models this account really has.
 //
-// 2026-12-12 (owner, PR 3 items 1 and 2): every Claude role names a family alias (fable, opus, sonnet), and a launch on a
-// family the account does not have was refused, and the review stopped. Now the account's models are known, and a role
-// whose family is missing runs on the next family of its fallback order. Haiku is never used.
+// 2026-12-12 (owner, PR 3 items 1 and 2): every Claude role names a family alias (opus, sonnet), and a launch on a family
+// the account does not have was refused, and the review stopped. Now the account's models are known, and a role whose
+// family is missing runs on the next family of its fallback order. Haiku is never used.
+// 2026-12-22 (owner, 1.6.5): "No Fable anywhere. Boss and judge run on opus. The second reviewer, used only when Codex is
+// missing, runs on Sonnet, because it must never be the model that writes the code." The family left every list; a saved
+// record that still names it (models.json, writer.json) is read as if that name were not there.
 //   - The account's models, in this order: the test seams (SANAD_ACCOUNT_MODELS for Claude families,
 //     SANAD_ACCOUNT_CODEX_MODELS for Codex model ids; comma lists, tests only) → <state>/models.json
 //     ({ claude: { have: [...] }, codex: { have: [...] }, at }), written by `models.mjs probe` (one tiny
 //     `claude -p --model <alias>` per family) or by `models.mjs drop <engine> <model>` after a launch was refused for its
 //     model → not known (null): every role keeps its pinned family, as before.
-//   - Fallback, no Haiku: fable → opus → sonnet; opus → fable → sonnet; sonnet → opus → fable.
+//   - Fallback, no Haiku: opus → sonnet; sonnet → opus.
 //   - Codex: a role's model id not in the account's list gives no `-m` (Codex's own default model), with one line.
-//   - The second reviewer (D2, a Claude task on a machine without Codex) runs on Fable, else Sonnet, never on Opus (the
-//     writer of the code). Neither in the account: a blocker, never an Opus seat.
+//   - The second reviewer (D2, a Claude task on a machine without Codex) runs on Sonnet, never on Opus (the writer of the
+//     code) and never on the family that wrote this task's code. No Sonnet, or Sonnet is the writer: a blocker.
 // 2026-12-12 (owner): "Codex roles must use the newest model the account has, not a pinned one." A Codex role runs on the
 // newest model of its tier (astra: boss, expert, risk reviewer; sol: reviewer, practical expert, worker) in the account's
 // Codex list (`codex debug models`, read once per day and kept in <state>/codex-models.json), at xhigh. The list cannot be
 // read: the pinned model of the role file; no pinned model: Codex's default. codexPick gives the one line that says which.
-// Claude roles name a family alias (fable, opus, sonnet), which is always the newest model of that family.
+// Claude roles name a family alias (opus, sonnet), which is always the newest model of that family.
 // <state> is SANAD_STATE_DIR (made absolute), else ~/.claude/state. No git setting is read or written.
 //
 // Usage: node models.mjs role <role> [--engine claude|codex] [--notes <dir>]   prints the model (alias or Codex id);
@@ -32,19 +35,28 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { isMain } from './is-main.mjs';
+import { answerHelp } from './help.mjs';
 
-export const FAMILIES = ['fable', 'opus', 'sonnet'];
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `models.mjs — which model each Sanad role runs on, in the models this account really has.
+Usage: node models.mjs role <role> [--engine claude|codex] [--notes <dir>]   prints the model (alias or Codex id); exit 3 when none
+       node models.mjs probe                                  asks claude once per family and saves the list
+       node models.mjs drop <claude|codex> <model>            takes one model out of the saved list
+       node models.mjs writer <notes dir> [--model <family>]  the family that writes this task's code, kept for the task
+       node models.mjs list                                   prints what is known
+Example: node {script} role boss --engine claude --notes /work/notes/shop-142`);
+
+export const FAMILIES = ['opus', 'sonnet'];
 export const FALLBACK = {
-  fable: ['fable', 'opus', 'sonnet'],
-  opus: ['opus', 'fable', 'sonnet'],
-  sonnet: ['sonnet', 'opus', 'fable'],
+  opus: ['opus', 'sonnet'],
+  sonnet: ['sonnet', 'opus'],
 };
 // The roles of engines.md's table, the second reviewer, and the remote roles of orca-launch.sh. `claude`: the pinned
 // family; `agent`: the Claude agent type; `codex`: the Codex role file (~/.codex/agents/<name>.toml), null where a Codex
 // session uses its own default.
 export const ROLES = {
   main: { claude: 'opus', agent: '', codex: null },
-  boss: { claude: 'fable', agent: 'sanad:routing-boss', codex: 'sanad-boss' },
+  boss: { claude: 'opus',agent: 'sanad:routing-boss', codex: 'sanad-boss' },
   risk: { claude: 'opus', agent: 'sanad:independent-reviewer', codex: 'sanad-risk-reviewer' },
   whole: { claude: 'sonnet', agent: 'sanad:routine-reviewer', codex: 'sanad-reviewer' },
   recheck: { claude: 'sonnet', agent: 'sanad:recheck-reviewer', codex: 'sanad-reviewer' },
@@ -53,16 +65,15 @@ export const ROLES = {
   expert: { claude: 'opus', agent: 'sanad:braintrust-expert', codex: 'sanad-expert' },
   practical: { claude: 'sonnet', agent: 'sanad:braintrust-expert-sonnet', codex: 'sanad-practical-expert' },
   worker: { claude: 'sonnet', agent: 'sanad:sonnet-worker', codex: 'sanad-worker' },
-  second: { claude: 'fable', agent: 'sanad:second-reviewer', codex: null },
+  second: { claude: 'sonnet', agent: 'sanad:second-reviewer', codex: null },
   // orca-launch.sh --role (its own names; recheck above is the same role)
   code: { claude: 'opus', agent: '', codex: null },
   'risk-review': { claude: 'opus', agent: '', codex: null },
   review: { claude: 'sonnet', agent: '', codex: null },
   chore: { claude: 'sonnet', agent: '', codex: null },
   tests: { claude: 'sonnet', agent: '', codex: null },
-  judge: { claude: 'fable', agent: '', codex: null },
+  judge: { claude: 'opus', agent: '', codex: null },
 };
-export const SECOND_AGENTS = { fable: 'sanad:second-reviewer', sonnet: 'sanad:second-reviewer-sonnet' };
 export const ENGINES = ['claude', 'codex'];
 const SEAM = { claude: 'SANAD_ACCOUNT_MODELS', codex: 'SANAD_ACCOUNT_CODEX_MODELS' };
 
@@ -90,8 +101,16 @@ export function accountModels(engine, { env = process.env, stateDir: dir } = {})
   const saved = readSaved({ env, stateDir: dir });
   const e = saved[engine];
   if (!e || !Array.isArray(e.have)) return null;
+  const have = engine === 'claude' ? claudeFamilies(e.have) : e.have.map((m) => String(m).toLowerCase());
+  if (!have) return null;
   const gone = goneOf(saved, engine);
-  return new Set(e.have.map((m) => String(m).toLowerCase()).filter((m) => !gone.has(m)));
+  return new Set(have.filter((m) => !gone.has(m)));
+}
+// 2026-12-22 (owner, 1.6.5): the families of a saved Claude list that a role can run on. An old list may hold a name that
+// is no family any more; a list with only such names says nothing about today's families: not known (null).
+function claudeFamilies(have) {
+  const known = have.map((m) => String(m).toLowerCase()).filter((m) => FAMILIES.includes(m));
+  return have.length && !known.length ? null : known;
 }
 // The models known to be gone while the list itself is not known (a drop with no list saved).
 function knownGone(engine, opts) {
@@ -359,8 +378,8 @@ export function roleModel(role, { engine = 'claude', ...opts } = {}) {
   return pickFamily(r.claude, opts);
 }
 
-/** The second reviewer (D2): { agent, model, why } on Fable, else Sonnet; { blocker } when neither can be used. It never
- *  runs on Opus, nor on the family the code writer (the main role, Opus or its fallback) runs on (review note 2). */
+/** The second reviewer (D2): { agent, model, why } on Sonnet; { blocker } when Sonnet is not in the account or writes this
+ *  task's code. It never runs on Opus, nor on the family the code writer runs on (review note 2; 1.6.5, the owner). */
 export function secondReviewer(opts = {}) {
   const have = accountModels('claude', opts);
   const gone = knownGone('claude', opts);
@@ -372,14 +391,9 @@ export function secondReviewer(opts = {}) {
   // the writer is only an estimate, the family the main role runs on with today's list is a writer too. The second
   // reviewer never runs on any of them.
   const writers = opts.writer ? [opts.writer] : opts.notes ? taskWriters(opts.notes, opts) : [pickFamily(ROLES.main.claude, opts).model];
-  const writer = writers.find((f) => f && f !== 'opus') || writers.find(Boolean) || null;
-  const can = (f) => !writers.includes(f) && !gone.has(f) && (!have || have.has(f));
-  const writes = writer && writer !== 'opus' ? ` (${writers.filter(Boolean).join(', ')} write${writers.filter(Boolean).length > 1 ? '' : 's'} the code on this account)` : '';
-  if (can('fable')) return { agent: SECOND_AGENTS.fable, model: 'fable', why: have ? 'Fable is in the account' : 'the account\'s models are not known: Fable, the pinned family' };
-  if (can('sonnet')) return { agent: SECOND_AGENTS.sonnet, model: 'sonnet', why: `${writers.includes('fable') ? 'Fable writes the code on this account' : 'Fable is not in the account'}: the second reviewer runs on Sonnet` };
-  const inAccount = (f) => !gone.has(f) && (!have || have.has(f));
-  if (!inAccount('fable') && !inAccount('sonnet')) return { blocker: 'SECOND REVIEWER BLOCKED: neither Fable nor Sonnet is in this account, and the second reviewer never runs on Opus (the model that wrote the code). Install Codex, or run on an account with Fable or Sonnet; then write the plan again.' };
-  return { blocker: `SECOND REVIEWER BLOCKED: the only model left for the second reviewer is the one that writes the code${writes}, and the second reviewer never runs on the code writer's model or on Opus. Install Codex, or run on an account with Fable or Sonnet beside the writer; then write the plan again.` };
+  if (gone.has('sonnet') || (have && !have.has('sonnet'))) return { blocker: 'SECOND REVIEWER BLOCKED: Sonnet is not in this account, and the second reviewer never runs on Opus (the model that writes the code). Install Codex, or run on an account with Sonnet; then write the plan again.' };
+  if (writers.includes('sonnet')) return { blocker: 'SECOND REVIEWER BLOCKED: Sonnet writes the code of this task, and the second reviewer never runs on the code writer\'s model or on Opus. Install Codex; then write the plan again.' };
+  return { agent: ROLES.second.agent, model: 'sonnet', why: have ? 'Sonnet is in the account' : 'the account\'s models are not known: Sonnet, the pinned family' };
 }
 
 // 2026-12-12 (Codex review PR 111 F2): the family that writes a task's code, saved once in the task's notes folder
@@ -390,12 +404,25 @@ export const writerFile = (notes) => path.join(path.resolve(String(notes)), 'wri
 // an estimate (confirmed false: the main role's family on today's list); `opts.model` is the family the session itself
 // runs on, confirmed when implementation starts. A confirmed writer replaces an estimate; a second confirmed family is
 // added to `writers` (both wrote code). A file from before (no `confirmed`) counts as an estimate.
+// 2026-12-22 (owner, 1.6.5): an old file may name a family that is gone; the other writers it names still count, and a file
+// with no family of today reads as none.
+// 2026-12-22 (review of 1.6.5: a confirmed writer of a family that is gone, on an account with Sonnet only, blocked the
+// second reviewer, though Sonnet never wrote): a confirmed record whose every name is a family keeps the ones that are gone
+// in `gone`: the writer is known, so none is guessed in its place (model null). Any other name leaves the writer unknown.
+// 2026-12-22 (third read of 1.6.5): any small word was read as such a family, "unknown" too, and Sonnet could then review
+// its own work. Only a family this file really had counts, and git history has one that is gone. The name is here only to
+// read an old record: it is in no list a model is picked from (r165-model-families.test.mjs checks both).
+const PAST_FAMILIES = ['fable'];
 function readWriter(file) {
   try {
     const got = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, ''));
-    if (!got || !FAMILIES.includes(got.model)) return null;
-    const writers = (Array.isArray(got.writers) ? got.writers : []).filter((f) => FAMILIES.includes(f));
-    return { model: got.model, confirmed: got.confirmed === true, writers: writers.includes(got.model) ? writers : [...writers, got.model] };
+    if (!got) return null;
+    const named = [...new Set([...(Array.isArray(got.writers) ? got.writers : []), got.model])];
+    const writers = named.filter((f) => FAMILIES.includes(f));
+    const past = named.filter((f) => PAST_FAMILIES.includes(f));
+    const gone = got.confirmed === true && writers.length + past.length === named.length ? past : [];
+    if (!writers.length && !gone.length) return null;
+    return { model: FAMILIES.includes(got.model) ? got.model : writers.at(-1) || null, confirmed: got.confirmed === true, writers, gone };
   } catch { return null; }
 }
 export function taskWriter(notes, opts = {}) {
@@ -403,10 +430,10 @@ export function taskWriter(notes, opts = {}) {
   const saved = readWriter(file);
   const asked = String(opts.model || '').trim().toLowerCase();
   if (asked && !FAMILIES.includes(asked)) throw new Error(`a Claude model is a family: ${FAMILIES.join(', ')}`);
-  if (saved && (!asked || (saved.confirmed && saved.writers.includes(asked)))) return asked || saved.model;
+  if (saved && (!asked || (saved.confirmed && saved.writers.includes(asked)))) return asked || saved.model || pickFamily(ROLES.main.claude, opts).model;
   if (asked) {
     // The confirmed writer: it replaces an estimate, and joins an earlier confirmed writer.
-    const writers = saved && saved.confirmed ? [...saved.writers, asked] : [asked];
+    const writers = saved && saved.confirmed ? [...saved.gone, ...saved.writers, asked] : [asked];
     writeJson(file, { model: asked, at: new Date().toISOString(), confirmed: true, writers });
     return asked;
   }
@@ -426,7 +453,7 @@ export function taskWriters(notes, opts = {}) {
   if (!saved) { try { taskWriter(notes, { ...opts, model: undefined }); } catch { /* not saved: today's family below */ } saved = readWriter(file); }
   const now = pickFamily(ROLES.main.claude, opts).model;
   if (!saved) return [now];
-  return saved.confirmed ? saved.writers : [...new Set([...saved.writers, now].filter(Boolean))];
+  return saved.confirmed ? [...saved.gone, ...saved.writers] : [...new Set([...saved.writers, now].filter(Boolean))];
 }
 
 /** An executable named `name` on PATH (with PATHEXT on Windows). The file is found, never run (welcome.js onPath). */
@@ -486,8 +513,8 @@ export function dropModel(engine, model, opts = {}) {
   if (engine === 'claude' && !FAMILIES.includes(name)) throw new Error(`a Claude model is a family: ${FAMILIES.join(', ')}`);
   const saved = readSaved(opts);
   const e = saved[engine] && typeof saved[engine] === 'object' ? { ...saved[engine] } : {};
-  if (Array.isArray(e.have)) e.have = e.have.filter((m) => String(m).toLowerCase() !== name);
-  else if (engine === 'claude') e.have = FAMILIES.filter((f) => f !== name);
+  if (engine === 'claude') e.have = (Array.isArray(e.have) && claudeFamilies(e.have) || FAMILIES).filter((f) => f !== name);
+  else if (Array.isArray(e.have)) e.have = e.have.filter((m) => String(m).toLowerCase() !== name);
   else {
     e.gone = [...new Set([...(Array.isArray(e.gone) ? e.gone : []), name])];
     // F4 (2026-12-13): when it was refused, so a Codex list read later reconsiders it.

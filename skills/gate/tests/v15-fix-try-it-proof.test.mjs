@@ -119,8 +119,13 @@ test('F31/F32 round 3: Sanad tries first: the plan is given only when browser-ch
 
 // A stand-in for Sanad's browser tool (playwright-core in its own folder): the installed browser is "msedge"; a page signs
 // in on its form's click; the marker "Signed in" shows once signed in. Signed in, a page loads with a token in its
-// fragment (a redirect that carries one), and a text check moves it on to /orders/2 with another token, as an app may do
-// while the step is still being checked.
+// fragment (a redirect that carries one), and a text check changes its address, with another token, as an app may do while
+// the step is still being checked.
+// 2026-12-22 (second read of 1.6.5): the text check moved the page on to /orders/2, and the step passed with the texts of
+// that other page. That is a failed row now (r165-read2-browser.test.mjs), so here the page stays the same one and only the
+// form of its address changes: a slash at the end, which the receipt keeps. The tests below still protect what they did.
+// 2026-12-22 (third read of 1.6.5): it went from ?id=1 to ?id=2, and another value of the query is another page now
+// (r165-read3-address.test.mjs). Here the app adds a value of its own (ref=2), which the receipt must leave out as well.
 const FAKE_PLAYWRIGHT = `'use strict';
 const fs = require('fs');
 const loc = (check) => { const l = { filter: () => l, first: () => ({ isVisible: async () => check(), waitFor: async () => { if (!check()) throw new Error('not shown in time'); } }) }; return l; };
@@ -135,7 +140,7 @@ exports.chromium = { launch: async ({ channel }) => {
         async goto(u) { url = signed ? u + '#access_token=demo' : u; return { status: () => 200 }; },
         async waitForLoadState() {}, async waitForSelector() {}, async evaluate() { return []; },
         async fill() {}, async click() { signed = true; },
-        getByText: (t) => loc(() => { if (t === 'Signed in') return signed; if (signed) url = new URL(url).origin + '/orders/2?id=2#access_token=demo'; return signed; }),
+        getByText: (t) => loc(() => { if (t === 'Signed in') return signed; if (signed) url = new URL(url).origin + '/orders/?id=1&ref=2#access_token=demo'; return signed; }),
         locator: () => loc(() => false),
         async screenshot({ path }) { fs.writeFileSync(path, 'png'); },
       };
@@ -181,14 +186,14 @@ test('F36 round 2 (token stored): browser-check\'s receipt keeps no query or fra
   const { r, text } = await browserCheckRun();
   assert.equal(r.code, 0, r.out);
   assert.ok(text, 'a receipt is written');
-  assert.doesNotMatch(text, /access_token|id=2/);
+  assert.doesNotMatch(text, /access_token|ref=2/);
 });
 
 test('F36 round 2 (address read early): the receipt keeps the address at the end of each step, after its checks', async () => {
   const { base, r, text } = await browserCheckRun();
   assert.equal(r.code, 0, r.out);
-  // The page moved on to /orders/2 during the step's text check: the receipt names where the step ended.
-  assert.match(text, new RegExp(`"${base.replace(/[.]/g, '\\.')}/orders/2"`));
+  // The page's address became /orders/ during the step's text check: the receipt names where the step ended.
+  assert.match(text, new RegExp(`"${base.replace(/[.]/g, '\\.')}/orders/"`));
 });
 
 test('F31/F32 round 3: browser-check writes the receipt itself: its own plan sha, the tree, each step\'s yes; try-it then gives the plan', async () => {
@@ -198,7 +203,7 @@ test('F31/F32 round 3: browser-check writes the receipt itself: its own plan sha
   assert.equal(rec.planSha, sha(planText));
   assert.equal(rec.tree, workTreeId(t.dir));
   assert.equal(rec.rows.length, 1);
-  assert.deepEqual([rec.rows[0].opened, rec.rows[0].ended, rec.rows[0].signedIn, rec.rows[0].saw, rec.rows[0].passed], [`${base}/orders`, `${base}/orders/2`, true, true, true]);
+  assert.deepEqual([rec.rows[0].opened, rec.rows[0].ended, rec.rows[0].signedIn, rec.rows[0].saw, rec.rows[0].passed], [`${base}/orders`, `${base}/orders/`, true, true, true]);
   // This receipt is Sanad's try: the plan is given, Sanad's try first, then the owner's.
   const p = await run(planArgs(t), t.state);
   assert.equal(p.code, 0, p.out);

@@ -26,7 +26,8 @@ function notes(files) {
   for (const [name, text] of Object.entries({ ...base, ...files })) fs.writeFileSync(path.join(d, name), text);
   return d;
 }
-const notChecked = (chat) => chat.slice(chat.indexOf('NOT CHECKED') + 1, chat.indexOf(SECTIONS[4]));
+// 1.6.5 item 10: the lines under a heading are "- " lines, and a blank line comes before the next heading.
+const notChecked = (chat) => chat.slice(chat.indexOf('NOT CHECKED') + 1, chat.indexOf(SECTIONS[4])).filter((l) => l !== '').map((l) => l.replace(/^- /, ''));
 
 test('[family 22, plan-stop.mjs:123] a not-checked line of rests-on shows under NOT CHECKED, never "nothing"', () => {
   for (const rests of [

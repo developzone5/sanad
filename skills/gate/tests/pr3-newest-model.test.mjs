@@ -137,7 +137,7 @@ test('Claude roles: every agent and role names a family alias (the newest of its
   // Each role's family is its agent file's family, so the account's alias (always that family's newest model) is used.
   for (const [role, r] of Object.entries(models.ROLES)) {
     if (r.agent) assert.equal(pinnedOf(`${r.agent.replace(/^sanad:/, '')}.md`), r.claude, role);
-    for (const account of ['fable,opus,sonnet', 'opus,sonnet', '']) {
+    for (const account of ['opus,sonnet', 'sonnet', '']) {
       const env = fresh(account ? { SANAD_ACCOUNT_MODELS: account } : {});
       const got = models.roleModel(role, { env }).model;
       assert.ok(got === null || families.includes(got), `${role} on ${account || 'an unknown account'}: ${got}`);

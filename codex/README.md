@@ -1,6 +1,6 @@
 # Codex setup
 
-Codex is optional. Without it on the machine, a Claude task's other-engine review is Claude's second reviewer (Fable, or Sonnet when the account has no Fable; never Opus): see [engines.md](../skills/sanad/reference/engines.md).
+Codex is optional. Without it on the machine, a Claude task's other-engine review is Claude's second reviewer (Sonnet; never Opus, which writes the code): see [engines.md](../skills/sanad/reference/engines.md).
 
 Sanad uses one canonical workflow in the plugin's `${CLAUDE_PLUGIN_ROOT}/skills/`. The files in `codex/skills/` are Codex entrypoints that read those procedures. The six `codex/agents/sanad-*.toml` files define the Codex roles; every role pins xhigh.
 

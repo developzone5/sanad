@@ -135,6 +135,9 @@ test('[T4.8] a new work tree gets its package install as a printed step before t
 test('[T4.9] breaks.mjs removes or replaces one break; the rest of the list stays as it was', () => {
   const top = repo();
   const list = path.join(root, 'breaks-' + n + '.json');
+  // 2026-12-23 (third read of 1.6.5, A12): with no base to compare with, add and replace take only words a file here holds,
+  // as the plan check does. So the two tests these breaks name are written in the repository.
+  fs.writeFileSync(path.join(top, 'a.test.js'), "test('[C1] a is one', () => {});\ntest('[C2] b is two', () => {});\n");
   const add = (line, put, name) => tool('breaks.mjs', ['add', '--breaks', list, '--repo', top, '--file', 'a.js', '--line', String(line), '--put', put, '--must-fail', name]);
   assert.equal(add(1, 'export const a = 0;\n', '[C1] a is one').status, 0);
   assert.equal(add(2, 'export const b = 0;\n', '[C2] b is two').status, 0);
@@ -170,7 +173,8 @@ test('[T4.10] breaks.mjs refuses a comma list of tags where it takes one test ti
     assert.match(r.stderr, /--must-fail takes one test title per break, not a list .*: add one break per test/);
   }
   assert.equal(fs.existsSync(list), false, 'nothing written');
-  // A title with a comma among its words is one title.
+  // A title with a comma among its words is one title. (2026-12-23, A12: a test of the repository, as in [T4.9].)
+  fs.writeFileSync(path.join(top, 'a.test.js'), "test('[C1] shows Teacher, Student and Parent', () => {});\n");
   const ok = tool('breaks.mjs', ['add', '--breaks', list, '--repo', top, '--file', 'a.js', '--line', '1', '--put', 'x\n', '--must-fail', '[C1] shows Teacher, Student and Parent']);
   assert.equal(ok.status, 0, ok.stdout + ok.stderr);
 });
@@ -201,7 +205,8 @@ test('[T4.23] the page suite no longer runs right after the first build: it wait
   assert.doesNotMatch(stepText('checks-before-proof', server, facts()), suiteRun, 'a server suite neither');
   // Once the review of the final commit reported with no note open, the last round prints it, after the proof.
   const recheck = { round: 2, kind: 'recheck', commit: 'h1' };
-  const passed = facts({ pins: [{ round: 1, kind: 'full', commit: 'h0' }, recheck], lastPin: recheck, pinAtHead: true, reviewReported: true, proof: { done: true, withBreaks: true, early: false, breaks: 1, entries: 1, progress: [], logs: [] }, checks: { beforeProof: true } });
+  // 2026-12-22 (third read of 1.6.5): the round before it is in too (roundsIn), which a passed re-check no longer skips.
+  const passed = facts({ pins: [{ round: 1, kind: 'full', commit: 'h0' }, recheck], lastPin: recheck, pinAtHead: true, reviewReported: true, roundsIn: true, proof: { done: true, withBreaks: true, early: false, breaks: 1, entries: 1, progress: [], logs: [] }, checks: { beforeProof: true } });
   assert.match(stepText('last-round', ctx(), passed), suiteRun, 'after the last review');
 });
 

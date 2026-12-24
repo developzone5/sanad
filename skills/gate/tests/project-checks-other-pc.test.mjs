@@ -242,10 +242,16 @@ test('remoteOf names this work folder\'s own folder beside the clone, from its b
   assert.equal(remoteOf(repo), null);
   git('checkout', '-qb', 'feat/build-there');
   git('config', 'sanad.remoteHost', 'pc2'); git('config', 'sanad.remoteRepo', 'C:\\r\\App'); git('config', 'sanad.remoteNode', 'C:/n/node.exe');
-  // 2026-12-11 (owner, PR 1 item 3): the saved settings alone name no test machine; the owner's ask in the task does.
-  assert.equal(remoteOf(repo), null, 'saved, not asked for in this task');
+  // 2026-12-22 (owner, 1.6.5 addition O): "The owner's own session without a task also uses it. Bot sessions keep today's
+  // rules." This replaces the 2026-12-11 line here (the saved settings alone name no test machine) for his own session only.
+  for (const k of ['ORCA_AGENT_SESSION_ID', 'ORCA_TERMINAL_HANDLE', 'ORCA_USER_DATA_PATH']) delete process.env[k];
+  process.env.ORCA_BOT_TOOLS_TOKEN = 'x';
+  try { assert.equal(remoteOf(repo), null, 'a bot session: saved, not asked for in this task'); } finally { delete process.env.ORCA_BOT_TOOLS_TOKEN; }
+  const own = remoteOf(repo);
+  assert.equal(own?.host, 'pc2', 'the owner\'s own session with no task');
   askSecondPc(repo, { state: process.env.SANAD_STATE_DIR });
   const r = remoteOf(repo);
+  assert.equal(r.repo, own.repo, 'the same folder with and without a task');
   assert.equal(r.host, 'pc2');
   assert.match(r.repo, /^C:\/r\/App-sanad-feat-build-there-[0-9a-f]{6}$/);
   assert.equal(r.node, 'C:/n/node.exe');
@@ -276,13 +282,19 @@ test('evidence: a spec for the test machine runs here with one HERE line when th
   askSecondPc(repo, { state: process.env.SANAD_STATE_DIR });   // 2026-12-11 (PR 1 item 3): asked for in this task
   const { taskOf } = await import('../../../scripts/remote/task-folder.mjs');
   const folder = taskOf(repo).folder.replace(/\//g, '\\');
-  const SSH = ['C:/Program Files/Git/usr/bin/ssh.exe', 'C:/Windows/System32/OpenSSH/ssh.exe'].find((f) => fs.existsSync(f)) || 'ssh';
+  // 2026-12-22 (third review of 1.6.5): this started the real ssh with a name that cannot exist. A test run starts only a
+  // stand-in now: Node under that name, which ends as ssh does when no machine answers (255). The load has its own stand-in.
+  const SSH = path.join(root, process.platform === 'win32' ? 'ssh.exe' : 'ssh'), asked = path.join(root, 'ssh-asked');
+  fs.copyFileSync(process.execPath, SSH);
+  if (process.platform !== 'win32') fs.chmodSync(SSH, 0o755);
+  const noAnswer = `require('node:fs').writeFileSync(${JSON.stringify(asked)}, ''); process.exit(255)`;
   const out = path.join(root, 'out');
   const spec = (withHere) => {
     const file = path.join(root, `spec-${withHere ? 'here' : 'none'}.json`);
-    fs.writeFileSync(file, JSON.stringify({ executable: SSH, args: ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', 'sanad-no-such-host.invalid', `cd /d ${folder} && node -e 0`],
-      cwd: repo, outputRoot: out, timeoutMs: 60000, ...(withHere ? { here: { executable: process.execPath, args: ['-e', "console.log('ran on this PC')"], cwd: repo } } : {}) }));
-    return spawnSync(process.execPath, [path.join(here, '..', 'scripts', 'evidence.mjs'), '--spec', file], { encoding: 'utf8', windowsHide: true, timeout: 120000, env: process.env });
+    fs.writeFileSync(file, JSON.stringify({ executable: SSH, args: ['-e', noAnswer, 'sanad-no-such-host.invalid', `cd /d ${folder} && node -p 40+2`],
+      // 2026-12-22 (review of 1.6.5): `here` runs only when it is the line's own command, so this one is (it was another).
+      cwd: repo, outputRoot: out, timeoutMs: 60000, ...(withHere ? { here: { executable: process.execPath, args: ['-p', '40+2'], cwd: repo } } : {}) }));
+    return spawnSync(process.execPath, [path.join(here, '..', 'scripts', 'evidence.mjs'), '--spec', file], { encoding: 'utf8', windowsHide: true, timeout: 120000, env: { ...process.env, SANAD_TEST_LOAD_THERE: 'none' } });
   };
   const ran = spec(true);
   assert.equal(ran.status, 0, ran.stdout + ran.stderr);
@@ -294,8 +306,9 @@ test('evidence: a spec for the test machine runs here with one HERE line when th
   assert.equal(receipt.status, 'passed');
   assert.equal(receipt.executable, process.execPath, 'the receipt is of the run here');
   assert.equal(receipt.remote, undefined);
-  assert.match(fs.readFileSync(receipt.stdout, 'utf8'), /ran on this PC/);
+  assert.match(fs.readFileSync(receipt.stdout, 'utf8'), /^42\s*$/, 'its output on this PC');
   const refused = spec(false);
+  assert.ok(fs.existsSync(asked), 'the machine was asked: ' + refused.stdout + refused.stderr);
   assert.notEqual(refused.status, 0);
   assert.doesNotMatch(refused.stdout, /HERE:/);
   assert.match(refused.stdout, /Cannot read the code on the test machine \(sanad-no-such-host\.invalid\) before the check\./);

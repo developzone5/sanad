@@ -35,13 +35,13 @@ function setup() {
   fs.writeFileSync(path.join(repo, 'src', 'a.test.cjs'), "describe('app', () => {\n  it('is two', () => {});\n});\n");
   git('add', '--all'); git('commit', '-qm', 'fix');
   for (const [k, v] of [['sanad.remoteHost', 'pc-test'], ['sanad.remoteRepo', 'C:/r/repo']]) git('config', k, v);
-  askSecondPc(repo, { state });
+  askSecondPc(repo, { state, merged: true });   // merged: the test starts whole proofs (--breaks) too
   const dir = path.join(root, 'remote');
   fs.mkdirSync(dir, { recursive: true });
   const out = path.join(root, 'hold.txt');
   fs.writeFileSync(path.join(dir, 'remote-sync.sh'), '#!/usr/bin/env bash\nprintf \'%s\' "${SANAD_SERVICES_HOLD_MINUTES:-unset}" > "$HOLD_OUT"\necho "FAILED: a stand-in"\nexit 1\n');
   const env = { ...base, SANAD_REMOTE_DIR: dir, HOLD_OUT: out };
-  const run = (args) => spawnSync(process.execPath, [script, '--repo', repo, ...args, '--', process.execPath, 'check.cjs'], { cwd: repo, encoding: 'utf8', windowsHide: true, timeout: 120000, env });
+  const run = (args, command = ['check.cjs']) => spawnSync(process.execPath, [script, '--repo', repo, ...args, '--', process.execPath, ...command], { cwd: repo, encoding: 'utf8', windowsHide: true, timeout: 120000, env });
   return { run, held: () => fs.readFileSync(out, 'utf8') };
 }
 
@@ -51,10 +51,22 @@ test('[B13] the sync to the second PC is given the proof\'s own upper limit in m
   assert.match(r.stdout, /the test machine was not synced — FAILED: a stand-in/, r.stdout + r.stderr);
   const minutes = f.held();
   assert.match(minutes, /^\d+$/, `the sync was given no length: ${minutes}`);
-  // Two runs (the old code, green), 3 minutes each: the wait is 3 × (2 + 2) + 10 = 22 minutes, and the sync's 20 before.
-  assert.equal(Number(minutes), rp.SYNC_LIMIT_MS / 60000 + 22);
-  assert.equal(Number(minutes), rp.remoteHoldMinutes(3, 2));
+  // Two runs (the old code, green), 3 minutes each, and the sync's 20 before. 2026-12-22 (Codex review of 1.6.5, A11): each
+  // counted twice, with one more wave per halving from the default width, as the wait for the result counts them.
+  const width = Math.max(2, Math.floor(os.cpus().length / 2));
+  const waves = 2 * 2 + Math.ceil(Math.log2(width));
+  assert.equal(Number(minutes), rp.SYNC_LIMIT_MS / 60000 + 3 * (waves + 2) + 10);
+  assert.equal(Number(minutes), rp.remoteHoldMinutes(3, waves));
   // A longer run limit holds longer.
   f.run(['--base', 'main', '--old', 'main', '--files', 'app.cjs', '--then-green', '--strict-tests', '--timeout-min', '30']);
-  assert.equal(Number(f.held()), rp.remoteHoldMinutes(30, 2));
+  assert.equal(Number(f.held()), rp.remoteHoldMinutes(30, waves));
+  // 2026-12-23 (fourth read of 1.6.5): the named tests run alone twice in each copy their breaks run in, never more than twice
+  // per break. Breaks of one named test in 2 copies: 2 more runs for one break, 4 more for three. Beside them the old code and green.
+  for (const [count, alone] of [[1, 2], [3, 4]]) {
+    const list = path.join(root, `breaks-${count}.json`);
+    fs.writeFileSync(list, JSON.stringify([3, 4, 5].slice(0, count).map((n) => ({ name: `is ${n}`, file: 'app.cjs', find: 'module.exports = 2;', put: `module.exports = ${n};`, mustFail: ['is two'] }))));
+    const sent = f.run(['--base', 'main', '--old', 'main', '--files', 'app.cjs', '--breaks', list, '--then-green', '--parallel', '2', '--timeout-min', '3'], ['--test', 'src/a.test.cjs']);
+    assert.match(sent.stdout, /the test machine was not synced — FAILED: a stand-in/, sent.stdout + sent.stderr);
+    assert.equal(Number(f.held()), rp.remoteHoldMinutes(3, rp.runsWithRetries(2 + count + alone, 2)), `${count} break(s)`);
+  }
 });

@@ -18,8 +18,17 @@
 // default saved; it is no question now). 2: usage error.
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { isMain } from './is-main.mjs';
+import { isMain, runMain } from './is-main.mjs';
 import { sizeTask } from './size-check.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `one-job.mjs — one job per PR: a change over about 400 logic lines or 30 code files is named, or kept with the user's words.
+Usage: node one-job.mjs [--repo <path>] [--base <ref>]                       check the change
+       node one-job.mjs [--repo <path>] --keep "<the user's exact words>"   save a keep for this branch
+--base defaults to origin/<sanad.integration | staging>; --transcript <log> names the session log that holds the owner's words.
+Exit 0: under the line, or kept. 1: over the line and not kept. 2: usage error.
+Example: node {script} --repo /work/shop --base origin/develop`);
 
 export const MAX_LINES = 400;
 export const MAX_FILES = 30;
@@ -103,9 +112,8 @@ async function main(argv) {
 }
 
 if (isMain(import.meta.url)) {
-  try { process.exitCode = await main(process.argv.slice(2)); }
-  catch (error) {
+  runMain(() => main(process.argv.slice(2)), (error) => {
     process.stderr.write('ONE JOB: ' + error.message + '\nUsage: node one-job.mjs [--repo <path>] [--base <ref>] | [--repo <path>] --keep "<the user\'s exact words>"\n');
     process.exitCode = 2;
-  }
+  });
 }

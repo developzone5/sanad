@@ -43,8 +43,25 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { isMain } from './is-main.mjs';
-import { loadScan, codexSession, findTranscript, transcriptCandidates, sessionHolds, readReport, placeOf, PLACE as NOTE_PLACE, placeGroups, LIST as CHECK_LIST, newestPin, redNotes, redCommand, RED_HINT } from './note-check.mjs';
+import { isMain, runMain } from './is-main.mjs';
+import { loadScan, codexSession, findTranscript, transcriptCandidates, sessionHolds, readReport, placeOf, PLACE as NOTE_PLACE, placeGroups, LIST as CHECK_LIST, newestPin, owedRed, redStep } from './note-check.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `notes.mjs — one list of the review notes with the guards' own numbers, and one command to answer them.
+Usage: node notes.mjs list [--open] [--json] <source>
+       node notes.mjs answer [--fixed N19,G3 --what "<what changed and its test>"] [--user N12 (--decision D3 | --words "<the owner's exact words>")] [--refuted N7] <source>
+       node notes.mjs ask <source>
+       node notes.mjs decide --kind note|design|drop-line|one-job|outside|push-now --words "<the owner's exact words>" [--for N12,N14] [--question "<what was asked>"] --notes <dir>
+       node notes.mjs decide --kind mine --words "<the choice>" --why "<the reason>" --notes <dir>
+       node notes.mjs verdict --review|--gate <source>
+       node notes.mjs scope --for N1,N2 --words "<the owner's exact words>" <source>
+       node notes.mjs summary <source>
+       node notes.mjs ask-yn --question "<the yes/no question, ending with ?>" [--for "<action target>"] --notes <dir>
+       node notes.mjs yes-no --words "<the owner's whole reply>" --notes <dir> [<source>]
+<source>: --transcript <file.jsonl>, --repo <path>, --notes <dir> alone, or --reports <file1,file2,...> on a host with no session log.
+Exit 0: done. 1: an answer or a decision the guards would not accept, or a failing verdict. 2: usage error.
+Example: node {script} list --open --notes /work/notes/shop-142`);
 
 // The notes folder map (task.json, decisions.json) of the same release. An install that lacks it still lists and
 // answers notes; a command that needs it then says what is missing.
@@ -182,8 +199,10 @@ export function reportFilesOf(folder) {
  * fail the change while a note of theirs is not in `list` (this session's notes): a FAIL nobody read is no passed review.
  * Each as "<file name> <why>". The second read: a note answered "fixed" needs a code change after it, so a report on this
  * very commit that gives it again found it again; the scanner keeps one note for the same words, so this says it.
+ * `again` false (2026-12-22, 1.6.5 addition U): the reports of the rounds before the last pin, whose fixed notes the pinned
+ * commit fixes: only a report whose notes nobody read is named.
  */
-export function unreadReports(folder, after, list) {
+export function unreadReports(folder, after, list, { again = true } = {}) {
   // The whole words of a finding (`text` is cut at 300 characters, so two findings could share one answer).
   const key = (n) => `${n.kind}\0${oneLine(n.whole || n.text)}`;
   const scan = loadScan(), state = new Map((list || []).map((n) => [key(n), n.state]));
@@ -192,7 +211,7 @@ export function unreadReports(folder, after, list) {
     if (!(fs.statSync(f).mtimeMs > after) || !/RECOMMEND:[`*_ \t]*FAIL/.test(readReport(f))) continue;
     const states = reportFileNotes([f], scan).filter((n) => !n.hygiene).map((n) => state.get(key(n)));
     if (states.includes(undefined)) out.push(`${path.basename(f)} fails the change and its notes are not read in this session: read the file, then answer each note`);
-    else if (states.includes('fixed')) out.push(`${path.basename(f)} finds again what was answered as fixed: fix it, then the re-check reads it again`);
+    else if (again && states.includes('fixed')) out.push(`${path.basename(f)} finds again what was answered as fixed: fix it, then the re-check reads it again`);
   }
   return out;
 }
@@ -751,10 +770,21 @@ export async function gateRecords(o, list) {
   // 2026-12-07 (speed part 3 task 1): the counts come from the receipt's own log, never from the builder.
   const { testCount } = await import('./run-summary.mjs');
   const countAll = (list) => list.map(testCount).filter(Boolean).reduce((a, c) => ({ passed: (a ? a.passed : 0) + c.passed, failed: (a ? a.failed : 0) + c.failed, total: (a ? a.total : 0) + c.total }), null);
+  // 2026-12-21 (owner, 1.6.5 item 6): "where a refusal names a command, print it complete when the values are known
+  // (notes.mjs prints `--spec <its spec>` today)". The spec of the asked run is the one `sanad.mjs next` writes and prints
+  // (sanad.mjs fillSpecs: the suite's, else each side's own tests); a command it cannot write keeps the form, as before.
+  const specRun = () => {
+    if (!facts || !facts.notesDir || !facts.suite) return '';
+    try { sanadTool.fillSpecs(facts); } catch { return ''; }
+    const lines = suite ? [facts.suite.run] : focus.length ? facts.suite.focusedRuns || [] : [];
+    const ok = lines.length > 0 && lines.every((l) => typeof l === 'string' && /\bevidence\.mjs['"]? --spec \S/.test(l) && !/<[^<>]*>|write that spec first/.test(l));
+    return ok ? lines.join(' ; ') : '';
+  };
+  const runAsked = () => specRun() || `node ${quote(slash(path.join(here, 'evidence.mjs')))} --spec <its spec>`;
   const tests = seen.length ? { ok: true, command: `${suite} (from ${from})`, count: testCount(seen[0]) }
     : covered ? { ok: true, command: `${covered === sideRun ? [covered.executable, ...covered.args].join(' ') : `${suite} (from ${from})`} — ${part.line}`, count: countAll(part.receipts.length ? part.receipts : [covered]) }
     : seenFocus.length ? { ok: true, count: textOnly ? null : testCount(seenFocus[0]), command: `${[seenFocus[0].executable, ...seenFocus[0].args].join(' ')}${textOnly ? ' (a text change: a passing check of this tree; it has no test command)' : ` (the focused tests; the full suite is left to CI: a ${sizedNow} change)`}` }
-      : { ok: false, why: named || (list.transcript && facts && facts.suite.covered ? sanadTool.SAVED_NOT_SEEN + roundWhy : list.transcript ? `no passing receipt of ${asked} on this tree is seen in the session${roundWhy}: run it once, alone: node ${quote(slash(path.join(here, 'evidence.mjs')))} --spec <its spec>${focusHint}` : 'no session log') };
+      : { ok: false, why: named || (list.transcript && facts && facts.suite.covered ? sanadTool.SAVED_NOT_SEEN + roundWhy : list.transcript ? `no passing receipt of ${asked} on this tree is seen in the session${roundWhy}: run it once, alone: ${runAsked()}${focusHint}` : 'no session log') };
   const checkLines = Boolean(facts) && (facts.lane === 'text' || facts.has.check);
   // 2026-12-07 (speed part 3, Codex review): the build counts only when the run ran with today's build setting.
   const builds = cache.buildSetting(top), sameBuilds = Boolean(record) && String(record.builds ?? '') === builds;
@@ -768,8 +798,11 @@ export async function gateRecords(o, list) {
     // with its own --notes folder holding the list files of the record (sanad.mjs filteredRunsFor), as in "ready".
     // 2026-12-13 (owner, Codex re-check r3, PR 111 F1): and only when that --notes is the full path of this task's folder.
     || runRec.filteredRunSeen(sanadTool.filteredRunsFor(runs, record, o.notes ? path.resolve(o.notes) : ''), { top, at: runRec.fullRunTime(record, cache.cacheFile()), launches });
+  // 2026-12-21 (owner, 1.6.5 item 6): the pre-review run asked for, complete: this repository, its base and this task's
+  // notes folder by full path (the record counts only for that folder and base).
+  const preReviewRun = o.notes ? `node ${quote(slash(path.join(here, 'pre-review.mjs')))} --repo ${quote(slash(top))} --base ${quote(base)} --notes ${quote(slash(path.resolve(o.notes)))}` : '';
   const lines = checkLines && fits && sameBuilds && runSeen()
-    ? { ok: true, what: `the whole pre-review run of this tree: lint, types${builds ? ', the build' : ''}, ticket lines, places` } : { ok: false, why: !o.notes ? 'give --notes <dir>' : !facts ? 'the task cannot be read' : !checkLines ? 'no check lines (check.md is missing or blank), so the whole pre-review run checked none' : !record ? 'no whole pre-review run has passed here' : !cache.fullRunNotesFit(record, path.resolve(o.notes)) ? 'the last whole pre-review run that passed does not name this task\'s notes folder by full path: run pre-review again with --notes <its full path>' : !fits ? 'the last whole pre-review pass was on other code, another base or other list files' : !sameBuilds ? 'the build setting (git config sanad.build) is not the one the last whole pre-review run ran with: run pre-review again' : 'the session does not show the pre-review run that wrote it' };
+    ? { ok: true, what: `the whole pre-review run of this tree: lint, types${builds ? ', the build' : ''}, ticket lines, places` } : { ok: false, why: !o.notes ? 'give --notes <dir>' : !facts ? 'the task cannot be read' : !checkLines ? 'no check lines (check.md is missing or blank), so the whole pre-review run checked none' : !record ? 'no whole pre-review run has passed here' : !cache.fullRunNotesFit(record, path.resolve(o.notes)) ? `the last whole pre-review run that passed does not name this task's notes folder by full path: run pre-review again: ${preReviewRun}` : !fits ? 'the last whole pre-review pass was on other code, another base or other list files' : !sameBuilds ? `the build setting (git config sanad.build) is not the one the last whole pre-review run ran with: run pre-review again: ${preReviewRun}` : 'the session does not show the pre-review run that wrote it' };
   // Review (task 1 PR): the gate's review is the hooks' review record for HEAD, as for "ready", not any finished run.
   const head = git(top, ['rev-parse', 'HEAD']);
   const rr = t.reviewRecord(top, head, tree, o.reviewStore || null);
@@ -1095,10 +1128,9 @@ async function runAnswer(o, out, err) {
     const notesDir = path.resolve(o.notes);
     // 2026-12-17 (Codex review PR 113, round 4, r4-records): one read of the split: the PR the pin was chosen under.
     const pinNow = newestPin(notesDir);
-    const pin = pinNow && pinNow.commit;
-    const red = pin ? redNotes(notesDir, pin, pinNow.splitPr) : new Map();
-    const owed = sel.fixed.filter((n) => lines.some((l) => l.n === n) && !red.has(n));
-    for (const n of pin ? owed : []) err(`RED RUN — NOTE ${n} has no red run on the reviewed code (${RED_HINT}): ${redCommand(notesDir, n)}\n`);
+    // 2026-12-22 (owner, 1.6.5): one command for every fixed note with no red run yet, those of earlier answers too.
+    const owed = pinNow ? owedRed(notesDir, pinNow, sel.fixed.filter((n) => lines.some((l) => l.n === n))).filter((n) => list.some((x) => x.n === n && /^(?:open|fixed)$/.test(x.state))) : [];
+    if (owed.length) err(redStep(notesDir, owed, { owed: true }));
   }
   return refused.length ? 1 : 0;
 }
@@ -1324,6 +1356,12 @@ const dialogAnswers = (file, scan) => {
   if (typeof scan.scanTranscript !== 'function') return [];
   try { return ((scan.scanTranscript(file) || {}).reviewDecisions || []).map((d) => String((d && d.text) || '')); } catch { return []; }
 };
+// The ids of the dialogs the owner answered, by the same reading: a cancelled, refused or failed dialog, or one with no
+// answer in its result, is not among them (2026-12-21, Codex review of 1.6.5, B18).
+const dialogsAnswered = (file, scan) => {
+  if (typeof scan.scanTranscript !== 'function') return new Set();
+  try { return new Set(((scan.scanTranscript(file) || {}).reviewDecisions || []).filter((d) => d && d.id).map((d) => String(d.id))); } catch { return new Set(); }
+};
 // Claude first, Codex second (2026-11-20): when no Claude session log of the repository holds the words, the typed
 // messages of the newest Codex session of the repository are read (note-check.mjs, codexUserMessages). The exact rule stays.
 // after (review round 1): note texts; the words count only in an owner message typed after every one of them appears in the
@@ -1547,9 +1585,12 @@ const hostInside = (entry) => {
   return texts.some((s) => s.replace(HOST_BLOCK, '').trim() && /<\/?(?:task-notification|system-reminder)>/.test(s));
 };
 const shownLines = (text) => new Set(String(text).split(/\r?\n/).map((l) => l.trim()));
-export function lastReply({ transcript, repo, after = '' }) {
+// 2026-12-22 (owner, 1.6.5: his yes to a secret in the history is saved): a saved answer is read again in its own log. `upTo`:
+// the time of that reply, and nothing after it is read; `codexLog`: the log is this Codex one. `file`: the log that was read.
+export function lastReply({ transcript, repo, after = '', upTo, codexLog = '' }) {
   let file = '';
-  if (transcript !== undefined) { try { file = findTranscript({ transcript }); } catch { return null; } }
+  if (codexLog) file = '';
+  else if (transcript !== undefined) { try { file = findTranscript({ transcript }); } catch { return null; } }
   else {
     if (repo === undefined) return null;
     try { file = transcriptCandidates(repo).slice(0, MAX_SESSIONS)[0] || ''; } catch { file = ''; }
@@ -1557,11 +1598,11 @@ export function lastReply({ transcript, repo, after = '' }) {
   if (file && !isFile(file)) file = '';
   // 2026-12-13 (Codex re-check r5, PR 110 F1): the active session is the one written last: an older Claude log of the
   // repository does not hide the Codex session the owner answers in now (or the other way round). Still one session only.
-  let codex = '';
-  if (transcript === undefined) { try { codex = codexSession(repo); } catch { codex = ''; } }
+  let codex = codexLog;
+  if (!codexLog && transcript === undefined) { try { codex = codexSession(repo); } catch { codex = ''; } }
   const mtime = (f) => { try { return fs.statSync(f).mtimeMs; } catch { return -1; } };
   if (file && codex && mtime(codex) > mtime(file)) file = '';
-  let turns = null;
+  let turns = null, answeredIds = () => new Set();
   if (file) {
     let scan;
     try { scan = loadScan(); } catch { return null; }
@@ -1569,10 +1610,16 @@ export function lastReply({ transcript, repo, after = '' }) {
     turns = (entry) => {
       const c = entry && entry.type === 'assistant' && entry.message && Array.isArray(entry.message.content) ? entry.message.content : null;
       // 2026-12-16 (Codex review PR 113, family 28, G7): a question dialog the assistant opens is a turn to the owner too.
-      if (c) return { asked: c.filter((b) => b && b.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n'), dialog: c.some((b) => b && b.type === 'tool_use' && b.name === 'AskUserQuestion') };
+      if (c) {
+        const ids = c.filter((b) => b && b.type === 'tool_use' && b.name === 'AskUserQuestion').map((b) => String(b.id || ''));
+        return { asked: c.filter((b) => b && b.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n'), dialog: ids.length > 0, dialogIds: ids };
+      }
       let said = null; try { said = scan.humanWords(entry); } catch { said = null; }
-      return { said, cut: Boolean(said) && hostInside(entry) };
+      // 1.6.5 item 7: the tool results of this line, so a dialog's answer is known with its time.
+      const u = entry && entry.type === 'user' && entry.message && Array.isArray(entry.message.content) ? entry.message.content : [];
+      return { said, cut: Boolean(said) && hostInside(entry), results: u.filter((b) => b && b.type === 'tool_result').map((b) => String(b.tool_use_id || '')) };
     };
+    answeredIds = () => dialogsAnswered(file, scan);
   } else {
     file = codex;
     if (!file) return null;
@@ -1594,21 +1641,34 @@ export function lastReply({ transcript, repo, after = '' }) {
   // when it has none) and `later`: an assistant message or a question dialog came after it. ownerAnswered reads only
   // text and asked, as before. 2026-12-16 (family 28, wave 2 and round 2): an owner message or a dialog clears `asked`; the
   // reply keeps the time of his message before (prevAt), the dialogs since it, and `unreadable`: a later line is no JSON.
-  let asked = '', newest = null, dialogs = 0, seen = false;
+  // 2026-12-21 (owner, 1.6.5 item 7): "a dialog answered before the question was saved never blocks the tie." Each dialog
+  // since his message before keeps the time it was opened and the time its result came (`answered`: NaN until the log
+  // shows it; the first result closes the dialog), in `dialogList`; yesNoAnswer weighs them against the question's save time.
+  // 2026-12-21 (Codex review of 1.6.5, B18): a result is not yet an answer (a cancelled dialog has one too): answeredIds()
+  // gives the ids of the dialogs the owner really answered.
+  // 2026-12-22 (second read of 1.6.5): the reply also keeps `before`: every text of Sanad since his message before, as one
+  // message is often several log lines (the text, a tool call, then the question alone).
+  let asked = '', before = '', newest = null, dialogs = 0, seen = false, list = [];
+  const open = new Map();
   for (const row of rows) {
     if (!row.trim()) continue;
     let entry, t; try { entry = JSON.parse(row); t = turns(entry); } catch { if (newest) newest.unreadable = true; continue; }
+    const when = Date.parse(String((entry && entry.timestamp) || ''));
+    for (const id of t.results || []) { const d = open.get(id); if (d) { d.answered = when; open.delete(id); } }
     if (newest && (t.asked || t.dialog)) newest.later = true;
     if (newest && t.dialog) newest.dialogLater = true;
-    if (t.dialog) { asked = ''; dialogs++; }
-    if (t.asked) asked = t.asked;
-    if (t.said) { newest = { text: t.said, asked, at: Date.parse(String((entry && entry.timestamp) || '')), later: false, prevAt: newest ? newest.at : -Infinity, dialogs, cut: Boolean(t.cut), afterSeen: seen }; asked = ''; dialogs = 0; }
+    if (t.dialog) {
+      asked = ''; dialogs++;
+      for (const id of t.dialogIds || ['']) { const d = { id, opened: when, answered: NaN }; list.push(d); if (id) open.set(id, d); }
+    }
+    if (t.asked) { asked = t.asked; before += t.asked + '\n'; }
+    if (t.said) { newest = { text: t.said, asked, before, at: when, later: false, prevAt: newest ? newest.at : -Infinity, dialogs, dialogList: list, cut: Boolean(t.cut), afterSeen: seen }; asked = before = ''; dialogs = 0; list = []; if (upTo !== undefined && !(when < upTo)) break; }
     // 2026-12-17 (Codex review PR 113, round 4, r4-tryit): only Sanad's own message text shows `after` to the owner; a tool
     // output he never saw does not. `after` given as the printed block (its lines): every line of it, spaces aside, is a
     // line of that one message (the plan's id alone, in a question, shows no plan).
     if (after && t.asked && (Array.isArray(after) ? after.length > 0 && after.every((l) => shownLines(t.asked).has(String(l).trim())) : t.asked.includes(after))) seen = true;
   }
-  return { newest };
+  return { newest, answeredIds, file, codex: file === codex };
 }
 
 // 2026-12-15 (owner, 1.5.0 item 29): "when Sanad's own latest question is a yes/no question, the owner's plain yes or no is a
@@ -1626,6 +1686,12 @@ export function lastReply({ transcript, repo, after = '' }) {
 // does not import it back (an entry module that waits for itself never ends).
 export const YES_NO_FILE = 'yes-no.json';
 export const YES_ANSWERS = Object.freeze(['yes', 'go', 'go ahead', 'approve', 'approved', 'ok', 'okay', 'نعم', 'موافق', 'تم', 'تمام', 'اعتمد']);
+// 2026-12-22 (owner, 1.6.5 item R): "Plain Arabic yes answers are not understood." His usual replies are a plain yes too,
+// word for word as listed (no other spelling), only as his whole newest message right after Sanad's saved question, and
+// "never for a push, publish, merge, release, ship or deploy question: there the list stays exactly as it is now" (asksPush,
+// below). So they are a list of their own, beside YES_ANSWERS; lines.mjs GO_ARABIC is the same list (a test keeps them equal).
+// "ايه؟" is a question: a question mark is no end mark (plainReply), so it is no yes.
+export const YES_ARABIC = Object.freeze(['اوك', 'أوك', 'اوكي', 'ايه', 'إيه', 'ايوا', 'أيوه', 'يس', 'نعم ابدا', 'نعم كمل', 'تمام ابدا', 'موافق ابدا']);
 export const NO_ANSWERS = Object.freeze(['no', 'nope', 'not now', 'not yet', 'wait', 'stop', 'لا', 'ليس الآن', 'انتظر', 'توقف']);
 const plainReply = (s) => String(s ?? '').replace(/\s+/g, ' ').trim().replace(/[\s.!،]+$/u, '').toLowerCase();
 // 2026-12-20 (owner, 1.6.4 item 6): "a yes inside a sentence ("Yes to all, with one change: ...") counts as yes." A reply
@@ -1660,8 +1726,58 @@ export const TURNS_ANYWHERE = /(?<![\p{L}\p{N}])(?:but|not|no|never|don'?t|do no
 // Arabic words that push, but also pay, raise and ship goods ("صفحة الدفع", the payment page): a push word only in a question
 // saved for no action of its own.
 const PUSH_MAYBE = /دفع|رفع|شحن/;
+// 2026-12-22 (owner, 1.6.5 item R): a question that may ask for a push, publish, merge, release, ship or deploy, also beside
+// something else ("Fix it and push?"), in English or Arabic, whatever action it was saved for: YES_ARABIC is no yes to it.
+// Wider than PUSH_QUESTION on purpose (a PR, production, "صفحة الدفع"): at worst he is asked once more, as before. Read with
+// the hamza forms, vowel marks and tatweel folded (أ إ آ are ا).
+const MAY_PUSH = /push|publish|releas|deploy|(?<!\be)merg|\b(?:re)?ship(?:s|ped|ping)?\b|\bprs?\b|pull[\s-]*request|\bprod(?:uction)?\b|\bgo(?:es|ing)?\s+live\b|نشر|دمج|اصدار|اصدر|اطلاق|اطلق|دفع|رفع|شحن|انتاج|بوش|ميرج|ديبلوي|ريليز|طلب\s+سحب/i;
+const foldLetters = (text) => String(text ?? '').normalize('NFKD').replace(/[\p{M}\p{Cf}ـ]/gu, '');
+export const asksPush = (text) => MAY_PUSH.test(foldLetters(text));
+// 2026-12-22 (second read of 1.6.5): "I will push the branch." and then "Approve?" took "اوك": only the question's own words
+// were read. So all Sanad wrote since the owner's message before is read too (lastReply `before`). One line says nothing of
+// this message: the heading every plan has (plan-stop.mjs SECTIONS; a test ties the two), else no plan could take the words.
+const PLAN_HEADING = /^[\s#*]*WHAT BREAKS ON DEPLOY[\s:*]*$/gm;
+const withoutPlanHeading = (message) => String(message ?? '').replace(PLAN_HEADING, '');
+/** True when the words open with a yes of YES_ARABIC (the hamza forms folded) and are not that plain yes ("اوك غير اللون"):
+ *  that is not sure, never a yes, a push order or a choice. 2026-12-22 (third read of 1.6.5): whatever follows the yes, also a
+ *  mark alone: "تمام ابدا؟" was saved as a push order. */
+export function opensWithArabicYes(words) {
+  const said = foldLetters(words).replace(/\s+/g, ' ').replace(/^[^\p{L}\p{N}]+/u, '');
+  return yesNoOf(words) === '' && YES_ARABIC.map(foldLetters).some((yes) => said.startsWith(yes) && !/^[\p{L}\p{N}]/u.test(said.slice(yes.length)));
+}
+// 2026-12-22 (third read of 1.6.5): a long push order says the push itself. "تمام ابدا؟", "go ahead?" and "تمام غير اللون" were
+// saved as one, as any 8 typed characters were. So: no question, no approval word before more words, and a word for the push.
+const OPENS_APPROVED = new RegExp(`^(?:${YES_ANSWERS.filter((w) => !/^go\b/.test(w)).join('|')})(?![\\p{L}\\p{N}])`, 'iu');
+// 2026-12-23 (last read of 1.6.5): any sentence that named a push or a PR was one ("Review PR 42.", "The push button is
+// blue."). So one sentence of his must be the order itself, whole: a verb that pushes, what it pushes or where to, and no
+// more than "now", "please" and the like; after a comma he may go on ("push it now, the proof can finish after"). An order
+// tied to something later ("if", "when", "after" …) is none. Any other wording is asked once more, with a plain yes.
+const PUSHES = (() => {
+  const any = (...list) => `(?:${list.join('|')})`, end = '(?![\\p{L}\\p{N}])', name = '[\\w.-]+/[\\w./-]+';
+  const place = any(`(?:(?:the|our|my)\\s+)?${any('staging', 'stage', 'dev', 'develop', 'development', 'test', 'testing', 'qa', 'uat', 'integration', 'main', 'master', 'prod', 'production', 'origin', 'remote', 'upstream', 'github', 'gitlab', 'bitbucket', 'azure', 'npm', 'nuget', 'branch', 'pr', 'pull\\s+request', 'repo', 'repository')}(?:\\s+(?:branch|server|environment|repo|repository))?`,
+    name, '(?:ال)?(?:تجربة|تطوير|انتاج|فرع|مستودع)');
+  const more = any(`(?:to|on|into|الى|على|ل)\\s+${place}`, 'لل(?:تجربة|تطوير|انتاج|فرع|مستودع)', 'now', 'right\\s+(?:now|away)', 'straight\\s+away', 'immediately', 'today', 'please', 'already', 'again', 'anyway', 'directly', 'live', 'as\\s+(?:it\\s+)?is', 'for\\s+me', 'with\\s+(?:a|the)\\s+(?:draft\\s+)?pr',
+    'الان', 'حالا', 'فورا', 'اليوم', 'مباشرة', 'رجاء', 'لو\\s+سمحت', 'من\\s+فضلك') + end;
+  const small = '(?!(?:of|for|about|in|on|to|from|with|after|before|and|or|review)\\b)[\\w\'#-]+\\s+';
+  const what = any(`(?:the|this|my|our|your|these|those|that|all(?:\\s+the)?)\\s+(?:${small}){0,2}(?:branch|changes?|code|commits?|fix(?:es)?|hotfix|work|feature|pr|pull\\s+request|package|release|update|version)`,
+    'it', 'this', 'that', 'them', 'these', 'those', 'all(?:\\s+of\\s+it)?', 'everything', '(?:pr|pull\\s+request)\\s*#?\\d+', `(?:branch\\s+)?${name}`, 'branch\\s+[\\w.-]+') + end;
+  const arabicWhat = '(?:(?:هذا|هذه)\\s+)?(?:ال)?(?:فرع|تغيير|تغييرات|تعديل|تعديلات|كود|شغل|عمل|حزمة|اصلاح|اصلاحات|نسخة|اصدار|ميزة)' + end;
+  const order = any(`(?:push|publish|deploy|ship|release)${end}(?:\\s+${what})?`, `(?:open|create|make|raise|submit)\\s+(?:(?:a|the)\\s+)?(?:draft\\s+)?(?:pr|pull\\s+request)${end}`, `(?:do|make|start)\\s+the\\s+(?:push|deploy|release)${end}`,
+    `(?:ادفع|انشر|ارفع|اصدر|اطلق)(?:ه|ها|هم)?${end}(?:\\s+${arabicWhat})?`, `(?:(?:سو|سوي|اعمل|نفذ)\\s+)?(?:ال)?(?:بوش|push)${end}`, `(?:سو|سوي|اعمل|نفذ)\\s+(?:ال)?(?:نشر|دفع|رفع)${end}`, `(?:افتح|انشي|اعمل|سو|سوي)\\s+(?:ال\\s*)?(?:pr|طلب\\s+(?:ال)?(?:سحب|دمج))${end}`);
+  const fine = '(?:(?:that|it|all|this|everything)(?:\'?s|\\s+is)?\\s+)?(?:(?:looks|works|is)\\s+)?(?:good|fine|great|perfect|nice|right|correct|done)|it\\s+works|thanks|thank\\s+you';
+  const lead = any('go\\s+ahead(?:\\s+and)?', 'go(?:\\s+and)?', 'now', 'please', 'just', 'so', 'finally', 'you\\s+(?:can|may|should|must)', 'i\\s+want\\s+you\\s+to', 'let\'?s', 'let\\s+us', 'commit(?:\\s+(?:it|this|them|everything))?\\s+and', fine, 'هيا', 'يلا', 'خلاص', 'الان', 'رجاء', 'من\\s+فضلك', 'لو\\s+سمحت') + end;
+  return new RegExp(`^(?:${lead}[,،]?\\s+)*${order}(?:\\s+${more})*(?:(?:\\s+and\\s+(?:then\\s+)?|\\s+و\\s*)${order}(?:\\s+${more})*)?(?:\\s*[,،].*)?$`, 'iu');
+})();
+const PUSH_LATER = /(?:^|[.!;,،:]\s*|\s(?:and|و)\s*)(?:if|when|once|after|as\s+soon\s+as|later|tomorrow|only|اذا|لما|بعد|عندما|غدا|بكره|لاحقا)(?![\p{L}\p{N}])/iu;
+export function ordersPush(words) {
+  const said = foldLetters(words).replace(/[‘’ʼ]/g, "'").replace(/\s+/g, ' ').trim();
+  if (!asksPush(said) || /[?؟]/u.test(said) || PUSH_LATER.test(said) || OPENS_APPROVED.test(said.replace(/^[^\p{L}\p{N}]+/u, ''))) return false;
+  return said.split(/[.!]+(?=\s|$)|;/u).some((s) => PUSHES.test(s.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')));
+}
+// The words are whole sentences of one message of his, their end mark aside: "push it now" out of "Do not push it now." is none.
+const orderTyped = (words, o) => ['', '.', '!'].some((mark) => ownerSaid(words + mark, o, true) === true);
 /** True when the words are a yes with more words after it ("Yes, but wait", "Yes, with one change: ..."), so no plain yes. */
-export const opensWithYes = (words) => [LEAD_YES, YES_TO_ALL, YES_MORE, YES_WORDS].some((re) => re.test(String(words ?? '').replace(/["“”]/g, '').replace(/\s+/g, ' ').trim()));
+export const opensWithYes = (words) => opensWithArabicYes(words) || [LEAD_YES, YES_TO_ALL, YES_MORE, YES_WORDS].some((re) => re.test(String(words ?? '').replace(/["“”]/g, '').replace(/\s+/g, ' ').trim()));
 /** { change } when the reply is "yes to all" ('' for no change), or opens with a clear yes and a separator and goes on with
  *  no turn-down; null otherwise. */
 export function leadingYes(words) {
@@ -1673,10 +1789,11 @@ export function leadingYes(words) {
   const change = m[1].replace(/(?<![.!،])[.!،]$/u, '').trim(), read = change.replace(/[‘’ʼ]/g, "'");
   return !/[\p{L}\p{N}]/u.test(change) || LEAD_TURN.test(read) || LEAD_HOLD.test(read) ? null : { change };
 }
-/** 'yes' or 'no' when the whole words are one entry of the fixed lists; '' otherwise. */
+/** 'yes' or 'no' when the whole words are one entry of the fixed lists; '' otherwise. A yes of YES_ARABIC is no yes to a push
+ *  question: yesNoAnswer, which ties the words to the saved question, refuses it there. */
 export function yesNoOf(words) {
   const said = plainReply(words);
-  return YES_ANSWERS.includes(said) ? 'yes' : NO_ANSWERS.includes(said) ? 'no' : '';
+  return YES_ANSWERS.includes(said) || YES_ARABIC.includes(said) ? 'yes' : NO_ANSWERS.includes(said) ? 'no' : '';
 }
 export function readYesNo(notesDir) {
   try {
@@ -1706,6 +1823,8 @@ function yesNoFolder(o) {
  * (ask-yn --for; ANY_FOR: the plain record), the only action saved between his message before and his reply (round 4: an
  * older save for the same action is replaced), the last line before it; the
  * reply his whole newest message, exactly one list entry (A-Z folded), the words given; nothing after it. Else not sure.
+ * 2026-12-22 (owner, 1.6.5): a saved answer is judged again by these same rules with `o.asked` (its saved question), the log it
+ * was read in (`o.transcript` or `o.codexLog`) and `o.upTo` (its time). `log`, `codex`, `askedAt`, `repliedAt`: what that needs.
  */
 export const ANY_FOR = Symbol('any action');
 export function yesNoAnswer(words, o = {}, forWhat = '') {
@@ -1714,21 +1833,28 @@ export function yesNoAnswer(words, o = {}, forWhat = '') {
   // 1.6.4 item 6: a reply that opens with a clear yes and goes on with a change is a yes (leadingYes), never for a push.
   const lead = yesNoOf(words) ? null : leadingYes(words);
   const answer = yesNoOf(words) || (lead ? 'yes' : '');
-  if (!answer) return { ok: false, why: `"${oneLine(words || '').slice(0, 80)}" is not exactly one plain yes or no of the fixed lists, alone (${YES_ANSWERS.join(', ')} / ${NO_ANSWERS.join(', ')}), nor a clear yes followed by a change ("Yes to all, with one change: ...")` };
+  if (!answer) return { ok: false, why: `"${oneLine(words || '').slice(0, 80)}" is not exactly one plain yes or no of the fixed lists, alone (${[...YES_ANSWERS, ...YES_ARABIC].join(', ')} / ${NO_ANSWERS.join(', ')}), nor a clear yes followed by a change ("Yes to all, with one change: ...")` };
   const notesDir = yesNoFolder(o);
-  const all = notesDir ? readYesNo(notesDir).asked : [], asked = all[all.length - 1];
+  const all = o.asked ? [o.asked] : notesDir ? readYesNo(notesDir).asked : [], asked = all[all.length - 1];
   if (!asked) return { ok: false, why: `no yes/no question of Sanad is saved${notesDir ? ` in ${slash(notesDir)}` : ' (no notes folder)'}: save it with ask-yn just before asking` };
   let repo = o.repo === undefined ? undefined : path.resolve(o.repo);
   if (!o.transcript && repo === undefined && notesDir && store) { try { const task = store.readTask(notesDir); repo = task && task.repo; } catch { repo = undefined; } }
-  const r = lastReply({ transcript: o.transcript, repo });
+  const r = lastReply({ transcript: o.transcript, repo, upTo: o.upTo, codexLog: o.codexLog });
   if (r === null) return { ok: false, why: 'no session log of the owner\'s messages can be read' };
   const savedFor = String(asked.for || '');
   if (forWhat !== ANY_FOR && savedFor !== forWhat) return { ok: false, why: `the saved question "${asked.question}" is for "${savedFor}", not for "${forWhat}" (ask-yn --for)` };
   if (lead && (PUSH_QUESTION.test(savedFor) || PUSH_QUESTION.test(String(asked.question)) || (!savedFor && PUSH_MAYBE.test(String(asked.question))))) return { ok: false, why: `a yes with more words ("${oneLine(words).slice(0, 80)}") is no plain yes to a push, publish, merge or release question: those keep the exact plain yes` };
+  // 1.6.5 item R: a push, publish, merge, release, ship or deploy question keeps its own list (YES_ANSWERS).
+  if (YES_ARABIC.includes(plainReply(words)) && (asksPush(savedFor) || asksPush(asked.question))) return { ok: false, why: `"${oneLine(words)}" is no plain yes to a push, publish, merge, release, ship or deploy question: those take only ${YES_ANSWERS.join(', ')}` };
   // Third read of PR 118: a reply on two lines, given on one line (lines.mjs --go), is the same words.
   if (!r.newest || oneLine(r.newest.text) !== oneLine(words)) return { ok: false, why: `"${oneLine(words)}" is not, exactly, the owner's whole newest typed message` };
   const lastLine = oneLine(String(r.newest.asked || '').split(/\r?\n/).filter((l) => l.trim()).pop() || '');
   if (lastLine !== oneLine(asked.question)) return { ok: false, why: `the last line of Sanad's message right before his reply is not the saved question "${asked.question}"` };
+  // 2026-12-22 (third read of 1.6.5): "I will push the branch." and then "Approve?" took "Yes to all." the same way. For a
+  // question saved for an action of its own (the plan) only the plain words for a push count: a plan may name a PR or a payment page.
+  const above = withoutPlanHeading(r.newest.before);
+  const namesPush = lead && savedFor ? PUSH_QUESTION.test(above) || PUSH_QUESTION.test(foldLetters(above)) : asksPush(above);
+  if (namesPush && (lead || YES_ARABIC.includes(plainReply(words)))) return { ok: false, why: `Sanad's message before the question speaks of a push, publish, merge, release, ship or deploy, so "${oneLine(words).slice(0, 80)}" is no plain yes to it: there only ${YES_ANSWERS.join(', ')} count` };
   const savedAt = Date.parse(String(asked.at || '')), { prevAt, at } = r.newest;
   // 2026-12-17 (Codex review PR 113, round 4, item 29): a newer save for the same action replaces the older one (verdict
   // --gate saves its push question, then the builder saves the one he asks in the owner's language); only a question saved
@@ -1736,12 +1862,23 @@ export function yesNoAnswer(words, o = {}, forWhat = '') {
   if (!(prevAt < savedAt && savedAt < at) || all.some((a) => !(Date.parse(String(a.at || '')) <= prevAt) && String(a.for || '') !== savedFor)) return { ok: false, why: `the saved question "${asked.question}" is not the one question saved after his message before and strictly before his reply` };
   // 2026-12-20 (live try of 1.6.4): `o.saidAfter` (lines.mjs --go): Sanad's own progress line after the reply ("I start now")
   // takes nothing from it: it is still the owner's newest message, right after the saved question. A dialog after it does.
-  if (r.newest.dialogs || (o.saidAfter ? r.newest.dialogLater : r.newest.later) || r.newest.unreadable) return { ok: false, why: 'a question dialog came before his reply, or Sanad wrote after it, or a later log line cannot be read' };
-  return { ok: true, question: asked.question, for: savedFor, answer, words: String(words).trim(), ...(lead ? { change: lead.change } : {}) };
+  // 2026-12-21 (owner, 1.6.5 item 7): "a dialog answered before the question was saved never blocks the tie." Only a dialog
+  // opened and answered strictly before the save time is left aside; a dialog after the save, one with no answer in the log,
+  // or one with no time still blocks, as before. Unchanged: his whole newest typed message, the saved question as the last
+  // line before it, and the plain yes for a push, publish, merge, release or ship question (above).
+  // 2026-12-21 (Codex review of 1.6.5, B18): a dialog he cancelled counted as answered, so the tie passed. Answered means a
+  // successful answer of his (answeredIds: the scanner's own reading), which came at or after the opening and before the save.
+  const before = (d) => Number.isFinite(d.opened) && Number.isFinite(d.answered) && d.opened <= d.answered && d.answered < savedAt;
+  const early = (r.newest.dialogList || []).filter(before), answered = early.length ? r.answeredIds() : new Set();
+  const blocking = Array.isArray(r.newest.dialogList) ? r.newest.dialogList.length - early.filter((d) => answered.has(d.id)).length : r.newest.dialogs;
+  if (blocking || (o.saidAfter ? r.newest.dialogLater : r.newest.later) || r.newest.unreadable) return { ok: false, why: 'a question dialog came after Sanad saved his question and before his reply, or Sanad wrote after it, or a later log line cannot be read' };
+  return { ok: true, question: asked.question, for: savedFor, answer, words: String(words).trim(), ...(lead ? { change: lead.change } : {}), log: r.file, codex: r.codex, askedAt: asked.at, repliedAt: at };
 }
 // 2026-12-16 (Codex review PR 113, family 28): a reply (under MIN_WORDS characters, or a yes/no list entry as "approved")
 // is an approval only as his plain YES to Sanad's own saved question (yesNoAnswer); a "no" never is.
-export const isReplyWords = (words) => oneLine(words || '').length < MIN_WORDS || yesNoOf(words) !== '';
+// 2026-12-22 (third read of 1.6.5): a list entry with any other mark round it or another spelling ("تمام ابدا؟", "approved?") is
+// a reply too, and as it is no plain yes it approves nothing; it was long enough to pass as a sentence of his.
+export const isReplyWords = (words) => oneLine(words || '').length < MIN_WORDS || yesNoOf(foldLetters(words).replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')) !== '' || yesNoOf(words) !== '';
 export function ownerApproval(words, o = {}, forWhat = '') {
   const yn = yesNoAnswer(words, o, forWhat);
   if (!yn.ok) return yn;
@@ -1783,8 +1920,13 @@ async function runDecide(o, out, err) {
     err(`REFUSED: "${words}" is a yes with more words: a push keeps the exact plain yes\nNOT SURE: ask the owner once more, with the question as the last line of your message (ask-yn --for "push-now" first)\nNOTES: no decision written\n`);
     return 1;
   }
+  if (o.kind === 'push-now' && !isReplyWords(unquoted(words)) && !ordersPush(words)) {
+    err(`REFUSED: "${words}" is no plain order to push: a push takes the exact plain yes, or a sentence of his that orders the push itself\nNOT SURE: ask the owner once more, with the question as the last line of your message (ask-yn --for "push-now" first)\nNOTES: no decision written\n`);
+    return 1;
+  }
   // 2026-12-20 (second read of PR 118): "Yes, do not start yet." was refused by yes-no and saved here as the design choice.
-  if (['design', 'one-job'].includes(o.kind) && opensWithYes(words) && yesNoOf(words) === '' && !leadingYes(words)) {
+  // 2026-12-22 (second read of 1.6.5): "اوك غير اللون" is not sure for every kind but a note (the guards' own rule reads those).
+  if ((['design', 'one-job'].includes(o.kind) ? opensWithYes(words) && !leadingYes(words) : o.kind !== 'note' && opensWithArabicYes(words)) && yesNoOf(words) === '') {
     err(`REFUSED: "${words}" opens with a yes and then turns or asks to wait: it decides nothing\nNOT SURE: ask the owner once more, with the question as the last line of your message (ask-yn --for "${o.kind}" first)\nNOTES: no decision written\n`);
     return 1;
   }
@@ -1850,7 +1992,8 @@ NOTES: no decision written
   // A design choice was already checked above, with the exact rule: its words are validated once.
   // 2026-12-12 (Codex review PR 110 F8): an unreadable session log gave null (not checked) and the decision was saved (and
   // an outside decision wrote the backlog). Only words found in an owner message count, as for a design choice.
-  if (o.kind !== 'note' && o.kind !== 'design' && !yn.ok && ownerTyped(words, o) !== true) {
+  // 2026-12-23 (last read of 1.6.5): a push order is a whole sentence of his, never a part of one (orderTyped).
+  if (o.kind !== 'note' && o.kind !== 'design' && !yn.ok && (o.kind === 'push-now' ? orderTyped(words, o) : ownerTyped(words, o)) !== true) {
     err(`REFUSED: these words are not in any message the owner typed in this session (or the session log cannot be read): ${words}
 NOTES: no decision written
 `);
@@ -2161,4 +2304,4 @@ export async function main(argv = process.argv.slice(2), out = (s) => process.st
   }
 }
 
-if (isMain(import.meta.url)) process.exitCode = await main();
+if (isMain(import.meta.url)) runMain(main);

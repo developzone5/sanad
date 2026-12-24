@@ -13,6 +13,7 @@
 //                                                        start or end time (never `date`: Git Bash prints UTC as local)
 //   node sanad-timer.mjs task-report <notes-dir> [--transcript <file.jsonl>]   the TASK REPORT lines: wall time per
 //                                                        stage and the account's tokens from the session log
+//   Each <notes-dir> may also be written `--notes <notes-dir>` (1.6.5 item 9).
 //
 // 2026-11-09 (LRK-838): the user asked three times "how much time … which parts take too long", and the
 // answer had to be rebuilt from the session log. Each Sanad stage marks itself; `report` is the timer
@@ -39,11 +40,30 @@ import { factsReportLine } from './project-facts.mjs';
 import { designChangeLines } from './rests-on.mjs';
 import { readWaitRecord, suiteWaitedMs, waitFileOf, SUITE_WAIT_KIND } from './wait-job.mjs';
 import { readSplit } from './split.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `sanad-timer.mjs — the task's timer: one mark per step, and the table the user reads at the end.
+Usage: node sanad-timer.mjs mark <notes-dir> <step words…>   start a step now (ends the step before it)
+       node sanad-timer.mjs wait <notes-dir> <why…>          start a wait (the user, a machine, a stuck run)
+       node sanad-timer.mjs pause <notes-dir> <why…>         other work in the middle (the user's side request)
+       node sanad-timer.mjs resume <notes-dir>               back to the task: its last step goes on
+       node sanad-timer.mjs report [notes-dir]               each step's minutes and the total
+       node sanad-timer.mjs week [timers-dir]                totals of the saved timers of the last 7 days
+       node sanad-timer.mjs request [--repo <path>]          a new task was routed: end the old timer, start the new one
+       node sanad-timer.mjs end <notes-dir>                  the task is done: stop the hooks' idle marks
+       node sanad-timer.mjs now                              the local time with its zone and UTC offset
+       node sanad-timer.mjs task-report <notes-dir> [--transcript <file.jsonl>]   wall time per stage and the account's tokens
+Each <notes-dir> may also be written --notes <notes-dir>.
+Example: node {script} mark /work/notes/shop-142 write the failing test`);
 
 const FILE = 'timer.tsv';
 /** The pointer file's name for a session id: sanad-timer-active-<id>, or sanad-timer-active with no id. */
 export const pointerName = (id) => { const key = String(id || '').replace(/[^A-Za-z0-9_-]/g, ''); return key ? `sanad-timer-active-${key}` : 'sanad-timer-active'; };
-const pointer = () => path.join(process.env.SANAD_STATE_DIR || path.join(os.homedir(), '.claude', 'state'), pointerName(process.env.CLAUDE_CODE_SESSION_ID));
+// 2026-12-22 (review of 1.6.5: "with SANAD_STATE_DIR=.state, startup saves a relative timer path; ending the task produces
+// a zero-minute report"): the state folder is made absolute, so every timer path saved from now on is a full one.
+const stateDir = () => path.resolve(process.env.SANAD_STATE_DIR || path.join(os.homedir(), '.claude', 'state'));
+const pointer = () => path.join(stateDir(), pointerName(process.env.CLAUDE_CODE_SESSION_ID));
 // The timer the session had before its active one: the same file name with "last" (hooks/lib/timer-idle.cjs).
 const lastPointer = () => path.join(path.dirname(pointer()), path.basename(pointer()).replace('sanad-timer-active', 'sanad-timer-last'));
 const PAUSED = 'paused: ';
@@ -68,29 +88,40 @@ function repoName(dir) {
  * mark "start: the user's request" and as this session's active timer. Before, it waited for the hooks to see
  * a code edit in the session's own folder, and a task in another work tree ran with no timer at all, while
  * `report` showed the old task. `repo` is the task's folder (--repo), else the current folder.
+ * `notes` is the task's notes folder, when it is known: a timer of another task (timerClaim) is never taken for this one.
  * Returns { ended, dir }: the timer it ended ('' for none) and the new timer's folder.
  */
-export function requestStart(now = new Date(), { repo, unlessFresh = false } = {}) {
-  const state = path.dirname(pointer());
+export function requestStart(now = new Date(), { repo, notes = '', unlessFresh = false } = {}) {
+  const state = stateDir();
   fs.mkdirSync(state, { recursive: true });
   // `sanad.mjs start` asks again for a task whose `request` already ran: the timer of that request is kept
   // (its start is the earlier time). Fresh = the active timer began with a request less than an hour ago.
   if (unlessFresh) {
     try {
-      const active = fs.readFileSync(pointer(), 'utf8').trim();
+      const active = fullTimer(fs.readFileSync(pointer(), 'utf8').trim());
       const first = active ? readMarks(active)[0] : null;
-      if (first && /^start: the user's request/.test(first.text) && now - first.at < 3600000) return { ended: '', dir: active };
+      if (first && /^start: the user's request/.test(first.text) && now - first.at < 3600000 && !timerClaim(active, notes) && takeTimer(active, notes)) return { ended: '', dir: active };
     } catch { /* none active */ }
   }
   let ended = '';
   try {
-    const before = fs.readFileSync(pointer(), 'utf8').trim();
+    const before = fullTimer(fs.readFileSync(pointer(), 'utf8').trim());
     const last = before ? readMarks(before).pop() : null;
     if (last && !(last.kind === 'step' && /^end(?: \(|$)/.test(last.text))) mark(before, 'step', 'end (auto: a new task was routed)', now);
     if (before) { clearActive(before); ended = before; }
   } catch { /* no active timer */ }
   const name = repoName(repo);
-  const dir = path.join(state, 'timers', now.toISOString().replace(/[:.]/g, '').slice(0, 15) + '-' + name);
+  // 2026-12-22 (third read of 1.6.5): the folder is named by the minute, and two starts at once in repositories of one name
+  // both took it, as neither had written its record yet. A new timer is now a folder this very call made: one that is there
+  // already is left alone, and the next free minute is used.
+  const timers = path.join(state, 'timers');
+  fs.mkdirSync(timers, { recursive: true });
+  let dir = '';
+  for (let at = now.getTime(); !dir; at += 60000) {
+    const next = path.join(timers, new Date(at).toISOString().replace(/[:.]/g, '').slice(0, 15) + '-' + name);
+    try { fs.mkdirSync(next); dir = next; } catch (e) { if (e.code !== 'EEXIST') throw e; }
+  }
+  takeTimer(dir, notes);
   mark(dir, 'step', `start: the user's request — ${name}`, now);
   fs.writeFileSync(pointer(), dir);
   // The old request file (an older script wrote one) would start another timer at the next edit: gone.
@@ -101,7 +132,7 @@ export function requestStart(now = new Date(), { repo, unlessFresh = false } = {
 /** The folder the report reads with no folder given: this session's active timer, else the one before. */
 export function sessionTimer() {
   for (const p of [pointer(), lastPointer()]) {
-    try { const dir = fs.readFileSync(p, 'utf8').trim(); if (dir && fs.existsSync(path.join(dir, FILE))) return dir; } catch { /* none */ }
+    try { const dir = fullTimer(fs.readFileSync(p, 'utf8').trim()); if (dir && fs.existsSync(path.join(dir, FILE))) return dir; } catch { /* none */ }
   }
   return '';
 }
@@ -192,7 +223,79 @@ export function readMarks(dir) {
 const LOOP_STAGES = ['proof', 'tests', 'checks before review', 'round job'];
 // The notes folder's pointer to its timer (sanad.mjs TIMER_FILE).
 const TIMER_POINTER = 'timer-dir.txt';
-const stateDir = () => process.env.SANAD_STATE_DIR || path.join(os.homedir(), '.claude', 'state');
+/**
+ * The timer folder a command writes and reads: { dir, notes }. A notes folder's timer is the one its saved pointer
+ * (timer-dir.txt, a full path) names; `notes` is then the notes folder. A folder with no pointer is the timer itself.
+ */
+// 2026-12-21 (Codex review of 1.6.5, C2): "After normal task startup, `end --notes N` can make the report show zero
+// minutes." `sanad.mjs start` saves the task's timer in N/timer-dir.txt; mark, wait, pause, resume and end wrote a new
+// N/timer.tsv beside it, and the report, which took a folder's own timer.tsv first, read only that. Every command and
+// the report now find the timer here, the saved one first, so a stray N/timer.tsv an older run left hides nothing. A
+// saved timer whose marks are gone is started again in its own folder; only when N holds the marks do they go on in N.
+// Either way there is never a second timer.tsv.
+// 2026-12-22 (review of 1.6.5: "a copied timer-dir.txt makes ending task A stop task B's active timer"): a saved timer that
+// another notes folder holds (timerClaim) is not this folder's: `other` names that folder, and the marks stay in this one.
+export function timerOf(dir) {
+  const saved = savedTimer(dir);
+  if (!saved || (!fs.existsSync(path.join(saved, FILE)) && fs.existsSync(path.join(dir, FILE)))) return { dir, notes: '' };
+  const other = timerClaim(saved, dir);
+  return other ? { dir, notes: '', other } : { dir: saved, notes: dir };
+}
+// A timer path as it was saved, in full. A relative one (an older version, with a relative SANAD_STATE_DIR) is the timer of
+// that name in this state folder, only when it is there; else ''.
+function fullTimer(saved) {
+  if (!saved || path.isAbsolute(saved)) return saved;
+  const dir = path.join(stateDir(), 'timers', path.basename(saved.replace(/\\/g, '/')));
+  return fs.existsSync(path.join(dir, FILE)) ? dir : '';
+}
+function savedTimer(notes) {
+  let saved = '';
+  try { saved = fs.readFileSync(path.join(notes, TIMER_POINTER), 'utf8').trim(); } catch { /* a timer folder, or none */ }
+  return /[\r\n]/.test(saved) ? '' : fullTimer(saved);
+}
+// The timer folder's own record of its task: the notes folder start gave it to (bindTimer).
+const TIMER_TASK = 'notes-dir.txt';
+const realFolder = (dir) => { try { return fs.realpathSync.native(dir); } catch { return path.resolve(dir); } };
+/**
+ * The notes folder that holds `timer`, when it is not `notes`; '' when `timer` is free or this task's. Its holder is the
+ * folder its own record names; a timer of an older version has none, so there it is the folder of each task the work
+ * trees' pointers name. A holder counts only while its own timer-dir.txt names this timer: a notes folder that was moved,
+ * or that has another timer now, holds nothing.
+ */
+// 2026-12-22 (third read of 1.6.5): "Two older task pointers can claim the same timer. Either task can end it." When two
+// tasks name a timer with no record of its own, nobody can say whose it is: each is told of the other, and marks its own folder.
+function timerClaim(timer, notes) {
+  const own = recordOf(timer);
+  const holders = own ? [own] : jsonFiles(path.join(stateDir(), 'sanad-task')).map((p) => p && p.notes);
+  const at = realFolder(timer);
+  return holders.find((n) => typeof n === 'string' && n && !(notes && realFolder(n) === realFolder(notes)) && savedTimer(n) && realFolder(savedTimer(n)) === at) || '';
+}
+const recordOf = (timer) => { try { return fs.readFileSync(path.join(timer, TIMER_TASK), 'utf8').trim(); } catch { return ''; } };
+/** Makes `timer` this task's, by a record only one task can make: false when another one made it first. No notes: nothing to record. */
+function takeTimer(timer, notes) {
+  if (!notes) return true;
+  try { fs.writeFileSync(path.join(timer, TIMER_TASK), path.resolve(notes) + '\n', { flag: 'wx' }); return true; }
+  catch (e) { if (e.code !== 'EEXIST') throw e; }
+  const own = recordOf(timer);
+  return Boolean(own) && realFolder(own) === realFolder(notes);
+}
+/**
+ * Whether a command may write in the saved timer of `notes`: a timer of this state folder (by its real place), or one that
+ * holds marks and whose own record names this notes folder; any other path is refused.
+ */
+// 2026-12-22 (third read of 1.6.5): any folder with a file named notes-dir.txt was trusted, and start wrote that file into
+// any folder a stale timer-dir.txt named.
+function writable(timer, notes) {
+  const parent = fs.existsSync(timer) ? path.dirname(realFolder(timer)) : realFolder(path.dirname(timer));
+  if (parent === realFolder(path.join(stateDir(), 'timers'))) return true;
+  const own = recordOf(timer);
+  return Boolean(own) && realFolder(own) === realFolder(notes) && fs.existsSync(path.join(timer, FILE));
+}
+/** Writes into the task's timer whose it is (sanad.mjs start), unless it is another task's or no timer of Sanad's. */
+export function bindTimer(notes) {
+  const t = timerOf(notes);
+  if (t.notes && fs.existsSync(t.dir) && writable(t.dir, notes)) fs.writeFileSync(path.join(t.dir, TIMER_TASK), path.resolve(notes) + '\n');
+}
 const clean = (s) => String(s || '').replace(/[^A-Za-z0-9_.-]/g, '_').toLowerCase();
 function jsonFiles(dir) {
   let names = [];
@@ -229,6 +332,7 @@ export function loopStretches(dir, { notes = '' } = {}) {
   const proof = path.join(stateDir(), 'proof');
   for (const r of jsonFiles(path.join(proof, 'runs'))) {
     const argv = Array.isArray(r && r.argv) ? r.argv.map(String) : [];
+    if (argv.includes('--round') && !argv.includes('--')) continue;   // 2026-12-22: a round's own record; its proofs have theirs
     const at = argv.indexOf('--repo');
     if (r && ours(r.cwd, at >= 0 ? argv[at + 1] : '')) add('proof', r.startedAt, r.endedAt, r.placed);
   }
@@ -282,13 +386,10 @@ function splitCode(from, to, stretches) {
 
 // The timeline of a timer folder (or of a notes folder, through its pointer): its marks as rows with minutes, the
 // total, the waits and the minutes by stage. null with no marks. `report` and `taskReport` both read it.
-function timeline(dir, now) {
+function timeline(given, now) {
   // 2026-12-08 (C9): a notes folder is read through its pointer to its timer (steps.mjs prints `report <notes>`), and
   // its task and receipts name the loop's records.
-  let notes = '';
-  if (!fs.existsSync(path.join(dir, FILE))) {
-    try { const saved = fs.readFileSync(path.join(dir, TIMER_POINTER), 'utf8').trim(); if (saved && fs.existsSync(path.join(saved, FILE))) { notes = dir; dir = saved; } } catch { /* a timer folder, or none */ }
-  }
+  const { dir, notes } = timerOf(given);
   const all = readMarks(dir);
   // A "side" line is a review that ran beside the stages ("review <start> <end>"): not a step of the timeline.
   const marks = all.filter((m) => m.kind !== 'side');
@@ -920,8 +1021,39 @@ export function taskRepo(notes) {
   try { return String(JSON.parse(fs.readFileSync(path.join(notes, 'task.json'), 'utf8')).repo || ''); } catch { return ''; }
 }
 
+// 2026-12-21 (owner, 1.6.5 item 9): "The timer keeps its marks. Evidence: the TASK REPORT said 'the timer saved no marks'."
+// The marks were there (51 of them, across both compacts and every run on the second PC); the session typed
+// `task-report --notes <dir>`, as every other Sanad tool takes its notes folder, and this command read the word `--notes`
+// as the folder: no folder of that name, so "no timer marks", and no repository, so "no session log found". The folder
+// may now be given as `--notes <dir>` too (every command here). task-report refuses, exit 2, an option it does not know, a
+// second folder, and a folder that does not exist, so a wrong call is never read as a task with no marks.
+/** task-report's words: { notes, transcript (null: none named) }, or { error } for a call it cannot read. */
+export function taskReportArgs(args) {
+  let notes = '', transcript = null;
+  for (let i = 0; i < args.length; i++) {
+    const a = String(args[i]);
+    if (a === '--notes' || a === '--transcript') {
+      const v = args[i + 1];
+      if (v === undefined || v === '' || String(v).startsWith('--')) return { error: `${a} needs a value` };
+      i++;
+      if (a === '--transcript') { if (transcript !== null) return { error: '--transcript is given twice' }; transcript = String(v); continue; }
+      if (notes) return { error: `two folders are given: ${notes} and ${v}` };
+      notes = String(v);
+    } else if (a.startsWith('-')) return { error: `unknown option ${a}` };
+    else if (notes) return { error: `two folders are given: ${notes} and ${a}` };
+    else notes = a;
+  }
+  if (!notes) return { error: 'no notes folder is given' };
+  if (!fs.existsSync(notes) || !fs.statSync(notes).isDirectory()) return { error: `the folder ${notes} does not exist` };
+  return { notes, transcript };
+}
+const TASK_REPORT_USAGE = 'Usage: sanad-timer.mjs task-report [--notes] <notes-dir> [--transcript <file.jsonl>]';
+
 if (isMain(import.meta.url)) {
-  const [cmd, dir, ...words] = process.argv.slice(2);
+  const argv = process.argv.slice(2);
+  const cmd = argv[0];
+  // 1.6.5 item 9: `<cmd> --notes <dir> …` is `<cmd> <dir> …`.
+  const [dir, ...words] = argv[1] === '--notes' ? argv.slice(2) : argv.slice(1);
   if (cmd === 'request') {
     const at = process.argv.indexOf('--repo');
     const { ended, dir: started } = requestStart(new Date(), { repo: at > 1 ? process.argv[at + 1] : '' });
@@ -937,27 +1069,41 @@ if (isMain(import.meta.url)) {
     process.exit(0);
   }
   if (cmd === 'week') {
-    console.log(week(dir || path.join(process.env.SANAD_STATE_DIR || path.join(os.homedir(), '.claude', 'state'), 'timers')));
+    console.log(week(dir || path.join(stateDir(), 'timers')));
     process.exit(0);
   }
-  if (cmd === 'task-report' && dir) {
-    const at = process.argv.indexOf('--transcript');
+  if (cmd === 'task-report') {
+    const o = taskReportArgs(argv.slice(1));
+    if (o.error) { console.error(`sanad-timer.mjs task-report: ${o.error}; nothing was read.\n${TASK_REPORT_USAGE}`); process.exit(2); }
     // F10: with no log named, every session log of the task's repository is read.
-    console.log(at > 2 ? taskReport(dir, { transcript: process.argv[at + 1] || '' }) : taskReport(dir, { transcripts: await projectLogs(taskRepo(dir)) }));
+    console.log(o.transcript !== null ? taskReport(o.notes, { transcript: o.transcript }) : taskReport(o.notes, { transcripts: await projectLogs(taskRepo(o.notes)) }));
     process.exit(0);
   }
   if (!cmd || !dir) {
-    console.error('Usage: sanad-timer.mjs mark|wait|pause|resume|report|end|task-report <notes-dir> [step words…] | now');
+    console.error('Usage: sanad-timer.mjs mark|wait|pause|resume|report|end|task-report [--notes] <notes-dir> [step words…] | now');
     process.exit(2);
   }
+  // C2: `mark code --notes N` read `code` as the folder and made a second timer in it. `--notes` comes first or not at all,
+  // and an option is never a folder.
+  if (words.includes('--notes') || dir.startsWith('--')) {
+    console.error(`sanad-timer.mjs ${cmd}: --notes comes right after ${cmd}: sanad-timer.mjs ${cmd} --notes <notes-dir> [step words…]; nothing was written.`);
+    process.exit(2);
+  }
+  // C2: a notes folder's marks go to the timer its pointer names, the one the report reads.
+  const { dir: timer, notes, other } = timerOf(dir);
+  if (notes && cmd !== 'report' && !writable(timer, notes)) {
+    console.error(`sanad-timer.mjs ${cmd}: ${path.join(dir, TIMER_POINTER)} names ${timer}, which is no timer of this state folder (${stateDir()}); nothing was written. Delete that file to keep this task's marks in its notes folder.`);
+    process.exit(2);
+  }
+  if (other) console.log(`TIMER: ${path.join(dir, TIMER_POINTER)} names the timer of another task (${other}); it is not touched, and this folder's own marks are used`);
   if (cmd === 'mark' || cmd === 'wait') {
-    try { setActive(dir); } catch { /* idle marks are a help, never a failure */ }
-    mark(dir, cmd === 'wait' ? 'wait' : 'step', words.join(' '));
+    try { setActive(timer); } catch { /* idle marks are a help, never a failure */ }
+    mark(timer, cmd === 'wait' ? 'wait' : 'step', words.join(' '));
     console.log(`TIMER ${cmd}: ${words.join(' ')}`);
   }
-  else if (cmd === 'pause') { pause(dir, words.join(' ')); console.log(`TIMER paused: ${words.join(' ') || 'other work'}`); }
-  else if (cmd === 'resume') console.log(`TIMER resumed: ${resume(dir)}`);
+  else if (cmd === 'pause') { pause(timer, words.join(' ')); console.log(`TIMER paused: ${words.join(' ') || 'other work'}`); }
+  else if (cmd === 'resume') console.log(`TIMER resumed: ${resume(timer)}`);
   else if (cmd === 'report') console.log(report(dir));
-  else if (cmd === 'end') { mark(dir, 'step', 'end'); clearActive(dir); console.log(report(dir)); }
+  else if (cmd === 'end') { mark(timer, 'step', 'end'); clearActive(timer); console.log(report(dir)); }
   else { console.error(`Unknown command: ${cmd}`); process.exit(2); }
 }

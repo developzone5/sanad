@@ -17,6 +17,8 @@ import { spawnSync } from 'node:child_process';
 import { heldByOther, THIS_PC } from './test-machine-lock.mjs';
 import { freeMemoryMb, memoryCheck } from './cores.mjs';
 import { commandFor } from './win-command.mjs';
+import { realSshInTest } from './test-ssh.mjs';
+import { savedAddresses } from './saved-address.mjs';
 
 export const BUSY_THERE = 80, BUSY_HERE = 70;
 // Round 4 (r4 f3): `[int]$null` printed 0, so an empty CIM answer read as idle. `[int[]]` of nothing prints nothing (not
@@ -37,7 +39,8 @@ export function loadOf(text, windows) {
 // A test never reads a real PC's load (round 4, family 54): under node's test runner (NODE_TEST_CONTEXT, as cores.mjs
 // holdToLimit) the load is a stand-in. SANAD_TEST_LOAD_HERE is this PC's CPU (none: 0, idle). SANAD_TEST_LOAD_THERE is the
 // second PC's CPU, or `none` for a PC that does not answer; none given, a folder of stand-in second-PC scripts
-// (SANAD_REMOTE_DIR) stands for that PC too, idle, and a test without one asks the real ssh as before.
+// (SANAD_REMOTE_DIR) stands for that PC too, idle. 2026-12-22: a test without one asked the real ssh; it gets "no answer" now,
+// unless the ssh it would start is the test's own (test-ssh.mjs).
 const standIn = (name) => (process.env.NODE_TEST_CONTEXT && process.env[name] !== undefined ? process.env[name] : undefined);
 
 /** The second PC's CPU: { answered, cpu } (cpu null: not read). No answer: ssh could not start, timed out or ended 255. */
@@ -45,21 +48,14 @@ export function loadThere(sshArgs, { windows = false, ssh = 'ssh', timeoutMs = 2
   const fake = standIn('SANAD_TEST_LOAD_THERE');
   if (fake !== undefined) return fake === 'none' ? { answered: false, cpu: null } : { answered: true, cpu: Number(fake) };
   if (process.env.NODE_TEST_CONTEXT && process.env.SANAD_REMOTE_DIR) return { answered: true, cpu: 0 };
+  if (realSshInTest({ ssh })) return { answered: false, cpu: null, inTest: true };
   const how = commandFor([ssh, '-o', 'ConnectTimeout=10', ...sshArgs, windows ? LOAD_LINE.windows : LOAD_LINE.posix]);
   const r = spawnSync(how.file, how.args, { encoding: 'utf8', windowsHide: true, timeout: timeoutMs, stdio: ['ignore', 'pipe', 'ignore'], ...(how.verbatim ? { windowsVerbatimArguments: true } : {}) });
   if (r.error || r.status === null || r.status === 255) return { answered: false, cpu: null };
   return { answered: true, cpu: r.status === 0 ? loadOf(r.stdout, windows) : null };
 }
 
-/**
- * The addresses saved for a second PC whose name does not resolve (git config --get-all sanad.remoteAddress), as the copy
- * (remote-sync.sh) tries them. 2026-12-20 (Codex review of PR 118): the load was asked by the name alone, so a second PC that
- * answers by its saved address was taken as down, and the run moved to this PC before the copy could try it.
- */
-export function savedAddresses(cwd) {
-  const r = spawnSync('git', ['config', '--get-all', 'sanad.remoteAddress'], { cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
-  return String(r.stdout || '').split(/\r?\n/).map((a) => a.trim()).filter((a) => /^[A-Za-z0-9][A-Za-z0-9.:_-]*$/.test(a));
-}
+export { savedAddresses };
 /** loadThere by the name, then by each saved address. */
 export async function loadByAddress(sshArgs, o = {}, { addresses = [], there = loadThere } = {}) {
   let t = await there(sshArgs, o);
@@ -117,6 +113,8 @@ export async function placeRun({ host = '', sshArgs = [], windows = false, ssh =
     // a second PC that answers; one that does not answer keeps that rule (this PC when it has room, else the wait).
     if (t.answered) return by(placed('there', `${host} is busy (CPU ${t.cpu}%), and it answers, so the run goes there beside the others; nothing heavy runs on this PC while it answers`));
     const why = t.answered ? `${host} is busy (CPU ${t.cpu}%)` : `${host} does not answer`;
+    // A run with no command for this PC would be started by the real ssh: a test run stops instead (test-ssh.mjs).
+    if (t.inTest && onlyThere) return { where: 'none', why: 'a test run never reaches the real second PC', line: 'nowhere — a test run never reaches the real second PC' };
     if (!t.answered && onlyThere) return placed('there', `${why}; the check names no command for this PC`);
     const busy = await here({ cwd });
     if (!busy) return placed('here', `${why}; this PC has room` + after());

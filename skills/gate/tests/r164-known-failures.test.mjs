@@ -114,7 +114,8 @@ test('[1.6.4 item 7] a suite on the test machine reports a listed file from the 
   assert.equal(ran, 0);
   assert.equal(r.receipt, first.receipt);
   assert.match(r.lines.join('\n'), KNOWN);
-  assert.match(r.lines.join('\n'), /^OLD FAILURES NOT CHECKED: any other failing test file — the suite ran on the test machine/m);
+  // 1.6.5 item 3: the test machine now compares there; with every failing file on the list, nothing else is reported.
+  assert.doesNotMatch(r.lines.join('\n'), /NOT CHECKED/);
 });
 
 // ---------- 2026-12-20: findings of the Codex attack on PR 118, each red on the code before its fix ----------

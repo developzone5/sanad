@@ -79,7 +79,8 @@ import crypto from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { isMain } from './is-main.mjs';
-import { fileKind, format as formatSize, sizeTask } from './size-check.mjs';
+import { fileKind, format as formatSize, planRecord, sizeTask } from './size-check.mjs';
+import { splitOf } from './check-ticket-lines.mjs';
 import { bashEnv, bashThere, gitBash } from './git-bash.mjs';
 import { checkKey, claim, lookup, release, remember, runIdentity, runningNow, rememberBeforeProof, rememberFullRun, rememberRunTime, workTree, notesInputs, notesParts, inputsOf, BEFORE_PROOF_FILES } from './pre-review-cache.mjs';
 import { recordLine } from './trusted.mjs';
@@ -89,19 +90,36 @@ import { holdToLimit, heldLine, workerArgs } from './cores.mjs';
 import { MAX_LINES as ONE_JOB_LINES, MAX_FILES as ONE_JOB_FILES } from './one-job.mjs';
 import { holdTestMachine, THIS_PC } from './test-machine-lock.mjs';
 import { loadThere, placeRun, waitHere } from './place-run.mjs';
+import { savedAddresses, syncedVia, withoutAddress } from './saved-address.mjs';
+import { realSshInTest } from './test-ssh.mjs';
+import { faultLine, remoteTool } from './remote-tools.mjs';
 import { cmdShellLine, lineCommand, lineStop } from './win-command.mjs';
 import { spawnInJob, spawnLineInJob } from './win-job.mjs';
 import { raisedLine, raisedTool } from './raised-run.mjs';   // 1.6.4 item 8: a check on a Windows second PC, raised there
 import { shortSummary, SHORT_LINES } from './run-summary.mjs';   // 1.6.4 item 1: a long output goes to a log
-import { ticketRule, ticketTextOf } from './check-commits.mjs';
+import { commitsSince, ticketRule, ticketTextOf } from './check-commits.mjs';
 import { taskDirOf } from './notes-dir.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `pre-review.mjs — every check before review (ticket lines, test asserts, commits, size, one job, places, siblings, lint, types, format,
+build), at the same time, on the repository you are in, with one summary.
+Usage: node pre-review.mjs [--repo <path>] [--base <ref>] [--was <size>] [--notes <dir>] [--lines <file>] [--check <file>] [--places <file>] [--siblings <file>]
+            [--node <path>] [--part lists|code] [--before-proof] [--no-cache]
+  --notes fills --lines, --check, --places and --siblings from the notes folder. --before-proof: run right before red-proof.mjs.
+  --part lists|code runs one half only. A check that passed on the same code is not run again; --no-cache runs every check.
+Exit 0: every check passed. 1: a check failed. 2: usage error.
+Example: node {script} --repo /work/shop --notes /work/notes/shop-142`);
+
 // The task's own folder on the test machine (2026-12-06). A copy of this file without the remote tools beside it has no
 // test machine: every check runs here.
 // 2026-12-11 (owner, PR 1 item 3): "Sanad uses the second PC only when I type in plain English that I want it, and only
 // for that task. Without that sentence all work runs on this PC, even when the settings name a second PC." The folder
 // there comes from second-pc.mjs taskThere: null unless the owner asked for the second PC in this task.
-let taskOf = () => null;
-try { ({ taskThere: taskOf } = await import(new URL('../../../scripts/remote/second-pc.mjs', import.meta.url))); } catch { /* no remote tools here */ }
+// 2026-12-22 (owner, 1.6.5): readySecondPc first makes the repository's clone there when it has none (preReview).
+let taskOf = () => null, readySecondPc = null;
+// 2026-12-22: only a copy without the remote tools is silent; any other error of theirs is one line (remote-tools.mjs).
+try { const tools = await remoteTool('second-pc.mjs'); if (tools) ({ taskThere: taskOf, readySecondPc } = tools); } catch (e) { process.stderr.write(faultLine(e) + '\n'); }
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 // One shell word for Git Bash, as steps.mjs q (2026-12-09, owner: "every path in a printed command is quoted").
@@ -565,14 +583,14 @@ async function syncRemote(repo, remote, say = () => {}, place = placeRun) {
   return new Promise(resolve => {
     const done = (out) => {
       const synced = SYNCED_LINE.exec(out);
-      const via = /^VIA (\S+)/m.exec(out);
+      const via = synced ? syncedVia(out, repo) : '';
       const text = synced ? '' : (out.split(/\r?\n/).find(l => l.trim()) || 'the sync printed nothing').trim();
       // Round 4 (r4 f6): a failed sync sends the checks here, so the record names this PC and why.
       // 2026-12-20 (owner, 1.6.4 items 2 and 3): "If the copy fails or differs, stop that run and say so in one line ...
       // When pc2 is reachable, no build, package install or test runs on the main PC." Only a second PC that does not
       // answer (REMOTE-DOWN) or is not there (NO-REMOTE) sends the checks here (`down`); any other failed copy stops them.
       const down = !synced && /^(?:REMOTE-DOWN|NO-REMOTE)\b/m.test(out);
-      resolve({ ...(synced ? { ok: true, tree: synced[1], via: via ? via[1] : '' } : { ok: false, text, down }), placed: synced ? p.line : down ? `this PC — ${remote.host} could not be used (${text})` : `nowhere — the copy to ${remote.host} failed (${text})` });
+      resolve({ ...(synced ? { ok: true, tree: synced[1], via } : { ok: false, text, down }), placed: synced ? p.line : down ? `this PC — ${remote.host} could not be used (${text})` : `nowhere — the copy to ${remote.host} failed (${text})` });
     };
     let out = '', child;
     // 2026-12-10 (plugin PR): the plugin's own script, never the home folder's; SANAD_REMOTE_DIR names stand-ins (tests).
@@ -696,6 +714,14 @@ export function openPlaces(text) {
   return ns.every((v, i) => i === 0 || v === ns[i - 1] + 1) ? `P${ns[0]}..P${ns[ns.length - 1]}` : ns.map((v) => `P${v}`).join(', ');
 }
 
+/** The names the current plan was sized with (its saved size record, on a split task the PR's own); [] when none is known. */
+function plannedNames(notes) {
+  try {
+    const split = notes ? splitOf(notes) : null, rec = planRecord(notes, split ? split.current : 0);
+    return rec && Array.isArray(rec.names) ? rec.names.filter((x) => typeof x === 'string' && x.trim()) : [];
+  } catch { return []; }
+}
+
 // One `FIX <check>:` line per failed check, with the command that fixes it (2026-11-25, owner: "one run names every
 // failure, each with the exact command that fixes it"). A check that did not run because one above failed gets none.
 export function fixLines(results, { repo = '<repo>', base = '<base>', notes = '<notes>' } = {}) {
@@ -742,7 +768,10 @@ export function fixLines(results, { repo = '<repo>', base = '<base>', notes = '<
     else if (name === 'size') {
       const grew = /SIZE GREW: (\w+) → (\w+)/.exec(text);
       const to = grew ? grew[2] : '<the new size>', from = grew ? grew[1] : '<the saved size>';
-      fix = `do not stop to ask: size up, the safe default: node ${q(gate + '/sanad.mjs')} size --repo ${q(repo)} --notes ${q(notes)} --files <the planned files> --up ${to} --fact "<the fact the size check missed>"; add before review what the larger size needs (the SIZE GREW line); record it for the end list: node ${q(gate + '/notes.mjs')} decide --kind mine --words "sized up ${from} → ${to}" --why "<what grew>" --notes ${q(notes)}`;
+      // 2026-12-22 (second read of 1.6.5, a size up that lost its risk reviewer): the plan's names go with the command: without
+      // them the size check reads no named function, and the risks the plan's look had found were gone from the record.
+      const planned = plannedNames(notes);
+      fix = `do not stop to ask: size up, the safe default: node ${q(gate + '/sanad.mjs')} size --repo ${q(repo)} --notes ${q(notes)} --files <the planned files> --up ${to} --fact "<the fact the size check missed>" --names ${planned.length ? q(planned.join(',')) : '<the planned names>'}; add before review what the larger size needs (the SIZE GREW line); record it for the end list: node ${q(gate + '/notes.mjs')} decide --kind mine --words "sized up ${from} → ${to}" --why "<what grew>" --notes ${q(notes)}`;
     }
     // One job over the line is kept as one job and saved in preReview (oneJobView); a failure left here is no question either.
     else if (name === 'one job') fix = 'fix what the lines above name; over the line is never asked in the middle of the task: it is kept as one job and saved for the end list';
@@ -882,12 +911,47 @@ const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 // opts.sync: tests only (in place of the real sync to the test machine). opts.noCache: run every check.
 // opts.print: called with each check's lines when that check ends, then with the summary (the command line passes
 // it; without it nothing is printed). The text given back keeps its shape: the summary, then the plan's order.
+// 2026-12-21 (owner, 1.6.5 item 5): "with a clean tree and more than one commit since the base, pre-review makes the one
+// commit itself with the function push-check uses (same tree, first message), prints one line and goes on; when that
+// function declines, today's failure stays." A run lost to the commit count, a squash by hand and a second run are one
+// run now. sanad.mjs makeOneCommit keeps every guard of push-check: a clean work tree, the branch no production or
+// integration branch, origin the one push place, nothing another remote has, only the commits above origin's copy of the
+// branch (nothing pushed is rewritten), no merge commit, the same tree, the oldest commit's message, the branch moved only
+// from the tip it read, the old tip kept under refs/sanad/before-one-commit/<branch>. Only a whole run folds (a `--part`
+// run has no commits check, and may run in the background beside the author). Returns the one line to print, or ''.
+export async function oneCommitFirst(opts) {
+  if (opts.part || !opts.base) return '';
+  const since = commitsSince(opts.repo, opts.base);
+  if (!since || since.commits.length < 2) return '';
+  const top = git(opts.repo, ['rev-parse', '--show-toplevel']);
+  const branch = git(top, ['symbolic-ref', '--short', '-q', 'HEAD']);
+  if (!top || !branch) return `PRE-REVIEW: one commit — left as it is: no branch is checked out`;
+  // 2026-12-21 (Codex review of 1.6.5, B1): `opts.makeOneCommit` — the round hands it in (sanad.mjs SELF): run from
+  // `sanad.mjs round`, an import of sanad.mjs here waited on that module's own top-level await, and the round ended with
+  // exit 13 before any check. A whole pre-review run (its own process) imports it.
+  let make = typeof opts.makeOneCommit === 'function' ? opts.makeOneCommit : null, integ = '';
+  try {
+    if (!make) ({ makeOneCommit: make } = await import('./sanad.mjs'));
+    integ = (await import('./integration.mjs')).integrationOf(top).branch;
+  } catch (e) { return `PRE-REVIEW: one commit — left as it is: the one-commit tool could not be loaded (${String(e && e.message).split('\n')[0]})`; }
+  // The one commit's base is the merge base with origin/<the integration branch> (makeOneCommit, as push-check). A task whose
+  // base is another branch (a stacked branch) would fold that branch's commits too: such a run folds nothing. This run's
+  // base is weighed here; makeOneCommit weighs the base the task saved (`notes`, else this work tree's task).
+  const integBase = integ ? git(top, ['merge-base', `refs/remotes/origin/${integ}`, 'HEAD']) : '';
+  if (integ && integBase !== since.from) return `PRE-REVIEW: one commit — left as it is: the task's base ${opts.base} is not where it leaves origin/${integ}, so the one commit's base is not certain`;
+  const r = make(top, { branch, remote: 'origin', head: git(top, ['rev-parse', 'HEAD']), ready: () => true, by: 'pre-review', notes: opts.notes || '' });
+  return r.lines.map((l, i) => (i ? l.replace(/^PRE-REVIEW: /, '') : l)).join('; ');
+}
+
 export async function preReview(opts) {
   const say = typeof opts.print === 'function' ? opts.print : () => {};
   const label = (opts.beforeProof ? 'PRE-REVIEW (before the proof)' : 'PRE-REVIEW') + (opts.part ? ` (part: ${opts.part})` : '');
   // 2026-11-19: another session's folder sat untracked in the repository, and one check read its 1,498 files for
   // 852 s. That is one failed check now, before any other check starts.
   const began = Date.now();
+  // Before anything is read (the tree, HEAD, the cache keys): the task's commits become one commit (oneCommitFirst).
+  const folded = await oneCommitFirst(opts);
+  if (folded) say(folded);
   const set = changeSet(opts.repo, opts.base);
   if (set.foreign.length) {
     const block = resultLines({ name: 'changed files', code: 1, out: foreignLine(set), ms: Date.now() - began });
@@ -909,6 +973,12 @@ export async function preReview(opts) {
     ? { tree: workTree(opts.repo), head: git(opts.repo, ['rev-parse', 'HEAD']), base: baseAt(), inputs: notesInputs(BEFORE_PROOF_FILES.filter((n) => n !== 'places.md').map((n) => path.join(opts.notes, n))) }
     : { tree: '' };
   let placesChecked = null;
+  // Off there for a reason of its own (no setup, a file that is never sent): every check runs here, and its line is out.
+  if (opts.remote === undefined && readySecondPc) {
+    let pc = { why: 'no-setup' };
+    try { pc = await readySecondPc(opts.repo, { notes: opts.notes && fs.existsSync(path.join(opts.notes, 'task.json')) ? opts.notes : undefined, say }); } catch (e) { say(faultLine(e)); }
+    if (pc.why === 'no-setup') opts = { ...opts, remote: null };
+  }
   const { files, checks, remote, skipped, placesOwed, siblingsOwed, smallBreaks } = planChecks({ ...opts, set });
   const smallLine = smallBreaks ? `  NO BREAK PLAN: breaks.json is not read — ${SMALL_ADVICE}` : '';
   if (smallLine) say(smallLine);
@@ -985,12 +1055,16 @@ export async function preReview(opts) {
       if (!sync.ok && c.local && !sync.moved && !sync.stop && down) return runHere(c, `${remote.host} could not be used (${sync.text})`);
       // 1.6.4 item 2: a copy that failed or differs stops this check with one line; it never runs on other code.
       if (!sync.ok) c.notRun = down || sync.moved || sync.stop ?`not run on ${remote.host}: ${sync.text}` : `not run: the copy to ${remote.host} failed or differs, so this check did not start there or here (${sync.text})`;
+      // 2026-12-22 (third review of 1.6.5): after a stand-in sync a test's check went to the real ssh of this PC.
+      else if (!opts.run && realSshInTest({ ssh: c.cmd })) c.notRun = `not run on ${remote.host}: a test run never reaches the real second PC`;
       else {
         if (sync.via) c.args = ['-o', 'HostName=' + sync.via, ...c.args];
         if (sync.tree) c.tree = String(sync.tree);
       }
     } else if (!c.notRun) hold(false);
     const r = await inTurn(c, () => exec(c));
+    // 2026-12-22 (owner, 1.6.5: "Write the machine's address nowhere"): ssh's own messages name the address it went to.
+    if (c.remote && r && r.code !== 0 && r.out) r.out = withoutAddress(r.out, remote.host, savedAddresses(opts.repo));
     // 1.6.4 item 3: only a lost connection (ssh's own 255) moves a check here; a folder there with no packages fails the
     // check with its line, so no package install and no check runs on this PC while the second PC answers.
     const lost = c.remote && c.local && !c.notRun ? lostThere(r, c.kind) : '';
@@ -1040,9 +1114,10 @@ export async function preReview(opts) {
         const { writePlaces, changedNames } = await import('./places.mjs');
         let called = {};
         try { called = changedNames(opts.repo, opts.base).called || {}; } catch { /* the plain word search */ }
-        try { writePlaces({ repo: opts.repo, names: missing, out: opts.places, called }); added = [...missing]; }
+        // 2026-12-23 (last read of 1.6.5): these names come from the changed code, and the list says so (places.mjs `found`).
+        try { writePlaces({ repo: opts.repo, names: missing, out: opts.places, called, found: { names: missing } }); added = [...missing]; }
         catch {
-          for (const n of missing) { try { writePlaces({ repo: opts.repo, names: [n], out: opts.places, called }); added.push(n); } catch { /* named below, for the author */ } }
+          for (const n of missing) { try { writePlaces({ repo: opts.repo, names: [n], out: opts.places, called, found: { names: [n] } }); added.push(n); } catch { /* named below, for the author */ } }
         }
       } catch { /* the list tool cannot be loaded: every name is named below */ }
       if (added.length) {

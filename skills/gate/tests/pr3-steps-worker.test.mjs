@@ -1,5 +1,5 @@
 // 2026-12-12 (owner, PR 3 item 2, D4): the worker that writes the tests runs in the account's models. Sonnet missing → the
-// line names the fallback family (sonnet → opus → fable) as the Agent tool's model; an unknown account or Sonnet present →
+// line names the fallback family (sonnet → opus) as the Agent tool's model; an unknown account or Sonnet present →
 // the line as before; a Codex task keeps its role name.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -26,12 +26,11 @@ function withModels(value, fn) {
   try { return fn(); } finally { if (keep === undefined) delete process.env.SANAD_ACCOUNT_MODELS; else process.env.SANAD_ACCOUNT_MODELS = keep; }
 }
 
-test('[D4] no Sonnet in the account: the worker lines name the fallback family, opus, else fable', () => {
-  withModels('opus,fable', () => {
+test('[D4] no Sonnet in the account: the worker lines name the fallback family, opus', () => {
+  withModels('opus', () => {
     assert.match(text('tests-fix', 'claude'), /side by side: a sanad:sonnet-worker, model opus, writes the tests/);
     assert.match(text('size', 'claude'), /for the sanad:sonnet-worker, model opus, that writes the tests at the go/);
   });
-  withModels('fable', () => assert.match(text('tests-fix', 'claude'), /side by side: a sanad:sonnet-worker, model fable, writes the tests/));
 });
 
 test('[D4] Sonnet in the account, or the account not known: the worker line as before; Codex keeps its role', () => {

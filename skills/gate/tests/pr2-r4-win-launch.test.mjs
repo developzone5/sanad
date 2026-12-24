@@ -73,7 +73,7 @@ function remoteRepo(name) {
   const breaks = path.join(root, name + '-breaks.json');
   fs.writeFileSync(breaks, JSON.stringify([{ name: 'the rule does not block', file: 'rule.cjs', find: 'blocks: true', put: 'blocks: false', mustFail: ['saves nothing'] }]));
   git('config', 'sanad.remoteHost', 'pc-test.invalid'); git('config', 'sanad.remoteRepo', 'C:/r/repo');
-  askSecondPc(repo, { state: process.env.SANAD_STATE_DIR });
+  askSecondPc(repo, { state: process.env.SANAD_STATE_DIR, merged: true });
   // A stand-in for the sync script: it leaves a mark, and says the machine does not answer.
   const remoteDir = path.join(root, name + '-remote');
   fs.mkdirSync(remoteDir);

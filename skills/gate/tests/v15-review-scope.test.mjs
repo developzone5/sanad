@@ -132,7 +132,7 @@ test('[item 2] the braintrust page gives every expert and the boss the SCOPE blo
 test('[item 2] every reviewer and expert role says what to do with a finding outside the scope', () => {
   const RULE = /SCOPE block holds the owner's own words for this task or PR[\s\S]{0,40}A finding or idea outside (?:it|the scope) is one line `OUTSIDE PR: <line>` for the end list: never built, never fixed now and never a question to the owner\./;
   const SHORT = /(?:SCOPE block holds the owner's own words for this task or PR|the owner's scope \(its SCOPE block\))[\s\S]{0,120}`OUTSIDE PR: <line>` for the end list[,:] never built, never fixed now and never a question to the owner\./;
-  for (const f of ['agents/independent-reviewer.md', 'agents/recheck-reviewer.md', 'agents/routine-reviewer.md', 'agents/second-reviewer.md', 'agents/second-reviewer-sonnet.md',
+  for (const f of ['agents/independent-reviewer.md', 'agents/recheck-reviewer.md', 'agents/routine-reviewer.md', 'agents/second-reviewer.md',
     'agents/braintrust-expert.md', 'agents/braintrust-expert-sonnet.md', 'agents/routing-boss.md',
     'codex/agents/sanad-reviewer.toml', 'codex/agents/sanad-risk-reviewer.toml', 'codex/agents/sanad-expert.toml', 'codex/agents/sanad-practical-expert.toml', 'codex/agents/sanad-boss.toml']) {
     const text = page(f);

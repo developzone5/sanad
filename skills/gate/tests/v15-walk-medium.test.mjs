@@ -180,14 +180,15 @@ test('[1.5.0 1, 5, 11, 14, 38] a medium task walks from the plan stop to "ready"
   // 2026-12-16 (owner, 1.5.0 item 29): the plan question, saved for the plan, is the last line, after the path.
   assert.equal(shortPlan.pop(), 'Go with this plan?');
   // 2026-12-19 (owner, 1.6.3 items 3 and 5): the size with its one-line reason first; every ticket line with its cover last.
+  // 1.6.5 item 10: a blank line before each heading, the ticket block and the reply line; "- " before each line under a heading.
   assert.deepEqual(shortPlan.slice(0, -1), ['▸ size: medium — infrastructure or startup config',
-    'WHAT I WILL DO', 'read the order limit from the server setting', 'WHAT CAN STOP IT', 'nothing',
+    '', 'WHAT I WILL DO', '- read the order limit from the server setting', '', 'WHAT CAN STOP IT', '- nothing',
     // Family 22, round 3 (plan-stop.mjs:149): the tool's own line on the unchecked dependency comes first under NOT CHECKED.
-    'WHAT BREAKS ON DEPLOY', 'a server without the setting refuses every order', 'NOT CHECKED', '1 thing the change depends on is not checked',
-    'who sets the setting on each server (+2 more in the full plan)', 'ADDED BY ME (NEEDS YOUR YES)', 'nothing',
-    'MY RECOMMENDATIONS', 'add the setting to the example file? I recommend yes',
-    'EVERY LINE OF THE TICKET, AND HOW IT IS COVERED', `T1. ${TICKET} → ${CHECK}`,
-    'Reply yes to all, or name the section to change']);
+    '', 'WHAT BREAKS ON DEPLOY', '- a server without the setting refuses every order', '', 'NOT CHECKED', '- 1 thing the change depends on is not checked',
+    '- who sets the setting on each server (+2 more in the full plan)', '', 'ADDED BY ME (NEEDS YOUR YES)', '- nothing',
+    '', 'MY RECOMMENDATIONS', '- add the setting to the example file? I recommend yes',
+    '', 'EVERY LINE OF THE TICKET, AND HOW IT IS COVERED', `- T1. ${TICKET} → ${CHECK}`,
+    '', 'Reply yes to all, or name the section to change']);
   assert.equal(slash(shortPlan[shortPlan.length - 1]), slash(path.resolve(`${notes}/plan-full.md`)));
   assert.match(fs.readFileSync(`${notes}/plan-full.md`, 'utf8'), /- whether a test server has it/);
 

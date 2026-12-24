@@ -124,9 +124,10 @@ test('[1.6.3 5] the printed plan shows every ticket line with its cover, and ref
   const at = lines.indexOf(TICKET_HEADING);
   assert.ok(at > 0, shown.stdout);
   assert.equal(lines[0], '▸ size: medium — database query shape');
+  // 1.6.5 item 10: each line under a heading is a "- " line.
   assert.deepEqual(lines.slice(at + 1, at + 3), [
-    'T1, T3. The exam list shows each teacher\'s own exams (+1 more line covered the same way) → the list holds only the exams of a current teacher',
-    'T2. A count of 3 to 10 takes the plural word in Arabic → the count 3 shows the plural word',
+    '- T1, T3. The exam list shows each teacher\'s own exams (+1 more line covered the same way) → the list holds only the exams of a current teacher',
+    '- T2. A count of 3 to 10 takes the plural word in Arabic → the count 3 shows the plural word',
   ]);
   const full = fs.readFileSync(path.join(notes, 'plan-full.md'), 'utf8');
   assert.match(full, /## EVERY LINE OF THE TICKET, AND HOW IT IS COVERED\n- T1\. The exam list shows each teacher's own exams\n {2}- the list holds only the exams of a current teacher\n- T2\./);

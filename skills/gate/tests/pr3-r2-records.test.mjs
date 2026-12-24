@@ -17,7 +17,7 @@ const emptyConfig = path.join(root, 'empty-gitconfig');
 fs.writeFileSync(emptyConfig, '');
 Object.assign(process.env, {
   GIT_CONFIG_GLOBAL: emptyConfig, GIT_CONFIG_NOSYSTEM: '1', SANAD_STATE_DIR: path.join(root, 'state'), SANAD_PROJECTS_DIR: path.join(root, 'projects'),
-  SANAD_ACCOUNT_MODELS: 'fable,opus,sonnet',
+  SANAD_ACCOUNT_MODELS: 'opus,sonnet',
 });
 delete process.env.CLAUDE_CODE_SESSION_ID;
 fs.mkdirSync(process.env.SANAD_PROJECTS_DIR, { recursive: true });

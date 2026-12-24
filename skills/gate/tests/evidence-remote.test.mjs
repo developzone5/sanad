@@ -161,7 +161,8 @@ test('a suite on the test machine runs with the pinned Node first on its path; t
   // folder still comes first on the path.
   const [host, sent] = JSON.parse(fs.readFileSync(marker, 'utf8'));
   assert.equal(host, 'pc2');
-  const m = /^"C:\\tools\\node-v20\\node\.exe" "C:\\Users\\Tester\\source\\repos\\App\\\.git\\sanad-run\\raised-run\.mjs" ([A-Za-z0-9+/=]+)$/.exec(sent);
+  // 2026-12-22 (review of 1.6.5): the line first checks that the tool there is this Sanad's own file, then starts it.
+  const m = /^"C:\\tools\\node-v20\\node\.exe" -e "[^"]+" "C:\\Users\\Tester\\source\\repos\\App\\\.git\\sanad-run" raised-run\.mjs,[\w.,-]+ [0-9a-f]{64} raised-run\.mjs "[^"]+" ([A-Za-z0-9+/=]+)$/.exec(sent);
   assert.ok(m, sent);
   assert.equal(Buffer.from(m[1], 'base64').toString('utf8'), 'set "PATH=C:\\tools\\node-v20;%PATH%" && ' + line);
   assert.equal(result.args.at(-1), line, 'the receipt holds the spec\'s command');

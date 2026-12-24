@@ -18,6 +18,7 @@ function printed() {
     has: {}, open: { places: 1, siblings: 1 }, git: { tree: '', clean: false, ahead: 1 },
     pins: [pin], lastPin: pin, pinAtHead: false, proof: { done: false }, checks: {}, suite: { done: false, ci: '' },
     notes: { known: true, all: [], open: [{ n: 1, kind: 'Gap', text: 'rare' }] }, decisions: [], pushed: false,
+    dbSeat: { ok: false, why: 'a query changes', launch: '', first: 'the ticket lines' },
   };
   const c = { gate: '/g', repo: '/r', notes: '/n', base: 'origin/staging', engine: 'claude', size: 'small', lane: 'small', sides: [{ name: 'api', cwd: '/r/api', test: 'dotnet test', server: true, fixFiles: ['a.cs'] }] };
   const lines = [];

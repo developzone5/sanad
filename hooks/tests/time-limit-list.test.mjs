@@ -111,8 +111,10 @@ test('the GitHub-only mark is read where it stands, and only there', () => {
   assert.deepEqual(declarations(src).map((d) => [d.title, GITHUB_ONLY.test(d.head)]), [['timed', true], ['plain', false], ['two lines', true]]);
 });
 
+// 2026-12-23 (1.6.5): a walk in two test files keeps its steps, and their limits, in a file beside them (pr2-walk-steps.mjs).
+const withSteps = (suite, f) => { const own = read(suite, f); return [own, ...[...own.matchAll(/ from '\.\/([\w-]+-steps\.mjs)';/g)].map((m) => read(suite, m[1]))].join('\n'); };
 test('every test file that stops a helper process after a limit is on the helper list, and no other file', () => {
-  const found = Object.keys(SUITES).flatMap((suite) => testFiles(suite).filter((f) => HELPER_LIMIT.test(read(suite, f))).map((f) => SUITES[suite] + f));
+  const found = Object.keys(SUITES).flatMap((suite) => testFiles(suite).filter((f) => HELPER_LIMIT.test(withSteps(suite, f))).map((f) => SUITES[suite] + f));
   assert.deepEqual([...lists.HELPER_LIMIT_FILES].sort(), found.sort());
 });
 

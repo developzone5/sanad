@@ -29,6 +29,9 @@ function fixture(t) {
   git('update-ref', 'refs/sanad/review/task/1', reviewed);
   // The fix of the reviewer's note.
   fs.writeFileSync(path.join(repo, 'save.js'), 'export function save(list) {\n  if (!list.length) return 0;\n  return send(list);\n}\n');
+  // 2026-12-23 (third read of 1.6.5, A12): with no base to compare with, add takes only words a file here holds, as the plan
+  // check does. The reviewer's test this break is for is therefore a file of the fixture now, not only words.
+  fs.writeFileSync(path.join(repo, 'save.test.js'), "test('an empty list sends nothing', () => { assert.equal(save([]), 0); });\n");
   git('add', '-A'); git('commit', '-qm', 'fixed');
   const add = (...args) => spawnSync(process.execPath, [script, 'add', '--repo', repo, '--breaks', list, '--file', 'save.js', ...args], { encoding: 'utf8', windowsHide: true, env });
   return { repo, list, git, reviewed, add };

@@ -1,7 +1,7 @@
 ---
 name: second-reviewer
-description: Sanad second reviewer, the other engine's seat on a Claude task when Codex is not on this machine. Read-only Fable (newest) at xhigh effort, started as a fresh `claude -p` process; reads only its brief (the ticket, the full diff, the report shape) and the repository's code; finds the bug, then tries to break the work. Launch with a prompt whose first words are "You are the independent reviewer".
-model: fable
+description: Sanad second reviewer, the other engine's seat on a Claude task when Codex is not on this machine. Read-only Sonnet (newest) at xhigh effort, started as a fresh `claude -p` process; reads only its brief (the ticket, the full diff, the report shape) and the repository's code; finds the bug, then tries to break the work. Never runs on Opus, the model that writes the code. Launch with a prompt whose first words are "You are the independent reviewer".
+model: sonnet
 effort: xhigh
 disallowedTools: Write, Edit, NotebookEdit, Agent
 ---

@@ -17,6 +17,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { keptWords } from './one-job.mjs';
+import { answerHelp } from './help.mjs';
+import { runMain } from './is-main.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `check-pr-body.mjs — refuse a PR body that parks a finding without the user's (or the ticket's) words.
+Usage: node check-pr-body.mjs <pr-body.md> [--notes <task notes folder>] [--repo <repository>]
+With --notes, an evidence block that is not for HEAD's tree, or differs from what sanad.mjs pr-body prints now, is named.
+Exit 0: the body is clean. 1: a parked finding, a placeholder or a wrong evidence block (one line each).
+Example: node {script} /work/notes/shop-142/pr-body.md --notes /work/notes/shop-142 --repo /work/shop`);
 
 // Words that leave a known problem in place. Matched case-insensitively on each line.
 // 2026-11-12 (audit C13): "out of scope", "by design" and the others below parked findings unseen.
@@ -189,4 +198,4 @@ async function main(argv) {
   return 1;
 }
 
-if (process.argv[1] && process.argv[1].replace(/\\/g, '/').endsWith('check-pr-body.mjs')) process.exitCode = await main(process.argv);
+if (process.argv[1] && process.argv[1].replace(/\\/g, '/').endsWith('check-pr-body.mjs')) runMain(() => main(process.argv));

@@ -35,6 +35,14 @@ import { repoKey, commandCandidates } from './project.mjs';
 import { PYTHON_MARKERS } from './stack.mjs';
 import { lastRun } from './wait-status.mjs';
 import { within } from './browser-check.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `project-facts.mjs — the setup facts of a repository, learned once and reused at the start of the next task.
+Usage: node project-facts.mjs show --repo <repo>                                      the facts, reused or learned again (and saved)
+       node project-facts.mjs stale --repo <repo> --fact <name> --why "<what failed>"   a fact whose use failed
+A saved fact is a starting point, never a check result: no guard reads it. Exit 2: usage error.
+Example: node {script} show --repo /work/shop`);
 
 export const VERSION = 1;
 export const KIND = 'sanad-project-facts';

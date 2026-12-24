@@ -555,9 +555,9 @@ test('[A3.1] the budget of the size and the time used: ready, next and the PR re
   await task(fx);
   allTrusted(fx);
 
-  // The task's timer in its notes folder: 30 minutes of work, 10 of them waiting for the owner.
-  const ago = (min) => new Date(Date.now() - min * 60000).toISOString();
-  note(fx, 'timer.tsv', [`${ago(40)}\tstep\tstart: the user's request`, `${ago(30)}\twait\tthe owner reads the plan`, `${ago(20)}\tstep\tcode`, ''].join('\n'));
+  // The timer start saved for the task: 30 minutes of work, and 10 of waiting for the owner.
+  const ago = (min) => new Date(Date.now() - min * 60000).toISOString(), timer = fs.readFileSync(path.join(fx.notes, 'timer-dir.txt'), 'utf8').trim();
+  fs.writeFileSync(path.join(timer, 'timer.tsv'), [`${ago(40)}\tstep\tstart: the user's request`, `${ago(30)}\twait\tthe owner reads the plan`, `${ago(20)}\tstep\tcode`, ''].join('\n'));
   let out = (await cmd(fx, 'ready')).out;
   // 2026-12-12 (owner, PR 2 item 6): past the budget is shown only; nothing stops and nothing moves to the end list.
   assert.match(out, /^READY time: budget 20 min \(small, default\), used 30 min — past the budget; shown only, the work goes on$/m, out);

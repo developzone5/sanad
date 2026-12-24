@@ -39,15 +39,15 @@ function launch(role, account) {
   return { r, model: sent[sent.indexOf('--model') + 1] };
 }
 
-test('orca-launch.sh: the judge on an account with Opus and Sonnet only starts on Opus; an unknown account keeps Fable', () => {
-  const fallback = launch('judge', 'opus,sonnet');
-  assert.equal(fallback.model, 'opus', fallback.r.stdout + fallback.r.stderr);
-  assert.match(fallback.r.stdout, /^LAUNCHED term_fake \(engine claude, judge: Opus 5\.5 with xhigh effort\)/m);
+test('orca-launch.sh: the judge on an account with Sonnet only starts on Sonnet; an unknown account keeps Opus', () => {
+  const fallback = launch('judge', 'sonnet');
+  assert.equal(fallback.model, 'sonnet', fallback.r.stdout + fallback.r.stderr);
+  assert.match(fallback.r.stdout, /^LAUNCHED term_fake \(engine claude, judge: Sonnet 5\.5 with xhigh effort\)/m);
   const pinned = launch('judge');
-  assert.equal(pinned.model, 'fable', pinned.r.stdout + pinned.r.stderr);
-  assert.match(pinned.r.stdout, /^LAUNCHED term_fake \(engine claude, judge: Fable 5\.5 with xhigh effort\)/m);
+  assert.equal(pinned.model, 'opus', pinned.r.stdout + pinned.r.stderr);
+  assert.match(pinned.r.stdout, /^LAUNCHED term_fake \(engine claude, judge: Opus 5\.5 with xhigh effort\)/m);
   // A remote re-check (Sonnet) on an account without Sonnet starts on Opus, its next family.
-  const recheck = launch('recheck', 'opus,fable');
+  const recheck = launch('recheck', 'opus');
   assert.equal(recheck.model, 'opus', recheck.r.stdout + recheck.r.stderr);
   assert.match(recheck.r.stdout, /^LAUNCHED term_fake \(engine claude, recheck: Opus 5\.5 with high effort\)/m);
 });

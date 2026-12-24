@@ -2,12 +2,13 @@ import '../../skills/gate/tests/safe-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
+import { clearHomeLeftovers, makeHomeFolder, removeHomeFolder, runnerHome } from '../../skills/gate/tests/home-leftovers.mjs';
 
+clearHomeLeftovers('sanad-botquiet-', runnerHome());   // 2026-12-22 (owner, 1.6.5): this test's own folders older than one day
 // 2026-12-10 (owner, sanad-last-6 item 2): "Sanad's stop hook stays quiet in a bot session." Its messages ("Code files
 // were edited this session but no build/test has run...") reached Orca bot chats and Slack review sessions, and the
 // background-job stop rule (SG-WAIT) could keep such a session from replying. In a session a bot started, the stop hook
@@ -15,14 +16,14 @@ import { DatabaseSync } from 'node:sqlite';
 // ORCA_BOT_TOOLS_TOKEN for a bot run, or ORCA_AGENT_SESSION_ID whose dispatch Orca's records give to a bot. Every other
 // session keeps today's stop hook in full.
 const hooks = process.env.WORKFLOW_HOOKS_ROOT || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.homedir(), 'sanad-botquiet-'))).replace(/\\/g, '/');
+const root = makeHomeFolder('sanad-botquiet-', { home: runnerHome() }).replace(/\\/g, '/');
 const logs = root + '/.claude/projects/C--work';           // a real session's place: the timer and SG-WAIT act only there
 const tasks = root + '/tasks', state = root + '/state', work = root + '/work', config = root + '/config', orca = root + '/orca';
 for (const d of [logs, tasks, state, work + '/src', config, orca]) fs.mkdirSync(d, { recursive: true });
 // The work tree is a repository: a code file written outside every repository is no edit of a task (the git judge).
 execFileSync('git', ['init', '-q', work], { windowsHide: true });
 execFileSync('git', ['-C', work, '-c', 'user.name=t', '-c', 'user.email=t@e.x', 'commit', '-q', '--allow-empty', '-m', 'x'], { windowsHide: true });
-test.after(() => fs.rmSync(root, { recursive: true, force: true }));
+test.after(() => removeHomeFolder(root));
 
 // Orca's two stores, as Orca 1.4.287 keeps them (only the columns the hook reads, plus the keys).
 {

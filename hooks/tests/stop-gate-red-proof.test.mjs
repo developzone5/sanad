@@ -82,13 +82,15 @@ function backgroundProof(repo, { extra = [], between = [], launchAt, doneAt } = 
   fs.writeFileSync(taskOut, '');
   const args = proofArgs(repo, extra);
   const launched = launchAt || at();
-  const run = spawnSync(process.execPath, [redProof, ...args], { env, encoding: 'utf8', windowsHide: true, timeout: 120000 });
+  // 2026-12-22 (second read of 1.6.5): the host writes the folder of a command in its entry, and a proof's record counts only
+  // for the folder it ran in; so the proof runs in the repository and its entries say so, as in a real session.
+  const run = spawnSync(process.execPath, [redProof, ...args], { env, cwd: repo, encoding: 'utf8', windowsHide: true, timeout: 120000 });
   fs.writeFileSync(out, (run.stdout || '') + (run.stderr || '') + `exit ${run.status}\n`);
   return {
     status: run.status, output: fs.readFileSync(out, 'utf8'),
     entries: [
-      entry('assistant', [{ type: 'tool_use', id, name: 'Bash', input: { command: shellLine(args, out), run_in_background: true } }], launched),
-      entry('user', [{ type: 'tool_result', tool_use_id: id, content: `Command running in background with ID: ${task}. Output is being written to: ${taskOut}`, is_error: false }], launched, { toolUseResult: { backgroundTaskId: task } }),
+      entry('assistant', [{ type: 'tool_use', id, name: 'Bash', input: { command: shellLine(args, out), run_in_background: true } }], launched, { cwd: repo }),
+      entry('user', [{ type: 'tool_result', tool_use_id: id, content: `Command running in background with ID: ${task}. Output is being written to: ${taskOut}`, is_error: false }], launched, { cwd: repo, toolUseResult: { backgroundTaskId: task } }),
       ...between,
       notice(task, taskOut, doneAt || at()),
     ],

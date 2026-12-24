@@ -77,7 +77,7 @@ test('[family 5] the brief asks for the tree line with the promises hash, and th
   assert.ok(brief.includes(`PROMISES TREE: ${TREE} ${sha(PROMISES)}`), brief);
   assert.match(brief, /exactly one line "PROMISES: none broken"/);
   const repo = `${root}/brief-repo`, notes = `${root}/brief-notes`;
-  const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: `${root}/gitconfig`, SANAD_CODEX_HOME: `${root}/no-codex`, SANAD_ACCOUNT_MODELS: 'opus,fable' };
+  const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: `${root}/gitconfig`, SANAD_CODEX_HOME: `${root}/no-codex`, SANAD_ACCOUNT_MODELS: 'opus,sonnet' };
   write(`${root}/gitconfig`, '[user]\n\tname = t\n\temail = t@e.x\n[core]\n\tautocrlf = false\n');
   const git = (...a) => { const r = spawnSync('git', a, { cwd: repo, env, encoding: 'utf8', windowsHide: true }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
   fs.mkdirSync(repo, { recursive: true });

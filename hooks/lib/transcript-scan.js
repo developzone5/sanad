@@ -164,6 +164,37 @@ function segmentIsVerify(seg) {
   return VERIFY_ANCHORED.test(command);
 }
 
+// 2026-12-22 (1.6.5): red-proof.mjs and note-check.mjs answer `--help` as their first word: exit 0 and nothing ran
+// (help.mjs asksHelp). segmentIsVerify leaves out a command that shows it, but not one that hides it (`H=--help; node
+// …/red-proof.mjs $H … > /dev/null` read as a passed proof). True when a run of these tools may be such a call: its first
+// word is no plain `--option`, or a variable or a substitution is in the script's own word. Then exit 0 alone is no pass:
+// its GREEN line or its own run record must say it ran.
+// 2026-12-22 (a real `--round` pass was lost): a script path in double quotes stays one word whatever its variable holds
+// (`node "$CLAUDE_PLUGIN_ROOT/…/red-proof.mjs" --round …`), so a plain option written after it is the first word: no help.
+// 2026-12-22 (Codex third read of 1.6.5): the first word is read as it was typed, never through a variable: a name set on
+// this PC (`h=--repo`) hid another machine's own `h=--help`. Only the script's path may come from a known name. seg: the
+// segment as typed; filled: the same with the names its own shell fills in (fillShellNames).
+const QUOTED_TOOL = /^(?:[A-Za-z_]\w*=\S*\s+|timeout\s+\S+\s+)*node(?:\.exe)?\s+"(?:[^"`$]|\$(?!\())*\.mjs"\s+--/i;
+function maybeHelp(seg, filled = seg) {
+  const words = verificationWords(seg);
+  if (isSsh(words)) {
+    const far = splitSegments(remoteCommand(words)), there = fillShellNames(splitSegments(remoteCommand(verificationWords(filled))), 'Bash');
+    return far.length !== there.length ? far.some((s) => maybeHelp(s)) : far.some((s, i) => maybeHelp(s, there[i]));
+  }
+  if (!/(?:^|[\\/])(?:red-proof|note-check)\.mjs$/i.test(words[1] || '')) return false;
+  const full = verificationWords(filled);
+  return (/[$`]/.test(full[1] || '') && !QUOTED_TOOL.test(String(seg).trim())) || [words[2], full[2]].some((w) => !/^--[a-z][a-z-]*$/.test(w || '') || w === '--help');
+}
+// 2026-12-22 (Codex second read of 1.6.5): how many red-proof runs a command holds, here and over ssh. One proof's line
+// never answers for another, so more than one passes only by their own run records (proofsResult).
+function proofCount(segs) {
+  return segs.reduce((n, seg) => {
+    const words = verificationWords(seg);
+    if (isSsh(words)) return n + proofCount(splitSegments(remoteCommand(words)));
+    return n + (segmentIsVerify(seg) && /^red-/.test(checkRunner(seg)) ? 1 : 0);
+  }, 0);
+}
+
 function hasVerify(cmd) { return splitSegments(cmd).some(segmentIsVerify); }
 
 // The list operator after each segment ('' after the last), with the same boundaries as
@@ -227,10 +258,51 @@ function exitHidden(ops, i) {
   return false;
 }
 
+// 2026-12-22 (Codex second read of 1.6.5): for each step (segmentOps), whether it runs only when a step before it failed: the
+// step after `||`, those joined to it by `&&` or a pipe, and a `{ …; }` or `( … )` group opened there. `true || npm test`
+// ended with exit code 0, and no test ran.
+// 2026-12-22 (Codex third read of 1.6.5): byExit: the same, for a caller that judges by the exit code. The shell reads
+// `true || echo skipped && pytest` as `(true || echo skipped) && pytest`: pytest gives the exit code, so a step after `&&`
+// is no longer one that may be skipped in silence. With a bracket anywhere since the `||` it still is: no group is guessed.
+function afterOr(cmd, ops, byExit = false) {
+  const andLine = /&&[^\S\n]*\n/.test(cmd);   // segmentOps names the newline of a line that ends in `&&`
+  let or = false, group = false, bracket = false;
+  return ops.map(({ text }, i) => {
+    const before = i ? ops[i - 1].op : '';
+    if (!or) bracket = false;
+    if (before === '||') or = true;
+    else if (byExit && before === '&&' && !bracket) or = false;
+    else if (!group && (before === ';' || before === '&' || (before === '\n' && !andLine))) or = false;
+    if (or && /^[({]/.test(text)) group = true;
+    if (/[(){}]/.test(blankQuoted(text))) bracket = true;
+    const here = or;
+    if (/^\}|\)$/.test(text)) group = false;
+    return here;
+  });
+}
+
+// 2026-12-23 (last read of 1.6.5): `test -f package.json || exit 0 && npm test` ended with exit code 0 and no test ran. True
+// when a step may end the shell with exit code 0: `exit`, `return` or `exec <program>` where a command stands, also inside
+// `{ … }`, an `if`, or the text of `trap` and `eval`. Only a plain `exit 1` (any number from 1 to 255) is certain to show.
+const ENDS_BADLY = /^(?:[1-9]\d?|1\d\d|2[0-4]\d|25[0-5])[)};]*$/;
+function mayEndWell(seg) {
+  const s = String(seg).trim();
+  if (/^[({!\s]*(?:trap|eval|iex|Invoke-Expression)\s/i.test(s)) return /\b(?:exit|return|exec)\b/i.test(s);
+  if (/::Exit\s*\(|SetShouldExit/i.test(s)) return true;
+  const words = tokenize(s);
+  return words.some((w, i) => {
+    const word = w.replace(/^[({!]+/, ''), before = words[i - 1] || '', next = words[i + 1] || '';
+    if (word === w && i && !/[({);!]$|^(?:then|else|elif|do|if|while|until|time|command|builtin)$|^[A-Za-z_]\w*=/i.test(before)) return false;
+    if (/^exec$/i.test(word)) return !!next && !/^\d*[<>&]/.test(next);
+    return /^(?:exit|return|logout)[)};]*$/i.test(word) && !ENDS_BADLY.test(next);
+  });
+}
+
 // Which runner a check is, for its own pass marker.
 function checkRunner(seg) {
   const c = verificationCommand(seg);
-  if (/^node(?:\.exe)?\s+\S*red-proof\.mjs(?:\s|$)/i.test(c)) return 'red-proof';
+  // 2026-12-22: a round (--round) runs several proofs, so one proof's GREEN line is no answer for it: only its own last line.
+  if (/^node(?:\.exe)?\s+\S*red-proof\.mjs(?:\s|$)/i.test(c)) return /\s--round(?:\s|$)/.test(c.split(/\s--\s/)[0]) ? 'red-round' : 'red-proof';
   if (/^dotnet\s+test\b/i.test(c)) return 'dotnet-test';
   if (/^dotnet\s+(?:build|publish)\b/i.test(c)) return 'dotnet-build';
   if (/^node\s+--test\b/i.test(c)) return 'node-test';
@@ -255,21 +327,31 @@ function exitIsDisplay(cmd) {
 // exit code is visible. runners: the hidden checks only (a visible one is proved by the exit code).
 // realExit: the command's own exit code is a real step's, not a display tail's. A remote command over
 // ssh is judged the same way inside.
+// 2026-12-22 (Codex second read of 1.6.5): a check after `||` is hidden too: the exit code may be the step's before it
+// (afterOr). seen: the checks whose exit code is visible; their pass lines stand in the same output. The same check typed
+// again right after itself (once filtered for its errors, once for its totals) is one check: one pass line speaks for both.
+// 2026-12-23 (last read of 1.6.5): and a check behind a step that may end the shell well (mayEndWell).
 function hiddenCheckRunners(cmd) {
   const plain = splitSegments(cmd);
   const ops = segmentOps(cmd);
-  const runners = [];
+  const or = ops ? afterOr(cmd, ops, true) : [];
+  const filled = fillShellNames(plain, 'Bash'), end = plain.findIndex((s, i) => mayEndWell(s) || mayEndWell(filled[i]));
+  const runners = [], seen = [];
+  let last = '';
   plain.forEach((seg, i) => {
-    if (!segmentIsVerify(seg)) return;
-    const hidden = !ops || exitHidden(ops, i);
-    const words = verificationWords(seg);
+    if (!segmentIsVerify(seg)) { if (!isDisplaySegment(seg)) last = ''; return; }
+    const hidden = !ops || or[i] || (end !== -1 && end < i) || exitHidden(ops, i);
+    const words = verificationWords(seg), again = verificationIdentity(seg) === last;
+    last = verificationIdentity(seg);
+    if (again && runners.length) return;
     if (isSsh(words)) {
-      const inner = remoteCommand(words);
-      if (hidden) runners.push(...splitSegments(inner).filter(segmentIsVerify).map(checkRunner));
-      else { const nested = hiddenCheckRunners(inner); if (nested) runners.push(...nested.runners); }
-    } else if (hidden) runners.push(checkRunner(seg));
+      const inner = remoteCommand(words), all = splitSegments(inner).filter(segmentIsVerify).map(checkRunner);
+      const nested = hidden ? null : hiddenCheckRunners(inner);
+      if (hidden) runners.push(...all);
+      else if (nested) { runners.push(...nested.runners); seen.push(...nested.seen); } else seen.push(...all);
+    } else (hidden ? runners : seen).push(checkRunner(seg));
   });
-  return runners.length ? { runners, realExit: !exitIsDisplay(cmd) } : null;
+  return runners.length ? { runners, seen, realExit: !exitIsDisplay(cmd) } : null;
 }
 
 // Display-only consumers after a pipe (grep, head, tail, tee, Select-String …)
@@ -949,15 +1031,23 @@ const GIT_CHANGE = /^<git(?:-remote)?>$/;
 // Resolve simple variables assigned earlier in the same command (`W=C:/tmp/x; cp a
 // "$W/b.js"`, or PowerShell `$W = "..."`), so a path is judged by its real location.
 // Unknown variables stay literal and still count as possible code paths.
-function expandVariables(segs) {
-  const vars = new Map();
-  const expand = s => s.replace(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/g, (m, name) => vars.has(name) ? vars.get(name) : m);
+// 2026-12-22 (Codex third read of 1.6.5): tool: the shell's name. PowerShell ignores the case of a name (`$N`, then `$n`, is
+// one variable). quotes: text in single quotes and an escaped `$` stay as typed, as the shell leaves them.
+function expandVariables(segs, tool = '', quotes = false) {
+  const vars = new Map(), powershell = tool === 'PowerShell';
+  const value = (m, name) => { const k = powershell ? String(name).toLowerCase() : name; return name && vars.has(k) ? vars.get(k) : m; };
+  const fill = (s) => s.replace(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/g, value);
+  const parts = powershell ? /'[^']*'|"(?:`[^]|[^"`])*"|`[^]|[^'"`]+/g : /'[^']*'|"(?:\\[^]|[^"\\])*"|\\[^]|[^'"\\]+/g;
+  const inside = powershell ? /`[^]|\$\{?([A-Za-z_]\w*)\}?/g : /\\[^]|\$\{?([A-Za-z_]\w*)\}?/g;
+  const escape = powershell ? '`' : '\\';
+  const expand = (s) => !quotes ? fill(s) : s.replace(parts, (p) => p[0] === "'" || p[0] === escape ? p : p[0] === '"' ? p.replace(inside, value) : fill(p));
   return segs.map(seg => {
     const a = /^\s*(?:export\s+)?\$?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*("[^"]*"|'[^']*'|[^\s;&|]+)\s*$/.exec(String(seg));
-    if (a) { vars.set(a[1], stripQuotes(expand(a[2]))); return String(seg); }
+    if (a) { vars.set(powershell ? a[1].toLowerCase() : a[1], stripQuotes(expand(a[2]))); return String(seg); }
     return expand(String(seg));
   });
 }
+const fillShellNames = (segs, tool) => expandVariables(segs, tool, true);
 
 // Every git content change is '<git>' here: a move to a remote ref still changes the
 // working tree (check-lock-guard refuses it while a check runs on that tree).
@@ -986,7 +1076,7 @@ function writeTargets(cmd, opts, pathsOf) {
   const records = parseCommand(cmd, opts);
   // 2026-12-12 (Codex re-check PR 109 N14): in Bash a glob character inside quotes or after a backslash is itself
   // (`'hooks/welcom[e].js'` names that file only); it is masked here so no step below reads it as a pattern.
-  const texts = expandVariables(records.map((r) => opts.tool === 'Bash' ? maskQuotedGlobs(r.text) : r.text));
+  const texts = expandVariables(records.map((r) => opts.tool === 'Bash' ? maskQuotedGlobs(r.text) : r.text), opts.tool);
   const out = [];
   records.forEach((rec, i) => {
     for (const p of pathsOf(texts[i])) {
@@ -1108,6 +1198,7 @@ const FAIL_MARKERS = [
   /The build failed\./i,
   // red-proof.mjs proved nothing. Its exit code is lost behind a pipe (`… | tail`), so its own verdict counts.
   /RED-PROOF: (?:NOT PROVED|NOT RED|SETUP|TIMEOUT|REMOTE-DOWN|ENVIRONMENT)\b/,
+  /RED-PROOF: (?:RED CHECK|ROUND) ✗/,   // 2026-12-22: a failed red check or round behind a tail passed by its GREEN line
   /^\s*GREEN ✗/m,
   // One failed test, as each runner lists it: a display tail can keep these lines and cut the summary
   // (2026-11-12, audit H4). vitest/jest ` FAIL  file > case` and `× case`; dotnet `Failed Name [12 ms]`
@@ -1138,6 +1229,7 @@ const PASS_MARKERS = {
   'dotnet-test': [/\bPassed!\s/, /\bFailed:\s+0\b/, /^\s*Test Run Successful\./m],
   'dotnet-build': [/\bBuild succeeded\b/, /^\s*0 Error\(s\)/m],
   'red-proof': [/^\s*GREEN ✓/m],
+  'red-round': [/^RED-PROOF: ROUND ✓/m],
 };
 PASS_MARKERS['js-test'] = [...PASS_MARKERS.vitest, ...PASS_MARKERS.jest, ...PASS_MARKERS['node-test']];
 const ANSI = /\x1b\[[0-9;]*[A-Za-z]/g;
@@ -1370,8 +1462,19 @@ function hiddenVerificationResult(block, entry, hidden) {
       /^(killed|cancelled|canceled)$/.test(t.task?.status || '') || (hidden.realExit && nonZero)) return 'failed';
   if (stillRunning(t, text)) return 'pending';
   if (noTestRan(text)) return 'none';
-  const runners = hidden.runners || [];
-  return runners.length && runners.every((r) => (PASS_MARKERS[r] || []).some((re) => re.test(text))) ? 'passed' : 'none';
+  // 2026-12-22 (Codex second read of 1.6.5): as many pass lines as the command has checks that print such a line; one line
+  // passed two runs of a test tool, also when the other one's lines were cut. The host may give the same output twice: each
+  // copy is counted alone.
+  const runners = hidden.runners || [], all = [...runners, ...(hidden.seen || [])];
+  const copies = [resultText(block, null), t.stdout, t.task?.output].map((s) => String(s || '').replace(ANSI, ''));
+  const lines = (re) => Math.max(...copies.map((s) => (s.match(new RegExp(re.source, re.flags + 'g')) || []).length));
+  // 2026-12-22 (Codex third read of 1.6.5): one Vitest line and one Jest line are no pass of two npm checks, on purpose: one
+  // npm script may run both tools and print both lines, and the other check may have failed or never run behind its filter.
+  // Joined by `&&` with nothing after them, the exit code tells, and both count.
+  return runners.length && runners.every((r) => {
+    const own = PASS_MARKERS[r] || [], needed = all.filter((x) => (PASS_MARKERS[x] || []).some((re) => own.includes(re))).length;
+    return own.length > 0 && Math.max(...own.map(lines)) >= needed;
+  }) ? 'passed' : 'none';
 }
 
 // ---------------------------------------------------------------------------
@@ -1386,29 +1489,67 @@ function hiddenVerificationResult(block, entry, hidden) {
 // the launch and ended before the result, and its tree the same at its start and its end. A proof never
 // makes an evidence receipt: the push guard still needs evidence.mjs.
 // ---------------------------------------------------------------------------
-const GREEN_PASSED = /^\s*GREEN ✓/m;
+const GREEN_PASSED = /^\s*GREEN ✓|^RED-PROOF: ROUND ✓/m;
 const GREEN_FAILED = /^\s*GREEN ✗/m;
+const ROUND_FAILED = /^RED-PROOF: ROUND ✗/m;   // which of its proofs failed, and how, may be cut from the output
 // The proof stopped for a reason that is not the code: nothing it said about green counts.
 const PROOF_STOPPED = /RED-PROOF: (?:SETUP|ENVIRONMENT|TIMEOUT|REMOTE-DOWN|RESTORE FAILED|failed —)/;
 // The host's times and the proof's own clock are the same machine's; a little room for rounding.
 const RUN_SLACK_MS = 2000;
 // What a proof's own lines say about its green run: true (passed), false, or null (no line about it).
 function greenInText(text) {
-  if (GREEN_FAILED.test(text) || PROOF_STOPPED.test(text)) return false;
+  if (GREEN_FAILED.test(text) || PROOF_STOPPED.test(text) || ROUND_FAILED.test(text)) return false;
   return GREEN_PASSED.test(text) ? true : null;
 }
-// A proof's arguments in one comparable form: path separators, Git Bash's /c/ for C:/, and case do not
-// matter. A word the shell changes in another way (`~`, a variable set outside the command) does not match:
-// no record, so no credit, as before.
-function proofWords(words) { return words.map((w) => String(w).replace(/\\/g, '/').replace(/^\/([A-Za-z])(?=\/|$)/, '$1:').toLowerCase()); }
-function proofLaunch(segs, expanded, at) {
+// A proof's arguments in one comparable form. A word the shell changes in another way than the ones below (`~`, a variable
+// set outside the command) does not match: no record, so no credit, as before.
+// 2026-12-22 (Codex second read of 1.6.5): /c/ is C:/ only for words typed in Git Bash on Windows (gitBash), which hands the
+// tool C:/. PowerShell's /c/shop is the folder C:\c\shop, and a record's own argv is never changed.
+// 2026-12-21 (Codex review of 1.6.5, A3), and since 2026-12-22 for a single proof too: a run record keeps red-proof's own
+// argv, which is the typed words on every system, so case is kept (a path on Linux or macOS names another file in another
+// case). Only on Windows: a backslash is a folder separator, and a drive letter's case does not matter.
+function proofWords(words, gitBash) {
+  const win = !!proc && proc.platform === 'win32';
+  return words.map((w) => {
+    const s = gitBash ? String(w).replace(/^\/([A-Za-z])(?=\/|$)/, '$1:') : String(w);
+    return win ? s.replace(/\\/g, '/').replace(/^[a-z](?=:(?:\/|$))/, (d) => d.toUpperCase()) : s;
+  });
+}
+// 2026-12-21 (owner, 1.6.5 item 6): "a proof record PROVED on this exact tree, or a red check passed on it, counts as the
+// passing run of that side's changed tests". One background command ran the page proof and then the server proof (each
+// `node $G/red-proof.mjs … 2>&1 | grep …`); both records say PROVED with green on one unchanged tree, yet a note's fixed
+// line was refused twice for lack of a passing run: a proof counted only as the single check of its command. Now a command
+// whose checks are ALL red-proof runs (nothing else that tests: a vitest or an ssh beside them keeps the old rule) gives
+// each proof's own arguments (`each`); proofsResult reads each one's own record. No `args`, so no single-proof path can
+// take it for one proof. `shown` is false: the result holds more than one proof's lines.
+// 2026-12-21 (Codex review of 1.6.5, A3): `each` keeps the words as typed (proofWords), and `dirs` the folder each proof
+// ran in (the tool's folder and the `cd` steps before it; '' when it cannot be followed), so a record of the same words
+// run in another work tree is never this command's (see proofsResult).
+// 2026-12-22 (Codex second read of 1.6.5): the folder is '' too for a proof that is no plain step (sureSteps). `repos`: the
+// folder each proof's own --repo names, '' when it is not written once and plainly. A single proof has its folder too
+// (`dir`): the record of the same words run in another folder at the same time passed it.
+function proofLaunch(segs, expanded, at, blk, cwd) {
   const checks = segs.map((s, i) => i).filter((i) => segmentIsVerify(segs[i]));
-  if (checks.length !== 1 || checkRunner(segs[checks[0]]) !== 'red-proof') return null;
+  if (!checks.length || !checks.every((i) => /^red-/.test(checkRunner(segs[i])))) return null;
+  const gitBash = blk.name === 'Bash' && !!proc && proc.platform === 'win32';
+  const steps = sureSteps(String(blk.input.command || ''), blk.name, cwd, (seg, i) => checks.includes(i));
+  const dirs = checks.map((i) => (steps[i] && steps[i].sure ? steps[i].dir : ''));
+  const repoOf = (words, dir) => {
+    const own = words.includes('--') ? words.slice(0, words.indexOf('--')) : words, n = own.indexOf('--repo');
+    return n !== -1 && n === own.lastIndexOf('--repo') ? joinFolder(own[n + 1] || '', dir, gitBash) : '';
+  };
+  if (checks.length > 1) {
+    const typed = checks.map((i) => stripRedirects(verificationWords(expanded[i])).slice(2));
+    const repos = typed.map((words, k) => (dirs[k] ? repoOf(words, dirs[k]) : ''));
+    return { each: typed.map((words) => proofWords(words, gitBash)), dirs, repos, at: String(at || ''), shown: false };
+  }
+  const help = maybeHelp(segs[checks[0]], fillShellNames(segs, blk.name)[checks[0]]) ? { maybeHelp: true } : {};
   // shown: the result holds the proof's own lines and nothing else. The proof ends the command, only a `cd`
   // stands before it, and its output goes to no file (2026-11-19; see proofRefusedShown).
   const last = checks[0] === segs.length - 1 && segs.slice(0, checks[0]).every((s) => leadingSegment(s));
   const toFile = tokenize(segs[checks[0]]).some((w) => !/^\d*>&(?:\d+|-)$/.test(w) && /^(?:&>|\d*>>?|<)/.test(w));
-  return { args: proofWords(stripRedirects(verificationWords(expanded[checks[0]])).slice(2)), at: String(at || ''), shown: last && !toFile };
+  const words = stripRedirects(verificationWords(expanded[checks[0]])).slice(2), dir = steps[checks[0]].folder;
+  return { ...help, args: proofWords(words, gitBash), dir, repos: [repoOf(words, dir)], at: String(at || ''), shown: last && !toFile };
 }
 
 // A usage refusal of red-proof (2026-11-19). A mistyped option ended the proof in two seconds with exit 2
@@ -1438,6 +1579,9 @@ function proofRefusedRecord(run) {
 
 // This run's record, or null: one record only, of the same arguments, that started after the launch and
 // ended before the result came (doneAt). No times, no state folder, or two such records: null.
+// 2026-12-21 (Codex review of 1.6.5, A3), and since 2026-12-22 for a single proof too: the record's own folder (run.cwd) must
+// be `dir`, the folder that proof ran in; a record of another folder is not looked at. A folder that is not known ('') finds
+// a record of any folder, and the caller gives it no credit: only its failure counts.
 function proofRunRecord(st, proof, doneAt) {
   const from = Date.parse(proof.at || ''), to = Date.parse(doneAt || '');
   if (!st.proofRuns || !Number.isFinite(from) || !Number.isFinite(to)) return null;
@@ -1451,6 +1595,7 @@ function proofRunRecord(st, proof, doneAt) {
     let run = null;
     try { run = JSON.parse(fs.readFileSync(path.join(st.proofRuns, String(name)), 'utf8')); } catch (e) { continue; }
     if (!run || typeof run !== 'object' || !Array.isArray(run.argv) || JSON.stringify(proofWords(run.argv)) !== want) continue;
+    if (proof.dir && !(typeof run.cwd === 'string' && run.cwd && sameRealPath(run.cwd, proof.dir))) continue;
     const start = Date.parse(run.startedAt || ''), end = Date.parse(run.endedAt || '');
     if (!(start >= from - RUN_SLACK_MS) || !(end >= start) || !(end <= to + RUN_SLACK_MS)) continue;
     found.push(run);
@@ -1462,13 +1607,22 @@ function proofRunRecord(st, proof, doneAt) {
 // green: its green run passed on the tree it launched on. The proof's own lines decide when the result shows
 // them; else its run record. The command's own exit code, when it reached the tool, keeps deciding pass or
 // fail; behind `; echo` (outcome 'none') the record's exit code does: 0 passed, any other failed.
+// 2026-12-23 (last read of 1.6.5): a passing round of repository B, run from A, passed A's edits: only a command of several
+// proofs was asked where the edits are. A single proof and a round are asked too (ranOnTheEdits): a pass elsewhere, or at a
+// place that is not known, gives no credit (elsewhere: it still ends an earlier failure of the same proof, see settleCheck).
 function proofResult(st, rec, blk, entry, outcome) {
+  const r = proofSaid(st, rec, blk, entry, outcome);
+  if (Array.isArray(rec.proof.each) || !(r.outcome === 'passed' || r.green) || ranOnTheEdits(st, rec)) return r;
+  return { ...r, outcome: r.outcome === 'passed' ? 'none' : r.outcome, green: false, elsewhere: r.outcome === 'passed' };
+}
+function proofSaid(st, rec, blk, entry, outcome) {
   const t = entry.toolUseResult || {};
   if (outcome === 'pending') return { outcome, green: false };
   // 2026-12-12 (Codex review PR 109 F24): a proof stopped before its result proved nothing: it is owed again (a real
   // failure for the stop gate), not a proof red on purpose.
   if (runStopped(t)) return { outcome, green: false, realFailure: true };
   const text = resultText(blk, entry).replace(ANSI, '');
+  if (Array.isArray(rec.proof.each)) return proofsResult(st, rec, entry, outcome, text);
   const said = greenInText(text);
   if (said !== null) {
     const exit = rec.hidden ? undefined : (t.task?.exitCode ?? t.exitCode ?? t.exit_code ?? (/^Exit code (-?\d+)/m.exec(text) || [])[1]);
@@ -1481,15 +1635,84 @@ function proofResult(st, rec, blk, entry, outcome) {
   // A usage refusal that ran nothing is no result (2026-11-19).
   if (proofRefusedShown(rec, t, text)) return { outcome: 'none', green: false };
   const run = proofRunRecord(st, rec.proof, entry.timestamp);
-  if (!run) return { outcome, green: false };
+  if (!run) return { outcome: outcome === 'passed' && rec.proof.maybeHelp ? 'none' : outcome, green: false };
   // The same refusal with its lines in a file: the record decides only where the result gave no line of the
   // proof's own (outcome 'none'), or showed its exit code 2 and no other failure.
   if (proofRefusedRecord(run) && (outcome === 'none' || proofExitTwo(rec, t, text))) return { outcome: 'none', green: false };
   const sameTree = /^[0-9a-f]{40,64}$/i.test(String(run.treeStart || '')) && run.treeStart === run.treeEnd;
-  const green = run.green === 'passed' && (run.exit === 0 || run.exit === 1) && sameTree;
+  const green = !!rec.proof.dir && run.green === 'passed' && (run.exit === 0 || run.exit === 1) && sameTree;   // its folder is known (proofRunRecord)
   const realFailure = run.green === 'failed' || PROOF_STOPPED.test(String(run.verdict || ''));
   if (outcome !== 'none') return { outcome, green, realFailure };
   return { outcome: run.exit === 0 ? (green ? 'passed' : 'none') : 'failed', green, realFailure };
+}
+
+// 2026-12-21 (owner, 1.6.5 item 6; see proofLaunch): a command of several proofs. A result that shows no failure (behind
+// `| grep` or `> file`, or with exit code 0; see 2026-12-22 below) is a pass when
+// EVERY proof of the command has its own record (proofRunRecord: its arguments, run between this launch and this result)
+// that says it was proved: PROVED or a passed red check (RED CHECK ✓), exit 0, its green run passed, the same tree at its
+// start and its end, and not a part run (--changed-since). Anything else gives no credit: a failure the command
+// itself showed stays, a missing, failed, refused or part record credits nothing, a stop line in the result credits
+// nothing, and no green credit or meant-to-fail mark is given. The pass is placed at the command's last proof: a code edit
+// after it still needs a run after it.
+const PROOF_PASSED_VERDICT = /^RED-PROOF: (?:PROVED|RED CHECK|ROUND) ✓/;   // ROUND: its own record since 2026-12-22 (red-proof.mjs runRound)
+function proofProved(run) {
+  return !!run && run.exit === 0 && run.green === 'passed' && run.partial !== true && PROOF_PASSED_VERDICT.test(String(run.verdict || '')) &&
+    /^[0-9a-f]{40,64}$/i.test(String(run.treeStart || '')) && run.treeStart === run.treeEnd;
+}
+// 2026-12-21 (Codex review of 1.6.5, A1-A3): only the plain certain case counts, anything else credits nothing. Each proof
+// is typed once (A2: two equal proofs, one run, were two passes); each record was run in that proof's own folder with the
+// words as typed (A3: a run of another work tree in the same minutes counted); and every record names ONE tree (A1: the
+// page proof on one tree and the server proof on another closed a note together). The scan cannot know the work tree's
+// tree when the result came; the pass sits at the command's launch, so an edit after it still needs a run after it.
+// 2026-12-22 (Codex second read of 1.6.5): the records alone pass such a command, a worker's too. Its lines never do (two
+// GREEN lines were one proof's line printed twice, or two proofs on two trees), and its exit code never does. Each proof is
+// a plain step (sureSteps), and all of them ran on the work tree the session's code edits are in (editsAreIn). A failure
+// that shows stays a failure.
+function proofsResult(st, rec, entry, outcome, text) {
+  const { each, dirs, repos } = rec.proof;
+  const same = { outcome: outcome === 'passed' ? 'none' : outcome, green: false, realFailure: false };
+  if (same.outcome !== 'none' || GREEN_FAILED.test(text) || PROOF_STOPPED.test(text)) return same;
+  if (each.some((args) => !args.length) || dirs.some((d) => !d) || repos.some((d) => !d)) return same;
+  if (new Set(each.map((args) => JSON.stringify(args))).size !== each.length) return same;
+  const runs = each.map((args, i) => proofRunRecord(st, { args, dir: dirs[i], at: rec.proof.at }, entry.timestamp));
+  if (!runs.every(proofProved) || runs.some((run) => run.treeStart !== runs[0].treeStart) || !ranOnTheEdits(st, rec)) return same;
+  return { outcome: 'passed', green: false, realFailure: false };
+}
+// Whether every proof of the command names one repository, by its own --repo, and the code edits it would pass are in it.
+function ranOnTheEdits(st, rec) {
+  const tops = (rec.proof.repos || []).map((d) => (d ? workTreeOf(d) : ''));
+  return !!tops[0] && tops[0] !== OUTSIDE && tops.every((top) => top && sameRealPath(top, tops[0])) && editsAreIn(st.res, tops[0], rec.verifySeq);
+}
+// The work tree that holds a folder: the nearest folder at or above it with a .git entry; OUTSIDE when the folder is there
+// and none above it has one; '' when that cannot be known.
+// 2026-12-22 (Codex third read of 1.6.5): from the real folder. An edit through a folder link inside A that leads into B
+// was an edit of A, and A's tests passed it. A folder that is gone cannot say where it led: ''.
+const OUTSIDE = '<outside>';
+function workTreeOf(dir) {
+  try {
+    for (let d = fs.realpathSync.native(path.resolve(String(dir))); ; d = path.dirname(d)) {
+      if (fs.existsSync(path.join(d, '.git'))) return d;
+      if (d === path.dirname(d)) return OUTSIDE;
+    }
+  } catch (e) { return ''; }
+}
+// A file's real place (a file may be a link too); as written when it is gone.
+function realFile(file) { try { return fs.realpathSync.native(file); } catch (e) { return file; } }
+// Whether the code edits before `upto` that wait for a test run (all since the last passing one; when none waits, the newest
+// one) are in the work tree `top`. A file outside every repository (a break plan in the notes folder) is no code under
+// review. An edit whose place cannot be known, or one dropped from the list, gives false.
+function editsAreIn(res, top, upto) {
+  if (res.editPathsCut > res.lastVerify) return false;
+  const placed = res.editPaths.filter((e) => e.seq < upto).map((e) => {
+    const nameless = /^<[a-z-]+>$/.test(e.path);   // a git move or a script's write: judged by the folder it ran in
+    const at = nameless ? e.dir : joinFolder(e.path, e.dir, e.gitBash === true);   // /c/ is C:/ only where Git Bash wrote it
+    const tree = !at || /[$`]/.test(at) ? '' : workTreeOf(nameless ? at : path.dirname(realFile(at)));
+    return { due: e.seq > res.lastVerify, seq: e.seq, tree: nameless && tree === OUTSIDE ? '' : tree };
+  });
+  if (placed.some((e) => e.due && !e.tree)) return false;
+  const inside = placed.filter((e) => e.tree && e.tree !== OUTSIDE).sort((a, b) => a.seq - b.seq);
+  const due = inside.filter((e) => e.due);
+  return (due.length ? due : inside.slice(-1)).every((e) => sameRealPath(e.tree, top));
 }
 
 // A run the user or the host stopped (interrupted, or its background task killed or cancelled).
@@ -1534,6 +1757,14 @@ function samePath(a, b, msys = false) {
   };
   return norm(a) === norm(b);
 }
+// The same place on disk, also when one of the two names it through a link or a Windows short name (2026-12-22, Codex
+// review of 1.6.5, A3): a tool's own folder (process.cwd()) is the real one on macOS and Linux, while the command may have
+// typed a link to it. A path that is not there, or a network path (never asked), is compared as text only.
+function sameRealPath(a, b) {
+  if (samePath(a, b)) return true;
+  if ([a, b].some((p) => !path.isAbsolute(String(p || '')) || /^[\\/]{2}/.test(String(p)))) return false;
+  try { return samePath(fs.realpathSync.native(String(a)), fs.realpathSync.native(String(b))); } catch (e) { return false; }
+}
 // The word must name the script itself: no `~`, no `$` and no relative path. Review 2026-12-10 (Codex, note 11): a `%`
 // that is part of the real folder's name may be written: Bash and PowerShell read `%` as plain text. A `$` is refused
 // even when the folder's name holds one: outside single quotes both shells put a variable's value there, so another
@@ -1573,6 +1804,63 @@ const isLeadingName = (seg) => { const m = LEADING_NAME.exec(String(seg)); retur
 function leadingSegment(seg) {
   const s = String(seg);
   return LEADING_CD.test(s) || isLeadingName(s);
+}
+// 2026-12-22 (Codex second read of 1.6.5): the steps of a command, each { raw, seg, dir, op, sure, maybe }: raw as typed, seg
+// with the names set before it filled in, dir the folder it runs in, op the list operator after it. `true || cd /other` moved
+// the scanner to a folder the shell never entered, and `true || cat <report>` read a file it never showed. A step is sure
+// only while every step before it is a plain one: a `cd` to a folder that is there, a name set to plain text, words printed,
+// a step `known` names, or a display it is piped into. `||`, `&` and any other step (`if`, `exit`, a `{`, a comment) end
+// that. maybe: the step runs only when a step before it that may fail (after `&&`) did not; a `cd` or a name there holds only
+// for the rest of its own `&&` list. 2026-12-22 (Codex third read of 1.6.5): any step may fail but a `cd` to a folder that is
+// there, a plain name and an `echo` that writes to no file (`printf x > /gone/f && cd /other`). byExit: a `maybe` step
+// certainly ran when the command ended with exit code 0: its `&&` list is the last one, with no `||` or `&`.
+// folder: the folder a step that did run was in, for one proof whose own record says it ran: another program
+// before it (`mkdir`, `git`) cannot move the shell, so only a doubt about a `cd` empties it: one after `||`, in a pipe, a
+// group or an `if`, a `popd`, text the shell runs (`eval`, `source`), or one that may have failed or been skipped when the
+// `&&` list it stood in is over.
+const PLAIN_SET = /^\s*(?:export\s+)?([A-Za-z_]\w*)=(?:"[^"`]*"|'[^']*'|[\w./:\\~@%+,${}-]*)\s*$/;
+const PLAIN_SET_POWERSHELL = /^\s*\$([A-Za-z_]\w*)\s*=\s*(?:"[^"`]*"|'[^']*')\s*$/;
+const SAYS = /^\s*(?:echo|printf|Write-Host|Write-Output)(?:\s|$)/i;
+const MOVES_SHELL = /(?:^|[\s({!])(?:cd|chdir|sl|Set-Location|pushd|popd|Push-Location|Pop-Location|source|eval|iex|Invoke-Expression)(?:\s|$)|^\s*\.\s|\.ps1\b/i;
+const ECHOES = /^\s*(?:echo|Write-Host|Write-Output)(?:\s|$)/i;
+function sureSteps(command, tool, cwd, known) {
+  const raw = splitSegments(command), full = fillShellNames(raw, tool), ops = segmentOps(command);
+  const gitBash = tool === 'Bash' && !!proc && proc.platform === 'win32';
+  const isFolder = (d) => { try { return fs.statSync(d).isDirectory(); } catch (e) { return false; } };
+  // segmentOps names the newline of a line that ends in `&&`; the step after it still hangs on the one before.
+  const andLine = /&&[^\S\n]*\n/.test(command), joins = (op) => op === '&&' || (op === '\n' && andLine);
+  let dir = joinFolder(String(cwd || ''), '', gitBash), sure = !!ops, maybe = false;
+  const or = ops ? afterOr(command, ops) : [];
+  let folder = ops ? dir : '', mayStop = false, doubt = false;   // of this `&&` list: a step may have failed; its cd may not have run
+  let loose = false;   // a `cd` or a name of this `&&` list may not have run: nothing after the list is sure
+  let list = raw.length - 1;   // where the last `&&` list starts
+  while (ops && list > 0 && /^(?:&&|\|)$/.test(ops[list - 1].op)) list--;
+  const lastCounts = !!ops && ops.length > 0 && tool === 'Bash' && !andLine && ops[ops.length - 1].op !== '&' && !(list && ops[list - 1].op === '||');
+  return full.map((seg, i) => {
+    const before = ops && i ? ops[i - 1].op : '', op = ops ? ops[i].op : '';
+    if (before === '||' || before === '&') sure = false;
+    if (before === ';' || (before === '\n' && !joins(before))) { if (loose) sure = false; maybe = loose = false; }
+    if (!joins(before) && before !== '|') { if (doubt) folder = ''; mayStop = doubt = false; }
+    const step = { raw: raw[i], seg, dir, op, folder, sure: false, maybe, byExit: lastCounts && i >= list };
+    const isCd = LEADING_CD.test(seg), set = (tool === 'Bash' ? PLAIN_SET : PLAIN_SET_POWERSHELL).exec(raw[i]);
+    const plain = !/`|[$<>]\(/.test(raw[i]);   // nothing else runs in its words
+    const mayFail = before === '|' || known(seg, i) || !(isCd || (plain && (set || (ECHOES.test(seg) && !/[<>]/.test(blankQuoted(raw[i]))))));
+    if (isCd) {
+      folder = !ops || or[i] || [before, op].includes('|') || op === '&' ? '' : joinFolder(tokenize(seg).pop() || '', folder, gitBash);
+      doubt = doubt || mayStop || !isFolder(folder);
+    } else if (MOVES_SHELL.test(seg)) folder = '';
+    else mayStop = mayStop || mayFail;
+    if (before === '|') sure = sure && isDisplaySegment(seg);
+    else if (known(seg, i)) step.sure = sure && op !== '&';
+    else {
+      if (isCd) { dir = joinFolder(tokenize(seg).pop() || '', dir, gitBash); sure = sure && isFolder(dir); }
+      else sure = sure && plain && (set ? !MOVES_A_PROGRAM.test(set[1]) : SAYS.test(seg));
+      if (maybe && (isCd || set)) { if (andLine) sure = false; else loose = true; }
+      if (op === '|') sure = false;
+    }
+    if (joins(op) && mayFail) maybe = true;
+    return step;
+  });
 }
 function evidenceRun(segs, msys = false) {
   const at = segs.findIndex((s) => isEvidenceCommand(s, msys));
@@ -2685,12 +2973,13 @@ function newScanState() {
     closedBy: [],              // notes closed by a dialog answer: { n, id } (see applyOutcome)
     cwd: '',                   // the session's folder, from its newest entry (the owner's switch is read there)
     // This session's background jobs (2026-12-09, sanad-last-5 item 1; see noteJobCall).
-    jobCalls: new Map(),       // tool_use id of a shell command launched in the background -> { command, desc, seq, at }
-    jobs: new Map(),           // task id -> { id, command, desc, file, targets, seq, at, endSeq }
-    jobReads: new Map(),       // tool_use id of a foreground call that names a job -> [task ids]
+    jobCalls: new Map(),       // tool_use id of a shell command launched in the background -> { command, reports, desc, seq, at }
+    jobs: new Map(),           // task id -> { id, command, desc, file, targets, reports, seq, at, endSeq }
+    jobReads: new Map(),       // tool_use id of a foreground call that names a job or shows its report -> [{ id, byExit, proof }]
+    helperLaunches: new Map(), // '<helper file>\n<tool_use id>' of a worker's check -> the seq of its launch (see creditHelperEdit)
   };
 }
-const STATE_MAPS = ['pending', 'background', 'verificationStates', 'providerStates', 'reviewerCalls', 'reviewerAgents', 'reviewerAt', 'helperCalls', 'helpersRunning', 'helperEditAt', 'stopCalls', 'helperPending', 'expertCalls', 'expertAgents', 'askCalls', 'seatCalls', 'reportPaths', 'jobCalls', 'jobs', 'jobReads'];
+const STATE_MAPS = ['pending', 'background', 'verificationStates', 'providerStates', 'reviewerCalls', 'reviewerAgents', 'reviewerAt', 'helperCalls', 'helpersRunning', 'helperEditAt', 'stopCalls', 'helperPending', 'expertCalls', 'expertAgents', 'askCalls', 'seatCalls', 'reportPaths', 'jobCalls', 'jobs', 'jobReads', 'helperLaunches'];
 const STATE_LISTS = ['reviews', 'retirements', 'probes', 'passes', 'remoteCheckouts', 'syncMoves', 'helperEdits', 'noteSeqs', 'editSeqs', 'scriptWrites', 'changeSeqs', 'refutable', 'verdictLaunch', 'noteSeats', 'noteClasses', 'restates', 'reportKeys', 'userWords', 'decisions', 'sameAs', 'closedBy'];
 function saveState(st) {
   const o = { ...st, finishedUncollected: [...st.finishedUncollected] };
@@ -2740,7 +3029,7 @@ function fillToolRecord(rec, blk, entry, seq, editsOnly = false) {
     if (evidenceCall) { rec.evidence = true; rec.verifySeq = seq + 0.001; if (evidenceCall.decorated) { rec.evidenceDecorated = true; rec.evidenceSpec = evidenceCall.spec; rec.evidenceDir = evidenceCall.dir || String(blk.input.cwd || blk.input.workdir || entry.cwd || ''); } }
     else if (roundRun(segs, inGitBash)) { rec.evidence = true; rec.round = true; rec.verifySeq = seq + 0.001; }
   }
-  const expanded = expandVariables(segs);
+  const expanded = expandVariables(segs, blk.name);
   // A red-proof bundle (`git stash push; <test>; git stash pop`) restores
   // the code it set aside, so its stash steps are not a net change; its
   // own failure accounting (setup/cleanup markers) still applies.
@@ -2769,12 +3058,14 @@ function fillToolRecord(rec, blk, entry, seq, editsOnly = false) {
   // (popd, `cd` alone). A GIT_* variable set in the command can point git elsewhere: no sync in it then.
   const gitBash = blk.name === 'Bash' && !!proc && proc.platform === 'win32';
   let syncDir = joinFolder(cdDir, '', gitBash);
+  // 2026-12-22 (Codex second read of 1.6.5): nor after a `cd` that runs only when a step before it failed (afterOr).
+  const stepOps = segmentOps(String(blk.input.command || '')), skipped = stepOps ? afterOr(String(blk.input.command || ''), stepOps) : [];
   const heredocAt = heredocWriteSegment(segs, String(blk.input.command || ''), cdDir);   // an interpreter fed a heredoc that writes (2026-11-18)
   const gitEnv = segs.some((s) => /(?:^|[\s;&|(])(?:export\s+|set\s+|\$env:)?GIT_[A-Za-z_]+\s*=/i.test(String(s)));
   for (let i = 0; i < segs.length; i++) {
     const frac = seq + (i + 1) / 1000;
     const cd = /^\s*(?:cd|Set-Location|pushd)\s+(?:\/d\s+)?("[^"]+"|'[^']+'|[^\s;&|]+)\s*$/i.exec(String(expanded[i]));
-    if (cd) { cdDir = stripQuotes(cd[1]); syncDir = joinFolder(cd[1], syncDir, gitBash); }
+    if (cd) { cdDir = stripQuotes(cd[1]); syncDir = skipped[i] ? '' : joinFolder(cd[1], syncDir, gitBash); }
     else if (/^\s*\(?\s*(?:cd|chdir|sl|Set-Location|pushd|popd|Push-Location|Pop-Location)(?:\s|$)/i.test(String(expanded[i]))) syncDir = '';
     if (segmentIsVerify(segs[i])) { rec.verifySeq = frac; rec.verifyDir = syncDir; }   // verifyDir: the stop gate's git judge (2026-12-08)
     if (!editsOnly && segs.length === 1 && segmentIsProvider(segs[i])) rec.providerSeq = frac;
@@ -2801,7 +3092,8 @@ function fillToolRecord(rec, blk, entry, seq, editsOnly = false) {
       // Round 4 (Codex 7): a doubt widens, never drops: main's folder (its -C, else the command's) is kept beside it.
       const mainDir = moveDir ? '' : dashC ? joinFolder(dashC[1], syncDir, gitBash) : syncDir;
       for (const p of paths) {
-        rec.edits.push({ seq: frac, path: p, dir: GIT_CHANGE.test(p) ? moveDir : syncDir });
+        // gitBash (2026-12-22): this /c/… path names C:/… (editsAreIn); the same text from PowerShell or the Edit tool does not.
+        rec.edits.push({ seq: frac, path: p, dir: GIT_CHANGE.test(p) ? moveDir : syncDir, ...(gitBash && /^\/[A-Za-z]\//.test(stripQuotes(p)) ? { gitBash } : {}) });
         if (GIT_CHANGE.test(p) && mainDir) rec.edits.push({ seq: frac, path: p, dir: mainDir });
       }
       rec.editSeq = frac; rec.editPath = paths[0];
@@ -2825,9 +3117,18 @@ function fillToolRecord(rec, blk, entry, seq, editsOnly = false) {
   if (!editsOnly && rec.verifySeq !== -1 && !rec.evidence) {
     const hidden = hiddenCheckRunners(String(blk.input.command || ''));
     if (hidden) rec.hidden = hidden;
-    // A red-proof run, the only check of its command: its arguments and launch time find its run record.
-    const proof = proofLaunch(segs, expanded, entry.timestamp);
+    // A red-proof run, the only check of its command, or several with no other check (1.6.5 item 6): their arguments
+    // and launch time find their run records.
+    const proof = proofLaunch(segs, expanded, entry.timestamp, blk, String(blk.input.cwd || blk.input.workdir || entry.cwd || ''));
     if (proof) rec.proof = proof;
+    // 2026-12-22 (Codex second read of 1.6.5): a proof this record holds none for (over ssh, a note's red run, beside another
+    // check). maybeHelp: a check that may be a help call, on another machine too. severalProofs: one proof's line would pass
+    // the other, and no run record can tell here.
+    else {
+      const filled = fillShellNames(segs, blk.name);
+      if (segs.some((s, i) => segmentIsVerify(s) && maybeHelp(s, filled[i]))) rec.maybeHelp = true;
+      if ((hidden && proofCount(segs) > 1) || (rec.maybeHelp && Math.max(proofCount(segs), segs.filter(segmentIsVerify).length) > 1)) rec.severalProofs = true;
+    }
   }
 }
 // edits: every path written, with its folder (see keepEditPath); at: the launch entry's time; verifyDir: the folder a
@@ -2924,7 +3225,7 @@ function feedLine(st, l) {
       st.seq++;
       // A job of this session ended: its result is still unread until a later call reads it (see noteJobCall).
       const job = st.jobs.get(note.id);
-      if (job && job.endSeq === -1 && !/^(?:running|pending|in_progress)$/i.test(String(note.status || ''))) job.endSeq = st.seq;
+      if (job && job.endSeq === -1 && !/^(?:running|pending|in_progress)$/i.test(String(note.status || ''))) { job.endSeq = st.seq; job.endAt = String(entry.timestamp || ''); job.stopped = !/^(?:completed|failed)$/i.test(String(note.status || '')); }
       if (st.background.has(note.id) && (note.status !== 'completed' || note.exitCode !== undefined)) {
         let output = '';
         try { output = note.file ? fs.readFileSync(note.file, 'utf8') : ''; } catch (e) { output = ''; }
@@ -3144,7 +3445,7 @@ function cancel(st, id) {
 // owner typed. The stop gate refuses such a stop inside a Sanad task (stop-gate.js, SG-WAIT); this keeps what it needs:
 // a shell command launched in the background, once its launch result names its task id (and its output file).
 // A job is open while it runs, and after its finish notice until a later foreground call reads it: a call that names its
-// id, its output file or a file its command wrote to. A foreground call that shows the end itself closes a running job
+// id, its output file or a file its command wrote to, or one that shows its tool's own report (jobReports). A foreground call that shows the end itself closes a running job
 // too: the host's `[exited with code N]` line or wait-job.mjs's `JOB ENDED` line from its output file, or a stop.
 // A job is never closed by a guess: no notice keeps it open.
 // 2026-12-10 (owner, plugin PR, Part 2): the install's background check and its answer lines went with the installer.
@@ -3171,10 +3472,136 @@ function jobTargets(command) {
   }
   return out;
 }
+// 2026-12-22 (owner, 1.6.5): "The stop gate says 'a background job ended and its result is unread' when the result was read
+// from the file the tool itself writes ... Reading the report file of a known Sanad tool counts as reading that job. An
+// ended job whose output is really unread still holds the stop." The report files of a job, [] for anything but the plain
+// certain case: the command's last step is this plugin's own script (isOwnScript), only a `cd` or a name comes before it,
+// nothing comes after it, every option is written out (no variable, no substitution), and the path is absolute.
+//   promises.mjs run --notes <dir>   <dir>/promise-breaker.md and its receipt <dir>/promise-breaker-receipt.json
+//   red-proof.mjs --log <file>       <file>: every line the proof said, its verdict too
+// No report of its own at a place the command names, so none here: pre-review.mjs (a failed check's log has a new name each
+// time), evidence.mjs (its run folder is named in its output), note-check.mjs --red and red-proof.mjs --round (their
+// verdict is only in their output, not in the logs beside it).
+function jobReports(command, tool) {
+  const segs = splitSegments(String(command || ''));
+  const last = segs.length - 1;
+  if (last < 0 || segs.slice(0, last).some((s) => !leadingSegment(s))) return [];
+  const words = stripRedirects(tokenize(segs[last]));
+  if (!/^node(?:\.exe)?$/i.test((words[0] || '').split(/[\\/]/).pop())) return [];
+  const own = (name) => isOwnScript(words[1], path.join('skills', 'gate', 'scripts', name), tool === 'Bash');
+  const certain = (list) => list.every((w) => !/[$`]/.test(w));
+  if (own('promises.mjs')) {
+    const opts = words.slice(3), given = new Map();
+    if (words[2] !== 'run' || opts.length % 2 || !certain(opts)) return [];
+    for (let i = 0; i < opts.length; i += 2) {
+      if (!/^--(?:notes|repo|base|engine)$/.test(opts[i]) || given.has(opts[i]) || !opts[i + 1] || opts[i + 1].startsWith('-')) return [];
+      given.set(opts[i], opts[i + 1]);
+    }
+    const dir = literalPath(given.get('--notes'), tool);
+    return dir && given.has('--repo') && given.has('--base') ? ['promise-breaker.md', 'promise-breaker-receipt.json'].map((f) => dir.replace(/[\\/]+$/, '') + '/' + f) : [];
+  }
+  if (own('red-proof.mjs')) {
+    const dash = words.indexOf('--'), opts = words.slice(2, dash);
+    if (dash === -1 || !certain(opts) || opts.filter((w) => w === '--log').length !== 1 ||
+        opts.some((w) => /^(?:-h|--(?:help|round|check-plan|plan|warm|restore|drop-copies))$/.test(w))) return [];
+    const log = literalPath(opts[opts.indexOf('--log') + 1], tool);
+    return log ? [log] : [];
+  }
+  return [];
+}
+// An absolute path of this PC the shell passes on as it is written, else ''. A network path is never one.
+function literalPath(word, tool) {
+  const win = !!proc && proc.platform === 'win32';
+  let s = String(word || '');
+  if (!s || /[$`*?{}[\]~"'<>|]/.test(s) || (tool === 'Bash' && s.includes('\\'))) return '';
+  if (win && tool === 'Bash') s = s.replace(/^\/([A-Za-z])(?=\/)/, '$1:');
+  return (win ? /^[A-Za-z]:[\\/]/ : /^\/(?!\/)/).test(s) ? s : '';
+}
+// 2026-12-23 (last read of 1.6.5): `cat first.txt && head -n 0 <report>` showed nothing of the report, and its job counted as
+// read. mayShowNothing: a count of a show step that is no plain number above zero (`-n 0`, `-0`, `-Tail:0`, `$N`).
+// showsReport: the result holds a line of the report; its short lines (`{`, `---`) stand in any file.
+function mayShowNothing(words) {
+  return words.slice(1).some((w) => /^(?:[-+]|\d[\da-z]*$|\$\w+$|\$\{\w+\}$|\$?\()/i.test(w) &&
+    !/^(?:[-+]?[1-9]\d*|-[nc]\+?[1-9]\d*|-[a-z]+|--[a-z-]*|--(?:lines|bytes)=\+?[1-9]\d*)$/i.test(w));
+}
+function showsReport(file, text) {
+  let lines;
+  try { lines = fs.readFileSync(file, 'utf8').split(/\r?\n/).map((l) => l.trim()).filter(Boolean); } catch (e) { return false; }
+  const long = lines.filter((l) => l.length >= 12);
+  return (long.length ? long : lines).some((l) => text.includes(l));
+}
+// The files a foreground call shows: the Read tool's file, or each file a shell command shows (SHOW_FILE) on its output,
+// a relative name in the folder the command moved to. A file it only names, or sends to another file, is not shown.
+// 2026-12-22 (Codex second read of 1.6.5): only a step that surely ran (sureSteps), with nothing piped after it. A name the
+// command sets has the value it had at that step (`N=/old; cat "$N/…"; N=/new` reads /old), and none in single quotes.
+// Each { file, byExit }: byExit, shown only if the command ends with exit code 0 (2026-12-22: `cat <report> && cat <report 2>`
+// left the second one unread).
+function filesShown(blk, entry) {
+  if (blk.name === 'Read') return typeof blk.input.file_path === 'string' ? [{ file: blk.input.file_path, byExit: false }] : [];
+  if (!SHELL_TOOLS.has(blk.name)) return [];
+  const gitBash = blk.name === 'Bash' && !!proc && proc.platform === 'win32';
+  const shows = blk.name === 'Bash' ? /^\s*(?:cat|head|tail|more|less)\s/ : SHOW_FILE;
+  const out = [];
+  for (const { raw, seg, dir, op, sure, maybe, byExit } of sureSteps(String(blk.input.command || ''), blk.name, blk.input.cwd || blk.input.workdir || (entry && entry.cwd), (s) => shows.test(s))) {
+    const words = tokenize(seg);
+    if (!sure || (maybe && !byExit) || op === '|' || /'[^']*\$[^']*'/.test(raw) || words.some((w) => /^[&*1]?>/.test(w)) || mayShowNothing(words)) continue;
+    for (const w of stripRedirects(words).slice(1)) { const file = w.startsWith('-') ? '' : joinFolder(w, dir, gitBash); if (file) out.push({ file, byExit: maybe }); }
+  }
+  return out;
+}
+// The job wrote this report: the file's last change lies between the job's launch and its end ('file'), and no other job that
+// ran beside it writes the same file (addJob). A run its tool refused leaves an earlier run's report in place, and says why
+// only in its output, which is then still unread; so does a run that was stopped ('' for both).
+// 2026-12-22 (Codex third read of 1.6.5): 'text': the file changed after the job ended, or is gone, so its time says nothing
+// about the read: a second promise check in one turn made the first one's report, read long before, count as unread. Then
+// the words that were read decide (textIsOf), unless a later run of the same report had started before the read (replaced).
+function reportProof(job, file) {
+  const from = Date.parse(job.at || ''), to = Date.parse(job.endAt || '');
+  if (job.stopped || job.shared || !Number.isFinite(from) || !Number.isFinite(to)) return '';
+  let ms = Infinity;
+  try { ms = fs.statSync(file).mtimeMs; } catch (e) { /* gone: as changed later */ }
+  return ms < from ? '' : ms <= to ? 'file' : job.replaced ? '' : 'text';
+}
+// Whether a report's words, as the call showed them, are of this job's own run: every mark in them fits it, and there is one.
+// A proof's log and a promise receipt say when they were written; a promise report names the tree it read, and the job's own
+// output (its last line: no refusal) names the same one.
+function textIsOf(job, text) {
+  const from = Date.parse(job.at || ''), to = Date.parse(job.endAt || '');
+  const times = [...text.matchAll(/RED-PROOF-LOG: tree [^\n]*? at (\S+)|"at": "([^"\n]+)"/g)].map((m) => Date.parse(m[1] || m[2]));
+  const trees = [...text.matchAll(/PROMISES TREE: ([0-9a-f]{40,64})\b/g)].map((m) => m[1]);
+  let own = '';
+  if (trees.length) { try { own = (/^PROMISE BREAKER: (?:held|broken) on tree ([0-9a-f]{40,64}) \(exit 0\)/m.exec(fs.readFileSync(job.file, 'utf8')) || [])[1] || ''; } catch (e) { /* its output is gone */ } }
+  return times.length + trees.length > 0 && times.every((t) => t >= from && t <= to) && trees.every((t) => t === own);
+}
+// The command ended with exit code 0. The host may give another code as no error, with its meaning beside it.
+function endedZero(blk, t) {
+  const exit = t.exitCode ?? t.exit_code;
+  return blk.is_error !== true && t.interrupted !== true && !t.returnCodeInterpretation && !(t.backgroundTaskId || t.background_task_id) && (exit === undefined || exit === null || Number(exit) === 0);
+}
+// Two names of one report, also before the file is there (its folder is then compared).
+function sameReport(a, b) {
+  return sameRealPath(a, b) || (path.basename(a) === path.basename(b) && sameRealPath(path.dirname(a), path.dirname(b)));
+}
 function addJob(st, job) {
   st.jobs.delete(job.id);
+  // 2026-12-22 (Codex second read of 1.6.5): two promise checks on one notes folder at once; reading the second one's report
+  // cleared both. The file cannot say whose it is, so each such job is read by its own output only.
+  for (const other of st.jobs.values()) {
+    const beside = other.endSeq === -1 || !(Date.parse(job.at || '') > Date.parse(other.endAt || ''));
+    if (!job.reports.some((a) => (other.reports || []).some((b) => sameReport(a, b)))) continue;
+    if (beside) { other.shared = true; job.shared = true; } else other.replaced = true;
+  }
   st.jobs.set(job.id, job);
   while (st.jobs.size > JOBS_KEPT) st.jobs.delete(st.jobs.keys().next().value);
+}
+// 2026-12-22 (Codex second read of 1.6.5): a command without its steps that read nothing for certain: one that runs only when
+// a step before it failed (`true || cat <job output>`), one that only prints words or sets a name (withOwnVariables fills the
+// name in where it is used), one that may show no line (`head -n 0`, 2026-12-23), and a comment. The rest is kept as typed.
+function withoutSkipped(command) {
+  const ops = segmentOps(command);
+  if (!ops) return command;
+  const or = afterOr(command, ops), idle = (s) => s.startsWith('#') || (SHOW_FILE.test(s) && mayShowNothing(tokenize(s))) || ((SAYS.test(s) || PLAIN_SET.test(s)) && !/`|[$<]\(/.test(s));
+  return ops.reduce((c, { text }, i) => (or[i] || idle(text) ? c.replace(text, () => ' ') : c), command);
 }
 // A tool call: a background launch is kept until its result names the task; a foreground call that names an open job is
 // kept until its result says whether it read it.
@@ -3182,16 +3609,30 @@ function noteJobCall(st, blk, seq, entry) {
   const command = SHELL_TOOLS.has(blk.name) ? String(blk.input.command || '') : '';
   if (SHELL_TOOLS.has(blk.name) && blk.input.run_in_background === true) {
     if (SERVICE_RE.test(command)) return;   // a server, a link or a log follower is meant to keep running: no job
-    st.jobCalls.set(blk.id, { command: String(blk.input.command || ''), desc: String(blk.input.description || ''), seq, at: String(entry.timestamp || '') });
+    st.jobCalls.set(blk.id, { command: String(blk.input.command || ''), reports: jobReports(command, blk.name), desc: String(blk.input.description || ''), seq, at: String(entry.timestamp || '') });
     return;
   }
   if (!st.jobs.size || blk.input.run_in_background === true) return;
   let text = '';
-  try { text = jobKey(JSON.stringify(blk.input)); } catch (e) { return; }
   // A shell call that names a file through a variable it sets itself (`H=C:/notes; cat $H/review.md`) names that file.
-  if (SHELL_TOOLS.has(blk.name)) text += '\n' + jobKey(withOwnVariables(String(blk.input.command || '')));
-  const named = [...st.jobs.values()].filter((j) => [j.id, j.file, ...(j.targets || [])].some((k) => k && text.includes(jobKey(k)))).map((j) => j.id);
-  if (named.length) st.jobReads.set(blk.id, named);
+  if (SHELL_TOOLS.has(blk.name)) text = [command, withOwnVariables(command)].map((c) => jobKey(withoutSkipped(c))).join('\n');
+  else try { text = jobKey(JSON.stringify(blk.input)); } catch (e) { return; }
+  // A tool's own report (jobReports) is read only by a call that shows that very file, after the job ended and wrote it.
+  // Each read { id, byExit, proof }: what its result must still show (settleJobCall).
+  let shown = null;
+  const reads = [], mine = command ? jobReports(command, blk.name) : [];
+  for (const j of st.jobs.values()) {
+    // A run of the same tool in the foreground writes the report again: what is read from now on is that run's.
+    if (mine.some((a) => (j.reports || []).some((b) => sameReport(a, b)))) j.replaced = true;
+    if ([j.id, j.file, ...(j.targets || [])].some((k) => k && text.includes(jobKey(k)))) reads.push({ id: j.id, byExit: false, proof: 'name' });
+    else if (j.endSeq !== -1) {
+      for (const f of j.reports || []) for (const x of (shown = shown || filesShown(blk, entry))) {
+        const proof = sameRealPath(x.file, f) ? reportProof(j, f) : '';
+        if (proof) reads.push({ id: j.id, byExit: x.byExit, proof, file: f });
+      }
+    }
+  }
+  if (reads.length) st.jobReads.set(blk.id, reads);
 }
 function settleJobCall(st, blk, entry) {
   const id = blk.tool_use_id;
@@ -3204,17 +3645,20 @@ function settleJobCall(st, blk, entry) {
     const task = String(t.backgroundTaskId || t.background_task_id || (/running in (?:the )?background with ID:\s*([A-Za-z0-9_-]+)/i.exec(text) || [])[1] || '');
     if (task && !rejected) {
       const file = String((/Output is being written to:\s*(.+?\.output)\b/i.exec(text) || [])[1] || '').trim();
-      addJob(st, { id: task, command: launch.command, desc: launch.desc, file, targets: jobTargets(launch.command), seq: launch.seq, at: launch.at, endSeq: -1 });
+      addJob(st, { id: task, command: launch.command, desc: launch.desc, file, targets: jobTargets(launch.command), reports: launch.reports || [], seq: launch.seq, at: launch.at, endSeq: -1 });
     }
   } else if (id && st.jobReads.has(id)) {
-    const ids = st.jobReads.get(id);
+    const reads = st.jobReads.get(id);
     st.jobReads.delete(id);
     // Review notes 7 and 8: a TaskOutput result that says the task ended ends it too; a read that failed (the waiter could
     // not open the file, an error result) reads nothing, so the job stays open.
     const t = entry.toolUseResult || {};
     const ended = JOB_END_RE.test(text) || /^(?:completed|failed|killed|cancelled|canceled|stopped)$/i.test(String((t.task && t.task.status) || t.status || ''));
     const failed = blk.is_error === true || /^JOB UNKNOWN\b/m.test(text);
-    if (!rejected && !failed) for (const j of ids) { const job = st.jobs.get(j); if (job && (job.endSeq !== -1 || ended)) st.jobs.delete(j); }
+    if (!rejected && !failed) for (const r of reads) {
+      const job = st.jobs.get(r.id);
+      if (job && (job.endSeq !== -1 || ended) && (!r.byExit || endedZero(blk, t)) && (r.proof !== 'text' || textIsOf(job, text)) && (r.proof !== 'file' || showsReport(r.file, text))) st.jobs.delete(r.id);
+    }
   }
 }
 
@@ -3252,10 +3696,11 @@ function creditEdit(st, rec) {
 // of the newest one dropped is kept in editPathsCut, and the judge decides nothing when it is after the last passing run.
 const EDIT_PATHS_KEPT = 60;
 function keepEditPath(res, e) {
-  const p = String((e && e.path) || ''), dir = String((e && e.dir) || ''), seq = Number(e && e.seq);
-  if (!p || !Number.isFinite(seq) || res.editPaths.some((x) => x.path === p && x.dir === dir && x.seq >= seq)) return;
-  res.editPaths = res.editPaths.filter((x) => !(x.path === p && x.dir === dir));
-  res.editPaths.push({ seq, path: p, dir });
+  const p = String((e && e.path) || ''), dir = String((e && e.dir) || ''), seq = Number(e && e.seq), gitBash = !!e && e.gitBash === true;
+  const same = (x) => x.path === p && x.dir === dir && (x.gitBash === true) === gitBash;
+  if (!p || !Number.isFinite(seq) || res.editPaths.some((x) => same(x) && x.seq >= seq)) return;
+  res.editPaths = res.editPaths.filter((x) => !same(x));
+  res.editPaths.push({ seq, path: p, dir, ...(gitBash ? { gitBash } : {}) });
   while (res.editPaths.length > EDIT_PATHS_KEPT) res.editPathsCut = Math.max(res.editPathsCut, res.editPaths.shift().seq);
 }
 
@@ -3453,11 +3898,14 @@ function settle(st, rec, blk, entry) {
   const sawFailure = polling && outcome === 'failed';
   if (polling) outcome = 'pending';
   // A red-proof run: its green run decides the stop gate's credit; its record stands in for output sent to a file.
-  let green = false, realFailure = false;
-  if (rec.proof && rec.verifySeq !== -1) ({ outcome, green, realFailure } = proofResult(st, rec, blk, entry, outcome));
+  let green = false, realFailure = false, elsewhere = false;
+  if (rec.proof && rec.verifySeq !== -1) ({ outcome, green, realFailure, elsewhere } = proofResult(st, rec, blk, entry, outcome));
   // A note's red run prints the proof's own lines (2026-12-11, owner, PR 1 item 5): it failed for real only when its green
   // run failed or the proof stopped (see proofResult).
   else if (rec.noteRed && rec.verifySeq !== -1) { const said = resultText(blk, entry).replace(ANSI, ''); realFailure = GREEN_FAILED.test(said) || PROOF_STOPPED.test(said) || runStopped(entry.toolUseResult); /* F24 above */ }
+  // A check that may have been a help call, here or over ssh, passes only when its GREEN line shows; several proofs whose
+  // exit code is hidden never pass by one line (see fillToolRecord).
+  if (outcome === 'passed' && (rec.severalProofs || (rec.maybeHelp && greenInText(resultText(blk, entry).replace(ANSI, '')) !== true))) outcome = 'none';
   // A stash bundle's red run is meant to fail only when the code was surely put back (see stashRestored).
   const restored = !!rec.stashBundle && rec.verifySeq !== -1 && stashRestored(blk, entry, rec.stashPops);
   // The host names the task in the result's fields or only in its text ("…running in background with ID: b1a2…");
@@ -3522,7 +3970,7 @@ function settle(st, rec, blk, entry) {
       const launch = st.verificationStates.get(rec.verifyKey);
       if (launch?.outcome === 'pending' && launch.seq === rec.verifySeq) st.verificationStates.delete(rec.verifyKey);
     }
-    settleCheck(st, rec, receipt, checkOutcome, green, doneAt, { realFailure, restored, notStarted, sawFailure });
+    settleCheck(st, rec, receipt, checkOutcome, green, doneAt, { realFailure, restored, notStarted, sawFailure, elsewhere });
   }
   if (rec.rangeDiffSeq !== -1 && outcome === 'passed') {
     res.lastRangeDiff = Math.max(res.lastRangeDiff, rec.rangeDiffSeq);
@@ -3557,12 +4005,13 @@ function settleCheck(st, rec, receipt, checkOutcome, green, doneAt = '', how = {
   // 2026-12-11 (owner, PR 1 item 5): what the stop gate needs to tell a run meant to fail and the same check passing
   // later (see finishScan): the check's own identity, and whether it is a proof or ran inside a stash bundle.
   const checkId = receipt ? receiptCheckId(receipt.record) : String(rec.checkId || '');
-  const meant = checkOutcome === 'failed' ? { ...((rec.proof || rec.noteRed) && !receipt ? { proof: true, realFailure: !!(how && how.realFailure) } : {}), ...(rec.stashBundle && how && how.restored ? { bundle: true } : {}) } : {};
+  // 2026-12-21 (1.6.5 item 6): a command of several proofs (rec.proof.each) gets no meant-to-fail mark: it had none before.
+  const meant = checkOutcome === 'failed' ? { ...(((rec.proof && !rec.proof.each) || rec.noteRed) && !receipt ? { proof: true, realFailure: !!(how && how.realFailure) } : {}), ...(rec.stashBundle && how && how.restored ? { bundle: true } : {}) } : {};
   {
     if (checkOutcome === 'none') {
       // A hidden exit code and no marker either way proves nothing; its own launch is no longer running (H4).
       const launch = st.verificationStates.get(key);
-      if (launch?.outcome === 'pending' && launch.seq === rec.verifySeq) st.verificationStates.delete(key);
+      if (launch && ((launch.outcome === 'pending' && launch.seq === rec.verifySeq) || (how.elsewhere === true && rec.verifySeq >= launch.seq))) st.verificationStates.delete(key);
     } else {
       const previous = st.verificationStates.get(key);
       // 2026-12-16 (Codex review PR 113, family 1): the state is main's (a newer run of the key replaces it). A run that never
@@ -3632,16 +4081,18 @@ function workerHelperFiles(transcriptPath) {
   try { names = fs.readdirSync(folder).filter((n) => /^agent-[^\\/]+\.jsonl$/i.test(n)).sort(); } catch (e) { return []; }
   return names.filter((n) => helperIsWorker(folder, n)).map((n) => folder + '/' + n);
 }
-// The check part of a worker's shell call, or null: a plain evidence run, or a red-proof run that is the only check of
-// its command (review, 2026-11-30: the worker runs the printed proof, and the stop gate must see it), in the foreground.
+// The check part of a worker's shell call, or null: a plain evidence run, or a command whose checks are all red-proof runs
+// (review, 2026-11-30: the worker runs the printed proof, and the stop gate must see it), in the foreground.
 function helperCheck(blk, entry) {
   if (!SHELL_TOOLS.has(blk.name) || blk.input.run_in_background === true) return null;
   const rec = emptyRecord(false);
   fillToolRecord(rec, blk, entry, 0, false);
   if (!rec.evidence && !rec.proof) return null;
+  // 2026-12-22 (Codex second read of 1.6.5): a worker's command of several proofs is judged as the session's own: a failure
+  // it shows counts (left out before, a worker's `GREEN ✗` was lost), and only each proof's own record passes it (proofsResult).
   // checkId (2026-12-11, owner, PR 1 item 5): a worker's pass clears the same check's earlier failure for the stop gate.
   // 1.6.2 (Codex review round 1 of PR 2, note 12): a filtered run keeps its spec and folder, so it is read from its own record.
-  return { verifyKey: rec.verifyKey, command: rec.command, evidence: !!rec.evidence, evidenceDecorated: !!rec.evidenceDecorated, proof: rec.proof || null, hidden: rec.hidden || null, checkId: rec.checkId || '',
+  return { place: rec.verifySeq, verifyKey: rec.verifyKey, command: rec.command, evidence: !!rec.evidence, evidenceDecorated: !!rec.evidenceDecorated, proof: rec.proof || null, hidden: rec.hidden || null, checkId: rec.checkId || '',
     ...(rec.evidenceDecorated ? { evidenceSpec: rec.evidenceSpec || '', evidenceDir: rec.evidenceDir || '' } : {}) };
 }
 
@@ -3662,10 +4113,13 @@ function feedHelperLine(st, file, l, pos, worker = false) {
       fillToolRecord(rec, blk, entry, 0, true);
       const check = worker ? helperCheck(blk, entry) : null;
       if (rec.editSeq !== -1 || rec.contentChangeSeq !== -1 || check) {
-        st.helperPending.set(file + '\n' + blk.id, { ...(check ? { check } : {}), editPath: rec.editPath, nonGit: rec.nonGitEditSeq !== -1, noteEdit: rec.noteEditSeq !== -1, content: rec.contentChangeSeq !== -1, contentPaths: rec.contentChanges.map((c) => c.path), nonRemote: rec.nonRemoteEditSeq !== -1,
+        st.helperPending.set(file + '\n' + blk.id, { ...(check ? { check, writeAt: Math.max(rec.editSeq, rec.contentChangeSeq) } : {}), editPath: rec.editPath, nonGit: rec.nonGitEditSeq !== -1, noteEdit: rec.noteEditSeq !== -1, content: rec.contentChangeSeq !== -1, contentPaths: rec.contentChanges.map((c) => c.path), nonRemote: rec.nonRemoteEditSeq !== -1,
           gitRepo: rec.gitRepo, remotes: rec.remotes.map((r) => r.repo), verifies: rec.verifySeq !== -1, at: String(entry.timestamp || ''),
           nonSync: rec.nonSyncEditSeq !== -1, nonSyncPath: rec.nonSyncEditPath, syncs: rec.syncs.map((c) => ({ repo: c.repo, remote: c.remote })),
-          edits: rec.edits.map((e) => ({ path: e.path, dir: e.dir })) });
+          edits: rec.edits.map(({ seq, ...e }) => e) });
+        // A check's launch takes its own place in time, as the session's own check does (2026-12-22, see creditHelperEdit).
+        const t = check ? Date.parse(entry.timestamp || '') : NaN;
+        if (Number.isFinite(t)) queueHelperItem(st, { t, file, pos, launch: file + '\n' + blk.id });
       }
     } else if (blk.type === 'tool_result' && blk.tool_use_id && st.helperPending.has(file + '\n' + blk.tool_use_id)) {
       const key = file + '\n' + blk.tool_use_id;
@@ -3681,14 +4135,16 @@ function feedHelperLine(st, file, l, pos, worker = false) {
         edit.check.result = { text: resultText(blk, entry), isError: blk.is_error === true, exit: u.task?.exitCode ?? u.exitCode ?? u.exit_code ?? null, interrupted: u.interrupted === true,
           background: !!(u.backgroundTaskId || u.background_task_id), at: String(entry.timestamp || '') };
       }
-      // Kept in time order (then file, then place in the file), so every read order gives the same queue.
-      const item = { t, file, pos, edit };
-      const before = (a, b) => a.t - b.t || (a.file < b.file ? -1 : a.file > b.file ? 1 : 0) || a.pos - b.pos;
-      let lo = 0, hi = st.helperEdits.length;
-      while (lo < hi) { const mid = (lo + hi) >> 1; if (before(st.helperEdits[mid], item) <= 0) lo = mid + 1; else hi = mid; }
-      st.helperEdits.splice(lo, 0, item);
+      queueHelperItem(st, { t, file, pos, edit, key });
     }
   }
+}
+// Kept in time order (then file, then place in the file), so every read order gives the same queue.
+function queueHelperItem(st, item) {
+  const before = (a, b) => a.t - b.t || (a.file < b.file ? -1 : a.file > b.file ? 1 : 0) || a.pos - b.pos;
+  let lo = 0, hi = st.helperEdits.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (before(st.helperEdits[mid], item) <= 0) lo = mid + 1; else hi = mid; }
+  st.helperEdits.splice(lo, 0, item);
 }
 
 // Helper edits made before this session entry's time take their place before it. Read order does not
@@ -3699,29 +4155,37 @@ function placeHelperEdits(st, timestamp) {
   if (!Number.isFinite(t)) return;
   while (st.helperEdits.length && st.helperEdits[0].t < t) creditHelperEdit(st, st.helperEdits.shift());
 }
-function creditHelperEdit(st, { edit, file }) {
-  creditHelperWrites(st, edit);
+// 2026-12-22 (Codex third read of 1.6.5): a worker's check stands at its launch, as the session's own does. It stood where its
+// result came, so a pass that began before an edit counted for the edited code. A launch with no time has the first place: its
+// pass counts for no edit. What the same command wrote (`prettier --write a.ts && npm test`) keeps its order to the check when
+// nothing else happened while it ran; else the write stands at the result, for another run may have ended before it.
+function creditHelperEdit(st, { edit, file, launch, key }) {
+  if (launch) { st.helperLaunches.set(launch, ++st.seq); return; }
+  const from = st.helperLaunches.get(key) ?? 0;
+  st.helperLaunches.delete(key);
+  const wrote = from && from === st.seq && edit.writeAt > 0 ? from + edit.writeAt : 0;
+  creditHelperWrites(st, edit, wrote);
   // 2026-12-12 (Codex review PR 109 F25): the helper's newest code edit, by its agent id (its file is agent-<id>.jsonl):
   // a helper still running that edited after the last pass keeps the stop waiting (finishScan, lastRunningHelper).
   const id = /^agent-(.+)\.jsonl$/i.exec(String(file || ''));
-  if (id && edit.editPath) st.helperEditAt.set(id[1], st.seq);
-  if (edit.check && edit.check.result) creditHelperCheck(st, edit.check, edit.at);
+  if (id && edit.editPath) st.helperEditAt.set(id[1], wrote || st.seq);
+  if (edit.check && edit.check.result) creditHelperCheck(st, edit.check, edit.at, from);
 }
 // A worker's evidence run, settled as the session's own run at its place in time (2026-11-30). A run still going in
-// the background is not judged here. at: its launch time.
-function creditHelperCheck(st, check, at) {
+// the background is not judged here. at: its launch time; from: its launch's place.
+function creditHelperCheck(st, check, at, from) {
   const r = check.result;
   if (r.background) return;
-  const s = ++st.seq;
-  const rec = { ...emptyRecord(false), at: String(at || ''), verifySeq: s + 0.001, verifyKey: check.verifyKey, command: check.command, evidence: check.evidence !== false, evidenceDecorated: !!check.evidenceDecorated,
+  st.seq++;
+  const rec = { ...emptyRecord(false), at: String(at || ''), verifySeq: from + check.place, verifyKey: check.verifyKey, command: check.command, evidence: check.evidence !== false, evidenceDecorated: !!check.evidenceDecorated,
     ...(check.proof ? { proof: check.proof } : {}), ...(check.hidden ? { hidden: check.hidden } : {}), ...(check.checkId ? { checkId: check.checkId } : {}),
     ...(check.evidenceSpec ? { evidenceSpec: check.evidenceSpec, evidenceDir: check.evidenceDir || '' } : {}) };
   const toolUseResult = { ...(r.exit !== null && r.exit !== undefined ? { exitCode: r.exit } : {}), ...(r.interrupted ? { interrupted: true } : {}) };
   settle(st, rec, { type: 'tool_result', content: r.text, is_error: r.isError }, { timestamp: r.at, toolUseResult });
 }
-function creditHelperWrites(st, edit) {
+function creditHelperWrites(st, edit, at = 0) {
   if (!edit.editPath && !edit.content && edit.check) return;   // a check only: no write to credit
-  const s = ++st.seq;
+  const s = at || ++st.seq;
   if (edit.content === undefined ? edit.nonGit : edit.content) {   // an edit kept before this field counts as before
     const paths = Array.isArray(edit.contentPaths) && edit.contentPaths.length ? edit.contentPaths : [''];
     for (const p of new Set(paths)) creditContent(st, s, p);
@@ -3731,7 +4195,7 @@ function creditHelperWrites(st, edit) {
     remotes: edit.remotes.map((repo) => ({ seq: s, repo })), gitRepo: edit.gitRepo,
     // An edit kept without these fields (2026-11-14) is a change of its own, never a sync.
     nonSyncEditSeq: edit.nonSync === false ? -1 : s, nonSyncEditPath: edit.nonSyncPath || '', syncs: Array.isArray(edit.syncs) ? edit.syncs.map((c) => ({ seq: s, repo: c.repo, remote: c.remote })) : [],
-    edits: Array.isArray(edit.edits) ? edit.edits.map((e) => ({ seq: s, path: e.path, dir: e.dir })) : [] });
+    edits: Array.isArray(edit.edits) ? edit.edits.map((e) => ({ ...e, seq: s })) : [] });
 }
 
 // ---------------------------------------------------------------------------

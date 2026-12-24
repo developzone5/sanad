@@ -63,11 +63,16 @@ const refusal = (stdout) => {
 test('problem 4: a test title with " — ", quotes, brackets and Arabic is read whole and matched', () => {
   // The runner prints the whole title; the reason the proof tool adds holds " — " too.
   const f = fixture({ failures: (v) => (v !== 2 ? [` FAIL  ${'app.test.cjs > top bar — role «مدير» "manager" [ar] > keeps the total'}`, 'AssertionError: expected 1 to be 2'] : []) });
-  for (const title of [TITLE, FULL, 'keeps the total']) {
+  for (const title of [TITLE, FULL]) {
     const r = run(['--red', 'N1', '--test', title, '--notes', f.notes]);
     assert.equal(r.status, 0, title + '\n' + r.stdout + r.stderr);
     assert.ok(r.stdout.includes(`CONFIRMED BY A TEST: NOTE 1 — its test (${FULL}) failed on the reviewed code`), r.stdout);
   }
+  // 2026-12-23 (third read of 1.6.5): " > " stands inside this one title, so its last words alone name no test for certain.
+  // They were taken before; now the run says why and asks for the whole name.
+  const short = run(['--red', 'N1', '--test', 'keeps the total', '--notes', f.notes]);
+  assert.equal(short.status, 1, short.stdout + short.stderr);
+  assert.ok(short.stdout.includes(`"keeps the total" is not for certain the test that failed (${FULL})`), short.stdout);
   // What counts as failed is unchanged: another title is not matched.
   const other = run(['--red', 'N1', '--test', 'shows the role', '--notes', f.notes]);
   assert.equal(other.status, 1, other.stdout + other.stderr);

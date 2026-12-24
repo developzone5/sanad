@@ -8,11 +8,20 @@
 // cmd.exe so a space, & | < > ^ % and " stay whole and literal, with Node's own quoting off (windowsVerbatimArguments).
 // An .exe or .com, a command that is found nowhere (it still ends as Node's own spawn error), and every other platform
 // start exactly as before: the same program, the same arguments, no shell.
-// This file imports only Node's own modules: red-proof.mjs copies its imports to the test machine (proofScripts).
+// This file imports only Node's own modules and help.mjs (which imports only is-main.mjs): red-proof.mjs copies its imports
+// to the test machine (proofScripts), and remote-sync.sh copies them to the second PC with raised-run.mjs (raisedTools).
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `win-command.mjs — how Sanad starts the developer's own test or build command: a program and its arguments, no shell.
+Usage: node win-command.mjs -- <program> [args...]
+  On Windows a .cmd or .bat program runs through cmd.exe with each word escaped; elsewhere the program starts as it is.
+Exit: the program's own code; 127 when it could not start.
+Example: node {script} -- npm.cmd test`);
 
 // A word cmd.exe, a batch file's own arguments and the program's C runtime all read as it is: nothing to quote or escape
 // (= is left out: a batch file splits its arguments at it).

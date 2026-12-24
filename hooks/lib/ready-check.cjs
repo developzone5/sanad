@@ -131,13 +131,20 @@ function readCheck(notesDir) {
     && r.ok === (!r.points.length && !r.run.length) ? r : null;
 }
 
-// The notes folder of the task in this work tree: the pointer notes-dir.mjs writes (taskDirOf), read the same way.
+// The notes folder of the task in this work tree: the pointer notes-dir.mjs writes (pointerPath), read the same way.
+// 2026-12-22 (review of 1.6.5: two folders that differ only in letter case shared one pointer): off Windows its name keeps
+// the case; an older pointer counts only when its `repo` is this tree.
 function taskNotes(top) {
-  let t = top;
-  try { t = fs.realpathSync.native(top); } catch { /* as given */ }
-  t = path.resolve(t).replace(/\\/g, '/').toLowerCase();
+  const real = (dir) => { let t = dir; try { t = fs.realpathSync.native(dir); } catch { /* as given */ } return path.resolve(t).replace(/\\/g, '/'); };
+  const t = real(top), kept = process.platform !== 'win32';
   const state = process.env.SANAD_STATE_DIR || path.join(os.homedir(), '.claude', 'state');
-  const j = readJson(path.join(state, 'sanad-task', crypto.createHash('sha1').update(t).digest('hex').slice(0, 16) + '.json'));
+  const named = (text) => path.join(state, 'sanad-task', crypto.createHash('sha1').update(text).digest('hex').slice(0, 16) + '.json');
+  let j = null;
+  if (kept && fs.existsSync(named(t + '/'))) j = readJson(named(t + '/'));
+  else {
+    j = readJson(named(t.toLowerCase()));
+    if (kept && j && typeof j.repo === 'string' && j.repo && !(real(j.repo) + '/').startsWith(t + '/')) j = null;
+  }
   return j && typeof j.notes === 'string' ? j.notes : '';
 }
 const git = (top, args) => execFileSync('git', ['-C', top, ...args], { encoding: 'utf8', windowsHide: true, timeout: 4000, stdio: ['ignore', 'pipe', 'ignore'] }).trim();

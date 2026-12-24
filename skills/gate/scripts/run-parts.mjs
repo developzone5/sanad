@@ -16,6 +16,14 @@
 // Exit 0: printed. 2: usage error (nothing printed but the reason).
 import path from 'node:path';
 import { isMain } from './is-main.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `run-parts.mjs — which parts of a split task start now and which wait, from the files each part touches.
+Usage: node run-parts.mjs --parts "1=src/a.js,src/b.js;2=src/c.js;3=src/b.js" [--done "1,2"]
+  --parts  each part's id and the files it touches, in the plan's order. --done  the parts with a commit, the newest last.
+Exit 0: printed. 2: usage error (nothing printed but the reason).
+Example: node {script} --parts "1=src/cart.mjs;2=src/order.mjs,src/cart.mjs" --done "1"`);
 
 const usage = (message) => Object.assign(new Error(message), { usage: true });
 // Codex review round 1 of PR 2 (note 16): one file named two ways (`src/./a.js`, `src/x/../a.js`) is one file.

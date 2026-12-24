@@ -155,9 +155,9 @@ function welcomeText(env, home) {
   const pc2 = remoteHost();
   const reviewers = ['Claude reviewers (Opus and Sonnet)'];
   // 2026-12-12 (owner, PR 3 item 1): Codex is optional. Where it is installed it stays the second engine; without it the
-  // second reviewer is a fresh Claude on Fable, or on Sonnet when the account has no Fable (never Opus, the writer).
+  // second reviewer is a fresh Claude on Sonnet (never Opus, the writer; 1.6.5, the owner).
   if (codex) reviewers.push('Codex as the second engine on every task');
-  else reviewers.push('a second Claude reviewer as the second engine (Fable, or Sonnet when your account has no Fable)');
+  else reviewers.push('a second Claude reviewer as the second engine (Sonnet, never the model that writes the code)');
   // 2026-12-20 (owner, 1.6.4 item 6): the saved second PC takes heavy work by default when it answers; the owner can say
   // "not on <host>" for a task (scripts/remote/second-pc.mjs). This wins over PR 1 item 3's "used only when you ask".
   if (pc2) reviewers.push(`a second PC (${pc2}, used by default for heavy work when it answers; say "not on ${pc2}" for a task to keep it on this PC)`);

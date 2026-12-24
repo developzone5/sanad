@@ -210,20 +210,21 @@ test('keptSince: a break path matches in any case on Windows only, with backslas
 function remoteSetup(f) {
   for (const [k, v] of [['sanad.remoteHost', 'pc-test'], ['sanad.remoteRepo', 'C:/r/repo']]) f.git('config', k, v);
   // 2026-12-11 (owner, PR 1 item 3): the proof goes to the test machine only when the owner asked for it in the task.
-  askSecondPc(f.repo, { state });
+  askSecondPc(f.repo, { state, merged: true });
   const home = fs.mkdtempSync(path.join(root, 'home-'));
   // 2026-12-10 (plugin PR): red-proof.mjs runs the plugin's own scripts; SANAD_REMOTE_DIR names these stand-ins.
   const dir = path.join(home, 'remote');
   fs.mkdirSync(dir, { recursive: true });
   // The tree of the working folder, as the real sync sends it (1.6.4 item 2: another tree stops the proof).
   fs.writeFileSync(path.join(dir, 'remote-sync.sh'), '#!/usr/bin/env bash\ntmp=$(mktemp -d)\nexport GIT_INDEX_FILE="$tmp/index"\ngit read-tree HEAD\ngit add --all -- . 2>/dev/null\ntree=$(git write-tree)\nunset GIT_INDEX_FILE\necho "SYNCED pc-test $(git rev-parse HEAD) tree $tree"\n');
-  const bin = fs.mkdtempSync(path.join(root, 'bin-'));
+  // 2026-12-22 (third review of 1.6.5): the stand-ins stand inside the temp folder the proof is given, or they count as real ones.
+  const tmp = fs.mkdtempSync(path.join(root, 'tmp-'));
+  const bin = fs.mkdtempSync(path.join(tmp, 'bin-'));
   for (const name of ['ssh', 'scp']) {
     // An empty .com file is found on PATH before ssh.exe and cannot start (EFTYPE); elsewhere a script that fails.
     if (process.platform === 'win32') fs.writeFileSync(path.join(bin, name + '.com'), '');
     else { fs.writeFileSync(path.join(bin, name), '#!/bin/sh\nexit 1\n'); fs.chmodSync(path.join(bin, name), 0o755); }
   }
-  const tmp = fs.mkdtempSync(path.join(root, 'tmp-'));
   const extra = { HOME: home, USERPROFILE: home, SANAD_REMOTE_DIR: dir };
   const set =(name, value) => { for (const k of Object.keys(process.env)) if (k.toUpperCase() === name && k !== name) extra[k] = value; extra[name] = value; };
   set('TEMP', tmp); set('TMP', tmp); set('TMPDIR', tmp);

@@ -96,7 +96,7 @@ test('settings: effortLevel and modelSettings are never written, and a file that
   // The user's own effort settings stay as they are, while Sanad's keys are added; the change line and the backup line
   // keep the shapes the session start shows.
   const own = home();
-  const mine = { effortLevel: 'high', modelSettings: { 'claude-opus-5-5': { effortLevel: 'low' }, 'claude-fable-5-2': { effortLevel: 'max' } } };
+  const mine = { effortLevel: 'high', modelSettings: { 'claude-opus-5-5': { effortLevel: 'low' }, 'claude-sonnet-5-5': { effortLevel: 'max' } } };
   fs.writeFileSync(path.join(own, '.claude', 'settings.json'), JSON.stringify(mine));
   const r = setup(own);
   assert.equal(r.code, 0, r.out);
@@ -107,7 +107,7 @@ test('settings: effortLevel and modelSettings are never written, and a file that
   assert.deepEqual(settingsOf(own).modelSettings, mine.modelSettings);
   // A machine set up by the earlier plugin (its effort values and Sanad's keys): the file is not touched at all.
   const old = home();
-  const before = JSON.stringify({ ...wantedNow(), effortLevel: 'medium', modelSettings: { 'claude-fable-5-2': { effortLevel: 'xhigh' }, 'claude-opus-5': { effortLevel: 'medium' }, 'claude-opus-5-5': { effortLevel: 'xhigh' } } }, null, 2) + '\n';
+  const before = JSON.stringify({ ...wantedNow(), effortLevel: 'medium', modelSettings: { 'claude-sonnet-5-5': { effortLevel: 'xhigh' },'claude-opus-5': { effortLevel: 'medium' }, 'claude-opus-5-5': { effortLevel: 'xhigh' } } }, null, 2) + '\n';
   fs.writeFileSync(path.join(old, '.claude', 'settings.json'), before);
   const again = setup(old);
   assert.equal(again.code, 0, again.out);
@@ -232,7 +232,7 @@ test('session start runs setup by itself when Claude Code started it from this p
 
 test('session start of a folder loaded with --plugin-dir changes nothing, not even settings, and names what is due', () => {
   const h = home({ codex: true });
-  const mine = { modelSettings: { 'claude-fable-5-2': { effortLevel: 'high' } }, permissions: { allow: ['Bash(ls*)'] } };
+  const mine = { modelSettings: { 'claude-sonnet-5-5': { effortLevel: 'high' } }, permissions: { allow: ['Bash(ls*)'] } };
   fs.writeFileSync(path.join(h, '.claude', 'settings.json'), JSON.stringify(mine));
   const out = sessionStart(h, { CLAUDE_PLUGIN_ROOT: ROOT, SANAD_SETUP_INSTALLED: '0' });
   assert.match(out, /^Sanad DUE: settings: .*permissions\.allow \(\+\d+\).*a --plugin-dir folder changes nothing by itself/m);

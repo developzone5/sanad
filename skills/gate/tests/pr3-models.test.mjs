@@ -33,19 +33,16 @@ const fresh = (extra = {}) => {
   return env;
 };
 
-test('each fallback order: fable → opus → sonnet, opus → fable → sonnet, sonnet → opus → fable; no Haiku', () => {
-  assert.deepEqual(FALLBACK, { fable: ['fable', 'opus', 'sonnet'], opus: ['opus', 'fable', 'sonnet'], sonnet: ['sonnet', 'opus', 'fable'] });
+test('each fallback order: opus → sonnet, sonnet → opus; no Haiku', () => {
+  assert.deepEqual(FALLBACK, { opus: ['opus', 'sonnet'], sonnet: ['sonnet', 'opus'] });
   const pick = (family, account) => pickFamily(family, { env: fresh({ SANAD_ACCOUNT_MODELS: account }) });
-  assert.deepEqual(pick('fable', 'opus,sonnet'), { model: 'opus', fallback: true, why: 'fable is not in the account: opus' });
-  assert.equal(pick('fable', 'sonnet').model, 'sonnet');
-  assert.equal(pick('opus', 'fable,sonnet').model, 'fable');
-  assert.equal(pick('opus', 'sonnet').model, 'sonnet');
-  assert.equal(pick('sonnet', 'opus,fable').model, 'opus');
-  assert.equal(pick('sonnet', 'fable').model, 'fable');
+  assert.deepEqual(pick('opus', 'sonnet'), { model: 'sonnet', fallback: true, why: 'opus is not in the account: sonnet' });
+  assert.equal(pick('sonnet', 'opus').model, 'opus');
   assert.deepEqual(pick('opus', 'opus,sonnet'), { model: 'opus', fallback: false, why: 'opus is in the account' });
   assert.equal(pick('sonnet', 'haiku').model, null, 'Haiku is never a fallback');
-  // A role takes its pinned family's order: the judge (Fable) on an account with Opus and Sonnet runs on Opus.
+  // A role takes its pinned family's order: the judge (Opus) on an account with Sonnet only runs on Sonnet.
   assert.equal(roleModel('judge', { env: fresh({ SANAD_ACCOUNT_MODELS: 'opus,sonnet' }) }).model, 'opus');
+  assert.equal(roleModel('judge', { env: fresh({ SANAD_ACCOUNT_MODELS: 'sonnet' }) }).model, 'sonnet');
   assert.equal(roleModel('noteCheck', { env: fresh({ SANAD_ACCOUNT_MODELS: 'sonnet' }) }).model, 'sonnet');
   for (const r of Object.values(ROLES)) assert.ok(FALLBACK[r.claude], JSON.stringify(r));
 });
@@ -53,26 +50,20 @@ test('each fallback order: fable → opus → sonnet, opus → fable → sonnet,
 test('an account with Opus only: the second reviewer is a blocker, never an Opus seat', () => {
   const got = secondReviewer({ env: fresh({ SANAD_ACCOUNT_MODELS: 'opus' }) });
   assert.equal(got.agent, undefined);
-  assert.match(got.blocker, /^SECOND REVIEWER BLOCKED: neither Fable nor Sonnet is in this account, and the second reviewer never runs on Opus/);
-  assert.deepEqual(secondReviewer({ env: fresh({ SANAD_ACCOUNT_MODELS: 'opus,sonnet' }) }).agent, 'sanad:second-reviewer-sonnet');
-  assert.deepEqual(secondReviewer({ env: fresh({ SANAD_ACCOUNT_MODELS: 'opus,fable,sonnet' }) }).agent, 'sanad:second-reviewer');
+  assert.match(got.blocker, /^SECOND REVIEWER BLOCKED: Sonnet is not in this account, and the second reviewer never runs on Opus/);
+  assert.deepEqual(secondReviewer({ env: fresh({ SANAD_ACCOUNT_MODELS: 'opus,sonnet' }) }), { agent: 'sanad:second-reviewer', model: 'sonnet', why: 'Sonnet is in the account' });
 });
 
 // Review notes 2 and 3: the second reviewer never runs on the family that writes the code, and `role second` answers what
 // secondReviewer answers, never the plain fallback order.
-test('an account without Opus: Fable writes the code, so the second reviewer runs on Sonnet; Fable alone is a blocker', () => {
-  assert.equal(roleModel('main', { env: fresh({ SANAD_ACCOUNT_MODELS: 'fable,sonnet' }) }).model, 'fable');
-  const got = secondReviewer({ env: fresh({ SANAD_ACCOUNT_MODELS: 'fable,sonnet' }) });
-  assert.deepEqual([got.agent, got.model], ['sanad:second-reviewer-sonnet', 'sonnet']);
-  assert.match(got.why, /^Fable writes the code on this account: the second reviewer runs on Sonnet$/);
-  const alone = secondReviewer({ env: fresh({ SANAD_ACCOUNT_MODELS: 'fable' }) });
+test('an account without Opus: Sonnet writes the code, so there is no second reviewer: a blocker, never the writer\'s own seat', () => {
+  assert.equal(roleModel('main', { env: fresh({ SANAD_ACCOUNT_MODELS: 'sonnet' }) }).model, 'sonnet');
+  const alone = secondReviewer({ env: fresh({ SANAD_ACCOUNT_MODELS: 'sonnet' }) });
   assert.equal(alone.agent, undefined);
-  assert.match(alone.blocker, /^SECOND REVIEWER BLOCKED: the only model left for the second reviewer is the one that writes the code \(fable writes the code on this account\)/);
-  // Sonnet alone writes the code too: no second reviewer.
-  assert.ok(secondReviewer({ env: fresh({ SANAD_ACCOUNT_MODELS: 'sonnet' }) }).blocker);
+  assert.match(alone.blocker, /^SECOND REVIEWER BLOCKED: Sonnet writes the code of this task, and the second reviewer never runs on the code writer's model or on Opus\./);
   // roleModel('second') follows secondReviewer.
   assert.equal(roleModel('second', { env: fresh({ SANAD_ACCOUNT_MODELS: 'opus,sonnet' }) }).model, 'sonnet');
-  assert.equal(roleModel('second', { env: fresh({ SANAD_ACCOUNT_MODELS: 'fable,sonnet' }) }).model, 'sonnet');
+  assert.equal(roleModel('second', { env: fresh({ SANAD_ACCOUNT_MODELS: 'sonnet' }) }).model, null);
   assert.equal(roleModel('second', { env: fresh({ SANAD_ACCOUNT_MODELS: 'opus' }) }).model, null);
   const run = (extra, ...args) => spawnSync(process.execPath, [path.join(scripts, 'models.mjs'), ...args], { encoding: 'utf8', env: fresh(extra), windowsHide: true });
   const cli = run({ SANAD_ACCOUNT_MODELS: 'opus,sonnet' }, 'role', 'second');
@@ -82,7 +73,7 @@ test('an account without Opus: Fable writes the code, so the second reviewer run
   assert.match(blocked.stderr, /SECOND REVIEWER BLOCKED/);
 });
 
-test('an unknown account keeps the pinned family of every role, and the second reviewer on Fable', () => {
+test('an unknown account keeps the pinned family of every role, and the second reviewer on Sonnet', () => {
   const env = fresh();
   assert.equal(accountModels('claude', { env }), null);
   for (const [role, r] of Object.entries(ROLES)) assert.deepEqual([role, roleModel(role, { env }).model, roleModel(role, { env }).fallback], [role, r.claude, false]);
@@ -91,16 +82,16 @@ test('an unknown account keeps the pinned family of every role, and the second r
 
 test('drop writes the temp state folder only: a refused family leaves the list, a Codex id is kept as gone', () => {
   const env = fresh();
-  const file = dropModel('claude', 'fable', { env });
+  const file = dropModel('claude', 'sonnet', { env });
   assert.equal(file, modelsFile({ env }));
   assert.ok(file.startsWith(env.SANAD_STATE_DIR), file);
-  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).claude.have, ['opus', 'sonnet']);
-  assert.equal(pickFamily('fable', { env }).model, 'opus');
-  assert.equal(secondReviewer({ env }).agent, 'sanad:second-reviewer-sonnet');
-  // A second drop removes from the saved list.
-  dropModel('claude', 'sonnet', { env });
-  assert.deepEqual([...accountModels('claude', { env })], ['opus']);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).claude.have, ['opus']);
+  assert.equal(pickFamily('sonnet', { env }).model, 'opus');
   assert.ok(secondReviewer({ env }).blocker);
+  // A second drop removes from the saved list.
+  dropModel('claude', 'opus', { env });
+  assert.deepEqual([...accountModels('claude', { env })], []);
+  assert.equal(pickFamily('opus', { env }).model, null);
   // Codex: no list is known, so the refused id is kept as gone and its role runs on Codex's default.
   const home = temp('pr3-codex-home-');
   fs.mkdirSync(path.join(home, 'agents'));
@@ -113,7 +104,7 @@ test('drop writes the temp state folder only: a refused family leaves the list, 
   const cliEnv = fresh();
   const r = spawnSync(process.execPath, [path.join(scripts, 'models.mjs'), 'drop', 'claude', 'opus'], { encoding: 'utf8', env: cliEnv, windowsHide: true });
   assert.equal(r.status, 0, r.stderr);
-  assert.deepEqual(JSON.parse(fs.readFileSync(modelsFile({ env: cliEnv }), 'utf8')).claude.have, ['fable', 'sonnet']);
+  assert.deepEqual(JSON.parse(fs.readFileSync(modelsFile({ env: cliEnv }), 'utf8')).claude.have, ['sonnet']);
 });
 
 test('a Codex role whose model id is not in the account gets no -m: Codex\'s own default, with one line', () => {
@@ -136,19 +127,19 @@ test('the probe asks claude once per family and saves the families that answered
   const dir = temp('pr3-fake-claude-');
   const log = path.join(dir, 'calls.txt');
   const js = path.join(dir, 'fake-claude.mjs');
-  // Opus is refused; Fable and Sonnet answer.
+  // Opus is refused; Sonnet answers.
   fs.writeFileSync(js, `import fs from 'node:fs';\nconst a = process.argv.slice(2);\nfs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(a) + '\\n');\nprocess.exit(a[a.indexOf('--model') + 1] === 'opus' ? 1 : 0);\n`);
   const bin = process.platform === 'win32' ? path.join(dir, 'claude.cmd') : path.join(dir, 'claude');
   fs.writeFileSync(bin, process.platform === 'win32' ? `@"${process.execPath}" "${js}" %*\r\n` : `#!/bin/sh\nexec "${process.execPath}" "${js}" "$@"\n`, { mode: 0o755 });
   const env = fresh({ SANAD_CLAUDE_BIN: bin });
   const got = probe({ env });
-  assert.deepEqual(got.have, ['fable', 'sonnet']);
+  assert.deepEqual(got.have, ['sonnet']);
   const saved = JSON.parse(fs.readFileSync(modelsFile({ env }), 'utf8'));
-  assert.deepEqual(saved.claude.have, ['fable', 'sonnet']);
+  assert.deepEqual(saved.claude.have, ['sonnet']);
   assert.ok(!Number.isNaN(Date.parse(saved.at)), saved.at);
   // Review note 9: the prompt is one plain word, so a Windows .cmd shim (shell: true) passes it as one argument.
-  assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)), [['-p', '--model', 'fable', 'ok'], ['-p', '--model', 'opus', 'ok'], ['-p', '--model', 'sonnet', 'ok']]);
-  assert.equal(roleModel('risk', { env }).model, 'fable', 'Opus refused: the risk reviewer runs on Fable');
+  assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)), [['-p', '--model', 'opus', 'ok'], ['-p', '--model', 'sonnet', 'ok']]);
+  assert.equal(roleModel('risk', { env }).model, 'sonnet', 'Opus refused: the risk reviewer runs on Sonnet');
   // A claude that never answers (not signed in, offline) leaves no list: every role keeps its pinned family.
   const none = fresh({ SANAD_CLAUDE_BIN: path.join(dir, 'no-such-claude') });
   assert.equal(probe({ env: none }).saved, false);
@@ -157,10 +148,10 @@ test('the probe asks claude once per family and saves the families that answered
 
 test('models.mjs role prints the fallback for orca-launch.sh; Codex is here only with codex on PATH and its home', () => {
   const run = (extra, ...args) => spawnSync(process.execPath, [path.join(scripts, 'models.mjs'), ...args], { encoding: 'utf8', env: fresh(extra), windowsHide: true });
-  const judge = run({ SANAD_ACCOUNT_MODELS: 'opus,sonnet' }, 'role', 'judge');
+  const judge = run({ SANAD_ACCOUNT_MODELS: 'sonnet' }, 'role', 'judge');
   assert.equal(judge.status, 0, judge.stderr);
-  assert.equal(judge.stdout, 'opus\n');
-  assert.equal(run({}, 'role', 'judge').stdout, 'fable\n');
+  assert.equal(judge.stdout, 'sonnet\n');
+  assert.equal(run({}, 'role', 'judge').stdout, 'opus\n');
   assert.equal(run({}, 'role', 'nope').status, 2);
   assert.equal(run({ SANAD_ACCOUNT_MODELS: 'haiku' }, 'role', 'code').status, 3);
   const bin = temp('pr3-codex-bin-');
@@ -175,22 +166,22 @@ test('models.mjs role prints the fallback for orca-launch.sh; Codex is here only
 
 test('a fallback names its family on every Agent line (`, model <alias>`) and every claude -p line (`--model <alias>`); the pinned family adds nothing', () => {
   const args = { brief: 'C:/n/brief.md', fresh: 'C:/n/brief-fresh.md', repo: 'C:/r', branch: 'b', size: 'big' };
-  const noOpus = fresh({ SANAD_ACCOUNT_MODELS: 'fable,sonnet' });
+  const noOpus = fresh({ SANAD_ACCOUNT_MODELS: 'sonnet' });
   const plan = buildLaunch({ ...args, env: noOpus });
-  assert.match(plan, /^## Fresh eyes \(Claude\) — Agent sanad:independent-reviewer, model fable, run_in_background$/m);
-  assert.match(plan, /^## Risk files \(Claude\) — Agent sanad:independent-reviewer, model fable, run_in_background$/m);
+  assert.match(plan, /^## Fresh eyes \(Claude\) — Agent sanad:independent-reviewer, model sonnet, run_in_background$/m);
+  assert.match(plan, /^## Risk files \(Claude\) — Agent sanad:independent-reviewer, model sonnet, run_in_background$/m);
   assert.match(plan, /^## Test designer — Agent sanad:braintrust-expert-sonnet, run_in_background$/m, 'Sonnet is in the account');
-  const noSonnet = buildLaunch({ ...args, env: fresh({ SANAD_ACCOUNT_MODELS: 'opus,fable' }) });
+  const noSonnet = buildLaunch({ ...args, env: fresh({ SANAD_ACCOUNT_MODELS: 'opus' }) });
   assert.match(noSonnet, /^## Test designer — Agent sanad:braintrust-expert-sonnet, model opus, run_in_background$/m);
   const codexTask = buildLaunch({ ...args, size: 'small', engine: 'codex', env: noOpus });
-  assert.match(codexTask, /claude -p --plugin-dir "[^"]+" --agent sanad:independent-reviewer --model fable --permission-mode plan "/);
-  const recheck = buildRecheckLaunch({ brief: 'C:/n/brief-recheck-2.md', repo: 'C:/r', round: 2, risk: null, env: fresh({ SANAD_ACCOUNT_MODELS: 'opus,fable' }) });
+  assert.match(codexTask, /claude -p --plugin-dir "[^"]+" --agent sanad:independent-reviewer --model sonnet --permission-mode plan "/);
+  const recheck = buildRecheckLaunch({ brief: 'C:/n/brief-recheck-2.md', repo: 'C:/r', round: 2, risk: null, env: fresh({ SANAD_ACCOUNT_MODELS: 'opus' }) });
   assert.match(recheck, /^## Re-check, whole diff \(Claude\) — Agent sanad:recheck-reviewer, model opus, run_in_background$/m);
   assert.match(recheck, /^## Re-check, risk files \(Claude\) — Agent sanad:independent-reviewer, run_in_background$/m);
-  assert.match(siblingsLaunch('C:/n/siblings-brief.md', { env: noOpus }), /^LAUNCH: Agent sanad:second-look, model fable · prompt: /);
-  assert.match(noteCheckLaunch('C:/n/note-check-brief.md', true, { env: noOpus }), /^LAUNCH: Agent sanad:note-checker, model fable · prompt: /);
+  assert.match(siblingsLaunch('C:/n/siblings-brief.md', { env: noOpus }), /^LAUNCH: Agent sanad:second-look, model sonnet · prompt: /);
+  assert.match(noteCheckLaunch('C:/n/note-check-brief.md', true, { env: noOpus }), /^LAUNCH: Agent sanad:note-checker, model sonnet · prompt: /);
   // Every family in the account, or an unknown account: the lines as before.
-  for (const env of [fresh({ SANAD_ACCOUNT_MODELS: 'fable,opus,sonnet' }), fresh()]) {
+  for (const env of [fresh({ SANAD_ACCOUNT_MODELS: 'opus,sonnet' }), fresh()]) {
     assert.doesNotMatch(buildLaunch({ ...args, env }), /, model \w+|--model/);
     assert.match(siblingsLaunch('C:/n/siblings-brief.md', { env }), /^LAUNCH: Agent sanad:second-look · prompt: /);
     assert.match(noteCheckLaunch('C:/n/note-check-brief.md', false, { env }), /^LAUNCH: Agent sanad:note-checker · prompt: /);

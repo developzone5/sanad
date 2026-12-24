@@ -34,13 +34,24 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { isMain } from './is-main.mjs';
+import { isMain, runMain } from './is-main.mjs';
 import { PER_PR_FILE, savePerPr, savedPrs, prTableLines } from './before-now-prs.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `before-now.mjs — at "ready for your try", what the change achieved, before and now, in the owner's language.
+Usage: node before-now.mjs show --repo <repo> --notes <dir>   checks the summary's shape and prints it, to show as it is
+       node before-now.mjs all --notes <dir>                  every saved PR's summary (a split task)
+Exit 0: printed. 1: refused (each problem on its own line), or not ready (its open points instead). 2: usage error.
+Example: node {script} show --repo /work/shop --notes /work/notes/shop-142`);
 
 export { PER_PR_FILE, savePerPr, savedPrs, prTableLines };
 export const BEFORE_NOW_FILE = 'before-now.md';
 export const FILES_LABEL = 'Files worth reading:';
 export const OUTSIDE_LABEL = 'Outside the repo for deploy:';
+// The table's head and the line under it, as the check below names them (sanad.mjs writes them in the start skeleton).
+export const TABLE_HEAD = '| before | now |';
+export const TABLE_RULE = '|---|---|';
 export const MARK_START = '----- before / now: show from here, as it is -----';
 export const MARK_END = '----- before / now: to here -----';
 const slash = (p) => String(p).replace(/\\/g, '/');
@@ -101,7 +112,7 @@ export function readBeforeNow(notes, repo) {
   // The table: every non-blank line before the files part.
   const table = rows.slice(0, filesAt).filter((l) => l.trim() !== '');
   const tableAt = rows.slice(0, filesAt).map((l, i) => ({ l, i })).filter(({ l }) => l.trim() !== '');
-  if (table.length < 3) problems.push('the table needs its head "| before | now |", the line "|---|---|" and at least one row');
+  if (table.length < 3) problems.push(`the table needs its head "${TABLE_HEAD}", the line "${TABLE_RULE}" and at least one row`);
   tableAt.forEach(({ l, i }, k) => {
     const cells = cellsOf(l);
     if (!cells) { problems.push(`line ${i + 1} is not a plain table row "| … | … |": ${l.slice(0, 80)}`); return; }
@@ -182,6 +193,6 @@ async function main(argv) {
 }
 
 if (isMain(import.meta.url)) {
-  try { process.exitCode = await main(process.argv.slice(2)); }
-  catch (error) { process.stderr.write(`BEFORE / NOW: could not run (${String(error && error.message || error).split(/\r?\n/)[0]})\n`); process.exitCode = 2; }
+  runMain(() => main(process.argv.slice(2)),
+    (error) => { process.stderr.write(`BEFORE / NOW: could not run (${String(error && error.message || error).split(/\r?\n/)[0]})\n`); process.exitCode = 2; });
 }

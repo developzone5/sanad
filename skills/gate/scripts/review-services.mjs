@@ -37,6 +37,15 @@ import { createHash, randomBytes } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { secondPc } from '../../../scripts/remote/second-pc.mjs';
 import { isMain } from './is-main.mjs';
+import { realSshInTest } from './test-ssh.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `review-services.mjs — the services a reviewed project's tests need, started for one review and removed after it.
+Usage: node review-services.mjs up   --notes <dir> --id <review id> --file <compose file> [--at <commit>] [--services a,b] [--repo <worktree>]
+       node review-services.mjs down --notes <dir> --id <review id> [--repo <worktree>]
+Exit 0: done. 1: the services are not up (they were removed) or could not be removed. 2: a wrong call.
+Example: node {script} up --notes /work/notes/pr-77 --id pr-77-1 --file docker-compose.yml --services postgres --repo /work/review/pr-77`);
 
 // The image's last path segment, exactly (2026-12-17, round 4: bitnami/postgresql and bitnami/mongodb are known; mongo-express is not).
 export const SERVICE_IMAGES = Object.freeze(['postgres', 'postgresql', 'postgis', 'mysql', 'mariadb', 'mssql', 'sqlserver', 'mongo', 'mongodb', 'redis', 'valkey', 'memcached', 'rabbitmq', 'mailhog', 'mailpit', 'smtp4dev', 'greenmail', 'elasticsearch', 'opensearch', 'azurite', 'minio', 'localstack']);
@@ -342,6 +351,8 @@ function pinSecond(ask, cwd, env) {
 function remote(there, run, line, opts = {}) {
   const host = askNow(there.ask);
   if (host !== there.host) return { status: 1, stdout: '', stderr: host ? `the second-PC check now names ${host}, and this step runs on ${there.host}; nothing was sent there` : NOT_ALLOWED, refused: true };
+  // 2026-12-22 (third review of 1.6.5): no test reaches the real second PC, by any tool that starts ssh.
+  if (run === defaultRun && realSshInTest({ env: there.env })) return { status: 1, stdout: '', stderr: NOT_ALLOWED, refused: true };
   return run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', there.host, line], { ...opts, env: there.env });
 }
 

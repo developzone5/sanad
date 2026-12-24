@@ -108,7 +108,7 @@ test('[family 31] the recheck after an early round launches the same seats as th
 // to search every caller; a recheck after an early Big round keeps as many reviewers as that round had.
 test('[family 31 r2] the second reviewer (Codex not here) is told to search every caller, in its brief and in each launch', () => {
   assert.ok(buildSecondBrief({ repo: '/r', branch: 'b', ticket: 't', diff: { diff: '', failed: '', untracked: [], range: 'a b' } }).toLowerCase().includes(EVERY_CALLER));
-  const other = { agent: 'sanad:second-reviewer', why: 'Fable in the account' };
+  const other = { agent: 'sanad:second-reviewer', why: 'Sonnet is in the account' };
   for (const extra of [{ bigFix: true }, { early: ['fresh eyes', 'risk files', 'other engine'] }]) {
     const launch = buildRecheckLaunch({ brief: '/n/brief-recheck-2.md', repo: '/r', round: 2, engine: 'claude', risk: {}, files: [{ name: 'src/a.js' }], other, ...extra });
     const second = launch.split('\n').filter((l) => /SECOND REVIEWER/.test(l));

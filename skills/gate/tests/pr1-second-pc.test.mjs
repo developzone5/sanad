@@ -91,15 +91,16 @@ test('[1.6.4 item 6] a saved host with a task and no words: the second PC is on 
   const r2 = hostCli(none.repo);
   assert.equal(r2.status, 3);
   assert.equal(r2.stdout, 'NO-REMOTE: no sanad.remoteHost is set; run on this PC.\n');
-  // A folder with no task: not asked either.
+  // A folder with no task. 2026-12-22 (owner, 1.6.5): "The owner's own session without a task also uses it"; here only the
+  // clone is missing (inside a test run none is made). A bot's session with no task keeps the old answer.
   const bare = path.join(root, 'bare');
   fs.mkdirSync(bare);
   execFileSync('git', ['init', '-q'], { cwd: bare, windowsHide: true });
   execFileSync('git', ['config', 'sanad.remoteHost', 'pc2'], { cwd: bare, windowsHide: true });
-  assert.equal(pc.secondPc(bare).why, 'no-task');
+  assert.equal(pc.secondPc(bare).why, 'no-clone');
   const rb = hostCli(bare);
   assert.equal(rb.status, 3);
-  assert.equal(rb.stdout, 'NO-REMOTE: no Sanad task for this work folder (sanad.mjs start); run on this PC.\n');
+  assert.match(rb.stdout, /^NO-REMOTE: .*sanad\.remoteRepo.*\n$/);
 });
 
 test('the owner\'s own typed words that ask for the second PC: saved for this task, and every reader turns it on', () => {
@@ -212,9 +213,10 @@ test('no setting or no task: the ask is not saved (exit 3) and says why', () => 
   execFileSync('git', ['init', '-q'], { cwd: bare, windowsHide: true });
   execFileSync('git', ['config', 'sanad.remoteHost', 'pc2'], { cwd: bare, windowsHide: true });
   const r2 = sanad('remote', '--repo', bare, '--words', OWNER_WORDS);
-  assert.equal(r2.status, 3, r2.stdout + r2.stderr);
-  assert.match(r2.stdout, /^REMOTE: not saved — no task for this work folder; run sanad\.mjs start first$/m);
-  assert.equal(pc.secondPc(bare).why, 'no-task');
+  // 2026-12-22 (owner, 1.6.5): with no task the words are his session's, after the same check: no message of his is there.
+  assert.equal(r2.status, 2, r2.stdout + r2.stderr);
+  assert.match(r2.stdout, /^REMOTE: not saved — no session log of the owner's messages could be read; .* The second PC stays as it was for this session\.$/m);
+  assert.equal(pc.secondPc(bare).why, 'no-clone');
 });
 
 test('[1.6.4 item 6] the start of a task with a saved host says the heavy runs go there by default', () => {
@@ -248,7 +250,7 @@ test('evidence and the proof: with the owner\'s "not on pc2" nothing is bound th
 
   // The proof: a saved host, "not on pc2": one line, and it runs here (here: --show-remote has nothing to show).
   const p = work({ host: 'pc-test', project: 'C:/r/repo' });
-  askSecondPc(p.repo, { state, notes: p.notes, off: true });
+  askSecondPc(p.repo, { state, notes: p.notes, off: true, merged: true });
   fs.writeFileSync(path.join(p.repo, 'rule.cjs'), 'module.exports = { blocks: true };\n');
   fs.writeFileSync(path.join(p.repo, 'check.cjs'), 'process.exit(0);\n');
   fs.mkdirSync(path.join(p.repo, 'src'));
@@ -277,8 +279,9 @@ test('the files copied to the second PC never import second-pc.mjs or notes.mjs 
   const staticImport = /^\s*(?:import|export)\b[^;]*?\bfrom\s+['"][^'"]*\b(?:second-pc|notes)\.mjs['"]/m;
   for (const file of files) assert.doesNotMatch(fs.readFileSync(file, 'utf8'), staticImport, path.basename(file));
   // The copy that needs the rule (red-proof.mjs) reaches second-pc.mjs by a dynamic import, and uses its secondPc.
-  const lazy = /\{ secondPc \} = await import\(new URL\('\.\.\/\.\.\/\.\.\/scripts\/remote\/second-pc\.mjs', import\.meta\.url\)\)/;
-  assert.ok(names.includes('red-proof.mjs'), 'red-proof.mjs is copied');
-  assert.match(fs.readFileSync(path.join(scripts, 'red-proof.mjs'), 'utf8'), lazy);
+  // 2026-12-22 (1.6.5): through remote-tools.mjs, which is copied too and gives null where the file is not there.
+  assert.ok(names.includes('red-proof.mjs') && names.includes('remote-tools.mjs'), 'both are copied: ' + names.join(', '));
+  assert.match(fs.readFileSync(path.join(scripts, 'red-proof.mjs'), 'utf8'), /const tools = await remoteTool\('second-pc\.mjs'\);/);
+  assert.match(fs.readFileSync(path.join(scripts, 'remote-tools.mjs'), 'utf8'), /return fs\.existsSync\(url\) \? import\(url\.href\) : null;/);
   assert.equal(typeof pc.secondPc, 'function', 'red-proof.mjs calls second-pc.mjs\'s secondPc');
 });
