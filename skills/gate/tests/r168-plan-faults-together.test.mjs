@@ -12,8 +12,11 @@ import { fileURLToPath } from 'node:url';
 import { fixLines } from '../scripts/pre-review.mjs';
 
 const script = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'red-proof.mjs');
-const roots = [];
-const gitEnv = { GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid', GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid' };
+const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'plan-faults-git-'))];
+// An empty file: Git for Windows cannot read the null device as its settings.
+const emptyConfig = path.join(roots[0], 'config');
+fs.writeFileSync(emptyConfig, '');
+const gitEnv = { GIT_CONFIG_GLOBAL: emptyConfig,GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid', GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid' };
 after(() => { for (const root of roots) fs.rmSync(root, { recursive: true, force: true }); });
 
 const RULE = 'module.exports = { saves: true, cleans: true, closes: true };\n';
