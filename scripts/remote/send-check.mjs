@@ -9,16 +9,20 @@
 //   - a clone the owner made by hand keeps his own rules for what the integration branch holds: what is copied there is read,
 //     that is every commit after it and every new or changed file of the uncommitted work. A line that stands in the same file at
 //     the commit the copy starts after is there already (newAfter);
-//   - the old versions of the files a proof packs beside the copy (whyOldFiles).
+//   - the old versions of the files a proof packs beside the copy (whyOldFiles);
+//   - the pack itself, once it is made: every file and commit in it (whyPacked, 1.6.8).
 // A commit whose whole history passed is kept in Sanad's state folder, so the next check reads only the commits after it. A
 // change of the lists reads everything once more. What cannot be read for certain is not sent. A reason names the file and
 // the kind of secret, never the value.
 // 2026-12-22 (owner, 1.6.5): "My plain typed yes allows it for that repository and is saved ... An untracked or ignored secrets
 // file is still never sent, whatever I answer." What the history holds may go after his yes to that very list (history-yes.mjs);
 // every check here reads the saved yes itself. A secret that is new or changed and not committed never goes.
+// 2026-12-24 (owner, 1.6.8 item 1): "the owner is asked once, by the same command and rules, in a clone he made and in a clone Sanad
+// made." What a check here refused of the commits for a clone he made is kept by name (keepRefused), and that list is the question.
 //
-//   node send-check.mjs <work folder> <commit> <its HEAD> [<commit>,... | whole]    prints OK, or the one reason the commit is not sent
-//        the last word: the commits the copy starts after, or `whole`: the whole history goes, also to a clone the owner made
+//   node send-check.mjs <work folder> <commit> <its HEAD> [<commit>,... | whole [<bundle>]]    prints OK, or the one reason it is not sent
+//        the commits the copy starts after, or `whole`: the whole history goes, also to a clone the owner made
+//        <bundle>: read what this file holds, in place of what the commits should hold
 //
 // This file is never copied to the second PC.
 import fs from 'node:fs';
@@ -105,11 +109,12 @@ function entriesIn(raw) {
     const m = /^:+((?:\d{6} )+)((?:[0-9a-f]{40,64} )+)\S+$/.exec(parts[i]);
     if (!m) throw new Error('git diff-tree gave an answer that could not be read');
     const mode = m[1].trim().split(' ').pop(), id = m[2].trim().split(' ').pop();
-    // A file that is really called like a commit message's entry is no message.
-    if (!/^0+$/.test(id)) out.push({ id, mode, name: parts[i + 1] === MESSAGE ? `./${MESSAGE}` : parts[i + 1] });
+    if (!/^0+$/.test(id)) out.push({ id, mode, name: fileName(parts[i + 1]) });
   }
   return out;
 }
+// A file that is really called like a commit message's entry is no message.
+const fileName = (name) => (name === MESSAGE ? `./${MESSAGE}` : name);
 const DIFF = ['diff-tree', '-r', '-z', '--raw', '--no-abbrev', '--no-renames'];
 const NAMED = 'is a credential or env file';
 export const MESSAGE = 'a commit message';
@@ -117,7 +122,8 @@ const LARGE = 'is too large to look for secrets in';
 const NO_TEXT = 'is a settings file that could not be read as text';
 const NEVER = ', and none is ever copied';
 const IN_HISTORY = ' in the history, and none is copied without the owner\'s own yes';
-const NEW_THERE = ' in a commit that is new to the clone there, so it is not copied';
+const NEW_THERE = ' in a commit that is new to the clone there, and none is copied without the owner\'s own yes';
+const OLD_FILE = ' in the old version this proof needs, so it is not copied';
 
 // 2026-12-22 (review of 1.6.5): the first zero byte made a whole file "no text", so a settings file saved as UTF-16 went there with
 // its password. UTF-16 is read now, a mark never hides the first line, and a settings file that is no certain text stays here.
@@ -206,10 +212,10 @@ const present = (top, ids, o) => (ids.length ? text(top, ['cat-file', '--batch-c
 // Every find in `commit` and the commits before it that `without` do not hold; null when there is no such commit.
 function findsOf(top, commit, without, o) {
   const commits = text(top, ['rev-list', '--stdin'], { ...o, input: [commit, ...without.map((c) => '^' + c)].join('\n') + '\n' }).split('\n').filter(Boolean);
-  if (!commits.length) return null;
-  const entries = entriesIn(git(top, [...DIFF, '--stdin', '-c', '--root', '--no-commit-id'], { ...o, input: commits.join('\n') + '\n' }));
-  return findsIn(top, [...entries, ...commits.map((id) => ({ id, mode: '', name: MESSAGE }))], o);
+  return commits.length ? findsIn(top, entriesOf(top, commits, o), o) : null;
 }
+// What each of `commits` leaves behind, and its message.
+const entriesOf = (top, commits, o) => (commits.length ? [...entriesIn(git(top, [...DIFF, '--stdin', '-c', '--root', '--no-commit-id'], { ...o, input: commits.join('\n') + '\n' })), ...commits.map((id) => ({ id, mode: '', name: MESSAGE }))] : []);
 
 /**
  * Every find in the whole history of `commit`: [{ id, name, says, unread? }], [] when it holds none. A commit with none is kept in
@@ -278,9 +284,32 @@ function sentAfter(top, commit, o) {
  * caller knows them; 'whole': the whole history goes. Throws.
  */
 export function whyOwnCommits(top, { head = '', after = '', env = process.env, limitMs = LIMIT_MS } = {}) {
-  const o = { env, end: Date.now() + limitMs }, commit = head || text(top, ['rev-parse', '--verify', 'HEAD^{commit}'], o);
-  const from = after === 'whole' ? [] : after ? after.split(',') : sentAfter(top, commit, o);
-  return from.length ? reason(openFinds(top, newAfter(top, findsOf(top, commit, from, o) || [], from, o), env)[0], NEW_THERE) : whyHistory(top, commit, o, NEW_THERE);
+  const o = { env, end: Date.now() + limitMs }, commit = head || headOf(top, o), from = startsOf(top, commit, after, o);
+  return (from.length ? '' : cutShort(top, env)) || reason(keepRefused(top, commit, ownFinds(top, commit, from, o), o)[0], NEW_THERE);
+}
+const headOf = (top, o) => text(top, ['rev-parse', '--verify', 'HEAD^{commit}'], o);
+const startsOf = (top, commit, after, o) => (after === 'whole' ? [] : after ? after.split(',') : sentAfter(top, commit, o));
+// The finds no yes covers in the commits of `commit` that a clone the owner made does not have; no `from`: in its whole history.
+const ownFinds = (top, commit, from, o) => openFinds(top, from.length ? newAfter(top, findsOf(top, commit, from, o) || [], from, o) : historyFinds(top, commit, { env: o.env, limitMs: o.end - Date.now() }), o.env);
+
+// 2026-12-24 (owner, 1.6.8 item 1): only a copy knows what the clone there has, so the list for the question is what the checks
+// refused at this very HEAD (names and kinds, never a value), and what the early look says now.
+const refusedFile = (top, env) => stateFile(commonDir(top, env), env, '-refused.json');
+const refusedAt = (top, head, env) => { const r = readJson(refusedFile(top, env)); return r.head === head && Array.isArray(r.finds) ? r.finds.filter((f) => f && [f.id, f.name, f.says].every((v) => typeof v === 'string')) : []; };
+const oneEach = (finds) => [...new Map(finds.map((f) => [`${f.id} ${f.name}`, f])).values()];
+/** Keeps what a check refused of the commits for a clone the owner made, and gives it back. A list that cannot be kept is no fault. */
+function keepRefused(top, head, finds, { env }) {
+  if (finds.length) try { writeJson(refusedFile(top, env), { version: 1, head, finds: oneEach([...refusedAt(top, head, env), ...finds.map(({ id, name, says, unread }) => ({ id, name, says, ...(unread ? { unread } : {}) }))]) }); } catch { /* he is asked at a later step */ }
+  return finds;
+}
+/**
+ * For the owner's question about a clone he made (history-yes.mjs): every find in the commits of HEAD that keeps the work here and
+ * that no yes covers; [] when there is none, or when a file that is not committed keeps it here too (his yes never covers that). Throws.
+ */
+export function ownQuestion(top, { env = process.env, limitMs = LIMIT_MS } = {}) {
+  const o = { env, end: Date.now() + limitMs }, head = headOf(top, o), from = startsOf(top, head, '', o);
+  if (whyChanged(top, { env, texts: true, there: [head, ...from], o })) return [];
+  return openFinds(top, oneEach([...(from.length || !cutShort(top, env) ? ownFinds(top, head, from, o) : []), ...refusedAt(top, head, env)]), env);
 }
 
 // 2026-12-23 (1.6.5): each changed file was read whole, so one plain line added to a test file that held a made-up token on the
@@ -331,9 +360,10 @@ function standsOn(re, body, added) {
 
 /**
  * The first file that is new or changed here and not committed, as a reason, or ''. By its name; with `texts` by its text too.
- * 2026-12-22: a file git tracks and that did not change is the history's, and the owner may say yes to it.
+ * 2026-12-22: a file git tracks and that did not change is the history's, and the owner may say yes to it. `there`: commits whose
+ * lines count as there already (newAfter).
  */
-function whyChanged(top, { env, texts = false }) {
+function whyChanged(top, { env, texts = false, there = [], o = {} }) {
   const rows = git(top, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames'], { env }).toString('utf8').split('\0').filter(Boolean);
   const files = rows.filter((r) => /^(?!D |.D)/.test(r)).map((r) => r.slice(3)), named = files.find((f) => isCredentialFile(f));
   // 2026-12-23 (last read of 1.6.5): findOf, so a name that looks like a secret itself is never printed.
@@ -341,8 +371,8 @@ function whyChanged(top, { env, texts = false }) {
   for (const f of texts ? files : []) {
     const at = path.join(top, f), stat = fs.lstatSync(at, { throwIfNoEntry: false });
     if (!stat || !stat.isFile()) continue;
-    const [found] = stat.size > FILE_BYTES ? [{ name: f, says: LARGE, unread: true }] : inText([f], fs.readFileSync(at));
-    if (found) return reason(findOf('', found), NEVER);
+    const body = stat.size > FILE_BYTES ? null : fs.readFileSync(at), [found] = body ? inText([f], body) : [{ name: f, says: LARGE, unread: true }];
+    if (found && (found.unread || !there.length || addsSecret(top, f, body, there, o))) return reason(findOf('', found), NEVER);
   }
   return '';
 }
@@ -366,10 +396,49 @@ export function whyCommit(top, { commit, head = commit, project = '', whole = fa
     const all = whole || madeClone(top, project, env);
     const why = all ? whyHistory(top, head, o) : whyOwnCommits(top, { head, after, env, limitMs });
     if (why || commit === head) return why;
-    // The owner's yes is for the history alone: what the commit of the uncommitted work adds to it is never covered.
-    const there = [head, ...(all || after === 'whole' ? [] : after ? after.split(',') : sentAfter(top, head, o))];
-    return reason(newAfter(top, findsOf(top, commit, [head], o) || [], there, o)[0], NEVER);
+    return whyWork(top, findsOf(top, commit, [head], o) || [], [head, ...(all ? [] : startsOf(top, head, after, o))], o);
   } catch { return UNREAD; }
+}
+// The owner's yes is for the history alone: what the commit of the uncommitted work adds to it (`finds`) is never covered.
+const whyWork = (top, finds, there, o) => reason(newAfter(top, finds, there, o)[0], NEVER);
+
+/**
+ * What the pack in the bundle `file` sends: { commits, blobs }. Git builds the pack on files that are there already (a thin pack) and
+ * adds those at its end when it is read here; the pack's own count says where that end begins. Throws for anything that is no pack.
+ */
+function packOf(top, file, temp, o) {
+  const bundle = fs.readFileSync(file), at = bundle.indexOf('\n\nPACK') + 2, pack = path.join(temp, 'sent.pack');
+  if (at < 2) throw new Error('the bundle holds no pack');
+  git(top, ['index-pack', '--fix-thin', '--stdin', pack], { ...o, input: bundle.subarray(at) });
+  const rows = text(top, ['show-index'], { ...o, input: fs.readFileSync(pack.replace(/pack$/, 'idx')) }).split('\n').map((l) => l.split(' ')).sort((a, b) => a[0] - b[0]);
+  const ids = rows.slice(0, bundle.readUInt32BE(at + 8)).map((r) => r[1]), kinds = text(top, ['cat-file', '--batch-check=%(objecttype)'], { ...o, input: ids.join('\n') + '\n' }).split('\n');
+  if (!ids.length || !ids.every(isId) || kinds.length !== ids.length || kinds.some((k) => !['commit', 'tree', 'blob'].includes(k))) throw new Error('the pack holds something that could not be read');
+  const of = (kind) => ids.filter((_, i) => kinds[i] === kind);
+  return { commits: of('commit'), blobs: of('blob') };
+}
+/**
+ * 2026-12-24 (owner, 1.6.8 item 2): "What is sent is checked as it is packed. … after the pack is made and before it is sent, check
+ * every file and commit the pack itself holds. What cannot be read is not sent." The checks before it read the commits that should go;
+ * git may pack others (a `.git/info/grafts` file, a tree it takes from an older commit). The reason the pack stays here, or ''. The
+ * options are whyCommit's. Never throws.
+ */
+export function whyPacked(top, { file, commit, head = commit, project = '', whole = false, after = '', env = process.env, limitMs = LIMIT_MS } = {}) {
+  let temp = '';
+  try {
+    const o = { env, end: Date.now() + limitMs }, all = whole || Boolean(madeClone(top, project, env)), from = all ? [] : startsOf(top, head, after, o);
+    temp = fs.mkdtempSync(path.join(os.tmpdir(), 'sanad-packed-'));
+    const { commits, blobs } = packOf(top, file, temp, o), isWork = (c) => c === commit && commit !== head;
+    const work = entriesOf(top, commits.filter(isWork), o), sent = entriesOf(top, commits.filter((c) => !isWork(c)), o);
+    // A file no commit of the pack brings by its own change: by its place in one of their trees.
+    const named = new Set([...work, ...sent].map((e) => e.id)), loose = blobs.filter((id) => !named.has(id));
+    if (loose.length) {
+      const places = new Map(git(top, ['rev-list', '--objects', '--no-walk', '--stdin'], { ...o, input: commits.join('\n') + '\n' }).toString('utf8').split('\n').map((l) => [l.split(' ', 1)[0], l.slice(l.indexOf(' ') + 1)]));
+      for (const id of loose) { if (!places.get(id)) throw new Error('a file in the pack stands in none of its commits'); sent.push({ id, mode: '100644', name: fileName(places.get(id)) }); }
+    }
+    const finds = findsIn(top, sent, o), open = openFinds(top, from.length ? newAfter(top, finds, from, o) : finds, env);
+    return reason((all ? open : keepRefused(top, head, open, o))[0], all ? IN_HISTORY : NEW_THERE) || whyWork(top, findsIn(top, work, o), [head, ...from], o);
+  } catch { return UNREAD; }
+  finally { if (temp) try { fs.rmSync(temp, { recursive: true, force: true }); } catch { /* the temp cleaner */ } }
 }
 
 /**
@@ -386,22 +455,22 @@ export function whyOldFiles(top, { commit, files, project = '', env = process.en
     });
     const open = openFinds(top, finds, env);
     if (!open.length) return '';
-    // A clone the owner made has what stands before the copy's start already (the sync asks there, and reads the whole history when
-    // it does not): his own rules, as above. A commit of any other branch counts for nothing here.
-    const from = madeClone(top, project, env) ? [] : sentAfter(top, text(top, ['rev-parse', '--verify', 'HEAD^{commit}'], o), o);
-    if (from.length && !text(top, ['rev-list', '--stdin', '--max-count=1'], { ...o, input: [commit, ...from.map((c) => '^' + c)].join('\n') + '\n' })) return '';
-    // The old version of a file may be this branch's own: what the file held where the copy starts is there already (newAfter).
-    return reason(open.find((f) => f.unread || f.says === NAMED || addsSecret(top, f.name, f.body, from, o)), ' in the old version this proof needs, so it is not copied');
+    // For a clone the owner made, what the file held where the copy starts is there already (newAfter). 2026-12-24 (owner, 1.6.8
+    // item 2: "a proof against an old commit can pack a token that was added and removed again"): any old version from before that
+    // start counted as there; a clone that is cut short there never had it.
+    const own = !madeClone(top, project, env), head = headOf(top, o), from = own ? sentAfter(top, head, o) : [];
+    const refused = open.filter((f) => f.unread || f.says === NAMED || addsSecret(top, f.name, f.body, from, o));
+    return reason((own ? keepRefused(top, head, refused, o) : refused)[0], OLD_FILE);
   } catch { return UNREAD; }
 }
 export const UNREAD = 'its files could not be read for certain (a repository with no commit, a git error, or a check that took too long)';
 
 if (process.argv[1] && real(process.argv[1]).toLowerCase() === real(fileURLToPath(import.meta.url)).toLowerCase()) {
-  const [top, commit, head, after = ''] = process.argv.slice(2);
-  if (!top || !isId(commit || '') || !isId(head || '') || !(['', 'whole'].includes(after) || after.split(',').every(isId))) { console.error('usage: send-check.mjs <work folder> <commit> <its HEAD> [<the commits the copy starts after, with commas> | whole]'); process.exitCode = 2; }
+  const [top, commit, head, after = '', file = ''] = process.argv.slice(2);
+  if (!top || !isId(commit || '') || !isId(head || '') || !(['', 'whole'].includes(after) || after.split(',').every(isId))) { console.error('usage: send-check.mjs <work folder> <commit> <its HEAD> [<the commits the copy starts after, with commas> | whole [<bundle>]]'); process.exitCode = 2; }
   else {
     let project = '';
     try { project = text(top, ['config', '--get', 'sanad.remoteRepo']); } catch { /* none: nothing is sent */ }
-    console.log(whyCommit(top, { commit, head, project, after }) || 'OK');
+    console.log((file ? whyPacked : whyCommit)(top, { commit, head, project, after, file }) || 'OK');
   }
 }

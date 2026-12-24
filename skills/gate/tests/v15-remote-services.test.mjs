@@ -235,12 +235,12 @@ test('[item 37] a sync before a run: a stopped database is started before anythi
   const s = setup();
   try {
     startedThenStopped(s);
-    // Startable: it comes up before the sync's first step there (its git fetch), which this fake refuses.
+    // Startable: it comes up before the sync sends its copy. (1.6.8 item 1: no sync starts with a git fetch any more.)
     const ok = s.bash('remote-sync.sh');
     let calls = s.calls();
     // 2026-12-16 (Codex review PR 113, family 16): the start of a recorded container is docker start of its name.
-    const up = calls.indexOf('ssh docker start db'), fetch = calls.findIndex((c) => /git fetch/.test(c));
-    assert.ok(up >= 0 && fetch > up, 'started before the sync sent anything: ' + calls.join(' | '));
+    const up = calls.indexOf('ssh docker start db'), sent = calls.findIndex((c) => /^scp /.test(c));
+    assert.ok(up >= 0 && sent > up, 'started before the sync sent anything: ' + calls.join(' | '));
     assert.match(ok.out, /^REMOTE SERVICES: db was exited; started before the run$/m, ok.out);
 
     // It cannot start: the sync stops before anything is sent, with no SYNCED line, so no run starts there.

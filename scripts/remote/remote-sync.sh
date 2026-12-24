@@ -92,7 +92,7 @@ snapshot() {
 # connection, whether the task folder there already holds exactly this tree, clean, with the current run tools; when it
 # does, it prints SYNCED at once and sends nothing; the other steps of a sync share connections wherever one step does not
 # need the answer of another. Every check stays". The first connection is that look (sync-look.mjs, sent over its input):
-# it also says that the machine answers, and for a full sync it fetches the clone's origin and names what is there. Its
+# it also says that the machine answers, and for a full sync whether the base is there (fetched only when it is not). Its
 # answer is one line with this look's own random word; without that whole line (`looked` empty) every step below runs in
 # its own connection, as before. While another sync from this machine runs there is no look: this one waits for it.
 looked=""; l_state=""; l_commit=""; l_fetched=""; l_base=""; l_tools=""; l_end=""
@@ -145,8 +145,8 @@ if ! reach; then
 fi
 ssh_q() { ssh -o BatchMode=yes -o ConnectTimeout=12 ${via[@]+"${via[@]}"} "$host" "$@"; }
 # 2026-11-14: "FAILED: git fetch on pc2" stopped a proof, and the same sync a minute later worked. A fetch on
-# the test machine gets one more try after a short pause (SANAD_SYNC_RETRY_SECONDS, default 5); only a second
-# failure stops the sync. RETRY goes to stderr, so a caller reading stdout alone still sees FAILED or SYNCED first.
+# the test machine gets one more try after a short pause (SANAD_SYNC_RETRY_SECONDS, default 5). RETRY goes to stderr, so a
+# caller reading stdout alone still sees FAILED or SYNCED first.
 fetch_twice() { # <what, for the RETRY line> <command run there>
   ssh_q "$2" >/dev/null 2>&1 && return 0
   echo "RETRY: $1 on $host" >&2
@@ -279,7 +279,7 @@ if [ -n "$ours" ] && [ -z "$looked" ]; then
   case "$said" in SANAD-OURS) ;; SANAD-NOT-OURS) not_ours ;; *) echo "REMOTE-DOWN: $host did not answer which clone $rrepo is. Run the work on this machine, and say so in one line."; exit 4 ;; esac
 fi
 
-# The remote fetches the integration branch itself; the bundle carries only what it lacks.
+# The bundle carries only what the clone there lacks.
 # Files there that are not in git count too (2026-11-12): the checkout below keeps them, and a leftover
 # source or test file is compiled into the run, so the result is not for this folder's code alone.
 # A task folder is cleaned by task-folder.mjs instead: only the tool writes there.
@@ -288,24 +288,30 @@ if [ "$mode" = project ]; then
   dirty=$(ssh_q "${inrepo}git status --porcelain" 2>/dev/null | tr -d '\r') || { echo "FAILED: $host did not say whether $rrepo has uncommitted changes"; exit 1; }
   [ -z "$dirty" ] || { echo "REMOTE-DIRTY: $host:$rrepo has uncommitted changes or files that are not in git:"; echo "$dirty" | head -5; exit 5; }
 fi
-[ "$l_fetched" = fetched ] || fetch_twice "git fetch" "${inrepo}git fetch -q origin" || { echo "FAILED: git fetch on $host"; exit 1; }
 # 2026-12-20 (owner, 1.6.4 item 2): "Copy must be proven. Before any run on pc2, check that pc2 holds exactly the local tree
 # (same tree id), including a base commit pc2 does not have yet (send what is missing). If the copy fails or differs, stop
 # that run and say so in one line." A bundle from the base on needs the base there; when the second PC does not have it
 # (its clone fetched another remote, or the base is not on its origin yet), the bundle starts after the newest commits it does
 # have, or carries the whole history when there are none, so the fetch there never fails for a missing base. The tree check below
 # still decides (TREE / FAILED).
+# 2026-12-24 (owner, 1.6.8 item 1): "look for the base commit there first and fetch only when it is missing; a failed fetch is
+# no stop." Every sync fetched the clone's origin first, and one with no way to its origin (no login, no network) stopped it.
 starts=""
+has_base() { [ "$(ssh_q "${inrepo}git cat-file -t $base" 2>/dev/null | tr -d '\r' | tail -1)" = commit ]; }
 if [ -n "$base" ] && [ "$l_base" != "$base" ]; then
-  has=$(ssh_q "${inrepo}git cat-file -t $base" 2>/dev/null | tr -d '\r' | tail -1)
-  if [ "$has" != commit ]; then
+  has=""; ! has_base || has=yes
+  if [ -z "$has" ] && [ "$l_fetched" != fetched ]; then
+    fetch_twice "git fetch" "${inrepo}git fetch -q origin"
+    ! has_base || has=yes
+  fi
+  if [ -z "$has" ]; then
     # 2026-12-23 (1.6.5): a clone there that lacked only the newest commits of the integration branch was sent the whole history, so
     # one old settings file with a password kept all the work on this PC. Its own references, and the newest commits behind them (each
     # may have a commit this PC does not know), name what it holds: of those that are here too, the copy starts after the last commits
     # this one is built on. A clone that is cut short there (shallow) says nothing for certain, so it gets the whole history as before.
     there=$(ssh_q "${inrepo}git rev-parse --is-shallow-repository && git for-each-ref \"--format=%(objectname)\" && git rev-list --all --max-count=5000" 2>/dev/null | tr -d '\r')
     case "$there" in false*)
-      starts=$( export GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1
+      starts=$( export GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE="$tmp/no-grafts" GIT_NO_LAZY_FETCH=1
         { echo "$commit"; printf '%s\n' "$there" | grep -E '^[0-9a-f]{40,64}$' | sort -u |
         git -C "$top" cat-file --batch-check='%(objecttype) %(objectname)' 2>/dev/null | sed -n 's/^commit /^/p'; } |
         git -C "$top" rev-list --boundary --stdin 2>/dev/null | sed -n 's/^-//p') ;;
@@ -330,10 +336,16 @@ elif [ -n "$base" ] && [ "$base" != "$commit" ]; then range=("$base..$ref"); fi
 bundle=yes
 [ -n "$starts" ] || [ "$base" != "$commit" ] || bundle=""   # the commit is already on the integration branch: nothing to send
 made=0
-[ -z "$bundle" ] || GIT_NO_REPLACE_OBJECTS=1 git -C "$top" bundle create "$tmp/run.bundle" "${range[@]}" >/dev/null 2>&1 || made=1
+[ -z "$bundle" ] || GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE="$tmp/no-grafts" git -C "$top" bundle create "$tmp/run.bundle" "${range[@]}" >/dev/null 2>&1 || made=1
 git -C "$top" update-ref -d "$ref"; ref=""   # only the bundle's name for the commit
 [ "$made" -eq 0 ] || { echo "FAILED: bundle"; exit 1; }
 [ -z "$bundle" ] || [ "$(git -C "$top" bundle list-heads "$tmp/run.bundle" 2>/dev/null | tr -d '\r')" = "$commit $own_ref" ] || { echo "FAILED: the bundle does not hold the checked commit $commit, so nothing was sent"; exit 1; }
+# 2026-12-24 (owner, 1.6.8 item 2): "after the pack is made and before it is sent, check every file and commit the pack itself
+# holds. What cannot be read is not sent." The checks above read what this copy should hold; this one reads what it does hold.
+if [ -n "$bundle" ]; then
+  why=$(node "$here/send-check.mjs" "$top" "$commit" "$head" "$(printf '%s' "${starts:-${base:-whole}}" | tr '\n' ',')" "$tmp/run.bundle" 2>/dev/null | tr -d '\r' | tail -1)
+  [ "$why" = OK ] || { echo "NO-REMOTE: the copy made for $host is not sent: ${why:-what it holds could not be checked}; run on this PC."; exit 3; }
+fi
 fetch_bundle="git fetch -q -f .git/sanad-run.bundle +$own_ref:refs/sanad/remote-run && del .git\\sanad-run.bundle"
 # What the files need there before the next step; empty when nothing was sent.
 arrive=""; [ -z "$bundle" ] || arrive="$inrepo$fetch_bundle"

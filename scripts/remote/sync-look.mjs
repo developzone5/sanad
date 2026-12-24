@@ -15,8 +15,8 @@
 //   - the packages of every package-lock.json are installed there for this lock file and package.json, with no
 //     node_modules link left; with another lock file, task-folder.mjs's own note says the same of this very tree;
 //   - every run tool in the clone has the content of this Sanad's own file (sha256, never its name or date).
-// Anything else, any error included, is "other": the full sync runs. For that sync the same connection also fetches the
-// clone's origin and says whether the base commit is there and whether the run tools are current.
+// Anything else, any error included, is "other": the full sync runs. For that sync the same connection also says whether the
+// base commit is there (its origin is fetched only when it is not: 1.6.8) and whether the run tools are current.
 //
 // Commands:
 //   ask <mode> <clone there> <folder there> <name> <tree> <base or ''>   (here) prints "<nonce> <request, base64>"
@@ -91,8 +91,10 @@ function look(ask) {
     const commit = quietly(() => holds({ ...ask, project }));
     if (commit) return { ...out, state: 'same', commit };
   }
-  out.fetched = quietly(() => { git('fetch', '-q', 'origin'); return 'fetched'; }) || '-';
-  if (ask.base && quietly(() => git('cat-file', '-t', ask.base)) === 'commit') out.base = ask.base;
+  // 2026-12-24 (owner, 1.6.8 item 1): "look for the base commit there first and fetch only when it is missing".
+  const has = () => quietly(() => git('cat-file', '-t', ask.base)) === 'commit';
+  if (ask.base && !has()) out.fetched = quietly(() => { git('fetch', '-q', 'origin'); return 'fetched'; }) || '-';
+  if (ask.base && has()) out.base = ask.base;
   return out;
 }
 

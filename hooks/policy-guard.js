@@ -82,7 +82,20 @@ function emit(decision, reason) {
   process.exit(0);
 }
 
-// deny outranks ask; the first reason of the winning kind is reported.
+// 2026-12-24 (owner, 1.6.8 item 4: "the refusal itself prints that full list"): one pull request was refused seven times in
+// a row, each time for one other thing. The refusal says its first reason as before, then every other one, each with its
+// command. Words only: `verdict` still decides the answer.
+function everyReason(first) {
+  const rest = [...new Set(allDenied)].filter((t) => DENIED + t !== first && !saidTwice.has(t));
+  if (!rest.length) return first;
+  const once = (t) => t.split(' ' + RUN_IT).join('');
+  return once(first) + '\n\nAlso refused (' + rest.length + '), all of it now:\n' + rest.map((t) => '- ' + once(t)).join('\n') + (pushChecks.some((c) => c.run) ? '\n\n' + RUN_ALL : '');
+}
+// Refusals that an earlier one already covers (missingCheck: the gate line named by two rules).
+const saidTwice = new Set();
+const DENIED = 'Blocked by policy-guard: ';
+
+// deny outranks ask; the first reason of the winning kind is reported, and every other deny after it (everyReason).
 let verdict = null;
 // 2026-12-11 (owner, PR 1 item 2): "do not use Sanad" (this session) or "… in this project" turns off every rule here
 // but the push and PR checks and the catastrophic delete. Those run inside kept(); every other deny or ask is dropped
@@ -98,7 +111,7 @@ function sanadOff() {
   return _off;
 }
 function dropped() { return !keep && sanadOff(); }
-function deny(reason) { if (dropped()) return; allDenied.push(String(reason)); if (!verdict || verdict.d !== 'deny') verdict = { d: 'deny', r: 'Blocked by policy-guard: ' + reason }; }
+function deny(reason) { if (dropped()) return; allDenied.push(String(reason)); if (!verdict || verdict.d !== 'deny') verdict = { d: 'deny', r: DENIED + reason }; }
 function ask(reason) { if (dropped()) return; allAsked.push(String(reason)); if (!verdict) verdict = { d: 'ask', r: 'policy-guard: ' + reason + ' — needs explicit confirmation (CLAUDE.md one-way door).' }; }
 
 function readStdin() {
@@ -463,6 +476,7 @@ const RUN_CHECK = gateTool('evidence.mjs') + ' --spec <gate-check.json>';
 const RUN_REVIEWER = gateTool('review-brief.mjs') + ' --pin --notes <notes dir>';
 const RUN_RANGE_DIFF = 'git range-diff <old-base>..<old-head> <new-base>..<new-head>';
 const RUN_IT = 'Run that command yourself now (by itself, as its own command), then push again; never read or work around this guard\'s code.';
+const RUN_ALL = 'Settle all of them before the next push: the checks first, then the reviewer, then `REVIEW: PASS`, and `GATE: PASS` last. Run each command above that stands after "Run:" yourself now (by itself, as its own command); never read or work around this guard\'s code.';
 let taskKnown;
 function taskOf() {
   if (taskKnown !== undefined) return taskKnown;
@@ -527,11 +541,23 @@ function runPart(command, after) {
   return ' Run: ' + command + tail + '. ' + RUN_IT;
 }
 function missingCheck(kind, what, check, state, command, after) {
+  const text = 'Missing: ' + what + '. Check: ' + check + ' — ' + state + '.' + runPart(command, after);
+  // The same thing named by a second rule; and a reviewer run beside a missing range-diff, which stands in its place.
+  const LINES = /^(?:gate|review|reviewer|pr-base)$/;
+  if (LINES.test(kind) && !allDenied.includes(text) &&
+    pushChecks.some((c) => (LINES.test(c.kind) && c.command === command) || (kind === 'reviewer' && c.kind === 'range-diff'))) saidTwice.add(text);
   pushChecks.push({ kind, check, state, command: command || '', after: after || '', run: runnable(command) });
-  deny('Missing: ' + what + '. Check: ' + check + ' — ' + state + '.' + runPart(command, after));
+  deny(text);
 }
 // A check named in the session log, as one short piece of text.
-const named = (c) => '`' + String(c || '').replace(/\s+/g, ' ').trim().slice(0, 200) + '`';
+const named = (c, max = 200) => '`' + String(c || '').replace(/\s+/g, ' ').trim().slice(0, max) + '`';
+// Every check of one state, the newest first and each once, so a second one is not found only at the next push (1.6.8
+// item 4). `list`: the scanner's own ({ seq, command }); `newest`: the one command the message named before.
+const namedAll = (list, newest) => {
+  const rows = (Array.isArray(list) ? list : []).filter((c) => c && c.command).sort((a, b) => b.seq - a.seq).map((c) => String(c.command));
+  const all = [...new Set([newest, ...rows].filter(Boolean))].map((c) => named(c, 1000));
+  return (all.length > 1 ? 'each of the ' + all.length + ' checks ' : 'the check ') + all.join('; ');
+};
 
 // Outgoing code requires current verification and passing review/gate verdicts.
 // opts.draft (2026-12-11, owner, PR 1 item 6): a DRAFT `gh pr create` accepts a passing receipt of this exact tree
@@ -641,8 +667,7 @@ function gateCheck(base, opts = {}) {
     missingCheck('evidence', 'a completed evidence.mjs check of this repository and the exact outgoing tree, after the last change (bare output or a written PASS does not count; commit or ignore unrelated untracked files first)',
       treeCheck, treeMatches ? 'older than the last change' + file : 'missing (no passing receipt of this tree in the session log)', checkCmd());
   } else if (receipts && !draft) {
-    const folder = uncheckedFolder(files, receipts, root, slash);
-    if (folder) missingCheck('folder', 'a passing check in ' + folder + '/ for this code (a check from another folder does not prove it)', 'a passing evidence.mjs check of tree ' + tree.slice(0, 10) + ' that ran in ' + folder + '/ or at the repository root', 'missing', checkCmd(), 'it must leave a passing check that ran in ' + folder + '/ or at the repository root');   // family 20, A14: the task's round when the task is known
+    for (const folder of uncheckedFolders(files, receipts, root, slash)) missingCheck('folder', 'a passing check in ' + folder + '/ for this code (a check from another folder does not prove it)', 'a passing evidence.mjs check of tree ' + tree.slice(0, 10) + ' that ran in ' + folder + '/ or at the repository root', 'missing', checkCmd(), 'it must leave a passing check that ran in ' + folder + '/ or at the repository root');   // family 20, A14: the task's round when the task is known
   }
   // A check stopped with TaskStop is neither a pass nor running: it is cleared by a later pass of
   // the same command (in the scanner) or a passing evidence receipt of this exact tree after it.
@@ -667,21 +692,25 @@ function gateCheck(base, opts = {}) {
     const own = 'written exactly as you first ran it (not as quoted here)';
     let shown = 0;
     if (lastFailed !== -1) {
-      const failed = (failedElsewhere && failedElsewhere.command) || r.lastFailedVerifyCommand || (r.lastFailedVerifyStop === r.lastFailedVerify ? r.lastFailedVerifyStopCommand : '') || '';
-      missingCheck('failed', what, failed ? 'the check ' + named(failed) + (failedElsewhere ? ' (its later pass ran on another tree)' : '') : 'a check in the session log (its command is not on record)', 'failed',
+      const newest = (failedElsewhere && failedElsewhere.command) || r.lastFailedVerifyCommand || (r.lastFailedVerifyStop === r.lastFailedVerify ? r.lastFailedVerifyStopCommand : '') || '';
+      const failed = newest || (Array.isArray(r.failedVerifies) && r.failedVerifies.some((c) => c && c.command));
+      missingCheck('failed', what, failed ? namedAll(r.failedVerifies, newest) + (failedElsewhere ? ' (its later pass ran on another tree)' : '') : 'a check in the session log (its command is not on record)', 'failed',
         failed ? null : checkCmd(),
         (failed ? 'fix the cause, then run that check again yourself on the final code, ' + own + '; it must pass. If the guard still names this failure after it passed, send `CHECK RETIRED: {"failed":"<that command>","replacement":"<that command>","reason":"<the fix>"}` alone, then run it once more; ' : '') + recover);
       shown++;
     }
     if (stopped) {
       const cancelled = String(r.lastCancelledVerifyCommand || '').replace(/\s+/g, ' ').trim();
-      missingCheck('stopped', what, 'the check ' + named(r.lastCancelledVerifyCommand), 'stopped before it finished',
+      // The ones a passing check of this tree has not cleared, as `stopped` above says it of the newest.
+      const all = (Array.isArray(r.cancelledVerifies) ? r.cancelledVerifies : []).filter((c) => c && !(treeMatches && r.lastBoundCheck > c.seq));
+      missingCheck('stopped', what, cancelled ? namedAll(all, r.lastCancelledVerifyCommand) : 'the check ' + named(r.lastCancelledVerifyCommand), 'stopped before it finished',
         cancelled ? null : checkCmd(), (cancelled ? 'run that check again yourself, ' + own + ', ' : '') + 'in the foreground (in the background while another part of the task is ready), to the end; it must pass; ' + recover);
       shown++;
     }
     if (r.lastPendingVerify !== -1) {
-      const pending = r.lastPendingVerifyCommand || (r.lastPendingVerifyStop === r.lastPendingVerify ? r.lastPendingVerifyStopCommand : '') || '';
-      missingCheck('running', what, pending ? 'the check ' + named(pending) : 'a check in the session log (its command is not on record)', 'still running, or its result was never read',
+      const newest = r.lastPendingVerifyCommand || (r.lastPendingVerifyStop === r.lastPendingVerify ? r.lastPendingVerifyStopCommand : '') || '';
+      const pending = newest || (Array.isArray(r.pendingVerifies) && r.pendingVerifies.some((c) => c && c.command));
+      missingCheck('running', what, pending ? namedAll(r.pendingVerifies, newest) : 'a check in the session log (its command is not on record)', 'still running, or its result was never read',
         pending ? null : checkCmd(), 'read the running job\'s output first (TaskOutput); if it is gone, run ' + (pending ? 'that check again yourself, ' + own + ',' : 'it again') + ' in the foreground (in the background while another part of the task is ready); ' + recover);
       shown++;
     }
@@ -770,22 +799,24 @@ function openNotesCheck(r) {
         : gateTool('notes.mjs') + ' list --open --repo ' + repoWord();
       if (left.length) pushChecks.push({ kind: 'notes', check: 'an outcome for reviewer note' + (left.length > 1 ? 's ' : ' ') + ids(left), state: 'open', command: check, after: t.notes ? 'launch its LAUNCH line; a note it refutes is answered with its `NOTE <n>: refuted — …` line, a real one is fixed with a test, a Question waits for the owner' : '', run: runnable(check) });
       if (done.length) pushChecks.push({ kind: 'notes-answer', check: 'the answer line of refuted note' + (done.length > 1 ? 's ' : ' ') + ids(done), state: 'refuted by the note check, not answered yet', command: answer, after: 'then send the lines it prints alone, in a message with no tool call', run: runnable(answer) });
-      line = ' Check: an outcome for reviewer note' + (open.length > 1 ? 's ' : ' ') + ids(open) + ' — open.' + runPart(left.length ? check : answer, '');
+      line = ' Check: an outcome for reviewer note' + (open.length > 1 ? 's ' : ' ') + ids(open) + ' — open.' + (left.length && done.length
+        // Both kinds are open: each has its own command (only the first kind's was given; 1.6.8 item 4).
+        ? runPart(check, 'for ' + ids(left)).split(' ' + RUN_IT).join('') + runPart(answer, 'for ' + ids(done)) : runPart(left.length ? check : answer, ''));
     } catch (e) { line = ''; }
     deny('a reviewer note has no outcome yet, so this cannot be published.' + line + '\n' + list);
   }
 }
 
-// The first top-level folder that holds changed code but no matching receipt whose
+// The top-level folders that hold changed code but no matching receipt whose
 // folder is inside it or is the repository root. Code at the root itself is covered
-// by any matching receipt.
-function uncheckedFolder(files, receipts, root, slash) {
+// by any matching receipt. (1.6.8 item 4: all of them; only the first was named.)
+function uncheckedFolders(files, receipts, root, slash) {
   const folders = [...new Set(files.filter((f) => f.includes('/')).map((f) => f.split('/')[0]))];
   const dirs = receipts.map((c) => slash(c.cwd));
-  return folders.find((f) => {
+  return folders.filter((f) => {
     const top = root + '/' + f.toLowerCase();
     return !dirs.some((d) => d === root || d === top || d.startsWith(top + '/'));
-  }) || '';
+  });
 }
 
 // 2026-11-18 (round 2, finding 2): is another work tree of the same repository (same git common dir)?
@@ -1027,7 +1058,11 @@ function checkGhPublish(g, raw) {
         const upstream = git(['rev-parse', '--verify', '@{u}^{commit}']);
         if (!upstream || upstream !== commit) missingCheck('upstream', 'the verified branch on the remote: the PR upstream must be the checked-out HEAD', 'the remote branch of ' + (branch && branch !== 'HEAD' ? branch : 'this branch') + ' at the checked-out HEAD ' + commit.slice(0, 10), !upstream ? 'missing (the branch has no upstream)' : 'behind or apart (the upstream is ' + upstream.slice(0, 10) + ')', 'git push -u origin ' + (branch && branch !== 'HEAD' ? branch : '<branch>'));
         if (base && isIntegration(base)) gateCheck(base, { draft: draft && !draftOff });
-        else missingCheck('pr-base', 'an integration base for the PR, so its evidence can be checked (' + INTEGRATION_HINT + ')', 'the `--base` of this `gh pr create`', 'not an integration branch', 'gh pr create --draft --base <integration branch> --title "<title>" --body "<body>"');
+        else {
+          missingCheck('pr-base', 'an integration base for the PR, so its evidence can be checked (' + INTEGRATION_HINT + ')', 'the `--base` of this `gh pr create`', 'not an integration branch', 'gh pr create --draft --base <integration branch> --title "<title>" --body "<body>"');
+          // Refused already: what else is missing is said now, not once the base is right (1.6.8 item 4). An error adds nothing.
+          try { gateCheck(null, { draft: draft && !draftOff }); } catch (e) { /* the refusals above stand */ }
+        }
       } catch { deny('PR verification could not be completed. Resolve missing repository or evidence before publishing.'); }
     }
     return;
@@ -1790,7 +1825,7 @@ try {
   // A parser/check failure on a guarded action must not fall through to allow.
   if (publishing && outOfTime) emit('deny', TIME_UP);
   // 2026-12-22 (review of 1.6.5): a question found before the reading broke off no longer hides that a push may follow.
-  if (verdict && verdict.d === 'deny') emit(verdict.d, verdict.r);
+  if (verdict && verdict.d === 'deny') emit(verdict.d, everyReason(verdict.r));
   const boom = catastropheIn(cmd);
   if (boom) emit('deny', 'Blocked by policy-guard: recursive delete of `' + boom + '` — catastrophic target (the command could not be read whole).');
   // 2026-12-23: `gh pr create` was in none of these words, so one behind a very long text passed. A command that was not
@@ -1808,5 +1843,5 @@ try {
 if (publishing && outOfTime) emit('deny', TIME_UP);
 // 2026-12-15 (owner, 1.5.0 item 28): the push check's dry run writes no review record; the push that follows writes it, as before.
 if (!dryRun && (!verdict || verdict.d !== 'deny')) writeAcceptedReview();
-if (verdict) emit(verdict.d, verdict.r);
+if (verdict) emit(verdict.d, verdict.d === 'deny' ? everyReason(verdict.r) : verdict.r);
 allow();

@@ -760,7 +760,7 @@ export function fixLines(results, { repo = '<repo>', base = '<base>', notes = '<
       fix = /no test command/.test(text)
         ? `name the test command: node ${q(gate + '/sanad.mjs')} start --repo ${q(repo)} --notes ${q(notes)} --side <name> [--cwd <dir>] -- <test command>`
         : stale.length
-          ? `rewrite each break named above in place, on the code as it is now (add would keep the old one): ${stale.map(([, title, file]) => `node ${q(gate + '/breaks.mjs')} replace --breaks ${q(n('breaks.json'))} --repo ${q(repo)} --file ${q(file)} --line <n> --put-file <file> --must-fail ${q(title)}`).join(' ; ')}`
+          ? `rewrite each break named above in place, on the code as it is now (add would keep the old one): ${stale.map(([, title, file]) => `node ${q(gate + '/breaks.mjs')} replace --breaks ${q(n('breaks.json'))} --repo ${q(repo)} --file ${q(file)} --line <n> --put-file <file> --must-fail ${q(title)}`).join(' ; ')}${/BREAK [A-Z]+ ✗|UNPROVEN ✗/.test(text) ? '; and correct each other break named above as its own line says' : ''}`
           : `make each break named above again on the code as it is now: node ${q(gate + '/breaks.mjs')} add --breaks ${q(n('breaks.json'))} --repo ${q(repo)} --file <f> --line <n> --put-file <file> --must-fail <words of a test title>`;
     }
     // 2026-12-12 (PR 2 item 5, D5): no question in the middle of a task. A size that grew is sized up, the safe default

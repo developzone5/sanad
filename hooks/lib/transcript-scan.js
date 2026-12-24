@@ -4401,9 +4401,15 @@ function finishScan(st) {
   const passedLater = (state) => !!state.checkId && passes.some((p) => p.checkId === state.checkId && p.seq > state.seq);
   // 2026-12-16 (Codex review PR 113, family 1, round 2; owner: "trust only receipts"): the push field is main's rule
   // exactly: a failure counts until main's own key runs again. Item 36's answers by another spelling quiet the stop gate only.
+  // 2026-12-24 (owner, 1.6.8 item 4): every open check of each state by name, for the push guard's words only: it named the
+  // newest, so the next failed one was found at the next try. The last… fields below still decide.
+  res.failedVerifies = []; res.pendingVerifies = []; res.cancelledVerifies = [];
   for (const state of verificationStates.values()) {
-    const { seq, outcome } = state;
+    const { seq, outcome } = state, open = { seq, command: String(state.command || '') };
+    if (outcome === 'pending') res.pendingVerifies.push(open);
+    if (outcome === 'cancelled' && !passes.some((p) => p.command === state.command && p.seq > seq)) res.cancelledVerifies.push(open);
     if (outcome === 'failed' && !retired(state)) {
+      res.failedVerifies.push(open);
       res.lastFailedVerify = Math.max(res.lastFailedVerify, seq);   // push guard: every failure counts
       if (probed(state)) res.lastProbeFailure = Math.max(res.lastProbeFailure, seq);
       // A proof that failed after its green run passed (NOT RED, a break not caught): the tests ran green, so
@@ -4432,6 +4438,7 @@ function finishScan(st) {
   res.lastPendingVerifyStop = -1;
   for (const rec of [...background.values(), ...pending.values()]) {
     res.lastPendingVerify = Math.max(res.lastPendingVerify, rec.verifySeq);
+    if (rec.verifySeq !== -1) res.pendingVerifies.push({ seq: rec.verifySeq, command: String(rec.command || '') });
     res.lastPendingProvider = Math.max(res.lastPendingProvider, rec.providerSeq);
   }
   // At a stop the turn is over: a foreground command with no recorded result has

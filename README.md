@@ -205,7 +205,7 @@ claude plugin install sanad --marketplace developzone5/sanad
 
 Install the Codex CLI. When `~/.codex` exists, the setup step places Sanad's Codex roles (`~/.codex/agents/`) and skills (`~/.agents/skills/`), and adds its keys to `~/.codex/config.toml`.
 
-Without an engine setting, Sanad asks for each new task: Claude or Codex. To set it once:
+When Codex is on the machine and no engine is set, Sanad asks for each new task: Claude or Codex. Without Codex, it uses Claude and does not ask. To set it once:
 
 ```shell
 git config --global sanad.engine codex
@@ -215,21 +215,23 @@ Use `claude` instead of `codex` to always use Claude. Claude Code's hooks do not
 
 ### A second PC
 
-One PC is enough. A second PC is an option: a Windows PC you reach over SSH can run the builds and tests, so your own PC stays free.
+One PC is enough. A second PC is an option: a Windows PC you reach over SSH can run the builds and tests, so your own PC stays free. One setting names it:
 
 ```shell
 git config --global sanad.remoteHost <ssh-name>
 ```
 
-Then, in each repository, the path of its clone on that PC:
+From then on, Sanad uses it by default: when that PC answers, the builds, tests and proofs of every task run there. If it does not answer, the work runs on this PC, and one line says so. To keep one task on this PC, type `not on <ssh-name>` in your message.
+
+**The clone there.** Sanad makes each repository's clone on that PC itself, once, in a new folder, and saves its path in the repository's git config (`sanad.remoteRepo`). It never uses or overwrites a folder that is there already. To use a clone you made, set its path yourself:
 
 ```shell
 git config sanad.remoteRepo <path-on-that-pc>
 ```
 
-These settings only say where the second PC is. Sanad uses it only when you ask for it in plain words for a task, for example "use the second PC for this task". Without that ask, the whole task runs on this PC.
+**What is sent.** Your exact working tree, uncommitted work included, with no push. Before anything goes, Sanad looks for credential files, env files and secrets. When it finds one, the work stays on this PC, and one line says why. When the only one is in the commit history, Sanad shows you the file names and asks you once.
 
-When you ask, Sanad sends your exact working tree there, uncommitted work included, with no push. If that PC does not answer, the work runs on this PC, and one line says so. On one PC, heavy runs use at most half of this PC's cores.
+On one PC, heavy runs use at most half of this PC's cores.
 
 ## Change Sanad itself
 
@@ -280,6 +282,7 @@ sanad/
 - `session-start.js`: at session start. Runs the setup step, then shows the branch, ahead/behind, uncommitted files and the PR.
 - The machine check: at session start. Shows the Node.js and Git versions, with a plain shell command.
 - `welcome.js`: with your first message on a new machine. The welcome.
+- `sanad-switch.js`: with each message you type. "do not use Sanad" turns Sanad off for this session, and "use Sanad again" turns it back on. The push and PR checks stay on.
 
 **Agents** (`agents/`). `routing-boss`, `independent-reviewer`, `second-look`, `note-checker` and `braintrust-expert` run on Opus. `recheck-reviewer`, `routine-reviewer`, `second-reviewer`, `braintrust-expert-sonnet` and `sonnet-worker` run on Sonnet. The main session writes all behavior code; the agents advise or do chores.
 
@@ -518,7 +521,7 @@ claude plugin install sanad --marketplace developzone5/sanad
 
 ثبّت Codex CLI. إذا وُجد المجلد `~/.codex`، تضع خطوة الإعداد أدوار سند الخاصة بـ Codex في `~/.codex/agents/` ومهاراته في `~/.agents/skills/`، وتضيف مفاتيحه إلى `~/.codex/config.toml`.
 
-إن لم تحدّد محرّكًا، يسألك سند في كل مهمة جديدة: Claude أم Codex. لتحديده مرة واحدة:
+إذا كان Codex على الجهاز ولم تحدّد محرّكًا، يسألك سند في كل مهمة جديدة: Claude أم Codex. وبدون Codex يستخدم Claude ولا يسأل. لتحديده مرة واحدة:
 
 <div dir="ltr">
 
@@ -532,7 +535,7 @@ git config --global sanad.engine codex
 
 ### جهاز ثانٍ
 
-جهاز واحد يكفي، والجهاز الثاني خيار: جهاز Windows تصل إليه عبر SSH يمكنه تشغيل البناء والاختبارات، فيبقى جهازك متفرغًا.
+جهاز واحد يكفي، والجهاز الثاني خيار: جهاز Windows تصل إليه عبر SSH يمكنه تشغيل البناء والاختبارات، فيبقى جهازك متفرغًا. إعداد واحد يسمّيه:
 
 <div dir="ltr">
 
@@ -542,7 +545,15 @@ git config --global sanad.remoteHost <ssh-name>
 
 </div>
 
-ثم في كل مستودع، مسار نسخته على ذلك الجهاز:
+بعد ذلك يستخدمه سند تلقائيًا: إذا ردّ ذلك الجهاز، يجري عليه البناء والاختبارات والإثباتات في كل مهمة. وإن لم يردّ يجري العمل على هذا الجهاز، ويخبرك سطر واحد بذلك. ولإبقاء مهمة واحدة على هذا الجهاز، اكتب في رسالتك:
+
+<div dir="ltr">
+
+`not on <ssh-name>`
+
+</div>
+
+**النسخة هناك.** ينشئ سند نسخة كل مستودع على ذلك الجهاز بنفسه، مرة واحدة، في مجلد جديد، ويحفظ مسارها في إعدادات git الخاصة بالمستودع (`sanad.remoteRepo`). ولا يستخدم مجلدًا موجودًا هناك من قبل ولا يكتب فوقه. لاستخدام نسخة أنشأتها أنت، حدّد مسارها بنفسك:
 
 <div dir="ltr">
 
@@ -552,17 +563,9 @@ git config sanad.remoteRepo <path-on-that-pc>
 
 </div>
 
-هذه الإعدادات تحدد مكان الجهاز الثاني فقط. لا يستخدمه سند إلا حين تطلبه بكلمات واضحة لمهمة بعينها، مثل:
+**ما يُرسَل.** شجرة العمل كما هي، مع التغييرات غير المودَعة، دون أي push. وقبل الإرسال يبحث سند عن ملفات الاعتماد وملفات البيئة والأسرار. إن وجد شيئًا منها بقي العمل على هذا الجهاز، ويخبرك سطر واحد بالسبب. وإن كان الوحيد منها في سجل الإيداعات القديمة، يعرض عليك سند أسماء الملفات ويسألك مرة واحدة.
 
-<div dir="ltr">
-
-use the second PC for this task
-
-</div>
-
-وبدون هذا الطلب تجري المهمة كلها على هذا الجهاز.
-
-حين تطلبه، يرسل سند شجرة العمل كما هي، مع التغييرات غير المودَعة، دون أي push. إن لم يردّ ذلك الجهاز يجري العمل على هذا الجهاز، ويخبرك سطر واحد بذلك. وعلى جهاز واحد، لا تستخدم المهام الثقيلة أكثر من نصف أنوية المعالج في هذا الجهاز.
+وعلى جهاز واحد، لا تستخدم المهام الثقيلة أكثر من نصف أنوية المعالج في هذا الجهاز.
 
 ## تعديل سند نفسه
 
@@ -627,6 +630,7 @@ sanad/
 - `session-start.js`: عند بدء الجلسة. يشغّل خطوة الإعداد، ثم يعرض الفرع، وما سبق به الفرع البعيد أو تأخر عنه، والملفات غير المودَعة، وطلب الدمج.
 - فحص الجهاز: عند بدء الجلسة. يعرض إصداري Node.js وGit بأمر طرفية بسيط.
 - `welcome.js`: مع رسالتك الأولى على جهاز جديد. الترحيب.
+- `sanad-switch.js`: مع كل رسالة تكتبها. العبارة `do not use Sanad` توقف سند في هذه الجلسة، والعبارة `use Sanad again` تعيده. وتبقى فحوص push وطلبات الدمج تعمل.
 
 **الوكلاء** (`agents/`). يعمل `routing-boss` و`independent-reviewer` و`second-look` و`note-checker` و`braintrust-expert` على Opus. ويعمل `recheck-reviewer` و`routine-reviewer` و`second-reviewer` و`braintrust-expert-sonnet` و`sonnet-worker` على Sonnet. الجلسة الرئيسية وحدها تكتب كود السلوك، والوكلاء يقدّمون المشورة أو ينجزون مهام مساندة.
 

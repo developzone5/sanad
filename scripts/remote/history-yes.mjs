@@ -26,7 +26,7 @@ import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { MESSAGE, answersFile, commonDir, historyFinds, madeClone, openFinds, placeKey, readJson, writeJson } from './send-check.mjs';
+import { MESSAGE, answersFile, commonDir, historyFinds, madeClone, openFinds, ownQuestion, placeKey, readJson, writeJson } from './send-check.mjs';
 
 export const FOR = 'push-history-to-second-pc';
 const ASKED = 'second-pc-history.json';
@@ -97,13 +97,19 @@ async function openQuestion(top, { notes, env }) {
   const common = commonDir(top, env), saved = gitGet(top, 'sanad.remoteRepo', env);
   // 2026-12-22 (review of 1.6.5): a saved clone that is gone there is none: the setup makes a new one, and the history stops it.
   const project = saved && cloneGone(top, host, saved, env) ? '' : saved;
-  // A clone the owner made by hand keeps his own rules; a throwaway repository is never set up there.
-  if (project ? !madeClone(top, project, env) : throwaway(common, host, env)) return null;
-  const pc = secondPc(top, { notes, env });
-  if (pc.on ? project : !['no-clone', 'not-sent'].includes(pc.why)) return null;
-  if (notSent(top, { env, whole: !project, history: false })) return null;
-  const head = execFileSync('git', ['rev-parse', '--verify', 'HEAD^{commit}'], { cwd: top, env, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-  const finds = openFinds(top, historyFinds(top, head, { env, limitMs: LIMIT_MS }), env);
+  // A throwaway repository is never set up there.
+  if (!project && throwaway(common, host, env)) return null;
+  const pc = secondPc(top, { notes, env }), own = project && !madeClone(top, project, env);
+  let finds = [];
+  // 2026-12-24 (owner, 1.6.8 item 1): "the owner is asked once, by the same command and rules, in a clone he made and in a clone
+  // Sanad made." What the integration branch holds keeps his own rules there, so his list is what a copy would bring new.
+  if (own) finds = pc.on ? ownQuestion(top, { env, limitMs: LIMIT_MS }) : [];
+  else {
+    if (pc.on ? project : !['no-clone', 'not-sent'].includes(pc.why)) return null;
+    if (notSent(top, { env, whole: !project, history: false })) return null;
+    const head = execFileSync('git', ['rev-parse', '--verify', 'HEAD^{commit}'], { cwd: top, env, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    finds = openFinds(top, historyFinds(top, head, { env, limitMs: LIMIT_MS }), env);
+  }
   return finds.length ? { common, finds, id: listId(common, finds), hidden: notShown(finds) } : null;
 }
 const answersOf = (common, env) => { const a = readJson(answersFile(common, env)).answers; return Array.isArray(a) ? a.filter((x) => x && typeof x === 'object') : []; };

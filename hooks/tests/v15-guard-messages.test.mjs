@@ -235,7 +235,9 @@ test('[item 35] refusals of the push form and its target keep their text exactly
   for (const command of ['git push origin HEAD:main', 'git push --force origin feature/check', 'gh pr create --draft --base main --title t --body b']) {
     const old = guard(OLD, { command }), now = guard(NEW, { command });
     assert.equal(now.decision, old.decision, command);
-    assert.equal(now.reason, old.reason, command);
+    // 2026-12-24 (owner, 1.6.8 item 4): a PR base of main is refused by two rules, and the second one is said too now.
+    if (command.startsWith('gh pr')) assert.match(now.reason.slice(old.reason.length), /^\n\nAlso refused \(1\), all of it now:\n- Missing: an integration base for the PR/, command);
+    assert.equal(command.startsWith('gh pr') ? now.reason.slice(0, old.reason.length) : now.reason, old.reason, command);
   }
 });
 

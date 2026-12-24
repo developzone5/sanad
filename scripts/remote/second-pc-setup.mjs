@@ -34,7 +34,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { UNSAFE } from './task-folder.mjs';
-import { UNREAD, commonDir, cutShort, madeClone, readJson, stateFile, whyWorkFolder, writeJson } from './send-check.mjs';
+import { UNREAD, commonDir, cutShort, madeClone, readJson, stateFile, whyPacked, whyWorkFolder, writeJson } from './send-check.mjs';
 import { commandFor } from '../../skills/gate/scripts/win-command.mjs';
 import { realSshInTest } from '../../skills/gate/scripts/test-ssh.mjs';
 
@@ -231,6 +231,9 @@ function setUp(top, { host, env, left = [], end }) {
     catch { return no(`the copy of the repository could not be made in ${BUNDLE_MS / 60000} minutes`); }
     const mb = Math.ceil(fs.statSync(bundle).size / 1024 / 1024);
     if (mb > BUNDLE_MB) return no(`the repository's history is ${mb} MB, over the ${BUNDLE_MB} MB a first copy may send`);
+    // 1.6.8 item 2: what the pack itself holds is read before it goes.
+    const held = whyPacked(top, { file: bundle, commit, whole: true, env, limitMs: ms(BUNDLE_MS) });
+    if (held) return no(`the copy made for ${host} is not sent: ${held}`, { local: true });
     fs.copyFileSync(path.join(here, 'task-folder.mjs'), path.join(temp, 'sanad-task-folder.mjs'));
     const repoName = path.basename(path.basename(flat(commonDir(top, env))) === '.git' ? path.dirname(commonDir(top, env)) : commonDir(top, env));
     const name = `${repoName.replace(/\.git$/, '').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[-.]+|[-.]+$/g, '').slice(0, 40).replace(/[-.]+$/, '') || 'repo'}-${crypto.randomBytes(3).toString('hex')}`;

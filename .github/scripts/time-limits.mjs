@@ -217,7 +217,7 @@ export const HELPER_LIMIT_FILES = [
     'welcome.test.mjs', 'workflow.test.js', 'pr1-codex-scan-stop.test.mjs', 'pr1-codex-switch-lock.test.mjs',
     'pr2-codex-retired-notice.test.mjs',
     'pr3-codex-bot-session.test.mjs', 'v15-guard-messages.test.mjs', 'v15-retired-once.test.mjs',
-    'v16-second-pc-bot.test.mjs', 'v16-second-pc-bot-routes.test.mjs',
+    'v16-second-pc-bot.test.mjs', 'v16-second-pc-bot-routes.test.mjs', 'r168-guard-says-all.test.mjs',
   ].map((n) => 'hooks/tests/' + n),
   ...[
     'evidence.test.mjs', 'last3-recheck-notes.test.mjs', 'pr-watch.test.mjs', 'pr1-lock-heartbeat.test.mjs', 'pr1-red-proof-node-test.test.mjs', 'pr1-second-pc.test.mjs', 'project-checks-other-pc.test.mjs', 'proof-record-identity.test.mjs', 'proof-select.test.mjs', 'pr2-walk.test.mjs', 'pr2-walk-again.test.mjs', 'real-walk.test.mjs',
@@ -258,6 +258,8 @@ export const HELPER_LIMIT_FILES = [
     'r165-proof-width.test.mjs', 'r165-read3-early-proof.test.mjs', 'r165-read3-pair-turns.test.mjs', 'r165-round-one-commit.test.mjs', 'r165-run-analyzers.test.mjs',
     'r165-second-pc-default.test.mjs', 'r165-size-look.test.mjs', 'r165-table-names.test.mjs', 'r165-ticket-headings.test.mjs',
     'r165-read3-round-record.test.mjs', 'r165-read4-oldcode.test.mjs', 'r165-read4-proof.test.mjs',
+    // 2026-12-24 (1.6.8, item 3): it stops each red-proof run after a limit.
+    'r168-plan-faults-together.test.mjs',
   ].map((n) => 'skills/gate/tests/' + n),
 ];
 export const HELPER_STOPPED = STOPPED;
