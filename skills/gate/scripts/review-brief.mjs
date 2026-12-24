@@ -67,8 +67,9 @@ import { treeId } from './red-proof.mjs';
 import { refreshPlaces, checkPlaces, placeLine } from './places.mjs';
 // The size check still runs as a child process (sizeFacts: a timeout ends it); its sizes, signal labels and
 // text form come from the module itself, which places.mjs loads anyway.
-import { SIZES, SIGNALS, format, sizeTask, functionSpan, fileKind } from './size-check.mjs';
+import { SIZES, SIGNALS, format, sizeTask, functionSpan, fileKind, planRecord, recordLook } from './size-check.mjs';
 import { recheckSize } from './size-recheck.mjs';
+import { databaseSeat, SEAT_REPORT } from './database-seat.mjs';
 import { isMain } from './is-main.mjs';
 // 2026-11-19: a pinned round. The one change set, the saved rounds and decisions, and the Big round's copy.
 import crypto from 'node:crypto';
@@ -87,6 +88,17 @@ import { seriesBlock } from './series.mjs';
 import { readSplit, splitBriefLines } from './split.mjs';
 // Read as a whole (PR 3 item 3): guidesFor names the expert guides of the stack; a stack.mjs without it gives none.
 import * as stackTool from './stack.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `review-brief.mjs — the task's briefs, from a fixed template, so nothing is copied by hand.
+Usage: node review-brief.mjs (--notes <dir> | --out <brief.md> --ticket <file> --lines <file> --check <file>) [--repo <path>] [--base <ref>]
+            [--outside <file>] [--places <file>] [--size <size>] [--proof-log <file>] [--designer-done] [--engine claude|codex]
+            [--pin [--early] [--no-frozen] | --recheck | --drop-pins]
+  Run it before the Test designer starts, and again after the proof run, before the reviewers (it adds the callers and the proof).
+  --pin makes the review one of a named commit; --recheck is made from that commit to the new one. --proof-log: once per proof log.
+Exit 0: written. 2: usage error.
+Example: node {script} --notes /work/notes/shop-142 --repo /work/shop --pin`);
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 // The braintrust pages of this plugin (role guides, playbooks), from this file's own place (2026-12-10, plugin PR).
@@ -96,13 +108,13 @@ const BRAINTRUST = path.resolve(here, '..', '..', 'braintrust').replace(/\\/g, '
 const PLUGIN = path.resolve(here, '..', '..', '..').replace(/\\/g, '/');
 // 2026-12-12 (PR 3 item 2, D4): a role whose family is not in the account runs on its fallback family. An Agent line
 // gains `, model <alias>` (the Agent tool's model; the agent type keeps its effort), a `claude -p` line `--model <alias>`
-// (the CLI reference: "--model  Sets the model for the current session with a model alias such as sonnet, opus, haiku, or
-// fable"). The pinned family adds nothing, so a plan on an account with every family reads as before.
+// (the CLI reference: --model takes a model alias such as sonnet or opus). The pinned family adds nothing, so a plan on an
+// account with every family reads as before.
 const fallbackOf = (role, env) => { const m = roleModel(role, { env }); return m.fallback && m.model ? m.model : ''; };
 const agentModel = (role, env) => { const m = fallbackOf(role, env); return m ? `, model ${m}` : ''; };
 const cliModel = (role, env) => { const m = fallbackOf(role, env); return m ? ` --model ${m}` : ''; };
 const CLAUDE_REVIEWER = (env = process.env) => `claude -p --plugin-dir "${shq(PLUGIN)}" --agent sanad:independent-reviewer${cliModel('risk', env)} --permission-mode plan`;
-// D2: the second reviewer, a fresh `claude -p` process of its own agent (Fable, or Sonnet without Fable; never Opus).
+// D2: the second reviewer, a fresh `claude -p` process of its own agent (Sonnet; never Opus, which writes the code).
 const SECOND_REVIEWER = (agent) => `claude -p --plugin-dir "${shq(PLUGIN)}" --agent ${agent} --permission-mode plan`;
 // One shell word for Git Bash, as steps.mjs q (2026-12-09, owner: "every path in a printed command is quoted").
 const word = (p) => { const v = String(p).replace(/\\/g, '/'); return /^[A-Za-z0-9_\/.:=,@%+~-]+$/.test(v) ? v : `'${v.replace(/'/g, `'\\''`)}'`; };
@@ -699,12 +711,16 @@ const TWO_REVIEWS = {
   small: '(A tiny or small change: fresh eyes and the other engine, launched together; owner decision 2026-11-28.)',
   medium: '(A medium change: fresh eyes with the full brief and the other engine, launched together; owner decision 2026-11-25.)',
 };
+const LOOK_SEAT = '(The risk files seat joins this first round: the plan had LOOK lines, risks in the body of a named function that the size did not count, or a size record that does not say; owner decision 2026-12-21.)';
 // The routine-reviewer seat's whole-diff prompt, kept for its other users (the reviewer test, reviewer-test.mjs): no
 // task round launches it now.
 export const wholeDiffPrompt = (brief) => `You are the independent reviewer — whole-diff pass. Read and follow the brief at ${brief}, including its Rules section. Do not open any other file in that folder. ${WHOLE_DIFF_FULL} ${SEAT_QUESTION.whole} Read-only: no builds, no tests, no edits.`;
 // The seats of a full round, by size and the task's engine: what --pin saves and what launch.md holds.
-export function reviewSeats(size, engine = 'claude') {
-  if (TWO_REVIEWS[size]) return ['fresh eyes', 'other engine'];
+// `look` (2026-12-21, owner, 1.6.5 item 4, corrected: "a big LOOK signal adds the risk-files seat to the first review on
+// Small as well as on Medium"): the plan's big LOOK lines (planRisk below), given for a first round only.
+export const LOOK_SIZES = new Set(['small', 'medium']);
+export function reviewSeats(size, engine = 'claude', { look = null } = {}) {
+  if (TWO_REVIEWS[size]) return LOOK_SIZES.has(size) && look ? ['fresh eyes', 'risk files', 'other engine'] : ['fresh eyes', 'other engine'];
   return engine === 'codex' ? ['fresh eyes', 'risk files', 'whole diff', 'other engine'] : ['fresh eyes', 'risk files', 'other engine'];
 }
 
@@ -722,6 +738,7 @@ const TRACE = {
   concurrency: 'What happens when the same request runs twice at once, or is retried after a timeout? Trace two callers on the same row: the result must be one correct write, never a lost or a double one.',
   concurrencyUi: 'What happens with two tabs open, a timer that fires after the page closed or the user signed out, or an answer that arrives after the user moved on?',
   money: 'Can an amount be negative, zero, rounded wrong, in another currency, or counted twice on a retry? Trace each amount from the input to the stored value.',
+  moneyUi: 'Does the server compute and check every amount this page shows or sends, so an amount changed in the browser changes nothing that is stored or paid?',
   contract: 'Does every reader and sender of the changed request or response shape (the other half of the app, an older client, stored data) still use each field with the same name, type, empty value and meaning?',
   serverEntry: 'Does every new server entry point check who the caller is and what they may do before it reads or writes, as the entry points beside it do?',
   bothSides: 'Do the page and the server apply the same rule to the same cases? Trace one input the page allows and the server refuses, and one the other way round.',
@@ -764,8 +781,10 @@ export function riskFiles(signals, changed = []) {
 // above what it measured), every changed file that is not a test is in scope, and every question is asked.
 // 2026-11-18 (audit finding 6): the list itself (files and trace questions) is one function, so the Claude agent line
 // and the Codex command line of a task ask the same questions.
-function riskBody({ facts, changed = [] }) {
-  const signals = facts && facts.signals;
+// `look` (1.6.5 item 4): the plan's LOOK lines (planRisk); their files and questions join the size check's own.
+function riskBody({ facts, changed = [], look = null }) {
+  const own = facts && facts.signals;
+  const signals = own && look ? Object.fromEntries([...new Set([...Object.keys(own), ...Object.keys(look.signals)])].map(k => [k, [...new Set([...(own[k] || []), ...(look.signals[k] || [])])]])) : own;
   const listed = riskFiles(signals, changed);
   const named = Object.keys(TRACE).filter(k => signals && signals[k]);
   const files = listed.length ? listed : changed.filter(f => !TEST_FILE.test(f.name)).map(f => ({ ...f, labels: [] }));
@@ -776,14 +795,35 @@ function riskBody({ facts, changed = [] }) {
     ...(files.length ? files.map(f => `- ${f.name}${f.labels.length ? ' — ' + f.labels.join('; ') : ''}${f.untracked ? ' ' + NEW_FILE : ''}`) : ["- none yet: the files in the brief's Changed files section"]),
     named.length ? 'Trace list:' : `Trace list (${why}: answer each question that applies; n/a for the rest):`,
     ...[...(named.length ? named : Object.keys(TRACE)).map(k => TRACE[k]), CLOSING].map((q, i) => `${i + 1}. ${q}`),
+    ...(look ? [look.line] : []),
   ];
 }
-function riskLaunch({ brief, facts, changed = [], env = process.env }) {
+function riskLaunch({ brief, facts, changed = [], env = process.env, look = null }) {
   return [
     `## Risk files (Claude) — Agent sanad:independent-reviewer${agentModel('risk', env)}, run_in_background`, '',
     `You are the independent reviewer — risk files pass (Pass A). Read and follow the brief at ${brief}, including its Rules section. Do not open any other file in that folder. Review the risk files below with their callers and writers: answer each trace question for each file by following real inputs through the changed code. ${SEAT_QUESTION.risk} Read-only: no builds, no tests, no edits.`,
-    ...riskBody({ facts, changed }), '',
+    ...riskBody({ facts, changed, look }), '',
   ];
+}
+
+// 2026-12-21 (owner, 1.6.5 item 4, corrected): "A big LOOK signal adds the risk-files seat to the first review on Small as
+// well as on Medium." { signals: { key: [repo path] }, line } for the risk seat, or null (no plan record, or no big LOOK
+// line; a page LOOK line of the 2026-11-30 rule adds no seat).
+// 2026-12-21 (Codex review of 1.6.5, findings 5 and 8): the LOOK lines are the ones `sanad.mjs size` saved in the plan's
+// record (planRecord), each `<repo path>:<Function>`, as found before code. They were found again here from the planned
+// names, so a renamed function lost its risk seat, and a base name shared by two planned files gave the reviewer the wrong
+// one. A record that does not say (made before 1.6.5, or damaged) adds the seat with no file named: never fewer reviewers.
+// `repo` is kept for the callers; nothing is read from it now.
+export function planRisk(notesDir, repo, pr = 0) {
+  const { known, look } = recordLook(planRecord(notesDir, pr));
+  if (!known) return { signals: {}, line: 'LOOK at the plan: its saved size record does not say which big risks (access, money, concurrency, files or URLs, schema) the bodies of the planned functions hold. Read each changed function whole, and its callers, for them.' };
+  const keys = Object.keys(look);
+  if (!keys.length) return null;
+  // A LOOK hit is `<repo path>:<function>`: its file is the path before the last colon.
+  const fileOf = (w) => String(w).replace(/\\/g, '/').replace(/:[^:]*$/, '');
+  const signals = Object.fromEntries(keys.map(k => [k, [...new Set(look[k].map(fileOf))]]));
+  const line = 'LOOK at the plan (not sized: found in the body of a named function, not in a changed line): ' + keys.map(k => `${SIGNALS[k].label} (${look[k].join(', ')})`).join('; ') + '. Check whether the change reaches it.';
+  return { signals, line };
 }
 
 // The Test designer's area: every changed file, code first, then the changed tests (2026-11-15: the line held an
@@ -866,12 +906,15 @@ export function stackGuides(repo) {
   try { return typeof stackTool.guidesFor === 'function' ? stackTool.guidesFor(stackTool.readStack(repo)) : null; } catch { return null; }
 }
 
-function buildCodexLaunch({ brief, fresh, repo, branch, size, sizeNote, facts, changed, designerDone, codexHome, env = process.env, guides = null, base = '', workRepo = '' }) {
+function buildCodexLaunch({ brief, fresh, repo, branch, size, sizeNote, facts, changed, designerDone, codexHome, env = process.env, guides = null, base = '', workRepo = '', look = null }) {
   const two = TWO_REVIEWS[size];
+  const lookRisk = LOOK_SIZES.has(size) && look ? look : null;
   const dir = path.posix.dirname(String(brief).replace(/\\/g, '/'));
   // The designer's report is saved under the name designerReport() accepts, so its line leaves after it ran (finding 5).
   const run = (name, prompt) => codexRun({ repo, out: `${dir}/${name === 'designer' ? DESIGNER_REPORTS[0] : `codex-${name}.md`}`, log: `${dir}/codex-${name}.log`, prompt, role: CODEX_ROLE[name], codexHome, env });
   const tail = 'Read-only: no builds, no tests, no edits. Your final message is the report in the shape the brief gives.';
+  const codexRisk = (look) => ['## Risk files (Codex) — Bash, run_in_background', '',
+    ...run('risk', [`You are the independent reviewer — risk files pass (Pass A). Read and follow the brief at ${brief}, including its Rules section. Do not open any other file in that folder. ${roleSentence(CODEX_ROLE.risk)} Review the risk files below with their callers and writers: answer each trace question for each file by following real inputs through the changed code. ${SEAT_QUESTION.risk} ${tail}`, ...riskBody({ facts, changed, look })].join('\n'))];
   // The other engine: the Claude fresh eyes. The Agent tool is Claude Code's; a Codex host runs a shell line (finding 4).
   // `claude -p` prints the report on stdout; plan mode keeps it read-only, and the independent-reviewer agent file bars
   // Write and Edit.
@@ -888,9 +931,8 @@ function buildCodexLaunch({ brief, fresh, repo, branch, size, sizeNote, facts, c
       DESIGNER_AGAIN, '']),
     '## Fresh eyes (Codex) — Bash, run_in_background', '',
     ...run('fresh', `You are the independent reviewer — FRESH EYES whole-PR review. Read and follow only the brief at ${fresh}, including its Rules section. Do not open any other file in that folder. ${roleSentence(CODEX_ROLE.fresh)} ${size === 'medium' ? WHOLE_DIFF_FULL + ' ' : ''}${tail}`),
-    ...(two ? [...claudeFresh, two, ''] : [
-      '## Risk files (Codex) — Bash, run_in_background', '',
-      ...run('risk', [`You are the independent reviewer — risk files pass (Pass A). Read and follow the brief at ${brief}, including its Rules section. Do not open any other file in that folder. ${roleSentence(CODEX_ROLE.risk)} Review the risk files below with their callers and writers: answer each trace question for each file by following real inputs through the changed code. ${SEAT_QUESTION.risk} ${tail}`, ...riskBody({ facts, changed })].join('\n')),
+    ...(two ? [...(lookRisk ? codexRisk(lookRisk) : []), ...claudeFresh, two, ...(lookRisk ? [LOOK_SEAT] : []), ''] : [
+      ...codexRisk(null),
       '## Whole diff (Codex) — Bash, run_in_background', '',
       ...run('whole', `You are the independent reviewer — whole-diff pass. Read and follow the brief at ${brief}, including its Rules section. Do not open any other file in that folder. ${roleSentence(CODEX_ROLE.whole)} ${WHOLE_DIFF_FULL} ${SEAT_QUESTION.whole} ${tail}`),
       ...claudeFresh,
@@ -908,7 +950,7 @@ export const otherSeat = (env = process.env, notes = '') => (codexHere(env) ? 'c
 // The second reviewer's own brief, beside the framed brief: <out>-second.md.
 export const secondBriefPath = (brief) => String(brief).replace(/(\.md)?$/, '-second.md');
 const SECOND_PROMPT = (brief, extra = '') => `You are the independent reviewer — SECOND REVIEWER, a fresh process. Read and follow only the brief at ${brief}. Do not open any other file in that folder; read the repository's code as you need. Find the bug first, then try to break the work; ${EVERY_CALLER}.${extra} Read-only: no builds, no tests, no edits. Your final message is the report in the shape the brief gives.`;
-// The second reviewer's launch block, writing <dir>/<name>.md; a blocker line when neither Fable nor Sonnet is in the account.
+// The second reviewer's launch block, writing <dir>/<name>.md; a blocker line when Sonnet cannot be used.
 function secondBlock({ title, other, repo, brief, dir, name, extra = '' }) {
   if (other.blocker) return [`## ${title} — blocked`, '', other.blocker, ''];
   return [`## ${title} — Bash, run_in_background (claude -p)`, '',
@@ -916,10 +958,12 @@ function secondBlock({ title, other, repo, brief, dir, name, extra = '' }) {
     `(The second reviewer: ${other.why}. Codex is not on this machine.)`, ''];
 }
 
-export function buildLaunch({ brief, fresh, repo, branch, size = '', sizeNote = '', facts = null, changed = [], designerDone = '', engine = 'claude', codexHome = '', env = process.env, other = 'codex', guides = null, base = '', workRepo = '' }) {
+// `look` (1.6.5 item 4): the plan's big LOOK lines (planRisk), on a Small or Medium task's first round: the risk-files seat joins it.
+export function buildLaunch({ brief, fresh, repo, branch, size = '', sizeNote = '', facts = null, changed = [], designerDone = '', engine = 'claude', codexHome = '', env = process.env, other = 'codex', guides = null, base = '', workRepo = '', look = null }) {
   if (!ENGINES.includes(engine)) throw new Error('--engine must be one of ' + ENGINES.join(', '));
-  if (engine === 'codex') return buildCodexLaunch({ brief, fresh, repo, branch, size, sizeNote, facts, changed, designerDone, codexHome, env, guides, base, workRepo });
+  if (engine === 'codex') return buildCodexLaunch({ brief, fresh, repo, branch, size, sizeNote, facts, changed, designerDone, codexHome, env, guides, base, workRepo, look });
   const two = TWO_REVIEWS[size];
+  const lookRisk = LOOK_SIZES.has(size) && look ? look : null;
   const dir = path.posix.dirname(String(brief).replace(/\\/g, '/'));
   // -m comes from the fresh-eyes role's settings file (codexRoleModel), read when the plan is written.
   // 2026-11-18 (audit finding 5): every value goes through shq, as in the Codex plan. The folder is escaped first and
@@ -946,7 +990,7 @@ export function buildLaunch({ brief, fresh, repo, branch, size = '', sizeNote = 
     `## Fresh eyes (Claude) — Agent sanad:independent-reviewer${agentModel('risk', env)}, run_in_background`, '',
     `You are the independent reviewer — FRESH EYES whole-PR review. Read and follow only the brief at ${fresh}, including its Rules section. Do not open any other file in that folder. ${size === 'medium' ? WHOLE_DIFF_FULL + ' ' : ''}Read-only: no builds, no tests, no edits.`, '',
     // 2026-11-28 (owner, batch c task 2): no Claude whole-diff seat; the risk files, fresh eyes and the other engine.
-    ...(two ? [...otherBlock(), two, ''] : [
+    ...(two ? [...(lookRisk ? riskLaunch({ brief, facts, changed, env, look: lookRisk }) : []), ...otherBlock(), two, ...(lookRisk ? [LOOK_SEAT] : []), ''] : [
       ...riskLaunch({ brief, facts, changed, env }),
       ...otherBlock(),
     ]),
@@ -1558,9 +1602,20 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
         if (SIZES.indexOf(o.size) <= SIZES.indexOf(went.from)) o.size = undefined;
       }
     }
+    // 2026-12-22 (third read of 1.6.5, `--pin` typed by hand): the first review waits for the Database optimizer's report here
+    // too, as in the printed steps (database-seat.mjs): its pin ends that wait. Read by the saved size, before a --size counts.
+    if (o.pin && !myPins().length) {
+      const sizeRec = planRecord(notesDir, splitPr || 0);
+      const seat = databaseSeat({ notes: notesDir, repo, lane: savedSize(notesDir, splitPr), sizeRec, damaged: Boolean(sizeRec) && !SIZES.includes(sizeRec.saved), begun: true, quick: false });
+      if (seat && !seat.ok) throw new Error(`--pin: no round was started: the first review comes after the database report (${seat.why})${seat.launch ? `. Launch this line, save its whole answer as ${path.join(notesDir, SEAT_REPORT).replace(/\\/g, '/')}, then run this again:\n${seat.launch}` : seat.first ? `; first: ${seat.first}` : ''}`);
+    }
     const routed = resolveSize(path.dirname(out), o.size, splitPr);
     const chosen = chooseSize(facts, routed);
     const engine = resolveEngine(path.dirname(out), o.engine);
+    // 2026-12-21 (owner, 1.6.5 item 4, corrected): the plan's big LOOK lines add the risk-files seat to a Small or Medium
+    // task's first round (the same round written again at its own commit included); later rounds and re-checks keep their seats.
+    const fulls = myPins().filter((p) => p.kind === 'full');
+    const look = LOOK_SIZES.has(chosen.size) && (!fulls.length || (fulls.length === 1 && head && fulls[0].commit === head)) ? planRisk(notesDir, repo, splitPr) : null;
     // A pinned round is saved before its briefs are written, and its commit is kept alive under a local ref. Big
     // only (or a size not known): one read-only folder of the commit, so the author may fix early notes while the
     // reviewers read. When it cannot be made, the pinned diff stays and one NOTE line says so.
@@ -1572,7 +1627,7 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
       await guardRound('full');
       // 2026-12-15 (owner, 1.5.0 item 44): an early round (--early) has the same seats and is marked on its pin (early), and
       // gets the read-only copy on every size, so the remaining tests and proofs are written while the reviewers read.
-      const pin = { kind: 'full', commit: head, tree: git(repo, ['rev-parse', head + '^{tree}']), mergeBase, seats: reviewSeats(chosen.size, engine), frozen: '', signals: signalKeys, noteCount: await noteCount(), ...(o.early ? { early: true } : {}), ...stamp };
+      const pin = { kind: 'full', commit: head, tree: git(repo, ['rev-parse', head + '^{tree}']), mergeBase, seats: reviewSeats(chosen.size, engine, { look }), frozen: '', signals: signalKeys, noteCount: await noteCount(), ...(o.early ? { early: true } : {}), ...stamp };
       let saved = addPin(notesDir, pin);
       pinLines += keepPin(saved.round);
       if (o.early && o['no-frozen']) pinLines += `NOTE: no read-only copy (--no-frozen): the reviewers read the pinned commit in the work folder, so no source edit while they read.\n`;
@@ -1616,8 +1671,9 @@ if (isMain(import.meta.url) && process.argv.includes('--coverage')) {
       secondLine = `SECOND: ${second} · ${other.agent} (${other.why})\n`;
     } else if (other !== 'codex') secondLine = other.blocker + '\n';
     // With a copy, the launch lines name it: the reviewers (and the Codex -C path) read the pinned commit there.
-    fs.writeFileSync(launch, buildLaunch({ brief: out.replace(/\\/g, '/'), fresh: fresh.replace(/\\/g, '/'), repo: copy || repo, branch, size: chosen.size, sizeNote: chosen.note, facts, changed: changedFiles, designerDone, engine, other, guides: stackGuides(repo), base, workRepo: repo }));
+    fs.writeFileSync(launch, buildLaunch({ brief: out.replace(/\\/g, '/'), fresh: fresh.replace(/\\/g, '/'), repo: copy || repo, branch, size: chosen.size, sizeNote: chosen.note, facts, changed: changedFiles, designerDone, engine, other, guides: stackGuides(repo), base, workRepo: repo, look }));
     process.stdout.write((chosen.note ? chosen.note + '\n' : '') + (facts.failed ? `SIZE CHECK FAILED: ${facts.failed}\n` : '') + `ENGINE: ${engine}\n` + pinLines + secondLine +
+      (look ? `LOOK: the plan's LOOK lines add the risk files seat to this first ${chosen.size} round (${Object.keys(look.signals).map((k) => SIGNALS[k].label).join('; ') || 'the saved size record does not say which, so the seat is added'})\n` : '') +
       `BRIEF: ${out} · ${checks.length} check line(s) C1..C${checks.length} · ${outside.other.length + outside.touched.length} known item(s), ${outside.touched.length} in touched files, ${outside.decided.length + decisions.length} decided · callers: ${facts.failed ? 'SIZE CHECK FAILED' : facts.callers ? 'yes' : 'none yet'} · proof: ${proof.length ? 'yes' : lightLane ? 'none (light path)' : 'none yet'} · ${changedFiles.length} changed file(s), ${changedFiles.length - tracked.length} new untracked · places: ${placesState ? `${placesState.count}, ${placesState.open.length} open` : 'none (text-only change)'}\n` +
       `FRESH: ${fresh}\nLAUNCH: ${launch}\n`);
   })(); } catch (error) {

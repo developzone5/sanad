@@ -115,8 +115,11 @@ test('[1.6.3 2] a test command that is the whole suite does not run before the l
   // A narrower command runs beside the review, as before.
   assert.deepEqual(ran(round(facts())), ['red check', 'tests']);
   // After the last review everything runs: the proof first, and the suite's command once.
+  // 2026-12-22 (third read of 1.6.5): it is named the suite, not the tests: under that name it was no partner of the proof, so
+  // the two ran one after the other. It is still one run of one command.
   const passed = facts({ ...same, reviewReported: true });
-  assert.deepEqual(ran(round(passed)), ['proof', 'tests']);
+  assert.deepEqual(ran(round(passed)), ['proof', 'suite']);
+  assert.equal(round(passed).lines.filter((l) => l.text === SUITE).length, 1);
   assert.deepEqual(round(passed).waits, []);
   // That command is the suite's run too: the line that says which tests, and why, is said when the round starts it.
   const why = 'TESTS CHOSEN: the whole suite — src/Shop/Data/OrderRepository.cs is data access';

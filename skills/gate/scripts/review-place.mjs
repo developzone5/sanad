@@ -19,9 +19,19 @@ import { spawnSync } from 'node:child_process';
 import { secondPc } from '../../../scripts/remote/second-pc.mjs';
 import { coreLimit } from './cores.mjs';
 import { isMain } from './is-main.mjs';
+import { realSshInTest } from './test-ssh.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `review-place.mjs — where a PR review's heavy work runs: the second PC, or this PC inside its limits.
+Usage: node review-place.mjs where [--repo <worktree>] [--json]     prints where the heavy work runs
+       node review-place.mjs run [--repo <worktree>] -- <command>   on this PC: the command under the core limit and the heavy-job lock
+Exit 0: done (run: the command's own code). 2: a wrong call. 4: a heavy run refused on this PC (the second PC is in use).
+Example: node {script} where --repo /work/review/pr-77`);
 
 /** The default check that the second PC answers: one ssh call that never waits for a password. */
 export function sshAnswers(host) {
+  if (realSshInTest()) return false;   // 2026-12-22 (owner, 1.6.5): no test touches the real second PC
   const r = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', host, 'exit 0'], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'ignore', 'ignore'], timeout: 30000 });
   return !r.error && r.status === 0;
 }

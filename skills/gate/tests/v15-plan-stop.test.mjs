@@ -53,16 +53,17 @@ test('[1.5.0 5, 6] a plan with many findings prints at most two lines per sectio
   assert.equal(r.status, 0, r.stdout + r.stderr);
   const lines = r.stdout.trimEnd().split('\n');
   const full = path.join(notes, 'plan-full.md');
+  // 1.6.5 item 10: a blank line before each heading, the ticket block and the reply line; "- " before each line under a heading.
   assert.deepEqual(lines, [
     '▸ size: small — behavior code with no risk signal',
-    'WHAT I WILL DO', 'add the account check to sign-in', 'show a plain message when it fails (+1 more in the full plan)',
-    'WHAT CAN STOP IT', 'stop finding number 1 in plain words', 'stop finding number 2 in plain words (+7 more in the full plan)',
-    'WHAT BREAKS ON DEPLOY', 'nothing',
-    'NOT CHECKED', 'unchecked finding number 1 in plain words', 'unchecked finding number 2 in plain words (+3 more in the full plan)',
-    'ADDED BY ME (NEEDS YOUR YES)', 'a test that makes the team update the error list',
-    'MY RECOMMENDATIONS', 'keep the old message for one release? I recommend yes: old screens still read it', 'recommend finding number 1 in plain words (+2 more in the full plan)',
-    'EVERY LINE OF THE TICKET, AND HOW IT IS COVERED', 'T1. A locked account cannot sign in → a locked account is refused with a plain message',
-    REPLY_LINE, path.resolve(full),
+    '', 'WHAT I WILL DO', '- add the account check to sign-in', '- show a plain message when it fails (+1 more in the full plan)',
+    '', 'WHAT CAN STOP IT', '- stop finding number 1 in plain words', '- stop finding number 2 in plain words (+7 more in the full plan)',
+    '', 'WHAT BREAKS ON DEPLOY', '- nothing',
+    '', 'NOT CHECKED', '- unchecked finding number 1 in plain words', '- unchecked finding number 2 in plain words (+3 more in the full plan)',
+    '', 'ADDED BY ME (NEEDS YOUR YES)', '- a test that makes the team update the error list',
+    '', 'MY RECOMMENDATIONS', '- keep the old message for one release? I recommend yes: old screens still read it', '- recommend finding number 1 in plain words (+2 more in the full plan)',
+    '', 'EVERY LINE OF THE TICKET, AND HOW IT IS COVERED', '- T1. A locked account cannot sign in → a locked account is refused with a plain message',
+    '', REPLY_LINE, path.resolve(full),
     // 2026-12-16 (owner, 1.5.0 item 29): the plan question it saves for the plan, last (v15-fix-r3-short-ok.test.mjs).
     'Go with this plan?',
   ]);

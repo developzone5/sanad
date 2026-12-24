@@ -74,8 +74,21 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { closes } from './series.mjs';
-import { unfinished, testRuns } from './review-reply.mjs';
+import { unfinished, stagesOpen, testRuns } from './review-reply.mjs';
 import { PLAN_FILE } from './review-level.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `pr-findings.mjs — records the findings of a PR review, each with its severity and how it was verified, and prints the report.
+Usage: node pr-findings.mjs add --file <findings.json> --severity P0|P1|P2 --where <file:line> --text "<the finding>" --verified session|test|repro|code-only
+            [--session <its own checking session>] [--how "<test file or repro steps and result>"] --by <reviewer>:<severity>[,<reviewer>:<severity>]
+       node pr-findings.mjs add --file <findings.json> --severity release --where <file:line> --text "<the question>" --fact "<the fact that would make it P1>" --searched "<the files and folders searched>"
+       node pr-findings.mjs skip --file <findings.json> --step "<the step that did not run>" --why "<why>"
+       node pr-findings.mjs close --file <findings.json> --id F<n> --repo <repo> --pr <this PR's address> --by <m> [--combined <tree> --result gone|still --how "<what the recheck read>"]
+       node pr-findings.mjs dismiss --file <findings.json> --id F<n> --repo <the review worktree> --session <the check stage> --at <file:line> --why "<why>"
+       node pr-findings.mjs verdict --file <findings.json>
+       node pr-findings.mjs report --file <findings.json>
+Example: node {script} skip --file /work/notes/pr-77/findings-1a2b3c4.json --step "services" --why "the project's tests need no database"`);
 
 // 2026-12-16 (Codex review PR 114, family 46): the review record. review-level.mjs plan --notes opens it for the full
 // commit id it reviews: <notes>/review-stages.json { at, stages } and <notes>/findings-<at>.json. Only that pair counts.
@@ -287,9 +300,13 @@ const names = (who, name) => {
 function notCounted(g, all, record) {
   const d = g.dismissed;
   const stage = record.stages.find((s) => d.stage && s.id === d.stage && s.kind === 'check' && s.end && s.status === 'done');
+  // 2026-12-22 (owner, 1.6.5 item S): "only the newest run counts": a check that ran again, whatever that run gave, decides
+  // by its newest run; the finding is then dismissed again by that run, or stays open.
+  const later = stage && record.stages.slice(record.stages.indexOf(stage) + 1).some((s) => s.kind === 'check' && nameKey(s.name) === nameKey(stage.name));
   const confirmed = stage && all.find((f) => f !== g && f.session && nameKey(f.session) === nameKey(stage.name));
   return !record.at || d.commit !== record.at ? 'it was not made on this record\'s commit'
     : !stage ? 'no finished check stage of that name in this record (its own stage, by id)'
+      : later ? 'that check ran again after it; its newest run decides'
       : all.some((f) => f !== g && f.dismissed && f.dismissed.stage === d.stage) ? 'that check dismissed more than one finding; each needs a check of its own'
         : confirmed ? `that check is the checking session of ${confirmed.id}`
           : (g.by || []).some((r) => names(r.by, stage.name)) ? 'that check bears the name of a reviewer that reported it' : '';
@@ -451,8 +468,12 @@ function verdictLines(file) {
     const gap = unfinished({ plan, record: data.record, findings: data, findingsAt: data.at, busy, runs: testRuns(path.dirname(path.resolve(file)), data.at) });
     if (gap && !notSure.some((u) => gap.endsWith(u))) notSure.unshift(gap);
   }
-  const verdict = v.verdict === 'MERGE' && notSure.length ? 'NOT COMPLETE' : v.verdict;
-  return [`VERDICT FROM FINDINGS: ${verdict}${verdict === 'MERGE' && v.withPrs ? ` only with PR ${v.withPrs}` : ''} — ${v.blockers.length} open blocker(s)${v.codeOnly.length ? `, ${v.codeOnly.length} still code only` : ''}, ${v.closed.length} closed by another PR of the series, ${v.dismissed.length} dismissed by a checking session, ${v.questions.length} release question(s)${notSure.length ? `; not sure: ${notSure.join('; ')}` : ''}`, ...v.orders].join('\n');
+  // 2026-12-22 (second read of 1.6.5, a verdict while a check still ran): a dismissed P1 whose check ran again and had not
+  // ended gave DO NOT MERGE. A stage that is not finished gives no verdict of any kind; the open blockers are still listed.
+  const waits = data.at && !data.malformed ? stagesOpen(data.record.stages) : '';
+  const verdict = waits || (v.verdict === 'MERGE' && notSure.length) ? 'NOT COMPLETE' : v.verdict;
+  const listed = waits ? v.blockers.map((f) => `OPEN BLOCKER: ${f.id} · severity ${f.severity} · ${f.where} — ${f.text}`) : [];
+  return [`VERDICT FROM FINDINGS: ${verdict}${verdict === 'MERGE' && v.withPrs ? ` only with PR ${v.withPrs}` : ''} — ${v.blockers.length} open blocker(s)${v.codeOnly.length ? `, ${v.codeOnly.length} still code only` : ''}, ${v.closed.length} closed by another PR of the series, ${v.dismissed.length} dismissed by a checking session, ${v.questions.length} release question(s)${notSure.length ? `; not sure: ${notSure.join('; ')}` : ''}`, ...listed, ...v.orders].join('\n');
 }
 
 /** The commands that write: add, close, dismiss and skip, each inside the record's lock. */
@@ -578,9 +599,10 @@ function write(cmd, o) {
     const reported = (exact) => (me.by || []).some((r) => (exact ? nameKey(r.by) === nameKey(session) : names(r.by, session)));
     const self = () => new Error(`REFUSED: "${session}" reported this finding; a reviewer never dismisses its own finding. A separate checking session does.\nNothing recorded.`);
     if (reported(true)) throw self();
-    // Round 4 (finding 6): the latest finished check stage of that name; its id is saved and checked, never its name.
-    const stage = data.record.stages.filter((s) => s.kind === 'check' && nameKey(s.name) === nameKey(session) && s.end && s.status === 'done' && s.id).at(-1);
-    if (!stage) throw new Error(`REFUSED: "${session}" is no finished check stage of this review's commit (review-reply.mjs stage start|end --kind check); only a check that ran dismisses a finding\nNothing recorded.`);
+    // Round 4 (finding 6): the check stage of that name by its id, saved and checked, never its name. 1.6.5 item S: its newest
+    // run, which must have ended done: an older done run would be recorded here and never count (notCounted).
+    const stage = data.record.stages.filter((s) => s.kind === 'check' && nameKey(s.name) === nameKey(session)).at(-1);
+    if (!stage || !stage.end || stage.status !== 'done' || !stage.id) throw new Error(`REFUSED: "${session}" is no finished check stage of this review's commit (review-reply.mjs stage start|end --kind check); only a check that ran dismisses a finding\nNothing recorded.`);
     if (reported(false)) throw self();
     // Round 3 (Codex check f114find, family 48): each finding needs a check of its own; one check dismisses one finding.
     const other = all.find((f) => f !== mine && f.dismissed && f.dismissed.stage === stage.id);

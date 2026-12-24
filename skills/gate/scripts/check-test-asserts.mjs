@@ -51,6 +51,14 @@ import { markNewTests } from './red-proof.mjs';
 import { addedLines, baseTexts, newLines, nothingChecks } from './new-lines.mjs';
 import { isMain } from './is-main.mjs';
 import { sizeTask } from './size-check.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `check-test-asserts.mjs — new test lines that assert a range where the exact value is known, and the evidence of new tests.
+Usage: node check-test-asserts.mjs --repo <path> [--base <ref>] [--check <file>] [--before-proof [--break-plan]] [--strict-evidence]
+--before-proof skips the proof part (run before red-proof.mjs); --strict-evidence fails the evidence rows even when set to warn.
+Exit 0: all clear. 1: found (each printed). 2: usage error.
+Example: node {script} --repo /work/shop --base origin/develop --check /work/notes/shop-142/check.md`);
 
 export { addedLines, newLines, nothingChecks };
 

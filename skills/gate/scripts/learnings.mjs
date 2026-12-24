@@ -21,6 +21,16 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { isMain } from './is-main.mjs';
 import { repoKey, sourceIds } from './project.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `learnings.mjs — what a task learned about a repository, kept for the next task and checked before it is used.
+Usage: node learnings.mjs add  --repo <repo> --file <path> --text "<the lesson, one line>"
+       node learnings.mjs list --repo <repo>
+       node learnings.mjs drop --repo <repo> --id <n | L<n>>
+--file is read from the repository's top folder when it is relative; it must be a file inside the repository.
+Exit 0: done. 2: usage error, or a store that cannot be read or written.
+Example: node {script} add --repo /work/shop --file src/cart.mjs --text "totals are rounded once, at the end"`);
 
 export const VERSION = 1;
 export const OLD_ADVICE = 'check it against the code before using it';

@@ -28,6 +28,13 @@ import { ticketIdsIn, ticketTextOf } from './check-commits.mjs';
 import { parsePlaces } from './places.mjs';
 import { droppedOf, bindSetAside, splitOfLines } from './check-ticket-lines.mjs';
 import { isMain } from './is-main.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `linked-tickets.mjs — the tickets a task's ticket links to, and a clash with one of them, said at the plan stop.
+Usage: node linked-tickets.mjs --notes <dir>
+It prints the block and decides nothing. Exit 0: printed. 2: usage error.
+Example: node {script} --notes /work/notes/shop-142`);
 
 // A link line: one that starts with an explicit link prefix. Review F6 (2026-12-12): before, any everyday word on a line
 // ("see", "split", "parent", "caused", "blocked", "links" …) made it a link line, so a title such as

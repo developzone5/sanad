@@ -38,8 +38,19 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { isMain } from './is-main.mjs';
+import { isMain, runMain } from './is-main.mjs';
 import { readLines, backgroundOf, droppedOf, bindSetAside, splitOfLines, checksByLine, splitOf, normalize } from './check-ticket-lines.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `lines.mjs — the task's lines file, written from the ticket text as it is (T1..Tn), and its check file's first form.
+Usage: node lines.mjs --from <ticket text file> --out <notes>/lines.md [--no-ticket --repo <path>]
+       node lines.mjs --no-ticket --repo <path>   (marks the branch only; the lines file stays as it is)
+       node lines.mjs --drop T<n> --words "<the user's words>" --out <notes>/lines.md
+       node lines.mjs --drop T<n> --go "<the owner's go, quoted>" --out <notes>/lines.md
+       node lines.mjs --seed-check <notes>/check.md [--out <notes>/lines.md]
+Exit 0: written. 2: usage error (no such file, no line in it, --no-ticket outside a branch, a refused drop).
+Example: node {script} --from /work/notes/shop-142/ticket.txt --out /work/notes/shop-142/lines.md`);
 
 // 2026-12-16 (Codex review PR 113, family 23, F30): the lines of a lines file as droppedOf judges them. With `notes` (the
 // notes folder) a `[set aside: PR k of N]` mark counts only when the saved split binds it (check-ticket-lines.mjs
@@ -88,7 +99,8 @@ export function ticketLines(text) {
 // 2026-12-20 (owner, 1.6.4 item 5): "Short ticket list. Headings, story, problem and background lines are left out on their
 // own, with no yes needed. The plan shows only lines that need work." Each line of the ticket with its kind: '' (a line
 // that may need work), or one of check-ticket-lines.mjs LEFT_OUT_KINDS:
-//   heading     a heading line (# … / h2. … / a bold line alone / a section name alone such as "Background:");
+//   heading     a heading line (# … / h2. … / a bold line alone / a section name alone such as "Background:"), the ticket's
+//               title, or a heading by its shape (1.6.5, the rule is above ALLOWS);
 //   story       a user story ("As a <role>, I want …", "بصفتي …"), or any line under a Story heading;
 //   problem     a line under a Problem heading, or one that starts "Problem:";
 //   background  a line under a Background, Context, Motivation or Why heading, or one that starts with such a label.
@@ -111,11 +123,69 @@ const plainHead = (l) => l.replace(/^(?:#{1,6}\s+|h[1-6]\.\s+)/i, '').replace(/^
 const sectionOf = (head) => (SECTION_NAMES.find(([, re]) => re.test(head)) || [''])[0];
 const STORY_LINE = /^(?:as\s+an?\s+.+?,?\s+i\s+(?:want|need|would\s+like|wish)\b|بصفتي(?!\p{L}).*(?<!\p{L})(?:أريد|اريد|أود|أرغب|أحتاج)(?!\p{L}))/iu;
 const LABEL_LINE = /^(?:\*\*)?([^:*]{2,30}?)(?:\*\*)?\s*[:：]\s*\S/;
+// 2026-12-22 (owner, 1.6.5): "Read headings by shape, not only by name: the first line when it starts with the ticket's own ID
+// is the title; a short line alone … directly followed by a list or a paragraph is a heading, in English and Arabic. Keep
+// every protection there is now". A heading left out is a line nobody proves, so only the certain shape counts; every other
+// line stays a ticket line:
+//   title    the first line: a ticket ID (ticketIdsIn), then nothing, a separator, or a word that does not start small
+//            ("LRK-825 hides the menu" is a sentence); not indented; no end mark; a blank line, a list or a named heading under
+//            it. It stays when the ticket holds no other line to prove than the steps that lead to the fault.
+//   heading  at most 40 characters, not indented, a blank line or nothing before it, a list item or a full sentence right
+//            under it (a row of short lines with no stops is a list with no marks), and words that name a part of a ticket.
+//            English: every word starts with a capital ("Main Idea"), as "Main idea" may be a sentence cut short.
+// ALLOWS: a word that says what may, or may not, be so; it keeps a title and a heading.
+// 2026-12-22 (second read of 1.6.5): "`Encrypt Backups` followed directly by `- Retain copies for 30 days.` loses the
+// encryption requirement." A list of the words that may be an act can never be whole, in English or Arabic ("التشفير الكامل").
+// Now the words must show that the line names a part of a ticket: PART_EN or PART_AR, with a plain word of kind or of who
+// before it (in Arabic after it), and one more such name after "and" or one word after "of". Any other short line stays.
+const ALLOWS = /\b(?:can|cannot|could|may|might|will|would|ought|only|not|non|no|none|nor|never|without|except|unless|always|\w+n['’]t)\b|(?<!\p{L})[وف]?(?:يجب|ينبغي|يلزم|لازم|يمكن\p{L}*|يستطيع\p{L}*|يسمح|يمنع|ال(?:ا|مطلوب|لازم)|(?:ال)?(?:ممنوع|مسموح|واجب|ضروري|إلزامي|الزامي|إجباري|اجباري|اختياري)ة?|لا|لن|لم|ليس|ليست|غير|فقط|حصرا|دون|بدون|عدم|إلا|أبدا|دائما)(?!\p{L})/iu;
+const KIND_EN = '(?:(?:main|key|core|general|overall|additional|other|technical|functional|business|current|proposed|desired|suggested) )?';
+const TOPIC_EN = '(?:ideas?|goals?|objectives?|aims?|purposes?|flows?|journeys?|story|stories|scenarios?|steps?|rules?|requirements?|assumptions?|constraints?|risks?'
+  + '|(?:user|reader|customer|student|teacher|admin|member|visitor) (?:goals?|flows?|journeys?|story|stories|scenarios?|requirements?))';
+const PART_EN = `${KIND_EN}(?:${TOPIC_EN}|notes?|details?|examples?|questions?|references?|overview|summary|description|introduction|background|context|motivation|approach|solution|proposal|scope|problems?|issues?)`;
+// "of" only after a topic: "Summary of Fees" may be a part of the page.
+const NAMES_PART_EN = new RegExp(`^(?:the )?(?:${PART_EN}(?: (?:and|&) ${PART_EN})?|${KIND_EN}${TOPIC_EN} of (?:the )?[a-z]+)$`, 'i');
+const PART_AR = '(?:الفكرة|الأفكار|الهدف|الأهداف|الاهداف|الغرض|الخطوات|القواعد|القصة|السيناريو|السيناريوهات|الملاحظات|التفاصيل|الأمثلة|الامثلة|الأسئلة|الاسئلة|الملخص|الوصف|المقدمة|النطاق|الحل|المخاطر|الافتراضات)'
+  + '(?: (?:الرئيسية|الرئيسي|الأساسية|الأساسي|الاساسية|الاساسي|العامة|العام|الإضافية|الاضافية|الفنية|التقنية|الحالية|الحالي|المقترحة|المقترح))?';
+const NAMES_PART_AR = new RegExp(`^${PART_AR}(?: و(?:${PART_AR}|النتائج))?$`);
+const LIST_ITEM = /^(?:[-*•+]|\d+[.)])\s+/;
+const ENDS_SENTENCE = /[.!?…؟]["'”’»)\]]*$/;
+const TITLE_LINE = /^\[?([A-Z][A-Z0-9]+-\d+)\]?(?:$|\s*[-–—:|]\s*\S|\s+(?![\p{Ll}\s]))/u;
+const STEPS_NAME = /^(?:(?:the\s+)?steps|(?:steps|how)\s+to\s+reproduce|(?:ال)?خطوات)$/i;
+// Arabic vowel signs and the stretch letter are no part of the word that is looked for.
+const bare = (l) => l.replace(/[\p{M}ـ]/gu, '');
+const says = (l) => REQUIRES.test(bare(l)) || ALLOWS.test(bare(l));
+/** A heading by its mark or its name: a # line, a Jira h2. line, a bold line alone, or a section name alone ("Background:"). */
+function headingLine(l) {
+  const name = plainHead(l);
+  return /^(?:#{1,6}\s+|h[1-6]\.\s+)/i.test(l) || (/^(?:\*\*[^*]+\*\*|__[^_]+__)\s*[:：]?$/.test(l) && !/[.!?؟]$/.test(name)) || Boolean((sectionOf(name) || LIVE_NAMES.test(name)) && /^[^.!?؟]{1,40}[:：]?$/.test(l));
+}
+/** Whether a line may be a heading by its form: short, and every word with a capital (Arabic: with the article). */
+function headingForm(l) {
+  const words = l.split(/\s+/);
+  return [...l].length <= 40 && (words.every((w) => /^و?ال[ء-غف-ي]{2,}$/.test(w))
+    || (/^[A-Z]/.test(l) && words.every((w) => /^(?:[A-Z][a-z]*|[A-Z]+|and|of|the|&)$/.test(w))));
+}
+// 2026-12-22 (third read of 1.6.5): "LIB-12: Encrypt Backups", then `User Feedback` over a user story, left only
+// `User Feedback` to prove: a heading of a name nobody listed stays a line, and it was taken for the proof that the ticket
+// has another requirement than its title. A line that may be a heading is no such proof, whatever stands under it.
+/** Whether a line may be a heading or a label, so that it shows no requirement: short, no end mark, no word that says what must or may be so. */
+const mayBeHeading = (l) => [...l].length <= 40 && !ENDS_SENTENCE.test(l) && !says(l) && !LIVE_LABEL.test(l);
+/** Whether such a line names a part of a ticket: only then is it left out. */
+function namesPart(l) {
+  const name = l.replace(/\s+/g, ' ');
+  return !says(l) && (NAMES_PART_AR.test(name) || NAMES_PART_EN.test(name));
+}
 export function ticketParts(text) {
   const out = [];
   // `fence`: inside a code block, where every line may need work and none is a heading (second read of PR 118).
   let para = [], section = '', item = false, fence = false;
-  const push = (t, kind) => out.push({ text: t, kind });
+  // `title`: the ticket's title, left out while `proves` finds a line that is certain to be one to prove: no step to the
+  // fault (`steps`: the list under a Steps line), and no line that may be a heading (mayBeHeading), unless it is a bullet or
+  // stands under a heading that holds requirements (`wanted`). `lead`: a line that ends with ":" was read and no marked or
+  // named heading since, so a short line may be one of the things it leads into ("The form has these fields:").
+  let title = null, proves = false, steps = false, lead = false, wanted = false;
+  const push = (t, kind, step = false, bullet = false) => { out.push({ text: t, kind }); if (!kind && !step && (bullet || wanted || !mayBeHeading(t))) proves = true; };
   // Third read of PR 118: a list item stays, also in a user story's words ("+ As an admin, I want to export invoices."
   // under Acceptance criteria), and so does a sentence labelled "Expected:" inside a background paragraph.
   const kindOf = (t) => {
@@ -128,18 +198,48 @@ export function ticketParts(text) {
     if (section) return section;
     return label ? sectionOf(label[1].trim()) : '';
   };
-  const flush = () => { if (para.length) for (const s of sentencesOf(para.join(' '))) push(s, kindOf(s)); para = []; item = false; };
-  const rows = String(text).split(/\r?\n/).map((raw) => raw.trim());
+  const flush = () => { if (para.length) for (const s of sentencesOf(para.join(' '))) push(s, kindOf(s), steps && (item || STEPS_NAME.test(plainHead(s))), item && !/^\d+[.)]\s/.test(s)); para = []; item = false; };
+  const raws = String(text).replace(/^\uFEFF/, '').split(/\r?\n/), rows = raws.map((raw) => raw.trim());
   const size = (l) => [...l].length;
+  // Whether row i is the ticket's title, or a heading by its shape (the rule is above ALLOWS). The next row never belongs to
+  // the same sentence: a line cut in the middle keeps its rest.
+  const isTitle = (i) => {
+    const l = rows[i], next = rows[i + 1], id = TITLE_LINE.exec(l);
+    // 2026-12-22 (second read of 1.6.5): four spaces and `LIB-12: false` is a code line, and it was left out as the title.
+    if (/^\s/.test(raws[i])) return false;
+    if (!id || !ticketIdsIn(id[1]).length || says(l) || LIVE_LABEL.test(l) || ENDS_SENTENCE.test(l) || sentencesOf(l).length !== 1) return false;
+    return !next || LIST_ITEM.test(next) || headingLine(next);
+  };
+  const hasHeadingShape = (i) => {
+    const next = rows[i + 1];
+    if (lead || !next || (i > 0 && rows[i - 1]) || /^\s/.test(raws[i]) || !headingForm(rows[i])) return false;
+    if (LIST_ITEM.test(next)) return true;
+    if (headingLine(next) || /^(?:\p{Ll}|\||```|~~~)/u.test(next)) return false;
+    let end = i + 1;
+    while (rows[end + 1]) end++;
+    return ENDS_SENTENCE.test(next) || (size(next) >= 50 && ENDS_SENTENCE.test(rows[end]));
+  };
   // The wrap width: the longest line of prose (not a heading, a table row or a code fence).
   const width = Math.max(0, ...rows.filter((l) => l && !/^(?:#{1,6}\s|\||```|~~~)/.test(l)).map(size));
   let last = '';
-  for (const l of rows) {
+  for (const [i, l] of rows.entries()) {
     if (!l) { flush(); continue; }
-    // A heading: a # line, a Jira h2. line, a bold line alone, or a section name alone ("Background:"). It sets the section.
     const name = plainHead(l);
-    const heading = /^(?:#{1,6}\s+|h[1-6]\.\s+)/i.test(l) || (/^(?:\*\*[^*]+\*\*|__[^_]+__)\s*[:：]?$/.test(l) && !/[.!?؟]$/.test(name)) || Boolean((sectionOf(name) || LIVE_NAMES.test(name)) && /^[^.!?؟]{1,40}[:：]?$/.test(l));
-    if (heading && !fence) { flush(); section = sectionOf(name); push(l.replace(/^#{1,6}\s+/, '').trim(), REQUIRES.test(name) && !LIVE_NAMES.test(name) ? '' : 'heading'); continue; }
+    if (!fence && headingLine(l)) {
+      // 2026-12-22 (second read of 1.6.5, the same fault as the title's): a line indented by four spaces or a tab is code
+      // ("    # 5 rows per page"). It ends the section above it, but it is never left out and starts no left-out section.
+      const code = /^(?: {4}| {0,3}\t)/.test(raws[i]);
+      flush(); section = code ? '' : sectionOf(name); steps = STEPS_NAME.test(name); lead = false; wanted = false;
+      push(l.replace(/^#{1,6}\s+/, '').trim(), code || (REQUIRES.test(name) && !LIVE_NAMES.test(name)) ? '' : 'heading');
+      wanted = !code && LIVE_NAMES.test(name);
+      continue;
+    }
+    if (!out.length && !para.length && isTitle(i)) { push(sentencesOf(l)[0], 'heading'); title = out[0]; continue; }
+    // Such a line ends the section above it, as any heading of another name does. It is left out only when it names a part.
+    if (!fence && hasHeadingShape(i)) {
+      flush(); section = ''; wanted = false;
+      if (namesPart(l)) { steps = STEPS_NAME.test(name); push(l.replace(/\s+/g, ' '), 'heading'); continue; }
+    }
     // Third read: a fence closes only with the same sign, at least as long, and nothing after it ("```js" inside "````" is text).
     const mark = /^(`{3,}|~{3,})(.*)$/.exec(l);
     if (l[0] === '|' || mark) {
@@ -155,16 +255,20 @@ export function ticketParts(text) {
     // wrapped: at least 50 characters and at least 80% of the wrap width. Arabic has no small letters, so the length
     // is its sign. A short title ("Fix the title") still stands alone.
     const wrapped = size(last) >= 50 && size(last) >= 0.8 * width;
-    if (/^(?:[-*•+]|\d+[.)])\s+/.test(l)) { flush(); para.push(l.replace(/^[-*•+]\s+/, '').trim()); item = true; }
+    if (LIST_ITEM.test(l)) { flush(); para.push(l.replace(/^[-*•+]\s+/, '').trim()); item = true; }
     else if (para.length && !live && (/^\p{Ll}/u.test(l) || wrapped)) para.push(l);
     // A line that ends with ":" leads into what follows it: the section above it is over.
-    else { flush(); if (live || /[:：]$/.test(l)) section = ''; para.push(l); }
+    else { flush(); if (live || /[:：]$/.test(l)) section = ''; steps = STEPS_NAME.test(name); para.push(l); }
+    if (/[:：]$/.test(l) && !STEPS_NAME.test(name)) lead = true;
     last = l;
     // Review (2026-11-25): a line that ends with . ! ? … or ؟ (closing quotes and brackets after it) ends its sentence,
     // whatever word stands before it ("Part A.", "etc."): only a line broken mid-sentence joins the next one.
-    if (/[.!?…؟]["'”’»)\]]*$/.test(l)) flush();
+    if (ENDS_SENTENCE.test(l)) flush();
   }
   flush();
+  if (title && !proves) title.kind = '';
+  // The same with no title: beside a line that only may be a heading, or steps, a user story is what the ticket asks for.
+  else if (!proves && out.some((p) => !p.kind)) for (const p of out) if (p.kind === 'story') p.kind = '';
   return out.filter((p) => p.text);
 }
 
@@ -233,10 +337,13 @@ export function seedCheck(linesText, { date = new Date(), notes } = {}) {
 // each round found a sentence it read the wrong way. The whole quoted go, trimmed, with case and end marks (. ! ،)
 // ignored, must equal one entry. The dropped line's number plays no part. Anything else is "not sure", never a no.
 export const GO_APPROVALS = Object.freeze(['yes', 'go', 'go ahead', 'approve', 'approved', 'ok', 'okay', 'نعم', 'موافق', 'تم', 'تمام', 'اعتمد']);
-/** True only when the owner's whole quoted go is one entry of GO_APPROVALS (case, spaces and end marks . ! ، aside). */
+// 2026-12-22 (owner, 1.6.5 item R): his usual Arabic yes words, the same list as notes.mjs YES_ARABIC (why it stands apart is
+// written there; a test keeps the two equal).
+export const GO_ARABIC = Object.freeze(['اوك', 'أوك', 'اوكي', 'ايه', 'إيه', 'ايوا', 'أيوه', 'يس', 'نعم ابدا', 'نعم كمل', 'تمام ابدا', 'موافق ابدا']);
+/** True only when the owner's whole quoted go is one entry of GO_APPROVALS or GO_ARABIC (case, spaces and end marks . ! ، aside). */
 export function goApproves(go) {
   const said = String(go ?? '').replace(/\s+/g, ' ').trim().replace(/[\s.!،]+$/u, '').toLowerCase();
-  return GO_APPROVALS.includes(said);
+  return GO_APPROVALS.includes(said) || GO_ARABIC.includes(said);
 }
 // 2026-12-13 (Codex re-check r2, PR 110 F2): an unquoted `--go اعتمد مع إبقاء T2` handed the check its first word only, and
 // T2 was dropped. With --drop, every argument is an option or the one value after it; any other word is part of the
@@ -392,12 +499,11 @@ function ticketSetting(repo) {
 }
 
 if (isMain(import.meta.url)) {
-  try { await main(process.argv.slice(2)); }
-  catch (error) {
+  runMain(() => main(process.argv.slice(2)), (error) => {
     process.stderr.write('LINES: ' + error.message + '\nUsage: node lines.mjs --from <ticket text file> --out <notes>/lines.md [--no-ticket --repo <path>]\n' +
       '       node lines.mjs --drop T<n> --words "<the user\'s words>" --out <notes>/lines.md\n' +
       '       node lines.mjs --drop T<n> --go "<the owner\'s go on the plan, quoted>" --out <notes>/lines.md\n' +
       '       node lines.mjs --seed-check <notes>/check.md [--out <notes>/lines.md]\n');
     process.exitCode = 2;
-  }
+  });
 }

@@ -37,7 +37,7 @@ test('the security checklist entrypoint resolves to the canonical checklist', ()
 // experts run at high; the fresh eyes and risk reviewer, the whole diff of a Big task, the deep expert seats and the
 // boss stay xhigh. Each role that moved shares no agent file with a role that stays.
 test('pinned agent types exist with their model, their role effort and no write tools', () => {
-  for (const [name, model, effort] of [['independent-reviewer', 'opus', 'xhigh'], ['braintrust-expert', 'opus', 'xhigh'], ['routing-boss', 'fable', 'xhigh'], ['routine-reviewer', 'sonnet', 'xhigh'],
+  for (const [name, model, effort] of [['independent-reviewer', 'opus', 'xhigh'], ['braintrust-expert', 'opus', 'xhigh'], ['routing-boss', 'opus', 'xhigh'], ['routine-reviewer', 'sonnet', 'xhigh'],
     ['braintrust-expert-sonnet', 'sonnet', 'high'], ['recheck-reviewer', 'sonnet', 'high'], ['second-look', 'opus', 'high'], ['note-checker', 'opus', 'high']]) {
     const text = fs.readFileSync(path.join(agentRoot, name + '.md'), 'utf8');
     const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)[1];

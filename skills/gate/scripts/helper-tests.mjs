@@ -31,6 +31,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { TEST_FILE } from './check-ticket-lines.mjs';
 import { enclosingTest, executableText, helperCallers, testSpans } from './proof-record.mjs';
+import { PLACEHOLDER as SHARED_PLACEHOLDER } from './test-names.mjs';
 
 const JS = /\.[cm]?[jt]sx?$/i;
 // Files whose readers are found here: code by its imports, any of these by its name.
@@ -45,7 +46,8 @@ const EXTS = ['', '.mjs', '.js', '.cjs', '.ts', '.tsx', '.jsx', '.mts', '.cts', 
 const DEPTH = 1;
 // A package, lock or test runner settings file: it changes how every test loads or runs, and no import names it (F3).
 const RUNNER_FILE = /(?:^|\/)(?:package\.json|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|\.yarnrc(?:\.ya?ml)?|pnpm-lock\.yaml|pnpm-workspace\.yaml|bun\.lockb?|\.npmrc|\.nvmrc|\.node-version|\.tool-versions|[jt]sconfig(?:\.[\w.-]+)?\.json|(?:jest|vitest|vite|babel|playwright|ava|c8|nyc|mocha|karma)\.(?:config|workspace)(?:\.[\w-]+)?\.[cm]?[jt]s(?:on)?|vitest\.workspace\.[\w]+|\.babelrc(?:\.[cm]?js(?:on)?)?|\.mocharc(?:\.[\w]+)?|\.c8rc(?:\.json)?|\.nycrc(?:\.[\w]+)?|\.swcrc|\.env(?:\.[\w-]+)?)$/i;
-const PLACEHOLDER = /\$\{|%[sdifjoc#p$%]|\$[$\p{ID_Continue}]/u;
+// 2026-12-21 (owner, 1.6.5 item 8): "one shared pattern" — a title filled in at run time is read by test-names.mjs.
+const PLACEHOLDER = SHARED_PLACEHOLDER;
 // A product line that loads or runs a file, or builds the path of one.
 const LOADS = /(?<![\w$])(?:spawn|spawnSync|exec|execSync|execFile|execFileSync|fork|Worker|require|import|createRequire|join|resolve|URL|fileURLToPath|pathToFileURL|readFileSync|readFile|copyFileSync|cpSync)\b/;
 // A shell line that runs, sources or finds a file.

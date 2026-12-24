@@ -31,7 +31,8 @@ test('[1.6.4 item 8] a line for a Windows second PC goes to the raise tool in th
   const t = await tool();
   const line = 'set "PATH=C:\\n;%PATH%" && cd /d C:\\r\\App-sanad-x-1a2b3c\\web && npm test -- --run "a b"';
   const raised = t.raisedLine(line, { node: 'C:/tools/node/node.exe', project: 'C:/r/App' });
-  const m = /^"C:\\tools\\node\\node\.exe" "C:\\r\\App\\\.git\\sanad-run\\raised-run\.mjs" ([A-Za-z0-9+/=]+)$/.exec(raised);
+  // 2026-12-22 (review of 1.6.5): the line first checks that the tool there is this Sanad's own file (checkedStart), then starts it.
+  const m = /^"C:\\tools\\node\\node\.exe" -e "[^"]+" "C:\\r\\App\\\.git\\sanad-run" raised-run\.mjs,[\w.,-]+ [0-9a-f]{64} raised-run\.mjs "[^"]+" ([A-Za-z0-9+/=]+)$/.exec(raised);
   assert.ok(m, raised);
   assert.equal(t.lineOf(m[1]), line, 'the line there is the line as written');
   assert.equal(t.raisedLine(line, { node: 'node', project: '/srv/app' }), line, 'a POSIX clone: unchanged');
@@ -43,11 +44,13 @@ test('[1.6.4 item 8] a line for a Windows second PC goes to the raise tool in th
 test('[1.6.4 item 8] remote-sync.sh sends exactly the raise tool and the files it imports to the clone there', async () => {
   const t = await tool();
   const names = t.raisedTools(scripts);
-  assert.deepEqual(names, ['raised-run.mjs', 'win-job.mjs', 'win-command.mjs', 'git-bash.mjs']);
+  // 2026-12-21 (1.6.5 item 12): help.mjs (and is-main.mjs) answer --help for raised-run.mjs and win-command.mjs.
+  assert.deepEqual(names, ['raised-run.mjs', 'win-job.mjs', 'help.mjs', 'win-command.mjs', 'git-bash.mjs', 'is-main.mjs']);
   const sync = fs.readFileSync(path.join(remoteDir, 'remote-sync.sh'), 'utf8');
-  const line = sync.split('\n').find((l) => /scp .*raised-run\.mjs/.test(l));
+  // 2026-12-22 (1.6.5): `copy` is remote-sync.sh's own scp, and bound-run.mjs goes with the list.
+  const line = sync.split('\n').find((l) => /\bcopy -q .*raised-run\.mjs/.test(l));
   assert.ok(line, 'remote-sync.sh copies raised-run.mjs');
-  for (const n of names) assert.ok(new RegExp(`\\b${n.replace('.', '\\.')}\\b`).test(line), `${n} is copied`);
+  for (const n of [...names, 'bound-run.mjs']) assert.ok(new RegExp(`\\b${n.replace('.', '\\.')}\\b`).test(line), `${n} is copied`);
   assert.match(line, /\$run_dir\//);
   assert.match(sync, /run_dir="\$rrepo\/\.git\/sanad-run"/);
   // The files copied there never import second-pc.mjs or notes.mjs statically.

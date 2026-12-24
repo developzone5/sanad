@@ -102,7 +102,7 @@ test('[1.6.3 2] --red-check runs the new tests on the old code and on the fix, n
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /TEST ✓ keeps the total: old code RED/);
   assert.match(r.stdout, /TEST ✓ shows the label: old code RED/);
-  assert.match(r.stdout, /^RED-PROOF: RED CHECK ✓ — the new tests fail on the old code and pass on the fix; no break ran: the whole proof runs once, on the final commit, after the last review; files restored\.$/m);
+  assert.match(r.stdout, /^RED-PROOF: RED CHECK ✓ — the new tests fail on the old code and pass on the fix; no break ran: the whole proof runs once, on the final commit, with the last review; files restored\.$/m);
   assert.doesNotMatch(r.stdout, /PROVED|BREAK /);
   // No proof entry is written: nothing that reads the proof (ready, the push guard) counts it. Its passing run is saved,
   // so the steps print it once per code.

@@ -56,12 +56,19 @@
 //       <the newest review pin's commit: the code the reviewer read> --files <the files changed since it, tests left out>
 //       --then-green, in red-proof's own copies: the work folder is never touched, so nothing is stashed or reverted.
 //       The test command and folder are the task's (task.json; --side names one of several, else each side is tried).
-//       One note per run, and its own test named (--test, part of the title the runner prints): the run counts only when
-//       a named test is among the tests that failed on the reviewed code (review round 1: another note's test, or a build
-//       that does not compile, proves nothing for this note). RED and GREEN: the note is saved in <notes>/note-red.json
-//       for that pin, and --brief leaves it out. Not red: an earlier run of the note on that pin is removed, and the note
-//       stays in the note check. Exit 0 red and green, 1 not, 2 usage. The log is <notes>/note-red-N<n>.log
+//       Its own test named (--test, its whole title, with or without its groups): the run counts only when
+//       a named test is among the tests the proof tool counted red on the reviewed code (review round 1: another note's test,
+//       or a build that does not compile, proves nothing for this note). RED and GREEN: the note is saved in
+//       <notes>/note-red.json for that review round, and --brief leaves it out. Not red: an earlier run of the note on that
+//       pin is removed, and the note stays in the note check. Exit 0 red and green, 1 not, 2 usage. The log is <notes>/note-red-N<n>.log
 //       (<notes>/note-red-N<n>-pr<k>.log on PR k of a split task).
+//   node note-check.mjs --red N8 --test "<its test>" --red N9 --test "<its test>" [--test ...] ... --notes <dir> [--local]
+//       2026-12-22 (owner, 1.6.5): several notes in one call, "one old-code run and one green run per side". Each --test
+//       belongs to the --red before it. Each note is judged alone by the rules above, and has its own record and log.
+//       --red N8@<side> runs that note's test on that side only (--side is for one note). With no side named, a side runs
+//       only for the notes no earlier side proved. A call that cannot be read (a --test before the first --red, a note with
+//       no title, a note given twice, an unknown side) is refused before any run. Exit 0 only when every note is proved.
+//       One note or several: when the review pin or a file of the work tree changes while it runs, no note is credited.
 // Exit 0: written, or no note to check. 2: usage error, a missing or unreadable file, the hooks' parser cannot
 // be loaded, an answer for another brief, a report with no verdict.
 import crypto from 'node:crypto';
@@ -71,8 +78,20 @@ import os from 'node:os';
 import { createRequire } from 'node:module';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { isMain } from './is-main.mjs';
+import { isMain, runMain } from './is-main.mjs';
 import { roleModel, taskEngine, codexLaunch, ROLES } from './models.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `note-check.mjs — each review note is checked against the code, by a read-only agent, before the author acts on it.
+Usage: node note-check.mjs --brief --notes <dir> --reports <file1,file2,...> [--repo <path>]   writes the brief, prints the agent's launch line
+       node note-check.mjs --record <report file> --notes <dir>   reads the agent's answer (BRIEF <id>, then one verdict per note)
+       node note-check.mjs --red N8 --test "<the title of the note's test>" [--test ...] --notes <dir> [--side <name>] [--local]
+            the red run of one note's test through red-proof.mjs on the reviewed code; exit 0 red and green, 1 not
+       node note-check.mjs --red N8 --test "<its test>" --red N9@<side> --test "<its test>" --notes <dir> [--local]
+            the same for several notes in one run per side: each --test belongs to the --red before it; exit 0 when all are proved
+Exit 0: written, or no note to check. 2: usage error, a missing or unreadable file, an answer for another brief.
+Example: node {script} --brief --notes /work/notes/shop-142 --reports /work/notes/shop-142/review-a.md,/work/notes/shop-142/review-b.md --repo /work/shop`);
 
 // 2026-11-18 (audit 3): the brief id binds the code state, with the same code-tree fingerprint the proof record uses
 // (proof-record.mjs: the working tree as git sees it, prose left out). Loaded once and not copied. An install that
@@ -648,9 +667,31 @@ function readJson(file) { try { return JSON.parse(fs.readFileSync(file, 'utf8'))
 export const RED = 'note-red.json';
 // The one command the builder runs for a note's red run: one plain node call with literal paths, no cd, no && and no
 // $( ): it opens no permission window, and the tool never stashes or reverts the fix.
-// One note per run; the test title is the one word the builder fills in (the title of the test written for the note).
-export const redCommand = (notes, n) => `node ${quote(slash(path.join(here, 'note-check.mjs')))} --red N${n} --test "<the title of its test>" --notes ${quote(slash(notes))}`;
+// The test title is the one word the builder fills in per note (the title of the test written for the note).
+// 2026-12-22 (owner, 1.6.5): "the printed step names all open notes with fixes in one command": n is one number or a list.
+export const redCommand = (notes, n) => `node ${quote(slash(path.join(here, 'note-check.mjs')))} ${[n].flat().map((x) => `--red N${x} --test "<the title of its test>"`).join(' ')} --notes ${quote(slash(notes))}`;
 export const RED_HINT = 'after its test and fix are written, with the title of that test; the proof tool runs the reviewed code in its own copy, so never stash or revert the fix by hand';
+const RED_HINT_ALL = 'one run for all of them, after the test and the fix of each are written: each --test is the title of the test of the note before it; leave out a note that is not fixed yet; the proof tool runs the reviewed code in its own copy, so never stash or revert a fix by hand';
+// The printed red run of these notes, one line and one command. owed: say that they have no red run yet.
+export function redStep(notes, numbers, { owed = false } = {}) {
+  const task = readJson(path.join(notes, 'task.json'));
+  const names = (task && Array.isArray(task.sides) ? task.sides : []).filter((x) => x && Array.isArray(x.testCommand) && x.testCommand.length).map((x) => x.name);
+  const sides = numbers.length > 1 && names.length > 1 ? `; a note whose test belongs to one side: --red N${numbers[0]}@<side> (${names.join(', ')})` : '';
+  const [who, has, hint] = numbers.length > 1 ? [`NOTES ${numbers.join(', ')}`, 'have', RED_HINT_ALL] : [`NOTE ${numbers[0]}`, 'has', RED_HINT];
+  return `RED RUN — ${who}${owed ? ` ${has} no red run on the reviewed code` : ''} (${hint}${sides}): ${redCommand(notes, numbers)}\n`;
+}
+// The notes answered as fixed since the pin `pin` (newestPin) that still have no red run on it, with `fixed` added: notes
+// are often answered one by one, and each answer printed its own command. Kept in OWED for that pin and PR only. It is read
+// for the printed step alone: it credits and holds nothing.
+export const OWED = 'note-red-owed.json';
+export function owedRed(notes, pin, fixed) {
+  const file = path.join(notes, OWED), had = readJson(file);
+  const same = had && had.round === roundOf(pin) && had.pr === pin.splitPr && Array.isArray(had.notes) ? had.notes.filter(Number.isInteger) : [];
+  const red = redNotes(notes, pin, pin.splitPr);
+  const owed = [...new Set([...same, ...fixed])].filter((n) => !red.has(n)).sort((a, b) => a - b);
+  try { fs.writeFileSync(file, JSON.stringify({ pin: pin.commit, round: roundOf(pin), pr: pin.splitPr, notes: owed }) + '\n'); } catch { /* the step then names this answer's notes only */ }
+  return owed;
+}
 // The newest review pin of the notes folder (review-pin.json, notes-dir.mjs): the code the reviewer read. null: none saved.
 // 2026-12-16 (Codex review PR 113, family 24): on a split task only the current PR's pins count (pin field `pr`; a pin with
 // no `pr` is PR 1's), so PR K's red run never takes an earlier PR's reviewed code. The rule is review-brief.mjs pinsOf and
@@ -659,34 +700,105 @@ export const RED_HINT = 'after its test and fix are written, with the title of t
 // read as "every pin". 2026-12-17 (Codex review PR 113, round 4): the pin carries `splitPr`, the PR it was chosen under
 // (0: no split), from the same read of the split: a caller takes the PR from it, never from a second read.
 export function newestPin(notes) {
-  const data = readJson(path.join(notes, 'review-pin.json'));
-  const pins = data && Array.isArray(data.pins) ? data.pins.filter((x) => x && typeof x.commit === 'string' && /^[0-9a-f]{40,64}$/.test(x.commit)) : [];
-  if (!pins.length) return null;
+  if (!allPins(notes).length) return null;
   if (!splitTool || typeof splitTool.readSplit !== 'function') throw usage(`the review pins of ${slash(notes)} cannot be read per PR (split.mjs: ${splitError || 'no readSplit'}): install the gate scripts of the same release`);
-  const current = runPr(notes);
-  const mine = current ? pins.filter((p) => (Number.isInteger(p.pr) ? p.pr : 1) === current) : pins;
+  return newestPinOf(notes, runPr(notes));
+}
+function allPins(notes) {
+  const data = readJson(path.join(notes, 'review-pin.json'));
+  return data && Array.isArray(data.pins) ? data.pins.filter((x) => x && typeof x.commit === 'string' && /^[0-9a-f]{40,64}$/.test(x.commit)) : [];
+}
+// The newest pin of split PR `current` (0: the task is not split), whatever PR the split names now.
+function newestPinOf(notes, current) {
+  const mine = pinsUnder(notes, current);
   return mine.length ? { ...mine[mine.length - 1], splitPr: current } : null;
 }
+const pinsUnder = (notes, current) => allPins(notes).filter((p) => !current || (Number.isInteger(p.pr) ? p.pr : 1) === current);
+// 2026-12-22 (second read of 1.6.5): a new review round can stand on the same commit, and its N1 is another note. So a red
+// run belongs to one round, by what its pin entry says of it; a brief made again keeps all of these (notes-dir.mjs addPin).
+const roundOf = (pin) => ['round', 'kind', 'commit', 'tree', 'at'].map((key) => String(pin[key] ?? '')).join(' ');
 // 2026-12-16 (Codex review PR 113, family 24, round 2): a red run records the split PR it ran under (`pr`, an integer; none
 // when the task is not split), and only a run of the current PR counts: PR 2's N1 at the commit PR 1 proved its own N1 at
 // is another note. A run with no `pr` counts only when the task is not split. A bad split.json throws (readSplit).
 function runPr(notes) { const s = splitTool && splitTool.readSplit(notes); return s && Number.isInteger(s.current) ? s.current : 0; }
 const ranUnder = (r, pr) => (r.pr === undefined ? 0 : Number.isInteger(r.pr) ? r.pr : -1) === pr;
-// The notes whose red run passed on the reviewed code of `pin` (a commit), from note-red.json. `pr`: the PR the pin was
-// chosen under (newestPin's splitPr); not given, the split is read here.
+// The notes whose red run passed on the reviewed code of `pin` (its pin entry, or a commit: the newest round on it), from
+// note-red.json. `pr`: the PR the pin was chosen under (newestPin's splitPr); not given, the split is read here.
 export function redNotes(notes, pin, pr = runPr(notes)) {
-  const data = readJson(path.join(notes, RED));
-  const runs = data && Array.isArray(data.runs) ? data.runs : [];
-  const out = new Map();
-  for (const r of runs) if (r && r.pin === pin && ranUnder(r, pr) && Array.isArray(r.notes)) for (const n of r.notes) if (Number.isInteger(n)) out.set(n, r);
+  const entry = typeof pin === 'string' ? pinsUnder(notes, pr).filter((p) => p.commit === pin).pop() : pin, out = new Map();
+  if (entry) for (const r of redRuns(notes)) if (ofRound(r, notes, entry, pr)) for (const n of r.notes) if (Number.isInteger(n)) out.set(n, r);
   return out;
 }
-const gitOut = (top, args) => execFileSync('git', args, { cwd: top, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 });
-// The runs of note-red.json without the runs of note `n` on `pin` of PR `pr` (another PR's runs stay).
-function otherRuns(notes, n, pin, pr) {
-  const data = readJson(path.join(notes, RED));
-  return (data && Array.isArray(data.runs) ? data.runs : []).filter((x) => !(x && x.pin === pin && ranUnder(x, pr) && Array.isArray(x.notes) && x.notes.includes(n)));
+const redRuns = (notes) => { const data = readJson(path.join(notes, RED)); return data && Array.isArray(data.runs) ? data.runs : []; };
+// True when a run of note-red.json is for certain one of the round `pin` of PR `pr`. A run saved before runs named their round
+// is so only when that round is the one round on its commit and the run was saved after it began. 2026-12-22 (third read of
+// 1.6.5): its time was not read, so in a restored notes folder an earlier round's run answered the note of this round.
+function ofRound(r, notes, pin, pr) {
+  if (!r || r.pin !== pin.commit || !ranUnder(r, pr) || !Array.isArray(r.notes)) return false;
+  if (r.round !== undefined) return r.round === roundOf(pin);
+  return pinsUnder(notes, pr).filter((p) => p.commit === pin.commit).length === 1 && Date.parse(String(r.at)) > Date.parse(String(pin.at));
 }
+const gitOut = (top, args) => execFileSync('git', args, { cwd: top, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 });
+// The runs of note-red.json without the runs of the notes `numbers` in the round `pin` of PR `pr`. 2026-12-22 (third read of
+// 1.6.5): another round's runs stay: a proof of an earlier round that ended late removed the newer round's result.
+const otherRuns = (notes, numbers, pin, pr) => redRuns(notes).filter((x) => !(ofRound(x, notes, pin, pr) && x.notes.some((n) => numbers.includes(n))));
+// 2026-12-22 (owner, 1.6.5): the work tree as it differs from the reviewed commit: every tracked file that differs and every
+// untracked one, each with its mode and a hash of all its bytes. Two equal maps are the same files, so a commit or a `git
+// add` of the same bytes meanwhile is no change. The notes folder is left out when it lies in the repository: the run writes
+// its logs there. 2026-12-22 (second read of 1.6.5): a changed permission was not seen, and a file over 64 MiB was judged by
+// its size. The mode is git's (`git diff --raw`: on Windows the one in the index) and the file's own; `unread`: the files
+// whose content cannot be told, so no change of them would be seen.
+function workState(top, commit, notes) {
+  const real = (p) => { try { return fs.realpathSync.native(p); } catch { return path.resolve(p); } };
+  const list = (args) => gitOut(top, args).split('\0').filter(Boolean);
+  const raw = list(['diff', '--raw', '-z', '--no-renames', commit, '--']);   // ":<old mode> <new mode> <id> <id> <letter>", then the path
+  const modes = new Map();
+  for (let i = 0; i + 1 < raw.length; i += 2) modes.set(raw[i + 1], raw[i].split(' ')[1]);
+  const changed = [...modes.keys()];
+  const below = slash(path.relative(real(top), real(notes)));
+  const own = (f) => Boolean(below) && f.startsWith(below + '/');
+  const files = [...new Set([...changed, ...list(['ls-files', '-z', '--others', '--exclude-standard'])])].filter((f) => !own(f));
+  const hashes = new Map(files.map((f) => [f, fileIdentity(path.join(top, f), modes.get(f))]));
+  return { changed, hashes, unread: files.filter((f) => !hashes.get(f)) };
+}
+// One path of the work tree: "<git's mode> <x: it may run> <what it holds>", or '' when that cannot be told. mode: git's own
+// for a tracked file; for an untracked one the mode `git add` would give it.
+function fileIdentity(file, mode) {
+  let st;
+  try { st = fs.lstatSync(file); } catch (e) { return e.code === 'ENOENT' || e.code === 'ENOTDIR' ? 'gone' : ''; }
+  const runs = st.isFile() && st.mode & 0o111 ? 'x' : '-';
+  const as = (kind, held) => [mode || kind, runs, held].join(' ');
+  try {
+    if (st.isSymbolicLink()) { let target = ''; try { if (fs.statSync(file).isFile()) target = wholeHash(file); } catch { /* it points at nothing */ } return as('120000', `${fs.readlinkSync(file)} ${target}`); }
+    if (st.isFile()) return as(runs === 'x' ? '100755' : '100644', wholeHash(file));
+    if (!st.isDirectory()) return '';
+    // 2026-12-22 (third read of 1.6.5): a tracked file replaced by a folder: git says the file is gone (mode 000000) and lists
+    // the folder's files by themselves. It was read as a repository of its own with unsaved work, so the run never started.
+    if (/^0+$/.test(mode || '')) return 'gone';
+    // A repository of its own: git keeps its commit here, no file of it. A submodule with unsaved work holds more than that.
+    let head = '';
+    try { head = gitOut(file, ['rev-parse', '--verify', '-q', 'HEAD']).trim(); } catch { /* no commit yet */ }
+    return mode && (!head || gitOut(file, ['status', '--porcelain'])) ? '' : as('160000', head);
+  } catch { return ''; }
+}
+// The hash of a whole file, read in pieces: a file of any size.
+function wholeHash(file) {
+  const hash = crypto.createHash('sha256'), piece = Buffer.allocUnsafe(1024 * 1024), fd = fs.openSync(file, 'r');
+  try { for (let n; (n = fs.readSync(fd, piece, 0, piece.length, null)) > 0;) hash.update(piece.subarray(0, n)); } finally { fs.closeSync(fd); }
+  return hash.digest('hex');
+}
+// What changed since `before` (workState) and `pin` were read, in words; '' when nothing did. Only the pins of the PR the
+// run started under count: the task moving to another PR meanwhile changes neither the reviewed code nor the fix.
+function movedSince(top, notes, pin, before) {
+  try {
+    const now = newestPinOf(notes, pin.splitPr);
+    if (!now || roundOf(now) !== roundOf(pin)) return 'the review pin';
+    const { hashes } = workState(top, pin.commit, notes);
+    const names = [...new Set([...before.keys(), ...hashes.keys()])].filter((f) => before.get(f) !== hashes.get(f));
+    return firstNames(names);
+  } catch { return 'something (git cannot read the work tree now)'; }
+}
+const firstNames = (names) => names.slice(0, 3).join(', ') + (names.length > 3 ? ` and ${names.length - 3} more file(s)` : '');
 // 2026-12-07 (test 10 problem 4): the proof tool prints a failing test as `  <mark>  <name> — <reason>`, and a name may
 // hold " — " itself (em dash, quotes, brackets, Arabic: any character). The name is read whole: everything before the
 // last " — " of the line. A reason holding " — " leaves part of it in the name: a longer name still holds the title.
@@ -699,6 +811,46 @@ export const titleIn = (rest, title) => {
   const m = new RegExp(`(?:^| > )${escapeRe(String(title).trim())}(?= — |$)`).exec(rest);
   return m ? rest.slice(0, m.index + m[0].length).trim() : null;
 };
+// 2026-12-22 (third read of 1.6.5): the runner writes a test as "<file> > <group> > <title>", and a title may hold " > " itself:
+// "saves" was credited by the failure of the test titled "guest > saves". So a name proves a note only when the title given
+// for the note is for certain that test's whole title, with or without its groups: 'yes', 'no', or 'unclear' (proves nothing).
+// Read from the test files as they are now: the tests written there as text give the groups and the title apart. For a title
+// made while the test runs, 'unclear' when a title in its file could end like this one, or when another note of this run names
+// the same failure by a longer title. The whole name, with its groups, is always one test, unless two tests print it.
+// 2026-12-23 (last read of 1.6.5): two test files of one file name in two folders both fitted the name the runner printed, so a
+// failure in one credited a note whose test stands in the other. A name counts only when one test file is for certain its file
+// (a full path has the longest one that ends it), and a name printed with no file only when one test file holds such a test.
+const NAME_SEP = ' > ';
+async function titleClaims(top, cwd, names, asks, changedTests) {
+  const { declaredTests, suitesOf } = await import('./proof-record.mjs');
+  const { TEST_FILE } = await import('./check-ticket-lines.mjs');
+  const all = gitOut(top, ['ls-files', '-z', '--cached', '--others', '--exclude-standard']).split('\0').filter((f) => TEST_FILE.test(f));
+  const texts = new Map(), wanted = asks.flatMap((a) => a.tests);
+  const textOf = (f) => { if (!texts.has(f)) { let text = ''; try { text = fs.readFileSync(path.join(top, f), 'utf8'); } catch { /* gone */ } texts.set(f, text); } return texts.get(f); };
+  const facts = new Map(names.map((name) => {
+    const at = name.indexOf(NAME_SEP), head = at > 0 && TEST_FILE.test(slash(name.slice(0, at))) ? slash(name.slice(0, at)) : '', rest = head ? name.slice(at + NAME_SEP.length) : name;
+    const exact = head && slash(path.relative(top, path.resolve(cwd, head)));
+    const fits = all.includes(exact) ? [exact] : head ? all.filter((f) => head.endsWith('/' + f) || f.endsWith('/' + head)) : [];
+    const same = /^(?:[A-Za-z]:)?\//.test(head) ? fits.sort((a, b) => b.length - a.length).slice(0, 1) : fits;
+    const files = same.length ? same : changedTests;
+    const pathsIn = (list) => list.flatMap((f) => declaredTests(textOf(f), f).map((t) => [...(Array.isArray(t.suites) ? t.suites : suitesOf(textOf(f), f, t.line)), ...t.titles]).filter((p) => p.join(NAME_SEP) === rest));
+    // Word by word: a quote in a title may be written with a backslash in its file.
+    const paths = pathsIn(files), title = rest.split(NAME_SEP).pop().match(/[\p{L}\p{N}]+/gu) || [];
+    // With no file printed, an older test file may hold the test that failed (a C# name has its class in it).
+    const elsewhere = () => !same.length && pathsIn(all.filter((f) => !files.includes(f) && !/\.cs$/i.test(f) && title.every((word) => textOf(f).includes(word)))).length > 0;
+    return [name, { rest, whole: new Set([name, rest, ...(head ? [head, ...same].map((f) => f + NAME_SEP + rest) : [])]), files, twins: same.length > 1 || paths.length > 1 || elsewhere(), paths }];
+  }));
+  return (name, w) => {
+    const f = facts.get(name), whole = f.whole.has(w);
+    if (!whole && !name.endsWith(NAME_SEP + w)) return 'no';
+    if (f.twins) return 'unclear';
+    if (whole) return 'yes';
+    if (f.paths.length) return f.paths.every((p) => p.some((_, i) => p.slice(i).join(NAME_SEP) === w)) ? 'yes' : 'unclear';
+    return f.files.some((x) => longerTitle(textOf(x), w)) || wanted.some((x) => x.endsWith(NAME_SEP + w) && (f.whole.has(x) || name.endsWith(NAME_SEP + x))) ? 'unclear' : 'yes';
+  };
+}
+// True when a string of `text` holds " > " and what stands after it, up to its end or its first value (${…}, %s), opens `w`.
+const longerTitle = (text, w) => [...text.replace(/\\(.)/g, '$1').matchAll(/ > (?=([^\r\n]*))/g)].some(([, after]) => { const end = after.search(/\$\{|[%'"`]/); return end >= 0 && w.startsWith(after.slice(0, end)); });
 const FAIL_MARKS = '(?:✓ assert|✗ setup|✗ env|\\? missing|\\? other)';
 const markedLines = (out, mark) => [...String(out).matchAll(new RegExp(`^\\s+${mark}\\s+(.+?)\\r?$`, 'gm'))].map((m) => m[1]);
 // The failure lines of tests failing by an assertion on the reviewed code (the only failures that prove a note).
@@ -719,63 +871,132 @@ export function cutFailures(out) {
 }
 // The refusal when the note's test passes on the reviewed code: its first line is the one thing to do.
 export const notRedAction = (n) => `NOTE ${n}: NOT RED — its test passes on the reviewed code; make the test fail there: assert the exact result the fix changes (or fold the case into a test that fails on the reviewed code), then run --red again.`;
-export async function redRun({ notes, numbers, tests: named = [], side: sideName, local = false, say = (t) => process.stdout.write(t) }) {
-  if (numbers.length !== 1) throw usage('--red takes one note per run, as --red N8: each note is proved by its own test');
-  if (!named.length) throw usage('--red needs --test "<the title of the note\'s test>": only that test failing on the reviewed code proves the note');
+// 2026-12-22 (owner, 1.6.5): "The red run of review notes repeats the same work for every note": the pin, the fix files and
+// the tree are the same for every note of a fix, and each call ran the side's tests twice. So one call takes several notes
+// (asks: [{ n, tests: [titles], side? }]) and each side runs once, for the notes no earlier side proved. Every note is still
+// judged alone, by its own titles, and nothing is saved before the last run ended on the same pin and the same files.
+export async function redRun({ notes, asks: asked, local = false, say = (t) => process.stdout.write(t) }) {
   // task.json read here (the shape notes-dir.mjs writes), not through notes-dir.mjs: red-proof loads this file, and the
   // proof's file list stays the same.
   const task = readJson(path.join(notes, 'task.json'));
   if (!task) throw usage(`no task.json in ${slash(notes)}: the red run takes the task's test command from it (sanad.mjs start writes it)`);
   if (typeof task.repo !== 'string' || !task.repo || !Array.isArray(task.sides)) throw usage(`${slash(path.join(notes, 'task.json'))} names no repository or has no sides list: run sanad.mjs start again`);
   const sides = task.sides.filter((x) => x && Array.isArray(x.testCommand) && x.testCommand.length);
-  // No --side: each side with a test command is tried in turn (review round 1: the printed command names no side).
-  const tried = sideName === undefined ? sides : sides.filter((x) => x.name === sideName);
-  if (!tried.length) throw usage(sideName === undefined ? 'the task has no side with a test command (task.json)' : `no side ${sideName} with a test command in the task (${sides.map((x) => x.name).join(', ') || 'none'})`);
+  // No side named: each side with a test command is tried in turn (review round 1: the printed command names no side).
+  const asks = asked.map((a) => ({ ...a, sides: a.side === undefined ? sides : sides.filter((x) => x.name === a.side), own: [], why: 'no test failed on the reviewed code', passed: false }));
+  for (const a of asks) if (!a.sides.length) throw usage(a.side === undefined ? 'the task has no side with a test command (task.json)' : `no side ${a.side} with a test command in the task (${sides.map((x) => x.name).join(', ') || 'none'})`);
   const pin = newestPin(notes);
   if (!pin || !pin.commit) throw usage(`no review pin in ${slash(notes)}: the code the reviewer read is not known, so no red run is possible; the note stays in the note check`);
   const top = task.repo;
-  let changed;
-  try { changed = gitOut(top, ['diff', '--name-only', '-z', '--no-renames', pin.commit, '--']).split('\0').filter(Boolean); }
+  let changed, before, unread;
+  try { ({ changed, hashes: before, unread } = workState(top, pin.commit, notes)); }
   catch { throw usage(`git cannot compare ${slash(top)} with the reviewed commit ${pin.commit.slice(0, 12)}: fix the repository, then run again`); }
+  if (unread.length) throw usage(`${firstNames(unread)} cannot be read in full, so a change of it during the red run would not be seen and no note could be credited: close the program that holds it, save a submodule's own work in the submodule, or let git ignore the file, then run again`);
   // Loaded here, not at the top: an install of this script alone still briefs and records.
   const { TEST_FILE } = await import('./check-ticket-lines.mjs');
   const files = changed.filter((f) => !TEST_FILE.test(f));
   if (!files.length) throw usage(`no file but tests changed since the reviewed commit ${pin.commit.slice(0, 12)}: write the fix first; a test alone proves no fix`);
-  const n = numbers[0];
   // 2026-12-16 (Codex recheck PR 113, family 24, round 2): the PR is read once, before the proof: a switch to another PR
   // while it runs never credits that PR, and each PR keeps its own log. Round 4: the PR the pin was chosen under.
   const pr = pin.splitPr;
-  const log = path.join(notes, `note-red-N${n}${pr ? `-pr${pr}` : ''}.log`);
   const file = path.join(notes, RED);
-  let why = 'no test failed on the reviewed code', passed = false;
-  for (const side of tried) {
-    const args = [path.join(here, 'red-proof.mjs'), '--repo', top, '--old', pin.commit, '--files', files.join(','), '--then-green', '--log', log,
+  const manySides = new Set(asks.flatMap((a) => a.sides)).size > 1;
+  // 2026-12-22 (third read of 1.6.5): the tree this run is for, by the proof tool's own id of it. A proof that ran on other code
+  // which was put back before the files were read again credited the notes of this code.
+  const { treeId } = await import('./proof-record.mjs');
+  const tree = treeId(top);
+  if (!/^[0-9a-f]{40,64}$/.test(tree)) throw usage(`git cannot give one id of the code in ${slash(top)}, so it is not known which code the red run would judge: let git ignore a file or folder that "git add" refuses, then run again`);
+  let moved = '', temps = [];
+  for (const side of sides) {
+    const due = asks.filter((a) => !a.own.length && a.sides.includes(side));
+    if (!due.length) continue;
+    // 2026-12-22 (second read of 1.6.5): the run's log and receipt stand outside the repository until it ends: a log growing in
+    // a notes folder inside it was a file changed while the proof ran, so no note of such a task could be proved.
+    // The notes folder is written once, after the last side: a file saved there between two sides is another tree too.
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'note-red-')), log = path.join(temp, 'run.log'), result = path.join(temp, 'result.json');
+    temps.push(temp);
+    const args = [path.join(here, 'red-proof.mjs'), '--repo', top, '--old', pin.commit, '--files', files.join(','), '--then-green', '--log', log, '--result', result,
       ...(side.cwd ? ['--cwd', side.cwd] : []), ...(local ? ['--local'] : []), '--', ...side.testCommand];
-    say(`RED RUN: NOTE ${n}${tried.length > 1 ? ` (side ${side.name})` : ''} — the reviewed code ${pin.commit.slice(0, 12)} with ${files.length} fix file(s) put back, in the proof tool's own copies (the work folder is not touched)\n`);
+    say(`RED RUN: ${noteWords(due)}${manySides ? ` (side ${side.name})` : ''} — the reviewed code ${pin.commit.slice(0, 12)} with ${files.length} fix file(s) put back, in the proof tool's own copies (the work folder is not touched)\n`);
     const r = spawnSync(process.execPath, args, { encoding: 'utf8', windowsHide: true, maxBuffer: 256 * 1024 * 1024 });
+    const receipt = readJson(result);
     const out = String(r.stdout || '') + String(r.stderr || '');
     say(out.split(/\r?\n/).filter((l) => /^(?:RED-PROOF|\s+GREEN|\s+✓ assert|\s+✗)/.test(l)).join('\n') + '\n');
     const red = /^RED-PROOF: RED ✓/m.test(out), green = /^\s*GREEN ✓/m.test(out);
-    const failed = assertNames(out).map(testName);
-    const own = [...new Set(assertNames(out).map((t) => named.map((w) => titleIn(t, w)).find(Boolean)).filter(Boolean))];
-    const cut = cutFailures(out);
-    if (r.status === 0 && red && green && own.length) {
-      fs.writeFileSync(file, JSON.stringify({ version: 1, runs: [...otherRuns(notes, n, pin.commit, pr), { notes: [n], pin: pin.commit, files, tests: own, log: slash(log), at: new Date().toISOString(), ...(pr ? { pr } : {}) }] }, null, 2) + '\n');
-      say(`CONFIRMED BY A TEST: NOTE ${n} — its test (${own.join('; ')}) failed on the reviewed code and the tests pass now; --brief leaves it out of the note check. Close it with its fixed line.\n`);
-      return 0;
+    const printed = assertNames(out), failed = printed.map(testName);
+    const cut = cutFailures(out), setup = /^RED-PROOF: SETUP ✗/m.test(out);
+    // 2026-12-22 (second read of 1.6.5): a printed line names no test for certain ("saves" was read in the line of "saves —
+    // guest"), and the proof tool prints failures it does not count (a name printed twice). So a note is credited only by the
+    // names of the tool's own receipt, each whole: it holds only failures the tool shows, so a cut list credits nothing it hides.
+    const counted = (receipt && Array.isArray(receipt.asserts) ? receipt.asserts : []).map(String);
+    const sameTree = Boolean(receipt) && receipt.tree === tree && receipt.end === tree;
+    const claims = await titleClaims(top, side.cwd || top, counted, due, [...before.keys()].filter((f) => TEST_FILE.test(f)));
+    // The one run is read once per note, by that note's own titles only.
+    for (const a of due) {
+      const own = counted.filter((name) => a.tests.some((w) => claims(name, w) === 'yes'));
+      const unclear = own.length ? [] : counted.filter((name) => a.tests.some((w) => claims(name, w) === 'unclear'));
+      if (r.status === 0 && receipt && receipt.passed === true && sameTree && red && green && own.length) a.own = own;
+      const named = failureNames(out).some((t) => a.tests.some((w) => titleIn(t, w)));
+      const uncounted = !own.length && printed.some((l) => a.tests.some((w) => titleIn(l, w)) && !counted.some((name) => l === name || l.startsWith(name + ' — ')));
+      // The proof tool stops the whole proof at one setup failure (a type error, a missing module), also of another note's test.
+      const why = !red && setup ? 'the proof tool stopped at a setup failure of the test(s) marked ✗ setup above, so no test is judged: correct them first' : !red || !failed.length ? 'no test failed on the reviewed code'
+        : unclear.length ? `${a.tests.map((w) => JSON.stringify(w)).join(' or ')} is not for certain the test that failed (${unclear.join('; ')}): it can be the end of a longer title, or two tests or two test files have that name. Give --test the whole name with its groups, and each test (and its file, when the runner prints only the file's name) a name of its own`
+        : uncounted ? `the proof tool does not count the failure of ${a.tests.map((w) => JSON.stringify(w)).join(' or ')} on the reviewed code (two tests with one name, or a second failure beside the assertion): give the test a name of its own that fails by its assertion only`
+          : !own.length ? `no test named ${a.tests.map((w) => JSON.stringify(w)).join(' or ')} failed on the reviewed code (failed: ${failed.join('; ')}${cut ? `; the proof names only ${cut.shown} of ${cut.total} failing tests` : ''})` : 'the tests do not pass on the code now';
+      // 2026-12-07 (test 10 problem 7): the named test ran and passed on the reviewed code (the proof says the tests pass
+      // there, or other tests failed and the named one is on no failure line): the refusal opens with the one thing to do.
+      // Review of task 4: a cut failure list (more failing tests than lines shown) never says the test passed.
+      const passed = !own.length && (/^RED-PROOF: NOT RED ✗ — the tests pass on /m.test(out) || (red && !cut && !named));
+      // 2026-12-22 (second read of 1.6.5): a side that could not tell whether the note's test passed there is not answered by
+      // another side where that test does not stand: it stays not known, with its reason and log, until a side names the test.
+      a.passed = passed && !a.unsure;
+      if (!a.unsure || named || own.length) { a.why = why; a.log = log; }
+      a.unsure ||= !passed && !a.own.length;
     }
-    why = !red || !failed.length ? 'no test failed on the reviewed code' : !own.length ? `no test named ${named.map((w) => JSON.stringify(w)).join(' or ')} failed on the reviewed code (failed: ${failed.join('; ')}${cut ? `; the proof names only ${cut.shown} of ${cut.total} failing tests` : ''})` : 'the tests do not pass on the code now';
-    // 2026-12-07 (test 10 problem 7): the named test ran and passed on the reviewed code (the proof says the tests pass
-    // there, or other tests failed and the named one is on no failure line): the refusal opens with the one thing to do.
-    // Review of task 4: a cut failure list (more failing tests than lines shown) never says the test passed.
-    passed = !own.length && (/^RED-PROOF: NOT RED ✗ — the tests pass on /m.test(out) || (red && !cut && !failureNames(out).some((t) => named.some((w) => titleIn(t, w)))));
+    moved = movedSince(top, notes, pin, before) || (receipt && receipt.tree && !sameTree ? 'the code' : '');
+    if (moved) break;
   }
-  // A run that is not red undoes an earlier red run of this note on this pin (review round 1: a changed fix).
-  if (fs.existsSync(file)) fs.writeFileSync(file, JSON.stringify({ version: 1, runs: otherRuns(notes, n, pin.commit, pr) }, null, 2) + '\n');
-  if (passed) say(notRedAction(n) + '\n');
-  say(`NOT RED: NOTE ${n} — ${why} (log: ${slash(log)}); the note stays in the note check\n`);
+  const numbers = asks.map((a) => a.n);
+  // 2026-12-22 (third read of 1.6.5): the record is read, changed and written under one lock, and a run whose round is over by
+  // then writes no log of a note: two proofs at once lost one's result, and an old round's log replaced the new round's.
+  const { withLock } = await import('./notes-dir.mjs');
+  let proved = [];
+  try {
+    withLock(file, 12000, () => {
+      // 2026-12-23 (last read of 1.6.5): the files are read again here too, not the pin alone: a fix changed while this run
+      // waited for another writer was credited by the proof of the code before.
+      moved = movedSince(top, notes, pin, before) || moved;
+      if (!moved) {
+        proved = asks.filter((a) => a.own.length);
+        // Each note keeps its own log, as when it ran alone; one that cannot be copied is named by the log of the run.
+        for (const a of asks) if (a.log) {
+          const kept = path.join(notes, `note-red-N${a.n}${pr ? `-pr${pr}` : ''}.log`);
+          try { fs.copyFileSync(a.log, kept); a.log = kept; } catch { temps = temps.filter((t) => path.dirname(a.log) !== t || !fs.existsSync(a.log)); }
+        }
+      }
+      // A run that is not red undoes an earlier red run of its note in this round (review round 1: a changed fix).
+      if (proved.length || fs.existsSync(file)) {
+        const at = new Date().toISOString();
+        fs.writeFileSync(file, JSON.stringify({ version: 1, runs: [...otherRuns(notes, numbers, pin, pr), ...proved.map((a) => ({ notes: [a.n], pin: pin.commit, round: roundOf(pin), files, tests: a.own, log: slash(a.log), at, ...(pr ? { pr } : {}) }))] }, null, 2) + '\n');
+      }
+    });
+  } catch (error) { throw usage(`${slash(file)} cannot be written, so nothing is credited: ${error.message}`); }
+  finally { for (const t of temps) try { fs.rmSync(t, { recursive: true, force: true }); } catch { /* the system's temp folder */ } }
+  if (moved) {
+    say(`NOT COUNTED: ${noteWords(asks)} — ${moved} changed while the red run was going, so its result does not stand for the code as it is now; nothing is credited. Run this same command again.\n`);
+    return 1;
+  }
+  for (const a of asks) {
+    if (a.own.length) { say(`CONFIRMED BY A TEST: NOTE ${a.n} — its test (${a.own.join('; ')}) failed on the reviewed code and the tests pass now; --brief leaves it out of the note check. Close it with its fixed line.\n`); continue; }
+    if (a.passed) say(notRedAction(a.n) + '\n');
+    say(`NOT RED: NOTE ${a.n} — ${a.why} (log: ${slash(a.log)}); the note stays in the note check\n`);
+  }
+  if (proved.length === asks.length) return 0;
+  // The guards clear a failed check only when the same command passes, so the whole command is the one to run again.
+  if (asks.length > 1) say(`NEXT: correct the tests of ${noteWords(asks.filter((a) => !a.own.length))}, then run this same command again: it proves all ${asks.length} notes in one run.\n`);
   return 1;
 }
+const noteWords = (asks) => (asks.length > 1 ? `NOTES ${asks.map((a) => a.n).join(', ')}` : `NOTE ${asks[0].n}`);
 // { issued: the number of the last --brief run, recorded: the newest generation recorded }.
 export function readGenerations(notes) {
   const s = readJson(path.join(notes, GENERATION)) || {};
@@ -924,7 +1145,7 @@ export function writeBrief({ notes, reports, repo, transcript }) {
   // 2026-12-07 (task 1): a note whose test failed on the reviewed code (note-check.mjs --red, on the newest pin) is confirmed:
   // it is not sent to the checker. Only with the guards' numbers: a K number is not the note the red run named.
   const pinNow = newestPin(notes);
-  const red = all.length && pinNow ? redNotes(notes, pinNow.commit, pinNow.splitPr) : new Map();
+  const red = all.length && pinNow ? redNotes(notes, pinNow, pinNow.splitPr) : new Map();
   const leftOut = all.filter((g) => red.has(g.n)).map((g) => ({ ...g, red: red.get(g.n) }));
   const open = all.filter((g) => !red.has(g.n));
   const unmatched = open.length ? fromReports.filter((r) => !open.some((g) => g.text === oneLine(r.text))) : [];
@@ -1167,26 +1388,41 @@ export function guardEvidence(answer, n) {
   return held;
 }
 
+const VALUED = ['--notes', '--reports', '--repo', '--record', '--transcript', '--red', '--side', '--test'];
+const OPTIONS = ['--brief', '--local', ...VALUED];
 function parse(argv) {
   const o = {};
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
     if (k === '--brief') { o.brief = true; continue; }
     if (k === '--local') { o.local = true; continue; }
-    if (!['--notes', '--reports', '--repo', '--record', '--transcript', '--red', '--side', '--test'].includes(k) || argv[i + 1] === undefined) throw usage('Unknown or empty option: ' + k);
-    if (k === '--test') { (o.tests = o.tests || []).push(argv[++i]); continue; }
+    if (!VALUED.includes(k) || argv[i + 1] === undefined) throw usage('Unknown or empty option: ' + k);
+    if (k === '--red') { (o.red = o.red || []).push({ mark: argv[++i].trim(), tests: [] }); continue; }
+    if (k === '--test') { (o.tests = o.tests || []).push(argv[++i]); if (o.red) o.red[o.red.length - 1].tests.push(argv[i]); continue; }
     o[k.slice(2)] = argv[++i];
   }
   if ([o.brief, o.record, o.red !== undefined].filter(Boolean).length !== 1) throw usage('give one of --brief, --record <report> or --red N<n>');
   if (o.red !== undefined) {
     if (!o.notes) throw usage('--red needs --notes <dir>, the task\'s notes folder');
     if (o.reports !== undefined || o.repo !== undefined || o.transcript !== undefined) throw usage('--reports, --repo and --transcript go with --brief; --red takes the repository from task.json');
-    const mark = o.red.trim();
-    if (!/^(?:NOTE\s*|N)?\d{1,4}$/i.test(mark)) throw usage(`--red takes one of the guards' note numbers, as N8, not '${mark}'`);
-    o.numbers = [Number(mark.replace(/\D+/g, ''))];
-    const tests = (o.tests || []).map((t) => t.trim()).filter((t) => t && !/^<.*>$/.test(t));
-    if (!tests.length) throw usage('--red needs --test "<the title of the note\'s test>" (part of the title the test runner prints)');
-    o.tests = tests;
+    // 2026-12-22 (owner, 1.6.5): several notes in one call. A --test belongs to the --red before it. With one note every
+    // --test is that note's, wherever it stands, as before. A call that can be read in two ways is refused whole.
+    const several = o.red.length > 1;
+    if (several && o.tests && o.tests.length > o.red.reduce((sum, r) => sum + r.tests.length, 0)) throw usage('with several notes each --test belongs to the --red before it: write --red N1 --test "<its test>" --red N2 --test "<its test>", with no --test before the first --red');
+    if (several && o.side !== undefined) throw usage('--side is for one note: with several, name the side on the note it belongs to, as --red N1@<side>');
+    o.asks = o.red.map((r) => {
+      const m = /^(?:NOTE\s*|N)?(\d{1,4})(?:@(.+))?$/i.exec(r.mark);
+      if (!m) throw usage(`--red takes one of the guards' note numbers, as N8, not '${r.mark}'`);
+      if (m[2] !== undefined && o.side !== undefined) throw usage(`name the side of NOTE ${m[1]} once: --side or N${m[1]}@<side>`);
+      // A title left out makes the next option its value (--test --local): in the long form that option is no title.
+      const eaten = several && r.tests.find((t) => OPTIONS.includes(t.trim()));
+      if (eaten) throw usage(`the --test of NOTE ${m[1]} is '${eaten.trim()}', an option of this tool: give the title of the note's test (a test with that very title: name its group too, as "<group> > ${eaten.trim()}")`);
+      const tests = (several ? r.tests : o.tests || []).map((t) => t.trim()).filter((t) => t && !/^<.*>$/.test(t));
+      if (!tests.length) throw usage(`--red needs --test "<the title of the note's test>" (the whole title, with or without its groups)${several ? `: NOTE ${m[1]} has none` : ''}`);
+      return { n: Number(m[1]), tests, side: m[2] === undefined ? o.side : m[2].trim() };
+    });
+    const twice = o.asks.find((a, i) => o.asks.some((b, j) => j < i && b.n === a.n));
+    if (twice) throw usage(`NOTE ${twice.n} is given twice: put all its --test titles after one --red N${twice.n}`);
     return o;
   }
   if (o.side !== undefined || o.local || o.tests) throw usage('--side, --test and --local go with --red');
@@ -1202,7 +1438,8 @@ function parse(argv) {
 
 const USAGE = 'Usage: node note-check.mjs --brief --notes <dir> --reports <file1,file2,...> [--repo <path>] [--transcript <file.jsonl>]\n' +
   '       node note-check.mjs --record <report file> --notes <dir>\n' +
-  '       node note-check.mjs --red N<n> --test "<the title of its test>" --notes <dir> [--side <name>] [--local]\n';
+  '       node note-check.mjs --red N<n> --test "<the title of its test>" --notes <dir> [--side <name>] [--local]\n' +
+  '       node note-check.mjs --red N<n>[@<side>] --test "<its test>" --red N<m>[@<side>] --test "<its test>" ... --notes <dir> [--local]\n';
 
 // What the author may write for a refuted note that has a guard number; a Blocker too since 2026-12-07 (owner, test 10
 // problem 10). Printed only when the guards' own reader takes the checker's line as a refutation of this note (2026-11-17:
@@ -1218,11 +1455,11 @@ async function main() {
   try {
     const o = parse(process.argv.slice(2));
     const notes = path.resolve(o.notes);
-    if (o.red !== undefined) { process.exitCode = await redRun({ notes, numbers: o.numbers, tests: o.tests, side: o.side, local: !!o.local }); return; }
+    if (o.red !== undefined) { process.exitCode = await redRun({ notes, asks: o.asks, local: !!o.local }); return; }
     // 2026-12-07 (task 1): the notes a red run confirmed, named once; they are not in the brief.
     const leftOutLines = (b) => (b.leftOut || []).map((g) => `LEFT OUT: NOTE ${g.n} — its test failed on the reviewed code (${slash(g.red.log || RED)}): confirmed; close it with its fixed line\n`).join('');
     // 2026-12-07 (task 3): the exact red run of a note fixed before or while the check runs.
-    const redLine = () => `RED RUN for a note you fix now (${RED_HINT}): ${redCommand(notes, '<n>')}\n`;
+    const redLine = () => `RED RUN for a note you fix now (several notes: one command, with --red and --test once for each; ${RED_HINT}): ${redCommand(notes, '<n>')}\n`;
     if (o.brief) {
       const reports = o.reports.split(',').map((s) => s.trim()).filter(Boolean).map((p) => path.resolve(p));
       if (!reports.length) throw usage('--reports names no file');
@@ -1240,6 +1477,7 @@ async function main() {
         removed);
     } else {
       const { out, rows, answer, unbound, changedNotes, unshown } = recordCheck({ report: path.resolve(o.record), notes });
+      const confirmed = rows.filter((r) => r.guard && r.verdict === 'CONFIRMED' && !isQuestion(r)).map((r) => r.n);
       const count = (verdict) => rows.filter((r) => r.verdict === verdict).length;
       const refuted = rows.filter((r) => r.verdict === 'REFUTED');
       // 2026-11-18 (user decision): a Question is never refuted: the user sees it with the checker's view and its
@@ -1262,8 +1500,8 @@ async function main() {
         (unshown.length ? `NOT SHOWN UNCHANGED: ${unshown.join(', ')} — nothing shows the code it cites unchanged since the brief (see the label in the list): its REFUTED does not stand; no author line\n` : '') +
         (changedNotes.length ? `CHANGED SINCE THE BRIEF: ${changedNotes.join(', ')} — the code it cites changed: check again (its REFUTED does not stand; no author line)\n` : '') +
         (refuted.some((r) => !isQuestion(r)) ? refutedRule(rows) + '\n' : '') +
-        // 2026-12-07 (task 3): each confirmed note's red run, the exact command; never a hand-made probe.
-        rows.filter((r) => r.guard && r.verdict === 'CONFIRMED' && !isQuestion(r)).map((r) => `RED RUN — NOTE ${r.n} (${RED_HINT}): ${redCommand(notes, r.n)}\n`).join('') +
+        // 2026-12-07 (task 3): the confirmed notes' red run, the exact command (one for all, 1.6.5); never a hand-made probe.
+        (confirmed.length ? redStep(notes, confirmed) : '') +
         (rows.length && rows.every((r) => r.guard) ? GUARD_RULE : K_RULE) + '\n' +
         `WRITTEN: ${slash(out)}\n`);
     }
@@ -1274,4 +1512,4 @@ async function main() {
   }
 }
 
-if (isMain(import.meta.url)) await main();
+if (isMain(import.meta.url)) runMain(main);

@@ -6,20 +6,34 @@ import { execFileSync } from 'node:child_process';
 import { TEST_FILE } from './check-ticket-lines.mjs';
 import { isMain } from './is-main.mjs';
 import { breakHits, markNewTests } from './red-proof.mjs';
+import { changedTestFiles, declaredTests, defaultBase, testSpans } from './proof-record.mjs';
+import { partNames } from './test-names.mjs';
 // 2026-12-07 (bench 10, problem 1): a Small or text task has no break plan; add, replace and seed are refused there in one
 // line (siblings.mjs noBreakPlan, SMALL_ADVICE).
 import { noBreakPlan, SMALL_ADVICE, NO_BREAK_SIZES } from './siblings.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `breaks.mjs — writes the proof's break list from source lines; the proof checks and runs the list.
+Usage: node breaks.mjs add --breaks <file> --repo <repo> --file <f> --line <n> [--to <n>] (--put <text> | --put-file <file> | --put-from <reviewed commit>:<a>[-<b>]) --must-fail <words> [--base <ref>]
+       node breaks.mjs replace --breaks <file> --repo <repo> <the add options> [--nth <k>]   the break of the --must-fail test, rewritten in place
+       node breaks.mjs remove --breaks <file> --repo <repo> --name <test title> [--nth <k>]
+       node breaks.mjs seed --breaks <file> --repo <repo> --base <ref>
+--base: the ref this change starts from, the same one the proof takes (without it, origin/<sanad.integration or staging>).
+Exit 0: written. 2: usage error, or a refused break.
+Example: node {script} add --breaks /work/notes/shop-142/breaks.json --repo /work/shop --file src/cart.mjs --line 42 --put "return 0;" --must-fail "the total counts each line once"`);
+
 export { noBreakPlan, SMALL_ADVICE, NO_BREAK_SIZES };
 
 const COMMON = ['--breaks', '--repo'];
-const ADD = ['--file', '--line', '--to', '--put', '--put-file', '--put-from', '--must-fail'];
+const ADD = ['--file', '--line', '--to', '--put', '--put-file', '--put-from', '--must-fail', '--base'];
 const PUTS = ['--put', '--put-file', '--put-from'];
 // 2026-11-29 (owner, task 4 items 9-10; test 5: one wrong line or a stale break forced a rebuild of the whole list three
 // times): one break is removed or replaced in place. `--nth <k>` picks the k-th break of that test when it has several.
 const REMOVE = ['--name', '--nth'];
 const REPLACE = [...ADD, '--nth'];
 const USAGE = [
-  'Usage: breaks.mjs add --breaks <file> --repo <repo> --file <f> --line <n> [--to <n>] (--put <text> | --put-file <file> | --put-from <reviewed commit>:<a>[-<b>]) --must-fail <words>',
+  'Usage: breaks.mjs add --breaks <file> --repo <repo> --file <f> --line <n> [--to <n>] (--put <text> | --put-file <file> | --put-from <reviewed commit>:<a>[-<b>]) --must-fail <words> [--base <ref>]',
   '       breaks.mjs replace --breaks <file> --repo <repo> <the add options> [--nth <k>]   (the break of the --must-fail test, rewritten in place)',
   '       breaks.mjs remove --breaks <file> --repo <repo> --name <test title> [--nth <k>]',
   '       breaks.mjs seed --breaks <file> --repo <repo> --base <ref>',
@@ -234,8 +248,9 @@ function add(list, entry) {
   // break takes the place of the ONE seeded empty entry whose title holds its words (as red-proof matches a part: case
   // aside), and the CLI names it. Review (2026-11-30): when several seeded titles hold the words, each test may need its
   // own break, so none is filled: the break is added, and the CLI names the entries it left.
-  const words = String(entry.name).toLowerCase();
-  const covered = list.map((b, i) => (empty(b) && String(b.name).toLowerCase().includes(words) ? i : -1)).filter((i) => i >= 0);
+  // 2026-12-21 (owner, 1.6.5 item 8): "one reading of a test's name": the words name a seeded title as the proof reads a
+  // mustFail part (test-names.mjs partNames: words of the title, or of one row's title of a table test).
+  const covered = list.map((b, i) => (empty(b) && partNames(entry.name, b.name) ? i : -1)).filter((i) => i >= 0);
   if (covered.length !== 1) { list.push(entry); return [entry, [], covered.map((i) => list[i].name)]; }
   const filled = [list[covered[0]].name];
   list[covered[0]] = entry;
@@ -283,6 +298,36 @@ function seed(list, entries) {
   return written;
 }
 
+// 2026-12-21 (owner, 1.6.5 item 8): "a table test named in mustFail by its template title or by a row's real title gets the
+// same answer from `breaks.mjs add`, `red-proof.mjs --check-plan` and the proof's own judgement, before any run." add and
+// replace refuse the words red-proof's name check refuses (BREAK UNNAMED): no title of the test files changed since the
+// base holds them (read as the proof reads a part: test-names.mjs partNames, so a table test's template title and a row's
+// title both name it), and no file of the repository holds them (the break list itself left out).
+// 2026-12-21 (Codex review of 1.6.5, A12): `asked` is the ref of --base, as the proof takes it: with a proof that starts from
+// another ref than the integration branch, add refused a row's title the plan check of the same proof named. A ref that was
+// asked for and has no merge base is refused, as seed refuses it.
+// 2026-12-22 (third read of 1.6.5, A12): the plan check refuses such a ref too, and with no ref asked for and no merge base
+// with the integration branch add and replace now look in the files alone, as the plan check does: they took any words then,
+// and the plan check refused the break they wrote.
+// Returns the refusal, or '' when the words name a test or this cannot be told.
+export function unnamedPart(repo, output, part, asked = '') {
+  const git = (...a) => execFileSync('git', a, { cwd: repo, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 });
+  let top, base, files;
+  try {
+    top = fs.realpathSync.native(git('rev-parse', '--show-toplevel').trim());
+    base = asked || defaultBase(top);
+    files = changedTestFiles(top, base);
+  } catch { return ''; }
+  if (!files && asked) return `No merge base with ${asked}. Nothing was written.`;
+  const titles = (files || []).flatMap((f) => { try { const t = readText(path.join(top, f)); return [...declaredTests(t, f), ...testSpans(t, f)]; } catch { return []; } }).flatMap((d) => d.titles);
+  if (titles.some((t) => partNames(part, t))) return '';
+  const own = path.relative(top, output).replace(/\\/g, '/');
+  const spec = ['--', '.', ...(own && !own.startsWith('..') && !path.isAbsolute(own) ? [`:(exclude)${own}`] : [])];
+  try { execFileSync('git', ['grep', '-q', '-i', '-F', '--untracked', '-e', part, ...spec], { cwd: top, windowsHide: true, stdio: 'ignore' }); return ''; }
+  catch (e) { if (e.status !== 1) return ''; }
+  return `--must-fail ${JSON.stringify(part)} names no test: no title of the test files changed since ${base} holds these words (nor one row's title of a table test), and no file here holds them; red-proof refuses it the same way (BREAK UNNAMED). Write words of the test's own title, or of one row's title as the runner prints it${asked ? '' : ' (a proof that takes --base <ref>: give the same --base here)'}. Nothing was written.`;
+}
+
 function main(args) {
   const { command, opts } = options(args);
   const repo = fs.realpathSync.native(opts.get('--repo'));
@@ -293,14 +338,16 @@ function main(args) {
   // A Small task writes no break list: refused before anything is read or locked. remove still works, so a list made
   // by mistake can be emptied.
   if (command !== 'remove' && noBreakPlan(path.dirname(output))) throw new Error(`REFUSED — ${SMALL_ADVICE[0].toUpperCase()}${SMALL_ADVICE.slice(1)}`);
+  // After addEntry's own checks of the entry (one title, a real line), before anything is written.
+  const named = (entry) => { const refused = unnamedPart(repo, output, entry.mustFail[0], opts.get('--base')); if (refused) throw new Error(refused); return entry; };
   if (command === 'add') {
-    const entry = addEntry(repo, output, opts);
+    const entry = named(addEntry(repo, output, opts));
     const [written, filled, left] = updateList(output, list => add(list, entry));
     console.log(JSON.stringify(written));
     if (filled && filled.length) console.log(`Filled the seeded empty entry: ${JSON.stringify(filled[0])}`);
     if (left && left.length) console.log(`Not filled: ${left.length} seeded empty entries hold these words (${left.map((n) => JSON.stringify(n)).join(', ')}); give each its own break with its whole title, or remove the ones this break covers: breaks.mjs remove --name "<title>"`);
   } else if (command === 'replace') {
-    const entry = addEntry(repo, output, opts);
+    const entry = named(addEntry(repo, output, opts));
     const [written] = updateList(output, list => replace(list, entry, nth));
     console.log(JSON.stringify(written));
     console.log('Replaced 1 break.');

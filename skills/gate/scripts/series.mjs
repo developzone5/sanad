@@ -48,6 +48,17 @@ import { isMain } from './is-main.mjs';
 import { readLines, droppedOf } from './check-ticket-lines.mjs';
 import { readSplit } from './split.mjs';
 import { gh } from './pr-watch.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `series.mjs — the PRs of one split task as a series: the block at the top of every PR text, its update, and the "closed by" check.
+Usage: node series.mjs --notes <dir> [--pr K]     prints the block of PR K (default: the current PR of split.json)
+       node series.mjs opened --notes <dir> --pr K --url https://github.com/<owner>/<repo>/pull/<n>   saves PR K's address
+       node series.mjs post --notes <dir>         puts the block of now in each opened PR's text on GitHub (run by the owner)
+       node series.mjs closes --repo <repo> --pr https://github.com/<owner>/<repo>/pull/<n> --by <m> --where <file:line>
+            [--combined <tree> --result gone|still --how "<what the recheck read>"]   the check behind "closed by"
+Exit 0: done (closes: closed by). 1: closes: the finding stays a blocker. 2: usage error.
+Example: node {script} opened --notes /work/notes/shop-142 --pr 1 --url https://github.com/acme/shop/pull/77`);
 
 export const SERIES_FILE = 'series.json';
 export const OPEN = '<!-- sanad-series -->';

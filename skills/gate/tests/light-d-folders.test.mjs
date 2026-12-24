@@ -153,7 +153,7 @@ test('size: a type check on a value is not role gating; a compare with a role na
   assert.equal(sizeTask({ repo: both, base: 'base' }).size, 'medium', 'a type check beside a real role compare does not hide it');
 });
 
-test('size, plan: a page signal in the unchanged body of a named function is a LOOK line, not the size; an auth file and a server rule still size it', () => {
+test('size, plan: a page signal in the unchanged body of a named function is a LOOK line, not the size; an auth file still sizes it; a big server rule in the body is a LOOK line too (1.6.5 item 4)', () => {
   const page = [
     'export function SettingsPage() {',
     '  const upload = (file: File) => { const body = new FormData(); body.append("f", file); };',
@@ -169,7 +169,10 @@ test('size, plan: a page signal in the unchanged body of a named function is a L
   const out = spawnSync(process.execPath, [path.join(scripts, 'size-check.mjs'), '--repo', repo, '--files', 'web/src/pages/SettingsPage.tsx', '--names', 'SettingsPage'], { encoding: 'utf8' }).stdout;
   assert.match(out, /^ {2}LOOK \(not sized: .*role gating in the UI \(SettingsPage\.tsx:SettingsPage\)/m, out);
   assert.equal(sizeTask({ repo, files: ['web/src/auth/AuthGate.tsx'], names: ['AuthGate'] }).size, 'medium', 'an auth file sizes by its path');
-  assert.equal(sizeTask({ repo, files: ['src/Api/Ctl.cs'], names: ['Archive'] }).size, 'big', 'a server access rule in a named function still sizes the plan');
+  // 2026-12-21 (owner, 1.6.5 item 4): a big server rule in the unchanged body of a named function is a LOOK line, not the size.
+  const server = sizeTask({ repo, files: ['src/Api/Ctl.cs'], names: ['Archive'] });
+  assert.equal(server.size, 'small', JSON.stringify(server.signals));
+  assert.deepEqual(server.look.access, ['Ctl.cs:Archive'], JSON.stringify(server.look));
 });
 
 // Review (2026-11-30, both reviewers): the printed siblings --record line carried --repo, which siblings.mjs refuses.

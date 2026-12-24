@@ -110,7 +110,7 @@ test('[1.5.0 48] the promise breaker\'s report counts only for the final tree: n
 test('[1.5.0 48] the launch file runs the promise breaker beside the reviewers, first round and re-check; none without promises', () => {
   const dir = `${root}/launch`;
   fs.mkdirSync(dir, { recursive: true });
-  const env = { ...process.env, SANAD_STATE_DIR: `${root}/launch-state`, SANAD_CODEX_HOME: `${root}/no-codex-home`, SANAD_ACCOUNT_MODELS: 'opus,fable,sonnet' };
+  const env = { ...process.env, SANAD_STATE_DIR: `${root}/launch-state`, SANAD_CODEX_HOME: `${root}/no-codex-home`, SANAD_ACCOUNT_MODELS: 'opus,sonnet' };
   const args = { brief: `${dir}/brief.md`, fresh: `${dir}/brief-fresh.md`, repo: '/r', branch: 'b', size: 'small', env, base: 'origin/main' };
   assert.doesNotMatch(buildLaunch(args), /Promise breaker/, 'no promises: no breaker');
   assert.deepEqual(launchBlock({ repo: '/r', notes: dir, base: 'origin/main', env }), []);
@@ -143,7 +143,7 @@ test('[1.5.0 48] the promise breaker\'s brief holds the role, the final tree, th
   write(`${notes}/promises.md`, SECRET_FILE);
   write(`${notes}/claude-fresh.md`, 'RECOMMEND: PASS\n\nNOTES:\nOTHER-REVIEW-TEXT\nEND NOTES\n');
   write(`${notes}/notes.md`, 'NOTE 1: fixed — FIX-LIST-TEXT\n');
-  const run = (args) => spawnSync(process.execPath, [path.join(scripts, 'promises.mjs'), ...args], { cwd: repo, encoding: 'utf8', windowsHide: true, env: { ...process.env, SANAD_STATE_DIR: `${root}/brief-state`, SANAD_CODEX_HOME: `${root}/no-codex-home`, SANAD_ACCOUNT_MODELS: 'opus,fable' } });
+  const run = (args) => spawnSync(process.execPath, [path.join(scripts, 'promises.mjs'), ...args], { cwd: repo, encoding: 'utf8', windowsHide: true, env: { ...process.env, SANAD_STATE_DIR: `${root}/brief-state`, SANAD_CODEX_HOME: `${root}/no-codex-home`, SANAD_ACCOUNT_MODELS: 'opus,sonnet' } });
   const r = run(['brief', '--notes', notes, '--repo', repo, '--base', 'main']);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   const tree = git('rev-parse', 'HEAD^{tree}');
@@ -232,7 +232,8 @@ test('[1.5.0 48] walk: a change that holds a secret and has a retried job shows 
   write(`${notes}/plan-short.md`, '## WHAT I WILL DO\n- retry a failed mail three times, without the password in the job\n## WHAT CAN STOP IT\n## WHAT BREAKS ON DEPLOY\n## NOT CHECKED\n- whether the vault answers within the timeout\n## ADDED BY ME (NEEDS YOUR YES)\n## MY RECOMMENDATIONS\n');
   const shown = ok(tool('plan-stop.mjs', ['show', '--notes', notes]), 'plan-stop show').trimEnd().split(/\r?\n/);
   const at = shown.indexOf('NOT CHECKED');
-  assert.deepEqual(shown.slice(at, at + 3), ['NOT CHECKED', 'promise paths with no test: retries run out', 'whether the vault answers within the timeout'], shown.join('\n'));
+  // 1.6.5 item 10: each line under a heading is a "- " line.
+  assert.deepEqual(shown.slice(at, at + 3), ['NOT CHECKED', '- promise paths with no test: retries run out', '- whether the vault answers within the timeout'], shown.join('\n'));
   const full = fs.readFileSync(`${notes}/plan-full.md`, 'utf8');
   assert.match(full, /^ {2}- path: retries run out \| not tested$/m, full);
   assert.match(full, /^ {2}- path: queue or job data \| does not travel: /m, full);

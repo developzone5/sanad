@@ -26,6 +26,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { isMain } from './is-main.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `rests-on.mjs — the plan's section "What this change rests on", checked before any code.
+Usage: node rests-on.mjs check --notes <dir> [--plan]
+            every line has one of the two marks; --plan (the plan stop) names a line not checked yet instead of refusing it
+       node rests-on.mjs design-change --notes <dir> --what "<the change of design>" --line <n|none>
+            records a change of design made after coding began, and the section's line that would have caught it
+Exit 0: done. 1: refused, each reason on its own line. 2: usage error.
+Example: node {script} check --notes /work/notes/shop-142 --plan`);
 
 export const RESTS_ON_FILE = 'rests-on.md';
 export const DESIGN_CHANGES_FILE = 'design-changes.json';
@@ -47,27 +57,47 @@ export function readRestsOn(notesDir, { text: given } = {}) {
   try { if (text === undefined) text = fs.readFileSync(file, 'utf8'); if (typeof text !== 'string') throw new Error('not read'); } catch { return { exists: false, lines: [], errors: [`the plan has no section "What this change rests on": write ${file.replace(/\\/g, '/')} (first line "${HEADING}", then one "- " line per thing the change depends on)`], blocking: [] }; }
   const rows = text.replace(/^﻿/, '').split(/\r?\n/).map((l) => l.trimEnd());
   const errors = [], lines = [];
+  // 2026-12-21 (owner, 1.6.5 item 13): "a tool that refuses names every problem of that run in one answer, each with the
+  // exact line or value it wants". The heading refusal quotes the line that stands there; a first line that is a "- " line
+  // (no heading at all) is read as a line of the section too; a line too short in both parts is named for both.
   const first = rows.findIndex((l) => l.trim() !== '');
-  if (first < 0 || rows[first] !== HEADING) errors.push(`its first line must be "${HEADING}"`);
+  const headed = first >= 0 && rows[first] === HEADING;
+  if (!headed) errors.push(`its first line must be "${HEADING}" (${first < 0 ? 'the file is empty' : `line ${first + 1} is "${rows[first].slice(0, 80)}"`})`);
+  const skip = headed || (first >= 0 && rows[first].trim().startsWith('#')) ? first : -1;
   let n = 0;
   rows.forEach((raw, i) => {
-    if (i === first || raw.trim() === '') return;
+    if (i === skip || raw.trim() === '') return;
     if (!raw.startsWith('- ')) { errors.push(`line ${i + 1} is not a "- " line of the section: ${raw.slice(0, 80)}`); return; }
     n += 1;
     const body = raw.slice(2);
     const parts = body.split(' | ');
-    if (parts.length !== 2) { errors.push(`L${n} needs one " | " before its mark ("checked: …" or "not checked: …"): ${body.slice(0, 80)}`); return; }
+    // 2026-12-21 (Codex review of 1.6.5, C9): the line's own faults are all named: a wrong " | " count or a wrong opening mark
+    // no longer hides the other side's. A side that cannot be read plainly skips only its own length check.
+    const split = parts.length === 2;
+    if (!split) errors.push(`L${n} needs one " | " before its mark ("checked: …" or "not checked: …") (line ${i + 1} has ${parts.length - 1}): ${body.slice(0, 80)}`);
     let what = parts[0].trim();
     // 2026-12-16 (Codex review PR 113, family 33): a text that starts with "[" is read only when it starts with the mark
     // exactly as written and one space, then words. Any other bracket start (a tab, another case, an unknown mark, no
     // space) is refused as not plain: it is never read as a line the change does not rest on.
     const load = what.startsWith(LOAD + ' ') && /^\S/.test(what.slice(LOAD.length + 1)) && !what.slice(LOAD.length + 1).startsWith('[');
-    if (what.startsWith('[') && !load) { errors.push(`L${n} starts with "[" but not with the mark "${LOAD}" exactly as written and one space: ${what.slice(0, 80)}`); return; }
+    const badStart = what.startsWith('[') && !load;
+    if (badStart) errors.push(`L${n} starts with "[" but not with the mark "${LOAD}" exactly as written and one space: ${what.slice(0, 80)}`);
     if (load) what = what.slice(LOAD.length + 1);
+    // With several " | ", where the first part ends is not certain, so its length is not read.
+    const short = !badStart && parts.length <= 2 && what.length < MIN_WORDS;
+    if (short) errors.push(`L${n} does not say what the change depends on (at least ${MIN_WORDS} characters; it has ${what.length})`);
+    if (!split) return;
     const m = MARK.exec(parts[1].trim());
-    if (!m) { errors.push(`L${n} has no mark: after " | " write "checked: <the real sample or file>" or "not checked: <what breaks if it is wrong>"`); return; }
-    if (what.length < MIN_WORDS) { errors.push(`L${n} does not say what the change depends on (at least ${MIN_WORDS} characters)`); return; }
-    if (m[2].trim().length < MIN_WORDS) { errors.push(`L${n} "${m[1]}" needs ${m[1] === 'checked' ? 'the real sample or file it was checked on' : 'what breaks if it is wrong'} (at least ${MIN_WORDS} characters)`); return; }
+    if (!m) {
+      errors.push(`L${n} has no mark: after " | " write "checked: <the real sample or file>" or "not checked: <what breaks if it is wrong>" (it has "${parts[1].trim().slice(0, 30)}")`);
+      // Under a wrong mark ("looked: db") the words after it are counted, so evidence too short is named now too.
+      const on = parts[1].trim().replace(/^[A-Za-z ]+:\s*/, '');
+      if (on.length < MIN_WORDS) errors.push(`L${n} needs words after its mark: the real sample or file, or what breaks if it is wrong (at least ${MIN_WORDS} characters; it has ${on.length})`);
+      return;
+    }
+    const thin = m[2].trim().length < MIN_WORDS;
+    if (thin) errors.push(`L${n} "${m[1]}" needs ${m[1] === 'checked' ? 'the real sample or file it was checked on' : 'what breaks if it is wrong'} (at least ${MIN_WORDS} characters; it has ${m[2].trim().length})`);
+    if (badStart || short || thin) return;
     lines.push({ n, what, load, mark: m[1], on: m[2].trim() });
   });
   if (!errors.length && !lines.length) errors.push('the section has no line: write one "- " line for each thing the change depends on and does not itself create');

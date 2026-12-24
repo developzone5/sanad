@@ -71,7 +71,7 @@ irm https://claude.ai/install.ps1 | iex
 
 **Git.**
 
-**Codex CLI (optional).** Every task's review includes a second AI that did not write the code. On a Claude task that is Codex when it is installed. Without Codex, it is Claude's second reviewer: a fresh session on Fable (or Sonnet when the account has no Fable), never on Opus, which writes the code. Using Codex as the main engine is an option: see [Options](#options).
+**Codex CLI (optional).** Every task's review includes a second AI that did not write the code. On a Claude task that is Codex when it is installed. Without Codex, it is Claude's second reviewer: a fresh session on Sonnet, never on Opus, which writes the code. Using Codex as the main engine is an option: see [Options](#options).
 
 Optional:
 
@@ -152,7 +152,7 @@ On the first task in a repository, Sanad says whether its stack is proven. If it
 
 ## Who reviews
 
-- **Claude reviewers.** Opus reviewers check the risky files: access, data, money and files. Sonnet reviewers re-check each fix. A Fable "boss" routes unclear or sensitive work and makes the final design call; it never writes code. Every role is in [engines.md](skills/sanad/reference/engines.md).
+- **Claude reviewers.** Opus reviewers check the risky files: access, data, money and files. Sonnet reviewers re-check each fix. An Opus "boss" routes unclear or sensitive work and makes the final design call; it never writes code. Every role is in [engines.md](skills/sanad/reference/engines.md).
 - **Codex**, optional, as the second engine on every task (the `codex` command and the `~/.codex` folder). Without it, Claude's second reviewer takes that seat.
 - **A second PC**, as an option. See [Options](#options).
 
@@ -281,7 +281,7 @@ sanad/
 - The machine check: at session start. Shows the Node.js and Git versions, with a plain shell command.
 - `welcome.js`: with your first message on a new machine. The welcome.
 
-**Agents** (`agents/`). `routing-boss` runs on Fable. `independent-reviewer`, `second-look`, `note-checker` and `braintrust-expert` run on Opus. `recheck-reviewer`, `routine-reviewer`, `braintrust-expert-sonnet` and `sonnet-worker` run on Sonnet. The main session writes all behavior code; the agents advise or do chores.
+**Agents** (`agents/`). `routing-boss`, `independent-reviewer`, `second-look`, `note-checker` and `braintrust-expert` run on Opus. `recheck-reviewer`, `routine-reviewer`, `second-reviewer`, `braintrust-expert-sonnet` and `sonnet-worker` run on Sonnet. The main session writes all behavior code; the agents advise or do chores.
 
 ## License
 
@@ -352,7 +352,7 @@ irm https://claude.ai/install.ps1 | iex
 
 **Git.**
 
-**Codex CLI (اختياري).** في مراجعة كل مهمة ذكاء ثانٍ لم يكتب الكود. وفي مهمة Claude يكون هو Codex إن كان مثبّتًا. وبدونه يكون المراجع الثاني من Claude: جلسة جديدة على Fable (أو Sonnet إن لم يكن Fable في الحساب)، ولا يكون أبدًا على Opus الذي يكتب الكود. أما استخدام Codex محرّكًا رئيسيًا فهو خيار: انظر قسم «خيارات» أدناه.
+**Codex CLI (اختياري).** في مراجعة كل مهمة ذكاء ثانٍ لم يكتب الكود. وفي مهمة Claude يكون هو Codex إن كان مثبّتًا. وبدونه يكون المراجع الثاني من Claude: جلسة جديدة على Sonnet، ولا يكون أبدًا على Opus الذي يكتب الكود. أما استخدام Codex محرّكًا رئيسيًا فهو خيار: انظر قسم «خيارات» أدناه.
 
 اختياري:
 
@@ -449,7 +449,7 @@ claude mcp add --transport http atlassian https://mcp.atlassian.com/v2/mcp
 
 ## من يراجع
 
-- **مراجعو Claude.** يفحص مراجعو Opus الملفات الحساسة: الصلاحيات والبيانات والمال والملفات. ويعيد مراجعو Sonnet الفحص بعد كل إصلاح. و«رئيس» من Fable يوجّه العمل غير الواضح أو الحساس، ويتخذ قرار التصميم الأخير، ولا يكتب كودًا أبدًا. الأدوار كلها في [engines.md](skills/sanad/reference/engines.md).
+- **مراجعو Claude.** يفحص مراجعو Opus الملفات الحساسة: الصلاحيات والبيانات والمال والملفات. ويعيد مراجعو Sonnet الفحص بعد كل إصلاح. و«رئيس» من Opus يوجّه العمل غير الواضح أو الحساس، ويتخذ قرار التصميم الأخير، ولا يكتب كودًا أبدًا. الأدوار كلها في [engines.md](skills/sanad/reference/engines.md).
 - **Codex** اختياريًا، محرّكًا ثانيًا في كل مهمة (الأمر `codex` والمجلد `~/.codex`). وبدونه يأخذ المراجع الثاني من Claude مكانه.
 - **جهاز ثانٍ**، خيارًا إضافيًا. انظر قسم «خيارات» أدناه.
 
@@ -628,7 +628,7 @@ sanad/
 - فحص الجهاز: عند بدء الجلسة. يعرض إصداري Node.js وGit بأمر طرفية بسيط.
 - `welcome.js`: مع رسالتك الأولى على جهاز جديد. الترحيب.
 
-**الوكلاء** (`agents/`). يعمل `routing-boss` على Fable. ويعمل `independent-reviewer` و`second-look` و`note-checker` و`braintrust-expert` على Opus. ويعمل `recheck-reviewer` و`routine-reviewer` و`braintrust-expert-sonnet` و`sonnet-worker` على Sonnet. الجلسة الرئيسية وحدها تكتب كود السلوك، والوكلاء يقدّمون المشورة أو ينجزون مهام مساندة.
+**الوكلاء** (`agents/`). يعمل `routing-boss` و`independent-reviewer` و`second-look` و`note-checker` و`braintrust-expert` على Opus. ويعمل `recheck-reviewer` و`routine-reviewer` و`second-reviewer` و`braintrust-expert-sonnet` و`sonnet-worker` على Sonnet. الجلسة الرئيسية وحدها تكتب كود السلوك، والوكلاء يقدّمون المشورة أو ينجزون مهام مساندة.
 
 ## الترخيص
 

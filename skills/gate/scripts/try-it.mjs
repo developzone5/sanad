@@ -46,6 +46,17 @@ import { fileURLToPath } from 'node:url';
 import { isMain } from './is-main.mjs';
 import { siteKey, insideRepo, sanadTry } from './browser-check.mjs';
 import { workTreeId } from './kept.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `try-it.mjs — before the push question, a way for the owner to try the change himself.
+Usage: node try-it.mjs find --repo <repo> [--refresh]
+       node try-it.mjs plan --repo <repo> --notes <dir> --account "<test account: user name, never a password>" --steps-file <json>
+       node try-it.mjs plan --nothing "<reason: a text-only change, no runnable surface>" [--repo <repo> --notes <dir>]
+       node try-it.mjs tried --repo <repo> --notes <dir> --words "<the owner's result, as he typed it>"
+plan prints the open points instead (exit 1) while a review or the promise check fails on the final code.
+Exit 0: found / printed / recorded. 1: not recorded (the line says why). 2: usage error.
+Example: node {script} find --repo /work/shop`);
 
 export const VERSION = 1;
 class UsageError extends Error {}

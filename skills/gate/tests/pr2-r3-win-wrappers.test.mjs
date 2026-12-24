@@ -174,7 +174,7 @@ test('[r3 110 F10] the proof\'s line for a Windows test machine keeps a %VAR% wo
   const breaks = path.join(root, 'remote-breaks.json');
   fs.writeFileSync(breaks, JSON.stringify([{ name: 'the rule does not block', file: 'rule.cjs', find: 'blocks: true', put: 'blocks: false', mustFail: ['saves nothing'] }]));
   git('config', 'sanad.remoteHost', 'pc-test'); git('config', 'sanad.remoteRepo', 'C:/r/repo');
-  askSecondPc(repo, { state: process.env.SANAD_STATE_DIR });
+  askSecondPc(repo, { state: process.env.SANAD_STATE_DIR, merged: true });
   const r = spawnSync(process.execPath, [path.join(scripts, 'red-proof.mjs'), '--repo', repo, '--base', 'HEAD', '--breaks', breaks, '--show-remote', '--', 'node', 'x.cjs', '%OS%', '--t=^a'], { encoding: 'utf8', windowsHide: true, env: process.env, timeout: 120000 });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, / -- node x\.cjs ""\^%"OS"\^%"" "--t=\^a"$/m);

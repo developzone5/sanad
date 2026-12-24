@@ -29,7 +29,8 @@ const path = require('path');
 const IDLE = 'idle: the session stopped (waiting for the user or helpers)';
 const STALE_HOURS = 8;
 
-const stateDir = () => process.env.SANAD_STATE_DIR || path.join(os.homedir(), '.claude', 'state');
+// 2026-12-22 (review of 1.6.5): made absolute, so a relative SANAD_STATE_DIR never writes a relative timer path.
+const stateDir = () => path.resolve(process.env.SANAD_STATE_DIR || path.join(os.homedir(), '.claude', 'state'));
 // 2026-11-22: an Orca session keeps its log under <APPDATA>/orca/claude-profiles/<id>/home/projects (or the projects
 // folder of CLAUDE_CONFIG_DIR), so its timer got the start mark and nothing else: no stage, no wait. The trusted
 // roots are the scanner's (session-root.cjs); a log under a .claude/projects folder still counts, as before.
@@ -326,7 +327,11 @@ function autoStart(input, now = new Date(), { isCode } = {}) {
   const top = file && repoTop(file);
   if (!top) return null;
   const repo = path.basename(top).replace(/[^A-Za-z0-9_.-]/g, '_');
-  const dir = path.join(stateDir(), 'timers', now.toISOString().replace(/[:.]/g, '').slice(0, 15) + '-' + repo);
+  // 2026-12-22 (third read of 1.6.5): the folder is named by the minute; one that is there and does not begin with the
+  // hooks' own first mark was made by a task's start (sanad-timer.mjs requestStart), so the next free minute is used.
+  const ofTask = (d) => { try { return !/^\S+\tstep\tstart \(auto/.test(fs.readFileSync(path.join(d, 'timer.tsv'), 'utf8')); } catch (e) { return fs.existsSync(d); } };
+  let dir = '';
+  for (let at = now.getTime(); !dir || ofTask(dir); at += 60000) dir = path.join(stateDir(), 'timers', new Date(at).toISOString().replace(/[:.]/g, '').slice(0, 15) + '-' + repo);
   const first = firstRequestAt(input, now);
   const start = first ? first.at : now;
   fs.mkdirSync(dir, { recursive: true });

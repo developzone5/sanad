@@ -44,8 +44,10 @@ function testMachine() {
     const cd = /^cd \/d "?(.+?)"?$/.exec(part);
     if (cd) { cwd = cd[1]; continue; }
     const words = part.split(/\s+/);
+    // 2026-12-22 (1.6.5): the look for files git is told to leave out (assume-unchanged, skip-worktree), as findstr reads it.
+    if (part.startsWith('(git ls-files -v |')) process.stdout.write(execFileSync('git', ['ls-files', '-v'], { cwd, encoding: 'utf8', windowsHide: true }).split('\n').filter((l) => /^(?:[hsmrck]|S) /.test(l)).map((l) => l + '\n').join(''));
     // cmd.exe on the real test machine reads ^^ as one ^ (HEAD^^{tree}).
-    if (words[0] === 'git') process.stdout.write(execFileSync('git', words.slice(1).map(w => w.replace(/\^\^/g, '^')), { cwd, encoding: 'utf8', windowsHide: true }));
+    else if (words[0] === 'git') process.stdout.write(execFileSync('git', words.slice(1).map(w => w.replace(/\^\^/g, '^')), { cwd, encoding: 'utf8', windowsHide: true }));
     else if (words[0] === 'write') fs.writeFileSync(path.join(cwd, words[1]), 'x\n');
     else if (words[0] === 'crlf') { const f = path.join(cwd, words[1]); fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(/\n/g, '\r\n')); }
     else if (words[0] === 'change') fs.appendFileSync(path.join(cwd, words[1]), '// changed by the check\n');

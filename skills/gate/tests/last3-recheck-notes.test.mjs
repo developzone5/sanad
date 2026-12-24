@@ -35,7 +35,8 @@ function facts(over = {}) {
     pins: [pin(1)], lastPin: pin(1), pinAtHead: true, reviewReported: true,
     proof: { done: true, early: false, breaks: 0, entries: 1, progress: [], logs: [] },
     checks: { beforeProof: true, full: true }, suite: { done: true, receipt: {}, ci: '', mark: 'full' },
-    notes: { known: true, all: [], open: [] }, decisions: [], pushed: false, selfRead: 'h1', ...over,
+    // 2026-12-23 (1.6.5): the reviewers of the rounds before a re-check have reported, as sanad.mjs reads it (roundsIn).
+    roundsIn: true, notes: { known: true, all: [], open: [] }, decisions: [], pushed: false, selfRead: 'h1', ...over,
   };
 }
 const ctx = { gate: '/g', repo: '/r', notes: '/n', base: 'origin/staging', engine: 'claude', size: 'small', lane: 'small', sides: [{ name: 'page', cwd: '/r/web', test: 'npx vitest run a.test.ts', fixFiles: ['web/a.ts'] }] };
@@ -525,8 +526,10 @@ test('review note 2: a proof that failed on today\'s code is not read as stuck o
     const ago = (ms) => new Date(Date.now() - ms).toISOString();
     const write = (b) => {
       fs.mkdirSync(pr.proofDir(), { recursive: true });
-      const top = pr.canonicalTop(repo);
-      fs.writeFileSync(path.join(pr.proofDir(), crypto.createHash('sha1').update(top).digest('hex').slice(0, 16) + '.json'),
+      // 2026-12-22 (second review of 1.6.5): `top` is the tree with its letter case, as the tool writes it. Off Windows a
+      // record under the folded name counts only for the tree its `top` names; a folded `top` here named another folder.
+      const top = pr.realTop(repo);
+      fs.writeFileSync(path.join(pr.proofDir(), crypto.createHash('sha1').update(pr.canonicalTop(repo)).digest('hex').slice(0, 16) + '.json'),
         JSON.stringify({ top, entries: { a: { ok: true, code: today, command: ['node', '--test', 'a.test.mjs'], at: ago(20000) }, b } }));
     };
     const facts = () => s.readFacts({ repo, notes: dir, sessionNotes: () => ({ known: true, all: [], open: [] }) }).proof;

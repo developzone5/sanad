@@ -26,6 +26,14 @@ import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { isMain } from './is-main.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `stack.mjs — read a repository's stack from its own project files, once, and remember it.
+Usage: node stack.mjs --repo <path> [--json] [--fresh] [--guides]
+  --fresh reads the files again; --guides prints the expert guides of the stack and the seats it calls for.
+Exit 0 with the line (or JSON); 2 when the path is not a git repository.
+Example: node {script} --repo /work/shop --guides`);
 
 // The marker files of a language with no playbook are read too (review 2026-12-11, N8): a React page with a Python API
 // is not a proven stack.

@@ -510,13 +510,14 @@ test('real Vitest runs the escaped title in both selected files', { skip: vitest
 
 // ---- the script itself ----
 
-test('proof-select imports only ./proof-record.mjs, and only names proof-record exports today', async () => {
+// 1.6.5 item 8: the one reading of a test's name is test-names.mjs (no import, no file read); proof-select takes it there.
+test('proof-select imports only ./test-names.mjs, and only names its exports today', async () => {
   const text = fs.readFileSync(path.join(scripts, 'proof-select.mjs'), 'utf8');
   const imports = [...text.matchAll(/^\s*import\b[^;]*?\bfrom\s+['"]([^'"]+)['"]/gm)].map(m => m[1]);
-  assert.deepEqual(imports, ['./proof-record.mjs']);
-  const record = await import('../scripts/proof-record.mjs');
-  for (const m of text.matchAll(/^\s*import\s*\{([^}]*)\}\s*from\s+['"]\.\/proof-record\.mjs['"]/gm)) {
-    for (const name of m[1].split(',').map(s => s.trim()).filter(Boolean)) assert.equal(typeof record[name], 'function', name + ' is an export of proof-record.mjs');
+  assert.deepEqual(imports, ['./test-names.mjs']);
+  const record = await import('../scripts/test-names.mjs');
+  for (const m of text.matchAll(/^\s*import\s*\{([^}]*)\}\s*from\s+['"]\.\/test-names\.mjs['"]/gm)) {
+    for (const name of m[1].split(',').map(s => s.trim()).filter(Boolean)) assert.equal(typeof record[name], 'function', name + ' is an export of test-names.mjs');
   }
   assert.ok(!/\bfs\.|readFileSync|spawn|execFile/.test(text.replace(/^\s*\/\/.*$/gm, '')), 'it reads no file and starts nothing');
 });

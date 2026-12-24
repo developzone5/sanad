@@ -183,6 +183,77 @@ function runsCommand(cmd, tool, depth = 0) {
 /** The command's segments: newlines, `;`, `&&`, `||`, `|` and `&` each end one (2026-12-12, Codex review PR 109 F6: one
  *  read on the first line made the whole command a read, a copy over the record on the next line included). */
 const segments = (cmd) => cmd.replace(QUIET_ERRORS, ' ').split(/\r?\n|\r|;|&&|\|\||\||&/).filter((s) => s.trim());
+// 2026-12-22 (owner, 1.6.5: "Copy no login, token, credential or env file"): <state>/second-pc-setup keeps the commits whose whole
+// history passed the check for secrets (send-check.mjs: <16 hex>-sent.json, and -finds.json beside it), and those are not read
+// again before a copy. A commit written there by hand would have gone to the second PC unchecked. So no tool writes, moves or
+// deletes anything in that folder: judged by the place each word of the command names, a `cd` before it included, and by the
+// name where a variable or inline code hides the place. Reading and a `cd` stay free.
+const SENT_NAME = /(?:^|[\\/\s'"`=(])[0-9a-f]{16}-(?:sent|finds)\.json(?![\w.-])|[\\/]state[\\/]+second-pc-setup(?![\w.-])/i;
+const SENT_SAID = 'Sanad\'s folder second-pc-setup keeps which commits passed the check for secrets, so they are not read again before they go to the second PC. A commit written there by hand would be sent unchecked, so a tool never writes, moves or deletes anything there; send-check.mjs and second-pc-setup.mjs do it themselves. Reading it with cat or Get-Content is fine.';
+const MOVES_IN = /^\s*(?:cd|chdir|pushd|set-location|sl|push-location)(?:\s[^>`]*)?$/i;
+const onlyReads = (text) => (PLAIN_READ.test(text) || MOVES_IN.test(text)) && !RUNS_PROGRAM.test(text);
+/** A path to compare: its nearest folder that exists by its real path, the rest as given; case-blind on Windows and macOS. */
+function placeKey(file) {
+  let dir = path.resolve(file), rest = '';
+  for (;;) {
+    try { dir = fs.realpathSync.native(dir); break; } catch (e) { const up = path.dirname(dir); if (up === dir) break; rest = path.join(path.basename(dir), rest); dir = up; }
+  }
+  const r = path.join(dir, rest).replace(/\\/g, '/').replace(/\/+$/, '');
+  return process.platform === 'win32' || process.platform === 'darwin' ? r.toLowerCase() : r;
+}
+const stateFolders = () => { const all = [path.join(os.homedir(), '.claude', 'state')]; try { all.push(path.dirname(require('./lib/sanad-off.cjs').stateFile(process.env))); } catch (e) { /* the default folder still counts */ } return all.map(placeKey); };
+const inSentFolder = (file, states) => { const k = placeKey(file); return states.some((s) => k === s + '/second-pc-setup' || k.startsWith(s + '/second-pc-setup/')); };
+// 2026-12-22 (review of 1.6.5): the folder could still be written by a path put together from pieces (`node -e`, Python, a
+// variable) and by what unpacks or copies into the state folder (tar -C, rsync, unzip -d, robocopy). So the rule is turned
+// around: a part that names second-pc-setup, or that is no read and names or works in the state folder itself, is refused.
+// Free are a read, a printed or saved text, and a file whose own name goes on (second-pc-setup.mjs); a file beside the
+// folder (<state>/other.json) is no matter of this rule.
+const SENT_FOLDER = /(?<![\w.-])second-pc-setup(?![\w.-])/i;
+const MORE_READS = /^\s*(?:(?:echo|printf|write-output|write-host|test|\[\[?|du|tree|file|realpath|readlink|basename|dirname|diff|cmp|sha\d+sum|md5sum|get-filehash|get-childitem|gci)(?=\s|$)|sed\s+-n\s+(["']?)[\d,$p;]+\1\s|find\s(?!.*\s-(?:exec|execdir|ok|okdir|delete|fprint\w*|fls)\b))[^>;&\n\r`]*$/i;
+const GIT_TEXT = /^(?:add|commit|log|show|diff|grep|status|blame|ls-files|push|fetch|tag|branch|switch|check-ignore|rev-parse|cat-file)$/;
+const TAKES_NAMES = /^(?:%|foreach-object|foreach|while|read|rm|ri|remove-item|del|rmdir|cp|copy-item|mv|move-item|rename-item|set-content|clear-content|out-file|tee)$/;
+// `.claude` and `state` as pieces of one path in code, or the variable that holds the folder; m[1]: the next piece.
+const STATE_PIECES = /(?:\.claude["'`]?[\s,+/\\)]+["'`]?state|\bSANAD_STATE_DIR)(?![\w.-])["'`]?[\s,+/\\]*["'`]?([\w.-]*)/gi;
+// 2026-12-23 (last read of 1.6.5): the reads above that can write a file by an option. `sed -n 1p -e "w <file>"` and `tree -o
+// <file>` wrote the list. sed takes no option behind its lines; tree none with o (output) or R (writes a page per folder);
+// file no -C (compiles a file); less no -o, --log-file or `+` (a command of its own); find nothing that runs, deletes or
+// writes. Quotes are taken out first; a variable or a `{-o,x}` may be such an option. The other reads have none that writes.
+const WRITES_BY = { sed: /\s-/, tree: /\s-(?:-ou|[a-zA-Z]*[oR])/, file: /\s-(?:-co|[a-zA-Z]*C)/, less: /\s(?:-(?:-lo|[a-z]*o)|\+)/i, find: /\s-(?:exec|ok|delete|fprint|fls)/i };
+function writesByOption(text) {
+  const bare = text.replace(/["'\\`^]/g, '').trim(), m = /^(?:(sed)\s+-n\s+\S+|(tree|file|less|find))(?:\.exe|\.com)?(?=\s|$)/i.exec(bare);
+  if (!m) return false;
+  const rest = bare.slice(m[0].length).replace(/\$(?:\{HOME\}|HOME|\{env:USERPROFILE\}|env:USERPROFILE)(?!\w)/gi, '');
+  return /[${]/.test(rest) || WRITES_BY[(m[1] || m[2]).toLowerCase()].test(rest);
+}
+/** Whether a shell command may change that folder. */
+function touchesSentFolder(cmd, tool, cwd) {
+  const free = (s) => (onlyReads(s) || (MORE_READS.test(s) && !RUNS_PROGRAM.test(s))) && !writesByOption(s);
+  if (segments(cmd).some((s) => SENT_NAME.test(s) && !free(s))) return true;
+  const states = stateFolders(), opts = { cwd, tool, home: os.homedir(), tmp: os.tmpdir() };
+  if (!inSentFolder(cwd, states) && !states.includes(placeKey(cwd)) && !/second-pc|SANAD_STATE_DIR/i.test(cmd) && !states.some((s) => cmd.toLowerCase().includes(path.posix.basename(s).toLowerCase()))) return false;
+  const { parseCommand, exactCommand, shellPath, wordValues, readBy, inTime } = require('./lib/shell-command.cjs');
+  const isHome = (w) => w.replace(/^(?:\$HOME|\$\{HOME\}|\$env:USERPROFILE|\$\{env:USERPROFILE\})(?=[\\/]|$)/i, () => os.homedir());
+  // The older reading, and the guards' own (what runs in a substitution, a block or a variable).
+  const until = readBy(6000), inState = (p) => inSentFolder(p, states) || states.includes(placeKey(p));
+  for (const rec of [...parseCommand(cmd, { ...opts, until }), ...exactCommand(cmd, { ...opts, until }, [])]) {
+    inTime(until);
+    const text = String(rec.text || '').replace(QUIET_ERRORS, ' ').replace(/^\s*(?:(?:if|elif|while|until|then|do|else|!)\s+)+/, ''), git = rec.git && GIT_TEXT.test(rec.git.sub);
+    if (!text.trim() || free(text)) continue;
+    const words = (rec.tokens || []).flatMap((w) => [String(w), ...(wordValues(String(w), rec.vars) || [])]);
+    const code = JS_RUNNERS.test(rec.program) || CODE_RUNNERS.test(rec.program) ? text + '\n' + (rec.stdin || '') : text;
+    if (!git && !(rec.gh && /^(?:pr|issue)$/.test(rec.gh.command)) && (SENT_FOLDER.test(code) || words.some((w) => SENT_FOLDER.test(w)))) return true;
+    if (code !== text && [...code.matchAll(STATE_PIECES)].some((m) => !m[1] || /^second/i.test(m[1]))) return true;
+    if ((rec.pipeFrom || []).some((f) => SENT_FOLDER.test(f.raw)) && (LAUNCHERS.test(rec.program) || SHELLS.test(rec.program) || TAKES_NAMES.test(rec.program))) return true;
+    if (rec.remote) continue;                           // its paths are another machine's
+    for (const at of rec.cwd ? [rec.cwd] : [cwd, ...(rec.near || [])]) {
+      if (inState(at)) return true;
+      // `--directory=<dir>` and `-C<dir>` name a folder too. A mkdir of the state folder changes nothing in it.
+      const names = new Set(words.flatMap((w) => [w, w.replace(/^--?[\w-]+=/, ''), w.replace(/^-[Cdo](?=.)/, '')]).map(isHome));
+      if ([...names].some((x) => { const p = shellPath(x, at, opts); return p && (rec.program === 'mkdir' ? inSentFolder(p, states) : inState(p)); })) return true;
+    }
+  }
+  return require('./lib/transcript-scan.js').shellWriteTargets(cmd, opts).some((t) => states.includes(placeKey(t.path)) || inSentFolder(t.path, states));
+}
 /** Whether `file` is the real record: the switch's record in Sanad's state folder, or any other second-pc.json but a
  *  fixture of a repository. 2026-12-12 (Codex review PR 109 F12): the file name alone refused an unrelated fixture of the
  *  same name. 2026-12-12 (CI of PR 109, the test "no guard reads these records"): the F12 fix trusted a task
@@ -259,8 +330,13 @@ function repoGitConfigFile(file) {
   if (/^(?:Edit|Write|MultiEdit|NotebookEdit)$/.test(String(input.tool_name || '')) && target
     && repoGitConfigFile(path.resolve(input.cwd ? String(input.cwd) : process.cwd(), target)))
     deny(REPO_SAID);
+  const base = input.cwd ? path.resolve(String(input.cwd)) : process.cwd();
+  if (/^(?:Edit|Write|MultiEdit|NotebookEdit)$/.test(String(input.tool_name || '')) && target && inSentFolder(path.resolve(base, target), stateFolders())) deny(SENT_SAID);
   if (/^(?:Bash|PowerShell)$/.test(String(input.tool_name || ''))) {
     const cmd = String(ti.command || '');
+    let changes = false;
+    try { changes = touchesSentFolder(cmd, String(input.tool_name), base); } catch (e) { changes = SENT_NAME.test(cmd) || SENT_FOLDER.test(cmd); }   // unsure: refused
+    if (changes) deny(SENT_SAID);
     for (const seg of segments(cmd)) {
       const hit = OWNER_RECORD.exec(seg);
       if (hit && (!PLAIN_READ.test(seg) || RUNS_PROGRAM.test(seg))) deny(said(hit[1] + '.json'));

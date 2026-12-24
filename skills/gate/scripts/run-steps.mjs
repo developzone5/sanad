@@ -21,6 +21,7 @@
 // - A step that a record shows done on this tree is not run again (the plan is read from the records before each batch).
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { isMain } from './is-main.mjs';
 import { gitBash, bashEnv } from './git-bash.mjs';
@@ -30,6 +31,17 @@ import { installText, roundPlan, STEPS } from './steps.mjs';
 import { commitsSince, squashCommand } from './check-commits.mjs';
 import { markFirstTaskDone } from './first-task.mjs';
 import { jobOut } from './wait-job.mjs';
+import { besideCount } from './evidence.mjs';
+import { BESIDE_ENV, HELD_ENV, holdTestMachine } from './test-machine-lock.mjs';
+import { readBesideLine } from './cores.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `run-steps.mjs — runs the printed steps of a task in order, and stops at the first failure (sanad.mjs start --names, round, end).
+Usage: node run-steps.mjs round|end [--repo <repo>] [--notes <dir>]
+       node run-steps.mjs start [--repo <repo>] [--notes <dir>] --names <a,b> [--data <owner.field>]
+Each step's lines are passed on indented under its own heading line; only checked receipt and record lines are printed as they are.
+Example: node {script} round --repo /work/shop --notes /work/notes/shop-142`);
 
 export const STEP_HEAD = 'RUN STEP';
 // 2026-12-12 (owner, PR 3 item 5, D7): printed by `end` after END DONE, on every task.
@@ -94,15 +106,15 @@ export const explainTaskLines = (notes, options = {}) => {
 };
 const MAX_BATCHES = 8;
 
-/** Runs one printed command line through bash in `cwd`: { code, stdout: [lines], all: [lines in arrival order] }. */
-export function runShell(text, cwd, onLine = () => {}) {
+/** Runs one printed command line through bash in `cwd`: { code, stdout: [lines], all: [lines in arrival order] }. `more`: its own variables. */
+export function runShell(text, cwd, onLine = () => {}, more = {}) {
   return new Promise((resolve) => {
     let child;
     // 2026-12-08 (last fix part 2, C7): SANAD_RUN_STEP=1 tells evidence.mjs that this runner reads its receipt itself
     // (checkedReceipt), so it prints no PIPED line here.
     // 2026-12-16 (Codex review PR 113, family 13): SANAD_JOB_OUT names this job's output file to a suite step's record
     // (wait-job.mjs jobOut), since the step's own output is piped here.
-    try { child = spawn(gitBash().exe, ['-c', text], { cwd, env: { ...bashEnv(process.env), SANAD_RUN_STEP: '1', SANAD_JOB_OUT: jobOut() }, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }); }
+    try { child = spawn(gitBash().exe, ['-c', text], { cwd, env: { ...bashEnv(process.env), SANAD_RUN_STEP: '1', SANAD_JOB_OUT: jobOut(), ...more }, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }); }
     catch (error) { const line = `could not start bash: ${error.message}`; onLine(line); resolve({ code: 127, stdout: [], all: [line] }); return; }
     const stdout = [], all = [];
     const reader = (into) => { let rest = ''; return { push(chunk) { rest += chunk; const parts = rest.split(/\r?\n/); rest = parts.pop(); for (const l of parts) { into?.push(l); all.push(l); onLine(l); } }, end() { if (rest) { into?.push(rest); all.push(rest); onLine(rest); } rest = ''; } }; };
@@ -207,12 +219,13 @@ export function secondPcDown(text, code, lines) {
 
 /** Runs one step and prints its lines (indented) and the checked record lines. { code }. */
 // 2026-12-15 (owner, 1.5.0 item 17): `kept`, when given, receives every line the step printed (for bookkeepingOf).
-async function runStep(n, step, text, top, print, kept = null) {
+// 2026-12-22 (1.6.5 addition U): `more`: the step's own variables; `onLine`: each line as it comes (pairOf).
+async function runStep(n, step, text, top, print, kept = null, { more = {}, onLine = () => {} } = {}) {
   print(`${STEP_HEAD} ${n} (${step}): $ ${text}`);
   const began = Date.now();
   const raw = /^LAUNCH: /;
   const held = /^(?:CHECK_COMPLETED |SANAD-RECORD )/;
-  const r = await runShell(text, top, (l) => { if (raw.test(l)) print(l); else if (!held.test(l)) print(`  | ${l}`); });
+  const r = await runShell(text, top, (l) => { onLine(l); if (raw.test(l)) print(l); else if (!held.test(l)) print(`  | ${l}`); }, more);
   if (kept) kept.push(...r.all);
   const evidence = specOf(text) ? checkedReceipt(text, r.stdout) : '';
   const record = /pre-review\.mjs/.test(text) && !/--before-proof/.test(text) ? checkedRecord(top, r.all) : '';
@@ -222,6 +235,33 @@ async function runStep(n, step, text, top, print, kept = null) {
   }
   print(`${STEP_HEAD} ${n} (${step}): exit ${r.code} in ${Math.round((Date.now() - began) / 1000)} s`);
   return r.code;
+}
+
+// 2026-12-22 (owner, 1.6.5 addition U): "The re-check, the full proof and any full suite owed locally start together, on the
+// second PC when it is available, within its core limit." A batch that holds the proof and the suite runs them as a pair:
+//  - the proof says in one BESIDE line, before its first run, how many cores it leaves (cores.mjs shareCores), or why none;
+//  - then the suite (and the tests beside it) starts with exactly that number as its worker count, one run after another. The
+//    two carry one pair id, so the heavy-job lock (test-machine-lock.mjs) lets these two share and nobody else;
+//  - when the proof cannot share, or the suite's command takes no worker count for certain, they take turns as before: the
+//    suite starts after a proof that passed, and one line says why. The tests of the changed code wait for the lock alone.
+// A proof that fails brings a fix, so no run of the suite starts after it; one that runs already goes on to its end.
+/** The pair of a batch's chains (each [{ l, k }]): { id, proofs, lane, turns: [{ g, why }] }, or null when it holds none. */
+export function pairOf(groups) {
+  const all = groups.flat(), proofs = all.filter(({ l }) => l.step === 'proof');
+  if (!proofs.length || !all.some(({ l }) => l.step === 'suite') && !proofs.some(({ l }) => / --breaks /.test(l.text))) return null;
+  const lane = [], turns = [];
+  for (const g of groups) {
+    if (!g.every(({ l }) => l.step === 'suite' || l.step === 'tests')) continue;
+    let counted = false;
+    try { counted = g.every(({ l }) => Boolean(besideCount(JSON.parse(fs.readFileSync(specOf(l.text), 'utf8')), 1))); } catch { counted = false; }
+    if (counted) lane.push(g);
+    else if (g.some(({ l }) => l.step === 'suite')) turns.push({ g, why: 'its test command takes no worker count Sanad knows' });
+  }
+  // 2026-12-22 (third read of 1.6.5): the lane runs one chain after another, and the tests of the changed code came first: a
+  // long one kept the suite waiting till after the proof. The suite goes first.
+  const later = (g) => (g.some(({ l }) => l.step === 'suite') ? 0 : 1);
+  lane.sort((a, b) => later(a) - later(b));
+  return lane.length || turns.length ? { id: `${process.pid}-${crypto.randomBytes(8).toString('hex')}`, proofs, lane, turns } : null;
 }
 
 // `s`: the sanad.mjs module. Run from sanad.mjs itself it is handed in: an import of the entry module from inside its own
@@ -236,7 +276,28 @@ async function facts(repo, notes, s0) {
   return { f, c: f.notesDir ? s.context(f) : null };
 }
 
-async function round(o, print) {
+// 2026-12-22 (third read of 1.6.5): a round started while another round of the same task still ran on the same commit started
+// that round's steps again: each heavy one waited for the machine and then ran a second time. The later round waits here until
+// the other has ended, and then reads the records again, so what passed meanwhile is not due any more. Another commit, or
+// uncommitted work, waits for nothing. The hold is of the round alone: what it starts still finds its own holder (HELD_ENV).
+/** Waits for the other round of this task on this commit: { waited, free }; free null when the wait ended without a hold. */
+export async function oneRound(f, print, { waitMs = 6 * 60 * 60 * 1000, stepMs } = {}) {
+  if (!f.notesDir || !f.git || !f.git.clean || !f.git.head) return { waited: false, free: () => {} };
+  const id = crypto.createHash('sha256').update(`${path.resolve(f.notesDir)}\0${f.git.head}`).digest('hex').slice(0, 16);
+  const held = process.env[HELD_ENV];
+  let waited = false, last = '';
+  const say = (line) => {
+    last = line;
+    if (!waited && /: waiting for /.test(line)) { waited = true; print('ROUND WAITS: another round of this task runs on this very commit; this one goes on when it ends, and starts nothing a second time'); }
+  };
+  const free = await holdTestMachine('.rounds', 'check', `round ${id}`, { alone: true, same: true, waitMs, say, ...(stepMs ? { stepMs } : {}) });
+  if (held === undefined) delete process.env[HELD_ENV]; else process.env[HELD_ENV] = held;
+  if (!free) print(`ROUND STOPPED: ${last}`);
+  return { waited, free };
+}
+
+// `own.free`: ends this round's hold (oneRound); the caller runs it however the round ends.
+async function round(o, print, own) {
   const seen = new Set();
   let n = 0;
   for (let batch = 0; batch < MAX_BATCHES; batch++) {
@@ -251,13 +312,30 @@ async function round(o, print) {
     // 2026-12-08 (owner, last fix part 2, C5; test 11 problem 8): the one-commit rule is read first. With more than one
     // commit since the base the round starts no check: a pre-review run would only fail on it, after 90 s or more.
     if (batch === 0) {
-      const since = commitsSince(f.top, f.base);
+      let since = commitsSince(f.top, f.base);
+      // 2026-12-21 (owner, 1.6.5 item 5): "with a clean tree and more than one commit since the base, pre-review makes the one
+      // commit itself with the function push-check uses". The round does the same before its first check (pre-review.mjs
+      // oneCommitFirst: same tree, the first message, every guard of makeOneCommit); when it declines, the stop below stays.
+      if (since && since.commits.length > 1) {
+        const { oneCommitFirst } = await import('./pre-review.mjs');
+        // 2026-12-21 (Codex review of 1.6.5, B1, B2): the one-commit function is handed in (an import of sanad.mjs from
+        // inside its own top-level await never settles: `sanad.mjs round` ended with exit 13), and the task's notes folder
+        // is named, so its saved base (task.json) is weighed too.
+        const folded = await oneCommitFirst({ repo: f.top, base: f.base, notes: f.notesDir || '', makeOneCommit: s.makeOneCommit });
+        if (folded) print(folded);
+        since = commitsSince(f.top, f.base);
+        if (since && since.commits.length < 2) ({ f, c } = await facts(o.repo, o.notes, o.sanad));
+      }
       if (since && since.commits.length > 1) {
         print(`SQUASH FIRST: ${since.commits.length} commits since ${f.base}; the round starts no check until there is one`);
         print(`  $ ${squashCommand(f.top, since.from)}`);
         print(`  MESSAGE: one Conventional Commit subject (type(scope): what), then start the round again: node ${sh(slash(`${c.gate}/sanad.mjs`))} round --repo ${sh(slash(c.repo))} --notes ${sh(slash(c.notes))}`);
         return 1;
       }
+      const turn = await oneRound(f, print);
+      if (!turn.free) return 1;
+      own.free = turn.free;
+      if (turn.waited) ({ f, c } = await facts(o.repo, o.notes, o.sanad));
     }
     // 2026-12-15 (owner, 1.5.0 item 17): o.roundPlan — tests hand in a plan of their own; the round always uses steps.mjs's.
     const plan = (typeof o.roundPlan === 'function' ? o.roundPlan : roundPlan)(c, f);
@@ -315,10 +393,19 @@ async function round(o, print) {
       for (const g of groups) for (const { l } of g) seen.add(l.text);
       const all = groups.flat();
       if (all.length > 1) print(`ROUND TOGETHER: ${all.length} steps start at once: ${all.map(({ l, k }) => `${k} (${l.step})`).join(', ')}; each step's lines are printed whole when it ends`);
-      const failed = (await Promise.all(groups.map(async (g) => {
+      // 2026-12-22 (addition U): the proof and the suite of this batch, side by side or in turns (pairOf). Each proof answers
+      // once: its BESIDE line, or null when it ended (or never ran) without one; `ends`: whether it passed.
+      const pair = pairOf(groups);
+      const later = () => { let done; const p = new Promise((resolve) => { done = resolve; }); return { p, done }; };
+      const proofs = new Map((pair ? pair.proofs : []).map((x) => [x.k, { answer: later(), end: later() }]));
+      let broke = false;   // a proof of the pair failed
+      const runChain = async (g, more = {}) => {
         for (const { l, k } of g) {
           const kept = [], lines = [];
-          const code = await runStep(k, l.step, l.text, f.top, (line) => kept.push(line), lines);
+          const mine = proofs.get(k);
+          const onLine = mine ? (line) => { const said = readBesideLine(line); if (said) mine.answer.done(said); } : undefined;
+          const code = await runStep(k, l.step, l.text, f.top, (line) => kept.push(line), lines, { more: mine ? { [BESIDE_ENV]: `${pair.id}:${proofs.size}` } : more, onLine });
+          if (mine) { if (code !== 0) broke = true; mine.answer.done(null); mine.end.done(code === 0); }
           for (const line of kept) print(line);
           // 2026-12-15 (owner, 1.5.0 item 17): bookkeeping alone does not stop the chain; its line follows the step's lines.
           const note = bookkeeping(l, code, lines);
@@ -331,7 +418,41 @@ async function round(o, print) {
           if (code !== 0) return { l, k, code };
         }
         return null;
-      }))).filter(Boolean);
+      };
+      // A chain that stops before its proof ran answers for it: nothing waits for a proof that never starts.
+      const answered = async (g) => {
+        try { return await runChain(g); }
+        finally { for (const { k } of g) { const mine = proofs.get(k); if (mine) { mine.answer.done(null); mine.end.done(false); } } }
+      };
+      const names = (gs) => gs.flat().map(({ l, k }) => `step ${k} (${l.step})`).join(', ');
+      const turn = async (gs, why) => {
+        print(`ROUND TURNS: ${names(gs)} after the proof, not beside it — ${why}`);
+        const passed = (await Promise.all([...proofs.values()].map((x) => x.end.p))).every(Boolean);
+        if (!passed) { print(`ROUND TURNS: ${names(gs)} not started: the proof did not pass, and its fix changes the code`); return []; }
+        return Promise.all(gs.map((g) => answered(g)));
+      };
+      const beside = async () => {
+        const answers = await Promise.all([...proofs.values()].map((x) => x.answer.p));
+        const no = answers.find((a) => !a || !a.suite);
+        if (no !== undefined) {
+          const suites = pair.lane.filter((g) => g.some(({ l }) => l.step === 'suite')), rest = pair.lane.filter((g) => !suites.includes(g));
+          return (await Promise.all([...rest.map((g) => answered(g)), ...(suites.length ? [turn(suites, no ? no.why : 'the proof ended without naming its part of the cores')] : [])])).flat();
+        }
+        const cores = Math.min(...answers.map((a) => a.suite));
+        print(`ROUND BESIDE: ${names(pair.lane)} beside the proof now, one after another, with ${cores} worker(s); together they use no more than one heavy job may`);
+        const out = [];
+        for (const g of pair.lane) {
+          if (broke) { print(`ROUND BESIDE: ${names([g])} not started: the proof did not pass, and its fix changes the code`); continue; }
+          out.push(await runChain(g, { [BESIDE_ENV]: `${pair.id}:${cores}` }));
+        }
+        return out;
+      };
+      const paired = pair ? [...pair.lane, ...pair.turns.map((t) => t.g)] : [];
+      const failed = (await Promise.all([
+        ...groups.filter((g) => !paired.includes(g)).map((g) => answered(g)),
+        ...(pair && pair.lane.length ? [beside()] : []),
+        ...(pair ? pair.turns.map((t) => turn([t.g], t.why)) : []),
+      ])).flat().filter(Boolean);
       if (failed.length) { for (const x of failed.sort((a, b) => a.k - b.k)) stopped(x.k, x.l, x.code); return 1; }
     }
     if (plan.pause) { print(`ROUND PAUSE: ${plan.pause}`); return 0; }
@@ -350,17 +471,28 @@ async function begin(o, print) {
   if (!c) { print('START: no task for this work tree'); return 3; }
   const step = (id) => STEPS.find((s) => s.id === id).lines(c, f).filter((l) => !l.plain);
   let n = 0;
+  // 2026-12-21 (owner, 1.6.5 item 13; a real task ran start four times in a row: the ticket file not saved, then names that do
+  // not exist): "a tool that refuses names every problem of that run in one answer". A missing ticket file no longer ends the
+  // run before the places search, which needs no ticket: both are said in the one stop line, and places.mjs names every name
+  // it could not find.
+  const waits = [];
+  // 2026-12-21 (Codex review of 1.6.5, C6): a lines step that fails (an empty ticket file) no longer ends the run before the
+  // places search, which needs no ticket: the failed steps are kept and named together in the one stop line.
+  const failed = [];
+  const stop = () => {
+    print(`START STOPPED at ${failed.map((x) => `step ${x.k} (${x.name}): exit ${x.code}`).join(', and at ')}. Fix what ${failed.length > 1 ? 'they name' : 'it names'}${waits.length ? `, and ${waits.join('; and ')}` : ''}, then run this start command again: the steps that are done are not run again.`);
+    return failed[0].code;
+  };
   const go = async (name, text) => {
     const code = await runStep(++n, name, text, f.top, print);
-    if (code !== 0) print(`START STOPPED at step ${n} (${name}): exit ${code}. Fix what it names, then run this start command again: the steps that are done are not run again.`);
+    if (code !== 0) failed.push({ k: n, name, code });
     return code;
   };
   const at = (name) => path.join(c.notes, name);
   if (!fs.existsSync(at('lines.md'))) {
     const ticket = c.ticket || at('ticket-text.md');
-    if (!fs.existsSync(ticket)) { print(`START WAITS: save the ticket's words in ${ticket.replace(/\\/g, '/')}, then run this start command again`); return 0; }
-    const code = await go('lines', step('start')[0].text);
-    if (code) return code;
+    if (!fs.existsSync(ticket)) waits.push(`save the ticket's words in ${ticket.replace(/\\/g, '/')}`);
+    else await go('lines', step('start')[0].text);
   }
   // Review (2026-12-07, Codex note 8): a start run again with names (a new name or data field found before coding) runs
   // the search again; places.mjs keeps every place's number and outcome and adds the names to the stored ones.
@@ -368,12 +500,14 @@ async function begin(o, print) {
     const names = unquoteList(o.names);
     let text = step('places')[0].text.replace('--names NAMES', `--names ${sh(names)}`);
     text = o.data ? text.replace('--data DATA', `--data ${sh(unquoteList(o.data))}`) : text.replace(' --data DATA', '');
-    const code = await go('places', text);
-    if (code) return code;
+    await go('places', text);
   } else print('START: places.md is there: kept (the round refreshes it for the changed code)');
+  if (failed.length) return stop();
+  // The check lines and the second look need the lines file: with no ticket saved, start waits here.
+  if (waits.length) { print(`START WAITS: ${waits.join('; and ')}, then run this start command again`); return 0; }
   if (!/\S/.test(fs.existsSync(at('check.md')) ? fs.readFileSync(at('check.md'), 'utf8') : '')) {
     const code = await go('check lines', STEPS.find((s) => s.id === 'check-lines').lines(c, f)[0].text);
-    if (code) return code;
+    if (code) return stop();
   }
   if (!fs.existsSync(at('siblings.md'))) {
     const size = String(f.size || '');
@@ -383,7 +517,7 @@ async function begin(o, print) {
     }
     const brief = step('second-look').find((l) => /siblings\.mjs'? --brief/.test(l.text));
     const code = await go('second look', brief.text);
-    if (code) return code;
+    if (code) return stop();
     // Review (2026-12-07, Codex note 9): the paths of the printed command are quoted, so a folder with a space works.
     print(`START DONE: launch the LAUNCH line above; save its answer as ${slash(at('siblings-report.md'))}, then: node ${sh(slash(path.join(c.gate, 'siblings.mjs')))} --record ${sh(slash(at('siblings-report.md')))} --notes ${sh(slash(c.notes))}`);
     return 0;
@@ -471,11 +605,13 @@ export async function taskReportText(notes, top) {
 
 /** sanad.mjs start --names, round and end. */
 export async function runCommand(cmd, o, print = (l) => process.stdout.write(l + '\n')) {
+  const own = { free: () => {} };
   try {
-    if (cmd === 'round') return await round(o, print);
+    if (cmd === 'round') return await round(o, print, own);
     if (cmd === 'end') return await end(o, print);
     if (cmd === 'start') return await begin(o, print);
   } catch (error) { print(`${cmd.toUpperCase()}: could not run (${String(error && error.message || error).split(/\r?\n/)[0]}); nothing was marked done`); return 3; }
+  finally { own.free(); }
   return 2;
 }
 

@@ -39,7 +39,9 @@ test('family 43 (Q2, Q3): the risk list is size-check\'s: a DbContext, a client 
   }
 });
 
-test('family 43 (Q2, Q3): a risky name alone is full: plain substrings of the whole path, no word splitting', () => {
+// 2026-12-22 (owner, 1.6.5): the names are read as whole words of the path (r165-review-level-words.test.mjs); the title
+// said "plain substrings of the whole path, no word splitting". Every case stays full.
+test('family 43 (Q2, Q3): a risky name alone is full', () => {
   for (const file of ['hooks/stop-gate.js', 'src/SignIn.cs', 'src/FileUpload.cs', 'src/billing/x.ts', 'certs/site.pem', 'certs/site.key', 'api/openapi.yaml']) {
     const r = makeRepo(`f43-name-${file.replace(/\W/g, '')}`);
     const l = full(r, r.first, r.write({ [file]: 'x = 1\n' }), file);

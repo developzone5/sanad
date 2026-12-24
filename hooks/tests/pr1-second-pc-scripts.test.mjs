@@ -54,7 +54,7 @@ function setup() {
   env.PATH = [bin, BASH.tools, path.dirname(process.execPath), process.env.PATH].filter(Boolean).join(path.delimiter);
   const run = (script, ...args) => {
     const r = spawnSync(BASH.exe, [path.join(remote, script), ...args], { cwd: repo, env, encoding: 'utf8', windowsHide: true, timeout: 60000 });
-    return { code: r.status, out: (r.stdout || '') + (r.stderr || '') };
+    return { code: r.status, out: (r.stdout || '') + (r.stderr || ''), said: r.stdout || '' };
   };
   const calls = () => { try { return fs.readFileSync(path.join(bin, 'calls.log'), 'utf8').split('\n').filter(Boolean); } catch { return []; } };
   const ask = () => askSecondPc(repo, { state });
@@ -69,7 +69,8 @@ test('not asked for in this task: sync, preflight, the web start and an agent la
       const r = s.run(script, ...args);
       const name = [script, ...args].join(' ');
       assert.equal(r.code, 3, name + ': ' + r.out);
-      assert.equal(r.out.trim().split(/\r?\n/).pop(), NOT_ASKED, name);
+      // 2026-12-23: what the script itself says. Git's bash on GitHub's Windows wrote a warning of its own after it ("could not find /tmp").
+      assert.equal(r.said.trim().split(/\r?\n/).pop(), NOT_ASKED, name + ': ' + r.out);
       assert.deepEqual(s.calls(), [], name + ': no ssh, scp, orca or curl call');
     }
     // Asked for in this task (same folder, same saved host): the sync and the agent launch go on to the second PC.

@@ -83,12 +83,16 @@ test('macOS groups: a part in no group, in two, an unknown name, an empty group 
   assert.deepEqual(macosProblems([{ name: 'a+b' }], [['a+b']]), ['part a+b: a "+" in the name — it joins the parts of a macOS group']);
 });
 
-test('the parts: the hook suite whole, the gate suite in parts, the walks in a part of their own', () => {
-  assert.deepEqual(PARTS.filter((p) => !p.files).map((p) => p.name), ['hooks']);
+test('the parts: the hook suite in two, the gate suite in parts, the .NET build and the walks in parts of their own', () => {
+  // 2026-12-23 (owner, 1.6.5): the hook suite took up to 12.4 of the 15 minutes on Windows. Only the part named `hooks` gets TypeScript.
+  assert.deepEqual(PARTS.filter((p) => suiteOf(p) === 'hooks').map((p) => p.name), ['hooks', 'hooks-2']);
+  assert.ok(PARTS.find((p) => p.name === 'hooks').files.includes('native-runners.test.mjs'));
+  assert.deepEqual(PARTS.find((p) => p.name === 'one-build').files, ['r165-one-build.test.mjs']);
   // 2026-12-15 (owner, 1.5.0: "walk tests: a medium task, and a task split into two PRs"): the two new walks join the part.
-  // 2026-12-16 (CI round 2): the walks are two parts, so neither job reaches the 15-minute budget on Windows.
+  // 2026-12-23: the walks are three parts, so no job comes near the 15-minute budget on Windows.
   assert.deepEqual(PARTS.find((p) => p.name === 'walk').files.sort(), ['light-path-walk.test.mjs', 'real-walk.test.mjs', 'v15-walk-medium.test.mjs']);
-  assert.deepEqual(PARTS.find((p) => p.name === 'walk-2').files.sort(), ['pr2-walk.test.mjs', 'v15-walk-split.test.mjs']);
+  assert.deepEqual(PARTS.find((p) => p.name === 'walk-2').files, ['pr2-walk.test.mjs']);
+  assert.deepEqual(PARTS.find((p) => p.name === 'walk-3').files.sort(), ['pr2-walk-again.test.mjs', 'v15-walk-split.test.mjs']);
   assert.ok(PARTS.filter((p) => /^gate-\d+$/.test(p.name)).length >= 4, 'the gate suite is cut in several parts');
   assert.deepEqual([...new Set(PARTS.map(suiteOf))].sort(), ['gate', 'hooks']);
 });
@@ -110,7 +114,7 @@ test('a suite folder left out of every part: each of its test files is in no par
   assert.deepEqual(problems(dir, two([['x.test.mjs'], ['y.test.mjs']]), ['a', 'b', 'h']),
     ['h/hook.test.mjs: in no part — add it to one part in .github/scripts/parts.mjs']);
   assert.deepEqual(SUITES, ['hooks/tests', 'skills/gate/tests']);
-  const noHooks = PARTS.filter((p) => p.name !== 'hooks');
+  const noHooks = PARTS.filter((p) => suiteOf(p) !== 'hooks');
   const bad = problems(REPO, noHooks);
   assert.equal(bad.length, testFiles(path.join(REPO, 'hooks/tests')).length, bad.join('\n'));
   assert.ok(bad.every((b) => /^hooks\/tests\/\S+: in no part/.test(b)), bad.join('\n'));

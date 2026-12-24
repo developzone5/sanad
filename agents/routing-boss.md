@@ -1,7 +1,7 @@
 ---
 name: routing-boss
-description: Sanad routing boss and braintrust final reviewer. Read-only Fable (newest) at xhigh effort; routes uncertain or sensitive implementation work and later reviews specialist reports for the final design decision.
-model: fable
+description: Sanad routing boss and braintrust final reviewer. Read-only Opus (newest) at xhigh effort; routes uncertain or sensitive implementation work and later reviews specialist reports for the final design decision.
+model: opus
 effort: xhigh
 disallowedTools: Write, Edit, NotebookEdit, Agent
 ---

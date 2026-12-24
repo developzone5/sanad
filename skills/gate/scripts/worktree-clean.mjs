@@ -30,6 +30,15 @@ import path from 'node:path';
 import { isMain } from './is-main.mjs';
 import { taskDirOf } from './notes-dir.mjs';
 import { GATE_DIR, q } from './steps.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `worktree-clean.mjs — a merged task cleans up after itself: its worktree and its local branch are removed.
+Usage: node worktree-clean.mjs --task --repo <task worktree>          only that task's worktree
+       node worktree-clean.mjs [--repo <repo>] [--keep <worktree>]    every merged Sanad worktree of the repository, but the one
+            this command runs in and each one a --keep names (sanad.mjs clean takes the same options)
+Only a worktree whose branch is merged is removed (never --force); every other one is kept, with one line that says why.
+Example: node {script} --repo /work/shop`);
 
 export const USAGE = 'Usage: sanad.mjs clean [--task] [--repo <repo>] [--keep <worktree>]';
 // A fetch whose network never answers is stopped here, and everything is kept.

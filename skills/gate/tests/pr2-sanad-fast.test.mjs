@@ -120,7 +120,10 @@ test('item 2: ready and the PR text read one rule for every size: left to CI in 
 test('item 6: past the budget nothing is enforced: no BUDGET REACHED stop, no note sent to the end list, the time is still shown', async () => {
   const fx = await taskFixture('no','small');
   const ago = (min) => new Date(Date.now() - min * 60000).toISOString();
-  fs.writeFileSync(path.join(fx.notes, 'timer.tsv'), [`${ago(40)}\tstep\tstart: the user's request`, `${ago(30)}\twait\tthe owner reads the plan`, `${ago(20)}\tstep\tcode`, ''].join('\n'));
+  // 2026-12-22 (1.6.5, Codex finding C2): the minutes come from the timer start saved, so its marks are written there.
+  const timer = fs.readFileSync(path.join(fx.notes, sanad.TIMER_FILE), 'utf8').trim();
+  assert.ok(timer.startsWith(fx.state), `the timer of this test's own state folder: ${timer}`);
+  fs.writeFileSync(path.join(timer, 'timer.tsv'), [`${ago(40)}\tstep\tstart: the user's request`, `${ago(30)}\twait\tthe owner reads the plan`, `${ago(20)}\tstep\tcode`, ''].join('\n'));
   const f = sanad.readFacts({ repo: fx.repo, notes: fx.notes });
   assert.ok(f.budget.used >= 29 && f.budget.used <= 31, `30 minutes of work counted: ${f.budget.used}`);
   const next = sanad.nextLines(f).join('\n');

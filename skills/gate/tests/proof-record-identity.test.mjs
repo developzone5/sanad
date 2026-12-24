@@ -430,7 +430,7 @@ const standIn = (() => {
 function remoteHome(f, tree = '$tree') {
   for (const [k, v] of [['sanad.remoteHost', 'pc-test'], ['sanad.remoteRepo', 'C:/r/repo']]) f.git('config', k, v);
   // 2026-12-11 (owner, PR 1 item 3): the proof goes to the test machine only when the owner asked for it in the task.
-  askSecondPc(f.repo, { state });
+  askSecondPc(f.repo, { state, merged: true });
   const home = fs.mkdtempSync(path.join(root, 'home-'));
   // 2026-12-10 (plugin PR): red-proof.mjs runs the plugin's own scripts; SANAD_REMOTE_DIR names this stand-in.
   const dir = path.join(home, 'remote');

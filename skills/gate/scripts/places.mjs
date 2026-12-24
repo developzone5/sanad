@@ -83,6 +83,17 @@ import { enclosingFunction, codeOnly } from './size-check.mjs';
 import * as sizeCheck from './size-check.mjs';
 import { isMain } from './is-main.mjs';
 import { workTreeId, keyOf, readKept, keepIfSame } from './kept.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `places.mjs — every place that uses what a change touches, found by search, each with an outcome.
+Usage: node places.mjs --repo <path> --names <n1,n2,...> [--data <owner.field,...>] --out <places.md> [--add-changed --base <ref>] [--wide "<why>"]
+       node places.mjs --refresh <places.md> [--repo <path>] [--unfold F<n>]
+       node places.mjs --check <places.md> [--check-lines <check.md>]
+       node places.mjs --close <places.md> --set "<which>=<outcome>" [--set ...]
+  <which>: P3,P7 | file:<path> | name:<name> | fn:<function>. <outcome>: C<n>[, C<m>] or none: <reason>.
+Exit 0: written, or no open place. 1: an open place. 2: usage error, a missing file, a name with no hit, or a name too wide.
+Example: node {script} --repo /work/shop --names cartTotal,applyDiscount --out /work/notes/shop-142/places.md`);
 
 // More product files than this and nobody can judge each one (2026-11-12): name the rule, not the word.
 export const MAX_FILES = 40;
@@ -722,7 +733,8 @@ export function parsePlaces(text) {
   // 2026-12-08 (C1): `Wide:` name → why the author listed a too-wide name anyway (--wide).
   let wideWhy = {};
   try { const w = JSON.parse(field('Wide') || '{}'); if (w && typeof w === 'object' && !Array.isArray(w)) wideWhy = w; } catch { /* not readable: no why kept */ }
-  return { repo, names, searched: field('Searched'), places, uses, folded, called, wideWhy, unfolded: field('Unfolded').split(',').map(s => s.trim()).filter(Boolean) };
+  const byCode = field('Found by the changed code').split(',').map(Number).filter((n) => Number.isInteger(n) && n > 0);
+  return { repo, names, searched: field('Searched'), places, uses, folded, called, wideWhy, byCode, unfolded: field('Unfolded').split(',').map(s => s.trim()).filter(Boolean) };
 }
 
 const linesText = (lines) => lines.length
@@ -732,7 +744,7 @@ const linesText = (lines) => lines.length
 const where = (p) => `${p.name} · ${p.file} · ${p.fn || FILE_PART}`;
 export const placeLine = (p) => `P${p.n}${p.mark ? ` (${p.mark})` : ''} · ${where(p)} · lines ${p.lines} → ${p.outcome}`;
 
-export function renderPlaces({ repo, names, searched, places, tests, uses = {}, folded = [], unfolded = [], called = {}, wideWhy = {} }) {
+export function renderPlaces({ repo, names, searched, places, tests, uses = {}, folded = [], unfolded = [], called = {}, wideWhy = {}, byCode = [] }) {
   const out = [
     '# Places that use what this change touches', '',
     `Repo: ${repo.replace(/\\/g, '/')}`,
@@ -745,7 +757,10 @@ export function renderPlaces({ repo, names, searched, places, tests, uses = {}, 
     // 2026-12-02: the names the tool added itself, each with the changed file that declares it (searchCallers).
     ...(Object.keys(called).length ? [`Callers only: ${JSON.stringify(called)}`] : []),
     // 2026-12-08 (C1): each too-wide name listed anyway, with the author's why.
-    ...(Object.keys(wideWhy).length ? [`Wide: ${JSON.stringify(wideWhy)}`] : []), '',
+    ...(Object.keys(wideWhy).length ? [`Wide: ${JSON.stringify(wideWhy)}`] : []),
+    // 2026-12-23 (last read of 1.6.5): the places a search of the changed code put here (writePlaces `found`), by number:
+    // the database report may be older than those, never than a place the author added (database-seat.mjs).
+    ...(byCode.length ? [`Found by the changed code: ${byCode.join(', ')}`] : []), '',
     'Write the outcome after each →: `C<n>` (check line n covers this place) or `none: <why this place needs no change and no test>`.',
     'A place the change touches closes by itself (`auto:`) when a changed test is tagged `[P<n>]` for it. A place with the ticket\'s fault is fixed in this task, never put off to another PR; the only other outcome is `keep: <what fixing it breaks>`, shown in the plan before code.',
     'places.mjs rewrites this file on each run and keeps every outcome; write nothing else here.', '',
@@ -799,7 +814,11 @@ export function searchCallers(repo, name, files) {
 // that is too wide, and for a newly given name with no hit; a stored name with no hit now only marks its
 // places gone (the change may have renamed or removed it).
 // `dry`: search and merge as always, write nothing (stampUses reads the hashes of the code as it is now).
-export function writePlaces({ repo, names = [], out, now = new Date(), unfold = [], dry = false, called = {}, wideWhy = {} }) {
+// `unknownOnly`: search only, list and write nothing: { unknown } (the names no file uses).
+export const unknownLine = (unknown) => (unknown.length === 1 ? `no place uses ${unknown[0]}: check the spelling` : `no place uses any of these ${unknown.length} names: ${unknown.join(', ')}: check the spelling of each`);
+// `found`: { names, files }: the names the search of the changed code adds in this run, and the files the change touches.
+// A new place of such a name, or of a name the list already had in such a file, is marked as found by the changed code.
+export function writePlaces({ repo, names = [], out, now = new Date(), unfold = [], dry = false, called = {}, wideWhy = {}, unknownOnly = false, found: byChange = {} }) {
   const top = toplevel(repo);
   if (!top) throw usage('not inside a git repository: ' + repo);
   const old = fs.existsSync(out) ? parsePlaces(fs.readFileSync(out, 'utf8')) : null;
@@ -807,7 +826,7 @@ export function writePlaces({ repo, names = [], out, now = new Date(), unfold = 
   const stored = old ? old.names : [];
   const all = [...new Set([...stored, ...names.map(s => s.trim()).filter(Boolean)])];
   if (!all.length) throw usage('--names is required: the function, rule, constant, error code, text key or field the change touches');
-  const found = new Map(), tests = new Map(), wide = new Map();
+  const found = new Map(), tests = new Map(), wide = new Map(), unknown = [];
   // A name the author wrote keeps the word search; only a name the tool adds now (or added before) is callers only.
   const callersOnly = { ...(old ? old.called : {}), ...Object.fromEntries(Object.entries(called).filter(([n]) => all.includes(n) && !stored.includes(n))) };
   // The same name changed later in another file: its callers there are places too.
@@ -871,13 +890,18 @@ export function writePlaces({ repo, names = [], out, now = new Date(), unfold = 
     // 2026-11-18 (audit): a name in more files than the limit is never refused (a changed function with 41 caller
     // files has no narrower name, and was then left off the list); it gets one place per file.
     if (hit.product.size > MAX_FILES) wide.set(name, hit.product.size);
-    if (!stored.includes(name) && !hit.product.size && !hit.tests.length && !folds.has(name)) throw usage(`no place uses ${name}: check the spelling`);
+    // 2026-12-21 (owner, 1.6.5 item 13): "a tool that refuses names every problem of that run in one answer … each name it
+    // could not find, so one fix round is enough". The search goes on through every name; the refusal below names them all.
+    if (!stored.includes(name) && !hit.product.size && !hit.tests.length && !folds.has(name)) unknown.push(name);
     found.set(name, hit.product);
     tests.set(name, hit.tests);
   }
   // Review (batch b): a file that changed while the searches ran gives answers of other code than the key's tree: the new
   // searches are kept only when the working folder is still that tree.
   keepIfSame('places', top, toKeep, tree);
+  // `unknownOnly` (C7): the searches only, for the run that a too-wide name refuses: it names the missing names too.
+  if (unknownOnly) return { unknown };
+  if (unknown.length) throw usage(unknownLine(unknown));
   // Each file is read once per run, however many names and hits it has.
   const texts = new Map();
   const linesOf = (file) => {
@@ -934,9 +958,13 @@ export function writePlaces({ repo, names = [], out, now = new Date(), unfold = 
   }
   const kept = new Set(rowOf.values());
   let next = places.reduce((n, p) => Math.max(n, p.n), 0) + 1;
+  // A name whose folded uses this run lists as places again (--unfold) was opened by hand.
+  const wasUnfolded = new Set(old ? old.unfolded : []), byCode = [...(old ? old.byCode : [])];
+  const ofChange = (name, file) => (byChange.names || []).includes(name) || (stored.includes(name) && (byChange.files || []).includes(file) && (!unfolded.has(name) || wasUnfolded.has(name)));
   for (const name of all) {
     for (const r of hits.get(name)) {
       if (kept.has(r)) continue;
+      if (ofChange(name, r.file)) byCode.push(next);
       uses[next] = hashOf(r);
       places.push({ n: next++, mark: old ? 'new' : '', name, file: r.file, fn: r.fn, lines: linesText(r.lines), outcome: '' });
     }
@@ -955,7 +983,7 @@ export function writePlaces({ repo, names = [], out, now = new Date(), unfold = 
   const allKept = searchedNow === 0 && keptAt.length > 0;
   const searched = allKept ? keptAt.sort()[0] : now.toISOString();
   const list = { repo: top, names: all, searched, places, tests, wide, uses, folded, called: callersOnly, unfolded: [...unfolded], reopened, extensions,
-    wideWhy: { ...(old ? old.wideWhy : {}), ...wideWhy },
+    wideWhy: { ...(old ? old.wideWhy : {}), ...wideWhy }, byCode,
     kept: { searches: keptAt.length, searchedNow, all: allKept, at: allKept ? searched : '' } };
   if (dry) return list;
   fs.mkdirSync(path.dirname(path.resolve(out)), { recursive: true });
@@ -1005,12 +1033,18 @@ export function readPlaces(file) {
   return list;
 }
 
-// The stored search again, in the stored repo or in `repo` (a worktree of the same repository).
-export function refreshPlaces(file, { repo, names = [], unfold = [], called = {} } = {}) {
+/** The files the change against `base` touches; [] when that cannot be read (nothing is then taken as found by it). */
+export function changedFiles(repo, base) {
+  try { return base ? sizeCheck.readDiff(toplevel(repo) || repo, base).map((f) => f.name) : []; } catch { return []; }
+}
+
+// The stored search again, in the stored repo or in `repo` (a worktree of the same repository). `names`: those the search of
+// the changed code adds (--add-changed); `base`: what the change is read against (default: the task's).
+export function refreshPlaces(file, { repo, names = [], unfold = [], called = {}, base } = {}) {
   const list = readPlaces(file);
   const where = repo || list.repo;
   if (!fs.existsSync(where)) throw usage(`the stored repo is gone: ${where}; give --repo`);
-  const now = writePlaces({ repo: where, out: file, names, unfold, called });
+  const now = writePlaces({ repo: where, out: file, names, unfold, called, found: { names, files: changedFiles(where, base || list.base) } });
   now.base = list.base;
   return now;
 }
@@ -1429,7 +1463,12 @@ async function main() {
       const asked = o.names.split(',').map((s) => s.trim()).filter((n) => n && !stored.includes(n));
       const wide = tooWideNames(path.resolve(o.repo), asked, { skip: [outFile, foldedPath(outFile)] });
       if (wide.length && o.wide === undefined) {
-        process.stderr.write(wide.map((w) => tooWideLine(w) + '\n').join('') +
+        // 2026-12-21 (Codex review of 1.6.5, C7): "a tool that refuses names every problem of that run in one answer": the
+        // names no file uses are searched too (the searches only, nothing listed or written) and named in this same refusal.
+        let missing = '';
+        try { const { unknown } = writePlaces({ repo: path.resolve(o.repo), names: asked, out: outFile, unknownOnly: true }); missing = unknown.length ? `PLACES: ${unknownLine(unknown)}\n` : ''; }
+        catch (error) { if (!(error instanceof UsageError)) throw error; missing = `PLACES: ${error.message}\n`; }
+        process.stderr.write(wide.map((w) => tooWideLine(w) + '\n').join('') + missing +
           `No places.md was written. Run again with the narrower name in --names. If ${wide.length > 1 ? 'these names are' : 'this name is'} right, add --wide "<why>": it lists ${wide.length > 1 ? 'them' : 'it'} and keeps the why in places.md.\n`);
         process.exitCode = 2;
         return;
@@ -1462,12 +1501,12 @@ async function main() {
     // 2026-11-19: a bare wide name is told how to fold the other types.
     const widths = (wide) => [...(wide || [])].map(([name, n]) => `WIDE: ${name} is used in ${n} files (more than ${MAX_FILES}): one place per declaration, as for any name; close many at once with --close <list> --set "name:${name}=<outcome>"${TYPE_MEMBER.test(name) ? '' : '; write it as Type.Member to fold other types'}\n`).join('');
     if (o.out) {
-      const list = writePlaces({ repo: path.resolve(o.repo), names: [...(o.names ? o.names.split(',') : []), ...added], out: path.resolve(o.out), called, wideWhy });
+      const list = writePlaces({ repo: path.resolve(o.repo), names: [...(o.names ? o.names.split(',') : []), ...added], out: path.resolve(o.out), called, wideWhy, ...(o['add-changed'] ? { found: { names: added, files: changedFiles(path.resolve(o.repo), o.base) } } : {}) });
       const { count, open, folded } = checkPlaces(list);
       process.stdout.write(`${keptLine(list)}${addNote}${widths(list.wide)}${folds(list)}${splits(open)}PLACES: ${tally(count, open.length, folded)} — written to ${path.resolve(o.out)}; write C<n> or none: <reason> after each →\n`);
     } else {
       let refreshed;
-      if (o.refresh) refreshed = refreshPlaces(path.resolve(o.refresh), { repo: o.repo && path.resolve(o.repo), names: added, unfold: o.unfold ? o.unfold.split(',') : [], called });
+      if (o.refresh) refreshed = refreshPlaces(path.resolve(o.refresh), { repo: o.repo && path.resolve(o.repo), names: added, unfold: o.unfold ? o.unfold.split(',') : [], called, base: o.base });
       // 2026-12-07 (speed part 3 task 2): the places the change touched and a tagged test covers are closed by the tool,
       // written on the list for the reader, and proved again by the check below.
       const listFile = path.resolve(o.check || o.refresh);

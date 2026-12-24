@@ -36,20 +36,21 @@ function fakeClaude(dir, body) {
 test('[codex 111 F2] the second reviewer keeps the task\'s real writer after a later probe finds Opus', () => {
   const env = fresh();
   const notes = temp('pr3-cm-notes-');
-  // Task start: the account has no Opus, so Fable writes the code. The start records the writer of this task.
-  saveList(env, ['fable', 'sonnet']);
+  // Task start: the account has no Opus, so Sonnet writes the code. The start records the writer of this task.
+  saveList(env, ['sonnet']);
   const start = spawnSync(process.execPath, [path.join(scripts, 'models.mjs'), 'writer', notes], { encoding: 'utf8', env, windowsHide: true });
   // A background probe then finds Opus too, before the review.
-  saveList(env, ['fable', 'opus', 'sonnet']);
+  saveList(env, ['opus', 'sonnet']);
   const seat = reviewBrief.otherSeat(env, notes);
-  assert.deepEqual([seat.agent, seat.model], ['sanad:second-reviewer-sonnet', 'sonnet'], `Fable wrote this task's code, so it never reviews it: ${JSON.stringify(seat)}`);
+  assert.equal(seat.model, undefined, `Sonnet wrote this task's code, so it never reviews it: ${JSON.stringify(seat)}`);
+  assert.match(seat.blocker, /^SECOND REVIEWER BLOCKED: Sonnet writes the code of this task/);
   assert.equal(start.status, 0, start.stderr);
-  assert.equal(start.stdout, 'fable\n');
-  assert.equal(models.roleModel('second', { env, notes }).model, 'sonnet');
-  // A new task (no writer saved yet) starts on today's list: Opus writes, Fable reviews.
-  assert.equal(reviewBrief.otherSeat(env, temp('pr3-cm-notes2-')).model, 'fable');
+  assert.equal(start.stdout, 'sonnet\n');
+  assert.equal(models.roleModel('second', { env, notes }).model, null);
+  // A new task (no writer saved yet) starts on today's list: Opus writes, Sonnet reviews.
+  assert.equal(reviewBrief.otherSeat(env, temp('pr3-cm-notes2-')).model, 'sonnet');
   // The writer stays for the whole task: the saved one is read, never today's list.
-  assert.equal(models.taskWriter(notes, { env }), 'fable');
+  assert.equal(models.taskWriter(notes, { env }), 'sonnet');
 });
 
 test('[codex 111 F18] the probe runs a claude whose path has a space, with each argument whole', () => {
@@ -58,28 +59,29 @@ test('[codex 111 F18] the probe runs a claude whose path has a space, with each 
   const fake = fakeClaude(dir, 'process.exit(0);');
   const env = fresh({ SANAD_CLAUDE_BIN: fake.bin });
   const got = models.probe({ env });
-  assert.deepEqual(got.have, ['fable', 'opus', 'sonnet'], JSON.stringify(got));
+  assert.deepEqual(got.have, ['opus', 'sonnet'], JSON.stringify(got));
   assert.equal(got.saved, true);
-  assert.deepEqual(fake.calls(), [['-p', '--model', 'fable', 'ok'], ['-p', '--model', 'opus', 'ok'], ['-p', '--model', 'sonnet', 'ok']]);
+  assert.deepEqual(fake.calls(), [['-p', '--model', 'opus', 'ok'], ['-p', '--model', 'sonnet', 'ok']]);
 });
 
 test('[codex 111 F19] a family that timed out or hit a passing error is not saved as missing; a refusal still is', () => {
-  // Opus answers; Fable reports an overloaded API; Sonnet hangs past the probe's time limit.
-  const dir = temp('pr3-cm-claude-');
-  const fake = fakeClaude(dir, [
-    "if (family === 'fable') { process.stderr.write('API Error: 529 {\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}\\n'); process.exit(1); }",
+  // Opus answers; Sonnet hangs past the probe's time limit, or reports an overloaded API.
+  for (const body of [
     "if (family === 'sonnet') setTimeout(() => process.exit(0), 4000); else process.exit(0);",
-  ].join('\n'));
-  const env = fresh({ SANAD_CLAUDE_BIN: fake.bin, SANAD_PROBE_TIMEOUT_MS: '1000' });
-  const got = models.probe({ env });
-  assert.equal(fs.existsSync(models.modelsFile({ env })), false, `a passing failure saved an Opus-only list: ${JSON.stringify(got)}`);
-  assert.equal(got.saved, false);
-  assert.deepEqual(got.temporary, ['fable', 'sonnet']);
+    "if (family === 'sonnet') { process.stderr.write('API Error: 529 {\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}\\n'); process.exit(1); } process.exit(0);",
+  ]) {
+    const passing = fresh({ SANAD_CLAUDE_BIN: fakeClaude(temp('pr3-cm-claude-'), body).bin, SANAD_PROBE_TIMEOUT_MS: '1000' });
+    const one = models.probe({ env: passing });
+    assert.equal(fs.existsSync(models.modelsFile({ env: passing })), false, `a passing failure saved an Opus-only list: ${JSON.stringify(one)}`);
+    assert.equal(one.saved, false);
+    assert.ok(one.temporary.includes('sonnet'), JSON.stringify(one));
+  }
+  const env = fresh();
   assert.equal(models.secondReviewer({ env }).agent, 'sanad:second-reviewer', 'the list stays unknown: no blocker');
   // A real refusal (the message claude prints for a model the account lacks) is still a missing family.
   const dir2 = temp('pr3-cm-claude2-');
-  const refuse = fakeClaude(dir2, "if (family === 'fable') { process.stdout.write(\"There's an issue with the selected model (fable). It may not exist or you may not have access to it.\\n\"); process.exit(1); } process.exit(0);");
+  const refuse = fakeClaude(dir2, "if (family === 'opus') { process.stdout.write(\"There's an issue with the selected model (opus). It may not exist or you may not have access to it.\\n\"); process.exit(1); } process.exit(0);");
   const env2 = fresh({ SANAD_CLAUDE_BIN: refuse.bin });
-  assert.deepEqual(models.probe({ env: env2 }).have, ['opus', 'sonnet']);
-  assert.deepEqual(JSON.parse(fs.readFileSync(models.modelsFile({ env: env2 }), 'utf8')).claude.have, ['opus', 'sonnet']);
+  assert.deepEqual(models.probe({ env: env2 }).have, ['sonnet']);
+  assert.deepEqual(JSON.parse(fs.readFileSync(models.modelsFile({ env: env2 }), 'utf8')).claude.have, ['sonnet']);
 });

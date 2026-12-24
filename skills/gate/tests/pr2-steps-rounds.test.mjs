@@ -39,7 +39,8 @@ const full = { round: 1, kind: 'full', commit: 'h1', ref: 'refs/sanad/review/t/1
 const fix = { round: 2, kind: 'recheck', commit: 'h2', ref: 'refs/sanad/review/t/2' };
 const again = { round: 3, kind: 'recheck', commit: 'h3', ref: 'refs/sanad/review/t/3' };
 // After a re-check of this commit that reported with no open note: the last round.
-const last = (proof = {}) => facts({ pins: [full, fix, again], lastPin: again, pinAtHead: true, reviewReported: true, proof });
+// 2026-12-22 (third read of 1.6.5): and every round before it is in (roundsIn), which a passed re-check no longer skips.
+const last = (proof = {}) => facts({ pins: [full, fix, again], lastPin: again, pinAtHead: true, reviewReported: true, roundsIn: true, proof });
 
 // Review F9 (2026-12-12): f.proof.partialCounts and f.proof.wholeNeeded were never set by any reader; they are gone. The
 // last round keeps the whole proof (the push guard reads it, decision I11); a fix round reruns only what the fix affects.
@@ -52,7 +53,7 @@ test('[D4][F9] the last round always runs the whole proof: a leftover partialCou
   }
   // Always: also while the checks before the proof have not passed yet. They no longer hold the proof (D1), so the last
   // round runs the whole proof beside them; before PR 2 it waited for them.
-  const early = facts({ pins: [full, fix, again], lastPin: again, pinAtHead: true, reviewReported: true, checks: { beforeProof: false } });
+  const early = facts({ pins: [full, fix, again], lastPin: again, pinAtHead: true, reviewReported: true, roundsIn: true,checks: { beforeProof: false } });
   const p = proofLines(early);
   assert.equal(p.length, 1, 'the whole proof starts beside the checks before the proof');
   assert.doesNotMatch(p[0], /--changed-since/);

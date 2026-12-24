@@ -66,48 +66,46 @@ const cliAsync = (env, ...args) => new Promise((resolve) => {
 });
 
 test('[codex 111 F19] a connection error or a DNS failure in the probe is passing, never a refusal: nothing is saved', () => {
-  const claude = fake('claude', [
-    "const family = a[a.indexOf('--model') + 1];",
-    "if (family === 'fable') { process.stderr.write('Connection error.\\n'); process.exit(1); }",
-    "if (family === 'sonnet') { process.stdout.write('DNS lookup failed.\\n'); process.exit(1); }",
-    'process.exit(0);',
-  ].join('\n'));
-  const env = fresh({ SANAD_CLAUDE_BIN: claude.bin });
-  const got = models.probe({ env });
-  assert.deepEqual([got.saved, got.temporary], [false, ['fable', 'sonnet']], JSON.stringify(got));
-  assert.equal(fs.existsSync(models.modelsFile({ env })), false, 'a network failure saved an Opus-only list');
-  assert.equal(models.pickFamily('fable', { env }).model, 'fable', 'Fable stays: the list is still not known');
+  for (const [family, said] of [['opus', "process.stderr.write('Connection error.\\n')"], ['sonnet', "process.stdout.write('DNS lookup failed.\\n')"]]) {
+    const claude = fake('claude', `const family = a[a.indexOf('--model') + 1];\nif (family === '${family}') { ${said}; process.exit(1); }\nprocess.exit(0);`);
+    const env = fresh({ SANAD_CLAUDE_BIN: claude.bin });
+    const got = models.probe({ env });
+    assert.deepEqual([got.saved, got.temporary], [false, [family]], JSON.stringify(got));
+    assert.equal(fs.existsSync(models.modelsFile({ env })), false, 'a network failure saved a list of one family');
+    assert.equal(models.pickFamily(family, { env }).model, family, `${family} stays: the list is still not known`);
+  }
   // A real refusal still takes the family out.
-  const refuse = fake('claude', "const family = a[a.indexOf('--model') + 1];\nif (family === 'fable') { process.stdout.write(\"There's an issue with the selected model (fable). It may not exist or you may not have access to it.\\n\"); process.exit(1); }\nprocess.exit(0);");
+  const refuse = fake('claude', "const family = a[a.indexOf('--model') + 1];\nif (family === 'opus') { process.stdout.write(\"There's an issue with the selected model (opus). It may not exist or you may not have access to it.\\n\"); process.exit(1); }\nprocess.exit(0);");
   const env2 = fresh({ SANAD_CLAUDE_BIN: refuse.bin });
-  assert.deepEqual(models.probe({ env: env2 }).have, ['opus', 'sonnet']);
+  assert.deepEqual(models.probe({ env: env2 }).have, ['sonnet']);
 });
 
-test('[r2 111 N1] an unknown account estimates Opus; a probe then finds Fable and Sonnet: Fable never reviews its own code', () => {
+test('[r2 111 N1] an unknown account estimates Opus; a probe then finds Sonnet only: Sonnet never reviews its own code', () => {
   const env = fresh();
   const notes = temp('notes-');
   // Task start on an unknown account: the estimate is Opus.
   const start = cli(env, 'writer', notes);
   assert.deepEqual([start.status, start.stdout], [0, 'opus\n'], start.stderr);
-  // The background probe finds Fable and Sonnet only: Fable writes the code.
-  fs.writeFileSync(models.modelsFile({ env }), JSON.stringify({ claude: { have: ['fable', 'sonnet'] }, codex: { have: null } }) + '\n');
+  assert.equal(models.secondReviewer({ env, notes }).model, 'sonnet', 'Opus is the estimate, so Sonnet reviews');
+  // The background probe finds Sonnet only: Sonnet writes the code.
+  fs.writeFileSync(models.modelsFile({ env }), JSON.stringify({ claude: { have: ['sonnet'] }, codex: { have: null } }) + '\n');
   const seat = models.secondReviewer({ env, notes });
-  assert.deepEqual([seat.agent, seat.model], ['sanad:second-reviewer-sonnet', 'sonnet'], JSON.stringify(seat));
-  assert.equal(models.roleModel('second', { env, notes }).model, 'sonnet');
-  // Implementation starts on Fable: the confirmed writer replaces the estimate.
-  const confirm = cli(env, 'writer', notes, '--model', 'fable');
-  assert.deepEqual([confirm.status, confirm.stdout], [0, 'fable\n'], confirm.stderr);
+  assert.match(String(seat.blocker), /^SECOND REVIEWER BLOCKED: Sonnet writes the code of this task/, JSON.stringify(seat));
+  assert.equal(models.roleModel('second', { env, notes }).model, null);
+  // Implementation starts on Sonnet: the confirmed writer replaces the estimate.
+  const confirm = cli(env, 'writer', notes, '--model', 'sonnet');
+  assert.deepEqual([confirm.status, confirm.stdout], [0, 'sonnet\n'], confirm.stderr);
   const saved = JSON.parse(fs.readFileSync(models.writerFile(notes), 'utf8'));
-  assert.deepEqual([saved.model, saved.confirmed], ['fable', true]);
-  assert.equal(models.taskWriter(notes, { env }), 'fable');
-  assert.equal(models.secondReviewer({ env, notes }).model, 'sonnet');
+  assert.deepEqual([saved.model, saved.confirmed], ['sonnet', true]);
+  assert.equal(models.taskWriter(notes, { env }), 'sonnet');
+  assert.ok(models.secondReviewer({ env, notes }).blocker);
   // A later estimate never replaces the confirmed writer.
-  assert.equal(cli(env, 'writer', notes).stdout, 'fable\n');
-  // A confirmed Opus writer on an account with Fable: Fable reviews (Opus wrote the code, not Fable).
+  assert.equal(cli(env, 'writer', notes).stdout, 'sonnet\n');
+  // A confirmed Opus writer: Sonnet reviews, even on this account (Opus wrote the code, not Sonnet).
   const notes2 = temp('notes-');
   cli(env, 'writer', notes2);
   assert.equal(cli(env, 'writer', notes2, '--model', 'opus').stdout, 'opus\n');
-  assert.equal(models.secondReviewer({ env, notes: notes2 }).model, 'fable');
+  assert.equal(models.secondReviewer({ env, notes: notes2 }).model, 'sonnet');
 });
 
 const F = {

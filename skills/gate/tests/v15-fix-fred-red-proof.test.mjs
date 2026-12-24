@@ -222,14 +222,19 @@ test('[fred family 8, red-proof:1737] a round whose proofs ran on two versions o
   const f = fixture();
   f.out(1, PY_OLD, 1);
   f.out(2, lines('tests/test_x.py::test_older PASSED', 'tests/test_x.py::test_new PASSED', '2 passed in 0.01s'));
-  // The second command changes a product file before it runs the tests (an editor saving between two proofs).
-  const edit = path.join(f.bin, 'edit-then-test.cjs');
+  // A product file changes just as the second proof starts (an editor saving between two proofs). 2026-12-22 (1.6.5, Codex
+  // finding A5): the edit used to come from the second test command; a proof now stops by itself on an edit made while it
+  // runs, so here the edit is made before that proof reads anything.
+  const second = path.join(f.bin, 'second-command.cjs');
   const notes = path.join(f.repo, 'notes.py');
-  fs.writeFileSync(edit, `const fs = require('fs'); if (!fs.existsSync(${JSON.stringify(notes)})) fs.writeFileSync(${JSON.stringify(notes)}, 'X = 1\\n');\nrequire(${JSON.stringify(path.join(f.bin, 'runner.cjs'))});\n`);
+  fs.writeFileSync(second, `require(${JSON.stringify(path.join(f.bin, 'runner.cjs'))});\n`);
+  const saves = path.join(f.bin, 'saves-between.cjs');
+  fs.writeFileSync(saves, `const fs = require('fs'), [, tool, ...words] = process.argv;\nif (/red-proof\\.mjs$/.test(tool || '') && words.some((w) => w.endsWith('second-command.cjs')) && !fs.existsSync(${JSON.stringify(notes)})) fs.writeFileSync(${JSON.stringify(notes)}, 'X = 1\\n');\n`);
   const round = path.join(f.bin, 'round.json');
-  fs.writeFileSync(round, JSON.stringify([[f.pytest], [process.execPath, edit]]));
+  fs.writeFileSync(round, JSON.stringify([[f.pytest], [process.execPath, second]]));
   const r = spawnSync(process.execPath, [script, '--repo', f.repo, '--base', 'main', '--round', round, '--old', 'main', '--files', 'calc.py', '--then-green'],
-    { encoding: 'utf8', windowsHide: true, timeout: 120000, env: process.env });
+    { encoding: 'utf8', windowsHide: true, timeout: 120000, env: { ...process.env, NODE_OPTIONS: `--require ${JSON.stringify(saves.replace(/\\/g, '/'))}` } });
+  assert.equal(fs.existsSync(notes), true, 'the edit was made: ' + r.stdout + r.stderr);
   assert.match(r.stdout, /RED-PROOF: ROUND ✗ — [^\n]*the code changed between the proofs/, r.stdout + r.stderr);
   assert.notEqual(r.status, 0);
 });

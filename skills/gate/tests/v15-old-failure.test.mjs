@@ -117,7 +117,8 @@ function facts(over = {}) {
 
 test('[item 40 r2] the printed suite step says the rule: a failing suite stays failed and blocks', () => {
   const pin = { round: 1, kind: 'recheck', commit: 'h2', ref: 'refs/sanad/review/t/1' };
-  const f = facts({ pins: [pin], lastPin: pin, pinAtHead: true, reviewReported: true, proof: { done: true }, checks: { beforeProof: true, full: false } });
+  // 2026-12-23 (1.6.5): the rounds before this re-check are in, as sanad.mjs reads it (roundsIn).
+  const f = facts({ pins: [pin], lastPin: pin, pinAtHead: true, reviewReported: true, roundsIn: true, proof: { done: true }, checks: { beforeProof: true, full: false } });
   const c = { repo: `${root}/shop`, notes: `${root}/notes`, base: 'origin/staging', engine: 'claude', size: 'medium', lane: 'medium', sides: [] };
   const printed = render(due(f), c, f).join('\n');
   assert.match(printed, /the full suite, once, through the evidence helper/);

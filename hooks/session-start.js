@@ -12,6 +12,8 @@
  *   - the branch's PR (number, state, draft, base) — and a loud warning when
  *     that PR is already MERGED (start a new branch off fresh origin/<integ>)
  *   - a warning when sitting on a shared branch
+ *   - after a compact or a resume, while this work tree has a Sanad task: its repo, notes folder and size, and the
+ *     `sanad.mjs next` command to run now (2026-12-21, owner, 1.6.5 item 1; lib/task-resume.cjs)
  *
  * stdout becomes session context. Not a git repo → prints nothing of the git
  * state; git missing → one line that names its install; offline → prints local
@@ -415,7 +417,18 @@ function emit(lines, notices) {
 const head = [];      // the lines that lead the output, also outside a git repository
 const notices = [];   // what the developer sees on screen; each is in the context too
 let emitted = false;
+// 2026-12-21 (owner, 1.6.5 item 1): "on SessionStart (compact, resume), when this work tree has an active Sanad task, add
+// one short context block": a trial ran about 47 minutes after a compact without `sanad.mjs next`. It leads the output, read
+// before the slow steps, and only while Sanad is on for this session (lib/task-resume.cjs).
+function resumeBlock() {
+  try {
+    const off = require('./lib/sanad-off.cjs').isOff({ session_id: input.session_id, cwd });
+    if (off.off === true) return [];
+  } catch (e) { /* on, as above */ }
+  try { return require('./lib/task-resume.cjs').resumeLines(input, cwd, stepLimit(8000, false)); } catch (e) { return []; }
+}
 try {
+  head.push(...resumeBlock());
   const setup = setupLines();
   head.push(...setup);
   const added = settingsNotice(setup);

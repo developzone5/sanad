@@ -222,10 +222,10 @@ test('prepare builds the throwaway repository and one launch per seat job from t
 });
 
 // 2026-12-12 (owner, PR 3 item 2): an account without Opus runs the note check on its fallback model, and the launch line
-// names it (`, model fable`). prepare still finds the line.
+// names it (`, model sonnet`). prepare still finds the line.
 test('[D4] prepare finds the note-check launch line when the account has no Opus and the line names its fallback model', () => {
   const keep = process.env.SANAD_ACCOUNT_MODELS;
-  process.env.SANAD_ACCOUNT_MODELS = 'fable,sonnet';
+  process.env.SANAD_ACCOUNT_MODELS = 'sonnet';
   try {
     const work = tmp('rt-fallback-');
     roots.push(work + '-control');

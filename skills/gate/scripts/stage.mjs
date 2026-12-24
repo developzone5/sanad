@@ -21,6 +21,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { isMain } from './is-main.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `stage.mjs — the one git add line of a commit, with every changed file named. It only prints; it changes nothing.
+Usage: node stage.mjs --repo <repo> [--only <file> ...]
+  --only keeps the line to the files given (each must be a changed file), for a commit of part of the work.
+Exit 0: the line, or nothing to stage. 2: not a git work tree, or --only with no file.
+Example: node {script} --repo /work/shop --only src/cart.mjs test/cart.test.mjs`);
 
 // One word for bash: plain when it holds only safe signs, else in single quotes (a ' inside written as '\'').
 export const shellWord = (w) => (/^[\w@%+=:,./-]+$/.test(w) ? w : `'${String(w).replace(/'/g, `'\\''`)}'`);

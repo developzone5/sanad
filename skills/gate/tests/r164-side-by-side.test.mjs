@@ -139,8 +139,9 @@ test('[PR 118 attack] the load of a second PC is asked by its saved address when
   assert.deepEqual(await place.loadByAddress(['pc2'], {}, { addresses: ['10.0.0.6', '10.0.0.7', '10.0.0.8'], there }), { answered: true, cpu: 10, address: '10.0.0.7' });
   assert.deepEqual(asked, ['pc2', '-o HostName=10.0.0.6 pc2', '-o HostName=10.0.0.7 pc2']);
   const repo = buildRepo();
-  for (const a of ['10.0.0.6', '-oProxyCommand=calc', 'pc2.lan']) gitIn(repo, 'config', '--add', 'sanad.remoteAddress', a);
-  assert.deepEqual(place.savedAddresses(repo), ['10.0.0.6', 'pc2.lan'], 'an address that is an ssh option is never used');
+  // 2026-12-22 (third review of 1.6.5): in a test run only an address no machine can have counts, so these are such ones.
+  for (const a of ['192.0.2.6', '-oProxyCommand=calc', 'pc2.invalid']) gitIn(repo, 'config', '--add', 'sanad.remoteAddress', a);
+  assert.deepEqual(place.savedAddresses(repo), ['192.0.2.6', 'pc2.invalid'], 'an address that is an ssh option is never used');
 });
 
 test('[PR 118 attack] with pc2 in use no step installs, builds or tests here; a round that finds pc2 down installs then', async () => {

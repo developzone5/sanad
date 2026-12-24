@@ -110,10 +110,10 @@ test('[bash] the promise breaker runs in Git Bash when another bash comes first;
 });
 
 test('[bash] run -- "<line>": a copy that cannot find Git Bash starts nothing', { skip }, () => {
-  // test-machine-lock.mjs alone in a folder, as a copy without its neighbours: the line must not go to a bare bash.
+  // test-machine-lock.mjs in a folder with only the files it cannot load without: the line must not go to a bare bash.
   const dir = path.join(root, 'alone');
   fs.mkdirSync(dir, { recursive: true });
-  fs.copyFileSync(path.join(scripts, 'test-machine-lock.mjs'), path.join(dir, 'test-machine-lock.mjs'));
+  for (const f of ['test-machine-lock.mjs', 'help.mjs', 'is-main.mjs']) fs.copyFileSync(path.join(scripts, f), path.join(dir, f));
   const code = `import(${JSON.stringify(pathToFileURL(path.join(dir, 'test-machine-lock.mjs')).href)}).then((m) => m.launchOf(['echo hi'])).then((h) => console.log('STARTS ' + h.file), (e) => console.log('REFUSED ' + e.message))`;
   const r = spawnSync(process.execPath, ['-e', code], { encoding: 'utf8', windowsHide: true });
   assert.match(r.stdout, /^REFUSED .*Git Bash/, r.stdout + r.stderr);
@@ -150,9 +150,10 @@ if (/git --exec-path/.test(line)) {
   process.exit(0);
 }
 // 1.6.4 item 8: the look for the raise tool there; this stand-in has none, so the check runs as written.
-if (/^if exist "/.test(line)) process.exit(0);
+if (/^if exist "/.test(line) || / - "NOT STARTED: the raise tool there /.test(line)) process.exit(0);
 const cd = /^cd \\/d "([^"]+)" && (git .*)$/.exec(line);
-if (cd) { for (const part of cd[2].split(' && ')) process.stdout.write(execFileSync('git', part.split(' ').slice(1).map((w) => w.replace(/\\^\\^/g, '^')), { cwd: cd[1], encoding: 'utf8', windowsHide: true })); process.exit(0); }
+// The last part, in brackets, looks for files git leaves out (1.6.5): this clean clone has none, so it prints nothing.
+if (cd) { for (const part of cd[2].split(' && ').filter((p) => p[0] !== '(')) process.stdout.write(execFileSync('git', part.split(' ').slice(1).map((w) => w.replace(/\\^\\^/g, '^')), { cwd: cd[1], encoding: 'utf8', windowsHide: true })); process.exit(0); }
 fs.appendFileSync(process.env.STAND_IN_LOG, line + '\\n');
 `);
 const sshCopy = path.join(root, 'ssh.exe');

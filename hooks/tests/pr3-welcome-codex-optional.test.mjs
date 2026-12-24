@@ -1,6 +1,6 @@
 // pr3-welcome-codex-optional.test.mjs — PR 3 items 1 and 4 in the welcome (hooks/welcome.js).
-// 2026-12-12 (owner, PR 3 item 1): Codex is optional. Without Codex the welcome names the Claude second reviewer (Fable,
-// or Sonnet without Fable) and asks for no Codex install; with Codex (codex on PATH and a ~/.codex folder) Codex is named
+// 2026-12-12 (owner, PR 3 item 1): Codex is optional. Without Codex the welcome names the Claude second reviewer (since
+// 2026-12-22 always Sonnet) and asks for no Codex install; with Codex (codex on PATH and a ~/.codex folder) Codex is named
 // as the second engine, as before. Item 4: the welcome carries the reply language rule (the developer's latest message;
 // simple Arabic with no English word inside an Arabic sentence).
 // Every run gets a temp home, plugin data, state folder and global git config; nothing real is read or written.
@@ -52,7 +52,7 @@ const line4 = (text) => text.split('\n').find((l) => l.startsWith('4. '));
 test('no Codex: Codex is optional, the Claude second reviewer is named, and no Codex install is asked', () => {
   const text = welcomeText(machine());
   const line = line4(text);
-  assert.equal(line, '4. Who reviews on this machine: Claude reviewers (Opus and Sonnet), a second Claude reviewer as the second engine (Fable, or Sonnet when your account has no Fable). Codex is optional: when the Codex CLI is installed, it becomes the second engine instead.');
+  assert.equal(line, '4. Who reviews on this machine: Claude reviewers (Opus and Sonnet), a second Claude reviewer as the second engine (Sonnet, never the model that writes the code). Codex is optional: when the Codex CLI is installed, it becomes the second engine instead.');
   assert.doesNotMatch(text, /install the Codex CLI before/i);
   assert.doesNotMatch(text, /Codex was not found/);
   assert.doesNotMatch(line, /Opus\) as the second|second engine \(Opus/, 'the second reviewer is never Opus');

@@ -48,7 +48,7 @@ for a in "$@"; do case "$a" in *run.bundle) cp "$a" "$d/sent.bundle" ;; esac; do
 exit 0
 `;
 
-function setup() {
+function setup({ early = {} } = {}) { // early: files of a commit before the base, gone again in the base
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'r164-copy-')));
   const bin = path.join(root, 'bin'), repo = path.join(root, 'repo'), state = path.join(root, 'state'), empty = path.join(root, 'empty');
   for (const d of [bin, repo, state, empty]) fs.mkdirSync(d);
@@ -60,6 +60,10 @@ function setup() {
   git(repo, 'init', '-q'); git(repo, 'config', 'user.name', 'Fixture'); git(repo, 'config', 'user.email', 'fixture@example.invalid');
   git(repo, 'config', 'sanad.remoteHost', 'pc2'); git(repo, 'config', 'sanad.remoteRepo', 'C:/repos/App');
   // The base on the integration branch (origin/staging), then the task's own commit on top of it.
+  for (const [name, body] of Object.entries(early)) {
+    fs.writeFileSync(path.join(repo, name), body);
+    git(repo, 'add', '-f', name); git(repo, 'commit', '-qm', 'early'); git(repo, 'rm', '-q', name);
+  }
   fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n');
   git(repo, 'add', 'a.txt'); git(repo, 'commit', '-qm', 'base');
   git(repo, 'update-ref', 'refs/remotes/origin/staging', 'HEAD');
@@ -105,5 +109,20 @@ test('[1.6.4 item 2] a second PC that has the base gets only the commits after i
     assert.doesNotMatch(r.out, /^BASE: /m, r.out);
     assert.equal(s.takenByEmpty(), false, 'the bundle starts after the base, which the second PC has');
     assert.ok(fs.readFileSync(path.join(s.bin, 'ssh-calls'), 'utf8').includes(`git cat-file -t ${s.base}`), 'the base was asked for there');
+  } finally { s.done(); }
+});
+
+test('[1.6.5] a secret in the part that origin holds: it goes to no second PC that lacks the base, and one that has it gets the new commits as before', async () => {
+  const s = setup({ early: { '.env': 'A=made-up\n' } });
+  try {
+    const sent = path.join(s.bin, 'sent.bundle'), none = await s.run();
+    assert.equal(fs.existsSync(sent), false, 'nothing was sent: ' + none.out);
+    assert.equal(none.code, 3, none.out);
+    assert.match(none.out, /^NO-REMOTE: the whole history would go to pc2, and it is not sent: \.env is a credential or env file.*; run on this PC\.$/m);
+    assert.doesNotMatch(none.out, /^SYNCED /m);
+    fs.writeFileSync(path.join(s.bin, 'has-base'), '');
+    const r = await s.run();
+    assert.equal(r.code, 0, r.out);
+    assert.equal(s.takenByEmpty(), false, 'control: only the commits after the base');
   } finally { s.done(); }
 });

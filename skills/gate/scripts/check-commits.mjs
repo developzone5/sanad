@@ -20,6 +20,14 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { isMain } from './is-main.mjs';
 import { taskDirOf } from './notes-dir.mjs';
+import { answerHelp } from './help.mjs';
+
+// 2026-12-21 (owner, 1.6.5 item 12): --help is answered before anything else runs (help.mjs).
+answerHelp(import.meta.url, `check-commits.mjs — the branch is one task in one clean commit: one commit since <base>, a Conventional Commit subject of at most
+72 characters, ending with the ticket ID in brackets when the task started from a ticket.
+Usage: node check-commits.mjs [--repo <path>] [--base <ref>] [--notes <the task's notes folder>]
+Exit 0: all clear. 1: a rule is broken (each printed). 2: usage error.
+Example: node {script} --repo /work/shop --base origin/develop --notes /work/notes/shop-142`);
 
 const TYPES = 'feat|fix|perf|refactor|test|docs|chore|build|ci|style|revert';
 const SUBJECT = new RegExp(`^(?:${TYPES})(?:\\([a-z0-9._/-]+\\))?!?: \\S.*$`);
@@ -128,7 +136,7 @@ if (isMain(import.meta.url)) {
   const rule = ticketRule({ ticketRequired: git(top, ['config', '--get', 'sanad.ticketRequired']) || '', noTicket, notes });
   if (!rule.required) console.log(`COMMITS NOTE: no ticket ID asked for: ${notesProblem ? `the task pointer cannot be read (${notesProblem})` : rule.why}`);
   const problems = [];
-  if (commits.length > 1) problems.push(`${commits.length} commits since ${base}: squash them into one before the push (one task, one commit per PR)`);
+  if (commits.length > 1) problems.push(`${commits.length} commits since ${base}: squash them into one before the push (one task, one commit per PR); pre-review does it itself when the work tree is clean and none of them is pushed, and its "one commit — left as it is" line says why it did not`);
   for (const c of commits) for (const p of subjectProblems(git(top, ['log', '-1', '--format=%s', c]) || '', { ticketRequired: rule.required, ticketIds: rule.ids })) problems.push(`${c.slice(0, 10)}: ${p}`);
   for (const p of problems) console.log('COMMIT: ' + p);
   console.log(problems.length ? `COMMITS: ${problems.length} problem(s)` : commits.length ? 'COMMITS: one clean commit' : 'COMMITS: no commit yet (checked again before the push)');

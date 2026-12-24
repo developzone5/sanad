@@ -31,13 +31,16 @@ function notes({ current, runs }) {
 }
 
 test('[family 24 r2] a red run of PR 1 never skips the note check of PR 2 at the same commit', () => {
-  const run = (pr) => ({ notes: [1], pin: A, files: ['a.js'], tests: ['t'], ...(pr === undefined ? {} : { pr }) });
-  assert.deepEqual([...redNotes(notes({ current: 2, runs: [run(1)] }), A).keys()], [], 'PR 1\'s run, PR 2 current');
-  assert.deepEqual([...redNotes(notes({ current: 2, runs: [run()] }), A).keys()], [], 'a run with no PR, on a split task');
-  assert.deepEqual([...redNotes(notes({ current: 2, runs: [run('2')] }), A).keys()], [], 'a PR that is no integer');
-  assert.deepEqual([...redNotes(notes({ current: 2, runs: [run(2)] }), A).keys()], [1]);
+  // 2026-12-22 (third read of 1.6.5): a run that names no round counts only after its one round began, so each run here has a
+  // time and each folder the review round of its PR.
+  const run = (pr) => ({ notes: [1], pin: A, files: ['a.js'], tests: ['t'], at: '2026-12-16T11:00:00.000Z', ...(pr === undefined ? {} : { pr }) });
+  const pinned = (o) => { const dir = notes(o); addPin(dir, { kind: 'full', commit: A, tree: T, mergeBase: A, seats: ['fresh eyes'], frozen: '', at: '2026-12-16T10:00:00.000Z', ...(o.current ? { pr: o.current } : {}) }); return dir; };
+  assert.deepEqual([...redNotes(pinned({ current: 2, runs: [run(1)] }), A).keys()], [], 'PR 1\'s run, PR 2 current');
+  assert.deepEqual([...redNotes(pinned({ current: 2, runs: [run()] }), A).keys()], [], 'a run with no PR, on a split task');
+  assert.deepEqual([...redNotes(pinned({ current: 2, runs: [run('2')] }), A).keys()], [], 'a PR that is no integer');
+  assert.deepEqual([...redNotes(pinned({ current: 2, runs: [run(2)] }), A).keys()], [1]);
   // No split: a run with no PR counts, as before.
-  assert.deepEqual([...redNotes(notes({ runs: [run()] }), A).keys()], [1]);
+  assert.deepEqual([...redNotes(pinned({ runs: [run()] }), A).keys()], [1]);
 });
 
 test('[family 24 r2] a pin of PR 2 at the commit of PR 1\'s last pin is a new round, never written over PR 1\'s', () => {
